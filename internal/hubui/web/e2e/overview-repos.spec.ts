@@ -487,6 +487,14 @@ test.describe("repository", () => {
     await expectAccessible(page, testInfo, "repo-release-train-error");
     await snap(page, testInfo, "repo-release-train-error");
 
+    // A keyboard Retry that fails again leaves focus on Retry, not on <body>.
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect(retry).toHaveAttribute("aria-disabled", "true");
+    await expect(retry).not.toHaveAttribute("aria-disabled", /.*/, { timeout: 10_000 });
+    expect(attempts).toBe(8);
+    await expect(retry).toBeFocused();
+
     outage = false;
     await retry.click();
     await expect(page.getByText("patch-only")).toBeVisible();

@@ -154,7 +154,9 @@ export function useLoad(load: (signal: AbortSignal) => Promise<void>) {
 
 /**
  * A load failure with an inline Retry. what names the thing that failed to
- * load ("release train"), giving each Retry a distinct accessible name.
+ * load ("release train"), giving each Retry a distinct accessible name. While
+ * busy the button is aria-disabled, not disabled, so a keyboard user who
+ * pressed it keeps focus on it when the retry fails again.
  */
 export function LoadError({
   error,
@@ -177,10 +179,13 @@ export function LoadError({
       </p>
       <Button
         size="sm"
-        onClick={onRetry}
-        disabled={busy}
+        onClick={() => {
+          if (!busy) onRetry();
+        }}
+        aria-disabled={busy || undefined}
         aria-busy={busy || undefined}
         aria-label={`Retry loading ${what}`}
+        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
       >
         <RotateCw aria-hidden="true" className={cx("size-3.5", busy && "motion-safe:animate-spin")} />
         Retry
