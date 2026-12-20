@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.2](https://github.com/tehomio/lotan/compare/v0.14.1...v0.14.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bench:** local Pi OAuth fallback, judge metadata & golden baseline ([#353](https://github.com/tehomio/lotan/issues/353)) ([45fa114](https://github.com/tehomio/lotan/commit/45fa114553751a0cc78691e2dcac3a4074852557))
+* **hubui:** show live per-epic drains first on supervisor ([#360](https://github.com/tehomio/lotan/issues/360)) ([3adc89c](https://github.com/tehomio/lotan/commit/3adc89c2dbcb3724d90e5c9ff29d72b529af3dc3))
+* **supervisor:** unblock-first question triage and escalation reasons ([#356](https://github.com/tehomio/lotan/issues/356)) ([3620512](https://github.com/tehomio/lotan/commit/3620512e5e2abf7d6448b3fa5025f0c3e8f38f37))
+
 ## [0.14.1](https://github.com/tehomio/lotan/compare/v0.14.0...v0.14.1) (2026-12-19)
 
 
