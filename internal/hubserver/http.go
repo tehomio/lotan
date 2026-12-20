@@ -119,6 +119,9 @@ type Options struct {
 	// ApprovalDecided, when set, is called after a human decides a
 	// server-held approval, to wake the server flow waiting on it.
 	ApprovalDecided func(ctx context.Context, a hubstore.Approval)
+	// OnSupervisorConnect, when set, is called (in its own goroutine) after a
+	// supervisor attaches, e.g. to replay undelivered server wakes.
+	OnSupervisorConnect func(ctx context.Context)
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -171,13 +174,14 @@ func New(opts Options) *Server {
 		}
 	}
 	svc := NewService(reg, opts.ServerVersion, ServiceOptions{
-		HeartbeatInterval: opts.HeartbeatInterval,
-		StaleAfter:        opts.StaleAfter,
-		MinVersion:        opts.MinVersion,
-		Log:               log,
-		Dispatch:          opts.Dispatcher,
-		RelayTimeout:      opts.RelayTimeout,
-		RepoName:          repoName,
+		HeartbeatInterval:   opts.HeartbeatInterval,
+		StaleAfter:          opts.StaleAfter,
+		MinVersion:          opts.MinVersion,
+		Log:                 log,
+		Dispatch:            opts.Dispatcher,
+		RelayTimeout:        opts.RelayTimeout,
+		RepoName:            repoName,
+		OnSupervisorConnect: opts.OnSupervisorConnect,
 	})
 	auth := newAuthenticator(opts)
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(auth.unary), grpc.ChainStreamInterceptor(auth.stream))

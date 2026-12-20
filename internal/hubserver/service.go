@@ -53,6 +53,9 @@ type ServiceOptions struct {
 	// its own repositories; nil (or a failed lookup) delivers a
 	// repository wake to wildcard-scoped supervisors only.
 	RepoName func(ctx context.Context, hubRepoID string) (string, error)
+	// OnSupervisorConnect, when set, is called in its own goroutine after a
+	// supervisor attaches.
+	OnSupervisorConnect func(ctx context.Context)
 }
 
 // Service implements hubpb.HubServiceServer over a Registry and relays hub

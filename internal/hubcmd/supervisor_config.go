@@ -13,6 +13,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/tehomio/lotan/internal/hubdeploy"
+	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
 )
@@ -59,10 +60,17 @@ type SupervisorConfig struct {
 	// ReleaseWatchInterval.
 	ReleaseWatch         bool
 	ReleaseWatchInterval time.Duration
+	// Forge is the server's pure-Go GitHub client; nil without a [forge]
+	// table. ForgeConfig is the validated configuration it was built from (its
+	// host and CA settings also configure the mirrors' git auth); the zero
+	// value without a [forge] table.
+	Forge       *hubforge.Client
+	ForgeConfig hubforge.Config
 }
 
 type supervisorConfigFile struct {
 	Vault        *vaultTable          `toml:"vault"`
+	Forge        *forgeTable          `toml:"forge"`
 	Deploy       deployTable          `toml:"deploy"`
 	Flows        map[string]flowTable `toml:"flows"`
 	ReleaseTrain releaseTrainTable    `toml:"release_train"`
@@ -79,6 +87,23 @@ type vaultTable struct {
 	WorkerPolicy   string            `toml:"worker_policy"`
 	WorkerPolicies map[string]string `toml:"worker_policies"`
 	LeaseTokenTTL  string            `toml:"lease_token_ttl"`
+}
+
+// forgeTable is the [forge] table: exactly one credential mode (the GitHub
+// App fields, token_file or token_env) plus optional transport settings.
+// hubforge.New validates it.
+type forgeTable struct {
+	AppID          int64    `toml:"app_id"`
+	InstallationID int64    `toml:"installation_id"`
+	PrivateKeyFile string   `toml:"private_key_file"`
+	Repositories   []string `toml:"repositories"`
+	TokenFile      string   `toml:"token_file"`
+	TokenEnv       string   `toml:"token_env"`
+	Host           string   `toml:"host"`
+	APIURL         string   `toml:"api_url"`
+	CACert         string   `toml:"ca_cert"`
+	CAPath         string   `toml:"ca_path"`
+	Timeout        string   `toml:"timeout"`
 }
 
 type deployTable struct {
@@ -144,6 +169,11 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 			return SupervisorConfig{}, err
 		}
 	}
+	if raw.Forge != nil {
+		if err := cfg.applyForge(*raw.Forge); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
 	if cfg.Adapters, err = parseAdapters(raw.Deploy.Adapters, cfg.Vault != nil); err != nil {
 		return SupervisorConfig{}, err
 	}
@@ -159,6 +189,53 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func (c *SupervisorConfig) applyForge(t forgeTable) error {
+	timeout := time.Duration(0)
+	if t.Timeout != "" {
+		var err error
+		if timeout, err = parsePositiveDuration("forge.timeout", t.Timeout); err != nil {
+			return err
+		}
+	}
+	fc, client, err := newForgeClient(hubforge.Config{
+		AppID: t.AppID, InstallationID: t.InstallationID, PrivateKeyFile: t.PrivateKeyFile, Repositories: t.Repositories,
+		TokenFile: t.TokenFile, TokenEnv: t.TokenEnv, Host: t.Host, APIURL: t.APIURL,
+		CACert: t.CACert, CAPath: t.CAPath, Timeout: timeout,
+	})
+	if err != nil {
+		return fmt.Errorf("forge: %w", err)
+	}
+	c.Forge, c.ForgeConfig = client, fc
+	return nil
+}
+
+// newForgeClient home-expands the file paths of fc and builds the client with
+// hubforge.New, which refuses mixed or incomplete credential modes and
+// unsafe values; it does no network and opens no key or token file. It returns
+// the expanded configuration alongside the client.
+func newForgeClient(fc hubforge.Config) (hubforge.Config, *hubforge.Client, error) {
+	for _, f := range []struct {
+		name string
+		p    *string
+	}{
+		{"private_key_file", &fc.PrivateKeyFile}, {"token_file", &fc.TokenFile}, {"ca_cert", &fc.CACert}, {"ca_path", &fc.CAPath},
+	} {
+		if *f.p == "" {
+			continue
+		}
+		out, err := expandHome(*f.p)
+		if err != nil {
+			return hubforge.Config{}, nil, fmt.Errorf("%s: %w", f.name, err)
+		}
+		*f.p = out
+	}
+	client, err := hubforge.New(fc)
+	if err != nil {
+		return hubforge.Config{}, nil, err
+	}
+	return fc, client, nil
 }
 
 func (c *SupervisorConfig) applyVault(v vaultTable) error {

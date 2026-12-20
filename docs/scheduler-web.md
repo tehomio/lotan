@@ -77,7 +77,7 @@ tracker credentials, shared by every repository, come from the environment
 only: `LOTAN_SERVER_DOLT_USER` and `LOTAN_SERVER_DOLT_PASSWORD`. The closeout
 resolves the `[release]` policy from the built-in defaults and the user's
 `~/.lotan/lifecycle.toml`; it never reads a repository's own files. It needs
-`git` and an authenticated `gh` (or `GH_TOKEN` / `GITHUB_TOKEN`) on the server.
+`git` on the server and a configured server forge (see [Server forge](#server-forge)); it never runs `gh`. Without a forge the closeout pass fails each run with an unconfigured-forge error.
 `lotan-server token mint|list|revoke` runs against the same store without
 starting a server. `token mint --role` is `worker` (default), `supervisor` or
 `admin`; a supervisor token (also `role = "supervisor"` in `--auth-config`) may
@@ -114,7 +114,68 @@ enabled = true
 [release_train]
 watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
 watch_interval = "5m"
+
+[forge]                      # optional; the server's pure-Go GitHub client (see Server forge)
+app_id = 123456
+installation_id = 7890123
+private_key_file = "/etc/lotan/forge/private-key.pem"
+repositories = ["lotan", "tevel"]   # bare names or owner/repo; scopes the App token
 ```
+
+#### Server forge
+
+`lotan-server` talks to GitHub over HTTPS REST and git, never through `gh`. The
+forge client (`internal/hubforge`) serves the pull-request routes, the server
+epic closeout's PR and CI reads, the supervisor's writes (merge at a verified
+head SHA, title and body edits, close and reopen, release reads) and the
+async PR closeout worker. Forge access activates only by explicit
+configuration, in exactly one of two places:
+
+- a `[forge]` table in `--supervisor-config`, or
+- the standalone `--forge-*` flags, or their `LOTAN_SERVER_FORGE_*` variables.
+
+Setting both is refused at startup, exit `2`, before the store or the listener
+open. Any unknown key, invalid value or mixed credential mode in `[forge]` is
+also exit `2`.
+
+| `[forge]` key | `--forge-*` flag | `LOTAN_SERVER_FORGE_*` | Meaning |
+|---|---|---|---|
+| `app_id` | `--forge-app-id` | `LOTAN_SERVER_FORGE_APP_ID` | GitHub App ID (with `installation_id` and `private_key_file`) |
+| `installation_id` | `--forge-installation-id` | `LOTAN_SERVER_FORGE_INSTALLATION_ID` | App installation ID |
+| `private_key_file` | `--forge-private-key-file` | `LOTAN_SERVER_FORGE_PRIVATE_KEY_FILE` | App RSA private key (PEM, PKCS#1 or PKCS#8, 2048 bits or more); re-read on every token mint |
+| `repositories` | `--forge-repositories` | `LOTAN_SERVER_FORGE_REPOSITORIES` | allowlist (`repo` or `owner/repo`) that scopes the App token and the client-side checks |
+| `token_file` | `--forge-token-file` | `LOTAN_SERVER_FORGE_TOKEN_FILE` | a bearer token (PAT) file, re-read on every call |
+| `token_env` | `--forge-token-env` | `LOTAN_SERVER_FORGE_TOKEN_ENV` | name of the environment variable holding a bearer token, read on every call |
+| `host` | `--forge-host` | `LOTAN_SERVER_FORGE_HOST` | forge host (default `github.com`; a GitHub Enterprise Server hostname) |
+| `api_url` | `--forge-api-url` | `LOTAN_SERVER_FORGE_API_URL` | REST base URL (default `https://api.github.com`, or `https://<host>/api/v3` for another host) |
+| `ca_cert` | `--forge-ca-cert` | `LOTAN_SERVER_FORGE_CA_CERT` | extra PEM CA file for the API and git over HTTPS |
+| `ca_path` | `--forge-ca-path` | `LOTAN_SERVER_FORGE_CA_PATH` | extra PEM CA directory for the API and git over HTTPS |
+| `timeout` | `--forge-timeout` | `LOTAN_SERVER_FORGE_TIMEOUT` | bound on one forge API call, a positive duration (default `30s`) |
+
+Use one credential mode: the three GitHub App fields (`app_id`,
+`installation_id`, `private_key_file`), or `token_file`, or `token_env`. The
+App mode mints an installation token for the `repositories` allowlist and caches
+it until five minutes before it expires. Credentials are never passed on argv,
+written to `.git/config`, or included in logs, audit rows or errors. Redirects
+are not followed with credentials attached.
+
+Without a configured forge the PR routes and the PR closeout route answer
+`503 unavailable`, even when `--supervisor-config` enables `[vault]` or
+`[deploy]`. Forge access is opt-in: the PR routes never run `gh`, and with a forge configured
+git receives only the forge token (ambient `GH_TOKEN` and `GITHUB_TOKEN` are not
+forwarded to git).
+
+**Async PR closeout.** `POST /api/v1/repos/{repoId}/prs/{number}/closeout`
+passes the release-train gate, then answers `202` and runs in the background
+over a detached, hookless mirror worktree, bounded to five minutes. The run
+refuses the default branch and a head that moved since the request, archives an
+active OpenSpec change Go-natively, merges `origin/<default>` without rebasing,
+and fast-forward pushes to the PR head branch. It never force-pushes and never
+merges the PR. Each run appends a `pr.closeout.run` audit row (`ok` or
+`failed`). A refusal or a merge conflict emits a supervisor wake, delivered
+live or replayed when a supervisor reconnects, and aborts without a push. A
+second request for the same PR while a run is in flight is accepted and does
+nothing. Shutdown waits for active runs to finish.
 
 With the flag set, `serve` mints worker Vault tokens through `[vault]` when a
 policy applies, serves the deploy and pull-request routes from the config and
@@ -310,9 +371,25 @@ while the worker loop keeps sending `[server] token_file`.
 The homelab runs one shared hub in the prod k3s cluster
 (`infra/instances/prod/lotan-server`, namespace `infra`), reachable at
 **`hub.example.com:7420`** (MetalLB `192.0.2.141`). It is the same
-`lotan-server serve` process in a `FROM scratch` image
-(`registry.example.com/lotan-server:<X.Y.Z>`, the exact stable release pinned in
-the chart's `image.tag`). To use it, set the user-wide address on each machine
+`lotan-server serve` process in a container image built from
+`cmd/lotan-server/Dockerfile` (`registry.example.com/lotan-server:<X.Y.Z>`, the
+exact stable release pinned in the chart's `image.tag`). The image is
+`FROM cgr.dev/chainguard/git` pinned by digest, a distroless-style base that
+provides `git` and the system CA certificates and no `gh`. It runs as
+`65532:65532`, its entrypoint is `/lotan-server` with `serve` as the default
+command. The base does ship `/bin/sh`; the server never shells out, and the chart
+runs the image under the read-only contract below.
+
+The pod runs with `readOnlyRootFilesystem: true`, `runAsNonRoot: true`,
+`runAsUser`/`runAsGroup`/`fsGroup` `65532`, `allowPrivilegeEscalation: false`
+and `capabilities.drop: ["ALL"]`. The hub writes only to two writable `emptyDir`
+mounts: `--workspace-dir=/var/lib/lotan/workspaces` (where the mirrors and
+worktrees live) and `/tmp`. `HOME` is unset or `/`; the server handles that and
+writes nothing to the image. Forge access needs TCP `443` egress to
+`api.github.com` and `github.com` (plus DNS). The `[forge]` table is added in a
+second rollout, after the first has proven the read-only pod runs without it;
+until then `/prs` and the closeout route answer `503`. Rollback is removing
+`[forge]` or pinning the previous image tag; the store is untouched. To use it, set the user-wide address on each machine
 and restart the loop:
 
 ```toml

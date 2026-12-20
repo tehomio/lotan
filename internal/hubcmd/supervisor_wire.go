@@ -2,6 +2,7 @@ package hubcmd
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
+	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
@@ -66,21 +68,27 @@ func (m vaultMinter) Revoke(ctx context.Context, accessor string) error {
 
 // mirrorReleaseTags reads a repository's newest release tag from its bare
 // mirror's remote.
-type mirrorReleaseTags struct{ mirrors *hubcloseout.Mirrors }
+type mirrorReleaseTags struct {
+	mirrors *hubcloseout.Mirrors
+	// synthesize lets a repository with no git_remote_url be read from its
+	// owner/repo over HTTPS (a server forge is configured); without it such a
+	// repository has no remote to read.
+	synthesize bool
+}
 
 var _ hubsupervisor.ReleaseTags = mirrorReleaseTags{}
 
 // LatestReleaseTag implements hubsupervisor.ReleaseTags: the highest released
 // semver tag, "" when the repository has none or no remote to read.
 func (m mirrorReleaseTags) LatestReleaseTag(ctx context.Context, repo hubstore.Repo) (string, error) {
-	if strings.TrimSpace(repo.GitRemoteURL) == "" {
+	if !m.synthesize && strings.TrimSpace(repo.GitRemoteURL) == "" {
 		return "", nil
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	var tag string
-	err := m.mirrors.With(repo, func(path string, runner process.Runner) error {
+	err := m.mirrors.WithContext(ctx, repo, func(path string, runner process.Runner) error {
 		res, err := runner.Run([]string{"git", "-C", path, "ls-remote", "--tags", "--refs", "origin"}, process.Options{})
 		if err != nil {
 			return err
@@ -135,21 +143,42 @@ func highestReleaseTag(lsRemote string) string {
 	return best
 }
 
-// pullRequests is the Hub's PR route backend: gh runs from the repository's
-// bare mirror with the server's forge credentials.
-func pullRequests(mirrors *hubcloseout.Mirrors) hubserver.PullRequests {
-	return hubserver.MirrorPullRequests{Mirrors: mirrors, Forge: serverForge}
+// errNoServerForge is what the server's forge callbacks return when no server
+// forge ([forge] or --forge-*) is configured. lotan-server never falls back to
+// the gh CLI.
+var errNoServerForge = errors.New("hubcmd: no server forge is configured")
+
+// mirrorsFor configures the mirrors' git-over-HTTPS access for a server forge:
+// the host to synthesize remotes on, the token source and the extra CAs. With
+// no forge it leaves them as they are.
+func mirrorsFor(m *hubcloseout.Mirrors, client *hubforge.Client, fc hubforge.Config) {
+	if client == nil {
+		return
+	}
+	m.ForgeHost = client.Host()
+	m.TokenFunc = client.Token
+	m.CACert = fc.CACert
+	m.CAPath = fc.CAPath
 }
 
-func serverForge(hubstore.Repo) (supervisorforge.Client, error) {
-	return supervisorforge.NewGH(config.DefaultForge(), nil), nil
+// supervisorForge is the supervisor client of a repository: the pure-Go forge
+// client, or an explicit error when none is configured.
+func supervisorForge(client *hubforge.Client) func(hubstore.Repo) (supervisorforge.Client, error) {
+	return func(repo hubstore.Repo) (supervisorforge.Client, error) {
+		if client == nil {
+			return nil, errNoServerForge
+		}
+		return client.SupervisorClient(repo)
+	}
 }
 
 // supervisorHost builds the server-hosted flow host: the Vault renewal flow
-// and the release-train watcher the config enables, delivering wakes to the
+// and the release-train watcher the config enables (with forgeClient, the
+// flows' supervisor forge is that pure-Go client; without it, an explicit
+// unconfigured error), delivering wakes to the
 // connected supervisors through sink. A watcher-driven release-train change
 // publishes its SSE updates through changes.
-func supervisorHost(c SupervisorConfig, st hubstore.Store, mirrors *hubcloseout.Mirrors, sink hubsupervisor.WakeSink, changes *hubserver.Registry, log *slog.Logger) (*hubsupervisor.Host, error) {
+func supervisorHost(c SupervisorConfig, forgeClient *hubforge.Client, st hubstore.Store, mirrors *hubcloseout.Mirrors, sink hubsupervisor.WakeSink, changes *hubserver.Registry, log *slog.Logger) (*hubsupervisor.Host, error) {
 	sup := config.DefaultSupervisor()
 	if c.VaultRenewInterval > 0 {
 		sup.Vault.RenewIntervalMinutes = int(c.VaultRenewInterval / time.Minute)
@@ -162,7 +191,7 @@ func supervisorHost(c SupervisorConfig, st hubstore.Store, mirrors *hubcloseout.
 		Config: sup,
 		Flows:  flows,
 		Forge: hubsupervisor.ServerForge{
-			Forges: hubsupervisor.MirrorForges{Repos: st, Mirrors: mirrors, Forge: serverForge},
+			Forges: hubsupervisor.DirectForges{Repos: st, Forge: supervisorForge(forgeClient)},
 			Trains: st,
 		},
 		Counters: &hubsupervisor.Counters{Store: st},
@@ -171,7 +200,7 @@ func supervisorHost(c SupervisorConfig, st hubstore.Store, mirrors *hubcloseout.
 	}
 	if c.ReleaseWatch {
 		o.Watcher = &hubsupervisor.ReleaseTrainWatcher{
-			Store: st, Tags: mirrorReleaseTags{mirrors},
+			Store: st, Tags: mirrorReleaseTags{mirrors: mirrors, synthesize: forgeClient != nil},
 			// An automatic patch-only transition changes the train and may
 			// resolve its approvals; the console must see both.
 			OnChange: func(hubRepoID string) {

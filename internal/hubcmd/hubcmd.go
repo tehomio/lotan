@@ -28,6 +28,7 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdispatch"
+	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -35,6 +36,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubui"
 	"github.com/tehomio/lotan/internal/hubversion"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -204,6 +206,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 		supCfg = &sc
 	}
+	// One configuration source for the server forge: a [forge] table and the
+	// --forge-*/LOTAN_SERVER_FORGE_* settings are never merged.
+	forgeClient, forgeCfg := cfg.Forge, cfg.ForgeConfig
+	if supCfg != nil && supCfg.Forge != nil {
+		if forgeClient != nil {
+			return usageErr(flags, errors.New("--supervisor-config has a [forge] table and --forge-*/LOTAN_SERVER_FORGE_* settings are also set; configure the server forge in only one place"))
+		}
+		forgeClient, forgeCfg = supCfg.Forge, supCfg.ForgeConfig
+	}
 	ui := hubui.FS()
 	if *uiDir != "" {
 		st, err := os.Stat(*uiDir)
@@ -249,6 +260,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, Interval: cfg.DispatchInterval, Log: log,
 	}
 	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir}
+	mirrorsFor(mirrors, forgeClient, forgeCfg)
 	if supCfg != nil {
 		if b := supCfg.vaultBroker(cfg.LeaseTTL); b != nil {
 			dispatchOpts.VaultBroker = b
@@ -269,6 +281,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		ready(l.Addr())
 	}
 	_, _ = fmt.Fprintf(stderr, "%s %s listening on %s\n", program, version, l.Addr())
+	loops, stopLoops := context.WithCancel(ctx)
+	defer stopLoops()
+	// srv and host are created after hubserver.New (which needs the options
+	// that reference them), so the closures below read them late. Both are
+	// assigned before srv.Serve, ahead of any request or loop that runs them.
+	var (
+		srv  *hubserver.Server
+		host *hubsupervisor.Host
+	)
 	srvOpts := hubserver.Options{
 		ServerVersion: version,
 		StaleAfter:    *staleAfter,
@@ -283,23 +304,46 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		StrictWorkerAuth:     cfg.StrictWorkerAuth,
 		Dispatcher:           dispatcher,
 		Trackers:             trackers,
+		OnSupervisorConnect: func(ctx context.Context) {
+			if host != nil {
+				host.Replay(ctx)
+			}
+		},
 	}
+	var prCloseout *hubcloseout.PRCloseoutWorker
 	if supCfg != nil {
 		srvOpts.Deployer = supCfg.deployer()
-		srvOpts.PullRequests = pullRequests(mirrors)
 	}
-	srv := hubserver.New(srvOpts)
-	closer := closeoutRunner(store, srv, trackers, mirrors, log)
-	var host *hubsupervisor.Host
+	if forgeClient != nil {
+		// Explicit opt-in: the PR routes exist only with a server forge.
+		srvOpts.PullRequests = forgeClient.PullRequests()
+		prCloseout = hubcloseout.NewPRCloseoutWorker(hubcloseout.PRCloseoutOptions{
+			BaseCtx: loops,
+			Mirrors: mirrors,
+			Beads:   func(repo hubstore.Repo) (beads.Client, error) { return trackers(repo) },
+			Audit:   store,
+			EmitWake: func(ctx context.Context, e supervisorflows.WakeException) {
+				switch {
+				case host != nil:
+					host.EmitWake(ctx, e)
+				case srv != nil:
+					_, _ = srv.SendSupervisorWake(ctx, hubsupervisor.WakeOf(e))
+				}
+			},
+			Log: log,
+		})
+		srvOpts.Closeout = prCloseout
+	}
+	srv = hubserver.New(srvOpts)
+	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, log)
 	if supCfg != nil {
-		if host, err = supervisorHost(*supCfg, store, mirrors, srv, srv.Registry(), log); err != nil {
+		if host, err = supervisorHost(*supCfg, forgeClient, store, mirrors, srv, srv.Registry(), log); err != nil {
 			_ = l.Close()
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
 			return 1
 		}
 	}
 
-	loops, stopLoops := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); _ = dispatcher.Run(loops) }()
@@ -310,6 +354,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	err = srv.Serve(ctx, l)
 	stopLoops()
 	wg.Wait()
+	if prCloseout != nil {
+		prCloseout.Wait()
+	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, program+":", err)
 		return 1
@@ -318,10 +365,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 }
 
 // closeoutRunner is the server-side epic closeout over the hub store: the
-// bare blobless mirrors, the GitHub forge run against each mirror,
+// bare blobless mirrors, the server's pure-Go GitHub forge (forgeClient; nil
+// means none is configured),
 // and the built-in and user-global release policy (the hub holds no checkout,
 // so a repository's own files are never read).
-func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, log *slog.Logger) *hubcloseout.Runner {
+func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, forgeClient *hubforge.Client, log *slog.Logger) *hubcloseout.Runner {
 	globalDir := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		globalDir = filepath.Join(home, fspath.AppDirName)
@@ -330,8 +378,13 @@ func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdi
 		Store:   st,
 		Mirrors: mirrors,
 		Beads:   func(repo hubstore.Repo) (beads.Client, error) { return trackers(repo) },
-		Forge: func(_ hubstore.Repo, mirrorPath string) (forge.Forge, error) {
-			return forge.NewGitHub(config.DefaultForge(), nil, mirrorPath), nil
+		// The pure-Go forge client, or an explicit error: lotan-server never
+		// runs gh.
+		Forge: func(repo hubstore.Repo, _ string) (forge.Forge, error) {
+			if forgeClient == nil {
+				return nil, errNoServerForge
+			}
+			return forgeClient.ForgeFor(repo)
 		},
 		ReleaseResolver: func(_ hubstore.Repo, labels []string) (lifecycleconfig.Release, error) {
 			return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{GlobalDir: globalDir, Labels: labels})

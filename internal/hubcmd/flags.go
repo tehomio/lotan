@@ -3,6 +3,7 @@ package hubcmd
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/hubforge"
 )
 
 // Hub store drivers accepted by --db-driver.
@@ -39,6 +41,33 @@ const (
 	envReposConfig      serverEnv = "LOTAN_SERVER_REPOS_CONFIG"
 	envWorkspaceDir     serverEnv = "LOTAN_SERVER_WORKSPACE_DIR"
 	envSupervisorConfig serverEnv = "LOTAN_SERVER_SUPERVISOR_CONFIG"
+
+	// The standalone server forge (a [forge] table in --supervisor-config is
+	// the alternative; setting both is refused).
+	envForgeAppID          serverEnv = "LOTAN_SERVER_FORGE_APP_ID"
+	envForgeInstallationID serverEnv = "LOTAN_SERVER_FORGE_INSTALLATION_ID"
+	envForgePrivateKeyFile serverEnv = "LOTAN_SERVER_FORGE_PRIVATE_KEY_FILE"
+	envForgeRepositories   serverEnv = "LOTAN_SERVER_FORGE_REPOSITORIES"
+	envForgeTokenFile      serverEnv = "LOTAN_SERVER_FORGE_TOKEN_FILE"
+	envForgeTokenEnv       serverEnv = "LOTAN_SERVER_FORGE_TOKEN_ENV"
+	envForgeHost           serverEnv = "LOTAN_SERVER_FORGE_HOST"
+	envForgeAPIURL         serverEnv = "LOTAN_SERVER_FORGE_API_URL"
+	envForgeCACert         serverEnv = "LOTAN_SERVER_FORGE_CA_CERT"
+	envForgeCAPath         serverEnv = "LOTAN_SERVER_FORGE_CA_PATH"
+	envForgeTimeout        serverEnv = "LOTAN_SERVER_FORGE_TIMEOUT"
+)
+
+// forgeEnvs and forgeFlagNames list every standalone forge setting; any one
+// of them set (flag or environment) selects the standalone forge.
+var (
+	forgeEnvs = []serverEnv{
+		envForgeAppID, envForgeInstallationID, envForgePrivateKeyFile, envForgeRepositories, envForgeTokenFile,
+		envForgeTokenEnv, envForgeHost, envForgeAPIURL, envForgeCACert, envForgeCAPath, envForgeTimeout,
+	}
+	forgeFlagNames = []string{
+		"forge-app-id", "forge-installation-id", "forge-private-key-file", "forge-repositories", "forge-token-file",
+		"forge-token-env", "forge-host", "forge-api-url", "forge-ca-cert", "forge-ca-path", "forge-timeout",
+	}
 )
 
 // ServeFlags holds the raw dispatch-related serve flags as bound on a
@@ -55,6 +84,18 @@ type ServeFlags struct {
 	reposConfig      *string
 	workspaceDir     *string
 	supervisorConfig *string
+
+	forgeAppID          *int64
+	forgeInstallationID *int64
+	forgePrivateKeyFile *string
+	forgeRepositories   *[]string
+	forgeTokenFile      *string
+	forgeTokenEnv       *string
+	forgeHost           *string
+	forgeAPIURL         *string
+	forgeCACert         *string
+	forgeCAPath         *string
+	forgeTimeout        *string
 
 	// envErr is the first unparsable environment default, reported by Resolve.
 	envErr error
@@ -75,6 +116,11 @@ type ServeConfig struct {
 	// SupervisorConfig is the trusted server-side supervisor config path; empty
 	// leaves the server-hosted supervisor features off.
 	SupervisorConfig string
+	// Forge is the standalone server forge built from the --forge-* flags and
+	// LOTAN_SERVER_FORGE_* variables, nil when none is set. ForgeConfig is the
+	// validated configuration it was built from.
+	Forge       *hubforge.Client
+	ForgeConfig hubforge.Config
 }
 
 // BindServeFlags registers the dispatch-related serve flags on fs. Each
@@ -92,7 +138,85 @@ func BindServeFlags(fs *pflag.FlagSet) *ServeFlags {
 	f.reposConfig = fs.String("repos-config", envString(envReposConfig, ""), "declarative repository mapping file")
 	f.workspaceDir = fs.String("workspace-dir", envString(envWorkspaceDir, DefaultWorkspaceDir), "directory holding hub-managed worker workspaces")
 	f.supervisorConfig = fs.String("supervisor-config", envString(envSupervisorConfig, ""), "trusted server-side supervisor config (Vault, deploy adapters, hosted flows, release train); enables the server-backed supervisor features")
+	f.forgeAppID = fs.Int64("forge-app-id", f.envInt64(envForgeAppID), "GitHub App ID for the server forge (with --forge-installation-id and --forge-private-key-file)")
+	f.forgeInstallationID = fs.Int64("forge-installation-id", f.envInt64(envForgeInstallationID), "GitHub App installation ID for the server forge")
+	f.forgePrivateKeyFile = fs.String("forge-private-key-file", envString(envForgePrivateKeyFile, ""), "GitHub App private key (PEM) file, re-read on every token mint")
+	f.forgeRepositories = fs.StringSlice("forge-repositories", envList(envForgeRepositories), "comma-separated repository allowlist (repo or owner/repo) scoping a GitHub App")
+	f.forgeTokenFile = fs.String("forge-token-file", envString(envForgeTokenFile, ""), "file holding a forge bearer token (PAT), re-read on every call")
+	f.forgeTokenEnv = fs.String("forge-token-env", envString(envForgeTokenEnv, ""), "name of the environment variable holding a forge bearer token")
+	f.forgeHost = fs.String("forge-host", envString(envForgeHost, hubforge.DefaultHost), "forge host (GitHub Enterprise Server hostname)")
+	f.forgeAPIURL = fs.String("forge-api-url", envString(envForgeAPIURL, ""), "forge REST API base URL (default derived from --forge-host)")
+	f.forgeCACert = fs.String("forge-ca-cert", envString(envForgeCACert, ""), "extra PEM CA file for the forge API and git over HTTPS")
+	f.forgeCAPath = fs.String("forge-ca-path", envString(envForgeCAPath, ""), "extra PEM CA directory for the forge API and git over HTTPS")
+	f.forgeTimeout = fs.String("forge-timeout", f.envDurationString(envForgeTimeout, hubforge.DefaultTimeout), "bound on one forge API call (positive duration)")
 	return f
+}
+
+// envInt64 returns the parsed environment integer when set and valid, else 0.
+// An invalid value is recorded for Resolve to report.
+func (f *ServeFlags) envInt64(e serverEnv) int64 {
+	v, name := e.get()
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil && f.envErr == nil {
+		f.envErr = fmt.Errorf("%s: %w", name, err)
+	}
+	return n
+}
+
+// envList returns the environment's comma-separated values, nil when unset.
+func envList(e serverEnv) []string {
+	v, _ := e.get()
+	if v == "" {
+		return nil
+	}
+	return strings.Split(v, ",")
+}
+
+// trimEntries trims whitespace around each entry and drops the empty ones, so
+// "a, b," reads as the allowlist [a b].
+func trimEntries(in []string) []string {
+	var out []string
+	for _, e := range in {
+		if e = strings.TrimSpace(e); e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// forgeSet reports whether any --forge-* flag or LOTAN_SERVER_FORGE_*
+// variable is set.
+func (f *ServeFlags) forgeSet() bool {
+	for _, name := range forgeFlagNames {
+		if f.fs.Changed(name) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(forgeEnvs, envSet)
+}
+
+// resolveForge builds the standalone forge client when any forge setting is
+// present, else returns nil.
+func (f *ServeFlags) resolveForge() (hubforge.Config, *hubforge.Client, error) {
+	if !f.forgeSet() {
+		return hubforge.Config{}, nil, nil
+	}
+	timeout, err := parsePositiveDuration("--forge-timeout", *f.forgeTimeout)
+	if err != nil {
+		return hubforge.Config{}, nil, err
+	}
+	fc, client, err := newForgeClient(hubforge.Config{
+		AppID: *f.forgeAppID, InstallationID: *f.forgeInstallationID, PrivateKeyFile: *f.forgePrivateKeyFile,
+		Repositories: trimEntries(*f.forgeRepositories), TokenFile: *f.forgeTokenFile, TokenEnv: *f.forgeTokenEnv,
+		Host: *f.forgeHost, APIURL: *f.forgeAPIURL, CACert: *f.forgeCACert, CAPath: *f.forgeCAPath, Timeout: timeout,
+	})
+	if err != nil {
+		return hubforge.Config{}, nil, fmt.Errorf("--forge-*: %w", err)
+	}
+	return fc, client, nil
 }
 
 // envDurationString returns the environment duration text when set and valid,
@@ -147,6 +271,10 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 	if err != nil {
 		return ServeConfig{}, fmt.Errorf("--workspace-dir: %w", err)
 	}
+	forgeCfg, forgeClient, err := f.resolveForge()
+	if err != nil {
+		return ServeConfig{}, err
+	}
 	return ServeConfig{
 		DBDriver:         driver,
 		DBDSN:            dsn,
@@ -157,6 +285,8 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 		ReposConfig:      *f.reposConfig,
 		WorkspaceDir:     workspace,
 		SupervisorConfig: *f.supervisorConfig,
+		Forge:            forgeClient,
+		ForgeConfig:      forgeCfg,
 	}, nil
 }
 

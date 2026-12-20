@@ -448,6 +448,32 @@ func (m MirrorForges) WithForge(ctx context.Context, hubRepoID string, fn func(s
 	return m.Mirrors.With(repo, func(path string, _ process.Runner) error { return fn(f, path) })
 }
 
+// DirectForges is a ForgeOpener that opens no bare mirror: it hands fn an
+// empty repoRoot, so Forge must return a client that does not depend on a
+// local checkout (an API-backed client such as hubforge's SupervisorClient),
+// never the gh-CLI supervisorforge client.
+type DirectForges struct {
+	Repos interface {
+		GetRepo(ctx context.Context, hubRepoID string) (hubstore.Repo, error)
+	}
+	Forge func(repo hubstore.Repo) (supervisorforge.Client, error)
+}
+
+var _ ForgeOpener = DirectForges{}
+
+// WithForge implements ForgeOpener.
+func (d DirectForges) WithForge(ctx context.Context, hubRepoID string, fn func(supervisorforge.Client, string) error) error {
+	repo, err := d.Repos.GetRepo(ctx, hubRepoID)
+	if err != nil {
+		return fmt.Errorf("repo %s: %w", hubRepoID, err)
+	}
+	f, err := d.Forge(repo)
+	if err != nil {
+		return err
+	}
+	return fn(f, "")
+}
+
 // ServerForge is the supervisorflows Env.Forge of the server-hosted flows.
 // Its repoRoot argument is a hub_repo_id (the server has no checkouts, so a
 // server-side flow source names repositories by hub_repo_id), resolved

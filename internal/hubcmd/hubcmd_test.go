@@ -114,6 +114,14 @@ func privateHome(t *testing.T) string {
 func startServe(t *testing.T, stderr io.Writer, args ...string) string {
 	t.Helper()
 	privateHome(t)
+	return serveUntilCleanup(t, stderr, args...)
+}
+
+// serveUntilCleanup runs `serve args...` on a free loopback port in the
+// caller's environment until the test ends, requiring a clean exit then, and
+// returns its address.
+func serveUntilCleanup(t *testing.T, stderr io.Writer, args ...string) string {
+	t.Helper()
 	setServerEnv(t, envListen, "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())
 	addrc := make(chan net.Addr, 1)
@@ -399,5 +407,198 @@ func TestServeHostsTheSupervisorFlowsFromTheSupervisorConfig(t *testing.T) {
 	case <-renewed:
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the supervisor host never renewed the server's Vault token (stderr %q)", stderr.String())
+	}
+}
+
+// ---- the server forge ----
+
+// clearForgeEnv blanks every LOTAN_SERVER_FORGE_* variable so an operator's
+// environment cannot leak into a test.
+func clearForgeEnv(t *testing.T) {
+	t.Helper()
+	for _, e := range forgeEnvs {
+		setServerEnv(t, e, "")
+	}
+}
+
+// runServe runs `serve args...` to completion (it must exit by itself) and
+// returns its exit code and stderr.
+func runServe(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	setServerEnv(t, envListen, "127.0.0.1:0")
+	var stderr bytes.Buffer
+	code := run(context.Background(), append([]string{"serve"}, args...), io.Discard, &stderr, nil)
+	return code, stderr.String()
+}
+
+func writeFile(t *testing.T, p, content string) string {
+	t.Helper()
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// seedHubRepo registers org/app (cloned from remote) in the SQLite hub store
+// at dsn before serve opens it.
+func seedHubRepo(t *testing.T, dsn, remote string) {
+	t.Helper()
+	st, err := hubstore.Open(context.Background(), hubstore.Config{Driver: DBDriverSQLite, DSN: dsn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.UpsertRepo(context.Background(), hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", GitRemoteURL: remote, DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// api calls the hub API with tok and a JSON body (empty for none).
+func api(t *testing.T, method, url, tok, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(b)
+}
+
+const repoURLPath = "/api/v1/repos/org%2Fapp"
+
+// TestServeForgeFlagsTurnTheForgeOn starts serve with the --forge-* flags over
+// a loopback fake GitHub: the PR listing is served from REST alone (no mirror
+// clone, gh never run). The list, closeout and merge flow through the compiled
+// binary, and the supervisor-config [forge] table, are covered by IT-HUB-07.
+func TestServeForgeFlagsTurnTheForgeOn(t *testing.T) {
+	clearForgeEnv(t)
+	ghRan := poisonedGH(t)
+	const headSHA = "1111111111111111111111111111111111111111"
+	fake := newFakeGitHub(t, "feature/x", headSHA)
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "hub.sqlite")
+	workspace := filepath.Join(dir, "ws")
+	seedHubRepo(t, dsn, filepath.Join(dir, "unused.git"))
+	tokenFile := writeFile(t, filepath.Join(dir, "forge-token"), "ghs_"+strings.Repeat("a", 30)+"\n")
+
+	addr := startServe(t, io.Discard, "--db-dsn", dsn, "--workspace-dir", workspace,
+		"--forge-token-file", tokenFile, "--forge-api-url", fake.srv.URL)
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := api(t, http.MethodGet, "http://"+addr+repoURLPath+"/prs", admin, "")
+	if code != http.StatusOK || !strings.Contains(body, "fix: tidy") {
+		t.Fatalf("GET /prs = %d %s, want 200 listing the pull request", code, body)
+	}
+	if entries, _ := os.ReadDir(workspace); len(entries) != 0 {
+		t.Fatalf("GET /prs cloned a mirror into the workspace: %v", entries)
+	}
+	if ghRan() {
+		t.Fatal("the server ran gh")
+	}
+}
+
+// TestServeWithoutAServerForgeAnswers503OnTheForgeRoutes pins the explicit
+// opt-in: a --supervisor-config with only [deploy] does not enable the PR
+// routes, and nothing falls back to gh.
+func TestServeWithoutAServerForgeAnswers503OnTheForgeRoutes(t *testing.T) {
+	clearForgeEnv(t)
+	ghRan := poisonedGH(t)
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "hub.sqlite")
+	seedHubRepo(t, dsn, filepath.Join(dir, "unused.git"))
+	cfg := writeSupervisorConfig(t, "[deploy.adapters.k8s]\ncommand = [\"/usr/local/bin/lotan-deploy-k8s\"]\n")
+	addr := startServe(t, io.Discard, "--db-dsn", dsn, "--workspace-dir", filepath.Join(dir, "ws"), "--supervisor-config", cfg)
+	base := "http://" + addr
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodGet, "/prs", ""},
+		{http.MethodPost, "/prs/7/merge", `{"headSha":"0123456789abcdef"}`},
+		{http.MethodPost, "/prs/7/closeout", `{}`},
+	} {
+		if code, body := api(t, c.method, base+repoURLPath+c.path, admin, c.body); code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s without a forge = %d %s, want 503", c.method, c.path, code, body)
+		}
+	}
+	if code, _ := api(t, http.MethodGet, base+repoURLPath+"/release-train", admin, ""); code != http.StatusOK {
+		t.Errorf("GET /release-train without a forge = %d, want 200", code)
+	}
+	if ghRan() {
+		t.Fatal("the server ran gh")
+	}
+}
+
+// TestServeRefusesAnInvalidOrConflictingServerForgeBeforeOpeningTheStore pins
+// exit 2 for a forge configured twice or badly, with the hub store untouched.
+func TestServeRefusesAnInvalidOrConflictingServerForgeBeforeOpeningTheStore(t *testing.T) {
+	forgeTable := "[forge]\ntoken_env = \"GH_TOKEN\"\n"
+	for name, c := range map[string]struct {
+		supervisor string
+		env        map[serverEnv]string
+		args       []string
+		wantInErr  string
+	}{
+		"[forge] and a --forge flag": {supervisor: forgeTable, args: []string{"--forge-token-env", "OTHER"}, wantInErr: "only one place"},
+		"a bad flag-mode forge":      {args: []string{"--forge-timeout", "5s"}},
+		"an invalid [forge] table":   {supervisor: "[forge]\ntoken_env = \"A\"\ntoken_file = \"/tmp/t\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			privateHome(t)
+			clearForgeEnv(t)
+			for e, v := range c.env {
+				setServerEnv(t, e, v)
+			}
+			dsn := filepath.Join(t.TempDir(), "hub.sqlite")
+			args := append([]string{"--db-dsn", dsn}, c.args...)
+			if c.supervisor != "" {
+				args = append(args, "--supervisor-config", writeSupervisorConfig(t, c.supervisor))
+			}
+			if code, stderr := runServe(t, args...); code != 2 {
+				t.Fatalf("serve = %d, want 2 (stderr %q)", code, stderr)
+			} else if !strings.Contains(stderr, c.wantInErr) {
+				t.Fatalf("stderr %q does not contain %q", stderr, c.wantInErr)
+			}
+			if _, err := os.Stat(dsn); !os.IsNotExist(err) {
+				t.Fatalf("serve opened the hub store before refusing: %v", err)
+			}
+		})
+	}
+}
+
+// TestServeStartsCleanlyWithoutAUsableHome pins the read-only-rootfs case: with
+// HOME empty or "/" and every path explicit, serve (with a server forge too)
+// starts and stops cleanly.
+func TestServeStartsCleanlyWithoutAUsableHome(t *testing.T) {
+	for name, home := range map[string]string{"HOME empty": "", "HOME root": "/"} {
+		t.Run(name, func(t *testing.T) {
+			clearForgeEnv(t)
+			dir := t.TempDir()
+			t.Setenv("HOME", home)
+			addr := serveUntilCleanup(t, io.Discard,
+				"--db-dsn", filepath.Join(dir, "hub.sqlite"), "--workspace-dir", filepath.Join(dir, "ws"),
+				"--token-file", filepath.Join(dir, "token"),
+				"--forge-token-file", writeFile(t, filepath.Join(dir, "forge-token"), "ghs_"+strings.Repeat("b", 30)))
+			if code, _ := get(t, "http://"+addr+"/healthz"); code != http.StatusOK {
+				t.Fatalf("/healthz = %d", code)
+			}
+		})
 	}
 }

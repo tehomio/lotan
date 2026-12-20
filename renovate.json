@@ -30,7 +30,8 @@
     "gomod",
     "npm",
     "github-actions",
-    "mise"
+    "mise",
+    "dockerfile"
   ],
   "postUpdateOptions": ["gomodTidy"],
   "packageRules": [
@@ -68,6 +69,13 @@
       "matchManagers": ["mise"],
       "groupName": "mise-tools",
       "matchFileNames": ["mise.toml", "mise.lock"]
+    },
+    {
+      "description": "Pin and group the lotan-server container base image digest",
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["cmd/lotan-server/Dockerfile"],
+      "pinDigests": true,
+      "groupName": "container-base-images"
     }
   ]
 }

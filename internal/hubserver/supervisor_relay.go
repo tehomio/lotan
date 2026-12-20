@@ -124,6 +124,9 @@ func (s *Service) SupervisorConnect(stream grpc.BidiStreamingServer[hubpb.Superv
 	s.attachSupervisor(c)
 	defer s.detachSupervisor(c)
 	s.log.Info("supervisor connected", "supervisor", c.id, "host", c.host)
+	if s.opts.OnSupervisorConnect != nil {
+		go s.opts.OnSupervisorConnect(stream.Context())
+	}
 
 	recvErr := make(chan error, 1)
 	go func() {
