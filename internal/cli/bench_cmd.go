@@ -502,7 +502,7 @@ func runBenchRun(argv []string, opts options, stdout, stderr io.Writer) int {
 			return admissionError(stderr, err)
 		}
 		var ok bool
-		hostDir, ok = evalHostLogin("bench run", approve, nil, stderr)
+		hostDir, ok = evalHostLoginWithFlag("bench run", "--api-key-env", approve, nil, stderr)
 		if !ok {
 			return exitUsage
 		}
