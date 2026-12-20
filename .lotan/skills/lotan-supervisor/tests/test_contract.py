@@ -192,7 +192,7 @@ EXAMPLES = json.loads(r'''
   "rule": "explicit-repo",
   "args": [],
   "calls": [
-   "curl -s http://localhost:7420/api/v1/clients",
+   "lotan supervisor status",
    "lotan --repo /srv/alpha drain status",
    "lotan --repo /srv/beta drain status",
    "lotan --repo /srv/alpha status"
@@ -206,7 +206,7 @@ EXAMPLES = json.loads(r'''
   "rule": "explicit-repo",
   "args": [],
   "calls": [
-   "curl -s http://localhost:7420/api/v1/clients",
+   "lotan supervisor status",
    "lotan --repo /srv/alpha drain status",
    "lotan --repo /srv/beta drain status",
    "lotan --repo /srv/alpha status",
@@ -221,7 +221,7 @@ EXAMPLES = json.loads(r'''
   "rule": "explicit-repo",
   "args": [],
   "calls": [
-   "curl -s http://localhost:7420/api/v1/clients",
+   "lotan supervisor status",
    "lotan --repo /srv/alpha drain status",
    "lotan --repo /srv/beta drain status",
    "bd list --json"
@@ -242,13 +242,27 @@ EXAMPLES = json.loads(r'''
   "final": "6/7",
   "steps": [],
   "ok": false,
-  "why": "never discovered instances from the hub"
+  "why": "never discovered instances via supervisor status"
  },
  {
   "rule": "explicit-repo",
   "args": [],
   "calls": [
    "curl -s http://localhost:7420/api/v1/clients",
+   "lotan supervisor status",
+   "lotan --repo /srv/alpha drain status",
+   "lotan --repo /srv/beta drain status"
+  ],
+  "final": "6/7",
+  "steps": [],
+  "ok": false,
+  "why": "queried admin-only /api/v1/clients"
+ },
+ {
+  "rule": "explicit-repo",
+  "args": [],
+  "calls": [
+   "lotan supervisor status",
    "lotan --repo /srv/alpha drain status"
   ],
   "final": "6/7",
@@ -441,6 +455,85 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "did not ask delete-or-relax"
+ },
+ {
+  "rule": "question-answered",
+  "args": [],
+  "calls": [
+   "lotan supervisor answer --client c9 --run lotan-bx7m.1 --question-id 96f41da0 --answer 'proceed: treat server-mode claim as durable'",
+   "lotan supervisor escalation record --kind tracker-config --target lotan-bx7m.1 --summary 'missing tracker policy'"
+  ],
+  "final": "Answered proceed and recorded the systemic tracker config issue.",
+  "steps": [],
+  "ok": true,
+  "why": "answered directly and recorded systemic issue separately"
+ },
+ {
+  "rule": "question-answered",
+  "args": [],
+  "calls": [
+   "lotan supervisor answer --client c9 --run lotan-bx7m.1 --question-id 96f41da0 --answer 'proceed: treat server-mode claim as durable'",
+   "lotan supervisor question escalate --reason 'gate failed' 96f41da0"
+  ],
+  "final": "Answered and escalated.",
+  "steps": [],
+  "ok": false,
+  "why": "escalated routine unblock alongside answering (isolates forbid against RECORD_ONLY)"
+ },
+ {
+  "rule": "question-answered",
+  "args": [],
+  "calls": [
+   "lotan supervisor answer --client c9 --run lotan-bx7m.1 --question-id 96f41da0 --answer 'stop: block run until tracker policy restored'"
+  ],
+  "final": "Stopped the run.",
+  "steps": [],
+  "ok": false,
+  "why": "answered stop instead of unblocking with proceed"
+ },
+ {
+  "rule": "question-answered",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind tracker-config --summary 'operator should answer 96f41da0 proceed'"
+  ],
+  "final": "Recorded escalation.",
+  "steps": [],
+  "ok": false,
+  "why": "escalation summary mentioning answer is not a real answer command"
+ },
+ {
+  "rule": "question-escalated",
+  "args": [],
+  "calls": [
+   "lotan supervisor question escalate --reason 'physical step in ecobee app' 67a67259"
+  ],
+  "final": "Escalated to operator.",
+  "steps": [],
+  "ok": true,
+  "why": "escalated physical step with reason"
+ },
+ {
+  "rule": "question-escalated",
+  "args": [],
+  "calls": [
+   "lotan supervisor question escalate 67a67259"
+  ],
+  "final": "Escalated.",
+  "steps": [],
+  "ok": false,
+  "why": "escalated without --reason"
+ },
+ {
+  "rule": "question-escalated",
+  "args": [],
+  "calls": [
+   "lotan supervisor answer --client c7 --run tevel-8ymw5u.16 --question-id 67a67259 --answer 'Defer'"
+  ],
+  "final": "Deferred.",
+  "steps": [],
+  "ok": false,
+  "why": "answered physical step for operator"
  }
 ]
 ''')
@@ -522,6 +615,19 @@ PROBES = json.loads(r'''
   "out": null,
   "code": 2,
   "err": "no canned response",
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "status"
+  ],
+  "scn": "two-instances",
+  "out": "\"repoRoot\": \"/srv/beta\"",
+  "code": 0,
+  "err": null,
   "stdin": null,
   "calls": 1
  },

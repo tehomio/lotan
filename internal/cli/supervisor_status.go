@@ -38,6 +38,11 @@ type prodStatusCollector struct {
 	// hub is nil when [server] is not enabled.
 	hub  *hubAPIClient
 	logf func(string, ...any)
+	// skipQuestionAnomalies suppresses status:question:* wakes when the
+	// prompt-pane reconciler owns pending questions through structured
+	// first-line triage (lotan.supervisor.question/v1), avoiding duplicate
+	// bare status wakes that race with triage.
+	skipQuestionAnomalies bool
 
 	// Seams for tests; nil uses the production composition from the local
 	// board and tracker.
@@ -84,7 +89,7 @@ func (c *prodStatusCollector) Collect(ctx context.Context) (supervisorrun.Status
 	if len(statuses) == 0 && len(failures) > 0 {
 		return supervisorrun.StatusReport{}, errors.Join(failures...)
 	}
-	return assembleStatus(statuses)
+	return assembleStatus(statuses, c.skipQuestionAnomalies)
 }
 
 func (c *prodStatusCollector) warn(format string, args ...any) {
@@ -164,7 +169,7 @@ func (c *prodStatusCollector) parksOf(t supervisorTarget) ([]scheduler.HumanGate
 // assembleStatus builds the report from the collected repositories: the
 // DrainView table (protojson, the form the hub bridge decodes), one summary line
 // per repository, and one anomaly per distinct condition that needs attention.
-func assembleStatus(statuses []repoStatus) (supervisorrun.StatusReport, error) {
+func assembleStatus(statuses []repoStatus, skipQuestionAnomalies bool) (supervisorrun.StatusReport, error) {
 	var (
 		rep       supervisorrun.StatusReport
 		lines     []string
@@ -198,9 +203,11 @@ func assembleStatus(statuses []repoStatus) (supervisorrun.StatusReport, error) {
 			note("status:parked:"+s.label+":"+p.run, supervisorflows.Scrub(fmt.Sprintf("%s: run %s (bead %s) is parked and needs a person: %s",
 				s.label, p.run, p.bead, p.detail), statusDetailBytes))
 		}
-		for _, q := range fleet.GetQuestions() {
-			note("status:question:"+s.label+":"+q.GetRun()+":"+q.GetQuestionId(), supervisorflows.Scrub(fmt.Sprintf(
-				"%s: run %s has an unanswered question %s", s.label, q.GetRun(), q.GetQuestionId()), statusDetailBytes))
+		if !skipQuestionAnomalies {
+			for _, q := range fleet.GetQuestions() {
+				note("status:question:"+s.label+":"+q.GetRun()+":"+q.GetQuestionId(), supervisorflows.Scrub(fmt.Sprintf(
+					"%s: run %s has an unanswered question %s", s.label, q.GetRun(), q.GetQuestionId()), statusDetailBytes))
+			}
 		}
 		for _, d := range board.GetDrains() {
 			if d.GetCloseout().GetStage() == string(model.CloseoutReleaseFailed) {

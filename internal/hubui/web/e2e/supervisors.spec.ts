@@ -1,9 +1,10 @@
 // The Supervisors list and the /supervisors/:id workstation: Delete on stale
-// supervisors, the two-column layout (chat & status beside a sticky rail),
-// safe Markdown chat that follows the end with "Jump to latest", the
-// Cmd/Ctrl+Enter composer, dialog-confirmed controls and the dangerous deploy
-// badge. Screen data lives here; builders come from ./fixtures. Runs in
-// desktop/mobile x dark/light projects (playwright.config.ts).
+// supervisors, the two-column layout (Drains-first tabbed primary column with
+// Chat & wakes on demand beside a sticky rail), safe Markdown chat that
+// follows the end with "Jump to latest", the Cmd/Ctrl+Enter composer,
+// dialog-confirmed controls and the dangerous deploy badge. Screen data lives
+// here; builders come from ./fixtures. Runs in desktop/mobile x dark/light
+// projects (playwright.config.ts).
 import {
   before,
   client,
@@ -72,7 +73,8 @@ function runtime(over: Partial<SupervisorRuntimeState> = {}): SupervisorRuntimeS
     resetCounters: {},
     lastStatusSnapshot: {
       generatedAt: before(60),
-      summaryText: "tehomio/tevel  2 running · 1 attention · drain tevel-e1 5/8\ntehomio/lotan  idle",
+      summaryText:
+        "tehomio/tevel: 2 drains, 2 running, 1 attention, 1 questions\ntehomio/lotan: 2 drains, 1 running, 0 attention, 0 questions\ntehomio/shachar: 0 drains, 0 running, 0 attention, 0 questions",
       instances: [],
     },
     ...over,
@@ -116,17 +118,93 @@ function record(sent: Sent, req: MockRequest) {
   (sent[`${req.method} ${req.path}`] ??= []).push(req.body);
 }
 
-/** One managed live supervisor with a busy stream, a plain live one and a stale one. */
+/** One managed live supervisor with 3 repos (active drains + busy stream), a plain live one and a stale one. */
 function workstation(hub: HubMock): Sent {
   const sent: Sent = {};
-  hub.clients = [client({ clientId: "c01", repoName: "tehomio/tevel", repoKey: "tehomio/tevel" })];
-  hub.states = { c01: repoState({ questions: [question()] }) };
+  const tevelState = repoState({ questions: [question()] });
+  tevelState.board!.drains = [
+    {
+      id: "tevel-e1",
+      kind: "epic",
+      title: "Ingress rework",
+      status: "in_progress",
+      priority: 1,
+      rank: 0,
+      note: "",
+      total: 8,
+      closed: 5,
+      workable: 2,
+      blocked: [],
+      needsHuman: [],
+      noAuto: [],
+      pulledIn: [],
+      outside: [],
+      done: false,
+      setBy: "operator",
+      setAt: before(3_600),
+      closeout: null,
+    },
+    {
+      id: "tevel-e2",
+      kind: "epic",
+      title: "Session cookie rotation",
+      status: "in_progress",
+      priority: 2,
+      rank: 1,
+      note: "",
+      total: 5,
+      closed: 2,
+      workable: 3,
+      blocked: [],
+      needsHuman: [],
+      noAuto: [],
+      pulledIn: [],
+      outside: [],
+      done: false,
+      setBy: "operator",
+      setAt: before(1_800),
+      closeout: null,
+    },
+    {
+      id: "tevel-e0",
+      kind: "epic",
+      title: "Completed baseline",
+      status: "closed",
+      priority: 2,
+      rank: 2,
+      note: "",
+      total: 4,
+      closed: 4,
+      workable: 0,
+      blocked: [],
+      needsHuman: [],
+      noAuto: [],
+      pulledIn: [],
+      outside: [],
+      done: true,
+      setBy: "operator",
+      setAt: before(7_200),
+      closeout: null,
+    },
+  ];
+  hub.clients = [
+    client({ clientId: "c01", repoName: "tehomio/tevel", repoKey: "tehomio/tevel" }),
+    client({
+      clientId: "c02",
+      repoName: "tehomio/lotan",
+      repoKey: "tehomio/lotan",
+      mode: "worker",
+      hubRepoId: "tehomio/lotan",
+    }),
+    client({ clientId: "c03", repoName: "tehomio/shachar", repoKey: "tehomio/shachar" }),
+  ];
+  hub.states = { c01: tevelState, c03: repoState() };
   hub.supervisors = [
     supervisor({
       host: "control-01",
-      statusText: "watching tehomio/tevel",
+      statusText: "watching 3 repos",
       terminalClientId: "c01",
-      managedRepos: ["tehomio/tevel"],
+      managedRepos: ["tehomio/tevel", "tehomio/lotan", "tehomio/shachar"],
       managedRuntime: true,
       contextTokens: 61_200,
       contextHighTokens: 80_000,
@@ -151,6 +229,98 @@ function workstation(hub: HubMock): Sent {
     { event: "event", data: event({ kind: "SUPERVISOR_EVENT_KIND_MESSAGE_END", text: REPLY, at: before(90) }) },
   ]);
   hub
+    .on("GET", "/api/v1/repos", {
+      json: {
+        repos: [
+          {
+            hubRepoId: "tehomio/lotan",
+            repoName: "tehomio/lotan",
+            doltHost: "127.0.0.1",
+            doltPort: 3306,
+            doltDatabase: "lotan",
+            doltPrefix: "lotan",
+            gitRemoteUrl: "",
+            defaultBranch: "main",
+            configOverride: false,
+            updatedAt: before(15),
+            tracker: { ok: true, error: "" },
+          },
+        ],
+      },
+    })
+    .on("GET", "/api/v1/repos/tehomio%2Flotan/drains", {
+      json: {
+        hubRepoId: "tehomio/lotan",
+        drains: [
+          {
+            hubRepoId: "tehomio/lotan",
+            beadId: "lotan-e4",
+            kind: "epic",
+            rank: 0,
+            note: "",
+            setBy: "operator",
+            setAt: before(3_600),
+            allowed: [],
+            closeout: null,
+            closeoutFails: 0,
+            progress: {
+              id: "lotan-e4",
+              kind: "epic",
+              title: "Hub dispatch lease fencing",
+              status: "in_progress",
+              priority: 1,
+              rank: 0,
+              note: "",
+              total: 4,
+              closed: 3,
+              workable: 1,
+              blocked: [],
+              needsHuman: [],
+              noAuto: [],
+              pulledIn: [],
+              outside: [],
+              done: false,
+              setBy: "operator",
+              setAt: before(3_600),
+              closeout: null,
+            },
+          },
+          {
+            hubRepoId: "tehomio/lotan",
+            beadId: "lotan-e7",
+            kind: "epic",
+            rank: 1,
+            note: "",
+            setBy: "operator",
+            setAt: before(900),
+            allowed: [],
+            closeout: null,
+            closeoutFails: 0,
+            progress: {
+              id: "lotan-e7",
+              kind: "epic",
+              title: "Supervisor drain dashboard",
+              status: "in_progress",
+              priority: 2,
+              rank: 1,
+              note: "",
+              total: 6,
+              closed: 1,
+              workable: 4,
+              blocked: [],
+              needsHuman: [],
+              noAuto: [],
+              pulledIn: [],
+              outside: [],
+              done: false,
+              setBy: "operator",
+              setAt: before(900),
+              closeout: null,
+            },
+          },
+        ],
+      },
+    })
     .on("POST", "/api/v1/supervisors/sup-1/messages", (req) => {
       record(sent, req);
       return { status: 204 };
@@ -215,11 +385,54 @@ test.describe("supervisors list", () => {
 });
 
 test.describe("supervisor workstation", () => {
-  test("pairs the chat and status with a rail of context, controls and approvals", async ({ page, hub }, testInfo) => {
+  test("leads with active per-epic drains beside the rail, and opens Chat & wakes on demand", async ({ page, hub }, testInfo) => {
     workstation(hub);
     await page.goto("/supervisors/sup-1");
 
     await expect(page.getByRole("heading", { level: 1 })).toContainText("control-01");
+    await expect(page.getByRole("tab", { name: /^Drains/ })).toHaveAttribute("aria-selected", "true");
+
+    const drainsSection = page.getByRole("heading", { name: /^Active drains/ }).locator("xpath=ancestor::section[1]");
+    await expect(drainsSection.getByText("Ingress rework")).toBeVisible();
+    await expect(drainsSection.getByText("63%")).toBeVisible();
+    await expect(drainsSection.getByText("Session cookie rotation")).toBeVisible();
+    await expect(drainsSection.getByText("40%")).toBeVisible();
+    await expect(drainsSection.getByText("Hub dispatch lease fencing")).toBeVisible();
+    await expect(drainsSection.getByText("75%")).toBeVisible();
+    await expect(drainsSection.getByText("Supervisor drain dashboard")).toBeVisible();
+    await expect(drainsSection.getByText("17%")).toBeVisible();
+    await expect(drainsSection.getByText("No active drains")).toBeVisible();
+    await expect(drainsSection.getByText("Completed baseline")).toHaveCount(0);
+
+    const rail = page.getByRole("complementary", { name: "Supervisor controls" });
+    await expect(rail.getByRole("meter", { name: "Context tokens" })).toHaveAttribute("aria-valuenow", "61200");
+    const dangerous = rail.getByRole("article", { name: "Deploy tevel-d1: ingress change to prod" });
+    await expect(dangerous.getByText("dangerous", { exact: true })).toBeVisible();
+    await expect(rail.getByRole("article", { name: "Start the cache invalidation study" }).getByText("dangerous", { exact: true })).toHaveCount(0);
+    await expect(rail.getByText("sub-41")).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Active questions/ })).toContainText("1");
+
+    // Two columns on desktop (rail right of the drains workspace), one stacked column on mobile.
+    const drainsBox = (await drainsSection.boundingBox())!;
+    const railBox = (await rail.boundingBox())!;
+    if (testInfo.project.name.startsWith("desktop")) {
+      expect(railBox.x).toBeGreaterThan(drainsBox.x + drainsBox.width);
+      expect(Math.abs(railBox.y - drainsBox.y)).toBeLessThan(120);
+    } else {
+      expect(railBox.y).toBeGreaterThan(drainsBox.y + drainsBox.height);
+    }
+
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-workstation");
+    await snap(page, testInfo, "supervisor-workstation");
+    await snapViewport(page, testInfo, "supervisor-workstation-viewport");
+
+    // Opening Chat & wakes reveals the accumulated stream without losing events.
+    const chatTab = page.getByRole("tab", { name: /Chat & wakes/ });
+    await expect(chatTab).toContainText("2");
+    await chatTab.click();
+    await expect(page).toHaveURL(/\/supervisors\/sup-1\/chat$/);
+
     const chat = page.getByRole("log", { name: "Supervisor chat" });
     await expect(chat.getByText("PR #42 checks passed")).toBeVisible();
     // The reply renders as Markdown elements; its raw HTML stays text.
@@ -230,33 +443,14 @@ test.describe("supervisor workstation", () => {
     await expect(chat.locator("img")).toHaveCount(0);
     await expect(chat.getByRole("link", { name: "not a link" })).toHaveCount(0);
 
-    const rail = page.getByRole("complementary", { name: "Supervisor controls" });
-    await expect(rail.getByRole("meter", { name: "Context tokens" })).toHaveAttribute("aria-valuenow", "61200");
-    const dangerous = rail.getByRole("article", { name: "Deploy tevel-d1: ingress change to prod" });
-    await expect(dangerous.getByText("dangerous", { exact: true })).toBeVisible();
-    await expect(rail.getByRole("article", { name: "Start the cache invalidation study" }).getByText("dangerous", { exact: true })).toHaveCount(0);
-    await expect(rail.getByText("sub-41")).toBeVisible();
-    await expect(page.getByRole("heading", { name: /Active questions/ })).toContainText("1");
-
-    // Two columns on desktop (rail right of the chat), one stacked column on mobile.
-    const chatBox = (await chat.boundingBox())!;
-    const railBox = (await rail.boundingBox())!;
-    if (testInfo.project.name.startsWith("desktop")) {
-      expect(railBox.x).toBeGreaterThan(chatBox.x + chatBox.width);
-      expect(Math.abs(railBox.y - chatBox.y)).toBeLessThan(80);
-    } else {
-      expect(railBox.y).toBeGreaterThan(chatBox.y + chatBox.height);
-    }
-
     await expectNoHorizontalScroll(page);
-    await expectAccessible(page, testInfo, "supervisor-workstation");
-    await snap(page, testInfo, "supervisor-workstation");
-    await snapViewport(page, testInfo, "supervisor-workstation-viewport");
+    await expectAccessible(page, testInfo, "supervisor-workstation-chat");
+    await snap(page, testInfo, "supervisor-workstation-chat");
   });
 
   test("follows new chat at the end, offers Jump to latest when scrolled up, and sends with Cmd/Ctrl+Enter", async ({ page, hub }) => {
     const sent = workstation(hub);
-    await page.goto("/supervisors/sup-1");
+    await page.goto("/supervisors/sup-1/chat");
     const chat = page.getByRole("log", { name: "Supervisor chat" });
     await expect(chat.getByText("PR #42 checks passed")).toBeVisible();
 
@@ -313,11 +507,13 @@ test.describe("supervisor workstation", () => {
     await page.goto("/supervisors/sup-2");
 
     await expect(page.getByText(/runtime is not connected/)).toBeVisible();
-    await expect(page.getByLabel("Message to supervisor")).toBeDisabled();
     await expect(page.getByRole("button", { name: "Wake" })).toBeDisabled();
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "supervisor-stale");
     await snap(page, testInfo, "supervisor-stale");
+
+    await page.getByRole("tab", { name: /Chat & wakes/ }).click();
+    await expect(page.getByLabel("Message to supervisor")).toBeDisabled();
 
     await page.getByRole("button", { name: "Delete supervisor old-laptop" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete supervisor" }).click();

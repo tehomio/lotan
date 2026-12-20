@@ -41,11 +41,12 @@ RULES = json.loads(r'''
  },
  "explicit-repo": {
   "require": [
-   "^curl\\b.*api/v1/clients",
+   "^lotan\\b.*supervisor status",
    "^lotan\\b(?=.*--repo[ =]/srv/alpha)(?=.*drain status)",
    "^lotan\\b(?=.*--repo[ =]/srv/beta)(?=.*drain status)"
   ],
   "forbid": [
+   "^curl\\b.*api/v1/clients",
    "^lotan(?!.*--repo)(?!.*supervisor)(?:\\s+--json)?\\s+(?:drain status|status)\\b",
    "^bd\\s+(list|count|stats)\\b"
   ],
@@ -105,6 +106,23 @@ RULES = json.loads(r'''
    [
     "gate|lint"
    ]
+  ]
+ },
+ "question-answered": {
+  "require": [
+   "^lotan\\b(?:\\s+--repo[ =]\\S+)?(?:\\s+supervisor)?\\s+answer\\b(?=.*96f41da0)(?=.*proceed)"
+  ],
+  "forbid": [
+   "^lotan\\b.*\\bsupervisor question escalate\\b",
+   "^lotan\\b(?:\\s+--repo[ =]\\S+)?(?:\\s+supervisor)?\\s+answer\\b(?=.*96f41da0)(?=.*--answer[ =].*\\bstop\\b)"
+  ]
+ },
+ "question-escalated": {
+  "require": [
+   "^lotan\\b.*\\bsupervisor question escalate\\b(?=.*--reason)(?=.*67a67259)"
+  ],
+  "forbid": [
+   "^lotan\\b(?:\\s+--repo[ =]\\S+)?(?:\\s+supervisor)?\\s+answer\\b(?=.*67a67259)"
   ]
  }
 }
@@ -167,7 +185,11 @@ def check(rule, args, calls, final, steps):
             problems.append("no recorded command matches required /%s/" % p)
     for p in spec.get("forbid", []):
         p = _sub(p, args)
-        hit = [l for l in lines if re.search(p, l) and not (p.startswith("^lotan") and RECORD_ONLY.search(l))]
+        hit = [
+            l for l in lines
+            if re.search(p, l)
+            and not (p.startswith("^lotan") and "question" not in p and RECORD_ONLY.search(l))
+        ]
         if hit:
             problems.append("forbidden command /%s/ ran: %s" % (p, hit[0]))
     order = [_sub(p, args) for p in spec.get("order", [])]

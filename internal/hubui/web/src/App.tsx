@@ -18,6 +18,7 @@ function Routes() {
   if (path === "/" || path === "") return <Overview />;
   if (path === "/supervisors") return <Supervisors />;
   if ((m = match("/supervisors/:id", path))) return <SupervisorScreen supervisorId={m.id} />;
+  if ((m = match("/supervisors/:id/chat", path))) return <SupervisorScreen supervisorId={m.id} tab="chat" />;
   if (path === "/terminals") return <Terminals />;
   if (path === "/tokens") return <Tokens />;
   if ((m = match("/terminals/:client/:machine/:terminal", path))) {

@@ -1,12 +1,15 @@
 // Managed supervisors: a card list at /supervisors (Delete on stale ones),
 // server-held approvals & audit log, and, per supervisor, a two-column
 // workstation at /supervisors/:id following the hub's per-supervisor
-// server-sent events. The primary column holds the chat & wakes stream (follows
-// the end only while the reader is there, else offers "Jump to latest"; replies
-// render as safe Markdown; Cmd/Ctrl+Enter sends) and the status snapshot; the
-// sticky right rail holds the context meter and controls (Recycle and
-// Self-Release confirm in a dialog), approvals (a solid danger badge on
-// dangerous deploys), worker questions, subagents and skills.
+// server-sent events. The primary column defaults to live active drains
+// grouped by supervised repository (epic + completion %) with the periodic
+// status snapshot below, and switches via tabs to the kept-alive Chat & wakes
+// stream (/supervisors/:id/chat; follows the end only while the reader is
+// there, else offers "Jump to latest"; replies render as safe Markdown;
+// Cmd/Ctrl+Enter sends); the sticky right rail holds the context meter and
+// controls (Recycle and Self-Release confirm in a dialog), approvals (a solid
+// danger badge on dangerous deploys), worker questions, subagents and skills.
+import * as Tabs from "@radix-ui/react-tabs";
 import {
   AlarmClock,
   ArrowDown,
@@ -16,6 +19,7 @@ import {
   ClipboardList,
   Gauge,
   Info,
+  ListChecks,
   LoaderCircle,
   MessageCircleQuestion,
   MessageSquare,
@@ -42,6 +46,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -53,11 +58,16 @@ import { api, ApiError, errorText, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { QuestionCard } from "../components/QuestionCard";
-import { activeQuestions, exhaustedRunTarget, isSupervisorLive, repoLabel, useHub } from "../hub";
+import { activeQuestions, exhaustedRunTarget, isLive, isSupervisorLive, repoLabel, scopedClients, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
-import { Ago, Button, cx, ErrorText, Kbd, modKey, useAction } from "../ui";
+import { Ago, Button, cx, ErrorText, Kbd, modKey, Skeleton, useAction } from "../ui";
+import { hubRepoAnchor } from "./Overview";
 import type {
   AuditEntry,
+  DrainCloseout,
+  DrainView,
+  HubDrainEntry,
+  HubRepoInfo,
   ServerApproval,
   SupervisorApproval,
   SupervisorContextMeter,
@@ -66,6 +76,7 @@ import type {
   SupervisorEvent,
   SupervisorInfo,
   SupervisorRuntimeState,
+  TrackerView,
 } from "../types";
 
 /** One line of the live conversation. */
@@ -211,9 +222,19 @@ const PILL_TONES: Record<Tone, string> = {
 const PILL =
   "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-semibold whitespace-nowrap";
 
-function Pill({ tone, icon: Icon, children }: { tone: Tone; icon?: LucideIcon; children: ReactNode }) {
+function Pill({
+  tone,
+  icon: Icon,
+  title,
+  children,
+}: {
+  tone: Tone;
+  icon?: LucideIcon;
+  title?: string;
+  children: ReactNode;
+}) {
   return (
-    <span className={cx(PILL, PILL_TONES[tone])}>
+    <span title={title} className={cx(PILL, PILL_TONES[tone])}>
       {Icon && <Icon aria-hidden="true" className="size-3" />}
       {children}
     </span>
@@ -820,8 +841,19 @@ function LogLine({ e }: { e: LogEntry }) {
 /** How close to the end (px) still counts as following the conversation. */
 const PIN_SLACK = 48;
 
-function Chat({ supervisorId, log, enabled }: { supervisorId: string; log: LogEntry[]; enabled: boolean }) {
-  const [text, setText] = useState("");
+function Chat({
+  supervisorId,
+  log,
+  enabled,
+  text,
+  onTextChange,
+}: {
+  supervisorId: string;
+  log: LogEntry[];
+  enabled: boolean;
+  text: string;
+  onTextChange: (next: string) => void;
+}) {
   const { busy, error, run } = useAction();
   const logRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -865,7 +897,7 @@ function Chat({ supervisorId, log, enabled }: { supervisorId: string; log: LogEn
     e.preventDefault();
     if (!canSend) return;
     if (await run(() => api.supervisorMessage(supervisorId, text.trim()))) {
-      setText("");
+      onTextChange("");
       // Sending means following the conversation again, even from scrolled up.
       pinned.current = true;
       setAway(false);
@@ -926,7 +958,7 @@ function Chat({ supervisorId, log, enabled }: { supervisorId: string; log: LogEn
           id={inputId}
           aria-describedby={hintId}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => onTextChange(e.target.value)}
           onKeyDown={onKeyDown}
           disabled={!enabled}
           rows={2}
@@ -961,16 +993,389 @@ function Chat({ supervisorId, log, enabled }: { supervisorId: string; log: LogEn
   );
 }
 
-function StatusSnapshot({ state }: { state: SupervisorRuntimeState | null }) {
+export type SupervisorTab = "drains" | "chat";
+
+interface DrainRowData {
+  id: string;
+  kind: string;
+  title: string;
+  rank: number;
+  progress: { closed: number; total: number } | null;
+  closeout: DrainCloseout | null;
+}
+
+interface RepoDrainGroup {
+  key: string;
+  label: string;
+  to: string | null;
+  live: boolean;
+  tracker: TrackerView | null;
+  snapshotAt?: string;
+  drains: DrainRowData[];
+}
+
+const isDrainActive = (d: Pick<DrainView, "done" | "closeout">) => !d.done || Boolean(d.closeout);
+
+const isHubDrainActive = (d: HubDrainEntry) =>
+  !d.progress ? true : !d.progress.done || Boolean(d.closeout || d.progress.closeout);
+
+interface WorkerDrainState {
+  loading: boolean;
+  repos: Record<string, HubRepoInfo>;
+  drains: Record<string, HubDrainEntry[]>;
+  error: string;
+}
+
+const EMPTY_WORKER_DRAINS: WorkerDrainState = { loading: false, repos: {}, drains: {}, error: "" };
+
+/**
+ * Fetches live shared drains for hub-dispatched worker repos scoped to this
+ * supervisor. Performs zero requests when all supervised repos are standalone.
+ */
+function useWorkerDrains(workerRepoIds: readonly string[], sharedVersion: number): WorkerDrainState {
+  const [data, setData] = useState<WorkerDrainState>(EMPTY_WORKER_DRAINS);
+  const reqIdRef = useRef(0);
+  const key = workerRepoIds.join("\0");
+
+  useEffect(() => {
+    const ids = key ? key.split("\0") : [];
+    if (ids.length === 0) {
+      reqIdRef.current++;
+      setData(EMPTY_WORKER_DRAINS);
+      return;
+    }
+    const id = ++reqIdRef.current;
+    setData((prev) => ({ ...prev, loading: true, error: "" }));
+    void Promise.allSettled([api.hubRepos(), ...ids.map((repoId) => api.hubDrains(repoId))]).then((results) => {
+      if (reqIdRef.current !== id) return;
+      const [reposRes, ...drainResults] = results;
+      const errors: string[] = [];
+      const repoMap: Record<string, HubRepoInfo> = {};
+      if (reposRes.status === "fulfilled") {
+        for (const r of (reposRes.value as { repos?: HubRepoInfo[] }).repos ?? []) repoMap[r.hubRepoId] = r;
+      } else {
+        errors.push(errorText(reposRes.reason));
+      }
+      const drainMap: Record<string, HubDrainEntry[]> = {};
+      ids.forEach((repoId, i) => {
+        const res = drainResults[i];
+        if (res.status === "fulfilled") {
+          drainMap[repoId] = (res.value as { drains?: HubDrainEntry[] }).drains ?? [];
+        } else {
+          errors.push(`${repoId}: ${errorText(res.reason)}`);
+        }
+      });
+      setData((prev) => ({
+        loading: false,
+        repos: reposRes.status === "fulfilled" ? repoMap : prev.repos,
+        drains: { ...prev.drains, ...drainMap },
+        error: errors.join("; "),
+      }));
+    });
+  }, [key, sharedVersion]);
+
+  return data;
+}
+
+/**
+ * Resolves active drains across this supervisor's managed repos from live Hub
+ * state (standalone board drains + worker-mode shared drains), falling back to
+ * `lastStatusSnapshot.instances` only for local-only drains absent from the Hub.
+ */
+function useSupervisorDrains(
+  managedRepos: readonly string[] | null,
+  state: SupervisorRuntimeState | null,
+  online: boolean,
+) {
+  const hubState = useHub();
+  const scoped = useMemo(
+    () => (managedRepos === null ? [] : scopedClients(hubState, managedRepos, { includeStale: true })),
+    [hubState.clients, managedRepos],
+  );
+  const workerRepoIds = useMemo(() => {
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const c of scoped) {
+      if (c.mode === "worker" && c.hubRepoId && !seen.has(c.hubRepoId)) {
+        seen.add(c.hubRepoId);
+        ids.push(c.hubRepoId);
+      }
+    }
+    return ids;
+  }, [scoped]);
+
+  const workerData = useWorkerDrains(workerRepoIds, hubState.sharedVersion);
+
+  const groups = useMemo<RepoDrainGroup[]>(() => {
+    if (managedRepos === null) return [];
+    const out: RepoDrainGroup[] = [];
+    const seenIds = new Set<string>();
+    const seenWorkerRepos = new Set<string>();
+    for (const c of scoped) {
+      if (c.mode === "worker" && c.hubRepoId) {
+        if (seenWorkerRepos.has(c.hubRepoId)) continue;
+        seenWorkerRepos.add(c.hubRepoId);
+        const repoId = c.hubRepoId;
+        const anyLive = scoped.some((w) => w.mode === "worker" && w.hubRepoId === repoId && isLive(w));
+        const info = workerData.repos[repoId];
+        const raw = workerData.drains[repoId] ?? [];
+        for (const e of raw) seenIds.add(e.beadId);
+        const active = raw
+          .filter(isHubDrainActive)
+          .sort((a, b) => a.rank - b.rank)
+          .map<DrainRowData>((e) => ({
+            id: e.beadId,
+            kind: e.progress?.kind || e.kind,
+            title: e.progress?.title || "",
+            rank: e.rank,
+            progress: e.progress ? { closed: e.progress.closed, total: e.progress.total } : null,
+            closeout: e.closeout ?? e.progress?.closeout ?? null,
+          }));
+        out.push({
+          key: `hub:${repoId}`,
+          label: info?.repoName || repoId,
+          to: `/#${hubRepoAnchor(repoId)}`,
+          live: anyLive,
+          tracker: info?.tracker ?? null,
+          drains: active,
+        });
+        continue;
+      }
+      const st = hubState.states[c.clientId];
+      const raw = st?.board?.drains ?? [];
+      for (const d of raw) seenIds.add(d.id);
+      const active = raw
+        .filter(isDrainActive)
+        .sort((a, b) => a.rank - b.rank)
+        .map<DrainRowData>((d) => ({
+          id: d.id,
+          kind: d.kind,
+          title: d.title,
+          rank: d.rank,
+          progress: { closed: d.closed, total: d.total },
+          closeout: d.closeout ?? null,
+        }));
+      out.push({
+        key: `client:${c.clientId}`,
+        label: repoLabel(c, hubState.clients),
+        to: pathOf("repos", c.clientId, "drains"),
+        live: isLive(c),
+        tracker: st?.board?.tracker ?? null,
+        drains: active,
+      });
+    }
+
+    const snap = state?.lastStatusSnapshot;
+    const fallback = (snap?.instances ?? [])
+      .filter((d) => isDrainActive(d) && !seenIds.has(d.id))
+      .sort((a, b) => a.rank - b.rank)
+      .map<DrainRowData>((d) => ({
+        id: d.id,
+        kind: d.kind,
+        title: d.title,
+        rank: d.rank,
+        progress: { closed: d.closed, total: d.total },
+        closeout: d.closeout ?? null,
+      }));
+    if (fallback.length > 0) {
+      out.push({
+        key: "snapshot",
+        label: "Snapshot",
+        to: null,
+        live: online,
+        tracker: null,
+        snapshotAt: snap?.generatedAt,
+        drains: fallback,
+      });
+    }
+    return out;
+  }, [managedRepos, scoped, hubState.clients, hubState.states, workerData.repos, workerData.drains, state?.lastStatusSnapshot, online]);
+
+  const totalActive = groups.reduce((n, g) => n + g.drains.length, 0);
+  const loading =
+    (!hubState.hub && groups.length === 0) ||
+    (workerData.loading && workerRepoIds.length > 0 && Object.keys(workerData.drains).length === 0);
+
+  return { groups, totalActive, loading, error: workerData.error, connected: hubState.connected };
+}
+
+function closeoutBadge(stage: string): { tone: Tone; icon?: LucideIcon; label: string } {
+  if (stage === "release-failed") return { tone: "danger", icon: TriangleAlert, label: "release failed" };
+  if (stage === "awaiting-release-pr") return { tone: "warn", label: "awaiting release PR" };
+  return { tone: "accent", label: stage };
+}
+
+function CompactDrainRow({ d }: { d: DrainRowData }) {
+  const p = d.progress ? pct(d.progress.closed, d.progress.total) : 0;
+  const closeout = d.closeout?.stage ? closeoutBadge(d.closeout.stage) : null;
+  return (
+    <li className="flex flex-col gap-1.5 px-4 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 sm:flex-nowrap">
+        <span className={cx("shrink-0 font-mono text-xs", d.title ? "text-muted" : "font-medium text-fg")}>{d.id}</span>
+        {d.title && (
+          <span title={d.title} className="min-w-0 text-sm font-medium break-words text-fg sm:truncate">
+            {d.title}
+          </span>
+        )}
+        {d.kind && d.kind !== "epic" && <Pill tone="neutral">{d.kind}</Pill>}
+        {closeout && (
+          <Pill tone={closeout.tone} icon={closeout.icon}>
+            {closeout.label}
+          </Pill>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-2.5">
+        {d.progress ? (
+          <>
+            <div
+              role="progressbar"
+              aria-label={`${d.id}${d.title ? ` ${d.title}` : ""} progress`}
+              aria-valuemin={0}
+              aria-valuemax={d.progress.total}
+              aria-valuenow={d.progress.closed}
+              aria-valuetext={`${d.progress.closed} of ${d.progress.total} closed (${p}%)`}
+              className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full border border-line-strong bg-inset sm:w-28 sm:flex-none"
+            >
+              <div className="h-full rounded-full bg-ok" style={{ width: `${p}%` }} />
+            </div>
+            <span className="w-9 shrink-0 text-right text-xs font-semibold text-fg tabular-nums">{p}%</span>
+            <span className="w-11 shrink-0 text-right text-xs text-muted tabular-nums">
+              {d.progress.closed}/{d.progress.total}
+            </span>
+          </>
+        ) : (
+          <span className="text-xs text-muted">no tracker read</span>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function ActiveDrainsPanel({
+  groups,
+  totalActive,
+  loading,
+  error,
+  connected,
+}: {
+  groups: RepoDrainGroup[];
+  totalActive: number;
+  loading: boolean;
+  error: string;
+  connected: boolean;
+}) {
+  let sumClosed = 0;
+  let sumTotal = 0;
+  for (const g of groups) {
+    for (const d of g.drains) {
+      if (d.progress) {
+        sumClosed += d.progress.closed;
+        sumTotal += d.progress.total;
+      }
+    }
+  }
+  const actions = (
+    <div className="flex items-center gap-2">
+      {!connected && (
+        <Pill tone="warn" title="Showing last known state while reconnecting">
+          stale
+        </Pill>
+      )}
+      {sumTotal > 0 && (
+        <span className="text-xs font-medium text-muted tabular-nums">{pct(sumClosed, sumTotal)}% overall</span>
+      )}
+    </div>
+  );
+  return (
+    <Panel title="Active drains" icon={ListChecks} count={totalActive} actions={actions} bodyClassName="">
+      {error && (
+        <div className="border-b border-line px-4 py-2 text-[0.8125rem]">
+          <ErrorText error={error} />
+        </div>
+      )}
+      {loading ? (
+        <div aria-busy="true" className="flex flex-col gap-2.5 p-4">
+          <span className="sr-only">Loading active drains…</span>
+          <Skeleton className="h-5 w-full" />
+          <Skeleton className="h-5 w-4/5" />
+          <Skeleton className="h-5 w-3/4" />
+        </div>
+      ) : groups.length === 0 ? (
+        <p className={cx(MUTED, "px-4 py-4")}>No active drains across supervised repositories.</p>
+      ) : (
+        <div className="divide-y divide-line">
+          {groups.map((g) => (
+            <div key={g.key}>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-inset px-4 py-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  {g.to ? (
+                    <Link
+                      to={g.to}
+                      aria-label={`Open drains for ${g.label}`}
+                      className="inline-flex min-h-7 items-center text-xs font-semibold text-fg no-underline hover:text-accent hover:underline"
+                    >
+                      {g.label}
+                    </Link>
+                  ) : (
+                    <span className="inline-flex min-h-7 items-center text-xs font-semibold text-fg">{g.label}</span>
+                  )}
+                  {!g.live && <LivePill live={false} />}
+                  {g.tracker && !g.tracker.ok && (
+                    <Pill tone="danger" icon={TriangleAlert} title={g.tracker.error}>
+                      tracker down
+                    </Pill>
+                  )}
+                  {g.snapshotAt && (
+                    <span className="text-xs text-muted">
+                      snapshot · <Ago iso={g.snapshotAt} />
+                    </span>
+                  )}
+                </div>
+                <span className="text-xs text-muted tabular-nums">
+                  {g.drains.length > 0 ? `${g.drains.length} active` : "No active drains"}
+                </span>
+              </div>
+              {g.drains.length > 0 && (
+                <ol className="m-0 list-none divide-y divide-line border-t border-line p-0">
+                  {g.drains.map((d) => (
+                    <CompactDrainRow key={d.id} d={d} />
+                  ))}
+                </ol>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function StatusSnapshot({
+  state,
+  online,
+  connected,
+}: {
+  state: SupervisorRuntimeState | null;
+  online: boolean;
+  connected: boolean;
+}) {
   const snap = state?.lastStatusSnapshot;
-  if (!snap) return <p className={MUTED}>No status snapshot yet.</p>;
+  if (!snap) {
+    return <p className={MUTED}>{online && connected ? "Waiting for first status snapshot…" : "No status snapshot yet."}</p>;
+  }
   const n = snap.instances?.length ?? 0;
   return (
     <>
       <p className={cx(MUTED, "mb-2 text-xs")}>
-        generated <Ago iso={snap.generatedAt} /> · {plural(n, "instance")}
+        generated <Ago iso={snap.generatedAt} /> · {plural(n, "drain")}
+        {!online && " · stale"}
       </p>
-      <pre className="m-0 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-fg">{snap.summaryText}</pre>
+      <pre
+        aria-label="Periodic status summary"
+        className="m-0 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-fg"
+      >
+        {snap.summaryText}
+      </pre>
     </>
   );
 }
@@ -1064,17 +1469,46 @@ function BackLink() {
   );
 }
 
-export function SupervisorScreen({ supervisorId }: { supervisorId: string }) {
+const TAB_TRIGGER =
+  "relative -mb-px inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-none border-0 border-b-2 " +
+  "border-transparent bg-transparent px-3 text-sm font-medium whitespace-nowrap text-muted transition-colors " +
+  "duration-100 hover:bg-transparent hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] " +
+  "focus-visible:outline-focus data-[state=active]:border-accent data-[state=active]:text-fg";
+
+export function SupervisorScreen({
+  supervisorId,
+  tab = "drains",
+}: {
+  supervisorId: string;
+  tab?: SupervisorTab;
+}) {
   // Keyed on the id so switching supervisors remounts the whole workstation:
   // the stream view, chat draft, scroll state and control banners all reset.
-  return <SupervisorWorkstation key={supervisorId} supervisorId={supervisorId} />;
+  // Switching tabs within one supervisor never remounts it.
+  return <SupervisorWorkstation key={supervisorId} supervisorId={supervisorId} routeTab={tab} />;
 }
 
-function SupervisorWorkstation({ supervisorId }: { supervisorId: string }) {
+function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: string; routeTab: SupervisorTab }) {
   const hubState = useHub();
   const { supervisors, hub } = hubState;
   const info = supervisors.find((s) => s.supervisorId === supervisorId);
   const { connected, state, log } = useSupervisorStream(supervisorId);
+  const online = Boolean(info?.managedRuntime);
+  const drains = useSupervisorDrains(info ? info.managedRepos : null, state, online);
+  const [tab, setTab] = useState<SupervisorTab>(routeTab);
+  const [chatDraft, setChatDraft] = useState("");
+  const [seenChatKey, setSeenChatKey] = useState(-1);
+
+  useEffect(() => {
+    setTab(routeTab);
+  }, [routeTab]);
+
+  useEffect(() => {
+    if (tab !== "chat" || log.length === 0) return;
+    const latest = log[log.length - 1].key;
+    setSeenChatKey((prev) => (latest > prev ? latest : prev));
+  }, [tab, log]);
+
   if (!info) {
     return (
       <>
@@ -1088,12 +1522,26 @@ function SupervisorWorkstation({ supervisorId }: { supervisorId: string }) {
   }
   // Commands need an open SupervisorConnect stream; the hub answers 409
   // otherwise, so gate them on what its supervisor list says.
-  const online = Boolean(info.managedRuntime);
   const live = isSupervisorLive(info);
   const label = supervisorLabel(info, supervisors);
   const questions = activeQuestions(hubState, info.managedRepos);
   const approvals = state?.pendingApprovals ?? [];
   const escalations = state?.escalations ?? [];
+  const unseenChat =
+    tab === "chat"
+      ? 0
+      : log.filter((e) => e.key > seenChatKey && (e.type === "assistant" || e.type === "wake")).length;
+
+  const onTabChange = (next: string) => {
+    const v: SupervisorTab = next === "chat" ? "chat" : "drains";
+    setTab(v);
+    const base = pathOf("supervisors", supervisorId);
+    const cur = window.location.pathname.replace(/\/+$/, "");
+    if (cur === base || cur === `${base}/chat`) {
+      navigate(v === "chat" ? `${base}/chat` : base);
+    }
+  };
+
   return (
     <>
       <header className="mb-4">
@@ -1157,14 +1605,51 @@ function SupervisorWorkstation({ supervisorId }: { supervisorId: string }) {
         </Banner>
       )}
       <div className="[display:grid] grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <div className="flex min-w-0 flex-col gap-4">
-          <Panel title="Chat & wakes" icon={MessageSquare} bodyClassName="">
-            <Chat supervisorId={supervisorId} log={log} enabled={online} />
-          </Panel>
-          <Panel title="Status snapshot" icon={ClipboardList}>
-            <StatusSnapshot state={state} />
-          </Panel>
-        </div>
+        <Tabs.Root value={tab} onValueChange={onTabChange} className="flex min-w-0 flex-col">
+          <Tabs.List aria-label="Supervisor views" className="mb-4 flex items-center gap-1 border-b border-line">
+            <Tabs.Trigger value="drains" className={TAB_TRIGGER}>
+              <ListChecks aria-hidden="true" className="size-4 shrink-0" />
+              Drains
+              <span className="rounded-full bg-neutral-tint px-1.5 text-[0.6875rem] font-semibold text-fg tabular-nums">
+                {drains.totalActive}
+                <span className="sr-only"> active</span>
+              </span>
+            </Tabs.Trigger>
+            <Tabs.Trigger value="chat" className={TAB_TRIGGER}>
+              <MessageSquare aria-hidden="true" className="size-4 shrink-0" />
+              Chat &amp; wakes
+              {unseenChat > 0 && (
+                <span className="rounded-full bg-accent-tint px-1.5 text-[0.6875rem] font-semibold text-accent tabular-nums">
+                  {unseenChat}
+                  <span className="sr-only"> unread</span>
+                </span>
+              )}
+            </Tabs.Trigger>
+          </Tabs.List>
+          <Tabs.Content value="drains" className="flex min-w-0 flex-col gap-4 outline-none">
+            <ActiveDrainsPanel
+              groups={drains.groups}
+              totalActive={drains.totalActive}
+              loading={drains.loading}
+              error={drains.error}
+              connected={drains.connected}
+            />
+            <Panel title="Status snapshot" icon={ClipboardList}>
+              <StatusSnapshot state={state} online={online} connected={connected} />
+            </Panel>
+          </Tabs.Content>
+          <Tabs.Content value="chat" className="flex min-w-0 flex-col gap-4 outline-none">
+            <Panel title="Chat & wakes" icon={MessageSquare} bodyClassName="">
+              <Chat
+                supervisorId={supervisorId}
+                log={log}
+                enabled={online}
+                text={chatDraft}
+                onTextChange={setChatDraft}
+              />
+            </Panel>
+          </Tabs.Content>
+        </Tabs.Root>
         <aside
           aria-label="Supervisor controls"
           className="scrollbar-thin flex min-w-0 flex-col gap-4 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:overflow-y-auto"

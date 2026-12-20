@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -28,11 +29,29 @@ func TestSupervisorQuestionEscalate(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Plain escalation without --reason or --json keeps plain-text output and omits reason.
 	if code, out, errOut := runCapture(t, "supervisor", "question", "escalate", "q1"); code != exitOK || out != "escalated q1\n" {
-		t.Fatalf("escalate = %d out=%q stderr=%q", code, out, errOut)
+		t.Fatalf("plain escalate = %d out=%q stderr=%q", code, out, errOut)
 	}
-	if st, err := store.Load(); err != nil || !st.PromptPanes[key].Escalated {
-		t.Fatalf("record after escalate = %+v (err %v), want escalated", st.PromptPanes[key], err)
+	if st, err := store.Load(); err != nil || !st.PromptPanes[key].Escalated || st.PromptPanes[key].EscalationReason != "" {
+		t.Fatalf("record after plain escalate = %+v (err %v), want escalated without reason", st.PromptPanes[key], err)
+	}
+
+	// --reason is scrubbed, trimmed, and bounded at persistence and --json output.
+	dirtyReason := "  needs \x1b[31mhardware\x07\nmove " + strings.Repeat("x", 600) + "  "
+	if code, out, errOut := runCapture(t, "supervisor", "question", "escalate", "--reason", dirtyReason, "--json", "q1"); code != exitOK {
+		t.Fatalf("escalate = %d out=%q stderr=%q", code, out, errOut)
+	} else {
+		var doc supervisorQuestionDocument
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("decode escalate json: %v (%q)", err, out)
+		}
+		if doc.QuestionID != "q1" || strings.ContainsAny(doc.Reason, "\x1b\x07\n\r") || !strings.HasPrefix(doc.Reason, "needs ") || !strings.Contains(doc.Reason, "hardware move") || len(doc.Reason) > 512 {
+			t.Fatalf("doc = %+v, want q1 with scrubbed single-line bounded reason", doc)
+		}
+	}
+	if st, err := store.Load(); err != nil || !st.PromptPanes[key].Escalated || strings.ContainsAny(st.PromptPanes[key].EscalationReason, "\x1b\x07\n\r") || !strings.HasPrefix(st.PromptPanes[key].EscalationReason, "needs ") || len(st.PromptPanes[key].EscalationReason) > 512 {
+		t.Fatalf("record after escalate = %+v (err %v), want escalated with scrubbed single-line bounded reason", st.PromptPanes[key], err)
 	}
 
 	if code, _, errOut := runCapture(t, "supervisor", "question", "escalate", "q9"); code != exitError || !strings.Contains(errOut, "q9 is not pending") {

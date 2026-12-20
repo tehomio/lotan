@@ -278,6 +278,19 @@ func TestJudgeSeesOnlyTheBlindRecord(t *testing.T) {
 	if j := Judge(context.Background(), judge, "judge-model", time.Minute, req); j.Status != StatusInvalid || len(judge.calls) != 1 {
 		t.Errorf("a rubric off its frozen digest must not be judged: %+v", j)
 	}
+
+	// Judge replies that echo rubric criterion metadata from the prompt are valid
+	// and preserve reason and failing_step; arbitrary unknown fields are rejected.
+	req.RubricDigest = RubricDigest(rubric)
+	echoJudge := &funcRunner{reply: `{"criteria":[{"id":"cause","pillar":"outcome","description":"Names the cause.","weight":1,"score":1,"pass":true,"reason":"mapped ok","failing_step":2}],"overall_score":1,"pass":true}`}
+	if j := Judge(context.Background(), echoJudge, "judge-model", time.Minute, req); j.Status != StatusOK || !j.Pass || j.Score != 1 ||
+		len(j.Criteria) != 1 || j.Criteria[0].Reason != "mapped ok" || j.Criteria[0].FailingStep == nil || *j.Criteria[0].FailingStep != 2 {
+		t.Errorf("judge reply echoing criterion metadata = %+v, want ok with reason and failing_step=2", j)
+	}
+	bogusJudge := &funcRunner{reply: `{"criteria":[{"id":"cause","bogus":1,"score":1,"pass":true,"reason":"ok","failing_step":null}],"overall_score":1,"pass":true}`}
+	if j := Judge(context.Background(), bogusJudge, "judge-model", time.Minute, req); j.Status != StatusInvalid {
+		t.Errorf("judge reply with unknown field = %+v, want invalid", j)
+	}
 }
 
 // subreaperHarness runs one detaching trial in a separate process, so the

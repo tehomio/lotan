@@ -32,6 +32,9 @@ var ErrPromptListUnsupported = errors.New("supervisor prompt panes cannot be lis
 type PendingQuestion struct {
 	RepoID, RepoRoot, ClientID, RunID, BeadID, QuestionID, Question, AskedBy string
 	Options                                                                  []string
+	// EscalationReason is the supervisor LLM's brief reason for handing the
+	// question to the operator, when set by `supervisor question escalate --reason`.
+	EscalationReason string
 }
 
 // PendingQuestionSource lists the pending questions. An error means the set
@@ -105,6 +108,9 @@ type PromptPaneRecord struct {
 	// Escalated is set by `supervisor question escalate`: the supervisor
 	// hands the question to the operator, so its pane opens now.
 	Escalated bool `json:"escalated,omitempty"`
+	// EscalationReason is the optional reason passed to
+	// `supervisor question escalate --reason`, shown in the operator prompt pane.
+	EscalationReason string `json:"escalation_reason,omitempty"`
 }
 
 // QuestionPromptKey is the prompt key of a question.
@@ -191,7 +197,7 @@ func (r *Runner) promptPass(ctx context.Context) {
 		case pending && !isTracked:
 			// A pane from an earlier run (or a crash before its record was
 			// saved): adopt it instead of launching another.
-			if _, err := writePromptFile(r.cfg.Store.home, key, r.promptText(item)); err != nil {
+			if _, err := writePromptFile(r.cfg.Store.home, key, r.promptText(item, rec)); err != nil {
 				r.cfg.Logf("prompt panes: %s: write prompt file: %s", key, scrubbedHarnessError(err.Error()))
 			}
 			_ = r.savePromptRecord(tracked, PromptPaneRecord{Key: key, PaneID: pane, Kind: item.kind, LaunchedAt: r.clock.Now().UTC(), Spawns: 1})
@@ -287,7 +293,7 @@ func (r *Runner) launchPrompt(ctx context.Context, tracked map[string]PromptPane
 	rec.Spawns++
 	rec.PaneID = ""
 	rec.LaunchedAt = r.clock.Now().UTC()
-	path, err := writePromptFile(r.cfg.Store.home, key, r.promptText(item))
+	path, err := writePromptFile(r.cfg.Store.home, key, r.promptText(item, rec))
 	if err == nil {
 		launch := BuildPromptLaunch(r.cfg.SupervisorID, pc, r.promptEnviron(), key, item.name, path)
 		rec.PaneID, err = pc.Launcher.Launch(ctx, launch)
@@ -304,8 +310,14 @@ func (r *Runner) launchPrompt(ctx context.Context, tracked map[string]PromptPane
 	_ = r.savePromptRecord(tracked, rec)
 }
 
-func (r *Runner) promptText(item promptItem) string {
-	return BuildPromptText(r.cfg.SupervisorID, r.cfg.Prompts, item.q, item.a)
+func (r *Runner) promptText(item promptItem, rec PromptPaneRecord) string {
+	q := item.q
+	if q != nil && rec.EscalationReason != "" {
+		qc := *q
+		qc.EscalationReason = rec.EscalationReason
+		q = &qc
+	}
+	return BuildPromptText(r.cfg.SupervisorID, r.cfg.Prompts, q, item.a)
 }
 
 // promptEnviron is the environment whose credential names a prompt pane
@@ -328,6 +340,9 @@ func (r *Runner) savePromptRecord(tracked map[string]PromptPaneRecord, rec Promp
 		// must survive the runner's write.
 		if old, ok := s.PromptPanes[rec.Key]; ok && old.Escalated {
 			rec.Escalated = true
+			if rec.EscalationReason == "" {
+				rec.EscalationReason = old.EscalationReason
+			}
 		}
 		s.PromptPanes[rec.Key] = rec
 	})
