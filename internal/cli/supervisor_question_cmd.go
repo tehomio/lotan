@@ -24,12 +24,13 @@ type supervisorQuestionDocument struct {
 	Schema     string   `json:"schema"`
 	Verb       string   `json:"verb"`
 	QuestionID string   `json:"question_id"`
+	Reason     string   `json:"reason,omitempty"`
 	Keys       []string `json:"prompt_keys"`
 }
 
 // supervisorQuestionUsage prints the question verbs' synopsis.
 func supervisorQuestionUsage(w io.Writer) {
-	_, _ = fmt.Fprintf(w, "usage: %s supervisor question escalate [--json] QUESTION_ID\n", config.Program)
+	_, _ = fmt.Fprintf(w, "usage: %s supervisor question escalate [--reason TEXT] [--json] QUESTION_ID\n", config.Program)
 }
 
 // runSupervisorQuestion implements `supervisor question escalate`: the
@@ -52,9 +53,13 @@ func runSupervisorQuestion(argv []string, opts options, stdout, stderr io.Writer
 	if verb != "escalate" {
 		return refuseUsage(stderr, fmt.Sprintf("unknown supervisor question verb %q (want escalate)", verb), supervisorQuestionUsage)
 	}
-	asJSON := opts.json
+	var (
+		asJSON = opts.json
+		reason string
+	)
 	fset := newSubcommandFlags(supervisorSubcommand + " " + supervisorQuestionVerb + " " + verb)
 	fset.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
+	fset.StringVar(&reason, "reason", "", "brief reason the operator is needed (shown in the prompt pane)")
 	if code, ok := parseSubcommand(fset, rest, supervisorQuestionUsage, stdout, stderr); !ok {
 		return code
 	}
@@ -70,14 +75,14 @@ func runSupervisorQuestion(argv []string, opts options, stdout, stderr io.Writer
 	if err != nil {
 		return fail("%v", err)
 	}
-	recs, err := supervisorrun.EscalateQuestion(context.Background(), supervisorrun.NewStore(home), id)
+	recs, err := supervisorrun.EscalateQuestion(context.Background(), supervisorrun.NewStore(home), id, reason)
 	switch {
 	case errors.Is(err, supervisorrun.ErrUnknownQuestion):
 		return fail("question %s is not pending on this supervisor (already answered, or not yet seen)", id)
 	case err != nil:
 		return fail("%v", err)
 	}
-	doc := supervisorQuestionDocument{Schema: supervisorQuestionSchema, Verb: verb, QuestionID: id, Keys: make([]string, len(recs))}
+	doc := supervisorQuestionDocument{Schema: supervisorQuestionSchema, Verb: verb, QuestionID: id, Reason: recs[0].EscalationReason, Keys: make([]string, len(recs))}
 	for i, r := range recs {
 		doc.Keys[i] = r.Key
 	}

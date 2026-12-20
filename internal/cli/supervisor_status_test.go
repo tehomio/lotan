@@ -104,6 +104,25 @@ func TestStatusCollectorKeysAnomaliesPerCondition(t *testing.T) {
 	if err != nil || !slices.Equal(anomalyKeys(again), want) {
 		t.Errorf("second pass keys = %v (err %v), want the same %v", anomalyKeys(again), err, want)
 	}
+
+	// When prompt panes own first-line question triage, status:question:* wakes
+	// are suppressed while other anomalies and the question count stay intact.
+	c.skipQuestionAnomalies = true
+	triaged, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWithoutQ := []string{
+		"status:closeout:alpha:d-1",
+		"status:parked:alpha:run-3",
+		"status:sched:alpha",
+	}
+	if got := anomalyKeys(triaged); !slices.Equal(got, wantWithoutQ) {
+		t.Fatalf("triaged anomaly keys = %v, want %v", got, wantWithoutQ)
+	}
+	if !strings.Contains(triaged.SummaryText, "1 questions") {
+		t.Errorf("SummaryText = %q, want question count preserved", triaged.SummaryText)
+	}
 }
 
 func TestStatusCollectorReadsHubStateForClientsAndFallsBackLocally(t *testing.T) {

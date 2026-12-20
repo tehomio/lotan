@@ -77,7 +77,7 @@ func BuildPromptText(supervisorID string, pc PromptConfig, q *PendingQuestion, a
 	fmt.Fprintf(&head, "You are a lotan interactive prompt for supervisor %s.\n\n", f(supervisorID))
 	switch {
 	case q != nil:
-		head.WriteString("A lotan worker is waiting on the question below. Use the ask_user_question tool to put it to the operator: offer the numbered options, and also allow a free-text answer.\n\n")
+		head.WriteString("A lotan worker is waiting on the question below. Use the ask_user_question tool to put it to the operator: offer the numbered options, and also allow a free-text answer. If a supervisor escalation reason is shown below, include it so the operator knows why the supervisor escalated it.\n\n")
 		repo := q.RepoRoot
 		if repo == "" {
 			repo = q.ClientID
@@ -85,6 +85,9 @@ func BuildPromptText(supervisorID string, pc PromptConfig, q *PendingQuestion, a
 		fmt.Fprintf(&item, "Repo: %s\nRun: %s\n", f(repo), f(q.RunID))
 		if q.AskedBy != "" {
 			fmt.Fprintf(&item, "Asked by: %s\n", f(q.AskedBy))
+		}
+		if q.EscalationReason != "" {
+			fmt.Fprintf(&item, "Supervisor escalation reason: %s\n", f(q.EscalationReason))
 		}
 		fmt.Fprintf(&item, "Question: %s\n", f(q.Question))
 		if len(q.Options) > 0 {

@@ -14,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/supervisor"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 )
@@ -385,6 +386,23 @@ func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 			}
 			if rc.Prompts.Questions == nil {
 				t.Error("no pending-question source")
+			}
+			sc, ok := rc.Status.(*prodStatusCollector)
+			if !ok {
+				t.Fatalf("rc.Status = %T, want *prodStatusCollector", rc.Status)
+			}
+			st := healthyState()
+			st.Board.Fleet.Questions = []*hubpb.QuestionView{{Run: "run-7", QuestionId: "q-1", Question: "which db?"}}
+			sc.targets = staticTargets{{RepoRoot: "/work/alpha", Local: true}}
+			sc.localState = func(context.Context, supervisorTarget) (*hubpb.RepoState, error) { return st, nil }
+			sc.localParks = func(supervisorTarget) ([]scheduler.HumanGatedPark, error) { return nil, nil }
+			rep, err := sc.Collect(context.Background())
+			if err != nil {
+				t.Fatalf("status collect: %v", err)
+			}
+			hasQ := slices.Contains(anomalyKeys(rep), "status:question:alpha:run-7:q-1")
+			if hasQ == tc.wantOn {
+				t.Errorf("status:question anomaly present = %v when prompt panes enabled = %v", hasQ, tc.wantOn)
 			}
 			if len(runner.Calls) != 0 {
 				t.Errorf("building the runner config ran %q", runner.Calls)
