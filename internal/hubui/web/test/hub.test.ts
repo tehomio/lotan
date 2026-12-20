@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeQuestions, exhaustedRunTarget, hubReducer, initialHubState, repoLabel } from "../src/hub";
+import { activeQuestions, exhaustedRunTarget, hubReducer, initialHubState, repoLabel, scopedClients } from "../src/hub";
 import { client, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
 
 describe("repoLabel", () => {
@@ -112,6 +112,22 @@ describe("activeQuestions", () => {
 
   it("returns nothing, not other repos' questions, when managed repos match no live client", () => {
     expect(texts(["tehomio/gone"])).toEqual([]);
+  });
+});
+
+describe("scopedClients", () => {
+  const clients = [
+    client({ clientId: "c1", repoName: "tehomio/tevel" }),
+    client({ clientId: "c2", repoName: "tehomio/stale", status: "CLIENT_STATUS_STALE" }),
+    client({ clientId: "c3", repoName: "tehomio/other", status: "CLIENT_STATUS_STALE" }),
+    client({ clientId: "w1", repoName: "local-alias", repoKey: "key1", mode: "worker", hubRepoId: "tehomio/shared" }),
+  ];
+
+  it("retains stale managed clients when includeStale is true and matches by hubRepoId", () => {
+    const matched = scopedClients({ clients }, ["tehomio/tevel", "tehomio/stale", "tehomio/shared"], {
+      includeStale: true,
+    });
+    expect(matched.map((c) => c.clientId)).toEqual(["c1", "c2", "w1"]);
   });
 });
 
