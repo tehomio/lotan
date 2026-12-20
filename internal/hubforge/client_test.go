@@ -1,0 +1,1114 @@
+package hubforge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/forge"
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// Compile-time proof that the adapter is what the hub server consumes.
+var _ hubserver.PullRequests = (*PullRequestsAdapter)(nil)
+
+const (
+	testToken = "ghs_" + "T0kenT0kenT0kenT0kenT0ken12"
+	sha40     = "0123456789abcdef0123456789abcdef01234567"
+)
+
+type recorded struct {
+	method string
+	path   string
+	query  url.Values
+	auth   string
+	accept string
+	body   string
+}
+
+func (r recorded) String() string { return r.method + " " + r.path }
+
+// fakeGitHub is an httptest GitHub REST API that records every request.
+type fakeGitHub struct {
+	srv  *httptest.Server
+	mux  *http.ServeMux
+	mu   sync.Mutex
+	reqs []recorded
+}
+
+func newFakeGitHub(t *testing.T) *fakeGitHub {
+	t.Helper()
+	g := &fakeGitHub{mux: http.NewServeMux()}
+	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		g.mu.Lock()
+		g.reqs = append(g.reqs, recorded{
+			method: r.Method, path: r.URL.Path, query: r.URL.Query(),
+			auth: r.Header.Get("Authorization"), accept: r.Header.Get("Accept"), body: string(body),
+		})
+		g.mu.Unlock()
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		g.mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(g.srv.Close)
+	return g
+}
+
+func (g *fakeGitHub) handle(pattern string, h http.HandlerFunc) { g.mux.HandleFunc(pattern, h) }
+
+// json registers a fixed JSON answer.
+func (g *fakeGitHub) json(pattern string, status int, v any) {
+	g.handle(pattern, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, status, v) })
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (g *fakeGitHub) requests() []recorded {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]recorded(nil), g.reqs...)
+}
+
+func (g *fakeGitHub) count() int { return len(g.requests()) }
+
+// find is the recorded requests whose "METHOD path" is exactly key.
+func (g *fakeGitHub) find(key string) []recorded {
+	var out []recorded
+	for _, r := range g.requests() {
+		if r.String() == key {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// newTestClient is a token_file-mode Client against g.
+func newTestClient(t *testing.T, g *fakeGitHub, repos ...string) *Client {
+	t.Helper()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeFile(t, tokenFile, []byte(testToken+"\n"))
+	cfg := Config{TokenFile: tokenFile, APIURL: g.srv.URL, Timeout: 10 * time.Second}
+	if len(repos) > 0 {
+		t.Fatal("allowlists need the App mode; use newAllowlistClient")
+	}
+	c, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+var repoLotan = hubstore.Repo{HubRepoID: "lotan", RepoName: "tehomio/lotan"}
+
+// ---- ResolveOwnerRepo ----
+
+func TestResolveOwnerRepo(t *testing.T) {
+	c, err := New(Config{TokenEnv: "X"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name           string
+		repo           hubstore.Repo
+		owner, project string
+		wantErr        bool
+	}{
+		{"repo_name", hubstore.Repo{RepoName: "tehomio/lotan"}, "tehomio", "lotan", false},
+		{"repo_name wins over remote", hubstore.Repo{RepoName: "a/b", GitRemoteURL: "https://github.com/c/d.git"}, "a", "b", false},
+		{"https remote", hubstore.Repo{RepoName: "lotan", GitRemoteURL: "https://github.com/tehomio/lotan.git"}, "tehomio", "lotan", false},
+		{"scp remote", hubstore.Repo{GitRemoteURL: "git@github.com:tehomio/lotan.git"}, "tehomio", "lotan", false},
+		{"ssh remote", hubstore.Repo{GitRemoteURL: "ssh://git@ghe.example.com:2222/tehomio/lotan"}, "tehomio", "lotan", false},
+		{"hub_repo_id", hubstore.Repo{RepoName: "lotan", HubRepoID: "tehomio/lotan"}, "tehomio", "lotan", false},
+		{"path traversal", hubstore.Repo{RepoName: "../etc/passwd"}, "", "", true},
+		{"dotdot owner", hubstore.Repo{RepoName: "../lotan"}, "", "", true},
+		{"query injection", hubstore.Repo{RepoName: "a/b?x=1"}, "", "", true},
+		{"nothing", hubstore.Repo{HubRepoID: "lotan", RepoName: "lotan"}, "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner, name, err := c.ResolveOwnerRepo(tc.repo)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolved to %s/%s, want an error", owner, name)
+				}
+				return
+			}
+			if err != nil || owner != tc.owner || name != tc.project {
+				t.Fatalf("got %s/%s, %v; want %s/%s", owner, name, err, tc.owner, tc.project)
+			}
+		})
+	}
+}
+
+// ---- App mode end to end, allowlist, 401 retry ----
+
+// newAppClient is an App-mode Client whose mint endpoint is g itself.
+func newAppClient(t *testing.T, g *fakeGitHub, repos ...string) *Client {
+	t.Helper()
+	a, _ := testKeys(t)
+	keyFile := filepath.Join(t.TempDir(), "key.pem")
+	writeFile(t, keyFile, pkcs1PEM(a))
+	c, err := New(Config{
+		AppID: 7, InstallationID: 99, PrivateKeyFile: keyFile, Repositories: repos,
+		APIURL: g.srv.URL, Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func mintHandler(tokens ...string) (http.HandlerFunc, *int) {
+	n := new(int)
+	return func(w http.ResponseWriter, _ *http.Request) {
+		tok := tokens[min(*n, len(tokens)-1)]
+		*n++
+		writeJSON(w, http.StatusCreated, map[string]string{"token": tok, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
+	}, n
+}
+
+func TestClientRetriesOnceWithAFreshTokenAfter401(t *testing.T) {
+	g := newFakeGitHub(t)
+	mint, mints := mintHandler("ghs_"+strings.Repeat("1", 30), "ghs_"+strings.Repeat("2", 30))
+	g.handle("POST /app/installations/99/access_tokens", mint)
+	g.handle("GET /repos/tehomio/lotan/pulls/5/files", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer ghs_"+strings.Repeat("1", 30) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"message": "Bad credentials"})
+			return
+		}
+		writeJSON(w, http.StatusOK, []map[string]string{{"filename": "a.go"}})
+	})
+	c := newAppClient(t, g)
+	sc, err := c.SupervisorClient(repoLotan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := sc.PRFiles(context.Background(), "", 5)
+	if err != nil || len(files) != 1 || files[0] != "a.go" {
+		t.Fatalf("PRFiles = %v, %v", files, err)
+	}
+	if *mints != 2 {
+		t.Errorf("mints = %d, want 2 (one stale, one fresh)", *mints)
+	}
+}
+
+func TestClientDoesNotRetryAStorm(t *testing.T) {
+	g := newFakeGitHub(t)
+	mint, mints := mintHandler("ghs_" + strings.Repeat("1", 30))
+	g.handle("POST /app/installations/99/access_tokens", mint)
+	g.json("GET /repos/tehomio/lotan/pulls/5/files", http.StatusUnauthorized, map[string]string{"message": "Bad credentials"})
+	c := newAppClient(t, g)
+	sc, _ := c.SupervisorClient(repoLotan)
+
+	_, err := sc.PRFiles(context.Background(), "", 5)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+		t.Fatalf("err = %v, want the second 401", err)
+	}
+	if *mints != 2 || len(g.find("GET /repos/tehomio/lotan/pulls/5/files")) != 2 {
+		t.Errorf("mints=%d api calls=%d; want exactly one retry", *mints, len(g.find("GET /repos/tehomio/lotan/pulls/5/files")))
+	}
+}
+
+func TestClientReusesTheCachedInstallationToken(t *testing.T) {
+	g := newFakeGitHub(t)
+	mint, mints := mintHandler("ghs_" + strings.Repeat("1", 30))
+	g.handle("POST /app/installations/99/access_tokens", mint)
+	g.json("GET /repos/tehomio/lotan/pulls/5/files", http.StatusOK, []any{})
+	sc, _ := newAppClient(t, g).SupervisorClient(repoLotan)
+	for range 3 {
+		if _, err := sc.PRFiles(context.Background(), "", 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if *mints != 1 {
+		t.Errorf("mints = %d, want 1", *mints)
+	}
+}
+
+func TestAllowlistRefusesOutOfScopeReposBeforeAnyRequest(t *testing.T) {
+	g := newFakeGitHub(t)
+	mint, _ := mintHandler("ghs_" + strings.Repeat("1", 30))
+	g.handle("POST /app/installations/99/access_tokens", mint)
+	c := newAppClient(t, g, "lotan", "Other/Tevel")
+
+	for _, repo := range []hubstore.Repo{
+		{RepoName: "tehomio/zaphon"},
+		{RepoName: "tehomio/tevel"}, // owner mismatch for the owner-qualified entry
+	} {
+		if _, err := c.ListOpenPRs(context.Background(), repo, nil, nil); !errors.Is(err, ErrRepoNotAllowed) {
+			t.Errorf("%s: err = %v, want ErrRepoNotAllowed", repo.RepoName, err)
+		}
+		if _, err := c.SupervisorClient(repo); !errors.Is(err, ErrRepoNotAllowed) {
+			t.Errorf("%s: SupervisorClient err = %v", repo.RepoName, err)
+		}
+		if _, err := c.ForgeFor(repo); !errors.Is(err, ErrRepoNotAllowed) {
+			t.Errorf("%s: ForgeFor err = %v", repo.RepoName, err)
+		}
+		if err := c.MergePR(context.Background(), repo, hubcloseout.MergeRequest{Number: 1, HeadSHA: sha40, Mode: releasetrain.ModeAcceptingCapabilities}); !errors.Is(err, ErrRepoNotAllowed) {
+			t.Errorf("%s: MergePR err = %v", repo.RepoName, err)
+		}
+	}
+	if g.count() != 0 {
+		t.Errorf("%d requests were made for out-of-scope repositories", g.count())
+	}
+	// In scope, case-insensitively, by bare name and by owner/repo.
+	for _, name := range []string{"tehomio/LOTAN", "other/tevel"} {
+		if _, _, err := c.ResolveOwnerRepo(hubstore.Repo{RepoName: name}); err != nil {
+			t.Errorf("%s refused: %v", name, err)
+		}
+	}
+}
+
+// ---- token modes ----
+
+func TestTokenFileClientSendsCurrentTokenAndHeaders(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls/5/files", http.StatusOK, []any{})
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeFile(t, tokenFile, []byte("first-token"))
+	c, err := New(Config{TokenFile: tokenFile, APIURL: g.srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := c.SupervisorClient(repoLotan)
+	if _, err := sc.PRFiles(context.Background(), "", 5); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, tokenFile, []byte("rotated-token"))
+	if _, err := sc.PRFiles(context.Background(), "", 5); err != nil {
+		t.Fatal(err)
+	}
+	reqs := g.requests()
+	if reqs[0].auth != "Bearer first-token" || reqs[1].auth != "Bearer rotated-token" {
+		t.Errorf("Authorization = %q then %q", reqs[0].auth, reqs[1].auth)
+	}
+	if reqs[0].accept != "application/vnd.github+json" {
+		t.Errorf("Accept = %q", reqs[0].accept)
+	}
+}
+
+func TestEnvTokenClientSendsTheEnvironmentToken(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls/5/files", http.StatusOK, []any{})
+	t.Setenv("HUBFORGE_CLIENT_TOKEN", "env-token")
+	c, err := New(Config{TokenEnv: "HUBFORGE_CLIENT_TOKEN", APIURL: g.srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := c.SupervisorClient(repoLotan)
+	if _, err := sc.PRFiles(context.Background(), "", 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.requests()[0].auth; got != "Bearer env-token" {
+		t.Errorf("Authorization = %q", got)
+	}
+	if tok, err := c.Token(context.Background()); err != nil || tok != "env-token" {
+		t.Errorf("Client.Token = %q, %v", tok, err)
+	}
+}
+
+// ---- ListOpenPRs ----
+
+func pr(n int, author, head string, labels ...string) map[string]any {
+	ls := []map[string]string{}
+	for _, l := range labels {
+		ls = append(ls, map[string]string{"name": l})
+	}
+	return map[string]any{
+		"number": n, "title": fmt.Sprintf("PR %d", n), "body": "b", "draft": false,
+		"html_url": fmt.Sprintf("https://github.com/tehomio/lotan/pull/%d", n),
+		"user":     map[string]string{"login": author}, "labels": ls,
+		"head": map[string]string{"ref": fmt.Sprintf("branch-%d", n), "sha": head}, "base": map[string]string{"ref": "main"},
+	}
+}
+
+func sha(c byte) string { return strings.Repeat(string(c), 40) }
+
+func TestListOpenPRsPaginatesFiltersAndFoldsCI(t *testing.T) {
+	g := newFakeGitHub(t)
+	var page2URL string
+	g.handle("GET /repos/tehomio/lotan/pulls", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "3" {
+			t.Error("a third page was requested; ListOpenPRs reads at most 200 pull requests")
+		}
+		switch r.URL.Query().Get("page") {
+		case "2":
+			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/tehomio/lotan/pulls?state=open&per_page=100&page=3>; rel="next"`, g.srv.URL))
+			writeJSON(w, 200, []any{pr(3, "someone", sha('3'), "bug")})
+		default:
+			w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next", <x>; rel="last"`, page2URL))
+			writeJSON(w, 200, []any{pr(1, "renovate[bot]", sha('1'), "dependencies"), pr(2, "alice", sha('2'), "feature")})
+		}
+	})
+	page2URL = g.srv.URL + "/repos/tehomio/lotan/pulls?state=open&per_page=100&page=2"
+
+	// Detail: mergeable true/false/null with mergeable_state.
+	g.json("GET /repos/tehomio/lotan/pulls/1", 200, map[string]any{"mergeable": true, "mergeable_state": "clean"})
+	g.json("GET /repos/tehomio/lotan/pulls/2", 200, map[string]any{"mergeable": false, "mergeable_state": "dirty"})
+	g.json("GET /repos/tehomio/lotan/pulls/3", 200, map[string]any{"mergeable": nil, "mergeable_state": "unknown"})
+
+	run := func(id, wf int64, status, concl string, head string) map[string]any {
+		return map[string]any{"id": id, "workflow_id": wf, "head_sha": head, "status": status, "conclusion": concl}
+	}
+	runs := map[string][]any{
+		// PR 1: a superseded failure, then a newer success of the same workflow; plus a green one.
+		sha('1'): {run(1, 7, "completed", "failure", sha('1')), run(2, 7, "completed", "success", sha('1')), run(3, 8, "completed", "skipped", sha('1'))},
+		// PR 2: success run, but a pending combined status.
+		sha('2'): {run(4, 7, "completed", "success", sha('2')), run(5, 9, "completed", "success", "ffffffffffffffffffffffffffffffffffffffff")},
+		// PR 3: a failing run.
+		sha('3'): {run(6, 7, "completed", "timed_out", sha('3'))},
+	}
+	g.handle("GET /repos/tehomio/lotan/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"workflow_runs": runs[r.URL.Query().Get("head_sha")]})
+	})
+	g.handle("GET /repos/tehomio/lotan/commits/{sha}/status", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("sha") == sha('2') {
+			writeJSON(w, 200, map[string]any{"state": "pending", "statuses": []any{map[string]string{"context": "ci", "state": "pending"}}})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"state": "pending", "statuses": []any{}})
+	})
+
+	c := newTestClient(t, g)
+	prs, err := c.ListOpenPRs(context.Background(), repoLotan, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prs) != 3 {
+		t.Fatalf("got %d pull requests, want 3", len(prs))
+	}
+	want := []struct{ mergeable, state, checks string }{
+		{"MERGEABLE", "CLEAN", "SUCCESS"}, // newest run per workflow wins; empty statuses ignored
+		{"CONFLICTING", "DIRTY", "PENDING"},
+		{"UNKNOWN", "UNKNOWN", "FAILURE"},
+	}
+	for i, w := range want {
+		got := prs[i]
+		if got.Mergeable != w.mergeable || got.MergeStateStatus != w.state || got.ChecksState != w.checks {
+			t.Errorf("PR %d = {%s %s %s}, want %+v", got.Number, got.Mergeable, got.MergeStateStatus, got.ChecksState, w)
+		}
+	}
+	if prs[0].Number != 1 || prs[0].Author != "renovate[bot]" || prs[0].HeadRef != "branch-1" || prs[0].BaseRef != "main" ||
+		prs[0].HeadSHA != sha('1') || len(prs[0].Labels) != 1 || prs[0].URL == "" {
+		t.Errorf("PR 1 fields = %+v", prs[0])
+	}
+	list := g.find("GET /repos/tehomio/lotan/pulls")
+	if list[0].query.Get("per_page") != "100" || list[0].query.Get("state") != "open" {
+		t.Errorf("list query = %v", list[0].query)
+	}
+	for _, r := range g.requests() {
+		if r.auth != "Bearer "+testToken {
+			t.Errorf("%s sent Authorization %q", r, r.auth)
+		}
+	}
+
+	// Author and label filters (bot login shapes fold together).
+	g2, err := c.ListOpenPRs(context.Background(), repoLotan, []string{"app/Renovate"}, []string{"DEPENDENCIES"})
+	if err != nil || len(g2) != 1 || g2[0].Number != 1 {
+		t.Fatalf("filtered = %v, %v; want only PR 1", g2, err)
+	}
+}
+
+func TestListOpenPRsNonCommitHeadIsPendingAndReadFailureIsAnError(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls", 200, []any{pr(1, "a", "not-a-sha")})
+	g.json("GET /repos/tehomio/lotan/pulls/1", 200, map[string]any{"mergeable": true, "mergeable_state": "clean"})
+	c := newTestClient(t, g)
+	prs, err := c.ListOpenPRs(context.Background(), repoLotan, nil, nil)
+	if err != nil || prs[0].ChecksState != "PENDING" {
+		t.Fatalf("prs=%v err=%v; want PENDING for a non-commit head", prs, err)
+	}
+	if len(g.find("GET /repos/tehomio/lotan/actions/runs")) != 0 {
+		t.Error("CI was read for a head that is not a commit id")
+	}
+
+	g2 := newFakeGitHub(t)
+	g2.json("GET /repos/tehomio/lotan/pulls", 200, []any{pr(1, "a", sha('1'))})
+	g2.json("GET /repos/tehomio/lotan/pulls/1", 200, map[string]any{"mergeable": true})
+	g2.json("GET /repos/tehomio/lotan/actions/runs", 403, map[string]string{"message": "Resource not accessible"})
+	if _, err := newTestClient(t, g2).ListOpenPRs(context.Background(), repoLotan, nil, nil); err == nil {
+		t.Fatal("a failed CI read was folded into a result instead of an error")
+	}
+}
+
+func TestPaginationNeverFollowsALinkOffTheAPIHost(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.handle("GET /repos/tehomio/lotan/pulls/5/files", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Link", `<https://evil.example.com/steal>; rel="next"`)
+		writeJSON(w, 200, []any{})
+	})
+	sc, _ := newTestClient(t, g).SupervisorClient(repoLotan)
+	if _, err := sc.PRFiles(context.Background(), "", 5); err == nil || !strings.Contains(err.Error(), "leaves the GitHub API host") {
+		t.Fatalf("err = %v, want a refusal to follow the foreign link", err)
+	}
+}
+
+// ---- merge ----
+
+func TestMergePRRequestShapeAndNoBranchDelete(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("PUT /repos/tehomio/lotan/pulls/7/merge", 200, map[string]any{"merged": true, "sha": "abc"})
+	c := newTestClient(t, g)
+	ok := hubcloseout.MergeRequest{Number: 7, HeadSHA: sha40, Mode: releasetrain.ModeAcceptingCapabilities}
+
+	if err := c.PullRequests().MergePR(context.Background(), repoLotan, ok); err != nil {
+		t.Fatal(err)
+	}
+	ok.Method = supervisorforge.MergeRebase
+	if err := c.MergePR(context.Background(), repoLotan, ok); err != nil {
+		t.Fatal(err)
+	}
+	merges := g.find("PUT /repos/tehomio/lotan/pulls/7/merge")
+	if len(merges) != 2 {
+		t.Fatalf("%d merge requests, want 2", len(merges))
+	}
+	if merges[0].body != fmt.Sprintf(`{"merge_method":"squash","sha":%q}`, sha40) {
+		t.Errorf("default merge body = %s", merges[0].body)
+	}
+	if merges[1].body != fmt.Sprintf(`{"merge_method":"rebase","sha":%q}`, sha40) {
+		t.Errorf("rebase merge body = %s", merges[1].body)
+	}
+	for _, r := range g.requests() {
+		if r.method == http.MethodDelete || strings.Contains(r.path, "/git/refs") {
+			t.Errorf("merge touched a branch: %s", r)
+		}
+	}
+}
+
+func TestMergePRReleaseTrainGateRefusesBeforeAnyHTTP(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("PUT /repos/tehomio/lotan/pulls/7/merge", 200, map[string]any{"merged": true})
+	c := newTestClient(t, g)
+
+	held := hubcloseout.MergeRequest{Number: 7, HeadSHA: sha40, Mode: releasetrain.ModeAcceptingCapabilities, ReleaseHold: true}
+	err := c.PullRequests().MergePR(context.Background(), repoLotan, held)
+	var blocked *hubcloseout.MergeBlockedError
+	if !errors.Is(err, hubcloseout.ErrMergeBlocked) || !errors.As(err, &blocked) || blocked.Reason != "release_hold" {
+		t.Fatalf("err = %v, want a release_hold block", err)
+	}
+	patch := hubcloseout.MergeRequest{Number: 7, HeadSHA: sha40, Mode: releasetrain.ModePatchOnly, Title: "feat: a capability"}
+	if err := c.MergePR(context.Background(), repoLotan, patch); !errors.Is(err, hubcloseout.ErrMergeBlocked) {
+		t.Fatalf("patch-only capability err = %v, want ErrMergeBlocked", err)
+	}
+	if g.count() != 0 {
+		t.Errorf("%d requests reached GitHub for a blocked merge", g.count())
+	}
+}
+
+func TestMergePRRefusesUnverifiedRequestsWithoutHTTP(t *testing.T) {
+	g := newFakeGitHub(t)
+	c := newTestClient(t, g)
+	sc, _ := c.SupervisorClient(repoLotan)
+	open := func(r hubcloseout.MergeRequest) hubcloseout.MergeRequest {
+		r.Mode = releasetrain.ModeAcceptingCapabilities
+		return r
+	}
+	for name, err := range map[string]error{
+		"empty sha":     c.MergePR(context.Background(), repoLotan, open(hubcloseout.MergeRequest{Number: 1})),
+		"short sha":     c.MergePR(context.Background(), repoLotan, open(hubcloseout.MergeRequest{Number: 1, HeadSHA: "abc"})),
+		"non-hex sha":   c.MergePR(context.Background(), repoLotan, open(hubcloseout.MergeRequest{Number: 1, HeadSHA: "zzzzzzzz"})),
+		"zero number":   c.MergePR(context.Background(), repoLotan, open(hubcloseout.MergeRequest{HeadSHA: sha40})),
+		"bad method":    c.MergePR(context.Background(), repoLotan, open(hubcloseout.MergeRequest{Number: 1, HeadSHA: sha40, Method: "fast-forward"})),
+		"sup empty":     sc.MergePR(context.Background(), "", 1, "", supervisorforge.MergeSquash),
+		"sup no method": sc.MergePR(context.Background(), "", 1, sha40, ""),
+	} {
+		if err == nil {
+			t.Errorf("%s: merge was not refused", name)
+		}
+	}
+	if g.count() != 0 {
+		t.Errorf("%d requests reached GitHub", g.count())
+	}
+}
+
+func TestMergePRSurfacesHeadMismatchAsAPIError(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("PUT /repos/tehomio/lotan/pulls/7/merge", http.StatusConflict, map[string]string{"message": "Head branch was modified. Review and try the merge again."})
+	sc, _ := newTestClient(t, g).SupervisorClient(repoLotan)
+	err := sc.MergePR(context.Background(), "", 7, sha40, supervisorforge.MergeSquash)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 409 || !strings.Contains(apiErr.Message, "Head branch was modified") {
+		t.Fatalf("err = %v, want a 409 APIError", err)
+	}
+
+	g2 := newFakeGitHub(t)
+	g2.json("PUT /repos/tehomio/lotan/pulls/7/merge", 200, map[string]any{"merged": false, "message": "not mergeable"})
+	sc2, _ := newTestClient(t, g2).SupervisorClient(repoLotan)
+	if err := sc2.MergePR(context.Background(), "", 7, sha40, supervisorforge.MergeSquash); err == nil {
+		t.Fatal("a 200 answer with merged=false counted as a merge")
+	}
+}
+
+// ---- supervisor writes ----
+
+func TestSupervisorClientPullRequestWrites(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.handle("GET /repos/tehomio/lotan/pulls/5/files", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			writeJSON(w, 200, []any{map[string]string{"filename": "c.go"}})
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/tehomio/lotan/pulls/5/files?per_page=100&page=2>; rel="next"`, g.srv.URL))
+		writeJSON(w, 200, []any{map[string]string{"filename": "a.go"}, map[string]string{"filename": "b/b.go"}})
+	})
+	g.json("PATCH /repos/tehomio/lotan/pulls/5", 200, map[string]any{})
+	g.json("POST /repos/tehomio/lotan/issues/5/comments", 201, map[string]any{})
+	sc, err := newTestClient(t, g).SupervisorClient(repoLotan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	files, err := sc.PRFiles(ctx, "", 5)
+	if err != nil || strings.Join(files, ",") != "a.go,b/b.go,c.go" {
+		t.Fatalf("PRFiles = %v, %v", files, err)
+	}
+	if err := sc.EditPRTitle(ctx, "", 5, "new title"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.EditPRBody(ctx, "", 5, "new body"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.ClosePR(ctx, "", 5, "closing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.ReopenPR(ctx, "", 5); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []error{sc.EditPRTitle(ctx, "", 5, "  "), sc.EditPRTitle(ctx, "", 0, "t"), sc.ClosePR(ctx, "", -1, ""), sc.ReopenPR(ctx, "", 0)} {
+		if bad == nil {
+			t.Error("an invalid edit was accepted")
+		}
+	}
+
+	var bodies []string
+	for _, r := range g.requests() {
+		if r.method == "PATCH" || r.method == "POST" {
+			bodies = append(bodies, r.String()+" "+r.body)
+		}
+	}
+	want := []string{
+		`PATCH /repos/tehomio/lotan/pulls/5 {"title":"new title"}`,
+		`PATCH /repos/tehomio/lotan/pulls/5 {"body":"new body"}`,
+		`POST /repos/tehomio/lotan/issues/5/comments {"body":"closing"}`, // comment first, then close
+		`PATCH /repos/tehomio/lotan/pulls/5 {"state":"closed"}`,
+		`PATCH /repos/tehomio/lotan/pulls/5 {"state":"open"}`,
+	}
+	if strings.Join(bodies, "\n") != strings.Join(want, "\n") {
+		t.Errorf("write requests:\n%s\nwant:\n%s", strings.Join(bodies, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestViewRelease(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/releases/tags/v1.2.3", 200, map[string]any{
+		"tag_name": "v1.2.3", "draft": false, "prerelease": true,
+		"assets": []any{map[string]any{"id": 1, "name": "lotan.tgz", "browser_download_url": "https://x/lotan.tgz", "digest": "sha256:ab"}},
+	})
+	sc, _ := newTestClient(t, g).SupervisorClient(repoLotan)
+	rel, err := sc.ViewRelease(context.Background(), "", "v1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel.TagName != "v1.2.3" || !rel.Prerelease || rel.Draft || len(rel.Assets) != 1 ||
+		rel.Assets[0] != (supervisorforge.ReleaseAsset{Name: "lotan.tgz", URL: "https://x/lotan.tgz", Digest: "sha256:ab"}) {
+		t.Errorf("release = %+v", rel)
+	}
+	for _, tag := range []string{"", "-flag"} {
+		if _, err := sc.ViewRelease(context.Background(), "", tag); err == nil {
+			t.Errorf("tag %q accepted", tag)
+		}
+	}
+}
+
+// ---- release asset download ----
+
+func TestDownloadReleaseAssetStripsAuthorizationOnCrossHostRedirect(t *testing.T) {
+	var storageAuth, storageAccept string
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		storageAuth, storageAccept = r.Header.Get("Authorization"), r.Header.Get("Accept")
+		_, _ = io.WriteString(w, "binary-content")
+	}))
+	t.Cleanup(storage.Close)
+
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/releases/tags/v1", 200, map[string]any{"tag_name": "v1", "assets": []any{
+		map[string]any{"id": 11, "name": "lotan-linux.tgz"},
+		map[string]any{"id": 12, "name": "other.zip"},
+	}})
+	g.handle("GET /repos/tehomio/lotan/releases/assets/11", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, storage.URL+"/signed?sig=abc", http.StatusFound)
+	})
+	sc, _ := newTestClient(t, g).SupervisorClient(repoLotan)
+	dir := t.TempDir()
+
+	if err := sc.DownloadReleaseAsset(context.Background(), "", "v1", "lotan-*.tgz", dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "lotan-linux.tgz"))
+	if err != nil || string(got) != "binary-content" {
+		t.Fatalf("downloaded %q, %v", got, err)
+	}
+	if storageAuth != "" {
+		t.Errorf("the redirect target received Authorization %q", storageAuth)
+	}
+	if storageAccept != "application/octet-stream" {
+		t.Errorf("redirect Accept = %q", storageAccept)
+	}
+	api := g.find("GET /repos/tehomio/lotan/releases/assets/11")
+	if len(api) != 1 || api[0].auth != "Bearer "+testToken || api[0].accept != "application/octet-stream" {
+		t.Errorf("asset API request = %+v", api)
+	}
+	if len(g.find("GET /repos/tehomio/lotan/releases/assets/12")) != 0 {
+		t.Error("an asset outside the pattern was downloaded")
+	}
+
+	// Never overwrite.
+	writeFile(t, filepath.Join(dir, "lotan-linux.tgz"), []byte("precious"))
+	if err := sc.DownloadReleaseAsset(context.Background(), "", "v1", "lotan-*.tgz", dir); err == nil {
+		t.Fatal("an existing file was overwritten")
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "lotan-linux.tgz")); string(got) != "precious" {
+		t.Errorf("existing file now holds %q", got)
+	}
+	if err := sc.DownloadReleaseAsset(context.Background(), "", "v1", "nomatch*", dir); err == nil {
+		t.Error("a pattern matching no asset succeeded")
+	}
+}
+
+func TestDownloadReleaseAssetKeepsAuthorizationOnSameHostRedirectAndRefusesUnsafeNames(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/releases/tags/v1", 200, map[string]any{"tag_name": "v1", "assets": []any{
+		map[string]any{"id": 21, "name": "ok.bin"},
+		map[string]any{"id": 22, "name": ".."},
+	}})
+	g.handle("GET /repos/tehomio/lotan/releases/assets/21", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/internal/blob", http.StatusFound)
+	})
+	g.handle("GET /internal/blob", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "x") })
+	sc, _ := newTestClient(t, g).SupervisorClient(repoLotan)
+
+	if err := sc.DownloadReleaseAsset(context.Background(), "", "v1", "ok.*", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.find("GET /internal/blob"); len(got) != 1 || got[0].auth != "Bearer "+testToken {
+		t.Errorf("same-host redirect request = %+v", got)
+	}
+	dir := t.TempDir()
+	if err := sc.DownloadReleaseAsset(context.Background(), "", "v1", "*", dir); err == nil {
+		t.Error("an asset named .. was accepted")
+	}
+	if err := sc.DownloadReleaseAsset(context.Background(), "", "v1", "ok.*", filepath.Join(dir, "missing")); err == nil {
+		t.Error("a missing destination directory was accepted")
+	}
+}
+
+func TestStripAuthOnForeignRedirect(t *testing.T) {
+	req := func(raw string) *http.Request {
+		r, _ := http.NewRequest("GET", raw, nil)
+		r.Header.Set("Authorization", "Bearer x")
+		return r
+	}
+	origin := req("https://api.github.com/a")
+	for _, tc := range []struct {
+		name string
+		next string
+		via  []*http.Request
+		keep bool
+	}{
+		{"same host", "https://api.github.com/b", []*http.Request{origin}, true},
+		{"other host", "https://objects.example.com/b", []*http.Request{origin}, false},
+		{"scheme downgrade", "http://api.github.com/b", []*http.Request{origin}, false},
+		{"other port", "https://api.github.com:8443/b", []*http.Request{origin}, false},
+		{"back home after a foreign hop", "https://api.github.com/c", []*http.Request{origin, req("https://objects.example.com/b")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := req(tc.next)
+			if err := stripAuthOnForeignRedirect(next, tc.via); err != nil {
+				t.Fatal(err)
+			}
+			if kept := next.Header.Get("Authorization") != ""; kept != tc.keep {
+				t.Errorf("Authorization kept = %v, want %v", kept, tc.keep)
+			}
+		})
+	}
+	via := make([]*http.Request, maxRedirects)
+	for i := range via {
+		via[i] = origin
+	}
+	if err := stripAuthOnForeignRedirect(req("https://api.github.com/x"), via); err == nil {
+		t.Error("an over-long redirect chain was followed")
+	}
+}
+
+func TestAPIRedirectsAreNeverFollowed(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("an API redirect was followed")
+	}))
+	t.Cleanup(target.Close)
+	g := newFakeGitHub(t)
+	g.handle("GET /repos/tehomio/lotan/pulls/5/files", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	})
+	sc, _ := newTestClient(t, g).SupervisorClient(repoLotan)
+	if _, err := sc.PRFiles(context.Background(), "", 5); err == nil {
+		t.Fatal("a 302 from the API counted as success")
+	}
+}
+
+// ---- error scrubbing ----
+
+func TestErrorsNeverCarryTokensPEMOrControlSequences(t *testing.T) {
+	leak := "ghp_" + strings.Repeat("L", 30)
+	g := newFakeGitHub(t)
+	g.handle("GET /repos/tehomio/lotan/pulls/5/files", func(w http.ResponseWriter, r *http.Request) {
+		// A hostile or buggy server reflecting everything it can.
+		writeJSON(w, 500, map[string]string{"message": "oops " + testToken + " " + leak + " " + r.Header.Get("Authorization") +
+			" \x1b]0;pwned\x07 -----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\n-----END RSA PRIVATE KEY-----"})
+	})
+	c := newTestClient(t, g)
+	sc, _ := c.SupervisorClient(repoLotan)
+	_, err := sc.PRFiles(context.Background(), "", 5)
+	if err == nil {
+		t.Fatal("a 500 was not an error")
+	}
+	for _, bad := range []string{testToken, leak, "\x1b", "\x07", "MIIBOg", "BEGIN RSA"} {
+		if strings.Contains(err.Error(), bad) {
+			t.Errorf("error leaks %q: %q", bad, err)
+		}
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 500 || !strings.Contains(err.Error(), "oops") {
+		t.Errorf("err = %v; want the 500 with its readable text", err)
+	}
+
+	// A dead server: the transport error is scrubbed and still attributable.
+	g.srv.Close()
+	if _, err := sc.PRFiles(context.Background(), "", 5); err == nil || strings.Contains(err.Error(), testToken) {
+		t.Errorf("transport error = %v", err)
+	}
+}
+
+func TestMissingCredentialsFailAtCallTimeWithoutEchoingPaths(t *testing.T) {
+	g := newFakeGitHub(t)
+	c, err := New(Config{TokenFile: filepath.Join(t.TempDir(), "absent"), APIURL: g.srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := c.SupervisorClient(repoLotan)
+	if _, err := sc.PRFiles(context.Background(), "", 5); err == nil {
+		t.Fatal("a missing token file still made a call")
+	}
+	if g.count() != 0 {
+		t.Error("an unauthenticated request was sent")
+	}
+}
+
+// ---- forge.Forge ----
+
+func TestForgeForReadsPullRequestsAndCI(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.handle("GET /repos/tehomio/lotan/pulls", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case q.Get("head") != "":
+			writeJSON(w, 200, []any{map[string]any{
+				"number": 9, "html_url": "https://github.com/tehomio/lotan/pull/9", "state": "closed", "draft": false,
+				"merged_at": "2030-01-02T03:04:05Z", "merge_commit_sha": sha('9'), "created_at": "2030-01-01T00:00:00Z",
+				"head": map[string]string{"ref": "feat", "sha": sha('a')}, "base": map[string]string{"ref": "main"},
+			}})
+		default:
+			writeJSON(w, 200, []any{
+				map[string]any{"number": 1, "state": "open", "title": "open one", "html_url": "u1", "created_at": "2030-01-01T00:00:00Z", "labels": []any{map[string]string{"name": "x"}},
+					"head": map[string]string{"ref": "h1", "sha": sha('1')}, "base": map[string]string{"ref": "main"}},
+				map[string]any{"number": 2, "state": "closed", "merged_at": "2030-01-03T00:00:00Z", "merge_commit_sha": sha('m'),
+					"head": map[string]string{"ref": "h2", "sha": sha('2')}, "base": map[string]string{"ref": "main"}},
+				map[string]any{"number": 3, "state": "closed", "merged_at": nil,
+					"head": map[string]string{"ref": "h3", "sha": sha('3')}, "base": map[string]string{"ref": "main"}},
+			})
+		}
+	})
+	g.json("GET /repos/tehomio/lotan/actions/runs", 200, map[string]any{"workflow_runs": []any{
+		map[string]any{"id": 1, "workflow_id": 1, "name": "ci", "head_sha": sha('a'), "head_branch": "feat", "event": "push", "status": "completed", "conclusion": "success", "html_url": "r1", "created_at": "2030-01-01T00:00:00Z"},
+		map[string]any{"id": 2, "workflow_id": 2, "name": "lint", "head_sha": sha('b'), "status": "completed", "conclusion": "success"},
+	}})
+	g.json("GET /repos/tehomio/lotan/commits/"+sha('a')+"/status", 200, map[string]any{"state": "failure", "statuses": []any{map[string]string{"context": "ext", "state": "failure"}}})
+	f, err := newTestClient(t, g).ForgeFor(repoLotan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Name() != forge.GitHubType {
+		t.Errorf("Name = %q", f.Name())
+	}
+
+	p := f.PullRequestForBranch("feat")
+	if p == nil || p.Number != 9 || p.State != model.PrMerged || p.MergeSHA != sha('9') || p.HeadSHA != sha('a') || p.CI != model.CiUnknown {
+		t.Fatalf("PullRequestForBranch = %+v", p)
+	}
+	if h := g.find("GET /repos/tehomio/lotan/pulls")[0].query.Get("head"); h != "tehomio:feat" {
+		t.Errorf("head filter = %q", h)
+	}
+
+	if got := f.CIState(sha('a'), "feat"); got != model.CiFailure { // red status beats green run
+		t.Errorf("CIState = %q, want failure", got)
+	}
+	if got := f.CIState("nope", "feat"); got != model.CiUnknown {
+		t.Errorf("CIState of a non-commit = %q", got)
+	}
+	runs, ok := f.WorkflowRunsForSHA(sha('a'))
+	if !ok || len(runs) != 1 || runs[0].WorkflowName != "ci" || runs[0].DatabaseID != 1 || runs[0].Event != "push" || runs[0].CreatedAt.IsZero() {
+		t.Errorf("WorkflowRunsForSHA = %+v ok=%v (only runs whose head is exactly the sha count)", runs, ok)
+	}
+	if _, ok := f.WorkflowRunsForSHA("../x"); ok {
+		t.Error("a non-hex sha was queried")
+	}
+
+	merged, ok := f.PullRequestsForBase("main", "merged", 10)
+	if !ok || len(merged) != 1 || merged[0].Number != 2 || merged[0].State != model.PrMerged || merged[0].MergeSHA != sha('m') || merged[0].MergedAt.IsZero() {
+		t.Errorf("merged = %+v ok=%v", merged, ok)
+	}
+	closed, _ := f.PullRequestsForBase("main", "closed", 10)
+	if len(closed) != 1 || closed[0].Number != 3 {
+		t.Errorf("closed (merged excluded) = %+v", closed)
+	}
+	all, _ := f.PullRequestsForBase("main", "all", 2)
+	if len(all) != 2 {
+		t.Errorf("all with limit 2 = %d", len(all))
+	}
+	if _, ok := f.PullRequestsForBase("main", "bogus", 5); ok {
+		t.Error("an unknown state was accepted")
+	}
+	if _, ok := f.PullRequestsForBase("main", "open", 0); ok {
+		t.Error("a zero limit was accepted")
+	}
+}
+
+func TestForgeReadsDegradeOnFailure(t *testing.T) {
+	g := newFakeGitHub(t) // every route 404s
+	f, _ := newTestClient(t, g).ForgeFor(repoLotan)
+	if f.PullRequestForBranch("feat") != nil {
+		t.Error("PullRequestForBranch of a failed read is not nil")
+	}
+	if f.CIState(sha('a'), "feat") != model.CiUnknown {
+		t.Error("CIState of a failed read is not unknown")
+	}
+	if _, ok := f.WorkflowRunsForSHA(sha('a')); ok {
+		t.Error("WorkflowRunsForSHA of a failed read is ok")
+	}
+	if _, ok := f.PullRequestsForBase("main", "open", 5); ok {
+		t.Error("PullRequestsForBase of a failed read is ok")
+	}
+	in := model.NewPullRequest(4)
+	in.CI = model.CiSuccess
+	if got := f.Refresh(in, "feat", nil); got.CI != model.CiSuccess || got.Number != 4 {
+		t.Errorf("Refresh of a failed read = %+v, want pr as given", got)
+	}
+}
+
+func TestForgeRefreshReadsDetailReviewsAndRequiredChecks(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls/4", 200, map[string]any{
+		"number": 4, "state": "open", "draft": true, "commits": 2, "user": map[string]string{"login": "me"},
+		"head": map[string]string{"sha": sha('c')}, "created_at": "2030-01-01T00:00:00Z",
+	})
+	g.json("GET /repos/tehomio/lotan/pulls/4/reviews", 200, []any{
+		map[string]any{"id": 1, "user": map[string]string{"login": "r1"}, "state": "CHANGES_REQUESTED"},
+		map[string]any{"id": 2, "user": map[string]string{"login": "r2"}, "state": "APPROVED"},
+	})
+	g.json("GET /repos/tehomio/lotan/pulls/4/commits", 200, []any{
+		map[string]any{"author": map[string]string{"login": "me"}},
+		map[string]any{"author": map[string]string{"login": "bot"}},
+		map[string]any{"author": nil},
+	})
+	g.json("GET /repos/tehomio/lotan/actions/runs", 200, map[string]any{"workflow_runs": []any{
+		map[string]any{"id": 1, "workflow_id": 1, "name": "ci", "head_sha": sha('c'), "status": "completed", "conclusion": "failure"},
+		map[string]any{"id": 2, "workflow_id": 1, "name": "ci", "head_sha": sha('c'), "status": "completed", "conclusion": "success"},
+		map[string]any{"id": 3, "workflow_id": 2, "name": "docs", "head_sha": sha('c'), "status": "completed", "conclusion": "failure"},
+	}})
+	g.json("GET /repos/tehomio/lotan/commits/"+sha('c')+"/status", 200, map[string]any{"state": "success", "statuses": []any{map[string]string{"context": "ext", "state": "success"}}})
+	f, _ := newTestClient(t, g).ForgeFor(repoLotan)
+
+	got := f.Refresh(model.NewPullRequest(4), "feat", []string{"ci", "ext"})
+	if got.State != model.PrOpen || !got.IsDraft || got.Commits != 2 || got.HeadSHA != sha('c') ||
+		got.ReviewDecision != "CHANGES_REQUESTED" || got.ChangesRequested != 1 || got.ForeignCommits != 1 {
+		t.Errorf("Refresh = %+v", got)
+	}
+	if got.CI != model.CiSuccess { // only the named checks count: ci (newest run) + ext
+		t.Errorf("CI with named checks = %q, want success", got.CI)
+	}
+	if all := f.Refresh(model.NewPullRequest(4), "feat", nil); all.CI != model.CiFailure { // docs fails
+		t.Errorf("CI judging every check = %q, want failure", all.CI)
+	}
+	if none := f.Refresh(model.NewPullRequest(4), "feat", []string{"nonexistent"}); none.CI != model.CiUnknown {
+		t.Errorf("CI of a check nothing reported = %q, want unknown", none.CI)
+	}
+	if pending := f.Refresh(model.NewPullRequest(4), "feat", []string{"ci", "never-ran"}); pending.CI != model.CiPending {
+		t.Errorf("CI with a named check not yet reported = %q, want pending", pending.CI)
+	}
+}
+
+func TestForgeCreatePullRequestAndMetadata(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("POST /repos/tehomio/lotan/pulls", 201, map[string]any{
+		"number": 12, "state": "open", "draft": true, "html_url": "u", "head": map[string]string{"sha": sha('d')},
+	})
+	g.json("POST /repos/tehomio/lotan/pulls/12/requested_reviewers", 201, map[string]any{})
+	g.json("POST /repos/tehomio/lotan/issues/12/labels", 200, []any{})
+	f, _ := newTestClient(t, g).ForgeFor(repoLotan)
+
+	p, err := f.CreatePullRequest(forge.CreatePROptions{
+		Head: "feat", Base: "main", Title: "T", Body: "B", Draft: true,
+		Reviewers: []string{"alice"}, Teams: []string{"tehomio/core"}, Labels: []string{"lotan"},
+	})
+	if err != nil || p.Number != 12 || !p.IsDraft || p.State != model.PrOpen {
+		t.Fatalf("CreatePullRequest = %+v, %v", p, err)
+	}
+	create := g.find("POST /repos/tehomio/lotan/pulls")[0]
+	var sent map[string]any
+	_ = json.Unmarshal([]byte(create.body), &sent)
+	if sent["head"] != "feat" || sent["base"] != "main" || sent["title"] != "T" || sent["body"] != "B" || sent["draft"] != true {
+		t.Errorf("create body = %s", create.body)
+	}
+	if got := g.find("POST /repos/tehomio/lotan/pulls/12/requested_reviewers")[0].body; got != `{"reviewers":["alice"],"team_reviewers":["core"]}` {
+		t.Errorf("reviewers body = %s", got)
+	}
+	if got := g.find("POST /repos/tehomio/lotan/issues/12/labels")[0].body; got != `{"labels":["lotan"]}` {
+		t.Errorf("labels body = %s", got)
+	}
+
+	// Metadata failing after a successful create: the PR comes back with a *MetadataError.
+	g2 := newFakeGitHub(t)
+	g2.json("POST /repos/tehomio/lotan/pulls", 201, map[string]any{"number": 13, "state": "open"})
+	g2.json("POST /repos/tehomio/lotan/issues/13/labels", 500, map[string]string{"message": "boom"})
+	f2, _ := newTestClient(t, g2).ForgeFor(repoLotan)
+	p2, err := f2.CreatePullRequest(forge.CreatePROptions{Head: "h", Base: "main", Title: "T", Labels: []string{"x"}})
+	var meta *forge.MetadataError
+	if !errors.As(err, &meta) || p2 == nil || p2.Number != 13 {
+		t.Fatalf("pr=%+v err=%v; want the PR with a *MetadataError", p2, err)
+	}
+	if err := f2.ApplyReviewMetadata(13, nil, nil, nil); err != nil {
+		t.Errorf("empty metadata = %v, want no-op", err)
+	}
+}
+
+func TestForgeMarkReadyUsesGraphQLOnlyForDrafts(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls/20", 200, map[string]any{"number": 20, "draft": true, "node_id": "PR_node20"})
+	g.json("GET /repos/tehomio/lotan/pulls/21", 200, map[string]any{"number": 21, "draft": false, "node_id": "PR_node21"})
+	g.json("POST /graphql", 200, map[string]any{"data": map[string]any{}})
+	f, _ := newTestClient(t, g).ForgeFor(repoLotan)
+
+	if err := f.MarkReady(20); err != nil {
+		t.Fatal(err)
+	}
+	gql := g.find("POST /graphql")
+	if len(gql) != 1 || !strings.Contains(gql[0].body, "markPullRequestReadyForReview") || !strings.Contains(gql[0].body, "PR_node20") {
+		t.Fatalf("graphql requests = %+v", gql)
+	}
+	if err := f.MarkReady(21); err != nil || len(g.find("POST /graphql")) != 1 {
+		t.Errorf("a ready PR triggered a mutation (err=%v)", err)
+	}
+
+	g2 := newFakeGitHub(t)
+	g2.json("GET /repos/tehomio/lotan/pulls/20", 200, map[string]any{"number": 20, "draft": true, "node_id": "n"})
+	g2.json("POST /graphql", 200, map[string]any{"errors": []any{map[string]string{"message": "denied"}}})
+	f2, _ := newTestClient(t, g2).ForgeFor(repoLotan)
+	if err := f2.MarkReady(20); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Errorf("GraphQL errors = %v, want a failure", err)
+	}
+}
+
+func TestGraphQLEndpointForGHES(t *testing.T) {
+	// MarkReady derives https://ghe.example.com/api/graphql from /api/v3.
+	g := newFakeGitHub(t)
+	g.json("GET /api/v3/repos/tehomio/lotan/pulls/1", 200, map[string]any{"draft": true, "node_id": "n"})
+	g.json("POST /api/graphql", 200, map[string]any{"data": map[string]any{}})
+	tokenFile := filepath.Join(t.TempDir(), "t")
+	writeFile(t, tokenFile, []byte("tok"))
+	c2, err := New(Config{TokenFile: tokenFile, APIURL: g.srv.URL + "/api/v3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fa, _ := c2.ForgeFor(repoLotan)
+	if err := fa.MarkReady(1); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.find("POST /api/graphql")) != 1 {
+		t.Errorf("requests = %v", g.requests())
+	}
+}
+
+func TestForgeListReviewFeedbackAndReply(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls/3", 200, map[string]any{"number": 3, "user": map[string]string{"login": "author"}})
+	g.json("GET /repos/tehomio/lotan/pulls/3/reviews", 200, []any{
+		map[string]any{"id": 1, "user": map[string]string{"login": "rev"}, "state": "CHANGES_REQUESTED", "body": "fix", "submitted_at": "2030-01-02T00:00:00Z"},
+		map[string]any{"id": 2, "user": map[string]string{"login": "rev"}, "state": "COMMENTED", "body": " ", "submitted_at": "2030-01-02T00:00:00Z"},
+		map[string]any{"id": 3, "user": map[string]string{"login": "author"}, "state": "CHANGES_REQUESTED", "submitted_at": "2030-01-02T00:00:00Z"},
+		map[string]any{"id": 4, "user": map[string]string{"login": "rev"}, "state": "APPROVED", "submitted_at": "2030-01-02T00:00:00Z"},
+		map[string]any{"id": 5, "user": map[string]string{"login": "old"}, "state": "CHANGES_REQUESTED", "submitted_at": "2029-01-01T00:00:00Z"},
+	})
+	g.json("GET /repos/tehomio/lotan/pulls/3/comments", 200, []any{
+		map[string]any{"id": 77, "user": map[string]string{"login": "rev"}, "body": "inline", "path": "a.go", "line": 4, "created_at": "2030-01-01T00:00:00Z"},
+		map[string]any{"id": 78, "user": map[string]string{"login": "robot", "type": "Bot"}, "body": "bot", "created_at": "2030-01-03T00:00:00Z"},
+	})
+	g.json("POST /repos/tehomio/lotan/pulls/3/comments/77/replies", 201, map[string]any{})
+	f, _ := newTestClient(t, g).ForgeFor(repoLotan)
+
+	got, err := f.ListReviewFeedback(3, time.Date(2029, 6, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, c := range got {
+		ids = append(ids, c.ID)
+	}
+	if strings.Join(ids, ",") != "77,review-1" { // oldest first; author, bot, empty COMMENTED, APPROVED and old dropped
+		t.Errorf("feedback ids = %v", ids)
+	}
+	if got[0].Path != "a.go" || got[0].Line != 4 || got[0].State != "COMMENTED" || got[1].State != forge.ReviewChangesRequested {
+		t.Errorf("feedback = %+v", got)
+	}
+	if err := f.ReplyToReviewComment(3, "77", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if body := g.find("POST /repos/tehomio/lotan/pulls/3/comments/77/replies")[0].body; body != `{"body":"done"}` {
+		t.Errorf("reply body = %s", body)
+	}
+	if err := f.ReplyToReviewComment(3, "../x", "b"); err == nil {
+		t.Error("a non-numeric comment id was accepted")
+	}
+}
+
+func TestSupervisorClientAndForgeNeedAnOwnerRepo(t *testing.T) {
+	c, _ := New(Config{TokenEnv: "X"})
+	if _, err := c.SupervisorClient(hubstore.Repo{RepoName: "lotan"}); err == nil {
+		t.Error("SupervisorClient accepted a repo without owner/repo")
+	}
+	if _, err := c.ForgeFor(hubstore.Repo{RepoName: "lotan"}); err == nil {
+		t.Error("ForgeFor accepted a repo without owner/repo")
+	}
+	if err := c.PullRequests().MergePR(context.Background(), hubstore.Repo{}, hubcloseout.MergeRequest{Number: 1, HeadSHA: sha40, Mode: releasetrain.ModeAcceptingCapabilities}); err == nil {
+		t.Error("MergePR accepted a repo without owner/repo")
+	}
+}
