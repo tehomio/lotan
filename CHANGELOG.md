@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.3](https://github.com/tehomio/lotan/compare/v0.14.2...v0.14.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **hubui:** show server version, enable stale-worker release train, harden drains ([#362](https://github.com/tehomio/lotan/issues/362)) ([8002afc](https://github.com/tehomio/lotan/commit/8002afc2a236f0ceb86397dda329a4b1a1f34bc6))
+
 ## [0.14.2](https://github.com/tehomio/lotan/compare/v0.14.1...v0.14.2) (2026-12-20)
 
 
