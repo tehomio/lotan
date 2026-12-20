@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds and pushes the hub container image from a PUBLISHED `vX.Y.Z` release (stable or nightly)
 # as registry.infra.internal.tehom.io/lotan-server:<version>, from its `lotan-server-<version>-linux-amd64`
-# asset (see cmd/lotan-server/Dockerfile). Invoked by `.github/workflows/release.yml` (publish job)
+# asset (see cmd/lotan-server/Dockerfile, a digest-pinned distroless git base). Invoked by `.github/workflows/release.yml` (publish job)
 # and `.github/workflows/nightly_publish.yml` (`shachar_server_image` job).
 # Run it from the repository root as `bash .config/mise/scripts/lotan-server-image.sh`, with the
 # BuildKit client and the registry login already set up (docker buildx on the remote builder). The
