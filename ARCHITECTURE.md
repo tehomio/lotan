@@ -165,10 +165,11 @@ which journals the agent's lifetime and forwards signals.
   With `[server] enabled = true` the supervisor is thin, and `lotan-server`
   holds the deterministic merge and deploy backends. With `[server] enabled =
   false`, `lotan supervisor run` runs every deterministic flow locally and
-  merges through `internal/supervisorforge`. `internal/hubcloseout` runs the
-  `CheckMerge` release-train gate before `internal/supervisorforge` calls `gh`.
-  Every supervisor merge names the reviewed head SHA, and `gh` refuses a moved
-  head.
+  merges through `internal/supervisorforge`. The local supervisor implements
+  that boundary with `gh`, and the hub implements it with `internal/hubforge`.
+  `internal/hubcloseout` runs the `CheckMerge` release-train gate before every
+  hub merge. Every supervisor merge names the reviewed head SHA, and the forge
+  refuses a moved head.
 - **Supervisor role.** A `RoleSupervisor` token (`internal/hubstore`, checked in
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
@@ -183,17 +184,18 @@ which journals the agent's lifetime and forwards signals.
   runs git with hooks disabled, and works in ephemeral detached worktrees.
   `internal/hubdeploy` runs only adapters from the server's own
   `--supervisor-config`. No repository, branch or mirror supplies an adapter.
-  Mirror remotes are normalized to `https://<host>/<owner>/<repo>.git`: SSH and
-  empty remotes are rewritten, and URLs with embedded userinfo or control
-  characters are refused. Forge auth reaches git only as an origin-scoped
+  `NormalizeMirrorRemoteURL` rewrites SSH and empty mirror remotes to
+  `https://<host>/<owner>/<repo>.git`. It refuses URLs with embedded userinfo
+  or control characters. Forge auth reaches git only as an origin-scoped
   `http.<origin>.extraHeader` in `GIT_CONFIG_*` environment variables, never in
   argv, `.git/config` or an error.
 - **Server forge (GitHub REST).** `internal/hubforge` is the hub's only GitHub
-  client. It speaks HTTPS REST with a GitHub App installation token (an RS256
-  JWT from `private_key_file`, scoped to a `repositories` allowlist), a
-  `token_file`, or a `token_env`. It never runs `gh`, follows no redirect with
-  credentials attached, and scrubs secrets from every error. Without a
-  configured forge the PR routes answer `503`.
+  client, and it speaks HTTPS REST. It authenticates with exactly one of a
+  GitHub App installation token, a `token_file`, or a `token_env`. The App
+  mode signs an RS256 JWT with `private_key_file` and can scope the token to a
+  `repositories` allowlist. `internal/hubforge` never runs `gh`, follows no
+  redirect with credentials attached, and scrubs secrets from every error.
+  Without a configured forge the PR routes answer `503`.
 - **Async PR closeout.** `POST /api/v1/repos/{repoId}/prs/{number}/closeout`
   answers `202` and runs `hubcloseout.PRCloseoutWorker` in the background,
   deduplicated per `(repo, PR)`. It archives an active OpenSpec change
@@ -351,6 +353,12 @@ unavailable instead of running the agent unsandboxed.
 - `lotan-server serve` refuses to start on an invalid `--supervisor-config`:
   an unknown key, a flow the server cannot host, or a Vault setting that fails
   validation.
+- `lotan-server serve` refuses to start when both a `[forge]` table and
+  `--forge-*` settings configure the server forge, or when `hubforge.New`
+  rejects a mixed or incomplete credential mode.
+- The PR merge and closeout routes answer `409` and act on nothing when the
+  head moved or the release-train gate refuses. A refused or conflicting PR closeout
+  run emits a supervisor wake.
 - A supervisor action route whose backend the server was not given (tracker
   writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
 - Every supervisor action records an `ok`, `denied`, or `failed` row in
@@ -443,9 +451,10 @@ unavailable instead of running the agent unsandboxed.
   names the reviewed head SHA.
 - With `[server] enabled = true`, the thin supervisor runs no local flow and
   holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
-  the deploy, pull-request merge, bead, and branch-reset action backends. Its
-  flow host, `internal/hubsupervisor`, runs only the `vault` flow and the
-  release-train watcher. The server refuses every other hosted flow name.
+  the deploy action backend and the flow host. A configured server forge wires
+  the pull-request merge and closeout backends. The flow host,
+  `internal/hubsupervisor`, runs only the `vault` flow and the release-train
+  watcher. The server refuses every other hosted flow name.
 - With `[server] enabled = false`, `lotan supervisor run` runs the closeout,
   renovate, unblock, self_release, alerts, and deploy flows locally, and it
   renews its own Vault token.
