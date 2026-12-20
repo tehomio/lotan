@@ -10,6 +10,7 @@ import {
   KeyRound,
   LayoutDashboard,
   LogOut,
+  MessageSquare,
   Monitor,
   Moon,
   Search,
@@ -96,13 +97,24 @@ function usePaletteItems(onSignOut: () => void): PaletteItem[] {
       }
     }
     for (const s of supervisors) {
+      const label = s.host || s.supervisorId;
+      const hint = [s.supervisorId, isSupervisorLive(s) ? "" : "stale"].filter(Boolean).join(" · ");
       items.push({
         id: `sup-${s.supervisorId}`,
         group: "Supervisors",
-        label: s.host || s.supervisorId,
-        hint: [s.supervisorId, isSupervisorLive(s) ? "" : "stale"].filter(Boolean).join(" · "),
+        label,
+        hint,
         icon: Bot,
         run: go(pathOf("supervisors", s.supervisorId)),
+      });
+      items.push({
+        id: `sup-${s.supervisorId}-chat`,
+        group: "Supervisors",
+        label: `${label} › Chat & wakes`,
+        hint: s.supervisorId,
+        icon: MessageSquare,
+        searchOnly: true,
+        run: go(pathOf("supervisors", s.supervisorId, "chat")),
       });
     }
     items.push(

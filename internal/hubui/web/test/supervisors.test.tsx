@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { MarkdownMessage } from "../src/components/MarkdownMessage";
-import { SupervisorScreen, Supervisors } from "../src/screens/Supervisors";
-import { client, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
+import { SupervisorScreen, Supervisors, type SupervisorTab } from "../src/screens/Supervisors";
+import { client, drain, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
 import type { SupervisorEvent, SupervisorRuntimeState } from "../src/types";
 
 class FakeEventSource {
@@ -85,14 +85,20 @@ const hubWith = (over: Partial<HubState> = {}): HubState => ({
   ...over,
 });
 
-function renderScreen(hub: HubState = hubWith()) {
+function renderScreen(hub: HubState = hubWith(), tab: SupervisorTab = "drains") {
   render(
     <HubContext.Provider value={hub}>
-      <SupervisorScreen supervisorId="sup-1" />
+      <SupervisorScreen supervisorId="sup-1" tab={tab} />
     </HubContext.Provider>,
   );
   const es = FakeEventSource.instances[0];
   return { es, push: (name: string, data: unknown) => act(() => es.emit(name, data)) };
+}
+
+function openTab(name: RegExp) {
+  const tab = screen.getByRole("tab", { name });
+  fireEvent.mouseDown(tab);
+  fireEvent.click(tab);
 }
 
 beforeEach(() => {
@@ -117,16 +123,28 @@ describe("SupervisorScreen", () => {
     expect(screen.getByText("notifier")).toBeTruthy();
     expect(screen.getByText("sub-9")).toBeTruthy();
     expect(screen.getByText("all quiet")).toBeTruthy();
+    expect(screen.getByText(/0 drains/)).toBeTruthy();
 
     push("event", event({ kind: "SUPERVISOR_EVENT_KIND_WAKE", wakeReason: "pr merged" }));
     push("event", event({ kind: "SUPERVISOR_EVENT_KIND_CHAT_DELTA", text: "Hello " }));
     push("event", event({ kind: "SUPERVISOR_EVENT_KIND_CHAT_DELTA", text: "world" }));
+    // Unread activity accumulates while on the default Drains tab and clears once Chat & wakes is opened.
+    expect(screen.getByRole("tab", { name: /Chat & wakes/ }).textContent).toContain("2");
+    openTab(/Chat & wakes/);
+    expect(screen.getByRole("tab", { name: /Chat & wakes/ }).textContent).not.toContain("2");
     expect(screen.getByText("pr merged")).toBeTruthy();
     expect(screen.getByText("Hello world")).toBeTruthy();
 
     push("event", event({ kind: "SUPERVISOR_EVENT_KIND_MESSAGE_END", text: "Hello world." }));
     expect(screen.getByText("Hello world.")).toBeTruthy();
     expect(screen.queryByText("Hello world")).toBeNull();
+
+    // Returning to Drains keeps previously read messages cleared, then counts only new activity.
+    openTab(/Drains/);
+    expect(screen.getByRole("tab", { name: /Chat & wakes/ }).textContent).toBe("Chat & wakes");
+    push("event", event({ kind: "SUPERVISOR_EVENT_KIND_WAKE", wakeReason: "new wake" }));
+    expect(screen.getByRole("tab", { name: /Chat & wakes/ }).textContent).toContain("1");
+    openTab(/Chat & wakes/);
 
     push(
       "event",
@@ -165,7 +183,7 @@ describe("SupervisorScreen", () => {
   it("sends a message and a control action", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
-    const { push } = renderScreen();
+    const { push } = renderScreen(hubWith(), "chat");
     push("snapshot", runtime());
 
     fireEvent.change(screen.getByLabelText("Message to supervisor"), { target: { value: "status?" } });
@@ -291,7 +309,7 @@ describe("SupervisorScreen", () => {
   });
 
   it("disables commands while the runtime is not connected", () => {
-    const { push } = renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: false })] }));
+    const { push } = renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: false })] }), "chat");
     push("snapshot", runtime());
 
     expect(screen.getByText(/runtime is not connected/)).toBeTruthy();
@@ -335,7 +353,7 @@ describe("SupervisorScreen", () => {
   });
 
   it("renders chat replies as Markdown without injecting HTML or unsafe links", () => {
-    const { push } = renderScreen();
+    const { push } = renderScreen(hubWith(), "chat");
     push("snapshot", runtime());
     push(
       "event",
@@ -377,7 +395,7 @@ describe("SupervisorScreen", () => {
     });
     const view = (id: string) => (
       <HubContext.Provider value={hub}>
-        <SupervisorScreen supervisorId={id} />
+        <SupervisorScreen supervisorId={id} tab="chat" />
       </HubContext.Provider>
     );
     const { rerender } = render(view("sup-1"));
@@ -399,9 +417,275 @@ describe("SupervisorScreen", () => {
     expect((screen.getByLabelText("Message to supervisor") as HTMLTextAreaElement).value).toBe("");
   });
 
-  it("reports an unregistered supervisor", () => {
-    renderScreen(hubWith({ supervisors: [] }));
+  it("reports an unregistered supervisor without fetching worker drains", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    renderScreen(
+      hubWith({
+        supervisors: [],
+        clients: [client({ clientId: "w1", mode: "worker", hubRepoId: "tehomio/lotan" })],
+      }),
+    );
     expect(screen.getByText("This supervisor is not registered with the hub.")).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("shows live active drains grouped by managed repo with per-epic completion %, filtering done drains", () => {
+    const tevel = repoState();
+    tevel.board!.drains = [
+      drain({ id: "tevel-e1", title: "Ingress rework", closed: 5, total: 8, rank: 0, done: false }),
+      drain({ id: "tevel-e2", title: "Cookie rotation", closed: 1, total: 4, rank: 1, done: false }),
+      drain({ id: "tevel-done", title: "Finished epic", closed: 3, total: 3, rank: 2, done: true }),
+    ];
+    const lotan = repoState();
+    lotan.board!.drains = [
+      drain({
+        id: "lotan-e3",
+        title: "Release closeout",
+        closed: 4,
+        total: 4,
+        rank: 0,
+        done: true,
+        closeout: { stage: "release-failed", detail: "tag push rejected" },
+      }),
+    ];
+    const shachar = repoState();
+    const other = repoState();
+    other.board!.drains = [drain({ id: "other-e9", title: "Unmanaged epic", closed: 1, total: 2, done: false })];
+
+    renderScreen(
+      hubWith({
+        clients: [
+          client({ clientId: "c1", repoName: "tehomio/tevel" }),
+          client({ clientId: "c2", repoName: "tehomio/lotan" }),
+          client({ clientId: "c3", repoName: "tehomio/shachar" }),
+          client({ clientId: "c4", repoName: "tehomio/other" }),
+        ],
+        states: { c1: tevel, c2: lotan, c3: shachar, c4: other },
+        supervisors: [
+          supervisor({ managedRuntime: true, managedRepos: ["tehomio/tevel", "tehomio/lotan", "tehomio/shachar"] }),
+        ],
+      }),
+    );
+
+    const panel = screen.getByRole("heading", { name: /^Active drains/ }).closest("section")!;
+    expect(within(panel).getByRole("link", { name: "Open drains for tehomio/tevel" }).getAttribute("href")).toBe(
+      "/repos/c1/drains",
+    );
+    expect(within(panel).getByText("Ingress rework")).toBeTruthy();
+    expect(within(panel).getByText("63%")).toBeTruthy();
+    expect(within(panel).getByText("5/8")).toBeTruthy();
+    expect(within(panel).getByRole("progressbar", { name: "tevel-e1 Ingress rework progress" }).getAttribute("aria-valuetext")).toBe(
+      "5 of 8 closed (63%)",
+    );
+    expect(within(panel).getByText("25%")).toBeTruthy();
+    expect(within(panel).getByText("Release closeout")).toBeTruthy();
+    expect(within(panel).getByText("release failed")).toBeTruthy();
+    expect(within(panel).getByText("No active drains")).toBeTruthy();
+    expect(within(panel).getByText("63% overall")).toBeTruthy();
+    // Completed drains without closeout and unmanaged repos are excluded.
+    expect(within(panel).queryByText("Finished epic")).toBeNull();
+    expect(within(panel).queryByText("Unmanaged epic")).toBeNull();
+  });
+
+  it("loads and deduplicates shared drains for worker-mode repos and handles partial tracker failures", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/v1/repos") {
+        return Response.json({
+          repos: [
+            {
+              hubRepoId: "tehomio/lotan",
+              repoName: "tehomio/lotan",
+              doltHost: "127.0.0.1",
+              doltPort: 3306,
+              doltDatabase: "lotan",
+              doltPrefix: "lotan",
+              gitRemoteUrl: "",
+              defaultBranch: "main",
+              configOverride: false,
+              updatedAt: "",
+              tracker: { ok: false, error: "dolt timeout" },
+            },
+          ],
+        });
+      }
+      if (url === "/api/v1/repos/tehomio%2Flotan/drains") {
+        return Response.json({
+          hubRepoId: "tehomio/lotan",
+          drains: [
+            {
+              hubRepoId: "tehomio/lotan",
+              beadId: "lotan-e4",
+              kind: "epic",
+              rank: 0,
+              note: "",
+              setBy: "",
+              setAt: "",
+              allowed: [],
+              closeout: null,
+              closeoutFails: 0,
+              progress: drain({ id: "lotan-e4", title: "Lease fencing", closed: 3, total: 4, done: false }),
+            },
+            {
+              hubRepoId: "tehomio/lotan",
+              beadId: "lotan-e5",
+              kind: "epic",
+              rank: 1,
+              note: "",
+              setBy: "",
+              setAt: "",
+              allowed: [],
+              closeout: null,
+              closeoutFails: 0,
+              progress: null,
+            },
+          ],
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderScreen(
+      hubWith({
+        clients: [
+          client({ clientId: "w1", host: "box-a", mode: "worker", hubRepoId: "tehomio/lotan", repoName: "tehomio/lotan" }),
+          client({ clientId: "w2", host: "box-b", mode: "worker", hubRepoId: "tehomio/lotan", repoName: "tehomio/lotan" }),
+        ],
+        supervisors: [supervisor({ managedRuntime: true, managedRepos: ["tehomio/lotan"] })],
+      }),
+    );
+
+    await waitFor(() => expect(screen.getByText("Lease fencing")).toBeTruthy());
+    expect(screen.getByText("75%")).toBeTruthy();
+    expect(screen.getByText("lotan-e5")).toBeTruthy();
+    expect(screen.getByText("no tracker read")).toBeTruthy();
+    expect(screen.getByText("tracker down")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open drains for tehomio/lotan" }).getAttribute("href")).toBe(
+      "/#hub-tehomio/lotan",
+    );
+    // Deduplicated across the two workers: one /repos call + one /drains call.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to snapshot drains for local-only repos, deduplicates live/done Hub drains, and preserves chat draft across tab switches", () => {
+    const tevel = repoState();
+    tevel.board!.drains = [
+      drain({ id: "tevel-live", title: "Live Hub epic", closed: 3, total: 4, done: false }),
+      drain({ id: "tevel-just-finished", title: "Just finished on Hub", closed: 2, total: 2, done: true }),
+    ];
+    const { es, push } = renderScreen(
+      hubWith({
+        clients: [client({ clientId: "c1", repoName: "tehomio/tevel" })],
+        states: { c1: tevel },
+        supervisors: [supervisor({ managedRuntime: true, managedRepos: ["tehomio/tevel"] })],
+      }),
+    );
+    push(
+      "snapshot",
+      runtime({
+        lastStatusSnapshot: {
+          generatedAt: "2026-01-01T00:00:00Z",
+          summaryText: "local-repo: 1 drains, 0 running, 0 attention, 0 questions",
+          instances: [
+            // Overlapping live drain and stale snapshot of a drain already done on the Hub must not duplicate/resurrect.
+            drain({ id: "tevel-live", title: "Stale live epic", closed: 1, total: 4, done: false }),
+            drain({ id: "tevel-just-finished", title: "Just finished on Hub", closed: 1, total: 2, done: false }),
+            drain({ id: "local-e1", title: "Offline local epic", closed: 2, total: 5, done: false }),
+            drain({ id: "local-done", title: "Already done", closed: 2, total: 2, done: true }),
+          ],
+        },
+      }),
+    );
+
+    const activePanel = () => screen.getByRole("heading", { name: /^Active drains/ }).closest("section")!;
+    expect(within(activePanel()).getAllByText("tevel-live")).toHaveLength(1);
+    expect(within(activePanel()).getByText("Live Hub epic")).toBeTruthy();
+    expect(within(activePanel()).queryByText("Just finished on Hub")).toBeNull();
+    expect(within(activePanel()).getByText("Offline local epic")).toBeTruthy();
+    expect(within(activePanel()).getByText("40%")).toBeTruthy();
+    expect(within(activePanel()).queryByText("Already done")).toBeNull();
+
+    // Switching tabs keeps the single SSE connection open, unmounts/remounts panels cleanly, and retains composer drafts.
+    openTab(/Chat & wakes/);
+    fireEvent.change(screen.getByLabelText("Message to supervisor"), { target: { value: "hold deploy" } });
+    openTab(/Drains/);
+    expect(screen.queryByLabelText("Message to supervisor")).toBeNull();
+    expect(within(activePanel()).getByText("Offline local epic")).toBeTruthy();
+    openTab(/Chat & wakes/);
+    expect((screen.getByLabelText("Message to supervisor") as HTMLTextAreaElement).value).toBe("hold deploy");
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(es.closed).toBe(false);
+  });
+
+  it("refreshes worker drains on sharedVersion bumps and isolates worker fetch failures from standalone repos", async () => {
+    let closed = 1;
+    let fail = false;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (fail) return Response.json({ error: "unavailable", message: "hub busy" }, { status: 503 });
+      if (url === "/api/v1/repos") {
+        return Response.json({ repos: [] });
+      }
+      if (url === "/api/v1/repos/tehomio%2Flotan/drains") {
+        return Response.json({
+          hubRepoId: "tehomio/lotan",
+          drains: [
+            {
+              hubRepoId: "tehomio/lotan",
+              beadId: "lotan-e4",
+              kind: "epic",
+              rank: 0,
+              note: "",
+              setBy: "",
+              setAt: "",
+              allowed: [],
+              closeout: null,
+              closeoutFails: 0,
+              progress: drain({ id: "lotan-e4", title: "Lease fencing", closed, total: 4, done: false }),
+            },
+          ],
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const standaloneState = repoState();
+    standaloneState.board!.drains = [drain({ id: "tevel-e1", title: "Standalone epic", closed: 2, total: 4, done: false })];
+    const makeHub = (sharedVersion: number) =>
+      hubWith({
+        sharedVersion,
+        clients: [
+          client({ clientId: "c1", repoName: "tehomio/tevel" }),
+          client({ clientId: "w1", mode: "worker", hubRepoId: "tehomio/lotan", repoName: "tehomio/lotan" }),
+        ],
+        states: { c1: standaloneState },
+        supervisors: [supervisor({ managedRuntime: true, managedRepos: ["tehomio/tevel", "tehomio/lotan"] })],
+      });
+
+    const { rerender } = render(
+      <HubContext.Provider value={makeHub(0)}>
+        <SupervisorScreen supervisorId="sup-1" />
+      </HubContext.Provider>,
+    );
+    await waitFor(() => expect(screen.getByText("25%")).toBeTruthy());
+
+    closed = 3;
+    rerender(
+      <HubContext.Provider value={makeHub(1)}>
+        <SupervisorScreen supervisorId="sup-1" />
+      </HubContext.Provider>,
+    );
+    await waitFor(() => expect(screen.getByText("75%")).toBeTruthy());
+
+    fail = true;
+    rerender(
+      <HubContext.Provider value={makeHub(2)}>
+        <SupervisorScreen supervisorId="sup-1" />
+      </HubContext.Provider>,
+    );
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("hub busy"));
+    expect(screen.getByText("Standalone epic")).toBeTruthy();
   });
 });
 

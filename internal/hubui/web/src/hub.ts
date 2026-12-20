@@ -195,6 +195,22 @@ function clientRepoNames(c: ClientInfo): Set<string> {
 }
 
 /**
+ * Clients belonging to a supervisor's managed repos. Only when the supervisor
+ * declares no managed repos at all does it fall back to every client; a
+ * non-empty managed set never leaks unmanaged repos.
+ */
+export function scopedClients(
+  s: Pick<HubState, "clients">,
+  managedRepos: readonly string[] = [],
+  { includeStale = false }: { includeStale?: boolean } = {},
+): ClientInfo[] {
+  const pool = includeStale ? s.clients : s.clients.filter((c) => isLive(c));
+  const managed = new Set((managedRepos ?? []).map(norm).filter(Boolean));
+  if (managed.size === 0) return pool;
+  return pool.filter((c) => [...clientRepoNames(c)].some((n) => managed.has(n)));
+}
+
+/**
  * Pending worker questions (`lotan ask`) from the hub's per-client state:
  * those of live clients in the supervisor's managed repos. Only when the
  * supervisor declares no managed repos at all does it fall back to every live
@@ -204,10 +220,7 @@ export function activeQuestions(
   s: Pick<HubState, "clients" | "states">,
   managedRepos: readonly string[] = [],
 ): ActiveQuestion[] {
-  const live = s.clients.filter((c) => isLive(c));
-  const managed = new Set((managedRepos ?? []).map(norm).filter(Boolean));
-  const scoped = live.filter((c) => [...clientRepoNames(c)].some((n) => managed.has(n)));
-  const clients = managed.size > 0 ? scoped : live;
+  const clients = scopedClients(s, managedRepos);
   const out: ActiveQuestion[] = [];
   for (const c of clients) {
     for (const question of s.states[c.clientId]?.board?.fleet?.questions ?? []) {
