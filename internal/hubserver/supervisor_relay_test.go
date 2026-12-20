@@ -386,3 +386,17 @@ func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestSupervisorConnectTriggersOnSupervisorConnect(t *testing.T) {
+	connected := make(chan struct{}, 1)
+	srv, base := startServer(t, Options{AllowUnauthenticated: true, OnSupervisorConnect: func(context.Context) {
+		connected <- struct{}{}
+	}})
+	hub := dial(t, base)
+	newFakeSupervisor(t, srv, hub, supHello("sup-replay"), ackAll)
+	select {
+	case <-connected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnSupervisorConnect not called after SupervisorConnect")
+	}
+}
