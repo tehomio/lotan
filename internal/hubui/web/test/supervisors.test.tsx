@@ -448,6 +448,15 @@ describe("SupervisorScreen", () => {
         done: true,
         closeout: { stage: "release-failed", detail: "tag push rejected" },
       }),
+      drain({
+        id: "lotan-e4",
+        title: "Pending release PR",
+        closed: 2,
+        total: 2,
+        rank: 1,
+        done: true,
+        closeout: { stage: "awaiting-release-pr" },
+      }),
     ];
     const shachar = repoState();
     const other = repoState();
@@ -481,8 +490,10 @@ describe("SupervisorScreen", () => {
     expect(within(panel).getByText("25%")).toBeTruthy();
     expect(within(panel).getByText("Release closeout")).toBeTruthy();
     expect(within(panel).getByText("release failed")).toBeTruthy();
+    expect(within(panel).getByText("Pending release PR")).toBeTruthy();
+    expect(within(panel).getByText("awaiting release PR")).toBeTruthy();
     expect(within(panel).getByText("No active drains")).toBeTruthy();
-    expect(within(panel).getByText("63% overall")).toBeTruthy();
+    expect(within(panel).getByText("67% overall")).toBeTruthy();
     // Completed drains without closeout and unmanaged repos are excluded.
     expect(within(panel).queryByText("Finished epic")).toBeNull();
     expect(within(panel).queryByText("Unmanaged epic")).toBeNull();
@@ -686,6 +697,51 @@ describe("SupervisorScreen", () => {
     );
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("hub busy"));
     expect(screen.getByText("Standalone epic")).toBeTruthy();
+  });
+
+  it("isolates one failing worker repo drain fetch so healthy worker repos still render", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/v1/repos") return Response.json({ repos: [] });
+      if (url === "/api/v1/repos/tehomio%2Fgood/drains") {
+        return Response.json({
+          hubRepoId: "tehomio/good",
+          drains: [
+            {
+              hubRepoId: "tehomio/good",
+              beadId: "good-e1",
+              kind: "epic",
+              rank: 0,
+              note: "",
+              setBy: "",
+              setAt: "",
+              allowed: [],
+              closeout: null,
+              closeoutFails: 0,
+              progress: drain({ id: "good-e1", title: "Healthy worker epic", closed: 1, total: 2, done: false }),
+            },
+          ],
+        });
+      }
+      if (url === "/api/v1/repos/tehomio%2Fbad/drains") {
+        return Response.json({ error: "not-found", message: "repo removed" }, { status: 404 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderScreen(
+      hubWith({
+        clients: [
+          client({ clientId: "w1", mode: "worker", hubRepoId: "tehomio/good", repoName: "tehomio/good" }),
+          client({ clientId: "w2", mode: "worker", hubRepoId: "tehomio/bad", repoName: "tehomio/bad" }),
+        ],
+        supervisors: [supervisor({ managedRuntime: true, managedRepos: ["tehomio/good", "tehomio/bad"] })],
+      }),
+    );
+
+    await waitFor(() => expect(screen.getByText("Healthy worker epic")).toBeTruthy());
+    expect(screen.getByText("50%")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("tehomio/bad");
   });
 });
 
