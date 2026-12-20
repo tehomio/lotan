@@ -23,7 +23,7 @@ The operator uses both. The system depends on these external systems:
 | System | Role | Reached through |
 |---|---|---|
 | `bd` and Dolt | Bead tracker and work queue | `internal/beads` (the `bd` CLI), `internal/doltbeads` (SQL) |
-| Git and GitHub | Worktrees, branches, pull requests, CI state, releases | `internal/worktrees`, `internal/forge`, `internal/github`, `internal/update` |
+| Git and GitHub | Worktrees, branches, pull requests, CI state, releases | `internal/worktrees`, `internal/forge`, `internal/github`, `internal/update`; on the hub, `internal/hubforge` (REST) and git over HTTPS |
 | Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes | `internal/harness` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink | `internal/telemetry`, `internal/journalotel` |
@@ -40,7 +40,7 @@ flowchart LR
   mux --> worker[Worker pane: lotan worker and agent harness]
   cli -->|OTLP| otel[OTLP collector]
   hub -->|SQL| dolt[(Dolt tracker)]
-  hub -->|git, gh| gh
+  hub -->|HTTPS REST and git, never gh| gh
   hub -.->|HTTPS, optional| vault[HashiCorp Vault]
 ```
 
@@ -53,7 +53,7 @@ flowchart LR
 | `lotan` conductor | `cmd/lotan` calling `internal/cli` | Reconcile loop for one repository's fleet |
 | `lotan worker` wrapper | `internal/worker`, started by the conductor in each pane | One agent process, its signals, and its resource limits |
 | Agent harness | Command from `[worker]` config | The agent's own session |
-| `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` | Client registry, bead dispatch, leases, dashboard, epic closeout, and, with `--supervisor-config`, hosted supervisor flows |
+| `lotan-server` hub | `cmd/lotan-server` calling `internal/hubcmd` | Client registry, bead dispatch, leases, dashboard, epic closeout, the pure-Go GitHub client when a `[forge]` table or `--forge-*` flags configure one, and, with `--supervisor-config`, hosted supervisor flows |
 
 The conductor never starts the agent directly. It starts the worker wrapper,
 which journals the agent's lifetime and forwards signals.
@@ -183,6 +183,23 @@ which journals the agent's lifetime and forwards signals.
   runs git with hooks disabled, and works in ephemeral detached worktrees.
   `internal/hubdeploy` runs only adapters from the server's own
   `--supervisor-config`. No repository, branch or mirror supplies an adapter.
+  Mirror remotes are normalized to `https://<host>/<owner>/<repo>.git`: SSH and
+  empty remotes are rewritten, and URLs with embedded userinfo or control
+  characters are refused. Forge auth reaches git only as an origin-scoped
+  `http.<origin>.extraHeader` in `GIT_CONFIG_*` environment variables, never in
+  argv, `.git/config` or an error.
+- **Server forge (GitHub REST).** `internal/hubforge` is the hub's only GitHub
+  client. It speaks HTTPS REST with a GitHub App installation token (an RS256
+  JWT from `private_key_file`, scoped to a `repositories` allowlist), a
+  `token_file`, or a `token_env`. It never runs `gh`, follows no redirect with
+  credentials attached, and scrubs secrets from every error. Without a
+  configured forge the PR routes answer `503`.
+- **Async PR closeout.** `POST /api/v1/repos/{repoId}/prs/{number}/closeout`
+  answers `202` and runs `hubcloseout.PRCloseoutWorker` in the background,
+  deduplicated per `(repo, PR)`. It archives an active OpenSpec change
+  Go-natively, merges `origin/<default>` without rebasing, and fast-forward
+  pushes the PR head branch. It never merges the PR, and it emits a supervisor
+  wake on refusal or conflict. Shutdown drains the worker.
 
 ### Embedded assets
 
@@ -263,11 +280,12 @@ answer "where does X live?".
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
-| `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, and release-train-gated pull-request merge |
+| `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
+| `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
 | `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the `vault` flow (Vault self-renewal) and the release-train watcher on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake |
-| `internal/supervisorforge` | The supervisor's `gh` writes: head-SHA-pinned merge, pull-request edits, and release reads; the scheduler never imports it |
+| `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
 
