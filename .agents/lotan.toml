@@ -1,0 +1,83 @@
+# Committed, harness-neutral dispatch scheduler policy for tehomio/lotan.
+#
+# Machine-local settings ([worker] command, research_command, [zellij] max_panes,
+# [worker.limits], [guardrails], [worktree] enabled/root/name_template/setup_commands,
+# [compact], [server]) live in the home-local config layer (`lotan config --paths`).
+
+poll_interval_seconds = 30
+
+[zellij]
+slaves_tab_suffix = "-slaves"
+needs_input_marker = "[NEEDS INPUT]"
+title_max_length = 72
+
+[selection]
+mode = "drains"
+exclude_labels = [
+  "blocked",
+  "waiting",
+  "scheduled",
+  "deferred",
+  "on-hold",
+  "paused",
+  "needs-human",
+  "needs-input",
+  "no-auto",
+  "needs-spec",
+]
+allowed_statuses = ["open"]
+max_priority = 4
+
+[worktree]
+branch_template = "sched/{slug}"
+base_ref = "origin/main"
+remove_on_archive = true
+
+[reload]
+enabled = true
+
+[refresh]
+enabled = true
+interval_seconds = 300
+paths = [".lotan", ".beads/formulas", "AGENTS.md"]
+include_repo_root = true
+
+[tracker]
+# tehomio/lotan tracker identity: hosted Dolt SQL server, database `lotan`.
+# Committed-only: these keys are refused in any other layer.
+commit_interval_seconds = 300
+shape = "server"
+server_host = "dolt.prod.rinn.io"
+server_port = 3306
+server_database = "lotan"
+
+[reap]
+require_pr_merged = false
+
+[stall]
+enabled = true
+grace_seconds = 900
+settle_seconds = 3
+
+[prompts]
+supervisor = [
+  ".lotan/skills/lotan-scheduler.md",
+  ".lotan/skills/lotan-drain.md",
+]
+worker = [
+  ".lotan/workflows/lotan-build.md",
+  ".beads/formulas/lotan-build.formula.toml",
+  ".beads/formulas/lotan-build-direct.formula.toml",
+  ".lotan/skills/lotan-research.md",
+  ".beads/formulas/lotan-research.formula.toml",
+]
+
+[top_tier]
+tier = "frontier"
+
+[usage]
+auth_keys = ["anthropic", "google-ai-ultra"]
+provider_weights = { anthropic = 1, google-ai-ultra = 1 }
+poll_seconds = 300
+stale_after_seconds = 900
+handoff_grace_seconds = 120
