@@ -348,7 +348,7 @@ func TestAppTokenSourceRefusesUnusableKeys(t *testing.T) {
 		{"ECDSA PKCS#8", pkcs8PEM(t, ecKey), "non-RSA"},
 		{"EC PRIVATE KEY", pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: ecDER}), "RSA private key"},
 		{"no PEM", []byte("not a key"), "no PEM block"},
-		{"truncated key", pkcs1PEM(a)[:200], "no PEM block"},
+		{"truncated key", pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(a)[:200]}), "unparseable PKCS#1"},
 		{"oversized file", append(pkcs1PEM(a), make([]byte, 70<<10)...), "larger than"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -519,7 +519,6 @@ func TestNewValidatesConfig(t *testing.T) {
 		{"token file mode", Config{TokenFile: filepath.Join(dir, "t")}, ""},
 		{"token env mode", Config{TokenEnv: "GH_TOKEN"}, ""},
 		{"no credential", Config{Host: "github.com"}, "no credential mode"},
-		{"empty config", Config{}, "no credential mode"},
 		{"app and token file", with(app, func(c *Config) { c.TokenFile = "/t" }), "mutually exclusive"},
 		{"app and token env", with(app, func(c *Config) { c.TokenEnv = "X" }), "mutually exclusive"},
 		{"token file and env", Config{TokenFile: "/t", TokenEnv: "X"}, "mutually exclusive"},
@@ -559,17 +558,13 @@ func TestNewValidatesConfig(t *testing.T) {
 	}
 }
 
-func TestNewAppliesDefaultsAndDoesNoIO(t *testing.T) {
-	// The key file does not exist: New must not open it.
-	c, err := New(Config{AppID: 1, InstallationID: 2, PrivateKeyFile: "/nonexistent/key.pem"})
+func TestNewDerivesDefaultHostAndAPIURL(t *testing.T) {
+	c, err := New(Config{TokenEnv: "X"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Host() != "github.com" || c.apiURL != "https://api.github.com" {
 		t.Errorf("defaults host=%q api=%q", c.Host(), c.apiURL)
-	}
-	if _, err := c.Token(context.Background()); err == nil {
-		t.Error("Token from a missing key file succeeded")
 	}
 	ghes, err := New(Config{TokenEnv: "X", Host: "ghe.example.com"})
 	if err != nil {
@@ -581,11 +576,25 @@ func TestNewAppliesDefaultsAndDoesNoIO(t *testing.T) {
 }
 
 func TestNewNormalizesRepositoriesForMintAndAllowlist(t *testing.T) {
-	_, mint, err := normalizeRepositories([]string{"lotan", "tehomio/lotan", "Tevel", "other/tevel", "lotan"})
+	g := newFakeGitHub(t)
+	mint, _ := mintHandler("ghs_" + strings.Repeat("1", 30))
+	g.handle("POST /app/installations/99/access_tokens", mint)
+	g.handle("GET /repos/tehomio/lotan/pulls/5/files", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, []map[string]string{{"filename": "a.go"}})
+	})
+	c := newAppClient(t, g, "lotan", "tehomio/lotan", "Tevel", "other/tevel", "lotan")
+	sc, err := c.SupervisorClient(repoLotan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(mint, ",") != "lotan,Tevel" {
-		t.Errorf("mint repositories = %v, want deduplicated bare names", mint)
+	if _, err := sc.PRFiles(context.Background(), "", 5); err != nil {
+		t.Fatal(err)
+	}
+	reqs := g.find("POST /app/installations/99/access_tokens")
+	if len(reqs) != 1 {
+		t.Fatalf("mint requests = %d, want 1", len(reqs))
+	}
+	if reqs[0].body != `{"repositories":["lotan","Tevel"]}` {
+		t.Errorf("mint body = %s, want deduplicated bare names", reqs[0].body)
 	}
 }

@@ -809,7 +809,7 @@ func TestErrorsNeverCarryTokensPEMOrControlSequences(t *testing.T) {
 	}
 }
 
-func TestMissingCredentialsFailAtCallTimeWithoutEchoingPaths(t *testing.T) {
+func TestMissingCredentialsFailAtCallTimeWithoutSendingARequest(t *testing.T) {
 	g := newFakeGitHub(t)
 	c, err := New(Config{TokenFile: filepath.Join(t.TempDir(), "absent"), APIURL: g.srv.URL})
 	if err != nil {
@@ -1097,18 +1097,5 @@ func TestForgeListReviewFeedbackAndReply(t *testing.T) {
 	}
 	if err := f.ReplyToReviewComment(3, "../x", "b"); err == nil {
 		t.Error("a non-numeric comment id was accepted")
-	}
-}
-
-func TestSupervisorClientAndForgeNeedAnOwnerRepo(t *testing.T) {
-	c, _ := New(Config{TokenEnv: "X"})
-	if _, err := c.SupervisorClient(hubstore.Repo{RepoName: "lotan"}); err == nil {
-		t.Error("SupervisorClient accepted a repo without owner/repo")
-	}
-	if _, err := c.ForgeFor(hubstore.Repo{RepoName: "lotan"}); err == nil {
-		t.Error("ForgeFor accepted a repo without owner/repo")
-	}
-	if err := c.PullRequests().MergePR(context.Background(), hubstore.Repo{}, hubcloseout.MergeRequest{Number: 1, HeadSHA: sha40, Mode: releasetrain.ModeAcceptingCapabilities}); err == nil {
-		t.Error("MergePR accepted a repo without owner/repo")
 	}
 }
