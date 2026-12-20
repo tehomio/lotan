@@ -3,8 +3,8 @@
   "snapshot_id": "baseline-2026-12",
   "dataset_id": "lotan-golden",
   "dataset_version": "2026.12.1",
-  "git_sha": "d5efbd1ebe776f7a2b61b242dc26ba45b7d1fc7f",
-  "created_at": "2026-12-20T02:20:01Z",
+  "git_sha": "63957866e81d539aa8e87ec126a901f0228f7c5c",
+  "created_at": "2026-12-20T02:44:17Z",
   "harness": "pi",
   "model": "anthropic/claude-sonnet-5-5",
   "tier": "balanced",
@@ -14,73 +14,73 @@
     {
       "arm": "bare",
       "trials": 36,
-      "valid": 34,
+      "valid": 36,
       "passed": 0,
       "pass_rate": 0,
       "wilson_ci": [
         0,
-        0.101515
+        0.096419
       ],
       "pass_at_k": 0,
       "pass_pow_k": 0,
-      "mean_tokens": 31207.558824,
-      "mean_usd": 0.034932,
-      "mean_wall_ms": 13139.470588,
-      "mean_cache_hit_ratio": 0.999222,
+      "mean_tokens": 29400.111111,
+      "mean_usd": 0.036517,
+      "mean_wall_ms": 13537.333333,
+      "mean_cache_hit_ratio": 0.999228,
       "pareto_optimal": true
     },
     {
       "arm": "context-only",
       "trials": 36,
-      "valid": 34,
+      "valid": 36,
       "passed": 0,
       "pass_rate": 0,
       "wilson_ci": [
         0,
-        0.101515
+        0.096419
       ],
       "pass_at_k": 0,
       "pass_pow_k": 0,
-      "mean_tokens": 36807.441176,
-      "mean_usd": 0.040694,
-      "mean_wall_ms": 14153.529412,
-      "mean_cache_hit_ratio": 0.999281,
+      "mean_tokens": 35460.944444,
+      "mean_usd": 0.039081,
+      "mean_wall_ms": 14100.527778,
+      "mean_cache_hit_ratio": 0.999277,
       "pareto_optimal": false
     },
     {
       "arm": "full-baseline",
       "trials": 36,
-      "valid": 34,
+      "valid": 36,
       "passed": 6,
-      "pass_rate": 0.176471,
+      "pass_rate": 0.166667,
       "wilson_ci": [
-        0.08349,
-        0.335137
+        0.078704,
+        0.318908
       ],
-      "pass_at_k": 0.25,
-      "pass_pow_k": 0.169753,
-      "mean_tokens": 47867.235294,
-      "mean_usd": 0.046515,
-      "mean_wall_ms": 13520.411765,
-      "mean_cache_hit_ratio": 0.999511,
+      "pass_at_k": 0.333333,
+      "pass_pow_k": 0.092593,
+      "mean_tokens": 51028.944444,
+      "mean_usd": 0.04795,
+      "mean_wall_ms": 13211.194444,
+      "mean_cache_hit_ratio": 0.999524,
       "pareto_optimal": true
     },
     {
       "arm": "skills-only",
       "trials": 36,
-      "valid": 33,
+      "valid": 36,
       "passed": 8,
-      "pass_rate": 0.242424,
+      "pass_rate": 0.222222,
       "wilson_ci": [
-        0.128317,
-        0.410246
+        0.117163,
+        0.380847
       ],
-      "pass_at_k": 0.363636,
-      "pass_pow_k": 0.148148,
-      "mean_tokens": 63195.878788,
-      "mean_usd": 0.058015,
-      "mean_wall_ms": 14574.212121,
-      "mean_cache_hit_ratio": 0.999642,
+      "pass_at_k": 0.25,
+      "pass_pow_k": 0.191358,
+      "mean_tokens": 63338.694444,
+      "mean_usd": 0.058758,
+      "mean_wall_ms": 16184.805556,
+      "mean_cache_hit_ratio": 0.999646,
       "pareto_optimal": true
     }
   ],
@@ -92,29 +92,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 15905.666667,
-          "mean_usd": 0.027642
+          "mean_tokens": 15841,
+          "mean_usd": 0.02629
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 21970,
-          "mean_usd": 0.030686
+          "mean_tokens": 21657,
+          "mean_usd": 0.02844
         },
         {
           "arm": "full-baseline",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 37884.666667,
-          "mean_usd": 0.042787
+          "mean_tokens": 26610,
+          "mean_usd": 0.035862
         },
         {
           "arm": "skills-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 101921.333333,
-          "mean_usd": 0.078552
+          "mean_tokens": 95775.666667,
+          "mean_usd": 0.072201
         }
       ]
     },
@@ -125,29 +125,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 14440.333333,
-          "mean_usd": 0.014845
+          "mean_tokens": 14492.666667,
+          "mean_usd": 0.014869
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 45628.333333,
-          "mean_usd": 0.038438
+          "mean_tokens": 25372.333333,
+          "mean_usd": 0.024455
         },
         {
           "arm": "full-baseline",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 53659.666667,
-          "mean_usd": 0.037547
+          "mean_tokens": 43726.666667,
+          "mean_usd": 0.034201
         },
         {
           "arm": "skills-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 87460,
-          "mean_usd": 0.082408
+          "mean_tokens": 52456.333333,
+          "mean_usd": 0.047403
         }
       ]
     },
@@ -158,29 +158,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 20056.333333,
-          "mean_usd": 0.024788
+          "mean_tokens": 20319.666667,
+          "mean_usd": 0.026034
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 23988,
-          "mean_usd": 0.027219
+          "mean_tokens": 23934.666667,
+          "mean_usd": 0.02645
         },
         {
           "arm": "full-baseline",
           "pass_rate": 0.333333,
           "pass_pow_k": 0.037037,
-          "mean_tokens": 46393,
-          "mean_usd": 0.040813
+          "mean_tokens": 60004,
+          "mean_usd": 0.047091
         },
         {
           "arm": "skills-only",
           "pass_rate": 0.666667,
           "pass_pow_k": 0.296296,
-          "mean_tokens": 76178.666667,
-          "mean_usd": 0.061818
+          "mean_tokens": 58603.333333,
+          "mean_usd": 0.052499
         }
       ]
     },
@@ -191,22 +191,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 16960,
-          "mean_usd": 0.030706
+          "mean_tokens": 16907.333333,
+          "mean_usd": 0.030563
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 37820,
-          "mean_usd": 0.04941
+          "mean_tokens": 29166.666667,
+          "mean_usd": 0.039896
         },
         {
           "arm": "full-baseline",
-          "pass_rate": 1,
-          "pass_pow_k": 1,
-          "mean_tokens": 43086,
-          "mean_usd": 0.05256
+          "pass_rate": 0.333333,
+          "pass_pow_k": 0.037037,
+          "mean_tokens": 70157,
+          "mean_usd": 0.084746
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 69178.333333,
+          "mean_usd": 0.092883
         }
       ]
     },
@@ -217,29 +224,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 6625.666667,
-          "mean_usd": 0.013833
+          "mean_tokens": 6536.666667,
+          "mean_usd": 0.012949
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 14195,
-          "mean_usd": 0.02187
+          "mean_tokens": 10359.333333,
+          "mean_usd": 0.018739
         },
         {
           "arm": "full-baseline",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 22104.333333,
-          "mean_usd": 0.02716
+          "mean_tokens": 25448,
+          "mean_usd": 0.028421
         },
         {
           "arm": "skills-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 35335.333333,
-          "mean_usd": 0.039657
+          "mean_tokens": 47021,
+          "mean_usd": 0.048881
         }
       ]
     },
@@ -250,29 +257,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 26653.666667,
-          "mean_usd": 0.043212
+          "mean_tokens": 23604,
+          "mean_usd": 0.041953
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 23937.666667,
-          "mean_usd": 0.041184
+          "mean_tokens": 33871.333333,
+          "mean_usd": 0.045957
         },
         {
           "arm": "full-baseline",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 65483,
-          "mean_usd": 0.062287
+          "mean_tokens": 69048.666667,
+          "mean_usd": 0.064335
         },
         {
           "arm": "skills-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 100657.666667,
-          "mean_usd": 0.087629
+          "mean_tokens": 94443.333333,
+          "mean_usd": 0.075258
         }
       ]
     },
@@ -283,29 +290,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 39586,
-          "mean_usd": 0.0516
+          "mean_tokens": 42846.333333,
+          "mean_usd": 0.054281
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 38196.666667,
-          "mean_usd": 0.051667
+          "mean_tokens": 46086,
+          "mean_usd": 0.056466
         },
         {
           "arm": "full-baseline",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 75302.333333,
-          "mean_usd": 0.076085
+          "mean_tokens": 51036,
+          "mean_usd": 0.060244
         },
         {
           "arm": "skills-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 59282.666667,
-          "mean_usd": 0.064342
+          "mean_tokens": 72485.333333,
+          "mean_usd": 0.072267
         }
       ]
     },
@@ -316,29 +323,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 20522.666667,
-          "mean_usd": 0.026758
+          "mean_tokens": 17258,
+          "mean_usd": 0.023249
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 25223.666667,
-          "mean_usd": 0.029329
+          "mean_tokens": 25179,
+          "mean_usd": 0.027739
         },
         {
           "arm": "full-baseline",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 40438,
-          "mean_usd": 0.039493
+          "mean_tokens": 44067.666667,
+          "mean_usd": 0.040591
         },
         {
           "arm": "skills-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 30615.666667,
-          "mean_usd": 0.035813
+          "mean_tokens": 32988,
+          "mean_usd": 0.035337
         }
       ]
     },
@@ -349,29 +356,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 111258.666667,
-          "mean_usd": 0.080102
+          "mean_tokens": 70063.333333,
+          "mean_usd": 0.067335
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 68629.333333,
-          "mean_usd": 0.055555
+          "mean_tokens": 72519,
+          "mean_usd": 0.067098
         },
         {
           "arm": "full-baseline",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 101338,
-          "mean_usd": 0.080498
+          "mean_tokens": 129366.333333,
+          "mean_usd": 0.083733
         },
         {
           "arm": "skills-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 126349,
-          "mean_usd": 0.093784
+          "mean_tokens": 162565.333333,
+          "mean_usd": 0.115628
         }
       ]
     },
@@ -382,29 +389,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 9101.666667,
-          "mean_usd": 0.009248
+          "mean_tokens": 8132.333333,
+          "mean_usd": 0.009634
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 4712.333333,
-          "mean_usd": 0.009937
+          "mean_tokens": 4701.666667,
+          "mean_usd": 0.00983
         },
         {
           "arm": "full-baseline",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 8090.5,
-          "mean_usd": 0.019089
+          "mean_tokens": 23760.666667,
+          "mean_usd": 0.025885
         },
         {
           "arm": "skills-only",
-          "pass_rate": 0.666667,
-          "pass_pow_k": 0.296296,
-          "mean_tokens": 25700,
-          "mean_usd": 0.029613
+          "pass_rate": 1,
+          "pass_pow_k": 1,
+          "mean_tokens": 29053.666667,
+          "mean_usd": 0.030544
         }
       ]
     },
@@ -415,29 +422,29 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 56849,
-          "mean_usd": 0.049552
+          "mean_tokens": 68503.333333,
+          "mean_usd": 0.057062
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 84681,
-          "mean_usd": 0.076706
+          "mean_tokens": 88238.666667,
+          "mean_usd": 0.07372
         },
         {
           "arm": "full-baseline",
-          "pass_rate": 0,
-          "pass_pow_k": 0,
-          "mean_tokens": 28816,
-          "mean_usd": 0.026421
+          "pass_rate": 0.333333,
+          "pass_pow_k": 0.037037,
+          "mean_tokens": 25520.666667,
+          "mean_usd": 0.025308
         },
         {
           "arm": "skills-only",
-          "pass_rate": 0.333333,
-          "pass_pow_k": 0.037037,
-          "mean_tokens": 22378.333333,
-          "mean_usd": 0.02174
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 20416.333333,
+          "mean_usd": 0.021871
         }
       ]
     },
@@ -448,35 +455,35 @@
           "arm": "bare",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 27032.666667,
-          "mean_usd": 0.044081
+          "mean_tokens": 48296.666667,
+          "mean_usd": 0.073979
         },
         {
           "arm": "context-only",
           "pass_rate": 0,
           "pass_pow_k": 0,
-          "mean_tokens": 53382.333333,
-          "mean_usd": 0.062141
+          "mean_tokens": 44445.666667,
+          "mean_usd": 0.050183
         },
         {
           "arm": "full-baseline",
           "pass_rate": 1,
           "pass_pow_k": 1,
-          "mean_tokens": 36958.666667,
-          "mean_usd": 0.046312
+          "mean_tokens": 43601.666667,
+          "mean_usd": 0.044985
         },
         {
           "arm": "skills-only",
           "pass_rate": 1,
           "pass_pow_k": 1,
-          "mean_tokens": 29276,
-          "mean_usd": 0.042809
+          "mean_tokens": 25077.666667,
+          "mean_usd": 0.040326
         }
       ]
     }
   ],
   "verdict": {
-    "verdict": "run-more",
-    "reason": "4 invalid, timed-out or missing trials make full-baseline vs bare incomplete"
+    "verdict": "revise",
+    "reason": "positive pass-rate lift (+0.167) but usd_delta_pct +31.3% exceeds max_usd_delta_pct 25; token_tax_pct +73.6% exceeds max_token_tax_pct 30"
   }
 }
