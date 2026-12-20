@@ -6,14 +6,12 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
-	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
@@ -338,29 +336,6 @@ func TestVaultReauthWakesSupervisor(t *testing.T) {
 	}
 }
 
-// attachableSink has no supervisor until attached is set.
-type attachableSink struct {
-	mu       sync.Mutex
-	attached bool
-	wakes    []*hubpb.SupervisorWake
-}
-
-func (s *attachableSink) SendSupervisorWake(_ context.Context, w *hubpb.SupervisorWake) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.attached {
-		return 0, nil
-	}
-	s.wakes = append(s.wakes, w)
-	return 1, nil
-}
-
-func (s *attachableSink) attach() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.attached = true
-}
-
 func TestEmitWakeBuffersUntilSupervisorReplay(t *testing.T) {
 	sink := &attachableSink{}
 	h := newHost(t, hubsupervisor.Options{Sink: sink})
@@ -373,17 +348,21 @@ func TestEmitWakeBuffersUntilSupervisorReplay(t *testing.T) {
 	if n := h.Replay(context.Background()); n != 1 {
 		t.Fatalf("Replay = %d, want 1", n)
 	}
-	if len(sink.wakes) != 1 || sink.wakes[0].GetKind() != "ci-red" {
-		t.Fatalf("delivered = %v", sink.wakes)
+	if got := sink.got(); len(got) != 1 || got[0].GetKind() != "ci-red" {
+		t.Fatalf("delivered = %v", got)
 	}
 }
 
-func TestDirectForgesSkipsMirror(t *testing.T) {
+func TestDirectForgesBindsClientToRequestedRepo(t *testing.T) {
 	st := newStore(t)
 	forge := &supervisorforge.FakeClient{}
+	var recorded string
 	opener := hubsupervisor.DirectForges{
 		Repos: st,
-		Forge: func(hubstore.Repo) (supervisorforge.Client, error) { return forge, nil },
+		Forge: func(r hubstore.Repo) (supervisorforge.Client, error) {
+			recorded = r.HubRepoID
+			return forge, nil
+		},
 	}
 	var gotRoot string
 	var gotClient supervisorforge.Client
@@ -394,7 +373,25 @@ func TestDirectForgesSkipsMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if recorded != repoID {
+		t.Fatalf("Forge bound to repo %q, want %q", recorded, repoID)
+	}
 	if gotClient != forge || gotRoot != "" {
-		t.Fatalf("WithForge gave client %v root %q, want the forge client and no mirror root", gotClient, gotRoot)
+		t.Fatalf("WithForge gave client %v root %q, want the forge client and an empty root", gotClient, gotRoot)
+	}
+
+	called := false
+	err = opener.WithForge(context.Background(), "missing", func(supervisorforge.Client, string) error {
+		called = true
+		return nil
+	})
+	if err == nil {
+		t.Fatal("WithForge for an unknown repo returned no error")
+	}
+	if called {
+		t.Fatal("fn ran for an unknown repo")
+	}
+	if recorded != repoID {
+		t.Fatalf("Forge called for unknown repo: recorded %q", recorded)
 	}
 }

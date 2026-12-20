@@ -29,6 +29,35 @@ func (s *fakeSink) got() []*hubpb.SupervisorWake {
 	return append([]*hubpb.SupervisorWake(nil), s.wakes...)
 }
 
+// attachableSink has no supervisor until attached is set.
+type attachableSink struct {
+	mu       sync.Mutex
+	attached bool
+	wakes    []*hubpb.SupervisorWake
+}
+
+func (s *attachableSink) SendSupervisorWake(_ context.Context, w *hubpb.SupervisorWake) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.attached {
+		return 0, nil
+	}
+	s.wakes = append(s.wakes, w)
+	return 1, nil
+}
+
+func (s *attachableSink) attach() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.attached = true
+}
+
+func (s *attachableSink) got() []*hubpb.SupervisorWake {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*hubpb.SupervisorWake(nil), s.wakes...)
+}
+
 // fakeForges hands every repo the same scripted forge.
 type fakeForges struct{ f *supervisorforge.FakeClient }
 

@@ -448,9 +448,10 @@ func (m MirrorForges) WithForge(ctx context.Context, hubRepoID string, fn func(s
 	return m.Mirrors.With(repo, func(path string, _ process.Runner) error { return fn(f, path) })
 }
 
-// DirectForges is a ForgeOpener that runs gh without a bare mirror: the
-// client is handed an empty repoRoot, so it reaches the forge over the API
-// rather than from a local clone.
+// DirectForges is a ForgeOpener that opens no bare mirror: it hands fn an
+// empty repoRoot, so Forge must return a client that does not depend on a
+// local checkout (an API-backed client such as hubforge's SupervisorClient),
+// never the gh-CLI supervisorforge client.
 type DirectForges struct {
 	Repos interface {
 		GetRepo(ctx context.Context, hubRepoID string) (hubstore.Repo, error)
