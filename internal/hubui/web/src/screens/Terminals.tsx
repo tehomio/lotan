@@ -3,11 +3,11 @@
 // client is listed read-only.
 import { Folder, Plus, Server, SquareTerminal, Tag, Trash2, OctagonX, PlugZap, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
-import { api, errorText } from "../api";
+import { api } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { isLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
-import { Button, buttonClass, cx, ErrorText, Skeleton, useAction } from "../ui";
+import { Button, buttonClass, cx, ErrorText, LoadError, Skeleton, useAction, useLoad } from "../ui";
 import { TerminalView } from "../TerminalView";
 import type { ClientInfo, Terminal, TerminalList } from "../types";
 
@@ -192,23 +192,23 @@ function TerminalRow({ client, t, onChanged }: { client: ClientInfo; t: Terminal
 
 function ClientTerminals({ client, label, version }: { client: ClientInfo; label: string; version: number }) {
   const live = isLive(client);
+  const { reconnectVersion } = useHub();
   const [list, setList] = useState<TerminalList | null>(null);
-  const [loadError, setLoadError] = useState("");
   const headingId = useId();
 
-  const load = useCallback(() => {
-    api
-      .terminals(client.clientId)
-      .then((l) => {
-        setList(l);
-        setLoadError("");
-      })
-      .catch((err) => setLoadError(errorText(err)));
-  }, [client.clientId]);
+  const { error: loadError, loading, reload } = useLoad(
+    useCallback(
+      async (signal: AbortSignal) => {
+        setList(await api.terminals(client.clientId, signal));
+      },
+      [client.clientId],
+    ),
+  );
+  const load = useCallback(() => void reload(), [reload]);
 
   useEffect(() => {
     if (live) load();
-  }, [live, load, version]);
+  }, [live, load, version, reconnectVersion]);
 
   const count = live && list ? list.terminals.length : undefined;
   return (
@@ -238,7 +238,7 @@ function ClientTerminals({ client, label, version }: { client: ClientInfo; label
         </p>
       ) : loadError ? (
         <div className="px-4 py-3 text-sm">
-          <ErrorText error={loadError} />
+          <LoadError error={loadError} what={`terminals of ${label}`} onRetry={load} busy={loading} />
         </div>
       ) : !list ? (
         <div role="status" aria-label={`Loading terminals of ${label}…`} className="flex flex-col gap-2 px-4 py-4">

@@ -60,7 +60,7 @@ import { MarkdownMessage } from "../components/MarkdownMessage";
 import { QuestionCard } from "../components/QuestionCard";
 import { activeQuestions, exhaustedRunTarget, isLive, isSupervisorLive, repoLabel, scopedClients, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
-import { Ago, Button, cx, ErrorText, Kbd, modKey, Skeleton, useAction } from "../ui";
+import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad } from "../ui";
 import { hubRepoAnchor } from "./Overview";
 import type {
   AuditEntry,
@@ -1032,22 +1032,27 @@ const EMPTY_WORKER_DRAINS: WorkerDrainState = { loading: false, repos: {}, drain
  * Fetches live shared drains for hub-dispatched worker repos scoped to this
  * supervisor. Performs zero requests when all supervised repos are standalone.
  */
-function useWorkerDrains(workerRepoIds: readonly string[], sharedVersion: number): WorkerDrainState {
+function useWorkerDrains(
+  workerRepoIds: readonly string[],
+  sharedVersion: number,
+  reconnectVersion: number,
+): WorkerDrainState & { retry: () => void } {
   const [data, setData] = useState<WorkerDrainState>(EMPTY_WORKER_DRAINS);
-  const reqIdRef = useRef(0);
+  const [attempt, setAttempt] = useState(0);
   const key = workerRepoIds.join("\0");
 
   useEffect(() => {
     const ids = key ? key.split("\0") : [];
     if (ids.length === 0) {
-      reqIdRef.current++;
       setData(EMPTY_WORKER_DRAINS);
       return;
     }
-    const id = ++reqIdRef.current;
-    setData((prev) => ({ ...prev, loading: true, error: "" }));
-    void Promise.allSettled([api.hubRepos(), ...ids.map((repoId) => api.hubDrains(repoId))]).then((results) => {
-      if (reqIdRef.current !== id) return;
+    // A newer load (event, reconnect, Retry, scope change) or unmounting aborts this one.
+    const ctrl = new AbortController();
+    const { signal } = ctrl;
+    setData((prev) => ({ ...prev, loading: true }));
+    void Promise.allSettled([api.hubRepos(signal), ...ids.map((repoId) => api.hubDrains(repoId, signal))]).then((results) => {
+      if (signal.aborted) return;
       const [reposRes, ...drainResults] = results;
       const errors: string[] = [];
       const repoMap: Record<string, HubRepoInfo> = {};
@@ -1072,9 +1077,11 @@ function useWorkerDrains(workerRepoIds: readonly string[], sharedVersion: number
         error: errors.join("; "),
       }));
     });
-  }, [key, sharedVersion]);
+    return () => ctrl.abort();
+  }, [key, sharedVersion, reconnectVersion, attempt]);
 
-  return data;
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  return { ...data, retry };
 }
 
 /**
@@ -1104,7 +1111,7 @@ function useSupervisorDrains(
     return ids;
   }, [scoped]);
 
-  const workerData = useWorkerDrains(workerRepoIds, hubState.sharedVersion);
+  const workerData = useWorkerDrains(workerRepoIds, hubState.sharedVersion, hubState.reconnectVersion);
 
   const groups = useMemo<RepoDrainGroup[]>(() => {
     if (managedRepos === null) return [];
@@ -1196,7 +1203,15 @@ function useSupervisorDrains(
     (!hubState.hub && groups.length === 0) ||
     (workerData.loading && workerRepoIds.length > 0 && Object.keys(workerData.drains).length === 0);
 
-  return { groups, totalActive, loading, error: workerData.error, connected: hubState.connected };
+  return {
+    groups,
+    totalActive,
+    loading,
+    error: workerData.error,
+    retrying: workerData.loading,
+    retry: workerData.retry,
+    connected: hubState.connected,
+  };
 }
 
 function closeoutBadge(stage: string): { tone: Tone; icon?: LucideIcon; label: string } {
@@ -1256,12 +1271,16 @@ function ActiveDrainsPanel({
   totalActive,
   loading,
   error,
+  retrying,
+  onRetry,
   connected,
 }: {
   groups: RepoDrainGroup[];
   totalActive: number;
   loading: boolean;
   error: string;
+  retrying: boolean;
+  onRetry: () => void;
   connected: boolean;
 }) {
   let sumClosed = 0;
@@ -1290,7 +1309,7 @@ function ActiveDrainsPanel({
     <Panel title="Active drains" icon={ListChecks} count={totalActive} actions={actions} bodyClassName="">
       {error && (
         <div className="border-b border-line px-4 py-2 text-[0.8125rem]">
-          <ErrorText error={error} />
+          <LoadError error={error} what="shared drains" onRetry={onRetry} busy={retrying} />
         </div>
       )}
       {loading ? (
@@ -1632,6 +1651,8 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
               totalActive={drains.totalActive}
               loading={drains.loading}
               error={drains.error}
+              retrying={drains.retrying}
+              onRetry={drains.retry}
               connected={drains.connected}
             />
             <Panel title="Status snapshot" icon={ClipboardList}>
@@ -1852,29 +1873,25 @@ function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval;
 
 /** Server-held pending approvals (GET /api/v1/approvals), refreshed on approvals events. */
 export function ServerApprovals() {
-  const { approvalsVersion } = useHub();
+  const { approvalsVersion, reconnectVersion } = useHub();
   const [approvals, setApprovals] = useState<ServerApproval[] | null>(null);
-  const [error, setError] = useState("");
-  const load = useCallback(async () => {
-    try {
-      setApprovals((await api.approvals({ status: "pending" })).approvals ?? []);
-      setError("");
-    } catch (err) {
-      setError(errorText(err));
-    }
-  }, []);
+  const { error, loading, reload } = useLoad(
+    useCallback(async (signal: AbortSignal) => {
+      setApprovals((await api.approvals({ status: "pending" }, signal)).approvals ?? []);
+    }, []),
+  );
   useEffect(() => {
-    void load();
-  }, [load, approvalsVersion]);
+    void reload();
+  }, [reload, approvalsVersion, reconnectVersion]);
   return (
     <Panel title="Pending approvals" icon={ShieldCheck} count={approvals?.length} hot className="mb-4">
-      <ErrorText error={error} />
+      <LoadError error={error} what="pending approvals" onRetry={() => void reload()} busy={loading} className="mb-2" />
       {approvals === null ? null : approvals.length === 0 ? (
         <p className={MUTED}>No approvals are waiting on you.</p>
       ) : (
         <div className="flex flex-col gap-2">
           {approvals.map((a) => (
-            <ServerApprovalCard key={a.approvalId} approval={a} onDecided={() => void load()} />
+            <ServerApprovalCard key={a.approvalId} approval={a} onDecided={() => void reload()} />
           ))}
         </div>
       )}
@@ -1905,25 +1922,23 @@ function auditOutcomeTone(outcome: string): string {
 
 /** The action audit log (GET /api/v1/audit), newest first, filterable by repository and action. */
 export function AuditLog() {
-  const { approvalsVersion, releaseTrainVersion, sharedVersion } = useHub();
+  const { approvalsVersion, releaseTrainVersion, sharedVersion, reconnectVersion } = useHub();
   const [repo, setRepo] = useState("");
   const [action, setAction] = useState("");
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
-  const [error, setError] = useState("");
+  const hubRepoId = repo.trim();
+  // Typing a filter supersedes (aborts) the query still in flight.
+  const { error, loading, reload } = useLoad(
+    useCallback(
+      async (signal: AbortSignal) => {
+        setEntries((await api.audit({ hubRepoId, action }, signal)).entries ?? []);
+      },
+      [hubRepoId, action],
+    ),
+  );
   useEffect(() => {
-    let live = true;
-    api
-      .audit({ hubRepoId: repo.trim(), action })
-      .then((r) => {
-        if (!live) return;
-        setEntries(r.entries ?? []);
-        setError("");
-      })
-      .catch((err) => live && setError(errorText(err)));
-    return () => {
-      live = false;
-    };
-  }, [repo, action, approvalsVersion, releaseTrainVersion, sharedVersion]);
+    void reload();
+  }, [reload, approvalsVersion, releaseTrainVersion, sharedVersion, reconnectVersion]);
   return (
     <Panel title="Action audit log" icon={ClipboardList} count={entries?.length} className="mt-4">
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -1948,7 +1963,7 @@ export function AuditLog() {
           ))}
         </select>
       </div>
-      <ErrorText error={error} />
+      <LoadError error={error} what="the audit log" onRetry={() => void reload()} busy={loading} className="mb-3" />
       {entries === null ? null : entries.length === 0 ? (
         <p className={MUTED}>No audited actions match.</p>
       ) : (

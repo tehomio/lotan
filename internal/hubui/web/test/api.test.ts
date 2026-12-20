@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError } from "../src/api";
+import { api, ApiError, isAbortError, retryPolicy } from "../src/api";
 import { connectTerminal, type TerminalClosed } from "../src/terminalSocket";
 
-afterEach(() => vi.unstubAllGlobals());
+const defaultDelays = retryPolicy.delaysMs;
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  retryPolicy.delaysMs = defaultDelays;
+});
 
 describe("api", () => {
   it("surfaces the hub's JSON error code and message", async () => {
@@ -91,6 +98,109 @@ describe("api", () => {
 
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/clients/c1/backlog?q=&limit=100&epics_only=1");
     expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/clients/c1/backlog?q=drain&limit=100");
+  });
+});
+
+describe("api transient-failure retry", () => {
+  const ok = () => new Response(JSON.stringify({ repos: [{ hubRepoId: "org/app" }] }), { status: 200 });
+  const status = (code: number) => new Response(JSON.stringify({ error: "gw", message: `status ${code}` }), { status: code });
+  const networkError = () => Promise.reject(new TypeError("NetworkError when attempting to fetch resource."));
+
+  it("retries a GET through a network error and gateway 502/503/504 until it succeeds", async () => {
+    retryPolicy.delaysMs = [1, 1, 1];
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(networkError)
+      .mockResolvedValueOnce(status(502))
+      .mockResolvedValueOnce(status(503))
+      .mockResolvedValueOnce(ok());
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.hubRepos()).resolves.toEqual({ repos: [{ hubRepoId: "org/app" }] });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("gives up after the bounded retries and surfaces the last transient error", async () => {
+    retryPolicy.delaysMs = [1, 1, 1];
+    const fetchMock = vi.fn(async () => status(504));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.hubRepos()).rejects.toMatchObject({ status: 504, message: "status 504" });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("backs off about 250ms, 750ms and 1500ms between attempts", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5); // no jitter
+    const fetchMock = vi.fn(async () => status(503));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const done = api.hubRepos().catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(await done).toMatchObject({ status: 503 });
+  });
+
+  it("never retries a mutation, a 4xx, a 500 or a 501", async () => {
+    retryPolicy.delaysMs = [1, 1, 1];
+    const fetchMock = vi.fn(async () => status(503));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(api.addHubDrain("org/app", "app-1")).rejects.toMatchObject({ status: 503 });
+    await expect(api.removeHubDrain("org/app", "app-1")).rejects.toMatchObject({ status: 503 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fetchMock.mockImplementation(() => networkError());
+    await expect(api.answer("c1", "r1", "q1", "yes")).rejects.toMatchObject({ status: 0, code: "network" });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    for (const code of [400, 404, 409, 500, 501]) {
+      fetchMock.mockClear();
+      fetchMock.mockImplementation(async () => status(code));
+      await expect(api.hubRepos()).rejects.toMatchObject({ status: code });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("aborting cancels a pending retry without reporting a network error", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => status(502));
+    vi.stubGlobal("fetch", fetchMock);
+    const ctrl = new AbortController();
+
+    const done = api.releaseTrain("org/app", ctrl.signal).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(0);
+    ctrl.abort();
+    const err = await done;
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(isAbortError(err)).toBe(true);
+    expect(err).not.toBeInstanceOf(ApiError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborting an in-flight fetch rejects with an AbortError, not a network ApiError", async () => {
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) =>
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const ctrl = new AbortController();
+
+    const done = api.audit({}, ctrl.signal).catch((e: unknown) => e);
+    ctrl.abort();
+    const err = await done;
+
+    expect(isAbortError(err)).toBe(true);
+    expect(err).not.toBeInstanceOf(ApiError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
