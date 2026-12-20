@@ -65,29 +65,40 @@ function Tip({ label, enabled = true, children }: { label: ReactNode; enabled?: 
   );
 }
 
+function formatServerVersion(version: string | undefined): string {
+  const v = version?.trim() ?? "";
+  if (!v) return "";
+  return /^\d/.test(v) ? `v${v}` : v;
+}
+
 function ConnectionStatus({ collapsed }: { collapsed: boolean }) {
   const { connected, hub } = useHub();
   const label = connected ? "Live" : "Reconnecting…";
+  const version = formatServerVersion(hub?.serverVersion);
   return (
-    <p
-      role="status"
-      aria-live="polite"
-      title={hub ? `lotan-server ${hub.serverVersion}` : undefined}
-      className={cx(
-        "flex items-center gap-1.5 text-xs font-medium",
-        connected ? "text-ok" : "text-warn",
-        collapsed && "justify-center",
-      )}
+    <div
+      className={cx("flex items-center gap-1.5 text-xs font-medium", collapsed ? "justify-center" : "justify-between")}
+      title={version ? `lotan-server ${hub?.serverVersion}` : undefined}
     >
-      <span
-        aria-hidden="true"
-        className={cx(
-          "size-2 shrink-0 rounded-full",
-          connected ? "bg-ok" : "bg-warn motion-safe:animate-pulse",
-        )}
-      />
-      <span className={collapsed ? "sr-only" : undefined}>{label}</span>
-    </p>
+      <p role="status" aria-live="polite" className={cx("m-0 flex items-center gap-1.5", connected ? "text-ok" : "text-warn")}>
+        <span
+          aria-hidden="true"
+          className={cx(
+            "size-2 shrink-0 rounded-full",
+            connected ? "bg-ok" : "bg-warn motion-safe:animate-pulse",
+          )}
+        />
+        <span className={collapsed ? "sr-only" : undefined}>{label}</span>
+      </p>
+      {!collapsed && version && (
+        <span
+          aria-label={`Server version ${version}`}
+          className="font-mono text-[0.6875rem] font-normal text-muted tabular-nums"
+        >
+          {version}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -438,6 +449,8 @@ export function AppShell({
   onDismissNotice?: () => void;
 }) {
   const path = usePath();
+  const { hub } = useHub();
+  const serverVersion = formatServerVersion(hub?.serverVersion);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -523,6 +536,14 @@ export function AppShell({
                 </span>
                 <span className="text-[0.9375rem] font-semibold tracking-tight">lotan hub</span>
               </Link>
+              {serverVersion && (
+                <span
+                  aria-label={`Server version ${serverVersion}`}
+                  className="font-mono text-xs text-muted tabular-nums"
+                >
+                  {serverVersion}
+                </span>
+              )}
               <span className="flex-1" />
               <ConnectionStatus collapsed />
               <Button variant="ghost" size="icon" aria-label="Open command palette" onClick={openPalette}>

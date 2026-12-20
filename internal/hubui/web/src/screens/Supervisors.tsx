@@ -1046,21 +1046,32 @@ function useWorkerDrains(workerRepoIds: readonly string[], sharedVersion: number
     }
     const id = ++reqIdRef.current;
     setData((prev) => ({ ...prev, loading: true, error: "" }));
-    void Promise.all([api.hubRepos(), Promise.all(ids.map((repoId) => api.hubDrains(repoId)))])
-      .then(([{ repos }, lists]) => {
-        if (reqIdRef.current !== id) return;
-        const repoMap: Record<string, HubRepoInfo> = {};
-        for (const r of repos ?? []) repoMap[r.hubRepoId] = r;
-        const drainMap: Record<string, HubDrainEntry[]> = {};
-        ids.forEach((repoId, i) => {
-          drainMap[repoId] = lists[i]?.drains ?? [];
-        });
-        setData({ loading: false, repos: repoMap, drains: drainMap, error: "" });
-      })
-      .catch((err) => {
-        if (reqIdRef.current !== id) return;
-        setData((prev) => ({ ...prev, loading: false, error: errorText(err) }));
+    void Promise.allSettled([api.hubRepos(), ...ids.map((repoId) => api.hubDrains(repoId))]).then((results) => {
+      if (reqIdRef.current !== id) return;
+      const [reposRes, ...drainResults] = results;
+      const errors: string[] = [];
+      const repoMap: Record<string, HubRepoInfo> = {};
+      if (reposRes.status === "fulfilled") {
+        for (const r of (reposRes.value as { repos?: HubRepoInfo[] }).repos ?? []) repoMap[r.hubRepoId] = r;
+      } else {
+        errors.push(errorText(reposRes.reason));
+      }
+      const drainMap: Record<string, HubDrainEntry[]> = {};
+      ids.forEach((repoId, i) => {
+        const res = drainResults[i];
+        if (res.status === "fulfilled") {
+          drainMap[repoId] = (res.value as { drains?: HubDrainEntry[] }).drains ?? [];
+        } else {
+          errors.push(`${repoId}: ${errorText(res.reason)}`);
+        }
       });
+      setData((prev) => ({
+        loading: false,
+        repos: reposRes.status === "fulfilled" ? repoMap : prev.repos,
+        drains: { ...prev.drains, ...drainMap },
+        error: errors.join("; "),
+      }));
+    });
   }, [key, sharedVersion]);
 
   return data;
@@ -1188,9 +1199,15 @@ function useSupervisorDrains(
   return { groups, totalActive, loading, error: workerData.error, connected: hubState.connected };
 }
 
+function closeoutBadge(stage: string): { tone: Tone; icon?: LucideIcon; label: string } {
+  if (stage === "release-failed") return { tone: "danger", icon: TriangleAlert, label: "release failed" };
+  if (stage === "awaiting-release-pr") return { tone: "warn", label: "awaiting release PR" };
+  return { tone: "accent", label: stage };
+}
+
 function CompactDrainRow({ d }: { d: DrainRowData }) {
   const p = d.progress ? pct(d.progress.closed, d.progress.total) : 0;
-  const releaseFailed = d.closeout?.stage === "release-failed";
+  const closeout = d.closeout?.stage ? closeoutBadge(d.closeout.stage) : null;
   return (
     <li className="flex flex-col gap-1.5 px-4 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
       <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 sm:flex-nowrap">
@@ -1201,9 +1218,9 @@ function CompactDrainRow({ d }: { d: DrainRowData }) {
           </span>
         )}
         {d.kind && d.kind !== "epic" && <Pill tone="neutral">{d.kind}</Pill>}
-        {releaseFailed && (
-          <Pill tone="danger" icon={TriangleAlert}>
-            release failed
+        {closeout && (
+          <Pill tone={closeout.tone} icon={closeout.icon}>
+            {closeout.label}
           </Pill>
         )}
       </div>
@@ -1519,7 +1536,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
     const v: SupervisorTab = next === "chat" ? "chat" : "drains";
     setTab(v);
     const base = pathOf("supervisors", supervisorId);
-    const cur = window.location.pathname;
+    const cur = window.location.pathname.replace(/\/+$/, "");
     if (cur === base || cur === `${base}/chat`) {
       navigate(v === "chat" ? `${base}/chat` : base);
     }

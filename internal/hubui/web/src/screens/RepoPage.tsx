@@ -29,11 +29,13 @@ export type RepoTab = (typeof REPO_TABS)[number][0];
  * The release train of a hub-managed repository: patch-only vs
  * accepting-capabilities, the deploy/release holds and, while a .0 release
  * waits on a person, the one-click capability-window prompt. Refreshed on the
- * hub's release-train and approvals events. Open and holds are human-only on
- * the server; a refusal is shown as the action's error.
+ * hub's release-train and approvals events. State lives on lotan-server, so
+ * controls stay enabled whenever connected to the hub even if a worker loop
+ * is stale; open and holds are human-only on the server, and a refusal is
+ * shown as the action's error.
  */
-export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live: boolean }) {
-  const { releaseTrainVersion, approvalsVersion } = useHub();
+export function ReleaseTrainPanel({ hubRepoId }: { hubRepoId: string }) {
+  const { connected, releaseTrainVersion, approvalsVersion } = useHub();
   const [train, setTrain] = useState<ReleaseTrainView | null>(null);
   const [pending, setPending] = useState<ServerApproval[]>([]);
   const [loadError, setLoadError] = useState("");
@@ -112,7 +114,7 @@ export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live
             {pending[0]?.summary || "A .0 release is waiting for the capability window."} Opening the window starts
             accepting capability pull requests.
           </p>
-          <Button variant="primary" size="sm" disabled={!live || busy} onClick={openWindow}>
+          <Button variant="primary" size="sm" disabled={!connected || busy} onClick={openWindow}>
             Open capability window
           </Button>
         </div>
@@ -123,7 +125,7 @@ export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live
             type="checkbox"
             className="size-4 cursor-pointer accent-[var(--accent)]"
             checked={train.deployHold}
-            disabled={!live || busy}
+            disabled={!connected || busy}
             onChange={(e) => setHolds({ deployHold: e.target.checked })}
           />
           Deploy hold
@@ -133,7 +135,7 @@ export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live
             type="checkbox"
             className="size-4 cursor-pointer accent-[var(--accent)]"
             checked={train.releaseHold}
-            disabled={!live || busy}
+            disabled={!connected || busy}
             onChange={(e) => setHolds({ releaseHold: e.target.checked })}
           />
           Release hold
@@ -143,16 +145,16 @@ export function ReleaseTrainPanel({ hubRepoId, live }: { hubRepoId: string; live
           placeholder="reason (optional)"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
-          disabled={!live}
+          disabled={!connected}
           className="h-8 min-w-[12rem] flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60"
         />
         {!patchOnly && (
-          <Button size="sm" disabled={!live || busy} onClick={() => setHolds({ patchOnly: true })}>
+          <Button size="sm" disabled={!connected || busy} onClick={() => setHolds({ patchOnly: true })}>
             Enter patch-only
           </Button>
         )}
         {patchOnly && !prompt && (
-          <Button size="sm" disabled={!live || busy} onClick={openWindow}>
+          <Button size="sm" disabled={!connected || busy} onClick={openWindow}>
             Open capability window
           </Button>
         )}
@@ -298,7 +300,7 @@ export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) 
           <ForgetClient client={client} label={label} onForgotten={() => navigate("/")} />
         </div>
       )}
-      {client.hubRepoId && <ReleaseTrainPanel key={client.hubRepoId} hubRepoId={client.hubRepoId} live={live} />}
+      {client.hubRepoId && <ReleaseTrainPanel key={client.hubRepoId} hubRepoId={client.hubRepoId} />}
       <nav ref={navRef} aria-label="Repository sections" className="scrollbar-thin relative mb-4 overflow-x-auto border-b border-line">
         <ul className="m-0 flex min-w-max list-none gap-1 p-0">
           {REPO_TABS.map(([key, text]) => {

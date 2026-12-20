@@ -95,6 +95,10 @@ test.describe("workspace shell", () => {
     await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
     await expect(page.getByRole("main")).toBeVisible();
     await expect(page.getByRole("status").filter({ hasText: /Live/ }).first()).toBeAttached();
+    const versionHost = isMobile(testInfo)
+      ? page.locator("header").first()
+      : page.getByRole("complementary", { name: "Sidebar" });
+    await expect(versionHost.getByText("v0.14.0")).toBeVisible();
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "overview");
     await snap(page, testInfo, "overview");

@@ -58,14 +58,20 @@ const audit = (over: Partial<AuditEntry> = {}): AuditEntry => ({
 const body = (init?: RequestInit) => JSON.parse(String(init?.body));
 
 describe("ReleaseTrainPanel", () => {
-  function renderRepo() {
+  function renderRepo({
+    clientStatus = "CLIENT_STATUS_LIVE" as const,
+    connected = true,
+  }: {
+    clientStatus?: "CLIENT_STATUS_LIVE" | "CLIENT_STATUS_STALE";
+    connected?: boolean;
+  } = {}) {
     render(
       <HubContext.Provider
         value={{
           ...initialHubState,
-          connected: true,
+          connected,
           hub: { serverVersion: "dev", minVersion: "0.0.0", staleAfter: "30s" },
-          clients: [client({ repoName: "org/app", hubRepoId: "org/app" })],
+          clients: [client({ repoName: "org/app", hubRepoId: "org/app", status: clientStatus })],
           states: { c1: repoState() },
         }}
       >
@@ -170,6 +176,33 @@ describe("ReleaseTrainPanel", () => {
 
     fireEvent.click(await screen.findByLabelText("Release hold"));
     expect(await screen.findByText("human-only: needs a human session")).toBeTruthy();
+  });
+
+  it("keeps server-owned controls clickable while the worker client is stale, and disables them only when disconnected from the hub", async () => {
+    let rt = train({ mode: "accepting-capabilities" });
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/release-train") && method === "GET") return json(rt);
+      if (url.startsWith("/api/v1/approvals?")) return json({ approvals: [] });
+      if (url.endsWith("/release-train/holds") && method === "POST") {
+        rt = { ...rt, ...body(init), mode: body(init).patchOnly ? "patch-only" : rt.mode };
+        return json(rt);
+      }
+      return json({ error: "not-found", message: "no" }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderRepo({ clientStatus: "CLIENT_STATUS_STALE", connected: true });
+    const enterPatchOnly = (await screen.findByRole("button", { name: "Enter patch-only" })) as HTMLButtonElement;
+    expect(enterPatchOnly.disabled).toBe(false);
+    expect((screen.getByLabelText("Release hold") as HTMLInputElement).disabled).toBe(false);
+    fireEvent.click(enterPatchOnly);
+    expect(await screen.findByText("patch-only")).toBeTruthy();
+
+    cleanup();
+    renderRepo({ clientStatus: "CLIENT_STATUS_LIVE", connected: false });
+    expect(((await screen.findByLabelText("Release hold")) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Open capability window" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

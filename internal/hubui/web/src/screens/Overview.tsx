@@ -479,7 +479,7 @@ function LeaseRow({ lease, worker, onAborted }: { lease: LeaseInfo; worker: stri
 }
 
 function Progress({ closed, total, label }: { closed: number; total: number; label: string }) {
-  const pct = total > 0 ? Math.round((closed / total) * 100) : 0;
+  const pct = total > 0 ? Math.min(100, Math.round((closed / total) * 100)) : 0;
   return (
     <div className="flex min-w-0 items-center gap-2">
       <div
@@ -488,11 +488,12 @@ function Progress({ closed, total, label }: { closed: number; total: number; lab
         aria-valuemin={0}
         aria-valuemax={total}
         aria-valuenow={closed}
-        aria-valuetext={`${closed} of ${total} closed`}
-        className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full bg-line"
+        aria-valuetext={`${closed} of ${total} closed (${pct}%)`}
+        className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full border border-line-strong bg-inset"
       >
         <div className="h-full rounded-full bg-ok" style={{ width: `${pct}%` }} />
       </div>
+      <span className="shrink-0 text-xs font-medium text-fg tabular-nums">{pct}%</span>
       <span className="shrink-0 text-xs text-muted tabular-nums">
         {closed}/{total}
       </span>
