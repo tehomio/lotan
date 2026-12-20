@@ -3,7 +3,7 @@
 package itest_test
 
 // Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy and
-// UI API projection (IT-HUB-01..06). Every scenario runs the compiled
+// UI API projection (IT-HUB-01..07). Every scenario runs the compiled
 // lotan-server over a real SQLite hub store and compiled lotan loops,
 // stubbing only the external edges: the shared Dolt tracker the hub
 // dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc and the
@@ -13,18 +13,26 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -962,5 +970,363 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	}
 	if !slices.Equal(writes, []string{"close " + hubRun}) {
 		t.Errorf("tracker writes through the worker's bd = %q, want only the completed run's agent closing %s", writes, hubRun)
+	}
+}
+
+// ---- IT-HUB-07 --------------------------------------------------------------
+
+const (
+	forgeAppID          = 4242
+	forgeInstallationID = 777
+	// forgeInstallToken is the installation token the fake GitHub mints; every
+	// REST call must carry it.
+	forgeInstallToken = "ghs_itestinstallationtoken0000000000"
+)
+
+// forgePR is one open pull request of the fake GitHub.
+type forgePR struct {
+	Number int
+	Title  string
+	Ref    string
+	SHA    string
+}
+
+// fakeGitHub is a loopback GitHub REST double: the App JWT -> installation
+// token exchange and the pull-request, CI and merge endpoints of repo org/app.
+// It records every request, so a scenario can prove which calls were (not)
+// made.
+type fakeGitHub struct {
+	*httptest.Server
+	pub *rsa.PublicKey
+	prs []forgePR
+
+	mu     sync.Mutex
+	calls  []string
+	mints  int
+	merges []map[string]string
+}
+
+func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub {
+	t.Helper()
+	g := &fakeGitHub{pub: pub, prs: prs}
+	m := http.NewServeMux()
+	m.HandleFunc("POST /app/installations/{id}/access_tokens", g.mint)
+	m.HandleFunc("GET /repos/org/app/pulls", g.authed(g.list))
+	m.HandleFunc("GET /repos/org/app/pulls/{n}", g.authed(g.detail))
+	m.HandleFunc("PUT /repos/org/app/pulls/{n}/merge", g.authed(g.merge))
+	m.HandleFunc("GET /repos/org/app/actions/runs", g.authed(func(w http.ResponseWriter, r *http.Request) {
+		sha := r.URL.Query().Get("head_sha")
+		g.json(w, http.StatusOK, map[string]any{"workflow_runs": []map[string]any{
+			{"id": 1, "workflow_id": 1, "name": "ci", "head_sha": sha, "status": "completed", "conclusion": "success"},
+		}})
+	}))
+	m.HandleFunc("GET /repos/org/app/commits/{sha}/status", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusOK, map[string]any{"state": "success", "statuses": []any{}})
+	}))
+	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		g.record(r.Method + " " + r.URL.Path + " (unhandled)")
+		http.NotFound(w, r)
+	})
+	g.Server = httptest.NewServer(m)
+	t.Cleanup(g.Close)
+	return g
+}
+
+func (g *fakeGitHub) record(call string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls = append(g.calls, call)
+}
+
+func (g *fakeGitHub) json(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// mint verifies the App's RS256 JWT and issues the installation token.
+func (g *fakeGitHub) mint(w http.ResponseWriter, r *http.Request) {
+	g.record(r.Method + " " + r.URL.Path)
+	parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
+	if r.PathValue("id") != strconv.Itoa(forgeInstallationID) || len(parts) != 3 {
+		http.Error(w, "bad credentials", http.StatusUnauthorized)
+		return
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	claims, cerr := base64.RawURLEncoding.DecodeString(parts[1])
+	var c struct {
+		Iss string `json:"iss"`
+	}
+	if err != nil || cerr != nil || json.Unmarshal(claims, &c) != nil || c.Iss != strconv.Itoa(forgeAppID) ||
+		rsa.VerifyPKCS1v15(g.pub, crypto.SHA256, digest[:], sig) != nil {
+		http.Error(w, "bad credentials", http.StatusUnauthorized)
+		return
+	}
+	g.mu.Lock()
+	g.mints++
+	g.mu.Unlock()
+	g.json(w, http.StatusCreated, map[string]any{
+		"token": forgeInstallToken, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+	})
+}
+
+// authed refuses a call without the minted installation token and records it.
+func (g *fakeGitHub) authed(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		g.record(r.Method + " " + r.URL.Path)
+		if r.Header.Get("Authorization") != "Bearer "+forgeInstallToken {
+			http.Error(w, "bad credentials", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (g *fakeGitHub) wire(p forgePR) map[string]any {
+	return map[string]any{
+		"number": p.Number, "title": p.Title, "state": "open", "draft": false,
+		"html_url": "https://github.example/org/app/pull/" + strconv.Itoa(p.Number),
+		"user":     map[string]any{"login": "dev"}, "labels": []any{},
+		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main"},
+		"mergeable": true, "mergeable_state": "clean",
+	}
+}
+
+func (g *fakeGitHub) list(w http.ResponseWriter, _ *http.Request) {
+	out := make([]map[string]any, 0, len(g.prs))
+	for _, p := range g.prs {
+		out = append(out, g.wire(p))
+	}
+	g.json(w, http.StatusOK, out)
+}
+
+func (g *fakeGitHub) detail(w http.ResponseWriter, r *http.Request) {
+	for _, p := range g.prs {
+		if strconv.Itoa(p.Number) == r.PathValue("n") {
+			g.json(w, http.StatusOK, g.wire(p))
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func (g *fakeGitHub) merge(w http.ResponseWriter, r *http.Request) {
+	var body map[string]string
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	body["number"] = r.PathValue("n")
+	g.mu.Lock()
+	g.merges = append(g.merges, body)
+	g.mu.Unlock()
+	g.json(w, http.StatusOK, map[string]any{"merged": true, "sha": body["sha"], "message": "Pull Request successfully merged"})
+}
+
+func (g *fakeGitHub) snapshot() (calls []string, mints int, merges []map[string]string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.calls), g.mints, slices.Clone(g.merges)
+}
+
+// writeForgeKey writes a fresh RSA App key (PKCS#8 PEM) and returns its path
+// and public half.
+func writeForgeKey(t testing.TB, dir string) (string, *rsa.PublicKey) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "app-key.pem")
+	writeFile(t, path, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), 0o600)
+	return path, &key.PublicKey
+}
+
+// forgeHubRepos pins hubRepoName to the local bare upstream through a
+// --repos-config, so the hub knows the repository before anything registers.
+func forgeHubRepos(e *Env, dolt *DoltServer, upstream string) string {
+	e.t.Helper()
+	path := filepath.Join(e.Root, "repos.toml")
+	writeFile(e.t, path, fmt.Sprintf("[[repos]]\nrepo_name = %q\ngit_remote_url = %q\ndefault_branch = \"main\"\ndolt_host = \"127.0.0.1\"\ndolt_port = %d\ndolt_database = \"app\"\n",
+		hubRepoName, upstream, dolt.Port), 0o600)
+	return path
+}
+
+// waitHubRepo waits until the hub lists hubRepoName.
+func waitHubRepo(t testing.TB, s *Server) {
+	t.Helper()
+	WaitFor(t, hubWait, "the hub to list "+hubRepoName, func() bool {
+		code, body := hubCall(t, s, http.MethodGet, "/api/v1/repos", s.Token, nil)
+		return code == http.StatusOK && strings.Contains(string(body), hubRepoName)
+	})
+}
+
+// closeoutAuditOutcomes is the outcome of every pr.closeout.run audit row.
+func closeoutAuditOutcomes(t testing.TB, s *Server) []string {
+	t.Helper()
+	code, body := hubCall(t, s, http.MethodGet, "/api/v1/audit?action=pr.closeout.run", s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit = %d %s", code, body)
+	}
+	var out struct {
+		Entries []struct {
+			Outcome string `json:"outcome"`
+			Reason  string `json:"reason"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("decode audit %s: %v", body, err)
+	}
+	var outcomes []string
+	for _, e := range out.Entries {
+		outcomes = append(outcomes, e.Outcome+":"+e.Reason)
+	}
+	return outcomes
+}
+
+// TestITHubServerForgeIsPureGoHTTP: a lotan-server with a [forge] GitHub App
+// lists pull requests, closes one out and merges another over REST alone: no
+// mirror clone for a listing, no gh ever executed, the closeout archives the
+// OpenSpec change and merges main into the PR branch in the upstream
+// repository without running the branch's .lotan/scripts/openspec_archive.py,
+// and the release train refuses a capability merge until its window opens.
+func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-07",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-enforced approvals, holds, and untrusted-repo isolation",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
+		},
+		Invariant: "wiring:server-forge-pure-go-http",
+	})
+	e := NewEnv(t)
+	// Poisoned: the hub must never run gh.
+	e.InstallShim("gh", &GhState{})
+	dolt := StartDolt(t)
+
+	// The upstream: main, a PR branch adding an active OpenSpec change, then
+	// main moving on so the closeout has something to merge. The branch also
+	// carries an executable .lotan/scripts/openspec_archive.py that leaves a
+	// marker and fails if it is ever run.
+	scriptMarker := filepath.Join(e.Root, "archive-script-ran")
+	e.Git("checkout", "--quiet", "-b", "feature/widget")
+	writeFile(t, filepath.Join(e.Repo, "openspec", "changes", "widget", "proposal.md"), "# widget\n", 0o644)
+	writeFile(t, filepath.Join(e.Repo, "widget.txt"), "widget\n", 0o644)
+	writeFile(t, filepath.Join(e.Repo, ".lotan", "scripts", "openspec_archive.py"),
+		fmt.Sprintf("#!/bin/sh\necho ran > %q\nexit 1\n", scriptMarker), 0o755)
+	e.Git("add", ".")
+	e.Git("commit", "--quiet", "-m", "feat: widget")
+	e.Git("push", "--quiet", "origin", "feature/widget")
+	widgetSHA := e.Git("rev-parse", "HEAD")
+	e.Git("checkout", "--quiet", "main")
+	writeFile(t, filepath.Join(e.Repo, "main-moved.txt"), "main moved\n", 0o644)
+	e.Git("add", ".")
+	e.Git("commit", "--quiet", "-m", "chore: main moves on")
+	e.Git("push", "--quiet", "origin", "main")
+	mainSHA := e.Git("rev-parse", "HEAD")
+
+	keyPath, pub := writeForgeKey(t, e.Root)
+	const capabilitySHA = "2222222222222222222222222222222222222222"
+	gh := newFakeGitHub(t, pub, []forgePR{
+		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA},
+		{Number: 2, Title: "feat: a new capability", Ref: "feature/capability", SHA: capabilitySHA},
+	})
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
+		forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
+	s := e.StartServer("--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg)
+	waitHubRepo(t, s)
+	workspaces := filepath.Join(e.Root, "hub", "workspaces")
+
+	// 1. Listing: App JWT -> installation token -> REST, no mirror clone.
+	code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/prs", s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /prs = %d %s, want 200", code, body)
+	}
+	var listed struct {
+		PRs []struct {
+			Number         int    `json:"number"`
+			Classification string `json:"classification"`
+			ChecksState    string `json:"checksState"`
+		} `json:"prs"`
+	}
+	if err := json.Unmarshal(body, &listed); err != nil || len(listed.PRs) != 2 ||
+		listed.PRs[0].Number != 1 || listed.PRs[1].Number != 2 || listed.PRs[1].Classification != "capability" || listed.PRs[1].ChecksState != "SUCCESS" {
+		t.Fatalf("GET /prs = %s (%v), want PRs #1 and #2 (capability, green)", body, err)
+	}
+	if _, mints, _ := gh.snapshot(); mints != 1 {
+		t.Errorf("the fake GitHub minted %d installation tokens, want 1 (App JWT verified)", mints)
+	}
+	if entries, err := os.ReadDir(workspaces); err == nil && len(entries) != 0 {
+		t.Errorf("--workspace-dir holds %d entries after a listing, want no mirror clone", len(entries))
+	}
+
+	// 2. Closeout (while the train accepts capabilities): async 202, then the
+	// archive and the main merge land on the upstream PR branch.
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/1/closeout", s.Token, map[string]string{"headSha": widgetSHA})
+	if code != http.StatusAccepted {
+		t.Fatalf("POST /prs/1/closeout = %d %s, want 202", code, body)
+	}
+	WaitFor(t, hubWait, "the pr.closeout.run audit row", func() bool { return len(closeoutAuditOutcomes(t, s)) > 0 })
+	if got := closeoutAuditOutcomes(t, s); len(got) != 1 || got[0] != "ok:" {
+		t.Fatalf("pr.closeout.run audit outcomes %v, want one ok", got)
+	}
+	upstream := func(args ...string) string { return e.Git(append([]string{"--git-dir", e.Origin}, args...)...) }
+	tree := upstream("ls-tree", "-r", "--name-only", "feature/widget")
+	if strings.Contains(tree, "openspec/changes/widget/") || !strings.Contains(tree, "-widget/proposal.md") ||
+		!strings.Contains(tree, "main-moved.txt") || !strings.Contains(tree, "widget.txt") {
+		t.Errorf("upstream feature/widget tree after closeout:\n%s\nwant the change archived, main merged and the feature kept", tree)
+	}
+	upstream("merge-base", "--is-ancestor", mainSHA, "feature/widget")
+	if got := upstream("rev-parse", "main"); got != mainSHA {
+		t.Errorf("upstream main moved to %s, want it untouched at %s", got, mainSHA)
+	}
+	if entries, err := os.ReadDir(workspaces); err != nil || len(entries) == 0 {
+		t.Errorf("--workspace-dir after the closeout: %v entries (%v), want the mirror", len(entries), err)
+	}
+
+	// 3. Merge: refused 409 for a capability PR in patch-only (no REST merge
+	// call), merged with the reviewed sha once the window opens.
+	if code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/holds", s.Token, map[string]any{"patchOnly": true, "reason": "stabilize"}); code != http.StatusOK {
+		t.Fatalf("POST release-train/holds = %d %s, want 200", code, body)
+	}
+	merge := func() (int, []byte) {
+		return hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/2/merge", s.Token, map[string]string{"headSha": capabilitySHA})
+	}
+	if code, body = merge(); code != http.StatusConflict || !strings.Contains(string(body), "release-train-blocked") {
+		t.Fatalf("patch-only capability merge = %d %s, want 409 release-train-blocked", code, body)
+	}
+	if _, _, merges := gh.snapshot(); len(merges) != 0 {
+		t.Fatalf("the refused merge reached GitHub: %v", merges)
+	}
+	if code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/open", s.Token, map[string]string{"note": "window"}); code != http.StatusOK {
+		t.Fatalf("POST release-train/open = %d %s, want 200", code, body)
+	}
+	if code, body = merge(); code != http.StatusOK {
+		t.Fatalf("capability merge after the window opened = %d %s, want 200", code, body)
+	}
+	_, _, merges := gh.snapshot()
+	if len(merges) != 1 || merges[0]["number"] != "2" || merges[0]["sha"] != capabilitySHA || merges[0]["merge_method"] != "squash" {
+		t.Errorf("REST merges %v, want one squash PUT of #2 pinned to %s", merges, capabilitySHA)
+	}
+	if calls, _, _ := gh.snapshot(); slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "unhandled") }) {
+		t.Errorf("the hub made REST calls the fake does not serve: %v", calls)
+	}
+
+	// Neither gh nor the branch's archive script ran at any point.
+	var shim GhState
+	e.ReadShimState("gh", &shim)
+	if len(shim.Calls) != 0 {
+		t.Errorf("lotan-server ran gh %d times: %v", len(shim.Calls), shim.Calls)
+	}
+	if b, err := os.ReadFile(scriptMarker); err == nil {
+		t.Errorf("the closeout executed the branch's .lotan/scripts/openspec_archive.py:\n%s", b)
 	}
 }
