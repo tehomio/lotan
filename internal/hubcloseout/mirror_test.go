@@ -441,26 +441,32 @@ func TestMirrorAuthenticatesOverHTTPOnlyToItsOrigin(t *testing.T) {
 	})
 }
 
-func TestMirrorRunsGitWithUnusableHome(t *testing.T) {
+// TestMirrorIgnoresAmbientGlobalGitConfig proves a mirror's real git never
+// reads the ambient user's global config: a hostile ~/.gitconfig redirects the
+// upstream (url.insteadOf) to a missing path, which would fail the clone and
+// fetch if it were honoured.
+func TestMirrorIgnoresAmbientGlobalGitConfig(t *testing.T) {
 	clearGitAmbient(t)
-	for _, home := range []string{"", "/"} {
-		t.Setenv("HOME", home)
-		upstream, _, repo := archiveUpstream(t)
-		_ = upstream
-		mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	upstream, _, repo := archiveUpstream(t)
+	home := t.TempDir()
+	hostile := "[url \"" + filepath.Join(home, "no-such-remote") + "\"]\n\tinsteadOf = " + upstream + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(hostile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	for _, round := range []string{"clone", "fetch"} {
 		var got string
 		if err := mirrors.With(repo, func(p string, runner process.Runner) error {
 			r, err := runner.Run([]string{"git", "-C", p, "rev-parse", "--verify", "refs/remotes/origin/main"}, process.Options{})
 			got = strings.TrimSpace(r.Stdout)
 			return err
 		}); err != nil {
-			t.Fatalf("HOME=%q: %v", home, err)
+			t.Fatalf("%s: ambient global git config was honoured: %v", round, err)
 		}
 		if got == "" {
-			t.Errorf("HOME=%q: origin/main not mirrored", home)
-		}
-		if _, err := os.Stat(filepath.Join("/", ".gitconfig")); err == nil {
-			t.Errorf("HOME=%q: git wrote to /", home)
+			t.Errorf("%s: origin/main not mirrored", round)
 		}
 	}
 }
