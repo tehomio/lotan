@@ -465,4 +465,31 @@ test.describe("repository", () => {
     await expectAccessible(page, testInfo, "repo-worker");
     await snap(page, testInfo, "repo-worker");
   });
+
+  test("a release train the gateway keeps failing offers Retry and recovers on it", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    hub.allowConsole(/503 \(Service Unavailable\)/);
+    let outage = true;
+    let attempts = 0;
+    hub.on("GET", `${HUB_REPO_PATH}/release-train`, () => {
+      attempts++;
+      if (outage) return { status: 503, json: { error: "unavailable", message: "upstream restarting" } };
+      return { json: { hubRepoId: HUB_REPO, mode: "patch-only", lastMajorTag: "v2.0.0", deployHold: false, releaseHold: false, holdReason: "", promptApprovalId: "", updatedBy: "", updatedAt: "" } };
+    });
+    await page.goto("/repos/w01");
+
+    // The bounded backoff (about 2.5s) runs out before the error shows.
+    await expect(page.getByRole("alert")).toHaveText("Release train: unavailable: upstream restarting", { timeout: 10_000 });
+    expect(attempts).toBe(4);
+    const retry = page.getByRole("button", { name: "Retry loading release train" });
+    await expect(retry).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-release-train-error");
+    await snap(page, testInfo, "repo-release-train-error");
+
+    outage = false;
+    await retry.click();
+    await expect(page.getByText("patch-only")).toBeVisible();
+    await expect(retry).toHaveCount(0);
+  });
 });

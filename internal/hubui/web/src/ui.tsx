@@ -1,6 +1,10 @@
 // Small shared presentation pieces and design-system primitives.
+import { RotateCw } from "lucide-react";
 import {
   forwardRef,
+  useCallback,
+  useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ButtonHTMLAttributes,
@@ -117,6 +121,72 @@ export function ErrorText({ error }: { error: string }) {
       {error}
     </p>
   ) : null;
+}
+
+/**
+ * A superseding, abortable load. reload() aborts the previous run's signal and
+ * starts load(signal) afresh, tracking whether it is in flight and its error
+ * text; unmounting aborts the last run. load must be stable (useCallback) and
+ * may set state after awaiting an api call made with signal: an aborted call
+ * never resolves, so a superseded or unmounted load cannot land.
+ */
+export function useLoad(load: (signal: AbortSignal) => Promise<void>) {
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const current = useRef<AbortController | null>(null);
+  const reload = useCallback(async () => {
+    current.current?.abort();
+    const ctrl = new AbortController();
+    current.current = ctrl;
+    setLoading(true);
+    try {
+      await load(ctrl.signal);
+      if (!ctrl.signal.aborted) setError("");
+    } catch (err) {
+      if (!ctrl.signal.aborted) setError(errorText(err));
+    } finally {
+      if (current.current === ctrl) setLoading(false);
+    }
+  }, [load]);
+  useEffect(() => () => current.current?.abort(), []);
+  return { error, loading, reload };
+}
+
+/**
+ * A load failure with an inline Retry. what names the thing that failed to
+ * load ("release train"), giving each Retry a distinct accessible name.
+ */
+export function LoadError({
+  error,
+  what,
+  onRetry,
+  busy = false,
+  className,
+}: {
+  error: string;
+  what: string;
+  onRetry: () => void;
+  busy?: boolean;
+  className?: string;
+}) {
+  if (!error) return null;
+  return (
+    <div className={cx("flex flex-wrap items-center gap-x-3 gap-y-1.5", className)}>
+      <p className="error m-0 min-w-0 break-words" role="alert">
+        {error}
+      </p>
+      <Button
+        size="sm"
+        onClick={onRetry}
+        disabled={busy}
+        aria-busy={busy || undefined}
+        aria-label={`Retry loading ${what}`}
+      >
+        <RotateCw aria-hidden="true" className={cx("size-3.5", busy && "motion-safe:animate-spin")} />
+        Retry
+      </Button>
+    </div>
+  );
 }
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
