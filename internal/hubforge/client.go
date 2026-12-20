@@ -653,6 +653,46 @@ func (c *Client) ListOpenPRs(ctx context.Context, repo hubstore.Repo, authors, l
 }
 
 func (c *Client) listOpenPRs(ctx context.Context, ref repoRef, authors, labels []string) ([]supervisorforge.PRSummary, error) {
+	prs, err := c.listOpenPRSummaries(ctx, ref, authors, labels)
+	if err != nil {
+		return nil, err
+	}
+	for i := range prs {
+		pr := &prs[i]
+		var detail prWire
+		if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(pr.Number)), nil, nil, &detail); err != nil {
+			return nil, err
+		}
+		pr.Mergeable = mergeableOf(detail.Mergeable)
+		pr.MergeStateStatus = strings.ToUpper(detail.MergeableState)
+		if !isHexSHA(pr.HeadSHA) {
+			pr.ChecksState = "PENDING"
+		} else {
+			states, err := c.checkStates(ctx, ref, pr.HeadSHA)
+			if err != nil {
+				return nil, err
+			}
+			pr.ChecksState = foldChecks(states)
+		}
+	}
+	return prs, nil
+}
+
+// ListOpenPRSummaries is ListOpenPRs without the per-pull-request detail and
+// check reads: it reads only the /pulls?state=open list pages, so Mergeable,
+// MergeStateStatus and ChecksState are left empty. For callers that classify
+// by Title and Labels alone.
+func (c *Client) ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error) {
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	return c.listOpenPRSummaries(ctx, ref, nil, nil)
+}
+
+// listOpenPRSummaries reads the open /pulls list pages (up to 200 pull
+// requests) and keeps the pull requests matching authors and labels.
+func (c *Client) listOpenPRSummaries(ctx context.Context, ref repoRef, authors, labels []string) ([]supervisorforge.PRSummary, error) {
 	q := url.Values{"state": {"open"}, "per_page": {strconv.Itoa(perPage)}}
 	list, err := listInto[prWire](c, ctx, c.endpoint(c.repoPath(ref, "/pulls"), q), listPages)
 	if err != nil {
@@ -669,21 +709,6 @@ func (c *Client) listOpenPRs(ctx context.Context, ref repoRef, authors, labels [
 		}
 		if !matchesAuthor(pr.Author, authors) || !matchesLabel(pr.Labels, labels) {
 			continue
-		}
-		var detail prWire
-		if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(w.Number)), nil, nil, &detail); err != nil {
-			return nil, err
-		}
-		pr.Mergeable = mergeableOf(detail.Mergeable)
-		pr.MergeStateStatus = strings.ToUpper(detail.MergeableState)
-		if !isHexSHA(pr.HeadSHA) {
-			pr.ChecksState = "PENDING"
-		} else {
-			states, err := c.checkStates(ctx, ref, pr.HeadSHA)
-			if err != nil {
-				return nil, err
-			}
-			pr.ChecksState = foldChecks(states)
 		}
 		prs = append(prs, pr)
 	}
@@ -1217,6 +1242,12 @@ func (c *Client) PullRequests() *PullRequestsAdapter { return &PullRequestsAdapt
 // ListOpenPRs lists repo's open pull requests, unfiltered.
 func (a *PullRequestsAdapter) ListOpenPRs(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error) {
 	return a.c.ListOpenPRs(ctx, repo, nil, nil)
+}
+
+// ListOpenPRSummaries lists repo's open pull requests from the /pulls list
+// alone (no per-PR detail or check reads), unfiltered.
+func (a *PullRequestsAdapter) ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error) {
+	return a.c.ListOpenPRSummaries(ctx, repo)
 }
 
 // MergePR applies hubcloseout.CheckMerge before any HTTP, then merges.

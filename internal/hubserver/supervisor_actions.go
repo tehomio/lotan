@@ -97,6 +97,18 @@ type PullRequests interface {
 	MergePR(ctx context.Context, repo hubstore.Repo, req hubcloseout.MergeRequest) error
 }
 
+// OpenPRSummaryLister is an optional PullRequests capability: it lists open
+// pull requests from the forge's list endpoint alone, leaving Mergeable,
+// MergeStateStatus and ChecksState empty. The release-train route uses it
+// (when implemented) because it classifies by Title and Labels only.
+// *hubforge.PullRequestsAdapter implements it.
+type OpenPRSummaryLister interface {
+	ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error)
+}
+
+// defaultReleaseTrainPRTimeout bounds the forge lookup of GET /release-train.
+const defaultReleaseTrainPRTimeout = 10 * time.Second
+
 // CloseoutTrigger starts the deterministic archive, rebase and merge/release
 // pass for one pull request (the server-hosted closeout flow).
 type CloseoutTrigger interface {
@@ -945,8 +957,23 @@ func (s *Server) handleReleaseTrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := newReleaseTrainView(rt)
-	if s.opts.PullRequests != nil {
-		open, err := s.opts.PullRequests.ListOpenPRs(r.Context(), repo)
+	// Held PRs exist only in patch-only mode or under a release hold; an open
+	// window with no hold needs no forge call.
+	needsPRs := rt.Mode != hubstore.ModeAcceptingCapabilities || rt.ReleaseHold
+	if s.opts.PullRequests != nil && needsPRs {
+		timeout := s.opts.ReleaseTrainPRTimeout
+		if timeout <= 0 {
+			timeout = defaultReleaseTrainPRTimeout
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		var open []supervisorforge.PRSummary
+		var err error
+		if l, ok := s.opts.PullRequests.(OpenPRSummaryLister); ok {
+			open, err = l.ListOpenPRSummaries(ctx, repo)
+		} else {
+			open, err = s.opts.PullRequests.ListOpenPRs(ctx, repo)
+		}
 		if err != nil {
 			out.PRsError = err.Error()
 		}
