@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.4](https://github.com/tehomio/lotan/compare/v0.14.3...v0.14.4) (2026-12-20)
+
+
+### Bug Fixes
+
+* **server:** pure-Go forge access, distroless git image & PR closeout ([#366](https://github.com/tehomio/lotan/issues/366)) ([0f02e6a](https://github.com/tehomio/lotan/commit/0f02e6a1240e91a7234bc61edcf64786fa729757))
+
 ## [0.14.3](https://github.com/tehomio/lotan/compare/v0.14.2...v0.14.3) (2026-12-20)
 
 
