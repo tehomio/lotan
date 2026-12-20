@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -114,6 +115,14 @@ func privateHome(t *testing.T) string {
 func startServe(t *testing.T, stderr io.Writer, args ...string) string {
 	t.Helper()
 	privateHome(t)
+	return serveUntilCleanup(t, stderr, args...)
+}
+
+// serveUntilCleanup runs `serve args...` on a free loopback port in the
+// caller's environment until the test ends, requiring a clean exit then, and
+// returns its address.
+func serveUntilCleanup(t *testing.T, stderr io.Writer, args ...string) string {
+	t.Helper()
 	setServerEnv(t, envListen, "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())
 	addrc := make(chan net.Addr, 1)
@@ -399,5 +408,293 @@ func TestServeHostsTheSupervisorFlowsFromTheSupervisorConfig(t *testing.T) {
 	case <-renewed:
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the supervisor host never renewed the server's Vault token (stderr %q)", stderr.String())
+	}
+}
+
+// ---- the server forge ----
+
+// clearForgeEnv blanks every LOTAN_SERVER_FORGE_* variable so an operator's
+// environment cannot leak into a test.
+func clearForgeEnv(t *testing.T) {
+	t.Helper()
+	for _, e := range forgeEnvs {
+		setServerEnv(t, e, "")
+	}
+}
+
+// runServe runs `serve args...` to completion (it must exit by itself) and
+// returns its exit code and stderr.
+func runServe(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	setServerEnv(t, envListen, "127.0.0.1:0")
+	var stderr bytes.Buffer
+	code := run(context.Background(), append([]string{"serve"}, args...), io.Discard, &stderr, nil)
+	return code, stderr.String()
+}
+
+func writeFile(t *testing.T, p, content string) string {
+	t.Helper()
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// gitIn runs git in dir under a hermetic configuration and returns its output.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(context.Background(), "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// seedUpstream creates a bare upstream whose feature/x branch (headSHA) is
+// behind main: feature/x has a commit main lacks, and main has one feature/x
+// lacks, so a closeout has to merge main into feature/x.
+func seedUpstream(t *testing.T) (bare, headSHA string) {
+	t.Helper()
+	root := t.TempDir()
+	bare = filepath.Join(root, "upstream.git")
+	work := filepath.Join(root, "work")
+	gitIn(t, root, "init", "--bare", "-b", "main", bare)
+	gitIn(t, root, "init", "-b", "main", work)
+	gitIn(t, work, "remote", "add", "origin", bare)
+	commit := func(file string) {
+		writeFile(t, filepath.Join(work, file), file)
+		gitIn(t, work, "add", file)
+		gitIn(t, work, "commit", "-m", "add "+file)
+	}
+	commit("base.txt")
+	gitIn(t, work, "push", "origin", "main")
+	gitIn(t, work, "checkout", "-b", "feature/x")
+	commit("feature.txt")
+	gitIn(t, work, "push", "origin", "feature/x")
+	headSHA = gitIn(t, work, "rev-parse", "HEAD")
+	gitIn(t, work, "checkout", "main")
+	commit("main-only.txt")
+	gitIn(t, work, "push", "origin", "main")
+	return bare, headSHA
+}
+
+// seedHubRepo registers org/app (cloned from remote) in the SQLite hub store
+// at dsn before serve opens it.
+func seedHubRepo(t *testing.T, dsn, remote string) {
+	t.Helper()
+	st, err := hubstore.Open(context.Background(), hubstore.Config{Driver: DBDriverSQLite, DSN: dsn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.UpsertRepo(context.Background(), hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", GitRemoteURL: remote, DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// api calls the hub API with tok and a JSON body (empty for none).
+func api(t *testing.T, method, url, tok, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(b)
+}
+
+const repoURLPath = "/api/v1/repos/org%2Fapp"
+
+// waitForAudit polls the audit log until a row for action with outcome exists.
+func waitForAudit(t *testing.T, base, tok, action, outcome string) {
+	t.Helper()
+	deadline := time.After(30 * time.Second)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		_, body := api(t, http.MethodGet, base+"/api/v1/audit?action="+action, tok, "")
+		if strings.Contains(body, `"outcome":"`+outcome+`"`) {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatalf("no %s audit row with outcome %s; last answer %s", action, outcome, body)
+		}
+	}
+}
+
+// TestServeWithAServerForgeServesPRsMergesAndClosesOutWithoutGH starts serve
+// with a server forge, from flags or from a [forge] table, over a loopback
+// fake GitHub: listing, merging and closing out a pull request all work, the
+// closeout merges main into the PR head and pushes it, and the gh CLI is
+// never run.
+func TestServeWithAServerForgeServesPRsMergesAndClosesOutWithoutGH(t *testing.T) {
+	for name, source := range map[string]func(t *testing.T, tokenFile, apiURL string) []string{
+		"flags": func(_ *testing.T, tokenFile, apiURL string) []string {
+			return []string{"--forge-token-file", tokenFile, "--forge-api-url", apiURL}
+		},
+		"supervisor-config [forge]": func(t *testing.T, tokenFile, apiURL string) []string {
+			doc := "[forge]\ntoken_file = \"" + tokenFile + "\"\napi_url = \"" + apiURL + "\"\n"
+			return []string{"--supervisor-config", writeFile(t, filepath.Join(t.TempDir(), "supervisor.toml"), doc)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearForgeEnv(t)
+			ghRan := poisonedGH(t)
+			bare, headSHA := seedUpstream(t)
+			fake := newFakeGitHub(t, "feature/x", headSHA)
+			dir := t.TempDir()
+			dsn := filepath.Join(dir, "hub.sqlite")
+			workspace := filepath.Join(dir, "ws")
+			seedHubRepo(t, dsn, bare)
+			tokenFile := writeFile(t, filepath.Join(dir, "forge-token"), "ghs_"+strings.Repeat("a", 30)+"\n")
+
+			args := append([]string{"--db-dsn", dsn, "--workspace-dir", workspace}, source(t, tokenFile, fake.srv.URL)...)
+			addr := startServe(t, io.Discard, args...)
+			base := "http://" + addr
+			admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			code, body := api(t, http.MethodGet, base+repoURLPath+"/prs", admin, "")
+			if code != http.StatusOK || !strings.Contains(body, "fix: tidy") {
+				t.Fatalf("GET /prs = %d %s, want 200 listing the pull request", code, body)
+			}
+			if entries, _ := os.ReadDir(workspace); len(entries) != 0 {
+				t.Fatalf("GET /prs cloned a mirror into the workspace: %v", entries)
+			}
+
+			code, body = api(t, http.MethodPost, base+repoURLPath+"/prs/7/closeout", admin, `{"headSha":"`+headSHA+`"}`)
+			if code != http.StatusAccepted {
+				t.Fatalf("POST /closeout = %d %s, want 202", code, body)
+			}
+			waitForAudit(t, base, admin, "pr.closeout.run", "ok")
+			if got := gitIn(t, bare, "merge-base", "--is-ancestor", "main", "feature/x"); got != "" {
+				t.Fatalf("merge-base: %q", got)
+			}
+			if gitIn(t, bare, "rev-parse", "feature/x") == headSHA {
+				t.Fatal("the closeout did not push the merged head")
+			}
+
+			code, body = api(t, http.MethodPost, base+repoURLPath+"/prs/7/merge", admin, `{"headSha":"`+headSHA+`"}`)
+			if code != http.StatusOK {
+				t.Fatalf("POST /merge = %d %s, want 200", code, body)
+			}
+			merges := fake.mergeBodies()
+			if len(merges) != 1 || !strings.Contains(merges[0], headSHA) {
+				t.Fatalf("merge API calls = %v, want one pinned to %s", merges, headSHA)
+			}
+			if ghRan() {
+				t.Fatal("the server ran gh")
+			}
+		})
+	}
+}
+
+// TestServeWithoutAServerForgeAnswers503OnTheForgeRoutes pins the explicit
+// opt-in: a --supervisor-config with only [deploy] does not enable the PR
+// routes, and nothing falls back to gh.
+func TestServeWithoutAServerForgeAnswers503OnTheForgeRoutes(t *testing.T) {
+	clearForgeEnv(t)
+	ghRan := poisonedGH(t)
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "hub.sqlite")
+	seedHubRepo(t, dsn, filepath.Join(dir, "unused.git"))
+	cfg := writeSupervisorConfig(t, "[deploy.adapters.k8s]\ncommand = [\"/usr/local/bin/lotan-deploy-k8s\"]\n")
+	addr := startServe(t, io.Discard, "--db-dsn", dsn, "--workspace-dir", filepath.Join(dir, "ws"), "--supervisor-config", cfg)
+	base := "http://" + addr
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodGet, "/prs", ""},
+		{http.MethodPost, "/prs/7/merge", `{"headSha":"0123456789abcdef"}`},
+		{http.MethodPost, "/prs/7/closeout", `{}`},
+	} {
+		if code, body := api(t, c.method, base+repoURLPath+c.path, admin, c.body); code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s without a forge = %d %s, want 503", c.method, c.path, code, body)
+		}
+	}
+	if code, _ := api(t, http.MethodGet, base+repoURLPath+"/release-train", admin, ""); code != http.StatusOK {
+		t.Errorf("GET /release-train without a forge = %d, want 200", code)
+	}
+	if ghRan() {
+		t.Fatal("the server ran gh")
+	}
+}
+
+// TestServeRefusesAnInvalidOrConflictingServerForgeBeforeOpeningTheStore pins
+// exit 2 for a forge configured twice or badly, with the hub store untouched.
+func TestServeRefusesAnInvalidOrConflictingServerForgeBeforeOpeningTheStore(t *testing.T) {
+	forgeTable := "[forge]\ntoken_env = \"GH_TOKEN\"\n"
+	for name, c := range map[string]struct {
+		supervisor string
+		env        map[serverEnv]string
+		args       []string
+		wantInErr  string
+	}{
+		"[forge] and a --forge flag": {supervisor: forgeTable, args: []string{"--forge-token-env", "OTHER"}, wantInErr: "only one place"},
+		"a bad flag-mode forge":      {args: []string{"--forge-timeout", "5s"}},
+		"an invalid [forge] table":   {supervisor: "[forge]\ntoken_env = \"A\"\ntoken_file = \"/tmp/t\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			privateHome(t)
+			clearForgeEnv(t)
+			for e, v := range c.env {
+				setServerEnv(t, e, v)
+			}
+			dsn := filepath.Join(t.TempDir(), "hub.sqlite")
+			args := append([]string{"--db-dsn", dsn}, c.args...)
+			if c.supervisor != "" {
+				args = append(args, "--supervisor-config", writeSupervisorConfig(t, c.supervisor))
+			}
+			if code, stderr := runServe(t, args...); code != 2 {
+				t.Fatalf("serve = %d, want 2 (stderr %q)", code, stderr)
+			} else if !strings.Contains(stderr, c.wantInErr) {
+				t.Fatalf("stderr %q does not contain %q", stderr, c.wantInErr)
+			}
+			if _, err := os.Stat(dsn); !os.IsNotExist(err) {
+				t.Fatalf("serve opened the hub store before refusing: %v", err)
+			}
+		})
+	}
+}
+
+// TestServeStartsCleanlyWithoutAUsableHome pins the read-only-rootfs case: with
+// HOME empty or "/" and every path explicit, serve (with a server forge too)
+// starts and stops cleanly.
+func TestServeStartsCleanlyWithoutAUsableHome(t *testing.T) {
+	for name, home := range map[string]string{"HOME empty": "", "HOME root": "/"} {
+		t.Run(name, func(t *testing.T) {
+			clearForgeEnv(t)
+			dir := t.TempDir()
+			t.Setenv("HOME", home)
+			addr := serveUntilCleanup(t, io.Discard,
+				"--db-dsn", filepath.Join(dir, "hub.sqlite"), "--workspace-dir", filepath.Join(dir, "ws"),
+				"--token-file", filepath.Join(dir, "token"),
+				"--forge-token-file", writeFile(t, filepath.Join(dir, "forge-token"), "ghs_"+strings.Repeat("b", 30)))
+			if code, _ := get(t, "http://"+addr+"/healthz"); code != http.StatusOK {
+				t.Fatalf("/healthz = %d", code)
+			}
+		})
 	}
 }

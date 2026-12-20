@@ -18,6 +18,9 @@ func resolveServe(t *testing.T, env map[string]string, args ...string) (ServeCon
 	} {
 		t.Setenv(k, "")
 	}
+	for _, e := range forgeEnvs {
+		t.Setenv(string(e), "")
+	}
 	for k, v := range env {
 		t.Setenv(k, v)
 	}
@@ -56,6 +59,55 @@ func TestServeFlagsDefaultsAndPrecedence(t *testing.T) {
 			got, err := resolveServe(t, tc.env, tc.args...)
 			if err != nil || !tc.want(got) {
 				t.Fatalf("Resolve = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestServeFlagsBuildTheStandaloneServerForgeFromFlagsAndEnv(t *testing.T) {
+	t.Run("none set means no forge", func(t *testing.T) {
+		got, err := resolveServe(t, nil)
+		if err != nil || got.Forge != nil {
+			t.Fatalf("Forge = %v, %v; want none", got.Forge, err)
+		}
+	})
+	t.Run("token file by flags", func(t *testing.T) {
+		got, err := resolveServe(t, nil, "--forge-token-file", "~/tok", "--forge-host", "ghe.example.com", "--forge-timeout", "9s")
+		if err != nil || got.Forge == nil {
+			t.Fatalf("Forge = %v, %v", got.Forge, err)
+		}
+		if got.Forge.Host() != "ghe.example.com" || got.ForgeConfig.TokenFile != "/home/tester/tok" || got.ForgeConfig.Timeout != 9*time.Second {
+			t.Fatalf("ForgeConfig = %+v (host %q)", got.ForgeConfig, got.Forge.Host())
+		}
+	})
+	t.Run("github app by env, allowlist split", func(t *testing.T) {
+		got, err := resolveServe(t, map[string]string{
+			"LOTAN_SERVER_FORGE_APP_ID": "7", "LOTAN_SERVER_FORGE_INSTALLATION_ID": "99",
+			"LOTAN_SERVER_FORGE_PRIVATE_KEY_FILE": "/k.pem", "LOTAN_SERVER_FORGE_REPOSITORIES": " lotan, tehomio/tevel ,",
+		})
+		if err != nil || got.Forge == nil {
+			t.Fatalf("Forge = %v, %v", got.Forge, err)
+		}
+		if c := got.ForgeConfig; c.AppID != 7 || c.InstallationID != 99 || len(c.Repositories) != 2 {
+			t.Fatalf("ForgeConfig = %+v", c)
+		}
+	})
+}
+
+func TestServeFlagsRefuseAnInvalidServerForge(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		args []string
+	}{
+		"timeout without a credential mode": {args: []string{"--forge-timeout", "5s"}},
+		"host without a credential mode":    {env: map[string]string{"LOTAN_SERVER_FORGE_HOST": "ghe.example.com"}},
+		"token file and env":                {args: []string{"--forge-token-file", "/t", "--forge-token-env", "X"}},
+		"zero timeout":                      {args: []string{"--forge-token-env", "X", "--forge-timeout", "0s"}},
+		"unparsable env app id":             {env: map[string]string{"LOTAN_SERVER_FORGE_APP_ID": "x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := resolveServe(t, tc.env, tc.args...); err == nil {
+				t.Fatalf("Resolve accepted %+v", got)
 			}
 		})
 	}

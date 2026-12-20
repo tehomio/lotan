@@ -4,7 +4,7 @@ import "testing"
 
 // TestParseSupervisorConfigRefusesInvalidDocuments covers the rules hubcmd
 // owns, plus one representative delegation per validator it calls
-// (hubvault.New, DeployAdapterConfig.Validate); their own permutations are
+// (hubvault.New, hubforge.New, DeployAdapterConfig.Validate); their own permutations are
 // tested in their packages.
 func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 	for name, doc := range map[string]string{
@@ -12,6 +12,9 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"unhosted flow":                      "[flows.deploy]\nenabled = true\n",
 		"adapter vault policy without vault": "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
 		"plain http vault":                   "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
+		"forge empty":                        "[forge]\n",
+		"forge token file and env":           "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
+		"forge bad timeout":                  "[forge]\ntoken_env = \"GH_TOKEN\"\ntimeout = \"-1s\"\n",
 		"relative adapter argv0":             "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -61,4 +64,32 @@ func TestHighestReleaseTagPicksTheNewestPlainSemverTag(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseSupervisorConfigBuildsTheServerForgeInEachCredentialMode(t *testing.T) {
+	for name, c := range map[string]struct{ doc, host string }{
+		"github app": {doc: "[forge]\napp_id = 123456\ninstallation_id = 78901234\nprivate_key_file = \"/etc/lotan/forge/private-key.pem\"\n" +
+			"repositories = [\"lotan\", \"tehomio/tevel\"]\nhost = \"github.com\"\ntimeout = \"15s\"\n", host: "github.com"},
+		"token file": {doc: "[forge]\ntoken_file = \"/etc/lotan/forge/token\"\nhost = \"ghe.example.com\"\n", host: "ghe.example.com"},
+		"token env":  {doc: "[forge]\ntoken_env = \"GH_TOKEN\"\napi_url = \"http://127.0.0.1:9/api/v3\"\n", host: "github.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := ParseSupervisorConfig(c.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Forge == nil {
+				t.Fatal("the config has no forge client")
+			}
+			if got := cfg.Forge.Host(); got != c.host {
+				t.Fatalf("client host = %q, want %q", got, c.host)
+			}
+		})
+	}
+	t.Run("no table, no forge", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[release_train]\nwatch = false\n")
+		if err != nil || cfg.Forge != nil {
+			t.Fatalf("Forge = %v, %v; want none", cfg.Forge, err)
+		}
+	})
 }
