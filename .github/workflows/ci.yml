@@ -248,6 +248,87 @@ jobs:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: snyk code test --severity-threshold=high
 
+  # The lotan-server container image on a distroless git base: builds the linux-amd64 hub
+  # binary, then smoke-tests the image under the production read-only contract (no gh,
+  # HOME unset, dropped capabilities, writable emptyDir-style tmpfs for /tmp and the workspace).
+  server-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: go node buf
+          cache-name: server-image
+          cache-paths: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/.npm
+          cache-key-files: |
+            go.sum
+            internal/hubui/web/package-lock.json
+            .lotan/harness/lotan/package-lock.json
+      - run: mise run go:generate
+      - name: Build the linux-amd64 lotan-server binary
+        run: |
+          ctx="$RUNNER_TEMP/server-image-ctx"
+          mkdir -p "$ctx"
+          mise exec -- env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$ctx/lotan-server" ./cmd/lotan-server
+          echo "CTX=$ctx" >> "$GITHUB_ENV"
+      - name: Build the image
+        run: docker build --file cmd/lotan-server/Dockerfile -t lotan-server:ci-smoke "$CTX"
+      - name: Assert the image user is 65532:65532
+        run: |
+          user=$(docker inspect --format '{{.Config.User}}' lotan-server:ci-smoke)
+          if [ "$user" != 65532:65532 ]; then
+            echo "::error::image user is '$user', want 65532:65532"
+            exit 1
+          fi
+      - name: Run --version under the read-only contract
+        run: |
+          docker run --rm --read-only --cap-drop=ALL \
+            --tmpfs /tmp:rw,noexec,nosuid,mode=1777 \
+            --tmpfs /var/lib/lotan/workspaces:rw,noexec,nosuid,mode=1777 \
+            -e HOME= lotan-server:ci-smoke --version
+      - name: Check git is present and gh is absent
+        run: |
+          docker run --rm --read-only --cap-drop=ALL --entrypoint /usr/bin/git lotan-server:ci-smoke --version
+          if docker run --rm --entrypoint gh lotan-server:ci-smoke --version >/dev/null 2>&1; then
+            echo "::error::gh is present in the image"
+            exit 1
+          fi
+      - name: Serve under the read-only contract and poll /healthz
+        run: |
+          cid=$(docker run -d --name lotan-server-smoke --read-only --cap-drop=ALL \
+            --tmpfs /tmp:rw,noexec,nosuid,mode=1777 \
+            --tmpfs /var/lib/lotan/workspaces:rw,noexec,nosuid,mode=1777 \
+            -e HOME= -p 127.0.0.1:17420:17420 \
+            lotan-server:ci-smoke serve --listen 0.0.0.0:17420 --insecure-no-auth \
+            --db-dsn /var/lib/lotan/workspaces/hub.sqlite --workspace-dir /var/lib/lotan/workspaces)
+          echo "container $cid"
+          ok=0
+          for _ in $(seq 1 30); do
+            if [ "$(curl -sf http://127.0.0.1:17420/healthz || true)" = ok ]; then
+              ok=1
+              break
+            fi
+            if [ "$(docker inspect --format '{{.State.Running}}' lotan-server-smoke)" != true ]; then
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::/healthz did not return ok"
+            docker logs lotan-server-smoke || true
+            exit 1
+          fi
+          echo "healthz ok"
+      - name: Remove the smoke container
+        if: ${{ always() }}
+        run: docker rm -f lotan-server-smoke >/dev/null 2>&1 || true
+
   pr-title:
     # Conventional Commits PR titles feed Release Please on main; epic/* PRs are exempt.
     if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
@@ -282,6 +363,7 @@ jobs:
       - go-integration
       - web-and-harness
       - security
+      - server-image
       - pr-title
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -295,11 +377,13 @@ jobs:
           GO_INTEGRATION: ${{ needs.go-integration.result }}
           WEB_AND_HARNESS: ${{ needs.web-and-harness.result }}
           SECURITY: ${{ needs.security.result }}
+          SERVER_IMAGE: ${{ needs.server-image.result }}
           PR_TITLE: ${{ needs.pr-title.result }}
         run: |
           failed=0
           for pair in "static-lint=$STATIC_LINT" "go-lint=$GO_LINT" "go-test=$GO_TEST" \
-            "go-integration=$GO_INTEGRATION" "web-and-harness=$WEB_AND_HARNESS" "security=$SECURITY"; do
+            "go-integration=$GO_INTEGRATION" "web-and-harness=$WEB_AND_HARNESS" "security=$SECURITY" \
+            "server-image=$SERVER_IMAGE"; do
             if [ "${pair#*=}" != success ]; then
               echo "::error::job ${pair%%=*} finished as ${pair#*=}"
               failed=1
