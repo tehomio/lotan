@@ -30,6 +30,8 @@ case "$cmdline" in
   *" supervisor escalation "*) echo "recorded esc-000000000000" ;;
   *" supervisor question escalate "*) echo "escalated" ;;
   *" supervisor plugins "*) emit plugins.json ;;
+  *" supervisor status "*)
+    if [ -n "$data" ] && [ -f "$data/clients.json" ]; then emit clients.json; else emit status.txt; fi ;;
   *" supervisor heartbeat "*) echo "heartbeat recorded" ;;
   *" drain status "*) emit drain-status.txt ;;
   *" drain add "* | *" exhausted "* | *" answer "*) echo "ok" ;;

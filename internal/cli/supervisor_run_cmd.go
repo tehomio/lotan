@@ -102,6 +102,7 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 		targets = local
 	}
 
+	promptLauncher := supervisorPromptLauncher(in.Config, in.Home, in.ID, in.Logf)
 	rc := supervisorrun.RunnerConfig{
 		SupervisorID: in.ID,
 		Runtime:      sup.Runtime,
@@ -109,12 +110,12 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 		Store:        store,
 		Plugins:      supervisorPluginRegistry(in.Opts, in.Home, in.Config.RepoRoot),
 		HostHygiene:  sup.HostHygiene,
-		Status:       &prodStatusCollector{targets: targets, hub: hub, logf: in.Logf},
+		Status:       &prodStatusCollector{targets: targets, hub: hub, logf: in.Logf, skipQuestionAnomalies: promptLauncher != nil},
 		Flows:        flows.Registry,
 		FlowEnv:      flows.Env,
 		Logf:         in.Logf,
 		Prompts: supervisorrun.PromptConfig{
-			Launcher:  supervisorPromptLauncher(in.Config, in.Home, in.ID, in.Logf),
+			Launcher:  promptLauncher,
 			Questions: &prodPendingQuestions{targets: targets, hub: hub, logf: in.Logf},
 			Command:   sup.Runtime.PromptCommand(),
 			Program:   config.Program,

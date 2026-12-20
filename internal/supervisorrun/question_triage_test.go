@@ -2,6 +2,7 @@ package supervisorrun
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -39,7 +40,7 @@ func TestNewQuestionWakesSupervisorBeforeAnyPane(t *testing.T) {
 	for _, want := range []string{
 		`"question_id":"qt1"`, `"question":"Use the mise toolchain fallback?"`, `"options":["yes","no"]`,
 		`"client_id":"c9"`, `"run":"run-t"`, `"bead":"lotan-b7"`, `"repo":"c9"`,
-		"supervisor question escalate <question_id>", untrustedQuestionOpen,
+		"supervisor question escalate --reason", untrustedQuestionOpen,
 	} {
 		if !strings.Contains(wake, want) {
 			t.Errorf("triage wake lacks %q:\n%s", want, wake)
@@ -81,7 +82,7 @@ func TestTriageHandsQuestionToOperatorPane(t *testing.T) {
 		open func(*promptRig)
 	}{
 		{"escalated by the supervisor", nil, func(g *promptRig) {
-			if _, err := EscalateQuestion(context.Background(), g.store, "qt1"); err != nil {
+			if _, err := EscalateQuestion(context.Background(), g.store, "qt1", "needs operator credential"); err != nil {
 				g.t.Fatal(err)
 			}
 			g.tick()
@@ -107,6 +108,16 @@ func TestTriageHandsQuestionToOperatorPane(t *testing.T) {
 
 			if keys := g.launchKeys(); !slices.Equal(keys, []string{qtKey}) {
 				t.Fatalf("launched %q, want the operator pane for %s", keys, qtKey)
+			}
+			if tc.name == "escalated by the supervisor" {
+				launches, _, _ := g.l.snapshot()
+				raw, err := os.ReadFile(launches[0].PromptFile)
+				if err != nil {
+					t.Fatalf("read prompt file: %v", err)
+				}
+				if !strings.Contains(string(raw), "Supervisor escalation reason: needs operator credential\n") {
+					t.Fatalf("prompt file lacks escalation reason:\n%s", raw)
+				}
 			}
 			pane := g.state().PromptPanes[qtKey].PaneID
 			if pane == "" {
@@ -147,7 +158,7 @@ func TestUndeliveredTriageWakeGoesOnlyToTheOperator(t *testing.T) {
 }
 
 func TestEscalateUnknownQuestionFails(t *testing.T) {
-	if _, err := EscalateQuestion(context.Background(), NewStore(testHome(t)), "nope"); err == nil {
+	if _, err := EscalateQuestion(context.Background(), NewStore(testHome(t)), "nope", ""); err == nil {
 		t.Fatal("escalating an untracked question succeeded")
 	}
 }

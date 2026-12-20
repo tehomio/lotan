@@ -1143,13 +1143,13 @@ supervisor is needed:
 The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
 `[escalation <id>]` they escalate and resolve it once handled.
 
-`lotan supervisor question escalate [--json] QUESTION_ID` hands a worker
-question the supervisor LLM is triaging to the operator (see [Interactive prompt
-panes](#interactive-prompt-panes)): it marks the question's record in the runtime
-state, and the running supervisor opens its prompt pane on its next prompt pass.
-It writes the store directly (`lotan.supervisor.question-escalation/v1`); exit
-`2` on a usage error, a question the supervisor does not track, or a store
-failure.
+`lotan supervisor question escalate [--reason TEXT] [--json] QUESTION_ID` hands a
+worker question the supervisor LLM is triaging to the operator (see [Interactive
+prompt panes](#interactive-prompt-panes)): it marks the question's record in the
+runtime state (recording the optional `--reason` for the prompt pane), and the
+running supervisor opens its prompt pane on its next prompt pass. It writes the
+store directly (`lotan.supervisor.question-escalation/v1`); exit `2` on a usage
+error, a question the supervisor does not track, or a store failure.
 
 ### Interactive prompt panes
 
@@ -1165,11 +1165,15 @@ answer`, or `supervisor approve`/`reject`). The reconciler runs at startup, ever
   at once. It first wakes the supervisor LLM with a structured
   `lotan.supervisor.question/v1` wake (repo, client id, run, bead, question id,
   question text and options, inside `<untrusted-question-data>`). The LLM
-  answers routine questions itself, which closes the question with no pane ever
-  opening, or runs `lotan supervisor question escalate QUESTION_ID`, which opens
-  the pane on the next pass. The pane also opens when 90 seconds pass without
-  either, when the harness is down, or when the wake cannot be delivered: triage
-  always fails open to the operator. Approval cards are never triaged.
+  answers routine and safe reversible unblock questions itself, which closes the
+  question with no pane ever opening, or runs `lotan supervisor question escalate
+  --reason "<why operator is needed>" QUESTION_ID`, which opens the pane on the
+  next pass with that reason attached. While interactive prompt panes are active,
+  the status collector suppresses duplicate `status:question:*` wakes so every
+  question goes through this structured triage path once. The pane also opens
+  when 90 seconds pass without either, when the harness is down, or when the
+  wake cannot be delivered: triage always fails open to the operator. Approval
+  cards are never triaged.
 
 - **When panes open:** only when the backend is an explicit choice: `[supervisor]
   multiplexer` or `[multiplexer] backend` names one (outside a repository the
