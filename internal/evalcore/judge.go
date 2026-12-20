@@ -25,6 +25,26 @@ type judgeReply struct {
 	Pass         bool             `json:"pass"`
 }
 
+// judgeReplyWire accepts the echoed rubric-criterion metadata fields
+// (pillar, description, weight) that the prompt includes in RUBRIC CRITERIA
+// while keeping DisallowUnknownFields strict against arbitrary keys.
+type judgeReplyWire struct {
+	Criteria     []judgeCriterionWire `json:"criteria"`
+	OverallScore float64              `json:"overall_score"`
+	Pass         bool                 `json:"pass"`
+}
+
+type judgeCriterionWire struct {
+	ID          string   `json:"id"`
+	Pillar      string   `json:"pillar,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Weight      *float64 `json:"weight,omitempty"`
+	Score       float64  `json:"score"`
+	Pass        bool     `json:"pass"`
+	Reason      string   `json:"reason"`
+	FailingStep *int     `json:"failing_step"`
+}
+
 // JudgeRequest is everything the blinded judge sees of one trial: the task,
 // the frozen rubric and the record's trajectory and final answer. It has no
 // field for an arm, a skill or persona name, a model, a thinking level, a
@@ -114,18 +134,32 @@ func mustJSON(v any) string {
 // parseJudgeReply decodes the reply strictly (an optional ```json fence
 // aside) and requires exactly one grade per rubric criterion.
 func parseJudgeReply(text string, r Rubric) (judgeReply, error) {
-	var reply judgeReply
+	var wire judgeReplyWire
 	text = strings.TrimSpace(text)
 	if body, ok := strings.CutPrefix(text, "```json"); ok {
 		text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "```"))
 	}
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&reply); err != nil {
-		return reply, fmt.Errorf("judge reply is not the required JSON: %w", err)
+	if err := dec.Decode(&wire); err != nil {
+		return judgeReply{}, fmt.Errorf("judge reply is not the required JSON: %w", err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return reply, errors.New("judge reply has content after the JSON object")
+		return judgeReply{}, errors.New("judge reply has content after the JSON object")
+	}
+	reply := judgeReply{
+		Criteria:     make([]CriterionGrade, 0, len(wire.Criteria)),
+		OverallScore: wire.OverallScore,
+		Pass:         wire.Pass,
+	}
+	for _, g := range wire.Criteria {
+		reply.Criteria = append(reply.Criteria, CriterionGrade{
+			ID:          g.ID,
+			Score:       g.Score,
+			Pass:        g.Pass,
+			Reason:      g.Reason,
+			FailingStep: g.FailingStep,
+		})
 	}
 	want := map[string]bool{}
 	for _, c := range r.Criteria {

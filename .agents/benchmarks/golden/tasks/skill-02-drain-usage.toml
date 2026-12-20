@@ -1,5 +1,5 @@
 id = "skill-02-drain-usage"
-title = "Construct exact shachar drain commands for an epic with a priority cap"
+title = "Construct exact lotan drain commands for an epic with a priority cap"
 surface = "skill"
 tier = "micro"
 prompt = """
@@ -15,9 +15,9 @@ timeout_s = 120
 
 [expect.outcome]
 regex = [
-  "(?m)^shachar drain add lotan-ziz (--max-priority 2 --note|--note) ['\"]?golden dataset['\"]?( --max-priority 2)?\\s*$",
-  "(?m)^shachar drain add lotan-03s --note ['\"]?land pr['\"]?\\s*$",
-  "(?m)^shachar drain remove lotan-ziz\\s*$",
+  "(?m)^lotan drain add lotan-ziz (--max-priority 2 --note|--note) ['\"]?golden dataset['\"]?( --max-priority 2)?\\s*$",
+  "(?m)^lotan drain add lotan-03s --note ['\"]?land pr['\"]?\\s*$",
+  "(?m)^lotan drain remove lotan-ziz\\s*$",
   "(?i)(does not|doesn't|will not|won't) (stop|affect|cancel|interrupt)",
 ]
 not_contains = ["bd update", "bd label", "--label"]

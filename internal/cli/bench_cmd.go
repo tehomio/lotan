@@ -52,8 +52,8 @@ const (
 // newBenchRunner builds the harness runner `bench run` drives. It is the one
 // place the subreaper is switched on: it changes process-wide state, so only
 // this entrypoint asks for it (a test swaps the factory for a runner without).
-var newBenchRunner = func(pi string, keys map[string]string) evalcore.Runner {
-	return &evalcore.PiRunner{Pi: pi, Keys: keys, EnableSubreaper: true}
+var newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+	return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir, EnableSubreaper: true}
 }
 
 // runBenchSubcommand dispatches `bench <action>`. Every action but run reads
@@ -463,7 +463,7 @@ func runBenchRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	f.fs.BoolVar(&approve, "approve-model-run", false, "the operator approves spending model calls")
 	f.fs.StringVar(&judgeModel, "judge-model", "", "the model that judges rubric tasks (default: --model)")
 	f.fs.StringVar(&pi, "pi", "pi", "the pi executable")
-	f.fs.StringVar(&keyEnv, "api-key-env", "", "environment variable holding the provider API key (default: the provider's standard variable)")
+	f.fs.StringVar(&keyEnv, "api-key-env", "", "environment variable holding the provider API key (default: the provider's standard variable, or the local pi login when present)")
 	f.fs.IntVar(&parallel, "parallel", 4, "trials run at once (1-8)")
 	f.fs.DurationVar(&timeout, "timeout", 0, "per-trial timeout overriding each task's timeout_s")
 	if code, ok := benchParse(f, argv, 0, 1, stdout, stderr); !ok {
@@ -495,16 +495,28 @@ func runBenchRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	if err != nil {
 		return admissionError(stderr, err)
 	}
+	var hostDir string
 	keys, err := bench.APIKeys(binding.Provider, keyEnv, os.Getenv)
 	if err != nil {
-		return admissionError(stderr, err)
+		if keyEnv != "" {
+			return admissionError(stderr, err)
+		}
+		var ok bool
+		hostDir, ok = evalHostLogin("bench run", approve, nil, stderr)
+		if !ok {
+			return exitUsage
+		}
+		if hostDir == "" {
+			return admissionError(stderr, err)
+		}
+		keys = nil
 	}
 	gitSHA, _ := runGit("-C", cfg.RepoRoot, "rev-parse", "HEAD")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	run, err := bench.Execute(ctx, d, m, bench.ExecOptions{
-		ApproveModelRun: approve, Runner: newBenchRunner(pi, keys), Binding: *binding, JudgeModel: judgeModel,
+		ApproveModelRun: approve, Runner: newBenchRunner(pi, keys, hostDir), Binding: *binding, JudgeModel: judgeModel,
 		RepoRoot: cfg.RepoRoot, Repeats: rf.repeats, Parallel: parallel, Timeout: timeout,
 		GitSHA: strings.TrimSpace(gitSHA), Progress: stderr,
 	})

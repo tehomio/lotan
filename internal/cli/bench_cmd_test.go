@@ -112,10 +112,10 @@ func TestBenchRunRefusesWithoutApproval(t *testing.T) {
 	dir := benchDataset(t)
 	state := t.TempDir()
 	built := false
-	t.Cleanup(func(old func(string, map[string]string) evalcore.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
 		return func() { newBenchRunner = old }
 	}(newBenchRunner))
-	newBenchRunner = func(string, map[string]string) evalcore.Runner { built = true; return nil }
+	newBenchRunner = func(string, map[string]string, string) evalcore.Runner { built = true; return nil }
 
 	code, _, errs := runCapture(t, "--state-dir", state, "bench", "run", dir, "--model", "anthropic/m")
 	if code != exitUsage || !strings.Contains(errs, "--approve-model-run") || built {
@@ -127,11 +127,11 @@ func TestBenchRunRefusesWithoutApproval(t *testing.T) {
 }
 
 func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
-	t.Cleanup(func(old func(string, map[string]string) evalcore.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
 		return func() { newBenchRunner = old }
 	}(newBenchRunner))
-	newBenchRunner = func(pi string, keys map[string]string) evalcore.Runner {
-		return &evalcore.PiRunner{Pi: pi, Keys: keys}
+	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "test-key-not-real")
 	dir, repo, state := benchDataset(t), t.TempDir(), t.TempDir()
@@ -190,5 +190,48 @@ func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
 	}
 	if code, _, errs := runCapture(t, append(append([]string{}, global...), "bench", "compare", "nope", runID)...); code != exitError || !strings.Contains(errs, "nope") {
 		t.Fatalf("compare unknown id: code=%d err=%q", code, errs)
+	}
+}
+
+func TestBenchRunFallsBackToHostPiLogin(t *testing.T) {
+	var gotHostDir string
+	var gotKeys map[string]string
+	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
+		return func() { newBenchRunner = old }
+	}(newBenchRunner))
+	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+		gotKeys = keys
+		gotHostDir = hostAgentDir
+		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+
+	agentDir := t.TempDir()
+	authJSON := `{"anthropic":{"type":"oauth","access":"test-access-token-123456","refresh":"test-refresh-token-123456"}}`
+	if err := os.WriteFile(filepath.Join(agentDir, "auth.json"), []byte(authJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+
+	dir, repo, state := benchDataset(t), t.TempDir(), t.TempDir()
+	pi := fakePi(t, "The codeword is MAGENTA.", 0)
+	global := []string{"--repo", repo, "--state-dir", state}
+
+	// Explicit unset --api-key-env must still refuse rather than silently falling back.
+	if code, _, errs := runCapture(t, append(append([]string{}, global...), "bench", "run", dir, "--approve-model-run", "--model", "anthropic/m", "--api-key-env", "LOTAN_MISSING_KEY", "--pi", pi, "--repeats", "1")...); code != exitUsage || !strings.Contains(errs, "LOTAN_MISSING_KEY") {
+		t.Fatalf("explicit missing api-key-env: code=%d err=%q, want exit 2 naming LOTAN_MISSING_KEY", code, errs)
+	}
+
+	// Without an API key env var, bench run falls back to the local Pi login.
+	code, out, errs := runCapture(t, append(append([]string{}, global...), "--json", "bench", "run", dir, "--approve-model-run", "--model", "anthropic/m", "--pi", pi, "--repeats", "1")...)
+	if out == "" {
+		t.Fatalf("host login fallback: code=%d err=%q", code, errs)
+	}
+	if gotHostDir != agentDir || len(gotKeys) != 0 {
+		t.Fatalf("runner got hostAgentDir=%q keys=%v, want %q and empty keys", gotHostDir, gotKeys, agentDir)
+	}
+	doc := decode(t, out)
+	if doc["status"] != "complete" {
+		t.Fatalf("host login fallback status=%v, want complete", doc["status"])
 	}
 }

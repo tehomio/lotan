@@ -278,6 +278,15 @@ func TestJudgeSeesOnlyTheBlindRecord(t *testing.T) {
 	if j := Judge(context.Background(), judge, "judge-model", time.Minute, req); j.Status != StatusInvalid || len(judge.calls) != 1 {
 		t.Errorf("a rubric off its frozen digest must not be judged: %+v", j)
 	}
+
+	// Judge replies that echo rubric criterion metadata from the prompt are valid;
+	// arbitrary unknown fields remain rejected.
+	if _, err := parseJudgeReply(`{"criteria":[{"id":"cause","pillar":"outcome","description":"Names the cause.","weight":1,"score":1,"pass":true,"reason":"ok","failing_step":null}],"overall_score":1,"pass":true}`, rubric); err != nil {
+		t.Errorf("judge reply echoing criterion metadata was rejected: %v", err)
+	}
+	if _, err := parseJudgeReply(`{"criteria":[{"id":"cause","bogus":1,"score":1,"pass":true,"reason":"ok","failing_step":null}],"overall_score":1,"pass":true}`, rubric); err == nil {
+		t.Errorf("judge reply with unknown field should be rejected")
+	}
 }
 
 // subreaperHarness runs one detaching trial in a separate process, so the
