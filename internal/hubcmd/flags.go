@@ -175,6 +175,18 @@ func envList(e serverEnv) []string {
 	return strings.Split(v, ",")
 }
 
+// trimEntries trims whitespace around each entry and drops the empty ones, so
+// "a, b," reads as the allowlist [a b].
+func trimEntries(in []string) []string {
+	var out []string
+	for _, e := range in {
+		if e = strings.TrimSpace(e); e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // forgeSet reports whether any --forge-* flag or LOTAN_SERVER_FORGE_*
 // variable is set.
 func (f *ServeFlags) forgeSet() bool {
@@ -198,7 +210,7 @@ func (f *ServeFlags) resolveForge() (hubforge.Config, *hubforge.Client, error) {
 	}
 	fc, client, err := newForgeClient(hubforge.Config{
 		AppID: *f.forgeAppID, InstallationID: *f.forgeInstallationID, PrivateKeyFile: *f.forgePrivateKeyFile,
-		Repositories: *f.forgeRepositories, TokenFile: *f.forgeTokenFile, TokenEnv: *f.forgeTokenEnv,
+		Repositories: trimEntries(*f.forgeRepositories), TokenFile: *f.forgeTokenFile, TokenEnv: *f.forgeTokenEnv,
 		Host: *f.forgeHost, APIURL: *f.forgeAPIURL, CACert: *f.forgeCACert, CAPath: *f.forgeCAPath, Timeout: timeout,
 	})
 	if err != nil {

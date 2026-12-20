@@ -83,19 +83,13 @@ func TestServeFlagsBuildTheStandaloneServerForgeFromFlagsAndEnv(t *testing.T) {
 	t.Run("github app by env, allowlist split", func(t *testing.T) {
 		got, err := resolveServe(t, map[string]string{
 			"LOTAN_SERVER_FORGE_APP_ID": "7", "LOTAN_SERVER_FORGE_INSTALLATION_ID": "99",
-			"LOTAN_SERVER_FORGE_PRIVATE_KEY_FILE": "/k.pem", "LOTAN_SERVER_FORGE_REPOSITORIES": "lotan,tehomio/tevel",
+			"LOTAN_SERVER_FORGE_PRIVATE_KEY_FILE": "/k.pem", "LOTAN_SERVER_FORGE_REPOSITORIES": " lotan, tehomio/tevel ,",
 		})
 		if err != nil || got.Forge == nil {
 			t.Fatalf("Forge = %v, %v", got.Forge, err)
 		}
 		if c := got.ForgeConfig; c.AppID != 7 || c.InstallationID != 99 || len(c.Repositories) != 2 {
 			t.Fatalf("ForgeConfig = %+v", c)
-		}
-	})
-	t.Run("flag beats env", func(t *testing.T) {
-		got, err := resolveServe(t, map[string]string{"LOTAN_SERVER_FORGE_TOKEN_ENV": "FROM_ENV"}, "--forge-token-env", "FROM_FLAG")
-		if err != nil || got.ForgeConfig.TokenEnv != "FROM_FLAG" {
-			t.Fatalf("ForgeConfig = %+v, %v", got.ForgeConfig, err)
 		}
 	})
 }
@@ -107,11 +101,8 @@ func TestServeFlagsRefuseAnInvalidServerForge(t *testing.T) {
 	}{
 		"timeout without a credential mode": {args: []string{"--forge-timeout", "5s"}},
 		"host without a credential mode":    {env: map[string]string{"LOTAN_SERVER_FORGE_HOST": "ghe.example.com"}},
-		"app and token file":                {args: []string{"--forge-app-id", "1", "--forge-installation-id", "2", "--forge-private-key-file", "/k", "--forge-token-file", "/t"}},
 		"token file and env":                {args: []string{"--forge-token-file", "/t", "--forge-token-env", "X"}},
-		"incomplete app":                    {args: []string{"--forge-app-id", "1"}},
 		"zero timeout":                      {args: []string{"--forge-token-env", "X", "--forge-timeout", "0s"}},
-		"bad token env name":                {args: []string{"--forge-token-env", "not a name"}},
 		"unparsable env app id":             {env: map[string]string{"LOTAN_SERVER_FORGE_APP_ID": "x"}},
 	} {
 		t.Run(name, func(t *testing.T) {

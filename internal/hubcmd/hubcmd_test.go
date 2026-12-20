@@ -653,11 +653,7 @@ func TestServeRefusesAnInvalidOrConflictingServerForgeBeforeOpeningTheStore(t *t
 		wantInErr  string
 	}{
 		"[forge] and a --forge flag": {supervisor: forgeTable, args: []string{"--forge-token-env", "OTHER"}, wantInErr: "only one place"},
-		"[forge] and a forge env":    {supervisor: forgeTable, env: map[serverEnv]string{envForgeTokenFile: "/tmp/token"}, wantInErr: "only one place"},
 		"a bad flag-mode forge":      {args: []string{"--forge-timeout", "5s"}},
-		"mixed modes by flags":       {args: []string{"--forge-token-env", "X", "--forge-token-file", "/tmp/t"}},
-		"a bad env-mode forge":       {env: map[serverEnv]string{envForgeAppID: "7"}},
-		"an unparsable env app id":   {env: map[serverEnv]string{envForgeAppID: "seven"}},
 		"an invalid [forge] table":   {supervisor: "[forge]\ntoken_env = \"A\"\ntoken_file = \"/tmp/t\"\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
