@@ -46,8 +46,8 @@ packages:
       - Add NormalizeMirrorRemoteURL(repo hubstore.Repo, defaultHost string) (string, error): keeps local paths, file://, clean https:// and loopback http://; rewrites SCP SSH (git@<host>:<owner>/<repo>[.git]) and ssh:// URLs to https://<host>/<owner>/<repo>.git; synthesizes https://<defaultHost>/<owner>/<repo>.git when GitRemoteURL is empty and RepoName/HubRepoID is owner/repo; refuses control chars, leading '-', or embedded URL userinfo.
       - Extend Mirrors with ForgeHost string, TokenFunc func(ctx context.Context) (string, error), CACert string, CAPath string.
       - Add Mirrors.WithContext(ctx, repo, fn) (keep With delegating with context.Background()). Update WithWorktree (in mirror_test/archive.go if needed — WithWorktree calls WithContext if refactored here or keep With accepting normalized URL; note: archive.go is untouched here if WithWorktree calls With or we keep WithContext called by With).
-      - In gitRunner: set GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null, fallback HOME=m.Dir when HOME is unset or "/", set GIT_SSL_CAINFO / GIT_SSL_CAPATH when configured. When TokenFunc returns a token for an https (or loopback http) origin, inject GIT_CONFIG_COUNT=1, GIT_CONFIG_KEY_0=http.<origin>.extraHeader, GIT_CONFIG_VALUE_0=Authorization: Basic <base64("x-access-token:"+tok)> without a shell, without argv, without writing .git/config, and without forwarding ambient GH_TOKEN/GITHUB_TOKEN.
-      - Scrub exact token, base64 credential, Authorization headers, GitHub token patterns, and terminal escapes from every error returned by gitRunner.Run.
+      - In gitRunner: set GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null, fallback HOME=m.Dir when HOME is unset or "/", forward proxy env vars (HTTP_PROXY/HTTPS_PROXY/NO_PROXY + lowercase) and ambient SSL_CERT_FILE/SSL_CERT_DIR when not overridden by m.CACert/m.CAPath, and set GIT_SSL_CAINFO / GIT_SSL_CAPATH when configured. When TokenFunc returns a token for an https (or loopback http) origin, inject GIT_CONFIG_COUNT=1, GIT_CONFIG_KEY_0=http.<origin>.extraHeader, GIT_CONFIG_VALUE_0=Authorization: Basic <base64("x-access-token:"+tok)> without a shell, without argv, without writing .git/config, and without forwarding ambient GH_TOKEN/GITHUB_TOKEN.
+      - Scrub exact token, base64 credential, Authorization headers, GitHub token patterns, and terminal escapes from every error returned by gitRunner.Run, preserving `*process.CommandFailed` (return a scrubbed `&process.CommandFailed{Result: ...}` so `Worktree.Merge` still detects conflicts via `errors.As`).
     acceptance_tests: |
       Unit tests in internal/hubcloseout/mirror_test.go verify URL normalization (SSH, ssh://, empty remote, local path, unsafe/userinfo refusals), GIT_CONFIG_* origin-scoped env injection, absence of credentials in .git/config and scrubbed errors, and git execution with HOME="" and HOME="/".
 
@@ -83,7 +83,7 @@ packages:
       - cmd/lotan-server/Dockerfile: replace FROM scratch with digest-pinned FROM cgr.dev/chainguard/git:latest@sha256:<current-digest>, keep COPY --chmod=0755 lotan-server /lotan-server, USER 65532:65532, EXPOSE 7420, ENTRYPOINT ["/lotan-server"], CMD ["serve"], and update header comments to reflect distroless git + ca-certificates, no gh/shell, read-only rootfs, and writable emptyDir mounts for --workspace-dir and /tmp.
       - .config/mise/scripts/lotan-server-image.sh: update any stale scratch comment while preserving all checksum, tag-validation, and digest-output behavior.
       - renovate.json: add "dockerfile" to enabledManagers and add a packageRules entry for cmd/lotan-server/Dockerfile (pinDigests: true, groupName: "container-base-images").
-      - .github/workflows/ci.yml: add server-image job (and add it to the ci aggregator job's needs and check loop) that builds linux-amd64 lotan-server, builds cmd/lotan-server/Dockerfile locally, asserts User == 65532:65532, verifies --version, git --version, absence of /bin/sh and gh, and starts `serve --insecure-no-auth --db-dsn /var/lib/lotan/workspaces/hub.sqlite --workspace-dir /var/lib/lotan/workspaces` under `--read-only --cap-drop=ALL --tmpfs /tmp --tmpfs /var/lib/lotan/workspaces -e HOME=` and verifies GET /healthz returns 200 ok.
+      - .github/workflows/ci.yml: add server-image job (and add it to the ci aggregator job's needs and check loop) that builds linux-amd64 lotan-server via `mise exec -- env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <ctx>/lotan-server ./cmd/lotan-server` (pinned Go 1.26), builds cmd/lotan-server/Dockerfile locally, asserts User == 65532:65532, verifies --version, git --version, absence of /bin/sh and gh, and starts `serve --insecure-no-auth --db-dsn /var/lib/lotan/workspaces/hub.sqlite --workspace-dir /var/lib/lotan/workspaces` under `--read-only --cap-drop=ALL --tmpfs /tmp:rw,noexec,nosuid,mode=1777 --tmpfs /var/lib/lotan/workspaces:rw,noexec,nosuid,mode=1777 -e HOME=` and verifies GET /healthz returns 200 ok.
     acceptance_tests: |
       `mise run repo:lint` (actionlint, shellcheck, yamllint) passes; local/CI container build + read-only smoke test passes.
 
@@ -138,7 +138,7 @@ packages:
         - Refuse startup (exit 2) when both --supervisor-config [forge] and any --forge-* / LOTAN_SERVER_FORGE_* setting are present.
         - Explicit opt-in activation: only when forgeClient != nil, configure Mirrors (ForgeHost, TokenFunc, CACert, CAPath), wire srvOpts.PullRequests = forgeClient.PullRequests() (no mirror clones), wire srvOpts.Closeout = prCloseoutWorker (drained on shutdown via Wait()), wire closeoutRunner Forge to forgeClient.ForgeFor(repo), and wire supervisorHost ServerForge via hubsupervisor.DirectForges.
         - When forgeClient == nil: leave srvOpts.PullRequests = nil and srvOpts.Closeout = nil (503 even when --supervisor-config has [vault]/[deploy]), and closeoutRunner's Forge callback returns an explicit unconfigured error without ever calling forge.NewGitHub / gh.
-        - Wire srvOpts.OnSupervisorConnect to host.Replay when host != nil, and route PRCloseoutWorker.EmitWake through host.EmitWake (falling back to srv.SendSupervisorWake when host == nil).
+        - Wire srvOpts.OnSupervisorConnect to host.Replay when host != nil, and route PRCloseoutWorker.EmitWake through host.EmitWake (falling back to srv.SendSupervisorWake when host == nil); create `loops` before `srvOpts` and use late-bound closures where `srv`/`host` are initialized after `hubserver.New(srvOpts)`.
         - Update mirrorReleaseTags.LatestReleaseTag to call Mirrors.WithContext (supporting empty git_remote_url via NormalizeMirrorRemoteURL).
     acceptance_tests: |
       Unit tests in flags_test.go, supervisor_config_test.go, and hubcmd_test.go verify all 3 [forge] modes, invalid/conflicting config exit 2, explicit opt-in (503 without forge), live /prs + /merge + /closeout over loopback fake GitHub with zero gh calls, and clean startup with HOME="" and HOME="/" when --workspace-dir is explicit.
@@ -156,9 +156,9 @@ packages:
       - internal/itest/seam_hub_test.go: register IT-HUB-07 (Boundary: "hub", SpecRefs: ["openspec/specs/lotan/supervisor-server-actions/spec.md#Server-enforced approvals, holds, and untrusted-repo isolation", "openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification"], Invariant: "wiring:server-forge-pure-go-http").
         Start real compiled lotan-server with [forge] (generated RSA key + loopback fake GitHub REST server), SQLite hubstore, local bare upstream git repo with an active OpenSpec change and a failing pre-commit/post-checkout hook, and a poisoned gh shim on PATH that fails if ever executed:
         1. GET /api/v1/repos/{id}/prs returns 200 after App JWT -> installation token mint, with zero mirror clone created in --workspace-dir.
-        2. POST /api/v1/repos/{id}/prs/{n}/closeout returns 202 and WaitFor observes pr.closeout.run ok audit row + archived OpenSpec and merged main pushed to upstream bare repo (without executing repo hooks).
+        2. POST /api/v1/repos/{id}/prs/{n}/closeout (before toggling patch-only mode, since handlePRCloseout enforces CheckMerge) returns 202 and WaitFor observes pr.closeout.run ok audit row + archived OpenSpec and merged main pushed to upstream bare repo (without executing repo hooks).
         3. POST /api/v1/repos/{id}/prs/{n}/merge refuses capability PR with 409 in patch-only mode (zero merge API call), then merges via REST PUT .../pulls/{n}/merge with sha after admin opens the capability window.
-        4. Second lotan-server without [forge] answers 503 on /prs, /merge, and /closeout.
+        4. Second lotan-server (using distinct db/token/workspace dirs or a second NewEnv(t)) without [forge] answers 503 on /prs, /merge, and /closeout.
       - internal/itaudit/manifests.go: map GET /api/v1/repos/{repoId}/prs, POST /api/v1/repos/{repoId}/prs/{number}/merge, and POST /api/v1/repos/{repoId}/prs/{number}/closeout to "it:IT-HUB-07".
     acceptance_tests: |
       `mise run go:test:it` and `mise run go:it:audit` pass within budget with zero `time.Sleep`.
@@ -179,10 +179,6 @@ packages:
       `mise run go:context:lint` and `mise run repo:lint` pass.
 
 consolidation_docs: []
-requires_deploy: true
-deploy_checklist:
-  - Cut a tehomio/lotan release publishing the cgr.dev/chainguard/git-based lotan-server container image
-  - Update tevel infra/instances/prod/lotan-server image tag, add writable emptyDir mounts (/var/lib/lotan/workspaces and /tmp), and allow TCP 443 egress to GitHub
-  - Provision the minimum-privilege GitHub App PEM private key in Vault/ExternalSecret and configure [forge] in --supervisor-config
-  - Verify lotan supervisor pr list, release-train status, pr closeout, and pr merge against prod lotan-server
+requires_deploy: false
+# Note: Cluster rollout (Helm chart, Vault/ESO Secret, NetworkPolicy) lives in tevel; see design.md §10.
 ```
