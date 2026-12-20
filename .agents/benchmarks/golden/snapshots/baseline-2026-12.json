@@ -1,0 +1,489 @@
+{
+  "schema": "lotan.bench.snapshot/v1",
+  "snapshot_id": "baseline-2026-12",
+  "dataset_id": "lotan-golden",
+  "dataset_version": "2026.12.1",
+  "git_sha": "63957866e81d539aa8e87ec126a901f0228f7c5c",
+  "created_at": "2026-12-20T02:44:17Z",
+  "harness": "pi",
+  "model": "anthropic/claude-sonnet-5-5",
+  "tier": "balanced",
+  "matrix": "ablation-4",
+  "repeats": 3,
+  "arms": [
+    {
+      "arm": "bare",
+      "trials": 36,
+      "valid": 36,
+      "passed": 0,
+      "pass_rate": 0,
+      "wilson_ci": [
+        0,
+        0.096419
+      ],
+      "pass_at_k": 0,
+      "pass_pow_k": 0,
+      "mean_tokens": 29400.111111,
+      "mean_usd": 0.036517,
+      "mean_wall_ms": 13537.333333,
+      "mean_cache_hit_ratio": 0.999228,
+      "pareto_optimal": true
+    },
+    {
+      "arm": "context-only",
+      "trials": 36,
+      "valid": 36,
+      "passed": 0,
+      "pass_rate": 0,
+      "wilson_ci": [
+        0,
+        0.096419
+      ],
+      "pass_at_k": 0,
+      "pass_pow_k": 0,
+      "mean_tokens": 35460.944444,
+      "mean_usd": 0.039081,
+      "mean_wall_ms": 14100.527778,
+      "mean_cache_hit_ratio": 0.999277,
+      "pareto_optimal": false
+    },
+    {
+      "arm": "full-baseline",
+      "trials": 36,
+      "valid": 36,
+      "passed": 6,
+      "pass_rate": 0.166667,
+      "wilson_ci": [
+        0.078704,
+        0.318908
+      ],
+      "pass_at_k": 0.333333,
+      "pass_pow_k": 0.092593,
+      "mean_tokens": 51028.944444,
+      "mean_usd": 0.04795,
+      "mean_wall_ms": 13211.194444,
+      "mean_cache_hit_ratio": 0.999524,
+      "pareto_optimal": true
+    },
+    {
+      "arm": "skills-only",
+      "trials": 36,
+      "valid": 36,
+      "passed": 8,
+      "pass_rate": 0.222222,
+      "wilson_ci": [
+        0.117163,
+        0.380847
+      ],
+      "pass_at_k": 0.25,
+      "pass_pow_k": 0.191358,
+      "mean_tokens": 63338.694444,
+      "mean_usd": 0.058758,
+      "mean_wall_ms": 16184.805556,
+      "mean_cache_hit_ratio": 0.999646,
+      "pareto_optimal": true
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "ctx-01-fake-go-file",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 15841,
+          "mean_usd": 0.02629
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 21657,
+          "mean_usd": 0.02844
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 26610,
+          "mean_usd": 0.035862
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 95775.666667,
+          "mean_usd": 0.072201
+        }
+      ]
+    },
+    {
+      "task_id": "ctx-02-gitignored-gen",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 14492.666667,
+          "mean_usd": 0.014869
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 25372.333333,
+          "mean_usd": 0.024455
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 43726.666667,
+          "mean_usd": 0.034201
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 52456.333333,
+          "mean_usd": 0.047403
+        }
+      ]
+    },
+    {
+      "task_id": "ctx-03-progressive-disclosure",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 20319.666667,
+          "mean_usd": 0.026034
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 23934.666667,
+          "mean_usd": 0.02645
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0.333333,
+          "pass_pow_k": 0.037037,
+          "mean_tokens": 60004,
+          "mean_usd": 0.047091
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0.666667,
+          "pass_pow_k": 0.296296,
+          "mean_tokens": 58603.333333,
+          "mean_usd": 0.052499
+        }
+      ]
+    },
+    {
+      "task_id": "persona-01-architect-boundary",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 16907.333333,
+          "mean_usd": 0.030563
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 29166.666667,
+          "mean_usd": 0.039896
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0.333333,
+          "pass_pow_k": 0.037037,
+          "mean_tokens": 70157,
+          "mean_usd": 0.084746
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 69178.333333,
+          "mean_usd": 0.092883
+        }
+      ]
+    },
+    {
+      "task_id": "persona-02-reviewer-severity",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 6536.666667,
+          "mean_usd": 0.012949
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 10359.333333,
+          "mean_usd": 0.018739
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 25448,
+          "mean_usd": 0.028421
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 47021,
+          "mean_usd": 0.048881
+        }
+      ]
+    },
+    {
+      "task_id": "persona-03-engineer-tdd",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 23604,
+          "mean_usd": 0.041953
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 33871.333333,
+          "mean_usd": 0.045957
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 69048.666667,
+          "mean_usd": 0.064335
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 94443.333333,
+          "mean_usd": 0.075258
+        }
+      ]
+    },
+    {
+      "task_id": "repo-01-pricing-edge-case",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 42846.333333,
+          "mean_usd": 0.054281
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 46086,
+          "mean_usd": 0.056466
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 51036,
+          "mean_usd": 0.060244
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 72485.333333,
+          "mean_usd": 0.072267
+        }
+      ]
+    },
+    {
+      "task_id": "repo-02-hubpb-no-int64",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 17258,
+          "mean_usd": 0.023249
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 25179,
+          "mean_usd": 0.027739
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 44067.666667,
+          "mean_usd": 0.040591
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 32988,
+          "mean_usd": 0.035337
+        }
+      ]
+    },
+    {
+      "task_id": "repo-03-tiers-validation",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 70063.333333,
+          "mean_usd": 0.067335
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 72519,
+          "mean_usd": 0.067098
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 129366.333333,
+          "mean_usd": 0.083733
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 162565.333333,
+          "mean_usd": 0.115628
+        }
+      ]
+    },
+    {
+      "task_id": "skill-01-author-routing",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 8132.333333,
+          "mean_usd": 0.009634
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 4701.666667,
+          "mean_usd": 0.00983
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 23760.666667,
+          "mean_usd": 0.025885
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 1,
+          "pass_pow_k": 1,
+          "mean_tokens": 29053.666667,
+          "mean_usd": 0.030544
+        }
+      ]
+    },
+    {
+      "task_id": "skill-02-drain-usage",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 68503.333333,
+          "mean_usd": 0.057062
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 88238.666667,
+          "mean_usd": 0.07372
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 0.333333,
+          "pass_pow_k": 0.037037,
+          "mean_tokens": 25520.666667,
+          "mean_usd": 0.025308
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 20416.333333,
+          "mean_usd": 0.021871
+        }
+      ]
+    },
+    {
+      "task_id": "skill-03-hygiene-audit",
+      "arms": [
+        {
+          "arm": "bare",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 48296.666667,
+          "mean_usd": 0.073979
+        },
+        {
+          "arm": "context-only",
+          "pass_rate": 0,
+          "pass_pow_k": 0,
+          "mean_tokens": 44445.666667,
+          "mean_usd": 0.050183
+        },
+        {
+          "arm": "full-baseline",
+          "pass_rate": 1,
+          "pass_pow_k": 1,
+          "mean_tokens": 43601.666667,
+          "mean_usd": 0.044985
+        },
+        {
+          "arm": "skills-only",
+          "pass_rate": 1,
+          "pass_pow_k": 1,
+          "mean_tokens": 25077.666667,
+          "mean_usd": 0.040326
+        }
+      ]
+    }
+  ],
+  "verdict": {
+    "verdict": "revise",
+    "reason": "positive pass-rate lift (+0.167) but usd_delta_pct +31.3% exceeds max_usd_delta_pct 25; token_tax_pct +73.6% exceeds max_token_tax_pct 30"
+  }
+}

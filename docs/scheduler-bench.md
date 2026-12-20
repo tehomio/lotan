@@ -242,9 +242,12 @@ lotan bench run --approve-model-run --tier balanced --repeats 3 --parallel 4
   defaults to the bound model.
 - **Keys.** The provider's standard variable is read from the environment
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), or the variable named by
-  `--api-key-env`. A missing or empty variable refuses the run. Keys go only to the
-  harness, never to code graders, and are masked as `***` in transcripts, errors and
-  the store.
+  `--api-key-env`. When `--api-key-env` is unset and the standard variable is empty,
+  trials fall back to the local Pi login (`~/.pi/agent/auth.json` or
+  `PI_CODING_AGENT_DIR/auth.json`) if present; otherwise the run is refused. An
+  explicit `--api-key-env` that is unset or empty always refuses. Keys and OAuth
+  tokens go only to the harness, never to code graders, and are masked as `***` in
+  transcripts, errors and the store.
 - **Parallelism.** `--parallel` is 1 to 8 (default 4). Trials share one git
   repository, so worktree creation and removal are serialized. Agent execution and
   grading run in parallel.
@@ -320,9 +323,9 @@ lotan bench snapshot <run-id> --name baseline-2026-12 --force
   with `lotan bench compare <baseline-id> <run-id>`. Snapshots of different datasets
   are refused.
 
-The golden dataset ships with an empty `snapshots/` directory (`.gitkeep` only). Its
-first baseline needs a live `bench run` under approval. Until then, `compare` has
-no committed base.
+The golden dataset ships with its committed `baseline-2026-12` snapshot under
+`snapshots/baseline-2026-12.json`, so branches can compare directly via
+`lotan bench compare baseline-2026-12 <run-id>`.
 
 ## Reading results in the Hub
 

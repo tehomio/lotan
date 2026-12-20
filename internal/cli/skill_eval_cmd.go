@@ -40,6 +40,10 @@ var newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string
 // It returns the host agent dir to seed from ("" when none), and ok=false
 // when an unusable login means the run must not start.
 func evalHostLogin(scope string, approve bool, keyEnv []string, stderr io.Writer) (string, bool) {
+	return evalHostLoginWithFlag(scope, "--key-env", approve, keyEnv, stderr)
+}
+
+func evalHostLoginWithFlag(scope, flagName string, approve bool, keyEnv []string, stderr io.Writer) (string, bool) {
 	if !approve || len(keyEnv) > 0 {
 		return "", true
 	}
@@ -50,13 +54,13 @@ func evalHostLogin(scope string, approve bool, keyEnv []string, stderr io.Writer
 	}
 	present, err := evalcore.HostPiLogin(dir)
 	if err != nil {
-		scrubbedPrintf(stderr, "%s: %s: %v; fix it or pass --key-env\n", config.Program, scope, err)
+		scrubbedPrintf(stderr, "%s: %s: %v; fix it or pass %s\n", config.Program, scope, err, flagName)
 		return "", false
 	}
 	if !present {
 		return "", true
 	}
-	scrubbedPrintf(stderr, "%s: %s: no --key-env; trials use the local pi login in %s\n", config.Program, scope, dir)
+	scrubbedPrintf(stderr, "%s: %s: no %s; trials use the local pi login in %s\n", config.Program, scope, flagName, dir)
 	return dir, true
 }
 

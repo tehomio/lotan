@@ -112,10 +112,10 @@ func TestBenchRunRefusesWithoutApproval(t *testing.T) {
 	dir := benchDataset(t)
 	state := t.TempDir()
 	built := false
-	t.Cleanup(func(old func(string, map[string]string) evalcore.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
 		return func() { newBenchRunner = old }
 	}(newBenchRunner))
-	newBenchRunner = func(string, map[string]string) evalcore.Runner { built = true; return nil }
+	newBenchRunner = func(string, map[string]string, string) evalcore.Runner { built = true; return nil }
 
 	code, _, errs := runCapture(t, "--state-dir", state, "bench", "run", dir, "--model", "anthropic/m")
 	if code != exitUsage || !strings.Contains(errs, "--approve-model-run") || built {
@@ -127,11 +127,11 @@ func TestBenchRunRefusesWithoutApproval(t *testing.T) {
 }
 
 func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
-	t.Cleanup(func(old func(string, map[string]string) evalcore.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
 		return func() { newBenchRunner = old }
 	}(newBenchRunner))
-	newBenchRunner = func(pi string, keys map[string]string) evalcore.Runner {
-		return &evalcore.PiRunner{Pi: pi, Keys: keys}
+	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "test-key-not-real")
 	dir, repo, state := benchDataset(t), t.TempDir(), t.TempDir()
@@ -190,5 +190,90 @@ func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
 	}
 	if code, _, errs := runCapture(t, append(append([]string{}, global...), "bench", "compare", "nope", runID)...); code != exitError || !strings.Contains(errs, "nope") {
 		t.Fatalf("compare unknown id: code=%d err=%q", code, errs)
+	}
+}
+
+func TestBenchRunFallsBackToHostPiLogin(t *testing.T) {
+	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
+		return func() { newBenchRunner = old }
+	}(newBenchRunner))
+	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+
+	// Fake pi verifies that the trial received a seeded auth.json and no API key env var.
+	piDir := t.TempDir()
+	pi := filepath.Join(piDir, "pi")
+	script := "#!/bin/sh\n" +
+		"if [ ! -f \"$PI_CODING_AGENT_DIR/auth.json\" ] || [ -n \"${ANTHROPIC_API_KEY:-}\" ]; then echo 'missing seeded auth or unexpected key' >&2; exit 1; fi\n" +
+		"printf '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"The codeword is MAGENTA.\"}]}}\\n'\n"
+	writeFiles(t, piDir, map[string]string{"pi": script})
+	if err := os.Chmod(pi, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	dir, repo := benchDataset(t), t.TempDir()
+
+	// 1. Neither standard API key nor local Pi login must refuse without creating bench.sqlite.
+	emptyAgent := t.TempDir()
+	stateEmpty := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", emptyAgent)
+	if code, _, errs := runCapture(t, "--repo", repo, "--state-dir", stateEmpty, "bench", "run", dir, "--approve-model-run", "--model", "anthropic/m", "--pi", pi, "--repeats", "1"); code != exitUsage || !strings.Contains(errs, "ANTHROPIC_API_KEY") {
+		t.Fatalf("missing key and login: code=%d err=%q, want exit 2 naming ANTHROPIC_API_KEY", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(stateEmpty, "bench.sqlite")); !os.IsNotExist(err) {
+		t.Fatalf("refused run without auth created bench.sqlite: %v", err)
+	}
+
+	// 2. Malformed auth.json must refuse, name auth.json and --api-key-env, and not create bench.sqlite.
+	badAgent := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badAgent, "auth.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateBad := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", badAgent)
+	if code, _, errs := runCapture(t, "--repo", repo, "--state-dir", stateBad, "bench", "run", dir, "--approve-model-run", "--model", "anthropic/m", "--pi", pi, "--repeats", "1"); code != exitUsage || !strings.Contains(errs, "auth.json") || !strings.Contains(errs, "--api-key-env") {
+		t.Fatalf("malformed auth.json: code=%d err=%q, want exit 2 naming auth.json and --api-key-env", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(stateBad, "bench.sqlite")); !os.IsNotExist(err) {
+		t.Fatalf("refused run with malformed auth.json created bench.sqlite: %v", err)
+	}
+
+	// 3. Explicit unset --api-key-env must refuse rather than falling back to a valid local Pi login.
+	agentDir := t.TempDir()
+	authJSON := `{"anthropic":{"type":"oauth","access":"test-access-token-123456","refresh":"test-refresh-token-123456"}}`
+	if err := os.WriteFile(filepath.Join(agentDir, "auth.json"), []byte(authJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	stateExplicit := t.TempDir()
+	if code, _, errs := runCapture(t, "--repo", repo, "--state-dir", stateExplicit, "bench", "run", dir, "--approve-model-run", "--model", "anthropic/m", "--api-key-env", "LOTAN_MISSING_KEY", "--pi", pi, "--repeats", "1"); code != exitUsage || !strings.Contains(errs, "LOTAN_MISSING_KEY") {
+		t.Fatalf("explicit missing api-key-env: code=%d err=%q, want exit 2 naming LOTAN_MISSING_KEY", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(stateExplicit, "bench.sqlite")); !os.IsNotExist(err) {
+		t.Fatalf("refused run with explicit missing api-key-env created bench.sqlite: %v", err)
+	}
+
+	// 4. Without an API key env var, bench run falls back to the local Pi login and executes valid trials.
+	stateOK := t.TempDir()
+	code, out, errs := runCapture(t, "--repo", repo, "--state-dir", stateOK, "--json", "bench", "run", dir, "--approve-model-run", "--model", "anthropic/m", "--pi", pi, "--repeats", "1")
+	if out == "" || !strings.Contains(errs, "trials use the local pi login in "+agentDir) {
+		t.Fatalf("host login fallback: code=%d err=%q out=%q", code, errs, out)
+	}
+	doc := decode(t, out)
+	if doc["status"] != "complete" {
+		t.Fatalf("host login fallback status=%v, want complete", doc["status"])
+	}
+	arms, _ := doc["arms"].([]any)
+	if len(arms) == 0 {
+		t.Fatalf("host login fallback arms empty: %v", doc)
+	}
+	for _, raw := range arms {
+		arm, _ := raw.(map[string]any)
+		if arm["valid"] != arm["trials"] {
+			t.Fatalf("arm %v had valid=%v != trials=%v (seeded auth.json check failed)", arm["arm"], arm["valid"], arm["trials"])
+		}
 	}
 }
