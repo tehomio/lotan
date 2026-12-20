@@ -64,7 +64,7 @@ Append version `3` to `migrations` in `internal/hubstore/migrations.go` (never e
 Add `PRInput` and `ClassifyPR(in PRInput) Classification` (existing `Classify(prTitle, prLabels, beadType, beadLabels)` delegates to `ClassifyPR`):
 
 - **Release Please detection:** `IsReleasePleasePR(headRef string, labels []string) bool` returns `true` when `strings.HasPrefix(headRef, "release-please--")` or `labels` contains `"autorelease: pending"` or `"autorelease: tagged"` (case-insensitive).
-- **Release Please bump parsing:** When `IsReleasePleasePR` is `true`, extract semver tokens matching `(?:^|[\s/:_-])v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(?:$|[\s),;])` from `in.Title`:
+- **Release Please bump parsing:** When `IsReleasePleasePR` is `true`, tokenize `in.Title` on whitespace and punctuation separators (`\s`, `,`, `;`, `(`, `)`, `[`, `]`, `/`, `:`) and match each token against `^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$` (avoiding consuming separators across adjacent tokens like `"release 1.0.0 1.0.1"`):
   - Zero matches, >1 distinct matches, `0.0.0`, or `X >= 1 && Y == 0 && Z == 0` (including prerelease `X.0.0-*`) → `ClassReleaseMajor` (`"release-major"`, fail-closed).
   - Non-prerelease `X.Y.Z` with `Z > 0` → `ClassReleasePatch` (`"release-patch"`).
   - Non-prerelease `X.Y.0` with `Y > 0` → `ClassReleaseMinor` (`"release-minor"`).
@@ -99,15 +99,16 @@ Add `PRInput` and `ClassifyPR(in PRInput) Classification` (existing `Classify(pr
 - `ClassifyDependencyBump(title, body string, labels []string) DepBumpKind`:
   - Returns `"major"`, `"minor"`, `"patch"`, `"digest"`, or `"unknown"` by inspecting `!:` / `(major)` / `update major` / `major`/`type/major` label / Renovate markdown table `| major|minor|patch|digest|pin|lockFileMaintenance |` / version arrows (`` `1.2.3` -> `2.0.0` `` and `from 1.2.3 to 2.0.0`) / digest & lockfile patterns. Highest bump wins on grouped PRs (`major > minor > patch > digest`).
 
-## 6. Pure-Go Forge REST Additions (`internal/hubforge`)
+## 6. Pure-Go Forge REST Additions (`internal/supervisorforge`, `internal/hubforge`)
 
-- Add `BaseSHA string` to `supervisorforge.PRSummary` and `SHA string \`json:"sha"\`` to `prWire.Base` (populated in `listOpenPRs` from PR detail/list).
+- Add `BaseSHA string` to `supervisorforge.PRSummary`, and define typed sentinel errors `ErrUpdateBranchConflict`, `ErrUpdateBranchHeadMismatch`, `ErrRateLimited`, and `RateLimitError{RetryAfter time.Duration, Err error}` (implementing `Unwrap` and `Is(ErrRateLimited)`) in `internal/supervisorforge/forge.go` (already imported by `hubforge`, `hubserver`, and `hubsupervisor`, avoiding any test import cycle between `hubserver` and `hubforge`).
+- Add `SHA string \`json:"sha"\`` to `prWire.Base` in `internal/hubforge/client.go` (populated in `listOpenPRs` from PR detail/list).
 - Add `BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error)` calling `GET /repos/{owner}/{repo}/git/ref/heads/{escaped-branch}` (validates branch non-empty, no leading `-`, no control chars; validates returned `object.sha` via `isHexSHA`).
 - Add `UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error` calling `PUT /repos/{owner}/{repo}/pulls/{number}/update-branch` with `{"expected_head_sha": expectedHeadSHA}`:
   - Validates `number > 0` and `isHexSHA(expectedHeadSHA)`.
   - `202` / `2xx` → `nil`.
-  - `422` → inspect scrubbed GitHub message: if it mentions `expected head sha` / `expected_head_sha`, return `ErrUpdateBranchHeadMismatch`; otherwise return `ErrUpdateBranchConflict` (wrapping `*APIError`).
-  - `403` with `X-RateLimit-Remaining: 0` or `429` → return `*RateLimitError` (implements `Is(ErrRateLimited)`, parses `Retry-After` or `X-RateLimit-Reset`, capped to `[5s, 15m]`).
+  - `422` → inspect scrubbed GitHub message: if it mentions `expected head sha` / `expected_head_sha`, return `supervisorforge.ErrUpdateBranchHeadMismatch`; otherwise return `supervisorforge.ErrUpdateBranchConflict` (wrapping `*APIError`).
+  - `403` with `X-RateLimit-Remaining: 0` or `429` → return `*supervisorforge.RateLimitError` (parses `Retry-After` or `X-RateLimit-Reset`, capped to `[5s, 15m]`).
 - Expose both on `*PullRequestsAdapter`. Never reference `statusCheckRollup` in non-test Go code; `internal/scheduler` never imports `internal/hubforge`.
 
 ## 7. Continuous Branch Sync State Machine & Silent Watcher (`internal/hubsupervisor`)
@@ -122,7 +123,7 @@ When `LatestReleaseTag` returns a tag matching `releasetrain.IsMajorMinorZeroTag
 
 ### 7.2 `BranchSyncer` (`internal/hubsupervisor/branch_sync.go`)
 
-Runs in `hubsupervisor.Host` under its own 1-buffered semaphore (`BranchSyncFlowName = "branch-sync"`, default interval `5m`, initial `syncedAt = now` so startup does not race repo registration):
+Runs in `hubsupervisor.Host` under its own 1-buffered semaphore (`BranchSyncFlowName = "branch-sync"`, default interval `5m`, initial `syncedAt = now` so startup does not race repo registration). In `hubsupervisor.New`, when `o.Tick <= 0`, clamp the default tick to `min(DefaultTick, active WatchInterval, active BranchSyncInterval)` with a `50ms` floor so short configured intervals fire promptly. `BranchSyncer`'s `Forge` interface uses the 2-arg `ListOpenPRs(ctx, repo)` matching `*hubforge.PullRequestsAdapter`:
 
 1. If in rate-limit backoff (`now.Before(retryAfter)`), return `nil, nil`.
 2. For each repo in `Store.ListRepos(ctx)`:
@@ -144,9 +145,9 @@ Runs in `hubsupervisor.Host` under its own 1-buffered semaphore (`BranchSyncFlow
        - **Cooldown:** if `prev.HeadSHA == pr.HeadSHA && prev.BaseSHA == baseSHA && now.Sub(prev.LastAttemptAt) < Cooldown (2m)`, skip (prevents re-PUT before GitHub finishes advancing `headSha` or tight-looping transient errors).
        - Call `Forge.UpdateBranch(ctx, repo, pr.Number, pr.HeadSHA)`:
          - `nil`: upsert `PRSyncSynced` (`LastSyncedAt = &now`), audit `pr.sync` `ok`, call `OnChange`, increment `updatesThisRepo`.
-         - `ErrUpdateBranchConflict`: upsert `PRSyncConflict` + `ErrorMessage`, emit `WakeBranchSyncConflict` once per `pairKey` (`ConflictNotified = pairKey`), audit `pr.sync` `failed` (`"merge-conflict"`), call `OnChange`.
-         - `ErrUpdateBranchHeadMismatch`: skip cleanly (head moved; retry next tick, no conflict recorded).
-         - `*hubforge.RateLimitError`: set `retryAfter = now.Add(rl.RetryAfter)` and stop the tick cleanly (do not mark PR as conflicted).
+         - `supervisorforge.ErrUpdateBranchConflict`: upsert `PRSyncConflict` + `ErrorMessage`, emit `WakeBranchSyncConflict` once per `pairKey` (`ConflictNotified = pairKey`), audit `pr.sync` `failed` (`"merge-conflict"`), call `OnChange`.
+         - `supervisorforge.ErrUpdateBranchHeadMismatch`: skip cleanly (head moved; retry next tick, no conflict recorded).
+         - `*supervisorforge.RateLimitError`: set `retryAfter = now.Add(rl.RetryAfter)` and stop the tick cleanly (do not mark PR as conflicted).
          - Other error: upsert `PRSyncFailed` with scrubbed error, audit `pr.sync` `failed`, call `OnChange`.
 
 ## 8. HTTP API, Auth/RBAC, Config & CLI Contracts
@@ -188,7 +189,7 @@ labels  = []                                     # optional case-insensitive lab
 - **NEW `POST /api/v1/repos/{repoId}/prs/{number}/update-branch`** (`RoleAdmin` + repo-scoped `RoleSupervisor`, refused `403` for `RoleWorker` and cross-repo supervisors):
   - Body: `{"headSha"?: "..."}`. Verifies `headSha` when supplied (`409 head-moved`).
   - Calls `prs.UpdateBranch(ctx, repo, pr.Number, pr.HeadSHA)`.
-  - Responses: `202 Accepted` `{"updated": true, "number": n, "headSha": sha}` (persists `synced`, audits `pr.update_branch` `ok`, publishes SSE `ChangeReleaseTrain`); `409 merge-conflict` (persists `conflict`, audits `failed`); `409 head-moved`; `429 rate-limited`; `502 forge-error`; `503 unavailable` when forge unconfigured.
+  - Responses: `202 Accepted` `{"updated": true, "number": n, "headSha": sha}` (persists `synced`, audits `pr.update_branch` `ok`, publishes SSE `ChangeReleaseTrain`); `409 merge-conflict` (persists `conflict` while preserving `prev.ConflictNotified` when `(headSha, baseSha)` is unchanged, audits `failed`); `409 head-moved`; `429 rate-limited`; `502 forge-error`; `503 unavailable` when forge unconfigured.
 - **Unchanged routes with updated semantics:** `POST .../release-train/open` (enters `accepting-capabilities`, still resolves any legacy pending `release-train` approval cards for backwards compatibility) and `POST .../release-train/holds` (`deployHold`, `releaseHold`, `patchOnly: true`).
 
 ### 8.3 CLI (`internal/cli/supervisor_server_actions.go`)
