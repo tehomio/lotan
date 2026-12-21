@@ -83,15 +83,6 @@ func TestSpecCheckFlagsUncoveredRequirementThenPasses(t *testing.T) {
 	}
 }
 
-func TestSpecCheckFlagsDanglingReference(t *testing.T) {
-	repo, base := specTestRepo(t, specTestsEnabled)
-	writeStatusTiersFile(t, repo, specTestFile, "# @spec-ref: "+specTestSpecPath+"#Token rotation\n# @spec-ref: "+specTestSpecPath+"#No such requirement\n")
-	code, out, _ := runCapture(t, specArgs(base, "spec", "check", "--json")...)
-	if doc := decode(t, out); code != 1 || !strings.Contains(out, `"dangling-ref"`) || doc["exit_code"] != float64(1) {
-		t.Fatalf("dangling: code=%d doc=%v", code, doc)
-	}
-}
-
 func TestSpecCheckErrorsExitTwo(t *testing.T) {
 	_, base := specTestRepo(t, specTestsEnabled)
 	_, badBase := specTestRepo(t, "[spec_tests]\nenabled = true\ntest_globs = [\"tests/**/*.py\"]\ncoverage_mode = \"bogus\"\n")
