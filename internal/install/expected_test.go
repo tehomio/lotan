@@ -17,17 +17,31 @@ func TestExpectedEntriesIsScopeAware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, err := ExpectedEntries(Target{Scope: ScopeUser, Root: "/home"})
+	gemini, err := adapters.RenderUserGeminiSupervisorSkills(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The user scope is the whole payload plus one private wrapper per lifecycle skill.
+	if len(gemini) == 0 {
+		t.Fatal("fixture: payload carries no supervisor skills")
+	}
+	userTarget := Target{
+		Scope:   ScopeUser,
+		Root:    "/home",
+		Harness: HarnessDirs{Home: "/home", Gemini: "/home/.gemini/config"},
+	}
+	user, err := ExpectedEntries(userTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The user scope is the whole payload plus one private Pi wrapper per
+	// lifecycle skill and one Gemini plugin wrapper per supervisor skill.
 	got := map[string][]byte{}
 	for _, e := range user {
 		got[e.Path] = e.Content
 	}
-	if len(user) != len(base)+len(adapters.UserScopeSkills) {
-		t.Fatalf("user scope: %d entries, want %d", len(user), len(base)+len(adapters.UserScopeSkills))
+	wantCount := len(base) + len(adapters.UserScopeSkills) + len(gemini)
+	if len(user) != wantCount {
+		t.Fatalf("user scope: %d entries, want %d", len(user), wantCount)
 	}
 	harness := 0
 	for _, e := range base {
@@ -47,6 +61,19 @@ func TestExpectedEntriesIsScopeAware(t *testing.T) {
 			t.Fatalf("user scope lacks the private wrapper %s", adapters.UserSkillWrapperPath(name))
 		}
 	}
+	for _, g := range gemini {
+		wrapper, ok := got[g.Path]
+		if !ok || !bytes.Contains(wrapper, []byte(adapters.GeneratedMarker)) {
+			t.Fatalf("user scope lacks the Gemini supervisor wrapper %s", g.Path)
+		}
+		if !bytes.Contains(wrapper, []byte("`~/.lotan/skills/")) || bytes.Contains(wrapper, []byte("`.lotan/skills/")) {
+			t.Fatalf("Gemini supervisor wrapper %s lacks user-scope pointer:\n%s", g.Path, wrapper)
+		}
+		wantDir := filepath.Join("/home", ".gemini", "config", "plugins", "lotan", "skills") + string(filepath.Separator)
+		if dst := userTarget.Path(g.Path); !strings.HasPrefix(dst, wantDir) {
+			t.Fatalf("Gemini supervisor wrapper %s placed at %s, want under %s", g.Path, dst, wantDir)
+		}
+	}
 	repo, err := ExpectedEntries(Target{Scope: ScopeRepo, Root: "/repo"})
 	if err != nil {
 		t.Fatal(err)
@@ -54,6 +81,9 @@ func TestExpectedEntriesIsScopeAware(t *testing.T) {
 	for _, e := range repo {
 		if strings.HasPrefix(e.Path, ".lotan/pi-resources/") {
 			t.Fatal("repo scope carries the user-scope private wrapper")
+		}
+		if strings.HasPrefix(e.Path, ".lotan/harness/gemini/") {
+			t.Fatalf("repo scope carries the user-scope Gemini wrapper %s", e.Path)
 		}
 	}
 }

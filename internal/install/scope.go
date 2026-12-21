@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 
 	"github.com/tehomio/lotan/internal/adapters"
@@ -52,11 +51,15 @@ type Target struct {
 // adapters.RenderRepo (with the repository overlay and tiers.OverridePath as the
 // override layer when it exists), sorted by Path; the user scope holds the payload
 // (payload.Entries), harness entries included, plus the private Pi wrapper of
-// the skill lifecycle skills (adapters.RenderUserSkills) when the payload
-// carries their sources; like a repo adapter it is owned only while it carries
-// a generated-adapter marker (adapters.HasGeneratedMarker). Harness entries are
-// owned by the user scope, and the adapters' repo-relative output paths and ".lotan/..."
-// bodies only work against a repository root. The user scope reads no override.
+// the skill lifecycle skills (adapters.RenderUserSkills) and the Gemini plugin
+// wrappers of the supervisor skills (adapters.RenderUserGeminiSupervisorSkills)
+// when the payload carries their sources. Like a repo adapter, a private Pi
+// wrapper is owned only while it carries a generated-adapter marker
+// (adapters.HasGeneratedMarker); by contrast, the Gemini supervisor wrappers
+// are harness entries owned unconditionally (no marker check). Harness entries
+// are owned by the user scope, and the adapters' repo-relative output paths and
+// ".lotan/..." bodies only work against a repository root. The user scope reads
+// no override.
 func ExpectedEntries(t Target) ([]archive.Entry, error) {
 	es, err := payload.Entries()
 	if err != nil {
@@ -69,10 +72,20 @@ func ExpectedEntries(t Target) ([]archive.Entry, error) {
 func expectedEntries(t Target, es []archive.Entry) ([]archive.Entry, error) {
 	if t.Scope != ScopeRepo {
 		private, err := adapters.RenderUserSkills(es)
-		if err != nil || len(private) == 0 {
-			return es, err
+		if err != nil {
+			return nil, err
 		}
-		out := append(slices.Clone(es), private...)
+		gemini, err := adapters.RenderUserGeminiSupervisorSkills(es)
+		if err != nil {
+			return nil, err
+		}
+		if len(private) == 0 && len(gemini) == 0 {
+			return es, nil
+		}
+		out := make([]archive.Entry, 0, len(es)+len(private)+len(gemini))
+		out = append(out, es...)
+		out = append(out, private...)
+		out = append(out, gemini...)
 		sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 		return out, nil
 	}

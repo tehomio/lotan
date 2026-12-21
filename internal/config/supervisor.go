@@ -14,6 +14,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -95,13 +96,21 @@ type SupervisorUnblock struct {
 // and its housekeeping switches. It is local-only and holds no secret;
 // VaultAddress is an address, never a token.
 type SupervisorRuntime struct {
-	// Harness names the harness driver (default "pi").
+	// Harness names the harness driver: "agy" (the default) or "pi" (opt-in).
 	Harness string `toml:"harness"`
-	// Command is the harness argv (default ["pi", "--mode", "rpc"]).
+	// Command is the harness argv (default derived from Harness, see
+	// DefaultSupervisorCommandFor).
 	Command StringList `toml:"command"`
-	// Model is the model override passed to the harness as --model (default
-	// DefaultSupervisorModel, opus). A local model = "" passes no --model.
+	// Model is the model override passed to the harness (default derived from
+	// Harness, see DefaultSupervisorModelFor). A local model = "" passes no
+	// --model.
 	Model string `toml:"model"`
+	// InteractivePromptModel overrides the model passed to interactive prompt
+	// panes without rewriting InteractivePromptCommand. Under harness "agy" it
+	// defaults to DefaultSupervisorAgyPromptModel; setting it to "" passes no
+	// --model. Under harness "pi" an unset or empty value falls back to Model,
+	// then DefaultSupervisorPiModel.
+	InteractivePromptModel string `toml:"interactive_prompt_model"`
 	// InteractivePromptEnabled runs interactive prompt panes for supervisor
 	// questions when a multiplexer is present (default true).
 	InteractivePromptEnabled bool `toml:"interactive_prompt_enabled"`
@@ -275,33 +284,68 @@ func DefaultSupervisorUnblock() SupervisorUnblock {
 	}
 }
 
-// DefaultSupervisorModel is the built-in [supervisor.runtime] model.
-const DefaultSupervisorModel = "anthropic/claude-opus-5-5"
+// The [supervisor.runtime] harness names and their built-in models.
+const (
+	SupervisorHarnessAgy            = "agy"
+	SupervisorHarnessPi             = "pi"
+	DefaultSupervisorAgyModel       = "gemini-4-neon-high"
+	DefaultSupervisorAgyPromptModel = "gemini-4-hydrogen-low"
+	DefaultSupervisorPiModel        = "anthropic/claude-opus-5-5"
+	// DefaultSupervisorModel is the built-in [supervisor.runtime] model of the
+	// built-in harness, which is agy.
+	DefaultSupervisorModel = DefaultSupervisorAgyModel
+)
+
+// DefaultSupervisorCommandFor returns the built-in harness argv for harness:
+// agy ACP for "agy", pi RPC otherwise (pi is the opt-in alternative).
+func DefaultSupervisorCommandFor(harness string) StringList {
+	if harness == SupervisorHarnessAgy {
+		return StringList{"agy", "acp", "--dangerously-skip-permissions"}
+	}
+	return StringList{"pi", "--mode", "rpc"}
+}
+
+// DefaultSupervisorModelFor returns the built-in model for harness.
+func DefaultSupervisorModelFor(harness string) string {
+	if harness == SupervisorHarnessAgy {
+		return DefaultSupervisorAgyModel
+	}
+	return DefaultSupervisorPiModel
+}
 
 // PromptCommand returns the argv of the interactive prompt agent: a clone of
-// InteractivePromptCommand when set, otherwise pi with --model set to Model
-// (or DefaultSupervisorModel when Model is "").
+// InteractivePromptCommand when set. Under harness "pi" it is pi with --model
+// set to InteractivePromptModel, else Model, else DefaultSupervisorPiModel.
+// Otherwise it is agy in auto mode with a trailing -i (the instruction is
+// appended as its argument), carrying --model InteractivePromptModel unless
+// that is "".
 func (r SupervisorRuntime) PromptCommand() []string {
 	if len(r.InteractivePromptCommand) > 0 {
 		return slices.Clone([]string(r.InteractivePromptCommand))
 	}
-	m := r.Model
-	if m == "" {
-		m = DefaultSupervisorModel
+	if r.Harness == SupervisorHarnessPi {
+		m := cmp.Or(r.InteractivePromptModel, r.Model, DefaultSupervisorPiModel)
+		return []string{"pi", "--model", m}
 	}
-	return []string{"pi", "--model", m}
+	if r.InteractivePromptModel != "" {
+		return []string{"agy", "--model", r.InteractivePromptModel, "--mode", "auto", "-i"}
+	}
+	return []string{"agy", "--mode", "auto", "-i"}
 }
 
 // DefaultSupervisorRuntime returns the built-in [supervisor.runtime] defaults:
-// the pi RPC harness, the opus model, interactive prompt panes on, trimming between 48000 and 70000 tokens, idle recycle
-// after 45 minutes, a 10-minute status cadence, and the deprecated duplicate
+// the agy ACP harness with its built-in model and interactive-prompt model,
+// interactive prompt panes on, trimming between 48000 and 70000 tokens, idle
+// recycle after 45 minutes, a 10-minute status cadence, and the deprecated duplicate
 // switches off (the authoritative ones are [supervisor.vault] and
 // [supervisor.host_hygiene]).
 func DefaultSupervisorRuntime() SupervisorRuntime {
 	return SupervisorRuntime{
-		Harness: "pi",
-		Command: StringList{"pi", "--mode", "rpc"},
+		Harness: SupervisorHarnessAgy,
+		Command: DefaultSupervisorCommandFor(SupervisorHarnessAgy),
 		Model:   DefaultSupervisorModel,
+		// InteractivePromptModel is the agy prompt-pane model.
+		InteractivePromptModel: DefaultSupervisorAgyPromptModel,
 		// InteractivePromptEnabled defaults on (the field comment says so).
 		InteractivePromptEnabled: true,
 		TrimHighTokens:           70000,
@@ -452,6 +496,7 @@ func LoadSupervisor(home string) (Supervisor, error) {
 		}
 	}
 	reconcileSupervisorPlugins(&sup, seen)
+	reconcileSupervisorRuntime(&sup.Runtime, seen)
 	if err := validateSupervisor(sup); err != nil {
 		return DefaultSupervisor(), errs.Configf("%s: %v", path, err)
 	}
@@ -545,11 +590,11 @@ func LoadSupervisorRuntime(home string) (SupervisorRuntime, error) {
 		return DefaultSupervisorRuntime(), errs.Configf("%s: %s", path, tomlFailure(err))
 	}
 	section := DefaultSupervisor()
+	var seen supervisorDefinedKeys
 	if p, ok := top["supervisor"]; ok {
 		if err := decodeSupervisor(&section, md, p); err != nil {
 			return DefaultSupervisorRuntime(), decodeFailure(path, err)
 		}
-		var seen supervisorDefinedKeys
 		seen.observe(md, path)
 	}
 	for _, u := range unknownKeys(md, path, nil) {
@@ -557,6 +602,7 @@ func LoadSupervisorRuntime(home string) (SupervisorRuntime, error) {
 			return DefaultSupervisorRuntime(), errs.Configf("%s: unknown key %q", path, u.key)
 		}
 	}
+	reconcileSupervisorRuntime(&section.Runtime, seen)
 	if err := validateSupervisorRuntime(section.Runtime); err != nil {
 		return DefaultSupervisorRuntime(), errs.Configf("%s: %v", path, err)
 	}
@@ -812,8 +858,8 @@ func validateSupervisorUnblock(u SupervisorUnblock) error {
 // validateSupervisorRuntime refuses an out-of-bounds [supervisor.runtime]
 // value, naming the dotted key and never the value.
 func validateSupervisorRuntime(r SupervisorRuntime) error {
-	if err := oneOf("supervisor.runtime.harness", r.Harness, "pi"); err != nil {
-		return err
+	if r.Harness != SupervisorHarnessAgy && r.Harness != SupervisorHarnessPi {
+		return fmt.Errorf("supervisor.runtime.harness must be %q or %q", SupervisorHarnessAgy, SupervisorHarnessPi)
 	}
 	if len(r.Command) == 0 {
 		return errors.New("supervisor.runtime.command must name the harness program")
@@ -823,8 +869,18 @@ func validateSupervisorRuntime(r SupervisorRuntime) error {
 			return errors.New("supervisor.runtime.command entries must be non-empty without control characters")
 		}
 	}
-	if hasControl(r.Model) || hasControl(r.VaultAddress) {
-		return errors.New("supervisor.runtime.model and supervisor.runtime.vault_address must not contain control characters")
+	if hasControl(r.Model) || hasControl(r.InteractivePromptModel) || hasControl(r.VaultAddress) {
+		return errors.New("supervisor.runtime.model, supervisor.runtime.interactive_prompt_model and supervisor.runtime.vault_address must not contain control characters")
+	}
+	if r.Harness == SupervisorHarnessAgy {
+		for _, m := range []struct{ key, value string }{
+			{"supervisor.runtime.model", r.Model},
+			{"supervisor.runtime.interactive_prompt_model", r.InteractivePromptModel},
+		} {
+			if strings.Contains(m.value, "/") {
+				return fmt.Errorf("%s uses Pi-style provider/model syntax, which is invalid for harness %q; run 'agy models' for valid IDs or set harness = %q", m.key, SupervisorHarnessAgy, SupervisorHarnessPi)
+			}
+		}
 	}
 	for _, w := range r.InteractivePromptCommand {
 		if w == "" || hasControl(w) {
@@ -1287,6 +1343,9 @@ type supervisorDefinedKeys struct {
 	runtimeVaultRenew  bool
 	runtimeVaultAddr   bool
 	runtimeTmpCleanup  bool
+	runtimeCommand     bool
+	runtimeModel       bool
+	runtimePromptModel bool
 }
 
 // observe records the keys the layer md (read from path) sets, and writes one
@@ -1296,6 +1355,9 @@ func (k *supervisorDefinedKeys) observe(md toml.MetaData, path string) {
 	k.vaultEnabled = k.vaultEnabled || md.IsDefined("supervisor", "vault", "enabled")
 	k.vaultAddress = k.vaultAddress || md.IsDefined("supervisor", "vault", "address")
 	k.hostHygieneEnabled = k.hostHygieneEnabled || md.IsDefined("supervisor", "host_hygiene", "enabled")
+	k.runtimeCommand = k.runtimeCommand || md.IsDefined("supervisor", "runtime", "command")
+	k.runtimeModel = k.runtimeModel || md.IsDefined("supervisor", "runtime", "model")
+	k.runtimePromptModel = k.runtimePromptModel || md.IsDefined("supervisor", "runtime", "interactive_prompt_model")
 	for _, d := range []struct {
 		key, replacement string
 		seen             *bool
@@ -1324,6 +1386,26 @@ func reconcileSupervisorPlugins(sup *Supervisor, seen supervisorDefinedKeys) {
 	}
 	if seen.runtimeTmpCleanup && !seen.hostHygieneEnabled {
 		sup.HostHygiene.Enabled = sup.Runtime.TmpCleanupEnabled
+	}
+}
+
+// reconcileSupervisorRuntime derives the harness-matched defaults of
+// [supervisor.runtime] command, model and interactive_prompt_model for each key
+// no layer set, so a layer that only sets harness resolves that harness's
+// defaults rather than the built-in harness's. It runs once, after every layer
+// has decoded.
+func reconcileSupervisorRuntime(r *SupervisorRuntime, seen supervisorDefinedKeys) {
+	if !seen.runtimeCommand {
+		r.Command = DefaultSupervisorCommandFor(r.Harness)
+	}
+	if !seen.runtimeModel {
+		r.Model = DefaultSupervisorModelFor(r.Harness)
+	}
+	if !seen.runtimePromptModel {
+		r.InteractivePromptModel = ""
+		if r.Harness == SupervisorHarnessAgy {
+			r.InteractivePromptModel = DefaultSupervisorAgyPromptModel
+		}
 	}
 }
 

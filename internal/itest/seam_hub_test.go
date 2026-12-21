@@ -3,7 +3,8 @@
 package itest_test
 
 // Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy and
-// UI API projection, server-hosted supervisor flows (IT-HUB-01..09). Every scenario runs the compiled
+// UI API projection, server-hosted supervisor flows, release-train gate and
+// branch sync (IT-HUB-01..09, IT-HUB-11). Every scenario runs the compiled
 // lotan-server over a real SQLite hub store and compiled lotan loops,
 // stubbing only the external edges: the shared Dolt tracker the hub
 // dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc and the
@@ -990,14 +991,30 @@ const (
 	forgeInstallToken = "ghs_itestinstallationtoken0000000000"
 )
 
-// forgePR is one open pull request of the fake GitHub.
+// forgeBaseSHA is the head of the fake GitHub's base branch (main) and the
+// base.sha of every pull request.
+const forgeBaseSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+// forgePR is one open pull request of the fake GitHub. The zero values of the
+// optional fields are an ordinary clean, green PR by "dev".
 type forgePR struct {
 	Number int
 	Title  string
 	Ref    string
 	SHA    string
-	// Author is the PR author's login; empty is "dev".
+	// Author is the PR author's login; "" is "dev".
 	Author string
+	Body   string
+	Labels []string
+	// State is the pull request's mergeable_state; "" is "clean". "dirty"
+	// also reports mergeable=false.
+	State string
+	// CI is the head's Actions verdict: "success" (default), "pending" or
+	// "failure".
+	CI string
+	// UpdateConflict makes PUT .../update-branch refuse with a 422 merge
+	// conflict.
+	UpdateConflict bool
 }
 
 // fakeGitHub is a loopback GitHub REST double: the App JWT -> installation
@@ -1007,12 +1024,14 @@ type forgePR struct {
 type fakeGitHub struct {
 	*httptest.Server
 	pub *rsa.PublicKey
-	prs []forgePR
 
-	mu     sync.Mutex
-	calls  []string
-	mints  int
-	merges []map[string]string
+	mu      sync.Mutex
+	prs     []forgePR
+	calls   []string
+	mints   int
+	merges  []map[string]string
+	updates []map[string]string
+	heads   int
 }
 
 func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub {
@@ -1026,11 +1045,20 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 		g.json(w, http.StatusOK, []map[string]any{{"filename": "go.mod"}})
 	}))
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/merge", g.authed(g.merge))
+	m.HandleFunc("PUT /repos/org/app/pulls/{n}/update-branch", g.authed(g.updateBranch))
+	m.HandleFunc("GET /repos/org/app/git/ref/heads/{branch...}", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]any{"sha": forgeBaseSHA, "type": "commit"}})
+	}))
 	m.HandleFunc("GET /repos/org/app/actions/runs", g.authed(func(w http.ResponseWriter, r *http.Request) {
 		sha := r.URL.Query().Get("head_sha")
-		g.json(w, http.StatusOK, map[string]any{"workflow_runs": []map[string]any{
-			{"id": 1, "workflow_id": 1, "name": "ci", "head_sha": sha, "status": "completed", "conclusion": "success"},
-		}})
+		run := map[string]any{"id": 1, "workflow_id": 1, "name": "ci", "head_sha": sha, "status": "completed", "conclusion": "success"}
+		switch g.ciOf(sha) {
+		case "pending":
+			run["status"], run["conclusion"] = "in_progress", ""
+		case "failure":
+			run["conclusion"] = "failure"
+		}
+		g.json(w, http.StatusOK, map[string]any{"workflow_runs": []map[string]any{run}})
 	}))
 	m.HandleFunc("GET /repos/org/app/commits/{sha}/status", g.authed(func(w http.ResponseWriter, _ *http.Request) {
 		g.json(w, http.StatusOK, map[string]any{"state": "success", "statuses": []any{}})
@@ -1096,31 +1124,80 @@ func (g *fakeGitHub) authed(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (g *fakeGitHub) wire(p forgePR) map[string]any {
+	state := cmp.Or(p.State, "clean")
+	labels := make([]map[string]any, 0, len(p.Labels))
+	for _, l := range p.Labels {
+		labels = append(labels, map[string]any{"name": l})
+	}
 	return map[string]any{
-		"number": p.Number, "title": p.Title, "state": "open", "draft": false,
+		"number": p.Number, "title": p.Title, "body": p.Body, "state": "open", "draft": false,
 		"html_url": "https://github.example/org/app/pull/" + strconv.Itoa(p.Number),
-		"user":     map[string]any{"login": cmp.Or(p.Author, "dev")}, "labels": []any{},
-		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main"},
-		"mergeable": true, "mergeable_state": "clean",
+		"user":     map[string]any{"login": cmp.Or(p.Author, "dev")}, "labels": labels,
+		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main", "sha": forgeBaseSHA},
+		"mergeable": state != "dirty", "mergeable_state": state,
 	}
 }
 
 func (g *fakeGitHub) list(w http.ResponseWriter, _ *http.Request) {
+	g.mu.Lock()
 	out := make([]map[string]any, 0, len(g.prs))
 	for _, p := range g.prs {
 		out = append(out, g.wire(p))
 	}
+	g.mu.Unlock()
 	g.json(w, http.StatusOK, out)
 }
 
 func (g *fakeGitHub) detail(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	i := g.indexLocked(r.PathValue("n"))
+	var wire map[string]any
+	if i >= 0 {
+		wire = g.wire(g.prs[i])
+	}
+	g.mu.Unlock()
+	if wire == nil {
+		http.NotFound(w, r)
+		return
+	}
+	g.json(w, http.StatusOK, wire)
+}
+
+// indexLocked is the position of open PR n in prs, or -1. g.mu is held.
+func (g *fakeGitHub) indexLocked(n string) int {
+	return slices.IndexFunc(g.prs, func(p forgePR) bool { return strconv.Itoa(p.Number) == n })
+}
+
+// ciOf is the Actions verdict of the PR whose head is sha.
+func (g *fakeGitHub) ciOf(sha string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	for _, p := range g.prs {
-		if strconv.Itoa(p.Number) == r.PathValue("n") {
-			g.json(w, http.StatusOK, g.wire(p))
-			return
+		if p.SHA == sha {
+			return p.CI
 		}
 	}
-	http.NotFound(w, r)
+	return ""
+}
+
+// edit changes open PR n in place.
+func (g *fakeGitHub) edit(t testing.TB, n int, fn func(*forgePR)) {
+	t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	i := g.indexLocked(strconv.Itoa(n))
+	if i < 0 {
+		t.Fatalf("fake GitHub has no open PR #%d", n)
+	}
+	fn(&g.prs[i])
+}
+
+// headOf is the current head sha of open PR n.
+func (g *fakeGitHub) headOf(t testing.TB, n int) string {
+	t.Helper()
+	var sha string
+	g.edit(t, n, func(p *forgePR) { sha = p.SHA })
+	return sha
 }
 
 func (g *fakeGitHub) merge(w http.ResponseWriter, r *http.Request) {
@@ -1132,8 +1209,61 @@ func (g *fakeGitHub) merge(w http.ResponseWriter, r *http.Request) {
 	body["number"] = r.PathValue("n")
 	g.mu.Lock()
 	g.merges = append(g.merges, body)
+	if i := g.indexLocked(body["number"]); i >= 0 {
+		g.prs = slices.Delete(g.prs, i, i+1) // merged: no longer open
+	}
 	g.mu.Unlock()
 	g.json(w, http.StatusOK, map[string]any{"merged": true, "sha": body["sha"], "message": "Pull Request successfully merged"})
+}
+
+// updateBranch is PUT /pulls/{n}/update-branch: it refuses a stale
+// expected_head_sha and a conflicting PR with a 422, and otherwise merges the
+// base into the head (a new head sha, a clean state) and answers 202.
+func (g *fakeGitHub) updateBranch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ExpectedHeadSHA string `json:"expected_head_sha"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := r.PathValue("n")
+	g.updates = append(g.updates, map[string]string{"number": n, "expected_head_sha": body.ExpectedHeadSHA})
+	i := g.indexLocked(n)
+	switch {
+	case i < 0:
+		g.json(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	case g.prs[i].SHA != body.ExpectedHeadSHA:
+		g.json(w, http.StatusUnprocessableEntity, map[string]any{"message": "Expected head sha didn't match current head ref."})
+	case g.prs[i].UpdateConflict:
+		g.json(w, http.StatusUnprocessableEntity, map[string]any{"message": "merge conflict between base and head"})
+	default:
+		g.heads++
+		g.prs[i].SHA, g.prs[i].State = fmt.Sprintf("%040x", 0xa0000000+g.heads), "clean"
+		g.json(w, http.StatusAccepted, map[string]any{"message": "Updating pull request branch."})
+	}
+}
+
+// count is how many requests were made as exactly call ("GET /repos/...").
+func (g *fakeGitHub) count(call string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, c := range g.calls {
+		if c == call {
+			n++
+		}
+	}
+	return n
+}
+
+// updateCalls is the (number, expected_head_sha) of every update-branch PUT.
+func (g *fakeGitHub) updateCalls() []map[string]string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.updates)
 }
 
 func (g *fakeGitHub) snapshot() (calls []string, mints int, merges []map[string]string) {
@@ -1209,6 +1339,7 @@ func closeoutAuditOutcomes(t testing.TB, s *Server) []string {
 // and the release train refuses a capability merge until its window opens.
 func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=release-train-capability-gate
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-07",
 		Boundary: "hub",
@@ -1238,6 +1369,13 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	e.Git("push", "--quiet", "origin", "feature/widget")
 	widgetSHA := e.Git("rev-parse", "HEAD")
 	e.Git("checkout", "--quiet", "main")
+	e.Git("checkout", "--quiet", "-b", "feature/capability")
+	writeFile(t, filepath.Join(e.Repo, "capability.txt"), "capability\n", 0o644)
+	e.Git("add", ".")
+	e.Git("commit", "--quiet", "-m", "feat: a new capability")
+	e.Git("push", "--quiet", "origin", "feature/capability")
+	capabilitySHA := e.Git("rev-parse", "HEAD")
+	e.Git("checkout", "--quiet", "main")
 	writeFile(t, filepath.Join(e.Repo, "main-moved.txt"), "main moved\n", 0o644)
 	e.Git("add", ".")
 	e.Git("commit", "--quiet", "-m", "chore: main moves on")
@@ -1245,7 +1383,6 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	mainSHA := e.Git("rev-parse", "HEAD")
 
 	keyPath, pub := writeForgeKey(t, e.Root)
-	const capabilitySHA = "2222222222222222222222222222222222222222"
 	gh := newFakeGitHub(t, pub, []forgePR{
 		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA},
 		{Number: 2, Title: "feat: a new capability", Ref: "feature/capability", SHA: capabilitySHA},
@@ -1280,8 +1417,25 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 		t.Errorf("--workspace-dir holds %d entries after a listing, want no mirror clone", len(entries))
 	}
 
-	// 2. Closeout (while the train accepts capabilities): async 202, then the
-	// archive and the main merge land on the upstream PR branch.
+	// A fresh repository starts in the patch-only default, and the release
+	// train reports the capability PR as held.
+	var train struct {
+		Mode            string `json:"mode"`
+		ForgeConfigured bool   `json:"forgeConfigured"`
+		HeldPRs         []struct {
+			Number int `json:"number"`
+		} `json:"heldPrs"`
+	}
+	if code, body = hubCall(t, s, http.MethodGet, hubRepoPath+"/release-train", s.Token, nil); code != http.StatusOK {
+		t.Fatalf("GET /release-train = %d %s, want 200", code, body)
+	}
+	if err := json.Unmarshal(body, &train); err != nil || train.Mode != "patch-only" || !train.ForgeConfigured ||
+		len(train.HeldPRs) != 1 || train.HeldPRs[0].Number != 2 {
+		t.Fatalf("GET /release-train = %s (%v), want the patch-only default holding only #2", body, err)
+	}
+
+	// 2. Closeout (in the patch-only default): async 202, then the archive
+	// and the main merge land on the upstream PR branch.
 	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/1/closeout", s.Token, map[string]string{"headSha": widgetSHA})
 	if code != http.StatusAccepted {
 		t.Fatalf("POST /prs/1/closeout = %d %s, want 202", code, body)
@@ -1304,11 +1458,22 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 		t.Errorf("--workspace-dir after the closeout: %v entries (%v), want the mirror", len(entries), err)
 	}
 
+	// The held capability PR is closed out too in patch-only (prepared, never
+	// merged).
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/2/closeout", s.Token, map[string]string{"headSha": capabilitySHA})
+	if code != http.StatusAccepted {
+		t.Fatalf("POST /prs/2/closeout (held capability PR, patch-only) = %d %s, want 202", code, body)
+	}
+	WaitFor(t, hubWait, "the held capability PR's pr.closeout.run audit row", func() bool { return len(closeoutAuditOutcomes(t, s)) > 1 })
+	if got := closeoutAuditOutcomes(t, s); len(got) != 2 || got[0] != "ok:" || got[1] != "ok:" {
+		t.Fatalf("pr.closeout.run audit outcomes %v, want two ok", got)
+	}
+	if _, _, merges := gh.snapshot(); len(merges) != 0 {
+		t.Fatalf("a closeout merged a pull request on GitHub: %v", merges)
+	}
+
 	// 3. Merge: refused 409 for a capability PR in patch-only (no REST merge
 	// call), merged with the reviewed sha once the window opens.
-	if code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/holds", s.Token, map[string]any{"patchOnly": true, "reason": "stabilize"}); code != http.StatusOK {
-		t.Fatalf("POST release-train/holds = %d %s, want 200", code, body)
-	}
 	merge := func() (int, []byte) {
 		return hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/2/merge", s.Token, map[string]string{"headSha": capabilitySHA})
 	}
@@ -1340,6 +1505,415 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	}
 	if b, err := os.ReadFile(scriptMarker); err == nil {
 		t.Errorf("the closeout executed the branch's .lotan/scripts/openspec_archive.py:\n%s", b)
+	}
+}
+
+// ---- IT-HUB-11 --------------------------------------------------------------
+
+// gatePR is the part of a pull request view the release-train scenario reads.
+type gatePR struct {
+	Number           int    `json:"number"`
+	HeadSHA          string `json:"headSha"`
+	Classification   string `json:"classification"`
+	MergeAllowed     bool   `json:"mergeAllowed"`
+	BlockedReason    string `json:"blockedReason"`
+	MergeStateStatus string `json:"mergeStateStatus"`
+	ReadyToMerge     bool   `json:"readyToMerge"`
+	NotReadyReason   string `json:"notReadyReason"`
+	IsDependency     bool   `json:"isDependency"`
+	DepBumpKind      string `json:"depBumpKind"`
+	SyncStatus       string `json:"syncStatus"`
+	SyncError        string `json:"syncError"`
+}
+
+// gateTrain is GET /release-train.
+type gateTrain struct {
+	Mode          string   `json:"mode"`
+	LastMajorTag  string   `json:"lastMajorTag"`
+	ReleaseHold   bool     `json:"releaseHold"`
+	HeldPRs       []gatePR `json:"heldPrs"`
+	DependencyPRs []gatePR `json:"dependencyPrs"`
+}
+
+func gateNumbers(prs []gatePR) []int {
+	out := make([]int, 0, len(prs))
+	for _, p := range prs {
+		out = append(out, p.Number)
+	}
+	return out
+}
+
+func gateFind(prs []gatePR, n int) (gatePR, bool) {
+	i := slices.IndexFunc(prs, func(p gatePR) bool { return p.Number == n })
+	if i < 0 {
+		return gatePR{}, false
+	}
+	return prs[i], true
+}
+
+// gateError is the {"error": code} of a refused hub request.
+func gateError(body []byte) string {
+	var e struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &e)
+	return e.Error
+}
+
+// gateAuditRow is one hub_action_audit row.
+type gateAuditRow struct {
+	ActorRole string          `json:"actorRole"`
+	Target    string          `json:"target"`
+	Outcome   string          `json:"outcome"`
+	Reason    string          `json:"reason"`
+	Detail    json.RawMessage `json:"detail"`
+}
+
+// gateAudit is the audit rows of action.
+func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
+	t.Helper()
+	var out struct {
+		Entries []gateAuditRow `json:"entries"`
+	}
+	hubGetJSON(t, s, "/api/v1/audit?action="+action, &out)
+	return out.Entries
+}
+
+// TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies: a real
+// lotan-server with a [forge], a watching [release_train] with a short
+// branch-sync interval and a [dependencies] table, over a loopback fake GitHub
+// and a bare upstream repository, starts in patch-only and splits the held
+// feat: and major Release Please PRs from the Renovate/Dependabot ones; merges
+// Patch and Minor Release Please PRs but never a Major one; lets a human admin
+// (never a supervisor) merge one green, clean, held PR directly without
+// leaving patch-only; keeps held feat: PRs up to date with
+// PUT /pulls/{n}/update-branch (never a Release Please or dependency PR),
+// backing off a conflicting (head, base) pair; and returns silently to
+// patch-only when a new .0 release is tagged upstream.
+func TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-11",
+		Boundary: "hub",
+		// The change release-train-capability-gate also ADDs the requirements
+		// "Server-side continuous branch sync for held pull requests" and
+		// "Configurable pending dependency-update pull request view" to this
+		// spec; bind them here once its archive lands them in the canonical
+		// spec (itaudit resolves SpecRefs against openspec/specs only).
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
+		},
+		Invariant: "wiring:server-release-train-branch-sync-and-dependency-prs",
+	})
+	e := NewEnv(t)
+	// Poisoned: the hub must never run gh.
+	e.InstallShim("gh", &GhState{})
+	dolt := StartDolt(t)
+
+	keyPath, pub := writeForgeKey(t, e.Root)
+	sha := func(n int) string { return fmt.Sprintf("%040x", 0xc0de0000+n) }
+	const rpRef = "release-please--branches--main"
+	gh := newFakeGitHub(t, pub, []forgePR{
+		{Number: 1, Title: "feat: direct merge candidate", Ref: "feature/direct", SHA: sha(1), CI: "pending"},
+		{Number: 2, Title: "feat: kept current", Ref: "feature/current", SHA: sha(2), State: "behind"},
+		{Number: 3, Title: "feat: conflicts with main", Ref: "feature/conflict", SHA: sha(3), State: "behind", UpdateConflict: true},
+		{Number: 4, Title: "chore(main): release 1.0.0", Ref: rpRef, SHA: sha(4), State: "behind", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
+		{Number: 5, Title: "chore(main): release 0.14.1", Ref: rpRef + "--components--a", SHA: sha(5), State: "behind", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
+		{Number: 6, Title: "chore(main): release 0.14.0", Ref: rpRef + "--components--b", SHA: sha(6), Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
+		{Number: 7, Title: "chore(deps): update dependency foo to v2 (major)", Ref: "renovate/foo-2.x", SHA: sha(7), State: "behind", Author: "renovate[bot]"},
+		{Number: 8, Title: "Bump bar from 1.2.3 to 1.2.4", Ref: "dependabot/go/bar", SHA: sha(8), Author: "dependabot[bot]"},
+	})
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[forge]
+app_id = %d
+installation_id = %d
+private_key_file = %q
+api_url = %q
+timeout = "10s"
+
+[release_train]
+watch = true
+watch_interval = "300ms"
+sync_held_prs = true
+sync_interval = "300ms"
+
+[dependencies]
+authors = ["renovate[bot]", "dependabot[bot]"]
+`, forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
+	s := e.StartServer("--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg)
+	waitHubRepo(t, s)
+
+	train := func() gateTrain {
+		t.Helper()
+		var out gateTrain
+		hubGetJSON(t, s, hubRepoPath+"/release-train", &out)
+		return out
+	}
+	prs := func(kind string) []gatePR {
+		t.Helper()
+		path := hubRepoPath + "/prs"
+		if kind != "" {
+			path += "?kind=" + kind
+		}
+		var out struct {
+			PRs []gatePR `json:"prs"`
+		}
+		hubGetJSON(t, s, path, &out)
+		return out.PRs
+	}
+	// post POSTs body to a repository path as token.
+	post := func(token, path string, body any) (int, []byte) {
+		t.Helper()
+		return hubCall(t, s, http.MethodPost, hubRepoPath+path, token, body)
+	}
+	merge := func(token string, n int, override bool) (int, []byte) {
+		t.Helper()
+		return post(token, "/prs/"+strconv.Itoa(n)+"/merge", map[string]any{"headSha": gh.headOf(t, n), "override": override})
+	}
+	wantMerged := func(want ...string) {
+		t.Helper()
+		_, _, merges := gh.snapshot()
+		var got []string
+		for _, m := range merges {
+			if m["sha"] == "" || m["merge_method"] != "squash" {
+				t.Errorf("REST merge %v, want a squash PUT pinned to a head sha", m)
+			}
+			got = append(got, m["number"])
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("REST merges of PRs %v, want %v", got, want)
+		}
+	}
+
+	// 1. A fresh repository is in the patch-only default, and one
+	// GET /release-train splits the held PRs (feat: and the Major Release
+	// Please PR) from the pending dependency PRs, with their bump kinds.
+	rt := train()
+	if rt.Mode != "patch-only" || rt.LastMajorTag != "" || rt.ReleaseHold {
+		t.Fatalf("fresh release train = %+v, want the patch-only default, no tag, no hold", rt)
+	}
+	if got := gateNumbers(rt.HeldPRs); !slices.Equal(got, []int{1, 2, 3, 4}) {
+		t.Fatalf("heldPrs = %v, want the feat: PRs #1-#3 and the Major Release Please PR #4", got)
+	}
+	if got := gateNumbers(rt.DependencyPRs); !slices.Equal(got, []int{7, 8}) {
+		t.Fatalf("dependencyPrs = %v, want the Renovate #7 and Dependabot #8 PRs", got)
+	}
+	if p, _ := gateFind(rt.HeldPRs, 1); p.Classification != "capability" || p.BlockedReason != "capability_not_allowed" || p.ReadyToMerge || p.NotReadyReason == "" {
+		t.Errorf("held feat: PR #1 = %+v, want capability, not allowed, not ready while CI is pending", p)
+	}
+	if p, _ := gateFind(rt.HeldPRs, 4); p.Classification != "release-major" || p.BlockedReason != "major_release_requires_human" {
+		t.Errorf("held PR #4 = %+v, want the Major Release Please PR gated to a human", p)
+	}
+	for n, bump := range map[int]string{7: "major", 8: "patch"} {
+		if p, _ := gateFind(rt.DependencyPRs, n); !p.IsDependency || p.DepBumpKind != bump {
+			t.Errorf("dependency PR #%d = %+v, want a %s bump", n, p, bump)
+		}
+	}
+	if got := gateNumbers(prs("held")); !slices.Equal(got, []int{1, 2, 3, 4}) {
+		t.Errorf("GET /prs?kind=held = %v, want #1-#4", got)
+	}
+	if got := gateNumbers(prs("dependencies")); !slices.Equal(got, []int{7, 8}) {
+		t.Errorf("GET /prs?kind=dependencies = %v, want #7 and #8", got)
+	}
+	if code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/prs?kind=bogus", s.Token, nil); code != http.StatusBadRequest {
+		t.Errorf("GET /prs?kind=bogus = %d %s, want 400", code, body)
+	}
+
+	// 2. Patch and Minor Release Please PRs merge in patch-only; a supervisor
+	// may not override the gate.
+	for _, n := range []int{5, 6} {
+		if code, body := merge(s.Token, n, false); code != http.StatusOK {
+			t.Fatalf("patch-only merge of Release Please PR #%d = %d %s, want 200", n, code, body)
+		}
+	}
+	wantMerged("5", "6")
+	supToken := func() string {
+		code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, map[string]any{"name": "sup", "role": "supervisor", "repos": []string{hubRepoName}})
+		var minted struct {
+			Token string `json:"token"`
+		}
+		if (code != http.StatusOK && code != http.StatusCreated) || json.Unmarshal(body, &minted) != nil || minted.Token == "" {
+			t.Fatalf("mint supervisor token = %d %s", code, body)
+		}
+		return minted.Token
+	}()
+	if code, body := merge(supToken, 1, true); code != http.StatusForbidden || gateError(body) != "forbidden" {
+		t.Fatalf("supervisor override merge = %d %s, want 403 forbidden", code, body)
+	}
+	var denied int
+	for _, row := range gateAudit(t, s, "pr.merge") {
+		if row.Outcome == "denied" && row.ActorRole == "supervisor" && row.Target == "#1" {
+			denied++
+		}
+	}
+	if denied != 1 {
+		t.Errorf("%d denied pr.merge audit rows of the supervisor override of #1, want 1", denied)
+	}
+	wantMerged("5", "6")
+
+	// 3. A human admin's direct merge (override) needs green CI, a clean
+	// branch and no release hold, and leaves the repository in patch-only.
+	if code, body := merge(s.Token, 1, true); code != http.StatusConflict || gateError(body) != "ci-pending" {
+		t.Fatalf("override merge while CI is pending = %d %s, want 409 ci-pending", code, body)
+	}
+	if code, body := merge(s.Token, 3, true); code != http.StatusConflict || gateError(body) != "pr-behind" {
+		t.Fatalf("override merge of a behind branch = %d %s, want 409 pr-behind", code, body)
+	}
+	gh.edit(t, 1, func(p *forgePR) { p.CI = "success" })
+	if code, body := post(s.Token, "/release-train/holds", map[string]any{"releaseHold": true, "reason": "freeze"}); code != http.StatusOK {
+		t.Fatalf("POST release-train/holds = %d %s, want 200", code, body)
+	}
+	if code, body := merge(s.Token, 1, true); code != http.StatusConflict || gateError(body) != "release-train-blocked" {
+		t.Fatalf("override merge under a release hold = %d %s, want 409 release-train-blocked", code, body)
+	}
+	if code, body := post(s.Token, "/release-train/holds", map[string]any{"releaseHold": false}); code != http.StatusOK {
+		t.Fatalf("POST release-train/holds (clear) = %d %s, want 200", code, body)
+	}
+	wantMerged("5", "6")
+	if code, body := merge(s.Token, 1, true); code != http.StatusOK || !strings.Contains(string(body), `"override":true`) {
+		t.Fatalf("override merge of a green, clean held PR = %d %s, want 200", code, body)
+	}
+	wantMerged("5", "6", "1")
+	if rt = train(); rt.Mode != "patch-only" {
+		t.Errorf("mode after a direct human merge = %q, want to stay patch-only", rt.Mode)
+	}
+	var overridden int
+	for _, row := range gateAudit(t, s, "pr.merge") {
+		if row.Outcome == "ok" && row.Target == "#1" && strings.Contains(string(row.Detail), `"override":true`) {
+			overridden++
+		}
+	}
+	if overridden != 1 {
+		t.Errorf("%d ok pr.merge audit rows record the override of #1, want 1", overridden)
+	}
+
+	// 4. The continuous BranchSyncer keeps the behind held feat: PRs current
+	// with PUT update-branch pinned to their head, and never touches the
+	// Release Please, Renovate or Dependabot PRs.
+	updatedOf := func(n int) []string {
+		var heads []string
+		for _, u := range gh.updateCalls() {
+			if u["number"] == strconv.Itoa(n) {
+				heads = append(heads, u["expected_head_sha"])
+			}
+		}
+		return heads
+	}
+	WaitFor(t, hubWait, "the branch syncer to update #2 and try #3", func() bool {
+		return len(updatedOf(2)) > 0 && len(updatedOf(3)) > 0
+	})
+	if got := updatedOf(2); !slices.Equal(got, []string{sha(2)}) {
+		t.Fatalf("update-branch of #2 expected heads %v, want one PUT pinned to %s", got, sha(2))
+	}
+	WaitFor(t, hubWait, "the update of #2 and the conflict of #3 to show in GET /prs", func() bool {
+		p2, _ := gateFind(prs(""), 2)
+		p3, _ := gateFind(prs(""), 3)
+		return p2.SyncStatus == "synced" && p3.SyncStatus == "conflict"
+	})
+	list := prs("")
+	if p2, _ := gateFind(list, 2); p2.HeadSHA == sha(2) || p2.MergeStateStatus != "CLEAN" || !p2.ReadyToMerge {
+		t.Errorf("PR #2 after its branch update = %+v, want a new head, clean and ready", p2)
+	}
+	if p3, _ := gateFind(list, 3); p3.SyncError == "" || p3.MergeStateStatus != "BEHIND" {
+		t.Errorf("PR #3 after the conflict = %+v, want the sync error shown on a still-behind branch", p3)
+	}
+	rt = train()
+	if p3, _ := gateFind(rt.HeldPRs, 3); p3.SyncStatus != "conflict" || p3.SyncError == "" {
+		t.Errorf("GET /release-train PR #3 = %+v, want syncStatus conflict", p3)
+	}
+	if p2, _ := gateFind(rt.HeldPRs, 2); p2.SyncStatus != "synced" {
+		t.Errorf("GET /release-train PR #2 = %+v, want syncStatus synced", p2)
+	}
+	// The conflicting (head, base) pair is backed off: further ticks list the
+	// open PRs again but never PUT #3 again.
+	const listCall = "GET /repos/org/app/pulls"
+	ticks := gh.count(listCall)
+	WaitFor(t, hubWait, "three more branch-sync ticks", func() bool { return gh.count(listCall) >= ticks+3 })
+	if got := updatedOf(3); !slices.Equal(got, []string{sha(3)}) {
+		t.Errorf("update-branch of conflicting #3 expected heads %v, want exactly one PUT at (%s, base)", got, sha(3))
+	}
+	for _, n := range []int{4, 5, 6, 7, 8} {
+		if got := updatedOf(n); len(got) != 0 {
+			t.Errorf("the branch syncer called update-branch on PR #%d (Release Please, dependency or merged): %v", n, got)
+		}
+	}
+
+	// Manual update-branch: 409 merge-conflict for #3, 409 head-moved for a
+	// stale head, 202 pinned to the current head of #2.
+	if code, body := post(s.Token, "/prs/3/update-branch", map[string]string{"headSha": gh.headOf(t, 3)}); code != http.StatusConflict || gateError(body) != "merge-conflict" {
+		t.Errorf("POST /prs/3/update-branch = %d %s, want 409 merge-conflict", code, body)
+	}
+	if code, body := post(s.Token, "/prs/2/update-branch", map[string]string{"headSha": sha(2)}); code != http.StatusConflict || gateError(body) != "head-moved" {
+		t.Errorf("POST /prs/2/update-branch with a stale head = %d %s, want 409 head-moved", code, body)
+	}
+	head2 := gh.headOf(t, 2)
+	if code, body := post(s.Token, "/prs/2/update-branch", map[string]string{"headSha": head2}); code != http.StatusAccepted || !strings.Contains(string(body), `"updated":true`) {
+		t.Errorf("POST /prs/2/update-branch = %d %s, want 202 updated", code, body)
+	}
+	if got := updatedOf(2); !slices.Equal(got, []string{sha(2), head2}) {
+		t.Errorf("update-branch of #2 expected heads %v, want the sync's %s then the manual call's %s", got, sha(2), head2)
+	}
+
+	// 2 (cont.). The Major Release Please PR is refused even once the window
+	// accepts capabilities.
+	if code, body := post(s.Token, "/release-train/open", map[string]string{"note": "window"}); code != http.StatusOK {
+		t.Fatalf("POST release-train/open = %d %s, want 200", code, body)
+	}
+	if code, body := merge(s.Token, 4, false); code != http.StatusConflict || gateError(body) != "release-train-blocked" || !strings.Contains(string(body), "major_release_requires_human") {
+		t.Fatalf("merge of the Major Release Please PR in accepting-capabilities = %d %s, want 409 major_release_requires_human", code, body)
+	}
+	wantMerged("5", "6", "1")
+
+	// 5. A new .0 release tagged upstream silently returns the repository to
+	// patch-only: an audit row and the new last_major_tag, no approval card.
+	if rt = train(); rt.Mode != "accepting-capabilities" {
+		t.Fatalf("mode before the .0 tag = %q, want accepting-capabilities", rt.Mode)
+	}
+	e.Git("tag", "v0.15.0")
+	e.Git("push", "--quiet", "origin", "v0.15.0")
+	// The watcher commits the train row before it appends the audit row, in a
+	// separate write, so wait for both.
+	var closed []gateAuditRow
+	WaitFor(t, hubWait, "the release-train watcher to return the repo to patch-only and audit it", func() bool {
+		if train().Mode != "patch-only" {
+			return false
+		}
+		closed = gateAudit(t, s, "release_train.auto_close")
+		return len(closed) > 0
+	})
+	if rt = train(); rt.LastMajorTag != "v0.15.0" {
+		t.Errorf("lastMajorTag = %q, want v0.15.0", rt.LastMajorTag)
+	}
+	if len(closed) != 1 || closed[0].ActorRole != "system" || closed[0].Target != "v0.15.0" || closed[0].Outcome != "ok" {
+		t.Errorf("release_train.auto_close audit rows = %+v, want one ok system row for v0.15.0", closed)
+	}
+	var cards struct {
+		Approvals []json.RawMessage `json:"approvals"`
+	}
+	hubGetJSON(t, s, "/api/v1/approvals?hub_repo_id="+url.QueryEscape(hubRepoName), &cards)
+	if len(cards.Approvals) != 0 {
+		t.Errorf("the silent .0 return opened %d approval cards: %s", len(cards.Approvals), cards.Approvals)
+	}
+
+	if calls, _, _ := gh.snapshot(); slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "unhandled") }) {
+		t.Errorf("the hub made REST calls the fake does not serve: %v", calls)
+	}
+	var shim GhState
+	e.ReadShimState("gh", &shim)
+	if len(shim.Calls) != 0 {
+		t.Errorf("lotan-server ran gh %d times: %v", len(shim.Calls), shim.Calls)
+	}
+}
+
+// hubGetJSON is an admin GET that must answer 200, decoded into out.
+func hubGetJSON(t testing.TB, s *Server, path string, out any) {
+	t.Helper()
+	code, body := hubCall(t, s, http.MethodGet, path, s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s, want 200", path, code, body)
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		t.Fatalf("GET %s: decode %s: %v", path, body, err)
 	}
 }
 
@@ -1926,11 +2500,8 @@ target_repo = %q
 	s := e.StartServer("--repos-config", repos, "--supervisor-config", supCfg)
 	sup := connectHubSupervisor(t, s, "sup-flows")
 
-	// The watcher saw the new .0 release: a pending approval card and a wake.
-	prompt := sup.waitWake(t, "release-train", "capability-window-prompt", "tag", "v1.1.0")
-	if prompt.GetTarget() != "v1.1.0" {
-		t.Errorf("capability-window-prompt wake target %q, want v1.1.0", prompt.GetTarget())
-	}
+	// The watcher saw the new .0 release and recorded it silently in patch-only
+	// with a release_train.auto_close audit row and no approval card.
 	var train struct {
 		Mode             string `json:"mode"`
 		LastMajorTag     string `json:"lastMajorTag"`
@@ -1940,12 +2511,17 @@ target_repo = %q
 		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/release-train", s.Token, nil)
 		return code == http.StatusOK && json.Unmarshal(body, &train) == nil && train.LastMajorTag == "v1.1.0"
 	})
-	if train.Mode != "patch-only" || train.PromptApprovalID == "" {
-		t.Errorf("release train after the watcher: %+v, want patch-only with its prompt card", train)
+	if train.Mode != "patch-only" || train.PromptApprovalID != "" {
+		t.Errorf("release train after the watcher: %+v, want silent patch-only without a prompt card", train)
 	}
-	if code, body := hubCall(t, s, http.MethodGet, "/api/v1/approvals", s.Token, nil); code != http.StatusOK || !strings.Contains(string(body), "release-train") {
-		t.Errorf("GET /api/v1/approvals = %d %s, want the pending release-train card", code, body)
-	}
+	WaitFor(t, hubWait, "the watcher to audit release_train.auto_close for v1.1.0", func() bool {
+		for _, row := range gateAudit(t, s, "release_train.auto_close") {
+			if row.Target == "v1.1.0" && row.Outcome == "ok" {
+				return true
+			}
+		}
+		return false
+	})
 
 	// RenovateFlow: the patch-safe PR merges, the capability PR does not.
 	store, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: s.DBPath})

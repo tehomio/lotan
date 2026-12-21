@@ -1087,7 +1087,7 @@ func TestITTrust05PATForge(t *testing.T) {
 		e := NewEnv(t)
 		sha := strings.Repeat("ab12", 10)
 		e.InstallShim("bd", &BdState{Actor: "itest"})
-		e.InstallShim("pi", &PiState{})
+		e.InstallShim("agy", &AgyState{})
 		installShimAs(e, "gh", trustGhTool, &GhState{
 			PRs: []map[string]any{{
 				"number": 5, "url": "https://example.invalid/pull/5", "state": "OPEN", "title": "chore(deps): update foo 1.2.3 to 1.2.4",
