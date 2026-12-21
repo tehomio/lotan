@@ -163,7 +163,11 @@ which journals the agent's lifetime and forwards signals.
   `watch`, `watch_interval`, `sync_held_prs` (default on), and
   `sync_interval`. `[dependencies]` sets the `authors` and `labels` that mark a
   dependency-update pull request (default `renovate[bot]` and
-  `dependabot[bot]`). Without the file the hub mints no Vault tokens, runs no
+  `dependabot[bot]`). `[repos.<name>.acceptance]` sets a repository's epic
+  acceptance `mode` (`required`, the default, or `off`) and
+  `max_remediation_rounds` (0 to 5, default 2). The hub's acceptance dispatch,
+  closeout runner, closeout flow and merge route all resolve the policy from
+  there, never from a repository's own `[acceptance]`. Without the file the hub mints no Vault tokens, runs no
   deploys, and hosts no flows. With a configured server forge it still runs
   the branch syncer on these defaults.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
@@ -212,7 +216,7 @@ which journals the agent's lifetime and forwards signals.
   that boundary with `gh`, and the hub implements it with `internal/hubforge`.
   `internal/hubcloseout` runs the `CheckMerge` release-train gate before every
   hub merge, and for an `epic/<id>` integration pull request whose epic carries
-  an OpenSpec change under `[acceptance] mode = "required"` it also applies the
+  an OpenSpec change under acceptance mode `required` it also applies the
   `internal/acceptance` merge gate. Every supervisor merge names the reviewed
   head SHA, and the forge refuses a moved head.
 - **Epic acceptance waiver.** Only an admin token may call
@@ -335,7 +339,7 @@ answer "where does X live?".
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook; epic acceptance leases (`workflow = "acceptance"`, pinned to the `epic/<id>` tip) whose reports the hub evaluates into `acceptance_json`, deduplicated remediation child beads or an `epic-acceptance-escalated` wake |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
-| `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
+| `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker. Its runner keeps a drain epic under the acceptance gate open until acceptance passed or was waived at the `epic/<id>` head, and records the `acceptance-running`, `acceptance-remediating` or `acceptance-escalated` stage with the acceptance status, head and round on the drain's closeout |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
 | `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope) and `DeployRunner` (runs a deploy once its approval is decided) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
@@ -436,6 +440,15 @@ unavailable instead of running the agent unsandboxed.
   archive and sync through the acceptance stages, waits without merging while
   acceptance is unsatisfied, and raises a tracked
   `epic-acceptance-escalated` wake while acceptance is escalated.
+- Epic acceptance fails closed on the hub. An acceptance worker never writes
+  `acceptance_json`; `internal/hubdispatch` evaluates its report whatever the
+  lease outcome, and a missing, malformed or wrongly pinned manifest, or a
+  tracker that cannot file remediation beads, escalates. The dispatcher leases
+  no acceptance run while the policy, a valid epic branch tip, or the epic's
+  `acceptance_json` cannot be read, and never overwrites a corrupt
+  `acceptance_json`. The closeout runner keeps the epic open while any of
+  those is unreadable, and the closeout flow reads a corrupt
+  `acceptance_json` as escalated.
 - The alert webhook route answers `401` to a missing or unmatched secret,
   `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
   `400` to invalid JSON, a missing `alerts` array, more than 200 alerts, or an
@@ -526,6 +539,17 @@ unavailable instead of running the agent unsandboxed.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
+- **Acceptance leases.** The dispatcher leases a finished epic drain's epic
+  bead itself with `workflow = "acceptance"`, at most one live lease per
+  epic. It writes `running` at the `epic/<id>` tip into `acceptance_json`
+  after the claim and before the push, and gives the lease back if that write
+  fails. A refused, expired or aborted acceptance lease turns `running` back
+  to `pending` so the epic is leased again. A report the hub cannot apply
+  leaves the lease live to expire and re-dispatch; remediation child beads
+  carry an `acceptance-dedup:` line, so the retry files no duplicates. The
+  epic branch tip comes from a cache refreshed in the background from the
+  bare mirror, so no Git call runs under the dispatcher's lock, and
+  escalation wakes are sent after the lock is released.
 - **Bead close ownership.** The hub claims a leased bead in Dolt as
   `lotan-hub`, and `internal/worker` exports `LOTAN_HUB_LEASE` and
   `BEADS_ACTOR=lotan-hub` to a hub-leased agent, so the agent's `bd` and
