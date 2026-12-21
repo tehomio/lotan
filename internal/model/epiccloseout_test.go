@@ -122,6 +122,7 @@ func TestOnlyFailedOrHumanGatedCloseoutsAlert(t *testing.T) {
 	}{
 		"pr-open":              {d{"stage": "pr-open"}, false},
 		"awaiting-release":     {d{"stage": "awaiting-release"}, false},
+		"post-merge":           {d{"stage": "post-merge"}, false},
 		"human release PR":     {d{"stage": "awaiting-release-pr", "release_pr_merge": "human", "release_pr_number": 9}, true},
 		"auto release PR":      {d{"stage": "awaiting-release-pr", "release_pr_merge": "auto", "release_pr_number": 9}, false},
 		"human, no release PR": {d{"stage": "awaiting-release-pr", "release_pr_merge": "human"}, false},

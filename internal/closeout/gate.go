@@ -82,11 +82,14 @@ const ReleaseProbePending = 75
 // Release Please lookup reads.
 const releasePRListLimit = 30
 
-// Facts is what a passed closeout gate knows that epic.closed carries.
+// Facts is what a passed closeout gate knows that epic.closed and
+// CloseoutPostMerge carry.
 type Facts struct {
-	PRNumber   int
-	MergeSHA   string
-	ReleaseTag string
+	PRNumber    int
+	PRURL       string
+	MergeSHA    string
+	ReleaseMode string
+	ReleaseTag  string
 }
 
 // Sink is where a Gate reports. Every call concerns the gate's one epic.
@@ -179,6 +182,10 @@ func (c *Gate) now() time.Time {
 // Any step that cannot be answered is reported and holds: closing over
 // unmerged or unreleased work is the one wrong answer.
 func (c *Gate) Run() (hold, engaged bool, err error) {
+	if c.Active && c.Prev.Stage == model.CloseoutPostMerge {
+		c.passed(c.Prev)
+		return false, false, nil
+	}
 	tip, exists, terr := RemoteBranchTip(c.runner(), c.Repo, c.Remote, c.Head)
 	if terr != nil {
 		return c.fail("cannot ask %s whether %s exists: %v", c.Remote, c.Head, terr), true, nil
@@ -609,9 +616,16 @@ func newestRun(runs []github.WorkflowRun, name string) *github.WorkflowRun {
 	return newest
 }
 
-// passed records what epic.closed carries for a gate that confirmed.
+// passed records what epic.closed and CloseoutPostMerge carry for a gate that
+// confirmed.
 func (c *Gate) passed(next model.EpicCloseout) {
-	c.Sink.Passed(Facts{PRNumber: next.PRNumber, MergeSHA: next.MergeSHA, ReleaseTag: next.ReleaseTag})
+	c.Sink.Passed(Facts{
+		PRNumber:    next.PRNumber,
+		PRURL:       next.PRURL,
+		MergeSHA:    next.MergeSHA,
+		ReleaseMode: next.ReleaseMode,
+		ReleaseTag:  next.ReleaseTag,
+	})
 }
 
 // stage records next and reports it as an CloseoutKind hold.
