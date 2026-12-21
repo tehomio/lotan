@@ -338,7 +338,7 @@ func pr(n int, author, head string, labels ...string) map[string]any {
 		"number": n, "title": fmt.Sprintf("PR %d", n), "body": "b", "draft": false,
 		"html_url": fmt.Sprintf("https://github.com/tehomio/lotan/pull/%d", n),
 		"user":     map[string]string{"login": author}, "labels": ls,
-		"head": map[string]string{"ref": fmt.Sprintf("branch-%d", n), "sha": head}, "base": map[string]string{"ref": "main"},
+		"head": map[string]string{"ref": fmt.Sprintf("branch-%d", n), "sha": head}, "base": map[string]string{"ref": "main", "sha": sha('b')},
 	}
 }
 
@@ -409,7 +409,7 @@ func TestListOpenPRsPaginatesFiltersAndFoldsCI(t *testing.T) {
 		}
 	}
 	if prs[0].Number != 1 || prs[0].Author != "renovate[bot]" || prs[0].HeadRef != "branch-1" || prs[0].BaseRef != "main" ||
-		prs[0].HeadSHA != sha('1') || len(prs[0].Labels) != 1 || prs[0].URL == "" {
+		prs[0].HeadSHA != sha('1') || prs[0].BaseSHA != sha('b') || len(prs[0].Labels) != 1 || prs[0].URL == "" {
 		t.Errorf("PR 1 fields = %+v", prs[0])
 	}
 	list := g.find("GET /repos/tehomio/lotan/pulls")
@@ -568,6 +568,131 @@ func TestMergePRSurfacesHeadMismatchAsAPIError(t *testing.T) {
 	sc2, _ := newTestClient(t, g2).SupervisorClient(repoLotan)
 	if err := sc2.MergePR(context.Background(), "", 7, sha40, supervisorforge.MergeSquash); err == nil {
 		t.Fatal("a 200 answer with merged=false counted as a merge")
+	}
+}
+
+// ---- branch sync ----
+
+func updateBranchErr(t *testing.T, status int, header map[string]string, message string) error {
+	t.Helper()
+	g := newFakeGitHub(t)
+	g.handle("PUT /repos/tehomio/lotan/pulls/7/update-branch", func(w http.ResponseWriter, _ *http.Request) {
+		for k, v := range header {
+			w.Header().Set(k, v)
+		}
+		writeJSON(w, status, map[string]string{"message": message})
+	})
+	return newTestClient(t, g).PullRequests().UpdateBranch(context.Background(), repoLotan, 7, sha40)
+}
+
+func TestUpdateBranchAcceptedSendsExpectedHead(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("PUT /repos/tehomio/lotan/pulls/7/update-branch", http.StatusAccepted, map[string]string{"message": "Updating pull request branch."})
+	if err := newTestClient(t, g).PullRequests().UpdateBranch(context.Background(), repoLotan, 7, sha40); err != nil {
+		t.Fatal(err)
+	}
+	reqs := g.find("PUT /repos/tehomio/lotan/pulls/7/update-branch")
+	if len(reqs) != 1 || reqs[0].body != `{"expected_head_sha":"`+sha40+`"}` {
+		t.Fatalf("requests = %+v", reqs)
+	}
+}
+
+func TestUpdateBranchMapsFailuresToTypedErrors(t *testing.T) {
+	var apiErr *APIError
+	err := updateBranchErr(t, 422, nil, "merge conflict between base and head")
+	if !errors.Is(err, supervisorforge.ErrUpdateBranchConflict) || errors.Is(err, supervisorforge.ErrUpdateBranchHeadMismatch) ||
+		!errors.As(err, &apiErr) || apiErr.Status != 422 {
+		t.Errorf("conflict err = %v", err)
+	}
+	err = updateBranchErr(t, 422, nil, "expected head sha didn't match current head ref.")
+	if !errors.Is(err, supervisorforge.ErrUpdateBranchHeadMismatch) || errors.Is(err, supervisorforge.ErrUpdateBranchConflict) {
+		t.Errorf("mismatch err = %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		status int
+		header map[string]string
+		want   time.Duration
+		approx bool
+	}{
+		"429 Retry-After":          {429, map[string]string{"Retry-After": "42"}, 42 * time.Second, false},
+		"429 clamps up":            {429, map[string]string{"Retry-After": "1"}, 5 * time.Second, false},
+		"429 clamps down":          {429, map[string]string{"Retry-After": "86400"}, 15 * time.Minute, false},
+		"429 without a hint":       {429, nil, 5 * time.Second, false},
+		"403 X-RateLimit-Reset":    {403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": fmt.Sprint(time.Now().Add(2 * time.Minute).Unix())}, 2 * time.Minute, true},
+		"403 Reset already passed": {403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1"}, 5 * time.Second, false},
+	} {
+		err := updateBranchErr(t, tc.status, tc.header, "rate limited")
+		var rl *supervisorforge.RateLimitError
+		if !errors.Is(err, supervisorforge.ErrRateLimited) || !errors.As(err, &rl) {
+			t.Errorf("%s: err = %v, want a rate-limit error", name, err)
+			continue
+		}
+		if d := rl.RetryAfter - tc.want; (!tc.approx && d != 0) || (tc.approx && (d > 0 || d < -5*time.Second)) {
+			t.Errorf("%s: RetryAfter = %s, want %s", name, rl.RetryAfter, tc.want)
+		}
+	}
+
+	// A plain 403 is a permission failure, not a rate limit.
+	err = updateBranchErr(t, 403, map[string]string{"X-RateLimit-Remaining": "4999"}, "Resource not accessible")
+	if errors.Is(err, supervisorforge.ErrRateLimited) || !errors.As(err, &apiErr) || apiErr.Status != 403 {
+		t.Errorf("403 err = %v, want a plain 403 APIError", err)
+	}
+}
+
+func TestUpdateBranchRefusesBadInputsWithoutHTTP(t *testing.T) {
+	g := newFakeGitHub(t)
+	c := newTestClient(t, g)
+	for name, err := range map[string]error{
+		"zero number": c.UpdateBranch(context.Background(), repoLotan, 0, sha40),
+		"empty sha":   c.UpdateBranch(context.Background(), repoLotan, 7, ""),
+		"non-hex sha": c.UpdateBranch(context.Background(), repoLotan, 7, "zzzzzzzz"),
+	} {
+		if err == nil {
+			t.Errorf("%s: update-branch was not refused", name)
+		}
+	}
+	if g.count() != 0 {
+		t.Errorf("%d requests reached GitHub", g.count())
+	}
+}
+
+func TestBranchHeadSHA(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/git/ref/heads/release/v1.2", 200, map[string]any{"object": map[string]string{"sha": sha40}})
+	g.json("GET /repos/tehomio/lotan/git/ref/heads/odd", 200, map[string]any{"object": map[string]string{"sha": "not-a-sha"}})
+	g.json("GET /repos/tehomio/lotan/git/ref/heads/gone", 404, map[string]string{"message": "Not Found"})
+	c := newTestClient(t, g)
+
+	got, err := c.PullRequests().BranchHeadSHA(context.Background(), repoLotan, "release/v1.2")
+	if err != nil || got != sha40 {
+		t.Fatalf("BranchHeadSHA = %q, %v; want %s", got, err, sha40)
+	}
+	for _, branch := range []string{"odd", "gone"} {
+		if _, err := c.BranchHeadSHA(context.Background(), repoLotan, branch); err == nil {
+			t.Errorf("%s: a bad answer was accepted", branch)
+		}
+	}
+	before := g.count()
+	for _, branch := range []string{"", "-x", "a\nb", "a/../b", "a//b"} {
+		if _, err := c.BranchHeadSHA(context.Background(), repoLotan, branch); err == nil {
+			t.Errorf("branch %q was not refused", branch)
+		}
+	}
+	if g.count() != before {
+		t.Error("an invalid branch reached GitHub")
+	}
+}
+
+func TestListOpenPRsBaseSHAPrefersDetail(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls", 200, []any{pr(1, "a", sha('1'))})
+	g.json("GET /repos/tehomio/lotan/pulls/1", 200, map[string]any{"mergeable": true, "base": map[string]string{"ref": "main", "sha": sha('c')}})
+	g.json("GET /repos/tehomio/lotan/actions/runs", 200, map[string]any{"workflow_runs": []any{}})
+	g.json("GET /repos/tehomio/lotan/commits/{sha}/status", 200, map[string]any{"state": "pending", "statuses": []any{}})
+	prs, err := newTestClient(t, g).ListOpenPRs(context.Background(), repoLotan, nil, nil)
+	if err != nil || len(prs) != 1 || prs[0].BaseSHA != sha('c') {
+		t.Fatalf("prs=%+v err=%v; want the detail's base sha", prs, err)
 	}
 }
 

@@ -17,7 +17,45 @@
 // leaves the package.
 package supervisorforge
 
-import "context"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Sentinel errors of the branch-sync REST calls, shared by hubforge,
+// hubsupervisor and hubserver without an import cycle between them.
+var (
+	// ErrUpdateBranchConflict means the base branch cannot be merged into the
+	// pull request's branch without a conflict.
+	ErrUpdateBranchConflict = errors.New("supervisorforge: update-branch: merge conflict")
+	// ErrUpdateBranchHeadMismatch means the pull request's head moved past the
+	// expected head SHA, so nothing was updated.
+	ErrUpdateBranchHeadMismatch = errors.New("supervisorforge: update-branch: expected head SHA no longer matches")
+	// ErrRateLimited is matched, via errors.Is, by every *RateLimitError.
+	ErrRateLimited = errors.New("supervisorforge: forge rate limit reached")
+)
+
+// RateLimitError is a forge rate-limit answer. RetryAfter is how long to wait
+// before the next call.
+type RateLimitError struct {
+	RetryAfter time.Duration
+	Err        error
+}
+
+func (e *RateLimitError) Error() string {
+	if e.Err == nil {
+		return fmt.Sprintf("%v: retry after %s", ErrRateLimited, e.RetryAfter)
+	}
+	return fmt.Sprintf("%v: retry after %s: %v", ErrRateLimited, e.RetryAfter, e.Err)
+}
+
+// Unwrap is the underlying forge error, when there is one.
+func (e *RateLimitError) Unwrap() error { return e.Err }
+
+// Is makes errors.Is(err, ErrRateLimited) true for a *RateLimitError.
+func (e *RateLimitError) Is(target error) bool { return target == ErrRateLimited }
 
 // MergeMethod is how gh lands a pull request.
 type MergeMethod string
@@ -37,6 +75,8 @@ type PRSummary struct {
 	HeadRef string
 	BaseRef string
 	HeadSHA string
+	// BaseSHA is the head commit of BaseRef as the forge last reported it.
+	BaseSHA string
 	Title   string
 	Body    string
 	Author  string
