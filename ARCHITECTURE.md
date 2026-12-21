@@ -285,8 +285,8 @@ answer "where does X live?".
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
-| `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the `vault` flow (Vault self-renewal) and the release-train watcher on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors |
+| `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the `vault` flow (Vault self-renewal), the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
@@ -450,7 +450,10 @@ unavailable instead of running the agent unsandboxed.
   The only automatic merge request is `internal/update` asking
   auto-squash-merge on its own asset-update pull request.
 - Every hub merge passes the release-train gate in `internal/hubcloseout` and
-  names the reviewed head SHA.
+  names the reviewed head SHA; repositories default to `patch-only`,
+  `ReleaseTrainWatcher` returns a repo to `patch-only` silently on a `.0` tag
+  (audit + SSE, no approval card), and only an admin `override` merges a green,
+  clean held PR past the gate while keeping `patch-only`.
 - With `[server] enabled = true`, the thin supervisor runs no local flow and
   holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
   the deploy action backend and the flow host. A configured server forge wires

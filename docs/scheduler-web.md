@@ -172,7 +172,7 @@ git receives only the forge token (ambient `GH_TOKEN` and `GITHUB_TOKEN` are not
 forwarded to git).
 
 **Async PR closeout.** `POST /api/v1/repos/{repoId}/prs/{number}/closeout`
-passes the release-train gate, then answers `202` and runs in the background
+answers `202` (allowed in `patch-only`) and runs in the background
 over a detached, hookless mirror worktree, bounded to five minutes. The run
 refuses the default branch and a head that moved since the request, archives an
 active OpenSpec change Go-natively, merges `origin/<default>` without rebasing,
@@ -531,25 +531,34 @@ are admin-only, and a supervisor gets `403` there.
   "removeLabels"?,"note"?,"block"?,"release"?,"deps"?:[{"dependsOn","type"}]}`)
   and `POST .../beads/{beadId}/close` (`{"reason"}`).
 - `GET /api/v1/repos/{repoId}/prs`: the open pull requests, each with its
-  release-train `classification` (`patch-safe`, `capability` or `unknown`),
-  `mergeAllowed` and `blockedReason`.
-- `POST .../prs/{number}/merge` (`{"headSha","method"?,"beadId"?}`): merges at
-  the reviewed head (`409 head-moved` otherwise). A `release_hold`, or a
-  capability or unclassifiable change in `patch-only` mode, is refused with
-  `409 release-train-blocked`. `POST .../prs/{number}/closeout` passes the
-  same gate and starts the server closeout pass (`202`).
+  release-train `classification` (`patch-safe`, `release-patch`, `release-minor`,
+  `release-major`, `capability` or `unknown`), `mergeAllowed` and `blockedReason`.
+- `POST .../prs/{number}/merge` (`{"headSha","method"?,"beadId"?,"override"?}`):
+  merges at the reviewed head (`409 head-moved` otherwise). `patch-safe`,
+  `release-patch`, and `release-minor` PRs are allowed in `patch-only`; a
+  `release_hold`, or a `capability`, `release-major`, or `unknown` change in
+  `patch-only` mode, is refused with `409 release-train-blocked`. An admin may
+  pass `override: true` to merge a green, clean held PR while keeping the
+  repository in `patch-only` (refused under `release_hold`).
+- `POST .../prs/{number}/closeout` (`{"headSha"?}`): allowed in `patch-only`
+  (checks `headSha` if provided) and starts the server closeout pass (`202`).
+- `POST .../prs/{number}/update-branch` (`{"headSha"?}`): merges the base branch
+  into the PR branch (`202` accepted, `409 head-moved` or `409 merge-conflict`,
+  `429 rate-limited`, `502 forge-error`).
 - `POST /api/v1/clients/{clientId}/reset-branch` (`{"branch","reason",
   "baseRef"?,"override"?}`): relays `ResetBranch` to the client over its
   Connect stream. `baseRef` defaults to `origin/<default branch>`. Resets are
   counted per repository branch, and past `MaxBranchResets` (default 1) the
   route answers `409 reset-cap-reached`. Only an admin's `override` passes the
   cap.
-- `GET /api/v1/repos/{repoId}/release-train`: `mode` (`patch-only` or
+- `GET /api/v1/repos/{repoId}/release-train`: `mode` (`patch-only` by default, or
   `accepting-capabilities`), `lastMajorTag`, `deployHold`, `releaseHold`,
   `holdReason` and the `heldPrs`. *Human:* `POST .../release-train/open`
   opens the capability window and approves the pending release-train prompt.
   *Human:* `POST .../release-train/holds` (`{"deployHold"?,"releaseHold"?,
-  "patchOnly"?:true,"reason"?}`).
+  "patchOnly"?:true,"reason"?}`). When a new `.0` tag is published,
+  `ReleaseTrainWatcher` returns the repository to `patch-only` silently (writing
+  an audit row and emitting a `release-train` SSE event, with no approval card).
 - `POST /api/v1/repos/{repoId}/deploy` (`{"adapter","beadId"?,
   "changedFiles"?,"approvalId"?}`): runs a trusted adapter from the server's
   own config. A set `deploy_hold` is `409 deploy-hold`. A deploy that needs
@@ -776,7 +785,9 @@ action disabled.
 - **Tokens** (`/tokens`): lists worker and admin tokens (never a secret), mints
   one from a name, repositories (`owner/repo` list or `*`) and role, showing the
   raw secret once with a Copy button, and revokes one after a confirmation.
-- **Repository** (`/repos/{client}`), five tabs:
+- **Repository** (`/repos/{client}`), with `ReleaseTrainPanel` (showing
+  `patch-only` / `accepting-capabilities` mode, holds, `Open capability window`,
+  and held PRs with `Update branch` and admin `Merge` override) and six tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -799,6 +810,9 @@ action disabled.
     per-arm metrics, a cost against pass-rate Pareto chart and a
     candidate-vs-baseline comparison. Every call is a `GET`; nothing here starts
     a run.
+  - *Dependencies*: pending dependency-update pull requests (matched by
+    `[dependencies]` `authors` and `labels`), with `Update branch` and admin
+    `Merge` actions.
 
 ### Building and developing the dashboard
 
