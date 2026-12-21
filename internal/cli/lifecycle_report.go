@@ -109,6 +109,7 @@ func renderLifecycle(e *lifecycleconfig.Effective) string {
 	line("release", e.Release.Source, e.Release)
 	line("architecture", architectureSource(e.Architecture), e.Architecture)
 	line("ux", uxSource(e.UX), e.UX)
+	line("qa", qaSource(e.QA), e.QA)
 	out.WriteString("\n  package_owners:")
 	for _, owner := range e.PackageOwners {
 		line("  "+owner.Persona, owner.Source, owner)
@@ -143,6 +144,21 @@ func uxSource(u lifecycleconfig.UX) lifecycleconfig.Source {
 	for _, source := range []lifecycleconfig.Source{
 		u.Surface.Source, u.Paths.Source, u.Guidance.Source, u.PreviewCommand.Source,
 		u.PreviewURL.Source, u.VerifyCommand.Source, u.ScreenshotDir.Source,
+	} {
+		if layerRank[source] > layerRank[top] {
+			top = source
+		}
+	}
+	return top
+}
+
+// qaSource is the highest layer contributing any qa field, or core when none
+// is declared.
+func qaSource(q lifecycleconfig.QA) lifecycleconfig.Source {
+	top := lifecycleconfig.Core
+	for _, source := range []lifecycleconfig.Source{
+		q.Enabled.Source, q.Paths.Source, q.SetupCommand.Source, q.ProbeCommand.Source,
+		q.PreviewURL.Source, q.MaxProbes.Source, q.TimeoutSeconds.Source, q.Guidance.Source,
 	} {
 		if layerRank[source] > layerRank[top] {
 			top = source
