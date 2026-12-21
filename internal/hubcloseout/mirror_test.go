@@ -10,9 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/process"
@@ -468,5 +471,172 @@ func TestMirrorIgnoresAmbientGlobalGitConfig(t *testing.T) {
 		if got == "" {
 			t.Errorf("%s: origin/main not mirrored", round)
 		}
+	}
+}
+
+// acquireTimeout bounds every wait in the AcquireWorktree tests: a lock that
+// is never released fails the test instead of hanging the run.
+const acquireTimeout = 10 * time.Second
+
+// lockRunner answers every git argv with success and touches no disk except
+// creating a clone's target, so the lock test runs zero real git. It counts
+// the commands that enter the mirror (clone, fetch, set-url, config, worktree
+// add) and records one as a violation when a holder is active.
+type lockRunner struct {
+	holders    *atomic.Int32
+	violations atomic.Int32
+	calls      atomic.Int64
+}
+
+func (r *lockRunner) Run(argv []string, _ process.Options) (process.CommandResult, error) {
+	r.calls.Add(1)
+	if r.holders.Load() > 0 && entersMirror(argv) {
+		r.violations.Add(1)
+	}
+	if len(argv) > 1 && argv[1] == "clone" {
+		if err := os.MkdirAll(argv[len(argv)-1], 0o750); err != nil {
+			return process.CommandResult{}, err
+		}
+	}
+	return process.CommandResult{}, nil
+}
+
+// entersMirror reports whether argv is a command only a session that holds
+// the repo lock may run: the mirror sync or a worktree add.
+func entersMirror(argv []string) bool {
+	for i, a := range argv {
+		switch a {
+		case "clone", "fetch", "set-url", "config":
+			return true
+		case "add":
+			if i > 0 && argv[i-1] == "worktree" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TestAcquireWorktreeHoldsTheRepoLockUntilClose: no second AcquireWorktree on
+// the same repo enters the mirror until the first ManagedWorktree is closed.
+// Sessions hold between acquire and Close, yield while holding, and any
+// mirror-entering command that runs while a holder is active is a violation.
+func TestAcquireWorktreeHoldsTheRepoLockUntilClose(t *testing.T) {
+	repo := hubstore.Repo{HubRepoID: "repo-lock", GitRemoteURL: "https://forge.example.com/acme/widget.git"}
+	var holders, maxHolders atomic.Int32
+	runner := &lockRunner{holders: &holders}
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors"), Runner: runner}
+
+	const sessions = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, sessions)
+	for range sessions {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
+			if err != nil {
+				errs <- err
+				return
+			}
+			n := holders.Add(1)
+			for {
+				m := maxHolders.Load()
+				if n <= m || maxHolders.CompareAndSwap(m, n) {
+					break
+				}
+			}
+			for range 3 {
+				runtime.Gosched()
+			}
+			// Leave the holder window before Close releases the lock, so a
+			// correct next holder never overlaps this count.
+			holders.Add(-1)
+			if err := w.Close(); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("session failed: %v", err)
+	}
+	if got := maxHolders.Load(); got != 1 {
+		t.Errorf("max concurrent holders = %d, want 1", got)
+	}
+	if got := runner.violations.Load(); got != 0 {
+		t.Errorf("%d mirror-entering git commands ran while a holder was active", got)
+	}
+	if runner.calls.Load() == 0 {
+		t.Fatal("the in-memory runner saw no git commands")
+	}
+}
+
+func TestAcquireWorktreeCloseIsIdempotentAndRemovesTheTree(t *testing.T) {
+	_, _, repo := archiveUpstream(t)
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	w, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := w.Dir()
+	if _, err := os.Stat(filepath.Join(dir, "feature.txt")); err != nil {
+		t.Fatalf("worktree not checked out: %v", err)
+	}
+	if head, err := w.Head(); err != nil || head == "" {
+		t.Fatalf("Head = %q, %v", head, err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("worktree %s still exists after Close", dir)
+	}
+	// The mutex was released exactly once: a new acquire succeeds at once.
+	done := make(chan error, 1)
+	go func() {
+		w2, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
+		if err == nil {
+			err = w2.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("re-acquire after Close: %v", err)
+		}
+	case <-time.After(acquireTimeout):
+		t.Fatal("mutex still held after Close")
+	}
+}
+
+func TestAcquireWorktreeFailureReleasesTheLockAndLeavesNothingOnDisk(t *testing.T) {
+	_, _, repo := archiveUpstream(t)
+	dir := filepath.Join(t.TempDir(), "mirrors")
+	mirrors := &Mirrors{Dir: dir}
+	if _, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/no-such-branch"); err == nil {
+		t.Fatal("a worktree of a missing ref was opened")
+	}
+	if _, err := mirrors.AcquireWorktree(context.Background(), repo, "-bad"); err == nil {
+		t.Fatal("an option-like ref was accepted")
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(dir, "worktree-*"))
+	if len(leftovers) != 0 {
+		t.Errorf("worktree directories left behind: %v", leftovers)
+	}
+	done := make(chan error, 1)
+	go func() { done <- mirrors.With(repo, func(string, process.Runner) error { return nil }) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("mirror unusable after a failed acquire: %v", err)
+		}
+	case <-time.After(acquireTimeout):
+		t.Fatal("the repo mutex leaked from a failed AcquireWorktree")
 	}
 }
