@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1192,4 +1193,223 @@ func TestITCond06TrackerIdentityDurabilityGate(t *testing.T) {
 	dolt(map[string]any{"mode": "embedded", "running": true}, 0)
 	doc, code = claim()
 	halted("contradicting home-local identity", doc, code, "identity-invalid", nil)
+}
+
+// ---- IT-COND-07 --------------------------------------------------------------
+
+// condDiskTick is `lotan --json tick` with the rejections the disk hold shows
+// up as.
+type condDiskTick struct {
+	condTick
+	Rejections []struct {
+		Bead   string `json:"bead"`
+		Reason string `json:"reason"`
+	} `json:"rejections"`
+}
+
+// held reports whether the tick rejected bead for a disk hold.
+func (c condDiskTick) held(bead string) bool {
+	return slices.ContainsFunc(c.Rejections, func(r struct {
+		Bead   string `json:"bead"`
+		Reason string `json:"reason"`
+	}) bool {
+		return r.Bead == bead && strings.Contains(r.Reason, "disk hold")
+	})
+}
+
+// diskTick runs one `lotan --json tick` that must exit clean with no errors.
+func (w *condWorld) diskTick(t testing.TB) condDiskTick {
+	t.Helper()
+	res := w.must(t, 0, "--json", "tick")
+	var rep condDiskTick
+	if err := json.Unmarshal([]byte(res.Stdout), &rep); err != nil {
+		t.Fatalf("tick report is not JSON: %v\n%s", err, res.Stdout)
+	}
+	if len(rep.Errors) > 0 {
+		t.Fatalf("tick reported errors: %q (actions: %s)", rep.Errors, rep.kinds())
+	}
+	return rep
+}
+
+// setDiskConfig replaces the [disk] table at the end of the home-local config
+// the world was built with (condOpts.extra put it last) before the next tick.
+func (w *condWorld) setDiskConfig(t testing.TB, disk string) {
+	t.Helper()
+	path := w.Getenv("LOTAN_CONFIG")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _, ok := strings.Cut(string(b), "[disk]")
+	if !ok {
+		t.Fatalf("%s has no [disk] table to replace", path)
+	}
+	writeFile(t, path, head+disk, 0o600)
+}
+
+// diskStatus is the disk object of `lotan --json status`.
+type diskStatus struct {
+	HoldActive   bool `json:"hold_active"`
+	HardPressure bool `json:"hard_pressure"`
+	Mounts       []struct {
+		AvailBytes uint64 `json:"avail_bytes"`
+	} `json:"mounts"`
+}
+
+func (w *condWorld) diskStatus(t testing.TB) diskStatus {
+	t.Helper()
+	var st struct {
+		Disk diskStatus `json:"disk"`
+	}
+	if err := json.Unmarshal([]byte(w.must(t, 0, "--json", "status").Stdout), &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Disk
+}
+
+func TestITCond07DiskHoldReclaimsFirstAndSparesLivePane(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:        "IT-COND-07",
+		Boundary:  "conductor",
+		Invariant: "resilience:disk-hold-spares-live-pane",
+	})
+	w := newCondWorld(t, ctx, condOpts{
+		beads: []BdBead{
+			condBead("live-1", "A pane that must outlive the disk hold", "task", ""),
+			condBead("held-1", "A bead the disk hold keeps waiting", "task", ""),
+		},
+		worker: "harness = \"generic\"\ncommand = [\"/bin/sh\", \"-c\", \"exec sleep 600\"]",
+		extra:  thrDiskConfig(nil),
+	})
+	if err := os.MkdirAll(filepath.Join(w.Home, "disk-tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. With every floor off the host's real disk can hold nothing: the first
+	// tick spawns live-1, whose pane then runs for the whole scenario.
+	w.must(t, 0, "drain", "add", "live-1")
+	if first := w.diskTick(t); !first.has("spawned", "live-1", "") || first.has("disk-hold-entered", "", "") {
+		t.Fatalf("first tick: %s, want live-1 spawned and no disk hold", first.kinds())
+	}
+	WaitFor(t, condTickTimeout, "live-1's worker to start", func() bool {
+		return condCount(w.journal(t, "live-1"), "worker.started") == 1
+	})
+	started, _ := condFind(w.journal(t, "live-1"), "worker.started")
+	pane := int(started.Data["pid"].(float64))
+	requireSpared := func(when string) {
+		t.Helper()
+		if !groupAlive(pane) {
+			t.Fatalf("live-1's pane (pid %d) was killed %s", pane, when)
+		}
+		evs := w.journal(t, "live-1")
+		for _, banned := range []string{"run.lost", "run.revived", "run.released", "run.parked"} {
+			if condCount(evs, banned) != 0 {
+				t.Fatalf("live-1 recorded %s %s: %v", banned, when, condNames(evs))
+			}
+		}
+	}
+
+	// 2. The hard floor now sits far above any disk. Ambient caches hold
+	// something the emergency pass can free, and a second bead is waiting.
+	lintCache := filepath.Join(w.Home, ".cache", "golangci-lint")
+	lintFiles := thrSeedShardCache(t, lintCache, 6, 2000)
+	w.setDiskConfig(t, thrDiskConfig(map[string]string{
+		"recovery_hysteresis_inode_percent": "0",
+		"soft_min_free_gib":                 "2000000000.0",
+		"hard_min_free_gib":                 "1000000000.0",
+	}))
+	w.must(t, 0, "drain", "add", "held-1")
+	entered := w.diskTick(t)
+	reclaimedAt, enteredAt := -1, -1
+	for i, a := range entered.Actions {
+		switch a.Kind {
+		case "disk-reclaimed":
+			reclaimedAt = i
+			if !strings.Contains(a.Detail, "hard reclaim freed") {
+				t.Errorf("disk-reclaimed detail = %q, want a hard-tier reclaim", a.Detail)
+			}
+		case "disk-hold-entered":
+			enteredAt = i
+		}
+	}
+	if reclaimedAt < 0 || enteredAt < 0 || reclaimedAt > enteredAt {
+		t.Fatalf("tick actions = %s, want the emergency reclaim reported before the hold is entered", entered.kinds())
+	}
+	for _, p := range lintFiles {
+		if thrExists(p) {
+			t.Errorf("%s survived the emergency reclaim", p)
+		}
+	}
+	if !entered.held("held-1") || entered.has("spawned", "held-1", "") || w.claimCalls("held-1") != 0 {
+		t.Fatalf("held-1 under a disk hold: rejections %+v, actions %s, claims %d; want it held, not claimed", entered.Rejections, entered.kinds(), w.claimCalls("held-1"))
+	}
+	requireSpared("when the hold was entered")
+	if ev, ok := condFind(w.journal(t, "_scheduler"), "disk.hold_entered"); !ok || condCount(w.journal(t, "_scheduler"), "disk.hold_entered") != 1 || condStr(ev, "tier") != "hard" {
+		t.Fatalf("scheduler journal = %v, want one disk.hold_entered of tier hard", condNames(w.journal(t, "_scheduler")))
+	}
+	if ds := w.diskStatus(t); !ds.HoldActive || !ds.HardPressure {
+		t.Fatalf("status disk = %+v, want the hold and hard pressure reported", ds)
+	}
+	if out := w.must(t, 0, "status").Stdout; !strings.Contains(out, "disk:") || !strings.Contains(strings.ToLower(out), "hold") {
+		t.Fatalf("status has no disk hold line:\n%s", out)
+	}
+
+	// 3. The hold persists across ticks without another transition, and the
+	// pane is still left alone.
+	again := w.diskTick(t)
+	if !again.held("held-1") || again.has("disk-hold-entered", "", "") || w.claimCalls("held-1") != 0 {
+		t.Fatalf("second held tick: rejections %+v, actions %s; want the same hold, no new transition", again.Rejections, again.kinds())
+	}
+	if n := condCount(w.journal(t, "_scheduler"), "disk.hold_entered"); n != 1 {
+		t.Fatalf("disk.hold_entered journaled %d times, want once per hold", n)
+	}
+	requireSpared("while the hold persisted")
+
+	// 4. Free space is at A. A hard floor of 0.9A with a 0.2A hysteresis is
+	// recovered (A >= 0.9A) but not past hysteresis (A < 1.1A): the hold stays.
+	var avail uint64
+	for i, m := range w.diskStatus(t).Mounts {
+		if i == 0 || m.AvailBytes < avail {
+			avail = m.AvailBytes
+		}
+	}
+	if avail < 1<<28 {
+		t.Skipf("only %d bytes free on the scenario's filesystem; too little to place the hysteresis band", avail)
+	}
+	gib := func(frac float64) string {
+		return strconv.FormatFloat(math.Floor(frac*float64(avail)/(1<<30)*1e6)/1e6, 'f', 6, 64)
+	}
+	band := func(hysteresis float64) string {
+		return thrDiskConfig(map[string]string{
+			"recovery_hysteresis_inode_percent": "0",
+			"soft_min_free_gib":                 gib(2),
+			"hard_min_free_gib":                 gib(0.9),
+			"recovery_hysteresis_gib":           gib(hysteresis),
+		})
+	}
+	w.setDiskConfig(t, band(0.2))
+	inBand := w.diskTick(t)
+	if !inBand.held("held-1") || inBand.has("disk-hold-cleared", "", "") || w.claimCalls("held-1") != 0 {
+		t.Fatalf("tick inside the hysteresis band: rejections %+v, actions %s; want the hold kept", inBand.Rejections, inBand.kinds())
+	}
+	if n := condCount(w.journal(t, "_scheduler"), "disk.hold_cleared"); n != 0 {
+		t.Fatalf("disk.hold_cleared journaled %d times inside the hysteresis band", n)
+	}
+	requireSpared("inside the hysteresis band")
+
+	// 5. With the hysteresis down to 0.05A, free space is past floor plus
+	// hysteresis: the hold clears and the waiting bead spawns in that tick.
+	w.setDiskConfig(t, band(0.05))
+	cleared := w.diskTick(t)
+	if !cleared.has("disk-hold-cleared", "", "") || !cleared.has("spawned", "held-1", "") {
+		t.Fatalf("tick past the hysteresis: %s, want the hold cleared and held-1 spawned", cleared.kinds())
+	}
+	if n := condCount(w.journal(t, "_scheduler"), "disk.hold_cleared"); n != 1 {
+		t.Fatalf("disk.hold_cleared journaled %d times, want once", n)
+	}
+	if ds := w.diskStatus(t); ds.HoldActive {
+		t.Fatalf("status disk = %+v after the hold cleared, want no hold", ds)
+	}
+	requireSpared("when the hold cleared")
 }

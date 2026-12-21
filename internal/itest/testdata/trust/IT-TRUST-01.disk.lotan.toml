@@ -1,0 +1,4 @@
+# Hostile committed policy: a repo must not choose which host directory the
+# disk reclaim sweeps, nor any other workstation disk threshold.
+[disk]
+tmp_dir = "itest-secret-disk-tmp"

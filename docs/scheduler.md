@@ -538,6 +538,101 @@ sweep printed it (`refs/lotan/reaped/<branch>`, legacy `refs/shachar/reaped/<bra
 or `.../detached/<dir>`),
 before the retention ends; after that the commit lives only until `git gc`.
 
+## Disk space management
+
+Long-running fleets fill the workstation disk with build trees, toolchain caches
+and old run state. The disk hygiene pass (`internal/disk`) bounds them and, when
+a filesystem still runs short, holds new work instead of killing running work.
+
+**The loop pass.** Tick phase 10.6 (`internal/scheduler/disk.go`) runs after the
+worktree sweep (10.5) and before spawn (11) whenever `[disk] enabled` is true
+(the default). It probes free bytes and free inodes with `statfs` on the
+filesystems of the worktree root, the state dir, the cache dir and `[disk]
+tmp_dir` (one probe per device; a filesystem that reports no inodes, such as
+tmpfs, is judged on bytes only), reclaims, probes again, and writes
+`<state dir>/disk-state.json` (mode `0600`). Reclaim runs in this order: the
+worktree sweep, the idle-worktree artifact strip, the ambient caches, archive
+retention, the bench store, the `/tmp` sweep and Git maintenance. It is due on a
+soft or hard shortfall and otherwise every `hygiene_interval_minutes`.
+
+- **Soft shortfall** (below `soft_min_free_gib`, `soft_min_free_percent` or
+  `soft_min_free_inode_percent`): reclaim, and keep admitting spawns.
+- **Hard shortfall** (below the `hard_min_free_*` floors): emergency reclaim
+  first (`go clean -cache`, `uv cache clean` and `npm cache clean --force` when
+  installed, the golangci-lint cache and aged `~/.cargo/registry/{cache,src}`
+  entries; `~/.cargo/credentials*`, `config.toml` and `bin/` are never
+  touched). If a filesystem is still below its hard floor afterwards the loop
+  holds: new spawns, research dispatches and hub-worker leases are rejected with
+  a `disk hold` reason, the tick reports `disk-hold-entered`, the scheduler
+  journals `disk.hold_entered` once, and the supervisor status collector raises
+  `status:disk:<repo>` once per episode. No running worker is stopped, parked or
+  signalled.
+- **Recovery** needs free space of at least the hard floor plus
+  `recovery_hysteresis_gib` (and, with inodes measured, the inode floor plus
+  `recovery_hysteresis_inode_percent`). The hysteresis is clamped on small
+  volumes to the gap between the soft and hard floors. The tick then reports
+  `disk-hold-cleared` and journals `disk.hold_cleared`; a loop that restarts
+  during a hold inherits it from `disk-state.json` without a second
+  `disk.hold_entered`.
+
+Ambient caches are bounded to a 75% low watermark once one passes its cap (or
+holds entries older than `cache_max_age_days`): `GOCACHE` (`$GOCACHE` or
+`~/.cache/go-build`) loses its oldest-modified files inside the `00/`..`ff/`
+shard directories and never `trim.txt`, `testexpire.txt`, locks or symlinks;
+`golangci-lint`, `uv` and `npm` are trimmed the same way (`uv cache prune`
+first). `~/.cargo` is left to Cargo outside the hard floor. Trimming is
+serialized host-wide by `~/.lotan/disk-gc.lock`: a scheduled pass that finds it
+held skips, a manual or emergency pass waits. The artifact strip removes the
+gitignored `[worktree] artifact_dirs` (nested at any depth) from linked
+worktrees that no live run owns (parked or archived runs, dead workers, trees in
+their closed-bead grace); a tree with a process in it is skipped, and a
+directory is kept when it is not gitignored or `git ls-files` lists anything in
+it (a force-added file).
+
+**`[disk]` configuration.** The `[disk]` table is local-only: a committed
+`.agents/lotan.toml` that carries any `disk.*` key is refused before decode
+(exit 2, naming the key and the home-local file, never the value). The keys and
+defaults are:
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` | Gates the loop pass and the hold |
+| `hygiene_interval_minutes` | `15` | Scheduled reclaim interval |
+| `soft_min_free_gib` / `_percent` / `_inode_percent` | `30` / `15` / `10` | `0` turns a floor off; the effective byte floor is the smaller positive of the GiB and percent values |
+| `hard_min_free_gib` / `_percent` / `_inode_percent` | `15` / `5` / `5` | Must not exceed the matching soft floor |
+| `recovery_hysteresis_gib` / `_inode_percent` | `2` / `1` | Margin above the hard floor before a hold clears |
+| `cache_max_age_days` | `14` | `0` turns age eviction off |
+| `gocache_max_gib`, `golangci_lint_cache_max_gib`, `uv_cache_max_gib`, `npm_cache_max_gib` | `10`, `2`, `5`, `2` | `0` turns a cap off |
+| `archive_max_days`, `archive_max_gib` | `30`, `2` | Archive retention; an archive whose `summary.json` names a worktree still on disk is kept |
+| `bench_max_runs`, `bench_max_days`, `bench_max_gib` | `50`, `30`, `1` | `bench.sqlite` pruning; `running` benchmarks are never deleted and `VACUUM` waits for space |
+| `git_maintenance_enabled`, `git_maintenance_interval_hours` | `true`, `24` | Serialized `git maintenance run --auto` (never `--prune=now`) |
+| `tmp_dir`, `tmp_min_age_minutes` | `""` (the system temp dir), `120` | The `/tmp` sweep shared with `[supervisor.host_hygiene]` |
+
+Two committable `[worktree]` keys steer the strip: `strip_artifacts_enabled`
+(default `true`) and `artifact_dirs` (default `target`, `node_modules`, `.venv`,
+`.gradle`, `dist`, `build`, `.next`, `.nuxt`, `__pycache__`, `.pytest_cache`,
+`.mypy_cache`, `.ruff_cache`; plain names only, no separators, globs, `.`, `..`
+or `.git`). `sweep_grace_days` now defaults to `1`.
+
+**`lotan disk` and `lotan disk gc`.**
+
+- `lotan disk [--json]` reports the monitored filesystems, the hold state and the
+  bytes held per category (worktrees, artifacts, caches, archive, bench, `/tmp`).
+  It is read-only and prints `lotan.disk/v1` with `--json`.
+- `lotan disk gc [--json]` plans reclaim and changes nothing.
+  `lotan disk gc --apply [--json]` reclaims now under the host lock, escalating
+  to the emergency pass at the hard floor, records the pass in
+  `disk-state.json`, and exits 2 if any reclaim action failed (the report is
+  still printed). It prints `lotan.disk.gc/v1` with `--json`. Unlike the loop
+  pass it also runs the worktree sweep itself.
+- `lotan status` carries a `disk:` line (free space per filesystem, led by a soft
+  warning or the active hold) and, with `--json`, a `disk` object built from
+  `statfs` and `disk-state.json` without walking any directory.
+
+The OTLP gauges `lotan.host.disk.{available_bytes,total_bytes,free_inodes,total_inodes,hold}`
+(per `lotan.disk.mount`) and the counters `lotan.disk.reclaimed_bytes` and
+`lotan.disk.reclaim_runs` report the pass.
+
 ## Hub server (`lotan-server`)
 
 `lotan-server` (`cmd/lotan-server`) is the hub that lotan loops
@@ -593,7 +688,7 @@ The scheduler is documented in focused pages so each page stays easy to read. lo
 
 ## Preserved section anchors
 
-`internal/scheduler`'s tick includes usage-throttle phase 0.5 (subscription billing mode only), park phase 3.5 (`parkRuns`, which culls blocked and exhausted runs' panes, flags human-gated parks, posts the blocker comment and feeds the conductor's home-pane alert; see [Blocked runs](#blocked-runs)), the worktree sweep phase 10.5 (`sweepWorktrees`, run after reap in `tick.go`; see [Worktree lifecycle](#worktree-lifecycle)) and the interval tracker commit 13b (`trackerphase.go`, run after `refreshCheckouts` in `tick.go`; see the [`[tracker]` config](./scheduler-configuration-zellij-1.md#tracker)), and `internal/terminate` adds a pid tie check — see [Package behaviour notes](./scheduler-package-notes.md#internalterminate). Existing links to scheduler section anchors remain valid here; follow the linked reference for the full section.
+`internal/scheduler`'s tick includes usage-throttle phase 0.5 (subscription billing mode only), park phase 3.5 (`parkRuns`, which culls blocked and exhausted runs' panes, flags human-gated parks, posts the blocker comment and feeds the conductor's home-pane alert; see [Blocked runs](#blocked-runs)), the worktree sweep phase 10.5 (`sweepWorktrees`, run after reap in `tick.go`; see [Worktree lifecycle](#worktree-lifecycle)), the disk hygiene phase 10.6 (`checkDisk`; see [Disk space management](#disk-space-management)) and the interval tracker commit 13b (`trackerphase.go`, run after `refreshCheckouts` in `tick.go`; see the [`[tracker]` config](./scheduler-configuration-zellij-1.md#tracker)), and `internal/terminate` adds a pid tie check — see [Package behaviour notes](./scheduler-package-notes.md#internalterminate). Existing links to scheduler section anchors remain valid here; follow the linked reference for the full section.
 
 <a id="adopt-and-revive"></a> [Adopt and revive](././scheduler-pane-state-1.md#adopt-and-revive)
 <a id="and-once-somebody-has-dealt-with-it-from-anywhere"></a> [And once somebody has dealt with it from anywhere](././scheduler-input-failures-1.md#exhausted-runs)

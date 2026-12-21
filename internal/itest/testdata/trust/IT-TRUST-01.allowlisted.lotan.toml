@@ -1,2 +1,6 @@
 [stall]
 grace_seconds = 777
+
+[worktree]
+strip_artifacts_enabled = false
+artifact_dirs = ["target", "out"]

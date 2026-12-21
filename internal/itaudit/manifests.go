@@ -726,7 +726,7 @@ var repoManifest = Manifest{
 		"compact":               "unit-only:session compaction; internal/cli compact_cmd_test.go",
 		"config":                "it:IT-TRUST-01,IT-TRUST-02",
 		"context":               coverOffline,
-		"disk":                  "unit-only:disk report and reclaim verb; internal/cli disk_cmd_test.go (IT-THR-05 covers it end to end once T10 lands)",
+		"disk":                  "it:IT-THR-05",
 		"done":                  "it:IT-COND-01",
 		"down":                  "it:IT-ISO-03",
 		"drain":                 "it:IT-HUB-03,IT-ISO-03",
