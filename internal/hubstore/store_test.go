@@ -36,7 +36,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_pr_sync_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -78,6 +78,7 @@ func runContract(t *testing.T, open backend) {
 		"approval first decision wins":           testApprovals,
 		"audit append and filter order":          testAudit,
 		"release train upsert and read":          testReleaseTrain,
+		"pr sync state":                          testPRSyncState,
 		"reset counters":                         testCounters,
 		"vault lease accessor lifecycle":         testVaultLeases,
 	} {
@@ -767,7 +768,7 @@ func testReleaseTrain(t *testing.T, s Store) {
 	if err := s.UpsertReleaseTrain(ctx, ReleaseTrain{HubRepoID: "o/r", UpdatedAt: t0}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.GetReleaseTrain(ctx, "o/r"); err != nil || got.Mode != ModeAcceptingCapabilities || got.DeployHold {
+	if got, err := s.GetReleaseTrain(ctx, "o/r"); err != nil || got.Mode != ModePatchOnly || got.DeployHold {
 		t.Fatalf("default release train = %+v, %v", got, err)
 	}
 	want := ReleaseTrain{HubRepoID: "o/r", Mode: ModePatchOnly, LastMajorTag: "v2.0.0", DeployHold: true, ReleaseHold: true,
@@ -919,5 +920,149 @@ VALUES ('t2', 'bad', ?, 'supervisor', '[]', 'db', ?)`, HashToken("bad"), formatT
 			t.Fatalf("open #%d: unique(name) lost in rebuild: %v", i, err)
 		}
 		_ = s.Close()
+	}
+}
+
+func testPRSyncState(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	mustRepo(t, s, "o/keep")
+	if _, err := s.GetPRSyncState(ctx, "o/r", 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetPRSyncState before write = %v", err)
+	}
+	if err := s.UpsertPRSyncState(ctx, PRSyncState{HubRepoID: "ghost", PRNumber: 1, Status: PRSyncSynced, LastAttemptAt: t0}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("upsert for unknown repo = %v", err)
+	}
+	if err := s.UpsertPRSyncState(ctx, PRSyncState{HubRepoID: "o/r", PRNumber: 1, Status: "bogus", LastAttemptAt: t0}); err == nil {
+		t.Fatal("invalid status accepted")
+	}
+
+	synced := t0.Add(time.Minute)
+	first := PRSyncState{HubRepoID: "o/r", PRNumber: 7, HeadSHA: "h1", BaseSHA: "b1", Status: PRSyncSynced,
+		LastAttemptAt: synced, LastSyncedAt: &synced}
+	if err := s.UpsertPRSyncState(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetPRSyncState(ctx, "o/r", 7); err != nil || !reflect.DeepEqual(got, first) {
+		t.Fatalf("pr sync state = %+v, %v; want %+v", got, err, first)
+	}
+	// Upsert replaces; a never-synced row round-trips a nil LastSyncedAt.
+	second := PRSyncState{HubRepoID: "o/r", PRNumber: 7, HeadSHA: "h2", BaseSHA: "b2", Status: PRSyncConflict,
+		ErrorMessage: "conflict in a.go", ConflictNotified: "h2", LastAttemptAt: t0.Add(2 * time.Minute)}
+	if err := s.UpsertPRSyncState(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetPRSyncState(ctx, "o/r", 7); err != nil || !reflect.DeepEqual(got, second) {
+		t.Fatalf("replaced pr sync state = %+v, %v; want %+v", got, err, second)
+	}
+	for _, n := range []int{3, 12} {
+		if err := s.UpsertPRSyncState(ctx, PRSyncState{HubRepoID: "o/r", PRNumber: n, Status: PRSyncFailed, LastAttemptAt: t0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.UpsertPRSyncState(ctx, PRSyncState{HubRepoID: "o/keep", PRNumber: 3, Status: PRSyncSynced, LastAttemptAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	prNumbers := func(repo string) []int {
+		t.Helper()
+		list, err := s.ListPRSyncStates(ctx, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []int
+		for _, st := range list {
+			out = append(out, st.PRNumber)
+		}
+		return out
+	}
+	if got, want := prNumbers("o/r"), []int{3, 7, 12}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListPRSyncStates = %v, want %v", got, want)
+	}
+
+	if err := s.DeletePRSyncState(ctx, "o/r", 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeletePRSyncState(ctx, "o/r", 3); err != nil {
+		t.Fatalf("deleting an absent row = %v", err)
+	}
+	if got, want := prNumbers("o/r"), []int{7, 12}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after delete = %v, want %v", got, want)
+	}
+
+	if err := s.PrunePRSyncStates(ctx, "o/r", []int{12, 99}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := prNumbers("o/r"), []int{12}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after prune = %v, want %v", got, want)
+	}
+	if got := prNumbers("o/keep"); !reflect.DeepEqual(got, []int{3}) {
+		t.Fatalf("prune touched another repo: %v", got)
+	}
+	if err := s.PrunePRSyncStates(ctx, "o/r", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := prNumbers("o/r"); len(got) != 0 {
+		t.Fatalf("prune with no keepers left %v", got)
+	}
+
+	if err := s.DeleteRepo(ctx, "o/keep"); err != nil {
+		t.Fatal(err)
+	}
+	if got := prNumbers("o/keep"); len(got) != 0 {
+		t.Fatalf("pr sync state survived repo delete: %v", got)
+	}
+}
+
+// TestMigrateV2ToV3PreservesReleaseTrain upgrades a store frozen at schema v2
+// that holds an accepting-capabilities release-train row, then verifies the
+// row survived verbatim, new rows default to patch-only and the PR sync table
+// exists.
+func TestMigrateV2ToV3PreservesReleaseTrain(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dialect{}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:2] {
+		if err := applyMigration(ctx, db, d, m, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"o/old", "o/new"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
+VALUES (?, 'h', 1, 'd', ?)`, id, formatTime(t0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_release_train (hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason, prompt_approval_id, updated_by, updated_at)
+VALUES ('o/old', 'accepting-capabilities', 'v1.0.0', 1, 1, 'window', 'A1', 'ops', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	s, err := Open(ctx, Config{DSN: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	want := ReleaseTrain{HubRepoID: "o/old", Mode: ModeAcceptingCapabilities, LastMajorTag: "v1.0.0", DeployHold: true,
+		ReleaseHold: true, HoldReason: "window", PromptApprovalID: "A1", UpdatedBy: "ops", UpdatedAt: t0}
+	if got, err := s.GetReleaseTrain(ctx, "o/old"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("upgraded release train = %+v, %v; want %+v", got, err, want)
+	}
+	// A row inserted without a mode takes the new column default.
+	if _, err := s.(*sqlStore).db.ExecContext(ctx, `INSERT INTO hub_release_train (hub_repo_id, updated_at) VALUES ('o/new', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetReleaseTrain(ctx, "o/new"); err != nil || got.Mode != ModePatchOnly {
+		t.Fatalf("defaulted release train = %+v, %v", got, err)
+	}
+	if err := s.UpsertPRSyncState(ctx, PRSyncState{HubRepoID: "o/old", PRNumber: 1, Status: PRSyncSynced, LastAttemptAt: t0}); err != nil {
+		t.Fatalf("hub_pr_sync_state missing after upgrade: %v", err)
 	}
 }
