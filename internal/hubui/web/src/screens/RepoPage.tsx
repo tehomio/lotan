@@ -295,7 +295,14 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
   const depCount = rt.train?.dependencyPrs?.length ?? 0;
   useEffect(() => {
     // On a narrow screen the tab strip scrolls: keep the current tab (and its badge) in view.
-    navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    // Scroll only the strip; scrollIntoView would also scroll the page and hide the heading.
+    const nav = navRef.current;
+    const current = nav?.querySelector('[aria-current="page"]');
+    if (!nav || !current) return;
+    const strip = nav.getBoundingClientRect();
+    const item = current.getBoundingClientRect();
+    if (item.left < strip.left) nav.scrollLeft -= strip.left - item.left;
+    else if (item.right > strip.right) nav.scrollLeft += item.right - strip.right;
   }, [clientId, tab, depCount]);
   const retryTrain = () => void rt.reload();
   const live = isLive(client);

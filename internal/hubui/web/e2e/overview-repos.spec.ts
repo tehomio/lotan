@@ -644,6 +644,8 @@ test.describe("repository", () => {
     const blocked = held.nth(1).getByRole("button", { name: "Merge #52" });
     await expect(blocked).toBeDisabled();
     await expect(blocked).toHaveAccessibleDescription("Merge unavailable: required checks are still pending.");
+    // Keeping the current tab in view scrolls only the tab strip, never the page past the heading.
+    expect(await page.evaluate(() => window.scrollY), "landing does not scroll the page").toBe(0);
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "repo-release-train-held");
     await snap(page, testInfo, "repo-release-train-held");
@@ -657,6 +659,13 @@ test.describe("repository", () => {
     const dialog = page.getByRole("alertdialog", { name: "Merge #51?" });
     await expect(dialog).toContainText("5a1b2c3");
     await expect(dialog).toContainText("one-off human override");
+    // Focus opens on the safe choice and Tab stays inside the dialog.
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name: "Merge pull request" })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(cancel).toBeFocused();
     await expectAccessible(page, testInfo, "repo-release-train-merge-dialog");
     await snapViewport(page, testInfo, "repo-release-train-merge-dialog");
     await page.keyboard.press("Escape");
@@ -679,6 +688,13 @@ test.describe("repository", () => {
     const tab = page.getByRole("navigation", { name: "Repository sections" }).getByRole("link", { name: /Dependencies/ });
     await expect(tab).toHaveAttribute("aria-current", "page");
     await expect(tab).toContainText("4");
+    // The tab strip scrolls sideways on a phone: the current tab and its badge stay inside it.
+    const clipped = await tab.evaluate((el) => {
+      const strip = el.closest("nav")!.getBoundingClientRect();
+      const item = el.getBoundingClientRect();
+      return Math.max(0, strip.left - item.left, item.right - strip.right);
+    });
+    expect(clipped, "current tab is not clipped by the tab strip").toBeLessThanOrEqual(1);
     const rows = page.getByRole("list", { name: /Pending dependency updates/ }).getByRole("listitem");
     await expect(rows).toHaveCount(4);
     await expect(rows.nth(0)).toContainText("major");
@@ -691,6 +707,7 @@ test.describe("repository", () => {
     await expect(rows.nth(2)).toContainText("Merge conflict");
     await expect(rows.nth(3)).toContainText("patch");
     await expect(rows.nth(3)).toContainText("Behind main");
+    expect(await page.evaluate(() => window.scrollY), "landing does not scroll the page").toBe(0);
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "repo-dependencies");
     await snap(page, testInfo, "repo-dependencies");
