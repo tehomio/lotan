@@ -223,6 +223,8 @@ which journals the agent's lifetime and forwards signals.
   runs git with hooks disabled, and works in ephemeral detached worktrees.
   `internal/hubdeploy` runs only adapters from the server's own
   `--supervisor-config`. No repository, branch or mirror supplies an adapter.
+  Its verify and rollback commands obey the same absolute, non-shell argv
+  rules. The rollback alone bypasses `deploy_hold` and approval.
   `NormalizeMirrorRemoteURL` rewrites SSH and empty mirror remotes to
   `https://<host>/<owner>/<repo>.git`. It refuses URLs with embedded userinfo
   or control characters. Forge auth reaches git only as an origin-scoped
@@ -326,7 +328,7 @@ answer "where does X live?".
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
 | `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope) and `DeployRunner` (runs a deploy once its approval is decided) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
-| `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
+| `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, and runs argv without a shell under a scrubbed environment. A deploy (`Execute`) refuses on `deploy_hold` or missing approval. An adapter may also declare a verify command (`ExecuteVerify`, a read-only post-deploy check), a rollback command and a soak window. `ExecuteRollback` is the emergency path: it ignores `deploy_hold` and approval, restores the previous deploy SHA, then re-runs verify. A rollback that does not verify comes back as `FailedRollback` for the caller to escalate |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
