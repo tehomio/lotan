@@ -118,7 +118,11 @@ type hubLease struct {
 	runID   string
 	// acked is whether LeaseAck{accepted: true} was queued; before it, an end
 	// of the lease is a refusal, after it a LeaseReport.
-	acked  bool
+	acked bool
+	// reaped is whether reap recorded run.reaped for this lease's closed-bead
+	// run before archiving it, so reconcile reports completed rather than
+	// failed once the archived run leaves board.Runs.
+	reaped bool
 	prURL  string
 	branch string
 	// vaultFile is the path of this lease's own Vault token file; "" when it
@@ -473,8 +477,35 @@ func (h *HubWorker) fencedBead(beadID string) bool {
 	return ok
 }
 
-// reconcile reports completed every accepted lease whose run is no longer
-// active on board, and remembers the pull request and branch of the rest.
+// markReaped remembers that run ended via reap with its bead closed (and
+// captures its latest PR URL and branch) before archiveRun moves the run out
+// of board.Runs.
+func (h *HubWorker) markReaped(run model.RunState) {
+	if !run.BeadClosed {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, l := range h.leases {
+		if l.runID != run.RunID {
+			continue
+		}
+		if run.PR != nil && run.PR.URL != "" {
+			l.prURL = run.PR.URL
+		}
+		if run.Branch != "" {
+			l.branch = run.Branch
+		}
+		l.reaped = true
+	}
+}
+
+// reconcile reports every accepted lease whose run is no longer active on
+// board, and remembers the pull request and branch of the rest. Only a run
+// that ended reaped with its bead closed is reported completed; any other
+// disappeared or inactive run (such as a manual `lotan release` or a handoff)
+// is reported failed so the hub releases the bead for re-dispatch instead of
+// closing it.
 func (h *HubWorker) reconcile(board model.Board) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -494,7 +525,11 @@ func (h *HubWorker) reconcile(board model.Board) {
 		if ok && run.Active() {
 			continue
 		}
-		h.endLocked(l, LeaseOutcomeCompleted, "the run finished")
+		if l.reaped || (ok && run.Lifecycle == model.LifecycleReaped && run.BeadClosed) {
+			h.endLocked(l, LeaseOutcomeCompleted, "the run finished")
+			continue
+		}
+		h.endLocked(l, LeaseOutcomeFailed, "the run ended without closing its bead")
 	}
 }
 

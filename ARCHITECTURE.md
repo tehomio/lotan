@@ -427,6 +427,15 @@ unavailable instead of running the agent unsandboxed.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
+- **Bead close ownership.** The hub claims a leased bead in Dolt as
+  `lotan-hub`, and `internal/worker` exports `LOTAN_HUB_LEASE` and
+  `BEADS_ACTOR=lotan-hub` to a hub-leased agent, so the agent's `bd` and
+  `.lotan/scripts/bead_tracker.py` close or release the bead under the hub's
+  actor. A standalone run never inherits `LOTAN_HUB_LEASE`. The hub stays the
+  backstop: on a `completed` lease report it closes a non-research bead that
+  is still open and leaves a closed bead alone, so a close from both sides is
+  idempotent. If the tracker write fails, the hub logs it and leaves the lease
+  live, and expiry later releases the bead with a handoff note.
 - **Bead create and drain.** A supervisor bead create with a drain writes the
   bead to Dolt and then the drain to the hub store, with no transaction across
   the two stores. If the drain write fails, the bead remains and the request
