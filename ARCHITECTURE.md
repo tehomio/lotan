@@ -74,8 +74,14 @@ which journals the agent's lifetime and forwards signals.
   branch-sync outcomes (`hub_pr_sync_state`), reset counters
   (`hub_reset_counters`), Vault token accessors per lease (`hub_vault_leases`),
   and versioned JSON state documents for hosted supervisor flows keyed by flow
-  name and state key (`hub_flow_state`). The hub keeps registered
-  clients and their last pushed state in memory only.
+  name and state key (`hub_flow_state`). Defect state covers post-deploy
+  soaks (`hub_deploy_soaks`), defects deduplicated by fingerprint
+  (`hub_defects`), their ingested events (`hub_defect_events`), and retros
+  (`hub_defect_retros`). These rows are keyed by repository ID without a
+  foreign key, and repository deletion removes them explicitly.
+  `OpenDefectsSQLite` opens the same schema as a standalone local SQLite
+  file. The hub keeps registered clients and their last pushed state in
+  memory only.
 
 ### Protocols
 
