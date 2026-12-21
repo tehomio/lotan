@@ -120,16 +120,49 @@ func TestOnlyFailedOrHumanGatedCloseoutsAlert(t *testing.T) {
 		data d
 		want bool
 	}{
-		"pr-open":              {d{"stage": "pr-open"}, false},
-		"awaiting-release":     {d{"stage": "awaiting-release"}, false},
-		"post-merge":           {d{"stage": "post-merge"}, false},
-		"human release PR":     {d{"stage": "awaiting-release-pr", "release_pr_merge": "human", "release_pr_number": 9}, true},
-		"auto release PR":      {d{"stage": "awaiting-release-pr", "release_pr_merge": "auto", "release_pr_number": 9}, false},
-		"human, no release PR": {d{"stage": "awaiting-release-pr", "release_pr_merge": "human"}, false},
+		"pr-open":                {d{"stage": "pr-open"}, false},
+		"acceptance-running":     {d{"stage": "acceptance-running", "acceptance_status": "running", "acceptance_head_sha": "abc123", "acceptance_round": 1}, false},
+		"acceptance-remediating": {d{"stage": "acceptance-remediating", "acceptance_status": "remediating", "acceptance_round": 1}, false},
+		"acceptance-escalated":   {d{"stage": "acceptance-escalated", "acceptance_status": "escalated", "acceptance_head_sha": "abc123", "acceptance_round": 2}, true},
+		"awaiting-release":       {d{"stage": "awaiting-release"}, false},
+		"post-merge":             {d{"stage": "post-merge"}, false},
+		"human release PR":       {d{"stage": "awaiting-release-pr", "release_pr_merge": "human", "release_pr_number": 9}, true},
+		"auto release PR":        {d{"stage": "awaiting-release-pr", "release_pr_merge": "auto", "release_pr_number": 9}, false},
+		"human, no release PR":   {d{"stage": "awaiting-release-pr", "release_pr_merge": "human"}, false},
 	} {
 		tc.data["epic"] = "E"
 		if got := closeoutOf(t, closeoutUpdated(closeoutT1, tc.data)).CloseoutAlertPending(); got != tc.want {
 			t.Errorf("%s: CloseoutAlertPending = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+func TestAcceptanceCloseoutFieldsAndEscalationEpisode(t *testing.T) {
+	first := d{
+		"epic": "E", "stage": "acceptance-escalated",
+		"acceptance_status": "escalated", "acceptance_head_sha": "sha1",
+		"acceptance_round": 2, "detail": "cap exhausted",
+	}
+	got := closeoutOf(t, closeoutUpdated(closeoutT1, first))
+	if got.Stage != CloseoutAcceptanceEscalated || got.AcceptanceStatus != "escalated" ||
+		got.AcceptanceHeadSHA != "sha1" || got.AcceptanceRound != 2 || !got.CloseoutAlertPending() {
+		t.Fatalf("unexpected acceptance closeout: %+v", got)
+	}
+
+	alerted := []events.Event{
+		closeoutUpdated(closeoutT1, first),
+		closeoutAlerted(closeoutT1, "E", closeoutT1),
+	}
+	if got := closeoutOf(t, append(alerted, closeoutUpdated(closeoutT2, first))...); got.CloseoutAlertPending() {
+		t.Errorf("same-episode acceptance escalation re-opened alert: %+v", got)
+	}
+
+	nextSHA := d{
+		"epic": "E", "stage": "acceptance-escalated",
+		"acceptance_status": "escalated", "acceptance_head_sha": "sha2",
+		"acceptance_round": 2, "detail": "cap exhausted",
+	}
+	if got := closeoutOf(t, append(alerted, closeoutUpdated(closeoutT2, nextSHA))...); !got.CloseoutAlertPending() || got.AlertedAt != "" {
+		t.Errorf("new head_sha escalation should alert again: %+v", got)
 	}
 }
