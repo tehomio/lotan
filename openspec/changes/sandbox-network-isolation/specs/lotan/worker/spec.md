@@ -20,7 +20,7 @@
 ## ADDED Requirements
 
 ### Requirement: Per-runner Linux network namespace isolation via `pasta`
-Under `network = "isolated"`, Linux `bwrap` SHALL wrap `bwrap` (omitting `--unshare-net`) in `pasta --quiet --config-net --no-pidns -t none -u none -T <none|ports> -U none --no-map-gw`. It SHALL auto-forward loopback `[tracker] server_port`, merge local-only `allow_host_ports`, and ALWAYS refuse the local `lotan-server` port. Loopback `/etc/resolv.conf` nameservers SHALL be forwarded via `pasta --dns-forward` and a read-only temp `/etc/resolv.conf` bind.
+Under `network = "isolated"`, Linux `bwrap` SHALL wrap `bwrap` (omitting `--unshare-net`) in `pasta --quiet --config-net -t none -u none -T <none|ports> -U none --no-map-gw`. It SHALL auto-forward loopback `[tracker] server_port`, merge local-only `allow_host_ports`, and ALWAYS refuse the local `lotan-server` port. Loopback `/etc/resolv.conf` nameservers SHALL be forwarded via `pasta --dns-forward` and a read-only temp `/etc/resolv.conf` bind.
 
 #### Scenario: Parallel isolated runners bind the same loopback port without colliding
 - **WHEN** two Linux workers run concurrently under `backend = "bwrap"` and `network = "isolated"` and each binds `127.0.0.1:4173`
@@ -32,7 +32,7 @@ Under `network = "isolated"`, Linux `bwrap` SHALL wrap `bwrap` (omitting `--unsh
 
 #### Scenario: Loopback `/etc/resolv.conf` (`systemd-resolved`) is bridged transparently
 - **WHEN** host `/etc/resolv.conf` lists `nameserver 127.0.0.53` and a worker starts under `network = "isolated"`
-- **THEN** `pasta` receives `--dns-forward 169.254.0.53 --dns-host 127.0.0.53`, `bwrap` read-only binds a generated `resolv.conf` naming `169.254.0.53` (preserving `search`/`options`), and `Cleanup` removes the temp file after exit
+- **THEN** `pasta` receives `--dns-forward 169.254.0.53`, `bwrap` read-only binds a generated `resolv.conf` naming `169.254.0.53` (preserving `search`/`options`), and `Cleanup` removes the temp file after exit
 
 ### Requirement: Process-group termination for wrapped network-isolated sandboxes
 When a sandbox wrapper sets `WrapResult.ProcessGroup = true` (Linux `pasta` wrapping `bwrap`), `worker.Run` SHALL launch the child in its own process group (`Setpgid: true`), deliver `SIGINT`/`SIGTERM`/`SIGHUP` to `-pgid` (including in the post-Start catch-up window), and journal `-int(signal)` on `worker.finished` when a signalled wrapper exits `0` or `128+signal`.

@@ -7,10 +7,9 @@
 ```text
 T1 (config schema + config JSON goldens)
  └──► T2 (sandbox pasta+bwrap, loopback DNS, Seatbelt fail-closed, worker PGID reap)
-       ├──► T3a (worker_cmd, verify_cmd, init --stealth + writeStealthConfig fix)
-       └──► T3b (Tier-1 IT-TRUST-02 / IT-TRUST-04 + Tier-2 IT-LIVE-03 + nightly CI)
-             │
-             └──► (both merge) ──► T4 (docs & full validation)
+       └──► T3a (worker_cmd, verify_cmd, init --stealth + writeStealthConfig fix)
+             └──► T3b (Tier-1 IT-TRUST-02 / IT-TRUST-04 + Tier-2 IT-LIVE-03 + nightly CI)
+                   └──► T4 (docs & full validation)
 ```
 
 ---
@@ -56,16 +55,16 @@ T1 (config schema + config JSON goldens)
   - **Acceptance:**
     - `sandbox.NetworkIsolated = "isolated"`, `Spec.AllowHostPorts`, `Spec.TrackerHostPort`, `WrapResult.ProcessGroup`, and `Host.ReadFile` (defaulting to `os.ReadFile`) are added.
     - `ValidateHost` fails closed (`errs.Configf`) when: `network = "isolated"` is used on `sandbox-exec` (macOS); `network = "isolated"` is used on `bwrap` without `pasta` on `PATH`; or any `allow_host_ports` entry is out of range or equals the local/wildcard `[server] address` port.
-    - On Linux `bwrap` with `network = "isolated"`, `Wrap` omits `--unshare-net` from `bwrap`, wraps `bwrap` with `<pasta> --quiet --config-net --no-pidns -t none -u none -T <none|sorted-unique-ports> -U none --no-map-gw [--dns-forward <addr> --dns-host <loopback-ns>] -- <bwrap ...>`, merges `AllowHostPorts` + `TrackerHostPort` (never forwarding the local `lotan-server` port), and sets `WrapResult.ProcessGroup = true`.
-    - When `Host.ReadFile("/etc/resolv.conf")` contains loopback nameservers (`127.0.0.53`, `127.0.0.1`, `::1`), `pasta.go` emits `--dns-forward 169.254.0.53` (IPv4) / `fd00::53` (IPv6) with `--dns-host <loopback-ns>`, writes a temp `resolv.conf` preserving `search`/`domain`/`options` and non-loopback nameservers, mounts it via `--ro-bind <tmp> /etc/resolv.conf` in `bwrap`, and removes it in `WrapResult.Cleanup`. Non-loopback host `/etc/resolv.conf` adds zero DNS flags and creates no temp file.
+    - On Linux `bwrap` with `network = "isolated"`, `Wrap` omits `--unshare-net` from `bwrap`, wraps `bwrap` with `<pasta> --quiet --config-net -t none -u none -T <none|sorted-unique-ports> -U none --no-map-gw [--dns-forward <addr>] -- <bwrap ...>` (omitting `--no-pidns` and `--dns-host` for Ubuntu 24.04/Debian 12 `passt` portability), merges `AllowHostPorts` + `TrackerHostPort` (never forwarding the local `lotan-server` port), and sets `WrapResult.ProcessGroup = true`.
+    - When `Host.ReadFile("/etc/resolv.conf")` contains loopback nameservers (`127.0.0.53`, `127.0.0.1`, `::1`), `pasta.go` emits `--dns-forward 169.254.0.53` (IPv4) / `--dns-forward fd00::53` (IPv6), writes a temp `resolv.conf` preserving `search`/`domain`/`options` and non-loopback nameservers, mounts it via `--ro-bind <tmp> /etc/resolv.conf` in `bwrap`, and removes it in `WrapResult.Cleanup`. Non-loopback host `/etc/resolv.conf` adds zero DNS flags and creates no temp file.
     - `seatbelt.Wrap` fails closed on `network = "isolated"` and refuses `AllowHostPorts` targeting local `lotan-server`.
     - `worker.Run` forwards `opts.Sandbox.AllowHostPorts` into `Spec`, launches with `SysProcAttr{Setpgid: true}` when `wrapped.ProcessGroup` is true, sends terminating signals to `-pgid` (including in the post-Start catch-up window), and records `-int(termSig)` on `worker.finished` when a signalled `ProcessGroup` wrapper exits `0` or `128+sig` (while preserving natural exit codes like `42` when unsignalled).
-    - Unit tests in `sandbox_test.go`, `pasta_test.go`, and `worker/sandbox_test.go` pass on every OS; live test in `integration_test.go` proves two concurrent `isolated` `bwrap` runs bind the same port without colliding and block a host `< 32768` listener by default (skipping cleanly if `bwrap` or `pasta` is absent).
+    - Unit tests in `sandbox_test.go`, `pasta_test.go`, and `worker/sandbox_test.go` set a deterministic non-loopback `ReadFile` stub on `fakeHost` by default (overriding `ReadFile` explicitly in loopback-DNS tests) and pass on every OS; live test in `integration_test.go` proves two concurrent `isolated` `bwrap` runs bind the same port without colliding and block a host `< 32768` listener by default (skipping cleanly if `bwrap` or `pasta` is absent).
     - `go test -race ./internal/sandbox ./internal/worker` passes.
 
 ---
 
-## Wave 3: CLI Onboarding/Wiring & Integration Suites (Parallel)
+## Wave 3: CLI Onboarding & Wiring
 
 - [ ] **T3a. Wire loopback tracker auto-forwarding in `lotan worker`, `lotan verify` coverage, and `lotan init --stealth` Linux `isolated` default**
   - **Owner:** `mid-engineer`
@@ -80,20 +79,24 @@ T1 (config schema + config JSON goldens)
     - `internal/cli/init_stealth_test.go`
   - **Acceptance:**
     - `workerSandboxSpec` copies `sb.AllowHostPorts` and populates `spec.TrackerHostPort` from `cfg.Tracker.Identity()` only when `shape == "server"` and `server_host` is loopback (`localhost`, `127.0.0.1`, `::1`, or any loopback IP).
-    - `install.InstallStealth` writes `[worker.sandbox] network = "isolated"` alongside `backend = "auto"` (each only when unset) on Linux when both `bwrap` and `pasta` are detected, and leaves `network` unset on macOS or Linux hosts lacking `pasta`; `writeStealthConfig` emits a single `[worker.sandbox]` header when inserting multiple keys into a newly created table.
+    - `install.InstallStealth` writes `[worker.sandbox] network = "isolated"` alongside `backend = "auto"` (each only when unset) on Linux when both `bwrap` and `pasta` are detected, skips writing `network = "isolated"` when existing config explicitly sets `backend = "none"`, and leaves `network` unset on macOS or Linux hosts lacking `pasta`; `writeStealthConfig` matches table headers with `(?:\r?\n|$)` (inserting a newline after an EOF-terminated header before inserting keys) and emits a single `[worker.sandbox]` header when inserting multiple keys into a newly created table.
     - `StealthReport` and `initStealthDocument` expose `SandboxNetwork` (`sandbox_network,omitempty`) and render it cleanly in text output.
     - `verify_sandbox_test.go` verifies `lotan verify` exits `1` with `refused [sandbox]` when `network = "isolated"` lacks `pasta` on Linux, runs on macOS `sandbox-exec`, or configures `allow_host_ports` targeting `lotan-server`.
     - `go test -race ./internal/install ./internal/cli -run 'Test.*Stealth|TestVerify|TestWorker'` passes.
 
+---
+
+## Wave 4: Integration Suites & Nightly CI
+
 - [ ] **T3b. Update Tier-1 (`IT-TRUST-02`, `IT-TRUST-04`), Tier-2 (`IT-LIVE-03`), and `nightly_go_it_live` CI for `network = "isolated"`**
   - **Owner:** `mid-engineer`
-  - **Depends on:** `[T2]`
+  - **Depends on:** `[T3a]`
   - **Files:**
     - `internal/itest/seam_trust_test.go`
     - `internal/itest/live/seam_sandbox_live_test.go`
     - `.github/workflows/nightly_tests.yml`
   - **Acceptance:**
-    - `IT-TRUST-04` verifies compiled `lotan worker` under `network = "isolated"` fails closed when `pasta` is missing or `allow_host_ports` targets `lotan-server`, and executes the `pasta` shim with `--quiet --config-net --no-pidns -t none -u none -T ... -U none --no-map-gw` when present (referencing `// itaudit:drift-reviewed=sandbox-network-isolation`).
+    - `IT-TRUST-04` binds `openspec/specs/lotan/configuration/spec.md#Sandbox isolated network posture and host-port allowlist`, verifies compiled `lotan worker` under `network = "isolated"` fails closed when `pasta` is missing or `allow_host_ports` targets `lotan-server`, and executes the `pasta` shim with `--quiet --config-net -t none -u none -T ... -U none --no-map-gw` (including auto-forwarded loopback tracker port) when present (referencing `// itaudit:drift-reviewed=sandbox-network-isolation`).
     - `IT-TRUST-02` marks `// itaudit:drift-reviewed=sandbox-network-isolation` and asserts `init --stealth` writes `network = "isolated"` when both `bwrap` and `pasta` shims exist on Linux (and omits `network` when `pasta` is absent).
     - `IT-LIVE-03` adds a Linux `network = "isolated"` sub-journey (skipping cleanly when `pasta` is absent unless `LOTAN_ITEST_LIVE_STRICT=1`) proving two concurrent real `lotan worker` runs bind the same loopback port simultaneously, default-deny a host listener `< 32768`, reach an `allow_host_ports` port, journal `worker.sandbox` with `network: "isolated"`, and reap cleanly on `SIGTERM` with zero orphaned `bwrap`/`pasta`/agent processes.
     - `.github/workflows/nightly_tests.yml` installs `passt` alongside `tmux bubblewrap` in `nightly_go_it_live`.
@@ -101,11 +104,11 @@ T1 (config schema + config JSON goldens)
 
 ---
 
-## Wave 4: Documentation & Full Verification
+## Wave 5: Documentation & Full Verification
 
 - [ ] **T4. Document `network = "isolated"` and `allow_host_ports`, update `docs/testing.md`, and run full verification gates**
   - **Owner:** `junior-engineer`
-  - **Depends on:** `[T3a, T3b]`
+  - **Depends on:** `[T3b]`
   - **Files:**
     - `docs/scheduler-configuration-zellij-1.md`
     - `docs/scheduler-enterprise.md`

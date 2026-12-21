@@ -16,7 +16,7 @@ When multiple sandboxed Lotan worker panes run in parallel on the same Linux wor
 
 - New `[worker.sandbox] network = "isolated"` posture alongside `"full"`, `"proxy-only"`, and `"none"` (built-in default remains `"full"`).
 - Local-only `[worker.sandbox] allow_host_ports` (validated `1..65535`, refusing the configured local `lotan-server` port) plus automatic loopback forwarding of `[tracker] server_port` when `[tracker] shape = "server"` targets loopback (never forwarding `lotan-server`).
-- Linux `bwrap` backend wrapping `bwrap` inside `pasta` (`--quiet --config-net --no-pidns -t none -u none -T <none|ports> -U none --no-map-gw`) with transparent loopback-DNS forwarding (`--dns-forward` + temp `/etc/resolv.conf` RO bind when host `/etc/resolv.conf` names a loopback resolver).
+- Linux `bwrap` backend wrapping `bwrap` inside `pasta` (`--quiet --config-net -t none -u none -T <none|ports> -U none --no-map-gw`) with transparent loopback-DNS forwarding (`--dns-forward` + temp `/etc/resolv.conf` RO bind when host `/etc/resolv.conf` names a loopback resolver).
 - Process-group termination (`Setpgid: true` + `-pgid` signalling) and signal-exit accounting in `worker.Run` so reaping a `pasta`-wrapped sandbox never orphans `bwrap` or the agent and still journals the negative signal exit code.
 - Fail-closed behavior on macOS (`sandbox-exec`) when `network = "isolated"` is requested, and fail-closed `ValidateHost` / `lotan verify` checks for missing `pasta`, macOS `sandbox-exec`, or forbidden `allow_host_ports`.
 - `lotan init --stealth` selecting `[worker.sandbox] network = "isolated"` on Linux when both `bwrap` and `pasta` are installed (fixing multi-key insertion under a new TOML table header in `writeStealthConfig`).
