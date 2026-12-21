@@ -278,7 +278,8 @@ func TestLoadSupervisorLaunch(t *testing.T) {
 
 func TestSupervisorRuntimeDefaults(t *testing.T) {
 	r := mustLoad(t, "").Supervisor.Runtime
-	if r.Harness != "pi" || strings.Join(r.Command, " ") != "pi --mode rpc" || r.TrimHighTokens != 70000 ||
+	if r.Harness != "agy" || strings.Join(r.Command, " ") != "agy acp --dangerously-skip-permissions" ||
+		r.Model != "gemini-4-neon-high" || r.InteractivePromptModel != "gemini-4-hydrogen-low" || r.TrimHighTokens != 70000 ||
 		r.TrimTargetTokens != 48000 || r.IdleRecycleMinutes != 45 || r.StatusIntervalSec != 600 ||
 		r.TmpCleanupEnabled || r.VaultRenewEnabled {
 		t.Fatalf("runtime defaults = %+v", r)
@@ -312,12 +313,12 @@ func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	if err != nil || got.TrimHighTokens != 70000 {
 		t.Fatalf("missing file = %+v, %v", got, err)
 	}
-	if got.Model != DefaultSupervisorModel || got.PromptCommand()[2] != DefaultSupervisorModel || !got.InteractivePromptEnabled {
+	if got.Model != DefaultSupervisorModel || got.PromptCommand()[2] != DefaultSupervisorAgyPromptModel || !got.InteractivePromptEnabled {
 		t.Fatalf("model/prompt defaults = %+v", got)
 	}
-	writeUserGlobal(t, "[supervisor.runtime]\nmodel = \"openai/x\"\ninteractive_prompt_enabled = false\ninteractive_prompt_command = [\"agent\", \"-x\"]\n")
+	writeUserGlobal(t, "[supervisor.runtime]\nmodel = \"gemini-x\"\ninteractive_prompt_enabled = false\ninteractive_prompt_command = [\"agent\", \"-x\"]\n")
 	got, err = LoadSupervisorRuntime(home)
-	if err != nil || got.Model != "openai/x" || got.InteractivePromptEnabled || !reflect.DeepEqual(got.PromptCommand(), []string{"agent", "-x"}) {
+	if err != nil || got.Model != "gemini-x" || got.InteractivePromptEnabled || !reflect.DeepEqual(got.PromptCommand(), []string{"agent", "-x"}) {
 		t.Fatalf("prompt overrides = %+v, %v", got, err)
 	}
 	pc := got.PromptCommand()
@@ -348,11 +349,11 @@ func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	}
 	// Local layer: a custom model with no prompt command derives the pi argv.
 	writeUserGlobal(t, "")
-	if s := mustLoadLocal(t, "[supervisor.runtime]\nmodel = \"openai/x\"\ninteractive_prompt_command = []\n").Supervisor.Runtime; s.Model != "openai/x" || !reflect.DeepEqual(s.PromptCommand(), []string{"pi", "--model", "openai/x"}) {
+	if s := mustLoadLocal(t, "[supervisor.runtime]\nharness = \"pi\"\nmodel = \"openai/x\"\ninteractive_prompt_command = []\n").Supervisor.Runtime; s.Model != "openai/x" || !reflect.DeepEqual(s.PromptCommand(), []string{"pi", "--model", "openai/x"}) {
 		t.Fatalf("custom local model = %+v, PromptCommand %v", s, s.PromptCommand())
 	}
 	// Local model = "" passes no --model: the prompt argv falls back to the default model.
-	if s := mustLoadLocal(t, "[supervisor.runtime]\nmodel = \"\"\n").Supervisor.Runtime; s.Model != "" || !reflect.DeepEqual(s.PromptCommand(), []string{"pi", "--model", DefaultSupervisorModel}) {
+	if s := mustLoadLocal(t, "[supervisor.runtime]\nharness = \"pi\"\nmodel = \"\"\n").Supervisor.Runtime; s.Model != "" || !reflect.DeepEqual(s.PromptCommand(), []string{"pi", "--model", DefaultSupervisorPiModel}) {
 		t.Fatalf("empty local model = %+v, PromptCommand %v", s, s.PromptCommand())
 	}
 }
@@ -372,7 +373,7 @@ func TestSupervisorRuntimeResolvesHarnessDefaults(t *testing.T) {
 			agyCmd, []string{"agy", "--model", "m2", "--mode", "auto", "-i"}},
 		{"pi", "[supervisor.runtime]\nharness = \"pi\"\n", "pi", "anthropic/claude-opus-5-5", "",
 			piCmd, []string{"pi", "--model", "anthropic/claude-opus-5-5"}},
-		{"pi prompt model", "[supervisor.runtime]\ninteractive_prompt_model = \"openai/p\"\n", "pi", "anthropic/claude-opus-5-5", "openai/p",
+		{"pi prompt model", "[supervisor.runtime]\nharness = \"pi\"\ninteractive_prompt_model = \"openai/p\"\n", "pi", "anthropic/claude-opus-5-5", "openai/p",
 			piCmd, []string{"pi", "--model", "openai/p"}},
 		{"explicit command kept", "[supervisor.runtime]\nharness = \"agy\"\ncommand = [\"x\"]\n", "agy", "gemini-4-neon-high", "gemini-4-hydrogen-low",
 			[]string{"x"}, []string{"agy", "--model", "gemini-4-hydrogen-low", "--mode", "auto", "-i"}},

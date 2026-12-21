@@ -96,7 +96,7 @@ type SupervisorUnblock struct {
 // and its housekeeping switches. It is local-only and holds no secret;
 // VaultAddress is an address, never a token.
 type SupervisorRuntime struct {
-	// Harness names the harness driver: "pi" (the current default) or "agy".
+	// Harness names the harness driver: "agy" (the default) or "pi" (opt-in).
 	Harness string `toml:"harness"`
 	// Command is the harness argv (default derived from Harness, see
 	// DefaultSupervisorCommandFor).
@@ -280,12 +280,12 @@ const (
 	DefaultSupervisorAgyPromptModel = "gemini-4-hydrogen-low"
 	DefaultSupervisorPiModel        = "anthropic/claude-opus-5-5"
 	// DefaultSupervisorModel is the built-in [supervisor.runtime] model of the
-	// built-in harness, which stays pi.
-	DefaultSupervisorModel = DefaultSupervisorPiModel
+	// built-in harness, which is agy.
+	DefaultSupervisorModel = DefaultSupervisorAgyModel
 )
 
 // DefaultSupervisorCommandFor returns the built-in harness argv for harness:
-// agy ACP for "agy", pi RPC otherwise (pi is the built-in default).
+// agy ACP for "agy", pi RPC otherwise (pi is the opt-in alternative).
 func DefaultSupervisorCommandFor(harness string) StringList {
 	if harness == SupervisorHarnessAgy {
 		return StringList{"agy", "acp", "--dangerously-skip-permissions"}
@@ -311,26 +311,29 @@ func (r SupervisorRuntime) PromptCommand() []string {
 	if len(r.InteractivePromptCommand) > 0 {
 		return slices.Clone([]string(r.InteractivePromptCommand))
 	}
-	if r.Harness == SupervisorHarnessAgy {
-		if r.InteractivePromptModel != "" {
-			return []string{"agy", "--model", r.InteractivePromptModel, "--mode", "auto", "-i"}
-		}
-		return []string{"agy", "--mode", "auto", "-i"}
+	if r.Harness == SupervisorHarnessPi {
+		m := cmp.Or(r.InteractivePromptModel, r.Model, DefaultSupervisorPiModel)
+		return []string{"pi", "--model", m}
 	}
-	m := cmp.Or(r.InteractivePromptModel, r.Model, DefaultSupervisorPiModel)
-	return []string{"pi", "--model", m}
+	if r.InteractivePromptModel != "" {
+		return []string{"agy", "--model", r.InteractivePromptModel, "--mode", "auto", "-i"}
+	}
+	return []string{"agy", "--mode", "auto", "-i"}
 }
 
 // DefaultSupervisorRuntime returns the built-in [supervisor.runtime] defaults:
-// the pi RPC harness, the opus model, interactive prompt panes on, trimming between 48000 and 70000 tokens, idle recycle
-// after 45 minutes, a 10-minute status cadence, and the deprecated duplicate
+// the agy ACP harness with its built-in model and interactive-prompt model,
+// interactive prompt panes on, trimming between 48000 and 70000 tokens, idle
+// recycle after 45 minutes, a 10-minute status cadence, and the deprecated duplicate
 // switches off (the authoritative ones are [supervisor.vault] and
 // [supervisor.host_hygiene]).
 func DefaultSupervisorRuntime() SupervisorRuntime {
 	return SupervisorRuntime{
-		Harness: SupervisorHarnessPi,
-		Command: DefaultSupervisorCommandFor(SupervisorHarnessPi),
+		Harness: SupervisorHarnessAgy,
+		Command: DefaultSupervisorCommandFor(SupervisorHarnessAgy),
 		Model:   DefaultSupervisorModel,
+		// InteractivePromptModel is the agy prompt-pane model.
+		InteractivePromptModel: DefaultSupervisorAgyPromptModel,
 		// InteractivePromptEnabled defaults on (the field comment says so).
 		InteractivePromptEnabled: true,
 		TrimHighTokens:           70000,
