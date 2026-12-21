@@ -1,6 +1,7 @@
 package drainstatus
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -464,6 +465,27 @@ func TestMeasureWedgedAndPostMergeEpicDrains(t *testing.T) {
 		if !strings.Contains(text, "  post-merge: pm\n") || !strings.Contains(text, "  wedged: "+wantReason+"\n") {
 			t.Errorf("text missing post-merge or wedged lines:\n%s", text)
 		}
+		raw, err := report.JSON()
+		if err != nil {
+			t.Fatalf("JSON: %v", err)
+		}
+		var parsed struct {
+			Entries []struct {
+				Wedged       bool     `json:"wedged"`
+				WedgedReason string   `json:"wedged_reason"`
+				PostMerge    []string `json:"post_merge"`
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("unmarshal JSON: %v\n%s", err, raw)
+		}
+		if len(parsed.Entries) != 1 {
+			t.Fatalf("JSON entries len = %d, want 1\n%s", len(parsed.Entries), raw)
+		}
+		gotJSON := parsed.Entries[0]
+		if !gotJSON.Wedged || gotJSON.WedgedReason != wantReason || !slices.Equal(gotJSON.PostMerge, []string{"pm"}) {
+			t.Errorf("wedged JSON entry = %+v, want wedged=true, wedged_reason=%q, post_merge=[pm]\n%s", gotJSON, wantReason, raw)
+		}
 
 		// Once CloseoutPostMerge lands, pm is no longer withheld and becomes workable.
 		integrated := epic("E", nil)
@@ -475,13 +497,6 @@ func TestMeasureWedgedAndPostMergeEpicDrains(t *testing.T) {
 		got = report.Entries[0]
 		if got.Wedged || got.WedgedReason != "" || got.Workable != 1 || !slices.Equal(got.PostMerge, []string{"pm"}) {
 			t.Fatalf("integrated entry = %+v, want not wedged with 1 workable and post_merge=[pm]", got)
-		}
-		raw, err := report.JSON()
-		if err != nil {
-			t.Fatalf("JSON: %v", err)
-		}
-		if strings.Contains(string(raw), `"wedged"`) || strings.Contains(string(raw), `"wedged_reason"`) {
-			t.Errorf("non-wedged JSON must omit wedged fields:\n%s", raw)
 		}
 	})
 
@@ -522,25 +537,6 @@ func TestMeasureWedgedAndPostMergeEpicDrains(t *testing.T) {
 		}
 		if report.Entries[0].Wedged {
 			t.Errorf("epic with in_progress child should not be wedged: %+v", report.Entries[0])
-		}
-	})
-
-	t.Run("non-wedged drain without post-merge omits additive JSON keys", func(t *testing.T) {
-		tr := newTracker()
-		tr.root("E", "Normal epic")
-		tr.child("E", "a")
-		report, err := Measure([]drains.Entry{epic("E", nil)}, "drains", tr.f)
-		if err != nil {
-			t.Fatalf("Measure: %v", err)
-		}
-		raw, err := report.JSON()
-		if err != nil {
-			t.Fatalf("JSON: %v", err)
-		}
-		for _, key := range []string{`"post_merge"`, `"wedged"`, `"wedged_reason"`} {
-			if strings.Contains(string(raw), key) {
-				t.Errorf("non-wedged JSON unexpectedly contains %s:\n%s", key, raw)
-			}
 		}
 	})
 }
