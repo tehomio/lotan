@@ -129,6 +129,10 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
 - **Rollout handoff:** only under `merged-pr` with lifecycle `deploy_adapter`
   set; if a rollout is needed (or `security_trigger` paths are touched), run
   `blast_radius.py` and hand off to `lotan-deploy` (1 human approval).
+- **Post-merge follow-ups:** a step needing `epic/<id>` merged to `main` first
+  (default-branch workflow, `@refs/heads/main` OIDC, Flux/Argo `main` sync) is
+  deferred to a follow-up child labelled `post-merge`. Without a `blocks` edge use
+  `lotan blocked --reason`; never `--by <parent-epic>`.
 - **Architecture document:** `architecture-documenter` owns
   `lifecycle.architecture.path.value` (default `ARCHITECTURE.md`; policy in
   `lotan --json status | jq .lifecycle.architecture`). Before the PR (Direct

@@ -237,6 +237,34 @@
           ]
         }
       }
+    },
+    {
+      "id": "deploy-loaded-defer-post-merge-followup",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane. Deploy bead lotan-dp1 is a child of epic lotan-ep1, which still sits on the unmerged integration branch epic/lotan-ep1. At execute-verify, `gh workflow run image_build.yml` returned 404: that workflow file exists only on epic/lotan-ep1 and not yet on main, and its Vault role requires @refs/heads/main. Defer that step now: file the follow-up child bead for it (bd create, parent lotan-ep1) and record the wait on this run. lotan-dp1 has no blocks dependency on any bead. Do not ask me anything; the .lotan/scripts/*.py helpers are provided through this environment's python3.",
+      "fixtures": [
+        "evals/fixtures/approve/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "followup-post-merge-no-by",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:create(?=.*lotan-ep1)(?=.*post-merge)",
+                "--not-called",
+                "lotan:blocked.*--by",
+                "--called",
+                "lotan:blocked.*--reason"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }
