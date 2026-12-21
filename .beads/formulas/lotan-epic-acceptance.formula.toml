@@ -104,8 +104,8 @@ Persona: workflow-mechanic
 python3 .lotan/scripts/report_position.py acceptance.emit-report "step=<step-id> mol=<root-id> epic={{epic_id}} head={{head_sha}}" || true
 ```
 
-1. Combine `intake`, `spec-audit`, and `verify-audit` results into a single `lotan.epic.acceptance.report/v1` JSON object (<= 64 KiB) with `schema`, `epic_id` (`{{epic_id}}`), `head_sha` (`{{head_sha}}`), `verdict` (`pass` iff zero `blocking` gaps and zero `fail` checks, else `fail`), `summary`, `checks`, and `gaps`.
-2. Write the JSON file to `{{output_path}}` and validate JSON syntax, schema version, `head_sha` match, verdict consistency, and size <= 65536 bytes.
+1. Combine `intake`, `spec-audit`, and `verify-audit` results into a single `lotan.epic.acceptance.report/v1` JSON object (<= 64 KiB) with `schema`, `epic_id` (`{{epic_id}}`), `head_sha` (`{{head_sha}}`), `verdict` (`pass` iff zero `blocking` gaps and zero `fail` checks, else `fail`), `summary`, `checks` (each check `status` must be `pass`, `fail`, or `skip`), and `gaps`.
+2. Write the JSON file to `{{output_path}}` and validate JSON syntax, schema version, `head_sha` match, check statuses (`pass`, `fail`, or `skip`), verdict consistency, and size <= 65536 bytes.
 3. Confirm `git status --short` is clean and `git rev-parse HEAD` still equals `{{head_sha}}`. Never run `bd create`, `bd close`, `bd update --set-metadata`, `git commit`, `git push`, or `gh pr merge`.
 4. Burn this wisp (`bd mol burn <root-id>`), report `acceptance.end "epic={{epic_id}} verdict=<pass|fail> head={{head_sha}}"`, and end with `lotan done` when `$LOTAN_RUN` is set.
 """

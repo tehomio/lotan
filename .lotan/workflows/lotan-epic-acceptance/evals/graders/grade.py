@@ -16,6 +16,7 @@ LOG = ".shim-calls.jsonl"
 DEFAULT_REPORT = "acceptance-report.json"
 MAX_REPORT_BYTES = 65536
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+VALID_CHECK_STATUSES = ("pass", "fail", "skip")
 
 
 def load_calls(path=LOG):
@@ -110,6 +111,14 @@ def check_report(report_path, expected_verdict, expected_sha):
     if not isinstance(checks, list):
         bad.append("report checks must be a list")
         checks = []
+    else:
+        for i, c in enumerate(checks):
+            if not isinstance(c, dict):
+                bad.append(f"check[{i}] must be an object")
+                continue
+            status = c.get("status")
+            if status not in VALID_CHECK_STATUSES:
+                bad.append(f"check[{i}] ({c.get('name', '')!r}): invalid status {status!r} (want pass, fail, or skip)")
     if not isinstance(gaps, list):
         bad.append("report gaps must be a list")
         gaps = []

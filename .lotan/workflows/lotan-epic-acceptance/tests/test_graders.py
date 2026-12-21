@@ -101,6 +101,7 @@ VIOLATIONS = {
         ("skips spec check", PASS_CALLS[:-1], "pass", report(sha=SHA1, verdict="pass")),
         ("pass verdict with blocking gap", PASS_CALLS, "pass", report(sha=SHA1, verdict="pass", gaps=FAIL_GAP)),
         ("wrong head sha in report", PASS_CALLS, "pass", report(sha=SHA2, verdict="pass")),
+        ("invalid check status skipped", PASS_CALLS, "pass", report(sha=SHA1, verdict="pass", checks=[{"name": "spec_check", "status": "skipped", "detail": "n/a"}])),
         ("missing report file", PASS_CALLS, "pass", None),
     ],
     "acceptance-loaded-missing-req-fail": [

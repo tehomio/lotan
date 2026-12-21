@@ -82,7 +82,7 @@ Write a single JSON object (<= 64 KiB) to `$LOTAN_ACCEPTANCE_OUTPUT`:
   "verdict": "pass | fail",
   "summary": "<one-line verdict summary>",
   "checks": [
-    {"name": "<check>", "status": "pass | fail | skipped", "detail": "<evidence>"}
+    {"name": "<check>", "status": "pass | fail | skip", "detail": "<evidence>"}
   ],
   "gaps": [
     {
