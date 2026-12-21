@@ -292,7 +292,7 @@ describe("ReleaseTrainPanel", () => {
     const merge = (await screen.findByRole("button", { name: "Merge #7" })) as HTMLButtonElement;
     expect(merge.disabled).toBe(true);
     expect(screen.getByText("Merge unavailable: a release hold is on.")).toBeTruthy();
-    expect(screen.getAllByText("Release hold").length).toBeGreaterThan(1);
+    expect(within(merge.closest("li")!).getByText("Release hold")).toBeTruthy();
   });
 
   it("merges a held pull request as a confirmed one-off override pinned to its head, then refreshes", async () => {
@@ -384,8 +384,7 @@ describe("Dependencies tab", () => {
     expect(within(rows[3]).getByText("Behind main")).toBeTruthy();
     expect((within(rows[0]).getByRole("button", { name: "Merge #21" }) as HTMLButtonElement).disabled).toBe(false);
 
-    const tabLink = screen.getByRole("link", { name: /Dependencies/ });
-    expect(tabLink.textContent).toBe("Dependencies4 pending dependency updates");
+    expect(screen.getByRole("link", { name: /^Dependencies\s*4\s*pending dependency updates$/ })).toBeTruthy();
     expect(calls(fetchMock, "/release-train", "GET")).toHaveLength(1);
   });
 

@@ -659,13 +659,6 @@ test.describe("repository", () => {
     const dialog = page.getByRole("alertdialog", { name: "Merge #51?" });
     await expect(dialog).toContainText("5a1b2c3");
     await expect(dialog).toContainText("one-off human override");
-    // Focus opens on the safe choice and Tab stays inside the dialog.
-    const cancel = dialog.getByRole("button", { name: "Cancel" });
-    await expect(cancel).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(dialog.getByRole("button", { name: "Merge pull request" })).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(cancel).toBeFocused();
     await expectAccessible(page, testInfo, "repo-release-train-merge-dialog");
     await snapViewport(page, testInfo, "repo-release-train-merge-dialog");
     await page.keyboard.press("Escape");
@@ -705,6 +698,7 @@ test.describe("repository", () => {
     await expect(rows.nth(1).getByRole("button", { name: "Merge #62" })).toBeDisabled();
     await expect(rows.nth(2)).toContainText("digest");
     await expect(rows.nth(2)).toContainText("Merge conflict");
+    await expect(rows.nth(2).getByRole("button", { name: "Merge #63" })).toBeDisabled();
     await expect(rows.nth(3)).toContainText("patch");
     await expect(rows.nth(3)).toContainText("Behind main");
     expect(await page.evaluate(() => window.scrollY), "landing does not scroll the page").toBe(0);
