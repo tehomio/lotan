@@ -62,12 +62,12 @@ build_one() {
   asset="lotan-server-$version-linux-amd64"
   names=$(gh release view "$tag" --repo "$CI_REPO" --json assets --jq '.assets[].name') ||
     fail "cannot read release $tag"
-  if ! printf '%s\n' "$names" | grep -Fxq -- "$asset"; then
+  if ! grep -Fxq -- "$asset" <<< "$names"; then
     if [ "$required" = 1 ]; then fail "release $tag has no asset $asset"; fi
     echo "lotan_server_image: release $tag has no asset $asset; skipping"
     return 0
   fi
-  printf '%s\n' "$names" | grep -Fxq -- "$asset.sha256" || fail "release $tag has no checksum sidecar $asset.sha256"
+  grep -Fxq -- "$asset.sha256" <<< "$names" || fail "release $tag has no checksum sidecar $asset.sha256"
 
   dir=$(mktemp -d "$work/dl.XXXXXXXX")
   gh release download "$tag" --repo "$CI_REPO" --dir "$dir" --pattern "$asset" --pattern "$asset.sha256" ||
