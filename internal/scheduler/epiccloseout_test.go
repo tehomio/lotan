@@ -573,3 +573,90 @@ func TestCloseoutIsFreshInTheReportOnAPausedTick(t *testing.T) {
 		t.Errorf("CloseoutNotice = %q, HumanGateNotice = %q", report.CloseoutNotice, report.HumanGateNotice)
 	}
 }
+
+// coPostMergeTree gives coWorld's drain epic tevel-e one open post-merge
+// child, tevel-e.2, and a pre-merge child tevel-e.1 already closed.
+func coPostMergeTree(w *world) {
+	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
+		"tevel-e": {ecTask("tevel-e.2", beads.WithLabels([]string{"post-merge"}))},
+	})
+}
+
+func TestTwoPhaseCloseoutIntegratesBeforePostMergeWorkThenCloses(t *testing.T) {
+	w := coWorld(t, "", "2\n", []string{"tevel-e"})
+	coPostMergeTree(w)
+
+	out, _ := coPass(t, w, "tevel-e")
+	coAssertHeld(t, out, w, "tevel-e")
+	coStage(t, w, "tevel-e", model.CloseoutPROpen)
+	if len(w.Github.Created) != 1 || w.Github.Created[0].Head != "epic/tevel-e" {
+		t.Fatalf("Created = %+v, want one epic/tevel-e integration PR", w.Github.Created)
+	}
+
+	// The squash merge lands at the branch tip; the remote keeps the branch.
+	coMerge(w, "tevel-e", coTip, "m1")
+	out, report := coPass(t, w, "tevel-e")
+	if len(w.Beads.Closed) != 0 {
+		t.Fatalf("Closed = %v, want tevel-e kept open for its post-merge child", w.Beads.Closed)
+	}
+	c := coStage(t, w, "tevel-e", model.CloseoutPostMerge)
+	if c.PRNumber != 7 || c.MergeSHA != "m1" || c.PRURL == "" {
+		t.Errorf("closeout = %+v, want the integration PR #7 merged at m1 carried", c)
+	}
+	scopes, err := w.S.resolveDrains(coBoard(t, w, "tevel-e"), beads.NewListing(w.Beads), out, report)
+	if err != nil || len(scopes) != 1 || !scopes[0].Integrated {
+		t.Fatalf("resolveDrains = %+v, %v; want the drain kept and integrated", scopes, err)
+	}
+
+	coPass(t, w, "tevel-e")
+	if len(w.Github.Created) != 1 || len(w.Beads.Closed) != 0 {
+		t.Fatalf("Created = %+v, Closed = %v; want no second PR and tevel-e still open", w.Github.Created, w.Beads.Closed)
+	}
+
+	w.Beads.ChildrenByParent["tevel-e"] = nil
+	coPass(t, w, "tevel-e")
+	coAssertClosed(t, w, "tevel-e")
+	ev := ecClosedEvents(w)[0]
+	if ev.Data["merge_sha"] != "m1" || fmt.Sprint(ev.Data["pr_number"]) != "7" {
+		t.Errorf("epic.closed data = %v, want merge_sha m1 and pr_number 7", ev.Data)
+	}
+}
+
+func TestPostMergeOnlyEpicWithoutABranchGoesStraightToPostMerge(t *testing.T) {
+	w := integrationWorld(t, "", 2, "0\n")
+	coPostMergeTree(w)
+
+	coPass(t, w, "tevel-e")
+	if len(w.Beads.Closed) != 0 || len(w.Github.Created) != 0 {
+		t.Fatalf("Closed = %v, Created = %+v; want tevel-e open and no PR", w.Beads.Closed, w.Github.Created)
+	}
+	coStage(t, w, "tevel-e", model.CloseoutPostMerge)
+}
+
+func TestOpenPreMergeWorkHoldsIntegration(t *testing.T) {
+	w := coWorld(t, "", "2\n", []string{"tevel-e"})
+	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
+		"tevel-e": {ecTask("tevel-e.1"), ecTask("tevel-e.2", beads.WithLabels([]string{"post-merge"}))},
+	})
+
+	coPass(t, w, "tevel-e")
+	if _, ok := coCloseout(t, w, "tevel-e"); ok || len(w.Github.Created) != 0 {
+		t.Errorf("Created = %+v; want no closeout while pre-merge tevel-e.1 is open", w.Github.Created)
+	}
+}
+
+func TestBacklogPassIntegratesAnEpicAheadOfItsPostMergeWork(t *testing.T) {
+	w := coWorld(t, "", "2\n", nil)
+	ecTree(w, []beads.Record{backlogEpic("tevel-e")}, map[string][]beads.Record{
+		"tevel-e": {ecTask("tevel-e.2", beads.WithLabels([]string{"post-merge"}))},
+	})
+	backlogPass(t, w, model.Board{})
+	coStage(t, w, "tevel-e", model.CloseoutPROpen)
+
+	coMerge(w, "tevel-e", coTip, "m1")
+	backlogPass(t, w, coBoard(t, w))
+	if len(w.Beads.Closed) != 0 || len(w.Github.Created) != 1 {
+		t.Fatalf("Closed = %v, Created = %+v; want tevel-e open behind one PR", w.Beads.Closed, w.Github.Created)
+	}
+	coStage(t, w, "tevel-e", model.CloseoutPostMerge)
+}

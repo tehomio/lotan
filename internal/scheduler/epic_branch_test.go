@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/worker"
@@ -168,6 +169,52 @@ func TestFinishedDrainEpicClosesOnlyWithNothingLeftToIntegrate(t *testing.T) {
 		_, report := ecDrainPass(t, w, ecDrains("tevel-e"))
 		if len(w.Beads.Closed) != 0 || !strings.Contains(strings.Join(report.Errors, "\n"), "held open") {
 			t.Errorf("Closed = %v, errors = %v; want held open with an error", w.Beads.Closed, report.Errors)
+		}
+	})
+}
+
+// postMergeTickWorld is focusTickFocused with its ready child tevel-e1.1
+// labelled post-merge (tevel-e1.2 stays pre-merge and open) and, when
+// integrated, the drain epic's closeout already in model.CloseoutPostMerge.
+func postMergeTickWorld(t *testing.T, integrated bool) *world {
+	t.Helper()
+	w := focusTickFocused(t)
+	child := beads.Bead("tevel-e1.1", "First", beads.WithLabels([]string{"phase:post-merge"}))
+	w.Beads.ChildrenByParent["tevel-e1"][0] = child
+	w.Beads.ReadyBeads = []beads.Record{child}
+	if integrated {
+		w.record(config.SchedulerRunID, events.EpicCloseoutUpdated, map[string]any{
+			"epic": "tevel-e1", "stage": string(model.CloseoutPostMerge), "pr_number": 7, "merge_sha": "m1",
+		}, events.ActorScheduler)
+	}
+	return w
+}
+
+func TestPostMergeChildWaitsForIntegrationThenBranchesFromTheBaseRef(t *testing.T) {
+	t.Run("withheld before integration", func(t *testing.T) {
+		w := postMergeTickWorld(t, false)
+		report := w.tick()
+		if hasAction(report, SpawnedKind) || len(w.Beads.Claimed) != 0 {
+			t.Fatalf("claimed = %v, actions = %v; want the post-merge child withheld", w.Beads.Claimed, report.Actions)
+		}
+	})
+
+	t.Run("integrated drain targets the base ref", func(t *testing.T) {
+		w := postMergeTickWorld(t, true)
+		report := w.tick()
+		if !hasAction(report, SpawnedKind) {
+			t.Fatalf("no spawn: actions=%v errors=%v", report.Actions, report.Errors)
+		}
+		if calls := w.Runner.CallsMatching("git", "-C", w.S.Config.RepoRoot, "ls-remote"); len(calls) != 0 {
+			t.Errorf("ls-remote calls = %q, want none: epic/tevel-e1 is never ensured after integration", calls)
+		}
+		add := w.Runner.CallsMatching("git", "-C", w.S.Config.RepoRoot, "worktree", "add")
+		if len(add) != 1 || add[0][len(add[0])-1] != w.S.Config.Worktree.BaseRef {
+			t.Errorf("worktree add = %q, want one off %s", add, w.S.Config.Worktree.BaseRef)
+		}
+		argv := paneArgv(t, w, paneOrEmpty(w.run("tevel-e1.1").PaneID))
+		if slices.Contains(argv, "--"+worker.FlagTargetBranch) {
+			t.Errorf("argv %q carries --%s, want none", argv, worker.FlagTargetBranch)
 		}
 	})
 }
