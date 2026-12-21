@@ -265,7 +265,7 @@ func TestWorkerSandboxCargoTargetDirBinding(t *testing.T) {
 
 	t.Run("unsafe path is never auto-bound", func(t *testing.T) {
 		home := t.TempDir()
-		unsafeDir := filepath.Join(home, ".lotan", "target")
+		unsafeDir := filepath.Join(home, ".ssh")
 		if err := os.MkdirAll(unsafeDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -276,7 +276,7 @@ func TestWorkerSandboxCargoTargetDirBinding(t *testing.T) {
 			RunID:       "run-cargo-unsafe",
 			JournalFile: journalPath(t),
 			Argv:        []string{"sh", "-c", "true"},
-			ExtraEnv:    map[string]string{"CARGO_TARGET_DIR": "~/.lotan/target"},
+			ExtraEnv:    map[string]string{"CARGO_TARGET_DIR": "~/.ssh"},
 			Clock:       frozen,
 			Sandbox:     &config.Sandbox{Backend: "bwrap"},
 			SandboxSpec: sandbox.Spec{HomeDir: home},
