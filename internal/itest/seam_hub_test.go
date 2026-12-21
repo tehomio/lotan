@@ -2500,11 +2500,8 @@ target_repo = %q
 	s := e.StartServer("--repos-config", repos, "--supervisor-config", supCfg)
 	sup := connectHubSupervisor(t, s, "sup-flows")
 
-	// The watcher saw the new .0 release: a pending approval card and a wake.
-	prompt := sup.waitWake(t, "release-train", "capability-window-prompt", "tag", "v1.1.0")
-	if prompt.GetTarget() != "v1.1.0" {
-		t.Errorf("capability-window-prompt wake target %q, want v1.1.0", prompt.GetTarget())
-	}
+	// The watcher saw the new .0 release and recorded it silently in patch-only
+	// with a release_train.auto_close audit row and no approval card.
 	var train struct {
 		Mode             string `json:"mode"`
 		LastMajorTag     string `json:"lastMajorTag"`
@@ -2514,12 +2511,17 @@ target_repo = %q
 		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/release-train", s.Token, nil)
 		return code == http.StatusOK && json.Unmarshal(body, &train) == nil && train.LastMajorTag == "v1.1.0"
 	})
-	if train.Mode != "patch-only" || train.PromptApprovalID == "" {
-		t.Errorf("release train after the watcher: %+v, want patch-only with its prompt card", train)
+	if train.Mode != "patch-only" || train.PromptApprovalID != "" {
+		t.Errorf("release train after the watcher: %+v, want silent patch-only without a prompt card", train)
 	}
-	if code, body := hubCall(t, s, http.MethodGet, "/api/v1/approvals", s.Token, nil); code != http.StatusOK || !strings.Contains(string(body), "release-train") {
-		t.Errorf("GET /api/v1/approvals = %d %s, want the pending release-train card", code, body)
-	}
+	WaitFor(t, hubWait, "the watcher to audit release_train.auto_close for v1.1.0", func() bool {
+		for _, row := range gateAudit(t, s, "release_train.auto_close") {
+			if row.Target == "v1.1.0" && row.Outcome == "ok" {
+				return true
+			}
+		}
+		return false
+	})
 
 	// RenovateFlow: the patch-safe PR merges, the capability PR does not.
 	store, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
