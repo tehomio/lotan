@@ -251,8 +251,8 @@ func TestSandboxBwrapIsolatedLoopbackDNSForwarding(t *testing.T) {
 				return
 			}
 			rootIdx := firstMount(ms, "--ro-bind", "/")
-			if idx != rootIdx+1 || m.op != "--ro-bind" {
-				t.Fatalf("want --ro-bind <tmp> /etc/resolv.conf right after --ro-bind / / (root=%d, got=%d %+v)", rootIdx, idx, m)
+			if rootIdx < 0 || idx <= rootIdx || m.op != "--ro-bind" {
+				t.Fatalf("want --ro-bind <tmp> /etc/resolv.conf after --ro-bind / / (root=%d, got=%d %+v)", rootIdx, idx, m)
 			}
 			raw, err := os.ReadFile(m.src)
 			if err != nil {

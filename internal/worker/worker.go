@@ -566,8 +566,18 @@ func Run(opts Options) int {
 	// one bead, silently, with no signal that it happened. A recoverable
 	// wasted attempt beats an unrecoverable double start.
 	_ = cmd.Wait()
+	termSig := term.signal()
+	if wrapped.ProcessGroup && termSig != 0 && cmd.Process != nil && cmd.Process.Pid > 0 {
+		// Pasta traps SIGTERM/SIGINT/SIGHUP and exits 0, while its child
+		// (outer bwrap) is PID 1 of pasta's new PID namespace with no signal
+		// handlers and ignores non-SIGKILL signals sent from outside the
+		// namespace. SIGKILL reaches a pidns init from outside, and bwrap's
+		// --die-with-parent then tears down the inner namespace. Ignore ESRCH
+		// when the process group has already exited.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	cleanup()
-	exitCode := waitStatusCode(cmd, wrapped.ProcessGroup, term.signal())
+	exitCode := waitStatusCode(cmd, wrapped.ProcessGroup, termSig)
 
 	// STEP 8b. Fold the usage file the agent may have written, after it has
 	// exited and before worker.finished.
