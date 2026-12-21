@@ -267,7 +267,8 @@ closes an epic over unmerged or unreleased work.
 The gate itself lives in `internal/closeout`, shared with the Hub's server-side
 closeout (`internal/hubcloseout`), so a hub-drained epic goes through the same
 integration-pull-request, release and OpenSpec-guard stages. The Hub keeps its
-bare blobless mirrors under `--workspace-dir` and stores the drain epic's
+bare full mirrors under `--workspace-dir` (a blobless mirror left by an older
+version is re-cloned in full on its next sync) and stores the drain epic's
 closeout and consecutive failed-close count in `hub_drains`; a nested epic's
 closeout is not persisted there, so its release timeout restarts each pass.
 The Hub's closeout pass runs every `--closeout-interval`

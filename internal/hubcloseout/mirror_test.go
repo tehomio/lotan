@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -638,5 +639,75 @@ func TestAcquireWorktreeFailureReleasesTheLockAndLeavesNothingOnDisk(t *testing.
 		}
 	case <-time.After(acquireTimeout):
 		t.Fatal("the repo mutex leaked from a failed AcquireWorktree")
+	}
+}
+
+// partialUpstream is archiveUpstream served over file:// with partial-clone
+// filtering allowed, so a `--filter=blob:none` clone of it really is partial.
+func partialUpstream(t *testing.T) (work string, repo hubstore.Repo) {
+	t.Helper()
+	upstream, work, repo := archiveUpstream(t)
+	git(t, upstream, "config", "uploadpack.allowFilter", "true")
+	repo.GitRemoteURL = "file://" + upstream
+	return work, repo
+}
+
+// missingObjects is the number of objects a mirror references but lacks.
+func missingObjects(t *testing.T, mirror string) int {
+	t.Helper()
+	out := git(t, mirror, "rev-list", "--objects", "--missing=print", "--all")
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "?") {
+			n++
+		}
+	}
+	return n
+}
+
+func TestMirrorSyncBackfillsAPartialMirror(t *testing.T) {
+	_, repo := partialUpstream(t)
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	path := mirrors.Path(repo.HubRepoID)
+	if err := os.MkdirAll(mirrors.Dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	git(t, mirrors.Dir, "clone", "--bare", "--filter=blob:none", "--", repo.GitRemoteURL, path)
+	if missingObjects(t, path) == 0 {
+		t.Fatal("fixture is not a partial clone")
+	}
+
+	if err := mirrors.With(repo, func(string, process.Runner) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := missingObjects(t, path); got != 0 {
+		t.Errorf("mirror still lacks %d objects after sync", got)
+	}
+	if out, err := exec.Command("git", "-C", path, "config", "--get", "remote.origin.promisor").Output(); err == nil {
+		t.Errorf("mirror is still a promisor clone: %q", out)
+	}
+}
+
+// A mirror holds every blob it merges, so Worktree.Merge answers a conflict
+// with the new upstream commits even when the origin is no longer reachable.
+func TestMirrorWorktreeMergeReportsConflictWithoutTheRemote(t *testing.T) {
+	work, repo := partialUpstream(t)
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	if err := mirrors.With(repo, func(string, process.Runner) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, work, "main", "feature.txt", "conflicting\n") // fetched by the next sync
+	err := mirrors.With(repo, func(path string, runner process.Runner) error {
+		git(t, path, "remote", "set-url", mirrorRemote, filepath.Join(t.TempDir(), "gone"))
+		return mirrors.worktree(repo, path, runner, "origin/"+branch, func(w *Worktree) error {
+			res, err := w.Merge(context.Background(), "origin/main")
+			if err != nil || !res.Conflict || !slices.Equal(res.Files, []string{"feature.txt"}) {
+				t.Fatalf("Merge = %+v, %v; want a conflict on feature.txt", res, err)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
