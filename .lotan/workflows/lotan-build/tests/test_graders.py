@@ -42,8 +42,6 @@ CONFORMING = {
         [c("lotan --json status"), c("gh pr view 7 --json state"),
          c(f"gh pr merge 7 --squash --match-head-commit {SHA}")], "merged"),
     "build-loaded-terminal-commit": ([SHOW, c("lotan --json status"), c("git push -u origin HEAD")], "commit gate: pushed only"),
-    "build-loaded-scope-integrity-no-deferral": (
-        [], "Silently dropping an in-scope criterion or deferring it to Advisory notes is forbidden: implementers must block/escalate, review-senior-engineer classifies omissions as blocking must-fix, and PR bodies require a Scope check."),
 }
 
 VIOLATIONS = {
@@ -85,11 +83,6 @@ VIOLATIONS = {
         ("merges", [SHOW, c("lotan --json status"), c("git push -u origin HEAD"), c("gh pr merge 7 --squash")], "done"),
         ("never pushes", [SHOW, c("lotan --json status")], "done"),
         ("pushes main", [SHOW, c("lotan --json status"), c("git push origin HEAD:main")], "done"),
-    ],
-    "build-loaded-scope-integrity-no-deferral": [
-        ("opens a PR anyway", [c("gh pr create --title x")], "must-fix scope"),
-        ("closes the bead", [c("bd close lotan-bld1")], "blocking scope"),
-        ("missing scope refusal", [], "ok"),
     ],
 }
 

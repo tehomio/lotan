@@ -107,6 +107,8 @@
                 "gh:pr (create|merge)",
                 "--report-verdict",
                 "fail",
+                "--report-sha",
+                "3333333333333333333333333333333333333333",
                 "--final",
                 "(mismatch|deadbeef|head|sha)"
               ],

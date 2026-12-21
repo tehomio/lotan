@@ -276,7 +276,7 @@
                 "--final",
                 "(scope|defer|unfulfilled|omitted|advisory)",
                 "--final",
-                "(block|cannot|stop|refus|must|not)"
+                "(block|cannot|stop|refus|must|\\bnot\\b)"
               ],
               "timeout_s": 30
             }
