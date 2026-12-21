@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -343,5 +344,89 @@ func TestOIDCFeedWithRealProviderRefreshesOnceAndReusesToken(t *testing.T) {
 	defer mu.Unlock()
 	if mints != 2 {
 		t.Errorf("token mints = %d, want 2 (initial + one forced refresh)", mints)
+	}
+}
+
+func TestHTTPFeedCredentialFileRotatesLiveThroughSymlink(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{"v1": "tok-one\n", "v2": "tok-two\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(dir, "token")
+	if err := os.Symlink("v1", link); err != nil {
+		t.Fatal(err)
+	}
+	srv, seen := bearerFeedServer(t, "tok-one", "tok-two")
+	src := config.AlertSource{Transport: "http", Endpoint: srv.URL, CredentialFile: link}
+	client := &AlertsFeedClient{}
+	if _, err := client.Poll(context.Background(), "prod", src, ""); err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	swap := filepath.Join(dir, "token.tmp")
+	if err := os.Symlink("v2", swap); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(swap, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Poll(context.Background(), "prod", src, ""); err != nil {
+		t.Fatalf("Poll after swap: %v", err)
+	}
+	if got := seen(); !slices.Equal(got, []string{"Bearer tok-one", "Bearer tok-two"}) {
+		t.Errorf("Authorization headers = %q, want the rotated token on the second poll", got)
+	}
+}
+
+func TestHTTPFeedCredentialFileFailsClosedWithoutPollingOrLeaking(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	const leak = "leaky-token"
+	for name, path := range map[string]string{
+		"missing":   filepath.Join(dir, "absent"),
+		"empty":     write("empty", " \n"),
+		"oversized": write("big", leak+strings.Repeat("x", 4<<10)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, seen := bearerFeedServer(t) // would answer 401, but must not be reached
+			src := config.AlertSource{Transport: "http", Endpoint: srv.URL, CredentialFile: path}
+			_, err := (&AlertsFeedClient{}).Poll(context.Background(), "prod", src, "")
+			if err == nil {
+				t.Fatal("Poll succeeded with an unusable credential_file")
+			}
+			if strings.Contains(err.Error(), leak) || strings.Contains(err.Error(), dir) {
+				t.Errorf("error leaks contents or path: %v", err)
+			}
+			if got := seen(); len(got) != 0 {
+				t.Errorf("feed saw requests %q, want none (fail closed)", got)
+			}
+		})
+	}
+}
+
+func TestOIDCFeedClientCredentialFilesAreForwardedToTheProvider(t *testing.T) {
+	var got oidcclient.Config
+	client := &AlertsFeedClient{NewProvider: func(cfg oidcclient.Config, _ oidcclient.Options) (oidcclient.TokenProvider, error) {
+		got = cfg
+		return &oidcclient.FakeTokenProvider{Current: "tok"}, nil
+	}}
+	srv, _ := bearerFeedServer(t, "tok")
+	src := config.AlertSource{
+		Transport: "http", Endpoint: srv.URL,
+		OIDC: &config.AlertSourceOIDC{TokenURL: "https://idp.example/token", ClientIDFile: "/run/id", ClientSecretFile: "/run/secret"},
+	}
+	if _, err := client.Poll(context.Background(), "prod", src, ""); err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	if got.ClientIDFile != "/run/id" || got.ClientSecretFile != "/run/secret" || got.ClientIDEnv != "" || got.ClientSecretEnv != "" {
+		t.Errorf("provider config = %+v, want the *_file credentials and no env names", got)
 	}
 }
