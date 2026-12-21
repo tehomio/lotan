@@ -1225,3 +1225,35 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		}
 	}
 }
+
+// TestWorkerSandboxSpecForwardsHostPortsAndLoopbackTracker: allow_host_ports
+// reaches the sandbox spec, and only a server-shape tracker on a loopback host
+// adds its port as the auto-forwarded tracker port.
+func TestWorkerSandboxSpecForwardsHostPortsAndLoopbackTracker(t *testing.T) {
+	server := func(host string, port int64) config.Tracker {
+		shape, db := config.TrackerShapeServer, "beads"
+		return config.Tracker{Shape: &shape, ServerHost: &host, ServerPort: &port, ServerDatabase: &db}
+	}
+	local := config.TrackerShapeLocal
+	for _, tc := range []struct {
+		name    string
+		tracker config.Tracker
+		want    int
+	}{
+		{"localhost", server("localhost", 3307), 3307},
+		{"127.0.0.1", server("127.0.0.1", 3307), 3307},
+		{"other loopback IP", server("127.0.0.2", 3307), 3307},
+		{"IPv6 loopback", server("::1", 3307), 3307},
+		{"remote host", server("db.example.com", 3307), 0},
+		{"local shape", config.Tracker{Shape: &local}, 0},
+		{"no tracker identity", config.Tracker{}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sb := config.Sandbox{Backend: "bwrap", Network: "isolated", AllowHostPorts: []int{4318, 5432}}
+			spec := workerSandboxSpec(config.Config{RepoRoot: t.TempDir(), Tracker: tc.tracker}, sb)
+			if spec.TrackerHostPort != tc.want || !slices.Equal(spec.AllowHostPorts, []int{4318, 5432}) {
+				t.Fatalf("TrackerHostPort = %d, AllowHostPorts = %v; want %d, [4318 5432]", spec.TrackerHostPort, spec.AllowHostPorts, tc.want)
+			}
+		})
+	}
+}
