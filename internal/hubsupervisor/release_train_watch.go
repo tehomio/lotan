@@ -116,9 +116,7 @@ func (w *ReleaseTrainWatcher) repo(ctx context.Context, repo hubstore.Repo) ([]s
 	if err := w.Store.UpsertReleaseTrain(ctx, rt); err != nil {
 		return nil, fmt.Errorf("entering patch-only: %w", err)
 	}
-	if w.OnChange != nil {
-		w.OnChange(repo.HubRepoID)
-	}
+	var auditErr error
 	if w.Audit != nil {
 		detail, _ := json.Marshal(map[string]string{
 			"tag": tag, "previousMode": prevMode, "previousLastMajorTag": prevTag, "mode": rt.Mode,
@@ -128,10 +126,13 @@ func (w *ReleaseTrainWatcher) repo(ctx context.Context, repo hubstore.Repo) ([]s
 			Action: AuditActionReleaseTrainAutoClose, Target: tag, Outcome: hubstore.AuditOK,
 			Reason: "returned to patch-only after " + tag, DetailJSON: string(detail),
 		}); err != nil {
-			return nil, fmt.Errorf("auditing the return to patch-only: %w", err)
+			auditErr = fmt.Errorf("auditing the return to patch-only: %w", err)
 		}
 	}
-	return nil, nil
+	if w.OnChange != nil {
+		w.OnChange(repo.HubRepoID)
+	}
+	return nil, auditErr
 }
 
 // releaseVersion reads major and minor from a release tag.

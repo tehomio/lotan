@@ -52,6 +52,8 @@ type BranchSyncStore interface {
 	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
 }
 
+var _ BranchSyncStore = hubstore.Store(nil)
+
 // BranchSyncForge is the forge the syncer reads and updates through;
 // *hubforge.PullRequestsAdapter implements it.
 type BranchSyncForge interface {
@@ -279,7 +281,9 @@ func (r *syncRun) clearResolved(ctx context.Context, pr supervisorforge.PRSummar
 	if st.BaseSHA == "" {
 		st.BaseSHA = prev.BaseSHA
 	}
-	r.save(ctx, st)
+	if r.save(ctx, st) {
+		r.b.changed(r.repo.HubRepoID)
+	}
 }
 
 func (r *syncRun) save(ctx context.Context, st hubstore.PRSyncState) bool {
@@ -288,22 +292,25 @@ func (r *syncRun) save(ctx context.Context, st hubstore.PRSyncState) bool {
 		return false
 	}
 	r.states[st.PRNumber] = st
-	r.b.changed(r.repo.HubRepoID)
 	return true
 }
 
 // base is the head commit of pr's base branch, read once per base ref per
-// tick; a read that fails falls back to what the PR list reported.
+// tick; a read that fails falls back to what the PR list reported for pr.
 func (r *syncRun) base(ctx context.Context, pr supervisorforge.PRSummary) (string, error) {
 	if sha, ok := r.baseSHA[pr.BaseRef]; ok {
-		return sha, nil
+		if sha != "" {
+			return sha, nil
+		}
+		return pr.BaseSHA, nil
 	}
 	sha, err := r.b.Forge.BranchHeadSHA(ctx, r.repo, pr.BaseRef)
 	if err != nil {
 		if rl := rateLimit(err); rl != nil {
 			return "", r.b.forgeError(err, r.now)
 		}
-		sha = pr.BaseSHA
+		r.baseSHA[pr.BaseRef] = ""
+		return pr.BaseSHA, nil
 	}
 	r.baseSHA[pr.BaseRef] = sha
 	return sha, nil
@@ -343,6 +350,7 @@ func (r *syncRun) act(ctx context.Context, pr supervisorforge.PRSummary) error {
 			Status: hubstore.PRSyncSynced, LastAttemptAt: r.now, LastSyncedAt: &synced,
 		}) {
 			r.audit(ctx, pr, hubstore.AuditOK, "branch updated", pair)
+			r.b.changed(r.repo.HubRepoID)
 		}
 	case errors.Is(err, supervisorforge.ErrUpdateBranchConflict):
 		r.conflict(ctx, pr, prev, baseSHA, pair, scrubError(err), true)
@@ -358,6 +366,7 @@ func (r *syncRun) act(ctx context.Context, pr supervisorforge.PRSummary) error {
 			ConflictNotified: carry(prev, pr.HeadSHA, baseSHA),
 		}) {
 			r.audit(ctx, pr, hubstore.AuditFailed, msg, pair)
+			r.b.changed(r.repo.HubRepoID)
 		}
 	}
 	return nil
@@ -387,13 +396,20 @@ func (r *syncRun) conflict(ctx context.Context, pr supervisorforge.PRSummary, pr
 		Status: hubstore.PRSyncConflict, ErrorMessage: msg, ConflictNotified: notified,
 		LastAttemptAt: r.now, LastSyncedAt: prev.LastSyncedAt,
 	}
-	if notified != pair {
+	shouldWake := notified != pair
+	if shouldWake {
 		st.ConflictNotified = pair
+	}
+	if !r.save(ctx, st) {
+		return
+	}
+	if shouldWake {
 		r.wakes = append(r.wakes, r.wake(pr, baseSHA))
 	}
-	if r.save(ctx, st) && fromCall {
+	if fromCall {
 		r.audit(ctx, pr, hubstore.AuditFailed, "merge-conflict", pair)
 	}
+	r.b.changed(r.repo.HubRepoID)
 }
 
 func (r *syncRun) wake(pr supervisorforge.PRSummary, baseSHA string) supervisorflows.WakeException {
