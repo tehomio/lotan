@@ -5,9 +5,10 @@ package itestlive_test
 // IT-LIVE-04: lotan-server's hub store on a real Postgres
 // (LOTAN_TEST_POSTGRES_DSN): a server migrating a fresh schema, a second
 // replica on the migrated one, state shared between them and kept across a
-// restart, and lease
+// restart, lease
 // exclusivity and fencing under concurrent creates from two store
-// connections, as the servers then report it. Everything lives in a scratch
+// connections, as the servers then report it, and the hub_flow_state table
+// (migration v3) round-tripping flow state between them. Everything lives in a scratch
 // schema dropped at the end, so the DSN may name a shared database.
 
 import (
@@ -67,7 +68,9 @@ func scratchSchema(t *testing.T, dsn string) string {
 // restart; of eight concurrent lease creates for one bead across two store
 // connections exactly one wins with fencing token 1, a stale fencing token
 // is refused, the next lease gets token 2, and both servers report that
-// history.
+// history. The migrated schema records migration v3 and its hub_flow_state
+// rows can be put, read back (also from the second connection), upserted,
+// listed per flow in state-key order and deleted idempotently.
 func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -77,6 +80,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/testing/spec.md#Tier-2 live integration tests exercise real external dependencies",
 			"openspec/specs/lotan/web/spec.md#Persistent hub store and per-worker credential RBAC",
 			"openspec/specs/lotan/admission/spec.md#Lease TTL expiry, handoff release, and stale-worker fencing",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
 		},
 		MaxDuration: 2 * time.Minute,
 	})
@@ -190,5 +194,60 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 		if want := []string{"1:released", "2:pending_ack"}; !slices.Equal(got, want) {
 			t.Errorf("%s reports the leases of %s as %q, want %q", s.Name, bead, got, want)
 		}
+	}
+
+	// hub_flow_state (migration v3): the server's migration created it, and
+	// flow state written on one connection reads back on the other.
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var v3 int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 3`).Scan(&v3); err != nil || v3 != 1 {
+		t.Fatalf("schema_migrations records migration v3 %d times (%v), want once", v3, err)
+	}
+	put := func(st hubstore.Store, flow, key, json string) {
+		t.Helper()
+		if err := st.PutFlowState(ctx, hubstore.FlowState{FlowName: flow, StateKey: key, StateJSON: json, UpdatedAt: now}); err != nil {
+			t.Fatalf("PutFlowState %s/%s: %v", flow, key, err)
+		}
+	}
+	put(stores[0], "alerts", "webhook:grafana", `{"cursor":"c1"}`)
+	put(stores[0], "alerts", "poll:zaphon", `{"cursor":"c2"}`)
+	put(stores[0], "renovate", "default", `{"repos":{}}`)
+	got, err := stores[1].GetFlowState(ctx, "alerts", "poll:zaphon")
+	if err != nil || got.StateJSON != `{"cursor":"c2"}` || got.SchemaVersion != 1 {
+		t.Fatalf("GetFlowState on the other connection = %+v, %v; want the stored JSON at schema version 1", got, err)
+	}
+	put(stores[1], "alerts", "poll:zaphon", `{"cursor":"c3"}`)
+	if got, err = stores[0].GetFlowState(ctx, "alerts", "poll:zaphon"); err != nil || got.StateJSON != `{"cursor":"c3"}` {
+		t.Fatalf("GetFlowState after an upsert = %+v, %v; want cursor c3", got, err)
+	}
+	keys := func(flow string) []string {
+		t.Helper()
+		rows, err := stores[0].ListFlowStates(ctx, flow)
+		if err != nil {
+			t.Fatalf("ListFlowStates %s: %v", flow, err)
+		}
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.StateKey)
+		}
+		return out
+	}
+	if got := keys("alerts"); !slices.Equal(got, []string{"poll:zaphon", "webhook:grafana"}) {
+		t.Fatalf("ListFlowStates alerts = %q, want both keys in state-key order and none of renovate's", got)
+	}
+	for range 2 { // idempotent
+		if err := stores[1].DeleteFlowState(ctx, "alerts", "poll:zaphon"); err != nil {
+			t.Fatalf("DeleteFlowState: %v", err)
+		}
+	}
+	if _, err := stores[0].GetFlowState(ctx, "alerts", "poll:zaphon"); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("GetFlowState after a delete: %v, want ErrNotFound", err)
+	}
+	if got := keys("alerts"); !slices.Equal(got, []string{"webhook:grafana"}) {
+		t.Fatalf("ListFlowStates alerts after a delete = %q, want webhook:grafana only", got)
 	}
 }

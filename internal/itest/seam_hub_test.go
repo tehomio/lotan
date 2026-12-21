@@ -3,7 +3,7 @@
 package itest_test
 
 // Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy and
-// UI API projection (IT-HUB-01..07). Every scenario runs the compiled
+// UI API projection, server-hosted supervisor flows (IT-HUB-01..09). Every scenario runs the compiled
 // lotan-server over a real SQLite hub store and compiled lotan loops,
 // stubbing only the external edges: the shared Dolt tracker the hub
 // dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc and the
@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -989,6 +990,8 @@ type forgePR struct {
 	Title  string
 	Ref    string
 	SHA    string
+	// Author is the PR author's login; empty is "dev".
+	Author string
 }
 
 // fakeGitHub is a loopback GitHub REST double: the App JWT -> installation
@@ -1013,6 +1016,9 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	m.HandleFunc("POST /app/installations/{id}/access_tokens", g.mint)
 	m.HandleFunc("GET /repos/org/app/pulls", g.authed(g.list))
 	m.HandleFunc("GET /repos/org/app/pulls/{n}", g.authed(g.detail))
+	m.HandleFunc("GET /repos/org/app/pulls/{n}/files", g.authed(func(w http.ResponseWriter, _ *http.Request) {
+		g.json(w, http.StatusOK, []map[string]any{{"filename": "go.mod"}})
+	}))
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/merge", g.authed(g.merge))
 	m.HandleFunc("GET /repos/org/app/actions/runs", g.authed(func(w http.ResponseWriter, r *http.Request) {
 		sha := r.URL.Query().Get("head_sha")
@@ -1087,7 +1093,7 @@ func (g *fakeGitHub) wire(p forgePR) map[string]any {
 	return map[string]any{
 		"number": p.Number, "title": p.Title, "state": "open", "draft": false,
 		"html_url": "https://github.example/org/app/pull/" + strconv.Itoa(p.Number),
-		"user":     map[string]any{"login": "dev"}, "labels": []any{},
+		"user":     map[string]any{"login": cmp.Or(p.Author, "dev")}, "labels": []any{},
 		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main"},
 		"mergeable": true, "mergeable_state": "clean",
 	}
@@ -1328,5 +1334,662 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	}
 	if b, err := os.ReadFile(scriptMarker); err == nil {
 		t.Errorf("the closeout executed the branch's .lotan/scripts/openspec_archive.py:\n%s", b)
+	}
+}
+
+// ---- IT-HUB-08 --------------------------------------------------------------
+
+// hubSupervisorStream is a thin supervisor's SupervisorConnect stream: it
+// acks every command and keeps the wakes it received.
+type hubSupervisorStream struct {
+	mu    sync.Mutex
+	wakes []*hubpb.SupervisorWake
+}
+
+// connectHubSupervisor opens a SupervisorConnect stream to s as the admin and
+// collects the wakes delivered on it, live or replayed.
+func connectHubSupervisor(t testing.TB, s *Server, id string) *hubSupervisorStream {
+	t.Helper()
+	cc, err := grpc.NewClient(s.Addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+s.Token))
+	t.Cleanup(func() { cancel(); _ = cc.Close() })
+	stream, err := hubpb.NewHubServiceClient(cc).SupervisorConnect(ctx)
+	if err != nil {
+		t.Fatalf("SupervisorConnect: %v", err)
+	}
+	if err := stream.Send(&hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Hello{
+		Hello: &hubpb.SupervisorHello{SupervisorId: id, Host: "itest"},
+	}}); err != nil {
+		t.Fatalf("SupervisorConnect hello: %v", err)
+	}
+	sup := &hubSupervisorStream{}
+	go func() {
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				return
+			}
+			cmd := msg.GetCommand()
+			if w := cmd.GetWake(); w != nil {
+				sup.mu.Lock()
+				sup.wakes = append(sup.wakes, w)
+				sup.mu.Unlock()
+			}
+			if err := stream.Send(&hubpb.SupervisorConnectRequest{Body: &hubpb.SupervisorConnectRequest_Reply{
+				Reply: &hubpb.SupervisorReply{RequestId: cmd.GetRequestId(), Result: &hubpb.SupervisorReply_Ack{Ack: &hubpb.SupervisorAck{}}},
+			}}); err != nil {
+				return
+			}
+		}
+	}()
+	return sup
+}
+
+// wakeFacts is the facts object of a wake's details_json.
+func wakeFacts(t testing.TB, w *hubpb.SupervisorWake) map[string]any {
+	t.Helper()
+	var d struct {
+		Facts map[string]any `json:"facts"`
+	}
+	if err := json.Unmarshal([]byte(w.GetDetailsJson()), &d); err != nil {
+		t.Fatalf("wake %s/%s details %q: %v", w.GetFlow(), w.GetKind(), w.GetDetailsJson(), err)
+	}
+	return d.Facts
+}
+
+// snapshot is every wake received so far.
+func (h *hubSupervisorStream) snapshot() []*hubpb.SupervisorWake {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.wakes)
+}
+
+// waitWake waits for a wake of flow and kind whose facts[fact] equals want.
+func (h *hubSupervisorStream) waitWake(t testing.TB, flow, kind, fact, want string) *hubpb.SupervisorWake {
+	t.Helper()
+	var found *hubpb.SupervisorWake
+	WaitFor(t, hubWait, fmt.Sprintf("a %s/%s wake for %s=%s", flow, kind, fact, want), func() bool {
+		for _, w := range h.snapshot() {
+			if w.GetFlow() == flow && w.GetKind() == kind && wakeFacts(t, w)[fact] == want {
+				found = w
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// swapSymlink atomically repoints link at target, as a mounted secret's
+// rotation does.
+func swapSymlink(t testing.TB, link, target string) {
+	t.Helper()
+	tmp := link + ".swap"
+	_ = os.Remove(tmp)
+	if err := os.Symlink(target, tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// oidcAlertFeed is a loopback OIDC token endpoint and the HTTP alert feed it
+// guards. A client secret ending "-a" mints "tok-a" and one ending "-b" mints
+// "tok-b"; the feed refuses "tok-a" with a 401 (after the scenario rotated
+// the secret) and serves its one message for "tok-b".
+type oidcAlertFeed struct {
+	TokenURL, FeedURL string
+
+	// staleSeen closes when the feed first sees the soon-to-be-revoked token;
+	// rotate must be closed to let that 401 go out.
+	staleSeen chan struct{}
+	rotate    chan struct{}
+
+	staleOnce sync.Once
+	mu        sync.Mutex
+	secrets   []string // client secrets presented at the token endpoint
+	sinces    []string // the since of every feed request
+	served    int      // feed 200s
+}
+
+func newOIDCAlertFeed(t testing.TB, msg map[string]any) *oidcAlertFeed {
+	t.Helper()
+	f := &oidcAlertFeed{staleSeen: make(chan struct{}), rotate: make(chan struct{})}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		id, secret, ok := r.BasicAuth()
+		id, _ = url.QueryUnescape(id)
+		secret, _ = url.QueryUnescape(secret)
+		f.mu.Lock()
+		f.secrets = append(f.secrets, secret)
+		f.mu.Unlock()
+		tok := "tok-" + secret[strings.LastIndexByte(secret, '-')+1:]
+		if !ok || id != "itest-oidc-client" || (tok != "tok-a" && tok != "tok-b") {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": tok, "token_type": "Bearer", "expires_in": 3600})
+	})
+	mux.HandleFunc("GET /feed", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.sinces = append(f.sinces, r.URL.Query().Get("since"))
+		f.mu.Unlock()
+		switch r.Header.Get("Authorization") {
+		case "Bearer tok-a":
+			f.staleOnce.Do(func() { close(f.staleSeen) })
+			select {
+			case <-f.rotate:
+			case <-r.Context().Done():
+			}
+			http.Error(w, "token revoked", http.StatusUnauthorized)
+		case "Bearer tok-b":
+			f.mu.Lock()
+			f.served++
+			f.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schema": "lotan.supervisor.alerts.feed/v1", "cursor": "cur-1",
+				"channels": []any{}, "messages": []any{msg},
+			})
+		default:
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	f.TokenURL, f.FeedURL = srv.URL+"/token", srv.URL+"/feed"
+	return f
+}
+
+func (f *oidcAlertFeed) seen() (secrets, sinces []string, served int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.secrets), slices.Clone(f.sinces), f.served
+}
+
+// grafanaPayload is a Grafana Unified Alerting webhook delivery of one alert
+// (none when fingerprint is empty).
+func grafanaPayload(status, fingerprint, summary string) map[string]any {
+	alerts := []map[string]any{}
+	if fingerprint != "" {
+		alerts = append(alerts, map[string]any{
+			"status": status, "fingerprint": fingerprint,
+			"labels":      map[string]string{"severity": "critical"},
+			"annotations": map[string]string{"summary": summary},
+		})
+	}
+	return map[string]any{"receiver": "lotan", "status": status, "alerts": alerts}
+}
+
+// hubAuditRows is "outcome:reason" of every audit row of action.
+func hubAuditRows(t testing.TB, s *Server, action string) []string {
+	t.Helper()
+	code, body := hubCall(t, s, http.MethodGet, "/api/v1/audit?action="+action, s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit = %d %s", code, body)
+	}
+	var out struct {
+		Entries []struct{ Outcome, Reason string } `json:"entries"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("decode audit %s: %v", body, err)
+	}
+	rows := make([]string, 0, len(out.Entries))
+	for _, e := range out.Entries {
+		rows = append(rows, e.Outcome+":"+e.Reason)
+	}
+	return rows
+}
+
+// alertFlowState is the hub_flow_state row of the alerts flow under key,
+// decoded; read from the hub store's SQLite file.
+type alertFlowState struct {
+	Cursor       string            `json:"cursor"`
+	LastPolledAt string            `json:"last_polled_at"`
+	Processed    map[string]string `json:"processed"`
+	Alerts       map[string]struct {
+		Name  string `json:"name"`
+		Woken bool   `json:"woken"`
+	} `json:"alerts"`
+}
+
+func readAlertFlowState(t testing.TB, s *Server, key string) alertFlowState {
+	t.Helper()
+	st, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
+	if err != nil {
+		t.Fatalf("open the hub store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	row, err := st.GetFlowState(t.Context(), "alerts", key)
+	if err != nil {
+		t.Fatalf("hub_flow_state alerts/%s: %v", key, err)
+	}
+	var out alertFlowState
+	if err := json.Unmarshal([]byte(row.StateJSON), &out); err != nil {
+		t.Fatalf("decode hub_flow_state alerts/%s %q: %v", key, row.StateJSON, err)
+	}
+	return out
+}
+
+// TestITHubAlertsFlowWebhookFeedAndRestart: a lotan-server hosting
+// [flows.alerts] polls a loopback OIDC-guarded HTTP feed whose client secret
+// is a symlink rotated mid-run, and accepts a Grafana push webhook guarded by
+// a per-source secret file. The webhook secret opens only its own route, the
+// connected supervisor is woken for a new alert and for a recurring one on an
+// open bead, a resolution comments on that bead, and the flow's cursor and
+// episode state survive a process restart without repeating a wake.
+func TestITHubAlertsFlowWebhookFeedAndRestart(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-08",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Authenticated alert push webhook and recurring-noise re-wake",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Symlink-friendly file and environment secret sourcing for alert feeds and webhooks",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
+		},
+		Invariant: "resilience:alert-flow-state-survives-restart",
+	})
+	e := NewEnv(t)
+	// bd 1.2's shared-Dolt tracker: an open bead already covers "Disk pressure".
+	const noisyBead = "app-noisy1"
+	dolt := StartDolt(t, DoltIssue{ID: noisyBead, Title: "Disk pressure on db-1 (needs a bigger volume)", Labels: []string{"source:grafana"}})
+	repos := forgeHubRepos(e, dolt, e.Origin)
+
+	secrets := filepath.Join(e.Root, "secrets")
+	for name, body := range map[string]string{
+		"oidc-client-id": "itest-oidc-client\n", "oidc-secret-a": "oidc-secret-a\n", "oidc-secret-b": "oidc-secret-b\n",
+		"wh-a": "itest-webhook-a\n", "wh-b": "itest-webhook-b\n",
+	} {
+		writeFile(t, filepath.Join(secrets, name), body, 0o600)
+	}
+	oidcSecret, webhookSecret := filepath.Join(secrets, "oidc-client-secret"), filepath.Join(secrets, "webhook-secret")
+	swapSymlink(t, oidcSecret, filepath.Join(secrets, "oidc-secret-a"))
+	swapSymlink(t, webhookSecret, filepath.Join(secrets, "wh-a"))
+
+	feed := newOIDCAlertFeed(t, map[string]any{
+		"id": "feed-1", "channel_id": "ops", "channel_name": "ops", "timestamp": time.Now().UTC().Format(time.RFC3339),
+		"fingerprint": "fp-feed", "severity": "critical", "state": "firing", "title": "Queue depth high on zaphon",
+	})
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[flows.alerts]
+enabled = true
+
+[alerts]
+poll_interval = "1m"
+noise_rewake_occurrences = 3
+noise_rewake_cooldown = "1m"
+
+[alerts.sources.zaphon]
+provider = "custom"
+transport = "http"
+endpoint = %q
+target_repo = %q
+
+[alerts.sources.zaphon.oidc]
+token_url = %q
+client_id_file = %q
+client_secret_file = %q
+
+[alerts.webhooks.grafana]
+secret_file = %q
+target_repo = %q
+`, feed.FeedURL, hubRepoName, feed.TokenURL, filepath.Join(secrets, "oidc-client-id"), oidcSecret, webhookSecret, hubRepoName), 0o600)
+
+	// The repository must be in the hub store before the flow's first poll,
+	// which is not retried for a minute: register it with a bare first run.
+	first := e.StartServer("--repos-config", repos)
+	waitHubRepo(t, first)
+	first.Stop()
+
+	// ---- run 1: rotation, token isolation, wakes, resolution ----
+	s := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg)
+	sup := connectHubSupervisor(t, s, "sup-alerts")
+
+	// The feed's first token is revoked; the IdP only honors the rotated
+	// secret. Rotate while that 401 is in flight: the retry must re-read the
+	// symlink and mint with the new secret, no restart involved.
+	select {
+	case <-feed.staleSeen:
+	case <-time.After(hubWait):
+		t.Fatalf("the feed never saw the first OIDC token\n%s", s.Output())
+	}
+	swapSymlink(t, oidcSecret, filepath.Join(secrets, "oidc-secret-b"))
+	close(feed.rotate)
+	feedWake := sup.waitWake(t, "alerts", "new-alert", "source", "zaphon")
+	if got := wakeFacts(t, feedWake)["title"]; got != "Queue depth high on zaphon" {
+		t.Errorf("feed new-alert wake title = %v", got)
+	}
+	if secretsSeen, _, served := feed.seen(); !slices.Equal(secretsSeen, []string{"oidc-secret-a", "oidc-secret-b"}) || served != 1 {
+		t.Errorf("token endpoint saw client secrets %v and the feed served %d times; want a then the rotated b, one poll", secretsSeen, served)
+	}
+
+	// Webhook token isolation. An empty alerts array exercises auth only.
+	const hook = "/api/v1/alerts/webhook/grafana"
+	post := func(path, token string, payload any) (int, string) {
+		code, body := hubCall(t, s, http.MethodPost, path, token, payload)
+		return code, string(body)
+	}
+	empty := grafanaPayload("firing", "", "")
+	workerToken := mintWorkerToken(t, s, "itest-worker", hubRepoName)
+	for _, c := range []struct {
+		name, path, method, token string
+		want                      int
+	}{
+		{"its own secret", hook, http.MethodPost, "itest-webhook-a", http.StatusOK},
+		{"the admin token", hook, http.MethodPost, s.Token, http.StatusOK},
+		{"no token", hook, http.MethodPost, "", http.StatusUnauthorized},
+		{"a wrong token", hook, http.MethodPost, "itest-webhook-nope", http.StatusUnauthorized},
+		{"another source", "/api/v1/alerts/webhook/other", http.MethodPost, "itest-webhook-a", http.StatusUnauthorized},
+		{"another route", "/api/v1/repos", http.MethodGet, "itest-webhook-a", http.StatusUnauthorized},
+		{"a worker token", hook, http.MethodPost, workerToken, http.StatusForbidden},
+	} {
+		var body any
+		if c.method == http.MethodPost {
+			body = empty
+		}
+		if code, out := hubCall(t, s, c.method, c.path, c.token, body); code != c.want {
+			t.Errorf("%s %s with %s = %d %s, want %d", c.method, c.path, c.name, code, out, c.want)
+		}
+	}
+	// A rotated mount applies live: the old secret dies, the new one works.
+	swapSymlink(t, webhookSecret, filepath.Join(secrets, "wh-b"))
+	if code, out := post(hook, "itest-webhook-a", empty); code != http.StatusUnauthorized {
+		t.Errorf("the rotated-away webhook secret = %d %s, want 401", code, out)
+	}
+	if code, out := post(hook, "itest-webhook-b", empty); code != http.StatusOK {
+		t.Errorf("the rotated webhook secret = %d %s, want 200", code, out)
+	}
+	rows := hubAuditRows(t, s, "alert.webhook")
+	if !slices.Contains(rows, "ok:") || !slices.ContainsFunc(rows, func(r string) bool { return strings.HasPrefix(r, "denied:") }) {
+		t.Errorf("alert.webhook audit rows %v, want ok and denied rows", rows)
+	}
+
+	// A brand-new alert wakes once; a recurring one on the open bead wakes
+	// after three firings.
+	fire := func(status, fp, summary string) {
+		t.Helper()
+		code, out := post(hook, "itest-webhook-b", grafanaPayload(status, fp, summary))
+		if code != http.StatusOK || !strings.Contains(out, `"received":1`) {
+			t.Fatalf("webhook %s %s = %d %s, want 200 with one alert received", status, fp, code, out)
+		}
+	}
+	fire("firing", "fp-queue", "Queue stuck on ingest")
+	sup.waitWake(t, "alerts", "new-alert", "fingerprint", "fp-queue")
+	for range 3 {
+		fire("firing", "fp-disk", "Disk pressure on db-1")
+	}
+	noise := sup.waitWake(t, "alerts", "alert-recurring-noise", "bead", noisyBead)
+	if noise.GetTarget() != noisyBead || wakeFacts(t, noise)["occurrences_since_wake"] != float64(3) {
+		t.Errorf("recurring-noise wake target %q facts %v, want %s after 3 occurrences", noise.GetTarget(), wakeFacts(t, noise), noisyBead)
+	}
+	for _, w := range sup.snapshot() {
+		if w.GetKind() == "new-alert" && wakeFacts(t, w)["fingerprint"] == "fp-disk" {
+			t.Errorf("the alert on an open bead raised a new-alert wake: %v", w)
+		}
+	}
+	// Resolution comments on the bead and clears the episode.
+	fire("resolved", "fp-disk", "Disk pressure on db-1")
+	if !slices.ContainsFunc(dolt.Comments(), func(c string) bool {
+		return strings.HasPrefix(c, noisyBead+": ") && strings.Contains(c, "Resolved: Disk pressure on db-1")
+	}) {
+		t.Errorf("Dolt comments %v, want a resolution note on %s", dolt.Comments(), noisyBead)
+	}
+
+	// ---- restart: the flow's state is in the hub store ----
+	s.Stop()
+	poll := readAlertFlowState(t, s, "poll:zaphon")
+	hookState := readAlertFlowState(t, s, "webhook:grafana")
+	if poll.Cursor != "cur-1" || poll.Processed["feed-1"] == "" {
+		t.Errorf("hub_flow_state alerts/poll:zaphon = %+v, want cursor cur-1 and feed-1 processed", poll)
+	}
+	if len(hookState.Alerts) != 1 {
+		t.Errorf("hub_flow_state alerts/webhook:grafana alerts = %+v, want only the queue alert (disk resolved)", hookState.Alerts)
+	}
+	for _, a := range hookState.Alerts {
+		if a.Name != "Queue stuck on ingest" || !a.Woken {
+			t.Errorf("surviving alert episode = %+v, want the woken queue alert", a)
+		}
+	}
+	if !strings.Contains(s.Output(), "listening on") || strings.Contains(s.Output(), "panic") {
+		t.Errorf("run 1 output:\n%s", s.Output())
+	}
+
+	s2 := e.StartServer("--strict-worker-auth", "--repos-config", repos, "--supervisor-config", supCfg)
+	sup2 := connectHubSupervisor(t, s2, "sup-alerts-2")
+	WaitFor(t, hubWait, "the restarted feed poll", func() bool {
+		_, sinces, _ := feed.seen()
+		return slices.Contains(sinces, "cur-1")
+	})
+	// The queue alert fires again after the restart: still woken, no repeat.
+	// A marker alert proves the wake path is live afterwards.
+	if code, out := hubCall(t, s2, http.MethodPost, hook, "itest-webhook-b", grafanaPayload("firing", "fp-queue", "Queue stuck on ingest")); code != http.StatusOK {
+		t.Fatalf("post-restart webhook = %d %s", code, out)
+	}
+	if code, out := hubCall(t, s2, http.MethodPost, hook, "itest-webhook-b", grafanaPayload("firing", "fp-marker", "Marker alert")); code != http.StatusOK {
+		t.Fatalf("post-restart webhook = %d %s", code, out)
+	}
+	sup2.waitWake(t, "alerts", "new-alert", "fingerprint", "fp-marker")
+	for _, w := range sup2.snapshot() {
+		if w.GetKind() != "new-alert" {
+			continue
+		}
+		if fp := wakeFacts(t, w)["fingerprint"]; fp != "fp-marker" {
+			t.Errorf("after the restart an already-woken alert woke again: %v (fingerprint %v)", w, fp)
+		}
+	}
+	if out := s.Output() + s2.Output(); strings.Contains(out, "oidc-secret-") || strings.Contains(out, "itest-webhook-") || strings.Contains(out, "tok-") {
+		t.Errorf("lotan-server output leaked a secret:\n%s", out)
+	}
+}
+
+// ---- IT-HUB-09 --------------------------------------------------------------
+
+// refuseServe runs `lotan-server serve` with a --supervisor-config body and
+// no forge, and returns the result. A valid start would block, so ctx bounds
+// it.
+func refuseServe(ctx context.Context, e *Env, name, supervisorConfig string) Result {
+	e.t.Helper()
+	dir := filepath.Join(e.Root, name)
+	cfg := filepath.Join(dir, "supervisor.toml")
+	writeFile(e.t, cfg, supervisorConfig, 0o600)
+	return e.Run(ctx, dir, bins.Server, "serve",
+		"--listen", "127.0.0.1:0",
+		"--token-file", filepath.Join(dir, "token"),
+		"--db-dsn", filepath.Join(dir, "hub.sqlite"),
+		"--supervisor-config", cfg)
+}
+
+// TestITHubServerFlowsFailClosedAndCoexist: an enabled closeout or renovate
+// flow without a server forge stops lotan-server with exit 2 before it opens
+// its store; with a forge, all six flows plus the release-train watcher run
+// together over one Dolt, one fake GitHub and one bare upstream. The watcher
+// holds the repository in patch-only and raises its approval card while
+// RenovateFlow merges the patch-safe Renovate PR and has its capability PR
+// refused by that same gate, the alert webhook wakes the supervisor, and a PR
+// closeout archives and merges on the shared mirror, with no flow failing.
+func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-09",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Safe coexistence of server-hosted flows over shared hub backends",
+		},
+		Invariant: "concurrency:server-flows-share-hub-backends",
+	})
+	e := NewEnv(t)
+	e.InstallShim("gh", &GhState{}) // poisoned: the hub must never run gh
+
+	// ---- fail closed: no forge, no start ----
+	for _, flow := range []string{"closeout", "renovate"} {
+		res := refuseServe(ctx, e, "refuse-"+flow, "[flows."+flow+"]\nenabled = true\n")
+		if res.Code != 2 || !strings.Contains(res.Stderr, "flows."+flow) || !strings.Contains(res.Stderr, "forge") {
+			t.Errorf("serve with [flows.%s] and no forge: exit %d, stderr %q; want exit 2 naming the missing forge", flow, res.Code, res.Stderr)
+		}
+		if _, err := os.Stat(filepath.Join(e.Root, "refuse-"+flow, "hub.sqlite")); err == nil {
+			t.Errorf("[flows.%s] without a forge opened the hub store before refusing", flow)
+		}
+	}
+
+	// ---- the shared backends ----
+	dolt := StartDolt(t)
+	// Upstream: PR branch feature/widget carrying an active OpenSpec change,
+	// main moving on, and a cut v1.1.0 release.
+	e.Git("checkout", "--quiet", "-b", "feature/widget")
+	writeFile(t, filepath.Join(e.Repo, "openspec", "changes", "widget", "proposal.md"), "# widget\n", 0o644)
+	e.Git("add", ".")
+	e.Git("commit", "--quiet", "-m", "feat: widget")
+	e.Git("push", "--quiet", "origin", "feature/widget")
+	widgetSHA := e.Git("rev-parse", "HEAD")
+	e.Git("checkout", "--quiet", "main")
+	writeFile(t, filepath.Join(e.Repo, "main-moved.txt"), "main moved\n", 0o644)
+	e.Git("add", ".")
+	e.Git("commit", "--quiet", "-m", "chore: main moves on")
+	e.Git("tag", "v1.1.0")
+	e.Git("push", "--quiet", "origin", "main", "v1.1.0")
+	mainSHA := e.Git("rev-parse", "HEAD")
+
+	keyPath, pub := writeForgeKey(t, e.Root)
+	const (
+		patchSHA = "3333333333333333333333333333333333333333"
+		capSHA   = "4444444444444444444444444444444444444444"
+	)
+	gh := newFakeGitHub(t, pub, []forgePR{
+		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA},
+		{Number: 2, Title: "chore(deps): update module foo from 1.2.3 to 1.2.4", Ref: "renovate/foo", SHA: patchSHA, Author: "renovate[bot]"},
+		{Number: 3, Title: "feat(deps): add bar support from 2.1.0 to 2.2.0", Ref: "renovate/bar", SHA: capSHA, Author: "renovate[bot]"},
+	})
+	webhookSecret := filepath.Join(e.Root, "webhook-secret")
+	writeFile(t, webhookSecret, "itest-webhook\n", 0o600)
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[forge]
+app_id = %d
+installation_id = %d
+private_key_file = %q
+api_url = %q
+timeout = "10s"
+
+[release_train]
+watch = true
+watch_interval = "1m"
+
+[flows.alerts]
+enabled = true
+[flows.unblock]
+enabled = true
+[flows.closeout]
+enabled = true
+[flows.renovate]
+enabled = true
+[flows.deploy]
+enabled = true
+
+[alerts.webhooks.grafana]
+secret_file = %q
+target_repo = %q
+`, forgeAppID, forgeInstallationID, keyPath, gh.URL, webhookSecret, hubRepoName), 0o600)
+	repos := forgeHubRepos(e, dolt, e.Origin)
+
+	// The repository goes into patch-only before the flows start, so the gate
+	// every merge meets does not depend on which flow ticks first.
+	first := e.StartServer("--repos-config", repos)
+	waitHubRepo(t, first)
+	if code, body := hubCall(t, first, http.MethodPost, hubRepoPath+"/release-train/holds", first.Token, map[string]any{"patchOnly": true, "reason": "stabilize"}); code != http.StatusOK {
+		t.Fatalf("POST release-train/holds = %d %s, want 200", code, body)
+	}
+	first.Stop()
+
+	// ---- all flows at once ----
+	s := e.StartServer("--repos-config", repos, "--supervisor-config", supCfg)
+	sup := connectHubSupervisor(t, s, "sup-flows")
+
+	// The watcher saw the new .0 release: a pending approval card and a wake.
+	prompt := sup.waitWake(t, "release-train", "capability-window-prompt", "tag", "v1.1.0")
+	if prompt.GetTarget() != "v1.1.0" {
+		t.Errorf("capability-window-prompt wake target %q, want v1.1.0", prompt.GetTarget())
+	}
+	var train struct {
+		Mode             string `json:"mode"`
+		LastMajorTag     string `json:"lastMajorTag"`
+		PromptApprovalID string `json:"promptApprovalId"`
+	}
+	WaitFor(t, hubWait, "the watcher to record v1.1.0 on the release train", func() bool {
+		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/release-train", s.Token, nil)
+		return code == http.StatusOK && json.Unmarshal(body, &train) == nil && train.LastMajorTag == "v1.1.0"
+	})
+	if train.Mode != "patch-only" || train.PromptApprovalID == "" {
+		t.Errorf("release train after the watcher: %+v, want patch-only with its prompt card", train)
+	}
+	if code, body := hubCall(t, s, http.MethodGet, "/api/v1/approvals", s.Token, nil); code != http.StatusOK || !strings.Contains(string(body), "release-train") {
+		t.Errorf("GET /api/v1/approvals = %d %s, want the pending release-train card", code, body)
+	}
+
+	// RenovateFlow: the patch-safe PR merges, the capability PR does not.
+	WaitFor(t, hubWait, "RenovateFlow to settle its tick in hub_flow_state", func() bool {
+		st, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
+		if err != nil {
+			t.Fatalf("open the hub store: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+		row, err := st.GetFlowState(t.Context(), "renovate", "default")
+		if err != nil {
+			return false
+		}
+		var state struct {
+			Repos map[string]struct {
+				PRs map[string]struct {
+					HeadSHA string `json:"head_sha"`
+				} `json:"prs"`
+			} `json:"repos"`
+		}
+		if json.Unmarshal([]byte(row.StateJSON), &state) != nil {
+			return false
+		}
+		prs := state.Repos[hubRepoName].PRs
+		return prs["3"].HeadSHA == capSHA && prs["2"].HeadSHA == ""
+	})
+	_, _, merges := gh.snapshot()
+	if len(merges) != 1 || merges[0]["number"] != "2" || merges[0]["sha"] != patchSHA {
+		t.Errorf("REST merges %v, want only the patch-safe Renovate PR #2 pinned to %s (capability PR #3 held by the release train)", merges, patchSHA)
+	}
+
+	// The alert webhook and a PR closeout run beside the flows.
+	if code, body := hubCall(t, s, http.MethodPost, "/api/v1/alerts/webhook/grafana", "itest-webhook", grafanaPayload("firing", "fp-coexist", "Coexistence alert")); code != http.StatusOK {
+		t.Fatalf("POST alert webhook = %d %s, want 200", code, body)
+	}
+	sup.waitWake(t, "alerts", "new-alert", "fingerprint", "fp-coexist")
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/1/closeout", s.Token, map[string]string{"headSha": widgetSHA}); code != http.StatusAccepted {
+		t.Fatalf("POST /prs/1/closeout = %d %s, want 202", code, body)
+	}
+	WaitFor(t, hubWait, "the pr.closeout.run audit row", func() bool { return len(closeoutAuditOutcomes(t, s)) > 0 })
+	if got := closeoutAuditOutcomes(t, s); len(got) != 1 || got[0] != "ok:" {
+		t.Errorf("pr.closeout.run audit outcomes %v, want one ok", got)
+	}
+	tree := e.Git("--git-dir", e.Origin, "ls-tree", "-r", "--name-only", "feature/widget")
+	if strings.Contains(tree, "openspec/changes/widget/") || !strings.Contains(tree, "-widget/proposal.md") || !strings.Contains(tree, "main-moved.txt") {
+		t.Errorf("upstream feature/widget tree after the closeout:\n%s\nwant the change archived and main merged", tree)
+	}
+	e.Git("--git-dir", e.Origin, "merge-base", "--is-ancestor", mainSHA, "feature/widget")
+
+	// Nothing failed, nothing ran gh, and the hub still serves.
+	if code, body := hubCall(t, s, http.MethodGet, "/api/v1/repos", s.Token, nil); code != http.StatusOK || !strings.Contains(string(body), hubRepoName) {
+		t.Errorf("GET /api/v1/repos after the flows ran = %d %s", code, body)
+	}
+	for _, bad := range []string{"supervisor flow failed", "panic", "database is locked", "deadlock"} {
+		if strings.Contains(s.Output(), bad) {
+			t.Errorf("lotan-server output contains %q:\n%s", bad, s.Output())
+		}
+	}
+	var shim GhState
+	e.ReadShimState("gh", &shim)
+	if len(shim.Calls) != 0 {
+		t.Errorf("lotan-server ran gh %d times: %v", len(shim.Calls), shim.Calls)
 	}
 }
