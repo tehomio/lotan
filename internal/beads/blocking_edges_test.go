@@ -127,7 +127,7 @@ func TestBlockingEdgesShowShapeUnaffected(t *testing.T) {
 	}
 }
 
-func TestCausedByNonBlockingAndIDs(t *testing.T) {
+func TestCausedByIDs(t *testing.T) {
 	listRec := Record{
 		ID:     "defect-1",
 		Status: "open",

@@ -735,12 +735,17 @@ func TestCreate(t *testing.T) {
 				doltCommit = i
 			}
 		}
-		if begins != 1 || commits != 1 || firstInsert < 0 || beginAt > firstInsert {
-			t.Errorf("begins = %d at %d, commits = %d, first insert at %d, want one transaction opened before the inserts (events %v)", begins, beginAt, commits, firstInsert, f.events())
+		if begins != 1 || commits != 1 || firstInsert < 0 || metaUpdate < 0 || beginAt >= firstInsert || firstInsert >= metaUpdate || metaUpdate >= doltCommit || doltCommit >= commitAt {
+			t.Errorf("begins = %d at %d, commits = %d at %d, firstInsert = %d, metaUpdate = %d, doltCommit = %d; want begins=1, commits=1, beginAt < firstInsert < metaUpdate < doltCommit < commitAt (events %v)",
+				begins, beginAt, commits, commitAt, firstInsert, metaUpdate, doltCommit, f.events())
 		}
-		if firstInsert >= metaUpdate || metaUpdate >= lastInsert || lastInsert >= recompute || recompute >= doltCommit || doltCommit >= commitAt {
-			t.Errorf("phase order firstInsert %d, metaUpdate %d, lastInsert %d, recompute %d, dolt commit %d, commit %d; want firstInsert < metaUpdate < lastInsert < recompute < dolt commit < commit (events %v)",
-				firstInsert, metaUpdate, lastInsert, recompute, doltCommit, commitAt, f.events())
+		if lastInsert >= recompute || recompute >= doltCommit || doltCommit >= commitAt {
+			t.Errorf("phase order lastInsert %d, recompute %d, dolt commit %d, commit %d; want lastInsert < recompute < dolt commit < commit (events %v)",
+				lastInsert, recompute, doltCommit, commitAt, f.events())
+		}
+		metaUpdates := f.sent("UPDATE issues SET metadata")
+		if len(metaUpdates) != 1 || metaUpdates[0].args[2] != rec.ID {
+			t.Errorf("metadata updates = %v, want one for %s", metaUpdates, rec.ID)
 		}
 	})
 
