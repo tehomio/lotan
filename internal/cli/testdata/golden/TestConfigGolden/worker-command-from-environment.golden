@@ -85,9 +85,24 @@
     "setup_commands": [],
     "remove_on_archive": true,
     "sweep_enabled": true,
-    "sweep_grace_days": 7,
+    "sweep_grace_days": 1,
     "sweep_ref_retention_days": 30,
-    "epic_branch_template": "epic/{id}"
+    "epic_branch_template": "epic/{id}",
+    "strip_artifacts_enabled": true,
+    "artifact_dirs": [
+      "target",
+      "node_modules",
+      ".venv",
+      ".gradle",
+      "dist",
+      "build",
+      ".next",
+      ".nuxt",
+      "__pycache__",
+      ".pytest_cache",
+      ".mypy_cache",
+      ".ruff_cache"
+    ]
   },
   "fleet": {
     "slice": "lotan-fleet",
@@ -337,6 +352,32 @@
       "min_age_minutes": 120
     },
     "plugins": {}
+  },
+  "disk": {
+    "enabled": true,
+    "hygiene_interval_minutes": 15,
+    "soft_min_free_gib": 30,
+    "soft_min_free_percent": 15,
+    "soft_min_free_inode_percent": 10,
+    "hard_min_free_gib": 15,
+    "hard_min_free_percent": 5,
+    "hard_min_free_inode_percent": 5,
+    "recovery_hysteresis_gib": 2,
+    "recovery_hysteresis_inode_percent": 1,
+    "cache_max_age_days": 14,
+    "gocache_max_gib": 10,
+    "golangci_lint_cache_max_gib": 2,
+    "uv_cache_max_gib": 5,
+    "npm_cache_max_gib": 2,
+    "archive_max_days": 30,
+    "archive_max_gib": 2,
+    "bench_max_runs": 50,
+    "bench_max_days": 30,
+    "bench_max_gib": 1,
+    "git_maintenance_enabled": true,
+    "git_maintenance_interval_hours": 24,
+    "tmp_dir": "",
+    "tmp_min_age_minutes": 120
   },
   "registrations": [
     {

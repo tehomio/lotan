@@ -84,6 +84,8 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"multiplexer.backend", "[multiplexer]\nbackend = \"tmux\"\n"},
 	{"usage.mode", "[usage]\nmode = \"subscription\"\n"},
 	{"antigravity.publish_mixed_cache", "[antigravity]\npublish_mixed_cache = true\n"},
+	{"disk.enabled", "[disk]\nenabled = false\n"},
+	{"disk.tmp_dir", "[disk]\ntmp_dir = \"/tmp/hostile\"\n"},
 }
 
 func TestCommittedLayerRefusesEveryLocalOnlyKey(t *testing.T) {
@@ -102,11 +104,13 @@ func TestCommittedLayerKeepsCommittableKeys(t *testing.T) {
 	cfg := mustLoad(t, "poll_interval_seconds = 7\n[git]\nmerge_strategy = \"rebase\"\n"+
 		"[forge.review_loop]\nmode = \"manual\"\n"+
 		"[worktree]\nepic_branch_template = \"integration/{id}\"\nbase_ref = \"upstream/main\"\n"+
+		"strip_artifacts_enabled = false\nartifact_dirs = [\"target\", \"out\"]\n"+
 		"[selection]\nexclude_labels = [\"hold\"]\n[stall]\ngrace_seconds = 60\n"+
 		"[prompts]\nworker = [\"docs/*.md\"]\n[telemetry]\nenabled = false\n"+
-		"[worker.env]\n[server]\n")
+		"[worker.env]\n[server]\n[disk]\n")
 	if cfg.PollIntervalSeconds != 7 || cfg.Git.MergeStrategy != "rebase" || cfg.Forge.ReviewLoop.Mode != "manual" ||
 		cfg.Worktree.EpicBranchTemplate != "integration/{id}" || cfg.Worktree.BaseRef != "upstream/main" ||
+		cfg.Worktree.StripArtifactsEnabled || len(cfg.Worktree.ArtifactDirs) != 2 ||
 		cfg.Stall.GraceSeconds != 60 || cfg.Telemetry.Enabled || len(cfg.Prompts.Worker) != 1 {
 		t.Fatalf("committed allowlisted keys not applied: %+v", cfg)
 	}

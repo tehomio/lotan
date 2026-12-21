@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -10,11 +11,21 @@ func TestWorktreeSweepKeysDefaults(t *testing.T) {
 	if !cfg.Worktree.SweepEnabled {
 		t.Errorf("sweep_enabled = false, want the default true")
 	}
-	if cfg.Worktree.SweepGraceDays != 7 {
-		t.Errorf("sweep_grace_days = %d, want the default 7", cfg.Worktree.SweepGraceDays)
+	if cfg.Worktree.SweepGraceDays != 1 {
+		t.Errorf("sweep_grace_days = %d, want the default 1", cfg.Worktree.SweepGraceDays)
 	}
 	if cfg.Worktree.SweepRefRetentionDays != 30 {
 		t.Errorf("sweep_ref_retention_days = %d, want the default 30", cfg.Worktree.SweepRefRetentionDays)
+	}
+	if !cfg.Worktree.StripArtifactsEnabled {
+		t.Errorf("strip_artifacts_enabled = false, want the default true")
+	}
+	wantDirs := []string{
+		"target", "node_modules", ".venv", ".gradle", "dist", "build",
+		".next", ".nuxt", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+	}
+	if !slices.Equal(cfg.Worktree.ArtifactDirs, wantDirs) {
+		t.Errorf("artifact_dirs = %v, want %v", cfg.Worktree.ArtifactDirs, wantDirs)
 	}
 }
 
@@ -43,5 +54,33 @@ func TestWorktreeSweepKeysRefuseWrongType(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "sweep_grace_days") {
 		t.Errorf("error = %q, want it to name sweep_grace_days", err)
+	}
+}
+
+func TestWorktreeArtifactDirsValidation(t *testing.T) {
+	invalid := []struct {
+		name  string
+		entry string
+	}{
+		{"empty", `""`},
+		{"slash", `"a/b"`},
+		{"backslash", `"a\\b"`},
+		{"star", `"target*"`},
+		{"question", `"dist?"`},
+		{"bracket", `"[build]"`},
+		{"control", `"a\u0007b"`},
+		{"dot", `"."`},
+		{"dotdot", `".."`},
+		{"git", `".git"`},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			mustRefuse(t, "[worktree]\nartifact_dirs = ["+tc.entry+"]\n", "worktree.artifact_dirs")
+		})
+	}
+
+	cfg := mustLoad(t, "[worktree]\nartifact_dirs = []\n")
+	if len(cfg.Worktree.ArtifactDirs) != 0 {
+		t.Errorf("empty artifact_dirs = %v, want []", cfg.Worktree.ArtifactDirs)
 	}
 }

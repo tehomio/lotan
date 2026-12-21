@@ -462,7 +462,7 @@ bead is closed:
   process. A hand-run `lotan tick` that no conductor serves is a fresh process
   each time, so it sweeps on every run. `lotan worktrees --apply` runs
   regardless.
-- `sweep_grace_days` (whole days, default `7`) is the grace from the bead's close
+- `sweep_grace_days` (whole days, default `1`) is the grace from the bead's close
   before unmerged or dirty work is saved under `refs/lotan/reaped/` and its
   tree removed, and the modification age at which scratch goes. `0` means no
   wait.

@@ -331,6 +331,7 @@ func layerDestinations(cfg *Config) []layerDestination {
 		{"forge", &cfg.Forge},
 		{"notifications", &cfg.Notifications},
 		{"supervisor", &cfg.Supervisor},
+		{"disk", &cfg.Disk},
 	}
 }
 
