@@ -98,7 +98,10 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    `research/<change>` and squash-merges the PR (pin = merge SHA); `branch`
    pushes, no PR (pin = head); `local-copy` no push (pin = local commit).
    Create or update the epic (pin in notes) and child beads labelled
-   `persona:<package_owners persona>`; live-rollout tasks need gate
+   `persona:<package_owners persona>` plus `post-merge` on any child needing
+   `epic/<id>` merged to `main` first (new default-branch CI workflows,
+   `@refs/heads/main` OIDC, Flux/Argo `main` sync, `main`-built artifact
+   consumers); live-rollout tasks need gate
    `merged-pr`, `planning-pr`, and `deploy_adapter.value`, else stop. Hand off
    `goal_bead` (`release --status open` for `initial`; `close` for
    `amendment`), `bead_tracker.py sync`, and `lotan worktrees cleanup`.

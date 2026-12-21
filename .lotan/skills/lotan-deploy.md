@@ -60,6 +60,7 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
 - Run the read-only live verification probe and report exact resource states
   (names/statuses only — never print secret values).
 - Remove the temporary detached worktree.
+- **Needs `main` first?** If a step requires `epic/<id>` merged to `main` (a workflow not yet on the default branch, `@refs/heads/main` OIDC, Flux/Argo `main` sync), defer it into a follow-up child of the epic labelled `post-merge` (`bd create --parent <epic> --labels post-merge`); this bead then closes. Use `lotan blocked --reason "<why>"` only if this run itself must stay open waiting with no `blocks` edge, never `--by <parent-epic>`.
 - If `bead` is set: post a concise outcome comment, close on success (`bead_tracker.py close --bead <id> --reason "deployed"`) or release on failure as under Stop conditions, and run `bead_tracker.py sync --bead <id> --point handoff`. Report `deploy.end`.
 
 </workflow>
