@@ -32,6 +32,10 @@ const (
 	// AlertsWakeNewAlert: a firing alert no open bead covers and the flow has
 	// not woken the LLM about; the LLM diagnoses it and files the bead.
 	AlertsWakeNewAlert = "new-alert"
+	// AlertsWakeRecurringNoise: a firing alert with an open bead reached the
+	// recurring-noise threshold after its cooldown; the LLM re-triages and
+	// escalates it.
+	AlertsWakeRecurringNoise = "alert-recurring-noise"
 	// AlertsWakeMCPPoll: a transport "mcp" source is due; Go does not speak
 	// MCP, so the LLM polls it on the flow's cadence.
 	AlertsWakeMCPPoll = "alerts-mcp-poll"
@@ -41,6 +45,10 @@ const (
 
 const (
 	alertsStateV = 1
+	// alertsPollKeyPrefix and alertsWebhookKeyPrefix partition poll state from
+	// webhook state in AlertsStateStore (and guard webhook keys from poll pruning).
+	alertsPollKeyPrefix    = "poll:"
+	alertsWebhookKeyPrefix = "webhook:"
 	// alertsStateName and alertsLockName live in the supervisor directory.
 	alertsLockName = "alerts-state.lock"
 	// alertsCommentEvery rate-limits occurrence comments on one bead.
@@ -81,14 +89,44 @@ type AlertBeads interface {
 // AlertsPoller polls one feed source from since; PollAlertsFeed is the default.
 type AlertsPoller func(ctx context.Context, src config.AlertSource, since string) (AlertsFeed, error)
 
+// AlertsStateStore persists per-source alert watch state (cursors, processed
+// message IDs, open alert episodes) keyed by stateKey (for example
+// "poll:<name>" or "webhook:<name>"). When AlertsFlow.StateStore is nil, the
+// flow uses the local alerts-state.json file and flock.
+type AlertsStateStore interface {
+	// LoadSource returns the stored JSON state for stateKey, or (nil, false, nil)
+	// when no state exists for stateKey yet.
+	LoadSource(ctx context.Context, stateKey string) (raw []byte, ok bool, err error)
+	// SaveSource persists raw JSON state for stateKey with schemaVersion at now.
+	SaveSource(ctx context.Context, stateKey string, schemaVersion int, raw []byte, now time.Time) error
+	// ListSources returns all stored state keys.
+	ListSources(ctx context.Context) ([]string, error)
+	// DeleteSource removes stateKey; deleting an absent key is a no-op.
+	DeleteSource(ctx context.Context, stateKey string) error
+}
+
+// AlertsIngestResult summarizes one batch of alert messages ingested by
+// AlertsFlow.IngestMessages.
+type AlertsIngestResult struct {
+	// Received is the number of messages supplied to IngestMessages.
+	Received int
+	// Processed is the number of messages newly handled without error.
+	Processed int
+	// Wakes are the WakeExceptions emitted for this batch.
+	Wakes []WakeException
+}
+
 // AlertsFlow is the deterministic Alert Watch: it polls http and command
 // feeds, keeps watermarks, comments occurrences and resolutions on open beads
 // in Go, and wakes the LLM only for a brand-new firing alert (and for the
 // legacy mcp transport, which Go cannot read).
 type AlertsFlow struct {
 	// Home is the user's home directory, under which alerts-state.json lives.
-	// Empty means os.UserHomeDir.
+	// Empty means os.UserHomeDir when StateStore is nil.
 	Home string
+	// StateStore persists per-source state keyed by stateKey ("poll:<name>" or
+	// "webhook:<name>"). When nil, the flow uses local alerts-state.json + flock.
+	StateStore AlertsStateStore
 	// Beads lists and comments beads; nil means no dedup and no comments, so
 	// each new alert wakes the LLM once.
 	Beads AlertBeads
@@ -99,8 +137,14 @@ type AlertsFlow struct {
 	// caches one token provider per source. When nil and Poll is nil it
 	// defaults to &AlertsFeedClient{Home: home}.
 	FeedClient *AlertsFeedClient
+	// GuardrailsForRepo, when non-nil, returns per-repository guardrails whose
+	// NeverUnattended tokens apply alongside env.Guardrails.NeverUnattended.
+	GuardrailsForRepo func(repo string) config.Guardrails
 
-	mu sync.Mutex
+	mu       sync.Mutex
+	localMu  sync.Mutex
+	keyMu    sync.Mutex
+	keyLocks map[string]*sync.Mutex
 }
 
 // Name implements Flow.
@@ -122,14 +166,99 @@ func (a *AlertsFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 		now = time.Now()
 	}
 	now = now.UTC()
-	home := a.Home
-	if home == "" {
-		h, err := os.UserHomeDir()
-		if err != nil {
-			return nil, errors.New("supervisorflows: alerts state path: no home directory")
-		}
-		home = h
+	if a.StateStore != nil {
+		return a.tickStore(ctx, env, now)
 	}
+	return a.tickLocal(ctx, env, now)
+}
+
+func (a *AlertsFlow) tickStore(ctx context.Context, env Env, now time.Time) ([]WakeException, error) {
+	cfg := env.Config.Alerts
+	names := enabledAlertSources(cfg.Sources)
+
+	var (
+		wakes []WakeException
+		errs  []error
+	)
+	for _, name := range names {
+		src := cfg.Sources[name]
+		stateKey := alertsPollKeyPrefix + name
+		w, err := a.tickStoreSource(ctx, env, name, stateKey, src, now)
+		wakes = append(wakes, w...)
+		if err != nil {
+			logf(env, "alerts: source %s: %v", name, err)
+			errs = append(errs, fmt.Errorf("source %s: %w", name, err))
+		}
+	}
+
+	// Prune only disabled poll:* keys; webhook:* state is never pruned by Tick.
+	keys, err := a.StateStore.ListSources(ctx)
+	if err != nil {
+		logf(env, "alerts: listing stored sources: %v", err)
+		errs = append(errs, fmt.Errorf("listing stored sources: %w", err))
+	} else {
+		for _, k := range keys {
+			if !strings.HasPrefix(k, alertsPollKeyPrefix) {
+				continue
+			}
+			name := strings.TrimPrefix(k, alertsPollKeyPrefix)
+			if s, ok := cfg.Sources[name]; !ok || !s.Enabled {
+				unlock := a.lockKey(k)
+				derr := a.StateStore.DeleteSource(ctx, k)
+				unlock()
+				if derr != nil {
+					logf(env, "alerts: pruning source %s: %v", k, derr)
+					errs = append(errs, fmt.Errorf("pruning source %s: %w", k, derr))
+				}
+			}
+		}
+	}
+
+	if len(wakes) == 0 && len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return wakes, nil
+}
+
+func (a *AlertsFlow) tickStoreSource(ctx context.Context, env Env, name, stateKey string, src config.AlertSource, now time.Time) ([]WakeException, error) {
+	unlock := a.lockKey(stateKey)
+	defer unlock()
+
+	ss, err := loadAlertSourceState(ctx, a.StateStore, stateKey, env)
+	if err != nil {
+		return nil, err
+	}
+	before, _ := json.Marshal(ss)
+
+	var (
+		wakes   []WakeException
+		pollErr error
+	)
+	if src.Transport == "mcp" {
+		if w, ok := a.mcpWake(env, name, src, ss, now); ok {
+			wakes = append(wakes, w)
+		}
+	} else {
+		wakes, pollErr = a.pollSource(ctx, env, a.Home, name, src, ss, now)
+	}
+
+	after, _ := json.Marshal(ss)
+	if string(before) != string(after) {
+		if err := saveAlertSourceState(ctx, a.StateStore, stateKey, ss, now); err != nil {
+			return nil, err
+		}
+	}
+	return wakes, pollErr
+}
+
+func (a *AlertsFlow) tickLocal(ctx context.Context, env Env, now time.Time) ([]WakeException, error) {
+	home, err := a.localHome()
+	if err != nil {
+		return nil, err
+	}
+	a.localMu.Lock()
+	defer a.localMu.Unlock()
+
 	statePath := config.SupervisorAlertsStatePath(home)
 	lock, err := lockAlertsState(filepath.Dir(statePath))
 	if err != nil {
@@ -144,13 +273,7 @@ func (a *AlertsFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 	before, _ := json.Marshal(st)
 
 	cfg := env.Config.Alerts
-	names := make([]string, 0, len(cfg.Sources))
-	for name, src := range cfg.Sources {
-		if src.Enabled {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
+	names := enabledAlertSources(cfg.Sources)
 
 	var (
 		wakes []WakeException
@@ -172,10 +295,15 @@ func (a *AlertsFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 			errs = append(errs, fmt.Errorf("source %s: %w", name, err))
 		}
 	}
-	// A source configured out of existence takes its watermark with it.
-	for name := range st.Sources {
+	// A poll source configured out of existence takes its watermark with it;
+	// webhook:* keys are never pruned by Tick.
+	for key := range st.Sources {
+		if strings.HasPrefix(key, alertsWebhookKeyPrefix) {
+			continue
+		}
+		name := strings.TrimPrefix(key, alertsPollKeyPrefix)
 		if s, ok := cfg.Sources[name]; !ok || !s.Enabled {
-			delete(st.Sources, name)
+			delete(st.Sources, key)
 		}
 	}
 
@@ -190,6 +318,122 @@ func (a *AlertsFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 		return nil, errors.Join(errs...)
 	}
 	return wakes, nil
+}
+
+// IngestMessages runs one batch of alert messages (for example from a push
+// webhook) through the exact same filter, route, dedup, comment,
+// recurring-noise re-wake, and wake pipeline as Tick, persisting state under
+// stateKey.
+func (a *AlertsFlow) IngestMessages(ctx context.Context, env Env, sourceName, stateKey string, src config.AlertSource, msgs []AlertsFeedMessage) (AlertsIngestResult, error) {
+	now := env.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC()
+	if stateKey == "" {
+		if a.StateStore != nil {
+			stateKey = alertsPollKeyPrefix + sourceName
+		} else {
+			stateKey = sourceName
+		}
+	}
+	lookback := alertsLookback(env.Config.Alerts)
+
+	if a.StateStore != nil {
+		unlock := a.lockKey(stateKey)
+		defer unlock()
+
+		ss, err := loadAlertSourceState(ctx, a.StateStore, stateKey, env)
+		if err != nil {
+			return AlertsIngestResult{Received: len(msgs)}, err
+		}
+		before, _ := json.Marshal(ss)
+		res, applyErr := a.applyMessages(ctx, env, sourceName, src, ss, now, AlertsFeed{Messages: msgs})
+		ss.prune(now, lookback)
+		after, _ := json.Marshal(ss)
+		if string(before) != string(after) {
+			if err := saveAlertSourceState(ctx, a.StateStore, stateKey, ss, now); err != nil {
+				return res, err
+			}
+		}
+		return res, applyErr
+	}
+
+	home, err := a.localHome()
+	if err != nil {
+		return AlertsIngestResult{Received: len(msgs)}, err
+	}
+	a.localMu.Lock()
+	defer a.localMu.Unlock()
+
+	statePath := config.SupervisorAlertsStatePath(home)
+	lock, err := lockAlertsState(filepath.Dir(statePath))
+	if err != nil {
+		return AlertsIngestResult{Received: len(msgs)}, err
+	}
+	defer lock.release()
+
+	st, err := loadAlertsState(statePath, now, env)
+	if err != nil {
+		return AlertsIngestResult{Received: len(msgs)}, err
+	}
+	before, _ := json.Marshal(st)
+	ss := st.source(stateKey)
+	res, applyErr := a.applyMessages(ctx, env, sourceName, src, ss, now, AlertsFeed{Messages: msgs})
+	ss.prune(now, lookback)
+	after, _ := json.Marshal(st)
+	if string(before) != string(after) {
+		st.UpdatedAt = now.Format(time.RFC3339)
+		if err := lock.save(statePath, st); err != nil {
+			return res, err
+		}
+	}
+	return res, applyErr
+}
+
+func (a *AlertsFlow) localHome() (string, error) {
+	if a.Home != "" {
+		return a.Home, nil
+	}
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return "", errors.New("supervisorflows: alerts state path: no home directory")
+	}
+	return h, nil
+}
+
+func (a *AlertsFlow) lockKey(stateKey string) func() {
+	a.keyMu.Lock()
+	if a.keyLocks == nil {
+		a.keyLocks = map[string]*sync.Mutex{}
+	}
+	m := a.keyLocks[stateKey]
+	if m == nil {
+		m = &sync.Mutex{}
+		a.keyLocks[stateKey] = m
+	}
+	a.keyMu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+func enabledAlertSources(sources map[string]config.AlertSource) []string {
+	names := make([]string, 0, len(sources))
+	for name, src := range sources {
+		if src.Enabled {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func alertsLookback(cfg config.SupervisorAlerts) time.Duration {
+	hours := cfg.LookbackHours
+	if hours <= 0 {
+		hours = config.DefaultSupervisorAlerts().LookbackHours
+	}
+	return time.Duration(hours) * time.Hour
 }
 
 // feedClient returns FeedClient, creating the default on first use so its
@@ -213,6 +457,7 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 	}
 	ss.LastPolledAt = now.Format(time.RFC3339)
 	mode, maxPrio := effectiveDrain(env.Config.Alerts, src)
+	neverUnattended := a.neverUnattendedForRepo(env, targetRepo(src, "", env.RepoRoot))
 	facts := map[string]any{
 		"source":                name,
 		"provider":              src.Provider,
@@ -220,7 +465,7 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 		"poll_interval_seconds": env.Config.Alerts.PollIntervalSeconds,
 		"lookback_hours":        env.Config.Alerts.LookbackHours,
 		"drain_mode":            mode,
-		"never_unattended":      []string(env.Guardrails.NeverUnattended),
+		"never_unattended":      neverUnattended,
 		"state_lock":            alertsLockName,
 	}
 	if maxPrio != nil {
@@ -250,7 +495,7 @@ func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string,
 			return client.Poll(ctx, name, src, since)
 		}
 	}
-	lookback := time.Duration(env.Config.Alerts.LookbackHours) * time.Hour
+	lookback := alertsLookback(env.Config.Alerts)
 	since := ss.Cursor
 	if since == "" {
 		since = now.Add(-lookback).Format(time.RFC3339)
@@ -274,18 +519,64 @@ func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string,
 	ss.Failures = 0
 	ss.LastPolledAt = now.Format(time.RFC3339)
 
-	run := &alertsRun{flow: a, env: env, name: name, src: src, ss: ss, now: now, feed: feed, beads: map[string][]AlertBead{}}
-	var errs []error
-	for _, m := range feed.Messages {
-		if err := run.apply(ctx, m); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if len(errs) == 0 && feed.Cursor != "" {
+	res, applyErr := a.applyMessages(ctx, env, name, src, ss, now, feed)
+	if applyErr == nil && feed.Cursor != "" {
 		ss.Cursor = feed.Cursor
 	}
 	ss.prune(now, lookback)
-	return run.wakes, errors.Join(errs...)
+	return res.Wakes, applyErr
+}
+
+func (a *AlertsFlow) applyMessages(ctx context.Context, env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time, feed AlertsFeed) (AlertsIngestResult, error) {
+	run := &alertsRun{flow: a, env: env, name: name, src: src, ss: ss, now: now, feed: feed, beads: map[string][]AlertBead{}}
+	var errs []error
+	processed := 0
+	for _, m := range feed.Messages {
+		didProcess, err := run.apply(ctx, m)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if didProcess {
+			processed++
+		}
+	}
+	return AlertsIngestResult{
+		Received:  len(feed.Messages),
+		Processed: processed,
+		Wakes:     run.wakes,
+	}, errors.Join(errs...)
+}
+
+func (a *AlertsFlow) neverUnattendedForRepo(env Env, repo string) []string {
+	if a.GuardrailsForRepo == nil || repo == "" {
+		return []string(env.Guardrails.NeverUnattended)
+	}
+	return unionTokens(env.Guardrails.NeverUnattended, a.GuardrailsForRepo(repo).NeverUnattended)
+}
+
+// unionTokens returns the case-insensitively deduplicated union of a and b,
+// preserving order and skipping empty entries.
+func unionTokens(a, b []string) []string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, tok := range list {
+			if tok == "" {
+				continue
+			}
+			key := strings.ToLower(tok)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, tok)
+		}
+	}
+	return out
 }
 
 // alertsRun is one source's poll being applied.
@@ -302,8 +593,9 @@ type alertsRun struct {
 }
 
 // apply handles one message: filter, route, dedup against open beads, then
-// comment or wake. A message handled once is never handled again.
-func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) error {
+// comment or wake. A message handled once is never handled again. It reports
+// whether the message was newly processed.
+func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error) {
 	fp := alertFingerprint(r.name, m, r.channelName(m))
 	key := alertKey(r.name, fp)
 	id := m.ID
@@ -311,18 +603,18 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) error {
 		id = strings.Join([]string{key, m.Timestamp, m.State}, "|")
 	}
 	if _, done := r.ss.Processed[id]; done {
-		return nil
+		return false, nil
 	}
 	channel := r.channelName(m)
 	if !channelWanted(r.src, channel) {
 		r.ss.markProcessed(id, r.now)
-		return nil
+		return true, nil
 	}
 	repo := targetRepo(r.src, channel, r.env.RepoRoot)
 	if repo == "" {
 		logf(r.env, "alerts: source %s: no target repo for channel %q; skipping", r.name, channel)
 		r.ss.markProcessed(id, r.now)
-		return nil
+		return true, nil
 	}
 
 	var bead *AlertBead
@@ -332,7 +624,7 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) error {
 			var err error
 			open, err = r.flow.Beads.OpenAlertBeads(ctx, repo, r.name)
 			if err != nil {
-				return fmt.Errorf("listing open alert beads in %s: %w", repo, err)
+				return false, fmt.Errorf("listing open alert beads in %s: %w", repo, err)
 			}
 			r.beads[repo] = open
 		}
@@ -354,12 +646,12 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) error {
 			text := fmt.Sprintf("[alert-watch] Resolved: %s (channel %s, %s).%s",
 				Scrub(m.Title, alertsFieldBytes), Scrub(channel, alertsFieldBytes), as.LastSeen, alertURL(m))
 			if err := r.flow.Beads.CommentBead(ctx, repo, bead.ID, text); err != nil {
-				return fmt.Errorf("commenting resolution on %s: %w", bead.ID, err)
+				return false, fmt.Errorf("commenting resolution on %s: %w", bead.ID, err)
 			}
 		}
 		delete(r.ss.Alerts, key)
 		r.ss.markProcessed(id, r.now)
-		return nil
+		return true, nil
 	}
 
 	as.Pending++
@@ -372,17 +664,36 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) error {
 				Scrub(m.Title, alertsFieldBytes), Scrub(channel, alertsFieldBytes), as.LastSeen, as.Pending, alertURL(m))
 			if err := r.flow.Beads.CommentBead(ctx, repo, bead.ID, text); err != nil {
 				as.Pending--
-				return fmt.Errorf("commenting occurrence on %s: %w", bead.ID, err)
+				return false, fmt.Errorf("commenting occurrence on %s: %w", bead.ID, err)
 			}
 			as.LastCommentAt = r.now.Format(time.RFC3339)
 			as.Pending = 0
 		}
+		as.TotalOccurrences++
+		as.OccurrencesSinceWake++
+		if threshold := r.env.Config.Alerts.NoiseRewakeOccurrences; threshold > 0 && as.OccurrencesSinceWake >= threshold {
+			cooldownMins := r.env.Config.Alerts.NoiseRewakeCooldownMinutes
+			if cooldownMins <= 0 {
+				cooldownMins = config.DefaultSupervisorAlerts().NoiseRewakeCooldownMinutes
+			}
+			cooldown := time.Duration(cooldownMins) * time.Minute
+			if lastWake, ok := parseTime(as.LastWakeAt); !ok || r.now.Sub(lastWake) >= cooldown {
+				r.wakes = append(r.wakes, r.recurringNoiseWake(m, channel, repo, fp, key, bead, as))
+				as.OccurrencesSinceWake = 0
+				as.LastWakeAt = r.now.Format(time.RFC3339)
+			}
+		}
 	case !as.Woken:
 		as.Woken = true
+		as.TotalOccurrences++
+		as.OccurrencesSinceWake = 0
+		as.LastWakeAt = r.now.Format(time.RFC3339)
 		r.wakes = append(r.wakes, r.newAlertWake(m, channel, repo, fp, key, as.FirstSeen))
+	default:
+		as.TotalOccurrences++
 	}
 	r.ss.markProcessed(id, r.now)
-	return nil
+	return true, nil
 }
 
 // newAlertWake builds the one-shot wake for a brand-new firing alert. The
@@ -391,6 +702,7 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) error {
 func (r *alertsRun) newAlertWake(m AlertsFeedMessage, channel, repo, fp, key, firstSeen string) WakeException {
 	mode, maxPrio := effectiveDrain(r.env.Config.Alerts, r.src)
 	admit := mode
+	neverUnattended := r.flow.neverUnattendedForRepo(r.env, repo)
 	facts := map[string]any{
 		"source":           r.name,
 		"provider":         r.src.Provider,
@@ -406,7 +718,7 @@ func (r *alertsRun) newAlertWake(m AlertsFeedMessage, channel, repo, fp, key, fi
 		"body":             m.Body,
 		"url":              m.URL,
 		"drain_mode":       mode,
-		"never_unattended": []string(r.env.Guardrails.NeverUnattended),
+		"never_unattended": neverUnattended,
 	}
 	if maxPrio != nil {
 		facts["max_drain_priority"] = *maxPrio
@@ -414,7 +726,7 @@ func (r *alertsRun) newAlertWake(m AlertsFeedMessage, channel, repo, fp, key, fi
 	if r.src.ParentEpic != "" {
 		facts["parent_epic"] = r.src.ParentEpic
 	}
-	if tok := neverUnattendedHit(r.env.Guardrails.NeverUnattended, channel, m.Title, m.Body); tok != "" {
+	if tok := neverUnattendedHit(neverUnattended, channel, m.Title, m.Body); tok != "" {
 		admit = config.AlertDrainBeadOnly
 		facts["never_unattended_hit"] = tok
 	}
@@ -430,6 +742,47 @@ func (r *alertsRun) newAlertWake(m AlertsFeedMessage, channel, repo, fp, key, fi
 		// re-fires under the same key, and its second wake must not be
 		// suppressed as a repeat of the first.
 		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeNewAlert, r.name, key, firstSeen}, "|"),
+	}
+}
+
+// recurringNoiseWake builds the escalation wake when an alert with an open
+// bead keeps firing past NoiseRewakeOccurrences and its cooldown.
+func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, key string, bead *AlertBead, as *alertState) WakeException {
+	nowStr := r.now.Format(time.RFC3339)
+	facts := map[string]any{
+		"source":                 r.name,
+		"provider":               r.src.Provider,
+		"channel":                channel,
+		"channel_id":             m.ChannelID,
+		"message_id":             m.ID,
+		"timestamp":              m.Timestamp,
+		"fingerprint":            fp,
+		"bead":                   bead.ID,
+		"bead_label":             alertBeadLabelPrefix + key,
+		"alert_severity":         m.Severity,
+		"alert_state":            m.State,
+		"title":                  m.Title,
+		"body":                   m.Body,
+		"url":                    m.URL,
+		"occurrences_since_wake": as.OccurrencesSinceWake,
+		"total_occurrences":      as.TotalOccurrences,
+		"first_seen":             as.FirstSeen,
+		"last_seen":              as.LastSeen,
+	}
+	if as.LastWakeAt != "" {
+		facts["last_wake_at"] = as.LastWakeAt
+	}
+	if r.src.ParentEpic != "" {
+		facts["parent_epic"] = r.src.ParentEpic
+	}
+	return WakeException{
+		Kind:     AlertsWakeRecurringNoise,
+		Severity: WakeEscalate,
+		Repo:     repo,
+		Target:   bead.ID,
+		Summary:  fmt.Sprintf("Alert %s on %s/%s fired %d times on open bead %s", m.Title, r.name, channel, as.OccurrencesSinceWake, bead.ID),
+		Facts:    facts,
+		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeRecurringNoise, r.name, bead.ID, nowStr}, "|"),
 	}
 }
 
@@ -690,6 +1043,13 @@ type alertState struct {
 	// Woken is true once the LLM was told of the alert and no bead has since
 	// been seen for it.
 	Woken bool `json:"woken,omitempty"`
+	// OccurrencesSinceWake counts firing deliveries on an open bead since the
+	// last wake (new-alert or alert-recurring-noise).
+	OccurrencesSinceWake int `json:"occurrences_since_wake,omitempty"`
+	// LastWakeAt is the RFC3339 UTC timestamp of the last wake for this alert.
+	LastWakeAt string `json:"last_wake_at,omitempty"`
+	// TotalOccurrences counts firing deliveries in this episode.
+	TotalOccurrences int `json:"total_occurrences,omitempty"`
 }
 
 func (s *alertsState) source(name string) *alertsSourceState {
@@ -814,4 +1174,31 @@ func loadAlertsState(p string, now time.Time, env Env) (*alertsState, error) {
 		return clean, nil
 	}
 	return st, nil
+}
+
+func loadAlertSourceState(ctx context.Context, store AlertsStateStore, stateKey string, env Env) (*alertsSourceState, error) {
+	raw, ok, err := store.LoadSource(ctx, stateKey)
+	if err != nil {
+		return nil, fmt.Errorf("supervisorflows: loading alerts state %s: %w", stateKey, err)
+	}
+	if !ok || len(raw) == 0 {
+		return &alertsSourceState{}, nil
+	}
+	ss := &alertsSourceState{}
+	if err := json.Unmarshal(raw, ss); err != nil {
+		logf(env, "alerts: stored state %s was corrupt; starting clean", stateKey)
+		return &alertsSourceState{}, nil
+	}
+	return ss, nil
+}
+
+func saveAlertSourceState(ctx context.Context, store AlertsStateStore, stateKey string, ss *alertsSourceState, now time.Time) error {
+	raw, err := json.Marshal(ss)
+	if err != nil {
+		return err
+	}
+	if err := store.SaveSource(ctx, stateKey, alertsStateV, raw, now); err != nil {
+		return fmt.Errorf("supervisorflows: saving alerts state %s: %w", stateKey, err)
+	}
+	return nil
 }
