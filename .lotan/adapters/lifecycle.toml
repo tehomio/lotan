@@ -37,6 +37,21 @@ allowed = ["none", "release-please", "workflow", "command"]
 release_pr_merge = "auto"
 timeout_minutes = 45
 
+# Epic acceptance gate. mode: required | off; max_remediation_rounds: 0..5.
+[acceptance]
+mode = "required"
+max_remediation_rounds = 2
+
+# Spec-to-test traceability. Disabled until a repository declares test_globs
+# (required, non-empty, when enabled). coverage_mode: diff | all. run_command
+# and waiver_file are optional.
+[spec_tests]
+enabled = false
+spec_glob = "openspec/specs/**/spec.md"
+test_globs = []
+coverage_mode = "diff"
+require_every_spec = false
+
 # Architecture documentation. path is the repository-relative architecture
 # document; [architecture.miro] gates the optional post-merge Miro diagram sync
 # (mode: shared-board | per-repo; board_url, and section for shared-board, are
