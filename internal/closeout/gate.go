@@ -698,6 +698,7 @@ func Data(next model.EpicCloseout) map[string]any {
 		"release_pr_url": next.ReleasePRURL, "release_pr_merge_sha": next.ReleasePRMergeSHA,
 		"release_run_id": next.ReleaseRunID, "release_run_url": next.ReleaseRunURL,
 		"release_tag": next.ReleaseTag, "detail": next.Detail,
+		"acceptance_status": next.AcceptanceStatus, "acceptance_head_sha": next.AcceptanceHeadSHA,
 	} {
 		if value != "" {
 			data[key] = value
@@ -708,6 +709,9 @@ func Data(next model.EpicCloseout) map[string]any {
 	}
 	if next.ReleasePRNumber > 0 {
 		data["release_pr_number"] = next.ReleasePRNumber
+	}
+	if next.AcceptanceRound > 0 {
+		data["acceptance_round"] = next.AcceptanceRound
 	}
 	return data
 }
