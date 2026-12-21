@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"time"
 
-	_ "modernc.org/sqlite" // Registers the pure-Go database/sql driver.
+	"modernc.org/sqlite" // Registers the pure-Go database/sql driver and its error type.
 )
 
 const (
@@ -553,4 +553,231 @@ func (s *Store) GetRun(ctx context.Context, runID string) (Run, error) {
 		}
 	}
 	return run, nil
+}
+
+// PruneOptions bounds how much completed benchmark history a Store keeps. A
+// zero limit is disabled. Runs whose status is "running" are never pruned and
+// never count toward a limit.
+type PruneOptions struct {
+	// MaxRuns keeps the newest N completed runs; older completed runs go.
+	MaxRuns int
+	// MaxDays deletes completed runs created before now minus N days.
+	MaxDays int
+	// MaxBytes evicts the oldest completed runs until the estimated payload
+	// size of the store fits. The estimate is the sum of the character lengths
+	// of every text column of every run and its children (config, trial
+	// transcripts, grader output, judgment criteria and errors). It is
+	// deterministic and does not track on-disk pages; VACUUM reclaims those.
+	MaxBytes int64
+	// DryRun reports what would be deleted and changes nothing: no delete, no
+	// checkpoint, no vacuum.
+	DryRun bool
+	// AllowVacuum permits VACUUM after a prune that deleted runs. Callers set it
+	// only when free disk space is at least 2*dbSize + hardByteFloor, since
+	// VACUUM needs a full copy of the database. Without it the file is only
+	// checkpointed and truncated.
+	AllowVacuum bool
+	// Now anchors MaxDays. Zero means the current time.
+	Now time.Time
+}
+
+// PruneResult reports what a Prune did or, under DryRun, would do.
+type PruneResult struct {
+	// DeletedRunIDs lists the pruned run ids, oldest first. Under DryRun these
+	// are the runs that would be deleted.
+	DeletedRunIDs []string
+	// DeletedRuns is len(DeletedRunIDs).
+	DeletedRuns int
+	// BytesBefore and BytesAfter are the payload estimate before and after the
+	// prune (see PruneOptions.MaxBytes).
+	BytesBefore int64
+	BytesAfter  int64
+	// Checkpointed is true when the WAL was checkpointed and truncated.
+	Checkpointed bool
+	// Vacuumed is true when VACUUM ran.
+	Vacuumed bool
+	// SkippedBusy is true when another connection held the database lock. The
+	// store is unchanged or only partly maintained, and the caller may retry.
+	SkippedBusy bool
+}
+
+// runSize is one run's status, age and payload estimate.
+type runSize struct {
+	id      string
+	created time.Time
+	running bool
+	bytes   int64
+}
+
+// payloadSizes returns every run with its payload estimate, newest first.
+func (s *Store) payloadSizes(ctx context.Context) ([]runSize, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT r.run_id, r.created_at, r.status,
+			IFNULL(LENGTH(r.config_json), 0)
+			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(t.final_text),0) + IFNULL(LENGTH(t.trajectory_json),0)
+				+ IFNULL(LENGTH(t.failures_json),0) + IFNULL(LENGTH(t.invalid_reason),0)), 0)
+				FROM bench_trials t WHERE t.run_id = r.run_id)
+			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(g.output),0)), 0)
+				FROM bench_graders g WHERE g.run_id = r.run_id)
+			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(j.criteria_json),0) + IFNULL(LENGTH(j.error),0)), 0)
+				FROM bench_judgments j WHERE j.run_id = r.run_id)
+		FROM bench_runs r ORDER BY r.created_at DESC, r.run_id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []runSize
+	for rows.Next() {
+		var rs runSize
+		var created, status string
+		if err := rows.Scan(&rs.id, &created, &status, &rs.bytes); err != nil {
+			return nil, err
+		}
+		t, err := time.Parse(storeTimeLayout, created)
+		if err != nil {
+			return nil, fmt.Errorf("run %q: bad created_at %q: %w", rs.id, created, err)
+		}
+		rs.created = t.UTC()
+		rs.running = status == "running"
+		out = append(out, rs)
+	}
+	return out, rows.Err()
+}
+
+// isBusy reports whether err is SQLITE_BUSY or SQLITE_LOCKED, primary or extended.
+func isBusy(err error) bool {
+	var se *sqlite.Error
+	if !errors.As(err, &se) {
+		return false
+	}
+	code := se.Code() & 0xff
+	return code == 5 || code == 6 // SQLITE_BUSY, SQLITE_LOCKED
+}
+
+// Prune deletes completed runs outside the bounds in opts, oldest first, and
+// lets their children go by the schema's ON DELETE CASCADE. Running runs are
+// never deleted. After a real prune it checkpoints and truncates the WAL, and
+// it runs VACUUM only when opts.AllowVacuum is set and something was deleted.
+// A lock held by another connection yields SkippedBusy with a nil error.
+func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, error) {
+	if s.readOnly {
+		return PruneResult{}, ErrReadOnly
+	}
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC()
+
+	var res PruneResult
+	fail := func(err error) (PruneResult, error) {
+		if isBusy(err) {
+			return PruneResult{SkippedBusy: true}, nil
+		}
+		return PruneResult{}, fmt.Errorf("bench store: %w", err)
+	}
+
+	runs, err := s.payloadSizes(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	var total int64
+	for _, r := range runs {
+		total += r.bytes
+	}
+	res.BytesBefore = total
+
+	doomed := make(map[string]bool)
+	var completed []runSize // newest first
+	for _, r := range runs {
+		if !r.running {
+			completed = append(completed, r)
+		}
+	}
+	for i, r := range completed {
+		if opts.MaxRuns > 0 && i >= opts.MaxRuns {
+			doomed[r.id] = true
+		}
+		if opts.MaxDays > 0 && r.created.Before(now.AddDate(0, 0, -opts.MaxDays)) {
+			doomed[r.id] = true
+		}
+	}
+	remaining := total
+	for _, r := range runs {
+		if doomed[r.id] {
+			remaining -= r.bytes
+		}
+	}
+	if opts.MaxBytes > 0 && remaining > opts.MaxBytes {
+		// Evict oldest first: walk completed runs from the end of the newest-first list.
+		for i := len(completed) - 1; i >= 0 && remaining > opts.MaxBytes; i-- {
+			r := completed[i]
+			if doomed[r.id] {
+				continue
+			}
+			doomed[r.id] = true
+			remaining -= r.bytes
+		}
+	}
+
+	for i := len(runs) - 1; i >= 0; i-- { // oldest first
+		if doomed[runs[i].id] {
+			res.DeletedRunIDs = append(res.DeletedRunIDs, runs[i].id)
+		}
+	}
+	res.DeletedRuns = len(res.DeletedRunIDs)
+	res.BytesAfter = remaining
+	if opts.DryRun {
+		return res, nil
+	}
+	if res.DeletedRuns == 0 {
+		// Nothing to delete: still truncate the WAL, but never vacuum.
+		res.Checkpointed, err = s.checkpoint(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		return res, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, id := range res.DeletedRunIDs {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM bench_runs WHERE run_id = ? AND status <> 'running'`, id); err != nil {
+			res.DeletedRunIDs, res.DeletedRuns, res.BytesAfter = nil, 0, total
+			return fail(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		res.DeletedRunIDs, res.DeletedRuns, res.BytesAfter = nil, 0, total
+		return fail(err)
+	}
+
+	res.Checkpointed, err = s.checkpoint(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	if opts.AllowVacuum {
+		if _, err := s.db.ExecContext(ctx, `VACUUM`); err != nil {
+			if isBusy(err) {
+				res.SkippedBusy = true
+				return res, nil
+			}
+			return res, fmt.Errorf("bench store: %w", err)
+		}
+		res.Vacuumed = true
+	}
+	return res, nil
+}
+
+// checkpoint truncates the WAL. A busy checkpoint is not an error; it reports false.
+func (s *Store) checkpoint(ctx context.Context) (bool, error) {
+	var busy, logFrames, done int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &done); err != nil {
+		return false, err
+	}
+	return busy == 0, nil
 }
