@@ -1,6 +1,7 @@
 package defects
 
 import (
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -141,8 +142,8 @@ func SelectGuardrails(proposals []GuardrailProposal, d Tier2Decision) []Guardrai
 // `lotan skill eval` must pass before the Tier-2 PR is opened.
 func RequiresSkillEval(proposals []GuardrailProposal) bool {
 	for _, p := range proposals {
-		path := strings.TrimPrefix(p.TargetPath, "./")
-		if p.Kind == KindSkill || strings.HasPrefix(path, ".lotan/skills/") || strings.HasPrefix(path, ".lotan/workflows/") {
+		clean := path.Clean(p.TargetPath)
+		if p.Kind == KindSkill || strings.HasPrefix(clean, ".lotan/skills/") || strings.HasPrefix(clean, ".lotan/workflows/") {
 			return true
 		}
 	}

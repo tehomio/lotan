@@ -29,7 +29,7 @@ func Fingerprint(e Event) string {
 		normalizeIdentity(e.ErrorClass),
 		normalizeFrame(e.TopFrame),
 	}
-	if e.ErrorClass == "" && e.TopFrame == "" {
+	if parts[2] == "" && parts[3] == "" {
 		parts = append(parts, normalizeTitle(e.Title))
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))

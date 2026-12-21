@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 )
@@ -86,7 +87,7 @@ func ParseRetro(body []byte) (Retro, error) {
 	if err := dec.Decode(&r); err != nil {
 		return Retro{}, fmt.Errorf("invalid retro JSON: %w", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return Retro{}, errors.New("invalid retro JSON: trailing data")
 	}
 	if len(r.SiblingFindings) > MaxSiblingFindings {
@@ -103,29 +104,29 @@ func ParseRetro(body []byte) (Retro, error) {
 }
 
 func (r Retro) sanitized() Retro {
-	r.DefectID = sanitizeText(r.DefectID, maxIDBytes)
-	r.HubRepoID = sanitizeText(r.HubRepoID, maxIDBytes)
-	r.OriginEpic = sanitizeText(r.OriginEpic, maxFieldBytes)
-	r.OriginBead = sanitizeText(r.OriginBead, maxFieldBytes)
-	r.OriginCommit = sanitizeText(r.OriginCommit, maxFieldBytes)
-	r.EscapeClass = sanitizeText(r.EscapeClass, maxFieldBytes)
+	r.DefectID = sanitizeLine(r.DefectID, maxIDBytes)
+	r.HubRepoID = sanitizeLine(r.HubRepoID, maxIDBytes)
+	r.OriginEpic = sanitizeLine(r.OriginEpic, maxFieldBytes)
+	r.OriginBead = sanitizeLine(r.OriginBead, maxFieldBytes)
+	r.OriginCommit = sanitizeLine(r.OriginCommit, maxFieldBytes)
+	r.EscapeClass = sanitizeLine(r.EscapeClass, maxFieldBytes)
 	r.RootCauseSummary = sanitizeText(r.RootCauseSummary, maxRetroText)
 	r.WhyMissed = sanitizeText(r.WhyMissed, maxRetroText)
-	r.Tier2TriggerReason = sanitizeText(r.Tier2TriggerReason, maxFieldBytes)
+	r.Tier2TriggerReason = sanitizeLine(r.Tier2TriggerReason, maxFieldBytes)
 	sib := make([]SiblingFinding, len(r.SiblingFindings))
 	for i, s := range r.SiblingFindings {
-		s.Fingerprint = sanitizeText(s.Fingerprint, maxFieldBytes)
-		s.File = sanitizeText(s.File, maxFieldBytes)
-		s.Symbol = sanitizeText(s.Symbol, maxFieldBytes)
+		s.Fingerprint = sanitizeLine(s.Fingerprint, maxFieldBytes)
+		s.File = sanitizeLine(s.File, maxFieldBytes)
+		s.Symbol = sanitizeLine(s.Symbol, maxFieldBytes)
 		s.Summary = sanitizeText(s.Summary, maxRetroText)
-		s.Confidence = sanitizeText(s.Confidence, maxFieldBytes)
-		s.BeadID = sanitizeText(s.BeadID, maxIDBytes)
+		s.Confidence = sanitizeLine(s.Confidence, maxFieldBytes)
+		s.BeadID = sanitizeLine(s.BeadID, maxIDBytes)
 		sib[i] = s
 	}
 	r.SiblingFindings = nilIfEmpty(sib)
 	props := make([]GuardrailProposal, len(r.GuardrailProposals))
 	for i, p := range r.GuardrailProposals {
-		p.TargetPath = sanitizeText(p.TargetPath, maxFieldBytes)
+		p.TargetPath = sanitizeLine(p.TargetPath, maxFieldBytes)
 		p.Rationale = sanitizeText(p.Rationale, maxRetroText)
 		props[i] = p
 	}
@@ -158,6 +159,12 @@ func (r Retro) Validate() error {
 	}
 	if strings.TrimSpace(r.RootCauseSummary) == "" {
 		return errors.New("retro: root_cause_summary required")
+	}
+	if len(r.SiblingFindings) > MaxSiblingFindings {
+		return fmt.Errorf("retro: sibling_findings has %d entries, max %d", len(r.SiblingFindings), MaxSiblingFindings)
+	}
+	if len(r.GuardrailProposals) > MaxGuardrailProposals {
+		return fmt.Errorf("retro: guardrail_proposals has %d entries, max %d", len(r.GuardrailProposals), MaxGuardrailProposals)
 	}
 	if r.Tier2Eligible && r.Tier2TriggerReason == "" {
 		return errors.New("retro: tier2_eligible requires tier2_trigger_reason")

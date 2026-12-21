@@ -319,6 +319,9 @@ func (e Event) Validate() error {
 	if e.OccurredAt.IsZero() {
 		return errors.New("occurred_at required")
 	}
+	if y := e.OccurredAt.UTC().Year(); y < 1 || y > 9999 {
+		return errors.New("occurred_at outside year 1..9999")
+	}
 	if strings.TrimSpace(e.Title) == "" {
 		return errors.New("title required")
 	}

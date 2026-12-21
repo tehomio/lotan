@@ -87,6 +87,63 @@ func TestNormalizeWebhookRedactsEverySource(t *testing.T) {
 	}
 }
 
+func TestNormalizeWebhookWhitespaceSecretsAndTimestamps(t *testing.T) {
+	// NULs scrub to nothing, so the address starts 12 bytes before the old
+	// 4*max pre-truncation point and would be cut mid-address before redaction.
+	straddle := "level=error " + strings.Repeat("\x00", 4*defects.MaxMessageBytes-24) + leakEmail
+	tests := []struct {
+		name  string
+		kind  defects.SourceKind
+		body  string
+		check func(t *testing.T, e defects.Event)
+	}{
+		{"tab in sentry title and frame", defects.SourceSentry,
+			`{"data":{"event":{"title":"boom\tbang","exception":{"values":[{"type":"E","value":"v","stacktrace":{"frames":[{"filename":"a\tb.py","lineno":1,"function":"f\tg","in_app":true}]}}]}}}}`,
+			func(t *testing.T, e defects.Event) {
+				if e.Title != "boom bang" {
+					t.Fatalf("title = %q", e.Title)
+				}
+			}},
+		{"multiline otel attribute", defects.SourceOTel,
+			`{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"severityNumber":17,"body":{"stringValue":"x"},"attributes":[{"key":"k\nk","value":{"stringValue":"a\r\nb\tc"}}]}]}]}]}`,
+			func(t *testing.T, e defects.Event) {
+				if e.Attributes["k k"] != "a  b c" {
+					t.Fatalf("attributes = %v", e.Attributes)
+				}
+			}},
+		{"email straddling old pre-truncation point is redacted", defects.SourceLoki,
+			`{"streams":[{"stream":{"app":"w"},"values":[["1772366400000000000",` + jsonf(straddle) + `]]}]}`,
+			func(t *testing.T, e defects.Event) {
+				if strings.Contains(jsonf(e), "alice.smith") {
+					t.Fatalf("event leaks address fragment: %s", jsonf(e))
+				}
+			}},
+		{"millisecond timestamp", defects.SourceLoki,
+			`{"streams":[{"stream":{"app":"w"},"values":[["1772366400000","level=error x"]]}]}`,
+			func(t *testing.T, e defects.Event) {
+				if got := e.OccurredAt; got.Year() != 2026 {
+					t.Fatalf("occurred_at = %s", got)
+				}
+			}},
+		{"overflowing timestamp falls back to now", defects.SourceLoki,
+			`{"streams":[{"stream":{"app":"w"},"values":[["1e300","level=error x"]]}]}`,
+			func(t *testing.T, e defects.Event) {
+				if !e.OccurredAt.Equal(t0) {
+					t.Fatalf("occurred_at = %s", e.OccurredAt)
+				}
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			evs := normalize(t, tt.kind, tt.body)
+			if len(evs) != 1 {
+				t.Fatalf("got %d events", len(evs))
+			}
+			tt.check(t, evs[0])
+		})
+	}
+}
+
 func TestNormalizeWebhookSentryStackIsNewestFirstAndCapped(t *testing.T) {
 	var frames []string
 	for i := 0; i < 40; i++ {
@@ -196,6 +253,8 @@ func TestValidateBatchAndEvent(t *testing.T) {
 		"url userinfo": func(e *defects.Event) { e.URL = "https://u:p@host.example/x" },
 		"control char": func(e *defects.Event) { e.Title = "a\x1bb" },
 		"zero time":    func(e *defects.Event) { e.OccurredAt = time.Time{} },
+		"year 10000":   func(e *defects.Event) { e.OccurredAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) },
+		"tab in title": func(e *defects.Event) { e.Title = "a\tb" },
 	}
 	for name, mut := range bad {
 		e := good
@@ -292,7 +351,8 @@ func TestRepoCapsBoundaries(t *testing.T) {
 		{"daily at default cap", defects.CapsInput{DailyAutoPRs: 3}, false, "daily-auto-prs"},
 		{"explicit open limit minus one", defects.CapsInput{OpenDefects: 1, MaxOpenDefects: 2}, true, ""},
 		{"explicit open limit", defects.CapsInput{OpenDefects: 2, MaxOpenDefects: 2}, false, "open-defects"},
-		{"explicit daily limit", defects.CapsInput{DailyAutoPRs: 10, MaxDailyAutoPRs: 10}, false, "daily-auto-prs"},
+		{"raised daily limit overrides default cap", defects.CapsInput{DailyAutoPRs: 9, MaxDailyAutoPRs: 10}, true, ""},
+		{"lowered daily limit", defects.CapsInput{DailyAutoPRs: 2, MaxDailyAutoPRs: 2}, false, "daily-auto-prs"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -547,7 +607,7 @@ func TestTier2Eligibility(t *testing.T) {
 		{"two in class", defects.GuardrailInput{Current: esc("a", defects.SeverityP2, "c", "e"), Prior: []defects.EscapeRecord{esc("b", defects.SeverityP3, "c", "z")}}, true, "class:2"},
 		{"two in epic", defects.GuardrailInput{Current: esc("a", defects.SeverityP3, "c", "e"), Prior: []defects.EscapeRecord{esc("b", defects.SeverityP3, "k", "e")}}, true, "epic:2"},
 		{"prior copy of current not double counted", defects.GuardrailInput{Current: esc("a", defects.SeverityP2, "c", "e"), Prior: []defects.EscapeRecord{esc("a", defects.SeverityP2, "c", "e")}}, false, ""},
-		{"duplicate priors not double counted", defects.GuardrailInput{Current: esc("a", defects.SeverityP2, "c", "e"), Prior: []defects.EscapeRecord{esc("b", defects.SeverityP2, "x", "y"), esc("b", defects.SeverityP2, "x", "y")}}, false, ""},
+		{"duplicate priors not double counted", defects.GuardrailInput{Current: esc("a", defects.SeverityP2, "c", "e"), Prior: []defects.EscapeRecord{esc("b", defects.SeverityP2, "c", "other"), esc("b", defects.SeverityP2, "c", "other")}}, true, "class:2"},
 		{"empty class and epic never match", defects.GuardrailInput{Current: esc("a", defects.SeverityP2, "", ""), Prior: []defects.EscapeRecord{esc("b", defects.SeverityP2, "", "")}}, false, ""},
 	}
 	for _, tt := range tests {

@@ -69,17 +69,17 @@ func NewEvidence(in EvidenceInput) Evidence {
 	origin.Schema = OriginSchema
 	ev := Evidence{
 		Schema:           EvidenceSchema,
-		DefectID:         sanitizeText(in.DefectID, maxIDBytes),
+		DefectID:         sanitizeLine(in.DefectID, maxIDBytes),
 		Fingerprint:      e.Fingerprint,
 		SourceKind:       string(e.SourceKind),
 		Severity:         string(e.Severity),
-		DeploySHA:        sanitizeText(e.DeploySHA, maxFieldBytes),
-		SoakID:           sanitizeText(in.SoakID, maxIDBytes),
+		DeploySHA:        sanitizeLine(e.DeploySHA, maxFieldBytes),
+		SoakID:           sanitizeLine(in.SoakID, maxIDBytes),
 		Origin:           sanitizeOrigin(origin),
 		ReproRequired:    true,
-		Title:            sanitizeText(e.Title, MaxTitleBytes),
-		ErrorClass:       sanitizeText(e.ErrorClass, maxFieldBytes),
-		TopFrame:         sanitizeText(e.TopFrame, maxFieldBytes),
+		Title:            sanitizeLine(e.Title, MaxTitleBytes),
+		ErrorClass:       sanitizeLine(e.ErrorClass, maxFieldBytes),
+		TopFrame:         sanitizeLine(e.TopFrame, maxFieldBytes),
 		SanitizedMessage: sanitizeText(e.Message, MaxMessageBytes),
 		OccurrenceCount:  in.OccurrenceCount,
 		FirstSeenAt:      in.FirstSeenAt.UTC(),
@@ -92,15 +92,15 @@ func NewEvidence(in EvidenceInput) Evidence {
 		if i == MaxStackFrames {
 			break
 		}
-		ev.SanitizedStack = append(ev.SanitizedStack, sanitizeText(f, maxFrameBytes))
+		ev.SanitizedStack = append(ev.SanitizedStack, sanitizeLine(f, maxFrameBytes))
 	}
 	return ev
 }
 
 func sanitizeOrigin(o Origin) Origin {
-	o.OriginEpic = sanitizeText(o.OriginEpic, maxFieldBytes)
-	o.OriginBead = sanitizeText(o.OriginBead, maxFieldBytes)
-	o.OriginCommit = sanitizeText(o.OriginCommit, maxFieldBytes)
+	o.OriginEpic = sanitizeLine(o.OriginEpic, maxFieldBytes)
+	o.OriginBead = sanitizeLine(o.OriginBead, maxFieldBytes)
+	o.OriginCommit = sanitizeLine(o.OriginCommit, maxFieldBytes)
 	return o
 }
 
@@ -143,25 +143,39 @@ func (e Evidence) Format() (string, error) {
 	return out.String(), nil
 }
 
-// sanitizeText is the single ingest scrub: terminal controls are removed first
-// (so an escape sequence cannot split a credential past the redactor), then
-// secrets and PII are redacted, then the result is cut to max bytes on a rune
-// boundary. It is synchronous and pure.
+// sanitizeText is the single ingest scrub for multiline prose: terminal
+// controls are removed first (so an escape sequence cannot split a credential
+// past the redactor; newline and tab survive), then secrets and PII are
+// redacted, and only then is the result cut to max bytes on a rune boundary, so
+// no secret fragment can survive by straddling a pre-truncation point. It is
+// synchronous and pure.
 func sanitizeText(s string, max int) string {
-	// Bound the regex work on hostile input; anything past 4x the limit is
-	// discarded by the final truncation anyway.
-	s = truncateUTF8(s, 4*max)
+	// Bound the regex work on hostile input. Every caller's input already came
+	// from a body capped at MaxBodyBytes, so this never discards real data.
+	s = truncateUTF8(s, MaxBodyBytes)
 	s = redact.SecretsAndPII(term.ScrubTerminalText(s))
 	return truncateUTF8(s, max)
 }
 
+// sanitizeLine is sanitizeText for single-line fields: carriage return,
+// newline and tab become spaces first, so the output always satisfies the
+// single-line rule of Event.Validate.
+func sanitizeLine(s string, max int) string {
+	return sanitizeText(lineBreaksToSpace.Replace(s), max)
+}
+
+var lineBreaksToSpace = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ")
+
+// truncateUTF8 returns s as valid UTF-8 cut to at most max bytes on a rune
+// boundary, in O(len(s)).
 func truncateUTF8(s string, max int) string {
+	s = strings.ToValidUTF8(s, "")
 	if len(s) <= max {
 		return s
 	}
-	s = s[:max]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
 	}
-	return s
+	return s[:cut]
 }

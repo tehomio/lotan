@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -94,14 +96,14 @@ func finalize(e Event, kind SourceKind, opts NormalizeOptions, idx int) Event {
 	if e.SourceKind == "" {
 		e.SourceKind = kind
 	}
-	e.Repo = sanitizeText(firstNonEmpty(e.Repo, opts.Repo), maxFieldBytes)
-	e.Service = sanitizeText(e.Service, maxFieldBytes)
-	e.Environment = sanitizeText(e.Environment, maxFieldBytes)
-	e.ErrorClass = sanitizeText(e.ErrorClass, maxFieldBytes)
-	e.TopFrame = sanitizeText(e.TopFrame, maxFieldBytes)
-	e.DeploySHA = sanitizeText(e.DeploySHA, maxFieldBytes)
-	e.ReleaseVersion = sanitizeText(e.ReleaseVersion, maxFieldBytes)
-	e.Title = sanitizeText(firstLine(e.Title), MaxTitleBytes)
+	e.Repo = sanitizeLine(firstNonEmpty(e.Repo, opts.Repo), maxFieldBytes)
+	e.Service = sanitizeLine(e.Service, maxFieldBytes)
+	e.Environment = sanitizeLine(e.Environment, maxFieldBytes)
+	e.ErrorClass = sanitizeLine(e.ErrorClass, maxFieldBytes)
+	e.TopFrame = sanitizeLine(e.TopFrame, maxFieldBytes)
+	e.DeploySHA = sanitizeLine(e.DeploySHA, maxFieldBytes)
+	e.ReleaseVersion = sanitizeLine(e.ReleaseVersion, maxFieldBytes)
+	e.Title = sanitizeLine(firstLine(e.Title), MaxTitleBytes)
 	if strings.TrimSpace(e.Title) == "" {
 		e.Title = firstNonEmpty(e.ErrorClass, e.Service, e.Source)
 	}
@@ -119,7 +121,7 @@ func finalize(e Event, kind SourceKind, opts NormalizeOptions, idx int) Event {
 
 	var frames []string
 	for _, f := range e.StackTrace {
-		if f = sanitizeText(f, maxFrameBytes); strings.TrimSpace(f) != "" {
+		if f = sanitizeLine(f, maxFrameBytes); strings.TrimSpace(f) != "" {
 			frames = append(frames, f)
 		}
 		if len(frames) == MaxStackFrames {
@@ -130,7 +132,7 @@ func finalize(e Event, kind SourceKind, opts NormalizeOptions, idx int) Event {
 
 	e.Attributes = finalizeAttributes(e.Attributes)
 
-	e.URL = sanitizeText(e.URL, maxURLBytes)
+	e.URL = sanitizeLine(e.URL, maxURLBytes)
 	if checkURL(e.URL) != nil {
 		e.URL = ""
 	}
@@ -140,7 +142,7 @@ func finalize(e Event, kind SourceKind, opts NormalizeOptions, idx int) Event {
 		sum := sha256.Sum256([]byte(strings.Join([]string{e.Source, opts.DeliveryID, strconv.Itoa(idx), e.Fingerprint}, "\x00")))
 		e.EventID = "evt-" + hex.EncodeToString(sum[:])[:16]
 	} else {
-		e.EventID = sanitizeText(e.EventID, maxIDBytes)
+		e.EventID = sanitizeLine(e.EventID, maxIDBytes)
 	}
 	return e
 }
@@ -160,13 +162,13 @@ func finalizeAttributes(in map[string]any) map[string]any {
 		if len(out) == MaxAttributes {
 			break
 		}
-		key := sanitizeText(k, maxAttrKeyBytes)
+		key := sanitizeLine(k, maxAttrKeyBytes)
 		if key == "" {
 			continue
 		}
 		switch v := in[k].(type) {
 		case string:
-			out[key] = sanitizeText(v, maxAttrValueBytes)
+			out[key] = sanitizeLine(v, maxAttrValueBytes)
 		case bool, float64, int, int64:
 			out[key] = v
 		}
@@ -223,8 +225,10 @@ func parseTime(s string) time.Time {
 	return time.Time{}
 }
 
-// flexTime reads a JSON string or number holding RFC3339, unix seconds (float),
-// or unix nanoseconds.
+// flexTime reads a JSON string or number holding RFC3339 or a unix timestamp
+// in seconds, milliseconds, microseconds or nanoseconds (told apart by
+// magnitude). Anything unparsable or outside year [1, 9999] yields the zero
+// time, so callers fall back to the delivery time.
 func flexTime(raw json.RawMessage) time.Time {
 	s := flexString(raw)
 	if s == "" {
@@ -233,17 +237,26 @@ func flexTime(raw json.RawMessage) time.Time {
 	if t := parseTime(s); !t.IsZero() {
 		return t
 	}
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
-		if n > 1e15 {
-			return time.Unix(0, n)
-		}
-		return time.Unix(n, 0)
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || !(f > 0) || math.IsInf(f, 0) {
+		return time.Time{}
 	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 {
-		return time.Unix(int64(f), 0)
+	switch {
+	case f >= 1e17: // nanoseconds
+		f /= 1e9
+	case f >= 1e14: // microseconds
+		f /= 1e6
+	case f >= 1e11: // milliseconds
+		f /= 1e3
 	}
-	return time.Time{}
+	if f > maxUnixSeconds {
+		return time.Time{}
+	}
+	return time.Unix(int64(f), 0)
 }
+
+// maxUnixSeconds is 9999-12-31T23:59:59Z, the last instant of year 9999.
+const maxUnixSeconds = 253402300799
 
 func flexString(raw json.RawMessage) string {
 	raw = bytes.TrimSpace(raw)
@@ -1206,6 +1219,9 @@ func mapGeneric(body []byte, opts NormalizeOptions) ([]Event, error) {
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&e); err != nil {
 			return nil, fmt.Errorf("events[%d]: invalid event: %w", i, err)
+		}
+		if err := dec.Decode(&struct{}{}); err != io.EOF {
+			return nil, fmt.Errorf("events[%d]: invalid event: trailing data", i)
 		}
 		if e.Schema != "" && e.Schema != EventSchema {
 			return nil, fmt.Errorf("events[%d]: schema %q, want %q", i, e.Schema, EventSchema)
