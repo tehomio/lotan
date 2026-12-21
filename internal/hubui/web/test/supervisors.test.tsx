@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { retryPolicy } from "../src/api";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { MarkdownMessage } from "../src/components/MarkdownMessage";
 import { SupervisorScreen, Supervisors, type SupervisorTab } from "../src/screens/Supervisors";
@@ -629,7 +630,12 @@ describe("SupervisorScreen", () => {
     expect(es.closed).toBe(false);
   });
 
-  it("refreshes worker drains on sharedVersion bumps and isolates worker fetch failures from standalone repos", async () => {
+  it("refreshes worker drains on sharedVersion bumps, isolates worker fetch failures from standalone repos and retries them", async () => {
+    const defaultDelays = retryPolicy.delaysMs;
+    retryPolicy.delaysMs = [0, 0, 0];
+    onTestFinished(() => {
+      retryPolicy.delaysMs = defaultDelays;
+    });
     let closed = 1;
     let fail = false;
     const fetchMock = vi.fn(async (url: string) => {
@@ -697,6 +703,12 @@ describe("SupervisorScreen", () => {
     );
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("hub busy"));
     expect(screen.getByText("Standalone epic")).toBeTruthy();
+
+    fail = false;
+    closed = 2;
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading shared drains" }));
+    await waitFor(() => expect(screen.getByText("50%")).toBeTruthy());
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("isolates one failing worker repo drain fetch so healthy worker repos still render", async () => {

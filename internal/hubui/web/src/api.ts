@@ -52,16 +52,54 @@ export class UnauthorizedError extends ApiError {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+/**
+ * The backoff before each retry of an idempotent GET that hit a transient
+ * failure (a transport error or a gateway 502/503/504, e.g. a reverse proxy
+ * restarting); each delay is jittered by ±20%. Tests may shorten it.
+ */
+export const retryPolicy: { delaysMs: readonly number[] } = { delaysMs: [250, 750, 1500] };
+
+/** Transport failures (status 0) and gateway errors a retry can outlast. */
+const TRANSIENT = new Set([0, 502, 503, 504]);
+
+/** Whether err is a cancellation (an aborted fetch or retry wait), not a failure to show. */
+export function isAbortError(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError";
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+}
+
+/** Waits ms, rejecting with the abort reason as soon as signal aborts. */
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortReason(signal));
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortReason(signal!));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function callOnce<T>(method: string, path: string, body: unknown, signal: AbortSignal | undefined): Promise<T> {
   const init: RequestInit = { method, headers: {}, credentials: "same-origin" };
   if (body !== undefined) {
     init.headers = { "Content-Type": "application/json" };
     init.body = JSON.stringify(body);
   }
+  if (signal) init.signal = signal;
   let resp: Response;
   try {
     resp = await fetch(path, init);
   } catch (err) {
+    // A cancellation is the caller's own doing, not a network failure.
+    if (signal?.aborted || isAbortError(err)) throw err;
     throw new ApiError(0, "network", err instanceof Error ? err.message : String(err));
   }
   if (!resp.ok) {
@@ -81,6 +119,34 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return (await resp.json()) as T;
 }
 
+/**
+ * One API request. An idempotent GET is retried with bounded, jittered
+ * backoff (retryPolicy) on a transport error or a 502/503/504; a mutation, a
+ * 4xx, a 500 or a 501 never is. Aborting signal cancels the fetch and any
+ * pending retry wait, rejecting with an AbortError (see isAbortError); once
+ * signal aborts, the call never resolves.
+ */
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const delays = method === "GET" ? retryPolicy.delaysMs : [];
+  for (let attempt = 0; ; attempt++) {
+    let result: T;
+    try {
+      result = await callOnce<T>(method, path, body, signal);
+    } catch (err) {
+      if (signal?.aborted) throw abortReason(signal);
+      if (!(err instanceof ApiError) || !TRANSIENT.has(err.status) || attempt >= delays.length) throw err;
+      await wait(delays[attempt] * (0.8 + Math.random() * 0.4), signal);
+      continue;
+    }
+    // Aborted while the body was read: never hand a superseded caller a result.
+    if (signal?.aborted) throw abortReason(signal);
+    return result;
+  }
+}
+
+/** An idempotent read: retried on transient failures, cancellable by signal. */
+const get = <T>(path: string, signal?: AbortSignal) => call<T>("GET", path, undefined, signal);
+
 /** body plus each optional field that is non-empty (the hub treats absent as empty). */
 function withOptional<T extends object>(body: T, optional: Record<string, string>): T & Record<string, string> {
   const out: Record<string, string> = {};
@@ -99,9 +165,9 @@ export const api = {
   createSession: (token: string) => call<void>("POST", "/api/v1/auth/session", { token }),
   /** Signs out: the hub clears the session cookie. */
   deleteSession: () => call<void>("DELETE", "/api/v1/auth/session"),
-  hub: () => call<HubInfo>("GET", "/api/v1/hub"),
-  clients: () => call<ClientList>("GET", "/api/v1/clients"),
-  state: (id: string) => call<RepoState>("GET", `${client(id)}/state`),
+  hub: (signal?: AbortSignal) => get<HubInfo>("/api/v1/hub", signal),
+  clients: (signal?: AbortSignal) => get<ClientList>("/api/v1/clients", signal),
+  state: (id: string, signal?: AbortSignal) => get<RepoState>(`${client(id)}/state`, signal),
   /** Forgets a stale client (409 client-live while it is still connected). */
   forget: (id: string) => call<void>("DELETE", client(id)),
   /** Clears a standalone client's exhaustion marker on one run. */
@@ -113,23 +179,21 @@ export const api = {
   /** Kills the worker pane an active run owns; paneId, when set, must be that pane. */
   killPane: (id: string, runId: string, paneId = "", reason = "") =>
     call<KillPaneResult>("POST", `${client(id)}/kill-pane`, withOptional({ runId }, { paneId, reason })),
-  backlog: (id: string, q: string, limit = 50, epicsOnly = false) => {
+  backlog: (id: string, q: string, limit = 50, epicsOnly = false, signal?: AbortSignal) => {
     const params = new URLSearchParams({ q, limit: String(limit) });
     if (epicsOnly) params.set("epics_only", "1");
-    return call<BacklogSearchResult>("GET", `${client(id)}/backlog?${params}`);
+    return get<BacklogSearchResult>(`${client(id)}/backlog?${params}`, signal);
   },
-  benchmarks: (id: string, limit = 50) => call<BenchList>("GET", `${client(id)}/benchmarks?limit=${limit}`),
-  benchmarkRun: (id: string, runId: string, kind: "run" | "snapshot") =>
-    call<BenchRunDetail>(
-      "GET",
-      `${client(id)}/benchmarks/runs/${encodeURIComponent(runId)}?${new URLSearchParams({ kind })}`,
-    ),
-  benchmarkCompare: (id: string, base: string, head: string) =>
-    call<BenchCompareResult>("GET", `${client(id)}/benchmarks/compare?${new URLSearchParams({ base, head })}`),
+  benchmarks: (id: string, limit = 50, signal?: AbortSignal) =>
+    get<BenchList>(`${client(id)}/benchmarks?limit=${limit}`, signal),
+  benchmarkRun: (id: string, runId: string, kind: "run" | "snapshot", signal?: AbortSignal) =>
+    get<BenchRunDetail>(`${client(id)}/benchmarks/runs/${encodeURIComponent(runId)}?${new URLSearchParams({ kind })}`, signal),
+  benchmarkCompare: (id: string, base: string, head: string, signal?: AbortSignal) =>
+    get<BenchCompareResult>(`${client(id)}/benchmarks/compare?${new URLSearchParams({ base, head })}`, signal),
   answer: (id: string, run: string, questionId: string, text: string) =>
     call<void>("POST", `${client(id)}/answers`, { run, questionId, text }),
   research: (id: string, bead: string) => call<void>("POST", `${client(id)}/research`, { bead }),
-  terminals: (id: string) => call<TerminalList>("GET", `${client(id)}/terminals`),
+  terminals: (id: string, signal?: AbortSignal) => get<TerminalList>(`${client(id)}/terminals`, signal),
   startTerminal: (id: string, machine: string, cwd: string, name: string) =>
     call<Terminal>("POST", `${client(id)}/terminals`, { machine, cwd, name }),
   killTerminal: (id: string, machine: string, terminal: string) =>
@@ -145,8 +209,8 @@ export const api = {
     call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/resolve`),
   removeTerminal: (id: string, machine: string, terminal: string) =>
     call<void>("POST", `${client(id)}/terminals/remove`, { machine, terminal }),
-  hubRepos: () => call<HubRepoList>("GET", "/api/v1/repos"),
-  hubDrains: (repoId: string) => call<HubDrainList>("GET", `${hubRepo(repoId)}/drains`),
+  hubRepos: (signal?: AbortSignal) => get<HubRepoList>("/api/v1/repos", signal),
+  hubDrains: (repoId: string, signal?: AbortSignal) => get<HubDrainList>(`${hubRepo(repoId)}/drains`, signal),
   addHubDrain: (repoId: string, beadId: string, note = "") =>
     call<HubDrainEntry>("POST", `${hubRepo(repoId)}/drains`, { beadId, note }),
   removeHubDrain: (repoId: string, beadId: string) =>
@@ -155,39 +219,41 @@ export const api = {
   allowHubDrain: (repoId: string, beadId: string, note = "") =>
     call<HubDrainEntry>("POST", `${hubRepo(repoId)}/drains/${encodeURIComponent(beadId)}/allow`, withOptional({}, { note })),
   /** Live leases by default; pass states (or "all") for ended ones too. */
-  leases: (states = "") => call<LeaseList>("GET", `/api/v1/leases${states ? `?${new URLSearchParams({ state: states })}` : ""}`),
+  leases: (states = "", signal?: AbortSignal) =>
+    get<LeaseList>(`/api/v1/leases${states ? `?${new URLSearchParams({ state: states })}` : ""}`, signal),
   abortLease: (leaseId: string, reason = "") =>
     call<LeaseInfo>("POST", `/api/v1/leases/${encodeURIComponent(leaseId)}/abort`, { reason }),
-  tokens: () => call<HubTokenList>("GET", "/api/v1/tokens"),
+  tokens: (signal?: AbortSignal) => get<HubTokenList>("/api/v1/tokens", signal),
   mintToken: (name: string, repos: string[], role: "worker" | "admin" = "worker") =>
     call<MintTokenResponse>("POST", "/api/v1/tokens", { name, repos, role }),
   revokeToken: (tokenId: string) => call<void>("DELETE", `/api/v1/tokens/${encodeURIComponent(tokenId)}`),
-  releaseTrain: (hubRepoId: string) => call<ReleaseTrainView>("GET", `${hubRepo(hubRepoId)}/release-train`),
+  releaseTrain: (hubRepoId: string, signal?: AbortSignal) =>
+    get<ReleaseTrainView>(`${hubRepo(hubRepoId)}/release-train`, signal),
   /** Human only: opens the capability window and approves its pending prompt. */
   openReleaseTrain: (hubRepoId: string, note = "") =>
     call<ReleaseTrainView>("POST", `${hubRepo(hubRepoId)}/release-train/open`, { note }),
   /** Human only: sets or clears deploy/release holds, or enters patch-only. */
   setReleaseTrainHolds: (hubRepoId: string, req: ReleaseTrainHoldsRequest) =>
     call<ReleaseTrainView>("POST", `${hubRepo(hubRepoId)}/release-train/holds`, req),
-  approvals: (f: ApprovalFilter = {}) => {
+  approvals: (f: ApprovalFilter = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (f.hubRepoId) params.set("hub_repo_id", f.hubRepoId);
     if (f.status) params.set("status", f.status);
     if (f.kind) params.set("kind", f.kind);
     const q = params.toString();
-    return call<ApprovalList>("GET", `/api/v1/approvals${q ? `?${q}` : ""}`);
+    return get<ApprovalList>(`/api/v1/approvals${q ? `?${q}` : ""}`, signal);
   },
   /** Human only: the first decision wins (409 already-decided afterwards). */
   decideApproval: (approvalId: string, decision: "approve" | "reject", note = "") =>
     call<ServerApproval>("POST", `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, { decision, note }),
   /** The action audit log, newest first. */
-  audit: (f: AuditFilter = {}) => {
+  audit: (f: AuditFilter = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (f.hubRepoId) params.set("hub_repo_id", f.hubRepoId);
     if (f.action) params.set("action", f.action);
     if (f.limit) params.set("limit", String(f.limit));
     const q = params.toString();
-    return call<AuditList>("GET", `/api/v1/audit${q ? `?${q}` : ""}`);
+    return get<AuditList>(`/api/v1/audit${q ? `?${q}` : ""}`, signal);
   },
 };
 
