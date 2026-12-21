@@ -96,6 +96,11 @@ func normalizeCreateRequest(req CreateRequest) (CreateRequest, error) {
 		priority = &p
 	}
 	labels := cleanUniqueStrings(req.Labels)
+	for _, label := range labels {
+		if strings.ContainsRune(label, ',') {
+			return CreateRequest{}, errs.Beadsf("create: invalid label %q (contains ',')", label)
+		}
+	}
 	blockers := cleanUniqueStrings(req.Blockers)
 	for _, id := range blockers {
 		if !ValidID(id) {

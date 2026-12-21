@@ -173,10 +173,21 @@ func TestReportValidationAndLeaseReasonRoundTrip(t *testing.T) {
 		t.Fatalf("ParseReport() = (%+v, %v)", rep, err)
 	}
 
-	// Oversized report (>64 KiB) rejected.
-	oversized := make([]byte, MaxReportBytes+1)
+	// Oversized report (>64 KiB) rejected by both ParseReport and FormatLeaseReason.
+	oversizedRep := rep
+	oversizedRep.Summary = strings.Repeat("x", MaxReportBytes)
+	oversized, err := json.Marshal(oversizedRep)
+	if err != nil {
+		t.Fatalf("marshal oversized report: %v", err)
+	}
+	if len(oversized) <= MaxReportBytes {
+		t.Fatalf("len(oversized) = %d, want > %d", len(oversized), MaxReportBytes)
+	}
 	if _, err := ParseReport(oversized, "lotan-64ns", testSHA1); err == nil {
-		t.Errorf("oversized report accepted, want error")
+		t.Errorf("ParseReport() accepted oversized report (%d bytes), want error", len(oversized))
+	}
+	if _, err := FormatLeaseReason(oversized); err == nil {
+		t.Errorf("FormatLeaseReason() accepted oversized report (%d bytes), want error", len(oversized))
 	}
 
 	// Pass verdict with a blocking gap rejected.

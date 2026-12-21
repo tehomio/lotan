@@ -61,6 +61,7 @@ func TestCLICreateChildValidationRefusesInvalidInputsWithoutRunningBd(t *testing
 		{"invalid parent", CreateRequest{Title: "ok", Parent: "--evil"}},
 		{"invalid priority", CreateRequest{Title: "ok", Priority: &badP}},
 		{"invalid blocker", CreateRequest{Title: "ok", Blockers: []string{"-bad"}}},
+		{"label with comma", CreateRequest{Title: "ok", Labels: []string{"a,b"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
