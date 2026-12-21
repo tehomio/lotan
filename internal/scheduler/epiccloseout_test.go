@@ -290,6 +290,26 @@ func TestReleasePleaseCloseoutConfirmsTheReleaseWorkflow(t *testing.T) {
 	}
 }
 
+func TestMajorReleasePleasePROverridesAutoMergePolicy(t *testing.T) {
+	w := coWorld(t, "[release]\nmode = 'release-please'\nrelease_pr_merge = 'auto'\n", "1\n", []string{"tevel-e"})
+	coMerge(w, "tevel-e", "", "m1")
+
+	w.Github.RunsBySHA = map[string][]github.WorkflowRun{"m1": {coRun(1, "release-please", "completed", "success")}}
+	w.Github.Pulls = []github.PullRequestRef{{
+		Number: 9, URL: "https://github.com/o/r/pull/9", State: model.PrOpen,
+		Title: "chore(main): release 1.0.0", HeadRefName: "release-please--branches--main", BaseRefName: "main",
+	}}
+	coPass(t, w, "tevel-e")
+
+	c := coStage(t, w, "tevel-e", model.CloseoutAwaitingReleasePR)
+	if c.ReleasePRNumber != 9 || c.ReleasePRMerge != "human" {
+		t.Fatalf("closeout = %+v, want release PR #9 with ReleasePRMerge=human", c)
+	}
+	if alerts := CloseoutAlerts(coBoard(t, w)); len(alerts) != 1 || alerts[0].Phrase != closeoutPhraseApproval {
+		t.Errorf("alerts = %+v, want one awaiting-approval alert", alerts)
+	}
+}
+
 func TestReleasePleaseCloseoutWithoutAReleasePRCloses(t *testing.T) {
 	w := coWorld(t, "[release]\nmode = 'release-please'\n", "0\n", []string{"tevel-e"})
 	coMerge(w, "tevel-e", coTip, "m1")

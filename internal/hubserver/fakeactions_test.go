@@ -137,39 +137,49 @@ func (f *fakeBeadWriter) tracker(hubstore.Repo) (beads.Client, error) {
 	return tr, nil
 }
 
+// fakeUpdateBranchCall records one UpdateBranch invocation.
+type fakeUpdateBranchCall struct {
+	Number          int
+	ExpectedHeadSHA string
+}
+
 // fakePullRequests is a forge with fixed open pull requests that records
-// every merge it is asked to make.
+// every merge and branch update it is asked to make.
 type fakePullRequests struct {
-	mu     sync.Mutex
-	open   []supervisorforge.PRSummary
-	merged []hubcloseout.MergeRequest
-	// fullLists and summaryLists count ListOpenPRs and ListOpenPRSummaries.
-	fullLists, summaryLists int
+	mu        sync.Mutex
+	open      []supervisorforge.PRSummary
+	merged    []hubcloseout.MergeRequest
+	updated   []fakeUpdateBranchCall
+	updateErr error
 }
 
 func (f *fakePullRequests) ListOpenPRs(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.fullLists++
 	return slices.Clone(f.open), nil
 }
 
-// ListOpenPRSummaries is the lightweight list the release-train route prefers.
+// ListOpenPRSummaries returns open PRs without per-PR detail (Mergeable,
+// MergeStateStatus and ChecksState cleared), matching *hubforge.PullRequestsAdapter.
 func (f *fakePullRequests) ListOpenPRSummaries(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.summaryLists++
-	return slices.Clone(f.open), nil
-}
-
-func (f *fakePullRequests) listCalls() (full, summary int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.fullLists, f.summaryLists
+	out := slices.Clone(f.open)
+	for i := range out {
+		out[i].Mergeable = ""
+		out[i].MergeStateStatus = ""
+		out[i].ChecksState = ""
+	}
+	return out, nil
 }
 
 // hangingPullRequests is a forge whose lookups block until their context ends.
 type hangingPullRequests struct{ fakePullRequests }
+
+func (*hangingPullRequests) ListOpenPRs(ctx context.Context, _ hubstore.Repo) ([]supervisorforge.PRSummary, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
 
 func (*hangingPullRequests) ListOpenPRSummaries(ctx context.Context, _ hubstore.Repo) ([]supervisorforge.PRSummary, error) {
 	<-ctx.Done()
@@ -191,6 +201,43 @@ func (f *fakePullRequests) merges() []hubcloseout.MergeRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.merged)
+}
+
+// UpdateBranch records the call and returns any configured error.
+func (f *fakePullRequests) UpdateBranch(_ context.Context, _ hubstore.Repo, number int, expectedHeadSHA string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updated = append(f.updated, fakeUpdateBranchCall{Number: number, ExpectedHeadSHA: expectedHeadSHA})
+	return f.updateErr
+}
+
+func (f *fakePullRequests) updates() []fakeUpdateBranchCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.updated)
+}
+
+// fakeCloseoutTrigger records every PR closeout triggered.
+type fakeCloseoutTrigger struct {
+	mu        sync.Mutex
+	triggered []supervisorforge.PRSummary
+	err       error
+}
+
+func (f *fakeCloseoutTrigger) TriggerCloseout(_ context.Context, _ hubstore.Repo, pr supervisorforge.PRSummary) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.triggered = append(f.triggered, pr)
+	return nil
+}
+
+func (f *fakeCloseoutTrigger) calls() []supervisorforge.PRSummary {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.triggered)
 }
 
 // bearerCreds attaches a bearer token to every gRPC call over plaintext.

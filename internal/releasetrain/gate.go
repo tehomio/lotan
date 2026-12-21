@@ -10,6 +10,10 @@
 // Capability signals (feat, any breaking "!" marker, capability/breaking/feature
 // labels on the PR or bead, or a feature bead type) win over patch signals. The zero value of Classification is ClassUnknown.
 //
+// Release Please pull requests are classified by the version in their title:
+// patch and minor releases are release-safe, while major, unparseable, and
+// ambiguous versions fail closed to ClassReleaseMajor and need a human merge.
+//
 // The package depends only on the standard library.
 package releasetrain
 
@@ -39,6 +43,14 @@ const (
 	ClassPatchSafe
 	// ClassCapability marks a change that adds a capability or breaks compatibility.
 	ClassCapability
+	// ClassReleasePatch marks a Release Please PR that publishes X.Y.Z with Z > 0.
+	ClassReleasePatch
+	// ClassReleaseMinor marks a Release Please PR that publishes X.Y.0 with Y > 0.
+	ClassReleaseMinor
+	// ClassReleaseMajor marks a Release Please PR that publishes a major, a
+	// prerelease, or a version that cannot be determined unambiguously. It always
+	// requires a human merge.
+	ClassReleaseMajor
 )
 
 // String returns a stable name for the classification.
@@ -48,6 +60,12 @@ func (c Classification) String() string {
 		return "patch-safe"
 	case ClassCapability:
 		return "capability"
+	case ClassReleasePatch:
+		return "release-patch"
+	case ClassReleaseMinor:
+		return "release-minor"
+	case ClassReleaseMajor:
+		return "release-major"
 	default:
 		return "unknown"
 	}
@@ -67,15 +85,36 @@ var capabilityLabels = map[string]bool{
 	"capability": true, "feature": true, "breaking": true, "breaking-change": true,
 }
 
+// PRInput is the set of pull request and bead facts ClassifyPR classifies.
+type PRInput struct {
+	Title      string
+	HeadRef    string
+	Labels     []string
+	BeadType   string
+	BeadLabels []string
+}
+
 // Classify decides whether a change is patch-safe, a capability, or unknown.
+// It is ClassifyPR without a head ref, so it never reports a Release Please
+// classification unless prLabels carry an autorelease label.
+func Classify(prTitle string, prLabels []string, beadType string, beadLabels []string) Classification {
+	return ClassifyPR(PRInput{Title: prTitle, Labels: prLabels, BeadType: beadType, BeadLabels: beadLabels})
+}
+
+// ClassifyPR classifies a pull request.
 //
-// The title must be a valid Conventional Commit header with a recognized type;
-// otherwise the result is ClassUnknown, even if labels say patch-only or the bead
-// type is bug. Given a valid title, any `feat` type, `!` breaking marker,
+// A Release Please pull request (IsReleasePleasePR) is classified by the single
+// semver in its title: see classifyReleasePlease. Any other pull request must
+// have a valid Conventional Commit header with a recognized type; otherwise the
+// result is ClassUnknown, even if labels say patch-only or the bead type is
+// bug. Given a valid title, any `feat` type, `!` breaking marker,
 // capability/breaking/feature label on the PR or bead, or bead type `feature`
 // yields ClassCapability. Otherwise a recognized patch type yields ClassPatchSafe.
-func Classify(prTitle string, prLabels []string, beadType string, beadLabels []string) Classification {
-	m := titlePattern.FindStringSubmatch(strings.TrimSpace(prTitle))
+func ClassifyPR(in PRInput) Classification {
+	if IsReleasePleasePR(in.HeadRef, in.Labels) {
+		return classifyReleasePlease(in.Title)
+	}
+	m := titlePattern.FindStringSubmatch(strings.TrimSpace(in.Title))
 	if m == nil {
 		return ClassUnknown
 	}
@@ -84,11 +123,72 @@ func Classify(prTitle string, prLabels []string, beadType string, beadLabels []s
 	if kind != "feat" && !patchTypes[kind] {
 		return ClassUnknown
 	}
-	if kind == "feat" || breaking || hasCapabilityLabel(prLabels) ||
-		hasCapabilityLabel(beadLabels) || strings.EqualFold(strings.TrimSpace(beadType), "feature") {
+	if kind == "feat" || breaking || hasCapabilityLabel(in.Labels) ||
+		hasCapabilityLabel(in.BeadLabels) || strings.EqualFold(strings.TrimSpace(in.BeadType), "feature") {
 		return ClassCapability
 	}
 	return ClassPatchSafe
+}
+
+// releasePleaseBranchPrefix is the head ref prefix Release Please gives its PRs.
+const releasePleaseBranchPrefix = "release-please--"
+
+// IsReleasePleasePR reports whether a pull request is a Release Please release
+// PR: its head ref starts with "release-please--" or it carries the
+// "autorelease: pending" or "autorelease: tagged" label (case-insensitive).
+func IsReleasePleasePR(headRef string, labels []string) bool {
+	if strings.HasPrefix(strings.TrimSpace(headRef), releasePleaseBranchPrefix) {
+		return true
+	}
+	for _, l := range labels {
+		switch strings.ToLower(strings.TrimSpace(l)) {
+		case "autorelease: pending", "autorelease: tagged":
+			return true
+		}
+	}
+	return false
+}
+
+// titleSeparators split a Release Please title into candidate version tokens.
+var titleSeparators = regexp.MustCompile(`[\s,;()\[\]/:]+`)
+
+// releaseVersionPattern matches one exact semver token, with optional `v`.
+var releaseVersionPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$`)
+
+// classifyReleasePlease classifies a Release Please PR from its title. It fails
+// closed to ClassReleaseMajor when the title has no version, more than one
+// distinct version, 0.0.0, a prerelease, or an X.0.0 (X >= 1) version.
+func classifyReleasePlease(title string) Classification {
+	var found [][]string
+	seen := map[string]bool{}
+	for _, tok := range titleSeparators.Split(title, -1) {
+		m := releaseVersionPattern.FindStringSubmatch(tok)
+		if m == nil {
+			continue
+		}
+		key := strings.TrimPrefix(tok, "v")
+		if !seen[key] {
+			seen[key] = true
+			found = append(found, m)
+		}
+	}
+	if len(found) != 1 {
+		return ClassReleaseMajor
+	}
+	m := found[0]
+	major, minor, patch, prerelease := m[1], m[2], m[3], m[4] != ""
+	switch {
+	case prerelease:
+		return ClassReleaseMajor
+	case major == "0" && minor == "0" && patch == "0":
+		return ClassReleaseMajor
+	case patch != "0":
+		return ClassReleasePatch
+	case minor != "0":
+		return ClassReleaseMinor
+	default: // X.0.0 with X >= 1
+		return ClassReleaseMajor
+	}
 }
 
 func hasCapabilityLabel(labels []string) bool {
@@ -117,31 +217,77 @@ func IsMajorMinorZeroTag(tag string) bool {
 // AllowsMerge reports whether a change with classification c may merge under mode,
 // given a manual release hold. When allowed the reason is empty; when blocked the
 // reason is a short stable code: "release_hold", "unknown_mode",
-// "unknown_classification", or "capability_not_allowed". A held change
-// (unknown or capability during patch-only) becomes eligible once mode is
-// accepting-capabilities. Every unrecognized input fails closed.
+// "unknown_classification", "capability_not_allowed", or
+// "major_release_requires_human". Release Please patch and minor releases and
+// patch-safe changes merge in both modes; a major release never merges
+// automatically. A held change (unknown or capability during patch-only)
+// becomes eligible once mode is accepting-capabilities. Every unrecognized
+// input fails closed.
 func AllowsMerge(mode Mode, releaseHold bool, c Classification) (bool, string) {
 	if releaseHold {
 		return false, "release_hold"
 	}
-	switch mode {
-	case ModeAcceptingCapabilities:
-		switch c {
-		case ClassPatchSafe, ClassCapability, ClassUnknown:
-			return true, ""
-		default:
-			return false, "unknown_classification"
-		}
-	case ModePatchOnly:
-		switch c {
-		case ClassPatchSafe:
-			return true, ""
-		case ClassCapability:
-			return false, "capability_not_allowed"
-		default:
-			return false, "unknown_classification"
-		}
-	default:
+	if mode != ModeAcceptingCapabilities && mode != ModePatchOnly {
 		return false, "unknown_mode"
 	}
+	accepting := mode == ModeAcceptingCapabilities
+	switch c {
+	case ClassPatchSafe, ClassReleasePatch, ClassReleaseMinor:
+		return true, ""
+	case ClassReleaseMajor:
+		return false, "major_release_requires_human"
+	case ClassCapability:
+		if accepting {
+			return true, ""
+		}
+		return false, "capability_not_allowed"
+	case ClassUnknown:
+		if accepting {
+			return true, ""
+		}
+		return false, "unknown_classification"
+	default:
+		return false, "unknown_classification"
+	}
+}
+
+// AllowsHumanOverride reports whether an admin may directly merge one held pull
+// request regardless of mode and classification. Only a release hold blocks it;
+// the caller enforces the admin role and CheckMergeReadiness.
+func AllowsHumanOverride(releaseHold bool) (bool, string) {
+	if releaseHold {
+		return false, "release_hold"
+	}
+	return true, ""
+}
+
+// CheckMergeReadiness reports whether a pull request is mergeable right now:
+// not a draft, CI "SUCCESS", "MERGEABLE", and not BEHIND, DIRTY, or BLOCKED.
+// When not ready, code is a stable refusal code ("pr-draft", "ci-failing",
+// "ci-pending", "ci-unknown", "pr-conflicting", "pr-behind",
+// "pr-mergeability-unknown", "pr-blocked") and reason a short explanation.
+// Inputs compare case-insensitively; anything unrecognized fails closed.
+func CheckMergeReadiness(draft bool, checksState, mergeable, mergeStateStatus string) (ready bool, code, reason string) {
+	checks := strings.ToUpper(strings.TrimSpace(checksState))
+	merge := strings.ToUpper(strings.TrimSpace(mergeable))
+	status := strings.ToUpper(strings.TrimSpace(mergeStateStatus))
+	switch {
+	case draft:
+		return false, "pr-draft", "pull request is a draft"
+	case checks == "FAILURE":
+		return false, "ci-failing", "required checks are failing"
+	case checks == "PENDING":
+		return false, "ci-pending", "required checks are still pending"
+	case checks != "SUCCESS":
+		return false, "ci-unknown", "check state is unknown"
+	case merge == "CONFLICTING" || status == "DIRTY":
+		return false, "pr-conflicting", "pull request has merge conflicts"
+	case status == "BEHIND":
+		return false, "pr-behind", "branch is behind its base"
+	case merge != "MERGEABLE":
+		return false, "pr-mergeability-unknown", "mergeability is unknown"
+	case status == "BLOCKED":
+		return false, "pr-blocked", "merging is blocked by branch protection"
+	}
+	return true, "", ""
 }

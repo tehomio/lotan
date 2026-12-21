@@ -17,7 +17,7 @@ var ErrMergeBlocked = errors.New("hubcloseout: merge blocked by the release trai
 
 // MergeBlockedError is the gate's refusal: Reason is releasetrain.AllowsMerge's
 // stable code ("release_hold", "capability_not_allowed", "unknown_classification",
-// "unknown_mode") and Class the pull request's classification.
+// "major_release_requires_human", "unknown_mode") and Class the pull request's classification.
 type MergeBlockedError struct {
 	Reason string
 	Class  releasetrain.Classification
@@ -45,6 +45,14 @@ type MergeRequest struct {
 	PRLabels   []string
 	BeadType   string
 	BeadLabels []string
+	// HeadRef is the pull request's head branch; it identifies Release Please
+	// PRs (releasetrain.IsReleasePleasePR).
+	HeadRef string
+
+	// HumanOverride marks a direct admin merge of one held pull request: only a
+	// release hold blocks it. The caller enforces the admin role and
+	// releasetrain.CheckMergeReadiness.
+	HumanOverride bool
 
 	// Mode is the release-train mode; ReleaseHold is the manual hold.
 	Mode        releasetrain.Mode
@@ -54,10 +62,21 @@ type MergeRequest struct {
 // CheckMerge applies the release-train gate to req without touching anything:
 // nil when the change may merge now, else a *MergeBlockedError. A release_hold
 // blocks every merge; patch-only holds a capability or unclassifiable change
-// until accepting-capabilities opens.
+// until accepting-capabilities opens; a major Release Please PR needs a human.
+// With HumanOverride only a release hold blocks the merge.
 func CheckMerge(req MergeRequest) error {
-	class := releasetrain.Classify(req.Title, req.PRLabels, req.BeadType, req.BeadLabels)
-	if ok, reason := releasetrain.AllowsMerge(req.Mode, req.ReleaseHold, class); !ok {
+	class := releasetrain.ClassifyPR(releasetrain.PRInput{
+		Title: req.Title, HeadRef: req.HeadRef, Labels: req.PRLabels,
+		BeadType: req.BeadType, BeadLabels: req.BeadLabels,
+	})
+	var ok bool
+	var reason string
+	if req.HumanOverride {
+		ok, reason = releasetrain.AllowsHumanOverride(req.ReleaseHold)
+	} else {
+		ok, reason = releasetrain.AllowsMerge(req.Mode, req.ReleaseHold, class)
+	}
+	if !ok {
 		return &MergeBlockedError{Reason: reason, Class: class}
 	}
 	return nil

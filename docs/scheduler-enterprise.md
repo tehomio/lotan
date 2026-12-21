@@ -898,7 +898,7 @@ Only the file's path is on argv, never a value.
   `runtime-state.json`, transcripts or Hub heartbeats.
 - **What is unchanged.** Worker panes stay isolated by `[worker.env_policy]`.
   `lotan supervisor run` still strips the `VAULT_*` and `LOTAN_*` variables whose
-  names contain `TOKEN` or `SECRET` from the pi harness it drives.
+  names contain `TOKEN` or `SECRET` from the harness it drives (`agy` or `pi`).
 - **Same home required.** The pane must resolve the same home as the caller
   (`HOME`, else the passwd entry, symlinks resolved). Otherwise the wrapper
   refuses with exit `2`, and the file waits for the next sweep.
@@ -914,11 +914,12 @@ sets it is refused before decode, naming `supervisor.runtime`.
 ```toml
 # ~/.lotan/config.toml
 [supervisor.runtime]
-harness = "pi"                       # the only harness: pi
-command = ["pi", "--mode", "rpc"]    # non-empty argv, no control characters
-model = "anthropic/claude-opus-5-5" # the default; "" passes no --model
+harness = "agy"                      # "agy" (default) or "pi" (opt-in)
+command = ["agy", "acp", "--dangerously-skip-permissions"]  # non-empty argv, no control characters
+model = "gemini-4-neon-high"         # the harness's default; "" passes no model
 interactive_prompt_enabled = true    # prompt panes for pending questions and approvals
-interactive_prompt_command = []      # agent argv; empty means pi --model <model>
+interactive_prompt_model = "gemini-4-hydrogen-low"  # prompt-pane model; "" passes no --model
+interactive_prompt_command = []      # agent argv; empty derives it from the harness
 trim_high_tokens = 70000             # 20000..400000
 trim_target_tokens = 48000           # must be below trim_high_tokens
 idle_recycle_minutes = 45            # 0 disables idle recycle
@@ -928,11 +929,39 @@ vault_renew_enabled = false          # DEPRECATED: use [supervisor.vault] enable
 vault_address = ""                   # DEPRECATED: use [supervisor.vault] address
 ```
 
-`model` defaults to `anthropic/claude-opus-5-5`. Set it in the user-global or
-per-repository local file to use another model (`model = "openai/gpt-5"`), or set
-`model = ""` to pass no `--model` at all, so the harness picks its own default. The
-interactive prompt panes use the same model unless `interactive_prompt_command`
-names a full agent argv of its own (see [Interactive prompt panes](#interactive-prompt-panes)).
+**Harnesses.** The default harness is `agy`: the runner starts `agy acp` and
+speaks the Agent Client Protocol (JSON-RPC 2.0, one message per line over the
+child's stdio), opening a session with `model` and the supervisor skill appended
+to its system prompt. Set `harness = "pi"` to opt in to the previous `pi --mode
+rpc` driver. `command`, `model` and `interactive_prompt_model` each default to
+the chosen harness's value for every key no layer sets, so a layer that only
+sets `harness = "pi"` gets `["pi", "--mode", "rpc"]`, `anthropic/claude-opus-5-5`
+and no prompt-pane model override. An existing `[supervisor.runtime]` that names
+a Pi-style `provider/model` (such as `anthropic/claude-opus-5-5`) must also set
+`harness = "pi"`: under `agy` a model containing `/` is refused, naming the key,
+and `agy models` lists the valid IDs.
+
+`model` defaults to `gemini-4-neon-high` under `agy` and
+`anthropic/claude-opus-5-5` under `pi`. Set it in the user-global or
+per-repository local file to use another model, or set `model = ""` to pass none
+so the harness picks its own default. `interactive_prompt_model` sets the model
+of the interactive prompt panes without rewriting `interactive_prompt_command`:
+under `agy` it defaults to `gemini-4-hydrogen-low` and `""` omits `--model`;
+under `pi` an unset or empty value falls back to `model`. A non-empty
+`interactive_prompt_command` is used verbatim (see
+[Interactive prompt panes](#interactive-prompt-panes)).
+
+**Context watermark and clean recycle.** Neither harness has an on-demand
+context trim command, so `/trim` is a no-op; under `agy` the watermark drives a
+recycle.
+The runner watches the context size the harness reports (the ACP
+`usage_update`); when it exceeds `trim_high_tokens` it schedules a clean
+recycle, which waits until the active turn, every in-flight subagent and every
+pending approval have cleared, then closes the session, opens a fresh one with
+the model applied and re-hydrates it from `runtime-state.json`. Under `pi` the
+Lotan extension windows the context in place above `trim_high_tokens` instead
+(down to `trim_target_tokens`) and the runner never recycles for size. Idle recycle and plugin-skill
+fingerprint changes use the same deferred recycle path.
 
 The last three keys are deprecated duplicates of `[supervisor.host_hygiene] enabled`,
 `[supervisor.vault] enabled` and `[supervisor.vault] address`; `tmp_cleanup_enabled`
@@ -1048,7 +1077,8 @@ the token or predates `SupervisorConnect` never stops the runner: it keeps
 serving the attach socket and retries with backoff (1s to 30s), logging each
 distinct failure once.
 
-The harness runs as `command` (plus `--model` when `model` is set) and inherits
+The harness runs as `command` (under `pi`, plus `--model` when `model` is set;
+`agy` receives its model over ACP `session/set_model`) and inherits
 the runner's environment with `LOTAN_SUPERVISOR_RUNTIME=1`,
 `LOTAN_SUPERVISOR_STATE_FILE`, `LOTAN_SUPERVISOR_TRIM_HIGH_TOKENS` and
 `LOTAN_SUPERVISOR_TRIM_TARGET_TOKENS` set. Every `VAULT_*` or `LOTAN_*` variable
@@ -1096,15 +1126,21 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 `[supervisor.host_hygiene]` `/tmp` cleaner. The hub's `SupervisorWake` commands
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
 produced, and a non-actionable one also opens an escalation. The LLM acts
-through `lotan supervisor bead create|update|close`, `pr list|merge|closeout`,
+through `lotan supervisor bead create|update|close`, `pr list [--held|--deps]`,
+`pr merge [--override]`, `pr closeout`, `pr update-branch`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
 takes `--client`). They call the hub routes under "Server-backed supervisor
-actions" in `docs/scheduler-web.md` with the hub admin token, print a summary
+actions" in `docs/scheduler-web.md` with the hub admin token (a supervisor
+token cannot use `pr merge --override`), print a summary
 or the hub's reply, and exit `1` with the hub's code and message when it
 refuses (the hub's error document is also on stdout with `--json`); a
-malformed command exits `2` before any request. With `[server]` off the runner
-keeps the local flows described above.
+malformed command exits `2` before any request. Repositories default to
+`patch-only`, and `ReleaseTrainWatcher` returns a repository to `patch-only`
+silently on a new `.0` tag (audit row and SSE event, no approval card); an
+admin opens the capability window with `release-train open` or merges a green,
+clean held PR directly with `pr merge --override` while keeping `patch-only`.
+With `[server]` off the runner keeps the local flows described above.
 
 `lotan supervisor attach [--id ID]` opens a terminal UI on the runner's attach
 socket (falling back to focusing a live interactive supervisor pane when no
@@ -1122,7 +1158,7 @@ sequences before it is printed. A missing socket (with no live supervisor pane) 
 |---|---|
 | `<text>` | send a message (steered into an active turn) |
 | `/approve [id] [note]`, `/reject [id] [note]` | decide a pending approval; the id may be omitted only for a bare `/approve` or `/reject` with exactly one pending; a given id the supervisor does not know is refused |
-| `/trim` | trim the harness context now |
+| `/trim` | trim the harness context now (neither harness has an on-demand trim; `agy` recycles at the watermark instead) |
 | `/recycle` | recycle the session once subagents and approvals have drained |
 | `/wake` | wake the supervisor |
 | `/self-release` | run the self-release flow now (an approved self-release card also resumes it at once) |
@@ -1169,10 +1205,14 @@ error, a question the supervisor does not track, or a store failure.
 While `supervisor run` is up, every pending `lotan ask` question in its scope
 (the repository inside one, else every registered repository and Hub client) and
 every pending approval card gets its own interactive prompt pane: a short-lived
-agent that puts the question or card to you with its `ask_user_question` tool and
-records your answer with exactly one `lotan` command (`answer`, `supervisor
+agent that puts the question or card to you with its question tool (`ask_question`
+under `agy`, `ask_user_question` under `pi`) and records your answer with exactly one `lotan` command (`answer`, `supervisor
 answer`, or `supervisor approve`/`reject`). The reconciler runs at startup, every
-15 seconds and right after an approval changes.
+15 seconds and right after an approval changes. Under the default `agy` harness
+the pane runs `agy --model <interactive_prompt_model> --mode auto -i
+<instruction>` (no `--model` when that is `""`); under `pi` it runs `pi --model
+<m>`, where `<m>` is `interactive_prompt_model`, else `model`, else
+`anthropic/claude-opus-5-5`.
 
 - **Questions are triaged first:** a new pending question does not open a pane
   at once. It first wakes the supervisor LLM with a structured
@@ -1217,8 +1257,9 @@ answer`, or `supervisor approve`/`reject`). The reconciler runs at startup, ever
   credentials in the runner's environment never reach the agent. A `supervisor
   answer` run from the pane reads the Hub token from `[server] token_file`.
 
-The default agent is `pi --model <model>` (the `[supervisor.runtime] model`, or
-`anthropic/claude-opus-5-5` when it is `""`). `interactive_prompt_command`
+The default agent is `agy --model <interactive_prompt_model> --mode auto -i`
+(`--model` omitted when `interactive_prompt_model` is `""`); under `harness = "pi"`
+it is `pi --model <m>` with `<m>` as above. `interactive_prompt_command`
 replaces that argv; the instruction naming the prompt file is appended as its last
 argument. `interactive_prompt_enabled = false` turns the panes off.
 

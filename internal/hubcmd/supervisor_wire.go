@@ -515,15 +515,26 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 	}
 	if c.ReleaseWatch {
 		o.Watcher = &hubsupervisor.ReleaseTrainWatcher{
-			Store: deps.Store, Tags: mirrorReleaseTags{mirrors: deps.Mirrors, synthesize: deps.Forge != nil},
-			// An automatic patch-only transition changes the train and may
-			// resolve its approvals; the console must see both.
+			Store: deps.Store,
+			Tags:  mirrorReleaseTags{mirrors: deps.Mirrors, synthesize: deps.Forge != nil},
+			Audit: deps.Store,
 			OnChange: func(hubRepoID string) {
 				deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
-				deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
 			},
 		}
 		o.WatchInterval = c.ReleaseWatchInterval
+	}
+	if deps.Forge != nil && c.SyncHeldPRs {
+		o.BranchSync = &hubsupervisor.BranchSyncer{
+			Store: deps.Store,
+			Forge: deps.Forge.PullRequests(),
+			Deps:  c.Dependencies,
+			OnChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
+			},
+			Log: deps.Log,
+		}
+		o.BranchSyncInterval = c.SyncInterval
 	}
 	return hubsupervisor.New(o)
 }

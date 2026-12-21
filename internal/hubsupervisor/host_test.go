@@ -112,13 +112,17 @@ func mergedPRs(f *supervisorforge.FakeClient) []int {
 	return out
 }
 
-func TestDotZeroReleaseEntersPatchOnlyWithOneCardAndWake(t *testing.T) {
+func TestDotZeroReleaseReturnsToPatchOnlySilently(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
+	setMode(t, st, hubstore.ModeAcceptingCapabilities)
 	sink := &fakeSink{}
+	changes := 0
 	h := newHost(t, hubsupervisor.Options{
-		Sink:    sink,
-		Watcher: &hubsupervisor.ReleaseTrainWatcher{Store: st, Tags: fakeTags{repoID: "shachar/v1.4.0"}},
+		Sink: sink,
+		Watcher: &hubsupervisor.ReleaseTrainWatcher{
+			Store: st, Tags: fakeTags{repoID: "shachar/v1.4.0"}, Audit: st, OnChange: func(string) { changes++ },
+		},
 	})
 
 	for range 2 {
@@ -131,19 +135,22 @@ func TestDotZeroReleaseEntersPatchOnlyWithOneCardAndWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rt.Mode != hubstore.ModePatchOnly || rt.LastMajorTag != "shachar/v1.4.0" {
-		t.Fatalf("release train = %s / %q, want patch-only / shachar/v1.4.0", rt.Mode, rt.LastMajorTag)
+	if rt.Mode != hubstore.ModePatchOnly || rt.LastMajorTag != "shachar/v1.4.0" || rt.PromptApprovalID != "" {
+		t.Fatalf("release train = %+v, want patch-only / shachar/v1.4.0 and no prompt card", rt)
 	}
-	cards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID, Kind: "release-train", Status: hubstore.ApprovalPending})
-	if err != nil {
-		t.Fatal(err)
+	cards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repoID})
+	if err != nil || len(cards) != 0 {
+		t.Fatalf("approval cards = %+v, %v; want none", cards, err)
 	}
-	if len(cards) != 1 || cards[0].Summary != "Release shachar/v1.4.0 cut — open next capability window?" {
-		t.Fatalf("release-train cards = %+v, want one pending prompt", cards)
+	if wakes := sink.got(); len(wakes) != 0 {
+		t.Fatalf("wakes = %v, want none", wakes)
 	}
-	wakes := sink.got()
-	if len(wakes) != 1 || wakes[0].GetFlow() != "release-train" || wakes[0].GetKind() != "capability-window-prompt" {
-		t.Fatalf("wakes = %v, want one release-train capability-window-prompt", wakes)
+	audit, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: "release_train.auto_close"})
+	if err != nil || len(audit) != 1 || audit[0].Target != "shachar/v1.4.0" || audit[0].Outcome != hubstore.AuditOK {
+		t.Fatalf("auto_close audit = %+v, %v; want one ok row for the tag", audit, err)
+	}
+	if changes != 1 {
+		t.Fatalf("OnChange called %d times, want once (a repeat tick changes nothing)", changes)
 	}
 }
 

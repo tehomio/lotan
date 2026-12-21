@@ -64,6 +64,73 @@ func TestRenderUserSkills(t *testing.T) {
 	}
 }
 
+func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
+	sup := "---\nname: lotan-supervisor\ndescription: Manage \"fleet\" runs.\n---\n\n# Supervisor\n"
+	deploy := "---\nname: lotan-supervisor-deploy\ndescription: Request deploys.\ndisable-model-invocation: true\n---\n\n# Deploy\n"
+	files := map[string]*string{
+		templateFiles["skills"]:                                      s(tokenSkillTmpl),
+		".lotan/skills/lotan-supervisor.md":                          s(sup),
+		".lotan/skills/lotan-supervisor-deploy.md":                   s(deploy),
+		".lotan/skills/lotan-supervisor-alerts/references/nested.md": s("# nested\n"),
+		".lotan/skills/lotan-supervisory.md":                         s("---\nname: lotan-supervisory\ndescription: Not supervisor.\n---\n"),
+		".lotan/skills/lotan-skill-author.md":                        s(routerSource),
+	}
+	out, err := RenderUserGeminiSupervisorSkills(fixture(files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 ||
+		out[0].Path != UserGeminiSkillWrapperPath("lotan-supervisor-deploy") ||
+		out[1].Path != UserGeminiSkillWrapperPath("lotan-supervisor") {
+		t.Fatalf("RenderUserGeminiSupervisorSkills = %+v, want sorted supervisor wrappers", out)
+	}
+	deployBody := string(out[0].Content)
+	for _, want := range []string{
+		`name: "lotan-supervisor-deploy"`,
+		`description: "Request deploys."`,
+		"disable-model-invocation: true\n---\n",
+		GeneratedMarker,
+		"Read `~/.lotan/skills/lotan-supervisor-deploy.md` now.",
+	} {
+		if !strings.Contains(deployBody, want) {
+			t.Errorf("deploy wrapper lacks %q:\n%s", want, deployBody)
+		}
+	}
+	if strings.Contains(deployBody, "`.lotan/skills/") {
+		t.Errorf("deploy wrapper leaks repo-relative pointer:\n%s", deployBody)
+	}
+	supBody := string(out[1].Content)
+	for _, want := range []string{
+		`name: "lotan-supervisor"`,
+		`description: "Manage \"fleet\" runs."`,
+		GeneratedMarker,
+		"Read `~/.lotan/skills/lotan-supervisor.md` now.",
+	} {
+		if !strings.Contains(supBody, want) {
+			t.Errorf("supervisor wrapper lacks %q:\n%s", want, supBody)
+		}
+	}
+	if strings.Contains(supBody, "disable-model-invocation") {
+		t.Errorf("supervisor wrapper unexpectedly sets disable-model-invocation:\n%s", supBody)
+	}
+	if strings.Contains(supBody, "`.lotan/skills/") {
+		t.Errorf("supervisor wrapper leaks repo-relative pointer:\n%s", supBody)
+	}
+
+	empty, err := RenderUserGeminiSupervisorSkills(fixture(nil))
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("RenderUserGeminiSupervisorSkills without supervisor sources = %+v, %v; want nothing", empty, err)
+	}
+
+	bad := strings.Replace(sup, "name: lotan-supervisor", "name: other", 1)
+	if _, err := RenderUserGeminiSupervisorSkills(fixture(map[string]*string{
+		templateFiles["skills"]:             s(tokenSkillTmpl),
+		".lotan/skills/lotan-supervisor.md": &bad,
+	})); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("RenderUserGeminiSupervisorSkills with mismatched name: err = %v", err)
+	}
+}
+
 func TestSkillWrapperForwardsDisableModelInvocation(t *testing.T) {
 	src := "---\nname: lotan-skill-author\ndescription: Route authoring.\ndisable-model-invocation: true\n---\n\n# Router\n"
 	got := renderMap(t, fixture(routerFixture(s(src))))

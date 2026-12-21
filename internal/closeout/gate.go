@@ -35,6 +35,7 @@ import (
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/worktrees"
 )
 
@@ -406,6 +407,10 @@ func (c *Gate) releasePlease(next model.EpicCloseout, rel lifecycleconfig.Releas
 	if open != nil {
 		next.ReleasePRNumber, next.ReleasePRURL = int(open.Number), open.URL
 		next.PRCI = string(c.Forge.CIState(open.HeadSHA, open.HeadRefName))
+		if releasetrain.ClassifyPR(releasetrain.PRInput{Title: open.Title, HeadRef: open.HeadRefName, Labels: open.Labels}) == releasetrain.ClassReleaseMajor {
+			// A major Release Please PR always needs a human merge.
+			next.ReleasePRMerge = "human"
+		}
 		next.Stage = model.CloseoutAwaitingReleasePR
 		return c.stage(next)
 	}

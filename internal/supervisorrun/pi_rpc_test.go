@@ -28,6 +28,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakePiModeEnv) == "1" {
 		os.Exit(fakePi())
 	}
+	if os.Getenv(fakeACPModeEnv) == "1" {
+		os.Exit(fakeACP())
+	}
 	os.Exit(m.Run())
 }
 

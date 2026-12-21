@@ -24,7 +24,7 @@ The operator uses both. The system depends on these external systems:
 |---|---|---|
 | `bd` and Dolt | Bead tracker and work queue | `internal/beads` (the `bd` CLI), `internal/doltbeads` (SQL) |
 | Git and GitHub | Worktrees, branches, pull requests, CI state, releases | `internal/worktrees`, `internal/forge`, `internal/github`, `internal/update`; on the hub, `internal/hubforge` (REST) and git over HTTPS |
-| Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes | `internal/harness` |
+| Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, and the LLM harness `lotan supervisor run` drives (Agy by default, or Pi) | `internal/harness`; for the supervisor, `internal/supervisorrun` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink | `internal/telemetry`, `internal/journalotel` |
 | HashiCorp Vault | Optional per-lease worker tokens brokered by the hub | `internal/hubvault` |
@@ -70,10 +70,11 @@ which journals the agent's lifetime and forwards signals.
   token hashes, and supervisor state in SQLite (default) or Postgres.
   Supervisor state covers approvals (`hub_approvals`), an action audit log
   (`hub_action_audit`), per-repository release-train holds
-  (`hub_release_train`), reset counters (`hub_reset_counters`), Vault token
-  accessors per lease (`hub_vault_leases`), and versioned JSON state documents
-  for hosted supervisor flows keyed by flow name and state key
-  (`hub_flow_state`). The hub keeps registered
+  (`hub_release_train`, patch-only unless set otherwise), per-pull-request
+  branch-sync outcomes (`hub_pr_sync_state`), reset counters
+  (`hub_reset_counters`), Vault token accessors per lease (`hub_vault_leases`),
+  and versioned JSON state documents for hosted supervisor flows keyed by flow
+  name and state key (`hub_flow_state`). The hub keeps registered
   clients and their last pushed state in memory only.
 
 ### Protocols
@@ -88,8 +89,8 @@ which journals the agent's lifetime and forwards signals.
   stream and calls the HTTP supervisor action API
   (`internal/hubserver/supervisor_actions.go`). That API covers bead create
   (optionally targeted by `host:` and worker-tag labels and drained), bead
-  update and close, pull-request list, merge, and closeout, release-train
-  read, open, and holds, deploy, approvals list and decide, the audit log, and
+  update and close, pull-request list, merge, closeout, and update-branch,
+  release-train read, open, and holds, deploy, approvals list and decide, the audit log, and
   a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
   each stream whose token scope allows the wake's repository, and it does not
   wait for a reply.
@@ -111,6 +112,12 @@ which journals the agent's lifetime and forwards signals.
   never disables TLS verification.
 - **Conductor to herdr-core.** `internal/hcrpc` speaks JSON-RPC 2.0 over a
   unix socket for terminal list, start, attach, and kill.
+- **Supervisor to its LLM harness.** `lotan supervisor run` spawns the
+  harness that `[supervisor.runtime] harness` names and drives it over stdio
+  (`internal/supervisorrun`). `agy`, the default, runs `agy acp` and speaks
+  ACP (JSON-RPC 2.0). Its `session/new` call appends a system prompt that
+  names the `lotan-supervisor.md` skill file to follow. `pi` is opt-in and
+  runs `pi --mode rpc`.
 
 ### Trust boundaries
 
@@ -146,10 +153,15 @@ which journals the agent's lifetime and forwards signals.
   source. A worker token gets `403`.
 - **Server supervisor config.** Vault access, deploy adapters, hosted flows,
   guardrails, alert sources and webhook secrets, per-repository flow overrides,
-  and the release-train watcher come only from the operator's own
-  `--supervisor-config` TOML (`internal/hubcmd`), never from a repository.
-  Without it the hub mints no Vault tokens, runs no deploys, backs no
-  pull-request routes, and hosts no flows.
+  the release-train watcher, branch sync, and the dependency-update matcher
+  come only from the operator's own `--supervisor-config` TOML
+  (`internal/hubcmd`), never from a repository. `[release_train]` sets
+  `watch`, `watch_interval`, `sync_held_prs` (default on), and
+  `sync_interval`. `[dependencies]` sets the `authors` and `labels` that mark a
+  dependency-update pull request (default `renovate[bot]` and
+  `dependabot[bot]`). Without the file the hub mints no Vault tokens, runs no
+  deploys, and hosts no flows. With a configured server forge it still runs
+  the branch syncer on these defaults.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
   private `~/.lotan` roots and masks credential locations.
@@ -302,8 +314,9 @@ answer "where does X live?".
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
-| `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows and the release-train watcher on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope) and `DeployRunner` (runs a deploy once its approval is decided) |
+| `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope) and `DeployRunner` (runs a deploy once its approval is decided) |
+| `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
@@ -430,6 +443,15 @@ unavailable instead of running the agent unsandboxed.
   so a Vault outage never stalls worker streams. A failed revocation is logged,
   and the sweep on each tick retries every accessor whose lease has ended. The token TTL bounds any token the hub
   never recorded.
+- **Branch sync.** `BranchSyncer` in `internal/hubsupervisor` pins each
+  update-branch call to the PR head. A failing repository does not stop the
+  others. A merge conflict is recorded in `hub_pr_sync_state` for its (head,
+  base) pair, wakes once (`branch-sync-conflict`), and is not retried until
+  either SHA moves. A forge rate limit (`supervisorforge.RateLimitError`) ends
+  the tick and pauses the syncer until the forge's retry time. Any other forge
+  error is recorded as `failed` with a scrubbed message and audited, and the
+  next tick retries after a cooldown. The manual update-branch route maps the
+  same cases to `409`, `429` with `Retry-After`, and `502`.
 - **Supervisor wakes.** `SendSupervisorWake` returns `ErrSupervisorOffline`
   when no permitted supervisor is connected, so the caller can buffer the
   wake. An approval-decided wake that is not delivered is only logged.
@@ -487,14 +509,19 @@ unavailable instead of running the agent unsandboxed.
   The only automatic merge request is `internal/update` asking
   auto-squash-merge on its own asset-update pull request.
 - Every hub merge passes the release-train gate in `internal/hubcloseout` and
-  names the reviewed head SHA.
+  names the reviewed head SHA; repositories default to `patch-only`,
+  `ReleaseTrainWatcher` returns a repo to `patch-only` silently on a `.0` tag
+  (audit + SSE, no approval card), and only an admin `override` merges a green,
+  clean held PR past the gate while keeping `patch-only`.
 - With `[server] enabled = true`, the thin supervisor runs no local flow and
   holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
   the deploy action backend and the flow host. A configured server forge wires
   the pull-request merge and closeout backends. The flow host,
   `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
-  the release-train watcher. Every flow except `vault` defaults to off, and
-  the server refuses an unknown flow name.
+  the release-train watcher and the branch syncer. Every flow except `vault`
+  defaults to off, and the server refuses an unknown flow name.
+- The branch syncer never touches drafts, Release Please pull requests, or
+  dependency-update pull requests, and it never merges.
 - With `[server] enabled = false`, `lotan supervisor run` runs the closeout,
   renovate, unblock, self_release, alerts, and deploy flows locally, and it
   renews its own Vault token.

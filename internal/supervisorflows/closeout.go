@@ -12,6 +12,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -538,12 +539,13 @@ func (r *closeoutRun) releasePRFailed(rp *supervisorforge.PRSummary, why string)
 }
 
 func (r *closeoutRun) mergeReleasePR(ctx context.Context, rp *supervisorforge.PRSummary) ([]WakeException, error) {
-	if r.e.ReleasePRMerge != "auto" {
+	major := releasetrain.ClassifyPR(releasetrain.PRInput{Title: rp.Title, HeadRef: rp.HeadRef, Labels: rp.Labels}) == releasetrain.ClassReleaseMajor
+	if r.e.ReleasePRMerge != "auto" || major {
 		target := strconv.Itoa(rp.Number)
 		return r.wake(WakeReleasePRApproval, WakeApproval, target,
 			fmt.Sprintf("Merge Release Please PR #%d (%s)?", rp.Number, Scrub(rp.URL, 200)),
 			strings.Join([]string{CloseoutFlowName, WakeReleasePRApproval, r.e.Repo, target, rp.HeadSHA}, "|"),
-			map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL}), nil
+			map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL, "major_release": major}), nil
 	}
 	if rp.Draft || rp.MergeStateStatus != "CLEAN" {
 		return nil, nil

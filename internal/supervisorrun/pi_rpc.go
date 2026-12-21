@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -17,23 +16,12 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
-	"github.com/tehomio/lotan/internal/redact"
 )
 
-// Environment the Pi subprocess receives; read by the Lotan Pi extension
-// (.lotan/harness/lotan/src/supervisor-context.ts).
 const (
-	EnvSupervisorRuntime     = "LOTAN_SUPERVISOR_RUNTIME"
-	EnvSupervisorStateFile   = "LOTAN_SUPERVISOR_STATE_FILE"
-	EnvSupervisorTrimHigh    = "LOTAN_SUPERVISOR_TRIM_HIGH_TOKENS"
-	EnvSupervisorTrimTarget  = "LOTAN_SUPERVISOR_TRIM_TARGET_TOKENS"
-	defaultPiEventBuffer     = 256
-	piStderrRingBytes        = 64 << 10
-	piExitStderrTailBytes    = 1 << 10
-	piWaitDelay              = 2 * time.Second
-	subagentToolName         = "subagent"
-	piFollowUpBehavior       = "followUp"
-	minRedactedSecretValueSz = 8
+	defaultPiEventBuffer = 256
+	subagentToolName     = "subagent"
+	piFollowUpBehavior   = "followUp"
 )
 
 // defaultPiCommand is the harness argv when none is configured.
@@ -157,7 +145,7 @@ func (d *PiRPCDriver) Stderr() string {
 	if r == nil {
 		return ""
 	}
-	return r.tail(piStderrRingBytes)
+	return r.tail(harnessStderrRingBytes)
 }
 
 // Start implements HarnessDriver. ctx bounds only the launch: the child runs
@@ -181,21 +169,21 @@ func (d *PiRPCDriver) Start(ctx context.Context, env []string) error {
 	if d.cfg.Model != "" {
 		argv = append(argv, "--model", d.cfg.Model)
 	}
-	childEnv, secrets := piEnv(env, d.cfg)
+	childEnv, secrets := harnessEnv(env, d.cfg.StateFile, d.cfg.TrimHighTokens, d.cfg.TrimTargetTokens)
 
 	// Not CommandContext: the child outlives ctx and is stopped by Close.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = childEnv
 	cmd.Dir = d.cfg.Dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.WaitDelay = piWaitDelay
+	cmd.WaitDelay = harnessWaitDelay
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("supervisor harness stdin: %w", err)
 	}
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
-	ring := &stderrRing{max: piStderrRingBytes, secrets: secrets}
+	ring := &stderrRing{max: harnessStderrRingBytes, secrets: secrets}
 	cmd.Stderr = ring
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
@@ -231,7 +219,7 @@ func (d *PiRPCDriver) run(p *piProc, pr *io.PipeReader, pw *io.PipeWriter) {
 	if waitErr != nil {
 		exitMsg += ": " + waitErr.Error()
 	}
-	if tail := p.stderr.tail(piExitStderrTailBytes); tail != "" {
+	if tail := p.stderr.tail(harnessExitStderrTailBytes); tail != "" {
 		exitMsg += "; stderr: " + tail
 	}
 	exitErr := fmt.Errorf("%w (%s)", ErrNotRunning, exitMsg)
@@ -661,90 +649,4 @@ func (d *PiRPCDriver) Close(ctx context.Context) error {
 	}
 	close(d.events)
 	return err
-}
-
-// piEnv is base (or the current environment) without Hub/Vault credentials
-// and without caller values for the runtime variables, plus those variables.
-// It also returns the removed credential values, for stderr redaction.
-func piEnv(base []string, cfg PiRPCConfig) (env, secrets []string) {
-	if base == nil {
-		base = os.Environ()
-	}
-	for _, kv := range base {
-		name, value, _ := strings.Cut(kv, "=")
-		switch {
-		case isCredentialEnv(name):
-			if len(value) >= minRedactedSecretValueSz {
-				secrets = append(secrets, value)
-			}
-			continue
-		case name == EnvSupervisorRuntime, name == EnvSupervisorStateFile,
-			name == EnvSupervisorTrimHigh, name == EnvSupervisorTrimTarget:
-			continue
-		}
-		env = append(env, kv)
-	}
-	env = append(env, EnvSupervisorRuntime+"=1")
-	if cfg.StateFile != "" {
-		env = append(env, EnvSupervisorStateFile+"="+cfg.StateFile)
-	}
-	if cfg.TrimHighTokens > 0 {
-		env = append(env, EnvSupervisorTrimHigh+"="+strconv.Itoa(cfg.TrimHighTokens))
-	}
-	if cfg.TrimTargetTokens > 0 {
-		env = append(env, EnvSupervisorTrimTarget+"="+strconv.Itoa(cfg.TrimTargetTokens))
-	}
-	return env, secrets
-}
-
-// isCredentialEnv reports a Vault or Lotan (Hub) credential variable: a
-// VAULT_* or LOTAN_* name mentioning TOKEN or SECRET (VAULT_TOKEN,
-// LOTAN_SERVER_TOKEN_FILE, a hub bearer token, ...). Model-provider and forge
-// credentials stay: the harness needs them to work.
-func isCredentialEnv(name string) bool {
-	u := strings.ToUpper(name)
-	if !strings.HasPrefix(u, "VAULT_") && !strings.HasPrefix(u, "LOTAN_") {
-		return false
-	}
-	return strings.Contains(u, "TOKEN") || strings.Contains(u, "SECRET")
-}
-
-// stderrRing keeps the last max bytes written; tail scrubs secrets.
-type stderrRing struct {
-	mu      sync.Mutex
-	max     int
-	buf     []byte
-	secrets []string
-}
-
-func (r *stderrRing) Write(b []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.buf = append(r.buf, b...)
-	if over := len(r.buf) - r.max; over > 0 {
-		r.buf = append(r.buf[:0], r.buf[over:]...)
-		// Drop the cut line so a half secret never survives redaction.
-		if i := bytes.IndexByte(r.buf, '\n'); i >= 0 {
-			r.buf = append(r.buf[:0], r.buf[i+1:]...)
-		} else {
-			r.buf = r.buf[:0]
-		}
-	}
-	return len(b), nil
-}
-
-// tail is the scrubbed last n bytes, trimmed of surrounding whitespace.
-func (r *stderrRing) tail(n int) string {
-	r.mu.Lock()
-	s := string(r.buf)
-	secrets := r.secrets
-	r.mu.Unlock()
-	for _, v := range secrets {
-		s = strings.ReplaceAll(s, v, "[REDACTED]")
-	}
-	s = redact.Secrets(s)
-	if len(s) > n {
-		s = s[len(s)-n:]
-	}
-	return strings.TrimSpace(strings.ToValidUTF8(s, ""))
 }

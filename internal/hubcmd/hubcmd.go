@@ -295,6 +295,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		srv  *hubserver.Server
 		host *hubsupervisor.Host
 	)
+	effectiveSup := DefaultSupervisorConfig()
+	if supCfg != nil {
+		effectiveSup = *supCfg
+	}
 	srvOpts := hubserver.Options{
 		ServerVersion: version,
 		StaleAfter:    *staleAfter,
@@ -309,6 +313,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		StrictWorkerAuth:     cfg.StrictWorkerAuth,
 		Dispatcher:           dispatcher,
 		Trackers:             trackers,
+		Dependencies:         &effectiveSup.Dependencies,
 		OnSupervisorConnect: func(ctx context.Context) {
 			if host != nil {
 				host.Replay(ctx)
@@ -356,8 +361,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	}
 	srv = hubserver.New(srvOpts)
 	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, cfg.CloseoutInterval, log)
-	if supCfg != nil {
-		if host, err = supervisorHost(*supCfg, supervisorHostDeps{
+	if supCfg != nil || forgeClient != nil {
+		if host, err = supervisorHost(effectiveSup, supervisorHostDeps{
 			Forge:      forgeClient,
 			Store:      store,
 			Mirrors:    mirrors,
