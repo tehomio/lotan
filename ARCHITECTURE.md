@@ -140,7 +140,9 @@ which journals the agent's lifetime and forwards signals.
   `Register` and `Connect`. Supervisors
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
   to the token's repositories. Token administration, client forget, approval
-  decisions, and release-train open and holds are human-only (admin). Each
+  decisions, release-train open and holds, and epic acceptance waivers are
+  human-only (admin); a supervisor or worker token gets `403`, audited as
+  `denied`. Each
   supervisor action re-checks the repository scope in its handler, and a
   supervisor may reset a branch only `MaxBranchResets` times (default 1)
   before an admin must override. The
@@ -209,12 +211,20 @@ which journals the agent's lifetime and forwards signals.
   merges through `internal/supervisorforge`. The local supervisor implements
   that boundary with `gh`, and the hub implements it with `internal/hubforge`.
   `internal/hubcloseout` runs the `CheckMerge` release-train gate before every
-  hub merge. Every supervisor merge names the reviewed head SHA, and the forge
-  refuses a moved head.
+  hub merge, and for an `epic/<id>` integration pull request whose epic carries
+  an OpenSpec change under `[acceptance] mode = "required"` it also applies the
+  `internal/acceptance` merge gate. Every supervisor merge names the reviewed
+  head SHA, and the forge refuses a moved head.
+- **Epic acceptance waiver.** Only an admin token may call
+  `POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive`
+  (`internal/hubserver/acceptance_waive.go`). It writes a waiver pinned to one
+  40-hex head SHA into the epic's `acceptance_json`, keeps the other metadata
+  keys, and audits `epic.acceptance.waive`. A later head is gated again.
 - **Supervisor role.** A `RoleSupervisor` token (`internal/hubstore`, checked in
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
-  holds, approval decisions and token administration need the admin role. The
+  holds, approval decisions, epic acceptance waivers and token administration
+  need the admin role. The
   thin supervisor LLM runs `lotan supervisor` subcommands only. It runs no local
   `gh`, `bd`, `vault` or `ssh`, and it holds no Vault token.
 - **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
@@ -314,7 +324,7 @@ answer "where does X live?".
 | `internal/worker`, `internal/worktrees` | The pane wrapper and the worktree it runs in |
 | `internal/health`, `internal/reload`, `internal/notify` | Failing-tick records, restart on binary change, operator notification |
 | `internal/closeout` | The epic closeout gate, shared with the hub |
-| `internal/acceptance` | Epic acceptance as a pure library: the `acceptance_json` state, `lotan.epic.acceptance.report/v1` report validation, `Evaluate` (pass, remediate with deduplicated child beads, or escalate under a round cap and guardrails), admin waivers pinned to a head SHA, and the `CheckMergeGate` merge gate. No closeout path calls it yet |
+| `internal/acceptance` | Epic acceptance as a pure library: the `acceptance_json` state, `lotan.epic.acceptance.report/v1` report validation, `Evaluate` (pass, remediate with deduplicated child beads, or escalate under a round cap and guardrails), admin waivers pinned to a head SHA, and the `CheckMergeGate` merge gate. `hubcloseout.CheckMerge` calls the merge gate for the hub merge route, and the `supervisorflows` closeout flow holds the squash-merge until acceptance passes or is waived at the PR head |
 
 ### Hub
 
@@ -417,6 +427,15 @@ unavailable instead of running the agent unsandboxed.
 - The PR merge and closeout routes answer `409` and act on nothing when the
   head moved or the release-train gate refuses. A refused or conflicting PR closeout
   run emits a supervisor wake.
+- The PR merge route refuses an epic integration pull request with `409
+  acceptance-blocked` before it calls the forge unless the epic's acceptance
+  passed or was waived at exactly the PR head; an admin `override` does not
+  bypass it. An epic, policy or `acceptance_json` the hub cannot read also
+  refuses the merge. The closeout route is not gated, so the archive and
+  base sync land before acceptance runs. The closeout flow keeps driving the
+  archive and sync through the acceptance stages, waits without merging while
+  acceptance is unsatisfied, and raises a tracked
+  `epic-acceptance-escalated` wake while acceptance is escalated.
 - The alert webhook route answers `401` to a missing or unmatched secret,
   `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
   `400` to invalid JSON, a missing `alerts` array, more than 200 alerts, or an
@@ -540,7 +559,8 @@ unavailable instead of running the agent unsandboxed.
   names the reviewed head SHA; repositories default to `patch-only`,
   `ReleaseTrainWatcher` returns a repo to `patch-only` silently on a `.0` tag
   (audit + SSE, no approval card), and only an admin `override` merges a green,
-  clean held PR past the gate while keeping `patch-only`.
+  clean held PR past the gate while keeping `patch-only`. The override never
+  passes the epic acceptance gate; only an admin waiver pinned to the head does.
 - With `[server] enabled = true`, the thin supervisor runs no local flow and
   holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
   the deploy action backend and the flow host. A configured server forge wires

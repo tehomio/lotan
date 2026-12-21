@@ -559,7 +559,8 @@ with its own backend (tracker writes, forge, closeout flow or deploy
 executor) answers `503 unavailable` until `lotan-server serve` configures
 that backend. Every mutating route records its outcome (`ok`, `denied` or
 `failed`) in `hub_action_audit`, including refusals. Routes marked *human*
-are admin-only, and a supervisor gets `403` there.
+are admin-only; a supervisor or worker token gets `403` there, and the refusal
+is audited as `denied`.
 
 - `POST /api/v1/repos/{repoId}/beads` (`{"title","description"?,"issueType"?,
   "priority"?,"labels"?,"parent"?,"blockedBy"?,"targetHost"?,"targetTags"?,
@@ -583,6 +584,22 @@ are admin-only, and a supervisor gets `403` there.
   `release-major` in any mode is refused with `409 release-train-blocked`. An admin may
   pass `override: true` to merge a green, clean held PR while keeping the
   repository in `patch-only` (still refused under `release_hold`).
+  An `epic/<id>` integration PR whose epic carries an OpenSpec change is also
+  held by the epic acceptance gate while the repository's `[acceptance] mode`
+  is `required` (the default): unless the epic's `metadata.acceptance_json`
+  records a pass or an admin waiver at exactly `headSha`, the merge is refused
+  with `409 acceptance-blocked` before the forge is called (`override` does not
+  bypass it). An unreadable epic or tracker fails closed. The closeout route
+  below is not gated, so the archive and `origin/main` sync still land before
+  acceptance runs.
+- *Human:* `POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive`
+  (`{"headSha","reason"}`; a 40-hex SHA and a non-empty reason of at most
+  1024 bytes): records an admin waiver pinned to that one head in the epic's
+  `metadata.acceptance_json`, keeping the other metadata keys, audits
+  `epic.acceptance.waive` and answers `200` with the updated acceptance state.
+  A bead that is not an epic is `409 not-an-epic`; unreadable acceptance state
+  is `409 acceptance-corrupt`. A later head is still blocked until acceptance
+  passes or is waived again.
 - `POST .../prs/{number}/closeout` (`{"headSha"?}`): allowed in `patch-only`
   (checks `headSha` if provided) and starts the server closeout pass (`202`).
 - `POST .../prs/{number}/update-branch` (`{"headSha"?}`): merges the base branch

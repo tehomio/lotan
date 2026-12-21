@@ -1071,8 +1071,8 @@ supervisor or the operator resolves it, or automatically for a *tracked*
 kind: one its flow re-emits on every tick while the condition holds
 (`non-transient-exhaustion`, `branch-reset-exhausted` and
 `unblock-relay-unsupported` from `unblock`; `release-failed`,
-`rebase-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
-from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
+`rebase-conflict`, `ci-red`, `research-epic-open`, `release-pr-approval` and
+`epic-acceptance-escalated` from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
 that no longer emits its key, the runner removes the tracked record; a failed
 run changes nothing. Self-deduping kinds (`renovate`, `self_release`, alerts,
 `deploy-relay-unsupported`) and records the supervisor raised stay until

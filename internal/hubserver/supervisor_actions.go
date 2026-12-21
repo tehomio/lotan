@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/drains"
@@ -82,6 +83,9 @@ type BeadWriter interface {
 	Block(beadID, reason string) error
 	Release(beadID, reason string) error
 	Close(beadID, reason string) error
+	// SetMetadata replaces beadID's metadata with a JSON object (the epic
+	// acceptance waiver).
+	SetMetadata(beadID string, metadata json.RawMessage) error
 }
 
 var _ BeadWriter = (*doltbeads.Client)(nil)
@@ -967,7 +971,22 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, status, code, err.Error())
 		return
 	}
+	// The epic acceptance gate applies to this direct merge only: the
+	// closeout route must still archive and sync an epic PR before its
+	// acceptance runs.
+	if gerr := s.epicAcceptance(repo, pr, &req); gerr != nil {
+		if gerr.Code == codeAcceptanceBlocked {
+			s.deny(w, r, ev, gerr.Status, gerr.Code, gerr.Error())
+			return
+		}
+		s.fail(w, r, ev, gerr.Status, gerr.Code, gerr.Error())
+		return
+	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
+		if errors.Is(err, acceptance.ErrAcceptanceBlocked) {
+			s.acceptanceRefusal(w, r, ev, err)
+			return
+		}
 		s.gateRefusal(w, r, ev, err)
 		return
 	}
@@ -988,6 +1007,10 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Detail = detail
 	if err := prs.MergePR(r.Context(), repo, req); err != nil {
+		if errors.Is(err, acceptance.ErrAcceptanceBlocked) {
+			s.acceptanceRefusal(w, r, ev, err)
+			return
+		}
 		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
 			s.gateRefusal(w, r, ev, err)
 			return

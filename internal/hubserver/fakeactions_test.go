@@ -2,6 +2,7 @@ package hubserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -122,6 +123,10 @@ func (f *fakeBeadWriter) Close(id, _ string) error {
 	return f.edit(id, func(r *beads.Record) { r.Status = "closed" })
 }
 
+func (f *fakeBeadWriter) SetMetadata(id string, metadata json.RawMessage) error {
+	return f.edit(id, func(r *beads.Record) { r.Metadata = slices.Clone(metadata) })
+}
+
 // tracker is a TrackerFunc over a snapshot: the open beads are ready.
 func (f *fakeBeadWriter) tracker(hubstore.Repo) (beads.Client, error) {
 	f.mu.Lock()
@@ -146,11 +151,14 @@ type fakeUpdateBranchCall struct {
 // fakePullRequests is a forge with fixed open pull requests that records
 // every merge and branch update it is asked to make.
 type fakePullRequests struct {
-	mu        sync.Mutex
-	open      []supervisorforge.PRSummary
-	merged    []hubcloseout.MergeRequest
-	updated   []fakeUpdateBranchCall
-	updateErr error
+	mu     sync.Mutex
+	open   []supervisorforge.PRSummary
+	merged []hubcloseout.MergeRequest
+	// mergeCalls counts every MergePR call, refused or not: a gate the
+	// handler applies itself must leave it zero.
+	mergeCalls int
+	updated    []fakeUpdateBranchCall
+	updateErr  error
 }
 
 func (f *fakePullRequests) ListOpenPRs(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
@@ -188,13 +196,30 @@ func (*hangingPullRequests) ListOpenPRSummaries(ctx context.Context, _ hubstore.
 
 // MergePR applies the release-train gate as the real mirror merge does.
 func (f *fakePullRequests) MergePR(_ context.Context, _ hubstore.Repo, req hubcloseout.MergeRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mergeCalls++
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		return err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.merged = append(f.merged, req)
 	return nil
+}
+
+func (f *fakePullRequests) mergeAttempts() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mergeCalls
+}
+
+func (f *fakePullRequests) setHead(number int, sha string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.open {
+		if f.open[i].Number == number {
+			f.open[i].HeadSHA = sha
+		}
+	}
 }
 
 func (f *fakePullRequests) merges() []hubcloseout.MergeRequest {

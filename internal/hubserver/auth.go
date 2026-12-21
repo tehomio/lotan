@@ -523,6 +523,15 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
 				return
 			case p.Role == RoleWorker:
+				if seg, ok := apiSegments(r); ok && humanOnlyRoute(r.Method, seg) {
+					// A worker reaching for a human-only action is audited
+					// like a supervisor's attempt.
+					hubRepoID := ""
+					if len(seg) >= 4 && seg[2] == "repos" {
+						hubRepoID = seg[3]
+					}
+					s.auditDenied(r.WithContext(context.WithValue(r.Context(), principalKey{}, p)), hubRepoID, errForbiddenWorker.Error())
+				}
 				writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
 				return
 			}
@@ -631,9 +640,10 @@ func (s *Server) requireHuman(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// auditDenied records a refused supervisor request in hub_action_audit. The
-// request is already refused, so the write is best effort: a failure is
-// logged, never turned into a different response.
+// auditDenied records a refused supervisor request (or a worker's on a
+// human-only route) in hub_action_audit. The request is already refused, so
+// the write is best effort: a failure is logged, never turned into a
+// different response.
 func (s *Server) auditDenied(r *http.Request, hubRepoID, reason string) {
 	if s.opts.Store == nil {
 		return
@@ -671,7 +681,7 @@ func apiSegments(r *http.Request) ([]string, bool) {
 
 // humanOnlyRoute reports whether the method and path segments (api v1 <area>
 // ...) are reserved for a human admin: token admin, client forget, approval
-// decisions and release-train open/holds.
+// decisions, release-train open/holds and epic acceptance waivers.
 func humanOnlyRoute(method string, seg []string) bool {
 	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
 		return false
@@ -684,7 +694,8 @@ func humanOnlyRoute(method string, seg []string) bool {
 	case "approvals":
 		return len(seg) >= 5 && seg[4] == "decide"
 	case "repos":
-		return len(seg) >= 6 && seg[4] == "release-train" && (seg[5] == "open" || seg[5] == "holds")
+		return (len(seg) >= 6 && seg[4] == "release-train" && (seg[5] == "open" || seg[5] == "holds")) ||
+			(len(seg) >= 7 && seg[4] == "epics" && seg[6] == "acceptance")
 	}
 	return false
 }
