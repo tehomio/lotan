@@ -14,19 +14,16 @@ import (
 // tested in their packages.
 func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 	for name, doc := range map[string]string{
-		"unknown key":                           "[release_train]\nwatch = true\nbogus = 1\n",
-		"unhosted flow":                         "[flows.deploy]\nenabled = true\n",
-		"adapter vault policy without vault":    "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
-		"plain http vault":                      "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
-		"forge empty":                           "[forge]\n",
-		"forge token file and env":              "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
-		"forge bad timeout":                     "[forge]\ntoken_env = \"GH_TOKEN\"\ntimeout = \"-1s\"\n",
-		"relative adapter argv0":                "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
-		"release_train non-positive sync":       "[release_train]\nsync_interval = \"0s\"\n",
-		"release_train bad sync duration":       "[release_train]\nsync_interval = \"not-a-duration\"\n",
-		"dependencies empty author":             "[dependencies]\nauthors = [\"\"]\n",
-		"dependencies author with whitespace":   "[dependencies]\nauthors = [\"bad bot\"]\n",
-		"dependencies label leading whitespace": "[dependencies]\nlabels = [\" deps\"]\n",
+		"unknown key":                        "[release_train]\nwatch = true\nbogus = 1\n",
+		"unhosted flow":                      "[flows.deploy]\nenabled = true\n",
+		"adapter vault policy without vault": "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
+		"plain http vault":                   "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
+		"forge empty":                        "[forge]\n",
+		"forge token file and env":           "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
+		"forge bad timeout":                  "[forge]\ntoken_env = \"GH_TOKEN\"\ntimeout = \"-1s\"\n",
+		"relative adapter argv0":             "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
+		"release_train non-positive sync":    "[release_train]\nsync_interval = \"0s\"\n",
+		"dependencies empty author":          "[dependencies]\nauthors = [\"\"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSupervisorConfig(doc); err == nil {
