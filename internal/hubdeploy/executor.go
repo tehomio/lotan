@@ -363,7 +363,9 @@ func (e *Executor) runCommand(ctx context.Context, req Request, cfg DeployAdapte
 	}
 	env := scrubbedEnv(cfg, req)
 	for k, v := range c.env {
-		env[k] = v
+		if v != "" {
+			env[k] = v
+		}
 	}
 	phase := ""
 	if c.kind != "deploy" {
@@ -429,8 +431,16 @@ func displayName(kind string, req Request) string {
 
 // scrubbedEnv is the ambient allowlist, the adapter's own env and the deploy
 // context the executor vouches for (LOTAN_DEPLOY_SHA, LOTAN_PREVIOUS_DEPLOY_SHA,
-// LOTAN_DEPLOY_BEAD, LOTAN_HUB_REPO_ID; each only when known). The context
-// is set last, so an adapter's Env cannot spoof it.
+// LOTAN_DEPLOY_BEAD, LOTAN_HUB_REPO_ID; each only when known). Every
+// executor-vouched key (those and the rollback keys LOTAN_ROLLBACK_TARGET_SHA
+// and LOTAN_FAILED_DEPLOY_SHA) is first removed from the adapter's Env, so an
+// adapter cannot spoof one, even one the executor leaves unset.
+// vouchedEnv are the variables only the executor may set.
+var vouchedEnv = []string{
+	"LOTAN_DEPLOY_SHA", "LOTAN_PREVIOUS_DEPLOY_SHA", "LOTAN_DEPLOY_BEAD", "LOTAN_HUB_REPO_ID",
+	"LOTAN_ROLLBACK_TARGET_SHA", "LOTAN_FAILED_DEPLOY_SHA",
+}
+
 func scrubbedEnv(cfg DeployAdapterConfig, req Request) map[string]string {
 	env := map[string]string{}
 	for _, name := range ambientEnv {
@@ -440,6 +450,9 @@ func scrubbedEnv(cfg DeployAdapterConfig, req Request) map[string]string {
 	}
 	for k, v := range cfg.Env {
 		env[k] = v
+	}
+	for _, k := range vouchedEnv {
+		delete(env, k)
 	}
 	for k, v := range map[string]string{
 		"LOTAN_DEPLOY_SHA":          req.DeploySHA,

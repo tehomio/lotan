@@ -100,12 +100,18 @@ func (e *Executor) ExecuteRollback(ctx context.Context, req Request) (RollbackRe
 	if len(cfg.VerifyCommand) == 0 {
 		return out, nil
 	}
-	vres, err := e.ExecuteVerify(ctx, req)
-	out.Verify = &vres
+	// After the rollback the live commit is the restored target.
+	verifyReq := req
+	verifyReq.DeploySHA, verifyReq.PreviousDeploySHA = req.PreviousDeploySHA, req.DeploySHA
+	vres, err := e.ExecuteVerify(ctx, verifyReq)
+	ran := err == nil || errors.As(err, &failed)
+	if ran {
+		out.Verify = &vres
+	}
 	out.VerifyPassed = err == nil
 	if err != nil {
 		out.FailedRollback = true
-		if !errors.As(err, &failed) {
+		if !ran {
 			return out, err
 		}
 	}

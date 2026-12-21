@@ -200,16 +200,27 @@ func TestValidateVerifyRollbackAndSoak(t *testing.T) {
 }
 
 func TestExecuteInjectsDeployContextAndAdapterEnvCannotSpoofIt(t *testing.T) {
-	prog := script(t, `echo "sha=$LOTAN_DEPLOY_SHA prev=$LOTAN_PREVIOUS_DEPLOY_SHA bead=$LOTAN_DEPLOY_BEAD repo=$LOTAN_HUB_REPO_ID"`)
-	cfg := DeployAdapterConfig{Command: []string{prog}, Env: map[string]string{"LOTAN_DEPLOY_SHA": "spoofed"}}
+	prog := script(t, `echo "sha=$LOTAN_DEPLOY_SHA prev=$LOTAN_PREVIOUS_DEPLOY_SHA bead=$LOTAN_DEPLOY_BEAD repo=$LOTAN_HUB_REPO_ID target=$LOTAN_ROLLBACK_TARGET_SHA failed=${LOTAN_FAILED_DEPLOY_SHA-unset}"`)
+	cfg := DeployAdapterConfig{Command: []string{prog}, Env: map[string]string{
+		"LOTAN_DEPLOY_SHA": "spoofed", "LOTAN_ROLLBACK_TARGET_SHA": "spoofed", "LOTAN_FAILED_DEPLOY_SHA": "spoofed",
+		"LOTAN_PREVIOUS_DEPLOY_SHA": "spoofed", "LOTAN_DEPLOY_BEAD": "spoofed", "LOTAN_HUB_REPO_ID": "spoofed",
+	}}
 	res, err := executor(cfg, nil).Execute(context.Background(), Request{
 		Adapter: "k8s", HubRepoID: "org/repo", Bead: "lot-9", DeploySHA: "bbb", PreviousDeploySHA: "aaa",
 	})
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if want := "sha=bbb prev=aaa bead=lot-9 repo=org/repo"; strings.TrimSpace(res.Stdout) != want {
+	if want := "sha=bbb prev=aaa bead=lot-9 repo=org/repo target= failed=unset"; strings.TrimSpace(res.Stdout) != want {
 		t.Fatalf("stdout = %q, want %q", res.Stdout, want)
+	}
+	// A spoofed value whose request field is empty must be absent, not kept.
+	res, err = executor(cfg, nil).Execute(context.Background(), Request{Adapter: "k8s", DeploySHA: "bbb"})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if want := "sha=bbb prev= bead= repo= target= failed=unset"; strings.TrimSpace(res.Stdout) != want {
+		t.Fatalf("stdout with empty fields = %q, want %q", res.Stdout, want)
 	}
 }
 
@@ -240,7 +251,7 @@ func TestExecuteVerify(t *testing.T) {
 func TestExecuteRollbackRestoresTargetThenReverifiesUnderHoldWithVaultToken(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "restored")
 	rollback := script(t, `echo "$LOTAN_ROLLBACK_TARGET_SHA <- $LOTAN_FAILED_DEPLOY_SHA token=$VAULT_TOKEN"; touch `+state)
-	verify := script(t, `test -f `+state)
+	verify := script(t, `echo "verify sha=$LOTAN_DEPLOY_SHA prev=$LOTAN_PREVIOUS_DEPLOY_SHA"; test -f `+state)
 	vault := &FakeVault{Token: "s.rollback-secret"}
 	cfg := DeployAdapterConfig{
 		Command: []string{rollback}, RequireApproval: true, VaultPolicy: "lotan-deploy-homelab",
@@ -258,6 +269,10 @@ func TestExecuteRollbackRestoresTargetThenReverifiesUnderHoldWithVaultToken(t *t
 	}
 	if got := strings.TrimSpace(res.Rollback.Stdout); got != "aaa <- bbb token=[redacted]" {
 		t.Errorf("rollback stdout = %q", got)
+	}
+	// After the rollback the live commit is the restored target.
+	if got := strings.TrimSpace(res.Verify.Stdout); got != "verify sha=aaa prev=bbb" {
+		t.Errorf("post-rollback verify stdout = %q, want it to see the rollback target as LOTAN_DEPLOY_SHA", got)
 	}
 	if minted := vault.Minted(); len(minted) != 2 || minted[0].DisplayName != "lotan-rollback-k8s-lot-9" || minted[1].DisplayName != "lotan-verify-k8s-lot-9" {
 		t.Errorf("minted = %+v, want a rollback and a verify token", minted)
