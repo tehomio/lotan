@@ -41,6 +41,22 @@ func (b bwrap) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	if err := requireNetwork(spec.Network); err != nil {
 		return failed(err)
 	}
+	if err := validateHostPorts(spec.AllowHostPorts, spec.ServerAddress); err != nil {
+		return failed(err)
+	}
+	var (
+		pastaBin     string
+		forwardPorts []int
+	)
+	if spec.Network == NetworkIsolated {
+		var err error
+		if pastaBin, err = requireBinary(b.host, "pasta", BackendBwrap); err != nil {
+			return failed(err)
+		}
+		if forwardPorts, err = pastaForwardPorts(spec.AllowHostPorts, spec.TrackerHostPort, spec.ServerAddress); err != nil {
+			return failed(err)
+		}
+	}
 	if spec.HomeDir == "" {
 		return failed(errs.Configf("[worker.sandbox] bwrap needs the home directory to hide " +
 			"credential directories, and it is unknown"))
@@ -50,6 +66,17 @@ func (b bwrap) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	if err != nil {
 		return failed(err)
 	}
+	var (
+		pastaDNSArgs   []string
+		resolvBindPath string
+		dnsCleanup     = noop
+	)
+	if spec.Network == NetworkIsolated {
+		pastaDNSArgs, resolvBindPath, dnsCleanup, err = resolvePastaDNS(b.host)
+		if err != nil {
+			return failed(err)
+		}
+	}
 	roots := canonicalRoots(spec.HomeDir)
 	inPrivate := func(p string) bool { return insideAny(canonical(p), roots) }
 
@@ -58,7 +85,11 @@ func (b bwrap) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	if spec.Network == NetworkNone || spec.Network == NetworkProxyOnly {
 		args = append(args, "--unshare-net")
 	}
-	args = append(args, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp")
+	args = append(args, "--ro-bind", "/", "/")
+	if resolvBindPath != "" {
+		args = append(args, "--ro-bind", resolvBindPath, hostResolvConf)
+	}
+	args = append(args, "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp")
 	// 2, 3. bwrap cannot bind a path that does not exist, and a missing extra
 	// path has nothing to expose.
 	for _, p := range ps.ro {
@@ -125,6 +156,14 @@ func (b bwrap) Wrap(argv []string, spec Spec) (WrapResult, error) {
 		args = appendMask(args, p)
 	}
 	res := WrapResult{Cleanup: noop}
+	if spec.Network == NetworkIsolated {
+		args = append(args, "--")
+		bwrapArgv := append(args, argv...)
+		res.Argv = append(pastaPrefix(pastaBin, forwardPorts, pastaDNSArgs), bwrapArgv...)
+		res.Cleanup = dnsCleanup
+		res.ProcessGroup = true
+		return res, nil
+	}
 	if spec.Network != NetworkProxyOnly {
 		args = append(args, "--")
 		res.Argv = append(args, argv...)

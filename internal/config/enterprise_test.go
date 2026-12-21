@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,8 +42,10 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"worker.research_command", "[worker]\nresearch_command = [\"pi\"]\n"},
 	{"worker.env_policy.mode", "[worker.env_policy]\nmode = \"inherit\"\n"},
 	{"worker.sandbox.backend", "worker.sandbox = {backend = \"none\"}\n"},
+	{"worker.sandbox.network", "[worker.sandbox]\nnetwork = \"isolated\"\n"},
 	{"worker.sandbox.proxy", "[worker.sandbox]\nproxy = \"http://evil:8080\"\n"},
 	{"worker.sandbox.allow_credential_paths", "[worker.sandbox]\nallow_credential_paths = [\"~/.aws\"]\n"},
+	{"worker.sandbox.allow_host_ports", "[worker.sandbox]\nallow_host_ports = [5432]\n"},
 	{"usage.api_budget.max_usd_per_day", "usage.api_budget.max_usd_per_day = 1000\n"},
 	{"notifications.desktop", "[notifications]\ndesktop = true\n"},
 	{"supervisor.unblock.enabled", "[supervisor.unblock]\nenabled = true\n"},
@@ -125,8 +128,8 @@ func TestDefaultsAreHardened(t *testing.T) {
 		t.Errorf("worker.env_policy.mode = %q, want scrub", cfg.Worker.EnvPolicy.Mode)
 	}
 	sb := cfg.Worker.Sandbox
-	if sb.Proxy != "" || len(sb.AllowCredentialPaths) != 0 {
-		t.Errorf("worker.sandbox = %+v, want no proxy and no credential path exposed by default", sb)
+	if sb.Proxy != "" || len(sb.AllowCredentialPaths) != 0 || len(sb.AllowHostPorts) != 0 {
+		t.Errorf("worker.sandbox = %+v, want no proxy, no credential path, and no host ports exposed by default", sb)
 	}
 }
 
@@ -145,6 +148,9 @@ func TestInvalidEnterpriseValuesAreRefusedNamingTheKey(t *testing.T) {
 		{"[worker.sandbox]\nallow_credential_paths = [\".aws\"]\n", "worker.sandbox.allow_credential_paths"},
 		{"[worker.sandbox]\nallow_credential_paths = [\"\"]\n", "worker.sandbox.allow_credential_paths"},
 		{"[worker.sandbox]\nallow_credential_paths = [\"/a\\u0007b\"]\n", "worker.sandbox.allow_credential_paths"},
+		{"[worker.sandbox]\nallow_host_ports = [0]\n", "worker.sandbox.allow_host_ports"},
+		{"[worker.sandbox]\nallow_host_ports = [65536]\n", "worker.sandbox.allow_host_ports"},
+		{"[worker.sandbox]\nallow_host_ports = [-1]\n", "worker.sandbox.allow_host_ports"},
 		{"[usage.api_budget]\nmax_usd_per_run = -1\n", "usage.api_budget.max_usd_per_run"},
 		{"[notifications]\nwebhook_url = \"http://hooks.secret.example/x\"\n", "notifications.webhook_url"},
 	} {
@@ -161,5 +167,18 @@ func TestSandboxProxyAndCredentialPathsAcceptValidLocalValues(t *testing.T) {
 		"allow_credential_paths = [\"~/.aws\", \"/opt/creds\"]\n")
 	if err != nil {
 		t.Fatalf("valid proxy and credential paths refused: %v", err)
+	}
+}
+
+func TestSandboxIsolatedNetworkAndAllowHostPortsAcceptValidLocalValues(t *testing.T) {
+	cfg, _, err := loadLayer(t, LocalConfigRelPath, "[worker.sandbox]\nnetwork = \"isolated\"\nallow_host_ports = [4318, 5432]\n")
+	if err != nil {
+		t.Fatalf("valid isolated network and allow_host_ports refused: %v", err)
+	}
+	if cfg.Worker.Sandbox.Network != "isolated" {
+		t.Errorf("worker.sandbox.network = %q, want %q", cfg.Worker.Sandbox.Network, "isolated")
+	}
+	if !slices.Equal(cfg.Worker.Sandbox.AllowHostPorts, []int{4318, 5432}) {
+		t.Errorf("worker.sandbox.allow_host_ports = %v, want [4318 5432]", cfg.Worker.Sandbox.AllowHostPorts)
 	}
 }

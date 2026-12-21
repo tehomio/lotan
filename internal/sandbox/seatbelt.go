@@ -34,8 +34,19 @@ type seatbelt struct {
 
 func (seatbelt) Name() string { return BackendSandboxExec }
 
+func seatbeltIsolatedErr() error {
+	return errs.Configf("[worker.sandbox] sandbox-exec on macOS cannot provide network = \"isolated\" " +
+		"(Darwin has no per-process network namespaces); use network = \"full\", \"proxy-only\", \"none\", or a VM-backed backend = \"command\"")
+}
+
 func (s seatbelt) Wrap(argv []string, spec Spec) (WrapResult, error) {
 	if err := requireNetwork(spec.Network); err != nil {
+		return failed(err)
+	}
+	if spec.Network == NetworkIsolated {
+		return failed(seatbeltIsolatedErr())
+	}
+	if err := validateHostPorts(spec.AllowHostPorts, spec.ServerAddress); err != nil {
 		return failed(err)
 	}
 	if spec.HomeDir == "" {
