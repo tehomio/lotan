@@ -51,16 +51,19 @@ type FocusSample struct {
 // Live holds the latest snapshots behind the observable gauges. Every method
 // is safe for concurrent use and on a nil receiver.
 type Live struct {
-	mu            sync.Mutex
-	runs          map[string][]RunGauge
-	runsPublished bool
-	host          HostSample
-	candidates    map[string]int
-	usage         []UsageSeries
-	accounts      []AccountState
-	agyQuota      func() (throttle.AgyQuota, bool)
-	focuses       []FocusSample
-	now           func() time.Time
+	mu                 sync.Mutex
+	runs               map[string][]RunGauge
+	runsPublished      bool
+	host               HostSample
+	disk               []DiskMountSample
+	candidates         map[string]int
+	usage              []UsageSeries
+	accounts           []AccountState
+	agyQuota           func() (throttle.AgyQuota, bool)
+	focuses            []FocusSample
+	now                func() time.Time
+	diskReclaimedBytes metric.Int64Counter
+	diskReclaimRuns    metric.Int64Counter
 }
 
 type liveInstruments struct {
@@ -68,6 +71,8 @@ type liveInstruments struct {
 	stepAge, idle, hostAvail, hostTotal, hostSome metric.Float64ObservableGauge
 	hostFull, usage, agyUsage, focusAge           metric.Float64ObservableGauge
 	accountState, agyHold, agyHealth              metric.Int64ObservableGauge
+	diskAvail, diskTotal, diskFreeInodes          metric.Int64ObservableGauge
+	diskTotalInodes, diskHold                     metric.Int64ObservableGauge
 }
 
 // NewLive builds a Live and registers its observable gauges on meter. A nil
@@ -113,15 +118,22 @@ func NewLive(meter metric.Meter) *Live {
 	i64(&in.agyHealth, telemetry.MetricAgyProbeHealthy, "Whether the latest Antigravity quota probe read all buckets (1=healthy)", "1")
 	i64(&in.focusActive, telemetry.MetricFocusActive, "Whether an epic is in focus", "")
 	f64(&in.focusAge, telemetry.MetricFocusAgeSeconds, "Age of each epic focus", "s")
+	i64(&in.diskAvail, telemetry.MetricHostDiskAvailableBytes, "Host available disk space in bytes per mount", "By")
+	i64(&in.diskTotal, telemetry.MetricHostDiskTotalBytes, "Host total disk space in bytes per mount", "By")
+	i64(&in.diskFreeInodes, telemetry.MetricHostDiskFreeInodes, "Host free inodes per mount", "{inode}")
+	i64(&in.diskTotalInodes, telemetry.MetricHostDiskTotalInodes, "Host total inodes per mount", "{inode}")
+	i64(&in.diskHold, telemetry.MetricHostDiskHold, "Whether host disk pressure holds admission (1) or permits it (0) per mount", "1")
 	if err != nil {
 		return l
 	}
+	l.diskReclaimedBytes, l.diskReclaimRuns = newDiskReclaimCounters(meter)
 	_, _ = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		l.liveObserve(o, &in)
 		return nil
 	},
 		in.runActive, in.stepAge, in.runRound, in.idle, in.hostAvail, in.hostTotal,
-		in.hostSome, in.hostFull, in.candidates, in.usage, in.accountState, in.agyUsage, in.agyHold, in.agyHealth, in.focusActive, in.focusAge)
+		in.hostSome, in.hostFull, in.candidates, in.usage, in.accountState, in.agyUsage, in.agyHold, in.agyHealth, in.focusActive, in.focusAge,
+		in.diskAvail, in.diskTotal, in.diskFreeInodes, in.diskTotalInodes, in.diskHold)
 	return l
 }
 
@@ -219,6 +231,7 @@ func (l *Live) liveObserve(o metric.Observer, in *liveInstruments) {
 	l.liveObserveUsage(o, in)
 	l.liveObserveAgy(o, in)
 	l.liveObserveFocus(o, in)
+	l.liveObserveDisk(o, in)
 }
 
 // liveSortedKeys returns m's keys in ascending order.

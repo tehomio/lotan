@@ -335,6 +335,8 @@ func TestLiveNilSafety(t *testing.T) {
 	var l *Live
 	l.SetRuns("d", []RunGauge{{Bead: "x"}})
 	l.SetHost(HostSample{})
+	l.SetDisk([]DiskMountSample{{Mount: "repo", AvailableBytes: 1, TotalBytes: 2}})
+	l.RecordDiskReclaim(context.Background(), DiskReclaimSample{Tier: "soft", Outcome: "ok"})
 	l.SetCandidates("d", 1)
 	l.SetUsageSeries([]UsageSeries{{Account: "a", Window: "w", Ratio: 1}})
 	l.SetFocuses([]FocusSample{{Epic: "e", Since: time.Now()}})
@@ -343,6 +345,8 @@ func TestLiveNilSafety(t *testing.T) {
 	n := NewLive(nil)
 	n.SetRuns("d", []RunGauge{{Bead: "x"}})
 	n.SetHost(HostSample{})
+	n.SetDisk([]DiskMountSample{{Mount: "repo", AvailableBytes: 1, TotalBytes: 2}})
+	n.RecordDiskReclaim(context.Background(), DiskReclaimSample{Tier: "soft", Outcome: "ok"})
 	n.SetCandidates("d", 1)
 	n.SetUsageSeries([]UsageSeries{{Account: "a", Window: "w", Ratio: 1}})
 	n.SetFocuses([]FocusSample{{Epic: "e", Since: time.Now()}})
@@ -376,6 +380,11 @@ func TestLiveConcurrentSetAndCollect(t *testing.T) {
 					states = []AccountState{{Account: "a", State: "fresh"}}
 				}
 				l.SetAccountStates(states)
+				var disk []DiskMountSample
+				if j%2 == 0 {
+					disk = []DiskMountSample{{Mount: "repo", AvailableBytes: 100, TotalBytes: 200, FreeInodes: 10, TotalInodes: 20, InodesMeasured: true}}
+				}
+				l.SetDisk(disk)
 			}
 		}()
 	}
