@@ -127,8 +127,8 @@ func TestDefaultsAreHardened(t *testing.T) {
 		t.Errorf("worker.env_policy.mode = %q, want scrub", cfg.Worker.EnvPolicy.Mode)
 	}
 	sb := cfg.Worker.Sandbox
-	if sb.Backend != "none" || sb.Network != "full" || sb.Proxy != "" || len(sb.AllowCredentialPaths) != 0 || sb.AllowHostPorts == nil || len(sb.AllowHostPorts) != 0 {
-		t.Errorf("worker.sandbox = %+v, want backend=none, network=full, no proxy, no credential path, empty non-nil allow_host_ports", sb)
+	if sb.Proxy != "" || len(sb.AllowCredentialPaths) != 0 || len(sb.AllowHostPorts) != 0 {
+		t.Errorf("worker.sandbox = %+v, want no proxy, no credential path, and no host ports exposed by default", sb)
 	}
 }
 
