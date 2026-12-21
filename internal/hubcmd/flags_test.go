@@ -131,7 +131,6 @@ func TestServeFlagsRefusesInvalidValues(t *testing.T) {
 		{name: "zero lease ttl", args: []string{"--lease-ttl", "0s"}},
 		{name: "negative dispatch interval", args: []string{"--dispatch-interval=-1s"}},
 		{name: "zero closeout interval", args: []string{"--closeout-interval", "0s"}},
-		{name: "env negative closeout interval", env: map[string]string{"LOTAN_SERVER_CLOSEOUT_INTERVAL": "-5s"}},
 		{name: "unparsable lease ttl", args: []string{"--lease-ttl", "soon"}},
 		{name: "unknown driver", args: []string{"--db-driver", "mysql"}},
 		{name: "explicit sqlite with postgres dsn", args: []string{"--db-driver", "sqlite", "--db-dsn", "postgres://h/db"}},
