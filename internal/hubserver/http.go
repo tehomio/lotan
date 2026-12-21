@@ -21,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubversion"
+	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
 // Defaults for zero Options fields.
@@ -106,6 +107,10 @@ type Options struct {
 	// PullRequests lists and merges a repository's pull requests (see
 	// MirrorPullRequests).
 	PullRequests PullRequests
+	// Dependencies selects pending dependency-update pull requests for
+	// GET /prs and GET /release-train. nil uses releasetrain.DefaultDepMatcher();
+	// a non-nil pointer (including an empty matcher) is used as configured.
+	Dependencies *releasetrain.DepMatcher
 	// ReleaseTrainPRTimeout bounds the forge lookup of GET /release-train;
 	// zero means 10 seconds.
 	ReleaseTrainPRTimeout time.Duration
@@ -314,6 +319,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/repos/{repoId}/prs", s.handlePRList)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/merge", s.handlePRMerge)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/closeout", s.handlePRCloseout)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/update-branch", s.handlePRUpdateBranch)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-train", s.handleReleaseTrain)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/open", s.handleReleaseTrainOpen)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/holds", s.handleReleaseTrainHolds)
