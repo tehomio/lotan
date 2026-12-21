@@ -53,7 +53,7 @@ type RollbackResult struct {
 //  4. Runs post-rollback ProbeHealth (unless SkipHealth).
 //  5. Writes hold.json pinning BlockedVersion (or failed_rollback=true if post-rollback
 //     asset reset or health check fails — Circuit Breaker D).
-func Rollback(ctx context.Context, req RollbackRequest) (RollbackResult, error) {
+func Rollback(ctx context.Context, req RollbackRequest) (res RollbackResult, retErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -67,33 +67,73 @@ func Rollback(ctx context.Context, req RollbackRequest) (RollbackResult, error) 
 	}
 
 	var (
-		manifest SnapshotManifest
-		snapDir  string
-		err      error
+		manifest       SnapshotManifest
+		snapDir        string
+		partialRestore bool
+		err            error
 	)
+	// On any rollback failure when blocking a version (or after a partial binary
+	// restore), persist a failed_rollback=true hold so the bad version cannot
+	// reinstall and overwrite snapshots before manual recovery.
+	defer func() {
+		if retErr == nil || res.HoldWritten || res.HealthOK {
+			return
+		}
+		if strings.TrimSpace(req.BlockedVersion) == "" && !partialRestore {
+			return
+		}
+		res.FailedRollback = true
+		if res.Error == "" {
+			res.Error = redact.SecretsAndPII(term.ScrubTerminalText(retErr.Error()))
+		}
+		reason := req.Reason
+		if reason != "" {
+			reason += "; " + retErr.Error()
+		} else {
+			reason = retErr.Error()
+		}
+		snapID := manifest.SnapshotID
+		if snapID == "" {
+			snapID = req.SnapshotID
+		}
+		if herr := WriteHold(RollbackHold{
+			BlockedVersion:  req.BlockedVersion,
+			RestoredVersion: manifest.Version,
+			SnapshotID:      snapID,
+			Reason:          reason,
+			FailedRollback:  true,
+			DefectBead:      req.DefectBead,
+			SetAt:           nowFn().UTC().Format(time.RFC3339),
+		}); herr == nil {
+			res.HoldWritten = true
+		}
+	}()
+
 	if req.SnapshotID == "" {
 		var ok bool
 		manifest, ok, err = LatestSnapshot()
 		if err != nil {
-			return RollbackResult{}, fmt.Errorf("rollback: find latest snapshot: %w", err)
+			return res, fmt.Errorf("rollback: find latest snapshot: %w", err)
 		}
 		if !ok {
-			return RollbackResult{}, errors.New("rollback: no host rollback snapshots available")
+			return res, errors.New("rollback: no host rollback snapshots available")
 		}
 		manifest, snapDir, err = LoadSnapshot(manifest.SnapshotID)
 	} else {
 		manifest, snapDir, err = LoadSnapshot(req.SnapshotID)
 	}
 	if err != nil {
-		return RollbackResult{}, fmt.Errorf("rollback: %w", err)
+		return res, fmt.Errorf("rollback: %w", err)
+	}
+
+	res = RollbackResult{
+		SnapshotID:      manifest.SnapshotID,
+		RestoredVersion: manifest.Version,
+		BlockedVersion:  req.BlockedVersion,
 	}
 
 	if err := verifySnapshotIntegrity(manifest, snapDir); err != nil {
-		return RollbackResult{
-			SnapshotID:      manifest.SnapshotID,
-			RestoredVersion: manifest.Version,
-			BlockedVersion:  req.BlockedVersion,
-		}, fmt.Errorf("rollback: verify snapshot %s: %w", manifest.SnapshotID, err)
+		return res, fmt.Errorf("rollback: verify snapshot %s: %w", manifest.SnapshotID, err)
 	}
 
 	exeDst := req.Exe
@@ -101,15 +141,9 @@ func Rollback(ctx context.Context, req RollbackRequest) (RollbackResult, error) 
 		exeDst = manifest.ExePath
 	}
 	if exeDst == "" {
-		return RollbackResult{SnapshotID: manifest.SnapshotID}, errors.New("rollback: snapshot manifest has no exe_path")
+		return res, errors.New("rollback: snapshot manifest has no exe_path")
 	}
-
-	res := RollbackResult{
-		SnapshotID:      manifest.SnapshotID,
-		RestoredVersion: manifest.Version,
-		BlockedVersion:  req.BlockedVersion,
-		Exe:             exeDst,
-	}
+	res.Exe = exeDst
 
 	// Stage beside exeDst so each rename is atomic.
 	stageDir, err := os.MkdirTemp(filepath.Dir(exeDst), ".lotan-rollback-")
@@ -130,8 +164,12 @@ func Rollback(ctx context.Context, req RollbackRequest) (RollbackResult, error) 
 			srvPerm = 0o755
 		}
 		stagedSrv := filepath.Join(stageDir, ServerBinary)
-		if err := copyFile(filepath.Join(snapDir, ServerBinary), stagedSrv, srvPerm); err != nil {
+		gotSrv, err := copyFileAndHash(filepath.Join(snapDir, ServerBinary), stagedSrv, srvPerm)
+		if err != nil {
 			return res, fmt.Errorf("rollback: stage %s: %w", ServerBinary, err)
+		}
+		if gotSrv != manifest.ServerSHA256 {
+			return res, fmt.Errorf("rollback: staged %s checksum mismatch: manifest %s, staged %s", ServerBinary, manifest.ServerSHA256, gotSrv)
 		}
 		steps = append(steps, installStep{staged: stagedSrv, dst: serverDst})
 		res.Server = serverDst
@@ -142,8 +180,12 @@ func Rollback(ctx context.Context, req RollbackRequest) (RollbackResult, error) 
 		exePerm = 0o755
 	}
 	stagedExe := filepath.Join(stageDir, Binary)
-	if err := copyFile(filepath.Join(snapDir, Binary), stagedExe, exePerm); err != nil {
+	gotExe, err := copyFileAndHash(filepath.Join(snapDir, Binary), stagedExe, exePerm)
+	if err != nil {
 		return res, fmt.Errorf("rollback: stage %s: %w", Binary, err)
+	}
+	if gotExe != manifest.ExeSHA256 {
+		return res, fmt.Errorf("rollback: staged %s checksum mismatch: manifest %s, staged %s", Binary, manifest.ExeSHA256, gotExe)
 	}
 	steps = append(steps, installStep{staged: stagedExe, dst: exeDst})
 
@@ -151,6 +193,7 @@ func Rollback(ctx context.Context, req RollbackRequest) (RollbackResult, error) 
 		if err := renameInto(st.staged, st.dst); err != nil {
 			return res, fmt.Errorf("rollback: %w", err)
 		}
+		partialRestore = true
 	}
 	res.RolledBack = true
 

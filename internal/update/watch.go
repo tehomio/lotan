@@ -219,9 +219,6 @@ func (w *ReleaseWatch) check() {
 	switch {
 	case err != nil:
 		msg = fmt.Sprintf("release watch: staying on lotan %s: %v", w.req.Current, err)
-	case res.RolledBack:
-		msg = fmt.Sprintf("release watch: staying on lotan %s: upgrade to %s was rolled back (snapshot %s)",
-			w.req.Current, res.To, res.SnapshotID)
 	case res.Swapped && res.AssetsOK():
 		w.pending = false // the new binary reconciled; this image's payload is now stale
 		w.req.Current = res.To

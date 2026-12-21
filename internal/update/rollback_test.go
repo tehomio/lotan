@@ -103,7 +103,11 @@ func TestProbeHealthSoakAndFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	runner := &healthFakeRunner{version: "1.3.0"}
+	runner := &process.RecordingRunner{
+		Responses: []process.Response{
+			{Prefix: []string{exe, "--version"}, Result: process.CommandResult{Stdout: "1.3.0\n"}},
+		},
+	}
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	res, err := ProbeHealth(context.Background(), HealthProbeOptions{
 		Exe:              exe,
@@ -231,7 +235,7 @@ func TestRollbackTamperedSnapshotRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = Rollback(context.Background(), RollbackRequest{
+	rbRes, err := Rollback(context.Background(), RollbackRequest{
 		SnapshotID:     m.SnapshotID,
 		BlockedVersion: "1.3.0",
 		Exe:            exe,
@@ -239,7 +243,21 @@ func TestRollbackTamperedSnapshotRefused(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("expected checksum mismatch, got %v", err)
 	}
+	if !rbRes.FailedRollback || !rbRes.HoldWritten {
+		t.Fatalf("expected failed_rollback hold on tampered snapshot: res=%+v", rbRes)
+	}
 	assertUnchanged(t, exe)
+
+	hold, ok, err := ReadHold()
+	if err != nil || !ok || !hold.FailedRollback || hold.BlockedVersion != "1.3.0" {
+		t.Fatalf("hold = %+v, %v, %v; want FailedRollback=true blocking 1.3.0", hold, ok, err)
+	}
+	// A failed_rollback hold from a pre-restore rollback failure must refuse further Apply.
+	pinLinux(t)
+	s := &scriptRunner{releases: releasesJSON("1.4.0")}
+	if _, err := Apply(Request{Current: "1.2.0", Exe: exe, Runner: s}); !errors.Is(err, ErrRollbackHold) {
+		t.Fatalf("Apply after tampered-snapshot rollback failure: err=%v, want ErrRollbackHold", err)
+	}
 }
 
 func TestRollbackFailedPostHealthSetsCircuitBreakerD(t *testing.T) {
@@ -254,10 +272,17 @@ func TestRollbackFailedPostHealthSetsCircuitBreakerD(t *testing.T) {
 
 	// Runner fails `verify --user` with a secret + email in stderr to verify both
 	// Circuit Breaker D (failed_rollback=true) and redaction in hold.json.
-	runner := &healthFakeRunner{
-		version:      "1.2.0",
-		verifyExit:   1,
-		verifyStderr: "boom token=ghp_123456789012345678901234567890123456 owner=alice@example.com",
+	runner := &process.RecordingRunner{
+		Responses: []process.Response{
+			{Prefix: []string{exe, "--version"}, Result: process.CommandResult{Stdout: "1.2.0\n"}},
+			{
+				Prefix: []string{exe, "verify"},
+				Result: process.CommandResult{
+					ReturnCode: 1,
+					Stderr:     "boom token=ghp_123456789012345678901234567890123456 owner=alice@example.com",
+				},
+			},
+		},
 	}
 	rbRes, err := Rollback(context.Background(), RollbackRequest{
 		SnapshotID:     m.SnapshotID,
@@ -273,6 +298,9 @@ func TestRollbackFailedPostHealthSetsCircuitBreakerD(t *testing.T) {
 	hold, ok, err := ReadHold()
 	if err != nil || !ok || !hold.FailedRollback {
 		t.Fatalf("hold = %+v, %v, %v; want FailedRollback=true", hold, ok, err)
+	}
+	if !strings.Contains(hold.Reason, "verify --user exited 1") {
+		t.Fatalf("hold.Reason missing verify failure detail: %q", hold.Reason)
 	}
 	if strings.Contains(hold.Reason, "ghp_") || strings.Contains(hold.Reason, "alice@example.com") {
 		t.Fatalf("hold.Reason leaked secret/PII: %q", hold.Reason)
@@ -294,18 +322,45 @@ func TestRollbackFailedPostHealthSetsCircuitBreakerD(t *testing.T) {
 	}
 }
 
-type healthFakeRunner struct {
-	version      string
-	verifyExit   int
-	verifyStderr string
-}
+func TestApplyContextCancelDuringSoakRollsBackCleanly(t *testing.T) {
+	pinLinux(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	exe := newExe(t)
 
-func (r *healthFakeRunner) Run(argv []string, _ process.Options) (process.CommandResult, error) {
-	if len(argv) >= 2 && argv[1] == "--version" {
-		return process.CommandResult{Stdout: r.version + "\n"}, nil
+	goodCand := "#!/bin/sh\n" +
+		"[ \"$1\" = --version ] && { echo 1.3.0; exit 0; }\n" +
+		"exit 0\n"
+	s := &scriptRunner{
+		releases: releasesJSON("1.2.0", "1.3.0"),
+		asset:    goodCand,
 	}
-	if len(argv) >= 2 && argv[1] == "verify" {
-		return process.CommandResult{ReturnCode: r.verifyExit, Stderr: r.verifyStderr}, nil
+
+	ctx, cancel := context.WithCancel(context.Background())
+	res, err := Apply(Request{
+		Current:      "1.2.0",
+		Exe:          exe,
+		Runner:       s,
+		Context:      ctx,
+		VerifyHealth: true,
+		SoakDuration: 10 * time.Second,
+		Sleep: func(c context.Context, _ time.Duration) error {
+			cancel()
+			return c.Err()
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
-	return process.CommandResult{}, nil
+	if res.Swapped || !res.RolledBack || res.RollbackError != "" {
+		t.Fatalf("expected clean rollback on cancel: res=%+v err=%v", res, err)
+	}
+	assertUnchanged(t, exe)
+
+	hold, ok, err := ReadHold()
+	if err != nil || !ok {
+		t.Fatalf("ReadHold = %+v, %v, %v", hold, ok, err)
+	}
+	if hold.FailedRollback {
+		t.Fatalf("context cancellation must not trip failed_rollback hold: %+v", hold)
+	}
 }

@@ -240,7 +240,14 @@ func Apply(req Request) (Result, error) {
 			if snapID == "" {
 				return res, fmt.Errorf("post-update health check failed: %w", healthErr)
 			}
-			rbRes, rbErr := Rollback(ctx, RollbackRequest{
+			// Roll back with cancellation detached: a half-probed new binary is
+			// unverified, so even if the caller's context was cancelled during
+			// probe/soak we still want rollback + post-rollback ProbeHealth to
+			// complete rather than turning cancellation into a permanent
+			// failed_rollback hold. Bound the detached rollback so it cannot hang.
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer rbCancel()
+			rbRes, rbErr := Rollback(rbCtx, RollbackRequest{
 				SnapshotID:      snapID,
 				BlockedVersion:  newest.Version.String(),
 				Reason:          healthErr.Error(),
