@@ -5,17 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/disk"
 	"github.com/tehomio/lotan/internal/supervisor"
 )
 
@@ -215,115 +210,38 @@ func heartbeatLoop(ctx context.Context, tick Timer, fn HeartbeatFunc, logf func(
 	}
 }
 
-// TmpFS is the TmpCleaner for a directory on the temp filesystem. Prune is
-// deliberately conservative: it removes only top-level directories named
-// pytest-*, tmp* or go-build*, owned by the current user, on the same device
-// as Root (a bind mount is never entered), whose whole tree is untouched
-// since the cutoff. Symlinks are never followed.
+// TmpFS is the TmpCleaner for a directory on the temp filesystem, delegating
+// to internal/disk.TmpFS. Prune removes only top-level directories matching
+// disk.DefaultTmpPrefixes (pytest-*, tmp*, go-build*, lotan-sandbox-*,
+// lotan-*), owned by the current user, on the same device as Root (a bind
+// mount is never entered), whose whole tree is untouched since the cutoff.
+// Symlinks are never followed.
 type TmpFS struct {
-	Root string
+	Root     string
+	LockPath string
 }
 
-// NewTmpFS returns the cleaner for /tmp.
-func NewTmpFS() TmpFS { return TmpFS{Root: os.TempDir()} }
+// NewTmpFS returns the cleaner for /tmp, serialized under the host disk GC
+// lock when the user home directory can be resolved.
+func NewTmpFS() TmpFS { return NewTmpFSAt(os.TempDir()) }
 
-// NewTmpFSAt returns the cleaner for the temp filesystem rooted at root.
-func NewTmpFSAt(root string) TmpFS { return TmpFS{Root: root} }
-
-var tmpPrunePrefixes = []string{"pytest-", "tmp", "go-build"}
+// NewTmpFSAt returns the cleaner for the temp filesystem rooted at root,
+// serialized under the host disk GC lock when the user home directory can be
+// resolved.
+func NewTmpFSAt(root string) TmpFS {
+	var lockPath string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		lockPath = disk.HostLockPath(home)
+	}
+	return TmpFS{Root: root, LockPath: lockPath}
+}
 
 // UsedPercent implements TmpCleaner, measured as df does.
 func (t TmpFS) UsedPercent(ctx context.Context) (float64, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	var st unix.Statfs_t
-	if err := unix.Statfs(t.Root, &st); err != nil {
-		return 0, fmt.Errorf("statfs %s: %w", t.Root, err)
-	}
-	used := float64(st.Blocks) - float64(st.Bfree)
-	total := used + float64(st.Bavail)
-	if total <= 0 {
-		return 0, nil
-	}
-	return used / total * 100, nil
+	return disk.TmpFS{Root: t.Root, LockPath: t.LockPath}.UsedPercent(ctx)
 }
 
 // Prune implements TmpCleaner.
 func (t TmpFS) Prune(ctx context.Context, cutoff time.Time) (int, error) {
-	rootInfo, err := os.Lstat(t.Root)
-	if err != nil {
-		return 0, err
-	}
-	rootDev, ok := statDev(rootInfo)
-	if !ok {
-		return 0, fmt.Errorf("stat %s: no device id", t.Root)
-	}
-	entries, err := os.ReadDir(t.Root)
-	if err != nil {
-		return 0, err
-	}
-	uid := uint32(os.Geteuid())
-	removed := 0
-	for _, e := range entries {
-		if err := ctx.Err(); err != nil {
-			return removed, err
-		}
-		if !e.IsDir() || !hasAnyPrefix(e.Name(), tmpPrunePrefixes) {
-			continue
-		}
-		path := filepath.Join(t.Root, e.Name())
-		if !deadTree(ctx, path, rootDev, uid, cutoff) {
-			continue
-		}
-		if err := os.RemoveAll(path); err != nil {
-			return removed, err
-		}
-		removed++
-	}
-	return removed, nil
-}
-
-func hasAnyPrefix(name string, prefixes []string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func statDev(info fs.FileInfo) (uint64, bool) {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, false
-	}
-	return uint64(st.Dev), true //nolint:unconvert // Dev's width differs per platform
-}
-
-// deadTree reports whether every entry under dir is on dev, owned by uid and
-// last modified before cutoff. It stops, reporting false, when ctx ends.
-func deadTree(ctx context.Context, dir string, dev uint64, uid uint32, cutoff time.Time) bool {
-	dead := true
-	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if err != nil {
-			dead = false
-			return fs.SkipAll
-		}
-		info, err := d.Info()
-		if err != nil {
-			dead = false
-			return fs.SkipAll
-		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || uint64(st.Dev) != dev || st.Uid != uid || !info.ModTime().Before(cutoff) { //nolint:unconvert // Dev's width differs per platform
-			dead = false
-			return fs.SkipAll
-		}
-		return nil
-	})
-	return err == nil && dead
+	return disk.TmpFS{Root: t.Root, LockPath: t.LockPath}.Prune(ctx, cutoff)
 }
