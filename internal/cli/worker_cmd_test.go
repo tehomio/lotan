@@ -1225,3 +1225,37 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerCommandPassesHubLeaseIDFromLatestClaim(t *testing.T) {
+	cases := []struct {
+		name  string
+		seeds []workerTelemetrySeed
+		want  string
+	}{
+		{
+			name: "latest leased claim",
+			seeds: []workerTelemetrySeed{
+				{event: events.RunClaimed, data: map[string]any{events.RunClaimedLeaseIDKey: "lease-1"}},
+				{event: events.RunSpawned, data: map[string]any{"pane_id": "p1"}},
+				{event: events.RunClaimed, data: map[string]any{events.RunClaimedLeaseIDKey: "lease-2"}},
+			},
+			want: "lease-2",
+		},
+		{
+			name: "latest claim without lease clears earlier lease",
+			seeds: []workerTelemetrySeed{
+				{event: events.RunClaimed, data: map[string]any{events.RunClaimedLeaseIDKey: "lease-1"}},
+				{event: events.RunClaimed, data: map[string]any{"bead": "b1"}},
+			},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := workerTelemetryRunCommand(t, tc.seeds, "ab12cd34", "").HubLeaseID
+			if got != tc.want {
+				t.Errorf("worker.Config.HubLeaseID = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

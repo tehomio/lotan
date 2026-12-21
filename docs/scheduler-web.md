@@ -289,9 +289,11 @@ before `--lease-ttl` runs out is marked `expired`. Its bead goes back to Dolt
 with a `[hub-lease-expired]` handoff note and is leased again with the next
 `fencing_token`. A worker that later renews or reports holding an expired,
 reassigned or unknown lease gets `AbortLease` (and `LeaseRenewed{valid:false}`).
-The hub ignores its reports. A `LeaseReport` of `completed` leaves Dolt alone,
-`failed` releases the bead with a `[hub-lease-failed]` note, and `parked`
-blocks it with a `[hub-lease-parked]` note.
+The hub ignores its reports. A `LeaseReport` of `completed` closes a
+non-research bead in Dolt idempotently if it is still open (leaving an
+already-closed bead or a research goal bead alone), `failed` releases the bead
+with a `[hub-lease-failed]` note, and `parked` blocks it with a
+`[hub-lease-parked]` note.
 
 The optional `--repos-config` file pins or restricts the repository-to-Dolt
 mapping. A listed repository always uses its static mapping, whatever a worker
@@ -352,7 +354,12 @@ per-tick spawn ramp, or a bead that already has a run here. An admitted lease
 starts exactly like a claimed bead — `run.claimed` (with `lease_id` and
 `fencing_token`), a worktree off `target_branch` when set (else the drain epic's
 integration branch, as a drained child gets), a pane — and is answered
-`LeaseAck{accepted: true, run_id}`. Held leases are renewed every renew
+`LeaseAck{accepted: true, run_id}`. Because the hub claimed the bead in Dolt
+as `lotan-hub`, the pane's wrapper reads the lease id from `run.claimed` and
+exports `LOTAN_HUB_LEASE` and `BEADS_ACTOR=lotan-hub` to the agent (for both
+the initial spawn and any revive) so `bd` and `.lotan/scripts/bead_tracker.py`
+claim, close and release the bead under the hub's actor. Held leases are
+renewed every renew
 interval; a restarted worker reads them back from its runs' journals and sends
 each one's `LeaseAck{accepted: true}` again (the hub ignores a repeated ack of
 an active lease), since the previous process may have died before sending it.

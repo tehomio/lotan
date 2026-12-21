@@ -95,6 +95,9 @@ func (s *Scheduler) reap(
 		); err != nil {
 			return err
 		}
+		if s.hubWorker != nil {
+			s.hubWorker.markReaped(run)
+		}
 		// The ledger a Research run's record counts lives in the worktree
 		// dropWorktree may remove.
 		s.captureResearch(run, report)

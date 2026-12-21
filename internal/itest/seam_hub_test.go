@@ -908,7 +908,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	dolt := StartDolt(t, DoltIssue{ID: hubRun, Title: "one", Priority: 1})
 	// The worker's own bd reads the same shared tracker the hub claimed in.
 	p := 1
-	e.InstallShim("bd", &BdState{Actor: "itest", Beads: []BdBead{{Record: beads.Record{
+	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: []BdBead{{Record: beads.Record{
 		ID: hubRun, Title: "one", Status: beads.StatusInProgress, IssueType: "task", Priority: &p,
 	}, Assignee: "lotan-hub"}}})
 	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt), "--dispatch-interval", "200ms")
@@ -958,9 +958,15 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	WaitFor(t, hubWait, "the worker to spawn the re-leased pane", func() bool { return agentStarts(agentDir) == 2 })
 	writeFile(t, filepath.Join(agentDir, "finish-2"), "", 0o600)
 	leaseWith(t, s, hubRun, 2, "released", "completed")
+	if is, _ := dolt.Issue(hubRun); is.Status != "closed" {
+		t.Errorf("Dolt %s status after LeaseReport(completed) = %q, want closed", hubRun, is.Status)
+	}
 
 	var bd BdState
 	e.ReadShimState("bd", &bd)
+	if b := bd.find(hubRun); b == nil || b.Status != "closed" {
+		t.Errorf("worker bd shim %s = %+v, want status closed", hubRun, b)
+	}
 	var writes []string
 	for _, c := range bd.Calls {
 		switch c.Args[0] {
