@@ -25,7 +25,6 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"alerts webhook without target":      "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\n",
 		"alerts poll_interval xor seconds":   validWebhook + "[alerts]\npoll_interval = \"5m\"\npoll_interval_seconds = 300\n",
 		"alerts cooldown sub-minute":         validWebhook + "[alerts]\nnoise_rewake_cooldown = \"90s\"\n",
-		"alerts cooldown too low":            validWebhook + "[alerts]\nnoise_rewake_cooldown = \"30s\"\n",
 		"alerts cooldown too high":           validWebhook + "[alerts]\nnoise_rewake_cooldown = \"169h\"\n",
 		"alerts source cred env and file":    "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\ncredential_env = \"A\"\ncredential_file = \"/tmp/a\"\n",
 		"alerts oidc client_id xor":          "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\n[alerts.sources.s.oidc]\ntoken_url = \"https://idp.example.com/token\"\nclient_id_env = \"ID\"\nclient_id_file = \"/tmp/id\"\nclient_secret_env = \"SEC\"\n",

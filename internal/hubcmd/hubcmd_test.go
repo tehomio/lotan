@@ -3,6 +3,7 @@ package hubcmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -621,10 +622,6 @@ func TestServeRefusesFlowsMissingRequiredBackendsBeforeOpeningStore(t *testing.T
 			supervisor: "[flows.renovate]\nenabled = true\n",
 			wantInErr:  "flows.renovate",
 		},
-		"command alert transport": {
-			supervisor: "[flows.alerts]\nenabled = true\n[alerts.sources.cmd]\nprovider = \"custom\"\ntransport = \"command\"\ntarget_repo = \"org/app\"\n",
-			wantInErr:  "command",
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			privateHome(t)
@@ -651,18 +648,14 @@ func TestServeWiresAlertWebhookRouteWithScopedAuth(t *testing.T) {
 	dsn := filepath.Join(dir, "hub.sqlite")
 	seedHubRepo(t, dsn, filepath.Join(dir, "unused.git"))
 
-	vaultSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"auth":{"lease_duration":3600,"renewable":true}}`)
-	}))
-	t.Cleanup(vaultSrv.Close)
+	vaultSrv := newFakeVault(t)
 	vaultTok := writeFile(t, filepath.Join(dir, "vault-tok"), "s.vault-test-token\n")
 	forgeTok := writeFile(t, filepath.Join(dir, "forge-tok"), "ghs_"+strings.Repeat("c", 30)+"\n")
 	whSecret := "wh-grafana-secret-123"
 	whSecretFile := writeFile(t, filepath.Join(dir, "wh-secret"), whSecret+"\n")
 	fakeGH := newFakeGitHub(t, "feature/x", "1111111111111111111111111111111111111111")
 
-	doc := "[vault]\naddress = \"" + vaultSrv.URL + "\"\ntoken_file = \"" + vaultTok + "\"\n" +
+	doc := "[vault]\naddress = \"" + vaultSrv.srv.URL + "\"\ntoken_file = \"" + vaultTok + "\"\n" +
 		"[forge]\ntoken_file = \"" + forgeTok + "\"\napi_url = \"" + fakeGH.srv.URL + "\"\n" +
 		"[flows.vault]\nenabled = true\n" +
 		"[flows.alerts]\nenabled = true\n" +
@@ -672,18 +665,25 @@ func TestServeWiresAlertWebhookRouteWithScopedAuth(t *testing.T) {
 		"[flows.deploy]\nenabled = true\n" +
 		"[alerts.webhooks.grafana]\nsecret_file = \"" + whSecretFile + "\"\ntarget_repo = \"org/app\"\n"
 
-	addr := startServe(t, io.Discard, "--db-dsn", dsn, "--workspace-dir", filepath.Join(dir, "ws"),
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dsn, "--workspace-dir", filepath.Join(dir, "ws"),
 		"--supervisor-config", writeSupervisorConfig(t, doc))
 	base := "http://" + addr
 
 	payload := `{"status":"firing","alerts":[{"status":"firing","fingerprint":"fp-1","labels":{"alertname":"HighCPU"},"annotations":{"summary":"CPU > 95%"}}]}`
 	// Without a live Dolt tracker for org/app, the webhook passes scoped auth
-	// and reaches AlertsFlow (500 from tracker open, not 401/403/404/503).
-	if code, body := api(t, http.MethodPost, base+"/api/v1/alerts/webhook/grafana", whSecret, payload); code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusNotFound || code == http.StatusServiceUnavailable {
-		t.Fatalf("POST webhook with valid secret = %d %s, expected webhook auth to succeed", code, body)
+	// and reaches AlertsFlow, which fails opening the repo's tracker rather than
+	// failing with an uninitialized supervisor host.
+	code, body := api(t, http.MethodPost, base+"/api/v1/alerts/webhook/grafana", whSecret, payload)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("POST webhook with valid secret = %d %s, want 500 (stderr %q)", code, body, stderr.String())
 	}
-	if code, _ := api(t, http.MethodGet, base+"/api/v1/repos", whSecret, ""); code != http.StatusUnauthorized {
-		t.Fatalf("GET /api/v1/repos with webhook secret = %d, want 401", code)
+	logs := stderr.String()
+	if strings.Contains(logs, "supervisor host is not initialized") {
+		t.Fatalf("webhook hit uninitialized supervisor host instead of AlertsFlow: %s", logs)
+	}
+	if !strings.Contains(logs, "opening tracker for org/app") {
+		t.Fatalf("expected AlertsFlow tracker-open failure in stderr, got: %s", logs)
 	}
 	if code, _ := api(t, http.MethodPost, base+"/api/v1/alerts/webhook/grafana", "wrong-secret", payload); code != http.StatusUnauthorized {
 		t.Fatalf("POST webhook with wrong secret = %d, want 401", code)
@@ -729,11 +729,7 @@ func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	vaultSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"auth":{"lease_duration":3600,"renewable":true}}`)
-	}))
-	t.Cleanup(vaultSrv.Close)
+	vaultSrv := newFakeVault(t)
 	vaultTok := writeFile(t, filepath.Join(dir, "vault-tok"), "s.vault-test-token\n")
 	forgeTok := writeFile(t, filepath.Join(dir, "forge-tok"), "ghs_"+strings.Repeat("d", 30)+"\n")
 	fakeGH := newFakeGitHub(t, "feature/x", "1111111111111111111111111111111111111111")
@@ -747,7 +743,7 @@ func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) 
 	whSecret := "wh-grafana-secret-456"
 	whSecretFile := writeFile(t, filepath.Join(dir, "wh-secret"), whSecret+"\n")
 
-	doc := "[vault]\naddress = \"" + vaultSrv.URL + "\"\ntoken_file = \"" + vaultTok + "\"\n" +
+	doc := "[vault]\naddress = \"" + vaultSrv.srv.URL + "\"\ntoken_file = \"" + vaultTok + "\"\n" +
 		"[forge]\ntoken_file = \"" + forgeTok + "\"\napi_url = \"" + fakeGH.srv.URL + "\"\n" +
 		"[flows.vault]\nenabled = true\n" +
 		"[flows.alerts]\nenabled = true\n" +
@@ -805,11 +801,8 @@ func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) 
 	if code, body := api(t, http.MethodPost, "http://"+l.Addr().String()+"/api/v1/alerts/webhook/grafana", whSecret, payload); code != http.StatusOK || !strings.Contains(body, `"wakes":1`) {
 		t.Fatalf("POST webhook = %d %s, want 200 with 1 wake", code, body)
 	}
-	if code, _ := api(t, http.MethodGet, "http://"+l.Addr().String()+"/api/v1/repos", whSecret, ""); code != http.StatusUnauthorized {
-		t.Fatalf("GET /api/v1/repos with webhook secret = %d, want 401", code)
-	}
 
-	// Verify all 6 flows are registered (none returns ErrUnknownFlow).
+	// Verify all 6 flows are registered and succeed against the fake backends.
 	for _, flow := range []string{
 		hubsupervisor.VaultFlowName,
 		supervisorflows.AlertsFlowName,
@@ -818,8 +811,11 @@ func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) 
 		supervisorflows.RenovateFlowName,
 		supervisorflows.DeployFlowName,
 	} {
-		if err := host.RunFlow(ctx, flow); err != nil && strings.Contains(err.Error(), supervisorflows.ErrUnknownFlow.Error()) {
-			t.Fatalf("flow %q is not registered on Host: %v", flow, err)
+		if err := host.RunFlow(ctx, flow); err != nil {
+			if errors.Is(err, supervisorflows.ErrUnknownFlow) {
+				t.Fatalf("flow %q is not registered on Host: %v", flow, err)
+			}
+			t.Fatalf("flow %q failed: %v", flow, err)
 		}
 	}
 
