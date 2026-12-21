@@ -32,6 +32,15 @@ func (s *Scheduler) refreshCompletion(board model.Board, report *TickReport) err
 		if run.BeadClosed {
 			continue
 		}
+		if isAcceptanceRun(run) {
+			if !run.WorkerExited() {
+				continue
+			}
+			if err := s.markAcceptanceEnded(run, board, report); err != nil {
+				return err
+			}
+			continue
+		}
 		if run.IsResearch() && !run.WorkerExited() {
 			continue
 		}

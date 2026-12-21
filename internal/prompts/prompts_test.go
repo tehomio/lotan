@@ -204,6 +204,33 @@ func TestPromptsFingerprintCoversResearchCommand(t *testing.T) {
 	}
 }
 
+// TestPromptsFingerprintCoversAcceptanceCommand verifies that [worker]
+// acceptance_command contributes to Prompts.Worker without moving Supervisor.
+func TestPromptsFingerprintCoversAcceptanceCommand(t *testing.T) {
+	cfg := baseConfig(t)
+	write(t, cfg.RepoRoot, ".lotan/workflows/build.md", "do the thing")
+	write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "runbook")
+	cfg.Prompts.Worker = []string{".lotan/workflows/build.md"}
+	cfg.Prompts.Supervisor = []string{".lotan/skills/scheduler.md"}
+	cfg.Worker.Command = []string{"agent", "/build {bead}"}
+	cfg.Worker.AcceptanceCommand = []string{"agent", "/acceptance {bead}"}
+	before := Resolve(cfg)
+
+	cfg.Worker.AcceptanceCommand = []string{"agent", "/acceptance {bead} --strict"}
+	after := Resolve(cfg)
+
+	if after.Worker == before.Worker {
+		t.Fatalf("Resolve(cfg).Worker unchanged after changing cfg.Worker.AcceptanceCommand")
+	}
+	if after.Supervisor != before.Supervisor {
+		t.Errorf("Supervisor moved %q -> %q; acceptance_command is not the supervisor's prompt", before.Supervisor, after.Supervisor)
+	}
+	cfg.Worker.AcceptanceCommand = nil
+	if unset := Resolve(cfg).Worker; unset == after.Worker || unset == before.Worker {
+		t.Fatalf("Resolve(cfg).Worker with acceptance_command unset = %q, want it distinct from bound values", unset)
+	}
+}
+
 // TestResolveChangingTheSkillCommandMovesTheSupervisorPrompt is the other
 // two-author row: cfg.Compact.SkillCommand changes with every watched file
 // byte-identical, and Prompts.Supervisor must move — pointing the brief at a

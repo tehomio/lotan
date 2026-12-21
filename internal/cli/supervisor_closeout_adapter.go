@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/config"
@@ -166,11 +167,28 @@ func (s *prodCloseoutSource) inFlight(t supervisorTarget, client beads.Client, c
 		return supervisorflows.CloseoutEpic{}, fmt.Errorf("lifecycle: %w", err)
 	}
 	change, _ := closeout.OpenSpecChangeOf(rec)
+	acceptanceRequired := change != "" && eff.Acceptance.Mode.Value == lifecycleconfig.AcceptanceModeRequired
+	var acceptanceStatus acceptance.Status
+	var acceptanceHeadSHA, acceptanceWaivedSHA, acceptanceDetail string
+	if st, rerr := acceptance.ReadState(rec); rerr != nil {
+		acceptanceStatus = acceptance.StatusEscalated
+		acceptanceDetail = rerr.Error()
+	} else if st != nil {
+		acceptanceStatus = st.Status
+		acceptanceHeadSHA = st.HeadSHA
+		if st.Waiver != nil && strings.EqualFold(st.Waiver.ActorRole, acceptance.RoleAdmin) && strings.TrimSpace(st.Waiver.Reason) != "" {
+			acceptanceWaivedSHA = st.Waiver.HeadSHA
+		}
+		acceptanceDetail = st.EscalationReason
+	}
 	return supervisorflows.CloseoutEpic{
 		Repo: t.RepoRoot, Epic: c.Epic, Stage: c.Stage, Change: change,
 		Branch: branch, BaseRef: cfg.Worktree.BaseRef, PRNumber: c.PRNumber,
 		TerminalGate: eff.TerminalGate.Value, ReleaseMode: c.ReleaseMode, ReleasePRMerge: c.ReleasePRMerge,
 		ReleasePRNumber: c.ReleasePRNumber, Detail: c.Detail, ReleaseRunURL: c.ReleaseRunURL,
+		AcceptanceRequired: acceptanceRequired, AcceptanceStatus: acceptanceStatus,
+		AcceptanceHeadSHA: acceptanceHeadSHA, AcceptanceWaivedSHA: acceptanceWaivedSHA,
+		AcceptanceDetail: acceptanceDetail,
 	}, nil
 }
 

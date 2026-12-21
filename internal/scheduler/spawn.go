@@ -107,6 +107,10 @@ func (s *Scheduler) spawn(
 	if err != nil {
 		return err
 	}
+	started, free, err = s.dispatchAcceptance(full, p, free, started, fleet, gate, report)
+	if err != nil {
+		return err
+	}
 
 	readyBeads, err := s.Beads.Ready()
 	if err != nil {
@@ -433,7 +437,7 @@ func (s *Scheduler) startIn(
 	// that does not resolve refuses the claim, so nothing is claimed,
 	// journalled or granted under a guessed gate.
 	gate := ""
-	if candidate.Workflow != events.WorkflowResearch {
+	if candidate.Workflow != events.WorkflowResearch && candidate.Workflow != events.WorkflowAcceptance {
 		var gateErr error
 		if gate, gateErr = s.claimGate(candidate.Labels); gateErr != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("%s: claim refused: %v", runID, gateErr))
@@ -494,9 +498,13 @@ func (s *Scheduler) launchClaimed(
 	}
 
 	baseRef, targetBranch, err := branchFor()
-	var cwd, branch string
+	var cwd, branch, acceptanceHeadSHA string
 	if err == nil {
-		cwd, branch, err = s.makeWorktreeAt(runID, baseRef, targetBranch, candidate.ExternalRef, report)
+		if candidate.Workflow == events.WorkflowAcceptance {
+			cwd, acceptanceHeadSHA, err = s.makeAcceptanceWorktree(runID, baseRef, targetBranch)
+		} else {
+			cwd, branch, err = s.makeWorktreeAt(runID, baseRef, targetBranch, candidate.ExternalRef, report)
+		}
 	}
 	if err != nil {
 		// Mirrors the spawnPane gate below: only a scheduler-family error is
@@ -582,10 +590,14 @@ func (s *Scheduler) launchClaimed(
 		// The same subject spawnPane would synthesize, carrying the branch the
 		// pane's pull request targets and the gate its claim recorded.
 		subject := &model.RunState{
-			RunID: runID, BeadID: runID, Title: candidate.Title, TargetBranch: targetBranch, TerminalGate: gate,
-			ExternalRef: candidate.ExternalRef,
+			RunID: runID, BeadID: runID, Title: candidate.Title, TargetBranch: targetBranch, BaseRef: baseRef,
+			TerminalGate: gate, ExternalRef: candidate.ExternalRef, Workflow: candidate.Workflow,
 		}
-		paneID, tabID, err = s.spawnPaneWith(runID, candidate.Title, cwd, p, subject, spawnToken, candidate.Workflow, pm, budget.Seconds, vault, report)
+		if acceptanceHeadSHA != "" {
+			paneID, tabID, err = s.spawnPaneWithAcceptance(runID, candidate.Title, cwd, p, subject, spawnToken, candidate.Workflow, pm, budget.Seconds, vault, acceptanceHeadSHA, report)
+		} else {
+			paneID, tabID, err = s.spawnPaneWith(runID, candidate.Title, cwd, p, subject, spawnToken, candidate.Workflow, pm, budget.Seconds, vault, report)
+		}
 	}
 	if err != nil {
 		// See spawnPane/WorkerArgv's own doc comments: a plain (non-
@@ -719,6 +731,10 @@ func (s *Scheduler) release(runID, reason string, report *TickReport) error {
 func (s *Scheduler) worktreeFor(run model.RunState) (string, error) {
 	if run.Worktree != "" {
 		return run.Worktree, nil
+	}
+	if isAcceptanceRun(run) {
+		cwd, _, err := s.makeAcceptanceWorktree(run.BeadID, run.BaseRef, run.TargetBranch)
+		return cwd, err
 	}
 	cwd, _, err := s.makeWorktreeAt(run.BeadID, run.BaseRef, run.TargetBranch, run.ExternalRef, nil)
 	return cwd, err
