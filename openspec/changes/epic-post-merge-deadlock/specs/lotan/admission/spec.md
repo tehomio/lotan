@@ -2,17 +2,17 @@
 
 ### Requirement: Post-merge epic children wait for `epic/<id>` integration and target `base_ref`
 
-Within a drained epic `E`, unfinished beads or sub-epics carrying `post-merge` (or `phase:post-merge`, case-insensitive), descendants of `post-merge` sub-epics, and transitive `blocks` dependents inside `E` SHALL form `E`'s post-merge set. Selection and hub dispatch SHALL withhold post-merge beads until `E`'s integration lands (`post-merge` closeout stage or no pending `epic/<id>` integration), then SHALL dispatch all remaining children of `E` targeting `[worktree] base_ref`, never `epic/<id>`.
+Within a drained epic `E`, unfinished beads or sub-epics carrying `post-merge` (or `phase:post-merge`, case-insensitive), descendants of `post-merge` sub-epics, and transitive `blocks` dependents inside `E` SHALL form `E`'s post-merge set. Selection and hub dispatch SHALL withhold post-merge beads until `E`'s closeout reaches durable stage `post-merge`, then SHALL dispatch all remaining children of `E` targeting `[worktree] base_ref`, never `epic/<id>`.
 
 #### Scenario: Post-merge child and transitive dependent are withheld until `epic/<id>` merges, then target `main`
 
 - **WHEN** epic `E` has an open pre-merge child `E.1`, a `post-merge` child `E.2` (with no `blocks` edge on `E.1`), and an unlabelled child `E.3` blocked by `E.2`
-- **THEN** both `E.2` and `E.3` are in `E`'s post-merge set and withheld while `E.1` is open or `epic/E -> main` is unmerged; once `E.1` closes and `epic/E -> main` merges and passes `[release]`, `E.2` and then `E.3` are dispatched targeting `main` instead of `epic/E`
+- **THEN** both `E.2` and `E.3` are in `E`'s post-merge set and withheld while `E.1` is open or `epic/E -> main` is unmerged; once `E.1` closes and `epic/E -> main` merges and enters closeout stage `post-merge`, `E.2` and then `E.3` are dispatched targeting `main` instead of `epic/E`
 
-#### Scenario: Epic with only `post-merge` children and no `epic/<id>` branch dispatches immediately against `main`
+#### Scenario: Epic with only `post-merge` children and no `epic/<id>` branch transitions to `post-merge` and targets `main`
 
 - **WHEN** drained epic `E` has zero pre-merge children, one ready `post-merge` child `E.1`, and no `epic/E` branch on the remote
-- **THEN** `E.1` is admitted immediately and branches from and targets `[worktree] base_ref`
+- **THEN** the closeout loop transitions `E` directly to stage `post-merge` and `E.1` is admitted branching from and targeting `[worktree] base_ref`
 
 ### Requirement: Two-phase epic closeout integrates `epic/<id>` before closing post-merge children
 
