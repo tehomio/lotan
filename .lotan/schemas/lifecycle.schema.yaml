@@ -163,6 +163,25 @@
         "screenshot_dir": {"type": "string", "pattern": "^((?!/)(?!.*\\\\)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f\\u007f]+)?$", "description": "Repository-relative screenshot directory; no leading /, backslash, .. segment or control characters. An empty string clears a lower layer's value."}
       }
     },
+    "qa": {
+      "description": "Data-only adversarial QA probe contract, executed only inside worker sandboxes. Fields override per key across layers (core, global, repo, home-local). enabled = true requires non-empty repository-relative paths. Commands are data only and never run on lotan-server.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "paths": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^(?!/)(?!.*\\\\)(?!.*\\.\\.)(?![A-Za-z]:)[^\\u0000-\\u001f\\u007f]*\\S[^\\u0000-\\u001f\\u007f]*$"},
+          "description": "Repository-relative path prefixes the QA probes cover; no leading /, backslash, .. or drive letter. An empty array clears lower layers."
+        },
+        "setup_command": {"type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]*$", "description": "Single-line setup command. An empty string clears a lower layer's value."},
+        "probe_command": {"type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]*$", "description": "Single-line probe command. An empty string clears a lower layer's value."},
+        "preview_url": {"type": "string", "pattern": "^(https?://[^/@\\s]+(/\\S*)?)?$", "description": "Absolute http(s) URL with a host and no userinfo. An empty string clears a lower layer's value."},
+        "max_probes": {"type": "integer", "minimum": 1, "maximum": 20, "default": 6},
+        "timeout_seconds": {"type": "integer", "minimum": 30, "maximum": 1800, "default": 300},
+        "guidance": {"type": "string", "description": "Free-form guidance for the QA probes. An empty string clears a lower layer's guidance."}
+      }
+    },
     "deploy_adapter": {"const": ".agents/overlay/deploy"},
     "security_trigger": {
       "type": "object",
