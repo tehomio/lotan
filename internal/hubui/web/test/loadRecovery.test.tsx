@@ -61,13 +61,13 @@ const train = {
   promptApprovalId: "",
   updatedBy: "",
   updatedAt: "",
+  forgeConfigured: false,
 };
 
 describe("ReleaseTrainPanel", () => {
   const worker = client({ repoName: "org/app", hubRepoId: "org/app", mode: "worker" });
   const routes = {
     "/api/v1/repos/org%2Fapp/release-train": () => train,
-    "/api/v1/approvals": () => ({ approvals: [] }),
   };
 
   it("offers Retry when the first load fails and recovers on it", async () => {
@@ -83,7 +83,7 @@ describe("ReleaseTrainPanel", () => {
 
     down = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry loading release train" }));
-    expect(await screen.findByText("patch-only")).toBeTruthy();
+    expect(await screen.findByText("Patch-only (default)")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -96,7 +96,7 @@ describe("ReleaseTrainPanel", () => {
 
     down = false;
     rerender({ ...state, reconnectVersion: 1 });
-    expect(await screen.findByText("patch-only")).toBeTruthy();
+    expect(await screen.findByText("Patch-only (default)")).toBeTruthy();
   });
 
   it("aborts its in-flight load when it unmounts", async () => {
@@ -113,7 +113,7 @@ describe("ReleaseTrainPanel", () => {
         <RepoPage clientId="c1" tab="" />
       </HubContext.Provider>,
     );
-    await waitFor(() => expect(signals).toHaveLength(2));
+    await waitFor(() => expect(signals).toHaveLength(1));
 
     view.unmount();
     expect(signals.every((s) => s.aborted)).toBe(true);

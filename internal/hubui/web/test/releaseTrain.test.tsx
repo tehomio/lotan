@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HubContext, initialHubState } from "../src/hub";
-import { RepoPage } from "../src/screens/RepoPage";
+import { RepoPage, type RepoTab } from "../src/screens/RepoPage";
 import { Supervisors } from "../src/screens/Supervisors";
 import { client, repoState } from "./fixtures";
-import type { ServerApproval, AuditEntry, ReleaseTrainView } from "../src/types";
+import type { AuditEntry, ReleaseTrainPR, ReleaseTrainView, ServerApproval } from "../src/types";
 
 afterEach(() => {
   cleanup();
@@ -23,8 +23,60 @@ const train = (over: Partial<ReleaseTrainView> = {}): ReleaseTrainView => ({
   promptApprovalId: "",
   updatedBy: "",
   updatedAt: "",
+  forgeConfigured: true,
   ...over,
 });
+
+const pr = (over: Partial<ReleaseTrainPR> = {}): ReleaseTrainPR => ({
+  number: 7,
+  title: "feat: add the export button",
+  headRef: "feat/export",
+  baseRef: "main",
+  headSha: "abcdef0123456789",
+  author: "dev",
+  labels: [],
+  draft: false,
+  url: "https://github.com/org/app/pull/7",
+  mergeable: "MERGEABLE",
+  mergeStateStatus: "CLEAN",
+  checksState: "SUCCESS",
+  classification: "capability",
+  mergeAllowed: false,
+  blockedReason: "capability_not_allowed",
+  readyToMerge: true,
+  isDependency: false,
+  ...over,
+});
+
+const majorRelease = pr({
+  number: 9,
+  title: "chore(main): release 1.0.0",
+  headRef: "release-please--branches--main",
+  headSha: "9999999aaaaaaa",
+  author: "release-please[bot]",
+  url: "https://github.com/org/app/pull/9",
+  classification: "release-major",
+  blockedReason: "major_release_requires_human",
+  checksState: "PENDING",
+  readyToMerge: false,
+  notReadyReason: "required checks are still pending",
+});
+
+const dep = (over: Partial<ReleaseTrainPR> = {}): ReleaseTrainPR =>
+  pr({
+    number: 21,
+    title: "chore(deps): update react to v20",
+    headRef: "renovate/react-20.x",
+    headSha: "dddddddeeeeeee",
+    author: "renovate[bot]",
+    url: "https://github.com/org/app/pull/21",
+    classification: "patch-safe",
+    mergeAllowed: true,
+    blockedReason: undefined,
+    isDependency: true,
+    depBumpKind: "major",
+    ...over,
+  });
 
 const approval = (over: Partial<ServerApproval> = {}): ServerApproval => ({
   approvalId: "ap-1",
@@ -57,108 +109,104 @@ const audit = (over: Partial<AuditEntry> = {}): AuditEntry => ({
 
 const body = (init?: RequestInit) => JSON.parse(String(init?.body));
 
-describe("ReleaseTrainPanel", () => {
-  function renderRepo({
-    clientStatus = "CLIENT_STATUS_LIVE" as const,
-    connected = true,
-  }: {
-    clientStatus?: "CLIENT_STATUS_LIVE" | "CLIENT_STATUS_STALE";
-    connected?: boolean;
-  } = {}) {
-    render(
-      <HubContext.Provider
-        value={{
-          ...initialHubState,
-          connected,
-          hub: { serverVersion: "dev", minVersion: "0.0.0", staleAfter: "30s" },
-          clients: [client({ repoName: "org/app", hubRepoId: "org/app", status: clientStatus })],
-          states: { c1: repoState() },
-        }}
-      >
-        <RepoPage clientId="c1" tab="" />
-      </HubContext.Provider>,
-    );
-  }
+type Route = (init: RequestInit | undefined, method: string) => Response | undefined;
 
-  it("shows the mode and opens the capability window from the pending-approval prompt", async () => {
+/** A fetch stub answering the release train at rt() and the given extra routes; anything else is a 404. */
+function stubHub(rt: () => ReleaseTrainView, routes: Record<string, Route> = {}) {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    if (url === "/api/v1/repos/org%2Fapp/release-train" && method === "GET") return json(rt());
+    const hit = routes[url]?.(init, method);
+    if (hit) return hit;
+    return json({ error: "not-found", message: "no" }, 404);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+const calls = (fetchMock: ReturnType<typeof stubHub>, suffix: string, method = "POST") =>
+  fetchMock.mock.calls.filter(([u, init]) => u.endsWith(suffix) && (init?.method ?? "GET") === method);
+
+function renderRepo({
+  clientStatus = "CLIENT_STATUS_LIVE" as const,
+  connected = true,
+  tab = "" as RepoTab,
+  hubRepoId = "org/app",
+}: {
+  clientStatus?: "CLIENT_STATUS_LIVE" | "CLIENT_STATUS_STALE";
+  connected?: boolean;
+  tab?: RepoTab;
+  hubRepoId?: string;
+} = {}) {
+  render(
+    <HubContext.Provider
+      value={{
+        ...initialHubState,
+        connected,
+        hub: { serverVersion: "dev", minVersion: "0.0.0", staleAfter: "30s" },
+        clients: [client({ repoName: "org/app", hubRepoId, status: clientStatus, mode: hubRepoId ? "worker" : "standalone" })],
+        states: { c1: repoState() },
+      }}
+    >
+      <RepoPage clientId="c1" tab={tab} />
+    </HubContext.Provider>,
+  );
+}
+
+describe("ReleaseTrainPanel", () => {
+  it("defaults to patch-only and enters capability mode with the typed reason, without listing approvals", async () => {
     let rt = train();
-    let pending = [approval()];
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      const method = init?.method ?? "GET";
-      if (url === "/api/v1/repos/org%2Fapp/release-train" && method === "GET") return json(rt);
-      if (url.startsWith("/api/v1/approvals?")) return json({ approvals: pending });
-      if (url === "/api/v1/repos/org%2Fapp/release-train/open" && method === "POST") {
+    const fetchMock = stubHub(() => rt, {
+      "/api/v1/repos/org%2Fapp/release-train/open": (init) => {
         rt = train({ mode: "accepting-capabilities" });
-        pending = [];
-        return json(rt);
-      }
-      return json({ error: "not-found", message: "no" }, 404);
+        return json({ ...rt, note: body(init).note });
+      },
     });
-    vi.stubGlobal("fetch", fetchMock);
     renderRepo();
 
-    expect(await screen.findByText("patch-only")).toBeTruthy();
-    expect(screen.getByText(/Open the capability window for v1\.1\.0/)).toBeTruthy();
-    const listed = fetchMock.mock.calls.map(([u]) => u).find((u) => u.startsWith("/api/v1/approvals?"));
-    expect(new URLSearchParams(listed!.split("?")[1]).toString()).toBe(
-      "hub_repo_id=org%2Fapp&status=pending&kind=release-train",
-    );
-
+    expect(await screen.findByText("Patch-only (default)")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Reason for the next change"), { target: { value: "ship it" } });
-    fireEvent.click(screen.getByRole("button", { name: "Open capability window" }));
+    fireEvent.click(screen.getByRole("button", { name: "Enter capability mode" }));
 
-    expect(await screen.findByText("accepting capabilities")).toBeTruthy();
-    const open = fetchMock.mock.calls.find(([u]) => u.endsWith("/release-train/open"));
-    expect(open?.[1]?.method).toBe("POST");
-    expect(body(open?.[1])).toEqual({ note: "ship it" });
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Open capability window" })).toBeNull());
+    expect(await screen.findByText("Capability mode")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Return to patch-only" })).toBeTruthy();
+    expect(calls(fetchMock, "/release-train/open").map(([, init]) => body(init))).toEqual([{ note: "ship it" }]);
+    expect(fetchMock.mock.calls.some(([u]) => u.startsWith("/api/v1/approvals"))).toBe(false);
   });
 
-  it("keeps the capability window openable in patch-only mode without a pending approval", async () => {
-    let rt = train();
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      const method = init?.method ?? "GET";
-      if (url.endsWith("/release-train") && method === "GET") return json(rt);
-      if (url.startsWith("/api/v1/approvals?")) return json({ approvals: [] });
-      if (url.endsWith("/release-train/open") && method === "POST") {
-        rt = train({ mode: "accepting-capabilities" });
+  it("returns to patch-only through the holds endpoint", async () => {
+    let rt = train({ mode: "accepting-capabilities" });
+    const fetchMock = stubHub(() => rt, {
+      "/api/v1/repos/org%2Fapp/release-train/holds": (init) => {
+        if (body(init).patchOnly) rt = train();
         return json(rt);
-      }
-      return json({ error: "not-found", message: "no" }, 404);
+      },
     });
-    vi.stubGlobal("fetch", fetchMock);
     renderRepo();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open capability window" }));
-    expect(await screen.findByText("accepting capabilities")).toBeTruthy();
-    expect(fetchMock.mock.calls.some(([u]) => u.endsWith("/release-train/open"))).toBe(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Return to patch-only" }));
+    expect(await screen.findByText("Patch-only (default)")).toBeTruthy();
+    expect(calls(fetchMock, "/release-train/holds").map(([, init]) => body(init))).toEqual([{ patchOnly: true }]);
   });
 
   it("toggles the deploy and release holds with the typed reason", async () => {
     let rt = train({ mode: "accepting-capabilities" });
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      const method = init?.method ?? "GET";
-      if (url.endsWith("/release-train") && method === "GET") return json(rt);
-      if (url.startsWith("/api/v1/approvals?")) return json({ approvals: [] });
-      if (url.endsWith("/release-train/holds") && method === "POST") {
+    const fetchMock = stubHub(() => rt, {
+      "/api/v1/repos/org%2Fapp/release-train/holds": (init) => {
         rt = { ...rt, ...body(init), holdReason: body(init).reason ?? "" };
         return json(rt);
-      }
-      return json({ error: "not-found", message: "no" }, 404);
+      },
     });
-    vi.stubGlobal("fetch", fetchMock);
     renderRepo();
 
     const deploy = (await screen.findByLabelText("Deploy hold")) as HTMLInputElement;
-    expect(screen.queryByRole("button", { name: "Open capability window" })).toBeNull();
     fireEvent.change(screen.getByLabelText("Reason for the next change"), { target: { value: "incident" } });
     fireEvent.click(deploy);
     await waitFor(() => expect((screen.getByLabelText("Deploy hold") as HTMLInputElement).checked).toBe(true));
     fireEvent.click(screen.getByLabelText("Release hold"));
     await waitFor(() => expect((screen.getByLabelText("Release hold") as HTMLInputElement).checked).toBe(true));
 
-    const posts = fetchMock.mock.calls.filter(([u]) => u.endsWith("/release-train/holds"));
-    expect(posts.map(([, init]) => body(init))).toEqual([
+    expect(calls(fetchMock, "/release-train/holds").map(([, init]) => body(init))).toEqual([
       { deployHold: true, reason: "incident" },
       { releaseHold: true, reason: "incident" },
     ]);
@@ -166,12 +214,9 @@ describe("ReleaseTrainPanel", () => {
   });
 
   it("shows the server's refusal when a non-human token toggles a hold", async () => {
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/release-train") && (init?.method ?? "GET") === "GET") return json(train());
-      if (url.startsWith("/api/v1/approvals?")) return json({ approvals: [] });
-      return json({ error: "human-only", message: "needs a human session" }, 403);
+    stubHub(() => train(), {
+      "/api/v1/repos/org%2Fapp/release-train/holds": () => json({ error: "human-only", message: "needs a human session" }, 403),
     });
-    vi.stubGlobal("fetch", fetchMock);
     renderRepo();
 
     fireEvent.click(await screen.findByLabelText("Release hold"));
@@ -179,30 +224,208 @@ describe("ReleaseTrainPanel", () => {
   });
 
   it("keeps server-owned controls clickable while the worker client is stale, and disables them only when disconnected from the hub", async () => {
-    let rt = train({ mode: "accepting-capabilities" });
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      const method = init?.method ?? "GET";
-      if (url.endsWith("/release-train") && method === "GET") return json(rt);
-      if (url.startsWith("/api/v1/approvals?")) return json({ approvals: [] });
-      if (url.endsWith("/release-train/holds") && method === "POST") {
-        rt = { ...rt, ...body(init), mode: body(init).patchOnly ? "patch-only" : rt.mode };
+    let rt = train({ mode: "accepting-capabilities", heldPrs: [pr()] });
+    stubHub(() => rt, {
+      "/api/v1/repos/org%2Fapp/release-train/holds": (init) => {
+        rt = { ...rt, mode: body(init).patchOnly ? "patch-only" : rt.mode };
         return json(rt);
-      }
-      return json({ error: "not-found", message: "no" }, 404);
+      },
     });
-    vi.stubGlobal("fetch", fetchMock);
 
     renderRepo({ clientStatus: "CLIENT_STATUS_STALE", connected: true });
-    const enterPatchOnly = (await screen.findByRole("button", { name: "Enter patch-only" })) as HTMLButtonElement;
-    expect(enterPatchOnly.disabled).toBe(false);
+    const back = (await screen.findByRole("button", { name: "Return to patch-only" })) as HTMLButtonElement;
+    expect(back.disabled).toBe(false);
     expect((screen.getByLabelText("Release hold") as HTMLInputElement).disabled).toBe(false);
-    fireEvent.click(enterPatchOnly);
-    expect(await screen.findByText("patch-only")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Merge #7" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(back);
+    expect(await screen.findByText("Patch-only (default)")).toBeTruthy();
 
     cleanup();
     renderRepo({ clientStatus: "CLIENT_STATUS_LIVE", connected: false });
     expect(((await screen.findByLabelText("Release hold")) as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "Open capability window" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Enter capability mode" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Merge #7" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Update branch of #7" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("lists held pull requests with safe links, hold reasons and state badges", async () => {
+    stubHub(() =>
+      train({
+        heldPrs: [
+          pr({ mergeStateStatus: "BEHIND", syncStatus: "synced", lastSyncedAt: "2026-01-01T00:00:00Z" }),
+          majorRelease,
+          pr({ number: 8, title: "feat: sneaky", url: "javascript:alert(1)", mergeable: "CONFLICTING", syncStatus: "conflict", syncError: "merge conflict in go.mod" }),
+        ],
+      }),
+    );
+    renderRepo();
+
+    const held = await screen.findByRole("list", { name: /Held for a person/ });
+    const rows = within(held).getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+
+    expect(within(rows[0]).getByRole("link", { name: /#7 feat: add the export button/ }).getAttribute("href")).toBe(
+      "https://github.com/org/app/pull/7",
+    );
+    expect(within(rows[0]).getByText("Capability — held in patch-only")).toBeTruthy();
+    expect(within(rows[0]).getByText("CI passing")).toBeTruthy();
+    expect(within(rows[0]).getByText("Behind main")).toBeTruthy();
+
+    expect(within(rows[1]).getByText("Major release — human merge required")).toBeTruthy();
+    expect(within(rows[1]).getByText("CI pending")).toBeTruthy();
+    const merge = within(rows[1]).getByRole("button", { name: "Merge #9" }) as HTMLButtonElement;
+    expect(merge.disabled).toBe(true);
+    expect(document.getElementById(merge.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Merge unavailable: required checks are still pending.",
+    );
+
+    expect(within(rows[2]).queryByRole("link")).toBeNull();
+    expect(within(rows[2]).getByText("feat: sneaky")).toBeTruthy();
+    expect(within(rows[2]).getByText("Merge conflict")).toBeTruthy();
+    expect(within(rows[2]).getByText("merge conflict in go.mod")).toBeTruthy();
+  });
+
+  it("disables Merge with the reason while a release hold is on", async () => {
+    stubHub(() => train({ releaseHold: true, heldPrs: [pr({ blockedReason: "release_hold" })] }));
+    renderRepo();
+
+    const merge = (await screen.findByRole("button", { name: "Merge #7" })) as HTMLButtonElement;
+    expect(merge.disabled).toBe(true);
+    expect(screen.getByText("Merge unavailable: a release hold is on.")).toBeTruthy();
+    expect(screen.getAllByText("Release hold").length).toBeGreaterThan(1);
+  });
+
+  it("merges a held pull request as a confirmed one-off override pinned to its head, then refreshes", async () => {
+    let rt = train({ heldPrs: [pr()] });
+    const fetchMock = stubHub(() => rt, {
+      "/api/v1/repos/org%2Fapp/prs/7/merge": () => {
+        rt = train();
+        return json({ merged: true, number: 7, headSha: "abcdef0123456789", method: "squash", classification: "capability", override: true });
+      },
+    });
+    renderRepo();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Merge #7" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Merge #7?" });
+    expect(dialog.textContent).toContain("abcdef0");
+    expect(dialog.textContent).toContain("one-off human override");
+    expect(calls(fetchMock, "/prs/7/merge")).toHaveLength(0);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Merge pull request" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls(fetchMock, "/prs/7/merge").map(([, init]) => body(init))).toEqual([
+      { headSha: "abcdef0123456789", override: true },
+    ]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Merge #7" })).toBeNull());
+  });
+
+  it("keeps the merge dialog open with the server's refusal", async () => {
+    stubHub(() => train({ heldPrs: [pr()] }), {
+      "/api/v1/repos/org%2Fapp/prs/7/merge": () => json({ error: "head-moved", message: "#7 head is ffff" }, 409),
+    });
+    renderRepo();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Merge #7" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Merge pull request" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("head-moved: #7 head is ffff");
+  });
+
+  it("updates a held branch pinned to its head and reports a merge conflict", async () => {
+    let conflict = false;
+    const fetchMock = stubHub(() => train({ heldPrs: [pr({ mergeStateStatus: "BEHIND" })] }), {
+      "/api/v1/repos/org%2Fapp/prs/7/update-branch": () =>
+        conflict
+          ? json({ error: "merge-conflict", message: "update branch: merge conflict" }, 409)
+          : json({ updated: true, number: 7, headSha: "abcdef0123456789" }, 202),
+    });
+    renderRepo();
+
+    const update = await screen.findByRole("button", { name: "Update branch of #7" });
+    fireEvent.click(update);
+    expect(await screen.findByText("Branch update requested.")).toBeTruthy();
+    expect(calls(fetchMock, "/prs/7/update-branch").map(([, init]) => body(init))).toEqual([{ headSha: "abcdef0123456789" }]);
+
+    conflict = true;
+    fireEvent.click(update);
+    expect(await screen.findByText("merge-conflict: update branch: merge conflict")).toBeTruthy();
+    expect(screen.queryByText("Branch update requested.")).toBeNull();
+  });
+});
+
+describe("Dependencies tab", () => {
+  it("lists pending dependency updates with bump kinds, draft and state, from the one shared release-train load", async () => {
+    const fetchMock = stubHub(() =>
+      train({
+        heldPrs: [pr()],
+        dependencyPrs: [
+          dep(),
+          dep({ number: 22, title: "chore(deps): bump vite", author: "dependabot[bot]", depBumpKind: "minor", draft: true, readyToMerge: false, notReadyReason: "pull request is a draft" }),
+          dep({ number: 23, title: "chore(deps): pin digests", depBumpKind: "digest" }),
+          dep({ number: 24, title: "fix(deps): update lodash", depBumpKind: "patch", mergeStateStatus: "BEHIND", readyToMerge: false, notReadyReason: "branch is behind its base" }),
+        ],
+      }),
+    );
+    renderRepo({ tab: "dependencies" });
+
+    const list = await screen.findByRole("list", { name: /Pending dependency updates/ });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(4);
+    expect(rows.map((r) => within(r).getByText(/^(major|minor|patch|digest|unknown)$/).textContent)).toEqual([
+      "Version bump: major",
+      "Version bump: minor",
+      "Version bump: digest",
+      "Version bump: patch",
+    ]);
+    expect(within(rows[0]).getByText("renovate[bot]")).toBeTruthy();
+    expect(within(rows[0]).getByText(/renovate\/react-20\.x/)).toBeTruthy();
+    expect(within(rows[1]).getByText("Draft")).toBeTruthy();
+    expect(within(rows[1]).getByText("Merge unavailable: pull request is a draft.")).toBeTruthy();
+    expect(within(rows[3]).getByText("Behind main")).toBeTruthy();
+    expect((within(rows[0]).getByRole("button", { name: "Merge #21" }) as HTMLButtonElement).disabled).toBe(false);
+
+    const tabLink = screen.getByRole("link", { name: /Dependencies/ });
+    expect(tabLink.textContent).toBe("Dependencies4 pending dependency updates");
+    expect(calls(fetchMock, "/release-train", "GET")).toHaveLength(1);
+  });
+
+  it("merges a dependency update with a confirmed override", async () => {
+    let rt = train({ dependencyPrs: [dep()] });
+    const fetchMock = stubHub(() => rt, {
+      "/api/v1/repos/org%2Fapp/prs/21/merge": () => {
+        rt = train({ dependencyPrs: [] });
+        return json({ merged: true, number: 21, headSha: "dddddddeeeeeee", method: "squash", classification: "patch-safe", override: true });
+      },
+    });
+    renderRepo({ tab: "dependencies" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Merge #21" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Merge #21?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Merge pull request" }));
+    expect(await screen.findByText("No pending dependency updates.")).toBeTruthy();
+    expect(calls(fetchMock, "/prs/21/merge").map(([, init]) => body(init))).toEqual([{ headSha: "dddddddeeeeeee", override: true }]);
+  });
+
+  it("explains each empty state", async () => {
+    stubHub(() => train({ forgeConfigured: false }));
+    renderRepo({ tab: "dependencies" });
+    expect(await screen.findByText(/No forge is configured on this hub/)).toBeTruthy();
+    cleanup();
+
+    stubHub(() => train({ prsError: "GitHub API rate limited" }));
+    renderRepo({ tab: "dependencies" });
+    expect(await screen.findByText("Could not list pull requests from the forge: GitHub API rate limited")).toBeTruthy();
+    cleanup();
+
+    stubHub(() => train());
+    renderRepo({ tab: "dependencies" });
+    expect(await screen.findByText("No pending dependency updates.")).toBeTruthy();
+    cleanup();
+
+    const fetchMock = stubHub(() => train());
+    renderRepo({ tab: "dependencies", hubRepoId: "" });
+    expect(screen.getByText(/This loop is standalone/)).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

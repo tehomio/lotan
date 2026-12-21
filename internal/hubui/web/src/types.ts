@@ -590,16 +590,75 @@ export type MintTokenResponse = HubTokenInfo & { token: string };
 
 export type ReleaseTrainMode = "patch-only" | "accepting-capabilities";
 
-/** A pull request the release train currently holds back. */
+/** The release-train class of a pull request. */
+export type PRClassification =
+  | "patch-safe"
+  | "capability"
+  | "release-patch"
+  | "release-minor"
+  | "release-major"
+  | "unknown";
+
+/** The semver magnitude of a dependency-update pull request. */
+export type DepBumpKind = "major" | "minor" | "patch" | "digest" | "unknown";
+
+/** The last server-side branch sync outcome for a pull request. */
+export type PRSyncStatus = "synced" | "conflict" | "failed";
+
+/**
+ * An open pull request as the hub sees it (GET .../release-train heldPrs and
+ * dependencyPrs, GET .../prs): its GitHub state, release-train gate and merge
+ * readiness, dependency match and last branch sync.
+ */
 export interface ReleaseTrainPR {
   number: number;
   title: string;
   headRef: string;
+  baseRef: string;
+  headSha: string;
+  baseSha?: string;
   author: string;
+  labels: string[];
+  draft: boolean;
   url: string;
-  classification: string;
+  /** GitHub's mergeable: MERGEABLE, CONFLICTING or UNKNOWN. */
+  mergeable: string;
+  /** GitHub's mergeStateStatus: CLEAN, BEHIND, DIRTY, BLOCKED, UNSTABLE, ... */
+  mergeStateStatus: string;
+  /** The rolled-up check state: SUCCESS, FAILURE, PENDING or empty. */
+  checksState: string;
+  classification: PRClassification | (string & {});
+  /** Whether the release train lets it merge now; blockedReason is the gate's code when not. */
   mergeAllowed: boolean;
   blockedReason?: string;
+  /** Whether CI is green and the branch clean and mergeable; notReadyReason says why not. */
+  readyToMerge: boolean;
+  notReadyReason?: string;
+  isDependency: boolean;
+  depBumpKind?: DepBumpKind | (string & {});
+  syncStatus?: PRSyncStatus | (string & {});
+  syncError?: string;
+  lastSyncedAt?: string;
+}
+
+/** The hub's view of one open pull request. */
+export type PRView = ReleaseTrainPR;
+
+/** The reply of POST .../prs/{number}/merge. */
+export interface PRMergeResult {
+  merged: boolean;
+  number: number;
+  headSha: string;
+  method: string;
+  classification: string;
+  override: boolean;
+}
+
+/** The reply (202) of POST .../prs/{number}/update-branch. */
+export interface PRUpdateBranchResult {
+  updated: boolean;
+  number: number;
+  headSha: string;
 }
 
 export interface ReleaseTrainView {
@@ -613,7 +672,13 @@ export interface ReleaseTrainView {
   promptApprovalId: string;
   updatedBy: string;
   updatedAt: string;
+  /** Whether the hub has a forge client to list and act on pull requests. */
+  forgeConfigured: boolean;
+  /** Open non-dependency pull requests the release train holds back. */
   heldPrs?: ReleaseTrainPR[];
+  /** Open pull requests matching the hub's [dependencies] matchers. */
+  dependencyPrs?: ReleaseTrainPR[];
+  /** Why open pull requests could not be listed. */
   prsError?: string;
 }
 
