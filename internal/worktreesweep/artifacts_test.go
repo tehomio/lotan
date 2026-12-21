@@ -116,6 +116,8 @@ func TestStripWorktreeArtifactsDryRunRemovesNothing(t *testing.T) {
 func TestStripWorktreeArtifactsRefusesThePrimaryCheckoutAndSymlinkRoots(t *testing.T) {
 	f := newInventoryFixture(t)
 	writeFile(t, filepath.Join(f.repo, "target", "x"), "x")
+	plain := filepath.Join(f.root, "plain") // an existing directory with no .git file
+	writeFile(t, filepath.Join(plain, "target", "x"), "x")
 	tree := artifactTree(t, f, "link")
 	link := filepath.Join(f.root, "link-to-tree")
 	if err := os.Symlink(tree, link); err != nil {
@@ -127,7 +129,7 @@ func TestStripWorktreeArtifactsRefusesThePrimaryCheckoutAndSymlinkRoots(t *testi
 		"symlink root":   {Tree: link, RepoRoot: f.repo},
 		"relative":       {Tree: "lotan-link", RepoRoot: f.repo},
 		"missing":        {Tree: filepath.Join(f.root, "gone"), RepoRoot: f.repo},
-		"not a worktree": {Tree: filepath.Join(f.root, "state"), RepoRoot: f.repo},
+		"not a worktree": {Tree: plain, RepoRoot: f.repo},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts.ArtifactDirs = testArtifactDirs
@@ -136,7 +138,7 @@ func TestStripWorktreeArtifactsRefusesThePrimaryCheckoutAndSymlinkRoots(t *testi
 			}
 		})
 	}
-	wantPresent(t, filepath.Join(f.repo, "target", "x"), filepath.Join(tree, "rust", "target"))
+	wantPresent(t, filepath.Join(f.repo, "target", "x"), filepath.Join(tree, "rust", "target"), filepath.Join(plain, "target", "x"))
 }
 
 func TestEligibleArtifactWorktrees(t *testing.T) {
