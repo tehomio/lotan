@@ -374,6 +374,9 @@ type apiResult struct {
 	status int
 	header http.Header
 	body   []byte
+	// token is the credential the call was made with, kept so a 200-OK body
+	// that echoes it can be scrubbed by the caller.
+	token string
 }
 
 // endpoint is apiURL + p (already path-escaped) + the query.
@@ -449,7 +452,7 @@ func (c *Client) once(ctx context.Context, method, full string, body []byte, tok
 	if len(data) > maxJSONBytes {
 		return nil, errors.New("hubforge: a GitHub API response is too large")
 	}
-	return &apiResult{status: resp.StatusCode, header: resp.Header, body: data}, nil
+	return &apiResult{status: resp.StatusCode, header: resp.Header, body: data, token: tok}, nil
 }
 
 // do calls one endpoint and decodes a JSON answer into out (nil: ignore it).
@@ -1081,7 +1084,7 @@ func (c *Client) MarkReady(ctx context.Context, repo hubstore.Repo, number int) 
 
 func (c *Client) markReady(ctx context.Context, ref repoRef, number int64) error {
 	if number <= 0 {
-		return checkNumber(int(number))
+		return fmt.Errorf("hubforge: pull request number %d is not positive", number)
 	}
 	var w prWire
 	if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.FormatInt(number, 10)), nil, nil, &w); err != nil {
@@ -1110,7 +1113,7 @@ func (c *Client) markReady(ctx context.Context, ref repoRef, number int64) error
 		return err
 	}
 	if len(out.Errors) > 0 {
-		return fmt.Errorf("hubforge: marking the pull request ready failed: %s", scrubText(out.Errors[0].Message))
+		return fmt.Errorf("hubforge: marking the pull request ready failed: %s", scrubText(out.Errors[0].Message, res.token))
 	}
 	return nil
 }

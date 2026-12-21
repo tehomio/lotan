@@ -152,8 +152,8 @@ type ManagedWorktree struct {
 // only the first call removes anything; later calls return the first result.
 func (m *ManagedWorktree) Close() error {
 	m.once.Do(func() {
+		defer m.unlock()
 		m.closeErr = m.cleanup()
-		m.unlock()
 	})
 	return m.closeErr
 }

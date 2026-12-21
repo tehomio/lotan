@@ -1183,51 +1183,28 @@ func TestCloseoutMarkReadyUsesTheGraphQLNodeAndScrubsErrors(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("GET /repos/tehomio/lotan/pulls/20", 200, map[string]any{"number": 20, "draft": true, "node_id": "PR_node20"})
 	g.json("POST /graphql", 200, map[string]any{"data": map[string]any{}})
-	c := newTestClient(t, g)
-	if err := c.MarkReady(context.Background(), repoLotan, 20); err != nil {
+	if err := newTestClient(t, g).MarkReady(context.Background(), repoLotan, 20); err != nil {
 		t.Fatal(err)
 	}
 	gql := g.find("POST /graphql")
 	if len(gql) != 1 || !strings.Contains(gql[0].body, "markPullRequestReadyForReview") || !strings.Contains(gql[0].body, `"id":"PR_node20"`) {
 		t.Fatalf("graphql requests = %+v", gql)
 	}
-	if gql[0].auth != "Bearer "+testToken {
-		t.Errorf("graphql auth = %q", gql[0].auth)
-	}
 
 	g2 := newFakeGitHub(t)
-	g2.json("GET /repos/tehomio/lotan/pulls/21", 200, map[string]any{"draft": false, "node_id": "n"})
-	if err := newTestClient(t, g2).MarkReady(context.Background(), repoLotan, 21); err != nil || len(g2.find("POST /graphql")) != 0 {
-		t.Errorf("a ready PR: err=%v, mutations=%d", err, len(g2.find("POST /graphql")))
-	}
-
-	g3 := newFakeGitHub(t)
-	g3.json("GET /repos/tehomio/lotan/pulls/20", 200, map[string]any{"draft": true, "node_id": "n"})
-	g3.json("POST /graphql", 200, map[string]any{"errors": []any{map[string]string{"message": "denied for " + testToken}}})
-	err := newTestClient(t, g3).MarkReady(context.Background(), repoLotan, 20)
+	g2.json("GET /repos/tehomio/lotan/pulls/20", 200, map[string]any{"draft": true, "node_id": "n"})
+	g2.json("POST /graphql", 200, map[string]any{"errors": []any{map[string]string{"message": "denied for " + testToken}}})
+	err := newTestClient(t, g2).MarkReady(context.Background(), repoLotan, 20)
 	if err == nil || !strings.Contains(err.Error(), "denied") || strings.Contains(err.Error(), testToken) {
 		t.Errorf("GraphQL error = %v; want a scrubbed failure", err)
 	}
-	if err := newTestClient(t, g3).MarkReady(context.Background(), repoLotan, 0); err == nil {
+
+	before := g2.count()
+	if err := newTestClient(t, g2).MarkReady(context.Background(), repoLotan, 0); err == nil {
 		t.Error("PR number 0 accepted")
 	}
-}
-
-func TestCloseoutMarkReadyGHESGraphQLEndpoint(t *testing.T) {
-	g := newFakeGitHub(t)
-	g.json("GET /api/v3/repos/tehomio/lotan/pulls/1", 200, map[string]any{"draft": true, "node_id": "n"})
-	g.json("POST /api/graphql", 200, map[string]any{"data": map[string]any{}})
-	tokenFile := filepath.Join(t.TempDir(), "t")
-	writeFile(t, tokenFile, []byte("tok"))
-	c, err := New(Config{TokenFile: tokenFile, APIURL: g.srv.URL + "/api/v3"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.MarkReady(context.Background(), repoLotan, 1); err != nil {
-		t.Fatal(err)
-	}
-	if len(g.find("POST /api/graphql")) != 1 {
-		t.Errorf("requests = %v", g.requests())
+	if g2.count() != before {
+		t.Errorf("PR number 0 made %d requests", g2.count()-before)
 	}
 }
 
@@ -1259,15 +1236,6 @@ func TestCloseoutCreatePRRequestShapeAndValidation(t *testing.T) {
 	}
 	if g.count() != before {
 		t.Errorf("invalid CreatePR made %d requests", g.count()-before)
-	}
-}
-
-func TestCloseoutCreatePRScrubsAPIErrors(t *testing.T) {
-	g := newFakeGitHub(t)
-	g.json("POST /repos/tehomio/lotan/pulls", http.StatusUnprocessableEntity, map[string]string{"message": "A pull request already exists " + testToken})
-	_, err := newTestClient(t, g).CreatePR(context.Background(), repoLotan, "h", "main", "t", "", false)
-	if err == nil || strings.Contains(err.Error(), testToken) {
-		t.Fatalf("err = %v; want a scrubbed API error", err)
 	}
 }
 

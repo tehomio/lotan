@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -477,37 +476,103 @@ func TestMirrorIgnoresAmbientGlobalGitConfig(t *testing.T) {
 // is never released fails the test instead of hanging the run.
 const acquireTimeout = 10 * time.Second
 
+// remoteRewriter stands in for the forge: it swaps the https remote URL for
+// the local upstream in every git argv, so the mirror syncs offline while the
+// session still sees an https origin and calls TokenFunc.
+type remoteRewriter struct {
+	inner    process.Runner
+	from, to string
+	// ran, when set, gets a non-blocking signal for every git command: git
+	// only runs once a session holds the repo lock.
+	ran chan<- struct{}
+}
+
+func (r remoteRewriter) Run(argv []string, opts process.Options) (process.CommandResult, error) {
+	if r.ran != nil {
+		select {
+		case r.ran <- struct{}{}:
+		default:
+		}
+	}
+	out := make([]string, len(argv))
+	for i, a := range argv {
+		if a == r.from {
+			a = r.to
+		}
+		out[i] = a
+	}
+	return r.inner.Run(out, opts)
+}
+
 func TestAcquireWorktreeHoldsTheRepoLockUntilClose(t *testing.T) {
-	_, _, repo := archiveUpstream(t)
-	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	upstream, _, repo := archiveUpstream(t)
+	const remote = "https://forge.example.com/acme/widget.git"
+	repo.GitRemoteURL = remote
+	// reached is signalled by TokenFunc, which runs right before the repo
+	// lock is taken in every session; ran is signalled by every git command.
+	reached := make(chan struct{}, 8)
+	ran := make(chan struct{}, 64)
+	mirrors := &Mirrors{
+		Dir:       filepath.Join(t.TempDir(), "mirrors"),
+		Runner:    remoteRewriter{inner: process.Default, from: remote, to: upstream, ran: ran},
+		TokenFunc: func(context.Context) (string, error) { reached <- struct{}{}; return "tok", nil },
+		// No credential helper: the rewritten remote is local, nothing to authenticate.
+		CredentialHelper: "!true",
+	}
 	first, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
 	if err != nil {
 		t.Fatal(err)
 	}
+	<-reached // first's own TokenFunc call
+	for drained := false; !drained; {
+		select {
+		case <-ran: // first's own git commands
+		default:
+			drained = true
+		}
+	}
 
-	var closed atomic.Bool
-	acquired := make(chan bool, 1)
+	acquired := make(chan *ManagedWorktree, 1)
+	failed := make(chan error, 1)
 	go func() {
 		w, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
 		if err != nil {
-			acquired <- false
+			failed <- err
 			return
 		}
-		// Only a lock released by first.Close can admit this acquire, and
-		// the closed flag is set before that Close.
-		acquired <- closed.Load()
-		_ = w.Close()
+		acquired <- w
 	}()
+	select {
+	case <-reached: // the second acquire is at the lock attempt
+	case err := <-failed:
+		t.Fatalf("second AcquireWorktree failed while first is open: %v", err)
+	case <-time.After(acquireTimeout):
+		t.Fatal("second AcquireWorktree never reached the lock")
+	}
+	// A second acquire that got past the lock would run git right away; it
+	// must not, and must not complete, while first is open. The bounded wait
+	// only detects a violation: a correct lock never signals here.
+	select {
+	case <-ran:
+		t.Fatal("second AcquireWorktree ran git while the first still holds the repo lock")
+	case w := <-acquired:
+		_ = w.Close()
+		t.Fatal("second AcquireWorktree got the mirror before the first Close")
+	case err := <-failed:
+		t.Fatalf("second AcquireWorktree failed while first is open: %v", err)
+	case <-time.After(2 * time.Second):
+	}
 
-	closed.Store(true)
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	select {
-	case ok := <-acquired:
-		if !ok {
-			t.Fatal("second AcquireWorktree got the mirror before the first Close")
+	case w := <-acquired:
+		if err := w.Close(); err != nil {
+			t.Fatalf("second Close: %v", err)
 		}
+	case err := <-failed:
+		t.Fatalf("second AcquireWorktree failed after the first Close: %v", err)
 	case <-time.After(acquireTimeout):
 		t.Fatal("second AcquireWorktree never acquired after the first Close")
 	}
