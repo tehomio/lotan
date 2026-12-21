@@ -2,6 +2,7 @@ package supervisorrun
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -64,12 +65,32 @@ func shellArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// promptQuestionTool returns the interactive question tool name for pc:
+// "ask_user_question" for pi and "ask_question" for agy. An explicit "pi" or
+// "agy" executable in pc.Command[0] overrides pc.Harness.
+func promptQuestionTool(pc PromptConfig) string {
+	if len(pc.Command) > 0 && pc.Command[0] != "" {
+		switch filepath.Base(pc.Command[0]) {
+		case config.SupervisorHarnessPi:
+			return "ask_user_question"
+		case config.SupervisorHarnessAgy:
+			return "ask_question"
+		}
+	}
+	if pc.Harness == config.SupervisorHarnessPi {
+		return "ask_user_question"
+	}
+	return "ask_question"
+}
+
 // BuildPromptText is the full instruction file of one prompt pane: it tells
 // the agent to put the question q, or the approval card a, to the operator
-// with its ask_user_question tool, then record the answer with exactly one
-// lotan command and exit. Every untrusted field is scrubbed to one bounded
-// line, so it cannot forge template lines, and the text is capped at 8 KiB.
+// with its ask_question (agy) or ask_user_question (pi) tool, then record the
+// answer with exactly one lotan command and exit. Every untrusted field is
+// scrubbed to one bounded line, so it cannot forge template lines, and the
+// text is capped at 8 KiB.
 func BuildPromptText(supervisorID string, pc PromptConfig, q *PendingQuestion, a *ApprovalRecord) string {
+	tool := promptQuestionTool(pc)
 	pc = pc.withDefaults()
 	f := func(s string) string { return promptField(s, maxPromptFieldBytes) }
 	prog := f(pc.Program)
@@ -77,7 +98,7 @@ func BuildPromptText(supervisorID string, pc PromptConfig, q *PendingQuestion, a
 	fmt.Fprintf(&head, "You are a lotan interactive prompt for supervisor %s.\n\n", f(supervisorID))
 	switch {
 	case q != nil:
-		head.WriteString("A lotan worker is waiting on the question below. Use the ask_user_question tool to put it to the operator: offer the numbered options, and also allow a free-text answer. If a supervisor escalation reason is shown below, include it so the operator knows why the supervisor escalated it.\n\n")
+		fmt.Fprintf(&head, "A lotan worker is waiting on the question below. Use the %s tool to put it to the operator: offer the numbered options, and also allow a free-text answer. If a supervisor escalation reason is shown below, include it so the operator knows why the supervisor escalated it.\n\n", tool)
 		repo := q.RepoRoot
 		if repo == "" {
 			repo = q.ClientID
@@ -112,10 +133,10 @@ func BuildPromptText(supervisorID string, pc PromptConfig, q *PendingQuestion, a
 	case a != nil:
 		fmt.Fprintf(&item, "Approval: %s\nKind: %s\nRepo: %s\nSummary: %s\n", f(a.ID), f(a.Kind), f(a.Repo), f(a.Summary))
 		if d, ok := deployDetails(a); ok {
-			head.WriteString("A lotan deploy approval card is waiting for a decision. Use the ask_user_question tool to present it to the operator with the choices approve and reject, and allow an optional note. Show the deploy context and the blast radius below before the choices; never hide a dangerous blast radius.\n\n")
+			fmt.Fprintf(&head, "A lotan deploy approval card is waiting for a decision. Use the %s tool to present it to the operator with the choices approve and reject, and allow an optional note. Show the deploy context and the blast radius below before the choices; never hide a dangerous blast radius.\n\n", tool)
 			writeDeployContext(&item, d)
 		} else {
-			head.WriteString("A lotan approval card is waiting for a decision. Use the ask_user_question tool to present it to the operator with the choices approve and reject, and allow an optional note. Show the details as the blast radius of approving.\n\n")
+			fmt.Fprintf(&head, "A lotan approval card is waiting for a decision. Use the %s tool to present it to the operator with the choices approve and reject, and allow an optional note. Show the details as the blast radius of approving.\n\n", tool)
 			fmt.Fprintf(&item, "Blast radius: %s\n", f(a.Details))
 		}
 		for _, verb := range []string{"approve", "reject"} {
