@@ -81,7 +81,7 @@ LOTAN_ITEST_LIVE_STRICT=1 mise run go:test:it:live  # fail on what is missing
 | --- | --- | --- |
 | `IT-LIVE-01` `bd`/Dolt hub dispatch | `dolt`, `bd` (run with an empty `HOME`: a version-manager shim with no version selected counts as missing) | required |
 | `IT-LIVE-02` pane contract | `tmux`; `hc` (herdr-core) for the second leg | `tmux` required; the `hc` leg always skips when absent |
-| `IT-LIVE-03` worker sandbox | `bwrap` on Linux, `sandbox-exec` on macOS | required for the host OS; skips on other OSes |
+| `IT-LIVE-03` worker sandbox | `bwrap`, `pasta` on Linux, `sandbox-exec` on macOS | required for the host OS; skips on other OSes |
 | `IT-LIVE-04` Postgres hub store | `LOTAN_TEST_POSTGRES_DSN=postgres://...` | required |
 
 Every journey runs privately. Each one has its own `HOME`, Dolt data directory,
