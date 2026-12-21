@@ -15,7 +15,7 @@
 # The runtime contract is a read-only root filesystem with no capabilities: the hub writes only to
 # its --workspace-dir and /tmp, which must be writable emptyDir (or tmpfs) mounts. HOME is unset
 # or "/" under that contract; the server handles that without writing to the image.
-FROM cgr.dev/chainguard/git:latest@sha256:c3f347056efe73f36e53e2975a4486e828c84eb32b06d5d1eafc8f79e0a8b52b
+FROM cgr.dev/chainguard/git:latest@sha256:527fdca220ddf1fb90d30986d64eac37c948154da4c6ab179c89f4e03a45ed4c
 COPY --chmod=0755 lotan-server /lotan-server
 USER 65532:65532
 # Listens on :7420 (all interfaces) by default; HTTP/1.1 and h2c (gRPC) share the one port.
