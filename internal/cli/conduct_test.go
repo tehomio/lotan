@@ -635,7 +635,7 @@ func TestConductRefusesResidueAndBadValues(t *testing.T) {
 		t.Fatalf("--max-ticks x exit = %d, want %d", got, exitUsage)
 	}
 	// pflag's InvalidValueError text names the flag and the bad value.
-	if want := "lotan: invalid argument \"x\" for \"--max-ticks\" flag: strconv.ParseInt: parsing \"x\": invalid syntax\n"; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
+	if want := "lotan: invalid argument \"x\" for \"--max-ticks\" flag: must be an integer\n"; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
 		t.Fatalf("--max-ticks x stdout=%q stderr=%q, want prefix %q", stdout.String(), stderr.String(), want)
 	}
 }
