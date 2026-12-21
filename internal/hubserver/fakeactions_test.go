@@ -146,35 +146,31 @@ type fakeUpdateBranchCall struct {
 // fakePullRequests is a forge with fixed open pull requests that records
 // every merge and branch update it is asked to make.
 type fakePullRequests struct {
-	mu          sync.Mutex
-	open        []supervisorforge.PRSummary
-	merged      []hubcloseout.MergeRequest
-	updated     []fakeUpdateBranchCall
-	updateErr   error
-	updateError func(number int, expectedHeadSHA string) error
-	// fullLists and summaryLists count ListOpenPRs and ListOpenPRSummaries.
-	fullLists, summaryLists int
+	mu        sync.Mutex
+	open      []supervisorforge.PRSummary
+	merged    []hubcloseout.MergeRequest
+	updated   []fakeUpdateBranchCall
+	updateErr error
 }
 
 func (f *fakePullRequests) ListOpenPRs(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.fullLists++
 	return slices.Clone(f.open), nil
 }
 
-// ListOpenPRSummaries is the lightweight list the release-train route prefers.
+// ListOpenPRSummaries returns open PRs without per-PR detail (Mergeable,
+// MergeStateStatus and ChecksState cleared), matching *hubforge.PullRequestsAdapter.
 func (f *fakePullRequests) ListOpenPRSummaries(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.summaryLists++
-	return slices.Clone(f.open), nil
-}
-
-func (f *fakePullRequests) listCalls() (full, summary int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.fullLists, f.summaryLists
+	out := slices.Clone(f.open)
+	for i := range out {
+		out[i].Mergeable = ""
+		out[i].MergeStateStatus = ""
+		out[i].ChecksState = ""
+	}
+	return out, nil
 }
 
 // hangingPullRequests is a forge whose lookups block until their context ends.
@@ -212,9 +208,6 @@ func (f *fakePullRequests) UpdateBranch(_ context.Context, _ hubstore.Repo, numb
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.updated = append(f.updated, fakeUpdateBranchCall{Number: number, ExpectedHeadSHA: expectedHeadSHA})
-	if f.updateError != nil {
-		return f.updateError(number, expectedHeadSHA)
-	}
 	return f.updateErr
 }
 

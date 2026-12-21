@@ -103,8 +103,8 @@ type PullRequests interface {
 
 // OpenPRSummaryLister is an optional PullRequests capability: it lists open
 // pull requests from the forge's list endpoint alone, leaving Mergeable,
-// MergeStateStatus and ChecksState empty. The release-train route uses it
-// (when implemented) because it classifies by Title and Labels only.
+// MergeStateStatus and ChecksState empty. Callers that only need list-level
+// fields (Title, Labels, refs) can use it to avoid per-PR detail requests;
 // *hubforge.PullRequestsAdapter implements it.
 type OpenPRSummaryLister interface {
 	ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error)

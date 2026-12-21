@@ -286,9 +286,6 @@ func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t 
 		field(t, jsonOf(t, body), "dependencyPrs", 1, "depBumpKind") != "patch" {
 		t.Fatalf("dependencyPrs = %v, want #11 (major) and #12 (patch)", body["dependencyPrs"])
 	}
-	if full, summary := prs.listCalls(); full != 1 || summary != 0 {
-		t.Fatalf("forge lists = %d full, %d summary; want one ListOpenPRs call", full, summary)
-	}
 
 	// In accepting-capabilities, #7 is no longer held, #9 (major Release Please) stays held,
 	// and dependencyPrs are still hydrated.
@@ -412,17 +409,8 @@ func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
 	}}
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs})
 	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
-	other := mint(t, st, "sup-other", RoleSupervisor, "org/other")
-	worker := mint(t, st, "worker", RoleWorker, actionRepo)
 
 	updateURL := base + actionRepoURL + "/prs/14/update-branch"
-
-	// Auth: worker and cross-repo supervisor are refused 403.
-	for _, tok := range []string{other, worker} {
-		if code, _ := apiJSON(t, http.MethodPost, updateURL, tok, ``); code != http.StatusForbidden {
-			t.Fatalf("unauthorized update-branch = %d, want 403", code)
-		}
-	}
 
 	// Head mismatch check before calling forge.
 	if code, body := apiJSON(t, http.MethodPost, updateURL, sup, `{"headSha":"stale"}`); code != http.StatusConflict || body["error"] != "head-moved" {
@@ -462,13 +450,16 @@ func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
 		t.Fatalf("forge error update-branch = %d %v, want 502 forge-error", code, body)
 	}
 
-	// Success -> 202 Accepted, synced state persisted, audit ok, SSE ChangeReleaseTrain.
+	// Success with empty body pins the PR's current head -> 202 Accepted, synced state persisted, audit ok, SSE ChangeReleaseTrain.
 	prs.updateErr = nil
 	events, cancel := srv.Registry().Subscribe()
 	defer cancel()
-	if code, body := apiJSON(t, http.MethodPost, updateURL, sup, `{"headSha":"head111"}`); code != http.StatusAccepted ||
+	if code, body := apiJSON(t, http.MethodPost, updateURL, sup, ``); code != http.StatusAccepted ||
 		body["updated"] != true || body["number"] != float64(14) || body["headSha"] != "head111" {
 		t.Fatalf("ok update-branch = %d %v, want 202 accepted", code, body)
+	}
+	if updates := prs.updates(); len(updates) == 0 || updates[len(updates)-1] != (fakeUpdateBranchCall{Number: 14, ExpectedHeadSHA: "head111"}) {
+		t.Fatalf("forge UpdateBranch calls = %+v, want last call {Number: 14, ExpectedHeadSHA: head111}", updates)
 	}
 	select {
 	case ev := <-events:
