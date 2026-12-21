@@ -415,7 +415,7 @@ func TestBlockCloseNoteWrites(t *testing.T) {
 		if err := c.Block("b-1", "circuit open"); err != nil {
 			t.Fatal(err)
 		}
-		if len(f.sent("SET status = 'blocked'")) != 1 || f.sent("SET notes")[0].args[0] != "circuit open" || len(f.sent("DOLT_COMMIT")) != 1 {
+		if len(f.sent("SET status = 'blocked', assignee = ''")) != 1 || f.sent("SET notes")[0].args[0] != "circuit open" || len(f.sent("DOLT_COMMIT")) != 1 {
 			t.Errorf("events = %v", f.events())
 		}
 	})

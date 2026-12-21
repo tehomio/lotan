@@ -100,10 +100,10 @@ func TestOperatorControlledBeadIDsFollowASeparator(t *testing.T) {
 		{name: "claim", want: []string{"bd", "update", "--claim", "--", id}, call: func(cli *CLI) error {
 			return cli.Claim(id)
 		}},
-		{name: "release", want: []string{"bd", "update", "--status", "open", "--", id}, call: func(cli *CLI) error {
+		{name: "release", want: []string{"bd", "update", "--status", "open", "--assignee", "", "--", id}, call: func(cli *CLI) error {
 			return cli.Release(id, "")
 		}},
-		{name: "block", want: []string{"bd", "update", "--status", "blocked", "--", id}, call: func(cli *CLI) error {
+		{name: "block", want: []string{"bd", "update", "--status", "blocked", "--assignee", "", "--", id}, call: func(cli *CLI) error {
 			return cli.Block(id, "")
 		}},
 	}
@@ -156,7 +156,7 @@ func TestBlockWithAReasonNotesThenMarksBlockedInOrder(t *testing.T) {
 
 	want := [][]string{
 		{"bd", "note", "--", "tevel-x", "why"},
-		{"bd", "update", "--status", "blocked", "--", "tevel-x"},
+		{"bd", "update", "--status", "blocked", "--assignee", "", "--", "tevel-x"},
 	}
 	if !reflect.DeepEqual(runner.Calls, want) {
 		t.Errorf("Calls = %v, want %v", runner.Calls, want)
@@ -215,7 +215,7 @@ func TestReleaseWithLeadingHyphenReasonNotesThenUpdatesSafely(t *testing.T) {
 
 	want := [][]string{
 		{"bd", "note", "--", "tevel-x", "-why"},
-		{"bd", "update", "--status", "open", "--", "tevel-x"},
+		{"bd", "update", "--status", "open", "--assignee", "", "--", "tevel-x"},
 	}
 	if !reflect.DeepEqual(runner.Calls, want) {
 		t.Errorf("Calls = %v, want %v", runner.Calls, want)

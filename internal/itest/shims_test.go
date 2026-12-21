@@ -425,7 +425,7 @@ func bdShim(s *shimIO) int {
 		if len(s.args) == 0 {
 			return s.unsupported()
 		}
-		flags, pos := splitArgv(s.args[1:], "status", "reason", "limit", "format", "closed-after", "title", "type", "priority", "actor")
+		flags, pos := splitArgv(s.args[1:], "status", "reason", "limit", "format", "closed-after", "title", "type", "priority", "actor", "assignee")
 		switch s.args[0] {
 		case "ready":
 			out := []BdBead{}
@@ -573,6 +573,9 @@ func (st *BdState) update(s *shimIO, flags map[string]string, pos []string) int 
 	case flags["status"] != "":
 		b.Status = flags["status"]
 		if b.Status == beads.StatusOpen {
+			b.Assignee = ""
+		}
+		if assignee, ok := flags["assignee"]; ok && assignee == "" {
 			b.Assignee = ""
 		}
 	case flags["metadata"] != "":

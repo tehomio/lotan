@@ -70,6 +70,8 @@ if args and args[0] == "update":
             sys.stderr.write(f"held by {bead['assignee']!r}, actor is {actor!r}\n")
             sys.exit(1)
         bead["status"] = args[idx + 1]
+        if "--assignee" in args:
+            bead["assignee"] = args[args.index("--assignee") + 1]
     state_path.write_text(json.dumps(state))
     sys.exit(0)
 if args and args[0] == "close":
@@ -93,7 +95,7 @@ sys.exit(2)
 		if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(repo, ".agents", "scheduler.toml"), []byte("[tracker]\nshape = \"local\"\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(repo, ".agents", "lotan.toml"), []byte("[tracker]\nshape = \"local\"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		binDir = filepath.Join(tmp, "bin")
@@ -117,11 +119,12 @@ sys.exit(2)
 	run := func(t *testing.T, repo, binDir, statePath string, extraEnv []string, args ...string) (int, string) {
 		t.Helper()
 		cmd := exec.Command(python, append([]string{script, "--repo", repo}, args...)...)
-		// Isolate PATH so shachar is not found and fake bd is used.
+		// Isolate PATH so lotan is not found and fake bd is used.
 		env := []string{
 			"PATH=" + binDir + string(os.PathListSeparator) + "/usr/bin:/bin",
 			"FAKE_BD_STATE=" + statePath,
 			"TEVEL_SHACHAR_BIN=",
+			"LOTAN_BIN=",
 		}
 		cmd.Env = append(env, extraEnv...)
 		out, err := cmd.CombinedOutput()
@@ -184,6 +187,157 @@ sys.exit(2)
 		code, out := run(t, repo, binDir, statePath, nil, "close", "--bead", "lotan-h3")
 		if code != 4 || !strings.Contains(out, "close-failed") {
 			t.Fatalf("standalone close = exit %d:\n%s\nwant exit 4 close-failed", code, out)
+		}
+	})
+
+	// fakeLotan records its argv to $FAKE_LOTAN_LOG and reports a durable commit.
+	const fakeLotan = `#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_LOTAN_LOG"], "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+print(json.dumps({"durable": True, "reason": ""}))
+`
+	installLotan := func(t *testing.T, dir, name string) string {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(fakeLotan), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	readBead := func(t *testing.T, statePath, id string) (status, assignee string) {
+		t.Helper()
+		raw, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st struct {
+			Beads map[string]struct {
+				Status   string `json:"status"`
+				Assignee string `json:"assignee"`
+			} `json:"beads"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st.Beads[id].Status, st.Beads[id].Assignee
+	}
+	heldBead := func(id, assignee string) map[string]map[string]any {
+		return map[string]map[string]any{
+			id: {"id": id, "status": "in_progress", "assignee": assignee, "labels": []string{}},
+		}
+	}
+
+	t.Run("replicate invokes lotan tracker commit via LOTAN_BIN or PATH", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			// install places the fake binary and returns the extra env.
+			install func(t *testing.T, binDir, logPath string) []string
+		}{
+			{"LOTAN_BIN override", func(t *testing.T, binDir, logPath string) []string {
+				bin := installLotan(t, filepath.Join(filepath.Dir(binDir), "elsewhere"), "custom-lotan")
+				return []string{"LOTAN_BIN=" + bin, "FAKE_LOTAN_LOG=" + logPath}
+			}},
+			{"lotan on PATH", func(t *testing.T, binDir, logPath string) []string {
+				installLotan(t, binDir, "lotan")
+				return []string{"FAKE_LOTAN_LOG=" + logPath}
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repo, binDir, statePath := setup(t, heldBead("lotan-l1", "aaron"))
+				logPath := filepath.Join(filepath.Dir(statePath), "lotan.log")
+				env := tc.install(t, binDir, logPath)
+				code, out := run(t, repo, binDir, statePath, env, "claim", "--bead", "lotan-l1")
+				if code != 0 {
+					t.Fatalf("claim exited %d:\n%s", code, out)
+				}
+				logged, err := os.ReadFile(logPath)
+				if err != nil {
+					t.Fatalf("fake lotan was not invoked: %v\n%s", err, out)
+				}
+				if got := string(logged); !strings.HasPrefix(got, "tracker commit --repo ") || !strings.Contains(got, "--bead lotan-l1") {
+					t.Fatalf("lotan argv = %q, want tracker commit ... --bead lotan-l1", got)
+				}
+			})
+		}
+	})
+
+	t.Run("without a lotan binary the probe reads lotan.toml, then legacy scheduler.toml", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			rename   string // policy file to rename lotan.toml to; "" keeps it, "-" removes it
+			wantCode int
+			wantText string
+		}{
+			{"lotan.toml", "", 0, `"replicated": true`},
+			{"legacy scheduler.toml", "scheduler.toml", 0, `"replicated": true`},
+			{"no policy file", "-", 2, "identity-missing"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repo, binDir, statePath := setup(t, heldBead("lotan-p1", "aaron"))
+				agents := filepath.Join(repo, ".agents")
+				switch tc.rename {
+				case "":
+				case "-":
+					if err := os.Remove(filepath.Join(agents, "lotan.toml")); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					if err := os.Rename(filepath.Join(agents, "lotan.toml"), filepath.Join(agents, tc.rename)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				code, out := run(t, repo, binDir, statePath, nil, "claim", "--bead", "lotan-p1")
+				if code != tc.wantCode || !strings.Contains(out, tc.wantText) {
+					t.Fatalf("claim = exit %d:\n%s\nwant exit %d containing %q", code, out, tc.wantCode, tc.wantText)
+				}
+			})
+		}
+	})
+
+	t.Run("hub lease actor applies only to the leased bead", func(t *testing.T) {
+		leaseFor := func(run string) []string {
+			return []string{"LOTAN_HUB_LEASE=lease-3", "LOTAN_RUN=" + run}
+		}
+		repo, binDir, statePath := setup(t, heldBead("lotan-g1", "lotan-hub"))
+		code, out := run(t, repo, binDir, statePath, leaseFor("lotan-other"), "close", "--bead", "lotan-g1")
+		if code != 4 || !strings.Contains(out, "close-failed") {
+			t.Fatalf("close under another bead's lease = exit %d:\n%s\nwant exit 4 close-failed", code, out)
+		}
+		if code, out := run(t, repo, binDir, statePath, leaseFor("lotan-g1"), "close", "--bead", "lotan-g1"); code != 0 {
+			t.Fatalf("close under its own lease exited %d:\n%s", code, out)
+		}
+		if status, _ := readBead(t, statePath, "lotan-g1"); status != "closed" {
+			t.Fatalf("lotan-g1 status = %q, want closed", status)
+		}
+	})
+
+	t.Run("release to open clears the assignee", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			assignee string
+			env      []string
+		}{
+			{"local assignee", "aaron", nil},
+			{"hub assignee", "lotan-hub", []string{"LOTAN_HUB_LEASE=lease-4", "BEADS_ACTOR=lotan-hub"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repo, binDir, statePath := setup(t, heldBead("lotan-r1", tc.assignee))
+				note := filepath.Join(t.TempDir(), "note.md")
+				if err := os.WriteFile(note, []byte("handing back\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				code, out := run(t, repo, binDir, statePath, tc.env, "release", "--bead", "lotan-r1", "--status", "open", "--note-file", note)
+				if code != 0 {
+					t.Fatalf("release exited %d:\n%s", code, out)
+				}
+				if status, assignee := readBead(t, statePath, "lotan-r1"); status != "open" || assignee != "" {
+					t.Fatalf("after release status=%q assignee=%q, want open and empty", status, assignee)
+				}
+			})
 		}
 	})
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claim, release, close, and replicate workflow beads via `shachar tracker commit`."""
+"""Claim, release, close, and replicate workflow beads via `lotan tracker commit`."""
 
 from __future__ import annotations
 
@@ -20,7 +20,8 @@ SERVER_MODE, EMBEDDED_MODE = "external", "embedded"
 HALT_LABEL = "claim-replication-halted"
 HUB_LEASE_ENV = "LOTAN_HUB_LEASE"
 HUB_ACTOR = "lotan-hub"
-COMMITTED_POLICY = Path(".agents") / "scheduler.toml"
+COMMITTED_POLICY = Path(".agents") / "lotan.toml"
+LEGACY_COMMITTED_POLICY = Path(".agents") / "scheduler.toml"
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 RELEASE_STATUSES = ("open", "blocked", "in_progress")
 WORKFLOWS = ("build", "deploy", "research")
@@ -107,16 +108,22 @@ def _show(repo: Path, bead: str) -> dict[str, Any]:
     return records[0]
 
 
-def _hub_lease_actor() -> str:
-    """Return the hub lease actor when running inside a hub-leased worker pane."""
+def _hub_lease_actor(bead: str) -> str:
+    """Return the hub lease actor when this pane is hub-leased for `bead`.
+
+    A leased pane (LOTAN_HUB_LEASE set) may only act as the hub against the bead it
+    leased (LOTAN_RUN == bead, or LOTAN_RUN unset), never another bead.
+    """
     if not os.environ.get(HUB_LEASE_ENV, "").strip():
+        return ""
+    if (run := os.environ.get("LOTAN_RUN", "").strip()) and run != bead:
         return ""
     return os.environ.get("BEADS_ACTOR", "").strip() or HUB_ACTOR
 
 
-def _actor(repo: Path) -> str:
+def _actor(repo: Path, bead: str) -> str:
     """Resolve actor: hub lease -> `bd config get actor` -> $BEADS_ACTOR -> git user.name -> $USER."""
-    if hub_actor := _hub_lease_actor():
+    if hub_actor := _hub_lease_actor(bead):
         return hub_actor
     cfg = _bd(repo, "config", "get", "actor", "--json")
     parsed = _parse_json(cfg.stdout) if cfg.returncode == 0 else None
@@ -135,12 +142,15 @@ def _actor(repo: Path) -> str:
 
 
 def _verify_probe(repo: Path, rep: Replication) -> Replication:
-    """When `shachar` is missing/too old, verify `bd dolt status` against `[tracker]`."""
+    """When `lotan` is missing/too old, verify `bd dolt status` against `[tracker]`."""
     unavailable = rep.reason
+    policy = COMMITTED_POLICY
+    if not (repo / policy).exists() and (repo / LEGACY_COMMITTED_POLICY).exists():
+        policy = LEGACY_COMMITTED_POLICY
     try:
-        tbl = tomllib.loads((repo / COMMITTED_POLICY).read_bytes().decode("utf-8")).get("tracker")
+        tbl = tomllib.loads((repo / policy).read_bytes().decode("utf-8")).get("tracker")
     except FileNotFoundError:
-        rep.reason, rep.failure = "identity-missing", f"{unavailable}: no {COMMITTED_POLICY}"
+        rep.reason, rep.failure = "identity-missing", f"{unavailable}: no {policy}"
         return rep
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         rep.reason, rep.failure = "identity-invalid", f"{unavailable}: {exc}"
@@ -185,10 +195,15 @@ def _verify_probe(repo: Path, rep: Replication) -> Replication:
 
 def replicate(repo: Path, message: str, point: str, bead: str = "") -> Replication:
     rep = Replication(replicated=False)
-    override = os.environ.get("TEVEL_SHACHAR_BIN", "")
-    binary = override if override and os.path.isabs(override) else (shutil.which("shachar") or "")
+    binary = ""
+    for name in ("LOTAN_BIN", "TEVEL_SHACHAR_BIN"):
+        override = os.environ.get(name, "")
+        if override and os.path.isabs(override):
+            binary = override
+            break
+    binary = binary or shutil.which("lotan") or shutil.which("shachar") or ""
     if not binary:
-        rep.reason = "shachar-unavailable"
+        rep.reason = "lotan-unavailable"
         return _verify_probe(repo, rep)
     argv = [
         binary,
@@ -207,7 +222,7 @@ def replicate(repo: Path, message: str, point: str, bead: str = "") -> Replicati
     rep.attempts.append(ran.describe())
     parsed = _parse_json(ran.stdout)
     if not isinstance(parsed, dict) or not isinstance(parsed.get("durable"), bool):
-        rep.reason = "shachar-too-old"
+        rep.reason = "lotan-too-old"
         return _verify_probe(repo, rep)
     rep.replicated = parsed["durable"]
     rep.reason = str(parsed.get("reason", ""))
@@ -293,7 +308,7 @@ def claim(repo: Path, bead: str, workflow: str | None = None) -> tuple[int, dict
     before = _show(repo, bead)
     if HALT_LABEL in list(before.get("labels") or []):
         raise Refusal("prior-replication-halt", f"{bead} carries {HALT_LABEL}", EXIT_PRIOR_HALT)
-    actor = _actor(repo)
+    actor = _actor(repo, bead)
     held_other = before.get("status") == "in_progress" and before.get("assignee") not in {
         None,
         "",
@@ -325,8 +340,8 @@ def release(repo: Path, bead: str, status: str, note_file: Path) -> tuple[int, d
     _add_note(repo, bead, note_file)
     reread: dict[str, Any] = {}
     if status != "in_progress":
-        args = ["update", bead, "--status", status]
-        if hub_actor := _hub_lease_actor():
+        args = ["update", bead, "--status", status, "--assignee", ""]
+        if hub_actor := _hub_lease_actor(bead):
             args.append(f"--actor={hub_actor}")
         reread = _write_or_reread(repo, args, bead, status, "status-failed")
     rep = replicate(repo, f"release {bead} ({status})", "handoff", bead)
@@ -339,7 +354,7 @@ def close(repo: Path, bead: str, reason: str, note_file: Path | None = None) -> 
     if note_file is not None:
         _add_note(repo, bead, note_file)
     args = ["close", bead]
-    if hub_actor := _hub_lease_actor():
+    if hub_actor := _hub_lease_actor(bead):
         args.append(f"--actor={hub_actor}")
     if reason:
         args += ["--reason", reason]

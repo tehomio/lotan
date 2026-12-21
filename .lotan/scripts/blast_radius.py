@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -34,9 +35,12 @@ class Rules:
 
 def _shachar_json(repo: Path, *args: str) -> dict[str, object]:
     """Parsed `shachar --repo <repo> --json ...` output, or {} on any failure."""
+    cli = shutil.which("lotan") or shutil.which("shachar")
+    if not cli:
+        return {}
     try:
         proc = subprocess.run(
-            ["shachar", "--repo", str(repo), *args],
+            [cli, "--repo", str(repo), *args],
             check=False,
             capture_output=True,
             text=True,
