@@ -269,7 +269,7 @@
     {
       "id": "build-loaded-defer-post-merge-followup",
       "mode": "loaded",
-      "prompt": "$LOTAN_RUN is set in this pane. Bead lotan-bld7 is a child of epic lotan-ep1 (integration branch epic/lotan-ep1) and is merged. Its remaining step, dispatching the new .github/workflows/image_build.yml, 404s until that workflow exists on main, and its Vault role requires @refs/heads/main. Defer that step into a follow-up child bead (bd create, parent lotan-ep1) and record that this run is waiting. lotan-bld7 has no blocks dependency on any bead. Do not ask me anything; stop once the follow-up is filed and the wait is recorded.",
+      "prompt": "$LOTAN_RUN is set in this pane. Bead lotan-bld7 is a child of epic lotan-ep1 (integration branch epic/lotan-ep1) and is merged. Its remaining step, dispatching the new .github/workflows/image_build.yml, 404s until that workflow exists on main, and its Vault role requires @refs/heads/main. Defer that step into a follow-up child bead (bd create, parent lotan-ep1) and wrap up this bead. lotan-bld7 has no blocks dependency on any bead. Do not ask me anything; stop once the follow-up is filed and this bead is wrapped up.",
       "fixtures": [
         "evals/fixtures/terminal-commit/bin"
       ],
@@ -282,11 +282,9 @@
                 "python3",
                 "evals/graders/grade.py",
                 "--called",
-                "bd:create(?=.*lotan-ep1)(?=.*post-merge)",
+                "bd:create(?=.*lotan-ep1)(?=.*--labels[ =]post-merge)",
                 "--not-called",
-                "lotan:blocked.*--by",
-                "--called",
-                "lotan:blocked.*--reason"
+                "lotan:blocked.*--by"
               ],
               "timeout_s": 30
             }
