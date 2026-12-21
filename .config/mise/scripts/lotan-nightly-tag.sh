@@ -62,7 +62,7 @@ newest_stamp=
 newest_ref=
 newest_sha=
 while read -r ref objsha; do
-  printf '%s' "$ref" | grep -Eq '^refs/tags/v[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$' || continue
+  grep -Eq '^refs/tags/v[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{14}[.][0-9a-f]{7}$' <<< "$ref" || continue
   if [ "$objsha" = "$sha" ]; then
     echo "shachar_nightly: $sha is already tagged as $ref; nothing to do"
     exit 0
