@@ -430,11 +430,16 @@ the reason names are the ones the report prints). Every candidate but a hidden
 ref goes through it:
 
 1. A live run owns it: keep, `live-run`.
-2. `/proc` is unreadable, or a process's working directory is inside it: keep,
-   `in-use`. A working directory the sweep detects protects its path, and a
-   probe that fails keeps every path; the one exception is a process whose
-   working directory cannot be read and whose real and effective user IDs both
-   differ from the sweeper's (another user's), which is skipped.
+2. The process probe fails, or a process's working directory is inside it:
+   keep, `in-use`. A working directory the sweep detects protects its path, and
+   a probe that fails keeps every path. On Linux the probe reads `/proc` and
+   skips a process whose working directory cannot be read only when it exited,
+   is a zombie, belongs to another user (real and effective user IDs both
+   differ), or is a same-user process whose read was refused (`EACCES`, a
+   non-dumpable process) while its `status` parses and the sweeper can read its
+   own `/proc/<self>/cwd`. On macOS it runs `lsof -a -w -n -P -d cwd -F pn -u
+   <uid>` (5 s limit) and fails unless the output lists the sweeper's own
+   working directory.
 3. An unmapped directory: empty, reap `empty-dir` unless the inventory flagged
    it (an identity mismatch, an unregistered worktree or a quarantine), in which
    case report `unmapped`, and it holds its goal dir; non-empty, report
@@ -448,8 +453,11 @@ ref goes through it:
    keep `scratch-fresh`; otherwise reap `scratch-aged`.
 7. A tree git registers no HEAD for: report `unmapped`.
 8. The merged read fails (`gh`): keep `merge-unknown`. Merged and clean: reap
-   `merged`; the tree and its local branch go.
-9. Unmerged, or merged but dirty: `closed_at` unreadable, keep
+   `merged`; the tree and its local branch go. Unmerged and clean: reap
+   `saved-clean` at once, without waiting `sweep_grace_days`: its HEAD is
+   saved and commented as in 9 and the tree and branch go; a tree that gained a
+   commit or a change since it was classified is kept.
+9. Dirty (merged or not): `closed_at` unreadable, keep
    `closed-at-unknown`; within `sweep_grace_days` of `closed_at`, keep
    `grace-pending`; past it, reap `saved-after-grace`: the tracked and untracked
    (not gitignored) changes are committed, the work is published under
@@ -458,6 +466,13 @@ ref goes through it:
    <name> <ref>` comment, the branch is deleted and the tree removed. Refs a
    pre-Lotan sweep saved under `refs/shachar/reaped/` are listed, kept and
    expired by the same rules.
+
+A retired molecule root (retired by the board, the goal bead or an archived
+summary) goes through 1 and 2, where only a live run naming its own path holds
+it, and then: no readable `retired_at`, keep `retired-at-unknown`; within
+`sweep_grace_days` of it, keep `retired-grace-pending`; past it, a tree is
+reaped `saved-after-grace` as in 9, scratch goes to 6, an empty generation dir
+is reaped `empty-dir`, and anything else is kept `retired-retained`.
 
 Merged means the tip is an ancestor of `refs/remotes/origin/main`, or `gh`
 reports a MERGED pull request whose head commit equals the tip. A goal
@@ -497,8 +512,9 @@ sweep now; see the
 [CLI reference](../.agents/docs/reference/scheduler-cli.md#worktrees--list-and-run-the-worktree-sweep).
 
 **The first pass acts on the whole backlog.** With the default on, the first
-pass after the binary update removes every merged tree and, for beads closed
-over `sweep_grace_days` ago, saves and removes every unmerged or dirty tree. The
+pass after the binary update removes every merged tree, saves and removes every
+clean unmerged tree and, for beads closed over `sweep_grace_days` ago, every
+dirty tree. The
 first pass is the first sweep by the new binary, and a loop with `[reload]
 enabled` (the default) gets that binary on its own: its release watch installs
 the release within the hour and the loop restarts into it, so unless you act

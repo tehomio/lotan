@@ -883,3 +883,50 @@ func TestApplyNeedsConfigStoreAndBeads(t *testing.T) {
 		t.Errorf("Apply error = %v, want errIncomplete", err)
 	}
 }
+
+func TestApplySavesCommentsAndRemovesACleanUnmergedTreeAtOnce(t *testing.T) {
+	f := newSweepFixture(t)
+	tree := f.tree(t, "clean", "tevel-clean", "main", true)
+	head := commit(t, tree, "work.txt")
+	f.closeBead("tevel-clean", time.Hour) // well inside sweep_grace_days
+
+	e := wantOutcome(t, f.apply(t), tree, OutcomeRemoved)
+	ref := hiddenRefPrefix + "sched/clean"
+	if e.Reason != ReasonSavedClean || e.SavedRef != ref || e.SavedHash != head || refAt(t, f.repo, ref) != head {
+		t.Fatalf("entry %+v; %s at %q, want %s", e, ref, refAt(t, f.repo, ref), head)
+	}
+	comments := f.beads.Comments["tevel-clean"]
+	if len(comments) != 1 || !strings.Contains(comments[0], head) || !strings.Contains(comments[0], ref) {
+		t.Errorf("comments %q; want one naming %s and %s", comments, head, ref)
+	}
+	if !absent(tree) || registered(t, f.repo, tree) || refAt(t, f.repo, "refs/heads/sched/clean") != "" {
+		t.Errorf("tree or branch left behind")
+	}
+}
+
+func TestApplyKeepsACleanUnmergedTreeThatGainsWorkAfterClassification(t *testing.T) {
+	f := newSweepFixture(t)
+	tree := f.tree(t, "clean", "tevel-clean", "main", true)
+	commit(t, tree, "work.txt")
+	f.closeBead("tevel-clean", time.Hour)
+	q := filepath.Join(f.root, quarantinePrefix+"lotan-clean")
+
+	wrote := false
+	runner := hookRunner{inner: f.runner, before: func(argv []string) (process.CommandResult, bool) {
+		if !wrote && gitSub(argv, "rev-parse", "HEAD") && argv[2] == q {
+			wrote = true
+			writeFile(t, filepath.Join(q, "late.txt"), "late\n")
+		}
+		return process.CommandResult{}, false
+	}}
+	e := wantOutcome(t, f.applyWith(t, runner, f.beads), tree, OutcomeKept)
+	if !wrote || absent(tree) || !registered(t, f.repo, tree) {
+		t.Fatalf("tree not kept in place: wrote=%t entry=%+v", wrote, e)
+	}
+	if ref := refAt(t, f.repo, hiddenRefPrefix+"sched/clean"); ref != "" {
+		t.Errorf("work saved under a hidden ref at %s although the tree was kept", ref)
+	}
+	if len(f.beads.Comments) != 0 {
+		t.Errorf("commented: %v", f.beads.Comments)
+	}
+}

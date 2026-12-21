@@ -1,6 +1,8 @@
 package worktreesweep
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,48 +12,80 @@ import (
 	"strings"
 )
 
+// liveProcRoot is the real process directory. A probe pointed anywhere else
+// is a test override and always reads the /proc layout.
+const liveProcRoot = "/proc"
+
 // procRoot is the directory the probe reads process state from. It is a
 // variable so tests can point it at a fake tree.
-var procRoot = "/proc"
+var procRoot = liveProcRoot
 
-// busyPaths returns the set of working directories of the running processes,
-// read from the <procRoot>/<pid>/cwd symlink of every numeric entry.
-//
-// A cwd that cannot be read is skipped only when the process is provably not
-// a threat to a tree: its status file is gone (it exited), its State is Z
-// (a zombie holds no cwd), or both its real and effective uid differ from
-// ours (another user's process). Everything else, including a status that
-// cannot be read or parsed and a same-uid process whose cwd fails, is an
-// error, so the caller can treat the whole probe as "every tree in use".
-// The uids come from the status file's Uid: line, never from the ownership of
-// the /proc entry, which a non-dumpable process of the same user shows as root.
+// readlinkCwd reads one <root>/<pid>/cwd link. It is a variable so tests can
+// inject the permission failure a non-dumpable process returns, which a
+// fixture cannot produce when the tests run as root.
+var readlinkCwd = os.Readlink
+
+// busyPaths returns the set of working directories of the running processes
+// on this platform (see busyPathsAt in the per-platform files).
 func busyPaths() (map[string]bool, error) {
 	return busyPathsAt(procRoot)
 }
 
-func busyPathsAt(root string) (map[string]bool, error) {
+// procScan configures scanProc. selfCheck, when set, lets a same-uid
+// process whose cwd fails with a permission error be skipped, but only once
+// selfCheck succeeds: it proves the probe can read its own cwd, so the
+// failure is that one process's (non-dumpable or confined), not a broken
+// /proc. A nil selfCheck keeps every such failure fatal.
+type procScan struct {
+	selfCheck func() error
+}
+
+// scanProc reads the <root>/<pid>/cwd symlink of every numeric entry.
+//
+// A cwd that cannot be read is skipped only when the process is provably not
+// a threat to a tree: its status file is gone (it exited), its State is Z
+// (a zombie holds no cwd), both its real and effective uid differ from ours
+// (another user's process), or — with a selfCheck that passes — the cwd
+// read failed with a permission error while its status parses. Everything
+// else, including a status that cannot be read or parsed and a same-uid
+// process whose cwd is missing, is an error, so the caller can treat the
+// whole probe as "every tree in use". The uids come from the status file's
+// Uid: line, never from the ownership of the /proc entry, which a
+// non-dumpable process of the same user shows as root.
+func scanProc(root string, scan procScan) (map[string]bool, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", root, err)
 	}
 	self := os.Getuid()
 	busy := make(map[string]bool)
+	var selfErr error
+	selfChecked := false
 	for _, entry := range entries {
 		pid := entry.Name()
 		if !isPid(pid) {
 			continue
 		}
-		cwd, err := os.Readlink(filepath.Join(root, pid, "cwd"))
+		cwd, err := readlinkCwd(filepath.Join(root, pid, "cwd"))
 		if err == nil {
 			busy[filepath.Clean(cwd)] = true
 			continue
 		}
-		skip, probeErr := skippable(root, pid, self)
+		info, probeErr := readStatus(root, pid)
 		if probeErr != nil {
 			return nil, fmt.Errorf("pid %s: cwd unreadable (%v): %w", pid, err, probeErr)
 		}
-		if !skip {
+		if info.skip(self) {
+			continue
+		}
+		if !errors.Is(err, fs.ErrPermission) || scan.selfCheck == nil {
 			return nil, fmt.Errorf("pid %s: read cwd: %w", pid, err)
+		}
+		if !selfChecked {
+			selfErr, selfChecked = scan.selfCheck(), true
+		}
+		if selfErr != nil {
+			return nil, fmt.Errorf("pid %s: read cwd: %w (and this process's own cwd could not be read: %v)", pid, err, selfErr)
 		}
 	}
 	return busy, nil
@@ -70,25 +104,36 @@ func isPid(name string) bool {
 	return true
 }
 
-// skippable decides, from <procRoot>/<pid>/status, whether a process whose
-// cwd could not be read may be left out of the busy set. It errors when the
-// status cannot be read or parsed.
-func skippable(root, pid string, self int) (bool, error) {
+// procStatus is what the probe reads from a /proc/<pid>/status file. exited
+// is set when the file is gone.
+type procStatus struct {
+	exited          bool
+	state           string
+	realUID, effUID int
+}
+
+// skip reports whether a process with this status may be left out of the
+// busy set whatever its cwd read said: it exited, is a zombie, or belongs to
+// another user.
+func (s procStatus) skip(self int) bool {
+	return s.exited || s.state == "Z" || (s.realUID != self && s.effUID != self)
+}
+
+// readStatus reads <root>/<pid>/status. It errors when the status cannot be
+// read or parsed; a missing file is an exited process.
+func readStatus(root, pid string) (procStatus, error) {
 	data, err := os.ReadFile(filepath.Join(root, pid, "status"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
+		return procStatus{exited: true}, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read status: %w", err)
+		return procStatus{}, fmt.Errorf("read status: %w", err)
 	}
 	state, realUID, effUID, err := parseStatus(data)
 	if err != nil {
-		return false, err
+		return procStatus{}, err
 	}
-	if state == "Z" {
-		return true, nil
-	}
-	return realUID != self && effUID != self, nil
+	return procStatus{state: state, realUID: realUID, effUID: effUID}, nil
 }
 
 // parseStatus extracts the State letter and the real and effective uid from
@@ -136,6 +181,55 @@ func parseUIDs(line string, fields []string) (realUID, effUID int, err error) {
 		return 0, 0, fmt.Errorf("parse status: Uid line %q: %w", line, err)
 	}
 	return realUID, effUID, nil
+}
+
+// parseLsofCwd reads the output of `lsof -F pn -d cwd`: a p<pid> line opens
+// each process and an n<path> line names its cwd; any other field line is
+// ignored. It errors on empty output, a malformed pid, a name before any
+// pid, or output that does not list selfPid with a cwd — the proof that the
+// listing saw this user's processes at all.
+func parseLsofCwd(out []byte, selfPid int) (map[string]bool, error) {
+	busy := map[string]bool{}
+	pid := -1
+	sawSelf := false
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			continue
+		}
+		switch line[0] {
+		case 'p':
+			n, err := strconv.Atoi(line[1:])
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("lsof: malformed pid line %q", line)
+			}
+			pid = n
+		case 'n':
+			if pid < 0 {
+				return nil, fmt.Errorf("lsof: name line %q before any pid", line)
+			}
+			path := line[1:]
+			if !filepath.IsAbs(path) {
+				continue
+			}
+			busy[filepath.Clean(path)] = true
+			if pid == selfPid {
+				sawSelf = true
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("lsof: reading output: %w", err)
+	}
+	if len(busy) == 0 {
+		return nil, errors.New("lsof listed no process cwd")
+	}
+	if !sawSelf {
+		return nil, fmt.Errorf("lsof did not list this process's own cwd (pid %d)", selfPid)
+	}
+	return busy, nil
 }
 
 // inUse reports whether any path in busy is tree or lies under it. The

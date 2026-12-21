@@ -57,15 +57,25 @@ const (
 const (
 	ReasonMerged          = "merged"
 	ReasonSavedAfterGrace = "saved-after-grace"
-	ReasonGoalClosed      = "goal-closed"
-	ReasonEmptyDir        = "empty-dir"
-	ReasonScratchAged     = "scratch-aged"
-	ReasonRefExpired      = "ref-expired"
+	// ReasonSavedClean: a clean, unmerged tree of a closed bead. Its HEAD is
+	// saved under a hidden ref and the tree goes at once, without waiting
+	// sweep_grace_days.
+	ReasonSavedClean  = "saved-clean"
+	ReasonGoalClosed  = "goal-closed"
+	ReasonEmptyDir    = "empty-dir"
+	ReasonScratchAged = "scratch-aged"
+	ReasonRefExpired  = "ref-expired"
 )
 
 // Reasons with VerdictKeep.
 const (
-	ReasonRetiredRetained  = "retired-retained"
+	ReasonRetiredRetained = "retired-retained"
+	// ReasonRetiredGracePending: a retired molecule root inside
+	// sweep_grace_days of its retirement.
+	ReasonRetiredGracePending = "retired-grace-pending"
+	// ReasonRetiredAtUnknown: a retired molecule root whose retirement time
+	// cannot be read; it is kept.
+	ReasonRetiredAtUnknown = "retired-at-unknown"
 	ReasonLiveRun          = "live-run"
 	ReasonBeadOpen         = "bead-open"
 	ReasonBeadUnreadable   = "bead-unreadable"
@@ -97,6 +107,9 @@ type Entry struct {
 	Reason, Detail                          string
 	Outcome                                 Outcome
 	SavedRef, SavedHash, Err                string
+	// retired marks an entry classified under a retired molecule root, so
+	// Apply re-checks its retirement grace instead of its bead and live run.
+	retired bool
 }
 
 // Report is one sweep pass: every entry, sorted by Path.
