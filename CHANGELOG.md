@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.14.6](https://github.com/tehomio/lotan/compare/v0.14.5...v0.14.6) (2026-12-21)
+
+
+### Bug Fixes
+
+* **beads:** classify bd v1.3.4 plural not-found output as ErrNotFound ([#462](https://github.com/tehomio/lotan/issues/462)) ([ec6eacc](https://github.com/tehomio/lotan/commit/ec6eacc9d4e5194fdccac2ae5998f5bf496b3476))
+* **hubcloseout:** use full clones for closeout mirrors ([#461](https://github.com/tehomio/lotan/issues/461)) ([32a40e6](https://github.com/tehomio/lotan/commit/32a40e6295d6d0711a2447ca3afdffb34455ee1a))
+* **hubforge:** parallelize PR hydration to unblock release-train ([#459](https://github.com/tehomio/lotan/issues/459)) ([5c6b42a](https://github.com/tehomio/lotan/commit/5c6b42add6d58f7910e24fc857b1a8340b0c68ad))
+* **hubserver:** serve index.html for dotted SPA routes ([#451](https://github.com/tehomio/lotan/issues/451)) ([686d56c](https://github.com/tehomio/lotan/commit/686d56cb9487893cf894383f118258e7dada3045))
+* **hubui:** show shared hub drains on worker-mode drains tab ([#452](https://github.com/tehomio/lotan/issues/452)) ([b91ff0c](https://github.com/tehomio/lotan/commit/b91ff0c95fdc637a280038b1c793d1874fbf6c97))
+
 ## [0.14.5](https://github.com/tehomio/lotan/compare/v0.14.4...v0.14.5) (2026-12-21)
 
 
