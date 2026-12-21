@@ -131,8 +131,9 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `blast_radius.py` and hand off to `lotan-deploy` (1 human approval).
 - **Post-merge follow-ups:** a step needing `epic/<id>` merged to `main` first
   (default-branch workflow, `@refs/heads/main` OIDC, Flux/Argo `main` sync) is
-  deferred to a follow-up child labelled `post-merge`. Without a `blocks` edge use
-  `lotan blocked --reason`; never `--by <parent-epic>`.
+  deferred to a follow-up child labelled `post-merge`; the current bead then closes.
+  `lotan blocked --reason` is only for a run that must itself stay open waiting with
+  no `blocks` edge; never `--by <parent-epic>`.
 - **Architecture document:** `architecture-documenter` owns
   `lifecycle.architecture.path.value` (default `ARCHITECTURE.md`; policy in
   `lotan --json status | jq .lifecycle.architecture`). Before the PR (Direct
@@ -163,6 +164,6 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
 - CI retries are bounded (3 direct / 4 full); exhaust cleanly on budget end.
 - In a scheduler pane (`$LOTAN_RUN` set), end on exactly one verb
   after cleanup and `report_position.py`: `lotan done`, `lotan blocked
-  --by <bead>`, or `lotan exhausted --at <step> --reason "..."`.
+  --by <bead>` or `--reason "..."`, or `lotan exhausted --at <step> --reason "..."`.
 
 </stop-conditions>
