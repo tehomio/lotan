@@ -497,3 +497,61 @@ func TestDeployCardRedactsSecretsFromTheBeadText(t *testing.T) {
 		t.Fatalf("description = %q; want the text kept with secrets redacted", d.Description)
 	}
 }
+
+func TestDeployPerRepoRequireApprovalAndNeverUnattendedFailClosed(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+	cases := []struct {
+		name           string
+		globalRequire  bool
+		bead           DeployBead
+		wantAuto       bool
+		wantGuardLabel bool
+	}{
+		{
+			name:          "per-repo require_approval=true overrides global false",
+			globalRequire: false,
+			bead:          DeployBead{Unblocked: true, Files: []string{"cmd/app.go"}, RequireApproval: boolPtr(true)},
+			wantAuto:      false,
+		},
+		{
+			name:          "per-repo require_approval=false overrides global true when safe",
+			globalRequire: true,
+			bead:          DeployBead{Unblocked: true, Files: []string{"cmd/app.go"}, RequireApproval: boolPtr(false)},
+			wantAuto:      true,
+		},
+		{
+			name:           "per-repo never_unattended blocks auto-approval even when require_approval=false",
+			globalRequire:  true,
+			bead:           DeployBead{Unblocked: true, Files: []string{"services/payments/main.go"}, RequireApproval: boolPtr(false), NeverUnattended: []string{"payments"}},
+			wantAuto:       false,
+			wantGuardLabel: true,
+		},
+		{
+			name:           "global never_unattended still applies alongside per-repo tokens",
+			globalRequire:  false,
+			bead:           DeployBead{Unblocked: true, Labels: []string{"destructive"}, NeverUnattended: []string{"payments"}},
+			wantAuto:       false,
+			wantGuardLabel: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDpHarness(t, tc.bead)
+			h.cfg.Deploy.RequireApproval = tc.globalRequire
+			ws := h.tick(t)
+			_, card, dec := h.only(t)
+			if tc.wantAuto {
+				if dec != DeployApproved || len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+					t.Fatalf("decision=%q wakes=%+v; want auto-approved deploy-exec", dec, ws)
+				}
+				return
+			}
+			if dec != DeployPending || len(ws) != 0 {
+				t.Fatalf("decision=%q wakes=%+v; want pending with no wake", dec, ws)
+			}
+			if tc.wantGuardLabel && !strings.Contains(card.Summary, "never_unattended") {
+				t.Fatalf("summary %q does not name never_unattended", card.Summary)
+			}
+		})
+	}
+}

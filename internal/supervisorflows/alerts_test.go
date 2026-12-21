@@ -442,3 +442,246 @@ func TestAlertsPollsOIDCSourceThroughDefaultFeedClient(t *testing.T) {
 		t.Errorf("providers built = %d, want 1 cached per source across ticks", *built)
 	}
 }
+
+func TestAlertsRecurringNoiseThresholdCooldownResetAndDisabled(t *testing.T) {
+	t.Run("threshold cooldown and reset on resolution", func(t *testing.T) {
+		h := newAlertsHarness(t)
+		h.cfg.Alerts.NoiseRewakeOccurrences = 3
+		h.cfg.Alerts.NoiseRewakeCooldownMinutes = 60
+
+		msg := func(id, state string) AlertsFeedMessage {
+			m := alertMsg(id, "alerts-prod", state)
+			m.Timestamp = h.now.Format(time.RFC3339)
+			return m
+		}
+
+		// New firing emits new-alert and sets LastWakeAt = h.now.
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m1", "firing")}}
+		w := h.mustTick()
+		if len(w) != 1 || w[0].Kind != AlertsWakeNewAlert {
+			t.Fatalf("first wake = %+v, want new-alert", w)
+		}
+		label, _ := w[0].Facts["bead_label"].(string)
+		h.beads.open["/repos/app"] = []AlertBead{{ID: "app-42", Title: "PostgreSQL lag", Labels: []string{label}}}
+
+		// Three firings inside cooldown: reaches threshold (3) but cooldown (60m) has not elapsed.
+		for i, id := range []string{"m2", "m3", "m4"} {
+			h.now = h.now.Add(10 * time.Minute)
+			h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg(id, "firing")}}
+			if w := h.mustTick(); len(w) != 0 {
+				t.Fatalf("firing %d inside cooldown woke: %+v", i+1, w)
+			}
+		}
+
+		// Advance past cooldown (total 70m since new-alert) and fire again -> alert-recurring-noise.
+		h.now = h.now.Add(40 * time.Minute)
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m5", "firing")}}
+		w = h.mustTick()
+		if len(w) != 1 || w[0].Kind != AlertsWakeRecurringNoise || w[0].Severity != WakeEscalate ||
+			w[0].Repo != "/repos/app" || w[0].Target != "app-42" {
+			t.Fatalf("recurring wake = %+v, want alert-recurring-noise escalate for app-42", w)
+		}
+		firstDedup := w[0].DedupKey
+		if got := w[0].Facts["occurrences_since_wake"]; got != 4 {
+			t.Errorf("occurrences_since_wake = %v, want 4", got)
+		}
+		if got := w[0].Facts["total_occurrences"]; got != 5 {
+			t.Errorf("total_occurrences = %v, want 5", got)
+		}
+
+		// Counter was reset: 2 firings after another full cooldown still stay below threshold 3.
+		h.now = h.now.Add(2 * time.Hour)
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m6", "firing"), msg("m7", "firing")}}
+		if w := h.mustTick(); len(w) != 0 {
+			t.Fatalf("below threshold after reset woke: %+v", w)
+		}
+
+		// 3rd firing after reset triggers a second recurring-noise wake with a fresh DedupKey.
+		h.now = h.now.Add(time.Minute)
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m8", "firing")}}
+		w = h.mustTick()
+		if len(w) != 1 || w[0].Kind != AlertsWakeRecurringNoise || w[0].DedupKey == firstDedup {
+			t.Fatalf("second recurring wake = %+v, want fresh DedupKey != %q", w, firstDedup)
+		}
+
+		// Accumulate 2 firings after cooldown (counter=2, below threshold 3), then
+		// resolve to clear episode counters. If resolution failed to reset, the 2
+		// post-resolution firings below would carry over to 4 >= 3 and wake.
+		h.now = h.now.Add(2 * time.Hour)
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m9", "firing"), msg("m10", "firing")}}
+		if w := h.mustTick(); len(w) != 0 {
+			t.Fatalf("pre-resolution firings below threshold woke: %+v", w)
+		}
+
+		// Resolution comments on the bead and clears episode counters.
+		h.now = h.now.Add(time.Minute)
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m11", "resolved")}}
+		if w := h.mustTick(); len(w) != 0 {
+			t.Fatalf("resolution woke: %+v", w)
+		}
+
+		// After resolution and cooldown, 2 firings on the still-open bead do not
+		// re-wake (counter was reset to 0 rather than carrying over from 2).
+		h.now = h.now.Add(2 * time.Hour)
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m12", "firing"), msg("m13", "firing")}}
+		if w := h.mustTick(); len(w) != 0 {
+			t.Fatalf("post-resolution firings below threshold woke: %+v", w)
+		}
+	})
+
+	t.Run("zero disables recurring noise", func(t *testing.T) {
+		h := newAlertsHarness(t)
+		h.cfg.Alerts.NoiseRewakeOccurrences = 0
+		h.cfg.Alerts.NoiseRewakeCooldownMinutes = 1
+		h.beads.open["/repos/app"] = []AlertBead{{ID: "app-99", Title: "PostgreSQL replication lag"}}
+
+		for i, id := range []string{"m1", "m2", "m3", "m4", "m5", "m6"} {
+			h.now = h.now.Add(2 * time.Hour)
+			m := alertMsg(id, "alerts-prod", "firing")
+			m.Timestamp = h.now.Format(time.RFC3339)
+			h.feed = AlertsFeed{Messages: []AlertsFeedMessage{m}}
+			if w := h.mustTick(); len(w) != 0 {
+				t.Fatalf("disabled recurring noise woke on firing %d: %+v", i+1, w)
+			}
+		}
+	})
+}
+
+func TestAlertsIngestMessagesParityWithTickAndStateStoreRoundTrip(t *testing.T) {
+	store := &FakeAlertsStateStore{}
+	beads := &fakeAlertBeads{open: map[string][]AlertBead{}}
+	cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+	cfg.Alerts.Enabled = true
+	cfg.Alerts.NoiseRewakeOccurrences = 2
+	cfg.Alerts.NoiseRewakeCooldownMinutes = 30
+	src := config.AlertSource{
+		Enabled:         true,
+		Provider:        "custom",
+		Transport:       "http",
+		TargetRepo:      "/repos/app",
+		ChannelPatterns: config.StringList{"alerts-*"},
+		ChannelRepos:    map[string]string{"alerts-db*": "/repos/db"},
+	}
+
+	now := testNow
+	env := func() Env {
+		return Env{Config: cfg, Now: now, Trigger: TriggerExplicit, Guardrails: config.DefaultGuardrails()}
+	}
+	flow := &AlertsFlow{StateStore: store, Beads: beads}
+
+	// Batch 1: one filtered channel + one routed alert.
+	mFiltered := alertMsg("wh-1", "general", "firing")
+	mFiring := alertMsg("wh-2", "alerts-db-prod", "firing")
+	mFiring.Timestamp = now.Format(time.RFC3339)
+	res, err := flow.IngestMessages(context.Background(), env(), "grafana", "webhook:grafana", src, []AlertsFeedMessage{mFiltered, mFiring})
+	if err != nil {
+		t.Fatalf("IngestMessages() = %v", err)
+	}
+	if res.Received != 2 || res.Processed != 2 || len(res.Wakes) != 1 || res.Wakes[0].Kind != AlertsWakeNewAlert || res.Wakes[0].Repo != "/repos/db" {
+		t.Fatalf("res = %+v, want Received=2 Processed=2 1 new-alert for /repos/db", res)
+	}
+	label, _ := res.Wakes[0].Facts["bead_label"].(string)
+
+	// Fresh AlertsFlow instance sharing the same StateStore (simulating restart):
+	// duplicate delivery is ignored (Processed=0), no duplicate wake.
+	restarted := &AlertsFlow{StateStore: store, Beads: beads}
+	res, err = restarted.IngestMessages(context.Background(), env(), "grafana", "webhook:grafana", src, []AlertsFeedMessage{mFiring})
+	if err != nil {
+		t.Fatalf("duplicate IngestMessages() = %v", err)
+	}
+	if res.Received != 1 || res.Processed != 0 || len(res.Wakes) != 0 {
+		t.Fatalf("duplicate res = %+v, want Received=1 Processed=0 0 wakes", res)
+	}
+
+	// Open bead exists; two firings after cooldown emit alert-recurring-noise.
+	beads.open["/repos/db"] = []AlertBead{{ID: "db-7", Title: "lag", Labels: []string{label}}}
+	now = now.Add(time.Hour)
+	mRepeat1 := alertMsg("wh-3", "alerts-db-prod", "firing")
+	mRepeat1.Timestamp = now.Format(time.RFC3339)
+	mRepeat2 := alertMsg("wh-4", "alerts-db-prod", "firing")
+	mRepeat2.Timestamp = now.Format(time.RFC3339)
+	res, err = restarted.IngestMessages(context.Background(), env(), "grafana", "webhook:grafana", src, []AlertsFeedMessage{mRepeat1, mRepeat2})
+	if err != nil {
+		t.Fatalf("recurring IngestMessages() = %v", err)
+	}
+	if res.Received != 2 || res.Processed != 2 || len(res.Wakes) != 1 || res.Wakes[0].Kind != AlertsWakeRecurringNoise || res.Wakes[0].Target != "db-7" {
+		t.Fatalf("recurring res = %+v, want alert-recurring-noise for db-7", res)
+	}
+}
+
+func TestAlertsTickPrunesOnlyDisabledPollKeysNotWebhook(t *testing.T) {
+	store := &FakeAlertsStateStore{
+		Data: map[string][]byte{
+			"poll:active":     []byte(`{"cursor":"c1"}`),
+			"poll:disabled":   []byte(`{"cursor":"c2"}`),
+			"poll:removed":    []byte(`{"cursor":"c3"}`),
+			"webhook:grafana": []byte(`{"last_polled_at":"2026-01-01T00:00:00Z"}`),
+		},
+	}
+	cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+	cfg.Alerts.Enabled = true
+	cfg.Alerts.Sources["active"] = config.AlertSource{
+		Enabled: true, Provider: "custom", Transport: "http", Endpoint: "http://feed.invalid", TargetRepo: "/repos/app",
+	}
+	cfg.Alerts.Sources["disabled"] = config.AlertSource{
+		Enabled: false, Provider: "custom", Transport: "http", Endpoint: "http://feed.invalid", TargetRepo: "/repos/app",
+	}
+
+	flow := &AlertsFlow{
+		StateStore: store,
+		Poll: func(context.Context, config.AlertSource, string) (AlertsFeed, error) {
+			return AlertsFeed{Cursor: "c1-next"}, nil
+		},
+	}
+	if _, err := flow.Tick(context.Background(), Env{Config: cfg, Now: testNow, Guardrails: config.DefaultGuardrails()}); err != nil {
+		t.Fatalf("Tick() = %v", err)
+	}
+	keys, err := store.ListSources(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"poll:active", "webhook:grafana"}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("remaining state keys = %v, want %v", keys, want)
+	}
+}
+
+func TestAlertsGuardrailsForRepoAppliesAlongsideGlobal(t *testing.T) {
+	h := newAlertsHarness(t)
+	h.source(func(s *config.AlertSource) {
+		s.DrainMode = config.AlertDrainAuto
+		s.ChannelRepos = map[string]string{"alerts-billing": "/repos/billing"}
+	})
+	h.flow.GuardrailsForRepo = func(repo string) config.Guardrails {
+		if repo == "/repos/billing" {
+			return config.Guardrails{NeverUnattended: []string{"payments"}}
+		}
+		return config.Guardrails{}
+	}
+
+	mBillingRepoToken := alertMsg("m1", "alerts-billing", "firing")
+	mBillingRepoToken.Title = "Payments ledger drift"
+	mAppRepoToken := alertMsg("m2", "alerts-prod", "firing")
+	mAppRepoToken.Title = "Payments latency spike"
+	mBillingGlobalToken := alertMsg("m3", "alerts-billing", "firing")
+	mBillingGlobalToken.Title = "Secrets sync failing"
+
+	h.feed = AlertsFeed{Messages: []AlertsFeedMessage{mBillingRepoToken, mAppRepoToken, mBillingGlobalToken}}
+	wakes := h.mustTick()
+	if len(wakes) != 3 {
+		t.Fatalf("wakes = %+v, want 3", wakes)
+	}
+	byTitle := map[string]WakeException{}
+	for _, w := range wakes {
+		byTitle[w.Facts["title"].(string)] = w
+	}
+	if w := byTitle["Payments ledger drift"]; w.Facts["admit"] != config.AlertDrainBeadOnly || w.Facts["never_unattended_hit"] != "payments" {
+		t.Errorf("billing repo token wake = %+v, want bead-only hit payments", w.Facts)
+	}
+	if w := byTitle["Payments latency spike"]; w.Facts["admit"] != config.AlertDrainAuto {
+		t.Errorf("app repo wake = %+v, want auto (payments is only on billing)", w.Facts)
+	}
+	if w := byTitle["Secrets sync failing"]; w.Facts["admit"] != config.AlertDrainBeadOnly || w.Facts["never_unattended_hit"] != "secrets" {
+		t.Errorf("billing global token wake = %+v, want bead-only hit secrets", w.Facts)
+	}
+}
