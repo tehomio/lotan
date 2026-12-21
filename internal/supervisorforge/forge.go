@@ -69,7 +69,7 @@ type ReleaseView struct {
 }
 
 // Client is the supervisor's gh write boundary. Every method runs gh in
-// repoRoot.
+// repoRoot. Implementations must be safe for concurrent use.
 type Client interface {
 	// ListOpenPRs lists open pull requests. A non-empty authors keeps the
 	// pull requests by any of those logins; a non-empty labels keeps those

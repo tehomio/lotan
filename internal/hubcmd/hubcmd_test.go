@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -22,11 +23,14 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // lockedBuffer is a bytes.Buffer safe for the serving goroutine to write.
@@ -720,4 +724,242 @@ func TestRunMirrorMaintenanceLoop(t *testing.T) {
 			t.Errorf("orphan mirror %s was evicted despite listRepos error: %v", orphanPath, err)
 		}
 	})
+}
+
+func TestServeRefusesFlowsMissingRequiredBackendsBeforeOpeningStore(t *testing.T) {
+	for name, c := range map[string]struct {
+		supervisor string
+		wantInErr  string
+	}{
+		"closeout without forge": {
+			supervisor: "[flows.closeout]\nenabled = true\n",
+			wantInErr:  "flows.closeout",
+		},
+		"renovate without forge": {
+			supervisor: "[flows.renovate]\nenabled = true\n",
+			wantInErr:  "flows.renovate",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			privateHome(t)
+			clearForgeEnv(t)
+			dsn := filepath.Join(t.TempDir(), "hub.sqlite")
+			cfg := writeSupervisorConfig(t, c.supervisor)
+			code, stderr := runServe(t, "--db-dsn", dsn, "--supervisor-config", cfg)
+			if code != 2 {
+				t.Fatalf("serve = %d, want 2 (stderr %q)", code, stderr)
+			}
+			if !strings.Contains(stderr, c.wantInErr) {
+				t.Fatalf("stderr %q does not contain %q", stderr, c.wantInErr)
+			}
+			if _, err := os.Stat(dsn); !os.IsNotExist(err) {
+				t.Fatalf("serve opened the hub store before refusing: %v", err)
+			}
+		})
+	}
+}
+
+func TestServeWiresAlertWebhookRouteWithScopedAuth(t *testing.T) {
+	clearForgeEnv(t)
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "hub.sqlite")
+	seedHubRepo(t, dsn, filepath.Join(dir, "unused.git"))
+
+	vaultSrv := newFakeVault(t)
+	vaultTok := writeFile(t, filepath.Join(dir, "vault-tok"), "s.vault-test-token\n")
+	forgeTok := writeFile(t, filepath.Join(dir, "forge-tok"), "ghs_"+strings.Repeat("c", 30)+"\n")
+	whSecret := "wh-grafana-secret-123"
+	whSecretFile := writeFile(t, filepath.Join(dir, "wh-secret"), whSecret+"\n")
+	fakeGH := newFakeGitHub(t, "feature/x", "1111111111111111111111111111111111111111")
+
+	doc := "[vault]\naddress = \"" + vaultSrv.srv.URL + "\"\ntoken_file = \"" + vaultTok + "\"\n" +
+		"[forge]\ntoken_file = \"" + forgeTok + "\"\napi_url = \"" + fakeGH.srv.URL + "\"\n" +
+		"[flows.vault]\nenabled = true\n" +
+		"[flows.alerts]\nenabled = true\n" +
+		"[flows.unblock]\nenabled = true\n" +
+		"[flows.closeout]\nenabled = true\n" +
+		"[flows.renovate]\nenabled = true\n" +
+		"[flows.deploy]\nenabled = true\n" +
+		"[alerts.webhooks.grafana]\nsecret_file = \"" + whSecretFile + "\"\ntarget_repo = \"org/app\"\n"
+
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dsn, "--workspace-dir", filepath.Join(dir, "ws"),
+		"--supervisor-config", writeSupervisorConfig(t, doc))
+	base := "http://" + addr
+
+	payload := `{"status":"firing","alerts":[{"status":"firing","fingerprint":"fp-1","labels":{"alertname":"HighCPU"},"annotations":{"summary":"CPU > 95%"}}]}`
+	// Without a live Dolt tracker for org/app, the webhook passes scoped auth
+	// and reaches AlertsFlow, which fails opening the repo's tracker rather than
+	// failing with an uninitialized supervisor host.
+	code, body := api(t, http.MethodPost, base+"/api/v1/alerts/webhook/grafana", whSecret, payload)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("POST webhook with valid secret = %d %s, want 500 (stderr %q)", code, body, stderr.String())
+	}
+	logs := stderr.String()
+	if strings.Contains(logs, "supervisor host is not initialized") {
+		t.Fatalf("webhook hit uninitialized supervisor host instead of AlertsFlow: %s", logs)
+	}
+	if !strings.Contains(logs, "opening tracker for org/app") {
+		t.Fatalf("expected AlertsFlow tracker-open failure in stderr, got: %s", logs)
+	}
+	if code, _ := api(t, http.MethodPost, base+"/api/v1/alerts/webhook/grafana", "wrong-secret", payload); code != http.StatusUnauthorized {
+		t.Fatalf("POST webhook with wrong secret = %d, want 401", code)
+	}
+}
+
+func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "hub.sqlite")
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: DBDriverSQLite, DSN: dsn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	// Create a bare git remote with one commit so DeployAttester.HeadCommit works.
+	remote := filepath.Join(dir, "remote.git")
+	work := filepath.Join(dir, "work")
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "--bare", "--initial-branch=main", remote)
+	runGit("init", "--initial-branch=main", work)
+	writeFile(t, filepath.Join(work, "README.md"), "hello\n")
+	runGit("-C", work, "add", "README.md")
+	runGit("-C", work, "commit", "-m", "init")
+	runGit("-C", work, "remote", "add", "origin", remote)
+	runGit("-C", work, "push", "-u", "origin", "main")
+
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", GitRemoteURL: remote, DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: "org/app", BeadID: "dep-1", Kind: "bead", SetBy: "test", SetAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+
+	vaultSrv := newFakeVault(t)
+	vaultTok := writeFile(t, filepath.Join(dir, "vault-tok"), "s.vault-test-token\n")
+	forgeTok := writeFile(t, filepath.Join(dir, "forge-tok"), "ghs_"+strings.Repeat("d", 30)+"\n")
+	fakeGH := newFakeGitHub(t, "feature/x", "1111111111111111111111111111111111111111")
+
+	marker := filepath.Join(dir, "deployed")
+	adapterScript := filepath.Join(dir, "deploy.sh")
+	if err := os.WriteFile(adapterScript, []byte("#!/bin/sh\necho ok > '"+marker+"'\n"), 0o700); err != nil { //nolint:gosec // test deploy script
+		t.Fatal(err)
+	}
+
+	whSecret := "wh-grafana-secret-456"
+	whSecretFile := writeFile(t, filepath.Join(dir, "wh-secret"), whSecret+"\n")
+
+	doc := "[vault]\naddress = \"" + vaultSrv.srv.URL + "\"\ntoken_file = \"" + vaultTok + "\"\n" +
+		"[forge]\ntoken_file = \"" + forgeTok + "\"\napi_url = \"" + fakeGH.srv.URL + "\"\n" +
+		"[flows.vault]\nenabled = true\n" +
+		"[flows.alerts]\nenabled = true\n" +
+		"[flows.unblock]\nenabled = true\n" +
+		"[flows.closeout]\nenabled = true\n" +
+		"[flows.renovate]\nenabled = true\n" +
+		"[flows.deploy]\nenabled = true\n" +
+		"[alerts.webhooks.grafana]\nsecret_file = \"" + whSecretFile + "\"\ntarget_repo = \"org/app\"\n" +
+		"[deploy]\nrequire_approval = true\ndefault_adapter = \"k8s\"\n" +
+		"[deploy.adapters.k8s]\ncommand = [\"" + adapterScript + "\"]\n"
+
+	supCfg, err := ParseSupervisorConfig(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeBeads := beads.NewFake()
+	fakeBeads.ChildrenByParent[""] = []beads.Record{{
+		ID:     "dep-1",
+		Title:  "Deploy app",
+		Status: beads.StatusOpen,
+		Labels: []string{"deploy"},
+	}}
+	var host *hubsupervisor.Host
+	webhooks := supCfg.webhookRegistry(st)
+	srv := hubserver.New(hubserver.Options{
+		Store:         st,
+		AuthToken:     "admin-tok",
+		AlertWebhooks: &alertWebhookHandler{reg: webhooks, host: func() *hubsupervisor.Host { return host }},
+	})
+	mirrors := &hubcloseout.Mirrors{Dir: filepath.Join(dir, "ws")}
+	host, err = supervisorHost(supCfg, supervisorHostDeps{
+		Forge:    supCfg.Forge,
+		Store:    st,
+		Mirrors:  mirrors,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return fakeBeads, nil },
+		Server:   srv,
+		Changes:  srv.Registry(),
+		Webhooks: webhooks,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify the alert webhook handler authenticates and ingests into AlertsFlow.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCtx, cancelSrv := context.WithCancel(ctx)
+	doneSrv := make(chan struct{})
+	go func() { defer close(doneSrv); _ = srv.Serve(srvCtx, l) }()
+	t.Cleanup(func() { cancelSrv(); <-doneSrv })
+
+	payload := `{"status":"firing","alerts":[{"status":"firing","fingerprint":"fp-1","labels":{"alertname":"HighCPU"},"annotations":{"summary":"CPU > 95%"}}]}`
+	if code, body := api(t, http.MethodPost, "http://"+l.Addr().String()+"/api/v1/alerts/webhook/grafana", whSecret, payload); code != http.StatusOK || !strings.Contains(body, `"wakes":1`) {
+		t.Fatalf("POST webhook = %d %s, want 200 with 1 wake", code, body)
+	}
+
+	// Verify all 6 flows are registered and succeed against the fake backends.
+	for _, flow := range []string{
+		hubsupervisor.VaultFlowName,
+		supervisorflows.AlertsFlowName,
+		supervisorflows.UnblockFlowName,
+		supervisorflows.CloseoutFlowName,
+		supervisorflows.RenovateFlowName,
+		supervisorflows.DeployFlowName,
+	} {
+		if err := host.RunFlow(ctx, flow); err != nil {
+			if errors.Is(err, supervisorflows.ErrUnknownFlow) {
+				t.Fatalf("flow %q is not registered on Host: %v", flow, err)
+			}
+			t.Fatalf("flow %q failed: %v", flow, err)
+		}
+	}
+
+	// DeployFlow published a pending approval card for dep-1; approve it as an
+	// operator and invoke ApprovalDecided to trigger DeployRunner.
+	pending, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{Kind: supervisorflows.DeployCardKind, Status: hubstore.ApprovalPending})
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending deploy approvals = %d, err=%v; want 1", len(pending), err)
+	}
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: pending[0].ApprovalID,
+		Status:     hubstore.ApprovalApproved,
+		DecidedBy:  "operator",
+		Now:        time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	decided, err := st.GetApproval(ctx, pending[0].ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.ApprovalDecided(ctx, decided)
+
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("approval-triggered deploy adapter did not run: %v", err)
+	}
+	if len(fakeBeads.Closed) != 1 || fakeBeads.Closed[0] != "dep-1" {
+		t.Fatalf("closed deploy beads = %v, want [dep-1]", fakeBeads.Closed)
+	}
 }

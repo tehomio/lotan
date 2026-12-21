@@ -121,6 +121,13 @@ func (d *DoltServer) Commits() []string {
 	return slices.Clone(d.commits)
 }
 
+// Comments returns the "issue: text" of every bead comment written so far.
+func (d *DoltServer) Comments() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.comments)
+}
+
 // Close stops the server and drops every connection.
 func (d *DoltServer) Close() {
 	d.mu.Lock()

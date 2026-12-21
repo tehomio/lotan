@@ -163,6 +163,19 @@ SELECT token_id, name, token_hash, role, repos_json, source, created_at, revoked
 )`,
 		},
 	},
+	{
+		version: 3,
+		statements: []string{
+			`CREATE TABLE hub_flow_state (
+  flow_name      TEXT NOT NULL,
+  state_key      TEXT NOT NULL,
+  schema_version INTEGER NOT NULL DEFAULT 1,
+  state_json     TEXT NOT NULL DEFAULT '{}',
+  updated_at     TEXT NOT NULL,
+  PRIMARY KEY (flow_name, state_key)
+)`,
+		},
+	},
 }
 
 // migrate applies every migration not yet recorded in schema_migrations, each

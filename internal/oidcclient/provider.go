@@ -16,14 +16,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/netutil"
 )
 
 const (
 	responseCap        = 64 << 10
 	maxAccessToken     = 16 << 10
+	maxSecretFileBytes = 4 << 10
 	maxTTLSeconds      = 1 << 31
 	defaultHTTPTimeout = 15 * time.Second
 	authBasic          = config.OIDCAuthClientSecretBasic
@@ -42,17 +45,21 @@ type TokenProvider interface {
 }
 
 // Config is the non-secret OIDC settings for one alert source. Exactly one of
-// Issuer and TokenURL is set. ClientIDEnv and ClientSecretEnv name the
-// environment variables holding the credentials.
+// Issuer and TokenURL is set. Each client credential is named by exactly one
+// of an environment variable (ClientIDEnv, ClientSecretEnv) or a file
+// (ClientIDFile, ClientSecretFile); a file is re-read, through symlinks, on
+// every token request so a rotated mount applies without a restart.
 type Config struct {
-	SourceName      string
-	Issuer          string
-	TokenURL        string
-	ClientIDEnv     string
-	ClientSecretEnv string
-	TokenAuthMethod string // "client_secret_basic" (default) | "client_secret_post"
-	Scopes          []string
-	Audience        string
+	SourceName       string
+	Issuer           string
+	TokenURL         string
+	ClientIDEnv      string
+	ClientIDFile     string
+	ClientSecretEnv  string
+	ClientSecretFile string
+	TokenAuthMethod  string // "client_secret_basic" (default) | "client_secret_post"
+	Scopes           []string
+	Audience         string
 }
 
 // Options are the injectable collaborators of a Provider.
@@ -66,6 +73,10 @@ type Options struct {
 	Clock func() time.Time
 	// LookupEnv defaults to os.LookupEnv.
 	LookupEnv func(string) (string, bool)
+	// ReadFile reads a *_file credential in full (the 4 KiB cap is enforced on
+	// its result); it defaults to os.ReadFile-like reading through symlinks,
+	// bounded to the cap. It is a test seam.
+	ReadFile func(string) ([]byte, error)
 }
 
 // Provider is the TokenProvider that mints tokens from an OIDC token endpoint.
@@ -74,6 +85,7 @@ type Provider struct {
 	client *http.Client
 	now    func() time.Time
 	env    func(string) (string, bool)
+	read   func(string) ([]byte, error)
 	cache  tokenCache
 
 	mu            sync.Mutex // single-flight: serializes all token work
@@ -96,8 +108,11 @@ func NewProvider(cfg Config, opts Options) (*Provider, error) {
 	if cfg.Issuer != "" && !config.IsSafeEndpointURL(cfg.Issuer) {
 		return nil, errors.New("oidc: issuer is not a safe endpoint URL")
 	}
-	if cfg.ClientIDEnv == "" || cfg.ClientSecretEnv == "" {
-		return nil, errors.New("oidc: client_id_env and client_secret_env are required")
+	if (cfg.ClientIDEnv == "") == (cfg.ClientIDFile == "") {
+		return nil, errors.New("oidc: exactly one of client_id_env and client_id_file is required")
+	}
+	if (cfg.ClientSecretEnv == "") == (cfg.ClientSecretFile == "") {
+		return nil, errors.New("oidc: exactly one of client_secret_env and client_secret_file is required")
 	}
 	switch cfg.TokenAuthMethod {
 	case "":
@@ -107,7 +122,7 @@ func NewProvider(cfg Config, opts Options) (*Provider, error) {
 		return nil, errors.New("oidc: unsupported token_auth_method")
 	}
 	cfg.Scopes = append([]string(nil), cfg.Scopes...)
-	p := &Provider{cfg: cfg, client: opts.HTTPClient, now: opts.Clock, env: opts.LookupEnv, cache: tokenCache{path: opts.CachePath}}
+	p := &Provider{cfg: cfg, client: opts.HTTPClient, now: opts.Clock, env: opts.LookupEnv, read: opts.ReadFile, cache: tokenCache{path: opts.CachePath}}
 	if p.client == nil {
 		p.client = netutil.NewHTTPClient(defaultHTTPTimeout, true)
 	}
@@ -117,6 +132,9 @@ func NewProvider(cfg Config, opts Options) (*Provider, error) {
 	if p.env == nil {
 		p.env = lookupOSEnv
 	}
+	if p.read == nil {
+		p.read = readCappedFile
+	}
 	p.tokenEndpoint = cfg.TokenURL
 	return p, nil
 }
@@ -125,7 +143,7 @@ func NewProvider(cfg Config, opts Options) (*Provider, error) {
 func (p *Provider) Token(ctx context.Context) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	clientID, err := p.requireEnv(p.cfg.ClientIDEnv)
+	clientID, err := p.clientID()
 	if err != nil {
 		return "", err
 	}
@@ -145,7 +163,7 @@ func (p *Provider) Token(ctx context.Context) (string, error) {
 func (p *Provider) ForceRefresh(ctx context.Context, rejectedToken string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	clientID, err := p.requireEnv(p.cfg.ClientIDEnv)
+	clientID, err := p.clientID()
 	if err != nil {
 		return "", err
 	}
@@ -166,6 +184,74 @@ func (p *Provider) key(clientID string) string {
 	return cacheKey(p.cfg.SourceName, endpoint, clientID, p.cfg.Scopes, p.cfg.Audience)
 }
 
+// clientID resolves the client ID from its environment variable or, on every
+// call, from its file.
+func (p *Provider) clientID() (string, error) {
+	if p.cfg.ClientIDFile != "" {
+		return p.secretFile("client_id_file", p.cfg.ClientIDFile)
+	}
+	return p.requireEnv(p.cfg.ClientIDEnv)
+}
+
+// clientSecret resolves the client secret like clientID.
+func (p *Provider) clientSecret() (string, error) {
+	if p.cfg.ClientSecretFile != "" {
+		return p.secretFile("client_secret_file", p.cfg.ClientSecretFile)
+	}
+	return p.requireEnv(p.cfg.ClientSecretEnv)
+}
+
+func (p *Provider) secretFile(key, path string) (string, error) {
+	v, err := readSecret(key, path, p.read)
+	if err != nil {
+		return "", fmt.Errorf("oidc: %w", err)
+	}
+	return v, nil
+}
+
+// ReadSecretFile reads the secret at path, which key names in errors (a config
+// key such as "credential_file"). "~/" is expanded and symlinks are followed,
+// so a Kubernetes Secret volume swapped through its ..data link rotates live;
+// the read is capped at 4 KiB and the value trimmed of surrounding whitespace.
+// An unreadable, oversized, empty or whitespace/control-laden file is an error
+// that names only key, never the path or the contents.
+func ReadSecretFile(key, path string) (string, error) {
+	return readSecret(key, path, readCappedFile)
+}
+
+func readSecret(key, path string, read func(string) ([]byte, error)) (string, error) {
+	expanded, ok := fspath.ExpandUser(path)
+	if !ok {
+		return "", fmt.Errorf("%s must not use ~user or needs a home directory", key)
+	}
+	data, err := read(expanded)
+	if err != nil {
+		return "", fmt.Errorf("%s could not be read", key)
+	}
+	if len(data) > maxSecretFileBytes {
+		return "", fmt.Errorf("%s is larger than %d bytes", key, maxSecretFileBytes)
+	}
+	v := strings.TrimSpace(string(data))
+	if v == "" {
+		return "", fmt.Errorf("%s is empty", key)
+	}
+	if strings.ContainsFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return "", fmt.Errorf("%s holds whitespace or control characters", key)
+	}
+	return v, nil
+}
+
+// readCappedFile opens path through any symlink and reads at most one byte
+// past the secret cap, so an oversized file is detected without being loaded.
+func readCappedFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, maxSecretFileBytes+1))
+}
+
 func (p *Provider) requireEnv(name string) (string, error) {
 	v, ok := p.env(name)
 	if !ok || v == "" {
@@ -177,7 +263,7 @@ func (p *Provider) requireEnv(name string) (string, error) {
 // mint requests a fresh token and records it in memory and on disk. The
 // caller holds p.mu.
 func (p *Provider) mint(ctx context.Context, key, clientID string) (string, error) {
-	secret, err := p.requireEnv(p.cfg.ClientSecretEnv)
+	secret, err := p.clientSecret()
 	if err != nil {
 		return "", err
 	}

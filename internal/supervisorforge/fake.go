@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"sync"
 )
 
 // FakeMerge is one MergePR call a FakeClient accepted.
@@ -21,7 +22,11 @@ type FakeMerge struct {
 // It models gh rather than recording calls: ListOpenPRs filters as gh does,
 // MergePR refuses an empty or stale head SHA and then removes the pull request
 // from the open list, and the edits change what the next ListOpenPRs reads.
+// Its Client methods are safe for concurrent use; tests configure and inspect
+// exported fields before and after concurrent runs.
 type FakeClient struct {
+	mu sync.Mutex
+
 	// PRs is the open pull requests, in list order.
 	PRs []PRSummary
 	// Files scripts PRFiles by pull request number.
@@ -71,12 +76,15 @@ func (f *FakeClient) find(number int) (int, error) {
 
 // ListOpenPRs is PRs filtered by authors and labels, as the real client does.
 func (f *FakeClient) ListOpenPRs(_ context.Context, _ string, authors, labels []string) ([]PRSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.Err != nil {
 		return nil, f.Err
 	}
 	out := []PRSummary{}
 	for _, pr := range f.PRs {
 		if matchesAuthor(pr.Author, authors) && matchesLabel(pr.Labels, labels) {
+			pr.Labels = slices.Clone(pr.Labels)
 			out = append(out, pr)
 		}
 	}
@@ -85,6 +93,8 @@ func (f *FakeClient) ListOpenPRs(_ context.Context, _ string, authors, labels []
 
 // PRFiles is the Files entry for number.
 func (f *FakeClient) PRFiles(_ context.Context, _ string, number int) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if _, err := f.find(number); err != nil {
 		return nil, err
 	}
@@ -93,6 +103,8 @@ func (f *FakeClient) PRFiles(_ context.Context, _ string, number int) ([]string,
 
 // EditPRTitle changes the open pull request's title.
 func (f *FakeClient) EditPRTitle(_ context.Context, _ string, number int, title string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	i, err := f.find(number)
 	if err != nil {
 		return err
@@ -103,6 +115,8 @@ func (f *FakeClient) EditPRTitle(_ context.Context, _ string, number int, title 
 
 // EditPRBody changes the open pull request's body.
 func (f *FakeClient) EditPRBody(_ context.Context, _ string, number int, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	i, err := f.find(number)
 	if err != nil {
 		return err
@@ -117,6 +131,8 @@ func (f *FakeClient) MergePR(_ context.Context, _ string, number int, headSHA st
 	if _, err := validateMerge(number, headSHA, method); err != nil {
 		return err
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	i, err := f.find(number)
 	if err != nil {
 		return err
@@ -131,6 +147,8 @@ func (f *FakeClient) MergePR(_ context.Context, _ string, number int, headSHA st
 
 // ClosePR records the close and removes the pull request from PRs.
 func (f *FakeClient) ClosePR(_ context.Context, _ string, number int, comment string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	i, err := f.find(number)
 	if err != nil {
 		return err
@@ -145,6 +163,8 @@ func (f *FakeClient) ClosePR(_ context.Context, _ string, number int, comment st
 
 // ReopenPR records the reopen.
 func (f *FakeClient) ReopenPR(_ context.Context, _ string, number int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.Err != nil {
 		return f.Err
 	}
@@ -154,6 +174,8 @@ func (f *FakeClient) ReopenPR(_ context.Context, _ string, number int) error {
 
 // ViewRelease is the Releases entry for tag.
 func (f *FakeClient) ViewRelease(_ context.Context, _ string, tag string) (*ReleaseView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.Err != nil {
 		return nil, f.Err
 	}
@@ -169,6 +191,8 @@ func (f *FakeClient) ViewRelease(_ context.Context, _ string, tag string) (*Rele
 // DownloadReleaseAsset records every Downloads entry for tag matching pattern;
 // no match is an error, as with gh.
 func (f *FakeClient) DownloadReleaseAsset(_ context.Context, _ string, tag, pattern, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.Err != nil {
 		return f.Err
 	}
