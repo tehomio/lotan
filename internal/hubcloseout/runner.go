@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/config"
@@ -84,10 +85,16 @@ type Options struct {
 	// carries (e.g. patch-only while the repo's release train is in
 	// patch-only); nil carries none.
 	ArchiveLabels func(ctx context.Context, repo hubstore.Repo) []string
-	Publisher     Publisher // nil publishes nothing
-	Now           func() time.Time
-	Interval      time.Duration
-	Log           *slog.Logger
+	// AcceptanceResolver is the repo's lifecycle [acceptance] policy. When
+	// set, a drain epic carrying an OpenSpec change under mode "required"
+	// stays open until its acceptance is satisfied (passed or RoleAdmin
+	// waived at the epic branch's head), and its closeout carries the
+	// acceptance stage, head and round. Nil applies no acceptance gate.
+	AcceptanceResolver func(repo hubstore.Repo) (lifecycleconfig.Acceptance, error)
+	Publisher          Publisher // nil publishes nothing
+	Now                func() time.Time
+	Interval           time.Duration
+	Log                *slog.Logger
 }
 
 // Runner is the server-side closeout loop.
@@ -208,6 +215,10 @@ type drainPass struct {
 	drain    hubstore.Drain
 	closeout *model.EpicCloseout
 	fails    int
+	// root is the drain epic's record; acc its acceptance view, read once
+	// per pass (acceptance.go).
+	root beads.Record
+	acc  *acceptanceView
 }
 
 // persist writes the drain's closeout and failure count and publishes. A
@@ -237,6 +248,7 @@ func (p *repoPass) drain(ctx context.Context, drain hubstore.Drain, unfinished [
 	if !listed {
 		return d.rootGone()
 	}
+	d.root = root
 	if _, refused := selection.UnfocusableStatuses[normStatus(root.Status)]; refused {
 		return nil
 	}
@@ -353,6 +365,11 @@ func (d *drainPass) closeOne(id string, rec beads.Record) (done bool, err error)
 	}
 	if hold {
 		return false, nil
+	}
+	if engaged && id == d.drain.BeadID {
+		if held, aerr := d.holdForAcceptance(); held || aerr != nil {
+			return false, aerr
+		}
 	}
 	if engaged {
 		guard := closeout.NewOpenSpecGuard(d.runner, d.path, d.base(), d.logGuardError)
@@ -522,21 +539,46 @@ func (k *drainSink) Passed(f closeout.Facts) {
 }
 
 // Upsert stamps the closeout as the Scheduler's journal fold does (StartedAt
-// carries across same-stage updates, UpdatedAt is now) and persists it.
+// carries across same-stage updates, UpdatedAt is now) and persists it. A
+// pr-open closeout of an epic under the acceptance gate is projected onto its
+// acceptance stage first (acceptance-running, -remediating or -escalated
+// while unsatisfied) with the acceptance status, head and round.
 func (k *drainSink) Upsert(next model.EpicCloseout) error {
 	if !k.own {
 		return nil
 	}
-	now := events.FormatTS(k.d.r.o.Now())
+	if next.Stage == model.CloseoutPROpen {
+		if v := k.d.acceptance(); v.required {
+			if v.unknown {
+				// Unreadable this pass: keep the acceptance stage recorded.
+				if prev := k.d.closeout; prev != nil && isAcceptanceStage(prev.Stage) {
+					next.Stage, next.Detail = prev.Stage, prev.Detail
+					next.AcceptanceStatus, next.AcceptanceHeadSHA, next.AcceptanceRound = prev.AcceptanceStatus, prev.AcceptanceHeadSHA, prev.AcceptanceRound
+				}
+			} else {
+				v.project(&next)
+			}
+			if k.d.closeout != nil && sameCloseout(*k.d.closeout, next) {
+				return nil
+			}
+		}
+	}
+	return k.d.putCloseout(next)
+}
+
+// putCloseout stamps next as the Scheduler's journal fold does and persists
+// it as the drain's closeout.
+func (d *drainPass) putCloseout(next model.EpicCloseout) error {
+	now := events.FormatTS(d.r.o.Now())
 	next.StartedAt, next.UpdatedAt = now, now
-	if prev := k.d.closeout; prev != nil {
+	if prev := d.closeout; prev != nil {
 		if prev.Stage == next.Stage {
 			next.StartedAt = prev.StartedAt
 		}
 		next.AlertedAt = prev.AlertedAt
 	}
-	k.d.closeout = &next
-	return k.d.persist()
+	d.closeout = &next
+	return d.persist()
 }
 
 func (k *drainSink) Clear(reason string) error {
@@ -560,4 +602,174 @@ func without(records []beads.Record, drop map[string]struct{}) []beads.Record {
 		}
 	}
 	return out
+}
+
+// acceptanceView is the drain epic's epic acceptance gate as one pass sees
+// it: whether it applies, the recorded acceptance_json and the epic branch's
+// tip.
+type acceptanceView struct {
+	// required: the epic carries an OpenSpec change under [acceptance] mode
+	// "required".
+	required bool
+	// unknown: something could not be read this pass; the epic is held and
+	// nothing is projected.
+	unknown bool
+	state   *acceptance.State
+	// corrupt is why acceptance_json could not be decoded (fail closed:
+	// escalated).
+	corrupt error
+	// tip is origin/epic/<id>'s commit, "" when the branch is gone.
+	tip string
+}
+
+// acceptance reads the drain epic's acceptance view once per pass. An
+// archive-only closeout (its integration branch already merged) is past the
+// gate.
+func (d *drainPass) acceptance() *acceptanceView {
+	if d.acc != nil {
+		return d.acc
+	}
+	v := &acceptanceView{}
+	d.acc = v
+	if d.r.o.AcceptanceResolver == nil || (d.closeout != nil && d.closeout.Head != "") {
+		return v
+	}
+	if _, has := closeout.OpenSpecChangeOf(d.root); !has {
+		return v
+	}
+	warn := func(what string, err error) {
+		d.r.o.Log.Warn("hub epic closeout: acceptance "+what, "repo", d.repo.HubRepoID, "epic", d.drain.BeadID, "err", err)
+	}
+	policy, err := d.r.o.AcceptanceResolver(d.repo)
+	if err != nil {
+		warn("policy unresolved; held", err)
+		v.required, v.unknown = true, true
+		return v
+	}
+	if policy.Mode.Value != lifecycleconfig.AcceptanceModeRequired {
+		return v
+	}
+	v.required = true
+	rec, err := d.bc.Show(d.drain.BeadID)
+	if err != nil {
+		warn("state unreadable; held", err)
+		v.unknown = true
+		return v
+	}
+	v.state, v.corrupt = acceptance.ReadState(rec)
+	head, err := worktrees.EpicBranchName(&config.Config{}, d.drain.BeadID)
+	if err != nil {
+		warn("branch unnamed; held", err)
+		v.unknown = true
+		return v
+	}
+	tip, exists, err := closeout.RemoteBranchTip(d.runner, d.path, mirrorRemote, head)
+	if err != nil {
+		warn("branch tip unreadable; held", err)
+		v.unknown = true
+		return v
+	}
+	if exists {
+		v.tip = strings.ToLower(tip)
+	}
+	return v
+}
+
+// satisfied reports whether the gate lets the epic close: passed or waived at
+// the branch tip, or, with the branch gone, at the head it was recorded for.
+func (v *acceptanceView) satisfied() bool {
+	switch {
+	case !v.required:
+		return true
+	case v.unknown || v.corrupt != nil || v.state == nil:
+		return false
+	case v.tip != "":
+		return v.state.SatisfiedFor(v.tip)
+	case v.state.SatisfiedFor(v.state.HeadSHA):
+		return true
+	default:
+		return v.state.Waiver != nil && v.state.SatisfiedFor(v.state.Waiver.HeadSHA)
+	}
+}
+
+// stage is the closeout stage an unsatisfied gate projects; "" when
+// satisfied.
+func (v *acceptanceView) stage() model.CloseoutStage {
+	switch {
+	case v.corrupt != nil:
+		return model.CloseoutAcceptanceEscalated
+	case v.satisfied():
+		return ""
+	case v.state == nil, v.tip != "" && !strings.EqualFold(v.state.HeadSHA, v.tip):
+		return model.CloseoutAcceptanceRunning // not yet run at this head
+	case v.state.Status == acceptance.StatusEscalated:
+		return model.CloseoutAcceptanceEscalated
+	case v.state.Status == acceptance.StatusRemediating:
+		return model.CloseoutAcceptanceRemediating
+	default:
+		return model.CloseoutAcceptanceRunning
+	}
+}
+
+// project writes the acceptance status, head and round onto next and, while
+// the gate is unsatisfied, its acceptance stage.
+func (v *acceptanceView) project(next *model.EpicCloseout) {
+	next.AcceptanceStatus, next.AcceptanceHeadSHA, next.AcceptanceRound = "", v.tip, 0
+	if v.state != nil {
+		next.AcceptanceStatus = string(v.state.Status)
+		next.AcceptanceHeadSHA = v.state.HeadSHA
+		next.AcceptanceRound = v.state.RoundsUsed
+	}
+	stage := v.stage()
+	if stage == "" {
+		return
+	}
+	next.Stage = stage
+	if stage == model.CloseoutAcceptanceEscalated {
+		switch {
+		case v.corrupt != nil:
+			next.Detail = "corrupt acceptance_json: " + v.corrupt.Error()
+		case v.state.EscalationReason != "":
+			next.Detail = v.state.EscalationReason
+		default:
+			next.Detail = "acceptance escalated for human review"
+		}
+	}
+}
+
+// holdForAcceptance keeps the drain epic open while its acceptance gate is
+// unsatisfied, recording the acceptance stage on its closeout.
+func (d *drainPass) holdForAcceptance() (bool, error) {
+	v := d.acceptance()
+	if v.satisfied() {
+		return false, nil
+	}
+	d.r.o.Log.Info("hub epic closeout: held for acceptance", "repo", d.repo.HubRepoID, "epic", d.drain.BeadID)
+	if v.unknown {
+		return true, nil
+	}
+	next := model.EpicCloseout{Epic: d.drain.BeadID}
+	if d.closeout != nil {
+		next = *d.closeout
+	}
+	v.project(&next)
+	if d.closeout != nil && sameCloseout(*d.closeout, next) {
+		return true, nil
+	}
+	return true, d.putCloseout(next)
+}
+
+// sameCloseout compares two closeouts, ignoring the fold's timestamps.
+func sameCloseout(a, b model.EpicCloseout) bool {
+	a.StartedAt, a.UpdatedAt, a.AlertedAt = "", "", ""
+	b.StartedAt, b.UpdatedAt, b.AlertedAt = "", "", ""
+	return a == b
+}
+
+func isAcceptanceStage(s model.CloseoutStage) bool {
+	switch s {
+	case model.CloseoutAcceptanceRunning, model.CloseoutAcceptanceRemediating, model.CloseoutAcceptanceEscalated:
+		return true
+	}
+	return false
 }
