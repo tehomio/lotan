@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 )
@@ -272,10 +274,11 @@ func (d *Dispatcher) renewedLocked(w *workerState, l hubstore.Lease, valid bool,
 }
 
 // LeaseReport ends the worker's live lease with its outcome: completed
-// leaves Dolt alone (the run or its PR closes the bead), failed releases
-// the bead with a [hub-lease-failed] note for re-dispatch, and parked blocks
-// it with a [hub-lease-parked] note for a person. A report whose lease or
-// fencing token is not the worker's live lease is ignored: a fenced worker
+// closes a non-research bead in Dolt idempotently if it is still open
+// (leaving an already-closed bead or a research goal bead alone), failed
+// releases the bead with a [hub-lease-failed] note for re-dispatch, and parked
+// blocks it with a [hub-lease-parked] note for a person. A report whose lease
+// or fencing token is not the worker's live lease is ignored: a fenced worker
 // never mutates Dolt.
 func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string, r *hubpb.LeaseReport) {
 	defer d.flushVaultRevokes(ctx) // after the unlock below
@@ -300,6 +303,19 @@ func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string
 	who := fmt.Sprintf("lease %s on worker %s (fencing_token %d)", l.LeaseID, clientID, l.FencingToken)
 	switch outcome {
 	case OutcomeCompleted:
+		if l.Workflow != events.WorkflowResearch {
+			var status string
+			status, err = tr.StatusOf(l.BeadID)
+			if err == nil {
+				if _, satisfied := beads.SatisfiedStatuses[status]; !satisfied {
+					closeReason := detail
+					if closeReason == "" {
+						closeReason = "completed by worker"
+					}
+					err = tr.Close(l.BeadID, closeReason)
+				}
+			}
+		}
 	case OutcomeParked:
 		err = tr.Block(l.BeadID, fmt.Sprintf("%s %s parked: %s", NoteLeaseParked, who, detail))
 	default:

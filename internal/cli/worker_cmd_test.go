@@ -1225,3 +1225,20 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerHubLeaseIDReadsLatestClaim(t *testing.T) {
+	records := []events.Event{
+		{Event: events.RunClaimed, Data: map[string]any{events.RunClaimedLeaseIDKey: "lease-1"}},
+		{Event: events.RunSpawned, Data: map[string]any{"pane_id": "p1"}},
+		{Event: events.RunClaimed, Data: map[string]any{events.RunClaimedLeaseIDKey: "lease-2"}},
+	}
+	if got := workerHubLeaseID(records); got != "lease-2" {
+		t.Fatalf("workerHubLeaseID(leased) = %q, want lease-2", got)
+	}
+	standalone := []events.Event{
+		{Event: events.RunClaimed, Data: map[string]any{"bead": "b1"}},
+	}
+	if got := workerHubLeaseID(standalone); got != "" {
+		t.Fatalf("workerHubLeaseID(standalone) = %q, want empty", got)
+	}
+}
