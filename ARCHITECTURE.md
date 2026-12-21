@@ -65,6 +65,13 @@ which journals the agent's lifetime and forwards signals.
   `internal/store` replays journals to rebuild the board on every call.
 - **Home layout.** Per-repository state lives under `~/.lotan/repos/<repo key>/`.
   Registries and user-wide configuration live under `~/.lotan/`.
+- **Host rollback store.** `internal/update` keeps pre-upgrade snapshots under
+  `$XDG_STATE_HOME/lotan/rollback/` (default `~/.local/state`), in `0700`
+  directories. Each snapshot holds the `lotan` binary, a sibling
+  `lotan-server` when present, and the reconcile records, with SHA-256
+  digests in `manifest.json`; the newest three are kept by default.
+  `hold.json` (`0600`) is the anti-oscillation pin that records a version
+  rolled back from, or a rollback that itself failed.
 - **Tracker.** `bd` owns bead state. The scheduler keeps no second queue.
 - **Hub store.** `internal/hubstore` persists repositories, drains, leases,
   token hashes, and supervisor state in SQLite (default) or Postgres.
@@ -353,7 +360,7 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update |
+| `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update with pre-upgrade snapshots, post-swap health and soak probes, and automatic rollback |
 | `internal/adapters`, `internal/overlay`, `internal/tiers` | Harness adapter rendering, layered overlays, and the agent tier ladder |
 | `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, journal-to-log mirroring, and run spans |
 | `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
@@ -402,6 +409,20 @@ unavailable instead of running the agent unsandboxed.
   space recovers past the hard floor plus hysteresis.
 - `lotan update` verifies the checksum before it executes a candidate binary,
   and never downgrades.
+- **Self-update rollback.** `update.Apply` refuses any candidate at or below
+  the version pinned in `hold.json`, and refuses every upgrade while the hold
+  records a failed rollback; an unreadable hold also refuses. It captures a
+  snapshot before the first rename, and a failed capture aborts the swap.
+  When the caller asks for post-swap health or soak probes (`ProbeHealth`:
+  version, `verify --user`, optional server `/healthz`) and one fails, it
+  restores the snapshot (checksums first, `lotan-server` before `lotan`),
+  re-reconciles user assets with the restored binary, and pins the failed
+  version. If that reset or the post-rollback probe fails, the hold records
+  a failed rollback and further upgrades wait for an operator to recover the
+  host and remove `hold.json`. `ReleaseWatch` reports a hold or a rollback
+  and stays on its current version. `SelfReleaseFlow` in
+  `internal/supervisorflows` snapshots before install and rolls back when
+  `lotan init --user --yes` or `lotan verify` fails after it.
 - `internal/reload` never re-execs into a binary or configuration that would
   not start.
 - A worker that reports or renews an expired, reassigned, or unknown lease
