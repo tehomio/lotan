@@ -332,7 +332,7 @@ answer "where does X live?".
 |---|---|
 | `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, the push alert webhook route and its `AlertWebhookHandler` seam, and supervisor wake delivery |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
-| `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
+| `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook; epic acceptance leases (`workflow = "acceptance"`, pinned to the `epic/<id>` tip) whose reports the hub evaluates into `acceptance_json`, deduplicated remediation child beads or an `epic-acceptance-escalated` wake |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
