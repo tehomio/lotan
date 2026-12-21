@@ -504,15 +504,26 @@ func TestAlertsRecurringNoiseThresholdCooldownResetAndDisabled(t *testing.T) {
 			t.Fatalf("second recurring wake = %+v, want fresh DedupKey != %q", w, firstDedup)
 		}
 
-		// Resolution comments on the bead and clears episode counters.
+		// Accumulate 2 firings after cooldown (counter=2, below threshold 3), then
+		// resolve to clear episode counters. If resolution failed to reset, the 2
+		// post-resolution firings below would carry over to 4 >= 3 and wake.
 		h.now = h.now.Add(2 * time.Hour)
-		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m9", "resolved")}}
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m9", "firing"), msg("m10", "firing")}}
+		if w := h.mustTick(); len(w) != 0 {
+			t.Fatalf("pre-resolution firings below threshold woke: %+v", w)
+		}
+
+		// Resolution comments on the bead and clears episode counters.
+		h.now = h.now.Add(time.Minute)
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m11", "resolved")}}
 		if w := h.mustTick(); len(w) != 0 {
 			t.Fatalf("resolution woke: %+v", w)
 		}
-		// After resolution, 2 firings on the still-open bead do not re-wake (counter reset to 0).
-		h.now = h.now.Add(time.Minute)
-		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m10", "firing"), msg("m11", "firing")}}
+
+		// After resolution and cooldown, 2 firings on the still-open bead do not
+		// re-wake (counter was reset to 0 rather than carrying over from 2).
+		h.now = h.now.Add(2 * time.Hour)
+		h.feed = AlertsFeed{Messages: []AlertsFeedMessage{msg("m12", "firing"), msg("m13", "firing")}}
 		if w := h.mustTick(); len(w) != 0 {
 			t.Fatalf("post-resolution firings below threshold woke: %+v", w)
 		}

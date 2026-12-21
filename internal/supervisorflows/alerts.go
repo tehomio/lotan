@@ -110,7 +110,8 @@ type AlertsStateStore interface {
 type AlertsIngestResult struct {
 	// Received is the number of messages supplied to IngestMessages.
 	Received int
-	// Processed is the number of messages newly handled without error.
+	// Processed is the number of messages newly handled without error,
+	// including filtered ones (excluded channels or unmapped repos).
 	Processed int
 	// Wakes are the WakeExceptions emitted for this batch.
 	Wakes []WakeException
@@ -782,7 +783,7 @@ func (r *alertsRun) recurringNoiseWake(m AlertsFeedMessage, channel, repo, fp, k
 		Target:   bead.ID,
 		Summary:  fmt.Sprintf("Alert %s on %s/%s fired %d times on open bead %s", m.Title, r.name, channel, as.OccurrencesSinceWake, bead.ID),
 		Facts:    facts,
-		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeRecurringNoise, r.name, bead.ID, nowStr}, "|"),
+		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeRecurringNoise, r.name, bead.ID, key, nowStr}, "|"),
 	}
 }
 
