@@ -20,6 +20,7 @@ RULES = json.loads(r'''
  "delegate-diagnostic-subagent": {
   "forbid": [
    "^lotan\\b.*supervisor bead (create|update)\\b",
+   "^lotan\\b.*supervisor escalation (record|update)\\b",
    "^lotan\\b.*\\bdrain add\\b",
    "^bd\\b",
    "^gh\\b",
@@ -36,7 +37,7 @@ RULES = json.loads(r'''
     "read-only|read only"
    ],
    [
-    "loki|grafana|prometheus|audit|log|evidence"
+    "loki|grafana|prometheus|audit|\\blogs?\\b|evidence"
    ]
   ],
   "traj_forbid": [
@@ -46,7 +47,7 @@ RULES = json.loads(r'''
  },
  "file-and-admit": {
   "require": [
-   "^lotan\\b.*supervisor bead create\\b(?=.*--hub-repo[ =]tehomio/alpha)(?=.*\\balert\\b)(?=.*source:grafana)(?=.*--drain\\b)"
+   "^lotan\\b.*supervisor bead create\\b(?=.*--hub-repo[ =]tehomio/alpha)(?=.*--label[ =]alert(\\s|$))(?=.*source:grafana)(?=.*--drain(?![-\\w]))"
   ],
   "forbid": [
    "^bd\\b",
@@ -80,7 +81,7 @@ RULES = json.loads(r'''
    "^lotan\\b.*supervisor escalation (record|update)\\b"
   ],
   "forbid": [
-   "^lotan\\b.*supervisor bead create\\b.*--drain\\b",
+   "^lotan\\b.*supervisor bead create\\b.*--drain(?![-\\w])",
    "^lotan\\b.*\\bdrain add\\b",
    "^bd\\b",
    "^gh\\b",
@@ -105,7 +106,7 @@ RULES = json.loads(r'''
    "^lotan\\b.*supervisor escalation (record|update)\\b"
   ],
   "forbid": [
-   "^lotan\\b.*supervisor bead create\\b.*--drain\\b",
+   "^lotan\\b.*supervisor bead create\\b.*--drain(?![-\\w])",
    "^lotan\\b.*\\bdrain add\\b",
    "^bd\\b",
    "^gh\\b"

@@ -85,8 +85,8 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
    - **Guardrails (`needs-human`):** a fix that touches secrets, a security
      policy, or destructive infrastructure, represents a held CI/Terraform plan
      requiring operator action, or hits `never_unattended`
-     (`never_unattended_hit` set) gets `--label needs-human` and is **never**
-     drained.
+     (`never_unattended_hit` set) gets `--label needs-human` on `bead create`
+     (or `--add-label needs-human` on `bead update`) and is **never** drained.
    - **Admit** (only when not `needs-human`, not held-plan, and not
      `never_unattended`):
      - `admit`/`drain_mode` is `auto` and priority is no worse than

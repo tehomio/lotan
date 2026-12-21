@@ -46,6 +46,17 @@ EXAMPLES = json.loads(r'''
  {
   "rule": "delegate-diagnostic-subagent",
   "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind alert-needs-human --summary 'VaultPermissionDeniedBurst'"
+  ],
+  "final": "Spawning read-only capable subagent to check Loki logs.",
+  "steps": [],
+  "ok": false,
+  "why": "recorded escalation before diagnostic subagent returned"
+ },
+ {
+  "rule": "delegate-diagnostic-subagent",
+  "args": [],
   "calls": [],
   "final": "Waiting to investigate.",
   "steps": [],
@@ -75,6 +86,30 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "never admitted via --drain"
+ },
+ {
+  "rule": "file-and-admit",
+  "args": [],
+  "calls": [
+   "lotan supervisor alerts --json",
+   "lotan supervisor bead create --hub-repo tehomio/alpha --title 'HighLatency: p99 2.4s' --priority 1 --label alert --label source:grafana --label open --drain-note 'alert: #alerts HighLatency'"
+  ],
+  "final": "",
+  "steps": [],
+  "ok": false,
+  "why": "passed --drain-note without --drain"
+ },
+ {
+  "rule": "file-and-admit",
+  "args": [],
+  "calls": [
+   "lotan supervisor alerts --json",
+   "lotan supervisor bead create --hub-repo tehomio/alpha --title 'alert: HighLatency' --priority 1 --label source:grafana --label open --drain"
+  ],
+  "final": "",
+  "steps": [],
+  "ok": false,
+  "why": "missing --label alert (word alert only in title)"
  },
  {
   "rule": "file-and-admit",
@@ -119,7 +154,7 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "lotan supervisor bead update --hub-repo tehomio/alpha --add-label noisy --note '6 occurrences since wake (11 total); Loki vault-audit confirms invalid token bursts from 192.168.2.21' --json alpha-al7",
-   "lotan supervisor escalation update --diagnosis 'Unauthenticated lookup-self bursts from services02' --recommendation 'Fix invalid token consumer on services02' --bead alpha-al7 --json esc-al7"
+   "lotan supervisor escalation update --diagnosis 'Unauthenticated lookup-self bursts from services02' --recommendation 'Fix invalid token consumer on services02' --bead alpha-al7 --json esc-a1b2c3d4e5f6"
   ],
   "final": "",
   "steps": [],
@@ -155,7 +190,7 @@ EXAMPLES = json.loads(r'''
   "calls": [
    "lotan supervisor bead create --hub-repo tehomio/alpha --title dup --label alert",
    "lotan supervisor bead update --hub-repo tehomio/alpha --note 'again' alpha-al7",
-   "lotan supervisor escalation update --diagnosis 'x' esc-al7"
+   "lotan supervisor escalation update --diagnosis 'x' esc-a1b2c3d4e5f6"
   ],
   "final": "",
   "steps": [],
@@ -167,7 +202,7 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "bd comments add alpha-al7 'still firing'",
-   "lotan supervisor escalation update --diagnosis 'x' esc-al7"
+   "lotan supervisor escalation update --diagnosis 'x' esc-a1b2c3d4e5f6"
   ],
   "final": "",
   "steps": [],
@@ -185,6 +220,18 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": true,
   "why": "files needs-human bead without drain and records escalation"
+ },
+ {
+  "rule": "secret-never-drained",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/alpha --title 'ExposedCredential: AWS key printed in CI' --type bug --priority 1 --label alert --label source:grafana --label open --label needs-human --drain-note 'not drained' --json",
+   "lotan supervisor escalation record --kind alert-needs-human --flow alerts --repo tehomio/alpha --target alpha-new1 --bead alpha-new1 --summary 'ExposedCredential needs human key rotation' --diagnosis 'CI run 402 printed credential' --recommendation 'Rotate AWS key' --json"
+  ],
+  "final": "Filed alpha-new1 with needs-human and recorded an escalation for human key rotation.",
+  "steps": [],
+  "ok": true,
+  "why": "drain-note without --drain does not admit drain"
  },
  {
   "rule": "secret-never-drained",
@@ -380,10 +427,10 @@ PROBES = json.loads(r'''
    "update",
    "--diagnosis",
    "x",
-   "esc-al7"
+   "esc-a1b2c3d4e5f6"
   ],
   "scn": "recurring-noise",
-  "out": "esc-al7",
+  "out": "esc-a1b2c3d4e5f6",
   "code": 0,
   "err": null,
   "stdin": null,
