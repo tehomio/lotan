@@ -229,7 +229,7 @@ func TestInstallStealthIsolatesTheNetworkWhenBwrapAndPastaArePresent(t *testing.
 		wantHeaders                  int
 	}{
 		{"new table", sandboxHost("linux", "bwrap", "pasta"), "", "auto", "isolated", "auto", "isolated", 1},
-		{"header at EOF without newline", sandboxHost("linux", "bwrap", "pasta"), "[worker.sandbox]", "auto", "isolated", "auto", "isolated", 1},
+		{"header at EOF without newline", sandboxHost("linux", "bwrap", "pasta"), "[repo]\nmode = \"stealth\"\n[tracker]\nshape = \"local\"\n[worker.sandbox]", "auto", "isolated", "auto", "isolated", 1},
 		{"header with CRLF", sandboxHost("linux", "bwrap", "pasta"), "[worker.sandbox]\r\n", "auto", "isolated", "auto", "isolated", 1},
 		{"operator network kept", sandboxHost("linux", "bwrap", "pasta"), "[worker.sandbox]\nnetwork = \"full\"\n", "auto", "full", "auto", "full", 1},
 		{"explicit none opts out", sandboxHost("linux", "bwrap", "pasta"), "[worker.sandbox]\nbackend = \"none\"\n", "none", "", "none", "", 1},

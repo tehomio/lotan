@@ -107,37 +107,24 @@ func slicesHasCheck(fs []verifyFinding, check string) bool {
 	return slices.ContainsFunc(fs, func(f verifyFinding) bool { return f.Check == check })
 }
 
-// TestVerifyRefusesAnIsolatedNetworkTheHostCannotHonour: init --stealth on a
-// bwrap+pasta host configures network = "isolated"; verify then refuses
-// (exit 1, "refused [sandbox]") on a Linux host that lost pasta, on macOS
-// sandbox-exec, and when allow_host_ports names the lotan-server port, and is
-// clean where pasta is present.
-func TestVerifyRefusesAnIsolatedNetworkTheHostCannotHonour(t *testing.T) {
+// TestVerifyPassesTheConfiguredServerAddressIntoSandboxValidation: the host
+// rules themselves are pinned by sandbox.TestSandboxValidateHost; this pins
+// the CLI-owned wiring. allow_host_ports = [7555] is refused only when
+// [server] address names that port.
+func TestVerifyPassesTheConfiguredServerAddressIntoSandboxValidation(t *testing.T) {
 	repo := stealthSandboxRepo(t, "bwrap", "pasta")
 	setVerifySandboxHost(t, fakeSandboxHost("linux", "bwrap", "pasta"))
+	const sandboxCfg = "[repo]\nmode = \"stealth\"\n[tracker]\nshape = \"local\"\n" +
+		"[worker.sandbox]\nbackend = \"auto\"\nnetwork = \"isolated\"\nallow_host_ports = [7555]\n"
+	layout := homeLayoutOf(t, repo)
+
+	writeHomeLocal(t, layout, sandboxCfg)
 	if code, p := runVerifyJSON(t, repo, false); code != exitOK || !p.OK {
-		t.Fatalf("provisioned verify = %d ok=%v findings=%v", code, p.OK, p.Findings)
+		t.Fatalf("default server address verify = %d ok=%v findings=%v", code, p.OK, p.Findings)
 	}
-	for _, tc := range []struct {
-		name  string
-		host  sandbox.Host
-		ports string
-	}{
-		{"linux without pasta", fakeSandboxHost("linux", "bwrap"), ""},
-		{"macOS sandbox-exec", fakeSandboxHost("darwin", "sandbox-exec", "pasta"), ""},
-		{"allow_host_ports targets lotan-server", fakeSandboxHost("linux", "bwrap", "pasta"), "allow_host_ports = [7420]\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			writeHomeLocal(t, homeLayoutOf(t, repo), "[repo]\nmode = \"stealth\"\n[tracker]\nshape = \"local\"\n"+
-				"[worker.sandbox]\nbackend = \"auto\"\nnetwork = \"isolated\"\n"+tc.ports)
-			setVerifySandboxHost(t, tc.host)
-			code, p := runVerifyJSON(t, repo, false)
-			if code != exitDrift || p.OK || len(p.Findings) != 1 || p.Findings[0].Check != "sandbox" {
-				t.Fatalf("verify = %d ok=%v findings=%v", code, p.OK, p.Findings)
-			}
-			if code, out, _ := runCapture(t, "--repo", repo, "verify"); code != exitDrift || !strings.Contains(out, "refused [sandbox]: ") {
-				t.Fatalf("text verify = %d %q", code, out)
-			}
-		})
+
+	writeHomeLocal(t, layout, sandboxCfg+"[server]\naddress = \"127.0.0.1:7555\"\n")
+	if code, out, _ := runCapture(t, "--repo", repo, "verify"); code != exitDrift || !strings.Contains(out, "refused [sandbox]: ") {
+		t.Fatalf("configured server address verify = %d %q", code, out)
 	}
 }
