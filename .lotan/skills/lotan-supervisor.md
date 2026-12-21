@@ -90,6 +90,13 @@ needs judgment. You are woken only with a structured
 - Route by `flow` to that plugin's `skill` (from `lotan supervisor plugins
   --json`, matching the plugin whose flow equals the wake's `flow`); load it only
   when its plugin is `active`.
+- **Alert triage delegation (`flow: "alerts"`):** on every `new-alert` and
+  `alert-recurring-noise` wake (both Grafana alerts and GitHub CI/drift
+  held-plan alerts), follow [`lotan-supervisor-alerts`](./lotan-supervisor-alerts.md)
+  to spawn an isolated read-only diagnostic subagent (`capable` tier) to gather
+  live evidence before any bead write, and record or update a durable escalation
+  (`lotan supervisor escalation record|update`) for every `needs-human` alert
+  bead, held-plan operator action, or `alert-recurring-noise` wake.
 - Act at most once per `dedup_key`; a repeat wake for an unchanged key means
   the earlier action failed, so escalate.
 - `severity: approval` always goes to the human; never act on it yourself.

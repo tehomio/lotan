@@ -215,6 +215,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 		forgeClient, forgeCfg = supCfg.Forge, supCfg.ForgeConfig
 	}
+	if supCfg != nil {
+		if err := supCfg.ValidateWithRuntime(forgeClient != nil); err != nil {
+			return usageErr(flags, err)
+		}
+	}
 	ui := hubui.FS()
 	if *uiDir != "" {
 		st, err := os.Stat(*uiDir)
@@ -309,10 +314,25 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				host.Replay(ctx)
 			}
 		},
+		ApprovalDecided: func(_ context.Context, a hubstore.Approval) {
+			if host != nil {
+				host.QueueApprovalDecided(a)
+			}
+		},
 	}
-	var prCloseout *hubcloseout.PRCloseoutWorker
+	var (
+		prCloseout *hubcloseout.PRCloseoutWorker
+		webhooks   *hubsupervisor.WebhookRegistry
+	)
 	if supCfg != nil {
 		srvOpts.Deployer = supCfg.deployer()
+		srvOpts.MaxBranchResets = supCfg.Supervisor.Unblock.MaxBranchResets
+		if webhooks = supCfg.webhookRegistry(store); webhooks != nil {
+			srvOpts.AlertWebhooks = &alertWebhookHandler{
+				reg:  webhooks,
+				host: func() *hubsupervisor.Host { return host },
+			}
+		}
 	}
 	if forgeClient != nil {
 		// Explicit opt-in: the PR routes exist only with a server forge.
@@ -337,7 +357,17 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	srv = hubserver.New(srvOpts)
 	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, cfg.CloseoutInterval, log)
 	if supCfg != nil {
-		if host, err = supervisorHost(*supCfg, forgeClient, store, mirrors, srv, srv.Registry(), log); err != nil {
+		if host, err = supervisorHost(*supCfg, supervisorHostDeps{
+			Forge:      forgeClient,
+			Store:      store,
+			Mirrors:    mirrors,
+			Trackers:   trackers,
+			Dispatcher: dispatcher,
+			Server:     srv,
+			Changes:    srv.Registry(),
+			Webhooks:   webhooks,
+			Log:        log,
+		}); err != nil {
 			_ = l.Close()
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
 			return 1

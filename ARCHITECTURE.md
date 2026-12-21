@@ -70,8 +70,10 @@ which journals the agent's lifetime and forwards signals.
   token hashes, and supervisor state in SQLite (default) or Postgres.
   Supervisor state covers approvals (`hub_approvals`), an action audit log
   (`hub_action_audit`), per-repository release-train holds
-  (`hub_release_train`), reset counters (`hub_reset_counters`), and Vault token
-  accessors per lease (`hub_vault_leases`). The hub keeps registered
+  (`hub_release_train`), reset counters (`hub_reset_counters`), Vault token
+  accessors per lease (`hub_vault_leases`), and versioned JSON state documents
+  for hosted supervisor flows keyed by flow name and state key
+  (`hub_flow_state`). The hub keeps registered
   clients and their last pushed state in memory only.
 
 ### Protocols
@@ -91,6 +93,15 @@ which journals the agent's lifetime and forwards signals.
   a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
   each stream whose token scope allows the wake's repository, and it does not
   wait for a reply.
+- **Alert source to hub.** Grafana Unified Alerting and Alertmanager push
+  JSON to `POST /api/v1/alerts/webhook/{source}`
+  (`internal/hubserver/alerts_webhook.go`). The hub registers that route only
+  when `Options.AlertWebhooks` supplies an `AlertWebhookHandler`. It caps the
+  body at 1 MiB and a delivery at 200 alerts, normalizes each alert to a
+  `supervisorflows.AlertsFeedMessage`, and passes the batch to the handler's
+  `Ingest`. `internal/hubcmd` supplies that handler only when the `alerts` flow
+  is enabled and `[alerts.webhooks.*]` declares a webhook. Its `Ingest` feeds
+  the hosted `alerts` flow through `hubsupervisor.Host.IngestAlertWebhook`.
 - **Hub listener.** One port carries gRPC (HTTP/2 without TLS) and the HTTP mux.
   `internal/hubserver` routes by content type.
 - **Hub to Dolt.** `internal/doltbeads` speaks the MySQL wire protocol.
@@ -126,7 +137,15 @@ which journals the agent's lifetime and forwards signals.
   before an admin must override. The
   `--insecure-no-auth` flag disables authentication, and the hub serves no TLS.
   Run it on a trusted network.
+- **Alert webhook credential.** A per-source webhook Bearer secret
+  (`RoleWebhook`) is checked by `AlertWebhookHandler.Authenticate` in constant
+  time. It is valid only on `POST /api/v1/alerts/webhook/{source}` for its own
+  source. `httpPrincipal` and `grpcPrincipal` never consult it, so it opens no
+  other route or stream. That route also admits an admin token, and a
+  supervisor token whose repository scope `AllowsSupervisor` accepts for the
+  source. A worker token gets `403`.
 - **Server supervisor config.** Vault access, deploy adapters, hosted flows,
+  guardrails, alert sources and webhook secrets, per-repository flow overrides,
   and the release-train watcher come only from the operator's own
   `--supervisor-config` TOML (`internal/hubcmd`), never from a repository.
   Without it the hub mints no Vault tokens, runs no deploys, backs no
@@ -277,14 +296,14 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, and supervisor wake delivery |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, the push alert webhook route and its `AlertWebhookHandler` seam, and supervisor wake delivery |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the `vault` flow (Vault self-renewal) and the release-train watcher on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows and the release-train watcher on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope) and `DeployRunner` (runs a deploy once its approval is decided) |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
@@ -350,15 +369,26 @@ unavailable instead of running the agent unsandboxed.
   repository, client, or lease it cannot resolve, and any non-canonical path
   (empty, dot, trailing or double-slash segments). An escaped slash stays inside
   its path segment, so it cannot shift the segments the policy reads.
-- `lotan-server serve` refuses to start on an invalid `--supervisor-config`:
-  an unknown key, a flow the server cannot host, or a Vault setting that fails
-  validation.
+- `lotan-server serve` refuses to start, with exit 2 and before it opens the
+  hub store, on an invalid `--supervisor-config`. Refusals include an unknown
+  key or flow name, a Vault setting that fails validation, and an alert source
+  with `transport = "command"`. They also include an enabled flow without its
+  backend: `alerts` without an enabled source or webhook, and `closeout` or
+  `renovate` without a server forge (`SupervisorConfig.ValidateWithRuntime`).
 - `lotan-server serve` refuses to start when both a `[forge]` table and
   `--forge-*` settings configure the server forge, or when `hubforge.New`
   rejects a mixed or incomplete credential mode.
 - The PR merge and closeout routes answer `409` and act on nothing when the
   head moved or the release-train gate refuses. A refused or conflicting PR closeout
   run emits a supervisor wake.
+- The alert webhook route answers `401` to a missing or unmatched secret,
+  `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
+  `400` to invalid JSON, a missing `alerts` array, more than 200 alerts, or an
+  alert whose status is neither `firing` nor `resolved`, and `503` when the
+  handler cannot authenticate or authorize. Each refusal ingests nothing. An
+  `Ingest` error answers 500. Every call records an `alert.webhook` row in
+  `hub_action_audit`, best effort: a failed audit write is logged and never
+  changes the response.
 - A supervisor action route whose backend the server was not given (tracker
   writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
 - Every supervisor action records an `ok`, `denied`, or `failed` row in
@@ -462,8 +492,9 @@ unavailable instead of running the agent unsandboxed.
   holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
   the deploy action backend and the flow host. A configured server forge wires
   the pull-request merge and closeout backends. The flow host,
-  `internal/hubsupervisor`, runs only the `vault` flow and the release-train
-  watcher. The server refuses every other hosted flow name.
+  `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
+  the release-train watcher. Every flow except `vault` defaults to off, and
+  the server refuses an unknown flow name.
 - With `[server] enabled = false`, `lotan supervisor run` runs the closeout,
   renovate, unblock, self_release, alerts, and deploy flows locally, and it
   renews its own Vault token.
