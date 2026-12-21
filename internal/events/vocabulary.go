@@ -274,6 +274,18 @@ const (
 	// Data: reason ("month-reset", ...).
 	UsageAgyFallbackCleared = "usage.agy_fallback_cleared"
 
+	// DiskHoldEntered: the scheduler's disk hygiene phase reclaimed what it
+	// could and a monitored mount is still below the hard floor, so new
+	// spawns and hub-worker leases are held (running workers are left
+	// alone). Written on _scheduler, only on the transition. Data: reason,
+	// tier, reclaimed_bytes. A record for the journal reader; the hold itself
+	// lives in <stateDir>/disk-state.json, not in the fold.
+	DiskHoldEntered = "disk.hold_entered"
+	// DiskHoldCleared: free space recovered past the hard floor plus the
+	// recovery hysteresis and the disk hold lifted. Written on _scheduler,
+	// only on the transition. Data: tier.
+	DiskHoldCleared = "disk.hold_cleared"
+
 	// RunRefreshHeld records a run-scoped refresh hold.
 	RunRefreshHeld = "run.refresh_held"
 	// RunRefreshHoldReleased records release of a hold with a nonblank reason.
@@ -1081,6 +1093,9 @@ var knownEvents = map[string]struct{}{
 
 	UsageAgyFallbackActivated: {},
 	UsageAgyFallbackCleared:   {},
+
+	DiskHoldEntered: {},
+	DiskHoldCleared: {},
 }
 
 // IsKnownEvent reports whether name is one of the vocabulary's declared

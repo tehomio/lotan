@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/disk"
 	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/pressure"
 	"github.com/tehomio/lotan/internal/sessiontrace"
@@ -26,6 +27,36 @@ func SetFleetWideGauges(live *sessiontrace.Live, st *store.Store, host *pressure
 		samples = append(samples, sessiontrace.FocusSample{Epic: o.Epic, Since: o.Since})
 	}
 	live.SetFocuses(samples)
+}
+
+// SetDiskGauges sets the host disk gauges from one disk hygiene pass: one
+// series per monitored mount role, so a filesystem serving several roles
+// (deduplicated by device) is reported under each of them with the same
+// figures. hold is the pass's verdict, applied to every role because a disk
+// hold blocks admission fleet-wide. Inode figures are passed through only
+// when the filesystem measures inodes. nil or empty mounts clears every disk
+// series. Called by phase 10.6 (disk.go); separate from SetFleetWideGauges
+// so that function's signature stays unchanged.
+func SetDiskGauges(live *sessiontrace.Live, mounts []disk.MountInfo, hold bool) {
+	samples := make([]sessiontrace.DiskMountSample, 0, len(mounts))
+	for _, m := range mounts {
+		roles := m.Roles
+		if len(roles) == 0 && m.Role != "" {
+			roles = []string{m.Role}
+		}
+		for _, role := range roles {
+			samples = append(samples, sessiontrace.DiskMountSample{
+				Mount:          role,
+				AvailableBytes: m.AvailBytes,
+				TotalBytes:     m.TotalBytes,
+				FreeInodes:     m.FreeInodes,
+				TotalInodes:    m.TotalInodes,
+				InodesMeasured: m.InodesMeasured,
+				Hold:           hold,
+			})
+		}
+	}
+	live.SetDisk(samples)
 }
 
 // fleetGaugeHostSample converts a pressure snapshot to a HostSample; nil yields the
