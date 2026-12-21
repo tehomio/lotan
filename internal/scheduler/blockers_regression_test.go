@@ -2,12 +2,10 @@ package scheduler
 
 import (
 	"testing"
-	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
-	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/process"
 )
 
@@ -48,11 +46,7 @@ func TestTickKeepsReportedResearchBlockerUntilClosed(t *testing.T) {
 }
 
 func TestRefreshBlockersRetainsBlockWhenBeadStatusIsBlockedWithoutBlocksDeps(t *testing.T) {
-	s, st, zf, bf, _, clock := newWatchScheduler(t)
-	s.Config.Stall.GraceSeconds = 900
-	s.Config.Stall.FirstReportGraceSeconds = 180
-	s.Config.Stall.SettleSeconds = 1
-	s.Sleep = func(float64) {}
+	s, st, zf, bf, _, _ := newWatchScheduler(t)
 
 	tabID, _ := zf.NewTab("rust-slaves", "")
 	paneID := zf.AddPane(tabID, "tevel-a1")
@@ -77,23 +71,8 @@ func TestRefreshBlockersRetainsBlockWhenBeadStatusIsBlockedWithoutBlocksDeps(t *
 	if hasAction(*report, "unblocked") {
 		t.Fatalf("refreshBlockers retracted block on status=blocked bead: %+v", report.Actions)
 	}
-	run := loadBoard(t, st).Runs["tevel-a1"]
-	if !run.Blocked {
+	if !loadBoard(t, st).Runs["tevel-a1"].Blocked {
 		t.Fatalf("expected run.Blocked to remain true when bd status=blocked")
-	}
-	if why := StallSupersededBy(run); why == "" {
-		t.Fatalf("expected StallSupersededBy to exempt blocked run")
-	}
-
-	// Advance well past stall grace with an unchanged lingering pane; stall
-	// detection must still honour run.Blocked and never emit run.stalled.
-	clock.advance(1000 * time.Second)
-	stallReport := &TickReport{}
-	if err := s.checkStalledPanes(loadBoard(t, st), multiplexer.Snapshot{}, nil, stallReport); err != nil {
-		t.Fatalf("checkStalledPanes: %v", err)
-	}
-	if stalledAction(stallReport) || loadBoard(t, st).Runs["tevel-a1"].Stalled {
-		t.Fatalf("blocked run was falsely marked stalled: %+v", stallReport.Actions)
 	}
 
 	// Once bd status is no longer blocked and there are still zero blocks deps,

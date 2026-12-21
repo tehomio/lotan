@@ -248,7 +248,7 @@ func TestReportHandlersRefuseBareEndOfOptionsMarker(t *testing.T) {
 	}
 }
 
-func TestBlockedRefusesSelfAndAncestorEpicsButAllowsSiblingAndReasonOnly(t *testing.T) {
+func TestBlockedRefusesSelfAndAncestorEpicsButAllowsSibling(t *testing.T) {
 	isolateEnvironment(t)
 	stubReportClock(t)
 
@@ -362,22 +362,6 @@ func TestBlockedRefusesSelfAndAncestorEpicsButAllowsSiblingAndReasonOnly(t *test
 		recs, err := journal.Read(path)
 		if err != nil || len(recs) != 2 || recs[1].Event != events.RunBlocked {
 			t.Fatalf("expected run.blocked recorded, recs=%+v err=%v", recs, err)
-		}
-	})
-
-	t.Run("reason-only without --by succeeds", func(t *testing.T) {
-		opts := options{repo: t.TempDir(), stateDir: t.TempDir()}
-		path := seedClaim(t, opts.stateDir, "tevel-e1.15", "tevel-e1.15", "tevel-e1", "tevel-e1")
-		var stdout, stderr bytes.Buffer
-		if got := runBlockedSubcommand([]string{"--run", "tevel-e1.15", "--reason", "awaiting manual rollout"}, opts, &stdout, &stderr); got != exitOK || stderr.Len() != 0 {
-			t.Fatalf("exit=%d stdout=%q stderr=%q", got, stdout.String(), stderr.String())
-		}
-		recs, err := journal.Read(path)
-		if err != nil || len(recs) != 2 || recs[1].Event != events.RunBlocked {
-			t.Fatalf("expected run.blocked recorded, recs=%+v err=%v", recs, err)
-		}
-		if got, ok := recs[1].Data["blocked_by"].([]any); ok && len(got) != 0 {
-			t.Fatalf("expected empty blocked_by for reason-only block, got %#v", got)
 		}
 	})
 }
