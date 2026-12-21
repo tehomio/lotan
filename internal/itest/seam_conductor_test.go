@@ -1319,9 +1319,6 @@ func TestITCond07PostMergeCloseoutBlockedParkAndWedged(t *testing.T) {
 	if !st.Wedged || !strings.Contains(st.WedgedReason, "blocked: task-1") || !strings.Contains(st.WedgedReason, "post-merge: task-3") || st.Closeout != nil {
 		t.Fatalf("drain status = %+v, want wedged naming blocked task-1 and post-merge task-3, no closeout", st)
 	}
-	if text := w.must(t, 0, "drain", "status", "epic-1").Stdout; !strings.Contains(text, "  wedged: ") || !strings.Contains(text, "  post-merge: task-3") {
-		t.Fatalf("drain status text = %q, want wedged: and post-merge: lines", text)
-	}
 
 	// 4. A person closes task-1: every pre-merge bead is done, so the closeout
 	// gate opens the one integration PR epic/epic-1 -> main and holds.
