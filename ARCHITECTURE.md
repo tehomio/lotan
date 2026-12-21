@@ -83,7 +83,9 @@ which journals the agent's lifetime and forwards signals.
 
 - **Conductor to hub.** One gRPC `HubService` (`proto/lotan/hub/v1/hub.proto`).
   The conductor dials the hub, registers, and holds a bidirectional `Connect`
-  stream. The hub never dials the conductor.
+  stream. The hub never dials the conductor. A completed acceptance lease
+  returns its report in `LeaseReport.Reason` as
+  `acceptance-report-v1:<compact JSON>` (`internal/acceptance`).
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
   for terminal attach. The hub relays each browser action over the client's
   `Connect` stream.
@@ -220,6 +222,16 @@ which journals the agent's lifetime and forwards signals.
   (`internal/hubserver/acceptance_waive.go`). It writes a waiver pinned to one
   40-hex head SHA into the epic's `acceptance_json`, keeps the other metadata
   keys, and audits `epic.acceptance.waive`. A later head is gated again.
+  `lotan supervisor epic waive` calls that route, or, with `--local`, writes
+  the same pinned waiver through `bd` for a standalone repository.
+- **Acceptance panes.** The scheduler runs an epic acceptance audit as a
+  read-only pane in a detached worktree at the exact `epic/<id>` tip, and
+  reads its report from `<runDir>/acceptance-report.json`. A standalone
+  scheduler evaluates the report itself, writes `acceptance_json`, and files
+  remediation child beads. A hub worker holding an acceptance lease sends the
+  report to the hub and refuses any direct `acceptance_json` write for that
+  bead. `[worker] acceptance_command` is local-only and falls back to
+  `[worker] command`.
 - **Supervisor role.** A `RoleSupervisor` token (`internal/hubstore`, checked in
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
@@ -324,7 +336,7 @@ answer "where does X live?".
 | `internal/worker`, `internal/worktrees` | The pane wrapper and the worktree it runs in |
 | `internal/health`, `internal/reload`, `internal/notify` | Failing-tick records, restart on binary change, operator notification |
 | `internal/closeout` | The epic closeout gate, shared with the hub |
-| `internal/acceptance` | Epic acceptance as a pure library: the `acceptance_json` state, `lotan.epic.acceptance.report/v1` report validation, `Evaluate` (pass, remediate with deduplicated child beads, or escalate under a round cap and guardrails), admin waivers pinned to a head SHA, and the `CheckMergeGate` merge gate. `hubcloseout.CheckMerge` calls the merge gate for the hub merge route, and the `supervisorflows` closeout flow holds the squash-merge until acceptance passes or is waived at the PR head |
+| `internal/acceptance` | Epic acceptance as a pure library: the `acceptance_json` state, `lotan.epic.acceptance.report/v1` report validation, `Evaluate` (pass, remediate with deduplicated child beads, or escalate under a round cap and guardrails), admin waivers pinned to a head SHA, and the `CheckMergeGate` merge gate. `hubcloseout.CheckMerge` calls the merge gate for the hub merge route, the `supervisorflows` closeout flow holds the squash-merge until acceptance passes or is waived at the PR head, and `internal/scheduler` gates standalone epic closeout on it |
 
 ### Hub
 
@@ -436,6 +448,11 @@ unavailable instead of running the agent unsandboxed.
   archive and sync through the acceptance stages, waits without merging while
   acceptance is unsatisfied, and raises a tracked
   `epic-acceptance-escalated` wake while acceptance is escalated.
+- Under `[acceptance] mode = "required"`, a standalone scheduler holds an
+  OpenSpec epic's closeout open until acceptance passed or was waived at the
+  `epic/<id>` tip. An unreadable policy, remote or branch count holds it open
+  for the tick, and a corrupt `acceptance_json` or failed remediation filing
+  escalates for a person.
 - The alert webhook route answers `401` to a missing or unmatched secret,
   `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
   `400` to invalid JSON, a missing `alerts` array, more than 200 alerts, or an
