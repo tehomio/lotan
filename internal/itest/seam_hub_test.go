@@ -1329,6 +1329,7 @@ func closeoutAuditOutcomes(t testing.TB, s *Server) []string {
 // and the release train refuses a capability merge until its window opens.
 func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=release-train-capability-gate
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-07",
 		Boundary: "hub",
