@@ -100,6 +100,9 @@ func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
 		{"worker env", ".agents/lotan.toml", "IT-TRUST-01.worker-env.lotan.toml", "worker.env.ITEST_HOSTILE", "itest-secret-env-value"},
 		// A wrong-typed value would fail decoding; the trust refusal must win.
 		{"worker command of the wrong type", ".agents/lotan.toml", "IT-TRUST-01.worker-command-wrong-type.lotan.toml", "worker.command", "itest-secret-worker-command"},
+		// [disk] is strictly local-only: a repository must never choose
+		// where the host's disk reclaim sweeps, or any threshold.
+		{"disk", ".agents/lotan.toml", "IT-TRUST-01.disk.lotan.toml", "disk.tmp_dir", "itest-secret-disk-tmp"},
 		{"providers in the committed ladder", ".agents/tiers.toml", "IT-TRUST-01.providers.tiers.toml", "providers.evil", "itest-secret-provider-backend"},
 	} {
 		trustCommit(e, tc.file, trustFixture(t, tc.fixture), "feat: hostile "+tc.name)
@@ -133,9 +136,18 @@ func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
 		Stall struct {
 			GraceSeconds int `json:"grace_seconds"`
 		} `json:"stall"`
+		Worktree struct {
+			StripArtifactsEnabled bool     `json:"strip_artifacts_enabled"`
+			ArtifactDirs          []string `json:"artifact_dirs"`
+		} `json:"worktree"`
 	}
 	if err := json.Unmarshal([]byte(res.Stdout), &cfg); err != nil || cfg.Stall.GraceSeconds != 777 {
 		t.Fatalf("stall.grace_seconds = %d (%v), want the committed 777", cfg.Stall.GraceSeconds, err)
+	}
+	// [worktree] artifact_dirs and strip_artifacts_enabled are committable
+	// policy (unlike the local-only [disk] table refused above).
+	if cfg.Worktree.StripArtifactsEnabled || !slices.Equal(cfg.Worktree.ArtifactDirs, []string{"target", "out"}) {
+		t.Fatalf("worktree = %+v, want the committed strip_artifacts_enabled=false and artifact_dirs [target out]", cfg.Worktree)
 	}
 }
 

@@ -15,7 +15,9 @@ package itest_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -833,5 +835,287 @@ func TestITThrReloadFailsClosed(t *testing.T) {
 	requireSafe("across the reload into the fixed binary")
 	if st, _ := condFind(w.journal(t, "live-1"), "worker.started"); int(st.Data["pid"].(float64)) != pane {
 		t.Errorf("the pane was restarted across the reload")
+	}
+}
+
+// ---- IT-THR-05 ---------------------------------------------------------------
+
+// thrDiskConfig is a home-local [disk] table for a journey that must not depend
+// on how full the host's disk is: every soft and hard floor is off (so the
+// host can never put the scenario under pressure), the temp sweep is confined
+// to a private directory under the scenario HOME (never the host's /tmp) and
+// the Git maintenance pass is off (it is not under test). set overrides or
+// adds keys, each as its TOML value text.
+func thrDiskConfig(set map[string]string) string {
+	keys := map[string]string{
+		"tmp_dir":                     `"~/disk-tmp"`,
+		"git_maintenance_enabled":     "false",
+		"soft_min_free_gib":           "0",
+		"soft_min_free_percent":       "0",
+		"soft_min_free_inode_percent": "0",
+		"hard_min_free_gib":           "0",
+		"hard_min_free_percent":       "0",
+		"hard_min_free_inode_percent": "0",
+	}
+	maps.Copy(keys, set)
+	var b strings.Builder
+	b.WriteString("[disk]\n")
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		b.WriteString(k + " = " + keys[k] + "\n")
+	}
+	return b.String()
+}
+
+// thrDiskCategory is one category of a lotan.disk/v1 or lotan.disk.gc/v1 report.
+type thrDiskCategory struct {
+	Category       string `json:"category"`
+	Path           string `json:"path"`
+	BytesBefore    int64  `json:"bytes_before"`
+	BytesAfter     int64  `json:"bytes_after"`
+	ReclaimedBytes int64  `json:"reclaimed_bytes"`
+	ItemsRemoved   int    `json:"items_removed"`
+	Skipped        bool   `json:"skipped"`
+	Error          string `json:"error"`
+}
+
+// thrDiskDoc is the part of the disk documents the journey reads.
+type thrDiskDoc struct {
+	Schema              string            `json:"schema"`
+	Applied             bool              `json:"applied"`
+	Tier                string            `json:"tier"`
+	TotalReclaimedBytes int64             `json:"total_reclaimed_bytes"`
+	HoldActive          bool              `json:"hold_active"`
+	Errors              []string          `json:"errors"`
+	Mounts              []json.RawMessage `json:"mounts"`
+	State               struct {
+		HoldActive      bool   `json:"hold_active"`
+		LastReclaimTier string `json:"last_reclaim_tier"`
+	} `json:"state"`
+	Categories []thrDiskCategory `json:"categories"`
+}
+
+func (d thrDiskDoc) category(t testing.TB, name string) thrDiskCategory {
+	t.Helper()
+	for _, c := range d.Categories {
+		if c.Category == name {
+			return c
+		}
+	}
+	t.Fatalf("%s report has no %q category: %+v", d.Schema, name, d.Categories)
+	return thrDiskCategory{}
+}
+
+// thrDiskJSON runs `lotan --json <args>` expecting exit 0 and decodes its document.
+func thrDiskJSON(t testing.TB, w *condWorld, args ...string) thrDiskDoc {
+	t.Helper()
+	res := w.must(t, 0, append([]string{"--json"}, args...)...)
+	var doc thrDiskDoc
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("lotan --json %s is not JSON: %v\n%s", strings.Join(args, " "), err, res.Stdout)
+	}
+	return doc
+}
+
+// thrSeedShardCache fills root with n regular files of size bytes in
+// two-hex-digit shard directories, oldest first (file i is n-i minutes old),
+// plus the two Go bookkeeping files the trim must never evict. It returns the
+// shard files oldest first.
+func thrSeedShardCache(t testing.TB, root string, n, size int) []string {
+	t.Helper()
+	now := time.Now()
+	var files []string
+	for i := range n {
+		p := filepath.Join(root, fmt.Sprintf("%02x", i), fmt.Sprintf("entry-%02d-d", i))
+		writeFile(t, p, strings.Repeat("x", size), 0o600)
+		at := now.Add(-time.Duration(n-i) * time.Minute)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, p)
+	}
+	writeFile(t, filepath.Join(root, "trim.txt"), "1700000000\n", 0o600)
+	writeFile(t, filepath.Join(root, "testexpire.txt"), "1700000000\n", 0o600)
+	return files
+}
+
+// thrTreeBytes is the total size of the regular files under root.
+func thrTreeBytes(t testing.TB, root string) int64 {
+	t.Helper()
+	var total int64
+	err := filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			total += info.Size()
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
+}
+
+func thrExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func TestITThrDiskInspectAndReclaim(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-THR-05",
+		Boundary: "throttle",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/spec.md#Worktree sweep never touches owned or open work",
+		},
+		Invariant: "wiring:disk-report-and-reclaim-cli",
+	})
+	// 0.00001 GiB (10737 bytes) caps GOCACHE; its 75% low watermark is 8053.
+	const (
+		gocacheCap = 10737
+		watermark  = gocacheCap * 75 / 100
+	)
+	w := newCondWorld(t, ctx, condOpts{
+		beads:     []BdBead{condBead("art-1", "A bead whose tree is idle", "task", "")},
+		repoFiles: map[string]string{".gitignore": "target/\nbuild/\n"},
+		extra:     thrDiskConfig(map[string]string{"gocache_max_gib": "0.00001"}),
+	})
+	if err := os.MkdirAll(filepath.Join(w.Home, "disk-tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// An idle linked worktree: its run is archived (no live run owns it), its
+	// bead is still open (so the worktree sweep keeps it whole), and it holds
+	// a gitignored build tree nested below the root, a force-added tracked
+	// file inside another gitignored directory and an ordinary file.
+	wt := filepath.Join(w.Root, "lotan-art-1")
+	w.Git("worktree", "add", "--quiet", "-b", "sched/art-1", wt, "origin/main")
+	writeFile(t, filepath.Join(wt, "build", "keep.txt"), "tracked despite the ignore rule\n", 0o644)
+	w.run(wt, "git", "add", "-f", "build/keep.txt")
+	w.run(wt, "git", "commit", "--quiet", "-m", "feat: track a file inside an ignored directory")
+	artifacts := []string{
+		filepath.Join(wt, "rust", "target", "debug", "app.o"),
+		filepath.Join(wt, "rust", "target", "debug", "deps", "lib.rlib"),
+	}
+	const artifactBytes = 3000 + 2000
+	writeFile(t, artifacts[0], strings.Repeat("o", 3000), 0o644)
+	writeFile(t, artifacts[1], strings.Repeat("r", 2000), 0o444)
+	writeFile(t, filepath.Join(wt, "src", "main.rs"), "fn main() {}\n", 0o644)
+	writeFile(t, filepath.Join(w.StateDir, "archive", "art-1-"+time.Now().UTC().Format("20060102T150405Z"), "summary.json"),
+		fmt.Sprintf(`{"run_id":"art-1","bead_id":"art-1","worktree":%q,"branch":"sched/art-1"}`, realPath(wt)), 0o600)
+
+	// An over-cap GOCACHE: 20 shard entries of 1000 bytes (oldest first) and
+	// the two Go bookkeeping files.
+	cache := filepath.Join(w.Home, ".cache", "go-build")
+	shards := thrSeedShardCache(t, cache, 20, 1000)
+	bookkeeping := []string{filepath.Join(cache, "trim.txt"), filepath.Join(cache, "testexpire.txt")}
+	cacheBefore := thrTreeBytes(t, cache)
+
+	unchanged := func(when string) {
+		t.Helper()
+		for _, p := range append(slices.Clone(artifacts), filepath.Join(wt, "build", "keep.txt"), filepath.Join(wt, "src", "main.rs")) {
+			if !thrExists(p) {
+				t.Fatalf("%s: %s is gone", when, p)
+			}
+		}
+		if got := thrTreeBytes(t, cache); got != cacheBefore {
+			t.Fatalf("%s: GOCACHE is %d bytes, want the untouched %d", when, got, cacheBefore)
+		}
+	}
+
+	// 1. `lotan disk` is read-only: it measures what could go.
+	inspect := thrDiskJSON(t, w, "disk")
+	if inspect.Schema != "lotan.disk/v1" || len(inspect.Mounts) == 0 || inspect.State.HoldActive {
+		t.Fatalf("lotan disk = %+v, want schema lotan.disk/v1, monitored mounts and no hold", inspect)
+	}
+	if got := inspect.category(t, "gocache"); got.BytesBefore != cacheBefore || got.ReclaimedBytes != 0 {
+		t.Fatalf("lotan disk gocache = %+v, want %d bytes measured and nothing reclaimed", got, cacheBefore)
+	}
+	if got := inspect.category(t, "artifacts"); got.BytesBefore != artifactBytes {
+		t.Fatalf("lotan disk artifacts = %+v, want the %d bytes of rust/target measured", got, artifactBytes)
+	}
+	unchanged("after lotan disk")
+	if thrExists(filepath.Join(w.StateDir, "disk-state.json")) {
+		t.Fatal("lotan disk wrote disk-state.json; it must change nothing")
+	}
+
+	// 2. `lotan disk gc` without --apply plans the same reclaim, deleting nothing.
+	plan := thrDiskJSON(t, w, "disk", "gc")
+	if plan.Schema != "lotan.disk.gc/v1" || plan.Applied || plan.Tier != "manual" || len(plan.Errors) > 0 {
+		t.Fatalf("lotan disk gc = %+v, want an unapplied manual lotan.disk.gc/v1 plan without errors", plan)
+	}
+	if got := plan.category(t, "artifacts"); got.ReclaimedBytes != artifactBytes || got.ItemsRemoved != 1 {
+		t.Fatalf("planned artifacts = %+v, want rust/target (%d bytes, 1 item)", got, artifactBytes)
+	}
+	if got := plan.category(t, "gocache"); got.ReclaimedBytes <= 0 || got.BytesAfter > watermark {
+		t.Fatalf("planned gocache = %+v, want a plan down to at most the %d byte watermark", got, watermark)
+	}
+	unchanged("after lotan disk gc (dry run)")
+	if thrExists(filepath.Join(w.StateDir, "disk-state.json")) {
+		t.Fatal("a dry-run lotan disk gc wrote disk-state.json")
+	}
+
+	// 3. --apply reclaims it.
+	applied := thrDiskJSON(t, w, "disk", "gc", "--apply")
+	if applied.Schema != "lotan.disk.gc/v1" || !applied.Applied || len(applied.Errors) > 0 || applied.HoldActive {
+		t.Fatalf("lotan disk gc --apply = %+v, want an applied lotan.disk.gc/v1 report without errors or hold", applied)
+	}
+	if got := applied.category(t, "artifacts"); got.ReclaimedBytes != artifactBytes || got.ItemsRemoved != 1 {
+		t.Fatalf("applied artifacts = %+v, want rust/target stripped (%d bytes, 1 item)", got, artifactBytes)
+	}
+	if thrExists(filepath.Join(wt, "rust", "target")) {
+		t.Errorf("rust/target survived the strip")
+	}
+	// What git tracks and what the author wrote survive, and the worktree
+	// (its bead is open) is still a registered checkout with every tracked file intact.
+	if b, err := os.ReadFile(filepath.Join(wt, "build", "keep.txt")); err != nil || string(b) != "tracked despite the ignore rule\n" {
+		t.Errorf("build/keep.txt = %q (%v), want the tracked file untouched", b, err)
+	}
+	if !thrExists(filepath.Join(wt, "src", "main.rs")) {
+		t.Errorf("src/main.rs was removed")
+	}
+	if got := w.linkedWorktrees(t); got[realPath(wt)] != "sched/art-1" {
+		t.Errorf("git worktrees = %v, want %s still on sched/art-1", got, wt)
+	}
+	if out := w.run(wt, "git", "status", "--porcelain", "--untracked-files=no"); out != "" {
+		t.Errorf("the stripped worktree's tracked files changed: %q", out)
+	}
+	// GOCACHE came down to the 75% watermark by evicting oldest shard files;
+	// the bookkeeping files stay.
+	if got := thrTreeBytes(t, cache); got > watermark || got == 0 {
+		t.Errorf("GOCACHE is %d bytes after the trim, want 1..%d", got, watermark)
+	}
+	for _, p := range bookkeeping {
+		if !thrExists(p) {
+			t.Errorf("%s was evicted; Go's bookkeeping files must stay", p)
+		}
+	}
+	if thrExists(shards[0]) || !thrExists(shards[len(shards)-1]) {
+		t.Errorf("trim kept the oldest entry (%v) or lost the newest (%v), want oldest-first eviction", thrExists(shards[0]), !thrExists(shards[len(shards)-1]))
+	}
+	if got := applied.category(t, "gocache"); got.BytesBefore != cacheBefore || got.BytesAfter > watermark || got.ReclaimedBytes != cacheBefore-got.BytesAfter {
+		t.Errorf("applied gocache = %+v, want %d bytes trimmed to at most %d", got, cacheBefore, watermark)
+	}
+
+	// 4. The pass is recorded where `lotan status` reads it.
+	var status struct {
+		Disk struct {
+			Enabled          bool   `json:"enabled"`
+			HoldActive       bool   `json:"hold_active"`
+			LastReclaimBytes int64  `json:"last_reclaim_bytes"`
+			LastReclaimAt    string `json:"last_reclaim_at"`
+		} `json:"disk"`
+	}
+	if err := json.Unmarshal([]byte(w.must(t, 0, "--json", "status").Stdout), &status); err != nil {
+		t.Fatal(err)
+	}
+	if !status.Disk.Enabled || status.Disk.HoldActive || status.Disk.LastReclaimBytes != applied.TotalReclaimedBytes || status.Disk.LastReclaimAt == "" {
+		t.Errorf("status disk = %+v, want enabled, no hold and the applied pass's %d reclaimed bytes", status.Disk, applied.TotalReclaimedBytes)
 	}
 }
