@@ -1,0 +1,826 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/drains"
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdeploy"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+	"github.com/tehomio/lotan/internal/webview"
+)
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// initBareUpstream creates a real bare git repository with a main branch,
+// an optional OpenSpec change, and returns (bareURL, mainHeadSHA).
+func initBareUpstream(t *testing.T, withChange string) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	bare := filepath.Join(root, "upstream.git")
+	work := filepath.Join(root, "work")
+	runGit(t, root, "init", "--bare", "--initial-branch=main", bare)
+	runGit(t, root, "clone", bare, work)
+	runGit(t, work, "checkout", "-b", "main")
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if withChange != "" {
+		changeDir := filepath.Join(work, "openspec", "changes", withChange)
+		if err := os.MkdirAll(filepath.Join(changeDir, "specs", "demo"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(changeDir, "proposal.md"), []byte("# Proposal\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(changeDir, "specs", "demo", "spec.md"), []byte("## ADDED Requirements\n\n### Requirement: Demo\n\nDemo.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		canonDir := filepath.Join(work, "openspec", "specs", "demo")
+		if err := os.MkdirAll(canonDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(canonDir, "spec.md"), []byte("### Requirement: Demo\n\nDemo.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit(t, work, "add", ".")
+	runGit(t, work, "commit", "-m", "initial")
+	runGit(t, work, "push", "-u", "origin", "main")
+	head := runGit(t, work, "rev-parse", "HEAD")
+	return bare, head
+}
+
+func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
+
+func TestAlertsAdaptersStateStoreBeadsAndWebhookAuth(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. HubAlertsStateStore round-trip.
+	stateStore := &hubsupervisor.HubAlertsStateStore{Store: st}
+	if raw, ok, err := stateStore.LoadSource(ctx, "poll:zaphon"); err != nil || ok || raw != nil {
+		t.Fatalf("LoadSource absent = (%q, %v, %v)", raw, ok, err)
+	}
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	if err := stateStore.SaveSource(ctx, "poll:zaphon", 1, []byte(`{"cursor":"c1"}`), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := stateStore.SaveSource(ctx, "webhook:grafana", 1, []byte(`{"cursor":"w1"}`), now); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok, err := stateStore.LoadSource(ctx, "poll:zaphon")
+	if err != nil || !ok || string(raw) != `{"cursor":"c1"}` {
+		t.Fatalf("LoadSource = (%q, %v, %v)", raw, ok, err)
+	}
+	keys, err := stateStore.ListSources(ctx)
+	if err != nil || !slices.Equal(keys, []string{"poll:zaphon", "webhook:grafana"}) {
+		t.Fatalf("ListSources = %v, %v", keys, err)
+	}
+	if err := stateStore.DeleteSource(ctx, "poll:zaphon"); err != nil {
+		t.Fatal(err)
+	}
+	keys, err = stateStore.ListSources(ctx)
+	if err != nil || !slices.Equal(keys, []string{"webhook:grafana"}) {
+		t.Fatalf("ListSources after delete = %v, %v", keys, err)
+	}
+
+	// 2. DoltAlertBeads resolves by HubRepoID and case-insensitive RepoName.
+	tracker := newFakeDoltTracker("al",
+		beads.Record{ID: "al-1", Title: "Vault burst", Labels: []string{"alert", "source:grafana"}, Priority: intPtr(1)},
+		beads.Record{ID: "al-2", Title: "Other source", Labels: []string{"alert", "source:other"}, Priority: intPtr(2)},
+	)
+	alertBeads := &hubsupervisor.DoltAlertBeads{
+		Repos:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+	}
+	found, err := alertBeads.OpenAlertBeads(ctx, "TEHOMIO/ALPHA", "grafana")
+	if err != nil || len(found) != 1 || found[0].ID != "al-1" {
+		t.Fatalf("OpenAlertBeads = %+v, %v; want [al-1]", found, err)
+	}
+	if err := alertBeads.CommentBead(ctx, repoID, "al-1", "still firing"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tracker.getComments("al-1"); !slices.Equal(got, []string{"still firing"}) {
+		t.Fatalf("comments = %v, want [still firing]", got)
+	}
+	if err := alertBeads.CommentBead(ctx, repoID, "bad id!", "x"); err == nil {
+		t.Fatal("expected error for invalid bead id")
+	}
+
+	// 3. WebhookRegistry: symlink rotation, constant-time mismatch, non-leaking error, AllowsSupervisor.
+	secretDir := t.TempDir()
+	v1 := filepath.Join(secretDir, "v1")
+	v2 := filepath.Join(secretDir, "v2")
+	link := filepath.Join(secretDir, "secret")
+	if err := os.WriteFile(v1, []byte("secret-one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v2, []byte("secret-two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(v1, link); err != nil {
+		t.Fatal(err)
+	}
+	reg := &hubsupervisor.WebhookRegistry{
+		Repos: st,
+		Webhooks: map[string]hubsupervisor.WebhookConfig{
+			"grafana": {
+				Source:     config.AlertSource{Enabled: true, TargetRepo: repoID},
+				SecretFile: link,
+			},
+			"envhook": {
+				Source:    config.AlertSource{Enabled: true, TargetRepo: "tehomio/alpha"},
+				SecretEnv: "WH_ENV_TOKEN",
+			},
+		},
+		LookupEnv: func(k string) (string, bool) {
+			if k == "WH_ENV_TOKEN" {
+				return "env-secret", true
+			}
+			return "", false
+		},
+	}
+	if ok, err := reg.Authenticate(ctx, "grafana", "secret-one"); err != nil || !ok {
+		t.Fatalf("Authenticate v1 = %v, %v; want true", ok, err)
+	}
+	if ok, err := reg.Authenticate(ctx, "grafana", "wrong"); err != nil || ok {
+		t.Fatalf("Authenticate wrong = %v, %v; want false", ok, err)
+	}
+	// Atomic symlink swap (Kubernetes ..data style) takes effect immediately.
+	tmpLink := filepath.Join(secretDir, "secret.tmp")
+	if err := os.Symlink(v2, tmpLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpLink, link); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := reg.Authenticate(ctx, "grafana", "secret-two"); err != nil || !ok {
+		t.Fatalf("Authenticate rotated v2 = %v, %v; want true", ok, err)
+	}
+	if ok, err := reg.Authenticate(ctx, "grafana", "secret-one"); err != nil || ok {
+		t.Fatalf("Authenticate old v1 after rotation = %v, %v; want false", ok, err)
+	}
+	if ok, err := reg.Authenticate(ctx, "envhook", "env-secret"); err != nil || !ok {
+		t.Fatalf("Authenticate envhook = %v, %v; want true", ok, err)
+	}
+	// Whitespace in secret fails closed without echoing the secret value.
+	if err := os.WriteFile(v2, []byte("bad secret with space"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Authenticate(ctx, "grafana", "anything"); err == nil || strings.Contains(err.Error(), "bad secret") {
+		t.Fatalf("Authenticate invalid secret err = %v, want non-leaking error", err)
+	}
+
+	// AllowsSupervisor checks target repo scope.
+	if ok, err := reg.AllowsSupervisor(ctx, "grafana", func(r string) bool { return r == "tehomio/alpha" }); err != nil || !ok {
+		t.Fatalf("AllowsSupervisor matching repo = %v, %v; want true", ok, err)
+	}
+	if ok, err := reg.AllowsSupervisor(ctx, "grafana", func(r string) bool { return r == "tehomio/other" }); err != nil || ok {
+		t.Fatalf("AllowsSupervisor wrong repo = %v, %v; want false", ok, err)
+	}
+	if ok, err := reg.AllowsSupervisor(ctx, "grafana", func(r string) bool { return r == "" }); err != nil || !ok {
+		t.Fatalf("AllowsSupervisor wildcard = %v, %v; want true", ok, err)
+	}
+}
+
+func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+
+	tracker := newFakeDoltTracker("ub",
+		beads.Record{
+			ID: "ub-drained", Title: "Drained task",
+			Dependencies: []beads.Dependency{{Type: beads.BlockingDependency, DependsOnID: "ub-blocker"}},
+		},
+		beads.Record{ID: "ub-blocker", Title: "Upstream blocker", Labels: []string{"backend"}},
+		beads.Record{ID: "ub-human", Title: "Needs human", Labels: []string{"needs-human"}},
+		beads.Record{ID: "ub-guard", Title: "Secrets change", Labels: []string{"secrets"}},
+	)
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "ub-drained", Kind: string(drains.KindBead), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := hubserver.NewRegistry(time.Minute, 5*time.Minute, time.Now)
+	workerID, workerSess := reg.RegisterDispatched(&hubpb.RegisterRequest{
+		MachineId: "m1", Host: "h1", RepoKey: "rk1", StateDir: "/tmp/s1", RepoName: "tehomio/alpha",
+	}, repoID)
+	if err := reg.SetState(workerID, workerSess, &hubpb.RepoState{
+		Board: &hubpb.BoardView{
+			Fleet: &hubpb.FleetView{
+				Attention: []*hubpb.RunView{{Kind: webview.KindExhausted, Run: "run-1", Bead: "ub-drained", Reason: "timeout"}},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	waker := &fakeWaker{}
+	standaloneDrains := 0
+	var resetBranches []string
+	caller := &fakeCaller{
+		fn: func(_ context.Context, clientID string, req *hubpb.Request) (*hubpb.Reply, error) {
+			switch req.Kind.(type) {
+			case *hubpb.Request_PaneDigest:
+				return nil, &hubserver.ReplyErr{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "old worker"}
+			case *hubpb.Request_DrainAdd:
+				standaloneDrains++
+				return &hubpb.Reply{Result: &hubpb.Reply_DrainAdd{DrainAdd: &hubpb.DrainAddResult{}}}, nil
+			case *hubpb.Request_ResetBranch:
+				resetBranches = append(resetBranches, clientID+":"+req.GetResetBranch().GetBranch()+"->"+req.GetResetBranch().GetBaseRef())
+				return &hubpb.Reply{Result: &hubpb.Reply_ResetBranch{ResetBranch: &hubpb.ResetBranchResult{}}}, nil
+			}
+			return &hubpb.Reply{}, nil
+		},
+	}
+
+	relay := &hubsupervisor.HubActionRelay{
+		Relay:      hubsupervisor.ServiceRelay{Caller: caller},
+		Store:      st,
+		Registry:   reg,
+		Trackers:   func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		Wake:       waker,
+		Guardrails: config.Guardrails{NeverUnattended: []string{"secrets"}},
+	}
+
+	// Hub-dispatched DrainAdd admits to hub_drains, audits ok, and wakes dispatcher.
+	if err := relay.DrainAdd(ctx, "hub:"+repoID, "ub-blocker", "unblock upstream"); err != nil {
+		t.Fatal(err)
+	}
+	if waker.calls.Load() != 1 {
+		t.Fatalf("waker calls = %d, want 1", waker.calls.Load())
+	}
+	drainRows, err := st.ListDrains(ctx, repoID)
+	if err != nil || len(drainRows) != 2 {
+		t.Fatalf("drains = %+v, %v; want 2", drainRows, err)
+	}
+	// Refuses needs-human and never_unattended with ErrRelayRefused.
+	if err := relay.DrainAdd(ctx, workerID, "ub-human", "bad"); !errors.Is(err, supervisorflows.ErrRelayRefused) {
+		t.Fatalf("DrainAdd needs-human err = %v, want ErrRelayRefused", err)
+	}
+	if err := relay.DrainAdd(ctx, "hub:"+repoID, "ub-guard", "bad"); !errors.Is(err, supervisorflows.ErrRelayRefused) {
+		t.Fatalf("DrainAdd never_unattended err = %v, want ErrRelayRefused", err)
+	}
+	// Standalone client delegates to ServiceRelay.
+	if err := relay.DrainAdd(ctx, "standalone-client", "ub-blocker", "standalone"); err != nil {
+		t.Fatal(err)
+	}
+	if standaloneDrains != 1 {
+		t.Fatalf("standaloneDrains = %d, want 1", standaloneDrains)
+	}
+
+	// ServerUnblockSource lists live client + hub repo blocked beads, ignores unsupported PaneDigest, delegates ResetBranch.
+	src := &hubsupervisor.ServerUnblockSource{
+		Store:      st,
+		Registry:   reg,
+		Caller:     caller,
+		Relay:      hubsupervisor.ServiceRelay{Caller: caller},
+		Trackers:   func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		Guardrails: config.Guardrails{NeverUnattended: []string{"secrets"}},
+	}
+	clients, err := src.Clients(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clients) != 2 {
+		t.Fatalf("clients = %+v, want 2 (live worker + hub:<repo>)", clients)
+	}
+	var gotWorker, gotHub bool
+	for _, c := range clients {
+		if c.ClientID == workerID && len(c.Exhausted) == 1 && c.Exhausted[0].RunID == "run-1" {
+			gotWorker = true
+		}
+		if c.ClientID == "hub:"+repoID && len(c.Blocked) == 1 && c.Blocked[0].Blocker == "ub-blocker" && c.Blocked[0].BlockerAdmitted {
+			gotHub = true
+		}
+	}
+	if !gotWorker || !gotHub {
+		t.Fatalf("clients = %+v, want worker exhausted and hub blocked", clients)
+	}
+	if err := src.ResetBranch(ctx, supervisorflows.UnblockClient{ClientID: workerID, Repo: repoID}, "feat/x", "wedged"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(resetBranches, []string{workerID + ":feat/x->origin/main"}) {
+		t.Fatalf("resetBranches = %v", resetBranches)
+	}
+}
+
+func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
+	ctx := context.Background()
+	bare, _ := initBareUpstream(t, "demo-change")
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID: repoID, RepoName: "tehomio/alpha", GitRemoteURL: bare, DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{
+		HubRepoID: repoID, BeadID: "ep-1", Kind: string(drains.KindEpic), SetBy: "operator", SetAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDrainCloseout(ctx, repoID, "ep-1", &model.EpicCloseout{
+		Epic: "ep-1", Stage: model.CloseoutPROpen, PRNumber: 42,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{
+		HubRepoID: repoID, BeadID: "ep-res", Kind: string(drains.KindEpic), SetBy: "research", Note: "research:demo-change", SetAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tracker := newFakeDoltTracker("ep",
+		beads.Record{ID: "ep-1", Title: "Epic 1", IssueType: "epic"},
+		beads.Record{ID: "ep-res", Title: "Research Epic", IssueType: "epic"},
+	)
+	var drainEvents []string
+	src := &hubsupervisor.ServerCloseoutSource{
+		Store:          st,
+		Trackers:       func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		OnDrainsChange: func(id string) { drainEvents = append(drainEvents, id) },
+	}
+	epics, err := src.Epics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(epics) != 2 {
+		t.Fatalf("Epics = %+v, want 2 (in-flight + finished research)", epics)
+	}
+
+	// CloseEpic closes in Dolt, removes drain idempotently, and fires OnDrainsChange.
+	if err := src.CloseEpic(ctx, repoID, "ep-res", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(tracker.closedIDs(), []string{"ep-res"}) || !slices.Equal(drainEvents, []string{repoID}) {
+		t.Fatalf("closed=%v events=%v", tracker.closedIDs(), drainEvents)
+	}
+
+	// ServerCloseoutGit: ChangeActive + OpenTree + Archive + PublishArchive + Close.
+	mirrors := &hubcloseout.Mirrors{Dir: t.TempDir()}
+	cForge := &fakeCloseoutForge{ci: map[string]model.CiState{shaA: model.CiSuccess}}
+	gitAdapter := &hubsupervisor.ServerCloseoutGit{Repos: st, Mirrors: mirrors, Forge: cForge}
+
+	active, err := gitAdapter.ChangeActive(ctx, repoID, "origin/main", "demo-change")
+	if err != nil || !active {
+		t.Fatalf("ChangeActive = %v, %v; want true", active, err)
+	}
+	tree, err := gitAdapter.OpenTree(ctx, repoID, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tree.Archive(ctx, "demo-change", "ep-res"); err != nil {
+		_ = tree.Close()
+		t.Fatal(err)
+	}
+	prNum, err := tree.PublishArchive(ctx, "archive/demo-change", "main", "chore: archive demo-change")
+	if err != nil || prNum != 101 {
+		_ = tree.Close()
+		t.Fatalf("PublishArchive = %d, %v; want 101", prNum, err)
+	}
+	if err := tree.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// ServerCloseoutGH delegates CIState and MarkReady.
+	ghAdapter := &hubsupervisor.ServerCloseoutGH{Repos: st, Forge: cForge}
+	ci, err := ghAdapter.CIState(ctx, repoID, shaA)
+	if err != nil || ci != model.CiSuccess {
+		t.Fatalf("CIState = %v, %v; want success", ci, err)
+	}
+	if err := ghAdapter.ReadyPR(ctx, repoID, 42); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cForge.ready, []int{42}) {
+		t.Fatalf("ready = %v, want [42]", cForge.ready)
+	}
+}
+
+func TestRenovateAdaptersStateFixBeadsAndTargets(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha"}); err != nil {
+		t.Fatal(err)
+	}
+
+	stateStore := &hubsupervisor.HubRenovateStateStore{Store: st}
+	if raw, ok, err := stateStore.Load(ctx); err != nil || ok || raw != nil {
+		t.Fatalf("Load absent = (%q, %v, %v)", raw, ok, err)
+	}
+	if err := stateStore.Save(ctx, 1, []byte(`{"repos":{}}`), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if raw, ok, err := stateStore.Load(ctx); err != nil || !ok || string(raw) != `{"repos":{}}` {
+		t.Fatalf("Load = (%q, %v, %v)", raw, ok, err)
+	}
+
+	tracker := newFakeDoltTracker("rn",
+		beads.Record{ID: "rn-open", Title: "Fix renovate", Labels: []string{"renovate-fix"}},
+		beads.Record{ID: "rn-other", Title: "Unrelated", Labels: []string{"bug"}},
+	)
+	fixBeads := &hubsupervisor.DoltFixBeads{
+		Repos:    st,
+		Trackers: func(hubstore.Repo) (hubsupervisor.FixBeadTracker, error) { return tracker, nil },
+	}
+	open, err := fixBeads.OpenFixBeads(ctx, repoID)
+	if err != nil || len(open) != 1 || open[0].ID != "rn-open" {
+		t.Fatalf("OpenFixBeads = %+v, %v", open, err)
+	}
+	id, err := fixBeads.FileFixBead(ctx, repoID, supervisorflows.FixBeadSpec{
+		Title: "Fix PR #7", Description: "CI red", Labels: []string{"renovate-fix"}, Type: "task", Priority: 2,
+	})
+	if err != nil || id == "" {
+		t.Fatalf("FileFixBead = %q, %v", id, err)
+	}
+
+	targets := &hubsupervisor.ServerRenovateTargets{
+		Repos:      st,
+		Forge:      supervisorforge.NewFakeClient(),
+		Config:     config.DefaultSupervisor().Renovate,
+		Guardrails: config.Guardrails{NeverUnattended: []string{"secrets"}},
+		Override: func(repo hubstore.Repo) *hubsupervisor.RenovateRepoOverride {
+			return &hubsupervisor.RenovateRepoOverride{
+				Enabled:         boolPtr(true),
+				AutoMergeMajors: boolPtr(true),
+				Guardrails:      config.Guardrails{NeverUnattended: []string{"prod-db"}},
+			}
+		},
+	}
+	list, err := targets.Targets(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("Targets = %+v, %v", list, err)
+	}
+	if list[0].RepoRoot != repoID || list[0].ClientID != "hub:"+repoID || !list[0].Renovate.AutoMergeMajors {
+		t.Fatalf("target = %+v", list[0])
+	}
+	if !slices.Equal(list[0].Guardrails.NeverUnattended, []string{"secrets", "prod-db"}) {
+		t.Fatalf("guardrails = %v", list[0].Guardrails.NeverUnattended)
+	}
+}
+
+func TestDeployAdapterSourceBlastRadiusHeadCommitAndAttestation(t *testing.T) {
+	ctx := context.Background()
+	bare, headSHA := initBareUpstream(t, "")
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID: repoID, RepoName: "tehomio/alpha", GitRemoteURL: bare, DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "r2", RepoName: "tehomio/broken"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "dep-1", Kind: string(drains.KindBead), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	meta, _ := json.Marshal(map[string]any{"files": []string{"terraform/main.tf"}})
+	tracker := newFakeDoltTracker("dep",
+		beads.Record{ID: "dep-1", Title: "Deploy Terraform", Labels: []string{"deploy"}, Metadata: meta},
+		beads.Record{
+			ID: "dep-wait", Title: "Blocked downstream",
+			Dependencies: []beads.Dependency{{Type: beads.BlockingDependency, DependsOnID: "dep-1"}},
+		},
+	)
+
+	reg := hubserver.NewRegistry(time.Minute, 5*time.Minute, time.Now)
+	workerID, workerSess := reg.RegisterDispatched(&hubpb.RegisterRequest{
+		MachineId: "m1", Host: "h1", RepoKey: "rk1", StateDir: "/tmp/s1", RepoName: "tehomio/alpha",
+	}, repoID)
+	if err := reg.SetState(workerID, workerSess, &hubpb.RepoState{
+		Board: &hubpb.BoardView{
+			Fleet: &hubpb.FleetView{
+				Attention: []*hubpb.RunView{{Kind: webview.KindBlocked, Run: "run-w", Bead: "dep-wait"}},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	src := &hubsupervisor.ServerDeploySource{
+		Store: st,
+		Trackers: func(r hubstore.Repo) (beads.Client, error) {
+			if r.HubRepoID == "r2" {
+				return nil, errors.New("dolt unreachable")
+			}
+			return tracker, nil
+		},
+		Mirrors:  &hubcloseout.Mirrors{Dir: t.TempDir()},
+		Registry: reg,
+		Policy: func(r hubstore.Repo) hubsupervisor.DeployRepoPolicy {
+			return hubsupervisor.DeployRepoPolicy{
+				RequireApproval: boolPtr(true),
+				NeverUnattended: []string{"prod"},
+			}
+		},
+	}
+
+	list, err := src.Deploys(ctx)
+	var partial *supervisorflows.DeployListError
+	if !errors.As(err, &partial) || !slices.Equal(partial.Repos, []string{"r2"}) {
+		t.Fatalf("Deploys err = %v, want *DeployListError naming [r2]", err)
+	}
+	if len(list) != 1 || list[0].ClientID != repoID || list[0].Bead != "dep-1" {
+		t.Fatalf("Deploys = %+v", list)
+	}
+	if list[0].RequireApproval == nil || !*list[0].RequireApproval || !slices.Equal(list[0].NeverUnattended, []string{"prod"}) {
+		t.Fatalf("per-repo policy not propagated: %+v", list[0])
+	}
+	if len(list[0].Dependents) != 1 || list[0].Dependents[0].ClientID != workerID || list[0].Dependents[0].RunID != "run-w" {
+		t.Fatalf("dependents = %+v, want worker %s / run-w", list[0].Dependents, workerID)
+	}
+
+	// Go-native blastradius flags terraform/main.tf as dangerous.
+	blast, err := src.BlastRadius(ctx, list[0])
+	if err != nil || !blast.Dangerous || !slices.Contains(blast.Matches, "terraform/main.tf") {
+		t.Fatalf("BlastRadius = %+v, %v; want dangerous terraform/main.tf", blast, err)
+	}
+
+	// HeadCommit reads origin/main from mirror.
+	gotHead, err := src.HeadCommit(ctx, list[0])
+	if err != nil || gotHead != headSHA {
+		t.Fatalf("HeadCommit = %q, %v; want %q", gotHead, err, headSHA)
+	}
+
+	// AttestDeploy fails closed on mismatched HEAD and succeeds on matching HEAD.
+	att := supervisorflows.DeployAttestation{
+		Schema: supervisorflows.DeployAttestationSchema, ApprovalID: "deploy-1", Verdict: "approved",
+		DecidedBy: supervisorflows.DeployDecidedByOperator, ApprovedAt: time.Now().UTC(),
+		Scope: supervisorflows.DeployApprovalScope{Repo: repoID, Bead: "dep-1", Commit: "deadbeef"},
+	}
+	if _, err := src.AttestDeploy(ctx, list[0], att); err == nil {
+		t.Fatal("AttestDeploy succeeded with stale commit")
+	}
+	att.Scope.Commit = headSHA
+	if _, err := src.AttestDeploy(ctx, list[0], att); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := tracker.Show("dep-1")
+	if !strings.Contains(string(rec.Metadata), supervisorflows.DeployAttestationMetadataKey) {
+		t.Fatalf("attestation missing from metadata: %s", rec.Metadata)
+	}
+	if len(tracker.getComments("dep-1")) != 1 {
+		t.Fatalf("attestation comment missing: %v", tracker.getComments("dep-1"))
+	}
+}
+
+// TestConcurrentCoexistenceAllSixFlows runs all 6 server-hosted flows (vault,
+// alerts, unblock, closeout, renovate, deploy) + ReleaseTrainWatcher +
+// DeployRunner + Host.IngestAlertWebhook concurrently over shared hubstore,
+// mirrors, and trackers, verifying release-train enforcement, ad-hoc approval
+// preservation, drain admission, flow state isolation, and zero races.
+func TestConcurrentCoexistenceAllSixFlows(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bare, _ := initBareUpstream(t, "coex-change")
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID: repoID, RepoName: "tehomio/alpha", GitRemoteURL: bare, DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setMode(t, st, hubstore.ModePatchOnly)
+
+	// Ad-hoc hub-opened pending deploy card must be preserved untouched.
+	adhocCard, err := st.PutApproval(ctx, hubstore.Approval{
+		HubRepoID: repoID, Kind: "deploy", Summary: "Ad-hoc deploy card", CreatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Drains: an in-flight closeout epic, a deploy bead, and a blocked bead.
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "co-ep", Kind: string(drains.KindEpic), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDrainCloseout(ctx, repoID, "co-ep", &model.EpicCloseout{Epic: "co-ep", Stage: model.CloseoutPROpen, PRNumber: 10}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "co-dep", Kind: string(drains.KindBead), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "co-task", Kind: string(drains.KindBead), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	tracker := newFakeDoltTracker("co",
+		beads.Record{ID: "co-ep", Title: "Capability epic", IssueType: "epic"},
+		beads.Record{ID: "co-dep", Title: "Deploy app", Labels: []string{"deploy"}},
+		beads.Record{
+			ID: "co-task", Title: "Blocked task",
+			Dependencies: []beads.Dependency{{Type: beads.BlockingDependency, DependsOnID: "co-up"}},
+		},
+		beads.Record{ID: "co-up", Title: "Upstream blocker"},
+	)
+
+	// Forge has a capability epic PR (#10, held), a renovate capability PR (#11, held),
+	// and a renovate patch PR (#12, allowed in patch-only).
+	forge := supervisorforge.NewFakeClient()
+	forge.PRs = []supervisorforge.PRSummary{
+		{Number: 10, HeadRef: "epic/co-ep", BaseRef: "main", HeadSHA: shaA, Title: "feat: capability epic", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 11, HeadRef: "renovate/dep", BaseRef: "main", HeadSHA: shaB, Title: "feat(deps): update foo from v1.1.0 to v1.2.0", Author: "renovate[bot]", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+		{Number: 12, HeadRef: "renovate/patch", BaseRef: "main", HeadSHA: shaB, Title: "fix(deps): update bar from v1.1.0 to v1.1.1", Author: "renovate[bot]", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+	}
+	forge.Files[10] = []string{"internal/a.go"}
+	forge.Files[11] = []string{"go.mod"}
+	forge.Files[12] = []string{"go.mod"}
+	serverForge := hubsupervisor.ServerForge{Forges: fakeForges{forge}, Trains: st}
+
+	mirrors := &hubcloseout.Mirrors{Dir: t.TempDir()}
+	cForge := &fakeCloseoutForge{ci: map[string]model.CiState{shaA: model.CiSuccess, shaB: model.CiSuccess}}
+	waker := &fakeWaker{}
+	counters := &hubsupervisor.Counters{Store: st}
+	approvals := &hubsupervisor.Approvals{Store: st}
+	ranDeploy := make(chan struct{}, 1)
+	deployExecRunner := &fakeRunner{onRun: ranDeploy}
+	sink := &fakeSink{}
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	cfg := config.DefaultSupervisor()
+	cfg.Alerts.Enabled = true
+	cfg.Alerts.Sources = map[string]config.AlertSource{
+		"feed": {Enabled: true, Provider: "custom", Transport: "http", Endpoint: "http://127.0.0.1/feed", TargetRepo: repoID},
+	}
+	cfg.Unblock.Enabled = true
+	cfg.Closeout.Enabled = true
+	cfg.Renovate.Enabled = true
+	cfg.Deploy.Enabled = true
+	cfg.Deploy.RequireApproval = true
+
+	webhooks := &hubsupervisor.WebhookRegistry{
+		Repos: st,
+		Webhooks: map[string]hubsupervisor.WebhookConfig{
+			"grafana": {Source: config.AlertSource{Enabled: true, Provider: "custom", TargetRepo: repoID}, SecretEnv: "COEX_WH"},
+		},
+	}
+
+	alertsFlow := &supervisorflows.AlertsFlow{
+		StateStore: &hubsupervisor.HubAlertsStateStore{Store: st},
+		Beads:      &hubsupervisor.DoltAlertBeads{Repos: st, Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil }},
+		Poll: func(_ context.Context, _ config.AlertSource, _ string) (supervisorflows.AlertsFeed, error) {
+			return supervisorflows.AlertsFeed{
+				Cursor: "c1",
+				Messages: []supervisorflows.AlertsFeedMessage{{
+					ID: "poll-1", ChannelName: "alerts", Timestamp: now.Format(time.RFC3339), Title: "HighCPU", Body: "FIRING HighCPU", Fingerprint: "cpu-1", State: "firing",
+				}},
+			}, nil
+		},
+	}
+	unblockFlow := &supervisorflows.UnblockFlow{
+		Source: &hubsupervisor.ServerUnblockSource{
+			Store: st, Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		},
+	}
+	closeoutFlow := &supervisorflows.CloseoutFlow{
+		Source: &hubsupervisor.ServerCloseoutSource{Store: st, Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil }},
+		Git:    &hubsupervisor.ServerCloseoutGit{Repos: st, Mirrors: mirrors, Forge: cForge},
+		GH:     &hubsupervisor.ServerCloseoutGH{Repos: st, Forge: cForge},
+	}
+	renovateTargets := &hubsupervisor.ServerRenovateTargets{Repos: st, Forge: serverForge, Config: cfg.Renovate}
+	renovateFlow := &supervisorflows.RenovateFlow{
+		StateStore: &hubsupervisor.HubRenovateStateStore{Store: st},
+		Beads:      &hubsupervisor.DoltFixBeads{Repos: st, Trackers: func(hubstore.Repo) (hubsupervisor.FixBeadTracker, error) { return tracker, nil }},
+		Targets:    renovateTargets.Targets,
+	}
+	deploySource := &hubsupervisor.ServerDeploySource{
+		Store: st, Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil }, Mirrors: mirrors, Counters: counters,
+	}
+	deployFlow := &supervisorflows.DeployFlow{Source: deploySource, Approvals: approvals}
+	vaultFlow := &hubsupervisor.VaultFlow{Renewer: fakeRenewer{err: nil}}
+
+	h := newHost(t, hubsupervisor.Options{
+		Config:   cfg,
+		Flows:    []supervisorflows.Flow{vaultFlow, alertsFlow, unblockFlow, closeoutFlow, renovateFlow, deployFlow},
+		Forge:    serverForge,
+		Relay:    &hubsupervisor.HubActionRelay{Store: st, Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil }, Wake: waker},
+		Counters: counters,
+		Sink:     sink,
+		Webhooks: webhooks,
+		Watcher:  &hubsupervisor.ReleaseTrainWatcher{Store: st, Tags: fakeTags{repoID: "v2.0.0"}},
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"k8s": {Command: []string{"/usr/bin/deploy"}, RequireApproval: true}},
+				Runner:   deployExecRunner,
+			},
+			Approvals: approvals,
+			Trains:    st,
+			Adapter:   func(string, string) string { return "k8s" },
+			Beads:     func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil },
+		},
+		Now:  func() time.Time { return now },
+		Tick: time.Hour,
+	})
+
+	// Run all 6 flows + ReleaseTrainWatcher + webhook ingest concurrently.
+	var wg sync.WaitGroup
+	var closeoutErr, renovateErr error
+	wg.Go(func() { _ = h.RunFlow(ctx, hubsupervisor.VaultFlowName) })
+	wg.Go(func() { _ = h.RunFlow(ctx, supervisorflows.AlertsFlowName) })
+	wg.Go(func() { _ = h.RunFlow(ctx, supervisorflows.UnblockFlowName) })
+	wg.Go(func() { closeoutErr = h.RunFlow(ctx, supervisorflows.CloseoutFlowName) })
+	wg.Go(func() { renovateErr = h.RunFlow(ctx, supervisorflows.RenovateFlowName) })
+	wg.Go(func() { _ = h.RunFlow(ctx, supervisorflows.DeployFlowName) })
+	wg.Go(func() { _ = h.WatchReleases(ctx) })
+	wg.Go(func() {
+		_, _ = h.IngestAlertWebhook(ctx, "grafana", []supervisorflows.AlertsFeedMessage{{
+			ID: "wh:1:0", ChannelName: "grafana", Timestamp: now.Format(time.RFC3339), Title: "DiskFull", Body: "FIRING DiskFull", Fingerprint: "disk-1", State: "firing",
+		}})
+	})
+	wg.Wait()
+
+	// 1. Release-train patch-only held capability PRs (#10, #11) while allowing patch PR #12.
+	if !errors.Is(closeoutErr, hubcloseout.ErrMergeBlocked) {
+		t.Fatalf("closeoutErr = %v, want ErrMergeBlocked", closeoutErr)
+	}
+	if renovateErr != nil {
+		t.Fatalf("renovateErr = %v, want nil (held PR logged, patch PR merged)", renovateErr)
+	}
+	if got := mergedPRs(forge); !slices.Equal(got, []int{12}) {
+		t.Fatalf("merged PRs in patch-only = %v, want only patch PR [12] (#10 and #11 held)", got)
+	}
+
+	// 2. UnblockFlow admitted upstream blocker into hub_drains and woke dispatcher.
+	if waker.calls.Load() < 1 {
+		t.Fatalf("waker calls = %d, want >= 1", waker.calls.Load())
+	}
+
+	// 3. AlertsFlow persisted both poll:feed and webhook:grafana state independently.
+	alertKeys, err := (&hubsupervisor.HubAlertsStateStore{Store: st}).ListSources(ctx)
+	if err != nil || !slices.Equal(alertKeys, []string{"poll:feed", "webhook:grafana"}) {
+		t.Fatalf("alert flow state keys = %v, %v; want [poll:feed webhook:grafana]", alertKeys, err)
+	}
+
+	// 4. Ad-hoc deploy card preserved; DeployFlow card approved via QueueApprovalDecided executes DeployRunner.
+	gotAdhoc, err := st.GetApproval(ctx, adhocCard.ApprovalID)
+	if err != nil || gotAdhoc.Status != hubstore.ApprovalPending {
+		t.Fatalf("ad-hoc card = %+v, %v; want pending", gotAdhoc, err)
+	}
+	pending, err := approvals.Pending(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("flow pending deploy cards = %+v, %v; want 1", pending, err)
+	}
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: pending[0].ID, Status: hubstore.ApprovalApproved, DecidedBy: "alice", Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		h.Run(ctx)
+	}()
+	h.QueueApprovalDecided(hubstore.Approval{ApprovalID: pending[0].ID, HubRepoID: repoID, Kind: supervisorflows.DeployCardKind})
+	select {
+	case <-ranDeploy:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for DeployRunner execution")
+	}
+	cancel()
+	<-runDone
+
+	if deployExecRunner.count() != 1 || !slices.Contains(tracker.closedIDs(), "co-dep") {
+		t.Fatalf("deployExec=%d closed=%v, want 1 and co-dep closed", deployExecRunner.count(), tracker.closedIDs())
+	}
+}

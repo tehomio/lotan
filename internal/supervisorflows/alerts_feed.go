@@ -113,7 +113,8 @@ type cachedProvider struct {
 // Poll polls the source called name from since over its configured transport.
 // The "http" transport sends a Bearer token: from an OIDC token provider when
 // src.OIDC is set (a single forced refresh and retry on HTTP 401), otherwise
-// from the CredentialEnv variable read at poll time (no retry). A token is
+// from the CredentialFile (symlink-following, re-read and fail-closed on every
+// poll) or the CredentialEnv variable read at poll time (no retry). A token is
 // never logged, persisted or included in a returned error. The "command"
 // transport runs Command argv directly, without a shell, with
 // LOTAN_ALERTS_SINCE set. Any other transport is an error.
@@ -132,14 +133,16 @@ func (c *AlertsFeedClient) Poll(ctx context.Context, name string, src config.Ale
 // on first use or when its configuration changed.
 func (c *AlertsFeedClient) oidcProvider(name string, o *config.AlertSourceOIDC) (oidcclient.TokenProvider, error) {
 	cfg := oidcclient.Config{
-		SourceName:      name,
-		Issuer:          o.Issuer,
-		TokenURL:        o.TokenURL,
-		ClientIDEnv:     o.ClientIDEnv,
-		ClientSecretEnv: o.ClientSecretEnv,
-		TokenAuthMethod: o.TokenAuthMethod,
-		Scopes:          slices.Clone(o.Scopes),
-		Audience:        o.Audience,
+		SourceName:       name,
+		Issuer:           o.Issuer,
+		TokenURL:         o.TokenURL,
+		ClientIDEnv:      o.ClientIDEnv,
+		ClientIDFile:     o.ClientIDFile,
+		ClientSecretEnv:  o.ClientSecretEnv,
+		ClientSecretFile: o.ClientSecretFile,
+		TokenAuthMethod:  o.TokenAuthMethod,
+		Scopes:           slices.Clone(o.Scopes),
+		Audience:         o.Audience,
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -188,6 +191,12 @@ func (c *AlertsFeedClient) pollHTTPFeed(ctx context.Context, name string, src co
 		}
 		if token, err = provider.Token(ctx); err != nil {
 			return AlertsFeed{}, fmt.Errorf("alerts feed: source %q: obtaining token failed: %w", name, err)
+		}
+	} else if src.CredentialFile != "" {
+		// Read on every poll so a rotated mount applies live; an unreadable,
+		// empty or oversized file fails closed, never polling unauthenticated.
+		if token, err = oidcclient.ReadSecretFile("credential_file", src.CredentialFile); err != nil {
+			return AlertsFeed{}, fmt.Errorf("alerts feed: source %q: %w", name, err)
 		}
 	} else if src.CredentialEnv != "" {
 		token = os.Getenv(src.CredentialEnv)

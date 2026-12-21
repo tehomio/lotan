@@ -42,6 +42,9 @@ const (
 	DefaultRunTimeout = 10 * time.Minute
 	// maxUndelivered bounds the wakes kept for Replay.
 	maxUndelivered = 64
+	// approvalQueueCap bounds queued approval decisions before falling back to
+	// the next periodic deploy tick.
+	approvalQueueCap = 64
 	// wakeSendTimeout bounds one wake delivery.
 	wakeSendTimeout = 5 * time.Second
 )
@@ -73,9 +76,12 @@ type Options struct {
 	WatchInterval time.Duration
 	// Deploy, when set, executes approved deploys instead of waking the LLM.
 	Deploy *DeployRunner
-	Tick   time.Duration
-	Now    func() time.Time
-	Log    *slog.Logger
+	// Webhooks, when set, configures push alert webhooks ingested via
+	// Host.IngestAlertWebhook.
+	Webhooks *WebhookRegistry
+	Tick     time.Duration
+	Now      func() time.Time
+	Log      *slog.Logger
 }
 
 // Host runs the flows and routes their wakes.
@@ -86,6 +92,10 @@ type Host struct {
 	// sems holds one 1-buffered semaphore per flow (and the release-train
 	// watcher): at most one run of a flow at a time, whatever started it.
 	sems map[string]chan struct{}
+
+	// approvalDecided carries decided deploy approvals queued by
+	// QueueApprovalDecided and drained asynchronously inside Run.
+	approvalDecided chan hubstore.Approval
 
 	mu        sync.Mutex
 	last      map[string]time.Time
@@ -120,7 +130,13 @@ func New(o Options) (*Host, error) {
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
 	}
-	return &Host{o: o, reg: reg, sems: sems, last: map[string]time.Time{}}, nil
+	return &Host{
+		o:               o,
+		reg:             reg,
+		sems:            sems,
+		approvalDecided: make(chan hubstore.Approval, approvalQueueCap),
+		last:            map[string]time.Time{},
+	}, nil
 }
 
 // tryAcquire takes name's run slot without waiting; false when a run of name
@@ -158,6 +174,8 @@ func (h *Host) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case a := <-h.approvalDecided:
+			wg.Go(func() { h.ApprovalDecided(ctx, a) })
 		case <-t.C:
 		}
 	}
@@ -216,6 +234,57 @@ func (h *Host) RunFlow(ctx context.Context, name string) error {
 	}
 	defer h.release(name)
 	return h.run(ctx, name, supervisorflows.TriggerExplicit)
+}
+
+// QueueApprovalDecided enqueues a decided approval for asynchronous execution
+// inside Host.Run without blocking the caller (e.g. an HTTP /decide handler).
+// Non-deploy approvals are ignored; if the buffer is full, the decision is
+// dropped with a warning and settled on the next periodic deploy tick.
+func (h *Host) QueueApprovalDecided(a hubstore.Approval) {
+	if a.Kind != supervisorflows.DeployCardKind {
+		return
+	}
+	select {
+	case h.approvalDecided <- a:
+	default:
+		h.o.Log.Warn("supervisor host approval queue full; deploy will settle on next tick",
+			"approval_id", a.ApprovalID, "repo", a.HubRepoID)
+	}
+}
+
+// IngestAlertWebhook feeds one push webhook batch into the registered
+// AlertsFlow under stateKey "webhook:<source>", normalizes every returned wake
+// with AlertsFlowName, and routes it through Host.route.
+func (h *Host) IngestAlertWebhook(ctx context.Context, source string, msgs []supervisorflows.AlertsFeedMessage) (supervisorflows.AlertsIngestResult, error) {
+	f, ok := h.reg.Get(supervisorflows.AlertsFlowName)
+	if !ok {
+		return supervisorflows.AlertsIngestResult{Received: len(msgs)}, errors.New("hubsupervisor: alerts flow is not registered")
+	}
+	af, ok := f.(*supervisorflows.AlertsFlow)
+	if !ok {
+		return supervisorflows.AlertsIngestResult{Received: len(msgs)}, errors.New("hubsupervisor: registered alerts flow is not *supervisorflows.AlertsFlow")
+	}
+	if h.o.Webhooks == nil {
+		return supervisorflows.AlertsIngestResult{Received: len(msgs)}, errors.New("hubsupervisor: alert webhooks are not configured")
+	}
+	src, ok := h.o.Webhooks.Source(source)
+	if !ok {
+		return supervisorflows.AlertsIngestResult{Received: len(msgs)}, fmt.Errorf("hubsupervisor: unknown alert webhook %q", source)
+	}
+	env := supervisorflows.Env{
+		Config: h.o.Config, Now: h.o.Now(), Trigger: supervisorflows.TriggerExplicit,
+		Forge: h.o.Forge, Guardrails: h.o.Guardrails, Relay: h.o.Relay,
+		Logf: func(format string, args ...any) {
+			h.o.Log.Info(fmt.Sprintf(format, args...), "flow", supervisorflows.AlertsFlowName)
+		},
+	}
+	res, err := af.IngestMessages(ctx, env, source, "webhook:"+source, src, msgs)
+	now := h.o.Now()
+	for i := range res.Wakes {
+		res.Wakes[i] = res.Wakes[i].Normalize(supervisorflows.AlertsFlowName, now)
+	}
+	h.route(ctx, res.Wakes)
+	return res, err
 }
 
 // ApprovalDecided runs the flow waiting on a decided approval; it is the
