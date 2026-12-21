@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -186,6 +187,7 @@ func trustTree(t testing.TB, root string) []string {
 
 func TestITTrust02StealthZeroCommit(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=sandbox-network-isolation
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-02",
 		Boundary: "trust",
@@ -198,6 +200,12 @@ func TestITTrust02StealthZeroCommit(t *testing.T) {
 	e := NewEnv(t)
 	installShimAs(e, "bd", trustBdTool, &BdState{Actor: "itest"})
 	e.InstallShim("gh", &GhState{})
+	// Linux detects the sandbox from PATH: with both bwrap and pasta present,
+	// stealth defaults the network to isolated.
+	if runtime.GOOS == "linux" {
+		installShimAs(e, "bwrap", trustBwrapTool, &trustBwrapState{})
+		installShimAs(e, "pasta", trustPastaTool, &trustBwrapState{})
+	}
 
 	// A repository whose every committed lotan input is hostile.
 	for path, fixture := range map[string]string{
@@ -258,6 +266,17 @@ func TestITTrust02StealthZeroCommit(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(local[0]); !strings.Contains(string(b), `mode = "stealth"`) || !strings.Contains(string(b), `shape = "local"`) {
 		t.Errorf("%s = %q, want [repo] mode stealth and [tracker] shape local", local[0], b)
+	}
+	if runtime.GOOS == "linux" {
+		b, _ := os.ReadFile(local[0])
+		if !strings.Contains(string(b), `backend = "auto"`) || !strings.Contains(string(b), `network = "isolated"`) {
+			t.Errorf("%s = %q, want [worker.sandbox] backend auto and network isolated (bwrap and pasta on PATH)", local[0], b)
+		}
+		if !strings.Contains(res.Stdout, `network = "isolated"`) {
+			t.Errorf("init --stealth reported %q, want the isolated sandbox network", res.Stdout)
+		}
+		// The no-pasta default (network left unset) is covered by the unit tests
+		// in internal/install (no_pasta) and internal/cli (without_pasta).
 	}
 
 	// Afterwards the hostile committed files neither fail nor steer lotan.
@@ -443,11 +462,15 @@ func trustFilesHolding(t testing.TB, root, needle, skip string) []string {
 // run end to end behind it.
 const (
 	trustBwrapTool = "bwrap-trust"
+	trustPastaTool = "pasta-trust"
 	trustAgentTool = "trust-agent"
 )
 
 func init() {
 	shimHandlers[trustBwrapTool] = trustBwrapShim
+	// pasta wraps bwrap the way bwrap wraps the agent: record the argv, then
+	// run the command after pasta's own `--` terminator.
+	shimHandlers[trustPastaTool] = trustBwrapShim
 	shimHandlers[trustAgentTool] = trustAgentShim
 }
 
@@ -594,6 +617,9 @@ type trustSandboxWorld struct {
 	StateDir string
 	Marker   string
 	Agent    string
+	// LocalConfig is the repository's home-local config layer, the only one
+	// besides the committed file that may declare a tracker identity.
+	LocalConfig string
 }
 
 const trustTokenValue = "itest-token-value"
@@ -626,13 +652,14 @@ func trustSandboxWorldFor(t *testing.T, ctx context.Context, sandboxBody string)
 
 	w.setSandbox(sandboxBody)
 	var paths struct {
-		StateDir string `json:"effective_state_dir"`
+		StateDir    string `json:"effective_state_dir"`
+		LocalConfig string `json:"local_config"`
 	}
 	res := e.Lotan(ctx, "--json", "config", "--paths")
 	if res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &paths) != nil || paths.StateDir == "" {
 		t.Fatalf("lotan --json config --paths: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
 	}
-	w.StateDir = paths.StateDir
+	w.StateDir, w.LocalConfig = paths.StateDir, paths.LocalConfig
 	// The scheduler keeps its run directories owner-only; a sandboxed worker
 	// refuses a state tree that is not.
 	if err := os.MkdirAll(filepath.Join(w.StateDir, "runs"), 0o700); err != nil {
@@ -655,6 +682,19 @@ func (w *trustSandboxWorld) setSandbox(body string) {
 func (w *trustSandboxWorld) installBwrap() {
 	w.t.Helper()
 	installShimAs(w.Env, "bwrap", trustBwrapTool, &trustBwrapState{})
+}
+
+// installPasta puts the recording fake pasta on PATH.
+func (w *trustSandboxWorld) installPasta() {
+	w.t.Helper()
+	installShimAs(w.Env, "pasta", trustPastaTool, &trustBwrapState{})
+}
+
+// pastaCalls are the pasta invocations so far.
+func (w *trustSandboxWorld) pastaCalls() []ShimCall {
+	var st trustBwrapState
+	w.ReadShimState(trustPastaTool, &st)
+	return st.Calls
 }
 
 // bwrapCalls are the bwrap invocations so far.
@@ -700,6 +740,7 @@ func (w *trustSandboxWorld) requireRefused(res Result, evs []condEvent, want str
 
 func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=sandbox-network-isolation
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-04",
 		Boundary: "trust",
@@ -708,6 +749,11 @@ func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 			"openspec/specs/lotan/worker/spec.md#Private home root and expanded credential confinement",
 			"openspec/specs/lotan/worker/spec.md#Cross-platform proxy-only sandbox network relay",
 			"openspec/specs/lotan/configuration/spec.md#Sandbox proxy URL and credential opt-in configuration",
+			// The sandbox-network-isolation change's ADDED requirement
+			// "Sandbox isolated network posture and host-port allowlist" has no
+			// canonical heading until that change is archived, so itaudit cannot
+			// resolve a ref to it yet; the MODIFIED sandbox wrapper requirement
+			// above carries the isolated legs meanwhile.
 		},
 		RegressionBead: "lotan-ffta.2",
 	})
@@ -817,6 +863,67 @@ func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 	if len(tail) < 6 || tail[0] != realPath(bins.Lotan) || tail[1] != sandbox.ProxyBridgeSubcommand || tail[2] != "--uds" ||
 		tail[4] != "--" || tail[5] != w.Agent {
 		t.Errorf("sandboxed command = %v, want %s %s --uds <socket> -- %s", tail, realPath(bins.Lotan), sandbox.ProxyBridgeSubcommand, w.Agent)
+	}
+
+	// 5. network = "isolated" (Linux pasta wrapping bwrap) fails closed and
+	// forwards exactly the loopback ports it is told to.
+	isolated := "backend = \"bwrap\"\nnetwork = \"isolated\""
+
+	// 5a. No pasta on PATH: refused before any process starts, never a silent
+	// fall back to the host network.
+	w.setSandbox(isolated)
+	res, evs = w.work("isolated-no-pasta", w.agentTouchesMarker()...)
+	w.requireRefused(res, evs, "pasta")
+
+	// 5b. allow_host_ports naming the local lotan-server port is refused even
+	// with pasta present.
+	w.installPasta()
+	w.setSandbox(isolated + "\nallow_host_ports = [7420]")
+	res, evs = w.work("isolated-hub-port", w.agentTouchesMarker()...)
+	w.requireRefused(res, evs, "lotan-server")
+	if got := w.pastaCalls(); len(got) != 0 {
+		t.Errorf("pasta ran for a refused allow_host_ports: %v", got)
+	}
+
+	// 5c. With pasta present the run is wrapped in pasta with no published
+	// ports, host loopback denied but for the allowlist plus the loopback
+	// tracker port lotan forwards on its own, and no gateway-to-loopback map.
+	writeFile(t, w.LocalConfig, "[tracker]\nshape = \"server\"\nserver_host = \"127.0.0.1\"\nserver_port = 3307\nserver_database = \"beads\"\n", 0o600)
+	w.setSandbox(isolated + "\nallow_host_ports = [5432]")
+	res, evs = w.work("isolated", w.agentTouchesMarker()...)
+	if res.Code != 0 {
+		t.Fatalf("isolated worker exit %d, journal %v\nstdout: %s\nstderr: %s", res.Code, condNames(evs), res.Stdout, res.Stderr)
+	}
+	if _, err := os.Stat(w.Marker); err != nil {
+		t.Errorf("the agent did not run behind the pasta shim: %v", err)
+	}
+	if ev, ok := condFind(evs, "worker.sandbox"); !ok || condStr(ev, "backend") != "bwrap" || condStr(ev, "network") != "isolated" {
+		t.Errorf("worker.sandbox = %+v (%v), want an active bwrap isolated sandbox", ev.Data, ok)
+	}
+	pasta := w.pastaCalls()
+	if len(pasta) != 1 {
+		t.Fatalf("pasta ran %d times, want once: %v", len(pasta), pasta)
+	}
+	wantPrefix := []string{"--quiet", "--config-net", "-t", "none", "-u", "none", "-T", "3307,5432", "-U", "none", "--no-map-gw"}
+	pargv := pasta[0].Args
+	if len(pargv) < len(wantPrefix) || !slices.Equal(pargv[:len(wantPrefix)], wantPrefix) {
+		t.Errorf("pasta argv = %v, want it to start with %v", pargv, wantPrefix)
+	}
+	if !slices.Contains(pargv, "--") {
+		t.Errorf("pasta argv = %v, want a -- terminator before the wrapped bwrap", pargv)
+	}
+	// What pasta wraps is the same bwrap, minus the namespace pasta owns.
+	bw := w.bwrapCalls()
+	if len(bw) != 2 {
+		t.Fatalf("bwrap ran %d times, want twice (proxy-only, then isolated): %v", len(bw), bw)
+	}
+	for _, flag := range []string{"--unshare-pid", "--new-session", "--die-with-parent"} {
+		if !slices.Contains(bw[1].Args, flag) {
+			t.Errorf("isolated bwrap argv lacks %s: %v", flag, bw[1].Args)
+		}
+	}
+	if slices.Contains(bw[1].Args, "--unshare-net") {
+		t.Errorf("isolated bwrap argv has --unshare-net, which would discard pasta's namespace: %v", bw[1].Args)
 	}
 }
 
