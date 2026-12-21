@@ -810,7 +810,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestAddDep(t *testing.T) {
-	for _, kind := range []string{"blocks", "parent-child"} {
+	for _, kind := range []string{"blocks", "parent-child", "caused-by"} {
 		t.Run(kind+" inserts the edge, recomputes is_blocked and commits", func(t *testing.T) {
 			f, c := newFakeDolt(t)
 			beadsExist(f, "b-1", "b-2")
@@ -863,6 +863,66 @@ func TestAddDep(t *testing.T) {
 			}
 			if len(f.events()) != 0 {
 				t.Errorf("events = %v", f.events())
+			}
+		}
+	})
+}
+
+func TestCreateCausedByAndMetadata(t *testing.T) {
+	t.Run("persists caused-by and metadata atomically", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("FROM config", rowsOf([]string{"value"}, []driver.Value{"lotan"}))
+		beadsExist(f, "epic-1")
+		f.respond("INSERT INTO issues", affected(1))
+		f.respond("UPDATE issues SET metadata", affected(1))
+		f.respond("INSERT INTO dependencies", affected(1))
+		f.respond("UPDATE issues SET is_blocked", affected(1))
+		serveCreated(f)
+
+		_, err := c.Create(CreateBeadRequest{
+			Title:    "defect",
+			CausedBy: []string{"epic-1"},
+			Metadata: json.RawMessage(`{ "origin": "epic-1" }`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps := f.sent("INSERT INTO dependencies")
+		if len(deps) != 1 || deps[0].args[2] != "caused-by" || deps[0].args[3] != "epic-1" {
+			t.Errorf("dependency writes = %+v", deps)
+		}
+		metaWrites := f.sent("UPDATE issues SET metadata")
+		if len(metaWrites) != 1 || metaWrites[0].args[0] != `{"origin":"epic-1"}` {
+			t.Errorf("metadata writes = %+v", metaWrites)
+		}
+		if ended(f) != "commit" {
+			t.Errorf("ended = %s, want commit", ended(f))
+		}
+	})
+
+	t.Run("rejects absent caused-by target with ErrNotFound", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		beadsExist(f)
+		_, err := c.Create(CreateBeadRequest{
+			Title:    "defect",
+			CausedBy: []string{"missing-epic"},
+		})
+		if !errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("Create err = %v, want ErrNotFound", err)
+		}
+		if len(f.sent("INSERT")) != 0 {
+			t.Errorf("wrote %v", f.events())
+		}
+	})
+
+	t.Run("rejects invalid metadata before touching db", func(t *testing.T) {
+		for _, bad := range []json.RawMessage{json.RawMessage(`[]`), json.RawMessage(`{bad`)} {
+			f, c := newFakeDolt(t)
+			if _, err := c.Create(CreateBeadRequest{Title: "defect", Metadata: bad}); err == nil {
+				t.Errorf("Create(%s) = nil, want error", bad)
+			}
+			if len(f.events()) != 0 {
+				t.Errorf("touched db: %v", f.events())
 			}
 		}
 	})

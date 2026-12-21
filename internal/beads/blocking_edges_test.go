@@ -124,3 +124,36 @@ func TestBlockingEdgesShowShapeUnaffected(t *testing.T) {
 		t.Errorf("BlockingEdges over a show-shape record = %v, want no edges", got)
 	}
 }
+
+func TestCausedByNonBlockingAndIDs(t *testing.T) {
+	listRec := Record{
+		ID:     "defect-1",
+		Status: "open",
+		Dependencies: []Dependency{
+			{IssueID: "defect-1", DependsOnID: "epic-1", Type: CausedByDependency},
+		},
+	}
+	epicRec := Record{ID: "epic-1", Status: "open"}
+
+	if got := BlockingEdges([]Record{listRec, epicRec}); len(got) != 0 {
+		t.Errorf("BlockingEdges = %v, want empty (caused-by must be non-blocking)", got)
+	}
+	if got := CausedByIDs(listRec); !reflect.DeepEqual(got, []string{"epic-1"}) {
+		t.Errorf("CausedByIDs(listRec) = %v, want [epic-1]", got)
+	}
+
+	showRec := Record{
+		ID:     "defect-2",
+		Status: "open",
+		Dependencies: []Dependency{
+			{ID: "epic-2", DependencyType: CausedByDependency, Status: "open"},
+			{ID: "b-1", DependencyType: BlockingDependency, Status: "open"},
+		},
+	}
+	if got := BlockersOf(showRec); !reflect.DeepEqual(got, []string{"b-1"}) {
+		t.Errorf("BlockersOf(showRec) = %v, want [b-1]", got)
+	}
+	if got := CausedByIDs(showRec); !reflect.DeepEqual(got, []string{"epic-2"}) {
+		t.Errorf("CausedByIDs(showRec) = %v, want [epic-2]", got)
+	}
+}
