@@ -151,3 +151,210 @@ func TestOpenReadOnlySeesRunsButRefusesWrites(t *testing.T) {
 		t.Fatalf("OpenReadOnly created a store: %v", err)
 	}
 }
+
+func pruneIDs(t *testing.T, s *bench.Store) []string {
+	t.Helper()
+	runs, err := s.ListRuns(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, len(runs))
+	for _, r := range runs {
+		ids = append(ids, r.RunID)
+	}
+	return ids
+}
+
+func TestPruneKeepsNewestCompletedRuns(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openStore(t)
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{"run-a", "run-b", "run-c"} {
+		if err := s.SaveRun(ctx, fakeRun(id, base.AddDate(0, 0, i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := s.Prune(ctx, bench.PruneOptions{MaxRuns: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.DeletedRunIDs, []string{"run-a"}) || res.DeletedRuns != 1 {
+		t.Fatalf("deleted = %v (%d), want [run-a]", res.DeletedRunIDs, res.DeletedRuns)
+	}
+	if got := pruneIDs(t, s); !slices.Equal(got, []string{"run-c", "run-b"}) {
+		t.Fatalf("remaining = %v", got)
+	}
+}
+
+func TestPruneEvictsRunsOlderThanMaxDays(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openStore(t)
+	now := time.Date(2025, 3, 1, 0, 0, 0, 0, time.UTC)
+	if err := s.SaveRun(ctx, fakeRun("run-old", now.AddDate(0, 0, -10))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveRun(ctx, fakeRun("run-new", now.AddDate(0, 0, -1))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Prune(ctx, bench.PruneOptions{MaxDays: 5, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.DeletedRunIDs, []string{"run-old"}) {
+		t.Fatalf("deleted = %v", res.DeletedRunIDs)
+	}
+	if got := pruneIDs(t, s); !slices.Equal(got, []string{"run-new"}) {
+		t.Fatalf("remaining = %v", got)
+	}
+}
+
+func TestPruneEvictsOldestUntilBytesFit(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openStore(t)
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{"run-a", "run-b", "run-c"} {
+		if err := s.SaveRun(ctx, fakeRun(id, base.AddDate(0, 0, i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dry, err := s.Prune(ctx, bench.PruneOptions{MaxBytes: 1, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dry.BytesBefore <= 0 || dry.DeletedRuns != 3 {
+		t.Fatalf("dry-run with 1-byte cap = %+v", dry)
+	}
+	// Each run carries the same payload, so a cap of two runs' worth keeps two.
+	perRun := dry.BytesBefore / 3
+	res, err := s.Prune(ctx, bench.PruneOptions{MaxBytes: 2 * perRun})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.DeletedRunIDs, []string{"run-a"}) {
+		t.Fatalf("deleted = %v, want oldest run-a only", res.DeletedRunIDs)
+	}
+	if got := pruneIDs(t, s); !slices.Equal(got, []string{"run-c", "run-b"}) {
+		t.Fatalf("remaining = %v", got)
+	}
+}
+
+func TestPruneCascadesChildRowsAndSparesRunningRuns(t *testing.T) {
+	ctx := context.Background()
+	s, state := openStore(t)
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := s.SaveRun(ctx, fakeRun("run-old", base)); err != nil {
+		t.Fatal(err)
+	}
+	running := fakeRun("run-live", base.AddDate(0, 0, -1))
+	running.Status = "running"
+	if err := s.SaveRun(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Prune(ctx, bench.PruneOptions{MaxRuns: 0, MaxDays: 1, Now: base.AddDate(0, 0, 30)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.DeletedRunIDs, []string{"run-old"}) {
+		t.Fatalf("deleted = %v", res.DeletedRunIDs)
+	}
+	if got := pruneIDs(t, s); !slices.Equal(got, []string{"run-live"}) {
+		t.Fatalf("remaining = %v; running run must survive", got)
+	}
+
+	// Children of the pruned run are gone with it; the running run keeps its own.
+	db, err := sql.Open("sqlite", "file:"+bench.StorePath(state)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var orphans, live int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM bench_trials WHERE run_id = 'run-old'`).Scan(&orphans); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM bench_trials WHERE run_id = 'run-live'`).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+	if orphans != 0 || live == 0 {
+		t.Fatalf("trials of pruned run = %d, of running run = %d", orphans, live)
+	}
+}
+
+func TestPruneVacuumIsGuarded(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openStore(t)
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{"run-a", "run-b"} {
+		if err := s.SaveRun(ctx, fakeRun(id, base.AddDate(0, 0, i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noVacuum, err := s.Prune(ctx, bench.PruneOptions{MaxRuns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noVacuum.DeletedRuns != 1 || noVacuum.Vacuumed || !noVacuum.Checkpointed {
+		t.Fatalf("prune without AllowVacuum = %+v", noVacuum)
+	}
+	nothing, err := s.Prune(ctx, bench.PruneOptions{MaxRuns: 5, AllowVacuum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nothing.DeletedRuns != 0 || nothing.Vacuumed {
+		t.Fatalf("prune with nothing to delete = %+v; VACUUM must not run", nothing)
+	}
+	vacuumed, err := s.Prune(ctx, bench.PruneOptions{MaxRuns: 0, MaxDays: 1, AllowVacuum: true,
+		Now: base.AddDate(0, 0, 100)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vacuumed.DeletedRuns != 1 || !vacuumed.Vacuumed {
+		t.Fatalf("guarded prune = %+v", vacuumed)
+	}
+}
+
+func TestPruneDryRunChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openStore(t)
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{"run-a", "run-b"} {
+		if err := s.SaveRun(ctx, fakeRun(id, base.AddDate(0, 0, i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := s.Prune(ctx, bench.PruneOptions{MaxRuns: 1, DryRun: true, AllowVacuum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.DeletedRunIDs, []string{"run-a"}) || res.Checkpointed || res.Vacuumed {
+		t.Fatalf("dry-run = %+v", res)
+	}
+	if got := pruneIDs(t, s); len(got) != 2 {
+		t.Fatalf("dry run deleted runs: %v", got)
+	}
+}
+
+func TestPruneDryRunOnReadOnlyStorePlansWithoutError(t *testing.T) {
+	ctx := context.Background()
+	s, state := openStore(t)
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{"run-a", "run-b"} {
+		if err := s.SaveRun(ctx, fakeRun(id, base.AddDate(0, 0, i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ro, err := bench.OpenReadOnly(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ro.Close() }()
+	res, err := ro.Prune(ctx, bench.PruneOptions{MaxRuns: 1, DryRun: true})
+	if err != nil {
+		t.Fatalf("dry-run Prune on read-only store = %v, want nil", err)
+	}
+	if !slices.Equal(res.DeletedRunIDs, []string{"run-a"}) {
+		t.Fatalf("dry-run planned %v, want [run-a]", res.DeletedRunIDs)
+	}
+	if _, err := ro.Prune(ctx, bench.PruneOptions{MaxRuns: 1}); !errors.Is(err, bench.ErrReadOnly) {
+		t.Fatalf("real Prune on read-only store = %v, want ErrReadOnly", err)
+	}
+}
