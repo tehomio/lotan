@@ -114,6 +114,12 @@ enabled = true
 [release_train]
 watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
 watch_interval = "5m"
+sync_held_prs = true         # optional; default true when a server forge is configured
+sync_interval = "5m"         # optional positive duration, default 5m
+
+[dependencies]               # optional; selects pending dependency-update PRs
+authors = ["renovate[bot]", "dependabot[bot]"]   # omitted uses default; [] disables author matching
+labels = []                  # optional case-insensitive label matchers
 
 [forge]                      # optional; the server's pure-Go GitHub client (see Server forge)
 app_id = 123456

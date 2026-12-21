@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
+	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
 // maxSupervisorConfigBytes bounds a --supervisor-config file.
@@ -26,6 +27,9 @@ const (
 	// DefaultReleaseWatchInterval is how often the release-train watcher
 	// looks for a newly cut .0 release when [release_train] watch is on.
 	DefaultReleaseWatchInterval = 5 * time.Minute
+	// DefaultBranchSyncInterval is how often the branch syncer checks held PRs
+	// when [release_train] sync_held_prs is on.
+	DefaultBranchSyncInterval = hubsupervisor.DefaultBranchSyncInterval
 	// workerTokenTTLMargin is added to --lease-ttl for a worker's Vault token
 	// when [vault] sets no lease_token_ttl.
 	workerTokenTTLMargin  = 2 * time.Minute
@@ -60,6 +64,13 @@ type SupervisorConfig struct {
 	// ReleaseWatchInterval.
 	ReleaseWatch         bool
 	ReleaseWatchInterval time.Duration
+	// SyncHeldPRs turns the server-side branch syncer on for held pull
+	// requests (when a server forge is configured), every SyncInterval.
+	SyncHeldPRs  bool
+	SyncInterval time.Duration
+	// Dependencies selects pending dependency-update pull requests for the
+	// release-train API and branch syncer exclusion.
+	Dependencies releasetrain.DepMatcher
 	// Forge is the server's pure-Go GitHub client; nil without a [forge]
 	// table. ForgeConfig is the validated configuration it was built from (its
 	// host and CA settings also configure the mirrors' git auth); the zero
@@ -68,12 +79,24 @@ type SupervisorConfig struct {
 	ForgeConfig hubforge.Config
 }
 
+// DefaultSupervisorConfig returns the server-side supervisor defaults applied
+// when --supervisor-config is omitted.
+func DefaultSupervisorConfig() SupervisorConfig {
+	return SupervisorConfig{
+		ReleaseWatchInterval: DefaultReleaseWatchInterval,
+		SyncHeldPRs:          true,
+		SyncInterval:         DefaultBranchSyncInterval,
+		Dependencies:         releasetrain.DefaultDepMatcher(),
+	}
+}
+
 type supervisorConfigFile struct {
 	Vault        *vaultTable          `toml:"vault"`
 	Forge        *forgeTable          `toml:"forge"`
 	Deploy       deployTable          `toml:"deploy"`
 	Flows        map[string]flowTable `toml:"flows"`
 	ReleaseTrain releaseTrainTable    `toml:"release_train"`
+	Dependencies dependenciesTable    `toml:"dependencies"`
 }
 
 type vaultTable struct {
@@ -126,6 +149,13 @@ type flowTable struct {
 type releaseTrainTable struct {
 	Watch         bool   `toml:"watch"`
 	WatchInterval string `toml:"watch_interval"`
+	SyncHeldPRs   *bool  `toml:"sync_held_prs"`
+	SyncInterval  string `toml:"sync_interval"`
+}
+
+type dependenciesTable struct {
+	Authors []string `toml:"authors"`
+	Labels  []string `toml:"labels"`
 }
 
 // LoadSupervisorConfig reads and validates the --supervisor-config file at
@@ -163,7 +193,7 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	if un := md.Undecoded(); len(un) > 0 {
 		return SupervisorConfig{}, fmt.Errorf("unknown key %s", un[0])
 	}
-	var cfg SupervisorConfig
+	cfg := DefaultSupervisorConfig()
 	if raw.Vault != nil {
 		if err := cfg.applyVault(*raw.Vault); err != nil {
 			return SupervisorConfig{}, err
@@ -182,12 +212,30 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	}
 	rt := raw.ReleaseTrain
 	cfg.ReleaseWatch = rt.Watch
-	cfg.ReleaseWatchInterval = DefaultReleaseWatchInterval
 	if rt.WatchInterval != "" {
 		if cfg.ReleaseWatchInterval, err = parsePositiveDuration("release_train.watch_interval", rt.WatchInterval); err != nil {
 			return SupervisorConfig{}, err
 		}
 	}
+	if rt.SyncHeldPRs != nil {
+		cfg.SyncHeldPRs = *rt.SyncHeldPRs
+	}
+	if rt.SyncInterval != "" {
+		if cfg.SyncInterval, err = parsePositiveDuration("release_train.sync_interval", rt.SyncInterval); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	deps := releasetrain.DepMatcher{
+		Authors: raw.Dependencies.Authors,
+		Labels:  raw.Dependencies.Labels,
+	}
+	if !md.IsDefined("dependencies", "authors") {
+		deps.Authors = releasetrain.DefaultDepMatcher().Authors
+	}
+	if err := deps.Validate(); err != nil {
+		return SupervisorConfig{}, err
+	}
+	cfg.Dependencies = deps
 	return cfg, nil
 }
 
