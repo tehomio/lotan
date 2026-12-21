@@ -618,8 +618,9 @@ func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.
 	spec.ExtraRW = append(append([]string{}, spec.ExtraRW...), opts.Sandbox.ExtraRWPaths...)
 	if raw, ok := lookupRenderedEnv(env, envCargoTargetDir); ok {
 		if dir, safe := sandbox.ResolveSafeCargoTargetDir(raw, spec); safe {
-			_ = os.MkdirAll(dir, 0o755) //nolint:gosec // shared Cargo build cache dir
-			spec.ExtraRW = append(spec.ExtraRW, dir)
+			if err := os.MkdirAll(dir, 0o755); err == nil { //nolint:gosec // shared Cargo build cache dir
+				spec.ExtraRW = append(spec.ExtraRW, dir)
+			}
 		}
 	}
 	// The sandbox binds these read-write, and a bind needs an existing source:
