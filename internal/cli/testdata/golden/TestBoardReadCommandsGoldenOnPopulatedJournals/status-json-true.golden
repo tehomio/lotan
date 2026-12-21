@@ -232,5 +232,32 @@
       ]
     }
   ],
-  "pauses": []
+  "pauses": [],
+  "disk": {
+    "enabled": true,
+    "tier": "ok",
+    "hold_active": false,
+    "hold_reason": "",
+    "soft_pressure": false,
+    "hard_pressure": false,
+    "mounts": [
+      {
+        "roles": [
+          "repo",
+          "state"
+        ],
+        "path": "/work",
+        "total_bytes": 536870912000,
+        "avail_bytes": 107374182400,
+        "free_percent": 20,
+        "inodes_measured": true,
+        "free_inodes": 900,
+        "total_inodes": 1000
+      }
+    ],
+    "last_checked_at": "",
+    "last_reclaim_at": "",
+    "last_reclaim_bytes": 0,
+    "error": ""
+  }
 }

@@ -9,6 +9,8 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/disk"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/supervisorrun"
@@ -122,6 +124,52 @@ func TestStatusCollectorKeysAnomaliesPerCondition(t *testing.T) {
 	}
 	if !strings.Contains(triaged.SummaryText, "1 questions") {
 		t.Errorf("SummaryText = %q, want question count preserved", triaged.SummaryText)
+	}
+}
+
+func TestStatusCollectorRaisesOneDiskAnomalyPerHardHoldEpisode(t *testing.T) {
+	held, clear := t.TempDir(), t.TempDir()
+	if err := disk.SaveState(held, disk.State{HoldActive: true, HoldReason: "repo: 9.0 GiB free < 15.0 GiB hard floor\x1b[31m", Tier: disk.TierHard}); err != nil {
+		t.Fatal(err)
+	}
+	if err := disk.SaveState(clear, disk.State{Tier: disk.TierSoft, SoftPressure: true}); err != nil {
+		t.Fatal(err)
+	}
+	cfgOf := func(stateDir string) config.Config {
+		cfg := config.DefaultConfig("/work/x")
+		cfg.StateDir = stateDir
+		return cfg
+	}
+	c := localCollector(
+		[]supervisorTarget{
+			{RepoRoot: "/work/alpha", Local: true, Config: cfgOf(held)},
+			{RepoRoot: "/work/beta", Local: true, Config: cfgOf(clear)},
+			{RepoRoot: "/work/gamma", Local: true, Config: cfgOf(t.TempDir())},
+		},
+		map[string]*hubpb.RepoState{"/work/alpha": healthyState(), "/work/beta": healthyState(), "/work/gamma": healthyState()}, nil)
+
+	rep, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := anomalyKeys(rep), []string{"status:disk:alpha"}; !slices.Equal(got, want) {
+		t.Fatalf("anomaly keys = %v, want %v (a soft warning or no state file is not a hard hold)", got, want)
+	}
+	if s := rep.Anomalies[0].Summary; !strings.Contains(s, "9.0 GiB free < 15.0 GiB hard floor") || strings.ContainsRune(s, 0x1b) {
+		t.Errorf("summary = %q, want the reason with no terminal control sequence", s)
+	}
+	// The key is stable while the hold lasts, so the runner wakes once; it
+	// disappears when the hold clears, so a later hold wakes again.
+	again, err := c.Collect(context.Background())
+	if err != nil || !slices.Equal(anomalyKeys(again), anomalyKeys(rep)) {
+		t.Errorf("second pass keys = %v (err %v), want %v", anomalyKeys(again), err, anomalyKeys(rep))
+	}
+	if err := disk.SaveState(held, disk.State{Tier: disk.TierOK}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := c.Collect(context.Background())
+	if err != nil || len(cleared.Anomalies) != 0 {
+		t.Errorf("after the hold cleared: anomalies %v (err %v), want none", anomalyKeys(cleared), err)
 	}
 }
 

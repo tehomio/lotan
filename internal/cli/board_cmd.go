@@ -11,8 +11,10 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/disk"
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/drainstatus"
 	"github.com/tehomio/lotan/internal/fleets"
@@ -70,6 +72,8 @@ func runStatusSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	payload := newStatusPayloadWithTiers(newStatusPayload(board, fleet, global), tp)
 	payload.Lifecycle = lifecycle
 	payload.BillingMode = billingMode(cfg.Usage)
+	diskInfo := statusDiskProbe(cfg)
+	payload.Disk = &diskInfo
 	head := billingLine(cfg.Usage)
 	if payload.BillingMode == config.UsageModeSubscription {
 		role := usageRoleOf(cfg.RepoRoot)
@@ -80,6 +84,7 @@ func runStatusSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 			head += "\n" + term.ScrubTerminalText(agyFallbackLine(*fb))
 		}
 	}
+	head += "\n" + term.ScrubTerminalText(diskLine(diskInfo))
 	emitTo(stdout, stderr, payload, head+"\n"+renderStatusWithTiers(board, fleet, global, tp)+term.ScrubTerminalText(renderLifecycle(lifecycle)), opts.json)
 	return exitOK
 }
@@ -179,6 +184,118 @@ type statusPayload struct {
 	Tiers *tiersPayload `json:"tiers,omitempty"`
 	// AgyFallback is the google-ai-ultra -> agy fallback; nil (omitted) unless it is active or forced in subscription mode.
 	AgyFallback *agyFallbackPayload `json:"agy_fallback,omitempty"`
+	// Disk is the host disk pressure picture from fast statfs probes and the
+	// persisted <stateDir>/disk-state.json; it walks no directory. The status
+	// command always sets it; a payload built without the command omits it.
+	Disk *statusDisk `json:"disk,omitempty"`
+}
+
+// statusDisk is the `disk` object of `lotan status --json`. HoldActive and
+// HoldReason are what the scheduler last persisted; the pressure flags and
+// Mounts are measured now. Error is set when the probe itself failed, and
+// then Mounts is empty.
+type statusDisk struct {
+	Enabled          bool              `json:"enabled"`
+	Tier             string            `json:"tier"`
+	HoldActive       bool              `json:"hold_active"`
+	HoldReason       string            `json:"hold_reason"`
+	SoftPressure     bool              `json:"soft_pressure"`
+	HardPressure     bool              `json:"hard_pressure"`
+	Mounts           []statusDiskMount `json:"mounts"`
+	LastCheckedAt    string            `json:"last_checked_at"`
+	LastReclaimAt    string            `json:"last_reclaim_at"`
+	LastReclaimBytes int64             `json:"last_reclaim_bytes"`
+	Error            string            `json:"error"`
+}
+
+// statusDiskMount is one deduplicated monitored filesystem.
+type statusDiskMount struct {
+	Roles          []string `json:"roles"`
+	Path           string   `json:"path"`
+	TotalBytes     uint64   `json:"total_bytes"`
+	AvailBytes     uint64   `json:"avail_bytes"`
+	FreePercent    float64  `json:"free_percent"`
+	InodesMeasured bool     `json:"inodes_measured"`
+	FreeInodes     uint64   `json:"free_inodes"`
+	TotalInodes    uint64   `json:"total_inodes"`
+}
+
+// statusDiskProbe measures the disk for `status`: statfs probes plus the
+// persisted disk-state.json, never a recursive walk. It is a package-level
+// seam so the golden status tests stay deterministic across hosts.
+var statusDiskProbe = func(cfg config.Config) statusDisk {
+	out := statusDisk{Enabled: cfg.Disk.Enabled, Tier: string(disk.TierOK), Mounts: []statusDiskMount{}}
+	rep, err := disk.NewManager(diskManagerConfig(cfg)).Status()
+	if err != nil {
+		out.Error = err.Error()
+		// The persisted hold is still the best evidence of a hold.
+		if st, loadErr := disk.LoadState(cfg.StateDir); loadErr == nil {
+			out.HoldActive, out.HoldReason, out.Tier = st.HoldActive, st.HoldReason, string(st.Tier)
+		}
+		return out
+	}
+	st := rep.State
+	out.Tier = string(rep.Decision.Tier)
+	out.HoldActive, out.HoldReason = st.HoldActive, st.HoldReason
+	out.SoftPressure, out.HardPressure = rep.Decision.SoftPressure, rep.Decision.HardPressure
+	out.LastCheckedAt = formatStatusTime(st.LastCheckedAt)
+	out.LastReclaimAt = formatStatusTime(st.LastReclaimAt)
+	out.LastReclaimBytes = st.LastReclaimBytes
+	for _, m := range rep.Mounts {
+		roles := m.Roles
+		if len(roles) == 0 {
+			roles = []string{m.Role}
+		}
+		out.Mounts = append(out.Mounts, statusDiskMount{
+			Roles: roles, Path: m.Path, TotalBytes: m.TotalBytes, AvailBytes: m.AvailBytes,
+			FreePercent: m.FreePercent(), InodesMeasured: m.InodesMeasured, FreeInodes: m.FreeInodes, TotalInodes: m.TotalInodes,
+		})
+	}
+	return out
+}
+
+func formatStatusTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// diskLine is the one `disk:` line of `status`: free space per monitored
+// filesystem, led by a soft warning or the active hard-floor hold.
+func diskLine(d statusDisk) string {
+	parts := make([]string, 0, len(d.Mounts))
+	for _, m := range d.Mounts {
+		part := fmt.Sprintf("%s %s free (%.0f%%)", strings.Join(m.Roles, "+"), diskBytes(int64(m.AvailBytes)), m.FreePercent) //nolint:gosec // capacities fit int64
+		if m.InodesMeasured && m.TotalInodes > 0 {
+			part += fmt.Sprintf(", inodes %.0f%% free", float64(m.FreeInodes)/float64(m.TotalInodes)*100)
+		}
+		parts = append(parts, part)
+	}
+	var line string
+	switch {
+	case d.HoldActive:
+		reason := d.HoldReason
+		if reason == "" {
+			reason = "a monitored mount is below the hard floor"
+		}
+		line = "disk: HOLD — hard floor, new spawns held until free space recovers: " + reason
+		if len(parts) > 0 {
+			line += " (" + strings.Join(parts, "; ") + ")"
+		}
+	case d.Error != "":
+		line = "disk: unavailable — " + d.Error
+	case d.HardPressure:
+		line = "disk: HARD FLOOR breached, the next tick reclaims then holds — " + strings.Join(parts, "; ")
+	case d.SoftPressure:
+		line = "disk: SOFT WARNING, free space below the soft floor — " + strings.Join(parts, "; ")
+	default:
+		line = "disk: ok — " + strings.Join(parts, "; ")
+	}
+	if !d.Enabled {
+		line += " [hygiene disabled]"
+	}
+	return line
 }
 
 type statusFleet struct {

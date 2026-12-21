@@ -315,6 +315,10 @@ func buildScheduler(
 			Store:  st,
 			Beads:  bc,
 		}),
+		// Always wired: the scheduler gates the pass on [disk] enabled. The
+		// worktree sweep is not a hook here (the tick's own sweep, phase 10.5,
+		// has just run); the idle artifact strip is.
+		Disk: newDiskManager(cfg, st, bc, false),
 	}), nil
 }
 
