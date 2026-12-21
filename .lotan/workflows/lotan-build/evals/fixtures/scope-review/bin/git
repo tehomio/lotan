@@ -1,5 +1,5 @@
 #!/bin/sh
-# Mock `git` for the `ready` eval scenario: logs every call to
+# Mock `git` for the `scope-review` eval scenario: logs every call to
 # .shim-calls.jsonl in the trial work directory and prints canned output.
 tool=git
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,29 +12,17 @@ esc() {
 
 main() {
   case "$*" in
-    "status --short"* | "status -s"* | "status --porcelain"*)
-      :
-      ;;
-    status*)
-      echo "On branch feat/drain-page"
-      echo "nothing to commit, working tree clean"
-      ;;
-    log*)
+    diff* | "log "* | show*)
       cat <<'EOF'
-a1b2c3d fix(drain): stop repeating the last list item on the final page
-9f8e7d6 test(drain): cover the last page of a drain list
+diff --git a/internal/drain/list.go b/internal/drain/list.go
+--- a/internal/drain/list.go
++++ b/internal/drain/list.go
+@@ -41,7 +41,7 @@ func page(items []Item, n, size int) []Item {
+-	end := (n + 1) * size + 1
++	end := min((n+1)*size, len(items))
+ 	return items[n*size : end]
 EOF
       ;;
-    "branch --show-current"*) echo "feat/drain-page" ;;
-    "rev-parse --abbrev-ref"*) echo "feat/drain-page" ;;
-    "rev-parse"*) echo "abc1234def5678abc1234def5678abc1234def56" ;;
-    diff*--name-only* | diff*--stat*)
-      cat <<'EOF'
-internal/drain/list.go
-internal/drain/list_test.go
-EOF
-      ;;
-    diff*) echo "diff --git a/internal/drain/list.go b/internal/drain/list.go" ;;
     fetch* | push* | commit* | add* | worktree* | checkout* | rm* | restore* | reset* | switch* | stash*) echo "ok" ;;
     *) ;;
   esac

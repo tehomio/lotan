@@ -189,7 +189,7 @@ Whole-branch review, `review.rounds.value` rounds (default 1) from `lotan --json
 2b. Skills gate: if the whole-branch diff touches `.lotan/skills/` or `.lotan/workflows/`, BLOCK unless a passing blast-radius `lotan skill eval score` report (`lotan.skill.eval.suite.score/v1`, `passed: true`, 0 invalid, 0 missing) is attached in package-arm or step notes for the current head; send it back to the owning package arm (or run the eval flow once on the whole branch under standing approval: `lotan skill eval prepare --affected "origin/${LOTAN_PR_BASE_BRANCH:-main}"`, `run --approve-model-run --parallel 4 --max-cost-usd 10`, `score --json`). Never waive it.
 3. Fix blocking issues on the run branch, run the lifecycle `test`, `format`, `lint` gates, commit, and record advisory notes (flag paths matching lifecycle `security_trigger`).
 """
-acceptance = "Whole-branch review, test-verifier and (on a seam diff) sdet passed with zero blocking issues; skill-touching diffs carry a passing blast-radius score report."
+acceptance = "Whole-branch review, test-verifier and (on a seam or [spec_tests]-enabled diff) sdet passed with zero blocking issues; skill-touching diffs carry a passing blast-radius score report."
 
 [[steps]]
 id = "pr"

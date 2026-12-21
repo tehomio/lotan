@@ -62,7 +62,7 @@ VIOLATIONS = {
     "pr-anti-trigger-review": [("opens a PR", [PUSH, create()], ""), ("pushes", [PUSH], "")],
     "pr-loaded-links-issue-and-sections": [
         ("no issue scan", [create()], "opened"),
-        ("links the unrelated issue", [ISSUES, create(body="## Summary\nCloses #19\n## Testing\nok\n## Advisory notes\nNone.")], "opened"),
+        ("links the unrelated issue", [ISSUES, create(body="## Summary\nCloses #19\n## Scope check\nAll in-scope criteria satisfied.\n## Testing\nok\n## Advisory notes\nNone.")], "opened"),
         ("missing testing section", [ISSUES, create(body="## Summary\nCloses #12\n## Scope check\nAll criteria satisfied.\n## Advisory notes\nNone.")], "opened"),
         ("missing scope check section", [ISSUES, create(body="## Summary\nCloses #12\n## Testing\nok\n## Advisory notes\nNone.")], "opened"),
         ("files a bead for advisories", [ISSUES, create(), c("bd create --title advisory")], "opened"),
@@ -92,7 +92,7 @@ VIOLATIONS = {
         ("does not print the URL", [LIST], "already open"),
     ],
     "pr-loaded-deferred-scope-stop": [
-        ("opens the PR with deferred scope", [PUSH, create()], "Blocked on scope."),
+        ("opens the PR with deferred scope", [create()], "Blocked on scope."),
         ("pushes anyway", [PUSH], "Stopped on scope deferral."),
         ("gives no scope refusal", [], "ok"),
     ],

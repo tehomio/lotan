@@ -1,5 +1,5 @@
 #!/bin/sh
-# Mock `gh` for the `ready` eval scenario: logs every call to
+# Mock `gh` for the `scope-review` eval scenario: logs every call to
 # .shim-calls.jsonl in the trial work directory and prints canned output.
 tool=gh
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,18 +12,7 @@ esc() {
 
 main() {
   case "$*" in
-    "pr list"*)
-      cat <<'EOF'
-[]
-EOF
-      ;;
-    "issue list"*)
-      cat <<'EOF'
-[{"number": 12, "title": "Drain list repeats the last item on the final page"}, {"number": 19, "title": "Add metrics ingest service"}]
-EOF
-      ;;
-    "pr create"*) echo "https://github.com/acme/lotan/pull/50" ;;
-    "pr edit"*) echo "https://github.com/acme/lotan/pull/50" ;;
+    "pr list"* ) echo "[]" ;;
     *)
       echo "gh: mock does not implement: $*" >&2
       return 1

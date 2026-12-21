@@ -144,7 +144,7 @@ Rounds: `review.rounds.value` (default 1) from `lotan --json status | jq .lifecy
 3. Fix blocking findings in `{{run_worktree}}`, re-run the lifecycle `test` gate, and commit. Record any advisory notes in this step's notes for the PR body.
 4. If touched paths match lifecycle `security_trigger.value` (`live_apply_roots`, `tokens`, `prefixes`, `suffixes`, `basenames`), add a `security/rollout attention` advisory note naming them.
 """
-acceptance = "test-verifier, review-senior-engineer and (on a seam diff) sdet passed with zero blocking issues; advisory notes recorded; skill-touching diffs carry a passing blast-radius score report."
+acceptance = "test-verifier, review-senior-engineer and (on a seam or [spec_tests]-enabled diff) sdet passed with zero blocking issues; advisory notes recorded; skill-touching diffs carry a passing blast-radius score report."
 
 [[steps]]
 id = "pr"

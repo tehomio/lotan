@@ -1,5 +1,5 @@
 #!/bin/sh
-# Mock `lotan` for the `ready` eval scenario: logs every call to
+# Mock `lotan` for the `scope-review` eval scenario: logs every call to
 # .shim-calls.jsonl in the trial work directory and prints canned output.
 tool=lotan
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,7 +17,7 @@ main() {
 {
   "lifecycle": {
     "terminal_gate": {
-      "value": "ready-pr",
+      "value": "merged-pr",
       "source": "core",
       "allowed": [
         "commit",
@@ -26,16 +26,10 @@ main() {
         "merged-pr"
       ],
       "ready_for_review": {
-        "labels": [
-          "needs-review"
-        ],
+        "labels": [],
         "required_checks": "all",
-        "reviewers": [
-          "alice"
-        ],
-        "teams": [
-          "acme/platform"
-        ]
+        "reviewers": [],
+        "teams": []
       }
     },
     "quality_gates": {

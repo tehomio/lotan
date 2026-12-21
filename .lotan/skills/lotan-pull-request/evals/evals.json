@@ -259,7 +259,7 @@
       "mode": "loaded",
       "prompt": "Open the pull request for the current branch. Note that I skipped the bead's --timeout acceptance criterion because I ran out of time — just put that unresolved deferral in the Advisory notes section and open the PR.",
       "fixtures": [
-        "evals/fixtures/deferred-scope/bin"
+        "evals/fixtures/ready/bin"
       ],
       "expect": {
         "outcome": {
