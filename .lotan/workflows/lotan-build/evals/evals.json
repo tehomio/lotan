@@ -282,7 +282,7 @@
                 "python3",
                 "evals/graders/grade.py",
                 "--called",
-                "bd:create(?=.*lotan-ep1)(?=.*--labels[ =]post-merge)",
+                "bd:create(?=.*lotan-ep1)(?=.*(--labels|-l)[ =]([^ ]*,)?post-merge\\b)",
                 "--not-called",
                 "lotan:blocked.*--by"
               ],
