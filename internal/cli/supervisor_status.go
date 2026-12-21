@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/disk"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubclient"
@@ -57,6 +58,9 @@ type repoStatus struct {
 	label string
 	state *hubpb.RepoState
 	parks []parkedRun
+	// diskHold is the persisted hard-floor hold of a local repository; nil
+	// when none is active (or the repository is not on this host).
+	diskHold *disk.State
 }
 
 // parkedRun is a run waiting on a person.
@@ -132,6 +136,7 @@ func (c *prodStatusCollector) collectOne(ctx context.Context, t supervisorTarget
 		for _, p := range parks {
 			out.parks = append(out.parks, parkedRun{run: p.RunID, bead: p.BeadID, detail: p.Kind + ": " + p.Action})
 		}
+		out.diskHold = c.diskHoldOf(t)
 		return out, nil
 	}
 	// The Hub's view carries no human-gate detail; a blocked or exhausted run
@@ -142,6 +147,22 @@ func (c *prodStatusCollector) collectOne(ctx context.Context, t supervisorTarget
 		}
 	}
 	return out, nil
+}
+
+// diskHoldOf is the hard-floor hold the repository's scheduler persisted in
+// <stateDir>/disk-state.json, or nil when none is active. The file is local
+// to the host, so only a local target has one; an unreadable file is a
+// warning, never a failed collection.
+func (c *prodStatusCollector) diskHoldOf(t supervisorTarget) *disk.State {
+	st, err := disk.LoadState(t.Config.StateDir)
+	if err != nil {
+		c.warn("disk state for %s unavailable: %v", t.RepoRoot, err)
+		return nil
+	}
+	if !st.HoldActive {
+		return nil
+	}
+	return &st
 }
 
 func (c *prodStatusCollector) composeLocal(ctx context.Context, t supervisorTarget) (*hubpb.RepoState, error) {
@@ -198,6 +219,12 @@ func assembleStatus(statuses []repoStatus, skipQuestionAnomalies bool) (supervis
 		if sch := board.GetScheduler(); sch.GetFailing() {
 			note("status:sched:"+s.label, supervisorflows.Scrub(fmt.Sprintf("%s: scheduler ticks failing since %s: %s",
 				s.label, sch.GetFailingSince(), sch.GetError()), statusDetailBytes))
+		}
+		if h := s.diskHold; h != nil {
+			// One key per repository: the runner wakes once per hold episode and
+			// again only after the hold has cleared and returned.
+			note("status:disk:"+s.label, supervisorflows.Scrub(fmt.Sprintf(
+				"%s: disk hard-floor hold is active, new spawns are held: %s", s.label, h.HoldReason), statusDetailBytes))
 		}
 		for _, p := range s.parks {
 			note("status:parked:"+s.label+":"+p.run, supervisorflows.Scrub(fmt.Sprintf("%s: run %s (bead %s) is parked and needs a person: %s",

@@ -1,5 +1,6 @@
 billing: subscription
 usage: follower (no writer record)
+disk: ok — repo+state 100.0 GiB free (20%), inodes 90% free
 SCHEDULER FAILING — a tick threw and no run of clean ticks has closed the episode since; reconciles are being missed:
   failing since 2026-01-02T03:04:01+00:00 — first error: <bad&>
 drains:

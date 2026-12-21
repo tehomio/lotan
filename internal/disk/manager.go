@@ -110,6 +110,37 @@ type ReclaimResult struct {
 	Errors              []string         `json:"errors,omitempty"`
 }
 
+// StatusReport is the cheap read-only snapshot returned by Manager.Status:
+// statfs probes and the persisted state, with no directory walk.
+type StatusReport struct {
+	CheckedAt time.Time      `json:"checked_at"`
+	Mounts    []MountInfo    `json:"mounts"`
+	Decision  PolicyDecision `json:"decision"`
+	State     State          `json:"state"`
+}
+
+// Status probes the monitored filesystems, loads the persisted state and
+// evaluates policy against it. Unlike Inspect it measures no category and
+// walks nothing, so `lotan status` can call it on every invocation. It writes
+// nothing.
+func (m *Manager) Status() (StatusReport, error) {
+	now := m.now().UTC()
+	mounts, err := ProbePaths(m.probeTargets(), m.statfs())
+	if err != nil {
+		return StatusReport{}, err
+	}
+	prev, err := LoadState(m.cfg.StateDir)
+	if err != nil {
+		return StatusReport{}, err
+	}
+	return StatusReport{
+		CheckedAt: now,
+		Mounts:    mounts,
+		Decision:  Evaluate(mounts, m.cfg.Disk, prev.HoldActive),
+		State:     prev,
+	}, nil
+}
+
 // Inspect probes monitored filesystems, evaluates policy against persisted
 // state, and measures category byte breakdowns strictly read-only.
 func (m *Manager) Inspect(ctx context.Context) (InspectReport, error) {

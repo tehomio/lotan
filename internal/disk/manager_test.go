@@ -291,3 +291,45 @@ func TestCanVacuumFreeSpaceGuard(t *testing.T) {
 		t.Errorf("canVacuum(17 GiB) = false, want true")
 	}
 }
+
+func TestManagerStatusReadsPersistedHoldWithoutWriting(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entered := time.Date(2026, 6, 1, 11, 0, 0, 0, time.UTC)
+	if err := SaveState(stateDir, State{HoldActive: true, HoldReason: "repo below hard floor", HoldEnteredAt: &entered, Tier: TierHard}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultDisk()
+	cfg.TmpDir = filepath.Join(root, "tmp")
+	mgr := NewManager(ManagerConfig{
+		Disk:     cfg,
+		StateDir: stateDir,
+		HomeDir:  root,
+		Env:      func(string) string { return "" },
+		Clock:    func() time.Time { return entered.Add(time.Hour) },
+		StatFS: func(path string) (MountInfo, error) {
+			return MountInfo{Path: path, Device: 1, TotalBytes: 500 * GiB, AvailBytes: 100 * GiB, FreeBytes: 100 * GiB}, nil
+		},
+	})
+	before, err := os.ReadFile(StatePath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := mgr.Status()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if !rep.State.HoldActive || rep.State.HoldReason != "repo below hard floor" {
+		t.Errorf("State = %+v, want the persisted hold", rep.State)
+	}
+	if len(rep.Mounts) != 1 || rep.Mounts[0].AvailBytes != 100*GiB {
+		t.Errorf("Mounts = %+v, want one deduplicated 100 GiB mount", rep.Mounts)
+	}
+	after, err := os.ReadFile(StatePath(stateDir))
+	if err != nil || string(after) != string(before) {
+		t.Errorf("Status rewrote disk-state.json (err %v)", err)
+	}
+}
