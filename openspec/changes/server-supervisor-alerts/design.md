@@ -55,7 +55,7 @@ Anchor: `internal/hubcmd/supervisor_config.go`, `internal/hubcmd/hubcmd.go`. Unk
 ### Trusted TOML surface
 - `[guardrails]`: `never_unattended = [...]`.
 - `[flows.<name>] enabled = true|false`: allowed names `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy`. Default `false`, except `vault` retains default `true` when `[vault]` is present (backwards-compatible).
-- `[alerts]`: `poll_interval` (Go duration `60s..24h`) XOR `poll_interval_seconds` (`60..86400`, default `600`), `lookback_hours` (`1..168`, default `24`), `drain_mode` (`auto|ask|bead-only`, default `auto`), `max_drain_priority` (`0..4`), `noise_rewake_occurrences` (`0` disables or `1..1000`, default `5`), `noise_rewake_cooldown` (Go duration `>= 1m`, default `"6h"`).
+- `[alerts]`: `poll_interval` (Go duration `60s..24h`) XOR `poll_interval_seconds` (`60..86400`, default `600`), `lookback_hours` (`1..168`, default `24`), `drain_mode` (`auto|ask|bead-only`, default `auto`), `max_drain_priority` (`0..4`), `noise_rewake_occurrences` (`0` disables or `1..1000`, default `5`), `noise_rewake_cooldown` (Go duration `1m..168h` in whole minutes, default `"6h"`).
 - `[alerts.sources.<name>]`: `enabled`, `provider` (`discord|datadog|slack|custom`), `transport` (`http|mcp`; `command` refused on server), `endpoint`, `server`, `credential_env` XOR `credential_file` XOR `[alerts.sources.<name>.oidc]`, `channel_patterns`, `exclude_channels`, `target_repo` (`hub_repo_id` or `owner/repo`), `channel_repos`, `drain_mode`, `max_drain_priority`, `parent_epic`.
 - `[alerts.sources.<name>.oidc]`: `issuer` XOR `token_url`, `client_id_env` XOR `client_id_file`, `client_secret_env` XOR `client_secret_file`, `token_auth_method` (`client_secret_basic|client_secret_post`), `scopes`, `audience`.
 - `[alerts.webhooks.<name>]`: name matches `^[a-z0-9][a-z0-9._-]{0,63}$`, `enabled` (default `true`), `secret_file` XOR `secret_env`, optional `channel` (defaults to `<name>`), `channel_patterns`, `exclude_channels`, `target_repo`, `channel_repos`, `drain_mode`, `max_drain_priority`, `parent_epic`.
@@ -96,7 +96,9 @@ Anchor: `internal/hubcmd/supervisor_config.go`, `internal/hubcmd/hubcmd.go`. Unk
     - Resolution clears `ss.Alerts[key]` (resetting all counters) and comments resolution on open bead.
     - New firing (`bead == nil && !as.Woken`) sets `LastWakeAt = now`, `OccurrencesSinceWake = 0`, `TotalOccurrences++`, emits `new-alert`.
     - Firing on open bead (`bead != nil`) increments `Pending`, `TotalOccurrences`, `OccurrencesSinceWake`; posts rate-limited `[alert-watch] Still firing` comment; if `NoiseRewakeOccurrences > 0 && OccurrencesSinceWake >= NoiseRewakeOccurrences && now.Sub(lastWake) >= cooldown`, emits `WakeException{Kind: AlertsWakeRecurringNoise, Severity: WakeEscalate, Repo: repo, Target: bead.ID, ...}` with timestamped `DedupKey` and resets `OccurrencesSinceWake = 0`, `LastWakeAt = now`.
-  - Expose `AlertsFlow.IngestMessages(ctx, env, sourceName, stateKey, src, msgs) (AlertsIngestResult, error)` sharing the exact filter/route/dedup/comment/re-wake/wake pipeline with `Tick`.
+  - Expose `AlertsFlow.IngestMessages(ctx, env, sourceName, stateKey, src, msgs) (AlertsIngestResult, error)` sharing the exact filter/route/dedup/comment/re-wake/wake pipeline with `Tick`, and add optional `GuardrailsForRepo func(repo string) config.Guardrails` on `AlertsFlow` so per-repo `[repos.<r>.guardrails]` tokens apply alongside global `[guardrails]`.
+- **`internal/supervisorflows/deploy.go`**:
+  - Add optional `RequireApproval *bool` and `NeverUnattended []string` fields on `DeployBead`, honored in `DeployFlow.publish` and `DeployFlow.settle` (unioning per-bead `NeverUnattended` with `env.Guardrails.NeverUnattended` and overriding `env.Config.Deploy.RequireApproval` when non-nil) so per-repo deploy/guardrail overrides fail closed.
 - **`internal/supervisorflows/renovate.go`**:
   - Add `RenovateStateStore` (`Load`, `Save`) and optional `StateStore` on `RenovateFlow` (local `renovate-state.json` preserved when `nil`).
 
@@ -110,7 +112,7 @@ Shared helper `resolveRepo(ctx, st, ref)` matches `hub_repos` by exact `HubRepoI
    - `HubAlertsStateStore` → `hub_flow_state` (`flow_name = "alerts"`).
    - `DoltAlertBeads` → `doltbeads.Unfinished` (filtering `source:<name>`) and `doltbeads.Comment`.
    - `WebhookRegistry` → constant-time symlink-friendly `secret_file`/`secret_env` check + `AllowsSupervisor` repo-scope check.
-   - `Host.IngestAlertWebhook(ctx, source, msgs)` → calls `AlertsFlow.IngestMessages` (`stateKey = "webhook:" + source`) and routes wakes through `Host.route` (`WakeSink` + `Replay` buffer).
+   - `Host.IngestAlertWebhook(ctx, source, msgs)` → calls `AlertsFlow.IngestMessages` (`stateKey = "webhook:" + source`), normalizes each returned wake with `w.Normalize(supervisorflows.AlertsFlowName, h.o.Now())`, and routes through `Host.route` (`WakeSink` + `Replay` buffer).
    - `AlertsFeedClient{Home: ""}` keeps OIDC token cache in memory only (no `~/.lotan` writes on server). MCP sources emit `alerts-mcp-poll` `SupervisorWake` to connected thin supervisors.
 2. **`UnblockFlow` (`unblock_adapter.go`)**:
    - `HubActionRelay` wraps `ServiceRelay` + `hubstore` + `Registry` + `Trackers` + `Dispatcher.Wake()` + `Guardrails`. Routes `DrainAdd` for hub-dispatched repos (`"hub:<id>"` or `Registry.Dispatched(clientID)`) directly to `hub_drains` (refusing `needs-spec`, `needs-human`, `never_unattended`) + `hub_action_audit` + `Dispatcher.Wake()`; relays standalone clients via `ServiceRelay`.
@@ -125,7 +127,7 @@ Shared helper `resolveRepo(ctx, st, ref)` matches `hub_repos` by exact `HubRepoI
    - `DoltFixBeads` → `doltbeads.Unfinished` (`renovate-fix`) + `doltbeads.Create`.
    - `ServerRenovateTargets` → `hubstore.ListRepos` merged with `[repos.<name>.renovate]` / `[repos.<name>.guardrails]`, bound to `ServerForge` (release-train gated) and `ClientID: "hub:" + repo.HubRepoID`.
 5. **`DeployFlow` (`deploy_adapter.go`, `adapters.go`, `host.go`)**:
-   - `ServerDeploySource` (`DeploySource` + `DeployAttester`): scans `hub_drains` + `hub_leases` + `doltbeads` (returning `*DeployListError` on partial repo failures), uses stable `DeployBead.ClientID = repo.HubRepoID` for card IDs and real worker `ClientID`s on `DeployDependent`, evaluates Go-native `blastradius.Evaluate`, reads `HeadCommit` via `Mirrors.WithContext`, and persists attestations via `doltbeads.SetMetadata` + `Comment`.
+   - `ServerDeploySource` (`DeploySource` + `DeployAttester`): scans `hub_drains` + `hub_leases` + `doltbeads` (returning `*DeployListError` on partial repo failures), uses stable `DeployBead.ClientID = repo.HubRepoID` for card IDs and real worker `ClientID`s on `DeployDependent`, populates per-repo `DeployBead.RequireApproval` and `DeployBead.NeverUnattended` from `[repos.<r>.deploy]`/`[repos.<r>.guardrails]`, evaluates Go-native `blastradius.Evaluate`, reads `HeadCommit` via `Mirrors.WithContext`, and persists attestations via `doltbeads.SetMetadata` + `Comment`.
    - Add `Approvals.OnChange` callback wired to `ChangeApprovals` SSE, wire `DeployRunner` into `Host` when `[flows.deploy]` + adapters are configured, and add buffered `Host.QueueApprovalDecided(a)` drained inside `Host.Run` so HTTP `/decide` never blocks on deploy execution.
 
 ### Concurrent coexistence invariants (all 6 flows + `hubcloseout.Runner` + `ReleaseTrainWatcher` + `PRCloseoutWorker` + `Dispatcher`)
@@ -139,7 +141,7 @@ Shared helper `resolveRepo(ctx, st, ref)` matches `hub_repos` by exact `HubRepoI
 ## 6. Push Webhook Route (`internal/hubserver/`)
 
 - Expose `(*Server).Call(ctx, clientID, req) (*hubpb.Reply, error)` in `http.go` (delegating to `s.svc.Call`).
-- Register `POST /api/v1/alerts/webhook/{source}` via `Options.AlertWebhooks` (`AlertWebhookHandler`: `Authenticate`, `AllowsSupervisor`, `Ingest`).
+- Register `POST /api/v1/alerts/webhook/{source}` via `Options.AlertWebhooks` (`AlertWebhookHandler`: `Authenticate(ctx, source, token) (bool, error)`, `AllowsSupervisor(ctx, source, allowsRepo func(string) bool) (bool, error)`, `Ingest(ctx, source string, msgs []supervisorflows.AlertsFeedMessage) (supervisorflows.AlertsIngestResult, error)` — using shared types so `hubserver` and `hubsupervisor` stay parallel-compilable).
 - **Scoped auth in `requireAuth` (`auth.go`):**
   1. Hub auth (`RoleAdmin` allowed; `RoleSupervisor` allowed if `AllowsSupervisor` passes; `RoleWorker` → `403` audited denied).
   2. If unauthenticated and `Authorization: Bearer <tok>` present, check `AlertWebhooks.Authenticate(ctx, source, tok)` in constant time; on match attach `Principal{Role: "webhook", Name: "webhook:" + source}` strictly for this route. Webhook secrets are never consulted by `httpPrincipal` or `grpcPrincipal` (fail `401` on all other routes and other `{source}` names).
