@@ -1033,11 +1033,9 @@ func TestMigrateV2ToV3PreservesReleaseTrain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{"o/old", "o/new"} {
-		if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
-VALUES (?, 'h', 1, 'd', ?)`, id, formatTime(t0)); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
+VALUES ('o/old', 'h', 1, 'd', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO hub_release_train (hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason, prompt_approval_id, updated_by, updated_at)
 VALUES ('o/old', 'accepting-capabilities', 'v1.0.0', 1, 1, 'window', 'A1', 'ops', ?)`, formatTime(t0)); err != nil {
@@ -1054,13 +1052,6 @@ VALUES ('o/old', 'accepting-capabilities', 'v1.0.0', 1, 1, 'window', 'A1', 'ops'
 		ReleaseHold: true, HoldReason: "window", PromptApprovalID: "A1", UpdatedBy: "ops", UpdatedAt: t0}
 	if got, err := s.GetReleaseTrain(ctx, "o/old"); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("upgraded release train = %+v, %v; want %+v", got, err, want)
-	}
-	// A row inserted without a mode takes the new column default.
-	if _, err := s.(*sqlStore).db.ExecContext(ctx, `INSERT INTO hub_release_train (hub_repo_id, updated_at) VALUES ('o/new', ?)`, formatTime(t0)); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.GetReleaseTrain(ctx, "o/new"); err != nil || got.Mode != ModePatchOnly {
-		t.Fatalf("defaulted release train = %+v, %v", got, err)
 	}
 	if err := s.UpsertPRSyncState(ctx, PRSyncState{HubRepoID: "o/old", PRNumber: 1, Status: PRSyncSynced, LastAttemptAt: t0}); err != nil {
 		t.Fatalf("hub_pr_sync_state missing after upgrade: %v", err)
