@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -214,5 +215,44 @@ func TestUnblockScreenSHA256IsNotHashedAgain(t *testing.T) {
 	h.tick(t)
 	if want := []string{"kill host1 r p"}; !slices.Equal(h.relay.Calls(), want) {
 		t.Fatalf("calls = %v; want %v (digest hashed again?)", h.relay.Calls(), want)
+	}
+}
+
+func TestUnblockEmitsWedgedEpicWake(t *testing.T) {
+	h := newUbHarness(t, UnblockClient{
+		ClientID: "host1",
+		WedgedEpics: []UnblockWedgedEpic{
+			{
+				Epic:       "ep-1",
+				Reason:     "0 workable, 0 in_progress; remaining beads held (blocked: ep-1.1; needs-human: ep-1.2)",
+				Blocked:    []string{"ep-1.1"},
+				NeedsHuman: []string{"ep-1.2"},
+			},
+			// Duplicate entry for the same epic in one tick produces only one wake.
+			{
+				Epic:   "ep-1",
+				Reason: "duplicate",
+			},
+		},
+	})
+	if !slices.Contains(h.flow.LevelKinds(), WakeEpicWedged) {
+		t.Fatalf("LevelKinds() = %v, want %q included", h.flow.LevelKinds(), WakeEpicWedged)
+	}
+	ws := h.tick(t)
+	if len(ws) != 1 {
+		t.Fatalf("wakes = %+v, want 1 wake", ws)
+	}
+	w := ws[0]
+	if w.Flow != UnblockFlowName || w.Kind != WakeEpicWedged || w.Severity != WakeEscalate || w.Target != "ep-1" {
+		t.Fatalf("wake = %+v, want unblock/epic-wedged escalate for ep-1", w)
+	}
+	if wantKey := "unblock|epic-wedged|host1|ep-1"; w.DedupKey != wantKey {
+		t.Errorf("dedup_key = %q, want %q", w.DedupKey, wantKey)
+	}
+	if w.Facts["epic"] != "ep-1" || !reflect.DeepEqual(w.Facts["blocked"], []any{"ep-1.1"}) || !reflect.DeepEqual(w.Facts["needs_human"], []any{"ep-1.2"}) {
+		t.Errorf("facts = %+v", w.Facts)
+	}
+	if gotReason, _ := w.Facts["reason"].(string); gotReason == "" {
+		t.Errorf("facts.reason is empty: %+v", w.Facts)
 	}
 }

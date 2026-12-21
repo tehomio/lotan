@@ -436,3 +436,111 @@ func TestMeasureACloseoutKeepsAFinishedDrainActive(t *testing.T) {
 		t.Fatalf("entry without a closeout = %+v, want done", got)
 	}
 }
+
+func TestMeasureWedgedAndPostMergeEpicDrains(t *testing.T) {
+	postMerge := beads.WithLabels([]string{"post-merge"})
+	needsHuman := beads.WithLabels([]string{"needs-human"})
+
+	t.Run("withheld post-merge and blocked pre-merge is wedged until CloseoutPostMerge", func(t *testing.T) {
+		tr := newTracker()
+		tr.root("E", "Two-phase epic")
+		tr.child("E", "done", beads.WithStatus("closed"))
+		tr.child("E", "pre", beads.WithStatus("blocked"), needsHuman)
+		tr.child("E", "pm", postMerge)
+
+		report, err := Measure([]drains.Entry{epic("E", nil)}, "drains", tr.f)
+		if err != nil {
+			t.Fatalf("Measure: %v", err)
+		}
+		got := report.Entries[0]
+		if !got.Wedged || got.Workable != 0 || !slices.Equal(got.PostMerge, []string{"pm"}) {
+			t.Fatalf("entry = %+v, want wedged with 0 workable and post_merge=[pm]", got)
+		}
+		wantReason := "0 workable, 0 in_progress; remaining beads held (blocked: pre; needs-human: pre; post-merge: pm)"
+		if got.WedgedReason != wantReason {
+			t.Errorf("wedged_reason = %q, want %q", got.WedgedReason, wantReason)
+		}
+		text := report.Text()
+		if !strings.Contains(text, "  post-merge: pm\n") || !strings.Contains(text, "  wedged: "+wantReason+"\n") {
+			t.Errorf("text missing post-merge or wedged lines:\n%s", text)
+		}
+
+		// Once CloseoutPostMerge lands, pm is no longer withheld and becomes workable.
+		integrated := epic("E", nil)
+		integrated.Closeout = &model.EpicCloseout{Epic: "E", Stage: model.CloseoutPostMerge}
+		report, err = Measure([]drains.Entry{integrated}, "drains", tr.f)
+		if err != nil {
+			t.Fatalf("Measure (post-merge): %v", err)
+		}
+		got = report.Entries[0]
+		if got.Wedged || got.WedgedReason != "" || got.Workable != 1 || !slices.Equal(got.PostMerge, []string{"pm"}) {
+			t.Fatalf("integrated entry = %+v, want not wedged with 1 workable and post_merge=[pm]", got)
+		}
+		raw, err := report.JSON()
+		if err != nil {
+			t.Fatalf("JSON: %v", err)
+		}
+		if strings.Contains(string(raw), `"wedged"`) || strings.Contains(string(raw), `"wedged_reason"`) {
+			t.Errorf("non-wedged JSON must omit wedged fields:\n%s", raw)
+		}
+	})
+
+	t.Run("closeout stage and in_progress govern wedged detection", func(t *testing.T) {
+		tr := newTracker()
+		tr.root("E", "Stuck epic")
+		tr.child("E", "b1", beads.WithStatus("blocked"))
+
+		// Active pr-open closeout is not wedged.
+		prOpen := epic("E", nil)
+		prOpen.Closeout = &model.EpicCloseout{Epic: "E", Stage: model.CloseoutPROpen}
+		report, err := Measure([]drains.Entry{prOpen}, "drains", tr.f)
+		if err != nil {
+			t.Fatalf("Measure (pr-open): %v", err)
+		}
+		if report.Entries[0].Wedged {
+			t.Errorf("pr-open closeout should not be wedged: %+v", report.Entries[0])
+		}
+
+		// release-failed and post-merge closeouts with no workable/in_progress are wedged.
+		for _, stage := range []model.CloseoutStage{model.CloseoutReleaseFailed, model.CloseoutPostMerge} {
+			e := epic("E", nil)
+			e.Closeout = &model.EpicCloseout{Epic: "E", Stage: stage}
+			report, err := Measure([]drains.Entry{e}, "drains", tr.f)
+			if err != nil {
+				t.Fatalf("Measure (%s): %v", stage, err)
+			}
+			if !report.Entries[0].Wedged {
+				t.Errorf("%s with only blocked child should be wedged: %+v", stage, report.Entries[0])
+			}
+		}
+
+		// Adding an in_progress child clears wedged.
+		tr.child("E", "wip", beads.WithStatus("in_progress"))
+		report, err = Measure([]drains.Entry{epic("E", nil)}, "drains", tr.f)
+		if err != nil {
+			t.Fatalf("Measure (in_progress): %v", err)
+		}
+		if report.Entries[0].Wedged {
+			t.Errorf("epic with in_progress child should not be wedged: %+v", report.Entries[0])
+		}
+	})
+
+	t.Run("non-wedged drain without post-merge omits additive JSON keys", func(t *testing.T) {
+		tr := newTracker()
+		tr.root("E", "Normal epic")
+		tr.child("E", "a")
+		report, err := Measure([]drains.Entry{epic("E", nil)}, "drains", tr.f)
+		if err != nil {
+			t.Fatalf("Measure: %v", err)
+		}
+		raw, err := report.JSON()
+		if err != nil {
+			t.Fatalf("JSON: %v", err)
+		}
+		for _, key := range []string{`"post_merge"`, `"wedged"`, `"wedged_reason"`} {
+			if strings.Contains(string(raw), key) {
+				t.Errorf("non-wedged JSON unexpectedly contains %s:\n%s", key, raw)
+			}
+		}
+	})
+}
