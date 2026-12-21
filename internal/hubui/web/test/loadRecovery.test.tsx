@@ -99,7 +99,7 @@ describe("ReleaseTrainPanel", () => {
     expect(await screen.findByText("Patch-only (default)")).toBeTruthy();
   });
 
-  it("aborts its in-flight load when it unmounts", async () => {
+  it("aborts its in-flight loads (release train and shared drains) when it unmounts", async () => {
     const signals: AbortSignal[] = [];
     vi.stubGlobal(
       "fetch",
@@ -113,10 +113,33 @@ describe("ReleaseTrainPanel", () => {
         <RepoPage clientId="c1" tab="" />
       </HubContext.Provider>,
     );
-    await waitFor(() => expect(signals).toHaveLength(1));
+    await waitFor(() => expect(signals).toHaveLength(2));
 
     view.unmount();
     expect(signals.every((s) => s.aborted)).toBe(true);
+  });
+});
+
+describe("Worker-mode Closed & drains", () => {
+  it("offers Retry when the shared drains fail to load and recovers on it", async () => {
+    let down = true;
+    stubHub(
+      {
+        "/api/v1/repos/org%2Fapp/release-train": () => train,
+        "/api/v1/repos/org%2Fapp/drains": () => ({ hubRepoId: "org/app", drains: [] }),
+      },
+      () => down,
+    );
+    const worker = client({ repoName: "org/app", hubRepoId: "org/app", mode: "worker" });
+    renderWith(<RepoPage clientId="c1" tab="drains" />, hub({ clients: [worker], states: { c1: repoState() } }));
+
+    expect(screen.getByRole("status").textContent).toBe("Loading shared drains…");
+    expect(await screen.findByRole("button", { name: "Retry loading shared drains" })).toBeTruthy();
+
+    down = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading shared drains" }));
+    expect(await screen.findByText("No shared drain: nothing is dispatched for this repository.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry loading shared drains" })).toBeNull();
   });
 });
 

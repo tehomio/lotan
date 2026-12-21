@@ -1,7 +1,9 @@
 // One repository (client): a compact header with its metadata, the stale
 // banner (with Forget), the release-train panel, and the route-backed section
 // tabs with count badges. A hub-managed repository's one GET /release-train
-// feeds the panel, the Dependencies tab and its badge.
+// feeds the panel, the Dependencies tab and its badge; a worker-mode client's
+// one GET /drains (the hub's shared drains) feeds the Closed & drains tab and
+// its badge.
 import { Network, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
@@ -9,6 +11,7 @@ import { isLive, repoLabel, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, LoadError, useAction, useLoad } from "../ui";
 import { ForgetClient, hubRepoAnchor } from "./Overview";
+import { activeHubDrains, useHubDrains } from "./SharedDrains";
 import { ActiveWork } from "./ActiveWork";
 import { Backlog } from "./Backlog";
 import { Benchmarks } from "./Benchmarks";
@@ -204,17 +207,23 @@ export function ReleaseTrainPanel({
   );
 }
 
-/** The count a tab carries, and whether it wants a person. */
+/**
+ * The count a tab carries, and whether it wants a person. sharedDrains is a
+ * worker-mode client's active shared drains (null until loaded), counted
+ * instead of its local journal's stale drain list.
+ */
 function tabCount(
   key: RepoTab,
   state: RepoState | undefined,
   train: ReleaseTrainView | null,
+  sharedDrains: number | null | undefined,
 ): { n: number; hot: boolean; label: string } | null {
   const fleet = state?.board?.fleet;
   switch (key) {
     case "":
       return { n: fleet?.attention.length ?? 0, hot: true, label: "need attention" };
     case "drains":
+      if (sharedDrains !== undefined) return sharedDrains === null ? null : { n: sharedDrains, hot: false, label: "active drains" };
       return { n: (state?.board?.drains ?? []).filter((d) => !d.done || d.closeout).length, hot: false, label: "active drains" };
     case "questions":
       return { n: (fleet?.questions.length ?? 0) + (fleet?.researchApprovals.length ?? 0), hot: true, label: "waiting" };
@@ -292,6 +301,11 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
   const navRef = useRef<HTMLElement>(null);
   const hubRepoId = client.hubRepoId ?? "";
   const rt = useReleaseTrain(hubRepoId);
+  const standalone = client.mode !== "worker";
+  // A worker-mode client's drains are the hub's shared drains for its repository.
+  const sharedRepoId = standalone ? "" : hubRepoId;
+  const shared = useHubDrains(sharedRepoId);
+  const sharedCount = sharedRepoId ? (shared.drains ? activeHubDrains(shared.drains) : null) : undefined;
   const depCount = rt.train?.dependencyPrs?.length ?? 0;
   useEffect(() => {
     // On a narrow screen the tab strip scrolls: keep the current tab (and its badge) in view.
@@ -303,10 +317,9 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
     const item = current.getBoundingClientRect();
     if (item.left < strip.left) nav.scrollLeft -= strip.left - item.left;
     else if (item.right > strip.right) nav.scrollLeft += item.right - strip.right;
-  }, [clientId, tab, depCount]);
+  }, [clientId, tab, depCount, sharedCount]);
   const retryTrain = () => void rt.reload();
   const live = isLive(client);
-  const standalone = client.mode !== "worker";
   const state = states[clientId];
   const label = repoLabel(client, clients);
   return (
@@ -366,7 +379,7 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
         <ul className="m-0 flex min-w-max list-none gap-1 p-0">
           {REPO_TABS.map(([key, text]) => {
             const active = tab === key;
-            const count = tabCount(key, state, rt.train);
+            const count = tabCount(key, state, rt.train, sharedCount);
             return (
               <li key={key}>
                 <Link
@@ -396,7 +409,16 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
         </ul>
       </nav>
       {tab === "" && <ActiveWork clientId={clientId} state={state} live={live} standalone={standalone} />}
-      {tab === "drains" && <ClosedDrains key={clientId} clientId={clientId} state={state} live={live} standalone={standalone} />}
+      {tab === "drains" && (
+        <ClosedDrains
+          key={clientId}
+          clientId={clientId}
+          state={state}
+          live={live}
+          standalone={standalone}
+          shared={sharedRepoId ? { hubRepoId: sharedRepoId, ...shared } : undefined}
+        />
+      )}
       {tab === "backlog" && <Backlog clientId={clientId} live={live} standalone={standalone} />}
       {tab === "questions" && <Questions key={clientId} clientId={clientId} state={state} live={live} />}
       {tab === "benchmarks" && <Benchmarks clientId={clientId} live={live} />}

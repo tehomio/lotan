@@ -276,6 +276,8 @@ export class HubMock {
     }
     if (/^\/api\/v1\/clients\/[^/]+\/terminals$/.test(req.path)) return json(200, { machines: [], terminals: [] });
     if (/^\/api\/v1\/clients\/[^/]+\/backlog$/.test(req.path)) return json(200, { beads: [], truncated: false });
+    const drains = /^\/api\/v1\/repos\/([^/]+)\/drains$/.exec(req.path);
+    if (drains) return json(200, { hubRepoId: decodeURIComponent(drains[1]), drains: [] });
     const rt = /^\/api\/v1\/repos\/([^/]+)\/release-train$/.exec(req.path);
     if (rt) {
       return json(200, {
