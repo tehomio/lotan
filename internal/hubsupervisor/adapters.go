@@ -52,11 +52,11 @@ type ReleaseTrainReader interface {
 }
 
 // releaseTrain is hubRepoID's release-train row; a repo without one is in the
-// default accepting-capabilities mode.
+// default patch-only mode.
 func releaseTrain(ctx context.Context, r ReleaseTrainReader, hubRepoID string) (hubstore.ReleaseTrain, error) {
 	rt, err := r.GetReleaseTrain(ctx, hubRepoID)
 	if errors.Is(err, hubstore.ErrNotFound) {
-		return hubstore.ReleaseTrain{HubRepoID: hubRepoID, Mode: hubstore.ModeAcceptingCapabilities}, nil
+		return hubstore.ReleaseTrain{HubRepoID: hubRepoID, Mode: hubstore.ModePatchOnly}, nil
 	}
 	return rt, err
 }
@@ -546,7 +546,7 @@ func (s ServerForge) MergePR(ctx context.Context, hubRepoID string, number int, 
 			return fmt.Errorf("pull request #%d of %s is not open", number, hubRepoID)
 		}
 		if err := hubcloseout.CheckMerge(hubcloseout.MergeRequest{
-			Number: number, HeadSHA: headSHA, Method: method, Title: pr.Title, PRLabels: pr.Labels,
+			Number: number, HeadSHA: headSHA, Method: method, Title: pr.Title, PRLabels: pr.Labels, HeadRef: pr.HeadRef,
 			Mode: releasetrain.Mode(rt.Mode), ReleaseHold: rt.ReleaseHold,
 		}); err != nil {
 			return fmt.Errorf("pull request #%d of %s: %w", number, hubRepoID, err)
