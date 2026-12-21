@@ -376,7 +376,7 @@ func Start(ctx context.Context, o Options, req StartRequest) (StartResult, error
 		return res, err
 	}
 	if len(o.Supervisor.Command) == 0 {
-		return res, errs.Configf("[supervisor] command is not set: add it to ~/.lotan/config.toml (for example command = [\"pi\", \"/skill:lotan-supervisor\"])")
+		return res, errs.Configf("[supervisor] command is not set: add it to ~/.lotan/config.toml (for example command = [\"lotan\", \"supervisor\", \"run\"])")
 	}
 
 	d := o.discover(ctx, backend)
