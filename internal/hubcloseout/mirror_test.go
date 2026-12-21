@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/process"
@@ -468,5 +470,113 @@ func TestMirrorIgnoresAmbientGlobalGitConfig(t *testing.T) {
 		if got == "" {
 			t.Errorf("%s: origin/main not mirrored", round)
 		}
+	}
+}
+
+// acquireTimeout bounds every wait in the AcquireWorktree tests: a lock that
+// is never released fails the test instead of hanging the run.
+const acquireTimeout = 10 * time.Second
+
+func TestAcquireWorktreeHoldsTheRepoLockUntilClose(t *testing.T) {
+	_, _, repo := archiveUpstream(t)
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	first, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var closed atomic.Bool
+	acquired := make(chan bool, 1)
+	go func() {
+		w, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
+		if err != nil {
+			acquired <- false
+			return
+		}
+		// Only a lock released by first.Close can admit this acquire, and
+		// the closed flag is set before that Close.
+		acquired <- closed.Load()
+		_ = w.Close()
+	}()
+
+	closed.Store(true)
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case ok := <-acquired:
+		if !ok {
+			t.Fatal("second AcquireWorktree got the mirror before the first Close")
+		}
+	case <-time.After(acquireTimeout):
+		t.Fatal("second AcquireWorktree never acquired after the first Close")
+	}
+}
+
+func TestAcquireWorktreeCloseIsIdempotentAndRemovesTheTree(t *testing.T) {
+	_, _, repo := archiveUpstream(t)
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
+	w, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := w.Dir()
+	if _, err := os.Stat(filepath.Join(dir, "feature.txt")); err != nil {
+		t.Fatalf("worktree not checked out: %v", err)
+	}
+	if head, err := w.Head(); err != nil || head == "" {
+		t.Fatalf("Head = %q, %v", head, err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("worktree %s still exists after Close", dir)
+	}
+	// The mutex was released exactly once: a new acquire succeeds at once.
+	done := make(chan error, 1)
+	go func() {
+		w2, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
+		if err == nil {
+			err = w2.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("re-acquire after Close: %v", err)
+		}
+	case <-time.After(acquireTimeout):
+		t.Fatal("mutex still held after Close")
+	}
+}
+
+func TestAcquireWorktreeFailureReleasesTheLockAndLeavesNothingOnDisk(t *testing.T) {
+	_, _, repo := archiveUpstream(t)
+	dir := filepath.Join(t.TempDir(), "mirrors")
+	mirrors := &Mirrors{Dir: dir}
+	if _, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/no-such-branch"); err == nil {
+		t.Fatal("a worktree of a missing ref was opened")
+	}
+	if _, err := mirrors.AcquireWorktree(context.Background(), repo, "-bad"); err == nil {
+		t.Fatal("an option-like ref was accepted")
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(dir, "worktree-*"))
+	if len(leftovers) != 0 {
+		t.Errorf("worktree directories left behind: %v", leftovers)
+	}
+	done := make(chan error, 1)
+	go func() { done <- mirrors.With(repo, func(string, process.Runner) error { return nil }) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("mirror unusable after a failed acquire: %v", err)
+		}
+	case <-time.After(acquireTimeout):
+		t.Fatal("the repo mutex leaked from a failed AcquireWorktree")
 	}
 }

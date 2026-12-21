@@ -1044,6 +1044,120 @@ func (c *Client) reopenPR(ctx context.Context, ref repoRef, number int) error {
 	return c.patchPR(ctx, ref, number, map[string]string{"state": "open"})
 }
 
+// ---- closeout writes and reads ----
+
+// CIState is the pessimistic CI verdict on exactly headSHA: the newest Actions
+// run of each workflow and the combined commit status. model.CiUnknown means no
+// check has reported; a malformed SHA or a failed read is an error (never a
+// guessed verdict).
+func (c *Client) CIState(ctx context.Context, repo hubstore.Repo, headSHA string) (model.CiState, error) {
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return model.CiUnknown, err
+	}
+	return c.ciState(ctx, ref, headSHA)
+}
+
+func (c *Client) ciState(ctx context.Context, ref repoRef, headSHA string) (model.CiState, error) {
+	if !isHexSHA(headSHA) {
+		return model.CiUnknown, errors.New("hubforge: CI state refused: head SHA is not a commit id")
+	}
+	states, err := c.checkStates(ctx, ref, headSHA)
+	if err != nil {
+		return model.CiUnknown, err
+	}
+	return ciOf(foldChecks(states)), nil
+}
+
+// MarkReady takes draft pull request number out of draft (GraphQL
+// markPullRequestReadyForReview); a pull request already ready is a no-op.
+func (c *Client) MarkReady(ctx context.Context, repo hubstore.Repo, number int) error {
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return err
+	}
+	return c.markReady(ctx, ref, int64(number))
+}
+
+func (c *Client) markReady(ctx context.Context, ref repoRef, number int64) error {
+	if number <= 0 {
+		return checkNumber(int(number))
+	}
+	var w prWire
+	if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.FormatInt(number, 10)), nil, nil, &w); err != nil {
+		return err
+	}
+	if !w.Draft {
+		return nil
+	}
+	if w.NodeID == "" {
+		return errors.New("hubforge: the pull request has no node id")
+	}
+	req := map[string]any{
+		"query":     "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }",
+		"variables": map[string]string{"id": w.NodeID},
+	}
+	res, err := c.send(ctx, http.MethodPost, c.graphQLURL(), req)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := decode(res.body, &out); err != nil {
+		return err
+	}
+	if len(out.Errors) > 0 {
+		return fmt.Errorf("hubforge: marking the pull request ready failed: %s", scrubText(out.Errors[0].Message))
+	}
+	return nil
+}
+
+// graphQLURL is the GraphQL endpoint of the configured host: api.github.com's
+// /graphql, or <host>/api/graphql for GHES (whose API root ends in /api/v3).
+func (c *Client) graphQLURL() string {
+	gql := strings.TrimSuffix(c.apiURL, "/api/v3")
+	if gql != c.apiURL {
+		return gql + "/api/graphql"
+	}
+	return gql + "/graphql"
+}
+
+// CreatedPR is a pull request CreatePR opened: its number and web URL.
+type CreatedPR struct {
+	Number int
+	URL    string
+}
+
+// CreatePR opens a pull request from head into base (POST /pulls), as a draft
+// when draft is set. Title, head and base must be non-empty; the body may be
+// empty. A malformed answer from GitHub is an error, never a zero number.
+func (c *Client) CreatePR(ctx context.Context, repo hubstore.Repo, head, base, title, body string, draft bool) (*CreatedPR, error) {
+	for what, v := range map[string]string{"head": head, "base": base, "title": title} {
+		if strings.TrimSpace(v) == "" {
+			return nil, fmt.Errorf("hubforge: pull request %s is empty", what)
+		}
+	}
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	req := map[string]any{"title": title, "head": head, "base": base, "body": body, "draft": draft}
+	var out struct {
+		Number  int    `json:"number"`
+		HTMLURL string `json:"html_url"`
+	}
+	if err := c.do(ctx, http.MethodPost, c.repoPath(ref, "/pulls"), nil, req, &out); err != nil {
+		return nil, err
+	}
+	if out.Number <= 0 {
+		return nil, errors.New("hubforge: GitHub did not return the opened pull request's number")
+	}
+	return &CreatedPR{Number: out.Number, URL: out.HTMLURL}, nil
+}
+
 // ---- releases ----
 
 type releaseWire struct {
@@ -1519,43 +1633,7 @@ func (f *forgeAdapter) CreatePullRequest(opts forge.CreatePROptions) (*model.Pul
 // MarkReady takes a draft pull request out of draft. REST cannot do this, so
 // it uses the GraphQL mutation; a pull request already ready is a no-op.
 func (f *forgeAdapter) MarkReady(number int64) error {
-	ctx := context.Background()
-	var w prWire
-	if err := f.c.do(ctx, http.MethodGet, f.c.repoPath(f.ref, "/pulls/"+strconv.FormatInt(number, 10)), nil, nil, &w); err != nil {
-		return err
-	}
-	if !w.Draft {
-		return nil
-	}
-	if w.NodeID == "" {
-		return errors.New("hubforge: the pull request has no node id")
-	}
-	gql := strings.TrimSuffix(f.c.apiURL, "/api/v3")
-	if gql != f.c.apiURL {
-		gql += "/api/graphql"
-	} else {
-		gql += "/graphql"
-	}
-	req := map[string]any{
-		"query":     "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }",
-		"variables": map[string]string{"id": w.NodeID},
-	}
-	res, err := f.c.send(ctx, http.MethodPost, gql, req)
-	if err != nil {
-		return err
-	}
-	var out struct {
-		Errors []struct {
-			Message string `json:"message"`
-		} `json:"errors"`
-	}
-	if err := decode(res.body, &out); err != nil {
-		return err
-	}
-	if len(out.Errors) > 0 {
-		return fmt.Errorf("hubforge: marking the pull request ready failed: %s", scrubText(out.Errors[0].Message))
-	}
-	return nil
+	return f.c.markReady(context.Background(), f.ref, number)
 }
 
 // ApplyReviewMetadata requests reviewers and teams (org/team slugs) and adds
