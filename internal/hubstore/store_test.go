@@ -36,7 +36,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -418,8 +418,45 @@ func testCascade(t *testing.T, s Store) {
 	if _, err := s.CreateLease(ctx, newLease("o/r", "b1", "L1", time.Minute, t0)); err != nil {
 		t.Fatal(err)
 	}
+	_ = s.UpsertDeploySoak(ctx, DeploySoak{
+		SoakID: "s1", HubRepoID: "o/r", Adapter: "k8s", DeploySHA: "abc",
+		Status: "soaking", StartedAt: t0, SoakEndsAt: t0.Add(time.Minute),
+	})
+	_ = s.UpsertDeploySoak(ctx, DeploySoak{
+		SoakID: "s-keep", HubRepoID: "o/keep", Adapter: "k8s", DeploySHA: "abc",
+		Status: "soaking", StartedAt: t0, SoakEndsAt: t0.Add(time.Minute),
+	})
+	if _, err := s.UpsertDefect(ctx, Defect{
+		DefectID: "d1", HubRepoID: "o/r", Fingerprint: "fp1", SourceKind: "sentry",
+		Severity: "p1", Status: "open", Title: "boom", FirstSeenAt: t0, LastSeenAt: t0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.AppendDefectEvent(ctx, DefectEvent{
+		EventID: "e1", DefectID: "d1", HubRepoID: "o/r", Source: "s", SourceKind: "sentry",
+		Fingerprint: "fp1", Severity: "p1", OccurredAt: t0, IngestedAt: t0,
+	})
+	_ = s.UpsertDefectRetro(ctx, DefectRetro{
+		RetroID: "r1", DefectID: "d1", HubRepoID: "o/r", EscapeStage: "unknown",
+		Summary: "s", CreatedAt: t0,
+	})
 	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
 		t.Fatal(err)
+	}
+	if soaks, _ := s.ListDeploySoaks(ctx, "o/r", 0); len(soaks) != 0 {
+		t.Fatalf("soaks survived repo delete: %+v", soaks)
+	}
+	if soaks, _ := s.ListDeploySoaks(ctx, "o/keep", 0); len(soaks) != 1 {
+		t.Fatal("unrelated repo's soaks were deleted")
+	}
+	if defs, _ := s.ListDefects(ctx, DefectFilter{HubRepoID: "o/r"}); len(defs) != 0 {
+		t.Fatalf("defects survived repo delete: %+v", defs)
+	}
+	if evs, _ := s.ListDefectEvents(ctx, "d1", 0); len(evs) != 0 {
+		t.Fatalf("defect events survived repo delete: %+v", evs)
+	}
+	if rets, _ := s.ListDefectRetros(ctx, "o/r", "", 0); len(rets) != 0 {
+		t.Fatalf("defect retros survived repo delete: %+v", rets)
 	}
 	if ds, _ := s.ListDrains(ctx, "o/r"); len(ds) != 0 {
 		t.Fatalf("drains survived repo delete: %+v", ds)
