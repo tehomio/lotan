@@ -137,3 +137,31 @@ func TestValidatePersonaFloorsIgnoresAbsentPersona(t *testing.T) {
 		t.Fatalf("ValidatePersonaFloors = %v; want nil without video-producer", err)
 	}
 }
+
+func TestValidatePersonaFloorsQABreaker(t *testing.T) {
+	if tier, ok := PersonaTierFloor("qa-breaker"); !ok || tier != "capable" {
+		t.Fatalf("PersonaTierFloor(qa-breaker) = %q, %v; want capable, true", tier, ok)
+	}
+	root := t.TempDir()
+	for rel, c := range map[string]string{
+		ConfigPath:                      "[persona.pi.qa-breaker]\nmodel = \"x\"\n",
+		tiers.DefaultPath:               floorLadder + "[personas.qa-breaker]\ntier = \"balanced\"\n",
+		tiers.AgyDefaultPath:            floorAgy,
+		".lotan/personas/qa-breaker.md": "x",
+	} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err := tiers.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePersonaFloors(l); err == nil || !strings.Contains(err.Error(), "qa-breaker") || !strings.Contains(err.Error(), `minimum tier "capable"`) {
+		t.Fatalf("ValidatePersonaFloors = %v; want qa-breaker capable floor refusal", err)
+	}
+}

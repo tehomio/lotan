@@ -40,7 +40,19 @@ Do not write tests that merely:
 - assert that static JSON, YAML, TOML, or configuration files contain specific
   values;
 - assert private implementation details when an observable contract can be
-  tested instead.
+  tested instead;
+- stub or mock the exact seam the test claims to prove when a hermetic real
+  boundary exists (anti-over-mocking / real-seam rule: mock or shim only
+  external boundaries that cannot run hermetically in the test tier).
+
+### Bounded QA regression graduation
+
+Exploratory probes executed by `qa-breaker` remain ephemeral in `$TMPDIR` with
+zero committed tests when no defect is found. When `qa-breaker` confirms a
+`must-fix` defect, the owning engineer fixes it and adds **1–3 minimal
+behavioral regression tests per broken invariant (hard ceiling 5 per change)**,
+all subject to the admission criteria above, the anti-over-mocking rule, and
+`test-verifier` approval.
 
 ## Integration testing policy
 
