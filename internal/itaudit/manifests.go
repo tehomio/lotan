@@ -684,7 +684,7 @@ var repoManifest = Manifest{
 		"GET /api/v1/approvals":                                  {Auth: AuthAdmin, Coverage: unitSupActions},
 		"POST /api/v1/approvals/{approvalId}/decide":             {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/audit":                                      {Auth: AuthAdmin, Coverage: unitSupActions},
-		"POST /api/v1/alerts/webhook/{source}":                   {Auth: AuthWebhook, Coverage: "unit-only:push alert webhook; internal/hubserver alerts_webhook_test.go"},
+		"POST /api/v1/alerts/webhook/{source}":                   {Auth: AuthWebhook, Coverage: "it:IT-HUB-08"},
 		"GET /api/v1/leases":                                     {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"POST /api/v1/leases/{leaseId}/abort":                    {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"GET /api/v1/events":                                     {Auth: AuthAdmin, Coverage: "unit-only:dashboard SSE stream; internal/hubserver dispatch_api_test.go and server_test.go"},

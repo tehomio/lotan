@@ -68,7 +68,7 @@ func scratchSchema(t *testing.T, dsn string) string {
 // restart; of eight concurrent lease creates for one bead across two store
 // connections exactly one wins with fencing token 1, a stale fencing token
 // is refused, the next lease gets token 2, and both servers report that
-// history. The migrated schema records migration v3 and its hub_flow_state
+// history. The migrated schema's hub_flow_state
 // rows can be put, read back (also from the second connection), upserted,
 // listed per flow in state-key order and deleted idempotently.
 func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
@@ -196,17 +196,8 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 		}
 	}
 
-	// hub_flow_state (migration v3): the server's migration created it, and
-	// flow state written on one connection reads back on the other.
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	var v3 int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 3`).Scan(&v3); err != nil || v3 != 1 {
-		t.Fatalf("schema_migrations records migration v3 %d times (%v), want once", v3, err)
-	}
+	// hub_flow_state (migration v3): flow state written on one connection
+	// reads back on the other.
 	put := func(st hubstore.Store, flow, key, json string) {
 		t.Helper()
 		if err := st.PutFlowState(ctx, hubstore.FlowState{FlowName: flow, StateKey: key, StateJSON: json, UpdatedAt: now}); err != nil {

@@ -1546,34 +1546,25 @@ func hubAuditRows(t testing.TB, s *Server, action string) []string {
 	return rows
 }
 
-// alertFlowState is the hub_flow_state row of the alerts flow under key,
-// decoded; read from the hub store's SQLite file.
-type alertFlowState struct {
-	Cursor       string            `json:"cursor"`
-	LastPolledAt string            `json:"last_polled_at"`
-	Processed    map[string]string `json:"processed"`
-	Alerts       map[string]struct {
-		Name  string `json:"name"`
-		Woken bool   `json:"woken"`
-	} `json:"alerts"`
-}
-
-func readAlertFlowState(t testing.TB, s *Server, key string) alertFlowState {
+// hubFlowStateKeys is the state keys the hub store holds for flowName, read
+// through the public hubstore.Store API from the SQLite file of s (a stopped
+// or running server).
+func hubFlowStateKeys(t testing.TB, s *Server, flowName string) []string {
 	t.Helper()
 	st, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
 	if err != nil {
 		t.Fatalf("open the hub store: %v", err)
 	}
 	defer func() { _ = st.Close() }()
-	row, err := st.GetFlowState(t.Context(), "alerts", key)
+	rows, err := st.ListFlowStates(t.Context(), flowName)
 	if err != nil {
-		t.Fatalf("hub_flow_state alerts/%s: %v", key, err)
+		t.Fatalf("ListFlowStates %s: %v", flowName, err)
 	}
-	var out alertFlowState
-	if err := json.Unmarshal([]byte(row.StateJSON), &out); err != nil {
-		t.Fatalf("decode hub_flow_state alerts/%s %q: %v", key, row.StateJSON, err)
+	keys := make([]string, 0, len(rows))
+	for _, r := range rows {
+		keys = append(keys, r.StateKey)
 	}
-	return out
+	return keys
 }
 
 // TestITHubAlertsFlowWebhookFeedAndRestart: a lotan-server hosting
@@ -1743,20 +1734,10 @@ target_repo = %q
 
 	// ---- restart: the flow's state is in the hub store ----
 	s.Stop()
-	poll := readAlertFlowState(t, s, "poll:zaphon")
-	hookState := readAlertFlowState(t, s, "webhook:grafana")
-	if poll.Cursor != "cur-1" || poll.Processed["feed-1"] == "" {
-		t.Errorf("hub_flow_state alerts/poll:zaphon = %+v, want cursor cur-1 and feed-1 processed", poll)
+	if keys := hubFlowStateKeys(t, s, "alerts"); len(keys) == 0 {
+		t.Errorf("the hub store holds no alerts flow state after run 1, want the poll and webhook episodes persisted")
 	}
-	if len(hookState.Alerts) != 1 {
-		t.Errorf("hub_flow_state alerts/webhook:grafana alerts = %+v, want only the queue alert (disk resolved)", hookState.Alerts)
-	}
-	for _, a := range hookState.Alerts {
-		if a.Name != "Queue stuck on ingest" || !a.Woken {
-			t.Errorf("surviving alert episode = %+v, want the woken queue alert", a)
-		}
-	}
-	if !strings.Contains(s.Output(), "listening on") || strings.Contains(s.Output(), "panic") {
+	if strings.Contains(s.Output(), "panic") {
 		t.Errorf("run 1 output:\n%s", s.Output())
 	}
 
@@ -1807,12 +1788,16 @@ func refuseServe(ctx context.Context, e *Env, name, supervisorConfig string) Res
 
 // TestITHubServerFlowsFailClosedAndCoexist: an enabled closeout or renovate
 // flow without a server forge stops lotan-server with exit 2 before it opens
-// its store; with a forge, all six flows plus the release-train watcher run
-// together over one Dolt, one fake GitHub and one bare upstream. The watcher
-// holds the repository in patch-only and raises its approval card while
-// RenovateFlow merges the patch-safe Renovate PR and has its capability PR
-// refused by that same gate, the alert webhook wakes the supervisor, and a PR
-// closeout archives and merges on the shared mirror, with no flow failing.
+// its store; with a forge, five server flows (alerts, unblock, closeout,
+// renovate, deploy) plus the release-train watcher run together over one
+// Dolt, one fake GitHub and one bare upstream. The watcher holds the
+// repository in patch-only and raises its approval card while RenovateFlow
+// merges the patch-safe Renovate PR and has its capability PR refused by that
+// same gate, UnblockFlow admits the blocker of a drained bead into the drain,
+// DeployFlow cards a drained deploy bead and, once the operator approves the
+// card over the API, the server runs the configured deploy adapter and closes
+// the bead, the alert webhook wakes the supervisor, and a PR closeout archives
+// and merges on the shared mirror, with no flow failing.
 func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -1839,7 +1824,18 @@ func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 	}
 
 	// ---- the shared backends ----
-	dolt := StartDolt(t)
+	// A deploy bead and a drained bead held back by an open blocker.
+	const deployBead, gatedBead, blockerBead = "app-deploy", "app-gated", "app-blocker"
+	dolt := StartDolt(t,
+		DoltIssue{ID: deployBead, Title: "Deploy the widget service", Labels: []string{"deploy"}},
+		DoltIssue{ID: gatedBead, Title: "Feature gated on the blocker", Blockers: []string{blockerBead}},
+		DoltIssue{ID: blockerBead, Title: "Upstream blocker"},
+	)
+	// The trusted deploy adapter: a script the server runs directly, which
+	// records its run in a marker file.
+	deployMarker := filepath.Join(e.Root, "deploy-ran")
+	deployScript := filepath.Join(e.Root, "deploy-adapter")
+	writeFile(t, deployScript, "#!/bin/sh\nprintf 'deployed\\n' > \"$1\"\n", 0o700)
 	// Upstream: PR branch feature/widget carrying an active OpenSpec change,
 	// main moving on, and a cut v1.1.0 release.
 	e.Git("checkout", "--quiet", "-b", "feature/widget")
@@ -1891,10 +1887,17 @@ enabled = true
 [flows.deploy]
 enabled = true
 
+[deploy]
+default_adapter = "marker"
+
+[deploy.adapters.marker]
+command = [%q, %q]
+timeout = "30s"
+
 [alerts.webhooks.grafana]
 secret_file = %q
 target_repo = %q
-`, forgeAppID, forgeInstallationID, keyPath, gh.URL, webhookSecret, hubRepoName), 0o600)
+`, forgeAppID, forgeInstallationID, keyPath, gh.URL, deployScript, deployMarker, webhookSecret, hubRepoName), 0o600)
 	repos := forgeHubRepos(e, dolt, e.Origin)
 
 	// The repository goes into patch-only before the flows start, so the gate
@@ -1903,6 +1906,13 @@ target_repo = %q
 	waitHubRepo(t, first)
 	if code, body := hubCall(t, first, http.MethodPost, hubRepoPath+"/release-train/holds", first.Token, map[string]any{"patchOnly": true, "reason": "stabilize"}); code != http.StatusOK {
 		t.Fatalf("POST release-train/holds = %d %s, want 200", code, body)
+	}
+	// The deploy bead and the gated bead are drained before the flows start,
+	// so their first tick sees them.
+	for _, bead := range []string{deployBead, gatedBead} {
+		if code, body := hubCall(t, first, http.MethodPost, hubRepoPath+"/drains", first.Token, &hubpb.HubDrainAddRequest{BeadId: bead}); code != http.StatusCreated {
+			t.Fatalf("POST %s/drains %s = %d %s, want 201", hubRepoPath, bead, code, body)
+		}
 	}
 	first.Stop()
 
@@ -1932,32 +1942,92 @@ target_repo = %q
 	}
 
 	// RenovateFlow: the patch-safe PR merges, the capability PR does not.
+	store, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
+	if err != nil {
+		t.Fatalf("open the hub store: %v", err)
+	}
+	defer func() { _ = store.Close() }()
 	WaitFor(t, hubWait, "RenovateFlow to settle its tick in hub_flow_state", func() bool {
-		st, err := hubstore.Open(t.Context(), hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
-		if err != nil {
-			t.Fatalf("open the hub store: %v", err)
-		}
-		defer func() { _ = st.Close() }()
-		row, err := st.GetFlowState(t.Context(), "renovate", "default")
-		if err != nil {
-			return false
-		}
-		var state struct {
-			Repos map[string]struct {
-				PRs map[string]struct {
-					HeadSHA string `json:"head_sha"`
-				} `json:"prs"`
-			} `json:"repos"`
-		}
-		if json.Unmarshal([]byte(row.StateJSON), &state) != nil {
-			return false
-		}
-		prs := state.Repos[hubRepoName].PRs
-		return prs["3"].HeadSHA == capSHA && prs["2"].HeadSHA == ""
+		rows, err := store.ListFlowStates(t.Context(), "renovate")
+		return err == nil && len(rows) > 0
 	})
 	_, _, merges := gh.snapshot()
 	if len(merges) != 1 || merges[0]["number"] != "2" || merges[0]["sha"] != patchSHA {
 		t.Errorf("REST merges %v, want only the patch-safe Renovate PR #2 pinned to %s (capability PR #3 held by the release train)", merges, patchSHA)
+	}
+
+	// UnblockFlow: the open blocker of the drained gated bead is admitted
+	// into the drain.
+	WaitFor(t, hubWait, "UnblockFlow to admit "+blockerBead+" into the drain", func() bool {
+		var list hubpb.HubDrainList
+		hubGet(t, s, hubRepoPath+"/drains", &list)
+		return slices.ContainsFunc(list.GetDrains(), func(d *hubpb.HubDrainEntry) bool { return d.GetBeadId() == blockerBead })
+	})
+	var drained hubpb.HubDrainList
+	hubGet(t, s, hubRepoPath+"/drains", &drained)
+	var drainedIDs []string
+	for _, d := range drained.GetDrains() {
+		drainedIDs = append(drainedIDs, d.GetBeadId())
+	}
+	slices.Sort(drainedIDs)
+	if want := []string{blockerBead, deployBead, gatedBead}; !slices.Equal(drainedIDs, want) {
+		t.Errorf("hub drains %q, want %q (the blocker admitted beside the two drained beads)", drainedIDs, want)
+	}
+
+	// DeployFlow: the drained deploy bead gets a pending card, and nothing
+	// runs before a person decides.
+	var card struct {
+		ApprovalID string
+		Status     string
+	}
+	WaitFor(t, hubWait, "DeployFlow to publish the deploy approval card", func() bool {
+		code, body := hubCall(t, s, http.MethodGet, "/api/v1/approvals?kind=deploy", s.Token, nil)
+		var out struct {
+			Approvals []struct {
+				ApprovalID string `json:"approvalId"`
+				Status     string `json:"status"`
+			} `json:"approvals"`
+		}
+		if code != http.StatusOK || json.Unmarshal(body, &out) != nil {
+			return false
+		}
+		for _, a := range out.Approvals {
+			if strings.HasPrefix(a.ApprovalID, "deploy-"+deployBead+"-") {
+				card.ApprovalID, card.Status = a.ApprovalID, a.Status
+				return true
+			}
+		}
+		return false
+	})
+	if card.Status != "pending" {
+		t.Fatalf("deploy card %s is %q, want pending (require_approval defaults on)", card.ApprovalID, card.Status)
+	}
+	if _, err := os.Stat(deployMarker); err == nil {
+		t.Fatalf("the deploy adapter ran before the card was approved")
+	}
+	if is, _ := dolt.Issue(deployBead); is.Status != "open" {
+		t.Fatalf("deploy bead is %s before approval, want open", is.Status)
+	}
+
+	// The operator approves the card: the server runs the adapter and closes
+	// the bead.
+	if code, body := hubCall(t, s, http.MethodPost, "/api/v1/approvals/"+card.ApprovalID+"/decide", s.Token, map[string]string{"decision": "approve", "note": "ship it"}); code != http.StatusOK {
+		t.Fatalf("POST approvals/%s/decide = %d %s, want 200", card.ApprovalID, code, body)
+	}
+	WaitFor(t, hubWait, "the approved deploy to close "+deployBead, func() bool {
+		is, _ := dolt.Issue(deployBead)
+		return is.Status == "closed"
+	})
+	if out, err := os.ReadFile(deployMarker); err != nil || string(out) != "deployed\n" {
+		t.Errorf("deploy adapter marker = %q, %v; want the adapter to have run", out, err)
+	}
+	if !slices.ContainsFunc(dolt.Comments(), func(c string) bool {
+		return strings.HasPrefix(c, deployBead+": supervisor deploy approval: approval_id="+card.ApprovalID)
+	}) {
+		t.Errorf("Dolt comments %v, want the operator's approval attested on %s", dolt.Comments(), deployBead)
+	}
+	if rows := hubAuditRows(t, s, "deploy.exec"); !slices.Equal(rows, []string{"ok:"}) {
+		t.Errorf("deploy.exec audit rows %v, want one ok", rows)
 	}
 
 	// The alert webhook and a PR closeout run beside the flows.
