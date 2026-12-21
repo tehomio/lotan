@@ -1193,3 +1193,203 @@ func TestITCond06TrackerIdentityDurabilityGate(t *testing.T) {
 	doc, code = claim()
 	halted("contradicting home-local identity", doc, code, "identity-invalid", nil)
 }
+
+// ---- IT-COND-07 --------------------------------------------------------------
+
+// condDrainEntry is the part of a `lotan --json drain status` entry IT-COND-07
+// reads.
+type condDrainEntry struct {
+	ID           string   `json:"id"`
+	Done         bool     `json:"done"`
+	Workable     int      `json:"workable"`
+	Blocked      []string `json:"blocked"`
+	PostMerge    []string `json:"post_merge"`
+	Wedged       bool     `json:"wedged"`
+	WedgedReason string   `json:"wedged_reason"`
+	Closeout     *struct {
+		Stage    string `json:"stage"`
+		PRNumber int    `json:"pr_number"`
+		MergeSHA string `json:"merge_sha"`
+	} `json:"closeout"`
+}
+
+// drainStatus is the one entry of `lotan --json drain status <id>`.
+func (w *condWorld) drainStatus(t testing.TB, id string) condDrainEntry {
+	t.Helper()
+	res := w.must(t, 0, "--json", "drain", "status", id)
+	var doc struct {
+		Entries []condDrainEntry `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil || len(doc.Entries) != 1 {
+		t.Fatalf("lotan --json drain status %s = %s (%v), want one entry", id, res.Stdout, err)
+	}
+	return doc.Entries[0]
+}
+
+func TestITCond07PostMergeCloseoutBlockedParkAndWedged(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-COND-07",
+		Boundary: "conductor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/admission/spec.md#Post-merge epic children wait for `epic/<id>` integration and target `base_ref`",
+			"openspec/specs/lotan/admission/spec.md#Two-phase epic closeout integrates `epic/<id>` before closing post-merge children",
+			"openspec/specs/lotan/admission/spec.md#Active runs whose tracker bead becomes `blocked` are parked automatically",
+			"openspec/specs/lotan/cli/spec.md#`drain status` reports `post_merge` children, `post-merge` closeout stage, and `wedged` epic drains",
+			"openspec/specs/lotan/journal/spec.md#`epic.closeout_updated` supports the `post-merge` stage",
+		},
+		RegressionBead: "lotan-5k1e",
+	})
+	// The agent records the branch its pull request would target, then holds
+	// its pane.
+	out := filepath.Join(t.TempDir(), "agent")
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `printf 'target=%s\n' "$LOTAN_PR_BASE_BRANCH" > ` + shellQuote(out+"/") + `"$LOTAN_RUN".target; exec sleep 600`
+	first := condBead("task-1", "Pre-merge work that gets blocked", "task", "epic-1")
+	p0 := 0
+	first.Priority = &p0
+	postMerge := condBead("task-3", "Wire the main-only workflow", "task", "epic-1")
+	postMerge.Labels = []string{"post-merge"}
+	w := newCondWorld(t, ctx, condOpts{
+		beads: []BdBead{
+			condBead("epic-1", "Ship the two-phase epic", "epic", ""), first,
+			condBead("task-2", "More pre-merge work", "task", "epic-1"), postMerge,
+		},
+		worker:   "harness = \"generic\"\ncommand = [\"/bin/sh\", \"-c\", " + strconv.Quote(script) + "]",
+		extra:    "[zellij]\nmax_panes = 1\n",
+		ghCreate: true,
+	})
+	// target is the PR base a run's pane saw ("target=" for none, which
+	// panes read as main), "" before its agent started.
+	target := func(run string) string {
+		b, _ := os.ReadFile(filepath.Join(out, run+".target"))
+		return strings.TrimSpace(string(b))
+	}
+	bd := func(args ...string) {
+		t.Helper()
+		if res := w.Run(ctx, w.Repo, "bd", args...); res.Code != 0 {
+			t.Fatalf("bd %s: exit %d: %s", strings.Join(args, " "), res.Code, res.Stderr)
+		}
+	}
+
+	// 1. The one slot goes to pre-merge task-1 on epic/epic-1; post-merge task-3
+	// is withheld and reported, not counted workable.
+	w.must(t, 0, "drain", "add", "epic-1")
+	if tick := w.tick(t); !tick.has("spawned", "task-1", "") || tick.has("spawned", "task-3", "") {
+		t.Fatalf("first tick: %s, want only task-1 spawned", tick.kinds())
+	}
+	if ready, _ := condFind(w.journal(t, "task-1"), "run.worktree_ready"); condStr(ready, "target_branch") != "epic/epic-1" {
+		t.Fatalf("task-1 run.worktree_ready = %v, want an epic/epic-1 target", ready.Data)
+	}
+	if st := w.drainStatus(t, "epic-1"); !slices.Equal(st.PostMerge, []string{"task-3"}) || st.Wedged || st.Workable != 1 {
+		t.Fatalf("drain status = %+v, want post_merge [task-3], task-2 the one workable bead, not wedged", st)
+	}
+	WaitFor(t, condTickTimeout, "task-1's agent to start", func() bool { return target("task-1") != "" })
+	started, _ := condFind(w.journal(t, "task-1"), "worker.started")
+	pid := int(started.Data["pid"].(float64))
+
+	// 2. The worker sets task-1 blocked in bd and stops without `lotan
+	// blocked`: the conductor parks the run, culls its pane and hands the freed
+	// slot to task-2, leaving bd's status alone.
+	bd("update", "task-1", "--status", "blocked")
+	w.tickUntil(t, "the freed slot to go to task-2", func(c condTick) bool { return c.has("spawned", "task-2", "") })
+	if ev, ok := condFind(w.journal(t, "task-1"), "run.blocked"); !ok || condStr(ev, "reason") != "bd status is blocked" || ev.Actor != "scheduler" {
+		t.Fatalf("task-1 journal %v, want run.blocked by the scheduler with reason %q", condNames(w.journal(t, "task-1")), "bd status is blocked")
+	}
+	WaitFor(t, condTickTimeout, "the blocked run's pane to be culled", func() bool { return !groupAlive(pid) })
+	if b := w.bead(t, "task-1"); b.Status != beads.StatusBlocked {
+		t.Fatalf("task-1 in bd is %q after the park, want blocked left untouched", b.Status)
+	}
+
+	// 3. task-2's work lands on epic/epic-1 and it closes. With task-1 blocked
+	// and task-3 withheld, nothing can move: the drain is wedged, and no
+	// integration starts over the unfinished pre-merge bead.
+	up := filepath.Join(w.Root, "upstream")
+	w.run(w.Root, "git", "clone", "--quiet", w.Origin, up)
+	w.run(up, "git", "switch", "--quiet", "epic/epic-1")
+	writeFile(t, filepath.Join(up, "feature.txt"), "feature\n", 0o644)
+	w.run(up, "git", "add", "feature.txt")
+	w.run(up, "git", "commit", "--quiet", "-m", "feat: add the feature")
+	w.run(up, "git", "push", "--quiet", "origin", "epic/epic-1")
+	bd("close", "task-2")
+	w.tickUntil(t, "task-2 to be reaped", func(c condTick) bool { return c.has("bead-closed", "task-2", "") })
+	st := w.drainStatus(t, "epic-1")
+	if !st.Wedged || !strings.Contains(st.WedgedReason, "blocked: task-1") || !strings.Contains(st.WedgedReason, "post-merge: task-3") || st.Closeout != nil {
+		t.Fatalf("drain status = %+v, want wedged naming blocked task-1 and post-merge task-3, no closeout", st)
+	}
+
+	// 4. A person closes task-1: every pre-merge bead is done, so the closeout
+	// gate opens the one integration PR epic/epic-1 -> main and holds.
+	bd("close", "task-1")
+	w.tickUntil(t, "the integration PR to open", func(c condTick) bool { return c.has("epic-integration", "epic-1", "opened") })
+	if b := w.bead(t, "epic-1"); b.Status != beads.StatusOpen {
+		t.Fatalf("epic-1 is %q with its integration PR open, want open", b.Status)
+	}
+	if target("task-3") != "" {
+		t.Fatal("post-merge task-3 started before epic/epic-1 merged")
+	}
+
+	// 5. GitHub squash-merges it but keeps the branch: the closeout moves to
+	// post-merge with the integration facts, the epic stays open, and task-3
+	// runs off and targets main.
+	w.run(w.Repo, "git", "--git-dir", w.Origin, "update-ref", "refs/heads/main", condEpicTip(t, w))
+	mergeSHA := w.remoteRef(t, "main")
+	prNumber := 0
+	UpdateShimState(w.Env, condGhTool, func(st *GhState) {
+		for _, pr := range st.PRs {
+			if pr["headRefName"] == "epic/epic-1" {
+				pr["state"], pr["headRefOid"], pr["mergeCommit"] = "MERGED", mergeSHA, map[string]any{"oid": mergeSHA}
+				prNumber = int(pr["number"].(float64))
+			}
+		}
+	})
+	integrated := w.tickUntil(t, "post-merge task-3 to be spawned", func(c condTick) bool { return c.has("spawned", "task-3", "") })
+	if integrated.has("epic-closed", "epic-1", "") {
+		t.Fatalf("the epic closed over its open post-merge bead: %s", integrated.kinds())
+	}
+	ev, ok := condFind(w.journal(t, "_scheduler"), "epic.closeout_updated")
+	if !ok || condStr(ev, "stage") != "post-merge" || ev.Data["pr_number"] != float64(prNumber) || condStr(ev, "merge_sha") != mergeSHA {
+		t.Fatalf("last epic.closeout_updated = %+v, want stage post-merge carrying PR #%d and merge %s", ev.Data, prNumber, mergeSHA)
+	}
+	// No base_ref / target_branch on run.worktree_ready is [worktree] base_ref.
+	ready, _ := condFind(w.journal(t, "task-3"), "run.worktree_ready")
+	if condStr(ready, "base_ref") != "" || condStr(ready, "target_branch") != "" {
+		t.Fatalf("task-3 run.worktree_ready = %v, want it on [worktree] base_ref, not epic/epic-1", ready.Data)
+	}
+	if head := w.run(condStr(ready, "path"), "git", "rev-parse", "HEAD"); head != mergeSHA {
+		t.Fatalf("task-3 worktree HEAD %s, want origin/main at the integration merge %s", head, mergeSHA)
+	}
+	WaitFor(t, condTickTimeout, "task-3's agent to start", func() bool { return target("task-3") != "" })
+	if got := target("task-3"); (got != "target=" && got != "target=main") || target("task-1") != "target=epic/epic-1" {
+		t.Fatalf("pane PR targets: task-1 %q, task-3 %q; want epic/epic-1 then the default branch", target("task-1"), got)
+	}
+	st = w.drainStatus(t, "epic-1")
+	if st.Closeout == nil || st.Closeout.Stage != "post-merge" || st.Done || st.Wedged {
+		t.Fatalf("drain status = %+v, want closeout stage post-merge, not done, not wedged", st)
+	}
+
+	// 6. The last post-merge bead closes: the epic closes with the saved
+	// integration facts, the drain ends, and no second integration PR was
+	// ever opened over the retained branch.
+	bd("close", "task-3")
+	closed := w.tickUntil(t, "epic-1 to close", func(c condTick) bool { return c.has("epic-closed", "epic-1", "") })
+	if !closed.has("focus-cleared", "epic-1", "") {
+		t.Fatalf("closing tick: %s, want the drain cleared", closed.kinds())
+	}
+	if ev, ok := condFind(w.journal(t, "_scheduler"), "epic.closed"); !ok || ev.Data["pr_number"] != float64(prNumber) || condStr(ev, "merge_sha") != mergeSHA {
+		t.Fatalf("epic.closed = %+v, want PR #%d and merge %s", ev.Data, prNumber, mergeSHA)
+	}
+	var gh GhState
+	w.ReadShimState(condGhTool, &gh)
+	n := 0
+	for _, pr := range gh.PRs {
+		if pr["headRefName"] == "epic/epic-1" {
+			n++
+		}
+	}
+	if n != 1 || w.remoteRef(t, "epic/epic-1") == "" {
+		t.Fatalf("integration PRs from epic/epic-1 = %d (branch kept: %v), want exactly one over the retained branch", n, w.remoteRef(t, "epic/epic-1") != "")
+	}
+}

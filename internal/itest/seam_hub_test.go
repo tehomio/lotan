@@ -2,12 +2,12 @@
 
 package itest_test
 
-// Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy and
-// UI API projection (IT-HUB-01..07). Every scenario runs the compiled
-// lotan-server over a real SQLite hub store and compiled lotan loops,
-// stubbing only the external edges: the shared Dolt tracker the hub
-// dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc and the
-// worker's agent.
+// Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy, UI
+// API projection and two-phase epic closeout (IT-HUB-01..07, IT-HUB-10).
+// Every scenario runs the compiled lotan-server over a real SQLite hub store
+// and compiled lotan loops, stubbing only the external edges: the shared Dolt
+// tracker the hub dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc,
+// GitHub and the worker's agent.
 
 import (
 	"bytes"
@@ -989,12 +989,15 @@ const (
 	forgeInstallToken = "ghs_itestinstallationtoken0000000000"
 )
 
-// forgePR is one open pull request of the fake GitHub.
+// forgePR is one pull request of the fake GitHub: open until Merged.
 type forgePR struct {
 	Number int
 	Title  string
 	Ref    string
 	SHA    string
+	// Merged marks it merged at MergeSHA.
+	Merged   bool
+	MergeSHA string
 }
 
 // fakeGitHub is a loopback GitHub REST double: the App JWT -> installation
@@ -1004,9 +1007,9 @@ type forgePR struct {
 type fakeGitHub struct {
 	*httptest.Server
 	pub *rsa.PublicKey
-	prs []forgePR
 
 	mu     sync.Mutex
+	prs    []forgePR
 	calls  []string
 	mints  int
 	merges []map[string]string
@@ -1018,6 +1021,7 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	m := http.NewServeMux()
 	m.HandleFunc("POST /app/installations/{id}/access_tokens", g.mint)
 	m.HandleFunc("GET /repos/org/app/pulls", g.authed(g.list))
+	m.HandleFunc("POST /repos/org/app/pulls", g.authed(g.create))
 	m.HandleFunc("GET /repos/org/app/pulls/{n}", g.authed(g.detail))
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/merge", g.authed(g.merge))
 	m.HandleFunc("GET /repos/org/app/actions/runs", g.authed(func(w http.ResponseWriter, r *http.Request) {
@@ -1090,24 +1094,81 @@ func (g *fakeGitHub) authed(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (g *fakeGitHub) wire(p forgePR) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"number": p.Number, "title": p.Title, "state": "open", "draft": false,
 		"html_url": "https://github.example/org/app/pull/" + strconv.Itoa(p.Number),
 		"user":     map[string]any{"login": "dev"}, "labels": []any{},
 		"head": map[string]any{"ref": p.Ref, "sha": p.SHA}, "base": map[string]any{"ref": "main"},
 		"mergeable": true, "mergeable_state": "clean",
 	}
+	if p.Merged {
+		out["state"], out["merged_at"], out["merge_commit_sha"] = "closed", "2026-01-01T00:00:00Z", p.MergeSHA
+	}
+	return out
 }
 
-func (g *fakeGitHub) list(w http.ResponseWriter, _ *http.Request) {
+// list answers GET /pulls: the open pull requests, or with ?head=org:<ref>
+// every pull request of that head (GitHub's state=all lookup).
+func (g *fakeGitHub) list(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	head := r.URL.Query().Get("head")
 	out := make([]map[string]any, 0, len(g.prs))
 	for _, p := range g.prs {
+		if head != "" && head != "org:"+p.Ref || head == "" && p.Merged {
+			continue
+		}
 		out = append(out, g.wire(p))
 	}
 	g.json(w, http.StatusOK, out)
 }
 
+// create answers POST /pulls: it opens a pull request numbered after the
+// ones already there. Its head SHA stays unknown until the scenario sets it.
+func (g *fakeGitHub) create(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Title string `json:"title"`
+		Head  string `json:"head"`
+		Base  string `json:"base"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Head == "" || body.Base != "main" {
+		http.Error(w, "bad pull request", http.StatusUnprocessableEntity)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := forgePR{Number: 100 + len(g.prs), Title: body.Title, Ref: body.Head}
+	g.prs = append(g.prs, p)
+	g.json(w, http.StatusCreated, g.wire(p))
+}
+
+// update applies fn to every pull request of head ref.
+func (g *fakeGitHub) update(ref string, fn func(*forgePR)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i := range g.prs {
+		if g.prs[i].Ref == ref {
+			fn(&g.prs[i])
+		}
+	}
+}
+
+// pullsOf is the pull requests of head ref.
+func (g *fakeGitHub) pullsOf(ref string) []forgePR {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []forgePR
+	for _, p := range g.prs {
+		if p.Ref == ref {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func (g *fakeGitHub) detail(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	for _, p := range g.prs {
 		if strconv.Itoa(p.Number) == r.PathValue("n") {
 			g.json(w, http.StatusOK, g.wire(p))
@@ -1334,5 +1395,200 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	}
 	if b, err := os.ReadFile(scriptMarker); err == nil {
 		t.Errorf("the closeout executed the branch's .lotan/scripts/openspec_archive.py:\n%s", b)
+	}
+}
+
+// ---- IT-HUB-10 --------------------------------------------------------------
+
+// leaseAgent writes the worker command of a multi-bead lease scenario: an
+// executable named pi that records the run it was started for in
+// <dir>/starts, holds its pane until the scenario creates <dir>/finish-<run>,
+// then closes that bead in the bd shim and exits.
+func leaseAgent(e *Env, dir string) string {
+	e.t.Helper()
+	path := filepath.Join(dir, "pi")
+	writeFile(e.t, path, fmt.Sprintf(`#!/bin/sh
+dir=%s
+echo "$LOTAN_RUN" >> "$dir/starts"
+# Polls: this is the agent standing in for pi, not the scenario's Go code.
+while [ ! -e "$dir/finish-$LOTAN_RUN" ]; do sleep 0.05; done
+bd close "$LOTAN_RUN"
+`, shellQuote(dir)), 0o755)
+	return path
+}
+
+// agentStarted reports whether the lease agent in dir started for run.
+func agentStarted(dir, run string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, "starts"))
+	return err == nil && slices.Contains(strings.Fields(string(b)), run)
+}
+
+// hubDrainCloseout is the closeout the hub's drain API reports for epic (nil
+// when none, or when the drain is gone).
+func hubDrainCloseout(t testing.TB, s *Server, epic string) *hubpb.DrainCloseout {
+	t.Helper()
+	var list hubpb.HubDrainList
+	hubGet(t, s, hubRepoPath+"/drains", &list)
+	for _, d := range list.GetDrains() {
+		if d.GetBeadId() == epic {
+			return d.GetCloseout()
+		}
+	}
+	return nil
+}
+
+// leasesOf is every lease the hub holds or held for bead.
+func leasesOf(t testing.TB, s *Server, bead string) []*hubpb.LeaseInfo {
+	t.Helper()
+	var list hubpb.LeaseList
+	hubGet(t, s, "/api/v1/leases?state=all", &list)
+	var out []*hubpb.LeaseInfo
+	for _, l := range list.GetLeases() {
+		if l.GetBeadId() == bead {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// TestITHubPostMergeTwoPhaseCloseout: a hub-drained epic with a pre-merge
+// child, a post-merge child and that child's blocked dependent closes in two
+// phases. The hub leases only the pre-merge child (onto epic/<id>); once it
+// closes the closeout runner opens the one integration pull request and, once
+// it is squash-merged (its branch kept), moves the drain's closeout to
+// post-merge without closing the epic. Only then are the post-merge child and
+// its dependent leased, each targeting main, and the epic closes once they
+// have, with no second integration pull request.
+func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-10",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/admission/spec.md#Post-merge epic children wait for `epic/<id>` integration and target `base_ref`",
+			"openspec/specs/lotan/admission/spec.md#Two-phase epic closeout integrates `epic/<id>` before closing post-merge children",
+		},
+		RegressionBead: "lotan-5k1e",
+	})
+	const (
+		epic      = "app-5"
+		preMerge  = "app-5.1"
+		postMerge = "app-5.2"
+		dependent = "app-5.3"
+		epicRef   = "epic/" + epic
+	)
+	e := NewEnv(t)
+	dolt := StartDolt(t,
+		DoltIssue{ID: epic, Title: "Ship the platform", IssueType: "epic", Priority: 1},
+		DoltIssue{ID: preMerge, Title: "Build the service", Parent: epic, Priority: 1},
+		DoltIssue{ID: postMerge, Title: "Enable the main-only workflow", Parent: epic, Priority: 1, Labels: []string{"post-merge"}},
+		DoltIssue{ID: dependent, Title: "Pin the main-built digest", Parent: epic, Priority: 1, Blockers: []string{postMerge}},
+	)
+	// The worker's own bd holds each bead as the hub claims it.
+	p := 1
+	var mine []BdBead
+	for _, id := range []string{preMerge, postMerge, dependent} {
+		mine = append(mine, BdBead{Record: beads.Record{
+			ID: id, Title: id, Status: beads.StatusInProgress, IssueType: "task", Priority: &p, Parent: epic,
+		}, Assignee: "lotan-hub"})
+	}
+	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: mine})
+
+	keyPath, pub := writeForgeKey(t, e.Root)
+	gh := newFakeGitHub(t, pub, nil)
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
+		forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
+	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg,
+		"--dispatch-interval", "200ms", "--closeout-interval", "200ms")
+	tokenFile := filepath.Join(e.Root, "worker.token")
+	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
+	agentDir := filepath.Join(e.Root, "agent")
+	hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt,
+		WorkerCommand: []string{leaseAgent(e, agentDir)}}.configure()
+	installLifecycle(e)
+
+	// The pre-merge work has already landed on epic/app-5, one commit ahead
+	// of main.
+	e.Git("checkout", "--quiet", "-b", epicRef)
+	writeFile(t, filepath.Join(e.Repo, "service.txt"), "service\n", 0o644)
+	e.Git("add", "service.txt")
+	e.Git("commit", "--quiet", "-m", "feat: build the service")
+	e.Git("push", "--quiet", "origin", epicRef)
+	epicTip := e.Git("rev-parse", "HEAD")
+	e.Git("checkout", "--quiet", "main")
+
+	hubLoop{e: e, Interval: "0.2"}.start("lotan loop (worker)")
+	waitClient(t, s, "the worker to register", func(c *hubpb.ClientInfo) bool { return c.GetMode() == "worker" })
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: epic}); code != http.StatusCreated {
+		t.Fatalf("POST %s/drains = %d %s, want 201", hubRepoPath, code, body)
+	}
+	finish := func(run string) {
+		t.Helper()
+		WaitFor(t, hubWait, "the worker to start "+run, func() bool { return agentStarted(agentDir, run) })
+		writeFile(t, filepath.Join(agentDir, "finish-"+run), "", 0o600)
+		leaseWith(t, s, run, 1, "released", "completed")
+	}
+
+	// 1. Only the pre-merge child is leased, onto the epic's integration
+	// branch; when it closes the hub opens epic/app-5 -> main and holds.
+	first := leaseWith(t, s, preMerge, 1, "active", "")
+	if first.GetTargetBranch() != "" || first.GetDrainEpic() != epic {
+		t.Fatalf("lease of %s = %v, want drain epic %s and no target branch (epic/%s)", preMerge, first, epic, epic)
+	}
+	finish(preMerge)
+	WaitFor(t, hubWait, "the closeout runner to open the integration PR", func() bool {
+		c := hubDrainCloseout(t, s, epic)
+		return c != nil && c.GetStage() == "pr-open"
+	})
+	prs := gh.pullsOf(epicRef)
+	if len(prs) != 1 || prs[0].Merged {
+		t.Fatalf("pull requests from %s = %+v, want one open integration PR", epicRef, prs)
+	}
+	for _, id := range []string{postMerge, dependent} {
+		if got := leasesOf(t, s, id); len(got) != 0 {
+			t.Fatalf("%s was leased before %s merged: %v", id, epicRef, got)
+		}
+	}
+
+	// 2. GitHub squash-merges it into main and keeps the branch: the closeout
+	// moves to post-merge with the merge facts; the epic stays open.
+	up := filepath.Join(e.Root, "upstream")
+	e.run(e.Root, "git", "clone", "--quiet", e.Origin, up)
+	e.run(up, "git", "merge", "--quiet", "--squash", "origin/"+epicRef)
+	e.run(up, "git", "commit", "--quiet", "-m", "feat: ship the platform (#100)")
+	e.run(up, "git", "push", "--quiet", "origin", "main")
+	mergeSHA := e.run(up, "git", "rev-parse", "HEAD")
+	gh.update(epicRef, func(p *forgePR) { p.SHA, p.Merged, p.MergeSHA = epicTip, true, mergeSHA })
+	var closeout *hubpb.DrainCloseout
+	WaitFor(t, hubWait, "the drain's closeout to reach post-merge", func() bool {
+		closeout = hubDrainCloseout(t, s, epic)
+		return closeout != nil && closeout.GetStage() == "post-merge"
+	})
+	if int(closeout.GetPrNumber()) != prs[0].Number || closeout.GetMergeSha() != mergeSHA {
+		t.Fatalf("post-merge closeout = %v, want PR #%d merged at %s", closeout, prs[0].Number, mergeSHA)
+	}
+	if is, _ := dolt.Issue(epic); is.Status == "closed" {
+		t.Fatalf("%s closed over its open post-merge children", epic)
+	}
+
+	// 3. The post-merge child, then its dependent, are leased onto main; the
+	// last one closing closes the epic and ends the drain.
+	for _, id := range []string{postMerge, dependent} {
+		l := leaseWith(t, s, id, 1, "active", "")
+		if l.GetTargetBranch() != "main" || l.GetDrainEpic() != epic {
+			t.Fatalf("lease of %s = %v, want target branch main under drain epic %s", id, l, epic)
+		}
+		finish(id)
+	}
+	WaitFor(t, hubWait, "the hub to close "+epic+" and end its drain", func() bool {
+		is, _ := dolt.Issue(epic)
+		return is.Status == "closed" && len(hubDrainIDs(t, s)) == 0
+	})
+	if prs := gh.pullsOf(epicRef); len(prs) != 1 {
+		t.Errorf("pull requests from %s = %+v, want the one integration PR, never a second over the kept branch", epicRef, prs)
+	}
+	if calls, _, _ := gh.snapshot(); slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "unhandled") }) {
+		t.Errorf("the hub made REST calls the fake does not serve: %v", calls)
 	}
 }
