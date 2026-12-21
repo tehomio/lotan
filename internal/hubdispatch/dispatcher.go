@@ -51,6 +51,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/selection"
 )
 
@@ -306,9 +307,17 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 	if err != nil || len(drains) == 0 {
 		return err
 	}
-	tr, err := d.trackerFor(ctx, hubRepoID)
+	repo, err := d.store.GetRepo(ctx, hubRepoID)
 	if err != nil {
 		return err
+	}
+	tr, err := d.trackers(repo)
+	if err != nil {
+		return err
+	}
+	defaultBranch := repo.DefaultBranch
+	if defaultBranch == "" {
+		defaultBranch = "main"
 	}
 	unfinished, err := tr.Unfinished()
 	if err != nil {
@@ -346,7 +355,11 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 		if epicDrains[c.FocusEpic] {
 			drainEpic = c.FocusEpic
 		}
-		leased, err := d.leaseLocked(ctx, tr, hubRepoID, c, drainEpic, w, now)
+		targetBranch := ""
+		if c.TargetDefaultBranch {
+			targetBranch = defaultBranch
+		}
+		leased, err := d.leaseLocked(ctx, tr, hubRepoID, c, drainEpic, targetBranch, w, now)
 		if leased {
 			w.freeSlots--
 			active[w.ClientID]++
@@ -411,6 +424,8 @@ func drainScopes(drains []hubstore.Drain, unfinished []beads.Record, leased []st
 		}
 		if dr.Kind == "epic" {
 			epics[dr.BeadID] = true
+			scope.PostMerge = selection.PostMergeSet(dr.BeadID, unfinished)
+			scope.Integrated = dr.Closeout != nil && dr.Closeout.Stage == model.CloseoutPostMerge
 		}
 		own := map[string]struct{}{}
 		running := 0
@@ -443,7 +458,7 @@ func memberSet(epic string, sub []beads.Record) map[string]struct{} {
 // non-nil (errVaultMint) only when minting the lease's Vault token failed and
 // the lease was given back: the caller stops dispatching for the tick.
 func (d *Dispatcher) leaseLocked(
-	ctx context.Context, tr beads.Client, hubRepoID string, c selection.Candidate, drainEpic string, w *workerState, now time.Time,
+	ctx context.Context, tr beads.Client, hubRepoID string, c selection.Candidate, drainEpic, targetBranch string, w *workerState, now time.Time,
 ) (bool, error) {
 	workflow := c.Workflow
 	if workflow == "" {
@@ -451,7 +466,7 @@ func (d *Dispatcher) leaseLocked(
 	}
 	l, err := d.store.CreateLease(ctx, hubstore.NewLease{
 		HubRepoID: hubRepoID, BeadID: c.BeadID, WorkerClientID: w.ClientID, WorkerSessionID: w.SessionID,
-		Workflow: workflow, DrainEpic: drainEpic, Now: now, ExpiresAt: now.Add(d.opts.LeaseTTL),
+		Workflow: workflow, TargetBranch: targetBranch, DrainEpic: drainEpic, Now: now, ExpiresAt: now.Add(d.opts.LeaseTTL),
 	})
 	if err != nil {
 		if !errors.Is(err, hubstore.ErrActiveLeaseExists) {

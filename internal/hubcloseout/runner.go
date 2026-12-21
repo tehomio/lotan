@@ -244,13 +244,12 @@ func (p *repoPass) drain(ctx context.Context, drain hubstore.Drain, unfinished [
 	aware := closeout.AwareHold(guard, drain.BeadID,
 		func(id string) bool { return id == drain.BeadID && d.closeout != nil },
 		func(rec beads.Record) bool {
-			g, err := d.gate(rec)
+			g, _, err := d.gate(rec)
 			return err == nil && g.IntegrationAhead()
 		})
-	// archive is the drain's own finished epic when nothing but its active
-	// OpenSpec change holds it: no closeout is in flight and its integration
-	// branch has nothing left to land. FinishedEpics asks the hold only of an
-	// unlabelled (not no-auto, not needs-human) epic with nothing unfinished.
+	// archive is the drain's own finished (or pre-merge-finished) epic when
+	// nothing but its active OpenSpec change holds it: no closeout is in
+	// flight and its integration branch has nothing left to land.
 	var archive *beads.Record
 	hold := func(rec beads.Record) (string, bool) {
 		cause, held := aware(rec)
@@ -267,6 +266,20 @@ func (p *repoPass) drain(ctx context.Context, drain hubstore.Drain, unfinished [
 		if err != nil || !done {
 			return err
 		}
+	}
+	if plan.RootFinished {
+		return nil
+	}
+	if archive != nil {
+		return d.archiveCloseout(*archive)
+	}
+	if d.closeout != nil && d.closeout.Stage == model.CloseoutPostMerge {
+		return nil
+	}
+	remaining = without(unfinished, p.closed)
+	prePlan := selection.PreMergeFinishedEpics(drain.BeadID, remaining, index, hold)
+	if prePlan.RootFinished {
+		return d.integratePreMerge(drain.BeadID, root)
 	}
 	if archive != nil {
 		return d.archiveCloseout(*archive)
@@ -329,7 +342,7 @@ func (d *drainPass) closeOne(id string, rec beads.Record) (done bool, err error)
 	if len(children) > 0 {
 		return false, nil
 	}
-	g, gerr := d.gate(rec)
+	g, _, gerr := d.gate(rec)
 	if gerr != nil {
 		d.r.o.Log.Warn("hub epic closeout: held", "epic", id, "err", gerr)
 		return false, nil
@@ -365,6 +378,80 @@ func (d *drainPass) closeOne(id string, rec beads.Record) (done bool, err error)
 	return true, nil
 }
 
+// preMergeReady re-reads rec's unfinished subtree from the tracker and reports
+// whether all non-PostMergeSet descendants are closed, along with the count of
+// remaining post-merge beads. A tracker read error logs and returns (false, 0).
+func (d *drainPass) preMergeReady(rec beads.Record) (ready bool, postMergeRemaining int) {
+	subtree, err := d.bc.Subtree(rec.ID)
+	if err != nil {
+		d.r.o.Log.Warn("hub epic closeout: cannot re-read subtree", "epic", rec.ID, "err", err)
+		return false, 0
+	}
+	plan := selection.PreMergeFinishedEpics(rec.ID, subtree, map[string]beads.Record{rec.ID: rec}, nil)
+	if !plan.RootFinished {
+		return false, 0
+	}
+	pm := selection.PostMergeSet(rec.ID, subtree)
+	n := 0
+	for _, r := range subtree {
+		if _, ok := pm[r.ID]; ok && !selection.IsEpic(selection.ParseBead(r)) {
+			n++
+		}
+	}
+	if n == 0 {
+		n = len(pm)
+	}
+	return true, n
+}
+
+// integratePreMerge gates a pre-merge-finished drain epic whose only remaining
+// unfinished descendants are in PostMergeSet. Once the closeout gate (and,
+// when engaged, a fresh OpenSpec re-check) passes, it persists
+// model.CloseoutPostMerge without closing the epic so post-merge children
+// unlock targeting the default branch.
+func (d *drainPass) integratePreMerge(id string, rec beads.Record) error {
+	if rec.ID == "" {
+		rec = beads.Record{ID: id}
+	}
+	ready, pmCount := d.preMergeReady(rec)
+	if !ready || pmCount == 0 {
+		return nil
+	}
+	g, sink, gerr := d.gate(rec)
+	if gerr != nil {
+		d.r.o.Log.Warn("hub epic closeout: held", "epic", id, "err", gerr)
+		return nil
+	}
+	hold, engaged, gerr := g.Run()
+	if gerr != nil {
+		return gerr
+	}
+	if hold {
+		return nil
+	}
+	if engaged {
+		guard := closeout.NewOpenSpecGuard(d.runner, d.path, d.base(), d.logGuardError)
+		if _, _, held := guard(rec); held {
+			if id == d.drain.BeadID && d.closeout != nil {
+				d.closeout = nil
+				return d.persist()
+			}
+			return nil
+		}
+	}
+	d.fails = 0
+	return sink.Upsert(model.EpicCloseout{
+		Epic:        id,
+		Stage:       model.CloseoutPostMerge,
+		PRNumber:    sink.facts.PRNumber,
+		PRURL:       sink.facts.PRURL,
+		MergeSHA:    sink.facts.MergeSHA,
+		ReleaseMode: sink.facts.ReleaseMode,
+		ReleaseTag:  sink.facts.ReleaseTag,
+		Detail:      fmt.Sprintf("integration landed; %d post-merge bead(s) remaining", pmCount),
+	})
+}
+
 // closeFailed counts a failed tracker close against the drain, persisted so
 // the count survives a restart. On the maxCloseFailures-th consecutive
 // failure the epic is labelled parkLabel and the drain ended.
@@ -383,12 +470,13 @@ func (d *drainPass) closeFailed(id string, cerr error) error {
 // gate builds the shared closeout gate for rec. Only the drain's own epic has
 // a closeout persisted in hub_drains; a nested epic's gate starts from no
 // closeout each pass and is not persisted.
-func (d *drainPass) gate(rec beads.Record) (*closeout.Gate, error) {
+func (d *drainPass) gate(rec beads.Record) (*closeout.Gate, *drainSink, error) {
 	own := rec.ID == d.drain.BeadID
 	head, err := worktrees.EpicBranchName(&config.Config{}, rec.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	sink := &drainSink{d: d, epic: rec.ID, own: own}
 	g := &closeout.Gate{
 		Rec: rec, Forge: d.fg, Runner: d.runner, Repo: d.path,
 		Base: d.base(), Remote: mirrorRemote, Head: head, DefaultBranch: defaultBranch(d.repo),
@@ -400,7 +488,7 @@ func (d *drainPass) gate(rec beads.Record) (*closeout.Gate, error) {
 			return d.r.o.ReleaseResolver(d.repo, labels)
 		},
 		ProbeEnv: d.r.o.ProbeEnv,
-		Sink:     &drainSink{d: d, epic: rec.ID, own: own},
+		Sink:     sink,
 	}
 	if own && d.closeout != nil {
 		g.Prev, g.Active = *d.closeout, true
@@ -408,15 +496,16 @@ func (d *drainPass) gate(rec beads.Record) (*closeout.Gate, error) {
 			g.Head = d.closeout.Head // an archive-only closeout
 		}
 	}
-	return g, nil
+	return g, sink, nil
 }
 
 // drainSink reports one epic's gate to the log and, for the drain's own epic,
 // to hub_drains.
 type drainSink struct {
-	d    *drainPass
-	epic string
-	own  bool
+	d     *drainPass
+	epic  string
+	own   bool
+	facts closeout.Facts
 }
 
 func (k *drainSink) log(msg string, args ...any) {
@@ -428,6 +517,7 @@ func (k *drainSink) Hold(kind, detail string) { k.log("held", "kind", kind, "det
 func (k *drainSink) Error(msg string) { k.d.r.o.Log.Warn("hub epic closeout: " + msg) }
 
 func (k *drainSink) Passed(f closeout.Facts) {
+	k.facts = f
 	k.log("gate passed", "pr", f.PRNumber, "merge_sha", f.MergeSHA, "release_tag", f.ReleaseTag)
 }
 
