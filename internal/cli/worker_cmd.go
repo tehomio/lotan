@@ -249,6 +249,7 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		VaultTokenFile:     vaultTokenFile,
 		VaultAddr:          vaultAddr,
 		VaultNamespace:     vaultNamespace,
+		HubLeaseID:         workerHubLeaseID(records),
 		SliceName:          cfg.Fleet.Slice,
 		ExtraEnv:           workerExtraEnv(cfg, records),
 		Linger:             lingerFlag,
@@ -263,6 +264,21 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return 128 - exitCode
 	}
 	return exitCode
+}
+
+// workerHubLeaseID returns the hub lease id from the latest run.claimed event
+// in records, or "" for a standalone run. Reading it from the journal covers
+// both the initial spawn and any later revive without adding an argv flag.
+func workerHubLeaseID(records []events.Event) string {
+	var leaseID string
+	for i := range records {
+		if records[i].Event != events.RunClaimed {
+			continue
+		}
+		id, _ := records[i].Data[events.RunClaimedLeaseIDKey].(string)
+		leaseID = strings.TrimSpace(id)
+	}
+	return leaseID
 }
 
 // workerSandboxSpec is the host half of the worker's sandbox: everything only

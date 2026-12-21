@@ -21,9 +21,10 @@ type reportStore interface {
 	JournalPath(string) string
 }
 
-// reportBlockers is the only Beads operation done's blocked spelling needs.
+// reportBlockers is the narrow Beads surface the reporting subcommands need.
 type reportBlockers interface {
 	Blockers(string) ([]string, error)
+	Show(string) (beads.Record, error)
 }
 
 // These constructors are narrow command seams, rather than alternate event
@@ -213,7 +214,7 @@ func runBlockedSubcommand(argv []string, opts options, stdout, stderr io.Writer)
 		}
 		return exitUsage
 	}
-	_, resolved, path, code := reportJournal(cfgAndRun(opts, runID, stderr))
+	cfg, resolved, path, code := reportJournal(cfgAndRun(opts, runID, stderr))
 	if code >= 0 {
 		return code
 	}
@@ -238,6 +239,14 @@ func runBlockedSubcommand(argv []string, opts options, stdout, stderr io.Writer)
 			return exitUsage
 		}
 		return exitError
+	}
+	if len(by) > 0 {
+		if err := refuseSelfOrAncestorBlocker(cfg, path, resolved, by); err != nil {
+			if _, err := fmt.Fprintf(stderr, "%s: %v\n", config.Program, err); err != nil {
+				return exitUsage
+			}
+			return exitError
+		}
 	}
 	if err := worker.ReportBlocked(path, resolved, reason, by, actor, reportClock); err != nil {
 		if _, err := fmt.Fprintf(stderr, "%s: %v\n", config.Program, err); err != nil {
@@ -410,6 +419,98 @@ func blockedByPhrase(blockers []string) string {
 		return "no named blocker"
 	}
 	return "blocked by " + strings.Join(blockers, ", ")
+}
+
+const maxBlockerAncestorLevels = 16
+
+// refuseSelfOrAncestorBlocker rejects `blocked --by <id>` when <id> names the
+// run's own bead or any ancestor epic (from the run's journal epic/epic_root
+// or from walking parent pointers in bd). Blocking a child on its own epic
+// deadlocks epic closeout; callers should pass --reason without --by (or
+// reparent the bead) instead.
+func refuseSelfOrAncestorBlocker(cfg config.Config, path, resolved string, by []string) error {
+	beadID, ancestors := journalRunIdentity(path, resolved)
+	if err := checkSelfOrAncestor(resolved, beadID, ancestors, by); err != nil {
+		return err
+	}
+	client := reportBeadsFor(cfg)
+	seen := map[string]struct{}{beadID: {}}
+	cur := beadID
+	for range maxBlockerAncestorLevels {
+		rec, err := client.Show(cur)
+		if err != nil {
+			break
+		}
+		parent := parentOfRecord(rec)
+		if parent == "" {
+			break
+		}
+		if _, dup := seen[parent]; dup {
+			break
+		}
+		seen[parent] = struct{}{}
+		ancestors[parent] = struct{}{}
+		cur = parent
+	}
+	return checkSelfOrAncestor(resolved, beadID, ancestors, by)
+}
+
+func checkSelfOrAncestor(resolved, beadID string, ancestors map[string]struct{}, by []string) error {
+	for _, raw := range by {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if id == resolved || id == beadID {
+			return fmt.Errorf("cannot block %s on itself (--by %s): use --reason without --by instead", beadID, id)
+		}
+		if _, ok := ancestors[id]; ok {
+			return fmt.Errorf("cannot block %s on its own ancestor epic %s (--by %s): blocking a child on its own epic deadlocks epic closeout; use --reason without --by (or reparent the bead) instead",
+				beadID, id, id)
+		}
+	}
+	return nil
+}
+
+// journalRunIdentity reads the run's bead ID and any epic/epic_root recorded on
+// its journal opening events. A missing or unreadable journal falls back to
+// resolved as the bead ID and an empty ancestor set.
+func journalRunIdentity(path, resolved string) (beadID string, ancestors map[string]struct{}) {
+	beadID = resolved
+	ancestors = map[string]struct{}{}
+	records, err := journal.Read(path)
+	if err != nil || len(records) == 0 {
+		return beadID, ancestors
+	}
+	run := model.Replay(resolved, records)
+	if id := strings.TrimSpace(run.BeadID); id != "" {
+		beadID = id
+	}
+	for _, rec := range records {
+		if rec.Event != events.RunClaimed && rec.Event != events.RunRevived {
+			continue
+		}
+		for _, key := range []string{"epic", "epic_root"} {
+			if val, _ := rec.Data[key].(string); strings.TrimSpace(val) != "" {
+				ancestors[strings.TrimSpace(val)] = struct{}{}
+			}
+		}
+	}
+	return beadID, ancestors
+}
+
+func parentOfRecord(rec beads.Record) string {
+	if p := strings.TrimSpace(rec.Parent); p != "" {
+		return p
+	}
+	for _, dep := range rec.Dependencies {
+		if strings.EqualFold(dep.DependencyType, "parent-child") {
+			if p := strings.TrimSpace(dep.ID); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
 }
 
 func reportUsage(w io.Writer) {

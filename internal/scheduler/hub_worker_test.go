@@ -261,6 +261,34 @@ func TestHubWorkerReportsLeaseOutcomesInsteadOfWritingTheTracker(t *testing.T) {
 		}
 		assertNoLocalTrackerWrites(t, w, counting)
 	})
+	t.Run("a manually released and archived run is reported failed, not completed", func(t *testing.T) {
+		w, hw, counting := newWorkerWorld(t)
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+		hw.TakeOutbox()
+
+		// Simulate an out-of-process `lotan release --run tevel-h1` that
+		// closes the pane, journals run.released, and archives the run
+		// without calling the loop's hubBeads decorator.
+		if pane := w.run("tevel-h1").PaneID; pane != nil && *pane != "" {
+			if err := w.Zellij.ClosePane(*pane, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := w.Store.Record("tevel-h1", events.RunReleased, map[string]any{"reason": "released by hand"}, events.ActorScheduler); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.S.archiveRun("tevel-h1", &TickReport{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		w.tick()
+
+		got := reports(hw.TakeOutbox())
+		if len(got) != 1 || got[0].GetOutcome() != LeaseOutcomeFailed || got[0].GetLeaseId() != "lease-1" {
+			t.Fatalf("reports = %v, want lease-1 failed (never completed)", got)
+		}
+		assertNoLocalTrackerWrites(t, w, counting)
+	})
 	t.Run("a finished run is reported completed", func(t *testing.T) {
 		w, hw, counting := newWorkerWorld(t)
 		hw.Lease(lease("lease-1", "tevel-h1"))

@@ -155,6 +155,16 @@ const (
 	EnvVaultToken     = "VAULT_TOKEN"
 )
 
+// The environment exported to a hub-leased worker pane so `bd` and
+// `.lotan/scripts/bead_tracker.py` act under the hub's claim identity rather
+// than the host user's actor. EnvHubLease carries the lease id and is cleared
+// for standalone runs so a non-leased pane can never inherit it.
+const (
+	EnvHubLease   = "LOTAN_HUB_LEASE"
+	EnvBeadsActor = "BEADS_ACTOR"
+	HubLeaseActor = "lotan-hub"
+)
+
 const (
 	envTraceparent     = "TRACEPARENT"
 	envOtelSDKDisabled = "OTEL_SDK_DISABLED"
@@ -351,6 +361,13 @@ type Options struct {
 	VaultTokenFile string
 	VaultAddr      string
 	VaultNamespace string
+	// HubLeaseID, when non-empty, marks a hub-dispatched run: the child gets
+	// EnvHubLease set to HubLeaseID and EnvBeadsActor set to HubLeaseActor,
+	// after ExtraEnv and Telemetry so neither can override it, allowing `bd`
+	// and `.lotan/scripts/bead_tracker.py` to claim, close and release the
+	// hub-claimed bead. When empty, EnvHubLease is stripped from the child
+	// environment so a standalone run never inherits a stray marker.
+	HubLeaseID string
 	// SliceName is the fleet-wide cgroup slice this pane's own systemd scope
 	// is created UNDER. It is what makes the fleet slice real: without it
 	// every scope lands in the default per-user slice, the slice the
@@ -1210,7 +1227,16 @@ func childEnv(opts Options) []string {
 		}
 		extra = mergeEnv(extra, vault)
 	}
+	if opts.HubLeaseID != "" {
+		extra = mergeEnv(extra, map[string]string{
+			EnvHubLease:   opts.HubLeaseID,
+			EnvBeadsActor: HubLeaseActor,
+		})
+	}
 	env := Env(ambient, opts.RunID, opts.StateDir, opts.JournalFile, opts.Repo, opts.SpawnToken, extra)
+	if opts.HubLeaseID == "" {
+		env = withoutKeys(env, func(name string) bool { return name == EnvHubLease })
+	}
 	if opts.VaultTokenFile != "" {
 		// A leased agent never inherits another Vault's token, address or
 		// namespace: only what the lease supplies stays.

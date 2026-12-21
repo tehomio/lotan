@@ -395,3 +395,33 @@ func TestRenovateIteratesTargetsWithTheirOwnConfigAndClientID(t *testing.T) {
 		t.Errorf("state repos = %v, want one entry per target", st.Repos)
 	}
 }
+
+func TestRenovateStateStoreRoundTrip(t *testing.T) {
+	store := &FakeRenovateStateStore{}
+	fc := supervisorforge.NewFakeClient()
+	pr := greenMinor("aaa1111")
+	pr.ChecksState = "FAILURE"
+	fc.PRs = []supervisorforge.PRSummary{pr}
+	beads := &fakeFixBeads{}
+	cfg := renovateConfig(false, 1)
+
+	// First flow instance files one fix bead and persists state to StateStore.
+	f1 := &RenovateFlow{StateStore: store, Beads: beads}
+	if w := tickRenovate(t, f1, fc, cfg, &fakeRelay{}); len(w) != 0 || len(beads.filed) != 1 {
+		t.Fatalf("tick 1 wakes=%+v filed=%d, want 0 wakes and 1 fix bead", w, len(beads.filed))
+	}
+	if store.Saves != 1 || len(store.Data) == 0 {
+		t.Fatalf("saves=%d len(data)=%d, want state persisted to StateStore", store.Saves, len(store.Data))
+	}
+
+	// Second flow instance sharing StateStore sees fix_attempts=1 and exhausts without re-filing.
+	beads.open = nil
+	f2 := &RenovateFlow{StateStore: store, Beads: beads}
+	w := tickRenovate(t, f2, fc, cfg, &fakeRelay{})
+	if len(w) != 1 || w[0].Kind != RenovateWakeFixExhausted || len(beads.filed) != 1 {
+		t.Fatalf("tick 2 wakes=%+v filed=%d, want renovate-fix-exhausted and no new bead", w, len(beads.filed))
+	}
+	if store.Saves != 2 {
+		t.Fatalf("saves=%d, want 2 after recording exhaustion", store.Saves)
+	}
+}
