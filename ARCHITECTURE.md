@@ -224,7 +224,8 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubdeploy` runs only adapters from the server's own
   `--supervisor-config`. No repository, branch or mirror supplies an adapter.
   Its verify and rollback commands obey the same absolute, non-shell argv
-  rules. The rollback alone bypasses `deploy_hold` and approval.
+  rules. Only `Execute` is gated on `deploy_hold` and approval. `ExecuteVerify`
+  is a read-only check, and `ExecuteRollback` is the emergency path.
   `NormalizeMirrorRemoteURL` rewrites SSH and empty mirror remotes to
   `https://<host>/<owner>/<repo>.git`. It refuses URLs with embedded userinfo
   or control characters. Forge auth reaches git only as an origin-scoped
