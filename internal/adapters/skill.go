@@ -50,6 +50,14 @@ func UserSkillWrapperPath(name string) string {
 	return ".lotan/pi-resources/skills/" + name + "/SKILL.md"
 }
 
+// UserGeminiSkillWrapperPath is the payload-relative slot of the user-scope
+// Gemini/Antigravity plugin wrapper for the named supervisor skill. Because it
+// lies under the ".lotan/harness/gemini/" harness prefix, user-scope install
+// places it at ~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md.
+func UserGeminiSkillWrapperPath(name string) string {
+	return ".lotan/harness/gemini/plugins/lotan/skills/" + name + "/SKILL.md"
+}
+
 // UserSkillWrapperPattern is the output pattern of every user-scope private
 // Pi skill wrapper; verify scans it for obsolete marker-bearing wrappers.
 const UserSkillWrapperPattern = ".lotan/pi-resources/skills/{name}/SKILL.md"
@@ -155,5 +163,52 @@ func RenderUserSkills(entries []archive.Entry) ([]archive.Entry, error) {
 		}
 		out = append(out, archive.Entry{Path: path, Content: []byte(content)})
 	}
+	return out, nil
+}
+
+// RenderUserGeminiSupervisorSkills renders the user-scope Gemini/Antigravity
+// plugin wrapper for every supervisor skill (.lotan/skills/lotan-supervisor.md
+// and .lotan/skills/lotan-supervisor-*.md, flat files only) present in entries,
+// at UserGeminiSkillWrapperPath, sorted by path. Each wrapper uses the skill
+// template with an explicit `~/.lotan/skills/<name>.md` pointer so agy resolves
+// the user-scope file from cwd = ~. It returns nothing when entries carry no
+// supervisor skill sources.
+func RenderUserGeminiSupervisorSkills(entries []archive.Entry) ([]archive.Entry, error) {
+	const prefix = lotanCore + "/skills/"
+	var names []string
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Path, prefix)
+		if !ok || strings.Contains(rest, "/") || !strings.HasSuffix(rest, ".md") {
+			continue
+		}
+		name := strings.TrimSuffix(rest, ".md")
+		if name != "lotan-supervisor" && !strings.HasPrefix(name, "lotan-supervisor-") {
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	slices.Sort(names)
+	r, _, err := newRenderer(entries, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.Entry, 0, len(names))
+	for _, name := range names {
+		dest := UserGeminiSkillWrapperPath(name)
+		mapping := map[string]string{"name": name, "metadata": ""}
+		if err := r.skillTokens(mapping, "skills", name, "", dest); err != nil {
+			return nil, err
+		}
+		mapping["pointer"] = "`~/.lotan/skills/" + name + ".md`"
+		content, err := renderTemplate(r.tmpls["skills"], mapping)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, archive.Entry{Path: dest, Content: []byte(content)})
+	}
+	slices.SortFunc(out, func(a, b archive.Entry) int { return strings.Compare(a.Path, b.Path) })
 	return out, nil
 }

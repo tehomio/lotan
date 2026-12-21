@@ -71,6 +71,10 @@ type PromptConfig struct {
 	Launcher PromptLauncher
 	// Questions lists the pending questions; nil means approvals only.
 	Questions PendingQuestionSource
+	// Harness names the supervisor harness ("agy" or "pi") used to pick the
+	// interactive question tool when Command[0] does not name pi or agy
+	// explicitly; NewRunner defaults it from Runtime.Harness.
+	Harness string
 	// Command is the agent argv before the instruction; default
 	// config.DefaultSupervisorRuntime().PromptCommand().
 	Command []string

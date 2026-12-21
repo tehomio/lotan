@@ -2,7 +2,7 @@
 # [supervisor.runtime] keys, one authoritative table that contradicts one of
 # them, and a runtime model the per-repo layer overrides.
 [supervisor.runtime]
-model = "anthropic/itest-global"
+model = "itest-global"
 vault_renew_enabled = true
 vault_address = "https://vault.deprecated.itest:8200"
 tmp_cleanup_enabled = true

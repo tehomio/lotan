@@ -855,3 +855,81 @@ func TestServerWakeReachesTheLLMFramedAndOpensAnEscalation(t *testing.T) {
 		t.Fatalf("escalations = %d after an actionable wake, want still 1", n)
 	}
 }
+
+func TestAgyContextWatermarkDefersRecycleUntilDrain(t *testing.T) {
+	t.Run("agy defers while active and recycles on drain", func(t *testing.T) {
+		g := newRig(t, func(c *RunnerConfig) {
+			c.Runtime.Harness = config.SupervisorHarnessAgy
+			c.Runtime.TrimHighTokens = 70000
+		})
+		g.prompt() // bootstrap turn is active
+
+		g.drv.events <- DriverEvent{
+			Kind:         EventSubagentState,
+			SubagentID:   "sub-1",
+			SubagentInfo: &SubagentRecord{ID: "sub-1", Status: "running"},
+		}
+		g.drv.events <- DriverEvent{
+			Kind:    EventContextStats,
+			Context: &ContextMeter{EstimatedTokens: 75000, TrimHighTokens: 70000},
+		}
+		eventually(t, "recycle pending recorded", func() bool {
+			s := g.state()
+			return s.RecyclePending && s.Context.EstimatedTokens == 75000
+		})
+
+		assertNoRecycle := func(why string) {
+			t.Helper()
+			g.sync()
+			select {
+			case <-g.drv.newSessions:
+				t.Fatalf("recycled while %s", why)
+			default:
+			}
+		}
+		assertNoRecycle("turn and subagent were active")
+
+		g.settle()
+		assertNoRecycle("subagent was still running")
+
+		g.drv.events <- DriverEvent{
+			Kind:         EventSubagentState,
+			SubagentID:   "sub-1",
+			SubagentInfo: &SubagentRecord{ID: "sub-1", Status: "completed"},
+		}
+		boot := mustReceive(t, g.drv.newSessions, "watermark recycle")
+		if !strings.Contains(boot, "75000") || !strings.Contains(boot, "70000") {
+			t.Errorf("bootstrap = %q, want watermark recycle reason", boot)
+		}
+		eventually(t, "recycle cleared", func() bool {
+			s := g.state()
+			return s.SessionGeneration == 1 && !s.RecyclePending
+		})
+	})
+
+	t.Run("pi does not recycle on watermark", func(t *testing.T) {
+		g := newRig(t, func(c *RunnerConfig) {
+			c.Runtime.Harness = config.SupervisorHarnessPi
+			c.Runtime.TrimHighTokens = 70000
+		})
+		g.prompt()
+		g.settle()
+
+		g.drv.events <- DriverEvent{
+			Kind:    EventContextStats,
+			Context: &ContextMeter{EstimatedTokens: 75000, TrimHighTokens: 70000},
+		}
+		eventually(t, "context stats persisted", func() bool {
+			return g.state().Context.EstimatedTokens == 75000
+		})
+		g.sync()
+		select {
+		case boot := <-g.drv.newSessions:
+			t.Fatalf("pi unexpectedly recycled on context watermark: %q", boot)
+		default:
+		}
+		if s := g.state(); s.RecyclePending {
+			t.Fatalf("pi unexpectedly set RecyclePending (%q)", s.RecycleReason)
+		}
+	})
+}

@@ -24,7 +24,7 @@ The operator uses both. The system depends on these external systems:
 |---|---|---|
 | `bd` and Dolt | Bead tracker and work queue | `internal/beads` (the `bd` CLI), `internal/doltbeads` (SQL) |
 | Git and GitHub | Worktrees, branches, pull requests, CI state, releases | `internal/worktrees`, `internal/forge`, `internal/github`, `internal/update`; on the hub, `internal/hubforge` (REST) and git over HTTPS |
-| Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes | `internal/harness` |
+| Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, and the LLM harness `lotan supervisor run` drives (Agy by default, or Pi) | `internal/harness`; for the supervisor, `internal/supervisorrun` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink | `internal/telemetry`, `internal/journalotel` |
 | HashiCorp Vault | Optional per-lease worker tokens brokered by the hub | `internal/hubvault` |
@@ -111,6 +111,12 @@ which journals the agent's lifetime and forwards signals.
   never disables TLS verification.
 - **Conductor to herdr-core.** `internal/hcrpc` speaks JSON-RPC 2.0 over a
   unix socket for terminal list, start, attach, and kill.
+- **Supervisor to its LLM harness.** `lotan supervisor run` spawns the
+  harness that `[supervisor.runtime] harness` names and drives it over stdio
+  (`internal/supervisorrun`). `agy`, the default, runs `agy acp` and speaks
+  ACP (JSON-RPC 2.0). Its `session/new` call appends a system prompt that
+  names the `lotan-supervisor.md` skill file to follow. `pi` is opt-in and
+  runs `pi --mode rpc`.
 
 ### Trust boundaries
 
