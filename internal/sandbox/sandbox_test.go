@@ -771,6 +771,15 @@ func TestSandboxValidateHost(t *testing.T) {
 		{"proxy-only from config", config.Sandbox{Backend: "bwrap", Network: "proxy-only", Proxy: "https://proxy.example"}, fakeHost("linux", "bwrap"), false},
 		{"command owns its network", config.Sandbox{Backend: "command", Command: []string{"jail"}, Network: "proxy-only"}, fakeHost("linux", "jail"), false},
 		{"credential opt-in", config.Sandbox{Backend: "bwrap", AllowCredentialPaths: []string{"~/.aws"}}, fakeHost("linux", "bwrap"), false},
+		{"isolated on linux with pasta", config.Sandbox{Backend: "bwrap", Network: "isolated"}, fakeHost("linux", "bwrap", "pasta"), false},
+		{"isolated on linux without pasta", config.Sandbox{Backend: "bwrap", Network: "isolated"}, fakeHost("linux", "bwrap"), true},
+		{"isolated auto on linux without pasta", config.Sandbox{Backend: "auto", Network: "isolated"}, fakeHost("linux", "bwrap"), true},
+		{"isolated on macOS sandbox-exec", config.Sandbox{Backend: "sandbox-exec", Network: "isolated"}, fakeHost("darwin", "sandbox-exec"), true},
+		{"isolated auto on macOS", config.Sandbox{Backend: "auto", Network: "isolated"}, fakeHost("darwin", "sandbox-exec"), true},
+		{"isolated on command backend", config.Sandbox{Backend: "command", Command: []string{"jail"}, Network: "isolated"}, fakeHost("linux", "jail"), false},
+		{"allow_host_ports valid", config.Sandbox{Backend: "bwrap", Network: "isolated", AllowHostPorts: []int{4318}}, fakeHost("linux", "bwrap", "pasta"), false},
+		{"allow_host_ports out of range", config.Sandbox{Backend: "bwrap", Network: "isolated", AllowHostPorts: []int{0}}, fakeHost("linux", "bwrap", "pasta"), true},
+		{"allow_host_ports targeting lotan-server", config.Sandbox{Backend: "bwrap", Network: "isolated", AllowHostPorts: []int{7420}}, fakeHost("linux", "bwrap", "pasta"), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -797,5 +806,26 @@ func TestSandboxCommandTemplateSubstitutes(t *testing.T) {
 	want := []string{"jail", "--rw=/wt", "--run", "/run", "/repo", "--", "agent", "{worktree}"}
 	if !slices.Equal(res.Argv, want) {
 		t.Errorf("argv = %v, want %v (the agent argv is not templated)", res.Argv, want)
+	}
+}
+
+func TestSandboxIsolatedFailsClosedOnSeatbeltAndMissingPasta(t *testing.T) {
+	home := fakeHome(t)
+	if _, err := Select(config.Sandbox{Backend: "sandbox-exec", Network: NetworkIsolated}, fakeHost("darwin", "sandbox-exec")); err == nil || !errors.Is(err, errs.ErrConfig) {
+		t.Errorf("Select(sandbox-exec, isolated) = %v, want errs.ErrConfig", err)
+	}
+	if _, err := Select(config.Sandbox{Backend: "bwrap", Network: NetworkIsolated}, fakeHost("linux", "bwrap")); err == nil || !errors.Is(err, errs.ErrConfig) {
+		t.Errorf("Select(bwrap, isolated) without pasta = %v, want errs.ErrConfig", err)
+	}
+	sb := seatbelt{bin: "/fake/bin/sandbox-exec", host: fakeHost("darwin", "sandbox-exec")}
+	if _, err := sb.Wrap([]string{"agent"}, Spec{WorktreeDir: t.TempDir(), HomeDir: home, Network: NetworkIsolated}); err == nil || !errors.Is(err, errs.ErrConfig) {
+		t.Errorf("seatbelt.Wrap(isolated) = %v, want errs.ErrConfig", err)
+	}
+	if _, err := sb.Wrap([]string{"agent"}, Spec{WorktreeDir: t.TempDir(), HomeDir: home, Network: NetworkFull, AllowHostPorts: []int{7420}}); err == nil || !errors.Is(err, errs.ErrConfig) {
+		t.Errorf("seatbelt.Wrap(allow_host_ports=7420) = %v, want errs.ErrConfig", err)
+	}
+	bw := bwrap{bin: "/fake/bin/bwrap", host: fakeHost("linux", "bwrap")}
+	if _, err := bw.Wrap([]string{"agent"}, Spec{WorktreeDir: t.TempDir(), HomeDir: home, Network: NetworkIsolated}); err == nil || !errors.Is(err, errs.ErrConfig) {
+		t.Errorf("bwrap.Wrap(isolated) without pasta = %v, want errs.ErrConfig", err)
 	}
 }

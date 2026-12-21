@@ -58,6 +58,7 @@ const (
 // Network postures, as in [worker.sandbox] network.
 const (
 	NetworkFull      = "full"
+	NetworkIsolated  = "isolated"
 	NetworkNone      = "none"
 	NetworkProxyOnly = "proxy-only"
 )
@@ -114,8 +115,16 @@ type Spec struct {
 	// AllowCredentialPaths re-exposes masked credentials READ-ONLY; never
 	// writable, and never server.token.
 	AllowCredentialPaths []string
-	// Network is "full", "none" or "proxy-only".
+	// Network is "full", "isolated", "none" or "proxy-only".
 	Network string
+	// AllowHostPorts are explicit host-loopback TCP ports bridged into an
+	// isolated network namespace. Never allowed to target the local
+	// lotan-server port.
+	AllowHostPorts []int
+	// TrackerHostPort is the auto-forwarded loopback tracker TCP port (for
+	// example a local Dolt server). Merged with AllowHostPorts under network
+	// "isolated" and never forwarded if it matches the local lotan-server port.
+	TrackerHostPort int
 	// Proxy is [worker.sandbox] proxy; empty falls back to the host's
 	// HTTPS_PROXY/HTTP_PROXY (Host.LookupEnv).
 	Proxy string
@@ -139,10 +148,14 @@ type WrapResult struct {
 	EnvOverrides map[string]string
 	// EnvUnset are variables the caller removes from the child's environment.
 	EnvUnset []string
-	// Cleanup releases what Wrap set up (temp profile, proxy relay). The caller
-	// MUST run it once the process has exited. Never nil when Wrap returns no
-	// error, and safe to call more than once.
+	// Cleanup releases what Wrap set up (temp profile, proxy relay, temp
+	// resolv.conf). The caller MUST run it once the process has exited. Never
+	// nil when Wrap returns no error, and safe to call more than once.
 	Cleanup func()
+	// ProcessGroup is true when the wrapped command runs a supervisor wrapper
+	// (such as pasta wrapping bwrap) that must be launched in its own process
+	// group (Setpgid: true) and signalled via -pgid to reap without orphans.
+	ProcessGroup bool
 }
 
 // Wrapper turns an agent argv into the argv that runs it sandboxed.
@@ -168,13 +181,16 @@ type Host struct {
 	// LookupEnv reads the host environment (os.LookupEnv), for the upstream
 	// proxy fallback.
 	LookupEnv func(key string) (string, bool)
+	// ReadFile reads host files (os.ReadFile), used to inspect /etc/resolv.conf
+	// for loopback nameserver forwarding under network "isolated".
+	ReadFile func(name string) ([]byte, error)
 }
 
 // DefaultHost is the production Host.
 func DefaultHost() Host {
 	return Host{
 		GOOS: runtime.GOOS, LookPath: exec.LookPath, TempDir: os.TempDir(),
-		Executable: os.Executable, LookupEnv: os.LookupEnv,
+		Executable: os.Executable, LookupEnv: os.LookupEnv, ReadFile: os.ReadFile,
 	}
 }
 
@@ -194,6 +210,9 @@ func (h Host) withDefaults() Host {
 	}
 	if h.LookupEnv == nil {
 		h.LookupEnv = d.LookupEnv
+	}
+	if h.ReadFile == nil {
+		h.ReadFile = d.ReadFile
 	}
 	return h
 }
@@ -225,11 +244,19 @@ func Select(cfg config.Sandbox, host Host) (Wrapper, error) {
 		if err != nil {
 			return nil, err
 		}
+		if cfg.Network == NetworkIsolated {
+			return nil, seatbeltIsolatedErr()
+		}
 		return seatbelt{bin: bin, host: host}, nil
 	case BackendBwrap:
 		bin, err := requireBinary(host, "bwrap", backend)
 		if err != nil {
 			return nil, err
+		}
+		if cfg.Network == NetworkIsolated {
+			if _, err := requireBinary(host, "pasta", backend); err != nil {
+				return nil, err
+			}
 		}
 		return bwrap{bin: bin, host: host}, nil
 	case BackendCommand:
@@ -243,8 +270,8 @@ func Select(cfg config.Sandbox, host Host) (Wrapper, error) {
 // ValidateHost checks, without running anything, that cfg can be provided on
 // host: the backend and its binary (Select), the network posture, an upstream
 // proxy for "proxy-only" that is valid and does not target the local
-// shachar-server, and the allow_credential_paths invariants. Backend "none"
-// is always valid.
+// lotan-server, allow_host_ports invariants, and the allow_credential_paths
+// invariants. Backend "none" is always valid.
 func ValidateHost(cfg config.Sandbox, serverAddr, serverTokenFile string, adminTokenFiles []string, homeDir string, host Host) error {
 	host = host.withDefaults()
 	w, err := Select(cfg, host)
@@ -253,6 +280,21 @@ func ValidateHost(cfg config.Sandbox, serverAddr, serverTokenFile string, adminT
 	}
 	if err := requireNetwork(cfg.Network); err != nil {
 		return err
+	}
+	if len(cfg.AllowHostPorts) > 0 {
+		if err := validateHostPorts(cfg.AllowHostPorts, serverAddr); err != nil {
+			return err
+		}
+	}
+	if cfg.Network == NetworkIsolated {
+		switch w.Name() {
+		case BackendSandboxExec:
+			return seatbeltIsolatedErr()
+		case BackendBwrap:
+			if _, err := requireBinary(host, "pasta", BackendBwrap); err != nil {
+				return err
+			}
+		}
 	}
 	// The command backend owns its network posture; there is no relay to feed.
 	if cfg.Network == NetworkProxyOnly && w.Name() != BackendCommand {
@@ -647,10 +689,10 @@ func danglingTarget(p string) (string, bool) {
 
 func requireNetwork(network string) error {
 	switch network {
-	case "", NetworkFull, NetworkNone, NetworkProxyOnly:
+	case "", NetworkFull, NetworkIsolated, NetworkNone, NetworkProxyOnly:
 		return nil
 	}
-	return errs.Configf("[worker.sandbox] network %q is not one of full, none, proxy-only", network)
+	return errs.Configf("[worker.sandbox] network %q is not one of full, isolated, none, proxy-only", network)
 }
 
 // once makes f idempotent.
