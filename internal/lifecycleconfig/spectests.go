@@ -27,14 +27,26 @@ type SpecTests struct {
 
 var specTestsRule = object(map[string]rule{
 	"enabled":    boolValue,
-	"spec_glob":  architecturePath,
-	"test_globs": list(architecturePath),
+	"spec_glob":  specPath,
+	"test_globs": list(specPath),
 	// An empty string clears a lower layer's value for the optional strings.
 	"run_command":        singleLine,
 	"coverage_mode":      oneOf(specCoverageTokens...),
 	"require_every_spec": boolValue,
-	"waiver_file":        optionalRule(architecturePath),
+	"waiver_file":        optionalRule(specPath),
 })
+
+// specPath is architecturePath that also refuses a blank (whitespace-only)
+// string, which would otherwise satisfy a non-empty glob list.
+func specPath(value any, where string) error {
+	if err := architecturePath(value, where); err != nil {
+		return err
+	}
+	if !nonBlank(text(value)) {
+		return fmt.Errorf("%s: must not be blank", where)
+	}
+	return nil
+}
 
 // resolveSpecTests layers the built-in defaults and the present declaration
 // layers (Core -> Global -> Repo -> HomeLocal), each field keeping the source

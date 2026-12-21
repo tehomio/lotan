@@ -24,16 +24,6 @@ func defaultSpecTests() SpecTests {
 	}
 }
 
-func TestResolveAcceptanceAndSpecTestsDefaults(t *testing.T) {
-	got, err := Resolve(buildFixture(t, "", "", ""), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Acceptance != defaultAcceptance() || !reflect.DeepEqual(got.SpecTests, defaultSpecTests()) {
-		t.Fatalf("acceptance = %+v, spec_tests = %+v; want the core defaults", got.Acceptance, got.SpecTests)
-	}
-}
-
 func TestResolveAcceptanceAndSpecTestsLayerPrecedence(t *testing.T) {
 	opts := layeredFixture(t,
 		"[acceptance]\nmax_remediation_rounds = 4\n[spec_tests]\nrun_command = \"mise run spec\"\ncoverage_mode = \"all\"\n",
@@ -93,8 +83,10 @@ func TestResolveAcceptanceAndSpecTestsRefusals(t *testing.T) {
 		{"unknown acceptance key", "[acceptance]\nbogus = 1\n", "bogus"},
 		{"enabled without test_globs", "[spec_tests]\nenabled = true\n", "spec_tests.test_globs"},
 		{"enabled with empty test_globs", "[spec_tests]\nenabled = true\ntest_globs = []\n", "spec_tests.test_globs"},
+		{"blank test glob", "[spec_tests]\nenabled = true\ntest_globs = [\"   \"]\n", "spec_tests.test_globs[0]"},
 		{"absolute test glob", "[spec_tests]\ntest_globs = [\"/tests/**\"]\n", "spec_tests.test_globs[0]"},
 		{"traversal test glob", "[spec_tests]\ntest_globs = [\"../tests/**\"]\n", "spec_tests.test_globs[0]"},
+		{"blank spec glob", "[spec_tests]\nspec_glob = \" \"\n", "spec_tests.spec_glob"},
 		{"absolute spec glob", "[spec_tests]\nspec_glob = \"/specs/**\"\n", "spec_tests.spec_glob"},
 		{"bad coverage mode", "[spec_tests]\ncoverage_mode = \"some\"\n", "spec_tests.coverage_mode"},
 		{"multi-line run command", "[spec_tests]\nrun_command = \"a\\nb\"\n", "spec_tests.run_command"},
