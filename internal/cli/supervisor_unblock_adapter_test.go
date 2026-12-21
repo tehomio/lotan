@@ -194,6 +194,43 @@ func TestUnblockAdapterUnreadableTrackerKeepsPanesAndExhaustions(t *testing.T) {
 	}
 }
 
+func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
+	board := unblockBoard()
+	board.Focuses = []model.Focus{{Epic: "ep-wedged"}, {Epic: "ep-active"}}
+	bd := &beads.Fake{
+		Statuses: map[string]string{"w-1": beads.StatusBlocked},
+		Records: map[string]beads.Record{
+			"ep-wedged": beads.Bead("ep-wedged", "Wedged epic", beads.WithField("issue_type", "epic")),
+			"ep-active": beads.Bead("ep-active", "Active epic", beads.WithField("issue_type", "epic")),
+		},
+		ChildrenByParent: map[string][]beads.Record{
+			"ep-wedged": {
+				beads.Bead("w-1", "blocked pre-merge", beads.WithStatus(beads.StatusBlocked), beads.WithLabels([]string{"needs-human"})),
+				beads.Bead("w-2", "withheld post-merge", beads.WithLabels([]string{"post-merge"})),
+			},
+			"ep-active": {
+				beads.Bead("a-1", "workable child"),
+			},
+		},
+	}
+	src := localUnblock(board, nil, bd)
+	clients, err := src.Clients(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clients) != 1 {
+		t.Fatalf("clients = %d, want 1", len(clients))
+	}
+	wedged := clients[0].WedgedEpics
+	if len(wedged) != 1 {
+		t.Fatalf("wedged = %+v, want 1 wedged epic", wedged)
+	}
+	w := wedged[0]
+	if w.Epic != "ep-wedged" || !slices.Equal(w.Blocked, []string{"w-1"}) || !slices.Equal(w.NeedsHuman, []string{"w-1"}) || w.Reason == "" {
+		t.Errorf("wedged[0] = %+v, want ep-wedged with blocked=[w-1], needs_human=[w-1], and non-empty reason", w)
+	}
+}
+
 func remoteHub(t *testing.T, state *hubpb.RepoState) *hubAPIClient {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

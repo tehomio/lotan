@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
 )
 
@@ -26,6 +27,7 @@ const (
 	DefaultDBDSN            = "~/" + fspath.AppDirName + "/hub.sqlite"
 	DefaultLeaseTTL         = 5 * time.Minute
 	DefaultDispatchInterval = 5 * time.Second
+	DefaultCloseoutInterval = hubcloseout.DefaultInterval
 	DefaultWorkspaceDir     = "~/" + fspath.AppDirName + "/hub-workspaces"
 )
 
@@ -36,6 +38,7 @@ const (
 	envDBDSN            serverEnv = "LOTAN_SERVER_DB_DSN"
 	envLeaseTTL         serverEnv = "LOTAN_SERVER_LEASE_TTL"
 	envDispatchInterval serverEnv = "LOTAN_SERVER_DISPATCH_INTERVAL"
+	envCloseoutInterval serverEnv = "LOTAN_SERVER_CLOSEOUT_INTERVAL"
 	envStrictWorkerAuth serverEnv = "LOTAN_SERVER_STRICT_WORKER_AUTH"
 	envAuthConfig       serverEnv = "LOTAN_SERVER_AUTH_CONFIG"
 	envReposConfig      serverEnv = "LOTAN_SERVER_REPOS_CONFIG"
@@ -79,6 +82,7 @@ type ServeFlags struct {
 	dbDSN            *string
 	leaseTTL         *string
 	dispatchInterval *string
+	closeoutInterval *string
 	strictWorkerAuth *bool
 	authConfig       *string
 	reposConfig      *string
@@ -109,6 +113,7 @@ type ServeConfig struct {
 	DBDSN            string
 	LeaseTTL         time.Duration
 	DispatchInterval time.Duration
+	CloseoutInterval time.Duration
 	StrictWorkerAuth bool
 	AuthConfig       string
 	ReposConfig      string
@@ -133,6 +138,7 @@ func BindServeFlags(fs *pflag.FlagSet) *ServeFlags {
 	f.dbDSN = fs.String("db-dsn", envString(envDBDSN, DefaultDBDSN), "hub store DSN (SQLite file path, or a postgres:// URL)")
 	f.leaseTTL = fs.String("lease-ttl", f.envDurationString(envLeaseTTL, DefaultLeaseTTL), "lease time-to-live without renewal (positive duration)")
 	f.dispatchInterval = fs.String("dispatch-interval", f.envDurationString(envDispatchInterval, DefaultDispatchInterval), "how often queued beads are dispatched to workers (positive duration)")
+	f.closeoutInterval = fs.String("closeout-interval", f.envDurationString(envCloseoutInterval, DefaultCloseoutInterval), "how often the server-side epic closeout pass runs (positive duration)")
 	f.strictWorkerAuth = fs.Bool("strict-worker-auth", f.envBool(envStrictWorkerAuth), "refuse the admin --token-file as a worker credential; require per-worker tokens")
 	f.authConfig = fs.String("auth-config", envString(envAuthConfig, ""), "declarative worker-token file synced on startup")
 	f.reposConfig = fs.String("repos-config", envString(envReposConfig, ""), "declarative repository mapping file")
@@ -263,6 +269,10 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 	if err != nil {
 		return ServeConfig{}, err
 	}
+	closeoutInterval, err := parsePositiveDuration("--closeout-interval", *f.closeoutInterval)
+	if err != nil {
+		return ServeConfig{}, err
+	}
 	driver, dsn, err := resolveStore(f.fs, *f.dbDriver, *f.dbDSN)
 	if err != nil {
 		return ServeConfig{}, err
@@ -280,6 +290,7 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 		DBDSN:            dsn,
 		LeaseTTL:         leaseTTL,
 		DispatchInterval: dispatch,
+		CloseoutInterval: closeoutInterval,
 		StrictWorkerAuth: *f.strictWorkerAuth,
 		AuthConfig:       *f.authConfig,
 		ReposConfig:      *f.reposConfig,

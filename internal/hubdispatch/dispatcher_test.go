@@ -10,6 +10,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/model"
 )
 
 func linux() *hubpb.WorkerCapabilities {
@@ -419,6 +420,85 @@ func TestHostLabelsPinABeadToNamedWorkerHosts(t *testing.T) {
 			}
 			if len(got) != 1 || !slices.Contains(tc.want, got[0]) {
 				t.Fatalf("leased to %v, want one of %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPostMergeWithheldUntilCloseoutPostMergeThenTargetsDefaultBranch(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		defaultBranch string
+		wantTarget    string
+	}{
+		{"repo default branch unset falls back to main", "", "main"},
+		{"repo custom default branch honored", "trunk", "trunk"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, DefaultReposConfig())
+			pre := beads.Bead("e-pre", "pre-merge work")
+			pm := beads.Bead("e-pm", "post-merge deploy", beads.WithLabels([]string{"post-merge"}))
+			dep := beads.Bead("e-dep", "blocked by post-merge", beads.WithField("dependencies", []beads.Dependency{
+				{IssueID: "e-dep", DependsOnID: "e-pm", Type: beads.BlockingDependency},
+			}))
+			after := beads.Bead("e-after", "added after integration")
+			h.tracker.ChildrenByParent["epic-1"] = []beads.Record{pre, pm, dep}
+			ready(h, pre, pm, dep)
+			h.repoWithDrains(hubstore.Drain{BeadID: "epic-1", Kind: "epic"})
+			if tc.defaultBranch != "" {
+				repo, err := h.store.GetRepo(h.ctx, testRepo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo.DefaultBranch = tc.defaultBranch
+				if err := h.store.UpsertRepo(h.ctx, repo); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.connect("w", 4, linux())
+
+			// Before CloseoutPostMerge: only pre-merge child is leased, with
+			// empty TargetBranch; post-merge child and its dependent are withheld.
+			h.tick()
+			got := h.leases("w")
+			if len(got) != 1 || got[0].GetBeadId() != "e-pre" || got[0].GetDrainEpic() != "epic-1" || got[0].GetTargetBranch() != "" {
+				t.Fatalf("pre-merge leases = %v, want only e-pre on epic-1 with empty target_branch", got)
+			}
+
+			// Even with pre-merge closed and closeout in pr-open, post-merge
+			// remains withheld (Integrated is gated strictly on CloseoutPostMerge).
+			h.tracker.Statuses["e-pre"] = beads.StatusClosed
+			h.tracker.ReadyBeads = []beads.Record{pm, dep}
+			if err := h.store.SetDrainCloseout(h.ctx, testRepo, "epic-1", &model.EpicCloseout{
+				Epic: "epic-1", Stage: model.CloseoutPROpen, PRNumber: 7,
+			}, 0); err != nil {
+				t.Fatal(err)
+			}
+			h.tick()
+			if got := h.leases("w"); len(got) != 0 {
+				t.Fatalf("leases during pr-open = %v, want none while not yet post-merge", got)
+			}
+
+			// Once CloseoutPostMerge is persisted, post-merge beads and any
+			// post-integration additions dispatch targeting defaultBranch while
+			// preserving DrainEpic.
+			h.tracker.ChildrenByParent["epic-1"] = append(h.tracker.ChildrenByParent["epic-1"], after)
+			h.tracker.ReadyBeads = []beads.Record{pm, dep, after}
+			if err := h.store.SetDrainCloseout(h.ctx, testRepo, "epic-1", &model.EpicCloseout{
+				Epic: "epic-1", Stage: model.CloseoutPostMerge, PRNumber: 7,
+			}, 0); err != nil {
+				t.Fatal(err)
+			}
+			h.tick()
+			got = h.leases("w")
+			if len(got) != 3 {
+				t.Fatalf("post-merge leases = %v, want all 3 remaining beads", got)
+			}
+			for _, l := range got {
+				if l.GetTargetBranch() != tc.wantTarget || l.GetDrainEpic() != "epic-1" {
+					t.Errorf("lease %s: target_branch=%q drain_epic=%q, want %q / %q",
+						l.GetBeadId(), l.GetTargetBranch(), l.GetDrainEpic(), tc.wantTarget, "epic-1")
+				}
 			}
 		})
 	}

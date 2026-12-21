@@ -366,11 +366,27 @@ func (r *drainResolver) keepDrain(drain model.Focus, record beads.Record, member
 		Members: focusMemberSet(drain.Epic, members),
 		Allowed: stringSet(drain.Allowed),
 	}
+	r.addPostMerge(&scope, members)
 	payload := focusReportPayload(drain, record, len(members))
 	payload["active"] = activeRuns(r.full, scope.Members)
 	r.addCloseout(payload, drain.Epic)
 	r.report.Focuses = append(r.report.Focuses, payload)
 	return scope
+}
+
+// addPostMerge sets scope's two-phase closeout fields from the drain epic's
+// subtree: PostMerge is its post-merge set (withheld until integration), and
+// Integrated is true once its closeout is durably in model.CloseoutPostMerge
+// (on the board, or moved there by this tick's close pass), so every bead the
+// drain admits from then on branches from and targets [worktree] base_ref.
+func (r *drainResolver) addPostMerge(scope *selection.FocusScope, subtree []beads.Record) {
+	scope.PostMerge = selection.PostMergeSet(scope.Epic, subtree)
+	if c, ok := r.full.EpicCloseouts[scope.Epic]; ok && c.Stage == model.CloseoutPostMerge {
+		scope.Integrated = true
+	}
+	if _, ok := r.closes.integrated[scope.Epic]; ok {
+		scope.Integrated = true
+	}
 }
 
 // addCloseout adds "closeout" to a drain's report entry while the drain
@@ -428,6 +444,7 @@ func (r *drainResolver) ceilingDrainScope(
 		return selection.FocusScope{}, nil, false, r.s.endFocus(drain, reason, extra, r.ended)
 	}
 	scope := selection.CeilingScope(drain.Epic, ceiling, plan, subtree, stringSet(drain.Allowed))
+	r.addPostMerge(&scope, subtree)
 	payload := focusReportPayload(drain, record, len(plan.Within)+len(plan.PulledIn))
 	payload["above_ceiling"] = plan.AboveCeiling
 	payload["pulled_in"] = pulledInPayload(plan, unfinished)

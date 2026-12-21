@@ -360,7 +360,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		srvOpts.Closeout = prCloseout
 	}
 	srv = hubserver.New(srvOpts)
-	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, log)
+	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, cfg.CloseoutInterval, log)
 	if supCfg != nil || forgeClient != nil {
 		if host, err = supervisorHost(effectiveSup, supervisorHostDeps{
 			Forge:      forgeClient,
@@ -407,7 +407,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 // means none is configured),
 // and the built-in and user-global release policy (the hub holds no checkout,
 // so a repository's own files are never read).
-func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, forgeClient *hubforge.Client, log *slog.Logger) *hubcloseout.Runner {
+func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, forgeClient *hubforge.Client, interval time.Duration, log *slog.Logger) *hubcloseout.Runner {
 	globalDir := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		globalDir = filepath.Join(home, fspath.AppDirName)
@@ -437,6 +437,7 @@ func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdi
 			return nil
 		},
 		Publisher: pub,
+		Interval:  interval,
 		Log:       log,
 	})
 }

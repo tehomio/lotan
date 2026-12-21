@@ -44,12 +44,7 @@ func archiveTitle(change, id string) string {
 // against the drain's closeout failures, as a failed close does.
 func (d *drainPass) archiveCloseout(rec beads.Record) error {
 	id := rec.ID
-	children, err := d.bc.Children(id)
-	if err != nil {
-		d.r.o.Log.Warn("hub epic closeout: cannot re-read children", "epic", id, "err", err)
-		return nil
-	}
-	if len(children) > 0 {
+	if ready, _ := d.preMergeReady(rec); !ready {
 		return nil
 	}
 	change, ok := closeout.OpenSpecChangeOf(rec)

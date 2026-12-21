@@ -9,6 +9,7 @@ package drainstatus
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/selection"
 )
 
 // Schema is the value of Report.Schema, the version of the JSON document.
@@ -60,6 +62,15 @@ type Entry struct {
 	// Closeout is the epic's closeout in flight; nil (and omitted from JSON)
 	// when none, so a drain without one renders exactly as before.
 	Closeout *Closeout `json:"closeout,omitempty"`
+	// PostMerge names unfinished scope beads in selection.PostMergeSet; omitted
+	// when empty so drains without post-merge work render unchanged.
+	PostMerge []string `json:"post_merge,omitempty"`
+	// Wedged reports an unfinished epic drain with zero non-withheld workable
+	// beads, zero in_progress scope beads, and no actively progressing closeout.
+	Wedged bool `json:"wedged,omitempty"`
+	// WedgedReason is a deterministic one-line summary of what holds a wedged
+	// drain; omitted when not wedged.
+	WedgedReason string `json:"wedged_reason,omitempty"`
 }
 
 // Closeout is the surfaced part of an epic's closeout in flight: its
@@ -257,12 +268,20 @@ func measureEpic(entry *Entry, tree []beads.Record, client beads.Client) error {
 	}
 
 	scope, unfinishedBeads := classifyScope(entry, all)
-	tallyScope(entry, scope, statusOf)
+	postMerge := selection.PostMergeSet(entry.ID, all)
+	inProgress := tallyScope(entry, scope, postMerge, statusOf)
 	entry.Blocked = sortedIDs(entry.Blocked)
 	entry.NeedsHuman = sortedIDs(entry.NeedsHuman)
 	entry.NoAuto = sortedIDs(entry.NoAuto)
+	if len(entry.PostMerge) > 0 {
+		entry.PostMerge = sortedIDs(entry.PostMerge)
+	}
 	entry.PulledIn = pulledInIDs(scope, unfinishedBeads)
 	entry.Outside = unfinishedBlockers(shown)
+	if entry.Total > entry.Closed && entry.Workable == 0 && inProgress == 0 && closeoutNotProgressing(entry.Closeout) {
+		entry.Wedged = true
+		entry.WedgedReason = wedgedReason(*entry)
+	}
 	return nil
 }
 
@@ -322,16 +341,28 @@ func classifyScope(entry *Entry, all []beads.Record) ([]beads.Record, map[string
 }
 
 // tallyScope counts each scope bead into entry's totals and its blocked,
-// needs-human and no-auto lists.
-func tallyScope(entry *Entry, scope []beads.Record, statusOf func(string) string) {
+// needs-human, no-auto and post-merge lists, and returns the count of
+// in_progress scope beads. Unfinished PostMergeSet beads are withheld from
+// Workable until the epic enters CloseoutPostMerge.
+func tallyScope(entry *Entry, scope []beads.Record, postMerge map[string]struct{}, statusOf func(string) string) int {
+	integrated := entry.Closeout != nil && entry.Closeout.Stage == string(model.CloseoutPostMerge)
+	inProgress := 0
 	for _, rec := range scope {
 		entry.Total++
 		if rec.Status == beads.StatusClosed {
 			entry.Closed++
 			continue
 		}
-		if rec.Status == beads.StatusOpen && blockersClosed(rec, statusOf) {
+		_, isPostMerge := postMerge[rec.ID]
+		if isPostMerge {
+			entry.PostMerge = append(entry.PostMerge, rec.ID)
+		}
+		withheld := isPostMerge && !integrated
+		if rec.Status == beads.StatusOpen && blockersClosed(rec, statusOf) && !withheld {
 			entry.Workable++
+		}
+		if rec.Status == beads.StatusInProgress {
+			inProgress++
 		}
 		if rec.Status == beads.StatusBlocked {
 			entry.Blocked = append(entry.Blocked, rec.ID)
@@ -343,6 +374,48 @@ func tallyScope(entry *Entry, scope []beads.Record, statusOf func(string) string
 			entry.NoAuto = append(entry.NoAuto, rec.ID)
 		}
 	}
+	return inProgress
+}
+
+// closeoutNotProgressing reports whether an epic's closeout is not actively
+// moving forward on its own (absent, release-failed, or post-merge).
+func closeoutNotProgressing(c *Closeout) bool {
+	if c == nil {
+		return true
+	}
+	return c.Stage == string(model.CloseoutReleaseFailed) || c.Stage == string(model.CloseoutPostMerge)
+}
+
+// wedgedReason builds a deterministic one-line summary of the held beads on a
+// wedged epic drain.
+func wedgedReason(e Entry) string {
+	var parts []string
+	if len(e.Blocked) > 0 {
+		parts = append(parts, "blocked: "+strings.Join(e.Blocked, ", "))
+	}
+	if len(e.NeedsHuman) > 0 {
+		parts = append(parts, "needs-human: "+strings.Join(e.NeedsHuman, ", "))
+	}
+	if len(e.NoAuto) > 0 {
+		parts = append(parts, "no-auto: "+strings.Join(e.NoAuto, ", "))
+	}
+	if len(e.PostMerge) > 0 {
+		parts = append(parts, "post-merge: "+strings.Join(e.PostMerge, ", "))
+	}
+	if len(e.Outside) > 0 {
+		outIDs := make([]string, len(e.Outside))
+		for i, o := range e.Outside {
+			outIDs[i] = o.ID
+		}
+		parts = append(parts, "outside: "+strings.Join(outIDs, ", "))
+	}
+	if len(e.PulledIn) > 0 {
+		parts = append(parts, "pulled-in: "+strings.Join(e.PulledIn, ", "))
+	}
+	if len(parts) == 0 {
+		return "0 workable, 0 in_progress; remaining beads held"
+	}
+	return fmt.Sprintf("0 workable, 0 in_progress; remaining beads held (%s)", strings.Join(parts, "; "))
 }
 
 // pulledInIDs returns the unfinished beads that unfinished scope beads

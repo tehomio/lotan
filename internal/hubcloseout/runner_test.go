@@ -546,3 +546,146 @@ func TestLandedEpicFailedArchiveCountsAsACloseoutFailure(t *testing.T) {
 			d.CloseoutFails, d.Closeout, h.forge.Created)
 	}
 }
+
+func TestTwoPhasePostMergeCloseoutIntegrationAndFinalClose(t *testing.T) {
+	h := newHub(t)
+	// Replace the default child with an unlabelled sub-epic holding a
+	// post-merge bead and its transitive blocks dependent.
+	const (
+		subEpic = "lot-1.sub"
+		pmBead  = "lot-1.pm"
+		depBead = "lot-1.dep"
+	)
+	h.beads.ChildrenByParent[epic] = []beads.Record{
+		beads.Bead(subEpic, "Post-merge sub-epic", beads.WithField("issue_type", selection.EpicIssueType)),
+	}
+	h.beads.ChildrenByParent[subEpic] = []beads.Record{
+		beads.Bead(pmBead, "Post-merge deploy", beads.WithLabels([]string{"post-merge"})),
+		beads.Bead(depBead, "Digest pin", beads.WithField("dependencies", []beads.Dependency{
+			{IssueID: depBead, DependsOnID: pmBead, Type: beads.BlockingDependency},
+		})),
+	}
+
+	// Pass 1: all pre-merge work is closed (only PostMergeSet descendants
+	// remain under the unlabelled sub-epic), so the hub opens the integration
+	// PR without closing either epic.
+	h.tick()
+	if len(h.forge.Created) != 1 || h.forge.Created[0].Head != branch || h.forge.Created[0].Base != "main" {
+		t.Fatalf("created PRs = %+v, want one %s -> main", h.forge.Created, branch)
+	}
+	if len(h.beads.Closed) != 0 {
+		t.Fatalf("closed = %v, want none while integration and post-merge work remain", h.beads.Closed)
+	}
+	if c := h.drain().Closeout; c == nil || c.Stage != model.CloseoutPROpen || c.PRNumber != 1 {
+		t.Fatalf("persisted closeout = %+v, want pr-open #1", c)
+	}
+
+	// Pass 2: PR #1 merges (retaining epic/<id> on origin, as squash-merge
+	// without branch deletion does) and release workflow confirms. Closeout
+	// transitions to CloseoutPostMerge carrying integration facts; epic and
+	// drain stay open.
+	h.release.Value = "workflow"
+	h.release.Workflows.Value = []string{"ci"}
+	h.release.TimeoutMinutes.Value = 30
+	sha := h.merge()
+	pr := model.NewPullRequest(1)
+	pr.State, pr.MergeSHA, pr.URL = model.PrMerged, sha, "https://example/pr/1"
+	h.forge.ByBranch[branch] = pr
+	h.forge.RunsBySHA = map[string][]github.WorkflowRun{
+		sha: {{DatabaseID: 11, WorkflowName: "ci", Status: "completed", Conclusion: "success"}},
+	}
+	h.tick()
+
+	c := h.drain().Closeout
+	if c == nil || c.Stage != model.CloseoutPostMerge || c.PRNumber != 1 || c.PRURL != pr.URL ||
+		c.MergeSHA != sha || c.ReleaseMode != "workflow" || !strings.Contains(c.Detail, "2 post-merge") {
+		t.Fatalf("persisted closeout = %+v, want post-merge with facts and 2 remaining", c)
+	}
+	if len(h.beads.Closed) != 0 {
+		t.Fatalf("closed = %v, want none while post-merge beads remain", h.beads.Closed)
+	}
+
+	// Pass 3 (after restart): retained remote branch must not open a duplicate PR.
+	h.tick()
+	if len(h.forge.Created) != 1 {
+		t.Fatalf("created PRs after post-merge pass = %+v, want no duplicate PR", h.forge.Created)
+	}
+	if got := h.drain().Closeout; got == nil || got.Stage != model.CloseoutPostMerge {
+		t.Fatalf("closeout = %+v, want post-merge preserved", got)
+	}
+
+	// Pass 4: post-merge beads close; hub closes sub-epic and epic bottom-up
+	// and removes the drain without opening another PR.
+	h.beads.Statuses[pmBead] = beads.StatusClosed
+	h.beads.Statuses[depBead] = beads.StatusClosed
+	h.tick()
+	if !slices.Equal(h.beads.Closed, []string{subEpic, epic}) {
+		t.Fatalf("closed = %v, want [%s %s]", h.beads.Closed, subEpic, epic)
+	}
+	if len(h.forge.Created) != 1 {
+		t.Fatalf("created PRs = %+v, want no extra PR on final close", h.forge.Created)
+	}
+	if ds, err := h.store.ListDrains(context.Background(), repoID); err != nil || len(ds) != 0 {
+		t.Fatalf("drains = %v, %v; want finished drain removed", ds, err)
+	}
+}
+
+func TestPostMergeFastPathWithoutEpicBranchTransitionsToPostMerge(t *testing.T) {
+	h := landedHub(t)
+	// Remove the active OpenSpec reference so nothing blocks the fast-path.
+	h.beads.ChildrenByParent[""] = []beads.Record{
+		beads.Bead(epic, "Epic", beads.WithField("issue_type", selection.EpicIssueType)),
+	}
+	h.beads.ChildrenByParent[epic] = []beads.Record{
+		beads.Bead("lot-1.pm", "Post-merge only", beads.WithLabels([]string{"phase:post-merge"})),
+	}
+
+	h.tick()
+
+	if len(h.forge.Created) != 0 {
+		t.Fatalf("created PRs = %+v, want none on fast-path", h.forge.Created)
+	}
+	c := h.drain().Closeout
+	if c == nil || c.Stage != model.CloseoutPostMerge || !strings.Contains(c.Detail, "1 post-merge") {
+		t.Fatalf("persisted closeout = %+v, want post-merge with 1 remaining", c)
+	}
+	if slices.Contains(h.beads.Closed, epic) {
+		t.Fatal("epic closed while post-merge child remains")
+	}
+}
+
+func TestLandedEpicWithPostMergeChildGetsArchivePRThenEntersPostMerge(t *testing.T) {
+	h := landedHub(t)
+	h.beads.ChildrenByParent[epic] = []beads.Record{
+		beads.Bead("lot-1.pm", "Post-merge work", beads.WithLabels([]string{"post-merge"})),
+	}
+
+	// Pass 1: epic/<id> already landed without archiving OpenSpec, and only
+	// a post-merge child remains -> hub opens the archive-only PR.
+	h.tick()
+	if len(h.forge.Created) != 1 || h.forge.Created[0].Head != archiveHead {
+		t.Fatalf("created PRs = %+v, want one archive PR on %s", h.forge.Created, archiveHead)
+	}
+	if c := h.drain().Closeout; c == nil || c.Stage != model.CloseoutPROpen || c.Head != archiveHead {
+		t.Fatalf("persisted closeout = %+v, want pr-open on %s", c, archiveHead)
+	}
+
+	// Pass 2: archive PR merges -> transitions to CloseoutPostMerge without
+	// closing the epic while lot-1.pm remains open.
+	git(t, h.work, "fetch", "origin")
+	git(t, h.work, "checkout", "main")
+	git(t, h.work, "merge", "--no-ff", "-m", "Merge archive", "origin/"+archiveHead)
+	git(t, h.work, "push", "origin", "main")
+	merged := model.NewPullRequest(1)
+	merged.State, merged.MergeSHA = model.PrMerged, git(t, h.work, "rev-parse", "HEAD")
+	h.forge.ByBranch[archiveHead] = merged
+	h.tick()
+
+	c := h.drain().Closeout
+	if c == nil || c.Stage != model.CloseoutPostMerge || c.PRNumber != 1 || c.MergeSHA != merged.MergeSHA {
+		t.Fatalf("persisted closeout = %+v, want post-merge after archive PR", c)
+	}
+	if slices.Contains(h.beads.Closed, epic) {
+		t.Fatal("epic closed while post-merge child remains")
+	}
+}

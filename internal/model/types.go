@@ -299,11 +299,14 @@ type CloseoutStage string
 
 // The closeout stages, in the order a closeout normally advances through them;
 // CloseoutReleaseFailed can interrupt any release stage and recovers on its own.
+// CloseoutPostMerge is entered when integration and release succeed while
+// post-merge children remain open under the epic.
 const (
 	CloseoutPROpen            CloseoutStage = "pr-open"
 	CloseoutAwaitingReleasePR CloseoutStage = "awaiting-release-pr"
 	CloseoutAwaitingRelease   CloseoutStage = "awaiting-release"
 	CloseoutReleaseFailed     CloseoutStage = "release-failed"
+	CloseoutPostMerge         CloseoutStage = "post-merge"
 )
 
 // EpicCloseout is ONE epic's closeout in flight (RunState.EpicCloseouts and

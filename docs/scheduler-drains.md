@@ -153,6 +153,42 @@ the base its `run.worktree_ready` recorded, so an epic child moves with
 `origin/epic/<id>` and not `origin/main`; see
 [`scheduler-checkout-refresh.md`](./scheduler-checkout-refresh.md).
 
+### Post-merge children
+
+Some work under an epic can only run once `epic/<id>` is on the default
+branch: a new default-branch CI workflow, an `@refs/heads/main` OIDC rule, a
+Flux/Argo `main` sync, or a digest pin of an artifact `main` builds. Label such
+a child (or a sub-epic holding it) `post-merge` (or `phase:post-merge`,
+case-insensitive). An epic's **post-merge set** is every unfinished bead in its
+subtree that carries the label, every unfinished descendant of a labelled
+sub-epic, and, to a fixed point, every unfinished bead in the subtree blocked
+(`blocks`) by a bead already in the set, read from both the `bd list` and the
+`bd show` dependency shapes.
+
+The epic's drain withholds its post-merge set with the reason `waiting for epic
+integration merge before post-merge work` until the epic's closeout reaches the
+durable stage `post-merge`. The withheld beads do not hold back integration:
+once every other bead in the subtree is closed (an unlabelled sub-epic left
+with only post-merge descendants counts as done, though it stays open), the
+close gate below runs for the epic. After the integration pull request merges,
+the release is confirmed and the OpenSpec guard passes (or at once when no
+`epic/<id>` exists on the remote), the closeout moves to stage `post-merge`
+instead of closing the epic. It keeps the pull request number and URL, the
+merge commit, the release mode and tag, and its detail reads `integration
+landed; N post-merge bead(s) remaining`. The epic and its drain stay open.
+
+From then on, every remaining or newly filed child of the epic branches from
+and targets `[worktree] base_ref` instead of `epic/<id>`, and no integration
+branch is created again. The standalone scheduler cuts the worktree off
+`[worktree] base_ref` and the pane's `LOTAN_PR_BASE_BRANCH` names the default
+branch. The Hub leases the bead with `target_branch` set to the repository's
+default branch (`main` when unset), keeping `drain_epic`. The gate never opens
+a second integration pull request from a `post-merge` closeout, even when the
+squash-merged `epic/<id>` was not deleted on the remote. When the last child
+closes, the epic closes with the saved pull request, merge commit and release
+tag on `epic.closed`, its closeout is cleared (reason `closed`) and the drain
+ends.
+
 ### Closing a finished epic
 
 Every epic close, in a drain or from the backlog, passes a closeout gate. Once
@@ -171,6 +207,9 @@ an epic's children are all closed, the scheduler asks the remote for
   (`feat > fix > hotfix > perf > refactor > build > ci > test > docs > chore`,
   `feat` when none is recognized), with `!` after the scope when any commit is
   breaking;
+- a closeout already at stage `post-merge`: it passes at once with the facts
+  it saved, and the remote and the forge are not asked (see
+  [Post-merge children](#post-merge-children));
 - a pull request closed without merging while work is still ahead: stage
   `release-failed` naming it. No duplicate pull request is opened;
 - a merged pull request (its head is the branch tip, or nothing is ahead, or
@@ -231,6 +270,10 @@ integration-pull-request, release and OpenSpec-guard stages. The Hub keeps its
 bare blobless mirrors under `--workspace-dir` and stores the drain epic's
 closeout and consecutive failed-close count in `hub_drains`; a nested epic's
 closeout is not persisted there, so its release timeout restarts each pass.
+The Hub's closeout pass runs every `--closeout-interval`
+(`LOTAN_SERVER_CLOSEOUT_INTERVAL`, default `30s`), and the drain's `post-merge`
+stage is what lets its dispatcher lease post-merge beads against the default
+branch: it never infers integration from the tracker alone.
 
 The Hub also closes out a drain epic whose `epic/<id>` already landed (it is
 gone, or nothing is ahead of the default branch) while its OpenSpec change is
@@ -393,6 +436,7 @@ drain 1. tevel-aaa [epic] P0 ceiling P1 — Ship the thing
   blocked: tevel-aaa.3, tevel-aaa.4
   needs-human: tevel-aaa.5
   no-auto: tevel-aaa.6, tevel-aaa.7
+  post-merge: tevel-aaa.9
   pulled in above ceiling: tevel-aaa.8
   blocked from outside: tevel-ext.1 (in_progress, P2), tevel-ext.2 (open, P0)
   note: release train
@@ -402,13 +446,35 @@ drain 3. tevel-ccc [epic] P2 ceiling none — Quiet epic
   0/3 closed, 3 workable
 ```
 
-The `blocked`, `needs-human`, `no-auto`, `pulled in above ceiling`,
-`blocked from outside` and `note` lines appear only when non-empty; `, done` ends
+The `blocked`, `needs-human`, `no-auto`, `post-merge`, `pulled in above ceiling`,
+`blocked from outside`, `wedged` and `note` lines appear only when non-empty; `, done` ends
 the second line once every bead in scope is closed (never while a closeout is
 in flight: see [Closing a finished epic](#closing-a-finished-epic)). A closeout
 in flight adds a `closeout:` line after the counts, for example
-`closeout: awaiting-release (PR #45 <url>, release run <url>)`. With an empty
-list the report is the single line `no drain is active`.
+`closeout: awaiting-release (PR #45 <url>, release run <url>)`. A `post-merge:`
+line lists the drain's unfinished post-merge set (see
+[Post-merge children](#post-merge-children)); like any closeout, the stage
+`post-merge` keeps `, done` off. With an empty list the report is the
+single line `no drain is active`.
+
+A **wedged** epic drain is one that cannot move by itself: it is not done, no
+bead in scope is workable (a post-merge bead still withheld does not count),
+none is `in_progress`, and no closeout is progressing (none, `release-failed`
+or `post-merge`), yet unfinished beads remain. Such a drain adds a
+`wedged: <reason>` line naming what holds it, for example
+`wedged: 0 workable, 0 in_progress; remaining beads held (blocked: tevel-aaa.3;
+needs-human: tevel-aaa.5)`. The supervisor's `unblock` flow raises one
+deduplicated `escalate` wake of kind `epic-wedged` per wedged epic
+(`unblock|epic-wedged|<client_id>|<epic>`).
+
+A run whose bead a worker sets to `bd` status `blocked` without calling
+`lotan blocked` is parked on the next tick: the scheduler journals
+`run.blocked` with reason `bd status is blocked`, the park phase culls its pane
+and the slot is free for other work. The bead's `blocked` status is left as it
+is. When `bd` later shows it workable with no open `blocks` dependency, the
+scheduler journals `run.unblocked` and the run can resume. A block with any
+other reason (from `lotan blocked --reason`) stays until it is cleared
+explicitly. See [Blocked runs](scheduler-input-failures-1.md#blocked-runs).
 
 `--json` prints one document, schema `lotan.drain.status/v1`, two-space
 indented. Every list is sorted by id and is `[]`, never `null`; the same tracker
@@ -437,6 +503,9 @@ state gives byte-identical output.
 | `entries[].outside`   | object[]    | unfinished blockers outside the scope: `{id, status, priority}` |
 | `entries[].done`      | boolean     | `closed` equals `total`                                      |
 | `entries[].closeout`  | object      | the epic's closeout in flight: `stage`, `pr_number`, `pr_url`, `pr_ci`, `merge_sha`, `release_mode`, `release_pr_merge`, `release_pr_number`, `release_pr_url`, `release_run_id`, `release_run_url`, `release_tag`, `detail`, `updated_at` (empty fields omitted); absent when none, and `done` is then `false` |
+| `entries[].post_merge` | string[]   | the drain's unfinished post-merge set; omitted when empty     |
+| `entries[].wedged`    | boolean     | `true` on a wedged epic drain; omitted otherwise             |
+| `entries[].wedged_reason` | string  | what holds a wedged drain; omitted when not wedged           |
 
 Naming an id that is not an entry is refused with
 `<id> is not a drain (active: <id>, <id>)`; a tracker failure is refused naming

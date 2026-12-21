@@ -95,7 +95,23 @@ const (
 // (a ceiling drain or a held root is the caller's call). It is pure: no
 // tracker I/O, no config, no clock, and its inputs are left unchanged.
 func FinishedEpics(root string, unfinished []beads.Record, records map[string]beads.Record, hold HoldFunc) EpicClosePlan {
-	w := newEpicWalker(unfinished, records, hold)
+	return walkFinishedEpics(root, unfinished, records, hold, nil)
+}
+
+// PreMergeFinishedEpics classifies root's subtree for pre-merge integration
+// readiness, treating unfinished non-epic nodes in PostMergeSet(root, unfinished)
+// as finished. An unlabelled sub-epic whose unfinished descendants are all in
+// PostMergeSet is treated as pre-merge-ready so it does not hold back root's
+// integration PR, while FinishedEpics still keeps it open until its post-merge
+// descendants finish.
+func PreMergeFinishedEpics(root string, unfinished []beads.Record, records map[string]beads.Record, hold HoldFunc) EpicClosePlan {
+	return walkFinishedEpics(root, unfinished, records, hold, PostMergeSet(root, unfinished))
+}
+
+func walkFinishedEpics(
+	root string, unfinished []beads.Record, records map[string]beads.Record, hold HoldFunc, postMerge map[string]struct{},
+) EpicClosePlan {
+	w := newEpicWalker(unfinished, records, hold, postMerge)
 	rec, ok := w.lookup(root)
 	if !ok || !IsEpic(ParseBead(rec)) {
 		return EpicClosePlan{}
@@ -111,12 +127,13 @@ type epicWalker struct {
 	records    map[string]beads.Record
 	unfinished []beads.Record
 	hold       HoldFunc
+	postMerge  map[string]struct{}
 	onPath     map[string]struct{}
 	state      map[string]epicState
 	plan       EpicClosePlan
 }
 
-func newEpicWalker(unfinished []beads.Record, records map[string]beads.Record, hold HoldFunc) *epicWalker {
+func newEpicWalker(unfinished []beads.Record, records map[string]beads.Record, hold HoldFunc, postMerge map[string]struct{}) *epicWalker {
 	live := make([]beads.Record, 0, len(unfinished))
 	for _, rec := range unfinished {
 		if rec.ID == "" || strings.ToLower(strings.TrimSpace(rec.Status)) == "closed" {
@@ -129,6 +146,7 @@ func newEpicWalker(unfinished []beads.Record, records map[string]beads.Record, h
 		records:    records,
 		unfinished: unfinished,
 		hold:       hold,
+		postMerge:  postMerge,
 		onPath:     map[string]struct{}{},
 		state:      map[string]epicState{},
 	}
@@ -158,12 +176,14 @@ func (w *epicWalker) visit(id string) epicState {
 	rec, _ := w.lookup(id)
 	state := w.classify(rec, children)
 	w.state[id] = state
-	switch state {
-	case stateFinished:
-		w.plan.Close = append(w.plan.Close, id)
-	case stateHeld:
-		w.plan.Held = append(w.plan.Held, id)
-	case stateUnfinished:
+	if IsEpic(ParseBead(rec)) {
+		switch state {
+		case stateFinished:
+			w.plan.Close = append(w.plan.Close, id)
+		case stateHeld:
+			w.plan.Held = append(w.plan.Held, id)
+		case stateUnfinished:
+		}
 	}
 	return state
 }
@@ -201,7 +221,16 @@ func (w *epicWalker) childState(id string) epicState {
 // own state, applying the label holds and the HoldFunc.
 func (w *epicWalker) classify(rec beads.Record, children epicState) epicState {
 	c := ParseBead(rec)
-	if !IsEpic(c) || IsMolecule(c) || children == stateUnfinished {
+	if IsMolecule(c) {
+		return stateUnfinished
+	}
+	if !IsEpic(c) {
+		if _, pm := w.postMerge[rec.ID]; pm && children != stateUnfinished {
+			return children
+		}
+		return stateUnfinished
+	}
+	if children == stateUnfinished {
 		return stateUnfinished
 	}
 	if children == stateHeld {

@@ -36,6 +36,7 @@ func (r Report) Text() string {
 			{"blocked", e.Blocked},
 			{"needs-human", e.NeedsHuman},
 			{"no-auto", e.NoAuto},
+			{"post-merge", e.PostMerge},
 			{"pulled in above ceiling", e.PulledIn},
 		} {
 			if len(line.ids) > 0 {
@@ -48,6 +49,11 @@ func (r Report) Text() string {
 				parts[i] = fmt.Sprintf("%s (%s, P%d)", o.ID, o.Status, o.Priority)
 			}
 			fmt.Fprintf(&b, "  blocked from outside: %s\n", strings.Join(parts, ", "))
+		}
+		if e.WedgedReason != "" {
+			fmt.Fprintf(&b, "  wedged: %s\n", e.WedgedReason)
+		} else if e.Wedged {
+			b.WriteString("  wedged: yes\n")
 		}
 		if e.Note != "" {
 			fmt.Fprintf(&b, "  note: %s\n", e.Note)

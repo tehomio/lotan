@@ -344,3 +344,84 @@ func TestFinishedEpicsHoldNeverSeesUnfinishedEpic(t *testing.T) {
 	}
 	assertPlan(t, got, EpicClosePlan{})
 }
+
+func TestPreMergeFinishedEpics(t *testing.T) {
+	cases := []struct {
+		name         string
+		unfinished   []beads.Record
+		wantPreMerge EpicClosePlan
+		wantFinished EpicClosePlan
+	}{
+		{
+			name: "post-merge and transitive dependent allow root integration while FinishedEpics stays open",
+			unfinished: []beads.Record{
+				epicBead("R", ""),
+				taskBead("R.pm", "R", withLabels("post-merge")),
+				withListDeps(taskBead("R.dep", "R", withNullLabels()), "R.pm"),
+			},
+			wantPreMerge: EpicClosePlan{Close: []string{"R"}, RootFinished: true},
+			wantFinished: EpicClosePlan{},
+		},
+		{
+			name: "open pre-merge task keeps root unfinished in both plans",
+			unfinished: []beads.Record{
+				epicBead("R", ""),
+				taskBead("R.pre", "R", withNullLabels()),
+				taskBead("R.pm", "R", withLabels("post-merge")),
+			},
+			wantPreMerge: EpicClosePlan{},
+			wantFinished: EpicClosePlan{},
+		},
+		{
+			name: "unlabelled sub-epic with only post-merge descendants does not block root integration",
+			unfinished: []beads.Record{
+				epicBead("R", ""),
+				epicBead("S", "R"),
+				taskBead("S.pm", "S", withLabels("phase:post-merge")),
+				withShowDeps(taskBead("S.dep", "S", withNullLabels()), "S.pm"),
+			},
+			wantPreMerge: EpicClosePlan{Close: []string{"S", "R"}, RootFinished: true},
+			wantFinished: EpicClosePlan{},
+		},
+		{
+			name: "unlabelled sub-epic with mixed pre-merge and post-merge children keeps root unfinished",
+			unfinished: []beads.Record{
+				epicBead("R", ""),
+				epicBead("S", "R"),
+				taskBead("S.pre", "S", withNullLabels()),
+				taskBead("S.pm", "S", withLabels("post-merge")),
+			},
+			wantPreMerge: EpicClosePlan{},
+			wantFinished: EpicClosePlan{},
+		},
+		{
+			name: "post-merge sub-epic descendants do not block root integration",
+			unfinished: []beads.Record{
+				epicBead("R", ""),
+				epicBead("S", "R", withLabels("post-merge")),
+				taskBead("S.child", "S", withNullLabels()),
+			},
+			wantPreMerge: EpicClosePlan{Close: []string{"S", "R"}, RootFinished: true},
+			wantFinished: EpicClosePlan{},
+		},
+		{
+			name: "no-auto on root still holds pre-merge integration",
+			unfinished: []beads.Record{
+				epicBead("R", "", withLabels("no-auto")),
+				taskBead("R.pm", "R", withLabels("post-merge")),
+			},
+			wantPreMerge: EpicClosePlan{
+				Held:  []string{"R"},
+				Holds: []Hold{{Epic: "R", Cause: "labelled no-auto"}},
+			},
+			wantFinished: EpicClosePlan{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertPlan(t, PreMergeFinishedEpics("R", tc.unfinished, nil, nil), tc.wantPreMerge)
+			assertPlan(t, FinishedEpics("R", tc.unfinished, nil, nil), tc.wantFinished)
+		})
+	}
+}
