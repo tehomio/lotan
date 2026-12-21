@@ -84,7 +84,9 @@ func offWorkflowCandidate(run model.RunState, board model.Board) bool {
 // holds back run.summary, and reap skips the run ("Off-workflow parked run is not accepted as
 // done"). The off-workflow run.blocked names no blocker, and refreshBlockers never replaces it
 // while it stands, so a block naming beads on an OffWorkflowParked run is a dependency block
-// recorded after a person cleared the hold, and ordinary dependency refresh owns it.
+// recorded after a person cleared the hold, and ordinary dependency refresh owns it. Likewise the
+// scheduler's own status-derived block (statusDerivedBlock), recorded after a person cleared the
+// hold, is not held: refreshBlockers retracts it once bd reports the bead workable again.
 func offWorkflowHeld(run model.RunState) bool {
-	return run.Blocked && run.OffWorkflowParked && len(run.BlockedBy) == 0
+	return run.Blocked && run.OffWorkflowParked && len(run.BlockedBy) == 0 && !statusDerivedBlock(run)
 }

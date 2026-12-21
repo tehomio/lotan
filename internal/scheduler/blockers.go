@@ -14,10 +14,24 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/selection"
 )
+
+// bdStatusBlockedReason is the run.blocked reason of a block the scheduler
+// derives from bd reporting status=blocked. It, with an empty blocked_by,
+// is the only marker by which refreshBlockers recognises its own block to
+// retract; any other reason-only block belongs to a worker or a person.
+const bdStatusBlockedReason = "bd status is blocked"
+
+// statusDerivedBlock reports whether the run carries exactly the block
+// refreshBlockers journals when bd reports status=blocked.
+func statusDerivedBlock(run model.RunState) bool {
+	return run.Blocked && run.BlockedReason == bdStatusBlockedReason && len(run.BlockedBy) == 0 &&
+		run.BlockedSource == events.ActorScheduler
+}
 
 // refreshBlockers asks `bd` whether each live run's bead is still workable.
 //
@@ -50,7 +64,7 @@ func (s *Scheduler) refreshBlockers(board model.Board, report *TickReport) error
 			}
 			continue
 		}
-		reported, err := s.Beads.Blockers(run.BeadID)
+		record, err := s.Beads.Show(run.BeadID)
 		if err != nil {
 			// A failed read is UNKNOWN, not "no dependencies": record
 			// nothing, so a block already on the run stands and no new one is
@@ -59,7 +73,10 @@ func (s *Scheduler) refreshBlockers(board model.Board, report *TickReport) error
 				fmt.Sprintf("%s: could not read bead dependencies (blocked state left unchanged this tick): %v", run.RunID, err))
 			continue
 		}
-		blockers := s.realBlockers(reported)
+		blockers := s.realBlockers(beads.BlockersOf(record))
+		status := strings.ToLower(strings.TrimSpace(record.Status))
+		statusBlocked := status == beads.StatusBlocked
+		_, workable := beads.WorkableStatuses[status]
 		switch {
 		case len(blockers) > 0 && !slices.Equal(blockers, run.BlockedBy):
 			// Also fires when the *set* changes: a run whose report names
@@ -72,7 +89,37 @@ func (s *Scheduler) refreshBlockers(board model.Board, report *TickReport) error
 				return err
 			}
 			report.Add("blocked", run.RunID, "blocked by "+strings.Join(blockers, ", "))
+		case len(blockers) == 0 && statusBlocked && !run.Blocked:
+			// bd says blocked but nothing journaled it (the worker set the
+			// status without `lotan blocked`). Journal a block with no
+			// blocked_by so Phase 3.5 parkRuns culls the pane and frees the
+			// slot; bd's status is never touched.
+			if _, err := s.Store.Record(run.RunID, events.RunBlocked, map[string]any{
+				"reason":     bdStatusBlockedReason,
+				"blocked_by": []string{},
+			}, events.ActorScheduler); err != nil {
+				return err
+			}
+			report.Add("blocked", run.RunID, bdStatusBlockedReason)
+		case len(blockers) == 0 && workable && statusDerivedBlock(run):
+			// Only the block this function derived from bd's status is
+			// retracted here, and only once bd reports the bead workable
+			// again: a bead closed or deferred in bd stays parked, or the
+			// revive phase would respawn a pane onto it. Custom
+			// reason-only blocks stand.
+			if _, err := s.Store.Record(run.RunID, events.RunUnblocked,
+				map[string]any{"reason": "bd status is no longer blocked"}, events.ActorScheduler); err != nil {
+				return err
+			}
+			report.Add("unblocked", run.RunID, "bd status is no longer blocked")
 		case len(blockers) == 0 && run.Blocked && len(run.BlockedBy) > 0:
+			// When bd itself still reports the bead as status=blocked, never
+			// auto-retract an existing run.Blocked even if bd reports zero
+			// open "blocks" dependencies — keep the block intact so
+			// StallSupersededBy and DeadWorkerExempt continue to honour it.
+			if statusBlocked {
+				continue
+			}
 			// Retract only a block that *names beads*, whoever recorded
 			// it: that is a claim `bd` can check, and the pane that made
 			// it may be long gone. A block naming nothing is not
