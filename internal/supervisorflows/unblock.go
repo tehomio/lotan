@@ -26,6 +26,9 @@ const (
 	WakeBranchResetExhausted = "branch-reset-exhausted"
 	// WakeUnblockRelayUnsupported: a target loop predates a relay action.
 	WakeUnblockRelayUnsupported = "unblock-relay-unsupported"
+	// WakeEpicWedged: an active epic drain has zero workable and zero
+	// in_progress beads with no actively progressing closeout.
+	WakeEpicWedged = "epic-wedged"
 )
 
 // unblockReasonBytes is the audit-text bound of a relay action.
@@ -77,6 +80,15 @@ type UnblockPane struct {
 	PendingQuestion bool
 }
 
+// UnblockWedgedEpic is an active epic drain that can make no further progress
+// without human or supervisor intervention.
+type UnblockWedgedEpic struct {
+	Epic       string
+	Reason     string
+	Blocked    []string
+	NeedsHuman []string
+}
+
 // UnblockClient is what one lotan loop reports this tick. ClientID names the
 // loop for the relay (a local relay ignores it).
 type UnblockClient struct {
@@ -89,6 +101,9 @@ type UnblockClient struct {
 	Panes     []UnblockPane
 	// WedgedBranches are branches that need one clean reset.
 	WedgedBranches []string
+	// WedgedEpics are active epic drains stalled with zero workable and zero
+	// in_progress work.
+	WedgedEpics []UnblockWedgedEpic
 }
 
 // UnblockSource lists the loops' state and performs the one action the relay
@@ -133,7 +148,7 @@ func (*UnblockFlow) Interval(cfg config.Supervisor) time.Duration {
 
 // LevelKinds implements LevelFlow.
 func (*UnblockFlow) LevelKinds() []string {
-	return []string{WakeNonTransientExhaustion, WakeBranchResetExhausted, WakeUnblockRelayUnsupported}
+	return []string{WakeNonTransientExhaustion, WakeBranchResetExhausted, WakeUnblockRelayUnsupported, WakeEpicWedged}
 }
 
 // Tick implements Flow. A failing action does not stop the others; its error
@@ -152,6 +167,7 @@ func (f *UnblockFlow) Tick(ctx context.Context, env Env) ([]WakeException, error
 		u.admitBlockers(ctx, c)
 		u.reapPanes(ctx, c)
 		u.resetBranches(ctx, c)
+		u.surfaceWedgedEpics(c)
 	}
 	f.prune(u.seen)
 	if len(u.excs) == 0 && len(u.errs) > 0 {
@@ -352,5 +368,28 @@ func (u *unblockRun) resetBranches(ctx context.Context, c UnblockClient) {
 		if err := u.f.Source.ResetBranch(ctx, c, br, reason("supervisor branch reset %d/%d", used+1, u.cfg.MaxBranchResets)); err != nil {
 			u.fail(c, "resetting "+br, err)
 		}
+	}
+}
+
+// surfaceWedgedEpics emits one escalate wake per wedged epic drain reported by
+// the loop.
+func (u *unblockRun) surfaceWedgedEpics(c UnblockClient) {
+	seen := map[string]bool{}
+	for _, w := range c.WedgedEpics {
+		if w.Epic == "" || seen[w.Epic] {
+			continue
+		}
+		seen[w.Epic] = true
+		why := Scrub(w.Reason, 256)
+		summary := fmt.Sprintf("epic drain %s is wedged", w.Epic)
+		if why != "" {
+			summary = fmt.Sprintf("epic drain %s is wedged: %s", w.Epic, why)
+		}
+		u.wake(c, WakeEpicWedged, WakeEscalate, w.Epic, summary, map[string]any{
+			"epic":        w.Epic,
+			"reason":      why,
+			"blocked":     slices.Clone(w.Blocked),
+			"needs_human": slices.Clone(w.NeedsHuman),
+		})
 	}
 }

@@ -193,12 +193,13 @@ func (s *prodUnblockSource) local(ctx context.Context, t supervisorTarget) (supe
 		})
 	}
 	c.Panes = s.localPanes(ctx, t.Config, board)
-	// A tracker that cannot be read costs only the blocker list.
-	blocked, err := s.localBlocked(t.Config, board)
+	// A tracker that cannot be read costs only the drain and blocker lists.
+	blocked, wedged, err := s.localDrains(t.Config, board)
 	if err != nil {
 		s.warnOnce("unblock: %s: blockers unavailable: %v", unblockClientID(t), err)
 	}
 	c.Blocked = blocked
+	c.WedgedEpics = wedged
 	return c, nil
 }
 
@@ -238,24 +239,37 @@ func (s *prodUnblockSource) localPanes(ctx context.Context, cfg config.Config, b
 	return panes
 }
 
-// localBlocked lists the unfinished drained beads held back by an unfinished
-// upstream blocker that sits outside the drain. An open bead waiting on such a
-// blocker is not status "blocked", so the scope is walked bead by bead rather
-// than read from the report's Blocked list; a blocker already inside the
-// drain's own scope is not a candidate.
-func (s *prodUnblockSource) localBlocked(cfg config.Config, board model.Board) ([]supervisorflows.UnblockBlocked, error) {
+// localDrains measures the local board's active drains for both wedged-epic
+// surfacing and unfinished drained beads held back by an unfinished upstream
+// blocker that sits outside the drain. An open bead waiting on such a blocker
+// is not status "blocked", so the scope is walked bead by bead rather than read
+// from the report's Blocked list; a blocker already inside the drain's own
+// scope is not a candidate.
+func (s *prodUnblockSource) localDrains(cfg config.Config, board model.Board) ([]supervisorflows.UnblockBlocked, []supervisorflows.UnblockWedgedEpic, error) {
 	entries := drains.Entries(board)
 	if len(entries) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	client := s.beadsOf(cfg)
 	report, err := drainstatus.Measure(entries, string(cfg.SelectionMode()), client)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	var wedged []supervisorflows.UnblockWedgedEpic
+	for _, e := range report.Entries {
+		if !e.Wedged {
+			continue
+		}
+		wedged = append(wedged, supervisorflows.UnblockWedgedEpic{
+			Epic:       e.ID,
+			Reason:     e.WedgedReason,
+			Blocked:    slices.Clone(e.Blocked),
+			NeedsHuman: slices.Clone(e.NeedsHuman),
+		})
 	}
 	unfinished, err := client.Unfinished()
 	if err != nil {
-		return nil, err
+		return nil, wedged, err
 	}
 	byID := make(map[string]beads.Record, len(unfinished))
 	for _, r := range unfinished {
@@ -297,7 +311,7 @@ func (s *prodUnblockSource) localBlocked(cfg config.Config, board model.Board) (
 			}
 		}
 	}
-	return out, nil
+	return out, wedged, nil
 }
 
 // neverUnattendedTokens is the [guardrails] never_unattended list, lowered.
