@@ -12,6 +12,10 @@
 // (holdForCloseout, epiccloseout.go): an epic whose epic/<id> integration
 // branch has not landed on the default branch, or whose release is not yet
 // confirmed, is held open behind its integration pull request.
+// Closeout is two-phase when an epic's only unfinished work is post-merge
+// (selection.PostMergeSet): the epic is integrated first (integratePreMerge,
+// epiccloseout.go), its closeout moving to model.CloseoutPostMerge with the
+// epic kept open, and closed through the same gate once that work finishes.
 //
 // The blank line below keeps this header out of package-doc position:
 // scheduler.go owns this package's doc comment. See "Package doc comments"
@@ -21,6 +25,7 @@ package scheduler
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/beads"
@@ -73,6 +78,10 @@ type epicCloseOutcome struct {
 	touched map[string]struct{}
 	// facts is what a passed closeout gate hands epic.closed, by epic.
 	facts map[string]closeFacts
+	// integrated is every epic whose closeout this tick moved to
+	// model.CloseoutPostMerge (integratePreMerge): its integration landed,
+	// so its drain unlocks its post-merge work this tick.
+	integrated map[string]struct{}
 }
 
 // touch marks epic's closeout written this tick.
@@ -103,6 +112,8 @@ func newEpicCloseOutcome() epicCloseOutcome {
 		gated:     map[string]struct{}{},
 		touched:   map[string]struct{}{},
 		facts:     map[string]closeFacts{},
+
+		integrated: map[string]struct{}{},
 	}
 }
 
@@ -357,7 +368,8 @@ func (s *Scheduler) closeDrainEpics(full model.Board, listing *beads.Listing, re
 			continue
 		}
 		index := recordIndex(remaining)
-		plan := selection.FinishedEpics(drain.Epic, remaining, index, s.closeoutAwareHold(full, drain.Epic, &out, report))
+		hold := s.closeoutAwareHold(full, drain.Epic, &out, report)
+		plan := selection.FinishedEpics(drain.Epic, remaining, index, hold)
 		if len(plan.Held) > 0 {
 			out.held[drain.Epic] = plan.Held
 		}
@@ -371,6 +383,13 @@ func (s *Scheduler) closeDrainEpics(full model.Board, listing *beads.Listing, re
 		if exhaustedID != "" {
 			out.exhausted[drain.Epic] = fmt.Sprintf("closing epic %s failed %d consecutive times; labelled %s",
 				exhaustedID, epicCloseMaxFailures, ParkLabel)
+			continue
+		}
+		if !integrationReady(drain.Epic, plan, remaining, index, hold, &out) {
+			continue
+		}
+		if err := s.integratePreMerge(drain.Epic, drain.Epic, index, full, &out, report); err != nil {
+			return out, err
 		}
 	}
 	return out, s.sweepStaleCloseouts(full, withoutIDs(unfinished, out.closed), &out, report)
@@ -423,8 +442,48 @@ func (s *Scheduler) closeBacklogEpics(full model.Board, fleet Fleet, listing *be
 		if _, err := s.closeGatedPlan(plan.Close, "", index, full, out, report); err != nil {
 			return err
 		}
+		if !integrationReady(rec.ID, plan, remaining, index, hold, out) || !s.backlogIntegrates(rec, full, out, report) {
+			continue
+		}
+		if err := s.integratePreMerge(rec.ID, "", index, full, out, report); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// integrationReady reports whether root is ready for the first phase of a
+// two-phase closeout (integratePreMerge): root is not finished (plan, the
+// tick's FinishedEpics plan for root, does not close it) but would be with
+// its post-merge beads counted finished (selection.PreMergeFinishedEpics),
+// and every epic plan closes did close this tick, so no integration lands
+// over a sub-epic still open.
+func integrationReady(
+	root string, plan selection.EpicClosePlan, remaining []beads.Record, index map[string]beads.Record,
+	hold selection.HoldFunc, out *epicCloseOutcome,
+) bool {
+	if slices.Contains(plan.Close, root) {
+		return false
+	}
+	for _, id := range plan.Close {
+		if _, closed := out.closed[id]; !closed {
+			return false
+		}
+	}
+	return slices.Contains(selection.PreMergeFinishedEpics(root, remaining, index, hold).Close, root)
+}
+
+// backlogIntegrates reports whether the backlog pass integrates rec ahead of
+// its post-merge beads: only when a closeout is already in flight (a drain
+// ended mid-closeout) or epic/<rec.ID> is on the remote ahead of base_ref.
+// Backlog work never branches off epic/<id>, so with nothing to land there
+// is no integration to wait for and rec simply closes once all its work is
+// done.
+func (s *Scheduler) backlogIntegrates(rec beads.Record, full model.Board, out *epicCloseOutcome, report *TickReport) bool {
+	if _, active := full.EpicCloseouts[rec.ID]; active {
+		return true
+	}
+	return s.integrationAhead(rec, full, out, report)
 }
 
 // drainHoldCause is the backlog plan's hold cause for a drain-owned epic.

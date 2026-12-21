@@ -57,9 +57,11 @@ const (
 
 // closeFacts is what a passed closeout gate knows that epic.closed carries.
 type closeFacts struct {
-	prNumber   int
-	mergeSHA   string
-	releaseTag string
+	prNumber    int
+	prURL       string
+	mergeSHA    string
+	releaseMode string
+	releaseTag  string
 }
 
 // holdForCloseout is the closeout gate every epic close passes through, in
@@ -108,6 +110,98 @@ func (s *Scheduler) newGate(rec beads.Record, full model.Board, out *epicCloseOu
 	}, nil
 }
 
+// integratePreMerge is the first phase of a two-phase epic closeout: id is
+// finished but for its post-merge beads (selection.PreMergeFinishedEpics), so
+// its epic/<id> integration branch must land on base_ref before that work can
+// run. The subtree is re-read fresh (preMergeRemaining) and the closeout gate
+// run exactly as for a close; once it passes (including its fast path with no
+// epic/<id> on the remote) and the post-merge OpenSpec re-check finds nothing
+// active, the closeout moves to model.CloseoutPostMerge carrying the gate's
+// facts, and id stays open: its post-merge beads now run off base_ref, and the
+// close pass closes id (through the gate's CloseoutPostMerge fast pass) once
+// they all finish. An epic already in CloseoutPostMerge, or already settled or
+// gated this tick, is left alone. key is the drain epic holds are reported
+// under ("" for the backlog pass). Only a journal write failure is returned.
+func (s *Scheduler) integratePreMerge(
+	id, key string, records map[string]beads.Record, full model.Board, out *epicCloseOutcome, report *TickReport,
+) error {
+	if prev, active := full.EpicCloseouts[id]; active && prev.Stage == model.CloseoutPostMerge {
+		return nil
+	}
+	if _, gated := out.gated[id]; gated || out.settled(id) {
+		return nil
+	}
+	remaining, ready := s.preMergeRemaining(id, report)
+	if !ready {
+		out.deferred[id] = struct{}{}
+		return nil
+	}
+	rec, listed := records[id]
+	if !listed {
+		rec = beads.Record{ID: id}
+	}
+	out.gated[id] = struct{}{}
+	hold, engaged, err := s.holdForCloseout(rec, full, out, report)
+	if err != nil {
+		return err
+	}
+	if hold {
+		out.deferred[id] = struct{}{}
+		return nil
+	}
+	if engaged {
+		if key == "" {
+			key = id
+		}
+		if held, herr := s.recheckOpenSpec(rec, key, full, out, report); herr != nil || held {
+			return herr
+		}
+	}
+	facts := out.facts[id]
+	next := model.EpicCloseout{
+		Epic: id, Stage: model.CloseoutPostMerge,
+		PRNumber: facts.prNumber, PRURL: facts.prURL, MergeSHA: facts.mergeSHA,
+		ReleaseMode: facts.releaseMode, ReleaseTag: facts.releaseTag,
+		Detail: fmt.Sprintf("integration landed; %d post-merge bead(s) remaining", remaining),
+	}
+	if prev, active := full.EpicCloseouts[id]; active {
+		next.Head = prev.Head
+	}
+	sink := &schedulerSink{s: s, epic: id, out: out, report: report}
+	if err := sink.Upsert(next); err != nil {
+		return err
+	}
+	out.integrated[id] = struct{}{}
+	report.Add(EpicCloseoutKind, id, string(next.Stage)+": "+next.Detail)
+	return nil
+}
+
+// preMergeRemaining re-reads id's whole unfinished subtree fresh from bd
+// (Beads.Subtree) and reports how many non-epic beads remain in it, ready
+// when there is at least one and every one is in its post-merge set
+// (selection.PostMergeSet). Unfinished sub-epics are skipped: a sub-epic
+// holding only post-merge work does not hold back the integration. A failed
+// re-read is reported and answers not ready.
+func (s *Scheduler) preMergeRemaining(id string, report *TickReport) (remaining int, ready bool) {
+	subtree, err := s.Beads.Subtree(id)
+	if err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf(
+			"epic %s: cannot re-read its subtree from bd before integrating it (%v) — not integrated this tick", id, err))
+		return 0, false
+	}
+	postMerge := selection.PostMergeSet(id, subtree)
+	for _, rec := range subtree {
+		if rec.ID == id || selection.IsEpic(selection.ParseBead(rec)) {
+			continue
+		}
+		if _, pm := postMerge[rec.ID]; !pm {
+			return 0, false
+		}
+		remaining++
+	}
+	return remaining, remaining > 0
+}
+
 // schedulerSink reports one epic's closeout gate to the tick report and the
 // scheduler's journal.
 type schedulerSink struct {
@@ -122,7 +216,9 @@ func (k *schedulerSink) Hold(kind, detail string) { k.report.Add(kind, k.epic, d
 func (k *schedulerSink) Error(msg string) { k.report.Errors = append(k.report.Errors, msg) }
 
 func (k *schedulerSink) Passed(f closeout.Facts) {
-	k.out.facts[k.epic] = closeFacts{prNumber: f.PRNumber, mergeSHA: f.MergeSHA, releaseTag: f.ReleaseTag}
+	k.out.facts[k.epic] = closeFacts{
+		prNumber: f.PRNumber, prURL: f.PRURL, mergeSHA: f.MergeSHA, releaseMode: f.ReleaseMode, releaseTag: f.ReleaseTag,
+	}
 }
 
 // Upsert journals next as the epic's closeout.
