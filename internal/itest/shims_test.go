@@ -858,21 +858,195 @@ func piRPC(s *shimIO) int {
 
 // ---- agy ---------------------------------------------------------------
 
-// AgyState is the agy shim: every run prints Output and exits ExitCode.
+// AgyCommand is one ACP JSON-RPC message the agy shim received on stdin:
+// the method, its id ("" for a notification) and the params the supervisor
+// driver sends.
+type AgyCommand struct {
+	ID     string `json:"id,omitempty"`
+	Method string `json:"method"`
+	// SessionID is params.sessionId (session/set_model, session/prompt,
+	// session/cancel, session/close).
+	SessionID string `json:"session_id,omitempty"`
+	// ModelID is session/set_model's params.modelId.
+	ModelID string `json:"model_id,omitempty"`
+	// Text is session/prompt's text block.
+	Text string `json:"text,omitempty"`
+	// Cwd is session/new's params.cwd.
+	Cwd string `json:"cwd,omitempty"`
+	// SystemPromptAppend is session/new's
+	// params._meta.antigravity.systemPrompt.append.
+	SystemPromptAppend string `json:"system_prompt_append,omitempty"`
+}
+
+// AgyState is the agy shim. Invoked as `agy acp ...` it is an ACP agent
+// (JSON-RPC 2.0, one message per line): Reply, EscalateTriage, UsedTokens and
+// Commands apply. With any other argv it is one-shot: every run prints Output
+// and exits ExitCode.
 type AgyState struct {
-	Output   string     `json:"output"`
-	ExitCode int        `json:"exit_code"`
-	Calls    []ShimCall `json:"calls"`
+	Output   string `json:"output"`
+	ExitCode int    `json:"exit_code"`
+	// Reply is the assistant text every ACP prompt gets (default "ok").
+	Reply string `json:"reply,omitempty"`
+	// EscalateTriage, when set to a lotan binary path, causes the ACP shim to
+	// run `lotan supervisor question escalate <id>` for every triage wake.
+	EscalateTriage string `json:"escalate_triage,omitempty"`
+	// UsedTokens is the context size each prompt's usage_update reports
+	// (default 1000).
+	UsedTokens int `json:"used_tokens,omitempty"`
+	// Sessions counts session/new calls, naming the sessions itest-session-N;
+	// Open holds the ones not yet closed.
+	Sessions int      `json:"sessions,omitempty"`
+	Open     []string `json:"open,omitempty"`
+	// Commands are the ACP messages received, in order.
+	Commands []AgyCommand `json:"commands,omitempty"`
+	// Calls are the process invocations (ACP sessions and one-shot runs).
+	Calls []ShimCall `json:"calls"`
+}
+
+func (st *AgyState) reply() string {
+	if st.Reply == "" {
+		return "ok"
+	}
+	return st.Reply
 }
 
 func agyShim(s *shimIO) int {
-	return runLocked(s, func(st *AgyState) int {
+	acp := len(s.args) > 0 && s.args[0] == "acp"
+	code := runLocked(s, func(st *AgyState) int {
 		st.Calls = append(st.Calls, s.call())
+		if acp {
+			return 0
+		}
 		if st.Output != "" {
 			_, _ = fmt.Fprintln(s.stdout, st.Output)
 		}
 		return st.ExitCode
 	})
+	if code != 0 || !acp {
+		return code
+	}
+	return agyACP(s)
+}
+
+// acpRequest is one line of the supervisor driver's ACP traffic.
+type acpRequest struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params struct {
+		SessionID string `json:"sessionId"`
+		ModelID   string `json:"modelId"`
+		Cwd       string `json:"cwd"`
+		Prompt    []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"prompt"`
+		Meta struct {
+			Antigravity struct {
+				SystemPrompt struct {
+					Append string `json:"append"`
+				} `json:"systemPrompt"`
+			} `json:"antigravity"`
+		} `json:"_meta"`
+	} `json:"params"`
+}
+
+// agyACP is `agy acp`: the ACP messages internal/supervisorrun's AgyACPDriver
+// sends (initialize, session/new, session/set_model, session/prompt,
+// session/close and the session/cancel notification) answered the way agy
+// does, a turn streaming one agent_message_chunk and a usage_update before
+// its end_turn response. Requests run one at a time, so a cancel arrives
+// after the turn it names has ended. It exits on EOF, as agy does on a closed
+// stdin.
+func agyACP(s *shimIO) int {
+	in := bufio.NewScanner(s.stdin)
+	in.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	enc := json.NewEncoder(s.stdout)
+	enc.SetEscapeHTML(false)
+	emit := func(v any) { _ = enc.Encode(v) }
+	for in.Scan() {
+		var req acpRequest
+		if json.Unmarshal(in.Bytes(), &req) != nil || req.Method == "" {
+			continue
+		}
+		hasID := len(req.ID) > 0 && string(req.ID) != "null"
+		cmd := AgyCommand{Method: req.Method, SessionID: req.Params.SessionID, ModelID: req.Params.ModelID, Cwd: req.Params.Cwd,
+			SystemPromptAppend: req.Params.Meta.Antigravity.SystemPrompt.Append}
+		if hasID {
+			cmd.ID = string(req.ID)
+		}
+		for _, b := range req.Params.Prompt {
+			if b.Type == "text" {
+				cmd.Text += b.Text
+			}
+		}
+		var result any
+		var rpcErr string
+		var reply, escalateBin string
+		var used int
+		if code := runLocked(s, func(st *AgyState) int {
+			st.Commands = append(st.Commands, cmd)
+			reply, escalateBin, used = st.reply(), st.EscalateTriage, cmp.Or(st.UsedTokens, 1000)
+			isOpen := slices.Contains(st.Open, req.Params.SessionID)
+			switch req.Method {
+			case "initialize":
+				result = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}, "agentInfo": map[string]any{"name": "agy", "version": "itest"}}
+			case "session/new":
+				st.Sessions++
+				sid := fmt.Sprintf("itest-session-%d", st.Sessions)
+				st.Open = append(st.Open, sid)
+				result = map[string]any{"sessionId": sid}
+			case "session/set_model":
+				if !isOpen {
+					rpcErr = "unknown session"
+				}
+				result = map[string]any{}
+			case "session/prompt":
+				if !isOpen {
+					rpcErr = "unknown session"
+				}
+			case "session/close":
+				if !isOpen {
+					rpcErr = "unknown session"
+				}
+				st.Open = slices.DeleteFunc(st.Open, func(id string) bool { return id == req.Params.SessionID })
+				result = map[string]any{}
+			case "session/cancel":
+			default:
+				rpcErr = "method not found"
+			}
+			return 0
+		}); code != 0 {
+			return code
+		}
+		if !hasID {
+			continue // session/cancel is a notification
+		}
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch {
+		case req.Method == "session/prompt" && rpcErr == "":
+			if escalateBin != "" && strings.Contains(cmd.Text, "lotan.supervisor.question/v1") {
+				for _, m := range triageQuestionIDRE.FindAllStringSubmatch(cmd.Text, -1) {
+					if out, err := exec.Command(escalateBin, "supervisor", "question", "escalate", m[1]).CombinedOutput(); err != nil {
+						_, _ = fmt.Fprintf(s.stderr, "agyShim: escalate %s: %v: %s\n", m[1], err, out)
+					}
+				}
+			}
+			update := func(u map[string]any) {
+				emit(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": req.Params.SessionID, "update": u}})
+			}
+			update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": reply}})
+			update(map[string]any{"sessionUpdate": "usage_update", "used": used, "size": 1000000})
+			resp["result"] = map[string]any{"stopReason": "end_turn"}
+		case rpcErr == "method not found":
+			resp["error"] = map[string]any{"code": -32601, "message": rpcErr + ": " + req.Method}
+		case rpcErr != "":
+			resp["error"] = map[string]any{"code": -32602, "message": rpcErr}
+		default:
+			resp["result"] = result
+		}
+		emit(resp)
+	}
+	return 0
 }
 
 // ---- hc -----------------------------------------------------------------
@@ -1515,6 +1689,66 @@ func TestHarnessShimStatePersists(t *testing.T) {
 	e.InstallShim("agy", &AgyState{Output: "quota exhausted", ExitCode: 3})
 	if res := run("agy", "chat"); res.Code != 3 || !strings.Contains(res.Stdout, "quota exhausted") {
 		t.Errorf("agy: exit %d %q, want 3 with the scripted output", res.Code, res.Stdout)
+	}
+
+	// agy acp: the real supervisor ACP driver completes a handshake, a turn
+	// and a session switch against the shim.
+	e.InstallShim("agy", &AgyState{Reply: "pong", UsedTokens: 4321})
+	agy := supervisorrun.NewAgyACPDriver(supervisorrun.AgyACPConfig{
+		Command: []string{filepath.Join(e.BinDir, "agy"), "acp", "--dangerously-skip-permissions"}, Dir: e.Repo,
+		Model: "itest-model", SystemPromptAppend: "/skills/lotan-supervisor.md",
+	})
+	if err := agy.Start(ctx, e.Environ()); err != nil {
+		t.Fatalf("start agy acp: %v", err)
+	}
+	t.Cleanup(func() { _ = agy.Close(context.Background()) })
+	if err := agy.Prompt(ctx, "ping"); err != nil {
+		t.Fatalf("agy acp prompt: %v", err)
+	}
+	var agyText strings.Builder
+	agyTokens, agySettled := 0, false
+	WaitFor(t, 5*time.Second, "the agy acp turn to settle", func() bool {
+		for {
+			select {
+			case ev := <-agy.Events():
+				agyText.WriteString(ev.Text)
+				if ev.Context != nil {
+					agyTokens = ev.Context.EstimatedTokens
+				}
+				agySettled = agySettled || ev.Kind == supervisorrun.EventAgentEnd
+			default:
+				return agySettled
+			}
+		}
+	})
+	if !strings.Contains(agyText.String(), "pong") || agyTokens != 4321 {
+		t.Errorf("agy acp turn text %q, %d tokens; want the shim's reply and its usage_update", agyText.String(), agyTokens)
+	}
+	if err := agy.NewSession(ctx, ""); err != nil {
+		t.Fatalf("agy acp new session: %v", err)
+	}
+	var agySt AgyState
+	e.ReadShimState("agy", &agySt)
+	var methods []string
+	for _, c := range agySt.Commands {
+		methods = append(methods, c.Method)
+	}
+	if want := []string{"initialize", "session/new", "session/set_model", "session/prompt", "session/close", "session/new", "session/set_model"}; !slices.Equal(methods, want) {
+		t.Errorf("agy acp methods %v, want %v", methods, want)
+	}
+	if len(agySt.Commands) == 7 {
+		if c := agySt.Commands[2]; c.ModelID != "itest-model" || c.SessionID != "itest-session-1" {
+			t.Errorf("agy set_model = %+v, want itest-model on itest-session-1", c)
+		}
+		if c := agySt.Commands[1]; c.SystemPromptAppend != "/skills/lotan-supervisor.md" || c.Cwd != e.Repo {
+			t.Errorf("agy session/new = %+v, want the system prompt append and cwd", c)
+		}
+		if c := agySt.Commands[3]; c.Text != "ping" {
+			t.Errorf("agy prompt = %+v, want ping", c)
+		}
+	}
+	if !slices.Equal(agySt.Open, []string{"itest-session-2"}) {
+		t.Errorf("agy open sessions %v, want only the replacement itest-session-2", agySt.Open)
 	}
 }
 
