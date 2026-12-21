@@ -100,8 +100,13 @@ func TestPII(t *testing.T) {
 		},
 		{
 			name: "non-loopback ipv6",
-			in:   "peer 2001:db8::1 [2001:db8::1]:8443 fe80::1%eth0 ::ffff:10.0.0.1 2001:db8:0:0:0:0:0:1 ip=2001:db8::5",
-			want: "peer " + redact.PIIPlaceholder + " [" + redact.PIIPlaceholder + "]:8443 " + redact.PIIPlaceholder + "%eth0 " + redact.PIIPlaceholder + " " + redact.PIIPlaceholder + " ip=" + redact.PIIPlaceholder,
+			in:   "peer 2001:db8::1 [2001:db8::1]:8443 fe80::1%eth0 ::ffff:10.0.0.1 2001:db8:0:0:0:0:0:1 ip=2001:db8::5 connected to 2001:db8::1. from 2001:db8::1:",
+			want: "peer " + redact.PIIPlaceholder + " [" + redact.PIIPlaceholder + "]:8443 " + redact.PIIPlaceholder + "%eth0 " + redact.PIIPlaceholder + " " + redact.PIIPlaceholder + " ip=" + redact.PIIPlaceholder + " connected to " + redact.PIIPlaceholder + ". from " + redact.PIIPlaceholder + ":",
+		},
+		{
+			name: "colon-prefixed ipv6",
+			in:   "ip:2001:db8::1 client_ip:fe80::1",
+			want: "ip:" + redact.PIIPlaceholder + " client_ip:" + redact.PIIPlaceholder,
 		},
 		{
 			name: "preserves loopback and unspecified ipv6",

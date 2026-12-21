@@ -136,10 +136,15 @@ func replaceIPv6(s string) string {
 	last := 0
 	for _, m := range matches {
 		start, end := m[0], m[1]
-		if start > 0 && isIPv6BoundaryByte(s[start-1]) {
+		if end-start > 1 && s[end-1] == ':' && s[end-2] != ':' {
+			end--
+		}
+		if end < len(s) && isIPv6TrailingBoundary(s, end) {
 			continue
 		}
-		if end < len(s) && isIPv6BoundaryByte(s[end]) {
+		if start+1 < end && s[start] == ':' && s[start+1] != ':' {
+			start++
+		} else if start > 0 && isIPv6BoundaryByte(s[start-1]) {
 			continue
 		}
 		cand := s[start:end]
@@ -161,8 +166,23 @@ func replaceIPv6(s string) string {
 	return b.String()
 }
 
+func isIPv6WordByte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+
 func isIPv6BoundaryByte(c byte) bool {
-	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ':'
+	return isIPv6WordByte(c) || c == '.' || c == ':'
+}
+
+func isIPv6TrailingBoundary(s string, end int) bool {
+	c := s[end]
+	if isIPv6WordByte(c) {
+		return true
+	}
+	if c == '.' || c == ':' {
+		return end+1 < len(s) && isIPv6WordByte(s[end+1])
+	}
+	return false
 }
 
 func hasHexDigit(s string) bool {
