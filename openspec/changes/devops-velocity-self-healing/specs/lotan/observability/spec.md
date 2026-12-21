@@ -2,7 +2,7 @@
 
 ### Requirement: Server-side OTLP telemetry and bounded-cardinality DevOps velocity metrics
 
-`lotan-server` SHALL install `internal/telemetry` with `service.name="lotan-server"`, `lotan.component="server"`, and `lotan.version`, silent when unconfigured and strictly never-fatal on exporter errors. Both `lotan-server` and `lotan` SHALL export the 18 bounded-cardinality `lotan.devops.*` metrics (CI run/queue duration, runs/reruns, cache hit, test suite duration/flake, flake waste, SLO compliance/budget/target, regressions, self-heal wakes/beads, factory velocity).
+`lotan-server` SHALL install `internal/telemetry` with `service.name="lotan-server"`, `lotan.component="server"`, and `lotan.version`, silent when unconfigured and never-fatal on exporter errors. Both `lotan-server` and `lotan` SHALL export 18 bounded-cardinality, unit-normalized `lotan.devops.*` metrics covering CI latency/queue/runs/reruns/cache, test duration/flakes, SLO compliance/budget/targets, regressions, self-heal wakes/beads, and factory velocity.
 
 #### Scenario: `lotan-server` exports bounded-cardinality DevOps metrics and stays alive if OTLP fails
 
