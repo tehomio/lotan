@@ -761,6 +761,7 @@ var repoManifest = Manifest{
 	ConfigTables: map[string]string{
 		"antigravity":           TrustMixed,
 		"compact":               TrustLocalOnly,
+		"disk":                  TrustLocalOnly,
 		"fleet":                 TrustLocalOnly,
 		"fleets":                TrustLocalOnly,
 		"forge":                 TrustMixed,

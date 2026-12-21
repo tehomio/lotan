@@ -276,3 +276,22 @@ func TestConfigRedactsSandboxProxyUserinfo(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigPrintsEmptyArtifactDirsAsArray(t *testing.T) {
+	isolateEnvironment(t)
+	t.Setenv("HOME", fitHome(t))
+	target := writeTempRepo(t, "[worktree]\nartifact_dirs = []\n")
+	var out, errb bytes.Buffer
+	if code := run([]string{"--repo", target, "--json", "config"}, &out, &errb); code != exitOK {
+		t.Fatalf("`config` exited %d, stderr %q", code, errb.String())
+	}
+	var doc struct {
+		Worktree map[string]any `json:"worktree"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("decode %q: %v", out.String(), err)
+	}
+	if dirs, ok := doc.Worktree["artifact_dirs"].([]any); !ok || len(dirs) != 0 {
+		t.Errorf("worktree.artifact_dirs = %#v, want empty JSON array []", doc.Worktree["artifact_dirs"])
+	}
+}

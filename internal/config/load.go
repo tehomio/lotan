@@ -995,6 +995,7 @@ func validateEnterprise(cfg Config, refuseUnknown func(string) error) (Config, e
 		{"forge", func() error { return validateForge(cfg.Forge) }},
 		{"notifications", func() error { return validateNotifications(cfg.Notifications) }},
 		{"supervisor", func() error { return validateSupervisor(cfg.Supervisor) }},
+		{"disk", func() error { return validateDisk(cfg.Disk) }},
 	} {
 		if err = refuseUnknown(step.section); err != nil {
 			return Config{}, err
@@ -1337,7 +1338,19 @@ func validateWorktree(section Worktree) error {
 	if err := validateWorktreeBaseRef(section.BaseRef); err != nil {
 		return err
 	}
-	return validateWorktreeBranchTemplate(section.BranchTemplate)
+	if err := validateWorktreeBranchTemplate(section.BranchTemplate); err != nil {
+		return err
+	}
+	for _, dir := range section.ArtifactDirs {
+		if strings.TrimSpace(dir) == "" || dir == "." || dir == ".." || dir == ".git" ||
+			strings.ContainsAny(dir, `/\*?[]`) || hasControl(dir) {
+			return errs.Configf(
+				"worktree.artifact_dirs entries must be single-segment directory basenames " +
+					"(non-empty, not '.', '..' or '.git', and without path separators, glob metacharacters or control characters)",
+			)
+		}
+	}
+	return nil
 }
 
 // validateCompact refuses three durations by the same rules stall's two take.
