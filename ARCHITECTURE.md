@@ -93,6 +93,13 @@ which journals the agent's lifetime and forwards signals.
   a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
   each stream whose token scope allows the wake's repository, and it does not
   wait for a reply.
+- **Alert source to hub.** Grafana Unified Alerting and Alertmanager push
+  JSON to `POST /api/v1/alerts/webhook/{source}`
+  (`internal/hubserver/alerts_webhook.go`). The hub registers that route only
+  when `Options.AlertWebhooks` supplies an `AlertWebhookHandler`. It caps the
+  body at 1 MiB and a delivery at 200 alerts, normalizes each alert to a
+  `supervisorflows.AlertsFeedMessage`, and passes the batch to the handler's
+  `Ingest`.
 - **Hub listener.** One port carries gRPC (HTTP/2 without TLS) and the HTTP mux.
   `internal/hubserver` routes by content type.
 - **Hub to Dolt.** `internal/doltbeads` speaks the MySQL wire protocol.
@@ -128,6 +135,13 @@ which journals the agent's lifetime and forwards signals.
   before an admin must override. The
   `--insecure-no-auth` flag disables authentication, and the hub serves no TLS.
   Run it on a trusted network.
+- **Alert webhook credential.** A per-source webhook Bearer secret
+  (`RoleWebhook`) is checked by `AlertWebhookHandler.Authenticate` in constant
+  time. It is valid only on `POST /api/v1/alerts/webhook/{source}` for its own
+  source. `httpPrincipal` and `grpcPrincipal` never consult it, so it opens no
+  other route or stream. That route also admits an admin token, and a
+  supervisor token whose repository scope `AllowsSupervisor` accepts for the
+  source. A worker token gets `403`.
 - **Server supervisor config.** Vault access, deploy adapters, hosted flows,
   and the release-train watcher come only from the operator's own
   `--supervisor-config` TOML (`internal/hubcmd`), never from a repository.
@@ -279,7 +293,7 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, and supervisor wake delivery |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, the push alert webhook route and its `AlertWebhookHandler` seam, and supervisor wake delivery |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
@@ -361,6 +375,14 @@ unavailable instead of running the agent unsandboxed.
 - The PR merge and closeout routes answer `409` and act on nothing when the
   head moved or the release-train gate refuses. A refused or conflicting PR closeout
   run emits a supervisor wake.
+- The alert webhook route answers `401` to a missing or unmatched secret,
+  `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
+  `400` to invalid JSON, a missing `alerts` array, more than 200 alerts, or an
+  alert whose status is neither `firing` nor `resolved`, and `503` when the
+  handler cannot authenticate or authorize. Each refusal ingests nothing. An
+  `Ingest` error answers 500. Every call records an `alert.webhook` row in
+  `hub_action_audit`, best effort: a failed audit write is logged and never
+  changes the response.
 - A supervisor action route whose backend the server was not given (tracker
   writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
 - Every supervisor action records an `ok`, `denied`, or `failed` row in
