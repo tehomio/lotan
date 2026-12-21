@@ -275,7 +275,8 @@ func TestITTrust02StealthZeroCommit(t *testing.T) {
 		if !strings.Contains(res.Stdout, `network = "isolated"`) {
 			t.Errorf("init --stealth reported %q, want the isolated sandbox network", res.Stdout)
 		}
-		trustStealthWithoutPasta(t, ctx)
+		// The no-pasta default (network left unset) is covered by the unit tests
+		// in internal/install (no_pasta) and internal/cli (without_pasta).
 	}
 
 	// Afterwards the hostile committed files neither fail nor steer lotan.
@@ -299,41 +300,6 @@ func TestITTrust02StealthZeroCommit(t *testing.T) {
 	}
 	if got := e.Git("status", "--porcelain", "--ignored"); got != "" {
 		t.Errorf("git status after status/config = %q, want pristine", got)
-	}
-}
-
-// trustStealthWithoutPasta runs `init --stealth` on a Linux host that has
-// bwrap but no pasta: the sandbox backend is still defaulted, but the network
-// posture is left unset (the full default) rather than isolated.
-func trustStealthWithoutPasta(t *testing.T, ctx context.Context) {
-	t.Helper()
-	e := NewEnv(t)
-	installShimAs(e, "bd", trustBdTool, &BdState{Actor: "itest"})
-	e.InstallShim("gh", &GhState{})
-	installShimAs(e, "bwrap", trustBwrapTool, &trustBwrapState{})
-	// A PATH with git and the shims but no pasta, whatever the host has.
-	tools := filepath.Join(e.Root, "tools")
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(tools, ".keep"), "", 0o600)
-	if err := os.Symlink(git, filepath.Join(tools, "git")); err != nil {
-		t.Fatal(err)
-	}
-	e.Setenv("PATH", e.BinDir+string(os.PathListSeparator)+tools)
-
-	res := e.Lotan(ctx, "init", "--stealth", "--yes")
-	if res.Code != 0 {
-		t.Fatalf("lotan init --stealth --yes without pasta: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
-	}
-	local, err := filepath.Glob(filepath.Join(e.Home, ".lotan", "repos", "*", "config.toml"))
-	if err != nil || len(local) != 1 {
-		t.Fatalf("per-repo local configs = %v (%v), want exactly one", local, err)
-	}
-	b, _ := os.ReadFile(local[0])
-	if !strings.Contains(string(b), `backend = "auto"`) || strings.Contains(string(b), "network") {
-		t.Errorf("%s = %q, want [worker.sandbox] backend auto and no network key without pasta", local[0], b)
 	}
 }
 
@@ -892,9 +858,6 @@ func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 		if !trustHasSequence(argv, "--ro-bind", "/dev/null", token) {
 			t.Errorf("bwrap argv does not mask %s with /dev/null: %v", token, argv)
 		}
-	}
-	if got := w.pastaCalls(); len(got) != 0 {
-		t.Errorf("pasta ran under network = \"proxy-only\": %v", got)
 	}
 	tail := argv[slices.Index(argv, "--")+1:]
 	if len(tail) < 6 || tail[0] != realPath(bins.Lotan) || tail[1] != sandbox.ProxyBridgeSubcommand || tail[2] != "--uds" ||

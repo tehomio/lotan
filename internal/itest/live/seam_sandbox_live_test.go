@@ -181,7 +181,12 @@ func runNetProbe(args []string) int {
 	if err != nil {
 		return 1
 	}
-	if err := os.WriteFile(*out, b, 0o600); err != nil {
+	// Publish atomically so the test's poller never reads a partial report.
+	if err := os.WriteFile(*out+".tmp", b, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "itest live netprobe:", err)
+		return 1
+	}
+	if err := os.Rename(*out+".tmp", *out); err != nil {
 		fmt.Fprintln(os.Stderr, "itest live netprobe:", err)
 		return 1
 	}
@@ -224,6 +229,12 @@ func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 			"openspec/specs/lotan/configuration/spec.md#Sandbox proxy URL and credential opt-in configuration",
 			"openspec/specs/lotan/worker/spec.md#Private home root and expanded credential confinement",
 			"openspec/specs/lotan/worker/spec.md#Cross-platform proxy-only sandbox network relay",
+			"openspec/specs/lotan/worker/spec.md#Pluggable OS sandbox wrapper",
+			// The sandbox-network-isolation change's ADDED requirement
+			// "Sandbox isolated network posture and host-port allowlist" has no
+			// canonical heading until that change is archived, so itaudit cannot
+			// resolve a ref to it yet; the MODIFIED sandbox wrapper requirement
+			// above carries the isolated leg meanwhile.
 		},
 		MaxDuration: 3 * time.Minute,
 	})
@@ -401,7 +412,11 @@ allow_host_ports = [%d]
 	for _, r := range runners {
 		WaitFor(t, liveIsolatedWait, r.run+" to report", func() bool {
 			if r.proc.Exited() {
-				t.Fatalf("%s exited before reporting\n%s\njournal:\n%s", r.run, r.proc.Output(), runJournal(t, e, r.run))
+				var j []byte // best effort: the journal may not exist yet
+				if m, _ := filepath.Glob(filepath.Join(e.Home, ".lotan", "repos", "*", "state", "runs", r.run, "journal.jsonl")); len(m) == 1 {
+					j, _ = os.ReadFile(m[0])
+				}
+				t.Fatalf("%s exited before reporting\n%s\njournal:\n%s", r.run, r.proc.Output(), j)
 			}
 			_, err := os.Stat(r.out)
 			return err == nil
@@ -492,7 +507,7 @@ func listenLowLoopback(t *testing.T) (net.Listener, int) {
 			return ln, port
 		}
 	}
-	t.Skip("no free loopback port below 32768")
+	missing(t, "a free loopback port below 32768")
 	return nil, 0
 }
 

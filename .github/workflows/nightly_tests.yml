@@ -94,9 +94,11 @@ jobs:
       # to create mount, PID and network namespaces, mount a fresh /proc and
       # bring up loopback in its own network namespace, which Docker's
       # default capabilities, seccomp and AppArmor profiles and masked /proc
-      # paths refuse.
+      # paths refuse. The isolated network leg also runs pasta, which opens
+      # /dev/net/tun for its tap device.
       options: >-
         --cap-add SYS_ADMIN
+        --device /dev/net/tun
         --cap-add NET_ADMIN
         --security-opt seccomp=unconfined
         --security-opt apparmor=unconfined
