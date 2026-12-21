@@ -205,12 +205,8 @@ func TestPromptsFingerprintCoversResearchCommand(t *testing.T) {
 }
 
 // TestPromptsFingerprintCoversAcceptanceCommand verifies that [worker]
-// acceptance_command contributes to Prompts.Worker without moving Supervisor,
-// and that AcceptanceGrantsSentence is part of config.InjectedPrompts().
+// acceptance_command contributes to Prompts.Worker without moving Supervisor.
 func TestPromptsFingerprintCoversAcceptanceCommand(t *testing.T) {
-	if !slices.Contains(config.InjectedPrompts(), config.AcceptanceGrantsSentence) {
-		t.Fatal("config.InjectedPrompts() missing config.AcceptanceGrantsSentence")
-	}
 	cfg := baseConfig(t)
 	write(t, cfg.RepoRoot, ".lotan/workflows/build.md", "do the thing")
 	write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "runbook")

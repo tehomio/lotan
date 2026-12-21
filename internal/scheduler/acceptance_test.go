@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
@@ -116,6 +118,10 @@ func TestHubWorkerAcceptanceLeaseAndReportTransport(t *testing.T) {
 	w.record(epicID, events.WorkerStarted, map[string]any{"pid": 9001, "spawn": run.SpawnToken}, events.ActorWorker)
 	w.record(epicID, events.WorkerFinished, map[string]any{"exit_code": 0, "spawn": run.SpawnToken}, events.ActorWorker)
 
+	// Advance past dead_worker_grace_seconds so a regression that failed to
+	// exempt exited acceptance runs from dead-worker release would fire here.
+	w.advance(time.Duration(w.S.Config.Guardrails.DeadWorkerGraceSeconds+10) * time.Second)
+
 	// Tick 2: completion marks acceptance ended (without bead-close check),
 	// reap captures report before archiveRun (exempt from require_pr_merged),
 	// and HubWorker.reconcile queues LeaseReport with acceptance-report-v1:<json>.
@@ -148,7 +154,77 @@ func TestHubWorkerAcceptanceLeaseAndReportTransport(t *testing.T) {
 	}
 
 	// Verify zero BeadAttemptFailed events were tallied.
-	schedRecords, _ := journal.Read(w.S.Store.JournalPath(config.SchedulerRunID))
+	schedRecords, err := journal.Read(w.S.Store.JournalPath(config.SchedulerRunID))
+	if err != nil {
+		t.Fatalf("read scheduler journal: %v", err)
+	}
+	for _, ev := range schedRecords {
+		if ev.Event == events.BeadAttemptFailed {
+			t.Errorf("unexpected BeadAttemptFailed event for acceptance run: %+v", ev)
+		}
+	}
+}
+
+func TestCheckDeadWorkersAcceptanceExemption(t *testing.T) {
+	w := newWorld(t, worldConfig(func(c *config.Config) {
+		c.Worktree.Enabled = false
+		c.Guardrails.RequireWorktree = false
+		c.Worker.Command = []string{"pi", "{bead}", "{grants}"}
+	}))
+	hw := NewHubWorker()
+	w.S.UseHubWorker(hw)
+
+	repo := w.S.Config.RepoRoot
+	const epicID = "tevel-e-dw"
+	w.Runner.Register([]string{"git", "-C", repo, "fetch"}, "", 0)
+	w.Runner.Register([]string{"git", "-C", repo, "rev-parse", "--verify", "origin/epic/" + epicID + "^{commit}"}, testAcceptanceSHA+"\n", 0)
+	w.Beads.Records[epicID] = beads.Record{
+		ID:        epicID,
+		Title:     "Epic DeadWorker",
+		IssueType: "epic",
+		Status:    beads.StatusInProgress,
+		Metadata:  json.RawMessage(`{"openspec_change":"feat-dw"}`),
+	}
+	hw.Lease(&hubpb.DispatchLease{
+		LeaseId:      "lease-acc-dw",
+		FencingToken: 1,
+		BeadId:       epicID,
+		BeadTitle:    "Epic DeadWorker",
+		Workflow:     events.WorkflowAcceptance,
+		TargetBranch: "epic/" + epicID,
+		DrainEpic:    epicID,
+	})
+	if _, err := w.S.Tick(nil, nil); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+
+	run := w.run(epicID)
+	w.record(epicID, events.WorkerStarted, map[string]any{"pid": 9099, "spawn": run.SpawnToken}, events.ActorWorker)
+	w.record(epicID, events.WorkerFinished, map[string]any{"exit_code": 1, "spawn": run.SpawnToken}, events.ActorWorker)
+	w.advance(time.Duration(w.S.Config.Guardrails.DeadWorkerGraceSeconds+10) * time.Second)
+
+	board, err := w.S.Store.LoadBoard()
+	if err != nil {
+		t.Fatalf("LoadBoard: %v", err)
+	}
+	snap, err := w.S.Mux.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	var report TickReport
+	if err := w.S.checkDeadWorkers(board, snap, snap.Tabs, nil, &report); err != nil {
+		t.Fatalf("checkDeadWorkers: %v", err)
+	}
+	if !w.run(epicID).BeadClosed {
+		t.Fatalf("expected checkDeadWorkers to mark exited acceptance run BeadClosed")
+	}
+	if len(w.Beads.Released) != 0 || len(w.Beads.Blocked) != 0 {
+		t.Errorf("acceptance run must not trigger dead-worker release/block: released=%v blocked=%v", w.Beads.Released, w.Beads.Blocked)
+	}
+	schedRecords, err := journal.Read(w.S.Store.JournalPath(config.SchedulerRunID))
+	if err != nil {
+		t.Fatalf("read scheduler journal: %v", err)
+	}
 	for _, ev := range schedRecords {
 		if ev.Event == events.BeadAttemptFailed {
 			t.Errorf("unexpected BeadAttemptFailed event for acceptance run: %+v", ev)
@@ -170,7 +246,7 @@ func TestStandaloneAcceptancePassRemediationAndEscalation(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(lcPath), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		lcBody := "[acceptance]\nmode = \"required\"\nmax_remediation_rounds = " + string(rune('0'+maxRounds)) + "\n"
+		lcBody := "[acceptance]\nmode = \"required\"\nmax_remediation_rounds = " + strconv.Itoa(maxRounds) + "\n"
 		if err := os.WriteFile(lcPath, []byte(lcBody), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -182,6 +258,7 @@ func TestStandaloneAcceptancePassRemediationAndEscalation(t *testing.T) {
 			Metadata:  json.RawMessage(`{"openspec_change":"feat-two"}`),
 		}
 		ecTree(w, []beads.Record{epicRec}, nil)
+		w.Beads.Records[epicID] = epicRec
 		w.record(config.SchedulerRunID, events.FocusSet, map[string]any{"epic": epicID}, events.ActorHuman)
 
 		w.Runner.Register([]string{"git", "-C", repo, "ls-remote"}, testAcceptanceSHA+"\trefs/heads/epic/"+epicID+"\n", 0)
@@ -191,7 +268,7 @@ func TestStandaloneAcceptancePassRemediationAndEscalation(t *testing.T) {
 		return w, epicID
 	}
 
-	t.Run("remediation files deduplicated child within round cap", func(t *testing.T) {
+	t.Run("remediation files child with dedup marker within round cap", func(t *testing.T) {
 		w, epicID := setup(t, 2)
 		// Tick 1: holdForCloseout holds epic in acceptance-running and dispatchAcceptance spawns pane.
 		if _, err := w.S.Tick(nil, nil); err != nil {
@@ -258,6 +335,63 @@ func TestStandaloneAcceptancePassRemediationAndEscalation(t *testing.T) {
 		}
 	})
 
+	t.Run("remediation deduplicates against existing child bead", func(t *testing.T) {
+		w, epicID := setup(t, 2)
+		if _, err := w.S.Tick(nil, nil); err != nil {
+			t.Fatalf("tick 1: %v", err)
+		}
+		const existingChildID = "tevel-e2.existing-rem"
+		existingChild := beads.Record{
+			ID:          existingChildID,
+			Title:       "Existing remediation",
+			IssueType:   "task",
+			Status:      beads.StatusOpen,
+			Parent:      epicID,
+			Description: "already filed\n" + acceptance.DedupLine(acceptance.DedupKey(epicID, testAcceptanceSHA, "gap-1")),
+		}
+		w.Beads.Records[existingChildID] = existingChild
+		w.Beads.ChildrenByParent[epicID] = []beads.Record{existingChild}
+
+		repBytes := makeAcceptanceReportJSON(t, acceptance.Report{
+			Schema:  acceptance.ReportSchemaV1,
+			EpicID:  epicID,
+			HeadSHA: testAcceptanceSHA,
+			Verdict: acceptance.VerdictFail,
+			Summary: "missing test coverage",
+			Gaps: []acceptance.Gap{{
+				ID:       "gap-1",
+				Title:    "Add missing unit test",
+				Severity: acceptance.SeverityBlocking,
+				Category: "missing-test",
+				Owner:    "mid-engineer",
+				Summary:  "Add unit test for foo.",
+			}},
+		})
+		if err := os.WriteFile(acceptanceReportPath(w.S.Config, epicID), repBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run := w.run(epicID)
+		w.record(epicID, events.WorkerStarted, map[string]any{"pid": 9012, "spawn": run.SpawnToken}, events.ActorWorker)
+		w.record(epicID, events.WorkerFinished, map[string]any{"exit_code": 0, "spawn": run.SpawnToken}, events.ActorWorker)
+
+		if _, err := w.S.Tick(nil, nil); err != nil {
+			t.Fatalf("tick 2: %v", err)
+		}
+		if len(w.Beads.Created) != 0 {
+			t.Fatalf("CreateChild called %d times, want 0 (dedup against existing child): %+v", len(w.Beads.Created), w.Beads.Created)
+		}
+		st, err := acceptance.ReadState(w.Beads.Records[epicID])
+		if err != nil || st == nil {
+			t.Fatalf("ReadState = %v, %v", st, err)
+		}
+		if st.Status != acceptance.StatusRemediating || st.RoundsUsed != 1 {
+			t.Fatalf("state = %+v, want status=remediating rounds_used=1", st)
+		}
+		if !slices.Equal(st.RemediationBeads, []string{existingChildID}) {
+			t.Fatalf("RemediationBeads = %v, want [%s]", st.RemediationBeads, existingChildID)
+		}
+	})
+
 	t.Run("guardrail violation escalates without creating child beads and raises alert", func(t *testing.T) {
 		w, epicID := setup(t, 2)
 		if _, err := w.S.Tick(nil, nil); err != nil {
@@ -305,7 +439,59 @@ func TestStandaloneAcceptancePassRemediationAndEscalation(t *testing.T) {
 		}
 	})
 
-	t.Run("passing report persists status=passed pinned to head_sha", func(t *testing.T) {
+	t.Run("missing report escalates fail-closed and raises alert", func(t *testing.T) {
+		w, epicID := setup(t, 2)
+		if _, err := w.S.Tick(nil, nil); err != nil {
+			t.Fatalf("tick 1: %v", err)
+		}
+		run := w.run(epicID)
+		w.record(epicID, events.WorkerStarted, map[string]any{"pid": 9013, "spawn": run.SpawnToken}, events.ActorWorker)
+		w.record(epicID, events.WorkerFinished, map[string]any{"exit_code": 0, "spawn": run.SpawnToken}, events.ActorWorker)
+
+		if _, err := w.S.Tick(nil, nil); err != nil {
+			t.Fatalf("tick 2: %v", err)
+		}
+		st, err := acceptance.ReadState(w.Beads.Records[epicID])
+		if err != nil || st == nil {
+			t.Fatalf("ReadState = %v, %v", st, err)
+		}
+		if st.Status != acceptance.StatusEscalated {
+			t.Fatalf("status = %q, want escalated", st.Status)
+		}
+		if len(st.RemediationBeads) != 0 || len(w.Beads.Created) != 0 {
+			t.Errorf("expected no remediation beads on missing report: state=%v created=%v", st.RemediationBeads, w.Beads.Created)
+		}
+		board, err := w.S.Store.LoadBoard()
+		if err != nil {
+			t.Fatalf("LoadBoard: %v", err)
+		}
+		alerts := CloseoutAlerts(board)
+		if len(alerts) != 1 || alerts[0].Stage != model.CloseoutAcceptanceEscalated {
+			t.Errorf("CloseoutAlerts = %+v, want 1 acceptance-escalated alert", alerts)
+		}
+	})
+
+	assertAcceptanceReleased := func(t *testing.T, w *world, epicID string, rep TickReport, wantSpawns int) {
+		t.Helper()
+		if len(w.Zellij.Spawns) != wantSpawns {
+			t.Errorf("Zellij spawns = %d, want %d (no acceptance re-dispatch)", len(w.Zellij.Spawns), wantSpawns)
+		}
+		for _, act := range rep.Actions {
+			if act.Kind == AcceptanceDispatchedKind {
+				t.Errorf("unexpected %s action after acceptance satisfied: %+v", AcceptanceDispatchedKind, act)
+			}
+		}
+		board, err := w.S.Store.LoadBoard()
+		if err != nil {
+			t.Fatalf("LoadBoard: %v", err)
+		}
+		switch stage := board.EpicCloseouts[epicID].Stage; stage {
+		case model.CloseoutAcceptanceRunning, model.CloseoutAcceptanceRemediating, model.CloseoutAcceptanceEscalated:
+			t.Errorf("epic closeout stage = %q, want released past acceptance stages", stage)
+		}
+	}
+
+	t.Run("passing report persists status=passed pinned to head_sha and releases closeout", func(t *testing.T) {
 		w, epicID := setup(t, 2)
 		if _, err := w.S.Tick(nil, nil); err != nil {
 			t.Fatalf("tick 1: %v", err)
@@ -334,5 +520,34 @@ func TestStandaloneAcceptancePassRemediationAndEscalation(t *testing.T) {
 		if !st.SatisfiedFor(testAcceptanceSHA) {
 			t.Fatalf("state %+v does not satisfy %s", st, testAcceptanceSHA)
 		}
+
+		spawnsBefore := len(w.Zellij.Spawns)
+		rep, err := w.S.Tick(nil, nil)
+		if err != nil {
+			t.Fatalf("tick 3: %v", err)
+		}
+		assertAcceptanceReleased(t, w, epicID, rep, spawnsBefore)
+	})
+
+	t.Run("waived acceptance releases closeout without dispatching acceptance pane", func(t *testing.T) {
+		w, epicID := setup(t, 2)
+		waived, err := acceptance.ApplyWaiver(nil, testAcceptanceSHA, "human", "admin", "emergency hotfix", w.S.Clock())
+		if err != nil {
+			t.Fatalf("ApplyWaiver: %v", err)
+		}
+		rec := w.Beads.Records[epicID]
+		merged, err := acceptance.MergeMetadata(rec.Metadata, waived)
+		if err != nil {
+			t.Fatalf("MergeMetadata: %v", err)
+		}
+		rec.Metadata = merged
+		w.Beads.Records[epicID] = rec
+		w.Beads.ChildrenByParent[""] = []beads.Record{rec}
+
+		rep, err := w.S.Tick(nil, nil)
+		if err != nil {
+			t.Fatalf("tick 1: %v", err)
+		}
+		assertAcceptanceReleased(t, w, epicID, rep, 0)
 	})
 }
