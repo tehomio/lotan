@@ -285,20 +285,20 @@ const (
 )
 
 // DefaultSupervisorCommandFor returns the built-in harness argv for harness:
-// pi RPC for "pi", agy ACP otherwise.
+// agy ACP for "agy", pi RPC otherwise (pi is the built-in default).
 func DefaultSupervisorCommandFor(harness string) StringList {
-	if harness == SupervisorHarnessPi {
-		return StringList{"pi", "--mode", "rpc"}
+	if harness == SupervisorHarnessAgy {
+		return StringList{"agy", "acp", "--dangerously-skip-permissions"}
 	}
-	return StringList{"agy", "acp", "--dangerously-skip-permissions"}
+	return StringList{"pi", "--mode", "rpc"}
 }
 
 // DefaultSupervisorModelFor returns the built-in model for harness.
 func DefaultSupervisorModelFor(harness string) string {
-	if harness == SupervisorHarnessPi {
-		return DefaultSupervisorPiModel
+	if harness == SupervisorHarnessAgy {
+		return DefaultSupervisorAgyModel
 	}
-	return DefaultSupervisorAgyModel
+	return DefaultSupervisorPiModel
 }
 
 // PromptCommand returns the argv of the interactive prompt agent: a clone of
@@ -311,14 +311,14 @@ func (r SupervisorRuntime) PromptCommand() []string {
 	if len(r.InteractivePromptCommand) > 0 {
 		return slices.Clone([]string(r.InteractivePromptCommand))
 	}
-	if r.Harness == SupervisorHarnessPi {
-		m := cmp.Or(r.InteractivePromptModel, r.Model, DefaultSupervisorPiModel)
-		return []string{"pi", "--model", m}
+	if r.Harness == SupervisorHarnessAgy {
+		if r.InteractivePromptModel != "" {
+			return []string{"agy", "--model", r.InteractivePromptModel, "--mode", "auto", "-i"}
+		}
+		return []string{"agy", "--mode", "auto", "-i"}
 	}
-	if r.InteractivePromptModel != "" {
-		return []string{"agy", "--model", r.InteractivePromptModel, "--mode", "auto", "-i"}
-	}
-	return []string{"agy", "--mode", "auto", "-i"}
+	m := cmp.Or(r.InteractivePromptModel, r.Model, DefaultSupervisorPiModel)
+	return []string{"pi", "--model", m}
 }
 
 // DefaultSupervisorRuntime returns the built-in [supervisor.runtime] defaults:
@@ -833,8 +833,8 @@ func validateSupervisorUnblock(u SupervisorUnblock) error {
 // validateSupervisorRuntime refuses an out-of-bounds [supervisor.runtime]
 // value, naming the dotted key and never the value.
 func validateSupervisorRuntime(r SupervisorRuntime) error {
-	if err := oneOf("supervisor.runtime.harness", r.Harness, SupervisorHarnessAgy, SupervisorHarnessPi); err != nil {
-		return err
+	if r.Harness != SupervisorHarnessAgy && r.Harness != SupervisorHarnessPi {
+		return fmt.Errorf("supervisor.runtime.harness must be %q or %q", SupervisorHarnessAgy, SupervisorHarnessPi)
 	}
 	if len(r.Command) == 0 {
 		return errors.New("supervisor.runtime.command must name the harness program")
@@ -1350,7 +1350,7 @@ func reconcileSupervisorRuntime(r *SupervisorRuntime, seen supervisorDefinedKeys
 	}
 	if !seen.runtimePromptModel {
 		r.InteractivePromptModel = ""
-		if r.Harness != SupervisorHarnessPi {
+		if r.Harness == SupervisorHarnessAgy {
 			r.InteractivePromptModel = DefaultSupervisorAgyPromptModel
 		}
 	}

@@ -300,6 +300,9 @@ func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 		_, err := loadLocal(t, tc.body)
 		requireRefusalNaming(t, tc.body, err, tc.key)
 	}
+	if _, err := loadLocal(t, "[supervisor.runtime]\nharness = \"zed\"\n"); err == nil || strings.Contains(err.Error(), "zed") {
+		t.Fatalf("harness refusal must not echo the value: %v", err)
+	}
 }
 
 func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
