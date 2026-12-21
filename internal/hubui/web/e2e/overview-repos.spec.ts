@@ -1,8 +1,9 @@
 // The Overview and repository screens: the fleet KPI strip, supervisors,
 // shared hub repositories (no-auto Allow, lease Abort), registered loops
 // (Forget stale), and the repository tabs with their client controls
-// (Clear exhausted, Kill pane, Add drain, quick Drain) and inline research
-// findings. Screen data lives here; builders come from ./fixtures. Runs in
+// (Clear exhausted, Kill pane, Add drain, quick Drain), inline research
+// findings, the release-train panel's held pull requests and the Dependencies
+// tab. Screen data lives here; builders come from ./fixtures. Runs in
 // desktop/mobile x dark/light projects (playwright.config.ts).
 import {
   before,
@@ -20,7 +21,7 @@ import {
 } from "./fixtures";
 import type { Page, TestInfo } from "@playwright/test";
 import path from "node:path";
-import type { DrainView, HubDrainEntry, HubRepoInfo, LeaseInfo } from "../src/types";
+import type { DrainView, HubDrainEntry, HubRepoInfo, LeaseInfo, ReleaseTrainPR, ReleaseTrainView } from "../src/types";
 
 const HUB_REPO = "tehomio/atlas";
 const HUB_REPO_PATH = `/api/v1/repos/${encodeURIComponent(HUB_REPO)}`;
@@ -111,6 +112,157 @@ const lease: LeaseInfo = {
   updatedAt: before(60),
   releaseReason: "",
 };
+
+function openPR(over: Partial<ReleaseTrainPR> = {}): ReleaseTrainPR {
+  return {
+    number: 51,
+    title: "feat(tiles): vector tile export",
+    headRef: "sched/atlas-31",
+    baseRef: "main",
+    headSha: "5a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+    author: "lotan-bot",
+    labels: [],
+    draft: false,
+    url: "https://github.com/tehomio/atlas/pull/51",
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    checksState: "SUCCESS",
+    classification: "capability",
+    mergeAllowed: false,
+    blockedReason: "capability_not_allowed",
+    readyToMerge: true,
+    isDependency: false,
+    syncStatus: "synced",
+    lastSyncedAt: before(240),
+    ...over,
+  };
+}
+
+/** A patch-only release train holding a feat: PR and a major Release Please PR, with pending dependency updates. */
+function releaseTrain(over: Partial<ReleaseTrainView> = {}): ReleaseTrainView {
+  return {
+    hubRepoId: HUB_REPO,
+    mode: "patch-only",
+    lastMajorTag: "v0.0.0",
+    deployHold: false,
+    releaseHold: false,
+    holdReason: "",
+    promptApprovalId: "",
+    updatedBy: "release-train-watcher",
+    updatedAt: before(3_600),
+    forgeConfigured: true,
+    heldPrs: [
+      openPR(),
+      openPR({
+        number: 52,
+        title: "chore(main): release 1.0.0",
+        headRef: "release-please--branches--main--components--atlas",
+        headSha: "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        author: "release-please[bot]",
+        url: "https://github.com/tehomio/atlas/pull/52",
+        classification: "release-major",
+        blockedReason: "major_release_requires_human",
+        checksState: "PENDING",
+        mergeStateStatus: "BEHIND",
+        readyToMerge: false,
+        notReadyReason: "required checks are still pending",
+        syncStatus: undefined,
+        lastSyncedAt: undefined,
+      }),
+    ],
+    dependencyPrs: [
+      openPR({
+        number: 61,
+        title: "chore(deps): update dependency react to v20",
+        headRef: "renovate/major-react-monorepo",
+        headSha: "61616161aaaaaaaabbbbbbbbccccccccdddddddd",
+        author: "renovate[bot]",
+        url: "https://github.com/tehomio/atlas/pull/61",
+        classification: "patch-safe",
+        mergeAllowed: true,
+        blockedReason: undefined,
+        isDependency: true,
+        depBumpKind: "major",
+        syncStatus: undefined,
+        lastSyncedAt: undefined,
+      }),
+      openPR({
+        number: 62,
+        title: "build(deps-dev): bump vite from 8.3.0 to 8.4.1",
+        headRef: "dependabot/npm_and_yarn/vite-8.4.1",
+        headSha: "6262626262626262626262626262626262626262",
+        author: "dependabot[bot]",
+        url: "https://github.com/tehomio/atlas/pull/62",
+        classification: "patch-safe",
+        mergeAllowed: true,
+        blockedReason: undefined,
+        isDependency: true,
+        depBumpKind: "minor",
+        draft: true,
+        readyToMerge: false,
+        notReadyReason: "pull request is a draft",
+        syncStatus: undefined,
+        lastSyncedAt: undefined,
+      }),
+      openPR({
+        number: 63,
+        title: "chore(deps): pin actions/checkout digest",
+        headRef: "renovate/pin-dependencies",
+        headSha: "6363636363636363636363636363636363636363",
+        author: "renovate[bot]",
+        url: "https://github.com/tehomio/atlas/pull/63",
+        classification: "patch-safe",
+        mergeAllowed: true,
+        blockedReason: undefined,
+        isDependency: true,
+        depBumpKind: "digest",
+        mergeable: "CONFLICTING",
+        mergeStateStatus: "DIRTY",
+        readyToMerge: false,
+        notReadyReason: "pull request has merge conflicts",
+        syncStatus: undefined,
+        lastSyncedAt: undefined,
+      }),
+      openPR({
+        number: 64,
+        title: "fix(deps): update module golang.org/x/net to v0.44.1",
+        headRef: "renovate/golang.org-x-net-0.x",
+        headSha: "6464646464646464646464646464646464646464",
+        author: "renovate[bot]",
+        url: "https://github.com/tehomio/atlas/pull/64",
+        classification: "patch-safe",
+        mergeAllowed: true,
+        blockedReason: undefined,
+        isDependency: true,
+        depBumpKind: "patch",
+        mergeStateStatus: "BEHIND",
+        readyToMerge: false,
+        notReadyReason: "branch is behind its base",
+        syncStatus: undefined,
+        lastSyncedAt: undefined,
+      }),
+    ],
+    ...over,
+  };
+}
+
+/** Serves releaseTrain() and records PR merges and branch updates; a merge drops the PR. */
+function pullRequests(hub: HubMock, sent: Sent) {
+  let rt = releaseTrain();
+  hub
+    .on("GET", `${HUB_REPO_PATH}/release-train`, () => ({ json: rt }))
+    .on("POST", /^\/api\/v1\/repos\/[^/]+\/prs\/\d+\/merge$/, (req) => {
+      record(sent, req);
+      const n = Number(/prs\/(\d+)\//.exec(req.path)![1]);
+      rt = { ...rt, heldPrs: rt.heldPrs?.filter((p) => p.number !== n), dependencyPrs: rt.dependencyPrs?.filter((p) => p.number !== n) };
+      return { json: { merged: true, number: n, headSha: (req.body as { headSha: string }).headSha, method: "squash", classification: "capability", override: true } };
+    })
+    .on("POST", /^\/api\/v1\/repos\/[^/]+\/prs\/\d+\/update-branch$/, (req) => {
+      record(sent, req);
+      const n = Number(/prs\/(\d+)\//.exec(req.path)![1]);
+      return { status: 202, json: { updated: true, number: n, headSha: (req.body as { headSha: string }).headSha } };
+    });
+}
 
 /** The requests the page sent for the client and drain controls, by "METHOD path". */
 type Sent = Record<string, unknown[]>;
@@ -466,6 +618,119 @@ test.describe("repository", () => {
     await snap(page, testInfo, "repo-worker");
   });
 
+  test("the release train is patch-only by default and offers held pull requests for a person to merge", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    pullRequests(hub, sent);
+    await page.goto("/repos/w01");
+
+    const panel = page.getByRole("region", { name: /Release train/ });
+    await expect(panel.getByText("Patch-only (default)")).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Enter capability mode" })).toBeEnabled();
+    await expect(panel.getByRole("checkbox", { name: "Deploy hold" })).not.toBeChecked();
+    await expect(panel.getByRole("checkbox", { name: "Release hold" })).not.toBeChecked();
+
+    const held = panel.getByRole("list", { name: /Held for a person/ }).getByRole("listitem");
+    await expect(held).toHaveCount(2);
+    await expect(held.nth(0).getByRole("link", { name: /#51 feat\(tiles\): vector tile export/ })).toHaveAttribute(
+      "href",
+      "https://github.com/tehomio/atlas/pull/51",
+    );
+    await expect(held.nth(0)).toContainText("Capability — held in patch-only");
+    await expect(held.nth(0)).toContainText("CI passing");
+    await expect(held.nth(0)).toContainText("Up to date");
+    await expect(held.nth(1)).toContainText("Major release — human merge required");
+    await expect(held.nth(1)).toContainText("CI pending");
+    await expect(held.nth(1)).toContainText("Behind main");
+    const blocked = held.nth(1).getByRole("button", { name: "Merge #52" });
+    await expect(blocked).toBeDisabled();
+    await expect(blocked).toHaveAccessibleDescription("Merge unavailable: required checks are still pending.");
+    // Keeping the current tab in view scrolls only the tab strip, never the page past the heading.
+    expect(await page.evaluate(() => window.scrollY), "landing does not scroll the page").toBe(0);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-release-train-held");
+    await snap(page, testInfo, "repo-release-train-held");
+
+    await held.nth(1).getByRole("button", { name: "Update branch of #52" }).click();
+    await expect(held.nth(1).getByRole("status")).toHaveText("Branch update requested.");
+    expect(sent[`POST ${HUB_REPO_PATH}/prs/52/update-branch`]).toEqual([{ headSha: "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00" }]);
+
+    const merge = held.nth(0).getByRole("button", { name: "Merge #51" });
+    await merge.click();
+    const dialog = page.getByRole("alertdialog", { name: "Merge #51?" });
+    await expect(dialog).toContainText("5a1b2c3");
+    await expect(dialog).toContainText("one-off human override");
+    await expectAccessible(page, testInfo, "repo-release-train-merge-dialog");
+    await snapViewport(page, testInfo, "repo-release-train-merge-dialog");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(merge).toBeFocused();
+    expect(sent[`POST ${HUB_REPO_PATH}/prs/51/merge`]).toBeUndefined();
+
+    await merge.click();
+    await dialog.getByRole("button", { name: "Merge pull request" }).click();
+    await expect(dialog).toBeHidden();
+    expect(sent[`POST ${HUB_REPO_PATH}/prs/51/merge`]).toEqual([{ headSha: "5a1b2c3d4e5f60718293a4b5c6d7e8f901234567", override: true }]);
+    await expect(panel.getByRole("list", { name: /Held for a person/ }).getByRole("listitem")).toHaveCount(1);
+  });
+
+  test("Dependencies lists pending dependency updates with bump kinds and admin controls", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    pullRequests(hub, sent);
+    await page.goto("/repos/w01/dependencies");
+
+    const tab = page.getByRole("navigation", { name: "Repository sections" }).getByRole("link", { name: /Dependencies/ });
+    await expect(tab).toHaveAttribute("aria-current", "page");
+    await expect(tab).toContainText("4");
+    // The tab strip scrolls sideways on a phone: the current tab and its badge stay inside it.
+    const clipped = await tab.evaluate((el) => {
+      const strip = el.closest("nav")!.getBoundingClientRect();
+      const item = el.getBoundingClientRect();
+      return Math.max(0, strip.left - item.left, item.right - strip.right);
+    });
+    expect(clipped, "current tab is not clipped by the tab strip").toBeLessThanOrEqual(1);
+    const rows = page.getByRole("list", { name: /Pending dependency updates/ }).getByRole("listitem");
+    await expect(rows).toHaveCount(4);
+    await expect(rows.nth(0)).toContainText("major");
+    await expect(rows.nth(0)).toContainText("renovate[bot]");
+    await expect(rows.nth(0).getByRole("link", { name: /#61/ })).toHaveAttribute("href", "https://github.com/tehomio/atlas/pull/61");
+    await expect(rows.nth(1)).toContainText("minor");
+    await expect(rows.nth(1)).toContainText("Draft");
+    await expect(rows.nth(1).getByRole("button", { name: "Merge #62" })).toBeDisabled();
+    await expect(rows.nth(2)).toContainText("digest");
+    await expect(rows.nth(2)).toContainText("Merge conflict");
+    await expect(rows.nth(2).getByRole("button", { name: "Merge #63" })).toBeDisabled();
+    await expect(rows.nth(3)).toContainText("patch");
+    await expect(rows.nth(3)).toContainText("Behind main");
+    expect(await page.evaluate(() => window.scrollY), "landing does not scroll the page").toBe(0);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-dependencies");
+    await snap(page, testInfo, "repo-dependencies");
+
+    await rows.nth(3).getByRole("button", { name: "Update branch of #64" }).click();
+    await expect(rows.nth(3).getByRole("status")).toHaveText("Branch update requested.");
+    expect(sent[`POST ${HUB_REPO_PATH}/prs/64/update-branch`]).toEqual([{ headSha: "6464646464646464646464646464646464646464" }]);
+
+    await rows.nth(0).getByRole("button", { name: "Merge #61" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "Merge #61?" });
+    await dialog.getByRole("button", { name: "Merge pull request" }).click();
+    await expect(dialog).toBeHidden();
+    expect(sent[`POST ${HUB_REPO_PATH}/prs/61/merge`]).toEqual([{ headSha: "61616161aaaaaaaabbbbbbbbccccccccdddddddd", override: true }]);
+    await expect(rows).toHaveCount(3);
+    await expect(tab).toContainText("3");
+  });
+
+  test("Dependencies explains a standalone loop and a quiet repository", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    await page.goto("/repos/c01/dependencies");
+    await expect(page.getByText(/This loop is standalone/)).toBeVisible();
+
+    await page.goto("/repos/w01/dependencies");
+    await expect(page.getByText("No pending dependency updates.")).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-dependencies-empty");
+    await snap(page, testInfo, "repo-dependencies-empty");
+  });
+
   test("a release train the gateway keeps failing offers Retry and recovers on it", async ({ page, hub }, testInfo) => {
     fleet(hub);
     hub.allowConsole(/503 \(Service Unavailable\)/);
@@ -474,7 +739,7 @@ test.describe("repository", () => {
     hub.on("GET", `${HUB_REPO_PATH}/release-train`, () => {
       attempts++;
       if (outage) return { status: 503, json: { error: "unavailable", message: "upstream restarting" } };
-      return { json: { hubRepoId: HUB_REPO, mode: "patch-only", lastMajorTag: "v2.0.0", deployHold: false, releaseHold: false, holdReason: "", promptApprovalId: "", updatedBy: "", updatedAt: "" } };
+      return { json: releaseTrain({ lastMajorTag: "v2.0.0", updatedBy: "", updatedAt: "", heldPrs: [], dependencyPrs: [] }) };
     });
     await page.goto("/repos/w01");
 
@@ -497,7 +762,7 @@ test.describe("repository", () => {
 
     outage = false;
     await retry.click();
-    await expect(page.getByText("patch-only")).toBeVisible();
+    await expect(page.getByText("Patch-only (default)")).toBeVisible();
     await expect(retry).toHaveCount(0);
   });
 });
