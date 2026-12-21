@@ -536,10 +536,10 @@ are admin-only, and a supervisor gets `403` there.
 - `POST .../prs/{number}/merge` (`{"headSha","method"?,"beadId"?,"override"?}`):
   merges at the reviewed head (`409 head-moved` otherwise). `patch-safe`,
   `release-patch`, and `release-minor` PRs are allowed in `patch-only`; a
-  `release_hold`, or a `capability`, `release-major`, or `unknown` change in
-  `patch-only` mode, is refused with `409 release-train-blocked`. An admin may
+  `release_hold`, a `capability` or `unknown` change in `patch-only` mode, or
+  `release-major` in any mode is refused with `409 release-train-blocked`. An admin may
   pass `override: true` to merge a green, clean held PR while keeping the
-  repository in `patch-only` (refused under `release_hold`).
+  repository in `patch-only` (still refused under `release_hold`).
 - `POST .../prs/{number}/closeout` (`{"headSha"?}`): allowed in `patch-only`
   (checks `headSha` if provided) and starts the server closeout pass (`202`).
 - `POST .../prs/{number}/update-branch` (`{"headSha"?}`): merges the base branch
@@ -786,7 +786,7 @@ action disabled.
   one from a name, repositories (`owner/repo` list or `*`) and role, showing the
   raw secret once with a Copy button, and revokes one after a confirmation.
 - **Repository** (`/repos/{client}`), with `ReleaseTrainPanel` (showing
-  `patch-only` / `accepting-capabilities` mode, holds, `Open capability window`,
+  `patch-only` / `accepting-capabilities` mode, holds, `Enter capability mode`,
   and held PRs with `Update branch` and admin `Merge` override) and six tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
