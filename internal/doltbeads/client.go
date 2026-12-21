@@ -837,18 +837,29 @@ func (c *Client) Comment(beadID, text string) error {
 	})
 }
 
-// SetMetadata replaces beadID's metadata with a JSON object.
-func (c *Client) SetMetadata(beadID string, metadata json.RawMessage) error {
+func compactMetadataObject(metadata json.RawMessage) (string, error) {
 	trimmed := strings.TrimSpace(string(metadata))
-	if strings.TrimSpace(beadID) == "" || !strings.HasPrefix(trimmed, "{") || !json.Valid([]byte(trimmed)) {
-		return errs.Beadsf("invalid bead id or metadata object")
+	if !strings.HasPrefix(trimmed, "{") || !json.Valid([]byte(trimmed)) {
+		return "", errs.Beadsf("invalid metadata object")
 	}
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, []byte(trimmed)); err != nil {
-		return errs.Beadsf("invalid metadata: %v", err)
+		return "", errs.Beadsf("invalid metadata: %v", err)
+	}
+	return compact.String(), nil
+}
+
+// SetMetadata replaces beadID's metadata with a JSON object.
+func (c *Client) SetMetadata(beadID string, metadata json.RawMessage) error {
+	if strings.TrimSpace(beadID) == "" {
+		return errs.Beadsf("invalid bead id or metadata object")
+	}
+	compact, err := compactMetadataObject(metadata)
+	if err != nil {
+		return err
 	}
 	return c.write("set metadata", "lotan-hub: metadata "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
-		res, err := tx.ExecContext(ctx, sqlSetMetadata, compact.String(), c.stamp(), beadID)
+		res, err := tx.ExecContext(ctx, sqlSetMetadata, compact, c.stamp(), beadID)
 		if err != nil {
 			return false, err
 		}
@@ -876,18 +887,23 @@ type CreateBeadRequest struct {
 	// Blockers are ids of existing beads that block the new one (a blocks
 	// edge from the new bead to each).
 	Blockers []string
+	// CausedBy are ids of existing beads/epics that caused the new one
+	// (a non-blocking caused-by edge from the new bead to each).
+	CausedBy []string
+	// Metadata, when non-empty, is a JSON object persisted on the new bead.
+	Metadata json.RawMessage
 }
 
 // idAttempts bounds the random ids Create tries before giving up on a
 // crowded id space.
 const idAttempts = 8
 
-// Create inserts a new open bead with its labels and optional parent-child
-// and blocks edges, recomputes is_blocked and records it all as one Dolt
-// commit in one SQL transaction. The id is "<prefix>-<4 base36 chars>",
-// regenerated while it collides with an existing bead. A missing parent or
-// blocker is beads.ErrNotFound and nothing is written. The returned record
-// is in the `bd show` shape.
+// Create inserts a new open bead with its labels, optional Metadata, and
+// optional parent-child, blocks, and caused-by edges, recomputes is_blocked,
+// and records it all as one Dolt commit in one SQL transaction. The id is
+// "<prefix>-<4 base36 chars>", regenerated while it collides with an existing
+// bead. An absent parent, blocker, or caused-by target is beads.ErrNotFound
+// and nothing is written. The returned record is in the `bd show` shape.
 func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 	if strings.TrimSpace(req.Title) == "" {
 		return beads.Record{}, errs.Beadsf("create: empty title")
@@ -903,6 +919,14 @@ func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 	if issueType == "" {
 		issueType = "task"
 	}
+	var compactMeta string
+	if len(bytes.TrimSpace(req.Metadata)) > 0 {
+		var err error
+		compactMeta, err = compactMetadataObject(req.Metadata)
+		if err != nil {
+			return beads.Record{}, err
+		}
+	}
 	parent := strings.TrimSpace(req.Parent)
 	targets := []dependencyTarget{}
 	if parent != "" {
@@ -910,6 +934,9 @@ func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 	}
 	for _, id := range uniqueIDs(req.Blockers) {
 		targets = append(targets, dependencyTarget{id, depBlocks})
+	}
+	for _, id := range uniqueIDs(req.CausedBy) {
+		targets = append(targets, dependencyTarget{id, depCausedBy})
 	}
 	var labels []string
 	for _, l := range uniqueIDs(req.Labels) {
@@ -932,6 +959,11 @@ func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 		now := c.stamp()
 		if _, err := tx.ExecContext(ctx, sqlCreateIssue, id, req.Title, req.Description, priority, issueType, now, now); err != nil {
 			return false, "", err
+		}
+		if compactMeta != "" {
+			if _, err := tx.ExecContext(ctx, sqlSetMetadata, compactMeta, now, id); err != nil {
+				return false, "", err
+			}
 		}
 		for _, l := range labels {
 			if _, err := tx.ExecContext(ctx, sqlAddLabel, id, l); err != nil {
@@ -965,14 +997,16 @@ func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 const (
 	depBlocks      = "blocks"
 	depParentChild = "parent-child"
+	depCausedBy    = "caused-by"
 )
 
 type dependencyTarget struct{ id, kind string }
 
 // AddDep makes issueID depend on dependsOnID: depType "blocks" (dependsOnID
-// blocks issueID) or "parent-child" (dependsOnID is issueID's parent). Both
-// beads must exist (beads.ErrNotFound otherwise). An edge already present is
-// a no-op. Otherwise it recomputes is_blocked and commits.
+// blocks issueID), "parent-child" (dependsOnID is issueID's parent), or
+// non-blocking "caused-by" (dependsOnID caused issueID). Both beads must exist
+// (beads.ErrNotFound otherwise). An edge already present is a no-op. Otherwise
+// it recomputes is_blocked and commits.
 func (c *Client) AddDep(issueID, dependsOnID, depType string) error {
 	if err := requireID("add dep", issueID); err != nil {
 		return err
@@ -980,8 +1014,8 @@ func (c *Client) AddDep(issueID, dependsOnID, depType string) error {
 	if err := requireID("add dep", dependsOnID); err != nil {
 		return err
 	}
-	if depType != depBlocks && depType != depParentChild {
-		return errs.Beadsf("add dep: unsupported dependency type %q (want %q or %q)", depType, depBlocks, depParentChild)
+	if depType != depBlocks && depType != depParentChild && depType != depCausedBy {
+		return errs.Beadsf("add dep: unsupported dependency type %q (want %q, %q, or %q)", depType, depBlocks, depParentChild, depCausedBy)
 	}
 	if issueID == dependsOnID {
 		return errs.Beadsf("add dep: %s cannot depend on itself", issueID)

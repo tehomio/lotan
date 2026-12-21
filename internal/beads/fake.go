@@ -590,6 +590,11 @@ func WithCreatedAt(createdAt string) BeadOption {
 	return func(r *Record) { r.CreatedAt = createdAt }
 }
 
+// WithMetadata sets Metadata to a copy of raw.
+func WithMetadata(raw json.RawMessage) BeadOption {
+	return func(r *Record) { r.Metadata = json.RawMessage(append([]byte{}, raw...)) }
+}
+
 // WithDeployRun sets Metadata to {"deploy_run": run}, the shape `bd` emits for
 // a deploy bead filed with --metadata.
 func WithDeployRun(run string) BeadOption {
@@ -611,6 +616,19 @@ func WithBlockedBy(blockers ...string) BeadOption {
 		for _, blocker := range copied {
 			r.Dependencies = append(r.Dependencies,
 				Dependency{IssueID: r.ID, DependsOnID: blocker, Type: BlockingDependency})
+		}
+	}
+}
+
+// WithCausedBy appends one `bd list --json`-shape non-blocking caused-by
+// dependency per cause, {issue_id: the record's id, depends_on_id: cause,
+// type: "caused-by"}, in argument order.
+func WithCausedBy(causes ...string) BeadOption {
+	copied := slices.Clone(causes)
+	return func(r *Record) {
+		for _, cause := range copied {
+			r.Dependencies = append(r.Dependencies,
+				Dependency{IssueID: r.ID, DependsOnID: cause, Type: CausedByDependency})
 		}
 	}
 }

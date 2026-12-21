@@ -651,8 +651,9 @@ func TestCreate(t *testing.T) {
 	t.Run("inserts the bead, labels and edges, recomputes is_blocked and commits in one transaction", func(t *testing.T) {
 		f, c := newFakeDolt(t)
 		f.respond("FROM config", rowsOf([]string{"value"}, []driver.Value{"lotan"}))
-		beadsExist(f, "lotan-par1", "lotan-blk1", "lotan-blk2")
+		beadsExist(f, "lotan-par1", "lotan-blk1", "lotan-blk2", "lotan-cause1")
 		f.respond("INSERT INTO issues", affected(1))
+		f.respond("UPDATE issues SET metadata", affected(1))
 		f.respond("INSERT IGNORE INTO labels", affected(1))
 		f.respond("INSERT INTO dependencies", affected(1))
 		f.respond("UPDATE issues SET is_blocked", affected(1))
@@ -663,6 +664,8 @@ func TestCreate(t *testing.T) {
 			Labels:   []string{"host:a", "", "host:a", "worker-tag:gpu"},
 			Parent:   "lotan-par1",
 			Blockers: []string{"lotan-blk1", "lotan-blk2", "lotan-blk1"},
+			CausedBy: []string{"lotan-cause1"},
+			Metadata: json.RawMessage(`{ "a": 1 }`),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -696,17 +699,21 @@ func TestCreate(t *testing.T) {
 			}
 			edges = append(edges, s.args[2].(string)+">"+s.args[3].(string))
 		}
-		if want := []string{"parent-child>lotan-par1", "blocks>lotan-blk1", "blocks>lotan-blk2"}; !slices.Equal(edges, want) {
+		if want := []string{"parent-child>lotan-par1", "blocks>lotan-blk1", "blocks>lotan-blk2", "caused-by>lotan-cause1"}; !slices.Equal(edges, want) {
 			t.Errorf("edges = %v, want %v", edges, want)
+		}
+		metaWrites := f.sent("UPDATE issues SET metadata")
+		if len(metaWrites) != 1 || metaWrites[0].args[0] != `{"a":1}` {
+			t.Errorf("metadata writes = %+v", metaWrites)
 		}
 		commit := f.sent("CALL DOLT_COMMIT")
 		if len(commit) != 1 || commit[0].args[0] != "lotan-hub: create "+id {
 			t.Errorf("commit = %v", commit)
 		}
-		// Phase order: one transaction wrapping inserts, then the is_blocked
-		// recompute, then the Dolt commit.
+		// Phase order: one transaction wrapping inserts and metadata update,
+		// then the is_blocked recompute, then the Dolt commit.
 		var begins, commits int
-		firstInsert, lastInsert, recompute, doltCommit, commitAt, beginAt := -1, -1, -1, -1, -1, -1
+		firstInsert, metaUpdate, lastInsert, recompute, doltCommit, commitAt, beginAt := -1, -1, -1, -1, -1, -1, -1
 		for i, e := range f.events() {
 			switch {
 			case e == "begin":
@@ -720,18 +727,25 @@ func TestCreate(t *testing.T) {
 					firstInsert = i
 				}
 				lastInsert = i
+			case strings.HasPrefix(e, "exec: UPDATE issues SET metadata"):
+				metaUpdate = i
 			case strings.HasPrefix(e, "exec: WITH RECURSIVE"):
 				recompute = i
 			case strings.HasPrefix(e, "exec: CALL DOLT_COMMIT"):
 				doltCommit = i
 			}
 		}
-		if begins != 1 || commits != 1 || firstInsert < 0 || beginAt > firstInsert {
-			t.Errorf("begins = %d at %d, commits = %d, first insert at %d, want one transaction opened before the inserts (events %v)", begins, beginAt, commits, firstInsert, f.events())
+		if begins != 1 || commits != 1 || firstInsert < 0 || metaUpdate < 0 || beginAt >= firstInsert || firstInsert >= metaUpdate || metaUpdate >= doltCommit || doltCommit >= commitAt {
+			t.Errorf("begins = %d at %d, commits = %d at %d, firstInsert = %d, metaUpdate = %d, doltCommit = %d; want begins=1, commits=1, beginAt < firstInsert < metaUpdate < doltCommit < commitAt (events %v)",
+				begins, beginAt, commits, commitAt, firstInsert, metaUpdate, doltCommit, f.events())
 		}
-		if lastInsert < 0 || lastInsert >= recompute || recompute >= doltCommit || doltCommit >= commitAt {
-			t.Errorf("phase order insert %d, recompute %d, dolt commit %d, commit %d; want inserts < recompute < dolt commit < commit (events %v)",
+		if lastInsert >= recompute || recompute >= doltCommit || doltCommit >= commitAt {
+			t.Errorf("phase order lastInsert %d, recompute %d, dolt commit %d, commit %d; want lastInsert < recompute < dolt commit < commit (events %v)",
 				lastInsert, recompute, doltCommit, commitAt, f.events())
+		}
+		metaUpdates := f.sent("UPDATE issues SET metadata")
+		if len(metaUpdates) != 1 || metaUpdates[0].args[2] != rec.ID {
+			t.Errorf("metadata updates = %v, want one for %s", metaUpdates, rec.ID)
 		}
 	})
 
@@ -767,10 +781,11 @@ func TestCreate(t *testing.T) {
 		}
 	})
 
-	t.Run("a missing parent or blocker is ErrNotFound and nothing is written", func(t *testing.T) {
+	t.Run("a missing parent, blocker, or caused-by target is ErrNotFound and nothing is written", func(t *testing.T) {
 		for _, req := range []CreateBeadRequest{
 			{Title: "t", Parent: "lotan-gone"},
 			{Title: "t", Blockers: []string{"lotan-gone"}},
+			{Title: "t", CausedBy: []string{"lotan-gone"}},
 		} {
 			f, c := newFakeDolt(t)
 			c.prefix = "lotan"
@@ -786,7 +801,12 @@ func TestCreate(t *testing.T) {
 
 	t.Run("invalid requests are refused before the database is touched", func(t *testing.T) {
 		bad := 9
-		for _, req := range []CreateBeadRequest{{Title: " "}, {Title: "t", Priority: &bad}} {
+		for _, req := range []CreateBeadRequest{
+			{Title: " "},
+			{Title: "t", Priority: &bad},
+			{Title: "t", Metadata: []byte("[]")},
+			{Title: "t", Metadata: []byte("{bad")},
+		} {
 			f, c := newFakeDolt(t)
 			if _, err := c.Create(req); !errors.Is(err, errs.ErrBeads) {
 				t.Errorf("Create(%+v) = %v, want errs.ErrBeads", req, err)
@@ -810,7 +830,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestAddDep(t *testing.T) {
-	for _, kind := range []string{"blocks", "parent-child"} {
+	for _, kind := range []string{"blocks", "parent-child", "caused-by"} {
 		t.Run(kind+" inserts the edge, recomputes is_blocked and commits", func(t *testing.T) {
 			f, c := newFakeDolt(t)
 			beadsExist(f, "b-1", "b-2")
