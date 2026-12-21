@@ -2,8 +2,6 @@ package hubsupervisor
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,13 +18,6 @@ import (
 // ReleaseTrainFlowName is the flow name of the release-train watcher's wakes.
 const ReleaseTrainFlowName = "release-train"
 
-// WakeCapabilityWindowPrompt asks a person whether to open the next
-// capability window after a .0 release.
-const WakeCapabilityWindowPrompt = "capability-window-prompt"
-
-// ApprovalKindReleaseTrain is the hub_approvals kind of the prompt card.
-const ApprovalKindReleaseTrain = "release-train"
-
 // ReleaseTags reports a repository's newest published release.
 type ReleaseTags interface {
 	// LatestReleaseTag is the tag of repo's newest published release, ""
@@ -39,22 +30,20 @@ type ReleaseTrainStore interface {
 	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
 	ReleaseTrainReader
 	UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error
-	PutApproval(ctx context.Context, a hubstore.Approval) (hubstore.Approval, error)
-	GetApproval(ctx context.Context, approvalID string) (hubstore.Approval, error)
 }
 
-// ReleaseTrainWatcher moves a repository to patch-only when it publishes a
+// ReleaseTrainWatcher returns a repository to patch-only when it publishes a
 // new .0 release (vX.Y.0, X.Y.0 or <prefix>/vX.Y.0, internal/releasetrain).
-// For a tag newer than hub_release_train.last_major_tag it records
-// mode=patch-only and last_major_tag=<tag>, opens one pending release-train
-// approval card ("Release <tag> cut — open next capability window?") and
-// returns one capability-window-prompt wake. A repeat tick of the same tag
-// changes nothing: the tag is then last_major_tag. The card's id is derived
-// from the repo and tag, so a tick interrupted between the card and the mode
-// change completes on the next tick without a second card.
+// For a tag newer than hub_release_train.last_major_tag it silently records
+// mode=patch-only and last_major_tag=<tag>, appends one release_train.auto_close
+// audit row and calls OnChange; it opens no approval card and returns no wake.
+// A repeat tick of the same tag changes nothing: the tag is then
+// last_major_tag.
 type ReleaseTrainWatcher struct {
 	Store ReleaseTrainStore
 	Tags  ReleaseTags
+	// Audit, when set, receives the release_train.auto_close row of a change.
+	Audit AuditAppender
 	// OnChange, when set, is called after a repo's release train changed
 	// (the Hub's SSE release-train update).
 	OnChange func(hubRepoID string)
@@ -62,6 +51,15 @@ type ReleaseTrainWatcher struct {
 	Actor string
 	Now   func() time.Time
 }
+
+// AuditAppender appends hub_action_audit rows.
+type AuditAppender interface {
+	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
+}
+
+// AuditActionReleaseTrainAutoClose is the audit action of a silent return to
+// patch-only.
+const AuditActionReleaseTrainAutoClose = "release_train.auto_close"
 
 func (w *ReleaseTrainWatcher) now() time.Time {
 	if w.Now != nil {
@@ -107,51 +105,34 @@ func (w *ReleaseTrainWatcher) repo(ctx context.Context, repo hubstore.Repo) ([]s
 		return nil, nil
 	}
 	now := w.now().UTC()
-	summary := fmt.Sprintf("Release %s cut — open next capability window?", tag)
-	details, _ := json.Marshal(map[string]string{"tag": tag, "previousMode": rt.Mode, "previousLastMajorTag": rt.LastMajorTag})
-	card, err := w.Store.PutApproval(ctx, hubstore.Approval{
-		ApprovalID: promptApprovalID(repo.HubRepoID, tag), HubRepoID: repo.HubRepoID, Kind: ApprovalKindReleaseTrain,
-		TargetRef: tag, Summary: summary, DetailsJSON: string(details), CreatedAt: now,
-	})
-	if errors.Is(err, hubstore.ErrApprovalExists) {
-		card, err = w.Store.GetApproval(ctx, promptApprovalID(repo.HubRepoID, tag))
+	actor := w.Actor
+	if actor == "" {
+		actor = DefaultActor
 	}
-	if err != nil {
-		return nil, fmt.Errorf("opening the release-train card: %w", err)
-	}
-	rt.HubRepoID, rt.LastMajorTag, rt.PromptApprovalID = repo.HubRepoID, tag, card.ApprovalID
-	rt.UpdatedBy, rt.UpdatedAt = w.Actor, now
-	if rt.UpdatedBy == "" {
-		rt.UpdatedBy = DefaultActor
-	}
-	// A card a person already approved (an interrupted earlier tick) has
-	// opened the window; any other card leaves the repo in patch-only.
+	prevMode, prevTag := rt.Mode, rt.LastMajorTag
+	rt.HubRepoID, rt.LastMajorTag, rt.PromptApprovalID = repo.HubRepoID, tag, ""
 	rt.Mode = hubstore.ModePatchOnly
-	if card.Status == hubstore.ApprovalApproved {
-		rt.Mode = hubstore.ModeAcceptingCapabilities
-	}
+	rt.UpdatedBy, rt.UpdatedAt = actor, now
 	if err := w.Store.UpsertReleaseTrain(ctx, rt); err != nil {
 		return nil, fmt.Errorf("entering patch-only: %w", err)
+	}
+	var auditErr error
+	if w.Audit != nil {
+		detail, _ := json.Marshal(map[string]string{
+			"tag": tag, "previousMode": prevMode, "previousLastMajorTag": prevTag, "mode": rt.Mode,
+		})
+		if _, err := w.Audit.AppendAudit(ctx, hubstore.AuditEntry{
+			At: now, ActorRole: "system", ActorName: actor, HubRepoID: repo.HubRepoID,
+			Action: AuditActionReleaseTrainAutoClose, Target: tag, Outcome: hubstore.AuditOK,
+			Reason: "returned to patch-only after " + tag, DetailJSON: string(detail),
+		}); err != nil {
+			auditErr = fmt.Errorf("auditing the return to patch-only: %w", err)
+		}
 	}
 	if w.OnChange != nil {
 		w.OnChange(repo.HubRepoID)
 	}
-	if card.Status != hubstore.ApprovalPending {
-		return nil, nil
-	}
-	return []supervisorflows.WakeException{{
-		Kind: WakeCapabilityWindowPrompt, Severity: supervisorflows.WakeApproval, Repo: repo.HubRepoID, Target: tag,
-		Summary:  summary,
-		Facts:    map[string]any{"approval_id": card.ApprovalID, "tag": tag, "mode": rt.Mode},
-		DedupKey: strings.Join([]string{ReleaseTrainFlowName, WakeCapabilityWindowPrompt, repo.HubRepoID, tag}, "|"),
-	}}, nil
-}
-
-// promptApprovalID is the deterministic id of the release-train card of one
-// repo's tag.
-func promptApprovalID(hubRepoID, tag string) string {
-	sum := sha256.Sum256([]byte(hubRepoID + "\x00" + tag))
-	return "release-train-" + hex.EncodeToString(sum[:8])
+	return nil, auditErr
 }
 
 // releaseVersion reads major and minor from a release tag.

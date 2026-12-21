@@ -392,35 +392,46 @@ func (c *Client) endpoint(p string, q url.Values) string {
 // fresh token when GitHub answers 401 and the source can invalidate. Any
 // non-2xx answer is an *APIError.
 func (c *Client) send(ctx context.Context, method, full string, payload any) (*apiResult, error) {
+	res, tok, err := c.sendRaw(ctx, method, full, payload)
+	if err != nil {
+		return nil, err
+	}
+	if res.status < 200 || res.status > 299 {
+		return nil, newAPIError(res.status, res.body, tok)
+	}
+	return res, nil
+}
+
+// sendRaw is send without the status check: it returns the answer whatever
+// its status, plus the token used, for callers that read the failure's
+// headers (rate limits).
+func (c *Client) sendRaw(ctx context.Context, method, full string, payload any) (*apiResult, string, error) {
 	var body []byte
 	if payload != nil {
 		var err error
 		if body, err = json.Marshal(payload); err != nil {
-			return nil, scrubErr("encoding the request", err)
+			return nil, "", scrubErr("encoding the request", err)
 		}
 	}
 	tok, err := c.src.Token(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	for attempt := 0; ; attempt++ {
 		res, err := c.once(ctx, method, full, body, tok)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if res.status == http.StatusUnauthorized && attempt == 0 {
 			if inv, ok := c.src.(invalidator); ok {
 				inv.Invalidate(tok)
 				if tok, err = c.src.Token(ctx); err != nil {
-					return nil, err
+					return nil, "", err
 				}
 				continue
 			}
 		}
-		if res.status < 200 || res.status > 299 {
-			return nil, newAPIError(res.status, res.body, tok)
-		}
-		return res, nil
+		return res, tok, nil
 	}
 }
 
@@ -584,6 +595,7 @@ type prWire struct {
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha"`
 	} `json:"base"`
 }
 
@@ -666,6 +678,9 @@ func (c *Client) listOpenPRs(ctx context.Context, ref repoRef, authors, labels [
 		if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(pr.Number)), nil, nil, &detail); err != nil {
 			return nil, err
 		}
+		if detail.Base.SHA != "" {
+			pr.BaseSHA = detail.Base.SHA
+		}
 		pr.Mergeable = mergeableOf(detail.Mergeable)
 		pr.MergeStateStatus = strings.ToUpper(detail.MergeableState)
 		if !isHexSHA(pr.HeadSHA) {
@@ -704,7 +719,7 @@ func (c *Client) listOpenPRSummaries(ctx context.Context, ref repoRef, authors, 
 	prs := []supervisorforge.PRSummary{}
 	for _, w := range list {
 		pr := supervisorforge.PRSummary{
-			Number: w.Number, HeadRef: w.Head.Ref, BaseRef: w.Base.Ref, HeadSHA: w.Head.SHA,
+			Number: w.Number, HeadRef: w.Head.Ref, BaseRef: w.Base.Ref, HeadSHA: w.Head.SHA, BaseSHA: w.Base.SHA,
 			Title: w.Title, Body: w.Body, Labels: w.labelNames(), Draft: w.Draft, URL: w.HTMLURL,
 		}
 		if w.User != nil {
@@ -938,6 +953,126 @@ func (c *Client) mergePR(ctx context.Context, ref repoRef, number int, sha strin
 		return fmt.Errorf("hubforge: GitHub did not merge pull request %d: %s", number, scrubText(out.Message))
 	}
 	return nil
+}
+
+// ---- branch sync ----
+
+const (
+	// minRetryAfter and maxRetryAfter bound the back-off a rate-limit answer
+	// asks for.
+	minRetryAfter = 5 * time.Second
+	maxRetryAfter = 15 * time.Minute
+)
+
+// checkBranch refuses a branch name that is empty, could read as an option,
+// or carries control characters or an unsafe path segment.
+func checkBranch(branch string) error {
+	if branch == "" {
+		return errors.New("hubforge: branch name is empty")
+	}
+	if strings.HasPrefix(branch, "-") {
+		return errors.New("hubforge: branch name starts with '-'")
+	}
+	if strings.IndexFunc(branch, unicode.IsControl) >= 0 {
+		return errors.New("hubforge: branch name has control characters")
+	}
+	for _, seg := range strings.Split(branch, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return errors.New("hubforge: branch name has an empty or relative path segment")
+		}
+	}
+	return nil
+}
+
+// escapeBranch path-escapes each segment of branch, keeping its slashes.
+func escapeBranch(branch string) string {
+	segs := strings.Split(branch, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return strings.Join(segs, "/")
+}
+
+// BranchHeadSHA is the commit id branch points at in repo.
+func (c *Client) BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error) {
+	if err := checkBranch(branch); err != nil {
+		return "", err
+	}
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/git/ref/heads/"+escapeBranch(branch)), nil, nil, &out); err != nil {
+		return "", err
+	}
+	if !isHexSHA(out.Object.SHA) {
+		return "", errors.New("hubforge: GitHub returned a branch head that is not a commit id")
+	}
+	return out.Object.SHA, nil
+}
+
+// UpdateBranch merges the base branch into pull request number's head branch
+// (a merge commit, never a rebase), only while the head still is
+// expectedHeadSHA. A 422 about the expected head is
+// supervisorforge.ErrUpdateBranchHeadMismatch, any other 422 is
+// supervisorforge.ErrUpdateBranchConflict (wrapping the *APIError), and a
+// rate-limit answer is a *supervisorforge.RateLimitError.
+func (c *Client) UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error {
+	if err := checkNumber(number); err != nil {
+		return err
+	}
+	if !isHexSHA(expectedHeadSHA) {
+		return errors.New("hubforge: update-branch refused: expected head SHA is not a commit id")
+	}
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return err
+	}
+	full := c.endpoint(c.repoPath(ref, "/pulls/"+strconv.Itoa(number)+"/update-branch"), nil)
+	res, tok, err := c.sendRaw(ctx, http.MethodPut, full, map[string]string{"expected_head_sha": expectedHeadSHA})
+	if err != nil {
+		return err
+	}
+	if res.status >= 200 && res.status <= 299 {
+		return nil
+	}
+	apiErr := newAPIError(res.status, res.body, tok)
+	switch {
+	case res.status == http.StatusTooManyRequests,
+		res.status == http.StatusForbidden && strings.TrimSpace(res.header.Get("X-RateLimit-Remaining")) == "0":
+		return &supervisorforge.RateLimitError{RetryAfter: retryAfter(res.header, time.Now()), Err: apiErr}
+	case res.status == http.StatusUnprocessableEntity:
+		msg := strings.ToLower(apiErr.Message)
+		if strings.Contains(msg, "expected head sha") || strings.Contains(msg, "expected_head_sha") {
+			return fmt.Errorf("%w: %w", supervisorforge.ErrUpdateBranchHeadMismatch, apiErr)
+		}
+		return fmt.Errorf("%w: %w", supervisorforge.ErrUpdateBranchConflict, apiErr)
+	}
+	return apiErr
+}
+
+// retryAfter is the wait a rate-limit answer asks for, from Retry-After
+// (seconds or an HTTP date) or else X-RateLimit-Reset (epoch seconds),
+// clamped to [minRetryAfter, maxRetryAfter].
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	wait := minRetryAfter
+	if v := strings.TrimSpace(h.Get("Retry-After")); v != "" {
+		if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+			wait = time.Duration(min(secs, int64(maxRetryAfter/time.Second))) * time.Second
+		} else if t, err := http.ParseTime(v); err == nil {
+			wait = t.Sub(now)
+		}
+	} else if v := strings.TrimSpace(h.Get("X-RateLimit-Reset")); v != "" {
+		if epoch, err := strconv.ParseInt(v, 10, 64); err == nil {
+			wait = time.Unix(epoch, 0).Sub(now)
+		}
+	}
+	return min(max(wait, minRetryAfter), maxRetryAfter)
 }
 
 // PRFiles is the repo-relative paths pull request number changes.
@@ -1370,6 +1505,17 @@ func (a *PullRequestsAdapter) ListOpenPRSummaries(ctx context.Context, repo hubs
 // MergePR applies hubcloseout.CheckMerge before any HTTP, then merges.
 func (a *PullRequestsAdapter) MergePR(ctx context.Context, repo hubstore.Repo, req hubcloseout.MergeRequest) error {
 	return a.c.MergePR(ctx, repo, req)
+}
+
+// BranchHeadSHA is the commit id branch points at in repo.
+func (a *PullRequestsAdapter) BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error) {
+	return a.c.BranchHeadSHA(ctx, repo, branch)
+}
+
+// UpdateBranch merges the base branch into pull request number's branch while
+// its head still is expectedHeadSHA.
+func (a *PullRequestsAdapter) UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error {
+	return a.c.UpdateBranch(ctx, repo, number, expectedHeadSHA)
 }
 
 // SupervisorClient is the supervisorforge.Client for repo (for

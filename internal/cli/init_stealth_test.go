@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -153,6 +154,50 @@ func TestInitStealthReportsTheSandboxOutcome(t *testing.T) {
 
 			_, text, _ := runCapture(t, "--repo", repo, "init", "--stealth", "--yes")
 			if tc.backend != strings.Contains(text, `sandbox: [worker.sandbox] backend = "auto"`) || tc.backend == strings.Contains(text, "warning: no sandbox") {
+				t.Fatalf("text output = %q", text)
+			}
+		})
+	}
+}
+
+// TestInitStealthReportsTheIsolatedNetworkOnABwrapPastaHost: with both bwrap and
+// pasta the install configures network = "isolated" and reports it in JSON and
+// text; without pasta no network is reported.
+func TestInitStealthReportsTheIsolatedNetworkOnABwrapPastaHost(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		binaries []string
+		want     string
+	}{
+		{"with pasta", []string{"bwrap", "pasta"}, "isolated"},
+		{"without pasta", []string{"bwrap"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, home := verifyEnv(t)
+			if err := os.Chmod(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			oldRunner, oldHost := initStealthRunner, initStealthSandboxHost
+			initStealthRunner, initStealthSandboxHost = &install.FakeBDInit{}, fakeSandboxHost("linux", tc.binaries...)
+			t.Cleanup(func() { initStealthRunner, initStealthSandboxHost = oldRunner, oldHost })
+
+			code, out, errs := runCapture(t, "--repo", repo, "--json", "init", "--stealth", "--yes")
+			var doc initStealthDocument
+			if err := json.Unmarshal([]byte(out), &doc); err != nil || code != exitOK {
+				t.Fatalf("code=%d decode %q (stderr %q): %v", code, out, errs, err)
+			}
+			if doc.SandboxNetwork != tc.want || doc.SandboxBackend != "auto" {
+				t.Fatalf("doc = %+v", doc)
+			}
+			cfg, err := resolveConfig(options{repo: repo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Worker.Sandbox.Network; got != cmp.Or(tc.want, "full") {
+				t.Fatalf("configured network = %q", got)
+			}
+			_, text, _ := runCapture(t, "--repo", repo, "init", "--stealth", "--yes")
+			if got := strings.Contains(text, `backend = "auto", network = "isolated"`); got != (tc.want != "") {
 				t.Fatalf("text output = %q", text)
 			}
 		})

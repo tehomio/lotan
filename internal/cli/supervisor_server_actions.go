@@ -59,8 +59,9 @@ var supervisorServerActionUsage = []string{
 	"bead create --hub-repo R --title T [--description D] [--type T] [--priority N] [--label L] [--parent ID] [--blocked-by ID] [--target-host H] [--target-tag T] [--drain [--drain-note N]] [--json]",
 	"bead update --hub-repo R [--add-label L] [--remove-label L] [--note N] [--block REASON | --release REASON] [--dep ID[:blocks|parent-child]] [--json] BEAD_ID",
 	"bead close --hub-repo R --reason TEXT [--json] BEAD_ID",
-	"pr list --hub-repo R [--json]",
-	"pr merge --hub-repo R --head-sha SHA [--method squash|merge|rebase] [--bead ID] [--json] NUMBER",
+	"pr list --hub-repo R [--held | --deps] [--json]",
+	"pr merge --hub-repo R --head-sha SHA [--method squash|merge|rebase] [--bead ID] [--override] [--json] NUMBER",
+	"pr update-branch --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"pr closeout --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"deploy run --hub-repo R --adapter A [--bead ID] [--changed-file PATH] [--approval ID] [--json]",
 	"release-train status|open|hold --hub-repo R [--note N | --deploy-hold[=false] --release-hold[=false] --patch-only --reason TEXT] [--json]",
@@ -183,6 +184,7 @@ var supervisorActionBuilders = map[string]actionBuilder{
 	"bead close":           buildBeadClose,
 	"pr list":              buildPRList,
 	"pr merge":             buildPRMerge,
+	"pr update-branch":     buildPRUpdateBranch,
 	"pr closeout":          buildPRCloseout,
 	"deploy run":           buildDeployRun,
 	"release-train status": buildReleaseTrainStatus,
@@ -456,8 +458,44 @@ func buildBeadClose(fs *pflag.FlagSet) func() (serverAction, error) {
 
 // ---- pull requests ----
 
+// prDoc is one PR as the hub renders it in GET /prs and GET /release-train.
+type prDoc struct {
+	Number         int    `json:"number"`
+	Title          string `json:"title"`
+	HeadSHA        string `json:"headSha"`
+	Classification string `json:"classification"`
+	MergeAllowed   bool   `json:"mergeAllowed"`
+	BlockedReason  string `json:"blockedReason"`
+	ReadyToMerge   bool   `json:"readyToMerge"`
+	NotReadyReason string `json:"notReadyReason"`
+	DepBumpKind    string `json:"depBumpKind"`
+	SyncStatus     string `json:"syncStatus"`
+	SyncError      string `json:"syncError"`
+}
+
+// extras renders the dependency, readiness and branch-sync facts a PR carries
+// when the hub set them.
+func (p prDoc) extras() string {
+	var s string
+	if p.DepBumpKind != "" {
+		s += " dep:" + p.DepBumpKind
+	}
+	if p.NotReadyReason != "" {
+		s += " not-ready: " + p.NotReadyReason
+	}
+	if p.SyncStatus != "" {
+		s += " sync: " + p.SyncStatus
+		if p.SyncError != "" {
+			s += " (" + p.SyncError + ")"
+		}
+	}
+	return s
+}
+
 func buildPRList(fs *pflag.FlagSet) func() (serverAction, error) {
 	hubRepo := hubRepoFlag(fs)
+	held := fs.Bool("held", false, "only held, human-gated PRs")
+	deps := fs.Bool("deps", false, "only pending dependency-update PRs")
 	return func() (serverAction, error) {
 		if err := requireFlags("hub-repo", *hubRepo); err != nil {
 			return serverAction{}, err
@@ -465,18 +503,21 @@ func buildPRList(fs *pflag.FlagSet) func() (serverAction, error) {
 		if fs.NArg() != 0 {
 			return serverAction{}, errors.New("takes no positional arguments")
 		}
-		return serverAction{method: http.MethodGet, path: repoPath(*hubRepo, "prs"), render: func(raw []byte) string {
+		if *held && *deps {
+			return serverAction{}, errors.New("--held and --deps are mutually exclusive")
+		}
+		path := repoPath(*hubRepo, "prs")
+		switch {
+		case *held:
+			path += "?kind=held"
+		case *deps:
+			path += "?kind=dependencies"
+		}
+		return serverAction{method: http.MethodGet, path: path, render: func(raw []byte) string {
 			doc := decodeInto[struct {
-				Mode        string `json:"mode"`
-				ReleaseHold bool   `json:"releaseHold"`
-				PRs         []struct {
-					Number         int    `json:"number"`
-					Title          string `json:"title"`
-					HeadSHA        string `json:"headSha"`
-					Classification string `json:"classification"`
-					MergeAllowed   bool   `json:"mergeAllowed"`
-					BlockedReason  string `json:"blockedReason"`
-				} `json:"prs"`
+				Mode        string  `json:"mode"`
+				ReleaseHold bool    `json:"releaseHold"`
+				PRs         []prDoc `json:"prs"`
 			}](raw)
 			var b strings.Builder
 			fmt.Fprintf(&b, "release train %s, release hold %t; %d open PR(s)\n", doc.Mode, doc.ReleaseHold, len(doc.PRs))
@@ -485,7 +526,7 @@ func buildPRList(fs *pflag.FlagSet) func() (serverAction, error) {
 				if !p.MergeAllowed {
 					state = "held: " + p.BlockedReason
 				}
-				fmt.Fprintf(&b, "#%d %s [%s] %s %s\n", p.Number, p.Title, p.Classification, p.HeadSHA, state)
+				fmt.Fprintf(&b, "#%d %s [%s] %s %s%s\n", p.Number, p.Title, p.Classification, p.HeadSHA, state, p.extras())
 			}
 			return b.String()
 		}}, nil
@@ -497,6 +538,7 @@ func buildPRMerge(fs *pflag.FlagSet) func() (serverAction, error) {
 	headSHA := fs.String("head-sha", "", "head commit the caller reviewed (required)")
 	method := fs.String("method", "", "merge method: squash (default), merge or rebase")
 	bead := fs.String("bead", "", "bead whose type and labels classify the change")
+	override := fs.Bool("override", false, "admin direct merge of a held PR past the release gate (green CI, clean branch)")
 	return func() (serverAction, error) {
 		n, err := oneArg(fs, "PR number")
 		if err == nil {
@@ -515,8 +557,35 @@ func buildPRMerge(fs *pflag.FlagSet) func() (serverAction, error) {
 		if *bead != "" {
 			body["beadId"] = *bead
 		}
+		if *override {
+			body["override"] = true
+		}
 		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "prs", n, "merge"), body: body, render: func(raw []byte) string {
 			return fmt.Sprintf("merged #%s (%s)", n, jsonField[string](raw, "method"))
+		}}, nil
+	}
+}
+
+func buildPRUpdateBranch(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := hubRepoFlag(fs)
+	headSHA := fs.String("head-sha", "", "head commit that must still be the PR's head")
+	return func() (serverAction, error) {
+		n, err := oneArg(fs, "PR number")
+		if err == nil {
+			n, err = prNumber(n)
+		}
+		if err != nil {
+			return serverAction{}, err
+		}
+		if err := requireFlags("hub-repo", *hubRepo); err != nil {
+			return serverAction{}, err
+		}
+		body := map[string]any{}
+		if *headSHA != "" {
+			body["headSha"] = *headSHA
+		}
+		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "prs", n, "update-branch"), body: body, render: func(raw []byte) string {
+			return fmt.Sprintf("branch of #%s updated at %s", n, jsonField[string](raw, "headSha"))
 		}}, nil
 	}
 }
@@ -585,16 +654,13 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 
 func renderReleaseTrain(raw []byte) string {
 	rt := decodeInto[struct {
-		HubRepoID   string `json:"hubRepoId"`
-		Mode        string `json:"mode"`
-		DeployHold  bool   `json:"deployHold"`
-		ReleaseHold bool   `json:"releaseHold"`
-		HoldReason  string `json:"holdReason"`
-		HeldPRs     []struct {
-			Number        int    `json:"number"`
-			Title         string `json:"title"`
-			BlockedReason string `json:"blockedReason"`
-		} `json:"heldPrs"`
+		HubRepoID   string  `json:"hubRepoId"`
+		Mode        string  `json:"mode"`
+		DeployHold  bool    `json:"deployHold"`
+		ReleaseHold bool    `json:"releaseHold"`
+		HoldReason  string  `json:"holdReason"`
+		HeldPRs     []prDoc `json:"heldPrs"`
+		DepPRs      []prDoc `json:"dependencyPrs"`
 	}](raw)
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s: mode %s, deploy hold %t, release hold %t", rt.HubRepoID, rt.Mode, rt.DeployHold, rt.ReleaseHold)
@@ -602,8 +668,9 @@ func renderReleaseTrain(raw []byte) string {
 		fmt.Fprintf(&b, " (%s)", rt.HoldReason)
 	}
 	for _, p := range rt.HeldPRs {
-		fmt.Fprintf(&b, "\nheld #%d %s: %s", p.Number, p.Title, p.BlockedReason)
+		fmt.Fprintf(&b, "\nheld #%d %s [%s]: %s%s", p.Number, p.Title, p.Classification, p.BlockedReason, p.extras())
 	}
+	fmt.Fprintf(&b, "\n%d pending dependency PR(s)", len(rt.DepPRs))
 	return b.String()
 }
 

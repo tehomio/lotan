@@ -68,6 +68,7 @@
       "extra_ro_paths": [],
       "extra_rw_paths": [],
       "allow_credential_paths": [],
+      "allow_host_ports": [],
       "command": []
     }
   },

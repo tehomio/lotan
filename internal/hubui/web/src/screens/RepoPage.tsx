@@ -1,6 +1,7 @@
 // One repository (client): a compact header with its metadata, the stale
 // banner (with Forget), the release-train panel, and the route-backed section
-// tabs with count badges.
+// tabs with count badges. A hub-managed repository's one GET /release-train
+// feeds the panel, the Dependencies tab and its badge.
 import { Network, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
@@ -12,8 +13,9 @@ import { ActiveWork } from "./ActiveWork";
 import { Backlog } from "./Backlog";
 import { Benchmarks } from "./Benchmarks";
 import { ClosedDrains } from "./ClosedDrains";
+import { Dependencies, PRRow } from "./Dependencies";
 import { Questions } from "./Questions";
-import type { ClientInfo, ReleaseTrainHoldsRequest, ReleaseTrainView, RepoState, ServerApproval } from "../types";
+import type { ClientInfo, ReleaseTrainHoldsRequest, ReleaseTrainView, RepoState } from "../types";
 
 export const REPO_TABS = [
   ["", "Active work"],
@@ -21,63 +23,86 @@ export const REPO_TABS = [
   ["backlog", "Backlog"],
   ["questions", "Questions & research"],
   ["benchmarks", "Benchmarks"],
+  ["dependencies", "Dependencies"],
 ] as const;
 
 export type RepoTab = (typeof REPO_TABS)[number][0];
 
-/**
- * The release train of a hub-managed repository: patch-only vs
- * accepting-capabilities, the deploy/release holds and, while a .0 release
- * waits on a person, the one-click capability-window prompt. Refreshed on the
- * hub's release-train and approvals events. State lives on lotan-server, so
- * controls stay enabled whenever connected to the hub even if a worker loop
- * is stale; open and holds are human-only on the server, and a refusal is
- * shown as the action's error.
- */
-export function ReleaseTrainPanel({ hubRepoId }: { hubRepoId: string }) {
-  const { connected, releaseTrainVersion, approvalsVersion, reconnectVersion } = useHub();
+/** The one GET /release-train a repository page shares, re-fetched on events. */
+export function useReleaseTrain(hubRepoId: string) {
+  const { releaseTrainVersion, reconnectVersion } = useHub();
   const [train, setTrain] = useState<ReleaseTrainView | null>(null);
-  const [pending, setPending] = useState<ServerApproval[]>([]);
-  const [reason, setReason] = useState("");
-  const { busy, error, run } = useAction();
-  const headingId = useId();
-  // A newer load (event, Retry, repo change) or unmounting aborts the one in flight.
-  const { error: loadError, loading, reload } = useLoad(
+  // A newer load (event, Retry, action) or unmounting aborts the one in flight.
+  const { error, loading, reload } = useLoad(
     useCallback(
       async (signal: AbortSignal) => {
-        const [rt, approvals] = await Promise.all([
-          api.releaseTrain(hubRepoId, signal),
-          api.approvals({ hubRepoId, status: "pending", kind: "release-train" }, signal),
-        ]);
-        setTrain(rt);
-        setPending(approvals.approvals ?? []);
+        if (!hubRepoId) return;
+        setTrain(await api.releaseTrain(hubRepoId, signal));
       },
       [hubRepoId],
     ),
   );
   useEffect(() => {
-    void reload();
-  }, [reload, releaseTrainVersion, approvalsVersion, reconnectVersion]);
-  const retry = () => void reload();
+    if (hubRepoId) void reload();
+  }, [hubRepoId, reload, releaseTrainVersion, reconnectVersion]);
+  return { train, setTrain, error, loading, reload };
+}
+
+/**
+ * The release train of a hub-managed repository: patch-only by default (only
+ * patch-safe changes and patch/minor releases merge) or capability mode, the
+ * separate emergency deploy and release holds, and the held pull requests a
+ * person decides on (Update branch, or a confirmed one-off Merge). State lives
+ * on lotan-server, so controls stay enabled whenever connected to the hub even
+ * if a worker loop is stale; open and holds are human-only on the server, and
+ * a refusal is shown as the action's error.
+ */
+export function ReleaseTrainPanel({
+  hubRepoId,
+  train,
+  loadError,
+  loading,
+  onRetry,
+  onRefresh,
+  onChange,
+}: {
+  hubRepoId: string;
+  train: ReleaseTrainView | null;
+  loadError: string;
+  loading: boolean;
+  onRetry: () => void;
+  onRefresh: () => Promise<void> | void;
+  /** Applies a mutation's reply (mode and holds) before the refresh lands. */
+  onChange: (next: ReleaseTrainView) => void;
+}) {
+  const { connected } = useHub();
+  const [reason, setReason] = useState("");
+  const { busy, error, run } = useAction();
+  const headingId = useId();
+  const heldId = useId();
 
   if (!train) {
     return loadError ? (
       <section aria-label="Release train" className="mb-4 rounded-lg border border-line bg-panel p-4 text-sm">
-        <LoadError error={`Release train: ${loadError}`} what="release train" onRetry={retry} busy={loading} />
+        <LoadError error={`Release train: ${loadError}`} what="release train" onRetry={onRetry} busy={loading} />
       </section>
     ) : null;
   }
   const patchOnly = train.mode === "patch-only";
-  const prompt = patchOnly && (pending.length > 0 || train.promptApprovalId !== "");
+  // The mutations answer mode and holds only: keep the listed pull requests until the refresh.
+  const apply = (next: ReleaseTrainView) =>
+    onChange({ ...next, heldPrs: train.heldPrs, dependencyPrs: train.dependencyPrs, prsError: train.prsError });
   const setHolds = (req: ReleaseTrainHoldsRequest) =>
     void run(async () => {
-      setTrain(await api.setReleaseTrainHolds(hubRepoId, { ...req, ...(reason.trim() ? { reason: reason.trim() } : {}) }));
+      apply(await api.setReleaseTrainHolds(hubRepoId, { ...req, ...(reason.trim() ? { reason: reason.trim() } : {}) }));
+      await onRefresh();
     });
-  const openWindow = () =>
+  const enterCapabilityMode = () =>
     void run(async () => {
-      setTrain(await api.openReleaseTrain(hubRepoId, reason.trim()));
-      await reload();
+      apply(await api.openReleaseTrain(hubRepoId, reason.trim()));
+      await onRefresh();
     });
+  const held = train.heldPrs ?? [];
   return (
     <section aria-labelledby={headingId} className="mb-4 rounded-lg border border-line bg-panel p-4">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -87,10 +112,10 @@ export function ReleaseTrainPanel({ hubRepoId }: { hubRepoId: string }) {
             title={train.mode}
             className={cx(
               "inline-flex items-center rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-semibold",
-              patchOnly ? "border-line bg-neutral-tint text-muted" : "border-ok/35 bg-ok-tint text-ok",
+              patchOnly ? "border-line bg-neutral-tint text-muted" : "border-accent/35 bg-accent-tint text-accent",
             )}
           >
-            {patchOnly ? "patch-only" : "accepting capabilities"}
+            {patchOnly ? "Patch-only (default)" : "Capability mode"}
           </span>
         </h2>
         <p className="m-0 text-xs text-muted">
@@ -106,20 +131,11 @@ export function ReleaseTrainPanel({ hubRepoId }: { hubRepoId: string }) {
           )}
         </p>
       </div>
-      {prompt && (
-        <div
-          role="alert"
-          className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warn/45 bg-warn-tint px-3 py-2 text-[0.8125rem]"
-        >
-          <p className="m-0 text-fg">
-            {pending[0]?.summary || "A .0 release is waiting for the capability window."} Opening the window starts
-            accepting capability pull requests.
-          </p>
-          <Button variant="primary" size="sm" disabled={!connected || busy} onClick={openWindow}>
-            Open capability window
-          </Button>
-        </div>
-      )}
+      <p className="m-0 mb-3 text-xs text-muted">
+        {patchOnly
+          ? "Only patch-safe changes and patch or minor releases merge on their own; capability changes and major releases wait for a person."
+          : "Capability changes merge on their own until the next .0 release returns the repository to patch-only."}
+      </p>
       <div className="flex flex-wrap items-center gap-3">
         <label className="inline-flex min-h-6 cursor-pointer items-center gap-1.5 text-sm">
           <input
@@ -149,14 +165,13 @@ export function ReleaseTrainPanel({ hubRepoId }: { hubRepoId: string }) {
           disabled={!connected}
           className="h-8 min-w-[12rem] flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60"
         />
-        {!patchOnly && (
-          <Button size="sm" disabled={!connected || busy} onClick={() => setHolds({ patchOnly: true })}>
-            Enter patch-only
+        {patchOnly ? (
+          <Button size="sm" disabled={!connected || busy} onClick={enterCapabilityMode}>
+            Enter capability mode
           </Button>
-        )}
-        {patchOnly && !prompt && (
-          <Button size="sm" disabled={!connected || busy} onClick={openWindow}>
-            Open capability window
+        ) : (
+          <Button size="sm" disabled={!connected || busy} onClick={() => setHolds({ patchOnly: true })}>
+            Return to patch-only
           </Button>
         )}
       </div>
@@ -165,21 +180,36 @@ export function ReleaseTrainPanel({ hubRepoId }: { hubRepoId: string }) {
           Hold reason: <span className="text-fg">{train.holdReason}</span>
         </p>
       )}
-      {(train.heldPrs ?? []).length > 0 && (
-        <p className="m-0 mt-1.5 text-xs text-muted">
-          Held pull requests:{" "}
-          {(train.heldPrs ?? []).map((pr) => `#${pr.number} ${pr.title}${pr.blockedReason ? ` (${pr.blockedReason})` : ""}`).join(", ")}
-        </p>
-      )}
-      {train.prsError && <p className="m-0 mt-1.5 text-xs text-muted">Pull requests unavailable: {train.prsError}</p>}
       <ErrorText error={error} />
-      <LoadError error={loadError} what="release train" onRetry={retry} busy={loading} className="mt-2" />
+      {train.prsError && (
+        <p className="m-0 mt-2 text-xs break-words text-muted">Pull requests unavailable: {train.prsError}</p>
+      )}
+      <LoadError error={loadError} what="release train" onRetry={onRetry} busy={loading} className="mt-2" />
+      {held.length > 0 && (
+        <div className="-mx-4 mt-3 -mb-4 border-t border-warn/45">
+          <h3 id={heldId} className="m-0 flex items-center gap-2 px-4 pt-3 text-[0.8125rem] font-semibold">
+            Held for a person
+            <span className="rounded-full bg-warn-tint px-1.5 text-[0.6875rem] font-semibold text-warn tabular-nums">
+              {held.length}
+            </span>
+          </h3>
+          <ul aria-labelledby={heldId} className="m-0 list-none divide-y divide-line p-0">
+            {held.map((pr) => (
+              <PRRow key={pr.number} hubRepoId={hubRepoId} pr={pr} train={train} onRefresh={onRefresh} variant="held" />
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }
 
 /** The count a tab carries, and whether it wants a person. */
-function tabCount(key: RepoTab, state: RepoState | undefined): { n: number; hot: boolean; label: string } | null {
+function tabCount(
+  key: RepoTab,
+  state: RepoState | undefined,
+  train: ReleaseTrainView | null,
+): { n: number; hot: boolean; label: string } | null {
   const fleet = state?.board?.fleet;
   switch (key) {
     case "":
@@ -188,6 +218,8 @@ function tabCount(key: RepoTab, state: RepoState | undefined): { n: number; hot:
       return { n: (state?.board?.drains ?? []).filter((d) => !d.done || d.closeout).length, hot: false, label: "active drains" };
     case "questions":
       return { n: (fleet?.questions.length ?? 0) + (fleet?.researchApprovals.length ?? 0), hot: true, label: "waiting" };
+    case "dependencies":
+      return { n: train?.dependencyPrs?.length ?? 0, hot: false, label: "pending dependency updates" };
     default:
       return null;
   }
@@ -244,18 +276,35 @@ function Meta({ client }: { client: ClientInfo }) {
 }
 
 export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) {
-  const { clients, states, hub } = useHub();
-  const navRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    // On a narrow screen the tab strip scrolls: keep the current tab in view.
-    navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [clientId, tab]);
+  const { clients, hub } = useHub();
   const client = clients.find((c) => c.clientId === clientId);
   if (!client) {
     return (
       <p className="m-0 text-muted">{hub ? "This client is not registered with the hub." : "Connecting…"}</p>
     );
   }
+  // Keyed by the hub repository so one repository's release train never shows on another's page.
+  return <RepoView key={client.hubRepoId ?? ""} client={client} clientId={clientId} tab={tab} />;
+}
+
+function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: string; tab: RepoTab }) {
+  const { clients, states } = useHub();
+  const navRef = useRef<HTMLElement>(null);
+  const hubRepoId = client.hubRepoId ?? "";
+  const rt = useReleaseTrain(hubRepoId);
+  const depCount = rt.train?.dependencyPrs?.length ?? 0;
+  useEffect(() => {
+    // On a narrow screen the tab strip scrolls: keep the current tab (and its badge) in view.
+    // Scroll only the strip; scrollIntoView would also scroll the page and hide the heading.
+    const nav = navRef.current;
+    const current = nav?.querySelector('[aria-current="page"]');
+    if (!nav || !current) return;
+    const strip = nav.getBoundingClientRect();
+    const item = current.getBoundingClientRect();
+    if (item.left < strip.left) nav.scrollLeft -= strip.left - item.left;
+    else if (item.right > strip.right) nav.scrollLeft += item.right - strip.right;
+  }, [clientId, tab, depCount]);
+  const retryTrain = () => void rt.reload();
   const live = isLive(client);
   const standalone = client.mode !== "worker";
   const state = states[clientId];
@@ -302,12 +351,22 @@ export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) 
           <ForgetClient client={client} label={label} onForgotten={() => navigate("/")} />
         </div>
       )}
-      {client.hubRepoId && <ReleaseTrainPanel key={client.hubRepoId} hubRepoId={client.hubRepoId} />}
+      {hubRepoId && (
+        <ReleaseTrainPanel
+          hubRepoId={hubRepoId}
+          train={rt.train}
+          loadError={rt.error}
+          loading={rt.loading}
+          onRetry={retryTrain}
+          onRefresh={rt.reload}
+          onChange={rt.setTrain}
+        />
+      )}
       <nav ref={navRef} aria-label="Repository sections" className="scrollbar-thin relative mb-4 overflow-x-auto border-b border-line">
         <ul className="m-0 flex min-w-max list-none gap-1 p-0">
           {REPO_TABS.map(([key, text]) => {
             const active = tab === key;
-            const count = tabCount(key, state);
+            const count = tabCount(key, state, rt.train);
             return (
               <li key={key}>
                 <Link
@@ -341,6 +400,16 @@ export function RepoPage({ clientId, tab }: { clientId: string; tab: RepoTab }) 
       {tab === "backlog" && <Backlog clientId={clientId} live={live} standalone={standalone} />}
       {tab === "questions" && <Questions key={clientId} clientId={clientId} state={state} live={live} />}
       {tab === "benchmarks" && <Benchmarks clientId={clientId} live={live} />}
+      {tab === "dependencies" && (
+        <Dependencies
+          hubRepoId={hubRepoId}
+          train={rt.train}
+          loadError={rt.error}
+          loading={rt.loading}
+          onRetry={retryTrain}
+          onRefresh={rt.reload}
+        />
+      )}
     </>
   );
 }

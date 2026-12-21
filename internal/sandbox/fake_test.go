@@ -24,6 +24,12 @@ func fakeHost(goos string, present ...string) Host {
 		},
 		Executable: func() (string, error) { return "", errors.New("no executable") },
 		LookupEnv:  envOf(nil),
+		ReadFile: func(name string) ([]byte, error) {
+			if name == hostResolvConf {
+				return []byte("nameserver 192.0.2.53\n"), nil
+			}
+			return nil, os.ErrNotExist
+		},
 	}
 }
 

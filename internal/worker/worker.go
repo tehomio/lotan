@@ -508,6 +508,9 @@ func Run(opts Options) int {
 	launch := launchArgv(wrapped.Argv, plan)
 	cmd := exec.Command(launch[0], launch[1:]...) //nolint:gosec // the argv is the operator's own [worker] command
 	cmd.Env = applyEnvDelta(env, wrapped.EnvOverrides, wrapped.EnvUnset)
+	if wrapped.ProcessGroup {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	// NO Dir: the pane was created inside the run's worktree, and that is
 	// exactly where the agent must run. Repo only locates scheduler state.
 	wireStdio(cmd, opts.stdin, childOut, childErr)
@@ -544,7 +547,7 @@ func Run(opts Options) int {
 	// including for the read-back poll below, where a wrapper with default
 	// signal handling would die on a Ctrl-C in the pane and orphan the agent
 	// it just started.
-	if term.publish(cmd.Process) {
+	if fired, sig := term.publish(cmd.Process, wrapped.ProcessGroup); fired {
 		// Closes the one window this design still has: a terminating signal
 		// that landed between Start returning and this publication set the
 		// stop flag (there was no child yet to forward to) and is now gone.
@@ -553,7 +556,10 @@ func Run(opts Options) int {
 		// agent both still alive and the scheduler's terminate having already
 		// reported ok=true. Catching up here, synchronously, before the wait
 		// even starts, means that window is closed rather than merely narrow.
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+		if sig == 0 {
+			sig = syscall.SIGTERM
+		}
+		signalChild(cmd.Process, wrapped.ProcessGroup, sig)
 	}
 
 	// STEP 7. The read-back.
@@ -578,8 +584,18 @@ func Run(opts Options) int {
 	// one bead, silently, with no signal that it happened. A recoverable
 	// wasted attempt beats an unrecoverable double start.
 	_ = cmd.Wait()
+	termSig := term.signal()
+	if wrapped.ProcessGroup && termSig != 0 && cmd.Process != nil && cmd.Process.Pid > 0 {
+		// Pasta traps SIGTERM/SIGINT/SIGHUP and exits 0, while its child
+		// (outer bwrap) is PID 1 of pasta's new PID namespace with no signal
+		// handlers and ignores non-SIGKILL signals sent from outside the
+		// namespace. SIGKILL reaches a pidns init from outside, and bwrap's
+		// --die-with-parent then tears down the inner namespace. Ignore ESRCH
+		// when the process group has already exited.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	cleanup()
-	exitCode := waitStatusCode(cmd)
+	exitCode := waitStatusCode(cmd, wrapped.ProcessGroup, termSig)
 
 	// STEP 8b. Fold the usage file the agent may have written, after it has
 	// exited and before worker.finished.
@@ -629,6 +645,9 @@ func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.
 	}
 	if len(spec.AllowCredentialPaths) == 0 {
 		spec.AllowCredentialPaths = opts.Sandbox.AllowCredentialPaths
+	}
+	if len(spec.AllowHostPorts) == 0 && len(opts.Sandbox.AllowHostPorts) > 0 {
+		spec.AllowHostPorts = append([]int(nil), opts.Sandbox.AllowHostPorts...)
 	}
 	spec.Network = sandboxNetwork(opts)
 	spec.ExtraRO = append(append([]string{}, spec.ExtraRO...), opts.Sandbox.ExtraROPaths...)
@@ -718,7 +737,7 @@ func sandboxNetwork(opts Options) string {
 // exit_code for all of them — the exact value internal/model's fold reads —
 // while leaving every other test in this package green. The waitpid status is
 // the only place the signal number survives, so it is read directly.
-func waitStatusCode(cmd *exec.Cmd) int {
+func waitStatusCode(cmd *exec.Cmd, pgid bool, termSig syscall.Signal) int {
 	ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
 	if !ok {
 		// Unreachable on any platform this module builds for — Sys() is a
@@ -731,7 +750,14 @@ func waitStatusCode(cmd *exec.Cmd) int {
 	if ws.Signaled() {
 		return -int(ws.Signal())
 	}
-	return ws.ExitStatus()
+	status := ws.ExitStatus()
+	// A process-group wrapper such as pasta catches SIGTERM and exits 0 (or
+	// 128+sig) after tearing down its namespace. Record -int(termSig) so
+	// worker.finished still distinguishes a reaped pane from a clean exit.
+	if pgid && termSig != 0 && (status == 0 || status == 128+int(termSig)) {
+		return -int(termSig)
+	}
+	return status
 }
 
 // imposeLimits builds and imposes the plan, returning it for the spawn and the
@@ -1018,9 +1044,11 @@ type terminating struct {
 	stop chan struct{}
 	once sync.Once
 
-	mu    sync.Mutex
-	child *os.Process
-	fired bool
+	mu       sync.Mutex
+	child    *os.Process
+	pgid     bool
+	fired    bool
+	firstSig syscall.Signal
 
 	done chan struct{}
 }
@@ -1042,15 +1070,36 @@ func installTerminating() *terminating {
 			// there is a child, even after one has already exited.
 			t.mu.Lock()
 			t.fired = true
+			if s, ok := sig.(syscall.Signal); ok && t.firstSig == 0 {
+				t.firstSig = s
+			}
 			child := t.child
+			pgid := t.pgid
 			t.mu.Unlock()
 			t.once.Do(func() { close(t.stop) })
 			if child != nil {
-				_ = child.Signal(sig)
+				signalChild(child, pgid, sig)
 			}
 		}
 	}()
 	return t
+}
+
+func signalChild(child *os.Process, pgid bool, sig os.Signal) {
+	if pgid {
+		if s, ok := sig.(syscall.Signal); ok && child.Pid > 0 {
+			_ = syscall.Kill(-child.Pid, s)
+			return
+		}
+	}
+	_ = child.Signal(sig)
+}
+
+// signal returns the first terminating signal received, or 0 if none.
+func (t *terminating) signal() syscall.Signal {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.firstSig
 }
 
 // hasFired reports whether a terminating signal has been PROCESSED — not
@@ -1064,13 +1113,14 @@ func (t *terminating) hasFired() bool {
 }
 
 // publish hands the goroutine a child to forward to, and reports whether a
-// terminating signal has ALREADY fired — the catch-up window Run closes
-// synchronously.
-func (t *terminating) publish(child *os.Process) bool {
+// terminating signal has ALREADY fired (and which signal) — the catch-up
+// window Run closes synchronously.
+func (t *terminating) publish(child *os.Process, pgid bool) (bool, syscall.Signal) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.child = child
-	return t.fired
+	t.pgid = pgid
+	return t.fired, t.firstSig
 }
 
 // wait blocks until a terminating signal has been delivered, without a busy

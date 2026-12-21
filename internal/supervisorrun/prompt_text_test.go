@@ -137,3 +137,50 @@ func TestPromptTextShowsDeployContextAndKeepsTheBlastRadius(t *testing.T) {
 		t.Fatalf("command lines = %q, want only the approve and reject commands", cmds)
 	}
 }
+
+func TestPromptTextUsesHarnessQuestionTool(t *testing.T) {
+	q := &PendingQuestion{RepoRoot: "/repo", RunID: "run-1", QuestionID: "q1", Question: "Proceed?"}
+	deployApproval := &ApprovalRecord{
+		ID: "a1", Kind: "deploy", Repo: "/repo", Summary: "Deploy",
+		Details: `{"dangerous":false,"bead":"lotan-1"}`,
+	}
+	genericApproval := &ApprovalRecord{ID: "a2", Kind: "other", Repo: "/repo", Summary: "Approve", Details: "safe"}
+
+	cases := []struct {
+		name      string
+		pc        PromptConfig
+		wantTool  string
+		otherTool string
+	}{
+		{"default", PromptConfig{}, "ask_question", "ask_user_question"},
+		{"agy harness", PromptConfig{Harness: config.SupervisorHarnessAgy}, "ask_question", "ask_user_question"},
+		{"pi harness", PromptConfig{Harness: config.SupervisorHarnessPi}, "ask_user_question", "ask_question"},
+		{"pi command overrides agy harness", PromptConfig{Harness: config.SupervisorHarnessAgy, Command: []string{"/usr/local/bin/pi", "--model", "x"}}, "ask_user_question", "ask_question"},
+		{"agy command overrides pi harness", PromptConfig{Harness: config.SupervisorHarnessPi, Command: []string{"/usr/local/bin/agy", "-i"}}, "ask_question", "ask_user_question"},
+		{"wrapper command keeps pi harness", PromptConfig{Harness: config.SupervisorHarnessPi, Command: []string{"custom-wrapper", "--flag"}}, "ask_user_question", "ask_question"},
+	}
+
+	items := []struct {
+		name string
+		q    *PendingQuestion
+		a    *ApprovalRecord
+	}{
+		{"question", q, nil},
+		{"deploy approval", nil, deployApproval},
+		{"generic approval", nil, genericApproval},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, it := range items {
+				text := BuildPromptText("host:default", tc.pc, it.q, it.a)
+				if !strings.Contains(text, "Use the "+tc.wantTool+" tool") {
+					t.Errorf("%s: prompt text missing %q:\n%s", it.name, tc.wantTool, text)
+				}
+				if strings.Contains(text, tc.otherTool) {
+					t.Errorf("%s: prompt text unexpectedly contains %q:\n%s", it.name, tc.otherTool, text)
+				}
+			}
+		})
+	}
+}

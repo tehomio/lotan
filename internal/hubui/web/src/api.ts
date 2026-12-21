@@ -22,6 +22,8 @@ import type {
   LeaseInfo,
   LeaseList,
   MintTokenResponse,
+  PRMergeResult,
+  PRUpdateBranchResult,
   ReleaseTrainHoldsRequest,
   ReleaseTrainView,
   ServerApproval,
@@ -235,6 +237,20 @@ export const api = {
   /** Human only: sets or clears deploy/release holds, or enters patch-only. */
   setReleaseTrainHolds: (hubRepoId: string, req: ReleaseTrainHoldsRequest) =>
     call<ReleaseTrainView>("POST", `${hubRepo(hubRepoId)}/release-train/holds`, req),
+  /**
+   * Merges pull request number pinned to headSha (409 head-moved when it has
+   * moved). override: true is an admin's one-off release-train override: still
+   * refused 409 under a release hold or unless CI is green and the branch clean.
+   */
+  mergePR: (hubRepoId: string, number: number, headSha: string, opts: { method?: string; override?: boolean } = {}) =>
+    call<PRMergeResult>("POST", `${hubRepo(hubRepoId)}/prs/${number}/merge`, {
+      headSha,
+      ...(opts.method ? { method: opts.method } : {}),
+      ...(opts.override ? { override: true } : {}),
+    }),
+  /** Merges the base branch into the pull request's branch (409 merge-conflict when it cannot). */
+  updatePRBranch: (hubRepoId: string, number: number, headSha = "") =>
+    call<PRUpdateBranchResult>("POST", `${hubRepo(hubRepoId)}/prs/${number}/update-branch`, withOptional({}, { headSha })),
   approvals: (f: ApprovalFilter = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (f.hubRepoId) params.set("hub_repo_id", f.hubRepoId);

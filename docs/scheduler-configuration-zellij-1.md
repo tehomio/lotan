@@ -318,9 +318,15 @@ commit and push still work. A path that does not exist yet is not created on
 the host. Under `bwrap` it is therefore not protected, so an agent can create
 it (for example a `hooks/` directory in a fresh gitdir). Seatbelt denies it.
 
-`network` has three postures, and they behave the same on both backends.
+`network` has four postures.
 `"full"` (default) allows all traffic. `"none"` unshares the network (`bwrap`)
-or denies it (`sandbox-exec`). `"proxy-only"` lets the agent reach only an
+or denies it (`sandbox-exec`). `"isolated"` (Linux `pasta` + `bwrap`) runs the
+agent in a private network namespace with no default host-port forwarding and
+automatic loopback DNS forwarding whenever host `/etc/resolv.conf` names a
+loopback nameserver (IPv4 or IPv6, e.g. `systemd-resolved` at `127.0.0.53`,
+`127.0.0.1`, `::1`); on macOS, `sandbox-exec` cannot provide `"isolated"` and
+fails closed.
+`"proxy-only"` lets the agent reach only an
 in-process relay to an upstream HTTP(S) proxy, which the sandbox starts for the
 run. Under `sandbox-exec` the relay listens on `127.0.0.1:<ephemeral>` and the
 profile allows only the relay's loopback port. Under `bwrap` the network is unshared and the
@@ -337,11 +343,17 @@ On Linux, `bwrap` always runs the agent in fresh PID, IPC and UTS namespaces
 and a new session (`--new-session`, so it has no controlling terminal). The
 `command` and `sandbox-exec` backends do not add these.
 
-`proxy` and `allow_credential_paths` are local-only and validated at load: `proxy` (default `""`) is an
+`proxy`, `allow_credential_paths` and `allow_host_ports` are local-only and validated at load: `proxy` (default `""`) is an
 `http://` or `https://` URL with a host, an optional port `1..65535` and no
 path, query or fragment; `allow_credential_paths` (default `[]`) lists
-absolute or `~/` paths, never bare `~`, relative or empty. A committed
-`.agents/scheduler.toml` that sets either is refused, and an invalid value is
+absolute or `~/` paths, never bare `~`, relative or empty; `allow_host_ports`
+(default `[]`) lists host-loopback TCP ports (`1..65535`) explicitly forwarded
+into an `"isolated"` namespace and is refused if any entry targets the local
+`lotan-server` port. A loopback `[tracker] server_port` (`shape = "server"` with
+a loopback `server_host`) is forwarded automatically under `"isolated"` unless
+it matches the local `lotan-server` port. A committed
+`.agents/lotan.toml` that sets `allow_host_ports`, `network`, `proxy` or
+`allow_credential_paths` is refused, and an invalid value is
 refused naming the key and never echoing the value (a proxy URL may carry
 `user:password@`). `shachar config` prints `proxy` with any userinfo replaced by
 `redacted@`. Stealth setup and the sandbox checks are described in

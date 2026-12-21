@@ -25,8 +25,9 @@ import (
 
 // Seam 3: the managed supervisor runtime (`lotan supervisor run`), its
 // deterministic flows, durable approvals and the attach/Hub round trip, all
-// through the compiled lotan (and lotan-server) binaries. The harness is
-// `pi --mode rpc` (the pi shim), the tracker the bd shim, the forge the
+// through the compiled lotan (and lotan-server) binaries. The harness is the
+// default `agy acp` (the agy shim; IT-SUP-01 also runs the opt-in `pi --mode
+// rpc` harness through the pi shim), the tracker the bd shim, the forge the
 // fine-grained-PAT gh shim.
 
 const (
@@ -40,8 +41,8 @@ const (
 )
 
 // supWorld is one supervisor scenario's world: an Env whose PATH holds only
-// the shims and the system directories, so no host pi, gh, bd, hc or herdr
-// is ever reached, with the pi, bd and gh shims installed.
+// the shims and the system directories, so no host agy, pi, gh, bd, hc or
+// herdr is ever reached, with the agy, pi, bd and gh shims installed.
 type supWorld struct {
 	*Env
 	t   *testing.T
@@ -72,6 +73,7 @@ func newSupWorld(t *testing.T, ctx context.Context, bd *BdState, gh *GhState) *s
 		gh = &GhState{}
 	}
 	bd.Actor = "itest"
+	e.InstallShim("agy", &AgyState{Reply: "ack"})
 	e.InstallShim("pi", &PiState{Reply: "ack"})
 	e.InstallShim("bd", bd)
 	e.InstallShim("gh", gh)
@@ -124,20 +126,67 @@ func (w *supWorld) seedApprovals(recs ...supervisorrun.ApprovalRecord) {
 	writeFile(w.t, w.statePath(), string(raw), 0o600)
 }
 
-// prompts are the texts of every pi RPC prompt or steer the harness
-// received: the runner steers input into a turn that is still active, so a
-// message may arrive either way.
-func (w *supWorld) prompts() []string {
+// prompts are the texts of every ACP session/prompt the default agy harness
+// received: the runner queues input behind a turn that is still active, so a
+// message may arrive in a later session/prompt.
+func (w *supWorld) prompts() []string { return w.promptsFrom("agy") }
+
+// promptsFrom is prompts for the harness shim tool, "agy" (ACP session/prompt)
+// or "pi" (RPC prompt or steer).
+func (w *supWorld) promptsFrom(tool string) []string {
 	w.t.Helper()
-	var pi PiState
-	w.ReadShimState("pi", &pi)
 	var out []string
-	for _, c := range pi.Commands {
-		if c.Type == "prompt" || c.Type == "steer" {
-			out = append(out, c.Message)
+	switch tool {
+	case "agy":
+		var agy AgyState
+		w.ReadShimState("agy", &agy)
+		for _, c := range agy.Commands {
+			if c.Method == "session/prompt" {
+				out = append(out, c.Text)
+			}
 		}
+	case "pi":
+		var pi PiState
+		w.ReadShimState("pi", &pi)
+		for _, c := range pi.Commands {
+			if c.Type == "prompt" || c.Type == "steer" {
+				out = append(out, c.Message)
+			}
+		}
+	default:
+		w.t.Fatalf("no harness shim %q", tool)
 	}
 	return out
+}
+
+// harnessStarts is how many times the harness shim tool was launched.
+func (w *supWorld) harnessStarts(tool string) int {
+	w.t.Helper()
+	switch tool {
+	case "agy":
+		var agy AgyState
+		w.ReadShimState("agy", &agy)
+		return len(agy.Calls)
+	case "pi":
+		var pi PiState
+		w.ReadShimState("pi", &pi)
+		return len(pi.Calls)
+	}
+	w.t.Fatalf("no harness shim %q", tool)
+	return 0
+}
+
+// forgetPrompts drops the harness shim tool's recorded messages.
+func (w *supWorld) forgetPrompts(tool string) {
+	w.t.Helper()
+	switch tool {
+	case "agy":
+		UpdateShimState(w.Env, "agy", func(st *AgyState) { st.Commands = nil })
+	case "pi":
+		UpdateShimState(w.Env, "pi", func(st *PiState) { st.Commands = nil })
+	default:
+		w.t.Fatalf("no harness shim %q", tool)
+	}
 }
 
 func countContaining(texts []string, sub string) int {
@@ -306,47 +355,49 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(srcRepo, "cmd", "lotan"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	allPlugins := supAllPluginsConfig(w, vault.URL, skill, srcRepo)
-	w.userConfig(allPlugins)
+	allPlugins := supAllPluginsConfig(w, vault.URL, skill, srcRepo, "")
 
 	// Every built-in plugin and a custom command plugin enabled: the
-	// supervisor starts cleanly, drives the pi harness and shuts down on
-	// SIGTERM — inside a repository and outside any.
+	// supervisor starts cleanly, drives its harness and shuts down on
+	// SIGTERM — inside a repository and outside any. The harness is the
+	// default agy ACP one, and again the opt-in pi one.
 	outside := filepath.Join(w.Root, "outside")
 	if err := os.MkdirAll(outside, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, scope := range []struct{ name, dir string }{{"repo", w.Repo}, {"user", outside}} {
-		id := "sup-wire-" + scope.name
-		_, renewedBefore := vault.Counts()
-		p := w.startSupervisor(id, scope.dir)
-		WaitFor(t, supStepTimeout, "the "+scope.name+"-scope bootstrap prompt to reach pi", func() bool {
-			return countContaining(w.prompts(), "Supervisor session") > 0
-		})
-		// The startup Vault renewal lands before SIGTERM, so it cannot be
-		// counted against the refused starts below.
-		WaitFor(t, supStepTimeout, "the "+scope.name+"-scope startup Vault renewal", func() bool {
-			_, r := vault.Counts()
-			return r > renewedBefore
-		})
-		if st := w.state(); st.SupervisorID != id || len(st.ActivePlugins) == 0 {
-			t.Errorf("%s scope: runtime state supervisor %q with active plugins %+v; want %s with the enabled plugins", scope.name, st.SupervisorID, st.ActivePlugins, id)
+	for _, h := range []struct{ tool, harness string }{{"agy", ""}, {"pi", config.SupervisorHarnessPi}} {
+		w.userConfig(supAllPluginsConfig(w, vault.URL, skill, srcRepo, h.harness))
+		for _, scope := range []struct{ name, dir string }{{"repo", w.Repo}, {"user", outside}} {
+			id := "sup-wire-" + h.tool + "-" + scope.name
+			label := h.tool + " " + scope.name
+			_, renewedBefore := vault.Counts()
+			p := w.startSupervisor(id, scope.dir)
+			WaitFor(t, supStepTimeout, "the "+label+"-scope bootstrap prompt to reach the harness", func() bool {
+				return countContaining(w.promptsFrom(h.tool), "Supervisor session") > 0
+			})
+			// The startup Vault renewal lands before SIGTERM, so it cannot be
+			// counted against the refused starts below.
+			WaitFor(t, supStepTimeout, "the "+label+"-scope startup Vault renewal", func() bool {
+				_, r := vault.Counts()
+				return r > renewedBefore
+			})
+			if st := w.state(); st.SupervisorID != id || len(st.ActivePlugins) == 0 {
+				t.Errorf("%s scope: runtime state supervisor %q with active plugins %+v; want %s with the enabled plugins", label, st.SupervisorID, st.ActivePlugins, id)
+			}
+			p.terminate()
+			if out := p.Output(); strings.Contains(out, "not wired") {
+				t.Errorf("%s scope: a plugin was reported unwired:\n%s", label, out)
+			}
+			w.forgetPrompts(h.tool)
 		}
-		p.terminate()
-		if out := p.Output(); strings.Contains(out, "not wired") {
-			t.Errorf("%s scope: a plugin was reported unwired:\n%s", scope.name, out)
-		}
-		UpdateShimState(w.Env, "pi", func(st *PiState) { st.Commands = nil })
+	}
+	if n := w.harnessStarts("pi"); n != 2 {
+		t.Errorf("pi was started %d times; want only by the two opt-in harness = \"pi\" starts", n)
 	}
 
 	// Static defects end the start with exit 2 before the harness, the
 	// socket or any network dial.
-	calls := func() int {
-		var pi PiState
-		w.ReadShimState("pi", &pi)
-		return len(pi.Calls)
-	}
-	piBefore := calls()
+	agyBefore, piBefore := w.harnessStarts("agy"), w.harnessStarts("pi")
 	lookups, renewals := vault.Counts()
 	missingSkill := strings.Replace(allPlugins, skill, filepath.Join(w.Root, "skills", "missing.md"), 1)
 	for _, tc := range []struct{ name, config, want string }{
@@ -362,8 +413,11 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 			t.Errorf("%s: the attach socket exists (lstat: %v)", tc.name, err)
 		}
 	}
-	if got := calls(); got != piBefore {
-		t.Errorf("pi was started %d times by the refused starts; want none", got-piBefore)
+	if got := w.harnessStarts("agy") - agyBefore; got != 0 {
+		t.Errorf("agy was started %d times by the refused starts; want none", got)
+	}
+	if got := w.harnessStarts("pi") - piBefore; got != 0 {
+		t.Errorf("pi was started %d times by the refused starts; want none", got)
 	}
 	if l, r := vault.Counts(); l != lookups || r != renewals {
 		t.Errorf("the refused starts dialed Vault (%d lookups, %d renewals); want none", l-lookups, r-renewals)
@@ -371,11 +425,14 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 }
 
 // supAllPluginsConfig enables all eight built-in plugins and one custom
-// plugin with a deterministic command hook.
-func supAllPluginsConfig(w *supWorld, vaultURL, skill, srcRepo string) string {
-	return `[supervisor.runtime]
-status_interval_sec = 600
-
+// plugin with a deterministic command hook. A non-empty harness selects it
+// explicitly; "" keeps the built-in default.
+func supAllPluginsConfig(w *supWorld, vaultURL, skill, srcRepo, harness string) string {
+	runtime := "[supervisor.runtime]\nstatus_interval_sec = 600\n"
+	if harness != "" {
+		runtime += "harness = \"" + harness + "\"\n"
+	}
+	return runtime + `
 [supervisor.closeout]
 enabled = true
 
@@ -473,7 +530,7 @@ admin_token_file = "` + hub.TokenFile + `"
 	if len(st.PendingApprovals) != 0 {
 		t.Errorf("pending approvals after the hub decision: %+v; want none", st.PendingApprovals)
 	}
-	WaitFor(t, supStepTimeout, "the decision to reach pi", func() bool {
+	WaitFor(t, supStepTimeout, "the decision to reach the harness", func() bool {
 		return countContaining(w.prompts(), "Approval apr-hub-1: approve") == 1
 	})
 
@@ -483,7 +540,7 @@ admin_token_file = "` + hub.TokenFile + `"
 	if att.Code != 0 || !strings.Contains(att.Stdout, "supervisor "+id) {
 		t.Fatalf("supervisor attach: exit %d\nstdout %s\nstderr %s", att.Code, att.Stdout, att.Stderr)
 	}
-	WaitFor(t, supStepTimeout, "the attach chat line to reach pi", func() bool {
+	WaitFor(t, supStepTimeout, "the attach chat line to reach the harness", func() bool {
 		return countContaining(w.prompts(), "hello from attach") == 1
 	})
 
@@ -588,7 +645,7 @@ func TestITSup06SelfReleaseHoldAndDurableApproval(t *testing.T) {
 	if tags := originTags(); tags != "v0.1.0\nv0.1.1" {
 		t.Fatalf("origin tags after the approval = %q; want v0.1.0 and v0.1.1", tags)
 	}
-	WaitFor(t, supStepTimeout, "the release-failed wake to reach pi", func() bool {
+	WaitFor(t, supStepTimeout, "the release-failed wake to reach the harness", func() bool {
 		return countContaining(w.prompts(), "release-failed") == 1
 	})
 	p.terminate()
@@ -638,7 +695,7 @@ func TestITSup03DeployApprovalSingleWake(t *testing.T) {
 		t.Fatalf("deploy card id %q; want one for dep-1", card)
 	}
 	if n := countContaining(w.prompts(), "deploy-exec"); n != 0 {
-		t.Fatalf("pi got %d deploy-exec wakes before any approval", n)
+		t.Fatalf("the harness got %d deploy-exec wakes before any approval", n)
 	}
 
 	// Approving it resumes the flow at once: exactly one structured
@@ -647,15 +704,15 @@ func TestITSup03DeployApprovalSingleWake(t *testing.T) {
 		t.Fatalf("supervisor approve: exit %d %s %s", res.Code, res.Stdout, res.Stderr)
 	}
 	w.waitFlowRuns(supStepTimeout, "deploy", 2)
-	WaitFor(t, supStepTimeout, "the deploy-exec wake to reach pi", func() bool {
+	WaitFor(t, supStepTimeout, "the deploy-exec wake to reach the harness", func() bool {
 		return countContaining(w.prompts(), "deploy-exec") > 0
 	})
 	prompts := w.prompts()
 	if n := countContaining(prompts, "deploy-exec"); n != 1 {
-		t.Errorf("pi got %d deploy-exec wakes; want exactly 1:\n%q", n, prompts)
+		t.Errorf("the harness got %d deploy-exec wakes; want exactly 1:\n%q", n, prompts)
 	}
 	if n := countContaining(prompts, "Approval "+card); n != 0 {
-		t.Errorf("pi got %d raw approval prompts for the flow-owned card; want none:\n%q", n, prompts)
+		t.Errorf("the harness got %d raw approval prompts for the flow-owned card; want none:\n%q", n, prompts)
 	}
 	st = w.state()
 	if d := st.ResolvedApprovals[card]; d.Decision != "approved" || d.Kind != "deploy" || d.DecidedBy != "operator" {
@@ -737,7 +794,7 @@ func TestITSup02DeployScopeAndStaleCardPruning(t *testing.T) {
 		return len(panes) == 1 && strings.Contains(panes[0], cards[0]) && len(w.promptPanes(true)) == 1
 	})
 	if n := countContaining(w.prompts(), "dep-backlog"); n != 0 {
-		t.Errorf("pi heard about the backlog deploy %d times; want never", n)
+		t.Errorf("the harness heard about the backlog deploy %d times; want never", n)
 	}
 	p.terminate()
 }
@@ -855,12 +912,12 @@ func TestITSup07RenovateAndCloseoutFlows(t *testing.T) {
 			t.Errorf("gh was asked %q; want no statusCheckRollup, no merge and no checks for a non-Renovate PR", argv)
 		}
 	}
-	WaitFor(t, supStepTimeout, "the major-approval wake to reach pi", func() bool {
+	WaitFor(t, supStepTimeout, "the major-approval wake to reach the harness", func() bool {
 		return countContaining(w.prompts(), "renovate-major-approval") > 0
 	})
 	prompts := w.prompts()
 	if countContaining(prompts, "renovate-major-approval") != 1 || countContaining(prompts, "#11") != 0 || countContaining(prompts, "#14") != 0 {
-		t.Errorf("pi prompts %q; want one major-approval wake for #12 and nothing for the pending #11 or headless #14", prompts)
+		t.Errorf("the harness prompts %q; want one major-approval wake for #12 and nothing for the pending #11 or headless #14", prompts)
 	}
 
 	// Closeout closed the finished research epic whose change origin/main no
@@ -966,7 +1023,7 @@ client_secret_env = "ITEST_OIDC_SECRET"
 	}
 	p.terminate()
 	leaks("the supervisor's log", p.Output())
-	leaks("the pi prompts", strings.Join(prompts, "\n"))
+	leaks("the harness prompts", strings.Join(prompts, "\n"))
 	raw, err := os.ReadFile(w.statePath())
 	if err != nil {
 		t.Fatal(err)

@@ -3,9 +3,14 @@ package worker
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
@@ -339,4 +344,315 @@ func TestWorkerSandboxCargoTargetDirBinding(t *testing.T) {
 			}
 		}
 	})
+}
+
+func nonLoopbackResolv(name string) ([]byte, error) {
+	if name == "/etc/resolv.conf" {
+		return []byte("nameserver 192.0.2.53\n"), nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func TestWorkerSandboxIsolatedForwardsAllowHostPorts(t *testing.T) {
+	dir := t.TempDir()
+	pastaArgs := filepath.Join(dir, "pasta.args")
+	bwrapArgs := filepath.Join(dir, "bwrap.args")
+	fakePasta := fakeSandboxBinary(t, "pasta", pastaArgs, `while [ "$1" != "--" ]; do shift; done; shift; exec "$@"`)
+	fakeBwrap := fakeSandboxBinary(t, "bwrap", bwrapArgs, `while [ "$1" != "--" ]; do shift; done; shift; exec "$@"`)
+	path := journalPath(t)
+	code := Run(Options{
+		RunID:       "run-sbx-iso",
+		JournalFile: path,
+		Argv:        []string{"sh", "-c", "exit 42"},
+		Clock:       frozen,
+		SpawnToken:  "tok",
+		Sandbox: &config.Sandbox{
+			Backend:        "bwrap",
+			Network:        "isolated",
+			AllowHostPorts: []int{5432, 4318},
+		},
+		SandboxSpec: sandbox.Spec{HomeDir: t.TempDir()},
+		SandboxHost: sandbox.Host{
+			GOOS:     "linux",
+			ReadFile: nonLoopbackResolv,
+			LookPath: func(name string) (string, error) {
+				switch name {
+				case "pasta":
+					return fakePasta, nil
+				case "bwrap":
+					return fakeBwrap, nil
+				default:
+					return "", os.ErrNotExist
+				}
+			},
+		},
+		stdout: &bytes.Buffer{},
+		stderr: &bytes.Buffer{},
+	})
+	if code != 42 {
+		t.Fatalf("exit = %d, want 42 (natural exit code preserved)", code)
+	}
+	args, err := os.ReadFile(pastaArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), "-T\n4318,5432\n") {
+		t.Errorf("pasta argv did not receive sorted allow_host_ports:\n%s", args)
+	}
+	records := readJournal(t, path)
+	sbxData := recordNamed(t, records, events.WorkerSandbox).Data
+	if sbxData["backend"] != "bwrap" || sbxData["network"] != "isolated" || sbxData["active"] != true {
+		t.Errorf("worker.sandbox = %v", sbxData)
+	}
+	fin := recordNamed(t, records, events.WorkerFinished)
+	if got := numberField(t, fin, "exit_code"); got != "42" {
+		t.Errorf("worker.finished exit_code = %s, want 42", got)
+	}
+}
+
+func TestWorkerSandboxProcessGroupReapsOrphansAndRecordsSignalExit(t *testing.T) {
+	dir := t.TempDir()
+	childPIDFile := filepath.Join(dir, "child.pid")
+	// Fake pasta mimics real pasta: traps SIGTERM and exits 0 after starting a
+	// background child in the same process group. Process-group signalling
+	// (-pgid) must reap the background child and record exit_code -15.
+	pastaScript := `trap 'exit 0' TERM
+sleep 60 &
+echo $! > '` + childPIDFile + `'
+wait`
+	fakePasta := fakeSandboxBinary(t, "pasta", filepath.Join(dir, "pasta.args"), pastaScript)
+	fakeBwrap := fakeSandboxBinary(t, "bwrap", filepath.Join(dir, "bwrap.args"), `true`)
+	path := journalPath(t)
+
+	published := make(chan struct{})
+	done := make(chan int, 1)
+	go func() {
+		done <- Run(Options{
+			RunID:       "run-sbx-pgid",
+			JournalFile: path,
+			Argv:        []string{"true"},
+			Clock:       frozen,
+			Sandbox:     &config.Sandbox{Backend: "bwrap", Network: "isolated"},
+			SandboxSpec: sandbox.Spec{HomeDir: t.TempDir()},
+			SandboxHost: sandbox.Host{
+				GOOS:     "linux",
+				ReadFile: nonLoopbackResolv,
+				LookPath: func(name string) (string, error) {
+					switch name {
+					case "pasta":
+						return fakePasta, nil
+					case "bwrap":
+						return fakeBwrap, nil
+					default:
+						return "", os.ErrNotExist
+					}
+				},
+			},
+			afterStart: func(term *terminating) {
+				go func() {
+					awaitPublished(t, term)
+					close(published)
+				}()
+			},
+			stdout: &bytes.Buffer{},
+			stderr: &bytes.Buffer{},
+		})
+	}()
+
+	<-published
+	deadline := time.Now().Add(10 * time.Second)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	var childPID int
+	for {
+		if raw, err := os.ReadFile(childPIDFile); err == nil {
+			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(raw))); convErr == nil && pid > 0 {
+				childPID = pid
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for background child PID")
+		}
+		<-tick.C
+	}
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	code := <-done
+	if code != -int(syscall.SIGTERM) {
+		t.Errorf("exit = %d, want %d", code, -int(syscall.SIGTERM))
+	}
+	fin := recordNamed(t, readJournal(t, path), events.WorkerFinished)
+	if got := numberField(t, fin, "exit_code"); got != strconv.Itoa(-int(syscall.SIGTERM)) {
+		t.Errorf("worker.finished exit_code = %s, want %d", got, -int(syscall.SIGTERM))
+	}
+	// Verify the background child in the same process group was reaped (no orphan).
+	reapDeadline := time.Now().Add(5 * time.Second)
+	for {
+		err := syscall.Kill(childPID, 0)
+		if err == syscall.ESRCH {
+			break
+		}
+		if time.Now().After(reapDeadline) {
+			_ = syscall.Kill(childPID, syscall.SIGKILL)
+			t.Fatalf("background child pid %d survived process-group SIGTERM (err=%v)", childPID, err)
+		}
+		<-tick.C
+	}
+}
+
+func findHostPIDsByCmdline(needle string) []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	self := os.Getpid()
+	needleBytes := []byte(needle)
+	var pids []int
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 || pid == self {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		if bytes.Contains(raw, needleBytes) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func TestWorkerSandboxLiveIsolatedReapsDescendants(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("live pasta + bwrap test requires Linux")
+	}
+	host := sandbox.DefaultHost()
+	host.TempDir = t.TempDir()
+	if err := sandbox.ValidateHost(config.Sandbox{Backend: sandbox.BackendBwrap, Network: sandbox.NetworkIsolated}, "", "", nil, t.TempDir(), host); err != nil {
+		t.Skipf("pasta + bwrap unavailable: %v", err)
+	}
+	pastaBin, _ := host.LookPath("pasta")
+	bwrapBin, _ := host.LookPath("bwrap")
+	probe := exec.Command(pastaBin, "--quiet", "--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--no-map-gw", //nolint:gosec // fixed probe
+		"--", bwrapBin, "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
+		"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--", "true")
+	if out, err := probe.CombinedOutput(); err != nil {
+		t.Skipf("pasta + bwrap cannot run here: %v: %s", err, out)
+	}
+
+	dir := t.TempDir()
+	readyFile := filepath.Join(dir, "ready")
+	path := journalPath(t)
+
+	t.Cleanup(func() {
+		for _, pid := range findHostPIDsByCmdline(readyFile) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+
+	published := make(chan struct{})
+	done := make(chan int, 1)
+	// Use *os.File for stdout/stderr to match production (os.Stdout/os.Stderr):
+	// non-*os.File writers make os/exec create pipe copiers that block cmd.Wait
+	// until every descendant closes the pipe, before worker's post-Wait SIGKILL
+	// can run.
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = devNull.Close() }()
+	stderrPath := filepath.Join(dir, "stderr.log")
+	stderrFile, err := os.Create(stderrPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stderrFile.Close() }()
+	readStderr := func() string {
+		raw, _ := os.ReadFile(stderrPath)
+		return string(raw)
+	}
+	go func() {
+		done <- Run(Options{
+			RunID:       "run-sbx-live-reap",
+			JournalFile: path,
+			Argv:        []string{"sh", "-c", `touch "$1"; sleep 300`, "_", readyFile},
+			Clock:       frozen,
+			Sandbox: &config.Sandbox{
+				Backend:      sandbox.BackendBwrap,
+				Network:      sandbox.NetworkIsolated,
+				ExtraRWPaths: []string{dir},
+			},
+			SandboxSpec: sandbox.Spec{
+				WorktreeDir: t.TempDir(),
+				HomeDir:     t.TempDir(),
+			},
+			SandboxHost: host,
+			afterStart: func(term *terminating) {
+				go func() {
+					awaitPublished(t, term)
+					close(published)
+				}()
+			},
+			stdout: devNull,
+			stderr: stderrFile,
+		})
+	}()
+
+	<-published
+	deadline := time.Now().Add(10 * time.Second)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(readyFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			t.Fatalf("timed out waiting for isolated agent to start (stderr=%s)", readStderr())
+		}
+		<-tick.C
+	}
+
+	beforePIDs := findHostPIDsByCmdline(readyFile)
+	if len(beforePIDs) < 2 {
+		t.Fatalf("expected pasta + bwrap/agent host processes matching %s before SIGTERM, found %v", readyFile, beforePIDs)
+	}
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timed out waiting for worker.Run to return after SIGTERM")
+	}
+	if code != -int(syscall.SIGTERM) {
+		t.Errorf("exit = %d, want %d (stderr=%s)", code, -int(syscall.SIGTERM), readStderr())
+	}
+	fin := recordNamed(t, readJournal(t, path), events.WorkerFinished)
+	if got := numberField(t, fin, "exit_code"); got != strconv.Itoa(-int(syscall.SIGTERM)) {
+		t.Errorf("worker.finished exit_code = %s, want %d", got, -int(syscall.SIGTERM))
+	}
+
+	// Verify zero surviving descendant processes remain after worker.Run returns.
+	reapDeadline := time.Now().Add(5 * time.Second)
+	for {
+		survivors := findHostPIDsByCmdline(readyFile)
+		if len(survivors) == 0 {
+			break
+		}
+		if time.Now().After(reapDeadline) {
+			t.Fatalf("isolated pasta+bwrap descendants survived SIGTERM (before=%v, survivors=%v)", beforePIDs, survivors)
+		}
+		<-tick.C
+	}
 }

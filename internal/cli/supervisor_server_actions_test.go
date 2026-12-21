@@ -99,8 +99,32 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 		},
 		{
 			name: "release-train status", wantMethod: "GET", wantURI: "/api/v1/repos/r1/release-train",
-			args:  []string{"release-train", "status", "--hub-repo", "r1"},
-			reply: `{"hubRepoId":"r1","mode":"patch-only","deployHold":true,"releaseHold":false,"holdReason":"freeze"}`, wantText: "r1: mode patch-only, deploy hold true, release hold false (freeze)",
+			args:     []string{"release-train", "status", "--hub-repo", "r1"},
+			reply:    `{"hubRepoId":"r1","mode":"patch-only","deployHold":true,"releaseHold":false,"holdReason":"freeze","heldPrs":[{"number":3,"title":"feat y","classification":"capability","blockedReason":"patch-only","syncStatus":"conflict","syncError":"merge conflict"}],"dependencyPrs":[{"number":4,"depBumpKind":"patch"},{"number":5,"depBumpKind":"major"}]}`,
+			wantText: "r1: mode patch-only, deploy hold true, release hold false (freeze)\nheld #3 feat y [capability]: patch-only sync: conflict (merge conflict)\n2 pending dependency PR(s)",
+		},
+		{
+			name: "pr list deps", wantMethod: "GET", wantURI: "/api/v1/repos/r1/prs?kind=dependencies",
+			args:     []string{"pr", "list", "--hub-repo", "r1", "--deps"},
+			reply:    `{"mode":"patch-only","releaseHold":false,"prs":[{"number":4,"title":"bump","headSha":"def","classification":"unclassified","mergeAllowed":false,"blockedReason":"patch-only","depBumpKind":"patch","readyToMerge":false,"notReadyReason":"ci-pending","syncStatus":"synced"}]}`,
+			wantText: "#4 bump [unclassified] def held: patch-only dep:patch not-ready: ci-pending sync: synced",
+		},
+		{
+			name: "pr list held", wantMethod: "GET", wantURI: "/api/v1/repos/r1/prs?kind=held",
+			args:  []string{"pr", "list", "--hub-repo", "r1", "--held"},
+			reply: `{"mode":"patch-only","releaseHold":false,"prs":[]}`, wantText: "0 open PR(s)",
+		},
+		{
+			name: "pr merge override", wantMethod: "POST", wantURI: "/api/v1/repos/r1/prs/12/merge",
+			args:     []string{"pr", "merge", "--hub-repo", "r1", "--head-sha", "abc", "--override", "12"},
+			wantBody: `{"headSha":"abc","override":true}`,
+			reply:    `{"merged":true,"number":12,"method":"squash"}`, wantText: "merged #12 (squash)",
+		},
+		{
+			name: "pr update-branch", wantMethod: "POST", wantURI: "/api/v1/repos/r1/prs/12/update-branch",
+			args:     []string{"pr", "update-branch", "--hub-repo", "r1", "--head-sha", "abc", "12"},
+			wantBody: `{"headSha":"abc"}`,
+			reply:    `{"updated":true,"number":12,"headSha":"abc"}`, wantText: "branch of #12 updated at abc",
 		},
 		{
 			name: "release-train open", wantMethod: "POST", wantURI: "/api/v1/repos/r1/release-train/open",
@@ -220,6 +244,7 @@ func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *te
 		{"bead", "close", "--hub-repo", "r1", "b-1"},  // no reason
 		{"pr", "merge", "--hub-repo", "r1", "--head-sha", "abc", "not-a-number"}, // bad PR number
 		{"pr", "merge", "--hub-repo", "r1", "12"},                                // no head sha
+		{"pr", "list", "--hub-repo", "r1", "--held", "--deps"},                   // mutually exclusive filters
 		{"release-train", "hold", "--hub-repo", "r1"},                            // no hold chosen
 		{"branch", "reset", "--client", "c", "--branch", "b"},                    // no reason
 		{"deploy", "run", "--hub-repo", "r1"},                                    // no adapter

@@ -63,12 +63,24 @@ type Sandbox struct {
 	// AllowCredentialPaths are absolute or ~/ paths re-exposed read-only inside the sandbox
 	// despite the default credential masks.
 	AllowCredentialPaths StringList `toml:"allow_credential_paths"`
-	Command              StringList `toml:"command"`
+	// AllowHostPorts are host loopback TCP ports (1..65535) explicitly forwarded into an
+	// isolated sandbox network namespace.
+	AllowHostPorts []int      `toml:"allow_host_ports"`
+	Command        StringList `toml:"command"`
 }
 
 // DefaultSandbox returns the built-in [worker.sandbox] defaults.
 func DefaultSandbox() Sandbox {
-	return Sandbox{Backend: "none", Network: "full", Proxy: "", ExtraROPaths: []string{}, ExtraRWPaths: []string{}, AllowCredentialPaths: []string{}, Command: []string{}}
+	return Sandbox{
+		Backend:              "none",
+		Network:              "full",
+		Proxy:                "",
+		ExtraROPaths:         []string{},
+		ExtraRWPaths:         []string{},
+		AllowCredentialPaths: []string{},
+		AllowHostPorts:       []int{},
+		Command:              []string{},
+	}
 }
 
 // RepoConfig is [repo]: whether Shachar's assets live in the checkout
@@ -318,7 +330,7 @@ func validateSandbox(section Sandbox) error {
 	if err := oneOf("worker.sandbox.backend", section.Backend, "none", "auto", "sandbox-exec", "bwrap", "command"); err != nil {
 		return err
 	}
-	if err := oneOf("worker.sandbox.network", section.Network, "full", "none", "proxy-only"); err != nil {
+	if err := oneOf("worker.sandbox.network", section.Network, "full", "isolated", "none", "proxy-only"); err != nil {
 		return err
 	}
 	if section.Backend == "command" && len(section.Command) == 0 {
@@ -338,6 +350,11 @@ func validateSandbox(section Sandbox) error {
 		}
 		if p == "~" || (!filepath.IsAbs(p) && !strings.HasPrefix(p, "~/")) {
 			return errs.Configf("worker.sandbox.allow_credential_paths entries must be absolute or start with \"~/\" (and may not be the home directory itself)")
+		}
+	}
+	for _, port := range section.AllowHostPorts {
+		if port < 1 || port > 65535 {
+			return errs.Configf("worker.sandbox.allow_host_ports entries must be 1..65535, not %d", port)
 		}
 	}
 	return nil
