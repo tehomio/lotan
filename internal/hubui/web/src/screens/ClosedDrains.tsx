@@ -1,12 +1,15 @@
 // A repo's drain list in drain order (progress, blockers and the closeout of
 // each finished epic), what closed in the last 24 hours and, on a live
 // standalone client, the form that admits another bead or epic to the drains.
+// A worker-mode client keeps no drain list of its own: its tab shows the hub's
+// shared drains for its repository, with their Add, Remove and Allow controls.
 import { CircleCheck, ExternalLink, Plus, TriangleAlert } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
-import { Button, cx, ErrorText, useAction } from "../ui";
+import { Button, cx, ErrorText, LoadError, useAction } from "../ui";
 import { control } from "./ActiveWork";
-import type { DrainCloseout, DrainView, RepoState } from "../types";
+import { SharedDrainForms, SharedDrainRow } from "./SharedDrains";
+import type { DrainCloseout, DrainView, HubDrainEntry, RepoState } from "../types";
 
 type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
 
@@ -246,18 +249,79 @@ function AddDrain({ clientId }: { clientId: string }) {
   );
 }
 
-export function ClosedDrains({ state, clientId, live = false, standalone = true }: {
+/** A worker-mode repository's shared hub drains, as loaded by useHubDrains. */
+export interface SharedDrainsLoad {
+  hubRepoId: string;
+  /** null until the first load lands. */
+  drains: HubDrainEntry[] | null;
+  error: string;
+  loading: boolean;
+  reload: () => Promise<void> | void;
+}
+
+/**
+ * The hub's shared drains in drain order. They live on lotan-server, so the
+ * controls do not depend on this worker loop being live; a refused action
+ * shows as its error.
+ */
+function SharedDrainsPanel({ shared }: { shared: SharedDrainsLoad }) {
+  const { hubRepoId, drains, error, loading } = shared;
+  const reload = () => void shared.reload();
+  const loadError = (
+    <LoadError error={error && `Shared drains: ${error}`} what="shared drains" onRetry={reload} busy={loading} />
+  );
+  return (
+    <Panel title="Shared drains" count={drains?.length}>
+      <p className="m-0 border-b border-line px-4 py-2 text-[0.8125rem] text-muted">
+        The hub dispatches these drains for <span className="font-mono break-all text-fg">{hubRepoId}</span> to its
+        worker loops.
+      </p>
+      {drains === null ? (
+        error ? (
+          <div className="px-4 py-3">{loadError}</div>
+        ) : (
+          <p role="status" className="m-0 px-4 py-4 text-[0.8125rem] text-muted">
+            Loading shared drains…
+          </p>
+        )
+      ) : (
+        <>
+          {error && <div className="border-b border-line px-4 py-3">{loadError}</div>}
+          {drains.length === 0 ? (
+            <p className="m-0 px-4 py-4 text-[0.8125rem] text-muted">
+              No shared drain: nothing is dispatched for this repository.
+            </p>
+          ) : (
+            <ol aria-label={`Shared drains of ${hubRepoId}`} className="m-0 list-none divide-y divide-line p-0">
+              {drains.map((d) => (
+                <SharedDrainRow key={d.beadId} drain={d} onChanged={reload} inset="px-4" />
+              ))}
+            </ol>
+          )}
+          <div className="border-t border-line px-4 py-3">
+            <SharedDrainForms hubRepoId={hubRepoId} drains={drains} onChanged={reload} />
+          </div>
+        </>
+      )}
+    </Panel>
+  );
+}
+
+export function ClosedDrains({ state, clientId, live = false, standalone = true, shared }: {
   state: RepoState | undefined;
   clientId: string;
   live?: boolean;
   /** Only a standalone (not worker-mode) client keeps its own drain list. */
   standalone?: boolean;
+  /** A worker-mode client's shared hub drains, shown instead of its local journal's drains. */
+  shared?: SharedDrainsLoad;
 }) {
   const canAdd = live && standalone;
   if (!state) {
     return (
       <>
         {canAdd && <AddDrain clientId={clientId} />}
+        {shared && <SharedDrainsPanel shared={shared} />}
         <p className="m-0 text-muted">This client has pushed no state yet.</p>
       </>
     );
@@ -267,17 +331,21 @@ export function ClosedDrains({ state, clientId, live = false, standalone = true 
   return (
     <>
       {canAdd && <AddDrain clientId={clientId} />}
-      <Panel title="Drains" count={drains.length}>
-        {drains.length === 0 ? (
-          <p className="m-0 px-4 py-4 text-[0.8125rem] text-muted">No drains are set.</p>
-        ) : (
-          <ol className="m-0 list-none divide-y divide-line p-0">
-            {drains.map((d) => (
-              <DrainItem key={d.id} d={d} />
-            ))}
-          </ol>
-        )}
-      </Panel>
+      {shared ? (
+        <SharedDrainsPanel shared={shared} />
+      ) : (
+        <Panel title="Drains" count={drains.length}>
+          {drains.length === 0 ? (
+            <p className="m-0 px-4 py-4 text-[0.8125rem] text-muted">No drains are set.</p>
+          ) : (
+            <ol className="m-0 list-none divide-y divide-line p-0">
+              {drains.map((d) => (
+                <DrainItem key={d.id} d={d} />
+              ))}
+            </ol>
+          )}
+        </Panel>
+      )}
       <Panel title="Closed (24h)" count={closed.length}>
         {closed.length === 0 ? (
           <p className="m-0 px-4 py-4 text-[0.8125rem] text-muted">Nothing closed in the last 24 hours.</p>

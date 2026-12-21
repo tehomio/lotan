@@ -247,6 +247,65 @@ describe("Closed & drains", () => {
     renderRepo("CLIENT_STATUS_STALE", "drains");
     expect(screen.queryByRole("button", { name: "Add drain" })).toBeNull();
   });
+
+  describe("on a worker-mode client", () => {
+    const sharedEntry = (beadId: string, over: object = {}) => ({
+      hubRepoId: "org/app", beadId, kind: "epic", rank: 0, note: "", setBy: "", setAt: "", allowed: [] as string[],
+      closeout: null, closeoutFails: 0, progress: null, ...over,
+    });
+    const worker = { mode: "worker" as const, hubRepoId: "org/app" };
+    // The worker's own journal still lists a pre-worker drain: it must not show.
+    const stale = { states: { c1: stateWith((s) => (s.board!.drains = [drain({ id: "lotan-bx7m", done: false })])) } };
+
+    function renderWorker(state: HubState) {
+      const ui = (st: HubState) => (
+        <HubContext.Provider value={st}>
+          <RepoPage clientId="c1" tab="drains" />
+        </HubContext.Provider>
+      );
+      const view = render(ui(state));
+      return (next: HubState) => view.rerender(ui(next));
+    }
+    const drainsBadge = () =>
+      within(screen.getByRole("navigation", { name: "Repository sections" })).getByRole("link", { name: /Closed & drains/ });
+
+    it("shows the hub's shared drains and counts the active ones on the tab badge, refreshing on drains events", async () => {
+      const shared = [
+        sharedEntry("app-9", { progress: { ...drain({ id: "app-9", total: 5, closed: 2, workable: 1 }), noAuto: ["app-12"] } }),
+        sharedEntry("app-8", { rank: 1, progress: drain({ id: "app-8", total: 3, closed: 3, done: true }) }),
+      ];
+      const fetchMock = stubFetch((url, method) =>
+        url === "/api/v1/repos/org%2Fapp/drains" && method === "GET" ? json({ hubRepoId: "org/app", drains: [...shared] }) : undefined,
+      );
+      const state = hubWith("CLIENT_STATUS_LIVE", stale, worker);
+      const rerender = renderWorker(state);
+
+      expect(await screen.findByRole("progressbar", { name: "app-9 progress" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Allow app-12" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Remove drain app-8" })).toBeTruthy();
+      expect(screen.queryByText("lotan-bx7m")).toBeNull();
+      // app-8 is done with no closeout: only app-9 is active.
+      expect(drainsBadge().textContent).toBe("Closed & drains1 active drains");
+      // The local Add drain form is a standalone client's; a worker adds to the shared drains.
+      expect(screen.queryByLabelText("Bead or epic id")).toBeNull();
+      expect(screen.getByLabelText("Drain bead for org/app")).toBeTruthy();
+
+      shared.push(sharedEntry("app-10", { rank: 2, progress: drain({ id: "app-10", total: 4, closed: 0, workable: 4 }) }));
+      rerender({ ...state, sharedVersion: 1 });
+      expect(await screen.findByRole("progressbar", { name: "app-10 progress" })).toBeTruthy();
+      expect(drainsBadge().textContent).toBe("Closed & drains2 active drains");
+      expect(callsTo(fetchMock, "GET", "/api/v1/repos/org%2Fapp/drains")).toHaveLength(2);
+    });
+
+    it("keeps reading a standalone client's own drain list without asking the hub", () => {
+      const fetchMock = stubFetch(() => undefined);
+      renderRepo("CLIENT_STATUS_LIVE", "drains", stale);
+
+      expect(screen.getByText("lotan-bx7m")).toBeTruthy();
+      expect(drainsBadge().textContent).toBe("Closed & drains1 active drains");
+      expect(fetchMock.mock.calls.filter(([u]) => u.endsWith("/drains"))).toHaveLength(0);
+    });
+  });
 });
 
 describe("Questions & research", () => {
@@ -517,6 +576,22 @@ describe("Overview shared repositories", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Abort lease" }));
     await waitFor(() => expect(callsTo(fetchMock, "POST", "/api/v1/leases/l1/abort")).toHaveLength(1));
     expect(bodyOf(fetchMock, "POST", "/api/v1/leases/l1/abort")).toEqual({ reason: "wrong worker" });
+  });
+
+  it("counts a worker card's drains from its shared drains, not its local journal", async () => {
+    const progress = drain({ id: "app-9", total: 5, closed: 2, workable: 1 });
+    sharedHub([entry({ progress })]);
+    const local = stateWith((st) => (st.board!.drains = [drain({ id: "lotan-bx7m" }), drain({ id: "lotan-bx7n" })]));
+    render(
+      <HubContext.Provider value={{ ...hubWith("CLIENT_STATUS_LIVE"), clients: [worker], states: { w1: local } }}>
+        <Overview />
+      </HubContext.Provider>,
+    );
+
+    const stat = () => screen.getByText("Drains", { selector: "dt" }).nextElementSibling?.textContent;
+    expect(stat()).toBe("–not loaded");
+    await screen.findByRole("progressbar", { name: "app-9 progress" });
+    expect(stat()).toBe("1");
   });
 
   it("allows a no-auto bead on a shared drain and refreshes the drains list", async () => {
