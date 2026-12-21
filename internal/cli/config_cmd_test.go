@@ -276,3 +276,21 @@ func TestConfigRedactsSandboxProxyUserinfo(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigRendersSandboxIsolatedNetworkAndAllowHostPorts(t *testing.T) {
+	out := configJSONWithTelemetryLayer(t, "[worker.sandbox]\nnetwork = \"isolated\"\nallow_host_ports = [4318, 5432]\n")
+	var doc struct {
+		Worker struct {
+			Sandbox configSandboxDocument `json:"sandbox"`
+		} `json:"worker"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out)
+	}
+	if doc.Worker.Sandbox.Network != "isolated" {
+		t.Errorf("worker.sandbox.network = %q, want %q", doc.Worker.Sandbox.Network, "isolated")
+	}
+	if want := []int{4318, 5432}; !reflect.DeepEqual(doc.Worker.Sandbox.AllowHostPorts, want) {
+		t.Errorf("worker.sandbox.allow_host_ports = %v, want %v", doc.Worker.Sandbox.AllowHostPorts, want)
+	}
+}
