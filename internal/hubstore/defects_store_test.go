@@ -84,7 +84,7 @@ func testDefectStore(t *testing.T, s Store) {
 		{EventID: "e2", DefectID: "d1", HubRepoID: "o/r", Source: "s", SourceKind: "sentry", Fingerprint: "fp-a", Severity: "p1", OccurredAt: t0, IngestedAt: t0.Add(time.Minute)},
 		{EventID: "e3", DefectID: "d1", HubRepoID: "o/r", Source: "s", SourceKind: "sentry", Fingerprint: "fp-a", Severity: "p1", OccurredAt: t0, IngestedAt: t0.Add(90 * time.Second)},
 		{EventID: "e4", DefectID: "d1", HubRepoID: "o/r", Source: "s", SourceKind: "sentry", Fingerprint: "fp-b", Severity: "p2", OccurredAt: t0, IngestedAt: t0.Add(2 * time.Minute)},
-		{EventID: "e5", DefectID: "d-other", HubRepoID: "o/other", Source: "s", SourceKind: "sentry", Fingerprint: "fp-c", Severity: "p2", OccurredAt: t0, IngestedAt: t0},
+		{EventID: "e5", DefectID: "d-other", HubRepoID: "o/other", Source: "s", SourceKind: "sentry", Fingerprint: "fp-c", Severity: "p2", OccurredAt: t0, IngestedAt: t0.Add(time.Minute)},
 	} {
 		if err := s.AppendDefectEvent(ctx, ev); err != nil {
 			t.Fatalf("AppendDefectEvent[%d]: %v", i, err)
@@ -119,6 +119,12 @@ func testDefectStore(t *testing.T, s Store) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.UpsertDefect(ctx, Defect{
+		DefectID: "d-resolved-new", HubRepoID: "o/r", Fingerprint: "fp-resolved-new", SourceKind: "sentry",
+		Severity: "p3", Status: "resolved", Title: "resolved-new", FirstSeenAt: t0, LastSeenAt: t0.Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	pruned, err := s.PruneDefects(ctx, "o/r", t0.Add(95*time.Second))
 	if err != nil || pruned != 4 {
 		t.Fatalf("PruneDefects = (%d, %v), want 4", pruned, err)
@@ -128,6 +134,9 @@ func testDefectStore(t *testing.T, s Store) {
 	}
 	if _, err := s.GetDefect(ctx, "d-open-old"); err != nil {
 		t.Fatalf("expected non-terminal d-open-old to remain, got %v", err)
+	}
+	if _, err := s.GetDefect(ctx, "d-resolved-new"); err != nil {
+		t.Fatalf("expected post-cutoff terminal d-resolved-new to remain, got %v", err)
 	}
 	if _, err := s.GetDefect(ctx, "d1"); err != nil {
 		t.Fatalf("expected active d1 to remain, got %v", err)
