@@ -39,9 +39,10 @@ const (
 
 // Hub auth tiers.
 const (
-	AuthPublic = "public"
-	AuthWorker = "worker"
-	AuthAdmin  = "admin"
+	AuthPublic  = "public"
+	AuthWorker  = "worker"
+	AuthAdmin   = "admin"
+	AuthWebhook = "webhook"
 )
 
 // Trust classes of a top-level config key, derived from committableKeys.
@@ -102,9 +103,9 @@ func checkManifest(fsys fs.FS, m Manifest, scenarios []scenario) ([]Finding, err
 		}
 	}
 	auth := func(file, kind, key, tier string) {
-		if tier != AuthPublic && tier != AuthWorker && tier != AuthAdmin {
+		if tier != AuthPublic && tier != AuthWorker && tier != AuthAdmin && tier != AuthWebhook {
 			out = append(out, Finding{Severity: SeverityError, Rule: RuleManifest, File: file,
-				Message: fmt.Sprintf("%s %q: auth tier %q must be public, worker or admin", kind, key, tier)})
+				Message: fmt.Sprintf("%s %q: auth tier %q must be public, worker, admin or webhook", kind, key, tier)})
 		}
 	}
 
@@ -673,17 +674,18 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/beads":                      {Auth: AuthAdmin, Coverage: unitSupActions},
 		"PATCH /api/v1/repos/{repoId}/beads/{beadId}":            {Auth: AuthAdmin, Coverage: unitSupActions},
 		"POST /api/v1/repos/{repoId}/beads/{beadId}/close":       {Auth: AuthAdmin, Coverage: unitSupActions},
-		"GET /api/v1/repos/{repoId}/prs":                         {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-08"},
-		"POST /api/v1/repos/{repoId}/prs/{number}/merge":         {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-08"},
+		"GET /api/v1/repos/{repoId}/prs":                         {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-11"},
+		"POST /api/v1/repos/{repoId}/prs/{number}/merge":         {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/prs/{number}/closeout":      {Auth: AuthAdmin, Coverage: "it:IT-HUB-07"},
-		"POST /api/v1/repos/{repoId}/prs/{number}/update-branch": {Auth: AuthAdmin, Coverage: "it:IT-HUB-08"},
-		"GET /api/v1/repos/{repoId}/release-train":               {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-08"},
-		"POST /api/v1/repos/{repoId}/release-train/open":         {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-08"},
-		"POST /api/v1/repos/{repoId}/release-train/holds":        {Auth: AuthAdmin, Coverage: "it:IT-HUB-08"},
+		"POST /api/v1/repos/{repoId}/prs/{number}/update-branch": {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
+		"GET /api/v1/repos/{repoId}/release-train":               {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-11"},
+		"POST /api/v1/repos/{repoId}/release-train/open":         {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-11"},
+		"POST /api/v1/repos/{repoId}/release-train/holds":        {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/deploy":                     {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/approvals":                                  {Auth: AuthAdmin, Coverage: unitSupActions},
 		"POST /api/v1/approvals/{approvalId}/decide":             {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/audit":                                      {Auth: AuthAdmin, Coverage: unitSupActions},
+		"POST /api/v1/alerts/webhook/{source}":                   {Auth: AuthWebhook, Coverage: "it:IT-HUB-08"},
 		"GET /api/v1/leases":                                     {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"POST /api/v1/leases/{leaseId}/abort":                    {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"GET /api/v1/events":                                     {Auth: AuthAdmin, Coverage: "unit-only:dashboard SSE stream; internal/hubserver dispatch_api_test.go and server_test.go"},

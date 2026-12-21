@@ -21,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -33,10 +34,31 @@ const DefaultActor = "hubsupervisor"
 // context (supervisorflows.Counters).
 const storeTimeout = 10 * time.Second
 
-// Store is the part of hubstore.Store the server-hosted flows use.
-type Store interface {
+// RepoStore reads hub_repos rows.
+type RepoStore interface {
 	GetRepo(ctx context.Context, hubRepoID string) (hubstore.Repo, error)
 	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
+}
+
+// FlowStateStore persists durable key-value flow state in hub_flow_state.
+type FlowStateStore interface {
+	GetFlowState(ctx context.Context, flowName, stateKey string) (hubstore.FlowState, error)
+	PutFlowState(ctx context.Context, fs hubstore.FlowState) error
+	ListFlowStates(ctx context.Context, flowName string) ([]hubstore.FlowState, error)
+	DeleteFlowState(ctx context.Context, flowName, stateKey string) error
+}
+
+var _ FlowStateStore = hubstore.Store(nil)
+
+// DispatcherWaker wakes the hub dispatcher after a drain is admitted;
+// *hubdispatch.Dispatcher implements it.
+type DispatcherWaker interface {
+	Wake()
+}
+
+// Store is the part of hubstore.Store the server-hosted flows use.
+type Store interface {
+	RepoStore
 	ApprovalStore
 	ReleaseTrainReader
 	UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error
@@ -45,6 +67,63 @@ type Store interface {
 }
 
 var _ Store = hubstore.Store(nil)
+
+// resolveRepo matches ref against hub_repos by exact HubRepoID first, then
+// case-insensitive RepoName ("owner/repo").
+func resolveRepo(ctx context.Context, repos RepoStore, ref string) (hubstore.Repo, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return hubstore.Repo{}, hubstore.ErrNotFound
+	}
+	if repos == nil {
+		return hubstore.Repo{}, fmt.Errorf("repo %q: no repo store configured", ref)
+	}
+	if repo, err := repos.GetRepo(ctx, ref); err == nil {
+		return repo, nil
+	} else if !errors.Is(err, hubstore.ErrNotFound) {
+		return hubstore.Repo{}, err
+	}
+	all, err := repos.ListRepos(ctx)
+	if err != nil {
+		return hubstore.Repo{}, err
+	}
+	for _, r := range all {
+		if strings.EqualFold(r.RepoName, ref) {
+			return r, nil
+		}
+	}
+	return hubstore.Repo{}, fmt.Errorf("repo %q: %w", ref, hubstore.ErrNotFound)
+}
+
+// neverUnattendedTokens lowercases and deduplicates never_unattended tokens.
+func neverUnattendedTokens(lists ...[]string) []string {
+	var out []string
+	for _, list := range lists {
+		for _, item := range list {
+			tok := strings.ToLower(strings.TrimSpace(item))
+			if tok != "" && !slices.Contains(out, tok) {
+				out = append(out, tok)
+			}
+		}
+	}
+	return out
+}
+
+// carriesToken reports whether any label carries one of the lowered tokens,
+// matched via selection.LabelTokens.
+func carriesToken(labels, tokens []string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	for _, l := range labels {
+		for tok := range selection.LabelTokens(l) {
+			if slices.Contains(tokens, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // ReleaseTrainReader reads a repo's hub_release_train row.
 type ReleaseTrainReader interface {
@@ -230,10 +309,19 @@ const republishSep = "~"
 // supervisorflows.DeployDecidedByOperator.
 type Approvals struct {
 	Store ApprovalStore
+	// OnChange, when set, is called after a deploy approval card is created,
+	// resolved, or withdrawn (the Hub's SSE ChangeApprovals update).
+	OnChange func(hubRepoID string)
 	// Actor is decided_by of the flow's own decisions; "" is DefaultActor.
 	Actor string
 	// Now stamps created_at and resolved_at; nil is time.Now.
 	Now func() time.Time
+}
+
+func (a *Approvals) notify(hubRepoID string) {
+	if a.OnChange != nil && hubRepoID != "" {
+		a.OnChange(hubRepoID)
+	}
 }
 
 var _ supervisorflows.DeployApprovals = (*Approvals)(nil)
@@ -350,6 +438,9 @@ func (a *Approvals) Publish(ctx context.Context, c supervisorflows.DeployCard) e
 	if errors.Is(err, hubstore.ErrApprovalExists) {
 		return nil
 	}
+	if err == nil {
+		a.notify(c.Repo)
+	}
 	return err
 }
 
@@ -382,6 +473,9 @@ func (a *Approvals) Resolve(ctx context.Context, id string, d supervisorflows.De
 			return nil
 		}
 	}
+	if err == nil {
+		a.notify(r.HubRepoID)
+	}
 	return err
 }
 
@@ -410,6 +504,9 @@ func (a *Approvals) Withdraw(ctx context.Context, id string) error {
 	err = a.Store.WithdrawApproval(ctx, r.ApprovalID, a.actor(), "deploy bead closed or out of scope", a.now())
 	if errors.Is(err, hubstore.ErrApprovalNotPending) {
 		return nil
+	}
+	if err == nil {
+		a.notify(r.HubRepoID)
 	}
 	return err
 }

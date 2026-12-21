@@ -707,7 +707,14 @@ the operator's own machine, so it lives in `~/.lotan/config.toml` or
 `~/.lotan/repos/<key>/config.toml`. An `http` endpoint must be `https://` (or
 loopback `http://`) with a host and no user info. A source's credential is an
 environment variable name in `credential_env`; the secret itself is never stored
-in the config.
+in the config. Alternatively `credential_file` names a file; `credential_env`,
+`credential_file` and `oidc` are mutually exclusive. A `*_file` secret is read through
+symlinks (up to 4 KiB, surrounding whitespace trimmed) on every poll or token mint, so a
+mounted Secret rotation applies without a restart; an unreadable, empty or oversized file
+fails the poll closed and errors never echo the path or contents.
+`noise_rewake_occurrences` and `noise_rewake_cooldown_minutes` set how many firings of an
+alert with an open bead, and the minimum minutes since its last wake, precede an
+`alert-recurring-noise` re-wake.
 
 ```toml
 # ~/.lotan/config.toml (or ~/.lotan/repos/<key>/config.toml)
@@ -717,6 +724,8 @@ poll_interval_seconds = 600     # default 600; 60..86400
 lookback_hours = 24             # default 24; 1..168
 drain_mode = "auto"             # default "auto"; "ask" | "bead-only"
 # max_drain_priority = 2        # optional 0..4; unset by default
+noise_rewake_occurrences = 5    # default 5; 0 disables, else 1..1000
+noise_rewake_cooldown_minutes = 360   # default 360; 1..10080
 
 [supervisor.alerts.sources.homelab]
 enabled = true                  # default true for a source a layer names
@@ -726,11 +735,13 @@ server = "my-mcp"               # mcp: required, no whitespace or control charac
 # command = ["alert-feed", "--json"]   # command: required (argv words)
 # endpoint = "https://alerts.example/hook"   # http: required
 # credential_env = "HOMELAB_ALERTS_TOKEN"    # optional env var name
-# [supervisor.alerts.sources.homelab.oidc]  # http only; exclusive with credential_env
+# credential_file = "/run/secrets/alerts-token"   # or a file path (exclusive with credential_env)
+# [supervisor.alerts.sources.homelab.oidc]  # http only; exclusive with credential_env/credential_file
 # issuer = "https://idp.example"           # or token_url (exactly one)
 # token_url = "https://idp.example/token"
-# client_id_env = "HOMELAB_CLIENT_ID"      # required env var name
-# client_secret_env = "HOMELAB_CLIENT_SECRET"  # required env var name
+# client_id_env = "HOMELAB_CLIENT_ID"      # exactly one of client_id_env / client_id_file
+# client_secret_env = "HOMELAB_CLIENT_SECRET"  # exactly one of client_secret_env / client_secret_file
+# client_secret_file = "/run/secrets/client-secret"
 # token_auth_method = "client_secret_basic"    # or "client_secret_post"
 # scopes = ["alerts.read"]
 # audience = "homelab"
@@ -755,7 +766,9 @@ An `http` source may add a local-only `[...oidc]` table for OIDC client credenti
 instead of a static `credential_env`. It takes exactly one of `issuer` (discovered via
 `/.well-known/openid-configuration`) or `token_url`, both `https://` (or loopback
 `http://`) with no user info; `issuer` also forbids a query and fragment. The client
-id and secret are read from the two named environment variables, never stored. Its
+id and secret are each read from one named environment variable (`client_id_env`,
+`client_secret_env`) or one file (`client_id_file`, `client_secret_file`), never both and
+never stored. Its
 fields merge field by field across local layers; `scopes` and `audience` are optional.
 A committed layer that declares `[...oidc]` is refused before decode (exit `2`). The
 token cache is `~/.lotan/supervisor/oidc-tokens.json` (`0600`).

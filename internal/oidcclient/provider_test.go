@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -311,5 +313,156 @@ func TestRedirectFromTokenEndpointIsNotFollowed(t *testing.T) {
 	}
 	if followed.Load() {
 		t.Fatal("redirect was followed")
+	}
+}
+
+// secretFiles is a ReadFile seam over an in-memory, swappable file set.
+type secretFiles struct {
+	mu    sync.Mutex
+	files map[string][]byte
+}
+
+func (s *secretFiles) set(path string, data string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.files[path] = []byte(data)
+}
+
+func (s *secretFiles) read(path string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.files[path]
+	if !ok {
+		return nil, fmt.Errorf("open %s: no such file", path)
+	}
+	return data, nil
+}
+
+func TestNewProviderRequiresExactlyOneSourcePerClientCredential(t *testing.T) {
+	base := Config{TokenURL: "https://idp.example/token"}
+	for name, mut := range map[string]func(*Config){
+		"id neither":     func(c *Config) { c.ClientSecretEnv = "S" },
+		"id both":        func(c *Config) { c.ClientIDEnv, c.ClientIDFile, c.ClientSecretEnv = "I", "/i", "S" },
+		"secret neither": func(c *Config) { c.ClientIDEnv = "I" },
+		"secret both":    func(c *Config) { c.ClientIDEnv, c.ClientSecretEnv, c.ClientSecretFile = "I", "S", "/s" },
+	} {
+		cfg := base
+		mut(&cfg)
+		if _, err := NewProvider(cfg, Options{}); err == nil {
+			t.Errorf("%s: NewProvider accepted the config", name)
+		}
+	}
+	if _, err := NewProvider(Config{TokenURL: base.TokenURL, ClientIDEnv: "I", ClientSecretFile: "/s"}, Options{}); err != nil {
+		t.Errorf("mixed env id and file secret refused: %v", err)
+	}
+}
+
+func TestFileCredentialsAreReadOnEveryMintSoRotationAppliesLive(t *testing.T) {
+	i := newIDP(t, func(n int) (int, string) { return tokenBody(n, 3600) })
+	files := &secretFiles{files: map[string][]byte{}}
+	files.set("/run/id", "client-a\n")
+	files.set("/run/secret", "  secret-one \n")
+	clk := &clock{t: time.Unix(1_700_000_000, 0)}
+	p, err := NewProvider(Config{
+		TokenURL: i.srv.URL + "/token", ClientIDFile: "/run/id", ClientSecretFile: "/run/secret", TokenAuthMethod: authPost,
+	}, Options{ReadFile: files.read, Clock: clk.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Token(context.Background()); err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if got := i.lastForm.Get("client_id") + "|" + i.lastForm.Get("client_secret"); got != "client-a|secret-one" {
+		t.Fatalf("first mint sent %q, want trimmed file values", got)
+	}
+	files.set("/run/secret", "secret-two")
+	if _, err := p.ForceRefresh(context.Background(), ""); err != nil {
+		t.Fatalf("ForceRefresh: %v", err)
+	}
+	if got := i.lastForm.Get("client_secret"); got != "secret-two" {
+		t.Errorf("mint after rotation sent %q, want secret-two", got)
+	}
+	// A rotated client ID re-keys the cache: a fresh token is minted.
+	files.set("/run/id", "client-b")
+	before := i.mints.Load()
+	if _, err := p.Token(context.Background()); err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if i.mints.Load() != before+1 || i.lastForm.Get("client_id") != "client-b" {
+		t.Errorf("mints %d->%d, client_id %q; want a new mint for the rotated id", before, i.mints.Load(), i.lastForm.Get("client_id"))
+	}
+}
+
+func TestFileCredentialsFailClosedWithoutLeakingContentsOrPaths(t *testing.T) {
+	const leak = "super-secret-value"
+	for name, tc := range map[string]struct {
+		secret string // contents of the secret file; "" means absent
+		want   string
+	}{
+		"missing":   {"", "client_secret_file could not be read"},
+		"empty":     {" \n", "client_secret_file is empty"},
+		"oversized": {leak + strings.Repeat("x", maxSecretFileBytes), "larger than 4096 bytes"},
+		"inner ws":  {leak + " tail", "whitespace or control"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := &secretFiles{files: map[string][]byte{}}
+			files.set("/run/id", "client-a")
+			if tc.secret != "" {
+				files.set("/run/secret", tc.secret)
+			}
+			i := newIDP(t, func(n int) (int, string) { return tokenBody(n, 60) })
+			p, err := NewProvider(Config{TokenURL: i.srv.URL + "/token", ClientIDFile: "/run/id", ClientSecretFile: "/run/secret"}, Options{ReadFile: files.read})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = p.Token(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), leak) || strings.Contains(err.Error(), "/run/secret") {
+				t.Errorf("error leaks contents or path: %v", err)
+			}
+			if i.mints.Load() != 0 {
+				t.Errorf("mints = %d, want none after a failed credential read", i.mints.Load())
+			}
+		})
+	}
+}
+
+func TestReadSecretFileFollowsSymlinkSwapsAndCapsSize(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("v1", "tok-one\n")
+	write("v2", "tok-two\n")
+	link := filepath.Join(dir, "current")
+	if err := os.Symlink("v1", link); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadSecretFile("credential_file", link); err != nil || got != "tok-one" {
+		t.Fatalf("ReadSecretFile = %q, %v", got, err)
+	}
+	// Atomic swap, as a Kubernetes Secret volume does.
+	tmp := filepath.Join(dir, "current.tmp")
+	if err := os.Symlink("v2", tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadSecretFile("credential_file", link); err != nil || got != "tok-two" {
+		t.Fatalf("after swap ReadSecretFile = %q, %v", got, err)
+	}
+	write("big", strings.Repeat("a", maxSecretFileBytes+1))
+	if _, err := ReadSecretFile("credential_file", filepath.Join(dir, "big")); err == nil || strings.Contains(err.Error(), dir) {
+		t.Errorf("oversized err = %v, want a path-free refusal", err)
+	}
+	write("exact", strings.Repeat("a", maxSecretFileBytes))
+	if _, err := ReadSecretFile("credential_file", filepath.Join(dir, "exact")); err != nil {
+		t.Errorf("a file of exactly 4 KiB was refused: %v", err)
 	}
 }

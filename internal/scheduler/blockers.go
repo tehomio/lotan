@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/selection"
@@ -50,7 +51,7 @@ func (s *Scheduler) refreshBlockers(board model.Board, report *TickReport) error
 			}
 			continue
 		}
-		reported, err := s.Beads.Blockers(run.BeadID)
+		record, err := s.Beads.Show(run.BeadID)
 		if err != nil {
 			// A failed read is UNKNOWN, not "no dependencies": record
 			// nothing, so a block already on the run stands and no new one is
@@ -59,7 +60,7 @@ func (s *Scheduler) refreshBlockers(board model.Board, report *TickReport) error
 				fmt.Sprintf("%s: could not read bead dependencies (blocked state left unchanged this tick): %v", run.RunID, err))
 			continue
 		}
-		blockers := s.realBlockers(reported)
+		blockers := s.realBlockers(beads.BlockersOf(record))
 		switch {
 		case len(blockers) > 0 && !slices.Equal(blockers, run.BlockedBy):
 			// Also fires when the *set* changes: a run whose report names
@@ -73,6 +74,13 @@ func (s *Scheduler) refreshBlockers(board model.Board, report *TickReport) error
 			}
 			report.Add("blocked", run.RunID, "blocked by "+strings.Join(blockers, ", "))
 		case len(blockers) == 0 && run.Blocked && len(run.BlockedBy) > 0:
+			// When bd itself still reports the bead as status=blocked, never
+			// auto-retract an existing run.Blocked even if bd reports zero
+			// open "blocks" dependencies — keep the block intact so
+			// StallSupersededBy and DeadWorkerExempt continue to honour it.
+			if strings.EqualFold(strings.TrimSpace(record.Status), beads.StatusBlocked) {
+				continue
+			}
 			// Retract only a block that *names beads*, whoever recorded
 			// it: that is a claim `bd` can check, and the pane that made
 			// it may be long gone. A block naming nothing is not

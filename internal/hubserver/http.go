@@ -130,6 +130,9 @@ type Options struct {
 	// OnSupervisorConnect, when set, is called (in its own goroutine) after a
 	// supervisor attaches, e.g. to replay undelivered server wakes.
 	OnSupervisorConnect func(ctx context.Context)
+	// AlertWebhooks, when set, enables POST /api/v1/alerts/webhook/{source}
+	// for Grafana Unified Alerting and Alertmanager push webhooks.
+	AlertWebhooks AlertWebhookHandler
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -214,6 +217,11 @@ func (s *Server) PublishDrains(hubRepoID string) { s.reg.PublishHubChange(Change
 // flows.
 func (s *Server) SendSupervisorWake(ctx context.Context, wake *hubpb.SupervisorWake) (int, error) {
 	return s.svc.SendSupervisorWake(ctx, wake)
+}
+
+// Call sends req to clientID and waits for its Reply (Service.Call).
+func (s *Server) Call(ctx context.Context, clientID string, req *hubpb.Request) (*hubpb.Reply, error) {
+	return s.svc.Call(ctx, clientID, req)
 }
 
 // Registry is the server's client registry.
@@ -327,6 +335,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/approvals", s.handleApprovalList)
 	m.HandleFunc("POST /api/v1/approvals/{approvalId}/decide", s.handleApprovalDecide)
 	m.HandleFunc("GET /api/v1/audit", s.handleAuditList)
+	if s.opts.AlertWebhooks != nil {
+		m.HandleFunc("POST /api/v1/alerts/webhook/{source}", s.handleAlertWebhook)
+	}
 	m.HandleFunc("GET /api/v1/events", s.handleEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/backlog", s.handleBacklog)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/benchmarks", s.handleBenchList)

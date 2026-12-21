@@ -165,6 +165,19 @@ SELECT token_id, name, token_hash, role, repos_json, source, created_at, revoked
 	},
 	{
 		version: 3,
+		statements: []string{
+			`CREATE TABLE hub_flow_state (
+  flow_name      TEXT NOT NULL,
+  state_key      TEXT NOT NULL,
+  schema_version INTEGER NOT NULL DEFAULT 1,
+  state_json     TEXT NOT NULL DEFAULT '{}',
+  updated_at     TEXT NOT NULL,
+  PRIMARY KEY (flow_name, state_key)
+)`,
+		},
+	},
+	{
+		version: 4,
 		// hub_release_train.mode now defaults to 'patch-only' and
 		// hub_pr_sync_state tracks continuous PR branch sync. SQLite cannot
 		// alter a column default, so hub_release_train is rebuilt with every
@@ -172,7 +185,7 @@ SELECT token_id, name, token_hash, role, repos_json, source, created_at, revoked
 		// preserved; nothing references hub_release_train). Postgres just
 		// swaps the default.
 		sqlite: []string{
-			`CREATE TABLE hub_release_train_v3 (
+			`CREATE TABLE hub_release_train_v4 (
   hub_repo_id        TEXT PRIMARY KEY REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
   mode               TEXT NOT NULL DEFAULT 'patch-only' CHECK (mode IN ('patch-only','accepting-capabilities')),
   last_major_tag     TEXT NOT NULL DEFAULT '',
@@ -183,10 +196,10 @@ SELECT token_id, name, token_hash, role, repos_json, source, created_at, revoked
   updated_by         TEXT NOT NULL DEFAULT '',
   updated_at         TEXT NOT NULL
 )`,
-			`INSERT INTO hub_release_train_v3 (hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason, prompt_approval_id, updated_by, updated_at)
+			`INSERT INTO hub_release_train_v4 (hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason, prompt_approval_id, updated_by, updated_at)
 SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason, prompt_approval_id, updated_by, updated_at FROM hub_release_train`,
 			`DROP TABLE hub_release_train`,
-			`ALTER TABLE hub_release_train_v3 RENAME TO hub_release_train`,
+			`ALTER TABLE hub_release_train_v4 RENAME TO hub_release_train`,
 		},
 		postgres: []string{
 			`ALTER TABLE hub_release_train ALTER COLUMN mode SET DEFAULT 'patch-only'`,

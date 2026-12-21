@@ -101,6 +101,12 @@ lease_token_ttl = "7m"       # default: --lease-ttl + 2m
 [vault.worker_policies]      # optional overrides: "<hub_repo_id>" or "<hub_repo_id>/<workflow>"
 "org/app" = "lotan-worker-app"
 
+[guardrails]                 # optional; default ["destructive", "secrets"]
+never_unattended = ["destructive", "secrets"]
+
+[deploy]                     # optional deploy flow policy and adapters
+require_approval = true
+default_adapter = "homelab-k8s"   # optional; must name a declared adapter
 [deploy.adapters.homelab-k8s]  # trusted deploy adapters for POST /api/v1/repos/{id}/deploy
 command = ["/usr/local/bin/lotan-deploy-k8s", "--env", "prod"]  # absolute argv[0], no shell
 timeout = "10m"
@@ -108,8 +114,34 @@ require_approval = true
 vault_policy = "lotan-deploy-homelab"   # needs [vault]; mints a short-lived VAULT_TOKEN per run
 # also: blast_patterns = ["infra/**"], env = { KUBECONFIG = "/etc/lotan/kubeconfig" }
 
-[flows.vault]                # the only hosted flow; enabled = false turns renewal off
+[flows.vault]                # defaults true when [vault] is present; all other flows default false
 enabled = true
+[flows.alerts]               # opt-in; needs >=1 enabled [alerts.sources.*] or [alerts.webhooks.*]
+enabled = false
+[flows.unblock]              # opt-in; mechanical unblocking + hub drain admission
+enabled = false
+[flows.closeout]             # opt-in; requires a server forge ([forge] or --forge-*)
+enabled = false
+[flows.renovate]             # opt-in; requires a server forge ([forge] or --forge-*)
+enabled = false
+[flows.deploy]               # opt-in; deploy approval cards + DeployRunner when adapters exist
+enabled = false
+
+[alerts]                     # optional alerts flow tuning (used when [flows.alerts] enabled = true)
+poll_interval = "10m"        # 60s..24h (XOR poll_interval_seconds)
+lookback_hours = 24          # 1..168
+drain_mode = "auto"          # auto | ask | bead-only
+noise_rewake_occurrences = 5 # 0 disables, else 1..1000
+noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
+# [alerts.sources.<name>]    # transport = "http" | "mcp" ("command" refused); credential_env XOR credential_file XOR [..oidc]
+# [alerts.webhooks.<name>]   # POST /api/v1/alerts/webhook/<name>; secret_file XOR secret_env (re-read through symlinks)
+
+# Optional flow tuning: [unblock], [closeout], [renovate]
+# Optional per-repo overrides (keys lowercased):
+# [repos."owner/repo".guardrails]   never_unattended = [...]
+# [repos."owner/repo".closeout]     enabled, terminal_gate
+# [repos."owner/repo".renovate]     enabled, auto_merge_majors, merge_method, max_fix_attempts, authors, labels
+# [repos."owner/repo".deploy]       enabled, require_approval, adapter
 
 [release_train]
 watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
@@ -184,11 +216,14 @@ second request for the same PR while a run is in flight is accepted and does
 nothing. Shutdown waits for active runs to finish.
 
 With the flag set, `serve` mints worker Vault tokens through `[vault]` when a
-policy applies, serves the deploy and pull-request routes from the config and
-the repository mirrors, and runs the supervisor flow host (Vault renewal and the
-release-train watcher) beside the dispatcher and closeout. A `[flows.*]` table
-for any flow other than `vault` is refused: the closeout, renovate, alerts,
-unblock and deploy flows have no server-side source yet.
+policy applies, serves the deploy, alert webhook (`POST /api/v1/alerts/webhook/{source}`)
+and pull-request routes from the config and the repository mirrors, and runs the
+supervisor flow host (any enabled subset of `vault`, `alerts`, `unblock`,
+`closeout`, `renovate`, `deploy`, plus the release-train watcher) beside the
+dispatcher and closeout. Missing required backends (such as `closeout` or
+`renovate` without a server forge, `alerts` without an enabled source or webhook,
+or `transport = "command"`) are refused at startup with exit `2` before the hub
+store opens.
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default).
@@ -260,9 +295,11 @@ before `--lease-ttl` runs out is marked `expired`. Its bead goes back to Dolt
 with a `[hub-lease-expired]` handoff note and is leased again with the next
 `fencing_token`. A worker that later renews or reports holding an expired,
 reassigned or unknown lease gets `AbortLease` (and `LeaseRenewed{valid:false}`).
-The hub ignores its reports. A `LeaseReport` of `completed` leaves Dolt alone,
-`failed` releases the bead with a `[hub-lease-failed]` note, and `parked`
-blocks it with a `[hub-lease-parked]` note.
+The hub ignores its reports. A `LeaseReport` of `completed` closes a
+non-research bead in Dolt idempotently if it is still open (leaving an
+already-closed bead or a research goal bead alone), `failed` releases the bead
+with a `[hub-lease-failed]` note, and `parked` blocks it with a
+`[hub-lease-parked]` note.
 
 The optional `--repos-config` file pins or restricts the repository-to-Dolt
 mapping. A listed repository always uses its static mapping, whatever a worker
@@ -323,7 +360,12 @@ per-tick spawn ramp, or a bead that already has a run here. An admitted lease
 starts exactly like a claimed bead — `run.claimed` (with `lease_id` and
 `fencing_token`), a worktree off `target_branch` when set (else the drain epic's
 integration branch, as a drained child gets), a pane — and is answered
-`LeaseAck{accepted: true, run_id}`. Held leases are renewed every renew
+`LeaseAck{accepted: true, run_id}`. Because the hub claimed the bead in Dolt
+as `lotan-hub`, the pane's wrapper reads the lease id from `run.claimed` and
+exports `LOTAN_HUB_LEASE` and `BEADS_ACTOR=lotan-hub` to the agent (for both
+the initial spawn and any revive) so `bd` and `.lotan/scripts/bead_tracker.py`
+claim, close and release the bead under the hub's actor. Held leases are
+renewed every renew
 interval; a restarted worker reads them back from its runs' journals and sends
 each one's `LeaseAck{accepted: true}` again (the hub ignores a repeated ack of
 an active lease), since the previous process may have died before sending it.
@@ -575,6 +617,13 @@ are admin-only, and a supervisor gets `403` there.
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).
+- `POST /api/v1/alerts/webhook/{source}` (registered only when alert webhooks
+  are configured): accepts Grafana Unified Alerting and Alertmanager JSON
+  payloads (1 MiB body cap, at most 200 alerts), authenticates with a
+  constant-time per-source Bearer token scoped strictly to that route and
+  source (or an admin/authorized supervisor token; worker tokens are `403`),
+  records an `alert.webhook` audit row, and returns
+  `{"source","received","processed","wakes"}`.
 
 A supervisor token scoped to named repositories must pass `hub_repo_id` on
 the `approvals` and `audit` collections.
