@@ -258,6 +258,11 @@ var deliberateNoOps = map[string]string{
 		"reader and the tick report; it carries no run state to fold. The close itself " +
 		"lives in the tracker, and ending a drain is still focus.cleared's job alone.",
 
+	events.EpicAcceptanceWaived: "A human operator's local acceptance waiver is an audit RECORD " +
+		"for the journal reader; the active waiver state lives in the epic bead's " +
+		"acceptance_json metadata, outside every run's journal, so RunState deliberately " +
+		"carries no field for it.",
+
 	events.Note: "A free-text journal entry. Folding anything out of prose would be " +
 		"inventing state, so the fold reads none of it; the scheduler's " +
 		"created-workspace note carries workspace binding keys, which " +
@@ -1404,11 +1409,14 @@ func foldPauseCleared(state RunState, _ events.Event, data map[string]any, _ *fo
 
 // closeoutStages is the closed set of stages foldEpicCloseoutUpdated accepts.
 var closeoutStages = map[string]CloseoutStage{
-	string(CloseoutPROpen):            CloseoutPROpen,
-	string(CloseoutAwaitingReleasePR): CloseoutAwaitingReleasePR,
-	string(CloseoutAwaitingRelease):   CloseoutAwaitingRelease,
-	string(CloseoutReleaseFailed):     CloseoutReleaseFailed,
-	string(CloseoutPostMerge):         CloseoutPostMerge,
+	string(CloseoutPROpen):                CloseoutPROpen,
+	string(CloseoutAcceptanceRunning):     CloseoutAcceptanceRunning,
+	string(CloseoutAcceptanceRemediating): CloseoutAcceptanceRemediating,
+	string(CloseoutAcceptanceEscalated):   CloseoutAcceptanceEscalated,
+	string(CloseoutAwaitingReleasePR):     CloseoutAwaitingReleasePR,
+	string(CloseoutAwaitingRelease):       CloseoutAwaitingRelease,
+	string(CloseoutReleaseFailed):         CloseoutReleaseFailed,
+	string(CloseoutPostMerge):             CloseoutPostMerge,
 }
 
 // foldEpicCloseoutUpdated upserts the epic's closeout from the record's full
@@ -1447,6 +1455,9 @@ func foldEpicCloseoutUpdated(state RunState, record events.Event, data map[strin
 		ReleaseRunID:      stringField(data, "release_run_id", ""),
 		ReleaseRunURL:     stringField(data, "release_run_url", ""),
 		ReleaseTag:        stringField(data, "release_tag", ""),
+		AcceptanceStatus:  stringField(data, "acceptance_status", ""),
+		AcceptanceHeadSHA: stringField(data, "acceptance_head_sha", ""),
+		AcceptanceRound:   intOf("acceptance_round"),
 		Detail:            stringField(data, "detail", ""),
 		StartedAt:         record.TS,
 		UpdatedAt:         record.TS,
@@ -1458,7 +1469,8 @@ func foldEpicCloseoutUpdated(state RunState, record events.Event, data map[strin
 			next.StartedAt = prev.StartedAt
 		}
 		newEpisode := prev.Stage != stage || next.ReleasePRNumber != prev.ReleasePRNumber ||
-			(stage == CloseoutReleaseFailed && (next.Detail != prev.Detail || next.ReleaseRunID != prev.ReleaseRunID))
+			(stage == CloseoutReleaseFailed && (next.Detail != prev.Detail || next.ReleaseRunID != prev.ReleaseRunID)) ||
+			(stage == CloseoutAcceptanceEscalated && (next.Detail != prev.Detail || next.AcceptanceHeadSHA != prev.AcceptanceHeadSHA))
 		switch {
 		case newEpisode:
 			// A new episode intentionally leaves AlertedAt empty (alert pending).

@@ -66,6 +66,8 @@ which journals the agent's lifetime and forwards signals.
 - **Home layout.** Per-repository state lives under `~/.lotan/repos/<repo key>/`.
   Registries and user-wide configuration live under `~/.lotan/`.
 - **Tracker.** `bd` owns bead state. The scheduler keeps no second queue.
+  An epic's acceptance state is a versioned JSON document stored in the epic
+  bead's `acceptance_json` metadata key (`internal/acceptance`).
 - **Hub store.** `internal/hubstore` persists repositories, drains, leases,
   token hashes, and supervisor state in SQLite (default) or Postgres.
   Supervisor state covers approvals (`hub_approvals`), an action audit log
@@ -293,7 +295,7 @@ answer "where does X live?".
 | Package | Owns |
 |---|---|
 | `internal/process` | The `Runner` seam for calls to `bd`, `git`, `gh`, and multiplexers; its recording fake |
-| `internal/beads`, `internal/doltbeads` | The tracker client: CLI-backed and direct Dolt SQL |
+| `internal/beads`, `internal/doltbeads` | The tracker client: CLI-backed and direct Dolt SQL; `beads.Creator` is the narrow child-bead creation seam, kept apart from `Client` |
 | `internal/github`, `internal/forge` | Read-only pull-request and CI state; the forge-neutral interface the scheduler uses |
 | `internal/worktrees`, `internal/worktreesweep` | Per-run worktrees; reaping of leftovers with a hidden-ref save |
 | `internal/multiplexer` | The backend-neutral pane contract; a leaf package |
@@ -312,6 +314,7 @@ answer "where does X live?".
 | `internal/worker`, `internal/worktrees` | The pane wrapper and the worktree it runs in |
 | `internal/health`, `internal/reload`, `internal/notify` | Failing-tick records, restart on binary change, operator notification |
 | `internal/closeout` | The epic closeout gate, shared with the hub |
+| `internal/acceptance` | Epic acceptance as a pure library: the `acceptance_json` state, `lotan.epic.acceptance.report/v1` report validation, `Evaluate` (pass, remediate with deduplicated child beads, or escalate under a round cap and guardrails), admin waivers pinned to a head SHA, and the `CheckMergeGate` merge gate. No closeout path calls it yet |
 
 ### Hub
 
@@ -369,6 +372,11 @@ unavailable instead of running the agent unsandboxed.
   and missing runs. `errs.Wrap` adds a kind while keeping the cause.
 - `internal/beads` adds `ErrTransport`, `ErrUnreachable`, and `ErrNotFound` so
   callers tell a possibly-landed write from a request that never arrived.
+- `internal/acceptance.CheckMergeGate` returns a `*BlockedError` that wraps
+  `ErrAcceptanceBlocked` and carries a stable reason (`acceptance_missing`,
+  `_running`, `_remediating`, `_stale`, `_escalated`). It fails closed: only a
+  passed verdict or an admin waiver for the exact 40-hex head SHA satisfies
+  it. An invalid or unparseable worker report escalates instead of passing.
 - `internal/process` caps each captured stream at 64 MiB and kills the process
   group on timeout. `Describe` bounds failure text.
 - `internal/cli` maps outcomes to exit codes: 0 success, 1 a conductor tick
