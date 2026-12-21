@@ -442,6 +442,9 @@ type Scheduler struct {
 	// hubLeasesRestored is set once restoreLeases has read the active runs'
 	// leases back. In memory on purpose.
 	hubLeasesRestored bool
+	// pendingAcceptance holds openspec_change epics queued by holdForCloseout
+	// for standalone dispatchAcceptance in this tick. Reset at the start of Tick.
+	pendingAcceptance []acceptanceRequest
 }
 
 // Options is everything New can be given: the five required collaborators

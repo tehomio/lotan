@@ -64,6 +64,19 @@ func (s *Scheduler) paneRoleFor(workflow string) paneRole {
 			source: personaSourceResearch,
 		}
 	}
+	if workflow == events.WorkflowAcceptance {
+		cmd := s.Config.Worker.AcceptanceCommand
+		cmdKey := "[worker] acceptance_command"
+		if len(cmd) == 0 {
+			cmd = s.Config.Worker.Command
+			cmdKey = "[worker] command"
+		}
+		return paneRole{
+			command: cmd, persona: s.Config.Worker.OrchestratorPersona,
+			personaKey: orchestratorKey, commandKey: cmdKey, pane: "Acceptance",
+			source: personaSourceOrchestrator,
+		}
+	}
 	return paneRole{
 		command: s.Config.Worker.Command, persona: s.Config.Worker.OrchestratorPersona,
 		personaKey: orchestratorKey, commandKey: "[worker] command", pane: "Build",

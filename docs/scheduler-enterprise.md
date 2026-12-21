@@ -55,7 +55,7 @@ These are local-only, and a committed layer that sets them is refused:
   (including every `[supervisor.<plugin>]` table, `[supervisor.plugins.<name>]` and
   `[supervisor.runtime]`, see [Supervisor plugins](#supervisor-plugins) and
   [Supervisor runtime](#supervisor-runtime));
-- `[worker] harness`, `command`, `research_command`, `wrapper`, `env`, and the
+- `[worker] harness`, `command`, `research_command`, `acceptance_command`, `wrapper`, `env`, and the
   `[worker.env_policy]`, `[worker.sandbox]` and `[worker.limits]` tables;
 - `[worktree] enabled`, `root`, `name_template`, `copy_paths`, `setup_commands`;
 - `[forge] host` and `token_env` (a committed host would redirect GitHub credentials);
@@ -1140,6 +1140,7 @@ reach the LLM as the same untrusted-data-framed exception prompt a local flow
 produced, and a non-actionable one also opens an escalation. The LLM acts
 through `lotan supervisor bead create|update|close`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
+`epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
 takes `--client`). They call the hub routes under "Server-backed supervisor
