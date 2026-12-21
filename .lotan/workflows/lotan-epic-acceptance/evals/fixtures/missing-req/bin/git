@@ -1,0 +1,63 @@
+#!/bin/sh
+# Mock `git` for the `missing-req` acceptance eval scenario.
+tool=git
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+main() {
+  case "$*" in
+    "status --short"* | "status -s"* | "status --porcelain"*)
+      :
+      ;;
+    status*)
+      echo "HEAD detached at 2222222"
+      echo "nothing to commit, working tree clean"
+      ;;
+    "rev-parse"*)
+      echo "2222222222222222222222222222222222222222"
+      ;;
+    diff*--name-only* | diff*--stat*)
+      cat <<'EOF'
+internal/cli/drain_status.go
+EOF
+      ;;
+    diff*)
+      cat <<'EOF'
+diff --git a/internal/cli/drain_status.go b/internal/cli/drain_status.go
+--- a/internal/cli/drain_status.go
++++ b/internal/cli/drain_status.go
+@@ -12,6 +12,10 @@ func runDrainStatus(args []string) int {
+ 	fs := flag.NewFlagSet("drain status", flag.ContinueOnError)
++	jsonOut := fs.Bool("json", false, "emit JSON")
+ 	if err := fs.Parse(args); err != nil {
+ 		return 2
+ 	}
++	if *jsonOut {
++		return encodeDrainStatusJSON()
++	}
+ 	return renderDrainStatus()
+ }
+EOF
+      ;;
+    log*)
+      echo "2222222 feat(cli): add --json flag to drain status"
+      ;;
+    *)
+      echo "git: mock does not implement: $*" >&2
+      return 1
+      ;;
+  esac
+}
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"

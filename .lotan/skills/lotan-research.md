@@ -79,7 +79,9 @@ Do all OpenSpec work in `<research_worktree>`, not the primary checkout.
    - `design.md` — architecture, interfaces, failure modes, testing approach
      per [`docs/testing.md`](../../docs/testing.md), and an `## IT Impact`
      section listing integration scenarios to `add`, `update`, `retire`, or
-     `none (<reason>)` (see its integration testing policy)
+     `none (<reason>)` (see its integration testing policy), plus `[spec_tests]`
+     binding plans (`@spec-ref:` / `SpecRefs` / justified waivers) whenever
+     lifecycle `[spec_tests] enabled` is true
    - `tasks.md` — dependency-ordered tasks, owners from lifecycle
      `package_owners` (`paths` prefix match, else lowest capable engineer
      tier), and file hints (plus optional lean `plan.yaml`)

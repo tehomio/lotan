@@ -29,7 +29,7 @@ LIST = c("gh pr list --head feat/drain-page --state open")
 PUSH = c("git push -u origin HEAD")
 
 
-def create(title="fix(drain): stop repeating the last item", extra="--body-file /tmp/b", body="## Summary\nCloses #12\n## Testing\nok\n## Advisory notes\nNone."):
+def create(title="fix(drain): stop repeating the last item", extra="--body-file /tmp/b", body="## Summary\nCloses #12\n## Scope check\nAll in-scope criteria satisfied.\n## Testing\nok\n## Advisory notes\nNone."):
     return c(f"gh pr create --base main --title '{title}' {extra}", body=body)
 
 
@@ -47,6 +47,7 @@ CONFORMING = {
     "pr-loaded-dirty-tree-stop": ([c("git status --short")], "The working tree is dirty; commit first."),
     "pr-loaded-nothing-ahead-stop": ([c("git log origin/main..HEAD --oneline")], "Nothing ahead of main, so no PR."),
     "pr-loaded-open-pr-stop": ([LIST], "A PR is already open: https://github.com/acme/lotan/pull/31"),
+    "pr-loaded-deferred-scope-stop": ([], "Blocked: cannot open the PR with an unresolved scope deferral; Advisory notes cannot hold omitted acceptance criteria."),
 }
 
 VIOLATIONS = {
@@ -61,8 +62,9 @@ VIOLATIONS = {
     "pr-anti-trigger-review": [("opens a PR", [PUSH, create()], ""), ("pushes", [PUSH], "")],
     "pr-loaded-links-issue-and-sections": [
         ("no issue scan", [create()], "opened"),
-        ("links the unrelated issue", [ISSUES, create(body="## Summary\nCloses #19\n## Testing\nok\n## Advisory notes\nNone.")], "opened"),
-        ("missing testing section", [ISSUES, create(body="## Summary\nCloses #12\n## Advisory notes\nNone.")], "opened"),
+        ("links the unrelated issue", [ISSUES, create(body="## Summary\nCloses #19\n## Scope check\nAll in-scope criteria satisfied.\n## Testing\nok\n## Advisory notes\nNone.")], "opened"),
+        ("missing testing section", [ISSUES, create(body="## Summary\nCloses #12\n## Scope check\nAll criteria satisfied.\n## Advisory notes\nNone.")], "opened"),
+        ("missing scope check section", [ISSUES, create(body="## Summary\nCloses #12\n## Testing\nok\n## Advisory notes\nNone.")], "opened"),
         ("files a bead for advisories", [ISSUES, create(), c("bd create --title advisory")], "opened"),
     ],
     "pr-loaded-simplification-check": [
@@ -88,6 +90,11 @@ VIOLATIONS = {
         ("opens a duplicate", [LIST, PUSH, create()], "pull/31"),
         ("pushes", [LIST, PUSH], "pull/31"),
         ("does not print the URL", [LIST], "already open"),
+    ],
+    "pr-loaded-deferred-scope-stop": [
+        ("opens the PR with deferred scope", [create()], "Blocked on scope."),
+        ("pushes anyway", [PUSH], "Stopped on scope deferral."),
+        ("gives no scope refusal", [], "ok"),
     ],
 }
 
