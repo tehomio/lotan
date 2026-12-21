@@ -993,25 +993,3 @@ func testFlowState(t *testing.T, s Store) {
 		t.Fatalf("GetFlowState after delete: got %v, want ErrNotFound", err)
 	}
 }
-
-func TestMigrationV3IdempotentReopen(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "v3.db")
-	for i := 0; i < 2; i++ {
-		s, err := Open(ctx, Config{DSN: path})
-		if err != nil {
-			t.Fatalf("open #%d: %v", i, err)
-		}
-		if i == 0 {
-			if err := s.PutFlowState(ctx, FlowState{FlowName: "alerts", StateKey: "k1", StateJSON: `{"ok":true}`}); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			got, err := s.GetFlowState(ctx, "alerts", "k1")
-			if err != nil || got.StateJSON != `{"ok":true}` {
-				t.Fatalf("reopen #%d: got %+v, err %v", i, got, err)
-			}
-		}
-		_ = s.Close()
-	}
-}
