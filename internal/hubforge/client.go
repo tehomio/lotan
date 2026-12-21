@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -43,6 +44,9 @@ const (
 	perPage = 100
 	// listPages is how many pages ListOpenPRs reads: 200 pull requests.
 	listPages = 2
+	// maxPRHydrateConcurrency bounds the parallel per-PR detail and CI lookups
+	// performed by ListOpenPRs.
+	maxPRHydrateConcurrency = 10
 	// maxJSONBytes bounds one decoded API response.
 	maxJSONBytes = 16 << 20
 	// maxAssetBytes bounds one downloaded release asset.
@@ -669,31 +673,118 @@ func (c *Client) ListOpenPRs(ctx context.Context, repo hubstore.Repo, authors, l
 
 func (c *Client) listOpenPRs(ctx context.Context, ref repoRef, authors, labels []string) ([]supervisorforge.PRSummary, error) {
 	prs, err := c.listOpenPRSummaries(ctx, ref, authors, labels)
-	if err != nil {
+	if err != nil || len(prs) == 0 {
+		return prs, err
+	}
+	if err := c.hydratePRs(ctx, ref, prs); err != nil {
 		return nil, err
 	}
+	return prs, nil
+}
+
+type prHydrateResult struct {
+	detail   prWire
+	runs     []runWire
+	combined statusWire
+}
+
+// hydratePRs populates detail (BaseSHA, Mergeable, MergeStateStatus) and
+// ChecksState on every entry in prs using a bounded worker pool so repos with
+// many open PRs stay well within request timeouts. Any read failure cancels
+// remaining lookups and is returned.
+func (c *Client) hydratePRs(ctx context.Context, ref repoRef, prs []supervisorforge.PRSummary) error {
+	results := make([]prHydrateResult, len(prs))
+	tasks := make([]func(context.Context) error, 0, len(prs)*3)
 	for i := range prs {
-		pr := &prs[i]
-		var detail prWire
-		if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(pr.Number)), nil, nil, &detail); err != nil {
-			return nil, err
-		}
-		if detail.Base.SHA != "" {
-			pr.BaseSHA = detail.Base.SHA
-		}
-		pr.Mergeable = mergeableOf(detail.Mergeable)
-		pr.MergeStateStatus = strings.ToUpper(detail.MergeableState)
-		if !isHexSHA(pr.HeadSHA) {
-			pr.ChecksState = "PENDING"
-		} else {
-			states, err := c.checkStates(ctx, ref, pr.HeadSHA)
-			if err != nil {
-				return nil, err
-			}
-			pr.ChecksState = foldChecks(states)
+		idx := i
+		pr := prs[i]
+		tasks = append(tasks, func(ctx context.Context) error {
+			return c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(pr.Number)), nil, nil, &results[idx].detail)
+		})
+		if isHexSHA(pr.HeadSHA) {
+			tasks = append(tasks,
+				func(ctx context.Context) error {
+					runs, err := c.runsForSHA(ctx, ref, pr.HeadSHA, 1)
+					if err != nil {
+						return err
+					}
+					results[idx].runs = runs
+					return nil
+				},
+				func(ctx context.Context) error {
+					combined, err := c.combinedStatus(ctx, ref, pr.HeadSHA)
+					if err != nil {
+						return err
+					}
+					results[idx].combined = combined
+					return nil
+				},
+			)
 		}
 	}
-	return prs, nil
+
+	hctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	jobs := make(chan func(context.Context) error, len(tasks))
+	for _, fn := range tasks {
+		jobs <- fn
+	}
+	close(jobs)
+
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+	)
+	for range min(len(tasks), maxPRHydrateConcurrency) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for fn := range jobs {
+				if hctx.Err() != nil {
+					return
+				}
+				if err := fn(hctx); err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						cancel()
+					})
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	for i := range prs {
+		pr := &prs[i]
+		res := &results[i]
+		if res.detail.Base.SHA != "" {
+			pr.BaseSHA = res.detail.Base.SHA
+		}
+		pr.Mergeable = mergeableOf(res.detail.Mergeable)
+		pr.MergeStateStatus = strings.ToUpper(res.detail.MergeableState)
+		if !isHexSHA(pr.HeadSHA) {
+			pr.ChecksState = "PENDING"
+			continue
+		}
+		var states []string
+		for _, r := range newestPerWorkflow(res.runs) {
+			states = append(states, runState(r.Status, r.Conclusion))
+		}
+		if len(res.combined.Statuses) > 0 {
+			states = append(states, statusVerdict(res.combined.State))
+		}
+		pr.ChecksState = foldChecks(states)
+	}
+	return nil
 }
 
 // ListOpenPRSummaries is ListOpenPRs without the per-pull-request detail and
