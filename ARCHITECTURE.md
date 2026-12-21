@@ -133,7 +133,13 @@ which journals the agent's lifetime and forwards signals.
   pull-request routes, and hosts no flows.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
-  private `~/.lotan` roots and masks credential locations.
+  private `~/.lotan` roots and masks credential locations. On Linux, network
+  `isolated` runs bubblewrap inside rootless `pasta` (passt), which gives each
+  agent its own network namespace. Only the `allow_host_ports` loopback ports
+  are bridged in, never the local `lotan-server` port, and a loopback host
+  resolver is reached through a forwarded DNS address. `lotan worker` starts
+  that wrapper in its own process group and signals the whole group, so no
+  agent outlives its pane.
 - **Eval credentials.** `skill`, `persona`, and `context eval run` without
   `--key-env` seed each trial with an access-only copy of the operator's Pi
   login (`internal/evalcore`). Refresh tokens are blanked, `!command` keys are
@@ -335,7 +341,9 @@ unavailable instead of running the agent unsandboxed.
 
 ### Fail closed
 
-- A requested sandbox that cannot be provided is an error.
+- A requested sandbox that cannot be provided is an error. Network
+  `isolated` is refused on macOS Seatbelt, which has no per-process network
+  namespace, and on Linux when `pasta` is missing.
 - `lotan update` verifies the checksum before it executes a candidate binary,
   and never downgrades.
 - `internal/reload` never re-execs into a binary or configuration that would
