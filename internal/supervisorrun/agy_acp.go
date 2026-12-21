@@ -613,19 +613,6 @@ func (d *AgyACPDriver) forget(p *acpProc, id int64) {
 	d.mu.Unlock()
 }
 
-// current is the running child, or the reason there is none.
-func (d *AgyACPDriver) current() (*acpProc, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		return nil, ErrDriverClosed
-	}
-	if d.proc == nil {
-		return nil, ErrNotRunning
-	}
-	return d.proc, nil
-}
-
 // Prompt implements HarnessDriver. It returns once the prompt is sent or
 // queued, never waiting for the turn.
 func (d *AgyACPDriver) Prompt(ctx context.Context, text string) error {
@@ -661,11 +648,13 @@ func (d *AgyACPDriver) dispatchTurnLocked(p *acpProc, text string) error {
 	d.turnSeq++
 	seq, sid := d.turnSeq, d.sessionID
 	id, ch, err := d.registerLocked(p)
-	d.mu.Unlock()
 	if err != nil {
+		d.mu.Unlock()
 		return err
 	}
+	// Added under d.mu, which Close takes to set closed before turns.Wait.
 	d.turns.Add(1)
+	d.mu.Unlock()
 	go d.awaitTurn(p, seq, ch)
 	// On a failed write the request stays pending: the dying child's exit
 	// settles it.
@@ -674,6 +663,14 @@ func (d *AgyACPDriver) dispatchTurnLocked(p *acpProc, text string) error {
 		"prompt":    []any{map[string]any{"type": "text", "text": text}},
 	}}); err != nil {
 		return fmt.Errorf("%w: write session/prompt: %v", ErrNotRunning, err)
+	}
+	// An Abort that began before this prompt reached stdin may have sent its
+	// session/cancel first; cancel again so this turn does not run uncancelled.
+	d.mu.Lock()
+	recancel := d.aborting && d.proc == p && d.turnSeq == seq
+	d.mu.Unlock()
+	if recancel {
+		_ = d.send(p, map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sid}})
 	}
 	return nil
 }
@@ -763,6 +760,13 @@ func (d *AgyACPDriver) Abort(ctx context.Context) error {
 	}
 	select {
 	case <-idle:
+		// run() also releases idle when the child exits, before p.exited.
+		d.mu.Lock()
+		gone := d.proc != p
+		d.mu.Unlock()
+		if gone {
+			return ErrNotRunning
+		}
 		return nil
 	case <-p.exited:
 		return ErrNotRunning
@@ -775,11 +779,16 @@ func (d *AgyACPDriver) Abort(ctx context.Context) error {
 // (best effort), opens a fresh one with the model applied and prompts it
 // with bootstrapPrompt. A turn still active is cancelled and ended.
 func (d *AgyACPDriver) NewSession(ctx context.Context, bootstrapPrompt string) error {
-	p, err := d.current()
-	if err != nil {
-		return err
-	}
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return ErrDriverClosed
+	}
+	p := d.proc
+	if p == nil {
+		d.mu.Unlock()
+		return ErrNotRunning
+	}
 	old, wasActive := d.sessionID, d.turnActive
 	d.sessionID = ""
 	d.resetTurnLocked()
