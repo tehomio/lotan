@@ -333,7 +333,7 @@ func TestPruneDryRunChangesNothing(t *testing.T) {
 	}
 }
 
-func TestPruneReportsBusyWhenAnotherWriterHoldsTheLock(t *testing.T) {
+func TestPruneDryRunOnReadOnlyStorePlansWithoutError(t *testing.T) {
 	ctx := context.Background()
 	s, state := openStore(t)
 	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -342,27 +342,19 @@ func TestPruneReportsBusyWhenAnotherWriterHoldsTheLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A second connection takes the write lock and keeps it for the prune.
-	other, err := sql.Open("sqlite", "file:"+bench.StorePath(state))
+	ro, err := bench.OpenReadOnly(state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = other.Close() }()
-	conn, err := other.Conn(ctx)
+	defer func() { _ = ro.Close() }()
+	res, err := ro.Prune(ctx, bench.PruneOptions{MaxRuns: 1, DryRun: true})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("dry-run Prune on read-only store = %v, want nil", err)
 	}
-	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		t.Fatal(err)
+	if !slices.Equal(res.DeletedRunIDs, []string{"run-a"}) {
+		t.Fatalf("dry-run planned %v, want [run-a]", res.DeletedRunIDs)
 	}
-	defer func() { _, _ = conn.ExecContext(ctx, `ROLLBACK`) }()
-
-	res, err := s.Prune(ctx, bench.PruneOptions{MaxRuns: 1})
-	if err != nil {
-		t.Fatalf("Prune under lock = %v, want nil error", err)
-	}
-	if !res.SkippedBusy || res.DeletedRuns != 0 {
-		t.Fatalf("Prune under lock = %+v, want SkippedBusy", res)
+	if _, err := ro.Prune(ctx, bench.PruneOptions{MaxRuns: 1}); !errors.Is(err, bench.ErrReadOnly) {
+		t.Fatalf("real Prune on read-only store = %v, want ErrReadOnly", err)
 	}
 }

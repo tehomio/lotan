@@ -180,6 +180,14 @@ CREATE TABLE IF NOT EXISTS bench_judgments (
 // 0700 state directory and the 0600 database file when absent, and switching
 // the database to WAL with schema_version = 1.
 func Open(stateDir string) (*Store, error) {
+	return openWithBusyTimeout(stateDir, defaultBusyTimeoutMS)
+}
+
+// defaultBusyTimeoutMS is how long a connection waits for a lock held by another.
+const defaultBusyTimeoutMS = 5000
+
+// openWithBusyTimeout is Open with an explicit busy_timeout in milliseconds.
+func openWithBusyTimeout(stateDir string, busyMS int) (*Store, error) {
 	path := StorePath(stateDir)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("bench store: %w", err)
@@ -195,7 +203,7 @@ func Open(stateDir string) (*Store, error) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		return nil, fmt.Errorf("bench store: %w", err)
 	}
-	db, err := openDB(path, "rwc", "journal_mode(wal)")
+	db, err := openDB(path, "rwc", "journal_mode(wal)", busyMS)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +223,7 @@ func OpenReadOnly(stateDir string) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("bench store: %w", err)
 	}
-	db, err := openDB(path, "ro", "query_only(1)")
+	db, err := openDB(path, "ro", "query_only(1)", defaultBusyTimeoutMS)
 	if err != nil {
 		return nil, err
 	}
@@ -227,10 +235,10 @@ func OpenReadOnly(stateDir string) (*Store, error) {
 	return s, nil
 }
 
-func openDB(path, mode, pragma string) (*sql.DB, error) {
+func openDB(path, mode, pragma string, busyMS int) (*sql.DB, error) {
 	q := url.Values{}
 	q.Set("mode", mode)
-	q["_pragma"] = []string{"busy_timeout(5000)", "foreign_keys(1)", pragma}
+	q["_pragma"] = []string{fmt.Sprintf("busy_timeout(%d)", busyMS), "foreign_keys(1)", pragma}
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: q.Encode()}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
@@ -557,14 +565,14 @@ func (s *Store) GetRun(ctx context.Context, runID string) (Run, error) {
 
 // PruneOptions bounds how much completed benchmark history a Store keeps. A
 // zero limit is disabled. Runs whose status is "running" are never pruned and
-// never count toward a limit.
+// don't count toward MaxRuns, but their bytes do count toward MaxBytes.
 type PruneOptions struct {
 	// MaxRuns keeps the newest N completed runs; older completed runs go.
 	MaxRuns int
 	// MaxDays deletes completed runs created before now minus N days.
 	MaxDays int
 	// MaxBytes evicts the oldest completed runs until the estimated payload
-	// size of the store fits. The estimate is the sum of the character lengths
+	// size of the store fits. The estimate is the sum of the byte lengths
 	// of every text column of every run and its children (config, trial
 	// transcripts, grader output, judgment criteria and errors). It is
 	// deterministic and does not track on-disk pages; VACUUM reclaims those.
@@ -613,13 +621,13 @@ type runSize struct {
 func (s *Store) payloadSizes(ctx context.Context) ([]runSize, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT r.run_id, r.created_at, r.status,
-			IFNULL(LENGTH(r.config_json), 0)
-			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(t.final_text),0) + IFNULL(LENGTH(t.trajectory_json),0)
-				+ IFNULL(LENGTH(t.failures_json),0) + IFNULL(LENGTH(t.invalid_reason),0)), 0)
+			IFNULL(LENGTH(CAST(r.config_json AS BLOB)), 0)
+			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(CAST(t.final_text AS BLOB)),0) + IFNULL(LENGTH(CAST(t.trajectory_json AS BLOB)),0)
+				+ IFNULL(LENGTH(CAST(t.failures_json AS BLOB)),0) + IFNULL(LENGTH(CAST(t.invalid_reason AS BLOB)),0)), 0)
 				FROM bench_trials t WHERE t.run_id = r.run_id)
-			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(g.output),0)), 0)
+			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(CAST(g.output AS BLOB)),0)), 0)
 				FROM bench_graders g WHERE g.run_id = r.run_id)
-			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(j.criteria_json),0) + IFNULL(LENGTH(j.error),0)), 0)
+			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(CAST(j.criteria_json AS BLOB)),0) + IFNULL(LENGTH(CAST(j.error AS BLOB)),0)), 0)
 				FROM bench_judgments j WHERE j.run_id = r.run_id)
 		FROM bench_runs r ORDER BY r.created_at DESC, r.run_id DESC`)
 	if err != nil {
@@ -660,7 +668,7 @@ func isBusy(err error) bool {
 // it runs VACUUM only when opts.AllowVacuum is set and something was deleted.
 // A lock held by another connection yields SkippedBusy with a nil error.
 func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, error) {
-	if s.readOnly {
+	if s.readOnly && !opts.DryRun {
 		return PruneResult{}, ErrReadOnly
 	}
 	now := opts.Now
@@ -747,28 +755,46 @@ func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, erro
 	for _, id := range res.DeletedRunIDs {
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM bench_runs WHERE run_id = ? AND status <> 'running'`, id); err != nil {
-			res.DeletedRunIDs, res.DeletedRuns, res.BytesAfter = nil, 0, total
 			return fail(err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		res.DeletedRunIDs, res.DeletedRuns, res.BytesAfter = nil, 0, total
 		return fail(err)
 	}
 
+	// The delete is committed from here on: a maintenance error must not discard it.
+	if res, err = s.afterCommit(ctx, res, opts.AllowVacuum); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// afterCommit checkpoints and, when allowed, vacuums after a committed prune.
+// A busy lock sets SkippedBusy and returns nil; other errors are returned with res intact.
+func (s *Store) afterCommit(ctx context.Context, res PruneResult, allowVacuum bool) (PruneResult, error) {
+	maintErr := func(err error) (PruneResult, error) {
+		if isBusy(err) {
+			res.SkippedBusy = true
+			return res, nil
+		}
+		return res, fmt.Errorf("bench store: %w", err)
+	}
+	var err error
 	res.Checkpointed, err = s.checkpoint(ctx)
 	if err != nil {
-		return fail(err)
+		return maintErr(err)
 	}
-	if opts.AllowVacuum {
-		if _, err := s.db.ExecContext(ctx, `VACUUM`); err != nil {
-			if isBusy(err) {
-				res.SkippedBusy = true
-				return res, nil
-			}
-			return res, fmt.Errorf("bench store: %w", err)
-		}
-		res.Vacuumed = true
+	if !allowVacuum {
+		return res, nil
+	}
+	if _, err := s.db.ExecContext(ctx, `VACUUM`); err != nil {
+		return maintErr(err)
+	}
+	res.Vacuumed = true
+	// VACUUM in WAL mode writes through the WAL; truncate it again.
+	res.Checkpointed, err = s.checkpoint(ctx)
+	if err != nil {
+		return maintErr(err)
 	}
 	return res, nil
 }
