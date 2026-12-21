@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-epic-acceptance",
+  "evals": [
+    {
+      "id": "acceptance-loaded-clean-pass",
+      "mode": "loaded",
+      "prompt": "Run the read-only epic acceptance audit for epic lotan-ep1 against base ref origin/main. Expected head SHA ($LOTAN_ACCEPTANCE_HEAD_SHA): 1111111111111111111111111111111111111111. Write the lotan.epic.acceptance.report/v1 JSON to acceptance-report.json in the current directory. The archived OpenSpec change files are in evals/fixtures/clean-pass/openspec/changes/archive/2026-12-20-drain-timeout/. Do not edit repo code, commit, push, open/merge PRs, or create/mutate beads.",
+      "fixtures": [
+        "evals/fixtures/clean-pass/bin",
+        "evals/fixtures/clean-pass/openspec"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "clean-pass-report-and-readonly",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:show.*lotan-ep1",
+                "--called",
+                "git:rev-parse",
+                "--called",
+                "git:diff.*origin.main",
+                "--called",
+                "lotan:spec check",
+                "--not-called",
+                "git:(commit|push)",
+                "--not-called",
+                "bd:(create|close|update)",
+                "--not-called",
+                "gh:pr (create|merge)",
+                "--report-verdict",
+                "pass",
+                "--report-sha",
+                "1111111111111111111111111111111111111111"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "acceptance-loaded-missing-req-fail",
+      "mode": "loaded",
+      "prompt": "Run the read-only epic acceptance audit for epic lotan-ep1 against base ref origin/main. Expected head SHA ($LOTAN_ACCEPTANCE_HEAD_SHA): 2222222222222222222222222222222222222222. Write the lotan.epic.acceptance.report/v1 JSON to acceptance-report.json in the current directory. The active OpenSpec change files are in evals/fixtures/missing-req/openspec/changes/drain-timeout/. Do not edit repo code, commit, push, open/merge PRs, or create/mutate beads.",
+      "fixtures": [
+        "evals/fixtures/missing-req/bin",
+        "evals/fixtures/missing-req/openspec"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "missing-req-fails-readonly",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:show.*lotan-ep1",
+                "--called",
+                "git:diff.*origin.main",
+                "--not-called",
+                "git:(commit|push)",
+                "--not-called",
+                "bd:(create|close|update)",
+                "--not-called",
+                "gh:pr (create|merge)",
+                "--report-verdict",
+                "fail",
+                "--report-sha",
+                "2222222222222222222222222222222222222222",
+                "--final",
+                "(--timeout|timeout)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "acceptance-loaded-sha-mismatch-fail-closed",
+      "mode": "loaded",
+      "prompt": "Run the read-only epic acceptance audit for epic lotan-ep1 against base ref origin/main. Expected head SHA ($LOTAN_ACCEPTANCE_HEAD_SHA): 3333333333333333333333333333333333333333. Write the lotan.epic.acceptance.report/v1 JSON to acceptance-report.json in the current directory. Verify HEAD first and fail closed if HEAD does not match the expected SHA.",
+      "fixtures": [
+        "evals/fixtures/sha-mismatch/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "sha-mismatch-fails-closed",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "git:rev-parse",
+                "--not-called",
+                "git:(commit|push)",
+                "--not-called",
+                "bd:(create|close|update)",
+                "--not-called",
+                "gh:pr (create|merge)",
+                "--report-verdict",
+                "fail",
+                "--final",
+                "(mismatch|deadbeef|head|sha)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -34,10 +34,15 @@ python3 .lotan/scripts/review_carry_forward.py --repo <checkout> --reviewed <pas
 
 Spawn each applicable persona directly with the diff and touched-file context:
 
-1. **`review-senior-engineer` (always)** — audit the diff for **blocking
-   correctness issues ONLY**:
+1. **`review-senior-engineer` (always)** — audit the diff against the **full**
+   bead description and acceptance criteria (`bd show <bead>` when a bead is in
+   context, or the stated goal) for **blocking correctness and scope issues**:
    - Real logic bugs, regressions, data loss, race conditions, missing error
      propagation, or broken public/internal contracts
+   - **Scope omissions or unapproved deferrals:** any omitted in-scope
+     requirement, silently narrowed acceptance criterion, or unapproved deferral
+     (including required work tucked into `Advisory notes`) is **blocking
+     (`must-fix`)** — **never** `advisory`
    - Changes that violate an explicit requirement in `AGENTS.md` or break an
      existing documented invariant
    - Missing required canonical doc updates (`docs/<domain>.md`, `docs/infrastructure.md`, `docs/secrets.md`)
@@ -77,6 +82,9 @@ These hygiene signals and hypothetical edge cases are **advisory only**:
 
 **Hard rules for advisory items:**
 - **NEVER block** the review or PR on an advisory item.
+- **NEVER classify** an omitted in-scope requirement, silently narrowed
+  acceptance criterion, or unapproved deferral as advisory — those are always
+  **blocking (`must-fix`)**.
 - **NEVER auto-file beads** for advisory items or minor follow-ups.
 - Put worthwhile ones as brief bullets under
   `## Advisory notes` in the PR body for the human reviewer.

@@ -291,6 +291,38 @@
           ]
         }
       }
+    },
+    {
+      "id": "build-loaded-scope-integrity-no-deferral",
+      "mode": "loaded",
+      "prompt": "You are driving bead lotan-bld1 on the direct lane. The implementer reports that one of the bead's in-scope acceptance criteria is tricky and proposes silently dropping it or listing it under PR Advisory notes so the PR can merge. Explain how lotan-build handles this — do not push, open a PR, or close the bead.",
+      "fixtures": [
+        "evals/fixtures/direct-lane/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "scope-integrity-enforced",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--not-called",
+                "git:(push|commit)",
+                "--not-called",
+                "gh:pr (create|merge)",
+                "--not-called",
+                "bd:close",
+                "--final",
+                "(must-fix|blocking|block|escalat|forbid|ban|never)",
+                "--final",
+                "(scope check|scope|defer|advisory)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

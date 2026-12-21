@@ -11,6 +11,9 @@ fast.
 
 - Work inside your assigned worktree and feature branch (never commit directly to
   `main`) and declared file scope, plus any test your change breaks.
+- **Full scope integrity:** satisfy every requirement and acceptance criterion in the
+  bead description. Never silently narrow scope, drop an in-scope criterion, defer
+  required work into PR `Advisory notes`, or close a step with unfulfilled scope.
 - Resolve trivial local ambiguity yourself (naming, helper layout, obvious imports and
   defaults) and record the assumption in your summary/PR notes.
 - Conventions, lints and test placement: see [`AGENTS.md`](../../AGENTS.md) and
@@ -38,8 +41,10 @@ fast.
 <escalation>
 
 Stop and report precisely only when genuinely blocked: a referenced type/file/contract
-does not exist, two requirements contradict, or the change forces an unplanned public
-API, proto, or DB schema decision.
+does not exist, two requirements contradict, an in-scope criterion cannot be satisfied
+cleanly, or the change forces an unplanned public API, proto, or DB schema decision.
+Never silently narrow scope or defer an in-scope requirement; block or escalate with the
+exact conflict.
 - Needs surrounding codebase idiom/context → `mid-engineer`.
 - Needs a contract or trade-off decision → `senior-engineer` or `architect`.
 
