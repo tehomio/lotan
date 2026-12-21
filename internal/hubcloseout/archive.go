@@ -164,11 +164,13 @@ func (m *Mirrors) worktree(repo hubstore.Repo, path string, runner process.Runne
 	if err != nil {
 		return err
 	}
+	m.registerWorktree(parent)
 	dir := filepath.Join(parent, "tree")
 	defer func() {
 		_, _ = runner.Run([]string{"git", "-C", path, "worktree", "remove", "--force", dir}, process.Options{NoCheck: true})
 		_ = os.RemoveAll(parent)
 		_, _ = runner.Run([]string{"git", "-C", path, "worktree", "prune"}, process.Options{NoCheck: true})
+		m.unregisterWorktree(parent)
 	}()
 	if _, err := runner.Run([]string{"git", "-C", path, "worktree", "add", "--detach", dir, ref}, process.Options{}); err != nil {
 		return fmt.Errorf("cannot open a worktree of %s at %s: %w", repo.HubRepoID, ref, err)
