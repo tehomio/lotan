@@ -83,7 +83,7 @@ func parkLeavesBeadAsIs(run model.RunState) bool {
 func blockedResume(run model.RunState) string {
 	switch {
 	case statusDerivedBlock(run):
-		return fmt.Sprintf("make the bead workable in bd (e.g. `bd update %s --status open`) and the scheduler retracts the block and revives the run",
+		return fmt.Sprintf("make the bead workable in bd (e.g. `bd update %s --status in_progress`) and the scheduler retracts the block",
 			term.ScrubName(run.BeadID))
 	case len(run.BlockedBy) > 0:
 		return fmt.Sprintf("it unblocks by itself once %s close in bd", term.ScrubName(strings.Join(run.BlockedBy, ", ")))
@@ -152,6 +152,9 @@ func parkCommentTail(run model.RunState, label string) (bead, tail, last string)
 		if label != "" {
 			last = fmt.Sprintf("The %s label is removed when it is released (unless released with --keep-bead).", label)
 		}
+	case statusDerivedBlock(run) && !parkLeavesBeadAsIs(run):
+		// bd already reports the bead blocked; the park changes nothing about its status.
+		bead = "The bead keeps its current bd status (blocked)"
 	case parkLeavesBeadAsIs(run):
 		// True whether the pull request is open or merged and the bead open or closed: the run
 		// is held, not counted as done, and nothing it did is undone.

@@ -164,6 +164,9 @@ func (s *Scheduler) flagParked(run model.RunState, pt *parkTick, report *TickRep
 	if parkLeavesBeadAsIs(run) {
 		detail = parkReason(run) + " — flagged for follow-up; bead, pull request, branch and worktree left as they are"
 	}
+	if statusDerivedBlock(run) && !parkLeavesBeadAsIs(run) {
+		detail = parkReason(run) + " — flagged for follow-up; bead keeps its current bd status (blocked), with its worktree"
+	}
 	if gate != nil {
 		detail += " — needs a person: " + gate.Action
 	}

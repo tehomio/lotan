@@ -204,7 +204,7 @@ func TestStatusDerivedParkIsNotAStrandGate(t *testing.T) {
 
 	run := w.run("tevel-a1")
 	if run.HumanGate == nil || run.HumanGate.Kind == GateKindStrand ||
-		strings.Contains(run.HumanGate.Action, " release ") || !strings.Contains(run.HumanGate.Action, "bd update tevel-a1 --status open") {
+		strings.Contains(run.HumanGate.Action, " release ") || !strings.Contains(run.HumanGate.Action, "bd update tevel-a1 --status in_progress") {
 		t.Fatalf("status-derived park carries a strand/release gate: %+v", run.HumanGate)
 	}
 	for _, comment := range w.Beads.Comments["tevel-a1"] {
@@ -212,7 +212,7 @@ func TestStatusDerivedParkIsNotAStrandGate(t *testing.T) {
 			t.Fatalf("park comment tells the person to release/clear: %q", comment)
 		}
 	}
-	if comments := strings.Join(w.Beads.Comments["tevel-a1"], "\n"); !strings.Contains(comments, "bd update tevel-a1 --status open") {
+	if comments := strings.Join(w.Beads.Comments["tevel-a1"], "\n"); !strings.Contains(comments, "bd update tevel-a1 --status in_progress") {
 		t.Fatalf("park comment lacks the bd resume instruction: %q", comments)
 	}
 }
@@ -230,8 +230,8 @@ func TestRefreshBlockersRetractsStatusDerivedBlockOnOffWorkflowClearedRun(t *tes
 	w.Beads.Statuses["tevel-a1"] = beads.StatusBlocked
 	w.tick()
 	run := w.run("tevel-a1")
-	if !statusDerivedBlock(run) || offWorkflowHeld(run) {
-		t.Fatalf("status block on an off-workflow-cleared run: statusDerived=%v held=%v run=%+v", statusDerivedBlock(run), offWorkflowHeld(run), run)
+	if !run.Blocked || run.BlockedReason != "bd status is blocked" || len(run.BlockedBy) != 0 {
+		t.Fatalf("status block on an off-workflow-cleared run: Blocked=%v reason=%q blocked_by=%v", run.Blocked, run.BlockedReason, run.BlockedBy)
 	}
 
 	w.Beads.Statuses["tevel-a1"] = beads.StatusOpen
