@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.14.5](https://github.com/tehomio/lotan/compare/v0.14.4...v0.14.5) (2026-12-21)
+
+
+### Features
+
+* **0ako:** Release-train capability gate, continuous branch sync, and per-repo dependency updates ([#409](https://github.com/tehomio/lotan/issues/409)) ([a0a801f](https://github.com/tehomio/lotan/commit/a0a801fe16e47fef7a12c731301728c052202b00))
+* **3f9v:** Server-Hosted Supervisor Flows & LLM Alert Delegation (server-supervisor-alerts) ([#429](https://github.com/tehomio/lotan/issues/429)) ([e39b1e4](https://github.com/tehomio/lotan/commit/e39b1e45a4250a77b57a57183637c4814fc49b7d))
+* **cv04:** [epic] Per-runner sandbox network isolation (pasta + bwrap) ([#425](https://github.com/tehomio/lotan/issues/425)) ([52b3bb9](https://github.com/tehomio/lotan/commit/52b3bb924263497b2702e191d55ac1441a6554b1))
+* **cx9e:** [epic] Disk Space Management (disk-space-management) ([#446](https://github.com/tehomio/lotan/issues/446)) ([b84e8ff](https://github.com/tehomio/lotan/commit/b84e8ff894b302b06b12d4835e32d11502b1ccd9))
+* **mhdg:** Supervisor Agy Harness Integration ([#424](https://github.com/tehomio/lotan/issues/424)) ([3ac5cff](https://github.com/tehomio/lotan/commit/3ac5cff0627f775d74e6a852db70044c3b481008))
+
+
+### Bug Fixes
+
+* **5k1e:** Two-Phase Post-Merge Epic Closeout, Blocked-Pane Release & Wedged-Epic Surfacing (epic-post-merge-deadlock) ([#442](https://github.com/tehomio/lotan/issues/442)) ([7f08afe](https://github.com/tehomio/lotan/commit/7f08afeaa91f9fbd1e4e3d5bdee1a40b1c667c36))
+* **hub:** break hub-leased bead close/reap deadlock ([#419](https://github.com/tehomio/lotan/issues/419)) ([ecf2f7b](https://github.com/tehomio/lotan/commit/ecf2f7bd3255dc6a65cbe17c8b96e10f9643cb40))
+* **hubcloseout:** open archive-only closeout PR for landed epics with an active OpenSpec change ([#371](https://github.com/tehomio/lotan/issues/371)) ([e51a8dd](https://github.com/tehomio/lotan/commit/e51a8dd7d56e307c45b6aafaa680841e860187bd))
+* **hubserver:** avoid PR fan-out and bound latency on GET /release-train ([#368](https://github.com/tehomio/lotan/issues/368)) ([bad6d50](https://github.com/tehomio/lotan/commit/bad6d500b8c2e3ec9fea66362eafb4e0ef9cea82))
+* **hubui:** retry transient GETs, refetch on SSE reconnect, add Retry ([#370](https://github.com/tehomio/lotan/issues/370)) ([18efacc](https://github.com/tehomio/lotan/commit/18efacc3f8eeac74ad49d83a975b5f5a213db1a0))
+* **itaudit:** ignore unarchived openspec/changes deltas in spec-drift ([#447](https://github.com/tehomio/lotan/issues/447)) ([b28c6ae](https://github.com/tehomio/lotan/commit/b28c6ae5aa35739864ce0112f2cb25a98e93a283))
+* **scheduler:** honor bd status=blocked and refuse ancestor --by ([#422](https://github.com/tehomio/lotan/issues/422)) ([135a831](https://github.com/tehomio/lotan/commit/135a83183955138d1349f3d626e62877a1106084))
+
+
+### Miscellaneous Chores
+
+* **deps:** update dependency typescript to v7 ([#402](https://github.com/tehomio/lotan/issues/402)) ([90529c2](https://github.com/tehomio/lotan/commit/90529c2f19d1e8c5a1f905561275b3b2df29be97))
+
 ## [0.14.4](https://github.com/tehomio/lotan/compare/v0.14.3...v0.14.4) (2026-12-20)
 
 
