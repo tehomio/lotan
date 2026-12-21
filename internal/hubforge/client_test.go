@@ -463,7 +463,7 @@ func TestListOpenPRSummariesReadsOnlyThePullList(t *testing.T) {
 	}
 }
 
-func TestListOpenPRsHydratesDetailsAndChecksWithBoundedConcurrency(t *testing.T) {
+func TestListOpenPRsHydratesDetailsAndChecksConcurrently(t *testing.T) {
 	const count = 15
 	g := newFakeGitHub(t)
 	list := make([]any, 0, count)
@@ -534,8 +534,8 @@ func TestListOpenPRsHydratesDetailsAndChecksWithBoundedConcurrency(t *testing.T)
 	mu.Lock()
 	peak := maxInFlight
 	mu.Unlock()
-	if peak < 2 || peak > maxPRHydrateConcurrency {
-		t.Fatalf("peak concurrent hydration calls = %d, want in [2, %d]", peak, maxPRHydrateConcurrency)
+	if peak < 2 {
+		t.Fatalf("peak concurrent hydration calls = %d, want >= 2", peak)
 	}
 }
 

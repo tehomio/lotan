@@ -673,8 +673,11 @@ func (c *Client) ListOpenPRs(ctx context.Context, repo hubstore.Repo, authors, l
 
 func (c *Client) listOpenPRs(ctx context.Context, ref repoRef, authors, labels []string) ([]supervisorforge.PRSummary, error) {
 	prs, err := c.listOpenPRSummaries(ctx, ref, authors, labels)
-	if err != nil || len(prs) == 0 {
-		return prs, err
+	if err != nil {
+		return nil, err
+	}
+	if len(prs) == 0 {
+		return prs, nil
 	}
 	if err := c.hydratePRs(ctx, ref, prs); err != nil {
 		return nil, err
