@@ -19,6 +19,7 @@ packages:
       - .lotan/adapters/lifecycle.toml
       - internal/cli/lifecycle_report.go
       - internal/cli/status_lifecycle_test.go
+      - internal/cli/testdata/status-lifecycle.golden
     spec: |
       Add layered [acceptance] (mode: "required"|"off" default "required",
       max_remediation_rounds: 0..5 default 2) and [spec_tests] (enabled: bool default false,
@@ -29,7 +30,8 @@ packages:
       layering and per-field Source attribution. Export ResolveAcceptanceLayered mirroring
       ResolveReleaseLayered. Add core defaults to .lotan/adapters/lifecycle.toml. Surface both
       tables in Effective JSON and internal/cli/lifecycle_report.go (renderLifecycle + source
-      helpers) and extend internal/cli/status_lifecycle_test.go.
+      helpers), update internal/cli/testdata/status-lifecycle.golden to include the new
+      acceptance and spec_tests lines, and extend internal/cli/status_lifecycle_test.go.
     acceptance_tests: |
       `mise run go:test` passes for `./internal/lifecycleconfig/...` and `./internal/cli/...`:
       - Core defaults resolve acceptance.mode="required", max_remediation_rounds=2,
@@ -102,9 +104,11 @@ packages:
            verdict consistency, 64 KiB cap), FormatLeaseReason / ParseLeaseReason using
            "acceptance-report-v1:" prefix.
          - Evaluate(prev, expectedSHA, maxRounds, neverUnattended, rawReport, now) deciding
-           ActionPass | ActionRemediate (with deduplicated RemediationSpec list) | ActionEscalate
-           (malformed report, SHA mismatch, round cap exhausted, spec-contradiction, needs-human,
-           or never_unattended guardrail hit).
+           ActionPass | ActionRemediate (with deduplicated RemediationSpec list carrying canonical
+           `acceptance-dedup: acceptance:<epic>:<short-sha>:<gap-id>` marker line in Description) |
+           ActionEscalate (malformed report, SHA mismatch, round cap exhausted, spec-contradiction,
+           needs-human, or never_unattended guardrail hit). NeedsRun(tipSHA) returns true for
+           StatusRunning when no live lease exists so dropped leases are cleanly re-dispatched.
       2. internal/beads/create.go & fake.go: add CreateRequest and narrow Creator interface
          (`CreateChild(req CreateRequest) (Record, error)`) implemented on *CLI (`bd create --json
          --parent ...`) and *Fake without modifying existing beads.Client implementers.
@@ -113,7 +117,9 @@ packages:
       4. internal/model/types.go & fold.go: add CloseoutAcceptanceRunning,
          CloseoutAcceptanceRemediating, CloseoutAcceptanceEscalated stages and AcceptanceStatus /
          AcceptanceHeadSHA / AcceptanceRound fields on EpicCloseout; include
-         CloseoutAcceptanceEscalated in CloseoutAlertPending().
+         CloseoutAcceptanceEscalated in CloseoutAlertPending(). Keep any WorkflowAcceptance helper
+         unexported outside model.RunState so corpus_golden_test.go's reflective method census is
+         unaffected.
     acceptance_tests: |
       `mise run go:test:race` passes for `./internal/acceptance/...`, `./internal/beads/...`,
       `./internal/events/...`, `./internal/model/...`:
@@ -193,17 +199,18 @@ packages:
       - internal/cli/spec_cmd.go
       - internal/cli/spec_cmd_test.go
       - internal/cli/dispatch.go
-      - internal/cli/main.go
+      - internal/cli/argv.go
       - internal/itaudit/manifests.go
     spec: |
       Implement `lotan spec check [--diff-base <ref>] [--all] [--require-every-spec] [--json]`
       in internal/cli/spec_cmd.go backed by lifecycleconfig.ResolveLayered and internal/spectrace.
       Register `spec` in internal/cli/dispatch.go (and offlineCommands so no telemetry initializes)
-      and internal/cli/main.go help text. When `[spec_tests] enabled == false` and neither `--all`
-      nor `--require-every-spec` is passed, exit 0 reporting skipped. Default `--diff-base` to
-      resolved `[worktree] base_ref` (fallback `origin/main`) in diff mode. Register
-      `Commands["spec"]` in internal/itaudit/manifests.go (initially `unit-only:spec check CLI;
-      internal/cli/spec_cmd_test.go`, upgraded to `it:IT-COND-07` in T8).
+      and internal/cli/argv.go root usage help text. When `[spec_tests] enabled == false` and
+      neither `--all` nor `--require-every-spec` is passed, exit 0 reporting skipped. Default
+      `--diff-base` to resolved `[worktree] base_ref` (fallback `origin/main`) in diff mode.
+      Register `Commands["spec"]` in internal/itaudit/manifests.go (initially `unit-only:spec check
+      CLI; internal/cli/spec_cmd_test.go`, upgraded to `it:IT-COND-07` in
+      `openspec-sync-and-tier1-backfill`).
     acceptance_tests: |
       `mise run go:test:race` (`./internal/cli/...`) and `mise run go:it:audit` pass:
       - Exit 0 when clean or disabled/skipped, exit 1 on uncovered/dangling/drift findings,
@@ -240,7 +247,9 @@ packages:
          - Add SetMetadata to BeadWriter interface (already implemented by *doltbeads.Client;
            add to fakeactions_test.go).
          - Add optional AcceptanceResolver to Options (defaulting to mode="required", max_rounds=2).
-         - In handlePRMerge: for epic/<id> PRs whose epic carries openspec_change and acceptance
+         - In handlePRMerge ONLY (NOT the shared `mergeRequest` helper used by `handlePRCloseout`,
+           so `POST /prs/{number}/closeout` still archives OpenSpec and merges `origin/main` before
+           acceptance runs): for epic/<id> PRs whose epic carries openspec_change and acceptance
            mode=="required", populate MergeRequest.AcceptanceRequired + Acceptance (fail closed if
            tracker unreadable) and return HTTP 409 "acceptance-blocked" + AuditDenied when blocked.
          - Add `POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive` (acceptance_waive.go),
@@ -248,11 +257,13 @@ packages:
            RoleSupervisor/RoleWorker), writing head_sha-pinned waiver to epic metadata
            `acceptance_json` and recording `epic.acceptance.waive` in hub_action_audit.
          - Register route in internal/itaudit/manifests.go (`AuthAdmin`, initially unit-only,
-           upgraded to `it:IT-HUB-10` in T8).
+           upgraded to `it:IT-HUB-10` in `openspec-sync-and-tier1-backfill`).
       4. internal/supervisorflows/closeout.go: add WakeAcceptanceEscalated = "epic-acceptance-escalated"
-         and acceptance fields on CloseoutEpic; in drivePR (after archiveEpicBranch and syncBranch),
-         refuse forge.MergePR while acceptance is unsatisfied for pr.HeadSHA and emit
-         WakeAcceptanceEscalated when status=="escalated".
+         to CloseoutFlow.LevelKinds() and acceptance fields on CloseoutEpic; route CloseoutPROpen,
+         CloseoutAcceptanceRunning, CloseoutAcceptanceRemediating, and CloseoutAcceptanceEscalated
+         into epicPR inside CloseoutFlow.step() (emitting WakeAcceptanceEscalated on escalated
+         status even when no PR is open yet); in drivePR (after archiveEpicBranch and syncBranch),
+         refuse forge.MergePR while acceptance is unsatisfied for pr.HeadSHA.
     acceptance_tests: |
       `mise run go:test:race` (`./internal/closeout/... ./internal/hubcloseout/...
       ./internal/hubserver/... ./internal/hubforge/... ./internal/supervisorflows/...`) and
@@ -287,15 +298,23 @@ packages:
            whose origin/epic/<id> tipSHA NeedsRun(tipSHA), writes status="running"/head_sha=tipSHA
            into metadata.acceptance_json, and leases the epic bead with Workflow="acceptance",
            TargetBranch="epic/"+epicID, DrainEpic=epicID (zero proto changes).
+         - On acceptance lease expiry, abort, or ack refusal (`takeBackLocked`), reset
+           `status="running"` back to `status="pending"` in `metadata.acceptance_json` so dropped
+           acceptance leases are cleanly re-dispatched rather than stuck.
          - In LeaseReport: when l.Workflow == events.WorkflowAcceptance, validate and evaluate
            report via internal/acceptance.Evaluate, persist acceptance_json via doltbeads.SetMetadata,
            atomically file deduplicated remediation child beads via doltbeads.Client.Create with
-           Parent=epicID on ActionRemediate, emit SupervisorWake ("epic-acceptance-escalated") on
-           ActionEscalate, release epic bead back to open, and wake dispatcher.
+           Parent=epicID (embedding `acceptance-dedup:` in Description and deduplicating against
+           existing children's Descriptions) on ActionRemediate, emit SupervisorWake
+           ("epic-acceptance-escalated") on ActionEscalate, release epic bead back to open, and
+           wake dispatcher.
       2. internal/hubcloseout/runner.go: keep finished openspec_change epics open while acceptance
          is unsatisfied and project acceptance stage/head_sha/round on hub_drains.
-      3. internal/hubsupervisor/closeout_adapter.go (from lotan-3f9v): populate CloseoutEpic
-         acceptance fields from epic bead metadata and resolved [acceptance] config.
+      3. internal/hubsupervisor/closeout_adapter.go (from lotan-3f9v): update
+         ServerCloseoutSource.Epics to enumerate CloseoutAcceptanceRunning,
+         CloseoutAcceptanceRemediating, and CloseoutAcceptanceEscalated alongside pr-open,
+         awaiting-release-pr, and release-failed, and populate CloseoutEpic acceptance fields from
+         epic bead metadata and resolved [acceptance] config.
       4. internal/hubcmd: add optional per-repo `[repos.<name>.acceptance]` overrides in
          supervisor_config.go (defaulting to mode="required", max_remediation_rounds=2) and wire
          AcceptanceHooks, AcceptanceResolver, and WakeSink in supervisor_wire.go and hubcmd.go.
@@ -315,9 +334,17 @@ packages:
       - closeout-merge-gate-and-waive-api
     files:
       - internal/config/types.go
-      - internal/config/validate.go
       - internal/prompts/prompts.go
       - internal/prompts/prompts_test.go
+      - internal/worker/worker.go
+      - internal/worker/worker_test.go
+      - internal/cli/worker_cmd.go
+      - internal/scheduler/scheduler.go
+      - internal/scheduler/tick.go
+      - internal/scheduler/completion.go
+      - internal/scheduler/reap.go
+      - internal/scheduler/deadworkers.go
+      - internal/scheduler/revive.go
       - internal/scheduler/hub_worker.go
       - internal/scheduler/spawnpane.go
       - internal/scheduler/paneorchestrator.go
@@ -333,25 +360,35 @@ packages:
       - internal/cli/supervisor_epic_waive_test.go
       - internal/cli/supervisor_closeout_adapter.go
     spec: |
-      1. internal/config & internal/prompts: add optional local-only `[worker] acceptance_command`,
-         AcceptanceGrantsSentence (included in InjectedPrompts()), and RequireAcceptanceCommand()
-         (falling back to RequireWorkerCommand() when unset); feed AcceptanceCommand into worker
-         prompt fingerprint.
-      2. internal/scheduler/hub_worker.go & spawnpane/paneorchestrator/panemodel/spawn:
+      1. internal/config/types.go & internal/prompts: add optional local-only
+         `[worker] acceptance_command` (enterprise.go's default-deny committableKeys already
+         refuses committed worker.acceptance_command automatically), AcceptanceGrantsSentence
+         (included in InjectedPrompts()), and RequireAcceptanceCommand() (falling back to
+         RequireWorkerCommand() when unset); feed AcceptanceCommand into worker prompt fingerprint.
+      2. internal/worker/worker.go & internal/cli/worker_cmd.go: add `lotan worker` flags and env
+         exports for LOTAN_WORKFLOW, LOTAN_ACCEPTANCE_HEAD_SHA, and LOTAN_ACCEPTANCE_OUTPUT so
+         wrapAgentArgv passes them through scrubbed [worker.env_policy] into the spawned agent pane.
+      3. internal/scheduler (hub_worker, spawnpane, paneorchestrator, panemodel, spawn, scheduler,
+         tick, completion, reap, deadworkers, revive):
          - Accept events.WorkflowAcceptance in leaseWorkflow.
-         - Spawn acceptance pane in detached worktree off origin/epic/<id> exporting
-           LOTAN_WORKFLOW=acceptance, LOTAN_ACCEPTANCE_HEAD_SHA, and LOTAN_ACCEPTANCE_OUTPUT
-           (<runDir>/acceptance-report.json).
-         - In HubWorker.reconcile: for acceptance leases, read <runDir>/acceptance-report.json
-           (capped at 64 KiB) and send "acceptance-report-v1:<json>" in LeaseReport.Reason;
-           refuse direct worker SetMetadata writes containing acceptance_json while holding an
-           acceptance lease.
-      3. Standalone scheduler (acceptance.go, epicclose.go, epiccloseout.go):
+         - Spawn acceptance pane in detached worktree off origin/epic/<id>, resolving
+           LOTAN_ACCEPTANCE_HEAD_SHA from origin/epic/<id> and exporting LOTAN_WORKFLOW=acceptance
+           and LOTAN_ACCEPTANCE_OUTPUT (<runDir>/acceptance-report.json) via wrapAgentArgv.
+         - Treat exited WorkflowAcceptance runs as completed in completion.go, deadworkers.go,
+           revive.go, and reap.go (exempt from bead-close checks, reap.require_pr_merged, and
+           dead-worker BeadAttemptFailed tallies).
+         - Capture <runDir>/acceptance-report.json (capped at 64 KiB) BEFORE reap/archiveRun moves
+           <runDir> into archive/ (reap runs before Phase 11 HubWorker.reconcile in tick.go),
+           feeding both standalone completeAcceptance and HubWorker's LeaseReport.Reason
+           ("acceptance-report-v1:<json>"); refuse direct worker SetMetadata writes containing
+           acceptance_json while holding an acceptance lease.
+      4. Standalone scheduler (acceptance.go, epicclose.go, epiccloseout.go):
          - Gate finished openspec_change epics in holdForCloseout when [acceptance] mode=="required".
-         - Enqueue and spawn isolated acceptance run (dispatchAcceptance), evaluate
-           <runDir>/acceptance-report.json on completion, persist acceptance_json via Beads.SetMetadata,
-           file remediation children via beads.Creator, and hold/alert on escalation.
-      4. CLI waiver (`lotan supervisor epic waive`):
+         - Enqueue and spawn isolated acceptance run (dispatchAcceptance), evaluate the captured
+           acceptance-report.json on completion, persist acceptance_json via Beads.SetMetadata,
+           file deduplicated remediation children via beads.Creator (embedding `acceptance-dedup:`
+           in Description), and hold/alert on escalation.
+      5. CLI waiver (`lotan supervisor epic waive`):
          - Hub mode: `--hub-repo R --head-sha SHA --reason TEXT [--json] EPIC_ID` calling
            `POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive`.
          - Standalone local mode: `--local --head-sha SHA --reason TEXT [--json] EPIC_ID`
@@ -399,8 +436,16 @@ packages:
          `waiver_file = ".agents/spec-waivers.toml"`). Add `.lotan/workflows/lotan-epic-acceptance.md`
          and `.beads/formulas/lotan-epic-acceptance.formula.toml` to `.agents/lotan.toml`
          `[prompts] worker`.
-      3. Create `.agents/spec-waivers.toml` waiving the 21 external-repo requirements in
-         `openspec/specs/lotan/dashboard/spec.md` (citing `tehomio/tevel` Grafana Terraform stack).
+      3. Create `.agents/spec-waivers.toml` waiving:
+         - the 21 external-repo requirements in `openspec/specs/lotan/dashboard/spec.md`
+           (citing `tehomio/tevel` Grafana Terraform stack), and
+         - the 2 `MODIFIED` workflow-definition requirements in `openspec/specs/lotan/testing/spec.md`
+           (`CI and nightly workflows gate PRs on Tier-1 race runs and audit` and
+           `Agent workflows enforce freshness and active retirement of integration tests`),
+           citing GitHub Actions CI + `lotan skill eval` per `docs/testing.md` (no fake prose/YAML
+           Go ITs), so every ADDED and MODIFIED requirement across all 6 delta specs is either
+           bound to an explicit SpecRef in `IT-HUB-10`/`IT-COND-07`/`IT-COND-08`/`IT-ISO-06` or
+           explicitly waived.
       4. Add 4 cohesive Tier-1 journeys (total 40 scenarios, inside 25-45 target, zero time.Sleep):
          - `IT-HUB-10` (seam_hub_test.go): epic acceptance dispatch, gap remediation, guardrail
            escalation, 409 merge refusal, RoleAdmin waiver + RoleSupervisor 403 + audit trail.
@@ -414,9 +459,10 @@ packages:
            skill-test-path exclusion, and `lotan-epic-acceptance` bundling (`payload/spec.md`).
       5. Upgrade `Commands["spec"]` -> `"it:IT-COND-07"` and waiver route -> `"it:IT-HUB-10"` in
          `internal/itaudit/manifests.go`.
-      6. Add `lotan spec check --diff-base "origin/${GITHUB_BASE_REF}"` in `.github/workflows/ci.yml`
-         `go-lint` job and document `[spec_tests]`, `@spec-ref:`, `@spec-waiver:`, and
-         `lotan spec check` in `docs/testing.md`.
+      6. Add `mise exec -- go run ./cmd/lotan spec check --diff-base "origin/${GITHUB_BASE_REF}"`
+         in `.github/workflows/ci.yml` `go-lint` job (after `go:generate` / `go:lint`) and
+         document `[spec_tests]`, `@spec-ref:`, `@spec-waiver:`, and `lotan spec check` in
+         `docs/testing.md`.
     acceptance_tests: |
       - `mise run go:generate && mise run go:test:race` passes.
       - `mise run go:test:it` passes (40 Tier-1 scenarios, within 60s PR CI budget).
