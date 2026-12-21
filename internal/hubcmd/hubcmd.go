@@ -403,7 +403,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 }
 
 // closeoutRunner is the server-side epic closeout over the hub store: the
-// bare blobless mirrors, the server's pure-Go GitHub forge (forgeClient; nil
+// bare full mirrors, the server's pure-Go GitHub forge (forgeClient; nil
 // means none is configured),
 // and the built-in and user-global release policy (the hub holds no checkout,
 // so a repository's own files are never read).

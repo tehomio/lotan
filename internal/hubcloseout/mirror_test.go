@@ -644,12 +644,12 @@ func TestAcquireWorktreeFailureReleasesTheLockAndLeavesNothingOnDisk(t *testing.
 
 // partialUpstream is archiveUpstream served over file:// with partial-clone
 // filtering allowed, so a `--filter=blob:none` clone of it really is partial.
-func partialUpstream(t *testing.T) (work string, repo hubstore.Repo) {
+func partialUpstream(t *testing.T) (upstream, work string, repo hubstore.Repo) {
 	t.Helper()
-	upstream, work, repo := archiveUpstream(t)
+	upstream, work, repo = archiveUpstream(t)
 	git(t, upstream, "config", "uploadpack.allowFilter", "true")
 	repo.GitRemoteURL = "file://" + upstream
-	return work, repo
+	return upstream, work, repo
 }
 
 // missingObjects is the number of objects a mirror references but lacks.
@@ -666,7 +666,7 @@ func missingObjects(t *testing.T, mirror string) int {
 }
 
 func TestMirrorSyncBackfillsAPartialMirror(t *testing.T) {
-	_, repo := partialUpstream(t)
+	_, _, repo := partialUpstream(t)
 	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
 	path := mirrors.Path(repo.HubRepoID)
 	if err := os.MkdirAll(mirrors.Dir, 0o750); err != nil {
@@ -691,21 +691,21 @@ func TestMirrorSyncBackfillsAPartialMirror(t *testing.T) {
 // A mirror holds every blob it merges, so Worktree.Merge answers a conflict
 // with the new upstream commits even when the origin is no longer reachable.
 func TestMirrorWorktreeMergeReportsConflictWithoutTheRemote(t *testing.T) {
-	work, repo := partialUpstream(t)
+	upstream, work, repo := partialUpstream(t)
 	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors")}
 	if err := mirrors.With(repo, func(string, process.Runner) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	commitFile(t, work, "main", "feature.txt", "conflicting\n") // fetched by the next sync
-	err := mirrors.With(repo, func(path string, runner process.Runner) error {
-		git(t, path, "remote", "set-url", mirrorRemote, filepath.Join(t.TempDir(), "gone"))
-		return mirrors.worktree(repo, path, runner, "origin/"+branch, func(w *Worktree) error {
-			res, err := w.Merge(context.Background(), "origin/main")
-			if err != nil || !res.Conflict || !slices.Equal(res.Files, []string{"feature.txt"}) {
-				t.Fatalf("Merge = %+v, %v; want a conflict on feature.txt", res, err)
-			}
-			return nil
-		})
+	commitFile(t, work, "main", "feature.txt", "conflicting\n") // fetched by WithWorktree's sync
+	err := mirrors.WithWorktree(context.Background(), repo, "origin/"+branch, func(w *Worktree) error {
+		if err := os.RemoveAll(upstream); err != nil { // origin is now unreachable
+			t.Fatal(err)
+		}
+		res, err := w.Merge(context.Background(), "origin/main")
+		if err != nil || !res.Conflict || !slices.Equal(res.Files, []string{"feature.txt"}) {
+			t.Fatalf("Merge = %+v, %v; want a conflict on feature.txt", res, err)
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
