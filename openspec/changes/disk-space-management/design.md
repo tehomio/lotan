@@ -30,8 +30,8 @@ lotan loop / tick (internal/scheduler, Phase 10.6)
   - `artifact_dirs` (`StringList`, default `["target", "node_modules", ".venv", ".gradle", "dist", "build", ".next", ".nuxt", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]`)
 - `validateWorktree` refuses any `artifact_dirs` entry that is empty, contains `/` or `\`, contains glob metacharacters (`*?[]`) or control characters, or equals `.`, `..`, or `.git`.
 
-### 1.2 Local-only `[disk]` table (`internal/config/disk.go`)
-All `disk.*` keys are **strictly local-only** (omitted from `committableKeys` and refused before decode in `.agents/lotan.toml` with exit `2` without echoing values):
+### 1.2 Local-only `[disk]` table (`internal/config/disk.go`, `internal/config/decode.go`)
+All `disk.*` keys are **strictly local-only** (omitted from `committableKeys`, registered in `layerDestinations` in `internal/config/decode.go` as `{"disk", &cfg.Disk}`, registered in `internal/itaudit/manifests.go` `ConfigTables` as `"disk": TrustLocalOnly`, and refused before decode in `.agents/lotan.toml` with exit `2` without echoing values):
 
 | Key | Type | Default | Constraint |
 |---|---|---|---|
@@ -65,8 +65,8 @@ All `disk.*` keys are **strictly local-only** (omitted from `committableKeys` an
 ## 2. Worker Env & Sandbox Binding (`internal/worker/`, `internal/sandbox/`)
 
 - Add `"CARGO_TARGET_DIR"` to `baselineEnv` in `internal/worker/env_scrub.go`. Parallel Rust builds stay lock-free whenever `CARGO_TARGET_DIR` is unset.
-- In `internal/worker/worker.go` (`wrapSandbox`) and `internal/sandbox/sandbox.go`: when `CARGO_TARGET_DIR` is explicitly set in the resolved worker environment, validate it via `resolveSafeCargoTargetDir(raw, homeDir)`:
-  - Expand `~/`; require absolute, clean, control-free path; reject `/`, `HomeDir`, `~/.lotan`, `~/.shachar`, `sensitivePaths(spec)`, and `serverTokenPaths(spec)`.
+- Export `ResolveSafeCargoTargetDir(raw string, spec sandbox.Spec) (string, bool)` in `internal/sandbox/sandbox.go` (reusing `sensitivePaths(spec)` and `specTokenPaths(spec)` directly without duplicating mask lists) and invoke it from `internal/worker/worker.go` (`wrapSandbox`):
+  - Expand `~/`; require absolute, clean, control-free path; reject `/`, `HomeDir`, `~/.lotan`, `~/.shachar`, `sensitivePaths(spec)`, and `specTokenPaths(spec)`.
   - For safe paths, best-effort `os.MkdirAll(dir, 0o755)` and append to `spec.ExtraRW` so both Linux `bwrap` (`--bind`) and macOS `seatbelt` (`allow file-write*`) grant RW access. Unsafe paths are never auto-bound.
 
 ## 3. Worktree Sweeper Resilience, Retention & Artifact Stripping (`internal/worktreesweep/`)
@@ -85,7 +85,7 @@ All `disk.*` keys are **strictly local-only** (omitted from `committableKeys` an
 - Add `ReasonSavedClean = "saved-clean"`, `ReasonRetiredGracePending = "retired-grace-pending"`, and `ReasonRetiredAtUnknown = "retired-at-unknown"`.
 - In `classify.go` (`judgeTree`):
   - Clean merged closed-bead trees -> `ReasonMerged` (immediate removal).
-  - Clean unmerged closed-bead trees -> `ReasonSavedClean` (save HEAD to `refs/lotan/reaped/*`, comment bead, remove tree + branch immediately without waiting `sweep_grace_days`).
+  - Clean unmerged closed-bead trees -> `ReasonSavedClean` (save HEAD to `refs/lotan/reaped/*`, comment bead, remove tree + branch immediately without waiting `sweep_grace_days`). Include `ReasonSavedClean` alongside `ReasonSavedAfterGrace` in both `classify.go`'s `saving[plannedRef(e)] = true` ref-expiry guard and `apply.go`'s `actOn` save arm.
   - Dirty closed-bead trees -> wait `sweep_grace_days` (default `1`) from `ClosedAt`, then `ReasonSavedAfterGrace` (commit, save to `refs/lotan/reaped/*` for 30 days, comment, remove).
 - In `inventory.go`, `classify.go`, `apply.go`:
   - Populate `RetiredAt` from `board.RetiredMolecules`, `beads.RetiredRootEntry`, or archive `summary.json`/timestamp.
@@ -128,21 +128,21 @@ All `disk.*` keys are **strictly local-only** (omitted from `committableKeys` an
 ### 4.3 Secondary state hygiene
 - **Git maintenance (`internal/disk/gitmaint.go`):** Flocks `<git-common-dir>/lotan-git-maint.lock`, checks interval stamp `<git-common-dir>/lotan-git-maint.ts` (`git_maintenance_interval_hours`), runs `git -C <repoRoot> maintenance run --auto` (fallback `git -C <repoRoot> gc --auto --cruft`). Never runs `git gc --prune=now`.
 - **Archive retention (`internal/disk/archive.go`):** Scans `~/.lotan/repos/<key>/archive/`, skips any entry whose `summary.json` names a `worktree` path still present on disk, and prunes oldest entries exceeding `archive_max_days` or `archive_max_gib` (down to 75%).
-- **Bench SQLite (`internal/bench/store.go`):** `Store.Prune(ctx, PruneOptions)` enables `PRAGMA foreign_keys = ON` and `busy_timeout = 2000`, never deletes `status = 'running'`, deletes oldest completed runs exceeding `MaxRuns`/`MaxDays`/`MaxBytes`, runs `PRAGMA wal_checkpoint(TRUNCATE)`, and runs `VACUUM` only when `AllowVacuum` is true (`availBytes >= 2*dbSize + hardByteFloor`). `SQLITE_BUSY` returns `SkippedBusy: true, err: nil`.
+- **Bench SQLite (`internal/bench/store.go`):** `Store.Prune(ctx, PruneOptions)` relies on `openDB`'s existing `PRAGMA foreign_keys = ON` and `busy_timeout(5000)` (never lowering pooled `busy_timeout` globally), never deletes `status = 'running'`, deletes oldest completed runs exceeding `MaxRuns`/`MaxDays`/`MaxBytes`, runs `PRAGMA wal_checkpoint(TRUNCATE)`, and runs `VACUUM` only when `AllowVacuum` is true (`availBytes >= 2*dbSize + hardByteFloor`). `SQLITE_BUSY` returns `SkippedBusy: true, err: nil`.
 - **Unified `/tmp` cleanup (`internal/disk/tmp.go` + `internal/supervisorrun/loops.go`):** Single `TmpFS` implementation enforcing same-device, same-UID, no-symlink, whole-tree `mtime < cutoff`, safe prefixes (`pytest-`, `tmp`, `go-build`, `lotan-sandbox-`, `lotan-`), serialized under `~/.lotan/disk-gc.lock`. `supervisorrun.TmpFS` delegates to it.
 - **`lotan-server` bare mirrors (`internal/hubcloseout/mirror_gc.go`, `internal/hubcmd/hubcmd.go`):** Track active ephemeral closeout worktrees in `Mirrors.activeWorktrees`; periodic `1h` `Mirrors.Maintain` goroutine removes orphan `worktree-*` dirs (`> 1h` old and not active), evicts unreferenced `<hash>.git` mirrors (`> 24h` old, skipped fail-safe if `store.ListRepos` fails), and runs per-mirror mutex-serialized `git worktree prune` + `git gc --auto --cruft`.
 
 ## 5. Scheduler, CLI & Observability Integration
 
-- **Scheduler Phase 10.6 (`internal/scheduler/disk.go`, `tick.go`, `spawn.go`, `hub_worker.go`):**
-  - Wired by default in `internal/cli/conduct.go` (nil in synthetic scheduler tests so tests stay hermetic).
+- **Scheduler Phase 10.6 (`internal/scheduler/disk.go`, `tick.go`, `spawn.go`, `hub_worker.go`, `internal/model/fold.go`):**
+  - Wired by default in `internal/cli/fleet.go` (`buildScheduler`) and `internal/cli/conduct.go` (`directScheduler`); nil in synthetic scheduler tests so tests stay hermetic.
   - Runs after `sweepWorktrees` and before `spawn`/`startLeases`: calls `DiskHygiene.CheckAndReclaim(ctx)`, which probes `statfs`, runs scheduled/soft/emergency reclaim (order: worktree sweep -> idle artifact strip -> ambient caches -> archive -> bench -> `/tmp` -> git maintenance), re-probes `statfs`, evaluates hysteresis hold, and atomically writes `<stateDir>/disk-state.json` (`0600`).
-  - If hold is active after reclaim, `memoryGate.reason` returns the disk hold reason as `pressureHold` (and `hub_worker.go` stops accepting new leases) without killing any running worker. Hold transitions journal `disk.hold_entered` / `disk.hold_cleared` on `_scheduler`.
+  - If hold is active after reclaim, `memoryGate.reason` returns the disk hold reason as `pressureHold` (and `hub_worker.go` stops accepting new leases) without killing any running worker. Hold transitions journal `disk.hold_entered` / `disk.hold_cleared` on `_scheduler` (registered in `internal/model/fold.go` `deliberateNoOps` so `internal/model/coverage_test.go` remains satisfied). Keep `SetFleetWideGauges`'s signature unchanged and export a separate `SetDiskGauges` helper called from Phase 10.6.
 - **Supervisor alerts (`internal/cli/supervisor_status.go`):** `prodStatusCollector` reads `<stateDir>/disk-state.json` and emits anomaly `status:disk:<repo>` once per hard-floor hold episode.
 - **CLI (`internal/cli/disk_cmd.go`, `board_cmd.go`):**
   - `lotan disk [--json]` (`lotan.disk/v1`): read-only filesystem & category byte/item report.
   - `lotan disk gc [--apply] [--json]` (`lotan.disk.gc/v1`): dry-run plan by default; serialized reclaim with `--apply`.
-  - `lotan status [--json]`: adds concise `disk:` line and `disk` JSON object from fast `statfs` + `disk-state.json` (no recursive walk).
+  - `lotan status [--json]`: adds concise `disk:` line and `disk` JSON object from fast `statfs` + `disk-state.json` (no recursive walk), routed through a package-level `statusDiskProbe` seam so golden tests (`TestBoardReadCommandsGoldenOnPopulatedJournals`) remain deterministic across hosts.
 - **Observability (`internal/telemetry/attrs.go`, `internal/sessiontrace/disk_metrics.go`):**
   - Observable gauges: `lotan.host.disk.available_bytes`, `lotan.host.disk.total_bytes`, `lotan.host.disk.free_inodes` (omitted if `TotalInodes == 0`), `lotan.host.disk.total_inodes` (omitted if `TotalInodes == 0`), `lotan.host.disk.hold` (`0`|`1`), keyed by bounded `lotan.disk.mount` (`repo`|`state`|`cache`|`tmp`), never `lotan.domain`.
   - Counters: `lotan.disk.reclaimed_bytes` (`lotan.disk.category`, `lotan.disk.tier`) and `lotan.disk.reclaim_runs` (`lotan.disk.tier`, `lotan.disk.outcome`).
