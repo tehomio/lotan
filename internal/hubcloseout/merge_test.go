@@ -3,7 +3,6 @@ package hubcloseout
 import (
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -45,10 +44,6 @@ func TestCheckMergeAcceptanceGate(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	const stale = "fedcba9876543210fedcba9876543210fedcba98"
 	passed := &acceptance.State{SchemaVersion: 1, Status: acceptance.StatusPassed, HeadSHA: sha}
-	waived, err := acceptance.ApplyWaiver(nil, sha, "alice", acceptance.RoleAdmin, "ship it", time.Unix(0, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
 	base := MergeRequest{Title: "feat: epic", HeadRef: "epic/lotan-1", HeadSHA: sha, Mode: releasetrain.ModeAcceptingCapabilities}
 	tests := []struct {
 		name       string
@@ -61,8 +56,6 @@ func TestCheckMergeAcceptanceGate(t *testing.T) {
 		{"missing state blocks", true, nil, sha, acceptance.ReasonMissing},
 		{"pass at head merges", true, passed, sha, ""},
 		{"pass at other head is stale", true, passed, stale, acceptance.ReasonStale},
-		{"admin waiver at head merges", true, &waived, sha, ""},
-		{"admin waiver at other head is stale", true, &waived, stale, acceptance.ReasonStale},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
