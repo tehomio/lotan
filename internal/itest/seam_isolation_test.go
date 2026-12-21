@@ -29,7 +29,7 @@ import (
 // Seam 4 — multi-repo host isolation, daemon lifecycle and layered config
 // precedence (IT-ISO-01..05). Every scenario drives the real lotan binary
 // against the hermetic Env; the multiplexer is the hc shim, the tracker the bd
-// shim and the supervisor harness the pi shim. Fixtures live under
+// shim and the supervisor harness the agy ACP shim. Fixtures live under
 // testdata/isolation/.
 
 const (
@@ -344,7 +344,8 @@ func TestITIsoHerdrSpace(t *testing.T) {
 		}})
 	}
 	e.InstallShim("bd", &BdState{Actor: "itest", Beads: work})
-	e.InstallShim("pi", &PiState{EscalateTriage: bins.Lotan})
+	e.InstallShim("pi", &PiState{})
+	e.InstallShim("agy", &AgyState{EscalateTriage: bins.Lotan})
 	isoHome(e, e.Repo)
 	e.Setenv("HC_TERMINAL_ID", "t1")
 	e.Setenv("LOTAN_WORKER_CMD", "pi --mode rpc {title}")
@@ -719,7 +720,7 @@ func TestITIsoConfigPrecedence(t *testing.T) {
 	})
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
-	e.InstallShim("pi", &PiState{EscalateTriage: bins.Lotan})
+	e.InstallShim("agy", &AgyState{EscalateTriage: bins.Lotan})
 	key := isoRepoKey(ctx, t, e, e.Repo)
 	readFixture := func(name string) string {
 		t.Helper()
@@ -781,16 +782,16 @@ func TestITIsoConfigPrecedence(t *testing.T) {
 	if err := os.MkdirAll(outside, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	piModels := func(want int) []string {
+	agyModels := func(want int) []string {
 		t.Helper()
 		var models []string
 		WaitFor(t, isoAsyncTimeout, "the supervisor harness to start", func() bool {
-			var st PiState
-			e.ReadShimState("pi", &st)
+			var st AgyState
+			e.ReadShimState("agy", &st)
 			models = models[:0]
-			for _, c := range st.Calls {
-				if i := slices.Index(c.Args, "--model"); i >= 0 && i+1 < len(c.Args) {
-					models = append(models, c.Args[i+1])
+			for _, c := range st.Commands {
+				if c.Method == "session/set_model" {
+					models = append(models, c.ModelID)
 				}
 			}
 			return len(models) >= want
@@ -798,13 +799,13 @@ func TestITIsoConfigPrecedence(t *testing.T) {
 		return slices.Clone(models)
 	}
 	inRepo := e.Start("supervisor run (repo)", e.Repo, bins.Lotan, "supervisor", "run", "--id", "sup-r")
-	if got := piModels(1); got[0] != "anthropic/itest-repo" {
-		t.Errorf("model inside the repository = %q, want the per-repo anthropic/itest-repo", got[0])
+	if got := agyModels(1); got[0] != "itest-repo" {
+		t.Errorf("model inside the repository = %q, want the per-repo itest-repo", got[0])
 	}
 	inRepo.Stop()
 	e.Start("supervisor run (user)", outside, bins.Lotan, "supervisor", "run", "--id", "sup-u")
-	if got := piModels(2); got[1] != "anthropic/itest-global" {
-		t.Errorf("model outside any repository = %q, want the user-global anthropic/itest-global", got[1])
+	if got := agyModels(2); got[1] != "itest-global" {
+		t.Errorf("model outside any repository = %q, want the user-global itest-global", got[1])
 	}
 	for _, leak := range []string{deprecatedValue, authoritativeValue} {
 		if strings.Contains(inRepo.Output(), leak) {
@@ -826,7 +827,7 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 	e := NewEnv(t)
 	alpha, beta := isoSiblingRepo(t, e, "alpha"), isoSiblingRepo(t, e, "beta")
 	e.InstallShim("bd", &BdState{Actor: "itest"})
-	e.InstallShim("pi", &PiState{EscalateTriage: bins.Lotan})
+	e.InstallShim("agy", &AgyState{EscalateTriage: bins.Lotan})
 	isoHome(e)
 
 	// A third repository lives on another host (its own HOME) and reaches this
