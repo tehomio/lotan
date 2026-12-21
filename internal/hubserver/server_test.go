@@ -403,8 +403,16 @@ func TestUIMountAndHubInfo(t *testing.T) {
 			t.Errorf("GET %s = %d %q, want %q", path, code, body, want)
 		}
 	}
-	if code, _, _ := get(t, base+"/missing.js"); code != http.StatusNotFound {
-		t.Errorf("GET /missing.js = %d, want 404", code)
+	for _, p := range []string{"/missing.js", "/assets/nonexistent.foo", "/assets/nope", "/favicon.ico"} {
+		if code, _, _ := get(t, base+p); code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", p, code)
+		}
+	}
+	for _, p := range []string{"/supervisors/arinn-desktop.dhcp.internal.rinn.io", "/repos/c1/beads/lotan-64ns.1"} {
+		code, hdr, body := get(t, base+p)
+		if code != http.StatusOK || body != "<html>hub</html>" || hdr.Get("Cache-Control") != "no-cache" {
+			t.Errorf("GET %s = %d %q (Cache-Control %q), want index.html no-cache", p, code, body, hdr.Get("Cache-Control"))
+		}
 	}
 	if code, _, body := get(t, base+"/api/v1/nope"); code != http.StatusNotFound || !strings.Contains(body, "unknown API route") {
 		t.Errorf("unknown API route = %d %s", code, body)
