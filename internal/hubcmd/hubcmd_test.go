@@ -3,6 +3,7 @@ package hubcmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -533,13 +534,25 @@ func TestServeWithoutAServerForgeAnswers503OnTheForgeRoutes(t *testing.T) {
 		{http.MethodGet, "/prs", ""},
 		{http.MethodPost, "/prs/7/merge", `{"headSha":"0123456789abcdef"}`},
 		{http.MethodPost, "/prs/7/closeout", `{}`},
+		{http.MethodPost, "/prs/7/update-branch", `{}`},
 	} {
 		if code, body := api(t, c.method, base+repoURLPath+c.path, admin, c.body); code != http.StatusServiceUnavailable {
 			t.Errorf("%s %s without a forge = %d %s, want 503", c.method, c.path, code, body)
 		}
 	}
-	if code, _ := api(t, http.MethodGet, base+repoURLPath+"/release-train", admin, ""); code != http.StatusOK {
-		t.Errorf("GET /release-train without a forge = %d, want 200", code)
+	code, rtBody := api(t, http.MethodGet, base+repoURLPath+"/release-train", admin, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /release-train without a forge = %d %s, want 200", code, rtBody)
+	}
+	var rt struct {
+		Mode            string `json:"mode"`
+		ForgeConfigured bool   `json:"forgeConfigured"`
+	}
+	if err := json.Unmarshal([]byte(rtBody), &rt); err != nil {
+		t.Fatalf("decode GET /release-train: %v (body %q)", err, rtBody)
+	}
+	if rt.Mode != "patch-only" || rt.ForgeConfigured {
+		t.Errorf("GET /release-train = %+v, want mode=patch-only forgeConfigured=false", rt)
 	}
 	if ghRan() {
 		t.Fatal("the server ran gh")

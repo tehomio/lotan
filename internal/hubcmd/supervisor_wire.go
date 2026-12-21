@@ -172,12 +172,12 @@ func supervisorForge(client *hubforge.Client) func(hubstore.Repo) (supervisorfor
 	}
 }
 
-// supervisorHost builds the server-hosted flow host: the Vault renewal flow
-// and the release-train watcher the config enables (with forgeClient, the
-// flows' supervisor forge is that pure-Go client; without it, an explicit
-// unconfigured error), delivering wakes to the
-// connected supervisors through sink. A watcher-driven release-train change
-// publishes its SSE updates through changes.
+// supervisorHost builds the server-hosted flow host: the Vault renewal flow,
+// the release-train watcher and the held-PR branch syncer the config enables
+// (with forgeClient, the flows' supervisor forge is that pure-Go client;
+// without it, an explicit unconfigured error), delivering wakes to the
+// connected supervisors through sink. Watcher- and syncer-driven release-train
+// changes publish their SSE updates through changes.
 func supervisorHost(c SupervisorConfig, forgeClient *hubforge.Client, st hubstore.Store, mirrors *hubcloseout.Mirrors, sink hubsupervisor.WakeSink, changes *hubserver.Registry, log *slog.Logger) (*hubsupervisor.Host, error) {
 	sup := config.DefaultSupervisor()
 	if c.VaultRenewInterval > 0 {
@@ -200,15 +200,26 @@ func supervisorHost(c SupervisorConfig, forgeClient *hubforge.Client, st hubstor
 	}
 	if c.ReleaseWatch {
 		o.Watcher = &hubsupervisor.ReleaseTrainWatcher{
-			Store: st, Tags: mirrorReleaseTags{mirrors: mirrors, synthesize: forgeClient != nil},
-			// An automatic patch-only transition changes the train and may
-			// resolve its approvals; the console must see both.
+			Store: st,
+			Tags:  mirrorReleaseTags{mirrors: mirrors, synthesize: forgeClient != nil},
+			Audit: st,
 			OnChange: func(hubRepoID string) {
 				changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
-				changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
 			},
 		}
 		o.WatchInterval = c.ReleaseWatchInterval
+	}
+	if forgeClient != nil && c.SyncHeldPRs {
+		o.BranchSync = &hubsupervisor.BranchSyncer{
+			Store: st,
+			Forge: forgeClient.PullRequests(),
+			Deps:  c.Dependencies,
+			OnChange: func(hubRepoID string) {
+				changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
+			},
+			Log: log,
+		}
+		o.BranchSyncInterval = c.SyncInterval
 	}
 	return hubsupervisor.New(o)
 }

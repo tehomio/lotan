@@ -1,6 +1,12 @@
 package hubcmd
 
-import "testing"
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/releasetrain"
+)
 
 // TestParseSupervisorConfigRefusesInvalidDocuments covers the rules hubcmd
 // owns, plus one representative delegation per validator it calls
@@ -8,14 +14,19 @@ import "testing"
 // tested in their packages.
 func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 	for name, doc := range map[string]string{
-		"unknown key":                        "[release_train]\nwatch = true\nbogus = 1\n",
-		"unhosted flow":                      "[flows.deploy]\nenabled = true\n",
-		"adapter vault policy without vault": "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
-		"plain http vault":                   "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
-		"forge empty":                        "[forge]\n",
-		"forge token file and env":           "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
-		"forge bad timeout":                  "[forge]\ntoken_env = \"GH_TOKEN\"\ntimeout = \"-1s\"\n",
-		"relative adapter argv0":             "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
+		"unknown key":                           "[release_train]\nwatch = true\nbogus = 1\n",
+		"unhosted flow":                         "[flows.deploy]\nenabled = true\n",
+		"adapter vault policy without vault":    "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
+		"plain http vault":                      "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
+		"forge empty":                           "[forge]\n",
+		"forge token file and env":              "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
+		"forge bad timeout":                     "[forge]\ntoken_env = \"GH_TOKEN\"\ntimeout = \"-1s\"\n",
+		"relative adapter argv0":                "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
+		"release_train non-positive sync":       "[release_train]\nsync_interval = \"0s\"\n",
+		"release_train bad sync duration":       "[release_train]\nsync_interval = \"not-a-duration\"\n",
+		"dependencies empty author":             "[dependencies]\nauthors = [\"\"]\n",
+		"dependencies author with whitespace":   "[dependencies]\nauthors = [\"bad bot\"]\n",
+		"dependencies label leading whitespace": "[dependencies]\nlabels = [\" deps\"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSupervisorConfig(doc); err == nil {
@@ -90,6 +101,72 @@ func TestParseSupervisorConfigBuildsTheServerForgeInEachCredentialMode(t *testin
 		cfg, err := ParseSupervisorConfig("[release_train]\nwatch = false\n")
 		if err != nil || cfg.Forge != nil {
 			t.Fatalf("Forge = %v, %v; want none", cfg.Forge, err)
+		}
+	})
+}
+
+func TestParseSupervisorConfigReleaseTrainSyncAndDependencies(t *testing.T) {
+	defAuthors := releasetrain.DefaultDepMatcher().Authors
+
+	t.Run("defaults match DefaultSupervisorConfig", func(t *testing.T) {
+		def := DefaultSupervisorConfig()
+		cfg, err := ParseSupervisorConfig("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !def.SyncHeldPRs || !cfg.SyncHeldPRs {
+			t.Fatalf("SyncHeldPRs = default %v, parsed %v; want both true", def.SyncHeldPRs, cfg.SyncHeldPRs)
+		}
+		if def.SyncInterval != DefaultBranchSyncInterval || cfg.SyncInterval != DefaultBranchSyncInterval {
+			t.Fatalf("SyncInterval = default %v, parsed %v; want %v", def.SyncInterval, cfg.SyncInterval, DefaultBranchSyncInterval)
+		}
+		if !slices.Equal(def.Dependencies.Authors, defAuthors) || !slices.Equal(cfg.Dependencies.Authors, defAuthors) {
+			t.Fatalf("Dependencies.Authors = default %v, parsed %v; want %v", def.Dependencies.Authors, cfg.Dependencies.Authors, defAuthors)
+		}
+		if len(def.Dependencies.Labels) != 0 || len(cfg.Dependencies.Labels) != 0 {
+			t.Fatalf("Dependencies.Labels = default %v, parsed %v; want empty", def.Dependencies.Labels, cfg.Dependencies.Labels)
+		}
+	})
+
+	t.Run("explicit sync settings", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[release_train]\nsync_held_prs = false\nsync_interval = \"2m\"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SyncHeldPRs {
+			t.Fatal("SyncHeldPRs = true, want false")
+		}
+		if cfg.SyncInterval != 2*time.Minute {
+			t.Fatalf("SyncInterval = %v, want 2m", cfg.SyncInterval)
+		}
+	})
+
+	t.Run("labels only keeps default authors", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[dependencies]\nlabels = [\"dependencies\"]\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cfg.Dependencies.Authors, defAuthors) {
+			t.Fatalf("Authors = %v, want defaults %v", cfg.Dependencies.Authors, defAuthors)
+		}
+		if !slices.Equal(cfg.Dependencies.Labels, []string{"dependencies"}) {
+			t.Fatalf("Labels = %v, want [dependencies]", cfg.Dependencies.Labels)
+		}
+	})
+
+	t.Run("empty authors disables default author matching", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[dependencies]\nauthors = []\nlabels = [\"deps\"]\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Dependencies.Authors) != 0 {
+			t.Fatalf("Authors = %v, want empty", cfg.Dependencies.Authors)
+		}
+		if cfg.Dependencies.Matches("renovate[bot]", nil) {
+			t.Fatal("Matches(renovate[bot]) = true with authors = []")
+		}
+		if !cfg.Dependencies.Matches("someone", []string{"Deps"}) {
+			t.Fatal("Matches(label Deps) = false, want true")
 		}
 	})
 }
