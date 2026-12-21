@@ -144,7 +144,8 @@ in `~/.lotan/config.toml`, not in `repos/<key>/config.toml`. Without `--yes` it 
 
 Setup also probes the host for a sandbox. When a backend is available, init
 writes `[worker.sandbox] backend = "auto"` to `repos/<key>/config.toml` if the
-key is unset. When none is available, it leaves `backend` unset and prints a
+key is unset (and on Linux, when both `bwrap` and `pasta` are detected, also
+writes `network = "isolated"` if `network` is unset). When none is available, it leaves `backend` unset and prints a
 warning that workers run unconfined until you install one. Re-running init
 does not change an existing value. The output and JSON carry `sandbox_backend`
 and `sandbox_warning`. See [OS sandboxing](#os-sandboxing).
@@ -491,7 +492,8 @@ table is in [OS sandbox](./scheduler-configuration-zellij-1.md#os-sandbox-worker
 # ~/.lotan/repos/<key>/config.toml
 [worker.sandbox]
 backend = "auto"          # none (default) | auto | sandbox-exec | bwrap | command
-network = "none"          # full (default) | none | proxy-only
+network = "none"          # full (default) | isolated | none | proxy-only
+allow_host_ports = []     # local-only TCP ports (1..65535) forwarded into network = "isolated"
 proxy = "http://proxy.corp.example:3128"   # upstream for network = "proxy-only"
 extra_rw_paths = ["~/shared-assets"]    # a directory outside ~/.lotan the agent writes (stealth tracker/OpenSpec roots are exposed automatically)
 allow_credential_paths = []                # masked credentials to re-expose read-only
@@ -502,6 +504,16 @@ allow_credential_paths = []                # masked credentials to re-expose rea
   the temp dir and `extra_rw_paths`. It denies `~/.shachar` and `~/.lotan` by
   default, keeping only the run's own directories, and masks credentials,
   history and other harnesses' auth.
+- `network = "isolated"` uses `pasta` + `bwrap` on Linux with automatic
+  loopback DNS forwarding whenever host `/etc/resolv.conf` names a loopback
+  nameserver (IPv4 or IPv6, e.g. `systemd-resolved` at `127.0.0.53`,
+  `127.0.0.1`, `::1`); macOS `sandbox-exec` fails
+  closed. `allow_host_ports` (local-only, TCP `1..65535`, default `[]`) forwards
+  specific host-loopback ports into the isolated namespace, and is refused in a
+  committed `.agents/lotan.toml` or if targeting the local `lotan-server` port.
+  A loopback `[tracker] server_port` (`shape = "server"` with loopback
+  `server_host`) is forwarded automatically unless it matches the local
+  `lotan-server` port.
 - `network = "proxy-only"` works on both backends. The agent reaches only a
   local relay to the upstream `proxy`, or `HTTPS_PROXY`/`HTTP_PROXY` when
   `proxy` is unset. It fails closed without an upstream, or when the upstream

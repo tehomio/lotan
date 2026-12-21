@@ -12,7 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +22,10 @@ import (
 )
 
 // liveGetSubcommand is the test binary's in-sandbox HTTP client (see TestMain).
-const liveGetSubcommand = "_sandbox-test-get"
+const (
+	liveGetSubcommand      = "_sandbox-test-get"
+	liveIsolatedSubcommand = "_sandbox-test-isolated"
+)
 
 // TestMain lets the test binary stand in for the shachar binary inside a live
 // sandbox: as the proxy bridge the bwrap backend re-executes, and as a small
@@ -32,6 +37,8 @@ func TestMain(m *testing.M) {
 			os.Exit(liveBridge(os.Args[2:]))
 		case liveGetSubcommand:
 			os.Exit(liveGet(os.Args[2:]))
+		case liveIsolatedSubcommand:
+			os.Exit(liveIsolated(os.Args[2:]))
 		}
 	}
 	os.Exit(m.Run())
@@ -95,6 +102,52 @@ func liveGet(args []string) int {
 	}
 	fmt.Printf("proxied=%s direct=%v no_proxy=%q userinfo=%q\n",
 		proxied, directOK, os.Getenv("NO_PROXY")+os.Getenv("no_proxy"), os.Getenv(ProxyUserinfoEnv))
+	return 0
+}
+
+// liveIsolated binds 127.0.0.1:<bindPort>, signals <readyFile>, waits for
+// <goFile> so a peer runner holds the same port simultaneously, then probes
+// <blockedAddr> and <allowedAddr>.
+func liveIsolated(args []string) int {
+	if len(args) != 5 {
+		fmt.Fprintln(os.Stderr, "usage: <bindPort> <readyFile> <goFile> <blockedAddr> <allowedAddr>")
+		return 2
+	}
+	bindPort, readyFile, goFile, blockedAddr, allowedAddr := args[0], args[1], args[2], args[3], args[4]
+	ln, err := net.Listen("tcp", "127.0.0.1:"+bindPort)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bind 127.0.0.1:%s: %v\n", bindPort, err)
+		return 1
+	}
+	defer func() { _ = ln.Close() }()
+	if err := os.WriteFile(readyFile, []byte("ready\n"), 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "write ready: %v\n", err)
+		return 1
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(goFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			fmt.Fprintln(os.Stderr, "timed out waiting for peer barrier")
+			return 1
+		}
+		<-tick.C
+	}
+	dialOK := func(addr string, timeout time.Duration) bool {
+		c, err := net.DialTimeout("tcp", addr, timeout)
+		if err != nil {
+			return false
+		}
+		_ = c.Close()
+		return true
+	}
+	blockedOK := dialOK(blockedAddr, 500*time.Millisecond)
+	allowedOK := dialOK(allowedAddr, 2*time.Second)
+	fmt.Printf("bound=true blocked=%v allowed=%v\n", blockedOK, allowedOK)
 	return 0
 }
 
@@ -281,5 +334,154 @@ func TestSandboxLiveProxyOnlyReachesOnlyTheUpstream(t *testing.T) {
 	}
 	if got := fp.auths(); len(got) != 1 || got[0] != basicAuth("u", "pw") {
 		t.Errorf("upstream saw Proxy-Authorization %v", got)
+	}
+}
+
+func listenLowLoopback(t *testing.T) (net.Listener, int) {
+	t.Helper()
+	for port := 24000; port < 25000; port++ {
+		ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err == nil {
+			t.Cleanup(func() { _ = ln.Close() })
+			return ln, port
+		}
+	}
+	t.Skip("no free loopback port below 32768")
+	return nil, 0
+}
+
+func TestSandboxLiveIsolatedNetworkNamespace(t *testing.T) {
+	w := liveSandbox(t)
+	if w.Name() != BackendBwrap {
+		t.Skip("network = isolated requires Linux bwrap + pasta")
+	}
+	host := DefaultHost()
+	tmpDir := t.TempDir()
+	host.TempDir = tmpDir
+	if err := ValidateHost(config.Sandbox{Backend: BackendBwrap, Network: NetworkIsolated}, "", "", nil, t.TempDir(), host); err != nil {
+		t.Skipf("pasta not available: %v", err)
+	}
+	pastaBin, _ := host.LookPath("pasta")
+	bwrapBin, _ := host.LookPath("bwrap")
+	probe := exec.Command(pastaBin, "--quiet", "--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--no-map-gw", //nolint:gosec // fixed probe
+		"--", bwrapBin, "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
+		"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--", "true")
+	if out, err := probe.CombinedOutput(); err != nil {
+		t.Skipf("pasta + bwrap cannot run here: %v: %s", err, out)
+	}
+	isoWrapper, err := Select(config.Sandbox{Backend: BackendBwrap, Network: NetworkIsolated}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedLn, blockedPort := listenLowLoopback(t)
+	allowedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = allowedLn.Close() }()
+	allowedPort := allowedLn.Addr().(*net.TCPAddr).Port
+
+	// Accept and immediately close connections on both host listeners so dials
+	// complete cleanly without hanging.
+	acceptDrain := func(ln net.Listener) {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}
+	go acceptDrain(blockedLn)
+	go acceptDrain(allowedLn)
+
+	syncDir := t.TempDir()
+	ready1 := filepath.Join(syncDir, "ready1")
+	ready2 := filepath.Join(syncDir, "ready2")
+	goFile := filepath.Join(syncDir, "go")
+	sharedPort := "24173"
+	if blockedPort == 24173 {
+		sharedPort = "24174"
+	}
+
+	makeSpec := func(allow []int) Spec {
+		return Spec{
+			WorktreeDir:    t.TempDir(),
+			HomeDir:        t.TempDir(),
+			Network:        NetworkIsolated,
+			AllowHostPorts: allow,
+			ExtraRO:        []string{filepath.Dir(exe)},
+			ExtraRW:        []string{syncDir},
+		}
+	}
+	res1, err := isoWrapper.Wrap([]string{exe, liveIsolatedSubcommand, sharedPort, ready1, goFile, blockedLn.Addr().String(), allowedLn.Addr().String()}, makeSpec([]int{allowedPort}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res1.Cleanup()
+	res2, err := isoWrapper.Wrap([]string{exe, liveIsolatedSubcommand, sharedPort, ready2, goFile, blockedLn.Addr().String(), allowedLn.Addr().String()}, makeSpec(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res2.Cleanup()
+
+	var (
+		wg         sync.WaitGroup
+		out1, out2 []byte
+		err1, err2 error
+	)
+	runCmd := func(res WrapResult, out *[]byte, runErr *error) {
+		defer wg.Done()
+		cmd := exec.Command(res.Argv[0], res.Argv[1:]...) //nolint:gosec // wrapped test argv
+		*out, *runErr = cmd.CombinedOutput()
+	}
+	wg.Add(2)
+	go runCmd(res1, &out1, &err1)
+	go runCmd(res2, &out2, &err2)
+
+	// Wait until both runners hold the same loopback port simultaneously.
+	deadline := time.Now().Add(15 * time.Second)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		_, r1 := os.Stat(ready1)
+		_, r2 := os.Stat(ready2)
+		if r1 == nil && r2 == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = os.WriteFile(goFile, []byte("go\n"), 0o600)
+			wg.Wait()
+			t.Fatalf("timed out waiting for concurrent isolated binds (err1=%v out1=%s; err2=%v out2=%s)", err1, out1, err2, out2)
+		}
+		<-tick.C
+	}
+	if err := os.WriteFile(goFile, []byte("go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+
+	if err1 != nil {
+		t.Fatalf("runner 1 failed: %v\n%s", err1, out1)
+	}
+	if err2 != nil {
+		t.Fatalf("runner 2 failed: %v\n%s", err2, out2)
+	}
+	if got := strings.TrimSpace(string(out1)); got != "bound=true blocked=false allowed=true" {
+		t.Errorf("runner 1 (allow=%d) reported %q, want bound=true blocked=false allowed=true", allowedPort, got)
+	}
+	if got := strings.TrimSpace(string(out2)); got != "bound=true blocked=false allowed=false" {
+		t.Errorf("runner 2 (allow=none) reported %q, want bound=true blocked=false allowed=false", got)
+	}
+
+	res1.Cleanup()
+	res2.Cleanup()
+	if left, _ := filepath.Glob(filepath.Join(tmpDir, "lotan-resolv-*.conf")); len(left) != 0 {
+		t.Errorf("temp resolv.conf left behind after Cleanup: %v", left)
 	}
 }

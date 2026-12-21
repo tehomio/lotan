@@ -196,3 +196,67 @@ func TestInstallStealthLeavesTheSandboxUnsetWithAWarningWhenTheHostHasNone(t *te
 		t.Fatalf("backend = %q", backend)
 	}
 }
+
+func readSandboxNetwork(t *testing.T, roots assetroots.Roots) (backend, network, data string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(roots.RepoHomeDir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Worker struct {
+			Sandbox struct{ Backend, Network string }
+		}
+	}
+	if _, err := toml.Decode(string(raw), &got); err != nil {
+		t.Fatalf("config %q: %v", raw, err)
+	}
+	return got.Worker.Sandbox.Backend, got.Worker.Sandbox.Network, string(raw)
+}
+
+// TestInstallStealthIsolatesTheNetworkWhenBwrapAndPastaArePresent: network =
+// "isolated" is written beside backend = "auto" — in one [worker.sandbox]
+// table, whether the table is new, header-only at EOF without a newline, or
+// already holds keys — only on Linux with both bwrap and pasta, and never over
+// an explicit backend = "none" or an operator's network.
+func TestInstallStealthIsolatesTheNetworkWhenBwrapAndPastaArePresent(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		host                         sandbox.Host
+		config                       string
+		wantBackend, wantNetwork     string
+		reportBackend, reportNetwork string
+		wantHeaders                  int
+	}{
+		{"new table", sandboxHost("linux", "bwrap", "pasta"), "", "auto", "isolated", "auto", "isolated", 1},
+		{"header at EOF without newline", sandboxHost("linux", "bwrap", "pasta"), "[repo]\nmode = \"stealth\"\n[tracker]\nshape = \"local\"\n[worker.sandbox]", "auto", "isolated", "auto", "isolated", 1},
+		{"header with CRLF", sandboxHost("linux", "bwrap", "pasta"), "[worker.sandbox]\r\n", "auto", "isolated", "auto", "isolated", 1},
+		{"operator network kept", sandboxHost("linux", "bwrap", "pasta"), "[worker.sandbox]\nnetwork = \"full\"\n", "auto", "full", "auto", "full", 1},
+		{"explicit none opts out", sandboxHost("linux", "bwrap", "pasta"), "[worker.sandbox]\nbackend = \"none\"\n", "none", "", "none", "", 1},
+		{"no pasta", sandboxHost("linux", "bwrap"), "", "auto", "", "auto", "", 1},
+		{"macOS", sandboxHost("darwin", "sandbox-exec", "pasta"), "", "auto", "", "auto", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			roots := stealthRoots(t)
+			if tc.config != "" {
+				if err := os.MkdirAll(roots.RepoHomeDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(roots.RepoHomeDir, "config.toml"), []byte(tc.config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rep, err := install.InstallStealth(install.StealthOptions{Roots: roots, Runner: &install.FakeBDInit{}, SandboxHost: tc.host})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.SandboxBackend != tc.reportBackend || rep.SandboxNetwork != tc.reportNetwork {
+				t.Fatalf("report backend=%q network=%q, want %q/%q", rep.SandboxBackend, rep.SandboxNetwork, tc.reportBackend, tc.reportNetwork)
+			}
+			backend, network, data := readSandboxNetwork(t, roots)
+			if backend != tc.wantBackend || network != tc.wantNetwork || strings.Count(data, "[worker.sandbox]") != tc.wantHeaders {
+				t.Fatalf("config = %q (backend %q, network %q)", data, backend, network)
+			}
+		})
+	}
+}
