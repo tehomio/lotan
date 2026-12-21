@@ -82,6 +82,7 @@ func TestManagerInspectIsReadOnlyAndGCExecutesTieredOrder(t *testing.T) {
 		HomeDir:  home,
 		Env:      func(string) string { return "" },
 		Clock:    func() time.Time { return now },
+		Runner:   &fakeCmdRunner{},
 		StatFS: func(path string) (MountInfo, error) {
 			return MountInfo{
 				Path:           path,

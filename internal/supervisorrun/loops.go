@@ -241,7 +241,9 @@ func (t TmpFS) UsedPercent(ctx context.Context) (float64, error) {
 	return disk.TmpFS{Root: t.Root, LockPath: t.LockPath}.UsedPercent(ctx)
 }
 
-// Prune implements TmpCleaner.
+// Prune implements TmpCleaner. It uses a non-blocking host lock so a periodic
+// supervisor pass skips cleanly (0, nil) when another disk GC holds the lock.
 func (t TmpFS) Prune(ctx context.Context, cutoff time.Time) (int, error) {
-	return disk.TmpFS{Root: t.Root, LockPath: t.LockPath}.Prune(ctx, cutoff)
+	rep, err := disk.TmpFS{Root: t.Root, LockPath: t.LockPath}.PruneDetailed(ctx, cutoff, false, false)
+	return rep.ItemsRemoved, err
 }

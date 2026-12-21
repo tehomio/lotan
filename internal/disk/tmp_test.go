@@ -115,3 +115,65 @@ func TestTmpFSNonBlockingLockBusySkips(t *testing.T) {
 		t.Errorf("rep = %+v, want skipped lock busy", rep)
 	}
 }
+
+func TestTmpFSPrunePreservesHardLinkedExternalFileMode(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "tmp")
+	external := filepath.Join(base, "venv")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(external, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	old := now.Add(-5 * time.Hour)
+	cutoff := now.Add(-2 * time.Hour)
+
+	extBin := filepath.Join(external, "tool")
+	if err := os.WriteFile(extBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(extBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	deadDir := filepath.Join(root, "lotan-hardlink")
+	subDir := filepath.Join(deadDir, "ro-sub")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(subDir, "tool")
+	if err := os.Link(extBin, linked); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{linked, subDir, deadDir} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Make the subdirectory read-only to exercise chmodWritable during removal.
+	if err := os.Chmod(subDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(subDir, 0o700) })
+
+	removed, err := (TmpFS{Root: root}).Prune(context.Background(), cutoff)
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("Prune removed = %d, want 1", removed)
+	}
+	if _, err := os.Lstat(deadDir); !os.IsNotExist(err) {
+		t.Fatalf("deadDir still exists, err=%v", err)
+	}
+	info, err := os.Stat(extBin)
+	if err != nil {
+		t.Fatalf("stat external hard-linked file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Errorf("external hard-linked file mode = %04o, want 0755", got)
+	}
+}

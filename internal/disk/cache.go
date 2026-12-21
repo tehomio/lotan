@@ -105,7 +105,8 @@ func ResolveCachePaths(homeDir string, env func(string) string) CachePaths {
 		env = os.Getenv
 	}
 	pick := func(key, rel string) string {
-		if v := strings.TrimSpace(env(key)); v != "" {
+		v := strings.TrimSpace(env(key))
+		if v != "" && filepath.IsAbs(v) && (key != "GOCACHE" || !strings.EqualFold(v, "off")) {
 			return filepath.Clean(v)
 		}
 		if homeDir == "" {
@@ -798,12 +799,7 @@ func removeCandidate(c trimCandidate) error {
 		chmodWritable(c.path)
 		return os.RemoveAll(c.path)
 	}
-	err := os.Remove(c.path)
-	if err != nil && errors.Is(err, fs.ErrPermission) {
-		_ = os.Chmod(c.path, 0o600)
-		err = os.Remove(c.path)
-	}
-	return err
+	return os.Remove(c.path)
 }
 
 func isHexShard(name string) bool {
@@ -908,18 +904,19 @@ func subtreeStats(ctx context.Context, path string) (int64, time.Time, bool) {
 	return total, maxMod, true
 }
 
-// chmodWritable adds owner write/exec bits on directories and owner write bits
-// on files inside root so read-only build/cache files can be removed.
+// chmodWritable adds owner read/write/exec bits on directories inside root so
+// read-only build/cache trees can be removed without touching non-directory
+// file modes (which would corrupt hard-linked files outside the tree).
 func chmodWritable(root string) {
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.Type()&fs.ModeSymlink != 0 {
+		if err != nil || d.Type()&fs.ModeSymlink != 0 || !d.IsDir() {
 			return nil
 		}
-		if d.IsDir() {
-			_ = os.Chmod(p, 0o700)
-		} else {
-			_ = os.Chmod(p, 0o600)
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return nil
 		}
+		_ = os.Chmod(p, info.Mode().Perm()|0o700)
 		return nil
 	})
 }

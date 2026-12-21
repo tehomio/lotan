@@ -24,7 +24,9 @@ func statfsPlatform(path string) (MountInfo, error) {
 		return MountInfo{}, err
 	}
 	var bsize uint64
-	if fs.Bsize > 0 {
+	if fs.Frsize > 0 {
+		bsize = uint64(fs.Frsize)
+	} else if fs.Bsize > 0 {
 		bsize = uint64(fs.Bsize)
 	}
 	return MountInfo{

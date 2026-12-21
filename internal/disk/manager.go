@@ -189,7 +189,11 @@ func (m *Manager) GC(ctx context.Context, opts GCOptions) (GCReport, error) {
 	}
 
 	if opts.Apply {
-		unlock, lockErr := AcquireLock(ctx, HostLockPath(m.homeDir()), true)
+		home := m.homeDir()
+		if home == "" {
+			return GCReport{}, errors.New("disk: cannot acquire host gc lock: home directory unknown")
+		}
+		unlock, lockErr := AcquireLock(ctx, HostLockPath(home), true)
 		if lockErr != nil {
 			return GCReport{}, lockErr
 		}
@@ -279,7 +283,11 @@ func (m *Manager) CheckAndReclaim(ctx context.Context) (ReclaimResult, error) {
 	}
 
 	emergency := tier == "hard"
-	unlock, lockErr := AcquireLock(ctx, HostLockPath(m.homeDir()), emergency)
+	home := m.homeDir()
+	if home == "" {
+		return ReclaimResult{}, errors.New("disk: cannot acquire host gc lock: home directory unknown")
+	}
+	unlock, lockErr := AcquireLock(ctx, HostLockPath(home), emergency)
 	if errors.Is(lockErr, ErrLockBusy) {
 		nextState := m.buildNextState(prev, mountsBefore, before, now, false, 0, "")
 		if err := SaveState(m.cfg.StateDir, nextState); err != nil {

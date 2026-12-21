@@ -76,11 +76,33 @@ func TestTrimGoCache75PercentWatermarkPreservesBookkeeping(t *testing.T) {
 		writeSizedFile(t, filepath.Join(shard, "entry"), 1000, now.Add(-time.Duration(10-i)*time.Hour))
 	}
 
-	// Dry-run plans without deleting.
-	dryRep, err := trimShardCache(context.Background(), CategoryGoCache, root, 10000, 0, true, now)
-	if err != nil {
-		t.Fatalf("dry-run trimShardCache: %v", err)
+	cfg := config.DefaultDisk()
+	cfg.CacheMaxAgeDays = 0
+	cfg.GoCacheMaxGiB = 10000.0 / float64(GiB)
+
+	findGoReport := func(t *testing.T, reps []CategoryReport) CategoryReport {
+		t.Helper()
+		for _, r := range reps {
+			if r.Category == CategoryGoCache {
+				return r
+			}
+		}
+		t.Fatalf("missing %s report in %+v", CategoryGoCache, reps)
+		return CategoryReport{}
 	}
+
+	// Dry-run plans without deleting.
+	dryReps, err := TrimCaches(context.Background(), CacheOptions{
+		Paths:  CachePaths{GoCache: root},
+		Disk:   cfg,
+		DryRun: true,
+		Now:    now,
+		Runner: &fakeCmdRunner{},
+	})
+	if err != nil {
+		t.Fatalf("dry-run TrimCaches: %v", err)
+	}
+	dryRep := findGoReport(t, dryReps)
 	if dryRep.ItemsRemoved != 4 || dryRep.ReclaimedBytes != 4000 {
 		t.Fatalf("dry-run = items:%d bytes:%d, want 4 and 4000", dryRep.ItemsRemoved, dryRep.ReclaimedBytes)
 	}
@@ -89,10 +111,17 @@ func TestTrimGoCache75PercentWatermarkPreservesBookkeeping(t *testing.T) {
 	}
 
 	// Apply evicts oldest 4 shard files and preserves bookkeeping + newest 6.
-	rep, err := trimShardCache(context.Background(), CategoryGoCache, root, 10000, 0, false, now)
+	reps, err := TrimCaches(context.Background(), CacheOptions{
+		Paths:  CachePaths{GoCache: root},
+		Disk:   cfg,
+		DryRun: false,
+		Now:    now,
+		Runner: &fakeCmdRunner{},
+	})
 	if err != nil {
-		t.Fatalf("apply trimShardCache: %v", err)
+		t.Fatalf("apply TrimCaches: %v", err)
 	}
+	rep := findGoReport(t, reps)
 	if rep.ItemsRemoved != 4 || rep.ReclaimedBytes != 4000 {
 		t.Fatalf("apply = items:%d bytes:%d, want 4 and 4000", rep.ItemsRemoved, rep.ReclaimedBytes)
 	}
