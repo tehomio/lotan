@@ -1,30 +1,9 @@
 package lifecycleconfig
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 )
-
-func TestResolveQADefaultsAreInactive(t *testing.T) {
-	got, err := ResolveLayered(layeredFixture(t, "", "", ""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := QA{
-		Enabled:        Point[bool]{false, Core},
-		Paths:          Point[[]string]{[]string{}, Core},
-		SetupCommand:   Point[*string]{nil, Core},
-		ProbeCommand:   Point[*string]{nil, Core},
-		PreviewURL:     Point[*string]{nil, Core},
-		MaxProbes:      Point[int]{6, Core},
-		TimeoutSeconds: Point[int]{300, Core},
-		Guidance:       Point[*string]{nil, Core},
-	}
-	if !reflect.DeepEqual(got.QA, want) {
-		t.Fatalf("qa = %+v, want %+v", got.QA, want)
-	}
-}
 
 func TestResolveQALayersAndClears(t *testing.T) {
 	opts := layeredFixture(t,

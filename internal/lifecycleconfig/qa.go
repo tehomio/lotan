@@ -27,8 +27,8 @@ var qaRule = object(map[string]rule{
 	// An empty string clears a lower layer's value for every optional string.
 	"enabled":         boolValue,
 	"paths":           list(uxPath),
-	"setup_command":   optionalRule(singleLine),
-	"probe_command":   optionalRule(singleLine),
+	"setup_command":   singleLine,
+	"probe_command":   singleLine,
 	"preview_url":     optionalRule(previewURL),
 	"max_probes":      intRange(1, 20),
 	"timeout_seconds": intRange(30, 1800),
