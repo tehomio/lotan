@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/payload"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
@@ -1100,4 +1101,36 @@ func TestVerifyRootOpenErrorIsReturned(t *testing.T) {
 	denyAccess(t, tg.Path(root), 0o755)
 	r, err := Verify(tg, entries)
 	wantPermissionError(t, r, err, tg.Path(root))
+}
+
+func TestVerifyUserScopeGeminiSupervisorWrappersAndStray(t *testing.T) {
+	h := testHarnessDirs(t)
+	tg := Target{Scope: ScopeUser, Root: h.Home, Harness: h}
+	entries, err := ExpectedEntries(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installAll(t, tg, entries)
+
+	supPath := filepath.Join(h.Gemini, "plugins", "lotan", "skills", "lotan-supervisor", "SKILL.md")
+	body, err := os.ReadFile(supPath)
+	if err != nil {
+		t.Fatalf("installed supervisor wrapper missing at %s: %v", supPath, err)
+	}
+	if !bytes.Contains(body, []byte(adapters.GeneratedMarker)) || !bytes.Contains(body, []byte("`~/.lotan/skills/lotan-supervisor.md`")) {
+		t.Fatalf("installed supervisor wrapper lacks marker or user-scope pointer:\n%s", body)
+	}
+	if r := mustVerify(t, tg, entries); !r.Clean() {
+		t.Fatalf("clean user install not clean: %+v", r.Counts())
+	}
+
+	stray := adapters.UserGeminiSkillWrapperPath("lotan-supervisor-removed")
+	writeAt(t, tg.Path(stray), []byte(adapters.GeneratedMarker+"\n"))
+	r := mustVerify(t, tg, entries)
+	if got, want := r.Counts(), (Counts{Matches: len(entries), Unexpected: 1}); got != want {
+		t.Fatalf("counts = %+v, want %+v", got, want)
+	}
+	if a := find(t, r, stray); a.State != Unexpected || a.Detail != "" {
+		t.Fatalf("stray asset = %+v, want plain unexpected", a)
+	}
 }
