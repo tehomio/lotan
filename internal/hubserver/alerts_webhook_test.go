@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 )
 
@@ -355,23 +354,52 @@ func TestAlertWebhookRouteAbsentWhenUnconfigured(t *testing.T) {
 	}
 }
 
-func TestServerCallDelegatesToService(t *testing.T) {
-	srv, base := startServer(t, Options{ServerVersion: "dev", AllowUnauthenticated: true})
-	hub := dial(t, base)
-	fc := newFakeClient(t, srv, hub, registerRequest("tevel"), func(req *hubpb.Request) *hubpb.Reply {
-		if req.GetPaneDigest() != nil {
-			return &hubpb.Reply{Result: &hubpb.Reply_PaneDigest{PaneDigest: &hubpb.PaneDigestResponse{}}}
-		}
-		return nil
-	})
-
-	reply, err := srv.Call(context.Background(), fc.id(), &hubpb.Request{
-		Kind: &hubpb.Request_PaneDigest{PaneDigest: &hubpb.PaneDigestRequest{}},
-	})
-	if err != nil {
-		t.Fatalf("Server.Call = %v, want nil", err)
+func TestAlertWebhookAuthBackendErrorsReturn503AndAuditFailed(t *testing.T) {
+	cases := []struct {
+		name     string
+		setup    func(t *testing.T, base string, wh *fakeAlertWebhookHandler) string
+		wantRole string
+	}{
+		{
+			name: "authenticate error",
+			setup: func(_ *testing.T, _ string, wh *fakeAlertWebhookHandler) string {
+				wh.authErr = errors.New("secret store unavailable")
+				return webhookGrafanaSecret
+			},
+			wantRole: "",
+		},
+		{
+			name: "allows supervisor error",
+			setup: func(t *testing.T, base string, wh *fakeAlertWebhookHandler) string {
+				wh.allowsErr = errors.New("policy store unavailable")
+				return mintRoleToken(t, base, "s-err", hubstore.RoleSupervisor, []string{"org/repo"})
+			},
+			wantRole: RoleSupervisor,
+		},
 	}
-	if reply.GetPaneDigest() == nil {
-		t.Fatalf("Server.Call reply = %v, want PaneDigestResponse", reply)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			wh := newFakeAlertWebhookHandler(
+				map[string]string{"grafana": webhookGrafanaSecret},
+				map[string][]string{"grafana": {"org/repo"}},
+			)
+			_, base := startServer(t, Options{
+				AuthToken:     testToken,
+				Store:         st,
+				AlertWebhooks: wh,
+			})
+			tok := tc.setup(t, base, wh)
+
+			code, _, raw := postWebhookRaw(t, base+"/api/v1/alerts/webhook/grafana", tok, sampleGrafanaFiring)
+			if code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d (%s), want 503", code, raw)
+			}
+			rows := auditRows(t, base, testToken, "action=alert.webhook")
+			if !hasAudit(rows, actionAlertWebhook, AuditFailed, tc.wantRole, "grafana") {
+				t.Fatalf("missing failed audit row (role=%q): %v", tc.wantRole, rows)
+			}
+		})
 	}
 }

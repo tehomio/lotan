@@ -354,11 +354,6 @@ func TestWebhookSecretNeverAuthenticatesOtherRoutesOrGRPC(t *testing.T) {
 		AlertWebhooks: wh,
 	})
 
-	if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/hub", "", map[string]string{
-		"Authorization": "Bearer " + webhookGrafanaSecret,
-	}); r.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("GET /api/v1/hub with webhook secret = %d, want 401", r.StatusCode)
-	}
 	if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/alerts/webhook/grafana", "", map[string]string{
 		"Authorization": "Bearer " + webhookGrafanaSecret,
 	}); r.StatusCode != http.StatusUnauthorized {

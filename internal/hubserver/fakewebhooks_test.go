@@ -16,14 +16,13 @@ type webhookDelivery struct {
 
 // fakeAlertWebhookHandler is a thread-safe AlertWebhookHandler for HTTP tests.
 type fakeAlertWebhookHandler struct {
-	mu             sync.Mutex
-	secrets        map[string]string
-	sourceRepos    map[string][]string
-	authErr        error
-	allowsErr      error
-	ingestErr      error
-	ingestResultFn func(source string, msgs []supervisorflows.AlertsFeedMessage) (supervisorflows.AlertsIngestResult, error)
-	deliveries     []webhookDelivery
+	mu          sync.Mutex
+	secrets     map[string]string
+	sourceRepos map[string][]string
+	authErr     error
+	allowsErr   error
+	ingestErr   error
+	deliveries  []webhookDelivery
 }
 
 func newFakeAlertWebhookHandler(secrets map[string]string, sourceRepos map[string][]string) *fakeAlertWebhookHandler {
@@ -72,9 +71,6 @@ func (f *fakeAlertWebhookHandler) Ingest(_ context.Context, source string, msgs 
 	}
 	cloned := slices.Clone(msgs)
 	f.deliveries = append(f.deliveries, webhookDelivery{Source: source, Msgs: cloned})
-	if f.ingestResultFn != nil {
-		return f.ingestResultFn(source, cloned)
-	}
 	wakes := make([]supervisorflows.WakeException, 0, len(cloned))
 	for _, m := range cloned {
 		if m.State == "firing" {
