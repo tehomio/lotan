@@ -3,6 +3,7 @@ package hubserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -222,16 +224,32 @@ func TestPRMergeIsHeldInPatchOnlyUntilAnAdminOpensTheWindow(t *testing.T) {
 	}
 }
 
-func TestReleaseTrainReadsTheForgeOnlyWhenPRsCanBeHeldAndBoundsTheLookup(t *testing.T) {
+func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	seedRepo(t, st)
-	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: actionRepo, Mode: hubstore.ModeAcceptingCapabilities, UpdatedAt: time.Now()}); err != nil {
+
+	// Without a forge, a fresh repo defaults to patch-only with forgeConfigured=false.
+	_, bareBase := startServer(t, Options{AuthToken: testToken, Store: st})
+	if code, body := apiJSON(t, http.MethodGet, bareBase+actionRepoURL+"/release-train", testToken, ""); code != http.StatusOK ||
+		body["mode"] != hubstore.ModePatchOnly || body["forgeConfigured"] != false {
+		t.Fatalf("GET release-train without forge = %d %v, want patch-only with forgeConfigured=false", code, body)
+	}
+
+	syncedAt := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	if err := st.UpsertPRSyncState(ctx, hubstore.PRSyncState{
+		HubRepoID: actionRepo, PRNumber: 7, HeadSHA: "aaa111", BaseSHA: "base00",
+		Status: hubstore.PRSyncConflict, ErrorMessage: "merge conflict", LastAttemptAt: syncedAt, LastSyncedAt: &syncedAt,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
-		{Number: 7, Title: "feat: new capability"},
-		{Number: 8, Title: "fix: crash"},
+		{Number: 7, Title: "feat: new capability", HeadSHA: "aaa111", BaseSHA: "base00", ChecksState: "SUCCESS", Mergeable: "CONFLICTING", MergeStateStatus: "DIRTY"},
+		{Number: 8, Title: "fix: crash", HeadSHA: "bbb222", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 9, Title: "chore(main): release 1.0.0", HeadRef: "release-please--branches--main", HeadSHA: "ccc333", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 10, Title: "chore(main): release 0.14.1", HeadRef: "release-please--branches--main", HeadSHA: "ddd444", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 11, Title: "chore(deps): update foo 1.2.3 -> 2.0.0", Author: "renovate[bot]", HeadSHA: "eee555", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 12, Title: "chore(deps): bump bar from 1.0.0 to 1.0.1", Author: "dependabot[bot]", HeadSHA: "fff666", ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
 	}}
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs})
 	get := func() map[string]any {
@@ -243,23 +261,65 @@ func TestReleaseTrainReadsTheForgeOnlyWhenPRsCanBeHeldAndBoundsTheLookup(t *test
 		return body
 	}
 
-	if body := get(); body["heldPrs"] != nil {
-		t.Fatalf("open window held %v, want none", body["heldPrs"])
+	// Patch-only default: #7 (feat:) and #9 (major Release Please) are held;
+	// #8 (fix:) and #10 (patch Release Please) are allowed; #11 and #12 are deps.
+	body := get()
+	if body["mode"] != hubstore.ModePatchOnly || body["forgeConfigured"] != true {
+		t.Fatalf("GET release-train = %v, want patch-only + forgeConfigured=true", body)
 	}
-	if full, summary := prs.listCalls(); full+summary != 0 {
-		t.Fatalf("forge lists = %d full, %d summary; want none while accepting capabilities", full, summary)
+	held, _ := body["heldPrs"].([]any)
+	deps, _ := body["dependencyPrs"].([]any)
+	if len(held) != 2 || field(t, jsonOf(t, body), "heldPrs", 0, "number") != float64(7) ||
+		field(t, jsonOf(t, body), "heldPrs", 0, "syncStatus") != "conflict" ||
+		field(t, jsonOf(t, body), "heldPrs", 0, "syncError") != "merge conflict" ||
+		field(t, jsonOf(t, body), "heldPrs", 0, "baseSha") != "base00" ||
+		field(t, jsonOf(t, body), "heldPrs", 0, "readyToMerge") != false ||
+		field(t, jsonOf(t, body), "heldPrs", 1, "number") != float64(9) ||
+		field(t, jsonOf(t, body), "heldPrs", 1, "classification") != "release-major" ||
+		field(t, jsonOf(t, body), "heldPrs", 1, "readyToMerge") != true {
+		t.Fatalf("patch-only heldPrs = %v, want #7 (conflict) and #9 (release-major)", body["heldPrs"])
+	}
+	if len(deps) != 2 || field(t, jsonOf(t, body), "dependencyPrs", 0, "number") != float64(11) ||
+		field(t, jsonOf(t, body), "dependencyPrs", 0, "depBumpKind") != "major" ||
+		field(t, jsonOf(t, body), "dependencyPrs", 0, "isDependency") != true ||
+		field(t, jsonOf(t, body), "dependencyPrs", 1, "number") != float64(12) ||
+		field(t, jsonOf(t, body), "dependencyPrs", 1, "depBumpKind") != "patch" {
+		t.Fatalf("dependencyPrs = %v, want #11 (major) and #12 (patch)", body["dependencyPrs"])
+	}
+	if full, summary := prs.listCalls(); full != 1 || summary != 0 {
+		t.Fatalf("forge lists = %d full, %d summary; want one ListOpenPRs call", full, summary)
 	}
 
-	rt := hubstore.ReleaseTrain{HubRepoID: actionRepo, Mode: hubstore.ModePatchOnly, UpdatedAt: time.Now()}
-	if err := st.UpsertReleaseTrain(ctx, rt); err != nil {
+	// In accepting-capabilities, #7 is no longer held, #9 (major Release Please) stays held,
+	// and dependencyPrs are still hydrated.
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: actionRepo, Mode: hubstore.ModeAcceptingCapabilities, UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	body := get()
-	if field(t, jsonOf(t, body), "heldPrs", 0, "number") != float64(7) || len(body["heldPrs"].([]any)) != 1 {
-		t.Fatalf("patch-only heldPrs = %v, want only #7", body["heldPrs"])
+	body = get()
+	held, _ = body["heldPrs"].([]any)
+	deps, _ = body["dependencyPrs"].([]any)
+	if len(held) != 1 || field(t, jsonOf(t, body), "heldPrs", 0, "number") != float64(9) || len(deps) != 2 {
+		t.Fatalf("accepting-capabilities heldPrs=%v dependencyPrs=%v, want only #9 held and 2 deps", held, deps)
 	}
-	if full, summary := prs.listCalls(); full != 0 || summary != 1 {
-		t.Fatalf("forge lists = %d full, %d summary; want one summary list", full, summary)
+
+	// GET /prs?kind=held|dependencies and invalid kind -> 400.
+	if code, b := apiJSON(t, http.MethodGet, base+actionRepoURL+"/prs?kind=held", testToken, ""); code != http.StatusOK ||
+		len(b["prs"].([]any)) != 1 || field(t, jsonOf(t, b), "prs", 0, "number") != float64(9) {
+		t.Fatalf("GET prs?kind=held = %d %v, want only #9", code, b)
+	}
+	if code, b := apiJSON(t, http.MethodGet, base+actionRepoURL+"/prs?kind=dependencies", testToken, ""); code != http.StatusOK ||
+		len(b["prs"].([]any)) != 2 || field(t, jsonOf(t, b), "prs", 0, "depBumpKind") != "major" {
+		t.Fatalf("GET prs?kind=dependencies = %d %v, want 2 dependency PRs", code, b)
+	}
+	if code, b := apiJSON(t, http.MethodGet, base+actionRepoURL+"/prs?kind=bogus", testToken, ""); code != http.StatusBadRequest || b["error"] != "bad-request" {
+		t.Fatalf("GET prs?kind=bogus = %d %v, want 400 bad-request", code, b)
+	}
+
+	// An explicit empty DepMatcher disables default bot matching.
+	emptyDeps := releasetrain.DepMatcher{}
+	_, emptyDepBase := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs, Dependencies: &emptyDeps})
+	if code, b := apiJSON(t, http.MethodGet, emptyDepBase+actionRepoURL+"/prs?kind=dependencies", testToken, ""); code != http.StatusOK || len(b["prs"].([]any)) != 0 {
+		t.Fatalf("GET prs?kind=dependencies with empty matcher = %d %v, want 0 PRs", code, b)
 	}
 
 	// A slow forge answers 200 with prsError once the lookup bound expires.
@@ -267,6 +327,164 @@ func TestReleaseTrainReadsTheForgeOnlyWhenPRsCanBeHeldAndBoundsTheLookup(t *test
 	code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-train", testToken, "")
 	if code != http.StatusOK || body["prsError"] == nil || body["prsError"] == "" {
 		t.Fatalf("GET release-train on a hung forge = %d %v, want 200 with prsError", code, body)
+	}
+}
+
+func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 1, Title: "feat: held capability", HeadSHA: "aaa111", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 2, Title: "feat: draft pr", HeadSHA: "bbb222", Draft: true, ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 3, Title: "feat: pending ci", HeadSHA: "ccc333", ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 4, Title: "feat: behind base", HeadSHA: "ddd444", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND"},
+		{Number: 5, Title: "chore(main): release 1.0.0", HeadRef: "release-please--branches--main", HeadSHA: "eee555", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+	}}
+	closeout := &fakeCloseoutTrigger{}
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs, Closeout: closeout})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	// Closeout prepares a held capability PR in patch-only without merging.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/1/closeout", sup, `{"headSha":"aaa111"}`); code != http.StatusAccepted || body["accepted"] != true {
+		t.Fatalf("POST closeout on held PR in patch-only = %d %v, want 202", code, body)
+	}
+	if calls := closeout.calls(); len(calls) != 1 || calls[0].Number != 1 {
+		t.Fatalf("closeout calls = %+v, want #1", calls)
+	}
+
+	// Supervisor cannot use override:true (403 + denied audit).
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/1/merge", sup, `{"headSha":"aaa111","override":true}`); code != http.StatusForbidden || body["error"] != "forbidden" {
+		t.Fatalf("supervisor override merge = %d %v, want 403 forbidden", code, body)
+	}
+	if rows := auditRows(t, base, testToken, "action=pr.merge"); !hasAudit(rows, "pr.merge", "denied", RoleSupervisor, "#1") {
+		t.Fatalf("pr.merge audit = %v, want supervisor override denial", rows)
+	}
+
+	// Admin override enforces readiness preconditions with exact codes.
+	for _, tc := range []struct {
+		num, sha, wantCode string
+	}{
+		{"2", "bbb222", "pr-draft"},
+		{"3", "ccc333", "ci-pending"},
+		{"4", "ddd444", "pr-behind"},
+	} {
+		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/"+tc.num+"/merge", testToken, `{"headSha":"`+tc.sha+`","override":true}`); code != http.StatusConflict || body["error"] != tc.wantCode {
+			t.Fatalf("override merge #%s = %d %v, want 409 %s", tc.num, code, body, tc.wantCode)
+		}
+	}
+
+	// Admin override lands a green, clean held PR while keeping repo in patch-only
+	// and publishing ChangeReleaseTrain SSE.
+	events, cancel := srv.Registry().Subscribe()
+	defer cancel()
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/5/merge", testToken, `{"headSha":"eee555","override":true}`); code != http.StatusOK ||
+		body["merged"] != true || body["classification"] != "release-major" || body["override"] != true {
+		t.Fatalf("admin override merge of major release = %d %v, want 200", code, body)
+	}
+	select {
+	case ev := <-events:
+		if ev.Kind != ChangeReleaseTrain || ev.HubRepoID != actionRepo {
+			t.Fatalf("SSE event = %+v, want ChangeReleaseTrain for %s", ev, actionRepo)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for ChangeReleaseTrain SSE after merge")
+	}
+	if rt, err := releaseTrain(ctx, st, actionRepo); err != nil || rt.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("release train after override merge = %+v, %v; want patch-only unchanged", rt, err)
+	}
+
+	// Under releaseHold, even admin override is refused 409 release-train-blocked.
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":true,"reason":"freeze"}`); code != http.StatusOK {
+		t.Fatalf("set releaseHold = %d, want 200", code)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/1/merge", testToken, `{"headSha":"aaa111","override":true}`); code != http.StatusConflict || body["error"] != "release-train-blocked" {
+		t.Fatalf("admin override under releaseHold = %d %v, want 409 release-train-blocked", code, body)
+	}
+}
+
+func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 14, Title: "feat: behind", HeadSHA: "head111", BaseRef: "main", BaseSHA: "base111"},
+	}}
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	other := mint(t, st, "sup-other", RoleSupervisor, "org/other")
+	worker := mint(t, st, "worker", RoleWorker, actionRepo)
+
+	updateURL := base + actionRepoURL + "/prs/14/update-branch"
+
+	// Auth: worker and cross-repo supervisor are refused 403.
+	for _, tok := range []string{other, worker} {
+		if code, _ := apiJSON(t, http.MethodPost, updateURL, tok, ``); code != http.StatusForbidden {
+			t.Fatalf("unauthorized update-branch = %d, want 403", code)
+		}
+	}
+
+	// Head mismatch check before calling forge.
+	if code, body := apiJSON(t, http.MethodPost, updateURL, sup, `{"headSha":"stale"}`); code != http.StatusConflict || body["error"] != "head-moved" {
+		t.Fatalf("stale headSha update-branch = %d %v, want 409 head-moved", code, body)
+	}
+	if len(prs.updates()) != 0 {
+		t.Fatalf("forge UpdateBranch called on stale headSha: %+v", prs.updates())
+	}
+
+	// Conflict preserves ConflictNotified when (headSha, baseSha) is unchanged.
+	if err := st.UpsertPRSyncState(ctx, hubstore.PRSyncState{
+		HubRepoID: actionRepo, PRNumber: 14, HeadSHA: "head111", BaseSHA: "base111",
+		Status: hubstore.PRSyncConflict, ConflictNotified: "head111:base111", LastAttemptAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prs.updateErr = supervisorforge.ErrUpdateBranchConflict
+	if code, body := apiJSON(t, http.MethodPost, updateURL, sup, `{"headSha":"head111"}`); code != http.StatusConflict || body["error"] != "merge-conflict" {
+		t.Fatalf("conflict update-branch = %d %v, want 409 merge-conflict", code, body)
+	}
+	row, err := st.GetPRSyncState(ctx, actionRepo, 14)
+	if err != nil || row.Status != hubstore.PRSyncConflict || row.ConflictNotified != "head111:base111" {
+		t.Fatalf("sync state after conflict retry = %+v, %v; want conflict with ConflictNotified preserved", row, err)
+	}
+
+	// Forge head-mismatch -> 409 head-moved; rate limit -> 429 rate-limited; generic -> 502 forge-error.
+	prs.updateErr = supervisorforge.ErrUpdateBranchHeadMismatch
+	if code, body := apiJSON(t, http.MethodPost, updateURL, sup, ``); code != http.StatusConflict || body["error"] != "head-moved" {
+		t.Fatalf("head-mismatch update-branch = %d %v, want 409 head-moved", code, body)
+	}
+	prs.updateErr = &supervisorforge.RateLimitError{RetryAfter: 30 * time.Second, Err: errors.New("quota")}
+	if code, body := apiJSON(t, http.MethodPost, updateURL, sup, ``); code != http.StatusTooManyRequests || body["error"] != "rate-limited" {
+		t.Fatalf("rate-limited update-branch = %d %v, want 429 rate-limited", code, body)
+	}
+	prs.updateErr = errors.New("upstream 500")
+	if code, body := apiJSON(t, http.MethodPost, updateURL, sup, ``); code != http.StatusBadGateway || body["error"] != "forge-error" {
+		t.Fatalf("forge error update-branch = %d %v, want 502 forge-error", code, body)
+	}
+
+	// Success -> 202 Accepted, synced state persisted, audit ok, SSE ChangeReleaseTrain.
+	prs.updateErr = nil
+	events, cancel := srv.Registry().Subscribe()
+	defer cancel()
+	if code, body := apiJSON(t, http.MethodPost, updateURL, sup, `{"headSha":"head111"}`); code != http.StatusAccepted ||
+		body["updated"] != true || body["number"] != float64(14) || body["headSha"] != "head111" {
+		t.Fatalf("ok update-branch = %d %v, want 202 accepted", code, body)
+	}
+	select {
+	case ev := <-events:
+		if ev.Kind != ChangeReleaseTrain || ev.HubRepoID != actionRepo {
+			t.Fatalf("SSE event = %+v, want ChangeReleaseTrain for %s", ev, actionRepo)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for ChangeReleaseTrain SSE after update-branch")
+	}
+	row, err = st.GetPRSyncState(ctx, actionRepo, 14)
+	if err != nil || row.Status != hubstore.PRSyncSynced || row.LastSyncedAt == nil || row.ConflictNotified != "" {
+		t.Fatalf("sync state after success = %+v, %v; want synced with LastSyncedAt", row, err)
+	}
+	rows := auditRows(t, base, testToken, "action=pr.update_branch")
+	if !hasAudit(rows, "pr.update_branch", "ok", RoleSupervisor, "#14") || !hasAudit(rows, "pr.update_branch", "failed", RoleSupervisor, "#14") {
+		t.Fatalf("pr.update_branch audit = %v, want ok and failed rows", rows)
 	}
 }
 
@@ -440,6 +658,7 @@ func TestActionRoutesWithoutTheirBackendAreUnavailable(t *testing.T) {
 		{http.MethodGet, actionRepoURL + "/prs", ``},
 		{http.MethodPost, actionRepoURL + "/prs/1/merge", `{"headSha":"abc"}`},
 		{http.MethodPost, actionRepoURL + "/prs/1/closeout", ``},
+		{http.MethodPost, actionRepoURL + "/prs/1/update-branch", ``},
 		{http.MethodPost, actionRepoURL + "/deploy", `{"adapter":"prod"}`},
 	} {
 		if code, body := send(t, tc.method, base+tc.path, tc.body); code != http.StatusServiceUnavailable {
