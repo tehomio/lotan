@@ -31,10 +31,16 @@ export interface HubState {
   releaseTrainVersion: number;
   /** Bumped on every approvals event, to re-fetch the server-held approvals. */
   approvalsVersion: number;
+  /**
+   * Bumped each time the event stream opens again after dropping, so REST
+   * panels re-fetch whatever failed or went stale while the hub (or a proxy in
+   * front of it) was unreachable.
+   */
+  reconnectVersion: number;
 }
 
 export type HubEvent =
-  | { type: "connected" }
+  | { type: "connected"; resumed?: boolean }
   | { type: "disconnected" }
   | { type: "hub"; data: HubInfo }
   | { type: "clients"; data: ClientList }
@@ -56,6 +62,7 @@ export const initialHubState: HubState = {
   sharedVersion: 0,
   releaseTrainVersion: 0,
   approvalsVersion: 0,
+  reconnectVersion: 0,
 };
 
 function baseRepoLabel(c: ClientInfo): string {
@@ -89,7 +96,11 @@ export function repoLabel(client: ClientInfo, allClients: readonly ClientInfo[] 
 export function hubReducer(s: HubState, ev: HubEvent): HubState {
   switch (ev.type) {
     case "connected":
-      return { ...s, connected: true };
+      return {
+        ...s,
+        connected: true,
+        reconnectVersion: ev.resumed ? s.reconnectVersion + 1 : s.reconnectVersion,
+      };
     case "disconnected":
       return { ...s, connected: false };
     case "hub":
@@ -144,24 +155,63 @@ export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status ===
 
 const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals"] as const;
 
-/** Subscribes to the hub's event stream for the component's lifetime. */
+/** How long to wait before reopening a stream the browser gave up on, by attempt. */
+export const STREAM_REOPEN_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
+
+const EVENT_SOURCE_CLOSED = 2;
+
+/**
+ * Subscribes to the hub's event stream for the component's lifetime.
+ * EventSource retries a dropped connection by itself, but gives up for good
+ * when a retry gets a non-stream answer (a reverse proxy's 502, say); then the
+ * stream is reopened here with backoff. Every open that follows a drop is
+ * dispatched as resumed, bumping reconnectVersion.
+ */
 export function useHubStream(url = "/api/v1/events"): HubState {
   const [state, dispatch] = useReducer(hubReducer, initialHubState);
   useEffect(() => {
-    const es = new EventSource(url);
-    es.onopen = () => dispatch({ type: "connected" });
-    // EventSource reconnects by itself; the next snapshot resyncs everything.
-    es.onerror = () => dispatch({ type: "disconnected" });
-    for (const name of STREAM_EVENTS) {
-      es.addEventListener(name, (msg) => {
-        try {
-          dispatch({ type: name, data: JSON.parse((msg as MessageEvent<string>).data) } as HubEvent);
-        } catch {
-          // A malformed event is dropped; the next snapshot corrects state.
+    let es: EventSource | null = null;
+    let dropped = false;
+    let reopenAttempt = 0;
+    let reopenTimer: ReturnType<typeof setTimeout> | undefined;
+    const open = () => {
+      const src = new EventSource(url);
+      es = src;
+      src.onopen = () => {
+        dispatch({ type: "connected", resumed: dropped });
+        dropped = false;
+        reopenAttempt = 0;
+      };
+      src.onerror = () => {
+        dropped = true;
+        dispatch({ type: "disconnected" });
+        // The next snapshot resyncs everything once the stream is back.
+        if (src.readyState === EVENT_SOURCE_CLOSED && es === src && reopenTimer === undefined) {
+          src.close();
+          const delay = STREAM_REOPEN_DELAYS_MS[Math.min(reopenAttempt++, STREAM_REOPEN_DELAYS_MS.length - 1)];
+          reopenTimer = setTimeout(() => {
+            reopenTimer = undefined;
+            open();
+          }, delay);
         }
-      });
-    }
-    return () => es.close();
+      };
+      for (const name of STREAM_EVENTS) {
+        src.addEventListener(name, (msg) => {
+          try {
+            dispatch({ type: name, data: JSON.parse((msg as MessageEvent<string>).data) } as HubEvent);
+          } catch {
+            // A malformed event is dropped; the next snapshot corrects state.
+          }
+        });
+      }
+    };
+    open();
+    return () => {
+      clearTimeout(reopenTimer);
+      reopenTimer = undefined;
+      es?.close();
+      es = null;
+    };
   }, [url]);
   return state;
 }

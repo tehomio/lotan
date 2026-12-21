@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { activeQuestions, exhaustedRunTarget, hubReducer, initialHubState, repoLabel, scopedClients } from "../src/hub";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import {
+  activeQuestions,
+  exhaustedRunTarget,
+  hubReducer,
+  initialHubState,
+  repoLabel,
+  scopedClients,
+  useHubStream,
+} from "../src/hub";
 import { client, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
 
 describe("repoLabel", () => {
@@ -153,5 +162,79 @@ describe("exhaustedRunTarget", () => {
     stuck.board!.fleet!.attention[0].kind = "stuck";
     expect(exhaustedRunTarget({ clients: live, states: { c1: stuck } }, escalation())).toBeNull();
     expect(exhaustedRunTarget({ clients: live, states: {} }, escalation())).toBeNull();
+  });
+});
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  readyState = 0;
+  closed = false;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(readonly url: string) {
+    FakeEventSource.instances.push(this);
+  }
+  addEventListener() {}
+  close() {
+    this.closed = true;
+    this.readyState = 2;
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  /** A dropped connection: 0 when the browser will retry it, 2 when it gave up. */
+  drop(readyState: 0 | 2) {
+    this.readyState = readyState;
+    this.onerror?.();
+  }
+}
+
+describe("useHubStream reconnects", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("bumps reconnectVersion only when the stream opens again after dropping", () => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const { result } = renderHook(() => useHubStream());
+    const es = FakeEventSource.instances[0];
+
+    act(() => es.open());
+    expect(result.current).toMatchObject({ connected: true, reconnectVersion: 0 });
+
+    act(() => es.drop(0));
+    expect(result.current.connected).toBe(false);
+    act(() => es.open());
+    expect(result.current).toMatchObject({ connected: true, reconnectVersion: 1 });
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  it("reopens a stream the browser gave up on (e.g. a proxy 502) and counts it as a reconnect", () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const { result, unmount } = renderHook(() => useHubStream());
+    const first = FakeEventSource.instances[0];
+    act(() => first.open());
+
+    act(() => first.drop(2));
+    expect(result.current.connected).toBe(false);
+    expect(first.closed).toBe(true);
+    act(() => vi.advanceTimersByTime(999));
+    expect(FakeEventSource.instances).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(FakeEventSource.instances).toHaveLength(2);
+
+    act(() => FakeEventSource.instances[1].open());
+    expect(result.current).toMatchObject({ connected: true, reconnectVersion: 1 });
+
+    // Unmounting closes the stream and cancels any pending reopen.
+    act(() => FakeEventSource.instances[1].drop(2));
+    unmount();
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(FakeEventSource.instances).toHaveLength(2);
   });
 });
