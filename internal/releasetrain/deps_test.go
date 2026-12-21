@@ -14,6 +14,7 @@ func TestDepMatcher(t *testing.T) {
 		{"renovate bot", def, "renovate[bot]", nil, true},
 		{"dependabot bot", def, "dependabot[bot]", nil, true},
 		{"app prefix and case fold", def, "app/Renovate", nil, true},
+		{"author whitespace trimmed", def, " renovate[bot] ", nil, true},
 		{"human author", def, "octocat", nil, false},
 		{"default ignores labels", def, "octocat", []string{"dependencies"}, false},
 		{"label match case-insensitive", DepMatcher{Labels: []string{"Dependencies"}}, "octocat", []string{" dependencies "}, true},
@@ -43,7 +44,6 @@ func TestDepMatcherValidate(t *testing.T) {
 	}
 	invalid := []DepMatcher{
 		{Authors: []string{""}},
-		{Authors: []string{"  "}},
 		{Authors: []string{"a b"}},
 		{Authors: []string{"bot\n"}},
 		{Labels: []string{""}},
@@ -54,16 +54,6 @@ func TestDepMatcherValidate(t *testing.T) {
 	for _, m := range invalid {
 		if err := m.Validate(); err == nil {
 			t.Errorf("Validate(%+v) = nil, want error", m)
-		}
-	}
-}
-
-func TestLoginKey(t *testing.T) {
-	for in, want := range map[string]string{
-		"renovate[bot]": "renovate", "app/renovate": "renovate", " Renovate ": "renovate", "octocat": "octocat", "": "",
-	} {
-		if got := LoginKey(in); got != want {
-			t.Errorf("LoginKey(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

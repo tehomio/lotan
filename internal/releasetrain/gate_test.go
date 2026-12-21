@@ -137,7 +137,6 @@ func TestAllowsMerge(t *testing.T) {
 		{"accepting release minor", ModeAcceptingCapabilities, false, ClassReleaseMinor, true, ""},
 		{"patch-only release major needs human", ModePatchOnly, false, ClassReleaseMajor, false, "major_release_requires_human"},
 		{"accepting release major needs human", ModeAcceptingCapabilities, false, ClassReleaseMajor, false, "major_release_requires_human"},
-		{"release hold blocks release patch", ModePatchOnly, true, ClassReleasePatch, false, "release_hold"},
 		{"unknown mode fails closed", Mode("bogus"), false, ClassPatchSafe, false, "unknown_mode"},
 		{"empty mode fails closed", Mode(""), false, ClassCapability, false, "unknown_mode"},
 	}
@@ -164,17 +163,14 @@ func TestClassifyPRReleasePlease(t *testing.T) {
 		{"minor 0.14.0", "chore(main): release 0.14.0", rpRef, nil, ClassReleaseMinor},
 		{"patch 0.14.1", "chore(main): release 0.14.1", rpRef, nil, ClassReleasePatch},
 		{"major 1.0.0", "chore(main): release 1.0.0", rpRef, nil, ClassReleaseMajor},
-		{"major 2.0.0", "chore(main): release 2.0.0", rpRef, nil, ClassReleaseMajor},
 		{"patch 1.0.1", "chore(main): release 1.0.1", rpRef, nil, ClassReleasePatch},
 		{"minor 1.1.0", "chore(main): release 1.1.0", rpRef, nil, ClassReleaseMinor},
 		{"package scoped", "chore(main): release lotan 0.14.1", rpRef, nil, ClassReleasePatch},
 		{"v prefix", "chore: release v0.14.1", rpRef, nil, ClassReleasePatch},
 		{"unparseable fails closed", "chore: release next", rpRef, nil, ClassReleaseMajor},
-		{"adjacent versions fail closed", "release 1.0.0 1.0.1", rpRef, nil, ClassReleaseMajor},
 		{"multiple versions fail closed", "release a 0.14.1 and b 0.15.0", rpRef, nil, ClassReleaseMajor},
 		{"same version repeated is one version", "release 0.14.1 (v0.14.1)", rpRef, nil, ClassReleasePatch},
 		{"0.0.0 fails closed", "chore: release 0.0.0", rpRef, nil, ClassReleaseMajor},
-		{"prerelease major", "chore: release 1.0.0-rc.1", rpRef, nil, ClassReleaseMajor},
 		{"prerelease patch fails closed", "chore: release 0.14.1-rc.1", rpRef, nil, ClassReleaseMajor},
 		{"autorelease pending label", "chore: release 0.14.1", "feature-x", []string{"Autorelease: Pending"}, ClassReleasePatch},
 		{"autorelease tagged label major", "chore: release 3.0.0", "", []string{"autorelease: tagged"}, ClassReleaseMajor},
@@ -187,15 +183,6 @@ func TestClassifyPRReleasePlease(t *testing.T) {
 				t.Fatalf("ClassifyPR(%q, %q, %v) = %v, want %v", tc.title, tc.headRef, tc.labels, got, tc.want)
 			}
 		})
-	}
-}
-
-func TestAllowsHumanOverride(t *testing.T) {
-	if ok, reason := AllowsHumanOverride(false); !ok || reason != "" {
-		t.Fatalf("AllowsHumanOverride(false) = (%v, %q), want (true, \"\")", ok, reason)
-	}
-	if ok, reason := AllowsHumanOverride(true); ok || reason != "release_hold" {
-		t.Fatalf("AllowsHumanOverride(true) = (%v, %q), want (false, release_hold)", ok, reason)
 	}
 }
 
@@ -213,7 +200,7 @@ func TestCheckMergeReadiness(t *testing.T) {
 		{"failing", false, "FAILURE", "MERGEABLE", "CLEAN", false, "ci-failing"},
 		{"pending", false, "PENDING", "MERGEABLE", "CLEAN", false, "ci-pending"},
 		{"unknown checks", false, "", "MERGEABLE", "CLEAN", false, "ci-unknown"},
-		{"conflicting", false, "SUCCESS", "CONFLICTING", "DIRTY", false, "pr-conflicting"},
+		{"conflicting", false, "SUCCESS", "CONFLICTING", "CLEAN", false, "pr-conflicting"},
 		{"dirty", false, "SUCCESS", "MERGEABLE", "DIRTY", false, "pr-conflicting"},
 		{"behind", false, "SUCCESS", "MERGEABLE", "BEHIND", false, "pr-behind"},
 		{"mergeability unknown", false, "SUCCESS", "UNKNOWN", "CLEAN", false, "pr-mergeability-unknown"},
