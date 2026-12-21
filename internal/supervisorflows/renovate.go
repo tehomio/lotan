@@ -70,13 +70,28 @@ type FixBeads interface {
 	FileFixBead(ctx context.Context, repoRoot string, spec FixBeadSpec) (string, error)
 }
 
+// RenovateStateStore persists Renovate watch state as a JSON document. When
+// RenovateFlow.StateStore is nil, the flow uses the local renovate-state.json
+// file.
+type RenovateStateStore interface {
+	// Load returns the stored JSON state, or (nil, false, nil) when no state
+	// has been saved yet.
+	Load(ctx context.Context) (raw []byte, ok bool, err error)
+	// Save persists raw JSON state with schemaVersion at now.
+	Save(ctx context.Context, schemaVersion int, raw []byte, now time.Time) error
+}
+
 // RenovateFlow is the deterministic Renovate PR watch: rebase requests,
 // guardrails, majors, green merges, and fix beads for failing checks. Only
 // the exceptions it cannot decide reach the LLM.
 type RenovateFlow struct {
 	// StatePath is renovate-state.json. Empty means the default under the
-	// user's home, config.SupervisorRenovateStatePath.
+	// user's home, config.SupervisorRenovateStatePath. Ignored when StateStore
+	// is non-nil.
 	StatePath string
+	// StateStore persists Renovate watch state in an external store (for
+	// example hubstore). When nil, the local StatePath file is used.
+	StateStore RenovateStateStore
 	// Beads files and lists fix beads; nil degrades red CI to a wake.
 	Beads FixBeads
 	// ClientID names the loop a fix bead is admitted on, for relays that
@@ -127,13 +142,24 @@ func (r *RenovateFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 	if now.IsZero() {
 		now = time.Now()
 	}
-	statePath, err := r.statePath()
-	if err != nil {
-		return nil, err
-	}
-	st, err := loadRenovateState(statePath, now, env)
-	if err != nil {
-		return nil, err
+	var (
+		statePath string
+		st        *renovateState
+	)
+	if r.StateStore != nil {
+		st, err = loadRenovateStateFromStore(ctx, r.StateStore, env)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		statePath, err = r.statePath()
+		if err != nil {
+			return nil, err
+		}
+		st, err = loadRenovateState(statePath, now, env)
+		if err != nil {
+			return nil, err
+		}
 	}
 	before, _ := json.Marshal(st)
 
@@ -160,8 +186,14 @@ func (r *RenovateFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 	after, _ := json.Marshal(st)
 	if string(before) != string(after) {
 		st.UpdatedAt = now.UTC().Format(time.RFC3339)
-		if err := saveRenovateState(statePath, st); err != nil {
-			return nil, err
+		if r.StateStore != nil {
+			if err := saveRenovateStateToStore(ctx, r.StateStore, st, now.UTC()); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := saveRenovateState(statePath, st); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if len(wakes) == 0 && len(errs) > 0 {
@@ -684,6 +716,34 @@ func saveRenovateState(p string, st *renovateState) error {
 	}
 	if err := os.Rename(tmp.Name(), p); err != nil {
 		return errors.New("supervisorflows: replacing renovate state failed")
+	}
+	return nil
+}
+
+func loadRenovateStateFromStore(ctx context.Context, store RenovateStateStore, env Env) (*renovateState, error) {
+	st := &renovateState{SchemaVersion: renovateStateV}
+	raw, ok, err := store.Load(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("supervisorflows: loading renovate state: %w", err)
+	}
+	if !ok || len(raw) == 0 {
+		return st, nil
+	}
+	if err := json.Unmarshal(raw, st); err != nil {
+		logf(env, "renovate: stored state was corrupt; starting clean")
+		return &renovateState{SchemaVersion: renovateStateV}, nil
+	}
+	return st, nil
+}
+
+func saveRenovateStateToStore(ctx context.Context, store RenovateStateStore, st *renovateState, now time.Time) error {
+	st.SchemaVersion = renovateStateV
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	if err := store.Save(ctx, renovateStateV, raw, now); err != nil {
+		return fmt.Errorf("supervisorflows: saving renovate state: %w", err)
 	}
 	return nil
 }

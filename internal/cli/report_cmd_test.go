@@ -10,13 +10,24 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/journal"
 )
 
-type reportBlockersStub struct{ blockers []string }
+type reportBlockersStub struct {
+	blockers []string
+	records  map[string]beads.Record
+}
 
 func (s reportBlockersStub) Blockers(string) ([]string, error) { return s.blockers, nil }
+func (s reportBlockersStub) Show(id string) (beads.Record, error) {
+	if rec, ok := s.records[id]; ok {
+		return rec, nil
+	}
+	return beads.Record{}, beads.ErrNotFound
+}
 
 type recordingReportStore struct {
 	path  string
@@ -235,4 +246,122 @@ func TestReportHandlersRefuseBareEndOfOptionsMarker(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBlockedRefusesSelfAndAncestorEpicsButAllowsSibling(t *testing.T) {
+	isolateEnvironment(t)
+	stubReportClock(t)
+
+	seedClaim := func(t *testing.T, stateDir, runID, beadID, epic, epicRoot string) string {
+		t.Helper()
+		path := filepath.Join(stateDir, "runs", runID, "journal.jsonl")
+		data := map[string]any{"bead": beadID}
+		if epic != "" {
+			data["epic"] = epic
+		}
+		if epicRoot != "" {
+			data["epic_root"] = epicRoot
+		}
+		if _, err := journal.Append(path, journal.Entry{Run: runID, Actor: events.ActorScheduler, Event: events.RunClaimed, Data: data}, reportClock); err != nil {
+			t.Fatalf("seed claim: %v", err)
+		}
+		return path
+	}
+
+	refusedCases := []struct {
+		name      string
+		runID     string
+		beadID    string
+		epic      string
+		epicRoot  string
+		records   map[string]beads.Record
+		argv      []string
+		wantError string
+	}{
+		{
+			name:      "self matching run id",
+			runID:     "tevel-e1.15",
+			beadID:    "tevel-e1.15",
+			argv:      []string{"--run", "tevel-e1.15", "--by", "tevel-e1.15", "--reason", "loop"},
+			wantError: "--reason without --by",
+		},
+		{
+			name:      "journal epic",
+			runID:     "tevel-e1.15",
+			beadID:    "tevel-e1.15",
+			epic:      "tevel-e1",
+			epicRoot:  "tevel-root",
+			argv:      []string{"--run", "tevel-e1.15", "--by", "tevel-e1", "--reason", "waiting"},
+			wantError: "deadlocks epic closeout",
+		},
+		{
+			name:      "journal epic_root",
+			runID:     "tevel-e1.15",
+			beadID:    "tevel-e1.15",
+			epic:      "tevel-e1",
+			epicRoot:  "tevel-root",
+			argv:      []string{"--run", "tevel-e1.15", "--by", "tevel-root", "--reason", "waiting"},
+			wantError: "deadlocks epic closeout",
+		},
+		{
+			name:   "bd parent and grandparent chain",
+			runID:  "tevel-e1.15",
+			beadID: "tevel-e1.15",
+			records: map[string]beads.Record{
+				"tevel-e1.15": {ID: "tevel-e1.15", Parent: "tevel-e1"},
+				"tevel-e1":    {ID: "tevel-e1", Parent: "tevel-root"},
+				"tevel-root":  {ID: "tevel-root"},
+			},
+			argv:      []string{"--run", "tevel-e1.15", "--by", "tevel-sibling", "--by", "tevel-root", "--reason", "waiting"},
+			wantError: "deadlocks epic closeout",
+		},
+	}
+
+	for _, tc := range refusedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := reportBeadsFor
+			reportBeadsFor = func(config.Config) reportBlockers { return reportBlockersStub{records: tc.records} }
+			t.Cleanup(func() { reportBeadsFor = previous })
+
+			opts := options{repo: t.TempDir(), stateDir: t.TempDir()}
+			path := seedClaim(t, opts.stateDir, tc.runID, tc.beadID, tc.epic, tc.epicRoot)
+			var stdout, stderr bytes.Buffer
+			got := runBlockedSubcommand(tc.argv, opts, &stdout, &stderr)
+			if got == exitOK {
+				t.Fatalf("expected non-zero exit, got %d stdout=%q stderr=%q", got, stdout.String(), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.wantError) || !strings.Contains(stderr.String(), "--reason without --by") {
+				t.Fatalf("stderr=%q, want %q and --reason without --by guidance", stderr.String(), tc.wantError)
+			}
+			recs, err := journal.Read(path)
+			if err != nil {
+				t.Fatalf("read journal: %v", err)
+			}
+			if len(recs) != 1 || recs[0].Event != events.RunClaimed {
+				t.Fatalf("expected no run.blocked written, got %d records: %+v", len(recs), recs)
+			}
+		})
+	}
+
+	t.Run("sibling --by succeeds", func(t *testing.T) {
+		previous := reportBeadsFor
+		reportBeadsFor = func(config.Config) reportBlockers {
+			return reportBlockersStub{records: map[string]beads.Record{
+				"tevel-e1.15": {ID: "tevel-e1.15", Parent: "tevel-e1"},
+				"tevel-e1":    {ID: "tevel-e1"},
+			}}
+		}
+		t.Cleanup(func() { reportBeadsFor = previous })
+
+		opts := options{repo: t.TempDir(), stateDir: t.TempDir()}
+		path := seedClaim(t, opts.stateDir, "tevel-e1.15", "tevel-e1.15", "tevel-e1", "tevel-e1")
+		var stdout, stderr bytes.Buffer
+		if got := runBlockedSubcommand([]string{"--run", "tevel-e1.15", "--by", "tevel-e1.16", "--reason", "waiting on sibling"}, opts, &stdout, &stderr); got != exitOK || stderr.Len() != 0 {
+			t.Fatalf("exit=%d stdout=%q stderr=%q", got, stdout.String(), stderr.String())
+		}
+		recs, err := journal.Read(path)
+		if err != nil || len(recs) != 2 || recs[1].Event != events.RunBlocked {
+			t.Fatalf("expected run.blocked recorded, recs=%+v err=%v", recs, err)
+		}
+	})
 }

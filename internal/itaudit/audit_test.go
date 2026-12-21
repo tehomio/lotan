@@ -469,11 +469,9 @@ func TestAuditDetectsSpecDriftAgainstTheDiffBase(t *testing.T) {
 			map[string]string{specPath: epicFinal}, ""},
 		{"bound requirement removed", nil, map[string]string{specPath: specCLI[:strings.Index(specCLI, "### Requirement: Epic")] + specCLI[strings.Index(specCLI, "### Requirement: Drain"):]},
 			"Epic closeout is REMOVED"},
-		{"delta MODIFIES a bound requirement", nil, map[string]string{delta: "## MODIFIED Requirements\n\n### Requirement: Epic closeout\nNew text.\n"},
-			"Epic closeout is MODIFIED"},
-		{"delta REMOVES a bound requirement", nil, map[string]string{delta: "## ADDED Requirements\n\n### Requirement: Other\nx\n\n## REMOVED Requirements\n\n### Requirement: Epic   closeout\n"},
-			"Epic closeout is REMOVED"},
-		{"delta ADDS only", nil, map[string]string{delta: "## ADDED Requirements\n\n### Requirement: Epic closeout v2\nx\n"}, ""},
+		{"unarchived delta MODIFIES a bound requirement (ignored until synced)", nil, map[string]string{delta: "## MODIFIED Requirements\n\n### Requirement: Epic closeout\nNew text.\n"}, ""},
+		{"unarchived delta REMOVES a bound requirement (ignored until synced)", nil, map[string]string{delta: "## ADDED Requirements\n\n### Requirement: Other\nx\n\n## REMOVED Requirements\n\n### Requirement: Epic   closeout\n"}, ""},
+		{"unarchived delta ADDS only", nil, map[string]string{delta: "## ADDED Requirements\n\n### Requirement: Epic closeout v2\nx\n"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := baseRepo()

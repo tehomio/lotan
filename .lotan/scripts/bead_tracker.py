@@ -18,6 +18,8 @@ from typing import Any
 
 SERVER_MODE, EMBEDDED_MODE = "external", "embedded"
 HALT_LABEL = "claim-replication-halted"
+HUB_LEASE_ENV = "LOTAN_HUB_LEASE"
+HUB_ACTOR = "lotan-hub"
 COMMITTED_POLICY = Path(".agents") / "scheduler.toml"
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 RELEASE_STATUSES = ("open", "blocked", "in_progress")
@@ -105,8 +107,17 @@ def _show(repo: Path, bead: str) -> dict[str, Any]:
     return records[0]
 
 
+def _hub_lease_actor() -> str:
+    """Return the hub lease actor when running inside a hub-leased worker pane."""
+    if not os.environ.get(HUB_LEASE_ENV, "").strip():
+        return ""
+    return os.environ.get("BEADS_ACTOR", "").strip() or HUB_ACTOR
+
+
 def _actor(repo: Path) -> str:
-    """Resolve actor: `bd config get actor` -> $BEADS_ACTOR -> git user.name -> $USER."""
+    """Resolve actor: hub lease -> `bd config get actor` -> $BEADS_ACTOR -> git user.name -> $USER."""
+    if hub_actor := _hub_lease_actor():
+        return hub_actor
     cfg = _bd(repo, "config", "get", "actor", "--json")
     parsed = _parse_json(cfg.stdout) if cfg.returncode == 0 else None
     if (
@@ -314,9 +325,10 @@ def release(repo: Path, bead: str, status: str, note_file: Path) -> tuple[int, d
     _add_note(repo, bead, note_file)
     reread: dict[str, Any] = {}
     if status != "in_progress":
-        reread = _write_or_reread(
-            repo, ["update", bead, "--status", status], bead, status, "status-failed"
-        )
+        args = ["update", bead, "--status", status]
+        if hub_actor := _hub_lease_actor():
+            args.append(f"--actor={hub_actor}")
+        reread = _write_or_reread(repo, args, bead, status, "status-failed")
     rep = replicate(repo, f"release {bead} ({status})", "handoff", bead)
     res = {"action": "release", "bead": bead, "status": status, **asdict(rep), **reread}
     return (EXIT_OK if rep.replicated else EXIT_UNREPLICATED), res
@@ -326,7 +338,11 @@ def close(repo: Path, bead: str, reason: str, note_file: Path | None = None) -> 
     bead = _bead(bead)
     if note_file is not None:
         _add_note(repo, bead, note_file)
-    args = ["close", bead] + (["--reason", reason] if reason else [])
+    args = ["close", bead]
+    if hub_actor := _hub_lease_actor():
+        args.append(f"--actor={hub_actor}")
+    if reason:
+        args += ["--reason", reason]
     reread = _write_or_reread(repo, args, bead, "closed", "close-failed")
     rep = replicate(repo, f"close {bead}", "handoff", bead)
     return (EXIT_OK if rep.replicated else EXIT_UNREPLICATED), {

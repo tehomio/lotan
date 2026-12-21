@@ -233,6 +233,67 @@ func TestLeaseReportOutcomes(t *testing.T) {
 	if note := h.tracker.ReleasedReasons["b-fail"]; !strings.HasPrefix(note, NoteLeaseFailed) {
 		t.Fatalf("failed release note = %q, want %s", note, NoteLeaseFailed)
 	}
+	if st := h.tracker.Statuses["b-done"]; st != beads.StatusClosed {
+		t.Fatalf("Dolt status of b-done = %q, want %q", st, beads.StatusClosed)
+	}
+	if reason := h.tracker.CloseReasons["b-done"]; !strings.HasPrefix(reason, NoteLeaseCompleted) {
+		t.Fatalf("completed close reason = %q, want %s prefix", reason, NoteLeaseCompleted)
+	}
+}
+
+func TestLeaseReportCompletedIdempotentAndSkipsResearch(t *testing.T) {
+	t.Run("already closed bead is left untouched", func(t *testing.T) {
+		h := newHarness(t, DefaultReposConfig())
+		ready(h, beads.Bead("b-closed", "already closed"))
+		h.repoWithDrains(hubstore.Drain{BeadID: "b-closed"})
+		sess := h.connect("w", 1, linux())
+		h.tick()
+		l := h.leases("w")[0]
+		h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l.GetLeaseId(), FencingToken: 1, Accepted: true})
+
+		// Worker already closed the bead with its own reason.
+		if err := h.tracker.Close("b-closed", "PR #1 merged"); err != nil {
+			t.Fatal(err)
+		}
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+			LeaseId: l.GetLeaseId(), FencingToken: 1, Outcome: OutcomeCompleted, Reason: "the run finished",
+		})
+
+		if st := h.lease(l.GetLeaseId()).State; st != hubstore.LeaseReleased {
+			t.Fatalf("lease state = %s, want released", st)
+		}
+		if len(h.tracker.Closed) != 1 || h.tracker.CloseReasons["b-closed"] != "PR #1 merged" {
+			t.Fatalf("closed = %v reasons = %v, want single worker close preserved", h.tracker.Closed, h.tracker.CloseReasons)
+		}
+	})
+
+	t.Run("research lease does not close its goal bead", func(t *testing.T) {
+		h := newHarness(t, DefaultReposConfig())
+		ready(h, beads.Bead("b-res", "needs spec"))
+		h.repoWithDrains()
+		sess := h.connect("w", 1, linux())
+		now := h.d.now()
+		l, err := h.store.CreateLease(h.ctx, hubstore.NewLease{
+			HubRepoID: testRepo, BeadID: "b-res", WorkerClientID: "w", WorkerSessionID: sess,
+			Workflow: "research", Now: now, ExpiresAt: now.Add(time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l.LeaseID, FencingToken: l.FencingToken, Accepted: true})
+		// Research hands its goal bead back to open before exiting.
+		h.tracker.Statuses["b-res"] = beads.StatusOpen
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+			LeaseId: l.LeaseID, FencingToken: l.FencingToken, Outcome: OutcomeCompleted, Reason: "the run finished",
+		})
+
+		if st := h.lease(l.LeaseID).State; st != hubstore.LeaseReleased {
+			t.Fatalf("lease state = %s, want released", st)
+		}
+		if st := h.tracker.Statuses["b-res"]; st != beads.StatusOpen {
+			t.Fatalf("research goal bead status = %q, want open (not closed by hub)", st)
+		}
+	})
 }
 
 func TestResolveRepo(t *testing.T) {

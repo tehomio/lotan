@@ -248,14 +248,26 @@ func (m *Mirrors) With(repo hubstore.Repo, fn func(path string, runner process.R
 // set it is called once for the session; the token reaches git only through
 // the environment and never appears in an error the Runner returns.
 func (m *Mirrors) WithContext(ctx context.Context, repo hubstore.Repo, fn func(path string, runner process.Runner) error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	remote, err := NormalizeMirrorRemoteURL(repo, m.ForgeHost)
+	path, runner, unlock, err := m.session(ctx, repo)
 	if err != nil {
 		return err
 	}
-	runner := &gitRunner{
+	defer unlock()
+	return fn(path, runner)
+}
+
+// session is WithContext's setup without the callback: it returns with
+// repo's mutex held and the mirror synced, and the caller must call unlock
+// exactly once. On error the mutex is already released.
+func (m *Mirrors) session(ctx context.Context, repo hubstore.Repo) (path string, runner process.Runner, unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, nil, err
+	}
+	remote, err := NormalizeMirrorRemoteURL(repo, m.ForgeHost)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	gr := &gitRunner{
 		inner: m.Runner, helper: m.CredentialHelper, dir: m.Dir,
 		caCert: m.CACert, caPath: m.CAPath, forgeToken: m.TokenFunc != nil,
 	}
@@ -263,18 +275,18 @@ func (m *Mirrors) WithContext(ctx context.Context, repo hubstore.Repo, fn func(p
 		if origin := authOrigin(remote); origin != "" {
 			tok, err := m.TokenFunc(ctx)
 			if err != nil {
-				return fmt.Errorf("cannot obtain a forge token for %s: %w", repo.HubRepoID, runner.scrubError(err))
+				return "", nil, nil, fmt.Errorf("cannot obtain a forge token for %s: %w", repo.HubRepoID, gr.scrubError(err))
 			}
-			runner.setToken(origin, strings.TrimSpace(tok))
+			gr.setToken(origin, strings.TrimSpace(tok))
 		}
 	}
-	unlock := m.lock(repo.HubRepoID)
-	defer unlock()
-	path := m.Path(repo.HubRepoID)
-	if err := m.sync(runner, repo, remote, path); err != nil {
-		return err
+	unlock = m.lock(repo.HubRepoID)
+	path = m.Path(repo.HubRepoID)
+	if err := m.sync(gr, repo, remote, path); err != nil {
+		unlock()
+		return "", nil, nil, err
 	}
-	return fn(path, runner)
+	return path, gr, unlock, nil
 }
 
 func (m *Mirrors) lock(id string) func() {

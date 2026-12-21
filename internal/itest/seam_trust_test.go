@@ -67,6 +67,7 @@ func trustDropCommitted(e *Env, path string) {
 
 func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=disk-space-management
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-01",
 		Boundary: "trust",

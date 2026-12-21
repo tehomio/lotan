@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-alerts"
-description: "Diagnose firing alerts from configured sources and file deduplicated, guardrailed beads through lotan supervisor bead create on lotan-server. Not for direct model invocation; load only when lotan supervisor plugins --json reports alerts active true."
+description: "Diagnose firing Grafana and GitHub CI/drift alerts via an isolated read-only subagent, file or update deduplicated beads on lotan-server, and record durable escalations. Not for direct model invocation; load only when lotan supervisor plugins --json reports alerts active true."
 disable-model-invocation: true
 ---
 
