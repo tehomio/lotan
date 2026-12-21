@@ -201,9 +201,11 @@ func authOrigin(remote string) string {
 	return strings.ToLower(u.Scheme) + "://" + u.Host
 }
 
-// Mirrors manages one bare, blobless git mirror per hub_repo_id under Dir:
-// <Dir>/<sha256(hub_repo_id)[:16]>.git. The closeout gate only reads commits
-// and trees, so no blob is ever needed. Every use of one repo's mirror is
+// Mirrors manages one bare, full git mirror per hub_repo_id under Dir:
+// <Dir>/<sha256(hub_repo_id)[:16]>.git. Mirrors are full clones, never
+// partial: a merge in a worktree of a blobless mirror lazily fetches blobs
+// from the promisor remote and fails without fresh forge auth. A partial
+// mirror left by an older version is replaced on its next sync. Every use of one repo's mirror is
 // serialised by a per-repo mutex (With), so a refresh never races a gate's
 // own fetch.
 type Mirrors struct {
@@ -345,16 +347,26 @@ func (m *Mirrors) sync(runner process.Runner, repo hubstore.Repo, remote, path s
 		_, err := runner.Run(append([]string{"git"}, args...), process.Options{})
 		return err
 	}
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+	_, statErr := os.Stat(path)
+	if statErr == nil && m.isPartialClone(runner, path) {
+		// A blobless mirror (cloned before closeout mirrors were full) makes
+		// git lazily fetch blobs from the promisor remote mid-merge, which
+		// fails without fresh forge auth. Replace it with a full clone.
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+		statErr = os.ErrNotExist
+	}
+	if errors.Is(statErr, os.ErrNotExist) {
 		if err := os.MkdirAll(m.Dir, 0o750); err != nil {
 			return err
 		}
-		if err := git("clone", "--bare", "--filter=blob:none", "--", remote, path); err != nil {
+		if err := git("clone", "--bare", "--", remote, path); err != nil {
 			_ = os.RemoveAll(path)
 			return fmt.Errorf("cannot mirror %s: %w", repo.HubRepoID, err)
 		}
-	} else if err != nil {
-		return err
+	} else if statErr != nil {
+		return statErr
 	}
 	for _, args := range [][]string{
 		{"-C", path, "remote", "set-url", mirrorRemote, remote},
@@ -368,6 +380,16 @@ func (m *Mirrors) sync(runner process.Runner, repo hubstore.Repo, remote, path s
 	now := time.Now()
 	_ = os.Chtimes(path, now, now)
 	return nil
+}
+
+// isPartialClone reports whether the mirror at path is a promisor (partial)
+// clone of its origin.
+func (m *Mirrors) isPartialClone(runner process.Runner, path string) bool {
+	res, err := runner.Run(
+		[]string{"git", "-C", path, "config", "--get", "remote." + mirrorRemote + ".promisor"},
+		process.Options{NoCheck: true},
+	)
+	return err == nil && strings.TrimSpace(res.Stdout) == "true"
 }
 
 // gitRunner runs commands that carry no explicit environment under

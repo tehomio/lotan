@@ -3,6 +3,7 @@ package beads
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -85,9 +86,21 @@ var unreachableTexts = []string{"server unreachable", "connection refused"}
 func (e *notFoundError) Error() string   { return e.err.Error() }
 func (e *notFoundError) Unwrap() []error { return []error{e.err, ErrNotFound} }
 
-// noIssueFoundText is the phrase bd show prints for a bead that does not
-// exist ("Error: no issue found matching ...").
-const noIssueFoundText = "no issue found"
+// noIssueFoundTexts are the phrases bd show prints for a bead that does not
+// exist, matched lower-cased: "Error: no issue found matching ..." and, on bd
+// v1.3.4, the JSON error "no issues found matching the provided IDs".
+var noIssueFoundTexts = []string{"no issue found", "no issues found"}
+
+// issueNotFoundPattern matches bd v1.3.4's stderr line "Issue <id> not found".
+// It is deliberately anchored on "issue <id>" so a bare "not found" (command,
+// database or file not found) never classifies as a missing bead.
+var issueNotFoundPattern = regexp.MustCompile(`\bissue \S+ not found\b`)
+
+// isNoIssueFound reports whether lowered bd output says the bead is missing.
+func isNoIssueFound(lowered string) bool {
+	return slices.ContainsFunc(noIssueFoundTexts, func(text string) bool { return strings.Contains(lowered, text) }) ||
+		issueNotFoundPattern.MatchString(lowered)
+}
 
 // textWithin is text with an explicit timeout (0 = process.DefaultTimeout).
 // A failure is classified as transport on the command's Stdout/Stderr (or a
@@ -117,7 +130,7 @@ func (c *CLI) classifiedTextWithin(args bdArgv, timeout time.Duration, notFound 
 			if slices.ContainsFunc(unreachableTexts, func(text string) bool { return strings.Contains(lowered, text) }) {
 				return "", &unreachableError{err: inner}
 			}
-			if notFound && strings.Contains(lowered, noIssueFoundText) {
+			if notFound && isNoIssueFound(lowered) {
 				return "", &notFoundError{err: inner}
 			}
 			return "", inner
