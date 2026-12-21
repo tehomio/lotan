@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -123,7 +124,7 @@ func startSupervisorLayered(t *testing.T, id, localConfig, repoConfig string) *s
 	ctx, cancel := context.WithCancel(context.Background())
 	f.stop = cancel
 	prevHarness, prevCtx := supervisorHarness, supervisorSignalContext
-	supervisorHarness = func(rt config.SupervisorRuntime, _ string) supervisorrun.HarnessDriver {
+	supervisorHarness = func(rt config.SupervisorRuntime, _, _ string) supervisorrun.HarnessDriver {
 		f.mu.Lock()
 		f.runtime = rt
 		f.mu.Unlock()
@@ -308,7 +309,7 @@ func TestSupervisorRunRefusesStaticDefectsBeforeStarting(t *testing.T) {
 			writeUserGlobalConfig(t, home, tc.config)
 			harness := newScriptedHarness()
 			prev := supervisorHarness
-			supervisorHarness = func(config.SupervisorRuntime, string) supervisorrun.HarnessDriver { return harness }
+			supervisorHarness = func(config.SupervisorRuntime, string, string) supervisorrun.HarnessDriver { return harness }
 			t.Cleanup(func() { supervisorHarness = prev })
 
 			code, _, errOut := runCapture(t, "--repo", repo, "supervisor", "run", "--id", "sup-static")
@@ -444,7 +445,7 @@ func TestThinSupervisorWakes(t *testing.T) {
 	harness := newScriptedHarness()
 	ctx, cancel := context.WithCancel(context.Background())
 	prevHarness, prevCtx := supervisorHarness, supervisorSignalContext
-	supervisorHarness = func(config.SupervisorRuntime, string) supervisorrun.HarnessDriver { return harness }
+	supervisorHarness = func(config.SupervisorRuntime, string, string) supervisorrun.HarnessDriver { return harness }
 	supervisorSignalContext = func() (context.Context, context.CancelFunc) { return context.WithCancel(ctx) }
 	done := make(chan int, 1)
 	exited := make(chan struct{})
@@ -509,5 +510,105 @@ func TestThinSupervisorWakes(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("run did not return after its context ended")
+	}
+}
+
+// TestSupervisorHarnessDispatchesOnRuntimeHarness: [supervisor.runtime]
+// harness picks the driver; "agy" gets the ACP driver, "pi" the RPC driver.
+func TestSupervisorHarnessDispatchesOnRuntimeHarness(t *testing.T) {
+	home := t.TempDir()
+	for _, tc := range []struct {
+		harness string
+		want    func(supervisorrun.HarnessDriver) bool
+	}{
+		{config.SupervisorHarnessAgy, func(d supervisorrun.HarnessDriver) bool { _, ok := d.(*supervisorrun.AgyACPDriver); return ok }},
+		{config.SupervisorHarnessPi, func(d supervisorrun.HarnessDriver) bool { _, ok := d.(*supervisorrun.PiRPCDriver); return ok }},
+	} {
+		t.Run(tc.harness, func(t *testing.T) {
+			rt := config.SupervisorRuntime{Harness: tc.harness, Command: config.DefaultSupervisorCommandFor(tc.harness)}
+			if d := supervisorHarness(rt, home, ""); !tc.want(d) {
+				t.Fatalf("supervisorHarness(%q) = %T", tc.harness, d)
+			}
+		})
+	}
+}
+
+// TestSupervisorSkillAppendNamesTheResolvedSkill: the agy session is told to
+// follow the repo skill, else the user install, else the stealth user init's,
+// else the user install's path even before it exists.
+func TestSupervisorSkillAppendNamesTheResolvedSkill(t *testing.T) {
+	write := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("skill"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		files func(home, repo string) []string
+		want  func(home, repo string) string
+	}{
+		{"none present falls back to the user install",
+			func(string, string) []string { return nil },
+			func(home, _ string) string { return filepath.Join(home, supervisorSkillRel) }},
+		{"stealth user init",
+			func(home, _ string) []string {
+				return []string{filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel)}
+			},
+			func(home, _ string) string { return filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel) }},
+		{"user install beats stealth",
+			func(home, _ string) []string {
+				return []string{filepath.Join(home, supervisorSkillRel), filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel)}
+			},
+			func(home, _ string) string { return filepath.Join(home, supervisorSkillRel) }},
+		{"repo beats user",
+			func(home, repo string) []string {
+				return []string{filepath.Join(repo, supervisorSkillRel), filepath.Join(home, supervisorSkillRel)}
+			},
+			func(_, repo string) string { return filepath.Join(repo, supervisorSkillRel) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, repo := t.TempDir(), t.TempDir()
+			for _, f := range tc.files(home, repo) {
+				write(t, f)
+			}
+			got := supervisorSkillAppend(home, repo)
+			if want := tc.want(home, repo); !strings.Contains(got, want) {
+				t.Errorf("append = %q, want it to name %q", got, want)
+			}
+			if !strings.Contains(got, "supervisor plugins --json") {
+				t.Errorf("append = %q, want the plugin gate command", got)
+			}
+		})
+	}
+}
+
+// TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts: the prompt panes
+// learn the runtime harness so they pick its question tool.
+func TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts(t *testing.T) {
+	for _, h := range []string{config.SupervisorHarnessAgy, config.SupervisorHarnessPi} {
+		t.Run(h, func(t *testing.T) {
+			isolateSupervisorMux(t)
+			repo, home := homeGitRepo(t)
+			writeUserGlobalConfig(t, home, "[supervisor.runtime]\nharness = \""+h+"\"\ninteractive_prompt_enabled = false\n")
+			opts := options{repo: repo}
+			cfg, err := supervisorFlowConfig(opts, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc, err := buildSupervisorRunnerConfig(supervisorRunnerInputs{
+				Opts: opts, Home: home, ID: "harness", Config: cfg,
+				Driver: newScriptedHarness(), Logf: func(string, ...any) {},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rc.Prompts.Harness != h {
+				t.Errorf("Prompts.Harness = %q, want %q", rc.Prompts.Harness, h)
+			}
+		})
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -21,10 +22,47 @@ import (
 
 const supervisorRunVerb = "run"
 
-// supervisorHarness builds the harness driver for [supervisor.runtime]. A
-// package var so tests can substitute a scripted driver for `pi --mode rpc`.
-var supervisorHarness = func(rt config.SupervisorRuntime, home string) supervisorrun.HarnessDriver {
+// supervisorHarness builds the harness driver for [supervisor.runtime]: the
+// `agy acp` driver for harness "agy", the `pi --mode rpc` driver for "pi" and
+// for any other value (config validation rejects one before this point). repoRoot
+// is the enclosing repository, or "" outside one; the agy session is rooted at
+// home either way. A package var so tests can substitute a scripted driver.
+var supervisorHarness = func(rt config.SupervisorRuntime, home, repoRoot string) supervisorrun.HarnessDriver {
+	if rt.Harness == config.SupervisorHarnessAgy {
+		return supervisorrun.NewAgyACPDriver(supervisorrun.AgyACPConfigFromRuntime(rt, home, home, supervisorSkillAppend(home, repoRoot)))
+	}
 	return supervisorrun.NewPiRPCDriver(supervisorrun.PiRPCConfigFromRuntime(rt, home))
+}
+
+// supervisorSkillRel is the supervisor skill's path below a scope root.
+const supervisorSkillRel = ".lotan/skills/lotan-supervisor.md"
+
+// supervisorSkillPath resolves the lotan-supervisor.md an agy session reads: the
+// repository's own copy, else the standard user install, else the stealth user
+// init's, whichever exists first; when none does, the user install's path,
+// where `lotan install --user` puts it.
+func supervisorSkillPath(home, repoRoot string) string {
+	var candidates []string
+	if repoRoot != "" {
+		candidates = append(candidates, filepath.Join(repoRoot, supervisorSkillRel))
+	}
+	user := filepath.Join(home, supervisorSkillRel)
+	candidates = append(candidates, user, filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel))
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c
+		}
+	}
+	return user
+}
+
+// supervisorSkillAppend is the agy session's SystemPromptAppend: the harness
+// has no slash-command skill loader at cwd = ~, so it names the skill file to
+// follow and the plugin gate to consult.
+func supervisorSkillAppend(home, repoRoot string) string {
+	return fmt.Sprintf("You are the lotan supervisor. Read and follow the supervisor skill at %s. "+
+		"Run `%s supervisor plugins --json` to learn which plugin skills are enabled, and use only those.",
+		supervisorSkillPath(home, repoRoot), config.Program)
 }
 
 // supervisorSignalContext is the context a long-lived supervisor verb runs
@@ -120,6 +158,7 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 			Command:   sup.Runtime.PromptCommand(),
 			Program:   config.Program,
 			Cwd:       in.Home,
+			Harness:   sup.Runtime.Harness,
 		},
 	}
 	if !thin && sup.Vault.Enabled {
@@ -262,7 +301,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	// GitHub, so an outage of those never prevents a start.
 	rc, err := buildSupervisorRunnerConfig(supervisorRunnerInputs{
 		Opts: opts, Home: home, ID: id, Server: server, Config: flowCfg,
-		Driver: supervisorHarness(flowCfg.Supervisor.Runtime, home), Logf: logf,
+		Driver: supervisorHarness(flowCfg.Supervisor.Runtime, home, flowCfg.RepoRoot), Logf: logf,
 	})
 	if err != nil {
 		return fail(err)
