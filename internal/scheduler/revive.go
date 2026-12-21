@@ -77,7 +77,7 @@ func (s *Scheduler) revive(board model.Board, p *placer, report *TickReport) err
 			report.Add("revive-skipped", run.RunID, BlockedByPhrase(run.BlockedBy))
 			continue
 		}
-		if s.researchEnded(run, report) {
+		if s.researchEnded(run, report) || acceptanceEnded(run, report) {
 			continue
 		}
 		if run.Exhausted {
