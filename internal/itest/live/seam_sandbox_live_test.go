@@ -8,9 +8,13 @@ package itestlive_test
 // probes what the sandbox lets it read, write and reach and reports it.
 // internal/sandbox's own live tests drive the wrapper library directly; this
 // journey proves the binary wires config, credential opt-ins and the proxy
-// relay into it end to end.
+// relay into it end to end. On Linux a second leg runs two concurrent workers
+// under network = "isolated" (pasta wrapping bwrap) and proves per-runner
+// loopback isolation, the host-port allowlist and process-group reaping.
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -19,9 +23,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -49,8 +57,11 @@ const probeTarget = "http://lotan-itest-live.invalid/probe"
 
 // runAgent is this binary acting as an agent: `probe` writes a probeReport.
 func runAgent(args []string) int {
+	if len(args) > 0 && args[0] == "netprobe" {
+		return runNetProbe(args[1:])
+	}
 	if len(args) == 0 || args[0] != "probe" {
-		fmt.Fprintln(os.Stderr, "itest live agent: usage: probe --out <file> --home <dir> --git-dir <dir> --upstream <host:port>")
+		fmt.Fprintln(os.Stderr, "itest live agent: usage: probe --out <file> --home <dir> --git-dir <dir> --upstream <host:port> | netprobe ...")
 		return 2
 	}
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
@@ -105,6 +116,81 @@ func runAgent(args []string) int {
 	return 0
 }
 
+// netReport is what the in-sandbox netprobe agent observed.
+type netReport struct {
+	// Bound is whether it bound its loopback port; PeerBound whether the peer
+	// runner's ready file appeared while it still held that port.
+	Bound     bool `json:"bound"`
+	PeerBound bool `json:"peer_bound"`
+	// Blocked and Allowed are whether the host listeners answered a dial.
+	BlockedReachable bool `json:"blocked_reachable"`
+	AllowedReachable bool `json:"allowed_reachable"`
+}
+
+// netProbeBarrierTimeout bounds how long a netprobe agent waits for its peer.
+const netProbeBarrierTimeout = 30 * time.Second
+
+// runNetProbe is the netprobe agent: it binds 127.0.0.1:<bind-port>, signals
+// <ready>, waits until the peer's <peer> file appears (so both runners hold
+// the same port at once), dials the blocked and allowed host listeners,
+// writes a netReport to <out> and then waits for a signal — SIGTERM's default
+// action ends it, so a surviving agent after the worker is gone is an orphan.
+func runNetProbe(args []string) int {
+	fs := flag.NewFlagSet("netprobe", flag.ContinueOnError)
+	port := fs.String("bind-port", "", "loopback port to bind")
+	ready := fs.String("ready", "", "file written once bound")
+	peer := fs.String("peer", "", "the peer runner's ready file")
+	blocked := fs.String("blocked", "", "host listener that must be unreachable")
+	allowed := fs.String("allowed", "", "host listener that must be reachable")
+	out := fs.String("out", "", "report file")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	var r netReport
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", *port))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "itest live netprobe:", err)
+		return 1
+	}
+	defer func() { _ = ln.Close() }()
+	r.Bound = true
+	if err := os.WriteFile(*ready, []byte("ready\n"), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "itest live netprobe:", err)
+		return 1
+	}
+	deadline := time.Now().Add(netProbeBarrierTimeout)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for !r.PeerBound && time.Now().Before(deadline) {
+		if _, err := os.Stat(*peer); err == nil {
+			r.PeerBound = true
+			break
+		}
+		<-tick.C
+	}
+	dial := func(addr string) bool {
+		c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			return false
+		}
+		_ = c.Close()
+		return true
+	}
+	r.BlockedReachable, r.AllowedReachable = dial(*blocked), dial(*allowed)
+	b, err := json.Marshal(r)
+	if err != nil {
+		return 1
+	}
+	if err := os.WriteFile(*out, b, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "itest live netprobe:", err)
+		return 1
+	}
+	wait := make(chan os.Signal, 1)
+	signal.Notify(wait, syscall.SIGUSR2) // never sent: only a fatal signal ends the agent
+	<-wait
+	return 0
+}
+
 // sandboxBackend is this OS's sandbox backend and its binary, or a skip.
 func sandboxBackend(t *testing.T) string {
 	t.Helper()
@@ -139,8 +225,11 @@ func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 			"openspec/specs/lotan/worker/spec.md#Private home root and expanded credential confinement",
 			"openspec/specs/lotan/worker/spec.md#Cross-platform proxy-only sandbox network relay",
 		},
-		MaxDuration: 2 * time.Minute,
+		MaxDuration: 3 * time.Minute,
 	})
+	// The network = "isolated" leg skips on its own (no pasta, not Linux);
+	// the proxy-only journey below needs only the OS sandbox backend.
+	t.Run("network isolated", func(t *testing.T) { liveIsolatedNetwork(ctx, t) })
 	backend := sandboxBackend(t)
 
 	// The upstream proxy answers every proxied request itself, so the probe
@@ -172,18 +261,7 @@ allow_credential_paths = ["~/.aws"]
 	writeFile(t, filepath.Join(e.Repo, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 0\n", 0o755)
 	e.Setenv("NO_PROXY", "*")
 
-	// A fleet's scheduler has created the private state tree (0700) before
-	// it spawns any worker; a hand-run worker on a fresh repository would
-	// create runs/ through the journal's default mode instead.
-	var cfg struct {
-		StateDir string `json:"state_dir"`
-	}
-	if out := e.Must(e.Repo, bins.Lotan, "--json", "config"); json.Unmarshal([]byte(out), &cfg) != nil || cfg.StateDir == "" {
-		t.Fatalf("lotan --json config = %s, want a state_dir", out)
-	}
-	if err := os.MkdirAll(filepath.Join(cfg.StateDir, "runs", "_scheduler"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	prepareRunsDir(t, e)
 
 	const run = "app-live-1"
 	report := filepath.Join(e.Repo, "probe.json")
@@ -241,4 +319,218 @@ func runJournal(t *testing.T, e *Env, run string) []byte {
 		t.Fatal(err)
 	}
 	return j
+}
+
+// liveIsolatedWait bounds each wait in the isolated leg.
+const liveIsolatedWait = 90 * time.Second
+
+// liveIsolatedNetwork is the Linux network = "isolated" leg of IT-LIVE-03: two
+// concurrent real `lotan worker` runs under pasta + bwrap each bind the same
+// loopback port at the same time, cannot reach a host listener below 32768
+// (default-deny), do reach the one port [worker.sandbox] allow_host_ports
+// names, journal worker.sandbox with network "isolated", and on SIGTERM leave
+// no bwrap, pasta or agent process behind.
+func liveIsolatedNetwork(ctx context.Context, t *testing.T) {
+	if runtime.GOOS != "linux" {
+		notApplicable(t, "network = \"isolated\" is pasta + bwrap, Linux only")
+	}
+	needTool(t, "bwrap", "the Linux worker sandbox", "--version")
+	pasta := needTool(t, "pasta", "the isolated network namespace (the passt package)", "--version")
+	probeIsolatedStack(t, pasta)
+
+	// Host listeners: one below 32768 that default-deny must hide, and one
+	// the config allowlists. Both accept and drop, so a dial that is not
+	// forwarded fails and one that is completes.
+	blocked, blockedPort := listenLowLoopback(t)
+	allowed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = allowed.Close() })
+	allowedPort := allowed.Addr().(*net.TCPAddr).Port
+	for _, ln := range []net.Listener{blocked, allowed} {
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				_ = c.Close()
+			}
+		}()
+	}
+	// A port both runners bind: free on the host too, so a leak of the host's
+	// loopback into the runner would be the only way they could collide.
+	shared := strconv.Itoa(freePort(t))
+
+	e := NewEnv(t)
+	e.UseContext(ctx)
+	e.InitRepo()
+	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), fmt.Sprintf(`[worker.sandbox]
+backend = "bwrap"
+network = "isolated"
+allow_host_ports = [%d]
+`, allowedPort), 0o600)
+	if err := os.Chmod(filepath.Join(e.Home, ".lotan"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prepareRunsDir(t, e)
+
+	// Whatever happens, no process of this journey outlives it: every one
+	// carries the journey's temp root in its argv.
+	t.Cleanup(func() {
+		for _, pid := range journeyPIDs(e.Root) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+
+	type runner struct {
+		run, ready, out string
+		proc            *Proc
+	}
+	runners := []*runner{
+		{run: "iso-a", ready: filepath.Join(e.Repo, "iso-a.ready"), out: filepath.Join(e.Repo, "iso-a.json")},
+		{run: "iso-b", ready: filepath.Join(e.Repo, "iso-b.ready"), out: filepath.Join(e.Repo, "iso-b.json")},
+	}
+	for i, r := range runners {
+		peer := runners[1-i]
+		r.proc = e.Start("lotan worker "+r.run, e.Repo, bins.Lotan, "worker", "--run", r.run, "--",
+			bins.Agent, agentArg, "netprobe", "--bind-port", shared, "--ready", r.ready, "--peer", peer.ready,
+			"--blocked", blocked.Addr().String(), "--allowed", allowed.Addr().String(), "--out", r.out)
+	}
+	for _, r := range runners {
+		WaitFor(t, liveIsolatedWait, r.run+" to report", func() bool {
+			if r.proc.Exited() {
+				t.Fatalf("%s exited before reporting\n%s\njournal:\n%s", r.run, r.proc.Output(), runJournal(t, e, r.run))
+			}
+			_, err := os.Stat(r.out)
+			return err == nil
+		})
+		b, err := os.ReadFile(r.out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got netReport
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatalf("%s report %s: %v", r.run, b, err)
+		}
+		want := netReport{Bound: true, PeerBound: true, BlockedReachable: false, AllowedReachable: true}
+		if got != want {
+			t.Errorf("%s observed %+v, want %+v (blocked host port %d, allowed host port %d)", r.run, got, want, blockedPort, allowedPort)
+		}
+	}
+	// Both agents are still alive behind their wrappers: there is something
+	// for the reap to prove.
+	if live := journeyPIDs(e.Root); len(live) < 2 {
+		t.Errorf("before SIGTERM only %d process(es) carry the journey root, want the wrappers and both agents", len(live))
+	}
+
+	// SIGTERM the workers the way a scheduler pane would.
+	for _, r := range runners {
+		if err := syscall.Kill(r.proc.Pid(), syscall.SIGTERM); err != nil {
+			t.Fatalf("SIGTERM %s: %v", r.run, err)
+		}
+	}
+	for _, r := range runners {
+		WaitFor(t, liveIsolatedWait, r.run+" to exit after SIGTERM", r.proc.Exited)
+	}
+	WaitFor(t, liveIsolatedWait, "every bwrap, pasta and agent process to be gone", func() bool {
+		return len(journeyPIDs(e.Root)) == 0
+	})
+
+	for _, r := range runners {
+		var sandboxed bool
+		var finished any
+		for _, line := range strings.Split(string(runJournal(t, e, r.run)), "\n") {
+			var ev events.Event
+			if json.Unmarshal([]byte(line), &ev) != nil {
+				continue
+			}
+			switch ev.Event {
+			case events.WorkerSandbox:
+				sandboxed = ev.Data["backend"] == "bwrap" && ev.Data["network"] == "isolated" && ev.Data["active"] == true
+			case events.WorkerFinished:
+				finished = ev.Data["exit_code"]
+			}
+		}
+		if !sandboxed {
+			t.Errorf("run %s journals no active bwrap worker.sandbox event with network isolated", r.run)
+		}
+		if finished != float64(-int(syscall.SIGTERM)) {
+			t.Errorf("run %s journals worker.finished exit_code %v, want %d for a SIGTERM reap", r.run, finished, -int(syscall.SIGTERM))
+		}
+	}
+}
+
+// probeIsolatedStack skips (fails under strict) unless pasta wrapping bwrap
+// actually runs on this host: a kernel without unprivileged user namespaces
+// has both binaries and neither works.
+func probeIsolatedStack(t *testing.T, pasta string) {
+	t.Helper()
+	bwrap, err := exec.LookPath("bwrap")
+	if err != nil {
+		missing(t, "bwrap: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), toolProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, pasta, "--quiet", "--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--no-map-gw", //nolint:gosec // fixed capability probe
+		"--", bwrap, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		missing(t, "pasta wrapping bwrap does not run here: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+}
+
+// listenLowLoopback listens on a free host loopback port below 32768, the
+// range pasta's default -T auto would have forwarded into a runner.
+func listenLowLoopback(t *testing.T) (net.Listener, int) {
+	t.Helper()
+	for port := 24000; port < 25000; port++ {
+		ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err == nil {
+			t.Cleanup(func() { _ = ln.Close() })
+			return ln, port
+		}
+	}
+	t.Skip("no free loopback port below 32768")
+	return nil, 0
+}
+
+// journeyPIDs are the live processes whose command line mentions root, as
+// the bwrap and pasta wrappers and the agent of a run under root all do.
+func journeyPIDs(root string) []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	self := os.Getpid()
+	var pids []int
+	for _, ent := range entries {
+		pid, err := strconv.Atoi(ent.Name())
+		if err != nil || pid == self {
+			continue
+		}
+		cmdline, err := os.ReadFile(filepath.Join("/proc", ent.Name(), "cmdline"))
+		if err != nil || !bytes.Contains(cmdline, []byte(root)) || !pidAlive(pid) {
+			continue
+		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+// prepareRunsDir creates the scheduler's private state tree (0700) the way a
+// fleet's scheduler does before it spawns any worker; a hand-run worker on a
+// fresh repository would create runs/ through the journal's default mode.
+func prepareRunsDir(t *testing.T, e *Env) {
+	t.Helper()
+	var cfg struct {
+		StateDir string `json:"state_dir"`
+	}
+	if out := e.Must(e.Repo, bins.Lotan, "--json", "config"); json.Unmarshal([]byte(out), &cfg) != nil || cfg.StateDir == "" {
+		t.Fatalf("lotan --json config = %s, want a state_dir", out)
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.StateDir, "runs", "_scheduler"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 }
