@@ -72,7 +72,7 @@ runtimeCommand     bool // md.IsDefined("supervisor", "runtime", "command")
 runtimeModel       bool // md.IsDefined("supervisor", "runtime", "model")
 runtimePromptModel bool // md.IsDefined("supervisor", "runtime", "interactive_prompt_model")
 ```
-Add helper functions and call `reconcileSupervisorRuntime(&sup.Runtime, seen)` after all layers have decoded in `LoadSupervisor`, `LoadSupervisorRuntime`, and `load.go` (right beside `reconcileSupervisorPlugins`):
+Add helper functions and call `reconcileSupervisorRuntime(&sup.Runtime, seen)` after all layers have decoded in `LoadSupervisor`, `LoadSupervisorRuntime` (hoisting `var seen supervisorDefinedKeys` outside `if p, ok := top["supervisor"]` at `internal/config/supervisor.go:524-531`, matching `LoadSupervisor` at line 420), and `load.go` (right beside `reconcileSupervisorPlugins`):
 - `DefaultSupervisorCommandFor(harness string) StringList`:
   - `"pi"` -> `StringList{"pi", "--mode", "rpc"}`
   - `"agy"` (default) -> `StringList{"agy", "acp", "--dangerously-skip-permissions"}`
@@ -86,7 +86,7 @@ Add helper functions and call `reconcileSupervisorRuntime(&sup.Runtime, seen)` a
     - If `r.Harness == SupervisorHarnessPi`: `r.InteractivePromptModel = ""` (inherits `r.Model` in `PromptCommand()`)
     - Else (`"agy"`): `r.InteractivePromptModel = DefaultSupervisorAgyPromptModel` (`"gemini-4-hydrogen-low"`)
 
-`DefaultSupervisorRuntime()` returns the `"agy"` defaults (`Harness: "agy"`, `Command: ["agy", "acp", "--dangerously-skip-permissions"]`, `Model: "gemini-4-neon-high"`, `InteractivePromptModel: "gemini-4-hydrogen-low"`, `InteractivePromptEnabled: true`, `TrimHighTokens: 70000`, `TrimTargetTokens: 48000`, `IdleRecycleMinutes: 45`, `StatusIntervalSec: 600`).
+Once the default flip lands (T6), `DefaultSupervisorRuntime()` returns the `"agy"` defaults (`Harness: "agy"`, `Command: ["agy", "acp", "--dangerously-skip-permissions"]`, `Model: "gemini-4-neon-high"`, `InteractivePromptModel: "gemini-4-hydrogen-low"`, `InteractivePromptEnabled: true`, `TrimHighTokens: 70000`, `TrimTargetTokens: 48000`, `IdleRecycleMinutes: 45`, `StatusIntervalSec: 600`). During T1–T5, `DefaultSupervisorRuntime()` stays on `"pi"` (with `DefaultSupervisorModel = DefaultSupervisorPiModel`) while all `"agy"` constants, `InteractivePromptModel`, `reconcileSupervisorRuntime`, `PromptCommand()` branching, and `"agy"` `/` validation land, so every intermediate PR passes `mise run go:test` and `mise run go:test:it` standalone until T6 flips the default atomically with docs and Tier-1 integration journeys.
 
 #### `PromptCommand()` Contract (`internal/config/supervisor.go:272`)
 ```go
@@ -156,16 +156,16 @@ type AgyACPConfig struct {
   4. If any handshake RPC fails, closes stdin, kills the process group if needed, reaps the child without emitting `EventProcessExit`, resets `d.proc = nil`, and returns the error.
 - `Prompt(ctx, text)` and `Steer(ctx, text)`:
   - Both share the non-blocking turn queue (`turnQueue []string`, `turnActive bool`):
-    - If `!turnActive`: sets `turnActive = true`, clears `turnText` builder, emits `EventAgentStart`, writes `session/prompt` (`{"sessionId": sid, "prompt": [{"type": "text", "text": text}]}`) asynchronously, and returns `nil` once written.
+    - If `!turnActive`: sets `turnActive = true`, clears `aborting = false` and `turnText` builder, emits `EventAgentStart`, writes `session/prompt` (`{"sessionId": sid, "prompt": [{"type": "text", "text": text}]}`) asynchronously, and returns `nil` once written.
     - If `turnActive`: appends `text` to `turnQueue` and returns `nil` (settled decision #6: `Steer` queues as an immediate follow-up without disrupting in-flight tool calls or subagents).
   - When a `session/prompt` response arrives:
     - Emits `EventMessageEnd` with the accumulated `turnText` (plus `Err` if JSON-RPC returned an `error` object or non-normal error stopReason).
     - Under `d.mu`: if `len(turnQueue) > 0` and the session is still open and not aborting, dequeues the next prompt, resets `turnText`, and dispatches the next `session/prompt` immediately (keeping `turnActive = true` so `Runner` does not see a spurious idle gap).
-    - Otherwise sets `turnActive = false`, closes any abort waiter, and emits `EventAgentEnd`.
+    - Otherwise sets `turnActive = false` and `aborting = false`, closes any abort waiter, and emits `EventAgentEnd`.
 - `Abort(ctx)`:
-  - Clears `turnQueue`, marks `aborting = true`; if `turnActive`, sends JSON-RPC notification `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId": sid}}` and waits for `turnActive` to become `false` (or `ctx.Done()`).
+  - Clears `turnQueue`, marks `aborting = true`; if `turnActive`, sends JSON-RPC notification `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId": sid}}` and waits for `turnActive` to become `false` (which also resets `aborting = false`), or `ctx.Done()`. If `!turnActive`, leaves `aborting = false` and returns immediately.
 - `NewSession(ctx, bootstrapPrompt)`:
-  - Clears `turnQueue` and tracked subagents, calls `session/close` on the old `sessionId` (best-effort if the server already closed it), calls `openSession(ctx)` (getting a fresh `sessionId` + `session/set_model`), and if `bootstrapPrompt != ""` calls `Prompt(ctx, bootstrapPrompt)`.
+  - Clears `turnQueue`, `aborting = false`, and tracked subagents, calls `session/close` on the old `sessionId` (best-effort if the server already closed it), calls `openSession(ctx)` (getting a fresh `sessionId` + `session/set_model`), and if `bootstrapPrompt != ""` calls `Prompt(ctx, bootstrapPrompt)`.
 - `TrimContext(ctx)`:
   - Returns `ErrTrimUnsupported` (settled decision #4).
 - `Close(ctx)`:
@@ -204,13 +204,17 @@ In `Runner.onEvent` (`internal/supervisorrun/runner.go:536-565`):
 
 ### 5. User-Scope Supervisor Skill Discovery for `agy` (`internal/adapters`, `internal/install`, `internal/cli`)
 
-1. **`lotan install --user` wrappers (`internal/adapters/skill.go`, `internal/install/scope.go`, `internal/install/verify_adapters.go`):**
-   - Add `UserGeminiSkillWrapperPath(name string) string`: `".lotan/harness/gemini/plugins/lotan/skills/" + name + "/SKILL.md"` and `UserGeminiSkillWrapperPattern = ".lotan/harness/gemini/plugins/lotan/skills/{name}/SKILL.md"`.
-   - Add `RenderUserGeminiSupervisorSkills(entries []archive.Entry) ([]archive.Entry, error)`: discovers every `.lotan/skills/lotan-supervisor*.md` entry in `entries` (sorted), parses its `skillmeta` frontmatter (`name`, `description`, optional `disable-model-invocation: true`), and renders a `GeneratedMarker`-tagged `SKILL.md` pointing to `~/.lotan/skills/<name>.md`.
-   - In `internal/install/scope.go` `expectedEntries` (`ScopeUser`): append `adapters.RenderUserGeminiSupervisorSkills(es)` alongside `adapters.RenderUserSkills(es)`. Because `.lotan/harness/gemini/` is already a harness prefix in `internal/install/harness.go:81`, `Target.place` automatically installs these to `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md` with `0700` directory safety and symlink refusal!
-   - In `internal/install/verify_adapters.go` `obsoleteAdapters` (`ScopeUser`): add `adapters.UserGeminiSkillWrapperPattern` so `lotan verify --user` and `lotan update --user` detect and clean up removed supervisor skill wrappers cleanly.
+1. **`lotan install --user` wrappers (`internal/adapters/skill.go`, `internal/install/scope.go`):**
+   - Add `UserGeminiSkillWrapperPath(name string) string`: `".lotan/harness/gemini/plugins/lotan/skills/" + name + "/SKILL.md"`.
+   - Add `RenderUserGeminiSupervisorSkills(entries []archive.Entry) ([]archive.Entry, error)`: discovers every `.lotan/skills/lotan-supervisor*.md` entry in `entries` (sorted), parses its `skillmeta` frontmatter (`name`, `description`, optional `disable-model-invocation: true`), and renders a `GeneratedMarker`-tagged `SKILL.md` with an explicit `` `~/.lotan/skills/<name>.md` `` pointer (NOT the repo-relative `.lotan/skills/<name>.md` pointer token, so `agy` resolves the user-scope file from `cwd = ~`).
+   - In `internal/install/scope.go` `expectedEntries` (`ScopeUser`): append `adapters.RenderUserGeminiSupervisorSkills(es)` alongside `adapters.RenderUserSkills(es)`. Because `.lotan/harness/gemini/` is already a harness prefix in `internal/install/harness.go:81`, `Target.place` automatically installs these to `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md` with `0700` directory safety and symlink refusal.
+   - **Verification & stray-wrapper detection:** `.lotan/harness/gemini/plugins/lotan` is already a payload root in `archive.Roots`, so `verifyWith` (`internal/install/verify.go:154-162`) already runs `unexpectedUnder` across `~/.gemini/config/plugins/lotan/` and reports any removed or stray file under `~/.gemini/config/plugins/lotan/skills/` as `Unexpected` in `lotan verify --user` (matching `.lotan/harness/pi/extensions/lotan/`). Do **not** register it in `obsoleteAdapters` (`internal/install/verify_adapters.go`), which skips harness paths (`isAdapterPath` returns `false` for `IsHarnessPath`) and would conflict with `unexpectedUnder`. As with all `Unexpected` assets, `Reconcile` (`internal/install/reconcile.go:88`) reports rather than deletes them.
 2. **Immediate runtime fallback (`internal/cli/supervisor_run_cmd.go`):**
-   - Compute the resolved supervisor skill file path (`<repoRoot>/.lotan/skills/lotan-supervisor.md` in repo scope when present, else `<home>/.lotan/skills/lotan-supervisor.md`).
+   - Resolve the supervisor skill file path in precedence order:
+     1. `<repoRoot>/.lotan/skills/lotan-supervisor.md` (in repo scope, when present),
+     2. `<home>/.lotan/skills/lotan-supervisor.md` (standard user install, when present),
+     3. `<home>/.lotan/user-assets/.lotan/skills/lotan-supervisor.md` (stealth user init, when present),
+     falling back to `~/.lotan/skills/lotan-supervisor.md` if none exists on disk yet.
    - Pass a concise `SystemPromptAppend` to `AgyACPConfig` instructing the supervisor to read and follow that `lotan-supervisor.md` file and run `lotan supervisor plugins --json` to gate plugin skills. This ensures `cwd = ~` works immediately even before `lotan install --user` is re-run.
 
 ---
@@ -247,8 +251,8 @@ In `Runner.onEvent` (`internal/supervisorrun/runner.go:536-565`):
 - **Runner & prompt pane unit tests (`runner_test.go`, `prompt_text_test.go`):**
   - `EventContextStats` exceeding `TrimHighTokens` under `harness = "agy"` triggers deferred `NewSession` recycle once `CanRecycle` clears (and does not trigger under `harness = "pi"`).
   - `BuildPromptText` emits `ask_question` for `agy` and `ask_user_question` for `pi`, with `Command[0]` basename override for explicit `pi` or `agy` custom commands.
-- **Install & adapter unit tests (`internal/adapters/skill_test.go`, `internal/install/expected_test.go`, `verify_adapters_test.go`):**
-  - User-scope expected entries include `.lotan/harness/gemini/plugins/lotan/skills/lotan-supervisor*/SKILL.md` with `GeneratedMarker` and `~/.lotan/skills/<name>.md` pointer, placed under `<home>/.gemini/config/plugins/lotan/skills/`, and obsolete marker-bearing wrappers are reported by `Verify`.
+- **Install & adapter unit tests (`internal/adapters/skill_test.go`, `internal/install/expected_test.go`, `internal/install/verify_test.go`):**
+  - User-scope expected entries include `.lotan/harness/gemini/plugins/lotan/skills/lotan-supervisor*/SKILL.md` with `GeneratedMarker` and explicit `` `~/.lotan/skills/<name>.md` `` pointer, placed under `<home>/.gemini/config/plugins/lotan/skills/`, and stray/removed wrappers under `~/.gemini/config/plugins/lotan/skills/` are reported as `Unexpected` by `Verify` via `unexpectedUnder`.
 
 ---
 
@@ -257,6 +261,6 @@ In `Runner.onEvent` (`internal/supervisorrun/runner.go:536-565`):
 - **Update** `internal/itest/shims_test.go`: extend `agyShim` (`AgyState`) with an ACP JSON-RPC 2.0 mode when invoked with `"acp"` (supporting `initialize`, `session/new`, `session/set_model`, `session/prompt`, `session/cancel`, `session/close`, `agent_message_chunk`, `usage_update`, and `EscalateTriage`, recording received prompts, models, and `systemPrompt.append`), while preserving one-shot stdout mode for `agy usage --json` and delegation scenarios.
 - **Update** `internal/itest/seam_supervisor_test.go` (`IT-SUP-01`, `IT-SUP-02`, `IT-SUP-03`, `IT-SUP-04`, `IT-SUP-05`, `IT-SUP-06`, `IT-SUP-07`): switch `newSupWorld` to install the `agy` ACP shim so all seven Tier-1 supervisor journeys exercise the new default `agy` ACP runtime and `agy --model gemini-4-hydrogen-low --mode auto -i` prompt panes end-to-end; add an opt-in `harness = "pi"` leg in `IT-SUP-01` (reusing the existing `piShim`) to protect Pi backward compatibility without adding a new Tier-1 scenario slot.
 - **Update** `internal/itest/seam_isolation_test.go` (`IT-ISO-02`, `IT-ISO-04`, `IT-ISO-05`) and `internal/itest/testdata/isolation/IT-ISO-04.{user,repo}.config.toml`: switch `IT-ISO-04` fixtures from Pi-style `anthropic/itest-*` to valid `agy` model IDs (`itest-global` / `itest-repo`) verified via `AgyState` `session/set_model` calls, and install the `agy` ACP shim in `IT-ISO-02` (prompt terminal isolation) and `IT-ISO-05` (outside-repo scope + question triage escalation).
-- **Update** `internal/itest/seam_trust_test.go` (`IT-TRUST-04` Renovate supervisor sub-leg): install the `agy` ACP shim so `lotan supervisor run` starts under the default `agy` harness.
+- **Update** `internal/itest/seam_trust_test.go` (`IT-TRUST-05` / `TestITTrust05PATForge`, lines `920-1026`, `renovate` sub-leg at lines `984-1002`): install the `agy` ACP shim so `lotan supervisor run` starts under the default `agy` harness.
 - **Add:** none (updating the existing 11 supervisor-exercising journeys covers all modified seam contracts without inflating the Tier-1 scenario count).
 - **Retire:** none.

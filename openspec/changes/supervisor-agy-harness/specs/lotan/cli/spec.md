@@ -42,7 +42,7 @@ Interactive prompt panes spawned by `lotan supervisor run` SHALL launch `PromptC
 - **THEN** the private prompt file instructs the agent to use `ask_user_question`
 
 ### Requirement: User-scope `lotan install` publishes supervisor skills for `agy`
-User-scope `lotan install` and `lotan update` SHALL render generated `SKILL.md` wrappers for `lotan-supervisor` and all `lotan-supervisor-*` plugin skills into `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md` pointing to `~/.lotan/skills/<name>.md`, and `lotan verify --user` SHALL detect obsolete marker-bearing wrappers there.
+User-scope `lotan install` and `lotan update` SHALL render generated `SKILL.md` wrappers for `lotan-supervisor` and all `lotan-supervisor-*` plugin skills into `~/.gemini/config/plugins/lotan/skills/<name>/SKILL.md` with an explicit `` `~/.lotan/skills/<name>.md` `` pointer, and `lotan verify --user` SHALL report stray or removed files under `~/.gemini/config/plugins/lotan/skills/` as `Unexpected`.
 
 #### Scenario: User-scope install places supervisor skill wrappers in the `agy` Lotan plugin
 - **WHEN** `lotan install --user` (or `lotan update --user`) installs the user-scope payload
