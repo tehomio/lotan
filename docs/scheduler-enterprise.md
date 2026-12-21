@@ -1126,15 +1126,21 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 `[supervisor.host_hygiene]` `/tmp` cleaner. The hub's `SupervisorWake` commands
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
 produced, and a non-actionable one also opens an escalation. The LLM acts
-through `lotan supervisor bead create|update|close`, `pr list|merge|closeout`,
+through `lotan supervisor bead create|update|close`, `pr list [--held|--deps]`,
+`pr merge [--override]`, `pr closeout`, `pr update-branch`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
 takes `--client`). They call the hub routes under "Server-backed supervisor
-actions" in `docs/scheduler-web.md` with the hub admin token, print a summary
+actions" in `docs/scheduler-web.md` with the hub admin token (a supervisor
+token cannot use `pr merge --override`), print a summary
 or the hub's reply, and exit `1` with the hub's code and message when it
 refuses (the hub's error document is also on stdout with `--json`); a
-malformed command exits `2` before any request. With `[server]` off the runner
-keeps the local flows described above.
+malformed command exits `2` before any request. Repositories default to
+`patch-only`, and `ReleaseTrainWatcher` returns a repository to `patch-only`
+silently on a new `.0` tag (audit row and SSE event, no approval card); an
+admin opens the capability window with `release-train open` or merges a green,
+clean held PR directly with `pr merge --override` while keeping `patch-only`.
+With `[server]` off the runner keeps the local flows described above.
 
 `lotan supervisor attach [--id ID]` opens a terminal UI on the runner's attach
 socket (falling back to focusing a live interactive supervisor pane when no

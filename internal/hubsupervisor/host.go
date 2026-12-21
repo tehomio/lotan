@@ -6,7 +6,8 @@
 // merge (ServerForge), the Hub's Connect streams for loop actions
 // (ServiceRelay) and the trusted deploy executor for approved deploys
 // (DeployRunner). A ReleaseTrainWatcher moves a repository to patch-only when
-// it cuts a .0 release.
+// it cuts a .0 release, and a BranchSyncer keeps held pull requests current
+// with their base.
 //
 // A flow's happy path stays on the server. Every exception a flow raises is
 // delivered to the connected thin supervisors as a SupervisorWake through a
@@ -40,6 +41,8 @@ const (
 	DefaultWatchInterval = time.Minute
 	// DefaultRunTimeout bounds one flow run that declares no bound of its own.
 	DefaultRunTimeout = 10 * time.Minute
+	// minTick floors a Tick derived from short watcher or syncer intervals.
+	minTick = 50 * time.Millisecond
 	// maxUndelivered bounds the wakes kept for Replay.
 	maxUndelivered = 64
 	// approvalQueueCap bounds queued approval decisions before falling back to
@@ -74,6 +77,9 @@ type Options struct {
 	// Watcher, when set, runs every WatchInterval.
 	Watcher       *ReleaseTrainWatcher
 	WatchInterval time.Duration
+	// BranchSync, when set, runs every BranchSyncInterval.
+	BranchSync         *BranchSyncer
+	BranchSyncInterval time.Duration
 	// Deploy, when set, executes approved deploys instead of waking the LLM.
 	Deploy *DeployRunner
 	// Webhooks, when set, configures push alert webhooks ingested via
@@ -101,6 +107,7 @@ type Host struct {
 	last      map[string]time.Time
 	pending   []pendingWake
 	watchedAt time.Time
+	syncedAt  time.Time
 }
 
 type pendingWake struct {
@@ -120,22 +127,36 @@ func New(o Options) (*Host, error) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	if o.Tick <= 0 {
-		o.Tick = DefaultTick
-	}
 	if o.WatchInterval <= 0 {
 		o.WatchInterval = DefaultWatchInterval
 	}
-	sems := map[string]chan struct{}{ReleaseTrainFlowName: make(chan struct{}, 1)}
+	if o.BranchSyncInterval <= 0 {
+		o.BranchSyncInterval = DefaultBranchSyncInterval
+	}
+	if o.Tick <= 0 {
+		// A short configured interval must fire promptly, not a Tick late.
+		o.Tick = DefaultTick
+		if o.Watcher != nil {
+			o.Tick = min(o.Tick, o.WatchInterval)
+		}
+		if o.BranchSync != nil {
+			o.Tick = min(o.Tick, o.BranchSyncInterval)
+		}
+		o.Tick = max(o.Tick, minTick)
+	}
+	sems := map[string]chan struct{}{ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1)}
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
 	}
+	// The syncer's first run waits one interval, so startup does not race
+	// the registration of repositories.
 	return &Host{
 		o:               o,
 		reg:             reg,
 		sems:            sems,
 		approvalDecided: make(chan hubstore.Approval, approvalQueueCap),
 		last:            map[string]time.Time{},
+		syncedAt:        o.Now(),
 	}, nil
 }
 
@@ -196,6 +217,10 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	if watch {
 		h.watchedAt = now
 	}
+	syncDue := h.o.BranchSync != nil && now.Sub(h.syncedAt) >= h.o.BranchSyncInterval && h.tryAcquire(BranchSyncFlowName)
+	if syncDue {
+		h.syncedAt = now
+	}
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
@@ -207,6 +232,12 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 		wg.Go(func() {
 			defer h.release(ReleaseTrainFlowName)
 			h.logRun(ReleaseTrainFlowName, h.watchReleases(ctx))
+		})
+	}
+	if syncDue {
+		wg.Go(func() {
+			defer h.release(BranchSyncFlowName)
+			h.logRun(BranchSyncFlowName, h.syncBranches(ctx))
 		})
 	}
 }
@@ -354,6 +385,31 @@ func (h *Host) watchReleases(ctx context.Context) error {
 	now := h.o.Now()
 	for i := range wakes {
 		wakes[i] = wakes[i].Normalize(ReleaseTrainFlowName, now)
+	}
+	h.route(ctx, wakes)
+	return err
+}
+
+// SyncBranches runs the branch syncer once and routes its wakes. It waits,
+// until ctx ends, for a syncer run already in flight.
+func (h *Host) SyncBranches(ctx context.Context) error {
+	if h.o.BranchSync == nil {
+		return nil
+	}
+	if err := h.acquire(ctx, BranchSyncFlowName); err != nil {
+		return err
+	}
+	defer h.release(BranchSyncFlowName)
+	return h.syncBranches(ctx)
+}
+
+func (h *Host) syncBranches(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	wakes, err := h.o.BranchSync.Tick(ctx)
+	now := h.o.Now()
+	for i := range wakes {
+		wakes[i] = wakes[i].Normalize(BranchSyncFlowName, now)
 	}
 	h.route(ctx, wakes)
 	return err

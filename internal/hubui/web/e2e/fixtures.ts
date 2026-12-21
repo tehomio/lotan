@@ -280,7 +280,7 @@ export class HubMock {
     if (rt) {
       return json(200, {
         hubRepoId: decodeURIComponent(rt[1]),
-        mode: "accepting-capabilities",
+        mode: "patch-only",
         lastMajorTag: "",
         deployHold: false,
         releaseHold: false,
@@ -288,6 +288,7 @@ export class HubMock {
         promptApprovalId: "",
         updatedBy: "",
         updatedAt: "",
+        forgeConfigured: true,
       });
     }
     switch (req.path) {

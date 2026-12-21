@@ -301,8 +301,20 @@ func releaseEpic(merge string) CloseoutEpic {
 func openReleasePR(h *coHarness) {
 	h.forge.PRs = append(h.forge.PRs, supervisorforge.PRSummary{
 		Number: 9, HeadRef: "release-please--branches--main", BaseRef: "main", HeadSHA: coHead,
-		Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+		Title: "chore(main): release 0.14.1", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
 	})
+}
+
+func TestMajorReleasePleasePRIsNeverAutoMerged(t *testing.T) {
+	h := newCoHarness(releaseEpic("auto"))
+	openReleasePR(h)
+	h.forge.PRs[len(h.forge.PRs)-1].Title = "chore(main): release 1.0.0"
+	h.gh.CI[coHead] = model.CiSuccess
+	w := h.tick(t)
+	wantKinds(t, w, WakeReleasePRApproval)
+	if len(h.forge.Merges) != 0 {
+		t.Fatalf("major release merged automatically: %+v", h.forge.Merges)
+	}
 }
 
 func TestReleasePleasePRIsNudgedOnceThenMergedWhenGreen(t *testing.T) {

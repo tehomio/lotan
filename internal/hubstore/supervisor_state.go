@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -44,6 +45,13 @@ const (
 const (
 	ModePatchOnly             = "patch-only"
 	ModeAcceptingCapabilities = "accepting-capabilities"
+)
+
+// PR sync statuses.
+const (
+	PRSyncSynced   = "synced"
+	PRSyncConflict = "conflict"
+	PRSyncFailed   = "failed"
 )
 
 // Approval is a hub_approvals row: a human-gated decision card.
@@ -104,7 +112,7 @@ type AuditFilter struct {
 // ReleaseTrain is a hub_release_train row: a repo's release-window state.
 type ReleaseTrain struct {
 	HubRepoID        string
-	Mode             string // ModeAcceptingCapabilities when empty on write
+	Mode             string // ModePatchOnly when empty on write
 	LastMajorTag     string
 	DeployHold       bool
 	ReleaseHold      bool
@@ -112,6 +120,20 @@ type ReleaseTrain struct {
 	PromptApprovalID string
 	UpdatedBy        string
 	UpdatedAt        time.Time
+}
+
+// PRSyncState is a hub_pr_sync_state row: the last branch-sync outcome for one
+// open PR, keyed by (HubRepoID, PRNumber).
+type PRSyncState struct {
+	HubRepoID        string
+	PRNumber         int
+	HeadSHA          string
+	BaseSHA          string
+	Status           string // PRSyncSynced, PRSyncConflict or PRSyncFailed
+	ErrorMessage     string
+	ConflictNotified string // marker of the conflict already notified; "" when none
+	LastAttemptAt    time.Time
+	LastSyncedAt     *time.Time // nil until a sync succeeds
 }
 
 // VaultLease is a hub_vault_leases row. Only the Vault token accessor is ever
@@ -158,11 +180,24 @@ type SupervisorStateStore interface {
 	ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error)
 
 	// GetReleaseTrain returns the repo's release-train row; ErrNotFound when
-	// none was written yet (callers treat that as accepting-capabilities).
+	// none was written yet (callers treat that as patch-only).
 	GetReleaseTrain(ctx context.Context, hubRepoID string) (ReleaseTrain, error)
 	// UpsertReleaseTrain replaces the repo's row. ErrNotFound when the repo
 	// does not exist.
 	UpsertReleaseTrain(ctx context.Context, rt ReleaseTrain) error
+
+	// GetPRSyncState returns one PR's sync state; ErrNotFound when none.
+	GetPRSyncState(ctx context.Context, hubRepoID string, prNumber int) (PRSyncState, error)
+	// ListPRSyncStates returns the repo's sync states ordered by PR number.
+	ListPRSyncStates(ctx context.Context, hubRepoID string) ([]PRSyncState, error)
+	// UpsertPRSyncState replaces the PR's row. ErrNotFound when the repo does
+	// not exist.
+	UpsertPRSyncState(ctx context.Context, st PRSyncState) error
+	// DeletePRSyncState removes one PR's row; deleting an absent row is a no-op.
+	DeletePRSyncState(ctx context.Context, hubRepoID string, prNumber int) error
+	// PrunePRSyncStates deletes every row of the repo whose PR number is not in
+	// keepNumbers; an empty keepNumbers deletes them all.
+	PrunePRSyncStates(ctx context.Context, hubRepoID string, keepNumbers []int) error
 
 	// GetCounter returns the counter value, 0 when the scope has none.
 	GetCounter(ctx context.Context, scopeKey string) (int, error)
@@ -425,7 +460,7 @@ func (s *sqlStore) UpsertReleaseTrain(ctx context.Context, rt ReleaseTrain) erro
 		return errors.New("hubstore: release train hub_repo_id is required")
 	}
 	if rt.Mode == "" {
-		rt.Mode = ModeAcceptingCapabilities
+		rt.Mode = ModePatchOnly
 	}
 	if rt.Mode != ModePatchOnly && rt.Mode != ModeAcceptingCapabilities {
 		return fmt.Errorf("hubstore: invalid release train mode %q", rt.Mode)
@@ -440,6 +475,98 @@ ON CONFLICT (hub_repo_id) DO UPDATE SET
 	if s.d.isForeignKey(err) {
 		return ErrNotFound
 	}
+	return err
+}
+
+// ---- PR sync state ----
+
+const prSyncCols = `hub_repo_id, pr_number, head_sha, base_sha, status, error_message, conflict_notified, last_attempt_at, last_synced_at`
+
+func scanPRSyncState(sc scanner) (PRSyncState, error) {
+	var (
+		st      PRSyncState
+		attempt string
+		synced  sql.NullString
+	)
+	if err := sc.Scan(&st.HubRepoID, &st.PRNumber, &st.HeadSHA, &st.BaseSHA, &st.Status, &st.ErrorMessage,
+		&st.ConflictNotified, &attempt, &synced); err != nil {
+		return PRSyncState{}, err
+	}
+	var err error
+	if st.LastAttemptAt, err = parseTime(attempt); err != nil {
+		return PRSyncState{}, err
+	}
+	st.LastSyncedAt, err = optTime(synced)
+	return st, err
+}
+
+func (s *sqlStore) GetPRSyncState(ctx context.Context, hubRepoID string, prNumber int) (PRSyncState, error) {
+	st, err := scanPRSyncState(s.queryRow(ctx, `SELECT `+prSyncCols+` FROM hub_pr_sync_state WHERE hub_repo_id = ? AND pr_number = ?`,
+		hubRepoID, prNumber))
+	if errors.Is(err, sql.ErrNoRows) {
+		return PRSyncState{}, ErrNotFound
+	}
+	return st, err
+}
+
+func (s *sqlStore) ListPRSyncStates(ctx context.Context, hubRepoID string) ([]PRSyncState, error) {
+	rows, err := s.query(ctx, `SELECT `+prSyncCols+` FROM hub_pr_sync_state WHERE hub_repo_id = ? ORDER BY pr_number`, hubRepoID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PRSyncState
+	for rows.Next() {
+		st, err := scanPRSyncState(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqlStore) UpsertPRSyncState(ctx context.Context, st PRSyncState) error {
+	switch {
+	case st.HubRepoID == "":
+		return errors.New("hubstore: pr sync state hub_repo_id is required")
+	case st.PRNumber <= 0:
+		return fmt.Errorf("hubstore: invalid pr sync state pr_number %d", st.PRNumber)
+	case st.Status != PRSyncSynced && st.Status != PRSyncConflict && st.Status != PRSyncFailed:
+		return fmt.Errorf("hubstore: invalid pr sync state status %q", st.Status)
+	}
+	var synced any
+	if st.LastSyncedAt != nil {
+		synced = formatTime(*st.LastSyncedAt)
+	}
+	_, err := s.exec(ctx, `INSERT INTO hub_pr_sync_state (`+prSyncCols+`) VALUES (?,?,?,?,?,?,?,?,?)
+ON CONFLICT (hub_repo_id, pr_number) DO UPDATE SET
+  head_sha = excluded.head_sha, base_sha = excluded.base_sha, status = excluded.status,
+  error_message = excluded.error_message, conflict_notified = excluded.conflict_notified,
+  last_attempt_at = excluded.last_attempt_at, last_synced_at = excluded.last_synced_at`,
+		st.HubRepoID, st.PRNumber, st.HeadSHA, st.BaseSHA, st.Status, st.ErrorMessage, st.ConflictNotified,
+		formatTime(st.LastAttemptAt), synced)
+	if s.d.isForeignKey(err) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func (s *sqlStore) DeletePRSyncState(ctx context.Context, hubRepoID string, prNumber int) error {
+	_, err := s.exec(ctx, `DELETE FROM hub_pr_sync_state WHERE hub_repo_id = ? AND pr_number = ?`, hubRepoID, prNumber)
+	return err
+}
+
+func (s *sqlStore) PrunePRSyncStates(ctx context.Context, hubRepoID string, keepNumbers []int) error {
+	q, args := `DELETE FROM hub_pr_sync_state WHERE hub_repo_id = ?`, []any{hubRepoID}
+	if len(keepNumbers) > 0 {
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(keepNumbers)), ",")
+		q += ` AND pr_number NOT IN (` + marks + `)`
+		for _, n := range keepNumbers {
+			args = append(args, n)
+		}
+	}
+	_, err := s.exec(ctx, q, args...)
 	return err
 }
 

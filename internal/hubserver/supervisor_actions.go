@@ -56,6 +56,7 @@ const (
 	actionBeadClose        = "bead.close"
 	actionPRMerge          = "pr.merge"
 	actionPRCloseout       = "pr.closeout"
+	actionPRUpdateBranch   = "pr.update_branch"
 	actionBranchReset      = "branch.reset"
 	actionReleaseTrainOpen = "release_train.open"
 	actionReleaseTrainHold = "release_train.hold"
@@ -95,12 +96,15 @@ type PullRequests interface {
 	// MergePR merges one pull request, refusing (hubcloseout.ErrMergeBlocked)
 	// what the release-train gate in req holds.
 	MergePR(ctx context.Context, repo hubstore.Repo, req hubcloseout.MergeRequest) error
+	// UpdateBranch merges the base branch into pull request number's branch
+	// while its head still is expectedHeadSHA.
+	UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error
 }
 
 // OpenPRSummaryLister is an optional PullRequests capability: it lists open
 // pull requests from the forge's list endpoint alone, leaving Mergeable,
-// MergeStateStatus and ChecksState empty. The release-train route uses it
-// (when implemented) because it classifies by Title and Labels only.
+// MergeStateStatus and ChecksState empty. Callers that only need list-level
+// fields (Title, Labels, refs) can use it to avoid per-PR detail requests;
 // *hubforge.PullRequestsAdapter implements it.
 type OpenPRSummaryLister interface {
 	ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error)
@@ -156,6 +160,12 @@ func (m MirrorPullRequests) MergePR(ctx context.Context, repo hubstore.Repo, req
 		return err
 	}
 	return m.Mirrors.MergePR(ctx, repo, forge, req)
+}
+
+// UpdateBranch implements PullRequests; bare-mirror gh mode does not support
+// the GitHub REST update-branch endpoint.
+func (MirrorPullRequests) UpdateBranch(context.Context, hubstore.Repo, int, string) error {
+	return errors.New("update-branch requires the server REST forge client (not supported by mirror pull requests)")
 }
 
 // ---- shared helpers ----
@@ -284,13 +294,35 @@ func trackerStatus(err error) (int, string) {
 }
 
 // releaseTrain returns repo's release-train row; a repo without one is in
-// the default accepting-capabilities mode.
+// the default patch-only mode.
 func releaseTrain(ctx context.Context, st hubstore.Store, hubRepoID string) (hubstore.ReleaseTrain, error) {
 	rt, err := st.GetReleaseTrain(ctx, hubRepoID)
 	if errors.Is(err, hubstore.ErrNotFound) {
-		return hubstore.ReleaseTrain{HubRepoID: hubRepoID, Mode: hubstore.ModeAcceptingCapabilities}, nil
+		return hubstore.ReleaseTrain{HubRepoID: hubRepoID, Mode: hubstore.ModePatchOnly}, nil
 	}
 	return rt, err
+}
+
+func (s *Server) depMatcher() releasetrain.DepMatcher {
+	if s.opts.Dependencies != nil {
+		return *s.opts.Dependencies
+	}
+	return releasetrain.DefaultDepMatcher()
+}
+
+func syncStatesByPR(ctx context.Context, st hubstore.Store, hubRepoID string) (map[int]hubstore.PRSyncState, error) {
+	rows, err := st.ListPRSyncStates(ctx, hubRepoID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	out := make(map[int]hubstore.PRSyncState, len(rows))
+	for _, r := range rows {
+		out[r.PRNumber] = r
+	}
+	return out, nil
 }
 
 func (s *Server) publish(kind ChangeKind, hubRepoID string) { s.reg.PublishHubChange(kind, hubRepoID) }
@@ -342,16 +374,19 @@ type releaseTrainView struct {
 	PromptApprovalID string   `json:"promptApprovalId"`
 	UpdatedBy        string   `json:"updatedBy"`
 	UpdatedAt        string   `json:"updatedAt"`
+	ForgeConfigured  bool     `json:"forgeConfigured"`
 	HeldPRs          []prView `json:"heldPrs,omitempty"`
-	// PRsError reports why held pull requests could not be listed.
+	DependencyPRs    []prView `json:"dependencyPrs,omitempty"`
+	// PRsError reports why open pull requests could not be listed.
 	PRsError string `json:"prsError,omitempty"`
 }
 
-func newReleaseTrainView(rt hubstore.ReleaseTrain) releaseTrainView {
+func (s *Server) newReleaseTrainView(rt hubstore.ReleaseTrain) releaseTrainView {
 	return releaseTrainView{
 		HubRepoID: rt.HubRepoID, Mode: rt.Mode, LastMajorTag: rt.LastMajorTag, DeployHold: rt.DeployHold,
 		ReleaseHold: rt.ReleaseHold, HoldReason: rt.HoldReason, PromptApprovalID: rt.PromptApprovalID,
 		UpdatedBy: rt.UpdatedBy, UpdatedAt: formatTime(rt.UpdatedAt),
+		ForgeConfigured: s.opts.PullRequests != nil,
 	}
 }
 
@@ -361,6 +396,7 @@ type prView struct {
 	HeadRef          string   `json:"headRef"`
 	BaseRef          string   `json:"baseRef"`
 	HeadSHA          string   `json:"headSha"`
+	BaseSHA          string   `json:"baseSha,omitempty"`
 	Author           string   `json:"author"`
 	Labels           []string `json:"labels"`
 	Draft            bool     `json:"draft"`
@@ -368,24 +404,47 @@ type prView struct {
 	Mergeable        string   `json:"mergeable"`
 	MergeStateStatus string   `json:"mergeStateStatus"`
 	ChecksState      string   `json:"checksState"`
-	// Classification is the release-train class: patch-safe, capability or
-	// unknown.
+	// Classification is the release-train class: patch-safe, capability,
+	// release-patch, release-minor, release-major or unknown.
 	Classification string `json:"classification"`
 	// MergeAllowed is whether the release train lets it merge now;
 	// BlockedReason is the gate's stable code when it does not.
-	MergeAllowed  bool   `json:"mergeAllowed"`
-	BlockedReason string `json:"blockedReason,omitempty"`
+	MergeAllowed   bool   `json:"mergeAllowed"`
+	BlockedReason  string `json:"blockedReason,omitempty"`
+	ReadyToMerge   bool   `json:"readyToMerge"`
+	NotReadyReason string `json:"notReadyReason,omitempty"`
+	IsDependency   bool   `json:"isDependency"`
+	DepBumpKind    string `json:"depBumpKind,omitempty"`
+	SyncStatus     string `json:"syncStatus,omitempty"`
+	SyncError      string `json:"syncError,omitempty"`
+	LastSyncedAt   string `json:"lastSyncedAt,omitempty"`
 }
 
-func newPRView(pr supervisorforge.PRSummary, rt hubstore.ReleaseTrain) prView {
-	class := releasetrain.Classify(pr.Title, pr.Labels, "", nil)
+func newPRView(pr supervisorforge.PRSummary, rt hubstore.ReleaseTrain, deps releasetrain.DepMatcher, syncState *hubstore.PRSyncState) prView {
+	class := releasetrain.ClassifyPR(releasetrain.PRInput{Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels})
 	ok, reason := releasetrain.AllowsMerge(releasetrain.Mode(rt.Mode), rt.ReleaseHold, class)
-	return prView{
-		Number: pr.Number, Title: pr.Title, HeadRef: pr.HeadRef, BaseRef: pr.BaseRef, HeadSHA: pr.HeadSHA,
+	ready, _, notReadyReason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus)
+	isDep := deps.Matches(pr.Author, pr.Labels)
+	var bumpKind string
+	if isDep {
+		bumpKind = string(releasetrain.ClassifyDependencyBump(pr.Title, pr.Body, pr.Labels))
+	}
+	v := prView{
+		Number: pr.Number, Title: pr.Title, HeadRef: pr.HeadRef, BaseRef: pr.BaseRef, HeadSHA: pr.HeadSHA, BaseSHA: pr.BaseSHA,
 		Author: pr.Author, Labels: orEmpty(pr.Labels), Draft: pr.Draft, URL: pr.URL,
 		Mergeable: pr.Mergeable, MergeStateStatus: pr.MergeStateStatus, ChecksState: pr.ChecksState,
 		Classification: class.String(), MergeAllowed: ok, BlockedReason: reason,
+		ReadyToMerge: ready, NotReadyReason: notReadyReason,
+		IsDependency: isDep, DepBumpKind: bumpKind,
 	}
+	if syncState != nil {
+		v.SyncStatus = syncState.Status
+		v.SyncError = syncState.ErrorMessage
+		if syncState.LastSyncedAt != nil {
+			v.LastSyncedAt = formatTime(*syncState.LastSyncedAt)
+		}
+	}
+	return v
 }
 
 type approvalView struct {
@@ -731,11 +790,19 @@ type prListResponse struct {
 	PRs         []prView `json:"prs"`
 }
 
-// handlePRList serves GET /api/v1/repos/{repoId}/prs: the open pull requests
-// with their release-train classification.
+// handlePRList serves GET /api/v1/repos/{repoId}/prs[?kind=held|dependencies]:
+// the open pull requests with their release-train classification, readiness,
+// dependency metadata, and branch-sync state.
 func (s *Server) handlePRList(w http.ResponseWriter, r *http.Request) {
 	st, repo, ok := s.repoOr404(w, r)
 	if !ok {
+		return
+	}
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	switch kind {
+	case "", "held", "dependencies":
+	default:
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown kind %q: must be held or dependencies", kind))
 		return
 	}
 	prs := s.prsOr503(w)
@@ -747,14 +814,35 @@ func (s *Server) handlePRList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	syncStates, err := syncStatesByPR(r.Context(), st, repo.HubRepoID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
 	open, err := prs.ListOpenPRs(r.Context(), repo)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "forge-error", err.Error())
 		return
 	}
+	deps := s.depMatcher()
 	out := prListResponse{HubRepoID: repo.HubRepoID, Mode: rt.Mode, ReleaseHold: rt.ReleaseHold, PRs: []prView{}}
 	for _, pr := range open {
-		out.PRs = append(out.PRs, newPRView(pr, rt))
+		var syncPtr *hubstore.PRSyncState
+		if row, ok := syncStates[pr.Number]; ok {
+			syncPtr = &row
+		}
+		v := newPRView(pr, rt, deps, syncPtr)
+		switch kind {
+		case "held":
+			if v.IsDependency || v.MergeAllowed {
+				continue
+			}
+		case "dependencies":
+			if !v.IsDependency {
+				continue
+			}
+		}
+		out.PRs = append(out.PRs, v)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -788,14 +876,17 @@ type prMergeRequest struct {
 	// BeadID, when set, adds that bead's type and labels to the
 	// release-train classification.
 	BeadID string `json:"beadId"`
+	// Override lets a human admin directly merge one held pull request while
+	// leaving the repository's release-train mode unchanged.
+	Override bool `json:"override"`
 }
 
 // mergeRequest builds the gated MergeRequest for pr, reading the bead's
 // classification inputs when beadID is set.
-func (s *Server) mergeRequest(repo hubstore.Repo, pr supervisorforge.PRSummary, rt hubstore.ReleaseTrain, headSHA string, method supervisorforge.MergeMethod, beadID string) (hubcloseout.MergeRequest, error) {
+func (s *Server) mergeRequest(repo hubstore.Repo, pr supervisorforge.PRSummary, rt hubstore.ReleaseTrain, headSHA string, method supervisorforge.MergeMethod, beadID string, override bool) (hubcloseout.MergeRequest, error) {
 	req := hubcloseout.MergeRequest{
-		Number: pr.Number, HeadSHA: headSHA, Method: method, Title: pr.Title, PRLabels: pr.Labels,
-		Mode: releasetrain.Mode(rt.Mode), ReleaseHold: rt.ReleaseHold,
+		Number: pr.Number, HeadSHA: headSHA, Method: method, Title: pr.Title, HeadRef: pr.HeadRef, PRLabels: pr.Labels,
+		Mode: releasetrain.Mode(rt.Mode), ReleaseHold: rt.ReleaseHold, HumanOverride: override,
 	}
 	if beadID == "" {
 		return req, nil
@@ -826,8 +917,10 @@ func (s *Server) gateRefusal(w http.ResponseWriter, r *http.Request, ev AuditEve
 
 // handlePRMerge serves POST /api/v1/repos/{repoId}/prs/{number}/merge: a
 // server-side merge pinned to the reviewed head, refused 409 while the
-// release train holds the change (release_hold, or a capability/unknown
-// change in patch-only).
+// release train holds the change (release_hold, major release, or a
+// capability/unknown change in patch-only). An admin may pass override:true to
+// land one held PR without changing the repository's mode, provided CI is
+// green, the branch is clean and mergeable, and no release_hold is active.
 func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	st, repo, ok := s.actionRepo(w, r, actionPRMerge)
 	if !ok {
@@ -846,11 +939,15 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "method must be squash, merge or rebase")
 		return
 	}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionPRMerge, Target: "#" + r.PathValue("number")}
+	if body.Override && !isAdmin(r) {
+		s.deny(w, r, ev, http.StatusForbidden, "forbidden", "only an admin may override the release-train gate")
+		return
+	}
 	prs := s.prsOr503(w)
 	if prs == nil {
 		return
 	}
-	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionPRMerge, Target: "#" + r.PathValue("number")}
 	pr, ok := s.openPR(w, r, prs, repo, ev)
 	if !ok {
 		return
@@ -864,7 +961,7 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	req, err := s.mergeRequest(repo, pr, rt, body.HeadSHA, method, strings.TrimSpace(body.BeadID))
+	req, err := s.mergeRequest(repo, pr, rt, body.HeadSHA, method, strings.TrimSpace(body.BeadID), body.Override)
 	if err != nil {
 		status, code := trackerStatus(err)
 		s.fail(w, r, ev, status, code, err.Error())
@@ -874,8 +971,22 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		s.gateRefusal(w, r, ev, err)
 		return
 	}
-	class := releasetrain.Classify(req.Title, req.PRLabels, req.BeadType, req.BeadLabels).String()
-	ev.Detail = map[string]any{"headSha": body.HeadSHA, "method": method, "classification": class, "mode": rt.Mode}
+	if body.Override {
+		if ready, code, reason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus); !ready {
+			ev.Detail = map[string]any{"headSha": body.HeadSHA, "override": true, "readinessCode": code}
+			s.deny(w, r, ev, http.StatusConflict, code, reason)
+			return
+		}
+	}
+	class := releasetrain.ClassifyPR(releasetrain.PRInput{
+		Title: req.Title, HeadRef: req.HeadRef, Labels: req.PRLabels,
+		BeadType: req.BeadType, BeadLabels: req.BeadLabels,
+	}).String()
+	detail := map[string]any{"headSha": body.HeadSHA, "method": method, "classification": class, "mode": rt.Mode}
+	if body.Override {
+		detail["override"] = true
+	}
+	ev.Detail = detail
 	if err := prs.MergePR(r.Context(), repo, req); err != nil {
 		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
 			s.gateRefusal(w, r, ev, err)
@@ -884,8 +995,9 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, http.StatusBadGateway, "forge-error", err.Error())
 		return
 	}
+	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.succeed(w, r, ev, http.StatusOK, map[string]any{
-		"merged": true, "number": pr.Number, "headSha": body.HeadSHA, "method": method, "classification": class,
+		"merged": true, "number": pr.Number, "headSha": body.HeadSHA, "method": method, "classification": class, "override": body.Override,
 	})
 }
 
@@ -895,10 +1007,10 @@ type prCloseoutRequest struct {
 }
 
 // handlePRCloseout serves POST /api/v1/repos/{repoId}/prs/{number}/closeout:
-// it starts the deterministic archive, rebase and merge/release pass, after
-// the same release-train gate a merge passes.
+// it starts the deterministic archive, merge-base and push pass without
+// merging the PR, including held PRs in patch-only mode.
 func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
-	st, repo, ok := s.actionRepo(w, r, actionPRCloseout)
+	_, repo, ok := s.actionRepo(w, r, actionPRCloseout)
 	if !ok {
 		return
 	}
@@ -923,16 +1035,6 @@ func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, r, ev, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the reviewed %s", pr.Number, pr.HeadSHA, body.HeadSHA))
 		return
 	}
-	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
-	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	req, _ := s.mergeRequest(repo, pr, rt, pr.HeadSHA, supervisorforge.MergeSquash, "")
-	if err := hubcloseout.CheckMerge(req); err != nil {
-		s.gateRefusal(w, r, ev, err)
-		return
-	}
 	if err := s.opts.Closeout.TriggerCloseout(r.Context(), repo, pr); err != nil {
 		s.fail(w, r, ev, http.StatusBadGateway, "closeout-error", err.Error())
 		return
@@ -941,11 +1043,91 @@ func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
 	s.succeed(w, r, ev, http.StatusAccepted, map[string]any{"accepted": true, "number": pr.Number, "headSha": pr.HeadSHA})
 }
 
+type prUpdateBranchRequest struct {
+	// HeadSHA, when set, must still be the pull request's head.
+	HeadSHA string `json:"headSha"`
+}
+
+// handlePRUpdateBranch serves POST /api/v1/repos/{repoId}/prs/{number}/update-branch:
+// it triggers a GitHub merge-commit branch update pinned to the PR's current
+// head SHA, persists the outcome in hub_pr_sync_state, audits it, and
+// publishes a release-train SSE event.
+func (s *Server) handlePRUpdateBranch(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, actionPRUpdateBranch)
+	if !ok {
+		return
+	}
+	var body prUpdateBranchRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	prs := s.prsOr503(w)
+	if prs == nil {
+		return
+	}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionPRUpdateBranch, Target: "#" + r.PathValue("number")}
+	pr, ok := s.openPR(w, r, prs, repo, ev)
+	if !ok {
+		return
+	}
+	if body.HeadSHA != "" && !strings.EqualFold(pr.HeadSHA, body.HeadSHA) {
+		s.deny(w, r, ev, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the reviewed %s", pr.Number, pr.HeadSHA, body.HeadSHA))
+		return
+	}
+	ev.Detail = map[string]any{"headSha": pr.HeadSHA, "baseRef": pr.BaseRef, "baseSha": pr.BaseSHA}
+	err := prs.UpdateBranch(r.Context(), repo, pr.Number, pr.HeadSHA)
+	now := s.auth.now()
+	var rl *supervisorforge.RateLimitError
+	switch {
+	case errors.Is(err, supervisorforge.ErrUpdateBranchConflict):
+		var conflictNotified string
+		var lastSyncedAt *time.Time
+		if prev, prevErr := st.GetPRSyncState(r.Context(), repo.HubRepoID, pr.Number); prevErr == nil {
+			lastSyncedAt = prev.LastSyncedAt
+			if prev.HeadSHA == pr.HeadSHA && prev.BaseSHA == pr.BaseSHA {
+				conflictNotified = prev.ConflictNotified
+			}
+		}
+		if uerr := st.UpsertPRSyncState(r.Context(), hubstore.PRSyncState{
+			HubRepoID: repo.HubRepoID, PRNumber: pr.Number, HeadSHA: pr.HeadSHA, BaseSHA: pr.BaseSHA,
+			Status: hubstore.PRSyncConflict, ErrorMessage: err.Error(), ConflictNotified: conflictNotified,
+			LastAttemptAt: now, LastSyncedAt: lastSyncedAt,
+		}); uerr != nil {
+			s.log.Warn("persist pr conflict sync state failed", "repo", repo.HubRepoID, "pr", pr.Number, "err", uerr)
+		}
+		s.publish(ChangeReleaseTrain, repo.HubRepoID)
+		s.fail(w, r, ev, http.StatusConflict, "merge-conflict", err.Error())
+		return
+	case errors.Is(err, supervisorforge.ErrUpdateBranchHeadMismatch):
+		s.deny(w, r, ev, http.StatusConflict, "head-moved", err.Error())
+		return
+	case errors.As(err, &rl):
+		if rl.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(rl.RetryAfter.Seconds()))))
+		}
+		s.fail(w, r, ev, http.StatusTooManyRequests, "rate-limited", err.Error())
+		return
+	case err != nil:
+		s.fail(w, r, ev, http.StatusBadGateway, "forge-error", err.Error())
+		return
+	}
+	syncedAt := now
+	if uerr := st.UpsertPRSyncState(r.Context(), hubstore.PRSyncState{
+		HubRepoID: repo.HubRepoID, PRNumber: pr.Number, HeadSHA: pr.HeadSHA, BaseSHA: pr.BaseSHA,
+		Status: hubstore.PRSyncSynced, LastAttemptAt: now, LastSyncedAt: &syncedAt,
+	}); uerr != nil {
+		s.log.Warn("persist pr synced state failed", "repo", repo.HubRepoID, "pr", pr.Number, "err", uerr)
+	}
+	s.publish(ChangeReleaseTrain, repo.HubRepoID)
+	s.succeed(w, r, ev, http.StatusAccepted, map[string]any{"updated": true, "number": pr.Number, "headSha": pr.HeadSHA})
+}
+
 // ---- release train ----
 
 // handleReleaseTrain serves GET /api/v1/repos/{repoId}/release-train: the
-// mode, holds and, when the forge is configured, the pull requests the train
-// currently holds.
+// mode, holds and, when the forge is configured, the held non-dependency PRs
+// and pending dependency-update PRs hydrated from one ListOpenPRs and one
+// ListPRSyncStates query.
 func (s *Server) handleReleaseTrain(w http.ResponseWriter, r *http.Request) {
 	st, repo, ok := s.repoOr404(w, r)
 	if !ok {
@@ -956,29 +1138,33 @@ func (s *Server) handleReleaseTrain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	out := newReleaseTrainView(rt)
-	// Held PRs exist only in patch-only mode or under a release hold; an open
-	// window with no hold needs no forge call.
-	needsPRs := rt.Mode != hubstore.ModeAcceptingCapabilities || rt.ReleaseHold
-	if s.opts.PullRequests != nil && needsPRs {
+	out := s.newReleaseTrainView(rt)
+	if s.opts.PullRequests != nil {
+		syncStates, err := syncStatesByPR(r.Context(), st, repo.HubRepoID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
 		timeout := s.opts.ReleaseTrainPRTimeout
 		if timeout <= 0 {
 			timeout = defaultReleaseTrainPRTimeout
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		var open []supervisorforge.PRSummary
-		var err error
-		if l, ok := s.opts.PullRequests.(OpenPRSummaryLister); ok {
-			open, err = l.ListOpenPRSummaries(ctx, repo)
-		} else {
-			open, err = s.opts.PullRequests.ListOpenPRs(ctx, repo)
-		}
+		open, err := s.opts.PullRequests.ListOpenPRs(ctx, repo)
 		if err != nil {
 			out.PRsError = err.Error()
 		}
+		deps := s.depMatcher()
 		for _, pr := range open {
-			if v := newPRView(pr, rt); !v.MergeAllowed {
+			var syncPtr *hubstore.PRSyncState
+			if row, ok := syncStates[pr.Number]; ok {
+				syncPtr = &row
+			}
+			v := newPRView(pr, rt, deps, syncPtr)
+			if v.IsDependency {
+				out.DependencyPRs = append(out.DependencyPRs, v)
+			} else if !v.MergeAllowed {
 				out.HeldPRs = append(out.HeldPRs, v)
 			}
 		}
@@ -1049,7 +1235,7 @@ func (s *Server) handleReleaseTrainOpen(w http.ResponseWriter, r *http.Request) 
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	s.succeed(w, r, ev, http.StatusOK, newReleaseTrainView(rt))
+	s.succeed(w, r, ev, http.StatusOK, s.newReleaseTrainView(rt))
 }
 
 type releaseTrainHoldsRequest struct {
@@ -1115,7 +1301,7 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
-	s.succeed(w, r, ev, http.StatusOK, newReleaseTrainView(rt))
+	s.succeed(w, r, ev, http.StatusOK, s.newReleaseTrainView(rt))
 }
 
 // ---- deploy ----
