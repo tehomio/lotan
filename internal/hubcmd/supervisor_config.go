@@ -4,7 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"path"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -12,16 +16,18 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // maxSupervisorConfigBytes bounds a --supervisor-config file.
 const maxSupervisorConfigBytes = 256 << 10
 
-// Defaults of the trusted --supervisor-config.
+// Defaults and bounds of the trusted --supervisor-config.
 const (
 	// DefaultReleaseWatchInterval is how often the release-train watcher
 	// looks for a newly cut .0 release when [release_train] watch is on.
@@ -31,12 +37,45 @@ const (
 	workerTokenTTLMargin  = 2 * time.Minute
 	minVaultRenewInterval = time.Minute
 	maxVaultRenewInterval = 24 * time.Hour
+
+	minAlertPollInterval    = 60 * time.Second
+	maxAlertPollInterval    = 24 * time.Hour
+	minNoiseRewakeCooldown  = time.Minute
+	maxNoiseRewakeCooldown  = 168 * time.Hour
+	maxNoiseRewakeThreshold = 1000
 )
 
-// Names of the flows lotan-server can host from --supervisor-config. The
-// other supervisor flows (closeout, renovate, alerts, unblock, deploy) have no
-// server-side source yet and are refused rather than silently ignored.
-const flowVault = hubsupervisor.VaultFlowName
+// Names of the flows lotan-server can host from --supervisor-config.
+const (
+	flowVault    = hubsupervisor.VaultFlowName
+	flowAlerts   = supervisorflows.AlertsFlowName
+	flowUnblock  = supervisorflows.UnblockFlowName
+	flowCloseout = supervisorflows.CloseoutFlowName
+	flowRenovate = supervisorflows.RenovateFlowName
+	flowDeploy   = supervisorflows.DeployFlowName
+)
+
+var (
+	alertNamePattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	alertParentEpicPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
+	envNamePattern         = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	deployPersonaPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+)
+
+// RepoOverride holds optional per-repository overrides under [repos."owner/repo"].
+type RepoOverride struct {
+	Guardrails config.Guardrails
+	Closeout   hubsupervisor.CloseoutRepoPolicy
+	Renovate   *hubsupervisor.RenovateRepoOverride
+	Deploy     RepoDeployOverride
+}
+
+// RepoDeployOverride holds per-repository deploy overrides under [repos.<r>.deploy].
+type RepoDeployOverride struct {
+	Enabled         *bool
+	RequireApproval *bool
+	Adapter         string
+}
 
 // SupervisorConfig is the validated, trusted server-side --supervisor-config.
 // It is read only from the operator's own file, never from a repository.
@@ -52,10 +91,28 @@ type SupervisorConfig struct {
 	// VaultRenewInterval is the server token's renewal cadence; zero means the
 	// flow's default.
 	VaultRenewInterval time.Duration
-	// VaultFlow reports whether the server renews its own Vault token.
-	VaultFlow bool
+	// Flow enablement switches. VaultFlow defaults true when [vault] is
+	// present; all other flows default false (explicit opt-in).
+	VaultFlow    bool
+	AlertsFlow   bool
+	UnblockFlow  bool
+	CloseoutFlow bool
+	RenovateFlow bool
+	DeployFlow   bool
+	// Guardrails is the top-level [guardrails] table (defaults from
+	// config.DefaultGuardrails).
+	Guardrails config.Guardrails
+	// Supervisor holds the resolved flow configuration (alerts, unblock,
+	// closeout, renovate, deploy, vault) passed to hubsupervisor.Host.
+	Supervisor config.Supervisor
+	// Webhooks are the configured push alert webhooks by source name.
+	Webhooks map[string]hubsupervisor.WebhookConfig
 	// Adapters are the trusted deploy adapters, by name.
 	Adapters map[string]hubdeploy.DeployAdapterConfig
+	// DefaultDeployAdapter is the optional [deploy] default_adapter name.
+	DefaultDeployAdapter string
+	// Repos holds per-repository overrides keyed by lowercased repo name or id.
+	Repos map[string]RepoOverride
 	// ReleaseWatch turns the release-train watcher on, every
 	// ReleaseWatchInterval.
 	ReleaseWatch         bool
@@ -68,12 +125,35 @@ type SupervisorConfig struct {
 	ForgeConfig hubforge.Config
 }
 
+// ValidateWithRuntime verifies cross-flag runtime invariants that depend on
+// serve flags outside --supervisor-config (such as --forge-*). Failures cause
+// lotan-server serve to exit 2 before opening the hub store.
+func (c SupervisorConfig) ValidateWithRuntime(hasForge bool) error {
+	if c.CloseoutFlow && !hasForge {
+		return errors.New("flows.closeout: enabled requires a server forge ([forge] or --forge-*)")
+	}
+	if c.RenovateFlow && !hasForge {
+		return errors.New("flows.renovate: enabled requires a server forge ([forge] or --forge-*)")
+	}
+	return nil
+}
+
 type supervisorConfigFile struct {
 	Vault        *vaultTable          `toml:"vault"`
 	Forge        *forgeTable          `toml:"forge"`
-	Deploy       deployTable          `toml:"deploy"`
+	Guardrails   *guardrailsTable     `toml:"guardrails"`
 	Flows        map[string]flowTable `toml:"flows"`
+	Alerts       *alertsTable         `toml:"alerts"`
+	Unblock      *unblockTable        `toml:"unblock"`
+	Closeout     *closeoutTable       `toml:"closeout"`
+	Renovate     *renovateTable       `toml:"renovate"`
+	Deploy       deployTable          `toml:"deploy"`
+	Repos        map[string]repoTable `toml:"repos"`
 	ReleaseTrain releaseTrainTable    `toml:"release_train"`
+}
+
+type guardrailsTable struct {
+	NeverUnattended []string `toml:"never_unattended"`
 }
 
 type vaultTable struct {
@@ -106,8 +186,92 @@ type forgeTable struct {
 	Timeout        string   `toml:"timeout"`
 }
 
+type alertsTable struct {
+	PollInterval           string                       `toml:"poll_interval"`
+	PollIntervalSeconds    *int                         `toml:"poll_interval_seconds"`
+	LookbackHours          *int                         `toml:"lookback_hours"`
+	DrainMode              string                       `toml:"drain_mode"`
+	MaxDrainPriority       *int                         `toml:"max_drain_priority"`
+	NoiseRewakeOccurrences *int                         `toml:"noise_rewake_occurrences"`
+	NoiseRewakeCooldown    string                       `toml:"noise_rewake_cooldown"`
+	Sources                map[string]alertSourceTable  `toml:"sources"`
+	Webhooks               map[string]alertWebhookTable `toml:"webhooks"`
+}
+
+type alertSourceTable struct {
+	Enabled          *bool                 `toml:"enabled"`
+	Provider         string                `toml:"provider"`
+	Transport        string                `toml:"transport"`
+	Endpoint         string                `toml:"endpoint"`
+	Server           string                `toml:"server"`
+	CredentialEnv    string                `toml:"credential_env"`
+	CredentialFile   string                `toml:"credential_file"`
+	ChannelPatterns  []string              `toml:"channel_patterns"`
+	ExcludeChannels  []string              `toml:"exclude_channels"`
+	TargetRepo       string                `toml:"target_repo"`
+	ChannelRepos     map[string]string     `toml:"channel_repos"`
+	DrainMode        string                `toml:"drain_mode"`
+	MaxDrainPriority *int                  `toml:"max_drain_priority"`
+	ParentEpic       string                `toml:"parent_epic"`
+	OIDC             *alertSourceOIDCTable `toml:"oidc"`
+}
+
+type alertSourceOIDCTable struct {
+	Issuer           string   `toml:"issuer"`
+	TokenURL         string   `toml:"token_url"`
+	ClientIDEnv      string   `toml:"client_id_env"`
+	ClientIDFile     string   `toml:"client_id_file"`
+	ClientSecretEnv  string   `toml:"client_secret_env"`
+	ClientSecretFile string   `toml:"client_secret_file"`
+	TokenAuthMethod  string   `toml:"token_auth_method"`
+	Scopes           []string `toml:"scopes"`
+	Audience         string   `toml:"audience"`
+}
+
+type alertWebhookTable struct {
+	Enabled          *bool             `toml:"enabled"`
+	SecretFile       string            `toml:"secret_file"`
+	SecretEnv        string            `toml:"secret_env"`
+	Channel          string            `toml:"channel"`
+	ChannelPatterns  []string          `toml:"channel_patterns"`
+	ExcludeChannels  []string          `toml:"exclude_channels"`
+	TargetRepo       string            `toml:"target_repo"`
+	ChannelRepos     map[string]string `toml:"channel_repos"`
+	DrainMode        string            `toml:"drain_mode"`
+	MaxDrainPriority *int              `toml:"max_drain_priority"`
+	ParentEpic       string            `toml:"parent_epic"`
+}
+
+type unblockTable struct {
+	PollIntervalSeconds *int     `toml:"poll_interval_seconds"`
+	MaxAutoClearsPerRun *int     `toml:"max_auto_clears_per_run"`
+	StallMinutes        *int     `toml:"stall_minutes"`
+	MaxBranchResets     *int     `toml:"max_branch_resets"`
+	AutoAdmitBlockers   *bool    `toml:"auto_admit_blockers"`
+	TransientPatterns   []string `toml:"transient_patterns"`
+}
+
+type closeoutTable struct {
+	MaxRebaseRounds        *int  `toml:"max_rebase_rounds"`
+	MaxFixRounds           *int  `toml:"max_fix_rounds"`
+	AutoCloseResearchEpics *bool `toml:"auto_close_research_epics"`
+	ReleasePleaseWaitMins  *int  `toml:"release_please_wait_minutes"`
+}
+
+type renovateTable struct {
+	PollIntervalMinutes *int     `toml:"poll_interval_minutes"`
+	AutoMergeMajors     *bool    `toml:"auto_merge_majors"`
+	MergeMethod         string   `toml:"merge_method"`
+	MaxFixAttempts      *int     `toml:"max_fix_attempts"`
+	Authors             []string `toml:"authors"`
+	Labels              []string `toml:"labels"`
+}
+
 type deployTable struct {
-	Adapters map[string]adapterTable `toml:"adapters"`
+	RequireApproval *bool                   `toml:"require_approval"`
+	Persona         string                  `toml:"persona"`
+	DefaultAdapter  string                  `toml:"default_adapter"`
+	Adapters        map[string]adapterTable `toml:"adapters"`
 }
 
 type adapterTable struct {
@@ -117,6 +281,33 @@ type adapterTable struct {
 	VaultPolicy     string            `toml:"vault_policy"`
 	BlastPatterns   []string          `toml:"blast_patterns"`
 	Env             map[string]string `toml:"env"`
+}
+
+type repoTable struct {
+	Guardrails *guardrailsTable   `toml:"guardrails"`
+	Closeout   *repoCloseoutTable `toml:"closeout"`
+	Renovate   *repoRenovateTable `toml:"renovate"`
+	Deploy     *repoDeployTable   `toml:"deploy"`
+}
+
+type repoCloseoutTable struct {
+	Enabled      *bool  `toml:"enabled"`
+	TerminalGate string `toml:"terminal_gate"`
+}
+
+type repoRenovateTable struct {
+	Enabled         *bool    `toml:"enabled"`
+	AutoMergeMajors *bool    `toml:"auto_merge_majors"`
+	MergeMethod     string   `toml:"merge_method"`
+	MaxFixAttempts  *int     `toml:"max_fix_attempts"`
+	Authors         []string `toml:"authors"`
+	Labels          []string `toml:"labels"`
+}
+
+type repoDeployTable struct {
+	Enabled         *bool  `toml:"enabled"`
+	RequireApproval *bool  `toml:"require_approval"`
+	Adapter         string `toml:"adapter"`
 }
 
 type flowTable struct {
@@ -163,7 +354,10 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	if un := md.Undecoded(); len(un) > 0 {
 		return SupervisorConfig{}, fmt.Errorf("unknown key %s", un[0])
 	}
-	var cfg SupervisorConfig
+	cfg := SupervisorConfig{
+		Guardrails: config.DefaultGuardrails(),
+		Supervisor: config.DefaultSupervisor(),
+	}
 	if raw.Vault != nil {
 		if err := cfg.applyVault(*raw.Vault); err != nil {
 			return SupervisorConfig{}, err
@@ -174,11 +368,44 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 			return SupervisorConfig{}, err
 		}
 	}
-	if cfg.Adapters, err = parseAdapters(raw.Deploy.Adapters, cfg.Vault != nil); err != nil {
+	if raw.Guardrails != nil {
+		if err := cfg.applyGuardrails(*raw.Guardrails); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if err := cfg.applyDeploy(raw.Deploy); err != nil {
 		return SupervisorConfig{}, err
 	}
 	if err := cfg.applyFlows(raw.Flows); err != nil {
 		return SupervisorConfig{}, err
+	}
+	if raw.Alerts != nil {
+		if err := cfg.applyAlerts(*raw.Alerts); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if err := cfg.validateAlertsFlow(); err != nil {
+		return SupervisorConfig{}, err
+	}
+	if raw.Unblock != nil {
+		if err := cfg.applyUnblock(*raw.Unblock); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if raw.Closeout != nil {
+		if err := cfg.applyCloseout(*raw.Closeout); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if raw.Renovate != nil {
+		if err := cfg.applyRenovate(*raw.Renovate); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if len(raw.Repos) > 0 {
+		if err := cfg.applyRepos(raw.Repos); err != nil {
+			return SupervisorConfig{}, err
+		}
 	}
 	rt := raw.ReleaseTrain
 	cfg.ReleaseWatch = rt.Watch
@@ -188,7 +415,38 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 			return SupervisorConfig{}, err
 		}
 	}
+	// Sync flow switches onto Supervisor so Host.Run's Periodic scheduler
+	// respects [flows.<name>].
+	cfg.Supervisor.Vault.Enabled = cfg.VaultFlow
+	cfg.Supervisor.Alerts.Enabled = cfg.AlertsFlow
+	cfg.Supervisor.Unblock.Enabled = cfg.UnblockFlow
+	cfg.Supervisor.Closeout.Enabled = cfg.CloseoutFlow
+	cfg.Supervisor.Renovate.Enabled = cfg.RenovateFlow
+	cfg.Supervisor.Deploy.Enabled = cfg.DeployFlow
+	if cfg.VaultRenewInterval > 0 {
+		cfg.Supervisor.Vault.RenewIntervalMinutes = int(cfg.VaultRenewInterval / time.Minute)
+	}
 	return cfg, nil
+}
+
+func (c *SupervisorConfig) applyGuardrails(g guardrailsTable) error {
+	if g.NeverUnattended == nil {
+		return nil
+	}
+	if err := validateNeverUnattended("guardrails.never_unattended", g.NeverUnattended); err != nil {
+		return err
+	}
+	c.Guardrails.NeverUnattended = slices.Clone(g.NeverUnattended)
+	return nil
+}
+
+func validateNeverUnattended(key string, list []string) error {
+	for _, item := range list {
+		if strings.TrimSpace(item) == "" || hasControl(item) {
+			return fmt.Errorf("%s entries must be non-empty without control characters", key)
+		}
+	}
+	return nil
 }
 
 func (c *SupervisorConfig) applyForge(t forgeTable) error {
@@ -319,6 +577,29 @@ func checkPolicyName(key, p string) error {
 	return nil
 }
 
+func (c *SupervisorConfig) applyDeploy(d deployTable) error {
+	var err error
+	if c.Adapters, err = parseAdapters(d.Adapters, c.Vault != nil); err != nil {
+		return err
+	}
+	if d.RequireApproval != nil {
+		c.Supervisor.Deploy.RequireApproval = *d.RequireApproval
+	}
+	if d.Persona != "" {
+		if !deployPersonaPattern.MatchString(d.Persona) {
+			return fmt.Errorf("deploy.persona must match %q", deployPersonaPattern.String())
+		}
+		c.Supervisor.Deploy.Persona = d.Persona
+	}
+	if d.DefaultAdapter != "" {
+		if _, ok := c.Adapters[d.DefaultAdapter]; !ok {
+			return fmt.Errorf("deploy.default_adapter %q is not declared in [deploy.adapters]", d.DefaultAdapter)
+		}
+		c.DefaultDeployAdapter = d.DefaultAdapter
+	}
+	return nil
+}
+
 func parseAdapters(raw map[string]adapterTable, haveVault bool) (map[string]hubdeploy.DeployAdapterConfig, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -368,15 +649,690 @@ func (c *SupervisorConfig) applyFlows(raw map[string]flowTable) error {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if name != flowVault {
-			return fmt.Errorf("flows.%s: lotan-server hosts only the %q flow", name, flowVault)
-		}
-		if f := raw[name]; f.Enabled != nil {
-			if *f.Enabled && c.Vault == nil {
-				return fmt.Errorf("flows.%s: enabled needs a [vault] table", name)
+		f := raw[name]
+		switch name {
+		case flowVault:
+			if f.Enabled != nil {
+				if *f.Enabled && c.Vault == nil {
+					return fmt.Errorf("flows.%s: enabled needs a [vault] table", name)
+				}
+				c.VaultFlow = *f.Enabled
 			}
-			c.VaultFlow = *f.Enabled
+		case flowAlerts:
+			if f.Enabled != nil {
+				c.AlertsFlow = *f.Enabled
+			}
+		case flowUnblock:
+			if f.Enabled != nil {
+				c.UnblockFlow = *f.Enabled
+			}
+		case flowCloseout:
+			if f.Enabled != nil {
+				c.CloseoutFlow = *f.Enabled
+			}
+		case flowRenovate:
+			if f.Enabled != nil {
+				c.RenovateFlow = *f.Enabled
+			}
+		case flowDeploy:
+			if f.Enabled != nil {
+				c.DeployFlow = *f.Enabled
+			}
+		default:
+			return fmt.Errorf("flows.%s: unknown flow (allowed: %s, %s, %s, %s, %s, %s)",
+				name, flowVault, flowAlerts, flowUnblock, flowCloseout, flowRenovate, flowDeploy)
 		}
 	}
 	return nil
+}
+
+func (c *SupervisorConfig) applyAlerts(a alertsTable) error {
+	out := config.DefaultSupervisorAlerts()
+	if a.PollInterval != "" && a.PollIntervalSeconds != nil {
+		return errors.New("alerts.poll_interval and alerts.poll_interval_seconds are mutually exclusive")
+	}
+	if a.PollInterval != "" {
+		d, err := parsePositiveDuration("alerts.poll_interval", a.PollInterval)
+		if err != nil {
+			return err
+		}
+		if d < minAlertPollInterval || d > maxAlertPollInterval || d%time.Second != 0 {
+			return fmt.Errorf("alerts.poll_interval must be whole seconds from %s to %s", minAlertPollInterval, maxAlertPollInterval)
+		}
+		out.PollIntervalSeconds = int(d / time.Second)
+	}
+	if a.PollIntervalSeconds != nil {
+		v := *a.PollIntervalSeconds
+		if v < 60 || v > 86400 {
+			return fmt.Errorf("alerts.poll_interval_seconds must be between 60 and 86400, not %d", v)
+		}
+		out.PollIntervalSeconds = v
+	}
+	if a.LookbackHours != nil {
+		v := *a.LookbackHours
+		if v < 1 || v > 168 {
+			return fmt.Errorf("alerts.lookback_hours must be between 1 and 168, not %d", v)
+		}
+		out.LookbackHours = v
+	}
+	if a.DrainMode != "" {
+		if err := validateDrainMode("alerts.drain_mode", a.DrainMode); err != nil {
+			return err
+		}
+		out.DrainMode = a.DrainMode
+	}
+	if a.MaxDrainPriority != nil {
+		if err := validateDrainPriority("alerts.max_drain_priority", a.MaxDrainPriority); err != nil {
+			return err
+		}
+		p := *a.MaxDrainPriority
+		out.MaxDrainPriority = &p
+	}
+	if a.NoiseRewakeOccurrences != nil {
+		v := *a.NoiseRewakeOccurrences
+		if v < 0 || v > maxNoiseRewakeThreshold {
+			return fmt.Errorf("alerts.noise_rewake_occurrences must be 0 (disabled) or an integer from 1 to %d, not %d", maxNoiseRewakeThreshold, v)
+		}
+		out.NoiseRewakeOccurrences = v
+	}
+	if a.NoiseRewakeCooldown != "" {
+		d, err := parsePositiveDuration("alerts.noise_rewake_cooldown", a.NoiseRewakeCooldown)
+		if err != nil {
+			return err
+		}
+		if d < minNoiseRewakeCooldown || d > maxNoiseRewakeCooldown || d%time.Minute != 0 {
+			return fmt.Errorf("alerts.noise_rewake_cooldown must be whole minutes from %s to %s", minNoiseRewakeCooldown, maxNoiseRewakeCooldown)
+		}
+		out.NoiseRewakeCooldownMinutes = int(d / time.Minute)
+	}
+
+	sourceNames := make([]string, 0, len(a.Sources))
+	for name := range a.Sources {
+		sourceNames = append(sourceNames, name)
+	}
+	sort.Strings(sourceNames)
+	for _, name := range sourceNames {
+		if !alertNamePattern.MatchString(name) {
+			return fmt.Errorf("alerts.sources.%q: source names must match %q", name, alertNamePattern.String())
+		}
+		src, err := parseAlertSource("alerts.sources."+name, a.Sources[name])
+		if err != nil {
+			return err
+		}
+		out.Sources[name] = src
+	}
+
+	if len(a.Webhooks) > 0 {
+		whNames := make([]string, 0, len(a.Webhooks))
+		for name := range a.Webhooks {
+			whNames = append(whNames, name)
+		}
+		sort.Strings(whNames)
+		c.Webhooks = make(map[string]hubsupervisor.WebhookConfig, len(a.Webhooks))
+		for _, name := range whNames {
+			if !alertNamePattern.MatchString(name) {
+				return fmt.Errorf("alerts.webhooks.%q: webhook names must match %q", name, alertNamePattern.String())
+			}
+			wh, err := parseAlertWebhook("alerts.webhooks."+name, name, a.Webhooks[name])
+			if err != nil {
+				return err
+			}
+			c.Webhooks[name] = wh
+		}
+	}
+
+	c.Supervisor.Alerts = out
+	return nil
+}
+
+func (c *SupervisorConfig) validateAlertsFlow() error {
+	if len(c.Webhooks) > 0 && !c.AlertsFlow {
+		return errors.New("alerts.webhooks: configuring webhooks requires [flows.alerts] enabled = true")
+	}
+	if !c.AlertsFlow {
+		return nil
+	}
+	enabledCount := 0
+	for _, s := range c.Supervisor.Alerts.Sources {
+		if s.Enabled {
+			enabledCount++
+		}
+	}
+	for _, wh := range c.Webhooks {
+		if wh.Source.Enabled {
+			enabledCount++
+		}
+	}
+	if enabledCount == 0 {
+		return errors.New("flows.alerts: enabled requires at least one enabled [alerts.sources.*] or [alerts.webhooks.*]")
+	}
+	return nil
+}
+
+func parseAlertSource(prefix string, raw alertSourceTable) (config.AlertSource, error) {
+	enabled := true
+	if raw.Enabled != nil {
+		enabled = *raw.Enabled
+	}
+	if !slices.Contains([]string{"discord", "datadog", "slack", "custom"}, raw.Provider) {
+		return config.AlertSource{}, fmt.Errorf(`%s.provider must be "discord", "datadog", "slack" or "custom"`, prefix)
+	}
+	switch raw.Transport {
+	case "command":
+		return config.AlertSource{}, fmt.Errorf(`%s.transport: "command" is refused on lotan-server`, prefix)
+	case "http":
+		if !config.IsSafeEndpointURL(raw.Endpoint) {
+			return config.AlertSource{}, fmt.Errorf("%s.endpoint must be an https URL (or loopback http) with a host and no user info", prefix)
+		}
+		if raw.Server != "" {
+			return config.AlertSource{}, fmt.Errorf(`%s.server must be empty for transport "http"`, prefix)
+		}
+	case "mcp":
+		if raw.Server == "" || strings.ContainsFunc(raw.Server, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return config.AlertSource{}, fmt.Errorf(`%s.server must be a non-empty name without whitespace or control characters for transport "mcp"`, prefix)
+		}
+		if raw.Endpoint != "" {
+			return config.AlertSource{}, fmt.Errorf(`%s.endpoint must be empty for transport "mcp"`, prefix)
+		}
+	default:
+		return config.AlertSource{}, fmt.Errorf(`%s.transport must be "http" or "mcp"`, prefix)
+	}
+
+	credModes := 0
+	if raw.CredentialEnv != "" {
+		credModes++
+	}
+	if raw.CredentialFile != "" {
+		credModes++
+	}
+	if raw.OIDC != nil {
+		credModes++
+	}
+	if credModes > 1 {
+		return config.AlertSource{}, fmt.Errorf("%s: credential_env, credential_file and oidc are mutually exclusive", prefix)
+	}
+	if raw.CredentialEnv != "" && !envNamePattern.MatchString(raw.CredentialEnv) {
+		return config.AlertSource{}, fmt.Errorf("%s.credential_env must be an environment variable name", prefix)
+	}
+	credFile := ""
+	if raw.CredentialFile != "" {
+		var err error
+		if credFile, err = expandConfigFilePath(prefix+".credential_file", raw.CredentialFile); err != nil {
+			return config.AlertSource{}, err
+		}
+	}
+	var oidcCfg *config.AlertSourceOIDC
+	if raw.OIDC != nil {
+		if raw.Transport != "http" {
+			return config.AlertSource{}, fmt.Errorf(`%s.oidc must be set only for transport "http"`, prefix)
+		}
+		var err error
+		if oidcCfg, err = parseAlertSourceOIDC(prefix+".oidc", *raw.OIDC); err != nil {
+			return config.AlertSource{}, err
+		}
+	}
+
+	if (raw.Provider == "discord" || raw.Provider == "slack") && len(raw.ChannelPatterns) == 0 {
+		return config.AlertSource{}, fmt.Errorf("%s.channel_patterns must be set for provider %q", prefix, raw.Provider)
+	}
+	if err := validateAlertRouting(prefix, raw.ChannelPatterns, raw.ExcludeChannels, raw.TargetRepo, raw.ChannelRepos, raw.DrainMode, raw.MaxDrainPriority, raw.ParentEpic); err != nil {
+		return config.AlertSource{}, err
+	}
+	if enabled && raw.Transport == "http" && strings.TrimSpace(raw.TargetRepo) == "" && len(raw.ChannelRepos) == 0 {
+		return config.AlertSource{}, fmt.Errorf("%s: enabled http alert source must set target_repo or channel_repos", prefix)
+	}
+
+	src := config.DefaultAlertSource()
+	src.Enabled = enabled
+	src.Provider = raw.Provider
+	src.Transport = raw.Transport
+	src.Endpoint = raw.Endpoint
+	src.Server = raw.Server
+	src.CredentialEnv = raw.CredentialEnv
+	src.CredentialFile = credFile
+	src.OIDC = oidcCfg
+	if len(raw.ChannelPatterns) > 0 {
+		src.ChannelPatterns = slices.Clone(raw.ChannelPatterns)
+	}
+	if len(raw.ExcludeChannels) > 0 {
+		src.ExcludeChannels = slices.Clone(raw.ExcludeChannels)
+	}
+	src.TargetRepo = strings.TrimSpace(raw.TargetRepo)
+	for glob, repo := range raw.ChannelRepos {
+		src.ChannelRepos[glob] = strings.TrimSpace(repo)
+	}
+	src.DrainMode = raw.DrainMode
+	if raw.MaxDrainPriority != nil {
+		p := *raw.MaxDrainPriority
+		src.MaxDrainPriority = &p
+	}
+	src.ParentEpic = raw.ParentEpic
+	return src, nil
+}
+
+func parseAlertSourceOIDC(prefix string, raw alertSourceOIDCTable) (*config.AlertSourceOIDC, error) {
+	if (raw.Issuer != "") == (raw.TokenURL != "") {
+		return nil, fmt.Errorf("%s.issuer and %s.token_url: exactly one must be set", prefix, prefix)
+	}
+	if raw.TokenURL != "" && !config.IsSafeEndpointURL(raw.TokenURL) {
+		return nil, fmt.Errorf("%s.token_url must be an https URL (or loopback http) with a host and no user info", prefix)
+	}
+	if raw.Issuer != "" {
+		u, err := url.Parse(raw.Issuer)
+		if err != nil || !config.IsSafeEndpointURL(raw.Issuer) || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return nil, fmt.Errorf("%s.issuer must be an https URL (or loopback http) with a host, no user info, query or fragment", prefix)
+		}
+	}
+	out := config.DefaultAlertSourceOIDC()
+	out.Issuer = raw.Issuer
+	out.TokenURL = raw.TokenURL
+
+	if (raw.ClientIDEnv == "") == (raw.ClientIDFile == "") {
+		return nil, fmt.Errorf("%s.client_id_env and %s.client_id_file: exactly one must be set", prefix, prefix)
+	}
+	if raw.ClientIDEnv != "" {
+		if !envNamePattern.MatchString(raw.ClientIDEnv) {
+			return nil, fmt.Errorf("%s.client_id_env must be an environment variable name", prefix)
+		}
+		out.ClientIDEnv = raw.ClientIDEnv
+	} else {
+		p, err := expandConfigFilePath(prefix+".client_id_file", raw.ClientIDFile)
+		if err != nil {
+			return nil, err
+		}
+		out.ClientIDFile = p
+	}
+
+	if (raw.ClientSecretEnv == "") == (raw.ClientSecretFile == "") {
+		return nil, fmt.Errorf("%s.client_secret_env and %s.client_secret_file: exactly one must be set", prefix, prefix)
+	}
+	if raw.ClientSecretEnv != "" {
+		if !envNamePattern.MatchString(raw.ClientSecretEnv) {
+			return nil, fmt.Errorf("%s.client_secret_env must be an environment variable name", prefix)
+		}
+		out.ClientSecretEnv = raw.ClientSecretEnv
+	} else {
+		p, err := expandConfigFilePath(prefix+".client_secret_file", raw.ClientSecretFile)
+		if err != nil {
+			return nil, err
+		}
+		out.ClientSecretFile = p
+	}
+
+	switch raw.TokenAuthMethod {
+	case "":
+	case config.OIDCAuthClientSecretBasic, config.OIDCAuthClientSecretPost:
+		out.TokenAuthMethod = raw.TokenAuthMethod
+	default:
+		return nil, fmt.Errorf("%s.token_auth_method must be %q or %q", prefix, config.OIDCAuthClientSecretBasic, config.OIDCAuthClientSecretPost)
+	}
+	for _, scope := range raw.Scopes {
+		if scope == "" || strings.ContainsFunc(scope, unicode.IsSpace) || hasControl(scope) {
+			return nil, fmt.Errorf("%s.scopes entries must be non-empty without whitespace or control characters", prefix)
+		}
+	}
+	if len(raw.Scopes) > 0 {
+		out.Scopes = slices.Clone(raw.Scopes)
+	}
+	if raw.Audience != "" && (strings.TrimSpace(raw.Audience) != raw.Audience || hasControl(raw.Audience)) {
+		return nil, fmt.Errorf("%s.audience must have no leading or trailing whitespace or control characters", prefix)
+	}
+	out.Audience = raw.Audience
+	return &out, nil
+}
+
+func parseAlertWebhook(prefix, name string, raw alertWebhookTable) (hubsupervisor.WebhookConfig, error) {
+	enabled := true
+	if raw.Enabled != nil {
+		enabled = *raw.Enabled
+	}
+	if (raw.SecretFile == "") == (raw.SecretEnv == "") {
+		return hubsupervisor.WebhookConfig{}, fmt.Errorf("%s.secret_file and %s.secret_env: exactly one must be set", prefix, prefix)
+	}
+	secretFile := ""
+	if raw.SecretFile != "" {
+		var err error
+		if secretFile, err = expandConfigFilePath(prefix+".secret_file", raw.SecretFile); err != nil {
+			return hubsupervisor.WebhookConfig{}, err
+		}
+	}
+	if raw.SecretEnv != "" && !envNamePattern.MatchString(raw.SecretEnv) {
+		return hubsupervisor.WebhookConfig{}, fmt.Errorf("%s.secret_env must be an environment variable name", prefix)
+	}
+	channel := strings.TrimSpace(raw.Channel)
+	if hasControl(raw.Channel) {
+		return hubsupervisor.WebhookConfig{}, fmt.Errorf("%s.channel must not contain control characters", prefix)
+	}
+	if channel == "" {
+		channel = name
+	}
+	if err := validateAlertRouting(prefix, raw.ChannelPatterns, raw.ExcludeChannels, raw.TargetRepo, raw.ChannelRepos, raw.DrainMode, raw.MaxDrainPriority, raw.ParentEpic); err != nil {
+		return hubsupervisor.WebhookConfig{}, err
+	}
+	if enabled && strings.TrimSpace(raw.TargetRepo) == "" && len(raw.ChannelRepos) == 0 {
+		return hubsupervisor.WebhookConfig{}, fmt.Errorf("%s: enabled alert webhook must set target_repo or channel_repos", prefix)
+	}
+
+	src := config.DefaultAlertSource()
+	src.Enabled = enabled
+	src.Provider = "custom"
+	src.Transport = "http"
+	if len(raw.ChannelPatterns) > 0 {
+		src.ChannelPatterns = slices.Clone(raw.ChannelPatterns)
+	}
+	if len(raw.ExcludeChannels) > 0 {
+		src.ExcludeChannels = slices.Clone(raw.ExcludeChannels)
+	}
+	src.TargetRepo = strings.TrimSpace(raw.TargetRepo)
+	for glob, repo := range raw.ChannelRepos {
+		src.ChannelRepos[glob] = strings.TrimSpace(repo)
+	}
+	src.DrainMode = raw.DrainMode
+	if raw.MaxDrainPriority != nil {
+		p := *raw.MaxDrainPriority
+		src.MaxDrainPriority = &p
+	}
+	src.ParentEpic = raw.ParentEpic
+	return hubsupervisor.WebhookConfig{
+		Source:     src,
+		SecretFile: secretFile,
+		SecretEnv:  raw.SecretEnv,
+		Channel:    channel,
+	}, nil
+}
+
+func validateAlertRouting(prefix string, patterns, excludes []string, targetRepo string, channelRepos map[string]string, drainMode string, maxPriority *int, parentEpic string) error {
+	if err := validateGlobs(prefix+".channel_patterns", patterns); err != nil {
+		return err
+	}
+	if err := validateGlobs(prefix+".exclude_channels", excludes); err != nil {
+		return err
+	}
+	if targetRepo != "" && (strings.TrimSpace(targetRepo) == "" || hasControl(targetRepo)) {
+		return fmt.Errorf("%s.target_repo must be non-empty without control characters", prefix)
+	}
+	routes := make([]string, 0, len(channelRepos))
+	for glob := range channelRepos {
+		routes = append(routes, glob)
+	}
+	sort.Strings(routes)
+	if err := validateGlobs(prefix+".channel_repos", routes); err != nil {
+		return err
+	}
+	for _, glob := range routes {
+		if strings.TrimSpace(channelRepos[glob]) == "" || hasControl(channelRepos[glob]) {
+			return fmt.Errorf("%s.channel_repos values must be non-empty without control characters", prefix)
+		}
+	}
+	if drainMode != "" {
+		if err := validateDrainMode(prefix+".drain_mode", drainMode); err != nil {
+			return err
+		}
+	}
+	if err := validateDrainPriority(prefix+".max_drain_priority", maxPriority); err != nil {
+		return err
+	}
+	if parentEpic != "" && !alertParentEpicPattern.MatchString(parentEpic) {
+		return fmt.Errorf("%s.parent_epic must match %q", prefix, alertParentEpicPattern.String())
+	}
+	return nil
+}
+
+func validateDrainMode(key, value string) error {
+	if !slices.Contains([]string{config.AlertDrainAuto, config.AlertDrainAsk, config.AlertDrainBeadOnly}, value) {
+		return fmt.Errorf("%s must be %q, %q or %q", key, config.AlertDrainAuto, config.AlertDrainAsk, config.AlertDrainBeadOnly)
+	}
+	return nil
+}
+
+func validateDrainPriority(key string, p *int) error {
+	if p != nil && (*p < 0 || *p > 4) {
+		return fmt.Errorf("%s must be between 0 and 4, not %d", key, *p)
+	}
+	return nil
+}
+
+func validateGlobs(key string, globs []string) error {
+	for _, g := range globs {
+		if strings.TrimSpace(g) == "" || hasControl(g) {
+			return fmt.Errorf("%s entries must be non-empty globs without control characters", key)
+		}
+		if _, err := path.Match(g, ""); errors.Is(err, path.ErrBadPattern) {
+			return fmt.Errorf("%s entries must be valid globs", key)
+		}
+	}
+	return nil
+}
+
+func expandConfigFilePath(key, p string) (string, error) {
+	if strings.TrimSpace(p) == "" || hasControl(p) {
+		return "", fmt.Errorf("%s must be a non-empty path without control characters", key)
+	}
+	out, err := expandHome(p)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", key, err)
+	}
+	return out, nil
+}
+
+func (c *SupervisorConfig) applyUnblock(u unblockTable) error {
+	out := config.DefaultSupervisorUnblock()
+	if u.PollIntervalSeconds != nil {
+		v := *u.PollIntervalSeconds
+		if v < 60 || v > 3600 {
+			return fmt.Errorf("unblock.poll_interval_seconds must be an integer from 60 to 3600, not %d", v)
+		}
+		out.PollIntervalSeconds = v
+	}
+	if u.MaxAutoClearsPerRun != nil {
+		v := *u.MaxAutoClearsPerRun
+		if v < 1 || v > 5 {
+			return fmt.Errorf("unblock.max_auto_clears_per_run must be an integer from 1 to 5, not %d", v)
+		}
+		out.MaxAutoClearsPerRun = v
+	}
+	if u.StallMinutes != nil {
+		v := *u.StallMinutes
+		if v < 5 || v > 120 {
+			return fmt.Errorf("unblock.stall_minutes must be an integer from 5 to 120, not %d", v)
+		}
+		out.StallMinutes = v
+	}
+	if u.MaxBranchResets != nil {
+		v := *u.MaxBranchResets
+		if v < 0 || v > 3 {
+			return fmt.Errorf("unblock.max_branch_resets must be an integer from 0 to 3, not %d", v)
+		}
+		out.MaxBranchResets = v
+	}
+	if u.AutoAdmitBlockers != nil {
+		out.AutoAdmitBlockers = *u.AutoAdmitBlockers
+	}
+	if u.TransientPatterns != nil {
+		for _, p := range u.TransientPatterns {
+			if strings.TrimSpace(p) == "" || hasControl(p) {
+				return errors.New("unblock.transient_patterns entries must be non-empty without control characters")
+			}
+		}
+		out.TransientPatterns = slices.Clone(u.TransientPatterns)
+	}
+	c.Supervisor.Unblock = out
+	return nil
+}
+
+func (c *SupervisorConfig) applyCloseout(cl closeoutTable) error {
+	out := config.DefaultSupervisorCloseout()
+	if cl.MaxRebaseRounds != nil {
+		v := *cl.MaxRebaseRounds
+		if v < 1 || v > 10 {
+			return fmt.Errorf("closeout.max_rebase_rounds must be an integer from 1 to 10, not %d", v)
+		}
+		out.MaxRebaseRounds = v
+	}
+	if cl.MaxFixRounds != nil {
+		v := *cl.MaxFixRounds
+		if v < 0 || v > 10 {
+			return fmt.Errorf("closeout.max_fix_rounds must be an integer from 0 to 10, not %d", v)
+		}
+		out.MaxFixRounds = v
+	}
+	if cl.AutoCloseResearchEpics != nil {
+		out.AutoCloseResearchEpics = *cl.AutoCloseResearchEpics
+	}
+	if cl.ReleasePleaseWaitMins != nil {
+		v := *cl.ReleasePleaseWaitMins
+		if v < 1 || v > 30 {
+			return fmt.Errorf("closeout.release_please_wait_minutes must be an integer from 1 to 30, not %d", v)
+		}
+		out.ReleasePleaseWaitMins = v
+	}
+	c.Supervisor.Closeout = out
+	return nil
+}
+
+func (c *SupervisorConfig) applyRenovate(r renovateTable) error {
+	out := config.DefaultSupervisorRenovate()
+	if r.PollIntervalMinutes != nil {
+		v := *r.PollIntervalMinutes
+		if v < 1 || v > 1440 {
+			return fmt.Errorf("renovate.poll_interval_minutes must be an integer from 1 to 1440, not %d", v)
+		}
+		out.PollIntervalMinutes = v
+	}
+	if r.AutoMergeMajors != nil {
+		out.AutoMergeMajors = *r.AutoMergeMajors
+	}
+	if r.MergeMethod != "" {
+		if !slices.Contains([]string{"squash", "merge", "rebase"}, r.MergeMethod) {
+			return errors.New(`renovate.merge_method must be "squash", "merge" or "rebase"`)
+		}
+		out.MergeMethod = r.MergeMethod
+	}
+	if r.MaxFixAttempts != nil {
+		v := *r.MaxFixAttempts
+		if v < 0 || v > 10 {
+			return fmt.Errorf("renovate.max_fix_attempts must be an integer from 0 to 10, not %d", v)
+		}
+		out.MaxFixAttempts = v
+	}
+	if r.Authors != nil {
+		if len(r.Authors) == 0 {
+			return errors.New("renovate.authors must list at least one author")
+		}
+		if err := validateRenovateAuthors("renovate.authors", r.Authors); err != nil {
+			return err
+		}
+		out.Authors = slices.Clone(r.Authors)
+	}
+	if r.Labels != nil {
+		if err := validateRenovateLabels("renovate.labels", r.Labels); err != nil {
+			return err
+		}
+		out.Labels = slices.Clone(r.Labels)
+	}
+	c.Supervisor.Renovate = out
+	return nil
+}
+
+func validateRenovateAuthors(key string, authors []string) error {
+	for _, a := range authors {
+		if a == "" || strings.ContainsFunc(a, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return fmt.Errorf("%s entries must be non-empty without whitespace or control characters", key)
+		}
+	}
+	return nil
+}
+
+func validateRenovateLabels(key string, labels []string) error {
+	for _, l := range labels {
+		if l == "" || hasControl(l) {
+			return fmt.Errorf("%s entries must be non-empty without control characters", key)
+		}
+	}
+	return nil
+}
+
+func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
+	names := make([]string, 0, len(raw))
+	for name := range raw {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make(map[string]RepoOverride, len(raw))
+	for _, name := range names {
+		norm := strings.ToLower(strings.TrimSpace(name))
+		if norm == "" || hasControl(norm) {
+			return errors.New("repos: repository key must be non-empty without control characters")
+		}
+		if _, dup := out[norm]; dup {
+			return fmt.Errorf("repos.%q: duplicate repository key after lowercasing", norm)
+		}
+		prefix := "repos." + norm
+		rt := raw[name]
+		var ov RepoOverride
+		if rt.Guardrails != nil && rt.Guardrails.NeverUnattended != nil {
+			if err := validateNeverUnattended(prefix+".guardrails.never_unattended", rt.Guardrails.NeverUnattended); err != nil {
+				return err
+			}
+			ov.Guardrails.NeverUnattended = slices.Clone(rt.Guardrails.NeverUnattended)
+		}
+		if rt.Closeout != nil {
+			if rt.Closeout.TerminalGate != "" && !slices.Contains([]string{"commit", "draft-pr", "ready-pr", "merged-pr"}, rt.Closeout.TerminalGate) {
+				return fmt.Errorf(`%s.closeout.terminal_gate must be "commit", "draft-pr", "ready-pr" or "merged-pr"`, prefix)
+			}
+			ov.Closeout = hubsupervisor.CloseoutRepoPolicy{
+				Enabled:      rt.Closeout.Enabled,
+				TerminalGate: rt.Closeout.TerminalGate,
+			}
+		}
+		if rt.Renovate != nil {
+			if rt.Renovate.MergeMethod != "" && !slices.Contains([]string{"squash", "merge", "rebase"}, rt.Renovate.MergeMethod) {
+				return fmt.Errorf(`%s.renovate.merge_method must be "squash", "merge" or "rebase"`, prefix)
+			}
+			if rt.Renovate.MaxFixAttempts != nil && (*rt.Renovate.MaxFixAttempts < 0 || *rt.Renovate.MaxFixAttempts > 10) {
+				return fmt.Errorf("%s.renovate.max_fix_attempts must be an integer from 0 to 10", prefix)
+			}
+			if rt.Renovate.Authors != nil {
+				if len(rt.Renovate.Authors) == 0 {
+					return fmt.Errorf("%s.renovate.authors must list at least one author", prefix)
+				}
+				if err := validateRenovateAuthors(prefix+".renovate.authors", rt.Renovate.Authors); err != nil {
+					return err
+				}
+			}
+			if rt.Renovate.Labels != nil {
+				if err := validateRenovateLabels(prefix+".renovate.labels", rt.Renovate.Labels); err != nil {
+					return err
+				}
+			}
+			ov.Renovate = &hubsupervisor.RenovateRepoOverride{
+				Enabled:         rt.Renovate.Enabled,
+				AutoMergeMajors: rt.Renovate.AutoMergeMajors,
+				MergeMethod:     rt.Renovate.MergeMethod,
+				MaxFixAttempts:  rt.Renovate.MaxFixAttempts,
+				Authors:         slices.Clone(rt.Renovate.Authors),
+				Labels:          slices.Clone(rt.Renovate.Labels),
+				Guardrails:      ov.Guardrails,
+			}
+		}
+		if rt.Deploy != nil {
+			if rt.Deploy.Adapter != "" {
+				if _, ok := c.Adapters[rt.Deploy.Adapter]; !ok {
+					return fmt.Errorf("%s.deploy.adapter %q is not declared in [deploy.adapters]", prefix, rt.Deploy.Adapter)
+				}
+			}
+			ov.Deploy = RepoDeployOverride{
+				Enabled:         rt.Deploy.Enabled,
+				RequireApproval: rt.Deploy.RequireApproval,
+				Adapter:         rt.Deploy.Adapter,
+			}
+		}
+		out[norm] = ov
+	}
+	c.Repos = out
+	return nil
+}
+
+func hasControl(s string) bool {
+	return strings.ContainsFunc(s, unicode.IsControl)
 }
