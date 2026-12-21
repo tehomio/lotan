@@ -1636,13 +1636,7 @@ authors = ["renovate[bot]", "dependabot[bot]"]
 	train := func() gateTrain {
 		t.Helper()
 		var out gateTrain
-		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/release-train", s.Token, nil)
-		if code != http.StatusOK {
-			t.Fatalf("GET /release-train = %d %s, want 200", code, body)
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			t.Fatalf("decode release-train %s: %v", body, err)
-		}
+		hubGetJSON(t, s, hubRepoPath+"/release-train", &out)
 		return out
 	}
 	prs := func(kind string) []gatePR {
@@ -1651,16 +1645,10 @@ authors = ["renovate[bot]", "dependabot[bot]"]
 		if kind != "" {
 			path += "?kind=" + kind
 		}
-		code, body := hubCall(t, s, http.MethodGet, path, s.Token, nil)
-		if code != http.StatusOK {
-			t.Fatalf("GET %s = %d %s, want 200", path, code, body)
-		}
 		var out struct {
 			PRs []gatePR `json:"prs"`
 		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			t.Fatalf("decode prs %s: %v", body, err)
-		}
+		hubGetJSON(t, s, path, &out)
 		return out.PRs
 	}
 	// post POSTs body to a repository path as token.
@@ -1873,11 +1861,19 @@ authors = ["renovate[bot]", "dependabot[bot]"]
 	}
 	e.Git("tag", "v0.15.0")
 	e.Git("push", "--quiet", "origin", "v0.15.0")
-	WaitFor(t, hubWait, "the release-train watcher to return the repo to patch-only", func() bool { return train().Mode == "patch-only" })
+	// The watcher commits the train row before it appends the audit row, in a
+	// separate write, so wait for both.
+	var closed []gateAuditRow
+	WaitFor(t, hubWait, "the release-train watcher to return the repo to patch-only and audit it", func() bool {
+		if train().Mode != "patch-only" {
+			return false
+		}
+		closed = gateAudit(t, s, "release_train.auto_close")
+		return len(closed) > 0
+	})
 	if rt = train(); rt.LastMajorTag != "v0.15.0" {
 		t.Errorf("lastMajorTag = %q, want v0.15.0", rt.LastMajorTag)
 	}
-	closed := gateAudit(t, s, "release_train.auto_close")
 	if len(closed) != 1 || closed[0].ActorRole != "system" || closed[0].Target != "v0.15.0" || closed[0].Outcome != "ok" {
 		t.Errorf("release_train.auto_close audit rows = %+v, want one ok system row for v0.15.0", closed)
 	}
