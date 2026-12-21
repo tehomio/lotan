@@ -406,8 +406,10 @@ func epicDrainFor(focuses []model.Focus, candidate selection.Candidate) string {
 // startIn is start for a candidate selected under focuses (the tick's
 // full.Focuses; nil for none): a child admitted by an epic drain gets its
 // worktree off the epic's integration branch (worktrees.EnsureEpicBranch)
-// and its pane targets that branch. Everything else branches from and
-// targets [worktree] base_ref.
+// and its pane targets that branch. Everything else, including a drain child
+// selected once its epic's integration landed (candidate.TargetDefaultBranch:
+// post-merge and post-integration work), branches from and targets
+// [worktree] base_ref without touching epic/<id>.
 func (s *Scheduler) startIn(
 	candidate selection.Candidate, focuses []model.Focus, p *placer, owns string, report *TickReport,
 ) (bool, error) {
@@ -438,6 +440,9 @@ func (s *Scheduler) startIn(
 	}
 	s.forgetUnresolved(runID)
 	return s.launchClaimed(candidate, gate, nil, func() (string, string, error) {
+		if candidate.TargetDefaultBranch {
+			return "", "", nil
+		}
 		if epic := epicDrainFor(focuses, candidate); epic != "" && s.Config.Worktree.Enabled {
 			return worktrees.EnsureEpicBranch(&s.Config, epic, s.Runner)
 		}

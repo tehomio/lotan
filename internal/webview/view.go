@@ -10,6 +10,7 @@ package webview
 
 import (
 	"cmp"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -99,6 +100,16 @@ type DrainView struct {
 	drainstatus.Entry
 	SetBy string `json:"set_by"`
 	SetAt string `json:"set_at"`
+}
+
+// MarshalJSON omits drainstatus.Entry fields that hubpb.DrainView does not
+// carry; hub.proto stays untouched per openspec/changes/epic-post-merge-deadlock/design.md §4.
+func (d DrainView) MarshalJSON() ([]byte, error) {
+	type drainViewJSON DrainView
+	d.PostMerge = nil
+	d.Wedged = false
+	d.WedgedReason = ""
+	return json.Marshal(drainViewJSON(d))
 }
 
 // FleetView is the repository's fleet, even before a fleet registers.

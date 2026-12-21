@@ -33,7 +33,9 @@ Ground the plan against the tree, marking `blocking` only for:
    owning the update.
 4. **Broken DAG structure:** cycles, missing `depends_on` where a package consumes
    another's output, shared types/traits/protos not declared once upstream, or parallel
-   packages racing on one file.
+   packages racing on one file, or an epic child needing `epic/<id>` on `main` first (a
+   new default-branch-only workflow, `@refs/heads/main` OIDC rule, `main` GitOps sync, or
+   `main`-built artifact consumer) without the `post-merge` label.
 5. **Packages not green standalone:** each must pass the lifecycle `test` gate with only
    its dependencies merged (excluding artifacts regenerated downstream).
 6. **Prohibited test prescriptions:** tests of prose, checked-in config values, or file

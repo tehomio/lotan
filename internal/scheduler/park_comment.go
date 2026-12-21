@@ -56,9 +56,12 @@ func parkNode(run model.RunState) string {
 // itself with no named blocker. An off-workflow block has that same shape but is not a strand
 // ("Off-workflow Build run is parked when its pull request is first seen"): its remedy is a person
 // clearing the block, never release, so neither the park comment nor the human gate calls it one.
+// Nor is the block refreshBlockers derives from bd status=blocked (statusDerivedBlock): it
+// retracts itself once the bead is workable in bd again, and release would archive a run that
+// merely awaits that.
 func isStrand(run model.RunState) bool {
 	return run.Blocked && len(run.BlockedBy) == 0 && run.BlockedSource == events.ActorScheduler &&
-		!run.OffWorkflowParked
+		!run.OffWorkflowParked && !statusDerivedBlock(run)
 }
 
 // parkLeavesBeadAsIs reports whether the park must not claim the bead stays in_progress: the run
@@ -74,9 +77,14 @@ func parkLeavesBeadAsIs(run model.RunState) bool {
 // gatedResume, which never says so); an
 // unnamed block the scheduler itself recorded is the dead-worker breaker's strand, whose
 // remedy is release (clearing it would respawn onto a bead that already died repeatedly);
-// any other unnamed block is the agent's and is cleared with `blocked --clear`.
+// any other unnamed block is the agent's and is cleared with `blocked --clear`. The block derived
+// from bd status=blocked is neither: clearing it would be re-derived at once, so the remedy is
+// making the bead workable in bd, which the scheduler then notices and retracts.
 func blockedResume(run model.RunState) string {
 	switch {
+	case statusDerivedBlock(run):
+		return fmt.Sprintf("make the bead workable in bd (e.g. `bd update %s --status in_progress`) and the scheduler retracts the block",
+			term.ScrubName(run.BeadID))
 	case len(run.BlockedBy) > 0:
 		return fmt.Sprintf("it unblocks by itself once %s close in bd", term.ScrubName(strings.Join(run.BlockedBy, ", ")))
 	case isStrand(run):
@@ -144,6 +152,9 @@ func parkCommentTail(run model.RunState, label string) (bead, tail, last string)
 		if label != "" {
 			last = fmt.Sprintf("The %s label is removed when it is released (unless released with --keep-bead).", label)
 		}
+	case statusDerivedBlock(run) && !parkLeavesBeadAsIs(run):
+		// bd already reports the bead blocked; the park changes nothing about its status.
+		bead = "The bead keeps its current bd status (blocked)"
 	case parkLeavesBeadAsIs(run):
 		// True whether the pull request is open or merged and the bead open or closed: the run
 		// is held, not counted as done, and nothing it did is undone.

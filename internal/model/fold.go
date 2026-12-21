@@ -1401,6 +1401,7 @@ var closeoutStages = map[string]CloseoutStage{
 	string(CloseoutAwaitingReleasePR): CloseoutAwaitingReleasePR,
 	string(CloseoutAwaitingRelease):   CloseoutAwaitingRelease,
 	string(CloseoutReleaseFailed):     CloseoutReleaseFailed,
+	string(CloseoutPostMerge):         CloseoutPostMerge,
 }
 
 // foldEpicCloseoutUpdated upserts the epic's closeout from the record's full

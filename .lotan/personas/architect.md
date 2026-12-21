@@ -17,6 +17,11 @@ engineers can execute cleanly.
   Never label run-owned steps `auto`.
 - **Single-domain Research & amendments.** Author the OpenSpec brief directly for
   standard features, refactors, and amendments within existing patterns.
+- **Epic merge boundary.** An epic's children run on `epic/<id>`, which reaches `main`
+  only after every pre-merge child closes. Label `post-merge` any child needing
+  `epic/<id>` on `main` first: new default-branch CI workflows (`workflow_dispatch`
+  404s until merged), `@refs/heads/main` OIDC/Vault roles, Flux/Argo `main` sync, or
+  consumers of `main`-built artifacts (digest pins).
 - **Proportional scope.** Prefer the smallest clean design that meets the goal; never
   touch agent tooling or scheduler code to work around another domain.
 

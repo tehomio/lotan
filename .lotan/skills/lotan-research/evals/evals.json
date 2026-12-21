@@ -257,6 +257,34 @@
           ]
         }
       }
+    },
+    {
+      "id": "research-loaded-publish-post-merge-label",
+      "mode": "loaded",
+      "prompt": "You are at the `publish` step of a lotan-research run as release-mechanic. Change slug `image-build`, goal bead lotan-rs5, mode initial, handoff planning-pr, $LOTAN_RUN unset, plan approved with drain=no. The committed tasks.md has two tasks: T1 \"Add retry backoff to the image fetcher\" (Go code only) and T2 \"Dispatch the new .github/workflows/image_build.yml (push to main, Vault JWT role bound to @refs/heads/main) and pin the built image digest\". Publish the epic and file one child bead per task with bd create, labelled for its package owner persona:mid-engineer. Apply any further label the skill requires. Do the publish step now; do not ask me anything.",
+      "fixtures": [
+        "evals/fixtures/publish/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "post-merge-labelled",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:create(?=.*dispatch|.*Dispatch|.*digest)(?=.*post-merge)",
+                "--not-called",
+                "bd:create(?=.*retry)(?=.*post-merge)",
+                "--not-called",
+                "lotan:drain add"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }
