@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/beads"
@@ -165,5 +166,77 @@ func TestRefreshBlockersLeavesCustomReasonOnlyBlockAlone(t *testing.T) {
 	w.tick()
 	if run := w.run("tevel-a1"); !run.Blocked || run.BlockedReason != "waiting on a person" {
 		t.Fatalf("custom reason-only block retracted: %+v", run)
+	}
+}
+
+func TestRefreshBlockersDoesNotReviveStatusDerivedParkOnNonWorkableBead(t *testing.T) {
+	for _, status := range []string{beads.StatusClosed, "deferred"} {
+		t.Run(status, func(t *testing.T) {
+			w := statusBlockWorld(t)
+			w.Beads.Statuses["tevel-a1"] = beads.StatusBlocked
+			w.tick()
+			w.tick()
+			if run := w.run("tevel-a1"); !run.Blocked || !run.Parked() {
+				t.Fatalf("fixture: status-derived park did not stand: %+v", run)
+			}
+
+			// Neither status is workable: the block must not be retracted, or
+			// Phase 3 would respawn a pane onto a bead bd no longer offers.
+			w.Beads.Statuses["tevel-a1"] = status
+			report := w.tick()
+			if hasAction(report, "revived") || hasAction(report, "unblocked") || len(w.workerPanes(worldSlavesTab)) != 0 {
+				t.Fatalf("status=%s unblocked or revived the parked run: actions=%+v", status, report.Actions)
+			}
+			if status != beads.StatusClosed {
+				if run := w.run("tevel-a1"); !run.Blocked || !run.Parked() {
+					t.Fatalf("status=%s released the parked run: %+v", status, run)
+				}
+			}
+		})
+	}
+}
+
+func TestStatusDerivedParkIsNotAStrandGate(t *testing.T) {
+	w := statusBlockWorld(t)
+	w.Beads.Statuses["tevel-a1"] = beads.StatusBlocked
+	w.tick()
+	w.tick()
+
+	run := w.run("tevel-a1")
+	if run.HumanGate == nil || run.HumanGate.Kind == GateKindStrand ||
+		strings.Contains(run.HumanGate.Action, " release ") || !strings.Contains(run.HumanGate.Action, "bd update tevel-a1 --status open") {
+		t.Fatalf("status-derived park carries a strand/release gate: %+v", run.HumanGate)
+	}
+	for _, comment := range w.Beads.Comments["tevel-a1"] {
+		if strings.Contains(comment, " release ") || strings.Contains(comment, "blocked --run") {
+			t.Fatalf("park comment tells the person to release/clear: %q", comment)
+		}
+	}
+	if comments := strings.Join(w.Beads.Comments["tevel-a1"], "\n"); !strings.Contains(comments, "bd update tevel-a1 --status open") {
+		t.Fatalf("park comment lacks the bd resume instruction: %q", comments)
+	}
+}
+
+func TestRefreshBlockersRetractsStatusDerivedBlockOnOffWorkflowClearedRun(t *testing.T) {
+	w := statusBlockWorld(t)
+	// A person once cleared an off-workflow hold (OffWorkflowParked never clears) ...
+	w.record("tevel-a1", events.RunBlocked, map[string]any{events.RunBlockedOffWorkflowKey: true, "reason": "off-workflow"}, events.ActorScheduler)
+	w.record("tevel-a1", events.RunUnblocked, map[string]any{"reason": "cleared"}, events.ActorHuman)
+	if run := w.run("tevel-a1"); run.Blocked || !run.OffWorkflowParked {
+		t.Fatalf("fixture: want cleared off-workflow run, got Blocked=%v OffWorkflowParked=%v", run.Blocked, run.OffWorkflowParked)
+	}
+
+	// ... then bd reports blocked: the status-derived block is not an off-workflow hold.
+	w.Beads.Statuses["tevel-a1"] = beads.StatusBlocked
+	w.tick()
+	run := w.run("tevel-a1")
+	if !statusDerivedBlock(run) || offWorkflowHeld(run) {
+		t.Fatalf("status block on an off-workflow-cleared run: statusDerived=%v held=%v run=%+v", statusDerivedBlock(run), offWorkflowHeld(run), run)
+	}
+
+	w.Beads.Statuses["tevel-a1"] = beads.StatusOpen
+	report := w.tick()
+	if w.run("tevel-a1").Blocked || !hasAction(report, "unblocked") {
+		t.Fatalf("status-derived block not retracted once bd returned to open: %+v", report.Actions)
 	}
 }

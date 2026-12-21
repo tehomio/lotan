@@ -29,7 +29,8 @@ const bdStatusBlockedReason = "bd status is blocked"
 // statusDerivedBlock reports whether the run carries exactly the block
 // refreshBlockers journals when bd reports status=blocked.
 func statusDerivedBlock(run model.RunState) bool {
-	return run.Blocked && run.BlockedReason == bdStatusBlockedReason && len(run.BlockedBy) == 0
+	return run.Blocked && run.BlockedReason == bdStatusBlockedReason && len(run.BlockedBy) == 0 &&
+		run.BlockedSource == events.ActorScheduler
 }
 
 // refreshBlockers asks `bd` whether each live run's bead is still workable.
@@ -73,7 +74,9 @@ func (s *Scheduler) refreshBlockers(board model.Board, report *TickReport) error
 			continue
 		}
 		blockers := s.realBlockers(beads.BlockersOf(record))
-		statusBlocked := strings.EqualFold(strings.TrimSpace(record.Status), beads.StatusBlocked)
+		status := strings.ToLower(strings.TrimSpace(record.Status))
+		statusBlocked := status == beads.StatusBlocked
+		_, workable := beads.WorkableStatuses[status]
 		switch {
 		case len(blockers) > 0 && !slices.Equal(blockers, run.BlockedBy):
 			// Also fires when the *set* changes: a run whose report names
@@ -98,9 +101,12 @@ func (s *Scheduler) refreshBlockers(board model.Board, report *TickReport) error
 				return err
 			}
 			report.Add("blocked", run.RunID, bdStatusBlockedReason)
-		case len(blockers) == 0 && !statusBlocked && statusDerivedBlock(run):
+		case len(blockers) == 0 && workable && statusDerivedBlock(run):
 			// Only the block this function derived from bd's status is
-			// retracted here; custom reason-only blocks stand.
+			// retracted here, and only once bd reports the bead workable
+			// again: a bead closed or deferred in bd stays parked, or the
+			// revive phase would respawn a pane onto it. Custom
+			// reason-only blocks stand.
 			if _, err := s.Store.Record(run.RunID, events.RunUnblocked,
 				map[string]any{"reason": "bd status is no longer blocked"}, events.ActorScheduler); err != nil {
 				return err
