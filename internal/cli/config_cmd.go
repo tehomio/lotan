@@ -549,6 +549,7 @@ type configSandboxDocument struct {
 	ExtraROPaths         []string `json:"extra_ro_paths"`
 	ExtraRWPaths         []string `json:"extra_rw_paths"`
 	AllowCredentialPaths []string `json:"allow_credential_paths"`
+	AllowHostPorts       []int    `json:"allow_host_ports"`
 	Command              []string `json:"command"`
 }
 
@@ -739,6 +740,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 				ExtraROPaths:         nonNilStrings(cfg.Worker.Sandbox.ExtraROPaths),
 				ExtraRWPaths:         nonNilStrings(cfg.Worker.Sandbox.ExtraRWPaths),
 				AllowCredentialPaths: nonNilStrings(cfg.Worker.Sandbox.AllowCredentialPaths),
+				AllowHostPorts:       nonNilInts(cfg.Worker.Sandbox.AllowHostPorts),
 				Command:              nonNilStrings(cfg.Worker.Sandbox.Command),
 			},
 		},
@@ -931,6 +933,13 @@ func redactURLUserinfo(raw string) string {
 func nonNilStrings(values []string) []string {
 	if values == nil {
 		return []string{}
+	}
+	return values
+}
+
+func nonNilInts(values []int) []int {
+	if values == nil {
+		return []int{}
 	}
 	return values
 }
