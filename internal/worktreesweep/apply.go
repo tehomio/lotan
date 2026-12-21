@@ -172,7 +172,7 @@ func (a *applier) actOn(e *Entry) {
 		return
 	}
 	switch e.Reason {
-	case ReasonMerged, ReasonSavedAfterGrace:
+	case ReasonMerged, ReasonSavedAfterGrace, ReasonSavedClean:
 		a.reapTree(e)
 	case ReasonGoalClosed:
 		a.reapGoalDir(e)
@@ -235,9 +235,12 @@ func (a *applier) reapTree(e *Entry) {
 	base := filepath.Base(quarantineMapPath(e.Path))
 	var guard string
 	var ok bool
-	if e.Reason == ReasonMerged {
+	switch e.Reason {
+	case ReasonMerged:
 		guard, ok = a.guardMerged(e, q, base, head, dirty)
-	} else {
+	case ReasonSavedClean:
+		guard, ok = a.guardSavedClean(e, q, base, head, dirty)
+	default:
 		guard, ok = a.guardSaved(e, q, base)
 	}
 	if !ok {
@@ -267,6 +270,21 @@ func (a *applier) guardMerged(e *Entry, q, base, head, dirty string) (string, bo
 		return "", false
 	}
 	return e.Head, true
+}
+
+// guardSavedClean checks a clean unmerged tree's re-read HEAD and status
+// against what classification saw — work that arrived since it was judged
+// clean keeps the tree — and then saves and comments it as guardSaved does.
+func (a *applier) guardSavedClean(e *Entry, q, base, head, dirty string) (string, bool) {
+	switch {
+	case head != e.Head:
+		a.restore(e, q, fmt.Sprintf("its HEAD moved from %s to %s", short(e.Head), short(head)))
+		return "", false
+	case dirty != "":
+		a.restore(e, q, "it gained modified or untracked files")
+		return "", false
+	}
+	return a.guardSaved(e, q, base)
 }
 
 // guardSaved saves and comments an unmerged tree's work, then re-reads it
@@ -363,20 +381,26 @@ func (a *applier) comment(e *Entry, ref, hash, base string) error {
 }
 
 // boundary re-reads what classification read about a tree just before any
-// mutation of it: the bead is still closed, no live run names it or its
-// path, no process sits in it, and it is still its own registered worktree.
+// mutation of it: the bead is still closed (for a retired root: it is still
+// past its retirement grace), no live run names it or its path, no process sits in it, and it is still its own registered worktree.
 // It returns what changed, or "" when the tree may be touched.
 func (a *applier) boundary(e *Entry) string {
 	if e.BeadID == "" {
 		return "it names no bead to re-read"
 	}
-	if why := a.beadClosedNow(e.BeadID); why != "" {
-		return why
+	// A retired root's goal bead stays open while a later generation runs,
+	// so it is held by its own path and its retirement grace instead.
+	bead := ""
+	if !e.retired {
+		if why := a.beadClosedNow(e.BeadID); why != "" {
+			return why
+		}
+		bead = e.BeadID
 	}
 	if why := a.retiredNow(e); why != "" {
 		return why
 	}
-	if why := a.liveRunNaming(e.BeadID, e.Path, false); why != "" {
+	if why := a.liveRunNaming(bead, e.Path, false); why != "" {
 		return why
 	}
 	if why := a.inUseNow(e.Path); why != "" {
@@ -662,7 +686,7 @@ func (a *applier) directChildOfGoalRoot(path string) string {
 func (a *applier) reapEmptyDir(e *Entry) {
 	if isGenerationDir(filepath.Base(e.Path)) && e.BeadID != "" {
 		if why := a.retiredNow(e); why != "" {
-			keptAs(e, "Kept: "+why)
+			keptAs(e, "Kept: "+why+".")
 			return
 		}
 	}
@@ -687,30 +711,37 @@ func (a *applier) reapEmptyDir(e *Entry) {
 	}
 }
 
-// retiredNow re-reads retirement sources immediately before removal.
+// retiredNow re-reads retirement sources immediately before removal and
+// says why the entry may not be touched: it is retired and was not
+// classified as a retired root past its grace, or it was but its
+// retirement time is now unknown or inside the grace again. It returns ""
+// when the entry is not retired, or is a retired root still past its grace.
 func (a *applier) retiredNow(e *Entry) string {
 	records, err := loadRunRecords(a.s.cfg, a.s.store)
 	if err != nil {
-		return fmt.Sprintf("retirements could not be re-read (%v).", err)
+		return fmt.Sprintf("retirements could not be re-read (%v)", err)
 	}
 	c := candidate{Kind: e.Kind, Path: e.Path, BeadID: e.BeadID, Branch: e.Branch}
 	if c.Kind == "" {
 		c.Kind = kindScratch
 	}
-	if why, ok := indexRetired(records).match(c, a.goalRoot()); ok {
-		return why
-	}
+	ret, _ := indexRetired(records).match(c, a.goalRoot())
 	if c.BeadID != "" {
 		rec, err := a.s.beads.Show(c.BeadID)
 		if err != nil {
-			return fmt.Sprintf("bead retirement could not be re-read (%v).", err)
+			return fmt.Sprintf("bead retirement could not be re-read (%v)", err)
 		}
-		for _, root := range rec.RetiredRoots() {
-			r := runRecord{path: recordPath(root.Worktree), beadID: c.BeadID, branch: root.Branch, retiredRoot: root.Root, generation: root.Generation, pkgPrefix: root.PackageWorktreePrefix}
-			if retiredMatch(c, r, a.goalRoot()) {
-				return retiredReason(r)
-			}
-		}
+		ret = ret.merge(beadRetirement(c, rec, a.goalRoot()))
+	}
+	switch {
+	case !ret.matched:
+		return ""
+	case !e.retired:
+		return ret.why + " is retired"
+	case ret.unknown || ret.at.IsZero():
+		return ret.why + " no longer has a readable retirement time"
+	case a.s.clock().Before(ret.at.Add(time.Duration(a.s.cfg.Worktree.SweepGraceDays) * day)):
+		return ret.why + " is inside its retirement grace"
 	}
 	return ""
 }
@@ -770,7 +801,10 @@ func (a *applier) scratchSafety(e *Entry) string {
 			return "generation scratch has an unreadable or symlink component."
 		}
 	}
-	return a.retiredNow(e)
+	if why := a.retiredNow(e); why != "" {
+		return why + "."
+	}
+	return ""
 }
 
 // reapRef deletes an expired hidden ref while it still points at its listed
