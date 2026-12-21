@@ -505,12 +505,15 @@ allow_credential_paths = []                # masked credentials to re-expose rea
   default, keeping only the run's own directories, and masks credentials,
   history and other harnesses' auth.
 - `network = "isolated"` uses `pasta` + `bwrap` on Linux with automatic
-  `systemd-resolved` loopback DNS forwarding; macOS `sandbox-exec` fails
+  loopback DNS forwarding whenever host `/etc/resolv.conf` names a loopback
+  nameserver (IPv4 or IPv6, e.g. `systemd-resolved` at `127.0.0.53`,
+  `127.0.0.1`, `::1`); macOS `sandbox-exec` fails
   closed. `allow_host_ports` (local-only, TCP `1..65535`, default `[]`) forwards
   specific host-loopback ports into the isolated namespace, and is refused in a
   committed `.agents/lotan.toml` or if targeting the local `lotan-server` port.
   A loopback `[tracker] server_port` (`shape = "server"` with loopback
-  `server_host`) is forwarded automatically.
+  `server_host`) is forwarded automatically unless it matches the local
+  `lotan-server` port.
 - `network = "proxy-only"` works on both backends. The agent reaches only a
   local relay to the upstream `proxy`, or `HTTPS_PROXY`/`HTTP_PROXY` when
   `proxy` is unset. It fails closed without an upstream, or when the upstream

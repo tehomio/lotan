@@ -322,8 +322,10 @@ it (for example a `hooks/` directory in a fresh gitdir). Seatbelt denies it.
 `"full"` (default) allows all traffic. `"none"` unshares the network (`bwrap`)
 or denies it (`sandbox-exec`). `"isolated"` (Linux `pasta` + `bwrap`) runs the
 agent in a private network namespace with no default host-port forwarding and
-automatic loopback DNS forwarding when `systemd-resolved` (`127.0.0.53`) is
-active; on macOS, `sandbox-exec` cannot provide `"isolated"` and fails closed.
+automatic loopback DNS forwarding whenever host `/etc/resolv.conf` names a
+loopback nameserver (IPv4 or IPv6, e.g. `systemd-resolved` at `127.0.0.53`,
+`127.0.0.1`, `::1`); on macOS, `sandbox-exec` cannot provide `"isolated"` and
+fails closed.
 `"proxy-only"` lets the agent reach only an
 in-process relay to an upstream HTTP(S) proxy, which the sandbox starts for the
 run. Under `sandbox-exec` the relay listens on `127.0.0.1:<ephemeral>` and the
