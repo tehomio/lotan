@@ -311,14 +311,14 @@ func (r SupervisorRuntime) PromptCommand() []string {
 	if len(r.InteractivePromptCommand) > 0 {
 		return slices.Clone([]string(r.InteractivePromptCommand))
 	}
-	if r.Harness == SupervisorHarnessAgy {
-		if r.InteractivePromptModel != "" {
-			return []string{"agy", "--model", r.InteractivePromptModel, "--mode", "auto", "-i"}
-		}
-		return []string{"agy", "--mode", "auto", "-i"}
+	if r.Harness == SupervisorHarnessPi {
+		m := cmp.Or(r.InteractivePromptModel, r.Model, DefaultSupervisorPiModel)
+		return []string{"pi", "--model", m}
 	}
-	m := cmp.Or(r.InteractivePromptModel, r.Model, DefaultSupervisorPiModel)
-	return []string{"pi", "--model", m}
+	if r.InteractivePromptModel != "" {
+		return []string{"agy", "--model", r.InteractivePromptModel, "--mode", "auto", "-i"}
+	}
+	return []string{"agy", "--mode", "auto", "-i"}
 }
 
 // DefaultSupervisorRuntime returns the built-in [supervisor.runtime] defaults:

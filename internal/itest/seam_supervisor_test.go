@@ -397,7 +397,6 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 
 	// Static defects end the start with exit 2 before the harness, the
 	// socket or any network dial.
-	w.userConfig(allPlugins)
 	agyBefore, piBefore := w.harnessStarts("agy"), w.harnessStarts("pi")
 	lookups, renewals := vault.Counts()
 	missingSkill := strings.Replace(allPlugins, skill, filepath.Join(w.Root, "skills", "missing.md"), 1)
@@ -531,7 +530,7 @@ admin_token_file = "` + hub.TokenFile + `"
 	if len(st.PendingApprovals) != 0 {
 		t.Errorf("pending approvals after the hub decision: %+v; want none", st.PendingApprovals)
 	}
-	WaitFor(t, supStepTimeout, "the decision to reach pi", func() bool {
+	WaitFor(t, supStepTimeout, "the decision to reach the harness", func() bool {
 		return countContaining(w.prompts(), "Approval apr-hub-1: approve") == 1
 	})
 
@@ -541,7 +540,7 @@ admin_token_file = "` + hub.TokenFile + `"
 	if att.Code != 0 || !strings.Contains(att.Stdout, "supervisor "+id) {
 		t.Fatalf("supervisor attach: exit %d\nstdout %s\nstderr %s", att.Code, att.Stdout, att.Stderr)
 	}
-	WaitFor(t, supStepTimeout, "the attach chat line to reach pi", func() bool {
+	WaitFor(t, supStepTimeout, "the attach chat line to reach the harness", func() bool {
 		return countContaining(w.prompts(), "hello from attach") == 1
 	})
 
@@ -646,7 +645,7 @@ func TestITSup06SelfReleaseHoldAndDurableApproval(t *testing.T) {
 	if tags := originTags(); tags != "v0.1.0\nv0.1.1" {
 		t.Fatalf("origin tags after the approval = %q; want v0.1.0 and v0.1.1", tags)
 	}
-	WaitFor(t, supStepTimeout, "the release-failed wake to reach pi", func() bool {
+	WaitFor(t, supStepTimeout, "the release-failed wake to reach the harness", func() bool {
 		return countContaining(w.prompts(), "release-failed") == 1
 	})
 	p.terminate()
@@ -696,7 +695,7 @@ func TestITSup03DeployApprovalSingleWake(t *testing.T) {
 		t.Fatalf("deploy card id %q; want one for dep-1", card)
 	}
 	if n := countContaining(w.prompts(), "deploy-exec"); n != 0 {
-		t.Fatalf("pi got %d deploy-exec wakes before any approval", n)
+		t.Fatalf("the harness got %d deploy-exec wakes before any approval", n)
 	}
 
 	// Approving it resumes the flow at once: exactly one structured
@@ -705,15 +704,15 @@ func TestITSup03DeployApprovalSingleWake(t *testing.T) {
 		t.Fatalf("supervisor approve: exit %d %s %s", res.Code, res.Stdout, res.Stderr)
 	}
 	w.waitFlowRuns(supStepTimeout, "deploy", 2)
-	WaitFor(t, supStepTimeout, "the deploy-exec wake to reach pi", func() bool {
+	WaitFor(t, supStepTimeout, "the deploy-exec wake to reach the harness", func() bool {
 		return countContaining(w.prompts(), "deploy-exec") > 0
 	})
 	prompts := w.prompts()
 	if n := countContaining(prompts, "deploy-exec"); n != 1 {
-		t.Errorf("pi got %d deploy-exec wakes; want exactly 1:\n%q", n, prompts)
+		t.Errorf("the harness got %d deploy-exec wakes; want exactly 1:\n%q", n, prompts)
 	}
 	if n := countContaining(prompts, "Approval "+card); n != 0 {
-		t.Errorf("pi got %d raw approval prompts for the flow-owned card; want none:\n%q", n, prompts)
+		t.Errorf("the harness got %d raw approval prompts for the flow-owned card; want none:\n%q", n, prompts)
 	}
 	st = w.state()
 	if d := st.ResolvedApprovals[card]; d.Decision != "approved" || d.Kind != "deploy" || d.DecidedBy != "operator" {
@@ -795,7 +794,7 @@ func TestITSup02DeployScopeAndStaleCardPruning(t *testing.T) {
 		return len(panes) == 1 && strings.Contains(panes[0], cards[0]) && len(w.promptPanes(true)) == 1
 	})
 	if n := countContaining(w.prompts(), "dep-backlog"); n != 0 {
-		t.Errorf("pi heard about the backlog deploy %d times; want never", n)
+		t.Errorf("the harness heard about the backlog deploy %d times; want never", n)
 	}
 	p.terminate()
 }
@@ -913,12 +912,12 @@ func TestITSup07RenovateAndCloseoutFlows(t *testing.T) {
 			t.Errorf("gh was asked %q; want no statusCheckRollup, no merge and no checks for a non-Renovate PR", argv)
 		}
 	}
-	WaitFor(t, supStepTimeout, "the major-approval wake to reach pi", func() bool {
+	WaitFor(t, supStepTimeout, "the major-approval wake to reach the harness", func() bool {
 		return countContaining(w.prompts(), "renovate-major-approval") > 0
 	})
 	prompts := w.prompts()
 	if countContaining(prompts, "renovate-major-approval") != 1 || countContaining(prompts, "#11") != 0 || countContaining(prompts, "#14") != 0 {
-		t.Errorf("pi prompts %q; want one major-approval wake for #12 and nothing for the pending #11 or headless #14", prompts)
+		t.Errorf("the harness prompts %q; want one major-approval wake for #12 and nothing for the pending #11 or headless #14", prompts)
 	}
 
 	// Closeout closed the finished research epic whose change origin/main no
@@ -1024,7 +1023,7 @@ client_secret_env = "ITEST_OIDC_SECRET"
 	}
 	p.terminate()
 	leaks("the supervisor's log", p.Output())
-	leaks("the pi prompts", strings.Join(prompts, "\n"))
+	leaks("the harness prompts", strings.Join(prompts, "\n"))
 	raw, err := os.ReadFile(w.statePath())
 	if err != nil {
 		t.Fatal(err)

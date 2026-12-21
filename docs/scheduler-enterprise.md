@@ -1192,7 +1192,8 @@ answer`, or `supervisor approve`/`reject`). The reconciler runs at startup, ever
 15 seconds and right after an approval changes. Under the default `agy` harness
 the pane runs `agy --model <interactive_prompt_model> --mode auto -i
 <instruction>` (no `--model` when that is `""`); under `pi` it runs `pi --model
-<model>`.
+<m>`, where `<m>` is `interactive_prompt_model`, else `model`, else
+`anthropic/claude-opus-5-5`.
 
 - **Questions are triaged first:** a new pending question does not open a pane
   at once. It first wakes the supervisor LLM with a structured
@@ -1237,8 +1238,9 @@ the pane runs `agy --model <interactive_prompt_model> --mode auto -i
   credentials in the runner's environment never reach the agent. A `supervisor
   answer` run from the pane reads the Hub token from `[server] token_file`.
 
-The default agent is `pi --model <model>` (the `[supervisor.runtime] model`, or
-`anthropic/claude-opus-5-5` when it is `""`). `interactive_prompt_command`
+The default agent is `agy --model <interactive_prompt_model> --mode auto -i`
+(`--model` omitted when `interactive_prompt_model` is `""`); under `harness = "pi"`
+it is `pi --model <m>` with `<m>` as above. `interactive_prompt_command`
 replaces that argv; the instruction naming the prompt file is appended as its last
 argument. `interactive_prompt_enabled = false` turns the panes off.
 

@@ -720,7 +720,7 @@ func TestITIsoConfigPrecedence(t *testing.T) {
 	})
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
-	e.InstallShim("agy", &AgyState{EscalateTriage: bins.Lotan})
+	e.InstallShim("agy", &AgyState{})
 	key := isoRepoKey(ctx, t, e, e.Repo)
 	readFixture := func(name string) string {
 		t.Helper()
