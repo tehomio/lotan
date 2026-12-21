@@ -1111,3 +1111,151 @@ func TestForgeListReviewFeedbackAndReply(t *testing.T) {
 		t.Error("a non-numeric comment id was accepted")
 	}
 }
+
+// ---- closeout: CIState, MarkReady, CreatePR ----
+
+func TestCloseoutCIStateFoldsRunsAndStatusPessimistically(t *testing.T) {
+	for name, tc := range map[string]struct {
+		runs   []map[string]any
+		status map[string]any
+		want   model.CiState
+	}{
+		"nothing reports": {want: model.CiUnknown},
+		"green run": {
+			runs: []map[string]any{{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "success"}},
+			want: model.CiSuccess,
+		},
+		"red run beats green status": {
+			runs:   []map[string]any{{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "failure"}},
+			status: map[string]any{"state": "success", "statuses": []any{map[string]string{"context": "x", "state": "success"}}},
+			want:   model.CiFailure,
+		},
+		"running run is pending": {
+			runs: []map[string]any{{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "in_progress", "conclusion": ""}},
+			want: model.CiPending,
+		},
+		"status alone counts": {
+			status: map[string]any{"state": "success", "statuses": []any{map[string]string{"context": "x", "state": "success"}}},
+			want:   model.CiSuccess,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.handle("GET /repos/tehomio/lotan/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("head_sha") != sha40 {
+					t.Errorf("head_sha = %q", r.URL.Query().Get("head_sha"))
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"workflow_runs": tc.runs})
+			})
+			if tc.status == nil {
+				tc.status = map[string]any{"state": "pending", "statuses": []any{}}
+			}
+			g.json("GET /repos/tehomio/lotan/commits/"+sha40+"/status", http.StatusOK, tc.status)
+			got, err := newTestClient(t, g).CIState(context.Background(), repoLotan, sha40)
+			if err != nil || got != tc.want {
+				t.Fatalf("CIState = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCloseoutCIStateRefusesMalformedSHAAndSurfacesReadErrors(t *testing.T) {
+	g := newFakeGitHub(t)
+	c := newTestClient(t, g)
+	if got, err := c.CIState(context.Background(), repoLotan, "not-a-sha"); err == nil || got != model.CiUnknown {
+		t.Fatalf("malformed SHA: %v, %v; want an error and CiUnknown", got, err)
+	}
+	if g.count() != 0 {
+		t.Errorf("a malformed SHA made %d requests", g.count())
+	}
+	g.json("GET /repos/tehomio/lotan/actions/runs", http.StatusInternalServerError, map[string]string{"message": "boom " + testToken})
+	g.json("GET /repos/tehomio/lotan/commits/"+sha40+"/status", http.StatusOK, map[string]any{"state": "success"})
+	got, err := c.CIState(context.Background(), repoLotan, sha40)
+	if err == nil || got != model.CiUnknown {
+		t.Fatalf("read failure: %v, %v; want an error and CiUnknown", got, err)
+	}
+	if strings.Contains(err.Error(), testToken) {
+		t.Errorf("token leaked into %q", err)
+	}
+}
+
+func TestCloseoutMarkReadyUsesTheGraphQLNodeAndScrubsErrors(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("GET /repos/tehomio/lotan/pulls/20", 200, map[string]any{"number": 20, "draft": true, "node_id": "PR_node20"})
+	g.json("POST /graphql", 200, map[string]any{"data": map[string]any{}})
+	if err := newTestClient(t, g).MarkReady(context.Background(), repoLotan, 20); err != nil {
+		t.Fatal(err)
+	}
+	gql := g.find("POST /graphql")
+	if len(gql) != 1 || !strings.Contains(gql[0].body, "markPullRequestReadyForReview") || !strings.Contains(gql[0].body, `"id":"PR_node20"`) {
+		t.Fatalf("graphql requests = %+v", gql)
+	}
+
+	g2 := newFakeGitHub(t)
+	g2.json("GET /repos/tehomio/lotan/pulls/20", 200, map[string]any{"draft": true, "node_id": "n"})
+	g2.json("POST /graphql", 200, map[string]any{"errors": []any{map[string]string{"message": "denied for " + testToken}}})
+	err := newTestClient(t, g2).MarkReady(context.Background(), repoLotan, 20)
+	if err == nil || !strings.Contains(err.Error(), "denied") || strings.Contains(err.Error(), testToken) {
+		t.Errorf("GraphQL error = %v; want a scrubbed failure", err)
+	}
+
+	before := g2.count()
+	if err := newTestClient(t, g2).MarkReady(context.Background(), repoLotan, 0); err == nil {
+		t.Error("PR number 0 accepted")
+	}
+	if g2.count() != before {
+		t.Errorf("PR number 0 made %d requests", g2.count()-before)
+	}
+}
+
+func TestCloseoutCreatePRRequestShapeAndValidation(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.json("POST /repos/tehomio/lotan/pulls", http.StatusCreated, map[string]any{"number": 77, "html_url": "https://github.com/tehomio/lotan/pull/77"})
+	c := newTestClient(t, g)
+	pr, err := c.CreatePR(context.Background(), repoLotan, "epic/x", "main", "feat: x", "body", true)
+	if err != nil || pr.Number != 77 || pr.URL != "https://github.com/tehomio/lotan/pull/77" {
+		t.Fatalf("CreatePR = %+v, %v", pr, err)
+	}
+	reqs := g.find("POST /repos/tehomio/lotan/pulls")
+	if len(reqs) != 1 {
+		t.Fatalf("requests = %v", g.requests())
+	}
+	var sent map[string]any
+	if err := json.Unmarshal([]byte(reqs[0].body), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent["head"] != "epic/x" || sent["base"] != "main" || sent["title"] != "feat: x" || sent["body"] != "body" || sent["draft"] != true {
+		t.Errorf("request body = %v", sent)
+	}
+
+	before := g.count()
+	for _, args := range [][3]string{{"", "main", "t"}, {"h", " ", "t"}, {"h", "main", ""}} {
+		if _, err := c.CreatePR(context.Background(), repoLotan, args[0], args[1], args[2], "", false); err == nil {
+			t.Errorf("CreatePR(%q,%q,%q) accepted", args[0], args[1], args[2])
+		}
+	}
+	if g.count() != before {
+		t.Errorf("invalid CreatePR made %d requests", g.count()-before)
+	}
+}
+
+func TestCloseoutRefusesDisallowedReposBeforeAnyRequest(t *testing.T) {
+	g := newFakeGitHub(t)
+	mint, _ := mintHandler("ghs_" + strings.Repeat("1", 30))
+	g.handle("POST /app/installations/99/access_tokens", mint)
+	c := newAppClient(t, g, "lotan")
+	out := hubstore.Repo{RepoName: "tehomio/zaphon"}
+	ctx := context.Background()
+	if _, err := c.CIState(ctx, out, sha40); !errors.Is(err, ErrRepoNotAllowed) {
+		t.Errorf("CIState err = %v", err)
+	}
+	if err := c.MarkReady(ctx, out, 1); !errors.Is(err, ErrRepoNotAllowed) {
+		t.Errorf("MarkReady err = %v", err)
+	}
+	if _, err := c.CreatePR(ctx, out, "h", "main", "t", "", false); !errors.Is(err, ErrRepoNotAllowed) {
+		t.Errorf("CreatePR err = %v", err)
+	}
+	if g.count() != 0 {
+		t.Errorf("%d requests for a disallowed repository", g.count())
+	}
+}

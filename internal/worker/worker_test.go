@@ -1268,3 +1268,48 @@ func TestRunDropsInheritedVaultAddressAndNamespaceTheLeaseDoesNotSupply(t *testi
 		t.Fatalf("child saw %q, want the inherited address and namespace dropped", out.String())
 	}
 }
+
+func TestRunExportsHubLeaseActorAndStripsMarkerWhenStandalone(t *testing.T) {
+	t.Run("hub-leased run exports LOTAN_HUB_LEASE and BEADS_ACTOR=lotan-hub", func(t *testing.T) {
+		t.Setenv(EnvBeadsActor, "aaron")
+		var out bytes.Buffer
+		code := Run(Options{
+			RunID:       "run-lease",
+			JournalFile: journalPath(t),
+			Argv:        []string{"sh", "-c", `printf '%s|%s' "$LOTAN_HUB_LEASE" "$BEADS_ACTOR"`},
+			EnvPolicy:   config.EnvPolicy{Mode: config.EnvPolicyInherit},
+			ExtraEnv:    map[string]string{EnvBeadsActor: "config-actor"},
+			HubLeaseID:  "lease-42",
+			Clock:       frozen,
+			stdout:      &out,
+			stderr:      &bytes.Buffer{},
+		})
+		if code != 0 {
+			t.Fatalf("Run = %d, want 0", code)
+		}
+		if got, want := out.String(), "lease-42|"+HubLeaseActor; got != want {
+			t.Fatalf("child saw %q, want %q", got, want)
+		}
+	})
+
+	t.Run("standalone run strips inherited LOTAN_HUB_LEASE", func(t *testing.T) {
+		t.Setenv(EnvHubLease, "stale-lease")
+		t.Setenv(EnvBeadsActor, "aaron")
+		var out bytes.Buffer
+		code := Run(Options{
+			RunID:       "run-standalone",
+			JournalFile: journalPath(t),
+			Argv:        []string{"sh", "-c", `printf '%s|%s' "${LOTAN_HUB_LEASE-unset}" "$BEADS_ACTOR"`},
+			EnvPolicy:   config.EnvPolicy{Mode: config.EnvPolicyInherit},
+			Clock:       frozen,
+			stdout:      &out,
+			stderr:      &bytes.Buffer{},
+		})
+		if code != 0 {
+			t.Fatalf("Run = %d, want 0", code)
+		}
+		if got, want := out.String(), "unset|aaron"; got != want {
+			t.Fatalf("child saw %q, want %q", got, want)
+		}
+	})
+}

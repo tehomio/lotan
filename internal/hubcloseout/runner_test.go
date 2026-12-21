@@ -54,6 +54,7 @@ type hub struct {
 	forge    *forge.Fake
 	pub      *FakePublisher
 	release  lifecycleconfig.Release
+	labels   []string // archive PR labels
 	now      time.Time
 }
 
@@ -139,8 +140,9 @@ func (h *hub) tick() {
 		ReleaseResolver: func(hubstore.Repo, []string) (lifecycleconfig.Release, error) {
 			return h.release, nil
 		},
-		Publisher: h.pub,
-		Now:       func() time.Time { return h.now },
+		ArchiveLabels: func(context.Context, hubstore.Repo) []string { return h.labels },
+		Publisher:     h.pub,
+		Now:           func() time.Time { return h.now },
 	})
 	if err := r.Tick(context.Background()); err != nil {
 		h.t.Fatalf("Tick: %v", err)
@@ -414,5 +416,133 @@ func TestMirrorMergePRHonoursReleaseTrain(t *testing.T) {
 				t.Fatalf("a blocked merge reached the forge: %+v", fg.Merges)
 			}
 		})
+	}
+}
+
+// archiveHead is the archive-only closeout branch of the test epic.
+const archiveHead = "openspec-archive/" + epic
+
+// landedHub is a hub whose epic branch already landed (it is gone from the
+// upstream) while main still carries the epic's active OpenSpec change.
+func landedHub(t *testing.T) *hub {
+	t.Helper()
+	h := newHub(t)
+	git(t, h.work, "push", "origin", "--delete", branch)
+	return h
+}
+
+func TestLandedEpicWithActiveOpenSpecGetsOneArchivePRThenCloses(t *testing.T) {
+	h := landedHub(t)
+	h.labels = []string{"patch-only"}
+
+	// Pass 1: the archive is pushed on its own branch off main and one PR is
+	// opened and persisted; the epic stays open.
+	h.tick()
+	if len(h.forge.Created) != 1 {
+		t.Fatalf("created PRs = %+v, want one archive PR", h.forge.Created)
+	}
+	pr := h.forge.Created[0]
+	if pr.Head != archiveHead || pr.Base != "main" || pr.Title != "chore(openspec): archive my-change ("+epic+")" ||
+		!slices.Equal(pr.Labels, []string{"patch-only"}) {
+		t.Fatalf("archive PR = %+v", pr)
+	}
+	tree := git(t, h.upstream, "ls-tree", "-r", "--name-only", archiveHead)
+	if strings.Contains(tree, "openspec/changes/my-change/") || !strings.Contains(tree, "-my-change/proposal.md") {
+		t.Fatalf("%s does not archive the change:\n%s", archiveHead, tree)
+	}
+	if subject := git(t, h.upstream, "log", "-1", "--format=%s", archiveHead); subject != pr.Title {
+		t.Errorf("archive commit subject = %q, want %q", subject, pr.Title)
+	}
+	if git(t, h.upstream, "rev-parse", archiveHead+"^") != git(t, h.upstream, "rev-parse", "main") {
+		t.Error("the archive branch is not one commit off main")
+	}
+	if c := h.drain().Closeout; c == nil || c.Stage != model.CloseoutPROpen || c.PRNumber != 1 || c.Head != archiveHead {
+		t.Fatalf("persisted closeout = %+v, want pr-open #1 on %s", c, archiveHead)
+	}
+	if slices.Contains(h.beads.Closed, epic) {
+		t.Fatal("epic closed while its OpenSpec change is active")
+	}
+
+	// Pass 2 (after a restart): still held behind the same PR, no duplicate.
+	h.tick()
+	if len(h.forge.Created) != 1 || h.drain().Closeout.PRNumber != 1 {
+		t.Fatalf("second pass: created %+v, closeout %+v; want the one PR kept", h.forge.Created, h.drain().Closeout)
+	}
+
+	// Pass 3: the archive PR merged; the epic closes and its drain ends.
+	git(t, h.work, "fetch", "origin")
+	git(t, h.work, "checkout", "main")
+	git(t, h.work, "merge", "--no-ff", "-m", "Merge archive", "origin/"+archiveHead)
+	git(t, h.work, "push", "origin", "main")
+	merged := model.NewPullRequest(1)
+	merged.State, merged.MergeSHA = model.PrMerged, git(t, h.work, "rev-parse", "HEAD")
+	h.forge.ByBranch[archiveHead] = merged
+	h.tick()
+	if !slices.Equal(h.beads.Closed, []string{child, epic}) {
+		t.Fatalf("closed = %v, want [%s %s]", h.beads.Closed, child, epic)
+	}
+	if ds, err := h.store.ListDrains(context.Background(), repoID); err != nil || len(ds) != 0 {
+		t.Fatalf("drains = %v, %v; want the finished drain removed", ds, err)
+	}
+}
+
+func TestLandedEpicAdoptsAnOpenArchivePR(t *testing.T) {
+	h := landedHub(t)
+	open := model.NewPullRequest(9)
+	h.forge.ByBranch[archiveHead] = open
+	h.tick()
+	if len(h.forge.Created) != 0 {
+		t.Fatalf("created PRs = %+v, want the open one adopted", h.forge.Created)
+	}
+	if c := h.drain().Closeout; c == nil || c.Stage != model.CloseoutPROpen || c.PRNumber != 9 || c.Head != archiveHead {
+		t.Fatalf("persisted closeout = %+v, want pr-open #9 on %s", c, archiveHead)
+	}
+}
+
+func TestLandedEpicLabelledForAPersonGetsNoArchivePR(t *testing.T) {
+	for _, label := range []string{"no-auto", parkLabel} {
+		t.Run(label, func(t *testing.T) {
+			h := landedHub(t)
+			h.beads.ChildrenByParent[""] = []beads.Record{
+				beads.Bead(epic, "Epic", beads.WithLabels([]string{label}), beads.WithField("issue_type", selection.EpicIssueType),
+					beads.WithField("notes", "openspec=my-change")),
+			}
+			h.tick()
+			if len(h.forge.Created) != 0 || h.drain().Closeout != nil || slices.Contains(h.beads.Closed, epic) {
+				t.Fatalf("created %+v, closeout %+v, closed %v; want the epic held untouched",
+					h.forge.Created, h.drain().Closeout, h.beads.Closed)
+			}
+			if out, err := exec.Command("git", "-C", h.upstream, "rev-parse", "--verify", "--quiet", archiveHead).CombinedOutput(); err == nil {
+				t.Fatalf("an archive branch was pushed: %s", out)
+			}
+		})
+	}
+}
+
+func TestLandedEpicFailedArchiveCountsAsACloseoutFailure(t *testing.T) {
+	h := landedHub(t)
+	// A delta spec that disagrees with main's spec: the archive refuses.
+	git(t, h.work, "checkout", "main")
+	for rel, content := range map[string]string{
+		"openspec/specs/cap/spec.md":                   "### Requirement: A\nbody one\n",
+		"openspec/changes/my-change/specs/cap/spec.md": "### Requirement: A\nbody two\n",
+	} {
+		p := filepath.Join(h.work, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(t, h.work, "add", ".")
+	git(t, h.work, "commit", "-m", "chore: specs")
+	git(t, h.work, "push", "origin", "main")
+
+	h.tick()
+	d := h.drain()
+	if d.CloseoutFails != 1 || d.Closeout != nil || len(h.forge.Created) != 0 {
+		t.Fatalf("closeout_fails = %d, closeout %+v, created %+v; want one counted failure and no PR",
+			d.CloseoutFails, d.Closeout, h.forge.Created)
 	}
 }

@@ -79,11 +79,15 @@ type Options struct {
 	ReleaseResolver func(repo hubstore.Repo, labels []string) (lifecycleconfig.Release, error)
 	// ProbeEnv is the scrubbed environment a command-mode release probe runs
 	// under; nil is empty.
-	ProbeEnv  func() map[string]string
-	Publisher Publisher // nil publishes nothing
-	Now       func() time.Time
-	Interval  time.Duration
-	Log       *slog.Logger
+	ProbeEnv func() map[string]string
+	// ArchiveLabels is the labels an archive-only closeout pull request
+	// carries (e.g. patch-only while the repo's release train is in
+	// patch-only); nil carries none.
+	ArchiveLabels func(ctx context.Context, repo hubstore.Repo) []string
+	Publisher     Publisher // nil publishes nothing
+	Now           func() time.Time
+	Interval      time.Duration
+	Log           *slog.Logger
 }
 
 // Runner is the server-side closeout loop.
@@ -237,18 +241,35 @@ func (p *repoPass) drain(ctx context.Context, drain hubstore.Drain, unfinished [
 		return nil
 	}
 	guard := closeout.NewOpenSpecGuard(d.runner, d.path, d.base(), d.logGuardError)
-	hold := closeout.AwareHold(guard, drain.BeadID,
+	aware := closeout.AwareHold(guard, drain.BeadID,
 		func(id string) bool { return id == drain.BeadID && d.closeout != nil },
 		func(rec beads.Record) bool {
 			g, err := d.gate(rec)
 			return err == nil && g.IntegrationAhead()
 		})
+	// archive is the drain's own finished epic when nothing but its active
+	// OpenSpec change holds it: no closeout is in flight and its integration
+	// branch has nothing left to land. FinishedEpics asks the hold only of an
+	// unlabelled (not no-auto, not needs-human) epic with nothing unfinished.
+	var archive *beads.Record
+	hold := func(rec beads.Record) (string, bool) {
+		cause, held := aware(rec)
+		if held && rec.ID == drain.BeadID && d.closeout == nil {
+			if _, verdict, _ := guard(rec); verdict == closeout.VerdictActive {
+				archive = &rec
+			}
+		}
+		return cause, held
+	}
 	plan := selection.FinishedEpics(drain.BeadID, remaining, index, hold)
 	for _, id := range plan.Close {
 		done, err := d.closeOne(id, index[id])
 		if err != nil || !done {
 			return err
 		}
+	}
+	if archive != nil {
+		return d.archiveCloseout(*archive)
 	}
 	return nil
 }
@@ -383,6 +404,9 @@ func (d *drainPass) gate(rec beads.Record) (*closeout.Gate, error) {
 	}
 	if own && d.closeout != nil {
 		g.Prev, g.Active = *d.closeout, true
+		if d.closeout.Head != "" {
+			g.Head = d.closeout.Head // an archive-only closeout
+		}
 	}
 	return g, nil
 }

@@ -135,6 +135,12 @@ type DeployBead struct {
 	InDrain bool
 	// Closed reports that the deploy bead is closed.
 	Closed bool
+	// RequireApproval, when non-nil, overrides env.Config.Deploy.RequireApproval
+	// for this bead's repository.
+	RequireApproval *bool
+	// NeverUnattended holds per-repository never_unattended guardrail tokens,
+	// unioned with env.Guardrails.NeverUnattended.
+	NeverUnattended []string
 	// Dependents are the exhausted or blocked runs to clear once the deploy
 	// bead is closed.
 	Dependents []DeployDependent
@@ -569,10 +575,26 @@ func (f *DeployFlow) runBlast(ctx context.Context, d DeployBead) (*DeployBlastRa
 	return f.Source.BlastRadius(bctx, d)
 }
 
+func effectiveDeployGuardrails(env Env, d DeployBead) config.Guardrails {
+	if len(d.NeverUnattended) == 0 {
+		return env.Guardrails
+	}
+	g := env.Guardrails
+	g.NeverUnattended = unionTokens(env.Guardrails.NeverUnattended, d.NeverUnattended)
+	return g
+}
+
+func effectiveRequireApproval(env Env, d DeployBead) bool {
+	if d.RequireApproval != nil {
+		return *d.RequireApproval
+	}
+	return env.Config.Deploy.RequireApproval
+}
+
 // publish creates the pending card. It reports whether blast_radius.py ran
 // cleanly so the approval policy does not re-run it.
 func (f *DeployFlow) publish(ctx context.Context, env Env, d DeployBead, id string) (DeployCard, bool, error) {
-	guard, _ := guardrailHit(supervisorforge.PRSummary{Labels: d.Labels}, d.Files, env.Guardrails)
+	guard, _ := guardrailHit(supervisorforge.PRSummary{Labels: d.Labels}, d.Files, effectiveDeployGuardrails(env, d))
 	blast, berr := f.runBlast(ctx, d)
 	if berr != nil {
 		// An unknown blast radius is not a safe one: a human decides.
@@ -623,10 +645,10 @@ func (f *DeployFlow) settle(ctx context.Context, env Env, d DeployBead, id strin
 	switch {
 	case d.AskApproved:
 		note = "approved by the operator through lotan ask"
-	case env.Config.Deploy.RequireApproval:
+	case effectiveRequireApproval(env, d):
 		return DeployPending, nil
 	default:
-		if guard, _ := guardrailHit(supervisorforge.PRSummary{Labels: d.Labels}, d.Files, env.Guardrails); guard != "" {
+		if guard, _ := guardrailHit(supervisorforge.PRSummary{Labels: d.Labels}, d.Files, effectiveDeployGuardrails(env, d)); guard != "" {
 			return DeployPending, nil // never_unattended forces a human
 		}
 		if !blastOK() {
