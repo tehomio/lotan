@@ -560,6 +560,13 @@ are admin-only, and a supervisor gets `403` there.
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).
+- `POST /api/v1/alerts/webhook/{source}` (registered only when alert webhooks
+  are configured): accepts Grafana Unified Alerting and Alertmanager JSON
+  payloads (1 MiB body cap, at most 200 alerts), authenticates with a
+  constant-time per-source Bearer token scoped strictly to that route and
+  source (or an admin/authorized supervisor token; worker tokens are `403`),
+  records an `alert.webhook` audit row, and returns
+  `{"source","received","processed","wakes"}`.
 
 A supervisor token scoped to named repositories must pass `hub_repo_id` on
 the `approvals` and `audit` collections.

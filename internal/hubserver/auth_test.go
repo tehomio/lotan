@@ -345,3 +345,28 @@ func TestHubTokenFileRefusesUnsafeFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookSecretNeverAuthenticatesOtherRoutesOrGRPC(t *testing.T) {
+	wh := newFakeAlertWebhookHandler(map[string]string{"grafana": webhookGrafanaSecret}, nil)
+	_, base := startServer(t, Options{
+		ServerVersion: "dev",
+		AuthToken:     testToken,
+		AlertWebhooks: wh,
+	})
+
+	if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/hub", "", map[string]string{
+		"Authorization": "Bearer " + webhookGrafanaSecret,
+	}); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/hub with webhook secret = %d, want 401", r.StatusCode)
+	}
+	if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/alerts/webhook/grafana", "", map[string]string{
+		"Authorization": "Bearer " + webhookGrafanaSecret,
+	}); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/alerts/webhook/grafana with webhook secret = %d, want 401", r.StatusCode)
+	}
+
+	ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+webhookGrafanaSecret))
+	if _, err := dial(t, base).Register(ctx, registerRequest("tevel")); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("gRPC Register with webhook secret = %v, want Unauthenticated", err)
+	}
+}
