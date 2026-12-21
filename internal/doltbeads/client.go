@@ -898,12 +898,12 @@ type CreateBeadRequest struct {
 // crowded id space.
 const idAttempts = 8
 
-// Create inserts a new open bead with its labels and optional parent-child
-// and blocks edges, recomputes is_blocked and records it all as one Dolt
-// commit in one SQL transaction. The id is "<prefix>-<4 base36 chars>",
-// regenerated while it collides with an existing bead. A missing parent or
-// blocker is beads.ErrNotFound and nothing is written. The returned record
-// is in the `bd show` shape.
+// Create inserts a new open bead with its labels, optional Metadata, and
+// optional parent-child, blocks, and caused-by edges, recomputes is_blocked,
+// and records it all as one Dolt commit in one SQL transaction. The id is
+// "<prefix>-<4 base36 chars>", regenerated while it collides with an existing
+// bead. An absent parent, blocker, or caused-by target is beads.ErrNotFound
+// and nothing is written. The returned record is in the `bd show` shape.
 func (c *Client) Create(req CreateBeadRequest) (beads.Record, error) {
 	if strings.TrimSpace(req.Title) == "" {
 		return beads.Record{}, errs.Beadsf("create: empty title")
@@ -1003,9 +1003,10 @@ const (
 type dependencyTarget struct{ id, kind string }
 
 // AddDep makes issueID depend on dependsOnID: depType "blocks" (dependsOnID
-// blocks issueID) or "parent-child" (dependsOnID is issueID's parent). Both
-// beads must exist (beads.ErrNotFound otherwise). An edge already present is
-// a no-op. Otherwise it recomputes is_blocked and commits.
+// blocks issueID), "parent-child" (dependsOnID is issueID's parent), or
+// non-blocking "caused-by" (dependsOnID caused issueID). Both beads must exist
+// (beads.ErrNotFound otherwise). An edge already present is a no-op. Otherwise
+// it recomputes is_blocked and commits.
 func (c *Client) AddDep(issueID, dependsOnID, depType string) error {
 	if err := requireID("add dep", issueID); err != nil {
 		return err
