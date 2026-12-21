@@ -156,6 +156,14 @@ const (
 	AttrOutcome      attribute.Key = "outcome"
 )
 
+// Disk hygiene attribute keys. Each takes values from a closed set.
+const (
+	AttrDiskMount    attribute.Key = "lotan.disk.mount"
+	AttrDiskCategory attribute.Key = "lotan.disk.category"
+	AttrDiskTier     attribute.Key = "lotan.disk.tier"
+	AttrDiskOutcome  attribute.Key = "lotan.disk.outcome"
+)
+
 // OpenTelemetry gen_ai semantic-convention attribute keys.
 const (
 	AttrGenAIOperationName                 attribute.Key = "gen_ai.operation.name"
@@ -224,6 +232,13 @@ const (
 	MetricHostMemoryTotalMB           = "lotan.host.memory.total_mb"
 	MetricHostMemoryPressureSomeAvg10 = "lotan.host.memory.pressure.some_avg10"
 	MetricHostMemoryPressureFullAvg10 = "lotan.host.memory.pressure.full_avg10"
+	MetricHostDiskAvailableBytes      = "lotan.host.disk.available_bytes"
+	MetricHostDiskTotalBytes          = "lotan.host.disk.total_bytes"
+	MetricHostDiskFreeInodes          = "lotan.host.disk.free_inodes"
+	MetricHostDiskTotalInodes         = "lotan.host.disk.total_inodes"
+	MetricHostDiskHold                = "lotan.host.disk.hold"
+	MetricDiskReclaimedBytes          = "lotan.disk.reclaimed_bytes"
+	MetricDiskReclaimRuns             = "lotan.disk.reclaim_runs"
 	MetricSchedulerCandidates         = "lotan.scheduler.candidates"
 	MetricAgyAdmissionHold            = "lotan.antigravity.admission_hold"
 	MetricAgyProbeHealthy             = "lotan.antigravity.probe_healthy"
