@@ -60,7 +60,7 @@ func TestBranchSyncUpdatesOnlyHeldPRs(t *testing.T) {
 	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{
 		behindPR(1, "feat: widget", "alice", "feat/widget"),
 		behindPR(2, "fix: typo", "alice", "fix/typo"),
-		behindPR(3, "chore(deps): bump x", "renovate[bot]", "renovate/x"),
+		behindPR(3, "Update dependency x to v2", "renovate[bot]", "renovate/x"),
 		behindPR(4, "chore(main): release 1.0.0", "bot", "release-please--branches--main"),
 		draft,
 	}}
