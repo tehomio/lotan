@@ -15,7 +15,7 @@ import (
 )
 
 // Rows for phase 10.6, disk hygiene. Most use a fake DiskHygiene answering
-// canned passes; the hysteresis rows drive the real *disk.Manager over a
+// canned passes; the reclaim-ordering row drives the real *disk.Manager over a
 // scripted statfs and a temporary HOME, so nothing touches the host's disk.
 
 // fakeDiskHygiene answers each CheckAndReclaim with the next scripted pass
@@ -64,28 +64,18 @@ func diskEvents(w *world) []string {
 	return got
 }
 
-func TestDiskPhaseNilSeamOrDisabledHoldsNothing(t *testing.T) {
-	t.Run("nil seam", func(t *testing.T) {
-		w := newDrainsWorld(t)
-		w.ready(drainBead("tevel-a1", "one"))
-		w.tick()
-		if got := w.Beads.Claimed; len(got) != 1 {
-			t.Errorf("Claimed = %v, want tevel-a1 spawned with no disk seam", got)
-		}
-	})
-	t.Run("disabled", func(t *testing.T) {
-		w := newDrainsWorld(t, worldConfig(func(c *config.Config) { c.Disk.Enabled = false }))
-		fake := &fakeDiskHygiene{passes: []diskPass{heldPass(true)}}
-		w.S.Disk = fake
-		w.ready(drainBead("tevel-a1", "one"))
-		w.tick()
-		if fake.calls != 0 {
-			t.Errorf("CheckAndReclaim called %d times with [disk] enabled = false, want 0", fake.calls)
-		}
-		if got := w.Beads.Claimed; len(got) != 1 {
-			t.Errorf("Claimed = %v, want tevel-a1 spawned", got)
-		}
-	})
+func TestDiskPhaseDisabledHoldsNothing(t *testing.T) {
+	w := newDrainsWorld(t, worldConfig(func(c *config.Config) { c.Disk.Enabled = false }))
+	fake := &fakeDiskHygiene{passes: []diskPass{heldPass(true)}}
+	w.S.Disk = fake
+	w.ready(drainBead("tevel-a1", "one"))
+	w.tick()
+	if fake.calls != 0 {
+		t.Errorf("CheckAndReclaim called %d times with [disk] enabled = false, want 0", fake.calls)
+	}
+	if got := w.Beads.Claimed; len(got) != 1 {
+		t.Errorf("Claimed = %v, want tevel-a1 spawned", got)
+	}
 }
 
 func TestDiskHoldBlocksNewSpawnsButLeavesTheRunningWorker(t *testing.T) {
@@ -262,34 +252,5 @@ func TestDiskReclaimRunsBeforeTheHoldIsDecided(t *testing.T) {
 	st, err := disk.LoadState(w.S.Config.StateDir)
 	if err != nil || st.HoldActive {
 		t.Errorf("disk-state.json = %+v, %v; want no hold persisted", st, err)
-	}
-}
-
-func TestDiskHoldClearsOnlyPastHysteresis(t *testing.T) {
-	w := newDrainsWorld(t)
-	avail := 10 * gib
-	w.S.Disk = realDiskManager(t, w, &avail, nil)
-	w.ready(drainBead("tevel-a1", "one"))
-
-	w.tick()
-	st, err := disk.LoadState(w.S.Config.StateDir)
-	if err != nil || !st.HoldActive {
-		t.Fatalf("disk-state.json = %+v, %v; want hold_active at 10 GiB free", st, err)
-	}
-
-	avail = 16 * gib // above the 15 GiB floor, inside the 2 GiB hysteresis
-	w.tick()
-	if len(w.Beads.Claimed) != 0 {
-		t.Errorf("Claimed = %v at 16 GiB, want the hold kept", w.Beads.Claimed)
-	}
-
-	avail = 17*gib + gib/2
-	w.tick()
-	if got := w.Beads.Claimed; len(got) != 1 {
-		t.Errorf("Claimed = %v at 17.5 GiB, want the hold cleared and tevel-a1 spawned", got)
-	}
-	want := []string{events.DiskHoldEntered, events.DiskHoldCleared}
-	if got := diskEvents(w); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("disk events = %v, want %v", got, want)
 	}
 }

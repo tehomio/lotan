@@ -70,6 +70,9 @@ func (s *Scheduler) checkDisk(report *TickReport) {
 	for _, e := range res.Errors {
 		report.Errors = append(report.Errors, "disk hygiene: "+e)
 	}
+	if err != nil && len(res.Errors) == 0 {
+		report.Errors = append(report.Errors, "disk hygiene: "+err.Error())
+	}
 
 	if res.Decision.HoldActive {
 		s.diskHold = "disk hold: " + holdCause(res.Decision.Reason) +
