@@ -19,10 +19,10 @@ var (
 	usPhoneRE    = regexp.MustCompile(`(?:\(\d{3}\)\s*|\b\d{3}[-.\s])\d{3}[-.\s]\d{4}\b`)
 	cardRE       = regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`)
 	cookieHdrRE  = regexp.MustCompile(`(?i)\b((?:Set-)?Cookie\s*:\s*)[^\r\n]+`)
-	sessionAssRE = regexp.MustCompile(`(?i)\b(session(?:id)?\s*=\s*)[^\s"',;]+`)
-	queryParamRE = regexp.MustCompile(`(?i)((?:^|[?&])[A-Za-z0-9_]*(?:token|key|sig)[A-Za-z0-9_]*=)[^&\s"'#]+`)
+	sessionAssRE = regexp.MustCompile(`(?i)(\b(?:[a-z0-9_-]*[-_])?(?:j|php)?sess(?:ion)?[\w-]*["']?\s*[:=]\s*["']?)[^\s"',;&]+`)
+	queryParamRE = regexp.MustCompile(`(?i)((?:^|[?&])[A-Za-z0-9_-]*(?:token|key|sig)[A-Za-z0-9_-]*=)[^&\s"'#]+`)
 	ipv4RE       = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
-	ipv6RE       = regexp.MustCompile(`(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}`)
+	ipv6RE       = regexp.MustCompile(`(?:[0-9A-Fa-f]{0,4}:){2,7}(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9A-Fa-f]{0,4})`)
 )
 
 // PII returns s with personally identifiable information replaced by
@@ -38,8 +38,8 @@ func PII(s string) string {
 	s = e164RE.ReplaceAllString(s, PIIPlaceholder)
 	s = usPhoneRE.ReplaceAllString(s, PIIPlaceholder)
 	s = cardRE.ReplaceAllStringFunc(s, redactCard)
+	s = replaceIPv6(s)
 	s = ipv4RE.ReplaceAllStringFunc(s, redactIPv4)
-	s = ipv6RE.ReplaceAllStringFunc(s, redactIPv6)
 	return s
 }
 
@@ -51,7 +51,8 @@ func SecretsAndPII(s string) string {
 
 // JSONValue recursively walks decoded JSON (map[string]any, []any, string, and
 // other scalars) and applies SecretsAndPII to every string value while keeping
-// map keys unchanged and without mutating the input.
+// map keys unchanged and without mutating the input. Input is expected to be
+// the result of json.Unmarshal into any; typed containers are not walked.
 //
 // Recursion is capped at depth 8; any nested container beyond depth 8 is
 // replaced with Placeholder (fail-closed) rather than returned unredacted.
@@ -125,13 +126,51 @@ func redactIPv4(m string) string {
 	return PIIPlaceholder
 }
 
-func redactIPv6(m string) string {
-	if !strings.Contains(m, ":") {
-		return m
+func replaceIPv6(s string) string {
+	matches := ipv6RE.FindAllStringIndex(s, -1)
+	if len(matches) == 0 {
+		return s
 	}
-	addr, err := netip.ParseAddr(m)
-	if err != nil || !addr.Is6() || addr.IsLoopback() {
-		return m
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, m := range matches {
+		start, end := m[0], m[1]
+		if start > 0 && isIPv6BoundaryByte(s[start-1]) {
+			continue
+		}
+		if end < len(s) && isIPv6BoundaryByte(s[end]) {
+			continue
+		}
+		cand := s[start:end]
+		if !hasHexDigit(cand) {
+			continue
+		}
+		addr, err := netip.ParseAddr(cand)
+		if err != nil || !addr.Is6() || addr.IsLoopback() || addr.IsUnspecified() {
+			continue
+		}
+		b.WriteString(s[last:start])
+		b.WriteString(PIIPlaceholder)
+		last = end
 	}
-	return PIIPlaceholder
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func isIPv6BoundaryByte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ':'
+}
+
+func hasHexDigit(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') {
+			return true
+		}
+	}
+	return false
 }

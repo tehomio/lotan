@@ -80,13 +80,18 @@ func TestPII(t *testing.T) {
 		},
 		{
 			name: "session assignment",
-			in:   "session=abc123 sessionid=def456",
-			want: "session=" + redact.PIIPlaceholder + " sessionid=" + redact.PIIPlaceholder,
+			in:   "session=abc123 sessionid=def456 session_id=abc JSESSIONID=ABCDEF PHPSESSID=abc x-session-token: abc \"session\": \"abc\"",
+			want: "session=" + redact.PIIPlaceholder + " sessionid=" + redact.PIIPlaceholder + " session_id=" + redact.PIIPlaceholder + " JSESSIONID=" + redact.PIIPlaceholder + " PHPSESSID=" + redact.PIIPlaceholder + " x-session-token: " + redact.PIIPlaceholder + " \"session\": \"" + redact.PIIPlaceholder + "\"",
+		},
+		{
+			name: "preserves non-session words",
+			in:   "assessment: ok processing: done",
+			want: "assessment: ok processing: done",
 		},
 		{
 			name: "query string token key sig",
-			in:   "https://example.com/cb?token=abc&sig=xyz&api_key=secret1",
-			want: "https://example.com/cb?token=" + redact.PIIPlaceholder + "&sig=" + redact.PIIPlaceholder + "&api_key=" + redact.PIIPlaceholder,
+			in:   "https://example.com/cb?token=abc&sig=xyz&api_key=secret1&X-Amz-Signature=abc",
+			want: "https://example.com/cb?token=" + redact.PIIPlaceholder + "&sig=" + redact.PIIPlaceholder + "&api_key=" + redact.PIIPlaceholder + "&X-Amz-Signature=" + redact.PIIPlaceholder,
 		},
 		{
 			name: "non-loopback ipv4",
@@ -95,13 +100,18 @@ func TestPII(t *testing.T) {
 		},
 		{
 			name: "non-loopback ipv6",
-			in:   "peer 2001:db8::1",
-			want: "peer " + redact.PIIPlaceholder,
+			in:   "peer 2001:db8::1 [2001:db8::1]:8443 fe80::1%eth0 ::ffff:10.0.0.1 2001:db8:0:0:0:0:0:1 ip=2001:db8::5",
+			want: "peer " + redact.PIIPlaceholder + " [" + redact.PIIPlaceholder + "]:8443 " + redact.PIIPlaceholder + "%eth0 " + redact.PIIPlaceholder + " " + redact.PIIPlaceholder + " ip=" + redact.PIIPlaceholder,
 		},
 		{
-			name: "preserves loopback ipv4 and ipv6",
-			in:   "local 127.0.0.1 and ::1",
-			want: "local 127.0.0.1 and ::1",
+			name: "preserves loopback and unspecified ipv6",
+			in:   "local 127.0.0.1 and ::1 and ::",
+			want: "local 127.0.0.1 and ::1 and ::",
+		},
+		{
+			name: "preserves symbol frames with double colons",
+			in:   "core::result::unwrap_failed tokio::runtime::task std::__1::basic_string<char>::append Foo::Bar.baz (lib/foo.rb:12) App\\Http\\Kernel::handle (Kernel.php:12)",
+			want: "core::result::unwrap_failed tokio::runtime::task std::__1::basic_string<char>::append Foo::Bar.baz (lib/foo.rb:12) App\\Http\\Kernel::handle (Kernel.php:12)",
 		},
 		{
 			name: "preserves file line stack frames",
