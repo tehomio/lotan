@@ -130,6 +130,13 @@ func (e *erroringBeads) Blockers(id string) ([]string, error) {
 	return e.Fake.Blockers(id)
 }
 
+func (e *erroringBeads) Show(id string) (beads.Record, error) {
+	if e.blockersErr != nil {
+		return beads.Record{}, e.blockersErr
+	}
+	return e.Fake.Show(id)
+}
+
 func (e *erroringBeads) StatusOf(id string) (string, error) {
 	if e.statusErr != nil {
 		return "", e.statusErr
