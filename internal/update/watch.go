@@ -48,6 +48,7 @@ type ReleaseWatch struct {
 	interval  time.Duration
 	now       func() time.Time
 	apply     func(Request) (Result, error)
+	readHold  func() (RollbackHold, bool, error)
 	entries   func(install.Target) ([]archive.Entry, error)
 	reconcile func(install.Target, []archive.Entry) (install.ReconcileReport, error)
 	publish   func(PublishRequest) (PublishResult, error)
@@ -60,7 +61,7 @@ type ReleaseWatch struct {
 // NewReleaseWatch wraps source. notify may be nil.
 func NewReleaseWatch(source reload.Poller, req Request, notify func(string)) *ReleaseWatch {
 	return &ReleaseWatch{source: source, req: req, notify: notify,
-		interval: WatchInterval, now: time.Now, apply: Apply,
+		interval: WatchInterval, now: time.Now, apply: Apply, readHold: ReadHold,
 		entries: install.ExpectedEntries, reconcile: install.Reconcile, publish: PublishRepoAssets, pending: true}
 }
 
@@ -203,11 +204,24 @@ func reconcileNote(t install.Target, current string, rep install.ReconcileReport
 }
 
 func (w *ReleaseWatch) check() {
+	if w.readHold != nil {
+		if hold, hasHold, herr := w.readHold(); herr != nil {
+			w.say(fmt.Sprintf("release watch: staying on lotan %s: read rollback hold: %v", w.req.Current, herr))
+			return
+		} else if hasHold && hold.FailedRollback {
+			w.say(fmt.Sprintf("release watch: staying on lotan %s: %v: previous host rollback failed (blocked %s, snapshot %s); manual recovery and clear-hold required",
+				w.req.Current, ErrRollbackHold, hold.BlockedVersion, hold.SnapshotID))
+			return
+		}
+	}
 	res, err := w.apply(w.req)
 	var msg string
 	switch {
 	case err != nil:
 		msg = fmt.Sprintf("release watch: staying on lotan %s: %v", w.req.Current, err)
+	case res.RolledBack:
+		msg = fmt.Sprintf("release watch: staying on lotan %s: upgrade to %s was rolled back (snapshot %s)",
+			w.req.Current, res.To, res.SnapshotID)
 	case res.Swapped && res.AssetsOK():
 		w.pending = false // the new binary reconciled; this image's payload is now stale
 		w.req.Current = res.To
