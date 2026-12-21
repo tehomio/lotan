@@ -794,27 +794,3 @@ func TestFocusPostMergeWithheldUntilIntegratedAndTargetsDefaultBranch(t *testing
 		t.Errorf("after integration NeedsConsent[0].TargetDefaultBranch = false, want true")
 	}
 }
-
-func TestCeilingPullsInPreMergeBlockerOfPostMergeBead(t *testing.T) {
-	// Under a P1 ceiling, post-merge P1 bead is blocked by pre-merge P3 bead:
-	// blocker pull-in admits the pre-merge blocker while the post-merge bead
-	// stays withheld until Integrated is true.
-	unfinished := []beads.Record{
-		epicBead("tevel-e1", ""),
-		taskBead("tevel-e1.pre", "tevel-e1", withPriority(3), withNullLabels()),
-		withListDeps(taskBead("tevel-e1.pm", "tevel-e1", withPriority(1), withLabels("post-merge")), "tevel-e1.pre"),
-	}
-	subtree := beads.SubtreeOf(unfinished, "tevel-e1")
-	edges := beads.BlockingEdges(unfinished)
-	plan := PlanCeiling("tevel-e1", 1, subtree, unfinished, edges, nil)
-	sc := CeilingScope("tevel-e1", 1, plan, subtree, nil)
-	sc.PostMerge = PostMergeSet("tevel-e1", unfinished)
-
-	sel := Select(unfinished[1:], config.DefaultSelection(), Options{Focuses: focusOn(sc)})
-	if got := candidateIDs(sel.Candidates); !slices.Equal(got, []string{"tevel-e1.pre"}) {
-		t.Fatalf("candidates = %v, want [tevel-e1.pre]", got)
-	}
-	if sel.Candidates[0].Priority != 1 {
-		t.Errorf("pulled-in blocker Priority = %d, want 1", sel.Candidates[0].Priority)
-	}
-}

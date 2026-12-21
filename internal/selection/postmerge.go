@@ -74,15 +74,26 @@ func PostMergeSet(root string, unfinished []beads.Record) map[string]struct{} {
 	listEdges := beads.BlockingEdges(live)
 	dependents := map[string][]string{}
 	for _, rec := range subtree {
+		seen := map[string]struct{}{}
 		for _, blocker := range listEdges[rec.ID] {
-			if _, ok := inSubtree[blocker]; ok {
-				dependents[blocker] = append(dependents[blocker], rec.ID)
+			if _, ok := inSubtree[blocker]; !ok {
+				continue
 			}
+			if _, dup := seen[blocker]; dup {
+				continue
+			}
+			seen[blocker] = struct{}{}
+			dependents[blocker] = append(dependents[blocker], rec.ID)
 		}
 		for _, blocker := range beads.BlockersOf(rec) {
-			if _, ok := inSubtree[blocker]; ok {
-				dependents[blocker] = append(dependents[blocker], rec.ID)
+			if _, ok := inSubtree[blocker]; !ok {
+				continue
 			}
+			if _, dup := seen[blocker]; dup {
+				continue
+			}
+			seen[blocker] = struct{}{}
+			dependents[blocker] = append(dependents[blocker], rec.ID)
 		}
 	}
 

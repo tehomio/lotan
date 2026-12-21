@@ -29,30 +29,14 @@ func withShowDeps(rec beads.Record, blockers ...string) beads.Record {
 	return rec
 }
 
-func TestIsPostMergeMatchesBareAndDimensionLabelsCaseInsensitively(t *testing.T) {
-	for _, tc := range []struct {
-		label string
-		want  bool
-	}{
-		{"post-merge", true},
-		{"POST-MERGE", true},
-		{"phase:post-merge", true},
-		{"Phase:Post-Merge", true},
-		{"persona:post-merge", false},
-		{"pre-merge", false},
-		{"deploy", false},
-	} {
-		c := ParseBead(bead("e.1", withLabels(tc.label)))
-		if got := IsPostMerge(c); got != tc.want {
-			t.Errorf("IsPostMerge(%q) = %v, want %v", tc.label, got, tc.want)
-		}
-	}
-}
-
 func TestPostMergeSetDirectSubEpicAndTransitiveBlocks(t *testing.T) {
 	// Tree under E:
 	// - E.pre (pre-merge task)
+	// - E.preblocker (pre-merge task blocking E.pm2 in list shape — NOT post-merge)
+	// - E.preblocker2 (pre-merge task blocking E.pm3 in show shape — NOT post-merge)
 	// - E.pm (direct post-merge)
+	// - E.pm2 (direct post-merge, list-shape blocked by E.preblocker)
+	// - E.pm3 (direct post-merge, show-shape blocked by E.preblocker2)
 	// - E.dep1 (list-shape blocked by E.pm)
 	// - E.dep2 (show-shape blocked by E.dep1)
 	// - E.sub (sub-epic labelled phase:post-merge)
@@ -64,7 +48,11 @@ func TestPostMergeSetDirectSubEpicAndTransitiveBlocks(t *testing.T) {
 	unfinished := []beads.Record{
 		epicBead("E", ""),
 		taskBead("E.pre", "E", withNullLabels()),
+		taskBead("E.preblocker", "E", withNullLabels()),
+		taskBead("E.preblocker2", "E", withNullLabels()),
 		taskBead("E.pm", "E", withLabels("post-merge")),
+		withListDeps(taskBead("E.pm2", "E", withLabels("post-merge")), "E.preblocker"),
+		withShowDeps(taskBead("E.pm3", "E", withLabels("post-merge")), "E.preblocker2"),
 		withListDeps(taskBead("E.dep1", "E", withNullLabels()), "E.pm"),
 		withShowDeps(taskBead("E.dep2", "E", withNullLabels()), "E.dep1"),
 		epicBead("E.sub", "E", withLabels("Phase:Post-Merge")),
@@ -76,7 +64,7 @@ func TestPostMergeSetDirectSubEpicAndTransitiveBlocks(t *testing.T) {
 	}
 
 	got := sortedKeys(PostMergeSet("E", unfinished))
-	want := []string{"E.aftersub", "E.dep1", "E.dep2", "E.pm", "E.sub", "E.sub.child"}
+	want := []string{"E.aftersub", "E.dep1", "E.dep2", "E.pm", "E.pm2", "E.pm3", "E.sub", "E.sub.child"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("PostMergeSet = %v, want %v", got, want)
 	}

@@ -31,14 +31,6 @@ func (r panicRunner) Run(argv []string, _ process.Options) (process.CommandResul
 	return process.CommandResult{}, nil
 }
 
-type stubRunner struct {
-	fn func(argv []string, opts process.Options) (process.CommandResult, error)
-}
-
-func (r stubRunner) Run(argv []string, opts process.Options) (process.CommandResult, error) {
-	return r.fn(argv, opts)
-}
-
 func TestGateShortCircuitsPostMergeWithoutTouchingGitOrForge(t *testing.T) {
 	sink := &recordSink{}
 	// Forge that would fail if any method is invoked (even on a retained
@@ -103,19 +95,9 @@ func TestGateForwardsFullFactsOnReleaseNonePass(t *testing.T) {
 			},
 		},
 	}
-	runner := stubRunner{fn: func(argv []string, _ process.Options) (process.CommandResult, error) {
-		switch {
-		case len(argv) >= 4 && argv[3] == "ls-remote":
-			return process.CommandResult{ReturnCode: 0, Stdout: "aaa111\trefs/heads/epic/lotan-e1\n"}, nil
-		case len(argv) >= 4 && argv[3] == "fetch":
-			return process.CommandResult{ReturnCode: 0}, nil
-		case len(argv) >= 4 && argv[3] == "rev-list":
-			return process.CommandResult{ReturnCode: 0, Stdout: "1\n"}, nil
-		default:
-			t.Fatalf("unexpected git command: %v", argv)
-			return process.CommandResult{}, nil
-		}
-	}}
+	runner := &process.RecordingRunner{}
+	runner.Register([]string{"git", "-C", "/repo", "ls-remote"}, "aaa111\trefs/heads/epic/lotan-e1\n", 0)
+	runner.Register([]string{"git", "-C", "/repo", "rev-list"}, "1\n", 0)
 	g := Gate{
 		Rec:           beads.Record{ID: "lotan-e1", Title: "Epic"},
 		Forge:         ff,
