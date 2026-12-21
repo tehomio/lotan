@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/openspecarchive"
@@ -135,21 +136,62 @@ func (w *Worktree) Push(ctx context.Context, branch string) error {
 	return err
 }
 
-// WithWorktree syncs repo's mirror (through WithContext, so ctx reaches the
-// token source) and runs fn in a detached worktree of ref
-// (a ref of the mirror, e.g. origin/epic/lot-1), all under the repo's mutex.
-// Every git command in it runs with hooks disabled (core.hooksPath=/dev/null),
-// and the worktree is removed when fn returns.
-func (m *Mirrors) WithWorktree(ctx context.Context, repo hubstore.Repo, ref string, fn func(w *Worktree) error) error {
+// ManagedWorktree is a Worktree whose lifetime is owned by the caller, from
+// Mirrors.AcquireWorktree until Close. It holds the repo's mirror mutex for
+// that whole span, so no other use of the mirror (a refresh, a gate's fetch,
+// another worktree) runs until Close. Close must always be called.
+type ManagedWorktree struct {
+	*Worktree
+	cleanup  func() error
+	unlock   func()
+	once     sync.Once
+	closeErr error
+}
+
+// Close removes the worktree and releases the repo's mutex. It is idempotent:
+// only the first call removes anything; later calls return the first result.
+func (m *ManagedWorktree) Close() error {
+	m.once.Do(func() {
+		defer m.unlock()
+		m.closeErr = m.cleanup()
+	})
+	return m.closeErr
+}
+
+// AcquireWorktree syncs repo's mirror (through the same session as
+// WithContext, so ctx reaches the token source) and opens a detached, hookless
+// worktree of ref (a ref of the mirror, e.g. origin/epic/lot-1). The repo's
+// mutex is held until the returned ManagedWorktree's Close; on error nothing
+// is left locked or on disk.
+func (m *Mirrors) AcquireWorktree(ctx context.Context, repo hubstore.Repo, ref string) (*ManagedWorktree, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := validRef(ref); err != nil {
+		return nil, err
+	}
+	path, runner, unlock, err := m.session(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	wt, cleanup, err := m.addWorktree(repo, path, runner, ref)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return &ManagedWorktree{Worktree: wt, cleanup: cleanup, unlock: unlock}, nil
+}
+
+// WithWorktree acquires a ManagedWorktree of ref (see AcquireWorktree), runs
+// fn in it, and closes it when fn returns, all under the repo's mutex. Every
+// git command in it runs with hooks disabled (core.hooksPath=/dev/null).
+func (m *Mirrors) WithWorktree(ctx context.Context, repo hubstore.Repo, ref string, fn func(w *Worktree) error) error {
+	w, err := m.AcquireWorktree(ctx, repo, ref)
+	if err != nil {
 		return err
 	}
-	return m.WithContext(ctx, repo, func(path string, runner process.Runner) error {
-		return m.worktree(repo, path, runner, ref, fn)
-	})
+	defer func() { _ = w.Close() }()
+	return fn(w.Worktree)
 }
 
 // worktree runs fn in a detached, hookless worktree of ref of the mirror at
@@ -159,19 +201,33 @@ func (m *Mirrors) worktree(repo hubstore.Repo, path string, runner process.Runne
 	if err := validRef(ref); err != nil {
 		return err
 	}
-	runner = hooklessRunner{inner: runner}
-	parent, err := os.MkdirTemp(m.Dir, "worktree-*")
+	wt, cleanup, err := m.addWorktree(repo, path, runner, ref)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(parent, "tree")
-	defer func() {
-		_, _ = runner.Run([]string{"git", "-C", path, "worktree", "remove", "--force", dir}, process.Options{NoCheck: true})
-		_ = os.RemoveAll(parent)
-		_, _ = runner.Run([]string{"git", "-C", path, "worktree", "prune"}, process.Options{NoCheck: true})
-	}()
-	if _, err := runner.Run([]string{"git", "-C", path, "worktree", "add", "--detach", dir, ref}, process.Options{}); err != nil {
-		return fmt.Errorf("cannot open a worktree of %s at %s: %w", repo.HubRepoID, ref, err)
+	defer func() { _ = cleanup() }()
+	return fn(wt)
+}
+
+// addWorktree creates the detached hookless worktree of ref under a fresh
+// directory of m.Dir. On success cleanup removes it (worktree, directory and
+// registration); on failure cleanup has already run and the error is returned.
+func (m *Mirrors) addWorktree(repo hubstore.Repo, path string, runner process.Runner, ref string) (*Worktree, func() error, error) {
+	runner = hooklessRunner{inner: runner}
+	parent, err := os.MkdirTemp(m.Dir, "worktree-*")
+	if err != nil {
+		return nil, nil, err
 	}
-	return fn(&Worktree{dir: dir, runner: runner, remote: mirrorRemote})
+	dir := filepath.Join(parent, "tree")
+	cleanup := func() error {
+		_, _ = runner.Run([]string{"git", "-C", path, "worktree", "remove", "--force", dir}, process.Options{NoCheck: true})
+		rmErr := os.RemoveAll(parent)
+		_, _ = runner.Run([]string{"git", "-C", path, "worktree", "prune"}, process.Options{NoCheck: true})
+		return rmErr
+	}
+	if _, err := runner.Run([]string{"git", "-C", path, "worktree", "add", "--detach", dir, ref}, process.Options{}); err != nil {
+		_ = cleanup()
+		return nil, nil, fmt.Errorf("cannot open a worktree of %s at %s: %w", repo.HubRepoID, ref, err)
+	}
+	return &Worktree{dir: dir, runner: runner, remote: mirrorRemote}, cleanup, nil
 }

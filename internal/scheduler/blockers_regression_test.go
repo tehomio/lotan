@@ -15,6 +15,7 @@ type cliBlockerBeads struct {
 }
 
 func (b *cliBlockerBeads) Blockers(id string) ([]string, error) { return b.cli.Blockers(id) }
+func (b *cliBlockerBeads) Show(id string) (beads.Record, error) { return b.cli.Show(id) }
 
 func TestTickKeepsReportedResearchBlockerUntilClosed(t *testing.T) {
 	w := newDrainsWorld(t)
@@ -41,5 +42,47 @@ func TestTickKeepsReportedResearchBlockerUntilClosed(t *testing.T) {
 	report = w.tick()
 	if !hasAction(report, "revived") || w.run("tevel-a1").Blocked {
 		t.Fatalf("closed blocker did not permit revival: %+v errors=%v", report.Actions, report.Errors)
+	}
+}
+
+func TestRefreshBlockersRetainsBlockWhenBeadStatusIsBlockedWithoutBlocksDeps(t *testing.T) {
+	s, st, zf, bf, _, _ := newWatchScheduler(t)
+
+	tabID, _ := zf.NewTab("rust-slaves", "")
+	paneID := zf.AddPane(tabID, "tevel-a1")
+	seedSpawned(t, st, "tevel-a1", "rust", paneID, tabID)
+	seedWorkerStarted(t, st, "tevel-a1")
+	if _, err := st.Record("tevel-a1", events.RunBlocked, map[string]any{
+		"blocked_by": []string{"tevel-epic"},
+		"reason":     "waiting on external rollout",
+	}, events.ActorWorker); err != nil {
+		t.Fatalf("record run.blocked: %v", err)
+	}
+
+	runner := &process.RecordingRunner{}
+	s.Beads = &cliBlockerBeads{Fake: bf, cli: beads.NewCLI(runner, "")}
+	argv := []string{"bd", "show", "--json", "--", "tevel-a1"}
+	runner.Register(argv, `[{"id":"tevel-a1","status":"blocked","parent":"tevel-epic","dependencies":[{"id":"tevel-epic","status":"open","dependency_type":"parent-child"}]}]`, 0)
+
+	report := &TickReport{}
+	if err := s.refreshBlockers(loadBoard(t, st), report); err != nil {
+		t.Fatalf("refreshBlockers: %v", err)
+	}
+	if hasAction(*report, "unblocked") {
+		t.Fatalf("refreshBlockers retracted block on status=blocked bead: %+v", report.Actions)
+	}
+	if !loadBoard(t, st).Runs["tevel-a1"].Blocked {
+		t.Fatalf("expected run.Blocked to remain true when bd status=blocked")
+	}
+
+	// Once bd status is no longer blocked and there are still zero blocks deps,
+	// existing auto-retraction behaviour resumes.
+	runner.Register(argv, `[{"id":"tevel-a1","status":"in_progress","parent":"tevel-epic","dependencies":[{"id":"tevel-epic","status":"open","dependency_type":"parent-child"}]}]`, 0)
+	retractReport := &TickReport{}
+	if err := s.refreshBlockers(loadBoard(t, st), retractReport); err != nil {
+		t.Fatalf("refreshBlockers after unblock: %v", err)
+	}
+	if !hasAction(*retractReport, "unblocked") || loadBoard(t, st).Runs["tevel-a1"].Blocked {
+		t.Fatalf("expected auto-retraction once status!=blocked: %+v", retractReport.Actions)
 	}
 }

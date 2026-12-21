@@ -125,6 +125,15 @@ type VaultLease struct {
 	RevokedAt     *time.Time
 }
 
+// FlowState is a hub_flow_state row: durable key-value state for a supervisor flow.
+type FlowState struct {
+	FlowName      string
+	StateKey      string
+	SchemaVersion int    // 1 when 0 on write
+	StateJSON     string // "{}" when empty
+	UpdatedAt     time.Time
+}
+
 // SupervisorStateStore is the server-backed supervisor state added in schema
 // v2. It is embedded in Store.
 type SupervisorStateStore interface {
@@ -174,6 +183,15 @@ type SupervisorStateStore interface {
 	// not been revoked: the sweep set for orphaned Vault tokens. Ordered by
 	// minted_at then lease_id.
 	ListUnrevokedTerminalVaultLeases(ctx context.Context) ([]VaultLease, error)
+
+	// GetFlowState returns the flow state row for (flowName, stateKey), or ErrNotFound.
+	GetFlowState(ctx context.Context, flowName, stateKey string) (FlowState, error)
+	// PutFlowState upserts a flow state row.
+	PutFlowState(ctx context.Context, fs FlowState) error
+	// ListFlowStates returns all flow state rows for flowName ordered by state_key.
+	ListFlowStates(ctx context.Context, flowName string) ([]FlowState, error)
+	// DeleteFlowState removes the flow state row for (flowName, stateKey); idempotent.
+	DeleteFlowState(ctx context.Context, flowName, stateKey string) error
 }
 
 func orEmptyJSON(s string) string {
@@ -535,4 +553,84 @@ ORDER BY v.minted_at, v.lease_id`)
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// ---- flow state ----
+
+const flowStateCols = `flow_name, state_key, schema_version, state_json, updated_at`
+
+func scanFlowState(sc scanner) (FlowState, error) {
+	var (
+		fs      FlowState
+		updated string
+	)
+	if err := sc.Scan(&fs.FlowName, &fs.StateKey, &fs.SchemaVersion, &fs.StateJSON, &updated); err != nil {
+		return FlowState{}, err
+	}
+	var err error
+	fs.UpdatedAt, err = parseTime(updated)
+	return fs, err
+}
+
+func (s *sqlStore) GetFlowState(ctx context.Context, flowName, stateKey string) (FlowState, error) {
+	if flowName == "" || stateKey == "" {
+		return FlowState{}, errors.New("hubstore: flow_name and state_key are required")
+	}
+	fs, err := scanFlowState(s.queryRow(ctx,
+		`SELECT `+flowStateCols+` FROM hub_flow_state WHERE flow_name = ? AND state_key = ?`,
+		flowName, stateKey))
+	if errors.Is(err, sql.ErrNoRows) {
+		return FlowState{}, ErrNotFound
+	}
+	return fs, err
+}
+
+func (s *sqlStore) PutFlowState(ctx context.Context, fs FlowState) error {
+	if fs.FlowName == "" || fs.StateKey == "" {
+		return errors.New("hubstore: flow_name and state_key are required")
+	}
+	if fs.SchemaVersion == 0 {
+		fs.SchemaVersion = 1
+	}
+	fs.StateJSON = orEmptyJSON(fs.StateJSON)
+	if fs.UpdatedAt.IsZero() {
+		fs.UpdatedAt = time.Now()
+	}
+	_, err := s.exec(ctx, `INSERT INTO hub_flow_state (`+flowStateCols+`) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (flow_name, state_key) DO UPDATE SET
+  schema_version = excluded.schema_version,
+  state_json = excluded.state_json,
+  updated_at = excluded.updated_at`,
+		fs.FlowName, fs.StateKey, fs.SchemaVersion, fs.StateJSON, formatTime(fs.UpdatedAt))
+	return err
+}
+
+func (s *sqlStore) ListFlowStates(ctx context.Context, flowName string) ([]FlowState, error) {
+	if flowName == "" {
+		return nil, errors.New("hubstore: flow_name is required")
+	}
+	rows, err := s.query(ctx,
+		`SELECT `+flowStateCols+` FROM hub_flow_state WHERE flow_name = ? ORDER BY state_key`,
+		flowName)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []FlowState
+	for rows.Next() {
+		fs, err := scanFlowState(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fs)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqlStore) DeleteFlowState(ctx context.Context, flowName, stateKey string) error {
+	if flowName == "" || stateKey == "" {
+		return errors.New("hubstore: flow_name and state_key are required")
+	}
+	_, err := s.exec(ctx, `DELETE FROM hub_flow_state WHERE flow_name = ? AND state_key = ?`, flowName, stateKey)
+	return err
 }
