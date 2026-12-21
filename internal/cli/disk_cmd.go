@@ -146,6 +146,9 @@ func diskStripHook(cfg *config.Config, st *store.Store) disk.WorktreeReclaimFunc
 			rep.ItemsRemoved += len(res.Stripped)
 			rep.ReclaimedBytes += res.Bytes
 			failed = append(failed, res.Errors...)
+			if res.Err != nil {
+				failed = append(failed, res.Err.Error())
+			}
 		}
 		rep.BytesBefore = rep.ReclaimedBytes
 		if len(failed) > 0 {
@@ -177,7 +180,7 @@ func diskUsage(w io.Writer) {
 	if _, err := fmt.Fprintln(w, "disk       report monitored filesystems, the hold state and per-category bytes; changes nothing."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "disk gc    plan reclaim without changing anything; with --apply, reclaim now under the host-wide ~/.lotan/disk-gc.lock (exits 1 if any reclaim action fails)."); err != nil {
+	if _, err := fmt.Fprintln(w, "disk gc    plan reclaim without changing anything; with --apply, reclaim now under the host-wide ~/.lotan/disk-gc.lock (exits 2 if any reclaim action fails)."); err != nil {
 		return
 	}
 }
@@ -206,7 +209,8 @@ func runDiskSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 }
 
 // runDiskGC plans reclaim, or with --apply performs it. A failed reclaim
-// action still prints the report (what was freed, what failed) and exits 1.
+// action still prints the report (what was freed, what failed) and exits
+// exitError (2), like `worktrees --apply`.
 func runDiskGC(argv []string, opts options, stdout, stderr io.Writer) int {
 	var apply bool
 	asJSON := opts.json

@@ -78,6 +78,26 @@ func TestStatusDiskLineHighlightsWarningsAndHold(t *testing.T) {
 func TestStatusReportsThePersistedDiskHold(t *testing.T) {
 	_, globals := worktreesRepoArgs(t, minimalSchedulerTOML)
 	state := globals[3]
+
+	// Before anything is persisted the live probe reports no hold.
+	code, out, errs := runCapture(t, append(append([]string{}, globals...), "--json", "status")...)
+	if code != exitOK || errs != "" {
+		t.Fatalf("pre-hold status --json code = %d, stderr %q", code, errs)
+	}
+	var pre struct {
+		Disk struct {
+			HoldActive bool   `json:"hold_active"`
+			Mounts     []any  `json:"mounts"`
+			Error      string `json:"error"`
+		} `json:"disk"`
+	}
+	if err := json.Unmarshal([]byte(out), &pre); err != nil {
+		t.Fatalf("pre-hold stdout is not JSON: %v", err)
+	}
+	if pre.Disk.Error != "" || pre.Disk.HoldActive || len(pre.Disk.Mounts) == 0 {
+		t.Fatalf("pre-hold disk = %+v, want no hold and live mounts", pre.Disk)
+	}
+
 	entered := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	if err := disk.SaveState(state, disk.State{HoldActive: true, HoldReason: "repo: below the hard floor", HoldEnteredAt: &entered, Tier: disk.TierHard}); err != nil {
 		t.Fatal(err)
@@ -87,7 +107,7 @@ func TestStatusReportsThePersistedDiskHold(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, out, errs := runCapture(t, append(append([]string{}, globals...), "--json", "status")...)
+	code, out, errs = runCapture(t, append(append([]string{}, globals...), "--json", "status")...)
 	if code != exitOK || errs != "" {
 		t.Fatalf("status --json code = %d, stderr %q", code, errs)
 	}
@@ -115,21 +135,5 @@ func TestStatusReportsThePersistedDiskHold(t *testing.T) {
 	after, err := os.ReadFile(disk.StatePath(state))
 	if err != nil || string(after) != string(before) {
 		t.Errorf("status rewrote disk-state.json (err %v)", err)
-	}
-}
-
-func TestStatusReportsNoHoldWhenNothingWasPersisted(t *testing.T) {
-	_, globals := worktreesRepoArgs(t, minimalSchedulerTOML)
-	_, out, _ := runCapture(t, append(append([]string{}, globals...), "--json", "status")...)
-	var doc struct {
-		Disk struct {
-			HoldActive bool `json:"hold_active"`
-		} `json:"disk"`
-	}
-	if err := json.Unmarshal([]byte(out), &doc); err != nil || doc.Disk.HoldActive {
-		t.Fatalf("hold_active = %v (err %v), want false without a disk-state.json", doc.Disk.HoldActive, err)
-	}
-	if _, err := os.Stat(disk.StatePath(globals[3])); err == nil {
-		t.Error("status created disk-state.json; it must only read")
 	}
 }

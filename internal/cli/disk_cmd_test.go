@@ -76,7 +76,7 @@ func TestDiskReportsJSONAndTextWithoutReclaiming(t *testing.T) {
 		t.Fatalf("document = %+v, want the lotan.disk/v1 report", doc)
 	}
 
-	// The same flag after the subcommand works, and the text names what it measured.
+	// Without --json the text rendering names what it measured.
 	code, out, errs = runCapture(t, append(append([]string{}, globals...), "disk")...)
 	if code != exitOK || errs != "" {
 		t.Fatalf("disk code = %d, stderr %q", code, errs)
@@ -135,8 +135,8 @@ func TestDiskGCExitsNonZeroWhenAReclaimActionFails(t *testing.T) {
 	swapDiskEngine(t, fake)
 
 	code, out, errs := runCapture(t, append(append([]string{}, globals...), "disk", "gc", "--apply")...)
-	if code != exitError {
-		t.Fatalf("code = %d, want %d", code, exitError)
+	if code != 2 {
+		t.Fatalf("code = %d, want 2", code)
 	}
 	if !strings.Contains(out, "error: artifact strip") || !strings.Contains(errs, "1 reclaim action(s) failed") {
 		t.Fatalf("stdout %q stderr %q, want the report with the failure and a diagnostic", out, errs)
@@ -144,8 +144,8 @@ func TestDiskGCExitsNonZeroWhenAReclaimActionFails(t *testing.T) {
 
 	// With --json the document still reaches stdout and stderr stays clean.
 	code, out, errs = runCapture(t, append(append([]string{}, globals...), "--json", "disk", "gc", "--apply")...)
-	if code != exitError || errs != "" || !strings.Contains(out, `"errors"`) {
-		t.Fatalf("--json: code %d stdout %q stderr %q, want exit 1 with the document and no stderr", code, out, errs)
+	if code != 2 || errs != "" || !strings.Contains(out, `"errors"`) {
+		t.Fatalf("--json: code %d stdout %q stderr %q, want exit 2 with the document and no stderr", code, out, errs)
 	}
 }
 
