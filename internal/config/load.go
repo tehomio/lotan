@@ -286,6 +286,7 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 	cfg.Selection.Mode = SelectionModeDrains
 	normalizeDrains(&cfg)
 	reconcileSupervisorPlugins(&cfg.Supervisor, supervisorSeen)
+	reconcileSupervisorRuntime(&cfg.Supervisor.Runtime, supervisorSeen)
 
 	if forceStealth {
 		cfg.Repo.Mode = RepoModeStealth

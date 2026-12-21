@@ -295,6 +295,7 @@ func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 		{"[supervisor.runtime]\nbogus = 1\n", "supervisor.runtime.bogus"},
 		{"[supervisor.runtime]\ninteractive_prompt_command = [\"\"]\n", "supervisor.runtime.interactive_prompt_command"},
 		{"[supervisor.runtime]\ninteractive_prompt_command = [\"a\\u001b\"]\n", "supervisor.runtime.interactive_prompt_command"},
+		{"[supervisor.runtime]\ninteractive_prompt_model = \"a\\u001b\"\n", "supervisor.runtime.interactive_prompt_model"},
 	} {
 		_, err := loadLocal(t, tc.body)
 		requireRefusalNaming(t, tc.body, err, tc.key)
@@ -350,6 +351,58 @@ func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	// Local model = "" passes no --model: the prompt argv falls back to the default model.
 	if s := mustLoadLocal(t, "[supervisor.runtime]\nmodel = \"\"\n").Supervisor.Runtime; s.Model != "" || !reflect.DeepEqual(s.PromptCommand(), []string{"pi", "--model", DefaultSupervisorModel}) {
 		t.Fatalf("empty local model = %+v, PromptCommand %v", s, s.PromptCommand())
+	}
+}
+
+func TestSupervisorRuntimeResolvesHarnessDefaults(t *testing.T) {
+	agyCmd := []string{"agy", "acp", "--dangerously-skip-permissions"}
+	piCmd := []string{"pi", "--mode", "rpc"}
+	for _, tc := range []struct {
+		name, body, harness, model, promptModel string
+		command, prompt                         []string
+	}{
+		{"agy", "[supervisor.runtime]\nharness = \"agy\"\n", "agy", "gemini-4-neon-high", "gemini-4-hydrogen-low",
+			agyCmd, []string{"agy", "--model", "gemini-4-hydrogen-low", "--mode", "auto", "-i"}},
+		{"agy empty prompt model", "[supervisor.runtime]\nharness = \"agy\"\ninteractive_prompt_model = \"\"\n", "agy", "gemini-4-neon-high", "",
+			agyCmd, []string{"agy", "--mode", "auto", "-i"}},
+		{"agy custom models", "[supervisor.runtime]\nharness = \"agy\"\nmodel = \"m1\"\ninteractive_prompt_model = \"m2\"\n", "agy", "m1", "m2",
+			agyCmd, []string{"agy", "--model", "m2", "--mode", "auto", "-i"}},
+		{"pi", "[supervisor.runtime]\nharness = \"pi\"\n", "pi", "anthropic/claude-opus-5-5", "",
+			piCmd, []string{"pi", "--model", "anthropic/claude-opus-5-5"}},
+		{"pi prompt model", "[supervisor.runtime]\ninteractive_prompt_model = \"openai/p\"\n", "pi", "anthropic/claude-opus-5-5", "openai/p",
+			piCmd, []string{"pi", "--model", "openai/p"}},
+		{"explicit command kept", "[supervisor.runtime]\nharness = \"agy\"\ncommand = [\"x\"]\n", "agy", "gemini-4-neon-high", "gemini-4-hydrogen-low",
+			[]string{"x"}, []string{"agy", "--model", "gemini-4-hydrogen-low", "--mode", "auto", "-i"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := privateTempHome(t)
+			t.Setenv("HOME", home)
+			writeUserGlobal(t, tc.body)
+			got, err := LoadSupervisorRuntime(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			full := mustLoadLocal(t, tc.body).Supervisor.Runtime
+			for _, r := range []SupervisorRuntime{got, full} {
+				if r.Harness != tc.harness || r.Model != tc.model || r.InteractivePromptModel != tc.promptModel ||
+					!reflect.DeepEqual([]string(r.Command), tc.command) || !reflect.DeepEqual(r.PromptCommand(), tc.prompt) {
+					t.Errorf("runtime = %+v, PromptCommand %v", r, r.PromptCommand())
+				}
+			}
+		})
+	}
+}
+
+func TestSupervisorRuntimeAgyRefusesPiStyleModelsWithoutEchoing(t *testing.T) {
+	for _, tc := range []struct{ body, key string }{
+		{"[supervisor.runtime]\nharness = \"agy\"\nmodel = \"secretvendor/secretmodel\"\n", "supervisor.runtime.model"},
+		{"[supervisor.runtime]\nharness = \"agy\"\ninteractive_prompt_model = \"secretvendor/secretmodel\"\n", "supervisor.runtime.interactive_prompt_model"},
+	} {
+		_, err := loadLocal(t, tc.body)
+		requireRefusalNaming(t, tc.body, err, tc.key, "agy models", `harness = "pi"`)
+		if err != nil && strings.Contains(err.Error(), "secretmodel") {
+			t.Errorf("refusal echoes the value: %v", err)
+		}
 	}
 }
 
