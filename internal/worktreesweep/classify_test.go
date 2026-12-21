@@ -196,11 +196,13 @@ func TestClassifyTreesByMergeGraceAndBead(t *testing.T) {
 	// A merged PR whose head is not the tip: the branch moved after its merge.
 	moved := f.tree(t, "moved", "tevel-moved", "main", true)
 	commit(t, moved, "moved.txt")
+	writeFile(t, filepath.Join(moved, "wip.txt"), "x\n")
 	f.runner.answers["sched/moved"] = ghAnswer{stdout: fmt.Sprintf(`[{"number":2,"headRefOid":%q}]`, f.base)}
 	f.closeBead("tevel-moved", recent)
 
 	pastGrace := f.tree(t, "pastgrace", "tevel-pastgrace", "main", true)
 	commit(t, pastGrace, "pastgrace.txt")
+	writeFile(t, filepath.Join(pastGrace, "wip.txt"), "x\n")
 	f.closeBead("tevel-pastgrace", past)
 
 	mergedDirty := f.tree(t, "dirty", "tevel-dirty", "main", true)
@@ -209,6 +211,7 @@ func TestClassifyTreesByMergeGraceAndBead(t *testing.T) {
 
 	noClosedAt := f.tree(t, "noclosedat", "tevel-noclosedat", "main", true)
 	commit(t, noClosedAt, "noclosedat.txt")
+	writeFile(t, filepath.Join(noClosedAt, "wip.txt"), "x\n")
 	f.beads.Statuses["tevel-noclosedat"] = beads.StatusClosed
 
 	ghDown := f.tree(t, "ghdown", "tevel-ghdown", "main", true)
@@ -251,12 +254,16 @@ func TestClassifyTreesByMergeGraceAndBead(t *testing.T) {
 	wantEntry(t, got, mergedDirty, VerdictReap, ReasonSavedAfterGrace)
 	wantEntry(t, got, noClosedAt, VerdictKeep, ReasonClosedAtUnknown)
 	wantEntry(t, got, ghDown, VerdictKeep, ReasonMergeUnknown)
-	wantEntry(t, got, alt, VerdictKeep, ReasonGracePending)
+	// Clean and unmerged: saved and reaped at once, inside the grace.
+	e = wantEntry(t, got, alt, VerdictReap, ReasonSavedClean)
+	if !strings.Contains(e.Detail, hiddenRefPrefix+"sched/alt") {
+		t.Errorf("saved-clean Detail %q does not name the hidden ref", e.Detail)
+	}
 	e = wantEntry(t, got, detMerged, VerdictReap, ReasonMerged)
 	if !strings.Contains(e.Detail, "detached") {
 		t.Errorf("detached merged Detail %q", e.Detail)
 	}
-	wantEntry(t, got, detUnmerged, VerdictKeep, ReasonGracePending)
+	wantEntry(t, got, detUnmerged, VerdictReap, ReasonSavedClean)
 
 	// gh is asked only about branches whose tip is not in origin/main.
 	heads := f.runner.ghHeads()
@@ -271,6 +278,7 @@ func TestClassifyGracePendingNamesTheDateAndZeroGraceSaves(t *testing.T) {
 	f := newSweepFixture(t)
 	tree := f.tree(t, "fresh", "tevel-fresh", "main", true)
 	commit(t, tree, "fresh.txt")
+	writeFile(t, filepath.Join(tree, "wip.txt"), "x\n")
 	f.closeBead("tevel-fresh", time.Hour)
 
 	e := wantEntry(t, f.plan(t), tree, VerdictKeep, ReasonGracePending)
@@ -364,6 +372,7 @@ func TestClassifyGoalDirsAndScratch(t *testing.T) {
 	buildC := filepath.Join(goalC, "build-c")
 	git(t, f.repo, "worktree", "add", "-q", "-b", "goal/build-c", buildC, "main")
 	commit(t, buildC, "c.txt")
+	writeFile(t, filepath.Join(buildC, "wip.txt"), "x\n")
 	f.closeBead("tevel-gc", time.Hour)
 
 	// Closed goal whose scratch holds a checkout several levels down.
@@ -476,6 +485,6 @@ func TestClassifyHiddenRefs(t *testing.T) {
 	wantEntry(t, got, retained, VerdictKeep, ReasonRefRetained)
 	wantEntry(t, got, atHead, VerdictKeep, ReasonRefInUse)
 	wantEntry(t, got, atTip, VerdictKeep, ReasonRefInUse)
-	wantEntry(t, got, saving, VerdictReap, ReasonSavedAfterGrace)
+	wantEntry(t, got, saving, VerdictReap, ReasonSavedClean)
 	wantEntry(t, got, savingRef, VerdictKeep, ReasonRefInUse)
 }

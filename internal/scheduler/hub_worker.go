@@ -827,6 +827,10 @@ func (s *Scheduler) workerHold(t *leaseTick) string {
 		return workablePaused
 	case s.claimsHalted:
 		return "the tracker is unavailable"
+	case s.diskHold != "":
+		// Phase 10.6 left a mount below the hard floor: accept no new lease,
+		// and publish the hold, while running leases carry on.
+		return s.diskHold
 	}
 	if _, err := s.Config.RequireWorkerCommand(); err != nil {
 		return err.Error()

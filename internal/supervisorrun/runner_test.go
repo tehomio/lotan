@@ -307,6 +307,7 @@ func TestTmpCleanupPrunesAboveSeventyAndWakesAboveEighty(t *testing.T) {
 }
 
 func TestTmpFSPrunesOnlyDeadOwnedTempDirs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	root := t.TempDir()
 	old := time.Now().Add(-5 * time.Hour)
 	mk := func(name string, mod time.Time) {
@@ -341,7 +342,13 @@ func TestTmpFSPrunesOnlyDeadOwnedTempDirs(t *testing.T) {
 	if n != 2 {
 		t.Errorf("pruned %d dirs, want 2", n)
 	}
-	for name, want := range map[string]bool{"pytest-of-agent": false, "tmp-old": false, "tmp-fresh": true, "keep-old": true, "pytest-live": true} {
+	for name, want := range map[string]bool{
+		"pytest-of-agent": false,
+		"tmp-old":         false,
+		"tmp-fresh":       true,
+		"keep-old":        true,
+		"pytest-live":     true,
+	} {
 		_, err := os.Stat(filepath.Join(root, name))
 		if exists := err == nil; exists != want {
 			t.Errorf("%s exists = %v, want %v", name, exists, want)

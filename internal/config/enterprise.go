@@ -190,6 +190,7 @@ var committableKeys = func() [][]string {
 		"antigravity.default_family",
 		"worktree.branch_template", "worktree.base_ref", "worktree.remove_on_archive", "worktree.sweep_enabled",
 		"worktree.sweep_grace_days", "worktree.sweep_ref_retention_days", "worktree.epic_branch_template",
+		"worktree.strip_artifacts_enabled", "worktree.artifact_dirs",
 		"reap.require_pr_merged",
 		"reload.enabled",
 		"refresh.enabled", "refresh.interval_seconds", "refresh.paths", "refresh.include_repo_root",

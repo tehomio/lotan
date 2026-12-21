@@ -177,6 +177,13 @@ var deliberateNoOps = map[string]string{
 		"lives in the user-wide ~/.lotan/agy-fallback.json, outside every run's journal, so " +
 		"RunState deliberately carries no field for it.",
 
+	events.DiskHoldEntered: "A disk hold is a RECORD for the journal reader; the hold that blocks spawns " +
+		"and leases lives in <stateDir>/disk-state.json and the scheduler's own disk phase, outside " +
+		"every run's journal, so RunState deliberately carries no field for it.",
+
+	events.DiskHoldCleared: "The disk hold lifting is a RECORD for the journal reader; like " +
+		"disk.hold_entered, the hold lives in <stateDir>/disk-state.json, not in any run's state.",
+
 	events.UsageAgyFallbackCleared: "The fallback clearing is a RECORD for the journal reader; the latch " +
 		"lives in the user-wide ~/.lotan/agy-fallback.json, outside every run's journal, so " +
 		"RunState deliberately carries no field for it.",

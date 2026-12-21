@@ -218,11 +218,13 @@ func (m *Mirrors) addWorktree(repo hubstore.Repo, path string, runner process.Ru
 	if err != nil {
 		return nil, nil, err
 	}
+	m.registerWorktree(parent)
 	dir := filepath.Join(parent, "tree")
 	cleanup := func() error {
 		_, _ = runner.Run([]string{"git", "-C", path, "worktree", "remove", "--force", dir}, process.Options{NoCheck: true})
 		rmErr := os.RemoveAll(parent)
 		_, _ = runner.Run([]string{"git", "-C", path, "worktree", "prune"}, process.Options{NoCheck: true})
+		m.unregisterWorktree(parent)
 		return rmErr
 	}
 	if _, err := runner.Run([]string{"git", "-C", path, "worktree", "add", "--detach", dir, ref}, process.Options{}); err != nil {

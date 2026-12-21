@@ -410,6 +410,54 @@ func specTokenPaths(spec Spec) []string {
 	return serverTokenPaths(spec.HomeDir, spec.ServerTokenFile, spec.ServerAdminTokenFiles)
 }
 
+// ResolveSafeCargoTargetDir validates and resolves a candidate CARGO_TARGET_DIR
+// value for automatic read-write sandbox binding. A path is safe only when
+// spec.HomeDir is known, raw is control-free and has no ".." segments, expands
+// ("~/...") to a clean absolute path, is neither "/" nor HomeDir (nor an
+// ancestor of HomeDir), and neither sits inside nor encloses the private app
+// roots (~/.lotan, ~/.shachar), sensitivePaths(spec), or specTokenPaths(spec)
+// — lexically or through symlinks.
+func ResolveSafeCargoTargetDir(raw string, spec Spec) (string, bool) {
+	if raw == "" || hasControl(raw) || strings.TrimSpace(raw) == "" || hasParentSegment(raw) {
+		return "", false
+	}
+	if spec.HomeDir == "" || !filepath.IsAbs(spec.HomeDir) {
+		return "", false
+	}
+	p, ok := expandHome(raw, spec.HomeDir)
+	if !ok || !filepath.IsAbs(p) {
+		return "", false
+	}
+	p = filepath.Clean(p)
+	candidates := withResolved([]string{p})
+	homes := withResolved([]string{spec.HomeDir})
+	forbidden := make([]string, 0, len(privateAppDirNames)+len(sensitiveHome)+4)
+	forbidden = append(forbidden, withResolved(privateRoots(spec.HomeDir))...)
+	forbidden = append(forbidden, withResolved(sensitivePaths(spec))...)
+	forbidden = append(forbidden, withResolved(specTokenPaths(spec))...)
+
+	for _, v := range candidates {
+		if v == string(filepath.Separator) {
+			return "", false
+		}
+		for _, h := range homes {
+			if within(h, v) {
+				return "", false
+			}
+		}
+		for _, f := range forbidden {
+			if within(v, f) || within(f, v) {
+				return "", false
+			}
+		}
+	}
+	return p, true
+}
+
+func hasParentSegment(p string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "..")
+}
+
 // validateCredentialOptIns expands and checks allow_credential_paths: every
 // entry must be absolute or "~/"-relative, control-free, not the home itself,
 // and must neither name, enclose nor sit inside a server token file —

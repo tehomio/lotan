@@ -121,7 +121,7 @@ parked, blocked or exhausted run keeps its worktree: park never removes one.
 The worktree sweep removes what reap leaves behind. Its three keys sit under
 `[worktree]`. `sweep_enabled` (default true) gates the scheduler's sweep, the loop's and a
 hand-run `lotan tick`'s; `lotan worktrees --apply` runs regardless. `sweep_grace_days` (whole days,
-default 7) is the wait, counted from the bead's close, before unmerged or dirty
+default 1) is the wait, counted from the bead's close, before unmerged or dirty
 work is saved and its tree removed, and the age at which untouched scratch goes;
 0 means no wait. `sweep_ref_retention_days` (whole days, default 30) is the age
 at which a saved hidden ref under `refs/lotan/reaped/` (or legacy `refs/shachar/reaped/`) is deleted. A negative

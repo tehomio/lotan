@@ -381,6 +381,10 @@ func (s *Scheduler) tick(context *FleetContext, spawnBudget *int) (TickReport, e
 		return TickReport{}, err
 	}
 	s.sweepWorktrees(&report)
+	// Phase 10.6 (disk hygiene): after the sweep, so the trees it removed are
+	// out of the measurement, and before spawn and the lease phase, whose
+	// admission gate reads the hold it decides. See disk.go.
+	s.checkDisk(&report)
 
 	full, owned, err = s.boards(fleet)
 	if err != nil {

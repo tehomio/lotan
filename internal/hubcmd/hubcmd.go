@@ -383,6 +383,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	wg.Add(2)
 	go func() { defer wg.Done(); _ = dispatcher.Run(loops) }()
 	go func() { defer wg.Done(); closer.Run(loops) }()
+	wg.Go(func() {
+		runMirrorMaintenance(loops, mirrors, store.ListRepos, hubcloseout.DefaultMirrorMaintainInterval, hubcloseout.MirrorGCOptions{}, log)
+	})
 	if host != nil {
 		wg.Go(func() { host.Run(loops) })
 	}
@@ -437,4 +440,63 @@ func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdi
 		Interval:  interval,
 		Log:       log,
 	})
+}
+
+// runMirrorMaintenance runs Mirrors.Maintain on interval until ctx is
+// cancelled. When listRepos fails, activeHubRepoIDs is nil so Maintain skips
+// orphan mirror eviction fail-safe while still pruning orphan worktrees and
+// running git maintenance on existing mirrors.
+func runMirrorMaintenance(
+	ctx context.Context,
+	mirrors *hubcloseout.Mirrors,
+	listRepos func(context.Context) ([]hubstore.Repo, error),
+	interval time.Duration,
+	opts hubcloseout.MirrorGCOptions,
+	log *slog.Logger,
+) {
+	if mirrors == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = hubcloseout.DefaultMirrorMaintainInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			var active map[string]struct{}
+			if listRepos != nil {
+				repos, err := listRepos(ctx)
+				if err != nil {
+					if log != nil && ctx.Err() == nil {
+						log.Warn("mirror maintenance: list repos failed; skipping orphan mirror eviction", "err", err)
+					}
+					active = nil
+				} else {
+					active = make(map[string]struct{}, len(repos))
+					for _, r := range repos {
+						active[r.HubRepoID] = struct{}{}
+					}
+				}
+			}
+			res, err := mirrors.Maintain(ctx, active, opts)
+			if err != nil {
+				if log != nil && ctx.Err() == nil {
+					log.Warn("mirror maintenance failed", "err", err)
+				}
+				continue
+			}
+			if log != nil && (res.RemovedWorktrees > 0 || res.RemovedMirrors > 0) {
+				log.Info("mirror maintenance completed",
+					"removed_worktrees", res.RemovedWorktrees,
+					"removed_mirrors", res.RemovedMirrors,
+					"maintained_mirrors", res.MaintainedMirrors,
+					"reclaimed_bytes", res.ReclaimedBytes,
+				)
+			}
+		}
+	}
 }

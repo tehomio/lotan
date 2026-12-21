@@ -190,6 +190,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  worktrees   list worktrees with their sweep verdicts; --apply reaps now\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  disk        report disk space, hold state and reclaimable bytes; disk gc [--apply] reclaims now\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  archive     archive a run journal\n"); err != nil {
 		return
 	}

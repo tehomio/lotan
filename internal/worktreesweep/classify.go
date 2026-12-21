@@ -148,7 +148,7 @@ func (p *pass) judge(cands []candidate, refs []hiddenRef, pinned map[string]bool
 	}
 	saving := map[string]bool{}
 	for _, e := range entries {
-		if e.Reason == ReasonSavedAfterGrace {
+		if e.Reason == ReasonSavedAfterGrace || e.Reason == ReasonSavedClean {
 			saving[plannedRef(e)] = true
 		}
 	}
@@ -159,7 +159,7 @@ func (p *pass) judge(cands []candidate, refs []hiddenRef, pinned map[string]bool
 	return entries
 }
 
-// plannedRef is the hidden ref a saved-after-grace tree's work goes under,
+// plannedRef is the hidden ref a saved tree's work goes under,
 // named for the path the tree had before any quarantine.
 func plannedRef(e Entry) string {
 	return hiddenRefFor(e.Branch, quarantineMapPath(e.Path))
@@ -185,17 +185,15 @@ func report(e Entry, reason, detail string) Entry {
 }
 
 // judgeCandidate decides a candidate that is not a goal dir. The first check
-// that matches wins: a retired root, live run or process inside it keeps it; an unmapped
-// dir is reaped when empty and otherwise reported; then its bead must be
-// closed; then a tree is judged by merge state and grace, and scratch by its
-// contents and age. Shared scratch has no bead to read.
+// that matches wins: a retired root is judged by its retirement grace; a
+// live run or process inside it keeps it; an unmapped dir is reaped when
+// empty and otherwise reported; then its bead must be closed; then a tree is
+// judged by merge state and grace, and scratch by its contents and age.
+// Shared scratch has no bead to read.
 func (p *pass) judgeCandidate(c candidate) Entry {
 	e := entryOf(c)
-	if c.Retired {
-		return keep(e, ReasonRetiredRetained, c.RetiredReason)
-	}
-	if why, ok := p.retiredFromBead(c); ok {
-		return keep(e, ReasonRetiredRetained, why)
+	if ret, ok := p.retirement(c); ok {
+		return p.judgeRetired(c, e, ret)
 	}
 	if held, ok := p.held(c, e); ok {
 		return held
@@ -226,6 +224,77 @@ func (p *pass) judgeCandidate(c candidate) Entry {
 	return p.judgeTree(c, e, rec)
 }
 
+// retirement folds every retirement that matches c: the board and archive
+// ones inventory found and the ones its bead records. A bead that cannot be
+// read adds nothing.
+func (p *pass) retirement(c candidate) (retirement, bool) {
+	var ret retirement
+	if c.Retired {
+		ret = retirement{matched: true, why: c.RetiredReason, at: c.RetiredAt, unknown: c.RetiredAt.IsZero()}
+	}
+	if c.BeadID != "" {
+		if read := p.showBead(c.BeadID); read.err == nil {
+			ret = ret.merge(beadRetirement(c, read.rec, p.goalRoot))
+		}
+	}
+	return ret, ret.matched
+}
+
+// beadRetirement folds the retirements rec records that match c.
+func beadRetirement(c candidate, rec beads.Record, goalRoot string) retirement {
+	var ret retirement
+	for _, root := range rec.RetiredRoots() {
+		r := runRecord{path: recordPath(root.Worktree), beadID: c.BeadID, branch: root.Branch, retiredRoot: root.Root, generation: root.Generation, pkgPrefix: root.PackageWorktreePrefix, retiredAt: root.RetiredAt}
+		if retiredMatch(c, r, goalRoot) {
+			ret = ret.with(r)
+		}
+	}
+	return ret
+}
+
+// judgeRetired decides a path under a retired molecule root. A live run or
+// process inside it keeps it; so does a retirement with no readable time,
+// and one still inside sweep_grace_days. Past the grace its tree is saved
+// and reaped, its scratch is judged as scratch and an empty generation dir
+// goes; anything else stays.
+func (p *pass) judgeRetired(c candidate, e Entry, ret retirement) Entry {
+	e.retired = true
+	// A later generation's live run on the same goal bead does not own this
+	// root; only a live run naming its path does.
+	if c.LiveViaBead {
+		c.LiveRunID = ""
+	}
+	if held, ok := p.held(c, e); ok {
+		return held
+	}
+	if ret.unknown || ret.at.IsZero() {
+		return keep(e, ReasonRetiredAtUnknown, ret.why+" has no readable retirement time, so it is kept.")
+	}
+	ends := ret.at.Add(time.Duration(p.cfg.Worktree.SweepGraceDays) * day)
+	if p.now.Before(ends) {
+		return keep(e, ReasonRetiredGracePending, fmt.Sprintf("%s was retired %s; its grace ends %s.", ret.why, ret.at.UTC().Format(time.RFC3339), ends.UTC().Format(time.RFC3339)))
+	}
+	switch {
+	case c.Kind == kindSchedulerTree || c.Kind == kindWorkflowTree:
+		if c.Head == "" {
+			return report(e, ReasonUnmapped, "Reported only: git registers no worktree here, so it has no tip to judge.")
+		}
+		if c.BeadID == "" {
+			return keep(e, ReasonRetiredRetained, ret.why+" is past its grace, but names no bead to record its saved work on.")
+		}
+		goes := "then the tree goes"
+		if c.Branch != "" {
+			goes = fmt.Sprintf("then the tree and its local branch %s go", c.Branch)
+		}
+		return reap(e, ReasonSavedAfterGrace, fmt.Sprintf("%s is past its retirement grace: the work is saved under %s, %s.", ret.why, plannedRef(e), goes))
+	case c.Kind == kindScratch:
+		return p.judgeScratch(e)
+	case c.Kind == kindUnmappedDir && c.Empty && !c.BlocksGoal:
+		return reap(e, ReasonEmptyDir, ret.why+" is past its grace and this directory is empty; it goes.")
+	}
+	return keep(e, ReasonRetiredRetained, ret.why+" is past its grace, but the sweep reaps only its worktrees, scratch and empty generation dirs.")
+}
+
 // held keeps a path a live run owns or a process sits in. A /proc probe
 // that failed counts as a process in every path.
 func (p *pass) held(c candidate, e Entry) (Entry, bool) {
@@ -249,23 +318,6 @@ func (p *pass) showBead(id string) beadRead {
 	return read
 }
 
-func (p *pass) retiredFromBead(c candidate) (string, bool) {
-	if c.BeadID == "" {
-		return "", false
-	}
-	read := p.showBead(c.BeadID)
-	if read.err != nil {
-		return "", false
-	}
-	for _, root := range read.rec.RetiredRoots() {
-		r := runRecord{path: recordPath(root.Worktree), beadID: c.BeadID, branch: root.Branch, retiredRoot: root.Root, generation: root.Generation, pkgPrefix: root.PackageWorktreePrefix}
-		if retiredMatch(c, r, p.goalRoot) {
-			return retiredReason(r), true
-		}
-	}
-	return "", false
-}
-
 // closedBead returns the entry's bead when it is closed (ok), or else the
 // entry's verdict: a bead bd reports missing is reported, one that cannot be
 // read or is not closed is kept.
@@ -283,8 +335,9 @@ func (p *pass) closedBead(e Entry) (beads.Record, Entry, bool) {
 }
 
 // judgeTree decides a scheduler or workflow tree whose bead is closed: a
-// merged, clean tree is reaped; an unknown merge state keeps it; anything
-// else is kept through the grace after closed_at and then reaped for saving.
+// merged, clean tree is reaped; an unmerged, clean tree is saved and reaped
+// at once; an unknown merge state keeps it; a dirty tree is kept through the
+// grace after closed_at and then reaped for saving.
 func (p *pass) judgeTree(c candidate, e Entry, rec beads.Record) Entry {
 	if c.Head == "" {
 		return report(e, ReasonUnmapped, "Reported only: git registers no worktree here, so it has no tip to judge.")
@@ -293,16 +346,23 @@ func (p *pass) judgeTree(c candidate, e Entry, rec beads.Record) Entry {
 	if err != nil {
 		return keep(e, ReasonMergeUnknown, fmt.Sprintf("Whether %s is merged could not be read (%v); retried on a later pass.", short(c.Head), err))
 	}
-	state := "Unmerged"
-	if merged {
-		dirty, why := p.dirty(c.Path)
-		if !dirty {
+	dirty, why := p.dirty(c.Path)
+	if !dirty {
+		if merged {
 			goes := "the detached tree goes"
 			if c.Branch != "" {
 				goes = fmt.Sprintf("the tree and its local branch %s go", c.Branch)
 			}
 			return reap(e, ReasonMerged, fmt.Sprintf("Merged (%s) and clean: %s.", how, goes))
 		}
+		goes := "then the tree goes"
+		if c.Branch != "" {
+			goes = fmt.Sprintf("then the tree and its local branch %s go", c.Branch)
+		}
+		return reap(e, ReasonSavedClean, fmt.Sprintf("Unmerged and clean: its HEAD is saved under %s now, %s.", plannedRef(e), goes))
+	}
+	state := "Unmerged and " + why
+	if merged {
 		state = "Merged but " + why
 	}
 	closed, err := time.Parse(time.RFC3339, rec.ClosedAt)

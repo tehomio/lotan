@@ -11,12 +11,12 @@ var ambientSample = []string{
 	"HTTPS_PROXY=http://proxy:3128", "SSL_CERT_FILE=/ca.pem", "GIT_AUTHOR_NAME=A",
 	"AWS_ACCESS_KEY_ID=AKIA", "AWS_SECRET_ACCESS_KEY=s", "VAULT_TOKEN=t",
 	"SSH_AUTH_SOCK=/sock", "KUBECONFIG=/kube", "MY_API_SECRET=shh", "TRACEPARENT=00-x",
-	"LOTAN_CA_BUNDLE=/lotan-ca.pem",
+	"LOTAN_CA_BUNDLE=/lotan-ca.pem", "CARGO_TARGET_DIR=/var/tmp/cargo-shared",
 }
 
 func TestEnvScrubDefaultKeepsOnlyTheSafeBaseline(t *testing.T) {
 	got := ScrubEnv(ambientSample, config.DefaultEnvPolicy())
-	for _, keep := range []string{"PATH", "HOME", "LC_ALL", "XDG_CONFIG_HOME", "MISE_SHELL", "HTTPS_PROXY", "SSL_CERT_FILE", "GIT_AUTHOR_NAME", "LOTAN_CA_BUNDLE"} {
+	for _, keep := range []string{"PATH", "HOME", "LC_ALL", "XDG_CONFIG_HOME", "MISE_SHELL", "HTTPS_PROXY", "SSL_CERT_FILE", "GIT_AUTHOR_NAME", "LOTAN_CA_BUNDLE", "CARGO_TARGET_DIR"} {
 		if _, ok := got[keep]; !ok {
 			t.Errorf("baseline variable %s was scrubbed", keep)
 		}

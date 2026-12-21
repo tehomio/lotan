@@ -307,7 +307,8 @@ answer "where does X live?".
 | `internal/scheduler` | The reconcile tick: ordered, idempotent phases over panes, `bd`, and forge state |
 | `internal/conductor`, `internal/election` | One process per fleet; a leaderless `flock` election with no handoff |
 | `internal/selection`, `internal/drains`, `internal/balance` | Which beads may start, drain admission, and per-domain pane budgets |
-| `internal/throttle`, `internal/usage`, `internal/budget`, `internal/pressure` | Fleet sizing from subscription usage, API spend caps, and memory pressure |
+| `internal/throttle`, `internal/usage`, `internal/budget`, `internal/pressure` | Fleet sizing from subscription usage, API spend caps, memory pressure, and the disk hold |
+| `internal/disk` | Disk hygiene: filesystem probes, a two-tier hysteresis policy, reclaim (caches, Git maintenance, archives, `/tmp`) under a host-wide lock, and the persisted `disk-state.json`; the tick reaches it through the `scheduler.DiskHygiene` seam |
 | `internal/worker`, `internal/worktrees` | The pane wrapper and the worktree it runs in |
 | `internal/health`, `internal/reload`, `internal/notify` | Failing-tick records, restart on binary change, operator notification |
 | `internal/closeout` | The epic closeout gate, shared with the hub |
@@ -378,6 +379,10 @@ unavailable instead of running the agent unsandboxed.
 - A requested sandbox that cannot be provided is an error. Network
   `isolated` is refused on macOS Seatbelt, which has no per-process network
   namespace, and on Linux when `pasta` is missing.
+- While a monitored mount stays below the disk hard floor after reclaim, the
+  scheduler starts no new spawn and accepts no hub-worker lease. It never
+  kills, signals, or parks a running worker. The hold lifts only when free
+  space recovers past the hard floor plus hysteresis.
 - `lotan update` verifies the checksum before it executes a candidate binary,
   and never downgrades.
 - `internal/reload` never re-execs into a binary or configuration that would
@@ -447,6 +452,11 @@ unavailable instead of running the agent unsandboxed.
   in place.
 - **Worktree sweep.** `internal/worktreesweep` failures become report errors
   and never fail the tick.
+- **Disk hygiene.** A disk pass that cannot measure becomes a report error and
+  never fails the tick. It keeps the previous disk hold, because an unmeasured
+  disk is no evidence that it recovered. A failed `disk.hold_entered` or
+  `disk.hold_cleared` journal write is also a report error; the hold lives in
+  `disk-state.json`, not in the journal.
 - **Vault revocation.** `internal/hubdispatch` revokes a lease's Vault
   accessor on every terminal path: report, abort, refusal, ack timeout, and
   expiry. Revocation and the sweep run after the dispatcher releases its lock,

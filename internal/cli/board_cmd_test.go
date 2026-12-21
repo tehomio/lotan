@@ -167,6 +167,9 @@ func TestQuestionsSubcommandScrubsQuestionText(t *testing.T) {
 }
 
 func TestBoardReadCommandsGoldenOnPopulatedJournals(t *testing.T) {
+	// The disk line and object are measured; pin them so the goldens do not
+	// depend on the host's filesystems.
+	swapStatusDiskProbe(t, statusDiskSnapshot())
 	for _, command := range []struct {
 		name string
 		run  func([]string, options, io.Writer, io.Writer) int

@@ -729,6 +729,7 @@ var repoManifest = Manifest{
 		"compact":               "unit-only:session compaction; internal/cli compact_cmd_test.go",
 		"config":                "it:IT-TRUST-01,IT-TRUST-02",
 		"context":               coverOffline,
+		"disk":                  "it:IT-THR-05",
 		"done":                  "it:IT-COND-01",
 		"down":                  "it:IT-ISO-03",
 		"drain":                 "it:IT-COND-07,IT-HUB-03,IT-ISO-03",
@@ -764,6 +765,7 @@ var repoManifest = Manifest{
 	ConfigTables: map[string]string{
 		"antigravity":           TrustMixed,
 		"compact":               TrustLocalOnly,
+		"disk":                  TrustLocalOnly,
 		"fleet":                 TrustLocalOnly,
 		"fleets":                TrustLocalOnly,
 		"forge":                 TrustMixed,

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/disk"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/pressure"
 	"github.com/tehomio/lotan/internal/store"
@@ -77,6 +78,7 @@ func TestSetFleetWideGaugesSetsHostAndFocus(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	live := SharedLive(telemetry.Current())
 	live.SetRuns("", nil)
+	live.SetDisk(nil)
 	cfg := config.DefaultConfig(t.TempDir())
 	cfg.StateDir = t.TempDir()
 	base := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
@@ -146,6 +148,7 @@ func TestSetFleetWideGaugesSetsHostAndFocus(t *testing.T) {
 func TestFleetGaugesPerDrain(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	live := SharedLive(telemetry.Current())
+	live.SetDisk(nil)
 	cfg := config.DefaultConfig(t.TempDir())
 	cfg.StateDir = t.TempDir()
 	base := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
@@ -171,5 +174,49 @@ func TestFleetGaugesPerDrain(t *testing.T) {
 	}
 	if !epics["tevel-ea"] || !epics["tevel-eb"] {
 		t.Errorf("epic attrs = %v, want tevel-ea and tevel-eb", epics)
+	}
+}
+
+func TestSetDiskGaugesReportsEveryRoleAndOmitsUnmeasuredInodes(t *testing.T) {
+	rec := telemetrytest.Install(t)
+	live := SharedLive(telemetry.Current())
+	live.SetRuns("", nil)
+	live.SetDisk(nil)
+
+	SetDiskGauges(live, []disk.MountInfo{
+		// One filesystem serving two roles (deduplicated by device), inodes measured.
+		{Role: "repo", Roles: []string{"repo", "state"}, TotalBytes: 1000, AvailBytes: 100,
+			TotalInodes: 50, FreeInodes: 5, InodesMeasured: true},
+		// A tmpfs-like mount with no inode accounting.
+		{Role: "tmp", Roles: []string{"tmp"}, TotalBytes: 200, AvailBytes: 150},
+	}, true)
+
+	got := fleetGaugeCollect(t, rec)
+	byMount := func(name string) map[string]float64 {
+		out := map[string]float64{}
+		for _, p := range got[name] {
+			v, _ := p.attrs.Value(attribute.Key(telemetry.AttrDiskMount))
+			out[v.AsString()] = p.value
+			if _, has := p.attrs.Value("lotan.domain"); has {
+				t.Errorf("%s carries lotan.domain: %v", name, p.attrs)
+			}
+		}
+		return out
+	}
+	if avail := byMount(telemetry.MetricHostDiskAvailableBytes); avail["repo"] != 100 || avail["state"] != 100 || avail["tmp"] != 150 || len(avail) != 3 {
+		t.Errorf("available_bytes = %v, want repo/state 100 and tmp 150", avail)
+	}
+	if inodes := byMount(telemetry.MetricHostDiskFreeInodes); inodes["repo"] != 5 || inodes["state"] != 5 || len(inodes) != 2 {
+		t.Errorf("free_inodes = %v, want repo/state only (tmp unmeasured)", inodes)
+	}
+	if hold := byMount(telemetry.MetricHostDiskHold); hold["repo"] != 1 || hold["tmp"] != 1 || len(hold) != 3 {
+		t.Errorf("hold = %v, want 1 on every role", hold)
+	}
+
+	SetDiskGauges(live, nil, false)
+	for name := range fleetGaugeCollect(t, rec) {
+		if strings.HasPrefix(name, "lotan.host.disk.") {
+			t.Errorf("series %s survived clearing the disk gauges", name)
+		}
 	}
 }

@@ -2,9 +2,12 @@ package worktreesweep
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"syscall"
 	"testing"
 )
 
@@ -225,5 +228,101 @@ func TestBusyPathsFindsOwnCwdInRealProc(t *testing.T) {
 	}
 	if !inUse(busy, wd) {
 		t.Errorf("own cwd %s not found in busy set %v", wd, busy)
+	}
+}
+
+// denyCwd makes readlinkCwd fail with EACCES for the cwd link of each pid
+// under root, as a non-dumpable process's does, and restores it.
+func denyCwd(t *testing.T, root string, pids ...string) {
+	t.Helper()
+	denied := map[string]bool{}
+	for _, pid := range pids {
+		denied[filepath.Join(root, pid, "cwd")] = true
+	}
+	old := readlinkCwd
+	readlinkCwd = func(path string) (string, error) {
+		if denied[path] {
+			return "", &fs.PathError{Op: "readlink", Path: path, Err: syscall.EACCES}
+		}
+		return old(path)
+	}
+	t.Cleanup(func() { readlinkCwd = old })
+}
+
+func requireLinuxProbe(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the permission-denied skip is the Linux probe's")
+	}
+}
+
+func TestBusyPathsSkipsSameUIDPermissionDeniedOnceOwnCwdReads(t *testing.T) {
+	requireLinuxProbe(t)
+	root := fakeProc(t)
+	self := strconv.Itoa(os.Getpid())
+	addProc(t, root, self, "/own/cwd", statusFor("R (running)", os.Getuid(), os.Getuid()))
+	addProc(t, root, "100", "/locker/cwd", statusFor("S (sleeping)", os.Getuid(), os.Getuid()))
+	addProc(t, root, "200", "/a/tree", statusFor("S (sleeping)", os.Getuid(), os.Getuid()))
+	denyCwd(t, root, "100")
+
+	busy, err := busyPaths()
+	if err != nil {
+		t.Fatalf("a same-uid non-dumpable process must be skipped: %v", err)
+	}
+	if !busy["/a/tree"] || !busy["/own/cwd"] || busy["/locker/cwd"] || len(busy) != 2 {
+		t.Errorf("busy = %v", busy)
+	}
+}
+
+func TestBusyPathsFailsClosedOnPermissionDeniedWhenOwnCwdIsUnreadable(t *testing.T) {
+	requireLinuxProbe(t)
+	root := fakeProc(t)
+	self := strconv.Itoa(os.Getpid())
+	addProc(t, root, self, "/own/cwd", statusFor("R (running)", os.Getuid(), os.Getuid()))
+	addProc(t, root, "100", "/locker/cwd", statusFor("S (sleeping)", os.Getuid(), os.Getuid()))
+	denyCwd(t, root, "100", self)
+
+	if busy, err := busyPaths(); err == nil {
+		t.Fatalf("an unreadable own cwd must fail the probe, got %v", busy)
+	}
+}
+
+func TestBusyPathsFailsClosedOnPermissionDeniedWithBadStatus(t *testing.T) {
+	requireLinuxProbe(t)
+	root := fakeProc(t)
+	self := strconv.Itoa(os.Getpid())
+	addProc(t, root, self, "/own/cwd", statusFor("R (running)", os.Getuid(), os.Getuid()))
+	addProc(t, root, "100", "/locker/cwd", "garbage\n")
+	denyCwd(t, root, "100")
+
+	if busy, err := busyPaths(); err == nil {
+		t.Fatalf("a denied cwd with an unparsable status must fail the probe, got %v", busy)
+	}
+}
+
+func TestParseLsofCwd(t *testing.T) {
+	self := 4242
+	out := "p4242\nfcwd\nn/Users/me/repo\np77\nfcwd\nn/private/var/tree/sub/\np88\nfcwd\nnrelative\n"
+	busy, err := parseLsofCwd([]byte(out), self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !busy["/Users/me/repo"] || !busy["/private/var/tree/sub"] || len(busy) != 2 {
+		t.Errorf("busy = %v", busy)
+	}
+	if !inUse(busy, "/private/var/tree") {
+		t.Errorf("a process inside the tree was not found in %v", busy)
+	}
+	for name, bad := range map[string]string{
+		"empty":             "",
+		"own pid missing":   "p77\nfcwd\nn/elsewhere\n",
+		"malformed pid":     "pabc\nn/x\np4242\nn/own\n",
+		"name before a pid": "n/x\np4242\nn/own\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := parseLsofCwd([]byte(bad), self); err == nil {
+				t.Fatalf("parseLsofCwd(%q) = %v, want an error", bad, got)
+			}
+		})
 	}
 }

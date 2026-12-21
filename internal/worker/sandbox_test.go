@@ -233,6 +233,119 @@ func TestWorkerSandboxAppliesTheEnvironmentDelta(t *testing.T) {
 	}
 }
 
+func TestWorkerSandboxCargoTargetDirBinding(t *testing.T) {
+	t.Run("safe path created and bound RW in bwrap", func(t *testing.T) {
+		home := t.TempDir()
+		safeDir := filepath.Join(t.TempDir(), "cargo-shared")
+		t.Setenv("CARGO_TARGET_DIR", safeDir)
+
+		bwrapDir := t.TempDir()
+		bwrapRecord := filepath.Join(bwrapDir, "bwrap.args")
+		fakeBwrap := fakeSandboxBinary(t, "bwrap", bwrapRecord, `while [ "$1" != "--" ]; do shift; done; shift; exec "$@"`)
+		code := Run(Options{
+			RunID:       "run-cargo-bwrap",
+			JournalFile: journalPath(t),
+			Argv:        []string{"sh", "-c", "true"},
+			Clock:       frozen,
+			Sandbox:     &config.Sandbox{Backend: "bwrap"},
+			SandboxSpec: sandbox.Spec{HomeDir: home},
+			SandboxHost: sandbox.Host{GOOS: "linux", LookPath: func(string) (string, error) { return fakeBwrap, nil }},
+			stdout:      &bytes.Buffer{},
+			stderr:      &bytes.Buffer{},
+		})
+		if code != 0 {
+			t.Fatalf("bwrap exit = %d, want 0", code)
+		}
+		if info, err := os.Stat(safeDir); err != nil || !info.IsDir() {
+			t.Fatalf("safe CARGO_TARGET_DIR %s was not created: %v", safeDir, err)
+		}
+		args, err := os.ReadFile(bwrapRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(args), "--bind\n"+safeDir+"\n"+safeDir+"\n") {
+			t.Errorf("bwrap argv lacks RW bind for %s:\n%s", safeDir, args)
+		}
+	})
+
+	t.Run("unsafe path is never auto-bound", func(t *testing.T) {
+		home := t.TempDir()
+		unsafeDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(unsafeDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		bwrapDir := t.TempDir()
+		bwrapRecord := filepath.Join(bwrapDir, "bwrap.args")
+		fakeBwrap := fakeSandboxBinary(t, "bwrap", bwrapRecord, `while [ "$1" != "--" ]; do shift; done; shift; exec "$@"`)
+		code := Run(Options{
+			RunID:       "run-cargo-unsafe",
+			JournalFile: journalPath(t),
+			Argv:        []string{"sh", "-c", "true"},
+			ExtraEnv:    map[string]string{"CARGO_TARGET_DIR": "~/.ssh"},
+			Clock:       frozen,
+			Sandbox:     &config.Sandbox{Backend: "bwrap"},
+			SandboxSpec: sandbox.Spec{HomeDir: home},
+			SandboxHost: sandbox.Host{GOOS: "linux", LookPath: func(string) (string, error) { return fakeBwrap, nil }},
+			stdout:      &bytes.Buffer{},
+			stderr:      &bytes.Buffer{},
+		})
+		if code != 0 {
+			t.Fatalf("bwrap exit = %d, want 0", code)
+		}
+		args, err := os.ReadFile(bwrapRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(args), "--bind\n"+unsafeDir+"\n"+unsafeDir+"\n") {
+			t.Errorf("unsafe CARGO_TARGET_DIR was bound RW in bwrap:\n%s", args)
+		}
+	})
+
+	t.Run("unset CARGO_TARGET_DIR is not injected or bound", func(t *testing.T) {
+		t.Setenv("CARGO_TARGET_DIR", "")
+		_ = os.Unsetenv("CARGO_TARGET_DIR")
+		home := t.TempDir()
+		worktree := t.TempDir()
+		bwrapDir := t.TempDir()
+		bwrapRecord := filepath.Join(bwrapDir, "bwrap.args")
+		fakeBwrap := fakeSandboxBinary(t, "bwrap", bwrapRecord, `while [ "$1" != "--" ]; do shift; done; shift; exec "$@"`)
+		jpath := journalPath(t)
+		out := filepath.Join(worktree, "env")
+		code := Run(Options{
+			RunID:       "run-cargo-unset",
+			JournalFile: jpath,
+			Argv:        []string{"sh", "-c", "env > " + out},
+			Clock:       frozen,
+			Sandbox:     &config.Sandbox{Backend: "bwrap"},
+			SandboxSpec: sandbox.Spec{HomeDir: home, WorktreeDir: worktree},
+			SandboxHost: sandbox.Host{GOOS: "linux", LookPath: func(string) (string, error) { return fakeBwrap, nil }},
+			stdout:      &bytes.Buffer{},
+			stderr:      &bytes.Buffer{},
+		})
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		rawEnv, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(rawEnv), "CARGO_TARGET_DIR=") {
+			t.Errorf("unset CARGO_TARGET_DIR was injected into child env:\n%s", rawEnv)
+		}
+		args, err := os.ReadFile(bwrapRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowed := map[string]bool{worktree: true, filepath.Dir(jpath): true}
+		lines := strings.Split(strings.TrimSpace(string(args)), "\n")
+		for i := 0; i+2 < len(lines); i++ {
+			if lines[i] == "--bind" && !allowed[lines[i+1]] {
+				t.Errorf("unexpected RW bind %q in bwrap argv when CARGO_TARGET_DIR is unset:\n%s", lines[i+1], args)
+			}
+		}
+	})
+}
+
 func nonLoopbackResolv(name string) ([]byte, error) {
 	if name == "/etc/resolv.conf" {
 		return []byte("nameserver 192.0.2.53\n"), nil

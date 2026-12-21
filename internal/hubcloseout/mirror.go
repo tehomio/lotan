@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -227,14 +228,20 @@ type Mirrors struct {
 	CACert string
 	CAPath string
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	mu              sync.Mutex
+	locks           map[string]*sync.Mutex
+	activeWorktrees map[string]struct{}
+}
+
+// mirrorDirName is the bare mirror directory basename for hubRepoID.
+func mirrorDirName(hubRepoID string) string {
+	sum := sha256.Sum256([]byte(hubRepoID))
+	return hex.EncodeToString(sum[:])[:16] + ".git"
 }
 
 // Path is repo's mirror directory.
 func (m *Mirrors) Path(hubRepoID string) string {
-	sum := sha256.Sum256([]byte(hubRepoID))
-	return filepath.Join(m.Dir, hex.EncodeToString(sum[:])[:16]+".git")
+	return filepath.Join(m.Dir, mirrorDirName(hubRepoID))
 }
 
 // With is WithContext under context.Background().
@@ -290,18 +297,47 @@ func (m *Mirrors) session(ctx context.Context, repo hubstore.Repo) (path string,
 }
 
 func (m *Mirrors) lock(id string) func() {
+	return m.lockMirror(mirrorDirName(id))
+}
+
+func (m *Mirrors) lockMirror(mirrorName string) func() {
 	m.mu.Lock()
 	if m.locks == nil {
 		m.locks = map[string]*sync.Mutex{}
 	}
-	l, ok := m.locks[id]
+	l, ok := m.locks[mirrorName]
 	if !ok {
 		l = &sync.Mutex{}
-		m.locks[id] = l
+		m.locks[mirrorName] = l
 	}
 	m.mu.Unlock()
 	l.Lock()
 	return l.Unlock
+}
+
+func (m *Mirrors) registerWorktree(path string) {
+	clean := filepath.Clean(path)
+	m.mu.Lock()
+	if m.activeWorktrees == nil {
+		m.activeWorktrees = map[string]struct{}{}
+	}
+	m.activeWorktrees[clean] = struct{}{}
+	m.mu.Unlock()
+}
+
+func (m *Mirrors) unregisterWorktree(path string) {
+	clean := filepath.Clean(path)
+	m.mu.Lock()
+	delete(m.activeWorktrees, clean)
+	m.mu.Unlock()
+}
+
+func (m *Mirrors) isActiveWorktree(path string) bool {
+	clean := filepath.Clean(path)
+	m.mu.Lock()
+	_, ok := m.activeWorktrees[clean]
+	m.mu.Unlock()
+	return ok
 }
 
 func (m *Mirrors) sync(runner process.Runner, repo hubstore.Repo, remote, path string) error {
@@ -329,6 +365,8 @@ func (m *Mirrors) sync(runner process.Runner, repo hubstore.Repo, remote, path s
 			return fmt.Errorf("cannot refresh the mirror of %s: %w", repo.HubRepoID, err)
 		}
 	}
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
 	return nil
 }
 

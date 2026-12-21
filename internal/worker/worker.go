@@ -168,6 +168,7 @@ const (
 const (
 	envTraceparent     = "TRACEPARENT"
 	envOtelSDKDisabled = "OTEL_SDK_DISABLED"
+	envCargoTargetDir  = "CARGO_TARGET_DIR"
 	usageFileName      = "worker-usage.json"
 	// usageClaimedFileName is where ClaimUsageFile moves the usage file
 	// before reading it; the move is the once-only claim.
@@ -475,7 +476,7 @@ func Run(opts Options) int {
 	// STEP 5. The sandbox wraps the agent; the limits prefix wraps the sandbox.
 	// cleanup is idempotent: it runs as soon as the agent is gone (so a
 	// lingering wrapper holds no temp profile) and again on the way out.
-	wrapped, sbx, sbErr := wrapSandbox(opts, argv)
+	wrapped, sbx, sbErr := wrapSandbox(opts, argv, env)
 	cleanup := func() {
 		wrapped.Cleanup()
 		if opts.VaultTokenFile != "" {
@@ -615,7 +616,7 @@ func Run(opts Options) int {
 
 // wrapSandbox applies [worker.sandbox] to argv. The returned Cleanup is never
 // nil. A nil Wrapper with a nil error means no sandbox was asked for.
-func wrapSandbox(opts Options, argv []string) (sandbox.WrapResult, sandbox.Wrapper, error) {
+func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.Wrapper, error) {
 	bare := sandbox.WrapResult{Argv: argv, Cleanup: func() {}}
 	if opts.Sandbox == nil {
 		return bare, nil, nil
@@ -651,6 +652,13 @@ func wrapSandbox(opts Options, argv []string) (sandbox.WrapResult, sandbox.Wrapp
 	spec.Network = sandboxNetwork(opts)
 	spec.ExtraRO = append(append([]string{}, spec.ExtraRO...), opts.Sandbox.ExtraROPaths...)
 	spec.ExtraRW = append(append([]string{}, spec.ExtraRW...), opts.Sandbox.ExtraRWPaths...)
+	if raw, ok := lookupRenderedEnv(env, envCargoTargetDir); ok {
+		if dir, safe := sandbox.ResolveSafeCargoTargetDir(raw, spec); safe {
+			if err := os.MkdirAll(dir, 0o755); err == nil { //nolint:gosec // shared Cargo build cache dir
+				spec.ExtraRW = append(spec.ExtraRW, dir)
+			}
+		}
+	}
 	// The sandbox binds these read-write, and a bind needs an existing source:
 	// create them private (0700) on the host now, before the sandbox hides the
 	// rest of the private root from the agent. An OpenSpec root inside the repo
@@ -1276,6 +1284,17 @@ func withoutKeys(rendered []string, drop func(name string) bool) []string {
 		out = append(out, entry)
 	}
 	return out
+}
+
+// lookupRenderedEnv returns the value of key in a rendered KEY=VALUE environment slice.
+func lookupRenderedEnv(rendered []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, entry := range rendered {
+		if val, ok := strings.CutPrefix(entry, prefix); ok {
+			return val, true
+		}
+	}
+	return "", false
 }
 
 // clearUsageFile removes a usage file left at path. The run directory

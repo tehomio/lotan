@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/archive"
 	"github.com/tehomio/lotan/internal/beads"
@@ -83,6 +84,12 @@ type candidate struct {
 	BlocksGoal    bool
 	Retired       bool
 	RetiredReason string
+	// RetiredAt is when the newest matching retirement happened; zero when
+	// any matching retirement has no readable time.
+	RetiredAt time.Time
+	// LiveViaBead marks a LiveRunID that came from a live run of the same
+	// bead rather than one naming this path.
+	LiveViaBead bool
 }
 
 // runRecord is one run's claim on a worktree path: a live run from the board
@@ -97,6 +104,7 @@ type runRecord struct {
 	retiredRoot string
 	generation  int
 	pkgPrefix   string
+	retiredAt   string
 }
 
 // inventory lists every candidate in scope, sorted by Path with no path twice.
@@ -421,13 +429,68 @@ func indexRetired(records []runRecord) retiredIndex {
 	return index
 }
 
-func (index retiredIndex) match(c candidate, goalRoot string) (string, bool) {
+func (index retiredIndex) match(c candidate, goalRoot string) (retirement, bool) {
+	var ret retirement
 	for _, r := range index {
 		if retiredMatch(c, r, goalRoot) {
-			return retiredReason(r), true
+			ret = ret.with(r)
 		}
 	}
-	return "", false
+	return ret, ret.matched
+}
+
+// retirement is what every retirement record matching one path says: the
+// first match's reason and when the newest retirement happened. at is zero
+// when any match has no readable retirement time, so an unknown time is
+// never hidden by a known one.
+type retirement struct {
+	matched bool
+	why     string
+	at      time.Time
+	unknown bool
+}
+
+// with folds one more matching record into ret.
+func (ret retirement) with(r runRecord) retirement {
+	if !ret.matched {
+		ret.matched, ret.why = true, retiredReason(r)
+	}
+	at, ok := parseRetiredAt(r.retiredAt)
+	switch {
+	case !ok:
+		ret.unknown, ret.at = true, time.Time{}
+	case !ret.unknown && at.After(ret.at):
+		ret.at = at
+	}
+	return ret
+}
+
+// merge folds another path's retirement into ret.
+func (ret retirement) merge(other retirement) retirement {
+	if !other.matched {
+		return ret
+	}
+	if !ret.matched {
+		return other
+	}
+	if ret.unknown || other.unknown {
+		ret.unknown, ret.at = true, time.Time{}
+		return ret
+	}
+	if other.at.After(ret.at) {
+		ret.at = other.at
+	}
+	return ret
+}
+
+// parseRetiredAt reads a retirement time: RFC 3339, fractional seconds
+// allowed.
+func parseRetiredAt(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339, s)
+	return at, err == nil
 }
 
 // retiredMatch applies the same retirement rules to every source.
@@ -487,7 +550,7 @@ func retiredReason(r runRecord) string {
 	if root == "" {
 		root = r.pkgPrefix
 	}
-	return fmt.Sprintf("Retired root %s generation %d is retained permanently.", root, gen)
+	return fmt.Sprintf("Retired root %s generation %d", root, gen)
 }
 
 // addSharedScratch lists each top-level child of a non-goal dir as its own
@@ -517,9 +580,11 @@ func (p *inventoryPass) result() []candidate {
 	index := indexRetired(p.records)
 	out := make([]candidate, 0, len(p.byPath))
 	for _, c := range p.byPath {
-		c.RetiredReason, c.Retired = index.match(*c, p.goalRoot)
+		ret, retired := index.match(*c, p.goalRoot)
+		c.Retired, c.RetiredReason, c.RetiredAt = retired, ret.why, ret.at
 		if !c.Retired && c.LiveRunID == "" && c.BeadID != "" {
 			c.LiveRunID = liveByBead[c.BeadID]
+			c.LiveViaBead = c.LiveRunID != ""
 		}
 		out = append(out, *c)
 	}
@@ -546,7 +611,7 @@ func loadRunRecords(cfg *config.Config, st *store.Store) ([]runRecord, error) {
 		})
 	}
 	for _, retired := range board.RetiredMolecules {
-		records = append(records, runRecord{path: recordPath(retired.Worktree), beadID: retired.Bead, branch: retired.Branch, retired: true, retiredRoot: retired.Root, generation: retired.Generation})
+		records = append(records, runRecord{path: recordPath(retired.Worktree), beadID: retired.Bead, branch: retired.Branch, retired: true, retiredRoot: retired.Root, generation: retired.Generation, retiredAt: retired.RetiredAt})
 	}
 	archived, err := archivedRecords(cfg.ArchiveDir())
 	if err != nil {
@@ -580,7 +645,7 @@ func archivedRecords(root string) ([]runRecord, error) {
 			if n, ok := summary[archive.SummaryKeyGeneration].(json.Number); ok {
 				generation, _ = strconv.Atoi(string(n))
 			}
-			records = append(records, runRecord{path: recordPath(summaryString(summary, "worktree")), beadID: summaryString(summary, "bead_id"), runID: summaryString(summary, "run_id"), branch: summaryString(summary, "branch"), retired: retired, retiredRoot: summaryString(summary, archive.SummaryKeyRetiredRoot), generation: generation, pkgPrefix: summaryString(summary, "package_worktree_prefix")})
+			records = append(records, runRecord{path: recordPath(summaryString(summary, "worktree")), beadID: summaryString(summary, "bead_id"), runID: summaryString(summary, "run_id"), branch: summaryString(summary, "branch"), retired: retired, retiredRoot: summaryString(summary, archive.SummaryKeyRetiredRoot), generation: generation, pkgPrefix: summaryString(summary, "package_worktree_prefix"), retiredAt: summaryRetiredAt(summary)})
 		}
 	}
 	return records, nil
@@ -597,6 +662,20 @@ func archiveRunIDs(name string) []string {
 	}
 	return ids
 }
+
+// summaryRetiredAt is an archived retirement's time: its retired_at extra
+// when present, otherwise the run's last journal timestamp, which an archive
+// records as the run finished.
+func summaryRetiredAt(summary map[string]any) string {
+	if at := summaryString(summary, summaryKeyRetiredAt); at != "" {
+		return at
+	}
+	return summaryString(summary, "last_event_ts")
+}
+
+// summaryKeyRetiredAt is the optional summary extra naming when a run's
+// molecule was retired.
+const summaryKeyRetiredAt = "retired_at"
 
 func summaryString(summary map[string]any, key string) string {
 	s, _ := summary[key].(string)

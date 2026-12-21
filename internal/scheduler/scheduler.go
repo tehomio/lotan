@@ -140,6 +140,16 @@
 //     removes the trees the dead-worker and throttle-handoff archive paths
 //     strand (they keep the tree and archive the run) once their bead
 //     closes; those paths stay unchanged;
+//   - 10.6. disk hygiene — only with a DiskHygiene seam and `[disk]
+//     enabled` (disk.go). Probe the monitored filesystems, reclaim first
+//     (scheduled, soft, or hard-floor emergency), re-probe and evaluate the
+//     two-tier hysteresis policy. A mount still below the hard floor holds
+//     admission: spawn's pressure gate and hub-worker lease acceptance
+//     refuse new work while every running worker is left alone. Hold
+//     transitions are journalled (disk.hold_entered, disk.hold_cleared)
+//     and the host disk gauges set. After the sweep, so trees it removed
+//     are already gone from the measurement, and BEFORE spawn, so the hold
+//     applies on the tick that found it;
 //   - 11. spawn — first, outside the pause gate and the free-slot check,
 //     close the finished epics beneath every drain, resolve (and end) the
 //     drains, and close the finished epics this fleet admits in the
@@ -347,6 +357,15 @@ type Scheduler struct {
 	// means the tick never sweeps (and so does `[worktree] sweep_enabled`
 	// false).
 	Sweeper WorktreeSweeper
+	// Disk is the disk hygiene pass the tick runs after the worktree sweep
+	// (phase 10.6, disk.go). Optional: nil means the tick never measures or
+	// reclaims disk and never holds admission for it (and so does `[disk]
+	// enabled` false).
+	Disk DiskHygiene
+	// diskHold is the disk hold reason phase 10.6 last decided, or "" for
+	// none; the admission gate (memoryGate) reads it. Kept across ticks so a
+	// pass that could not probe leaves the previous verdict standing.
+	diskHold string
 	// AgyCrossFamily reports whether Antigravity Gemini quota allows
 	// cross-family reviewers when Tick runs without a FleetContext
 	// (shachar tick direct mode). Optional: nil fails closed.
@@ -490,6 +509,9 @@ type Options struct {
 	Lifecycle LifecycleResolver
 	// Sweeper is copied verbatim. Optional: nil means the tick never sweeps.
 	Sweeper WorktreeSweeper
+	// Disk is copied verbatim. Optional: nil means the tick never runs disk
+	// hygiene or holds admission for it.
+	Disk DiskHygiene
 	// AgyCrossFamily is copied verbatim for direct (nil-context) ticks.
 	AgyCrossFamily func() bool
 	// AgyFallbackPath is copied verbatim; "" feeds no 429s to the latch.
@@ -557,6 +579,7 @@ func New(opts Options) *Scheduler {
 		Handoffs:          opts.Handoffs,
 		Lifecycle:         opts.Lifecycle,
 		Sweeper:           opts.Sweeper,
+		Disk:              opts.Disk,
 		AgyCrossFamily:    opts.AgyCrossFamily,
 		AgyFallbackPath:   opts.AgyFallbackPath,
 		Telemetry:         tel,

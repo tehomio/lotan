@@ -527,6 +527,12 @@ type Worktree struct {
 	// Branch an epic's integration branch is named by; {id} and {slug}
 	// expand. Default "epic/{id}".
 	EpicBranchTemplate string `toml:"epic_branch_template"`
+	// Strip gitignored build-artifact directories from idle/parked worktrees
+	// during disk hygiene passes.
+	StripArtifactsEnabled bool `toml:"strip_artifacts_enabled"`
+	// Single-segment directory basenames eligible for gitignored artifact
+	// stripping (never tracked files).
+	ArtifactDirs StringList `toml:"artifact_dirs"`
 }
 
 // DefaultWorktree returns the built-in [worktree] defaults.
@@ -541,9 +547,24 @@ func DefaultWorktree() Worktree {
 		SetupCommands:         [][]string{},
 		RemoveOnArchive:       true,
 		SweepEnabled:          true,
-		SweepGraceDays:        7,
+		SweepGraceDays:        1,
 		SweepRefRetentionDays: 30,
 		EpicBranchTemplate:    "epic/{id}",
+		StripArtifactsEnabled: true,
+		ArtifactDirs: []string{
+			"target",
+			"node_modules",
+			".venv",
+			".gradle",
+			"dist",
+			"build",
+			".next",
+			".nuxt",
+			"__pycache__",
+			".pytest_cache",
+			".mypy_cache",
+			".ruff_cache",
+		},
 	}
 }
 
@@ -1109,6 +1130,9 @@ type Config struct {
 	// Supervisor is the supervisor pane's local-only configuration
 	// ([supervisor.alerts] and [supervisor.renovate]); see supervisor.go.
 	Supervisor Supervisor `toml:"supervisor"`
+	// Disk is the local-only workstation disk hygiene and pressure hold
+	// configuration ([disk]); see disk.go.
+	Disk Disk `toml:"disk"`
 
 	// retired and retiredWarned are load bookkeeping for the drains mode's
 	// retired-key warnings (see selection_mode.go); they are never decoded or
@@ -1277,6 +1301,7 @@ func DefaultConfig(repoRoot string) Config {
 		Forge:               DefaultForge(),
 		Notifications:       DefaultNotifications(),
 		Supervisor:          DefaultSupervisor(),
+		Disk:                DefaultDisk(),
 	}
 }
 

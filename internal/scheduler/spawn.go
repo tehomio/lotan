@@ -317,8 +317,8 @@ type memoryGate struct {
 	why  string
 }
 
-// reason is why admission is held this tick, or "": the API budget or
-// memory pressure.
+// reason is why admission is held this tick, or "": the API budget, a
+// provider hold, the disk hold phase 10.6 decided, or memory pressure.
 func (g *memoryGate) reason(candidates []selection.Candidate) string {
 	if g.read {
 		return g.why
@@ -333,6 +333,11 @@ func (g *memoryGate) reason(candidates []selection.Candidate) string {
 		return g.why
 	}
 	if g.why = g.s.providerAdmissionHold(); g.why != "" {
+		return g.why
+	}
+	// A disk below the hard floor after reclaim: already decided this tick
+	// (disk.go), so it costs no probe either.
+	if g.why = g.s.diskHold; g.why != "" {
 		return g.why
 	}
 	rails := g.s.Config.Guardrails

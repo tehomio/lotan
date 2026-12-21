@@ -1,0 +1,256 @@
+package scheduler
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/disk"
+	"github.com/tehomio/lotan/internal/events"
+)
+
+// Rows for phase 10.6, disk hygiene. Most use a fake DiskHygiene answering
+// canned passes; the reclaim-ordering row drives the real *disk.Manager over a
+// scripted statfs and a temporary HOME, so nothing touches the host's disk.
+
+// fakeDiskHygiene answers each CheckAndReclaim with the next scripted pass
+// (repeating the last), counting calls.
+type fakeDiskHygiene struct {
+	calls  int
+	passes []diskPass
+}
+
+type diskPass struct {
+	res disk.ReclaimResult
+	err error
+}
+
+func (f *fakeDiskHygiene) CheckAndReclaim(context.Context) (disk.ReclaimResult, error) {
+	f.calls++
+	i := min(f.calls, len(f.passes)) - 1
+	return f.passes[i].res, f.passes[i].err
+}
+
+const diskTestReason = "disk hard floor on repo: 10.00 GiB free (< 15.00 GiB)"
+
+func heldPass(entered bool) diskPass {
+	return diskPass{res: disk.ReclaimResult{
+		Tier: "hard", Outcome: "ok", RanReclaim: true, HoldEntered: entered, TotalReclaimedBytes: 3 << 30,
+		Decision: disk.PolicyDecision{HoldActive: true, HardPressure: true, Reason: diskTestReason},
+	}}
+}
+
+func clearPass(cleared bool) diskPass {
+	return diskPass{res: disk.ReclaimResult{
+		Tier: "ok", Outcome: "ok", HoldCleared: cleared,
+		Decision: disk.PolicyDecision{},
+	}}
+}
+
+// diskEvents is every disk.hold_* event journalled on _scheduler, by name.
+func diskEvents(w *world) []string {
+	w.t.Helper()
+	var got []string
+	for _, e := range w.journal(config.SchedulerRunID) {
+		if e.Event == events.DiskHoldEntered || e.Event == events.DiskHoldCleared {
+			got = append(got, e.Event)
+		}
+	}
+	return got
+}
+
+func TestDiskPhaseDisabledHoldsNothing(t *testing.T) {
+	w := newDrainsWorld(t, worldConfig(func(c *config.Config) { c.Disk.Enabled = false }))
+	fake := &fakeDiskHygiene{passes: []diskPass{heldPass(true)}}
+	w.S.Disk = fake
+	w.ready(drainBead("tevel-a1", "one"))
+	w.tick()
+	if fake.calls != 0 {
+		t.Errorf("CheckAndReclaim called %d times with [disk] enabled = false, want 0", fake.calls)
+	}
+	if got := w.Beads.Claimed; len(got) != 1 {
+		t.Errorf("Claimed = %v, want tevel-a1 spawned", got)
+	}
+}
+
+func TestDiskHoldBlocksNewSpawnsButLeavesTheRunningWorker(t *testing.T) {
+	w := newDrainsWorld(t)
+	fake := &fakeDiskHygiene{passes: []diskPass{clearPass(false), heldPass(true), heldPass(false)}}
+	w.S.Disk = fake
+	w.ready(drainBead("tevel-a1", "running before the hold"))
+	w.tick()
+	if got := w.Beads.Claimed; len(got) != 1 || got[0] != "tevel-a1" {
+		t.Fatalf("Claimed = %v, want tevel-a1 running before the hold", got)
+	}
+
+	w.ready(drainBead("tevel-a1", "running before the hold"), drainBead("tevel-b2", "held"))
+	report := w.tick()
+
+	if report.ReadyCandidates != 1 {
+		t.Fatalf("ReadyCandidates = %d, want 1 — tevel-b2 must reach the gate for this to test a hold", report.ReadyCandidates)
+	}
+	if got := w.Beads.Claimed; len(got) != 1 {
+		t.Errorf("Claimed = %v, want no new claim under the disk hold", got)
+	}
+	if why := rejectionFor(report, "tevel-b2"); !strings.Contains(why, "disk hold") || !strings.Contains(why, diskTestReason) {
+		t.Errorf("tevel-b2 rejection = %q, want the disk hold naming the mount", why)
+	}
+	if !hasAction(report, DiskHoldEnteredKind) || !hasAction(report, DiskReclaimedKind) {
+		t.Errorf("actions = %v, want disk-reclaimed and disk-hold-entered", report.Actions)
+	}
+	if !w.run("tevel-a1").Active() || len(w.terminated()) != 0 || len(w.workerPanes(worldSlavesTab)) != 1 {
+		t.Errorf("running worker disturbed: active=%v terminated=%v panes=%d",
+			w.run("tevel-a1").Active(), w.terminated(), len(w.workerPanes(worldSlavesTab)))
+	}
+
+	// The hold continues: still held, journalled once only.
+	report = w.tick()
+	if why := rejectionFor(report, "tevel-b2"); !strings.Contains(why, "disk hold") {
+		t.Errorf("second held tick: tevel-b2 rejection = %q, want the disk hold", why)
+	}
+	if got := diskEvents(w); len(got) != 1 || got[0] != events.DiskHoldEntered {
+		t.Errorf("disk events = %v, want exactly one disk.hold_entered", got)
+	}
+}
+
+func TestDiskHoldClearedJournalsOnceAndSpawnsResume(t *testing.T) {
+	w := newDrainsWorld(t)
+	w.S.Disk = &fakeDiskHygiene{passes: []diskPass{heldPass(true), clearPass(true), clearPass(false)}}
+	w.ready(drainBead("tevel-a1", "one"))
+
+	w.tick()
+	if len(w.Beads.Claimed) != 0 {
+		t.Fatalf("Claimed = %v under the hold, want none", w.Beads.Claimed)
+	}
+	report := w.tick()
+	if got := w.Beads.Claimed; len(got) != 1 || got[0] != "tevel-a1" {
+		t.Errorf("Claimed = %v after the hold cleared, want tevel-a1", got)
+	}
+	if !hasAction(report, DiskHoldClearedKind) {
+		t.Errorf("actions = %v, want disk-hold-cleared", report.Actions)
+	}
+	w.tick()
+	want := []string{events.DiskHoldEntered, events.DiskHoldCleared}
+	if got := diskEvents(w); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("disk events = %v, want %v", got, want)
+	}
+}
+
+func TestDiskPassThatCannotProbeKeepsThePreviousHold(t *testing.T) {
+	w := newDrainsWorld(t)
+	w.S.Disk = &fakeDiskHygiene{passes: []diskPass{heldPass(true), {err: errors.New("statfs: boom")}}}
+	w.ready(drainBead("tevel-a1", "one"))
+
+	w.tick()
+	report := w.tick()
+
+	if len(w.Beads.Claimed) != 0 {
+		t.Errorf("Claimed = %v, want the hold to stand when the disk cannot be measured", w.Beads.Claimed)
+	}
+	found := false
+	for _, e := range report.Errors {
+		found = found || strings.Contains(e, "disk hygiene could not run: statfs: boom")
+	}
+	if !found {
+		t.Errorf("errors = %v, want the failed pass reported", report.Errors)
+	}
+}
+
+func TestDiskHoldRefusesHubWorkerLeases(t *testing.T) {
+	w, hw, counting := newWorkerWorld(t)
+	w.S.Disk = &fakeDiskHygiene{passes: []diskPass{heldPass(true)}}
+	hw.Lease(lease("lease-1", "tevel-h1"))
+
+	w.tick()
+
+	got := acks(hw.TakeOutbox())
+	if len(got) != 1 || got[0].GetAccepted() || !strings.Contains(got[0].GetReason(), "disk hold") {
+		t.Fatalf("acks = %v, want one refusal naming the disk hold", got)
+	}
+	assertNoLocalTrackerWrites(t, w, counting)
+	if c := hw.Capacity(); !strings.Contains(c.GetHoldReason(), "disk hold") {
+		t.Errorf("capacity hold = %q, want the disk hold published", c.GetHoldReason())
+	}
+}
+
+// -- the real engine ----------------------------------------------------
+
+// diskNoExec is a disk.CmdRunner that finds no tool and runs nothing, so an
+// emergency pass never reaches the host's real caches.
+type diskNoExec struct{}
+
+func (diskNoExec) Run(context.Context, string, []string, string, ...string) ([]byte, []byte, error) {
+	return nil, nil, errors.New("no exec in tests")
+}
+func (diskNoExec) LookPath(string) (string, error) { return "", errors.New("not found") }
+
+const gib = uint64(1) << 30
+
+// realDiskManager is a *disk.Manager confined to temporary directories over
+// one scripted 1000 GiB filesystem whose free space is *avail: hard floor
+// min(15 GiB, 5%) = 15 GiB, soft 30 GiB, 2 GiB recovery hysteresis. strip,
+// when set, is the idle artifact strip hook.
+func realDiskManager(t *testing.T, w *world, avail *uint64, strip disk.WorktreeReclaimFunc) *disk.Manager {
+	t.Helper()
+	home, tmp := t.TempDir(), t.TempDir()
+	cfg := w.S.Config.Disk
+	cfg.Enabled = true
+	cfg.GitMaintenanceEnabled = false
+	cfg.TmpDir = tmp
+	w.S.Config.Disk = cfg
+	if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return disk.NewManager(disk.ManagerConfig{
+		Disk:           cfg,
+		RepoRoot:       w.S.Config.RepoRoot,
+		WorktreeParent: filepath.Dir(w.S.Config.RepoRoot),
+		StateDir:       w.S.Config.StateDir,
+		HomeDir:        home,
+		Env:            func(string) string { return "" },
+		StatFS: func(string) (disk.MountInfo, error) {
+			return disk.MountInfo{Device: 1, TotalBytes: 1000 * gib, AvailBytes: *avail, FreeBytes: *avail}, nil
+		},
+		Clock:          func() time.Time { return w.clock.now },
+		Runner:         diskNoExec{},
+		StripArtifacts: strip,
+	})
+}
+
+func TestDiskReclaimRunsBeforeTheHoldIsDecided(t *testing.T) {
+	w := newDrainsWorld(t)
+	avail := 10 * gib
+	stripped := 0
+	w.S.Disk = realDiskManager(t, w, &avail, func(_ context.Context, dryRun bool) (disk.CategoryReport, error) {
+		if !dryRun {
+			stripped++
+			avail = 40 * gib // the strip freed enough to clear every floor
+		}
+		return disk.CategoryReport{ReclaimedBytes: int64(30 * gib)}, nil
+	})
+	w.ready(drainBead("tevel-a1", "one"))
+
+	report := w.tick()
+
+	if stripped != 1 {
+		t.Fatalf("artifact strip ran %d times, want once on the hard-floor pass", stripped)
+	}
+	if got := w.Beads.Claimed; len(got) != 1 {
+		t.Errorf("Claimed = %v, want tevel-a1 spawned: reclaim recovered the disk before any hold", got)
+	}
+	if got := diskEvents(w); len(got) != 0 {
+		t.Errorf("disk events = %v, want none", got)
+	}
+	if !hasAction(report, DiskReclaimedKind) {
+		t.Errorf("actions = %v, want disk-reclaimed", report.Actions)
+	}
+	st, err := disk.LoadState(w.S.Config.StateDir)
+	if err != nil || st.HoldActive {
+		t.Errorf("disk-state.json = %+v, %v; want no hold persisted", st, err)
+	}
+}

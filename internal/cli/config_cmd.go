@@ -185,6 +185,7 @@ type configDocument struct {
 	Forge               configForgeDocument          `json:"forge"`
 	Notifications       configNotificationsDocument  `json:"notifications"`
 	Supervisor          configSupervisorDocument     `json:"supervisor"`
+	Disk                configDiskDocument           `json:"disk"`
 	Registrations       []configRegistrationDocument `json:"registrations"`
 	RegistryErrors      []string                     `json:"registry_errors"`
 }
@@ -576,6 +577,35 @@ type configWorktreeDocument struct {
 	SweepGraceDays        int        `json:"sweep_grace_days"`
 	SweepRefRetentionDays int        `json:"sweep_ref_retention_days"`
 	EpicBranchTemplate    string     `json:"epic_branch_template"`
+	StripArtifactsEnabled bool       `json:"strip_artifacts_enabled"`
+	ArtifactDirs          []string   `json:"artifact_dirs"`
+}
+
+type configDiskDocument struct {
+	Enabled                        bool    `json:"enabled"`
+	HygieneIntervalMinutes         int     `json:"hygiene_interval_minutes"`
+	SoftMinFreeGiB                 float64 `json:"soft_min_free_gib"`
+	SoftMinFreePercent             float64 `json:"soft_min_free_percent"`
+	SoftMinFreeInodePercent        float64 `json:"soft_min_free_inode_percent"`
+	HardMinFreeGiB                 float64 `json:"hard_min_free_gib"`
+	HardMinFreePercent             float64 `json:"hard_min_free_percent"`
+	HardMinFreeInodePercent        float64 `json:"hard_min_free_inode_percent"`
+	RecoveryHysteresisGiB          float64 `json:"recovery_hysteresis_gib"`
+	RecoveryHysteresisInodePercent float64 `json:"recovery_hysteresis_inode_percent"`
+	CacheMaxAgeDays                int     `json:"cache_max_age_days"`
+	GoCacheMaxGiB                  float64 `json:"gocache_max_gib"`
+	GolangCILintCacheMaxGiB        float64 `json:"golangci_lint_cache_max_gib"`
+	UVCacheMaxGiB                  float64 `json:"uv_cache_max_gib"`
+	NPMCacheMaxGiB                 float64 `json:"npm_cache_max_gib"`
+	ArchiveMaxDays                 int     `json:"archive_max_days"`
+	ArchiveMaxGiB                  float64 `json:"archive_max_gib"`
+	BenchMaxRuns                   int     `json:"bench_max_runs"`
+	BenchMaxDays                   int     `json:"bench_max_days"`
+	BenchMaxGiB                    float64 `json:"bench_max_gib"`
+	GitMaintenanceEnabled          bool    `json:"git_maintenance_enabled"`
+	GitMaintenanceIntervalHours    int     `json:"git_maintenance_interval_hours"`
+	TmpDir                         string  `json:"tmp_dir"`
+	TmpMinAgeMinutes               int     `json:"tmp_min_age_minutes"`
 }
 
 type configFleetDocument struct {
@@ -757,6 +787,8 @@ func newConfigDocument(cfg config.Config) configDocument {
 			SweepGraceDays:        cfg.Worktree.SweepGraceDays,
 			SweepRefRetentionDays: cfg.Worktree.SweepRefRetentionDays,
 			EpicBranchTemplate:    cfg.Worktree.EpicBranchTemplate,
+			StripArtifactsEnabled: cfg.Worktree.StripArtifactsEnabled,
+			ArtifactDirs:          nonNilStrings(cfg.Worktree.ArtifactDirs),
 		},
 		Fleet: configFleetDocument{
 			Slice:         cfg.Fleet.Slice,
@@ -880,6 +912,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 			Command:       nonNilStrings(cfg.Notifications.Command),
 		},
 		Supervisor:     newConfigSupervisorDocument(cfg.Supervisor),
+		Disk:           configDiskDocument(cfg.Disk),
 		Registrations:  registrations,
 		RegistryErrors: nonNilStrings(registryErrors),
 	}
