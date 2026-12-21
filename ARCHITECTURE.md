@@ -136,8 +136,10 @@ which journals the agent's lifetime and forwards signals.
   private `~/.lotan` roots and masks credential locations. On Linux, network
   `isolated` runs bubblewrap inside rootless `pasta` (passt), which gives each
   agent its own network namespace. Only the `allow_host_ports` loopback ports
-  are bridged in, never the local `lotan-server` port, and a loopback host
-  resolver is reached through a forwarded DNS address. `lotan worker` starts
+  and a loopback `[tracker] server_port` are bridged in, never the local
+  `lotan-server` port, and a loopback host resolver is reached through a
+  forwarded DNS address. `lotan init --stealth` sets `isolated` by default
+  when both bubblewrap and `pasta` are present. `lotan worker` starts
   that wrapper in its own process group and signals the whole group, so no
   agent outlives its pane.
 - **Eval credentials.** `skill`, `persona`, and `context eval run` without

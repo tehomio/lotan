@@ -40,9 +40,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
@@ -287,6 +289,12 @@ func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
 	spec.XDGConfigHome = os.Getenv("XDG_CONFIG_HOME")
 	spec.Proxy = sb.Proxy
 	spec.AllowCredentialPaths = slices.Clone(sb.AllowCredentialPaths)
+	spec.AllowHostPorts = slices.Clone(sb.AllowHostPorts)
+	// A loopback tracker server (a local Dolt) is forwarded into an isolated
+	// sandbox automatically; a remote or local-shape tracker needs nothing.
+	if id, ok := cfg.Tracker.Identity(); ok && id.Shape == config.TrackerShapeServer && id.ServerPort > 0 && isLoopbackTrackerHost(id.ServerHost) {
+		spec.TrackerHostPort = id.ServerPort
+	}
 	spec.ServerAddress = cfg.Server.Address
 	spec.ServerTokenFile = cfg.Server.TokenFile
 	spec.ServerAdminTokenFiles = hubAdminTokenFiles(cfg.Server)
@@ -309,6 +317,13 @@ func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
 		}
 	}
 	return spec
+}
+
+// isLoopbackTrackerHost reports whether a tracker server_host is localhost or
+// a loopback IP (bracketed or not). It does no DNS lookup.
+func isLoopbackTrackerHost(host string) bool {
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	return config.IsLoopbackAddress(net.JoinHostPort(host, "0"))
 }
 
 // workerExtraEnv is [worker] env, then the harness environment

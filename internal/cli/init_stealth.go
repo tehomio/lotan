@@ -49,6 +49,7 @@ type initStealthDocument struct {
 	ConfigWritten      bool            `json:"config_written"`
 	Telemetry          initTelemetry   `json:"telemetry"`
 	SandboxBackend     string          `json:"sandbox_backend,omitempty"`
+	SandboxNetwork     string          `json:"sandbox_network,omitempty"`
 	SandboxWarning     string          `json:"sandbox_warning,omitempty"`
 }
 
@@ -104,7 +105,7 @@ func runInitStealth(yes bool, opts options, stdout, stderr io.Writer, fail func(
 		Written: append([]string{}, rep.Assets.Written...), Refused: refused,
 		Rendered: len(rep.Rendered), Formulas: len(rep.Formulas), Settings: rep.Settings,
 		TrackerInitialized: rep.TrackerInitialized, ConfigWritten: rep.ConfigWritten,
-		SandboxBackend: rep.SandboxBackend, SandboxWarning: rep.SandboxWarning,
+		SandboxBackend: rep.SandboxBackend, SandboxNetwork: rep.SandboxNetwork, SandboxWarning: rep.SandboxWarning,
 	}
 	if doc.OK {
 		doc.Telemetry = runInitTelemetry(opts)
@@ -125,8 +126,15 @@ func runInitStealth(yes bool, opts options, stdout, stderr io.Writer, fail func(
 		if rep.ConfigWritten {
 			lines = append(lines, "config: set [repo] mode = \"stealth\" and [tracker] shape = \"local\" in "+term.ScrubName(layout.LocalConfigPath))
 		}
+		var sandboxKeys []string
 		if rep.SandboxBackend != "" {
-			lines = append(lines, "sandbox: [worker.sandbox] backend = "+strconv.Quote(rep.SandboxBackend))
+			sandboxKeys = append(sandboxKeys, "backend = "+strconv.Quote(rep.SandboxBackend))
+		}
+		if rep.SandboxNetwork != "" {
+			sandboxKeys = append(sandboxKeys, "network = "+strconv.Quote(rep.SandboxNetwork))
+		}
+		if len(sandboxKeys) > 0 {
+			lines = append(lines, "sandbox: [worker.sandbox] "+strings.Join(sandboxKeys, ", "))
 		}
 		if rep.SandboxWarning != "" {
 			lines = append(lines, "warning: "+rep.SandboxWarning)

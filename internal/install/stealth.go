@@ -64,6 +64,10 @@ type StealthReport struct {
 	// holds after the install ("auto" when this install set it); empty when
 	// none is configured.
 	SandboxBackend string
+	// SandboxNetwork is the [worker.sandbox] network the home-local config
+	// holds after the install ("isolated" when this install set it); empty
+	// when none is configured.
+	SandboxNetwork string
 	// SandboxWarning is set when the stealth install left workers unsandboxed
 	// because the host offers no sandbox backend.
 	SandboxWarning string
@@ -98,7 +102,9 @@ func StealthTarget(roots assetroots.Roots) (Target, error) {
 //     home-local config, each only when unset (0600), plus
 //     [worker.sandbox] backend = "auto" when the host can provide a sandbox
 //     (sandbox.Select) and the backend is unset; when it cannot, the backend
-//     stays unset and StealthReport.SandboxWarning says so.
+//     stays unset and StealthReport.SandboxWarning says so. On Linux with both
+//     bwrap and pasta it also adds network = "isolated" when the network is
+//     unset, unless the config explicitly sets backend = "none".
 //
 // A refused payload asset is reported, not an error; every later step still
 // runs only when the core install refused nothing.
@@ -166,12 +172,20 @@ func InstallStealth(o StealthOptions) (StealthReport, error) {
 	}
 	rep.Settings = act.Settings
 	keys := stealthKeys
-	_, probeErr := sandbox.Select(config.Sandbox{Backend: "auto"}, o.SandboxHost)
+	w, probeErr := sandbox.Select(config.Sandbox{Backend: "auto"}, o.SandboxHost)
+	isolated := false
 	if probeErr == nil {
 		keys = append(append([]stealthKey{}, stealthKeys...), sandboxAutoKey)
+		// Network isolation needs bwrap plus pasta; sandbox-exec on macOS and
+		// a bwrap host without pasta stay on the default network.
+		isolated = w != nil && w.Name() == sandbox.BackendBwrap &&
+			sandbox.ValidateHost(config.Sandbox{Backend: "auto", Network: sandbox.NetworkIsolated}, "", "", nil, "", o.SandboxHost) == nil
+		if isolated {
+			keys = append(keys, sandboxIsolatedKey)
+		}
 	}
-	var existing string
-	rep.ConfigWritten, existing, err = writeStealthConfig(filepath.Join(roots.RepoHomeDir, "config.toml"), keys)
+	var existing, existingNetwork string
+	rep.ConfigWritten, existing, existingNetwork, err = writeStealthConfig(filepath.Join(roots.RepoHomeDir, "config.toml"), keys)
 	if err != nil {
 		return rep, err
 	}
@@ -183,6 +197,12 @@ func InstallStealth(o StealthOptions) (StealthReport, error) {
 	default:
 		rep.SandboxWarning = "no sandbox is available on this host (" + probeErr.Error() +
 			"); [worker.sandbox] backend is left unset, so workers run unconfined until you install one and set backend = \"auto\""
+	}
+	switch {
+	case existingNetwork != "":
+		rep.SandboxNetwork = existingNetwork
+	case isolated && existing != "none":
+		rep.SandboxNetwork = sandbox.NetworkIsolated
 	}
 	return rep, nil
 }
@@ -254,51 +274,67 @@ func writeTree(root string, entries []archive.Entry) ([]string, error) {
 
 // stealthKeys are the home-local keys a stealth install sets when unset.
 var stealthKeys = []stealthKey{
-	{"repo", "mode", `"stealth"`},
-	{"tracker", "shape", `"local"`},
+	{table: "repo", key: "mode", value: `"stealth"`},
+	{table: "tracker", key: "shape", value: `"local"`},
 }
 
-type stealthKey struct{ table, key, value string }
+type stealthKey struct {
+	table, key, value string
+	// skipIfBackendNone leaves the key unset when the config explicitly sets
+	// [worker.sandbox] backend = "none".
+	skipIfBackendNone bool
+}
 
 // sandboxAutoKey is added only when the host can provide a sandbox.
-var sandboxAutoKey = stealthKey{"worker.sandbox", "backend", `"auto"`}
+var sandboxAutoKey = stealthKey{table: "worker.sandbox", key: "backend", value: `"auto"`}
+
+// sandboxIsolatedKey is added only when the host provides bwrap and pasta, and
+// never over an explicit backend = "none".
+var sandboxIsolatedKey = stealthKey{table: "worker.sandbox", key: "network", value: `"isolated"`, skipIfBackendNone: true}
 
 // writeStealthConfig adds each of keys the private config at file does not
 // define, preserving everything else byte for byte, and reports whether it
-// wrote and the [worker.sandbox] backend the file already defined ("" when
-// none). A key whose table exists goes right after the table header;
-// otherwise the table is appended.
-func writeStealthConfig(file string, keys []stealthKey) (bool, string, error) {
+// wrote and the [worker.sandbox] backend and network the file already defined
+// ("" when none). A key whose table exists, or was appended for an earlier
+// key, goes right after the table header; otherwise the table is appended once.
+func writeStealthConfig(file string, keys []stealthKey) (bool, string, string, error) {
 	var existing []byte
 	f, err := fspath.OpenPrivateRegular(file)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return false, "", err
+		return false, "", "", err
 	default:
 		existing, err = readAllClose(f)
 		if err != nil {
-			return false, "", fmt.Errorf("read %s: %w", file, err)
+			return false, "", "", fmt.Errorf("read %s: %w", file, err)
 		}
 	}
 	var raw map[string]any
 	md, err := toml.Decode(string(existing), &raw)
 	if err != nil {
-		return false, "", fmt.Errorf("%s: is not valid TOML; fix it by hand (nothing was written): %w", file, err)
+		return false, "", "", fmt.Errorf("%s: is not valid TOML; fix it by hand (nothing was written): %w", file, err)
 	}
-	backend := definedSandboxBackend(raw)
+	backend, network := definedSandboxStrings(raw)
 	content := string(existing)
 	changed := false
+	appended := map[string]bool{}
 	for _, k := range keys {
 		table := strings.Split(k.table, ".")
-		if md.IsDefined(append(append([]string{}, table...), k.key)...) {
+		if md.IsDefined(append(append([]string{}, table...), k.key)...) || (k.skipIfBackendNone && backend == "none") {
 			continue
 		}
 		changed = true
 		line := k.key + " = " + k.value + "\n"
-		header := regexp.MustCompile(`(?m)^[ \t]*\[` + regexp.QuoteMeta(k.table) + `\][ \t]*(#.*)?\n`)
-		if loc := header.FindStringIndex(content); md.IsDefined(table...) && loc != nil {
-			content = content[:loc[1]] + line + content[loc[1]:]
+		header := regexp.MustCompile(`(?m)^[ \t]*\[` + regexp.QuoteMeta(k.table) + `\][ \t]*(#.*)?(?:\r?\n|$)`)
+		if loc := header.FindStringIndex(content); (md.IsDefined(table...) || appended[k.table]) && loc != nil {
+			end := loc[1]
+			if !strings.HasSuffix(content[:end], "\n") {
+				// The header ends the file with no newline: end it before the key.
+				content = content[:end] + "\n" + content[end:]
+				end++
+			}
+			content = content[:end] + line + content[end:]
 			continue
 		}
 		if content != "" && !strings.HasSuffix(content, "\n") {
@@ -308,31 +344,33 @@ func writeStealthConfig(file string, keys []stealthKey) (bool, string, error) {
 			content += "\n"
 		}
 		content += "[" + k.table + "]\n" + line
+		appended[k.table] = true
 	}
 	if !changed {
-		return false, backend, nil
+		return false, backend, network, nil
 	}
 	if _, err := toml.Decode(content, &raw); err != nil {
-		return false, "", fmt.Errorf("%s: adding the stealth keys would not give valid TOML; nothing was written", file)
+		return false, "", "", fmt.Errorf("%s: adding the stealth keys would not give valid TOML; nothing was written", file)
 	}
 	dir, err := fspath.OpenPrivateDir(filepath.Dir(file), true)
 	if err != nil {
-		return false, "", err
+		return false, "", "", err
 	}
 	defer func() { _ = dir.Close() }()
 	if err := fspath.WriteFileAt(int(dir.Fd()), filepath.Base(file), []byte(content), fspath.WriteOptions{Perm: 0o600}); err != nil {
-		return false, "", fmt.Errorf("write %s: %w", file, err)
+		return false, "", "", fmt.Errorf("write %s: %w", file, err)
 	}
-	return true, backend, nil
+	return true, backend, network, nil
 }
 
-// definedSandboxBackend is the string [worker.sandbox] backend a decoded
-// config defines, or "".
-func definedSandboxBackend(raw map[string]any) string {
+// definedSandboxStrings are the string [worker.sandbox] backend and network a
+// decoded config defines, each "" when unset.
+func definedSandboxStrings(raw map[string]any) (backend, network string) {
 	worker, _ := raw["worker"].(map[string]any)
 	sb, _ := worker["sandbox"].(map[string]any)
-	backend, _ := sb["backend"].(string)
-	return backend
+	backend, _ = sb["backend"].(string)
+	network, _ = sb["network"].(string)
+	return backend, network
 }
 
 func readAllClose(f *os.File) ([]byte, error) {
