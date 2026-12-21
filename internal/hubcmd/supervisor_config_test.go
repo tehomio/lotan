@@ -1,16 +1,40 @@
 package hubcmd
 
-import "testing"
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 // TestParseSupervisorConfigRefusesInvalidDocuments covers the rules hubcmd
 // owns, plus one representative delegation per validator it calls
-// (hubvault.New, hubforge.New, DeployAdapterConfig.Validate); their own permutations are
-// tested in their packages.
+// (hubvault.New, hubforge.New, DeployAdapterConfig.Validate); their own
+// permutations are tested in their packages.
 func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
+	const validWebhook = "[flows.alerts]\nenabled = true\n" +
+		"[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\ntarget_repo = \"org/app\"\n"
+
 	for name, doc := range map[string]string{
 		"unknown key":                        "[release_train]\nwatch = true\nbogus = 1\n",
-		"unhosted flow":                      "[flows.deploy]\nenabled = true\n",
+		"unknown flow":                       "[flows.self_release]\nenabled = true\n",
+		"vault flow without vault":           "[flows.vault]\nenabled = true\n",
+		"alerts flow without sources":        "[flows.alerts]\nenabled = true\n",
+		"alerts webhooks without flow":       "[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\ntarget_repo = \"org/app\"\n",
+		"alerts command transport":           "[flows.alerts]\nenabled = true\n[alerts.sources.cmd]\nprovider = \"custom\"\ntransport = \"command\"\ntarget_repo = \"org/app\"\n",
+		"alerts http without target":         "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\n",
+		"alerts webhook without target":      "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\n",
+		"alerts poll_interval xor seconds":   validWebhook + "[alerts]\npoll_interval = \"5m\"\npoll_interval_seconds = 300\n",
+		"alerts cooldown sub-minute":         validWebhook + "[alerts]\nnoise_rewake_cooldown = \"90s\"\n",
+		"alerts cooldown too high":           validWebhook + "[alerts]\nnoise_rewake_cooldown = \"169h\"\n",
+		"alerts source cred env and file":    "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\ncredential_env = \"A\"\ncredential_file = \"/tmp/a\"\n",
+		"alerts oidc client_id xor":          "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\n[alerts.sources.s.oidc]\ntoken_url = \"https://idp.example.com/token\"\nclient_id_env = \"ID\"\nclient_id_file = \"/tmp/id\"\nclient_secret_env = \"SEC\"\n",
+		"alerts webhook secret xor both":     "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\ntarget_repo = \"org/app\"\n",
+		"alerts webhook secret xor neither":  "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\ntarget_repo = \"org/app\"\n",
 		"adapter vault policy without vault": "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
+		"deploy unknown default_adapter":     "[deploy]\ndefault_adapter = \"missing\"\n",
+		"repo unknown deploy adapter":        "[repos.\"org/app\".deploy]\nadapter = \"missing\"\n",
+		"repo duplicate after lowercasing":   "[repos.\"Org/App\".closeout]\nenabled = true\n[repos.\"org/app\".closeout]\nenabled = false\n",
+		"repo bad closeout terminal_gate":    "[repos.\"org/app\".closeout]\nterminal_gate = \"ship-it\"\n",
 		"plain http vault":                   "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
 		"forge empty":                        "[forge]\n",
 		"forge token file and env":           "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
@@ -22,6 +46,149 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 				t.Fatal("ParseSupervisorConfig accepted an invalid document")
 			}
 		})
+	}
+}
+
+func TestParseSupervisorConfigBackwardsCompatibleVaultOnlyDefaults(t *testing.T) {
+	cfg, err := ParseSupervisorConfig("[vault]\naddress = \"https://vault.example.com\"\ntoken_file = \"/tmp/t\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.VaultFlow {
+		t.Fatal("VaultFlow = false, want true by default when [vault] is present")
+	}
+	if cfg.AlertsFlow || cfg.UnblockFlow || cfg.CloseoutFlow || cfg.RenovateFlow || cfg.DeployFlow {
+		t.Fatalf("non-vault flows must default false: alerts=%v unblock=%v closeout=%v renovate=%v deploy=%v",
+			cfg.AlertsFlow, cfg.UnblockFlow, cfg.CloseoutFlow, cfg.RenovateFlow, cfg.DeployFlow)
+	}
+	if err := cfg.ValidateWithRuntime(false); err != nil {
+		t.Fatalf("ValidateWithRuntime(false) failed for vault-only config: %v", err)
+	}
+}
+
+func TestParseSupervisorConfigExpandsTildeWithoutDiskIOAndParsesAllFlows(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "nonexistent-home")
+	t.Setenv("HOME", home)
+	doc := `
+[guardrails]
+never_unattended = ["destructive", "secrets", "billing"]
+
+[vault]
+address = "https://vault.example.com"
+token_file = "~/secrets/vault-token"
+
+[forge]
+token_file = "~/secrets/forge-token"
+
+[flows.vault]
+enabled = true
+[flows.alerts]
+enabled = true
+[flows.unblock]
+enabled = true
+[flows.closeout]
+enabled = true
+[flows.renovate]
+enabled = true
+[flows.deploy]
+enabled = true
+
+[alerts]
+poll_interval = "5m"
+lookback_hours = 12
+drain_mode = "ask"
+max_drain_priority = 2
+noise_rewake_occurrences = 3
+noise_rewake_cooldown = "2h"
+
+[alerts.sources.feed1]
+provider = "custom"
+transport = "http"
+endpoint = "https://alerts.example.com/feed"
+credential_file = "~/secrets/feed-token"
+target_repo = "org/app"
+
+[alerts.sources.feed2]
+provider = "custom"
+transport = "http"
+endpoint = "https://alerts.example.com/oidc-feed"
+target_repo = "org/app"
+[alerts.sources.feed2.oidc]
+issuer = "https://idp.example.com"
+client_id_file = "~/secrets/oidc-id"
+client_secret_file = "~/secrets/oidc-secret"
+scopes = ["alerts:read"]
+
+[alerts.webhooks.grafana]
+secret_file = "~/secrets/grafana-secret"
+target_repo = "org/app"
+
+[unblock]
+poll_interval_seconds = 120
+max_branch_resets = 2
+
+[closeout]
+max_rebase_rounds = 4
+
+[renovate]
+poll_interval_minutes = 10
+merge_method = "rebase"
+
+[deploy]
+require_approval = true
+default_adapter = "k8s"
+[deploy.adapters.k8s]
+command = ["/usr/bin/true"]
+
+[repos."Org/App".guardrails]
+never_unattended = ["pci"]
+[repos."Org/App".closeout]
+enabled = true
+terminal_gate = "ready-pr"
+[repos."Org/App".renovate]
+auto_merge_majors = true
+[repos."Org/App".deploy]
+require_approval = false
+adapter = "k8s"
+`
+	cfg, err := ParseSupervisorConfig(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.VaultFlow || !cfg.AlertsFlow || !cfg.UnblockFlow || !cfg.CloseoutFlow || !cfg.RenovateFlow || !cfg.DeployFlow {
+		t.Fatal("expected all 6 flows enabled")
+	}
+	if cfg.Supervisor.Alerts.PollIntervalSeconds != 300 {
+		t.Errorf("PollIntervalSeconds = %d, want 300", cfg.Supervisor.Alerts.PollIntervalSeconds)
+	}
+	if cfg.Supervisor.Alerts.NoiseRewakeCooldownMinutes != 120 {
+		t.Errorf("NoiseRewakeCooldownMinutes = %d, want 120", cfg.Supervisor.Alerts.NoiseRewakeCooldownMinutes)
+	}
+	if got := cfg.Supervisor.Alerts.Sources["feed1"].CredentialFile; got != filepath.Join(home, "secrets/feed-token") {
+		t.Errorf("feed1.CredentialFile = %q", got)
+	}
+	oidc := cfg.Supervisor.Alerts.Sources["feed2"].OIDC
+	if oidc == nil || oidc.ClientIDFile != filepath.Join(home, "secrets/oidc-id") || oidc.ClientSecretFile != filepath.Join(home, "secrets/oidc-secret") {
+		t.Errorf("feed2.OIDC file expansion = %+v", oidc)
+	}
+	if got := cfg.Webhooks["grafana"].SecretFile; got != filepath.Join(home, "secrets/grafana-secret") {
+		t.Errorf("webhook SecretFile = %q", got)
+	}
+	if got := cfg.Webhooks["grafana"].Channel; got != "grafana" {
+		t.Errorf("webhook Channel = %q, want grafana", got)
+	}
+	ov, ok := cfg.Repos["org/app"]
+	if !ok {
+		t.Fatalf("Repos missing lowercased org/app: %+v", cfg.Repos)
+	}
+	if ov.Closeout.TerminalGate != "ready-pr" || ov.Deploy.Adapter != "k8s" {
+		t.Errorf("unexpected repo override: %+v", ov)
+	}
+	if err := cfg.ValidateWithRuntime(true); err != nil {
+		t.Fatalf("ValidateWithRuntime(true) = %v", err)
+	}
+	if err := cfg.ValidateWithRuntime(false); err == nil || !strings.Contains(err.Error(), "forge") {
+		t.Fatalf("ValidateWithRuntime(false) = %v, want forge error", err)
 	}
 }
 

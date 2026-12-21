@@ -16,11 +16,11 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { api, ApiError, errorText } from "../api";
+import { api, ApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { isLive, isSupervisorLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
-import { Ago, Button, buttonClass, cx, ErrorText, useAction } from "../ui";
+import { Ago, Button, buttonClass, cx, ErrorText, LoadError, useAction, useLoad } from "../ui";
 import type {
   ClientInfo,
   HubDrainEntry,
@@ -773,28 +773,21 @@ interface Shared {
 
 /** Hub-managed repositories, grouped by hubRepoId; refreshed on drains and leases events. */
 export function SharedRepos() {
-  const { clients, sharedVersion } = useHub();
+  const { clients, sharedVersion, reconnectVersion } = useHub();
   const [shared, setShared] = useState<Shared | null>(null);
-  const [error, setError] = useState("");
-  // Overlapping loads (a burst of drains/leases events): only the latest may land.
-  const reqIdRef = useRef(0);
-  const load = useCallback(async () => {
-    const id = ++reqIdRef.current;
-    try {
-      const [{ repos }, { leases }] = await Promise.all([api.hubRepos(), api.leases()]);
-      const lists = await Promise.all((repos ?? []).map((r) => api.hubDrains(r.hubRepoId)));
-      if (reqIdRef.current !== id) return;
+  // Overlapping loads (a burst of drains/leases events): a newer one aborts the older.
+  const { error, loading, reload } = useLoad(
+    useCallback(async (signal: AbortSignal) => {
+      const [{ repos }, { leases }] = await Promise.all([api.hubRepos(signal), api.leases("", signal)]);
+      const lists = await Promise.all((repos ?? []).map((r) => api.hubDrains(r.hubRepoId, signal)));
       const drains: Record<string, HubDrainEntry[]> = {};
       (repos ?? []).forEach((r, i) => (drains[r.hubRepoId] = lists[i].drains ?? []));
       setShared({ repos: repos ?? [], drains, leases: leases ?? [] });
-      setError("");
-    } catch (err) {
-      if (reqIdRef.current === id) setError(errorText(err));
-    }
-  }, []);
+    }, []),
+  );
   useEffect(() => {
-    void load();
-  }, [load, sharedVersion]);
+    void reload();
+  }, [reload, sharedVersion, reconnectVersion]);
   // RepoPage links to /#hub-<id>: scroll to the panel once it exists, once per
   // hash, so later refreshes do not yank the page back while the operator reads.
   const scrolledHashRef = useRef("");
@@ -815,7 +808,12 @@ export function SharedRepos() {
   if (error) {
     return (
       <Block title="Shared hub repositories">
-        <ErrorText error={`Shared repositories: ${error}`} />
+        <LoadError
+          error={`Shared repositories: ${error}`}
+          what="shared repositories"
+          onRetry={() => void reload()}
+          busy={loading}
+        />
       </Block>
     );
   }
@@ -836,7 +834,7 @@ export function SharedRepos() {
             leases={shared.leases.filter((l) => l.hubRepoId === r.hubRepoId)}
             workers={clients.filter((c) => c.mode === "worker" && c.hubRepoId === r.hubRepoId)}
             clientsById={clientsById}
-            reload={() => void load()}
+            reload={() => void reload()}
           />
         ))}
       </div>

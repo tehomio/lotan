@@ -36,7 +36,7 @@ Every integration scenario SHALL register via `itest.Register(t, itest.Scenario{
 
 ### Requirement: Spec deltas surface bound integration scenarios for update or retirement
 
-When invoked with `-diff-base <git-ref>`, `go run ./internal/itaudit` SHALL inspect changed requirement sections under `openspec/specs/lotan/` and active deltas under `openspec/changes/*/specs/lotan/`. `REMOVED` requirements still referenced by scenarios SHALL fail exit `1`, and `MODIFIED` requirements SHALL fail exit `1` unless a bound IT file changed or carries `// itaudit:drift-reviewed=<change-or-pr>`.
+When invoked with `-diff-base <git-ref>`, `go run ./internal/itaudit` SHALL inspect changed requirement sections under canonical `openspec/specs/lotan/` (ignoring unarchived planning deltas under `openspec/changes/*/specs/lotan/` until they are synced or archived). `REMOVED` requirements still referenced by scenarios SHALL fail exit `1`, and `MODIFIED` requirements SHALL fail exit `1` unless a bound IT file changed or carries `// itaudit:drift-reviewed=<change-or-pr>`.
 
 #### Scenario: Modified or removed requirement surfaces linked integration scenarios
 - **WHEN** a branch modifies a `### Requirement:` section in `openspec/specs/lotan/<cap>/spec.md` without modifying a bound `IT-*` file or adding `// itaudit:drift-reviewed=<change-or-pr>`

@@ -215,6 +215,9 @@ const (
 	// RoleLegacy is the admin --token-file presented on Register/Connect while
 	// --strict-worker-auth is off: a wildcard worker, for compatibility.
 	RoleLegacy = "legacy"
+	// RoleWebhook is a per-source push alert webhook credential, valid only on
+	// POST /api/v1/alerts/webhook/{source} for its own source.
+	RoleWebhook = "webhook"
 )
 
 // repoAny is the wildcard repository scope.
@@ -500,6 +503,17 @@ func authorizeRepo(ctx context.Context, repoName string) error {
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/auth/session" {
+			if s.opts.AlertWebhooks != nil {
+				if source, ok := alertWebhookSource(r); ok {
+					var admitted bool
+					r, admitted = s.authenticateAlertWebhook(w, r, source)
+					if !admitted {
+						return
+					}
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
 			p, err := s.auth.httpPrincipal(r)
 			switch {
 			case errors.Is(err, errStore):
@@ -521,6 +535,82 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// alertWebhookSource reports whether r targets POST /api/v1/alerts/webhook/{source}
+// with a canonical path and returns the unescaped {source} segment.
+func alertWebhookSource(r *http.Request) (string, bool) {
+	if r.Method != http.MethodPost {
+		return "", false
+	}
+	seg, ok := apiSegments(r)
+	if !ok || len(seg) != 5 || seg[0] != "api" || seg[1] != "v1" || seg[2] != "alerts" || seg[3] != "webhook" {
+		return "", false
+	}
+	return seg[4], true
+}
+
+// authenticateAlertWebhook applies scoped authentication for
+// POST /api/v1/alerts/webhook/{source}. Regular hub credentials are resolved
+// first (RoleAdmin allowed, RoleSupervisor allowed when AllowsSupervisor
+// passes, RoleWorker refused 403). If no regular principal matched and a
+// Bearer token is present, AlertWebhooks.Authenticate is checked strictly for
+// this route and source. Webhook secrets are never consulted by httpPrincipal
+// or grpcPrincipal.
+func (s *Server) authenticateAlertWebhook(w http.ResponseWriter, r *http.Request, source string) (*http.Request, bool) {
+	p, err := s.auth.httpPrincipal(r)
+	switch {
+	case errors.Is(err, errStore):
+		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+		return r, false
+	case err == nil:
+		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+		switch p.Role {
+		case RoleAdmin:
+			return r, true
+		case RoleWorker:
+			s.auditAlertWebhook(r, source, AuditDenied, errForbiddenWorker.Error(), nil)
+			writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
+			return r, false
+		case RoleSupervisor:
+			allowed, aerr := s.opts.AlertWebhooks.AllowsSupervisor(r.Context(), source, p.AllowsRepo)
+			if aerr != nil {
+				s.log.Warn("alert webhook supervisor authorization failed", "source", source, "err", aerr)
+				s.auditAlertWebhook(r, source, AuditFailed, "supervisor authorization error", nil)
+				writeError(w, http.StatusServiceUnavailable, "unavailable", "alert webhook authorization unavailable")
+				return r, false
+			}
+			if !allowed {
+				msg := fmt.Sprintf("supervisor token is not authorized for alert webhook %q", source)
+				s.auditAlertWebhook(r, source, AuditDenied, msg, nil)
+				writeError(w, http.StatusForbidden, "forbidden", msg)
+				return r, false
+			}
+			return r, true
+		default:
+			s.auditAlertWebhook(r, source, AuditDenied, errForbiddenSupervisor.Error(), nil)
+			writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
+			return r, false
+		}
+	}
+
+	if tok, ok := bearer(r.Header.Get("Authorization")); ok && tok != "" {
+		matched, aerr := s.opts.AlertWebhooks.Authenticate(r.Context(), source, tok)
+		if aerr != nil {
+			s.log.Warn("alert webhook authentication failed", "source", source, "err", aerr)
+			s.auditAlertWebhook(r, source, AuditFailed, "webhook authentication error", nil)
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "alert webhook authentication unavailable")
+			return r, false
+		}
+		if matched {
+			wp := Principal{Role: RoleWebhook, Name: "webhook:" + source}
+			return r.WithContext(context.WithValue(r.Context(), principalKey{}, wp)), true
+		}
+	}
+
+	s.auditAlertWebhook(r, source, AuditDenied, ErrUnauthenticated.Error(), nil)
+	writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
+	return r, false
 }
 
 // requireHuman is the reusable guard for human-only endpoints (token admin,

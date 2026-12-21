@@ -342,9 +342,13 @@ type BdBead struct {
 // BdState is the bd shim's tracker.
 type BdState struct {
 	// Actor is `bd config get actor` and the claimer's name.
-	Actor string     `json:"actor"`
-	Beads []BdBead   `json:"beads"`
-	Calls []ShimCall `json:"calls"`
+	Actor string `json:"actor"`
+	// EnforceActor, when true, makes `bd close` refuse (exit 1) when the bead
+	// has a non-empty Assignee that differs from the effective actor (--actor,
+	// else $BEADS_ACTOR, else Actor), matching bd v1.3.4.
+	EnforceActor bool       `json:"enforce_actor,omitempty"`
+	Beads        []BdBead   `json:"beads"`
+	Calls        []ShimCall `json:"calls"`
 }
 
 func (st *BdState) find(id string) *BdBead {
@@ -421,7 +425,7 @@ func bdShim(s *shimIO) int {
 		if len(s.args) == 0 {
 			return s.unsupported()
 		}
-		flags, pos := splitArgv(s.args[1:], "status", "reason", "limit", "format", "closed-after", "title", "type", "priority")
+		flags, pos := splitArgv(s.args[1:], "status", "reason", "limit", "format", "closed-after", "title", "type", "priority", "actor")
 		switch s.args[0] {
 		case "ready":
 			out := []BdBead{}
@@ -455,10 +459,14 @@ func bdShim(s *shimIO) int {
 			if len(pos) == 0 {
 				return s.unsupported()
 			}
+			actor := cmp.Or(flags["actor"], os.Getenv("BEADS_ACTOR"), st.Actor)
 			for _, id := range pos {
 				b := st.find(id)
 				if b == nil {
 					return s.fail("no issue found matching %q", id)
+				}
+				if st.EnforceActor && b.Assignee != "" && b.Assignee != actor {
+					return s.fail("cannot close %s: assignee is %q, actor is %q; reclaim or use --force to override", id, b.Assignee, actor)
 				}
 				b.Status = beads.StatusClosed
 				b.ClosedAt = "2026-01-01T00:00:00Z"

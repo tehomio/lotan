@@ -4,7 +4,6 @@
   "repo_root": "/srv/alpha",
   "enabled": true,
   "active": true,
-  "state_file": "~/.lotan/supervisor/alerts-state.json",
   "poll_interval_seconds": 300,
   "lookback_hours": 24,
   "drain_mode": "auto",
@@ -19,7 +18,7 @@
         "alerts*"
       ],
       "exclude_channels": [],
-      "target_repo": "/srv/alpha",
+      "target_repo": "tehomio/alpha",
       "channel_repos": {},
       "drain_mode": "auto",
       "max_drain_priority": 2,

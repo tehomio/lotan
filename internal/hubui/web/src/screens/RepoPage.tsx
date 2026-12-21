@@ -3,10 +3,10 @@
 // tabs with count badges.
 import { Network, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { api, errorText } from "../api";
+import { api } from "../api";
 import { isLive, repoLabel, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
-import { Ago, Button, cx, ErrorText, useAction } from "../ui";
+import { Ago, Button, cx, ErrorText, LoadError, useAction, useLoad } from "../ui";
 import { ForgetClient, hubRepoAnchor } from "./Overview";
 import { ActiveWork } from "./ActiveWork";
 import { Backlog } from "./Backlog";
@@ -35,37 +35,38 @@ export type RepoTab = (typeof REPO_TABS)[number][0];
  * shown as the action's error.
  */
 export function ReleaseTrainPanel({ hubRepoId }: { hubRepoId: string }) {
-  const { connected, releaseTrainVersion, approvalsVersion } = useHub();
+  const { connected, releaseTrainVersion, approvalsVersion, reconnectVersion } = useHub();
   const [train, setTrain] = useState<ReleaseTrainView | null>(null);
   const [pending, setPending] = useState<ServerApproval[]>([]);
-  const [loadError, setLoadError] = useState("");
   const [reason, setReason] = useState("");
   const { busy, error, run } = useAction();
-  const latest = useRef(0);
   const headingId = useId();
-  const load = useCallback(async () => {
-    const id = ++latest.current;
-    try {
-      const [rt, approvals] = await Promise.all([
-        api.releaseTrain(hubRepoId),
-        api.approvals({ hubRepoId, status: "pending", kind: "release-train" }),
-      ]);
-      if (id !== latest.current) return;
-      setTrain(rt);
-      setPending(approvals.approvals ?? []);
-      setLoadError("");
-    } catch (err) {
-      if (id === latest.current) setLoadError(errorText(err));
-    }
-  }, [hubRepoId]);
+  // A newer load (event, Retry, repo change) or unmounting aborts the one in flight.
+  const { error: loadError, loading, reload } = useLoad(
+    useCallback(
+      async (signal: AbortSignal) => {
+        const [rt, approvals] = await Promise.all([
+          api.releaseTrain(hubRepoId, signal),
+          api.approvals({ hubRepoId, status: "pending", kind: "release-train" }, signal),
+        ]);
+        setTrain(rt);
+        setPending(approvals.approvals ?? []);
+      },
+      [hubRepoId],
+    ),
+  );
   useEffect(() => {
-    void load();
-    return () => {
-      latest.current++; // ignore responses that land after a refresh, a repo change or unmount
-    };
-  }, [load, releaseTrainVersion, approvalsVersion]);
+    void reload();
+  }, [reload, releaseTrainVersion, approvalsVersion, reconnectVersion]);
+  const retry = () => void reload();
 
-  if (!train) return loadError ? <ErrorText error={`Release train: ${loadError}`} /> : null;
+  if (!train) {
+    return loadError ? (
+      <section aria-label="Release train" className="mb-4 rounded-lg border border-line bg-panel p-4 text-sm">
+        <LoadError error={`Release train: ${loadError}`} what="release train" onRetry={retry} busy={loading} />
+      </section>
+    ) : null;
+  }
   const patchOnly = train.mode === "patch-only";
   const prompt = patchOnly && (pending.length > 0 || train.promptApprovalId !== "");
   const setHolds = (req: ReleaseTrainHoldsRequest) =>
@@ -75,7 +76,7 @@ export function ReleaseTrainPanel({ hubRepoId }: { hubRepoId: string }) {
   const openWindow = () =>
     void run(async () => {
       setTrain(await api.openReleaseTrain(hubRepoId, reason.trim()));
-      await load();
+      await reload();
     });
   return (
     <section aria-labelledby={headingId} className="mb-4 rounded-lg border border-line bg-panel p-4">
@@ -171,7 +172,8 @@ export function ReleaseTrainPanel({ hubRepoId }: { hubRepoId: string }) {
         </p>
       )}
       {train.prsError && <p className="m-0 mt-1.5 text-xs text-muted">Pull requests unavailable: {train.prsError}</p>}
-      <ErrorText error={error || loadError} />
+      <ErrorText error={error} />
+      <LoadError error={loadError} what="release train" onRetry={retry} busy={loading} className="mt-2" />
     </section>
   );
 }

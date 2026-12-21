@@ -395,3 +395,162 @@ func TestDirectForgesBindsClientToRequestedRepo(t *testing.T) {
 		t.Fatalf("Forge called for unknown repo: recorded %q", recorded)
 	}
 }
+
+func TestApprovalsOnChangeFiresOnMutations(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	var notified []string
+	approvals := &hubsupervisor.Approvals{
+		Store:    st,
+		OnChange: func(id string) { notified = append(notified, id) },
+	}
+	card := supervisorflows.DeployCard{ID: "deploy-c1", Repo: repoID, Summary: "Deploy API"}
+	if err := approvals.Publish(ctx, card); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate publish is a no-op and must not fire OnChange again.
+	if err := approvals.Publish(ctx, card); err != nil {
+		t.Fatal(err)
+	}
+	if err := approvals.Withdraw(ctx, card.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := approvals.Publish(ctx, card); err != nil {
+		t.Fatal(err)
+	}
+	if err := approvals.Resolve(ctx, card.ID, supervisorflows.DeployApproved, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{repoID, repoID, repoID, repoID}
+	if !slices.Equal(notified, want) {
+		t.Fatalf("OnChange notifications = %v, want %v", notified, want)
+	}
+}
+
+func TestQueueApprovalDecidedRunsAsyncInHostRun(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st := newStore(t)
+	cfg := config.DefaultSupervisor()
+	cfg.Deploy.Enabled, cfg.Deploy.RequireApproval = true, true
+	approvals := &hubsupervisor.Approvals{Store: st}
+	ran := make(chan struct{}, 1)
+	runner := &fakeRunner{onRun: ran}
+	tracker := &fakeBeads{}
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.DeployFlow{
+			Source: &supervisorflows.FakeDeploySource{List: []supervisorflows.DeployBead{
+				{ClientID: repoID, Repo: repoID, Bead: "d1", Title: "Deploy API", Unblocked: true},
+			}},
+			Approvals: approvals,
+		}},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Sink:     &fakeSink{},
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"k8s": {Command: []string{"/usr/bin/deploy"}, RequireApproval: true}},
+				Runner:   runner,
+			},
+			Approvals: approvals,
+			Trains:    st,
+			Adapter:   func(string, string) string { return "k8s" },
+			Beads:     func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil },
+		},
+		Tick: time.Hour,
+	})
+	if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	cards, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{Kind: "deploy", Status: hubstore.ApprovalPending})
+	if err != nil || len(cards) != 1 {
+		t.Fatalf("pending cards = %v, %v; want 1", cards, err)
+	}
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: cards[0].ApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: "alice", Now: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.Run(ctx)
+	}()
+
+	// Non-deploy approvals are ignored; deploy approval executes asynchronously.
+	h.QueueApprovalDecided(hubstore.Approval{Kind: "release-train", HubRepoID: repoID})
+	h.QueueApprovalDecided(cards[0])
+
+	select {
+	case <-ran:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for queued deploy approval to execute")
+	}
+	cancel()
+	<-done
+
+	if runner.count() != 1 || !slices.Equal(tracker.closedList(), []string{"d1"}) {
+		t.Fatalf("runner=%d closed=%v, want 1 run and [d1]", runner.count(), tracker.closedList())
+	}
+}
+
+func TestIngestAlertWebhookNormalizesAndRoutes(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	cfg := config.DefaultSupervisor()
+	cfg.Alerts.Enabled = true
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	sink := &attachableSink{}
+	webhooks := &hubsupervisor.WebhookRegistry{
+		Repos: st,
+		Webhooks: map[string]hubsupervisor.WebhookConfig{
+			"grafana": {
+				Source: config.AlertSource{
+					Enabled:    true,
+					Provider:   "custom",
+					TargetRepo: repoID,
+				},
+				SecretEnv: "TEST_GRAFANA_SECRET",
+			},
+		},
+	}
+	af := &supervisorflows.AlertsFlow{
+		StateStore: &hubsupervisor.HubAlertsStateStore{Store: st},
+	}
+	h := newHost(t, hubsupervisor.Options{
+		Config:   cfg,
+		Flows:    []supervisorflows.Flow{af},
+		Webhooks: webhooks,
+		Sink:     sink,
+		Now:      func() time.Time { return now },
+	})
+
+	res, err := h.IngestAlertWebhook(ctx, "grafana", []supervisorflows.AlertsFeedMessage{{
+		ID:          "wh:d1:0",
+		ChannelName: "grafana",
+		Timestamp:   now.Format(time.RFC3339),
+		Title:       "VaultPermissionDeniedBurst",
+		Body:        "FIRING VaultPermissionDeniedBurst",
+		Fingerprint: "fp-vault-1",
+		State:       "firing",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Received != 1 || res.Processed != 1 || len(res.Wakes) != 1 {
+		t.Fatalf("ingest result = %+v, want received=1 processed=1 wakes=1", res)
+	}
+	if res.Wakes[0].Flow != supervisorflows.AlertsFlowName || res.Wakes[0].Kind != supervisorflows.AlertsWakeNewAlert {
+		t.Fatalf("wake = %+v, want normalized alerts/new-alert", res.Wakes[0])
+	}
+	// Undelivered while no supervisor attached, then replayed on connect.
+	if got := h.Undelivered(); len(got) != 1 || got[0].GetFlow() != supervisorflows.AlertsFlowName {
+		t.Fatalf("undelivered = %v, want 1 alerts wake", got)
+	}
+	sink.attach()
+	if n := h.Replay(ctx); n != 1 {
+		t.Fatalf("Replay = %d, want 1", n)
+	}
+}

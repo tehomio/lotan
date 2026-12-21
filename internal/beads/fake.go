@@ -225,6 +225,24 @@ func (f *Fake) Show(id string) (Record, error) {
 		record = cloneRecord(r)
 	}
 	record.Status = f.statusOf(id)
+	if blockers := f.BlockersByBead[id]; len(blockers) > 0 {
+		existing := make(map[string]struct{}, len(record.Dependencies))
+		for _, dep := range record.Dependencies {
+			if strings.EqualFold(dep.DependencyType, BlockingDependency) {
+				existing[dep.ID] = struct{}{}
+			}
+		}
+		for _, b := range blockers {
+			if _, ok := existing[b]; ok {
+				continue
+			}
+			record.Dependencies = append(record.Dependencies, Dependency{
+				ID:             b,
+				DependencyType: BlockingDependency,
+				Status:         StatusOpen,
+			})
+		}
+	}
 	return record, nil
 }
 
