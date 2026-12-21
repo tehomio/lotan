@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: `lotan activate --user` merges user-scope Pi subagent bindings
-`lotan activate --user` SHALL take no `<profile>` arg (exiting `2` if given) and merge only `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}` into `$PI_CODING_AGENT_DIR/settings.json` from user-scope tiers (no repo reads). It SHALL preserve existing keys, omit `defaultProvider`/`defaultModel`/`modelScope`, enforce tier floors, refuse symlinks/corrupt JSON, write atomically, and emit `lotan.activate.user/v1` for `--json`.
+`lotan [--json] activate --user [--json]` SHALL take no `<profile>` arg (exit `2`) and merge only `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}` into `$PI_CODING_AGENT_DIR/settings.json` from user tiers (no repo reads). It SHALL preserve existing keys, omit `defaultProvider`/`defaultModel`/`modelScope`, enforce tier floors, refuse symlinks/corrupt JSON, write atomically, emit `lotan.activate.user/v1` for `--json`, and refuse `--json` on `activate <profile>` (exit `2`).
 
 #### Scenario: `lotan activate --user` merges subagent bindings while preserving user settings
 - **WHEN** `$PI_CODING_AGENT_DIR/settings.json` contains custom `defaultProvider`, `defaultModel`, `packages`, and `extensions`, and the operator runs `lotan activate --user --json`
@@ -25,7 +25,7 @@ Whenever fallback is active or forced (`active || forced`) and `effective` is `f
 - **THEN** the command exits `0` and emits `effective: false` with `effective_reason: "agy-unavailable"`
 
 ### Requirement: Offline `lotan tiers resolve` CLI resolver
-The CLI SHALL provide an offline, read-only `lotan [--repo TARGET] [--json] tiers resolve [--agy] [--family F] [--provider P] [--user] <persona>` subcommand backed by `internal/tiers`. It SHALL exit `2` on invalid usage, resolve split `(CoreRoot, RepoRoot)` worktrees without `.lotan/`, ignore checkout `.agents/` under `LOTAN_STEALTH=1`, `[repo] mode = "stealth"`, or `--user`, enforce persona tier floors, exit `1` on lookup or validation errors, and emit `lotan.tiers.resolve/v1` under `--json`.
+The CLI SHALL provide offline, read-only `lotan [--repo TARGET] [--json] tiers resolve [--agy] [--family F] [--provider P] [--user] [--json] <persona>` backed by `internal/tiers`. It SHALL exit `2` on invalid usage, resolve split `(CoreRoot, RepoRoot)` worktrees without `.lotan/`, skip checkout `.agents/` under `LOTAN_STEALTH=1`, `[repo] mode = "stealth"`, or `--user`, enforce tier floors, exit `1` on lookup/validation errors, and emit `lotan.tiers.resolve/v1` for `--json`.
 
 #### Scenario: Consumer worktree without `.lotan/` resolves `agy` binding from primary checkout plus worktree overrides
 - **WHEN** `lotan tiers resolve --agy mid-engineer --json` runs inside a linked git worktree that lacks `.lotan/` but contains a branch-local `.agents/agy-tiers.toml` override while the primary checkout holds `.lotan/adapters/`

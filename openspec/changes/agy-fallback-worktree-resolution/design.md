@@ -102,17 +102,21 @@ func RenderUserPiAgents(entries []archive.Entry) ([]archive.Entry, error)
   Read `{{source}}`{{source_fallback}} now and follow it exactly.{{context_brief}}
   ```
   In `addAgy` (`internal/adapters/render.go:397-436`), set `source_fallback` to `" (or \`~/.lotan/personas/" + name + ".md\` if \`.lotan/\` is absent in a worktree)"` when `strings.HasPrefix(source, lotanCore+"/personas/")` (empty for overlays and `lotan-research`). Because `pointerLine` (`^Read .* now and follow it exactly\.\n\n?`) still matches, `composeAgy` strips it cleanly; in `absolutePointers` (`internal/adapters/overlay.go:114-125`, stealth mode), strip the ` (or \`~/.lotan/... worktree)` suffix when rewriting `.lotan/` to `<coreRoot>/.lotan/` so stealth pointers remain clean absolute paths. Synthetic test templates omitting `{{source_fallback}}` continue to work because `renderTemplate` (`internal/adapters/yaml.go:57-69`) ignores unused mapping keys.
-- **User-scope install & verify wiring (`internal/install/scope.go`, `internal/install/verify.go`):**
+- **User-scope install, destinations & verify wiring (`internal/install/scope.go`, `internal/install/harness.go`, `internal/install/verify.go`):**
   - `expectedEntries(ScopeUser)` appends `adapters.RenderUserGeminiAgents(es)` and `adapters.RenderUserPiAgents(es)` alongside `RenderUserSkills` and `RenderUserGeminiSupervisorSkills`.
   - Both prefixes lie under `.lotan/harness/{gemini,pi}/`, so `IsHarnessPath` is `true` (owned unconditionally by user scope, created with `0700` dirs via `O_NOFOLLOW`, never counted toward `Installed`, never touched by `ScopeRepo`).
+  - `Target.HarnessDestinations()` (`internal/install/harness.go:186-198`): when `t.Scope == ScopeUser && t.Harness.Pi != ""`, append `HarnessDestination{Root: adapters.UserPiAgentsRoot, Path: t.Path(adapters.UserPiAgentsRoot)}` (deduplicated before sorting) so `lotan init --user` plans, reports, and `--json` `harness` arrays explicitly name `.lotan/harness/pi/agents/lotan -> $PI_CODING_AGENT_DIR/agents/lotan` alongside `.lotan/harness/gemini/plugins/lotan` (which already covers its `agents/` subtree) and `.lotan/harness/pi/extensions/lotan`. Update `internal/install/gemini_test.go` (`len(dests) == 3`, sorted).
   - `verifyWith` (`internal/install/verify.go:154-162`): `.lotan/harness/gemini/plugins/lotan` is already in `archive.Roots` (so `unexpectedUnder` already audits `~/.gemini/config/plugins/lotan/agents/`). Because `.lotan/harness/pi/agents/lotan` is dynamically rendered (not a checked-in payload root), add `unexpectedUnder(t, adapters.UserPiAgentsRoot, expected, &tracking)` when `t.Scope == ScopeUser`, auditing `$PI_CODING_AGENT_DIR/agents/lotan/` exclusively without ever reading sibling `$PI_CODING_AGENT_DIR/agents/*.md`.
-- **Legacy `.lotan/agy-agents/` detection & clean retirement (`internal/install/verify_adapters.go`, `internal/install/legacy_agy.go`, `internal/install/reconcile.go`, `internal/install/overlay_formulas.go`):**
+- **Legacy `.lotan/agy-agents/` detection & clean retirement (`internal/install/verify_adapters.go`, `internal/install/legacy_agy.go`, `internal/install/reconcile.go`, `internal/install/overlay_formulas.go`, `internal/update/publish.go`):**
   - In `obsoleteAdapters` (`internal/install/verify_adapters.go:34-41`, `ScopeRepo`): append retired pattern `".lotan/agy-agents/agy-{name}.md"` (deduplicated) so `lotan verify` reports leftover marker-bearing `.lotan/agy-agents/agy-*.md` as `Unexpected` (never judging unmarked files or symlinks).
-  - Add `retireLegacyAgyAgents(t Target, before Report, replacements map[string]archive.Entry, rep *ReconcileReport) error` in `internal/install/legacy_agy.go` (called from `finishReconcile` in `reconcile.go` and from `reconcileLocal` in `overlay_formulas.go`, `ScopeRepo` only):
-    - For each `Unexpected` asset in `before.Assets` matching `.lotan/agy-agents/agy-<name>.md` whose replacement `.agents/agy-agents/agy-<name>.md` exists in `replacements` and `Matches` on disk:
-    - Walks `.lotan/agy-agents` with `walkNoFollow`, opens the leaf with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`, verifies regular file + `adapters.HasGeneratedMarker` + pinned `(Dev, Ino, Ctim)` before `unix.Unlinkat` (mirroring `legacy_personas.go`), appends the path to `rep.Removed`, removes it from `rep.Unexpected`, and best-effort removes `.lotan/agy-agents` with `unix.Unlinkat(..., unix.AT_REMOVEDIR)` when empty.
+  - Add `retireLegacyAgyAgents(t Target, before Report, replacements map[string]archive.Entry, allow func(string) bool, rep *ReconcileReport) error` in `internal/install/legacy_agy.go`:
+    - Iterates `Unexpected` assets in `before.Assets` matching `.lotan/agy-agents/agy-<name>.md` whose replacement `.agents/agy-agents/agy-<name>.md` exists in `replacements` and `Matches` on disk. When `allow != nil`, skips any path where `!allow(a.Path)`.
+    - Walks `.lotan/agy-agents` with `walkNoFollow`, opens the leaf with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`, verifies regular file + `adapters.HasGeneratedMarker` + pinned `(Dev, Ino, Ctim)` before `unix.Unlinkat` (mirroring `legacy_personas.go`), appends the path to `rep.Retired` (NOT `rep.Removed`, which `init_cmd.go:385-387` reserves for `"removed retired overlay formula:"`, whereas `init_cmd.go:391-393` renders `rep.Retired` as `"retired     " + p`), removes every retired path from `rep.Unexpected` directly inside `retireLegacyAgyAgents` (working identically for both `fresh == true` and `fresh == false` in `reconcile.go:271-277`), sorts `rep.Retired`, and best-effort removes `.lotan/agy-agents` with `unix.Unlinkat(..., unix.AT_REMOVEDIR)` when empty.
+    - Called with `allow = nil` from `finishReconcile` (`reconcile.go`, covering `Install`, `Reconcile`, and the detached temp worktree in `PublishRepoAssets` where `stage` already runs `git rm --cached --ignore-unmatch` on `rep.Retired`), and called with `allow = local` (guarded on `local != nil`) from `reconcileLocal` (`overlay_formulas.go`) so `ReconcileLocal` NEVER unlinks git-tracked `.lotan/agy-agents/` files in a primary checkout.
     - Leaves unmarked user files untouched and never blocks reconciliation (unlike `.pi/agents/`, `.lotan/agy-agents/` does not shadow `.agents/agy-agents/`).
-    - Because `PublishRepoAssets` (`internal/update/publish.go:192,431`) already stages `git rm --cached --ignore-unmatch` for `rep.Removed` and calls `reconcileLocal` for gitignored `.lotan/`, both tracked repos and split-install consumer repos upgrade cleanly to `lotan verify` exit `0`.
+  - In `internal/update/publish.go`:
+    - In `publisher.reconcileLocal` (`publish.go:247-266`): include corresponding legacy `.lotan/agy-agents/agy-<name>.md` paths (derived from `.agents/agy-agents/agy-<name>.md` entries) in the `p.ignored(t.Root, paths)` query. Because `git check-ignore` never matches git-tracked paths, `local(path)` returns `true` exclusively for gitignored/untracked legacy `.lotan/agy-agents/agy-*.md` (enabling split-install consumer repos like `zaphon`/`tevel` to retire them in place without ever touching tracked files).
+    - In `mergeReports` (`publish.go:342-352`): fold `local.Retired` into `out.Retired` (`out.Retired = append(slices.Clone(published.Retired), local.Retired...)`; `sort.Strings(out.Retired)`).
 - **Persona linter & adaptercheck (`internal/personalint/lint.go`, `internal/personalint/owned.go`, `internal/adaptercheck/main.go`):**
   - `internal/personalint/lint.go:108-115` (`ownedTarget`): add `{".agents/agy-agents/", "agy-"}` ahead of `{".lotan/agy-agents/", "agy-"}`.
   - `internal/personalint/owned.go:286` (`lintRendered`): accept either `` bytes.Contains(data, []byte("`"+source+"`")) `` OR `overlay.HasCompositionMarker(data)` so composed `append`/`override` persona adapters (Pi and Agy) pass `lotan persona lint`.
@@ -158,20 +162,22 @@ func ActivateUser(opts UserOptions) (UserResult, error)
 - Creates `<PiDir>` without following symlinks (`fspath.OpenChildDir` walk from `/` with mode `0700`, refusing symlinks or missing home) and writes atomically via `fspath.WriteFileAt` preserving existing mode (`&^ 0o022`) or `0600` for a new file.
 
 #### 3.3 CLI Wiring (`internal/cli/activate_cmd.go`)
-- Add `--user` boolean flag (reusing `addScopeFlag(fs)`).
-- Usage:
-  - `lotan activate <profile>` (repo scope, unchanged; requires exactly 1 positional `<profile>`).
-  - `lotan activate --user` (user scope; refuses any positional argument with exit `2`; supports global `--json` emitting `{"schema":"lotan.activate.user/v1","settings":...,"changed":...}` or one-line stdout `activated user settings: wrote <path>` / `user settings already current: <path>`).
+- Add `--user` boolean flag (reusing `addScopeFlag(fs)`) AND declare `asJSON := opts.json; fs.BoolVar(&asJSON, "json", opts.json, "print the JSON document")` on the subcommand flag set (matching `fallback_cmd.go:137-140`, required because `newGlobalFlags` sets `SetInterspersed(false)` so `--json` after `activate` would otherwise exit `2`).
+- Grammar: `lotan [--json] activate [--user] [--json] [profile]`.
+- Behavior:
+  - `lotan activate <profile>` (repo scope, unchanged; requires exactly 1 positional `<profile>`; refuses `--json` when `!userScope` with exit `2` and `--json applies to \`activate --user\` only`).
+  - `lotan activate --user [--json]` (user scope; refuses any positional argument with exit `2`; supports `--json` before or after `activate`, emitting `{"schema":"lotan.activate.user/v1","settings":...,"changed":...}` or one-line stdout `activated user settings: wrote <path>` / `user settings already current: <path>`).
 
 ---
 
 ### 4. Go Single-Source-of-Truth Tier Resolver: `lotan tiers resolve` (`internal/cli/tiers_cmd.go`, `.lotan/scripts/antigravity_delegate/launch.mjs`)
 
-#### 4.1 CLI Contract (`internal/cli/tiers_cmd.go`, `dispatch.go`, `argv.go`)
-- Register `tiersSubcommand = "tiers"` in `commandHandlers`, `offlineCommands` (`true` — zero telemetry startup cost on every subagent spawn!), `argv.go` `usage()`, and `internal/itaudit/manifests.go`.
+#### 4.1 CLI Contract (`internal/cli/tiers_cmd.go`, `dispatch.go`, `argv.go`, `admission_cmd.go`)
+- Register `tiersSubcommand = "tiers"` in `commandHandlers`, `offlineCommands` (`true` — zero telemetry startup cost on every subagent spawn!), `argv.go` `usage()`, `admission_cmd.go` `admissionRootUsage` `{...}` choice list (pinned 1-to-1 by `TestAdmissionRootUsageListsEverySubcommand` in `internal/cli/program_name_test.go:46-66`), and `internal/itaudit/manifests.go`.
+- Declare `asJSON := opts.json; fs.BoolVar(&asJSON, "json", opts.json, "print the JSON document")` on `tiers resolve`'s flag set (matching `fallback_cmd.go:137-140`) so `--json` works both before `tiers` and after `tiers resolve` despite `SetInterspersed(false)`.
 - Grammar:
   ```text
-  lotan [--repo TARGET] [--json] tiers resolve [--agy] [--family FAMILY] [--provider PROVIDER] [--user] <persona>
+  lotan [--repo TARGET] [--json] tiers resolve [--agy] [--family FAMILY] [--provider PROVIDER] [--user] [--json] <persona>
   ```
 - Validation (exit `2` on usage error):
   - Unknown verb or missing/extra positional arguments.
@@ -226,6 +232,7 @@ All changes live in `.lotan/harness/lotan/src/reviewer-routing.ts` (and `.lotan/
 1. **Canonical + dynamic overlay persona sets:**
    - Update `DELEGABLE_BUILD_PERSONAS` to all 12 canonical non-orchestrator author personas: adding `"architecture-documenter"`, `"ux-designer"`, `"video-producer"`.
    - Add `readOverlayPersonaRoles(cwd, env, home)`: reads `~/.lotan/overlay/overlay.toml` and (only when `env.LOTAN_STEALTH !== "1"`) `<cwd>/.agents/overlay/overlay.toml` (bounded <= 64 KiB, regular files, non-throwing). Parses `[personas.<name>]` tables, keeping `add`-mode entries (default when `mode` omitted) with valid `^[a-z0-9][a-z0-9-]*$` names excluding `"build-orchestrator"` and `"lotan-research"`. Adds `role = "review"` entries to the session's `reviewSet` and `role = "author"` entries to `buildSet`.
+   - In `fallbackRoute` (`reviewer-routing.ts:580`), replace static `BUILD_SET.has(t.persona)` with the per-session dynamic `buildSet.has(t.persona)` so `add`-mode overlay `author` personas take the build branch instead of falling through to the review branch.
 2. **Three-tier fallback (`cwd` → stealth → user scope):**
    - Add `home?: () => string` to `ReviewerRoutingDeps` (defaulting to `os.homedir`) so unit tests never read the host's real `~/.gemini` or `~/.pi`.
    - `piAgentDir(env, home)`: returns `env.PI_CODING_AGENT_DIR` when non-empty & absolute, else `join(home, ".pi", "agent")`.
@@ -302,7 +309,12 @@ All changes live in `.lotan/harness/lotan/src/reviewer-routing.ts` (and `.lotan/
     1. Run `lotan fallback status --json` from `$HOME` (outside any git repo) while the latch is active and assert `active: true`, `effective: false`, `effective_reason: "outside-repo-unconfigured"`; and inside the repo without `agy` on `PATH` assert `effective_reason: "agy-unavailable"`.
     2. Create a linked git worktree without `.lotan/` carrying a worktree-local `.agents/agy-tiers.toml` override and `.agents/overlay/` persona, run `lotan tiers resolve --agy <persona> --json` inside that worktree, and assert it resolves core defaults from the primary checkout layered with the worktree overrides; repeat with `LOTAN_STEALTH=1` and assert checkout `.agents/*` are ignored.
     3. Run `lotan init --user --yes` and `lotan activate --user` against a pre-populated `$PI_CODING_AGENT_DIR/settings.json` (carrying custom `defaultProvider`, `packages`, and a user-owned `$PI_CODING_AGENT_DIR/agents/custom.md`), and assert `~/.gemini/config/plugins/lotan/agents/agy-mid-engineer.md` and `$PI_CODING_AGENT_DIR/agents/lotan/mid-engineer.md` exist with inlined bodies, user keys and `custom.md` are preserved, `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}` are merged without `modelScope`, and `lotan verify --user` exits `0`.
-  - Update `IT-THR-02` `SpecRefs` to bind the modified `lotan/harness`, `lotan/cli`, `lotan/payload`, and `lotan/tiers` requirements so `go:it:audit -diff-base` passes with zero `spec-drift`.
+  - Update `IT-THR-02` `SpecRefs` to cite ONLY existing canonical headings (in addition to its existing two refs) so `internal/itaudit/specs.go:108-183` resolves every ref cleanly against live canonical `openspec/specs/` and `go:it:audit -diff-base` passes with zero `spec-drift` (never reference unarchived `ADDED` delta headings until OpenSpec archive promotes them):
+    - `openspec/specs/lotan/harness/spec.md#Dynamic N-provider cross-family reviewer routing`
+    - `openspec/specs/lotan/harness/spec.md#Fallback subagent delegation via antigravity_delegate`
+    - `openspec/specs/lotan/payload/spec.md#Three-layer overlays with opt-in \`append\` and \`override\` modes`
+    - `openspec/specs/lotan/tiers/spec.md#Bindings resolve per persona and provider`
+    - `openspec/specs/lotan/cli/spec.md#Fallback management subcommand`
 - **Update** `internal/itaudit/manifests.go`: register top-level command `"tiers"` (covered by `"it:IT-THR-02"`) and upgrade `"activate"` coverage to `"it:IT-THR-02"`.
 - **Add:** none (extending `IT-THR-02` protects every modified cross-process seam without inflating the Tier-1 scenario count).
 - **Retire:** none.
