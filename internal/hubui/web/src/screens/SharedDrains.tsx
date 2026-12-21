@@ -1,0 +1,296 @@
+// A hub repository's shared drains: the row (progress, closeout stage, no-auto
+// Allow, Remove), the Add drain and manual Allow forms, and the GET
+// /api/v1/repos/{id}/drains load that re-fetches on drains/leases events and
+// on a reconnect. The Overview's shared-repository panels and a worker-mode
+// repository's Closed & drains tab both render them.
+import { Check, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { api } from "../api";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { useHub } from "../hub";
+import { Button, cx, ErrorText, useAction, useLoad } from "../ui";
+import type { HubDrainEntry } from "../types";
+
+export type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
+
+const PILL_TONES: Record<Tone, string> = {
+  ok: "border-ok/35 bg-ok-tint text-ok",
+  warn: "border-warn/35 bg-warn-tint text-warn",
+  danger: "border-danger/40 bg-danger-tint text-danger",
+  neutral: "border-line bg-neutral-tint text-muted",
+  accent: "border-accent/35 bg-accent-tint text-accent",
+};
+
+export function Pill({ tone, children, title }: { tone: Tone; children: ReactNode; title?: string }) {
+  return (
+    <span
+      title={title}
+      className={cx(
+        "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-semibold whitespace-nowrap",
+        PILL_TONES[tone],
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+const INPUT =
+  "h-8 min-w-0 flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60";
+
+/** A shared drain still in play: unfinished, closing out, or unknown (tracker unreadable). */
+export const isHubDrainActive = (d: HubDrainEntry) =>
+  !d.progress ? true : !d.progress.done || Boolean(d.closeout || d.progress.closeout);
+
+/** The active shared drains of one hub repository, as a count. */
+export const activeHubDrains = (drains: readonly HubDrainEntry[]) => drains.filter(isHubDrainActive).length;
+
+/**
+ * One hub repository's shared drains (GET /api/v1/repos/{id}/drains), re-fetched
+ * on every drains or leases event and on a reconnect. drains stays null until
+ * the first load lands; an empty hubRepoId loads nothing.
+ */
+export function useHubDrains(hubRepoId: string) {
+  const { sharedVersion, reconnectVersion } = useHub();
+  const [drains, setDrains] = useState<HubDrainEntry[] | null>(null);
+  // A newer load (event, Retry, action) or unmounting aborts the one in flight.
+  const { error, loading, reload } = useLoad(
+    useCallback(
+      async (signal: AbortSignal) => {
+        if (!hubRepoId) return;
+        const list = await api.hubDrains(hubRepoId, signal);
+        if (!signal.aborted) setDrains(list.drains ?? []);
+      },
+      [hubRepoId],
+    ),
+  );
+  useEffect(() => {
+    if (hubRepoId) void reload();
+  }, [hubRepoId, reload, sharedVersion, reconnectVersion]);
+  return { drains, error, loading, reload };
+}
+
+function Progress({ closed, total, label }: { closed: number; total: number; label: string }) {
+  const pct = total > 0 ? Math.min(100, Math.round((closed / total) * 100)) : 0;
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={total}
+        aria-valuenow={closed}
+        aria-valuetext={`${closed} of ${total} closed (${pct}%)`}
+        className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full border border-line-strong bg-inset"
+      >
+        <div className="h-full rounded-full bg-ok" style={{ width: `${pct}%` }} />
+      </div>
+      <span className="shrink-0 text-xs font-medium text-fg tabular-nums">{pct}%</span>
+      <span className="shrink-0 text-xs text-muted tabular-nums">
+        {closed}/{total}
+      </span>
+    </div>
+  );
+}
+
+/** One no-auto bead on a shared drain, with its one-click Allow. */
+function NoAutoChip({ repoId, bead, onAllowed }: { repoId: string; bead: string; onAllowed: () => void }) {
+  const { busy, error, run } = useAction();
+  return (
+    <li className="flex flex-col gap-1">
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-warn/40 bg-warn-tint py-0.5 pr-0.5 pl-2.5 text-[0.8125rem]">
+        <span className="font-mono text-fg">{bead}</span>
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-6 rounded-full px-2"
+          disabled={busy}
+          aria-busy={busy || undefined}
+          aria-label={`Allow ${bead}`}
+          onClick={() =>
+            void run(async () => {
+              await api.allowHubDrain(repoId, bead);
+              onAllowed();
+            })
+          }
+        >
+          <ShieldCheck aria-hidden="true" className="size-3.5" />
+          Allow
+        </Button>
+      </span>
+      <ErrorText error={error} />
+    </li>
+  );
+}
+
+/** One shared drain: progress, closeout stage, Remove and the no-auto beads waiting for an Allow. */
+export function SharedDrainRow({
+  drain,
+  onChanged,
+  inset = "px-3",
+}: {
+  drain: HubDrainEntry;
+  onChanged: () => void;
+  /** The row's horizontal padding, matching its container. */
+  inset?: "px-3" | "px-4";
+}) {
+  const p = drain.progress;
+  const allowed = drain.allowed ?? [];
+  const noAuto = (p?.noAuto ?? []).filter((b) => !allowed.includes(b));
+  const failed = drain.closeout?.stage === "release-failed";
+  return (
+    <li className={cx("flex flex-col gap-2 py-3", inset)}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="font-mono text-[0.8125rem] font-medium">{drain.beadId}</span>
+          <Pill tone="neutral">{drain.kind}</Pill>
+          {p?.title && <span className="min-w-0 truncate text-sm">{p.title}</span>}
+          {drain.closeout && (
+            <Pill tone={failed ? "danger" : "accent"}>
+              {failed && <TriangleAlert aria-hidden="true" className="size-3" />}
+              closeout: {drain.closeout.stage}
+            </Pill>
+          )}
+        </div>
+        <div className="ml-auto flex items-center gap-3 max-sm:w-full">
+          {p ? (
+            <div className="flex min-w-0 flex-1 items-center gap-3 sm:w-56 sm:flex-none">
+              <div className="min-w-0 flex-1">
+                <Progress closed={p.closed} total={p.total} label={`${drain.beadId} progress`} />
+              </div>
+              <span className="shrink-0 text-xs text-muted tabular-nums">{p.workable} workable</span>
+            </div>
+          ) : (
+            <span className="flex-1 text-xs text-muted">no tracker read</span>
+          )}
+          <ConfirmDialog
+            trigger={
+              <Button variant="ghost" size="sm" aria-label={`Remove drain ${drain.beadId}`} className="hover:text-danger">
+                Remove
+              </Button>
+            }
+            title={`Remove the drain on ${drain.beadId}?`}
+            description="The hub stops dispatching its beads; leases already running finish. Its no-auto allowances end with it."
+            confirmLabel="Remove drain"
+            onConfirm={async () => {
+              await api.removeHubDrain(drain.hubRepoId, drain.beadId);
+              onChanged();
+            }}
+          />
+        </div>
+      </div>
+      {(noAuto.length > 0 || allowed.length > 0) && (
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+          {noAuto.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-warn">No-auto, waiting for you:</span>
+              <ul aria-label={`No-auto beads in ${drain.beadId}`} className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+                {noAuto.map((b) => (
+                  <NoAutoChip key={b} repoId={drain.hubRepoId} bead={b} onAllowed={onChanged} />
+                ))}
+              </ul>
+            </div>
+          )}
+          {allowed.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+              <span>Allowed:</span>
+              {allowed.map((b) => (
+                <Pill key={b} tone="ok">
+                  <Check aria-hidden="true" className="size-3" />
+                  <span className="font-mono">{b}</span>
+                </Pill>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {drain.closeout?.detail && (
+        <p className={cx("m-0 text-xs", failed ? "text-danger" : "text-muted")}>{drain.closeout.detail}</p>
+      )}
+    </li>
+  );
+}
+
+function AddDrain({ hubRepoId, onAdded }: { hubRepoId: string; onAdded: () => void }) {
+  const [bead, setBead] = useState("");
+  const { busy, error, run } = useAction();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!bead.trim()) return;
+    void run(async () => {
+      await api.addHubDrain(hubRepoId, bead.trim());
+      setBead("");
+      onAdded();
+    });
+  };
+  return (
+    <form onSubmit={submit} className="flex min-w-0 flex-1 flex-col gap-1">
+      <div className="flex gap-2">
+        <input
+          value={bead}
+          onChange={(e) => setBead(e.target.value)}
+          placeholder="Epic or bead id"
+          aria-label={`Drain bead for ${hubRepoId}`}
+          className={INPUT}
+        />
+        <Button type="submit" variant="primary" disabled={busy || !bead.trim()}>
+          <Plus aria-hidden="true" className="size-3.5" />
+          Add drain
+        </Button>
+      </div>
+      <ErrorText error={error} />
+    </form>
+  );
+}
+
+/** Allows a no-auto bead by id when the tracker is unreadable and the list is unknown. */
+function ManualAllow({ hubRepoId, onAllowed }: { hubRepoId: string; onAllowed: () => void }) {
+  const [bead, setBead] = useState("");
+  const { busy, error, run } = useAction();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!bead.trim()) return;
+    void run(async () => {
+      await api.allowHubDrain(hubRepoId, bead.trim());
+      setBead("");
+      onAllowed();
+    });
+  };
+  return (
+    <form onSubmit={submit} className="flex min-w-0 flex-1 flex-col gap-1">
+      <div className="flex gap-2">
+        <input
+          value={bead}
+          onChange={(e) => setBead(e.target.value)}
+          placeholder="No-auto bead id"
+          aria-label={`No-auto bead to allow in ${hubRepoId}`}
+          className={INPUT}
+        />
+        <Button type="submit" variant="secondary" disabled={busy || !bead.trim()}>
+          <ShieldCheck aria-hidden="true" className="size-3.5" />
+          Allow bead
+        </Button>
+      </div>
+      <ErrorText error={error} />
+    </form>
+  );
+}
+
+/** Add drain, plus a by-id Allow when some drain's tracker read failed and its no-auto beads are unknown. */
+export function SharedDrainForms({
+  hubRepoId,
+  drains,
+  onChanged,
+}: {
+  hubRepoId: string;
+  drains: readonly HubDrainEntry[];
+  onChanged: () => void;
+}) {
+  const blind = drains.some((d) => !d.progress);
+  return (
+    <div className="flex flex-col gap-2 lg:flex-row">
+      <AddDrain hubRepoId={hubRepoId} onAdded={onChanged} />
+      {blind && <ManualAllow hubRepoId={hubRepoId} onAllowed={onChanged} />}
+    </div>
+  );
+}

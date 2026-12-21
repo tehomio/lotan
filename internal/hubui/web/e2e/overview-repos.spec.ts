@@ -566,6 +566,39 @@ test.describe("repository", () => {
     expect(sent["POST /api/v1/clients/c01/drain-add"]).toEqual([{ beadId: "tevel-epic9" }]);
   });
 
+  test("a worker's Closed & drains shows the hub's shared drains, counted on its tab badge and card", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    // The worker's local journal still lists a pre-worker drain; the hub's shared drains replace it.
+    const local = repoState();
+    local.board!.drains = [drainView({ id: "atlas-old1", title: "Pre-worker drain" })];
+    hub.states.w01 = local;
+    hub.on("POST", `${HUB_REPO_PATH}/drains/atlas-21/allow`, (req) => {
+      record(sent, req);
+      return { json: sharedDrains()[0] };
+    });
+    await page.goto("/repos/w01/drains");
+
+    const panel = page.getByRole("region", { name: /^Shared drains/ });
+    await expect(panel.getByRole("progressbar", { name: "atlas-e1 progress" })).toHaveAttribute("aria-valuetext", "7 of 12 closed (58%)");
+    await expect(panel.getByText("closeout: release-failed")).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Remove drain atlas-e2" })).toBeVisible();
+    await expect(panel.getByLabel(`Drain bead for ${HUB_REPO}`)).toBeVisible();
+    await expect(page.getByText("atlas-old1")).toHaveCount(0);
+    // atlas-e1 is in progress and atlas-e2 is closing out: both are active.
+    const nav = page.getByRole("navigation", { name: "Repository sections" });
+    await expect(nav.getByRole("link", { name: /Closed & drains/ })).toHaveText("Closed & drains2 active drains");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-worker-drains");
+    await snap(page, testInfo, "repo-worker-drains");
+
+    await panel.getByRole("button", { name: "Allow atlas-21" }).click();
+    await expect.poll(() => sent[`POST ${HUB_REPO_PATH}/drains/atlas-21/allow`]?.length ?? 0).toBe(1);
+
+    await page.goto("/");
+    const card = page.getByRole("article").filter({ has: page.getByRole("link", { name: `${HUB_REPO} (mac-studio)` }) });
+    await expect(card.getByText("Drains", { exact: true }).locator("xpath=following-sibling::dd")).toHaveText("2");
+  });
+
   test("Backlog lists epics, searches and drains a bead in one click", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     await page.goto("/repos/c01/backlog");
