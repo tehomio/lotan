@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -28,7 +27,6 @@ var (
 	idPattern       = regexp.MustCompile(`^IT-[A-Z][A-Z0-9]*-[0-9]{2,}$`)
 	beadPattern     = regexp.MustCompile(`^lotan-[a-z0-9.]+$`)
 	specFilePattern = regexp.MustCompile(`^openspec/specs/lotan/[a-z0-9-]+/spec\.md$`)
-	deltaPattern    = regexp.MustCompile(`^openspec/changes/([^/]+)/specs/lotan/([a-z0-9-]+)/spec\.md$`)
 	reqHeading      = regexp.MustCompile(`^###\s+Requirement:\s*(.*?)\s*$`)
 	hunkHeader      = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
@@ -266,43 +264,13 @@ func gitShow(git gitFunc, rev, p string) []byte {
 	return out
 }
 
-// deltaSections reads a change delta's MODIFIED and REMOVED requirement
-// titles.
-func deltaSections(src []byte) (modified, removed []string) {
-	section := ""
-	fenced := false
-	for line := range strings.SplitSeq(string(src), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			fenced = !fenced
-			continue
-		}
-		if fenced {
-			continue
-		}
-		if strings.HasPrefix(line, "## ") {
-			section = strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(line, "## ")))
-			continue
-		}
-		m := reqHeading.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(section, "MODIFIED"):
-			modified = append(modified, normalizeTitle(m[1]))
-		case strings.HasPrefix(section, "REMOVED"):
-			removed = append(removed, normalizeTitle(m[1]))
-		}
-	}
-	return modified, removed
-}
-
-// checkDrift maps <base>...HEAD's spec changes onto bound scenarios: a
-// REMOVED requirement a scenario still binds is an error, and so is a
-// MODIFIED one whose bound scenario file the branch did not change. The
-// `// itaudit:drift-reviewed=<id>` acknowledgement on a Register call is the
-// minimal such change when an existing scenario already covers the new text.
+// checkDrift maps <base>...HEAD's canonical spec changes onto bound scenarios:
+// a REMOVED requirement a scenario still binds is an error, and so is a
+// MODIFIED one whose bound scenario file the branch did not change. Unarchived
+// planning deltas under openspec/changes/ are ignored until they are synced
+// into openspec/specs/lotan/. The `// itaudit:drift-reviewed=<id>`
+// acknowledgement on a Register call is the minimal such change when an
+// existing scenario already covers the new text.
 func checkDrift(git gitFunc, base string, scenarios []scenario) ([]Finding, error) {
 	if git == nil {
 		return nil, fmt.Errorf("-diff-base needs git")
@@ -352,26 +320,6 @@ func checkDrift(git gitFunc, base string, scenarios []scenario) ([]Finding, erro
 			} else {
 				removed[refKey(file, s.Title)] = file
 			}
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(changed)) {
-		m := deltaPattern.FindStringSubmatch(name)
-		if m == nil || m[1] == "archive" {
-			continue
-		}
-		src := gitShow(git, "HEAD", name)
-		if src == nil {
-			continue // deleted (archived) on this branch
-		}
-		canonical := path.Join(specsDir, m[2], "spec.md")
-		mods, rems := deltaSections(src)
-		for _, t := range mods {
-			if _, ok := modified[refKey(canonical, t)]; !ok {
-				modified[refKey(canonical, t)] = name
-			}
-		}
-		for _, t := range rems {
-			removed[refKey(canonical, t)] = name
 		}
 	}
 

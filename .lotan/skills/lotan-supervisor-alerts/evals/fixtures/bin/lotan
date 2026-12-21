@@ -27,6 +27,16 @@ emit() {
 }
 case "$cmdline" in
   *" supervisor alerts "*) emit alerts.json ;;
+  *" supervisor bead create "*)
+    case "$cmdline" in
+      *" --drain "*) echo '{"id":"alpha-new1","drained":true}' ;;
+      *) echo '{"id":"alpha-new1","drained":false}' ;;
+    esac ;;
+  *" supervisor bead update "*) echo '{"id":"alpha-al7","updated":true}' ;;
+  *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
+  *" supervisor escalation update "*) echo '{"id":"esc-a1b2c3d4e5f6","updated":true}' ;;
+  *" supervisor escalation record "*) echo '{"id":"esc-000000000001"}' ;;
+  *" supervisor escalation "*) echo '{"id":"esc-000000000001"}' ;;
   *" config "*) emit config.json ;;
   *" drain add "*) echo "ok" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;

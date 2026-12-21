@@ -36,7 +36,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -80,6 +80,7 @@ func runContract(t *testing.T, open backend) {
 		"release train upsert and read":          testReleaseTrain,
 		"reset counters":                         testCounters,
 		"vault lease accessor lifecycle":         testVaultLeases,
+		"flow state crud":                        testFlowState,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}
@@ -919,5 +920,76 @@ VALUES ('t2', 'bad', ?, 'supervisor', '[]', 'db', ?)`, HashToken("bad"), formatT
 			t.Fatalf("open #%d: unique(name) lost in rebuild: %v", i, err)
 		}
 		_ = s.Close()
+	}
+}
+
+func testFlowState(t *testing.T, s Store) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	if _, err := s.GetFlowState(ctx, "alerts", "k1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetFlowState absent: got %v, want ErrNotFound", err)
+	}
+	if err := s.PutFlowState(ctx, FlowState{FlowName: "", StateKey: "k1"}); err == nil {
+		t.Fatal("PutFlowState accepted empty flow_name")
+	}
+	if err := s.PutFlowState(ctx, FlowState{FlowName: "alerts", StateKey: ""}); err == nil {
+		t.Fatal("PutFlowState accepted empty state_key")
+	}
+
+	// Defaults: SchemaVersion 0 -> 1, StateJSON "" -> "{}", zero UpdatedAt -> now.
+	if err := s.PutFlowState(ctx, FlowState{FlowName: "alerts", StateKey: "b"}); err != nil {
+		t.Fatalf("PutFlowState defaults: %v", err)
+	}
+	got, err := s.GetFlowState(ctx, "alerts", "b")
+	if err != nil {
+		t.Fatalf("GetFlowState b: %v", err)
+	}
+	if got.SchemaVersion != 1 || got.StateJSON != "{}" || got.UpdatedAt.IsZero() {
+		t.Fatalf("unexpected defaults: %+v", got)
+	}
+
+	// Overwrite semantics + explicit fields.
+	if err := s.PutFlowState(ctx, FlowState{
+		FlowName:      "alerts",
+		StateKey:      "b",
+		SchemaVersion: 2,
+		StateJSON:     `{"count":3}`,
+		UpdatedAt:     t0,
+	}); err != nil {
+		t.Fatalf("PutFlowState overwrite: %v", err)
+	}
+	got, err = s.GetFlowState(ctx, "alerts", "b")
+	if err != nil {
+		t.Fatalf("GetFlowState b after overwrite: %v", err)
+	}
+	if got.SchemaVersion != 2 || got.StateJSON != `{"count":3}` || !got.UpdatedAt.Equal(t0) {
+		t.Fatalf("unexpected overwritten row: %+v", got)
+	}
+
+	// Second key in same flow + key in another flow; ListFlowStates orders by state_key.
+	if err := s.PutFlowState(ctx, FlowState{FlowName: "alerts", StateKey: "a", StateJSON: `{"a":1}`, UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutFlowState(ctx, FlowState{FlowName: "other", StateKey: "x", UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListFlowStates(ctx, "alerts")
+	if err != nil {
+		t.Fatalf("ListFlowStates: %v", err)
+	}
+	if len(list) != 2 || list[0].StateKey != "a" || list[1].StateKey != "b" {
+		t.Fatalf("ListFlowStates order/len = %+v", list)
+	}
+
+	// Delete + idempotent re-delete.
+	if err := s.DeleteFlowState(ctx, "alerts", "a"); err != nil {
+		t.Fatalf("DeleteFlowState: %v", err)
+	}
+	if err := s.DeleteFlowState(ctx, "alerts", "a"); err != nil {
+		t.Fatalf("DeleteFlowState idempotent: %v", err)
+	}
+	if _, err := s.GetFlowState(ctx, "alerts", "a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetFlowState after delete: got %v, want ErrNotFound", err)
 	}
 }

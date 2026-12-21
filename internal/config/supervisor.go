@@ -165,19 +165,27 @@ type SupervisorRenovate struct {
 // SupervisorAlerts is [supervisor.alerts]: the alert-watch switch, its
 // cadence and the drain policy sources inherit.
 type SupervisorAlerts struct {
-	Enabled             bool                   `toml:"enabled"`
-	PollIntervalSeconds int                    `toml:"poll_interval_seconds"`
-	LookbackHours       int                    `toml:"lookback_hours"`
-	DrainMode           string                 `toml:"drain_mode"`
-	MaxDrainPriority    *int                   `toml:"max_drain_priority"`
-	Sources             map[string]AlertSource `toml:"sources"`
+	Enabled             bool   `toml:"enabled"`
+	PollIntervalSeconds int    `toml:"poll_interval_seconds"`
+	LookbackHours       int    `toml:"lookback_hours"`
+	DrainMode           string `toml:"drain_mode"`
+	MaxDrainPriority    *int   `toml:"max_drain_priority"`
+	// NoiseRewakeOccurrences is how many firings of an alert with an open bead
+	// trigger an alert-recurring-noise wake: 0 disables, else 1..1000
+	// (default 5). NoiseRewakeCooldownMinutes is the minimum whole minutes
+	// since the last wake before another, 1..10080 (default 360).
+	NoiseRewakeOccurrences     int                    `toml:"noise_rewake_occurrences"`
+	NoiseRewakeCooldownMinutes int                    `toml:"noise_rewake_cooldown_minutes"`
+	Sources                    map[string]AlertSource `toml:"sources"`
 }
 
 // AlertSource is [supervisor.alerts.sources.<name>]. DrainMode and
 // MaxDrainPriority override the top-level values only when set; TargetRepo
 // "" inherits the repository the supervisor is run for. The schema holds no
-// secret: CredentialEnv names an environment variable and Endpoint forbids
-// user info.
+// secret: CredentialEnv names an environment variable, CredentialFile a file
+// (read through symlinks on every use, so a mounted rotation applies live) and
+// Endpoint forbids user info. CredentialEnv, CredentialFile and OIDC are
+// mutually exclusive.
 type AlertSource struct {
 	Enabled          bool              `toml:"enabled"`
 	Provider         string            `toml:"provider"`
@@ -186,6 +194,7 @@ type AlertSource struct {
 	Command          StringList        `toml:"command"`
 	Endpoint         string            `toml:"endpoint"`
 	CredentialEnv    string            `toml:"credential_env"`
+	CredentialFile   string            `toml:"credential_file"`
 	ChannelPatterns  StringList        `toml:"channel_patterns"`
 	ExcludeChannels  StringList        `toml:"exclude_channels"`
 	TargetRepo       string            `toml:"target_repo"`
@@ -195,21 +204,24 @@ type AlertSource struct {
 	ParentEpic       string            `toml:"parent_epic"`
 	// OIDC is [supervisor.alerts.sources.<name>.oidc] (local-only): OIDC
 	// client-credentials configuration for transport "http". It holds no
-	// secret: ClientIDEnv and ClientSecretEnv name environment variables.
+	// secret: each client credential names an environment variable or a file.
 	OIDC *AlertSourceOIDC `toml:"oidc"`
 }
 
 // AlertSourceOIDC is [supervisor.alerts.sources.<name>.oidc] (local-only): the
 // OIDC client-credentials configuration of a transport "http" source. Exactly
-// one of Issuer (discovered via RFC 8414) or TokenURL is set.
+// one of Issuer (discovered via RFC 8414) or TokenURL is set; exactly one of
+// ClientIDEnv and ClientIDFile, and of ClientSecretEnv and ClientSecretFile.
 type AlertSourceOIDC struct {
-	Issuer          string     `toml:"issuer"`
-	TokenURL        string     `toml:"token_url"`
-	ClientIDEnv     string     `toml:"client_id_env"`
-	ClientSecretEnv string     `toml:"client_secret_env"`
-	TokenAuthMethod string     `toml:"token_auth_method"`
-	Scopes          StringList `toml:"scopes"`
-	Audience        string     `toml:"audience"`
+	Issuer           string     `toml:"issuer"`
+	TokenURL         string     `toml:"token_url"`
+	ClientIDEnv      string     `toml:"client_id_env"`
+	ClientIDFile     string     `toml:"client_id_file"`
+	ClientSecretEnv  string     `toml:"client_secret_env"`
+	ClientSecretFile string     `toml:"client_secret_file"`
+	TokenAuthMethod  string     `toml:"token_auth_method"`
+	Scopes           StringList `toml:"scopes"`
+	Audience         string     `toml:"audience"`
 }
 
 // OIDC token_auth_method values.
@@ -355,6 +367,13 @@ func DefaultSupervisorRenovate() SupervisorRenovate {
 	}
 }
 
+// Defaults of [supervisor.alerts] noise_rewake_occurrences and
+// noise_rewake_cooldown_minutes.
+const (
+	DefaultNoiseRewakeOccurrences     = 5
+	DefaultNoiseRewakeCooldownMinutes = 360
+)
+
 // DefaultSupervisorAlerts returns the built-in [supervisor.alerts] defaults:
 // off, no sources.
 func DefaultSupervisorAlerts() SupervisorAlerts {
@@ -362,7 +381,10 @@ func DefaultSupervisorAlerts() SupervisorAlerts {
 		PollIntervalSeconds: 600,
 		LookbackHours:       24,
 		DrainMode:           AlertDrainAuto,
-		Sources:             map[string]AlertSource{},
+
+		NoiseRewakeOccurrences:     DefaultNoiseRewakeOccurrences,
+		NoiseRewakeCooldownMinutes: DefaultNoiseRewakeCooldownMinutes,
+		Sources:                    map[string]AlertSource{},
 	}
 }
 
@@ -1058,6 +1080,12 @@ func validateSupervisorAlerts(a SupervisorAlerts) error {
 	if err := alertDrainPriority("supervisor.alerts.max_drain_priority", a.MaxDrainPriority); err != nil {
 		return err
 	}
+	if a.NoiseRewakeOccurrences < 0 || a.NoiseRewakeOccurrences > 1000 {
+		return errs.Configf("supervisor.alerts.noise_rewake_occurrences must be 0 (disabled) or an integer from 1 to 1000, not %d", a.NoiseRewakeOccurrences)
+	}
+	if a.NoiseRewakeCooldownMinutes < 1 || a.NoiseRewakeCooldownMinutes > 10080 {
+		return errs.Configf("supervisor.alerts.noise_rewake_cooldown_minutes must be an integer from 1 to 10080, not %d", a.NoiseRewakeCooldownMinutes)
+	}
 	names := make([]string, 0, len(a.Sources))
 	for name := range a.Sources {
 		names = append(names, name)
@@ -1100,6 +1128,14 @@ func validateAlertSource(prefix string, s AlertSource) error {
 	}
 	if s.CredentialEnv != "" && !envNamePattern.MatchString(s.CredentialEnv) {
 		return errs.Configf("%s.credential_env must be an environment variable name", prefix)
+	}
+	if s.CredentialFile != "" {
+		if err := validateAlertPath(prefix+".credential_file", s.CredentialFile); err != nil {
+			return err
+		}
+		if s.CredentialEnv != "" {
+			return errs.Configf("%s.credential_env and %s.credential_file are mutually exclusive", prefix, prefix)
+		}
 	}
 	if s.OIDC != nil {
 		if err := validateAlertSourceOIDC(prefix, s); err != nil {
@@ -1157,6 +1193,9 @@ func validateAlertSourceOIDC(prefix string, s AlertSource) error {
 	if s.CredentialEnv != "" {
 		return errs.Configf("%s and %s.credential_env are mutually exclusive", key, prefix)
 	}
+	if s.CredentialFile != "" {
+		return errs.Configf("%s and %s.credential_file are mutually exclusive", key, prefix)
+	}
 	if (o.TokenURL != "") == (o.Issuer != "") {
 		return errs.Configf("%s.token_url and %s.issuer: exactly one must be set", key, key)
 	}
@@ -1169,9 +1208,20 @@ func validateAlertSourceOIDC(prefix string, s AlertSource) error {
 			return errs.Configf("%s.issuer must be an https URL (or loopback http) with a host, no user info, query or fragment", key)
 		}
 	}
-	for _, e := range []struct{ name, v string }{{"client_id_env", o.ClientIDEnv}, {"client_secret_env", o.ClientSecretEnv}} {
-		if !envNamePattern.MatchString(e.v) {
-			return errs.Configf("%s.%s must be an environment variable name", key, e.name)
+	for _, c := range []struct{ name, env, file string }{
+		{"client_id", o.ClientIDEnv, o.ClientIDFile},
+		{"client_secret", o.ClientSecretEnv, o.ClientSecretFile},
+	} {
+		if (c.env == "") == (c.file == "") {
+			return errs.Configf("%s.%s_env and %s.%s_file: exactly one must be set", key, c.name, key, c.name)
+		}
+		if c.env != "" && !envNamePattern.MatchString(c.env) {
+			return errs.Configf("%s.%s_env must be an environment variable name", key, c.name)
+		}
+		if c.file != "" {
+			if err := validateAlertPath(key+"."+c.name+"_file", c.file); err != nil {
+				return err
+			}
 		}
 	}
 	switch o.TokenAuthMethod {

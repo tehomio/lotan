@@ -469,3 +469,51 @@ func TestSupervisorOIDCRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestSupervisorAlertsNoiseRewakeDefaultsAndBounds(t *testing.T) {
+	a := mustLoad(t, "").Supervisor.Alerts
+	if a.NoiseRewakeOccurrences != 5 || a.NoiseRewakeCooldownMinutes != 360 {
+		t.Fatalf("defaults = %d occurrences, %d minutes, want 5 and 360", a.NoiseRewakeOccurrences, a.NoiseRewakeCooldownMinutes)
+	}
+	a = mustLoadLocal(t, "[supervisor.alerts]\nnoise_rewake_occurrences = 0\nnoise_rewake_cooldown_minutes = 10080\n").Supervisor.Alerts
+	if a.NoiseRewakeOccurrences != 0 || a.NoiseRewakeCooldownMinutes != 10080 {
+		t.Errorf("explicit = %d, %d, want 0 (disabled) and 10080", a.NoiseRewakeOccurrences, a.NoiseRewakeCooldownMinutes)
+	}
+	for _, tc := range []struct{ body, key string }{
+		{"noise_rewake_occurrences = -1\n", "supervisor.alerts.noise_rewake_occurrences"},
+		{"noise_rewake_occurrences = 1001\n", "supervisor.alerts.noise_rewake_occurrences"},
+		{"noise_rewake_cooldown_minutes = 0\n", "supervisor.alerts.noise_rewake_cooldown_minutes"},
+		{"noise_rewake_cooldown_minutes = 10081\n", "supervisor.alerts.noise_rewake_cooldown_minutes"},
+	} {
+		body := "[supervisor.alerts]\n" + tc.body
+		_, err := loadLocal(t, body)
+		requireRefusalNaming(t, body, err, tc.key)
+	}
+}
+
+func TestSupervisorFileSecretSourcing(t *testing.T) {
+	const oidc = "[supervisor.alerts.sources.zaphon.oidc]\nissuer = \"https://idp.example\"\n"
+	a := mustLoadLocal(t, oidcSourceHead+oidc+"client_id_file = \"~/ids/id\"\nclient_secret_file = \"/run/secrets/zaphon/secret\"\n").Supervisor.Alerts.Sources["zaphon"]
+	if a.OIDC.ClientIDFile != "~/ids/id" || a.OIDC.ClientSecretFile != "/run/secrets/zaphon/secret" {
+		t.Errorf("oidc files = %+v, want the unexpanded configured paths", a.OIDC)
+	}
+	s := mustLoadLocal(t, oidcSourceHead+"credential_file = \"/run/secrets/token\"\n").Supervisor.Alerts.Sources["zaphon"]
+	if s.CredentialFile != "/run/secrets/token" {
+		t.Errorf("credential_file = %q", s.CredentialFile)
+	}
+
+	for _, tc := range []struct{ name, body, key string }{
+		{"credential env and file", oidcSourceHead + "credential_env = \"T\"\ncredential_file = \"/f\"\n", "credential_env and"},
+		{"credential file and oidc", oidcSourceHead + "credential_file = \"/f\"\n" + oidc + "client_id_env = \"I\"\nclient_secret_env = \"S\"\n", "credential_file"},
+		{"credential file ~user", oidcSourceHead + "credential_file = \"~bob/f\"\n", "credential_file"},
+		{"client id env and file", oidcSourceHead + oidc + "client_id_env = \"I\"\nclient_id_file = \"/f\"\nclient_secret_env = \"S\"\n", "oidc.client_id_env"},
+		{"client secret env and file", oidcSourceHead + oidc + "client_id_env = \"I\"\nclient_secret_env = \"S\"\nclient_secret_file = \"/f\"\n", "oidc.client_secret_env"},
+		{"client id neither", oidcSourceHead + oidc + "client_secret_file = \"/f\"\n", "oidc.client_id_env"},
+		{"client secret file control", oidcSourceHead + oidc + "client_id_env = \"I\"\nclient_secret_file = \"/f\\u0007\"\n", "oidc.client_secret_file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadLocal(t, tc.body)
+			requireRefusalNaming(t, tc.body, err, tc.key)
+		})
+	}
+}
