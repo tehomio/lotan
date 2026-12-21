@@ -122,6 +122,7 @@ func TestOnlyFailedOrHumanGatedCloseoutsAlert(t *testing.T) {
 	}{
 		"pr-open":              {d{"stage": "pr-open"}, false},
 		"awaiting-release":     {d{"stage": "awaiting-release"}, false},
+		"post-merge":           {d{"stage": "post-merge"}, false},
 		"human release PR":     {d{"stage": "awaiting-release-pr", "release_pr_merge": "human", "release_pr_number": 9}, true},
 		"auto release PR":      {d{"stage": "awaiting-release-pr", "release_pr_merge": "auto", "release_pr_number": 9}, false},
 		"human, no release PR": {d{"stage": "awaiting-release-pr", "release_pr_merge": "human"}, false},
@@ -130,5 +131,48 @@ func TestOnlyFailedOrHumanGatedCloseoutsAlert(t *testing.T) {
 		if got := closeoutOf(t, closeoutUpdated(closeoutT1, tc.data)).CloseoutAlertPending(); got != tc.want {
 			t.Errorf("%s: CloseoutAlertPending = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+func TestPostMergeStageFoldsFactsAndPreservesStartedAt(t *testing.T) {
+	got := closeoutOf(t,
+		closeoutUpdated(closeoutT1, d{
+			"epic":         "E",
+			"stage":        "post-merge",
+			"pr_number":    42,
+			"pr_url":       "https://github.com/org/repo/pull/42",
+			"merge_sha":    "abc123",
+			"release_mode": "release-please",
+			"release_tag":  "v1.2.3",
+			"detail":       "integration landed; 2 post-merge bead(s) remaining",
+		}),
+		closeoutUpdated(closeoutT2, d{
+			"epic":         "E",
+			"stage":        "post-merge",
+			"pr_number":    42,
+			"pr_url":       "https://github.com/org/repo/pull/42",
+			"merge_sha":    "abc123",
+			"release_mode": "release-please",
+			"release_tag":  "v1.2.3",
+			"detail":       "integration landed; 1 post-merge bead(s) remaining",
+		}),
+	)
+	want := EpicCloseout{
+		Epic:        "E",
+		Stage:       CloseoutPostMerge,
+		PRNumber:    42,
+		PRURL:       "https://github.com/org/repo/pull/42",
+		MergeSHA:    "abc123",
+		ReleaseMode: "release-please",
+		ReleaseTag:  "v1.2.3",
+		Detail:      "integration landed; 1 post-merge bead(s) remaining",
+		StartedAt:   closeoutT1,
+		UpdatedAt:   closeoutT2,
+	}
+	if got != want {
+		t.Errorf("closeout = %+v, want %+v", got, want)
+	}
+	if got.CloseoutAlertPending() {
+		t.Errorf("CloseoutAlertPending() = true, want false for post-merge stage")
 	}
 }

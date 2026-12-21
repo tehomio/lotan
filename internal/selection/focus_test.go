@@ -746,3 +746,75 @@ func TestSelectFocusedTakenAndIgnoredApplyAcrossScopes(t *testing.T) {
 		t.Fatalf("rejections = %+v, want taken and ignored", got.Rejections)
 	}
 }
+
+func TestFocusPostMergeWithheldUntilIntegratedAndTargetsDefaultBranch(t *testing.T) {
+	batch := []beads.Record{
+		bead("tevel-e1.pre", withNullLabels()),
+		bead("tevel-e1.pm", withLabels("post-merge")),
+		bead("tevel-e1.pm-noauto", withLabels("post-merge", "no-auto")),
+	}
+	sc := scope([]string{"tevel-e1.pre", "tevel-e1.pm", "tevel-e1.pm-noauto"})
+	sc.PostMerge = set("tevel-e1.pm", "tevel-e1.pm-noauto")
+
+	// Before integration: pre-merge is admitted (TargetDefaultBranch=false),
+	// post-merge beads (including no-auto) are withheld by FocusVeto rather
+	// than admitted or prematurely raised as consent questions.
+	before := Select(batch, config.DefaultSelection(), Options{Focuses: focusOn(sc)})
+	if got := candidateIDs(before.Candidates); !slices.Equal(got, []string{"tevel-e1.pre"}) {
+		t.Fatalf("before integration candidates = %v, want [tevel-e1.pre]", got)
+	}
+	if before.Candidates[0].TargetDefaultBranch {
+		t.Fatalf("before integration TargetDefaultBranch = true, want false")
+	}
+	if len(before.NeedsConsent) != 0 {
+		t.Fatalf("before integration NeedsConsent = %v, want none", candidateIDs(before.NeedsConsent))
+	}
+	wantReason := "waiting for epic integration merge before post-merge work"
+	if !slices.Contains(before.Rejections, Rejection{"tevel-e1.pm", wantReason}) ||
+		!slices.Contains(before.Rejections, Rejection{"tevel-e1.pm-noauto", wantReason}) {
+		t.Fatalf("before integration rejections = %+v, want post-merge withhold reason", before.Rejections)
+	}
+
+	// After integration: post-merge unlocks and every candidate in the scope
+	// carries TargetDefaultBranch = true.
+	sc.Integrated = true
+	after := Select(batch, config.DefaultSelection(), Options{Focuses: focusOn(sc)})
+	if got := candidateIDs(after.Candidates); !slices.Equal(got, []string{"tevel-e1.pm", "tevel-e1.pre"}) {
+		t.Fatalf("after integration candidates = %v, want [tevel-e1.pm tevel-e1.pre]", got)
+	}
+	for _, c := range after.Candidates {
+		if !c.TargetDefaultBranch {
+			t.Errorf("after integration %s TargetDefaultBranch = false, want true", c.BeadID)
+		}
+	}
+	if got := candidateIDs(after.NeedsConsent); !slices.Equal(got, []string{"tevel-e1.pm-noauto"}) {
+		t.Fatalf("after integration NeedsConsent = %v, want [tevel-e1.pm-noauto]", got)
+	}
+	if !after.NeedsConsent[0].TargetDefaultBranch {
+		t.Errorf("after integration NeedsConsent[0].TargetDefaultBranch = false, want true")
+	}
+}
+
+func TestCeilingPullsInPreMergeBlockerOfPostMergeBead(t *testing.T) {
+	// Under a P1 ceiling, post-merge P1 bead is blocked by pre-merge P3 bead:
+	// blocker pull-in admits the pre-merge blocker while the post-merge bead
+	// stays withheld until Integrated is true.
+	unfinished := []beads.Record{
+		epicBead("tevel-e1", ""),
+		taskBead("tevel-e1.pre", "tevel-e1", withPriority(3), withNullLabels()),
+		withListDeps(taskBead("tevel-e1.pm", "tevel-e1", withPriority(1), withLabels("post-merge")), "tevel-e1.pre"),
+	}
+	subtree := beads.SubtreeOf(unfinished, "tevel-e1")
+	edges := beads.BlockingEdges(unfinished)
+	plan := PlanCeiling("tevel-e1", 1, subtree, unfinished, edges, nil)
+	sc := CeilingScope("tevel-e1", 1, plan, subtree, nil)
+	sc.PostMerge = PostMergeSet("tevel-e1", unfinished)
+
+	sel := Select(unfinished[1:], config.DefaultSelection(), Options{Focuses: focusOn(sc)})
+	if got := candidateIDs(sel.Candidates); !slices.Equal(got, []string{"tevel-e1.pre"}) {
+		t.Fatalf("candidates = %v, want [tevel-e1.pre]", got)
+	}
+	if sel.Candidates[0].Priority != 1 {
+		t.Errorf("pulled-in blocker Priority = %d, want 1", sel.Candidates[0].Priority)
+	}
+}

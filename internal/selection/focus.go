@@ -119,6 +119,14 @@ type FocusScope struct {
 	// Above holds the subtree beads the ceiling leaves out, so they are refused
 	// with the ceiling's wording rather than as outside the epic.
 	Above map[string]struct{}
+	// PostMerge holds unfinished bead IDs in this drain's PostMergeSet. While
+	// Integrated is false, FocusVeto withholds these beads.
+	PostMerge map[string]struct{}
+	// Integrated reports whether the drain's epic integration has landed
+	// (strictly gated on durable model.CloseoutPostMerge). When true, PostMerge
+	// beads are unlocked and every candidate selected from this scope gets
+	// Candidate.TargetDefaultBranch = true.
+	Integrated bool
 }
 
 // Contains reports whether this bead is a member of the drain: part of the
@@ -198,6 +206,11 @@ func FocusVeto(c Candidate, focus FocusScope) string {
 	if refused, ok := UnfocusableStatuses[strings.ToLower(strings.TrimSpace(c.Status))]; ok {
 		return fmt.Sprintf("status %q — %s", c.Status, refused)
 	}
+	if !focus.Integrated {
+		if _, pm := focus.PostMerge[c.BeadID]; pm {
+			return "waiting for epic integration merge before post-merge work"
+		}
+	}
 	return ""
 }
 
@@ -266,6 +279,7 @@ func selectFocused(
 		}
 		c.Priority = scopes[i].selectionPriority(c)
 		c.FocusEpic = scopes[i].Epic
+		c.TargetDefaultBranch = scopes[i].Integrated
 		// AFTER the vetoes, so a bead that could never run is never raised as
 		// a question: asking somebody to clear a molecule step, or a bead
 		// another fleet is already working, would be asking them to authorise

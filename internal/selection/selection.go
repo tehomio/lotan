@@ -130,6 +130,10 @@ type Candidate struct {
 	Promoted bool
 	// FocusEpic is the focused epic whose drain selected or withheld this bead; empty outside the focused pass.
 	FocusEpic string
+	// TargetDefaultBranch is true when selected from a FocusScope whose epic
+	// integration has already landed (FocusScope.Integrated == true), so the
+	// run branches from and targets the default branch rather than epic/<id>.
+	TargetDefaultBranch bool
 	// Workflow is the workflow a run started from this candidate executes:
 	// empty means Build, events.WorkflowResearch a research request the
 	// scheduler is dispatching. Selection never sets it; the research
