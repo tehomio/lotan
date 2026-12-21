@@ -88,7 +88,7 @@ jobs:
       contents: read
     steps:
       - id: checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
@@ -109,7 +109,7 @@ jobs:
           . .config/mise/scripts/lotan-release.sh
           shachar_release_build
       # Only the named assets and sidecars cross to the publish job, never dist/selfcheck-home.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shachar-dist
           path: |
@@ -132,7 +132,7 @@ jobs:
       attestations: write
     steps:
       - id: checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
@@ -140,7 +140,7 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           tools: gh docker-cli aqua:docker/buildx jq
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: shachar-dist
           path: dist
@@ -201,7 +201,7 @@ jobs:
           platforms="linux-amd64 darwin-arm64"
           shachar_release_publish "$ws/dist"
       - id: vault
-        uses: hashicorp/vault-action@4c06c5ccf5c0761b6029f56cfb1dcf5565918a3b # v3.4.0
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
         with:
           url: https://vault.infra.internal.tehom.io
           method: jwt

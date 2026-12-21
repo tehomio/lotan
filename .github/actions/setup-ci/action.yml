@@ -92,7 +92,7 @@ runs:
     # is that push and saves like it; called from any other run it restores only.
     - name: Restore and save cache (push to main)
       if: inputs.cache-name != '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.cache-paths }}
         key: ${{ inputs.cache-name }}-${{ runner.os }}-${{ hashFiles(inputs.cache-key-files) }}
@@ -100,7 +100,7 @@ runs:
           ${{ inputs.cache-name }}-${{ runner.os }}-
     - name: Restore cache (every other run)
       if: inputs.cache-name != '' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.cache-paths }}
         key: ${{ inputs.cache-name }}-${{ runner.os }}-${{ hashFiles(inputs.cache-key-files) }}
