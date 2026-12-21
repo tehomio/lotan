@@ -53,11 +53,13 @@ type Target struct {
 // (payload.Entries), harness entries included, plus the private Pi wrapper of
 // the skill lifecycle skills (adapters.RenderUserSkills) and the Gemini plugin
 // wrappers of the supervisor skills (adapters.RenderUserGeminiSupervisorSkills)
-// when the payload carries their sources; like a repo adapter a private Pi
+// when the payload carries their sources. Like a repo adapter, a private Pi
 // wrapper is owned only while it carries a generated-adapter marker
-// (adapters.HasGeneratedMarker). Harness entries are
-// owned by the user scope, and the adapters' repo-relative output paths and ".lotan/..."
-// bodies only work against a repository root. The user scope reads no override.
+// (adapters.HasGeneratedMarker); by contrast, the Gemini supervisor wrappers
+// are harness entries owned unconditionally (no marker check). Harness entries
+// are owned by the user scope, and the adapters' repo-relative output paths and
+// ".lotan/..." bodies only work against a repository root. The user scope reads
+// no override.
 func ExpectedEntries(t Target) ([]archive.Entry, error) {
 	es, err := payload.Entries()
 	if err != nil {
