@@ -219,8 +219,10 @@ which journals the agent's lifetime and forwards signals.
   non-renewable token per lease. `internal/hubdispatch` revokes it when the lease
   ends. No supervisor action or flow returns a Vault token to a caller.
 - **Untrusted repository isolation.** The hub runs no repository-controlled code
-  from a checkout. `internal/hubcloseout` keeps bare, blobless mirrors (`Mirrors`),
-  runs git with hooks disabled, and works in ephemeral detached worktrees.
+  from a checkout. `internal/hubcloseout` keeps bare, full (never partial) mirrors
+  (`Mirrors`) and re-clones any partial mirror on sync, so a merge never
+  lazily fetches blobs without forge auth. It runs git with hooks disabled
+  and works in ephemeral detached worktrees.
   `internal/hubdeploy` runs only adapters from the server's own
   `--supervisor-config`. No repository, branch or mirror supplies an adapter.
   `NormalizeMirrorRemoteURL` rewrites SSH and empty mirror remotes to

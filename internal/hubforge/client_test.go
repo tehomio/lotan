@@ -463,6 +463,82 @@ func TestListOpenPRSummariesReadsOnlyThePullList(t *testing.T) {
 	}
 }
 
+func TestListOpenPRsHydratesDetailsAndChecksConcurrently(t *testing.T) {
+	const count = 15
+	g := newFakeGitHub(t)
+	list := make([]any, 0, count)
+	for i := 1; i <= count; i++ {
+		h := fmt.Sprintf("%040x", i)
+		list = append(list, pr(i, "dev", h))
+	}
+	g.json("GET /repos/tehomio/lotan/pulls", 200, list)
+
+	var (
+		mu          sync.Mutex
+		inFlight    int
+		maxInFlight int
+		parallelHit sync.Once
+	)
+	parallel := make(chan struct{})
+	track := func(r *http.Request) {
+		mu.Lock()
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
+		if inFlight >= 2 {
+			parallelHit.Do(func() { close(parallel) })
+		}
+		mu.Unlock()
+		// Hold until at least two hydration requests overlap, proving
+		// ListOpenPRs does not regress to serial N+1 roundtrips.
+		select {
+		case <-parallel:
+		case <-r.Context().Done():
+		}
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+	}
+
+	g.handle("GET /repos/tehomio/lotan/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		track(r)
+		writeJSON(w, 200, map[string]any{"mergeable": true, "mergeable_state": "clean"})
+	})
+	g.handle("GET /repos/tehomio/lotan/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		track(r)
+		headSHA := r.URL.Query().Get("head_sha")
+		writeJSON(w, 200, map[string]any{
+			"workflow_runs": []any{map[string]any{"id": 1, "workflow_id": 1, "head_sha": headSHA, "status": "completed", "conclusion": "success"}},
+		})
+	})
+	g.handle("GET /repos/tehomio/lotan/commits/{sha}/status", func(w http.ResponseWriter, r *http.Request) {
+		track(r)
+		writeJSON(w, 200, map[string]any{"state": "success", "statuses": []any{}})
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	prs, err := newTestClient(t, g).PullRequests().ListOpenPRs(ctx, repoLotan)
+	if err != nil {
+		t.Fatalf("ListOpenPRs: %v", err)
+	}
+	if len(prs) != count {
+		t.Fatalf("len(prs) = %d, want %d", len(prs), count)
+	}
+	for i, got := range prs {
+		if got.Number != i+1 || got.Mergeable != "MERGEABLE" || got.MergeStateStatus != "CLEAN" || got.ChecksState != "SUCCESS" {
+			t.Fatalf("prs[%d] = %+v, want #%d MERGEABLE/CLEAN/SUCCESS", i, got, i+1)
+		}
+	}
+	mu.Lock()
+	peak := maxInFlight
+	mu.Unlock()
+	if peak < 2 {
+		t.Fatalf("peak concurrent hydration calls = %d, want >= 2", peak)
+	}
+}
+
 func TestPaginationNeverFollowsALinkOffTheAPIHost(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.handle("GET /repos/tehomio/lotan/pulls/5/files", func(w http.ResponseWriter, _ *http.Request) {
