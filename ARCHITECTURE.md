@@ -200,6 +200,13 @@ which journals the agent's lifetime and forwards signals.
 - **Untrusted text.** Pull-request review feedback and worker-controlled text
   are untrusted. `internal/term` scrubs terminal control characters, and
   `internal/scheduler` sanitizes review feedback before an agent sees it.
+- **Escaped-defect ingest.** Defect-source webhook payloads are
+  untrusted. `internal/defects` normalizes them to `lotan.defect.event/v1`. It
+  control-scrubs (`internal/term`) and secret/PII-redacts (`internal/redact`)
+  every free-text field synchronously, before a store, bead, evidence bundle
+  or wake prompt sees it. Bodies above `MaxBodyBytes` and oversized batches
+  are refused. Worker evidence reaches an agent only inside
+  `<untrusted-flow-data>` delimiters that the payload cannot close.
 - **Merge authority.** The scheduler never merges a pull request
   (`NO MERGE BY DESIGN`). `internal/forge` and `internal/github` have no merge
   method. `internal/supervisorforge/boundary_test.go` keeps the merge-capable
@@ -336,6 +343,7 @@ answer "where does X live?".
 | `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope) and `DeployRunner` (runs a deploy once its approval is decided) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, and runs argv without a shell under a scrubbed environment. A deploy (`Execute`) refuses on `deploy_hold` or missing approval. An adapter may also declare a verify command (`ExecuteVerify`, a read-only post-deploy check), a rollback command and a soak window. `ExecuteRollback` is the emergency path: it ignores `deploy_hold` and approval, restores the previous deploy SHA, then re-runs verify. A rollback that does not verify comes back as `FailedRollback` for the caller to escalate |
+| `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; no flow consumes it yet |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
@@ -566,6 +574,9 @@ unavailable instead of running the agent unsandboxed.
   `internal/process`, except the two bypasses named in `Runner`'s doc comment.
 - `internal/multiplexer` imports only `internal/errs`, `internal/term`, and the
   standard library.
+- `internal/defects` imports only `internal/redact`, `internal/term`, and the
+  standard library, and does no IO and reads no clock; callers inject time and
+  delivery identifiers.
 - The hub stores bearer tokens only as SHA-256 hashes.
 - A conductor dials the hub. The hub never dials a conductor.
 - Generated artifacts (`payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`)
