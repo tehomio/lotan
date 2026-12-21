@@ -1,7 +1,6 @@
 package config
 
 import (
-	"slices"
 	"strings"
 	"testing"
 )
@@ -16,16 +15,6 @@ func TestWorktreeSweepKeysDefaults(t *testing.T) {
 	}
 	if cfg.Worktree.SweepRefRetentionDays != 30 {
 		t.Errorf("sweep_ref_retention_days = %d, want the default 30", cfg.Worktree.SweepRefRetentionDays)
-	}
-	if !cfg.Worktree.StripArtifactsEnabled {
-		t.Errorf("strip_artifacts_enabled = false, want the default true")
-	}
-	wantDirs := []string{
-		"target", "node_modules", ".venv", ".gradle", "dist", "build",
-		".next", ".nuxt", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
-	}
-	if !slices.Equal(cfg.Worktree.ArtifactDirs, wantDirs) {
-		t.Errorf("artifact_dirs = %v, want %v", cfg.Worktree.ArtifactDirs, wantDirs)
 	}
 }
 

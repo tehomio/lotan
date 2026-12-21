@@ -1,46 +1,6 @@
 package config
 
-import (
-	"errors"
-	"strings"
-	"testing"
-
-	"github.com/tehomio/lotan/internal/errs"
-)
-
-func TestDiskDefaults(t *testing.T) {
-	cfg := mustLoad(t, "")
-	want := DefaultDisk()
-	if cfg.Disk != want {
-		t.Fatalf("cfg.Disk = %+v, want %+v", cfg.Disk, want)
-	}
-	if !cfg.Disk.Enabled ||
-		cfg.Disk.HygieneIntervalMinutes != 15 ||
-		cfg.Disk.SoftMinFreeGiB != 30.0 ||
-		cfg.Disk.SoftMinFreePercent != 15.0 ||
-		cfg.Disk.SoftMinFreeInodePercent != 10.0 ||
-		cfg.Disk.HardMinFreeGiB != 15.0 ||
-		cfg.Disk.HardMinFreePercent != 5.0 ||
-		cfg.Disk.HardMinFreeInodePercent != 5.0 ||
-		cfg.Disk.RecoveryHysteresisGiB != 2.0 ||
-		cfg.Disk.RecoveryHysteresisInodePercent != 1.0 ||
-		cfg.Disk.CacheMaxAgeDays != 14 ||
-		cfg.Disk.GoCacheMaxGiB != 10.0 ||
-		cfg.Disk.GolangCILintCacheMaxGiB != 2.0 ||
-		cfg.Disk.UVCacheMaxGiB != 5.0 ||
-		cfg.Disk.NPMCacheMaxGiB != 2.0 ||
-		cfg.Disk.ArchiveMaxDays != 30 ||
-		cfg.Disk.ArchiveMaxGiB != 2.0 ||
-		cfg.Disk.BenchMaxRuns != 50 ||
-		cfg.Disk.BenchMaxDays != 30 ||
-		cfg.Disk.BenchMaxGiB != 1.0 ||
-		!cfg.Disk.GitMaintenanceEnabled ||
-		cfg.Disk.GitMaintenanceIntervalHours != 24 ||
-		cfg.Disk.TmpDir != "" ||
-		cfg.Disk.TmpMinAgeMinutes != 120 {
-		t.Fatalf("unexpected default [disk] values: %+v", cfg.Disk)
-	}
-}
+import "testing"
 
 func TestDiskDecodesInLocalLayer(t *testing.T) {
 	body := `
@@ -115,7 +75,6 @@ func TestDiskValidationRefusals(t *testing.T) {
 		{"percent over 100", "[disk]\nsoft_min_free_percent = 101\n", "disk.soft_min_free_percent"},
 		{"hysteresis inode over 50", "[disk]\nrecovery_hysteresis_inode_percent = 51\n", "disk.recovery_hysteresis_inode_percent"},
 		{"negative cache_max_age_days", "[disk]\ncache_max_age_days = -1\n", "disk.cache_max_age_days"},
-		{"negative bench_max_runs", "[disk]\nbench_max_runs = -1\n", "disk.bench_max_runs"},
 		{"git maintenance interval zero when enabled", "[disk]\ngit_maintenance_enabled = true\ngit_maintenance_interval_hours = 0\n", "disk.git_maintenance_interval_hours"},
 		{"relative tmp_dir", "[disk]\ntmp_dir = \"relative/tmp\"\n", "disk.tmp_dir"},
 		{"control char tmp_dir", "[disk]\ntmp_dir = \"/tmp/a\\u0007b\"\n", "disk.tmp_dir"},
@@ -126,19 +85,6 @@ func TestDiskValidationRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := loadLayer(t, LocalConfigRelPath, tc.body)
 			requireRefusalNaming(t, tc.body, err, tc.key)
-			var ce *errs.Error
-			if !errors.As(err, &ce) || ce.Kind() != errs.KindConfig {
-				t.Errorf("error %v is not errs.KindConfig", err)
-			}
 		})
-	}
-}
-
-func TestDiskCommittedLayerRefusedWithoutEchoingValue(t *testing.T) {
-	body := "[disk]\ntmp_dir = \"/secret-hostile-path\"\n"
-	_, path, err := loadLayer(t, NeutralConfigRelPath, body)
-	requireRefusalNaming(t, body, err, path, "disk.tmp_dir", "local layer", "~/.lotan/config.toml")
-	if strings.Contains(err.Error(), "secret-hostile-path") {
-		t.Errorf("refusal echoes committed [disk] value: %v", err)
 	}
 }

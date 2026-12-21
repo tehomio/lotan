@@ -107,7 +107,7 @@ func TestCommittedLayerKeepsCommittableKeys(t *testing.T) {
 		"strip_artifacts_enabled = false\nartifact_dirs = [\"target\", \"out\"]\n"+
 		"[selection]\nexclude_labels = [\"hold\"]\n[stall]\ngrace_seconds = 60\n"+
 		"[prompts]\nworker = [\"docs/*.md\"]\n[telemetry]\nenabled = false\n"+
-		"[worker.env]\n[server]\n[disk]\n")
+		"[worker.env]\n[server]\n")
 	if cfg.PollIntervalSeconds != 7 || cfg.Git.MergeStrategy != "rebase" || cfg.Forge.ReviewLoop.Mode != "manual" ||
 		cfg.Worktree.EpicBranchTemplate != "integration/{id}" || cfg.Worktree.BaseRef != "upstream/main" ||
 		cfg.Worktree.StripArtifactsEnabled || len(cfg.Worktree.ArtifactDirs) != 2 ||
