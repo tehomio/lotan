@@ -128,9 +128,6 @@ func (m *Mirrors) Maintain(ctx context.Context, activeHubRepoIDs map[string]stru
 		if now.Sub(info.ModTime()) <= worktreeMaxAge {
 			continue
 		}
-		if m.isActiveWorktree(fullPath) {
-			continue
-		}
 		size := dirSizeBytes(fullPath)
 		if err := os.RemoveAll(fullPath); err != nil {
 			errs = append(errs, fmt.Errorf("remove orphan worktree %s: %w", name, err))

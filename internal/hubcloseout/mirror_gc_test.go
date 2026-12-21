@@ -45,45 +45,15 @@ func initBareUpstream(t *testing.T) string {
 	return bare
 }
 
-type maintRunner struct {
-	mu      sync.Mutex
-	inner   process.Runner
-	argvs   [][]string
-	onMatch func(argv []string)
-}
-
-func (r *maintRunner) Run(argv []string, opts process.Options) (process.CommandResult, error) {
-	cp := slices.Clone(argv)
-	r.mu.Lock()
-	r.argvs = append(r.argvs, cp)
-	cb := r.onMatch
-	r.mu.Unlock()
-	if cb != nil {
-		cb(cp)
-	}
-	inner := r.inner
-	if inner == nil {
-		inner = process.Default
-	}
-	return inner.Run(argv, opts)
-}
-
-func (r *maintRunner) recorded() [][]string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([][]string, len(r.argvs))
-	copy(out, r.argvs)
-	return out
-}
-
 func TestMaintainPreservesActiveWorktreeRemovesAgedOrphansAndSerializesPerMirror(t *testing.T) {
 	upstream := initBareUpstream(t)
 	wsDir := t.TempDir()
 
 	repoA := hubstore.Repo{HubRepoID: "repo-a", GitRemoteURL: upstream}
 	repoB := hubstore.Repo{HubRepoID: "repo-b", GitRemoteURL: upstream}
-	// Ensure repoB sorts before repoA in os.ReadDir order so Pass 2 reaches
-	// repoB while repoA's lock is still held by WithWorktree.
+	// Ensure repoB sorts before repoA in os.ReadDir order so Pass 2 finishes
+	// repoB and immediately attempts repoA while repoA's lock is still held by
+	// WithWorktree.
 	if mirrorDirName(repoB.HubRepoID) > mirrorDirName(repoA.HubRepoID) {
 		repoA, repoB = repoB, repoA
 	}
@@ -100,24 +70,21 @@ func TestMaintainPreservesActiveWorktreeRemovesAgedOrphansAndSerializesPerMirror
 	pathB := seed.Path(repoB.HubRepoID)
 
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	repoBMaintStarted := make(chan struct{})
+	repoBGCDone := make(chan struct{})
 	var repoBOnce sync.Once
-	var repoAMaintStartedDuringWorktree bool
-	var mu sync.Mutex
-	worktreeActive := false
+	repoAMaintStarted := make(chan struct{})
+	var repoAOnce sync.Once
 
 	rec := &maintRunner{
 		inner: process.Default,
-		onMatch: func(argv []string) {
-			if slices.Contains(argv, pathB) && slices.Contains(argv, "worktree") && slices.Contains(argv, "prune") {
-				repoBOnce.Do(func() { close(repoBMaintStarted) })
-			}
+		onStart: func(argv []string) {
 			if slices.Contains(argv, pathA) && (slices.Contains(argv, "gc") || (slices.Contains(argv, "worktree") && slices.Contains(argv, "prune"))) {
-				mu.Lock()
-				if worktreeActive {
-					repoAMaintStartedDuringWorktree = true
-				}
-				mu.Unlock()
+				repoAOnce.Do(func() { close(repoAMaintStarted) })
+			}
+		},
+		onDone: func(argv []string) {
+			if slices.Contains(argv, pathB) && slices.Contains(argv, "gc") {
+				repoBOnce.Do(func() { close(repoBGCDone) })
 			}
 		},
 	}
@@ -125,17 +92,15 @@ func TestMaintainPreservesActiveWorktreeRemovesAgedOrphansAndSerializesPerMirror
 
 	entered := make(chan string, 1)
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWT := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseWT()
+
 	wtErr := make(chan error, 1)
 	go func() {
 		wtErr <- mirrors.WithWorktree(context.Background(), repoA, "origin/main", func(w *Worktree) error {
-			mu.Lock()
-			worktreeActive = true
-			mu.Unlock()
 			entered <- filepath.Dir(w.Dir())
 			<-release
-			mu.Lock()
-			worktreeActive = false
-			mu.Unlock()
 			return nil
 		})
 	}()
@@ -186,13 +151,12 @@ func TestMaintainPreservesActiveWorktreeRemovesAgedOrphansAndSerializesPerMirror
 		maintDone <- maintOutcome{res: res, err: err}
 	}()
 
-	// Wait until Pass 1 finished and Pass 2 reached repoB's git worktree prune,
-	// while repoA is still inside WithWorktree.
+	// Wait until Pass 1 finished and Pass 2 completed repoB's gc, while repoA
+	// is still inside WithWorktree holding repoA's per-mirror mutex.
 	select {
-	case <-repoBMaintStarted:
+	case <-repoBGCDone:
 	case <-time.After(10 * time.Second):
-		close(release)
-		t.Fatal("timed out waiting for repoB maintenance to start")
+		t.Fatal("timed out waiting for repoB gc to complete")
 	}
 
 	// While WithWorktree is still active:
@@ -206,8 +170,21 @@ func TestMaintainPreservesActiveWorktreeRemovesAgedOrphansAndSerializesPerMirror
 		t.Errorf("fresh orphan worktree %s was removed prematurely: %v", freshOrphan, err)
 	}
 
+	// Pass 2 has finished repoB and must now be blocked on repoA's per-mirror
+	// mutex. Confirm over a bounded window that neither repoA maintenance nor
+	// Maintain completion happens until WithWorktree releases the lock.
+	blockWindow := time.NewTimer(150 * time.Millisecond)
+	defer blockWindow.Stop()
+	select {
+	case <-repoAMaintStarted:
+		t.Fatal("repoA maintenance started concurrently with WithWorktree instead of waiting on per-mirror mutex")
+	case out := <-maintDone:
+		t.Fatalf("Maintain returned while WithWorktree(repoA) still held the mirror lock (res=%+v, err=%v)", out.res, out.err)
+	case <-blockWindow.C:
+	}
+
 	// Release WithWorktree so repoA's lock is freed and Maintain completes.
-	close(release)
+	releaseWT()
 	if err := <-wtErr; err != nil {
 		t.Fatalf("WithWorktree: %v", err)
 	}
@@ -223,18 +200,6 @@ func TestMaintainPreservesActiveWorktreeRemovesAgedOrphansAndSerializesPerMirror
 	}
 	if out.res.MaintainedMirrors != 2 {
 		t.Errorf("MaintainedMirrors = %d, want 2", out.res.MaintainedMirrors)
-	}
-
-	mu.Lock()
-	raced := repoAMaintStartedDuringWorktree
-	mu.Unlock()
-	if raced {
-		t.Error("repoA maintenance ran concurrently with WithWorktree instead of waiting on per-mirror mutex")
-	}
-
-	// Verify activeWorktrees was deregistered when WithWorktree returned.
-	if mirrors.isActiveWorktree(activeParent) {
-		t.Errorf("activeParent %s still registered in activeWorktrees after WithWorktree exited", activeParent)
 	}
 
 	// Verify git commands: both mirrors ran `worktree prune` and `gc --auto --cruft`, never `--prune=now`.
@@ -263,6 +228,27 @@ func TestMaintainPreservesActiveWorktreeRemovesAgedOrphansAndSerializesPerMirror
 	}
 	if !sawPruneA || !sawGCA || !sawPruneB || !sawGCB {
 		t.Errorf("missing expected maintenance commands: pruneA=%v gcA=%v pruneB=%v gcB=%v", sawPruneA, sawGCA, sawPruneB, sawGCB)
+	}
+
+	// Verify activeParent was deregistered when WithWorktree returned:
+	// recreating an aged directory at the same path must now be removed by Maintain.
+	if err := os.MkdirAll(activeParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(activeParent, twoHoursAgo, twoHoursAgo); err != nil {
+		t.Fatal(err)
+	}
+	resAfter, err := mirrors.Maintain(context.Background(), activeIDs, MirrorGCOptions{
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("Maintain after WithWorktree exit: %v", err)
+	}
+	if resAfter.RemovedWorktrees != 1 {
+		t.Errorf("Maintain after WithWorktree exit: RemovedWorktrees = %d, want 1", resAfter.RemovedWorktrees)
+	}
+	if _, err := os.Stat(activeParent); !os.IsNotExist(err) {
+		t.Errorf("recreated aged dir at %s still exists after WithWorktree exited: %v", activeParent, err)
 	}
 }
 

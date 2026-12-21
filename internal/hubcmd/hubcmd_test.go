@@ -623,6 +623,13 @@ func TestRunMirrorMaintenanceLoop(t *testing.T) {
 		if err := os.Chtimes(orphanPath, oldTS, oldTS); err != nil {
 			t.Fatal(err)
 		}
+		activePath := mirrors.Path("org/active")
+		if err := os.MkdirAll(activePath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(activePath, oldTS, oldTS); err != nil {
+			t.Fatal(err)
+		}
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -659,6 +666,9 @@ func TestRunMirrorMaintenanceLoop(t *testing.T) {
 
 		if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
 			t.Errorf("orphan mirror %s was not evicted: %v", orphanPath, err)
+		}
+		if _, err := os.Stat(activePath); err != nil {
+			t.Errorf("active mirror %s was evicted: %v", activePath, err)
 		}
 	})
 
