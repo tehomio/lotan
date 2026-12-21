@@ -220,6 +220,9 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 			cfg.Tmp = NewTmpFS()
 		}
 	}
+	if cfg.Prompts.Harness == "" {
+		cfg.Prompts.Harness = cfg.Runtime.Harness
+	}
 	return &Runner{
 		cfg:       cfg,
 		clock:     cfg.Clock,
@@ -547,6 +550,13 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 		if ev.Context != nil {
 			c := *ev.Context
 			r.update(func(s *RuntimeState) { s.Context = c })
+			high := r.cfg.Runtime.TrimHighTokens
+			if high <= 0 {
+				high = c.TrimHighTokens
+			}
+			if r.cfg.Runtime.Harness == config.SupervisorHarnessAgy && high > 0 && c.EstimatedTokens > high {
+				r.requestRecycle(ctx, fmt.Sprintf("context tokens %d exceeded high watermark %d", c.EstimatedTokens, high))
+			}
 		}
 	case EventSubagentState:
 		r.update(func(s *RuntimeState) { applySubagent(s, ev) })
