@@ -60,6 +60,7 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--db-dsn` | `LOTAN_SERVER_DB_DSN` | `~/.lotan/hub.sqlite` | hub store path (SQLite) or connection URL (Postgres) |
 | `--lease-ttl` | `LOTAN_SERVER_LEASE_TTL` | `5m` | bead lease time-to-live without renewal (positive) |
 | `--dispatch-interval` | `LOTAN_SERVER_DISPATCH_INTERVAL` | `5s` | how often queued beads are dispatched to workers (positive) |
+| `--closeout-interval` | `LOTAN_SERVER_CLOSEOUT_INTERVAL` | `30s` | how often the server-side epic closeout pass runs (positive) |
 | `--strict-worker-auth` | `LOTAN_SERVER_STRICT_WORKER_AUTH` | `false` | refuse the admin `--token-file` as a worker credential; require per-worker tokens |
 | `--insecure-no-auth` | none | `false` | serve the API and gRPC without authentication (trusted networks only; logs a warning) |
 | `--allowed-origins` | none | empty | extra origins (`host[:port]` or `scheme://host[:port]`) allowed to attach terminals; repeatable |
@@ -71,7 +72,7 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 
 `serve` opens the hub store (`--db-dsn`, created with its directory when
 missing), reconciles `--auth-config` into it, and runs the dispatcher
-(`--dispatch-interval`) and the server-side epic closeout (every 30 s, in
+(`--dispatch-interval`) and the server-side epic closeout (`--closeout-interval`, in
 `--workspace-dir`) beside the gRPC and HTTP server until it is stopped. Dolt
 tracker credentials, shared by every repository, come from the environment
 only: `LOTAN_SERVER_DOLT_USER` and `LOTAN_SERVER_DOLT_PASSWORD`. The closeout
