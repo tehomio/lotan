@@ -71,8 +71,9 @@ const (
 	OutcomeFailed    = "failed"
 )
 
-// Handoff note markers written to a bead the hub takes back.
+// Note markers written to a bead when the hub closes or takes back a lease.
 const (
+	NoteLeaseCompleted  = "[hub-lease-completed]"
 	NoteLeaseExpired    = "[hub-lease-expired]"
 	NoteLeaseAckTimeout = "[hub-lease-ack-timeout]"
 	NoteLeaseFailed     = "[hub-lease-failed]"

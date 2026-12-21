@@ -963,6 +963,9 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 
 	var bd BdState
 	e.ReadShimState("bd", &bd)
+	if b := bd.find(hubRun); b == nil || b.Status != "closed" {
+		t.Errorf("worker bd shim %s = %+v, want status closed", hubRun, b)
+	}
 	var writes []string
 	for _, c := range bd.Calls {
 		switch c.Args[0] {

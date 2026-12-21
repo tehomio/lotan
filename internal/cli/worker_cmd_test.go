@@ -1226,19 +1226,36 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 	}
 }
 
-func TestWorkerHubLeaseIDReadsLatestClaim(t *testing.T) {
-	records := []events.Event{
-		{Event: events.RunClaimed, Data: map[string]any{events.RunClaimedLeaseIDKey: "lease-1"}},
-		{Event: events.RunSpawned, Data: map[string]any{"pane_id": "p1"}},
-		{Event: events.RunClaimed, Data: map[string]any{events.RunClaimedLeaseIDKey: "lease-2"}},
+func TestWorkerCommandPassesHubLeaseIDFromLatestClaim(t *testing.T) {
+	cases := []struct {
+		name  string
+		seeds []workerTelemetrySeed
+		want  string
+	}{
+		{
+			name: "latest leased claim",
+			seeds: []workerTelemetrySeed{
+				{event: events.RunClaimed, data: map[string]any{events.RunClaimedLeaseIDKey: "lease-1"}},
+				{event: events.RunSpawned, data: map[string]any{"pane_id": "p1"}},
+				{event: events.RunClaimed, data: map[string]any{events.RunClaimedLeaseIDKey: "lease-2"}},
+			},
+			want: "lease-2",
+		},
+		{
+			name: "latest claim without lease clears earlier lease",
+			seeds: []workerTelemetrySeed{
+				{event: events.RunClaimed, data: map[string]any{events.RunClaimedLeaseIDKey: "lease-1"}},
+				{event: events.RunClaimed, data: map[string]any{"bead": "b1"}},
+			},
+			want: "",
+		},
 	}
-	if got := workerHubLeaseID(records); got != "lease-2" {
-		t.Fatalf("workerHubLeaseID(leased) = %q, want lease-2", got)
-	}
-	standalone := []events.Event{
-		{Event: events.RunClaimed, Data: map[string]any{"bead": "b1"}},
-	}
-	if got := workerHubLeaseID(standalone); got != "" {
-		t.Fatalf("workerHubLeaseID(standalone) = %q, want empty", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := workerTelemetryRunCommand(t, tc.seeds, "ab12cd34", "").HubLeaseID
+			if got != tc.want {
+				t.Errorf("worker.Config.HubLeaseID = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

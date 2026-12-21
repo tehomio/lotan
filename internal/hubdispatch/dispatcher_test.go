@@ -236,6 +236,9 @@ func TestLeaseReportOutcomes(t *testing.T) {
 	if st := h.tracker.Statuses["b-done"]; st != beads.StatusClosed {
 		t.Fatalf("Dolt status of b-done = %q, want %q", st, beads.StatusClosed)
 	}
+	if reason := h.tracker.CloseReasons["b-done"]; !strings.HasPrefix(reason, NoteLeaseCompleted) {
+		t.Fatalf("completed close reason = %q, want %s prefix", reason, NoteLeaseCompleted)
+	}
 }
 
 func TestLeaseReportCompletedIdempotentAndSkipsResearch(t *testing.T) {

@@ -308,9 +308,9 @@ func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string
 			status, err = tr.StatusOf(l.BeadID)
 			if err == nil {
 				if _, satisfied := beads.SatisfiedStatuses[status]; !satisfied {
-					closeReason := detail
-					if closeReason == "" {
-						closeReason = "completed by worker"
+					closeReason := fmt.Sprintf("%s %s completed", NoteLeaseCompleted, who)
+					if detail != "" {
+						closeReason += ": " + detail
 					}
 					err = tr.Close(l.BeadID, closeReason)
 				}
