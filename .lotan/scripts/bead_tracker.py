@@ -72,17 +72,23 @@ def _scrub(text: str) -> str:
     return _URL_USERINFO.sub(r"\1[redacted]@", text).strip()[-_OUTPUT_CAP:]
 
 
-def _run(argv: list[str], cwd: Path) -> Result:
+def _run(argv: list[str], cwd: Path, env: dict[str, str] | None = None) -> Result:
     try:
-        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            argv, cwd=cwd, env=env, capture_output=True, text=True, check=False
+        )
     except OSError as exc:
         return Result(tuple(argv), 127, str(exc))
     out = proc.stdout or ""
     return Result(tuple(argv), proc.returncode, out + (proc.stderr or ""), out)
 
 
-def _bd(repo: Path, *args: str) -> Result:
-    return _run(["bd", *args], repo)
+def _bd(repo: Path, *args: str, bead: str = "") -> Result:
+    """Run `bd`; for a bead outside this pane's hub lease, drop the inherited hub actor."""
+    env = None
+    if bead and _foreign_lease(bead):
+        env = {k: v for k, v in os.environ.items() if k != "BEADS_ACTOR"}
+    return _run(["bd", *args], repo, env)
 
 
 def _bead(value: str) -> str:
@@ -99,7 +105,7 @@ def _parse_json(text: str | None) -> Any:
 
 
 def _show(repo: Path, bead: str) -> dict[str, Any]:
-    shown = _bd(repo, "show", bead, "--json")
+    shown = _bd(repo, "show", bead, "--json", bead=bead)
     if shown.returncode != 0:
         raise Refusal("bead-show-failed", shown.describe())
     records = _parse_json(shown.stdout if shown.stdout is not None else shown.output)
@@ -108,24 +114,34 @@ def _show(repo: Path, bead: str) -> dict[str, Any]:
     return records[0]
 
 
+def _foreign_lease(bead: str) -> bool:
+    """True when this pane is hub-leased for a different bead than `bead`."""
+    if not os.environ.get(HUB_LEASE_ENV, "").strip():
+        return False
+    run = os.environ.get("LOTAN_RUN", "").strip()
+    return bool(run) and run != bead
+
+
 def _hub_lease_actor(bead: str) -> str:
     """Return the hub lease actor when this pane is hub-leased for `bead`.
 
     A leased pane (LOTAN_HUB_LEASE set) may only act as the hub against the bead it
     leased (LOTAN_RUN == bead, or LOTAN_RUN unset), never another bead.
     """
-    if not os.environ.get(HUB_LEASE_ENV, "").strip():
-        return ""
-    if (run := os.environ.get("LOTAN_RUN", "").strip()) and run != bead:
+    if not os.environ.get(HUB_LEASE_ENV, "").strip() or _foreign_lease(bead):
         return ""
     return os.environ.get("BEADS_ACTOR", "").strip() or HUB_ACTOR
 
 
 def _actor(repo: Path, bead: str) -> str:
-    """Resolve actor: hub lease -> `bd config get actor` -> $BEADS_ACTOR -> git user.name -> $USER."""
+    """Resolve actor: hub lease -> `bd config get actor` -> $BEADS_ACTOR -> git user.name -> $USER.
+
+    $BEADS_ACTOR is skipped for a bead outside this pane's hub lease: the lease exports it
+    as the hub actor, which must not authorise writes to another bead.
+    """
     if hub_actor := _hub_lease_actor(bead):
         return hub_actor
-    cfg = _bd(repo, "config", "get", "actor", "--json")
+    cfg = _bd(repo, "config", "get", "actor", "--json", bead=bead)
     parsed = _parse_json(cfg.stdout) if cfg.returncode == 0 else None
     if (
         isinstance(parsed, dict)
@@ -133,7 +149,7 @@ def _actor(repo: Path, bead: str) -> str:
         and parsed["value"].strip()
     ):
         return parsed["value"].strip()
-    if actor := os.environ.get("BEADS_ACTOR", "").strip():
+    if not _foreign_lease(bead) and (actor := os.environ.get("BEADS_ACTOR", "").strip()):
         return actor
     name = _run(["git", "config", "user.name"], repo)
     if name.returncode == 0 and (name.stdout or "").strip():
@@ -242,11 +258,11 @@ def _write_or_reread(
     *,
     reread: bool = True,
 ) -> dict[str, Any]:
-    done = _bd(repo, *argv)
+    done = _bd(repo, *argv, bead=bead)
     if done.returncode == 0:
         return {}
     if reread and any(m in done.output.lower() for m in _TRANSPORT_MARKERS):
-        shown = _bd(repo, "show", bead, "--json")
+        shown = _bd(repo, "show", bead, "--json", bead=bead)
         recs = _parse_json(shown.stdout) if shown.returncode == 0 else None
         if (
             isinstance(recs, list)
@@ -260,7 +276,7 @@ def _write_or_reread(
 
 
 def _record_halt(repo: Path, bead: str, rep: Replication) -> dict[str, Any]:
-    label = _bd(repo, "update", bead, "--add-label", HALT_LABEL)
+    label = _bd(repo, "update", bead, "--add-label", HALT_LABEL, bead=bead)
     report = (
         f"claim-replication halted ({rep.reason}): claim on {bead} did not replicate.\n\n"
         f"{rep.failure or 'no command output was captured'}\n"
@@ -268,7 +284,7 @@ def _record_halt(repo: Path, bead: str, rep: Replication) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="bead-tracker-") as scratch:
         path = Path(scratch) / "comment.md"
         path.write_text(report)
-        comment = _bd(repo, "comment", bead, "--file", str(path))
+        comment = _bd(repo, "comment", bead, "--file", str(path), bead=bead)
     ok = label.returncode == comment.returncode == 0
     return {
         "label_recorded": label.returncode == 0,
@@ -296,7 +312,7 @@ def _add_note(repo: Path, bead: str, note_file: Path) -> None:
         raise Refusal("note-unreadable", str(exc)) from exc
     if not text.strip():
         raise Refusal("note-empty", str(note_file))
-    noted = _bd(repo, "comment", bead, "--file", str(note_file))
+    noted = _bd(repo, "comment", bead, "--file", str(note_file), bead=bead)
     if noted.returncode != 0:
         raise Refusal("note-failed", noted.describe())
 

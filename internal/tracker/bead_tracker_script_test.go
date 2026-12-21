@@ -33,6 +33,9 @@ from pathlib import Path
 state_path = Path(os.environ["FAKE_BD_STATE"])
 state = json.loads(state_path.read_text())
 args = sys.argv[1:]
+if os.environ.get("FAKE_BD_ENV_LOG") and args and args[0] in ("update", "close"):
+    with open(os.environ["FAKE_BD_ENV_LOG"], "a") as f:
+        f.write(json.dumps({"args": args, "beads_actor": os.environ.get("BEADS_ACTOR", "")}) + "\n")
 
 def extract_actor(argv):
     for i, a in enumerate(argv):
@@ -299,16 +302,35 @@ print(json.dumps({"durable": True, "reason": ""}))
 	})
 
 	t.Run("hub lease actor applies only to the leased bead", func(t *testing.T) {
-		leaseFor := func(run string) []string {
-			return []string{"LOTAN_HUB_LEASE=lease-3", "LOTAN_RUN=" + run}
+		// Real hub-leased panes export BEADS_ACTOR=lotan-hub alongside the lease.
+		leaseFor := func(run, envLog string) []string {
+			return []string{"LOTAN_HUB_LEASE=lease-3", "BEADS_ACTOR=lotan-hub", "LOTAN_RUN=" + run, "FAKE_BD_ENV_LOG=" + envLog}
 		}
 		repo, binDir, statePath := setup(t, heldBead("lotan-g1", "lotan-hub"))
-		code, out := run(t, repo, binDir, statePath, leaseFor("lotan-other"), "close", "--bead", "lotan-g1")
+		envLog := filepath.Join(t.TempDir(), "bd-env.jsonl")
+		code, out := run(t, repo, binDir, statePath, leaseFor("lotan-other", envLog), "close", "--bead", "lotan-g1")
 		if code != 4 || !strings.Contains(out, "close-failed") {
 			t.Fatalf("close under another bead's lease = exit %d:\n%s\nwant exit 4 close-failed", code, out)
 		}
-		if code, out := run(t, repo, binDir, statePath, leaseFor("lotan-g1"), "close", "--bead", "lotan-g1"); code != 0 {
+		raw, err := os.ReadFile(envLog)
+		if err != nil {
+			t.Fatalf("fake bd did not record the foreign close: %v", err)
+		}
+		if got := string(raw); !strings.Contains(got, `"beads_actor": ""`) || strings.Contains(got, "lotan-hub") {
+			t.Fatalf("foreign bead's bd call kept the hub actor:\n%s", got)
+		}
+		if err := os.Remove(envLog); err != nil {
+			t.Fatal(err)
+		}
+		if code, out := run(t, repo, binDir, statePath, leaseFor("lotan-g1", envLog), "close", "--bead", "lotan-g1"); code != 0 {
 			t.Fatalf("close under its own lease exited %d:\n%s", code, out)
+		}
+		raw, err = os.ReadFile(envLog)
+		if err != nil {
+			t.Fatalf("fake bd did not record the leased close: %v", err)
+		}
+		if got := string(raw); !strings.Contains(got, "--actor=lotan-hub") || !strings.Contains(got, `"beads_actor": "lotan-hub"`) {
+			t.Fatalf("leased bead's bd call did not act as lotan-hub:\n%s", got)
 		}
 		if status, _ := readBead(t, statePath, "lotan-g1"); status != "closed" {
 			t.Fatalf("lotan-g1 status = %q, want closed", status)
