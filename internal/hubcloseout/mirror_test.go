@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -476,105 +478,98 @@ func TestMirrorIgnoresAmbientGlobalGitConfig(t *testing.T) {
 // is never released fails the test instead of hanging the run.
 const acquireTimeout = 10 * time.Second
 
-// remoteRewriter stands in for the forge: it swaps the https remote URL for
-// the local upstream in every git argv, so the mirror syncs offline while the
-// session still sees an https origin and calls TokenFunc.
-type remoteRewriter struct {
-	inner    process.Runner
-	from, to string
-	// ran, when set, gets a non-blocking signal for every git command: git
-	// only runs once a session holds the repo lock.
-	ran chan<- struct{}
+// lockRunner answers every git argv with success and touches no disk except
+// creating a clone's target, so the lock test runs zero real git. It counts
+// the commands that enter the mirror (clone, fetch, set-url, config, worktree
+// add) and records one as a violation when a holder is active.
+type lockRunner struct {
+	holders    *atomic.Int32
+	violations atomic.Int32
+	calls      atomic.Int64
 }
 
-func (r remoteRewriter) Run(argv []string, opts process.Options) (process.CommandResult, error) {
-	if r.ran != nil {
-		select {
-		case r.ran <- struct{}{}:
-		default:
+func (r *lockRunner) Run(argv []string, _ process.Options) (process.CommandResult, error) {
+	r.calls.Add(1)
+	if r.holders.Load() > 0 && entersMirror(argv) {
+		r.violations.Add(1)
+	}
+	if len(argv) > 1 && argv[1] == "clone" {
+		if err := os.MkdirAll(argv[len(argv)-1], 0o750); err != nil {
+			return process.CommandResult{}, err
 		}
 	}
-	out := make([]string, len(argv))
+	return process.CommandResult{}, nil
+}
+
+// entersMirror reports whether argv is a command only a session that holds
+// the repo lock may run: the mirror sync or a worktree add.
+func entersMirror(argv []string) bool {
 	for i, a := range argv {
-		if a == r.from {
-			a = r.to
+		switch a {
+		case "clone", "fetch", "set-url", "config":
+			return true
+		case "add":
+			if i > 0 && argv[i-1] == "worktree" {
+				return true
+			}
 		}
-		out[i] = a
 	}
-	return r.inner.Run(out, opts)
+	return false
 }
 
+// TestAcquireWorktreeHoldsTheRepoLockUntilClose: no second AcquireWorktree on
+// the same repo enters the mirror until the first ManagedWorktree is closed.
+// Sessions hold between acquire and Close, yield while holding, and any
+// mirror-entering command that runs while a holder is active is a violation.
 func TestAcquireWorktreeHoldsTheRepoLockUntilClose(t *testing.T) {
-	upstream, _, repo := archiveUpstream(t)
-	const remote = "https://forge.example.com/acme/widget.git"
-	repo.GitRemoteURL = remote
-	// reached is signalled by TokenFunc, which runs right before the repo
-	// lock is taken in every session; ran is signalled by every git command.
-	reached := make(chan struct{}, 8)
-	ran := make(chan struct{}, 64)
-	mirrors := &Mirrors{
-		Dir:       filepath.Join(t.TempDir(), "mirrors"),
-		Runner:    remoteRewriter{inner: process.Default, from: remote, to: upstream, ran: ran},
-		TokenFunc: func(context.Context) (string, error) { reached <- struct{}{}; return "tok", nil },
-		// No credential helper: the rewritten remote is local, nothing to authenticate.
-		CredentialHelper: "!true",
-	}
-	first, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-reached // first's own TokenFunc call
-	for drained := false; !drained; {
-		select {
-		case <-ran: // first's own git commands
-		default:
-			drained = true
-		}
-	}
+	repo := hubstore.Repo{HubRepoID: "repo-lock", GitRemoteURL: "https://forge.example.com/acme/widget.git"}
+	var holders, maxHolders atomic.Int32
+	runner := &lockRunner{holders: &holders}
+	mirrors := &Mirrors{Dir: filepath.Join(t.TempDir(), "mirrors"), Runner: runner}
 
-	acquired := make(chan *ManagedWorktree, 1)
-	failed := make(chan error, 1)
-	go func() {
-		w, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
-		if err != nil {
-			failed <- err
-			return
-		}
-		acquired <- w
-	}()
-	select {
-	case <-reached: // the second acquire is at the lock attempt
-	case err := <-failed:
-		t.Fatalf("second AcquireWorktree failed while first is open: %v", err)
-	case <-time.After(acquireTimeout):
-		t.Fatal("second AcquireWorktree never reached the lock")
+	const sessions = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, sessions)
+	for range sessions {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w, err := mirrors.AcquireWorktree(context.Background(), repo, "origin/"+branch)
+			if err != nil {
+				errs <- err
+				return
+			}
+			n := holders.Add(1)
+			for {
+				m := maxHolders.Load()
+				if n <= m || maxHolders.CompareAndSwap(m, n) {
+					break
+				}
+			}
+			for range 3 {
+				runtime.Gosched()
+			}
+			// Leave the holder window before Close releases the lock, so a
+			// correct next holder never overlaps this count.
+			holders.Add(-1)
+			if err := w.Close(); err != nil {
+				errs <- err
+			}
+		}()
 	}
-	// A second acquire that got past the lock would run git right away; it
-	// must not, and must not complete, while first is open. The bounded wait
-	// only detects a violation: a correct lock never signals here.
-	select {
-	case <-ran:
-		t.Fatal("second AcquireWorktree ran git while the first still holds the repo lock")
-	case w := <-acquired:
-		_ = w.Close()
-		t.Fatal("second AcquireWorktree got the mirror before the first Close")
-	case err := <-failed:
-		t.Fatalf("second AcquireWorktree failed while first is open: %v", err)
-	case <-time.After(2 * time.Second):
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("session failed: %v", err)
 	}
-
-	if err := first.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
+	if got := maxHolders.Load(); got != 1 {
+		t.Errorf("max concurrent holders = %d, want 1", got)
 	}
-	select {
-	case w := <-acquired:
-		if err := w.Close(); err != nil {
-			t.Fatalf("second Close: %v", err)
-		}
-	case err := <-failed:
-		t.Fatalf("second AcquireWorktree failed after the first Close: %v", err)
-	case <-time.After(acquireTimeout):
-		t.Fatal("second AcquireWorktree never acquired after the first Close")
+	if got := runner.violations.Load(); got != 0 {
+		t.Errorf("%d mirror-entering git commands ran while a holder was active", got)
+	}
+	if runner.calls.Load() == 0 {
+		t.Fatal("the in-memory runner saw no git commands")
 	}
 }
 
