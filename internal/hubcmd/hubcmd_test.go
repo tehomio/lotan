@@ -3,7 +3,9 @@ package hubcmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -601,4 +604,110 @@ func TestServeStartsCleanlyWithoutAUsableHome(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunMirrorMaintenanceLoop(t *testing.T) {
+	now := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	oldTS := now.Add(-25 * time.Hour)
+
+	t.Run("evicts orphan mirrors and stops cleanly on cancel", func(t *testing.T) {
+		wsDir := t.TempDir()
+		mirrors := &hubcloseout.Mirrors{Dir: wsDir}
+		orphanPath := mirrors.Path("org/orphan")
+		if err := os.MkdirAll(orphanPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(orphanPath, "dummy"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(orphanPath, oldTS, oldTS); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var calls int
+		secondTick := make(chan struct{})
+		listRepos := func(context.Context) ([]hubstore.Repo, error) {
+			calls++
+			if calls == 2 {
+				close(secondTick)
+			}
+			return []hubstore.Repo{{HubRepoID: "org/active"}}, nil
+		}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runMirrorMaintenance(ctx, mirrors, listRepos, 5*time.Millisecond, hubcloseout.MirrorGCOptions{
+				Now: func() time.Time { return now },
+			}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		}()
+
+		select {
+		case <-secondTick:
+		case <-time.After(5 * time.Second):
+			t.Fatal("maintenance loop did not tick")
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("maintenance loop did not exit on cancel")
+		}
+
+		if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
+			t.Errorf("orphan mirror %s was not evicted: %v", orphanPath, err)
+		}
+	})
+
+	t.Run("skips mirror eviction when listRepos fails", func(t *testing.T) {
+		wsDir := t.TempDir()
+		mirrors := &hubcloseout.Mirrors{Dir: wsDir}
+		orphanPath := mirrors.Path("org/orphan")
+		if err := os.MkdirAll(orphanPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(orphanPath, oldTS, oldTS); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var calls int
+		secondTick := make(chan struct{})
+		listRepos := func(context.Context) ([]hubstore.Repo, error) {
+			calls++
+			if calls == 2 {
+				close(secondTick)
+			}
+			return nil, errors.New("db unavailable")
+		}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runMirrorMaintenance(ctx, mirrors, listRepos, 5*time.Millisecond, hubcloseout.MirrorGCOptions{
+				Now: func() time.Time { return now },
+			}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		}()
+
+		select {
+		case <-secondTick:
+		case <-time.After(5 * time.Second):
+			t.Fatal("maintenance loop did not tick")
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("maintenance loop did not exit on cancel")
+		}
+
+		if _, err := os.Stat(orphanPath); err != nil {
+			t.Errorf("orphan mirror %s was evicted despite listRepos error: %v", orphanPath, err)
+		}
+	})
 }
