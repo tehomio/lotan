@@ -227,3 +227,145 @@ func TestWorkerSandboxAppliesTheEnvironmentDelta(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerSandboxCargoTargetDirBinding(t *testing.T) {
+	t.Run("safe path created and bound RW in bwrap and seatbelt", func(t *testing.T) {
+		home := t.TempDir()
+		safeDir := filepath.Join(t.TempDir(), "cargo-shared")
+		t.Setenv("CARGO_TARGET_DIR", safeDir)
+
+		// bwrap
+		bwrapDir := t.TempDir()
+		bwrapRecord := filepath.Join(bwrapDir, "bwrap.args")
+		fakeBwrap := fakeSandboxBinary(t, "bwrap", bwrapRecord, `while [ "$1" != "--" ]; do shift; done; shift; exec "$@"`)
+		envOut := filepath.Join(bwrapDir, "env")
+		code := Run(Options{
+			RunID:       "run-cargo-bwrap",
+			JournalFile: journalPath(t),
+			Argv:        []string{"sh", "-c", "env > " + envOut},
+			Clock:       frozen,
+			Sandbox:     &config.Sandbox{Backend: "bwrap"},
+			SandboxSpec: sandbox.Spec{HomeDir: home},
+			SandboxHost: sandbox.Host{GOOS: "linux", LookPath: func(string) (string, error) { return fakeBwrap, nil }},
+			stdout:      &bytes.Buffer{},
+			stderr:      &bytes.Buffer{},
+		})
+		if code != 0 {
+			t.Fatalf("bwrap exit = %d, want 0", code)
+		}
+		if info, err := os.Stat(safeDir); err != nil || !info.IsDir() {
+			t.Fatalf("safe CARGO_TARGET_DIR %s was not created: %v", safeDir, err)
+		}
+		args, err := os.ReadFile(bwrapRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(args), "--bind\n"+safeDir+"\n"+safeDir+"\n") {
+			t.Errorf("bwrap argv lacks RW bind for %s:\n%s", safeDir, args)
+		}
+		rawEnv, err := os.ReadFile(envOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(rawEnv), "CARGO_TARGET_DIR="+safeDir+"\n") {
+			t.Errorf("child env missing CARGO_TARGET_DIR=%s", safeDir)
+		}
+
+		// seatbelt
+		sbDir := t.TempDir()
+		sbProfile := filepath.Join(sbDir, "captured.sb")
+		fakeSB := fakeSandboxBinary(t, "sandbox-exec", filepath.Join(sbDir, "sb.args"), `cp "$2" `+sbProfile+`; shift 2; exec "$@"`)
+		code = Run(Options{
+			RunID:       "run-cargo-sb",
+			JournalFile: journalPath(t),
+			Argv:        []string{"sh", "-c", "true"},
+			Clock:       frozen,
+			Sandbox:     &config.Sandbox{Backend: "sandbox-exec"},
+			SandboxSpec: sandbox.Spec{HomeDir: home},
+			SandboxHost: sandbox.Host{GOOS: "darwin", TempDir: t.TempDir(), LookPath: func(string) (string, error) { return fakeSB, nil }},
+			stdout:      &bytes.Buffer{},
+			stderr:      &bytes.Buffer{},
+		})
+		if code != 0 {
+			t.Fatalf("seatbelt exit = %d, want 0", code)
+		}
+		profile, err := os.ReadFile(sbProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(profile), `(subpath "`+safeDir+`")`) {
+			t.Errorf("seatbelt profile lacks RW subpath for %s:\n%s", safeDir, profile)
+		}
+	})
+
+	t.Run("unsafe paths are never auto-bound", func(t *testing.T) {
+		home := t.TempDir()
+		for _, sub := range []string{".lotan/target", ".shachar/target", ".ssh"} {
+			if err := os.MkdirAll(filepath.Join(home, sub), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tc := range []struct {
+			name, raw, expanded string
+		}{
+			{"root", "/", "/"},
+			{"home", "~", home},
+			{"lotan", "~/.lotan/target", filepath.Join(home, ".lotan/target")},
+			{"shachar", "~/.shachar/target", filepath.Join(home, ".shachar/target")},
+			{"ssh", "~/.ssh", filepath.Join(home, ".ssh")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bwrapDir := t.TempDir()
+				bwrapRecord := filepath.Join(bwrapDir, "bwrap.args")
+				fakeBwrap := fakeSandboxBinary(t, "bwrap", bwrapRecord, `while [ "$1" != "--" ]; do shift; done; shift; exec "$@"`)
+				code := Run(Options{
+					RunID:       "run-cargo-unsafe-" + tc.name,
+					JournalFile: journalPath(t),
+					Argv:        []string{"sh", "-c", "true"},
+					ExtraEnv:    map[string]string{"CARGO_TARGET_DIR": tc.raw},
+					Clock:       frozen,
+					Sandbox:     &config.Sandbox{Backend: "bwrap"},
+					SandboxSpec: sandbox.Spec{HomeDir: home},
+					SandboxHost: sandbox.Host{GOOS: "linux", LookPath: func(string) (string, error) { return fakeBwrap, nil }},
+					stdout:      &bytes.Buffer{},
+					stderr:      &bytes.Buffer{},
+				})
+				if code != 0 {
+					t.Fatalf("bwrap exit = %d, want 0", code)
+				}
+				args, err := os.ReadFile(bwrapRecord)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(args), "--bind\n"+tc.expanded+"\n"+tc.expanded+"\n") {
+					t.Errorf("unsafe CARGO_TARGET_DIR %q was bound RW in bwrap:\n%s", tc.raw, args)
+				}
+			})
+		}
+	})
+
+	t.Run("unset CARGO_TARGET_DIR is not injected", func(t *testing.T) {
+		t.Setenv("CARGO_TARGET_DIR", "")
+		_ = os.Unsetenv("CARGO_TARGET_DIR")
+		dir := t.TempDir()
+		out := filepath.Join(dir, "env")
+		code := Run(Options{
+			RunID:       "run-cargo-unset",
+			JournalFile: journalPath(t),
+			Argv:        []string{"sh", "-c", "env > " + out},
+			Clock:       frozen,
+			stdout:      &bytes.Buffer{},
+			stderr:      &bytes.Buffer{},
+		})
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		rawEnv, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(rawEnv), "CARGO_TARGET_DIR=") {
+			t.Errorf("unset CARGO_TARGET_DIR was injected into child env:\n%s", rawEnv)
+		}
+	})
+}

@@ -57,3 +57,19 @@ func TestEnvScrubInheritKeepsEverythingButDeny(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvScrubCargoTargetDirBaselineAndDenyPrecedence(t *testing.T) {
+	// Unset: never injected.
+	if got := ScrubEnv(ambientSample, config.DefaultEnvPolicy()); got["CARGO_TARGET_DIR"] != "" {
+		t.Errorf("unset CARGO_TARGET_DIR injected as %q", got["CARGO_TARGET_DIR"])
+	}
+	withCargo := append(append([]string{}, ambientSample...), "CARGO_TARGET_DIR=/var/tmp/cargo-shared")
+	// Set: kept by default scrub baseline.
+	if got := ScrubEnv(withCargo, config.DefaultEnvPolicy()); got["CARGO_TARGET_DIR"] != "/var/tmp/cargo-shared" {
+		t.Errorf("default scrub CARGO_TARGET_DIR = %q, want /var/tmp/cargo-shared", got["CARGO_TARGET_DIR"])
+	}
+	// Explicit deny wins over baseline.
+	if got := ScrubEnv(withCargo, config.EnvPolicy{Mode: config.EnvPolicyScrub, Deny: []string{"CARGO_TARGET_DIR"}}); got["CARGO_TARGET_DIR"] != "" {
+		t.Errorf("denied CARGO_TARGET_DIR survived scrub as %q", got["CARGO_TARGET_DIR"])
+	}
+}

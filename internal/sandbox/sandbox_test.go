@@ -799,3 +799,80 @@ func TestSandboxCommandTemplateSubstitutes(t *testing.T) {
 		t.Errorf("argv = %v, want %v (the agent argv is not templated)", res.Argv, want)
 	}
 }
+
+func TestResolveSafeCargoTargetDir(t *testing.T) {
+	home := fakeHome(t, ".ssh/", ".lotan/", ".shachar/", ".cargo/credentials.toml", ".config/gh/")
+	tokenDir := t.TempDir()
+	tokenFile := filepath.Join(tokenDir, "hub.token")
+	adminDir := t.TempDir()
+	adminFile := filepath.Join(adminDir, "admin.token")
+	safeDir := filepath.Join(t.TempDir(), "cargo-shared")
+
+	linkToSSH := filepath.Join(t.TempDir(), "link-ssh")
+	if err := os.Symlink(filepath.Join(home, ".ssh"), linkToSSH); err != nil {
+		t.Fatal(err)
+	}
+	danglingToLotan := filepath.Join(t.TempDir(), "link-lotan")
+	if err := os.Symlink(filepath.Join(home, ".lotan", "target"), danglingToLotan); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := Spec{
+		HomeDir:               home,
+		ServerTokenFile:       tokenFile,
+		ServerAdminTokenFiles: []string{adminFile},
+	}
+
+	safeCases := []struct {
+		raw  string
+		want string
+	}{
+		{safeDir, filepath.Clean(safeDir)},
+		{safeDir + "/", filepath.Clean(safeDir)},
+		{"~/cargo-target", filepath.Join(home, "cargo-target")},
+		{"~/.cargo/target", filepath.Join(home, ".cargo", "target")},
+	}
+	for _, tc := range safeCases {
+		got, ok := ResolveSafeCargoTargetDir(tc.raw, spec)
+		if !ok || got != tc.want {
+			t.Errorf("ResolveSafeCargoTargetDir(%q) = (%q, %v), want (%q, true)", tc.raw, got, ok, tc.want)
+		}
+	}
+
+	unsafeCases := []string{
+		"",
+		"   ",
+		"relative/target",
+		"/var/tmp/bad\npath",
+		safeDir + "/../other",
+		"/",
+		"~",
+		"~/",
+		home,
+		filepath.Dir(home),
+		"~/.lotan",
+		"~/.lotan/target",
+		"~/.shachar",
+		"~/.shachar/target",
+		"~/.ssh",
+		"~/.ssh/sub",
+		"~/.config",
+		"~/.cargo",
+		"~/.cargo/credentials.toml",
+		tokenFile,
+		tokenDir,
+		adminFile,
+		adminDir,
+		linkToSSH,
+		danglingToLotan,
+	}
+	for _, raw := range unsafeCases {
+		if got, ok := ResolveSafeCargoTargetDir(raw, spec); ok {
+			t.Errorf("ResolveSafeCargoTargetDir(%q) = (%q, true), want unsafe refusal", raw, got)
+		}
+	}
+
+	if got, ok := ResolveSafeCargoTargetDir(safeDir, Spec{}); ok {
+		t.Errorf("ResolveSafeCargoTargetDir with empty HomeDir = (%q, true), want refusal", got)
+	}
+}
