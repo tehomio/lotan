@@ -26,7 +26,7 @@ The operator uses both. The system depends on these external systems:
 | Git and GitHub | Worktrees, branches, pull requests, CI state, releases | `internal/worktrees`, `internal/forge`, `internal/github`, `internal/update`; on the hub, `internal/hubforge` (REST) and git over HTTPS |
 | Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, and the LLM harness `lotan supervisor run` drives (Agy by default, or Pi) | `internal/harness`; for the supervisor, `internal/supervisorrun` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
-| OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink | `internal/telemetry`, `internal/journalotel` |
+| OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink for the CLI and for `lotan-server` (`service.name=lotan-server`) | `internal/telemetry`, `internal/journalotel` |
 | HashiCorp Vault | Optional per-lease worker tokens brokered by the hub | `internal/hubvault` |
 
 ```mermaid
@@ -39,6 +39,7 @@ flowchart LR
   cli -->|multiplexer CLI| mux[Terminal multiplexer]
   mux --> worker[Worker pane: lotan worker and agent harness]
   cli -->|OTLP| otel[OTLP collector]
+  hub -.->|OTLP, optional| otel
   hub -->|SQL| dolt[(Dolt tracker)]
   hub -->|HTTPS REST and git, never gh| gh
   hub -.->|HTTPS, optional| vault[HashiCorp Vault]
@@ -117,12 +118,31 @@ which journals the agent's lifetime and forwards signals.
   `POST /api/v1/repos/{repoId}/devops/ingest` (`internal/hubserver/devops.go`).
   The hub caps the body at `devops.MaxIngestBytes` (4 MiB), parses it with
   `devops.ParseGenericJSON`, and hands it to the `DevOpsIngester` that
-  `Options.DevOps` supplies. `internal/hubcmd` does not supply one yet, so the
-  shipped server answers that route `503`. Admins and repo-scoped supervisors
+  `Options.DevOps` supplies. `internal/hubcmd` supplies one when
+  `--supervisor-config` enables `[flows.devops]` or declares a
+  `[devops.ingest."owner/repo"]` secret, and otherwise the route answers
+  `503`. Its `IngestDevOpsReport` calls `hubsupervisor.Host.IngestDevOpsReport`,
+  which stores the report and, with the flow enabled, runs the `devops` flow
+  once for that repository without a forge poll. Admins and repo-scoped supervisors
   read the stored series through
   `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`, which
   read `Options.Store` directly. A stored report publishes a `devops` change
   (`ChangeDevOps`) on the server-sent event stream.
+- **Hosted DevOps flow.** With `[flows.devops]` enabled, the `devops` flow
+  runs every `[devops] poll_interval` for each hub repository whose committed
+  `[devops]` SLO table is enabled. `hubsupervisor.MirrorDevOpsSLOResolver`
+  reads that table from the bare mirror with `git cat-file` and `git show`
+  of `origin/<default>:.agents/lifecycle.toml`. It refuses a blob over
+  `MaxLifecycleTOMLBytes` (64 KiB), checks nothing out, and runs nothing from
+  the repository. It then layers the `[repos."owner/repo".devops]` override
+  over the table. `HubForgeDevOpsSource` polls completed GitHub Actions runs
+  through `internal/hubforge` with ETags, reads jobs only for newly seen runs,
+  and makes at most `max_api_calls_per_tick` calls per repository. It is
+  wired only when `github_poll` is on. `HubFactoryVelocitySource` reads
+  factory velocity from `hub_leases` and `hub_drains`. `DoltDevOpsBeads`
+  counts open `devops-velocity` beads in Dolt and never creates one.
+  `HubDevOpsStateStore` keeps the flow's state in `hub_flow_state`. Each run
+  publishes a `devops` SSE change for every repository it evaluated.
 - **Hub listener.** One port carries gRPC (HTTP/2 without TLS) and the HTTP mux.
   `internal/hubserver` routes by content type.
 - **Hub to Dolt.** `internal/doltbeads` speaks the MySQL wire protocol.
@@ -180,8 +200,13 @@ which journals the agent's lifetime and forwards signals.
   admin token and a supervisor token scoped to the repository. A worker token
   gets `403`. An unknown repository, a repository without a secret, and a wrong
   secret all answer the same `401`, so the route is no existence oracle.
+  `hubsupervisor.DevOpsIngestRegistry` takes each secret from exactly one of
+  `secret_file` and `secret_env` in `[devops.ingest."owner/repo"]`. It re-reads
+  the secret on every check, so a rotated symlinked file applies live, and no
+  error echoes it.
 - **Server supervisor config.** Vault access, deploy adapters, hosted flows,
-  guardrails, alert sources and webhook secrets, per-repository flow overrides,
+  guardrails, alert sources and webhook secrets, the DevOps policy and ingest
+  secrets, per-repository flow and DevOps SLO overrides,
   the release-train watcher, branch sync, and the dependency-update matcher
   come only from the operator's own `--supervisor-config` TOML
   (`internal/hubcmd`), never from a repository. `[release_train]` sets
@@ -357,10 +382,10 @@ answer "where does X live?".
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy` and `devops` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided), the DevOps adapters (`ServerDevOpsTargets`, `MirrorDevOpsSLOResolver`, `HubForgeDevOpsSource`, `HubFactoryVelocitySource`, `DoltDevOpsBeads`, `HubDevOpsStateStore`, `MeterDevOpsMetrics`, `DevOpsIngestRegistry`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
-| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, devops, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
@@ -434,8 +459,13 @@ unavailable instead of running the agent unsandboxed.
   hub store, on an invalid `--supervisor-config`. Refusals include an unknown
   key or flow name, a Vault setting that fails validation, and an alert source
   with `transport = "command"`. They also include an enabled flow without its
-  backend: `alerts` without an enabled source or webhook, and `closeout` or
-  `renovate` without a server forge (`SupervisorConfig.ValidateWithRuntime`).
+  backend: `alerts` without an enabled source or webhook, `closeout` or
+  `renovate` without a server forge, and `devops` with `github_poll = true`
+  without a server forge (`SupervisorConfig.ValidateWithRuntime`). A
+  `[devops]` value outside its bounds, a `[devops.ingest."owner/repo"]` entry
+  that sets both or neither of `secret_file` and `secret_env`, and a
+  `[repos."owner/repo".devops]` override with an unknown or out-of-bounds key
+  are refused the same way.
 - `lotan-server serve` refuses to start when both a `[forge]` table and
   `--forge-*` settings configure the server forge, or when `hubforge.New`
   rejects a mixed or incomplete credential mode.
@@ -473,6 +503,9 @@ unavailable instead of running the agent unsandboxed.
   request that reaches body parsing records a `devops.ingest` row in
   `hub_action_audit`, best effort. The DevOps read routes answer
   `501 unsupported` without a hub store and `503` on a store read error.
+- A DevOps SLO table read from a mirror that exceeds 64 KiB or fails
+  validation is an error for that repository. The flow logs it and skips that
+  repository, and the other repositories still run.
 - Every supervisor action records an `ok`, `denied`, or `failed` row in
   `hub_action_audit`. Refusals and failures are audited best effort. A
   successful action is audited after it runs, so an audit write that fails
@@ -496,8 +529,15 @@ unavailable instead of running the agent unsandboxed.
 - **Hub connection.** `internal/hubclient` costs one warning per outage and
   reconnects with capped exponential backoff. It never blocks ticks and never
   changes their exit code.
-- **Telemetry.** `internal/telemetry` is never fatal. Without an OTLP endpoint
-  it touches no network. A failure prints at most one stderr line.
+- **Telemetry.** `internal/telemetry` is never fatal, in the CLI and in
+  `lotan-server serve`. Without an OTLP endpoint it touches no network. A
+  failure prints at most one stderr line and leaves disabled providers. The
+  server bounds its final flush to 5 seconds on exit. `MeterDevOpsMetrics`
+  records the bounded-cardinality `lotan.devops.*` metrics and never fails.
+- **DevOps polling.** `HubForgeDevOpsSource` treats a low GitHub Actions quota
+  (`forge.ErrActionsQuotaLow`) as an empty poll, not a failure. A run whose
+  jobs did not fit the call budget is still recorded without jobs, so a later
+  `304` loses no run.
 - **Notifications.** `internal/notify` never returns an error to the caller.
 - **Supervisor launch environment.** A missing launch-env file, for example
   after a pane respawn, costs one warning. The supervisor command then starts
@@ -604,6 +644,10 @@ unavailable instead of running the agent unsandboxed.
   `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
   the release-train watcher and the branch syncer. Every flow except `vault`
   defaults to off, and the server refuses an unknown flow name.
+- The hosted `devops` flow reads a repository's SLOs only as data from its
+  bare mirror and never executes repository code. It wakes the supervisor only
+  for a confirmed regression within the open-bead cap and the per-fingerprint
+  cooldown, and it never creates a bead itself.
 - The branch syncer never touches drafts, Release Please pull requests, or
   dependency-update pull requests, and it never merges.
 - With `[server] enabled = false`, `lotan supervisor run` runs the closeout,
@@ -625,7 +669,7 @@ unavailable instead of running the agent unsandboxed.
 - A conductor dials the hub. The hub never dials a conductor.
 - Generated artifacts (`payload.tar.gz`, `*.pb.go`, `internal/hubui/dist/`)
   never enter Git.
-- Telemetry failure never changes scheduler behavior or exit codes.
+- Telemetry failure never changes scheduler or server behavior or exit codes.
 
 ### Non-goals
 
