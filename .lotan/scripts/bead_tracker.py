@@ -415,29 +415,35 @@ def _read_frontmatter_bead(path: str) -> str | None:
         return None
     finally:
         os.close(fd)
-    lines = b"".join(chunks).decode("utf-8", errors="replace").split("\n")
-    if lines[0].rstrip("\r") != "---":
+    data = b"".join(chunks)
+    lines = data.decode("utf-8", errors="replace").split("\n")
+    if len(data) >= _FRONTMATTER_CAP:
+        lines.pop()  # the read hit the cap: the last line may be cut off mid-way
+    if not lines or lines[0].rstrip("\r \t") != "---":
         return None
+    found: str | None = None
     for raw in lines[1:]:
-        line = raw.rstrip("\r")
+        line = raw.rstrip("\r \t")
         if line in ("---", "..."):
-            return None
-        if not (match := _BEAD_KEY.match(line)):
+            return found  # only a closed frontmatter block is trusted
+        if found is not None or not (match := _BEAD_KEY.match(line)):
             continue
         value = match.group(1).strip()
         if quoted := _DOUBLE_QUOTED.match(value):
-            return re.sub(r"\\(.)", r"\1", quoted.group(1))
-        if quoted := _SINGLE_QUOTED.match(value):
-            return quoted.group(1).replace("''", "'")
-        return _INLINE_COMMENT.sub("", value).strip()
-    return None
+            found = re.sub(r"\\(.)", r"\1", quoted.group(1))
+        elif quoted := _SINGLE_QUOTED.match(value):
+            found = quoted.group(1).replace("''", "'")
+        else:
+            found = _INLINE_COMMENT.sub("", value).strip()
+    return None  # unterminated (or cut off by the read cap): never trust
 
 
 def _cleanup_handoffs_dir(
     directory: str, root_real: Path, bead: str, removed: list[str], errors: list[str]
 ) -> None:
     try:
-        entries = sorted(os.scandir(directory), key=lambda e: e.name)
+        with os.scandir(directory) as it:
+            entries = sorted(it, key=lambda e: e.name)
     except OSError as exc:
         errors.append(f"scan {directory}: {exc}")
         return
@@ -480,7 +486,8 @@ def _cleanup_bead_handoffs(bead: str) -> tuple[list[str], list[str]]:
         return removed, [f"refused handoffs root {root}: symlink or not a directory"]
     root_real = Path(os.path.realpath(root))
     try:
-        projects = sorted(os.scandir(root), key=lambda e: e.name)
+        with os.scandir(root) as it:
+            projects = sorted(it, key=lambda e: e.name)
     except OSError as exc:
         return removed, [f"scan {root}: {exc}"]
     for project in projects:
@@ -490,12 +497,18 @@ def _cleanup_bead_handoffs(bead: str) -> tuple[list[str], list[str]]:
                 continue
             if not project.is_dir(follow_symlinks=False):
                 continue
-            archive = os.path.join(project.path, "archive")
-            archive_mode = os.lstat(archive).st_mode if os.path.lexists(archive) else 0
         except OSError as exc:
             errors.append(f"{project.path}: {exc}")
             continue
         _cleanup_handoffs_dir(project.path, root_real, bead, removed, errors)
+        archive = os.path.join(project.path, "archive")
+        try:
+            archive_mode = os.lstat(archive).st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            errors.append(f"{archive}: {exc}")
+            continue
         if stat.S_ISLNK(archive_mode):
             errors.append(f"refused symlink {archive}")
         elif stat.S_ISDIR(archive_mode):

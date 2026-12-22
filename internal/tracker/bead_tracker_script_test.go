@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -391,6 +392,19 @@ print(json.dumps({"durable": True, "reason": ""}))
 		return "---\nschema: 1\n" + beadLine + "\ncreated: 2026-01-02\n---\n# Handoff\n"
 	}
 
+	type closeResult struct {
+		HandoffsRemoved      []string `json:"handoffs_removed"`
+		HandoffCleanupErrors []string `json:"handoff_cleanup_errors"`
+	}
+	decodeClose := func(t *testing.T, out string) closeResult {
+		t.Helper()
+		var res closeResult
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("close output is not JSON: %v\n%s", err, out)
+		}
+		return res
+	}
+
 	t.Run("close removes only handoffs whose frontmatter bead matches exactly", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
@@ -405,10 +419,14 @@ print(json.dumps({"durable": True, "reason": ""}))
 			{"inline comment and CRLF", "proj/c.md", "---\r\nbead: lotan-l18ck.2 # note\r\n...\r\nbody\r\n", true},
 			{"longer sibling id", "proj/p1.md", handoffDoc("bead: lotan-l18ck.20"), false},
 			{"shorter parent id", "proj/p2.md", handoffDoc("bead: lotan-l18ck"), false},
-			{"quoted longer sibling id", "proj/archive/p3.md", handoffDoc(`bead: "lotan-l18ck.2.1"`), false},
+			{"quoted child sub-bead id in archive", "proj/archive/p3.md", handoffDoc(`bead: "lotan-l18ck.2.1"`), false},
 			{"no frontmatter", "proj/nofm.md", "bead: lotan-l18ck.2\n# Handoff\n", false},
 			{"bead only in body", "proj/body.md", "---\nschema: 1\n---\nbead: lotan-l18ck.2\n", false},
-			{"unterminated nested key", "proj/nested.md", handoffDoc("meta:\n  bead: lotan-l18ck.2"), false},
+			{"nested bead key", "proj/nested.md", handoffDoc("meta:\n  bead: lotan-l18ck.2"), false},
+			{"unterminated frontmatter", "proj/unterminated.md", "---\nbead: lotan-l18ck.2\n# Handoff, no closing delimiter\n", false},
+			{"closing delimiter beyond read cap", "proj/capped.md", "---\nbead: lotan-l18ck.2\npad: " + strings.Repeat("x", 9000) + "\n---\n", false},
+			{"bead value cut by read cap", "proj/cut.md", "---\npad: " + strings.Repeat("x", 8192-len("---\npad: \nbead: lotan-l18ck.2")) + "\nbead: lotan-l18ck.20\n---\n", false},
+			{"delimiters with trailing whitespace", "proj/ws.md", "--- \nbead: lotan-l18ck.2\n---\t\nbody\n", true},
 			{"non-md file", "proj/a.txt", handoffDoc("bead: lotan-l18ck.2"), false},
 			{"too deep", "proj/archive/old/deep.md", handoffDoc("bead: lotan-l18ck.2"), false},
 			{"no project dir", "loose.md", handoffDoc("bead: lotan-l18ck.2"), false},
@@ -423,11 +441,16 @@ print(json.dumps({"durable": True, "reason": ""}))
 				if got := !exists(path); got != tc.removed {
 					t.Fatalf("removed = %v, want %v\n%s", got, tc.removed, out)
 				}
-				if tc.removed != strings.Contains(out, "handoffs_removed") {
-					t.Fatalf("handoffs_removed presence = %v, want %v\n%s", !tc.removed, tc.removed, out)
+				res := decodeClose(t, out)
+				wantRemoved := []string(nil)
+				if tc.removed {
+					wantRemoved = []string{path}
 				}
-				if strings.Contains(out, "handoff_cleanup_errors") {
-					t.Fatalf("unexpected handoff_cleanup_errors:\n%s", out)
+				if !slices.Equal(res.HandoffsRemoved, wantRemoved) {
+					t.Fatalf("handoffs_removed = %v, want %v\n%s", res.HandoffsRemoved, wantRemoved, out)
+				}
+				if len(res.HandoffCleanupErrors) != 0 {
+					t.Fatalf("unexpected handoff_cleanup_errors: %v\n%s", res.HandoffCleanupErrors, out)
 				}
 			})
 		}
@@ -435,8 +458,17 @@ print(json.dumps({"durable": True, "reason": ""}))
 
 	t.Run("close without a handoffs directory omits cleanup keys", func(t *testing.T) {
 		code, out := closeWithHome(t, t.TempDir())
-		if code != 0 || strings.Contains(out, "handoffs_removed") || strings.Contains(out, "handoff_cleanup_errors") {
-			t.Fatalf("close = exit %d:\n%s\nwant exit 0 and no handoff keys", code, out)
+		if code != 0 {
+			t.Fatalf("close exited %d:\n%s", code, out)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(out), &raw); err != nil {
+			t.Fatalf("close output is not JSON: %v\n%s", err, out)
+		}
+		for _, key := range []string{"handoffs_removed", "handoff_cleanup_errors"} {
+			if _, ok := raw[key]; ok {
+				t.Fatalf("close output has unexpected key %q:\n%s", key, out)
+			}
 		}
 	})
 
@@ -505,7 +537,8 @@ print(json.dumps({"durable": True, "reason": ""}))
 				if raw, err := os.ReadFile(target); err != nil || string(raw) != handoffDoc(match) {
 					t.Fatalf("symlink target was touched: err=%v content=%q", err, raw)
 				}
-				if strings.Contains(out, "handoffs_removed") || !strings.Contains(out, "handoff_cleanup_errors") {
+				res := decodeClose(t, out)
+				if len(res.HandoffsRemoved) != 0 || len(res.HandoffCleanupErrors) == 0 {
 					t.Fatalf("want a refusal in handoff_cleanup_errors and nothing removed:\n%s", out)
 				}
 			})
@@ -533,8 +566,12 @@ print(json.dumps({"durable": True, "reason": ""}))
 		if !exists(stuck) || exists(free) {
 			t.Fatalf("stuck exists=%v (want true), free exists=%v (want false)\n%s", exists(stuck), exists(free), out)
 		}
-		if !strings.Contains(out, "handoff_cleanup_errors") || !strings.Contains(out, "handoffs_removed") {
-			t.Fatalf("want both handoffs_removed and handoff_cleanup_errors:\n%s", out)
+		res := decodeClose(t, out)
+		if len(res.HandoffsRemoved) != 1 || res.HandoffsRemoved[0] != free {
+			t.Fatalf("handoffs_removed = %v, want [%s]\n%s", res.HandoffsRemoved, free, out)
+		}
+		if len(res.HandoffCleanupErrors) != 1 || !strings.Contains(res.HandoffCleanupErrors[0], locked) {
+			t.Fatalf("handoff_cleanup_errors = %v, want one error naming the locked dir\n%s", res.HandoffCleanupErrors, out)
 		}
 	})
 }
