@@ -248,3 +248,65 @@ func TestStatusCollectorEveryRepoFailingIsAnError(t *testing.T) {
 		t.Errorf("no repositories: report %+v, err %v, want a quiet non-empty summary", rep, err)
 	}
 }
+
+func TestStatusCollectorWedgedDrainAnomaly(t *testing.T) {
+	st := healthyState()
+	st.Board.Drains = []*hubpb.DrainView{
+		{
+			Id:           "d-1",
+			Kind:         "epic",
+			PostMerge:    []string{"d-1.3"},
+			Wedged:       true,
+			WedgedReason: "1 blocked, 1 needs-human\x1b[31m",
+		},
+		{
+			Id:     "d-2",
+			Kind:   "epic",
+			Wedged: true,
+		},
+		{
+			Id:           "d-done",
+			Kind:         "epic",
+			Done:         true,
+			Wedged:       true,
+			WedgedReason: "should be ignored",
+		},
+	}
+	c := localCollector(
+		[]supervisorTarget{{RepoRoot: "/work/alpha", Local: true}},
+		map[string]*hubpb.RepoState{"/work/alpha": st}, nil)
+
+	rep, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"status:wedged:alpha:d-1", "status:wedged:alpha:d-2"}
+	if got := anomalyKeys(rep); !slices.Equal(got, want) {
+		t.Fatalf("anomaly keys = %v, want %v", got, want)
+	}
+	if s := rep.Anomalies[0].Summary; strings.ContainsRune(s, 0x1b) || !strings.Contains(s, "epic drain d-1 is wedged: 1 blocked, 1 needs-human") {
+		t.Errorf("d-1 summary = %q, want scrubbed wedged summary with reason", s)
+	}
+	if s := rep.Anomalies[1].Summary; s != "alpha: epic drain d-2 is wedged" {
+		t.Errorf("d-2 summary = %q, want reason omitted when empty", s)
+	}
+	// Verify protojson instances carry postMerge, wedged, and wedgedReason.
+	var decoded hubpb.DrainView
+	if err := protojson.Unmarshal(rep.Instances[0], &decoded); err != nil {
+		t.Fatalf("unmarshal instance[0]: %v", err)
+	}
+	if !decoded.GetWedged() || !slices.Equal(decoded.GetPostMerge(), []string{"d-1.3"}) || decoded.GetWedgedReason() == "" {
+		t.Errorf("decoded instance[0] = %+v, want postMerge, wedged, wedgedReason preserved", &decoded)
+	}
+
+	// Clearing wedged or marking done removes the anomalies.
+	st.Board.Drains[0].Wedged = false
+	st.Board.Drains[1].Done = true
+	cleared, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cleared.Anomalies) != 0 {
+		t.Errorf("after clearing wedged/done: anomalies = %v, want none", cleared.Anomalies)
+	}
+}

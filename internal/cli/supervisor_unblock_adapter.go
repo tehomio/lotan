@@ -246,6 +246,9 @@ func (s *prodUnblockSource) localPanes(ctx context.Context, cfg config.Config, b
 // from the report's Blocked list; a blocker already inside the drain's own
 // scope is not a candidate.
 func (s *prodUnblockSource) localDrains(cfg config.Config, board model.Board) ([]supervisorflows.UnblockBlocked, []supervisorflows.UnblockWedgedEpic, error) {
+	if serverFor(cfg).Mode == config.ServerModeWorker {
+		return nil, nil, nil
+	}
 	entries := drains.Entries(board)
 	if len(entries) == 0 {
 		return nil, nil, nil
@@ -358,7 +361,18 @@ func (s *prodUnblockSource) remote(ctx context.Context, t supervisorTarget) (sup
 		})
 	}
 	for _, d := range board.GetDrains() {
-		if d.GetDone() || len(d.GetOutside()) == 0 {
+		if d.GetDone() {
+			continue
+		}
+		if d.GetWedged() && d.GetId() != "" {
+			c.WedgedEpics = append(c.WedgedEpics, supervisorflows.UnblockWedgedEpic{
+				Epic:       d.GetId(),
+				Reason:     d.GetWedgedReason(),
+				Blocked:    slices.Clone(d.GetBlocked()),
+				NeedsHuman: slices.Clone(d.GetNeedsHuman()),
+			})
+		}
+		if len(d.GetOutside()) == 0 {
 			continue
 		}
 		// The view names a drain's outside blockers but not which bead each
