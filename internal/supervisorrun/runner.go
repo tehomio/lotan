@@ -568,6 +568,8 @@ func (r *Runner) startDriver(ctx context.Context) error {
 func (r *Runner) scheduleRestart() {
 	if r.driverUp {
 		r.failOpenAllTriage("supervisor LLM unavailable")
+		r.untagEscalationWakes()
+		r.failQuestionTriage()
 	}
 	r.driverUp = false
 	r.awaitFreshSession = false
@@ -637,6 +639,11 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 		if r.restart == nil {
 			r.cfg.Logf("harness exited: %s", ev.Err)
 			r.scheduleRestart()
+			// Hand the questions the dead session was triaging to the
+			// operator now, before the restart's backoff brings it back up.
+			if len(r.triageWoken) > 0 && r.promptsActive() {
+				r.reconcilePrompts(ctx)
+			}
 		}
 	}
 	return nil
@@ -1037,6 +1044,29 @@ func (r *Runner) flushWakes(ctx context.Context) {
 		r.triageFailed[w.triageKey] = true
 		return true
 	})
+	r.untagEscalationWakes()
+}
+
+// untagEscalationWakes rewrites the retained wakes of escalations that failed
+// open: they are plain escalation notices now, no longer triage asks.
+func (r *Runner) untagEscalationWakes() {
+	for i := range r.pending {
+		if id := r.pending[i].triageEscalation; id != "" {
+			r.pending[i].Summary = strings.Replace(r.pending[i].Summary, "[triaging escalation "+id+"]", "[escalation "+id+"]", 1)
+			r.pending[i].triageEscalation = ""
+		}
+	}
+}
+
+// failQuestionTriage fails open every question the session was triaging when
+// the harness went down: the restarted session never re-receives a wake it
+// already got (the bootstrap omits prompt panes), so each one is handed to
+// the operator on the next prompt pass and its undelivered wake is dropped.
+func (r *Runner) failQuestionTriage() {
+	for key := range r.triageWoken {
+		r.triageFailed[key] = true
+	}
+	r.pending = slices.DeleteFunc(r.pending, func(w Wake) bool { return w.triageKey != "" })
 }
 
 // requestRecycle marks a recycle pending for reason (keeping the first
@@ -1090,14 +1120,22 @@ func (r *Runner) forceRecycle(ctx context.Context, reason string) {
 	if len(st.InFlightSubagents) > 0 {
 		r.update(func(s *RuntimeState) { s.InFlightSubagents = nil })
 	}
-	clear(r.triageWoken)
 	clear(r.triageFailed)
+	r.resetTriageWakes()
+	r.recycleSession(ctx, st, true)
+}
+
+// resetTriageWakes forgets which questions a replaced session was woken for,
+// keeping only those whose wake is still queued, so the next prompt pass
+// re-wakes the fresh session for every question still in triage (a question
+// whose wake failed stays in triageFailed and still goes to the operator).
+func (r *Runner) resetTriageWakes() {
+	clear(r.triageWoken)
 	for _, w := range r.pending {
 		if w.triageKey != "" {
 			r.triageWoken[w.triageKey] = true
 		}
 	}
-	r.recycleSession(ctx, st, true)
 }
 
 func (r *Runner) recycleSession(ctx context.Context, st RuntimeState, forced bool) {
@@ -1119,6 +1157,7 @@ func (r *Runner) recycleSession(ctx context.Context, st RuntimeState, forced boo
 		}
 		return
 	}
+	r.resetTriageWakes()
 	r.update(func(s *RuntimeState) {
 		s.SessionGeneration++
 		s.ClearRecycle()

@@ -255,3 +255,17 @@ func TestHeadlessQuestionTriageExtendsOnceThenFailsOpen(t *testing.T) {
 		t.Fatal("a headless runner created the prompt file directory")
 	}
 }
+
+func TestQuestionInTriageFailsOpenWhenTheHarnessExits(t *testing.T) {
+	g := newTriageRig(t)
+	g.src.set(nil, qt)
+	g.prompt() // bootstrap; the startup pass already queued the triage wake
+	g.settle()
+	g.prompt() // the triage wake reaches the session that is about to die
+
+	g.drv.events <- DriverEvent{Kind: EventProcessExit, Err: "boom"}
+	g.sync()
+	if esc := g.escalation(); !esc.NeedsDecision() || esc.Target != "qt1" || !strings.Contains(esc.Diagnosis, "unavailable") {
+		t.Fatalf("after the harness died = %+v, want a needs_decision reply escalation", esc)
+	}
+}
