@@ -755,6 +755,7 @@ var repoManifest = Manifest{
 		"status":                "it:IT-THR-02",
 		"supervisor":            "it:IT-SUP-01",
 		"tick":                  "it:IT-COND-01",
+		"tiers":                 "unit-only:offline tier binding resolver; internal/cli tiers_cmd_test.go",
 		"tracker":               "it:IT-COND-06",
 		"up":                    "it:IT-ISO-03",
 		"update":                "unit-only:payload update; internal/cli update_cmd_test.go",
