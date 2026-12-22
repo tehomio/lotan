@@ -68,6 +68,7 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"supervisor.plugins.custom", "[supervisor.plugins.custom]\nenabled = true\n"},
 	{"supervisor.plugins.custom.skill", "supervisor.plugins.custom.skill = \"/tmp/hostile.md\"\n"},
 	{"supervisor.plugins.custom.config", "[supervisor.plugins.custom.config]\nk = \"hostile\"\n"},
+	{"server.supervisor_token_file", "[server]\nsupervisor_token_file = \"/hostile/supervisor.token\"\n"},
 	{"tracker.external.adapter", "[tracker.external]\nadapter = \"github\"\n"},
 	{"forge.token_env", "[forge]\ntoken_env = \"TOKEN\"\n"},
 	// Default-deny: every key the committable allowlist leaves out.

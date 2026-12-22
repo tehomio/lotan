@@ -90,6 +90,7 @@ connection reads.
 | `[server] auto_start` | `false` | `true`, to start a missing hub |
 | `[server] address` / `token_file` | `127.0.0.1:7420` / `~/.lotan/server.token` | unchanged |
 | `[server] admin_token_file` | unset: supervisor and admin commands read `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else this, else `token_file` | the hub's admin token file when `token_file` holds a per-worker token (strict worker auth); worker loops never read it (local-only) |
+| `[server] supervisor_token_file` | unset: the supervisor's hub token is this file, overridden by `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` (a path, not a secret); same file rules as `admin_token_file` (non-empty path, no control characters) | a `0600` file holding the supervisor's named token; local-only (a committed `.agents/lotan.toml` setting it is refused with exit code 2); unreadable inside a worker sandbox, like the admin token files |
 | `[server] mode` / `worker_tags` / `lease_renew_interval` | `standalone` / none / hub-announced | `worker` only on a loop that executes hub-dispatched leases (local-only; refused in the committed `.agents/lotan.toml`) |
 | `lotan-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
 | `[update] auto_update` | `false`: no hourly GitHub swap | `true` |
@@ -532,7 +533,9 @@ allow_credential_paths = []                # masked credentials to re-expose rea
 - `proxy` and `allow_credential_paths` are local-only. A committed
   `.agents/scheduler.toml` that sets either is refused. `allow_credential_paths`
   re-exposes a masked credential read-only, and it refuses `~`, the Shachar or
-  Lotan home directories, `server.token` and a custom `token_file`.
+  Lotan home directories, `server.token`, a custom `token_file` and the hub admin and
+  supervisor token files (`[server] admin_token_file` and `supervisor_token_file`, or their
+  `$LOTAN_HUB_ADMIN_TOKEN_FILE` and `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` values).
 - `.git` metadata (hooks, config, info, modules, `config.worktree`, and a linked
   worktree's `.git` file) is read-only inside the sandbox. Under `bwrap`, a
   protected path that does not exist yet is not created on the host, so it is
