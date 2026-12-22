@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"google.golang.org/grpc"
@@ -284,9 +285,27 @@ func dialAs(baseURL, token string) (hubpb.HubServiceClient, func(), error) {
 
 // fakeSecurityRotator records rotation requests and returns configured results.
 type fakeSecurityRotator struct {
-	mu       sync.Mutex
-	requests []hubrotate.Request
-	fn       func(req hubrotate.Request) (hubrotate.Result, error)
+	mu           sync.Mutex
+	requests     []hubrotate.Request
+	allowedRepos map[string][]string
+	fn           func(req hubrotate.Request) (hubrotate.Result, error)
+}
+
+func (f *fakeSecurityRotator) AllowsRepo(rule string, repoRefs ...string) bool {
+	f.mu.Lock()
+	allowed := slices.Clone(f.allowedRepos[rule])
+	f.mu.Unlock()
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, a := range allowed {
+		for _, ref := range repoRefs {
+			if ref != "" && strings.EqualFold(a, ref) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (f *fakeSecurityRotator) Execute(_ context.Context, req hubrotate.Request) (hubrotate.Result, error) {
@@ -390,11 +409,15 @@ func (f *fakeSecurityWebhook) Ingest(ctx context.Context, hubRepoID, source stri
 	f.mu.Unlock()
 	out := SecurityIngestOutcome{Received: len(findings), FindingIDs: make([]string, 0, len(findings))}
 	for _, item := range findings {
+		src := item.Source
+		if src == "" {
+			src = source
+		}
 		saved, err := st.UpsertSecurityFinding(ctx, hubstore.SecurityFinding{
 			HubRepoID:   hubRepoID,
 			Fingerprint: item.Fingerprint,
 			Kind:        string(item.Kind),
-			Source:      source,
+			Source:      src,
 			ExternalID:  item.ExternalID,
 			Severity:    string(item.Severity),
 			Status:      string(item.Status),

@@ -17,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/security"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 func TestSecurityIngestWebhookAuthZeroEchoAndSSE(t *testing.T) {
@@ -297,5 +298,174 @@ func TestSecurityRotateRBACCooldownAndAudit(t *testing.T) {
 	rows := auditRows(t, base, testToken, "action=security.audit")
 	if !hasAudit(rows, actionSecurityAudit, AuditOK, RoleSupervisor, "audit-manual-1") {
 		t.Fatalf("missing security.audit audit row: %v", rows)
+	}
+}
+
+func TestSecurityIngestReportOnlyFormatAndRepoOracle(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/other", RepoName: "org/other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed an open Dependabot CVE finding.
+	existing := security.Finding{
+		Repo:        actionRepo,
+		Kind:        security.KindCVE,
+		Source:      "dependabot",
+		Severity:    security.SeverityCritical,
+		Status:      security.StatusOpen,
+		Title:       "Critical RCE in example/pkg",
+		AdvisoryID:  "GHSA-1111-2222-3333",
+		PackageName: "example/pkg",
+	}
+	fp := security.Fingerprint(existing)
+	if _, err := st.UpsertSecurityFinding(ctx, hubstore.SecurityFinding{
+		HubRepoID:   actionRepo,
+		Fingerprint: fp,
+		Kind:        string(existing.Kind),
+		Source:      existing.Source,
+		Severity:    string(existing.Severity),
+		Status:      string(existing.Status),
+		Title:       existing.Title,
+		AdvisoryID:  existing.AdvisoryID,
+		PackageName: existing.PackageName,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const webhookSecret = "whsec-ci-generic-0123456789abcdef"
+	const gitleaksSecret = "whsec-gitleaks-0123456789abcdef"
+	wh := &fakeSecurityWebhook{
+		tokens: map[string]string{
+			"ci-generic": webhookSecret,
+			"gitleaks":   gitleaksSecret,
+		},
+		allowedRepos: map[string][]string{
+			"ci-generic": {actionRepo},
+			"gitleaks":   {actionRepo},
+		},
+		formats: map[string]string{
+			"ci-generic": security.SourceGeneric,
+			"gitleaks":   security.SourceGitleaks,
+		},
+		store: st,
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityWebhooks: wh})
+	supAllowed := mint(t, st, "sup-ok", RoleSupervisor, actionRepo)
+
+	// Spoofed generic payload attempting to dismiss the Dependabot CVE and forge source=dependabot.
+	spoofPayload := fmt.Sprintf(`{
+		"schema": %q,
+		"repo": %q,
+		"findings": [{
+			"kind": "cve",
+			"source": "dependabot",
+			"severity": "critical",
+			"status": "dismissed",
+			"title": "Critical RCE in example/pkg",
+			"advisory_id": "GHSA-1111-2222-3333",
+			"package_name": "example/pkg"
+		}]
+	}`, security.SchemaFinding, actionRepo)
+
+	// 1. Webhook with mismatched ?format=generic on a gitleaks webhook -> 400.
+	gitleaksURL := base + "/api/v1/security/ingest/gitleaks?hub_repo_id=" + url.QueryEscape(actionRepo) + "&format=generic"
+	if code, body := apiJSON(t, http.MethodPost, gitleaksURL, gitleaksSecret, spoofPayload); code != http.StatusBadRequest || body["error"] != "format-mismatch" {
+		t.Fatalf("mismatched webhook format = %d %v, want 400 format-mismatch", code, body)
+	}
+
+	// 2. Webhook ingest with body status=dismissed and source=dependabot:
+	// forced to status=open and source=ci-generic, so the existing row stays open.
+	genericURL := base + "/api/v1/security/ingest/ci-generic?hub_repo_id=" + url.QueryEscape(actionRepo)
+	if code, body := apiJSON(t, http.MethodPost, genericURL, webhookSecret, spoofPayload); code != http.StatusOK {
+		t.Fatalf("webhook generic ingest = %d %v, want 200", code, body)
+	}
+
+	// 3. Supervisor ingest with body status=dismissed also cannot silence the row.
+	if code, body := apiJSON(t, http.MethodPost, genericURL, supAllowed, spoofPayload); code != http.StatusOK {
+		t.Fatalf("supervisor generic ingest = %d %v, want 200", code, body)
+	}
+
+	code, listBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/findings?kind=cve", testToken, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /security/findings = %d %v", code, listBody)
+	}
+	rows, _ := listBody["findings"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("findings count = %d, want 1", len(rows))
+	}
+	row, _ := rows[0].(map[string]any)
+	if row["status"] != string(security.StatusOpen) {
+		t.Fatalf("finding status = %v, want open (must not be dismissed)", row["status"])
+	}
+	if len(wh.ingested) < 1 || wh.ingested[0].Source != "ci-generic" || wh.ingested[0].Status != security.StatusOpen {
+		t.Fatalf("webhook ingested finding = %+v, want source=ci-generic status=open", wh.ingested)
+	}
+
+	// 4. Unknown repo for non-admin callers returns 403 (indistinguishable from unauthorized).
+	unknownURL := base + "/api/v1/security/ingest/ci-generic?hub_repo_id=" + url.QueryEscape("org/does-not-exist")
+	if code, _ := apiJSON(t, http.MethodPost, unknownURL, webhookSecret, spoofPayload); code != http.StatusForbidden {
+		t.Fatalf("webhook unknown repo = %d, want 403", code)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, unknownURL, supAllowed, spoofPayload); code != http.StatusForbidden {
+		t.Fatalf("supervisor unknown repo = %d, want 403", code)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, unknownURL, testToken, spoofPayload); code != http.StatusNotFound {
+		t.Fatalf("admin unknown repo = %d, want 404", code)
+	}
+}
+
+func TestSecurityRotateRefusesOutOfScopeRepoRule(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+
+	rot := &fakeSecurityRotator{
+		allowedRepos: map[string][]string{
+			"other-only": {"org/other"},
+		},
+	}
+	_, base := startServer(t, Options{
+		AuthToken:       testToken,
+		Store:           st,
+		SecurityRotator: rot,
+	})
+
+	// 1. Direct manual rotate on a repo outside the rule's repos scope -> 403.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", testToken, `{"rule":"other-only"}`)
+	if code != http.StatusForbidden {
+		t.Fatalf("out-of-scope POST /security/rotate = %d %v, want 403", code, body)
+	}
+	if len(rot.calls()) != 0 {
+		t.Fatalf("rotator called on out-of-scope rule: %d", len(rot.calls()))
+	}
+
+	// 2. Approving a security-rotate card whose rule excludes the card's repo -> 403, card stays pending.
+	rotDetails, err := json.Marshal(supervisorflows.SecurityRotateApprovalDetails{
+		Repo: actionRepo, HubRepoID: actionRepo, Rule: "other-only", RotationID: "rot-oob",
+		Trigger: security.RotationTriggerSecretLeak, Backend: security.RotationBackendAdapter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "sec-rot-oob", HubRepoID: actionRepo, Kind: approvalKindSecurityRotate,
+		TargetRef: "other-only", Summary: "Rotate other-only", DetailsJSON: string(rotDetails), CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-rot-oob/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusForbidden {
+		t.Fatalf("out-of-scope approve security-rotate = %d %v, want 403", code, body)
+	}
+	if len(rot.calls()) != 0 {
+		t.Fatalf("rotator called on out-of-scope approval: %d", len(rot.calls()))
+	}
+	card, err := st.GetApproval(ctx, "sec-rot-oob")
+	if err != nil || card.Status != hubstore.ApprovalPending {
+		t.Fatalf("refused approval card status = %v, %v; want pending", card.Status, err)
 	}
 }

@@ -220,6 +220,9 @@ type RotationRuleConfig struct {
 	// (now - lastSucceeded >= RotateInterval); zero is no schedule. The
 	// Executor does not act on it.
 	RotateInterval time.Duration
+	// Repos optionally restricts which repositories (hub_repo_id or owner/repo,
+	// matched case-insensitively) may invoke this rule. Empty means all repos.
+	Repos []string
 }
 
 // EffectiveCooldown is Cooldown, or DefaultCooldown when unset.
@@ -458,6 +461,25 @@ func (e *Executor) now() time.Time {
 		return e.Now()
 	}
 	return time.Now()
+}
+
+// AllowsRepo reports whether ruleName is permitted to run for a repository
+// identified by any of repoRefs (such as hub_repo_id and owner/repo). An
+// unknown rule returns true so Execute can report ErrUnknownRule; a rule with
+// an empty Repos list allows every repository.
+func (e *Executor) AllowsRepo(ruleName string, repoRefs ...string) bool {
+	rule, ok := e.Rules[ruleName]
+	if !ok || len(rule.Repos) == 0 {
+		return true
+	}
+	for _, allowed := range rule.Repos {
+		for _, ref := range repoRefs {
+			if ref != "" && strings.EqualFold(allowed, ref) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Execute runs req's rule. It refuses (ErrUnknownRule, ErrUnknownAdapter,

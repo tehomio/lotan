@@ -55,6 +55,9 @@ type SecurityWebhookHandler interface {
 // implements it.
 type SecurityRotator interface {
 	Execute(ctx context.Context, req hubrotate.Request) (hubrotate.Result, error)
+	// AllowsRepo reports whether rule may be executed for a repository
+	// identified by any of repoRefs (hub_repo_id, owner/repo).
+	AllowsRepo(rule string, repoRefs ...string) bool
 }
 
 var _ SecurityRotator = (*hubrotate.Executor)(nil)
@@ -244,11 +247,21 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	p, _ := PrincipalFrom(r.Context())
 	q := r.URL.Query()
 	repoParam := strings.TrimSpace(q.Get("hub_repo_id"))
 	commitSHA := strings.TrimSpace(q.Get("commit_sha"))
 	format := strings.TrimSpace(q.Get("format"))
-	if format == "" {
+	if p.Role == RoleWebhook {
+		configuredFormat := s.defaultSecurityFormat(source)
+		if format != "" && !strings.EqualFold(format, configuredFormat) {
+			msg := fmt.Sprintf("format %q does not match configured webhook format %q", security.ScrubLine(format, 64), configuredFormat)
+			s.auditSecurityIngest(r, repoParam, source, AuditDenied, msg, map[string]any{"format": format})
+			writeError(w, http.StatusBadRequest, "format-mismatch", msg)
+			return
+		}
+		format = configuredFormat
+	} else if format == "" {
 		format = s.defaultSecurityFormat(source)
 	}
 
@@ -295,9 +308,26 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	denyRepo := func() {
+		var msg string
+		if p.Role == RoleWebhook {
+			msg = fmt.Sprintf("webhook %q is not authorized for repository %q", source, security.ScrubLine(repoRef, 128))
+		} else {
+			msg = fmt.Sprintf("token is not authorized for repository %q", security.ScrubLine(repoRef, 128))
+		}
+		s.auditSecurityIngest(r, repoRef, source, AuditDenied, msg, nil)
+		writeError(w, http.StatusForbidden, "forbidden", msg)
+	}
+
 	repo, err := resolveSecurityRepo(r.Context(), st, repoRef)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
+		if p.Role != RoleAdmin {
+			// Indistinguishable from an unauthorized repo: no existence oracle
+			// (matches supervisorRepoAllowed).
+			denyRepo()
+			return
+		}
 		s.auditSecurityIngest(r, repoRef, source, AuditDenied, "no such repository", nil)
 		writeError(w, http.StatusNotFound, "repo-not-found", "no such repository: "+security.ScrubLine(repoRef, 128))
 		return
@@ -308,27 +338,34 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Enforce per-repo authorization for RoleSupervisor and RoleWebhook principals.
-	p, _ := PrincipalFrom(r.Context())
 	switch p.Role {
 	case RoleSupervisor:
 		if !p.AllowsRepo(repo.RepoName) {
-			msg := fmt.Sprintf("token is not authorized for repository %q", repo.HubRepoID)
-			s.auditSecurityIngest(r, repo.HubRepoID, source, AuditDenied, msg, nil)
-			writeError(w, http.StatusForbidden, "forbidden", msg)
+			denyRepo()
 			return
 		}
 	case RoleWebhook:
 		if s.opts.SecurityWebhooks != nil && !s.opts.SecurityWebhooks.AllowsRepo(r.Context(), source, repo) {
-			msg := fmt.Sprintf("webhook %q is not authorized for repository %q", source, repo.HubRepoID)
-			s.auditSecurityIngest(r, repo.HubRepoID, source, AuditDenied, msg, nil)
-			writeError(w, http.StatusForbidden, "forbidden", msg)
+			denyRepo()
 			return
 		}
 	}
 
 	for i := range findings {
 		findings[i].Repo = repo.HubRepoID
-		if findings[i].Source == "" || (format == security.SourceGeneric && findings[i].Source == security.SourceGeneric) {
+		if p.Role != RoleAdmin {
+			// Ingest is report-only for non-admin principals (RoleWebhook,
+			// RoleSupervisor): force Status to open at the server boundary so
+			// neither the hosted-flow path nor storeSecurityFindingsDirect can
+			// dismiss, contain, or resolve an existing finding via upsert.
+			findings[i].Status = security.StatusOpen
+		}
+		switch {
+		case p.Role == RoleWebhook:
+			// Bind RoleWebhook findings to the authenticated {source} path
+			// segment, overriding any source claimed in the payload.
+			findings[i].Source = source
+		case findings[i].Source == "" || (format == security.SourceGeneric && findings[i].Source == security.SourceGeneric):
 			findings[i].Source = source
 		}
 	}
@@ -692,6 +729,22 @@ func (s *Server) handleSecurityRotate(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.opts.SecurityRotator == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "no security rotation executor is configured on this hub")
+		return
+	}
+	if !s.opts.SecurityRotator.AllowsRepo(body.Rule, repo.HubRepoID, repo.RepoName) {
+		msg := fmt.Sprintf("rotation rule %q is not authorized for repository %q", body.Rule, repo.HubRepoID)
+		ev := AuditEvent{
+			Repo:   repo.HubRepoID,
+			Action: actionSecurityRotate,
+			Target: body.Rule,
+			Detail: map[string]any{
+				"rule":      body.Rule,
+				"trigger":   security.RotationTriggerManual,
+				"force":     body.Force,
+				"findingId": body.FindingID,
+			},
+		}
+		s.deny(w, r, ev, http.StatusForbidden, "forbidden", msg)
 		return
 	}
 

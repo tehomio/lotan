@@ -122,7 +122,9 @@ func (c SupervisorConfig) rotateExecutor() *hubrotate.Executor {
 	}
 	rules := make(map[string]hubrotate.RotationRuleConfig, len(c.RotationRules))
 	for name, spec := range c.RotationRules {
-		rules[name] = spec.Config
+		rc := spec.Config
+		rc.Repos = slices.Clone(spec.Repos)
+		rules[name] = rc
 	}
 	e := &hubrotate.Executor{
 		Adapters: c.RotationAdapters,

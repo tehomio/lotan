@@ -1878,6 +1878,19 @@ func (s *Server) decideSecurityRotateApproval(w http.ResponseWriter, r *http.Req
 			fmt.Sprintf("approval %s payload (%s %s) does not match card (%s %s)", a.ApprovalID, details.HubRepoID, details.Rule, a.HubRepoID, a.TargetRef))
 		return
 	}
+	repoRefs := []string{a.HubRepoID}
+	switch repo, gerr := st.GetRepo(r.Context(), a.HubRepoID); {
+	case gerr == nil && repo.RepoName != "":
+		repoRefs = append(repoRefs, repo.RepoName)
+	case gerr != nil && !errors.Is(gerr, hubstore.ErrNotFound):
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", "failed to load repository for rotation scope check")
+		return
+	}
+	if !s.opts.SecurityRotator.AllowsRepo(details.Rule, repoRefs...) {
+		msg := fmt.Sprintf("rotation rule %q is not authorized for repository %q", details.Rule, a.HubRepoID)
+		s.deny(w, r, decideEv, http.StatusForbidden, "forbidden", msg)
+		return
+	}
 
 	now := s.auth.now().UTC()
 	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
