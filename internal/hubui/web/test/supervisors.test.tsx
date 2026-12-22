@@ -4,7 +4,16 @@ import { retryPolicy } from "../src/api";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { MarkdownMessage } from "../src/components/MarkdownMessage";
 import { SupervisorScreen, Supervisors, type SupervisorTab } from "../src/screens/Supervisors";
-import { client, drain, escalation, exhaustedState, parkedEscalation, repoState, supervisor } from "./fixtures";
+import {
+  client,
+  drain,
+  escalation,
+  exhaustedState,
+  parkedEscalation,
+  repoState,
+  supervisor,
+  triagingEscalation,
+} from "./fixtures";
 import type { DrainView, SupervisorEvent, SupervisorRuntimeState } from "../src/types";
 
 class FakeEventSource {
@@ -1141,6 +1150,50 @@ describe("Parked escalations", () => {
   });
 });
 
+describe("Triaging escalations", () => {
+  const region = (name: RegExp) => screen.getByRole("region", { name });
+
+  it("never counts toward Needs decision or the h1 pill, and sits collapsed in a Triaging panel below Parked", () => {
+    const deadline = new Date(Date.now() + 3 * 60_000 + 30_000).toISOString();
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [triagingEscalation({ triageDeadlineAt: deadline }), parkedEscalation()] }));
+
+    expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("needs decision");
+    expect(screen.getByRole("heading", { name: /^Needs decision/ }).textContent).toContain("0");
+    expect(within(region(/^Needs decision/)).getByText("Nothing is waiting on your decision.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Parked/ }).textContent).toContain("1");
+
+    const toggle = screen.getByRole("button", { name: /^Triaging/ });
+    expect(toggle.textContent).toContain("1");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const parkedHeading = screen.getByRole("heading", { name: /^Parked/ });
+    expect(parkedHeading.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("article", { name: "Epic tevel-e3 looks wedged" })).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const card = within(region(/^Triaging/)).getByRole("article", { name: "Epic tevel-e3 looks wedged" });
+    expect(within(card).getByText("unblock/epic-wedged")).toBeTruthy();
+    expect(within(card).getByText("in 3m")).toBeTruthy();
+    expect(within(card).getByText("Extended once")).toBeTruthy();
+    expect(card.querySelector(`time[datetime="${deadline}"]`)).toBeTruthy();
+    expect(within(card).queryByRole("button")).toBeNull();
+  });
+
+  it("shows a queued, unextended triage, and omits the panel when nothing is triaging", () => {
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [triagingEscalation({ triageDeliveredAt: "", triageExtended: false })] }));
+    fireEvent.click(screen.getByRole("button", { name: /^Triaging/ }));
+    const card = within(region(/^Triaging/)).getByRole("article", { name: "Epic tevel-e3 looks wedged" });
+    expect(within(card).getByText("Queued")).toBeTruthy();
+    expect(within(card).getByText("Not extended")).toBeTruthy();
+
+    push("snapshot", runtime({ escalations: [escalation()] }));
+    expect(screen.queryByRole("region", { name: /^Triaging/ })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs decision");
+  });
+});
+
 describe("Supervisors", () => {
   it("shows a quiet parked count without flagging the supervisor as needing a decision", () => {
     render(
@@ -1163,6 +1216,25 @@ describe("Supervisors", () => {
     const busy = screen.getByRole("article", { name: "b-host" });
     expect(within(busy).getByText("needs decision")).toBeTruthy();
     expect(within(busy).queryByText(/parked/)).toBeNull();
+  });
+
+  it("shows a quiet triaging count without flagging the supervisor as needing a decision", () => {
+    render(
+      <HubContext.Provider
+        value={hubWith({
+          supervisors: [
+            supervisor({ supervisorId: "a", host: "a-host", managedRuntime: true, openEscalations: 0, triagingEscalations: 2 }),
+          ],
+        })}
+      >
+        <Supervisors />
+      </HubContext.Provider>,
+    );
+
+    const card = screen.getByRole("article", { name: "a-host" });
+    expect(within(card).getByText("2 triaging")).toBeTruthy();
+    expect(within(card).queryByText("needs decision")).toBeNull();
+    expect(within(card).getByText("0 escalations")).toBeTruthy();
   });
 
   it("shows the open escalation count next to approvals, and nothing when the hub omits it", () => {

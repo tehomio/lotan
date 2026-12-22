@@ -10,8 +10,10 @@
 // controls (Recycle and Self-Release confirm in a dialog), the escalations
 // needing a decision (each can be parked, with an optional reason and resume
 // condition, from a dialog), approvals (a solid danger badge on dangerous
-// deploys), worker questions, a quiet Parked panel (Unpark or Dismiss),
-// subagents and skills. Parked escalations never count as waiting on anyone.
+// deploys), worker questions, a quiet Parked panel (Unpark or Dismiss), a
+// collapsed read-only Triaging panel (escalations the supervisor's LLM is
+// still judging, with their fail-open deadline), subagents and skills. Parked
+// and triaging escalations never count as waiting on anyone.
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
@@ -19,10 +21,12 @@ import {
   ArrowDown,
   Bot,
   Check,
+  ChevronDown,
   ChevronLeft,
   CirclePause,
   ClipboardList,
   Gauge,
+  Hourglass,
   Info,
   ListChecks,
   LoaderCircle,
@@ -68,7 +72,9 @@ import { QuestionCard } from "../components/QuestionCard";
 import {
   activeQuestions,
   exhaustedRunTarget,
+  isEscalationNeedsDecision,
   isEscalationParked,
+  isEscalationTriaging,
   isLive,
   isSupervisorLive,
   repoLabel,
@@ -76,7 +82,7 @@ import {
   useHub,
 } from "../hub";
 import { Link, navigate, pathOf } from "../router";
-import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad } from "../ui";
+import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad, useNow } from "../ui";
 import { hubRepoAnchor } from "./Overview";
 import { isHubDrainActive, isWedged } from "./SharedDrains";
 import type {
@@ -743,6 +749,128 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
     </article>
   );
 }
+/** How long until a future instant, coarsely ("in 3m"); "now" once it has passed. */
+function dueIn(iso: string, now: number): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return iso;
+  const s = Math.round((t - now) / 1000);
+  if (s <= 0) return "now";
+  if (s < 60) return `in ${s}s`;
+  if (s < 3600) return `in ${Math.floor(s / 60)}m`;
+  return `in ${Math.floor(s / 3600)}h`;
+}
+
+/** A live-ticking countdown to a deadline; the absolute time is in the tooltip and datetime. */
+function DueIn({ iso }: { iso: string }) {
+  // Subscribing re-renders on each tick; reading the wall clock keeps a first
+  // render between ticks fresh, as Ago does.
+  useNow();
+  return (
+    <time dateTime={iso} title={iso}>
+      {dueIn(iso, Date.now())}
+    </time>
+  );
+}
+
+/**
+ * Escalations the supervisor's LLM is still judging: diagnostic only, so the
+ * panel starts collapsed, stays neutral and offers no actions. Anything not
+ * resolved by its deadline fails open to Needs decision on its own.
+ */
+function TriagingPanel({ escalations }: { escalations: SupervisorEscalation[] }) {
+  const [open, setOpen] = useState(false);
+  const headingId = useId();
+  const bodyId = useId();
+  return (
+    <section aria-labelledby={headingId} className="min-w-0 rounded-lg border border-line bg-panel">
+      <h2 id={headingId} className="m-0 text-sm font-semibold">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => setOpen((v) => !v)}
+          className={cx(
+            "flex min-h-11 w-full cursor-pointer items-center justify-start gap-2 rounded-lg border-0 bg-transparent px-4 py-2",
+            "text-left font-semibold",
+            "hover:bg-neutral-tint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
+            open && "rounded-b-none",
+          )}
+        >
+          <Hourglass aria-hidden="true" className="size-4 shrink-0 text-muted" />
+          Triaging
+          <span className="rounded-full bg-neutral-tint px-2 text-xs font-semibold text-fg tabular-nums">
+            {escalations.length}
+          </span>
+          <ChevronDown
+            aria-hidden="true"
+            className={cx(
+              "ml-auto size-4 shrink-0 text-muted transition-transform motion-reduce:transition-none",
+              open && "rotate-180",
+            )}
+          />
+        </button>
+      </h2>
+      <div id={bodyId} hidden={!open} className="border-t border-line p-4">
+        <p className={cx(MUTED, "mb-3")}>
+          The supervisor is still judging these. Not counted as waiting on you: any it cannot resolve by its deadline
+          moves to Needs decision.
+        </p>
+        <div className="flex flex-col gap-3">
+          {escalations.map((e) => (
+            <TriagingEscalationCard key={e.id} escalation={e} />
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** A triaging escalation: read-only, with when it reached the supervisor, its deadline and extension. */
+function TriagingEscalationCard({ escalation: e }: { escalation: SupervisorEscalation }) {
+  const hubState = useHub();
+  const summaryId = useId();
+  const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
+  const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
+  const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
+  return (
+    <article aria-labelledby={summaryId} className="rounded-lg border border-line bg-inset p-3">
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        <Pill tone="neutral" icon={Hourglass}>
+          triaging
+        </Pill>
+        <Pill tone="neutral">{badge}</Pill>
+        {repo && <span className="font-mono break-all">{repo}</span>}
+        {e.target && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono break-all">{e.target}</span>
+          </>
+        )}
+      </p>
+      <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
+        {e.summary}
+      </p>
+      {e.diagnosis && <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">{e.diagnosis}</p>}
+      <dl className="m-0 mt-2 [display:grid] grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[0.8125rem]">
+        <dt className="text-muted">Delivered</dt>
+        <dd className="m-0 text-fg">
+          {e.triageDeliveredAt ? <Ago iso={e.triageDeliveredAt} /> : <span className="text-muted">Queued</span>}
+        </dd>
+        {e.triageDeadlineAt && (
+          <>
+            <dt className="text-muted">Deadline</dt>
+            <dd className="m-0 text-fg">
+              <DueIn iso={e.triageDeadlineAt} />
+            </dd>
+          </>
+        )}
+        <dt className="text-muted">Extension</dt>
+        <dd className="m-0 text-fg">{e.triageExtended ? "Extended once" : "Not extended"}</dd>
+      </dl>
+    </article>
+  );
+}
+
 /** The runner scrubs a parked escalation's reason and resume condition to this many bytes. */
 const MAX_PARK_FIELD_BYTES = 512;
 
@@ -1805,8 +1933,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   const questions = activeQuestions(hubState, info.managedRepos);
   const approvals = state?.pendingApprovals ?? [];
   const escalations = state?.escalations ?? [];
-  const needsDecision = escalations.filter((e) => !isEscalationParked(e));
-  const parked = escalations.filter((e) => isEscalationParked(e));
+  const needsDecision = escalations.filter(isEscalationNeedsDecision);
+  const parked = escalations.filter(isEscalationParked);
+  const triaging = escalations.filter(isEscalationTriaging);
   const unseenChat =
     tab === "chat"
       ? 0
@@ -1987,6 +2116,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
               </div>
             </Panel>
           )}
+          {triaging.length > 0 && <TriagingPanel escalations={triaging} />}
           {state ? (
             <>
               <Panel title="In-flight subagents" icon={Workflow} count={state.inFlightSubagents.length}>
@@ -2010,6 +2140,7 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
   const subagents = s.inFlightSubagents ?? 0;
   const escalations = s.openEscalations ?? 0;
   const parked = s.parkedEscalations ?? 0;
+  const triaging = s.triagingEscalations ?? 0;
   return (
     <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0" aria-label="Activity">
       <li>
@@ -2035,6 +2166,13 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
             <li>
               <Pill tone="neutral" icon={CirclePause}>
                 {parked} parked
+              </Pill>
+            </li>
+          )}
+          {triaging > 0 && (
+            <li>
+              <Pill tone="neutral" icon={Hourglass}>
+                {triaging} triaging
               </Pill>
             </li>
           )}

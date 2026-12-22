@@ -76,6 +76,8 @@ export interface SupervisorInfo {
   openEscalations?: number;
   /** Escalations the operator parked out of the active queue; absent from older hubs. */
   parkedEscalations?: number;
+  /** Escalations still under the supervisor's LLM triage, never waiting on the operator; absent from older hubs. */
+  triagingEscalations?: number;
 }
 
 export interface SupervisorList {
@@ -429,8 +431,12 @@ export interface SupervisorApproval {
 /** Suggested operator action on an escalation; empty when none. */
 export type SupervisorEscalationAction = "" | "clear-exhausted" | "reply" | "close-bead";
 
-/** Whether an escalation waits on the operator or was parked; empty means needs_decision. */
-export type SupervisorEscalationDisposition = "needs_decision" | "parked";
+/**
+ * Whether an escalation waits on the operator, was parked, or is still under
+ * the supervisor's LLM triage (it fails open to needs_decision at its
+ * deadline); empty means needs_decision.
+ */
+export type SupervisorEscalationDisposition = "needs_decision" | "parked" | "triaging";
 
 /** A condition the supervisor could not resolve and handed to the operator. */
 export interface SupervisorEscalation {
@@ -460,6 +466,12 @@ export interface SupervisorEscalation {
   resumeCondition?: string;
   /** When it was parked, RFC 3339 UTC; empty when not parked. */
   parkedAt?: string;
+  /** When the triage question reached the supervisor, RFC 3339 UTC; empty while queued or not triaging. */
+  triageDeliveredAt?: string;
+  /** When the triage fails open to needs_decision, RFC 3339 UTC; empty when not triaging. */
+  triageDeadlineAt?: string;
+  /** Whether the triage deadline was already extended (at most once). */
+  triageExtended?: boolean;
 }
 
 export interface SupervisorStatusSnapshot {
