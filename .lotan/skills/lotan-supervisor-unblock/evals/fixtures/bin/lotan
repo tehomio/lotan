@@ -27,6 +27,13 @@ emit() {
 }
 case "$cmdline" in
   *" supervisor unblock "*) emit unblock.json ;;
+  *" supervisor bead update "*) echo '{"id":"updated","status":"open"}' ;;
+  *" supervisor bead create "*) echo '{"bead":{"id":"lotan-new1","status":"open"}}' ;;
+  *" supervisor branch reset "*) echo '{"ok":true}' ;;
+  *" supervisor pr list "*)
+    if [ -n "$data" ] && [ -f "$data/pr-list.json" ]; then emit pr-list.json; else echo '{"prs":[]}'; fi ;;
+  *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
+  *" supervisor escalation "*) echo "recorded esc-000000000001" ;;
   *" drain add "* | *" exhausted "* | *" answer "*) echo "ok" ;;
   *" status "*) emit status.txt ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
