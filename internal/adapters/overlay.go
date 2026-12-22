@@ -151,6 +151,8 @@ func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
 
 	composed := map[string][]overlay.Asset{}
 	var order []string
+	agyComposed := map[string][]overlay.Asset{}
+	var agyOrder []string
 	for _, asset := range assets.Assets {
 		// Scripts run from their overlay source. Copying one into the core
 		// script root would let a later payload build bundle it.
@@ -165,6 +167,13 @@ func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
 				order = append(order, asset.Destination)
 			}
 			composed[asset.Destination] = append(composed[asset.Destination], asset)
+			if asset.Kind == overlay.Persona && r.patterns["agy"] != "" {
+				agyDest := strings.Replace(r.patterns["agy"], "{name}", asset.Name, 1)
+				if _, seen := agyComposed[agyDest]; !seen {
+					agyOrder = append(agyOrder, agyDest)
+				}
+				agyComposed[agyDest] = append(agyComposed[agyDest], asset)
+			}
 			continue
 		}
 		content, err := r.renderAsset(asset)
@@ -181,6 +190,11 @@ func (r *renderer) addOverlay(override []byte, assets overlay.Overlay) error {
 	}
 	for _, dest := range order {
 		if err := r.compose(dest, composed[dest], assets); err != nil {
+			return err
+		}
+	}
+	for _, dest := range agyOrder {
+		if err := r.composeAgy(dest, agyComposed[dest], assets); err != nil {
 			return err
 		}
 	}
@@ -273,11 +287,53 @@ func (r *renderer) compose(dest string, steps []overlay.Asset, assets overlay.Ov
 		}
 		header, body = content, r.byPath[lotanCore+"/"+kind+"/"+name+".md"]
 	}
-	text := stripFrontmatter(body)
+	text, err := composeSteps(body, steps)
+	if err != nil {
+		return err
+	}
+	header = pointerLine.ReplaceAllLiteralString(header, "")
+	content := strings.TrimRight(header, "\n") + "\n\n" + text + "\n"
+	r.out[i].Content = []byte(content)
+	return nil
+}
+
+// composeAgy rewrites the rendered agy persona adapter at dest with the
+// composed body inlined after its generated header, preserving its YAML
+// frontmatter (including read-only review tools), GeneratedMarker, and
+// Context brief.
+func (r *renderer) composeAgy(dest string, steps []overlay.Asset, assets overlay.Overlay) error {
+	i := slices.IndexFunc(r.out, func(e archive.Entry) bool { return e.Path == dest })
+	if i < 0 {
+		return overlayRefusal{&overlay.LoadError{Code: overlay.MissingTarget, Path: steps[0].Source,
+			Detail: fmt.Sprintf("%s target %q is not a rendered adapter", steps[0].Mode(), dest)}}
+	}
+	var body []byte
+	var err error
+	if src, ok := strings.CutPrefix(r.owners[steps[0].Destination], "overlay:"); ok {
+		j := slices.IndexFunc(assets.Assets, func(a overlay.Asset) bool { return a.Source == src })
+		target := assets.Assets[j]
+		if body, err = overlay.ReadAsset(target); err != nil {
+			return fmt.Errorf("overlay: %q: %w", target.Source, err)
+		}
+	} else {
+		body = r.byPath[lotanCore+"/personas/"+steps[0].Name+".md"]
+	}
+	text, err := composeSteps(body, steps)
+	if err != nil {
+		return err
+	}
+	header := pointerLine.ReplaceAllLiteralString(string(r.out[i].Content), "")
+	content := strings.TrimRight(header, "\n") + "\n\n" + text + "\n"
+	r.out[i].Content = []byte(content)
+	return nil
+}
+
+func composeSteps(base []byte, steps []overlay.Asset) (string, error) {
+	text := stripFrontmatter(base)
 	for _, step := range steps {
 		addendum, err := overlay.ReadAsset(step)
 		if err != nil {
-			return fmt.Errorf("overlay: %q: %w", step.Source, err)
+			return "", fmt.Errorf("overlay: %q: %w", step.Source, err)
 		}
 		marker := overlay.CompositionMarker(step.Mode(), step.Layer.Name, step.Source) + "\n\n"
 		if step.Mode() == overlay.ModeOverride {
@@ -286,10 +342,7 @@ func (r *renderer) compose(dest string, steps []overlay.Asset, assets overlay.Ov
 		}
 		text = text + "\n\n" + marker + stripFrontmatter(addendum)
 	}
-	header = pointerLine.ReplaceAllLiteralString(header, "")
-	content := strings.TrimRight(header, "\n") + "\n\n" + text + "\n"
-	r.out[i].Content = []byte(content)
-	return nil
+	return text, nil
 }
 
 // stripFrontmatter returns a source body without a leading "---" YAML block

@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/payload"
 )
@@ -185,14 +186,22 @@ type HarnessDestination struct {
 // (tevel-k1swsz.7) is its consumer outside this package.
 func (t Target) HarnessDestinations() []HarnessDestination {
 	out := []HarnessDestination{}
-	for _, r := range payloadRoots() {
-		if !IsHarnessPath(r) {
-			continue
+	seen := map[string]bool{}
+	add := func(r string) {
+		if seen[r] || !IsHarnessPath(r) {
+			return
 		}
 		if root, _ := t.Split(r); root == "" {
-			continue
+			return
 		}
+		seen[r] = true
 		out = append(out, HarnessDestination{Root: r, Path: t.Path(r)})
+	}
+	for _, r := range payloadRoots() {
+		add(r)
+	}
+	if t.Scope == ScopeUser && t.Harness.Pi != "" {
+		add(adapters.UserPiAgentsRoot)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
 	return out

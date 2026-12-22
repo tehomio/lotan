@@ -40,13 +40,19 @@ func HasOverlaySourceMarker(content []byte) bool {
 
 // The overlay composition markers an append or override adapter carries before
 // each composed body: "<!-- lotan-overlay-<mode>: <layer>:<source> -->".
-// No code reads these markers back.
 const compositionPrefix = "<!-- lotan-overlay-"
 
 // CompositionMarker is the line that precedes a composed body of the given
 // mode (ModeAppend or ModeOverride) from the layer and source.
 func CompositionMarker(mode, layer, source string) string {
 	return compositionPrefix + mode + ": " + layer + ":" + source + " -->"
+}
+
+// HasCompositionMarker reports whether content carries an append or override
+// overlay composition marker.
+func HasCompositionMarker(content []byte) bool {
+	return bytes.Contains(content, []byte(compositionPrefix+ModeAppend+": ")) ||
+		bytes.Contains(content, []byte(compositionPrefix+ModeOverride+": "))
 }
 
 // Kind is an overlay manifest table and source directory name.
