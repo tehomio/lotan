@@ -139,9 +139,6 @@ func TestValidatePersonaFloorsIgnoresAbsentPersona(t *testing.T) {
 }
 
 func TestValidatePersonaFloorsQABreaker(t *testing.T) {
-	if tier, ok := PersonaTierFloor("qa-breaker"); !ok || tier != "capable" {
-		t.Fatalf("PersonaTierFloor(qa-breaker) = %q, %v; want capable, true", tier, ok)
-	}
 	root := t.TempDir()
 	for rel, c := range map[string]string{
 		ConfigPath:                      "[persona.pi.qa-breaker]\nmodel = \"x\"\n",

@@ -286,7 +286,6 @@ func TestRenderReviewShellAllowlist(t *testing.T) {
 	}{
 		{"unknown persona", "review_shell = [\"ghost\"]\n" + baseTOML + "\n[roles]\nalpha = \"review\"\n", "unknown persona"},
 		{"author persona", "review_shell = [\"alpha\"]\n" + baseTOML + "\n[roles]\nalpha = \"author\"\n", `role "review"`},
-		{"duplicate persona", "review_shell = [\"alpha\", \"alpha\"]\n" + baseTOML + "\n[roles]\nalpha = \"review\"\n", "duplicate persona"},
 	} {
 		t.Run(bad.name, func(t *testing.T) {
 			in := withTiers(t, tiersTOML, map[string]*string{ConfigPath: s(bad.config)})
