@@ -37,6 +37,7 @@ type RunReport struct {
 	GitSHA         string          `json:"git_sha"`
 	CreatedAt      string          `json:"created_at"`
 	Harness        string          `json:"harness"`
+	HarnessVersion string          `json:"harness_version,omitempty"`
 	Model          string          `json:"model"`
 	Tier           string          `json:"tier"`
 	Matrix         string          `json:"matrix"`
@@ -61,7 +62,7 @@ type SurfaceArm struct {
 func ReportFromSnapshot(s Snapshot) RunReport {
 	r := RunReport{
 		Schema: ReportSchema, Source: "snapshot", ID: s.SnapshotID, DatasetID: s.DatasetID,
-		DatasetVersion: s.DatasetVersion, GitSHA: s.GitSHA, CreatedAt: s.CreatedAt, Harness: s.Harness,
+		DatasetVersion: s.DatasetVersion, GitSHA: s.GitSHA, CreatedAt: s.CreatedAt, Harness: s.Harness, HarnessVersion: s.HarnessVersion,
 		Model: s.Model, Tier: s.Tier, Matrix: s.Matrix, Repeats: s.Repeats, Arms: s.Arms,
 		Surfaces: []SurfaceArm{}, Pareto: []string{}, Verdict: s.Verdict,
 	}
@@ -117,13 +118,19 @@ func ReportFromRun(run Run) (RunReport, error) {
 // ran it, else full-baseline, else the first common arm) with an exact sign
 // test over its per-task pass-rate wins and losses.
 type CompareResult struct {
-	Schema     string      `json:"schema"`
-	BaseID     string      `json:"base_id"`
-	HeadID     string      `json:"head_id"`
-	DatasetID  string      `json:"dataset_id"`
-	Arm        string      `json:"arm"`
-	ArmDeltas  []ArmDelta  `json:"arm_deltas"`
-	TaskDeltas []TaskDelta `json:"task_deltas"`
+	Schema    string `json:"schema"`
+	BaseID    string `json:"base_id"`
+	HeadID    string `json:"head_id"`
+	DatasetID string `json:"dataset_id"`
+	// BaseDatasetVersion and HeadDatasetVersion are the compared sides'
+	// dataset versions; Warning is set when they differ and the comparison
+	// was explicitly allowed.
+	BaseDatasetVersion string      `json:"base_dataset_version"`
+	HeadDatasetVersion string      `json:"head_dataset_version"`
+	Warning            string      `json:"warning,omitempty"`
+	Arm                string      `json:"arm"`
+	ArmDeltas          []ArmDelta  `json:"arm_deltas"`
+	TaskDeltas         []TaskDelta `json:"task_deltas"`
 	// OnlyBase and OnlyHead are arms only one side ran.
 	OnlyBase  []string `json:"only_base"`
 	OnlyHead  []string `json:"only_head"`
@@ -144,8 +151,11 @@ type ArmDelta struct {
 	PassPowKDelta   float64  `json:"pass_pow_k_delta"`
 	MeanTokensDelta float64  `json:"mean_tokens_delta"`
 	MeanUSDDelta    *float64 `json:"mean_usd_delta"`
-	BasePareto      bool     `json:"base_pareto"`
-	HeadPareto      bool     `json:"head_pareto"`
+	// The median deltas are set only when both sides have the median.
+	MedianTokensDelta *float64 `json:"median_tokens_delta,omitempty"`
+	MedianUSDDelta    *float64 `json:"median_usd_delta,omitempty"`
+	BasePareto        bool     `json:"base_pareto"`
+	HeadPareto        bool     `json:"head_pareto"`
 }
 
 // TaskDelta is one task's pass-rate change on one arm both sides ran.
@@ -165,20 +175,61 @@ func armSummaryOf(a SnapshotArm) ArmSummary {
 	if a.MeanUSD != nil {
 		s.MeanUSD, s.USDKnown = *a.MeanUSD, true
 	}
+	if a.MedianTokens != nil {
+		s.MedianTokens, s.MedianKnown = *a.MedianTokens, true
+	}
+	if a.MedianUSD != nil {
+		s.MedianUSD = *a.MedianUSD
+	}
+	if a.CostPerPassUSD != nil {
+		s.CostPerPassUSD, s.CostPerPassKnown = *a.CostPerPassUSD, true
+	}
+	if a.EfficiencyPassRate != nil {
+		s.EfficiencyPassRate, s.EfficiencyKnown = *a.EfficiencyPassRate, true
+	}
+	if a.CacheKnown != nil {
+		s.CacheKnown = *a.CacheKnown
+	}
 	return s
 }
 
-// Compare compares head with base (a stored run compares through its
-// NewSnapshot projection). Snapshots of different datasets are refused.
-// A snapshot keeps no cache-telemetry flag, so the cache-hit floor applies
-// when the head arm's mean ratio is positive.
+// CompareOptions tunes CompareWithOptions.
+type CompareOptions struct {
+	Guardrails Guardrails
+	// AllowVersionMismatch compares snapshots of different dataset versions
+	// with a warning instead of refusing.
+	AllowVersionMismatch bool
+}
+
+// Compare compares head with base under g, refusing a dataset version
+// mismatch; see CompareWithOptions.
 func Compare(base, head Snapshot, g Guardrails) (CompareResult, error) {
+	return CompareWithOptions(base, head, CompareOptions{Guardrails: g})
+}
+
+// CompareWithOptions compares head with base (a stored run compares through
+// its NewSnapshot projection). Snapshots of different datasets are refused,
+// and so are different dataset versions unless opts.AllowVersionMismatch,
+// which instead sets the result's Warning. The cache-hit floor applies when
+// the head arm records cache telemetry (cache_known), or, for a snapshot
+// without that flag, when its mean ratio is positive.
+func CompareWithOptions(base, head Snapshot, opts CompareOptions) (CompareResult, error) {
+	g := opts.Guardrails
 	if base.DatasetID != head.DatasetID {
 		return CompareResult{}, fmt.Errorf("compare: dataset %q of %s differs from dataset %q of %s",
 			head.DatasetID, head.SnapshotID, base.DatasetID, base.SnapshotID)
 	}
+	warning := ""
+	if base.DatasetVersion != head.DatasetVersion {
+		if !opts.AllowVersionMismatch {
+			return CompareResult{}, evalcore.Refusef("compare: dataset version %q of %s differs from %q of %s; pass --allow-version-mismatch to compare anyway",
+				head.DatasetVersion, head.SnapshotID, base.DatasetVersion, base.SnapshotID)
+		}
+		warning = fmt.Sprintf("dataset version mismatch: %s (%s) vs %s (%s)", base.SnapshotID, base.DatasetVersion, head.SnapshotID, head.DatasetVersion)
+	}
 	c := CompareResult{Schema: CompareSchema, BaseID: base.SnapshotID, HeadID: head.SnapshotID,
-		DatasetID: base.DatasetID, ArmDeltas: []ArmDelta{}, TaskDeltas: []TaskDelta{},
+		DatasetID: base.DatasetID, BaseDatasetVersion: base.DatasetVersion, HeadDatasetVersion: head.DatasetVersion,
+		Warning: warning, ArmDeltas: []ArmDelta{}, TaskDeltas: []TaskDelta{},
 		OnlyBase: []string{}, OnlyHead: []string{}}
 	baseArms := map[string]SnapshotArm{}
 	for _, a := range base.Arms {
@@ -200,6 +251,14 @@ func Compare(base, head Snapshot, g Guardrails) (CompareResult, error) {
 		if a.MeanUSD != nil && b.MeanUSD != nil {
 			v := *a.MeanUSD - *b.MeanUSD
 			d.MeanUSDDelta = round6p(&v)
+		}
+		if a.MedianTokens != nil && b.MedianTokens != nil {
+			v := round6(*a.MedianTokens - *b.MedianTokens)
+			d.MedianTokensDelta = &v
+		}
+		if a.MedianUSD != nil && b.MedianUSD != nil {
+			v := round6(*a.MedianUSD - *b.MedianUSD)
+			d.MedianUSDDelta = &v
 		}
 		c.ArmDeltas = append(c.ArmDeltas, d)
 	}
@@ -251,8 +310,12 @@ func Compare(base, head Snapshot, g Guardrails) (CompareResult, error) {
 	bs, hs := armSummaryOf(baseArms[c.Arm]), armSummaryOf(headArms[c.Arm])
 	incomplete += (bs.Trials - bs.Valid) + (hs.Trials - hs.Valid)
 	bs.Arm, hs.Arm = c.BaseID+"/"+c.Arm, c.HeadID+"/"+c.Arm // reasons name both sides
+	headCache := hs.MeanCacheHitRatio > 0
+	if headArms[c.Arm].CacheKnown != nil {
+		headCache = *headArms[c.Arm].CacheKnown
+	}
 	c.BenchVerdict = DecideBench(BenchInput{Incomplete: incomplete, Base: bs, Head: hs,
-		HeadCacheKnown: hs.MeanCacheHitRatio > 0, Guardrails: g})
+		HeadCacheKnown: headCache, Guardrails: g, Mode: CompareModeCandidate, SignTestP: c.SignTestP, SignTestKnown: true})
 	return c, nil
 }
 
@@ -325,13 +388,17 @@ func writeJSON(w io.Writer, v any) error {
 	return err
 }
 
-var armHeader = []string{"arm", "pass_rate", "wilson_ci", "pass@k", "pass^k", "mean_tokens", "mean_usd", "cache_hit", "mean_wall_ms", "pareto"}
+var armHeader = []string{"arm", "pass_rate", "wilson_ci", "pass@k", "pass^k", "mean_tokens", "mean_usd", "median_usd", "cost_per_pass", "efficiency", "cache_hit", "mean_wall_ms", "pareto"}
+
+func optFloat(v *float64, format string) string {
+	if v == nil {
+		return "n/a"
+	}
+	return fmt.Sprintf(format, *v)
+}
 
 func armRow(a SnapshotArm) []string {
-	usd := "n/a"
-	if a.MeanUSD != nil {
-		usd = fmt.Sprintf("%.4f", *a.MeanUSD)
-	}
+	usd := optFloat(a.MeanUSD, "%.4f")
 	pareto := ""
 	if a.ParetoOptimal {
 		pareto = "*"
@@ -339,6 +406,7 @@ func armRow(a SnapshotArm) []string {
 	return []string{a.Arm, fmt.Sprintf("%.3f (%d/%d)", a.PassRate, a.Passed, a.Valid),
 		fmt.Sprintf("[%.3f, %.3f]", a.WilsonCI[0], a.WilsonCI[1]), fmt.Sprintf("%.3f", a.PassAtK),
 		fmt.Sprintf("%.3f", a.PassPowK), fmt.Sprintf("%.0f", a.MeanTokens), usd,
+		optFloat(a.MedianUSD, "%.4f"), optFloat(a.CostPerPassUSD, "%.4f"), optFloat(a.EfficiencyPassRate, "%.3f"),
 		fmt.Sprintf("%.2f", a.MeanCacheHitRatio), fmt.Sprintf("%.0f", a.MeanWallMS), pareto}
 }
 
@@ -348,16 +416,13 @@ func surfaceRow(s SurfaceArm) []string {
 	return []string{s.Surface, s.Arm, fmt.Sprintf("%.3f", s.PassRate), fmt.Sprint(s.Passed), fmt.Sprint(s.Valid), fmt.Sprint(s.Trials)}
 }
 
-var deltaHeader = []string{"arm", "base_pass_rate", "head_pass_rate", "Δpass_rate", "Δpass^k", "Δmean_tokens", "Δmean_usd", "pareto"}
+var deltaHeader = []string{"arm", "base_pass_rate", "head_pass_rate", "Δpass_rate", "Δpass^k", "Δmean_tokens", "Δmean_usd", "Δmedian_usd", "pareto"}
 
 func deltaRow(d ArmDelta) []string {
-	usd := "n/a"
-	if d.MeanUSDDelta != nil {
-		usd = fmt.Sprintf("%+.4f", *d.MeanUSDDelta)
-	}
+	usd := optFloat(d.MeanUSDDelta, "%+.4f")
 	return []string{d.Arm, fmt.Sprintf("%.3f", d.BasePassRate), fmt.Sprintf("%.3f", d.HeadPassRate),
 		fmt.Sprintf("%+.3f", d.PassRateDelta), fmt.Sprintf("%+.3f", d.PassPowKDelta),
-		fmt.Sprintf("%+.0f", d.MeanTokensDelta), usd, paretoShift(d.BasePareto, d.HeadPareto)}
+		fmt.Sprintf("%+.0f", d.MeanTokensDelta), usd, optFloat(d.MedianUSDDelta, "%+.4f"), paretoShift(d.BasePareto, d.HeadPareto)}
 }
 
 func paretoShift(base, head bool) string {
@@ -431,7 +496,7 @@ func reportRows(r RunReport) (arms, surfaces [][]string) {
 func writeReportMarkdown(w io.Writer, r RunReport) error {
 	_, _ = fmt.Fprintf(w, "# Benchmark %s %s\n\n", r.Source, r.ID)
 	_, _ = fmt.Fprintf(w, "Dataset `%s` %s · matrix `%s` · model `%s` (tier %s) · harness %s · %d repeats · git %s · %s\n\n",
-		r.DatasetID, r.DatasetVersion, r.Matrix, r.Model, orNA(r.Tier), r.Harness, r.Repeats, orNA(r.GitSHA), r.CreatedAt)
+		r.DatasetID, r.DatasetVersion, r.Matrix, r.Model, orNA(r.Tier), harnessText(r), r.Repeats, orNA(r.GitSHA), r.CreatedAt)
 	_, _ = fmt.Fprintf(w, "**Verdict: %s**: %s\n\n", orNA(r.Verdict.Verdict), r.Verdict.Reason)
 	arms, surfaces := reportRows(r)
 	_, _ = fmt.Fprintln(w, "## Arms")
@@ -448,7 +513,7 @@ func writeReportMarkdown(w io.Writer, r RunReport) error {
 
 func writeReportTable(w io.Writer, r RunReport) error {
 	_, _ = fmt.Fprintf(w, "%s %s  dataset=%s@%s matrix=%s model=%s tier=%s harness=%s repeats=%d\n",
-		r.Source, r.ID, r.DatasetID, r.DatasetVersion, r.Matrix, r.Model, orNA(r.Tier), r.Harness, r.Repeats)
+		r.Source, r.ID, r.DatasetID, r.DatasetVersion, r.Matrix, r.Model, orNA(r.Tier), harnessText(r), r.Repeats)
 	_, _ = fmt.Fprintf(w, "verdict: %s: %s\n\n", orNA(r.Verdict.Verdict), r.Verdict.Reason)
 	arms, surfaces := reportRows(r)
 	if err := textTable(w, armHeader, arms); err != nil {
@@ -469,7 +534,20 @@ func compareRows(c CompareResult) (deltas, tasks [][]string) {
 }
 
 func compareSummary(c CompareResult) string {
-	return fmt.Sprintf("verdict arm %s: %d wins, %d losses, %d ties, sign-test p=%.4f", c.Arm, c.Wins, c.Losses, c.Ties, c.SignTestP)
+	s := fmt.Sprintf("verdict arm %s: %d wins, %d losses, %d ties, sign-test p=%.4f\ndataset version: base %s, head %s",
+		c.Arm, c.Wins, c.Losses, c.Ties, c.SignTestP, orNA(c.BaseDatasetVersion), orNA(c.HeadDatasetVersion))
+	if c.Warning != "" {
+		s += "\nwarning: " + c.Warning
+	}
+	return s
+}
+
+// harnessText is the harness name with its version when known.
+func harnessText(r RunReport) string {
+	if r.HarnessVersion == "" {
+		return r.Harness
+	}
+	return r.Harness + " " + r.HarnessVersion
 }
 
 func writeCompareMarkdown(w io.Writer, c CompareResult) error {
