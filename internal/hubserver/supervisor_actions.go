@@ -2354,6 +2354,7 @@ func (s *Server) handleResetBranch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxActionReasonBytes))
 		return
 	}
+	body.Reason = redact.Secrets(body.Reason)
 	clientID := r.PathValue("clientId")
 	repoName, err := s.reg.RepoName(clientID)
 	if err != nil {
