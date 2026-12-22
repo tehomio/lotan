@@ -116,6 +116,13 @@ type RuntimeState struct {
 	Escalations []EscalationRecord `json:"escalations,omitempty"`
 }
 
+// Escalation dispositions. An empty Disposition on disk is treated as
+// EscalationDispositionNeedsDecision for backward compatibility.
+const (
+	EscalationDispositionNeedsDecision = "needs_decision"
+	EscalationDispositionParked        = "parked"
+)
+
 // EscalationRecord is one open escalation: a condition the supervisor could not
 // resolve and needs the operator to decide. Every string is control-scrubbed
 // and bounded; only ID is safe to place outside the untrusted envelope.
@@ -140,18 +147,73 @@ type EscalationRecord struct {
 	Tracked   bool      `json:"tracked,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Disposition is "needs_decision" (default/empty) or "parked".
+	Disposition     string    `json:"disposition,omitempty"`
+	ParkedReason    string    `json:"parked_reason,omitempty"`
+	ResumeCondition string    `json:"resume_condition,omitempty"`
+	ParkedAt        time.Time `json:"parked_at,omitempty"`
 }
 
-// pruneEscalationCap evicts the escalations with the oldest CreatedAt (ties
-// by position) until at most maxEscalations remain.
+// EffectiveDisposition returns the escalation's normalized disposition,
+// treating an empty or unknown disposition as needs_decision.
+func (e EscalationRecord) EffectiveDisposition() string {
+	if e.Disposition == EscalationDispositionParked {
+		return EscalationDispositionParked
+	}
+	return EscalationDispositionNeedsDecision
+}
+
+// IsParked reports whether the escalation has been parked out of the active
+// needs_decision queue.
+func (e EscalationRecord) IsParked() bool {
+	return e.EffectiveDisposition() == EscalationDispositionParked
+}
+
+// ActiveEscalations returns the open escalations awaiting a decision (all
+// non-parked escalations), preserving their order.
+func (s RuntimeState) ActiveEscalations() []EscalationRecord {
+	out := make([]EscalationRecord, 0, len(s.Escalations))
+	for _, e := range s.Escalations {
+		if !e.IsParked() {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// pruneEscalationCap evicts escalations until at most maxEscalations remain,
+// preferring the oldest parked escalations before active needs_decision ones
+// (ties by position) while preserving oldest-first CreatedAt order of kept
+// records.
 func pruneEscalationCap(s *RuntimeState) {
 	if len(s.Escalations) <= maxEscalations {
 		return
 	}
-	sort.SliceStable(s.Escalations, func(i, j int) bool {
-		return s.Escalations[i].CreatedAt.Before(s.Escalations[j].CreatedAt)
+	order := make([]int, len(s.Escalations))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := s.Escalations[order[i]], s.Escalations[order[j]]
+		if a.IsParked() != b.IsParked() {
+			return a.IsParked()
+		}
+		return a.CreatedAt.Before(b.CreatedAt)
 	})
-	s.Escalations = s.Escalations[len(s.Escalations)-maxEscalations:]
+	evict := make([]bool, len(s.Escalations))
+	for _, idx := range order[:len(s.Escalations)-maxEscalations] {
+		evict[idx] = true
+	}
+	kept := make([]EscalationRecord, 0, maxEscalations)
+	for i, e := range s.Escalations {
+		if !evict[i] {
+			kept = append(kept, e)
+		}
+	}
+	sort.SliceStable(kept, func(i, j int) bool {
+		return kept[i].CreatedAt.Before(kept[j].CreatedAt)
+	})
+	s.Escalations = kept
 }
 
 // ApprovalDecisionRecord is one approval a decision was made on.
