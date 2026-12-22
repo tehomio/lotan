@@ -206,6 +206,16 @@ func TestIsRecoveredAfterDownwardShiftOrHealthyTail(t *testing.T) {
 	if err != nil || len(cps) != 2 || !cps[0].Regression || cps[1].Regression {
 		t.Fatalf("DetectChangePoints() = %+v, %v; want a regression then a recovery", cps, err)
 	}
+	// Percentiles come from the adjacent segments, so both sides of the
+	// 90s regime report ~90s rather than a value diluted by the 61s regimes.
+	for name, p50 := range map[string]float64{"cps[0].AfterP50": cps[0].AfterP50, "cps[1].BeforeP50": cps[1].BeforeP50} {
+		if math.Abs(p50-90_000) > 2_000 {
+			t.Errorf("%s = %v, want ~90000", name, p50)
+		}
+	}
+	if math.Abs(cps[0].BeforeP50-61_000) > 2_000 || math.Abs(cps[1].AfterP50-61_000) > 2_000 {
+		t.Errorf("outer P50s = %v, %v; want ~61000", cps[0].BeforeP50, cps[1].AfterP50)
+	}
 	open := devops.OpenRegression{FirstBadSHA: cps[0].FirstBadSHA, BeforeValue: cps[0].BeforeMean}
 	if ok, err := devops.IsRecovered(open, updown, opts, 0); err != nil || !ok {
 		t.Fatalf("IsRecovered(after downward shift) = %v, %v; want true", ok, err)

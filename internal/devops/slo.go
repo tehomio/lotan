@@ -231,10 +231,11 @@ func evalLatency(res SLOResult, t SLOTarget, vals []float64) SLOResult {
 // flake waste minutes per week or a flake rate. The limit is the whole error
 // budget: ErrorBudgetRemaining is clamp01(1-observed/limit),
 // ComplianceRatio is min(1, limit/observed) and the objective breaches when
-// observed exceeds limit. A limit <= 0 is unset and never breaches.
+// observed exceeds limit. A limit <= 0, NaN or Inf is unset and never
+// breaches.
 func EvaluateScalarSLO(indicator, subject string, observed, limit float64) SLOResult {
 	res := SLOResult{Indicator: indicator, Subject: subject, Samples: 1, ComplianceRatio: 1, TargetCompliance: 1, ErrorBudgetRemaining: 1}
-	if limit <= 0 || math.IsNaN(observed) {
+	if !(limit > 0) || math.IsInf(limit, 0) || math.IsNaN(observed) {
 		return res
 	}
 	res.ErrorBudgetRemaining = clamp01(1 - observed/limit)

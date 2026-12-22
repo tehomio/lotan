@@ -271,7 +271,7 @@ func DetectChangePoints(s Series, opts CPDOptions) ([]ChangePoint, error) {
 			r = taus[i+1]
 		}
 		st, _ := confirm(x[l:tau], x[tau:r], opts)
-		out = append(out, changePoint(s, samples, offset, tau, st, opts))
+		out = append(out, changePoint(s, offset+tau, x[l:tau], x[tau:r], st, opts))
 	}
 	return out, nil
 }
@@ -415,25 +415,26 @@ func confirm(a, b []float64, opts CPDOptions) (splitStats, bool) {
 	return st, deltasHold && st.p <= opts.MaxPValue
 }
 
-func changePoint(s Series, samples []Sample, offset, tau int, st splitStats, opts CPDOptions) ChangePoint {
+// changePoint builds the change point at s.Samples[idx] from the adjacent
+// segments before and after it (the same ones st was computed on).
+func changePoint(s Series, idx int, before, after []float64, st splitStats, opts CPDOptions) ChangePoint {
 	dir := DirectionIncrease
 	if st.meanB < st.meanA {
 		dir = DirectionDecrease
 	}
-	bad := samples[tau]
+	bad := s.Samples[idx]
+	// Search the whole series, not just the window, for the last good commit.
 	lastGood := ""
-	for j := tau - 1; j >= 0; j-- {
-		if sha := samples[j].CommitSHA; sha != "" && sha != bad.CommitSHA {
+	for j := idx - 1; j >= 0; j-- {
+		if sha := s.Samples[j].CommitSHA; sha != "" && sha != bad.CommitSHA {
 			lastGood = sha
 			break
 		}
 	}
-	before := values(samples[:tau])
-	after := values(samples[tau:])
 	cp := ChangePoint{
 		Kind:          s.Kind,
 		Subject:       s.Subject,
-		Index:         offset + tau,
+		Index:         idx,
 		Direction:     dir,
 		Regression:    dir == opts.Direction,
 		FirstBadSHA:   bad.CommitSHA,
@@ -459,14 +460,6 @@ func changePoint(s Series, samples []Sample, offset, tau int, st splitStats, opt
 	}
 	cp.Fingerprint = Fingerprint(s.Repo, s.Kind, s.Subject, id)
 	return cp
-}
-
-func values(s []Sample) []float64 {
-	out := make([]float64, len(s))
-	for i, smp := range s {
-		out[i] = smp.Value
-	}
-	return out
 }
 
 // meanVar returns the mean and unbiased sample variance.

@@ -116,6 +116,11 @@ func TestEvaluateScalarSLOTreatsLimitAsBudget(t *testing.T) {
 	if unset := devops.EvaluateScalarSLO(devops.IndicatorFlakeRate, "", 1, 0); unset.Breached {
 		t.Fatal("EvaluateScalarSLO(no limit) breached, want never")
 	}
+	for _, lim := range []float64{math.NaN(), math.Inf(1)} {
+		if r := devops.EvaluateScalarSLO(devops.IndicatorFlakeWaste, "", 1e9, lim); r.Breached || r.ErrorBudgetRemaining != 1 {
+			t.Fatalf("EvaluateScalarSLO(limit %v) = %+v, want unset", lim, r)
+		}
+	}
 }
 
 func TestQueueSpikeBreachesQueueSLONotRunSLO(t *testing.T) {
