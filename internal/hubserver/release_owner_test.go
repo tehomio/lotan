@@ -3,7 +3,6 @@ package hubserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -40,7 +40,6 @@ func apiJSONWithHeaders(t *testing.T, method, rawURL, body string, hdr map[strin
 }
 
 func TestActorNamesReservedAndDeclaredActor(t *testing.T) {
-	ctx := context.Background()
 	st := openTestStore(t)
 	seedRepo(t, st)
 	writer := newFakeBeadWriter()
@@ -50,11 +49,8 @@ func TestActorNamesReservedAndDeclaredActor(t *testing.T) {
 		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
 	})
 
-	// MintToken and LoadAuthConfig refuse the reserved built-in actor names.
+	// POST /api/v1/tokens (via MintToken) and LoadAuthConfig refuse the reserved built-in actor names.
 	for _, reserved := range []string{ActorAdminTokenFile, ActorDashboard, ActorInsecureNoAuth, "Dashboard"} {
-		if _, _, err := MintToken(ctx, st, reserved, RoleAdmin, nil, time.Now()); !errors.Is(err, ErrInvalidToken) {
-			t.Fatalf("MintToken(%q) err = %v, want ErrInvalidToken", reserved, err)
-		}
 		code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken, `{"name":"`+reserved+`","role":"admin"}`)
 		if code != http.StatusBadRequest {
 			t.Fatalf("POST /tokens %q = %d, want 400", reserved, code)
@@ -219,8 +215,32 @@ func TestReleaseOwnerRoutesAuthGenerationsAndWake(t *testing.T) {
 			t.Fatalf("%s release-owner as supervisor = %d, want 403", method, code)
 		}
 	}
-	if !hasAudit(auditRows(t, base, testToken, "action=api.request"), "api.request", AuditDenied, RoleSupervisor, "") {
-		t.Fatal("expected denied audit row for supervisor PUT/DELETE release-owner")
+	apiRows := auditRows(t, base, testToken, "action=api.request")
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		wantTarget := method + " " + actionRepoURL + "/release-owner"
+		if !hasAudit(apiRows, "api.request", AuditDenied, RoleSupervisor, wantTarget) {
+			t.Fatalf("expected denied api.request audit row for %q: %v", wantTarget, apiRows)
+		}
+	}
+
+	expectWake := func(label string) {
+		t.Helper()
+		select {
+		case cmd := <-sup.commands:
+			w := cmd.GetWake()
+			if w == nil || w.GetKind() != WakeKindReleaseOwnerChanged || w.GetHubRepoId() != actionRepo {
+				t.Fatalf("wake on %s = %v", label, w)
+			}
+			var details map[string]any
+			if err := json.Unmarshal([]byte(w.GetDetailsJson()), &details); err != nil {
+				t.Fatalf("wake %s details json %q: %v", label, w.GetDetailsJson(), err)
+			}
+			if details["severity"] != string(supervisorflows.WakeActionable) {
+				t.Fatalf("wake %s severity = %v, want %s", label, details["severity"], supervisorflows.WakeActionable)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for release-owner-changed wake on %s", label)
+		}
 	}
 
 	// Admin takes over.
@@ -229,15 +249,7 @@ func TestReleaseOwnerRoutesAuthGenerationsAndWake(t *testing.T) {
 	if code != http.StatusOK || body["ownerName"] != "aaron" || body["ownerRole"] != RoleAdmin || body["generation"] != float64(1) {
 		t.Fatalf("PUT take = %d %v", code, body)
 	}
-	select {
-	case cmd := <-sup.commands:
-		w := cmd.GetWake()
-		if w == nil || w.GetKind() != WakeKindReleaseOwnerChanged || w.GetHubRepoId() != actionRepo {
-			t.Fatalf("wake on take = %v", w)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for release-owner-changed wake on take")
-	}
+	expectWake("take")
 
 	// Stale expectedGeneration -> 409 owner-changed.
 	code, body = apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok,
@@ -251,22 +263,14 @@ func TestReleaseOwnerRoutesAuthGenerationsAndWake(t *testing.T) {
 	if code != http.StatusOK || body["generation"] != float64(2) {
 		t.Fatalf("matching PUT = %d %v, want 200 gen 2", code, body)
 	}
-	<-sup.commands // drain wake from generation 2 update
+	expectWake("update")
 
 	// Admin returns ownership to supervisor.
 	code, body = apiJSON(t, http.MethodDelete, base+actionRepoURL+"/release-owner", aaronTok, "")
 	if code != http.StatusOK || body["ownerRole"] != RoleSupervisor || body["generation"] != float64(0) {
 		t.Fatalf("DELETE return = %d %v", code, body)
 	}
-	select {
-	case cmd := <-sup.commands:
-		w := cmd.GetWake()
-		if w == nil || w.GetKind() != WakeKindReleaseOwnerChanged {
-			t.Fatalf("wake on return = %v", w)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for release-owner-changed wake on return")
-	}
+	expectWake("return")
 
 	rows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo))
 	if !hasAudit(rows, actionReleaseOwnerTake, AuditOK, RoleAdmin, actionRepo) ||
@@ -359,9 +363,27 @@ func TestReleaseOwnerEnforcementSupervisorRefusalsAndAdminWarnings(t *testing.T)
 			t.Fatalf("%s: message %q does not name owner aaron", tc.name, msg)
 		}
 	}
-	if prs.mergeAttempts() != 0 || len(closeout.calls()) != 0 || len(prs.updates()) != 0 || deployer.count() != 0 {
-		t.Fatalf("refused supervisor actions must not execute backends: merges=%d closeout=%d updates=%d deploy=%d",
-			prs.mergeAttempts(), len(closeout.calls()), len(prs.updates()), deployer.count())
+	writer.mu.Lock()
+	createdBeads := writer.next
+	writer.mu.Unlock()
+	if prs.mergeAttempts() != 0 || len(closeout.calls()) != 0 || len(prs.updates()) != 0 || deployer.count() != 0 || createdBeads != 0 {
+		t.Fatalf("refused supervisor actions must not execute backends: merges=%d closeout=%d updates=%d deploy=%d beads=%d",
+			prs.mergeAttempts(), len(closeout.calls()), len(prs.updates()), deployer.count(), createdBeads)
+	}
+	refusalRows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo))
+	for _, wantAction := range []string{actionPRMerge, actionPRCloseout, actionPRUpdateBranch, actionBeadCreate, actionDeploy} {
+		found := false
+		for _, r := range refusalRows {
+			if r["action"] == wantAction && r["outcome"] == AuditDenied && r["actorRole"] == RoleSupervisor {
+				if d, _ := r["detail"].(map[string]any); d["ownerName"] == "aaron" {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("expected denied audit row from %s for %s with ownerName=aaron: %v", RoleSupervisor, wantAction, refusalRows)
+		}
 	}
 
 	// Supervisor fix bead whose fixesBead cannot be looked up -> 503.
@@ -384,6 +406,14 @@ func TestReleaseOwnerEnforcementSupervisorRefusalsAndAdminWarnings(t *testing.T)
 	}
 	if !hasWarning(body, "release-owned-by:aaron") {
 		t.Fatalf("bob merge warnings = %v, want release-owned-by:aaron", body["warnings"])
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/510/closeout", bobTok, `{"headSha":"sha510"}`)
+	if code != http.StatusAccepted || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob closeout = %d %v, want 202 with release-owned-by:aaron", code, body)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/510/update-branch", bobTok, `{"headSha":"sha510"}`)
+	if code != http.StatusAccepted || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob update-branch = %d %v, want 202 with release-owned-by:aaron", code, body)
 	}
 	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/beads", bobTok, `{"title":"bob fix","fixesBead":"lotan-lgw5"}`)
 	if code != http.StatusCreated || !hasWarning(body, "release-owned-by:aaron") {

@@ -355,16 +355,12 @@ func (f readingBeadWriter) Comments(id string) ([]doltbeads.Comment, error) {
 type fakeDeployer struct {
 	mu    sync.Mutex
 	calls []hubdeploy.Request
-	err   error
 }
 
 func (f *fakeDeployer) Execute(_ context.Context, req hubdeploy.Request) (hubdeploy.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
-	if f.err != nil {
-		return hubdeploy.Result{}, f.err
-	}
 	return hubdeploy.Result{Adapter: req.Adapter, ExitCode: 0}, nil
 }
 
