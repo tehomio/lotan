@@ -7,12 +7,14 @@
 // neutral router source or the adapter config, stock Pi discovers the repo's .agents/skills and
 // no lifecycle wrapper is offered, so there is never a second candidate. The user-only skills
 // (USER_ONLY_SKILLS) are the exception: no repo install carries them, so they are offered inside a
-// repository too, unless an ancestor's .agents/skills copy of that skill shadows them. A user-level ~/.agents/skills copy of
-// a skill suppresses the offer of that skill only. Otherwise each private wrapper is offered only
-// when it is a regular file carrying the generated-adapter marker and the neutral source it links
-// exists; damaged slots are one stderr line per registration and are not offered. Only the three routers
-// are passively advertised: the other wrappers carry disable-model-invocation, so Pi lists them
-// for explicit /skill: invocation without adding to the skill index. It never throws.
+// repository too. Their offer is suppressed wherever cwd or an ancestor (repository or not)
+// carries .agents/skills/<name>/SKILL.md, since stock Pi discovers that copy. A user-level
+// ~/.agents/skills copy of a skill suppresses the offer of that skill only. Otherwise each private
+// wrapper is offered only when it is a regular file carrying the generated-adapter marker and the
+// neutral source it links exists; damaged slots are one stderr line per registration and are not
+// offered. Only the three routers are passively advertised: the other wrappers carry
+// disable-model-invocation, so Pi lists them for explicit /skill: invocation without adding to
+// the skill index. It never throws.
 //
 // Registered independently of telemetry: OTEL_SDK_DISABLED and the OTLP config do not affect it.
 import { existsSync, lstatSync, readFileSync } from "node:fs";
@@ -108,7 +110,7 @@ export function discoverAuthoringSkill(
   const skillPaths: string[] = [];
   for (const canonical of inRepo ? USER_ONLY_SKILLS : LIFECYCLE_SKILLS) {
     if (existsSync(join(home, ".agents", "skills", canonical, "SKILL.md"))) continue;
-    if (inRepo && hasSkillWrapperInAncestors(cwd, canonical)) continue;
+    if ((inRepo || USER_ONLY_SKILLS.includes(canonical)) && hasSkillWrapperInAncestors(cwd, canonical)) continue;
     const wrapper = privateWrapperPath(home, canonical);
     try {
       const problem = wrapperProblem(home, canonical, wrapper);

@@ -221,7 +221,9 @@ func TestExpectedEntriesUserOnlySkillIsUserScopeOnly(t *testing.T) {
 	const name = adapters.SessionHandoffSkill
 	src := ".lotan/skills/" + name + ".md"
 	ref := ".lotan/skills/" + name + "/references/template.md"
-	es := append(slices.Clone(base),
+	// Drop any real user-only skill entries so the synthetic ones do not duplicate them.
+	es := slices.DeleteFunc(slices.Clone(base), func(e archive.Entry) bool { return adapters.IsUserOnlySkillPath(e.Path) })
+	es = append(es,
 		archive.Entry{Path: src, Content: []byte("---\nname: " + name + "\ndescription: Hands off sessions.\n---\n\n# Handoff\n")},
 		archive.Entry{Path: ref, Content: []byte("# Template\n")},
 	)
