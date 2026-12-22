@@ -11,7 +11,6 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/doltbeads"
-	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -351,24 +350,4 @@ func (t *fakeDoltTracker) closedIDs() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return slices.Clone(t.closed)
-}
-
-// fakePostDeployer is a hubserver.PostDeployer whose rollback reports a fixed
-// result and error, so a rollback that failed before it produced a verify
-// Result is reproducible without a runtime.
-type fakePostDeployer struct {
-	rollback    hubdeploy.RollbackResult
-	rollbackErr error
-}
-
-func (f fakePostDeployer) ExecuteVerify(context.Context, hubdeploy.Request) (hubdeploy.Result, error) {
-	return hubdeploy.Result{}, nil
-}
-
-func (f fakePostDeployer) ExecuteRollback(context.Context, hubdeploy.Request) (hubdeploy.RollbackResult, error) {
-	return f.rollback, f.rollbackErr
-}
-
-func (f fakePostDeployer) AdapterConfig(string) (hubdeploy.DeployAdapterConfig, bool) {
-	return hubdeploy.DeployAdapterConfig{}, true
 }

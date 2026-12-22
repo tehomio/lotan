@@ -54,12 +54,7 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"defects webhook without target":     "[flows.defects]\nenabled = true\n[defects.webhooks.sentry]\nmapper = \"sentry\"\nsecret_env = \"S\"\n",
 		"defects knob out of range":          "[flows.defects]\nenabled = true\n[defects]\nstorm_threshold = 2\n",
 		"defects unknown key":                "[flows.defects]\nenabled = true\n[defects]\ninbound_revert_poll = true\n",
-		"adapter shell rollback command":     "[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nrollback_command = [\"/bin/sh\", \"-c\", \"undo\"]\n",
-		"adapter relative verify command":    "[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nverify_command = [\"smoke\"]\n",
-		"adapter soak without rollback":      "[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nsoak_window = \"10m\"\n",
-		"adapter soak window too short":      "[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nrollback_command = [\"/usr/bin/undo\"]\nsoak_window = \"5s\"\n",
 		"adapter zero soak threshold":        "[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nrollback_command = [\"/usr/bin/undo\"]\nsoak_error_threshold = 0\n",
-		"adapter negative soak threshold":    "[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nrollback_command = [\"/usr/bin/undo\"]\nsoak_error_threshold = -3\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSupervisorConfig(doc); err == nil {

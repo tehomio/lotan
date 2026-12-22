@@ -2,7 +2,6 @@ package hubsupervisor_test
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -268,12 +267,19 @@ func TestDeployRunnerRollsBackAFailedSmokeCheckAndHandsTheRegressionToDefects(t 
 func TestDefectsRollbackReportsARollbackWhosePostVerifyErroredAsFailed(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
-	// The rollback command ran, then the post-rollback verify errored before it
-	// produced a Result: RolledBack with no Verify and FailedRollback set.
-	exec := fakePostDeployer{
-		rollback:    hubdeploy.RollbackResult{Adapter: "k8s", RolledBack: true, FailedRollback: true},
-		rollbackErr: errors.New("vault: token mint failed"),
+	dir := t.TempDir()
+	rollback := filepath.Join(dir, "rollback.sh")
+	if err := os.WriteFile(rollback, []byte("#!/bin/sh\ntrue\n"), 0o700); err != nil { //nolint:gosec // test adapter must be executable
+		t.Fatal(err)
 	}
+	// The rollback command runs, then the post-rollback verify cannot start (a
+	// missing executable), so it errors before it produces a Result:
+	// RolledBack with no Verify and FailedRollback set.
+	exec := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{"k8s": {
+		Command:         []string{rollback},
+		VerifyCommand:   []string{filepath.Join(dir, "missing-verify")},
+		RollbackCommand: []string{rollback},
+	}}}
 	a := &hubsupervisor.HubDefectsAdapter{PostDeploy: &hubserver.PostDeploy{Exec: exec, Store: st}}
 	soak := hubstore.DeploySoak{
 		SoakID: "soak-1", HubRepoID: repoID, Adapter: "k8s", DeploySHA: "bad-new", PreviousSHA: "good-old",
