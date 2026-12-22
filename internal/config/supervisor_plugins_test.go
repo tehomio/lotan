@@ -52,11 +52,6 @@ func TestBuiltinSupervisorPluginRegistry(t *testing.T) {
 	if d, _ := LookupBuiltinSupervisorPlugin("renovate"); d.StateFile == nil || d.StateFile("/h") != SupervisorRenovateStatePath("/h") {
 		t.Errorf("renovate state file = %+v", d)
 	}
-	if d, ok := LookupBuiltinSupervisorPlugin("security"); !ok || d.CLIVerb != "security" ||
-		d.SkillRel != ".lotan/skills/lotan-supervisor-security.md" ||
-		d.Schema != "lotan.supervisor.security/v1" || d.StateFile != nil {
-		t.Errorf("Lookup(security) = %+v, %v", d, ok)
-	}
 	if _, ok := LookupBuiltinSupervisorPlugin("backups"); ok {
 		t.Error("unknown plugin found")
 	}

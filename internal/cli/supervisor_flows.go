@@ -306,7 +306,7 @@ func (g gitSecurityMirror) git(repoRoot string, args ...string) (string, error) 
 	if run == nil {
 		run = process.Default
 	}
-	res, err := run.Run(append([]string{"git", "-C", repoRoot}, args...), process.Options{Cwd: repoRoot, Timeout: securityGitTimeout})
+	res, err := run.Run(append([]string{"git", "-C", repoRoot}, args...), process.Options{Cwd: repoRoot, Timeout: securityGitTimeout, Env: config.GitEnv()})
 	if err != nil {
 		return "", fmt.Errorf("git %s failed", args[0])
 	}

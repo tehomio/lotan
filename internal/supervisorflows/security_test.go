@@ -144,6 +144,49 @@ func TestSecurityFlowFastTracksGreenFixPRWithoutBead(t *testing.T) {
 	}
 }
 
+func TestSecurityFlowMergesSharedFixPROnceForSeveralCVEs(t *testing.T) {
+	w := newSecWorld(t)
+	w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{
+		cveAlert(1, "high", "left-pad", "1.3.0", "go.mod"),
+		cveAlert(2, "critical", "left-pad", "1.3.0", "go.mod"),
+	}
+	w.forge.PRs = []supervisorforge.PRSummary{renovateFix(7, "abc1234", "left-pad", "1.3.0")}
+	w.tick()
+	if len(w.forge.Merges) != 1 {
+		t.Fatalf("merges = %+v, want PR #7 merged once", w.forge.Merges)
+	}
+	for _, r := range w.findings(security.KindCVE) {
+		if r.Status != "pr_linked" || r.PRNumber != 7 {
+			t.Fatalf("finding = %+v, want pr_linked to #7", r)
+		}
+	}
+	w.tick()
+	if got := w.beads.FiledSpecs(); len(got) != 0 {
+		t.Fatalf("filed %+v, want no bead for CVEs sharing a merged fix PR", got)
+	}
+}
+
+func TestSecurityFlowWebhookOnlyTargetWithoutForgeFilesBead(t *testing.T) {
+	w := newSecWorld(t)
+	w.cfg.Security.PollGitHub = false
+	w.flow.Targets = func(context.Context) ([]SecurityTarget, error) {
+		return []SecurityTarget{{RepoRoot: secRepo, HubRepoID: "acme/app", Security: w.cfg.Security, Store: w.store}}, nil
+	}
+	f, err := finalizeFinding(dependabotFinding("acme/app", cveAlert(1, "high", "left-pad", "1.3.0", "go.mod")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.store.UpsertSecurityFinding(context.Background(), storeFinding("acme/app", f, w.now)); err != nil {
+		t.Fatal(err)
+	}
+	w.tick()
+	w.tick()
+	filed := w.beads.FiledSpecs()
+	if len(filed) != 1 || filed[0].Priority != 1 || !slices.Contains(filed[0].Labels, SecurityCVELabel) {
+		t.Fatalf("filed = %+v, want one deduped P1 security-cve bead", filed)
+	}
+}
+
 func TestSecurityFlowGatedFixPRGetsCardAndStaleCardIsWithdrawn(t *testing.T) {
 	w := newSecWorld(t)
 	w.forge.DependabotAlerts = []supervisorforge.DependabotAlert{cveAlert(1, "critical", "left-pad", "2.0.0", "go.mod")}
@@ -262,6 +305,11 @@ func TestSecurityFlowContainsSecretLeakWithZeroEcho(t *testing.T) {
 	// The leak stays open: the urgent wake is re-emitted, the bead is not.
 	if wakes := w.tick(); len(wakes) != 1 || len(w.beads.FiledSpecs()) != 1 {
 		t.Fatalf("repeat tick: wakes %v, beads %d", wakeKinds(wakes), len(w.beads.FiledSpecs()))
+	}
+	// Closing the bead while the leak is still active does not re-file it.
+	w.beads.Close("sec-1")
+	if wakes := w.tick(); len(wakes) != 1 || len(w.beads.FiledSpecs()) != 1 {
+		t.Fatalf("after close: wakes %v, beads %d", wakeKinds(wakes), len(w.beads.FiledSpecs()))
 	}
 }
 

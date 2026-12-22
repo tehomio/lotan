@@ -252,7 +252,8 @@ type SecurityTarget struct {
 	// Guardrails is the repo's [guardrails] table.
 	Guardrails config.Guardrails
 	// Forge lists and merges PRs and, when it implements
-	// supervisorforge.SecurityAlertClient, lists GitHub alerts.
+	// supervisorforge.SecurityAlertClient, lists GitHub alerts. It may be nil
+	// when PollGitHub is false (webhook-only): CVEs then skip PR correlation.
 	Forge supervisorforge.Client
 	// Store persists findings, rotations and audits; nil means
 	// SecurityFlow.Store.
@@ -341,8 +342,8 @@ func (s *SecurityFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 func (s *SecurityFlow) targets(ctx context.Context, env Env) ([]SecurityTarget, error) {
 	var ts []SecurityTarget
 	if s.Targets == nil {
-		if env.Forge == nil {
-			return nil, errors.New("supervisorflows: security needs a forge client")
+		if env.Forge == nil && env.Config.Security.PollGitHub {
+			return nil, errors.New("supervisorflows: security polling GitHub needs a forge client")
 		}
 		if env.RepoRoot == "" {
 			return nil, errors.New("supervisorflows: security needs a repo root")
@@ -359,6 +360,9 @@ func (s *SecurityFlow) targets(ctx context.Context, env Env) ([]SecurityTarget, 
 	}
 	for i := range ts {
 		t := &ts[i]
+		if !t.Security.Enabled {
+			continue
+		}
 		if t.Store == nil {
 			t.Store = s.Store
 		}
@@ -368,8 +372,11 @@ func (s *SecurityFlow) targets(ctx context.Context, env Env) ([]SecurityTarget, 
 		if t.ClientID == "" {
 			t.ClientID = s.ClientID
 		}
-		if t.RepoRoot == "" || t.Forge == nil || t.Store == nil {
-			return nil, errors.New("supervisorflows: a security target needs a repo root, a forge client and a store")
+		if t.RepoRoot == "" || t.Store == nil {
+			return nil, errors.New("supervisorflows: a security target needs a repo root and a store")
+		}
+		if t.Forge == nil && t.Security.PollGitHub {
+			return nil, errors.New("supervisorflows: a security target polling GitHub needs a forge client")
 		}
 	}
 	return ts, nil
@@ -682,9 +689,12 @@ func (k *securityTick) triageCVEs(ctx context.Context) error {
 	}
 	policy := security.Policy{MinSeverity: floor, MaxOpenBeads: sec.MaxOpenBeads, MergeMethod: sec.MergeMethod}
 	keep := map[string]bool{}
+	// merged holds the fix PRs fast-tracked this tick: several CVEs can
+	// correlate to one PR, which must be merged once.
+	merged := map[int]bool{}
 	var errs []error
 	for _, row := range due {
-		if err := k.triageCVE(ctx, row, prs, policy, keep); err != nil {
+		if err := k.triageCVE(ctx, row, prs, policy, keep, merged); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -692,7 +702,7 @@ func (k *securityTick) triageCVEs(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (k *securityTick) triageCVE(ctx context.Context, row hubstore.SecurityFinding, prs []security.PullRequest, policy security.Policy, keep map[string]bool) error {
+func (k *securityTick) triageCVE(ctx context.Context, row hubstore.SecurityFinding, prs []security.PullRequest, policy security.Policy, keep map[string]bool, merged map[int]bool) error {
 	f := modelFinding(row)
 	fp := row.Fingerprint
 	if row.Status == string(security.StatusPRLinked) && row.PRNumber > 0 &&
@@ -716,9 +726,13 @@ func (k *securityTick) triageCVE(ctx context.Context, row hubstore.SecurityFindi
 	})
 	switch d.Action {
 	case security.ActionFastTrack:
+		if merged[d.PRNumber] {
+			return k.update(ctx, row, security.StatusPRLinked, "", d.PRNumber, "")
+		}
 		if err := k.t.Forge.MergePR(ctx, k.t.RepoRoot, d.PRNumber, d.HeadSHA, supervisorforge.MergeMethod(d.MergeMethod)); err != nil {
 			return fmt.Errorf("fast-tracking PR #%d for %s: %w", d.PRNumber, fp, err)
 		}
+		merged[d.PRNumber] = true
 		logf(k.env, "security: merged fix PR #%d at %s for %s", d.PRNumber, d.HeadSHA, fp)
 		return k.update(ctx, row, security.StatusPRLinked, "", d.PRNumber, "")
 	case security.ActionApprovalCard:
@@ -768,7 +782,12 @@ func (k *securityTick) fileCVEBead(ctx context.Context, row hubstore.SecurityFin
 }
 
 // dependencyPRs lists the open Renovate/Dependabot PRs as correlation input.
+// Without a forge (webhook-only mode) there is nothing to correlate, so CVEs
+// fall through to deduplicated beads.
 func (k *securityTick) dependencyPRs(ctx context.Context) ([]security.PullRequest, error) {
+	if k.t.Forge == nil {
+		return nil, nil
+	}
 	open, err := k.t.Forge.ListOpenPRs(ctx, k.t.RepoRoot, nil, nil)
 	if err != nil {
 		return nil, err
@@ -865,7 +884,7 @@ func (k *securityTick) containLeak(ctx context.Context, row hubstore.SecurityFin
 	beadID := row.BeadID
 	if b, ok := k.beadWithLabel(security.FingerprintLabel(fp)); ok {
 		beadID = b.ID
-	} else if k.flow.Beads != nil && k.beadsLoaded {
+	} else if beadID == "" && k.flow.Beads != nil && k.beadsLoaded {
 		id, err := k.fileBead(ctx, leakBeadSpec(row))
 		if err != nil {
 			return fmt.Errorf("filing the secret-leak bead for %s: %w", fp, err)

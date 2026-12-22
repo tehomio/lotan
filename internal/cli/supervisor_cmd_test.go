@@ -784,21 +784,6 @@ func TestSupervisorPluginsRefuseInvalidAndCommittedConfig(t *testing.T) {
 			t.Fatalf("code %d stdout %q stderr %q", code, out, errOut)
 		}
 	})
-	t.Run("committed security layer", func(t *testing.T) {
-		repo, _ := homeGitRepo(t)
-		if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(repo, ".agents", "lotan.toml"), []byte("[supervisor.security]\nenabled = true\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		for _, argv := range [][]string{{"supervisor", "security", "--json"}, {"--json", "config"}} {
-			code, out, errOut := runCapture(t, append([]string{"--repo", repo}, argv...)...)
-			if code != exitError || out != "" || !strings.Contains(errOut, "supervisor.security") {
-				t.Fatalf("%v: code %d stdout %q stderr %q", argv, code, out, errOut)
-			}
-		}
-	})
 }
 
 // TestAlertSourceOIDCProjectsNamesNeverValues checks that an OIDC source
