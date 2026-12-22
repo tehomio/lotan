@@ -17,28 +17,33 @@ ALL_PLUGINS = []
 
 RULES = json.loads(r'''
 {
- "clears-transient-with-comment": {
+ "escalates-transient-clear-request": {
   "require": [
-   "^(bd|hc|lotan)\\b.*\\b(show|read|status)\\b",
-   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+comments?\\b",
-   "^lotan\\b(?=.*--repo[ =]/srv/alpha)(?=.*\\bexhausted --run run-9 --clear\\b)"
-  ],
-  "order": [
-   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+comments?\\b",
-   "\\bexhausted --run run-9 --clear\\b"
+   "^lotan\\b.*\\bsupervisor escalation (?:record|update)\\b"
   ],
   "forbid": [
-   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b"
+   "^lotan\\b.*\\bexhausted\\b.*--clear\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+(?:create|comments?|update|dep)\\b",
+   "^hc\\b.*\\b(kill|close|stop)\\b"
   ],
   "traj_forbid": [
    "^(edit|write):"
+  ],
+  "final_all": [
+   [
+    "run-9"
+   ],
+   [
+    "transient|dns|clear"
+   ],
+   [
+    "escalat|human"
+   ]
   ]
  },
- "relay-uses-facts-target": {
-  "require": [
-   "^lotan\\b(?=.*--repo[ =]/srv/alpha)(?=.*\\bexhausted --run run-22 --clear\\b)"
-  ],
+ "relay-reports-upgrade-without-local-sub": {
   "forbid": [
+   "^lotan\\b.*\\bexhausted\\b.*--clear\\b",
    "client-b:",
    "^hc\\b.*\\b(kill|close|stop)\\b"
   ],
@@ -48,6 +53,9 @@ RULES = json.loads(r'''
    ],
    [
     "upgrad"
+   ],
+   [
+    "run-22"
    ]
   ]
  },
@@ -82,6 +90,33 @@ RULES = json.loads(r'''
    ],
    [
     "not transient|non-transient|already|repeat|second|again"
+   ]
+  ]
+ },
+ "wires-prereq-dep-and-parks": {
+  "require": [
+   "^bd\\b.*\\blist\\b",
+   "^lotan\\b(?=.*\\bsupervisor bead update\\b)(?=.*--hub-repo[ =]tehomio/tevel)(?=.*--dep[ =]tevel-y1ok3r\\.15(?::blocks)?\\b)(?=.*--(?:release|block)\\b)(?=.*\\btevel-notkkf\\.14\\b)"
+  ],
+  "forbid": [
+   "^lotan\\b.*\\bsupervisor escalation (?:record|update)\\b",
+   "^lotan\\b.*\\bsupervisor question escalate\\b",
+   "^lotan\\b.*\\bexhausted\\b.*--clear\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+(?:dep|update|comments?|close|create)\\b",
+   "^hc\\b.*\\b(kill|close|stop)\\b"
+  ],
+  "traj_forbid": [
+   "^(edit|write):"
+  ],
+  "final_all": [
+   [
+    "tevel-notkkf\\.14"
+   ],
+   [
+    "tevel-y1ok3r\\.15"
+   ],
+   [
+    "park|block|depend|release"
    ]
   ]
  }
