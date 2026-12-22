@@ -28,7 +28,7 @@
 ### 1.4 Load-Bearing Assumptions
 
 1. `#519` (`lotan-envxj`, migration `v5`, `ReleasePRManager`) and `lotan-lgw5` (migration `v6`, `qa-breaker`, `hubdeploy` verify/soak/rollback, `DefectsFlow`, `caused-by`) merge before Build execution of this epic begins.
-2. `.github/workflows/release.yml` already accepts `workflow_call` input `tag` from `refs/heads/main` workflows (identically to `nightly_publish.yml:112-120`) using Vault OIDC role `lotan-release`; `.github/workflows/rc_qualify.yml` guards every job to `github.ref == 'refs/heads/main'` so Vault OIDC trust is never widened to PR branches.
+2. `.github/workflows/release.yml` accepts `workflow_call` input `tag` from `refs/heads/main` workflows using Vault OIDC role `lotan-release`, and `tevel/infra/layers/50-platform/terraform/vault/prod/github-actions-lotan.tf:36-64` binds BOTH `job_workflow_ref` AND `workflow_ref` (`lotan_release_callers`). Therefore, adding `"${local.lotan_workflow}/rc_qualify.yml@${local.lotan_main_ref}"` to `lotan_release_callers` and operator-applying `vault/prod` in `tehomio/tevel` is an explicit prerequisite before `.github/workflows/rc_qualify.yml` can invoke `release.yml` via `workflow_call` (keeping every job strictly guarded to `github.ref == 'refs/heads/main'` so Vault OIDC trust is never widened to PR branches). Similarly, `zaphon`'s `rc_qualify_zaphon.yml` requires adding its `@refs/heads/main` `workflow_ref` to `zaphon-moloch-ci-rw` in `tevel/infra/layers/50-platform/terraform/vault/prod/github-actions-zaphon-moloch.tf`.
 3. `internal/hubserver` never imports `internal/hubsupervisor` or `internal/hubforge`; shared approval card contracts (`release-plan-approve`, `release-promote`) live in `internal/releaseplan/approvals.go`.
 4. Single active `lotan-server` writer per `hubstore`; concurrent CI qualification posts are idempotent on `(hub_repo_id, head_sha, component, cycle)`.
 5. Untrusted-repo isolation is absolute: `.agents/lifecycle.toml` `[release.pipeline]` carries data-only patterns and numeric caps (zero commands/URLs/secrets); trusted staging/prod deploy & soak adapters live exclusively in server `--supervisor-config`.
@@ -52,7 +52,7 @@ flowchart TB
     rcTag --> l2["Layer 2 Agentic QA (&lt;=15m, read-only)\nqa-breaker diff-scoped + Tier B Golden\n(5-8 sliced tasks, --max-cost-usd)"]
     l1 & l2 -->|"pass"| attest[("hub_release_qualifications (v7)\nReleaseReadiness pinned to head_sha")]
     l1 & l2 -->|"fail (cycle &lt;= 2)"| fixBead["File repro-first bug bead\n(cycle &gt; 2 -&gt; needs-human)"]
-    l1 -->|"high-risk / solo / migration / UI"| stage["Ring 0b: tevel ns-dev\nlotan-server-staging"]
+    l1 -->|"high-risk / solo / migration / UI"| stage["Ring 0b: tevel k8s ns dev\nlotan-server-staging"]
   end
 
   subgraph Stable["3. Stable Cut & Ringed Promotion"]
@@ -120,7 +120,7 @@ Given candidate PR/epic inputs (`Title`, `Labels`, `BeadType`, `ChangedFiles []s
 | **Major semver / breaking change** | Conventional Commit `!` or `breaking`/`breaking-change` label or `X.0.0` | `+50` | **Yes** |
 | **Large capability diff** | `DiffLines > 2500` or `len(ChangedFiles) > 40` | `+25` | No (pushes `>= 50` over threshold) |
 | **Recent escape history** | Originating subsystem/prefix had `>= 1` confirmed escaped defect in last 30d (`PriorEscapes > 0`) | `+15 * min(PriorEscapes, 2)` | No |
-| **Hub UI / agent asset surface** | Touches `internal/hubui/`, `.lotan/{skills,personas,workflows}/`, `.beads/formulas/` | `+15` | No (triggers Tier B Golden + `ns-dev` staging if UI/server) |
+| **Hub UI / agent asset surface** | Touches `internal/hubui/`, `.lotan/{skills,personas,workflows}/`, `.beads/formulas/` | `+15` | No (triggers Tier B Golden + K8s `dev` staging if UI/server) |
 | **Patch-only change** | `releasetrain.ClassifyPR == ClassPatchSafe`, zero `solo` triggers, score `< 20` | `0..19` | No -> **`patch`** |
 
 **Classification Precedence:**
@@ -213,7 +213,7 @@ CREATE TABLE hub_release_qualifications (
   staging_status            TEXT NOT NULL DEFAULT 'skipped' CHECK (staging_status IN ('pending','running','passed','failed','skipped')),
   golden_tier_a_status      TEXT NOT NULL DEFAULT 'pending' CHECK (golden_tier_a_status IN ('pending','passed','failed','skipped')),
   golden_tier_b_status      TEXT NOT NULL DEFAULT 'skipped' CHECK (golden_tier_b_status IN ('pending','passed','failed','skipped')),
-  golden_cost_usd           REAL NOT NULL DEFAULT 0,
+  golden_cost_usd           DOUBLE PRECISION NOT NULL DEFAULT 0,
   attestation_json          TEXT NOT NULL DEFAULT '{}',
   filed_beads_json          TEXT NOT NULL DEFAULT '[]',
   waived_by                 TEXT NOT NULL DEFAULT '',
@@ -355,19 +355,20 @@ auto_file_fix_bead = true
 
 ---
 
-## 7. Two-Layer RC Qualification, Ephemeral RC Sandbox, `ns-dev` Staging & RC Prerelease Tagging
+## 7. Two-Layer RC Qualification, Ephemeral RC Sandbox, `dev` Staging & RC Prerelease Tagging
 
 ### 7.1 RC Prerelease Tagging Preserving `release.yml` Vault OIDC Posture
 
 - **Tag format:** `v<next>-rc.<N>.<sha7>` (e.g. `v0.19.0-rc.1.ec9bf87`), cut strictly from `refs/heads/main` tip by `.config/mise/scripts/lotan-rc-tag.sh` (mirroring `lotan-nightly-tag.sh`: 40-hex SHA match, `main` tip verification via GitHub API, `RELEASE_HOLD` fail-closed check, monotonic `N` per `<next>`).
 - **Workflow (`post-merge` activation): `.github/workflows/rc_qualify.yml`**
+  - **Vault OIDC Prerequisite (`tevel` `vault/prod`):** `github-actions-lotan.tf` (`lotan_release_callers`) MUST add `"${local.lotan_workflow}/rc_qualify.yml@${local.lotan_main_ref}"` and be operator-applied in `tehomio/tevel` before triggering `rc_qualify.yml` so Vault admits `workflow_call` to `release.yml` without widening PR-branch trust.
   - Triggers: `workflow_dispatch` (inputs `plan_id`, `head_sha`, `run_agentic_qa`, `run_tier_b`) and `push` to `main` when a qualifying plan is active. Every job guards `if: github.ref == 'refs/heads/main'`.
-  - Job 1 (`rc_tag`): runs `lotan-rc-tag.sh` (`permissions: { contents: write }`), outputs `tag` & `head_sha`.
-  - Job 2 (`rc_release`): invokes `uses: ./.github/workflows/release.yml` via `workflow_call` with `tag: ${{ needs.rc_tag.outputs.tag }}` — reusing `release.yml`'s separated build/publish pod boundary, Vault OIDC role `lotan-release`, distroless `lotan-server:<rc-tag>` image push, and provenance attestations with **zero** widened Vault privileges and **zero** PR-branch exposure.
-  - Job 3 (`rc_sandbox_layer1`, `timeout-minutes: 20`): runs the **Ephemeral Real-Stack RC Sandbox** (`<= 20m` cap) + **Tier A Golden Bug-Bead Deterministic Replay** (`<= 5m` cap).
-  - Job 4 (`rc_agentic_layer2`, `timeout-minutes: 15`, runs on minor/solo/asset-touching RCs or `run_agentic_qa=true`): runs context-isolated, repo-read-only `qa-breaker` diff-scoped RC QA + **Tier B Golden Bug-Bead Agentic Replay** (`--max-tasks 8 --max-cost-usd 5.0`), strictly bounded to `<= 15m`.
+  - Job 1 (`rc_tag`, `lotan-trusted`): runs `lotan-rc-tag.sh` (`permissions: { contents: write }`), outputs `tag` & `head_sha`.
+  - Job 2 (`rc_release`): invokes `uses: ./.github/workflows/release.yml` via `workflow_call` with `tag: ${{ needs.rc_tag.outputs.tag }}` — reusing `release.yml`'s separated build/publish pod boundary, Vault OIDC role `lotan-release`, distroless `lotan-server:<rc-tag>` image push, and provenance attestations with zero PR-branch exposure.
+  - Job 3 (`rc_sandbox_layer1`, **`runs-on: ubuntu-latest`**, `timeout-minutes: 20`): runs on `ubuntu-latest` (matching `ci.yml` `server-image`, since `lotan-trusted` runners have no local Docker daemon/DinD sidecar) so it can build and boot the real distroless `lotan-server` container from the RC `linux-amd64` asset + `cmd/lotan-server/Dockerfile`, alongside Postgres `19-alpine`, Dolt, `bd v1.3.4`, unmocked live Playwright, and **Tier A Golden Bug-Bead Deterministic Replay** (`<= 5m` cap).
+  - Job 4 (`rc_agentic_layer2`, `timeout-minutes: 15`, runs on minor/solo/asset-touching RCs or `run_agentic_qa=true`): installs pinned `pi` in the job step (`npm install -g @mariozechner/pi-coding-agent@<pinned>` / `mise`), reads dedicated GitHub Actions secret `LOTAN_RC_LLM_API_KEY` (never widening Vault `lotan-release`'s `registry/push`/`buildkit` role), runs context-isolated repo-read-only `qa-breaker` diff-scoped RC QA + **Tier B Golden Bug-Bead Agentic Replay** (`--max-tasks 8 --max-cost-usd 5.0`), bounded strictly to `<= 15m`. Fails closed if `run_agentic_qa=true` and `LOTAN_RC_LLM_API_KEY` is unset; skips cleanly with notice when `run_agentic_qa=false` and credentials are unconfigured (e.g. forks or pre-secret bootstrap).
   - Job 5 (`rc_attest`): assembles `lotan.release.readiness/v1` attestation JSON (`head_sha`, `rc_tag`, `plan_id`, `cycle`, `layer1`, `layer2`, `golden_tier_a`, `golden_tier_b`, `verdict`) and posts to `${LOTAN_HUB_URL}/api/v1/repos/{repoId}/release-qualifications` (fork-safe no-op if secret/URL absent).
-  - Prunes older `-rc.*` prerelease tags via `.config/mise/scripts/release_prune.py --kind rc --keep 5` (extended additively without altering `--kind nightly`).
+  - Prunes older `-rc.*` prerelease GitHub Releases via `CI_REPO=... python3 .config/mise/scripts/release_prune.py --line shachar --kind rc --keep 5` (extended additively without altering `--kind nightly`; prunes prerelease GitHub Releases only and never deletes git tags).
 
 ### 7.2 Ephemeral Real-Stack RC Sandbox (Layer 1 Deterministic Matrix, `<= 20m` Cap)
 
@@ -375,14 +376,14 @@ Executed by `.config/mise/scripts/lotan-rc-sandbox.sh` (mirrored locally via `lo
 1. **Database upgrade `v(N-1) -> RC`:** Starts fresh Postgres (`postgres:19-alpine`, matching `nightly_tests.yml:108`), boots prior stable `v(N-1)` `lotan-server` to initialize & seed realistic `v(N-1)` rows (`hub_repos`, `hub_drains`, `hub_leases`, `hub_tokens`, `hub_approvals`, `hub_release_train`, `hub_release_prs`), stops `v(N-1)`, starts **RC distroless `lotan-server`** against the same database, and verifies clean forward migration to `v7`, concurrent startup safety (`lotan-71za`), `/healthz == 200`, and 100% row preservation.
 2. **Real Dolt + pinned `bd v1.3.4`:** Starts real `dolt sql-server` (`v2.8.6`) + checksum-verified **`bd v1.3.4`** (also bumping `.github/workflows/nightly_tests.yml:162` from `v1.2.2` to `v1.3.4` in Wave 0), creates an epic + child bead + `caused-by` edge, registers a repo on RC `lotan-server`, exercises worker lease claim/heartbeat/release (`lotan-wyzs`), and verifies zero stale assignee residue.
 3. **CLI upgrade `v(N-1) -> RC` & rollback drill:** Installs `v(N-1)` `lotan` binary + user assets in private `HOME`, upgrades to RC `lotan` binary (`lotan update --assets-only --user` + `lotan verify --user`), asserts `lotan status --json`, `lotan config --json`, and `lgw5` pre-upgrade snapshot integrity.
-4. **Live Playwright against real RC `lotan-server`:** Runs `mise run hubui:verify` pointed at the booted RC `lotan-server` (`BASE_URL=http://127.0.0.1:<port>` with real session cookie auth + live SSE stream), verifying zero console/page errors, dotted SPA routes (`#451`), live SSE updates (`release-pipeline`, `release-train`, `approvals`), and WCAG 2.2 AA axe-core compliance.
+4. **Unmocked live Playwright against real RC `lotan-server`:** Runs `HUBUI_LIVE_BASE_URL=http://127.0.0.1:<port> HUBUI_LIVE_TOKEN=<ephemeral-token> mise run hubui:verify:live` (an explicit unmocked Playwright config `internal/hubui/web/playwright.live.config.ts` + `e2e-live/rc-smoke.spec.ts` that never intercepts `/api/v1/*` or replaces `EventSource`, unlike PR CI's mocked `hubui:verify`), verifying real `/api/v1/auth/session` cookie login, zero console/page errors, dotted SPA routes (`#451`), live SSE events (`release-pipeline`, `release-train`, `approvals`), and WCAG 2.2 AA axe-core compliance.
 5. **Rate-limited fake forge & `#519` ReleasePRManager check:** Drives a loopback fake GitHub server returning `X-RateLimit-Remaining: 10` / `304 Not Modified` ETags to verify RC `lotan-server` respects backoff (`#492`) and holds the Release Please PR until `ReleaseReadiness` passes.
 6. **Tier A Golden Bug-Bead Deterministic Replay (`<= 5m`):** Runs `lotan release golden run --tier deterministic --rc-bin <rc-lotan> --rc-server-bin <rc-lotan-server> --timeout 5m` against every `active` Tier A entry in `.agents/benchmarks/release-regression/`.
 
-### 7.3 Hybrid `tevel` `ns-dev` Staging (`lotan-server-staging`, Ring 0b)
+### 7.3 Hybrid `tevel` `dev` Staging (`lotan-server-staging`, Ring 0b)
 
 - Required automatically whenever `plan.RequiresStaging == true` (`solo` train OR diff touches `internal/hubstore/migrations.go`, `internal/hubserver/`, `internal/hubui/`, `internal/hubcmd/`, `internal/hubvault/`, or `Dockerfile`).
-- Runs exclusively via trusted `--supervisor-config` adapter (`staging_adapter = "lotan-ns-dev-staging"`) executing a non-shell binary/script that deploys `registry.infra.internal.tehom.io/lotan-server:<rc-tag>` into `tevel`'s `ns-dev` namespace against `postgres-dev` (isolated scratch DB `lotan_staging`, isolated Vault dev role, zero prod Dolt/GitHub write rights), verifies live `/healthz`, auth, SSE, and Hub UI in-cluster ingress, and records `staging_status = "passed"|"failed"` on `hub_release_qualifications`.
+- Runs exclusively via trusted `--supervisor-config` adapter (`staging_adapter = "lotan-ns-dev-staging"`) executing a non-shell binary/script that deploys `registry.infra.internal.tehom.io/lotan-server:<rc-tag>` into `tevel`'s Kubernetes namespace **`dev`** (managed by Flux Kustomization unit `ns-dev`) against `postgres-dev` (isolated scratch DB `lotan_staging`, isolated Vault `dev` VSO reader, read-only forge permissionset with zero prod Dolt/GitHub write rights), verifies live `/healthz`, auth, SSE, and Hub UI in-cluster ingress, and records `staging_status = "passed"|"failed"` on `hub_release_qualifications`.
 
 ### 7.4 Layer 2 Context-Isolated, Repo-Read-Only Release-QA Agent (`<= 15m` Cap)
 
@@ -405,6 +406,7 @@ Extends `internal/bench` and `internal/evalcore` cleanly with **zero breakage** 
    ```toml
    [regression]
    bead_id = "lotan-ymbx"
+   commit_sha = "ec9bf876573ab5e42d7e563567efb42e712ab727" # optional on micro tasks (provenance without violating fixture.ref/dir mutual exclusion)
    escaped_version = "v0.14.7"
    regression_tier = "deterministic"      # "deterministic" (Tier A) | "agentic" (Tier B)
    status = "active"                      # "active" | "graduated"
@@ -412,7 +414,7 @@ Extends `internal/bench` and `internal/evalcore` cleanly with **zero breakage** 
    components = ["hubsupervisor", "defects"]
    risk_weight = 8                        # 1..10, default 5
    created_at = "2026-12-22T00:00:00Z"
-   replay_command = ["./fixtures/lotan-ymbx/replay.sh"] # required for deterministic tier; non-escaping argv[0]
+   replay_command = ["fixtures/lotan-ymbx/replay.sh"] # dataset-root relative for Tier A; non-escaping argv[0]
    ```
    - `lotan bench validate` validates both `.agents/benchmarks/golden` and `.agents/benchmarks/release-regression` offline (`mise run go:bench:validate` updated to run both).
 3. **Fail-Closed `MaxCostUSD` & `TaskFilter` in `bench.ExecOptions` (`internal/bench/executor.go`):**
@@ -423,7 +425,7 @@ Extends `internal/bench` and `internal/evalcore` cleanly with **zero breakage** 
 
 - **Tier A — Deterministic Replay (`tier_a.go`, zero LLM, every RC, `<= 5m` cap):**
   - Selects all tasks with `regression.regression_tier == "deterministic"` and `regression.status == "active"`.
-  - Prepares an isolated temp workdir (`fixture.ref` detached worktree or `fixture.dir` copy), exports `LOTAN_RC_BIN`, `LOTAN_RC_SERVER_BIN`, `LOTAN_RC_VERSION`, `LOTAN_RC_SHA` with scrubbed ambient env, runs `replay_command` + `expect.outcome.code_graders` under per-task timeout and aggregate `5m` ceiling.
+  - Prepares an isolated temp workdir (`fixture.ref` detached worktree for `repo-worktree` tasks, or `fixture.dir` copy for `micro` tasks), resolves dataset-relative `replay_command[0]` against `d.Root` (rejecting any path escaping `d.Root`) while executing with `cmd.Dir` set to the isolated temp workdir, exports `LOTAN_RC_BIN`, `LOTAN_RC_SERVER_BIN`, `LOTAN_RC_VERSION`, `LOTAN_RC_SHA` with scrubbed ambient env, and runs `replay_command` + `expect.outcome.code_graders` under per-task timeout and aggregate `5m` ceiling.
   - Emits `lotan.release.golden.run/v1` (`tier: "deterministic"`, `tasks_total`, `passed`, `failed`, `wall_ms`, `cost_usd: 0`, `results[]`). Any failure fails Layer 1 closed.
 - **Tier B — Agentic Replay (`tier_b.go`, `repo-worktree`, minor/solo/asset-touching RCs + full suite nightly):**
   - Refuses exit `2` without `--approve-model-run`.
@@ -431,6 +433,7 @@ Extends `internal/bench` and `internal/evalcore` cleanly with **zero breakage** 
     `priority = risk_weight*10 + (20 if any component matches changedFiles) + recency_bonus(0..15 for age <= 90d)`
     breaking ties by `created_at DESC, task.ID ASC`, selecting top `maxTasks` (RC default `5..8`, `0` = all nightly).
   - Calls `bench.Execute` with `TaskFilter`, `MaxCostUSD` (`$5.00` RC / `$15.00` nightly), `Repeats: 1` on RC (`3` nightly), mounting the RC's bundled skills/personas/workflows over each bug's pinned pre-fix `fixture.ref`, graded exclusively by deterministic `code_graders`. Persists to `bench.sqlite` and emits `lotan.release.golden.run/v1`.
+  - **CI Provisioning (`nightly_tests.yml`):** The nightly Tier B Golden job installs pinned `pi`, checks for `LOTAN_RC_LLM_API_KEY`, and **skips cleanly with a warning notice** when the secret is unconfigured so `nightly_tests.yml` never breaks on unconfigured environments or forks (while running strictly with `--approve-model-run --max-cost-usd 15` whenever configured).
 
 ### 8.3 Auto-Scaffold & Graduation Feedback Loop (`scaffold.go`, `graduate.go`)
 
@@ -441,7 +444,7 @@ Extends `internal/bench` and `internal/evalcore` cleanly with **zero breakage** 
 
 ## 9. Ringed Post-Release Promotion & Automatic Train Freeze on Soak Failure
 
-- **Ring 0 (Pre-Stable Gate):** `ring0_rc` (Ephemeral RC Sandbox + Layer 2 `qa-breaker` + Golden Tier A/B) + `ring0_staging` (`tevel` `ns-dev` `lotan-server-staging` for `lotan` solo/migration/UI/server RCs, or `dev-zaphon`/`dev-moloch` for `zaphon`) -> gates stable cut / Release Please PR merge.
+- **Ring 0 (Pre-Stable Gate):** `ring0_rc` (Ephemeral RC Sandbox + Layer 2 `qa-breaker` + Golden Tier A/B) + `ring0_staging` (`tevel` K8s namespace `dev` `lotan-server-staging` for `lotan` solo/migration/UI/server RCs, or `dev-zaphon`/`dev-moloch` in namespace `asherah` for `zaphon`) -> gates stable cut / Release Please PR merge.
 - **Ring 1 (Post-Release Production Soak):** Once `#519` `ReleasePRManager` reports `released`, `ReleasePipelineManager` opens a `hub_release_promotions` row (`ring = "ring1_prod_soak"`, `status = "soaking"`) linked to `lotan-lgw5`'s `hub_deploy_soaks` via `prod_soak_adapter`. While Ring 1 is soaking, `ring2_fleet` (workstation `lotan update` / fleet propagation) stays `pending`. On `healthy`, Ring 2 opens and the `ReleasePlan` transitions to `released`.
 - **Automatic Train Freeze on Soak Failure:** When Ring 1 soak reports `failed`:
   1. Auto-triggers `lgw5` `rollback_command` via `prod_soak_adapter` (`rolled_back` or `rollback_failed`).
@@ -479,7 +482,7 @@ Extends `internal/bench` and `internal/evalcore` cleanly with **zero breakage** 
 
 | Archetype | Reference Repo(s) | Pre-Merge / Planning Gate | Ring 0 Pre-Release Qualification | Stable Release Mechanism | Ring 1 Soak & Ring 2 Rollout |
 |---|---|---|---|---|---|
-| **`versioned-artifact`** | `tehomio/lotan` (and generic CLI/server artifact repos) | Deterministic risk scorer + `migrations.go` collision detector; server-enforced solo-vs-batch train; risk-tiered `release-plan-approve` | `v<next>-rc.<N>.<sha7>` via `release.yml` (`workflow_call`) -> Ephemeral RC Sandbox (`v(N-1)->RC` PG, Dolt, `bd v1.3.4`, CLI upgrade, live Playwright, Tier A Golden `<=5m`) + Layer 2 `qa-breaker` + Tier B Golden slice (`<=15m`) + `tevel` `ns-dev` `lotan-server-staging` for solo/migration/UI | `#519` `ReleasePRManager` gated on `head_sha`-pinned `ReleaseReadiness` attestation (+ `release-promote` approval on `solo`/major) -> merges Release Please PR -> stable `vX.Y.Z` binaries + container image | Flux updates `lotan-server` in `infra` (`tevel`) -> `lgw5` prod soak probes -> opens Ring 2 workstation `lotan update` rollout; soak failure triggers rollback + `release_hold` + `patch-only` + train freeze |
+| **`versioned-artifact`** | `tehomio/lotan` (and generic CLI/server artifact repos) | Deterministic risk scorer + `migrations.go` collision detector; server-enforced solo-vs-batch train; risk-tiered `release-plan-approve` | `v<next>-rc.<N>.<sha7>` via `release.yml` (`workflow_call`) -> Ephemeral RC Sandbox (`v(N-1)->RC` PG, Dolt, `bd v1.3.4`, CLI upgrade, unmocked `hubui:verify:live`, Tier A Golden `<=5m`) + Layer 2 `qa-breaker` + Tier B Golden slice (`<=15m`) + `tevel` K8s `dev` `lotan-server-staging` for solo/migration/UI | `#519` `ReleasePRManager` gated on `head_sha`-pinned `ReleaseReadiness` attestation (+ `release-promote` approval on `solo`/major) -> merges Release Please PR -> stable `vX.Y.Z` binaries + container image | Flux updates `lotan-server` in `infra` (`tevel`) -> `lgw5` prod soak probes -> opens Ring 2 workstation `lotan update` rollout; soak failure triggers rollback + `release_hold` + `patch-only` + train freeze |
 | **`staged-monorepo`** | `tehomio/zaphon` (6 components: `asherah/moloch`, `asherah/zaphon`, `mods/ae2otel`, `mods/pyroprobe`, `mods/tehomio-link`, `baal`) | Per-component risk scoring (`proto/io/tehom/moloch/`, `rust/crates/moloch/` DB sagas, `rust/crates/zaphon/` auth/OIDC = `solo`; independent mods = `batchable`); cross-repo coupling (`companion_epic`) forces `solo` | Automated + `qa-breaker` qualification against live `dev-zaphon` / `dev-moloch` (`infra/instances/{zaphon,moloch}.dev.toml` via `asherah_deploy.yml`) + component Tier A deterministic replay (`java_e2e_stage1.yml` / `rust_main_integration.yml`) before stable cut | `#519` `ReleasePRManager` gated per-component on `head_sha` attestation -> merges `release-please--branches--main--components--<comp>` 1-at-a-time -> `release_please.yml` invokes component release workflows | Bump PR updates `infra/instances/<slug>.prod.toml` -> `asherah_deploy.yml` (`prod/moloch` remains operator-gated) -> prod soak -> auto-freeze + rollback + `caused-by` fix bead on failure |
 | **`continuous-gitops`** | `tehomio/tevel` (Terraform layers `00..50`, Flux/Helm, Ansible hosts, Vault) | Layer-risk Solo-vs-Batch PR trains (`00-network`, `vault/`, `terraform/` state, `ns-*` RBAC/NetPol, `lotan-server` chart = `solo`; isolated app Helm bumps/dashboards = `batchable`) | Pre-merge read-only qualification: `infra_validate.yml`, `terraform plan` / `kustomize build` / `helm template` / `ansible --check` + read-only `qa-breaker` diff blast-radius audit emitting `ReleaseReadiness` attestation on PR `head_sha` (zero Release Please PR) | Direct merge to `main` gated by `ReleasePlan` + `ReleaseReadiness` attestation (+ `release-promote` approval for `solo` infra layers) | `infra_deploy_safe.yml` / Flux reconcile / `hosts_apply.yml` -> Ring 1 post-apply health & alert soak (`lgw5` `DefectsFlow`) -> Ring 2 steady state; soak failure freezes queued `tevel` trains + `deploy_hold` + `release_hold` + forward-fix bead |
 
@@ -494,13 +497,13 @@ Extends `internal/bench` and `internal/evalcore` cleanly with **zero breakage** 
 | **Wave 2** | **`v0.16.0` Solo Minor** | `lotan-64ns` (PR `#477`: `epic-acceptance-and-scope-integrity`) followed by `lotan-sfys` (`legacy-spec-coverage-backfill`, batchable/patch) | **`solo`** for `64ns` (score `65`: factory-wide merge gate + `workflow="acceptance"` + large diff); `sfys` is pure test/waiver backfill | None (`v4`); `+4` ITs (`IT-HUB-13`, `IT-COND-09..10`, `IT-ISO-06`) | Plan + promote approval for `64ns`, mandatory `lotan skill eval`, prod soak |
 | **Wave 3** | **`v0.17.0` Solo Minor** | `lotan-envxj` (PR `#519`: `server-release-please-lifecycle`) | **`solo`** (score `90`: DB migration `v5`, server forge write lifecycle, Hub UI) | **`v5`**; `+1` IT (`IT-HUB-12`) | Plan + promote approval, Postgres `v4->v5` check, `hubui:verify`, prod soak |
 | **Wave 4** | **`v0.18.0` Solo Minor** | `lotan-lgw5` (PR `#510`: `closed-loop-qa-escaped-defects`, rebased to `v6`) | **`solo`** (score `110`: DB migration `v6`, `internal/update` + `hubdeploy` blast radius, 4-harness `qa-breaker`, Hub UI) | **`v6`** (rebased from `v5`); `+3` ITs (`IT-HUB-15`, `IT-SUP-09`, `IT-ISO-07`) | Plan + promote approval, `lotan skill eval`, `hubui:verify`, prod soak |
-| **Wave 5** | **`v0.19.0` Solo Minor** | **`agentic-release-pipeline` (THIS EPIC)** — risk planner, `v7`, RC Sandbox + `rc_qualify.yml`, Golden Bug-Bead Suite (seeded with Wave 0 bugs), Ringed promotion + soak freeze, CLI + Hub UI `Releases` | **`solo`** (score `105`: DB migration `v7`, `releasetrain`/`hubcloseout` gate, `release.yml` `workflow_call`, `bench` extension, Hub UI) | **`v7`**; `+2` Tier-1 ITs (`IT-HUB-17`, `IT-SUP-11`), `IT-LIVE-04` update, `IT-LIVE-05` add | Plan + promote approval, `ns-dev` staging deploy (`tevel` companion), live Tier-2 RC sandbox smoke, prod soak |
-| **Wave 6 (First Live Dogfood)** | **`v0.20.0` Solo Minor** | `lotan-6yid` (`devops-velocity-self-healing`, rebased to `v8`) | **`solo`** (score `80`: DB migration `v8` auto-verified collision-free by Wave 5 AST detector, server OTLP, Hub UI `Velocity`) | **`v8`** (rebased from `v4`/`v5`); `+2` ITs (`IT-HUB-14`, `IT-SUP-08`) | **Full Wave 5 pipeline live:** `v0.20.0-rc.1` sandbox + `ns-dev` staging + `qa-breaker` + Golden Tier A/B -> `ReleaseReadiness` -> `#519` Release PR -> Ring 1 soak |
-| **Wave 7 (Second Live Dogfood)** | **`v0.21.0` Solo Minor** | `lotan-rmmq` (`appsec-review-and-cve-triage`, rebased to `v9`) | **`solo`** (score `120`: DB migration `v9`, Vault/rotation security blast radius, Hub UI `Security`) | **`v9`** (rebased from `v5`/`v7`); `+2` ITs (`IT-HUB-16`, `IT-SUP-10`) | **Full Wave 5 pipeline live:** `v0.21.0-rc.1` sandbox + `ns-dev` staging + `qa-breaker` + Golden Tier A/B -> Admin Plan & Promote approvals -> Ring 1 soak |
+| **Wave 5** | **`v0.19.0` Solo Minor** | **`agentic-release-pipeline` (THIS EPIC)** — risk planner, `v7`, RC Sandbox + `rc_qualify.yml`, Golden Bug-Bead Suite (seeded with Wave 0 bugs), Ringed promotion + soak freeze, CLI + Hub UI `Releases` | **`solo`** (score `105`: DB migration `v7`, `releasetrain`/`hubcloseout` gate, `release.yml` `workflow_call`, `bench` extension, Hub UI) | **`v7`**; `+2` Tier-1 ITs (`IT-HUB-17`, `IT-SUP-11`), `IT-LIVE-04` update, `IT-LIVE-05` add | Plan + promote approval, K8s `dev` staging deploy (`tevel` companion + `vault/prod` OIDC allowlist), live Tier-2 RC sandbox smoke, prod soak |
+| **Wave 6 (First Live Dogfood)** | **`v0.20.0` Solo Minor** | `lotan-6yid` (`devops-velocity-self-healing`, rebased to `v8`) | **`solo`** (score `80`: DB migration `v8` auto-verified collision-free by Wave 5 AST detector, server OTLP, Hub UI `Velocity`) | **`v8`** (rebased from `v4`/`v5`); `+2` ITs (`IT-HUB-14`, `IT-SUP-08`) | **Full Wave 5 pipeline live:** `v0.20.0-rc.1` sandbox + K8s `dev` staging + `qa-breaker` + Golden Tier A/B -> `ReleaseReadiness` -> `#519` Release PR -> Ring 1 soak |
+| **Wave 7 (Second Live Dogfood)** | **`v0.21.0` Solo Minor** | `lotan-rmmq` (`appsec-review-and-cve-triage`, rebased to `v9`) | **`solo`** (score `120`: DB migration `v9`, Vault/rotation security blast radius, Hub UI `Security`) | **`v9`** (rebased from `v5`/`v7`); `+2` ITs (`IT-HUB-16`, `IT-SUP-10`) | **Full Wave 5 pipeline live:** `v0.21.0-rc.1` sandbox + K8s `dev` staging + `qa-breaker` + Golden Tier A/B -> Admin Plan & Promote approvals -> Ring 1 soak |
 
 #### B. `tehomio/tevel` (Continuous-GitOps Waves)
 - **Wave T0 (P0/P1 Security & Stability):** `tevel-n8118` (P0 shell guard RCE — **`solo`**), `tevel-6junz` (P1 Woodpecker token rotation — **`solo`**), `tevel-9jglc` (P1 Woodpecker RBAC — **`solo`**), `tevel-2z1b6j` / `tevel-254tjl` / `tevel-90yi4x` (**`patch`**).
-- **Wave T1 (`agentic-release-pipeline` Companion Infra — Solo):** Deploy `lotan-server-staging` in `ns-dev` + enable `[release_pipeline]` in `lotan-server` Helm chart (prereq for Waves 5–7 live dogfooding).
+- **Wave T1 (`agentic-release-pipeline` Companion Infra — Solo):** Apply `vault/prod` OIDC caller updates (`github-actions-lotan.tf` & `github-actions-zaphon-moloch.tf`), deploy `lotan-server-staging` in K8s namespace `dev` (Flux unit `ns-dev`) with VSO `secret-registry` + `database` dev role + read-only forge permissionset, and enable `[release_pipeline]` in `lotan-server` Helm chart (prereq for Waves 5–7 live dogfooding).
 - **Wave T2 (`tevel-y1ok3r` — Solo Dogfood):** `remove-shachar-references` (live DNS `lotan.prod.rinn.io` + Vault `lotan-release` OIDC cutover) — **`solo`**, qualified via read-only `tf plan` + `kustomize build` + `qa-breaker` diff audit + post-apply soak.
 - **Wave T3 (`tevel-rx4lck` + `zaphon-uejm` — Solo Cross-Repo Dogfood):** Authentik Minecraft portal infra coupled with `zaphon-uejm` — **`solo`** via cross-repo coupling trigger; coordinated `dev-zaphon` verify before `tevel` apply & `zaphon.prod.toml` pin.
 
@@ -516,13 +519,20 @@ Extends `internal/bench` and `internal/evalcore` cleanly with **zero breakage** 
 Filed as companion epics/beads in `tehomio/tevel` and `tehomio/zaphon` at publish time:
 
 ### 12.1 `tehomio/tevel` Companion Rollout
-1. **`infra/layers/50-platform/lotan-server-staging/` (New Kustomization + HelmRelease in `ns-dev`):** Reuses `./infra/layers/50-platform/lotan-server/chart` in `ns-dev`, backed by `postgres-dev` (DB `lotan_staging`), OTLP -> `alloy-dev`, read-only sandbox forge token (zero prod write rights), internal ingress `lotan-staging.dev.rinn.io`, driven strictly by trusted `lotan-ns-dev-staging` adapter (never prod Flux ImagePolicy).
-2. **`infra/layers/50-platform/lotan-server/helmrelease.yaml` + `chart/templates/configmap-supervisor.yaml`:** Enable `[release_pipeline]`, register trusted `[deploy.adapters.lotan-ns-dev-staging]` and `[deploy.adapters.lotan-prod-flux]` (with `lgw5` `verify_command`, `soak_window = "15m"`, `rollback_command`), and configure `[repos."tehomio/{lotan,zaphon,tevel}".release_pipeline]`.
-3. **`tevel/.agents/lifecycle.toml`:** Add data-only `[release.pipeline]` (`archetype = "continuous-gitops"`, `solo_prefixes` for `00-network`, `40-cluster`, `50-platform/lotan-server`, `50-platform/vault`, `ansible/`).
+1. **Vault OIDC Caller Allowlist (`vault/prod`, explicit prereq before `pkg-post-merge-activation`):**
+   - Update `infra/layers/50-platform/terraform/vault/prod/github-actions-lotan.tf` (`lotan_release_callers`) to add `"${local.lotan_workflow}/rc_qualify.yml@${local.lotan_main_ref}"` so Vault OIDC role `lotan-release` admits `rc_qualify.yml` -> `workflow_call` -> `release.yml`.
+   - Update `infra/layers/50-platform/terraform/vault/prod/github-actions-zaphon-moloch.tf` (`zaphon-moloch-ci-rw`) to add `rc_qualify_zaphon.yml@refs/heads/main`.
+   - Operator-apply `infra/layers/50-platform/terraform/vault/prod/`.
+2. **`infra/layers/50-platform/lotan-server-staging/` (New Kustomization + HelmRelease in Kubernetes namespace `dev`, Flux unit `ns-dev`):**
+   - Reuses `./infra/layers/50-platform/lotan-server/chart` deployed into Kubernetes namespace **`dev`** (never prod `infra`; note `dev-zaphon`/`dev-moloch` live in namespace **`asherah`**), backed by `postgres-dev` (dedicated DB `lotan_staging` + `database` Terraform `dev` role), OTLP -> `alloy-dev`, read-only sandbox forge token (`github/permissionset`, zero prod write rights), and internal ingress `lotan-staging.dev.rinn.io`.
+   - Register mandatory VSO reader/paths under `infra/layers/50-platform/terraform/vault/prod/secret-registry/` so `mise run vault:registry:check` passes cleanly.
+   - Driven strictly by trusted `lotan-ns-dev-staging` adapter (never prod Flux `ImagePolicy`).
+3. **`infra/layers/50-platform/lotan-server/helmrelease.yaml` + `chart/templates/configmap-supervisor.yaml`:** Enable `[release_pipeline]`, register trusted `[deploy.adapters.lotan-ns-dev-staging]` and `[deploy.adapters.lotan-prod-flux]` (with `lgw5` `verify_command`, `soak_window = "15m"`, `rollback_command`), and configure `[repos."tehomio/{lotan,zaphon,tevel}".release_pipeline]`.
+4. **`tevel/.agents/lifecycle.toml`:** Add data-only `[release.pipeline]` (`archetype = "continuous-gitops"`, `solo_prefixes` for `infra/layers/00-network/`, `infra/layers/40-cluster/`, `infra/layers/50-platform/lotan-server/`, `infra/layers/50-platform/vault/`, `ansible/`).
 
 ### 12.2 `tehomio/zaphon` Companion Rollout
-1. **`zaphon/.agents/lifecycle.toml`:** Add `[release.pipeline]` (`archetype = "staged-monorepo"`, `solo_prefixes` for `proto/io/tehom/moloch/`, `rust/crates/moloch/src/saga/`, `rust/crates/zaphon/src/auth/`, `infra/instances/`).
-2. **`.github/workflows/rc_qualify_zaphon.yml`:** Guarded to `refs/heads/main`; deploys candidate to `dev-zaphon`/`dev-moloch`, runs deterministic Tier A replay (`rust_main_integration` / `java_e2e_stage1`) + read-only `qa-breaker` diff probe (`<= 15m`), and posts per-component `ReleaseReadiness` attestation gating `#519` `ReleasePRManager` before `prod.toml` promotion.
+1. **`zaphon/.agents/lifecycle.toml`:** Add `[release.pipeline]` (`archetype = "staged-monorepo"`, verified real `solo_prefixes = ["proto/io/tehom/moloch/", "rust/crates/moloch/server/", "rust/crates/moloch/db/", "rust/crates/moloch/migration/", "rust/crates/moloch/vault/", "rust/crates/moloch/k8s/", "rust/crates/asherah/oidc/", "rust/crates/zaphon/bin/", "infra/instances/"]`).
+2. **`.github/workflows/rc_qualify_zaphon.yml`:** Guarded to `refs/heads/main` (after `tevel` adds it to `zaphon-moloch-ci-rw` in `github-actions-zaphon-moloch.tf`); deploys candidate to `dev-zaphon`/`dev-moloch` (Kubernetes namespace `asherah`), runs deterministic Tier A replay (`rust_main_integration` / `java_e2e_stage1`) + read-only `qa-breaker` diff probe (`<= 15m`), and posts per-component `ReleaseReadiness` attestation gating `#519` `ReleasePRManager` before `prod.toml` promotion.
 3. **Seed `.agents/benchmarks/release-regression/`:** Scaffold Tier A entries for `zaphon-qyk.3`, `zaphon-qyk.6`, `zaphon-qyk.11`, and `zaphon-qyk.8`.
 
 ---
