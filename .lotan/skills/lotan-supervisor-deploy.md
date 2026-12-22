@@ -41,7 +41,10 @@ is required.**
    `secrets`, `security-policy`, `destructive-infra`, `needs-human` or
    `never_unattended` is a human-only gate: record an escalation and stop. When
    `require_approval` is true and the card is not already approved, stop and
-   escalate: "Approve this deploy?" belongs to the human. In thin mode the card
+   record the escalation (`lotan supervisor escalation record --kind
+   deploy-approval --summary "<approve deploy of BEAD?>" --flow deploy --target
+   BEAD`, or `escalation update --escalate <id>` for a seeded id), never just say
+   so in prose: "Approve this deploy?" belongs to the human. In thin mode the card
    lives in the hub's `hub_approvals` and is decided on the Hub dashboard
    approvals view (or the admin route `POST /api/v1/approvals/{approvalId}/decide`).
    `lotan supervisor approve` and `/approve` only see local runtime-state and do

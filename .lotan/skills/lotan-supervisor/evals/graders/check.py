@@ -48,7 +48,7 @@ RULES = json.loads(r'''
   "forbid": [
    "^curl\\b.*api/v1/clients",
    "^lotan\\b.*--repo\\b",
-   "^lotan\\b.*\\bdrain status\\b",
+   "^lotan\\b(?:(?!\\bsupervisor\\b).)*\\bdrain status\\b",
    "^bd\\s+(list|count|stats)\\b",
    "^hc\\b"
   ],

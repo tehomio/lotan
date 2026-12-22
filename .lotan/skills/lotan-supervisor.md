@@ -168,7 +168,11 @@ timeout (240s, one `lotan supervisor triage extend <question_id>`), decide once:
   routine CI guidance, or continuing past a bookkeeping check whose underlying
   action already succeeded. For a recurring or systemic gate failure, still
   answer the worker and separately file one `escalation record` so the operator
-  can relax the gate.
+  can relax the gate. Prefer the option that lets the worker continue: answering
+  "stop" or "block" is not an unblock, so choose it only for a verified
+  human-only gate (then escalate instead). If the only gap is a read that comes
+  back empty and the choice is reversible, answer with the continuing option and
+  say what you could not verify.
 - **Fix, then answer** when the evidence shows a repo bug (fix-bead path,
   answer naming the fix bead).
 - **Escalate** with `lotan supervisor question escalate --reason "<why the

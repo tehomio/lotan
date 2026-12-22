@@ -49,14 +49,19 @@ failure that claims a Vault secret, policy or login problem. Never load it when
    read the failing pane (`lotan supervisor run pane --client C RUN`) and bead
    comments (`bead show`) yourself and verify nothing by Vault.
 3. **Judge once:**
-   - **Claim refuted** (the secret is seeded, the real cause is elsewhere): answer
-     the worker with `lotan supervisor answer --client C --question-id QID
-     --answer "<seeded; the failure is X>"`, and file one deduped fix bead for the
-     real defect (`bead create --hub-repo R --type bug --dedup-key
-     "fix-for:<bead>:<slug>" --fixes-bead <bead> --drain`, then `bead update
-     --dep <fix>:blocks --release`).
+   - **Claim refuted** (the secret is seeded, the real cause is elsewhere): first
+     check `lotan supervisor bead list --hub-repo R --type bug --query <slug>
+     --json`, then file one deduped fix bead for the real defect with `lotan
+     supervisor bead create --hub-repo R --type bug --title T --description D
+     --dedup-key "fix-for:<bead>:<slug>" --fixes-bead <bead> --drain --json` and
+     wire it with `lotan supervisor bead update --hub-repo R --dep
+     <fix>:blocks --release "<why>" <bead>`; only then answer the worker with
+     `lotan supervisor answer --client C --question-id QID --answer "<seeded;
+     the failure is X; fix bead FIX filed>"`. `409 duplicate-fix-bead` means
+     reuse `existingBeadId`.
    - **Prerequisite owned** by an open bead (policy PR, Terraform apply): park the
-     blocked bead on it with `bead update --dep <prereq>:blocks --release`.
+     blocked bead on it with `lotan supervisor bead update --hub-repo R --dep
+     <prereq>:blocks --release "<why>" <bead>`.
    - **Verified human-only gate:** the server's Vault login needs interactive
      auth and `escalate_interactive_auth` is true, a secret needs a human or an
      external account, or a policy change needs operator approval: record it with
