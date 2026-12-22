@@ -29,6 +29,19 @@ const (
 	// WakeEpicWedged: an active epic drain has zero workable and zero
 	// in_progress beads with no actively progressing closeout.
 	WakeEpicWedged = "epic-wedged"
+	// WakeParkResolved: a parked bead's recorded prerequisites (blocks deps,
+	// referenced pull requests) have all resolved, so the supervisor can
+	// unpark it with `lotan supervisor bead unblock`.
+	WakeParkResolved = "park-resolved"
+)
+
+// The states of an UnblockPRRef.
+const (
+	// PRRefOpen: the pull request is on the forge's open list.
+	PRRefOpen = "open"
+	// PRRefGone: the pull request is absent from a complete open list, so it
+	// merged or closed.
+	PRRefGone = "merged-or-closed"
 )
 
 // unblockReasonBytes is the audit-text bound of a relay action.
@@ -89,6 +102,30 @@ type UnblockWedgedEpic struct {
 	NeedsHuman []string
 }
 
+// UnblockPRRef is one pull request a parked bead's reason or notes name.
+type UnblockPRRef struct {
+	Number int
+	// State is PRRefOpen, PRRefGone or "" when unknown.
+	State string
+}
+
+// UnblockParked is one parked run or bead: status blocked, or held by
+// needs-human / claim-replication-halted. Such a bead does not re-dispatch by
+// itself once its prerequisites land.
+type UnblockParked struct {
+	RunID string
+	Bead  string
+	// Reason is the park reason; untrusted text.
+	Reason string
+	Labels []string
+	// OpenBlockers and ClosedBlockers are the bead's blocks dependencies,
+	// split by whether they are still unsatisfied.
+	OpenBlockers   []string
+	ClosedBlockers []string
+	// PRs are the pull requests the reason or notes name.
+	PRs []UnblockPRRef
+}
+
 // UnblockClient is what one lotan loop reports this tick. ClientID names the
 // loop for the relay (a local relay ignores it).
 type UnblockClient struct {
@@ -104,6 +141,8 @@ type UnblockClient struct {
 	// WedgedEpics are active epic drains stalled with zero workable and zero
 	// in_progress work.
 	WedgedEpics []UnblockWedgedEpic
+	// Parked are parked runs or beads whose prerequisites may have resolved.
+	Parked []UnblockParked
 }
 
 // UnblockSource lists the loops' state and performs the one action the relay
@@ -148,7 +187,7 @@ func (*UnblockFlow) Interval(cfg config.Supervisor) time.Duration {
 
 // LevelKinds implements LevelFlow.
 func (*UnblockFlow) LevelKinds() []string {
-	return []string{WakeNonTransientExhaustion, WakeBranchResetExhausted, WakeUnblockRelayUnsupported, WakeEpicWedged}
+	return []string{WakeNonTransientExhaustion, WakeBranchResetExhausted, WakeUnblockRelayUnsupported, WakeEpicWedged, WakeParkResolved}
 }
 
 // Tick implements Flow. A failing action does not stop the others; its error
@@ -168,6 +207,7 @@ func (f *UnblockFlow) Tick(ctx context.Context, env Env) ([]WakeException, error
 		u.reapPanes(ctx, c)
 		u.resetBranches(ctx, c)
 		u.surfaceWedgedEpics(c)
+		u.surfaceParked(c)
 	}
 	f.prune(u.seen)
 	if len(u.excs) == 0 && len(u.errs) > 0 {
@@ -391,5 +431,48 @@ func (u *unblockRun) surfaceWedgedEpics(c UnblockClient) {
 			"blocked":     slices.Clone(w.Blocked),
 			"needs_human": slices.Clone(w.NeedsHuman),
 		})
+	}
+}
+
+// parkResolved reports whether every recorded prerequisite of p has
+// resolved: no open blocker, at least one closed blocker or gone pull
+// request, and no pull request still open or of unknown state.
+func parkResolved(p UnblockParked) bool {
+	if len(p.OpenBlockers) > 0 {
+		return false
+	}
+	signal := len(p.ClosedBlockers) > 0
+	for _, pr := range p.PRs {
+		if pr.State != PRRefGone {
+			return false
+		}
+		signal = true
+	}
+	return signal
+}
+
+// surfaceParked emits one actionable wake per parked bead whose recorded
+// prerequisites have all resolved. The flow never unparks a bead itself.
+func (u *unblockRun) surfaceParked(c UnblockClient) {
+	seen := map[string]bool{}
+	for _, p := range c.Parked {
+		if p.Bead == "" || seen[p.Bead] || !parkResolved(p) {
+			continue
+		}
+		seen[p.Bead] = true
+		prs := make([]map[string]any, 0, len(p.PRs))
+		for _, pr := range p.PRs {
+			prs = append(prs, map[string]any{"number": pr.Number, "state": pr.State})
+		}
+		u.wake(c, WakeParkResolved, WakeActionable, p.Bead,
+			fmt.Sprintf("parked bead %s has no open prerequisite left; unpark it with `lotan supervisor bead unblock`", p.Bead),
+			map[string]any{
+				"bead":            p.Bead,
+				"run":             p.RunID,
+				"reason":          Scrub(p.Reason, 256),
+				"closed_blockers": slices.Clone(p.ClosedBlockers),
+				"prs":             prs,
+				"labels":          slices.Clone(p.Labels),
+			})
 	}
 }
