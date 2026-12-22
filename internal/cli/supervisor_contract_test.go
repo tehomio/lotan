@@ -23,6 +23,8 @@ enabled = true
 enabled = true
 [supervisor.deploy]
 enabled = true
+[supervisor.devops]
+enabled = true
 [supervisor.self_release]
 enabled = true
 require_approval = true

@@ -271,6 +271,7 @@ type configSupervisorDocument struct {
 	Unblock     configSupervisorUnblockDocument           `json:"unblock"`
 	Vault       configSupervisorVaultDocument             `json:"vault"`
 	HostHygiene configSupervisorHostHygieneDocument       `json:"host_hygiene"`
+	DevOps      configSupervisorDevOpsDocument            `json:"devops"`
 	Plugins     map[string]configSupervisorPluginDocument `json:"plugins"`
 }
 
@@ -327,6 +328,27 @@ type configSupervisorHostHygieneDocument struct {
 	PrunePercent  int    `json:"prune_percent"`
 	AlertPercent  int    `json:"alert_percent"`
 	MinAgeMinutes int    `json:"min_age_minutes"`
+}
+
+// configSupervisorDevOpsDocument is [supervisor.devops]; ingest_token_file is
+// the configured path (not expanded) and ingest_token_env is the variable name.
+type configSupervisorDevOpsDocument struct {
+	Enabled             bool    `json:"enabled"`
+	PollIntervalMinutes int     `json:"poll_interval_minutes"`
+	RetentionDays       int     `json:"retention_days"`
+	MaxOpenBeadsPerRepo int     `json:"max_open_beads_per_repo"`
+	CooldownHours       int     `json:"cooldown_hours"`
+	DrainMode           string  `json:"drain_mode"`
+	MaxDrainPriority    *int    `json:"max_drain_priority"`
+	ParentEpic          string  `json:"parent_epic"`
+	CPDMinSamples       int     `json:"cpd_min_samples"`
+	CPDWindowSize       int     `json:"cpd_window_size"`
+	CPDMaxPValue        float64 `json:"cpd_max_p_value"`
+	CPDMinRelativeDelta float64 `json:"cpd_min_relative_delta"`
+	CPDMinAbsoluteMS    float64 `json:"cpd_min_absolute_ms"`
+	IngestURL           string  `json:"ingest_url"`
+	IngestTokenFile     string  `json:"ingest_token_file"`
+	IngestTokenEnv      string  `json:"ingest_token_env"`
 }
 
 // configSupervisorPluginDocument is [supervisor.plugins.<name>] as configured
@@ -454,6 +476,7 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 		},
 		Vault:       configSupervisorVaultDocument(s.Vault),
 		HostHygiene: configSupervisorHostHygieneDocument(s.HostHygiene),
+		DevOps:      configSupervisorDevOpsDocument(s.DevOps),
 		Plugins:     plugins,
 	}
 }

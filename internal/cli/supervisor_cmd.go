@@ -80,7 +80,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, deploy run, release-train, branch, audit"
+	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, devops, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, deploy run, release-train, branch, audit"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -261,6 +261,29 @@ func (s supervisorHostHygieneSettings) summary() string {
 		s.TmpDir, s.PrunePercent, s.AlertPercent, s.MinAgeMinutes)
 }
 
+type supervisorDevOpsSettings struct {
+	PollIntervalMinutes int     `json:"poll_interval_minutes"`
+	RetentionDays       int     `json:"retention_days"`
+	MaxOpenBeadsPerRepo int     `json:"max_open_beads_per_repo"`
+	CooldownHours       int     `json:"cooldown_hours"`
+	DrainMode           string  `json:"drain_mode"`
+	MaxDrainPriority    *int    `json:"max_drain_priority"`
+	ParentEpic          string  `json:"parent_epic"`
+	CPDMinSamples       int     `json:"cpd_min_samples"`
+	CPDWindowSize       int     `json:"cpd_window_size"`
+	CPDMaxPValue        float64 `json:"cpd_max_p_value"`
+	CPDMinRelativeDelta float64 `json:"cpd_min_relative_delta"`
+	CPDMinAbsoluteMS    float64 `json:"cpd_min_absolute_ms"`
+	IngestURL           string  `json:"ingest_url"`
+	IngestTokenFile     string  `json:"ingest_token_file"`
+	IngestTokenEnv      string  `json:"ingest_token_env"`
+}
+
+func (s supervisorDevOpsSettings) summary() string {
+	return fmt.Sprintf("poll %dm, retention %dd, max_open_beads=%d, cooldown %dh, drain %s",
+		s.PollIntervalMinutes, s.RetentionDays, s.MaxOpenBeadsPerRepo, s.CooldownHours, s.DrainMode)
+}
+
 // supervisorAlertsSettings and supervisorRenovateSettings are the alerts and
 // renovate fields of the `plugins` listing; their dedicated documents keep
 // their own v1 layout.
@@ -354,6 +377,33 @@ func builtinSupervisorSettings(name string, sc supervisorScope) (supervisorSetti
 		}
 		h := s.HostHygiene
 		return supervisorHostHygieneSettings{tmp, h.PrunePercent, h.AlertPercent, h.MinAgeMinutes}, nil
+	case "devops":
+		tokenFile := ""
+		if s.DevOps.IngestTokenFile != "" {
+			expanded, err := expandSupervisorPath("supervisor.devops.ingest_token_file", s.DevOps.IngestTokenFile)
+			if err != nil {
+				return nil, err
+			}
+			tokenFile = expanded
+		}
+		d := s.DevOps
+		return supervisorDevOpsSettings{
+			PollIntervalMinutes: d.PollIntervalMinutes,
+			RetentionDays:       d.RetentionDays,
+			MaxOpenBeadsPerRepo: d.MaxOpenBeadsPerRepo,
+			CooldownHours:       d.CooldownHours,
+			DrainMode:           d.DrainMode,
+			MaxDrainPriority:    d.MaxDrainPriority,
+			ParentEpic:          d.ParentEpic,
+			CPDMinSamples:       d.CPDMinSamples,
+			CPDWindowSize:       d.CPDWindowSize,
+			CPDMaxPValue:        d.CPDMaxPValue,
+			CPDMinRelativeDelta: d.CPDMinRelativeDelta,
+			CPDMinAbsoluteMS:    d.CPDMinAbsoluteMS,
+			IngestURL:           d.IngestURL,
+			IngestTokenFile:     tokenFile,
+			IngestTokenEnv:      d.IngestTokenEnv,
+		}, nil
 	}
 	return nil, fmt.Errorf("unknown built-in supervisor plugin %q", name)
 }
@@ -396,6 +446,12 @@ type supervisorHostHygieneDocument struct {
 	supervisorHostHygieneSettings
 }
 
+type supervisorDevOpsDocument struct {
+	supervisorPluginHeader
+	StateFile string `json:"state_file"`
+	supervisorDevOpsSettings
+}
+
 // runSupervisorBuiltinPlugin implements `supervisor <verb> [--json]` for a
 // built-in plugin: its effective settings for a repository (layered) or,
 // outside any repository, the user-global ones. It is strictly read-only.
@@ -434,6 +490,8 @@ func runSupervisorBuiltinPlugin(d config.SupervisorPluginDescriptor, argv []stri
 			doc = supervisorVaultDocument{hdr, v}
 		case supervisorHostHygieneSettings:
 			doc = supervisorHostHygieneDocument{hdr, v}
+		case supervisorDevOpsSettings:
+			doc = supervisorDevOpsDocument{hdr, d.StateFile(sc.Home), v}
 		}
 		head := d.CLIVerb + ": disabled"
 		if hdr.Enabled {
@@ -1102,7 +1160,7 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor plugins [--json]\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|self-release|unblock|vault|host-hygiene [--json]\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|devops|self-release|unblock|vault|host-hygiene [--json]\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor self-release run [--json]\n", config.Program); err != nil {

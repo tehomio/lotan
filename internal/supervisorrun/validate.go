@@ -115,6 +115,12 @@ func missingBacking(rc RunnerConfig, name string) []string {
 			need(rc.FlowEnv.Forge != nil, "forge")
 			need(rc.FlowEnv.Relay != nil, "action relay")
 		}
+	case "devops":
+		if f, ok := flow(supervisorflows.DevOpsFlowName); ok {
+			d, _ := f.(*supervisorflows.DevOpsFlow)
+			need(d != nil && d.Targets != nil, "devops targets")
+			need(d != nil && d.StateStore != nil, "devops state store")
+		}
 	default:
 		return []string{"a wiring case for this plugin"}
 	}
