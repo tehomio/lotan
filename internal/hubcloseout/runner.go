@@ -1,5 +1,5 @@
 // Package hubcloseout is the Hub's server-side epic closeout: for every
-// repository with epic drains in hub_drains it keeps a bare blobless git
+// repository with epic drains in hub_drains it keeps a bare git
 // mirror (Mirrors), runs the shared closeout gate (internal/closeout) over
 // each finished epic bottom-up, persists the closeout in flight and its
 // failure count in hub_drains so it survives a restart, closes finished epics

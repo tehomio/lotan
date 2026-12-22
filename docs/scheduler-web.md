@@ -858,7 +858,8 @@ action disabled.
   closeout stage, Add drain and Remove, Allow `no-auto` on a drain, live leases
   with Abort, and attached worker-mode loops with their free and total slots),
   then **Registered loops**, one card per client (repository, host, version,
-  live or stale, runs, attention, questions, active drains, `closed (24h)`).
+  live or stale, runs, attention, questions, active drains, `closed (24h)`; a
+  worker-mode loop's active drains count its hub repository's shared drains).
   A stale client offers Forget (`DELETE /api/v1/clients/{id}`).
 - **Supervisors** (`/supervisors`): one card per registered supervisor (live or
   stale, host, status text and, for a managed runtime, its context tokens,
@@ -905,7 +906,12 @@ action disabled.
   - *Closed & drains*: the drain list in drain order with priority and any
     ceiling, closed/total progress, workable, blocked and needs-human beads,
     and the closeout of each finished epic. On a live standalone client an Add
-    drain form admits another bead or epic. Then `Closed (24h)`.
+    drain form admits another bead or epic. A worker-mode client keeps no
+    drain list of its own: the tab shows its hub repository's shared drains
+    (`GET /api/v1/repos/{hubRepoId}/drains`, re-fetched on `drains` and
+    `leases` events and on a reconnect, with Retry on a failed load) with
+    their progress, closeout stage, Add drain, Remove and `no-auto` Allow, and
+    the tab badge counts the active ones. Then `Closed (24h)`.
   - *Backlog*: top-level epics on open and when the search box is cleared
     (`epics_only=1`); a non-empty query searches all unfinished beads. A table
     on wide screens and stacked rows on phones; a live standalone client gets a

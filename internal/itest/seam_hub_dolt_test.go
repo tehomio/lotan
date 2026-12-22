@@ -532,12 +532,12 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 		}
 		is.Status, is.Assignee = "open", ""
 		return m.ok(1)
-	case strings.HasPrefix(q, "UPDATE issues SET status = 'blocked'"):
-		is := d.byID[lits[2]]
+	case strings.HasPrefix(q, "UPDATE issues SET status = 'blocked', assignee = ''"): // block
+		is := d.byID[lits[3]]
 		if is == nil {
 			return m.ok(0)
 		}
-		is.Status = "blocked"
+		is.Status, is.Assignee = "blocked", ""
 		return m.ok(1)
 	case strings.HasPrefix(q, "UPDATE issues SET status = 'closed'"):
 		is := d.byID[lits[4]]

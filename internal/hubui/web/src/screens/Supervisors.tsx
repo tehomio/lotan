@@ -62,6 +62,7 @@ import { activeQuestions, exhaustedRunTarget, isLive, isSupervisorLive, repoLabe
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad } from "../ui";
 import { hubRepoAnchor } from "./Overview";
+import { isHubDrainActive } from "./SharedDrains";
 import type {
   AuditEntry,
   DrainCloseout,
@@ -1015,9 +1016,6 @@ interface RepoDrainGroup {
 }
 
 const isDrainActive = (d: Pick<DrainView, "done" | "closeout">) => !d.done || Boolean(d.closeout);
-
-const isHubDrainActive = (d: HubDrainEntry) =>
-  !d.progress ? true : !d.progress.done || Boolean(d.closeout || d.progress.closeout);
 
 interface WorkerDrainState {
   loading: boolean;

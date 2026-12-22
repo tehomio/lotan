@@ -374,9 +374,28 @@ const placeholderUI = `<!doctype html>
 The JSON API is under <a href="/api/v1/clients">/api/v1/</a>.</p></body></html>
 `
 
+// staticAssetExts are file extensions (lowercase, with dot) that mark a
+// request as a static asset. A missing asset gets a 404; any other missing
+// path falls back to index.html, so dotted SPA routes such as FQDN supervisor
+// IDs or dotted bead IDs still load.
+var staticAssetExts = map[string]bool{
+	".js": true, ".mjs": true, ".css": true, ".map": true, ".svg": true,
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+	".ico": true, ".woff": true, ".woff2": true, ".ttf": true, ".eot": true,
+	".json": true, ".webmanifest": true, ".xml": true, ".txt": true,
+	".wasm": true, ".html": true,
+}
+
+// isStaticAssetPath reports whether a missing UI path is a static asset
+// request: anything under assets/ or with a known static-asset extension.
+func isStaticAssetPath(name string) bool {
+	return strings.HasPrefix(name, "assets/") || staticAssetExts[strings.ToLower(path.Ext(name))]
+}
+
 // uiHandler serves the dashboard: / is index.html (no-cache), an existing
-// file is served as is, and any other extensionless path falls back to
-// index.html so the single-page app can route it.
+// file is served as is (assets/ get immutable caching), a missing static
+// asset (see isStaticAssetPath) returns 404, and any other missing path falls
+// back to index.html so the single-page app can route it.
 func (s *Server) uiHandler() http.Handler {
 	ui := s.opts.UI
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -399,7 +418,7 @@ func (s *Server) uiHandler() http.Handler {
 				http.ServeFileFS(w, r, ui, name)
 				return
 			}
-			if path.Ext(name) != "" {
+			if isStaticAssetPath(name) {
 				http.NotFound(w, r)
 				return
 			}

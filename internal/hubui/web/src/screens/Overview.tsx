@@ -7,20 +7,19 @@ import {
   Check,
   CircleAlert,
   MessageCircleQuestion,
-  Plus,
   Server,
-  ShieldCheck,
   SquareTerminal,
   Trash2,
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { isLive, isSupervisorLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
-import { Ago, Button, buttonClass, cx, ErrorText, LoadError, useAction, useLoad } from "../ui";
+import { Ago, Button, buttonClass, cx, LoadError, useLoad } from "../ui";
+import { activeHubDrains, Pill, SharedDrainForms, SharedDrainRow, type Tone } from "./SharedDrains";
 import type {
   ClientInfo,
   HubDrainEntry,
@@ -30,30 +29,6 @@ import type {
   SupervisorInfo,
   WorkerCapabilities,
 } from "../types";
-
-type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
-
-const PILL_TONES: Record<Tone, string> = {
-  ok: "border-ok/35 bg-ok-tint text-ok",
-  warn: "border-warn/35 bg-warn-tint text-warn",
-  danger: "border-danger/40 bg-danger-tint text-danger",
-  neutral: "border-line bg-neutral-tint text-muted",
-  accent: "border-accent/35 bg-accent-tint text-accent",
-};
-
-function Pill({ tone, children, title }: { tone: Tone; children: ReactNode; title?: string }) {
-  return (
-    <span
-      title={title}
-      className={cx(
-        "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 text-[0.6875rem] leading-[1.125rem] font-semibold whitespace-nowrap",
-        PILL_TONES[tone],
-      )}
-    >
-      {children}
-    </span>
-  );
-}
 
 /** A live/stale pill with a non-color cue (filled vs hollow dot). */
 function LivePill({ live }: { live: boolean }) {
@@ -67,8 +42,6 @@ function LivePill({ live }: { live: boolean }) {
 
 const SUBHEAD = "m-0 mb-2 text-xs font-semibold tracking-wide text-muted uppercase";
 const ROW_LIST = "m-0 list-none divide-y divide-line rounded-lg border border-line bg-inset p-0";
-const INPUT =
-  "h-8 min-w-0 flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60";
 
 /** A screen section: an h2 with an optional count and trailing actions. */
 function Block({
@@ -267,26 +240,42 @@ function SupervisorCard({
   );
 }
 
-function Stat({ label, n, warn }: { label: string; n: number; warn?: boolean }) {
-  const hot = Boolean(warn && n > 0);
+/** One count on a client card; null is a count not known yet. */
+function Stat({ label, n, warn }: { label: string; n: number | null; warn?: boolean }) {
+  const hot = Boolean(warn && n !== null && n > 0);
   return (
     <div className="flex min-w-0 flex-col justify-end">
       <dt className="text-[0.6875rem] leading-tight break-words text-muted">{label}</dt>
-      <dd className={cx("m-0 text-lg leading-tight font-semibold tabular-nums", hot && "text-warn")}>{n}</dd>
+      <dd className={cx("m-0 text-lg leading-tight font-semibold tabular-nums", hot && "text-warn")}>
+        {n ?? (
+          <>
+            <span aria-hidden="true" className="text-muted">
+              –
+            </span>
+            <span className="sr-only">not loaded</span>
+          </>
+        )}
+      </dd>
     </div>
   );
 }
 
-function Counts({ state }: { state: RepoState | undefined }) {
+/**
+ * A client card's counts. A worker-mode loop's drains are the hub's shared
+ * drains (sharedDrains: their active count, null until loaded), never the
+ * stale drain list of its local journal.
+ */
+function Counts({ state, sharedDrains }: { state: RepoState | undefined; sharedDrains?: number | null }) {
   if (!state) return <p className="m-0 mt-3 text-[0.8125rem] text-muted">No state pushed yet.</p>;
   const fleet = state.board?.fleet;
-  const drains = state.board?.drains ?? [];
+  const drains =
+    sharedDrains !== undefined ? sharedDrains : (state.board?.drains ?? []).filter((d) => !d.done || d.closeout).length;
   return (
     <dl className="m-0 mt-3 [display:grid] grid-cols-5 gap-x-1 gap-y-2 border-t border-line pt-3">
       <Stat label="Running" n={fleet?.inProgress.length ?? 0} />
       <Stat label="Attention" n={fleet?.attention.length ?? 0} warn />
       <Stat label="Questions" n={fleet?.questions.length ?? 0} warn />
-      <Stat label="Drains" n={drains.filter((d) => !d.done || d.closeout).length} />
+      <Stat label="Drains" n={drains} />
       <Stat label="Closed 24h" n={state.closedThisSession.length} />
     </dl>
   );
@@ -345,10 +334,13 @@ export function RepoCard({
   client,
   label,
   state,
+  sharedDrains,
 }: {
   client: ClientInfo;
   label: string;
   state: RepoState | undefined;
+  /** A worker-mode loop's active shared drains (null until loaded); unset for a standalone loop. */
+  sharedDrains?: number | null;
 }) {
   const live = isLive(client);
   const sched = state?.board?.scheduler;
@@ -382,7 +374,7 @@ export function RepoCard({
           <span className="min-w-0 break-words">Scheduler failing: {sched.error}</span>
         </p>
       )}
-      <Counts state={state} />
+      <Counts state={state} sharedDrains={sharedDrains} />
     </article>
   );
 }
@@ -478,201 +470,6 @@ function LeaseRow({ lease, worker, onAborted }: { lease: LeaseInfo; worker: stri
   );
 }
 
-function Progress({ closed, total, label }: { closed: number; total: number; label: string }) {
-  const pct = total > 0 ? Math.min(100, Math.round((closed / total) * 100)) : 0;
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      <div
-        role="progressbar"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={total}
-        aria-valuenow={closed}
-        aria-valuetext={`${closed} of ${total} closed (${pct}%)`}
-        className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full border border-line-strong bg-inset"
-      >
-        <div className="h-full rounded-full bg-ok" style={{ width: `${pct}%` }} />
-      </div>
-      <span className="shrink-0 text-xs font-medium text-fg tabular-nums">{pct}%</span>
-      <span className="shrink-0 text-xs text-muted tabular-nums">
-        {closed}/{total}
-      </span>
-    </div>
-  );
-}
-
-/** One no-auto bead on a shared drain, with its one-click Allow. */
-function NoAutoChip({ repoId, bead, onAllowed }: { repoId: string; bead: string; onAllowed: () => void }) {
-  const { busy, error, run } = useAction();
-  return (
-    <li className="flex flex-col gap-1">
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-warn/40 bg-warn-tint py-0.5 pr-0.5 pl-2.5 text-[0.8125rem]">
-        <span className="font-mono text-fg">{bead}</span>
-        <Button
-          size="sm"
-          variant="secondary"
-          className="h-6 rounded-full px-2"
-          disabled={busy}
-          aria-busy={busy || undefined}
-          aria-label={`Allow ${bead}`}
-          onClick={() =>
-            void run(async () => {
-              await api.allowHubDrain(repoId, bead);
-              onAllowed();
-            })
-          }
-        >
-          <ShieldCheck aria-hidden="true" className="size-3.5" />
-          Allow
-        </Button>
-      </span>
-      <ErrorText error={error} />
-    </li>
-  );
-}
-
-function DrainRow({ drain, onChanged }: { drain: HubDrainEntry; onChanged: () => void }) {
-  const p = drain.progress;
-  const allowed = drain.allowed ?? [];
-  const noAuto = (p?.noAuto ?? []).filter((b) => !allowed.includes(b));
-  const failed = drain.closeout?.stage === "release-failed";
-  return (
-    <li className="flex flex-col gap-2 px-3 py-3">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="font-mono text-[0.8125rem] font-medium">{drain.beadId}</span>
-          <Pill tone="neutral">{drain.kind}</Pill>
-          {p?.title && <span className="min-w-0 truncate text-sm">{p.title}</span>}
-          {drain.closeout && (
-            <Pill tone={failed ? "danger" : "accent"}>
-              {failed && <TriangleAlert aria-hidden="true" className="size-3" />}
-              closeout: {drain.closeout.stage}
-            </Pill>
-          )}
-        </div>
-        <div className="ml-auto flex items-center gap-3 max-sm:w-full">
-          {p ? (
-            <div className="flex min-w-0 flex-1 items-center gap-3 sm:w-56 sm:flex-none">
-              <div className="min-w-0 flex-1">
-                <Progress closed={p.closed} total={p.total} label={`${drain.beadId} progress`} />
-              </div>
-              <span className="shrink-0 text-xs text-muted tabular-nums">{p.workable} workable</span>
-            </div>
-          ) : (
-            <span className="flex-1 text-xs text-muted">no tracker read</span>
-          )}
-          <ConfirmDialog
-            trigger={
-              <Button variant="ghost" size="sm" aria-label={`Remove drain ${drain.beadId}`} className="hover:text-danger">
-                Remove
-              </Button>
-            }
-            title={`Remove the drain on ${drain.beadId}?`}
-            description="The hub stops dispatching its beads; leases already running finish. Its no-auto allowances end with it."
-            confirmLabel="Remove drain"
-            onConfirm={async () => {
-              await api.removeHubDrain(drain.hubRepoId, drain.beadId);
-              onChanged();
-            }}
-          />
-        </div>
-      </div>
-      {(noAuto.length > 0 || allowed.length > 0) && (
-        <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-          {noAuto.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-warn">No-auto, waiting for you:</span>
-              <ul aria-label={`No-auto beads in ${drain.beadId}`} className="m-0 flex list-none flex-wrap gap-1.5 p-0">
-                {noAuto.map((b) => (
-                  <NoAutoChip key={b} repoId={drain.hubRepoId} bead={b} onAllowed={onChanged} />
-                ))}
-              </ul>
-            </div>
-          )}
-          {allowed.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
-              <span>Allowed:</span>
-              {allowed.map((b) => (
-                <Pill key={b} tone="ok">
-                  <Check aria-hidden="true" className="size-3" />
-                  <span className="font-mono">{b}</span>
-                </Pill>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-      {drain.closeout?.detail && (
-        <p className={cx("m-0 text-xs", failed ? "text-danger" : "text-muted")}>{drain.closeout.detail}</p>
-      )}
-    </li>
-  );
-}
-
-function AddDrain({ hubRepoId, onAdded }: { hubRepoId: string; onAdded: () => void }) {
-  const [bead, setBead] = useState("");
-  const { busy, error, run } = useAction();
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!bead.trim()) return;
-    void run(async () => {
-      await api.addHubDrain(hubRepoId, bead.trim());
-      setBead("");
-      onAdded();
-    });
-  };
-  return (
-    <form onSubmit={submit} className="flex min-w-0 flex-1 flex-col gap-1">
-      <div className="flex gap-2">
-        <input
-          value={bead}
-          onChange={(e) => setBead(e.target.value)}
-          placeholder="Epic or bead id"
-          aria-label={`Drain bead for ${hubRepoId}`}
-          className={INPUT}
-        />
-        <Button type="submit" variant="primary" disabled={busy || !bead.trim()}>
-          <Plus aria-hidden="true" className="size-3.5" />
-          Add drain
-        </Button>
-      </div>
-      <ErrorText error={error} />
-    </form>
-  );
-}
-
-/** Allows a no-auto bead by id when the tracker is unreadable and the list is unknown. */
-function ManualAllow({ hubRepoId, onAllowed }: { hubRepoId: string; onAllowed: () => void }) {
-  const [bead, setBead] = useState("");
-  const { busy, error, run } = useAction();
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!bead.trim()) return;
-    void run(async () => {
-      await api.allowHubDrain(hubRepoId, bead.trim());
-      setBead("");
-      onAllowed();
-    });
-  };
-  return (
-    <form onSubmit={submit} className="flex min-w-0 flex-1 flex-col gap-1">
-      <div className="flex gap-2">
-        <input
-          value={bead}
-          onChange={(e) => setBead(e.target.value)}
-          placeholder="No-auto bead id"
-          aria-label={`No-auto bead to allow in ${hubRepoId}`}
-          className={INPUT}
-        />
-        <Button type="submit" variant="secondary" disabled={busy || !bead.trim()}>
-          <ShieldCheck aria-hidden="true" className="size-3.5" />
-          Allow bead
-        </Button>
-      </div>
-      <ErrorText error={error} />
-    </form>
-  );
-}
 
 function SharedRepoPanel({
   repo,
@@ -690,7 +487,6 @@ function SharedRepoPanel({
   reload: () => void;
 }) {
   const headingId = useId();
-  const blind = drains.some((d) => !d.progress);
   return (
     <article
       aria-labelledby={headingId}
@@ -730,14 +526,11 @@ function SharedRepoPanel({
           ) : (
             <ul className={cx(ROW_LIST, "mb-3")}>
               {drains.map((d) => (
-                <DrainRow key={d.beadId} drain={d} onChanged={reload} />
+                <SharedDrainRow key={d.beadId} drain={d} onChanged={reload} />
               ))}
             </ul>
           )}
-          <div className="flex flex-col gap-2 lg:flex-row">
-            <AddDrain hubRepoId={repo.hubRepoId} onAdded={reload} />
-            {blind && <ManualAllow hubRepoId={repo.hubRepoId} onAllowed={reload} />}
-          </div>
+          <SharedDrainForms hubRepoId={repo.hubRepoId} drains={drains} onChanged={reload} />
         </div>
         <div className="[display:grid] gap-5 xl:grid-cols-2">
           <div className="min-w-0">
@@ -771,9 +564,13 @@ interface Shared {
   leases: LeaseInfo[];
 }
 
-/** Hub-managed repositories, grouped by hubRepoId; refreshed on drains and leases events. */
-export function SharedRepos() {
-  const { clients, sharedVersion, reconnectVersion } = useHub();
+/**
+ * Hub-managed repositories with their shared drains and leases; refreshed on
+ * drains and leases events and on a reconnect. The Overview loads it once for
+ * the shared-repository panels and the worker cards' drain counts.
+ */
+function useSharedRepos() {
+  const { sharedVersion, reconnectVersion } = useHub();
   const [shared, setShared] = useState<Shared | null>(null);
   // Overlapping loads (a burst of drains/leases events): a newer one aborts the older.
   const { error, loading, reload } = useLoad(
@@ -788,6 +585,14 @@ export function SharedRepos() {
   useEffect(() => {
     void reload();
   }, [reload, sharedVersion, reconnectVersion]);
+  return { shared, error, loading, reload };
+}
+
+type SharedLoad = ReturnType<typeof useSharedRepos>;
+
+/** Hub-managed repositories, grouped by hubRepoId. */
+function SharedRepos({ shared, error, loading, reload }: SharedLoad) {
+  const { clients } = useHub();
   // RepoPage links to /#hub-<id>: scroll to the panel once it exists, once per
   // hash, so later refreshes do not yank the page back while the operator reads.
   const scrolledHashRef = useRef("");
@@ -846,6 +651,14 @@ const CARD_GRID = "[display:grid] grid-cols-[repeat(auto-fill,minmax(min(20rem,1
 
 export function Overview() {
   const { clients, supervisors, states } = useHub();
+  const sharedLoad = useSharedRepos();
+  const sharedDrains = sharedLoad.shared?.drains;
+  // A worker-mode card's drain count comes from its hub repository's shared drains.
+  const sharedDrainCount = (c: ClientInfo) => {
+    if (c.mode !== "worker" || !c.hubRepoId) return undefined;
+    const list = sharedDrains?.[c.hubRepoId];
+    return list ? activeHubDrains(list) : null;
+  };
   const clientsById = new Map(clients.map((c) => [c.clientId, c]));
   const stale = clients.filter((c) => !isLive(c)).length;
   return (
@@ -876,7 +689,7 @@ export function Overview() {
             </div>
           </Block>
         )}
-        <SharedRepos />
+        <SharedRepos {...sharedLoad} />
         <Block
           title="Registered loops"
           count={clients.length}
@@ -896,7 +709,13 @@ export function Overview() {
           ) : (
             <div className={CARD_GRID}>
               {clients.map((c) => (
-                <RepoCard key={c.clientId} client={c} label={repoLabel(c, clients)} state={states[c.clientId]} />
+                <RepoCard
+                  key={c.clientId}
+                  client={c}
+                  label={repoLabel(c, clients)}
+                  state={states[c.clientId]}
+                  sharedDrains={sharedDrainCount(c)}
+                />
               ))}
             </div>
           )}
