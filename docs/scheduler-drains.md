@@ -400,6 +400,33 @@ printed:
 
 A missing `<id>` or an extra operand is a usage error (exit 2).
 
+In a hub-worker repository `drain add` is the Hub's
+`POST /api/v1/repos/{repoId}/drains`. The Hub re-reads the bead from Dolt and
+refuses one labelled `needs-spec`, `needs-human` or a server or repository
+`never_unattended` token with `409 guardrail-blocked`, for an admin and a
+supervisor alike, and audits every outcome as `drain.add`.
+
+#### Supervisor-admitted drains
+
+A thin supervisor (`[server] enabled`) admits work through the same governed
+Hub routes, never through a local drain list:
+
+- `lotan supervisor drain add` is the Hub drain add above, with the same
+  guardrail refusal.
+- `lotan supervisor bead create --type bug --drain` files a fix bead and admits
+  it as the repository's last shared drain in one call. A bead carrying a
+  guarded label is refused `409 guardrail-blocked` and nothing is created.
+  `--dedup-key KEY` stamps `dedup:KEY` and is refused
+  `409 duplicate-fix-bead` (naming `existingBeadId`) while an unfinished bead
+  carries it; `--fixes-bead ID` (or a dedup key alone) spends the rolling 24h
+  `fix_bead` budget of that bead (default 3, `[supervisor.budgets]
+  max_fix_beads_per_24h` in `lotan-server --supervisor-config`), past which
+  the Hub answers `409 budget-exceeded`. Only an admin's `--override` passes
+  a spent budget.
+
+See [Server-backed supervisor actions](scheduler-web.md#server-backed-supervisor-actions)
+for the routes, budgets and audit rows.
+
 ### lotan drain remove
 
 ```sh
@@ -485,6 +512,14 @@ Where each wake comes from:
   epic under client `hub:<hub_repo_id>`, so the key is
   `unblock|epic-wedged|hub:<hub_repo_id>|<epic>` however many workers are
   attached. Worker clients' own boards are ignored, so wakes never duplicate.
+
+`epic-wedged` is a judgeable wake: a thin supervisor whose LLM is up opens
+its escalation `triaging`, hidden from the operator's attention badges, while
+the LLM verifies the hold. The record pages the operator as `needs_decision`
+only when the LLM promotes it (`lotan supervisor escalation update
+--escalate`) or its triage deadline passes (`triage_timeout_seconds`, 240 s
+from delivery, once extendable with `lotan supervisor triage extend`), or
+at once when the harness is down or `triage_timeout_seconds = 0`.
 
 The thin supervisor's status collector also reports each unfinished wedged
 standalone drain as the anomaly `status:wedged:<label>:<epic>`.
