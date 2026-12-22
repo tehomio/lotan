@@ -2457,14 +2457,21 @@ func condSpecCheck(t *testing.T, ctx context.Context, e *Env) {
 	clean(check(0, "--all", "--require-every-spec"))
 	commit("test: waivers")
 
-	// A MODIFIED requirement whose referencing test is untouched is drift,
-	// until the test is touched or carries a drift-review note.
+	// An unarchived planning delta under openspec/changes/ is ignored until it
+	// syncs into the canonical specs, so it passes the diff-scoped check.
 	git("branch", "base2")
-	put("openspec/changes/c1/specs/app/auth/spec.md", "## MODIFIED Requirements\n\n### Requirement: Session expiry\n\nSessions expire after an hour.\n\n#### Scenario: Expiry\n- **WHEN** an hour passes\n- **THEN** the session expires\n")
-	commit("docs: modify session expiry")
-	finds(check(1, "--diff-base", "base2"), "spec-drift", condAuthRef+"Session expiry")
-	put("tests/auth_test.py", "# @spec-ref: "+condAuthRef+"Session expiry\n# @spec-drift-reviewed: c1\ndef test_expiry():\n    pass\n")
+	put("openspec/changes/c1/specs/app/auth/spec.md", "## MODIFIED Requirements\n\n### Requirement: Session expiry\n\nSessions expire after an hour.\n\n#### Scenario: Expiry\n- **WHEN** an hour passes\n- **THEN** the session expires\n\n## ADDED Requirements\n\n### Requirement: MFA enrollment\n\nUsers enroll in MFA.\n\n#### Scenario: Enroll\n- **WHEN** a user enrolls\n- **THEN** MFA is required\n")
+	commit("docs: plan session expiry and MFA")
 	clean(check(0, "--diff-base", "base2"))
+
+	// A MODIFIED canonical requirement whose referencing test is untouched is
+	// drift, until the test is touched or carries a drift-review note.
+	git("branch", "base3")
+	put("openspec/specs/app/auth/spec.md", strings.Replace(condAuthSpec+condSessionReq, "Sessions expire.", "Sessions expire after an hour.", 1))
+	commit("docs: modify session expiry")
+	finds(check(1, "--diff-base", "base3"), "spec-drift", condAuthRef+"Session expiry")
+	put("tests/auth_test.py", "# @spec-ref: "+condAuthRef+"Session expiry\n# @spec-drift-reviewed: c1\ndef test_expiry():\n    pass\n")
+	clean(check(0, "--diff-base", "base3"))
 
 	// Usage and policy errors exit 2, naming the offending key.
 	lotan(2, "spec", "check", "--bogus")

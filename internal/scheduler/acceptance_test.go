@@ -31,7 +31,24 @@ func makeAcceptanceReportJSON(t *testing.T, rep acceptance.Report) []byte {
 	return b
 }
 
+// TestHubWorkerAcceptanceLeaseAndReportTransport: the report reaches the hub
+// whether the worker exits or its agent reports done and stays open in its
+// pane, as an interactive one does.
 func TestHubWorkerAcceptanceLeaseAndReportTransport(t *testing.T) {
+	t.Run("worker exits", func(t *testing.T) {
+		testAcceptanceReportTransport(t, func(spawn string) (string, map[string]any) {
+			return events.WorkerFinished, map[string]any{"exit_code": 0, "spawn": spawn}
+		})
+	})
+	t.Run("agent reports done and stays open", func(t *testing.T) {
+		testAcceptanceReportTransport(t, func(string) (string, map[string]any) {
+			return events.WorkerCompleted, map[string]any{"bead_status": "closed", "number": 0}
+		})
+	})
+}
+
+func testAcceptanceReportTransport(t *testing.T, end func(spawn string) (string, map[string]any)) {
+	t.Helper()
 	w := newWorld(t, worldConfig(func(c *config.Config) {
 		c.Worktree.Enabled = true
 		c.Reap.RequirePRMerged = true
@@ -102,7 +119,7 @@ func TestHubWorkerAcceptanceLeaseAndReportTransport(t *testing.T) {
 		t.Fatalf("SetMetadata without acceptance_json failed unexpectedly: %v", err)
 	}
 
-	// Worker writes valid report to <runDir>/acceptance-report.json and exits.
+	// Worker writes valid report to <runDir>/acceptance-report.json and ends.
 	repBytes := makeAcceptanceReportJSON(t, acceptance.Report{
 		Schema:  acceptance.ReportSchemaV1,
 		EpicID:  epicID,
@@ -116,7 +133,8 @@ func TestHubWorkerAcceptanceLeaseAndReportTransport(t *testing.T) {
 	}
 	run := w.run(epicID)
 	w.record(epicID, events.WorkerStarted, map[string]any{"pid": 9001, "spawn": run.SpawnToken}, events.ActorWorker)
-	w.record(epicID, events.WorkerFinished, map[string]any{"exit_code": 0, "spawn": run.SpawnToken}, events.ActorWorker)
+	event, data := end(run.SpawnToken)
+	w.record(epicID, event, data, events.ActorWorker)
 
 	// Tick 2: completion marks acceptance ended (without bead-close check),
 	// reap captures report before archiveRun (exempt from require_pr_merged),

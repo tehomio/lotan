@@ -295,9 +295,15 @@ func (c *checker) diffOp(key string) string {
 // coverage applies Spec -> Test and fills the report's counters.
 func (c *checker) coverage() {
 	r := c.report
+	// In diff mode only canonical requirements are in play, with or without a
+	// diff base: an unarchived planning delta neither adds to nor (via REMOVED)
+	// subtracts from them until it is synced. A full-tree audit counts the
+	// deltas, minus the requirements an active delta REMOVES. universe is a
+	// presence set: excluded requirements are absent, not false.
+	diffOnly := c.o.CoverageMode != CoverageAll
 	universe := map[string]bool{}
-	for key := range c.idx.reqs {
-		if !c.idx.deltaRemoved[key] {
+	for key, req := range c.idx.reqs {
+		if diffOnly && req.Source == req.SpecFile || !diffOnly && !c.idx.deltaRemoved[key] {
 			universe[key] = true
 		}
 	}
@@ -333,6 +339,9 @@ func (c *checker) coverage() {
 	}
 
 	for _, file := range slices.Sorted(maps.Keys(c.idx.specFiles)) {
+		if diffOnly && !c.idx.canonical[file] {
+			continue // a delta-only capability is not a spec file until synced
+		}
 		var keys []string
 		for _, k := range c.idx.specFiles[file] {
 			if universe[k] {
@@ -398,9 +407,12 @@ type diffScope struct {
 
 var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
-// loadDiff classifies the requirements <base>...HEAD touched: in canonical
-// spec files by comparing the merge base's and HEAD's sections, and in active
-// change deltas by the delta section each touched requirement sits in.
+// loadDiff classifies the requirements <base>...HEAD touched in canonical spec
+// files (those matching specGlob) by comparing the merge base's and HEAD's
+// sections. Unarchived planning deltas under openspec/changes/ are ignored
+// until they are synced into the canonical specs (as internal/itaudit does):
+// they stay indexed by buildIndex so @spec-ref bindings to them resolve, but a
+// planning-only diff has no ADDED, MODIFIED or REMOVED requirement to cover.
 func loadDiff(git GitFunc, base, specGlob string) (*diffScope, error) {
 	if git == nil {
 		return nil, errors.New("a diff base needs git")
@@ -422,7 +434,7 @@ func loadDiff(git GitFunc, base, specGlob string) (*diffScope, error) {
 	}
 	args := []string{"diff", "-U0", "--no-renames", "--no-color", mb, "HEAD", "--"}
 	if root := globRoot(specGlob); root != "." {
-		args = append(args, root, changesDir)
+		args = append(args, root)
 	}
 	hunksOut, err := git(args...)
 	if err != nil {
@@ -433,12 +445,6 @@ func loadDiff(git GitFunc, base, specGlob string) (*diffScope, error) {
 		h := hunks[file]
 		if ok, _ := matchGlob(specGlob, file); ok {
 			d.canonical(git, mb, file, h)
-			continue
-		}
-		if target, ok := deltaTarget(file); ok {
-			if match, _ := matchGlob(specGlob, target); match {
-				d.delta(git, mb, file, target, h)
-			}
 		}
 	}
 	return d, nil
@@ -469,26 +475,8 @@ func (d *diffScope) canonical(git GitFunc, mb, file string, h *changedLines) {
 	}
 }
 
-// delta classifies one active change delta's touched requirements by the
-// section each sits in at HEAD; a requirement the branch deleted from the
-// delta is no longer declared and is ignored.
-func (d *diffScope) delta(git GitFunc, mb, file, target string, h *changedLines) {
-	headSpans := requirementSpans(gitShow(git, "HEAD", file))
-	opAt := map[string]string{}
-	for _, s := range headSpans {
-		opAt[s.Title] = s.Op
-	}
-	touched := titlesAt(headSpans, h.New)
-	touched = append(touched, titlesAt(requirementSpans(gitShow(git, mb, file)), h.Old)...)
-	for _, s := range touched {
-		if op, ok := opAt[s.Title]; ok {
-			d.set(refKey(target, s.Title), op)
-		}
-	}
-}
-
 // set records op for key, keeping the strongest of REMOVED, MODIFIED and
-// ADDED when a canonical file and a delta both touch it.
+// ADDED when one requirement is touched more than once.
 func (d *diffScope) set(key, op string) {
 	rank := map[string]int{opAdded: 1, opModified: 2, opRemoved: 3}
 	if rank[op] > rank[d.ops[key]] {

@@ -106,7 +106,7 @@ func readAcceptanceReport(path string) (_ []byte, err error) {
 	return body, nil
 }
 
-// markAcceptanceEnded records completion of an exited acceptance run without
+// markAcceptanceEnded records completion of a finished acceptance run without
 // checking bead close status or tallying dead-worker attempts.
 func (s *Scheduler) markAcceptanceEnded(run model.RunState, board model.Board, report *TickReport) error {
 	return s.recordBeadClosed(run, board, map[string]any{
@@ -115,11 +115,19 @@ func (s *Scheduler) markAcceptanceEnded(run model.RunState, board model.Board, r
 	}, AcceptanceEndedReason, report)
 }
 
-// acceptanceEnded reports whether revive must skip a lost acceptance run whose
-// worker already exited (refreshCompletion and reap will finish it in the same
+// acceptanceFinished reports whether an acceptance run is over: its worker
+// exited, or its agent reported `lotan done`. An interactive agent stays open
+// in its pane after that report and never closes the epic bead, so its own
+// word is the only signal the run gives.
+func acceptanceFinished(run model.RunState) bool {
+	return isAcceptanceRun(run) && (run.WorkerExited() || run.Completed)
+}
+
+// acceptanceEnded reports whether revive must skip a lost acceptance run that
+// already finished (refreshCompletion and reap will finish it in the same
 // tick).
 func acceptanceEnded(run model.RunState, report *TickReport) bool {
-	if !isAcceptanceRun(run) || !run.WorkerExited() {
+	if !acceptanceFinished(run) {
 		return false
 	}
 	report.Add("revive-skipped", run.RunID, AcceptanceEndedReason)
