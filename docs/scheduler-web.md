@@ -396,7 +396,9 @@ changes nothing.
 
 A run's end becomes a `LeaseReport` the hub applies to Dolt: a reaped run
 reports `completed` (with its pull request URL and branch), a run the
-scheduler would release reports `failed`, one it would block reports `parked`.
+scheduler would release reports `failed`, and one it blocks or parks (blocked,
+exhausted or off-workflow) reports `parked` (releasing and archiving the local
+run so the slot frees and a later re-dispatch starts afresh).
 On `AbortLease` or `LeaseRenewed{valid: false}` the worker culls the run's pane
 and journals it released, and drops every later tracker write for that bead;
 it never calls `bd release`. A lease aborted while its worktree was being
