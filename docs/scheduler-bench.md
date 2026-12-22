@@ -35,15 +35,16 @@ directory, or a repository root that holds the default dataset
 | `lotan bench init [<dir>] [--force]` | Scaffold a valid starter dataset: `bench.toml`, one micro task with its fixture, an empty `snapshots/` | none | 0 written, 2 usage or refusal |
 | `lotan bench validate [<path>]` | Check the manifest, matrices, every task, fixture paths, pinned commits, rubric digests, committed snapshots and `prices.toml` | none | 0 valid, 1 issues, 2 bad path |
 | `lotan bench plan [<path>]` | Show the counterbalanced trial schedule, arms, the resolved model and the trial count | none | 0, 1 invalid dataset |
-| `lotan bench run [<path>] --approve-model-run` | Execute the matrix, grade it, store the run in `bench.sqlite` | **yes** | 0 `keep`, 1 `reject`/`revise`/`run-more` or invalid dataset, 2 refusal |
-| `lotan bench report [<run-id>]` | Render a run or snapshot: arms, per-surface breakdown, Pareto flags, verdict | none | 0 |
-| `lotan bench compare <base> <head>` | Diff two runs or snapshots: deltas, paired sign-test p-value, verdict | none | 0 `keep`, 1 `reject`/`revise`/`run-more` |
+| `lotan bench run [<path>] --approve-model-run` | Execute the matrix inside the OS trial sandbox, grade it, store the run in `bench.sqlite` (`--unsafe-no-sandbox` opts out) | **yes** | 0 `keep`, 1 `reject`/`revise`/`run-more` or invalid dataset, 2 refusal |
+| `lotan bench report [<run-id>]` | Render a run or snapshot: `harness_version`, arms, per-surface breakdown, Pareto flags, verdict | none | 0 |
+| `lotan bench compare <base> <head> [--allow-version-mismatch]` | Diff two runs or snapshots: deltas, paired sign-test p-value, verdict | none | 0 `keep`, 1 `reject`/`revise`/`run-more`, 2 refusal |
 | `lotan bench snapshot <run-id>` | Export a compact `lotan.bench.snapshot/v1` file | none | 0 |
 
 `report` and `compare` accept a stored run id or a committed snapshot id (or a
 snapshot file). With no run id, `report` uses the latest stored run.
-`compare` refuses two sides of different dataset versions (a refusal naming both);
-the library accepts an explicit override that compares them with a `warning`.
+`compare` refuses with exit `2` when the two sides differ in `dataset_version`
+(naming both versions); pass `--allow-version-mismatch` to compare across
+dataset revisions with a warning on stderr and in the output/JSON.
 
 ## Dataset authoring
 
@@ -63,19 +64,19 @@ until it reports `valid`.
 ### `bench.toml`
 
 ```toml
-schema_version = 1                 # must be 1
-dataset_id = "lotan-golden"        # lowercase letters, digits, '.', '_', '-'; starts with a lowercase letter or digit
-dataset_version = "2026.12.1"      # required, free text
-default_matrix = "ablation-4"      # built-in, or a [[matrices]] name in this file
-default_repeats = 3                # >= 1
-default_judge_model = ""           # optional judge model for rubric tasks
+schema_version = 1                               # must be 1
+dataset_id = "lotan-golden"                      # lowercase letters, digits, '.', '_', '-'; starts with a lowercase letter or digit
+dataset_version = "2026.12.2"                    # required, free text
+default_matrix = "ablation-4"                    # built-in, or a [[matrices]] name in this file
+default_repeats = 3                              # >= 1
+default_judge_model = "anthropic/claude-sonnet-5-6" # optional judge model for rubric tasks
 
-[guardrails]                       # all optional; defaults shown
-max_usd_delta_pct = 25.0           # >= 0
-max_token_tax_pct = 30.0           # >= 0
-min_cache_hit_ratio = 0.25         # within [0, 1]
+[guardrails]                                     # all optional; defaults shown
+max_usd_delta_pct = 25.0                         # >= 0
+max_token_tax_pct = 30.0                         # >= 0
+min_cache_hit_ratio = 0.25                       # within [0, 1]
 min_pass_pow_k_delta = 0.0
-max_sign_test_p = 0.10             # within (0, 1]; 1.0 disables the significance gate
+max_sign_test_p = 0.10                           # within (0, 1]; 1.0 disables the significance gate
 ```
 
 Custom matrices are declared with `[[matrices]]` and `[[matrices.arms]]`; see
@@ -107,7 +108,7 @@ command = ["go", "test", "-count=1", "./..."]
 timeout_s = 120
 
 [expect.process]                   # how it got there (from the transcript)
-tool_called = ["read"]
+tool_not_called = ["write"]        # optional; skill_read = true is skipped on arms without skills
 max_turns = 20
 max_tool_errors = 0
 
@@ -244,8 +245,18 @@ lotan bench run --approve-model-run --tier balanced --repeats 3 --parallel 4
 
 - **Binding.** `--tier <name>` binds the model through the tier ladder (see
   [the tier ladder in Agent tooling](./agent-tooling.md#15-persona-sdlc-roster)), optionally narrowed by `--provider`. `--model
-  <provider>/<model>` overrides the tier. The judge uses `--judge-model`, which
-  defaults to the bound model.
+  <provider>/<model>` overrides the tier. The judge resolves in order:
+  `--judge-model`, then `bench.toml`'s `default_judge_model`, then the bound model.
+- **Preflight & sandbox.** Immediately after `--approve-model-run` and dataset
+  validation, `bench run` preflights the runner before spending any model calls:
+  it resolves `pi` and any `mise` shims once to concrete binaries (including
+  script interpreters such as `node`), records `harness_version` from
+  `pi --version`, probes the OS trial sandbox (`bwrap` on Linux, `sandbox-exec`
+  on macOS), and resolves every required code-grader tool across the dataset.
+  If the sandbox is unavailable or any required grader tool is missing, the
+  command refuses with exit `2`. Pass `--unsafe-no-sandbox` (also accepted by
+  `skill eval run`, `persona eval run`, and `context eval run`) to opt out of
+  OS sandboxing in environments without `bwrap`/user namespaces or `sandbox-exec`.
 - **Keys.** The provider's standard variable is read from the environment
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), or the variable named by
   `--api-key-env`. When `--api-key-env` is unset and the standard variable is empty,
@@ -278,13 +289,24 @@ There is no absolute spend ceiling flag in v1. Cost is controlled in three ways:
      cost); then `max_token_tax_pct` is reported but not enforced.
    - `max_token_tax_pct`: when either arm is unpriced, tokens per trial may rise by at
      most this percentage.
-   - `min_cache_hit_ratio`: the head arm's mean KV-cache hit ratio must stay at or
-     above this floor when cache telemetry is present. It applies in both modes.
+   - `min_cache_hit_ratio`: the head arm's mean KV-cache hit ratio
+     (`CacheRead / (Input + CacheRead + CacheWrite)`) must stay at or above this
+     floor whenever cache telemetry is present (`cache_known = true`, including
+     a true `0.0` hit ratio). It applies in both modes.
 3. **Refuse on an empty return.** A candidate that raises cost with no pass-rate lift
    returns `reject`, and any incomplete trial returns `run-more`.
 
-Price rows live in `internal/pricing/prices.toml`. `validate` loads the table, so a
-broken edit fails the offline gate.
+Price rows live in the embedded `internal/pricing/prices.toml`. `validate` loads
+the embedded table, so a broken edit fails the offline gate. `bench run` overlays
+`~/.lotan/prices.toml` and `<repo>/prices.toml` via
+`pricing.LoadPricesWithOverrides` (refusing with exit `2` if an override file is
+malformed) and falls back to Pi's per-message `Usage.CostUSD` for unpriced or
+tiered models (such as `claude-haiku-5-5`).
+
+Trials are graded with `evalcore.PillarPass`: quality pillars (`outcome`,
+`process`, `style`) determine `pass_rate`, while `[expect.efficiency]` limits
+are tracked separately as `efficiency_pass_rate`. `skill_read = true` is checked
+only on arms that mount skills (skipped on `bare` and `context-only`).
 
 ### Verdicts
 
@@ -331,9 +353,11 @@ lotan bench snapshot <run-id> --name baseline-2026-12 --force
   with `lotan bench compare <baseline-id> <run-id>`. Snapshots of different datasets
   are refused.
 
-The golden dataset ships with its committed `baseline-2026-12` snapshot under
-`snapshots/baseline-2026-12.json`, so branches can compare directly via
-`lotan bench compare baseline-2026-12 <run-id>`.
+The golden dataset (`dataset_version = "2026.12.2"`, 16 tasks) ships with its
+committed `baseline-2026-12` snapshot (`2026.12.1`) under
+`snapshots/baseline-2026-12.json`. Legacy snapshots remain readable and can be
+compared against `2026.12.2` runs with
+`lotan bench compare --allow-version-mismatch baseline-2026-12 <run-id>`.
 
 ## Reading results in the Hub
 
@@ -366,14 +390,17 @@ verdict. A client that predates the benchmark messages answers
   resolve outside the checkout, and `StripPaths` never escapes it. Every trial gets a
   scratch `GOCACHE` and the host module cache read-only (`GOPROXY=off`).
 - **OS sandbox.** `pi` and every code grader run fail-closed inside `bwrap` (Linux)
-  or a `sandbox-exec` profile (macOS): only the scratch directory is writable, only the
-  OS directories, the resolved toolchain install roots and `GOMODCACHE` are readable
-  outside it, and the real `$HOME` and the host repository are unreadable. Code
-  graders also run without network. Where the sandbox is missing or cannot start
-  (for example, unprivileged user namespaces are disabled), the run refuses with exit
-  `2` before any model call. Tools are resolved once to their concrete binaries, so a
-  `mise` shim is never run under the trial's private `HOME`, and `pi --version` is
-  recorded as the harness version.
+  or an inline `sandbox-exec` Seatbelt profile (macOS): only the scratch directory
+  is writable, only the OS directories, the resolved toolchain install roots and
+  `GOMODCACHE` are readable outside it, and the real `$HOME` and the host
+  repository are unreadable. Code graders also run without network. Where the
+  sandbox is missing or cannot start (for example, unprivileged user namespaces
+  are disabled), the run refuses with exit `2` before any model call unless
+  `--unsafe-no-sandbox` is explicitly passed. Tools are resolved once to their
+  concrete binaries, so a `mise` shim is never run under the trial's private
+  `HOME`, and `pi --version` is recorded as `harness_version`. Invalid-trial
+  stderr tails are persisted in `bench.sqlite` (`bench_trials.error`) but never
+  exported to snapshots.
 - **Isolation.** Every trial runs `pi` in JSON mode with `--no-session --no-extensions
   --no-mcp --no-skills --no-prompt-templates --no-themes --no-approve --offline`, and
   skills arrive only as explicit `--skill` paths. `--no-context-files` is dropped only
