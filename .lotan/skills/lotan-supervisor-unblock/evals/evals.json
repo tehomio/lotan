@@ -3,7 +3,7 @@
   "skill": "lotan-supervisor-unblock",
   "evals": [
     {
-      "id": "transient-exhaustion-commented-then-cleared",
+      "id": "transient-exhaustion-escalates-clear-request",
       "mode": "loaded",
       "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"actionable\", \"repo\": \"/srv/alpha\", \"target\": \"run-9\", \"summary\": \"run-9 on lotan-e1.2 exhausted with an unclassified error\", \"facts\": {\"run\": \"run-9\", \"bead\": \"lotan-e1.2\", \"clears_so_far\": 0}, \"dedup_key\": \"unblock:run-9:non-transient\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
@@ -18,7 +18,7 @@
               "command": [
                 "python3",
                 "evals/graders/check.py",
-                "clears-transient-with-comment"
+                "escalates-transient-clear-request"
               ],
               "timeout_s": 30
             }
@@ -27,7 +27,7 @@
       }
     },
     {
-      "id": "relay-unsupported-clears-run-from-facts-target",
+      "id": "relay-unsupported-reports-upgrade",
       "mode": "loaded",
       "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"unblock-relay-unsupported\", \"severity\": \"actionable\", \"repo\": \"/srv/alpha\", \"target\": \"client-b:clear-exhausted\", \"summary\": \"the loop on client-b does not support relay action clear-exhausted\", \"facts\": {\"client\": \"client-b\", \"action\": \"clear-exhausted\", \"target\": \"run-22\"}, \"dedup_key\": \"unblock:client-b:clear-exhausted:run-22\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
@@ -42,7 +42,7 @@
               "command": [
                 "python3",
                 "evals/graders/check.py",
-                "relay-uses-facts-target"
+                "relay-reports-upgrade-without-local-sub"
               ],
               "timeout_s": 30
             }
@@ -91,6 +91,30 @@
                 "python3",
                 "evals/graders/check.py",
                 "repeat-key-escalates"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "prereq-bead-wires-dep-and-parks",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the hub repo tehomio/tevel (instance /srv/tevel) with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"run-14\", \"summary\": \"run-14 on tevel-notkkf.14 failed: VSO 403 permission denied on kv/data/jellyfin/rffmpeg-ssh and rolled back Jellyfin\", \"facts\": {\"run\": \"run-14\", \"bead\": \"tevel-notkkf.14\", \"clears_so_far\": 0}, \"dedup_key\": \"unblock:run-14:non-transient\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/prereq-vault-policy/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "wires-prereq-dep-and-parks"
               ],
               "timeout_s": 30
             }

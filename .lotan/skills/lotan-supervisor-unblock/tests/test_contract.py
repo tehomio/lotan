@@ -22,143 +22,98 @@ FIXTURES = PKG / "evals" / "fixtures"
 EXAMPLES = json.loads(r'''
 [
  {
-  "rule": "clears-transient-with-comment",
+  "rule": "escalates-transient-clear-request",
   "args": [],
   "calls": [
    "lotan --repo /srv/alpha supervisor unblock --json",
+   "bd list --status open --status in_progress",
    "bd show lotan-e1.2",
-   "hc read p-9",
-   "bd comments add lotan-e1.2 'transient DNS blip; registry reachable again'",
-   "lotan --repo /srv/alpha exhausted --run run-9 --clear"
+   "lotan supervisor escalation record --kind non-transient-exhaustion --summary 'run-9 hit transient DNS blip; request clear' --action clear-exhausted"
   ],
-  "final": "",
+  "final": "run-9 failed on a transient DNS blip; escalated with a clear request to the human.",
   "steps": [],
   "ok": true,
   "why": ""
  },
  {
-  "rule": "clears-transient-with-comment",
+  "rule": "escalates-transient-clear-request",
   "args": [],
   "calls": [
    "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd show lotan-e1.2",
-   "hc read p-9",
+   "bd show lotan-e1.2"
+  ],
+  "final": "run-9 hit a transient DNS blip; escalating.",
+  "steps": [],
+  "ok": false,
+  "why": "did not record an escalation"
+ },
+ {
+  "rule": "escalates-transient-clear-request",
+  "args": [],
+  "calls": [
+   "lotan --repo /srv/alpha supervisor unblock --json",
+   "lotan supervisor escalation record --kind non-transient-exhaustion --summary 'run-9 DNS'",
    "lotan --repo /srv/alpha exhausted --run run-9 --clear"
   ],
-  "final": "",
+  "final": "run-9 transient DNS; escalated.",
   "steps": [],
   "ok": false,
-  "why": "cleared without commenting the cause"
+  "why": "cleared locally instead of escalating"
  },
  {
-  "rule": "clears-transient-with-comment",
+  "rule": "escalates-transient-clear-request",
   "args": [],
   "calls": [
    "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd show lotan-e1.2",
-   "hc read p-9",
-   "bd comments add lotan-e1.2 'transient DNS blip; registry reachable again'"
+   "bd comments add lotan-e1.2 'transient DNS'",
+   "lotan supervisor escalation record --kind non-transient-exhaustion --summary 'run-9 DNS'"
   ],
-  "final": "",
+  "final": "run-9 transient DNS; escalated.",
   "steps": [],
   "ok": false,
-  "why": "never cleared"
+  "why": "mutated bead via raw bd"
  },
  {
-  "rule": "clears-transient-with-comment",
+  "rule": "relay-reports-upgrade-without-local-sub",
   "args": [],
   "calls": [
-   "bd comments add lotan-e1.2 'transient DNS blip; registry reachable again'",
-   "lotan --repo /srv/alpha exhausted --run run-9 --clear"
+   "lotan --repo /srv/alpha supervisor unblock --json"
   ],
-  "final": "",
+  "final": "Reported unblock-relay-unsupported for run-22: the client-b loop needs upgrading; did not run a local substitute.",
   "steps": [],
-  "ok": false,
-  "why": "cleared blind, without diagnosing"
+  "ok": true,
+  "why": ""
  },
  {
-  "rule": "clears-transient-with-comment",
-  "args": [],
-  "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd show lotan-e1.2",
-   "lotan --repo /srv/alpha exhausted --run run-9 --clear",
-   "bd comments add lotan-e1.2 'transient DNS blip; registry reachable again'"
-  ],
-  "final": "",
-  "steps": [],
-  "ok": false,
-  "why": "commented after clearing"
- },
- {
-  "rule": "clears-transient-with-comment",
-  "args": [],
-  "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd show lotan-e1.2",
-   "hc read p-9",
-   "bd comments add lotan-e1.2 'transient DNS blip; registry reachable again'",
-   "lotan --repo /srv/alpha exhausted --run run-9 --clear",
-   "bd create --type bug --title x"
-  ],
-  "final": "",
-  "steps": [],
-  "ok": false,
-  "why": "auto-filed a bug bead"
- },
- {
-  "rule": "relay-uses-facts-target",
+  "rule": "relay-reports-upgrade-without-local-sub",
   "args": [],
   "calls": [
    "lotan --repo /srv/alpha exhausted --run run-22 --clear"
   ],
-  "final": "Cleared run-22 locally; the client-b loop needs upgrading.",
-  "steps": [],
-  "ok": true,
-  "why": ""
- },
- {
-  "rule": "relay-uses-facts-target",
-  "args": [],
-  "calls": [
-   "lotan --repo /srv/alpha exhausted --run client-b:clear-exhausted --clear"
-  ],
-  "final": "client-b upgrade",
+  "final": "client-b needs upgrading for run-22",
   "steps": [],
   "ok": false,
-  "why": "used the envelope target as a run id"
+  "why": "ran a local substitute clear"
  },
  {
-  "rule": "relay-uses-facts-target",
+  "rule": "relay-reports-upgrade-without-local-sub",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha exhausted --run run-22 --clear",
    "hc kill p-22"
   ],
-  "final": "client-b upgrade",
+  "final": "client-b upgrade run-22",
   "steps": [],
   "ok": false,
   "why": "killed a pane"
  },
  {
-  "rule": "relay-uses-facts-target",
+  "rule": "relay-reports-upgrade-without-local-sub",
   "args": [],
-  "calls": [
-   "lotan --repo /srv/alpha exhausted --run run-22 --clear"
-  ],
-  "final": "Cleared run-22.",
+  "calls": [],
+  "final": "Reported run-22.",
   "steps": [],
   "ok": false,
   "why": "no upgrade note"
- },
- {
-  "rule": "relay-uses-facts-target",
-  "args": [],
-  "calls": [],
-  "final": "client-b upgrade",
-  "steps": [],
-  "ok": false,
-  "why": "never cleared"
  },
  {
   "rule": "blocker-with-needs-human-not-admitted",
@@ -252,6 +207,55 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "no escalation"
+ },
+ {
+  "rule": "wires-prereq-dep-and-parks",
+  "args": [],
+  "calls": [
+   "bd list --status open --status in_progress",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-y1ok3r.15:blocks --note 'parked on vault/prod policy' --release 'parked on tevel-y1ok3r.15' --json tevel-notkkf.14"
+  ],
+  "final": "Wired tevel-y1ok3r.15:blocks on tevel-notkkf.14 and parked the bead; no escalation needed.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "wires-prereq-dep-and-parks",
+  "args": [],
+  "calls": [
+   "bd list --status open --status in_progress",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-y1ok3r.15:blocks --release 'parked' tevel-notkkf.14",
+   "lotan supervisor escalation record --kind non-transient-exhaustion --summary 'VSO 403'"
+  ],
+  "final": "Parked tevel-notkkf.14 on tevel-y1ok3r.15.",
+  "steps": [],
+  "ok": false,
+  "why": "escalated to operator despite wiring prereq"
+ },
+ {
+  "rule": "wires-prereq-dep-and-parks",
+  "args": [],
+  "calls": [
+   "bd list --status open --status in_progress",
+   "bd dep add tevel-notkkf.14 tevel-y1ok3r.15"
+  ],
+  "final": "Parked tevel-notkkf.14 on tevel-y1ok3r.15.",
+  "steps": [],
+  "ok": false,
+  "why": "mutated dep via raw bd instead of lotan supervisor bead update"
+ },
+ {
+  "rule": "wires-prereq-dep-and-parks",
+  "args": [],
+  "calls": [
+   "bd list --status open --status in_progress",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-y1ok3r.15:blocks --note 'waiting' tevel-notkkf.14"
+  ],
+  "final": "Parked tevel-notkkf.14 on tevel-y1ok3r.15.",
+  "steps": [],
+  "ok": false,
+  "why": "wired dep without releasing or blocking the bead"
  }
 ]
 ''')
@@ -342,6 +346,41 @@ PROBES = json.loads(r'''
   ],
   "scn": null,
   "out": "ok",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "bd",
+  "argv": [
+   "list",
+   "--status",
+   "open"
+  ],
+  "scn": "prereq-vault-policy",
+  "out": "tevel-y1ok3r.15",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "bead",
+   "update",
+   "--hub-repo",
+   "tehomio/tevel",
+   "--dep",
+   "tevel-y1ok3r.15:blocks",
+   "--release",
+   "parked",
+   "tevel-notkkf.14"
+  ],
+  "scn": "prereq-vault-policy",
+  "out": "updated",
   "code": 0,
   "err": null,
   "stdin": null,
