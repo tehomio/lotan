@@ -83,6 +83,7 @@ When a configuration layer (`config.toml` or `.agents/lotan.toml`) defines a lif
 
 - **WHEN** no user layer sets a tracker identity, deploy adapter or overlay, and the checkout commits `[tracker]` shape, host and port, `deploy_adapter` and `.agents/overlay/`
 - **THEN** the first run copies them into `~/.lotan/repos/<hash>/config.toml` and `~/.lotan/overlay/repos/<key>/`, and later runs never read the committed copies
+- **AND** in `tehomio/lotan` only the `[tracker]` shape, host and port are copied
 
 #### Scenario: The old global overlay is snapshotted
 

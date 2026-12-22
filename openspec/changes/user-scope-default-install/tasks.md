@@ -20,7 +20,6 @@ Only one package edits `.lotan/skills/`: `skill-text-drop-user-flag`, which carr
 - [ ] 3.2 roots-and-runtime
 - [ ] 3.3 render-overlay-lifecycle
 - [ ] 4.1 user-install-and-render
-- [ ] 4.2 lotan-repo-tracker-files
 - [ ] 5.1 cli-scope-commands
 - [ ] 6.1 retire-repo-mode
 - [ ] 7.1 docs-user-scope
@@ -632,7 +631,8 @@ packages:
         - copy, only when the destination is absent:
             ~/.lotan/{lifecycle,tiers,agy-tiers}.toml -> UserLayerDir
             <RepoDir>/{lifecycle,tiers,agy-tiers,blast-radius}.toml and <RepoDir>/overlay/** -> RepoLayerDir
-        - one-time seed (see proposal), when the user layers set none:
+        - one-time seed (see proposal), when the user layers set none. The [tracker] seed also
+          runs for tehomio/lotan; the overlay, deploy and blast-radius seeds are consumer-only:
             committed .agents/overlay/**, deploy_adapter -> RepoLayerDir/lifecycle.toml
               (value "deploy")
             .agents/blast-radius.toml -> RepoLayerDir
@@ -659,31 +659,12 @@ packages:
           lints the owned pair (wrapper + canonical source), not a standalone skill
         - migration copies forward, never overwrites, snapshots once, is idempotent, and
           seeds from committed files only when the user level is empty
+        - the source repository seeds its committed [tracker] shape, host and port, and nothing else
         - RetireCheckoutInstall removes untracked checkout formulas and .lotan/ only when not
           live, and never a tracked file
         - an unsafe home path refuses with nothing written
         - `go build ./...` passes with install/stealth.go and cli/init_stealth.go unchanged
 
-  - id: lotan-repo-tracker-files
-    title: Track tehomio/lotan's bd metadata and drop its committed tracker identity
-    owner: junior-engineer
-    depends_on: [tracker-identity-user-level]
-    files:
-      - .beads/metadata.json
-      - .beads/.gitignore
-      - .agents/lotan.toml
-    spec: |
-      Commit .beads/metadata.json: database, backend, dolt_mode, dolt_database "lotan",
-      project_id copied from the primary checkout's untracked file. Do not add server mode,
-      host or port (settled decision 7).
-      Add .beads/.gitignore ignoring bd runtime files (.local_version, backup/, hooks/,
-      interactions.jsonl, last-touched, *.db, proxieddb/), keeping formulas/ tracked.
-      In .agents/lotan.toml [tracker], remove shape, server_host, server_port and
-      server_database and their comment; keep commit_interval_seconds.
-    acceptance_tests: |
-      `mise exec -- go run ./cmd/lotan config` loads with no tracker warning.
-      `git status --porcelain .beads` is clean after `bd ready` in a fresh worktree.
-      `mise run repo:lint` passes.
 
   # ---- Wave 5 ----
   - id: cli-scope-commands
@@ -902,7 +883,7 @@ packages:
   - id: docs-user-scope
     title: Document user-scope default install, layers, migration and upgrade order
     owner: mid-engineer
-    depends_on: [cli-scope-commands, retire-repo-mode, pi-extension-full-suite, blast-radius-user-layer, lotan-repo-tracker-files]
+    depends_on: [cli-scope-commands, retire-repo-mode, pi-extension-full-suite, blast-radius-user-layer]
     files:
       - docs/scheduler.md
       - docs/scheduler-enterprise.md
@@ -943,6 +924,12 @@ Apply the deltas, then:
 - add the two harness waivers and the migration waiver to `.agents/spec-waivers.toml`;
 - sweep the stale path mentions listed in design.md;
 - record the later delta for cli, configuration, payload, harness, tiers and worker in `openspec/specs/lotan/README.md`.
+
+## Follow-up in this repository (after the release, not part of the epic)
+
+- **Drop tehomio/lotan's committed tracker identity.** One `no-spec` PR removes `shape`, `server_host`, `server_port`, `server_database` and their comment from `.agents/lotan.toml` `[tracker]`, keeping `commit_interval_seconds`. It merges only when every host running a lotan loop is on the new release and `lotan config` there shows the server identity from a user layer.
+  - It must not land earlier. The released binary treats a missing identity as `identity-missing` and halts claims, both in epic worktrees and on `main`.
+  - `.beads/metadata.json` stays untracked here. The identity lookup already falls back to the primary checkout's file, and tracking it would block the primary's fast-forward over the existing untracked copy.
 
 ## External rollout (after the lotan release; beads in each repository's own tracker, not children of this epic)
 
