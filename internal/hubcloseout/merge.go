@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -57,13 +58,23 @@ type MergeRequest struct {
 	// Mode is the release-train mode; ReleaseHold is the manual hold.
 	Mode        releasetrain.Mode
 	ReleaseHold bool
+
+	// AcceptanceRequired marks an epic integration PR whose epic acceptance
+	// gate must be satisfied for HeadSHA (acceptance.CheckMergeGate) before
+	// it may merge; Acceptance is the epic's recorded acceptance state (nil
+	// when none is recorded, which blocks). HumanOverride does not bypass it:
+	// only a RoleAdmin waiver pinned to HeadSHA does.
+	AcceptanceRequired bool
+	Acceptance         *acceptance.State
 }
 
 // CheckMerge applies the release-train gate to req without touching anything:
 // nil when the change may merge now, else a *MergeBlockedError. A release_hold
 // blocks every merge; patch-only holds a capability or unclassifiable change
 // until accepting-capabilities opens; a major Release Please PR needs a human.
-// With HumanOverride only a release hold blocks the merge.
+// With HumanOverride only a release hold blocks the merge. When
+// AcceptanceRequired, the epic acceptance gate must then also pass for HeadSHA,
+// else the *acceptance.BlockedError (errors.Is acceptance.ErrAcceptanceBlocked).
 func CheckMerge(req MergeRequest) error {
 	class := releasetrain.ClassifyPR(releasetrain.PRInput{
 		Title: req.Title, HeadRef: req.HeadRef, Labels: req.PRLabels,
@@ -78,6 +89,11 @@ func CheckMerge(req MergeRequest) error {
 	}
 	if !ok {
 		return &MergeBlockedError{Reason: reason, Class: class}
+	}
+	if req.AcceptanceRequired {
+		if err := acceptance.CheckMergeGate(req.Acceptance, req.HeadSHA); err != nil {
+			return err
+		}
 	}
 	return nil
 }

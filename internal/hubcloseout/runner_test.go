@@ -2,6 +2,7 @@ package hubcloseout
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -55,7 +56,9 @@ type hub struct {
 	pub      *FakePublisher
 	release  lifecycleconfig.Release
 	labels   []string // archive PR labels
-	now      time.Time
+	// acceptance, when set, is the [acceptance] policy the runner resolves.
+	acceptance *lifecycleconfig.Acceptance
+	now        time.Time
 }
 
 func newHub(t *testing.T) *hub {
@@ -132,7 +135,7 @@ func (h *hub) open() {
 func (h *hub) tick() {
 	h.t.Helper()
 	h.open()
-	r := New(Options{
+	o := Options{
 		Store:   h.store,
 		Mirrors: &Mirrors{Dir: h.mirrors},
 		Beads:   func(hubstore.Repo) (beads.Client, error) { return h.beads, nil },
@@ -143,7 +146,11 @@ func (h *hub) tick() {
 		ArchiveLabels: func(context.Context, hubstore.Repo) []string { return h.labels },
 		Publisher:     h.pub,
 		Now:           func() time.Time { return h.now },
-	})
+	}
+	if h.acceptance != nil {
+		o.AcceptanceResolver = func(hubstore.Repo) (lifecycleconfig.Acceptance, error) { return *h.acceptance, nil }
+	}
+	r := New(o)
 	if err := r.Tick(context.Background()); err != nil {
 		h.t.Fatalf("Tick: %v", err)
 	}
@@ -224,6 +231,64 @@ func TestEpicCloseoutIntegrationPRReleaseGateAndRestarts(t *testing.T) {
 	}
 	if len(h.pub.Published()) <= publishedBefore {
 		t.Fatal("no drains update was published")
+	}
+}
+
+// setAcceptance records acceptance_json on the drain epic's tracker record.
+func (h *hub) setAcceptance(state string) {
+	rec := beads.Bead(epic, "Epic", beads.WithField("issue_type", selection.EpicIssueType), beads.WithField("notes", "openspec=my-change"))
+	rec.Metadata = json.RawMessage(`{"acceptance_json":` + state + `}`)
+	h.beads.Records[epic] = rec
+}
+
+func TestOpenSpecEpicStaysOpenUntilAcceptanceIsSatisfiedAtTheBranchTip(t *testing.T) {
+	h := newHub(t)
+	h.acceptance = &lifecycleconfig.Acceptance{
+		Mode:                 lifecycleconfig.Point[string]{Value: lifecycleconfig.AcceptanceModeRequired},
+		MaxRemediationRounds: lifecycleconfig.Point[int]{Value: 2},
+	}
+	tip := git(t, h.work, "rev-parse", branch)
+
+	// Pass 1: the integration PR opens; no acceptance has run at the tip.
+	h.tick()
+	c := h.drain().Closeout
+	if c == nil || c.Stage != model.CloseoutAcceptanceRunning || c.PRNumber != 1 || c.AcceptanceHeadSHA != tip {
+		t.Fatalf("closeout = %+v, want acceptance-running for PR #1 at %s", c, tip)
+	}
+
+	// An escalated verdict is projected with its reason and round.
+	openPR := model.NewPullRequest(1)
+	openPR.HeadSHA = tip
+	h.forge.ByBranch[branch] = openPR
+	h.setAcceptance(`{"schema_version":1,"status":"escalated","head_sha":"` + tip + `","rounds_used":2,"max_rounds":2,"escalation_reason":"remediation round cap exhausted (2/2)"}`)
+	h.tick()
+	c = h.drain().Closeout
+	if c == nil || c.Stage != model.CloseoutAcceptanceEscalated || c.AcceptanceStatus != "escalated" ||
+		c.AcceptanceRound != 2 || !strings.Contains(c.Detail, "round cap") {
+		t.Fatalf("closeout = %+v, want acceptance-escalated round 2 with its reason", c)
+	}
+
+	// The PR merges around the gate: the finished epic still stays open.
+	sha := h.merge()
+	merged := model.NewPullRequest(1)
+	merged.State, merged.MergeSHA, merged.HeadSHA = model.PrMerged, sha, tip
+	h.forge.ByBranch[branch] = merged
+	h.tick()
+	if slices.Contains(h.beads.Closed, epic) {
+		t.Fatal("epic closed while its acceptance is escalated")
+	}
+	if c = h.drain().Closeout; c == nil || c.Stage != model.CloseoutAcceptanceEscalated {
+		t.Fatalf("closeout = %+v, want acceptance-escalated kept", c)
+	}
+
+	// Acceptance passes at the tip: the epic closes and its drain ends.
+	h.setAcceptance(`{"schema_version":1,"status":"passed","head_sha":"` + tip + `","rounds_used":2,"max_rounds":2}`)
+	h.tick()
+	if !slices.Contains(h.beads.Closed, epic) {
+		t.Fatalf("closed = %v, want %s closed once acceptance passed", h.beads.Closed, epic)
+	}
+	if ds, err := h.store.ListDrains(context.Background(), repoID); err != nil || len(ds) != 0 {
+		t.Fatalf("drains = %v, %v; want the finished drain removed", ds, err)
 	}
 }
 

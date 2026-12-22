@@ -75,6 +75,12 @@ func (s *Scheduler) checkDeadWorkers(
 		if DeadWorkerExempt(run) != "" {
 			continue
 		}
+		if isAcceptanceRun(run) {
+			if err := s.markAcceptanceEnded(run, board, report); err != nil {
+				return err
+			}
+			continue
+		}
 		quiet := s.quietSinceExit(run)
 		if quiet == nil || *quiet < *grace {
 			continue

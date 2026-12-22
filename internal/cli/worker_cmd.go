@@ -81,16 +81,19 @@ var runWorker = worker.Run
 // [--target-branch B] -- agent...`).
 func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
 	var (
-		runFlag          string
-		spawnFlag        string
-		lingerFlag       bool
-		reserveExtraFlag int
-		spawnBudgetFlag  int64
-		targetBranchFlag string
-		externalRefFlag  string
-		vaultTokenFile   string
-		vaultAddr        string
-		vaultNamespace   string
+		runFlag               string
+		spawnFlag             string
+		lingerFlag            bool
+		reserveExtraFlag      int
+		spawnBudgetFlag       int64
+		targetBranchFlag      string
+		externalRefFlag       string
+		workflowFlag          string
+		acceptanceHeadSHAFlag string
+		acceptanceOutputFlag  string
+		vaultTokenFile        string
+		vaultAddr             string
+		vaultNamespace        string
 	)
 	fs := newSubcommandFlags(workerSubcommand)
 	fs.SetInterspersed(false)
@@ -114,6 +117,15 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	fs.StringVar(&externalRefFlag, worker.FlagExternalRef, "",
 		"internal: the bead's external tracker reference (e.g. PROJ-123), "+
 			"exported to the agent as "+worker.EnvExternalRef)
+	fs.StringVar(&workflowFlag, worker.FlagWorkflow, "",
+		"internal: the workflow this pane executes (e.g. acceptance), "+
+			"exported to the agent as "+worker.EnvWorkflow)
+	fs.StringVar(&acceptanceHeadSHAFlag, worker.FlagAcceptanceHeadSHA, "",
+		"internal: the exact 40-hex commit SHA an acceptance pane audits, "+
+			"exported to the agent as "+worker.EnvAcceptanceHeadSHA)
+	fs.StringVar(&acceptanceOutputFlag, worker.FlagAcceptanceOutput, "",
+		"internal: the path where an acceptance pane writes its report JSON, "+
+			"exported to the agent as "+worker.EnvAcceptanceOutput)
 	fs.StringVar(&vaultTokenFile, worker.FlagVaultTokenFile, "",
 		"internal: a hub lease's ephemeral Vault token file (the path only, never the token), "+
 			"exported to the agent as "+worker.EnvVaultTokenFile+" and removed once the agent exits")
@@ -246,6 +258,9 @@ func runWorkerSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		SpawnBudgetSeconds: spawnBudgetFlag,
 		TargetBranch:       targetBranchFlag,
 		ExternalRef:        externalRefFlag,
+		Workflow:           workflowFlag,
+		AcceptanceHeadSHA:  acceptanceHeadSHAFlag,
+		AcceptanceOutput:   acceptanceOutputFlag,
 		VaultTokenFile:     vaultTokenFile,
 		VaultAddr:          vaultAddr,
 		VaultNamespace:     vaultNamespace,
@@ -502,6 +517,20 @@ func workerUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "  --external-ref string\n"+
 		"                        internal: the bead's external tracker reference,\n"+
 		"                        exported to the agent as $%s\n", worker.EnvExternalRef); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --workflow string     internal: the workflow this pane executes, exported\n"+
+		"                        to the agent as $%s\n", worker.EnvWorkflow); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --acceptance-head-sha string\n"+
+		"                        internal: the exact commit SHA an acceptance pane audits,\n"+
+		"                        exported to the agent as $%s\n", worker.EnvAcceptanceHeadSHA); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "  --acceptance-output string\n"+
+		"                        internal: the output path for the acceptance report JSON,\n"+
+		"                        exported to the agent as $%s\n", worker.EnvAcceptanceOutput); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "  --vault-token-file string\n"+

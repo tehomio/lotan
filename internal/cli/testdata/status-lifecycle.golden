@@ -8,6 +8,8 @@ lifecycle:
   review [core]: {"stance":{"value":"pragmatic","source":"core"},"rounds":{"value":1,"source":"core"},"extra_personas":{"value":[],"source":"core"}}
   hooks [core]: {"pre_intake":[],"pre_review":[],"pre_pr":[],"pre_merge":[]}
   release [core]: {"value":"none","source":"core","allowed":["none","release-please","workflow","command"],"release_pr_merge":{"value":"auto","source":"core"},"workflow_name":{"value":"","source":"core"},"workflows":{"value":null,"source":"core"},"command":{"value":null,"source":"core"},"timeout_minutes":{"value":45,"source":"core"}}
+  acceptance [repo]: {"mode":{"value":"required","source":"core"},"max_remediation_rounds":{"value":3,"source":"repo"}}
+  spec_tests [repo]: {"enabled":{"value":true,"source":"repo"},"spec_glob":{"value":"openspec/specs/**/spec.md","source":"core"},"test_globs":{"value":["internal/**/*_test.go"],"source":"repo"},"run_command":{"value":null,"source":"core"},"coverage_mode":{"value":"diff","source":"core"},"require_every_spec":{"value":false,"source":"core"},"waiver_file":{"value":null,"source":"core"}}
   architecture [core]: {"path":{"value":"ARCHITECTURE.md","source":"core"},"guidance":{"value":null,"source":"core"},"miro":{"enabled":{"value":false,"source":"core"},"mode":{"value":null,"source":"core"},"board_url":{"value":null,"source":"core"},"section":{"value":null,"source":"core"}}}
   ux [repo]: {"surface":{"value":"web","source":"repo"},"paths":{"value":["internal/hubui/"],"source":"repo"},"guidance":{"value":null,"source":"core"},"preview_command":{"value":null,"source":"core"},"preview_url":{"value":null,"source":"core"},"verify_command":{"value":"mise run hubui:verify","source":"repo"},"screenshot_dir":{"value":null,"source":"core"}}
   package_owners:

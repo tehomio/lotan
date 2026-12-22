@@ -66,6 +66,7 @@ func (s *Scheduler) Tick(context *FleetContext, spawnBudget *int) (TickReport, e
 	start := s.Clock()
 	s.finishedThisTick, s.tickWorking, s.refusedThisTick, s.keptThisTick = nil, nil, nil, nil
 	s.tickDrains = nil
+	s.pendingAcceptance = nil
 	report, err := s.tick(context, spawnBudget)
 	s.traceTick(start, context, report, err)
 	if err == nil {

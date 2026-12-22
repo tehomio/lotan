@@ -242,9 +242,10 @@ func ResolveAt(cfg config.Config, coreRoot string) Prompts {
 	// worker prompt for the same reason command is: it is the template a
 	// Research pane's instructions are expanded from.
 	injected := config.InjectedPrompts()
-	workerExtras := make([]string, 0, len(cfg.Worker.Command)+len(cfg.Worker.ResearchCommand)+len(injected))
+	workerExtras := make([]string, 0, len(cfg.Worker.Command)+len(cfg.Worker.ResearchCommand)+len(cfg.Worker.AcceptanceCommand)+len(injected))
 	workerExtras = append(workerExtras, cfg.Worker.Command...)
 	workerExtras = append(workerExtras, cfg.Worker.ResearchCommand...)
+	workerExtras = append(workerExtras, cfg.Worker.AcceptanceCommand...)
 	workerExtras = append(workerExtras, injected...)
 
 	skill, skillPaths := resolveSupervisorSkill(cfg, coreRoot)

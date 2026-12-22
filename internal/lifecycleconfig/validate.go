@@ -98,6 +98,8 @@ var (
 		"review":           reviewRule,
 		"hooks":            hooksRule,
 		"architecture":     architectureRule,
+		"acceptance":       acceptanceRule,
+		"spec_tests":       specTestsRule,
 		"ux":               uxRule,
 		"package_owners": list(object(map[string]rule{
 			"persona":       ownerName,

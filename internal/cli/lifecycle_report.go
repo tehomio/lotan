@@ -107,6 +107,8 @@ func renderLifecycle(e *lifecycleconfig.Effective) string {
 	line("review", e.Review.Stance.Source, e.Review)
 	line("hooks", hooksSource(e.Hooks), e.Hooks)
 	line("release", e.Release.Source, e.Release)
+	line("acceptance", acceptanceSource(e.Acceptance), e.Acceptance)
+	line("spec_tests", specTestsSource(e.SpecTests), e.SpecTests)
 	line("architecture", architectureSource(e.Architecture), e.Architecture)
 	line("ux", uxSource(e.UX), e.UX)
 	out.WriteString("\n  package_owners:")
@@ -129,6 +131,31 @@ func architectureSource(a lifecycleconfig.Architecture) lifecycleconfig.Source {
 		a.Path.Source, a.Guidance.Source, a.Miro.Enabled.Source,
 		a.Miro.Mode.Source, a.Miro.BoardURL.Source, a.Miro.Section.Source,
 	} {
+		if layerRank[source] > layerRank[top] {
+			top = source
+		}
+	}
+	return top
+}
+
+// acceptanceSource is the highest layer contributing any acceptance field, or
+// core when none is declared.
+func acceptanceSource(a lifecycleconfig.Acceptance) lifecycleconfig.Source {
+	return topSource(a.Mode.Source, a.MaxRemediationRounds.Source)
+}
+
+// specTestsSource is the highest layer contributing any spec_tests field, or
+// core when none is declared.
+func specTestsSource(s lifecycleconfig.SpecTests) lifecycleconfig.Source {
+	return topSource(
+		s.Enabled.Source, s.SpecGlob.Source, s.TestGlobs.Source, s.RunCommand.Source,
+		s.CoverageMode.Source, s.RequireEverySpec.Source, s.WaiverFile.Source,
+	)
+}
+
+func topSource(sources ...lifecycleconfig.Source) lifecycleconfig.Source {
+	top := lifecycleconfig.Core
+	for _, source := range sources {
 		if layerRank[source] > layerRank[top] {
 			top = source
 		}

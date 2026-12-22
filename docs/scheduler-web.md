@@ -150,6 +150,7 @@ max_lease_abort_per_24h = 1  # 0..20
 # [repos."owner/repo".closeout]     enabled, terminal_gate
 # [repos."owner/repo".renovate]     enabled, auto_merge_majors, merge_method, max_fix_attempts, authors, labels
 # [repos."owner/repo".deploy]       enabled, require_approval, adapter
+# [repos."owner/repo".acceptance]   mode ("required" default | "off"), max_remediation_rounds (0..5, default 2)
 # [repos."owner/repo".release]      mode ("" | "none" | "release-please" | "workflow"), workflow_name,
 #                                   release_pr_merge ("human" default | "auto"), allow_no_checks (false),
 #                                   merge_method ("squash" default), timeout_minutes (45, 1..240);
@@ -340,6 +341,47 @@ non-research bead in Dolt idempotently if it is still open (leaving an
 already-closed bead or a research goal bead alone), `failed` releases the bead
 with a `[hub-lease-failed]` note, and `parked` blocks it with a
 `[hub-lease-parked]` note.
+
+#### Epic acceptance leases
+
+An epic drain whose epic carries an OpenSpec change runs the epic acceptance
+gate before its integration PR may merge, while the repository's acceptance
+mode is `required` (the default; `[repos."owner/repo".acceptance]` in
+`--supervisor-config` sets `mode = "off"` or `max_remediation_rounds`). Once
+nothing but post-merge work is left under the epic, the dispatcher reads the
+tip of `origin/epic/<id>` from the repository's bare mirror (a tip at most 20 s
+old; an older one is refreshed in the background first). When the epic's
+`metadata.acceptance_json` has not passed or been waived at that tip, the hub
+records `status = "running"` and `head_sha = <tip>` there and leases the epic
+bead itself with `workflow = "acceptance"`, `target_branch = "epic/<id>"` and
+`drain_epic = "<id>"`. There is one live acceptance lease per epic. A refused,
+expired or aborted acceptance lease turns `running` back to `pending` and the
+epic is leased again.
+
+The worker never writes `acceptance_json`. Its `LeaseReport` carries the
+`lotan.epic.acceptance.report/v1` manifest as `acceptance-report-v1:<json>` in
+`reason`, and the hub evaluates it (`internal/acceptance`) whatever the
+outcome:
+
+- *pass:* `acceptance_json` records `passed` at the tip.
+- *fail within the round cap:* one child task per blocking gap is filed under
+  the epic. Each child carries an `acceptance-dedup: acceptance:<epic>:<sha>:<gap>`
+  line in its description, so a retried report files no duplicates. The state
+  becomes `remediating`, and the epic is accepted again at the new tip once
+  the children close.
+- *escalation:* a guardrail category or label (`needs-human`,
+  `spec-contradiction`, or a top-level or per-repository `never_unattended`
+  token), an exhausted round cap, or a missing, malformed or wrongly pinned
+  manifest records `escalated` with its reason, files no child bead and sends
+  an `epic-acceptance-escalated` supervisor wake. A new tip or an admin waiver
+  clears it.
+
+The epic bead goes back to `open` with a `[hub-acceptance]` note either way.
+The server-side epic closeout keeps such an epic open until its acceptance has
+passed or been waived at the branch head. It also records the acceptance stage
+(`acceptance-running`, `acceptance-remediating` or `acceptance-escalated`)
+with the acceptance status, head and round on the drain's closeout, and the
+closeout flow drives those stages like `pr-open`.
 
 The optional `--repos-config` file pins or restricts the repository-to-Dolt
 mapping. A listed repository always uses its static mapping, whatever a worker
@@ -641,7 +683,8 @@ with its own backend (tracker writes, forge, closeout flow or deploy
 executor) answers `503 unavailable` until `lotan-server serve` configures
 that backend. Every mutating route records its outcome (`ok`, `denied` or
 `failed`) in `hub_action_audit`, including refusals. Routes marked *human*
-are admin-only, and a supervisor gets `403` there.
+are admin-only; a supervisor or worker token gets `403` there, and the refusal
+is audited as `denied`.
 
 - `GET /api/v1/repos/{repoId}/beads?status=&label=&type=&parent=&q=&limit=`:
   the repository's non-ephemeral beads (`status` is a comma list or `all`,
@@ -693,6 +736,22 @@ are admin-only, and a supervisor gets `403` there.
   `release-major` in any mode is refused with `409 release-train-blocked`. An admin may
   pass `override: true` to merge a green, clean held PR while keeping the
   repository in `patch-only` (still refused under `release_hold`).
+  An `epic/<id>` integration PR whose epic carries an OpenSpec change is also
+  held by the epic acceptance gate while the repository's `[acceptance] mode`
+  is `required` (the default): unless the epic's `metadata.acceptance_json`
+  records a pass or an admin waiver at exactly `headSha`, the merge is refused
+  with `409 acceptance-blocked` before the forge is called (`override` does not
+  bypass it). An unreadable epic or tracker fails closed. The closeout route
+  below is not gated, so the archive and `origin/main` sync still land before
+  acceptance runs.
+- *Human:* `POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive`
+  (`{"headSha","reason"}`; a 40-hex SHA and a non-empty reason of at most
+  1024 bytes): records an admin waiver pinned to that one head in the epic's
+  `metadata.acceptance_json`, keeping the other metadata keys, audits
+  `epic.acceptance.waive` and answers `200` with the updated acceptance state.
+  A bead that is not an epic is `409 not-an-epic`; unreadable acceptance state
+  is `409 acceptance-corrupt`. A later head is still blocked until acceptance
+  passes or is waived again.
 - `POST .../prs/{number}/closeout` (`{"headSha"?}`): allowed in `patch-only`
   (checks `headSha` if provided) and starts the server closeout pass (`202`).
 - `POST .../prs/{number}/update-branch` (`{"headSha"?}`): merges the base branch

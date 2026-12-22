@@ -7,6 +7,7 @@
 package hubcmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -262,12 +262,40 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 	}
 	trackers := hubdispatch.DoltTrackers(os.Getenv(string(envDoltUser)), os.Getenv(string(envDoltPassword)), *doltTLS)
+	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir}
+	mirrorsFor(mirrors, forgeClient, forgeCfg)
+	loops, stopLoops := context.WithCancel(ctx)
+	defer stopLoops()
+	// srv and host are created after hubserver.New (which needs the options
+	// that reference them), so the closures below read them late. Both are
+	// assigned before srv.Serve and the loops start, ahead of any request or
+	// loop that runs them.
+	var (
+		srv  *hubserver.Server
+		host *hubsupervisor.Host
+	)
+	effectiveSup := DefaultSupervisorConfig()
+	if supCfg != nil {
+		effectiveSup = *supCfg
+	}
+	emitWake := func(ctx context.Context, e supervisorflows.WakeException) {
+		switch {
+		case host != nil:
+			host.EmitWake(ctx, e)
+		case srv != nil:
+			_, _ = srv.SendSupervisorWake(ctx, hubsupervisor.WakeOf(e.Normalize(cmp.Or(e.Flow, "hub"), time.Now())))
+		}
+	}
 	dispatchOpts := hubdispatch.Options{
 		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, AckTimeout: cfg.LeaseAckTimeout,
 		Interval: cfg.DispatchInterval, Log: log,
+		Acceptance: &hubdispatch.AcceptanceHooks{
+			EpicBranchTip:     newEpicTips(loops, mirrors, log).Tip,
+			ResolveAcceptance: effectiveSup.acceptanceResolver,
+			NeverUnattended:   effectiveSup.neverUnattended,
+			EmitWake:          emitWake,
+		},
 	}
-	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir}
-	mirrorsFor(mirrors, forgeClient, forgeCfg)
 	if supCfg != nil {
 		if b := supCfg.vaultBroker(cfg.LeaseTTL); b != nil {
 			dispatchOpts.VaultBroker = b
@@ -288,19 +316,6 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		ready(l.Addr())
 	}
 	_, _ = fmt.Fprintf(stderr, "%s %s listening on %s\n", program, version, l.Addr())
-	loops, stopLoops := context.WithCancel(ctx)
-	defer stopLoops()
-	// srv and host are created after hubserver.New (which needs the options
-	// that reference them), so the closures below read them late. Both are
-	// assigned before srv.Serve, ahead of any request or loop that runs them.
-	var (
-		srv  *hubserver.Server
-		host *hubsupervisor.Host
-	)
-	effectiveSup := DefaultSupervisorConfig()
-	if supCfg != nil {
-		effectiveSup = *supCfg
-	}
 	srvOpts := hubserver.Options{
 		ServerVersion: version,
 		StaleAfter:    *staleAfter,
@@ -316,12 +331,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		Dispatcher:           dispatcher,
 		Trackers:             trackers,
 		Dependencies:         &effectiveSup.Dependencies,
+		AcceptanceResolver:   effectiveSup.acceptanceResolver,
 		Budgets:              effectiveSup.serverBudgets(),
 		Guardrails:           effectiveSup.Guardrails,
 		GuardrailsForRepo:    effectiveSup.repoGuardrails,
-		NeverUnattended: func(repo hubstore.Repo) []string {
-			return append(slices.Clone(effectiveSup.Guardrails.NeverUnattended), effectiveSup.repoGuardrails(repo).NeverUnattended...)
-		},
+		NeverUnattended:      effectiveSup.neverUnattended,
 		OnSupervisorConnect: func(ctx context.Context) {
 			if host != nil {
 				host.Replay(ctx)
@@ -352,19 +366,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		// Explicit opt-in: the PR routes exist only with a server forge.
 		srvOpts.PullRequests = forgeClient.PullRequests()
 		prCloseout = hubcloseout.NewPRCloseoutWorker(hubcloseout.PRCloseoutOptions{
-			BaseCtx: loops,
-			Mirrors: mirrors,
-			Beads:   func(repo hubstore.Repo) (beads.Client, error) { return trackers(repo) },
-			Audit:   store,
-			EmitWake: func(ctx context.Context, e supervisorflows.WakeException) {
-				switch {
-				case host != nil:
-					host.EmitWake(ctx, e)
-				case srv != nil:
-					_, _ = srv.SendSupervisorWake(ctx, hubsupervisor.WakeOf(e))
-				}
-			},
-			Log: log,
+			BaseCtx:  loops,
+			Mirrors:  mirrors,
+			Beads:    func(repo hubstore.Repo) (beads.Client, error) { return trackers(repo) },
+			Audit:    store,
+			EmitWake: emitWake,
+			Log:      log,
 		})
 		srvOpts.Closeout = prCloseout
 	}
@@ -416,7 +423,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 // means none is configured),
 // and the trusted release policy of sup, then the built-in and user-global
 // release policy (the hub holds no checkout, so a repository's own files are
-// never read).
+// never read), and sup's epic acceptance policy.
 func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, forgeClient *hubforge.Client, sup SupervisorConfig, interval time.Duration, log *slog.Logger) *hubcloseout.Runner {
 	globalDir := ""
 	if home, err := os.UserHomeDir(); err == nil {
@@ -444,9 +451,10 @@ func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdi
 			}
 			return nil
 		},
-		Publisher: pub,
-		Interval:  interval,
-		Log:       log,
+		AcceptanceResolver: sup.acceptanceResolver,
+		Publisher:          pub,
+		Interval:           interval,
+		Log:                log,
 	})
 }
 

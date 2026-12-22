@@ -1,6 +1,7 @@
 package supervisorflows
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -31,6 +33,10 @@ const (
 	// WakeResearchEpicOpen surfaces a finished research epic once when
 	// auto_close_research_epics is off.
 	WakeResearchEpicOpen = "research-epic-open"
+	// WakeAcceptanceEscalated surfaces an epic whose acceptance gate escalated
+	// for human review (guardrail, round cap or invalid report); only a
+	// RoleAdmin waiver or a fix that re-runs acceptance clears it.
+	WakeAcceptanceEscalated = "epic-acceptance-escalated"
 )
 
 const (
@@ -85,6 +91,18 @@ type CloseoutEpic struct {
 	// Detail and ReleaseRunURL describe a release-failed stage.
 	Detail        string
 	ReleaseRunURL string
+
+	// AcceptanceRequired marks an epic whose acceptance gate must be
+	// satisfied for the integration PR's head before it may merge.
+	AcceptanceRequired bool
+	// AcceptanceStatus and AcceptanceHeadSHA are the epic's recorded
+	// acceptance verdict and the head it was reached at.
+	AcceptanceStatus  acceptance.Status
+	AcceptanceHeadSHA string
+	// AcceptanceWaivedSHA is the head a RoleAdmin waiver is pinned to.
+	AcceptanceWaivedSHA string
+	// AcceptanceDetail explains an escalated acceptance gate.
+	AcceptanceDetail string
 	// TrainMode and ReleaseHold are the repository's release train, when the
 	// source knows it (lotan-server does; a local source leaves them zero).
 	// A PR the train holds, every PR under a release hold and a capability
@@ -133,6 +151,21 @@ func (r *closeoutRun) prFiles(ctx context.Context, n int) ([]string, error) {
 	return files, nil
 }
 
+// acceptanceSatisfied reports whether the acceptance gate lets headSHA merge:
+// not required, passed at exactly headSHA, or waived at exactly headSHA.
+func (e CloseoutEpic) acceptanceSatisfied(headSHA string) bool {
+	if !e.AcceptanceRequired {
+		return true
+	}
+	if !acceptance.IsValidSHA(headSHA) {
+		return false
+	}
+	if e.AcceptanceStatus == acceptance.StatusPassed && strings.EqualFold(e.AcceptanceHeadSHA, headSHA) {
+		return true
+	}
+	return e.AcceptanceWaivedSHA != "" && strings.EqualFold(e.AcceptanceWaivedSHA, headSHA)
+}
+
 func (e CloseoutEpic) branch() string {
 	if e.Branch != "" {
 		return e.Branch
@@ -170,7 +203,8 @@ func (e *CloseoutListError) Unwrap() error { return e.Err }
 
 // CloseoutSource lists the epics to close out and closes finished ones.
 type CloseoutSource interface {
-	// Epics lists drained epics in pr-open, awaiting-release-pr,
+	// Epics lists drained epics in pr-open, acceptance-running,
+	// acceptance-remediating, acceptance-escalated, awaiting-release-pr,
 	// awaiting-release or release-failed, and finished research epics. A
 	// *CloseoutListError names the repositories it could not read.
 	Epics(ctx context.Context) ([]CloseoutEpic, error)
@@ -287,7 +321,7 @@ func (f *CloseoutFlow) backOff(until time.Time) {
 
 // LevelKinds implements LevelFlow.
 func (*CloseoutFlow) LevelKinds() []string {
-	return []string{WakeReleaseFailed, WakeMergeConflict, WakeCIRed, WakeResearchEpicOpen, WakeReleasePRApproval}
+	return []string{WakeReleaseFailed, WakeMergeConflict, WakeCIRed, WakeResearchEpicOpen, WakeReleasePRApproval, WakeAcceptanceEscalated}
 }
 
 // Tick implements Flow. A failing epic does not stop the others; its error
@@ -394,7 +428,10 @@ func (r *closeoutRun) step(ctx context.Context) ([]WakeException, error) {
 		// Only the PR the scheduler named, and only while it waits on a
 		// release PR; awaiting-release has none to act on.
 		return r.release(ctx)
-	case r.e.Stage == model.CloseoutPROpen:
+	case r.e.Stage == model.CloseoutPROpen, r.e.Stage == model.CloseoutAcceptanceRunning,
+		r.e.Stage == model.CloseoutAcceptanceRemediating, r.e.Stage == model.CloseoutAcceptanceEscalated:
+		// The integration PR is archived and synced while acceptance runs, so
+		// it judges the head that will merge; drivePR holds the merge itself.
 		return r.epicPR(ctx)
 	}
 	return nil, nil
@@ -423,17 +460,25 @@ func (r *closeoutRun) findPR(ctx context.Context, number int, head string) (*sup
 	return nil, nil
 }
 
-// epicPR drives an epic/<id> PR: archive, title, merge-sync, gate, squash-merge.
+// epicPR drives an epic/<id> PR: archive, title, merge-sync, gate, acceptance
+// gate, squash-merge. An escalated acceptance gate wakes whether or not the PR
+// is open yet.
 func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
 	if err := validGate(r.e.TerminalGate); err != nil {
 		return nil, err
 	}
+	escalated := r.acceptanceEscalated()
 	pr, err := r.findPR(ctx, r.e.PRNumber, r.e.branch())
-	if err != nil || pr == nil {
-		return nil, err
+	if err != nil {
+		return escalated, err
 	}
+	if pr == nil {
+		return escalated, nil
+	}
+	// A train-held PR is neither driven nor escalated, but the epic's own
+	// acceptance escalation still surfaces.
 	if held, err := r.heldByTrain(ctx, pr); err != nil || held {
-		return nil, err
+		return escalated, err
 	}
 	if r.e.TerminalGate == gateMergedPR && r.e.Change != "" {
 		head := pr.HeadRef
@@ -442,13 +487,28 @@ func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
 		}
 		active, err := r.f.Git.ChangeActive(ctx, r.e.Repo, "origin/"+head, r.e.Change)
 		if err != nil {
-			return nil, err
+			return escalated, err
 		}
 		if active {
-			return r.archiveEpicBranch(ctx, head)
+			wake, err := r.archiveEpicBranch(ctx, head)
+			return append(escalated, wake...), err
 		}
 	}
-	return r.drivePR(ctx, pr)
+	wake, err := r.drivePR(ctx, pr)
+	return append(escalated, wake...), err
+}
+
+// acceptanceEscalated is the epic-acceptance-escalated wake while the epic's
+// acceptance gate is escalated, else nil.
+func (r *closeoutRun) acceptanceEscalated() []WakeException {
+	if r.e.AcceptanceStatus != acceptance.StatusEscalated && r.e.Stage != model.CloseoutAcceptanceEscalated {
+		return nil
+	}
+	detail := Scrub(cmp.Or(r.e.AcceptanceDetail, r.e.Detail, "acceptance escalated for human review"), 256)
+	return r.wake(WakeAcceptanceEscalated, WakeEscalate, r.e.Epic,
+		"epic "+r.e.Epic+" acceptance escalated: "+detail,
+		strings.Join([]string{CloseoutFlowName, WakeAcceptanceEscalated, r.e.Repo, r.e.Epic, r.e.AcceptanceHeadSHA}, "|"),
+		map[string]any{"detail": detail, "head_sha": r.e.AcceptanceHeadSHA})
 }
 
 // validGate rejects an empty or unknown terminal gate, so a misconfigured
@@ -532,6 +592,11 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 		return nil, nil
 	}
 	if pr.Draft || pr.MergeStateStatus != "CLEAN" {
+		return nil, nil
+	}
+	if !r.e.acceptanceSatisfied(pr.HeadSHA) {
+		// Archived, synced and green, but acceptance has neither passed nor
+		// been waived at this exact head: wait for it.
 		return nil, nil
 	}
 	return nil, forge.MergePR(ctx, r.e.Repo, pr.Number, pr.HeadSHA, supervisorforge.MergeSquash)

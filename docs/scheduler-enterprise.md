@@ -55,7 +55,7 @@ These are local-only, and a committed layer that sets them is refused:
   (including every `[supervisor.<plugin>]` table, `[supervisor.plugins.<name>]` and
   `[supervisor.runtime]`, see [Supervisor plugins](#supervisor-plugins) and
   [Supervisor runtime](#supervisor-runtime));
-- `[worker] harness`, `command`, `research_command`, `wrapper`, `env`, and the
+- `[worker] harness`, `command`, `research_command`, `acceptance_command`, `wrapper`, `env`, and the
   `[worker.env_policy]`, `[worker.sandbox]` and `[worker.limits]` tables;
 - `[worktree] enabled`, `root`, `name_template`, `copy_paths`, `setup_commands`;
 - `[forge] host` and `token_env` (a committed host would redirect GitHub credentials);
@@ -1115,8 +1115,8 @@ supervisor or the operator resolves it, or automatically for a *tracked*
 kind: one its flow re-emits on every tick while the condition holds
 (`non-transient-exhaustion`, `branch-reset-exhausted`,
 `unblock-relay-unsupported` and `park-resolved` from `unblock`; `release-failed`,
-`merge-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
-from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
+`merge-conflict`, `ci-red`, `research-epic-open`, `release-pr-approval` and
+`epic-acceptance-escalated` from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
 that no longer emits its key, the runner removes the tracked record; a failed
 run changes nothing, nor does a run for a repository it could not read or a
 run that observed nothing (a rate-limit backoff). Self-deduping kinds (`renovate`, `self_release`, alerts,
@@ -1245,6 +1245,7 @@ gated bead lacks an approved decision. A bead a live client reports is
 surfaced once, on that client, not again under `hub:<repo>`. The LLM acts
 through `lotan supervisor bead create|update|close|unblock`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
+`epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
 takes `--client`). The diagnostic reads are `fleet [--client ID]` (the client
