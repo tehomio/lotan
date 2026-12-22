@@ -219,6 +219,86 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 )`,
 		},
 	},
+	// v5: practical security hygiene (appsec-review-and-cve-triage). The
+	// published design names this migration v7; it is appended at the next
+	// contiguous integer because main ends at v4. Versions follow the next
+	// contiguous integer, so a sibling that lands first simply takes v5 and this
+	// one moves up on rebase. The tables carry no FK to hub_repos so the
+	// standalone SQLite security store reuses the same queries.
+	{version: 5, statements: []string{
+		`CREATE TABLE hub_security_findings (
+  finding_id         TEXT PRIMARY KEY,
+  hub_repo_id        TEXT NOT NULL,
+  fingerprint        TEXT NOT NULL,
+  kind               TEXT CHECK (kind IN ('cve','secret_leak','sast','appsec_audit')),
+  source             TEXT NOT NULL DEFAULT '',
+  external_id        TEXT NOT NULL DEFAULT '',
+  severity           TEXT CHECK (severity IN ('critical','high','medium','low','info')),
+  status             TEXT CHECK (status IN ('open','triaged','pr_linked','fixed','dismissed','contained')),
+  title              TEXT NOT NULL DEFAULT '',
+  advisory_id        TEXT NOT NULL DEFAULT '',
+  package_name       TEXT NOT NULL DEFAULT '',
+  ecosystem          TEXT NOT NULL DEFAULT '',
+  installed_version  TEXT NOT NULL DEFAULT '',
+  fixed_version      TEXT NOT NULL DEFAULT '',
+  file_path          TEXT NOT NULL DEFAULT '',
+  line_number        INTEGER NOT NULL DEFAULT 0,
+  commit_sha         TEXT NOT NULL DEFAULT '',
+  rule_id            TEXT NOT NULL DEFAULT '',
+  secret_type        TEXT NOT NULL DEFAULT '',
+  bead_id            TEXT NOT NULL DEFAULT '',
+  pr_number          INTEGER NOT NULL DEFAULT 0,
+  rotation_id        TEXT NOT NULL DEFAULT '',
+  occurrence_count   INTEGER NOT NULL DEFAULT 1,
+  first_seen_at      TEXT NOT NULL,
+  last_seen_at       TEXT NOT NULL,
+  resolved_at        TEXT,
+  detail_json        TEXT NOT NULL DEFAULT '{}',
+  UNIQUE (hub_repo_id, fingerprint)
+)`,
+		`CREATE INDEX idx_hub_security_findings_triage
+  ON hub_security_findings (hub_repo_id, status, severity, last_seen_at DESC)`,
+		`CREATE INDEX idx_hub_security_findings_kind
+  ON hub_security_findings (hub_repo_id, kind, status)`,
+		`CREATE INDEX idx_hub_security_findings_seen
+  ON hub_security_findings (last_seen_at)`,
+		`CREATE TABLE hub_security_rotations (
+  rotation_id    TEXT PRIMARY KEY,
+  hub_repo_id    TEXT NOT NULL,
+  rule_name      TEXT NOT NULL,
+  trigger_kind   TEXT CHECK (trigger_kind IN ('secret_leak','scheduled','manual')),
+  finding_id     TEXT NOT NULL DEFAULT '',
+  approval_id    TEXT NOT NULL DEFAULT '',
+  backend        TEXT CHECK (backend IN ('vault_lease_revoke','vault_approle','vault_kv_v2','adapter')),
+  target_ref     TEXT NOT NULL DEFAULT '',
+  status         TEXT CHECK (status IN ('pending_approval','running','succeeded','failed','rejected','cooldown_blocked')),
+  verify_passed  INTEGER,
+  actor          TEXT NOT NULL DEFAULT '',
+  error_message  TEXT NOT NULL DEFAULT '',
+  started_at     TEXT NOT NULL,
+  completed_at   TEXT,
+  detail_json    TEXT NOT NULL DEFAULT '{}'
+)`,
+		`CREATE INDEX idx_hub_security_rotations_rule
+  ON hub_security_rotations (hub_repo_id, rule_name, started_at DESC)`,
+		`CREATE INDEX idx_hub_security_rotations_status
+  ON hub_security_rotations (hub_repo_id, status, started_at DESC)`,
+		`CREATE TABLE hub_security_audits (
+  audit_id             TEXT PRIMARY KEY,
+  hub_repo_id          TEXT NOT NULL,
+  head_sha             TEXT NOT NULL DEFAULT '',
+  trigger_kind         TEXT CHECK (trigger_kind IN ('scheduled','manual')),
+  bead_id              TEXT NOT NULL DEFAULT '',
+  status               TEXT CHECK (status IN ('scheduled','completed','skipped','failed')),
+  matched_paths_count  INTEGER NOT NULL DEFAULT 0,
+  findings_count       INTEGER NOT NULL DEFAULT 0,
+  started_at           TEXT NOT NULL,
+  completed_at         TEXT,
+  summary              TEXT NOT NULL DEFAULT ''
+)`,
+		`CREATE INDEX idx_hub_security_audits_repo
+  ON hub_security_audits (hub_repo_id, started_at DESC)`,
+	}},
 }
 
 // migrate applies every migration not yet recorded in schema_migrations, each
