@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/payload"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
@@ -1100,4 +1101,44 @@ func TestVerifyRootOpenErrorIsReturned(t *testing.T) {
 	denyAccess(t, tg.Path(root), 0o755)
 	r, err := Verify(tg, entries)
 	wantPermissionError(t, r, err, tg.Path(root))
+}
+
+func TestVerifyUserPiAgentsCatchesStrayLeavesSiblingUntouched(t *testing.T) {
+	home := harnessEnv(t)
+	tg := resolveScope(t, true)
+	entries, err := ExpectedEntries(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := instInstall(t, tg, entries); !r.OK() || !r.After.Clean() {
+		t.Fatalf("install: %+v", r)
+	}
+	sibling := filepath.Join(home, ".pi", "agent", "agents", "custom.md")
+	writeAt(t, sibling, []byte("user-owned custom agent\n"))
+	if r := mustVerify(t, tg, entries); !r.Clean() {
+		t.Fatalf("sibling user agent broke verify --user: %+v", r.Counts())
+	}
+
+	strayPi := adapters.UserPiAgentsRoot + "/stray.md"
+	strayGemini := adapters.UserGeminiAgentsRoot + "/stray.md"
+	writeAt(t, tg.Path(strayPi), []byte("stray pi\n"))
+	writeAt(t, tg.Path(strayGemini), []byte("stray gemini\n"))
+
+	r := mustVerify(t, tg, entries)
+	if r.Clean() {
+		t.Fatal("stray user-scope agent files passed verify --user")
+	}
+	for _, p := range []string{strayPi, strayGemini} {
+		if a := find(t, r, p); a.State != Unexpected {
+			t.Errorf("%s = %+v, want Unexpected", p, a)
+		}
+	}
+	for _, a := range r.Assets {
+		if strings.Contains(a.Path, "custom.md") {
+			t.Errorf("sibling user agent reported: %+v", a)
+		}
+	}
+	if got := readFile(t, sibling); got != "user-owned custom agent\n" {
+		t.Fatalf("sibling user agent mutated: %q", got)
+	}
 }
