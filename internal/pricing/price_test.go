@@ -39,6 +39,11 @@ cache_write = 1.25
 	if err != nil || embedded.Version == "" {
 		t.Fatal(embedded, err)
 	}
+	for _, model := range []string{"anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "anthropic/claude-fable-5-2"} {
+		if _, ok := embedded.Cost("anthropic", model, TokenCounts{&one, &one, &one, &one, &one}); !ok {
+			t.Fatalf("embedded table does not price %s", model)
+		}
+	}
 }
 
 func TestParsePricesRejectsInvalid(t *testing.T) {
