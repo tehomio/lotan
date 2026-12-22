@@ -283,11 +283,33 @@ func testSecurityZeroEcho(t *testing.T, s Store) {
 		{HubRepoID: "o/r", Fingerprint: "e1", Kind: "secret_leak", Severity: "critical", Title: "token ghp_abcdefghijklmnop0123 pasted"},
 		{HubRepoID: "o/r", Fingerprint: "e2", Kind: "secret_leak", Severity: "critical", DetailJSON: `{"match":"AKIAABCDEFGHIJKLMNOP"}`},
 		{HubRepoID: "o/r", Fingerprint: "e3", Kind: "secret_leak", Severity: "critical", Title: "xoxb-1234567890-abcdefgh"},
+		{HubRepoID: "o/r", Fingerprint: "e4", FindingID: "ghp_abcdefghijklmnop0123", Kind: "secret_leak", Severity: "critical"},
+		{HubRepoID: "o/r", Fingerprint: "ghp_abcdefghijklmnop0123", Kind: "secret_leak", Severity: "critical"},
+		{HubRepoID: "o/r", Fingerprint: "e5", RotationID: "ghp_abcdefghijklmnop0123", Kind: "secret_leak", Severity: "critical"},
 	}
 	for _, f := range leakyFinding {
 		if _, err := s.UpsertSecurityFinding(ctx, f); !errors.Is(err, ErrSecretEchoBlocked) {
 			t.Fatalf("finding %s err = %v, want ErrSecretEchoBlocked", f.Fingerprint, err)
 		}
+	}
+	for _, r := range []SecurityRotation{
+		{RotationID: "xoxb-1234567890-abcdefgh", HubRepoID: "o/r", RuleName: "r", TriggerKind: "manual", Backend: "adapter", Status: "failed"},
+		{HubRepoID: "ghp_abcdefghijklmnop0123", RuleName: "r", TriggerKind: "manual", Backend: "adapter", Status: "failed"},
+	} {
+		if _, err := s.UpsertSecurityRotation(ctx, r); !errors.Is(err, ErrSecretEchoBlocked) {
+			t.Fatalf("rotation key %q err = %v, want ErrSecretEchoBlocked", r.RotationID, err)
+		}
+	}
+	for _, a := range []SecurityAudit{
+		{AuditID: "ghp_abcdefghijklmnop0123", HubRepoID: "o/r", TriggerKind: "scheduled", Status: "completed", StartedAt: t0},
+		{AuditID: "au-key", HubRepoID: "AKIAABCDEFGHIJKLMNOP", TriggerKind: "scheduled", Status: "completed", StartedAt: t0},
+	} {
+		if _, err := s.UpsertSecurityAudit(ctx, a); !errors.Is(err, ErrSecretEchoBlocked) {
+			t.Fatalf("audit key %q err = %v, want ErrSecretEchoBlocked", a.AuditID, err)
+		}
+	}
+	if as, _ := s.ListSecurityAudits(ctx, "o/r"); len(as) != 0 {
+		t.Fatalf("blocked audits persisted: %d", len(as))
 	}
 	if fs, _ := s.ListSecurityFindings(ctx, SecurityFindingFilter{HubRepoID: "o/r"}); len(fs) != 0 {
 		t.Fatalf("blocked findings persisted: %d", len(fs))

@@ -12,9 +12,10 @@ import (
 	"github.com/tehomio/lotan/internal/redact"
 )
 
-// ErrSecretEchoBlocked is returned fail-closed by UpsertSecurityFinding and
-// UpsertSecurityRotation when a persisted text field or detail_json carries a
-// suspected raw credential. Nothing is written.
+// ErrSecretEchoBlocked is returned fail-closed by UpsertSecurityFinding,
+// UpsertSecurityRotation and UpsertSecurityAudit when a persisted text field,
+// detail_json or caller-supplied key/ID column carries a suspected raw
+// credential. Nothing is written.
 var ErrSecretEchoBlocked = errors.New("hubstore: security record contains a suspected raw credential")
 
 // SecurityFinding is a hub_security_findings row. A finding is unique per
@@ -259,9 +260,9 @@ func (s *sqlStore) UpsertSecurityFinding(ctx context.Context, f SecurityFinding)
 		return SecurityFinding{}, err
 	}
 	f.DetailJSON = orDefault(f.DetailJSON, "{}")
-	if err := assertNoRawSecret(f.Source, f.ExternalID, f.Title, f.AdvisoryID, f.PackageName, f.Ecosystem,
-		f.InstalledVersion, f.FixedVersion, f.FilePath, f.CommitSHA, f.RuleID, f.SecretType, f.BeadID,
-		f.RotationID, f.DetailJSON); err != nil {
+	if err := assertNoRawSecret(f.FindingID, f.HubRepoID, f.Fingerprint, f.Source, f.ExternalID, f.Title, f.AdvisoryID,
+		f.PackageName, f.Ecosystem, f.InstalledVersion, f.FixedVersion, f.FilePath, f.CommitSHA, f.RuleID, f.SecretType,
+		f.BeadID, f.RotationID, f.DetailJSON); err != nil {
 		return SecurityFinding{}, err
 	}
 	if f.FindingID == "" {
@@ -392,7 +393,8 @@ WHERE hub_repo_id = ? AND kind = ? AND source = ? AND status IN ('open','triaged
 	_ = rows.Close()
 	var changed int64
 	for _, id := range missing {
-		res, err := s.exec(ctx, `UPDATE hub_security_findings SET status = 'fixed', resolved_at = ? WHERE finding_id = ?`,
+		res, err := s.exec(ctx, `UPDATE hub_security_findings SET status = 'fixed', resolved_at = ?
+WHERE finding_id = ? AND status IN ('open','triaged','pr_linked')`,
 			formatTime(now), id)
 		if err != nil {
 			return changed, err
@@ -441,8 +443,8 @@ func (s *sqlStore) UpsertSecurityRotation(ctx context.Context, r SecurityRotatio
 		return SecurityRotation{}, err
 	}
 	r.DetailJSON = orDefault(r.DetailJSON, "{}")
-	if err := assertNoRawSecret(r.RuleName, r.FindingID, r.ApprovalID, r.TargetRef, r.Actor, r.ErrorMessage,
-		r.DetailJSON); err != nil {
+	if err := assertNoRawSecret(r.RotationID, r.HubRepoID, r.RuleName, r.FindingID, r.ApprovalID, r.TargetRef, r.Actor,
+		r.ErrorMessage, r.DetailJSON); err != nil {
 		return SecurityRotation{}, err
 	}
 	if r.RotationID == "" {
@@ -547,7 +549,7 @@ func (s *sqlStore) UpsertSecurityAudit(ctx context.Context, a SecurityAudit) (Se
 	if err := checkEnum("audit status", a.Status, auditStatuses); err != nil {
 		return SecurityAudit{}, err
 	}
-	if err := assertNoRawSecret(a.HeadSHA, a.BeadID, a.Summary); err != nil {
+	if err := assertNoRawSecret(a.AuditID, a.HubRepoID, a.HeadSHA, a.BeadID, a.Summary); err != nil {
 		return SecurityAudit{}, err
 	}
 	if a.AuditID == "" {
