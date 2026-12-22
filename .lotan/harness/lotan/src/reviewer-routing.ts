@@ -1,13 +1,21 @@
 // Telemetry-independent N-provider cross-family reviewer routing for Pi sessions, plus the
 // google-ai-ultra -> agy fallback subagent swap.
-// On session_start it reads the workspace `.pi/settings.json` `subagents.reviewerBindings`
-// (`{<review-persona>: {<provider>: {model, thinking?}}}`, written by `lotan activate`) and each
-// review persona's rendered agent file, and registers one native Pi runtime agent
+// On session_start it reads `subagents.reviewerBindings`
+// (`{<review-persona>: {<provider>: {model, thinking?}}}`, written by `lotan activate`) from the
+// first of `<cwd>/.pi/settings.json`, `$LOTAN_RENDERED_ROOT/.pi/settings.json` (stealth) and
+// `$PI_CODING_AGENT_DIR/settings.json` (user scope) that carries any, and each review persona's
+// rendered agent file (`<cwd>/.agents/agents`, `<cwd>/.pi/agents`, `$LOTAN_RENDERED_ROOT/.agents/agents`,
+// `$PI_CODING_AGENT_DIR/agents/lotan`), and registers one native Pi runtime agent
 // `shachar-review-<provider>-<persona>` per bound provider through pi-subagents'
-// runtime-agent-register event, carrying that binding's model and thinking. When the workspace (or
-// $LOTAN_REPO) carries `.lotan/scripts/antigravity_delegate/launch.mjs`, it also registers one
-// `lotan-agy-<persona>` external-cli agent per delegable review/build persona that has a rendered
-// `.lotan/agy-agents/agy-<persona>.md` (launch.mjs runs `agy --agent agy-<persona>`).
+// runtime-agent-register event, carrying that binding's model and thinking. The persona sets are
+// the canonical ones plus `add`-mode overlay `review`/`author` personas from
+// `~/.lotan/overlay/overlay.toml` and (unless LOTAN_STEALTH=1) `<cwd>/.agents/overlay/overlay.toml`.
+// When `.lotan/scripts/antigravity_delegate/launch.mjs` is found (cwd, $LOTAN_ASSETS_ROOT,
+// $LOTAN_REPO, ~/.lotan), it also registers one `lotan-agy-<persona>` external-cli agent per
+// delegable persona whose `agy-<persona>.md` agy itself would load from cwd: readable in
+// `~/.gemini/config/plugins/lotan/agents/` or `~/.gemini/config/agents/`, or in a workspace
+// `.agents/agents.json` directory whose realpath stays inside realpath(cwd). launch.mjs runs
+// `agy --agent agy-<persona>` with the binding from `lotan tiers resolve --agy`.
 // On a `subagent` tool_call that targets a review persona, the pane provider is the live session
 // model provider (anthropic-account-N reads as anthropic), else the run journal's spawn provider.
 // Every other bound provider is weighed by its ~/.lotan/usage.json headroom: the available one
@@ -24,10 +32,11 @@
 // external-cli limits: no model/thinking/fast/outputSchema/acceptance/gate/agentContract/
 // toolBudget/fork/skill overrides, no unresolved {task}/{previous}/{outputs.*} placeholders, and
 // workflow/tasks/chain input within 16 KiB. pi-subagents refuses `async: false` on a direct
-// external-cli call but awaits external-cli workflow children, so a blocking single call becomes a
-// one-task `workflow: "parallel"` call. Anything ineligible stays on Pi/Claude.
-import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { join } from "node:path";
+// external-cli call (and refuses `workflow`/`args` in 0.91.0) but awaits external-cli `tasks`
+// children, so a blocking single call becomes a one-task `tasks` call. Anything ineligible stays on Pi/Claude.
+import { accessSync, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import type { HarnessApi, HarnessContext } from "./adapter.ts";
 import { PROVIDER_GOOGLE_AI_ULTRA, readAgyFallback } from "./agy-fallback.ts";
 import type { AgyFallbackView } from "./agy-fallback.ts";
@@ -58,8 +67,16 @@ export const DELEGABLE_BUILD_PERSONAS = [
   "failure-triager",
   "workflow-mechanic",
   "release-mechanic",
+  "architecture-documenter",
+  "ux-designer",
+  "video-producer",
 ] as const;
 const BUILD_SET: ReadonlySet<string> = new Set(DELEGABLE_BUILD_PERSONAS);
+// Personas never delegated, whatever an overlay declares.
+const NON_DELEGABLE: ReadonlySet<string> = new Set(["build-orchestrator", "lotan-research"]);
+const PERSONA_NAME = /^[a-z0-9][a-z0-9-]*$/;
+// Upper bound for overlay.toml and agents.json reads.
+const SMALL_FILE_MAX_BYTES = 64 * 1024;
 
 export const AGY_AGENT_PREFIX = "lotan-agy-";
 export const AGY_TASK_PREFIX = "LOTAN_AGY_TASK_V2:";
@@ -72,8 +89,7 @@ const ASSET_ROOTS = [".lotan", ".shachar"] as const;
 export const PROVIDER_ANTHROPIC = "anthropic";
 const ANTHROPIC_ACCOUNT = /^anthropic-account-\d+$/;
 
-// Rendered persona agent files, newest location first (`.pi/agents` is the legacy slot).
-const PERSONA_DIRS = [join(".agents", "agents"), join(".pi", "agents")] as const;
+const LAUNCH_PATH = join("scripts", "antigravity_delegate", "launch.mjs");
 
 // Journal scan bounds: 64 KiB per line (sources.ts JournalTail), read backward in 1 MiB chunks,
 // never more than 64 MiB from the end.
@@ -95,6 +111,8 @@ export interface ReviewerRoutingDeps {
   readFallback?: (now: number) => Promise<AgyFallbackView>;
   now?: () => number;
   env?: Record<string, string | undefined>;
+  /** The user's home directory (default os.homedir); tests point it at a temp dir. */
+  home?: () => string;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -209,12 +227,158 @@ export function detectPaneProvider(journal: string | undefined, spawn?: string):
 
 type Binding = { model: string; thinking?: string };
 
-/** Review persona -> provider -> binding, in settings order; malformed entries are skipped. */
-function readReviewerBindings(cwd: string): Map<string, Map<string, Binding>> {
+type Env = Record<string, string | undefined>;
+
+/** Pi's user-scope agent dir: an absolute $PI_CODING_AGENT_DIR, else ~/.pi/agent. */
+function piAgentDir(env: Env, home: string): string | undefined {
+  const dir = nonEmpty(env.PI_CODING_AGENT_DIR);
+  if (dir !== undefined && isAbsolute(dir)) return dir;
+  return home === "" ? undefined : join(home, ".pi", "agent");
+}
+
+function defined(paths: (string | undefined)[]): string[] {
+  return paths.filter((p): p is string => p !== undefined);
+}
+
+/** A regular file of at most `max` bytes, read without following a final symlink; undefined otherwise. */
+function readSmallFile(path: string, max = SMALL_FILE_MAX_BYTES): string | undefined {
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > max) return undefined;
+    const buf = Buffer.alloc(st.size);
+    let got = 0;
+    while (got < buf.length) {
+      const n = readSync(fd, buf, got, buf.length - got, got);
+      if (n <= 0) break;
+      got += n;
+    }
+    return buf.subarray(0, got).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/** Overlay personas by role. */
+export interface OverlayPersonaRoles {
+  review: Set<string>;
+  author: Set<string>;
+}
+
+function tomlString(value: string): string | undefined {
+  const m = /^(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$/.exec(value);
+  if (m === null) return undefined;
+  if (m[2] !== undefined) return m[2];
+  try {
+    const parsed: unknown = JSON.parse(`"${m[1]}"`);
+    return typeof parsed === "string" ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Net `[`/`]` depth of a TOML value fragment, ignoring brackets inside strings. */
+function bracketDepth(value: string): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i]!;
+    if (quote !== null) {
+      if (c === "\\" && quote === '"') i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "#") break;
+    else if (c === "[") depth++;
+    else if (c === "]") depth--;
+  }
+  return depth;
+}
+
+/**
+ * Collects `add`-mode `[personas.<name>]` tables of an overlay.toml into `out` by role. Only the
+ * `mode` and `role` string keys are read; anything this reader cannot follow is skipped.
+ */
+function parseOverlayPersonas(text: string, out: OverlayPersonaRoles): void {
+  let name: string | undefined;
+  let mode: string | undefined = "add";
+  let role: string | undefined;
+  const flush = () => {
+    if (name === undefined || mode !== "add" || !PERSONA_NAME.test(name) || NON_DELEGABLE.has(name)) return;
+    if (role === "review") out.review.add(name);
+    else if (role === "author") out.author.add(name);
+  };
+  let multiline: string | null = null;
+  let arrayDepth = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    if (multiline !== null) {
+      if (raw.includes(multiline)) multiline = null;
+      continue;
+    }
+    if (arrayDepth > 0) {
+      arrayDepth += bracketDepth(raw);
+      continue;
+    }
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    if (line.startsWith("[")) {
+      flush();
+      mode = "add";
+      role = undefined;
+      const header = /^\[\s*personas\s*\.\s*(?:"([^"\\]*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*\]\s*(?:#.*)?$/.exec(line);
+      name = header === null ? undefined : (header[1] ?? header[2] ?? header[3]);
+      continue;
+    }
+    const kv = /^("[^"]*"|'[^']*'|[A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(line);
+    if (kv === null) continue;
+    const value = kv[2]!;
+    const delim = value.startsWith('"""') ? '"""' : value.startsWith("'''") ? "'''" : null;
+    if (delim !== null) {
+      if (!value.slice(3).includes(delim)) multiline = delim;
+      continue;
+    }
+    if (value.startsWith("[")) {
+      arrayDepth = Math.max(0, bracketDepth(value));
+      continue;
+    }
+    const key = kv[1]!.replace(/^["']|["']$/g, "");
+    if (key === "mode") mode = tomlString(value);
+    else if (key === "role") role = tomlString(value);
+  }
+  flush();
+}
+
+/**
+ * `add`-mode overlay review/author personas from the user-global ~/.lotan/overlay/overlay.toml and,
+ * unless LOTAN_STEALTH=1, the checkout's `<cwd>/.agents/overlay/overlay.toml`.
+ */
+export function readOverlayPersonaRoles(cwd: string, env: Env, home: string): OverlayPersonaRoles {
+  const out: OverlayPersonaRoles = { review: new Set(), author: new Set() };
+  const files = defined([
+    home === "" ? undefined : join(home, ".lotan", "overlay", "overlay.toml"),
+    env.LOTAN_STEALTH === "1" ? undefined : join(cwd, ".agents", "overlay", "overlay.toml"),
+  ]);
+  for (const file of files) {
+    const text = readSmallFile(file);
+    if (text !== undefined) parseOverlayPersonas(text, out);
+  }
+  return out;
+}
+
+/** Review persona -> provider -> binding from one settings file; malformed entries are skipped. */
+function parseReviewerBindings(path: string, reviewSet: ReadonlySet<string>): Map<string, Map<string, Binding>> {
   const out = new Map<string, Map<string, Binding>>();
   let doc: unknown;
   try {
-    doc = JSON.parse(readFileSync(join(cwd, ".pi", "settings.json"), "utf8"));
+    doc = JSON.parse(readFileSync(path, "utf8"));
   } catch {
     return out;
   }
@@ -222,7 +386,7 @@ function readReviewerBindings(cwd: string): Map<string, Map<string, Binding>> {
   const bindings = subagents && isPlainObject(subagents.reviewerBindings) ? subagents.reviewerBindings : undefined;
   if (bindings === undefined) return out;
   for (const [persona, byProvider] of Object.entries(bindings)) {
-    if (!REVIEW_SET.has(persona) || !isPlainObject(byProvider)) continue;
+    if (!reviewSet.has(persona) || !isPlainObject(byProvider)) continue;
     const providers = new Map<string, Binding>();
     for (const [provider, entry] of Object.entries(byProvider)) {
       if (nonEmpty(provider) === undefined || !isPlainObject(entry)) continue;
@@ -234,6 +398,24 @@ function readReviewerBindings(cwd: string): Map<string, Map<string, Binding>> {
     if (providers.size > 0) out.set(persona, providers);
   }
   return out;
+}
+
+/**
+ * Reviewer bindings from the first of the workspace, stealth rendered root and user-scope Pi
+ * settings that carries any valid binding for a persona in `reviewSet`.
+ */
+function readReviewerBindings(cwd: string, env: Env, home: string, reviewSet: ReadonlySet<string>): Map<string, Map<string, Binding>> {
+  const rendered = nonEmpty(env.LOTAN_RENDERED_ROOT);
+  const user = piAgentDir(env, home);
+  for (const path of defined([
+    join(cwd, ".pi", "settings.json"),
+    rendered === undefined ? undefined : join(rendered, ".pi", "settings.json"),
+    user === undefined ? undefined : join(user, "settings.json"),
+  ])) {
+    const out = parseReviewerBindings(path, reviewSet);
+    if (out.size > 0) return out;
+  }
+  return new Map();
 }
 
 function frontmatterValue(raw: string): string {
@@ -254,12 +436,23 @@ function list(v: string): string[] {
   return v.split(",").map((s) => s.trim()).filter((s) => s !== "");
 }
 
-/** The runtime definition (minus model and thinking) taken from a rendered persona agent file. */
-function readPersonaDefinition(cwd: string, persona: string): Record<string, unknown> | undefined {
-  for (const dir of PERSONA_DIRS) {
+/**
+ * The runtime definition (minus model and thinking) taken from the first rendered persona agent
+ * file: workspace `.agents/agents` (then legacy `.pi/agents`), stealth rendered root, user scope.
+ */
+function readPersonaDefinition(cwd: string, persona: string, env: Env, home: string): Record<string, unknown> | undefined {
+  const rendered = nonEmpty(env.LOTAN_RENDERED_ROOT);
+  const user = piAgentDir(env, home);
+  const dirs = defined([
+    join(cwd, ".agents", "agents"),
+    join(cwd, ".pi", "agents"),
+    rendered === undefined ? undefined : join(rendered, ".agents", "agents"),
+    user === undefined ? undefined : join(user, "agents", "lotan"),
+  ]);
+  for (const dir of dirs) {
     let text: string;
     try {
-      text = readFileSync(join(cwd, dir, `${persona}.md`), "utf8");
+      text = readFileSync(join(dir, `${persona}.md`), "utf8");
     } catch {
       continue;
     }
@@ -431,18 +624,84 @@ function isRegularFile(path: string): boolean {
   }
 }
 
-/** launch.mjs and the persona -> agy agent file map, from the workspace or $LOTAN_REPO. */
-function findDelegationAssets(cwd: string, env: Record<string, string | undefined>): { launchPath: string; personas: string[] } | undefined {
-  const roots = [cwd, nonEmpty(env.LOTAN_REPO)].filter((r): r is string => r !== undefined);
-  for (const root of roots) {
-    for (const dot of ASSET_ROOTS) {
-      const launchPath = join(root, dot, "scripts", "antigravity_delegate", "launch.mjs");
-      if (!isRegularFile(launchPath)) continue;
-      const personas = [...REVIEW_PERSONAS, ...DELEGABLE_BUILD_PERSONAS].filter((p) => isRegularFile(join(root, dot, "agy-agents", `agy-${p}.md`)));
-      return { launchPath, personas };
+/** The delegation bridge: workspace, stealth assets root, primary checkout ($LOTAN_REPO), then ~/.lotan. */
+function findLaunchPath(cwd: string, env: Env, home: string): string | undefined {
+  const assets = nonEmpty(env.LOTAN_ASSETS_ROOT);
+  const repo = nonEmpty(env.LOTAN_REPO);
+  const candidates = defined([
+    ...ASSET_ROOTS.map((dot) => join(cwd, dot, LAUNCH_PATH)),
+    assets === undefined ? undefined : join(assets, ".lotan", LAUNCH_PATH),
+    ...(repo === undefined ? [] : ASSET_ROOTS.map((dot) => join(repo, dot, LAUNCH_PATH))),
+    home === "" ? undefined : join(home, ".lotan", LAUNCH_PATH),
+  ]);
+  return candidates.find(isRegularFile);
+}
+
+function isReadableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, fsConstants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isWithin(root: string, path: string): boolean {
+  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+/**
+ * The workspace agy agent directories `<cwd>/.agents/agents.json` lists, as realpaths strictly
+ * inside realpath(cwd) (agy's own workspace containment check); escaping or unreadable entries drop.
+ */
+function workspaceAgyDirs(cwd: string): { realCwd: string; dirs: string[] } | undefined {
+  const text = readSmallFile(join(cwd, ".agents", "agents.json"));
+  if (text === undefined) return undefined;
+  let doc: unknown;
+  let realCwd: string;
+  try {
+    doc = JSON.parse(text);
+    realCwd = realpathSync(cwd);
+  } catch {
+    return undefined;
+  }
+  const entries = isPlainObject(doc) && Array.isArray(doc.entries) ? doc.entries : [];
+  const dirs: string[] = [];
+  for (const entry of entries) {
+    const rel = isPlainObject(entry) ? nonEmpty(entry.path) : undefined;
+    if (rel === undefined) continue;
+    try {
+      const realDir = realpathSync(resolve(cwd, rel));
+      if (isWithin(realCwd, realDir) && statSync(realDir).isDirectory()) dirs.push(realDir);
+    } catch {
+      // missing or unreadable entry
     }
   }
-  return undefined;
+  return { realCwd, dirs };
+}
+
+/**
+ * The `candidates` whose `agy-<persona>.md` agy would load from `cwd`: the user-scope Gemini plugin
+ * and agent dirs, then workspace `.agents/agents.json` directories (file realpath inside the
+ * workspace too). Fail closed: anything unreadable counts as absent.
+ */
+export function discoverAgyPersonas(cwd: string, candidates: readonly string[], home: string): string[] {
+  const homeDirs = home === "" ? [] : [join(home, ".gemini", "config", "plugins", "lotan", "agents"), join(home, ".gemini", "config", "agents")];
+  const workspace = workspaceAgyDirs(cwd);
+  return candidates.filter((p) => {
+    const file = `agy-${p}.md`;
+    if (homeDirs.some((dir) => isReadableFile(join(dir, file)))) return true;
+    if (workspace === undefined) return false;
+    return workspace.dirs.some((dir) => {
+      try {
+        const real = realpathSync(join(dir, file));
+        return isWithin(workspace.realCwd, real) && isReadableFile(real);
+      } catch {
+        return false;
+      }
+    });
+  });
 }
 
 function resolveTraceparent(env: Record<string, string | undefined>): { bound: boolean; traceparent: string } {
@@ -461,6 +720,15 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
   const readFallback = deps.readFallback ?? ((now: number) => readAgyFallback(now));
   const now = deps.now ?? Date.now;
   const env = deps.env ?? process.env;
+  const homeFn = deps.home ?? homedir;
+  const home = (): string => {
+    try {
+      const h = homeFn();
+      return typeof h === "string" && isAbsolute(h) ? h : "";
+    } catch {
+      return "";
+    }
+  };
   // Snapshot at extension load so a sibling in-process child overwriting PI_SUBAGENT_EXTENSION_BINDINGS cannot leak.
   const initialTrace = resolveTraceparent(env);
   const spawnToken = nonEmpty(env.LOTAN_SPAWN);
@@ -473,6 +741,9 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
   // The pane's journaled spawn; re-read until found while a spawn token is set.
   let route: PaneRoute | undefined;
   let routeResolved = false;
+  // This session's review and build personas: canonical plus add-mode overlay personas.
+  let reviewSet: ReadonlySet<string> = REVIEW_SET;
+  let buildSet: ReadonlySet<string> = BUILD_SET;
 
   function journalRoute(): PaneRoute | undefined {
     if (!routeResolved) {
@@ -505,6 +776,8 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     agyAgents.clear();
     route = undefined;
     routeResolved = false;
+    reviewSet = REVIEW_SET;
+    buildSet = BUILD_SET;
     for (const registration of active) {
       try {
         registration.dispose();
@@ -514,9 +787,12 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     }
   }
 
-  function registerAgyAgents(cwd: string, ctx: HarnessContext): void {
-    const assets = findDelegationAssets(cwd, env);
-    if (assets === undefined) return;
+  function registerAgyAgents(cwd: string, ctx: HarnessContext, homeDir: string): void {
+    const launchPath = findLaunchPath(cwd, env, homeDir);
+    if (launchPath === undefined) return;
+    const candidates = [...reviewSet, ...buildSet].filter((p) => !NON_DELEGABLE.has(p));
+    const personas = discoverAgyPersonas(cwd, candidates, homeDir);
+    if (personas.length === 0) return;
     let sessionId = "";
     try {
       const id = ctx.sessionManager?.getSessionId?.();
@@ -525,12 +801,12 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
       sessionId = "";
     }
     const traceparent = initialTrace.bound || initialTrace.traceparent !== "" ? initialTrace.traceparent : resolveTraceparent(env).traceparent;
-    for (const persona of assets.personas) {
+    for (const persona of personas) {
       const name = `${AGY_AGENT_PREFIX}${persona}`;
       const ok = register(name, {
         description: `Antigravity CLI delegation for ${persona}`,
         systemPrompt: "Follow the task using the selected Antigravity agent.",
-        runner: { type: "external-cli", command: process.execPath, args: [assets.launchPath, persona, sessionId, traceparent], promptDelivery: "stdin" },
+        runner: { type: "external-cli", command: process.execPath, args: [launchPath, persona, sessionId, traceparent], promptDelivery: "stdin" },
         defaultAsync: true,
       });
       if (ok) agyAgents.set(persona, name);
@@ -541,15 +817,20 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
     dispose();
     const cwd = typeof ctx?.cwd === "string" && ctx.cwd.trim() !== "" ? ctx.cwd : undefined;
     if (cwd === undefined || typeof pi.events?.emit !== "function") return;
-    for (const [persona, providers] of readReviewerBindings(cwd)) {
-      const base = readPersonaDefinition(cwd, persona);
+    const homeDir = home();
+    const overlay = readOverlayPersonaRoles(cwd, env, homeDir);
+    // An overlay persona never changes a canonical persona's role.
+    reviewSet = new Set([...REVIEW_SET, ...[...overlay.review].filter((p) => !BUILD_SET.has(p))]);
+    buildSet = new Set([...BUILD_SET, ...[...overlay.author].filter((p) => !reviewSet.has(p))]);
+    for (const [persona, providers] of readReviewerBindings(cwd, env, homeDir, reviewSet)) {
+      const base = readPersonaDefinition(cwd, persona, env, homeDir);
       if (base === undefined) continue;
       const registered = [...providers].filter(([provider, binding]) =>
         register(reviewAgentName(provider, persona), { ...base, model: binding.model, ...(binding.thinking === undefined ? {} : { thinking: binding.thinking }) }),
       );
       if (registered.length > 0) routable.set(persona, registered.map(([provider]) => provider));
     }
-    registerAgyAgents(cwd, ctx);
+    registerAgyAgents(cwd, ctx, homeDir);
   });
 
   /** The healthiest available non-self native reviewer, else the pane's own provider. */
@@ -586,12 +867,12 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
       const task = t.item.task;
       if (typeof task !== "string" || task.trim() === "") return false;
       if (t.structured && (PLACEHOLDER_PATTERN.test(task) || hasIncompatibleOverride(t.item, false))) return false;
-      return !(blockingSingle && Object.hasOwn(input, "args"));
+      return !(blockingSingle && Object.hasOwn(input, "tasks"));
     };
 
     const decide = (t: RewriteTarget, allowAgy: boolean): Decision => {
       const useAgy = allowAgy && agyEligible(t);
-      if (BUILD_SET.has(t.persona)) return self === PROVIDER_GOOGLE_AI_ULTRA && useAgy ? { kind: "agy" } : undefined;
+      if (buildSet.has(t.persona)) return self === PROVIDER_GOOGLE_AI_ULTRA && useAgy ? { kind: "agy" } : undefined;
       const providers = routable.get(t.persona) ?? [];
       const order = providers.includes(PROVIDER_GOOGLE_AI_ULTRA) ? providers : [...providers, PROVIDER_GOOGLE_AI_ULTRA];
       let chosen: string | undefined;
@@ -635,8 +916,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
         }
       }
       if (blockingAgy) {
-        input.workflow = "parallel";
-        input.args = { tasks: [{ agent: input.agent, task: input.task }] };
+        input.tasks = [{ agent: input.agent, task: input.task }];
         delete input.agent;
         delete input.task;
       }
