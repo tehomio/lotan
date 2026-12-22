@@ -461,6 +461,7 @@ func withoutAgy(t testing.TB, e *Env) {
 
 func TestITThrAgyFallbackLatch(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=agy-fallback-worktree-resolution
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-THR-02",
 		Boundary: "throttle",
@@ -835,6 +836,7 @@ func containsRun(argv, run []string) bool {
 
 func TestITThrTierLadderOrchestratorFloor(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=agy-fallback-worktree-resolution
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-THR-03",
 		Boundary: "throttle",
