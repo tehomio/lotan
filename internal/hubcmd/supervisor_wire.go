@@ -458,7 +458,13 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		flows = append(flows, &supervisorflows.RenovateFlow{
 			StateStore: &hubsupervisor.HubRenovateStateStore{Store: deps.Store},
 			Beads:      &hubsupervisor.DoltFixBeads{Repos: deps.Store, Trackers: fixBeadTrackerOpener(deps.Trackers)},
-			Targets:    targets.Targets,
+			Approvals: &hubsupervisor.HubRenovateApprovals{
+				Store: deps.Store,
+				OnChange: func(hubRepoID string) {
+					deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+				},
+			},
+			Targets: targets.Targets,
 		})
 	}
 	var deployRunner *hubsupervisor.DeployRunner

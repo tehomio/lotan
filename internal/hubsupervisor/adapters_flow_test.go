@@ -496,6 +496,70 @@ func TestRenovateAdaptersStateFixBeadsAndTargets(t *testing.T) {
 	if !slices.Equal(list[0].Guardrails.NeverUnattended, []string{"secrets", "prod-db"}) {
 		t.Fatalf("guardrails = %v", list[0].Guardrails.NeverUnattended)
 	}
+
+	// HubRenovateApprovals: EnsureCard creates once, never reopens decided
+	// cards, and WithdrawStale withdraws only unkept pending cards.
+	var changes []string
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	approvals := &hubsupervisor.HubRenovateApprovals{
+		Store:    st,
+		OnChange: func(repo string) { changes = append(changes, repo) },
+		Now:      func() time.Time { return now },
+	}
+	card1 := supervisorflows.RenovateApprovalCard{
+		ID:        supervisorflows.RenovateMergeCardID(repoID, 7, "sha1"),
+		Repo:      repoID,
+		TargetRef: "#7",
+		Summary:   "Merge Renovate PR #7",
+		Details: supervisorflows.RenovateApprovalDetails{
+			Repo: repoID, PRNumber: 7, HeadSHA: "sha1", MergeMethod: "squash",
+			Gate: supervisorflows.RenovateWakeGuardrail, Reason: "secrets path",
+		},
+	}
+	card2 := supervisorflows.RenovateApprovalCard{
+		ID:        supervisorflows.RenovateMergeCardID(repoID, 8, "sha2"),
+		Repo:      repoID,
+		TargetRef: "#8",
+		Summary:   "Merge Renovate PR #8",
+		Details: supervisorflows.RenovateApprovalDetails{
+			Repo: repoID, PRNumber: 8, HeadSHA: "sha2", MergeMethod: "squash",
+			Gate: supervisorflows.RenovateWakeMajorApproval, Reason: "major",
+		},
+	}
+	if err := approvals.EnsureCard(ctx, card1); err != nil {
+		t.Fatalf("EnsureCard(card1) = %v", err)
+	}
+	if err := approvals.EnsureCard(ctx, card1); err != nil {
+		t.Fatalf("EnsureCard(card1 duplicate) = %v", err)
+	}
+	if len(changes) != 1 {
+		t.Fatalf("OnChange calls after duplicate EnsureCard = %d, want 1", len(changes))
+	}
+	// Reject card1; a subsequent EnsureCard for the same SHA must not reopen it.
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: card1.ID, Status: hubstore.ApprovalRejected, DecidedBy: "op", Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := approvals.EnsureCard(ctx, card1); err != nil {
+		t.Fatalf("EnsureCard(rejected card1) = %v", err)
+	}
+	if got, err := st.GetApproval(ctx, card1.ID); err != nil || got.Status != hubstore.ApprovalRejected {
+		t.Fatalf("card1 after EnsureCard = %+v, %v; want rejected preserved", got, err)
+	}
+	// Create card2, then withdraw stale with empty keepIDs: card2 becomes withdrawn.
+	if err := approvals.EnsureCard(ctx, card2); err != nil {
+		t.Fatalf("EnsureCard(card2) = %v", err)
+	}
+	if err := approvals.WithdrawStale(ctx, repoID, map[string]bool{}); err != nil {
+		t.Fatalf("WithdrawStale = %v", err)
+	}
+	if got, err := st.GetApproval(ctx, card2.ID); err != nil || got.Status != hubstore.ApprovalWithdrawn {
+		t.Fatalf("card2 after WithdrawStale = %+v, %v; want withdrawn", got, err)
+	}
+	if len(changes) != 3 {
+		t.Fatalf("OnChange calls = %d, want 3 (create card1, create card2, withdraw card2)", len(changes))
+	}
 }
 
 func TestDeployAdapterSourceBlastRadiusHeadCommitAndAttestation(t *testing.T) {

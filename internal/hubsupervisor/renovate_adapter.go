@@ -2,6 +2,7 @@ package hubsupervisor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -217,4 +218,109 @@ func (t *ServerRenovateTargets) Targets(ctx context.Context) ([]supervisorflows.
 		})
 	}
 	return out, nil
+}
+
+// HubRenovateApprovals implements supervisorflows.RenovateApprovals over
+// hub_approvals, publishing ChangeApprovals SSE updates on create and
+// withdraw.
+type HubRenovateApprovals struct {
+	Store ApprovalStore
+	// OnChange, when set, is called after a renovate-merge approval card is
+	// created or withdrawn (the Hub's SSE ChangeApprovals update).
+	OnChange func(hubRepoID string)
+	// Actor is decided_by when withdrawing stale cards; "" is DefaultActor.
+	Actor string
+	// Now stamps created_at and resolved_at; nil is time.Now.
+	Now func() time.Time
+}
+
+var _ supervisorflows.RenovateApprovals = (*HubRenovateApprovals)(nil)
+
+func (a *HubRenovateApprovals) actor() string {
+	if a.Actor != "" {
+		return a.Actor
+	}
+	return DefaultActor
+}
+
+func (a *HubRenovateApprovals) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+func (a *HubRenovateApprovals) notify(hubRepoID string) {
+	if a.OnChange != nil && hubRepoID != "" {
+		a.OnChange(hubRepoID)
+	}
+}
+
+// EnsureCard implements supervisorflows.RenovateApprovals: inserts a pending
+// renovate-merge card under its deterministic ApprovalID, treating
+// ErrApprovalExists as a no-op so decided cards are never reopened for the
+// same head SHA.
+func (a *HubRenovateApprovals) EnsureCard(ctx context.Context, card supervisorflows.RenovateApprovalCard) error {
+	if a.Store == nil {
+		return errors.New("renovate approvals: hub store is not configured")
+	}
+	details, err := json.Marshal(card.Details)
+	if err != nil {
+		return fmt.Errorf("renovate approvals: marshaling details: %w", err)
+	}
+	_, err = a.Store.PutApproval(ctx, hubstore.Approval{
+		ApprovalID:  card.ID,
+		HubRepoID:   card.Repo,
+		Kind:        supervisorflows.RenovateMergeApprovalKind,
+		TargetRef:   card.TargetRef,
+		Summary:     card.Summary,
+		DetailsJSON: string(details),
+		CreatedAt:   a.now(),
+	})
+	if errors.Is(err, hubstore.ErrApprovalExists) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	a.notify(card.Repo)
+	return nil
+}
+
+// WithdrawStale implements supervisorflows.RenovateApprovals: withdraws any
+// pending renovate-merge cards for repo whose ApprovalID is not in keepIDs.
+func (a *HubRenovateApprovals) WithdrawStale(ctx context.Context, repo string, keepIDs map[string]bool) error {
+	if a.Store == nil {
+		return errors.New("renovate approvals: hub store is not configured")
+	}
+	pending, err := a.Store.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: repo,
+		Kind:      supervisorflows.RenovateMergeApprovalKind,
+		Status:    hubstore.ApprovalPending,
+	})
+	if err != nil {
+		return err
+	}
+	var (
+		changed bool
+		errs    []error
+	)
+	for _, row := range pending {
+		if keepIDs[row.ApprovalID] {
+			continue
+		}
+		err := a.Store.WithdrawApproval(ctx, row.ApprovalID, a.actor(), "PR closed, merged, or updated to a new head SHA", a.now())
+		if errors.Is(err, hubstore.ErrApprovalNotPending) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		changed = true
+	}
+	if changed {
+		a.notify(repo)
+	}
+	return errors.Join(errs...)
 }

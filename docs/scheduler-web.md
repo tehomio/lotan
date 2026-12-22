@@ -612,9 +612,20 @@ are admin-only, and a supervisor gets `403` there.
 - `GET /api/v1/approvals?hub_repo_id=&status=&kind=`, and *human*
   `POST /api/v1/approvals/{approvalId}/decide` (`{"decision":"approve"|
   "reject","note"?}`). The first decision wins, and a later one is `409`.
-  Approving a release-train card opens the window. A decision also wakes the
-  connected supervisors that may see the repository with a
-  `SupervisorWake{kind: "approval-decided"}`.
+  Approving a `release-train` card opens the window. When `RenovateFlow` blocks
+  a PR on `renovate-guardrail` (using narrowed secrets path matching — exact
+  `secret`/`secrets` path segments or secret-material basenames `*secret*`,
+  `*.sops.*`, `*.sops`, `*.pem`, `*.key`, shared with `DeployFlow`) or a green
+  PR on `renovate-major-approval`, it opens a deterministic `renovate-merge`
+  card pinned to repo, PR number, `head_sha`, and `merge_method`, and withdraws
+  pending cards whose PR closed, merged, or moved to a new head SHA. Approving
+  a `renovate-merge` card checks forge availability, card payload match,
+  matching `head_sha`, merge readiness, and `release_hold` before resolving the
+  card (leaving it `pending` and retryable on `409`), then resolves the card,
+  merges the PR server-side pinned to `head_sha` and `merge_method`, and audits
+  both `approval.decide` and `pr.merge`; rejecting skips merge execution. A
+  decision also wakes the connected supervisors that may see the repository
+  with a `SupervisorWake{kind: "approval-decided"}`.
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).

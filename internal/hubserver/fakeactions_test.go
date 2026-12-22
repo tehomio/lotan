@@ -149,6 +149,7 @@ type fakePullRequests struct {
 	mu        sync.Mutex
 	open      []supervisorforge.PRSummary
 	merged    []hubcloseout.MergeRequest
+	mergeErr  error
 	updated   []fakeUpdateBranchCall
 	updateErr error
 }
@@ -193,8 +194,28 @@ func (f *fakePullRequests) MergePR(_ context.Context, _ hubstore.Repo, req hubcl
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.mergeErr != nil {
+		return f.mergeErr
+	}
 	f.merged = append(f.merged, req)
 	return nil
+}
+
+func (f *fakePullRequests) setMergeErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mergeErr = err
+}
+
+func (f *fakePullRequests) updatePR(number int, fn func(*supervisorforge.PRSummary)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.open {
+		if f.open[i].Number == number {
+			fn(&f.open[i])
+			return
+		}
+	}
 }
 
 func (f *fakePullRequests) merges() []hubcloseout.MergeRequest {

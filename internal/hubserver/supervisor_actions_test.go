@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,11 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -661,5 +664,214 @@ func TestActionRoutesWithoutTheirBackendAreUnavailable(t *testing.T) {
 		if code, _ := fetch(t, bare+p); code != http.StatusServiceUnavailable {
 			t.Errorf("GET %s without a store = %d, want 503", p, code)
 		}
+	}
+}
+
+func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+
+	putCard := func(id, repo, target string, details any) {
+		t.Helper()
+		raw, err := json.Marshal(details)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID: id, HubRepoID: repo, Kind: supervisorflows.RenovateMergeApprovalKind,
+			TargetRef: target, Summary: "Merge Renovate " + target, DetailsJSON: string(raw), CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Without a forge, approving a renovate-merge card answers 503 and leaves
+	// the card pending.
+	putCard("ren-no-forge", actionRepo, "#42", supervisorflows.RenovateApprovalDetails{
+		Repo: actionRepo, PRNumber: 42, HeadSHA: "sha42", MergeMethod: "squash",
+		Gate: supervisorflows.RenovateWakeGuardrail, Reason: "secrets path",
+	})
+	_, noForgeBase := startServer(t, Options{AuthToken: testToken, Store: st})
+	if code, body := apiJSON(t, http.MethodPost, noForgeBase+"/api/v1/approvals/ren-no-forge/decide", testToken, `{"decision":"approve"}`); code != http.StatusServiceUnavailable || body["error"] != "unavailable" {
+		t.Fatalf("approve without forge = %d %v, want 503 unavailable", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-no-forge"); err != nil || a.Status != hubstore.ApprovalPending {
+		t.Fatalf("card after 503 = %+v, %v; want pending", a, err)
+	}
+
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{
+			Number: 42, Title: "chore(deps): update foo to 2.0.0", HeadRef: "renovate/foo",
+			HeadSHA: "sha42", Author: "renovate[bot]",
+			ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+		},
+		{
+			Number: 43, Title: "chore(deps): update bar to 3.0.0", HeadRef: "renovate/bar",
+			HeadSHA: "sha43", Author: "renovate[bot]",
+			ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+		},
+		{
+			Number: 44, Title: "chore(deps): update baz to 4.0.0", HeadRef: "renovate/baz",
+			HeadSHA: "sha44", Author: "renovate[bot]",
+			ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+		},
+		{
+			Number: 45, Title: "chore(deps): update qux to 5.0.0", HeadRef: "renovate/qux",
+			HeadSHA: "sha45", Author: "renovate[bot]",
+			ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+		},
+	}}
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs})
+
+	// Mismatched details payload -> 409 approval-mismatch, card stays pending.
+	putCard("ren-bad", actionRepo, "#42", supervisorflows.RenovateApprovalDetails{
+		Repo: "org/other", PRNumber: 42, HeadSHA: "sha42", MergeMethod: "squash",
+		Gate: supervisorflows.RenovateWakeGuardrail, Reason: "secrets path",
+	})
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-bad/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "approval-mismatch" {
+		t.Fatalf("approve mismatched card = %d %v, want 409 approval-mismatch", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-bad"); err != nil || a.Status != hubstore.ApprovalPending {
+		t.Fatalf("mismatched card status = %+v, %v; want pending", a, err)
+	}
+
+	// Approve while PR #42 checks are still pending -> 409 ci-pending, card stays pending.
+	putCard("ren-42", actionRepo, "#42", supervisorflows.RenovateApprovalDetails{
+		Repo: actionRepo, PRNumber: 42, HeadSHA: "sha42", MergeMethod: "rebase",
+		Gate: supervisorflows.RenovateWakeMajorApproval, Reason: "major",
+	})
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-42/decide", testToken, `{"decision":"approve","note":"try now"}`); code != http.StatusConflict || body["error"] != "ci-pending" {
+		t.Fatalf("approve while ci-pending = %d %v, want 409 ci-pending", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-42"); err != nil || a.Status != hubstore.ApprovalPending {
+		t.Fatalf("card after ci-pending = %+v, %v; want pending (retryable)", a, err)
+	}
+	if len(prs.merges()) != 0 {
+		t.Fatalf("merges after ci-pending = %+v, want none", prs.merges())
+	}
+
+	// PR not open -> 404 pr-not-found, card stays pending.
+	putCard("ren-missing", actionRepo, "#99", supervisorflows.RenovateApprovalDetails{
+		Repo: actionRepo, PRNumber: 99, HeadSHA: "sha99", MergeMethod: "squash",
+		Gate: supervisorflows.RenovateWakeGuardrail, Reason: "secrets path",
+	})
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-missing/decide", testToken, `{"decision":"approve"}`); code != http.StatusNotFound || body["error"] != "pr-not-found" {
+		t.Fatalf("approve missing PR = %d %v, want 404 pr-not-found", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-missing"); err != nil || a.Status != hubstore.ApprovalPending {
+		t.Fatalf("card after pr-not-found = %+v, %v; want pending", a, err)
+	}
+
+	// Head moved -> 409 head-moved, card stays pending.
+	prs.updatePR(42, func(pr *supervisorforge.PRSummary) {
+		pr.ChecksState = "SUCCESS"
+		pr.HeadSHA = "sha42-new"
+	})
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-42/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "head-moved" {
+		t.Fatalf("approve after head moved = %d %v, want 409 head-moved", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-42"); err != nil || a.Status != hubstore.ApprovalPending {
+		t.Fatalf("card after head-moved = %+v, %v; want pending", a, err)
+	}
+
+	// Release hold active -> 409 release-train-blocked, card stays pending.
+	prs.updatePR(42, func(pr *supervisorforge.PRSummary) {
+		pr.HeadSHA = "sha42"
+	})
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":true,"reason":"freeze"}`); code != http.StatusOK {
+		t.Fatalf("set releaseHold = %d, want 200", code)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-42/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "release-train-blocked" {
+		t.Fatalf("approve under release_hold = %d %v, want 409 release-train-blocked", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-42"); err != nil || a.Status != hubstore.ApprovalPending {
+		t.Fatalf("card after release_hold = %+v, %v; want pending", a, err)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":false}`); code != http.StatusOK {
+		t.Fatalf("clear releaseHold = %d, want 200", code)
+	}
+
+	// Once green and unheld, approving the same card succeeds and merges PR #42
+	// pinned to sha42 and rebase method.
+	events, cancel := srv.Registry().Subscribe()
+	defer cancel()
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-42/decide", testToken, `{"decision":"approve","note":"ship it"}`); code != http.StatusOK || body["status"] != hubstore.ApprovalApproved {
+		t.Fatalf("approve once green = %d %v, want 200 approved", code, body)
+	}
+	gotMerges := prs.merges()
+	if len(gotMerges) != 1 || gotMerges[0].Number != 42 || gotMerges[0].HeadSHA != "sha42" || gotMerges[0].Method != supervisorforge.MergeRebase || !gotMerges[0].HumanOverride {
+		t.Fatalf("merges = %+v, want #42 at sha42 rebase with HumanOverride", gotMerges)
+	}
+	// Expect both ChangeApprovals and ChangeReleaseTrain SSE events.
+	seen := map[ChangeKind]bool{}
+	for range 2 {
+		select {
+		case ev := <-events:
+			seen[ev.Kind] = true
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for SSE events; saw %v", seen)
+		}
+	}
+	if !seen[ChangeApprovals] || !seen[ChangeReleaseTrain] {
+		t.Fatalf("SSE events = %v, want ChangeApprovals and ChangeReleaseTrain", seen)
+	}
+
+	// Second approve on already-approved card -> 409 already-decided, no second merge.
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-42/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "already-decided" {
+		t.Fatalf("second approve = %d %v, want 409 already-decided", code, body)
+	}
+	if len(prs.merges()) != 1 {
+		t.Fatalf("merges after second approve = %+v, want still 1", prs.merges())
+	}
+
+	// Reject skips pre-checks (even while PR #43 is ci-pending) and never merges.
+	putCard("ren-43", actionRepo, "#43", supervisorflows.RenovateApprovalDetails{
+		Repo: actionRepo, PRNumber: 43, HeadSHA: "sha43", MergeMethod: "squash",
+		Gate: supervisorflows.RenovateWakeGuardrail, Reason: "secrets path",
+	})
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-43/decide", testToken, `{"decision":"reject","note":"nope"}`); code != http.StatusOK || body["status"] != hubstore.ApprovalRejected {
+		t.Fatalf("reject card = %d %v, want 200 rejected", code, body)
+	}
+	if len(prs.merges()) != 1 {
+		t.Fatalf("merges after reject = %+v, want still 1", prs.merges())
+	}
+
+	// MergePR failure after ResolveApproval: generic forge error -> 502 forge-error,
+	// ErrMergeBlocked -> 409 release-train-blocked; card stays approved in both cases.
+	putCard("ren-44", actionRepo, "#44", supervisorflows.RenovateApprovalDetails{
+		Repo: actionRepo, PRNumber: 44, HeadSHA: "sha44", MergeMethod: "squash",
+		Gate: supervisorflows.RenovateWakeMajorApproval, Reason: "major",
+	})
+	prs.setMergeErr(errors.New("github 500"))
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-44/decide", testToken, `{"decision":"approve"}`); code != http.StatusBadGateway || body["error"] != "forge-error" {
+		t.Fatalf("approve with forge MergePR error = %d %v, want 502 forge-error", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-44"); err != nil || a.Status != hubstore.ApprovalApproved {
+		t.Fatalf("card after forge MergePR error = %+v, %v; want approved", a, err)
+	}
+
+	putCard("ren-45", actionRepo, "#45", supervisorflows.RenovateApprovalDetails{
+		Repo: actionRepo, PRNumber: 45, HeadSHA: "sha45", MergeMethod: "squash",
+		Gate: supervisorflows.RenovateWakeMajorApproval, Reason: "major",
+	})
+	prs.setMergeErr(fmt.Errorf("%w: blocked by branch protection", hubcloseout.ErrMergeBlocked))
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-45/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "release-train-blocked" {
+		t.Fatalf("approve with ErrMergeBlocked = %d %v, want 409 release-train-blocked", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-45"); err != nil || a.Status != hubstore.ApprovalApproved {
+		t.Fatalf("card after ErrMergeBlocked = %+v, %v; want approved", a, err)
+	}
+	prs.setMergeErr(nil)
+
+	// Audit rows record both approval.decide and pr.merge (denied retries, ok merge, failed forge merge).
+	decideRows := auditRows(t, base, testToken, "action=approval.decide")
+	if !hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, "ren-42") || !hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, "ren-43") {
+		t.Fatalf("approval.decide audit = %v, want ok rows for ren-42 and ren-43", decideRows)
+	}
+	mergeRows := auditRows(t, base, testToken, "action=pr.merge")
+	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#42") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#42") ||
+		!hasAudit(mergeRows, "pr.merge", "failed", RoleAdmin, "#44") || !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#45") {
+		t.Fatalf("pr.merge audit = %v, want denied+ok for #42, failed for #44, denied for #45", mergeRows)
 	}
 }
