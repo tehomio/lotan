@@ -322,8 +322,10 @@ func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Un
 		} else {
 			for _, repo := range repos {
 				v := &unblockRepoView{s: s, repo: repo}
-				for i := range out {
-					if liveHub[i] != repo.HubRepoID {
+				// Only the live-client prefix of out has a liveHub entry;
+				// synthetic hub clients are appended below.
+				for i, id := range liveHub {
+					if id != repo.HubRepoID {
 						continue
 					}
 					for j := range out[i].Parked {
@@ -331,6 +333,11 @@ func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Un
 					}
 				}
 				blocked, parked, wedged, err := v.drained(ctx)
+				// An unreadable open-PR list leaves PR states unknown; the
+				// repo still counts as unobserved, like an unreadable drain.
+				if v.prsErr != nil {
+					err = errors.Join(err, fmt.Errorf("listing open PRs: %w", v.prsErr))
+				}
 				if err != nil {
 					s.log().Warn("unblock: reading hub drains failed", "repo", repo.HubRepoID, "err", err)
 					failures = append(failures, fmt.Errorf("%s: %w", repo.HubRepoID, err))
@@ -514,6 +521,7 @@ type unblockRepoView struct {
 	prsRead     bool
 	prs         map[int]bool // nil when unreadable
 	prsComplete bool
+	prsErr      error
 
 	refRes []*regexp.Regexp
 }
@@ -552,7 +560,7 @@ func (v *unblockRepoView) prState(ctx context.Context, n int) string {
 		if v.s.Forge != nil {
 			list, err := v.s.Forge.ListOpenPRSummaries(ctx, v.repo)
 			if err != nil {
-				v.s.log().Debug("unblock: listing open PRs", "repo", v.repo.HubRepoID, "err", err)
+				v.prsErr = err
 			} else {
 				v.prsComplete = len(list) < hubforge.OpenPRListCap
 				v.prs = make(map[int]bool, len(list))
@@ -669,7 +677,8 @@ func (v *unblockRepoView) splitBlockers(rec beads.Record) (open, closed []string
 
 // enrich fills a live client's parked run from the tracker: labels,
 // blockers and the pull requests its reason and notes name. An unreadable
-// bead is left as is, which never wakes.
+// bead, or one closed or no longer parked (the unblock verb refuses both),
+// is left without prerequisites, which never wakes.
 func (v *unblockRepoView) enrich(ctx context.Context, p *supervisorflows.UnblockParked) {
 	if v.readTracker() != nil {
 		return
@@ -680,15 +689,23 @@ func (v *unblockRepoView) enrich(ctx context.Context, p *supervisorflows.Unblock
 		return
 	}
 	p.Labels = slices.Clone(rec.Labels)
+	if !parkedRecord(rec) {
+		return
+	}
 	p.OpenBlockers, p.ClosedBlockers = v.splitBlockers(rec)
 	p.PRs = v.prRefs(ctx, p.Reason, rec.Notes)
 }
 
 // parkedRecord reports whether rec will not re-dispatch by itself: status
 // blocked, or a held label. A bead parked open on a blocks dependency
-// (`--release`) re-dispatches once the dependency closes, so it is not one.
+// (`--release`) re-dispatches once the dependency closes, so it is not one,
+// and neither is a closed bead. Statuses compare case-insensitively, as the
+// hub's bead unblock verb does.
 func parkedRecord(rec beads.Record) bool {
-	if rec.Status == beads.StatusBlocked {
+	if strings.EqualFold(rec.Status, beads.StatusClosed) {
+		return false
+	}
+	if strings.EqualFold(rec.Status, beads.StatusBlocked) {
 		return true
 	}
 	return slices.ContainsFunc(rec.Labels, func(l string) bool { return slices.Contains(parkedHeldLabels, l) })

@@ -2,6 +2,7 @@ package hubsupervisor_test
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -209,5 +210,87 @@ func TestServerUnblockSourceSurfacesLiveBlockedRuns(t *testing.T) {
 		if c.ClientID == workerID && (len(c.Exhausted) != 1 || c.Exhausted[0].RunID != "run-x") {
 			t.Fatalf("exhausted = %+v, want run-x", c.Exhausted)
 		}
+	}
+}
+
+// registerBlocked registers a live client on repoID whose board shows the
+// given beads as blocked runs.
+func (g *parkedRig) registerBlocked(t *testing.T, beadIDs ...string) string {
+	t.Helper()
+	workerID, sess := g.reg.RegisterDispatched(&hubpb.RegisterRequest{
+		MachineId: "m1", Host: "h1", RepoKey: "rk1", StateDir: "/tmp/s1", RepoName: "tehomio/tevel",
+	}, repoID)
+	var att []*hubpb.RunView
+	for _, id := range beadIDs {
+		att = append(att, &hubpb.RunView{Kind: webview.KindBlocked, Run: "run-" + id, Bead: id})
+	}
+	if err := g.reg.SetState(workerID, sess, &hubpb.RepoState{Board: &hubpb.BoardView{Fleet: &hubpb.FleetView{Attention: att}}}); err != nil {
+		t.Fatal(err)
+	}
+	return workerID
+}
+
+// TestServerUnblockSourceLiveParkedAcrossRepos pins that a live client is
+// enriched when an earlier hub repo surfaced its own drained client first.
+func TestServerUnblockSourceLiveParkedAcrossRepos(t *testing.T) {
+	done := []beads.Dependency{{ID: "tevel-done", DependencyType: beads.BlockingDependency, Status: beads.StatusClosed}}
+	g := newParkedRig(t, nil,
+		beads.Record{ID: "tevel-p", Status: beads.StatusBlocked, Dependencies: done},
+		beads.Record{ID: "tevel-y", Status: beads.StatusBlocked, Dependencies: done},
+		beads.Record{ID: "tevel-done", Status: beads.StatusClosed},
+	)
+	ctx := context.Background()
+	// "r0" sorts before repoID, so its hub client is appended first.
+	if err := g.st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "r0", RepoName: "tehomio/other", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.st.PutDrain(ctx, hubstore.Drain{HubRepoID: "r0", BeadID: "tevel-y", Kind: string(drains.KindBead), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	workerID := g.registerBlocked(t, "tevel-p")
+
+	parked := parkedOf(g.clients(t))
+	if got := parked[workerID]; len(got) != 1 || !reflect.DeepEqual(got[0].ClosedBlockers, []string{"tevel-done"}) {
+		t.Fatalf("live parked = %+v, want tevel-p enriched", got)
+	}
+	if got := parked["hub:r0"]; len(got) != 1 || got[0].Bead != "tevel-y" {
+		t.Fatalf("hub:r0 parked = %+v, want tevel-y", got)
+	}
+}
+
+// TestServerUnblockSourceLiveParkedNoLongerParked pins that a live blocked
+// run whose bead the tracker shows closed or released never wakes
+// park-resolved (the unblock verb would refuse it), while a blocked status
+// matches case-insensitively.
+func TestServerUnblockSourceLiveParkedNoLongerParked(t *testing.T) {
+	done := []beads.Dependency{{ID: "tevel-done", DependencyType: beads.BlockingDependency, Status: beads.StatusClosed}}
+	g := newParkedRig(t, nil,
+		beads.Record{ID: "tevel-closed", Status: beads.StatusClosed, Labels: []string{"needs-human"}, Dependencies: done},
+		beads.Record{ID: "tevel-open", Status: beads.StatusOpen, Dependencies: done},
+		beads.Record{ID: "tevel-upper", Status: "BLOCKED", Dependencies: done},
+	)
+	g.registerBlocked(t, "tevel-closed", "tevel-open", "tevel-upper")
+
+	ws := g.wakes(t)
+	if len(ws) != 1 || ws[0].Kind != supervisorflows.WakeParkResolved || ws[0].Target != "tevel-upper" {
+		t.Fatalf("wakes = %+v, want one park-resolved for tevel-upper", ws)
+	}
+}
+
+// TestServerUnblockSourceUnreadablePRsMarkRepoUnobserved pins that a failed
+// open-PR list names the repo in the partial-list error.
+func TestServerUnblockSourceUnreadablePRsMarkRepoUnobserved(t *testing.T) {
+	g := newParkedRig(t, []string{"tevel-held"},
+		beads.Record{ID: "tevel-held", Status: beads.StatusBlocked, Notes: "waiting on PR #7"})
+	g.forge.Err = errors.New("forge down")
+
+	clients, err := g.source().Clients(context.Background())
+	var partial *supervisorflows.UnblockListError
+	if !errors.As(err, &partial) || !reflect.DeepEqual(partial.Repos, []string{repoID}) {
+		t.Fatalf("err = %v, want UnblockListError for %s", err, repoID)
+	}
+	parked := parkedOf(clients)["hub:"+repoID]
+	if len(parked) != 1 || len(parked[0].PRs) != 1 || parked[0].PRs[0].State != "" {
+		t.Fatalf("parked = %+v, want one PR of unknown state", parked)
 	}
 }
