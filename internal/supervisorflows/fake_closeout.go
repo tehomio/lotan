@@ -61,6 +61,8 @@ var _ CloseoutSource = (*FakeCloseoutSource)(nil)
 type FakeCloseoutGit struct {
 	// Active is the set of "ref|change" pairs whose change is still active.
 	Active map[string]bool
+	// ActiveErr, when keyed by ref, fails ChangeActive for that ref.
+	ActiveErr map[string]error
 	// ArchiveErr, when set, fails Archive; give an *ArchiveRefusal to refuse.
 	ArchiveErr error
 	// Merge is what Merge reports.
@@ -68,19 +70,28 @@ type FakeCloseoutGit struct {
 	// PublishedPR is the PR number PublishArchive reports.
 	PublishedPR int
 
-	Calls []string
+	// ActiveChecks records the refs queried via ChangeActive.
+	ActiveChecks []string
+	// OpenedRefs records the refs passed to OpenTree.
+	OpenedRefs []string
+	Calls      []string
 	// Opened counts open trees; Closed counts removed ones.
 	Opened, Closed int
 }
 
 // ChangeActive implements CloseoutGit.
 func (f *FakeCloseoutGit) ChangeActive(_ context.Context, _, ref, change string) (bool, error) {
+	f.ActiveChecks = append(f.ActiveChecks, ref)
+	if err := f.ActiveErr[ref]; err != nil {
+		return false, err
+	}
 	return f.Active[ref+"|"+change], nil
 }
 
 // OpenTree implements CloseoutGit.
-func (f *FakeCloseoutGit) OpenTree(context.Context, string, string) (CloseoutTree, error) {
+func (f *FakeCloseoutGit) OpenTree(_ context.Context, _, ref string) (CloseoutTree, error) {
 	f.Opened++
+	f.OpenedRefs = append(f.OpenedRefs, ref)
 	return &fakeCloseoutTree{g: f}, nil
 }
 
