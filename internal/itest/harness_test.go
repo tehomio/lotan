@@ -132,16 +132,50 @@ func NewEnv(t testing.TB) *Env {
 	return e
 }
 
-// initRepo creates Origin (bare) and Repo with one commit on main pushed to it.
+// initRepo creates Origin (bare) and Repo with one commit on main pushed to it,
+// copying the template repository built once in TestMain.
 func (e *Env) initRepo() {
 	e.t.Helper()
-	e.run("", "git", "init", "--quiet", "--bare", "--initial-branch=main", e.Origin)
-	e.run("", "git", "init", "--quiet", "--initial-branch=main", e.Repo)
-	writeFile(e.t, filepath.Join(e.Repo, "README.md"), "# itest\n", 0o644)
-	e.Git("add", "README.md")
-	e.Git("commit", "--quiet", "-m", "initial commit")
-	e.Git("remote", "add", "origin", e.Origin)
-	e.Git("push", "--quiet", "-u", "origin", "main")
+	if err := copyTree(bins.TemplateOrigin, e.Origin); err != nil {
+		e.t.Fatalf("copy template origin: %v", err)
+	}
+	if err := copyTree(bins.TemplateRepo, e.Repo); err != nil {
+		e.t.Fatalf("copy template repo: %v", err)
+	}
+	cfgPath := filepath.Join(e.Repo, ".git", "config")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		e.t.Fatalf("read copied git config: %v", err)
+	}
+	updated := strings.ReplaceAll(string(b), bins.TemplateOrigin, e.Origin)
+	if err := os.WriteFile(cfgPath, []byte(updated), 0o644); err != nil {
+		e.t.Fatalf("rewrite copied git config: %v", err)
+	}
+}
+
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, b, info.Mode().Perm())
+	})
 }
 
 // Setenv sets one variable in every process the Env starts from now on.

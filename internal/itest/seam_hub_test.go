@@ -165,7 +165,7 @@ type hubLoop struct {
 	WorkerCommand []string
 	// MaxPanes is [zellij] max_panes; zero leaves the default.
 	MaxPanes int
-	// Interval is start's --interval; empty means one second.
+	// Interval is start's --interval; empty means 0.2s.
 	Interval string
 }
 
@@ -254,7 +254,7 @@ func killHeadlessPanes(e *Env) {
 // start starts `lotan loop` in the repository, ticking every Interval.
 func (h hubLoop) start(name string, extra ...string) *Proc {
 	h.e.t.Helper()
-	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", cmp.Or(h.Interval, "1")}, extra...)
+	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", cmp.Or(h.Interval, "0.2")}, extra...)
 	return h.e.Start(name, h.e.Repo, argv...)
 }
 

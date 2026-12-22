@@ -985,7 +985,7 @@ func TestITThrReloadFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	good := copyBinary(t, exe)
-	loop := w.Start("lotan loop", w.Repo, exe, "loop")
+	loop := w.Start("lotan loop", w.Repo, exe, "loop", "--interval", "0.2")
 	WaitFor(t, condTickTimeout, "the loop to start the worker", func() bool {
 		if loop.Exited() {
 			t.Fatalf("lotan loop exited early:\n%s", loop.Output())

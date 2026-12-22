@@ -85,7 +85,9 @@ func condGhShim(s *shimIO) int {
 			return s.unsupported()
 		}
 		oid := ""
-		if out, err := exec.Command("git", "rev-parse", "origin/"+head).Output(); err == nil {
+		cmd := exec.Command("git", "rev-parse", "origin/"+head)
+		cmd.Dir = s.cwd
+		if out, err := cmd.Output(); err == nil {
 			oid = strings.TrimSpace(string(out))
 		}
 		number := 100 + len(st.PRs)
@@ -2102,11 +2104,6 @@ func TestITCond09StandaloneEpicAcceptanceRemediationAndLocalWaiver(t *testing.T)
 			"openspec/specs/lotan/cli/spec.md#`lotan supervisor epic waive` records `head_sha`-pinned acceptance waivers",
 			"openspec/specs/lotan/configuration/spec.md#Optional local-only `[worker] acceptance_command` configuration",
 			"openspec/specs/lotan/journal/spec.md#Epic closeout state events fold on the scheduler journal",
-			"openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability",
-			"openspec/specs/lotan/cli/spec.md#`status` surfaces resolved lifecycle `[acceptance]` and `[spec_tests]` policy",
-			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
-			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
-			"openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor",
 		},
 	})
 	agentDir := t.TempDir()
@@ -2292,9 +2289,27 @@ bd close "$LOTAN_RUN"
 	if st = state(); st.Status != "waived" {
 		t.Fatalf("acceptance_json after the waived tick = %+v, want it kept", st)
 	}
+}
 
-	// 6. `lotan spec check`, bidirectionally, over a small repository with two
-	// capability specs and non-Go tests, and the lifecycle policy that drives it.
+// ---- IT-COND-11 --------------------------------------------------------------
+
+// TestITCond11SpecCheckAndLifecyclePolicy exercises `lotan spec check`
+// bidirectionally over a repository with two capability specs and non-Go tests,
+// and the lifecycle `[acceptance]` and `[spec_tests]` policy that drives it.
+func TestITCond11SpecCheckAndLifecyclePolicy(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-COND-11",
+		Boundary: "conductor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability",
+			"openspec/specs/lotan/cli/spec.md#`status` surfaces resolved lifecycle `[acceptance]` and `[spec_tests]` policy",
+			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
+			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
+			"openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor",
+		},
+	})
+	e := NewEnv(t)
 	condSpecCheck(t, ctx, e)
 }
 

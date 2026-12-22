@@ -1114,6 +1114,7 @@ func TestITTrust05PATForge(t *testing.T) {
 		cfgPath := filepath.Join(e.Home, ".lotan", "trust.toml")
 		writeFile(t, cfgPath, "[supervisor.renovate]\nenabled = true\n", 0o600)
 		e.Setenv("LOTAN_CONFIG", cfgPath)
+		e.Setenv("LOTAN_SUPERVISOR_FLOW_POLL_INTERVAL", "200ms")
 
 		// Flows are polled every supervisorrun.FlowPollInterval (10s).
 		sup := e.Start("lotan supervisor run", e.Repo, bins.Lotan, "supervisor", "run", "--id", "sup")

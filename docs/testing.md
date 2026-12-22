@@ -116,7 +116,11 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
 ### Budgets
 
 - **Runtime:** Tier 1 stays within a **60s** wall-clock budget on PR CI
-  (`go:test:it` runs `-race`). Each scenario has a **15s** ceiling enforced by
+  (`go:test:it` runs `-race`; CI prebuilds the `-race` `lotan` and
+  `lotan-server` binaries via `LOTAN_ITEST_BIN`/`LOTAN_SERVER_ITEST_BIN` in the
+  compile step so the budget measures suite execution, not linking). The CI
+  step warns above **60s** and fails above **75s** (the 60s budget plus a **15s**
+  runner-jitter margin). Each scenario has a **15s** ceiling enforced by
   `Register` (doubled under `-race`; a `live` scenario may ask for up to 5
   minutes). Scenarios run in parallel on isolated `Env`s; a scenario's
   subtests run sequentially (no `t.Parallel()` inside `t.Run`), because the

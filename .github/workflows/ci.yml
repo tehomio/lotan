@@ -141,10 +141,27 @@ jobs:
             internal/hubui/web/package-lock.json
             .lotan/harness/lotan/package-lock.json
       - run: mise run go:generate
-      # Build the race-instrumented test binary and the lotan and lotan-server
-      # binaries TestMain compiles, without running a scenario.
+      # Build the race-instrumented test binary and prebuild lotan and
+      # lotan-server with -race into $RUNNER_TEMP so the timed run below
+      # measures suite execution rather than binary linking.
       - name: Compile the integration suite
-        run: mise exec -- go test -tags integration -race -count=1 -run '^$' ./internal/itest/...
+        run: |
+          bin_dir="$RUNNER_TEMP/itest-bin"
+          mkdir -p "$bin_dir"
+          mise exec -- go build -race -o "$bin_dir/lotan" ./cmd/lotan &
+          pid_lotan=$!
+          mise exec -- go build -race -o "$bin_dir/lotan-server" ./cmd/lotan-server &
+          pid_server=$!
+          mise exec -- go test -tags integration -race -c -o "$bin_dir/itest.test" ./internal/itest &
+          pid_test=$!
+          wait "$pid_lotan"
+          wait "$pid_server"
+          wait "$pid_test"
+          rm -f "$bin_dir/itest.test"
+          {
+            echo "LOTAN_ITEST_BIN=$bin_dir/lotan"
+            echo "LOTAN_SERVER_ITEST_BIN=$bin_dir/lotan-server"
+          } >> "$GITHUB_ENV"
       # The integration tests use a disposable HOME. Carry the same exact
       # checkout trust as setup-ci into their nested git commands, without
       # importing ~/.gitconfig.
@@ -152,13 +169,18 @@ jobs:
         run: |
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory
           export GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          budget=60
+          margin=15
+          limit=$((budget + margin))
           start=$SECONDS
           mise run --skip-deps go:test:it
           elapsed=$((SECONDS - start))
-          echo "Tier-1 wall-clock: ${elapsed}s (budget 60s)"
-          if [ "$elapsed" -gt 300 ]; then
-            echo "::error::the Tier-1 integration suite took ${elapsed}s, over its 60s budget"
+          echo "Tier-1 wall-clock: ${elapsed}s (budget ${budget}s, fail threshold ${limit}s = ${budget}s + ${margin}s margin)"
+          if [ "$elapsed" -gt "$limit" ]; then
+            echo "::error::the Tier-1 integration suite took ${elapsed}s, over its ${limit}s ceiling (${budget}s budget + ${margin}s margin)"
             exit 1
+          elif [ "$elapsed" -gt "$budget" ]; then
+            echo "::warning::the Tier-1 integration suite took ${elapsed}s, over its ${budget}s budget (within ${margin}s runner-jitter margin)"
           fi
 
   web-and-harness:

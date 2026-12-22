@@ -71,6 +71,14 @@ type shimIO struct {
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
+	env    func(string) string
+}
+
+func (s *shimIO) getenv(k string) string {
+	if s.env != nil {
+		return s.env(k)
+	}
+	return os.Getenv(k)
 }
 
 func (s *shimIO) call() ShimCall { return ShimCall{Args: slices.Clone(s.args), Dir: s.cwd} }
@@ -232,8 +240,14 @@ func (e *Env) InstallShim(tool string, state any) {
 			e.t.Fatal(err)
 		}
 	}
-	script := "#!/bin/sh\n" + envShim + "=" + shellQuote(tool) + " " + envShimState + "=" + shellQuote(e.ShimDir) +
-		" exec " + shellQuote(bins.Self) + ` "$@"` + "\n"
+	var script string
+	if socketShims[tool] && bins.ShimClient != "" && bins.ShimSock != "" {
+		script = "#!/bin/sh\nexec " + shellQuote(bins.ShimClient) + " " +
+			shellQuote(bins.ShimSock) + " " + shellQuote(tool) + " " + shellQuote(e.ShimDir) + ` "$@"` + "\n"
+	} else {
+		script = "#!/bin/sh\n" + envShim + "=" + shellQuote(tool) + " " + envShimState + "=" + shellQuote(e.ShimDir) +
+			" exec " + shellQuote(bins.Self) + ` "$@"` + "\n"
+	}
 	if err := writeAtomic(filepath.Join(e.BinDir, tool), []byte(script), 0o755); err != nil {
 		e.t.Fatal(err)
 	}
@@ -459,7 +473,7 @@ func bdShim(s *shimIO) int {
 			if len(pos) == 0 {
 				return s.unsupported()
 			}
-			actor := cmp.Or(flags["actor"], os.Getenv("BEADS_ACTOR"), st.Actor)
+			actor := cmp.Or(flags["actor"], s.getenv("BEADS_ACTOR"), st.Actor)
 			for _, id := range pos {
 				b := st.find(id)
 				if b == nil {

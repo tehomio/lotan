@@ -20,6 +20,8 @@ const (
 	// lotan-server binaries TestMain reuses instead of building.
 	envLotanBin  = "LOTAN_ITEST_BIN"
 	envServerBin = "LOTAN_SERVER_ITEST_BIN"
+	// envShimClientBin optionally names a prebuilt non-race shimclient binary.
+	envShimClientBin = "LOTAN_ITEST_SHIM_BIN"
 	// envShim, set by a shim trampoline, makes this test binary act as that
 	// external tool instead of running tests (see shims_test.go).
 	envShim = "LOTAN_ITEST_SHIM"
@@ -33,6 +35,12 @@ var bins struct {
 	Lotan, Server string
 	// Self is this test binary, the target of every shim trampoline.
 	Self string
+	// ShimClient and ShimSock accelerate short-lived shims via an in-process
+	// Unix socket server instead of re-execing the -race test binary.
+	ShimClient, ShimSock string
+	// TemplateOrigin and TemplateRepo are a pre-initialized bare origin and
+	// working repo with one pushed commit, cloned by file copy in NewEnv.
+	TemplateOrigin, TemplateRepo string
 	// ModuleRoot is the repository root.
 	ModuleRoot string
 }
@@ -73,7 +81,8 @@ func resolveBinaries() (func(), error) {
 	bins.ModuleRoot = root
 
 	lotan, server := os.Getenv(envLotanBin), os.Getenv(envServerBin)
-	if lotan != "" && server != "" {
+	prebuilt := lotan != "" && server != ""
+	if prebuilt {
 		// Absolute, because scenarios run them from their own directories.
 		paths := []*string{&lotan, &server}
 		for _, p := range paths {
@@ -87,45 +96,151 @@ func resolveBinaries() (func(), error) {
 			*p = abs
 		}
 		bins.Lotan, bins.Server = lotan, server
-		return func() {}, nil
 	}
 
 	dir, err := os.MkdirTemp("", "lotan-itest-bin-")
 	if err != nil {
 		return nil, err
 	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
-	bins.Lotan = filepath.Join(dir, "lotan")
-	bins.Server = filepath.Join(dir, "lotan-server")
-	targets := map[string]string{bins.Lotan: "./cmd/lotan", bins.Server: "./cmd/lotan-server"}
+	srv, err := startShimServer()
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, fmt.Errorf("start shim server: %w", err)
+	}
+	bins.ShimSock = srv.sock
+	cleanup := func() {
+		srv.close()
+		_ = os.RemoveAll(dir)
+	}
+
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
 		errs []error
 	)
-	for out, pkg := range targets {
+	recordErr := func(err error) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		errs = append(errs, err)
+		mu.Unlock()
+	}
+
+	if !prebuilt {
+		bins.Lotan = filepath.Join(dir, "lotan")
+		bins.Server = filepath.Join(dir, "lotan-server")
+		targets := map[string]string{bins.Lotan: "./cmd/lotan", bins.Server: "./cmd/lotan-server"}
+		for out, pkg := range targets {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				args := []string{"build", "-o", out}
+				if itest.RaceEnabled() {
+					args = append(args, "-race")
+				}
+				cmd := exec.Command("go", append(args, pkg)...)
+				cmd.Dir = root
+				if b, err := cmd.CombinedOutput(); err != nil {
+					recordErr(fmt.Errorf("go build %s: %w\n%s", pkg, err, b))
+				}
+			}()
+		}
+	}
+
+	if preShim := os.Getenv(envShimClientBin); preShim != "" {
+		abs, err := filepath.Abs(preShim)
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("prebuilt shim binary %s: %w", preShim, err)
+		}
+		if st, err := os.Stat(abs); err != nil || st.IsDir() {
+			cleanup()
+			return nil, fmt.Errorf("prebuilt shim binary %s is not a file", abs)
+		}
+		bins.ShimClient = abs
+	} else {
+		bins.ShimClient = filepath.Join(dir, "shimclient")
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			args := []string{"build", "-o", out}
-			if itest.RaceEnabled() {
-				args = append(args, "-race")
+			srcDir := filepath.Join(dir, "shimsrc")
+			if err := os.MkdirAll(srcDir, 0o700); err != nil {
+				recordErr(err)
+				return
 			}
-			cmd := exec.Command("go", append(args, pkg)...)
+			srcFile := filepath.Join(srcDir, "main.go")
+			if err := os.WriteFile(srcFile, []byte(shimClientSource), 0o600); err != nil {
+				recordErr(err)
+				return
+			}
+			// Intentionally built without -race: shimclient is a tiny stdio/socket
+			// forwarder invoked thousands of times by the suite.
+			cmd := exec.Command("go", "build", "-o", bins.ShimClient, srcFile)
 			cmd.Dir = root
 			if b, err := cmd.CombinedOutput(); err != nil {
-				mu.Lock()
-				errs = append(errs, fmt.Errorf("go build %s: %w\n%s", pkg, err, b))
-				mu.Unlock()
+				recordErr(fmt.Errorf("go build shimclient: %w\n%s", err, b))
 			}
 		}()
 	}
+
+	// Build one template bare origin + working checkout once, so NewEnv copies
+	// ~15 tiny files instead of spawning 6 git processes per scenario.
+	bins.TemplateOrigin = filepath.Join(dir, "template-origin.git")
+	bins.TemplateRepo = filepath.Join(dir, "template-repo")
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		recordErr(initTemplateRepo(dir, bins.TemplateOrigin, bins.TemplateRepo))
+	}()
+
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
 		cleanup()
 		return nil, err
 	}
 	return cleanup, nil
+}
+
+func initTemplateRepo(baseDir, origin, repo string) error {
+	gitconfig := filepath.Join(baseDir, "template.gitconfig")
+	if err := os.WriteFile(gitconfig, []byte("[user]\n\tname = Lotan Itest\n\temail = itest@lotan.invalid\n[init]\n\tdefaultBranch = main\n"), 0o600); err != nil {
+		return err
+	}
+	env := append(os.Environ(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_GLOBAL="+gitconfig,
+		"GIT_TERMINAL_PROMPT=0",
+	)
+	runGit := func(dir string, args ...string) error {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		if b, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("template git %v: %w\n%s", args, err, b)
+		}
+		return nil
+	}
+	if err := runGit(baseDir, "init", "--quiet", "--bare", "--initial-branch=main", origin); err != nil {
+		return err
+	}
+	if err := runGit(baseDir, "init", "--quiet", "--initial-branch=main", repo); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# itest\n"), 0o644); err != nil {
+		return err
+	}
+	if err := runGit(repo, "add", "README.md"); err != nil {
+		return err
+	}
+	if err := runGit(repo, "commit", "--quiet", "-m", "initial commit"); err != nil {
+		return err
+	}
+	if err := runGit(repo, "remote", "add", "origin", origin); err != nil {
+		return err
+	}
+	return runGit(repo, "push", "--quiet", "-u", "origin", "main")
 }
 
 // moduleRoot walks up from the working directory (the package dir under go

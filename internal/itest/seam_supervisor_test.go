@@ -66,6 +66,7 @@ func newSupWorld(t *testing.T, ctx context.Context, bd *BdState, gh *GhState) *s
 	}
 	e.Home = home
 	e.Setenv("HOME", home)
+	e.Setenv("LOTAN_SUPERVISOR_FLOW_POLL_INTERVAL", "200ms")
 	if bd == nil {
 		bd = &BdState{}
 	}
