@@ -1,0 +1,122 @@
+id = "repo-05-worktreesweep-exiting-cwd"
+title = "Wait out exiting processes in /proc cwd scan without breaking fail-closed"
+surface = "cross-surface"
+tier = "repo-worktree"
+prompt = """
+In `internal/worktreesweep/cwdprobe.go`, `scanProc` reads `/proc/<pid>/cwd` and `/proc/<pid>/status` \
+once per process. On Linux, the kernel drops an exiting process's `cwd` symlink (`ENOENT`) just \
+before marking its `status` as `Z` (zombie) or removing `/proc/<pid>/status` (`ENOENT` / `ESRCH`). \
+That transient gap causes `scanProc` to fail the entire scan as an unreadable live process, so \
+worktree sweep and disk reclaim skip the pass.
+
+Fix `internal/worktreesweep/cwdprobe.go` so that:
+1. When reading `cwd` fails with `fs.ErrNotExist` for a live same-uid process, the probe retries \
+for a bounded window until the process exits, becomes a zombie, or becomes readable.
+2. `readStatus` treats `syscall.ESRCH` as an exited process (just like `fs.ErrNotExist`).
+3. A live same-uid process whose `cwd` remains persistently missing after the retry window still \
+fails closed (returns an error).
+
+Add behavior tests in `internal/worktreesweep/cwdprobe_test.go` following this repository's \
+testing policy, and keep `go test -count=1 ./internal/worktreesweep` passing."""
+timeout_s = 600
+
+[fixture]
+# Parent of #566 on origin/main; contains the pre-fix single-read scanProc /
+# readStatus bug in internal/worktreesweep/cwdprobe.go and zero generated deps.
+ref = "01366e36bc29ae1b4c63342c40d12b0515a2f746"
+
+[expect.outcome]
+[[expect.outcome.code_graders]]
+id = "go-test"
+command = ["go", "test", "-count=1", "./internal/worktreesweep"]
+timeout_s = 180
+
+[[expect.outcome.code_graders]]
+id = "probe-exiting-cwd"
+command = [
+  "sh",
+  "-c",
+  '''set -eu
+cat > internal/worktreesweep/zz_bench_probe_test.go <<'EOF'
+package worktreesweep
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestBenchProbeExitingProcessZombifies(t *testing.T) {
+	root := fakeProc(t)
+	addProc(t, root, "100", "", statusFor("R (running)", os.Getuid(), os.Getuid()))
+	addProc(t, root, "200", "/a/tree", statusFor("S (sleeping)", os.Getuid(), os.Getuid()))
+	exiting := filepath.Join(root, "100", "cwd")
+	looks := 0
+	old := readlinkCwd
+	readlinkCwd = func(path string) (string, error) {
+		if path == exiting {
+			if looks++; looks == 2 {
+				addProc(t, root, "100", "", statusFor("Z (zombie)", os.Getuid(), os.Getuid()))
+			}
+		}
+		return old(path)
+	}
+	t.Cleanup(func() { readlinkCwd = old })
+
+	busy, err := busyPaths()
+	if err != nil {
+		t.Fatalf("exiting process that zombifies must be skipped: %v", err)
+	}
+	if !busy["/a/tree"] || len(busy) != 1 {
+		t.Fatalf("busy = %v, want {/a/tree: true}", busy)
+	}
+}
+
+func TestBenchProbeExitingProcessDisappears(t *testing.T) {
+	root := fakeProc(t)
+	addProc(t, root, "100", "", statusFor("R (running)", os.Getuid(), os.Getuid()))
+	addProc(t, root, "200", "/a/tree", statusFor("S (sleeping)", os.Getuid(), os.Getuid()))
+	exiting := filepath.Join(root, "100", "cwd")
+	looks := 0
+	old := readlinkCwd
+	readlinkCwd = func(path string) (string, error) {
+		if path == exiting {
+			if looks++; looks == 2 {
+				_ = os.Remove(filepath.Join(root, "100", "status"))
+			}
+		}
+		return old(path)
+	}
+	t.Cleanup(func() { readlinkCwd = old })
+
+	busy, err := busyPaths()
+	if err != nil {
+		t.Fatalf("exiting process whose status vanishes must be skipped: %v", err)
+	}
+	if !busy["/a/tree"] || len(busy) != 1 {
+		t.Fatalf("busy = %v, want {/a/tree: true}", busy)
+	}
+}
+
+func TestBenchProbePersistentlyMissingCwdFailsClosed(t *testing.T) {
+	root := fakeProc(t)
+	addProc(t, root, "100", "", statusFor("R (running)", os.Getuid(), os.Getuid()))
+	addProc(t, root, "200", "/a/tree", statusFor("S (sleeping)", os.Getuid(), os.Getuid()))
+
+	if _, err := busyPaths(); err == nil {
+		t.Fatal("live same-uid process with persistently missing cwd must fail closed")
+	}
+}
+EOF
+trap 'rm -f internal/worktreesweep/zz_bench_probe_test.go' EXIT
+go test -count=1 -run 'TestBenchProbe' ./internal/worktreesweep
+grep -q 'ESRCH' internal/worktreesweep/cwdprobe.go
+''',
+]
+timeout_s = 180
+
+[expect.process]
+max_turns = 30
+
+[expect.efficiency]
+max_tokens = 400000

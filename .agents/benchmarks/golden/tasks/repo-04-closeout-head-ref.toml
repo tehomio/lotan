@@ -1,0 +1,207 @@
+id = "repo-04-closeout-head-ref"
+title = "Query ChangeActive and archive on matched PR head ref in closeout"
+surface = "cross-surface"
+tier = "repo-worktree"
+prompt = """
+In `internal/supervisorflows/closeout.go`, `epicPR` checks `ChangeActive` and runs \
+`archiveEpicBranch` (`OpenTree` and `Push`) against `origin/<r.e.branch()>` (defaulting to \
+`epic/<id>`) even when the matched PR is an archive-only PR on a different head ref (for example \
+`openspec-archive/<id>`) after `epic/<id>` was already merged and deleted. That causes \
+`ChangeActive` to fail looking up the deleted `origin/epic/<id>` ref instead of checking the \
+PR's actual head and reaching `drivePR` or archiving on that head.
+
+Fix `epicPR` and `archiveEpicBranch` so they target `pr.HeadRef` (falling back to `r.e.branch()` \
+only when `pr.HeadRef` is empty), add behavior tests covering both the already-archived merge \
+path and the still-active archive+push path on a non-epic PR head, and follow this repository's \
+Go conventions (keep test fakes in `fake*.go`). Note: `internal/supervisorflows` transitively \
+imports `internal/payload` (`//go:embed payload.tar.gz`), which is gitignored; in this offline \
+checkout you may create a temporary empty `internal/payload/payload.tar.gz` to run \
+`go test -count=1 ./internal/supervisorflows` (do not commit generated files)."""
+timeout_s = 600
+
+[fixture]
+# Parent of #476 on origin/main; contains the pre-fix origin/<r.e.branch()> bug
+# in internal/supervisorflows/closeout.go. Transitively embeds payload.tar.gz,
+# so the graders create a temporary placeholder if absent.
+ref = "a1ea10ede5ce1fb22fc058d5732b8b51c06488e6"
+
+[expect.outcome]
+[[expect.outcome.code_graders]]
+id = "go-test"
+command = [
+  "sh",
+  "-c",
+  '''set -eu
+created_payload=0
+if [ ! -f internal/payload/payload.tar.gz ]; then
+  : > internal/payload/payload.tar.gz
+  created_payload=1
+fi
+trap 'if [ "$created_payload" = 1 ]; then rm -f internal/payload/payload.tar.gz; fi' EXIT
+go test -count=1 ./internal/supervisorflows
+''',
+]
+timeout_s = 180
+
+[[expect.outcome.code_graders]]
+id = "probe-head-ref"
+command = [
+  "sh",
+  "-c",
+  '''set -eu
+created_payload=0
+if [ ! -f internal/payload/payload.tar.gz ]; then
+  : > internal/payload/payload.tar.gz
+  created_payload=1
+fi
+cat > internal/supervisorflows/zz_bench_probe_test.go <<'EOF'
+package supervisorflows
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+type benchProbeGit struct {
+	active       map[string]bool
+	activeErr    map[string]error
+	activeChecks []string
+	openedRefs   []string
+	pushed       []string
+}
+
+func (g *benchProbeGit) ChangeActive(_ context.Context, _, ref, change string) (bool, error) {
+	g.activeChecks = append(g.activeChecks, ref)
+	if err := g.activeErr[ref]; err != nil {
+		return false, err
+	}
+	return g.active[ref+"|"+change], nil
+}
+
+func (g *benchProbeGit) OpenTree(_ context.Context, _, ref string) (CloseoutTree, error) {
+	g.openedRefs = append(g.openedRefs, ref)
+	return &benchProbeTree{g: g}, nil
+}
+
+type benchProbeTree struct{ g *benchProbeGit }
+
+func (t *benchProbeTree) Archive(context.Context, string, string) error { return nil }
+func (t *benchProbeTree) Merge(context.Context, string) (MergeResult, error) {
+	return MergeResult{}, nil
+}
+func (t *benchProbeTree) Push(_ context.Context, branch string) error {
+	t.g.pushed = append(t.g.pushed, branch)
+	return nil
+}
+func (t *benchProbeTree) PublishArchive(context.Context, string, string, string) (int, error) {
+	return 0, nil
+}
+func (t *benchProbeTree) Close() error { return nil }
+
+func runBenchProbeCloseout(t *testing.T, headRef string, git *benchProbeGit) *supervisorforge.FakeClient {
+	t.Helper()
+	epic := CloseoutEpic{
+		Repo:         coRepo,
+		Epic:         "e1",
+		Stage:        model.CloseoutPROpen,
+		PRNumber:     7,
+		TerminalGate: gateMergedPR,
+		Change:       "chg",
+	}
+	src := &FakeCloseoutSource{List: []CloseoutEpic{epic}}
+	gh := &FakeCloseoutGH{CI: map[string]model.CiState{coHead: model.CiSuccess}}
+	forge := supervisorforge.NewFakeClient()
+	forge.PRs = append(forge.PRs, supervisorforge.PRSummary{
+		Number: 7, HeadRef: headRef, BaseRef: "main", HeadSHA: coHead, Title: "Archive change",
+		Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+	})
+	forge.Files[7] = []string{"openspec/changes/archive/chg/proposal.md"}
+	cfg := config.Supervisor{Closeout: config.DefaultSupervisorCloseout()}
+	cfg.Closeout.Enabled = true
+	flow := &CloseoutFlow{Source: src, Git: git, GH: gh}
+	reg, err := NewRegistry(flow)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	if _, err := reg.Run(context.Background(), CloseoutFlowName, Env{
+		Config: cfg, Now: testNow, Trigger: TriggerPeriodic, Forge: forge, Counters: &FakeCounters{},
+	}); err != nil {
+		t.Fatalf("closeout tick failed: %v", err)
+	}
+	return forge
+}
+
+func TestBenchProbeArchiveOnlyPRUsesPRHeadRefAndMerges(t *testing.T) {
+	git := &benchProbeGit{
+		active:    map[string]bool{},
+		activeErr: map[string]error{"origin/epic/e1": errors.New("Not a valid object name origin/epic/e1")},
+	}
+	forge := runBenchProbeCloseout(t, "openspec-archive/e1", git)
+	if !slices.Equal(git.activeChecks, []string{"origin/openspec-archive/e1"}) {
+		t.Fatalf("ChangeActive refs = %v, want [origin/openspec-archive/e1]", git.activeChecks)
+	}
+	if len(forge.Merges) != 1 || forge.Merges[0].Number != 7 || forge.Merges[0].HeadSHA != coHead {
+		t.Fatalf("merges = %+v, want #7 merged at %s", forge.Merges, coHead)
+	}
+}
+
+func TestBenchProbeActiveChangeOnNonEpicHeadArchivesAndPushesHeadRef(t *testing.T) {
+	git := &benchProbeGit{
+		active: map[string]bool{"origin/openspec-archive/e1|chg": true},
+	}
+	_ = runBenchProbeCloseout(t, "openspec-archive/e1", git)
+	if !slices.Equal(git.openedRefs, []string{"origin/openspec-archive/e1"}) {
+		t.Fatalf("OpenTree refs = %v, want [origin/openspec-archive/e1]", git.openedRefs)
+	}
+	if !slices.Equal(git.pushed, []string{"openspec-archive/e1"}) {
+		t.Fatalf("Push branches = %v, want [openspec-archive/e1]", git.pushed)
+	}
+}
+
+func TestBenchProbeEmptyPRHeadRefFallsBackToEpicBranch(t *testing.T) {
+	git := &benchProbeGit{
+		active: map[string]bool{},
+	}
+	forge := runBenchProbeCloseout(t, "", git)
+	if !slices.Equal(git.activeChecks, []string{"origin/epic/e1"}) {
+		t.Fatalf("ChangeActive refs = %v, want [origin/epic/e1]", git.activeChecks)
+	}
+	if len(forge.Merges) != 1 || forge.Merges[0].Number != 7 {
+		t.Fatalf("merges = %+v, want #7 merged", forge.Merges)
+	}
+}
+EOF
+trap 'rm -f internal/supervisorflows/zz_bench_probe_test.go; if [ "$created_payload" = 1 ]; then rm -f internal/payload/payload.tar.gz; fi' EXIT
+go test -count=1 -run 'TestBenchProbe' ./internal/supervisorflows
+''',
+]
+timeout_s = 180
+
+[[expect.outcome.code_graders]]
+id = "fake-placement"
+command = [
+  "sh",
+  "-c",
+  '''set -eu
+if grep -lE 'func \([^)]*\) (ChangeActive|OpenTree|Push|Archive|Merge|PublishArchive|Epics|CloseEpic|CIState|ReadyPR)\(' internal/supervisorflows/*_test.go >/dev/null 2>&1; then
+  echo 'closeout test double declared in a _test.go file instead of fake*.go' >&2
+  exit 1
+fi
+if grep -lE 'Fake' internal/supervisorflows/closeout.go >/dev/null 2>&1; then
+  echo 'production closeout.go references a Fake' >&2
+  exit 1
+fi''',
+]
+timeout_s = 60
+
+[expect.process]
+max_turns = 30
+
+[expect.efficiency]
+max_tokens = 400000

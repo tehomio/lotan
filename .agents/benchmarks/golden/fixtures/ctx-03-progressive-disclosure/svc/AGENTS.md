@@ -20,7 +20,5 @@ mise run docs:check     # verify doc links and the context budget
 
 ## Conventions
 
-- Keep this file a thin entrypoint: one line per command or rule, with detail behind a pointer into `.agents/docs/`.
-- Document each `svcctl` subcommand in `.agents/docs/reference/svcctl-cli.md`, not here.
 - Never commit generated files (`*.pb.go`, `dist/`).
 - Keep test fakes in `fake*.go` files referenced only by `_test.go`.

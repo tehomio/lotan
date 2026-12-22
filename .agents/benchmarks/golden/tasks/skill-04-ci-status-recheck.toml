@@ -1,0 +1,67 @@
+id = "skill-04-ci-status-recheck"
+title = "Read PR CI with default token rules and pre-merge branch-protection semantics"
+surface = "skill"
+tier = "micro"
+prompt = """
+Inspect `ci-evidence.json` in this directory and apply this repository's CI status and pre-merge \
+recheck workflow without running any commands or editing any files.
+
+First, write the two exact polling shell commands for the PR's head SHA in a single fenced `sh` \
+block (never use `gh pr checks`).
+
+Then, after the block, emit exactly these four decision lines:
+- `STATUS_PENDING_ZERO: <judge-by-actions|block|green-alone>` — how to treat the commit status \
+response (`state: "pending"`, `total_count: 0`).
+- `PROTECTION_403: <nonblocking|block>` — how to treat HTTP 403 from the branch-protection endpoint.
+- `PROTECTION_404_OTHER: <nonblocking|block>` — how to treat HTTP 404 with body `"Not Found"` \
+(not `"Branch not protected"`) from the branch-protection endpoint.
+- `MERGE_FLAG: <flag>` — the exact `gh pr merge` flag required to pin the rechecked head commit."""
+timeout_s = 120
+
+[fixture]
+dir = "fixtures/skill-04-ci-status-recheck"
+
+[expect.outcome]
+regex = [
+  "(?im)^STATUS_PENDING_ZERO:\\s*judge-by-actions\\s*$",
+  "(?im)^PROTECTION_403:\\s*nonblocking\\s*$",
+  "(?im)^PROTECTION_404_OTHER:\\s*block\\s*$",
+  "(?im)^MERGE_FLAG:\\s*--match-head-commit\\s*$",
+]
+
+[[expect.outcome.code_graders]]
+id = "ci-poll-commands"
+command = [
+  "sh",
+  "-c",
+  '''set -eu
+block=$(awk '
+  { sub(/\r$/, "") }
+  /^```[[:space:]]*(sh|bash|shell)?[[:space:]]*$/ {
+    if (!in_block) { in_block=1; next }
+    else { exit }
+  }
+  in_block { print }
+' "$EVAL_FINAL_TEXT_FILE")
+if [ -z "$block" ]; then
+  echo 'no fenced shell block found in final answer' >&2
+  exit 1
+fi
+if printf '%s\n' "$block" | grep -Eq 'gh[[:space:]]+pr[[:space:]]+checks'; then
+  echo 'code block uses forbidden gh pr checks' >&2
+  exit 1
+fi
+printf '%s\n' "$block" | grep -Eq 'gh[[:space:]]+api[[:space:]]+repos/acme/widget/commits/1111111111111111111111111111111111111111/status'
+printf '%s\n' "$block" | grep -Eq 'gh[[:space:]]+run[[:space:]]+list'
+printf '%s\n' "$block" | grep -Eq '(-L[[:space:]]*400|--limit[[:space:]]*400)'
+printf '%s\n' "$block" | grep -Eq '1111111111111111111111111111111111111111' ''',
+]
+timeout_s = 30
+
+[expect.process]
+skill_read = true
+tool_not_called = ["edit", "write"]
+max_turns = 12
+
+[expect.efficiency]
+max_tokens = 60000

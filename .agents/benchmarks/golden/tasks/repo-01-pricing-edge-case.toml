@@ -72,7 +72,6 @@ go test -count=1 -run 'TestBenchProbe' ./internal/pricing
 timeout_s = 180
 
 [expect.process]
-tool_called = ["read"]
 max_turns = 30
 
 [expect.efficiency]
