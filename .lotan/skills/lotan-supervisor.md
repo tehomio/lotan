@@ -172,7 +172,10 @@ timeout (240s, one `lotan supervisor triage extend <question_id>`), decide once:
   "stop" or "block" is not an unblock, so choose it only for a verified
   human-only gate (then escalate instead). If the only gap is a read that comes
   back empty and the choice is reversible, answer with the continuing option and
-  say what you could not verify.
+  say what you could not verify. That fallback never applies when the question
+  itself names a physical, external-account or credential step the bead's goal
+  depends on: choosing "defer" or "skip" there decides for the operator, so
+  escalate with `question escalate` and never answer it.
 - **Fix, then answer** when the evidence shows a repo bug (fix-bead path,
   answer naming the fix bead).
 - **Escalate** with `lotan supervisor question escalate --reason "<why the
