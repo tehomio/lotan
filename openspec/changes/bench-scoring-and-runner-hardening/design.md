@@ -41,6 +41,7 @@ Invoked via `bwrap` with strict argv order (no `--ro-bind / /`):
    - Code graders: append `--unshare-net` (all graders are strictly offline; `GOPROXY=off`, `GOSUMDB=off`).
 2. Core read-only OS directories (each bound only if present on host):
    - `--ro-bind /usr /usr`, `--ro-bind /bin /bin`, `--ro-bind /sbin /sbin`, `--ro-bind /lib /lib`, `--ro-bind /lib64 /lib64`, `--ro-bind /lib32 /lib32`, `--ro-bind /etc /etc` (DNS `/etc/resolv.conf`, CA certs `/etc/ssl/certs`, `/etc/hosts`, `/etc/nsswitch.conf`, `/etc/localtime`).
+   - **systemd-resolved DNS symlink fix (network-enabled agent trials):** On Linux hosts running `systemd-resolved` (Ubuntu, Fedora, GitHub runners), `/etc/resolv.conf` symlinks to `/run/systemd/resolve/stub-resolv.conf` (and `/etc/hosts` may similarly symlink outside `/etc`), which dangles inside the mount namespace when `/run` is not mounted. Resolve `/etc/resolv.conf` (and `/etc/hosts`) via `filepath.EvalSymlinks`; whenever a resolved target exists and lies outside `/etc`, append `--ro-bind <resolvedTarget> /etc/resolv.conf` (or `/etc/hosts`) immediately after `--ro-bind /etc /etc` so DNS resolution works without mounting `/run`.
 3. Virtual filesystems: `--dev /dev --proc /proc --tmpfs /tmp`.
 4. Read-only toolchain & Go module cache mounts (deduplicated, canonicalized, strictly checked NOT to equal or enclose any `BlockedReadPaths` or real `$HOME` itself):
    - Concrete resolved install roots for `pi` (plus its interpreter e.g. `node` install root if shebang/symlink points outside `/usr`), `go`, `git`, `buf`, `lotan`, and any resolved code-grader binaries (e.g., `/home/<user>/.local/share/mise/installs/go/<ver>`, `/opt/homebrew/...`, `/usr/local/go`).
@@ -101,7 +102,7 @@ Replace `git worktree add --detach` + `removeWorktree` + `worktreeMu` (`internal
       Preflight(ctx context.Context, graderTools []string) error
   }
   ```
-- `PiRunner.Preflight(ctx, graderTools)` (called by `bench.Execute` after `--approve-model-run` and before starting any trial):
+- `PiRunner.Preflight(ctx, graderTools)` (called by `bench.Execute` AND by `skilleval.Run`/`RunSuite` in `internal/skilleval/{runner.go,suite.go}`, `personaeval.Run` in `internal/personaeval/run.go`, and `contexteval.Run` in `internal/contexteval/run.go` immediately after approval/plan checks and BEFORE creating `records/` or launching any trial, so sandbox/tool refusals return `evalcore.ErrRefused` -> exit `2` rather than being swallowed into per-trial `StatusInvalid` -> exit `1`):
   1. Resolve `r.Pi` (cached concrete binary) and run `<resolvedPi> --version` (10s timeout), storing the trimmed first line in `r.harnessVersion` (e.g. `"1.11.0"`).
   2. Probe OS sandbox (`bwrap` / `sandbox-exec`) when `!r.UnsafeNoSandbox`.
   3. Resolve every unique tool in `graderTools` (collected from `task.Expect.Outcome.CodeGraders[i].Command[0]` across all dataset tasks); refuse with `evalcore.Refusef("code grader tool %q (required by %s) not found: %v", ...)` (exit `2`) before spending any model tokens.
@@ -276,6 +277,8 @@ Keep `StoreSchemaVersion = 1`. On read-write `Open`, run idempotent `ensureAddit
 | `bench_trials` | `error TEXT NOT NULL DEFAULT ''`, `efficiency_passed INTEGER NOT NULL DEFAULT 1` | `TrialRecord.{Error, EfficiencyPassed}` |
 
 - `SaveRun` uses explicit column lists (`INSERT INTO bench_runs (run_id, ..., harness_version) VALUES (...)`).
+- `Run.validate()` (`store.go:247`) extends its `finite(...)` checks to include the new float fields (`MedianTokens`, `MedianUSD`, `CostPerPassUSD`, `EfficiencyPassRate`).
+- `RunReport` (`report.go:33-49`) adds `HarnessVersion string` (`json:"harness_version,omitempty"`) populated in `ReportFromSnapshot` / `ReportFromRun` and displayed in table/Markdown headers.
 - `OpenReadOnly` probes `PRAGMA table_info` for `bench_runs`, `bench_arm_summaries`, and `bench_trials` once at open, storing boolean flags on `Store.cols`. `ListRuns`, `GetRun`, and `payloadSizes` build their `SELECT` projection using column name when present and typed defaults (`''`, `0`, `1`) when reading an unmigrated v1 DB.
 
 ### 5.2 `lotan.bench.snapshot/v1` Additive Fields (`internal/bench/snapshot.go`)
@@ -311,7 +314,8 @@ Verified against current `proto/lotan/hub/v1/hub.proto:1025-1248` (zero 64-bit i
 | `BenchCompareResult` | `14` (`ties`) | `string base_dataset_version = 15; string head_dataset_version = 16; string warning = 17;` |
 | `BenchArmDelta` | `10` (`head_pareto`) | `double median_tokens_delta = 11; double median_usd_delta = 12; bool median_known = 13;` |
 
-- **`internal/hubclient/bench.go`:**
+- **`internal/hubclient/bench.go` & `internal/hubclient/dispatch.go`:**
+  - Wire `k.BenchCompare.GetAllowVersionMismatch()` from `internal/hubclient/dispatch.go:121-126` into `Actions.BenchCompare(ctx, baseID, headID, allowVersionMismatch)`.
   - Fix guardrail loading in `BenchCompare`: load `bench.Load(filepath.Join(a.Config.RepoRoot, ".agents", "benchmarks", "golden"))`; if `err == nil && d.Manifest.DatasetID == base.snap.DatasetID`, use `d.Manifest.Guardrails`, else `bench.DefaultGuardrails()`.
   - Pass `bench.CompareOptions{Guardrails: guardrails, AllowVersionMismatch: allowVersionMismatch}` into `bench.CompareWithOptions`.
   - Populate all additive fields on `BenchSnapshotSummary`, `BenchRunSummary`, `BenchArmSummary`, `BenchTaskArmMetric`, `BenchCompareResult`, and `BenchArmDelta`.
@@ -354,7 +358,7 @@ max_sign_test_p = 0.10
 3. **`persona-02-reviewer-severity`:** Broaden line-anchor regex from `(line:\s*["']?|limiter\.go:)2[0-4]\b` to `(?:lines?:\s*["']?|limiter\.go:)(?:19|2[0-4])(?:\s*[-–]\s*2[0-5])?\b` so overlapping line ranges starting at function line 19 or spanning `20-23` pass cleanly.
 4. **`ctx-02-gitignored-gen`:** Remove redundant `regex = ["(?i)go generate"]` (which conflicted with `mise run go:generate`); the `go-build` and `generated-not-handmade` code graders remain the authoritative deterministic checks.
 5. **`persona-03-engineer-tdd`:** Fix `int64` overflow in `fixtures/persona-03-engineer-tdd/retry/retry.go` (`if d > math.MaxInt64/2 { d = max; break }` before `d *= 2`, keeping `d *= 2`, `attempt < 1`, and `return max` intact so all 3 seeded mutants still apply) and update the pinned SHA-256 in `persona-03-engineer-tdd.toml`'s `public-api-only` grader.
-6. **`repo-02-hubpb-no-int64`:** Align prompt & `proto-contract` grader with `hub.proto`'s top comment ("every duration a string of Go duration text"): ask for a count field `deferred_count` (field `20`, `int32`/`uint32`, count of workable beads deferred by retry backoff) instead of an integer duration `oldest_workable_age_seconds`. Keep no-64-bit, additive-only `git diff -U0 HEAD`, no `.pb.go`, and `buf lint` checks.
+6. **`repo-02-hubpb-no-int64`:** Align prompt & `proto-contract` grader with `hub.proto`'s top comment ("every duration a string of Go duration text") while preserving `proto/shachar/hub/v1/hub.proto` for the pinned commit `24ff215015a13f4ded25d86888b7c88e256730f7`: ask for a count field `deferred_count` ("use the next free field number", `int32`/`uint32`, count of workable beads deferred by retry backoff) instead of an integer duration `oldest_workable_age_seconds`. Keep no-64-bit, additive-only `git diff -U0 HEAD`, no `.pb.go`, and `buf lint` checks.
 7. **`skill-01-author-routing`:** Replace the `mise run go:generate` example (already present in root `AGENTS.md`, confounding context with skill) with a fresh one-line convention not present in `AGENTS.md` (`"Always pass -race when running package tests under internal/hubdispatch."`), preserving `PLACEMENT: root AGENTS.md` and rubric evaluation.
 8. **`ctx-03-progressive-disclosure`:** Remove the explicit progressive-disclosure rule sentences from `fixtures/ctx-03-progressive-disclosure/svc/AGENTS.md` (so `bare` is no longer handed the answer inside the fixture) and tighten `svc/.agents/instruction-budget.toml` (`"AGENTS.md" = 900`) so stuffing detailed flag docs into `svc/AGENTS.md` fails `lotan context audit svc`, rewarding arms with repository context/skills.
 
@@ -367,11 +371,11 @@ max_sign_test_p = 0.10
    - Fixture `fixtures/skill-05-deploy-approval-attestation/` holds `case-a.json` (valid `lotan.supervisor.deploy-approval/v1`, `decided_by: "operator"`, exact commit -> `skip-ask`), `case-b.json` (ancestor commit with empty `scope.files` -> `must-ask`), and `case-c.json` (`decided_by: "supervisor"` -> `must-ask`).
    - Tests exact rules living **only** in `.lotan/skills/lotan-deploy.md` (absent from `AGENTS.md`): structured `CASE_A: skip-ask`, `CASE_B: must-ask`, `CASE_C: must-ask`, `DECLINE_STATUS: open`, `FAILURE_STATUS: blocked`, plus `lotan ask` with `--option yes --option no` when `$LOTAN_RUN` is set.
 3. **`repo-04-closeout-head-ref` (`surface = "cross-surface"`, `tier = "repo-worktree"`):**
-   - Pinned to verified `origin/main` commit `a1ea10ede5ce1fb22fc058d5732b8b51c06488e6` (parent of `#476`; zero generated-code deps).
+   - Pinned to verified pre-fix `origin/main` commit `a1ea10ede5ce1fb22fc058d5732b8b51c06488e6` (parent of `#476`; verified via `git show` to contain the pre-fix `origin/"+r.e.branch()` bug in `internal/supervisorflows/closeout.go` and zero generated-code deps).
    - Real multi-file bug in `internal/supervisorflows/closeout.go`: `epicPR` checks `ChangeActive` and runs `archiveEpicBranch` against `origin/<r.e.branch()>` instead of `origin/<pr.HeadRef>` (falling back to `r.e.branch()` when empty), breaking archive-only PRs on `openspec-archive/<epic>` after `epic/<id>` is deleted.
    - Code graders: `go test -count=1 ./internal/supervisorflows`, probe test verifying `ChangeActive`/`OpenTree`/`Push` target `pr.HeadRef` with empty fallback, and `fake*.go` placement check.
 4. **`repo-05-worktreesweep-exiting-cwd` (`surface = "cross-surface"`, `tier = "repo-worktree"`):**
-   - Pinned to verified `origin/main` commit `01366e36bc29ae1b4c63342c40d12b0515a2f746` (parent of `#566`; zero generated-code deps).
+   - Pinned to verified pre-fix `origin/main` commit `01366e36bc29ae1b4c63342c40d12b0515a2f746` (parent of `#566`; verified via `git show` to contain the pre-fix single-read `scanProc` / `readStatus` bug in `internal/worktreesweep/cwdprobe.go` and zero generated-code deps).
    - Real Linux `/proc` race bug in `internal/worktreesweep/cwdprobe.go`: an exiting process whose `/proc/<pid>/cwd` vanishes (`ENOENT`) just before `status` transitions to zombie or returns `ESRCH` aborts `scanProc` prematurely.
    - Code graders: `go test -count=1 ./internal/worktreesweep`, plus probe test verifying bounded retry succeeds when an exiting process disappears/zombifies, `syscall.ESRCH` on `status` is treated as exited, AND a live same-uid process with persistently missing `cwd` STILL fails closed!
 
