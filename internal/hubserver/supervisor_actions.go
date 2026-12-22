@@ -2067,31 +2067,37 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 	s.publish(ChangeApprovals, a.HubRepoID)
 
 	mergeEv.Detail = mergeDetail(map[string]any{"classification": class, "mode": rt.Mode})
-	if err := s.opts.PullRequests.MergePR(r.Context(), repo, req); err != nil {
-		if s.updateReleasePR(dctx, st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+	mergeErr := s.opts.PullRequests.MergePR(r.Context(), repo, req)
+	// The forge call may outlive dctx's budget, so post-merge writes get a
+	// fresh bounded context rather than stranding the row in merging.
+	mctx, mcancel := detachedReleaseCtx(r)
+	defer mcancel()
+	mr := r.WithContext(mctx)
+	if err := mergeErr; err != nil {
+		if s.updateReleasePR(mctx, st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
 			row.State = hubstore.ReleasePRFailed
 			row.LastError = err.Error()
 		}) {
 			s.publish(ChangeReleasePRs, repo.HubRepoID)
 		}
-		s.approvalDecided(dctx, a)
+		s.approvalDecided(mctx, a)
 		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
-			s.gateRefusal(w, dr, mergeEv, err)
+			s.gateRefusal(w, mr, mergeEv, err)
 			return
 		}
-		s.fail(w, dr, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
+		s.fail(w, mr, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
 		return
 	}
 	now := s.auth.now()
-	s.updateReleasePR(dctx, st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+	s.updateReleasePR(mctx, st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
 		row.State = hubstore.ReleasePRVerifyingRelease
 		row.MergedAt = &now
 		row.LastError = ""
 	})
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.publish(ChangeReleasePRs, repo.HubRepoID)
-	s.approvalDecided(dctx, a)
-	s.succeed(w, dr, mergeEv, http.StatusOK, newApprovalView(a))
+	s.approvalDecided(mctx, a)
+	s.succeed(w, mr, mergeEv, http.StatusOK, newApprovalView(a))
 }
 
 // releaseClaimRefusal is a refusal found while claiming the release slot.
