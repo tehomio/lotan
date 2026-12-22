@@ -133,6 +133,20 @@ func TestRotateKVv2SecretDefaultsToBase64URLAndCreatesMissingSecret(t *testing.T
 	}
 }
 
+func TestRotateKVv2SecretQuotesSoftDeletedVersionInCAS(t *testing.T) {
+	v := newFakeRotateVault(t)
+	v.kv["kv/app/db"] = &fakeKVSecret{version: 7, deleted: true}
+	c := newRotateClient(t, v)
+
+	got, err := c.RotateKVv2Secret(context.Background(), KVv2Rotation{Mount: "kv", Path: "app/db", Key: "password"})
+	if err != nil {
+		t.Fatalf("RotateKVv2Secret: %v", err)
+	}
+	if got.Version != 8 || len(v.casSeen) != 1 || v.casSeen[0] != 7 {
+		t.Fatalf("version=%d cas=%v, want one write quoting the soft-deleted version 7", got.Version, v.casSeen)
+	}
+}
+
 func TestRotateKVv2SecretRetriesCASMissThenGivesUp(t *testing.T) {
 	v := newFakeRotateVault(t)
 	v.kv["kv/app"] = &fakeKVSecret{version: 1, data: map[string]any{"k": "old", "other": "keep"}}

@@ -277,13 +277,20 @@ func (c *Client) readKVv2(ctx context.Context, url string) (int64, map[string]an
 		} `json:"data"`
 	}
 	data := map[string]any{}
-	if status == http.StatusNotFound {
-		return 0, data, nil
-	}
 	// UseNumber keeps integer siblings exact across the read-modify-write.
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(body)))
 	dec.UseNumber()
-	if err := dec.Decode(&resp); err != nil || resp.Data == nil || resp.Data.Data == nil || resp.Data.Metadata.Version <= 0 {
+	decodeErr := dec.Decode(&resp)
+	if status == http.StatusNotFound {
+		// Vault answers 404 with the metadata when the latest version is
+		// soft-deleted or destroyed; the CAS write must quote that version.
+		// An undecodable or empty body is a truly absent secret.
+		if decodeErr == nil && resp.Data != nil && resp.Data.Metadata.Version > 0 {
+			return resp.Data.Metadata.Version, data, nil
+		}
+		return 0, data, nil
+	}
+	if decodeErr != nil || resp.Data == nil || resp.Data.Data == nil || resp.Data.Metadata.Version <= 0 {
 		// Fail closed without echoing the body: writing back a partial read
 		// (a KV v1 mount, a truncated reply) would drop the sibling keys.
 		return 0, nil, errors.New("hubvault: vault kv-read: malformed response")

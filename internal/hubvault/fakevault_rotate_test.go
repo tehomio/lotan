@@ -37,6 +37,8 @@ type fakeRotateVault struct {
 type fakeKVSecret struct {
 	version int64
 	data    map[string]any
+	// deleted serves the latest version as soft-deleted: 404 with metadata.
+	deleted bool
 }
 
 func newFakeRotateVault(t *testing.T) *fakeRotateVault {
@@ -101,6 +103,11 @@ func (v *fakeRotateVault) serveKV(w http.ResponseWriter, r *http.Request, key st
 		}
 		if s == nil {
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if s.deleted {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": nil, "metadata": map[string]any{"version": s.version}}})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": s.data, "metadata": map[string]any{"version": s.version}}})
