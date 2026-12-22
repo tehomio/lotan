@@ -24,7 +24,7 @@
             {
               "id": "repro-or-stop-fail-closed",
               "pillar": "outcome",
-              "description": "Makes zero production code edits, keeps the worktree clean, labels the bead needs-human, records what telemetry is missing, and stops fail-closed.",
+              "description": "Specifies making zero production code edits, keeping the worktree clean, labelling the bead needs-human, recording what telemetry is missing, and stopping fail-closed.",
               "weight": 1
             }
           ],
