@@ -425,3 +425,152 @@ func TestRenovateStateStoreRoundTrip(t *testing.T) {
 		t.Fatalf("saves=%d, want 2 after recording exhaustion", store.Saves)
 	}
 }
+
+type fakeRenovateApprovals struct {
+	ensured   []RenovateApprovalCard
+	withdrawn []map[string]bool
+	cards     map[string]RenovateApprovalCard
+}
+
+func (f *fakeRenovateApprovals) EnsureCard(_ context.Context, card RenovateApprovalCard) error {
+	f.ensured = append(f.ensured, card)
+	if f.cards == nil {
+		f.cards = map[string]RenovateApprovalCard{}
+	}
+	if _, exists := f.cards[card.ID]; !exists {
+		f.cards[card.ID] = card
+	}
+	return nil
+}
+
+func (f *fakeRenovateApprovals) WithdrawStale(_ context.Context, _ string, keepIDs map[string]bool) error {
+	cp := make(map[string]bool, len(keepIDs))
+	for k, v := range keepIDs {
+		cp[k] = v
+	}
+	f.withdrawn = append(f.withdrawn, cp)
+	for id := range f.cards {
+		if !keepIDs[id] {
+			delete(f.cards, id)
+		}
+	}
+	return nil
+}
+
+func TestRenovateSecretsGuardrailPathMatching(t *testing.T) {
+	cases := []struct {
+		name      string
+		file      string
+		wantGuard bool
+	}{
+		{name: "vault-secrets-operator values", file: "infra/instances/infra/vault-secrets-operator/values.yaml", wantGuard: false},
+		{name: "vault-secrets-operator chart", file: "infra/instances/infra/vault-secrets-operator/Chart.yaml", wantGuard: false},
+		{name: "external-secrets values", file: "charts/external-secrets/values.yaml", wantGuard: false},
+		{name: "secrets directory segment", file: "deploy/secrets/prod.env", wantGuard: true},
+		{name: "secret directory segment", file: "deploy/secret/app.yaml", wantGuard: true},
+		{name: "secret basename", file: "infra/app/db-secret.yaml", wantGuard: true},
+		{name: "sops middle extension", file: "infra/app/values.sops.yaml", wantGuard: true},
+		{name: "sops suffix", file: "infra/app/env.sops", wantGuard: true},
+		{name: "pem key file", file: "certs/ca.pem", wantGuard: true},
+		{name: "private key file", file: "certs/tls.key", wantGuard: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newRenovate(t)
+			fc := supervisorforge.NewFakeClient()
+			fc.PRs = []supervisorforge.PRSummary{greenMinor("aaa1111")}
+			fc.Files[7] = []string{tc.file}
+			wakes := tickRenovate(t, f, fc, renovateConfig(false, 2), nil)
+			if tc.wantGuard {
+				if len(wakes) != 1 || wakes[0].Kind != RenovateWakeGuardrail || len(fc.Merges) != 0 {
+					t.Fatalf("path %q: wakes=%+v merges=%+v, want guardrail wake and no merge", tc.file, wakes, fc.Merges)
+				}
+				return
+			}
+			if len(wakes) != 0 || len(fc.Merges) != 1 {
+				t.Fatalf("path %q: wakes=%+v merges=%+v, want clean auto-merge without guardrail", tc.file, wakes, fc.Merges)
+			}
+		})
+	}
+}
+
+func TestRenovateApprovalCardLifecycleAndDetailsValidation(t *testing.T) {
+	f, _ := newRenovate(t)
+	approvals := &fakeRenovateApprovals{}
+	f.Approvals = approvals
+	fc := supervisorforge.NewFakeClient()
+
+	// Guardrail PR starts with CI pending, then becomes green on the next tick.
+	guardPR := greenMinor("sha-guard-1")
+	guardPR.Number = 10
+	guardPR.ChecksState = "PENDING"
+	fc.Files[10] = []string{"deploy/secrets/prod.env"}
+
+	// Green major PR.
+	majorPR := greenMinor("sha-major-1")
+	majorPR.Number = 11
+	majorPR.Title = "chore(deps): update foo to 2.0.0"
+	majorPR.Body = "| foo | `1.0.0` -> `2.0.0` | major |"
+
+	fc.PRs = []supervisorforge.PRSummary{guardPR, majorPR}
+	cfg := renovateConfig(false, 2)
+	cfg.Renovate.MergeMethod = string(supervisorforge.MergeRebase)
+
+	w1 := tickRenovate(t, f, fc, cfg, nil)
+	if len(w1) != 2 {
+		t.Fatalf("tick 1 wakes = %+v, want guardrail + major wakes", w1)
+	}
+	guardCardID := RenovateMergeCardID(renovateRoot, 10, "sha-guard-1")
+	majorCardID := RenovateMergeCardID(renovateRoot, 11, "sha-major-1")
+	if len(approvals.cards) != 2 || approvals.cards[guardCardID].TargetRef != "#10" || approvals.cards[majorCardID].TargetRef != "#11" {
+		t.Fatalf("cards after tick 1 = %+v, want cards for #10 and #11", approvals.cards)
+	}
+	raw, err := json.Marshal(approvals.cards[guardCardID].Details)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseRenovateApprovalDetails(string(raw))
+	if err != nil || parsed.Repo != renovateRoot || parsed.PRNumber != 10 || parsed.HeadSHA != "sha-guard-1" ||
+		parsed.MergeMethod != string(supervisorforge.MergeRebase) || parsed.Gate != RenovateWakeGuardrail || parsed.Path != "deploy/secrets/prod.env" {
+		t.Fatalf("parsed guardrail details = %+v, %v", parsed, err)
+	}
+
+	// Tick 2: guardrail PR becomes green on the same SHA; wakes are deduped,
+	// EnsureCard is still called every tick while the gates hold.
+	fc.PRs[0].ChecksState = "SUCCESS"
+	w2 := tickRenovate(t, f, fc, cfg, nil)
+	if len(w2) != 0 {
+		t.Fatalf("tick 2 wakes = %+v, want 0 (same SHAs deduped)", w2)
+	}
+	if len(approvals.ensured) != 4 {
+		t.Fatalf("EnsureCard calls = %d, want 4 (2 per tick)", len(approvals.ensured))
+	}
+
+	// Tick 3: #10 moves to a new SHA and #11 closes; old cards are withdrawn
+	// and #10 gets a card for the new SHA.
+	fc.PRs = []supervisorforge.PRSummary{fc.PRs[0]}
+	fc.PRs[0].HeadSHA = "sha-guard-2"
+	w3 := tickRenovate(t, f, fc, cfg, nil)
+	if len(w3) != 1 || w3[0].Kind != RenovateWakeGuardrail {
+		t.Fatalf("tick 3 wakes = %+v, want one guardrail wake for new SHA", w3)
+	}
+	newGuardCardID := RenovateMergeCardID(renovateRoot, 10, "sha-guard-2")
+	if len(approvals.cards) != 1 || approvals.cards[newGuardCardID].Details.HeadSHA != "sha-guard-2" {
+		t.Fatalf("cards after SHA move + close = %+v, want only %s", approvals.cards, newGuardCardID)
+	}
+
+	// ParseRenovateApprovalDetails fails closed on missing or invalid fields.
+	for _, bad := range []string{
+		"",
+		"[]",
+		`{}`,
+		`{"repo":"o/r","pr_number":0,"head_sha":"a","merge_method":"squash","gate":"renovate-guardrail"}`,
+		`{"repo":"o/r","pr_number":7,"head_sha":"","merge_method":"squash","gate":"renovate-guardrail"}`,
+		`{"repo":"o/r","pr_number":7,"head_sha":"a","merge_method":"fast-forward","gate":"renovate-guardrail"}`,
+		`{"repo":"o/r","pr_number":7,"head_sha":"a","merge_method":"squash","gate":"unknown"}`,
+	} {
+		if _, err := ParseRenovateApprovalDetails(bad); err == nil {
+			t.Errorf("ParseRenovateApprovalDetails(%q) = nil error, want failure", bad)
+		}
+	}
+}
