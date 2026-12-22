@@ -1,7 +1,7 @@
 // Deterministic hub mocks and verification helpers for the Playwright suite.
 //
-// - Data builders (hubInfo, client, supervisor, run, question, repoState,
-//   manyClients) produce protojson-shaped fixtures; override any field.
+// - Data builders (hubInfo, client, supervisor, run, question, escalation,
+//   repoState, manyClients) produce protojson-shaped fixtures; override any field.
 // - `test` extends Playwright's with a `hub` fixture (HubMock): every
 //   /api/v1/* REST call is answered from its current data (routes added with
 //   hub.on() take precedence), EventSource is replaced by an in-page fake that
@@ -23,6 +23,7 @@ import type {
   QuestionView,
   RepoState,
   RunView,
+  SupervisorEscalation,
   SupervisorInfo,
 } from "../src/types";
 
@@ -122,6 +123,29 @@ export function question(over: Partial<QuestionView> = {}): QuestionView {
     askedBy: "senior-engineer",
     options: ["ship", "wait"],
     askedAt: before(180),
+    ...over,
+  };
+}
+
+/** An open (needs_decision) supervisor escalation; pass disposition "parked" and its fields to park it. */
+export function escalation(over: Partial<SupervisorEscalation> = {}): SupervisorEscalation {
+  return {
+    id: "esc-0123456789ab",
+    dedupKey: "unblock|non-transient-exhaustion|tehomio/tevel|r1",
+    flow: "unblock",
+    kind: "non-transient-exhaustion",
+    repo: "tehomio/tevel",
+    target: "r1",
+    summary: "Run r1 exhausted its retries",
+    diagnosis: "The build keeps failing on a missing fixture.",
+    recommendation: "Restore the fixture, then clear the exhaustion.",
+    suggestedAction: "reply",
+    clientId: "",
+    runId: "r1",
+    beadId: "tevel-abc",
+    createdAt: before(1_200),
+    updatedAt: before(600),
+    disposition: "needs_decision",
     ...over,
   };
 }
