@@ -662,9 +662,49 @@ are admin-only, and a supervisor gets `403` there.
   the forge merge fails), and audits `approval.decide` and `pr.merge`.
 - `GET /api/v1/release-prs?repo=&state=`: the tracked Release Please PRs as
   `{"releasePrs":[...]}`, filtered by hub repo id and/or comma-separated
-  lifecycle states (`400` on an unknown state). A repository-scoped supervisor
-  token sees only its own repositories (`403` when `repo` names another). Changes
-  emit a `release-prs` SSE event (`{"hubRepoId"}`).
+  lifecycle states (repeatable; `400` on an unknown state). A repository-scoped
+  supervisor token sees only its own repositories (`403` when `repo` names
+  another). Changes emit a `release-prs` SSE event (`ChangeReleasePRs`,
+  `{"hubRepoId"}`).
+
+#### Release Please PR lifecycle manager
+
+When a repository's trusted `[repos."<id>".release]` table in
+`--supervisor-config` sets `mode = "release-please"` (requiring a server forge;
+startup exits `2` without one), `lotan-server` runs `ReleasePRManager` on the
+`[release_prs]` cadence (`poll_interval` default `2m`, max `1h`; `nudge_after`
+default `60s`, max `30m`; `sync_cooldown` default `2m`, max `30m`) and persists
+state in `hub_release_prs` (migration v5):
+
+- **Policy & defaults:** `[repos."<id>".release]` is trusted server-only config
+  with fail-closed defaults: `release_pr_merge = "human"` (`"auto"` or
+  `"human"`), `allow_no_checks = false`, `merge_method = "squash"` (`"squash"`,
+  `"merge"`, or `"rebase"`), `workflow_name = "release-please"`, and
+  `timeout_minutes = 45` (`1..240`). Optional `[repos."<id>".release.components]`
+  narrows or overrides per component via `allow`, `deny` (`deny` wins), and
+  `release_pr_merge = { <component> = "auto" | "human" }`.
+- **Lifecycle:** tracks `release-please--*` PRs (and PRs labelled
+  `autorelease: pending`) targeting the default branch while ignoring legacy
+  `release-bump/*` branches. States progress through `discovered`, `syncing`,
+  `nudged`, `awaiting_ci`, `awaiting_approval`, `merging`, `verifying_release`,
+  and `released` (plus `failed` and `held`).
+- **Branch sync & durable CI nudge:** a `BEHIND` Release Please PR receives a
+  bounded `UpdateBranch` call per `(head, base)` pair (audited as
+  `release_pr.sync`; conflicts emit `release-pr-conflict`). A PR with no CI
+  signal (`ciState == "unknown"`, when `allow_no_checks = false`) waits
+  `nudge_after` and receives at most one close-and-reopen nudge per head SHA
+  (`nudge_sha` persisted before calling GitHub so restarts never repeat it,
+  audited as `release_pr.nudge`).
+- **Sequential merge & verification:** ready patch/minor PRs under `"auto"`
+  policy merge one at a time per repository (`release_pr.merge`), holding
+  subsequent component PRs until the post-merge `workflow_name` run on the merge
+  commit succeeds (`release_pr.released`). Failures or timeouts mark the row
+  `failed` (`release_pr.failed`) and emit `release-pr-failed`.
+- **Approvals:** major (`X.0.0`) bumps and `"human"`-policy PRs raise a
+  deterministic `release-pr-merge` approval card (`hub_approvals`) pinned to
+  repo, PR number, `head_sha`, `merge_method`, component, version, and bump
+  kind; deciding `approve` via `POST /api/v1/approvals/{approvalId}/decide` runs
+  the fail-closed pre-checks above and executes the merge server-side.
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).
@@ -707,9 +747,9 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
 - **Event stream:** `GET /api/v1/events` is server-sent events. It opens with a
   `hub` event, a `clients` event, a `supervisors` event and one `state` event
   per client with a state, then sends `clients`, `supervisors`, `state` and
-  `terminals` (the client id whose terminal set changed), `drains` and
-  `leases` (the `hubRepoId` whose shared drains or leases changed) events as
-  they happen,
+  `terminals` (the client id whose terminal set changed), `drains`, `leases`
+  and `release-prs` (`ChangeReleasePRs`, the `hubRepoId` whose shared drains,
+  leases or tracked Release Please PRs changed) events as they happen,
   the whole snapshot again when the stream fell behind, and a keepalive comment
   every 15 s. A client id is a hash of machine id, host, repository key and
   state dir, so a restarted loop keeps it; a re-registration supersedes the old
@@ -856,7 +896,11 @@ action disabled.
   stale, host, status text and, for a managed runtime, its context tokens,
   pending approvals, open escalation count from `openEscalations`, and
   in-flight subagents). A stale supervisor offers Delete
-  (`DELETE /api/v1/supervisors/{id}`).
+  (`DELETE /api/v1/supervisors/{id}`). Beside pending approvals, a fleet-wide
+  **Active release PRs** panel lists tracked Release Please PRs across
+  repositories (`GET /api/v1/release-prs`, live-updated on `release-prs` SSE;
+  hidden when none are tracked). Pending `release-pr-merge` approval cards show
+  the pinned PR, component, version, bump kind, and head SHA.
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
   `GET /api/v1/supervisors/{id}/events`, keeps its place while you read
@@ -888,7 +932,9 @@ action disabled.
   raw secret once with a Copy button, and revokes one after a confirmation.
 - **Repository** (`/repos/{client}`), with `ReleaseTrainPanel` (showing
   `patch-only` / `accepting-capabilities` mode, holds, `Enter capability mode`,
-  and held PRs with `Update branch` and admin `Merge` override) and six tabs:
+  and held PRs with `Update branch` and admin `Merge` override), a **Release
+  PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
+  + `release-prs` SSE, hidden when none are tracked), and six tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
