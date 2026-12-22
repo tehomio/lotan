@@ -67,9 +67,10 @@ const (
 
 // Approval kinds the action routes create or act on.
 const (
-	approvalKindDeploy        = "deploy"
-	approvalKindReleaseTrain  = "release-train"
-	approvalKindRenovateMerge = supervisorflows.RenovateMergeApprovalKind
+	approvalKindDeploy         = "deploy"
+	approvalKindReleaseTrain   = "release-train"
+	approvalKindRenovateMerge  = supervisorflows.RenovateMergeApprovalKind
+	approvalKindReleasePRMerge = supervisorflows.ReleasePRMergeApprovalKind
 )
 
 // BeadWriter is the tracker write surface the bead routes use;
@@ -1612,6 +1613,10 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.decideRenovateMergeApproval(w, r, st, a, body.Note, ev)
 		return
 	}
+	if a.Kind == approvalKindReleasePRMerge && status == hubstore.ApprovalApproved {
+		s.decideReleasePRMergeApproval(w, r, st, a, body.Note, ev)
+		return
+	}
 	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{ApprovalID: id, Status: status, DecidedBy: actor(r), Note: body.Note, Now: s.auth.now()})
 	switch {
 	case errors.Is(err, hubstore.ErrApprovalNotPending):
@@ -1776,6 +1781,287 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
+	s.approvalDecided(r.Context(), a)
+	s.succeed(w, r, mergeEv, http.StatusOK, newApprovalView(a))
+}
+
+// releasePRStates are the hub_release_prs lifecycle states GET /release-prs
+// accepts in ?state=.
+var releasePRStates = []string{
+	hubstore.ReleasePRDiscovered, hubstore.ReleasePRSyncing, hubstore.ReleasePRNudged, hubstore.ReleasePRAwaitingCI,
+	hubstore.ReleasePRAwaitingApproval, hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease,
+	hubstore.ReleasePRReleased, hubstore.ReleasePRFailed, hubstore.ReleasePRHeld,
+}
+
+type releasePRView struct {
+	HubRepoID        string `json:"hubRepoId"`
+	PRNumber         int    `json:"prNumber"`
+	HeadRef          string `json:"headRef"`
+	BaseRef          string `json:"baseRef"`
+	Component        string `json:"component"`
+	Version          string `json:"version"`
+	BumpKind         string `json:"bumpKind"`
+	Title            string `json:"title"`
+	URL              string `json:"url"`
+	HeadSHA          string `json:"headSha"`
+	BaseSHA          string `json:"baseSha"`
+	State            string `json:"state"`
+	CIState          string `json:"ciState"`
+	Mergeable        string `json:"mergeable"`
+	MergeStateStatus string `json:"mergeStateStatus"`
+	ApprovalID       string `json:"approvalId"`
+	MergeSHA         string `json:"mergeSha"`
+	MergedAt         string `json:"mergedAt,omitempty"`
+	ReleaseRunURL    string `json:"releaseRunUrl"`
+	ReleaseTag       string `json:"releaseTag"`
+	LastError        string `json:"lastError"`
+	FirstSeenAt      string `json:"firstSeenAt"`
+	UpdatedAt        string `json:"updatedAt"`
+}
+
+func newReleasePRView(p hubstore.ReleasePR) releasePRView {
+	v := releasePRView{
+		HubRepoID: p.HubRepoID, PRNumber: p.PRNumber, HeadRef: p.HeadRef, BaseRef: p.BaseRef,
+		Component: p.Component, Version: p.Version, BumpKind: p.BumpKind, Title: p.Title, URL: p.URL,
+		HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA, State: p.State, CIState: p.CIState, Mergeable: p.Mergeable,
+		MergeStateStatus: p.MergeStateStatus, ApprovalID: p.ApprovalID, MergeSHA: p.MergeSHA,
+		ReleaseRunURL: p.ReleaseRunURL, ReleaseTag: p.ReleaseTag, LastError: p.LastError,
+		FirstSeenAt: formatTime(p.FirstSeenAt), UpdatedAt: formatTime(p.UpdatedAt),
+	}
+	if p.MergedAt != nil {
+		v.MergedAt = formatTime(*p.MergedAt)
+	}
+	return v
+}
+
+// handleReleasePRList serves GET /api/v1/release-prs: the tracked Release
+// Please PRs, optionally narrowed by ?repo=<hubRepoId> and
+// ?state=<comma-separated states>. A repository-scoped supervisor token only
+// sees the rows of the repositories it is authorized for.
+func (s *Server) handleReleasePRList(w http.ResponseWriter, r *http.Request) {
+	st := s.tokenStore(w)
+	if st == nil {
+		return
+	}
+	q := r.URL.Query()
+	f := hubstore.ReleasePRFilter{HubRepoID: q.Get("repo")}
+	for _, state := range strings.Split(q.Get("state"), ",") {
+		state = strings.TrimSpace(state)
+		if state == "" {
+			continue
+		}
+		if !slices.Contains(releasePRStates, state) {
+			writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown release PR state %q", state))
+			return
+		}
+		f.States = append(f.States, state)
+	}
+	list, err := st.ListReleasePRs(r.Context(), f)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	p, _ := PrincipalFrom(r.Context())
+	allowed := map[string]bool{} // hubRepoID -> verdict, so each repo is resolved once
+	out := struct {
+		ReleasePRs []releasePRView `json:"releasePrs"`
+	}{ReleasePRs: make([]releasePRView, 0, len(list))}
+	for _, row := range list {
+		ok, seen := allowed[row.HubRepoID]
+		if !seen {
+			ok = p.AllowsRepo("")
+			if !ok {
+				repo, gerr := st.GetRepo(r.Context(), row.HubRepoID)
+				ok = gerr == nil && p.AllowsRepo(repo.RepoName)
+			}
+			allowed[row.HubRepoID] = ok
+		}
+		if ok {
+			out.ReleasePRs = append(out.ReleasePRs, newReleasePRView(row))
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// updateReleasePR read-modify-writes the tracked row of one Release Please
+// PR; an untracked PR is a no-op. It reports whether a row was written.
+func (s *Server) updateReleasePR(ctx context.Context, st hubstore.Store, hubRepoID string, number int, fn func(*hubstore.ReleasePR)) bool {
+	row, err := st.GetReleasePR(ctx, hubRepoID, number)
+	if err != nil {
+		if !errors.Is(err, hubstore.ErrNotFound) {
+			s.log.Error("release PR row not read", "repo", hubRepoID, "pr", number, "err", err)
+		}
+		return false
+	}
+	fn(&row)
+	row.UpdatedAt = s.auth.now()
+	if err := st.UpsertReleasePR(ctx, row); err != nil {
+		s.log.Error("release PR row not written", "repo", hubRepoID, "pr", number, "err", err)
+		return false
+	}
+	return true
+}
+
+// decideReleasePRMergeApproval executes an operator approval of a
+// release-pr-merge card, mirroring decideRenovateMergeApproval: every
+// pre-check runs before ResolveApproval so any refusal leaves the card pending
+// and retryable. Once resolved, the hub merges the PR pinned to the approved
+// head SHA and merge method and tracks the hub_release_prs row through
+// merging to verifying_release (or failed), auditing approval.decide and
+// pr.merge.
+func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, note string, decideEv AuditEvent) {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return
+	}
+	if s.opts.PullRequests == nil {
+		s.fail(w, r, decideEv, http.StatusServiceUnavailable, "unavailable", "no forge access is configured on this hub")
+		return
+	}
+	details, err := supervisorflows.ParseReleasePRApprovalDetails(a.DetailsJSON)
+	if err != nil {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", err.Error())
+		return
+	}
+	wantTarget := "#" + strconv.Itoa(details.PRNumber)
+	if !strings.EqualFold(details.Repo, a.HubRepoID) || a.TargetRef != wantTarget {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch",
+			fmt.Sprintf("approval %s payload (%s %s) does not match card (%s %s)", a.ApprovalID, details.Repo, wantTarget, a.HubRepoID, a.TargetRef))
+		return
+	}
+	method := supervisorforge.MergeMethod(details.MergeMethod)
+	mergeDetail := func(extra map[string]any) map[string]any {
+		d := map[string]any{"approvalId": a.ApprovalID, "headSha": details.HeadSHA, "method": method, "gate": details.Gate}
+		for k, v := range extra {
+			d[k] = v
+		}
+		return d
+	}
+	mergeEv := AuditEvent{Repo: a.HubRepoID, Action: actionPRMerge, Target: wantTarget, Reason: note, Detail: mergeDetail(nil)}
+	repo, err := st.GetRepo(r.Context(), a.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		s.fail(w, r, mergeEv, http.StatusNotFound, "repo-not-found", "no such repository: "+a.HubRepoID)
+		return
+	case err != nil:
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	inFlight, err := st.ListReleasePRs(r.Context(), hubstore.ReleasePRFilter{
+		HubRepoID: repo.HubRepoID,
+		States:    []string{hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease},
+	})
+	if err != nil {
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if i := slices.IndexFunc(inFlight, func(p hubstore.ReleasePR) bool { return p.PRNumber != details.PRNumber }); i >= 0 {
+		s.deny(w, r, mergeEv, http.StatusConflict, "release-in-flight",
+			fmt.Sprintf("release PR #%d of %s is still %s", inFlight[i].PRNumber, repo.HubRepoID, inFlight[i].State))
+		return
+	}
+	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
+	if err != nil {
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if rt.ReleaseHold {
+		s.deny(w, r, mergeEv, http.StatusConflict, "release-train-blocked", "a release hold is active")
+		return
+	}
+	open, err := s.opts.PullRequests.ListOpenPRs(r.Context(), repo)
+	if err != nil {
+		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
+		return
+	}
+	idx := slices.IndexFunc(open, func(p supervisorforge.PRSummary) bool { return p.Number == details.PRNumber })
+	if idx < 0 {
+		s.fail(w, r, mergeEv, http.StatusNotFound, "pr-not-found", fmt.Sprintf("#%d is not an open pull request of %s", details.PRNumber, repo.HubRepoID))
+		return
+	}
+	pr := open[idx]
+	if !strings.EqualFold(pr.HeadSHA, details.HeadSHA) {
+		s.deny(w, r, mergeEv, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the approved %s", pr.Number, pr.HeadSHA, details.HeadSHA))
+		return
+	}
+	allowNoChecks := s.opts.ReleaseAllowNoChecks != nil && s.opts.ReleaseAllowNoChecks(repo)
+	if ready, code, reason := releasetrain.CheckMergeReadinessWithOptions(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus, allowNoChecks); !ready {
+		mergeEv.Detail = mergeDetail(map[string]any{"readinessCode": code})
+		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
+		return
+	}
+	req := hubcloseout.MergeRequest{
+		Number:        pr.Number,
+		HeadSHA:       details.HeadSHA,
+		Method:        method,
+		Title:         pr.Title,
+		HeadRef:       pr.HeadRef,
+		PRLabels:      pr.Labels,
+		Mode:          releasetrain.Mode(rt.Mode),
+		ReleaseHold:   rt.ReleaseHold,
+		HumanOverride: true,
+	}
+	if err := hubcloseout.CheckMerge(req); err != nil {
+		s.gateRefusal(w, r, mergeEv, err)
+		return
+	}
+
+	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+		ApprovalID: a.ApprovalID,
+		Status:     hubstore.ApprovalApproved,
+		DecidedBy:  actor(r),
+		Note:       note,
+		Now:        s.auth.now(),
+	})
+	switch {
+	case errors.Is(err, hubstore.ErrApprovalNotPending):
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
+		return
+	case err != nil:
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
+		a = decided
+	}
+	decideEv.Outcome = AuditOK
+	s.auditBestEffort(r, decideEv)
+	s.publish(ChangeApprovals, a.HubRepoID)
+
+	class := releasetrain.ClassifyPR(releasetrain.PRInput{
+		Title: req.Title, HeadRef: req.HeadRef, Labels: req.PRLabels,
+	}).String()
+	mergeEv.Detail = mergeDetail(map[string]any{"classification": class, "mode": rt.Mode})
+	if s.updateReleasePR(r.Context(), st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+		row.State = hubstore.ReleasePRMerging
+		row.ApprovalID = a.ApprovalID
+		row.LastError = ""
+	}) {
+		s.publish(ChangeReleasePRs, repo.HubRepoID)
+	}
+	if err := s.opts.PullRequests.MergePR(r.Context(), repo, req); err != nil {
+		if s.updateReleasePR(r.Context(), st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+			row.State = hubstore.ReleasePRFailed
+			row.LastError = err.Error()
+		}) {
+			s.publish(ChangeReleasePRs, repo.HubRepoID)
+		}
+		s.approvalDecided(r.Context(), a)
+		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
+			s.gateRefusal(w, r, mergeEv, err)
+			return
+		}
+		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
+		return
+	}
+	now := s.auth.now()
+	s.updateReleasePR(r.Context(), st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+		row.State = hubstore.ReleasePRVerifyingRelease
+		row.MergedAt = &now
+		row.LastError = ""
+	})
+	s.publish(ChangeReleaseTrain, repo.HubRepoID)
+	s.publish(ChangeReleasePRs, repo.HubRepoID)
 	s.approvalDecided(r.Context(), a)
 	s.succeed(w, r, mergeEv, http.StatusOK, newApprovalView(a))
 }

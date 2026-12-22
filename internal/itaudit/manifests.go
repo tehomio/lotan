@@ -684,6 +684,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/deploy":                     {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/approvals":                                  {Auth: AuthAdmin, Coverage: unitSupActions},
 		"POST /api/v1/approvals/{approvalId}/decide":             {Auth: AuthAdmin, Coverage: unitSupActions},
+		"GET /api/v1/release-prs":                                {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/audit":                                      {Auth: AuthAdmin, Coverage: unitSupActions},
 		"POST /api/v1/alerts/webhook/{source}":                   {Auth: AuthWebhook, Coverage: "it:IT-HUB-08"},
 		"GET /api/v1/leases":                                     {Auth: AuthAdmin, Coverage: "it:IT-HUB-02,IT-HUB-10"},
