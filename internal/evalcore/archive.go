@@ -76,10 +76,24 @@ func extractArchive(repo, ref, work string) error {
 
 // extractTar writes a tar stream's directories and regular files under
 // work, then its symlinks, refusing any entry that is not local to work and
-// any symlink whose target resolves outside it. Symlinks come last so no
-// entry is ever written through one.
+// any symlink that leads out of it. Every write goes through an os.Root on
+// work, so nothing is ever written through a symlink out of it. Before a
+// symlink is created its parent and its target must resolve, hop by hop
+// through the links already extracted, inside work; once all exist each is
+// resolved again, so a later link cannot turn an earlier one into an escape.
+// A component that does not exist counts lexically, so a dangling link that
+// would only lead out once its target appears is refused too.
 func extractTar(r io.Reader, work string) error {
-	type link struct{ path, target string }
+	work, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(work)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	type link struct{ rel, target string }
 	var links []link
 	tr := tar.NewReader(r)
 	for {
@@ -97,17 +111,16 @@ func extractTar(r io.Reader, work string) error {
 		if !filepath.IsLocal(rel) {
 			return Refusef("worktree: archive entry %q is not local to the checkout", h.Name)
 		}
-		dest := filepath.Join(work, rel)
 		switch h.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(dest, 0o700); err != nil {
+			if err := root.MkdirAll(rel, 0o700); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			if err := root.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
 				return err
 			}
-			f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fs.FileMode(h.Mode)&0o700|0o600)
+			f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fs.FileMode(h.Mode)&0o700|0o600)
 			if err != nil {
 				return err
 			}
@@ -116,41 +129,80 @@ func extractTar(r io.Reader, work string) error {
 				return err
 			}
 		case tar.TypeSymlink:
-			links = append(links, link{dest, h.Linkname})
+			links = append(links, link{rel, h.Linkname})
 		default:
 			return Refusef("worktree: archive entry %q has unsupported type %q", h.Name, h.Typeflag)
 		}
 	}
 	for _, l := range links {
-		if filepath.IsAbs(l.target) || !within(filepath.Join(filepath.Dir(l.path), l.target), work) {
-			return Refusef("worktree: symlink %s escapes the checkout", relTo(work, l.path))
+		parent, ok := resolveWithin(work, filepath.Dir(l.rel))
+		if !ok || filepath.IsAbs(l.target) {
+			return Refusef("worktree: symlink %s escapes the checkout", filepath.ToSlash(l.rel))
 		}
-		if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
+		hops := 0
+		if _, ok := walkWithin(work, parent, l.target, &hops); !ok {
+			return Refusef("worktree: symlink %s escapes the checkout", filepath.ToSlash(l.rel))
+		}
+		if err := root.MkdirAll(parent, 0o700); err != nil {
 			return err
 		}
-		if err := os.Symlink(l.target, l.path); err != nil {
+		if err := root.Symlink(l.target, filepath.Join(parent, filepath.Base(l.rel))); err != nil {
 			return err
 		}
 	}
-	// A chain of links can still lead out (a -> ., b -> a/..): check what
-	// each one resolves to now that all exist.
 	for _, l := range links {
-		res, err := filepath.EvalSymlinks(l.path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil || !within(res, work) {
-			return Refusef("worktree: symlink %s escapes the checkout", relTo(work, l.path))
+		if _, ok := resolveWithin(work, l.rel); !ok {
+			return Refusef("worktree: symlink %s escapes the checkout", filepath.ToSlash(l.rel))
 		}
 	}
 	return nil
 }
 
-func relTo(base, p string) string {
-	if r, err := filepath.Rel(base, p); err == nil {
-		return filepath.ToSlash(r)
+// maxLinkHops bounds the symlinks followed resolving one path, as the
+// kernel's own limit does.
+const maxLinkHops = 40
+
+// resolveWithin resolves rel, relative to the symlink-free directory work,
+// one component at a time, following each symlink (relative ones only) with
+// at most maxLinkHops hops, and returns the result relative to work. It
+// reports false as soon as any step leaves work. A component that does not
+// exist (or is not a symlink) is taken lexically. rel is never cleaned
+// first: "a/.." climbs from wherever a leads.
+func resolveWithin(work, rel string) (string, bool) {
+	hops := 0
+	return walkWithin(work, ".", rel, &hops)
+}
+
+func walkWithin(work, cur, rel string, hops *int) (string, bool) {
+	for c := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
+		switch c {
+		case "", ".":
+		case "..":
+			if cur == "." {
+				return "", false
+			}
+			cur = filepath.Dir(cur)
+		default:
+			next := filepath.Join(cur, c)
+			info, err := os.Lstat(filepath.Join(work, next))
+			if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+				cur = next
+				continue
+			}
+			if *hops++; *hops > maxLinkHops {
+				return "", false
+			}
+			target, err := os.Readlink(filepath.Join(work, next))
+			if err != nil || filepath.IsAbs(target) {
+				return "", false
+			}
+			var ok bool
+			if cur, ok = walkWithin(work, cur, target, hops); !ok {
+				return "", false
+			}
+		}
 	}
-	return p
+	return cur, true
 }
 
 // validateWorktree refuses a worktree fixture that cannot be checked out

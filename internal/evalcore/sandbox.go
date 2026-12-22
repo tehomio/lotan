@@ -95,7 +95,7 @@ func (p sandboxPolicy) readOnly() []string {
 			within(ro, p.Scratch) {
 			continue
 		}
-		if _, err := os.Lstat(ro); err != nil {
+		if _, err := os.Stat(ro); err != nil { // a dangling link cannot be bound
 			continue
 		}
 		out = append(out, ro)
@@ -132,7 +132,7 @@ func bwrapArgs(p sandboxPolicy, argv []string) []string {
 	}
 	lay := p.hostLayout()
 	for _, d := range lay.system {
-		if _, err := os.Lstat(d); err == nil {
+		if _, err := os.Stat(d); err == nil {
 			args = append(args, "--ro-bind", d, d)
 		}
 	}

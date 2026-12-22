@@ -39,7 +39,10 @@ const (
 // Keys. A TrialSpec's optional system-prompt file (copied into the scratch),
 // excluded tools and thinking level become --append-system-prompt,
 // --exclude-tools and --thinking. Pi leads its own process group; on the
-// deadline the group gets SIGTERM, then SIGKILL after TermGrace.
+// deadline the group gets SIGTERM, then SIGKILL after TermGrace. pi's
+// stdout and stderr and the grader inputs sit beside the scratch, never in
+// it, and everything the host does in the scratch after pi ran refuses to
+// follow a symlink the agent planted out of it.
 //
 // Unless UnsafeNoSandbox is set, pi and every code grader run inside the OS
 // sandbox (bwrap on Linux, sandbox-exec on macOS; see sandbox.go), which
@@ -109,19 +112,27 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	procEnter()
 	leave := sync.OnceFunc(func() { procLeave(r.EnableSubreaper) })
 	defer leave()
-	scratch, err := os.MkdirTemp("", "shachar-eval-")
+	// The trial directory holds the scratch (the only tree the agent may
+	// write) beside the host-only pi output and grader inputs, which the
+	// agent can neither reach nor replace with a symlink.
+	trial, err := os.MkdirTemp("", "shachar-eval-")
 	if err != nil {
 		return TrialOutput{}, err
 	}
-	defer func() { _ = os.RemoveAll(scratch) }()
+	defer func() { _ = os.RemoveAll(trial) }()
 	defer leave() // reap a parallel run's leftovers before the scratch goes
-	if scratch, err = filepath.EvalSymlinks(scratch); err != nil {
+	if trial, err = filepath.EvalSymlinks(trial); err != nil {
+		return TrialOutput{}, err
+	}
+	scratch := filepath.Join(trial, "scratch")
+	if err := errors.Join(MkdirPrivate(scratch), MkdirPrivate(filepath.Join(trial, "grader"))); err != nil {
 		return TrialOutput{}, err
 	}
 	s, err := newScratch(scratch, spec, tools)
 	if err != nil {
 		return TrialOutput{}, err
 	}
+	s.grader = filepath.Join(trial, "grader")
 	if sysPrompt != "" {
 		dest, err := copySystemPrompt(s, sysPrompt)
 		if err != nil {
@@ -160,15 +171,26 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	for k, v := range r.Keys {
 		env = append(env, k+"="+v)
 	}
-	stdout, stderr := filepath.Join(scratch, "stdout"), filepath.Join(scratch, "stderr")
 	argv, err := s.box.wrap(append([]string{pi}, args...), true)
 	if err != nil {
 		return TrialOutput{}, err
 	}
+	// pi's output files live outside the scratch and are read back through
+	// these handles, never re-opened by path.
+	stdout, err := createPrivate(filepath.Join(trial, "stdout"))
+	if err != nil {
+		return TrialOutput{}, err
+	}
+	defer func() { _ = stdout.Close() }()
+	stderr, err := createPrivate(filepath.Join(trial, "stderr"))
+	if err != nil {
+		return TrialOutput{}, err
+	}
+	defer func() { _ = stderr.Close() }()
 	status, reason, code, wall, err := r.exec(ctx, spec.Timeout, argv, s.work, env, stdout, stderr)
 	// The login goes before any output is read or a grader runs.
 	if login.path != "" {
-		if rerr := os.Remove(login.path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		if rerr := removeInScratch(s.root, login.path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 			return TrialOutput{}, rerr
 		}
 	}
@@ -339,7 +361,9 @@ func (r *PiRunner) sandboxReady(ctx context.Context) (string, error) {
 func (r *PiRunner) trialTools(spec TrialSpec) (string, toolset, error) {
 	names := slices.Clone(helperTools)
 	for _, g := range spec.Graders {
-		if len(g.Command) > 0 && !strings.ContainsRune(g.Command[0], filepath.Separator) {
+		// A bare name or an absolute path (which Preflight checks); a
+		// relative path is a package-relative script under the grader root.
+		if len(g.Command) > 0 && (!strings.ContainsRune(g.Command[0], filepath.Separator) || filepath.IsAbs(g.Command[0])) {
 			names = append(names, g.Command[0])
 		}
 	}
@@ -459,19 +483,9 @@ func (r *PiRunner) keyValues() []string {
 }
 
 // exec runs pi to completion or deadline and tears its process tree down.
-func (r *PiRunner) exec(ctx context.Context, timeout time.Duration, argv []string, work string, env []string, stdout, stderr string) (string, string, *int, time.Duration, error) {
-	out, err := os.OpenFile(stdout, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", "", nil, 0, err
-	}
-	defer func() { _ = out.Close() }()
-	errf, err := os.OpenFile(stderr, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", "", nil, 0, err
-	}
-	defer func() { _ = errf.Close() }()
+func (r *PiRunner) exec(ctx context.Context, timeout time.Duration, argv []string, work string, env []string, stdout, stderr *os.File) (string, string, *int, time.Duration, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = work, env, out, errf
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = work, env, stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
@@ -568,9 +582,12 @@ func (r *PiRunner) terminate(pid int, done <-chan struct{}) {
 // on.
 type scratch struct {
 	root, work, tmp string
-	skill           string
-	catalog         []string
-	env             []string
+	// grader is the host-only directory, outside root, of the grader
+	// inputs; graders see it read-only.
+	grader  string
+	skill   string
+	catalog []string
+	env     []string
 	// shims are the copied fixture bin directories the trial, never a grader,
 	// finds first on PATH.
 	shims []string
@@ -623,7 +640,7 @@ func newScratch(root string, spec TrialSpec, tools toolset) (scratch, error) {
 	if err := os.Chmod(root, 0o700); err != nil {
 		return s, err
 	}
-	dirs := []string{"home", "work", "agent", "tmp", "skills", "xdg", "grader", "prompt", "gocache",
+	dirs := []string{"home", "work", "agent", "tmp", "skills", "xdg", "prompt", "gocache",
 		"xdg/config", "xdg/cache", "xdg/data", "xdg/state"}
 	for _, d := range dirs {
 		if err := MkdirPrivate(filepath.Join(root, d)); err != nil {
@@ -708,14 +725,31 @@ func copyTree(src, dest string) error {
 	})
 }
 
-// readCapped reads up to limit bytes and reports whether the file was longer.
-func readCapped(path string, limit int64) ([]byte, bool) {
-	f, err := os.Open(path)
+// createPrivate creates path (which must not exist) 0600 for reading and
+// writing.
+func createPrivate(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
+// removeInScratch removes path, inside root, without following a symlink
+// out of root: the agent may have replaced any directory on the way.
+func removeInScratch(root, path string) error {
+	rel, err := filepath.Rel(root, path)
 	if err != nil {
-		return nil, false
+		return err
 	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rt.Close() }()
+	return rt.Remove(rel)
+}
+
+// readCapped reads up to limit bytes of f from its start and reports
+// whether it was longer.
+func readCapped(f *os.File, limit int64) ([]byte, bool) {
+	data, err := io.ReadAll(io.NewSectionReader(f, 0, limit+1))
 	if err != nil && !errors.Is(err, io.EOF) {
 		return data, false
 	}

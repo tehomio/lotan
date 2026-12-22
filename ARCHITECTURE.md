@@ -217,8 +217,10 @@ which journals the agent's lifetime and forwards signals.
   network. A repository fixture is checked out with `git archive` into a
   standalone single-commit repository, so the trial holds no link back to the
   host repository. Toolchain shims (mise) are resolved once on the host to
-  concrete install roots exposed read-only. `PiRunner.UnsafeNoSandbox` is the
-  only opt-out.
+  concrete install roots exposed read-only. Pi's output and the grader inputs
+  sit beside the scratch, not in it, and host code touching the scratch after
+  Pi ran never follows a symlink out of it (the agent may plant any).
+  `PiRunner.UnsafeNoSandbox` is the only opt-out.
 - **Supervisor launch environment.** A multiplexer daemon does not pass the
   caller's environment to a new pane. `lotan supervisor start` therefore writes
   a filtered copy to a `0600` launch-env file. That file lives under

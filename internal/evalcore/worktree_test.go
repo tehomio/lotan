@@ -171,6 +171,7 @@ func TestPiRunnerRefusesCheckoutSymlinksEscapingTheWorktree(t *testing.T) {
 		"absolute": {"out": "symlink:" + outside},
 		"relative": {"sub/up": "symlink:../../escape"},
 		"chained":  {"a": "symlink:.", "b": "symlink:a/.."},
+		"dangling": {"a": "symlink:.", "b": "symlink:a/../agent/auth.json"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo, sha := gitRepo(t, files)

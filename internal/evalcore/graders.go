@@ -17,34 +17,35 @@ const maxGraderOutput = 4 << 10
 // after the agent and before the scratch directory goes. Each grader gets the
 // scratch environment without provider keys and with the resolved host PATH
 // (never a fixture shim directory, see trialEnv), plus EVAL_FINAL_TEXT_FILE
-// and EVAL_TRAJECTORY_FILE, and its own timeout; it passes on exit 0. In a
-// sandboxed trial each grader is confined like the agent, without network,
-// with its package root readable.
+// and EVAL_TRAJECTORY_FILE in the host-only grader directory, and its own
+// timeout; it passes on exit 0. In a sandboxed trial each grader is confined
+// like the agent, without network, with its package root and the grader
+// directory readable. A work directory the agent replaced (with a symlink,
+// say) fails every grader.
 func runGraders(ctx context.Context, s scratch, spec TrialSpec, final string, steps []Step) []GraderResult {
-	dir := filepath.Join(s.root, "grader")
-	// The agent could write the scratch: start the grader inputs afresh so
-	// no planted symlink redirects them.
-	errDir := errors.Join(os.RemoveAll(dir), MkdirPrivate(dir))
-	finalFile, trajFile := filepath.Join(dir, "final.txt"), filepath.Join(dir, "trajectory.json")
+	finalFile, trajFile := filepath.Join(s.grader, "final.txt"), filepath.Join(s.grader, "trajectory.json")
 	traj, _ := json.Marshal(steps)
-	errFinal := errors.Join(errDir, os.WriteFile(finalFile, []byte(final), 0o600))
-	errTraj := os.WriteFile(trajFile, traj, 0o600)
+	errInputs := errors.Join(os.WriteFile(finalFile, []byte(final), 0o600), os.WriteFile(trajFile, traj, 0o600))
+	if info, err := os.Lstat(s.work); err != nil || !info.IsDir() {
+		errInputs = errors.Join(errInputs, errors.New("the trial work directory is no longer a directory"))
+	}
 	env := append(append([]string(nil), s.env...), "EVAL_FINAL_TEXT_FILE="+finalFile, "EVAL_TRAJECTORY_FILE="+trajFile)
 	out := make([]GraderResult, 0, len(spec.Graders))
 	for _, g := range spec.Graders {
-		if err := errors.Join(errFinal, errTraj); err != nil {
-			out = append(out, GraderResult{ID: g.ID, ExitCode: -1, Output: err.Error()})
+		if errInputs != nil {
+			out = append(out, GraderResult{ID: g.ID, ExitCode: -1, Output: errInputs.Error()})
 			continue
 		}
-		out = append(out, runGrader(ctx, s.box, g, spec.GraderRoot, s.work, env))
+		out = append(out, runGrader(ctx, s.box, g, spec.GraderRoot, s.work, s.grader, env))
 	}
 	return out
 }
 
-// runGrader runs one grader in work. With a root, its package-relative path
-// arguments resolve under root; without one, argv runs verbatim, so a
-// workdir-relative command such as go test ./internal/x keeps its ./ form.
-func runGrader(ctx context.Context, box *confiner, g CodeGrader, root, work string, env []string) GraderResult {
+// runGrader runs one grader in work, with inputs (the grader directory)
+// readable. With a root, its package-relative path arguments resolve under
+// root; without one, argv runs verbatim, so a workdir-relative command such
+// as go test ./internal/x keeps its ./ form.
+func runGrader(ctx context.Context, box *confiner, g CodeGrader, root, work, inputs string, env []string) GraderResult {
 	pkgPaths := map[string]bool{}
 	for _, p := range g.GraderPaths() {
 		pkgPaths[p] = true
@@ -56,7 +57,7 @@ func runGrader(ctx context.Context, box *confiner, g CodeGrader, root, work stri
 		}
 		argv[i] = a
 	}
-	var extraRO []string
+	extraRO := []string{inputs}
 	if root != "" {
 		if abs, err := filepath.Abs(root); err == nil {
 			extraRO = append(extraRO, abs)
