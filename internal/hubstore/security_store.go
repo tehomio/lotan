@@ -103,9 +103,11 @@ type SecurityAudit struct {
 // periodic audit runs. Writes are zero-echo: see ErrSecretEchoBlocked.
 type SecurityStore interface {
 	// UpsertSecurityFinding inserts a finding, or on (hub_repo_id, fingerprint)
-	// conflict increments occurrence_count and refreshes last_seen_at and the
-	// observed fields. A previously fixed finding that reappears is reopened.
-	// Returns the stored row.
+	// conflict increments occurrence_count, refreshes last_seen_at and the
+	// observed fields, and persists the caller's status and linkage. An incoming
+	// "open" (the ingest default) reopens a fixed row (clearing resolved_at) and
+	// otherwise keeps the stored triage status; empty bead_id, pr_number and
+	// rotation_id keep the stored values. Returns the stored row.
 	UpsertSecurityFinding(ctx context.Context, f SecurityFinding) (SecurityFinding, error)
 	// GetSecurityFinding returns the finding in the repo (ErrNotFound otherwise).
 	GetSecurityFinding(ctx context.Context, hubRepoID, findingID string) (SecurityFinding, error)
@@ -271,18 +273,44 @@ func (s *sqlStore) UpsertSecurityFinding(ctx context.Context, f SecurityFinding)
 	if f.LastSeenAt.IsZero() {
 		f.LastSeenAt = f.FirstSeenAt
 	}
+	if f.Status == "fixed" && f.ResolvedAt == nil {
+		now := time.Now()
+		f.ResolvedAt = &now
+	}
+	// Upsert semantics (see SecurityStore.UpsertSecurityFinding):
+	// status: the caller's explicit status wins, except an incoming "open"
+	// (the ingest default) never clears triage state — it reopens a fixed row
+	// and otherwise keeps the stored status.
+	// resolved_at: kept only while status is fixed, cleared otherwise.
+	// linkage (bead_id, pr_number, rotation_id): an empty incoming value keeps
+	// the stored one.
+	const newStatus = `CASE WHEN excluded.status = 'open' AND hub_security_findings.status <> 'fixed' THEN hub_security_findings.status ELSE excluded.status END`
 	_, err := s.exec(ctx, `INSERT INTO hub_security_findings (`+findingCols+`)
 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT (hub_repo_id, fingerprint) DO UPDATE SET
   occurrence_count = hub_security_findings.occurrence_count + 1,
   last_seen_at = excluded.last_seen_at,
+  kind = excluded.kind,
+  source = excluded.source,
+  external_id = excluded.external_id,
   severity = excluded.severity,
   title = excluded.title,
+  advisory_id = excluded.advisory_id,
+  package_name = excluded.package_name,
+  ecosystem = excluded.ecosystem,
   installed_version = excluded.installed_version,
   fixed_version = excluded.fixed_version,
+  file_path = excluded.file_path,
+  line_number = excluded.line_number,
+  commit_sha = excluded.commit_sha,
+  rule_id = excluded.rule_id,
+  secret_type = excluded.secret_type,
   detail_json = excluded.detail_json,
-  status = CASE WHEN hub_security_findings.status = 'fixed' THEN 'open' ELSE hub_security_findings.status END,
-  resolved_at = CASE WHEN hub_security_findings.status = 'fixed' THEN NULL ELSE hub_security_findings.resolved_at END`,
+  status = `+newStatus+`,
+  resolved_at = CASE WHEN (`+newStatus+`) = 'fixed' THEN COALESCE(excluded.resolved_at, hub_security_findings.resolved_at) ELSE NULL END,
+  bead_id = COALESCE(NULLIF(excluded.bead_id, ''), hub_security_findings.bead_id),
+  pr_number = COALESCE(NULLIF(excluded.pr_number, 0), hub_security_findings.pr_number),
+  rotation_id = COALESCE(NULLIF(excluded.rotation_id, ''), hub_security_findings.rotation_id)`,
 		f.FindingID, f.HubRepoID, f.Fingerprint, f.Kind, f.Source, f.ExternalID, f.Severity, f.Status, f.Title,
 		f.AdvisoryID, f.PackageName, f.Ecosystem, f.InstalledVersion, f.FixedVersion, f.FilePath, f.LineNumber,
 		f.CommitSHA, f.RuleID, f.SecretType, f.BeadID, f.PRNumber, f.RotationID, 1,

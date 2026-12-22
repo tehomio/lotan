@@ -77,16 +77,91 @@ func testSecurityFindings(t *testing.T, s Store) {
 	if n, _ := s.ListSecurityFindings(ctx, SecurityFindingFilter{HubRepoID: "o/r"}); len(n) != 2 {
 		t.Fatalf("invalid write persisted: %d rows", len(n))
 	}
+
+	// Triage and linkage persist across re-ingest; observed fields refresh.
+	tr := secFinding("o/r", "fp-t", "cve", "dependabot", "high")
+	tr.Status = "triaged"
+	tr.BeadID = "bd-1"
+	tri, err := s.UpsertSecurityFinding(ctx, tr)
+	if err != nil || tri.Status != "triaged" || tri.BeadID != "bd-1" {
+		t.Fatalf("triaged upsert = %+v, %v", tri, err)
+	}
+	pr := secFinding("o/r", "fp-t", "cve", "dependabot", "high")
+	pr.Status = "pr_linked"
+	pr.PRNumber = 42
+	pr.RotationID = "rot-1"
+	linked, err := s.UpsertSecurityFinding(ctx, pr)
+	if err != nil || linked.Status != "pr_linked" || linked.PRNumber != 42 || linked.RotationID != "rot-1" {
+		t.Fatalf("pr_linked upsert = %+v, %v", linked, err)
+	}
+	// Re-ingest with the default open status and empty linkage: triage and
+	// linkage are kept, observed fields are refreshed.
+	re := secFinding("o/r", "fp-t", "cve", "dependabot", "critical")
+	re.Title = "renamed advisory"
+	re.InstalledVersion = "1.0"
+	re.FixedVersion = "2.0"
+	re.DetailJSON = `{"v":2}`
+	re.LastSeenAt = t0.Add(3 * time.Hour)
+	kept, err := s.UpsertSecurityFinding(ctx, re)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.Status != "pr_linked" || kept.BeadID != "bd-1" || kept.PRNumber != 42 || kept.RotationID != "rot-1" {
+		t.Fatalf("re-ingest wiped triage/linkage: %+v", kept)
+	}
+	if kept.Severity != "critical" || kept.Title != "renamed advisory" || kept.InstalledVersion != "1.0" ||
+		kept.FixedVersion != "2.0" || kept.DetailJSON != `{"v":2}` || kept.OccurrenceCount != linked.OccurrenceCount+1 ||
+		!kept.LastSeenAt.Equal(re.LastSeenAt) {
+		t.Fatalf("observed fields not refreshed: %+v", kept)
+	}
+	for _, st := range []string{"contained", "dismissed"} {
+		c := secFinding("o/r", "fp-t", "cve", "dependabot", "critical")
+		c.Status = st
+		got, err := s.UpsertSecurityFinding(ctx, c)
+		if err != nil || got.Status != st || got.PRNumber != 42 {
+			t.Fatalf("%s upsert = %+v, %v", st, got, err)
+		}
+	}
+	// Fixed stamps resolved_at; an open re-ingest reopens and clears it.
+	fx := secFinding("o/r", "fp-t", "cve", "dependabot", "critical")
+	fx.Status = "fixed"
+	fx.ResolvedAt = ptr(t0.Add(4 * time.Hour))
+	fixed, err := s.UpsertSecurityFinding(ctx, fx)
+	if err != nil || fixed.Status != "fixed" || fixed.ResolvedAt == nil || !fixed.ResolvedAt.Equal(t0.Add(4*time.Hour)) {
+		t.Fatalf("fixed upsert = %+v, %v", fixed, err)
+	}
+	reopened, err := s.UpsertSecurityFinding(ctx, secFinding("o/r", "fp-t", "cve", "dependabot", "critical"))
+	if err != nil || reopened.Status != "open" || reopened.ResolvedAt != nil || reopened.BeadID != "bd-1" || reopened.PRNumber != 42 {
+		t.Fatalf("reopen on re-ingest = %+v, %v", reopened, err)
+	}
 }
 
 func testSecurityReconcile(t *testing.T, s Store) {
 	ctx := context.Background()
 	mustRepo(t, s, "o/r")
+	mustRepo(t, s, "x/y")
 	for _, fp := range []string{"keep", "gone"} {
 		if _, err := s.UpsertSecurityFinding(ctx, secFinding("o/r", fp, "cve", "dependabot", "high")); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// Rows the reconcile must leave alone: other repo, kind, source, and
+	// contained/dismissed status in the reconciled group.
+	var untouched []SecurityFinding
+	seed := func(repo, fp, kind, source, status string) {
+		f := secFinding(repo, fp, kind, source, "high")
+		f.Status = status
+		if _, err := s.UpsertSecurityFinding(ctx, f); err != nil {
+			t.Fatal(err)
+		}
+		untouched = append(untouched, f)
+	}
+	seed("x/y", "other-repo", "cve", "dependabot", "open")
+	seed("o/r", "other-kind", "secret_leak", "dependabot", "open")
+	seed("o/r", "other-source", "cve", "osv", "open")
+	seed("o/r", "contained", "cve", "dependabot", "contained")
+	seed("o/r", "dismissed", "cve", "dependabot", "dismissed")
+
 	n, err := s.MarkMissingSourceFindingsFixed(ctx, "o/r", "cve", "dependabot", []string{"keep"}, t0.Add(time.Hour))
 	if err != nil || n != 1 {
 		t.Fatalf("MarkMissing = %d, %v; want 1", n, err)
@@ -99,6 +174,12 @@ func testSecurityReconcile(t *testing.T, s Store) {
 	if kept.Status != "open" {
 		t.Fatalf("kept = %+v, want open", kept)
 	}
+	for _, before := range untouched {
+		after, err := s.GetSecurityFindingByFingerprint(ctx, before.HubRepoID, before.Fingerprint)
+		if err != nil || after.Status != before.Status || after.ResolvedAt != nil {
+			t.Fatalf("%s/%s changed: before %q after %+v (%v)", before.HubRepoID, before.Fingerprint, before.Status, after, err)
+		}
+	}
 	if n, _ := s.MarkMissingSourceFindingsFixed(ctx, "o/r", "cve", "dependabot", []string{"keep"}, t0.Add(2*time.Hour)); n != 0 {
 		t.Fatalf("second reconcile changed %d rows, want 0", n)
 	}
@@ -108,6 +189,16 @@ func testSecurityReconcile(t *testing.T, s Store) {
 	}
 	if g, _ := s.GetSecurityFindingByFingerprint(ctx, "o/r", "gone"); g.Status != "open" || g.ResolvedAt != nil {
 		t.Fatalf("reappeared = %+v, want open and unresolved", g)
+	}
+	// An empty present slice marks every active row of the group fixed.
+	if n, err := s.MarkMissingSourceFindingsFixed(ctx, "o/r", "cve", "osv", nil, t0.Add(3*time.Hour)); err != nil || n != 1 {
+		t.Fatalf("empty present = %d, %v; want 1", n, err)
+	}
+	if o, _ := s.GetSecurityFindingByFingerprint(ctx, "o/r", "other-source"); o.Status != "fixed" {
+		t.Fatalf("osv row = %+v, want fixed", o)
+	}
+	if o, _ := s.GetSecurityFindingByFingerprint(ctx, "x/y", "other-repo"); o.Status != "open" {
+		t.Fatalf("other repo row = %+v, want open", o)
 	}
 }
 
@@ -171,6 +262,18 @@ func testSecurityRotationsAudits(t *testing.T, s Store) {
 	if _, err := s.LastSecurityAudit(ctx, "x/y"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("audit in empty repo = %v, want ErrNotFound", err)
 	}
+	// A scheduled audit re-upserted as completed keeps its id and gains completion.
+	sched := SecurityAudit{AuditID: "a-sched", HubRepoID: "o/r", TriggerKind: "scheduled", Status: "scheduled", StartedAt: t0.Add(-time.Hour)}
+	if _, err := s.UpsertSecurityAudit(ctx, sched); err != nil {
+		t.Fatal(err)
+	}
+	sched.Status = "completed"
+	sched.CompletedAt = ptr(t0)
+	sched.FindingsCount = 2
+	done, err := s.UpsertSecurityAudit(ctx, sched)
+	if err != nil || done.AuditID != "a-sched" || done.Status != "completed" || done.CompletedAt == nil || done.FindingsCount != 2 {
+		t.Fatalf("audit re-upsert = %+v, %v", done, err)
+	}
 }
 
 func testSecurityZeroEcho(t *testing.T, s Store) {
@@ -223,21 +326,50 @@ func testSecurityPrune(t *testing.T, s Store) {
 		Status: "completed", StartedAt: t0}); err != nil {
 		t.Fatal(err)
 	}
+	// Terminal rows at or after the cutoff must survive.
+	cutoff := t0.Add(time.Hour)
+	recent := secFinding("o/r", "recent-fixed", "cve", "dep", "high")
+	recent.LastSeenAt = cutoff
+	recent.Status = "fixed"
+	recent.ResolvedAt = ptr(cutoff)
+	if _, err := s.UpsertSecurityFinding(ctx, recent); err != nil {
+		t.Fatal(err)
+	}
+	dis := secFinding("o/r", "recent-dismissed", "cve", "dep", "high")
+	dis.LastSeenAt = cutoff.Add(time.Hour)
+	dis.Status = "dismissed"
+	if _, err := s.UpsertSecurityFinding(ctx, dis); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertSecurityRotation(ctx, SecurityRotation{RotationID: "recent-done", HubRepoID: "o/r", RuleName: "r",
+		TriggerKind: "manual", Backend: "adapter", Status: "failed", StartedAt: cutoff}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertSecurityAudit(ctx, SecurityAudit{AuditID: "recent-au", HubRepoID: "o/r", TriggerKind: "scheduled",
+		Status: "completed", StartedAt: cutoff}); err != nil {
+		t.Fatal(err)
+	}
 
-	n, err := s.PruneSecurityRecords(ctx, t0.Add(time.Hour))
+	n, err := s.PruneSecurityRecords(ctx, cutoff)
 	if err != nil || n != 3 {
 		t.Fatalf("prune = %d, %v; want 3", n, err)
 	}
 	fs, _ := s.ListSecurityFindings(ctx, SecurityFindingFilter{HubRepoID: "o/r"})
-	if len(fs) != 1 || fs[0].Fingerprint != "b" {
-		t.Fatalf("findings after prune = %+v, want only open b", fs)
+	if len(fs) != 3 {
+		t.Fatalf("findings after prune = %+v, want open b and the two recent terminal rows", fs)
+	}
+	for _, fp := range []string{"b", "recent-fixed", "recent-dismissed"} {
+		if _, err := s.GetSecurityFindingByFingerprint(ctx, "o/r", fp); err != nil {
+			t.Fatalf("finding %s pruned: %v", fp, err)
+		}
 	}
 	rs, _ := s.ListSecurityRotations(ctx, SecurityRotationFilter{HubRepoID: "o/r"})
-	if len(rs) != 1 || rs[0].RotationID != "inflight" {
-		t.Fatalf("rotations after prune = %+v, want only in-flight", rs)
+	if len(rs) != 2 {
+		t.Fatalf("rotations after prune = %+v, want in-flight and recent-done", rs)
 	}
-	if _, err := s.LastSecurityAudit(ctx, "o/r"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("audit after prune = %v, want ErrNotFound", err)
+	as, _ := s.ListSecurityAudits(ctx, "o/r")
+	if len(as) != 1 || as[0].AuditID != "recent-au" {
+		t.Fatalf("audits after prune = %+v, want only recent-au", as)
 	}
 }
 
@@ -275,7 +407,7 @@ func testSecurityRepoDelete(t *testing.T, s Store) {
 	}
 }
 
-func testSecurityStandalone(t *testing.T, _ Store) {
+func TestOpenSecuritySQLite(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "security.sqlite")
 	ss, err := OpenSecuritySQLite(ctx, path)

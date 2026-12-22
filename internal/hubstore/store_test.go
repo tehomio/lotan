@@ -88,7 +88,6 @@ func runContract(t *testing.T, open backend) {
 		"security zero-echo fails closed":        testSecurityZeroEcho,
 		"security prune keeps open records":      testSecurityPrune,
 		"security repo delete cascades":          testSecurityRepoDelete,
-		"security standalone sqlite round trip":  testSecurityStandalone,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}
