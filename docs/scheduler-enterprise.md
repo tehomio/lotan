@@ -1197,7 +1197,9 @@ runtime state (`lotan.supervisor.escalations/v1` for `list`,
 unknown id or a store failure). It writes the store directly, so no running
 supervisor is needed:
 
-- `list [--json]` prints the open records, oldest first.
+- `list [--disposition all|needs_decision|parked] [--json]` prints the open
+  records, oldest first (default `all`; parked records are tagged `[parked]` in
+  text output).
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
   [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
@@ -1205,6 +1207,9 @@ supervisor is needed:
 - `update [...fields] ESCALATION_ID` enriches an open record by id; it never
   changes its flow, kind, repo or target.
 - `resolve ESCALATION_ID` removes an open record.
+- `park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID` parks an
+  open record without resolving it.
+- `unpark [--json] ESCALATION_ID` returns a parked record to `needs_decision`.
 
 The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
 `[escalation <id>]` they escalate and resolve it once handled.
