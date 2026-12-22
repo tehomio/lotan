@@ -329,7 +329,7 @@ answer "where does X live?".
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (continuous branch sync for held PRs) and `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers; it also prunes level-flow escalations a successful server run stopped reporting) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head |
@@ -500,7 +500,14 @@ unavailable instead of running the agent unsandboxed.
   `CloseoutFlow` lists a repository's open PRs at most once per tick.
 - **Supervisor wakes.** `SendSupervisorWake` returns `ErrSupervisorOffline`
   when no permitted supervisor is connected, so the caller can buffer the
-  wake. An approval-decided wake that is not delivered is only logged.
+  wake. An approval-decided wake that is not delivered is only logged. That
+  wake is actionable: it never opens an escalation, and the supervisor closes
+  the open escalations about the decided card, its target or its bead.
+- **Stale reconciliation.** `StaleReconciler` in `internal/hubsupervisor`
+  runs once a minute by default. A failed read (beads, forge, repo list) leaves the
+  affected escalations and cards untouched until the next pass; a failed
+  withdrawal or supervisor command is logged and retried on the next pass. It
+  undoes only the parks it made itself.
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.
 - **Asset-update publishing.** When `internal/update` is offline, has no
@@ -560,13 +567,15 @@ unavailable instead of running the agent unsandboxed.
   names the reviewed head SHA; repositories default to `patch-only`,
   `ReleaseTrainWatcher` returns a repo to `patch-only` silently on a `.0` tag
   (audit + SSE, no approval card), and only an admin `override` merges a green,
-  clean held PR past the gate while keeping `patch-only`.
+  clean held PR past the gate while keeping `patch-only`. `CloseoutFlow`
+  neither drives nor escalates a PR the train holds (any PR under a release
+  hold, or a capability PR in `patch-only`).
 - With `[server] enabled = true`, the thin supervisor runs no local flow and
   holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
   the deploy action backend and the flow host. A configured server forge wires
   the pull-request merge and closeout backends. The flow host,
   `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
-  the release-train watcher and the branch syncer. Every flow except `vault`
+  the release-train watcher, the branch syncer and the stale reconciler. Every flow except `vault`
   defaults to off, and the server refuses an unknown flow name.
 - The branch syncer never touches drafts, Release Please pull requests, or
   dependency-update pull requests, and it never merges.
