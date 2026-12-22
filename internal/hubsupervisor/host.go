@@ -29,6 +29,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -85,9 +86,12 @@ type Options struct {
 	// Webhooks, when set, configures push alert webhooks ingested via
 	// Host.IngestAlertWebhook.
 	Webhooks *WebhookRegistry
-	Tick     time.Duration
-	Now      func() time.Time
-	Log      *slog.Logger
+	// SecurityWebhooks, when set, configures push security-ingest webhooks
+	// ingested via Host.IngestSecurityFindings.
+	SecurityWebhooks *SecurityWebhookRegistry
+	Tick             time.Duration
+	Now              func() time.Time
+	Log              *slog.Logger
 }
 
 // Host runs the flows and routes their wakes.
@@ -316,6 +320,53 @@ func (h *Host) IngestAlertWebhook(ctx context.Context, source string, msgs []sup
 	}
 	h.route(ctx, res.Wakes)
 	return res, err
+}
+
+// IngestSecurityFindings persists a batch of scrubbed security findings for
+// hubRepoID into the registered SecurityFlow's store and runs an immediate
+// security triage pass so P0 secret leaks and high+ CVEs are contained/triaged
+// without waiting for the next periodic tick.
+func (h *Host) IngestSecurityFindings(ctx context.Context, hubRepoID, source string, findings []security.Finding) (SecurityIngestResult, error) {
+	if len(findings) > security.MaxFindingsPerBatch {
+		return SecurityIngestResult{Received: len(findings)}, security.ErrTooManyFindings
+	}
+	f, ok := h.reg.Get(supervisorflows.SecurityFlowName)
+	if !ok {
+		return SecurityIngestResult{Received: len(findings)}, errors.New("hubsupervisor: security flow is not registered")
+	}
+	sf, ok := f.(*supervisorflows.SecurityFlow)
+	if !ok {
+		return SecurityIngestResult{Received: len(findings)}, errors.New("hubsupervisor: registered security flow is not *supervisorflows.SecurityFlow")
+	}
+	if sf.Store == nil {
+		return SecurityIngestResult{Received: len(findings)}, errors.New("hubsupervisor: security flow store is not configured")
+	}
+	now := h.o.Now().UTC()
+	p, hasPrincipal := hubserver.PrincipalFrom(ctx)
+	isAdmin := hasPrincipal && p.Role == hubserver.RoleAdmin
+	res := SecurityIngestResult{
+		Received:   len(findings),
+		FindingIDs: make([]string, 0, len(findings)),
+	}
+	for _, item := range findings {
+		if (!isAdmin || item.Source == "") && source != "" {
+			item.Source = source
+		}
+		if item.Repo == "" {
+			item.Repo = hubRepoID
+		}
+		saved, err := hubserver.UpsertIngestedSecurityFinding(ctx, sf.Store, hubRepoID, item, now, isAdmin)
+		if err != nil {
+			return res, err
+		}
+		res.Stored++
+		res.FindingIDs = append(res.FindingIDs, saved.FindingID)
+	}
+	if err := h.RunFlow(ctx, supervisorflows.SecurityFlowName); err != nil {
+		h.o.Log.Warn("security triage after ingest failed",
+			"repo", hubRepoID, "source", source, "err", security.ScrubText(err.Error(), 256))
+	}
+	return res, nil
 }
 
 // ApprovalDecided runs the flow waiting on a decided approval; it is the

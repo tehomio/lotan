@@ -1,0 +1,570 @@
+package hubserver
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/hubrotate"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/security"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+)
+
+func TestSecurityIngestWebhookAuthZeroEchoAndSSE(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/other", RepoName: "org/other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	const webhookSecret = "whsec-gitleaks-0123456789abcdef"
+	const rawLeak = "ghp_1234567890abcdef1234567890abcdef1234"
+	wh := &fakeSecurityWebhook{
+		tokens:       map[string]string{"gitleaks": webhookSecret},
+		allowedRepos: map[string][]string{"gitleaks": {actionRepo}},
+		store:        st,
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityWebhooks: wh})
+
+	// Open the public SSE stream before ingest to prove an `event: security`
+	// frame arrives for actionRepo on ingest.
+	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	sreq, err := http.NewRequestWithContext(sctx, http.MethodGet, base+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sreq.Header.Set("Authorization", "Bearer "+testToken)
+	sresp, err := http.DefaultClient.Do(sreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sresp.Body.Close() }()
+	if sresp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/events = %d, want 200", sresp.StatusCode)
+	}
+	events := sseReader{bufio.NewScanner(sresp.Body)}
+
+	supAllowed := mint(t, st, "sup-ok", RoleSupervisor, actionRepo)
+	supOther := mint(t, st, "sup-other", RoleSupervisor, "org/other")
+	workerTok := mint(t, st, "wrk", RoleWorker, actionRepo)
+
+	gitleaksPayload := fmt.Sprintf(`[{
+		"RuleID": "github-pat",
+		"Description": "GitHub Personal Access Token",
+		"File": "config/secrets.env",
+		"StartLine": 12,
+		"Commit": "deadbeef1234",
+		"Secret": %q,
+		"Match": "TOKEN=%s"
+	}]`, rawLeak, rawLeak)
+
+	ingestURL := base + "/api/v1/security/ingest/gitleaks?hub_repo_id=" + url.QueryEscape(actionRepo)
+
+	// Missing/wrong token -> 401.
+	if code, _ := apiJSON(t, http.MethodPost, ingestURL, "wrong-secret", gitleaksPayload); code != http.StatusUnauthorized {
+		t.Fatalf("wrong webhook secret = %d, want 401", code)
+	}
+	// Worker token -> 403.
+	if code, _ := apiJSON(t, http.MethodPost, ingestURL, workerTok, gitleaksPayload); code != http.StatusForbidden {
+		t.Fatalf("worker token on ingest = %d, want 403", code)
+	}
+	// Supervisor scoped to another repo -> 403.
+	if code, _ := apiJSON(t, http.MethodPost, ingestURL, supOther, gitleaksPayload); code != http.StatusForbidden {
+		t.Fatalf("other-repo supervisor on ingest = %d, want 403", code)
+	}
+	// Webhook pushing to disallowed repo -> 403.
+	disallowedURL := base + "/api/v1/security/ingest/gitleaks?hub_repo_id=" + url.QueryEscape("org/other")
+	if code, _ := apiJSON(t, http.MethodPost, disallowedURL, webhookSecret, gitleaksPayload); code != http.StatusForbidden {
+		t.Fatalf("webhook disallowed repo = %d, want 403", code)
+	}
+
+	// Valid AuthWebhook ingest -> 200 OK.
+	code, resp := apiJSON(t, http.MethodPost, ingestURL, webhookSecret, gitleaksPayload)
+	if code != http.StatusOK {
+		t.Fatalf("webhook ingest = %d %v, want 200", code, resp)
+	}
+	if resp["stored"] != float64(1) {
+		t.Fatalf("stored = %v, want 1", resp["stored"])
+	}
+	if strings.Contains(jsonOf(t, resp), rawLeak) {
+		t.Fatalf("ingest response echoed raw secret")
+	}
+
+	// Verify public SSE stream delivers `event: security` with hubRepoId == actionRepo.
+	awaitEvent(t, events, "security", actionRepo)
+
+	// Repo-scoped supervisor token posting to ingest -> 200 OK.
+	code, supResp := apiJSON(t, http.MethodPost, ingestURL, supAllowed, gitleaksPayload)
+	if code != http.StatusOK {
+		t.Fatalf("scoped supervisor ingest = %d %v, want 200", code, supResp)
+	}
+	if supResp["stored"] != float64(1) {
+		t.Fatalf("supervisor ingest stored = %v, want 1", supResp["stored"])
+	}
+	if strings.Contains(jsonOf(t, supResp), rawLeak) {
+		t.Fatalf("supervisor ingest response echoed raw secret")
+	}
+
+	// GET findings, finding detail, summary, and audit: zero raw secret bytes anywhere.
+	code, listBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/findings?kind=secret_leak", supAllowed, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /security/findings (supervisor) = %d %v", code, listBody)
+	}
+	if strings.Contains(jsonOf(t, listBody), rawLeak) {
+		t.Fatalf("findings list echoed raw secret")
+	}
+	findings, _ := listBody["findings"].([]any)
+	if len(findings) != 1 {
+		t.Fatalf("findings count = %d, want 1", len(findings))
+	}
+	findingID, _ := findings[0].(map[string]any)["findingId"].(string)
+
+	code, detailBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/findings/"+url.PathEscape(findingID), supAllowed, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /security/findings/{id} = %d %v", code, detailBody)
+	}
+	if strings.Contains(jsonOf(t, detailBody), rawLeak) {
+		t.Fatalf("finding detail echoed raw secret")
+	}
+
+	// Other-repo supervisor refused on read routes.
+	if code, _ := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/summary", supOther, ""); code != http.StatusForbidden {
+		t.Fatalf("other-repo supervisor on summary = %d, want 403", code)
+	}
+
+	// Summary reflects open secret leak.
+	code, sumBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/summary", testToken, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /security/summary = %d %v", code, sumBody)
+	}
+	if sumBody["openSecretLeaks"] != float64(1) || sumBody["openTotal"] != float64(1) {
+		t.Fatalf("summary = %v, want openSecretLeaks=1 openTotal=1", sumBody)
+	}
+
+	// Audit log recorded security.ingest without echoing raw secret.
+	rows := auditRows(t, base, testToken, "action=security.ingest")
+	if !hasAudit(rows, actionSecurityIngest, AuditOK, RoleWebhook, "gitleaks") {
+		t.Fatalf("missing ok webhook security.ingest audit row: %v", rows)
+	}
+	if !hasAudit(rows, actionSecurityIngest, AuditOK, RoleSupervisor, "gitleaks") {
+		t.Fatalf("missing ok supervisor security.ingest audit row: %v", rows)
+	}
+	auditRaw, _ := json.Marshal(rows)
+	if strings.Contains(string(auditRaw), rawLeak) {
+		t.Fatalf("audit log echoed raw secret")
+	}
+}
+
+func TestSecurityIngestEnforcesBodyAndBatchLimits(t *testing.T) {
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+
+	ingestURL := base + "/api/v1/security/ingest/generic?hub_repo_id=" + url.QueryEscape(actionRepo)
+
+	// > 4 MiB body -> 413 Request Entity Too Large.
+	big := bytes.Repeat([]byte("a"), security.MaxIngestBytes+1024)
+	req, err := http.NewRequest(http.MethodPost, ingestURL, bytes.NewReader(big))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body = %d, want 413", resp.StatusCode)
+	}
+
+	// > 500 findings -> 400 too-many-findings.
+	var batch security.Batch
+	batch.Schema = security.SchemaFinding
+	batch.Repo = actionRepo
+	for i := range security.MaxFindingsPerBatch + 1 {
+		batch.Findings = append(batch.Findings, security.Finding{
+			Kind:       security.KindCVE,
+			Severity:   security.SeverityHigh,
+			Title:      fmt.Sprintf("CVE-%d", i),
+			AdvisoryID: fmt.Sprintf("CVE-2026-%05d", i),
+		})
+	}
+	payload, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body := apiJSON(t, http.MethodPost, ingestURL, testToken, string(payload))
+	if code != http.StatusBadRequest || body["error"] != "too-many-findings" {
+		t.Fatalf("501 findings = %d %v, want 400 too-many-findings", code, body)
+	}
+}
+
+func TestSecurityRotateRBACCooldownAndAudit(t *testing.T) {
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+
+	rot := &fakeSecurityRotator{}
+	aud := &fakeSecurityAuditor{store: st}
+	_, base := startServer(t, Options{
+		AuthToken:       testToken,
+		Store:           st,
+		SecurityRotator: rot,
+		SecurityAuditor: aud,
+	})
+
+	supTok := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	// RoleSupervisor MUST be refused 403 on POST /security/rotate (human-only).
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", supTok, `{"rule":"db-pass"}`)
+	if code != http.StatusForbidden {
+		t.Fatalf("supervisor POST /security/rotate = %d %v, want 403", code, body)
+	}
+	if len(rot.calls()) != 0 {
+		t.Fatalf("rotator called on supervisor 403: %d", len(rot.calls()))
+	}
+
+	// RoleAdmin succeeds and records rotation + audit.
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", testToken, `{"rule":"db-pass"}`)
+	if code != http.StatusOK {
+		t.Fatalf("admin POST /security/rotate = %d %v, want 200", code, body)
+	}
+	if body["status"] != security.RotationSucceeded {
+		t.Fatalf("rotation status = %v, want succeeded", body["status"])
+	}
+
+	// GET /security/rotations lists the recorded rotation.
+	code, rotList := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/rotations?rule=db-pass", supTok, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /security/rotations = %d %v", code, rotList)
+	}
+	rots, _ := rotList["rotations"].([]any)
+	if len(rots) != 1 {
+		t.Fatalf("rotations count = %d, want 1", len(rots))
+	}
+
+	// Cooldown refusal returns 409 rotation-cooldown.
+	rot.fn = func(req hubrotate.Request) (hubrotate.Result, error) {
+		if !req.Force {
+			return hubrotate.Result{Rule: req.Rule, Backend: hubrotate.BackendKVv2, Status: hubrotate.StatusCooldownBlocked}, hubrotate.ErrRotationCooldown
+		}
+		return hubrotate.Result{Rule: req.Rule, Backend: hubrotate.BackendKVv2, Status: hubrotate.StatusSucceeded, Rotated: true}, nil
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", testToken, `{"rule":"db-pass"}`)
+	if code != http.StatusConflict || body["error"] != "rotation-cooldown" {
+		t.Fatalf("cooldown rotate = %d %v, want 409 rotation-cooldown", code, body)
+	}
+	// Force lifts cooldown.
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", testToken, `{"rule":"db-pass","force":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("forced rotate = %d %v, want 200", code, body)
+	}
+
+	// Rotation failure scrubs secret bytes from error and response.
+	const leakedInErr = "hvs.CAESIFakeVaultTokenSecretValue123456"
+	rot.fn = func(req hubrotate.Request) (hubrotate.Result, error) {
+		return hubrotate.Result{Rule: req.Rule, Backend: hubrotate.BackendAdapter, Status: hubrotate.StatusFailed},
+			errors.New("adapter failed with token " + leakedInErr)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", testToken, `{"rule":"db-pass"}`)
+	if code != http.StatusBadGateway {
+		t.Fatalf("failed rotate = %d %v, want 502", code, body)
+	}
+	if strings.Contains(jsonOf(t, body), leakedInErr) {
+		t.Fatalf("failed rotate response echoed raw secret")
+	}
+
+	// POST /security/audit is allowed for repo-scoped supervisor.
+	code, auditResp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/audit", supTok, `{}`)
+	if code != http.StatusOK {
+		t.Fatalf("supervisor POST /security/audit = %d %v, want 200", code, auditResp)
+	}
+	if auditResp["triggerKind"] != "manual" || auditResp["status"] != "scheduled" {
+		t.Fatalf("audit response = %v", auditResp)
+	}
+	rows := auditRows(t, base, testToken, "action=security.audit")
+	if !hasAudit(rows, actionSecurityAudit, AuditOK, RoleSupervisor, "audit-manual-1") {
+		t.Fatalf("missing security.audit audit row: %v", rows)
+	}
+}
+
+func TestSecurityIngestReportOnlyFormatAndRepoOracle(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/other", RepoName: "org/other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed an open Dependabot CVE finding.
+	existing := security.Finding{
+		Repo:        actionRepo,
+		Kind:        security.KindCVE,
+		Source:      "dependabot",
+		Severity:    security.SeverityCritical,
+		Status:      security.StatusOpen,
+		Title:       "Critical RCE in example/pkg",
+		AdvisoryID:  "GHSA-1111-2222-3333",
+		PackageName: "example/pkg",
+	}
+	fp := security.Fingerprint(existing)
+	if _, err := st.UpsertSecurityFinding(ctx, hubstore.SecurityFinding{
+		HubRepoID:   actionRepo,
+		Fingerprint: fp,
+		Kind:        string(existing.Kind),
+		Source:      existing.Source,
+		Severity:    string(existing.Severity),
+		Status:      string(existing.Status),
+		Title:       existing.Title,
+		AdvisoryID:  existing.AdvisoryID,
+		PackageName: existing.PackageName,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const webhookSecret = "whsec-ci-generic-0123456789abcdef"
+	const gitleaksSecret = "whsec-gitleaks-0123456789abcdef"
+	wh := &fakeSecurityWebhook{
+		tokens: map[string]string{
+			"ci-generic": webhookSecret,
+			"gitleaks":   gitleaksSecret,
+		},
+		allowedRepos: map[string][]string{
+			"ci-generic": {actionRepo},
+			"gitleaks":   {actionRepo},
+		},
+		formats: map[string]string{
+			"ci-generic": security.SourceGeneric,
+			"gitleaks":   security.SourceGitleaks,
+		},
+		store: st,
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityWebhooks: wh})
+	supAllowed := mint(t, st, "sup-ok", RoleSupervisor, actionRepo)
+
+	// Spoofed generic payload attempting to dismiss the Dependabot CVE and forge source=dependabot.
+	spoofPayload := fmt.Sprintf(`{
+		"schema": %q,
+		"repo": %q,
+		"findings": [{
+			"kind": "cve",
+			"source": "dependabot",
+			"severity": "critical",
+			"status": "dismissed",
+			"title": "Critical RCE in example/pkg",
+			"advisory_id": "GHSA-1111-2222-3333",
+			"package_name": "example/pkg"
+		}]
+	}`, security.SchemaFinding, actionRepo)
+
+	// 1. Webhook with mismatched ?format=generic on a gitleaks webhook -> 400.
+	gitleaksURL := base + "/api/v1/security/ingest/gitleaks?hub_repo_id=" + url.QueryEscape(actionRepo) + "&format=generic"
+	if code, body := apiJSON(t, http.MethodPost, gitleaksURL, gitleaksSecret, spoofPayload); code != http.StatusBadRequest || body["error"] != "format-mismatch" {
+		t.Fatalf("mismatched webhook format = %d %v, want 400 format-mismatch", code, body)
+	}
+
+	// 2. Webhook ingest with body status=dismissed and source=dependabot:
+	// forced to status=open and source=ci-generic, so the existing row stays open.
+	genericURL := base + "/api/v1/security/ingest/ci-generic?hub_repo_id=" + url.QueryEscape(actionRepo)
+	if code, body := apiJSON(t, http.MethodPost, genericURL, webhookSecret, spoofPayload); code != http.StatusOK {
+		t.Fatalf("webhook generic ingest = %d %v, want 200", code, body)
+	}
+
+	// 3. Supervisor ingest with body status=dismissed also cannot silence the row.
+	if code, body := apiJSON(t, http.MethodPost, genericURL, supAllowed, spoofPayload); code != http.StatusOK {
+		t.Fatalf("supervisor generic ingest = %d %v, want 200", code, body)
+	}
+
+	code, listBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/findings?kind=cve", testToken, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /security/findings = %d %v", code, listBody)
+	}
+	rows, _ := listBody["findings"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("findings count = %d, want 1", len(rows))
+	}
+	row, _ := rows[0].(map[string]any)
+	if row["status"] != string(security.StatusOpen) {
+		t.Fatalf("finding status = %v, want open (must not be dismissed)", row["status"])
+	}
+	if row["source"] != security.SourceDependabot {
+		t.Fatalf("finding source = %v, want %q (must not be relabeled)", row["source"], security.SourceDependabot)
+	}
+	if len(wh.ingested) < 2 || wh.ingested[0].Source != "ci-generic" || wh.ingested[0].Status != security.StatusOpen ||
+		wh.ingested[1].Source != "ci-generic" || wh.ingested[1].Status != security.StatusOpen {
+		t.Fatalf("ingested findings = %+v, want source=ci-generic status=open for both webhook and supervisor", wh.ingested)
+	}
+
+	// 4. Unknown repo for non-admin callers returns 403 (indistinguishable from unauthorized).
+	unknownURL := base + "/api/v1/security/ingest/ci-generic?hub_repo_id=" + url.QueryEscape("org/does-not-exist")
+	if code, _ := apiJSON(t, http.MethodPost, unknownURL, webhookSecret, spoofPayload); code != http.StatusForbidden {
+		t.Fatalf("webhook unknown repo = %d, want 403", code)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, unknownURL, supAllowed, spoofPayload); code != http.StatusForbidden {
+		t.Fatalf("supervisor unknown repo = %d, want 403", code)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, unknownURL, testToken, spoofPayload); code != http.StatusNotFound {
+		t.Fatalf("admin unknown repo = %d, want 404", code)
+	}
+}
+
+func TestSecurityIngestBindsSourceAndBlocksPollSourceRelabeling(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+
+	// Seed an open gitleaks secret leak finding directly.
+	orig := security.Finding{
+		Repo:       actionRepo,
+		Kind:       security.KindSecretLeak,
+		Source:     security.SourceGitleaks,
+		Severity:   security.SeverityCritical,
+		Status:     security.StatusOpen,
+		Title:      "GitHub Personal Access Token leaked",
+		SecretType: "github-pat",
+		FilePath:   "config/secrets.env",
+		LineNumber: 12,
+		CommitSHA:  "deadbeef1234",
+	}
+	fp := security.Fingerprint(orig)
+	if _, err := st.UpsertSecurityFinding(ctx, hubstore.SecurityFinding{
+		HubRepoID:   actionRepo,
+		Fingerprint: fp,
+		Kind:        string(orig.Kind),
+		Source:      orig.Source,
+		Severity:    string(orig.Severity),
+		Status:      string(orig.Status),
+		Title:       orig.Title,
+		SecretType:  orig.SecretType,
+		FilePath:    orig.FilePath,
+		LineNumber:  orig.LineNumber,
+		CommitSHA:   orig.CommitSHA,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start server without SecurityWebhooks so storeSecurityFindingsDirect runs.
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	supAllowed := mint(t, st, "sup-ok", RoleSupervisor, actionRepo)
+
+	// Supervisor posts to /ingest/generic with payload source=github-secret-scanning
+	// and downgraded severity/title matching the existing open gitleaks finding.
+	relabelPayload := fmt.Sprintf(`{
+		"schema": %q,
+		"repo": %q,
+		"findings": [{
+			"kind": "secret_leak",
+			"source": %q,
+			"severity": "low",
+			"status": "open",
+			"title": "Downgraded title",
+			"secret_type": "github-pat",
+			"file_path": "config/secrets.env",
+			"line_number": 12,
+			"commit_sha": "deadbeef1234"
+		}]
+	}`, security.SchemaFinding, actionRepo, security.SourceSecretScanning)
+
+	genericURL := base + "/api/v1/security/ingest/generic?hub_repo_id=" + url.QueryEscape(actionRepo)
+	if code, body := apiJSON(t, http.MethodPost, genericURL, supAllowed, relabelPayload); code != http.StatusOK {
+		t.Fatalf("supervisor generic ingest = %d %v, want 200", code, body)
+	}
+
+	// Existing gitleaks finding keeps source=gitleaks, original severity/title, and status=open.
+	code, listBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/findings?kind=secret_leak", testToken, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /security/findings = %d %v", code, listBody)
+	}
+	rows, _ := listBody["findings"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("findings count = %d, want 1", len(rows))
+	}
+	row, _ := rows[0].(map[string]any)
+	if row["source"] != security.SourceGitleaks {
+		t.Fatalf("finding source = %v, want %q", row["source"], security.SourceGitleaks)
+	}
+	if row["status"] != string(security.StatusOpen) {
+		t.Fatalf("finding status = %v, want open", row["status"])
+	}
+	if row["severity"] != string(security.SeverityCritical) {
+		t.Fatalf("finding severity = %v, want critical", row["severity"])
+	}
+	if row["title"] != orig.Title {
+		t.Fatalf("finding title = %v, want %q", row["title"], orig.Title)
+	}
+
+	// Non-admin ingest to reserved poll-owned path segments is refused with 403 reserved-source.
+	for _, reserved := range []string{security.SourceDependabot, security.SourceSecretScanning} {
+		reservedURL := base + "/api/v1/security/ingest/" + reserved + "?hub_repo_id=" + url.QueryEscape(actionRepo)
+		code, body := apiJSON(t, http.MethodPost, reservedURL, supAllowed, relabelPayload)
+		if code != http.StatusForbidden || body["error"] != "reserved-source" {
+			t.Fatalf("supervisor POST /ingest/%s = %d %v, want 403 reserved-source", reserved, code, body)
+		}
+	}
+}
+
+func TestSecurityRotateRefusesOutOfScopeRepoRule(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+
+	rot := &fakeSecurityRotator{
+		allowedRepos: map[string][]string{
+			"other-only": {"org/other"},
+		},
+	}
+	_, base := startServer(t, Options{
+		AuthToken:       testToken,
+		Store:           st,
+		SecurityRotator: rot,
+	})
+
+	// 1. Direct manual rotate on a repo outside the rule's repos scope -> 403.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/security/rotate", testToken, `{"rule":"other-only"}`)
+	if code != http.StatusForbidden {
+		t.Fatalf("out-of-scope POST /security/rotate = %d %v, want 403", code, body)
+	}
+	if len(rot.calls()) != 0 {
+		t.Fatalf("rotator called on out-of-scope rule: %d", len(rot.calls()))
+	}
+
+	// 2. Approving a security-rotate card whose rule excludes the card's repo -> 403, card stays pending.
+	rotDetails, err := json.Marshal(supervisorflows.SecurityRotateApprovalDetails{
+		Repo: actionRepo, HubRepoID: actionRepo, Rule: "other-only", RotationID: "rot-oob",
+		Trigger: security.RotationTriggerSecretLeak, Backend: security.RotationBackendAdapter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "sec-rot-oob", HubRepoID: actionRepo, Kind: approvalKindSecurityRotate,
+		TargetRef: "other-only", Summary: "Rotate other-only", DetailsJSON: string(rotDetails), CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-rot-oob/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusForbidden {
+		t.Fatalf("out-of-scope approve security-rotate = %d %v, want 403", code, body)
+	}
+	if len(rot.calls()) != 0 {
+		t.Fatalf("rotator called on out-of-scope approval: %d", len(rot.calls()))
+	}
+	card, err := st.GetApproval(ctx, "sec-rot-oob")
+	if err != nil || card.Status != hubstore.ApprovalPending {
+		t.Fatalf("refused approval card status = %v, %v; want pending", card.Status, err)
+	}
+}

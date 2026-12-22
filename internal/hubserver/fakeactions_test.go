@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -13,7 +15,9 @@ import (
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -278,4 +282,146 @@ func dialAs(baseURL, token string) (hubpb.HubServiceClient, func(), error) {
 		return nil, nil, err
 	}
 	return hubpb.NewHubServiceClient(cc), func() { _ = cc.Close() }, nil
+}
+
+// fakeSecurityRotator records rotation requests and returns configured results.
+type fakeSecurityRotator struct {
+	mu           sync.Mutex
+	requests     []hubrotate.Request
+	allowedRepos map[string][]string
+	fn           func(req hubrotate.Request) (hubrotate.Result, error)
+}
+
+func (f *fakeSecurityRotator) AllowsRepo(rule string, repoRefs ...string) bool {
+	f.mu.Lock()
+	allowed := slices.Clone(f.allowedRepos[rule])
+	f.mu.Unlock()
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, a := range allowed {
+		for _, ref := range repoRefs {
+			if ref != "" && strings.EqualFold(a, ref) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *fakeSecurityRotator) Execute(_ context.Context, req hubrotate.Request) (hubrotate.Result, error) {
+	f.mu.Lock()
+	f.requests = append(f.requests, req)
+	fn := f.fn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(req)
+	}
+	ok := true
+	return hubrotate.Result{
+		Rule:         req.Rule,
+		Backend:      hubrotate.BackendAdapter,
+		Status:       hubrotate.StatusSucceeded,
+		Rotated:      true,
+		VerifyPassed: &ok,
+	}, nil
+}
+
+func (f *fakeSecurityRotator) calls() []hubrotate.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.requests)
+}
+
+// fakeSecurityAuditor records audit triggers and persists a manual audit row.
+type fakeSecurityAuditor struct {
+	mu    sync.Mutex
+	repos []string
+	store hubstore.Store
+	fn    func(ctx context.Context, repo hubstore.Repo) (hubstore.SecurityAudit, error)
+}
+
+func (f *fakeSecurityAuditor) TriggerAudit(ctx context.Context, repo hubstore.Repo) (hubstore.SecurityAudit, error) {
+	f.mu.Lock()
+	f.repos = append(f.repos, repo.HubRepoID)
+	fn := f.fn
+	st := f.store
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, repo)
+	}
+	row := hubstore.SecurityAudit{
+		AuditID:           "audit-manual-1",
+		HubRepoID:         repo.HubRepoID,
+		HeadSHA:           "abcdef123456",
+		TriggerKind:       "manual",
+		BeadID:            "lotan-sec-1",
+		Status:            "scheduled",
+		MatchedPathsCount: 3,
+		Summary:           "manual review-appsec audit",
+	}
+	if st != nil {
+		return st.UpsertSecurityAudit(ctx, row)
+	}
+	return row, nil
+}
+
+// fakeSecurityWebhook implements SecurityWebhookHandler for httptest suites.
+type fakeSecurityWebhook struct {
+	mu           sync.Mutex
+	tokens       map[string]string
+	allowedRepos map[string][]string
+	formats      map[string]string
+	store        hubstore.Store
+	ingested     []security.Finding
+}
+
+func (f *fakeSecurityWebhook) Authenticate(_ context.Context, source, token string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want, ok := f.tokens[source]
+	return ok && want != "" && token == want, nil
+}
+
+func (f *fakeSecurityWebhook) AllowsSupervisor(_ context.Context, _ string, _ func(string) bool) (bool, error) {
+	return true, nil
+}
+
+func (f *fakeSecurityWebhook) AllowsRepo(_ context.Context, source string, repo hubstore.Repo) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	allowed := f.allowedRepos[source]
+	if len(allowed) == 0 {
+		return true
+	}
+	return slices.Contains(allowed, repo.HubRepoID) || slices.Contains(allowed, repo.RepoName)
+}
+
+func (f *fakeSecurityWebhook) Format(source string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.formats[source]
+}
+
+func (f *fakeSecurityWebhook) Ingest(ctx context.Context, hubRepoID, source string, findings []security.Finding) (SecurityIngestOutcome, error) {
+	f.mu.Lock()
+	f.ingested = append(f.ingested, findings...)
+	st := f.store
+	f.mu.Unlock()
+	p, ok := PrincipalFrom(ctx)
+	isAdmin := ok && p.Role == RoleAdmin
+	now := time.Now().UTC()
+	out := SecurityIngestOutcome{Received: len(findings), FindingIDs: make([]string, 0, len(findings))}
+	for _, item := range findings {
+		if (!isAdmin || item.Source == "") && source != "" {
+			item.Source = source
+		}
+		saved, err := UpsertIngestedSecurityFinding(ctx, st, hubRepoID, item, now, isAdmin)
+		if err != nil {
+			return out, err
+		}
+		out.Stored++
+		out.FindingIDs = append(out.FindingIDs, saved.FindingID)
+	}
+	return out, nil
 }

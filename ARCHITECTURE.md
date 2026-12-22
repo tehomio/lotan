@@ -116,6 +116,20 @@ which journals the agent's lifetime and forwards signals.
   `Ingest`. `internal/hubcmd` supplies that handler only when the `alerts` flow
   is enabled and `[alerts.webhooks.*]` declares a webhook. Its `Ingest` feeds
   the hosted `alerts` flow through `hubsupervisor.Host.IngestAlertWebhook`.
+- **Security scanner to hub.** A scanner or CI job pushes a report to
+  `POST /api/v1/security/ingest/{source}` (`internal/hubserver/security.go`).
+  The route is always registered. It parses the body with `internal/security`
+  (`generic`, `govulncheck`, `trivy`, `gitleaks` or `sarif`, defaulting to the
+  source's configured format) and resolves the repository from `hub_repo_id`
+  or the findings. With `Options.SecurityWebhooks`, which `internal/hubcmd`
+  supplies only when `[security.ingest.webhooks.*]` declares a webhook,
+  `hubsupervisor.Host.IngestSecurityFindings` stores the batch and runs one
+  `security` flow triage pass at once. Without it, the hub stores the scrubbed
+  findings directly and triage waits for a tick. The same file serves the
+  repository security summary, findings, finding, and rotations reads, a
+  manual rotation (`POST .../security/rotate`) and an on-demand AppSec audit
+  (`POST .../security/audit`). A change to a repository's findings,
+  rotations or audits publishes a `security` event on the SSE stream.
 - **Hub listener.** One port carries gRPC (HTTP/2 without TLS) and the HTTP mux.
   `internal/hubserver` routes by content type.
 - **Hub to Dolt.** `internal/doltbeads` speaks the MySQL wire protocol.
@@ -153,7 +167,8 @@ which journals the agent's lifetime and forwards signals.
   `Register` and `Connect`. Supervisors
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
   to the token's repositories. Token administration, client forget, approval
-  decisions, and release-train open and holds are human-only (admin). Each
+  decisions, release-train open and holds, and manual security rotation are
+  human-only (admin). Each
   supervisor action re-checks the repository scope in its handler, and a
   supervisor may reset a branch only `MaxBranchResets` times (default 1)
   before an admin must override. The
@@ -166,9 +181,21 @@ which journals the agent's lifetime and forwards signals.
   other route or stream. That route also admits an admin token, and a
   supervisor token whose repository scope `AllowsSupervisor` accepts for the
   source. A worker token gets `403`.
+- **Security webhook credential.** A per-source Bearer secret from
+  `[security.ingest.webhooks.<source>]` (`RoleWebhook`) is checked by
+  `hubsupervisor.SecurityWebhookRegistry.Authenticate` in constant time. The
+  registry re-reads `secret_file` or `secret_env` on every call, so a rotated
+  mounted secret applies without a restart. The credential is valid only on
+  `POST /api/v1/security/ingest/{source}` for its own source and, when `repos`
+  is set, only for those repositories. `httpPrincipal` and `grpcPrincipal`
+  never consult it. That route also admits an admin token, and a supervisor
+  token scoped to the source's repositories and the target repository. A
+  worker token gets `403`.
 - **Server supervisor config.** Vault access, deploy adapters, hosted flows,
-  guardrails, alert sources and webhook secrets, per-repository flow overrides,
-  the release-train watcher, branch sync, and the dependency-update matcher
+  guardrails, alert sources and webhook secrets, the `[security]` flow settings,
+  security ingest webhooks and rotation adapters and rules, per-repository flow
+  and security overrides, the release-train watcher, branch sync, and the
+  dependency-update matcher
   come only from the operator's own `--supervisor-config` TOML
   (`internal/hubcmd`), never from a repository. `[release_train]` sets
   `watch`, `watch_interval`, `sync_held_prs` (default on), and
@@ -233,7 +260,11 @@ which journals the agent's lifetime and forwards signals.
 - **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
   non-renewable token per lease. `internal/hubdispatch` revokes it when the lease
   ends. No supervisor action or flow returns a Vault token to a caller.
-- **Credential rotation.** `internal/hubrotate` rotates with the server's own
+- **Credential rotation.** `internal/hubcmd` builds one `hubrotate.Executor`
+  when `[security.rotation.rules.*]` declares a rule. The hub calls it for the
+  admin rotate route and an approved `security-rotate` card, and the hosted
+  `security` flow calls it through `HubSecurityAdapter` for `auto_rotate`
+  rules. `internal/hubrotate` rotates with the server's own
   Vault token through `internal/hubvault`, or runs a trusted adapter argv
   through `internal/process` without a shell. An adapter inherits only an
   allowlist of ambient variables (never `GH_TOKEN` or `VAULT_TOKEN`), its own
@@ -347,18 +378,18 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, the push alert webhook route and its `AlertWebhookHandler` seam, and supervisor wake delivery |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, the push alert webhook route and its `AlertWebhookHandler` seam, the security ingest, read, rotate and audit routes and their `SecurityWebhookHandler`, `SecurityRotator` and `SecurityAuditor` seams, execution of approved `security-cve-merge` and `security-rotate` cards, and supervisor wake delivery |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor; rotation primitives (KV v2 key replacement with check-and-set, AppRole secret-id generation and accessor destroy, lease revocation) |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy` and `security` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `SecurityWebhookRegistry` (security ingest webhook secrets and repository scope), `HubSecurityAdapter` (the hosted `security` flow's beads in Dolt, `security-cve-merge` and `security-rotate` cards in `hub_approvals`, `auto_rotate` rotations through `internal/hubrotate`, bare-mirror reads, and the on-demand audit), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
-| `internal/hubrotate` | Trusted credential-rotation executor: runs one `[security.rotation.rules.*]` rule from the server's own `--supervisor-config` through a Vault-native backend (`vault_kv_v2`, `vault_approle`, `vault_lease_revoke`) or an `adapter` command, then the adapter's `verify_command`; a Result's status stays within the `hub_security_rotations` enum (a failed verification is `failed` with `VerifyPassed` false). Like `internal/hubdeploy`, it takes last run, approval state and force as `Request` inputs and opens neither the hub store nor the HTTP layer; no server code calls it yet |
-| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release, security) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. `SecurityFlow`, enabled by the local-only `[supervisor.security]` table, polls GitHub Dependabot and Secret Scanning alerts into a `SecurityStore`, triages CVEs at or above `min_severity` against fix PRs, contains secret leaks, runs scheduled rotations and files the opt-in AppSec audit bead. Its `SecurityApprovals` (`security-cve-merge`, `security-rotate` cards) and `SecurityRotator` seams are nil in the local supervisor |
+| `internal/hubrotate` | Trusted credential-rotation executor: runs one `[security.rotation.rules.*]` rule from the server's own `--supervisor-config` through a Vault-native backend (`vault_kv_v2`, `vault_approle`, `vault_lease_revoke`) or an `adapter` command, then the adapter's `verify_command`; a Result's status stays within the `hub_security_rotations` enum (a failed verification is `failed` with `VerifyPassed` false). Like `internal/hubdeploy`, it takes last run, approval state and force as `Request` inputs and opens neither the hub store nor the HTTP layer; `internal/hubserver` and `internal/hubsupervisor` call it and record each result in `hub_security_rotations` |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release, security) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. `SecurityFlow`, enabled locally by `[supervisor.security]` and on the hub by `[flows.security]`, polls GitHub Dependabot and Secret Scanning alerts into a `SecurityStore`, triages CVEs at or above `min_severity` against fix PRs, contains secret leaks, runs scheduled rotations and files the opt-in AppSec audit bead. Its `SecurityApprovals` (`security-cve-merge`, `security-rotate` cards) and `SecurityRotator` seams are nil in the local supervisor and backed by `HubSecurityAdapter` on the hub; with `poll_github = false` the hub runs it webhook-only, without a forge |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
@@ -434,6 +465,11 @@ unavailable instead of running the agent unsandboxed.
   with `transport = "command"`. They also include an enabled flow without its
   backend: `alerts` without an enabled source or webhook, and `closeout` or
   `renovate` without a server forge (`SupervisorConfig.ValidateWithRuntime`).
+  The `security` flow with `poll_github` on and no server forge is refused
+  too. So are an out-of-range `[security]` setting, a security webhook without
+  exactly one of `secret_file` and `secret_env`, and a rotation rule whose
+  adapter is undeclared, whose Vault backend or adapter `vault_policy` has no
+  `[vault]` table, or whose `vault_approle` adapter lacks `verify_command`.
 - `lotan-server serve` refuses to start when both a `[forge]` table and
   `--forge-*` settings configure the server forge, or when `hubforge.New`
   rejects a mixed or incomplete credential mode.
@@ -447,7 +483,36 @@ unavailable instead of running the agent unsandboxed.
   `HumanOverride`. Any refusal leaves the card pending, so the operator can
   retry. Once recorded, the hub merges pinned to that head and method and
   audits `approval.decide` and `pr.merge`. Only a `MergePR` failure after the
-  decision leaves the card approved with the PR unmerged.
+  decision leaves the card approved with the PR unmerged. Approving a
+  `security-cve-merge` card runs the same head-SHA-pinned path, with the
+  advisory ID in its audit detail.
+- Approving a `security-rotate` card refuses, leaving it pending, when no
+  rotation executor is configured (503), the payload does not match the
+  card (409), or the rule's `repos` scope excludes the repository (403). Once
+  recorded, the hub runs the rule with an approved approval
+  and records the result in `hub_security_rotations`: a cooldown answers 409,
+  an unknown rule 404, and an executor failure 502, each with the card
+  approved. Rejecting the card marks its pending rotation `rejected`.
+- The security ingest route answers `401` to a missing or unmatched
+  credential, `403` to a worker, an out-of-scope supervisor, a webhook
+  outside its `repos`, or an unknown repository for non-admin callers, `413` to
+  a body over 4 MiB, `400` to an unknown or mismatched webhook format,
+  a parse error, more than 500 findings, a missing repository, or a finding
+  that looks like a raw credential (`secret-echo-blocked`), `404` to an
+  unknown repository for an admin caller, and `503` when the webhook secret
+  cannot be loaded. Non-admin ingest is report-only (forced `open` status), and
+  webhook findings bind `source` to the authenticated path segment.
+  A refusal before ingest stores nothing. Ingest stores findings one at a
+  time, so a batch refused midway keeps the findings stored before the
+  refused one. Every call records a `security.ingest` row in
+  `hub_action_audit`, best effort. Error text in responses, audit rows and
+  rotation records passes through `internal/security` scrubbing.
+- The admin rotate route answers `503` without a rotation executor, `403` when
+  the rule's `repos` scope excludes the repository, `404` to
+  an unknown rule or adapter, `409` to an unelapsed cooldown, and `502` to a
+  failed rotation. The admin call counts as the approval, and it passes the
+  cooldown only when the request sets `force`. A cooldown refusal or failed
+  run is still recorded in `hub_security_rotations`.
 - The shared Renovate and deploy guardrail (`guardrailHit`) treats a path as
   secret material when a path segment is `secret` or `secrets`, or the
   basename contains `secret` or `.sops` or ends in `.pem` or `.key`. A directory whose name
@@ -465,12 +530,13 @@ unavailable instead of running the agent unsandboxed.
   writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
 - `SecurityFlow` is zero-echo: findings pass through `internal/security`
   scrubbing before they are stored, and its beads and wakes carry only a
-  finding's fingerprint and coordinates, never a secret value. An active leak
-  gets one P0 `needs-human` bead and an urgent wake on every tick until the
-  leak is contained or fixed, with no deploy hold and no history rewrite. A
-  rotation runs at once only for an `auto_rotate` rule with a rotator and an
-  elapsed cooldown. Any other rotation is recorded as pending approval behind a
-  `security-rotate` card; with no approvals surface it is not attempted, and
+  finding's fingerprint and coordinates, never a secret value. On the hub,
+  `HubSecurityAdapter` refuses a bead or approval card whose text looks like a
+  raw credential. An active leak gets one P0 `needs-human` bead and an urgent
+  wake on every tick until the leak is contained or fixed, with no deploy hold
+  and no history rewrite. A rotation runs at once only for an `auto_rotate`
+  rule with a rotator and an elapsed cooldown. Any other rotation is recorded
+  as pending approval behind a `security-rotate` card; with no approvals surface it is not attempted, and
   the leak keeps its bead and urgent wake.
 - Every supervisor action records an `ok`, `denied`, or `failed` row in
   `hub_action_audit`. Refusals and failures are audited best effort. A
@@ -547,6 +613,12 @@ unavailable instead of running the agent unsandboxed.
   `CloseoutFlow` (`internal/supervisorflows`) treat that error like the branch
   syncer does: they end the tick cleanly and skip ticks until the retry time.
   `CloseoutFlow` lists a repository's open PRs at most once per tick.
+- **Security ingest and rotation records.** A pushed batch that is stored
+  but whose immediate `security` triage pass fails is still answered 200; the
+  failure is logged and the next tick triages it. A rotation result whose
+  `hub_security_rotations` write fails is logged, and the response still
+  reports the rotation. A rotation run by the hosted flow is audited as
+  `security.rotate` best effort.
 - **Supervisor wakes.** `SendSupervisorWake` returns `ErrSupervisorOffline`
   when no permitted supervisor is connected, so the caller can buffer the
   wake. An approval-decided wake that is not delivered is only logged.
@@ -612,7 +684,8 @@ unavailable instead of running the agent unsandboxed.
   clean held PR past the gate while keeping `patch-only`.
 - With `[server] enabled = true`, the thin supervisor runs no local flow and
   holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
-  the deploy action backend and the flow host. A configured server forge wires
+  the deploy action backend, the flow host, and, when declared, the rotation
+  executor and the security ingest webhooks. A configured server forge wires
   the pull-request merge and closeout backends. The flow host,
   `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
   the release-train watcher and the branch syncer. Every flow except `vault`
