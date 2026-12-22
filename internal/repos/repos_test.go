@@ -217,6 +217,7 @@ func TestParseOriginOwnerRepo(t *testing.T) {
 		"file:///acme/lotan.git":                   "",
 		"https://gitlab.com/group/sub/lotan.git":   "",
 		"https://github.com/lotan.git":             "",
+		"git@github.com:acme/..":                   "",
 		"":                                         "",
 	} {
 		if got := repos.ParseOriginOwnerRepo(in); got != want {
