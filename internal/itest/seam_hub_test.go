@@ -1252,7 +1252,7 @@ func (g *fakeGitHub) detail(w http.ResponseWriter, r *http.Request) {
 	g.json(w, http.StatusOK, wire)
 }
 
-// indexLocked is the position of open PR n in prs, or -1. g.mu is held.
+// indexLocked is the position of PR n in prs (open, closed, or merged), or -1. g.mu is held.
 func (g *fakeGitHub) indexLocked(n string) int {
 	return slices.IndexFunc(g.prs, func(p forgePR) bool { return strconv.Itoa(p.Number) == n })
 }
@@ -3100,8 +3100,9 @@ type approvalItem struct {
 //  3. merges two ready component PRs one at a time, holding the second until
 //     the first's post-merge release workflow succeeds (-> released);
 //  4. opens a release-pr-merge approval card for a major (1.0.0) PR, returns
-//     409 (leaving the card pending) under release_hold or head-moved, then
-//     returns 200 when clean and audits approval.decide + pr.merge.
+//     409 (leaving the card pending) under release_hold (head-moved is covered
+//     by the hubserver unit test), then returns 200 when clean and audits
+//     approval.decide + pr.merge.
 func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	t.Parallel()
 	itest.Register(t, itest.Scenario{
@@ -3305,8 +3306,8 @@ merge_method = "squash"
 	})
 
 	// 4. Major (1.0.0) PR #13 approval card: fail-closed 409 under release_hold
-	// and head-moved (leaving the card pending), then 200 when clean and
-	// audited with approval.decide + pr.merge.
+	// (leaving the card pending; head-moved is covered by the hubserver unit
+	// test), then 200 when clean and audited with approval.decide + pr.merge.
 	getApproval := func(status string) (approvalItem, bool) {
 		t.Helper()
 		var out struct {
@@ -3349,27 +3350,10 @@ merge_method = "squash"
 		t.Fatalf("POST release-train/holds (false) = %d %s, want 200", code, body)
 	}
 
-	// 4b. Under head-moved -> 409 head-moved, card stays pending. Synchronize
-	// immediately after a poll tick so the background manager does not observe
-	// the transient moved SHA and withdraw the card before decide runs.
-	polls := gh.count("GET /repos/org/app/pulls")
-	WaitFor(t, hubWait, "a poll tick boundary before head-moved check", func() bool {
-		return gh.count("GET /repos/org/app/pulls") > polls
-	})
-	origSHA13 := gh.headOf(t, 13)
-	gh.edit(t, 13, func(p *forgePR) { p.SHA = sha(999) })
-	code, body := decide("try with moved head")
-	gh.edit(t, 13, func(p *forgePR) { p.SHA = origSHA13 })
-	if code != http.StatusConflict || gateError(body) != "head-moved" {
-		t.Fatalf("decide under head-moved = %d %s, want 409 head-moved", code, body)
-	}
-	if _, ok := getApproval("pending"); !ok {
-		t.Fatalf("approval card %s did not remain pending after head-moved refusal", approvalID)
-	}
-
-	// 4c. Clean state -> 200 OK, card approved, PR #13 merged, audit records
+	// 4b. Clean state -> 200 OK, card approved, PR #13 merged, audit records
 	// both approval.decide and pr.merge.
-	if code, body = decide("ship 1.0.0"); code != http.StatusOK {
+	code, body := decide("ship 1.0.0")
+	if code != http.StatusOK {
 		t.Fatalf("clean decide = %d %s, want 200", code, body)
 	}
 	var decided approvalItem

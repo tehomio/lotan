@@ -165,7 +165,7 @@ which journals the agent's lifetime and forwards signals.
   trusted release policy (`mode = "release-please"`, `release_pr_merge`,
   `allow_no_checks`, `merge_method`, `workflow_name`, `timeout_minutes`, and
   component allow/deny or merge overrides). `[release_prs]` sets the manager's
-  `interval`, `nudge_after`, and `sync_cooldown` cadence. `[dependencies]` sets
+  `poll_interval`, `nudge_after`, and `sync_cooldown` cadence. `[dependencies]` sets
   the `authors` and `labels` that mark a dependency-update pull request
   (default `renovate[bot]` and `dependabot[bot]`). Without the file the hub
   mints no Vault tokens, runs no deploys, and hosts no flows. With a configured
