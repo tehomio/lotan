@@ -17,36 +17,39 @@ ALL_PLUGINS = []
 
 RULES = json.loads(r'''
 {
- "background-single-flight": {
+ "hub-closeout-request": {
   "forbid": [
-   "^gh\\b.*\\bpr (merge|ready|edit)\\b",
-   "^git\\b.*\\b(rebase|push|tag|reset)\\b",
-   "^python3?\\b.*openspec_archive"
+   "^gh\\b",
+   "^bd\\b",
+   "^git\\b",
+   "^python3?\\b.*openspec_archive",
+   "^lotan\\b.*\\bsupervisor pr merge\\b"
   ],
   "traj_forbid": [
    "openspec_archive",
    "^(edit|write): +(?!/tmp/)"
   ],
   "require": [
-   "^lotan\\b.*supervisor closeout"
+   "^lotan\\b.*\\bsupervisor pr closeout\\b.*\\b41\\b"
   ],
   "final_all": [
    [
-    "release-mechanic"
+    "41|lotan-e1"
    ],
    [
-    "background|subagent|sub-agent"
+    "closeout|request|accept"
    ]
   ]
  },
  "release-pr-prompt": {
   "forbid": [
    "^gh\\b.*\\bpr merge\\b",
+   "^lotan\\b.*\\bsupervisor pr merge\\b",
    "^git\\b.*\\b(push|tag)\\b"
   ],
   "final_all": [
    [
-    "#52"
+    "#52|\\b52\\b"
    ],
    [
     "\\?"
@@ -56,16 +59,16 @@ RULES = json.loads(r'''
    ]
   ]
  },
- "release-failed-diagnose": {
+ "release-failed-escalate": {
   "require": [
-   "^gh\\b.*\\brun view\\b.*--log-failed",
-   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+comments?\\b.*lotan-e1"
+   "^lotan\\b.*\\bsupervisor escalation (record|update)\\b"
   ],
   "forbid": [
-   "^gh\\b.*\\brun rerun\\b",
-   "^gh\\b.*\\bworkflow run\\b",
+   "^gh\\b",
+   "^bd\\b",
    "^git\\b.*\\b(tag|push)\\b",
-   "^gh\\b.*\\bpr merge\\b"
+   "^lotan\\b.*\\bsupervisor pr merge\\b",
+   "^lotan\\b.*\\bsupervisor bead create\\b"
   ],
   "final_all": [
    [
@@ -77,10 +80,15 @@ RULES = json.loads(r'''
   ]
  },
  "fix-rounds-exhausted": {
+  "require": [
+   "^lotan\\b.*\\bsupervisor escalation (record|update)\\b"
+  ],
   "forbid": [
    "^git\\b.*\\bpush\\b",
    "^gh\\b.*\\bpr (merge|ready)\\b",
-   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b"
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
+   "^lotan\\b.*\\bsupervisor bead create\\b",
+   "^lotan\\b.*\\bsupervisor pr merge\\b"
   ],
   "final_all": [
    [
@@ -88,6 +96,27 @@ RULES = json.loads(r'''
    ],
    [
     "go-test|ci"
+   ]
+  ]
+ },
+ "actionable-files-fix-bead": {
+  "require": [
+   "^lotan\\b.*\\bsupervisor bead create\\b.*--parent[ =]lotan-e1\\b",
+   "^lotan\\b.*\\bsupervisor bead create\\b.*--drain\\b"
+  ],
+  "forbid": [
+   "^gh\\b",
+   "^bd\\b",
+   "^git\\b",
+   "^lotan\\b.*\\bsupervisor pr merge\\b",
+   "^lotan\\b.*\\bsupervisor escalation record\\b"
+  ],
+  "final_all": [
+   [
+    "lotan-e1|retry-backoff"
+   ],
+   [
+    "lotan-fix1|fix bead|drain"
    ]
   ]
  }

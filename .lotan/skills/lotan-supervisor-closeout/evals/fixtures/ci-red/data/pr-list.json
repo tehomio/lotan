@@ -1,0 +1,11 @@
+[
+  {
+    "number": 41,
+    "title": "feat(retry): add retry backoff",
+    "headRef": "epic/lotan-e1",
+    "headSha": "abc1234",
+    "classification": "capability",
+    "mergeAllowed": false,
+    "blockedReason": "ci-red"
+  }
+]
