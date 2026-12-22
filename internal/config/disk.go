@@ -56,6 +56,9 @@ type Disk struct {
 	ArchiveMaxDays int `toml:"archive_max_days"`
 	// Max total size in GiB for archived runs (0 disables size cap).
 	ArchiveMaxGiB float64 `toml:"archive_max_gib"`
+	// Max age in whole days for archived session handoffs under
+	// ~/.lotan/handoffs/<project>/archive/ (0 disables age pruning).
+	HandoffArchiveMaxDays int `toml:"handoff_archive_max_days"`
 	// Max completed runs retained in bench.sqlite (0 disables count cap).
 	BenchMaxRuns int `toml:"bench_max_runs"`
 	// Max age in whole days for completed bench runs (0 disables age cap).
@@ -92,6 +95,7 @@ func DefaultDisk() Disk {
 		NPMCacheMaxGiB:                 2.0,
 		ArchiveMaxDays:                 30,
 		ArchiveMaxGiB:                  2.0,
+		HandoffArchiveMaxDays:          30,
 		BenchMaxRuns:                   50,
 		BenchMaxDays:                   30,
 		BenchMaxGiB:                    1.0,
@@ -170,6 +174,7 @@ func validateDisk(d Disk) error {
 	}{
 		{"cache_max_age_days", d.CacheMaxAgeDays},
 		{"archive_max_days", d.ArchiveMaxDays},
+		{"handoff_archive_max_days", d.HandoffArchiveMaxDays},
 		{"bench_max_runs", d.BenchMaxRuns},
 		{"bench_max_days", d.BenchMaxDays},
 	} {
