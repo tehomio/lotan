@@ -89,7 +89,8 @@ which journals the agent's lifetime and forwards signals.
   stream and calls the HTTP supervisor action API
   (`internal/hubserver/supervisor_actions.go`). That API covers bead create
   (optionally targeted by `host:` and worker-tag labels and drained), bead
-  update and close, pull-request list, merge, closeout, and update-branch,
+  update, close, and unblock (the governed unpark of a parked bead),
+  pull-request list, merge, closeout, and update-branch,
   release-train read, open, and holds, deploy, approvals list and decide
   (approving a `renovate-merge` card makes the hub merge that PR itself), the
   audit log, and a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
@@ -329,10 +330,10 @@ answer "where does X live?".
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (continuous branch sync for held PRs) and `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers; it also prunes level-flow escalations a successful server run stopped reporting) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (continuous branch sync for held PRs) and `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
-| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
@@ -437,6 +438,16 @@ unavailable instead of running the agent unsandboxed.
   changes the response.
 - A supervisor action route whose backend the server was not given (tracker
   writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
+- Bead unblock (`POST /api/v1/repos/{repoId}/beads/{beadId}/unblock`) answers
+  `409` and acts on nothing for a closed or unparked bead, a bead with open
+  blocking dependencies, or a gated bead (a `deploy` bead or one carrying a
+  `never_unattended` token) without an approved `hub_approvals` card targeting
+  it. It answers `503` when the bead holds a live lease and the hub has no
+  dispatcher. Otherwise it removes the held labels, reopens the bead while any
+  old lease still keeps it from dispatch, then aborts that lease. A failed step
+  stops the sequence, and the audit row records the steps already applied.
+  Resolving the bead's open supervisor escalations is best effort.
+  `lotan supervisor bead unblock` is its CLI.
 - Every supervisor action records an `ok`, `denied`, or `failed` row in
   `hub_action_audit`. Refusals and failures are audited best effort. A
   successful action is audited after it runs, so an audit write that fails
@@ -507,7 +518,13 @@ unavailable instead of running the agent unsandboxed.
   runs once a minute by default. A failed read (beads, forge, repo list) leaves the
   affected escalations and cards untouched until the next pass; a failed
   withdrawal or supervisor command is logged and retried on the next pass. It
-  undoes only the parks it made itself. Level pruning skips what a run could
+  undoes only the parks it made itself. It closes an open, in-progress or
+  blocked `renovate-fix` bead as obsolete only when a complete open-PR list
+  (shorter than `hubforge.OpenPRListCap`) omits its PR, and audits each close
+  as `bead.close`. A failed close is audited as `failed` and leaves the drain
+  and lease for the next pass; a failed drain removal or lease abort is logged
+  and fails the tick. The same complete-list rule decides whether
+  `ServerUnblockSource` reports a named PR as gone. Level pruning skips what a run could
   not observe (`FlowReport.Unobserved`: an unread repository, or the whole
   flow during a rate-limit backoff).
 - **Failing ticks.** `internal/health` records one failure and one recovery
@@ -588,6 +605,9 @@ unavailable instead of running the agent unsandboxed.
 - A server deploy runs only an adapter from the server's own
   `--supervisor-config`.
 - A `RoleSupervisor` token never reaches an admin-only route.
+- A supervisor unparks a gated bead (deploy or `never_unattended`) only with
+  an approved decision targeting that bead; the unblock flow only surfaces
+  `park-resolved` wakes and never unparks a bead.
 - A supervisor branch reset is capped at `MaxBranchResets`. Only an admin
   override passes the cap.
 - Only `lotan-server` holds the Vault server token that mints lease tokens.

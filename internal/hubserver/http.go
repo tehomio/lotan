@@ -125,6 +125,10 @@ type Options struct {
 	// (hub_reset_counters) that a supervisor may make; an admin may
 	// override it. Zero means DefaultMaxBranchResets.
 	MaxBranchResets int
+	// NeverUnattended returns a repository's never_unattended guardrail
+	// tokens; a bead carrying one needs an approved decision before bead
+	// unblock clears it. nil gates only deploy beads.
+	NeverUnattended func(repo hubstore.Repo) []string
 	// ApprovalDecided, when set, is called after a human decides a
 	// server-held approval, to wake the server flow waiting on it.
 	ApprovalDecided func(ctx context.Context, a hubstore.Approval)
@@ -355,6 +359,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/beads", s.handleBeadCreate)
 	m.HandleFunc("PATCH /api/v1/repos/{repoId}/beads/{beadId}", s.handleBeadUpdate)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/beads/{beadId}/close", s.handleBeadClose)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/beads/{beadId}/unblock", s.handleBeadUnblock)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/prs", s.handlePRList)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/merge", s.handlePRMerge)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/closeout", s.handlePRCloseout)

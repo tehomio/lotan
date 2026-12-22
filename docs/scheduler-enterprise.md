@@ -1074,8 +1074,8 @@ escalation record|update|resolve`. Records are open-only, oldest first and
 capped at 32 (the oldest by creation time is evicted). A record ends when the
 supervisor or the operator resolves it, or automatically for a *tracked*
 kind: one its flow re-emits on every tick while the condition holds
-(`non-transient-exhaustion`, `branch-reset-exhausted` and
-`unblock-relay-unsupported` from `unblock`; `release-failed`,
+(`non-transient-exhaustion`, `branch-reset-exhausted`,
+`unblock-relay-unsupported` and `park-resolved` from `unblock`; `release-failed`,
 `merge-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
 from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
 that no longer emits its key, the runner removes the tracked record; a failed
@@ -1163,14 +1163,43 @@ or, for `closeout`, a non-epic child of the epic outside its post-merge phase
 or a title naming it; never `research-epic-open`) is parked with
 reason `auto: superseded by active fix bead <id>` and returned to
 `needs_decision` once no such bead is active; other parks are never touched.
-A read that fails leaves the item for the next pass. The LLM acts
-through `lotan supervisor bead create|update|close`, `pr list [--held|--deps]`,
+The same pass closes an obsolete Renovate fix bead: an open, `in_progress` or
+`blocked` bead labelled `renovate-fix` whose title names `Renovate PR #<n>` (or
+whose `PR:` description line links `/pull/<n>`) while PR `<n>` is missing from
+a complete open-PR list. It closes the bead (`obsolete: Renovate PR #<n> is no
+longer open`), removes its hub drain, aborts its live lease, writes an ok
+`bead.close` audit row (rule `obsolete-renovate-fix`) and wakes dispatch,
+and the bead's escalations resolve in that same pass. An open-PR list at the
+forge's 200-PR cap counts as incomplete, so no bead closes; a failed close
+writes a failed audit row, keeps the drain and retries next minute.
+A read that fails leaves the item for the next pass.
+
+The server `unblock` flow also surfaces parked work that will not recover by
+itself: a live client's `blocked` run, and a drained bead that is `blocked` or
+carries `needs-human` or `claim-replication-halted` (a bead parked open with
+`bead update --dep X:blocks --release` re-dispatches on its own and is not
+surfaced). For each it splits the bead's `blocks` dependencies into open and
+closed blockers and reads up to five pull requests its park reason and notes
+name (`PR #<n>`, `<owner>/<repo>#<n>`, `<repo>#<n>` or a `/pull/<n>` link of
+that repository), each open, merged-or-closed (missing from a complete open-PR
+list) or unknown. When no blocker is open, at least one blocker closed or one
+pull request is gone, and no pull request is open or unknown, it wakes the
+supervisor once with an actionable `park-resolved` wake
+(`unblock|park-resolved|<client>|<bead>`, facts `bead`, `run`, `reason`,
+`closed_blockers`, `prs`, `labels`). The flow never unparks anything itself;
+the supervisor follows up with `lotan supervisor bead unblock --hub-repo R
+--reason TEXT BEAD`, which the hub still refuses while a blocker is open or a
+gated bead lacks an approved decision. A bead a live client reports is
+surfaced once, on that client, not again under `hub:<repo>`. The LLM acts
+through `lotan supervisor bead create|update|close|unblock`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
 takes `--client`). They call the hub routes under "Server-backed supervisor
 actions" in `docs/scheduler-web.md` with the hub admin token (a supervisor
-token cannot use `pr merge --override`), print a summary
+token cannot use `pr merge --override`; `bead unblock --reason TEXT
+[--approval ID]` clears a parked bead only when its blockers closed and, for a
+deploy or `never_unattended` bead, an approved decision targets it), print a summary
 or the hub's reply, and exit `1` with the hub's code and message when it
 refuses (the hub's error document is also on stdout with `--json`); a
 malformed command exits `2` before any request. Repositories default to
