@@ -16,6 +16,7 @@ packages:
       - internal/model/runstate.go
       - internal/model/board.go
       - internal/model/fold.go
+      - internal/model/coverage_test.go
       - internal/model/deploy_auth_fold_test.go
       - internal/store/store.go
       - internal/store/store_test.go
@@ -28,8 +29,8 @@ packages:
       board.go (preserved unnarrowed in Board.ForDomain), copy-on-write fold handlers in
       fold.go (replace on granted; revoke on matching or empty grant_id; ignore stale
       grant_id; fail-closed on missing/invalid expires_at unless no_expiry=true), and
-      populate Board.DeployAuth in store.LoadBoard(). Keep coverage_test.go and
-      corpus_golden_test.go passing.
+      populate Board.DeployAuth in store.LoadBoard(). Add the new event keys to widePayload
+      in internal/model/coverage_test.go and keep corpus_golden_test.go passing.
     acceptance_tests: |
       `mise run go:test` and `mise run go:lint` pass; unit tests cover KnownEvents/fold
       coverage partition, grant replace with new grant_id, revoke with matching/empty/stale
@@ -162,13 +163,15 @@ packages:
       Add internal/hubclient/deploy_auth.go defining schema "lotan.hub.deploy-auth-mirror/v1",
       HubStateDir(stateDir) (<stateDir>/hub-state), DeployAuthMirrorPath(stateDir)
       (<stateDir>/hub-state/deploy-auth.json), SaveDeployAuthMirror (atomic temp+rename
-      inside hub-state dir), MarkDeployAuthDisconnected (sets connected=false on disconnect),
-      and LoadDeployAuthMirror. Wire ConnectResponse_DeployAuthState in hubclient/client.go
-      and disconnect cleanup in session shutdown. Add sandbox.Spec.HubStateDir mounted
-      READ-ONLY (ps.privateRO, directory bind so atomic renames inside it are immediately
-      visible on Linux bwrap and macOS seatbelt). In worker.Run and cli/worker_cmd.go, set
-      HubStateDir = hubclient.HubStateDir(StateDir) and create it 0700 on host before Wrap
-      (never unmasking server.token or admin_token_file).
+      inside hub-state dir, persisting stale_after from RegisterResponse.StaleAfter),
+      MarkDeployAuthDisconnected (sets connected=false on startup, failed Register, and
+      stream disconnect), and LoadDeployAuthMirror. Wire ConnectResponse_DeployAuthState in
+      hubclient/client.go and disconnect cleanup in session shutdown. Add
+      sandbox.Spec.HubStateDir mounted READ-ONLY (ps.privateRO, directory bind so atomic
+      renames inside it are immediately visible on Linux bwrap and macOS seatbelt). In
+      worker.Run and cli/worker_cmd.go, set HubStateDir = hubclient.HubStateDir(StateDir)
+      and create it 0700 on host before Wrap (never unmasking server.token or
+      admin_token_file).
     acceptance_tests: |
       `mise run go:test` and `mise run go:lint` pass; unit tests verify atomic mirror
       write/read/disconnect marking, bwrap argv binds HubStateDir via --ro-bind (never
@@ -208,7 +211,7 @@ packages:
       deploys under live blanket grant, fails closed when revoked mid-flight or under
       deploy_hold, and records blanket attestation + audit detail.
 
-  # ---- Wave 3: CLI, Hub UI, Deploy Skill (3 parallel, strictly file-disjoint) ----
+  # ---- Wave 3: CLI & Hub UI (2 parallel, strictly file-disjoint) ----
   - id: cli-deploy-auth
     title: Add `lotan drain deploy-auth` CLI and surface active auth in `status` and `drain status`
     owner: mid-engineer
@@ -237,8 +240,9 @@ packages:
       max(2*stale_after, 2m)/deploy_hold/expired/revoked); else in worker mode call Hub GET
       (using admin or worker token); in standalone mode use buildWorkerClientConfig +
       LoadRun(_scheduler). Surface active/held deploy_auth in `lotan status` (board_cmd.go
-      text + JSON omitempty) and `lotan drain status` (drainstatus.Report + drain_hub.go text
-      + JSON).
+      text + JSON omitempty) and `lotan drain status` (standalone drainstatus.Report
+      snake_case deploy_auth omitempty; hub-mode HubDrainList protojson deployAuth; render
+      text summary even when 0 drains are active).
     acceptance_tests: |
       `mise run go:test` and `mise run go:lint` pass; CLI tests cover grant/extend/revoke/
       inspect in standalone & hub modes, positional repo resolution, exit-2 refusals (bad TTL,
@@ -270,7 +274,10 @@ packages:
       grant form with duration presets (1h, 4h, 8h, 24h), custom duration/RFC3339 input,
       explicit "No expiry" opt-in with ConfirmDialog guard, optional note, and
       ConfirmDialog-guarded Revoke button. Wire badge + controls into Overview's
-      SharedRepoPanel (fed by HubRepoInfo.deployAuth) and RepoPage (refreshed on SSE).
+      SharedRepoPanel (fed by HubRepoInfo.deployAuth; subscribe useSharedRepos in
+      Overview.tsx to deployAuthVersion as well as sharedVersion/reconnectVersion so SSE
+      deploy-auth and release-train updates reload Overview live) and RepoPage (refreshed on
+      SSE).
       Ensure WCAG 2.2 AA contrast, focus management, keyboard navigation, and dark/light
       theme parity. Run `mise run hubui:build`, `mise run hubui:test`, `mise run hubui:verify`,
       and `mise run go:generate` (never commit dist/).
@@ -279,6 +286,7 @@ packages:
       zero console errors and zero serious/critical WCAG 2.2 AA violations across desktop/
       mobile x dark/light themes.
 
+  # ---- Wave 4: Worker Deploy Skill ----
   - id: deploy-skill-blanket-auth
     title: Update lotan-deploy skill and formula for live blanket deploy authorization and deploy_hold
     owner: mid-engineer
@@ -305,14 +313,16 @@ packages:
          normal single yes/no `lotan ask` gate.
       6. Preserve step-3 `lotan ask` pauses for genuinely attended operator commands (manual
          VM commands, OIDC login, hardware checks).
-      Run `mise run go:adapters:render`, `mise run go:generate`, `mise run go:skills:lint`,
-      and the mandatory `lotan skill eval prepare --affected origin/main`, `run --plan <dir>
-      --approve-model-run --parallel 4 --max-cost-usd 10`, `score --plan <dir> --json`.
+      Keep `.lotan/skills/lotan-deploy.md`'s frontmatter `description` unchanged so rendered
+      adapter wrappers do not drift. Run `mise run go:adapters:check`, `mise run go:generate`,
+      `mise run go:skills:lint`, and the mandatory `lotan skill eval prepare --affected
+      origin/main`, `run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 10`,
+      `score --plan <dir> --json`.
     acceptance_tests: |
       `mise run go:skills:lint`, `mise run go:adapters:check`, and `lotan skill eval` score
       report pass (attach score report to PR/bead per AGENTS.md).
 
-  # ---- Wave 4: Integration Tests & Docs (2 parallel, strictly file-disjoint) ----
+  # ---- Wave 5: Integration Tests & Docs (2 parallel, strictly file-disjoint) ----
   - id: itest-deploy-auth
     title: Add Tier-1/Tier-2 integration journeys for blanket deploy authorization and seal manifests.go
     owner: mid-engineer
@@ -328,12 +338,18 @@ packages:
       - internal/itest/live/seam_sandbox_live_test.go
       - internal/itaudit/manifests.go
     spec: |
-      Add IT-TRUST-06, IT-HUB-12, and IT-SUP-08 registered via itest.Register with exact
-      SpecRefs matching the published OpenSpec requirements (zero time.Sleep; use WaitFor).
-      Extend IT-LIVE-04 (Postgres hub_deploy_auth CRUD after migration v5) and IT-LIVE-03
-      (sandbox RO hub-state live mirror atomic rename + EROFS/EPERM write refusal). Update
-      internal/itaudit/manifests.go to bind GET/PUT/DELETE /api/v1/repos/{repoId}/deploy-auth
-      to "it:IT-HUB-12" and POST /api/v1/repos/{repoId}/deploy to "it:IT-SUP-08".
+      Add IT-TRUST-06, IT-HUB-12, and IT-SUP-08 registered via itest.Register (zero
+      time.Sleep; use WaitFor). Because `internal/itaudit` indexes only canonical
+      `openspec/specs/lotan/*/spec.md` (not unarchived change deltas), bind these three
+      scenarios with `Invariant` (`wiring:blanket-deploy-auth-cli`,
+      `isolation:blanket-deploy-auth-hub-mirror`, `wiring:blanket-deploy-auth-supervisor`)
+      following the `IT-TRUST-04` precedent in `internal/itest/seam_trust_test.go` so
+      `mise run go:it:audit` passes pre-archive (rebind to canonical SpecRefs when the change
+      archives). Extend IT-LIVE-04 (Postgres hub_deploy_auth CRUD after migration v5) and
+      IT-LIVE-03 (sandbox RO hub-state live mirror atomic rename + EROFS/EPERM write refusal).
+      Update internal/itaudit/manifests.go to bind GET/PUT/DELETE
+      /api/v1/repos/{repoId}/deploy-auth to "it:IT-HUB-12" and POST
+      /api/v1/repos/{repoId}/deploy to "it:IT-SUP-08".
     acceptance_tests: |
       `mise run go:test:it`, `mise run go:it:audit` (Tier-1 count <= 45, 0 spec-drift), and
       `mise run go:lint` pass.

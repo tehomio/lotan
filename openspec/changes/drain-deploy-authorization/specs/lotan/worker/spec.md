@@ -2,7 +2,7 @@
 
 ## ADDED Requirements
 
-### Requirement: Worker-pane `lotan-deploy` enforces live blanket deploy authorization and `deploy_hold`
+### Requirement: Worker-pane lotan-deploy enforces live blanket deploy authorization and deploy_hold
 
 At `lotan-deploy` step 2 (`approve`), workers SHALL query `lotan drain deploy-auth --json` live: stop immediately when `deploy_hold` is true; when `effective` is true, post the rollout plan, record a `supervisor_deploy_approval` attestation (`decided_by: "blanket"` + grant fields), waive step-2 `lotan ask` (including `dangerous` `blast_radius` and `never_unattended`), and continue to step 3; otherwise fail closed to `lotan ask`.
 

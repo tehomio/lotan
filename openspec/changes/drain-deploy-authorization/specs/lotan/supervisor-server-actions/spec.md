@@ -16,7 +16,7 @@
 - **WHEN** a `RoleWorker` token scoped to `["org/a"]` calls `GET /api/v1/repos/org%2Fa/deploy-auth` vs `GET /api/v1/repos/org%2Fb/deploy-auth`
 - **THEN** `org/a` returns `200 OK` with `HubDeployAuthStatus` and `org/b` returns `403 Forbidden`
 
-### Requirement: Supervisor `DeployFlow`, `DeployRunner`, and `hubdeploy.Executor` honor live blanket deploy authorization under `deploy_hold` precedence
+### Requirement: Supervisor DeployFlow, DeployRunner, and hubdeploy.Executor honor live blanket deploy authorization under deploy_hold precedence
 
 With an active blanket grant and `deploy_hold` false, `DeployFlow.settle` SHALL approve pending cards (waiving `require_approval`, `never_unattended`, and `dangerous` `blast_radius`, while preserving explicit rejections) and attest `decided_by: "blanket"` with grant provenance. `DeployRunner` and `handleDeploy` SHALL re-check the DB live before `hubdeploy.Executor.Execute`, which SHALL unconditionally enforce `ErrDeployHold` first and audit `decidedBy: "blanket"` + `grantId`.
 
