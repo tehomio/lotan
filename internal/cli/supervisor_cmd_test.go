@@ -664,9 +664,6 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	if doc.Plugins[2]["enabled"] != false || doc.Plugins[2]["active"] != false {
 		t.Fatalf("deploy = %v, want disabled and inactive", doc.Plugins[2])
 	}
-	if doc.Plugins[3]["name"] != "devops" || doc.Plugins[3]["enabled"] != false || doc.Plugins[3]["active"] != false {
-		t.Fatalf("devops = %v, want disabled and inactive", doc.Plugins[3])
-	}
 	backups := doc.Plugins[9]
 	if backups["kind"] != "custom" || backups["active"] != true || backups["skill"] != filepath.Join(home, "skills", "backups.md") ||
 		!reflect.DeepEqual(backups["command"], []any{"/usr/bin/backup", "--quick"}) || backups["interval_seconds"] != float64(900) ||

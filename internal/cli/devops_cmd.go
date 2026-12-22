@@ -34,7 +34,8 @@ const (
 	devopsReportVerb = "report"
 
 	// exitDevOpsBreach is the exit code `lotan devops check` returns on an SLO
-	// breach or confirmed regression; usage, config and parse failures exit 2.
+	// breach, or on open regressions when `--fail-on-regression` is set; usage,
+	// config and parse failures exit 2.
 	exitDevOpsBreach = 1
 
 	devopsCheckSchema  = "lotan.devops.check/v1"

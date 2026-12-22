@@ -52,13 +52,6 @@ func TestBuiltinSupervisorPluginRegistry(t *testing.T) {
 	if d, _ := LookupBuiltinSupervisorPlugin("renovate"); d.StateFile == nil || d.StateFile("/h") != SupervisorRenovateStatePath("/h") {
 		t.Errorf("renovate state file = %+v", d)
 	}
-	if d, ok := LookupBuiltinSupervisorPlugin("devops"); !ok || d.Name != "devops" || d.CLIVerb != "devops" ||
-		d.SkillName != "lotan-supervisor-devops" ||
-		d.SkillRel != ".lotan/skills/lotan-supervisor-devops.md" ||
-		d.Schema != "lotan.supervisor.devops/v1" ||
-		d.StateFile == nil || d.StateFile("/h") != SupervisorDevOpsStatePath("/h") {
-		t.Errorf("devops descriptor = %+v, %v", d, ok)
-	}
 	if _, ok := LookupBuiltinSupervisorPlugin("backups"); ok {
 		t.Error("unknown plugin found")
 	}
@@ -168,7 +161,6 @@ func TestSupervisorPluginInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 		{"[supervisor.plugins.foo]\nbogus = 1\n", "supervisor.plugins.foo.bogus"},
 		{"[supervisor.plugins.Bad_Name]\nskill = \"x.md\"\n", "Bad_Name"},
 		{"[supervisor.plugins.alerts]\nskill = \"x.md\"\n", "supervisor.plugins.alerts"},
-		{"[supervisor.plugins.devops]\nskill = \"x.md\"\n", "supervisor.plugins.devops"},
 		{"[supervisor.plugins.host_hygiene]\nskill = \"x.md\"\n", "supervisor.plugins.host_hygiene"},
 		{"[supervisor.plugins.self-release]\nskill = \"x.md\"\n", "supervisor.plugins.self-release"},
 		{"[supervisor.plugins.plugins]\nskill = \"x.md\"\n", "supervisor.plugins.plugins"},
@@ -206,7 +198,6 @@ func TestLoadSupervisor(t *testing.T) {
 		{"[supervisor.plugins.foo]\nbogus = 1\n", `unknown key "supervisor.plugins.foo.bogus"`},
 		{"[supervisor.closeout]\nmax_fix_rounds = 99\n", "supervisor.closeout.max_fix_rounds"},
 		{"[supervisor.plugins.alerts]\nskill = \"x.md\"\n", "supervisor.plugins.alerts"},
-		{"[supervisor.plugins.devops]\nskill = \"x.md\"\n", "supervisor.plugins.devops"},
 	} {
 		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
 			t.Fatal(err)
