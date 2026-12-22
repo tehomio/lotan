@@ -350,6 +350,9 @@ func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string
 		d.log.Warn("hub dispatch: closing reported lease", "lease", l.LeaseID, "err", err)
 		return
 	}
+	if outcome == OutcomeCompleted && l.Workflow != events.WorkflowResearch {
+		d.removeClosedBeadDrainLocked(ctx, l.HubRepoID, l.BeadID)
+	}
 	d.queueVaultRevokeLocked(l.LeaseID)
 	d.Wake()
 }

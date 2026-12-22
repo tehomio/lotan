@@ -19,7 +19,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { isLive, isSupervisorLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Ago, Button, buttonClass, cx, LoadError, useLoad } from "../ui";
-import { activeHubDrains, Pill, SharedDrainForms, SharedDrainRow, type Tone } from "./SharedDrains";
+import { activeHubDrains, Pill, SharedDrainForms, SharedDrainList, type Tone } from "./SharedDrains";
 import type {
   ClientInfo,
   HubDrainEntry,
@@ -527,17 +527,7 @@ function SharedRepoPanel({
       <div className="flex flex-col gap-5 p-4">
         <div>
           <h4 className={SUBHEAD}>Shared drains</h4>
-          {drains.length === 0 ? (
-            <p className="m-0 mb-3 text-[0.8125rem] text-muted">
-              No shared drain: nothing is dispatched for this repository.
-            </p>
-          ) : (
-            <ul className={cx(ROW_LIST, "mb-3")}>
-              {drains.map((d) => (
-                <SharedDrainRow key={d.beadId} drain={d} onChanged={reload} />
-              ))}
-            </ul>
-          )}
+          <SharedDrainList hubRepoId={repo.hubRepoId} drains={drains} onChanged={reload} variant="card" />
           <SharedDrainForms hubRepoId={repo.hubRepoId} drains={drains} onChanged={reload} />
         </div>
         <div className="[display:grid] gap-5 xl:grid-cols-2">
