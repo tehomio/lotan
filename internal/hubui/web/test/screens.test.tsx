@@ -657,13 +657,4 @@ describe("AppShell Supervisors badge", () => {
     // 1 worker question + 1 open escalation + 2 approvals.
     for (const link of supervisorsLinks()) expect(link.textContent).toContain("4 items needing attention");
   });
-
-  it("shows no badge when only parked escalations remain", () => {
-    const quiet = repoState();
-    quiet.board!.fleet!.questions = [];
-    renderShell(
-      hubWith("CLIENT_STATUS_LIVE", { states: { c1: quiet }, supervisors: [supervisor({ parkedEscalations: 2 })] }),
-    );
-    for (const link of supervisorsLinks()) expect(link.textContent).not.toMatch(/needing attention/);
-  });
 });

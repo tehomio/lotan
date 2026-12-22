@@ -5,13 +5,12 @@ import {
   exhaustedRunTarget,
   hubReducer,
   initialHubState,
-  isEscalationParked,
   repoLabel,
   scopedClients,
   supervisorAttentionCount,
   useHubStream,
 } from "../src/hub";
-import { client, escalation, exhaustedState, parkedEscalation, repoState, supervisor } from "./fixtures";
+import { client, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
 
 describe("repoLabel", () => {
   it("prefers repoName when present", () => {
@@ -123,15 +122,6 @@ describe("activeQuestions", () => {
 
   it("returns nothing, not other repos' questions, when managed repos match no live client", () => {
     expect(texts(["tehomio/gone"])).toEqual([]);
-  });
-});
-
-describe("isEscalationParked", () => {
-  it("is true only for the parked disposition; empty or absent means needs_decision", () => {
-    expect(isEscalationParked(parkedEscalation())).toBe(true);
-    expect(isEscalationParked(escalation({ disposition: "needs_decision" }))).toBe(false);
-    expect(isEscalationParked(escalation({ disposition: "" }))).toBe(false);
-    expect(isEscalationParked(escalation())).toBe(false);
   });
 });
 
