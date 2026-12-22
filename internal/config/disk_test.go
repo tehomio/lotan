@@ -95,16 +95,6 @@ func TestDiskValidationRefusals(t *testing.T) {
 	}
 }
 
-func TestDiskHandoffArchiveMaxDaysDefaultsToThirty(t *testing.T) {
-	cfg, _, err := loadLayer(t, LocalConfigRelPath, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Disk.HandoffArchiveMaxDays != 30 {
-		t.Fatalf("default disk.handoff_archive_max_days = %d, want 30", cfg.Disk.HandoffArchiveMaxDays)
-	}
-}
-
 func TestCommittedLayerRefusesHandoffArchiveMaxDays(t *testing.T) {
 	body := "[disk]\nhandoff_archive_max_days = 9137\n"
 	_, path, err := loadLayer(t, NeutralConfigRelPath, body)

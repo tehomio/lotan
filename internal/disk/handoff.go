@@ -87,6 +87,17 @@ func PruneHandoffArchive(ctx context.Context, opts HandoffArchiveOptions) (Categ
 	cutoff := now.AddDate(0, 0, -opts.MaxDays)
 
 	var removeErrs []error
+	var root string
+	if !opts.DryRun && len(files) > 0 {
+		// scanHandoffArchive already resolved this path successfully.
+		r, err := filepath.EvalSymlinks(opts.HandoffsDir)
+		if err != nil {
+			err = fmt.Errorf("disk: handoffs resolve %s: %w", opts.HandoffsDir, err)
+			rep.Error = err.Error()
+			return rep, err
+		}
+		root = r
+	}
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
 			rep.Error = err.Error()
@@ -107,6 +118,11 @@ func PruneHandoffArchive(ctx context.Context, opts HandoffArchiveOptions) (Categ
 				continue
 			}
 			if !fi.Mode().IsRegular() {
+				continue
+			}
+			// Re-verify full containment so a parent-directory symlink swap
+			// after the scan cannot redirect the unlink outside the root.
+			if !handoffContained(root, f.path) {
 				continue
 			}
 			if err := os.Remove(f.path); err != nil && !errors.Is(err, os.ErrNotExist) {
