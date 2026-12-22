@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/hubdispatch"
+	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -36,6 +38,11 @@ const (
 	staleReconcileActor  = "lotan-server:reconcile"
 	staleCallTimeout     = 10 * time.Second
 	escalationDispParked = "parked"
+
+	// obsoleteFixAuditAction is the audit action of an obsolete renovate-fix
+	// bead's auto-close.
+	obsoleteFixAuditAction = "bead.close"
+	obsoleteFixRule        = "obsolete-renovate-fix"
 )
 
 // prTargetFlows are the flows whose numeric escalation target is a pull
@@ -78,6 +85,21 @@ type StaleApprovalStore interface {
 	WithdrawApproval(ctx context.Context, approvalID, by, note string, now time.Time) error
 }
 
+// ObsoleteFixStore is the part of the hub store the obsolete-fix rule drains
+// and audits through; hubstore.Store implements it.
+type ObsoleteFixStore interface {
+	ActiveLease(ctx context.Context, hubRepoID, beadID string) (hubstore.Lease, error)
+	RemoveDrain(ctx context.Context, hubRepoID, beadID string) error
+	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
+}
+
+var _ ObsoleteFixStore = hubstore.Store(nil)
+
+// LeaseAborter aborts a live lease; *hubdispatch.Dispatcher implements it.
+type LeaseAborter interface {
+	AbortLease(ctx context.Context, leaseID, reason string) error
+}
+
 // StaleReconciler keeps operator-facing state honest: it closes the open
 // supervisor escalations and withdraws the pending hub_approvals cards whose
 // subject has moved on, so the operator is paged only for work that still
@@ -92,6 +114,11 @@ type StaleApprovalStore interface {
 //     for a closeout escalation, its epic (a child or a title naming it): the
 //     escalation is parked as auto-remediating, and returned to the
 //     operator's queue once no such bead is active.
+//
+// Before those rules, a "renovate-fix" bead that is open, in_progress or
+// blocked and names a Renovate pull request that is no longer open (merged or
+// closed) is closed as obsolete, its hub drain removed, its live lease aborted
+// and the close audited. It acts only on a complete open-PR list.
 //
 // PruneLevel closes the escalations of a server flow's level kinds that the
 // flow's latest successful run no longer emitted, the server-side twin of
@@ -110,6 +137,13 @@ type StaleReconciler struct {
 	// Forge lists a repository's open pull requests from the forge's list
 	// endpoint alone (*hubforge.Client); nil skips the pull request rules.
 	Forge hubserver.OpenPRSummaryLister
+	// Fixes, when set, enables closing renovate-fix beads whose pull request
+	// is no longer open; nil disables the rule.
+	Fixes ObsoleteFixStore
+	// Leases aborts the live lease of a bead the rule closes; nil skips it.
+	Leases LeaseAborter
+	// Wake, when set, is called once per tick that closed an obsolete fix.
+	Wake DispatcherWaker
 	// OnApprovalsChange is called once per repository whose cards changed.
 	OnApprovalsChange func(hubRepoID string)
 	Now               func() time.Time
@@ -179,6 +213,9 @@ func (r *StaleReconciler) Tick(ctx context.Context) error {
 		return f
 	}
 	var errs []error
+	if r.Fixes != nil {
+		errs = append(errs, r.closeObsoleteFixes(ctx, repos, factsOf)...)
+	}
 	withdrawn := map[string]bool{}
 	if r.Approvals != nil {
 		ws, err := r.reconcileApprovals(ctx, idx, factsOf)
@@ -199,6 +236,124 @@ func (r *StaleReconciler) Tick(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+var (
+	fixTitlePRPattern = regexp.MustCompile(`Renovate PR #([1-9][0-9]*)`)
+	fixBodyPRPattern  = regexp.MustCompile(`^PR:.*/pull/([1-9][0-9]*)`)
+)
+
+// obsoleteFixPR is the pull request number a renovate-fix bead names: the
+// "Renovate PR #N" of its title, else the "/pull/N" of its "PR:" description
+// line; 0 when it names none.
+func obsoleteFixPR(b beads.Record) int {
+	m := fixTitlePRPattern.FindStringSubmatch(b.Title)
+	if m == nil {
+		for _, line := range strings.Split(b.Description, "\n") {
+			if m = fixBodyPRPattern.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+				break
+			}
+		}
+	}
+	if m == nil {
+		return 0
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// closeObsoleteFixes closes every renovate-fix bead whose pull request is
+// gone from a complete open list. Per bead: close it (a failure is audited and
+// leaves the drain and lease for the next tick), remove its drain, abort its
+// live lease, audit the close, then record it closed in f so this tick's
+// escalation pass resolves what named it. Wake is called once when any closed.
+func (r *StaleReconciler) closeObsoleteFixes(ctx context.Context, repos []hubstore.Repo, factsOf func(hubstore.Repo) *repoFacts) []error {
+	var errs []error
+	closed := false
+	for _, repo := range repos {
+		f := factsOf(repo)
+		if !f.readBeads() {
+			continue
+		}
+		var cands []beads.Record
+		for _, b := range f.unfinished {
+			if !slices.Contains(b.Labels, renovateFixLabel) {
+				continue
+			}
+			switch strings.ToLower(b.Status) {
+			case beads.StatusOpen, beads.StatusInProgress, beads.StatusBlocked:
+				cands = append(cands, b)
+			}
+		}
+		slices.SortFunc(cands, func(a, b beads.Record) int { return strings.Compare(a.ID, b.ID) })
+		for _, b := range cands {
+			n := obsoleteFixPR(b)
+			if n == 0 || !f.prGone(ctx, n) {
+				continue
+			}
+			why := fmt.Sprintf("obsolete: Renovate PR #%d is no longer open (merged or closed)", n)
+			if err := f.tracker.Close(b.ID, why); err != nil {
+				r.log().Warn("stale reconcile: closing obsolete fix bead", "bead", b.ID, "repo", repo.HubRepoID, "err", err)
+				if aerr := r.auditObsoleteFix(ctx, repo, b.ID, n, hubstore.AuditFailed, err.Error()); aerr != nil {
+					errs = append(errs, aerr)
+				}
+				continue
+			}
+			closed = true
+			if err := r.Fixes.RemoveDrain(ctx, repo.HubRepoID, b.ID); err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+				r.log().Warn("stale reconcile: removing drain of obsolete fix bead", "bead", b.ID, "repo", repo.HubRepoID, "err", err)
+				errs = append(errs, fmt.Errorf("stale reconcile: removing drain of %s: %w", b.ID, err))
+			}
+			if err := r.abortFixLease(ctx, repo, b.ID, why); err != nil {
+				r.log().Warn("stale reconcile: aborting lease of obsolete fix bead", "bead", b.ID, "repo", repo.HubRepoID, "err", err)
+				errs = append(errs, fmt.Errorf("stale reconcile: aborting lease of %s: %w", b.ID, err))
+			}
+			if err := r.auditObsoleteFix(ctx, repo, b.ID, n, hubstore.AuditOK, why); err != nil {
+				errs = append(errs, err)
+			}
+			f.markClosed(b.ID)
+			r.log().Info("stale reconcile: obsolete fix bead closed", "bead", b.ID, "repo", repo.HubRepoID, "pr", n)
+		}
+	}
+	if closed && r.Wake != nil {
+		r.Wake.Wake()
+	}
+	return errs
+}
+
+// abortFixLease aborts bead's live lease, if it has one.
+func (r *StaleReconciler) abortFixLease(ctx context.Context, repo hubstore.Repo, bead, why string) error {
+	if r.Leases == nil {
+		return nil
+	}
+	l, err := r.Fixes.ActiveLease(ctx, repo.HubRepoID, bead)
+	if errors.Is(err, hubstore.ErrLeaseNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	err = r.Leases.AbortLease(ctx, l.LeaseID, why)
+	if errors.Is(err, hubstore.ErrLeaseNotFound) || errors.Is(err, hubdispatch.ErrLeaseNotLive) {
+		return nil
+	}
+	return err
+}
+
+func (r *StaleReconciler) auditObsoleteFix(ctx context.Context, repo hubstore.Repo, bead string, pr int, outcome, reason string) error {
+	detail, _ := json.Marshal(map[string]any{"rule": obsoleteFixRule, "pr": pr})
+	_, err := r.Fixes.AppendAudit(ctx, hubstore.AuditEntry{
+		At: r.now().UTC(), ActorRole: hubstore.RoleSupervisor, ActorName: staleReconcileActor,
+		HubRepoID: repo.HubRepoID, Action: obsoleteFixAuditAction, Target: bead,
+		Outcome: outcome, Reason: reason, DetailJSON: string(detail),
+	})
+	if err != nil {
+		return fmt.Errorf("stale reconcile: auditing %s of %s: %w", obsoleteFixAuditAction, bead, err)
+	}
+	return nil
 }
 
 // reconcileApprovals withdraws every stale pending card and returns the ids it
@@ -374,6 +529,9 @@ type repoFacts struct {
 
 	prsRead bool
 	prs     map[int]supervisorforge.PRSummary // nil when unreadable
+	// prsComplete is whether the open list is short of the forge's cap, so a
+	// missing pull request is really not open.
+	prsComplete bool
 
 	beadsRead  bool
 	tracker    beads.Client // nil when unreadable
@@ -392,6 +550,7 @@ func (f *repoFacts) openPR(ctx context.Context, n int) (pr supervisorforge.PRSum
 			if err != nil {
 				f.r.log().Debug("stale reconcile: listing open PRs", "repo", f.repo.HubRepoID, "err", err)
 			} else {
+				f.prsComplete = len(list) < hubforge.OpenPRListCap
 				f.prs = make(map[int]supervisorforge.PRSummary, len(list))
 				for _, p := range list {
 					f.prs[p.Number] = p
@@ -404,6 +563,22 @@ func (f *repoFacts) openPR(ctx context.Context, n int) (pr supervisorforge.PRSum
 	}
 	pr, open = f.prs[n]
 	return pr, open, true
+}
+
+// prGone reports whether pull request n is known to be no longer open: the
+// forge list was read in full and omits it.
+func (f *repoFacts) prGone(ctx context.Context, n int) bool {
+	_, open, known := f.openPR(ctx, n)
+	return known && !open && f.prsComplete
+}
+
+// markClosed records bead as closed for the rest of the tick.
+func (f *repoFacts) markClosed(bead string) {
+	delete(f.unfinished, bead)
+	if f.statuses == nil {
+		f.statuses = map[string]string{}
+	}
+	f.statuses[bead] = beads.StatusClosed
 }
 
 func (f *repoFacts) readBeads() bool {
