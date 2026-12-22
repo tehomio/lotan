@@ -157,9 +157,9 @@ sync_held_prs = true         # optional; default true when a server forge is con
 sync_interval = "5m"         # optional positive duration, default 5m
 
 [release_prs]                # optional; Release Please PR manager cadence (repos with release mode "release-please")
-poll_interval = "2m"         # 30s..1h
-nudge_after = "60s"          # 10s..30m
-sync_cooldown = "2m"         # 30s..30m
+poll_interval = "2m"         # positive, at most 1h
+nudge_after = "60s"          # positive, at most 30m
+sync_cooldown = "2m"         # positive, at most 30m
 
 [dependencies]               # optional; selects pending dependency-update PRs
 authors = ["renovate[bot]", "dependabot[bot]"]   # omitted uses default; [] disables author matching

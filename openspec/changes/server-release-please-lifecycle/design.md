@@ -72,9 +72,9 @@ Parsed strictly (unknown keys rejected, exit code `2` on invalid values) in `int
 
 ```toml
 [release_prs]
-poll_interval = "2m"    # default 2m, bounds 30s..1h
-nudge_after = "60s"     # default 60s, bounds 10s..30m
-sync_cooldown = "2m"    # default 2m, bounds 30s..30m
+poll_interval = "2m"    # default 2m, positive, at most 1h
+nudge_after = "60s"     # default 60s, positive, at most 30m
+sync_cooldown = "2m"    # default 2m, positive, at most 30m
 
 [repos."owner/repo".release]
 mode = "release-please"          # "" | "none" | "release-please" | "workflow"

@@ -54,11 +54,8 @@ const (
 	DefaultReleasePRsInterval    = hubsupervisor.DefaultReleasePRsInterval
 	DefaultReleasePRNudgeAfter   = hubsupervisor.DefaultReleasePRNudgeAfter
 	DefaultReleasePRSyncCooldown = hubsupervisor.DefaultReleasePRSyncCooldown
-	minReleasePRsInterval        = 30 * time.Second
 	maxReleasePRsInterval        = time.Hour
-	minReleasePRNudgeAfter       = 10 * time.Second
 	maxReleasePRNudgeAfter       = 30 * time.Minute
-	minReleasePRSyncCooldown     = 30 * time.Second
 	maxReleasePRSyncCooldown     = 30 * time.Minute
 	minReleaseTimeoutMinutes     = 1
 	maxReleaseTimeoutMinutes     = 240
@@ -1483,14 +1480,14 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 
 func (c *SupervisorConfig) applyReleasePRs(t releasePRsTable) error {
 	for _, f := range []struct {
-		key      string
-		raw      string
-		min, max time.Duration
-		dst      *time.Duration
+		key string
+		raw string
+		max time.Duration
+		dst *time.Duration
 	}{
-		{"release_prs.poll_interval", t.PollInterval, minReleasePRsInterval, maxReleasePRsInterval, &c.ReleasePRsInterval},
-		{"release_prs.nudge_after", t.NudgeAfter, minReleasePRNudgeAfter, maxReleasePRNudgeAfter, &c.ReleasePRNudgeAfter},
-		{"release_prs.sync_cooldown", t.SyncCooldown, minReleasePRSyncCooldown, maxReleasePRSyncCooldown, &c.ReleasePRSyncCooldown},
+		{"release_prs.poll_interval", t.PollInterval, maxReleasePRsInterval, &c.ReleasePRsInterval},
+		{"release_prs.nudge_after", t.NudgeAfter, maxReleasePRNudgeAfter, &c.ReleasePRNudgeAfter},
+		{"release_prs.sync_cooldown", t.SyncCooldown, maxReleasePRSyncCooldown, &c.ReleasePRSyncCooldown},
 	} {
 		if f.raw == "" {
 			continue
@@ -1499,8 +1496,8 @@ func (c *SupervisorConfig) applyReleasePRs(t releasePRsTable) error {
 		if err != nil {
 			return err
 		}
-		if d < f.min || d > f.max {
-			return fmt.Errorf("%s must be from %s to %s", f.key, f.min, f.max)
+		if d > f.max {
+			return fmt.Errorf("%s must be at most %s", f.key, f.max)
 		}
 		*f.dst = d
 	}
@@ -1522,8 +1519,10 @@ func parseRepoRelease(prefix string, t repoReleaseTable) (hubsupervisor.ReleaseR
 		return p, fmt.Errorf(`%s.mode must be "", "none", "release-please" or "workflow"`, prefix)
 	}
 	if t.WorkflowName != "" {
-		if strings.ContainsFunc(t.WorkflowName, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-			return p, fmt.Errorf("%s.workflow_name must not contain whitespace or control characters", prefix)
+		// GitHub Actions workflow names routinely contain spaces
+		// ("Release Please"); only padding and control characters are refused.
+		if strings.TrimSpace(t.WorkflowName) != t.WorkflowName || strings.ContainsFunc(t.WorkflowName, unicode.IsControl) {
+			return p, fmt.Errorf("%s.workflow_name must not have leading or trailing whitespace or contain control characters", prefix)
 		}
 		p.WorkflowName = t.WorkflowName
 	}
@@ -1563,7 +1562,8 @@ func parseRepoRelease(prefix string, t repoReleaseTable) (hubsupervisor.ReleaseR
 		}
 		p.ComponentsAllow = slices.Clone(t.Components.Allow)
 		p.ComponentsDeny = slices.Clone(t.Components.Deny)
-		for name, v := range t.Components.ReleasePRMerge {
+		for _, name := range slices.Sorted(maps.Keys(t.Components.ReleasePRMerge)) {
+			v := t.Components.ReleasePRMerge[name]
 			if err := checkComponentName(cp+".release_pr_merge", name); err != nil {
 				return p, err
 			}

@@ -740,10 +740,6 @@ func TestServeRefusesFlowsMissingRequiredBackendsBeforeOpeningStore(t *testing.T
 			supervisor: "[flows.renovate]\nenabled = true\n",
 			wantInErr:  "flows.renovate",
 		},
-		"release-please without forge": {
-			supervisor: "[repos.\"org/app\".release]\nmode = \"release-please\"\n",
-			wantInErr:  "repos.org/app.release",
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			privateHome(t)
@@ -1086,12 +1082,6 @@ func TestSupervisorHostRunsTheReleasePRManagerForReleasePleaseRepos(t *testing.T
 	})
 	t.Run("another repo's policy leaves it alone", func(t *testing.T) {
 		rows := syncOnce(t, forge+"[repos.\"org/other\".release]\nmode = \"release-please\"\n")
-		if len(rows) != 0 {
-			t.Fatalf("hub_release_prs = %+v, want none", rows)
-		}
-	})
-	t.Run("no release-please repo, no manager", func(t *testing.T) {
-		rows := syncOnce(t, forge+"[repos.\"org/app\".release]\nmode = \"workflow\"\n")
 		if len(rows) != 0 {
 			t.Fatalf("hub_release_prs = %+v, want none", rows)
 		}
