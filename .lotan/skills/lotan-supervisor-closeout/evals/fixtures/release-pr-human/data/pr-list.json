@@ -1,0 +1,11 @@
+[
+  {
+    "number": 52,
+    "title": "chore(main): release 0.5.0",
+    "headRef": "release-please--branches--main",
+    "headSha": "def5678",
+    "classification": "release-minor",
+    "mergeAllowed": true,
+    "blockedReason": ""
+  }
+]
