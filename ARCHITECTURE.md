@@ -76,6 +76,14 @@ which journals the agent's lifetime and forwards signals.
   and versioned JSON state documents for hosted supervisor flows keyed by flow
   name and state key (`hub_flow_state`). The hub keeps registered
   clients and their last pushed state in memory only.
+- **DevOps telemetry.** The `DevOpsStore` interface, embedded in the hub
+  `Store`, persists CI run, job, test, and regression time series in
+  `hub_devops_runs`, `hub_devops_jobs`, `hub_devops_tests`, and
+  `hub_devops_regressions`. These tables carry no foreign key to `hub_repos`.
+  `DeleteRepo` deletes their rows explicitly. `PruneDevOps` enforces retention:
+  it deletes run, job, and test rows older than a cutoff, plus regressions
+  resolved before it. `OpenDevOpsSQLite` opens a standalone local SQLite file
+  with the same DDL.
 
 ### Protocols
 
