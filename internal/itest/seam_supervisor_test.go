@@ -473,6 +473,7 @@ interval_seconds = 3600
 
 func TestITSup04HubBridgeAttachAndShutdown(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-04",
 		Boundary: "supervisor",

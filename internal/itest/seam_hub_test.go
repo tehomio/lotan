@@ -1412,7 +1412,7 @@ func closeoutAuditOutcomes(t testing.TB, s *Server) []string {
 // and the release train refuses a capability merge until its window opens.
 func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=release-train-capability-gate
+	// itaudit:drift-reviewed=pr-506
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-07",
 		Boundary: "hub",
@@ -1860,6 +1860,7 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 // patch-only when a new .0 release is tagged upstream.
 func TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-506
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-11",
 		Boundary: "hub",

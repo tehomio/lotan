@@ -968,6 +968,7 @@ func thrExists(path string) bool {
 
 func TestITThrDiskInspectAndReclaim(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-THR-05",
 		Boundary: "throttle",
