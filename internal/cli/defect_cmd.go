@@ -334,6 +334,9 @@ func defectTargetError(verb, hubRepo string, local bool) string {
 	case verb == defectVerbIngest:
 		return ""
 	case !local && strings.TrimSpace(hubRepo) == "":
+		if verb != defectVerbList && verb != defectVerbShow {
+			return fmt.Sprintf("`defect %s` needs --hub-repo R", verb)
+		}
 		return fmt.Sprintf("`defect %s` needs --hub-repo R or --local", verb)
 	}
 	return ""

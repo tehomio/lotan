@@ -36,8 +36,9 @@ const (
 	rollbackTargetHost = "host"
 	rollbackTargetHub  = "hub"
 
-	// rollbackSoakScan is how many recent soaks an adapter lookup reads.
-	rollbackSoakScan = 100
+	// rollbackSoakScan is how many recent soaks an adapter lookup reads: the
+	// hub's maximum, because the adapter filter is applied client-side.
+	rollbackSoakScan = defectMaxLimit
 	// soakRolledBack is a hub soak status that needs no further rollback.
 	soakRolledBack = "rolled_back"
 )
@@ -210,8 +211,14 @@ func runRollbackSubcommand(argv []string, opts options, stdout, stderr io.Writer
 			return refuseUsage(stderr, fmt.Sprintf("--%s does not apply to `rollback %s`", name, verb), rollbackUsage)
 		}
 	}
+	if host && fs.Changed("hub-repo") {
+		return refuseUsage(stderr, fmt.Sprintf("`rollback %s` needs exactly one of --host or --hub-repo R", verb), rollbackUsage)
+	}
 	if host == (strings.TrimSpace(hubRepo) != "") {
 		return refuseUsage(stderr, fmt.Sprintf("`rollback %s` needs exactly one of --host or --hub-repo R", verb), rollbackUsage)
+	}
+	if host && verb == rollbackVerbClearHold && fs.Changed("reason") {
+		return refuseUsage(stderr, "--reason does not apply with --host", rollbackUsage)
 	}
 	refused := rollbackHubOnlyFlags
 	if !host {
@@ -341,6 +348,9 @@ func (c rollbackCommand) hostList() int {
 	}
 	doc := rollbackHostListDoc{rollbackHeader: c.header(), Snapshots: []rollbackSnapshotDoc{}}
 	lines := []string{fmt.Sprintf("%d snapshot(s)", len(snaps))}
+	if len(snaps) > c.limit {
+		lines[0] = fmt.Sprintf("showing %d of %d snapshot(s)", c.limit, len(snaps))
+	}
 	for i, m := range snaps {
 		if i >= c.limit {
 			break
@@ -424,9 +434,15 @@ func (c rollbackCommand) runHub() int {
 }
 
 // hubSoaks reads the repository's recent soaks (newest first), narrowed to
-// the adapter when one is named.
+// the adapter when one is named, at most limit of them. The hub cannot filter
+// by adapter, so a named adapter reads the hub's maximum page and the limit
+// is applied after the filter.
 func (c rollbackCommand) hubSoaks(limit int) ([]rollbackSoakDoc, int, bool) {
-	raw, code, ok := c.hubCall(serverAction{method: http.MethodGet, path: fmt.Sprintf("%s?limit=%d", repoPath(c.hubRepo, "soaks"), limit)})
+	fetch := limit
+	if c.adapter != "" {
+		fetch = max(limit, defectMaxLimit)
+	}
+	raw, code, ok := c.hubCall(serverAction{method: http.MethodGet, path: fmt.Sprintf("%s?limit=%d", repoPath(c.hubRepo, "soaks"), fetch)})
 	if !ok {
 		return nil, code, false
 	}
@@ -438,6 +454,9 @@ func (c rollbackCommand) hubSoaks(limit int) ([]rollbackSoakDoc, int, bool) {
 	}
 	out := []rollbackSoakDoc{}
 	for _, s := range reply.Soaks {
+		if len(out) >= limit {
+			break
+		}
 		if c.adapter == "" || s.Adapter == c.adapter {
 			out = append(out, s.doc())
 		}

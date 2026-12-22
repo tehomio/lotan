@@ -122,7 +122,7 @@ func updateApplyAndEmit(ch update.Channel, opts options, repoRoot string, target
 	soak, keep := updateRollbackSettings(opts)
 	res, err := applyUpdate(update.Request{Current: version, RepoRoot: repoRoot,
 		Targets: []install.Target{target}, JSON: opts.json, Channel: ch,
-		VerifyHealth: true, SoakDuration: soak, KeepSnapshots: keep})
+		VerifyHealth: target.Scope == install.ScopeUser, SoakDuration: soak, KeepSnapshots: keep})
 	if err != nil {
 		if res.RolledBack || res.RollbackError != "" {
 			return updateEmitRolledBack(res, ch, err, opts.json, stdout, stderr)

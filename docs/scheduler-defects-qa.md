@@ -157,8 +157,10 @@ I/O error.
 
 `lotan update` captures a snapshot (as above) immediately before it renames any
 binary, then, after the new binary has reconciled the assets, probes it: the
-version it reports must be the release just installed, and `verify --user` must
-pass. A failing probe restores the snapshot, resets the reconcile records and
+version it reports must be the release just installed, and (for `update --user`,
+the scope that reconciles the user assets) `verify --user` must pass. A repo-scope
+`update` skips the `verify --user` probe, since it never touches those assets. A
+failing probe restores the snapshot, resets the reconcile records and
 holds the failed version, exactly as `rollback apply --host` does.
 
 Two local-only `[update]` keys tune this (refused in a committed

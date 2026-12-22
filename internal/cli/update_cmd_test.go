@@ -515,8 +515,14 @@ func TestUpdatePassesRollbackSettingsAndReportsTheSnapshot(t *testing.T) {
 		t.Fatalf("code %d doc %q err %v stderr %q", code, out, err, errs)
 	}
 	r := (*got)[0]
-	if !r.VerifyHealth || r.SoakDuration != 90*time.Second || r.KeepSnapshots != 5 {
-		t.Errorf("request = %+v, want VerifyHealth, a 90s soak and 5 snapshots", r)
+	if r.VerifyHealth || r.SoakDuration != 90*time.Second || r.KeepSnapshots != 5 {
+		t.Errorf("repo-scope request = %+v, want no `verify --user` gate (the user assets were not reconciled), a 90s soak and 5 snapshots", r)
+	}
+	if code, _, errs := runCapture(t, "--repo", repo, "--json", "update", "--user"); code != exitOK {
+		t.Fatalf("update --user: code %d stderr %q", code, errs)
+	}
+	if r := (*got)[1]; !r.VerifyHealth {
+		t.Errorf("user-scope request = %+v, want the `verify --user` health gate", r)
 	}
 }
 

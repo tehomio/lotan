@@ -120,6 +120,25 @@ func TestRollbackHubStatusAndList(t *testing.T) {
 	}
 }
 
+// TestRollbackHubListAdapterFilterReadsTheHubMaximum pins that the adapter
+// filter (which the hub cannot apply) runs over the hub's largest page and the
+// limit truncates the filtered result, so a busy neighbouring adapter cannot
+// hide the named one's soaks.
+func TestRollbackHubListAdapterFilterReadsTheHubMaximum(t *testing.T) {
+	hub := startRoutedHub(t, map[string]fakeHubReply{"GET /api/v1/repos/r1/soaks": {http.StatusOK,
+		`{"soaks":[{"soakId":"s5","adapter":"web","status":"healthy"},{"soakId":"s4","adapter":"web","status":"healthy"},` +
+			`{"soakId":"s3","adapter":"prod","status":"healthy"},{"soakId":"s2","adapter":"prod","status":"healthy"},{"soakId":"s1","adapter":"prod","status":"healthy"}]}`}})
+	code, out, errOut := runCapture(t, "--json", "rollback", "list", "--hub-repo", "r1", "--adapter", "prod", "--limit", "2")
+	doc := decodeDoc(t, out)
+	soaks, _ := doc["soaks"].([]any)
+	if code != exitOK || errOut != "" || len(soaks) != 2 || soaks[0].(map[string]any)["soak_id"] != "s3" || soaks[1].(map[string]any)["soak_id"] != "s2" {
+		t.Fatalf("list = exit %d %v stderr %q", code, doc, errOut)
+	}
+	if reqs := hub.requests(); reqs[len(reqs)-1].uri != "/api/v1/repos/r1/soaks?limit=500" {
+		t.Errorf("list request = %+v, want the hub's maximum page", reqs[len(reqs)-1])
+	}
+}
+
 func TestRollbackHubApplyPicksTheAdaptersNewestSoakNotYetRolledBack(t *testing.T) {
 	hub := startRoutedHub(t, map[string]fakeHubReply{
 		"GET /api/v1/repos/r1/soaks": {http.StatusOK, rollbackSoaksReply},
@@ -184,6 +203,8 @@ func TestRollbackRefusesMalformedCommandsBeforeActing(t *testing.T) {
 		{"rollback", "status", "--host", "--reason", "x"},                             // --reason is apply's
 		{"rollback", "list", "--host", "--limit", "0"},
 		{"rollback", "list", "--host", "extra"},
+		{"rollback", "clear-hold", "--host", "--reason", "x"}, // a host hold takes no reason
+		{"rollback", "status", "--host", "--hub-repo", "  "},  // blank still names both targets
 	} {
 		if code, out, _ := runCapture(t, args...); code != exitUsage || out != "" {
 			t.Errorf("%q = exit %d stdout %q, want exit %d", args, code, out, exitUsage)
