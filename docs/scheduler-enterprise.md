@@ -1209,12 +1209,28 @@ through `lotan supervisor bead create|update|close`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
-takes `--client`). They call the hub routes under "Server-backed supervisor
-actions" in `docs/scheduler-web.md` with the hub admin token (a supervisor
-token cannot use `pr merge --override`), print a summary
-or the hub's reply, and exit `1` with the hub's code and message when it
-refuses (the hub's error document is also on stdout with `--json`); a
-malformed command exits `2` before any request. Repositories default to
+takes `--client`). The diagnostic reads are `fleet [--client ID]` (the client
+list, or one client's runs, attention items and questions), `repos`,
+`drains --hub-repo R`, `leases [--hub-repo R] [--state S]`,
+`bead list --hub-repo R [--status S] [--label L] [--type T] [--parent ID]
+[--query Q] [--limit N]`, `bead show --hub-repo R BEAD_ID` (with comments),
+`run pane --client C [--lines N] RUN_ID` (the run's pane tail) and
+`run logs --client C [--limit N] RUN_ID` (its journal tail); `supervisor run
+pane|logs` is dispatched ahead of the runtime, and `supervisor run [--id ID]`
+is unchanged. The governed remediation verbs are `drain add (--hub-repo R
+[--note N] [--max-priority N] [--if-absent] | --client C --reason TEXT) BEAD_ID`,
+`clear-exhausted --client C --reason TEXT [--override] RUN_ID`,
+`kill-pane --client C [--pane P] --reason TEXT [--override] RUN_ID`,
+`lease abort --reason TEXT [--override] LEASE_ID`, and `bead create
+[--dedup-key K] [--fixes-bead ID] [--override]`. They call the hub routes
+under "Server-backed supervisor actions" in `docs/scheduler-web.md` with the
+hub admin token (a supervisor token cannot use `pr merge --override`), print a
+summary or the hub's reply (text is scrubbed of terminal escapes), and exit `1`
+with the hub's code and message when it refuses (the hub's error document is
+also on stdout with `--json`); a `409` `budget-exceeded`, `guardrail-blocked` or
+`duplicate-fix-bead` and a `501` from a worker too old for the relay add a
+`hint:` line saying what to do instead; a malformed command exits `2` before
+any request. Repositories default to
 `patch-only`, and `ReleaseTrainWatcher` returns a repository to `patch-only`
 silently on a new `.0` tag (audit row and SSE event, no approval card); an
 admin opens the capability window with `release-train open` or merges a green,
@@ -1259,16 +1275,16 @@ runtime state (`lotan.supervisor.escalations/v1` for `list`,
 unknown id or a store failure). It writes the store directly, so no running
 supervisor is needed:
 
-- `list [--disposition all|needs_decision|parked] [--json]` prints the open
-  records, oldest first (default `all`; parked records are tagged `[parked]` in
-  text output).
+- `list [--disposition all|needs_decision|triaging|parked] [--json]` prints the
+  open records, oldest first (default `all`; parked and triaging records are
+  tagged `[parked]` and `[triaging]` in text output).
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
   [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
   and target, so it updates a seeded card instead of duplicating it.
-- `update [...fields] ESCALATION_ID` enriches an open record by id; it never
-  changes its flow, kind, repo or target. `EscalationFields.Escalate` promotes a
-  `triaging` record to `needs_decision`.
+- `update [...fields] [--escalate] ESCALATION_ID` enriches an open record by id;
+  it never changes its flow, kind, repo or target. `--escalate` promotes a
+  `triaging` record to `needs_decision` (the LLM verified an operator-only gate).
 - `resolve ESCALATION_ID` removes an open record.
 - `park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID` parks an
   open record without resolving it.
@@ -1279,6 +1295,13 @@ Every text field the store writes (record, update, park) is passed through
 
 The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
 `[escalation <id>]` they escalate and resolve it once handled.
+
+`lotan supervisor triage extend [--json] ID` gives a `triaging` escalation, or a
+question in triage, one more `triage_extend_seconds` (default `180`) before it
+fails open to the operator (`lotan.supervisor.triage/v1`: `id`, `target`
+`escalation|question`, `deadline_at`, `triage_extended`). It extends once; a
+second call, an id no longer in triage or an unknown id exits `1` and changes
+nothing, and a usage or store failure exits `2`. It writes the store directly.
 
 `lotan supervisor question escalate [--reason TEXT] [--json] QUESTION_ID` hands a
 worker question the supervisor LLM is triaging to the operator (see [Interactive
