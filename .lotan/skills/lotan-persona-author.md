@@ -33,6 +33,6 @@ follow a persona's own instructions.
 
 - The need is a rule or procedure, not a role: say so and stop.
 - A linked sibling is missing: run `lotan verify`, then `lotan update
-  --assets-only` (`--user` for a home install).
+  --assets-only`.
 
 </stop-conditions>

@@ -53,8 +53,8 @@ load it to follow a skill for its own task.
   stop; it is not a skill.
 - A sibling this file links is missing, or a wrapper and its source disagree on
   the name: the install is damaged. Report it and repair the same scope
-  (`lotan verify`, then `lotan update --assets-only`, with `--user` for the
-  home install); never borrow a copy from another scope.
+  (`lotan verify`, then `lotan update --assets-only`); never borrow a copy from
+  another scope.
 - The blast-radius eval cannot run (no credentials or budget) or fails: stop and
   block the change; never skip it.
 - A generated wrapper fails lint: fix the neutral source and re-render.
