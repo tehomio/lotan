@@ -1,0 +1,2 @@
+Error: VaultStaticSecret sync failed: HTTP 403 permission denied on kv/data/jellyfin/rffmpeg-ssh
+Helm rollback jellyfin to revision 42 succeeded
