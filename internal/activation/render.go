@@ -108,7 +108,7 @@ func Render(in Inputs) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkFloor(in.Ladder, names, providers, settings); err != nil {
+	if err := checkFloor(in.Ladder, names, providers, settings, SettingsPath); err != nil {
 		return nil, err
 	}
 	return settings, nil
@@ -161,7 +161,7 @@ func RenderUser(in Inputs) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkFloor(in.Ladder, names, providers, settings); err != nil {
+	if err := checkFloor(in.Ladder, names, providers, settings, userSettingsLabel); err != nil {
 		return nil, err
 	}
 	return settings, nil
@@ -189,8 +189,8 @@ func documents(doc *object, personas []persona, providers []string, provider, mo
 
 // checkFloor holds the ladder to the persona tier floors, and every rendered
 // provider table to the orchestrator floor when build-orchestrator is in the
-// persona set names.
-func checkFloor(ladder Ladder, names, providers []string, settings []byte) error {
+// persona set names. label names the settings file in floor errors.
+func checkFloor(ladder Ladder, names, providers []string, settings []byte, label string) error {
 	if l, ok := ladder.(*tiers.Ladder); ok {
 		if err := adapters.ValidatePersonaFloors(l); err != nil {
 			return fmt.Errorf("activation: %w", err)
@@ -201,7 +201,7 @@ func checkFloor(ladder Ladder, names, providers []string, settings []byte) error
 	}
 	for _, pv := range tableProviders(providers) {
 		if err := adapters.OrchestratorFloor(settings, pv, orchestrator); err != nil {
-			return fmt.Errorf("activation: %s: %w", SettingsPath, err)
+			return fmt.Errorf("activation: %s: %w", label, err)
 		}
 	}
 	return nil

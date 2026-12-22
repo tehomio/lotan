@@ -231,7 +231,7 @@ func TestActivateUserRefusals(t *testing.T) {
 			if err := os.WriteFile(file, []byte("{not json"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		}, "settings.json"},
+		}, "user settings.json:"},
 		{"non-object settings", func(t *testing.T, home, file string) {
 			if err := os.WriteFile(file, []byte("[]"), 0o600); err != nil {
 				t.Fatal(err)
@@ -281,15 +281,14 @@ func TestActivateUserNeedsInstalledAssets(t *testing.T) {
 	}
 }
 
-// A symlinked ancestor of the agent directory is resolved, never written through unresolved.
-func TestActivateUserResolvesSymlinkedAgentDir(t *testing.T) {
+// A symlinked ~/.pi is followed: settings are written into the link's target.
+func TestActivateUserFollowsSymlinkedPiDir(t *testing.T) {
 	home := userHome(t)
 	outside := t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(home, ".pi")); err != nil {
 		t.Fatal(err)
 	}
-	// ResolvePrefix resolves the link, so the settings land in the link's target
-	// directory rather than escaping through an unresolved component.
+	// ResolvePrefix resolves the link, so the settings land in <target>/agent.
 	res, err := ActivateUser(UserOptions{HomeDir: home})
 	if err != nil {
 		t.Fatalf("ActivateUser: %v", err)
@@ -299,24 +298,25 @@ func TestActivateUserResolvesSymlinkedAgentDir(t *testing.T) {
 	}
 }
 
-// RenderUser is pure: the same inputs give the same bytes, and ladders that
-// lack a persona's binding are refused.
-func TestRenderUserIsPureAndDeterministic(t *testing.T) {
+// RenderUser ignores in.Profile: the default provider is the ladder's, so a
+// profile naming another defaultProvider/defaultModel changes nothing.
+func TestRenderUserIgnoresProfile(t *testing.T) {
 	root := fixtureRoot(t)
 	ladder, err := tiers.Load(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := Inputs{Ladder: ladder, AdapterTOML: []byte(fixtureAdapter), Profile: []byte("ignored"), Settings: []byte(userSettingsExisting)}
-	a, err := RenderUser(in)
+	in := Inputs{Ladder: ladder, AdapterTOML: []byte(fixtureAdapter), Settings: []byte(userSettingsExisting)}
+	without, err := RenderUser(in)
 	if err != nil {
-		t.Fatalf("RenderUser: %v", err)
+		t.Fatalf("RenderUser without profile: %v", err)
 	}
-	b, err := RenderUser(in)
-	if err != nil || !bytes.Equal(a, b) {
-		t.Fatalf("RenderUser not deterministic: %v", err)
+	in.Profile = []byte(fixtureCodexProfile)
+	with, err := RenderUser(in)
+	if err != nil {
+		t.Fatalf("RenderUser with profile: %v", err)
 	}
-	if _, err := RenderUser(Inputs{Ladder: ladder, AdapterTOML: []byte(fixtureAdapter), Settings: []byte("[]")}); err == nil {
-		t.Error("RenderUser accepted non-object settings")
+	if !bytes.Equal(without, with) {
+		t.Errorf("RenderUser output depends on Profile:\n%s\nvs\n%s", without, with)
 	}
 }

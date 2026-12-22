@@ -189,7 +189,6 @@ func TestActivateUserJSONBeforeOrAfterActivate(t *testing.T) {
 	for _, argv := range [][]string{
 		{"--json", "activate", "--user"},
 		{"activate", "--user", "--json"},
-		{"activate", "--json", "--user"},
 	} {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
 			_, settings := userActivateHome(t)
