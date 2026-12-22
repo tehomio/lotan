@@ -2,6 +2,7 @@ package install
 
 import (
 	"bytes"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,6 +11,23 @@ import (
 	"github.com/tehomio/lotan/internal/payload"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
+
+func specRewritableEntry(p string) bool {
+	if strings.HasSuffix(p, ".md") {
+		if strings.HasPrefix(p, ".lotan/skills/") ||
+			strings.HasPrefix(p, ".lotan/workflows/") ||
+			strings.HasPrefix(p, ".lotan/personas/") {
+			return true
+		}
+		switch path.Dir(p) {
+		case ".lotan/harness/pi/agents/lotan",
+			".lotan/harness/gemini/plugins/lotan/agents":
+			return true
+		}
+		return false
+	}
+	return path.Dir(p) == ".beads/formulas" && strings.HasSuffix(p, ".formula.toml")
+}
 
 func TestRewriteCoreRefsRealPayload(t *testing.T) {
 	entries, err := payload.Entries()
@@ -56,7 +74,7 @@ func TestRewriteCoreRefsRealPayload(t *testing.T) {
 			continue
 		}
 
-		if !isRewritableEntry(got.Path) {
+		if !specRewritableEntry(got.Path) {
 			if !bytes.Equal(got.Content, orig.Content) {
 				t.Errorf("non-rewritable entry %s was modified", got.Path)
 			}
@@ -65,7 +83,7 @@ func TestRewriteCoreRefsRealPayload(t *testing.T) {
 
 		matches := absRefRe.FindAllSubmatch(got.Content, -1)
 		for _, m := range matches {
-			rel := strings.TrimRight(string(m[1]), trimTrailPunct)
+			rel := strings.TrimRight(string(m[1]), ".,:;)")
 			if _, ok := origByPath[rel]; !ok {
 				t.Errorf("%s: rewritten ref %q does not name a payload file", got.Path, rel)
 			}
@@ -184,6 +202,10 @@ func TestRewriteCoreRefsRules(t *testing.T) {
 		{Path: ".lotan/harness/gemini/plugins/lotan/agents/agy-eng.md", Content: []byte("use .lotan/scripts/tool.py\n")},
 		{Path: ".lotan/harness/pi/extensions/lotan/index.js", Content: []byte("const p = '.lotan/scripts/tool.py';\n")},
 		{Path: ".lotan/adapters/adapter.toml", Content: []byte("path = '.lotan/scripts/tool.py'\n")},
+		{Path: ".lotan/scripts/testdata/phase_tokens.json", Content: []byte(`{"ref": ".lotan/workflows/build.md"}` + "\n")},
+		{Path: ".lotan/skills/sub/guide.md.tmpl", Content: []byte("see .lotan/scripts/tool.py\n")},
+		{Path: ".lotan/docs/readme.md", Content: []byte("see .lotan/scripts/tool.py\n")},
+		{Path: ".beads/formulas/sub/nested.formula.toml", Content: []byte("cmd = 'python3 .lotan/scripts/tool.py'\n")},
 	}
 
 	const root = "/home/u+1@host/.lotan/user-assets"
@@ -213,6 +235,10 @@ func TestRewriteCoreRefsRules(t *testing.T) {
 		".lotan/harness/gemini/plugins/lotan/agents/agy-eng.md": "use " + root + "/.lotan/scripts/tool.py\n",
 		".lotan/harness/pi/extensions/lotan/index.js":           "const p = '.lotan/scripts/tool.py';\n",
 		".lotan/adapters/adapter.toml":                          "path = '.lotan/scripts/tool.py'\n",
+		".lotan/scripts/testdata/phase_tokens.json":             `{"ref": ".lotan/workflows/build.md"}` + "\n",
+		".lotan/skills/sub/guide.md.tmpl":                       "see .lotan/scripts/tool.py\n",
+		".lotan/docs/readme.md":                                 "see .lotan/scripts/tool.py\n",
+		".beads/formulas/sub/nested.formula.toml":               "cmd = 'python3 .lotan/scripts/tool.py'\n",
 	}
 
 	for p, w := range want {
