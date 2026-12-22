@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/model"
 )
 
 func send(t *testing.T, method, url, body string) (int, string) {
@@ -158,6 +160,82 @@ func TestSharedDrainsAndLeasesAreManagedThroughTheAdminAPI(t *testing.T) {
 	}
 	if code, _ := send(t, http.MethodDelete, repoURL+"/drains/b1", ``); code != http.StatusNotFound {
 		t.Fatalf("second DELETE drain = %d, want 404", code)
+	}
+}
+
+func TestHubDrainListCarriesPostMergeWedgedAndCloseout(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/repo", RepoName: "org/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := beads.NewFake()
+	tracker.Records["E"] = beads.Bead("E", "two-phase epic", beads.WithField("issue_type", "epic"))
+	tracker.ChildrenByParent["E"] = []beads.Record{
+		beads.Bead("pre", "pre-merge", beads.WithStatus("blocked"), beads.WithLabels([]string{"needs-human"})),
+		beads.Bead("pm", "post-merge", beads.WithLabels([]string{"post-merge"})),
+	}
+	tracker.Statuses["pre"] = "blocked"
+	var down atomic.Bool
+	trackers := func(hubstore.Repo) (beads.Client, error) {
+		if down.Load() {
+			return nil, beads.ErrUnreachable
+		}
+		return tracker, nil
+	}
+	_, base := startServer(t, Options{AllowUnauthenticated: true, Store: st, Trackers: trackers})
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: "org/repo", BeadID: "E", Kind: "epic", SetBy: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	listURL := base + "/api/v1/repos/" + url.PathEscape("org/repo") + "/drains"
+
+	// Before the epic lands, the held pre-merge bead and the withheld
+	// post-merge bead leave nothing workable: the drain is wedged.
+	code, body := fetch(t, listURL)
+	if code != http.StatusOK {
+		t.Fatalf("GET drains = %d %s, want 200", code, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "postMerge", 0); got != "pm" {
+		t.Errorf("progress.postMerge[0] = %v, want pm: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "wedged"); got != true {
+		t.Errorf("progress.wedged = %v, want true: %s", got, body)
+	}
+	if got, _ := field(t, body, "drains", 0, "progress", "wedgedReason").(string); !strings.Contains(got, "post-merge: pm") {
+		t.Errorf("progress.wedgedReason = %q, want it to name post-merge: pm", got)
+	}
+
+	// Once the epic lands the drain stays active in its post-merge closeout,
+	// the post-merge bead is released to work and the drain is no longer wedged.
+	closeout := &model.EpicCloseout{Epic: "E", Stage: model.CloseoutPostMerge, PRNumber: 7, PRURL: "https://gh/pr/7"}
+	if err := st.SetDrainCloseout(ctx, "org/repo", "E", closeout, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, body = fetch(t, listURL)
+	if got := field(t, body, "drains", 0, "closeout", "stage"); got != "post-merge" {
+		t.Errorf("closeout.stage = %v, want post-merge: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "postMerge", 0); got != "pm" {
+		t.Errorf("progress.postMerge[0] = %v during post-merge closeout, want pm: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "wedged"); got != false {
+		t.Errorf("progress.wedged = %v during post-merge closeout, want false: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "done"); got == true {
+		t.Errorf("progress.done = true during post-merge closeout: %s", body)
+	}
+
+	// Unreachable tracker: no progress, but the stored closeout still shows.
+	down.Store(true)
+	code, body = fetch(t, listURL)
+	if code != http.StatusOK {
+		t.Fatalf("GET drains with the tracker down = %d %s, want 200", code, body)
+	}
+	if got := field(t, body, "drains", 0, "progress"); got != nil {
+		t.Errorf("progress = %v with the tracker down, want null: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "closeout", "stage"); got != "post-merge" {
+		t.Errorf("closeout.stage = %v with the tracker down, want post-merge: %s", got, body)
 	}
 }
 
