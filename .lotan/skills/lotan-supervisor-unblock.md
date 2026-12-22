@@ -110,7 +110,9 @@ run commands not listed below.
      lotan supervisor bead unblock --hub-repo <repo> \
        --reason "<what resolved: closed blockers / merged PR>" --json <bead>
      ```
-     Resolve a seeded `[escalation <id>]` with `escalation resolve <id>`.
+     Then resolve a seeded `[escalation <id>]` with `escalation resolve <id>`,
+     even when the reply reports `escalationsResolved`; a "not open" answer
+     there is harmless.
      Handle a hub refusal by its code; never retry the call and never pass an
      `--approval` id you have not verified yourself:
      - `open-blockers`: a blocker is still open (the refusal names it). Re-park
