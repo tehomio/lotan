@@ -640,6 +640,7 @@ var repoManifest = Manifest{
 		"deploy":       "it:IT-SUP-01,IT-SUP-02,IT-SUP-03",
 		"host_hygiene": "it:IT-SUP-01",
 		"renovate":     "it:IT-SUP-01,IT-SUP-07",
+		"security":     "unit-only:SecurityFlow unit tests",
 		"self_release": "it:IT-SUP-01,IT-SUP-06",
 		"unblock":      "it:IT-SUP-01",
 		"vault":        "it:IT-SUP-01,IT-SUP-05",

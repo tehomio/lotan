@@ -568,7 +568,7 @@ without the URL, and never fails `ask` or a tick.
 
 ## Supervisor plugins
 
-The supervisor's optional workflows are plugins. Eight built-in plugins each own a
+The supervisor's optional workflows are plugins. Nine built-in plugins each own a
 local-only `[supervisor.<name>]` table, and any number of custom plugins live under
 `[supervisor.plugins.<name>]`. Every plugin defaults to `enabled = false`, so an
 unconfigured repository runs none of them. Plugins are agent-executed: lotan runs no
@@ -585,6 +585,7 @@ plugin itself, and a supervisor loads a plugin's skill only when
 | `[supervisor.unblock]` | `unblock` | `lotan-supervisor-unblock.md` | below |
 | `[supervisor.vault]` | `vault` | `lotan-supervisor-vault.md` | below |
 | `[supervisor.host_hygiene]` | `host-hygiene` | `lotan-supervisor-host-hygiene.md` | below |
+| `[supervisor.security]` | `security` | `lotan-supervisor-security.md` | below |
 
 ```toml
 # ~/.lotan/config.toml  (or ~/.lotan/repos/<key>/config.toml to override one repo)
@@ -628,7 +629,28 @@ tmp_dir = "/tmp"
 prune_percent = 70                # 1..99
 alert_percent = 80                # 1..99, at least prune_percent
 min_age_minutes = 120             # 1..10080
+
+[supervisor.security]
+enabled = false
+poll_interval_minutes = 60        # 5..1440
+poll_github = true                # Dependabot + Secret Scanning; 403/404 skipped silently
+min_severity = "high"             # critical, high, medium or low
+max_open_beads = 3                # 1..20 open security-cve beads per repository
+merge_method = "squash"           # squash, merge or rebase for a fast-tracked fix PR
+audit_enabled = false             # periodic review-appsec audit bead
+audit_interval_days = 7           # 1..90
 ```
+
+`[supervisor.security]` drives the `security` flow: it stores GitHub alerts as
+zero-echo findings in `~/.lotan/repos/<key>/security.sqlite`, fast-tracks a green
+non-major Renovate/Dependabot PR that fixes an open CVE at or above `min_severity`
+(pinned to its head SHA), files a deduplicated P1 `security-cve` bead otherwise
+(`needs-human` and never drained when the fix touches `never_unattended`), files a P0
+`security-secret-leak` `needs-human` bead per leaked credential (never drained, no
+deploy hold) with an urgent wake, and, with `audit_enabled`, one P2 `security-audit`
+bead per interval over the default branch's `[security_trigger]` paths. Credential
+rotation never runs standalone: rotation rules live only in `lotan-server`'s
+`--supervisor-config`.
 
 Validation refuses, naming the dotted key and never the value, any value outside the
 ranges above; a `[supervisor.vault]` `address` that is not an `https://` (or loopback
@@ -637,8 +659,8 @@ carries control characters or uses `~user`; a `tmp_dir` that is neither absolute
 skill path with `~user` or control characters; a `tag_prefix` that is not a valid git
 ref prefix; and any unknown key under `[supervisor.<name>]`.
 
-**Deterministic flows.** `lotan supervisor run` also runs six Go flows (`closeout`,
-`renovate`, `unblock`, `self_release`, `alerts`, `deploy`) for the plugins that are
+**Deterministic flows.** `lotan supervisor run` also runs seven Go flows (`closeout`,
+`renovate`, `unblock`, `self_release`, `alerts`, `deploy`, `security`) for the plugins that are
 enabled: periodic ones on their cadence, and only an exception that needs judgment
 wakes the model with a `lotan.supervisor.wake/v1` envelope. Flow settings are read once
 when `supervisor run` starts. `self_release` has no cadence: `lotan supervisor
@@ -681,8 +703,9 @@ config = { bucket = "prod" }          # freeform table, read by the skill
 ```
 
 - **Name:** `^[a-z0-9][a-z0-9._-]{0,63}$`. It may not collide with a built-in name or
-  verb (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `self-release`,
-  `vault`, `host_hygiene`, `host-hygiene`), nor with `plugins` or `heartbeat`.
+  verb (`alerts`, `renovate`, `closeout`, `deploy`, `security`, `self_release`,
+  `self-release`, `vault`, `host_hygiene`, `host-hygiene`), nor with `plugins` or
+  `heartbeat`.
 - **Skill:** `~` expands to the home directory; a relative path resolves against the
   repository root. The path must not carry control characters or `~user`, and it must
   be a regular file. Enabled skills are fingerprinted, so editing one soft-refreshes

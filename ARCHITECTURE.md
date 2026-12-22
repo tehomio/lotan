@@ -83,6 +83,11 @@ which journals the agent's lifetime and forwards signals.
   queries as a standalone SQLite security store. `DeleteRepo` deletes a
   repository's security rows in the same transaction. The hub keeps registered
   clients and their last pushed state in memory only.
+- **Standalone security store.** With `[supervisor.security] enabled = true`,
+  the local supervisor opens one `OpenSecuritySQLite` store per repository at
+  `~/.lotan/repos/<repo key>/security.sqlite` (`internal/cli/supervisor_flows.go`),
+  with the repository key as its `hub_repo_id`. A repository whose store
+  cannot open is skipped for that tick with a log line.
 
 ### Protocols
 
@@ -353,7 +358,7 @@ answer "where does X live?".
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
 | `internal/hubrotate` | Trusted credential-rotation executor: runs one `[security.rotation.rules.*]` rule from the server's own `--supervisor-config` through a Vault-native backend (`vault_kv_v2`, `vault_approle`, `vault_lease_revoke`) or an `adapter` command, then the adapter's `verify_command`; a Result's status stays within the `hub_security_rotations` enum (a failed verification is `failed` with `VerifyPassed` false). Like `internal/hubdeploy`, it takes last run, approval state and force as `Request` inputs and opens neither the hub store nor the HTTP layer; no server code calls it yet |
-| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release, security) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. `SecurityFlow`, enabled by the local-only `[supervisor.security]` table, polls GitHub Dependabot and Secret Scanning alerts into a `SecurityStore`, triages CVEs at or above `min_severity` against fix PRs, contains secret leaks, runs scheduled rotations and files the opt-in AppSec audit bead. Its `SecurityApprovals` (`security-cve-merge`, `security-rotate` cards) and `SecurityRotator` seams are nil in the local supervisor |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
@@ -458,6 +463,15 @@ unavailable instead of running the agent unsandboxed.
   changes the response.
 - A supervisor action route whose backend the server was not given (tracker
   writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
+- `SecurityFlow` is zero-echo: findings pass through `internal/security`
+  scrubbing before they are stored, and its beads and wakes carry only a
+  finding's fingerprint and coordinates, never a secret value. An active leak
+  gets one P0 `needs-human` bead and an urgent wake on every tick until the
+  leak is contained or fixed, with no deploy hold and no history rewrite. A
+  rotation runs at once only for an `auto_rotate` rule with a rotator and an
+  elapsed cooldown. Any other rotation is recorded as pending approval behind a
+  `security-rotate` card; with no approvals surface it is not attempted, and
+  the leak keeps its bead and urgent wake.
 - Every supervisor action records an `ok`, `denied`, or `failed` row in
   `hub_action_audit`. Refusals and failures are audited best effort. A
   successful action is audited after it runs, so an audit write that fails

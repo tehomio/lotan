@@ -21,8 +21,8 @@ func TestSupervisorPluginDefaults(t *testing.T) {
 		t.Fatalf("Plugins = %#v, want empty non-nil map", sup.Plugins)
 	}
 	builtins := BuiltinSupervisorPlugins()
-	if len(builtins) != 8 {
-		t.Fatalf("built-ins = %d, want 8", len(builtins))
+	if len(builtins) != 9 {
+		t.Fatalf("built-ins = %d, want 9", len(builtins))
 	}
 	for _, d := range builtins {
 		if d.Enabled(sup) || d.Active(sup) {
@@ -36,7 +36,7 @@ func TestBuiltinSupervisorPluginRegistry(t *testing.T) {
 	for _, d := range BuiltinSupervisorPlugins() {
 		names = append(names, d.Name)
 	}
-	want := []string{"alerts", "closeout", "deploy", "host_hygiene", "renovate", "self_release", "unblock", "vault"}
+	want := []string{"alerts", "closeout", "deploy", "host_hygiene", "renovate", "security", "self_release", "unblock", "vault"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("names = %v, want %v", names, want)
 	}

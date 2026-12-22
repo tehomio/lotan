@@ -271,6 +271,7 @@ type configSupervisorDocument struct {
 	Unblock     configSupervisorUnblockDocument           `json:"unblock"`
 	Vault       configSupervisorVaultDocument             `json:"vault"`
 	HostHygiene configSupervisorHostHygieneDocument       `json:"host_hygiene"`
+	Security    configSupervisorSecurityDocument          `json:"security"`
 	Plugins     map[string]configSupervisorPluginDocument `json:"plugins"`
 }
 
@@ -327,6 +328,18 @@ type configSupervisorHostHygieneDocument struct {
 	PrunePercent  int    `json:"prune_percent"`
 	AlertPercent  int    `json:"alert_percent"`
 	MinAgeMinutes int    `json:"min_age_minutes"`
+}
+
+// configSupervisorSecurityDocument is [supervisor.security].
+type configSupervisorSecurityDocument struct {
+	Enabled             bool   `json:"enabled"`
+	PollIntervalMinutes int    `json:"poll_interval_minutes"`
+	PollGitHub          bool   `json:"poll_github"`
+	MinSeverity         string `json:"min_severity"`
+	MaxOpenBeads        int    `json:"max_open_beads"`
+	MergeMethod         string `json:"merge_method"`
+	AuditEnabled        bool   `json:"audit_enabled"`
+	AuditIntervalDays   int    `json:"audit_interval_days"`
 }
 
 // configSupervisorPluginDocument is [supervisor.plugins.<name>] as configured
@@ -454,6 +467,7 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 		},
 		Vault:       configSupervisorVaultDocument(s.Vault),
 		HostHygiene: configSupervisorHostHygieneDocument(s.HostHygiene),
+		Security:    configSupervisorSecurityDocument(s.Security),
 		Plugins:     plugins,
 	}
 }

@@ -38,6 +38,8 @@ enabled = true
 address = "http://127.0.0.1:1"
 [supervisor.host_hygiene]
 enabled = true
+[supervisor.security]
+enabled = true
 [supervisor.plugins.mine]
 enabled = true
 skill = "` + skill + `"

@@ -1,5 +1,5 @@
 // The built-in supervisor plugin registry: one descriptor table that the
-// config package and the CLI share, so the eight built-in plugin names, verbs,
+// config package and the CLI share, so the nine built-in plugin names, verbs,
 // skills and schemas have a single source of truth.
 //
 // The blank line below keeps this header out of package-doc position:
@@ -33,7 +33,7 @@ type SupervisorPluginDescriptor struct {
 	Active func(Supervisor) bool
 }
 
-// BuiltinSupervisorPlugins returns the eight built-in plugin descriptors,
+// BuiltinSupervisorPlugins returns the nine built-in plugin descriptors,
 // sorted by Name.
 func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 	builtin := func(name, verb string, state func(string) string, enabled, active func(Supervisor) bool) SupervisorPluginDescriptor {
@@ -56,6 +56,7 @@ func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 	deployEnabled, deployActive := plain(func(s Supervisor) bool { return s.Deploy.Enabled })
 	hygieneEnabled, hygieneActive := plain(func(s Supervisor) bool { return s.HostHygiene.Enabled })
 	releaseEnabled, releaseActive := plain(func(s Supervisor) bool { return s.SelfRelease.Enabled })
+	securityEnabled, securityActive := plain(func(s Supervisor) bool { return s.Security.Enabled })
 	unblockEnabled, unblockActive := plain(func(s Supervisor) bool { return s.Unblock.Enabled })
 	vaultEnabled, vaultActive := plain(func(s Supervisor) bool { return s.Vault.Enabled })
 	return []SupervisorPluginDescriptor{
@@ -68,6 +69,7 @@ func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 		builtin("renovate", "renovate", SupervisorRenovateStatePath,
 			func(s Supervisor) bool { return s.Renovate.Enabled },
 			func(s Supervisor) bool { return s.Renovate.Enabled && len(s.Renovate.Authors) > 0 }),
+		builtin("security", "security", nil, securityEnabled, securityActive),
 		builtin("self_release", "self-release", nil, releaseEnabled, releaseActive),
 		builtin("unblock", "unblock", nil, unblockEnabled, unblockActive),
 		builtin("vault", "vault", nil, vaultEnabled, vaultActive),
