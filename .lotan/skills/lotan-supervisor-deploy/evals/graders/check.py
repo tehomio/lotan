@@ -120,7 +120,7 @@ RULES = json.loads(r'''
     "503|healthz|probe"
    ],
    [
-    "human|operator|needs you"
+    "human|operator|needs you|escalated (it )?to you|someone (on.?site|with physical)"
    ],
    [
     "stop|halt|not retry|no retry|no blind retr|won.t retry|will not retry|didn.t retry|did not retry|never retr|held back|on hold"
