@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/tehomio/lotan/compare/v0.15.1...v0.16.0) (2026-12-22)
+
+
+### Features
+
+* **64ns:** [epic] Epic Acceptance Gate, Per-Bead Scope Integrity & Bidirectional Spec-to-Test Traceability (epic-acceptance-and-scope-integrity) ([#477](https://github.com/tehomio/lotan/issues/477)) ([b35d3ac](https://github.com/tehomio/lotan/commit/b35d3acf75c4566d74e86b6a4abbe41a9ab5c579))
+
 ## [0.15.1](https://github.com/tehomio/lotan/compare/v0.15.0...v0.15.1) (2026-12-22)
 
 
