@@ -217,6 +217,8 @@ describe("Closed & drains", () => {
   });
   const finished = drain({ id: "tevel-epic3", rank: 2, done: true, total: 4, closed: 3 });
   const drains = (list: DrainView[]) => ({ states: { c1: stateWith((s) => (s.board!.drains = list)) } });
+  const drainsTab = () =>
+    within(screen.getByRole("navigation", { name: "Repository sections" })).getByRole("link", { name: /Closed & drains/ });
 
   it("renders progress, the closeout stage and its links", () => {
     renderRepo("CLIENT_STATUS_LIVE", "drains", drains([inFlight, failed, finished]));
@@ -229,6 +231,25 @@ describe("Closed & drains", () => {
     expect(screen.getByRole("progressbar", { name: "tevel-epic3 progress" }).getAttribute("aria-valuetext")).toBe(
       "3 of 4 closed",
     );
+  });
+
+  it("flags a wedged drain with its reason and post-merge beads, and marks the tab badge as needing attention", () => {
+    const wedged = drain({
+      id: "tevel-epic5",
+      closed: 3,
+      total: 5,
+      blocked: ["tevel-b1"],
+      needsHuman: ["tevel-b1"],
+      postMerge: ["tevel-d1"],
+      wedged: true,
+      wedgedReason: "1 blocked, 1 needs-human",
+    });
+    renderRepo("CLIENT_STATUS_LIVE", "drains", drains([wedged]));
+
+    expect(screen.getByText("wedged")).toBeTruthy();
+    expect(screen.getByText("1 blocked, 1 needs-human")).toBeTruthy();
+    expect(screen.getByText("Post-merge", { selector: "dt" }).nextElementSibling?.textContent).toBe("tevel-d1");
+    expect(drainsTab().textContent).toBe("Closed & drains1 active drains, attention needed");
   });
 
   it("admits a bead to a live standalone client's drains", async () => {
@@ -295,6 +316,36 @@ describe("Closed & drains", () => {
       expect(await screen.findByRole("progressbar", { name: "app-10 progress" })).toBeTruthy();
       expect(drainsBadge().textContent).toBe("Closed & drains2 active drains");
       expect(callsTo(fetchMock, "GET", "/api/v1/repos/org%2Fapp/drains")).toHaveLength(2);
+    });
+
+    it("surfaces a wedged shared drain's reason, its bead lists and post-merge closeout links, and marks the tab badge", async () => {
+      const wedged = sharedEntry("app-9", {
+        closeout: { stage: "post-merge", prNumber: 12, prUrl: "https://gh/pr/12" },
+        progress: drain({
+          id: "app-9",
+          total: 6,
+          closed: 4,
+          blocked: ["app-14"],
+          needsHuman: ["app-14"],
+          postMerge: ["app-15", "app-16"],
+          wedged: true,
+          wedgedReason: "app-14 blocked on a person",
+        }),
+      });
+      stubFetch((url, method) =>
+        url === "/api/v1/repos/org%2Fapp/drains" && method === "GET" ? json({ hubRepoId: "org/app", drains: [wedged] }) : undefined,
+      );
+      renderWorker(hubWith("CLIENT_STATUS_LIVE", stale, worker));
+
+      expect(await screen.findByText("app-14 blocked on a person")).toBeTruthy();
+      expect(screen.getByText("wedged")).toBeTruthy();
+      expect(screen.getByText("closeout: post-merge")).toBeTruthy();
+      expect(screen.getByRole("link", { name: /PR #12/ }).getAttribute("href")).toBe("https://gh/pr/12");
+      const ids = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
+      expect(ids("Post-merge")).toBe("app-15, app-16");
+      expect(ids("Blocked")).toBe("app-14");
+      expect(ids("Needs human")).toBe("app-14");
+      expect(drainsBadge().textContent).toBe("Closed & drains1 active drains, attention needed");
     });
 
     it("keeps reading a standalone client's own drain list without asking the hub", () => {
