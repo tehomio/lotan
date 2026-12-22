@@ -1765,13 +1765,12 @@ func TestGetPRRefusesBadNumberAndSurfacesReadErrors(t *testing.T) {
 
 func TestHydratePRsReadsOnlyTheSelectedPRs(t *testing.T) {
 	g := newFakeGitHub(t)
-	headA, headB := sha('a'), sha('b')
+	headB := sha('b')
 	g.handle("GET /repos/tehomio/lotan/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, map[string]any{"mergeable": true, "mergeable_state": "clean", "base": map[string]string{"sha": sha('c')}})
 	})
 	g.json("GET /repos/tehomio/lotan/actions/runs", 200, map[string]any{"workflow_runs": []any{}})
 	g.json("GET /repos/tehomio/lotan/commits/"+headB+"/status", 200, map[string]any{"state": "failure", "statuses": []any{map[string]string{"context": "x", "state": "failure"}}})
-	g.json("GET /repos/tehomio/lotan/commits/"+headA+"/status", 200, map[string]any{"state": "pending", "statuses": []any{}})
 
 	in := []supervisorforge.PRSummary{{Number: 2, HeadSHA: headB}}
 	out, err := newTestClient(t, g).PullRequests().HydratePRs(context.Background(), repoLotan, in)
@@ -1785,11 +1784,23 @@ func TestHydratePRsReadsOnlyTheSelectedPRs(t *testing.T) {
 	if in[0].ChecksState != "" {
 		t.Error("HydratePRs mutated its input")
 	}
-	if n := len(g.find("GET /repos/tehomio/lotan/pulls/1")); n != 0 {
-		t.Errorf("read an unselected PR %d times", n)
+	// Exactly the selected PR's detail, its runs and its combined status.
+	if n := g.count(); n != 3 {
+		t.Errorf("request count = %d, want 3", n)
 	}
-	if out, err := newTestClient(t, g).HydratePRs(context.Background(), repoLotan, nil); err != nil || len(out) != 0 {
+	if n := len(g.find("GET /repos/tehomio/lotan/pulls/2")); n != 1 {
+		t.Errorf("GET pulls/2 = %d times, want exactly 1", n)
+	}
+	c := newTestClient(t, g)
+	before := g.count()
+	if out, err := c.HydratePRs(context.Background(), repoLotan, nil); err != nil || len(out) != 0 {
 		t.Errorf("empty selection = %+v, %v", out, err)
+	}
+	if _, err := c.HydratePRs(context.Background(), repoLotan, []supervisorforge.PRSummary{{Number: 0}}); err == nil {
+		t.Error("want an error for a non-positive PR number")
+	}
+	if g.count() != before {
+		t.Error("an empty selection or invalid PR number must not reach the API")
 	}
 }
 

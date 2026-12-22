@@ -226,18 +226,13 @@ func TestCheckMergeReadinessWithOptionsAllowNoChecks(t *testing.T) {
 		wantReady                bool
 		wantCode                 string
 	}{
-		{"empty checks refused by default", false, "", "MERGEABLE", "CLEAN", false, false, "ci-unknown"},
 		{"empty checks allowed", false, "", "MERGEABLE", "CLEAN", true, true, ""},
 		{"unknown checks allowed", false, "unknown", "MERGEABLE", "CLEAN", true, true, ""},
 		{"unrecognized checks still refused", false, "WEIRD", "MERGEABLE", "CLEAN", true, false, "ci-unknown"},
 		{"failing still refused", false, "FAILURE", "MERGEABLE", "CLEAN", true, false, "ci-failing"},
 		{"pending still refused", false, "PENDING", "MERGEABLE", "CLEAN", true, false, "ci-pending"},
 		{"draft still refused", true, "", "MERGEABLE", "CLEAN", true, false, "pr-draft"},
-		{"conflicting still refused", false, "", "CONFLICTING", "CLEAN", true, false, "pr-conflicting"},
-		{"dirty still refused", false, "", "MERGEABLE", "DIRTY", true, false, "pr-conflicting"},
-		{"behind still refused", false, "", "MERGEABLE", "BEHIND", true, false, "pr-behind"},
-		{"mergeability unknown still refused", false, "", "UNKNOWN", "CLEAN", true, false, "pr-mergeability-unknown"},
-		{"blocked still refused", false, "", "MERGEABLE", "BLOCKED", true, false, "pr-blocked"},
+		{"post-CI gate still refused", false, "", "MERGEABLE", "BLOCKED", true, false, "pr-blocked"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

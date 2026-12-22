@@ -938,6 +938,11 @@ func (c *Client) HydratePRs(ctx context.Context, repo hubstore.Repo, prs []super
 	if err != nil {
 		return nil, err
 	}
+	for _, pr := range prs {
+		if err := checkNumber(pr.Number); err != nil {
+			return nil, err
+		}
+	}
 	out := append([]supervisorforge.PRSummary(nil), prs...)
 	if len(out) == 0 {
 		return out, nil
