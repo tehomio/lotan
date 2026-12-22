@@ -89,14 +89,21 @@ which journals the agent's lifetime and forwards signals.
   `Connect` stream.
 - **Supervisor to hub.** A supervisor holds a gRPC `SupervisorConnect`
   stream and calls the HTTP supervisor action API
-  (`internal/hubserver/supervisor_actions.go`). That API covers bead create
-  (optionally targeted by `host:` and worker-tag labels and drained), bead
-  update and close, pull-request list, merge, closeout, and update-branch,
-  release-train read, open, and holds, deploy, approvals list and decide
-  (approving a `renovate-merge` card makes the hub merge that PR itself), the
-  audit log, and a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
-  each stream whose token scope allows the wake's repository, and it does not
-  wait for a reply.
+  (`internal/hubserver/supervisor_actions.go`). That API covers repository
+  and client discovery, bead list and show (read straight from Dolt), bead
+  create (optionally targeted by `host:` and worker-tag labels, drained, and
+  deduplicated by a `dedup:<key>` label), bead update and close, pull-request
+  list, merge, closeout, and update-branch, release-train read, open, and
+  holds, deploy, approvals list and decide (approving a `renovate-merge` card
+  makes the hub merge that PR itself), the audit log, lease abort, and
+  relays to a client: `ResetBranch`, `ClearExhausted`, `DrainAdd`,
+  `KillPane`, and the read-only run telemetry `pane-tail` and `events`. The
+  hub pushes a `SupervisorWake` down each stream whose token scope allows the
+  wake's repository, and it does not wait for a reply. Besides flow wakes, a
+  worker's state push that adds an unanswered `lotan ask` question makes the
+  hub push a `question`/`worker-question` wake
+  (`Service.SendSupervisorWakeForRepo`) only to supervisors whose token
+  covers that client's repository.
 - **Alert source to hub.** Grafana Unified Alerting and Alertmanager push
   JSON to `POST /api/v1/alerts/webhook/{source}`
   (`internal/hubserver/alerts_webhook.go`). The hub registers that route only
@@ -140,11 +147,21 @@ which journals the agent's lifetime and forwards signals.
   the start fails. Workers use only gRPC
   `Register` and `Connect`. Supervisors
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
-  to the token's repositories. Token administration, client forget, approval
+  to the token's repositories; the repository and client lists are filtered
+  to them. Token administration, client forget, approval
   decisions, and release-train open and holds are human-only (admin). Each
   supervisor action re-checks the repository scope in its handler, and a
   supervisor may reset a branch only `MaxBranchResets` times (default 1)
-  before an admin must override. The
+  before an admin must override. Rolling 24-hour budgets in
+  `hub_supervisor_budgets`, set by `[supervisor.budgets]` in
+  `--supervisor-config`, cap fix-bead creation per fixed bead, clear-exhausted
+  and kill-pane per run, and lease abort per bead, per hub repository or
+  `client:<id>` scope. The governed HTTP routes and the hosted `unblock`
+  flow's `HubActionRelay` (`internal/hubsupervisor`) share those budgets, and
+  only an admin's `override` passes a spent cap. Audit reasons and details,
+  bead reads, run telemetry, and question wakes pass through
+  `redact.Secrets` (`internal/redact`) before they are stored or returned.
+  The
   `--insecure-no-auth` flag disables authentication, and the hub serves no TLS.
   Run it on a trusted network.
 - **Alert webhook credential.** A per-source webhook Bearer secret
@@ -324,7 +341,7 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, the push alert webhook route and its `AlertWebhookHandler` seam, and supervisor wake delivery |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API with its rolling 24-hour budgets, guardrails and fix-bead dedup, the push alert webhook route and its `AlertWebhookHandler` seam, and supervisor wake delivery |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
@@ -438,7 +455,19 @@ unavailable instead of running the agent unsandboxed.
   `hub_action_audit`, best effort: a failed audit write is logged and never
   changes the response.
 - A supervisor action route whose backend the server was not given (tracker
-  writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
+  writer or reader, pull requests, closeout, deployer) answers 503 and acts on
+  nothing. The governed relay routes (clear-exhausted, drain-add, kill-pane)
+  and lease abort also answer 503 without a hub store, because they cannot
+  audit or budget the action.
+- A governed action whose rolling 24-hour budget is spent answers
+  `409 budget-exceeded` and acts on nothing; a supervisor that sends
+  `override` gets `403`. The `unblock` flow's relay refuses the same way
+  (`supervisorflows.ErrRelayRefused`), and a failed budget read fails the
+  action. A drain admission or drained bead create for a bead labelled
+  `needs-spec`, `needs-human`, or a `never_unattended` token answers
+  `409 guardrail-blocked`. A bead create whose `dedupKey` matches an
+  unfinished bead, or a live fix-bead budget entry, answers
+  `409 duplicate-fix-bead` with the existing bead ID and writes nothing.
 - Every supervisor action records an `ok`, `denied`, or `failed` row in
   `hub_action_audit`. Refusals and failures are audited best effort. A
   successful action is audited after it runs, so an audit write that fails
@@ -500,9 +529,15 @@ unavailable instead of running the agent unsandboxed.
   `CloseoutFlow` (`internal/supervisorflows`) treat that error like the branch
   syncer does: they end the tick cleanly and skip ticks until the retry time.
   `CloseoutFlow` lists a repository's open PRs at most once per tick.
+- **Supervisor budgets.** A governed action spends its budget unit only
+  after it succeeds. A budget entry that cannot be recorded is logged and the
+  action stands, so a store failure may under-count by one.
 - **Supervisor wakes.** `SendSupervisorWake` returns `ErrSupervisorOffline`
   when no permitted supervisor is connected, so the caller can buffer the
-  wake. An approval-decided wake that is not delivered is only logged. That
+  wake. An approval-decided wake that is not delivered is only logged. A
+  worker-question wake is pushed off the client's receive loop; an
+  undelivered one is logged at debug level and left to the supervisor's
+  question polling. That
   wake is actionable: it never opens an escalation, and the supervisor closes
   the open escalations about the decided card, its target or its bead.
 - **Stale reconciliation.** `StaleReconciler` in `internal/hubsupervisor`
