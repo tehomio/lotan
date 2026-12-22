@@ -69,10 +69,10 @@ func agyFallbackMode(u config.Usage) string {
 	return u.AgyFallback
 }
 
-// agyFallbackEffectiveReason is the deterministic token and human explanation
-// for an active or forced fallback that would not engage, checked in priority
-// order: API billing, policy off, provider unconfigured (outside a repo the
-// explanation names --repo), agy missing.
+// agyFallbackEffectiveReason is the deterministic reason token for an active or
+// forced fallback that would not engage, checked in priority order: API billing,
+// policy off, provider unconfigured (outside a repo the reason names --repo),
+// agy missing.
 func agyFallbackEffectiveReason(u config.Usage, outsideRepo, agyAvailable bool) string {
 	switch {
 	case u.APIMode():

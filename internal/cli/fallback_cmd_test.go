@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -54,10 +55,6 @@ func newFallbackFixtureAt(t *testing.T, schedulerTOML string, git bool) fallback
 		t.Fatal(err)
 	}
 	writeHomeLocal(t, layout, schedulerTOML)
-	layout, err = config.ResolveLayout(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
 	return fallbackFixture{t: t, repo: repo, state: filepath.Join(t.TempDir(), "state"), latch: layout.AgyFallbackPath}
 }
 
@@ -237,7 +234,7 @@ func TestFallbackEffectiveReasonNamesWhyNotEffective(t *testing.T) {
 		// No --repo and a cwd outside any Git repository: the auth keys cannot be
 		// configured for this directory.
 		f := newFallbackFixture(t, "")
-		t.Chdir(fitHome(t))
+		t.Chdir(os.Getenv("HOME"))
 		argv := []string{"--state-dir", f.state, "--json", "fallback", "on"}
 		if code, _, errs := runCapture(t, argv...); code != exitOK {
 			t.Fatalf("on code=%d stderr=%q", code, errs)
@@ -252,6 +249,13 @@ func TestFallbackEffectiveReasonNamesWhyNotEffective(t *testing.T) {
 		}
 		if doc["effective_reason"] != "outside-repo-unconfigured" {
 			t.Fatalf("fallback = %v", doc)
+		}
+		code, text, errs := runCapture(t, "--state-dir", f.state, "fallback")
+		if code != exitOK || errs != "" {
+			t.Fatalf("text code=%d stderr=%q:\n%s", code, errs, text)
+		}
+		if !strings.Contains(text, "effective: false (") || !strings.Contains(text, "--repo") {
+			t.Fatalf("text output lacks --repo hint:\n%s", text)
 		}
 	})
 
