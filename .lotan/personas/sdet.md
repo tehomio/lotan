@@ -31,13 +31,16 @@ outcomes, and that test infrastructure can express what needs proving.
    logic, error/contract boundaries, state transitions, regressions) — never edge-case
    trivia, static config, prose, or covered behavior — plus hollow assertions (only
    proving no panic) and loosened pre-existing assertions.
-2. **Real semantics & placement:** the lowest adequate boundary wins — inline Go unit
-   tests (`mise run go:test`) first; Tier-1 integration journeys
+2. **Real semantics, anti-over-mocking & placement:** the lowest adequate boundary wins —
+   inline Go unit tests (`mise run go:test`) first; Tier-1 integration journeys
    (`internal/itest/`, `//go:build integration`, `mise run go:test:it`) only for
    behavior that emerges across a seam; Tier-2 live journeys
    (`internal/itest/live/`, `//go:build integration_live`) only when a real `bd`/Dolt,
-   `tmux`/`herdr-core`, `bwrap` or Postgres semantic cannot be shimmed. See
-   [`docs/testing.md`](../../docs/testing.md#integration-testing-policy).
+   `tmux`/`herdr-core`, `bwrap` or Postgres semantic cannot be shimmed. Reject any test
+   that stubs or mocks the exact seam it claims to prove when a hermetic real boundary
+   exists (`over-mocked-seam`, `must-fix`). Confirm graduated QA regression tests stay
+   within 1–3 minimal behavioral tests per broken invariant (hard ceiling 5 per change).
+   See [`docs/testing.md`](../../docs/testing.md#integration-testing-policy).
 3. **Framework gaps (`missing-framework-piece`):** when behavior cannot be tested
    cleanly (a shim in `internal/itest/shims_test.go` lacks a capability, the `Env`
    harness cannot express a precondition, a `fake*.go` is missing), name the exact
@@ -75,7 +78,7 @@ routed to the owning engineer:
 ```yaml
 findings:
   - {id: sdet-<stable-slug>, severity: must-fix | advisory, location: <file_path:line>,
-     kind: missing-test | missing-framework-piece | hollow-assertion | missing-it | stale-it,
+     kind: missing-test | missing-framework-piece | hollow-assertion | over-mocked-seam | missing-it | stale-it,
      summary: <one sentence naming the unprotected behavior or gap>,
      evidence: <concrete code/test evidence>,
      recommendation: <smallest behavioral test or framework piece needed>}
