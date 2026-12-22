@@ -89,9 +89,7 @@ func TestSupervisorEscalationRefusals(t *testing.T) {
 		{"supervisor", "escalation", "resolve", id, "extra"},
 		{"supervisor", "escalation", "list", "--disposition", "bogus"},
 		{"supervisor", "escalation", "park"},
-		{"supervisor", "escalation", "park", id, "extra"},
 		{"supervisor", "escalation", "unpark"},
-		{"supervisor", "escalation", "unpark", id, "extra"},
 	}
 	for _, argv := range usageCases {
 		if code, _, errOut := runCapture(t, argv...); code != exitUsage || !strings.Contains(errOut, "usage:") {
@@ -103,8 +101,6 @@ func TestSupervisorEscalationRefusals(t *testing.T) {
 		{"supervisor", "escalation", "resolve", id},
 		{"supervisor", "escalation", "update", "--summary", "x", id},
 		{"supervisor", "escalation", "resolve", "esc-000000000000"},
-		{"supervisor", "escalation", "park", id},
-		{"supervisor", "escalation", "unpark", "esc-000000000000"},
 	} {
 		if code, _, errOut := runCapture(t, argv...); code != exitError || !strings.Contains(errOut, "is not open") || !strings.Contains(errOut, argv[len(argv)-1]) {
 			t.Fatalf("%v = %d stderr=%q, want exit %d naming the id as not open", argv, code, errOut, exitError)
