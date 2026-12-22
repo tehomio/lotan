@@ -112,6 +112,17 @@ which journals the agent's lifetime and forwards signals.
   `Ingest`. `internal/hubcmd` supplies that handler only when the `alerts` flow
   is enabled and `[alerts.webhooks.*]` declares a webhook. Its `Ingest` feeds
   the hosted `alerts` flow through `hubsupervisor.Host.IngestAlertWebhook`.
+- **CI to hub (DevOps telemetry).** A CI job pushes one
+  `lotan.devops.report/v1` JSON document to
+  `POST /api/v1/repos/{repoId}/devops/ingest` (`internal/hubserver/devops.go`).
+  The hub caps the body at `devops.MaxIngestBytes` (4 MiB), parses it with
+  `devops.ParseGenericJSON`, and hands it to the `DevOpsIngester` that
+  `Options.DevOps` supplies. `internal/hubcmd` does not supply one yet, so the
+  shipped server answers that route `503`. Admins and repo-scoped supervisors
+  read the stored series through
+  `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`, which
+  read `Options.Store` directly. A stored report publishes a `devops` change
+  (`ChangeDevOps`) on the server-sent event stream.
 - **Hub listener.** One port carries gRPC (HTTP/2 without TLS) and the HTTP mux.
   `internal/hubserver` routes by content type.
 - **Hub to Dolt.** `internal/doltbeads` speaks the MySQL wire protocol.
@@ -160,6 +171,15 @@ which journals the agent's lifetime and forwards signals.
   other route or stream. That route also admits an admin token, and a
   supervisor token whose repository scope `AllowsSupervisor` accepts for the
   source. A worker token gets `403`.
+- **DevOps ingest credential.** A per-repository ingest Bearer secret
+  (`RoleDevOpsIngest`) is checked by `DevOpsIngester.AuthenticateIngest` in
+  constant time. `requireAuth` consults it only after no hub credential
+  matched and only for `POST /api/v1/repos/{repoId}/devops/ingest`
+  (`devOpsIngestRepo`), and only for that path's repository. It opens no read
+  route, no other repository, and no gRPC stream. That route also admits an
+  admin token and a supervisor token scoped to the repository. A worker token
+  gets `403`. An unknown repository, a repository without a secret, and a wrong
+  secret all answer the same `401`, so the route is no existence oracle.
 - **Server supervisor config.** Vault access, deploy adapters, hosted flows,
   guardrails, alert sources and webhook secrets, per-repository flow overrides,
   the release-train watcher, branch sync, and the dependency-update matcher
@@ -330,7 +350,7 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, the push alert webhook route and its `AlertWebhookHandler` seam, and supervisor wake delivery |
+| `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, the push alert webhook route and its `AlertWebhookHandler` seam, the DevOps ingest and read routes and their `DevOpsIngester` seam, and supervisor wake delivery |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
@@ -445,6 +465,14 @@ unavailable instead of running the agent unsandboxed.
   changes the response.
 - A supervisor action route whose backend the server was not given (tracker
   writer, pull requests, closeout, deployer) answers 503 and acts on nothing.
+- The DevOps ingest route answers `401` to a missing or unmatched secret,
+  `403` to a worker or out-of-scope token, `413` to a body over 4 MiB, `400` to
+  a report that fails `devops.ParseGenericJSON` or `devops.ErrInvalidReport`,
+  and `503` when `Options.DevOps` is unset or the store or secret lookup is
+  unavailable. Each refusal stores nothing. An ingest error answers `500`. Every
+  request that reaches body parsing records a `devops.ingest` row in
+  `hub_action_audit`, best effort. The DevOps read routes answer
+  `501 unsupported` without a hub store and `503` on a store read error.
 - Every supervisor action records an `ok`, `denied`, or `failed` row in
   `hub_action_audit`. Refusals and failures are audited best effort. A
   successful action is audited after it runs, so an audit write that fails
