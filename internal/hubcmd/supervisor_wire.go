@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/devops"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
@@ -110,6 +111,61 @@ func (h *alertWebhookHandler) Ingest(ctx context.Context, source string, msgs []
 		}
 	}
 	return host.IngestAlertWebhook(ctx, source, filled)
+}
+
+// devopsTargets builds the DevOps flow's server targets (committed SLOs read
+// from the bare mirrors under the [repos."owner/repo".devops] overrides), or
+// nil when neither [flows.devops] nor any [devops.ingest] entry is
+// configured. onChange is told of every repository a DevOps run evaluated.
+func (c SupervisorConfig) devopsTargets(store hubstore.Store, mirrors *hubcloseout.Mirrors, onChange func(string), log *slog.Logger) *hubsupervisor.ServerDevOpsTargets {
+	if !c.DevOpsFlow && len(c.DevOpsIngest) == 0 {
+		return nil
+	}
+	return &hubsupervisor.ServerDevOpsTargets{
+		Repos: store,
+		Store: store,
+		SLO: &hubsupervisor.MirrorDevOpsSLOResolver{
+			Mirrors: mirrors,
+			Override: func(repo hubstore.Repo) map[string]any {
+				ov, _ := c.repoOverride(repo)
+				return ov.DevOps
+			},
+		},
+		Policy:     c.Supervisor.DevOps,
+		Guardrails: c.repoGuardrails,
+		OnChange:   onChange,
+		Log:        log,
+	}
+}
+
+// devopsIngestHandler bridges hubserver's DevOpsIngester (and its optional
+// DevOpsSLOSource) to the ingest registry, the DevOps targets and the
+// late-bound hubsupervisor.Host.
+type devopsIngestHandler struct {
+	reg     *hubsupervisor.DevOpsIngestRegistry
+	targets *hubsupervisor.ServerDevOpsTargets
+	host    func() *hubsupervisor.Host
+}
+
+var (
+	_ hubserver.DevOpsIngester  = (*devopsIngestHandler)(nil)
+	_ hubserver.DevOpsSLOSource = (*devopsIngestHandler)(nil)
+)
+
+func (h *devopsIngestHandler) AuthenticateIngest(ctx context.Context, repoName, token string) (bool, error) {
+	return h.reg.AuthenticateIngest(ctx, repoName, token)
+}
+
+func (h *devopsIngestHandler) IngestDevOpsReport(ctx context.Context, hubRepoID string, rep devops.Report) (hubserver.DevOpsIngestResult, error) {
+	host := h.host()
+	if host == nil {
+		return hubserver.DevOpsIngestResult{RunID: rep.RunID, Attempt: rep.Attempt}, errors.New("hubcmd: supervisor host is not initialized")
+	}
+	return host.IngestDevOpsReport(ctx, hubRepoID, rep)
+}
+
+func (h *devopsIngestHandler) DevOpsSLOTargets(ctx context.Context, hubRepoID string) ([]devops.SLOTarget, error) {
+	return h.targets.SLOTargets(ctx, hubRepoID)
 }
 
 // vaultMinter adapts the server's Vault client to the deploy executor's
@@ -376,11 +432,15 @@ type supervisorHostDeps struct {
 	Server     hubServerBridge
 	Changes    *hubserver.Registry
 	Webhooks   *hubsupervisor.WebhookRegistry
-	Log        *slog.Logger
+	// DevOps is the DevOps flow's targets (nil without [flows.devops] or
+	// [devops.ingest]); DevOpsMetrics records its lotan.devops.* metrics.
+	DevOps        *hubsupervisor.ServerDevOpsTargets
+	DevOpsMetrics supervisorflows.DevOpsMetrics
+	Log           *slog.Logger
 }
 
 // supervisorHost builds the server-hosted flow host for all enabled flows
-// (vault, alerts, unblock, closeout, renovate, deploy) and the release-train
+// (vault, alerts, unblock, closeout, renovate, deploy, devops) and the release-train
 // watcher, delivering wakes to connected supervisors through deps.Server and
 // publishing SSE updates through deps.Changes.
 func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor.Host, error) {
@@ -507,6 +567,22 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		}
 	}
 
+	if c.DevOpsFlow && deps.DevOps != nil {
+		flow := &supervisorflows.DevOpsFlow{
+			Targets:    deps.DevOps.Targets,
+			StateStore: &hubsupervisor.HubDevOpsStateStore{Store: deps.Store},
+			Factory:    &hubsupervisor.HubFactoryVelocitySource{Store: deps.Store},
+			Beads:      &hubsupervisor.DoltDevOpsBeads{Repos: deps.Store, Trackers: deps.Trackers},
+			Metrics:    deps.DevOpsMetrics,
+		}
+		if c.DevOpsGitHubPoll && deps.Forge != nil {
+			flow.Source = &hubsupervisor.HubForgeDevOpsSource{
+				Repos: deps.Store, Actions: deps.Forge, MaxAPICallsPerTick: c.DevOpsMaxAPICallsPerTick,
+			}
+		}
+		flows = append(flows, flow)
+	}
+
 	o := hubsupervisor.Options{
 		Config:     sup,
 		Guardrails: c.Guardrails,
@@ -517,6 +593,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		Sink:       deps.Server,
 		Deploy:     deployRunner,
 		Webhooks:   deps.Webhooks,
+		DevOps:     deps.DevOps,
 		Log:        deps.Log,
 	}
 	if c.ReleaseWatch {

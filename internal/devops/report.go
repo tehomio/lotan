@@ -97,10 +97,11 @@ type TestCase struct {
 	RetryCount int    `json:"retry_count,omitempty"`
 }
 
-// QualifiedName is "Package/Name", or Name when Package is empty. Persist it as
-// the test identity: bare names collide across packages (two TestParse funcs).
+// QualifiedName is "Package/Name", or Name when Package is empty or Name is
+// already qualified with Package. Persist it as the test identity: bare names
+// collide across packages (two TestParse funcs).
 func (t TestCase) QualifiedName() string {
-	if t.Package == "" {
+	if t.Package == "" || strings.HasPrefix(t.Name, t.Package+"/") {
 		return t.Name
 	}
 	return t.Package + "/" + t.Name

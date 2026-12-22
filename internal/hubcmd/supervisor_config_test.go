@@ -46,6 +46,14 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"relative adapter argv0":             "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
 		"release_train non-positive sync":    "[release_train]\nsync_interval = \"0s\"\n",
 		"dependencies empty author":          "[dependencies]\nauthors = [\"\"]\n",
+		"devops poll_interval too short":     "[devops]\npoll_interval = \"1m\"\n",
+		"devops cooldown not whole hours":    "[devops]\ncooldown = \"90m\"\n",
+		"devops api calls out of bounds":     "[devops]\nmax_api_calls_per_tick = 5\n",
+		"devops cpd window below 2x samples": "[devops]\ncpd_min_samples = 20\ncpd_window_size = 30\n",
+		"devops ingest secret xor both":      "[devops.ingest.\"org/app\"]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\n",
+		"devops ingest secret xor neither":   "[devops.ingest.\"org/app\"]\nenabled = true\n",
+		"devops ingest bad repo key":         "[devops.ingest.app]\nsecret_env = \"A\"\n",
+		"repo devops unknown key":            "[repos.\"org/app\".devops]\ncommand = \"make ci\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSupervisorConfig(doc); err == nil {
@@ -331,4 +339,61 @@ func TestParseSupervisorConfigReleaseTrainSyncAndDependencies(t *testing.T) {
 			t.Fatal("Matches(label Deps) = false, want true")
 		}
 	})
+}
+
+func TestParseSupervisorConfigDevOpsTables(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	t.Setenv("HOME", home)
+	cfg, err := ParseSupervisorConfig(`
+[flows.devops]
+enabled = true
+
+[devops]
+poll_interval = "15m"
+retention_days = 30
+max_open_beads_per_repo = 5
+cooldown = "12h"
+drain_mode = "bead-only"
+max_drain_priority = 2
+max_api_calls_per_tick = 50
+cpd_max_p_value = 0.01
+
+[devops.ingest."Org/App"]
+secret_file = "~/secrets/ingest"
+
+[repos."org/app".devops]
+enabled = true
+ci_wall_p90_seconds = 600
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := cfg.Supervisor.DevOps
+	if !cfg.DevOpsFlow || !d.Enabled || d.PollIntervalMinutes != 15 || d.RetentionDays != 30 || d.MaxOpenBeadsPerRepo != 5 ||
+		d.CooldownHours != 12 || d.DrainMode != "bead-only" || d.MaxDrainPriority == nil || *d.MaxDrainPriority != 2 || d.CPDMaxPValue != 0.01 {
+		t.Fatalf("devops policy = %+v", d)
+	}
+	if !cfg.DevOpsGitHubPoll || cfg.DevOpsMaxAPICallsPerTick != 50 {
+		t.Fatalf("github_poll = %v, max_api_calls_per_tick = %d", cfg.DevOpsGitHubPoll, cfg.DevOpsMaxAPICallsPerTick)
+	}
+	if ing := cfg.DevOpsIngest["org/app"]; !ing.Enabled || ing.SecretFile != filepath.Join(home, "secrets/ingest") {
+		t.Fatalf("ingest = %+v", cfg.DevOpsIngest)
+	}
+	if cfg.Repos["org/app"].DevOps["ci_wall_p90_seconds"] != int64(600) {
+		t.Fatalf("repo devops override = %v", cfg.Repos["org/app"].DevOps)
+	}
+	if err := cfg.ValidateWithRuntime(false); err == nil || !strings.Contains(err.Error(), "flows.devops") {
+		t.Fatalf("ValidateWithRuntime(false) = %v, want a flows.devops forge error", err)
+	}
+	if err := cfg.ValidateWithRuntime(true); err != nil {
+		t.Fatalf("ValidateWithRuntime(true) = %v", err)
+	}
+	// Scoring ingested reports alone needs no forge.
+	cfg, err = ParseSupervisorConfig("[flows.devops]\nenabled = true\n[devops]\ngithub_poll = false\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateWithRuntime(false); err != nil {
+		t.Fatalf("github_poll = false without forge: %v", err)
+	}
 }
