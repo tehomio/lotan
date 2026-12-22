@@ -74,7 +74,14 @@ which journals the agent's lifetime and forwards signals.
   branch-sync outcomes (`hub_pr_sync_state`), reset counters
   (`hub_reset_counters`), Vault token accessors per lease (`hub_vault_leases`),
   and versioned JSON state documents for hosted supervisor flows keyed by flow
-  name and state key (`hub_flow_state`). The hub keeps registered
+  name and state key (`hub_flow_state`). The `SecurityStore` interface,
+  embedded in `hubstore.Store`, persists security findings
+  (`hub_security_findings`, unique per repository and fingerprint),
+  containment and rotation attempts (`hub_security_rotations`), and periodic
+  audit runs (`hub_security_audits`). These tables have no foreign key to
+  `hub_repos`, so `OpenSecuritySQLite` can open the same migrations and
+  queries as a standalone SQLite security store. `DeleteRepo` deletes a
+  repository's security rows in the same transaction. The hub keeps registered
   clients and their last pushed state in memory only.
 
 ### Protocols
@@ -454,6 +461,10 @@ unavailable instead of running the agent unsandboxed.
   (`main`, `master`, the `[worktree] base_ref` branch, or the remote's `HEAD`)
   or for a branch whose checked-out worktree has uncommitted changes. A refusal
   changes nothing.
+- Security-record writes in `internal/hubstore` are zero-echo. Each upsert
+  of a finding, rotation, or audit checks its text fields against
+  `internal/redact` credential signatures before it writes. A match returns
+  `ErrSecretEchoBlocked` and persists nothing.
 
 ### Warn and continue
 
@@ -520,7 +531,7 @@ unavailable instead of running the agent unsandboxed.
 - **Hub leases.** `internal/hubstore` enforces one live lease per bead and
   increments the fencing token in the inserting statement. Migrations are
   numbered and forward-only, with shared DDL plus per-dialect statements in one
-  transaction. A decided approval never reopens: the first decision wins. A
+  transaction. Migration v5 adds the three `hub_security_*` tables. A decided approval never reopens: the first decision wins. A
   `renovate-merge` card ID derives from repo, PR number, and head SHA, so a
   rejected card never reappears for the same head. The
   hub assumes one active writer per store.
