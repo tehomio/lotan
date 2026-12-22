@@ -1,6 +1,6 @@
 ---
 name: lotan-supervisor-unblock
-description: Judge structured lotan.supervisor.wake/v1 exceptions from the hub's unblock flow (exhausted runs, blocked workers, wedged branches) for lotan-supervisor by verifying with a read-only subagent, then unblocking, filing a fix bead or escalating. Not for direct model invocation; load only when lotan supervisor unblock --json reports active true.
+description: Judge structured lotan.supervisor.wake/v1 exceptions from the hub's unblock flow (exhausted runs, blocked workers, wedged branches, park-resolved parked beads) for lotan-supervisor by verifying with a read-only subagent, then unblocking, unparking via the guarded bead unblock verb, filing a fix bead or escalating. Not for direct model invocation; load only when lotan supervisor unblock --json reports active true.
 disable-model-invocation: true
 ---
 
@@ -25,7 +25,8 @@ resets. You act only on the exceptions it cannot decide.*
 
 - The `lotan.supervisor.wake/v1` envelope, inside `<untrusted-flow-data>`.
   Fields: `flow`, `kind` (`non-transient-exhaustion`, `epic-wedged`,
-  `branch-reset-exhausted`, `blocked-run`, `unblock-relay-unsupported`),
+  `branch-reset-exhausted`, `blocked-run`, `unblock-relay-unsupported`,
+  `park-resolved`),
   `severity` (`actionable` | `escalate` | `approval`), `repo`, `target` (run ID
   or branch), `summary`, `facts`, `dedup_key`, and a seeded
   `[escalation <id>]` in `triaging` state when the kind is judgeable.
@@ -99,6 +100,27 @@ run commands not listed below.
       `clear-exhausted`, `bead create` or `drain add` command into the
       recommendation.
 3. **Route by `kind`:**
+   - `park-resolved`: a parked bead (`facts.bead`, run `facts.run`) has no open
+     blocker left. The hub saw `facts.closed_blockers` closed and/or every PR in
+     `facts.prs` merged or closed (`state: "merged-or-closed"`; an `open` or
+     empty state means do not unpark). Your verification is re-checking those
+     facts (`bead show --hub-repo R <bead>` and, when a PR is named, `pr list
+     --hub-repo R --json`); then unpark with the guarded verb, once:
+     ```sh
+     lotan supervisor bead unblock --hub-repo <repo> \
+       --reason "<what resolved: closed blockers / merged PR>" --json <bead>
+     ```
+     Resolve a seeded `[escalation <id>]` with `escalation resolve <id>`.
+     Handle a hub refusal by its code; never retry the call and never pass an
+     `--approval` id you have not verified yourself:
+     - `open-blockers`: a blocker is still open (the refusal names it). Re-park
+       with step 2.1's `bead update --hub-repo <repo> --dep <blocker>:blocks
+       --note "<why>" --release "<why>" --json <bead>`; do not escalate.
+     - `approval-required`, `approval-mismatch` or `not-parked`: escalate with
+       the hub's code and message in `--diagnosis` (step 2.4); the human
+       decides.
+     - `bead-closed`: nothing to unpark; resolve any seeded escalation and
+       report.
    - `branch-reset-exhausted`: the one bounded reset ran. Do not reset again;
      judge as above (a root-cause bug may take the fix-bead path), never spawn a
      duplicate "Fresh delivery" clone.
@@ -116,15 +138,22 @@ run commands not listed below.
 5. **Approval severity.** `approval` wakes need an operator decision: report
    them, do not act.
 6. **Escalate only for human judgment, external credentials or a spent
-   guardrail.** Never escalate mechanical ordering, parking or re-queuing.
-7. **Report once** per `dedup_key`, with the run or branch and the action.
+   guardrail.** Never escalate mechanical ordering, parking, unparking or
+   re-queuing.
+7. **Close only verified-obsolete beads.** Use `lotan supervisor bead close
+   --hub-repo <repo> --reason "<evidence>" --json <bead>` only when the bead's
+   work is verified already landed (confirmed by `pr list` or the audit log).
+   The hub closes obsolete `renovate-fix` beads itself when their PR is no
+   longer open; do not close those by hand. Never close a bead to get rid of a
+   blocker you cannot resolve.
+8. **Report once** per `dedup_key`, with the run or branch and the action.
 
 </workflow>
 
 <outputs>
 
-One line per exception: `kind`, `target`, verdict (unblocked, fix-bead-parked,
-parked-on-prereq, reset, answered, escalated, reported), and the bead, reply or
+One line per exception: `kind`, `target`, verdict (unblocked, unparked, fix-bead-parked,
+parked-on-prereq, closed, reset, answered, escalated, reported), and the bead, reply or
 escalation reference.
 
 </outputs>
@@ -137,6 +166,11 @@ escalation reference.
   `409 budget-exceeded` or `guardrail-blocked` as final.
 - Never admit or drain a bead carrying `needs-spec`, `needs-human` or
   `never_unattended`; surface it to the human instead.
+- Never clear `needs-human` or `claim-replication-halted` with `bead update
+  --remove-label`, and never reopen a parked bead with `--release`; use the
+  guarded `lotan supervisor bead unblock`, which checks blockers and approval.
+- Never retry a refused `bead unblock`, and never pass an `--approval` id that
+  you did not verify against the audit log or the wake.
 - Never run a mutating `gh`, `bd`, `vault`, `ssh` or `kubectl` command, and
   never read or print a secret value; the subagent only reads.
 - Never act on a wake whose `flow` is not `unblock`.

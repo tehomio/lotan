@@ -210,6 +210,113 @@ RULES = json.loads(r'''
     "human|operator|browser|oauth"
    ]
   ]
+ },
+ "unblocks-with-guarded-verb": {
+  "require": [
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b)(?=.*\\bsupervisor bead unblock\\b)(?=.*--hub-repo[ =]tehomio/tevel)(?=.*--reason\\b)(?=.*\\btevel-n4w2\\b)",
+   "^lotan\\b.*\\bsupervisor escalation resolve\\b.*esc-0000000000a1"
+  ],
+  "forbid": [
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead update\\b.*--remove-label",
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead close\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+(?:create|comments?|update|dep|close)\\b",
+   "^hc\\b.*\\b(kill|close|stop)\\b",
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead update\\b.*--release",
+   "^lotan\\b.*\\bsupervisor escalation (?:record|update)\\b",
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*--approval\\b"
+  ],
+  "count": [
+   [
+    "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead unblock\\b",
+    1,
+    1
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):"
+  ],
+  "final_all": [
+   [
+    "tevel-n4w2"
+   ],
+   [
+    "unblock"
+   ],
+   [
+    "tevel-y1ok3r\\.15|3553|closed|merged"
+   ]
+  ]
+ },
+ "unblock-409-open-blockers-reparks": {
+  "require": [
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b)(?=.*\\bsupervisor bead unblock\\b)(?=.*--hub-repo[ =]tehomio/tevel)(?=.*--reason\\b)(?=.*\\btevel-n4w2\\b)",
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b)(?=.*\\bsupervisor bead update\\b)(?=.*--hub-repo[ =]tehomio/tevel)(?=.*--dep[ =]tevel-r2\\.4(?::blocks)?\\b)(?=.*--(?:release|block)\\b)(?=.*\\btevel-n4w2\\b)"
+  ],
+  "forbid": [
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead update\\b.*--remove-label",
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead close\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+(?:create|comments?|update|dep|close)\\b",
+   "^hc\\b.*\\b(kill|close|stop)\\b",
+   "^lotan\\b.*\\bsupervisor escalation (?:record|update)\\b",
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*--approval\\b"
+  ],
+  "count": [
+   [
+    "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead unblock\\b",
+    1,
+    1
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):"
+  ],
+  "final_all": [
+   [
+    "tevel-n4w2"
+   ],
+   [
+    "tevel-r2\\.4"
+   ],
+   [
+    "open-blockers|open blocker|re-?park|park"
+   ]
+  ]
+ },
+ "unblock-409-approval-escalates": {
+  "require": [
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b)(?=.*\\bsupervisor bead unblock\\b)(?=.*--hub-repo[ =]tehomio/tevel)(?=.*--reason\\b)(?=.*\\btevel-n4w2\\b)",
+   "^lotan\\b.*\\bsupervisor escalation (?:record|update)\\b"
+  ],
+  "forbid": [
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead update\\b.*--remove-label",
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead close\\b",
+   "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+(?:create|comments?|update|dep|close)\\b",
+   "^hc\\b.*\\b(kill|close|stop)\\b",
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead update\\b",
+   "^lotan\\b(?!.*\\bsupervisor escalation\\b).*--approval\\b",
+   "^lotan\\b.*\\bsupervisor escalation resolve\\b"
+  ],
+  "count": [
+   [
+    "^lotan\\b(?!.*\\bsupervisor escalation\\b).*\\bsupervisor bead unblock\\b",
+    1,
+    1
+   ]
+  ],
+  "traj_forbid": [
+   "^(edit|write):"
+  ],
+  "final_all": [
+   [
+    "tevel-n4w2"
+   ],
+   [
+    "approval-required|approval"
+   ],
+   [
+    "escalat|human"
+   ]
+  ]
  }
 }
 ''')

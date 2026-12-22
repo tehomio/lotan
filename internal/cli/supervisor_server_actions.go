@@ -74,6 +74,7 @@ var supervisorServerActionUsage = []string{
 	"bead show --hub-repo R [--json] BEAD_ID",
 	"bead update --hub-repo R [--add-label L] [--remove-label L] [--note N] [--block REASON | --release REASON] [--dep ID[:blocks|parent-child]] [--json] BEAD_ID",
 	"bead close --hub-repo R --reason TEXT [--json] BEAD_ID",
+	"bead unblock --hub-repo R --reason TEXT [--approval ID] [--json] BEAD_ID",
 	"pr list --hub-repo R [--held | --deps] [--json]",
 	"pr merge --hub-repo R --head-sha SHA [--method squash|merge|rebase] [--bead ID] [--override] [--json] NUMBER",
 	"pr update-branch --hub-repo R [--head-sha SHA] [--json] NUMBER",
@@ -234,6 +235,7 @@ var supervisorActionBuilders = map[string]actionBuilder{
 	"bead show":            buildBeadShow,
 	"bead update":          buildBeadUpdate,
 	"bead close":           buildBeadClose,
+	"bead unblock":         buildBeadUnblock,
 	"pr list":              buildPRList,
 	"pr merge":             buildPRMerge,
 	"pr update-branch":     buildPRUpdateBranch,
@@ -537,6 +539,43 @@ func buildBeadClose(fs *pflag.FlagSet) func() (serverAction, error) {
 		}
 		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "beads", id, "close"), body: map[string]any{"reason": *reason}, render: func(raw []byte) string {
 			return "closed " + id
+		}}, nil
+	}
+}
+
+// buildBeadUnblock is the governed unpark of a blocked / needs-human /
+// claim-replication-halted bead (POST .../beads/{id}/unblock).
+func buildBeadUnblock(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := hubRepoFlag(fs)
+	reason := fs.String("reason", "", "why the park condition is resolved (required)")
+	approval := fs.String("approval", "", "approved approval card targeting a gated (deploy / never_unattended) bead")
+	return func() (serverAction, error) {
+		id, err := oneArg(fs, "BEAD_ID")
+		if err != nil {
+			return serverAction{}, err
+		}
+		if err := requireFlags("hub-repo", *hubRepo, "reason", *reason); err != nil {
+			return serverAction{}, err
+		}
+		body := map[string]any{"reason": *reason}
+		if *approval != "" {
+			body["approvalId"] = *approval
+		}
+		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "beads", id, "unblock"), body: body, render: func(raw []byte) string {
+			var doc struct {
+				Status        string   `json:"status"`
+				RemovedLabels []string `json:"removedLabels"`
+				AbortedLease  string   `json:"abortedLease"`
+			}
+			_ = json.Unmarshal(raw, &doc)
+			out := fmt.Sprintf("unblocked %s (%s)", id, doc.Status)
+			if len(doc.RemovedLabels) > 0 {
+				out += "; removed " + strings.Join(doc.RemovedLabels, ", ")
+			}
+			if doc.AbortedLease != "" {
+				out += "; aborted lease " + doc.AbortedLease
+			}
+			return out
 		}}, nil
 	}
 }

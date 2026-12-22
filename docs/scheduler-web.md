@@ -659,6 +659,20 @@ are admin-only, and a supervisor gets `403` there.
 - `PATCH /api/v1/repos/{repoId}/beads/{beadId}` (`{"addLabels"?,
   "removeLabels"?,"note"?,"block"?,"release"?,"deps"?:[{"dependsOn","type"}]}`)
   and `POST .../beads/{beadId}/close` (`{"reason"}`).
+- `POST .../beads/{beadId}/unblock` (`{"reason","approvalId"?}`, audit action
+  `bead.unblock`): the governed unpark of a bead that is `blocked` or carries
+  `needs-human` / `claim-replication-halted`. It is refused `409` with
+  `bead-closed`, `not-parked`, `open-blockers` (a `blocks` dependency is still
+  open; the message lists them) or, for a gated bead (a `deploy` label or a
+  label carrying one of the repository's `never_unattended` tokens),
+  `approval-required` / `approval-mismatch` unless an approved approval of the
+  same repository targets the bead (`approvalId`, when given, must be that
+  card). Otherwise it removes the held labels present, reopens the bead with
+  the reason noted, aborts the bead's live lease (`503` when the hub does not
+  dispatch leases), wakes the dispatcher, and resolves the connected
+  supervisors' open escalations about the bead. The `200` reply is the bead
+  with `removedLabels`, `abortedLease`, `previousStatus` and
+  `escalationsResolved`.
 - `GET /api/v1/repos/{repoId}/prs`: the open pull requests, each with its
   release-train `classification` (`patch-safe`, `release-patch`, `release-minor`,
   `release-major`, `capability` or `unknown`), `mergeAllowed` and `blockedReason`.

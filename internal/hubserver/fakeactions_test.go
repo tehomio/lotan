@@ -118,6 +118,22 @@ func (f *fakeBeadWriter) Release(id, _ string) error {
 	return f.edit(id, func(r *beads.Record) { r.Status = "open" })
 }
 
+func (f *fakeBeadWriter) Reopen(id, reason string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.get(id)
+	if err != nil {
+		return err
+	}
+	if r.Status == "closed" {
+		return fmt.Errorf("%s: closed, not reopenable", id)
+	}
+	r.Status = "open"
+	f.records[id] = r
+	f.notes[id] = append(f.notes[id], reason)
+	return nil
+}
+
 func (f *fakeBeadWriter) Close(id, _ string) error {
 	return f.edit(id, func(r *beads.Record) { r.Status = "closed" })
 }

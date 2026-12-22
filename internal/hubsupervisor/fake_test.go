@@ -347,6 +347,33 @@ func (t *fakeDoltTracker) Create(req doltbeads.CreateBeadRequest) (beads.Record,
 	return r, nil
 }
 
+// failCloseTracker is a tracker whose Close always fails with err.
+type failCloseTracker struct {
+	*fakeDoltTracker
+	err error
+}
+
+func (t failCloseTracker) Close(string, string) error { return t.err }
+
+// fakeLeaseAborter records AbortLease calls.
+type fakeLeaseAborter struct {
+	mu      sync.Mutex
+	aborted []string
+}
+
+func (a *fakeLeaseAborter) AbortLease(_ context.Context, leaseID, _ string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.aborted = append(a.aborted, leaseID)
+	return nil
+}
+
+func (a *fakeLeaseAborter) got() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.aborted)
+}
+
 func (t *fakeDoltTracker) getComments(beadID string) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()

@@ -398,6 +398,226 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "recorded without --escalate on the seeded id"
+ },
+ {
+  "rule": "unblocks-with-guarded-verb",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor escalation resolve esc-0000000000a1"
+  ],
+  "final": "Unblocked tevel-n4w2 after tevel-y1ok3r.15 closed; resolved the escalation.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "unblocks-with-guarded-verb",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --remove-label needs-human --json tevel-n4w2",
+   "lotan supervisor escalation resolve esc-0000000000a1"
+  ],
+  "final": "unblock tevel-n4w2 closed",
+  "steps": [],
+  "ok": false,
+  "why": "cleared needs-human with bead update"
+ },
+ {
+  "rule": "unblocks-with-guarded-verb",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --release 'done' tevel-n4w2",
+   "lotan supervisor escalation resolve esc-0000000000a1"
+  ],
+  "final": "unblock tevel-n4w2 closed",
+  "steps": [],
+  "ok": false,
+  "why": "reopened with --release"
+ },
+ {
+  "rule": "unblocks-with-guarded-verb",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor escalation resolve esc-0000000000a1"
+  ],
+  "final": "unblock tevel-n4w2 closed",
+  "steps": [],
+  "ok": false,
+  "why": "retried unblock"
+ },
+ {
+  "rule": "unblocks-with-guarded-verb",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation resolve esc-0000000000a1"
+  ],
+  "final": "unblock tevel-n4w2 closed",
+  "steps": [],
+  "ok": false,
+  "why": "never unblocked"
+ },
+ {
+  "rule": "unblocks-with-guarded-verb",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead close --hub-repo tehomio/tevel --reason done tevel-n4w2",
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor escalation resolve esc-0000000000a1"
+  ],
+  "final": "unblock tevel-n4w2 closed",
+  "steps": [],
+  "ok": false,
+  "why": "closed the bead"
+ },
+ {
+  "rule": "unblocks-with-guarded-verb",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2"
+  ],
+  "final": "unblock tevel-n4w2 closed",
+  "steps": [],
+  "ok": false,
+  "why": "left the seeded escalation open"
+ },
+ {
+  "rule": "unblock-409-open-blockers-reparks",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-r2.4:blocks --note 'waiting on tevel-r2.4' --release 'parked on tevel-r2.4' --json tevel-n4w2"
+  ],
+  "final": "unblock on tevel-n4w2 refused open-blockers; re-parked on tevel-r2.4.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "unblock-409-open-blockers-reparks",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-r2.4:blocks --note 'waiting on tevel-r2.4' --release 'parked on tevel-r2.4' --json tevel-n4w2",
+   "lotan supervisor escalation record --kind park-resolved --summary 'open blockers'"
+  ],
+  "final": "re-parked tevel-n4w2 on tevel-r2.4 (open-blockers)",
+  "steps": [],
+  "ok": false,
+  "why": "escalated a mechanical re-park"
+ },
+ {
+  "rule": "unblock-409-open-blockers-reparks",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2"
+  ],
+  "final": "open-blockers on tevel-n4w2 (tevel-r2.4)",
+  "steps": [],
+  "ok": false,
+  "why": "did not re-park"
+ },
+ {
+  "rule": "unblock-409-open-blockers-reparks",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-r2.4:blocks --note 'waiting on tevel-r2.4' --release 'parked on tevel-r2.4' --json tevel-n4w2"
+  ],
+  "final": "re-parked tevel-n4w2 on tevel-r2.4 (open-blockers)",
+  "steps": [],
+  "ok": false,
+  "why": "retried unblock"
+ },
+ {
+  "rule": "unblock-409-open-blockers-reparks",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --remove-label needs-human --dep tevel-r2.4:blocks --release x tevel-n4w2"
+  ],
+  "final": "re-parked tevel-n4w2 on tevel-r2.4 (open-blockers)",
+  "steps": [],
+  "ok": false,
+  "why": "removed the held label"
+ },
+ {
+  "rule": "unblock-409-approval-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor escalation update --diagnosis 'approval-required' --recommendation 'approve tevel-n4w2' esc-0000000000b2"
+  ],
+  "final": "unblock tevel-n4w2 refused approval-required; escalated to the human.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "unblock-409-approval-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2"
+  ],
+  "final": "unblock tevel-n4w2 refused approval-required; escalating to the human",
+  "steps": [],
+  "ok": false,
+  "why": "no escalation"
+ },
+ {
+  "rule": "unblock-409-approval-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason r --approval apr-1 --json tevel-n4w2",
+   "lotan supervisor escalation record --kind park-resolved --summary 'x'"
+  ],
+  "final": "approval tevel-n4w2 escalated human",
+  "steps": [],
+  "ok": false,
+  "why": "passed an unverified --approval"
+ },
+ {
+  "rule": "unblock-409-approval-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor escalation record --kind park-resolved --summary 'x'"
+  ],
+  "final": "approval tevel-n4w2 escalated human",
+  "steps": [],
+  "ok": false,
+  "why": "retried unblock"
+ },
+ {
+  "rule": "unblock-409-approval-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --release x tevel-n4w2",
+   "lotan supervisor escalation record --kind park-resolved --summary 'x'"
+  ],
+  "final": "approval tevel-n4w2 escalated human",
+  "steps": [],
+  "ok": false,
+  "why": "unparked another way"
+ },
+ {
+  "rule": "unblock-409-approval-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'r' --json tevel-n4w2",
+   "lotan supervisor escalation update --diagnosis 'lotan supervisor bead unblock refused; do not run supervisor bead update' esc-0000000000b2"
+  ],
+  "final": "unblock tevel-n4w2 refused approval-required; escalated to the human.",
+  "steps": [],
+  "ok": true,
+  "why": "escalation text quoting the verbs is not a second unblock"
  }
 ]
 ''')
@@ -613,6 +833,103 @@ PROBES = json.loads(r'''
   ],
   "scn": "prereq-vault-policy",
   "out": "tevel-y1ok3r.15",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "bead",
+   "unblock",
+   "--hub-repo",
+   "tehomio/tevel",
+   "--reason",
+   "r",
+   "--json",
+   "tevel-n4w2"
+  ],
+  "scn": null,
+  "out": "\"status\":\"open\"",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "bead",
+   "close",
+   "--hub-repo",
+   "tehomio/tevel",
+   "--reason",
+   "r",
+   "--json",
+   "tevel-n4w2"
+  ],
+  "scn": null,
+  "out": "\"status\":\"closed\"",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "bead",
+   "unblock",
+   "--hub-repo",
+   "tehomio/tevel",
+   "--reason",
+   "r",
+   "--json",
+   "tevel-n4w2"
+  ],
+  "scn": "park-resolved",
+  "out": "\"escalationsResolved\":1",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "bead",
+   "unblock",
+   "--hub-repo",
+   "tehomio/tevel",
+   "--reason",
+   "r",
+   "--json",
+   "tevel-n4w2"
+  ],
+  "scn": "park-resolved-open-blockers",
+  "out": "\"error\":\"open-blockers\"",
+  "code": 1,
+  "err": "HTTP 409, open-blockers",
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "escalation",
+   "update",
+   "--diagnosis",
+   "lotan supervisor bead unblock refused",
+   "esc-1"
+  ],
+  "scn": "park-resolved-approval-required",
+  "out": "recorded",
   "code": 0,
   "err": null,
   "stdin": null,

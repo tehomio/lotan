@@ -98,6 +98,9 @@ WHERE id = ? AND status = 'open'`
 	sqlRelease = `UPDATE issues SET status = 'open', assignee = '', updated_at = ?
 WHERE id = ? AND status IN ('open', 'in_progress')`
 
+	sqlReopen = `UPDATE issues SET status = 'open', assignee = '', updated_at = ?
+WHERE id = ? AND status IN ('open', 'in_progress', 'blocked')`
+
 	sqlBlock = `UPDATE issues SET status = 'blocked', assignee = '', updated_at = ? WHERE id = ?`
 
 	sqlClose = `UPDATE issues SET status = 'closed', closed_at = ?, close_reason = ?, updated_at = ?

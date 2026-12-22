@@ -840,6 +840,35 @@ func (c *Client) Release(beadID, reason string) error {
 	})
 }
 
+// Reopen returns beadID to open with assignee cleared from open,
+// in_progress or blocked, appending reason to its notes in the same Dolt
+// commit: the governed unblock of a parked bead, which Release leaves alone.
+// A missing bead is beads.ErrNotFound; a closed (or otherwise finished) bead
+// is left untouched and reported as an error.
+func (c *Client) Reopen(beadID, reason string) error {
+	if err := requireID("reopen", beadID); err != nil {
+		return err
+	}
+	return c.write("reopen", "lotan-hub: reopen "+beadID, 0, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		res, err := tx.ExecContext(ctx, sqlReopen, c.stamp(), beadID)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if n == 0 {
+			status, _, err := holder(ctx, tx, beadID)
+			if err != nil {
+				return false, err
+			}
+			return false, newErr(nil, nil, "%s: %s, not reopenable", beadID, status)
+		}
+		return true, appendNote(ctx, tx, beadID, reason, c.stamp())
+	})
+}
+
 // Block sets beadID to blocked with reason appended to its notes.
 func (c *Client) Block(beadID, reason string) error {
 	if err := requireID("block", beadID); err != nil {

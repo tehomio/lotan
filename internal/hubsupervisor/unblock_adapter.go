@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/drainstatus"
+	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -282,7 +285,8 @@ var _ HubUnblockStore = hubstore.Store(nil)
 // it reads live clients from Registry, queries Request_PaneDigest over Caller
 // (ignoring ErrRelayUnsupported once-logged), computes per-repo blocked drained
 // beads and wedged epic drains once per hub_repo_id from hub_drains + doltbeads
-// under ClientID = "hub:<hub_repo_id>", and delegates ResetBranch to
+// under ClientID = "hub:<hub_repo_id>", surfaces parked runs and beads with
+// their resolved and unresolved prerequisites, and delegates ResetBranch to
 // RelayUnblockSource. Standalone clients report their own wedged drains from
 // their pushed BoardView; dispatched (worker-mode) clients' local drains are
 // ignored so the hub-managed drains wake exactly once.
@@ -295,7 +299,11 @@ type ServerUnblockSource struct {
 	Guardrails        config.Guardrails
 	GuardrailsForRepo func(repo hubstore.Repo) config.Guardrails
 	PaneTimeout       time.Duration
-	Log               *slog.Logger
+	// Forge lists a repository's open pull requests, which tells whether a
+	// pull request a parked bead names is still open. Nil leaves every such
+	// reference of unknown state.
+	Forge hubserver.OpenPRSummaryLister
+	Log   *slog.Logger
 
 	warnMu sync.Mutex
 	warned map[string]bool
@@ -333,21 +341,38 @@ func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Un
 		failures []error
 		failed   []string
 	)
+	// liveHub holds, per live client in out, the hub repo it resolves to
+	// ("" when none).
+	var liveHub []string
 	if s.Registry != nil {
 		if list := s.Registry.List(); list != nil {
 			for _, ci := range list.GetClients() {
 				if ci.GetStatus() != hubpb.ClientStatus_CLIENT_STATUS_LIVE || ci.GetClientId() == "" {
 					continue
 				}
-				c, err := s.liveClient(ctx, ci)
+				c, hubRepoID, err := s.liveClient(ctx, ci)
 				// A client naming no repository has no level escalation to keep.
 				if err != nil && c.Repo != "" {
 					failures = append(failures, fmt.Errorf("client %s: %w", c.ClientID, err))
 					failed = append(failed, c.Repo)
 				}
 				out = append(out, c)
+				liveHub = append(liveHub, hubRepoID)
 			}
 		}
+	}
+	// A bead parked on a live client wins over the same bead surfaced from
+	// the hub's drains, and over a second live client reporting it.
+	seen := map[string]bool{}
+	for i := range out {
+		out[i].Parked = slices.DeleteFunc(out[i].Parked, func(p supervisorflows.UnblockParked) bool {
+			key := out[i].Repo + "\x00" + p.Bead
+			if seen[key] {
+				return true
+			}
+			seen[key] = true
+			return false
+		})
 	}
 	if s.Store != nil && s.Trackers != nil {
 		repos, err := s.Store.ListRepos(ctx)
@@ -360,17 +385,37 @@ func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Un
 			failed = append(failed, "")
 		} else {
 			for _, repo := range repos {
-				blocked, wedged, err := s.repoDrains(ctx, repo)
+				v := &unblockRepoView{s: s, repo: repo}
+				// Only the live-client prefix of out has a liveHub entry;
+				// synthetic hub clients are appended below.
+				for i, id := range liveHub {
+					if id != repo.HubRepoID {
+						continue
+					}
+					for j := range out[i].Parked {
+						v.enrich(ctx, &out[i].Parked[j])
+					}
+				}
+				blocked, parked, wedged, err := v.drained(ctx)
+				// An unreadable open-PR list leaves PR states unknown; the
+				// repo still counts as unobserved, like an unreadable drain.
+				if v.prsErr != nil {
+					err = errors.Join(err, fmt.Errorf("listing open PRs: %w", v.prsErr))
+				}
 				if err != nil {
 					s.log().Warn("unblock: reading hub drains failed", "repo", repo.HubRepoID, "err", err)
 					failures = append(failures, fmt.Errorf("%s: %w", repo.HubRepoID, err))
 					failed = append(failed, repo.HubRepoID)
 				}
-				if len(blocked) > 0 || len(wedged) > 0 {
+				parked = slices.DeleteFunc(parked, func(p supervisorflows.UnblockParked) bool {
+					return seen[repo.HubRepoID+"\x00"+p.Bead]
+				})
+				if len(blocked) > 0 || len(parked) > 0 || len(wedged) > 0 {
 					out = append(out, supervisorflows.UnblockClient{
 						ClientID:    hubClientPrefix + repo.HubRepoID,
 						Repo:        repo.HubRepoID,
 						Blocked:     blocked,
+						Parked:      parked,
 						WedgedEpics: wedged,
 					})
 				}
@@ -383,18 +428,20 @@ func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Un
 	return out, nil
 }
 
-// liveClient reads one live client; an error means its board could not be
-// read, so the returned client carries only its panes.
-func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientInfo) (supervisorflows.UnblockClient, error) {
+// liveClient reads one live client's attention, drains and panes. It also
+// returns the hub repo the client resolves to, "" when none. An error means
+// its board could not be read, so the returned client carries only its panes.
+func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientInfo) (supervisorflows.UnblockClient, string, error) {
 	clientID := ci.GetClientId()
 	repoRef := ci.GetRepoName()
+	hubRepoID := ""
 	dispatched := false
-	if hubRepoID, _, _, err := s.Registry.Dispatched(clientID); err == nil && hubRepoID != "" {
-		repoRef = hubRepoID
+	if id, _, _, err := s.Registry.Dispatched(clientID); err == nil && id != "" {
+		repoRef, hubRepoID = id, id
 		dispatched = true
 	} else if s.Store != nil && repoRef != "" {
 		if repo, err := resolveRepo(ctx, s.Store, repoRef); err == nil {
-			repoRef = repo.HubRepoID
+			repoRef, hubRepoID = repo.HubRepoID, repo.HubRepoID
 		}
 	}
 	c := supervisorflows.UnblockClient{ClientID: clientID, Repo: repoRef}
@@ -405,14 +452,23 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 	if stateErr == nil {
 		board := state.GetBoard()
 		for _, r := range board.GetFleet().GetAttention() {
-			if r.GetKind() != webview.KindExhausted {
-				continue
+			switch r.GetKind() {
+			case webview.KindExhausted:
+				c.Exhausted = append(c.Exhausted, supervisorflows.UnblockExhaustion{
+					RunID:  r.GetRun(),
+					Bead:   r.GetBead(),
+					Reason: r.GetReason(),
+				})
+			case webview.KindBlocked:
+				if r.GetBead() == "" {
+					continue
+				}
+				c.Parked = append(c.Parked, supervisorflows.UnblockParked{
+					RunID:  r.GetRun(),
+					Bead:   r.GetBead(),
+					Reason: r.GetReason(),
+				})
 			}
-			c.Exhausted = append(c.Exhausted, supervisorflows.UnblockExhaustion{
-				RunID:  r.GetRun(),
-				Bead:   r.GetBead(),
-				Reason: r.GetReason(),
-			})
 		}
 		if !dispatched {
 			for _, d := range board.GetDrains() {
@@ -445,7 +501,7 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 		}
 	}
 	c.Panes = s.clientPanes(ctx, clientID)
-	return c, stateErr
+	return c, hubRepoID, stateErr
 }
 
 func (s *ServerUnblockSource) clientPanes(ctx context.Context, clientID string) []supervisorflows.UnblockPane {
@@ -501,23 +557,222 @@ func validSHA256Hex(d string) string {
 	return d
 }
 
-// repoDrains reads one hub repository's drains: the epic drains that are
-// wedged (measured with drainstatus.Measure, exactly as GET .../drains does)
-// and the drained beads held back by an unfinished blocker outside their
-// drain. A failure of one read still returns the other list, joined with the
-// error.
-func (s *ServerUnblockSource) repoDrains(ctx context.Context, repo hubstore.Repo) ([]supervisorflows.UnblockBlocked, []supervisorflows.UnblockWedgedEpic, error) {
-	drainRows, err := s.Store.ListDrains(ctx, repo.HubRepoID)
-	if err != nil || len(drainRows) == 0 {
-		return nil, nil, err
+// ResetBranch implements supervisorflows.UnblockSource by delegating to
+// RelayUnblockSource.
+func (s *ServerUnblockSource) ResetBranch(ctx context.Context, c supervisorflows.UnblockClient, branch, reason string) error {
+	return RelayUnblockSource{Relay: s.Relay, Repos: s.Store}.ResetBranch(ctx, c, branch, reason)
+}
+
+// maxParkedPRRefs bounds the pull requests read from one parked bead.
+const maxParkedPRRefs = 5
+
+// parkedHeldLabels are the labels that keep a bead parked until someone
+// clears them: such a bead does not re-dispatch by itself.
+var parkedHeldLabels = []string{"needs-human", "claim-replication-halted"}
+
+// unblockRepoView lazily reads one hub repository's tracker and open pull
+// requests, at most once per Clients call.
+type unblockRepoView struct {
+	s    *ServerUnblockSource
+	repo hubstore.Repo
+
+	trackerRead bool
+	tracker     beads.Client
+	unfinished  []beads.Record
+	byID        map[string]beads.Record
+	trackerErr  error
+
+	prsRead     bool
+	prs         map[int]bool // nil when unreadable
+	prsComplete bool
+	prsErr      error
+
+	refRes []*regexp.Regexp
+}
+
+func (v *unblockRepoView) readTracker() error {
+	if v.trackerRead {
+		return v.trackerErr
 	}
-	cli, err := s.Trackers(repo)
+	v.trackerRead = true
+	cli, err := v.s.Trackers(v.repo)
 	if err != nil {
-		return nil, nil, err
+		v.trackerErr = err
+		return err
 	}
-	wedged, werr := hubWedgedEpics(drainRows, cli)
-	blocked, berr := s.repoBlocked(repo, drainRows, cli)
-	return blocked, wedged, errors.Join(werr, berr)
+	// The client stays usable for drain measurement even when listing the
+	// unfinished beads fails.
+	v.tracker = cli
+	unfinished, err := cli.Unfinished()
+	if err != nil {
+		v.trackerErr = fmt.Errorf("listing unfinished beads: %w", err)
+		return v.trackerErr
+	}
+	v.unfinished = unfinished
+	v.byID = make(map[string]beads.Record, len(unfinished))
+	for _, r := range unfinished {
+		v.byID[r.ID] = r
+	}
+	return nil
+}
+
+// prState is the state of pull request n: listed is open, absent from a
+// list short of the forge's cap is gone, anything else is unknown.
+func (v *unblockRepoView) prState(ctx context.Context, n int) string {
+	if !v.prsRead {
+		v.prsRead = true
+		if v.s.Forge != nil {
+			list, err := v.s.Forge.ListOpenPRSummaries(ctx, v.repo)
+			if err != nil {
+				v.prsErr = err
+			} else {
+				v.prsComplete = len(list) < hubforge.OpenPRListCap
+				v.prs = make(map[int]bool, len(list))
+				for _, p := range list {
+					v.prs[p.Number] = true
+				}
+			}
+		}
+	}
+	switch {
+	case v.prs == nil:
+		return ""
+	case v.prs[n]:
+		return supervisorflows.PRRefOpen
+	case v.prsComplete:
+		return supervisorflows.PRRefGone
+	}
+	return ""
+}
+
+// prRefs reads the pull requests texts name — "PR #N", "<owner/repo>#N" or
+// "<repo>#N" of this repository, and ".../pull/N" — at most maxParkedPRRefs,
+// in text order, each with its state.
+func (v *unblockRepoView) prRefs(ctx context.Context, texts ...string) []supervisorflows.UnblockPRRef {
+	if v.refRes == nil {
+		v.refRes = prRefPatterns(v.repo.RepoName)
+	}
+	full := strings.ToLower(v.repo.RepoName)
+	type hit struct{ pos, n int }
+	var hits []hit
+	text := strings.Join(texts, "\n")
+	for _, re := range v.refRes {
+		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+			// The last group is the number; the pull URL pattern's first
+			// group, when matched, is its owner/repo, which must be this
+			// repository.
+			if len(m) == 6 && m[2] >= 0 {
+				owner := strings.ToLower(text[m[2]:m[3]])
+				if full != "" && owner != full && !strings.HasSuffix(full, "/"+owner) {
+					continue
+				}
+			}
+			n, err := strconv.Atoi(text[m[len(m)-2]:m[len(m)-1]])
+			if err != nil || n <= 0 {
+				continue
+			}
+			hits = append(hits, hit{pos: m[0], n: n})
+		}
+	}
+	slices.SortStableFunc(hits, func(a, b hit) int { return a.pos - b.pos })
+	var out []supervisorflows.UnblockPRRef
+	seen := map[int]bool{}
+	for _, h := range hits {
+		if seen[h.n] || len(out) >= maxParkedPRRefs {
+			continue
+		}
+		seen[h.n] = true
+		out = append(out, supervisorflows.UnblockPRRef{Number: h.n, State: v.prState(ctx, h.n)})
+	}
+	return out
+}
+
+// prRefPatterns builds the pull request reference patterns for repoName
+// (stored as owner/repo). A repository reference needs a non-identifier left
+// boundary, so "othertevel#1" and "fork/tevel#1" do not count as "tevel#1".
+func prRefPatterns(repoName string) []*regexp.Regexp {
+	res := []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\bPR\s*#(\d+)`),
+		// The owner/repo group, when present, is checked against repoName.
+		regexp.MustCompile(`(?i)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?/pull/(\d+)`),
+	}
+	name := strings.TrimSpace(repoName)
+	if name == "" {
+		return res
+	}
+	alts := []string{regexp.QuoteMeta(name)}
+	if i := strings.LastIndex(name, "/"); i >= 0 && i < len(name)-1 {
+		alts = append(alts, regexp.QuoteMeta(name[i+1:]))
+	}
+	return append(res, regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.\-/])(?:`+strings.Join(alts, "|")+`)#(\d+)`))
+}
+
+// splitBlockers splits rec's blocks dependencies into open and closed ones.
+// A `bd show` dependency carries its status; a `bd list` one is open while
+// its target is still unfinished.
+func (v *unblockRepoView) splitBlockers(rec beads.Record) (open, closed []string) {
+	seen := map[string]bool{}
+	for _, d := range rec.Dependencies {
+		var id string
+		var isOpen bool
+		switch {
+		case strings.EqualFold(d.DependencyType, beads.BlockingDependency) && d.ID != "":
+			id = d.ID
+			_, satisfied := beads.SatisfiedStatuses[strings.ToLower(d.Status)]
+			isOpen = !satisfied
+		case strings.EqualFold(d.Type, beads.BlockingDependency) && d.DependsOnID != "":
+			id = d.DependsOnID
+			_, isOpen = v.byID[id]
+		default:
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if isOpen {
+			open = append(open, id)
+		} else {
+			closed = append(closed, id)
+		}
+	}
+	return open, closed
+}
+
+// enrich fills a live client's parked run from the tracker: labels,
+// blockers and the pull requests its reason and notes name. An unreadable
+// bead, or one closed or no longer parked (the unblock verb refuses both),
+// is left without prerequisites, which never wakes.
+func (v *unblockRepoView) enrich(ctx context.Context, p *supervisorflows.UnblockParked) {
+	if v.readTracker() != nil {
+		return
+	}
+	rec, err := v.tracker.Show(p.Bead)
+	if err != nil {
+		v.s.log().Debug("unblock: reading parked bead", "repo", v.repo.HubRepoID, "bead", p.Bead, "err", err)
+		return
+	}
+	p.Labels = slices.Clone(rec.Labels)
+	if !parkedRecord(rec) {
+		return
+	}
+	p.OpenBlockers, p.ClosedBlockers = v.splitBlockers(rec)
+	p.PRs = v.prRefs(ctx, p.Reason, rec.Notes)
+}
+
+// parkedRecord reports whether rec will not re-dispatch by itself: status
+// blocked, or a held label. A bead parked open on a blocks dependency
+// (`--release`) re-dispatches once the dependency closes, so it is not one,
+// and neither is a closed bead. Statuses compare case-insensitively, as the
+// hub's bead unblock verb does.
+func parkedRecord(rec beads.Record) bool {
+	if strings.EqualFold(rec.Status, beads.StatusClosed) {
+		return false
+	}
+	if strings.EqualFold(rec.Status, beads.StatusBlocked) {
+		return true
+	}
+	return slices.ContainsFunc(rec.Labels, func(l string) bool { return slices.Contains(parkedHeldLabels, l) })
 }
 
 // hubWedgedEpics measures drainRows and returns every wedged epic drain.
@@ -548,17 +803,28 @@ func hubWedgedEpics(drainRows []hubstore.Drain, cli beads.Client) ([]supervisorf
 	return out, nil
 }
 
-func (s *ServerUnblockSource) repoBlocked(repo hubstore.Repo, drainRows []hubstore.Drain, cli beads.Client) ([]supervisorflows.UnblockBlocked, error) {
-	unfinished, err := cli.Unfinished()
-	if err != nil {
-		return nil, fmt.Errorf("listing unfinished beads: %w", err)
+// drained reads the repository's drains: the drained beads held back by an
+// upstream blocker outside their drain, those parked, and the epic drains
+// that are wedged (measured with drainstatus.Measure, exactly as
+// GET .../drains does). A failure of one read still returns what the other
+// reads found, joined with the error.
+func (v *unblockRepoView) drained(ctx context.Context) ([]supervisorflows.UnblockBlocked, []supervisorflows.UnblockParked, []supervisorflows.UnblockWedgedEpic, error) {
+	s, repo := v.s, v.repo
+	drainRows, err := s.Store.ListDrains(ctx, repo.HubRepoID)
+	if err != nil || len(drainRows) == 0 {
+		return nil, nil, nil, err
 	}
-	byID := make(map[string]beads.Record, len(unfinished))
-	for _, r := range unfinished {
-		byID[r.ID] = r
+	terr := v.readTracker()
+	if v.tracker == nil {
+		return nil, nil, nil, terr
 	}
-	edges := beads.BlockingEdges(unfinished)
-	children := beads.IndexChildren(unfinished)
+	wedged, werr := hubWedgedEpics(drainRows, v.tracker)
+	if terr != nil {
+		return nil, nil, wedged, errors.Join(werr, terr)
+	}
+	byID := v.byID
+	edges := beads.BlockingEdges(v.unfinished)
+	children := beads.IndexChildren(v.unfinished)
 
 	admitted := make(map[string]bool, len(drainRows))
 	for _, d := range drainRows {
@@ -577,6 +843,8 @@ func (s *ServerUnblockSource) repoBlocked(repo hubstore.Repo, drainRows []hubsto
 	never := neverUnattendedTokens(s.Guardrails.NeverUnattended, repoGuard.NeverUnattended)
 
 	var out []supervisorflows.UnblockBlocked
+	var parked []supervisorflows.UnblockParked
+	parkedSeen := map[string]bool{}
 	for _, d := range drainRows {
 		scope := []string{d.BeadID}
 		if d.Kind != string(drains.KindBead) {
@@ -589,30 +857,32 @@ func (s *ServerUnblockSource) repoBlocked(repo hubstore.Repo, drainRows []hubsto
 			inside[id] = true
 		}
 		for _, bead := range scope {
-			if _, ok := byID[bead]; !ok {
+			rec, ok := byID[bead]
+			if !ok {
 				continue
+			}
+			if parkedRecord(rec) && !parkedSeen[bead] {
+				parkedSeen[bead] = true
+				p := supervisorflows.UnblockParked{Bead: bead, Labels: slices.Clone(rec.Labels)}
+				p.OpenBlockers, p.ClosedBlockers = v.splitBlockers(rec)
+				p.PRs = v.prRefs(ctx, rec.Notes)
+				parked = append(parked, p)
 			}
 			for _, blocker := range edges[bead] {
 				if inside[blocker] {
 					continue
 				}
-				rec, known := byID[blocker]
+				brec, known := byID[blocker]
 				out = append(out, supervisorflows.UnblockBlocked{
 					Bead:                   bead,
 					Blocker:                blocker,
-					BlockerOpen:            known && rec.Status != beads.StatusClosed,
+					BlockerOpen:            known && brec.Status != beads.StatusClosed,
 					BlockerAdmitted:        admitted[blocker],
-					BlockerLabels:          slices.Clone(rec.Labels),
-					BlockerNeverUnattended: carriesToken(rec.Labels, never),
+					BlockerLabels:          slices.Clone(brec.Labels),
+					BlockerNeverUnattended: carriesToken(brec.Labels, never),
 				})
 			}
 		}
 	}
-	return out, nil
-}
-
-// ResetBranch implements supervisorflows.UnblockSource by delegating to
-// RelayUnblockSource.
-func (s *ServerUnblockSource) ResetBranch(ctx context.Context, c supervisorflows.UnblockClient, branch, reason string) error {
-	return RelayUnblockSource{Relay: s.Relay, Repos: s.Store}.ResetBranch(ctx, c, branch, reason)
+	return out, parked, wedged, werr
 }
