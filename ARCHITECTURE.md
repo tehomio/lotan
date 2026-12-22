@@ -237,6 +237,8 @@ which journals the agent's lifetime and forwards signals.
   mode signs an RS256 JWT with `private_key_file` and can scope the token to a
   `repositories` allowlist. `internal/hubforge` never runs `gh`, follows no
   redirect with credentials attached, and scrubs secrets from every error.
+  REST `GET` reads go through a bounded in-memory ETag cache and send
+  `If-None-Match`, so a `304` serves the cached body.
   Without a configured forge the PR routes answer `503`.
 - **Async PR closeout.** `POST /api/v1/repos/{repoId}/prs/{number}/closeout`
   answers `202` and runs `hubcloseout.PRCloseoutWorker` in the background,
@@ -488,6 +490,14 @@ unavailable instead of running the agent unsandboxed.
   error is recorded as `failed` with a scrubbed message and audited, and the
   next tick retries after a cooldown. The manual update-branch route maps the
   same cases to `409`, `429` with `Retry-After`, and `502`.
+- **Forge rate limits.** A `hubforge.Client` keeps one backoff for its whole
+  installation. A `429`, a rate-limited `403`, or a near-exhausted
+  `X-RateLimit-Remaining` sets it until the forge's reset time. Until then,
+  every call fails fast with `supervisorforge.RateLimitError` and sends nothing
+  to GitHub. The epic closeout runner (`internal/hubcloseout`) and
+  `CloseoutFlow` (`internal/supervisorflows`) treat that error like the branch
+  syncer does: they end the tick cleanly and skip ticks until the retry time.
+  `CloseoutFlow` lists a repository's open PRs at most once per tick.
 - **Supervisor wakes.** `SendSupervisorWake` returns `ErrSupervisorOffline`
   when no permitted supervisor is connected, so the caller can buffer the
   wake. An approval-decided wake that is not delivered is only logged.

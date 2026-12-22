@@ -111,6 +111,13 @@ type Client struct {
 	hc      *http.Client
 	dl      *http.Client
 	allowed []allowEntry
+	now     func() time.Time // nil means time.Now; overridable in tests
+
+	cache *etagCache
+
+	rlMu             sync.Mutex
+	rateLimitedUntil time.Time
+	rateLimitCause   error
 }
 
 // New validates cfg and builds the Client. It makes no network request and
@@ -141,7 +148,10 @@ func New(cfg Config) (*Client, error) {
 	default:
 		src = EnvTokenSource{Name: cfg.TokenEnv}
 	}
-	return &Client{host: v.host, apiURL: v.apiURL, src: src, hc: hc, dl: dl, allowed: v.allowed}, nil
+	return &Client{
+		host: v.host, apiURL: v.apiURL, src: src, hc: hc, dl: dl, allowed: v.allowed,
+		cache: newETagCache(maxETagCacheEntries),
+	}, nil
 }
 
 type validated struct {
@@ -406,10 +416,93 @@ func (c *Client) send(ctx context.Context, method, full string, payload any) (*a
 	return res, nil
 }
 
+func (c *Client) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// rateLimitWait is the remaining installation-wide rate-limit backoff, or 0
+// when requests may proceed.
+func (c *Client) rateLimitWait() time.Duration {
+	now := c.clock()
+	c.rlMu.Lock()
+	until := c.rateLimitedUntil
+	c.rlMu.Unlock()
+	if !now.Before(until) {
+		return 0
+	}
+	return until.Sub(now)
+}
+
+func (c *Client) checkRateLimit() error {
+	now := c.clock()
+	c.rlMu.Lock()
+	until := c.rateLimitedUntil
+	cause := c.rateLimitCause
+	c.rlMu.Unlock()
+	if !now.Before(until) {
+		return nil
+	}
+	return &supervisorforge.RateLimitError{
+		RetryAfter: until.Sub(now),
+		Err:        cause,
+	}
+}
+
+func (c *Client) noteRateLimit(until time.Time, cause error) {
+	c.rlMu.Lock()
+	defer c.rlMu.Unlock()
+	if until.After(c.rateLimitedUntil) {
+		c.rateLimitedUntil = until
+		c.rateLimitCause = cause
+	}
+}
+
+func isRateLimitStatus(status int, header http.Header, apiErr *APIError) bool {
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	if status != http.StatusForbidden {
+		return false
+	}
+	if strings.TrimSpace(header.Get("X-RateLimit-Remaining")) == "0" {
+		return true
+	}
+	if strings.TrimSpace(header.Get("Retry-After")) != "" {
+		return true
+	}
+	return apiErr != nil && strings.Contains(strings.ToLower(apiErr.Message), "rate limit")
+}
+
+func (c *Client) observeRateLimitHeaders(header http.Header, now time.Time) {
+	rawRem := strings.TrimSpace(header.Get("X-RateLimit-Remaining"))
+	if rawRem == "" {
+		return
+	}
+	rem, err := strconv.Atoi(rawRem)
+	if err != nil || rem < 0 || rem > lowRateLimitRemaining {
+		return
+	}
+	if rem > 0 && strings.TrimSpace(header.Get("X-RateLimit-Reset")) == "" {
+		return
+	}
+	wait := retryAfter(header, now)
+	c.noteRateLimit(now.Add(wait), fmt.Errorf("hubforge: GitHub API rate limit nearly exhausted (%d remaining)", rem))
+}
+
 // sendRaw is send without the status check: it returns the answer whatever
 // its status, plus the token used, for callers that read the failure's
-// headers (rate limits).
+// headers or status. Rate-limit responses (429, or 403 with rate-limit
+// headers/message) record an installation-wide backoff and return a
+// *supervisorforge.RateLimitError; while that backoff is active, further calls
+// short-circuit without hitting GitHub. GET requests use ETag/If-None-Match
+// conditional caching so 304 Not Modified serves the cached body.
 func (c *Client) sendRaw(ctx context.Context, method, full string, payload any) (*apiResult, string, error) {
+	if err := c.checkRateLimit(); err != nil {
+		return nil, "", err
+	}
 	var body []byte
 	if payload != nil {
 		var err error
@@ -417,12 +510,17 @@ func (c *Client) sendRaw(ctx context.Context, method, full string, payload any) 
 			return nil, "", scrubErr("encoding the request", err)
 		}
 	}
+	var cached etagEntry
+	var hasCached bool
+	if method == http.MethodGet && c.cache != nil {
+		cached, hasCached = c.cache.get(full)
+	}
 	tok, err := c.src.Token(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	for attempt := 0; ; attempt++ {
-		res, err := c.once(ctx, method, full, body, tok)
+		res, err := c.once(ctx, method, full, body, tok, cached.etag)
 		if err != nil {
 			return nil, "", err
 		}
@@ -435,11 +533,39 @@ func (c *Client) sendRaw(ctx context.Context, method, full string, payload any) 
 				continue
 			}
 		}
+		now := c.clock()
+		if res.status == http.StatusTooManyRequests || res.status == http.StatusForbidden {
+			apiErr := newAPIError(res.status, res.body, tok)
+			if isRateLimitStatus(res.status, res.header, apiErr) {
+				wait := retryAfter(res.header, now)
+				c.noteRateLimit(now.Add(wait), apiErr)
+				return nil, "", &supervisorforge.RateLimitError{RetryAfter: wait, Err: apiErr}
+			}
+		}
+		c.observeRateLimitHeaders(res.header, now)
+		if method == http.MethodGet && c.cache != nil {
+			switch res.status {
+			case http.StatusNotModified:
+				if hasCached {
+					hdr := res.header.Clone()
+					if len(hdr.Values("Link")) == 0 && len(cached.link) > 0 {
+						hdr["Link"] = slices.Clone(cached.link)
+					}
+					return &apiResult{status: http.StatusOK, header: hdr, body: cached.body, token: tok}, tok, nil
+				}
+			case http.StatusOK:
+				if etag := strings.TrimSpace(res.header.Get("ETag")); etag != "" {
+					c.cache.put(full, etag, res.body, res.header.Values("Link"))
+				} else if hasCached {
+					c.cache.delete(full)
+				}
+			}
+		}
 		return res, tok, nil
 	}
 }
 
-func (c *Client) once(ctx context.Context, method, full string, body []byte, tok string) (*apiResult, error) {
+func (c *Client) once(ctx context.Context, method, full string, body []byte, tok, ifNoneMatch string) (*apiResult, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -452,6 +578,9 @@ func (c *Client) once(ctx context.Context, method, full string, body []byte, tok
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
 	req.Header.Set("User-Agent", userAgent)
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -1056,6 +1185,10 @@ const (
 	// asks for.
 	minRetryAfter = 5 * time.Second
 	maxRetryAfter = 15 * time.Minute
+	// lowRateLimitRemaining is the X-RateLimit-Remaining ceiling at or below
+	// which the client proactively pauses until X-RateLimit-Reset so a reserve
+	// remains instead of hammering 403s.
+	lowRateLimitRemaining = 50
 )
 
 // checkBranch refuses a branch name that is empty, could read as an option,
@@ -1136,11 +1269,7 @@ func (c *Client) UpdateBranch(ctx context.Context, repo hubstore.Repo, number in
 		return nil
 	}
 	apiErr := newAPIError(res.status, res.body, tok)
-	switch {
-	case res.status == http.StatusTooManyRequests,
-		res.status == http.StatusForbidden && strings.TrimSpace(res.header.Get("X-RateLimit-Remaining")) == "0":
-		return &supervisorforge.RateLimitError{RetryAfter: retryAfter(res.header, time.Now()), Err: apiErr}
-	case res.status == http.StatusUnprocessableEntity:
+	if res.status == http.StatusUnprocessableEntity {
 		msg := strings.ToLower(apiErr.Message)
 		if strings.Contains(msg, "expected head sha") || strings.Contains(msg, "expected_head_sha") {
 			return fmt.Errorf("%w: %w", supervisorforge.ErrUpdateBranchHeadMismatch, apiErr)
@@ -1502,6 +1631,9 @@ func safeBasename(name string) bool {
 }
 
 func (c *Client) downloadAsset(ctx context.Context, ref repoRef, id int64, dest string) error {
+	if err := c.checkRateLimit(); err != nil {
+		return err
+	}
 	tok, err := c.src.Token(ctx)
 	if err != nil {
 		return err
@@ -1535,7 +1667,14 @@ func (c *Client) downloadAsset(ctx context.Context, ref repoRef, id int64, dest 
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
-		return newAPIError(resp.StatusCode, body, tok)
+		apiErr := newAPIError(resp.StatusCode, body, tok)
+		if isRateLimitStatus(resp.StatusCode, resp.Header, apiErr) {
+			now := c.clock()
+			wait := retryAfter(resp.Header, now)
+			c.noteRateLimit(now.Add(wait), apiErr)
+			return &supervisorforge.RateLimitError{RetryAfter: wait, Err: apiErr}
+		}
+		return apiErr
 	}
 	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
@@ -1688,6 +1827,10 @@ var _ forge.Forge = (*forgeAdapter)(nil)
 
 // Name is forge.GitHubType.
 func (f *forgeAdapter) Name() string { return forge.GitHubType }
+
+// RateLimitWait is the remaining installation-wide rate-limit backoff on the
+// underlying client, or 0 when requests may proceed.
+func (f *forgeAdapter) RateLimitWait() time.Duration { return f.c.rateLimitWait() }
 
 func toModelPR(w prWire) model.PullRequest {
 	pr := model.NewPullRequest(int64(w.Number))

@@ -12,6 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
 // The archive-only closeout: a drain's finished epic whose epic/<id> branch
@@ -85,6 +86,9 @@ func (d *drainPass) archiveCloseout(rec beads.Record) error {
 	if errors.As(err, &metadataErr) && pr != nil {
 		d.r.o.Log.Warn("hub epic closeout: archive PR metadata", "repo", d.repo.HubRepoID, "epic", id, "err", scrubErr(err))
 	} else if err != nil {
+		if errors.Is(err, supervisorforge.ErrRateLimited) {
+			return err
+		}
 		return d.archiveFailed(id, fmt.Errorf("cannot open the archive pull request %s -> %s: %w", head, defaultBranch(d.repo), err))
 	}
 	d.r.o.Log.Info("hub epic closeout: opened the archive PR", "repo", d.repo.HubRepoID, "epic", id, "change", change, "pr", pr.Number)

@@ -1460,3 +1460,230 @@ func TestCloseoutRefusesDisallowedReposBeforeAnyRequest(t *testing.T) {
 		t.Errorf("%d requests for a disallowed repository", g.count())
 	}
 }
+
+func TestETagConditionalGETServesCachedBodyOn304(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		sawINM   = map[string]int{}
+		notMods  = map[string]int{}
+		prsETag  = `"prs-v1"`
+		prsTitle = "PR 1"
+	)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		key := r.URL.Path
+		if r.URL.RawQuery != "" {
+			key += "?" + r.URL.RawQuery
+		}
+		serve := func(etag string, body any, link string) {
+			if inm := r.Header.Get("If-None-Match"); inm != "" {
+				sawINM[key]++
+				if inm == etag {
+					notMods[key]++
+					w.Header().Set("ETag", etag)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", etag)
+			if link != "" {
+				w.Header().Set("Link", link)
+			}
+			_ = json.NewEncoder(w).Encode(body)
+		}
+		switch r.URL.Path {
+		case "/repos/tehomio/lotan/pulls":
+			p := pr(1, "alice", sha40)
+			p["title"] = prsTitle
+			serve(prsETag, []any{p}, "")
+		case "/repos/tehomio/lotan/pulls/1":
+			serve(`"pr1-v1"`, map[string]any{"mergeable": true, "mergeable_state": "clean"}, "")
+		case "/repos/tehomio/lotan/pulls/1/files":
+			if r.URL.Query().Get("page") == "2" {
+				serve(`"files-p2"`, []map[string]string{{"filename": "b.go"}}, "")
+			} else {
+				next := fmt.Sprintf("<%s/repos/tehomio/lotan/pulls/1/files?page=2&per_page=100>; rel=\"next\"", srv.URL)
+				serve(`"files-p1"`, []map[string]string{{"filename": "a.go"}}, next)
+			}
+		case "/repos/tehomio/lotan/actions/runs":
+			serve(`"runs-v1"`, map[string]any{"workflow_runs": []map[string]any{
+				{"id": 1, "workflow_id": 10, "head_sha": sha40, "status": "completed", "conclusion": "success"},
+			}}, "")
+		case "/repos/tehomio/lotan/commits/" + sha40 + "/status":
+			serve(`"status-v1"`, map[string]any{"state": "success", "statuses": []any{}}, "")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	tokFile := filepath.Join(t.TempDir(), "token")
+	writeFile(t, tokFile, []byte(testToken+"\n"))
+	c, err := New(Config{TokenFile: tokFile, APIURL: srv.URL})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+
+	// First pass warms ETag cache for ListOpenPRs, PRFiles (2 pages), and CIState.
+	prs, err := c.ListOpenPRs(ctx, repoLotan, nil, nil)
+	if err != nil || len(prs) != 1 || prs[0].Title != "PR 1" || prs[0].ChecksState != "SUCCESS" {
+		t.Fatalf("first ListOpenPRs = %+v err=%v", prs, err)
+	}
+	files, err := c.PRFiles(ctx, repoLotan, 1)
+	if err != nil || len(files) != 2 || files[0] != "a.go" || files[1] != "b.go" {
+		t.Fatalf("first PRFiles = %v err=%v", files, err)
+	}
+	ci, err := c.CIState(ctx, repoLotan, sha40)
+	if err != nil || ci != model.CiSuccess {
+		t.Fatalf("first CIState = %v err=%v", ci, err)
+	}
+
+	// Second pass must send If-None-Match and receive 304, serving cached bodies
+	// (including Link pagination on PRFiles page 1 -> page 2).
+	prs, err = c.ListOpenPRs(ctx, repoLotan, nil, nil)
+	if err != nil || len(prs) != 1 || prs[0].Title != "PR 1" || prs[0].ChecksState != "SUCCESS" {
+		t.Fatalf("second ListOpenPRs = %+v err=%v", prs, err)
+	}
+	files, err = c.PRFiles(ctx, repoLotan, 1)
+	if err != nil || len(files) != 2 || files[0] != "a.go" || files[1] != "b.go" {
+		t.Fatalf("second PRFiles = %v err=%v", files, err)
+	}
+	ci, err = c.CIState(ctx, repoLotan, sha40)
+	if err != nil || ci != model.CiSuccess {
+		t.Fatalf("second CIState = %v err=%v", ci, err)
+	}
+
+	mu.Lock()
+	for _, key := range []string{
+		"/repos/tehomio/lotan/pulls?per_page=100&state=open",
+		"/repos/tehomio/lotan/pulls/1",
+		"/repos/tehomio/lotan/pulls/1/files?per_page=100",
+		"/repos/tehomio/lotan/pulls/1/files?page=2&per_page=100",
+		"/repos/tehomio/lotan/actions/runs?head_sha=" + sha40 + "&per_page=100",
+		"/repos/tehomio/lotan/commits/" + sha40 + "/status",
+	} {
+		if notMods[key] == 0 {
+			t.Errorf("%s: expected >= 1 304 Not Modified hit (sawINM=%d)", key, sawINM[key])
+		}
+	}
+	// Mutate upstream ETag and body; next read must return fresh data.
+	prsETag = `"prs-v2"`
+	prsTitle = "PR 1 updated"
+	mu.Unlock()
+
+	prs, err = c.ListOpenPRs(ctx, repoLotan, nil, nil)
+	if err != nil || len(prs) != 1 || prs[0].Title != "PR 1 updated" {
+		t.Fatalf("updated ListOpenPRs = %+v err=%v", prs, err)
+	}
+
+	// Bounded memory: LRU evicts the oldest entry past capacity.
+	cache := newETagCache(2)
+	cache.put("u1", "e1", []byte("1"), nil)
+	cache.put("u2", "e2", []byte("2"), nil)
+	_, _ = cache.get("u1") // u1 is now MRU; u2 is LRU
+	cache.put("u3", "e3", []byte("3"), nil)
+	if _, ok := cache.get("u2"); ok {
+		t.Error("expected LRU entry u2 to be evicted")
+	}
+	if _, ok := cache.get("u1"); !ok {
+		t.Error("expected MRU entry u1 to remain cached")
+	}
+}
+
+func TestRateLimitBackoffShortCircuitsUntilReset(t *testing.T) {
+	now := time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC)
+	var (
+		mu      sync.Mutex
+		hits    int
+		mode    = "403-rl"
+		resetAt = now.Add(2 * time.Minute)
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		hits++
+		m := mode
+		rst := resetAt
+		mu.Unlock()
+		switch m {
+		case "403-rl":
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", fmt.Sprint(rst.Unix()))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded for installation ID 191035289"}`))
+		case "low-remaining":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-RateLimit-Remaining", "10")
+			w.Header().Set("X-RateLimit-Reset", fmt.Sprint(rst.Unix()))
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer srv.Close()
+
+	tokFile := filepath.Join(t.TempDir(), "token")
+	writeFile(t, tokFile, []byte(testToken+"\n"))
+	c, err := New(Config{TokenFile: tokFile, APIURL: srv.URL})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	c.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	// 1. Reactive 403 rate limit records installation-wide backoff.
+	_, err = c.ListOpenPRs(ctx, repoLotan, nil, nil)
+	var rl *supervisorforge.RateLimitError
+	if !errors.Is(err, supervisorforge.ErrRateLimited) || !errors.As(err, &rl) || rl.RetryAfter != 2*time.Minute {
+		t.Fatalf("first call err = %v, want 2m RateLimitError", err)
+	}
+
+	// Subsequent requests short-circuit without touching the server.
+	now = now.Add(30 * time.Second)
+	if _, err := c.PRFiles(ctx, repoLotan, 1); !errors.Is(err, supervisorforge.ErrRateLimited) {
+		t.Fatalf("short-circuit PRFiles err = %v, want ErrRateLimited", err)
+	}
+	if _, err := c.CIState(ctx, repoLotan, sha40); !errors.Is(err, supervisorforge.ErrRateLimited) {
+		t.Fatalf("short-circuit CIState err = %v, want ErrRateLimited", err)
+	}
+	fg, err := c.ForgeFor(repoLotan)
+	if err != nil {
+		t.Fatalf("ForgeFor: %v", err)
+	}
+	aware, ok := fg.(interface{ RateLimitWait() time.Duration })
+	if !ok || aware.RateLimitWait() != 90*time.Second {
+		t.Fatalf("ForgeFor RateLimitWait = %v (ok=%v), want 90s", aware.RateLimitWait(), ok)
+	}
+	mu.Lock()
+	if hits != 1 {
+		t.Fatalf("server hits during backoff = %d, want 1", hits)
+	}
+	// 2. Advance past reset: server returns 200 OK with very low remaining ->
+	// current call succeeds, next call pauses proactively until reset.
+	now = resetAt.Add(time.Second)
+	resetAt = now.Add(90 * time.Second)
+	mode = "low-remaining"
+	mu.Unlock()
+
+	if _, err := c.ListOpenPRs(ctx, repoLotan, nil, nil); err != nil {
+		t.Fatalf("post-reset ListOpenPRs err = %v, want nil", err)
+	}
+	if _, err := c.ListOpenPRs(ctx, repoLotan, nil, nil); !errors.Is(err, supervisorforge.ErrRateLimited) {
+		t.Fatalf("proactive low-remaining pause err = %v, want ErrRateLimited", err)
+	}
+	mu.Lock()
+	if hits != 2 {
+		t.Fatalf("server hits after proactive pause = %d, want 2", hits)
+	}
+	now = resetAt.Add(time.Second)
+	mode = "ok"
+	mu.Unlock()
+
+	if _, err := c.ListOpenPRs(ctx, repoLotan, nil, nil); err != nil {
+		t.Fatalf("resumed ListOpenPRs err = %v, want nil", err)
+	}
+}

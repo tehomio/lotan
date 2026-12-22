@@ -177,8 +177,9 @@ type CloseoutFlow struct {
 	Git    CloseoutGit
 	GH     CloseoutGH
 
-	mu       sync.Mutex
-	inflight map[string]bool
+	mu         sync.Mutex
+	inflight   map[string]bool
+	retryAfter time.Time
 }
 
 var _ Flow = (*CloseoutFlow)(nil)
@@ -211,21 +212,45 @@ func (f *CloseoutFlow) claim(e CloseoutEpic) (release func(), ok bool) {
 	}, true
 }
 
+func (f *CloseoutFlow) backingOff(now time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return now.Before(f.retryAfter)
+}
+
+func (f *CloseoutFlow) backOff(until time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if until.After(f.retryAfter) {
+		f.retryAfter = until
+	}
+}
+
 // LevelKinds implements LevelFlow.
 func (*CloseoutFlow) LevelKinds() []string {
 	return []string{WakeReleaseFailed, WakeMergeConflict, WakeCIRed, WakeResearchEpicOpen, WakeReleasePRApproval}
 }
 
 // Tick implements Flow. A failing epic does not stop the others; its error
-// is logged and returned only when the tick produced no exception.
+// is logged and returned only when the tick produced no exception. A
+// rate-limited forge ends the tick cleanly and pauses the flow until its
+// retry time.
 func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {
 	if f.Source == nil || f.Git == nil || f.GH == nil || env.Forge == nil || env.Counters == nil {
 		return nil, errors.New("closeout: source, git, gh, forge and counters are required")
+	}
+	now := env.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if f.backingOff(now) {
+		return nil, nil
 	}
 	epics, err := f.Source.Epics(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("closeout: listing epics: %w", err)
 	}
+	openPRs := map[string][]supervisorforge.PRSummary{}
 	var excs []WakeException
 	var errs []error
 	for _, e := range epics {
@@ -233,10 +258,20 @@ func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 		if !ok {
 			continue
 		}
-		run := &closeoutRun{f: f, env: env, e: e}
+		run := &closeoutRun{f: f, env: env, e: e, openPRs: openPRs}
 		wake, err := run.step(ctx)
 		release()
 		if err != nil {
+			var rl *supervisorforge.RateLimitError
+			if errors.As(err, &rl) {
+				if rl.RetryAfter > 0 {
+					f.backOff(now.Add(rl.RetryAfter))
+				}
+				if env.Logf != nil {
+					env.Logf("closeout: forge rate limited; backing off for %s", rl.RetryAfter)
+				}
+				break
+			}
 			errs = append(errs, fmt.Errorf("epic %s: %w", e.Epic, err))
 			if env.Logf != nil {
 				env.Logf("closeout: epic %s: %v", e.Epic, err)
@@ -253,9 +288,10 @@ func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 
 // closeoutRun is one epic's step.
 type closeoutRun struct {
-	f   *CloseoutFlow
-	env Env
-	e   CloseoutEpic
+	f       *CloseoutFlow
+	env     Env
+	e       CloseoutEpic
+	openPRs map[string][]supervisorforge.PRSummary
 }
 
 func (r *closeoutRun) key(kind string, extra ...string) string {
@@ -293,14 +329,23 @@ func (r *closeoutRun) step(ctx context.Context) ([]WakeException, error) {
 }
 
 // findPR returns the open PR numbered number, else the one with head ref.
+// Open PRs are listed at most once per repo per tick.
 func (r *closeoutRun) findPR(ctx context.Context, number int, head string) (*supervisorforge.PRSummary, error) {
-	prs, err := r.env.Forge.ListOpenPRs(ctx, r.e.Repo, nil, nil)
-	if err != nil {
-		return nil, err
+	prs, ok := r.openPRs[r.e.Repo]
+	if !ok {
+		var err error
+		prs, err = r.env.Forge.ListOpenPRs(ctx, r.e.Repo, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if r.openPRs != nil {
+			r.openPRs[r.e.Repo] = prs
+		}
 	}
 	for i := range prs {
 		if (number > 0 && prs[i].Number == number) || (number == 0 && prs[i].HeadRef == head) {
-			return &prs[i], nil
+			pr := prs[i]
+			return &pr, nil
 		}
 	}
 	return nil, nil
