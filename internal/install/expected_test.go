@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/payload"
-	"github.com/tehomio/lotan/internal/payload/archive"
 	"github.com/tehomio/lotan/internal/testutil"
 )
 
@@ -211,8 +209,9 @@ func TestExpectedEntriesSupersetOfNonHarnessPayloadSortedNoDuplicates(t *testing
 	}
 }
 
-// A user-only skill's source is payload the user scope installs, with its
-// Gemini plugin wrapper, and the repo scope carries none of it.
+// The shipped user-only skill's source and reference are payload the user
+// scope installs with its private Pi wrapper and Gemini plugin wrapper, and the
+// repo scope carries none of it.
 func TestExpectedEntriesUserOnlySkillIsUserScopeOnly(t *testing.T) {
 	base, err := payload.Entries()
 	if err != nil {
@@ -221,14 +220,8 @@ func TestExpectedEntriesUserOnlySkillIsUserScopeOnly(t *testing.T) {
 	const name = adapters.SessionHandoffSkill
 	src := ".lotan/skills/" + name + ".md"
 	ref := ".lotan/skills/" + name + "/references/template.md"
-	// Drop any real user-only skill entries so the synthetic ones do not duplicate them.
-	es := slices.DeleteFunc(slices.Clone(base), func(e archive.Entry) bool { return adapters.IsUserOnlySkillPath(e.Path) })
-	es = append(es,
-		archive.Entry{Path: src, Content: []byte("---\nname: " + name + "\ndescription: Hands off sessions.\n---\n\n# Handoff\n")},
-		archive.Entry{Path: ref, Content: []byte("# Template\n")},
-	)
 	paths := func(scope Scope) map[string]bool {
-		out, err := expectedEntries(Target{Scope: scope, Root: "/repo"}, es)
+		out, err := expectedEntries(Target{Scope: scope, Root: "/repo"}, base)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +232,7 @@ func TestExpectedEntriesUserOnlySkillIsUserScopeOnly(t *testing.T) {
 		return m
 	}
 	user := paths(ScopeUser)
-	for _, p := range []string{src, ref, adapters.UserGeminiSkillWrapperPath(name)} {
+	for _, p := range []string{src, ref, adapters.UserSkillWrapperPath(name), adapters.UserGeminiSkillWrapperPath(name)} {
 		if !user[p] {
 			t.Errorf("user scope lacks %s", p)
 		}

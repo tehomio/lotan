@@ -99,12 +99,9 @@ func TestRenderSkipsUserOnlySkills(t *testing.T) {
 }
 
 func TestUserOnlySkillWrapperHasNoLintPreamble(t *testing.T) {
-	old := UserScopeSkills
-	UserScopeSkills = slices.Clone(old)
 	if !slices.Contains(UserScopeSkills, SessionHandoffSkill) {
-		UserScopeSkills = append(UserScopeSkills, SessionHandoffSkill)
+		t.Fatalf("UserScopeSkills = %v, want %s published as a private Pi wrapper", UserScopeSkills, SessionHandoffSkill)
 	}
-	t.Cleanup(func() { UserScopeSkills = old })
 	files := routerFixture(s(routerSource))
 	files[".lotan/skills/lotan-session-handoff.md"] = s(userOnlySource)
 	out, err := RenderUserSkills(fixture(files))

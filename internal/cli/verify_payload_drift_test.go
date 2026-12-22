@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 
@@ -83,7 +84,7 @@ func driftExpected(t *testing.T, es []archive.Entry) []archive.Entry {
 	}
 	out := []archive.Entry{}
 	for _, e := range es {
-		if !install.IsHarnessPath(e.Path) {
+		if !install.IsHarnessPath(e.Path) && !adapters.IsUserOnlySkillPath(e.Path) {
 			out = append(out, e)
 		}
 	}
@@ -103,6 +104,8 @@ func driftFixture(t *testing.T) (string, install.Target, []archive.Entry) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// User-only skill sources are user-scope payload; a repo install carries none.
+	es = slices.DeleteFunc(es, func(e archive.Entry) bool { return adapters.IsUserOnlySkillPath(e.Path) })
 	for _, root := range archive.Roots {
 		if filepath.Ext(root) == "" {
 			if err := os.MkdirAll(filepath.Join(repo, root), 0755); err != nil {
