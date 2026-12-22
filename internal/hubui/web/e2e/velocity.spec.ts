@@ -191,6 +191,9 @@ test.describe("velocity", () => {
     await expect(chart).toHaveCount(0);
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "velocity-table");
+    // The click scrolled the page; a full-page capture of a scrolled page draws
+    // the sticky mobile header and the off-screen skip link mid-image.
+    await page.evaluate(() => window.scrollTo(0, 0));
     await snap(page, testInfo, "velocity-table");
 
     // A wider window re-queries; a devops event for this repository refreshes.
