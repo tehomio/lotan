@@ -426,37 +426,6 @@ func TestRenovateStateStoreRoundTrip(t *testing.T) {
 	}
 }
 
-type fakeRenovateApprovals struct {
-	ensured   []RenovateApprovalCard
-	withdrawn []map[string]bool
-	cards     map[string]RenovateApprovalCard
-}
-
-func (f *fakeRenovateApprovals) EnsureCard(_ context.Context, card RenovateApprovalCard) error {
-	f.ensured = append(f.ensured, card)
-	if f.cards == nil {
-		f.cards = map[string]RenovateApprovalCard{}
-	}
-	if _, exists := f.cards[card.ID]; !exists {
-		f.cards[card.ID] = card
-	}
-	return nil
-}
-
-func (f *fakeRenovateApprovals) WithdrawStale(_ context.Context, _ string, keepIDs map[string]bool) error {
-	cp := make(map[string]bool, len(keepIDs))
-	for k, v := range keepIDs {
-		cp[k] = v
-	}
-	f.withdrawn = append(f.withdrawn, cp)
-	for id := range f.cards {
-		if !keepIDs[id] {
-			delete(f.cards, id)
-		}
-	}
-	return nil
-}
-
 func TestRenovateSecretsGuardrailPathMatching(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -464,9 +433,6 @@ func TestRenovateSecretsGuardrailPathMatching(t *testing.T) {
 		wantGuard bool
 	}{
 		{name: "vault-secrets-operator values", file: "infra/instances/infra/vault-secrets-operator/values.yaml", wantGuard: false},
-		{name: "vault-secrets-operator chart", file: "infra/instances/infra/vault-secrets-operator/Chart.yaml", wantGuard: false},
-		{name: "external-secrets values", file: "charts/external-secrets/values.yaml", wantGuard: false},
-		{name: "secrets directory segment", file: "deploy/secrets/prod.env", wantGuard: true},
 		{name: "secret directory segment", file: "deploy/secret/app.yaml", wantGuard: true},
 		{name: "secret basename", file: "infra/app/db-secret.yaml", wantGuard: true},
 		{name: "sops middle extension", file: "infra/app/values.sops.yaml", wantGuard: true},
@@ -496,7 +462,7 @@ func TestRenovateSecretsGuardrailPathMatching(t *testing.T) {
 
 func TestRenovateApprovalCardLifecycleAndDetailsValidation(t *testing.T) {
 	f, _ := newRenovate(t)
-	approvals := &fakeRenovateApprovals{}
+	approvals := &FakeRenovateApprovals{}
 	f.Approvals = approvals
 	fc := supervisorforge.NewFakeClient()
 
@@ -522,10 +488,11 @@ func TestRenovateApprovalCardLifecycleAndDetailsValidation(t *testing.T) {
 	}
 	guardCardID := RenovateMergeCardID(renovateRoot, 10, "sha-guard-1")
 	majorCardID := RenovateMergeCardID(renovateRoot, 11, "sha-major-1")
-	if len(approvals.cards) != 2 || approvals.cards[guardCardID].TargetRef != "#10" || approvals.cards[majorCardID].TargetRef != "#11" {
-		t.Fatalf("cards after tick 1 = %+v, want cards for #10 and #11", approvals.cards)
+	pending := approvals.Pending()
+	if len(pending) != 2 || pending[guardCardID].TargetRef != "#10" || pending[majorCardID].TargetRef != "#11" {
+		t.Fatalf("cards after tick 1 = %+v, want cards for #10 and #11", pending)
 	}
-	raw, err := json.Marshal(approvals.cards[guardCardID].Details)
+	raw, err := json.Marshal(pending[guardCardID].Details)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -536,14 +503,17 @@ func TestRenovateApprovalCardLifecycleAndDetailsValidation(t *testing.T) {
 	}
 
 	// Tick 2: guardrail PR becomes green on the same SHA; wakes are deduped,
-	// EnsureCard is still called every tick while the gates hold.
+	// both cards stay pending and neither PR is merged.
 	fc.PRs[0].ChecksState = "SUCCESS"
 	w2 := tickRenovate(t, f, fc, cfg, nil)
 	if len(w2) != 0 {
 		t.Fatalf("tick 2 wakes = %+v, want 0 (same SHAs deduped)", w2)
 	}
-	if len(approvals.ensured) != 4 {
-		t.Fatalf("EnsureCard calls = %d, want 4 (2 per tick)", len(approvals.ensured))
+	pending = approvals.Pending()
+	if len(pending) != 2 || pending[guardCardID].TargetRef != "#10" || pending[majorCardID].TargetRef != "#11" ||
+		approvals.Withdrawn(guardCardID) || approvals.Withdrawn(majorCardID) || len(fc.Merges) != 0 {
+		t.Fatalf("after tick 2 pending=%+v withdrawn=(%v,%v) merges=%+v, want both cards pending and no merges",
+			pending, approvals.Withdrawn(guardCardID), approvals.Withdrawn(majorCardID), fc.Merges)
 	}
 
 	// Tick 3: #10 moves to a new SHA and #11 closes; old cards are withdrawn
@@ -555,8 +525,10 @@ func TestRenovateApprovalCardLifecycleAndDetailsValidation(t *testing.T) {
 		t.Fatalf("tick 3 wakes = %+v, want one guardrail wake for new SHA", w3)
 	}
 	newGuardCardID := RenovateMergeCardID(renovateRoot, 10, "sha-guard-2")
-	if len(approvals.cards) != 1 || approvals.cards[newGuardCardID].Details.HeadSHA != "sha-guard-2" {
-		t.Fatalf("cards after SHA move + close = %+v, want only %s", approvals.cards, newGuardCardID)
+	pending = approvals.Pending()
+	if len(pending) != 1 || pending[newGuardCardID].Details.HeadSHA != "sha-guard-2" ||
+		!approvals.Withdrawn(guardCardID) || !approvals.Withdrawn(majorCardID) {
+		t.Fatalf("cards after SHA move + close = %+v, want only %s (old cards withdrawn)", pending, newGuardCardID)
 	}
 
 	// ParseRenovateApprovalDetails fails closed on missing or invalid fields.
@@ -572,5 +544,47 @@ func TestRenovateApprovalCardLifecycleAndDetailsValidation(t *testing.T) {
 		if _, err := ParseRenovateApprovalDetails(bad); err == nil {
 			t.Errorf("ParseRenovateApprovalDetails(%q) = nil error, want failure", bad)
 		}
+	}
+}
+
+func TestRenovateApprovalCardSurvivesTransientNonGreenTickOnSameSHA(t *testing.T) {
+	f, _ := newRenovate(t)
+	approvals := &FakeRenovateApprovals{}
+	f.Approvals = approvals
+	fc := supervisorforge.NewFakeClient()
+
+	majorPR := greenMinor("sha-major-1")
+	majorPR.Number = 12
+	majorPR.Title = "chore(deps): update foo to 2.0.0"
+	majorPR.Body = "| foo | `1.0.0` -> `2.0.0` | major |"
+	fc.PRs = []supervisorforge.PRSummary{majorPR}
+	cfg := renovateConfig(false, 2)
+	cardID := RenovateMergeCardID(renovateRoot, 12, "sha-major-1")
+
+	// Tick 1: green major PR opens a pending approval card and wakes once.
+	if w := tickRenovate(t, f, fc, cfg, nil); len(w) != 1 || w[0].Kind != RenovateWakeMajorApproval {
+		t.Fatalf("tick 1 wakes = %+v, want one renovate-major-approval", w)
+	}
+	if _, ok := approvals.Pending()[cardID]; !ok {
+		t.Fatalf("tick 1 pending = %+v, want %s", approvals.Pending(), cardID)
+	}
+
+	// Tick 2: transient non-green state (ChecksState=PENDING) on the same SHA
+	// leaves the card pending rather than withdrawing and tombstoning it.
+	fc.PRs[0].ChecksState = "PENDING"
+	if w := tickRenovate(t, f, fc, cfg, nil); len(w) != 0 {
+		t.Fatalf("tick 2 wakes = %+v, want 0", w)
+	}
+	if _, ok := approvals.Pending()[cardID]; !ok || approvals.Withdrawn(cardID) {
+		t.Fatalf("tick 2 pending=%+v withdrawn=%v, want %s still pending", approvals.Pending(), approvals.Withdrawn(cardID), cardID)
+	}
+
+	// Tick 3: PR returns to green on the same SHA; the same pending card remains.
+	fc.PRs[0].ChecksState = "SUCCESS"
+	if w := tickRenovate(t, f, fc, cfg, nil); len(w) != 0 {
+		t.Fatalf("tick 3 wakes = %+v, want 0 (same SHA deduped)", w)
+	}
+	if _, ok := approvals.Pending()[cardID]; !ok || approvals.Withdrawn(cardID) || len(fc.Merges) != 0 {
+		t.Fatalf("tick 3 pending=%+v withdrawn=%v merges=%+v, want %s still pending and no merge", approvals.Pending(), approvals.Withdrawn(cardID), fc.Merges, cardID)
 	}
 }

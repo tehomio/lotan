@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
@@ -709,6 +711,16 @@ func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *tes
 			HeadSHA: "sha43", Author: "renovate[bot]",
 			ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
 		},
+		{
+			Number: 44, Title: "chore(deps): update baz to 4.0.0", HeadRef: "renovate/baz",
+			HeadSHA: "sha44", Author: "renovate[bot]",
+			ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+		},
+		{
+			Number: 45, Title: "chore(deps): update qux to 5.0.0", HeadRef: "renovate/qux",
+			HeadSHA: "sha45", Author: "renovate[bot]",
+			ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+		},
 	}}
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs})
 
@@ -739,9 +751,23 @@ func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *tes
 		t.Fatalf("merges after ci-pending = %+v, want none", prs.merges())
 	}
 
+	// PR not open -> 404 pr-not-found, card stays pending.
+	putCard("ren-missing", actionRepo, "#99", supervisorflows.RenovateApprovalDetails{
+		Repo: actionRepo, PRNumber: 99, HeadSHA: "sha99", MergeMethod: "squash",
+		Gate: supervisorflows.RenovateWakeGuardrail, Reason: "secrets path",
+	})
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-missing/decide", testToken, `{"decision":"approve"}`); code != http.StatusNotFound || body["error"] != "pr-not-found" {
+		t.Fatalf("approve missing PR = %d %v, want 404 pr-not-found", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-missing"); err != nil || a.Status != hubstore.ApprovalPending {
+		t.Fatalf("card after pr-not-found = %+v, %v; want pending", a, err)
+	}
+
 	// Head moved -> 409 head-moved, card stays pending.
-	prs.open[0].ChecksState = "SUCCESS"
-	prs.open[0].HeadSHA = "sha42-new"
+	prs.updatePR(42, func(pr *supervisorforge.PRSummary) {
+		pr.ChecksState = "SUCCESS"
+		pr.HeadSHA = "sha42-new"
+	})
 	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-42/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "head-moved" {
 		t.Fatalf("approve after head moved = %d %v, want 409 head-moved", code, body)
 	}
@@ -750,7 +776,9 @@ func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *tes
 	}
 
 	// Release hold active -> 409 release-train-blocked, card stays pending.
-	prs.open[0].HeadSHA = "sha42"
+	prs.updatePR(42, func(pr *supervisorforge.PRSummary) {
+		pr.HeadSHA = "sha42"
+	})
 	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":true,"reason":"freeze"}`); code != http.StatusOK {
 		t.Fatalf("set releaseHold = %d, want 200", code)
 	}
@@ -809,13 +837,41 @@ func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *tes
 		t.Fatalf("merges after reject = %+v, want still 1", prs.merges())
 	}
 
-	// Audit rows record both approval.decide and pr.merge (denied retries + ok merge).
+	// MergePR failure after ResolveApproval: generic forge error -> 502 forge-error,
+	// ErrMergeBlocked -> 409 release-train-blocked; card stays approved in both cases.
+	putCard("ren-44", actionRepo, "#44", supervisorflows.RenovateApprovalDetails{
+		Repo: actionRepo, PRNumber: 44, HeadSHA: "sha44", MergeMethod: "squash",
+		Gate: supervisorflows.RenovateWakeMajorApproval, Reason: "major",
+	})
+	prs.setMergeErr(errors.New("github 500"))
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-44/decide", testToken, `{"decision":"approve"}`); code != http.StatusBadGateway || body["error"] != "forge-error" {
+		t.Fatalf("approve with forge MergePR error = %d %v, want 502 forge-error", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-44"); err != nil || a.Status != hubstore.ApprovalApproved {
+		t.Fatalf("card after forge MergePR error = %+v, %v; want approved", a, err)
+	}
+
+	putCard("ren-45", actionRepo, "#45", supervisorflows.RenovateApprovalDetails{
+		Repo: actionRepo, PRNumber: 45, HeadSHA: "sha45", MergeMethod: "squash",
+		Gate: supervisorflows.RenovateWakeMajorApproval, Reason: "major",
+	})
+	prs.setMergeErr(fmt.Errorf("%w: blocked by branch protection", hubcloseout.ErrMergeBlocked))
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/ren-45/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "release-train-blocked" {
+		t.Fatalf("approve with ErrMergeBlocked = %d %v, want 409 release-train-blocked", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "ren-45"); err != nil || a.Status != hubstore.ApprovalApproved {
+		t.Fatalf("card after ErrMergeBlocked = %+v, %v; want approved", a, err)
+	}
+	prs.setMergeErr(nil)
+
+	// Audit rows record both approval.decide and pr.merge (denied retries, ok merge, failed forge merge).
 	decideRows := auditRows(t, base, testToken, "action=approval.decide")
 	if !hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, "ren-42") || !hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, "ren-43") {
 		t.Fatalf("approval.decide audit = %v, want ok rows for ren-42 and ren-43", decideRows)
 	}
 	mergeRows := auditRows(t, base, testToken, "action=pr.merge")
-	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#42") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#42") {
-		t.Fatalf("pr.merge audit = %v, want denied and ok rows for #42", mergeRows)
+	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#42") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#42") ||
+		!hasAudit(mergeRows, "pr.merge", "failed", RoleAdmin, "#44") || !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#45") {
+		t.Fatalf("pr.merge audit = %v, want denied+ok for #42, failed for #44, denied for #45", mergeRows)
 	}
 }

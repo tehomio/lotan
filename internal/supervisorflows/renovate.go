@@ -357,6 +357,7 @@ func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string,
 	keepCards := make(map[string]bool)
 	for _, pr := range prs {
 		if pr.Draft || hasLabel(pr.Labels, "needs-human") {
+			keepCards[RenovateMergeCardID(env.RepoRoot, pr.Number, pr.HeadSHA)] = true
 			continue
 		}
 		key := strconv.Itoa(pr.Number)
@@ -366,17 +367,15 @@ func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string,
 			repo.PRs[key] = ps
 		}
 		ps.HeadSHA = pr.HeadSHA
-		w, cardID, err := r.handlePR(ctx, env, clientID, pr, ps)
+		w, err := r.handlePR(ctx, env, clientID, pr, ps)
 		if err != nil {
 			logf(env, "renovate: PR #%d: %v", pr.Number, err)
-			keepCards[RenovateMergeCardID(env.RepoRoot, pr.Number, pr.HeadSHA)] = true
-		}
-		if cardID != "" {
-			keepCards[cardID] = true
 		}
 		wakes = append(wakes, w...)
 		if ps.merged {
 			delete(repo.PRs, key)
+		} else {
+			keepCards[RenovateMergeCardID(env.RepoRoot, pr.Number, pr.HeadSHA)] = true
 		}
 	}
 	if r.Approvals != nil {
@@ -389,57 +388,54 @@ func (r *RenovateFlow) tickTarget(ctx context.Context, env Env, clientID string,
 
 // handlePR runs one pull request through the rules in order: guardrails,
 // rebase, red checks, then green. Each step returns after acting, so a PR
-// does one thing per tick. The returned string is the approval card ID kept
-// active for this PR, if any.
-func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, string, error) {
+// does one thing per tick.
+func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, pr supervisorforge.PRSummary, ps *renovatePRState) ([]WakeException, error) {
 	sha := pr.HeadSHA
 	files, err := env.Forge.PRFiles(ctx, env.RepoRoot, pr.Number)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if reason, facts := guardrailHit(pr, files, env.Guardrails); reason != "" {
-		cardID := r.ensureApprovalCard(ctx, env, pr, RenovateWakeGuardrail, reason, facts)
+		r.ensureApprovalCard(ctx, env, pr, RenovateWakeGuardrail, reason, facts)
 		if ps.NotifiedGuardrailSHA == sha {
-			return nil, cardID, nil
+			return nil, nil
 		}
 		ps.NotifiedGuardrailSHA = sha
 		return []WakeException{renovateWake(env, pr, RenovateWakeGuardrail, WakeEscalate,
 			"Renovate PR touches a never-unattended area ("+reason+"); not merging or auto-draining",
-			mergeFacts(facts, map[string]any{"reason": reason}))}, cardID, nil
+			mergeFacts(facts, map[string]any{"reason": reason}))}, nil
 	}
 
 	if pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "BEHIND" {
-		w, err := r.handleConflict(ctx, env, pr, ps)
-		return w, "", err
+		return r.handleConflict(ctx, env, pr, ps)
 	}
 
 	major, why := classifyMajor(pr)
 	if pr.ChecksState == "FAILURE" {
-		w, err := r.handleRed(ctx, env, clientID, pr, ps)
-		return w, "", err
+		return r.handleRed(ctx, env, clientID, pr, ps)
 	}
 	green := pr.Mergeable == "MERGEABLE" && pr.MergeStateStatus == "CLEAN" &&
 		(pr.ChecksState == "SUCCESS" || pr.ChecksState == "")
 	if !green {
-		return nil, "", nil
+		return nil, nil
 	}
 	if major && !env.Config.Renovate.AutoMergeMajors {
-		cardID := r.ensureApprovalCard(ctx, env, pr, RenovateWakeMajorApproval, why, nil)
+		r.ensureApprovalCard(ctx, env, pr, RenovateWakeMajorApproval, why, nil)
 		if ps.NotifiedMajorSHA == sha {
-			return nil, cardID, nil
+			return nil, nil
 		}
 		ps.NotifiedMajorSHA = sha
 		return []WakeException{renovateWake(env, pr, RenovateWakeMajorApproval, WakeApproval,
 			fmt.Sprintf("Green major Renovate PR #%d awaits your merge approval", pr.Number),
-			map[string]any{"major_reason": why})}, cardID, nil
+			map[string]any{"major_reason": why})}, nil
 	}
 	method := renovateMergeMethod(env.Config.Renovate)
 	if err := env.Forge.MergePR(ctx, env.RepoRoot, pr.Number, sha, method); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	ps.merged = true
 	logf(env, "renovate: merged PR #%d at %s (%s)", pr.Number, sha, method)
-	return nil, "", nil
+	return nil, nil
 }
 
 func renovateMergeMethod(cfg config.SupervisorRenovate) supervisorforge.MergeMethod {
@@ -450,9 +446,9 @@ func renovateMergeMethod(cfg config.SupervisorRenovate) supervisorforge.MergeMet
 	return method
 }
 
-func (r *RenovateFlow) ensureApprovalCard(ctx context.Context, env Env, pr supervisorforge.PRSummary, gate, reason string, facts map[string]any) string {
+func (r *RenovateFlow) ensureApprovalCard(ctx context.Context, env Env, pr supervisorforge.PRSummary, gate, reason string, facts map[string]any) {
 	if r.Approvals == nil {
-		return ""
+		return
 	}
 	id := RenovateMergeCardID(env.RepoRoot, pr.Number, pr.HeadSHA)
 	var summary string
@@ -487,7 +483,6 @@ func (r *RenovateFlow) ensureApprovalCard(ctx context.Context, env Env, pr super
 	if err := r.Approvals.EnsureCard(ctx, card); err != nil {
 		logf(env, "renovate: PR #%d: ensuring approval card %s: %v", pr.Number, id, err)
 	}
-	return id
 }
 
 // handleConflict ticks the rebase checkbox once per head SHA. A conflicting
