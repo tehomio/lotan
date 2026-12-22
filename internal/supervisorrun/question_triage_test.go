@@ -229,8 +229,7 @@ func TestHeadlessPushedQuestionTriagesEscalatesAndAutoResolves(t *testing.T) {
 }
 
 func TestHeadlessQuestionTriageExtendsOnceThenFailsOpen(t *testing.T) {
-	g := newTriageRig(t)
-	g.src.set(nil, qt)
+	g := newTriageRig(t, qt)
 	g.prompt() // bootstrap; the startup pass already queued the triage wake
 	g.settle()
 	g.prompt()
@@ -257,8 +256,7 @@ func TestHeadlessQuestionTriageExtendsOnceThenFailsOpen(t *testing.T) {
 }
 
 func TestQuestionInTriageFailsOpenWhenTheHarnessExits(t *testing.T) {
-	g := newTriageRig(t)
-	g.src.set(nil, qt)
+	g := newTriageRig(t, qt)
 	g.prompt() // bootstrap; the startup pass already queued the triage wake
 	g.settle()
 	g.prompt() // the triage wake reaches the session that is about to die

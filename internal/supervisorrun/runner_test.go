@@ -1174,9 +1174,12 @@ type triageRig struct {
 	src *fakeQuestions
 }
 
-func newTriageRig(t *testing.T) *triageRig {
+// newTriageRig seeds the question source with seed before the runner
+// starts, so its startup reconcile pass deterministically sees them.
+func newTriageRig(t *testing.T, seed ...PendingQuestion) *triageRig {
 	t.Helper()
 	src := &fakeQuestions{}
+	src.set(nil, seed...)
 	g := &triageRig{src: src}
 	g.rig = newRig(t, func(c *RunnerConfig) { c.Prompts = PromptConfig{Questions: src} })
 	return g
