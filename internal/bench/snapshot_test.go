@@ -2,6 +2,7 @@ package bench_test
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -101,5 +102,64 @@ func TestReadSnapshotRefusesMalformedInput(t *testing.T) {
 		if _, err := bench.ReadSnapshot(strings.NewReader(in)); err == nil {
 			t.Errorf("%s: ReadSnapshot accepted it", name)
 		}
+	}
+}
+
+func TestSnapshotCarriesTheAdditiveFieldsDeterministically(t *testing.T) {
+	snap := fakeSnapshot(t)
+	if snap.HarnessVersion != "1.2.3" {
+		t.Errorf("HarnessVersion = %q", snap.HarnessVersion)
+	}
+	var bare, full bench.SnapshotArm
+	for _, a := range snap.Arms {
+		if a.Arm == "bare" {
+			bare = a
+		} else {
+			full = a
+		}
+	}
+	if full.MedianTokens == nil || *full.MedianTokens != 150 || full.MedianUSD == nil || *full.MedianUSD != 0.02 ||
+		full.CostPerPassUSD == nil || full.EfficiencyPassRate == nil || full.CacheKnown == nil || !*full.CacheKnown {
+		t.Errorf("full-baseline additive fields = %+v", full)
+	}
+	if bare.MedianUSD != nil || bare.CostPerPassUSD != nil || bare.MedianTokens == nil {
+		t.Errorf("an unpriced arm has token medians only: %+v", bare)
+	}
+	// t2/full-baseline's per-task cell medians.
+	cell := snap.Tasks[1].Arms[1]
+	if cell.MedianTokens == nil || *cell.MedianTokens != 160 || cell.MedianUSD == nil || *cell.MedianUSD != 0.03 {
+		t.Errorf("task cell = %+v", cell)
+	}
+	first := writeSnapshot(t, snap)
+	read, err := bench.ReadSnapshot(bytes.NewReader(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, writeSnapshot(t, read)) {
+		t.Error("read→write changed the bytes")
+	}
+	if strings.Contains(string(first), secretError) || strings.Contains(string(first), `"error"`) {
+		t.Errorf("snapshot leaks a trial error:\n%s", first)
+	}
+
+	run := fakeRun("run-1", time.Now())
+	run.HarnessVersion = secretPath
+	if _, err := bench.NewSnapshot(run, "baseline-1"); err == nil {
+		t.Error("NewSnapshot accepted a harness version that looks like a local path")
+	}
+}
+
+func TestReadSnapshotAcceptsTheCommittedGoldenBaselineUnchanged(t *testing.T) {
+	f, err := os.Open("../../.agents/benchmarks/golden/snapshots/baseline-2026-12.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	s, err := bench.ReadSnapshot(f)
+	if err != nil {
+		t.Fatalf("golden baseline no longer reads: %v", err)
+	}
+	if s.HarnessVersion != "" || s.Arms[0].MedianUSD != nil || s.Arms[0].CacheKnown != nil {
+		t.Errorf("legacy snapshot grew fields: %+v", s.Arms[0])
 	}
 }

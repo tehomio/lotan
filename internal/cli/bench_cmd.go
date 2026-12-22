@@ -351,6 +351,7 @@ type benchGuardrails struct {
 	MaxTokenTaxPct   float64 `json:"max_token_tax_pct"`
 	MinCacheHitRatio float64 `json:"min_cache_hit_ratio"`
 	MinPassPowKDelta float64 `json:"min_pass_pow_k_delta"`
+	MaxSignTestP     float64 `json:"max_sign_test_p"`
 }
 
 type benchPlanDoc struct {

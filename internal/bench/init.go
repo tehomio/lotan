@@ -35,6 +35,7 @@ max_usd_delta_pct = 25.0
 max_token_tax_pct = 30.0
 min_cache_hit_ratio = 0.25
 min_pass_pow_k_delta = 0.0
+max_sign_test_p = 0.10
 `
 
 const starterTaskTOML = `id = "` + starterTaskID + `"
@@ -51,7 +52,6 @@ dir = "fixtures/` + starterTaskID + `"
 contains = ["magenta"]
 
 [expect.process]
-tool_called = ["read"]
 max_turns = 10
 `
 

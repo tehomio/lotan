@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -105,37 +106,245 @@ func arm(name string, pass, passPowK, tokens, usd, cache float64) bench.ArmSumma
 		MeanTokens: tokens, MeanUSD: usd, USDKnown: true, MeanCacheHitRatio: cache}
 }
 
-func TestDecideBenchVerdictPrecedence(t *testing.T) {
+const (
+	sig    = 0.02 // a significant paired sign test under the default max_sign_test_p of 0.10
+	nonSig = 0.50
+)
+
+// TestDecideBenchPrecedenceTable has one row per verdict rule (1-11), run in
+// candidate and ablation mode; the two modes differ only where a cost
+// guardrail would apply.
+func TestDecideBenchPrecedenceTable(t *testing.T) {
 	g := bench.DefaultGuardrails()
 	base := arm("full-baseline", 0.6, 0.3, 1000, 0.010, 0.5)
 	cases := []struct {
 		name       string
 		head       bench.ArmSummary
 		incomplete int
-		want       string
+		p          float64
+		candidate  string // verdict in candidate mode
+		ablation   string // verdict in ablation mode
 		reason     string
 	}{
-		{"incomplete beats a clear win", arm("candidate", 0.9, 0.6, 1000, 0.010, 0.5), 1, evalcore.VerdictRunMore, "incomplete"},
-		{"negative lift", arm("candidate", 0.5, 0.3, 900, 0.009, 0.5), 0, evalcore.VerdictReject, "negative pass-rate lift"},
-		{"pass^k regression", arm("candidate", 0.7, 0.2, 1000, 0.010, 0.5), 0, evalcore.VerdictReject, "pass^k delta"},
-		{"zero lift token tax", arm("candidate", 0.6, 0.3, 1100, 0.010, 0.5), 0, evalcore.VerdictReject, "zero pass-rate lift"},
-		{"lift over usd guardrail", arm("candidate", 0.8, 0.4, 1100, 0.013, 0.5), 0, evalcore.VerdictRevise, "max_usd_delta_pct"},
-		{"lift over token guardrail", arm("candidate", 0.8, 0.4, 1400, 0.011, 0.5), 0, evalcore.VerdictRevise, "max_token_tax_pct"},
-		{"lift under cache floor", arm("candidate", 0.8, 0.4, 1000, 0.010, 0.1), 0, evalcore.VerdictRevise, "min_cache_hit_ratio"},
-		{"lift within guardrails", arm("candidate", 0.8, 0.4, 1200, 0.012, 0.5), 0, evalcore.VerdictKeep, "within every guardrail"},
-		{"equal pass, cheaper", arm("candidate", 0.6, 0.3, 800, 0.008, 0.5), 0, evalcore.VerdictKeep, "Pareto improvement"},
-		{"no difference", arm("candidate", 0.6, 0.3, 1000, 0.010, 0.5), 0, evalcore.VerdictRunMore, "no difference"},
+		{"1 incomplete beats a clear win", arm("h", 0.9, 0.6, 1000, 0.010, 0.5), 1, sig, "run-more", "run-more", "incomplete"},
+		{"2 pass^k regression beats a lift", arm("h", 0.7, 0.2, 1000, 0.010, 0.5), 0, sig, "reject", "reject", "pass^k delta"},
+		{"3 significant negative lift", arm("h", 0.5, 0.3, 900, 0.009, 0.5), 0, sig, "reject", "reject", "negative pass-rate lift"},
+		{"4 insignificant negative lift with a cache breach", arm("h", 0.5, 0.3, 900, 0.009, 0.1), 0, nonSig, "reject", "reject", "min_cache_hit_ratio"},
+		{"5 insignificant negative lift", arm("h", 0.5, 0.3, 900, 0.009, 0.5), 0, nonSig, "run-more", "run-more", "max_sign_test_p"},
+		{"6 zero lift with a usd tax", arm("h", 0.6, 0.3, 1100, 0.011, 0.5), 0, sig, "reject", "run-more", "zero pass-rate lift"},
+		{"6 zero lift under the cache floor", arm("h", 0.6, 0.3, 1000, 0.010, 0.1), 0, sig, "reject", "reject", "zero pass-rate lift"},
+		{"7 lift breaching usd, even when insignificant", arm("h", 0.8, 0.4, 1100, 0.013, 0.5), 0, nonSig, "revise", "run-more", "max_usd_delta_pct"},
+		{"7 lift under the cache floor", arm("h", 0.8, 0.4, 1000, 0.010, 0.1), 0, sig, "revise", "revise", "min_cache_hit_ratio"},
+		{"8 insignificant lift", arm("h", 0.8, 0.4, 1000, 0.010, 0.5), 0, nonSig, "run-more", "run-more", "max_sign_test_p"},
+		{"9 significant lift within guardrails", arm("h", 0.8, 0.4, 1200, 0.012, 0.5), 0, sig, "keep", "keep", "within every guardrail"},
+		{"10 equal pass, cheaper", arm("h", 0.6, 0.3, 800, 0.008, 0.5), 0, sig, "keep", "keep", "Pareto improvement"},
+		{"11 no difference", arm("h", 0.6, 0.3, 1000, 0.010, 0.5), 0, sig, "run-more", "run-more", "no difference"},
 	}
 	for _, c := range cases {
-		v := bench.DecideBench(bench.BenchInput{Incomplete: c.incomplete, Base: base, Head: c.head, HeadCacheKnown: true, Guardrails: g})
-		if v.Verdict != c.want || !strings.Contains(v.Reason, c.reason) {
-			t.Errorf("%s: %s (%s); want %s containing %q", c.name, v.Verdict, v.Reason, c.want, c.reason)
+		for mode, want := range map[string]string{bench.CompareModeCandidate: c.candidate, bench.CompareModeAblation: c.ablation} {
+			v := bench.DecideBench(bench.BenchInput{Incomplete: c.incomplete, Base: base, Head: c.head, HeadCacheKnown: true,
+				Guardrails: g, Mode: mode, SignTestP: c.p, SignTestKnown: true})
+			if v.Verdict != want {
+				t.Errorf("%s (%s): %s (%s); want %s", c.name, mode, v.Verdict, v.Reason, want)
+			}
+			if want == c.candidate && mode == bench.CompareModeCandidate && !strings.Contains(v.Reason, c.reason) {
+				t.Errorf("%s (%s): reason %q lacks %q", c.name, mode, v.Reason, c.reason)
+			}
 		}
 	}
 	// Without cache telemetry the cache floor cannot breach.
-	v := bench.DecideBench(bench.BenchInput{Base: base, Head: arm("candidate", 0.8, 0.4, 1000, 0.010, 0), Guardrails: g})
+	v := bench.DecideBench(bench.BenchInput{Base: base, Head: arm("h", 0.8, 0.4, 1000, 0.010, 0), Guardrails: g})
 	if v.Verdict != evalcore.VerdictKeep {
 		t.Errorf("no cache telemetry: %s (%s), want keep", v.Verdict, v.Reason)
+	}
+}
+
+func TestDecideBenchCostBasis(t *testing.T) {
+	g := bench.DefaultGuardrails()
+	base := arm("full-baseline", 0.6, 0.3, 1000, 0.010, 0.5)
+	in := func(head bench.ArmSummary, mode string) bench.BenchVerdict {
+		return bench.DecideBench(bench.BenchInput{Base: base, Head: head, HeadCacheKnown: true, Guardrails: g, Mode: mode,
+			SignTestP: sig, SignTestKnown: true})
+	}
+	// Priced: USD gates, so a +100% token tax under the USD limit is no breach.
+	v := in(arm("h", 0.8, 0.4, 2000, 0.012, 0.5), bench.CompareModeCandidate)
+	if v.Verdict != evalcore.VerdictKeep || len(v.Breaches) != 0 || v.TokenTaxPct == nil || *v.TokenTaxPct < 99 {
+		t.Errorf("priced token tax: %+v, want keep with the tax reported but not enforced", v)
+	}
+	// Unpriced: tokens gate.
+	unpriced := arm("h", 0.8, 0.4, 1400, 0.010, 0.5)
+	unpriced.USDKnown = false
+	if v := in(unpriced, bench.CompareModeCandidate); v.Verdict != evalcore.VerdictRevise || !strings.Contains(v.Reason, "max_token_tax_pct") {
+		t.Errorf("unpriced token tax: %s (%s), want revise", v.Verdict, v.Reason)
+	}
+	// Ablation reports the deltas without a cost breach.
+	v = in(arm("h", 0.8, 0.4, 2000, 0.020, 0.5), bench.CompareModeAblation)
+	if v.Verdict != evalcore.VerdictKeep || len(v.Breaches) != 0 || v.USDDeltaPct == nil || *v.USDDeltaPct < 99 || v.TokenTaxPct == nil {
+		t.Errorf("ablation: %+v, want keep with both deltas reported", v)
+	}
+	// Per-task medians override the means when both arms have them.
+	b, h := base, arm("h", 0.8, 0.4, 3000, 0.030, 0.5) // outlier-inflated means
+	b.MedianKnown, b.MedianTokens, b.MedianUSD = true, 1000, 0.010
+	h.MedianKnown, h.MedianTokens, h.MedianUSD = true, 1100, 0.011
+	v = bench.DecideBench(bench.BenchInput{Base: b, Head: h, HeadCacheKnown: true, Guardrails: g, SignTestP: sig, SignTestKnown: true})
+	if v.Verdict != evalcore.VerdictKeep || v.USDDeltaPct == nil || *v.USDDeltaPct > 11 {
+		t.Errorf("median basis: %+v, want keep on the median cost", v)
+	}
+}
+
+func TestDecideBenchSignificanceGate(t *testing.T) {
+	g := bench.DefaultGuardrails()
+	base := arm("full-baseline", 0.6, 0.3, 1000, 0.010, 0.5)
+	head := arm("h", 0.8, 0.4, 1000, 0.010, 0.5)
+	decide := func(g bench.Guardrails, p float64) string {
+		return bench.DecideBench(bench.BenchInput{Base: base, Head: head, HeadCacheKnown: true, Guardrails: g, SignTestP: p, SignTestKnown: true}).Verdict
+	}
+	if got := decide(g, 0.30); got != evalcore.VerdictRunMore {
+		t.Errorf("p 0.30 over max 0.10: %s, want run-more", got)
+	}
+	g.MaxSignTestP = 1
+	if got := decide(g, 0.99); got != evalcore.VerdictKeep {
+		t.Errorf("max_sign_test_p 1.0 must disable the gate: %s", got)
+	}
+}
+
+func TestCompareArmsFlagsAZeroCacheRatioWithTelemetry(t *testing.T) {
+	var trials []bench.TrialRecord
+	for i := range 3 {
+		trials = append(trials,
+			bench.TrialRecord{TrialID: "b" + string(rune('0'+i)), TaskID: "t", Arm: "full-baseline", BlockIdx: i, Status: "ok",
+				InputTokens: 100, CacheHitRatio: 0.5, TotalTokens: 100, Passed: false},
+			bench.TrialRecord{TrialID: "h" + string(rune('0'+i)), TaskID: "t", Arm: "candidate", BlockIdx: i, Status: "ok",
+				InputTokens: 100, CacheHitRatio: 0, TotalTokens: 100, Passed: true})
+	}
+	arms := bench.Summarize(trials, []string{"full-baseline", "candidate"}, 3)
+	c, err := bench.CompareArms(trials, arms, "full-baseline", "candidate", bench.DefaultGuardrails())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Verdict != evalcore.VerdictRevise || !strings.Contains(c.Reason, "min_cache_hit_ratio") {
+		t.Errorf("true 0.0 cache ratio with telemetry: %s (%s), want revise on the cache floor", c.Verdict, c.Reason)
+	}
+}
+
+func TestSummarizeComputesPerTaskMediansAndCostPerPass(t *testing.T) {
+	trial := func(task string, i int, tokens int64, usd float64, pass, eff bool) bench.TrialRecord {
+		return bench.TrialRecord{TrialID: task + string(rune('a'+i)), TaskID: task, Arm: "a", Status: "ok", Passed: pass,
+			EfficiencyPassed: eff, TotalTokens: tokens, USDCost: fakeUSD(usd)}
+	}
+	trials := []bench.TrialRecord{
+		// t1: odd count with an outlier; the median ignores it, the mean does not.
+		trial("t1", 0, 100, 0.01, true, true), trial("t1", 1, 110, 0.02, true, true), trial("t1", 2, 10_000, 1.00, true, false),
+		// t2: even count, the median is the mean of the middle two.
+		trial("t2", 0, 200, 0.10, false, true), trial("t2", 1, 400, 0.30, true, true),
+		{TrialID: "bad", TaskID: "t2", Arm: "a", Status: "invalid", TotalTokens: 99999},
+	}
+	s := bench.Summarize(trials, []string{"a"}, 3)[0]
+	if !s.MedianKnown || s.MedianTokens != (110.0+300.0)/2 || !s.USDKnown {
+		t.Fatalf("medians = %+v", s)
+	}
+	if want := (0.02 + 0.20) / 2; math.Abs(s.MedianUSD-want) > 1e-9 {
+		t.Errorf("MedianUSD = %v, want %v", s.MedianUSD, want)
+	}
+	if s.MeanUSD < 0.2 || s.MedianUSD > 0.12 {
+		t.Errorf("an outlier must move MeanUSD (%v) but barely MedianUSD (%v)", s.MeanUSD, s.MedianUSD)
+	}
+	if !s.CostPerPassKnown || math.Abs(s.CostPerPassUSD-s.MedianUSD/s.PassRate) > 1e-9 {
+		t.Errorf("CostPerPassUSD = %v (known %v), want MedianUSD/PassRate", s.CostPerPassUSD, s.CostPerPassKnown)
+	}
+	if !s.EfficiencyKnown || s.EfficiencyPassRate != 4.0/5.0 {
+		t.Errorf("EfficiencyPassRate = %v, want 0.8 from EfficiencyPassed", s.EfficiencyPassRate)
+	}
+
+	// No passes, or an unpriced arm, leaves cost per pass unknown.
+	for i := range trials {
+		trials[i].Passed = false
+	}
+	if s := bench.Summarize(trials, []string{"a"}, 3)[0]; s.CostPerPassKnown || s.CostPerPassUSD != 0 {
+		t.Errorf("no passes: cost per pass %v known=%v", s.CostPerPassUSD, s.CostPerPassKnown)
+	}
+	trials[0].Passed, trials[0].USDCost = true, nil
+	if s := bench.Summarize(trials, []string{"a"}, 3)[0]; s.CostPerPassKnown || s.USDKnown || s.MedianUSD != 0 || !s.MedianKnown {
+		t.Errorf("unpriced arm: %+v, want token medians only", s)
+	}
+}
+
+func TestSummarizeCacheKnownCountsCacheWriteOnlyTelemetry(t *testing.T) {
+	w := bench.TrialRecord{TrialID: "w", TaskID: "t", Arm: "a", Status: "ok", CacheWriteTokens: 500}
+	if s := bench.Summarize([]bench.TrialRecord{w}, []string{"a"}, 1)[0]; !s.CacheKnown {
+		t.Error("cache-write-only telemetry must count as cache telemetry")
+	}
+	w.CacheWriteTokens = 0
+	if s := bench.Summarize([]bench.TrialRecord{w}, []string{"a"}, 1)[0]; s.CacheKnown {
+		t.Error("no usage at all is not cache telemetry")
+	}
+}
+
+func TestMarkParetoPrefersMedianCost(t *testing.T) {
+	// By mean USD "spiky" costs more than "steady"; by median it is cheaper.
+	steady := arm("steady", 0.5, 0, 100, 0.02, 0)
+	spiky := arm("spiky", 0.5, 0, 100, 0.05, 0)
+	steady.MedianKnown, steady.MedianUSD = true, 0.02
+	spiky.MedianKnown, spiky.MedianUSD = true, 0.01
+	arms := []bench.ArmSummary{steady, spiky}
+	bench.MarkPareto(arms)
+	if got := bench.ParetoArms(arms); !slices.Equal(got, []string{"spiky"}) {
+		t.Errorf("median frontier = %v, want [spiky]", got)
+	}
+}
+
+func TestCompareWithOptionsHandlesDatasetVersionMismatch(t *testing.T) {
+	base := snapshotOf(t, "base", map[string]float64{"t1/full-baseline": 1, "t1/bare": 1})
+	head := snapshotOf(t, "head", map[string]float64{"t1/full-baseline": 1, "t1/bare": 1})
+	head.DatasetVersion = "2"
+	g := bench.DefaultGuardrails()
+	_, err := bench.CompareWithOptions(base, head, bench.CompareOptions{Guardrails: g})
+	if !errors.Is(err, evalcore.ErrRefused) || !strings.Contains(err.Error(), `"1"`) || !strings.Contains(err.Error(), `"2"`) {
+		t.Fatalf("version mismatch = %v, want a refusal naming both versions", err)
+	}
+	if _, err := bench.Compare(base, head, g); !errors.Is(err, evalcore.ErrRefused) {
+		t.Errorf("Compare must keep refusing a mismatch: %v", err)
+	}
+	c, err := bench.CompareWithOptions(base, head, bench.CompareOptions{Guardrails: g, AllowVersionMismatch: true})
+	if err != nil || c.Warning == "" || c.BaseDatasetVersion != "1" || c.HeadDatasetVersion != "2" {
+		t.Fatalf("allowed mismatch: %+v, %v", c, err)
+	}
+	var out bytes.Buffer
+	if err := bench.WriteCompare(&out, c, bench.FormatTable); err != nil || !strings.Contains(out.String(), "warning:") {
+		t.Errorf("table lacks the warning line: %v\n%s", err, out.String())
+	}
+}
+
+func TestCompareUsesCacheKnownFromTheSnapshot(t *testing.T) {
+	snap := func(id string, pass, cache float64, known bool) bench.Snapshot {
+		usd, tok := 0.01, 1000.0
+		return bench.Snapshot{SnapshotID: id, DatasetID: "d", DatasetVersion: "1", Arms: []bench.SnapshotArm{{
+			Arm: "full-baseline", Trials: 10, Valid: 10, Passed: int(pass * 10), PassRate: pass, PassPowK: pass, MeanTokens: tok,
+			MeanUSD: &usd, MeanCacheHitRatio: cache, CacheKnown: &known}}}
+	}
+	head := snap("head", 0.8, 0, true)
+	c, err := bench.Compare(snap("base", 0.6, 0.5, true), head, bench.DefaultGuardrails())
+	if err != nil || c.Verdict != evalcore.VerdictRevise || !strings.Contains(c.Reason, "min_cache_hit_ratio") {
+		t.Errorf("cache_known with a 0.0 ratio: %+v, %v; want revise on the cache floor", c.BenchVerdict, err)
+	}
+	head = snap("head", 0.8, 0, false)
+	if c, err = bench.Compare(snap("base", 0.6, 0.5, true), head, bench.DefaultGuardrails()); err != nil || c.Verdict == evalcore.VerdictRevise {
+		t.Errorf("cache_known=false must skip the floor: %+v, %v", c.BenchVerdict, err)
+	}
+}
+
+func TestCostFromUsageFallsBackToHarnessReportedCost(t *testing.T) {
+	prices, err := pricing.ParsePrices([]byte("version = \"test\"\ncurrency = \"USD\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := bench.CostFromUsage(prices, "p", "unpriced", evalcore.Usage{Input: 10, CostUSD: 0.42}); !ok || c != 0.42 {
+		t.Errorf("fallback = %v, %v; want 0.42", c, ok)
+	}
+	for _, usd := range []float64{0, math.NaN(), math.Inf(1)} {
+		if c, ok := bench.CostFromUsage(prices, "p", "unpriced", evalcore.Usage{Input: 10, CostUSD: usd}); ok || c != 0 {
+			t.Errorf("CostUSD %v: got %v, %v; want unknown", usd, c, ok)
+		}
 	}
 }
 
