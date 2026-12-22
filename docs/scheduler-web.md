@@ -780,7 +780,9 @@ state in `hub_release_prs` (migration v6):
 - **Branch sync & durable CI nudge:** a `BEHIND` Release Please PR receives a
   bounded `UpdateBranch` call per `(head, base)` pair (audited as
   `release_pr.sync`; conflicts emit `release-pr-conflict`). A PR with no CI
-  signal (`ciState == "unknown"`, when `allow_no_checks = false`) waits
+  signal (`ciState == "unknown"`, when `allow_no_checks = false`), or whose
+  workflow runs GitHub only holds for approval (`action_required`, usual on a
+  bot's PR; also reported as `unknown`), waits
   `nudge_after` and receives at most one close-and-reopen nudge per head SHA
   (`nudge_sha` persisted before calling GitHub so restarts never repeat it,
   audited as `release_pr.nudge`).
