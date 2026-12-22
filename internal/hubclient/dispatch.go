@@ -95,6 +95,18 @@ func (s *session) handle(ctx context.Context, req *hubpb.Request) *hubpb.Reply {
 		}
 		res, err := o.Actions.PaneDigest(ctx, k.PaneDigest.GetRunIds())
 		return result(err, &hubpb.Reply{Result: &hubpb.Reply_PaneDigest{PaneDigest: res}})
+	case *hubpb.Request_PaneTail:
+		if o.Actions == nil {
+			return errorReply(errNoActions)
+		}
+		res, err := o.Actions.PaneTail(ctx, k.PaneTail.GetRunId(), int(k.PaneTail.GetLines()))
+		return result(err, &hubpb.Reply{Result: &hubpb.Reply_PaneTail{PaneTail: res}})
+	case *hubpb.Request_RunEvents:
+		if o.Actions == nil {
+			return errorReply(errNoActions)
+		}
+		res, err := o.Actions.RunEvents(k.RunEvents.GetRunId(), int(k.RunEvents.GetLimit()))
+		return result(err, &hubpb.Reply{Result: &hubpb.Reply_RunEvents{RunEvents: res}})
 	case *hubpb.Request_ResetBranch:
 		if o.Actions == nil {
 			return errorReply(errNoActions)

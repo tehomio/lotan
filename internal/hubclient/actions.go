@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -13,6 +16,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
@@ -21,9 +27,12 @@ import (
 	"github.com/tehomio/lotan/internal/fleets"
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/journal"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/store"
+	"github.com/tehomio/lotan/internal/term"
 	"github.com/tehomio/lotan/internal/webview"
 	"github.com/tehomio/lotan/internal/worker"
 )
@@ -534,4 +543,173 @@ func gitRun(ctx context.Context, dir string, args ...string) (string, error) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output() //nolint:gosec // fixed git subcommands; refs are validated above
 	return strings.TrimSpace(string(out)), err
+}
+
+const (
+	// paneTailDefaultLines, paneTailMaxLines and maxPaneTailBytes bound a
+	// PaneTail: its default and largest line counts and its text size.
+	paneTailDefaultLines = 120
+	paneTailMaxLines     = 500
+	maxPaneTailBytes     = 32 * 1024
+
+	// runEventsDefaultLimit, runEventsMaxLimit and maxRunEventsBytes bound a
+	// RunEvents: its default and largest event counts and its serialized size.
+	runEventsDefaultLimit = 50
+	runEventsMaxLimit     = 200
+	maxRunEventsBytes     = 64 * 1024
+)
+
+// clampDefault is n, or def when n is not positive, held to 1..hi.
+func clampDefault(n, def, hi int) int {
+	if n <= 0 {
+		n = def
+	}
+	return min(n, hi)
+}
+
+// PaneTail returns the last lines lines (0 means 120, clamped to 1..500) of
+// the screen of the pane an active run owns, secret-redacted and
+// terminal-scrubbed, capped at 32 KiB (the newest bytes are kept) with
+// Truncated set when anything was cut. An invalid or unknown run is NOT_FOUND,
+// a run that is not live or holds no pane is REFUSED, and a missing screen
+// reader or a failed or slow read is UNAVAILABLE.
+func (a *Actions) PaneTail(ctx context.Context, runID string, lines int) (*hubpb.PaneTailResponse, error) {
+	if !config.ValidRunID(runID) {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "invalid run id")
+	}
+	board, err := a.Store.LoadBoard()
+	if err != nil {
+		return nil, err
+	}
+	state, known := board.Runs[runID]
+	if !known {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "unknown run")
+	}
+	if !state.Active() || state.PaneID == nil || *state.PaneID == "" {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_REFUSED, "run holds no pane")
+	}
+	paneID := *state.PaneID
+	if a.ScreenReader == nil {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "no screen reader is configured")
+	}
+	readCtx, cancel := context.WithTimeout(ctx, paneReadTimeout)
+	defer cancel()
+	screen, err := a.ScreenReader(readCtx, paneID)
+	if err != nil {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_UNAVAILABLE, "pane %s is unreadable: %v", paneID, err)
+	}
+	// Redact the whole screen before tailing it: a PEM block whose header
+	// falls above the tail must not leak its body.
+	// Raw multiplexer output may hold invalid UTF-8, which a proto3 string
+	// field refuses to marshal; replace it before tailing.
+	text := strings.ToValidUTF8(term.ScrubTerminalText(redact.Secrets(screen)), "\uFFFD")
+	text, truncated := tailLines(text, clampDefault(lines, paneTailDefaultLines, paneTailMaxLines))
+	if len(text) > maxPaneTailBytes {
+		text, truncated = tailBytes(text, maxPaneTailBytes), true
+	}
+	return &hubpb.PaneTailResponse{RunId: runID, PaneId: paneID, Text: text, Truncated: truncated}, nil
+}
+
+// tailLines keeps the last n lines of text (trailing newlines are screen
+// padding and dropped) and reports whether earlier lines were cut.
+func tailLines(text string, n int) (string, bool) {
+	text = strings.TrimRight(text, "\n")
+	all := strings.Split(text, "\n")
+	if len(all) <= n {
+		return text, false
+	}
+	return strings.Join(all[len(all)-n:], "\n"), true
+}
+
+// tailBytes keeps the last at most max bytes of text, starting on a rune
+// boundary.
+func tailBytes(text string, max int) string {
+	start := len(text) - max
+	for start < len(text) && !utf8.RuneStart(text[start]) {
+		start++
+	}
+	return text[start:]
+}
+
+// RunEvents returns the last limit journal events (0 means 50, clamped to
+// 1..200) of a run, oldest first, with Actor, Event and Data secret-redacted.
+// The oldest events past 64 KiB of serialized payload are dropped and
+// Truncated is set. An invalid run or one with no journal is NOT_FOUND.
+func (a *Actions) RunEvents(runID string, limit int) (*hubpb.RunEventsResponse, error) {
+	if !config.ValidRunID(runID) {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "invalid run id")
+	}
+	path := a.Store.JournalPath(runID)
+	// journal.Read answers (nil, nil) for a missing file, so look first.
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, "unknown run")
+	} else if err != nil {
+		return nil, err
+	}
+	all, err := journal.Read(path)
+	if err != nil {
+		return nil, err
+	}
+	all = all[max(0, len(all)-clampDefault(limit, runEventsDefaultLimit, runEventsMaxLimit)):]
+	views := make([]*hubpb.RunEventView, 0, len(all))
+	for _, e := range all {
+		data, err := json.Marshal(scrubValue(e.Data))
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, &hubpb.RunEventView{
+			Seq: int32(min(e.Seq, math.MaxInt32)), Ts: validUTF8(e.TS), Actor: validUTF8(redact.Secrets(e.Actor)),
+			Event: validUTF8(redact.Secrets(e.Event)), DataJson: validUTF8(string(data)),
+		})
+	}
+	// Newest events are kept: walk back until the payload is full.
+	out := &hubpb.RunEventsResponse{RunId: runID, Events: views}
+	size := proto.Size(&hubpb.RunEventsResponse{RunId: runID, Truncated: true})
+	for i := len(views) - 1; i >= 0; i-- {
+		size += proto.Size(views[i]) + runEventFraming
+		if size > maxRunEventsBytes {
+			out.Events, out.Truncated = views[i+1:], true
+			break
+		}
+	}
+	return out, nil
+}
+
+// validUTF8 replaces invalid UTF-8 in s, which a proto3 string field refuses.
+func validUTF8(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
+
+// runEventFraming is the most a repeated RunEventsResponse.events entry adds
+// to its message's size: a one-byte tag and a length varint of up to 3 bytes.
+const runEventFraming = 4
+
+// scrubValue returns v with every string redacted. A string under a key that
+// redact.Secrets treats as a credential assignment ("token", "password", ...)
+// is replaced whole. Scrubbing values rather than the marshalled JSON keeps
+// the result valid JSON, which a pattern such as Bearer's \S+ would not.
+func scrubValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return redact.Secrets(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = scrubValue(e)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			// Key sensitivity is decided on the key alone: a value that
+			// also holds another pattern must not leave the rest of a
+			// credential behind.
+			if s, ok := e.(string); ok && s != "" && redact.Secrets(k+"=x") != redact.Secrets(k)+"=x" {
+				e = redact.Placeholder
+			} else {
+				e = scrubValue(e)
+			}
+			out[redact.Secrets(k)] = e
+		}
+		return out
+	}
+	return v
 }
