@@ -36,7 +36,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_security_audits", "hub_security_rotations", "hub_security_findings", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -82,6 +82,12 @@ func runContract(t *testing.T, open backend) {
 		"reset counters":                         testCounters,
 		"vault lease accessor lifecycle":         testVaultLeases,
 		"flow state crud":                        testFlowState,
+		"security findings dedupe and filters":   testSecurityFindings,
+		"security missing source reconciled":     testSecurityReconcile,
+		"security rotations and audits":          testSecurityRotationsAudits,
+		"security zero-echo fails closed":        testSecurityZeroEcho,
+		"security prune keeps open records":      testSecurityPrune,
+		"security repo delete cascades":          testSecurityRepoDelete,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}
