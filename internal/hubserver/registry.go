@@ -52,6 +52,8 @@ const (
 	// ChangeApprovals: a server-held approval card of HubRepoID was created
 	// or decided.
 	ChangeApprovals ChangeKind = "approvals"
+	// ChangeSecurity: HubRepoID's security findings, rotations or audits changed.
+	ChangeSecurity ChangeKind = "security"
 	// ChangeResync: the subscriber fell behind and lost changes; it should
 	// re-read everything.
 	ChangeResync ChangeKind = "resync"
@@ -62,12 +64,13 @@ type Change struct {
 	Kind     ChangeKind
 	ClientID string
 	// HubRepoID is the repository of a ChangeDrains, ChangeLeases,
-	// ChangeReleaseTrain or ChangeApprovals.
+	// ChangeReleaseTrain, ChangeApprovals or ChangeSecurity.
 	HubRepoID string
 }
 
 // PublishHubChange publishes a repository-scoped change (ChangeDrains,
-// ChangeLeases, ChangeReleaseTrain or ChangeApprovals) for hubRepoID.
+// ChangeLeases, ChangeReleaseTrain, ChangeApprovals or ChangeSecurity) for
+// hubRepoID.
 func (r *Registry) PublishHubChange(kind ChangeKind, hubRepoID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

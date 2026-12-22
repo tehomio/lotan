@@ -13,6 +13,7 @@ import (
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
@@ -335,4 +336,13 @@ func (t *fakeDoltTracker) closedIDs() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return slices.Clone(t.closed)
+}
+
+type fakeRotateExec struct {
+	res hubrotate.Result
+	err error
+}
+
+func (f fakeRotateExec) Execute(_ context.Context, _ hubrotate.Request) (hubrotate.Result, error) {
+	return f.res, f.err
 }

@@ -16,11 +16,13 @@ import (
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -110,6 +112,128 @@ func (h *alertWebhookHandler) Ingest(ctx context.Context, source string, msgs []
 		}
 	}
 	return host.IngestAlertWebhook(ctx, source, filled)
+}
+
+// rotateExecutor builds the trusted security rotation executor, or nil when no
+// rotation rules are declared.
+func (c SupervisorConfig) rotateExecutor() *hubrotate.Executor {
+	if len(c.RotationRules) == 0 {
+		return nil
+	}
+	rules := make(map[string]hubrotate.RotationRuleConfig, len(c.RotationRules))
+	for name, spec := range c.RotationRules {
+		rules[name] = spec.Config
+	}
+	e := &hubrotate.Executor{
+		Adapters: c.RotationAdapters,
+		Rules:    rules,
+	}
+	if c.Vault != nil {
+		e.Vault = c.Vault
+	}
+	return e
+}
+
+// securityWebhookRegistry returns the configured security-ingest webhook
+// registry, or nil when no security webhooks are configured.
+func (c SupervisorConfig) securityWebhookRegistry(repos hubsupervisor.RepoStore) *hubsupervisor.SecurityWebhookRegistry {
+	if len(c.SecurityWebhooks) == 0 {
+		return nil
+	}
+	return &hubsupervisor.SecurityWebhookRegistry{
+		Repos:    repos,
+		Webhooks: c.SecurityWebhooks,
+	}
+}
+
+// securityWebhookHandler bridges hubserver.SecurityWebhookHandler to the
+// SecurityWebhookRegistry and late-bound hubsupervisor.Host.
+type securityWebhookHandler struct {
+	reg  *hubsupervisor.SecurityWebhookRegistry
+	host func() *hubsupervisor.Host
+}
+
+var _ hubserver.SecurityWebhookHandler = (*securityWebhookHandler)(nil)
+
+func (h *securityWebhookHandler) Authenticate(ctx context.Context, source, token string) (bool, error) {
+	return h.reg.Authenticate(ctx, source, token)
+}
+
+func (h *securityWebhookHandler) AllowsSupervisor(ctx context.Context, source string, allowsRepo func(string) bool) (bool, error) {
+	return h.reg.AllowsSupervisor(ctx, source, allowsRepo)
+}
+
+func (h *securityWebhookHandler) AllowsRepo(ctx context.Context, source string, repo hubstore.Repo) bool {
+	return h.reg.AllowsRepo(ctx, source, repo)
+}
+
+func (h *securityWebhookHandler) Format(source string) string {
+	return h.reg.Format(source)
+}
+
+func (h *securityWebhookHandler) Ingest(ctx context.Context, hubRepoID, source string, findings []security.Finding) (hubserver.SecurityIngestOutcome, error) {
+	host := h.host()
+	if host == nil {
+		return hubserver.SecurityIngestOutcome{Received: len(findings)}, errors.New("hubcmd: supervisor host is not initialized")
+	}
+	res, err := host.IngestSecurityFindings(ctx, hubRepoID, source, findings)
+	return hubserver.SecurityIngestOutcome{
+		Received:   res.Received,
+		Stored:     res.Stored,
+		FindingIDs: res.FindingIDs,
+	}, err
+}
+
+func (c SupervisorConfig) securityOverride(repo hubstore.Repo) *hubsupervisor.SecurityRepoOverride {
+	ov, ok := c.repoOverride(repo)
+	if !ok {
+		return nil
+	}
+	if ov.Security != nil {
+		return ov.Security
+	}
+	if len(ov.Guardrails.NeverUnattended) > 0 {
+		return &hubsupervisor.SecurityRepoOverride{Guardrails: ov.Guardrails}
+	}
+	return nil
+}
+
+func (c SupervisorConfig) securityRotationRules(repo hubstore.Repo) []supervisorflows.SecurityRotationRule {
+	if len(c.RotationRules) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(c.RotationRules))
+	for name := range c.RotationRules {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var out []supervisorflows.SecurityRotationRule
+	for _, name := range names {
+		spec := c.RotationRules[name]
+		if len(spec.Repos) > 0 && !ruleMatchesRepo(spec.Repos, repo) {
+			continue
+		}
+		out = append(out, supervisorflows.SecurityRotationRule{
+			Name:           name,
+			Backend:        string(spec.Config.Backend),
+			TargetRef:      spec.TargetRef,
+			AutoRotate:     spec.Config.AutoRotate,
+			Cooldown:       spec.Config.EffectiveCooldown(),
+			RotateInterval: spec.Config.RotateInterval,
+			SecretTypes:    slices.Clone(spec.SecretTypes),
+			Paths:          slices.Clone(spec.Paths),
+		})
+	}
+	return out
+}
+
+func ruleMatchesRepo(repos []string, repo hubstore.Repo) bool {
+	for _, r := range repos {
+		if strings.EqualFold(r, repo.HubRepoID) || (repo.RepoName != "" && strings.EqualFold(r, repo.RepoName)) {
+			return true
+		}
+	}
+	return false
 }
 
 // vaultMinter adapts the server's Vault client to the deploy executor's
@@ -368,15 +492,17 @@ var _ hubServerBridge = (*hubserver.Server)(nil)
 
 // supervisorHostDeps groups the runtime dependencies wired into supervisorHost.
 type supervisorHostDeps struct {
-	Forge      *hubforge.Client
-	Store      hubstore.Store
-	Mirrors    *hubcloseout.Mirrors
-	Trackers   hubdispatch.TrackerFunc
-	Dispatcher hubsupervisor.DispatcherWaker
-	Server     hubServerBridge
-	Changes    *hubserver.Registry
-	Webhooks   *hubsupervisor.WebhookRegistry
-	Log        *slog.Logger
+	Forge            *hubforge.Client
+	Store            hubstore.Store
+	Mirrors          *hubcloseout.Mirrors
+	Trackers         hubdispatch.TrackerFunc
+	Dispatcher       hubsupervisor.DispatcherWaker
+	Server           hubServerBridge
+	Changes          *hubserver.Registry
+	Webhooks         *hubsupervisor.WebhookRegistry
+	SecurityWebhooks *hubsupervisor.SecurityWebhookRegistry
+	SecurityAdapter  *hubsupervisor.HubSecurityAdapter
+	Log              *slog.Logger
 }
 
 // supervisorHost builds the server-hosted flow host for all enabled flows
@@ -506,18 +632,54 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			}
 		}
 	}
+	if c.SecurityFlow {
+		adapter := deps.SecurityAdapter
+		if adapter == nil {
+			var sf supervisorforge.Client
+			if deps.Forge != nil {
+				sf = serverForge
+			}
+			adapter = &hubsupervisor.HubSecurityAdapter{
+				Store:      deps.Store,
+				Trackers:   fixBeadTrackerOpener(deps.Trackers),
+				Mirrors:    deps.Mirrors,
+				Forge:      sf,
+				Rotator:    c.rotateExecutor(),
+				Config:     sup.Security,
+				Guardrails: c.Guardrails,
+				Override:   c.securityOverride,
+				Rules:      c.securityRotationRules,
+				OnApprovalsChange: func(hubRepoID string) {
+					deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+				},
+				OnSecurityChange: func(hubRepoID string) {
+					deps.Changes.PublishHubChange(hubserver.ChangeSecurity, hubRepoID)
+				},
+				Log: deps.Log,
+			}
+		}
+		flows = append(flows, &supervisorflows.SecurityFlow{
+			Store:     deps.Store,
+			Beads:     adapter,
+			Approvals: adapter,
+			Rotator:   adapter,
+			Mirror:    adapter,
+			Targets:   adapter.Targets,
+		})
+	}
 
 	o := hubsupervisor.Options{
-		Config:     sup,
-		Guardrails: c.Guardrails,
-		Flows:      flows,
-		Forge:      serverForge,
-		Relay:      relay,
-		Counters:   counters,
-		Sink:       deps.Server,
-		Deploy:     deployRunner,
-		Webhooks:   deps.Webhooks,
-		Log:        deps.Log,
+		Config:           sup,
+		Guardrails:       c.Guardrails,
+		Flows:            flows,
+		Forge:            serverForge,
+		Relay:            relay,
+		Counters:         counters,
+		Sink:             deps.Server,
+		Deploy:           deployRunner,
+		Webhooks:         deps.Webhooks,
+		SecurityWebhooks: deps.SecurityWebhooks,
+		Log:              deps.Log,
 	}
 	if c.ReleaseWatch {
 		o.Watcher = &hubsupervisor.ReleaseTrainWatcher{
