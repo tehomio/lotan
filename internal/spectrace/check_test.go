@@ -347,16 +347,34 @@ func TestCheckRequireEverySpecIgnoresPlanningDeltasPerDiff(t *testing.T) {
 		waivers:  "[[waiver]]\nspec_ref = \"" + dashSpec + "#Fleet panel\"\nreason = \"external-repo: tevel\"\n",
 	})
 	dir, git := gitRepo(t, repo)
-	writeRepo(t, dir, map[string]string{newDelta: added("MFA enrollment"), dashDelta: added("Alert panel")})
+	removed := "## REMOVED Requirements\n\n### Requirement: Fleet panel\n"
+	writeRepo(t, dir, map[string]string{newDelta: added("MFA enrollment"), dashDelta: added("Alert panel") + removed})
 	git("add", "-A")
 	git("commit", "-q", "-m", "plan")
 	diff := spectrace.Options{DiffBase: "main", RequireEverySpec: true, WaiverFile: waivers}
-	wantFindings(t, check(t, dir, diff), nil)
+	noBase := diff
+	noBase.DiffBase = ""
+	// Diff mode, with or without a diff base, counts canonical requirements
+	// and spec files only: neither delta capability nor requirement shows.
+	for _, o := range []spectrace.Options{diff, noBase} {
+		r := check(t, dir, o)
+		wantFindings(t, r, nil)
+		if r.RequirementsTotal != 8 || r.RequirementsCovered != 6 || r.RequirementsWaived != 2 ||
+			r.SpecsTotal != 3 || r.SpecsCovered != 2 || r.SpecsWaived != 1 {
+			t.Fatalf("diff-mode counters = %+v", r)
+		}
+	}
+	// A full-tree audit counts the deltas, minus the requirement one REMOVES.
 	all := diff
 	all.CoverageMode = spectrace.CoverageAll
-	wantFindings(t, check(t, dir, all), []string{
+	r := check(t, dir, all)
+	wantFindings(t, r, []string{
 		"uncovered-requirement openspec/specs/app/mfa/spec.md#MFA enrollment", "uncovered-spec-file openspec/specs/app/mfa/spec.md",
 		"uncovered-requirement openspec/specs/app/dashboard/spec.md#Alert panel", "uncovered-spec-file openspec/specs/app/dashboard/spec.md"})
+	if r.RequirementsTotal != 9 || r.RequirementsCovered != 6 || r.RequirementsWaived != 1 ||
+		r.SpecsTotal != 4 || r.SpecsCovered != 2 || r.SpecsWaived != 0 {
+		t.Fatalf("all-mode counters = %+v", r)
+	}
 }
 
 func TestCheckRefusesWhatItCannotCheck(t *testing.T) {
