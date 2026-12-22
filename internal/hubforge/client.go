@@ -941,19 +941,81 @@ func (c *Client) listOpenPRSummaries(ctx context.Context, ref repoRef, authors, 
 	}
 	prs := []supervisorforge.PRSummary{}
 	for _, w := range list {
-		pr := supervisorforge.PRSummary{
-			Number: w.Number, HeadRef: w.Head.Ref, BaseRef: w.Base.Ref, HeadSHA: w.Head.SHA, BaseSHA: w.Base.SHA,
-			Title: w.Title, Body: w.Body, Labels: w.labelNames(), Draft: w.Draft, URL: w.HTMLURL,
-		}
-		if w.User != nil {
-			pr.Author = w.User.Login
-		}
+		pr := w.summary()
 		if !matchesAuthor(pr.Author, authors) || !matchesLabel(pr.Labels, labels) {
 			continue
 		}
 		prs = append(prs, pr)
 	}
 	return prs, nil
+}
+
+// summary is the PRSummary the pull request's own fields give; Mergeable,
+// MergeStateStatus and ChecksState are left for hydration.
+func (w prWire) summary() supervisorforge.PRSummary {
+	pr := supervisorforge.PRSummary{
+		Number: w.Number, HeadRef: w.Head.Ref, BaseRef: w.Base.Ref, HeadSHA: w.Head.SHA, BaseSHA: w.Base.SHA,
+		Title: w.Title, Body: w.Body, Labels: w.labelNames(), Draft: w.Draft, URL: w.HTMLURL,
+	}
+	if w.User != nil {
+		pr.Author = w.User.Login
+	}
+	return pr
+}
+
+// HydratePRs returns a copy of prs with Mergeable, MergeStateStatus, BaseSHA
+// and ChecksState read for exactly those pull requests (for callers that took
+// ListOpenPRSummaries and need detail on a few). A read failure is returned,
+// never folded to "" (which a caller would read as green).
+func (c *Client) HydratePRs(ctx context.Context, repo hubstore.Repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error) {
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(prs)
+	if len(out) == 0 {
+		return out, nil
+	}
+	if err := c.hydratePRs(ctx, ref, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetPR reads pull request number: its summary, its merge commit SHA (set only
+// once merged) and whether it is merged. While the pull request is open, its
+// ChecksState is folded from the head's Actions runs and combined commit
+// status; a read failure is returned, never folded to "".
+func (c *Client) GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error) {
+	if err := checkNumber(number); err != nil {
+		return supervisorforge.PRSummary{}, "", false, err
+	}
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return supervisorforge.PRSummary{}, "", false, err
+	}
+	var w prWire
+	if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(number)), nil, nil, &w); err != nil {
+		return supervisorforge.PRSummary{}, "", false, err
+	}
+	pr := w.summary()
+	pr.Mergeable = mergeableOf(w.Mergeable)
+	pr.MergeStateStatus = strings.ToUpper(w.MergeableState)
+	if w.prState() == model.PrOpen {
+		if !isHexSHA(pr.HeadSHA) {
+			pr.ChecksState = "PENDING"
+		} else {
+			states, err := c.checkStates(ctx, ref, pr.HeadSHA)
+			if err != nil {
+				return supervisorforge.PRSummary{}, "", false, err
+			}
+			pr.ChecksState = foldChecks(states)
+		}
+	}
+	if !w.merged() {
+		return pr, "", false, nil
+	}
+	return pr, w.MergeCommit, true, nil
 }
 
 func mergeableOf(m *bool) string {
@@ -1751,6 +1813,38 @@ func (a *PullRequestsAdapter) UpdateBranch(ctx context.Context, repo hubstore.Re
 	return a.c.UpdateBranch(ctx, repo, number, expectedHeadSHA)
 }
 
+// GetPR reads one pull request: its hydrated summary, merge commit SHA and
+// whether it is merged.
+func (a *PullRequestsAdapter) GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error) {
+	return a.c.GetPR(ctx, repo, number)
+}
+
+// HydratePRs reads mergeability and checks for exactly the given pull
+// requests.
+func (a *PullRequestsAdapter) HydratePRs(ctx context.Context, repo hubstore.Repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error) {
+	return a.c.HydratePRs(ctx, repo, prs)
+}
+
+// WorkflowRunsForSHA is every workflow run whose head commit is exactly sha.
+func (a *PullRequestsAdapter) WorkflowRunsForSHA(ctx context.Context, repo hubstore.Repo, sha string) ([]github.WorkflowRun, error) {
+	return a.c.WorkflowRunsForSHA(ctx, repo, sha)
+}
+
+// ClosePR closes a pull request, commenting first when comment is non-empty.
+func (a *PullRequestsAdapter) ClosePR(ctx context.Context, repo hubstore.Repo, number int, comment string) error {
+	return a.c.ClosePR(ctx, repo, number, comment)
+}
+
+// ReopenPR reopens a closed pull request.
+func (a *PullRequestsAdapter) ReopenPR(ctx context.Context, repo hubstore.Repo, number int) error {
+	return a.c.ReopenPR(ctx, repo, number)
+}
+
+// CIState is the pessimistic CI verdict on exactly headSHA.
+func (a *PullRequestsAdapter) CIState(ctx context.Context, repo hubstore.Repo, headSHA string) (model.CiState, error) {
+	return a.c.CIState(ctx, repo, headSHA)
+}
+
 // SupervisorClient is the supervisorforge.Client for repo (for
 // hubsupervisor.DirectForges). The repoRoot arguments of its methods are
 // ignored: nothing is cloned. It fails when repo has no valid owner/repo or is
@@ -2132,16 +2226,23 @@ func (f *forgeAdapter) CIState(headSHA, _ string) model.CiState {
 // workflowRunPages is how many pages of runs WorkflowRunsForSHA reads (400).
 const workflowRunPages = 4
 
-// WorkflowRunsForSHA is every workflow run whose head commit is exactly
-// headSHA; ok is false for a malformed SHA or a failed read (never an empty
-// success).
-func (f *forgeAdapter) WorkflowRunsForSHA(headSHA string) ([]github.WorkflowRun, bool) {
-	if !isHexSHA(headSHA) {
-		return nil, false
+// WorkflowRunsForSHA is every workflow run whose head commit is exactly sha. A
+// malformed SHA or a failed read is an error (never an empty success).
+func (c *Client) WorkflowRunsForSHA(ctx context.Context, repo hubstore.Repo, sha string) ([]github.WorkflowRun, error) {
+	if !isHexSHA(sha) {
+		return nil, errors.New("hubforge: workflow runs refused: head SHA is not a commit id")
 	}
-	runs, err := f.c.runsForSHA(context.Background(), f.ref, headSHA, workflowRunPages)
+	ref, err := c.resolve(repo)
 	if err != nil {
-		return nil, false
+		return nil, err
+	}
+	return c.workflowRunsForSHA(ctx, ref, sha)
+}
+
+func (c *Client) workflowRunsForSHA(ctx context.Context, ref repoRef, sha string) ([]github.WorkflowRun, error) {
+	runs, err := c.runsForSHA(ctx, ref, sha, workflowRunPages)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]github.WorkflowRun, 0, len(runs))
 	for _, r := range runs {
@@ -2150,6 +2251,20 @@ func (f *forgeAdapter) WorkflowRunsForSHA(headSHA string) ([]github.WorkflowRun,
 			DatabaseID: r.ID, WorkflowName: r.Name, HeadSHA: r.HeadSHA, HeadBranch: r.HeadBranch, Event: r.Event,
 			Status: r.Status, Conclusion: r.Conclusion, URL: r.HTMLURL, CreatedAt: created,
 		})
+	}
+	return out, nil
+}
+
+// WorkflowRunsForSHA is every workflow run whose head commit is exactly
+// headSHA; ok is false for a malformed SHA or a failed read (never an empty
+// success).
+func (f *forgeAdapter) WorkflowRunsForSHA(headSHA string) ([]github.WorkflowRun, bool) {
+	if !isHexSHA(headSHA) {
+		return nil, false
+	}
+	out, err := f.c.workflowRunsForSHA(context.Background(), f.ref, headSHA)
+	if err != nil {
+		return nil, false
 	}
 	return out, true
 }

@@ -216,3 +216,54 @@ func TestCheckMergeReadiness(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckMergeReadinessWithOptionsAllowNoChecks(t *testing.T) {
+	tests := []struct {
+		name                     string
+		draft, allowNoChecks     bool
+		checks, mergeable, state string
+		wantCode                 string
+	}{
+		{"empty checks refused by default", false, false, "", "MERGEABLE", "CLEAN", "ci-unknown"},
+		{"empty checks allowed", false, true, "", "MERGEABLE", "CLEAN", ""},
+		{"UNKNOWN checks allowed", false, true, "unknown", "MERGEABLE", "CLEAN", ""},
+		{"UNKNOWN checks refused by default", false, false, "UNKNOWN", "MERGEABLE", "CLEAN", "ci-unknown"},
+		{"success allowed", false, true, "SUCCESS", "MERGEABLE", "CLEAN", ""},
+		{"failure still refused", false, true, "FAILURE", "MERGEABLE", "CLEAN", "ci-failing"},
+		{"pending still refused", false, true, "PENDING", "MERGEABLE", "CLEAN", "ci-pending"},
+		{"unrecognized checks still refused", false, true, "WEIRD", "MERGEABLE", "CLEAN", "ci-unknown"},
+		{"draft still refused", true, true, "", "MERGEABLE", "CLEAN", "pr-draft"},
+		{"conflicting still refused", false, true, "", "CONFLICTING", "DIRTY", "pr-conflicting"},
+		{"behind still refused", false, true, "", "MERGEABLE", "BEHIND", "pr-behind"},
+		{"mergeability unknown still refused", false, true, "", "UNKNOWN", "CLEAN", "pr-mergeability-unknown"},
+		{"blocked still refused", false, true, "", "MERGEABLE", "BLOCKED", "pr-blocked"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ready, code, reason := CheckMergeReadinessWithOptions(tc.draft, tc.checks, tc.mergeable, tc.state, tc.allowNoChecks)
+			if ready != (tc.wantCode == "") || code != tc.wantCode || (ready == (reason != "")) {
+				t.Fatalf("CheckMergeReadinessWithOptions = (%v, %q, %q), want code %q with a reason iff not ready", ready, code, reason, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestReleasePleaseComponent(t *testing.T) {
+	tests := []struct{ headRef, want string }{
+		{"release-please--branches--main--components--lotan", "lotan"},
+		{"release-please--branches--main--components--packages/web", "packages/web"},
+		{"release-please--branches--release/1.x--components--lotan", "lotan"},
+		{" release-please--branches--main--components--lotan ", "lotan"},
+		{"release-please--branches--main", ""},
+		{"release-please--branches--main--components--", ""},
+		{"feature--components--lotan", ""},
+		{"", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.headRef, func(t *testing.T) {
+			if got := ReleasePleaseComponent(tc.headRef); got != tc.want {
+				t.Fatalf("ReleasePleaseComponent(%q) = %q, want %q", tc.headRef, got, tc.want)
+			}
+		})
+	}
+}

@@ -149,6 +149,26 @@ func IsReleasePleasePR(headRef string, labels []string) bool {
 	return false
 }
 
+// releasePleaseComponentMarker separates the base branch from the component
+// path in a Release Please head ref.
+const releasePleaseComponentMarker = "--components--"
+
+// ReleasePleaseComponent is the component path of a Release Please head ref of
+// the form "release-please--branches--<base>--components--<component>": the
+// text after the first "--components--". It is "" when headRef is not a Release
+// Please branch or names no component.
+func ReleasePleaseComponent(headRef string) string {
+	ref := strings.TrimSpace(headRef)
+	if !strings.HasPrefix(ref, releasePleaseBranchPrefix) {
+		return ""
+	}
+	_, component, ok := strings.Cut(ref, releasePleaseComponentMarker)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(component)
+}
+
 // titleSeparators split a Release Please title into candidate version tokens.
 var titleSeparators = regexp.MustCompile(`[\s,;()\[\]/:]+`)
 
@@ -268,9 +288,20 @@ func AllowsHumanOverride(releaseHold bool) (bool, string) {
 // "pr-mergeability-unknown", "pr-blocked") and reason a short explanation.
 // Inputs compare case-insensitively; anything unrecognized fails closed.
 func CheckMergeReadiness(draft bool, checksState, mergeable, mergeStateStatus string) (ready bool, code, reason string) {
+	return CheckMergeReadinessWithOptions(draft, checksState, mergeable, mergeStateStatus, false)
+}
+
+// CheckMergeReadinessWithOptions is CheckMergeReadiness with one relaxation:
+// when allowNoChecks is true, a pull request whose checks have not reported
+// (an empty or "UNKNOWN" checksState, as in a repository with no CI) is
+// accepted on checks. FAILURE, PENDING, drafts, conflicts, BEHIND, a
+// mergeable state other than MERGEABLE and BLOCKED still refuse, and any
+// other unrecognized checksState still fails closed as "ci-unknown".
+func CheckMergeReadinessWithOptions(draft bool, checksState, mergeable, mergeStateStatus string, allowNoChecks bool) (ready bool, code, reason string) {
 	checks := strings.ToUpper(strings.TrimSpace(checksState))
 	merge := strings.ToUpper(strings.TrimSpace(mergeable))
 	status := strings.ToUpper(strings.TrimSpace(mergeStateStatus))
+	noChecksOK := allowNoChecks && (checks == "" || checks == "UNKNOWN")
 	switch {
 	case draft:
 		return false, "pr-draft", "pull request is a draft"
@@ -278,7 +309,7 @@ func CheckMergeReadiness(draft bool, checksState, mergeable, mergeStateStatus st
 		return false, "ci-failing", "required checks are failing"
 	case checks == "PENDING":
 		return false, "ci-pending", "required checks are still pending"
-	case checks != "SUCCESS":
+	case checks != "SUCCESS" && !noChecksOK:
 		return false, "ci-unknown", "check state is unknown"
 	case merge == "CONFLICTING" || status == "DIRTY":
 		return false, "pr-conflicting", "pull request has merge conflicts"
