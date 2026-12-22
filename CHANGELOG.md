@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.14.7](https://github.com/tehomio/lotan/compare/v0.14.6...v0.14.7) (2026-12-22)
+
+
+### Bug Fixes
+
+* **closeout:** check ChangeActive on matched PR head ref (lotan-zuee) ([#476](https://github.com/tehomio/lotan/issues/476)) ([63355c8](https://github.com/tehomio/lotan/commit/63355c827019c3e1162c4dbe39c2d8857ceffb50))
+* **hubdispatch:** stop lease ack-timeout churn on busy workers ([#487](https://github.com/tehomio/lotan/issues/487)) ([755586a](https://github.com/tehomio/lotan/commit/755586aaabb65e906aa24cebbea5955faae6b2e3))
+* **hubforge:** stop server flows exhausting GitHub App rate limit ([#492](https://github.com/tehomio/lotan/issues/492)) ([5cd40c7](https://github.com/tehomio/lotan/commit/5cd40c797fbbd28250dd170bf7e5425a61aa83c1))
+* **renovate:** narrow secrets guardrail and merge approved Renovate PRs server-side ([#488](https://github.com/tehomio/lotan/issues/488)) ([69400bf](https://github.com/tehomio/lotan/commit/69400bf93689501b57d5c856b297f1ffe9a7ddff))
+* **supervisorrun:** force recycle wedged agy turns and forbid schedule tool ([#485](https://github.com/tehomio/lotan/issues/485)) ([d244912](https://github.com/tehomio/lotan/commit/d24491272d81390ea1042d097b27af65b1d9cd9a))
+* **tracker:** lotan binary/policy lookup, lease guard, assignee clear ([#468](https://github.com/tehomio/lotan/issues/468)) ([a1ea10e](https://github.com/tehomio/lotan/commit/a1ea10ede5ce1fb22fc058d5732b8b51c06488e6))
+
 ## [0.14.6](https://github.com/tehomio/lotan/compare/v0.14.5...v0.14.6) (2026-12-21)
 
 
