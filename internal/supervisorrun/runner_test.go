@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -860,6 +861,49 @@ func TestServerWakeReachesTheLLMFramedAndOpensAnEscalation(t *testing.T) {
 	}
 	if n := len(g.state().Escalations); n != 1 {
 		t.Fatalf("escalations = %d after an actionable wake, want still 1", n)
+	}
+}
+
+// TestApprovalDecidedWakeClosesItsEscalationsAndOpensNone pins that an
+// operator's decision on a Hub approval card never becomes an escalation, even
+// from a hub that sends it without a severity, and that it closes the open
+// escalations about the same card, pull request or bead.
+func TestApprovalDecidedWakeClosesItsEscalationsAndOpensNone(t *testing.T) {
+	g := newRig(t, nil)
+	g.prompt() // bootstrap
+	// Send only enqueues on the runner's input channel, which the orchestrator
+	// selects against driver events in random order, so g.sync() is no barrier
+	// for a wake: wait for the escalation count the wake must produce instead.
+	send := func(flow string, e supervisorflows.WakeException, wantEscalations int) {
+		g.t.Helper()
+		e = e.Normalize(flow, g.clock.Now())
+		if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
+			g.t.Fatal(err)
+		}
+		eventually(g.t, fmt.Sprintf("%d open escalations after the %s wake", wantEscalations, e.Kind), func() bool {
+			s, err := g.store.Load()
+			return err == nil && len(s.Escalations) == wantEscalations
+		})
+	}
+	esc := supervisorflows.WakeEscalate
+	send("closeout", supervisorflows.WakeException{Kind: "merge-conflict", Severity: esc, Repo: "hub-1", Target: "12", Summary: "pr"}, 1)
+	send("deploy", supervisorflows.WakeException{Kind: "deploy-failed", Severity: esc, Repo: "hub-1", Target: "x", Summary: "bead", Facts: map[string]any{"bead": "lotan-5"}}, 2)
+	send("renovate", supervisorflows.WakeException{Kind: "needs-human", Severity: esc, Repo: "hub-1", Target: "ap-9", Summary: "card"}, 3)
+	send("closeout", supervisorflows.WakeException{Kind: "merge-conflict", Severity: esc, Repo: "hub-1", Target: "99", Summary: "other pr"}, 4)
+	send("closeout", supervisorflows.WakeException{Kind: "merge-conflict", Severity: esc, Repo: "hub-2", Target: "12", Summary: "other repo", DedupKey: "closeout|merge-conflict|hub-2|12"}, 5)
+
+	// The decision closes the three related escalations and opens none; one
+	// opened in their place would leave the count at 3 and time out here.
+	send("renovate-merge", supervisorflows.WakeException{
+		Kind: supervisorflows.WakeApprovalDecided, Repo: "hub-1", Target: "ap-9", Summary: "approved",
+		Facts: map[string]any{"status": "approved", "targetRef": "#12", "bead": "lotan-5"},
+	}, 2)
+	var left []string
+	for _, e := range g.state().Escalations {
+		left = append(left, e.Repo+" "+e.Target)
+	}
+	if !reflect.DeepEqual(left, []string{"hub-1 99", "hub-2 12"}) {
+		t.Fatalf("open escalations after the decision = %v, want only the unrelated ones", left)
 	}
 }
 

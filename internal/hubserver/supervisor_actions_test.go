@@ -556,6 +556,10 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 	if wake.GetFlow() != "deploy" || wake.GetKind() != "approval-decided" || wake.GetTarget() != approvalID || wake.GetHubRepoId() != actionRepo {
 		t.Fatalf("supervisor wake = %v, want the deploy approval decision", wake)
 	}
+	var decided struct{ Severity, Status string }
+	if err := json.Unmarshal([]byte(wake.GetDetailsJson()), &decided); err != nil || decided.Severity != "actionable" || decided.Status != "approved" {
+		t.Fatalf("decision wake details = %s, want an actionable approved decision (the operator already acted)", wake.GetDetailsJson())
+	}
 	select {
 	case cmd := <-outsider.commands:
 		t.Fatalf("a supervisor scoped to another repo was woken with %v", cmd)

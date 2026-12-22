@@ -752,11 +752,22 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 // onServerWake queues an exception a server flow raised as a wake, framed
 // exactly as a local flow's: only the flow-chosen kind and severity ride outside
 // the untrusted envelope. A non-actionable one also opens its escalation, so the
-// operator-facing record exists whichever side ran the flow.
+// operator-facing record exists whichever side ran the flow. An
+// approval-decided wake never opens one, whatever its severity: it closes the
+// escalations about the card the operator just decided instead.
 func (r *Runner) onServerWake(e supervisorflows.WakeException) {
 	var id string
 	state := RuntimeState{}
-	if e.Severity != supervisorflows.WakeActionable {
+	switch {
+	case e.Kind == supervisorflows.WakeApprovalDecided:
+		targetRef, _ := e.Facts["targetRef"].(string)
+		bead, _ := e.Facts["bead"].(string)
+		var closed []EscalationRecord
+		r.update(func(s *RuntimeState) { closed = resolveDecidedEscalations(s, e.Target, e.Repo, targetRef, bead) })
+		for _, c := range closed {
+			r.cfg.Logf("approval %s decided: escalation %s closed", e.Target, c.ID)
+		}
+	case e.Severity != supervisorflows.WakeActionable:
 		now := r.clock.Now()
 		state = r.update(func(s *RuntimeState) { id = seedEscalation(s, e, false, now) })
 	}
@@ -813,6 +824,7 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 			}
 			s.ResolvedApprovals[in.ApprovalID] = rec
 			pruneResolvedApprovals(s.ResolvedApprovals)
+			resolveDecidedEscalations(s, in.ApprovalID, rec.Repo, "", "")
 		})
 	} else if norm == "" {
 		r.cfg.Logf("approval %s: unrecognized decision %q; not recorded", in.ApprovalID, in.Decision)
