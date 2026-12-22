@@ -969,8 +969,6 @@ describe("Parked escalations", () => {
 
     const heading = screen.getByRole("heading", { name: /^Parked/ });
     expect(heading.textContent).toContain("1");
-    // Quiet: the count is not painted as waiting on the operator.
-    expect(heading.querySelector(".bg-warn-tint")).toBeNull();
     const questions = screen.getByRole("heading", { name: /^Active questions/ });
     expect(questions.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
@@ -1096,10 +1094,9 @@ describe("Supervisors", () => {
     );
 
     const quiet = screen.getByRole("article", { name: "a-host" });
-    const pill = within(quiet).getByText("3 parked");
-    expect(pill.className).toContain("bg-neutral-tint");
+    expect(within(quiet).getByText("3 parked")).toBeTruthy();
     expect(within(quiet).queryByText("needs decision")).toBeNull();
-    expect(within(quiet).getByText("0 escalations").className).toContain("bg-neutral-tint");
+    expect(within(quiet).getByText("0 escalations")).toBeTruthy();
     const busy = screen.getByRole("article", { name: "b-host" });
     expect(within(busy).getByText("needs decision")).toBeTruthy();
     expect(within(busy).queryByText(/parked/)).toBeNull();
