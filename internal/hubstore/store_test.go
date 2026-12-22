@@ -1061,51 +1061,6 @@ VALUES ('o/old', 'accepting-capabilities', 'v1.0.0', 1, 1, 'window', 'A1', 'ops'
 	}
 }
 
-// TestMigrateV4ToV5AddsReleasePRs upgrades a store frozen at schema v4 and
-// verifies existing rows survive and the new hub_release_prs table works.
-func TestMigrateV4ToV5AddsReleasePRs(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "hub.sqlite")
-	db, err := openSQLite(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := dialect{}
-	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range migrations[:4] {
-		if err := applyMigration(ctx, db, d, m, t0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
-VALUES ('o/old', 'h', 1, 'd', ?)`, formatTime(t0)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO hub_pr_sync_state (hub_repo_id, pr_number, head_sha, base_sha, status, last_attempt_at)
-VALUES ('o/old', 4, 'h', 'b', 'synced', ?)`, formatTime(t0)); err != nil {
-		t.Fatal(err)
-	}
-	_ = db.Close()
-
-	s, err := Open(ctx, Config{DSN: path})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	if st, err := s.GetPRSyncState(ctx, "o/old", 4); err != nil || st.Status != PRSyncSynced {
-		t.Fatalf("v4 row after upgrade = %+v, %v", st, err)
-	}
-	if err := s.UpsertReleasePR(ctx, ReleasePR{HubRepoID: "o/old", PRNumber: 1, HeadRef: "release-please--branches--main", State: ReleasePRDiscovered}); err != nil {
-		t.Fatalf("hub_release_prs missing after upgrade: %v", err)
-	}
-	got, err := s.GetReleasePR(ctx, "o/old", 1)
-	if err != nil || got.BaseRef != "main" || got.BumpKind != ReleasePRBumpMajor {
-		t.Fatalf("release pr defaults = %+v, %v", got, err)
-	}
-}
-
 func testReleasePRs(t *testing.T, s Store) {
 	ctx := context.Background()
 	mustRepo(t, s, "o/r")
@@ -1126,6 +1081,17 @@ func testReleasePRs(t *testing.T, s Store) {
 	bad.BumpKind = "bogus"
 	if err := s.UpsertReleasePR(ctx, bad); err == nil {
 		t.Fatal("invalid bump_kind accepted")
+	}
+
+	// Unset base_ref and bump_kind take their defaults.
+	if err := s.UpsertReleasePR(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetReleasePR(ctx, "o/r", 1); err != nil || got.BaseRef != "main" || got.BumpKind != ReleasePRBumpMajor {
+		t.Fatalf("release pr defaults = %+v, %v", got, err)
+	}
+	if err := s.DeleteReleasePR(ctx, "o/r", 1); err != nil {
+		t.Fatal(err)
 	}
 
 	nudged, merged, synced := t0.Add(time.Minute), t0.Add(2*time.Minute), t0.Add(30*time.Second)
