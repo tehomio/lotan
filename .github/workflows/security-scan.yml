@@ -1,0 +1,94 @@
+---
+# security-scan — weekly read-only vulnerability and secret scan for tehomio/lotan.
+#
+# Runs pinned govulncheck, Trivy filesystem scan, and gitleaks (--redact), then
+# pushes JSON reports to lotan-server when LOTAN_HUB_URL and
+# LOTAN_SECURITY_INGEST_TOKEN are configured (safe no-op on forks or unconfigured
+# repos). Never echoes raw secrets or ingest tokens.
+
+name: security-scan
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: go go:golang.org/x/vuln/cmd/govulncheck
+          cache-name: security-scan
+          cache-paths: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          cache-key-files: |
+            go.sum
+
+      - name: Run govulncheck
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/security-reports
+          govulncheck -json ./... > /tmp/security-reports/govulncheck.json || true
+
+      - name: Run Trivy filesystem scan
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/security-reports
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v /tmp/security-reports:/out \
+            ghcr.io/aquasecurity/trivy:0.60.0 \
+            fs --format json --output /out/trivy.json /src || true
+
+      - name: Run gitleaks (redacted)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/security-reports
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v /tmp/security-reports:/out \
+            ghcr.io/gitleaks/gitleaks:v8.24.2 \
+            detect --no-banner --redact --report-format json \
+            --report-path /out/gitleaks.json --source /src || true
+
+      - name: Push reports to lotan-server (when configured)
+        env:
+          LOTAN_HUB_URL: ${{ vars.LOTAN_HUB_URL }}
+          LOTAN_SECURITY_INGEST_TOKEN: ${{ secrets.LOTAN_SECURITY_INGEST_TOKEN }}
+          HUB_REPO_ID: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LOTAN_HUB_URL:-}" ] || [ -z "${LOTAN_SECURITY_INGEST_TOKEN:-}" ]; then
+            echo "LOTAN_HUB_URL or LOTAN_SECURITY_INGEST_TOKEN not set; skipping hub ingest."
+            exit 0
+          fi
+          base_url="${LOTAN_HUB_URL%/}"
+          for source in govulncheck trivy gitleaks; do
+            report="/tmp/security-reports/${source}.json"
+            if [ ! -s "$report" ]; then
+              echo "Skipping empty report: ${source}"
+              continue
+            fi
+            curl -fsS -X POST \
+              -H "Authorization: Bearer ${LOTAN_SECURITY_INGEST_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --data-binary "@${report}" \
+              "${base_url}/api/v1/security/ingest/${source}?hub_repo_id=${HUB_REPO_ID}&format=${source}"
+            echo "Ingested ${source} report."
+          done

@@ -13,6 +13,7 @@ var TierFloorLadder = [...]string{"efficient", "balanced", "capable", "frontier"
 
 // personaTierFloors declares the minimum tier of each floored persona.
 var personaTierFloors = map[string]string{
+	"review-appsec":  "capable",
 	"video-producer": "capable",
 }
 
