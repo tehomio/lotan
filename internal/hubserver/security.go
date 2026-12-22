@@ -229,6 +229,13 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "invalid ingest source name")
 		return
 	}
+	p, _ := PrincipalFrom(r.Context())
+	if p.Role != RoleAdmin && security.IsReservedPollSource(source) {
+		msg := fmt.Sprintf("ingest source %q is reserved for server-side GitHub alert polling", source)
+		s.auditSecurityIngest(r, "", source, AuditDenied, msg, nil)
+		writeError(w, http.StatusForbidden, "reserved-source", msg)
+		return
+	}
 	st := s.tokenStore(w)
 	if st == nil {
 		return
@@ -247,7 +254,6 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p, _ := PrincipalFrom(r.Context())
 	q := r.URL.Query()
 	repoParam := strings.TrimSpace(q.Get("hub_repo_id"))
 	commitSHA := strings.TrimSpace(q.Get("commit_sha"))
@@ -354,18 +360,14 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	for i := range findings {
 		findings[i].Repo = repo.HubRepoID
 		if p.Role != RoleAdmin {
-			// Ingest is report-only for non-admin principals (RoleWebhook,
-			// RoleSupervisor): force Status to open at the server boundary so
-			// neither the hosted-flow path nor storeSecurityFindingsDirect can
-			// dismiss, contain, or resolve an existing finding via upsert.
+			// Ingest is report-only and source-bound for non-admin principals
+			// (RoleWebhook, RoleSupervisor): force Status to open and bind
+			// Source to the path {source} segment so neither the hosted-flow
+			// path nor storeSecurityFindingsDirect can dismiss an existing
+			// finding or relabel it onto a poll-owned source.
 			findings[i].Status = security.StatusOpen
-		}
-		switch {
-		case p.Role == RoleWebhook:
-			// Bind RoleWebhook findings to the authenticated {source} path
-			// segment, overriding any source claimed in the payload.
 			findings[i].Source = source
-		case findings[i].Source == "" || (format == security.SourceGeneric && findings[i].Source == security.SourceGeneric):
+		} else if findings[i].Source == "" || (format == security.SourceGeneric && findings[i].Source == security.SourceGeneric) {
 			findings[i].Source = source
 		}
 	}
@@ -374,7 +376,7 @@ func (s *Server) handleSecurityIngest(w http.ResponseWriter, r *http.Request) {
 	if s.opts.SecurityWebhooks != nil {
 		outcome, err = s.opts.SecurityWebhooks.Ingest(r.Context(), repo.HubRepoID, source, findings)
 	} else {
-		outcome, err = s.storeSecurityFindingsDirect(r.Context(), st, repo.HubRepoID, findings)
+		outcome, err = s.storeSecurityFindingsDirect(r.Context(), st, repo.HubRepoID, findings, p.Role == RoleAdmin)
 	}
 	if err != nil {
 		safeErr := security.ScrubLine(err.Error(), 256)
@@ -445,53 +447,85 @@ func resolveSecurityRepo(ctx context.Context, st hubstore.Store, ref string) (hu
 	return hubstore.Repo{}, hubstore.ErrNotFound
 }
 
-func (s *Server) storeSecurityFindingsDirect(ctx context.Context, st hubstore.Store, hubRepoID string, findings []security.Finding) (SecurityIngestOutcome, error) {
+// SecurityFindingUpsertStore is the minimal hubstore.SecurityStore slice used
+// by UpsertIngestedSecurityFinding.
+type SecurityFindingUpsertStore interface {
+	GetSecurityFindingByFingerprint(ctx context.Context, hubRepoID, fingerprint string) (hubstore.SecurityFinding, error)
+	UpsertSecurityFinding(ctx context.Context, f hubstore.SecurityFinding) (hubstore.SecurityFinding, error)
+}
+
+// UpsertIngestedSecurityFinding scrubs, fingerprints, validates, asserts
+// zero-echo, and upserts one ingested finding into st. If a finding with the
+// same (hubRepoID, fingerprint) already exists under a different source, the
+// stored source is preserved so push ingest cannot relabel an existing row
+// (for example onto a poll-owned source). For non-admin callers (allowOverride
+// == false), the stored severity and title are also preserved on cross-source
+// collisions so another scanner cannot downgrade a finding below MinSeverity.
+func UpsertIngestedSecurityFinding(ctx context.Context, st SecurityFindingUpsertStore, hubRepoID string, f security.Finding, now time.Time, allowOverride bool) (hubstore.SecurityFinding, error) {
+	f = security.ScrubFinding(f)
+	if f.Status == "" {
+		f.Status = security.StatusOpen
+	}
+	f.Fingerprint = security.Fingerprint(f)
+	if err := f.Validate(); err != nil {
+		return hubstore.SecurityFinding{}, err
+	}
+	if err := security.AssertFindingClean(f); err != nil {
+		return hubstore.SecurityFinding{}, err
+	}
+	detailJSON := "{}"
+	if f.Kind != security.KindSecretLeak && len(f.Detail) > 0 {
+		if b, err := json.Marshal(f.Detail); err == nil {
+			detailJSON = string(b)
+		}
+	}
+	row := hubstore.SecurityFinding{
+		HubRepoID:        hubRepoID,
+		Fingerprint:      f.Fingerprint,
+		Kind:             string(f.Kind),
+		Source:           f.Source,
+		ExternalID:       f.ExternalID,
+		Severity:         string(f.Severity),
+		Status:           string(f.Status),
+		Title:            f.Title,
+		AdvisoryID:       f.AdvisoryID,
+		PackageName:      f.PackageName,
+		Ecosystem:        f.Ecosystem,
+		InstalledVersion: f.InstalledVersion,
+		FixedVersion:     f.FixedVersion,
+		FilePath:         f.FilePath,
+		LineNumber:       f.LineNumber,
+		CommitSHA:        f.CommitSHA,
+		RuleID:           f.RuleID,
+		SecretType:       f.SecretType,
+		FirstSeenAt:      now,
+		LastSeenAt:       now,
+		DetailJSON:       detailJSON,
+	}
+	existing, err := st.GetSecurityFindingByFingerprint(ctx, hubRepoID, row.Fingerprint)
+	switch {
+	case err == nil:
+		if existing.Source != "" && existing.Source != row.Source {
+			row.Source = existing.Source
+			if !allowOverride {
+				row.Severity = existing.Severity
+				row.Title = existing.Title
+			}
+		}
+	case !errors.Is(err, hubstore.ErrNotFound):
+		return hubstore.SecurityFinding{}, err
+	}
+	return st.UpsertSecurityFinding(ctx, row)
+}
+
+func (s *Server) storeSecurityFindingsDirect(ctx context.Context, st hubstore.Store, hubRepoID string, findings []security.Finding, isAdmin bool) (SecurityIngestOutcome, error) {
 	now := s.auth.now().UTC()
 	out := SecurityIngestOutcome{
 		Received:   len(findings),
 		FindingIDs: make([]string, 0, len(findings)),
 	}
 	for _, f := range findings {
-		f = security.ScrubFinding(f)
-		if f.Status == "" {
-			f.Status = security.StatusOpen
-		}
-		f.Fingerprint = security.Fingerprint(f)
-		if err := f.Validate(); err != nil {
-			return out, err
-		}
-		if err := security.AssertFindingClean(f); err != nil {
-			return out, err
-		}
-		detailJSON := "{}"
-		if f.Kind != security.KindSecretLeak && len(f.Detail) > 0 {
-			if b, err := json.Marshal(f.Detail); err == nil {
-				detailJSON = string(b)
-			}
-		}
-		saved, err := st.UpsertSecurityFinding(ctx, hubstore.SecurityFinding{
-			HubRepoID:        hubRepoID,
-			Fingerprint:      f.Fingerprint,
-			Kind:             string(f.Kind),
-			Source:           f.Source,
-			ExternalID:       f.ExternalID,
-			Severity:         string(f.Severity),
-			Status:           string(f.Status),
-			Title:            f.Title,
-			AdvisoryID:       f.AdvisoryID,
-			PackageName:      f.PackageName,
-			Ecosystem:        f.Ecosystem,
-			InstalledVersion: f.InstalledVersion,
-			FixedVersion:     f.FixedVersion,
-			FilePath:         f.FilePath,
-			LineNumber:       f.LineNumber,
-			CommitSHA:        f.CommitSHA,
-			RuleID:           f.RuleID,
-			SecretType:       f.SecretType,
-			FirstSeenAt:      now,
-			LastSeenAt:       now,
-			DetailJSON:       detailJSON,
-		})
+		saved, err := UpsertIngestedSecurityFinding(ctx, st, hubRepoID, f, now, isAdmin)
 		if err != nil {
 			return out, err
 		}

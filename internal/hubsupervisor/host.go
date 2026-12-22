@@ -342,22 +342,20 @@ func (h *Host) IngestSecurityFindings(ctx context.Context, hubRepoID, source str
 		return SecurityIngestResult{Received: len(findings)}, errors.New("hubsupervisor: security flow store is not configured")
 	}
 	now := h.o.Now().UTC()
+	p, hasPrincipal := hubserver.PrincipalFrom(ctx)
+	isAdmin := hasPrincipal && p.Role == hubserver.RoleAdmin
 	res := SecurityIngestResult{
 		Received:   len(findings),
 		FindingIDs: make([]string, 0, len(findings)),
 	}
 	for _, item := range findings {
-		if item.Source == "" && source != "" {
+		if (!isAdmin || item.Source == "") && source != "" {
 			item.Source = source
 		}
 		if item.Repo == "" {
 			item.Repo = hubRepoID
 		}
-		row, err := securityFindingRow(hubRepoID, item, now)
-		if err != nil {
-			return res, err
-		}
-		saved, err := sf.Store.UpsertSecurityFinding(ctx, row)
+		saved, err := hubserver.UpsertIngestedSecurityFinding(ctx, sf.Store, hubRepoID, item, now, isAdmin)
 		if err != nil {
 			return res, err
 		}

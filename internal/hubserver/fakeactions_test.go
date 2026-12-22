@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -407,29 +408,15 @@ func (f *fakeSecurityWebhook) Ingest(ctx context.Context, hubRepoID, source stri
 	f.ingested = append(f.ingested, findings...)
 	st := f.store
 	f.mu.Unlock()
+	p, ok := PrincipalFrom(ctx)
+	isAdmin := ok && p.Role == RoleAdmin
+	now := time.Now().UTC()
 	out := SecurityIngestOutcome{Received: len(findings), FindingIDs: make([]string, 0, len(findings))}
 	for _, item := range findings {
-		src := item.Source
-		if src == "" {
-			src = source
+		if (!isAdmin || item.Source == "") && source != "" {
+			item.Source = source
 		}
-		saved, err := st.UpsertSecurityFinding(ctx, hubstore.SecurityFinding{
-			HubRepoID:   hubRepoID,
-			Fingerprint: item.Fingerprint,
-			Kind:        string(item.Kind),
-			Source:      src,
-			ExternalID:  item.ExternalID,
-			Severity:    string(item.Severity),
-			Status:      string(item.Status),
-			Title:       item.Title,
-			AdvisoryID:  item.AdvisoryID,
-			PackageName: item.PackageName,
-			FilePath:    item.FilePath,
-			LineNumber:  item.LineNumber,
-			CommitSHA:   item.CommitSHA,
-			RuleID:      item.RuleID,
-			SecretType:  item.SecretType,
-		})
+		saved, err := UpsertIngestedSecurityFinding(ctx, st, hubRepoID, item, now, isAdmin)
 		if err != nil {
 			return out, err
 		}

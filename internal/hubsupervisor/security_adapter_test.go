@@ -14,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
 func TestSecurityWebhookRegistrySymlinkRotationAndRepoScope(t *testing.T) {
@@ -290,5 +291,93 @@ func TestHostIngestSecurityFindingsPersistsAndTriagesImmediately(t *testing.T) {
 	}
 	if !secNotified {
 		t.Fatal("expected OnSecurityChange callback after Rotate")
+	}
+}
+
+func TestHostIngestBlocksPollSourceRelabelingAcrossPoll(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
+	secCfg := config.DefaultSupervisorSecurity()
+	secCfg.Enabled = true
+	secCfg.PollGitHub = true
+
+	// Fake forge reports zero Dependabot and zero Secret Scanning alerts.
+	forge := &supervisorforge.FakeClient{}
+	adapter := &hubsupervisor.HubSecurityAdapter{
+		Store:  st,
+		Forge:  forge,
+		Config: secCfg,
+		Now:    func() time.Time { return now },
+	}
+	sf := &supervisorflows.SecurityFlow{
+		Store:     st,
+		Approvals: adapter,
+		Targets:   adapter.Targets,
+	}
+	supCfg := config.DefaultSupervisor()
+	supCfg.Security = secCfg
+	host := newHost(t, hubsupervisor.Options{
+		Config: supCfg,
+		Flows:  []supervisorflows.Flow{sf},
+		Forge:  forge,
+		Sink:   &fakeSink{},
+		Now:    func() time.Time { return now },
+	})
+
+	// Seed an open gitleaks finding via initial ingest.
+	origTitle := "Leaked GitHub token"
+	res, err := host.IngestSecurityFindings(ctx, repoID, security.SourceGitleaks, []security.Finding{
+		{
+			Kind:       security.KindSecretLeak,
+			Source:     security.SourceGitleaks,
+			Severity:   security.SeverityCritical,
+			Title:      origTitle,
+			SecretType: "github-pat",
+			FilePath:   "secrets.env",
+			LineNumber: 5,
+		},
+	})
+	if err != nil || res.Stored != 1 {
+		t.Fatalf("initial ingest = (%+v, %v), want Stored=1", res, err)
+	}
+
+	// Attempt to relabel the open gitleaks finding to github-secret-scanning and
+	// downgrade its severity/title. IngestSecurityFindings immediately runs
+	// SecurityFlow -> poll() -> MarkMissingSourceFindingsFixed with GitHub
+	// reporting nothing.
+	if _, err := host.IngestSecurityFindings(ctx, repoID, security.SourceGeneric, []security.Finding{
+		{
+			Kind:       security.KindSecretLeak,
+			Source:     security.SourceSecretScanning,
+			Severity:   security.SeverityLow,
+			Title:      "Downgraded title",
+			SecretType: "github-pat",
+			FilePath:   "secrets.env",
+			LineNumber: 5,
+		},
+	}); err != nil {
+		t.Fatalf("relabel ingest: %v", err)
+	}
+
+	rows, err := st.ListSecurityFindings(ctx, hubstore.SecurityFindingFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatalf("ListSecurityFindings: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("findings count = %d, want 1", len(rows))
+	}
+	if rows[0].Source != security.SourceGitleaks {
+		t.Fatalf("finding source = %q, want %q", rows[0].Source, security.SourceGitleaks)
+	}
+	if rows[0].Status != string(security.StatusOpen) {
+		t.Fatalf("finding status = %q, want open (must not be marked fixed by empty GitHub poll)", rows[0].Status)
+	}
+	if rows[0].Severity != string(security.SeverityCritical) {
+		t.Fatalf("finding severity = %q, want critical", rows[0].Severity)
+	}
+	if rows[0].Title != origTitle {
+		t.Fatalf("finding title = %q, want %q", rows[0].Title, origTitle)
 	}
 }

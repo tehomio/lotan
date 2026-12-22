@@ -1560,6 +1560,9 @@ func (c *SupervisorConfig) applySecurity(s securityTable) error {
 			if err := security.ValidateSource(name); err != nil {
 				return fmt.Errorf("security.ingest.webhooks.%q: %w", name, err)
 			}
+			if security.IsReservedPollSource(name) {
+				return fmt.Errorf("security.ingest.webhooks.%q: reserved for server-side GitHub alert polling", name)
+			}
 			wh, err := parseSecurityWebhook("security.ingest.webhooks."+name, s.Ingest.Webhooks[name])
 			if err != nil {
 				return err

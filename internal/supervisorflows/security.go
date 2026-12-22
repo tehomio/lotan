@@ -61,8 +61,8 @@ const (
 
 // Finding sources of the GitHub alert poll.
 const (
-	SecuritySourceDependabot     = "dependabot"
-	SecuritySourceSecretScanning = "github-secret-scanning"
+	SecuritySourceDependabot     = security.SourceDependabot
+	SecuritySourceSecretScanning = security.SourceSecretScanning
 )
 
 // securityLifecyclePath is the committed lifecycle file whose
@@ -77,6 +77,7 @@ const maxAuditPathsListed = 50
 // hubstore.OpenSecuritySQLite under the repository's home directory.
 type SecurityStore interface {
 	UpsertSecurityFinding(ctx context.Context, f hubstore.SecurityFinding) (hubstore.SecurityFinding, error)
+	GetSecurityFindingByFingerprint(ctx context.Context, hubRepoID, fingerprint string) (hubstore.SecurityFinding, error)
 	ListSecurityFindings(ctx context.Context, f hubstore.SecurityFindingFilter) ([]hubstore.SecurityFinding, error)
 	MarkMissingSourceFindingsFixed(ctx context.Context, hubRepoID, kind, source string, present []string, now time.Time) (int64, error)
 	UpsertSecurityRotation(ctx context.Context, r hubstore.SecurityRotation) (hubstore.SecurityRotation, error)

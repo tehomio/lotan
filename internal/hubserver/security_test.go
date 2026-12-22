@@ -400,8 +400,12 @@ func TestSecurityIngestReportOnlyFormatAndRepoOracle(t *testing.T) {
 	if row["status"] != string(security.StatusOpen) {
 		t.Fatalf("finding status = %v, want open (must not be dismissed)", row["status"])
 	}
-	if len(wh.ingested) < 1 || wh.ingested[0].Source != "ci-generic" || wh.ingested[0].Status != security.StatusOpen {
-		t.Fatalf("webhook ingested finding = %+v, want source=ci-generic status=open", wh.ingested)
+	if row["source"] != security.SourceDependabot {
+		t.Fatalf("finding source = %v, want %q (must not be relabeled)", row["source"], security.SourceDependabot)
+	}
+	if len(wh.ingested) < 2 || wh.ingested[0].Source != "ci-generic" || wh.ingested[0].Status != security.StatusOpen ||
+		wh.ingested[1].Source != "ci-generic" || wh.ingested[1].Status != security.StatusOpen {
+		t.Fatalf("ingested findings = %+v, want source=ci-generic status=open for both webhook and supervisor", wh.ingested)
 	}
 
 	// 4. Unknown repo for non-admin callers returns 403 (indistinguishable from unauthorized).
@@ -414,6 +418,101 @@ func TestSecurityIngestReportOnlyFormatAndRepoOracle(t *testing.T) {
 	}
 	if code, _ := apiJSON(t, http.MethodPost, unknownURL, testToken, spoofPayload); code != http.StatusNotFound {
 		t.Fatalf("admin unknown repo = %d, want 404", code)
+	}
+}
+
+func TestSecurityIngestBindsSourceAndBlocksPollSourceRelabeling(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+
+	// Seed an open gitleaks secret leak finding directly.
+	orig := security.Finding{
+		Repo:       actionRepo,
+		Kind:       security.KindSecretLeak,
+		Source:     security.SourceGitleaks,
+		Severity:   security.SeverityCritical,
+		Status:     security.StatusOpen,
+		Title:      "GitHub Personal Access Token leaked",
+		SecretType: "github-pat",
+		FilePath:   "config/secrets.env",
+		LineNumber: 12,
+		CommitSHA:  "deadbeef1234",
+	}
+	fp := security.Fingerprint(orig)
+	if _, err := st.UpsertSecurityFinding(ctx, hubstore.SecurityFinding{
+		HubRepoID:   actionRepo,
+		Fingerprint: fp,
+		Kind:        string(orig.Kind),
+		Source:      orig.Source,
+		Severity:    string(orig.Severity),
+		Status:      string(orig.Status),
+		Title:       orig.Title,
+		SecretType:  orig.SecretType,
+		FilePath:    orig.FilePath,
+		LineNumber:  orig.LineNumber,
+		CommitSHA:   orig.CommitSHA,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start server without SecurityWebhooks so storeSecurityFindingsDirect runs.
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	supAllowed := mint(t, st, "sup-ok", RoleSupervisor, actionRepo)
+
+	// Supervisor posts to /ingest/generic with payload source=github-secret-scanning
+	// and downgraded severity/title matching the existing open gitleaks finding.
+	relabelPayload := fmt.Sprintf(`{
+		"schema": %q,
+		"repo": %q,
+		"findings": [{
+			"kind": "secret_leak",
+			"source": %q,
+			"severity": "low",
+			"status": "open",
+			"title": "Downgraded title",
+			"secret_type": "github-pat",
+			"file_path": "config/secrets.env",
+			"line_number": 12,
+			"commit_sha": "deadbeef1234"
+		}]
+	}`, security.SchemaFinding, actionRepo, security.SourceSecretScanning)
+
+	genericURL := base + "/api/v1/security/ingest/generic?hub_repo_id=" + url.QueryEscape(actionRepo)
+	if code, body := apiJSON(t, http.MethodPost, genericURL, supAllowed, relabelPayload); code != http.StatusOK {
+		t.Fatalf("supervisor generic ingest = %d %v, want 200", code, body)
+	}
+
+	// Existing gitleaks finding keeps source=gitleaks, original severity/title, and status=open.
+	code, listBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/findings?kind=secret_leak", testToken, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /security/findings = %d %v", code, listBody)
+	}
+	rows, _ := listBody["findings"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("findings count = %d, want 1", len(rows))
+	}
+	row, _ := rows[0].(map[string]any)
+	if row["source"] != security.SourceGitleaks {
+		t.Fatalf("finding source = %v, want %q", row["source"], security.SourceGitleaks)
+	}
+	if row["status"] != string(security.StatusOpen) {
+		t.Fatalf("finding status = %v, want open", row["status"])
+	}
+	if row["severity"] != string(security.SeverityCritical) {
+		t.Fatalf("finding severity = %v, want critical", row["severity"])
+	}
+	if row["title"] != orig.Title {
+		t.Fatalf("finding title = %v, want %q", row["title"], orig.Title)
+	}
+
+	// Non-admin ingest to reserved poll-owned path segments is refused with 403 reserved-source.
+	for _, reserved := range []string{security.SourceDependabot, security.SourceSecretScanning} {
+		reservedURL := base + "/api/v1/security/ingest/" + reserved + "?hub_repo_id=" + url.QueryEscape(actionRepo)
+		code, body := apiJSON(t, http.MethodPost, reservedURL, supAllowed, relabelPayload)
+		if code != http.StatusForbidden || body["error"] != "reserved-source" {
+			t.Fatalf("supervisor POST /ingest/%s = %d %v, want 403 reserved-source", reserved, code, body)
+		}
 	}
 }
 

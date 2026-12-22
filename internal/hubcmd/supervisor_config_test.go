@@ -448,6 +448,22 @@ secret_file = "` + filepath.Join(dir, "does-not-exist") + `"
 				wantErr: "does-not-exist",
 			},
 			{
+				name: "reserved poll source webhook name dependabot",
+				doc: `
+[security.ingest.webhooks.dependabot]
+secret_file = "` + secretLink + `"
+`,
+				wantErr: "reserved",
+			},
+			{
+				name: "reserved poll source webhook name github-secret-scanning",
+				doc: `
+[security.ingest.webhooks.github-secret-scanning]
+secret_file = "` + secretLink + `"
+`,
+				wantErr: "reserved",
+			},
+			{
 				name: "vault_kv_v2 rule without vault table",
 				doc: `
 [security.rotation.rules.db]

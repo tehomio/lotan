@@ -20,6 +20,23 @@ const (
 	SourceSARIF       = "sarif"
 )
 
+// Reserved poll-owned finding sources populated by the GitHub alert poller.
+// Non-admin push ingest callers cannot target or impersonate these sources.
+const (
+	SourceDependabot     = "dependabot"
+	SourceSecretScanning = "github-secret-scanning"
+)
+
+// IsReservedPollSource reports whether source is owned by the server's
+// GitHub alert poller and therefore disallowed for non-admin push ingest.
+func IsReservedPollSource(source string) bool {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case SourceDependabot, SourceSecretScanning:
+		return true
+	}
+	return false
+}
+
 // ParseOptions carries facts the report itself does not: the repository the
 // findings belong to and the commit the scan ran against (used when a report
 // entry carries none).
