@@ -179,7 +179,13 @@ table, which this repository enables in `.agents/lifecycle.toml`:
 [spec_tests]
 enabled = true
 spec_glob = "openspec/specs/lotan/*/spec.md"
-test_globs = ["internal/**/*_test.go", ".lotan/harness/lotan/test/*.test.ts", "internal/hubui/web/test/*.test.ts", "internal/hubui/web/test/*.test.tsx", "internal/hubui/web/e2e/*.spec.ts"]
+test_globs = [
+  "internal/**/*_test.go",
+  ".lotan/harness/lotan/test/*.test.ts",
+  "internal/hubui/web/test/*.test.ts",
+  "internal/hubui/web/test/*.test.tsx",
+  "internal/hubui/web/e2e/*.spec.ts",
+]
 run_command = "mise run go:test:it"
 coverage_mode = "diff"
 require_every_spec = true
