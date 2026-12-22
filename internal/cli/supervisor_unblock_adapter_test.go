@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -183,8 +184,9 @@ func TestUnblockAdapterUnreadableTrackerKeepsPanesAndExhaustions(t *testing.T) {
 	var logged []string
 	src.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
 	clients, err := src.Clients(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	var partial *supervisorflows.UnblockListError
+	if !errors.As(err, &partial) || len(partial.Repos) != 1 || partial.Repos[0] != clients[0].Repo {
+		t.Fatalf("err = %v, want an UnblockListError naming the unreadable repository", err)
 	}
 	if c := clients[0]; len(c.Exhausted) != 1 || len(c.Panes) != 1 || len(c.Blocked) != 0 {
 		t.Errorf("client = %+v, want exhausted and panes kept, no blockers", c)
@@ -422,8 +424,9 @@ func TestUnblockAdapterRemoteUnavailableHubFailsOnlyWhenNothingReadable(t *testi
 	}
 	src.Targets = staticTargets{{RepoRoot: "/remote/beta", ClientID: "c-down"}, {RepoRoot: "/remote/x", ClientID: "c-remote"}}
 	clients, err := src.Clients(context.Background())
-	if err != nil || len(clients) != 1 || clients[0].ClientID != "c-remote" {
-		t.Errorf("clients = %+v, err = %v; want the readable client only", clients, err)
+	var partial *supervisorflows.UnblockListError
+	if !errors.As(err, &partial) || !slices.Equal(partial.Repos, []string{"/remote/beta"}) || len(clients) != 1 || clients[0].ClientID != "c-remote" {
+		t.Errorf("clients = %+v, err = %v; want the readable client only and an UnblockListError naming /remote/beta", clients, err)
 	}
 }
 

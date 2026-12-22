@@ -139,8 +139,9 @@ func unblockClientID(t supervisorTarget) string {
 }
 
 // Clients implements supervisorflows.UnblockSource. A target that cannot be
-// read is logged and left out of this tick; only when none can be read is the
-// tick failed.
+// read is logged and left out of this tick, and named, with any target whose
+// blockers could not be read, in a *supervisorflows.UnblockListError; only
+// when none can be read is the tick failed.
 func (s *prodUnblockSource) Clients(ctx context.Context) ([]supervisorflows.UnblockClient, error) {
 	targets, err := s.Targets.Resolve(ctx)
 	if err != nil {
@@ -149,18 +150,21 @@ func (s *prodUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Unbl
 	var (
 		out      []supervisorflows.UnblockClient
 		failures []error
+		failed   []string
+		partial  []error
 	)
 	for _, t := range targets {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		var (
-			c   supervisorflows.UnblockClient
-			err error
+			c    supervisorflows.UnblockClient
+			err  error
+			derr error
 		)
 		switch {
 		case t.Local:
-			c, err = s.local(ctx, t)
+			c, derr, err = s.local(ctx, t)
 		case t.ClientID != "" && s.Hub != nil:
 			c, err = s.remote(ctx, t)
 		default:
@@ -169,22 +173,31 @@ func (s *prodUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Unbl
 		if err != nil {
 			s.warnOnce("unblock: %s unavailable: %v", unblockClientID(t), err)
 			failures = append(failures, fmt.Errorf("%s: %w", unblockClientID(t), err))
+			failed = append(failed, t.RepoRoot)
 			continue
+		}
+		if derr != nil {
+			partial = append(partial, fmt.Errorf("%s: %w", unblockClientID(t), derr))
+			failed = append(failed, t.RepoRoot)
 		}
 		out = append(out, c)
 	}
 	if len(out) == 0 && len(failures) > 0 {
 		return nil, errors.Join(failures...)
 	}
+	if len(failed) > 0 {
+		return out, &supervisorflows.UnblockListError{Repos: failed, Err: errors.Join(append(failures, partial...)...)}
+	}
 	return out, nil
 }
 
-// local reads one repository on this host.
-func (s *prodUnblockSource) local(ctx context.Context, t supervisorTarget) (supervisorflows.UnblockClient, error) {
-	c := supervisorflows.UnblockClient{ClientID: unblockClientID(t), Repo: t.RepoRoot}
+// local reads one repository on this host. drainErr reports a tracker that
+// could not be read: the client is returned without its drains and blockers.
+func (s *prodUnblockSource) local(ctx context.Context, t supervisorTarget) (c supervisorflows.UnblockClient, drainErr, err error) {
+	c = supervisorflows.UnblockClient{ClientID: unblockClientID(t), Repo: t.RepoRoot}
 	board, err := s.board(t.Config)
 	if err != nil {
-		return c, fmt.Errorf("loading board: %w", err)
+		return c, nil, fmt.Errorf("loading board: %w", err)
 	}
 	for _, r := range board.ExhaustedRuns() {
 		c.Exhausted = append(c.Exhausted, supervisorflows.UnblockExhaustion{
@@ -200,7 +213,7 @@ func (s *prodUnblockSource) local(ctx context.Context, t supervisorTarget) (supe
 	}
 	c.Blocked = blocked
 	c.WedgedEpics = wedged
-	return c, nil
+	return c, err, nil
 }
 
 // localPanes reads every active run's pane screen through the local

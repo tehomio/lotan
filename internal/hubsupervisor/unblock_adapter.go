@@ -260,16 +260,28 @@ func (s *ServerUnblockSource) warnOnce(key, msg string, args ...any) {
 	s.log().Warn(msg, args...)
 }
 
-// Clients implements supervisorflows.UnblockSource.
+// Clients implements supervisorflows.UnblockSource. A repository that cannot
+// be read is named in a *supervisorflows.UnblockListError returned alongside
+// the clients that were read ("" when the repositories could not be listed).
 func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.UnblockClient, error) {
-	var out []supervisorflows.UnblockClient
+	var (
+		out      []supervisorflows.UnblockClient
+		failures []error
+		failed   []string
+	)
 	if s.Registry != nil {
 		if list := s.Registry.List(); list != nil {
 			for _, ci := range list.GetClients() {
 				if ci.GetStatus() != hubpb.ClientStatus_CLIENT_STATUS_LIVE || ci.GetClientId() == "" {
 					continue
 				}
-				out = append(out, s.liveClient(ctx, ci))
+				c, err := s.liveClient(ctx, ci)
+				// A client naming no repository has no level escalation to keep.
+				if err != nil && c.Repo != "" {
+					failures = append(failures, fmt.Errorf("client %s: %w", c.ClientID, err))
+					failed = append(failed, c.Repo)
+				}
+				out = append(out, c)
 			}
 		}
 	}
@@ -280,11 +292,15 @@ func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Un
 				return nil, fmt.Errorf("unblock: listing repos: %w", err)
 			}
 			s.log().Warn("unblock: listing repos failed", "err", err)
+			failures = append(failures, fmt.Errorf("listing repos: %w", err))
+			failed = append(failed, "")
 		} else {
 			for _, repo := range repos {
 				blocked, wedged, err := s.repoDrains(ctx, repo)
 				if err != nil {
 					s.log().Warn("unblock: reading hub drains failed", "repo", repo.HubRepoID, "err", err)
+					failures = append(failures, fmt.Errorf("%s: %w", repo.HubRepoID, err))
+					failed = append(failed, repo.HubRepoID)
 				}
 				if len(blocked) > 0 || len(wedged) > 0 {
 					out = append(out, supervisorflows.UnblockClient{
@@ -297,10 +313,15 @@ func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Un
 			}
 		}
 	}
+	if len(failures) > 0 {
+		return out, &supervisorflows.UnblockListError{Repos: failed, Err: errors.Join(failures...)}
+	}
 	return out, nil
 }
 
-func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientInfo) supervisorflows.UnblockClient {
+// liveClient reads one live client; an error means its board could not be
+// read, so the returned client carries only its panes.
+func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientInfo) (supervisorflows.UnblockClient, error) {
 	clientID := ci.GetClientId()
 	repoRef := ci.GetRepoName()
 	dispatched := false
@@ -313,7 +334,11 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 		}
 	}
 	c := supervisorflows.UnblockClient{ClientID: clientID, Repo: repoRef}
-	if state, err := s.Registry.State(clientID); err == nil && state != nil {
+	state, stateErr := s.Registry.State(clientID)
+	if stateErr == nil && state == nil {
+		stateErr = errors.New("no state")
+	}
+	if stateErr == nil {
 		board := state.GetBoard()
 		for _, r := range board.GetFleet().GetAttention() {
 			if r.GetKind() != webview.KindExhausted {
@@ -356,7 +381,7 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 		}
 	}
 	c.Panes = s.clientPanes(ctx, clientID)
-	return c
+	return c, stateErr
 }
 
 func (s *ServerUnblockSource) clientPanes(ctx context.Context, clientID string) []supervisorflows.UnblockPane {
