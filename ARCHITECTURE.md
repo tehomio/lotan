@@ -63,7 +63,8 @@ which journals the agent's lifetime and forwards signals.
 - **Journals.** Each run has an append-only JSONL journal. The scheduler and
   the worker both write it. The journal is the only scheduler state.
   `internal/store` replays journals to rebuild the board on every call.
-- **Home layout.** Per-repository state lives under `~/.lotan/repos/<repo key>/`.
+- **Home layout.** Per-repository state lives under `~/.lotan/repos/<repo key>/`,
+  including the local supervisor's standalone defect store `defects.sqlite`.
   Registries and user-wide configuration live under `~/.lotan/`.
 - **Host rollback store.** `internal/update` keeps pre-upgrade snapshots under
   `$XDG_STATE_HOME/lotan/rollback/` (default `~/.local/state`), in `0700`
@@ -87,7 +88,8 @@ which journals the agent's lifetime and forwards signals.
   (`hub_defect_retros`). These rows are keyed by repository ID without a
   foreign key, and repository deletion removes them explicitly.
   `OpenDefectsSQLite` opens the same schema as a standalone local SQLite
-  file. The hub keeps registered clients and their last pushed state in
+  file, which the local supervisor's `defects` flow uses per repository. The
+  hub keeps registered clients and their last pushed state in
   memory only.
 
 ### Protocols
@@ -350,8 +352,8 @@ answer "where does X live?".
 | `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope) and `DeployRunner` (runs a deploy once its approval is decided) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, and runs argv without a shell under a scrubbed environment. A deploy (`Execute`) refuses on `deploy_hold` or missing approval. An adapter may also declare a verify command (`ExecuteVerify`, a read-only post-deploy check), a rollback command and a soak window. `ExecuteRollback` is the emergency path: it ignores `deploy_hold` and approval, restores the previous deploy SHA, then re-runs verify. A rollback that does not verify comes back as `FailedRollback` for the caller to escalate |
-| `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; no flow consumes it yet |
-| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake |
+| `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; `DefectsFlow` in `internal/supervisorflows` consumes it |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, defects, self_release) that run without an LLM wake. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, files forward-fix beads with a non-blocking `caused-by` edge, and applies the `internal/defects` breakers before any drain |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
@@ -423,6 +425,10 @@ unavailable instead of running the agent unsandboxed.
   and stays on its current version. `SelfReleaseFlow` in
   `internal/supervisorflows` snapshots before install and rolls back when
   `lotan init --user --yes` or `lotan verify` fails after it.
+- **Defect rollback halt.** When the `defects` flow's soak rollback fails, it
+  marks the soak `rollback_failed`, halts every autonomous defect action for
+  that repository, and wakes `defect-rollback-failed`. The halt lives in
+  `hub_flow_state` and lifts only on an explicit operator resume.
 - `internal/reload` never re-execs into a binary or configuration that would
   not start.
 - A worker that reports or renews an expired, reassigned, or unknown lease
@@ -510,6 +516,12 @@ unavailable instead of running the agent unsandboxed.
   error is recorded as `failed` with a scrubbed message and audited, and the
   next tick retries after a cooldown. The manual update-branch route maps the
   same cases to `409`, `429` with `Retry-After`, and `502`.
+- **Defects flow.** A repository whose `defects.sqlite` cannot be opened is
+  skipped for that tick while the others run. A failed bead filing wakes
+  `defect-unfiled` and the defect stays without a bead. Without a wired rollback
+  capability, the standalone case, a soak breach wakes `defect-soak-breach`
+  for a human instead of acting. Storm, cap, and oscillation breakers hold
+  drains and wake the model, and never drop a defect.
 - **Supervisor wakes.** `SendSupervisorWake` returns `ErrSupervisorOffline`
   when no permitted supervisor is connected, so the caller can buffer the
   wake. An approval-decided wake that is not delivered is only logged.
@@ -581,8 +593,12 @@ unavailable instead of running the agent unsandboxed.
 - The branch syncer never touches drafts, Release Please pull requests, or
   dependency-update pull requests, and it never merges.
 - With `[server] enabled = false`, `lotan supervisor run` runs the closeout,
-  renovate, unblock, self_release, alerts, and deploy flows locally, and it
-  renews its own Vault token.
+  renovate, unblock, self_release, alerts, deploy, and defects flows locally,
+  and it renews its own Vault token. The `defects` flow runs only on the
+  local supervisor; `internal/hubsupervisor` does not host it.
+- Lotan never reverts a commit on `main`. The `defects` flow only reads revert
+  commits from history and answers a soak breach with a runtime rollback or a
+  forward-fix bead.
 - A server deploy runs only an adapter from the server's own
   `--supervisor-config`.
 - A `RoleSupervisor` token never reaches an admin-only route.

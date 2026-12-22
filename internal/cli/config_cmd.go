@@ -200,8 +200,10 @@ type configRegistrationDocument struct {
 }
 
 type configUpdateDocument struct {
-	Channel    string `json:"channel"`
-	AutoUpdate bool   `json:"auto_update"`
+	Channel               string `json:"channel"`
+	AutoUpdate            bool   `json:"auto_update"`
+	SoakSeconds           int    `json:"soak_seconds"`
+	RollbackKeepSnapshots int    `json:"rollback_keep_snapshots"`
 }
 
 type configServerDocument struct {
@@ -271,7 +273,26 @@ type configSupervisorDocument struct {
 	Unblock     configSupervisorUnblockDocument           `json:"unblock"`
 	Vault       configSupervisorVaultDocument             `json:"vault"`
 	HostHygiene configSupervisorHostHygieneDocument       `json:"host_hygiene"`
+	Defects     configSupervisorDefectsDocument           `json:"defects"`
 	Plugins     map[string]configSupervisorPluginDocument `json:"plugins"`
+}
+
+// configSupervisorDefectsDocument is [supervisor.defects]; durations print as
+// configured.
+type configSupervisorDefectsDocument struct {
+	Enabled                bool   `json:"enabled"`
+	PollInterval           string `json:"poll_interval"`
+	RetentionDays          int    `json:"retention_days"`
+	DrainMode              string `json:"drain_mode"`
+	MaxDrainPriority       *int   `json:"max_drain_priority"`
+	MaxOpenDefectsPerRepo  int    `json:"max_open_defects_per_repo"`
+	MaxDailyAutoPRsPerRepo int    `json:"max_daily_auto_prs_per_repo"`
+	StormWindow            string `json:"storm_window"`
+	StormThreshold         int    `json:"storm_threshold"`
+	StormCooldown          string `json:"storm_cooldown"`
+	MaxFixAttempts         int    `json:"max_fix_attempts"`
+	RecurrenceWindow       string `json:"recurrence_window"`
+	InboundRevertPoll      bool   `json:"inbound_revert_poll"`
 }
 
 // configSupervisorCloseoutDocument is [supervisor.closeout].
@@ -454,6 +475,7 @@ func newConfigSupervisorDocument(s config.Supervisor) configSupervisorDocument {
 		},
 		Vault:       configSupervisorVaultDocument(s.Vault),
 		HostHygiene: configSupervisorHostHygieneDocument(s.HostHygiene),
+		Defects:     configSupervisorDefectsDocument(s.Defects),
 		Plugins:     plugins,
 	}
 }
@@ -858,7 +880,10 @@ func newConfigDocument(cfg config.Config) configDocument {
 			AgyFallback:         cfg.Usage.AgyFallback,
 			APIBudget:           configAPIBudget(cfg.Usage.APIBudget),
 		},
-		Update: configUpdateDocument{Channel: cfg.Update.Channel, AutoUpdate: cfg.Update.AutoUpdate},
+		Update: configUpdateDocument{
+			Channel: cfg.Update.Channel, AutoUpdate: cfg.Update.AutoUpdate,
+			SoakSeconds: cfg.Update.SoakSeconds, RollbackKeepSnapshots: cfg.Update.RollbackKeepSnapshots,
+		},
 		Telemetry: configTelemetryDocument{
 			OTLPEndpoint: cfg.Telemetry.OTLPEndpoint,
 			OTLPProtocol: cfg.Telemetry.OTLPProtocol,

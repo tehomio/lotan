@@ -637,6 +637,7 @@ var repoManifest = Manifest{
 	Plugins: map[string]string{
 		"alerts":       "it:IT-SUP-01,IT-SUP-05",
 		"closeout":     "it:IT-SUP-01,IT-SUP-07",
+		"defects":      "unit-only:DefectsFlow unit tests",
 		"deploy":       "it:IT-SUP-01,IT-SUP-02,IT-SUP-03",
 		"host_hygiene": "it:IT-SUP-01",
 		"renovate":     "it:IT-SUP-01,IT-SUP-07",

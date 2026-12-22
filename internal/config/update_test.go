@@ -67,3 +67,35 @@ func TestUpdateChannelInvalidValuesRefused(t *testing.T) {
 	_, path, err := loadLayer(t, LocalConfigRelPath, body)
 	requireRefusalNaming(t, body, err, path, "update.channel")
 }
+
+func TestUpdateSoakAndRollbackRetentionDefaultsAndBounds(t *testing.T) {
+	isolateEnv(t)
+	cfg, _, err := loadLayer(t, LocalConfigRelPath, "[update]\nsoak_seconds = 600\nrollback_keep_snapshots = 5\n")
+	if err != nil || cfg.Update.SoakSeconds != 600 || cfg.Update.RollbackKeepSnapshots != 5 {
+		t.Fatalf("local layer: %+v, %v", cfg.Update, err)
+	}
+	if def := mustLoad(t, "").Update; def.SoakSeconds != 0 || def.RollbackKeepSnapshots != 3 {
+		t.Fatalf("defaults = %+v", def)
+	}
+	for _, tc := range []struct{ body, key string }{
+		{"soak_seconds = -1", "update.soak_seconds"},
+		{"soak_seconds = 1801", "update.soak_seconds"},
+		{"rollback_keep_snapshots = 0", "update.rollback_keep_snapshots"},
+		{"rollback_keep_snapshots = 11", "update.rollback_keep_snapshots"},
+	} {
+		body := "[update]\n" + tc.body + "\n"
+		_, _, err := loadLayer(t, LocalConfigRelPath, body)
+		requireRefusalNaming(t, body, err, tc.key)
+	}
+}
+
+func TestCommittedUpdateSoakAndRetentionAreRefused(t *testing.T) {
+	isolateEnv(t)
+	for key, body := range map[string]string{
+		"update.soak_seconds":            "[update]\nsoak_seconds = 60\n",
+		"update.rollback_keep_snapshots": "update.rollback_keep_snapshots = 2\n",
+	} {
+		_, path, err := loadLayer(t, NeutralConfigRelPath, body)
+		requireRefusalNaming(t, body, err, path, key, LocalLayerName)
+	}
+}
