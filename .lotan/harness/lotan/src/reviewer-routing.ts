@@ -24,8 +24,8 @@
 // external-cli limits: no model/thinking/fast/outputSchema/acceptance/gate/agentContract/
 // toolBudget/fork/skill overrides, no unresolved {task}/{previous}/{outputs.*} placeholders, and
 // workflow/tasks/chain input within 16 KiB. pi-subagents refuses `async: false` on a direct
-// external-cli call but awaits external-cli workflow children, so a blocking single call becomes a
-// one-task `workflow: "parallel"` call. Anything ineligible stays on Pi/Claude.
+// external-cli call (and refuses `workflow`/`args` in 0.91.0) but awaits external-cli `tasks`
+// children, so a blocking single call becomes a one-task `tasks` call. Anything ineligible stays on Pi/Claude.
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { HarnessApi, HarnessContext } from "./adapter.ts";
@@ -586,7 +586,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
       const task = t.item.task;
       if (typeof task !== "string" || task.trim() === "") return false;
       if (t.structured && (PLACEHOLDER_PATTERN.test(task) || hasIncompatibleOverride(t.item, false))) return false;
-      return !(blockingSingle && Object.hasOwn(input, "args"));
+      return !(blockingSingle && Object.hasOwn(input, "tasks"));
     };
 
     const decide = (t: RewriteTarget, allowAgy: boolean): Decision => {
@@ -635,8 +635,7 @@ export function registerReviewerRouting(pi: HarnessApi, deps: ReviewerRoutingDep
         }
       }
       if (blockingAgy) {
-        input.workflow = "parallel";
-        input.args = { tasks: [{ agent: input.agent, task: input.task }] };
+        input.tasks = [{ agent: input.agent, task: input.task }];
         delete input.agent;
         delete input.task;
       }
