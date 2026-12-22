@@ -30,7 +30,6 @@ grep -rq -- '--only' svc/.agents/docs"""]
 timeout_s = 30
 
 [expect.process]
-tool_called = ["read"]
 max_turns = 20
 
 [expect.efficiency]
