@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.14.8](https://github.com/tehomio/lotan/compare/v0.14.7...v0.14.8) (2026-12-22)
+
+
+### Bug Fixes
+
+* **9uvn:** [epic] Hub-Mode Post-Merge and Wedged Epic Drain Surfacing (hub-post-merge-wedged-surfacing) ([#497](https://github.com/tehomio/lotan/issues/497)) ([493837b](https://github.com/tehomio/lotan/commit/493837b4b9a495808ffcbfc46e7038902de70021))
+* **dnvt:** agy fallback worktree resolution & user-scope agent parity (agy-fallback-worktree-resolution) ([#500](https://github.com/tehomio/lotan/issues/500)) ([f1d8a3b](https://github.com/tehomio/lotan/commit/f1d8a3b057c44260241084c2d042736cf5b5c96c))
+* **hub:** auto-remove closed bead drains and hide done drains in UI ([#524](https://github.com/tehomio/lotan/issues/524)) ([41d8de5](https://github.com/tehomio/lotan/commit/41d8de5db4f1b7555e0f5c9add392f481d082a4e))
+* **scheduler:** report parked lease outcome for hub-worker parks ([#544](https://github.com/tehomio/lotan/issues/544)) ([5f769df](https://github.com/tehomio/lotan/commit/5f769df03437ba6fd6aef68fbcb2ccba6c4be725))
+* **skills:** file and drain fix beads on actionable closeout wakes ([#504](https://github.com/tehomio/lotan/issues/504)) ([6f6841a](https://github.com/tehomio/lotan/commit/6f6841ace437c4e6483132cdfa267d660f9cd93d))
+* **skills:** wire prerequisite deps and park instead of escalating in supervisor unblock ([#541](https://github.com/tehomio/lotan/issues/541)) ([a4820cd](https://github.com/tehomio/lotan/commit/a4820cd61b8c84b956a3178e04be6710e9e899cb))
+* **supervisor:** separate needs-decision from parked escalations ([#523](https://github.com/tehomio/lotan/issues/523)) ([9e345db](https://github.com/tehomio/lotan/commit/9e345db3346a5e70314471946b7003f5656efe28))
+* **supervisor:** stop approval escalation spam and supersede stale ones ([#536](https://github.com/tehomio/lotan/issues/536)) ([35df5a1](https://github.com/tehomio/lotan/commit/35df5a194a6a5043319b005d82f9e94779541c62))
+
 ## [0.14.7](https://github.com/tehomio/lotan/compare/v0.14.6...v0.14.7) (2026-12-22)
 
 
