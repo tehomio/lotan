@@ -159,8 +159,9 @@ Add `releasetrain.CheckMergeReadinessWithOptions(draft bool, checksState, mergea
 ### Post-Merge Release Workflow Verification
 
 Once a PR transitions to `merging` and `MergePR` succeeds:
-1. Record `state = "verifying_release"`, `merged_at = now`, `merge_sha = mergeSHA` (or resolve `merge_sha` via `GetPR` on the next tick if not returned directly).
+1. Record `state = "verifying_release"`, `merged_at = now`, and `merge_sha` (initially `""` because `PullRequests.MergePR` returns only `error`).
 2. Each tick, for rows in `verifying_release`:
+   - If `row.MergeSHA == ""`, resolve `merge_sha` via `GetPR(ctx, repo, row.PRNumber)` and persist it before querying workflow runs.
    - Query `WorkflowRunsForSHA(ctx, repo, row.MergeSHA)` and find the newest run matching `policy.WorkflowName`.
    - If `Status == "completed"` and `Conclusion == "success"`: set `state = "released"`, record `release_run_id`, `release_run_url`, and optional `release_tag`, audit `release_pr.released`, publish `ChangeReleasePRs`.
    - If `Status == "completed"` and `Conclusion != "success"`: set `state = "failed"`, record `last_error`, emit `release-pr-failed` wake, audit `release_pr.failed`, publish `ChangeReleasePRs`.
@@ -211,7 +212,7 @@ Once a PR transitions to `merging` and `MergePR` succeeds:
 
 ### `GET /api/v1/release-prs`
 
-- **Auth**: `RoleAdmin` or `RoleSupervisor` (same tier as `/api/v1/approvals`; supervisor tokens only see repos permitted by `p.AllowsRepo`).
+- **Auth**: `RoleAdmin` or `RoleSupervisor` (same tier as `/api/v1/approvals`). `internal/hubserver/auth.go` allowlists `"release-prs"` in `supervisorRoute`, and `supervisorAdmitted` admits `GET /api/v1/release-prs` when `?repo=` is authorized or omitted (relying on handler-level `p.AllowsRepo` filtering so scoped supervisor tokens only see permitted repos).
 - **Query params**:
   - `repo` (optional; filters by `hub_repo_id`)
   - `state` (optional; comma-separated or single state from the `hub_release_prs.state` enum; `400 bad-request` on unknown state)
@@ -259,11 +260,11 @@ Once a PR transitions to `merging` and `MergePR` succeeds:
 1. **`RepoPage.tsx` (`ReleasePRsPanel`)**: Rendered below `ReleaseTrainPanel` whenever `hubRepoId` is present and `GET /api/v1/release-prs?repo=<hubRepoId>` returns one or more rows (refreshed on `releasePRsVersion` and `reconnectVersion`). Displays each PR's safe GitHub link, component, version, bump-kind pill (`patch`/`minor`/`major`), lifecycle state badge, CI/mergeability summary, release workflow run link, and error callout.
 2. **`Supervisors.tsx` (`ActiveReleasePRs` + enriched `ServerApprovalCard`)**:
    - Fleet-wide `ActiveReleasePRs` panel placed alongside `ServerApprovals`, fetching active Release PRs (`state != released`, or all recent non-terminal + `failed`), refreshed on `releasePRsVersion` and `reconnectVersion`.
-   - `ServerApprovalCard` parses `kind === "release-pr-merge"` details JSON to show component, version, bump kind badge, PR link, and head SHA alongside the existing Approve/Reject buttons.
+   - `ServerApprovalCard` narrows `approval.details` (already parsed JSON `unknown` on `ServerApproval`) for `kind === "release-pr-merge"` to show component, version, bump kind badge, PR link, and head SHA alongside the existing Approve/Reject buttons.
 
 ## `hubcloseout` & `closeout.Gate` Multi-Component Epic Matching
 
-1. **Trusted `ReleaseResolver` in `hubcmd.go`**: `closeoutRunner` receives `SupervisorConfig` and checks `c.repoReleasePolicy(repo)` first. When `[repos."<id>".release]` is configured, it converts it to `lifecycleconfig.Release` (`Value: mode`, `WorkflowName`, `ReleasePRMerge`, `TimeoutMinutes`) without touching disk or repo files; otherwise it falls back to existing user-global `lifecycleconfig.ResolveReleaseLayered`.
+1. **Trusted `ReleaseResolver` in `hubcmd.go`**: `closeoutRunner` receives `SupervisorConfig` and checks `c.repoReleasePolicy(repo)` first. When `[repos."<id>".release]` is configured, it converts it to `lifecycleconfig.Release` (`Value: mode`, `WorkflowName`, `Workflows: []string{policy.WorkflowName}` when `mode == "workflow"` and `WorkflowName != ""`, `ReleasePRMerge`, `TimeoutMinutes`) without touching disk or repo files; otherwise it falls back to existing user-global `lifecycleconfig.ResolveReleaseLayered`.
 2. **Monorepo component matching in `closeout.Gate.releasePleasePRs`**:
    - Compute the epic's changed file paths from `git diff-tree --no-commit-id --name-only -r -m --first-parent <mergeSHA>` (falling back cleanly to unfiltered matching if git cannot read the commit).
    - If `release-please-config.json` exists at `<mergeSHA>` (`git show <mergeSHA>:release-please-config.json`), parse its `packages` map (`<dir> -> {component}`) to resolve each logical component name (e.g., `asherah/zaphon` -> `rust/crates/zaphon`, `mods/ae2otel` -> `java/ae2-otel-mod`) to its repository directory; fall back to using `<component>` directly as a directory prefix when absent. (Note: this reads only structural path layout in `closeout.Gate`, never trust/policy settings.)

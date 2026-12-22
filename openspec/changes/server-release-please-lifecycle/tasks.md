@@ -23,23 +23,27 @@ packages:
       `mise run go:test` and `mise run go:lint` pass.
 
   - id: releasetrain-and-hubforge-release-pr
-    title: Add allowNoChecks readiness, ReleasePleaseComponent parser, and selective hubforge PR/workflow reads
+    title: Add allowNoChecks readiness, ReleasePleaseComponent parser, shared release-pr-merge approval contract, and selective hubforge PR/workflow reads
     owner: mid-engineer
     depends_on: []
     files:
       - internal/releasetrain/gate.go
       - internal/releasetrain/gate_test.go
+      - internal/supervisorflows/release_pr_approval.go
+      - internal/supervisorflows/release_pr_approval_test.go
       - internal/hubforge/client.go
       - internal/hubforge/client_test.go
     spec: |
       - internal/releasetrain/gate.go:
         - Add CheckMergeReadinessWithOptions(draft bool, checksState, mergeable, mergeStateStatus string, allowNoChecks bool) (ready bool, code, reason string): keep CheckMergeReadiness delegating with allowNoChecks=false; when allowNoChecks is true, treat empty/"UNKNOWN" checksState as acceptable while still failing closed on FAILURE, PENDING, draft, CONFLICTING/DIRTY, BEHIND, merge != MERGEABLE, and BLOCKED.
         - Add ReleasePleaseComponent(headRef string) string extracting the component path after "--components--" in "release-please--branches--<base>--components--<component>" ("" when absent).
+      - internal/supervisorflows/release_pr_approval.go (NEW):
+        - Define ReleasePRMergeApprovalKind = "release-pr-merge", ReleasePRApprovalDetails{Repo, HeadSHA, MergeMethod, Component, Version, BumpKind, URL, Gate string; PRNumber int}, ReleasePRApprovalID(repo string, prNumber int, headSHA string) string, and ParseReleasePRApprovalDetails(raw string) (ReleasePRApprovalDetails, error) validating required fields (mirroring RenovateApprovalDetails).
       - internal/hubforge/client.go:
         - Add GetPR(ctx, repo, number) (supervisorforge.PRSummary, string, bool, error) returning hydrated PRSummary, mergeCommitSHA, and merged boolean from GET /pulls/{number} (plus CI hydration when open).
         - Add HydratePRs(ctx, repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error) so callers using ListOpenPRSummaries can hydrate only Release Please PRs without hydrating all open PRs.
         - Add WorkflowRunsForSHA(ctx, repo, sha string) ([]github.WorkflowRun, error) on *Client (reusing runsForSHA) and expose GetPR, HydratePRs, WorkflowRunsForSHA, ClosePR, ReopenPR, CIState on *PullRequestsAdapter (or dedicated ReleasePRForge adapter).
-      - Add unit tests in gate_test.go and client_test.go covering allowNoChecks permutations, ReleasePleaseComponent, GetPR, HydratePRs, and WorkflowRunsForSHA.
+      - Add unit tests in gate_test.go, release_pr_approval_test.go, and client_test.go covering allowNoChecks permutations, ReleasePleaseComponent, approval ID/payload validation, GetPR, HydratePRs, and WorkflowRunsForSHA.
     acceptance_tests: |
       `mise run go:test` and `mise run go:lint` pass, including internal/hubforge/boundary_test.go.
 
@@ -60,7 +64,7 @@ packages:
     acceptance_tests: |
       `mise run go:test` and `mise run go:lint` pass.
 
-  # ---- Wave 2: Shared Approval Contract, ReleasePRManager & Hub Server API (2 parallel, strictly file-disjoint) ----
+  # ---- Wave 2: ReleasePRManager & Hub Server API (2 parallel, strictly file-disjoint) ----
   - id: hubsupervisor-release-pr-manager
     title: Implement ReleasePRManager lifecycle loop, 1-at-a-time serialization, durable nudge/sync, and release-pr-merge approval cards
     owner: mid-engineer
@@ -68,21 +72,17 @@ packages:
       - hubstore-release-prs-v5
       - releasetrain-and-hubforge-release-pr
     files:
-      - internal/supervisorflows/release_pr_approval.go
-      - internal/supervisorflows/release_pr_approval_test.go
       - internal/hubsupervisor/release_prs.go
       - internal/hubsupervisor/release_prs_test.go
       - internal/hubsupervisor/host.go
       - internal/hubsupervisor/host_test.go
     spec: |
-      - internal/supervisorflows/release_pr_approval.go (NEW):
-        - Define ReleasePRMergeApprovalKind = "release-pr-merge", ReleasePRApprovalDetails{Repo, HeadSHA, MergeMethod, Component, Version, BumpKind, URL, Gate string; PRNumber int}, ReleasePRApprovalID(repo string, prNumber int, headSHA string) string, and ParseReleasePRApprovalDetails(raw string) (ReleasePRApprovalDetails, error) validating required fields (mirroring RenovateApprovalDetails).
       - internal/hubsupervisor/release_prs.go (NEW):
         - Define ReleaseRepoPolicy (Mode, WorkflowName, ReleasePRMerge, AllowNoChecks, MergeMethod, TimeoutMinutes, ComponentsAllow, ComponentsDeny, ComponentMerge map[string]string) and ReleasePRManager with Store, Forge (ListOpenPRSummaries, HydratePRs, GetPR, BranchHeadSHA, UpdateBranch, ClosePR, ReopenPR, MergePR, WorkflowRunsForSHA), Policy func(hubstore.Repo) ReleaseRepoPolicy, OnChange func(hubRepoID string), OnApprovalsChange func(hubRepoID string), OnReleaseTrainChange func(hubRepoID string), NudgeAfter, SyncCooldown, Actor, Now, Log.
         - Implement Tick(ctx) ([]supervisorflows.WakeException, error):
           1. Honor rate-limit backoff (identical to BranchSyncer).
           2. For each repo with Policy.Mode == "release-please":
-             - First verify any hub_release_prs rows in verifying_release (check WorkflowRunsForSHA for WorkflowName -> released or failed on bad conclusion/timeout; emit wake + audit + OnChange).
+             - First verify any hub_release_prs rows in verifying_release: if row.MergeSHA == "", resolve merge_sha via GetPR and persist it first; then check WorkflowRunsForSHA for WorkflowName -> released or failed on bad conclusion/timeout; emit wake + audit + OnChange.
              - ListOpenPRSummaries -> filter to baseRef == defaultBranch && (headRef hasPrefix "release-please--" || label "autorelease: pending") -> explicitly ignore release-bump/* -> filter by ComponentsAllow/ComponentsDeny -> HydratePRs only on matched PRs.
              - Reconcile tracked rows whose PR is no longer open via GetPR (merged -> verifying_release + withdraw pending approval; closed unmerged -> withdraw pending approval + DeleteReleasePR).
              - For each open Release Please PR (sorted deterministically by first_seen_at, pr_number):
@@ -96,7 +96,7 @@ packages:
                - If human: ensure deterministic release-pr-merge approval card in hub_approvals, set state="awaiting_approval", publish OnApprovalsChange.
                - If auto: enforce 1-at-a-time per-repo serialization (skip merge if any row in repo is merging/verifying_release); transition to merging, call MergePR, then verifying_release (recording merge_sha/merged_at), audit release_pr.merge, publish OnChange + OnReleaseTrainChange.
       - internal/hubsupervisor/host.go: add optional ReleasePRs *ReleasePRManager and ReleasePRsInterval to Options; clamp Tick, schedule under semaphore "release-prs", expose SyncReleasePRs(ctx) error, route wakes.
-      - Add thorough unit tests in release_pr_approval_test.go, release_prs_test.go, and host_test.go.
+      - Add thorough unit tests in release_prs_test.go and host_test.go.
     acceptance_tests: |
       `mise run go:test` and `mise run go:lint` pass.
 
@@ -107,6 +107,8 @@ packages:
       - hubstore-release-prs-v5
       - releasetrain-and-hubforge-release-pr
     files:
+      - internal/hubserver/auth.go
+      - internal/hubserver/auth_test.go
       - internal/hubserver/registry.go
       - internal/hubserver/api.go
       - internal/hubserver/http.go
@@ -115,6 +117,7 @@ packages:
       - internal/hubserver/fakeactions_test.go
       - internal/itaudit/manifests.go
     spec: |
+      - internal/hubserver/auth.go & auth_test.go: add "release-prs" to supervisorRoute allowlist, and update supervisorAdmitted so GET /api/v1/release-prs admits repo-scoped RoleSupervisor tokens when ?repo= matches an allowed repo or is omitted (delegating collection filtering to handleReleasePRList via p.AllowsRepo), rejecting unauthorized ?repo= with 403.
       - internal/hubserver/registry.go & api.go: add ChangeReleasePRs ChangeKind = "release-prs" and emit `event: release-prs\ndata: {"hubRepoId":...}\n\n` in handleEvents.
       - internal/hubserver/http.go:
         - Register `GET /api/v1/release-prs` -> s.handleReleasePRList.
@@ -154,7 +157,7 @@ packages:
       - internal/hubcmd/supervisor_wire.go & hubcmd.go:
         - Wire ReleasePRManager onto hubsupervisor.Host when forgeClient != nil and any repo has release.mode == "release-please" (publishing ChangeReleasePRs, ChangeApprovals, ChangeReleaseTrain).
         - Wire srvOpts.ReleaseAllowNoChecks from effectiveSup.ReleasePolicy(repo).AllowNoChecks.
-        - Update closeoutRunner ReleaseResolver to resolve trusted effectiveSup.ReleasePolicy(repo) first (converting to lifecycleconfig.Release when mode != ""), falling back to user-global ResolveReleaseLayered when unconfigured; never read repo files.
+        - Update closeoutRunner ReleaseResolver to resolve trusted effectiveSup.ReleasePolicy(repo) first (converting to lifecycleconfig.Release when mode != "", populating Workflows with []string{policy.WorkflowName} when mode == "workflow" and WorkflowName != ""), falling back to user-global ResolveReleaseLayered when unconfigured; never read repo files.
       - Add unit tests in supervisor_config_test.go and hubcmd_test.go covering valid/invalid [repos.<id>.release] and [release_prs] configs, missing-forge exit 2, and trusted ReleaseResolver precedence.
     acceptance_tests: |
       `mise run go:test` and `mise run go:lint` pass.
@@ -180,7 +183,7 @@ packages:
       - RepoPage.tsx: add useReleasePRs(hubRepoId) hook (refreshed on releasePRsVersion + reconnectVersion) and ReleasePRsPanel rendered below ReleaseTrainPanel when the repo has tracked Release Please PRs. Show safe https?:// PR link, component, version, bumpKind badge (patch/minor/major), lifecycle state pill, CI/mergeability, release workflow link, and error detail.
       - Supervisors.tsx:
         - Add fleet-wide ActiveReleasePRs panel alongside ServerApprovals (showing active/non-released or failed Release PRs across repos, refreshed on releasePRsVersion + reconnectVersion).
-        - Enrich ServerApprovalCard for kind === "release-pr-merge" to parse DetailsJSON and render component, version, bumpKind badge, PR link, and head SHA.
+        - Enrich ServerApprovalCard for kind === "release-pr-merge" to narrow approval.details (already parsed JSON unknown on ServerApproval) and render component, version, bumpKind badge, PR link, and head SHA.
       - Add Vitest unit tests (releasePRs.test.tsx) and update Playwright E2E fixtures + specs (overview-repos.spec.ts) verifying both panels, SSE refresh, and release-pr-merge approval rendering with axe-core WCAG 2.2 AA and zero console errors.
     acceptance_tests: |
       `mise run hubui:build`, `mise run hubui:test`, and `mise run hubui:verify` pass with zero console errors and zero serious/critical WCAG 2.2 AA violations.
