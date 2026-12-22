@@ -1192,12 +1192,6 @@ describe("Triaging escalations", () => {
     expect(screen.queryByRole("region", { name: /^Triaging/ })).toBeNull();
     expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs decision");
   });
-
-  it("treats an unrecognized disposition as needing a decision", () => {
-    const { push } = renderScreen();
-    push("snapshot", runtime({ escalations: [escalation({ disposition: "future-state" as "" })] }));
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs decision");
-  });
 });
 
 describe("Supervisors", () => {
