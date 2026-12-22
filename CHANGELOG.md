@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.9](https://github.com/tehomio/lotan/compare/v0.14.8...v0.14.9) (2026-12-22)
+
+
+### Bug Fixes
+
+* **1llza:** [epic] Thin-mode supervisor active LLM unblocker and LLM judge (supervisor-llm-unblocker-judge) ([#562](https://github.com/tehomio/lotan/issues/562)) ([e4bec17](https://github.com/tehomio/lotan/commit/e4bec1796101f8bc67b0eb839d2c9dd702e32936))
+* **hub:** reconcile parked/obsolete runs and add governed bead unblock ([#552](https://github.com/tehomio/lotan/issues/552)) ([bde0624](https://github.com/tehomio/lotan/commit/bde062474464383fb6e111baa7b29b78983652cb))
+
 ## [0.14.8](https://github.com/tehomio/lotan/compare/v0.14.7...v0.14.8) (2026-12-22)
 
 
