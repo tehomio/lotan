@@ -37,3 +37,16 @@ func hubAdminTokenFiles(server config.Server) []string {
 	}
 	return out
 }
+
+// supervisorTokenFiles are every configured supervisor hub token file —
+// [server] supervisor_token_file and $LOTAN_HUB_SUPERVISOR_TOKEN_FILE, when
+// set — which a worker sandbox must keep unreadable.
+func supervisorTokenFiles(server config.Server) []string {
+	var out []string
+	for _, path := range []string{os.Getenv(config.SupervisorTokenFileEnv), server.SupervisorTokenFile} {
+		if path = strings.TrimSpace(path); path != "" {
+			out = append(out, path)
+		}
+	}
+	return out
+}
