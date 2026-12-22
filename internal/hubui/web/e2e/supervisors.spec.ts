@@ -1,5 +1,6 @@
 // The Supervisors list and the /supervisors/:id workstation: Delete on stale
-// supervisors, the two-column layout (Drains-first tabbed primary column with
+// supervisors, the fleet's active Release Please pull requests beside the
+// release-pr-merge approval cards, the two-column layout (Drains-first tabbed primary column with
 // Chat & wakes on demand beside a sticky rail), safe Markdown chat that
 // follows the end with "Jump to latest", the Cmd/Ctrl+Enter composer,
 // dialog-confirmed controls and the dangerous deploy badge. Screen data lives
@@ -11,6 +12,7 @@ import {
   expect,
   expectAccessible,
   question,
+  releasePR,
   repoState,
   snap,
   supervisor,
@@ -20,7 +22,7 @@ import {
 } from "./fixtures";
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import path from "node:path";
-import type { SupervisorEvent, SupervisorRuntimeState } from "../src/types";
+import type { ServerApproval, SupervisorEvent, SupervisorRuntimeState } from "../src/types";
 
 const EVENTS = "/api/v1/supervisors/sup-1/events";
 
@@ -381,6 +383,107 @@ test.describe("supervisors list", () => {
     expect(sent["DELETE /api/v1/supervisors/sup-2"]).toHaveLength(1);
     await hub.emit(page, "supervisors", { supervisors: hub.supervisors.filter((s) => s.supervisorId !== "sup-2") });
     await expect(page.getByRole("article", { name: "old-laptop" })).toHaveCount(0);
+  });
+});
+
+test.describe("release pull requests", () => {
+  test("lists active Release Please pull requests across repositories and shows what a release-pr-merge approval merges", async ({ page, hub }, testInfo) => {
+    const sent = workstation(hub);
+    hub.releasePRs = [
+      releasePR({
+        prNumber: 71,
+        component: "tiles",
+        version: "1.4.0",
+        bumpKind: "minor",
+        title: "chore(main): release tiles 1.4.0",
+        url: "https://github.com/tehomio/atlas/pull/71",
+        state: "awaiting_approval",
+        ciState: "success",
+        approvalId: "release-pr-0123456789abcdef",
+      }),
+      releasePR({
+        hubRepoId: "tehomio/lotan",
+        prNumber: 507,
+        version: "0.15.0",
+        bumpKind: "minor",
+        title: "chore(main): release 0.15.0",
+        url: "https://github.com/tehomio/lotan/pull/507",
+        state: "failed",
+        ciState: "failure",
+        lastError: "required check build failed on a1b2c3d",
+      }),
+      releasePR({ prNumber: 69, state: "released", mergeSha: "6969696969696969696969696969696969696969" }),
+    ];
+    let approvals: ServerApproval[] = [
+      {
+        approvalId: "release-pr-0123456789abcdef",
+        hubRepoId: "tehomio/atlas",
+        kind: "release-pr-merge",
+        targetRef: "#71",
+        summary: "Merge Release Please PR #71 (tiles 1.4.0)",
+        details: {
+          repo: "tehomio/atlas",
+          pr_number: 71,
+          head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+          merge_method: "squash",
+          component: "tiles",
+          version: "1.4.0",
+          bump_kind: "minor",
+          url: "https://github.com/tehomio/atlas/pull/71",
+          gate: "human-policy",
+        },
+        status: "pending",
+        decidedBy: "",
+        decisionNote: "",
+        createdAt: before(300),
+      },
+    ];
+    hub
+      .on("GET", "/api/v1/approvals", () => ({ json: { approvals } }))
+      .on("POST", /^\/api\/v1\/approvals\/[^/]+\/decide$/, (req) => {
+        record(sent, req);
+        const decided = { ...approvals[0], status: "approved" as const };
+        approvals = [];
+        return { json: decided };
+      });
+    await page.goto("/supervisors");
+
+    const card = page.getByRole("article").filter({ hasText: "release-pr-merge" });
+    await expect(card.getByRole("link", { name: /#71/ })).toHaveAttribute("href", "https://github.com/tehomio/atlas/pull/71");
+    for (const text of ["Componenttiles", "Version1.4.0", "minor", "Heada1b2c3d", "Mergesquash"]) {
+      await expect(card).toContainText(text);
+    }
+
+    const panel = page.getByRole("region", { name: /^Active release PRs/ });
+    const rows = panel.getByRole("list", { name: "Active release PRs" }).getByRole("listitem");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText("tehomio/atlas");
+    await expect(rows.nth(0)).toContainText("Awaiting approval");
+    await expect(rows.nth(0)).toContainText("A person decides the merge under Pending approvals.");
+    await expect(rows.nth(1)).toContainText("tehomio/lotan");
+    await expect(rows.nth(1).getByRole("link", { name: /#507 chore\(main\): release 0\.15\.0/ })).toHaveAttribute(
+      "href",
+      "https://github.com/tehomio/lotan/pull/507",
+    );
+    await expect(rows.nth(1)).toContainText("Failed");
+    await expect(rows.nth(1)).toContainText("CI failing");
+    await expect(rows.nth(1)).toContainText("Error: required check build failed on a1b2c3d");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisors-release-prs");
+    await snap(page, testInfo, "supervisors-release-prs");
+
+    await card.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByText("No approvals are waiting on you.")).toBeVisible();
+    expect(sent["POST /api/v1/approvals/release-pr-0123456789abcdef/decide"]).toEqual([{ decision: "approve", note: "" }]);
+
+    // The hub merged #71: its row follows the release-prs event; a release leaves the list.
+    hub.releasePRs = hub.releasePRs.map((p) => (p.prNumber === 71 ? { ...p, state: "verifying_release", approvalId: "" } : p));
+    await hub.emit(page, "release-prs", { hubRepoId: "tehomio/atlas" });
+    await expect(rows.nth(0)).toContainText("Verifying release");
+    hub.releasePRs = hub.releasePRs.map((p) => (p.prNumber === 71 ? { ...p, state: "released" } : p));
+    await hub.emit(page, "release-prs", { hubRepoId: "tehomio/atlas" });
+    await expect(rows).toHaveCount(1);
+    await expect(rows.nth(0)).toContainText("tehomio/lotan");
   });
 });
 

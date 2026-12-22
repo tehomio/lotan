@@ -2,8 +2,8 @@
 // shared hub repositories (no-auto Allow, lease Abort), registered loops
 // (Forget stale), and the repository tabs with their client controls
 // (Clear exhausted, Kill pane, Add drain, quick Drain), inline research
-// findings, the release-train panel's held pull requests and the Dependencies
-// tab. Screen data lives here; builders come from ./fixtures. Runs in
+// findings, the release-train panel's held pull requests, the tracked Release
+// Please pull requests and the Dependencies tab. Screen data lives here; builders come from ./fixtures. Runs in
 // desktop/mobile x dark/light projects (playwright.config.ts).
 import {
   before,
@@ -11,6 +11,7 @@ import {
   expect,
   expectAccessible,
   question,
+  releasePR,
   repoState,
   run,
   snap,
@@ -21,7 +22,7 @@ import {
 } from "./fixtures";
 import type { Page, TestInfo } from "@playwright/test";
 import path from "node:path";
-import type { DrainView, HubDrainEntry, HubRepoInfo, LeaseInfo, ReleaseTrainPR, ReleaseTrainView } from "../src/types";
+import type { DrainView, HubDrainEntry, HubRepoInfo, LeaseInfo, ReleasePRView, ReleaseTrainPR, ReleaseTrainView } from "../src/types";
 
 const HUB_REPO = "tehomio/atlas";
 const HUB_REPO_PATH = `/api/v1/repos/${encodeURIComponent(HUB_REPO)}`;
@@ -139,6 +140,22 @@ function openPR(over: Partial<ReleaseTrainPR> = {}): ReleaseTrainPR {
 }
 
 /** A patch-only release train holding a feat: PR and a major Release Please PR, with pending dependency updates. */
+/** A monorepo's tracked Release Please pull requests: one per lifecycle stage worth a look. */
+function atlasReleasePRs(): ReleasePRView[] {
+  const component = (name: string, version: string) => ({
+    component: name,
+    version,
+    headRef: `release-please--branches--main--components--${name}`,
+    title: `chore(main): release ${name} ${version}`,
+  });
+  return [
+    releasePR({ prNumber: 69, ...component("tiles", "1.3.2"), url: "https://github.com/tehomio/atlas/pull/69", state: "released", ciState: "success", mergeSha: "6969696969696969696969696969696969696969", mergedAt: before(7_200), releaseRunUrl: "https://github.com/tehomio/atlas/actions/runs/69", releaseTag: "tiles-v1.3.2", updatedAt: before(6_900) }),
+    releasePR({ prNumber: 73, ...component("cli", "0.9.3"), url: "https://github.com/tehomio/atlas/pull/73", state: "syncing", ciState: "unknown", mergeStateStatus: "BEHIND" }),
+    releasePR({ prNumber: 71, ...component("tiles", "1.4.0"), bumpKind: "minor", url: "https://github.com/tehomio/atlas/pull/71", headSha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", state: "awaiting_approval", ciState: "success", approvalId: "release-pr-0123456789abcdef" }),
+    releasePR({ prNumber: 72, ...component("ingest", "3.0.0"), bumpKind: "major", url: "https://github.com/tehomio/atlas/pull/72", state: "failed", ciState: "success", mergeSha: "7272727272727272727272727272727272727272", mergedAt: before(1_200), releaseRunUrl: "https://github.com/tehomio/atlas/actions/runs/72", lastError: "release workflow failed: the arm64 build timed out" }),
+  ];
+}
+
 function releaseTrain(over: Partial<ReleaseTrainView> = {}): ReleaseTrainView {
   return {
     hubRepoId: HUB_REPO,
@@ -704,6 +721,56 @@ test.describe("repository", () => {
     await expect(dialog).toBeHidden();
     expect(sent[`POST ${HUB_REPO_PATH}/prs/51/merge`]).toEqual([{ headSha: "5a1b2c3d4e5f60718293a4b5c6d7e8f901234567", override: true }]);
     await expect(panel.getByRole("list", { name: /Held for a person/ }).getByRole("listitem")).toHaveCount(1);
+  });
+
+  test("Release PRs lists the tracked Release Please pull requests below the release train and follows release-prs events", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    hub.releasePRs = [...atlasReleasePRs(), releasePR({ hubRepoId: "tehomio/other", prNumber: 5 })];
+    await page.goto("/repos/w01");
+
+    const train = page.getByRole("region", { name: /Release train/ });
+    const panel = page.getByRole("region", { name: /^Release PRs/ });
+    await expect(panel.getByRole("heading", { name: "Release PRs 3 in flight" })).toBeVisible();
+    expect((await train.boundingBox())!.y, "the panel sits below the release train").toBeLessThan((await panel.boundingBox())!.y);
+
+    // In flight by number, then the latest release; another repository's pull request never shows.
+    const rows = panel.getByRole("list").getByRole("listitem");
+    await expect(rows).toHaveCount(4);
+    await expect(rows.nth(0).getByRole("link", { name: /#71 chore\(main\): release tiles 1\.4\.0/ })).toHaveAttribute(
+      "href",
+      "https://github.com/tehomio/atlas/pull/71",
+    );
+    for (const text of ["Awaiting approval", "minor", "CI passing", "Mergeable", "component tiles", "version 1.4.0"]) {
+      await expect(rows.nth(0)).toContainText(text);
+    }
+    await expect(rows.nth(0).getByRole("link", { name: "Pending approvals" })).toHaveAttribute("href", "/supervisors");
+    await expect(rows.nth(1)).toContainText("Failed");
+    await expect(rows.nth(1)).toContainText("major");
+    await expect(rows.nth(1)).toContainText("merged as 7272727");
+    await expect(rows.nth(1)).toContainText("Error: release workflow failed: the arm64 build timed out");
+    await expect(rows.nth(1)).not.toContainText("CI ");
+    await expect(rows.nth(1).getByRole("link", { name: /Release workflow\s*of #72/ })).toHaveAttribute(
+      "href",
+      "https://github.com/tehomio/atlas/actions/runs/72",
+    );
+    await expect(rows.nth(2)).toContainText("Syncing branch");
+    await expect(rows.nth(2)).toContainText("Behind main");
+    await expect(rows.nth(2)).toContainText("CI unknown");
+    await expect(rows.nth(3)).toContainText("Released");
+    await expect(rows.nth(3).getByRole("link", { name: /Release workflow tiles-v1\.3\.2\s*of #69/ })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-release-prs");
+    await snap(page, testInfo, "repo-release-prs");
+
+    // The hub merged #71 and the release workflow is running: the row follows the release-prs event.
+    hub.releasePRs = hub.releasePRs.map((p) =>
+      p.prNumber === 71 ? { ...p, state: "verifying_release", approvalId: "", mergeSha: "7171717171717171717171717171717171717171" } : p,
+    );
+    await hub.emit(page, "release-prs", { hubRepoId: HUB_REPO });
+    await expect(rows.nth(0)).toContainText("Verifying release");
+    await expect(rows.nth(0)).toContainText("merged as 7171717");
+    await expect(rows.nth(0)).not.toContainText("CI passing");
+    await expect(panel.getByRole("heading", { name: "Release PRs 3 in flight" })).toBeVisible();
   });
 
   test("Dependencies lists pending dependency updates with bump kinds and admin controls", async ({ page, hub }, testInfo) => {
