@@ -39,6 +39,10 @@
 - A supervisor runner with a live harness triages every new question with the
   LLM before opening its prompt pane (`question_triage.go`). A test that pins
   pane mechanics rather than triage sets `PromptConfig.TriageTimeout: -1`.
+- The runner's 15s reconcile ticker races driver events in one `select`, so
+  `rig.sync()` is no barrier for a tick. Give the runner a fake question
+  source and wait for its call count (`triageRig.tick` in
+  `internal/supervisorrun/runner_test.go`) before asserting a tick's effect.
 - Pass `lotan skill eval prepare ... --out` an absolute directory outside the
   repo (e.g. `/tmp/<name>`): the default relative `.lotan/eval-runs/...` plan
   makes every code grader resolve its script under the trial work dir, so all

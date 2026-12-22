@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,6 +55,10 @@ type AgyACPConfig struct {
 	// falls behind never stalls RPC responses: events queue in an internal
 	// pump (text deltas are dropped past maxQueuedEvents).
 	EventBuffer int
+	// MCPServers are passed as session/new mcpServers. Their env_from and
+	// headers_from values are read from Start's environment at each start
+	// and redacted from the captured stderr.
+	MCPServers []config.SupervisorMCPServer
 }
 
 // AgyACPConfigFromRuntime is the driver configuration for [supervisor.runtime]
@@ -67,6 +73,7 @@ func AgyACPConfigFromRuntime(rt config.SupervisorRuntime, home, dir, systemPromp
 		StateFile:          config.SupervisorRuntimeStatePath(home),
 		TrimHighTokens:     rt.TrimHighTokens,
 		TrimTargetTokens:   rt.TrimTargetTokens,
+		MCPServers:         rt.MCPServers,
 	}
 }
 
@@ -112,6 +119,8 @@ type acpProc struct {
 	stderr  *stderrRing
 	pending map[int64]chan acpResult // nil once the process is finalized
 	exited  chan struct{}
+	// mcpServers is the resolved session/new mcpServers list.
+	mcpServers []any
 	// starting: the handshake runs (its failure is Start's error, not an
 	// event); closing: Close stops the child.
 	starting bool
@@ -200,6 +209,8 @@ func (d *AgyACPDriver) launch(env []string) (*acpProc, error) {
 		argv = append(argv, config.DefaultSupervisorCommandFor(config.SupervisorHarnessAgy)...)
 	}
 	childEnv, secrets := harnessEnv(env, d.cfg.StateFile, d.cfg.TrimHighTokens, d.cfg.TrimTargetTokens)
+	mcpServers, mcpSecrets := acpMCPServers(d.cfg.MCPServers, env)
+	secrets = append(secrets, mcpSecrets...)
 
 	// Not CommandContext: the child outlives ctx and is stopped by Close.
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -219,7 +230,10 @@ func (d *AgyACPDriver) launch(env []string) (*acpProc, error) {
 		_ = stdin.Close()
 		return nil, fmt.Errorf("start supervisor harness %q: %w", argv[0], err)
 	}
-	p := &acpProc{cmd: cmd, stdin: stdin, stderr: ring, pending: map[int64]chan acpResult{}, exited: make(chan struct{}), starting: true}
+	p := &acpProc{
+		cmd: cmd, stdin: stdin, stderr: ring, pending: map[int64]chan acpResult{}, exited: make(chan struct{}), starting: true,
+		mcpServers: mcpServers,
+	}
 	d.proc = p
 	d.lastStderr = ring
 	d.resetTurnLocked()
@@ -251,7 +265,7 @@ func (d *AgyACPDriver) openSession(ctx context.Context, p *acpProc) error {
 		}
 		cwd = wd
 	}
-	params := map[string]any{"cwd": cwd, "mcpServers": []any{}}
+	params := map[string]any{"cwd": cwd, "mcpServers": p.mcpServers}
 	if d.cfg.SystemPromptAppend != "" {
 		params["_meta"] = map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": d.cfg.SystemPromptAppend}}}
 	}
@@ -931,4 +945,54 @@ func (q *eventPump) finish() {
 		<-q.stopped
 	}
 	close(q.out)
+}
+
+// acpMCPServers is the ACP session/new mcpServers list for servers, with each
+// env_from and headers_from value read from env (the current environment
+// when nil); a host variable that is unset or empty is left out. It also
+// returns the resolved values, for stderr redaction. Never nil.
+func acpMCPServers(servers []config.SupervisorMCPServer, env []string) (out []any, secrets []string) {
+	out = []any{}
+	if len(servers) == 0 {
+		return out, nil
+	}
+	if env == nil {
+		env = os.Environ()
+	}
+	host := map[string]string{}
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			host[k] = v
+		}
+	}
+	pairs := func(literal, from map[string]string) []any {
+		list := []any{}
+		for _, k := range slices.Sorted(maps.Keys(literal)) {
+			list = append(list, map[string]any{"name": k, "value": literal[k]})
+		}
+		for _, k := range slices.Sorted(maps.Keys(from)) {
+			v := host[from[k]]
+			if v == "" {
+				continue
+			}
+			if len(v) >= minRedactedSecretValueSz {
+				secrets = append(secrets, v)
+			}
+			list = append(list, map[string]any{"name": k, "value": v})
+		}
+		return list
+	}
+	for _, m := range servers {
+		switch m.Type {
+		case config.SupervisorMCPTypeStdio:
+			out = append(out, map[string]any{
+				"name": m.Name, "command": m.Command, "args": append([]string{}, m.Args...), "env": pairs(m.Env, m.EnvFrom),
+			})
+		case config.SupervisorMCPTypeHTTP, config.SupervisorMCPTypeSSE:
+			out = append(out, map[string]any{
+				"type": m.Type, "name": m.Name, "url": m.URL, "headers": pairs(nil, m.HeadersFrom),
+			})
+		}
+	}
+	return out, secrets
 }

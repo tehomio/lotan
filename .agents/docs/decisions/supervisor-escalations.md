@@ -21,6 +21,12 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
   `parked_at`). `Park` and `Unpark` write the store directly with zero LLM
   turns; `Record` upserts, `Update`, and `seedEscalation` preserve existing
   parked state.
+- A judgeable server wake (`supervisorrun.JudgeableWakeKinds`) seeds
+  `triaging` (hidden from `ActiveEscalations` and the operator) with a
+  delivery-anchored deadline; it fails open to `needs_decision` on timeout,
+  undelivered wake or harness down, and `ExtendTriage` moves the deadline once.
+  A headless runner's question hand-off is a `needs_decision` record (flow
+  `question`, kind `worker-question`) resolved with the question.
 - Seeding leaves an existing record untouched, so the supervisor's diagnosis and
   parked disposition survive a restart re-wake.
 - A kind a flow re-emits on every tick is *tracked* when its flow lists it in

@@ -445,6 +445,8 @@ func escalationProto(e EscalationRecord) *hubpb.SupervisorEscalation {
 		CreatedAt: ts(e.CreatedAt), UpdatedAt: ts(e.UpdatedAt),
 		Disposition: e.EffectiveDisposition(), ParkedReason: e.ParkedReason,
 		ResumeCondition: e.ResumeCondition, ParkedAt: ts(e.ParkedAt),
+		TriageDeliveredAt: ts(e.TriageDeliveredAt), TriageDeadlineAt: ts(e.TriageDeadlineAt),
+		TriageExtended: e.TriageExtended,
 	}
 }
 

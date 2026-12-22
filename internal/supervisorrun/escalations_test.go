@@ -132,8 +132,15 @@ func TestBootstrapPromptNamesEscalationIDsOnly(t *testing.T) {
 			ID: "esc-cccccccccccc", Disposition: EscalationDispositionParked,
 			ParkedReason: "SECRET_PARK_REASON", ResumeCondition: "SECRET_RESUME_COND",
 		},
+		{ID: "esc-dddddddddddd", Summary: "TRIAGE_SUMMARY", Disposition: EscalationDispositionTriaging},
 	}}
+	if active := s.ActiveEscalations(); len(active) != 2 {
+		t.Errorf("ActiveEscalations = %+v, want the two needs_decision records", active)
+	}
 	p := DefaultBootstrapPrompt(s)
+	if !strings.Contains(p, "Triaging escalations (1, hidden from the operator until their deadline): esc-dddddddddddd.") {
+		t.Errorf("prompt missing triaging escalations = %q", p)
+	}
 	if !strings.Contains(p, "Open escalations (2): esc-aaaaaaaaaaaa, esc-bbbbbbbbbbbb.") {
 		t.Errorf("prompt missing active escalations = %q", p)
 	}
@@ -143,7 +150,7 @@ func TestBootstrapPromptNamesEscalationIDsOnly(t *testing.T) {
 	if !strings.Contains(p, "escalation list --json") {
 		t.Errorf("prompt = %q", p)
 	}
-	for _, leak := range []string{"IGNORE", "evil", "SECRET_PARK_REASON", "SECRET_RESUME_COND"} {
+	for _, leak := range []string{"IGNORE", "evil", "SECRET_PARK_REASON", "SECRET_RESUME_COND", "TRIAGE_SUMMARY"} {
 		if strings.Contains(p, leak) {
 			t.Errorf("prompt leaked untrusted text %q: %q", leak, p)
 		}
@@ -289,5 +296,84 @@ func TestEscalationCapEvictsOldestParkedBeforeActive(t *testing.T) {
 		if r.ID == parkedID5 {
 			t.Fatalf("oldest parked escalation %s was not evicted", parkedID5)
 		}
+	}
+}
+
+func TestEscalationTextRedactsSecrets(t *testing.T) {
+	ctx := context.Background()
+	es := NewEscalationStore(NewStore(testHome(t)), newFakeClock())
+	const tok = "ghp_abcdefghijklmnop1234"
+	rec, _, err := es.Record(ctx, EscalationFields{
+		Kind: "k", Summary: "push failed with " + tok, Diagnosis: "curl -H 'Authorization: Bearer s3cr3tvalue'",
+		Recommendation: "rotate password=hunter2hunter2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Update(ctx, rec.ID, EscalationFields{Recommendation: "use https://bot:pat123456@git.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Park(ctx, rec.ID, "waiting on VAULT token=hvs.ABCDEFGH12345678", "after secret: topsecretvalue"); err != nil {
+		t.Fatal(err)
+	}
+	l, err := es.List(ctx)
+	if err != nil || len(l) != 1 {
+		t.Fatalf("List = %+v, %v", l, err)
+	}
+	got := l[0]
+	all := strings.Join([]string{got.Summary, got.Diagnosis, got.Recommendation, got.ParkedReason, got.ResumeCondition}, "\n")
+	for _, leak := range []string{tok, "s3cr3tvalue", "pat123456", "hvs.ABCDEFGH12345678", "topsecretvalue"} {
+		if strings.Contains(all, leak) {
+			t.Errorf("escalation keeps secret %q:\n%s", leak, all)
+		}
+	}
+	if !strings.Contains(got.Summary, "push failed with [REDACTED]") {
+		t.Errorf("summary = %q, want the surrounding text kept", got.Summary)
+	}
+}
+
+func TestEscalationTriageExtendsOnceAndEscalatePromotes(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	store := NewStore(testHome(t))
+	es := NewEscalationStore(store, clock)
+	deadline := clock.Now().Add(DefaultTriageTimeout)
+	if _, err := store.Update(func(s *RuntimeState) {
+		s.Escalations = append(s.Escalations,
+			EscalationRecord{ID: "esc-t", Kind: "epic-wedged", Summary: "s", Disposition: EscalationDispositionTriaging, TriageDeadlineAt: deadline},
+			EscalationRecord{ID: "esc-n", Kind: "k", Summary: "s"})
+		s.PromptPanes = map[string]PromptPaneRecord{qtKey: {
+			Key: qtKey, Kind: promptKindQuestion, QuestionID: "qt1", TriageStartedAt: clock.Now(), TriageDeadlineAt: deadline,
+		}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"esc-t", "qt1"} {
+		ext, err := es.ExtendTriage(ctx, id, 0)
+		if err != nil || !ext.Extended || !ext.DeadlineAt.Equal(deadline.Add(DefaultTriageExtend)) {
+			t.Fatalf("ExtendTriage(%s) = %+v, %v; want the deadline moved by %s", id, ext, err, DefaultTriageExtend)
+		}
+		if _, err := es.ExtendTriage(ctx, id, 0); !errors.Is(err, ErrTriageAlreadyExtended) {
+			t.Fatalf("second ExtendTriage(%s) = %v, want ErrTriageAlreadyExtended", id, err)
+		}
+	}
+	st, _ := store.Load()
+	if q := st.PromptPanes[qtKey]; !q.TriageExtended || !q.TriageDeadlineAt.Equal(deadline.Add(DefaultTriageExtend)) {
+		t.Fatalf("question record = %+v, want one extension", q)
+	}
+	if _, err := es.ExtendTriage(ctx, "esc-n", 0); !errors.Is(err, ErrNotTriaging) {
+		t.Errorf("ExtendTriage(needs_decision) = %v, want ErrNotTriaging", err)
+	}
+	if _, err := es.ExtendTriage(ctx, "esc-missing", 0); !errors.Is(err, ErrUnknownEscalation) {
+		t.Errorf("ExtendTriage(unknown) = %v, want ErrUnknownEscalation", err)
+	}
+
+	up, err := es.Update(ctx, "esc-t", EscalationFields{Escalate: true})
+	if err != nil || up.EffectiveDisposition() != EscalationDispositionNeedsDecision {
+		t.Fatalf("Update --escalate = %+v, %v; want needs_decision", up, err)
+	}
+	if _, err := es.Update(ctx, "esc-t", EscalationFields{Escalate: true}); err != nil {
+		t.Errorf("escalating a needs_decision record = %v, want a no-op", err)
 	}
 }
