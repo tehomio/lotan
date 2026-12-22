@@ -21,3 +21,19 @@ preview_command = "npm --prefix internal/hubui/web run preview -- --host 127.0.0
 preview_url = "http://127.0.0.1:4173"
 verify_command = "mise run hubui:verify"
 screenshot_dir = "internal/hubui/web/test-results/screenshots"
+
+[security_trigger]
+prefixes = [
+  "internal/hubserver/",
+  "internal/hubvault/",
+  "internal/hubdeploy/",
+  "internal/hubrotate/",
+  "internal/hubforge/",
+  "internal/sandbox/",
+  "internal/redact/",
+  "internal/security/",
+  "internal/config/enterprise.go",
+  ".github/workflows/",
+]
+tokens = ["auth", "token", "secret", "vault", "sandbox", "webhook", "rotate"]
+basenames = ["Dockerfile", "mise.toml"]

@@ -51,16 +51,19 @@ model = "hydrogen-low"
 effort = "low"
 `
 
-func floorRoot(t *testing.T, persona, agyOverride string) *tiers.Ladder {
+func floorRoot(t *testing.T, target, persona, agyOverride string) *tiers.Ladder {
 	t.Helper()
+	if target == "" {
+		target = "video-producer"
+	}
 	root := t.TempDir()
 	files := map[string]string{
-		ConfigPath:                          "[persona.pi.video-producer]\nmodel = \"x\"\n[persona.pi.other]\nmodel = \"x\"\n",
+		ConfigPath:                          "[persona.pi." + target + "]\nmodel = \"x\"\n[persona.pi.other]\nmodel = \"x\"\n",
 		tiers.DefaultPath:                   floorLadder + "[personas.other]\ntier = \"efficient\"\n" + persona,
 		tiers.AgyDefaultPath:                floorAgy,
 		".agents/agy-tiers.toml":            agyOverride,
 		".lotan/personas/other.md":          "x",
-		".lotan/personas/video-producer.md": "x",
+		".lotan/personas/" + target + ".md": "x",
 	}
 	for rel, c := range files {
 		if c == "" {
@@ -83,8 +86,8 @@ func floorRoot(t *testing.T, persona, agyOverride string) *tiers.Ladder {
 
 func TestValidatePersonaFloors(t *testing.T) {
 	for _, tc := range []struct {
-		name, persona, agy string
-		want               []string // substrings of the refusal; none means accepted
+		name, target, persona, agy string
+		want                       []string // substrings of the refusal; none means accepted
 	}{
 		{name: "capable", persona: "[personas.video-producer]\ntier = \"capable\"\n"},
 		{name: "frontier", persona: "[personas.video-producer]\ntier = \"frontier\"\n"},
@@ -106,9 +109,12 @@ func TestValidatePersonaFloors(t *testing.T) {
 			want:    []string{"video-producer", `agy family "gemini"`, `"balanced"`}},
 		{name: "agy capable binding", persona: "[personas.video-producer]\ntier = \"capable\"\n",
 			agy: "[personas.video-producer.gemini]\nmodel = \"neon-high\"\neffort = \"high\"\n"},
+		{name: "review-appsec capable", target: "review-appsec", persona: "[personas.review-appsec]\ntier = \"capable\"\n"},
+		{name: "review-appsec balanced refused", target: "review-appsec", persona: "[personas.review-appsec]\ntier = \"balanced\"\n",
+			want: []string{"review-appsec", `"balanced"`, `minimum tier "capable"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidatePersonaFloors(floorRoot(t, tc.persona, tc.agy))
+			err := ValidatePersonaFloors(floorRoot(t, tc.target, tc.persona, tc.agy))
 			if len(tc.want) == 0 {
 				if err != nil {
 					t.Fatalf("ValidatePersonaFloors = %v; want nil", err)
