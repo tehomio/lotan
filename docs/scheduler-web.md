@@ -881,7 +881,7 @@ action disabled.
   raw secret once with a Copy button, and revokes one after a confirmation.
 - **Repository** (`/repos/{client}`), with `ReleaseTrainPanel` (showing
   `patch-only` / `accepting-capabilities` mode, holds, `Enter capability mode`,
-  and held PRs with `Update branch` and admin `Merge` override) and six tabs:
+  and held PRs with `Update branch` and admin `Merge` override) and seven tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -912,6 +912,18 @@ action disabled.
   - *Dependencies*: pending dependency-update pull requests (matched by
     `[dependencies]` `authors` and `labels`), with `Update branch` and admin
     `Merge` actions.
+  - *Defects* (`/repos/{client}/defects`): read-only. Banners for the defect
+    breakers (`storm_paused`, a failed-rollback halt, `oscillating` defects)
+    and for a newest deploy that was rolled back or whose rollback failed;
+    the active post-deploy soak windows (error budget, time left) and recent
+    deploys; and the deduplicated escaped defects with occurrence counts and
+    `caused-by` epic and commit badges. Details expands a defect's escape
+    retro (sibling findings, guardrail proposals, the Tier-2 bead) and recent
+    events. It reads `GET .../defects`, `.../defects/{defectId}` and
+    `.../soaks`, re-fetched on `defects` events and on a reconnect; there are
+    no resume, retro or rollback controls (`lotan defect`, `lotan rollback`).
+    A standalone loop, a hub without `[flows.defects]` (`501`), an empty
+    repository and a failed load (with Retry) each show their own state.
 
 ### Building and developing the dashboard
 

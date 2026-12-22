@@ -72,6 +72,14 @@ describe("hubReducer", () => {
     expect(s.terminalsVersion.a).toBe(2);
   });
 
+  it("bumps only the named repository's defects version on each defects event", () => {
+    let s = hubReducer(initialHubState, { type: "defects", data: { hubRepoId: "org/app" } });
+    s = hubReducer(s, { type: "defects", data: { hubRepoId: "org/app" } });
+    s = hubReducer(s, { type: "defects", data: { hubRepoId: "org/other" } });
+
+    expect(s.defectsVersion).toEqual({ "org/app": 2, "org/other": 1 });
+  });
+
   it("replaces and sorts supervisors on supervisors events", () => {
     let s = hubReducer(initialHubState, {
       type: "supervisors",

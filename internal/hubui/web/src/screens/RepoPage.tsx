@@ -3,7 +3,7 @@
 // tabs with count badges. A hub-managed repository's one GET /release-train
 // feeds the panel, the Dependencies tab and its badge; a worker-mode client's
 // one GET /drains (the hub's shared drains) feeds the Closed & drains tab and
-// its badge.
+// its badge. The read-only Defects tab loads its own data only while open.
 import { Network, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
@@ -16,6 +16,7 @@ import { ActiveWork } from "./ActiveWork";
 import { Backlog } from "./Backlog";
 import { Benchmarks } from "./Benchmarks";
 import { ClosedDrains } from "./ClosedDrains";
+import { Defects } from "./Defects";
 import { Dependencies, PRRow } from "./Dependencies";
 import { Questions } from "./Questions";
 import type { ClientInfo, ReleaseTrainHoldsRequest, ReleaseTrainView, RepoState } from "../types";
@@ -27,6 +28,7 @@ export const REPO_TABS = [
   ["questions", "Questions & research"],
   ["benchmarks", "Benchmarks"],
   ["dependencies", "Dependencies"],
+  ["defects", "Defects"],
 ] as const;
 
 export type RepoTab = (typeof REPO_TABS)[number][0];
@@ -432,6 +434,7 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
           onRefresh={rt.reload}
         />
       )}
+      {tab === "defects" && <Defects hubRepoId={hubRepoId} />}
     </>
   );
 }
