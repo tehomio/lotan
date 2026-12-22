@@ -597,8 +597,20 @@ func TestClosedBeadDrainsAutoRemovedAndEpicDrainsPreserved(t *testing.T) {
 	})
 
 	t.Run("tick reconciliation removes externally closed bead drains with or without workers and preserves epic drains", func(t *testing.T) {
-		h := newHarness(t, DefaultReposConfig())
-		h.tracker.ReadyBeads = []beads.Record{beads.Bead("b-open", "still open")}
+		var statusOfCalls []string
+		h := newHarnessWith(t, DefaultReposConfig(), func(opts *Options) {
+			orig := opts.Trackers
+			opts.Trackers = func(repo hubstore.Repo) (beads.Client, error) {
+				tr, err := orig(repo)
+				if err != nil {
+					return nil, err
+				}
+				return &statusSpyTracker{Client: tr, calls: &statusOfCalls}, nil
+			}
+		})
+		openRec := beads.Bead("b-open", "still open")
+		h.tracker.ChildrenByParent[""] = []beads.Record{openRec}
+		h.tracker.ReadyBeads = []beads.Record{openRec}
 		h.tracker.Statuses["b-ext-closed"] = beads.StatusClosed
 		h.tracker.Statuses["epic-closed"] = beads.StatusClosed
 		h.repoWithDrains(
@@ -607,7 +619,8 @@ func TestClosedBeadDrainsAutoRemovedAndEpicDrainsPreserved(t *testing.T) {
 			hubstore.Drain{BeadID: "epic-closed", Kind: "epic"},
 		)
 
-		// No worker attached: idle reconciliation still removes b-ext-closed.
+		// No worker attached: idle reconciliation removes b-ext-closed and
+		// skips StatusOf for b-open because Unfinished() already contains it.
 		h.tick()
 
 		drains, err := h.store.ListDrains(h.ctx, testRepo)
@@ -620,6 +633,16 @@ func TestClosedBeadDrainsAutoRemovedAndEpicDrainsPreserved(t *testing.T) {
 		}
 		if !slices.Equal(ids, []string{"b-open", "epic-closed"}) {
 			t.Fatalf("after idle tick drains = %v, want [b-open epic-closed]", ids)
+		}
+		if !slices.Equal(statusOfCalls, []string{"b-ext-closed"}) {
+			t.Fatalf("idle tick StatusOf calls = %v, want only [b-ext-closed]", statusOfCalls)
+		}
+
+		// A subsequent idle tick with only open bead and epic drains makes no StatusOf calls.
+		statusOfCalls = nil
+		h.tick()
+		if len(statusOfCalls) != 0 {
+			t.Fatalf("second idle tick StatusOf calls = %v, want none", statusOfCalls)
 		}
 
 		// With an available worker: closing b-open externally removes it on dispatch tick.
@@ -640,4 +663,14 @@ func TestClosedBeadDrainsAutoRemovedAndEpicDrainsPreserved(t *testing.T) {
 			t.Fatalf("after worker tick drains = %v, want [epic-closed]", ids)
 		}
 	})
+}
+
+type statusSpyTracker struct {
+	beads.Client
+	calls *[]string
+}
+
+func (s *statusSpyTracker) StatusOf(id string) (string, error) {
+	*s.calls = append(*s.calls, id)
+	return s.Client.StatusOf(id)
 }

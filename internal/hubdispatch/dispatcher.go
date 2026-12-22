@@ -541,14 +541,7 @@ func wireTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func (d *Dispatcher) pruneClosedBeadDrainsLocked(
 	ctx context.Context, hubRepoID string, tr beads.Client, drains []hubstore.Drain, unfinished []beads.Record,
 ) []hubstore.Drain {
-	hasBeadDrain := false
-	for _, dr := range drains {
-		if dr.Kind == "bead" {
-			hasBeadDrain = true
-			break
-		}
-	}
-	if !hasBeadDrain {
+	if !hasBeadDrain(drains) {
 		return drains
 	}
 	openIDs := make(map[string]struct{}, len(unfinished))
@@ -569,12 +562,8 @@ func (d *Dispatcher) pruneClosedBeadDrainsLocked(
 			kept = append(kept, dr)
 			continue
 		}
-		if err := d.store.RemoveDrain(ctx, hubRepoID, dr.BeadID); err != nil && !errors.Is(err, hubstore.ErrNotFound) {
-			d.log.Warn("hub dispatch: removing closed bead drain", "repo", hubRepoID, "bead", dr.BeadID, "err", err)
+		if !d.removeBeadDrainLocked(ctx, hubRepoID, dr.BeadID) {
 			kept = append(kept, dr)
-			continue
-		} else if err == nil {
-			d.log.Info("hub dispatch: removed closed bead drain", "repo", hubRepoID, "bead", dr.BeadID)
 		}
 	}
 	return kept
@@ -597,32 +586,30 @@ func (d *Dispatcher) reconcileIdleBeadDrainsLocked(ctx context.Context, dispatch
 			d.log.Warn("hub dispatch: listing drains for reconciliation", "repo", repo.HubRepoID, "err", err)
 			continue
 		}
-		hasBeadDrain := false
-		for _, dr := range drains {
-			if dr.Kind == "bead" {
-				hasBeadDrain = true
-				break
-			}
-		}
-		if !hasBeadDrain {
+		if !hasBeadDrain(drains) {
 			continue
 		}
 		tr, err := d.trackers(repo)
 		if err != nil {
-			d.log.Warn("hub dispatch: opening tracker for bead drain reconciliation", "repo", repo.HubRepoID, "err", err)
+			d.log.Debug("hub dispatch: opening tracker for bead drain reconciliation", "repo", repo.HubRepoID, "err", err)
 			continue
 		}
-		for _, dr := range drains {
-			if dr.Kind != "bead" || !d.isBeadClosed(tr, repo.HubRepoID, dr.BeadID) {
-				continue
-			}
-			if err := d.store.RemoveDrain(ctx, repo.HubRepoID, dr.BeadID); err != nil && !errors.Is(err, hubstore.ErrNotFound) {
-				d.log.Warn("hub dispatch: removing closed bead drain", "repo", repo.HubRepoID, "bead", dr.BeadID, "err", err)
-			} else if err == nil {
-				d.log.Info("hub dispatch: removed closed bead drain", "repo", repo.HubRepoID, "bead", dr.BeadID)
-			}
+		unfinished, err := tr.Unfinished()
+		if err != nil {
+			d.log.Warn("hub dispatch: listing unfinished beads for bead drain reconciliation", "repo", repo.HubRepoID, "err", err)
+			continue
+		}
+		_ = d.pruneClosedBeadDrainsLocked(ctx, repo.HubRepoID, tr, drains, unfinished)
+	}
+}
+
+func hasBeadDrain(drains []hubstore.Drain) bool {
+	for _, dr := range drains {
+		if dr.Kind == "bead" {
+			return true
 		}
 	}
+	return false
 }
 
 func (d *Dispatcher) isBeadClosed(tr beads.Client, hubRepoID, beadID string) bool {
@@ -635,6 +622,21 @@ func (d *Dispatcher) isBeadClosed(tr beads.Client, hubRepoID, beadID string) boo
 	return closed
 }
 
+// removeBeadDrainLocked removes a closed standalone bead drain from the store
+// and logs the outcome. It reports whether the drain is gone (removed or
+// already absent).
+func (d *Dispatcher) removeBeadDrainLocked(ctx context.Context, hubRepoID, beadID string) bool {
+	err := d.store.RemoveDrain(ctx, hubRepoID, beadID)
+	if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+		d.log.Warn("hub dispatch: removing closed bead drain", "repo", hubRepoID, "bead", beadID, "err", err)
+		return false
+	}
+	if err == nil {
+		d.log.Info("hub dispatch: removed closed bead drain", "repo", hubRepoID, "bead", beadID)
+	}
+	return true
+}
+
 // removeClosedBeadDrainLocked idempotently removes a standalone kind="bead"
 // drain after its bead reached a terminal closed status.
 func (d *Dispatcher) removeClosedBeadDrainLocked(ctx context.Context, hubRepoID, beadID string) {
@@ -645,11 +647,7 @@ func (d *Dispatcher) removeClosedBeadDrainLocked(ctx context.Context, hubRepoID,
 	}
 	for _, dr := range drains {
 		if dr.BeadID == beadID && dr.Kind == "bead" {
-			if err := d.store.RemoveDrain(ctx, hubRepoID, beadID); err != nil && !errors.Is(err, hubstore.ErrNotFound) {
-				d.log.Warn("hub dispatch: removing closed bead drain", "repo", hubRepoID, "bead", beadID, "err", err)
-			} else if err == nil {
-				d.log.Info("hub dispatch: removed closed bead drain", "repo", hubRepoID, "bead", beadID)
-			}
+			d.removeBeadDrainLocked(ctx, hubRepoID, beadID)
 			return
 		}
 	}
