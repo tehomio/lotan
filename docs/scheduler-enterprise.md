@@ -1009,6 +1009,11 @@ the *names* of host environment variables (identifier names, and a header token 
 a `headers_from` key), never secret values. A layer that sets any `mcp_servers`
 entry replaces the list from earlier layers. Refusals name the key by entry index
 (for example `supervisor.runtime.mcp_servers[0].url`) and never echo a value.
+The `agy` driver passes the list as `session/new` `mcpServers` (ACP `stdio`
+entries with `args` and `env`, `http`/`sse` entries with `headers`), resolving
+`env_from` and `headers_from` from the supervisor's environment at each harness
+start; an unset host variable is left out, and every resolved value is
+redacted from the harness stderr the runner logs.
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is
@@ -1166,7 +1171,20 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 (over the hub's client state only), the prompt panes and, when enabled, the
 `[supervisor.host_hygiene]` `/tmp` cleaner. The hub's `SupervisorWake` commands
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
-produced, and a non-actionable one also opens an escalation. An
+produced, and a non-actionable one also opens an escalation. A judgeable one
+(`non-transient-exhaustion`, `epic-wedged`, `branch-reset-exhausted`,
+`deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
+operator's `needs_decision` queue while the LLM verifies it (the wake line
+reads `[triaging escalation <id>]`). Its deadline starts as
+`triage_max_queue_wait_seconds` (600) after seeding and is re-anchored to
+`triage_timeout_seconds` (240) after the wake is delivered; `lotan supervisor
+triage extend <id>` (`EscalationStore.ExtendTriage`) adds
+`triage_extend_seconds` (180) once and refuses a second call. A 15-second pass
+promotes an overdue record to `needs_decision` with a timeout diagnosis, and a
+wake that cannot be delivered or a harness that goes down promotes it at once:
+triage always fails open. `triage_timeout_seconds = 0` seeds `needs_decision`
+directly. A pushed `flow="question"`, `kind="worker-question"` wake runs the
+question triage at once instead of waiting for the 15-second pass. An
 `approval-decided` wake (the operator decided a hub card) never opens one: it
 is sent `actionable`, the runner refuses to seed it whatever its severity, and
 it closes the open escalations about the same card (target = approval id),
@@ -1249,11 +1267,15 @@ supervisor is needed:
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
   and target, so it updates a seeded card instead of duplicating it.
 - `update [...fields] ESCALATION_ID` enriches an open record by id; it never
-  changes its flow, kind, repo or target.
+  changes its flow, kind, repo or target. `EscalationFields.Escalate` promotes a
+  `triaging` record to `needs_decision`.
 - `resolve ESCALATION_ID` removes an open record.
 - `park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID` parks an
   open record without resolving it.
 - `unpark [--json] ESCALATION_ID` returns a parked record to `needs_decision`.
+
+Every text field the store writes (record, update, park) is passed through
+`redact.Secrets` before it is control-scrubbed and bounded.
 
 The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
 `[escalation <id>]` they escalate and resolve it once handled.
@@ -1287,12 +1309,21 @@ the pane runs `agy --model <interactive_prompt_model> --mode auto -i
   answers routine and safe reversible unblock questions itself, which closes the
   question with no pane ever opening, or runs `lotan supervisor question escalate
   --reason "<why operator is needed>" QUESTION_ID`, which opens the pane on the
-  next pass with that reason attached. While interactive prompt panes are active,
-  the status collector suppresses duplicate `status:question:*` wakes so every
-  question goes through this structured triage path once. The pane also opens
-  when 90 seconds pass without either, when the harness is down, or when the
-  wake cannot be delivered: triage always fails open to the operator. Approval
+  next pass with that reason attached. While prompt panes or question triage are
+  active, the status collector suppresses duplicate `status:question:*` wakes so
+  every question goes through this structured triage path once. The pane also
+  opens when `question_triage_timeout_seconds` (240) pass after the wake was
+  delivered (or `triage_max_queue_wait_seconds`, 600, while it waits in the
+  queue; `lotan supervisor triage extend QUESTION_ID` adds
+  `triage_extend_seconds` once), when the harness is down, or when the wake
+  cannot be delivered: triage always fails open to the operator. Approval
   cards are never triaged.
+- **Headless hosts:** with no prompt-pane launcher, question triage still runs
+  (unless `question_triage_timeout_seconds = -1`), and the runner never creates
+  the prompt directory. A question triage hands to the operator becomes a
+  `needs_decision` escalation (flow `question`, kind `worker-question`, target
+  the question id, action `reply`), resolved automatically once the question is
+  answered.
 
 - **When panes open:** only when the backend is an explicit choice: `[supervisor]
   multiplexer` or `[multiplexer] backend` names one (outside a repository the

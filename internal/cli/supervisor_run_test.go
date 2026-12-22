@@ -349,15 +349,18 @@ enabled = true
 // the production runner: the launcher comes from the seam, built inside a
 // multiplexer only while [supervisor.runtime] interactive_prompt_enabled is
 // on, with the configured agent command and a pending-question source, and
-// building it dials nothing.
+// building it dials nothing. The status loop wakes for a question only when
+// neither a pane nor the headless question triage handles it.
 func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		config string
-		wantOn bool
+		name        string
+		config      string
+		wantOn      bool
+		wantAnomaly bool
 	}{
-		{"enabled by default", "[supervisor.runtime]\ninteractive_prompt_command = [\"my-agent\", \"--flag\"]\n", true},
-		{"disabled", "[supervisor.runtime]\ninteractive_prompt_enabled = false\ninteractive_prompt_command = [\"my-agent\", \"--flag\"]\n", false},
+		{"enabled by default", "[supervisor.runtime]\ninteractive_prompt_command = [\"my-agent\", \"--flag\"]\n", true, false},
+		{"disabled", "[supervisor.runtime]\ninteractive_prompt_enabled = false\ninteractive_prompt_command = [\"my-agent\", \"--flag\"]\n", false, false},
+		{"disabled without question triage", "[supervisor.runtime]\ninteractive_prompt_enabled = false\nquestion_triage_timeout_seconds = -1\ninteractive_prompt_command = [\"my-agent\", \"--flag\"]\n", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateSupervisorMux(t)
@@ -402,8 +405,8 @@ func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 				t.Fatalf("status collect: %v", err)
 			}
 			hasQ := slices.Contains(anomalyKeys(rep), "status:question:alpha:run-7:q-1")
-			if hasQ == tc.wantOn {
-				t.Errorf("status:question anomaly present = %v when prompt panes enabled = %v", hasQ, tc.wantOn)
+			if hasQ != tc.wantAnomaly {
+				t.Errorf("status:question anomaly present = %v, want %v", hasQ, tc.wantAnomaly)
 			}
 			if len(runner.Calls) != 0 {
 				t.Errorf("building the runner config ran %q", runner.Calls)
