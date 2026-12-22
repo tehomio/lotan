@@ -7,7 +7,7 @@
 // runtime-agent-register event, carrying that binding's model and thinking. When the workspace (or
 // $LOTAN_REPO) carries `.lotan/scripts/antigravity_delegate/launch.mjs`, it also registers one
 // `lotan-agy-<persona>` external-cli agent per delegable review/build persona that has a rendered
-// `.lotan/agy-agents/agy-<persona>.md` (launch.mjs runs `agy --agent agy-<persona>`).
+// `.agents/agy-agents/agy-<persona>.md` (launch.mjs runs `agy --agent agy-<persona>`).
 // On a `subagent` tool_call that targets a review persona, the pane provider is the live session
 // model provider (anthropic-account-N reads as anthropic), else the run journal's spawn provider.
 // Every other bound provider is weighed by its ~/.lotan/usage.json headroom: the available one
@@ -438,7 +438,10 @@ function findDelegationAssets(cwd: string, env: Record<string, string | undefine
     for (const dot of ASSET_ROOTS) {
       const launchPath = join(root, dot, "scripts", "antigravity_delegate", "launch.mjs");
       if (!isRegularFile(launchPath)) continue;
-      const personas = [...REVIEW_PERSONAS, ...DELEGABLE_BUILD_PERSONAS].filter((p) => isRegularFile(join(root, dot, "agy-agents", `agy-${p}.md`)));
+      // Repo-scope agy agents live under .agents/agy-agents; <dot>/agy-agents is the legacy fallback.
+      const personas = [...REVIEW_PERSONAS, ...DELEGABLE_BUILD_PERSONAS].filter(
+        (p) => isRegularFile(join(root, ".agents", "agy-agents", `agy-${p}.md`)) || isRegularFile(join(root, dot, "agy-agents", `agy-${p}.md`)),
+      );
       return { launchPath, personas };
     }
   }

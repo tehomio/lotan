@@ -117,6 +117,7 @@ func (r *renderer) absolutePointers(coreRoot string) []archive.Entry {
 	abs := filepath.ToSlash(filepath.Join(coreRoot, lotanCore)) + "/"
 	for i, e := range out {
 		out[i].Content = pointerLine.ReplaceAllFunc(e.Content, func(line []byte) []byte {
+			line = sourceFallbackHint.ReplaceAll(line, nil)
 			return corePointer.ReplaceAll(line, []byte("${1}"+strings.ReplaceAll(abs, "$", "$$")))
 		})
 	}
@@ -248,6 +249,11 @@ func (r *renderer) renderAsset(asset overlay.Asset) ([]byte, error) {
 	}
 	return append([]byte(overlay.OverlaySourceMarker+asset.Source+"\n"), body...), nil
 }
+
+// sourceFallbackHint is the worktree hint (" (or `~/.lotan/personas/<name>.md`
+// if `.lotan/` is absent in a worktree)") a repo-scope agy pointer carries;
+// absolute stealth pointers drop it.
+var sourceFallbackHint = regexp.MustCompile(" \\(or `~/\\.lotan/[^`]*` if `\\.lotan/` is absent in a worktree\\)")
 
 // pointerLine is the template line naming the canonical source; a composed
 // adapter carries the body in its place.
