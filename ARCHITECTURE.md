@@ -330,7 +330,7 @@ answer "where does X live?".
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (continuous branch sync for held PRs) and, when `Options.ReleasePRs` is set, `ReleasePRManager` (Release Please PR lifecycle in `hub_release_prs`: branch sync, one CI nudge per head SHA, gated merge or a `release-pr-merge` approval card, then release-workflow verification) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head |
@@ -491,6 +491,19 @@ unavailable instead of running the agent unsandboxed.
   error is recorded as `failed` with a scrubbed message and audited, and the
   next tick retries after a cooldown. The manual update-branch route maps the
   same cases to `409`, `429` with `Retry-After`, and `502`.
+- **Release PRs.** `ReleasePRManager` in `internal/hubsupervisor` acts only on
+  repositories whose trusted policy sets mode `release-please`, and only on
+  components the policy allows. A merge mode other than `auto`, and every
+  major PR, fails closed to a `release-pr-merge` approval card instead of a
+  merge. A failing repository does not stop the others, and a forge rate limit
+  ends the tick and pauses the manager until the forge's retry time. A merge
+  conflict wakes once (`release-pr-conflict`); failing CI, a failed branch
+  update or merge, a merge left in `merging` for 10 minutes, and a release
+  workflow that fails or exceeds its timeout mark the row `failed`, are
+  audited with a scrubbed message, and wake once (`release-pr-failed`). A
+  failure sticks to its head SHA until the head moves or failed CI clears.
+  A merge the release-train gate blocks (`hubcloseout.ErrMergeBlocked`) parks
+  the row as `held`.
 - **Forge rate limits.** A `hubforge.Client` keeps one backoff for its whole
   installation. A `429`, a rate-limited `403`, or a near-exhausted
   `X-RateLimit-Remaining` sets it until the forge's reset time. Until then,
@@ -523,7 +536,11 @@ unavailable instead of running the agent unsandboxed.
   numbered and forward-only, with shared DDL plus per-dialect statements in one
   transaction. A decided approval never reopens: the first decision wins. A
   `renovate-merge` card ID derives from repo, PR number, and head SHA, so a
-  rejected card never reappears for the same head. The
+  rejected card never reappears for the same head; a `release-pr-merge` card
+  derives the same way, and the release PR manager withdraws a pending card
+  once its PR closes, merges, or moves to a new head. The release PR manager
+  merges at most one PR per repository at a time: none while another is
+  `merging` or `verifying_release`. The
   hub assumes one active writer per store.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
