@@ -272,7 +272,7 @@ func TestPaneTailAndRunEventsRelayScrubbedTelemetry(t *testing.T) {
 		case req.GetRunEvents() != nil:
 			return &hubpb.Reply{Result: &hubpb.Reply_RunEvents{RunEvents: &hubpb.RunEventsResponse{
 				RunId:  req.GetRunEvents().GetRunId(),
-				Events: []*hubpb.RunEventView{{Seq: 1, Actor: "worker", Event: "run.started", DataJson: `{"note":"vault token=hvs.ABCDEFGHIJKLMN"}`}},
+				Events: []*hubpb.RunEventView{{Seq: 1, Actor: "worker", Event: "run.started", DataJson: `{"note":"vault token=hvs.ABCDEFGHIJKLMN","text":"Authorization: Bearer [REDACTED]","n":7}`}},
 			}}}
 		}
 		return &hubpb.Reply{Result: &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "unsupported request"}}}
@@ -289,6 +289,13 @@ func TestPaneTailAndRunEventsRelayScrubbedTelemetry(t *testing.T) {
 	code, _, body = get(t, run+"/events?limit=5")
 	if code != http.StatusOK || field(t, body, "events", 0, "event") != "run.started" || strings.Contains(body, "hvs.ABCDEFGHIJKLMN") {
 		t.Fatalf("events = %d %s, want 200 with the vault token redacted", code, body)
+	}
+	// data_json stays a JSON object: a Bearer value must not swallow the
+	// closing quote and its sibling fields.
+	var data map[string]any
+	if err := json.Unmarshal([]byte(field(t, body, "events", 0, "dataJson").(string)), &data); err != nil ||
+		data["text"] != "Authorization: Bearer [REDACTED]" || data["n"] != float64(7) {
+		t.Fatalf("events data_json = %v (%v), want an object with its siblings intact", data, err)
 	}
 	if got := recv(t, fc.requests).GetRunEvents(); got.GetRunId() != "r1" || got.GetLimit() != 5 {
 		t.Fatalf("client got run events %v", got)

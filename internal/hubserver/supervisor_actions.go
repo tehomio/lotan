@@ -1027,17 +1027,17 @@ type beadShowResponse struct {
 	Comments     []beadCommentView `json:"comments"`
 }
 
-// scrubbedJSON is raw secret-scrubbed, kept as JSON when it still parses and
-// carried as a JSON string otherwise; absent metadata is null.
+// scrubbedJSON is raw with every string value secret-scrubbed, so valid JSON
+// stays valid; invalid JSON is scrubbed as text and carried as a JSON string.
+// Absent metadata is null.
 func scrubbedJSON(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return json.RawMessage("null")
 	}
-	out := redact.Secrets(string(raw))
-	if json.Valid([]byte(out)) {
-		return json.RawMessage(out)
+	if out, ok := redact.JSON(raw); ok {
+		return out
 	}
-	b, _ := json.Marshal(out)
+	b, _ := json.Marshal(redact.Secrets(string(raw)))
 	return b
 }
 

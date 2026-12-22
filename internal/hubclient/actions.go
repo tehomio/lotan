@@ -653,7 +653,7 @@ func (a *Actions) RunEvents(runID string, limit int) (*hubpb.RunEventsResponse, 
 	all = all[max(0, len(all)-clampDefault(limit, runEventsDefaultLimit, runEventsMaxLimit)):]
 	views := make([]*hubpb.RunEventView, 0, len(all))
 	for _, e := range all {
-		data, err := json.Marshal(scrubValue(e.Data))
+		data, err := json.Marshal(redact.Value(e.Data))
 		if err != nil {
 			return nil, err
 		}
@@ -681,35 +681,3 @@ func validUTF8(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
 // runEventFraming is the most a repeated RunEventsResponse.events entry adds
 // to its message's size: a one-byte tag and a length varint of up to 3 bytes.
 const runEventFraming = 4
-
-// scrubValue returns v with every string redacted. A string under a key that
-// redact.Secrets treats as a credential assignment ("token", "password", ...)
-// is replaced whole. Scrubbing values rather than the marshalled JSON keeps
-// the result valid JSON, which a pattern such as Bearer's \S+ would not.
-func scrubValue(v any) any {
-	switch x := v.(type) {
-	case string:
-		return redact.Secrets(x)
-	case []any:
-		out := make([]any, len(x))
-		for i, e := range x {
-			out[i] = scrubValue(e)
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, e := range x {
-			// Key sensitivity is decided on the key alone: a value that
-			// also holds another pattern must not leave the rest of a
-			// credential behind.
-			if s, ok := e.(string); ok && s != "" && redact.Secrets(k+"=x") != redact.Secrets(k)+"=x" {
-				e = redact.Placeholder
-			} else {
-				e = scrubValue(e)
-			}
-			out[redact.Secrets(k)] = e
-		}
-		return out
-	}
-	return v
-}
