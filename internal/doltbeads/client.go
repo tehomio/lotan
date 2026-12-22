@@ -498,6 +498,139 @@ func (c *Client) Children(beadID string) ([]beads.Record, error) {
 	return out, err
 }
 
+// Comment is one note left on a bead with Client.Comment.
+type Comment struct {
+	ID        string `json:"id"`
+	IssueID   string `json:"issue_id"`
+	Author    string `json:"author"`
+	Text      string `json:"text"`
+	CreatedAt string `json:"created_at"`
+}
+
+// ListFilter selects beads for Client.List. The zero value lists every
+// unfinished, non-ephemeral bead, up to 100 of them.
+type ListFilter struct {
+	// Statuses limits the listing to these statuses. Nil means unfinished
+	// (not closed); a single "all" entry means every status.
+	Statuses []string
+	// Label, IssueType and Parent, when set, must all match.
+	Label     string
+	IssueType string
+	Parent    string
+	// Query is a case-insensitive substring matched against id, title and labels.
+	Query string
+	// Limit caps the result: 0 means the default 100, and values above
+	// listMax are clamped to it.
+	Limit int
+}
+
+const (
+	listDefault = 100
+	listMax     = 500
+)
+
+// Comments returns beadID's comments in the order they were written. A
+// missing bead is beads.ErrNotFound; a bead with none yields an empty slice.
+func (c *Client) Comments(beadID string) ([]Comment, error) {
+	if err := requireID("comments", beadID); err != nil {
+		return nil, err
+	}
+	out := []Comment{}
+	err := c.call("comments", 0, func(ctx context.Context) error {
+		exists, err := queryIDs(ctx, c.db, sqlIssueExists, beadID)
+		if err != nil {
+			return err
+		}
+		if len(exists) == 0 {
+			return notFound(beadID)
+		}
+		rows, err := c.db.QueryContext(ctx, sqlCommentRows, beadID)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var (
+				cm           Comment
+				author, text sql.NullString
+				created      sql.NullTime
+			)
+			if err := rows.Scan(&cm.ID, &cm.IssueID, &author, &text, &created); err != nil {
+				return err
+			}
+			cm.Author, cm.Text, cm.CreatedAt = author.String, text.String, rfc3339(created)
+			out = append(out, cm)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// List returns the beads matching filter, each with its labels, dependencies
+// and parent, in priority then creation order. Ephemeral wisps are never listed.
+func (c *Client) List(filter ListFilter) ([]beads.Record, error) {
+	args := listArgs{
+		label:     strings.TrimSpace(filter.Label),
+		issueType: strings.TrimSpace(filter.IssueType),
+		parent:    strings.TrimSpace(filter.Parent),
+		query:     strings.TrimSpace(filter.Query),
+		limit:     filter.Limit,
+	}
+	switch {
+	case args.limit <= 0:
+		args.limit = listDefault
+	case args.limit > listMax:
+		args.limit = listMax
+	}
+	args.statuses = normalizeStatuses(filter.Statuses)
+	var out []beads.Record
+	err := c.call("list", 0, func(ctx context.Context) error {
+		query, qargs := sqlListIDs(args)
+		rows, err := c.db.QueryContext(ctx, query, qargs...)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		out, err = fetchRecords(ctx, c.db, ids, listShape)
+		return err
+	})
+	return out, err
+}
+
+// normalizeStatuses lowercases and trims the requested statuses. No status
+// gives nil, meaning unfinished; "all" gives an empty non-nil slice, which
+// sqlListIDs reads as no status filter.
+func normalizeStatuses(in []string) []string {
+	var out []string
+	for _, s := range in {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "" {
+			continue
+		}
+		if s == "all" {
+			return []string{}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // FocusTree returns each root's own record (any status) followed by every
 // descendant of every root at any depth, closed ones included.
 func (c *Client) FocusTree(roots []string) ([]beads.Record, error) {

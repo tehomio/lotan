@@ -867,3 +867,149 @@ func TestAddDep(t *testing.T) {
 		}
 	})
 }
+
+func TestCommentsOrderAndNotFound(t *testing.T) {
+	t.Run("comments come back in write order with their fields", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("SELECT id FROM issues WHERE id = ?", ids("b-1"))
+		f.respond("FROM comments WHERE issue_id = ?", rowsOf([]string{"id", "issue_id", "author", "text", "created_at"},
+			[]driver.Value{"c1", "b-1", "alice", "first", created},
+			[]driver.Value{"c2", "b-1", nil, "second", closedAt}))
+		got, err := c.Comments("b-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []Comment{
+			{ID: "c1", IssueID: "b-1", Author: "alice", Text: "first", CreatedAt: "2026-12-15T04:25:19Z"},
+			{ID: "c2", IssueID: "b-1", Author: "", Text: "second", CreatedAt: "2026-12-16T09:00:00Z"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("Comments(b-1) = %+v, want %+v", got, want)
+		}
+		if sent := f.sent("FROM comments WHERE issue_id = ?"); len(sent) != 1 || !strings.Contains(sent[0].sql, "ORDER BY created_at, id") {
+			t.Errorf("comments query = %v, want ORDER BY created_at, id", sent)
+		}
+	})
+
+	t.Run("an issue with no comments yields an empty slice", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("SELECT id FROM issues WHERE id = ?", ids("b-1"))
+		f.respond("FROM comments WHERE issue_id = ?", rowsOf([]string{"id", "issue_id", "author", "text", "created_at"}))
+		got, err := c.Comments("b-1")
+		if err != nil || got == nil || len(got) != 0 {
+			t.Errorf("Comments(b-1) = %v, %v, want empty non-nil", got, err)
+		}
+	})
+
+	t.Run("a missing issue is ErrNotFound", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("SELECT id FROM issues WHERE id = ?", ids())
+		if _, err := c.Comments("gone"); !errors.Is(err, beads.ErrNotFound) || !errors.Is(err, errs.ErrBeads) {
+			t.Errorf("Comments(gone) = %v, want beads.ErrNotFound and errs.ErrBeads", err)
+		}
+		if len(f.sent("FROM comments")) != 0 {
+			t.Error("comments were read for a missing issue")
+		}
+	})
+
+	t.Run("a blank id is refused", func(t *testing.T) {
+		_, c := newFakeDolt(t)
+		if _, err := c.Comments(" "); !errors.Is(err, errs.ErrBeads) {
+			t.Errorf("Comments(blank) = %v, want errs.ErrBeads", err)
+		}
+	})
+}
+
+func TestListFiltersAndLimit(t *testing.T) {
+	listRows := func(f *fakeDolt, found ...string) {
+		f.respond("SELECT i.id FROM issues i", ids(found...))
+		serveRecords(f, nil, nil, nil)
+	}
+
+	t.Run("default lists unfinished non-ephemeral beads up to 100", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		listRows(f)
+		if _, err := c.List(ListFilter{}); err != nil {
+			t.Fatal(err)
+		}
+		sent := f.sent("SELECT i.id FROM issues i")
+		if len(sent) != 1 {
+			t.Fatalf("list ran %d times", len(sent))
+		}
+		q := sent[0].sql
+		if !strings.Contains(q, "i.status <> 'closed'") || !strings.Contains(q, "i.ephemeral = 0 OR i.ephemeral IS NULL") {
+			t.Errorf("default query = %s, want unfinished and non-ephemeral", q)
+		}
+		if last := sent[0].args[len(sent[0].args)-1]; last != int64(100) {
+			t.Errorf("default limit = %v, want 100", last)
+		}
+	})
+
+	t.Run("statuses select exactly those, and all drops the status filter", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		listRows(f)
+		if _, err := c.List(ListFilter{Statuses: []string{" Open", "blocked"}}); err != nil {
+			t.Fatal(err)
+		}
+		sent := f.sent("SELECT i.id FROM issues i")
+		if !strings.Contains(sent[0].sql, "i.status IN (?,?)") || sent[0].args[0] != "open" || sent[0].args[1] != "blocked" {
+			t.Errorf("status query = %s args %v", sent[0].sql, sent[0].args)
+		}
+		if _, err := c.List(ListFilter{Statuses: []string{"all"}}); err != nil {
+			t.Fatal(err)
+		}
+		all := f.sent("SELECT i.id FROM issues i")[1]
+		if strings.Contains(all.sql, "status") {
+			t.Errorf("all-statuses query still filters status: %s", all.sql)
+		}
+	})
+
+	t.Run("label, type, parent and query are bound as arguments", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		listRows(f)
+		_, err := c.List(ListFilter{Label: "domain:lotan", IssueType: "task", Parent: "epic-1", Query: "50%_off", Limit: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent := f.sent("SELECT i.id FROM issues i")[0]
+		for _, want := range []string{"l.label = ?", "i.issue_type = ?", "d.depends_on_issue_id = ?", "LOWER(i.title) LIKE ?"} {
+			if !strings.Contains(sent.sql, want) {
+				t.Errorf("query %s lacks %q", sent.sql, want)
+			}
+		}
+		want := []driver.Value{"domain:lotan", "task", "epic-1", `%50\%\_off%`, `%50\%\_off%`, `%50\%\_off%`, int64(7)}
+		if !reflect.DeepEqual(sent.args, want) {
+			t.Errorf("args = %v, want %v", sent.args, want)
+		}
+	})
+
+	t.Run("limit is clamped to 500", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		listRows(f)
+		if _, err := c.List(ListFilter{Limit: 9000}); err != nil {
+			t.Fatal(err)
+		}
+		if last := f.sent("SELECT i.id FROM issues i")[0].args; last[len(last)-1] != int64(500) {
+			t.Errorf("limit arg = %v, want 500", last[len(last)-1])
+		}
+	})
+
+	t.Run("records come back hydrated in the id order the query chose", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("SELECT i.id FROM issues i", ids("b", "a"))
+		serveRecords(f,
+			[][]driver.Value{issue("a", "open"), issue("b", "open")},
+			[][]driver.Value{{"a", "domain:lotan"}},
+			[][]driver.Value{{"a", "p", "parent-child", "open"}})
+		got, err := c.List(ListFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := ids2(got); !slices.Equal(g, []string{"b", "a"}) {
+			t.Fatalf("List ids = %v, want [b a]", g)
+		}
+		if got[1].Parent != "p" || !slices.Equal(got[1].Labels, []string{"domain:lotan"}) {
+			t.Errorf("List()[1] = %+v, want label and parent hydrated", got[1])
+		}
+	})
+}
