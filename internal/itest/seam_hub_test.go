@@ -1002,8 +1002,9 @@ type forgePR struct {
 	Title  string
 	Ref    string
 	SHA    string
-	// Merged marks it merged at MergeSHA.
+	// Merged marks it merged at MergeSHA. Closed marks it closed without merging.
 	Merged   bool
+	Closed   bool
 	MergeSHA string
 	// Author is the PR author's login; "" is "dev".
 	Author string
@@ -1014,8 +1015,8 @@ type forgePR struct {
 	// State is the pull request's mergeable_state; "" is "clean". "dirty"
 	// also reports mergeable=false.
 	State string
-	// CI is the head's Actions verdict: "success" (default), "pending" or
-	// "failure".
+	// CI is the head's Actions verdict: "success" (default), "pending",
+	// "failure", or "unknown" (no workflow runs).
 	CI string
 	// UpdateConflict makes PUT .../update-branch refuse with a 422 merge
 	// conflict.
@@ -1030,23 +1031,28 @@ type fakeGitHub struct {
 	*httptest.Server
 	pub *rsa.PublicKey
 
-	mu      sync.Mutex
-	prs     []forgePR
-	calls   []string
-	mints   int
-	merges  []map[string]string
-	updates []map[string]string
-	heads   int
+	mu       sync.Mutex
+	prs      []forgePR
+	calls    []string
+	mints    int
+	merges   []map[string]string
+	updates  []map[string]string
+	patches  []map[string]string
+	comments []map[string]string
+	runs     map[string][]map[string]any
+	heads    int
 }
 
 func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub {
 	t.Helper()
-	g := &fakeGitHub{pub: pub, prs: prs}
+	g := &fakeGitHub{pub: pub, prs: prs, runs: map[string][]map[string]any{}}
 	m := http.NewServeMux()
 	m.HandleFunc("POST /app/installations/{id}/access_tokens", g.mint)
 	m.HandleFunc("GET /repos/org/app/pulls", g.authed(g.list))
 	m.HandleFunc("POST /repos/org/app/pulls", g.authed(g.create))
 	m.HandleFunc("GET /repos/org/app/pulls/{n}", g.authed(g.detail))
+	m.HandleFunc("PATCH /repos/org/app/pulls/{n}", g.authed(g.patch))
+	m.HandleFunc("POST /repos/org/app/issues/{n}/comments", g.authed(g.comment))
 	m.HandleFunc("GET /repos/org/app/pulls/{n}/files", g.authed(func(w http.ResponseWriter, r *http.Request) {
 		n, _ := strconv.Atoi(r.PathValue("n"))
 		files := []string{"go.mod"}
@@ -1071,6 +1077,14 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	}))
 	m.HandleFunc("GET /repos/org/app/actions/runs", g.authed(func(w http.ResponseWriter, r *http.Request) {
 		sha := r.URL.Query().Get("head_sha")
+		if custom, ok := g.runsFor(sha); ok {
+			g.json(w, http.StatusOK, map[string]any{"workflow_runs": custom})
+			return
+		}
+		if g.ciOf(sha) == "unknown" || g.isMergeSHA(sha) {
+			g.json(w, http.StatusOK, map[string]any{"workflow_runs": []map[string]any{}})
+			return
+		}
 		run := map[string]any{"id": 1, "workflow_id": 1, "name": "ci", "head_sha": sha, "status": "completed", "conclusion": "success"}
 		switch g.ciOf(sha) {
 		case "pending":
@@ -1158,6 +1172,8 @@ func (g *fakeGitHub) wire(p forgePR) map[string]any {
 	}
 	if p.Merged {
 		out["state"], out["merged_at"], out["merge_commit_sha"] = "closed", "2026-01-01T00:00:00Z", p.MergeSHA
+	} else if p.Closed {
+		out["state"] = "closed"
 	}
 	return out
 }
@@ -1169,7 +1185,7 @@ func (g *fakeGitHub) list(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	out := make([]map[string]any, 0, len(g.prs))
 	for _, p := range g.prs {
-		if head != "" && head != "org:"+p.Ref || head == "" && p.Merged {
+		if head != "" && head != "org:"+p.Ref || head == "" && (p.Merged || p.Closed) {
 			continue
 		}
 		out = append(out, g.wire(p))
@@ -1236,7 +1252,7 @@ func (g *fakeGitHub) detail(w http.ResponseWriter, r *http.Request) {
 	g.json(w, http.StatusOK, wire)
 }
 
-// indexLocked is the position of open PR n in prs, or -1. g.mu is held.
+// indexLocked is the position of PR n in prs (open, closed, or merged), or -1. g.mu is held.
 func (g *fakeGitHub) indexLocked(n string) int {
 	return slices.IndexFunc(g.prs, func(p forgePR) bool { return strconv.Itoa(p.Number) == n })
 }
@@ -1280,13 +1296,103 @@ func (g *fakeGitHub) merge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body["number"] = r.PathValue("n")
+	mergeSHA := body["sha"]
 	g.mu.Lock()
 	g.merges = append(g.merges, body)
 	if i := g.indexLocked(body["number"]); i >= 0 {
-		g.prs = slices.Delete(g.prs, i, i+1) // merged: no longer open
+		g.prs[i].Merged = true
+		if g.prs[i].MergeSHA == "" {
+			g.prs[i].MergeSHA = fmt.Sprintf("%040x", 0xdead0000+g.prs[i].Number)
+		}
+		mergeSHA = g.prs[i].MergeSHA
 	}
 	g.mu.Unlock()
-	g.json(w, http.StatusOK, map[string]any{"merged": true, "sha": body["sha"], "message": "Pull Request successfully merged"})
+	g.json(w, http.StatusOK, map[string]any{"merged": true, "sha": mergeSHA, "message": "Pull Request successfully merged"})
+}
+
+func (g *fakeGitHub) patch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		State string `json:"state"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	n := r.PathValue("n")
+	g.mu.Lock()
+	g.patches = append(g.patches, map[string]string{"number": n, "state": body.State})
+	i := g.indexLocked(n)
+	var wire map[string]any
+	if i >= 0 {
+		switch body.State {
+		case "closed":
+			g.prs[i].Closed = true
+		case "open":
+			g.prs[i].Closed = false
+		}
+		wire = g.wire(g.prs[i])
+	}
+	g.mu.Unlock()
+	if wire == nil {
+		http.NotFound(w, r)
+		return
+	}
+	g.json(w, http.StatusOK, wire)
+}
+
+func (g *fakeGitHub) comment(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Body string `json:"body"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	n := r.PathValue("n")
+	g.mu.Lock()
+	g.comments = append(g.comments, map[string]string{"number": n, "body": body.Body})
+	id := len(g.comments)
+	g.mu.Unlock()
+	g.json(w, http.StatusCreated, map[string]any{"id": id, "body": body.Body})
+}
+
+func (g *fakeGitHub) setRuns(sha string, runs ...map[string]any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.runs[sha] = slices.Clone(runs)
+}
+
+func (g *fakeGitHub) runsFor(sha string) ([]map[string]any, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r, ok := g.runs[sha]
+	return slices.Clone(r), ok
+}
+
+func (g *fakeGitHub) isMergeSHA(sha string) bool {
+	if sha == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range g.prs {
+		if p.Merged && p.MergeSHA == sha {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *fakeGitHub) patchCalls() []map[string]string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.patches)
+}
+
+func (g *fakeGitHub) commentCalls() []map[string]string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.comments)
 }
 
 // updateBranch is PUT /pulls/{n}/update-branch: it refuses a stale
@@ -1306,7 +1412,7 @@ func (g *fakeGitHub) updateBranch(w http.ResponseWriter, r *http.Request) {
 	g.updates = append(g.updates, map[string]string{"number": n, "expected_head_sha": body.ExpectedHeadSHA})
 	i := g.indexLocked(n)
 	switch {
-	case i < 0:
+	case i < 0 || g.prs[i].Merged:
 		g.json(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	case g.prs[i].SHA != body.ExpectedHeadSHA:
 		g.json(w, http.StatusUnprocessableEntity, map[string]any{"message": "Expected head sha didn't match current head ref."})
@@ -2951,6 +3057,330 @@ target_repo = %q
 		if strings.Contains(s.Output(), bad) {
 			t.Errorf("lotan-server output contains %q:\n%s", bad, s.Output())
 		}
+	}
+	var shim GhState
+	e.ReadShimState("gh", &shim)
+	if len(shim.Calls) != 0 {
+		t.Errorf("lotan-server ran gh %d times: %v", len(shim.Calls), shim.Calls)
+	}
+}
+
+// ---- IT-HUB-12 --------------------------------------------------------------
+
+type releasePRItem struct {
+	HubRepoID  string `json:"hubRepoId"`
+	PRNumber   int    `json:"prNumber"`
+	HeadRef    string `json:"headRef"`
+	Component  string `json:"component"`
+	Version    string `json:"version"`
+	BumpKind   string `json:"bumpKind"`
+	HeadSHA    string `json:"headSha"`
+	State      string `json:"state"`
+	CIState    string `json:"ciState"`
+	ApprovalID string `json:"approvalId"`
+	MergeSHA   string `json:"mergeSha"`
+	LastError  string `json:"lastError"`
+}
+
+type approvalItem struct {
+	ApprovalID string `json:"approvalId"`
+	Kind       string `json:"kind"`
+	TargetRef  string `json:"targetRef"`
+	Status     string `json:"status"`
+}
+
+// TestITHubReleasePleasePRLifecycle: a real compiled lotan-server configured
+// with [forge], [release_prs] (short intervals), and [repos."org/app".release]
+// over a loopback fake GitHub, SQLite hubstore, and poisoned gh shim:
+//  1. ignores legacy release-bump/* PRs while listing release-please--* PRs on
+//     GET /api/v1/release-prs;
+//  2. updates a BEHIND Release Please PR via UpdateBranch and performs exactly
+//     one durable close/reopen nudge for CIState == unknown that persists
+//     across a lotan-server restart;
+//  3. merges two ready component PRs one at a time, holding the second until
+//     the first's post-merge release workflow succeeds (-> released);
+//  4. opens a release-pr-merge approval card for a major (1.0.0) PR, returns
+//     409 (leaving the card pending) under release_hold (head-moved is covered
+//     by the hubserver unit test), then returns 200 when clean and audits
+//     approval.decide + pr.merge.
+func TestITHubReleasePleasePRLifecycle(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-12",
+		Boundary: "hub",
+		// The change server-release-please-lifecycle ADDs the requirements
+		// "Server-side Release Please PR lifecycle manager",
+		// "Release Please merge approval cards and fail-closed server execution",
+		// and "Trusted per-repo release policy and multi-component epic closeout"
+		// to openspec/specs/lotan/supervisor-server-actions/spec.md; bind them
+		// here once its archive lands them in the canonical spec (itaudit
+		// resolves SpecRefs against openspec/specs only).
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
+		},
+		Invariant: "wiring:server-release-please-pr-lifecycle",
+	})
+	e := NewEnv(t)
+	// Poisoned: the hub must never run gh.
+	e.InstallShim("gh", &GhState{})
+	dolt := StartDolt(t)
+
+	keyPath, pub := writeForgeKey(t, e.Root)
+	sha := func(n int) string { return fmt.Sprintf("%040x", 0xbeef0000+n) }
+	const rpBase = "release-please--branches--main--components--"
+	gh := newFakeGitHub(t, pub, []forgePR{
+		{Number: 10, Title: "chore(main): release 0.14.1", Ref: "release-bump/0.14.1", SHA: sha(10), Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
+		{Number: 11, Title: "chore(main): release comp-a 0.1.1", Ref: rpBase + "comp-a", SHA: sha(11), State: "behind", CI: "pending", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
+		{Number: 12, Title: "chore(main): release comp-b 0.2.0", Ref: rpBase + "comp-b", SHA: sha(12), State: "clean", CI: "unknown", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
+		{Number: 13, Title: "chore(main): release core 1.0.0", Ref: rpBase + "core", SHA: sha(13), State: "clean", CI: "success", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
+	})
+	reposCfg := forgeHubRepos(e, dolt, e.Origin)
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[forge]
+app_id = %d
+installation_id = %d
+private_key_file = %q
+api_url = %q
+timeout = "10s"
+
+[release_prs]
+poll_interval = "300ms"
+nudge_after = "250ms"
+sync_cooldown = "200ms"
+
+[repos.%q.release]
+mode = "release-please"
+workflow_name = "release-please"
+release_pr_merge = "auto"
+merge_method = "squash"
+`, forgeAppID, forgeInstallationID, keyPath, gh.URL, hubRepoName), 0o600)
+
+	startHub := func() *Server {
+		t.Helper()
+		srv := e.StartServer("--repos-config", reposCfg, "--supervisor-config", supCfg)
+		waitHubRepo(t, srv)
+		return srv
+	}
+	s := startHub()
+
+	listReleasePRs := func(srv *Server) map[int]releasePRItem {
+		t.Helper()
+		var out struct {
+			ReleasePRs []releasePRItem `json:"releasePrs"`
+		}
+		hubGetJSON(t, srv, "/api/v1/release-prs?repo="+url.QueryEscape(hubRepoName), &out)
+		byNum := make(map[int]releasePRItem, len(out.ReleasePRs))
+		for _, item := range out.ReleasePRs {
+			byNum[item.PRNumber] = item
+		}
+		return byNum
+	}
+	patchesFor := func(n int) []string {
+		num := strconv.Itoa(n)
+		var states []string
+		for _, p := range gh.patchCalls() {
+			if p["number"] == num {
+				states = append(states, p["state"])
+			}
+		}
+		return states
+	}
+	updatesFor := func(n int) []string {
+		num := strconv.Itoa(n)
+		var shas []string
+		for _, u := range gh.updateCalls() {
+			if u["number"] == num {
+				shas = append(shas, u["expected_head_sha"])
+			}
+		}
+		return shas
+	}
+	mergedNumbers := func() []string {
+		_, _, merges := gh.snapshot()
+		out := make([]string, 0, len(merges))
+		for _, m := range merges {
+			out = append(out, m["number"])
+		}
+		return out
+	}
+
+	// 1 & 2. Wait for discovery, BEHIND UpdateBranch on #11, close/reopen nudge
+	// on #12 (CI unknown), and approval card creation on major #13.
+	var items map[int]releasePRItem
+	WaitFor(t, hubWait, "release PRs #11 (updated), #12 (nudged), and #13 (awaiting_approval)", func() bool {
+		items = listReleasePRs(s)
+		p11, ok11 := items[11]
+		p12, ok12 := items[12]
+		p13, ok13 := items[13]
+		return ok11 && ok12 && ok13 &&
+			len(updatesFor(11)) == 1 &&
+			p11.State == "awaiting_ci" &&
+			slices.Equal(patchesFor(12), []string{"closed", "open"}) &&
+			p12.State == "awaiting_ci" &&
+			p13.State == "awaiting_approval" && p13.ApprovalID != ""
+	})
+	if _, legacyTracked := items[10]; legacyTracked {
+		t.Fatalf("legacy release-bump/* PR #10 appeared in GET /api/v1/release-prs: %+v", items[10])
+	}
+	if got := updatesFor(11); !slices.Equal(got, []string{sha(11)}) {
+		t.Fatalf("UpdateBranch expected_head_sha for #11 = %v, want [%s]", got, sha(11))
+	}
+	if got := updatesFor(10); len(got) != 0 {
+		t.Fatalf("legacy PR #10 received UpdateBranch: %v", got)
+	}
+	if got := gh.commentCalls(); len(got) != 1 || got[0]["number"] != "12" {
+		t.Fatalf("nudge comments = %+v, want exactly 1 comment on #12", got)
+	}
+	approvalID := items[13].ApprovalID
+
+	// 2 (cont.). Restart lotan-server against the same SQLite hubstore and
+	// confirm the once-per-head nudge for #12 is NOT repeated.
+	s.Stop()
+	pollsBeforeRestart := gh.count("GET /repos/org/app/pulls")
+	s = startHub()
+	WaitFor(t, hubWait, "restarted ReleasePRManager to complete multiple polls", func() bool {
+		return gh.count("GET /repos/org/app/pulls") >= pollsBeforeRestart+3
+	})
+	if got := patchesFor(12); !slices.Equal(got, []string{"closed", "open"}) {
+		t.Fatalf("PR #12 patches after restart = %v, want exactly one close/reopen nudge [closed open]", got)
+	}
+	if got := gh.commentCalls(); len(got) != 1 {
+		t.Fatalf("PR #12 nudge comments after restart = %+v, want 1", got)
+	}
+
+	// 3. Flip both component PRs (#11 and #12) to green CI simultaneously: they
+	// must merge one at a time, with the second waiting until the first's
+	// post-merge release-please workflow succeeds (-> released).
+	gh.edit(t, 11, func(p *forgePR) { p.CI = "success" })
+	gh.edit(t, 12, func(p *forgePR) { p.CI = "success" })
+
+	var firstNum, secondNum int
+	var firstMergeSHA string
+	WaitFor(t, hubWait, "one of PR #11 or #12 to merge and enter verifying_release", func() bool {
+		items = listReleasePRs(s)
+		for _, pair := range [][2]int{{11, 12}, {12, 11}} {
+			if p := items[pair[0]]; p.State == "verifying_release" && p.MergeSHA != "" {
+				firstNum, secondNum, firstMergeSHA = pair[0], pair[1], p.MergeSHA
+				return true
+			}
+		}
+		return false
+	})
+	pollsWhileVerifying := gh.count("GET /repos/org/app/pulls")
+	WaitFor(t, hubWait, "two more polls while first component PR is verifying_release", func() bool {
+		return gh.count("GET /repos/org/app/pulls") >= pollsWhileVerifying+2
+	})
+	if got := mergedNumbers(); !slices.Equal(got, []string{strconv.Itoa(firstNum)}) {
+		t.Fatalf("merged PRs while #%d is verifying_release = %v, want only [%d]", firstNum, got, firstNum)
+	}
+	if p2 := listReleasePRs(s)[secondNum]; p2.State == "merging" || p2.State == "verifying_release" || p2.State == "released" {
+		t.Fatalf("PR #%d advanced to %q while #%d was still verifying_release", secondNum, p2.State, firstNum)
+	}
+
+	// Complete the first PR's post-merge release-please workflow -> first
+	// becomes released and the second merges next.
+	gh.setRuns(firstMergeSHA, map[string]any{
+		"id": 201, "workflow_id": 2, "name": "release-please", "head_sha": firstMergeSHA,
+		"status": "completed", "conclusion": "success",
+		"html_url": "https://github.example/org/app/actions/runs/201", "created_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	var secondMergeSHA string
+	WaitFor(t, hubWait, "first component PR released and second merged into verifying_release", func() bool {
+		items = listReleasePRs(s)
+		if items[firstNum].State != "released" {
+			return false
+		}
+		if items[secondNum].State == "verifying_release" && items[secondNum].MergeSHA != "" {
+			secondMergeSHA = items[secondNum].MergeSHA
+			return true
+		}
+		return false
+	})
+	gh.setRuns(secondMergeSHA, map[string]any{
+		"id": 202, "workflow_id": 2, "name": "release-please", "head_sha": secondMergeSHA,
+		"status": "completed", "conclusion": "success",
+		"html_url": "https://github.example/org/app/actions/runs/202", "created_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	WaitFor(t, hubWait, "second component PR to reach released", func() bool {
+		return listReleasePRs(s)[secondNum].State == "released"
+	})
+
+	// 4. Major (1.0.0) PR #13 approval card: fail-closed 409 under release_hold
+	// (leaving the card pending; head-moved is covered by the hubserver unit
+	// test), then 200 when clean and audited with approval.decide + pr.merge.
+	getApproval := func(status string) (approvalItem, bool) {
+		t.Helper()
+		var out struct {
+			Approvals []approvalItem `json:"approvals"`
+		}
+		path := "/api/v1/approvals?hub_repo_id=" + url.QueryEscape(hubRepoName) + "&kind=release-pr-merge"
+		if status != "" {
+			path += "&status=" + status
+		}
+		hubGetJSON(t, s, path, &out)
+		for _, a := range out.Approvals {
+			if a.ApprovalID == approvalID {
+				return a, true
+			}
+		}
+		return approvalItem{}, false
+	}
+	if card, ok := getApproval("pending"); !ok || card.TargetRef != "#13" {
+		t.Fatalf("pending release-pr-merge card %s = (%+v, %v), want pending for #13", approvalID, card, ok)
+	}
+	decide := func(note string) (int, []byte) {
+		t.Helper()
+		return hubCall(t, s, http.MethodPost, "/api/v1/approvals/"+url.PathEscape(approvalID)+"/decide", s.Token, map[string]string{
+			"decision": "approved",
+			"note":     note,
+		})
+	}
+
+	// 4a. Under release_hold -> 409 release-train-blocked, card stays pending.
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/holds", s.Token, map[string]bool{"releaseHold": true}); code != http.StatusOK {
+		t.Fatalf("POST release-train/holds (true) = %d %s, want 200", code, body)
+	}
+	if code, body := decide("try under hold"); code != http.StatusConflict || gateError(body) != "release-train-blocked" {
+		t.Fatalf("decide under release_hold = %d %s, want 409 release-train-blocked", code, body)
+	}
+	if _, ok := getApproval("pending"); !ok {
+		t.Fatalf("approval card %s did not remain pending after release_hold refusal", approvalID)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/holds", s.Token, map[string]bool{"releaseHold": false}); code != http.StatusOK {
+		t.Fatalf("POST release-train/holds (false) = %d %s, want 200", code, body)
+	}
+
+	// 4b. Clean state -> 200 OK, card approved, PR #13 merged, audit records
+	// both approval.decide and pr.merge.
+	code, body := decide("ship 1.0.0")
+	if code != http.StatusOK {
+		t.Fatalf("clean decide = %d %s, want 200", code, body)
+	}
+	var decided approvalItem
+	if err := json.Unmarshal(body, &decided); err != nil || decided.Status != "approved" {
+		t.Fatalf("decide response = %s (err=%v), want status approved", body, err)
+	}
+	if got := mergedNumbers(); !slices.Equal(got, []string{strconv.Itoa(firstNum), strconv.Itoa(secondNum), "13"}) {
+		t.Fatalf("merged PRs = %v, want [%d %d 13]", got, firstNum, secondNum)
+	}
+	hasOKAudit := func(action, target string) bool {
+		for _, row := range gateAudit(t, s, action) {
+			if row.Target == target && row.Outcome == "ok" {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasOKAudit("approval.decide", approvalID) {
+		t.Errorf("audit missing ok approval.decide for %s: %+v", approvalID, gateAudit(t, s, "approval.decide"))
+	}
+	if !hasOKAudit("pr.merge", "#13") {
+		t.Errorf("audit missing ok pr.merge for #13: %+v", gateAudit(t, s, "pr.merge"))
+	}
+
+	// No unhandled REST calls and no gh invocations.
+	if calls, _, _ := gh.snapshot(); slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "unhandled") }) {
+		t.Errorf("the hub made REST calls the fake does not serve: %v", calls)
 	}
 	var shim GhState
 	e.ReadShimState("gh", &shim)
