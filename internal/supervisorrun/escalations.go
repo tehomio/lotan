@@ -368,11 +368,15 @@ func resolveDecidedEscalations(s *RuntimeState, approvalID, repo, targetRef, bea
 }
 
 // pruneEscalations removes every tracked escalation of flow whose dedup key the
-// flow's latest successful run no longer emitted, and returns the removed ones.
-func pruneEscalations(s *RuntimeState, flow string, emitted map[string]bool) []EscalationRecord {
+// flow's latest successful run, rep, no longer emitted, and returns the
+// removed ones. One of a repository the run could not observe is kept.
+func pruneEscalations(s *RuntimeState, flow string, rep supervisorflows.FlowReport) []EscalationRecord {
+	if !rep.Observed("") {
+		return nil
+	}
 	var closed []EscalationRecord
 	s.Escalations = slices.DeleteFunc(s.Escalations, func(x EscalationRecord) bool {
-		if x.Tracked && x.Flow == flow && !emitted[x.DedupKey] {
+		if x.Tracked && x.Flow == flow && !rep.Emitted[x.DedupKey] && rep.Observed(x.Repo) {
 			closed = append(closed, x)
 			return true
 		}

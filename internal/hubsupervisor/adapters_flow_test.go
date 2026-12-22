@@ -345,6 +345,45 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 	}
 }
 
+// TestCloseoutSourceNamesTheReposItCouldNotRead pins that a repository the
+// closeout source cannot read is named in a *CloseoutListError beside the
+// epics it did read, so the flow closes no escalation of that repository.
+func TestCloseoutSourceNamesTheReposItCouldNotRead(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	for _, id := range []string{repoID, "r2"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: "tehomio/" + id, DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutDrain(ctx, hubstore.Drain{
+			HubRepoID: id, BeadID: "ep-1", Kind: string(drains.KindEpic), SetBy: "operator", SetAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetDrainCloseout(ctx, id, "ep-1", &model.EpicCloseout{Epic: "ep-1", Stage: model.CloseoutPROpen, PRNumber: 42}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tracker := newFakeDoltTracker("ep", beads.Record{ID: "ep-1", Title: "Epic 1", IssueType: "epic"})
+	src := &hubsupervisor.ServerCloseoutSource{
+		Store: st,
+		Trackers: func(repo hubstore.Repo) (beads.Client, error) {
+			if repo.HubRepoID == "r2" {
+				return nil, errors.New("dolt down")
+			}
+			return tracker, nil
+		},
+	}
+	epics, err := src.Epics(ctx)
+	var partial *supervisorflows.CloseoutListError
+	if !errors.As(err, &partial) || !slices.Equal(partial.Repos, []string{"r2"}) {
+		t.Fatalf("Epics err = %v, want a *CloseoutListError naming r2", err)
+	}
+	if len(epics) != 1 || epics[0].Repo != repoID {
+		t.Fatalf("Epics = %+v, want the readable repo's epic", epics)
+	}
+}
+
 func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
 	ctx := context.Background()
 	bare, _ := initBareUpstream(t, "demo-change")

@@ -394,8 +394,9 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 	h.route(ctx, rep.Wakes)
 	if lf, ok := f.(supervisorflows.LevelFlow); ok && err == nil {
 		// A successful run that no longer reports a level condition closes
-		// its escalation, as the runner does for its local flows.
-		h.o.Stale.PruneLevel(ctx, name, lf.LevelKinds(), rep.Emitted)
+		// its escalation, as the runner does for its local flows, except
+		// where the run could not look (rep.Unobserved).
+		h.o.Stale.PruneLevel(ctx, name, lf.LevelKinds(), rep)
 	}
 	return err
 }

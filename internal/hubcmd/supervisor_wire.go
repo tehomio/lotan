@@ -532,7 +532,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		Log: deps.Log,
 	}
 	if deps.Forge != nil {
-		o.Stale.Forge = serverForge
+		o.Stale.Forge = deps.Forge
 	}
 	if c.ReleaseWatch {
 		o.Watcher = &hubsupervisor.ReleaseTrainWatcher{

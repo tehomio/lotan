@@ -96,17 +96,41 @@ type CloseoutEpic struct {
 
 // heldByTrain reports whether the release train intentionally holds pr: a
 // release hold, or a patch-only train that does not admit the PR's
-// classification. A source that names no train mode holds nothing.
-func (e CloseoutEpic) heldByTrain(pr *supervisorforge.PRSummary) bool {
-	if e.ReleaseHold {
-		return true
+// classification. The PR is classified by the title the flow would give it
+// (NormalizePRTitle over its files), so a docs- or tooling-only PR whose
+// title still claims feat is not held forever. A source that names no train
+// mode holds nothing.
+func (r *closeoutRun) heldByTrain(ctx context.Context, pr *supervisorforge.PRSummary) (bool, error) {
+	if r.e.ReleaseHold {
+		return true, nil
 	}
-	if e.TrainMode != string(releasetrain.ModePatchOnly) || pr == nil {
-		return false
+	if r.e.TrainMode != string(releasetrain.ModePatchOnly) || pr == nil {
+		return false, nil
 	}
+	files, err := r.prFiles(ctx, pr.Number)
+	if err != nil {
+		return false, err
+	}
+	title := NormalizePRTitle(pr.Title, files)
 	ok, _ := releasetrain.AllowsMerge(releasetrain.ModePatchOnly, false,
-		releasetrain.ClassifyPR(releasetrain.PRInput{Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels}))
-	return !ok
+		releasetrain.ClassifyPR(releasetrain.PRInput{Title: title, HeadRef: pr.HeadRef, Labels: pr.Labels}))
+	return !ok, nil
+}
+
+// prFiles lists PR n's changed files at most once per step.
+func (r *closeoutRun) prFiles(ctx context.Context, n int) ([]string, error) {
+	if files, ok := r.files[n]; ok {
+		return files, nil
+	}
+	files, err := r.env.Forge.PRFiles(ctx, r.e.Repo, n)
+	if err != nil {
+		return nil, err
+	}
+	if r.files == nil {
+		r.files = map[int][]string{}
+	}
+	r.files[n] = files
+	return files, nil
 }
 
 func (e CloseoutEpic) branch() string {
@@ -132,10 +156,23 @@ func (e CloseoutEpic) baseBranch() string {
 	return name
 }
 
+// CloseoutListError is returned by CloseoutSource.Epics, alongside the epics
+// it did read, when some repositories could not be read: the flow acts on
+// what it got and closes no escalation of the unread repositories.
+type CloseoutListError struct {
+	Repos []string
+	Err   error
+}
+
+func (e *CloseoutListError) Error() string { return "listing closeout epics: " + e.Err.Error() }
+
+func (e *CloseoutListError) Unwrap() error { return e.Err }
+
 // CloseoutSource lists the epics to close out and closes finished ones.
 type CloseoutSource interface {
 	// Epics lists drained epics in pr-open, awaiting-release-pr,
-	// awaiting-release or release-failed, and finished research epics.
+	// awaiting-release or release-failed, and finished research epics. A
+	// *CloseoutListError names the repositories it could not read.
 	Epics(ctx context.Context) ([]CloseoutEpic, error)
 	// CloseEpic closes an epic bead (bd close).
 	CloseEpic(ctx context.Context, repo, epic, reason string) error
@@ -266,11 +303,21 @@ func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 		now = time.Now()
 	}
 	if f.backingOff(now) {
+		env.unobserved("")
 		return nil, nil
 	}
 	epics, err := f.Source.Epics(ctx)
-	if err != nil {
+	var partial *CloseoutListError
+	if err != nil && !errors.As(err, &partial) {
 		return nil, fmt.Errorf("closeout: listing epics: %w", err)
+	}
+	if partial != nil {
+		for _, repo := range partial.Repos {
+			env.unobserved(repo)
+		}
+		if env.Logf != nil {
+			env.Logf("closeout: %v", partial)
+		}
 	}
 	openPRs := map[string][]supervisorforge.PRSummary{}
 	var excs []WakeException
@@ -292,8 +339,10 @@ func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 				if env.Logf != nil {
 					env.Logf("closeout: forge rate limited; backing off for %s", rl.RetryAfter)
 				}
+				env.unobserved("")
 				break
 			}
+			env.unobserved(e.Repo)
 			errs = append(errs, fmt.Errorf("epic %s: %w", e.Epic, err))
 			if env.Logf != nil {
 				env.Logf("closeout: epic %s: %v", e.Epic, err)
@@ -314,6 +363,7 @@ type closeoutRun struct {
 	env     Env
 	e       CloseoutEpic
 	openPRs map[string][]supervisorforge.PRSummary
+	files   map[int][]string
 }
 
 func (r *closeoutRun) key(kind string, extra ...string) string {
@@ -382,8 +432,8 @@ func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
 	if err != nil || pr == nil {
 		return nil, err
 	}
-	if r.e.heldByTrain(pr) {
-		return nil, nil
+	if held, err := r.heldByTrain(ctx, pr); err != nil || held {
+		return nil, err
 	}
 	if r.e.TerminalGate == gateMergedPR && r.e.Change != "" {
 		head := pr.HeadRef
@@ -442,11 +492,11 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 	if err := validGate(r.e.TerminalGate); err != nil {
 		return nil, err
 	}
-	if r.e.heldByTrain(pr) {
-		return nil, nil
+	if held, err := r.heldByTrain(ctx, pr); err != nil || held {
+		return nil, err
 	}
 	forge := r.env.Forge
-	files, err := forge.PRFiles(ctx, r.e.Repo, pr.Number)
+	files, err := r.prFiles(ctx, pr.Number)
 	if err != nil {
 		return nil, err
 	}

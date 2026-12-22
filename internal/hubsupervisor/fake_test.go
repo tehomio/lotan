@@ -77,6 +77,14 @@ func (o fakeForges) WithForge(_ context.Context, hubRepoID string, fn func(super
 	return fn(o.f, hubRepoID)
 }
 
+// fakePRSummaries lists a scripted forge's open PRs as the forge's list
+// endpoint would (hubserver.OpenPRSummaryLister).
+type fakePRSummaries struct{ f *supervisorforge.FakeClient }
+
+func (o fakePRSummaries) ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error) {
+	return o.f.ListOpenPRs(ctx, repo.HubRepoID, nil, nil)
+}
+
 // fakeTags scripts the newest release tag per repo.
 type fakeTags map[string]string
 

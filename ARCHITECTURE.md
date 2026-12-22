@@ -507,7 +507,9 @@ unavailable instead of running the agent unsandboxed.
   runs once a minute by default. A failed read (beads, forge, repo list) leaves the
   affected escalations and cards untouched until the next pass; a failed
   withdrawal or supervisor command is logged and retried on the next pass. It
-  undoes only the parks it made itself.
+  undoes only the parks it made itself. Level pruning skips what a run could
+  not observe (`FlowReport.Unobserved`: an unread repository, or the whole
+  flow during a rate-limit backoff).
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.
 - **Asset-update publishing.** When `internal/update` is offline, has no
@@ -569,7 +571,8 @@ unavailable instead of running the agent unsandboxed.
   (audit + SSE, no approval card), and only an admin `override` merges a green,
   clean held PR past the gate while keeping `patch-only`. `CloseoutFlow`
   neither drives nor escalates a PR the train holds (any PR under a release
-  hold, or a capability PR in `patch-only`).
+  hold, or a PR in `patch-only` whose normalized title classifies as a
+  capability).
 - With `[server] enabled = true`, the thin supervisor runs no local flow and
   holds no Vault token. `lotan-server serve` with `--supervisor-config` wires
   the deploy action backend and the flow host. A configured server forge wires

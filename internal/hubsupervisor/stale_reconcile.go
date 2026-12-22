@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -106,9 +107,9 @@ type StaleReconciler struct {
 	Escalations EscalationRelay
 	// Trackers opens a repository's beads; nil skips the bead rules.
 	Trackers func(repo hubstore.Repo) (beads.Client, error)
-	// Forge lists a repository's open pull requests by hub repo id
-	// (ServerForge); nil skips the pull request rules.
-	Forge supervisorforge.Client
+	// Forge lists a repository's open pull requests from the forge's list
+	// endpoint alone (*hubforge.Client); nil skips the pull request rules.
+	Forge hubserver.OpenPRSummaryLister
 	// OnApprovalsChange is called once per repository whose cards changed.
 	OnApprovalsChange func(hubRepoID string)
 	Now               func() time.Time
@@ -270,9 +271,18 @@ func (r *StaleReconciler) reconcileEscalation(ctx context.Context, supervisorID 
 		fix = f.activeFix(func(b beads.Record) bool {
 			return b.ID != bead && re.MatchString(b.Title+"\n"+b.Description)
 		})
-	case bead != "" && e.GetFlow() == supervisorflows.CloseoutFlowName:
+	case closeoutBeadRule(e, bead):
+		postMerge := f.postMerge(bead)
 		fix = f.activeFix(func(b beads.Record) bool {
-			return b.ID != bead && (b.Parent == bead || strings.Contains(b.Title, bead))
+			// An epic container is no fix, nor is a post-merge child: it
+			// cannot run until the release the escalation is about succeeds.
+			if b.ID == bead || strings.EqualFold(b.IssueType, "epic") {
+				return false
+			}
+			if _, pm := postMerge[b.ID]; pm {
+				return false
+			}
+			return b.Parent == bead || strings.Contains(b.Title, bead)
 		})
 	}
 	parked := e.GetDisposition() == escalationDispParked
@@ -308,13 +318,19 @@ func (r *StaleReconciler) call(ctx context.Context, supervisorID string, e *hubp
 	r.log().Info("stale reconcile: escalation "+what, "supervisor", supervisorID, "escalation", e.GetId(), "repo", e.GetRepo())
 }
 
+// hubWideFlows are the server flows whose escalations name no repository
+// (Repo ""); only lotan-server runs them, so PruneLevel may close those.
+var hubWideFlows = map[string]bool{VaultFlowName: true}
+
 // PruneLevel resolves every open escalation of flow whose kind is one of
 // kinds (the flow's level kinds) and whose dedup key the flow's latest
-// successful run, emitted, no longer produced: the condition no longer holds.
-// Only escalations of a hub repository are touched, so a local flow of the
-// same name keeps pruning its own.
-func (r *StaleReconciler) PruneLevel(ctx context.Context, flow string, kinds []string, emitted map[string]bool) {
-	if r == nil || r.Escalations == nil || r.Repos == nil || len(kinds) == 0 {
+// successful run, rep, no longer emitted: the condition no longer holds. An
+// escalation of a repository the run could not observe (rep.Unobserved) is
+// kept, as is every one when the run observed nothing. Only escalations of a
+// hub repository, or of a hub-wide flow with no repository, are touched, so a
+// local flow of the same name keeps pruning its own.
+func (r *StaleReconciler) PruneLevel(ctx context.Context, flow string, kinds []string, rep supervisorflows.FlowReport) {
+	if r == nil || r.Escalations == nil || r.Repos == nil || len(kinds) == 0 || !rep.Observed("") {
 		return
 	}
 	sups := r.Escalations.OpenEscalations()
@@ -327,12 +343,22 @@ func (r *StaleReconciler) PruneLevel(ctx context.Context, flow string, kinds []s
 		return
 	}
 	idx := newRepoIndex(repos)
+	unseen := map[string]bool{}
+	for ref := range rep.Unobserved {
+		if repo, ok := idx.lookup(ref); ok {
+			unseen[repo.HubRepoID] = true
+		}
+	}
 	for _, sup := range sups {
 		for _, e := range sup.Escalations {
-			if e.GetFlow() != flow || !slices.Contains(kinds, e.GetKind()) || emitted[e.GetDedupKey()] {
+			if e.GetFlow() != flow || !slices.Contains(kinds, e.GetKind()) || rep.Emitted[e.GetDedupKey()] {
 				continue
 			}
-			if _, ok := idx.lookup(e.GetRepo()); !ok {
+			if strings.TrimSpace(e.GetRepo()) == "" {
+				if !hubWideFlows[flow] {
+					continue
+				}
+			} else if repo, ok := idx.lookup(e.GetRepo()); !ok || unseen[repo.HubRepoID] || !rep.Observed(e.GetRepo()) {
 				continue
 			}
 			r.resolve(ctx, sup.SupervisorID, e, "flow "+flow+" no longer reports it")
@@ -352,6 +378,8 @@ type repoFacts struct {
 	beadsRead  bool
 	tracker    beads.Client // nil when unreadable
 	unfinished map[string]beads.Record
+	statuses   map[string]string // StatusOf answers, "" when unreadable
+	postMerges map[string]map[string]struct{}
 }
 
 // openPR reports the open pull request n; known is false when the forge
@@ -360,7 +388,7 @@ func (f *repoFacts) openPR(ctx context.Context, n int) (pr supervisorforge.PRSum
 	if !f.prsRead {
 		f.prsRead = true
 		if f.r.Forge != nil {
-			list, err := f.r.Forge.ListOpenPRs(ctx, f.repo.HubRepoID, nil, nil)
+			list, err := f.r.Forge.ListOpenPRSummaries(ctx, f.repo)
 			if err != nil {
 				f.r.log().Debug("stale reconcile: listing open PRs", "repo", f.repo.HubRepoID, "err", err)
 			} else {
@@ -411,9 +439,16 @@ func (f *repoFacts) beadClosed(bead string) bool {
 	if _, open := f.unfinished[bead]; open {
 		return false
 	}
-	status, err := f.tracker.StatusOf(bead)
-	if err != nil {
-		return false
+	status, ok := f.statuses[bead]
+	if !ok {
+		st, err := f.tracker.StatusOf(bead)
+		if err == nil {
+			status = st
+		}
+		if f.statuses == nil {
+			f.statuses = map[string]string{}
+		}
+		f.statuses[bead] = status
 	}
 	_, closed := beads.SatisfiedStatuses[strings.ToLower(status)]
 	return closed
@@ -443,10 +478,39 @@ func (f *repoFacts) activeFix(match func(beads.Record) bool) string {
 	return ids[0]
 }
 
+// closeoutBeadRule reports whether e is a closeout escalation about epic bead
+// that a fix bead may supersede. A finished research epic left open is a
+// decision for a person, never something a fix bead drains.
+func closeoutBeadRule(e *hubpb.SupervisorEscalation, bead string) bool {
+	return bead != "" && e.GetFlow() == supervisorflows.CloseoutFlowName &&
+		e.GetKind() != supervisorflows.WakeResearchEpicOpen
+}
+
+// postMerge is the post-merge phase of epic's subtree, at most once per epic
+// per tick; nil when the beads are unreadable.
+func (f *repoFacts) postMerge(epic string) map[string]struct{} {
+	if !f.readBeads() {
+		return nil
+	}
+	if pm, ok := f.postMerges[epic]; ok {
+		return pm
+	}
+	recs := make([]beads.Record, 0, len(f.unfinished))
+	for _, rec := range f.unfinished {
+		recs = append(recs, rec)
+	}
+	pm := selection.PostMergeSet(epic, recs)
+	if f.postMerges == nil {
+		f.postMerges = map[string]map[string]struct{}{}
+	}
+	f.postMerges[epic] = pm
+	return pm
+}
+
 // fixKnown reports whether the beads needed to decide e's fix-bead rule were
 // read, so an unreadable tracker never unparks.
 func (f *repoFacts) fixKnown(e *hubpb.SupervisorEscalation, pr int, bead string) bool {
-	if pr == 0 && (bead == "" || e.GetFlow() != supervisorflows.CloseoutFlowName) {
+	if pr == 0 && !closeoutBeadRule(e, bead) {
 		return false
 	}
 	return f.readBeads()
@@ -470,7 +534,7 @@ func (f *repoFacts) staleApproval(ctx context.Context, a hubstore.Approval) stri
 		case !known:
 		case !open:
 			return fmt.Sprintf("PR #%d is merged or closed", n)
-		case pinned != "" && pr.HeadSHA != "" && pinned != pr.HeadSHA:
+		case pinned != "" && pr.HeadSHA != "" && !strings.EqualFold(pinned, pr.HeadSHA):
 			return fmt.Sprintf("PR #%d moved past the approved head %s", n, shortHead(pinned))
 		}
 	}

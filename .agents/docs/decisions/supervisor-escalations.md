@@ -26,11 +26,15 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
 - A kind a flow re-emits on every tick is *tracked* when its flow lists it in
   `supervisorflows.LevelFlow.LevelKinds`. After a successful run, the runner
   removes tracked records (including parked ones) of that flow whose dedup key
-  is not in `FlowReport.Emitted`; a failed run changes nothing.
+  is not in `FlowReport.Emitted`; a failed run changes nothing, and a record
+  of a repository in `FlowReport.Unobserved` (or every record, when `""` is
+  in it: e.g. a rate-limit backoff) is kept. A flow reports such a gap with
+  `Env.Unobserved` instead of failing its tick.
 - Hub-run flows (thin mode) prune hub-side: after a successful run of a
   `LevelFlow`, `hubsupervisor.Host` resolves (over `SupervisorConnect`) the
   open escalations of that flow's level kinds, in a hub repository, whose key
-  the run no longer emitted; seeded server-wake records are never `tracked`
+  the run no longer emitted (or, with no repository, of the hub-wide `vault`
+  flow), skipping what the run did not observe; seeded server-wake records are never `tracked`
   runner-side. `hubsupervisor.StaleReconciler` also resolves records whose
   bead closed or PR merged/closed, and parks (`auto: superseded by active fix
   bead <id>`) those an active fix bead drains, unparking only its own parks.
