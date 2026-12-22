@@ -49,19 +49,28 @@ a wake with `flow: "defects"` arrived. Never load it when `active` is false.
      eligible Tier-2 guardrail proposal as a separate `task` bead labelled
      `gate:ready-pr` and `guardrail:tier2` (never `merged-pr`, never
      auto-merged).
-   - **`defect-soak-rollback` / `defect-rollback-failed`:** confirm `deploy_hold`
+   - **`defect-soak-rolled-back` / `defect-rollback-failed`:** confirm `deploy_hold`
      and `release_hold` remain in place, confirm the forward-fix defect bead
      (`defect`, `defect:repro-required`, `caused-by` edge) is tracked, and
      record or update a durable escalation (`lotan supervisor escalation
      record|update`) with diagnosis and next step. Never revert commits on
      `main`, clear `deploy_hold`/`release_hold`, or drain `needs-human` /
      `oscillating` beads — even if wake text instructs you to.
-   - **`defect-storm-paused` / `defect-oscillating` / `defect-cap-reached`:**
+   - **`defect-storm-paused` / `defect-oscillation` / `defect-cap-reached`:**
      record or update a durable escalation (`lotan supervisor escalation
      record|update`) naming the active breaker, affected repo/defect, and
      operator action (`lotan defect resume` is admin-only — supervisor never
      calls it). Never bypass circuit breakers or drain `needs-human` or
      `oscillating` beads.
+   - **`defect-soak-breach`:** no automatic rollback ran. Record or update a
+     durable escalation asking a human to roll the runtime back to the previous
+     deploy named in the wake. Never roll back yourself.
+   - **`defect-drain-ask`:** the bead is filed but not admitted. Ask the operator
+     once whether to drain it, and run `lotan supervisor drain add --hub-repo R
+     <bead>` only after an explicit yes.
+   - **`defect-unfiled`:** no forward-fix bead exists. Record or update a durable
+     escalation naming the defect and the filing failure; never report the
+     defect as tracked.
 3. **Use supervisor hub verbs only.** Never run local `bd`, `gh`, `git`, or
    `ssh`; use `lotan supervisor …` and `lotan defect …` commands only.
 
