@@ -740,7 +740,11 @@ audit `reason` and `detail` is secret-scrubbed.
 
 A supervisor token scoped to named repositories gets `GET /api/v1/repos` and
 `GET /api/v1/clients` filtered to its repositories, and must pass
-`hub_repo_id` on the `leases`, `approvals` and `audit` collections.
+`hub_repo_id` on the `leases`, `approvals` and `audit` collections. The
+bead, pane-tail and run-events reads follow the same scope: a repository or
+client outside it is `403`. The `lotan supervisor` read and governed verbs
+wrap these routes (see
+[`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md)).
 
 ### The hub's HTTP API
 
@@ -846,7 +850,17 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   `dedupKey`, `flow`, `kind`, `repo`, `target`, `summary`, `diagnosis`,
   `recommendation`, `suggestedAction`, `clientId`, `runId`, `beadId`,
   `createdAt`, `updatedAt`, `disposition`, `parkedReason`, `resumeCondition`,
-  `parkedAt`), oldest first. Legacy
+  `parkedAt`, `triageDeliveredAt`, `triageDeadlineAt`, `triageExtended`),
+  oldest first. A judgeable server wake (`non-transient-exhaustion`,
+  `epic-wedged`, `branch-reset-exhausted`, `deploy-failed`, `blocked-run`)
+  opens its escalation `triaging` while the supervisor's LLM verifies it: the
+  deadline is the queue backstop (`triage_max_queue_wait_seconds`, 600 s)
+  until the wake is delivered, then `triage_timeout_seconds` (240 s) from
+  delivery, extendable once by `triage_extend_seconds` (180 s) with
+  `lotan supervisor triage extend`. The record fails open to `needs_decision`
+  when the deadline passes, when the wake cannot be delivered or when the
+  harness dies, and `lotan supervisor escalation update --escalate` promotes
+  it at once (see [`docs/scheduler-enterprise.md`](scheduler-enterprise.md)). Legacy
   `POST /api/v1/supervisors/heartbeat` callers are unchanged. Routes, all
   behind the `/api/` auth guard: `GET /api/v1/supervisors/{id}/runtime`
   (`SupervisorRuntimeState`, kept while offline but then 409
@@ -926,7 +940,7 @@ action disabled.
 - **Confirmations.** Destructive and irreversible actions share one
   `ConfirmDialog`: an accessible alert dialog with an explicit verb. Only Abort
   lease, Clear exhausted and Kill pane show an optional reason field (256 bytes
-  at most); the hub audit-logs only the Abort lease reason. The dashboard does
+  at most); the hub audit-logs all three reasons, with secrets redacted. The dashboard does
   not use `window.confirm()`. The dialog guards Forget client, Abort
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
   Recycle session, Self-release, Kill and Remove terminal, and Revoke token.
@@ -943,8 +957,9 @@ action disabled.
 - **Supervisors** (`/supervisors`): one card per registered supervisor (live or
   stale, host, status text and, for a managed runtime, its context tokens,
   pending approvals, active `needs_decision` escalation count from
-  `openEscalations`, quiet neutral parked count from `parkedEscalations` when
-  non-zero, and in-flight subagents). A stale supervisor offers Delete
+  `openEscalations`, quiet neutral parked and triaging counts from
+  `parkedEscalations` and `triagingEscalations` when non-zero, and in-flight
+  subagents). A triaging escalation never raises an attention badge. A stale supervisor offers Delete
   (`DELETE /api/v1/supervisors/{id}`).
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
@@ -956,11 +971,14 @@ action disabled.
   confirmation), **Needs decision** (active `needs_decision` escalations only),
   pending deploy and release approvals with Approve, Reject and a note (a
   dangerous deploy carries a solid danger badge), worker questions, **Parked**
-  escalations (when non-empty), in-flight subagents, and skills and plugins.
+  escalations (when non-empty), a collapsed read-only **Triaging** section
+  (when non-empty: escalations the supervisor's LLM is still verifying, each
+  with when it was delivered, its deadline and whether it was extended),
+  in-flight subagents, and skills and plugins.
   Messages, approvals and controls use `.../messages`, `.../approvals/{id}` and
   `.../control`, and are disabled while the runtime has no open
   `SupervisorConnect` stream (its last state stays visible read-only).
-  **Needs decision** lists only non-parked escalations: each card shows flow
+  **Needs decision** lists only escalations that are neither parked nor triaging: each card shows flow
   and kind, repository, target, age, summary, the supervisor's diagnosis (or
   that it is awaiting one), its recommendation and a suggested action. Actions:
   *Send decision* posts `Decision on escalation <id>: <text>` to

@@ -52,3 +52,9 @@
   `clear-exhausted`/`kill-pane` spend a 1-per-run rolling 24h budget, so a
   test relaying them passes a store (`openTestStore`) and uses a fresh run id
   (or an admin `override: true`) for every successful call it repeats.
+- A thin supervisor's triage timeout fails open only on the fixed 15s
+  `PromptReconcileInterval` tick, past the 15s Tier-1 scenario budget, so
+  `IT-SUP-14` fails a `triaging` escalation open through a harness crash (the
+  agy shim's `CrashOn`) and leaves the timeout path to `runner_test.go`. For
+  the same reason (plus the 10s `RepoState` refresh) a headless question
+  escalation's auto-resolve on answer is unit-tested only.

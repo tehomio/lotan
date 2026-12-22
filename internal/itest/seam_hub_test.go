@@ -125,7 +125,14 @@ var hubRepoPath = "/api/v1/repos/" + strings.ReplaceAll(hubRepoName, "/", "%2F")
 // returns its secret.
 func mintWorkerToken(t testing.TB, s *Server, name string, repos ...string) string {
 	t.Helper()
-	code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, &hubpb.MintTokenRequest{Name: name, Repos: repos})
+	return mintToken(t, s, name, "", repos...)
+}
+
+// mintToken mints a token of role ("" is worker) for repos through the admin
+// API and returns its secret.
+func mintToken(t testing.TB, s *Server, name, role string, repos ...string) string {
+	t.Helper()
+	code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, &hubpb.MintTokenRequest{Name: name, Repos: repos, Role: role})
 	if code != http.StatusOK && code != http.StatusCreated {
 		t.Fatalf("POST /api/v1/tokens = %d %s", code, body)
 	}
@@ -2255,11 +2262,17 @@ type hubSupervisorStream struct {
 // collects the wakes delivered on it, live or replayed.
 func connectHubSupervisor(t testing.TB, s *Server, id string) *hubSupervisorStream {
 	t.Helper()
+	return connectHubSupervisorAs(t, s, id, s.Token)
+}
+
+// connectHubSupervisorAs is connectHubSupervisor with token as the bearer.
+func connectHubSupervisorAs(t testing.TB, s *Server, id, token string) *hubSupervisorStream {
+	t.Helper()
 	cc, err := grpc.NewClient(s.Addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+s.Token))
+	ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+token))
 	t.Cleanup(func() { cancel(); _ = cc.Close() })
 	stream, err := hubpb.NewHubServiceClient(cc).SupervisorConnect(ctx)
 	if err != nil {
@@ -3065,5 +3078,424 @@ target_repo = %q
 	e.ReadShimState("gh", &shim)
 	if len(shim.Calls) != 0 {
 		t.Errorf("lotan-server ran gh %d times: %v", len(shim.Calls), shim.Calls)
+	}
+}
+
+// ---- IT-HUB-20 --------------------------------------------------------------
+
+// startOldWorker registers a client for repo with the admin token and holds
+// its Connect stream open, answering every relayed request ERROR_CODE
+// _UNSUPPORTED as a worker predating that request does. It returns the
+// client id.
+func startOldWorker(t testing.TB, s *Server, repo string) string {
+	t.Helper()
+	cc, err := grpc.NewClient(s.Addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+s.Token))
+	t.Cleanup(func() { cancel(); _ = cc.Close() })
+	hub := hubpb.NewHubServiceClient(cc)
+	reg, err := hub.Register(ctx, &hubpb.RegisterRequest{
+		MachineId: "itest-old-machine", RepoKey: "itest-old-key", RepoRoot: "/srv/old", Host: "old-host",
+		ClientVersion: "v0.99.0", RepoName: repo,
+	})
+	if err != nil {
+		t.Fatalf("Register the old worker: %v", err)
+	}
+	stream, err := hub.Connect(ctx)
+	if err != nil {
+		t.Fatalf("Connect the old worker: %v", err)
+	}
+	if err := stream.Send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_Hello{
+		Hello: &hubpb.Hello{ClientId: reg.GetClientId(), SessionId: reg.GetSessionId()},
+	}}); err != nil {
+		t.Fatalf("old worker hello: %v", err)
+	}
+	go func() {
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				return
+			}
+			req := msg.GetRequest()
+			if req == nil {
+				continue
+			}
+			if stream.Send(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_Reply{Reply: &hubpb.Reply{
+				RequestId: req.GetRequestId(),
+				Result:    &hubpb.Reply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "unsupported request"}},
+			}}}) != nil {
+				return
+			}
+		}
+	}()
+	// The stream is attached once a relayed request is no longer refused
+	// client-offline.
+	probe := "/api/v1/clients/" + reg.GetClientId() + "/runs/itest-probe/pane-tail"
+	WaitFor(t, hubWait, "the old worker's Connect stream to attach", func() bool {
+		code, _ := hubCall(t, s, http.MethodGet, probe, s.Token, nil)
+		return code != http.StatusConflict
+	})
+	return reg.GetClientId()
+}
+
+// apiError is the "error" code of a JSON error body.
+func apiError(body []byte) string {
+	var e struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &e)
+	return e.Error
+}
+
+// TestITHubSupervisorReadGovernAndQuestionPush: a repo-scoped supervisor
+// token discovers only its own repository and clients; reads the shared Dolt
+// tracker's beads (filtered, wisps excluded) and a bead's ordered,
+// secret-scrubbed comments; reads a live run's pane tail and journal over the
+// worker's Connect stream (an older worker answers 501); is refused 409
+// guardrail-blocked admitting or auto-draining a needs-human bead; files a
+// deduplicated fix bead (a second one is 409 duplicate-fix-bead naming it)
+// within the rolling 24h fix_bead budget (409 budget-exceeded past it, 403 on
+// its own override, while an admin override passes); spends the standalone
+// client's clear_exhausted budget the same way; and is pushed an actionable
+// worker-question wake the moment a worker's state carries a new `lotan
+// ask`, which a supervisor scoped to another repository never sees. Secrets
+// planted in comments, pane text, questions and reasons never reach a
+// response, a wake or the audit log; an out-of-bounds [supervisor.budgets]
+// stops lotan-server with exit 2.
+func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:        "IT-HUB-20",
+		Boundary:  "hub",
+		Invariant: "wiring:supervisor-llm-unblocker-judge-hub",
+	})
+	e := NewEnv(t)
+
+	if res := refuseServe(ctx, e, "refuse-budgets", "[supervisor.budgets]\nmax_fix_beads_per_24h = -1\n"); res.Code != 2 ||
+		!strings.Contains(res.Stderr, "max_fix_beads_per_24h") {
+		t.Fatalf("serve with max_fix_beads_per_24h = -1: exit %d, stderr %q; want exit 2 naming the key", res.Code, res.Stderr)
+	}
+
+	const (
+		otherRepo   = "org/other"
+		blockedBead = "app-9"
+		heldBead    = "app-held"
+		secretHVS   = "hvs.itestCommentSecret42"
+		secretQ     = "hvs.itestQuestionSecret42"
+		secretPane  = "hvs.itestPaneSecret42"
+		secretWhy   = "itestReasonSecret42"
+	)
+	dolt := StartDolt(t,
+		DoltIssue{ID: blockedBead, Title: "Jellyfin rffmpeg argv check fails", IssueType: "bug", Status: "blocked", Labels: []string{"area:media"}},
+		DoltIssue{ID: heldBead, Title: "Wire the rack PDU", Labels: []string{"needs-human"}},
+		DoltIssue{ID: "app-done", Title: "Old work", Status: "closed"},
+		DoltIssue{ID: "app-wisp", Title: "A wisp", Ephemeral: true},
+	)
+	// Written out of order: the read returns them by (created_at, id).
+	dolt.AddComment(blockedBead, "c2", "ops", "second: the argv check rejects -hwaccel", 2*time.Minute)
+	dolt.AddComment(blockedBead, "c1", "ops", "first: vault token "+secretHVS+" was seeded", time.Minute)
+
+	repos := filepath.Join(e.Root, "repos.toml")
+	writeFile(t, repos, fmt.Sprintf("[[repos]]\nrepo_name = %q\ndolt_host = \"127.0.0.1\"\ndolt_port = %d\ndolt_database = \"app\"\n\n"+
+		"[[repos]]\nrepo_name = %q\ndolt_host = \"127.0.0.1\"\ndolt_port = %d\ndolt_database = \"other\"\n",
+		hubRepoName, dolt.Port, otherRepo, dolt.Port), 0o600)
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, "[supervisor.budgets]\nmax_fix_beads_per_24h = 1\n", 0o600)
+	s := e.StartServer("--repos-config", repos, "--supervisor-config", supCfg)
+	waitHubRepo(t, s)
+
+	supTok := mintToken(t, s, "sup-app", "supervisor", hubRepoName)
+	otherTok := mintToken(t, s, "sup-other", "supervisor", otherRepo)
+	supApp := connectHubSupervisorAs(t, s, "sup-app", supTok)
+	supOther := connectHubSupervisorAs(t, s, "sup-other", otherTok)
+	oldClient := startOldWorker(t, s, otherRepo)
+	// Both supervisor streams are attached before any question can be pushed.
+	WaitFor(t, hubWait, "sup-app and sup-other to attach", func() bool {
+		_, _, app := hubSupervisorCounts(t, s, "sup-app")
+		_, _, other := hubSupervisorCounts(t, s, "sup-other")
+		return app && other
+	})
+
+	// The conductor's run asks a question before its loop connects, so the
+	// loop's first state push carries the new question. The run is marked
+	// exhausted only after the pane-tail and run-events reads: parking an
+	// exhausted run culls its pane.
+	const question = "Is the vault token " + secretQ + " still valid?"
+	var ask *Proc
+	pane, client := startHubConductor(t, e, s, func(string) {
+		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
+			"--option", "yes", "--option", "no", "--timeout", "60")
+		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+			return strings.Contains(e.Lotan(ctx, "--json", "status").Stdout, "still valid")
+		})
+	})
+	cid := client.GetClientId()
+
+	// ---- immediate worker-question push, repo-scoped ----
+	var wake *hubpb.SupervisorWake
+	WaitFor(t, hubWait, "the worker-question wake to reach sup-app", func() bool {
+		for _, w := range supApp.snapshot() {
+			if w.GetFlow() == "question" && w.GetKind() == "worker-question" {
+				wake = w
+				return true
+			}
+		}
+		return false
+	})
+	var facts map[string]any
+	if err := json.Unmarshal([]byte(wake.GetDetailsJson()), &facts); err != nil {
+		t.Fatalf("worker-question details %q: %v", wake.GetDetailsJson(), err)
+	}
+	if facts["severity"] != "actionable" || facts["client_id"] != cid || facts["run"] != hubRun || facts["question_id"] != wake.GetTarget() ||
+		!strings.Contains(fmt.Sprint(facts["question"]), "still valid") {
+		t.Errorf("worker-question wake %v details %v; want actionable, client %s, run %s, the question and its id as target", wake, facts, cid, hubRun)
+	}
+	if strings.Contains(wake.String(), secretQ) {
+		t.Errorf("the worker-question wake leaks the question's secret: %v", wake)
+	}
+
+	// ---- scoped discovery ----
+	listed := func(path, token string, names ...string) {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodGet, path, token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s, want 200", path, code, body)
+		}
+		for _, n := range []string{hubRepoName, otherRepo} {
+			if want := slices.Contains(names, n); strings.Contains(string(body), `"`+n+`"`) != want {
+				t.Errorf("GET %s lists %s = %v, want %v: %s", path, n, !want, want, body)
+			}
+		}
+	}
+	listed("/api/v1/repos", supTok, hubRepoName)
+	listed("/api/v1/repos", s.Token, hubRepoName, otherRepo)
+	listed("/api/v1/clients", supTok, hubRepoName)
+	listed("/api/v1/clients", s.Token, hubRepoName, otherRepo)
+
+	// ---- bead reads ----
+	beadIDs := func(query string) []string {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/beads"+query, supTok, nil)
+		var out struct {
+			Beads []struct {
+				ID string `json:"id"`
+			} `json:"beads"`
+		}
+		if code != http.StatusOK || json.Unmarshal(body, &out) != nil {
+			t.Fatalf("GET beads%s = %d %s, want 200", query, code, body)
+		}
+		ids := []string{}
+		for _, b := range out.Beads {
+			ids = append(ids, b.ID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	for query, want := range map[string][]string{
+		"":                   {blockedBead, heldBead},
+		"?status=all":        {blockedBead, "app-done", heldBead},
+		"?label=needs-human": {heldBead},
+		"?type=bug":          {blockedBead},
+		"?q=RFFMPEG":         {blockedBead},
+		"?limit=1":           {blockedBead},
+	} {
+		if got := beadIDs(query); !slices.Equal(got, want) {
+			t.Errorf("GET beads%s = %q, want %q", query, got, want)
+		}
+	}
+	code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/beads/"+blockedBead, supTok, nil)
+	var shown struct {
+		ID       string `json:"id"`
+		Comments []struct {
+			ID   string `json:"id"`
+			Text string `json:"text"`
+		} `json:"comments"`
+	}
+	if code != http.StatusOK || json.Unmarshal(body, &shown) != nil || shown.ID != blockedBead || len(shown.Comments) != 2 ||
+		shown.Comments[0].ID != "c1" || shown.Comments[1].ID != "c2" || !strings.Contains(shown.Comments[0].Text, "[REDACTED]") {
+		t.Fatalf("GET beads/%s = %d %s; want the bead with comments c1 (redacted) then c2", blockedBead, code, body)
+	}
+	if bytes.Contains(body, []byte(secretHVS)) {
+		t.Fatalf("GET beads/%s leaks the comment's secret: %s", blockedBead, body)
+	}
+	otherPath := "/api/v1/repos/" + strings.ReplaceAll(otherRepo, "/", "%2F")
+	if code, body := hubCall(t, s, http.MethodGet, otherPath+"/beads", supTok, nil); code != http.StatusForbidden {
+		t.Errorf("GET %s/beads with the org/app supervisor token = %d %s, want 403", otherRepo, code, body)
+	}
+
+	// ---- pane-tail and run-events relays ----
+	UpdateShimState(e, "hc", func(st *HcState) {
+		for i := range st.Terminals {
+			if st.Terminals[i].Address == pane {
+				st.Terminals[i].Screen = "$ deploy --token " + secretPane + "\nargv check failed\n"
+			}
+		}
+	})
+	runPath := "/api/v1/clients/" + cid + "/runs/" + hubRun
+	code, body = hubCall(t, s, http.MethodGet, runPath+"/pane-tail?lines=5", supTok, nil)
+	var tail hubpb.PaneTailResponse
+	if code != http.StatusOK || protojson.Unmarshal(body, &tail) != nil || tail.GetPaneId() != pane ||
+		!strings.Contains(tail.GetText(), "argv check failed") || strings.Contains(tail.GetText(), secretPane) {
+		t.Fatalf("GET pane-tail = %d %s; want pane %s's scrubbed tail", code, body, pane)
+	}
+	code, body = hubCall(t, s, http.MethodGet, runPath+"/events?limit=50", supTok, nil)
+	var events hubpb.RunEventsResponse
+	if code != http.StatusOK || protojson.Unmarshal(body, &events) != nil || len(events.GetEvents()) == 0 || events.GetRunId() != hubRun {
+		t.Fatalf("GET events = %d %s; want the run's journal tail", code, body)
+	}
+	if bytes.Contains(body, []byte(secretQ)) || !bytes.Contains(body, []byte("still valid")) {
+		t.Errorf("GET events = %s; want the journaled question with its secret redacted", body)
+	}
+	oldRun := "/api/v1/clients/" + oldClient + "/runs/" + hubRun
+	if code, body := hubCall(t, s, http.MethodGet, oldRun+"/pane-tail", s.Token, nil); code != http.StatusNotImplemented {
+		t.Errorf("GET pane-tail on an older worker = %d %s, want 501", code, body)
+	}
+	if code, body := hubCall(t, s, http.MethodGet, oldRun+"/events", supTok, nil); code != http.StatusForbidden {
+		t.Errorf("GET events on an org/other client with the org/app supervisor token = %d %s, want 403", code, body)
+	}
+
+	// ---- guardrails ----
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", supTok, &hubpb.HubDrainAddRequest{BeadId: heldBead}); code != http.StatusConflict ||
+		apiError(body) != "guardrail-blocked" {
+		t.Errorf("POST drains %s (needs-human) = %d %s, want 409 guardrail-blocked", heldBead, code, body)
+	}
+	guarded := map[string]any{"title": "Swap the PDU", "issueType": "bug", "labels": []string{"needs-human"}, "drain": true}
+	if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/beads", supTok, guarded); code != http.StatusConflict || apiError(body) != "guardrail-blocked" {
+		t.Errorf("POST beads drain:true with needs-human = %d %s, want 409 guardrail-blocked", code, body)
+	}
+	if got := dolt.Created(); len(got) != 0 {
+		t.Fatalf("a refused create wrote beads %q", got)
+	}
+
+	// ---- deduplicated fix beads within the fix_bead budget ----
+	const dedup = "fix-for:app-9:rffmpeg-argv"
+	fix := func(token, key string, override bool) (int, []byte) {
+		t.Helper()
+		return hubCall(t, s, http.MethodPost, hubRepoPath+"/beads", token, map[string]any{
+			"title": "Fix the rffmpeg argv check", "issueType": "bug", "dedupKey": key, "fixesBead": blockedBead,
+			"drain": true, "override": override,
+		})
+	}
+	code, body = fix(supTok, dedup, false)
+	var created struct {
+		Bead struct {
+			ID     string   `json:"id"`
+			Labels []string `json:"labels"`
+		} `json:"bead"`
+		Drain *struct {
+			BeadID string `json:"beadId"`
+		} `json:"drain"`
+	}
+	if code != http.StatusCreated || json.Unmarshal(body, &created) != nil || created.Drain == nil || created.Drain.BeadID != created.Bead.ID ||
+		!slices.Contains(created.Bead.Labels, "dedup:"+dedup) {
+		t.Fatalf("POST beads (fix, drain) = %d %s; want 201 with the dedup label, drained", code, body)
+	}
+	fixID := created.Bead.ID
+	if is, ok := dolt.Issue(fixID); !ok || is.IssueType != "bug" || !strings.HasPrefix(fixID, "app-") || !slices.Contains(hubDrainIDs(t, s), fixID) {
+		t.Fatalf("fix bead %s in Dolt %+v (%v), drains %q; want an app- bug bead in the drain", fixID, is, ok, hubDrainIDs(t, s))
+	}
+	code, body = fix(supTok, dedup, false)
+	var dup struct {
+		Error          string `json:"error"`
+		ExistingBeadID string `json:"existingBeadId"`
+	}
+	if code != http.StatusConflict || json.Unmarshal(body, &dup) != nil || dup.Error != "duplicate-fix-bead" || dup.ExistingBeadID != fixID {
+		t.Errorf("second POST beads with dedupKey %s = %d %s, want 409 duplicate-fix-bead naming %s", dedup, code, body, fixID)
+	}
+	code, body = fix(supTok, "fix-for:app-9:ssh", false)
+	var spent struct {
+		Error       string `json:"error"`
+		Action      string `json:"action"`
+		Target      string `json:"target"`
+		Used        int    `json:"used"`
+		Limit       int    `json:"limit"`
+		WindowHours int    `json:"windowHours"`
+	}
+	if code != http.StatusConflict || json.Unmarshal(body, &spent) != nil || spent.Error != "budget-exceeded" || spent.Action != "fix_bead" ||
+		spent.Target != blockedBead || spent.Used != 1 || spent.Limit != 1 || spent.WindowHours != 24 {
+		t.Errorf("a second fix bead for %s = %d %s, want 409 budget-exceeded fix_bead 1/1 over 24h", blockedBead, code, body)
+	}
+	if code, body := fix(supTok, "fix-for:app-9:ssh", true); code != http.StatusForbidden {
+		t.Errorf("a supervisor override of the fix_bead budget = %d %s, want 403", code, body)
+	}
+	if code, body := fix(s.Token, "fix-for:app-9:ssh", true); code != http.StatusCreated {
+		t.Errorf("an admin override of the fix_bead budget = %d %s, want 201", code, body)
+	}
+	if got := dolt.Created(); len(got) != 2 || got[0] != fixID {
+		t.Errorf("Dolt holds created beads %q, want %s and the admin's override", got, fixID)
+	}
+
+	// ---- the standalone client's clear_exhausted budget ----
+	if res := e.Lotan(ctx, "exhausted", "--run", hubRun, "--reason", "retries spent", "--human"); res.Code != 0 {
+		t.Fatalf("lotan exhausted: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+	}
+	clear := func(token string, override bool) (int, []byte) {
+		t.Helper()
+		return hubCall(t, s, http.MethodPost, "/api/v1/clients/"+cid+"/clear-exhausted", token,
+			map[string]any{"runId": hubRun, "reason": "retry; token=" + secretWhy, "override": override})
+	}
+	if code, body := clear(supTok, false); code != http.StatusOK {
+		t.Fatalf("POST clear-exhausted = %d %s, want 200", code, body)
+	}
+	if code, body := clear(supTok, false); code != http.StatusConflict || apiError(body) != "budget-exceeded" {
+		t.Errorf("a second clear-exhausted within 24h = %d %s, want 409 budget-exceeded", code, body)
+	}
+	if code, body := clear(supTok, true); code != http.StatusForbidden {
+		t.Errorf("a supervisor override of clear-exhausted = %d %s, want 403", code, body)
+	}
+	if res := e.Lotan(ctx, "exhausted", "--run", hubRun, "--reason", "retries spent again", "--human"); res.Code != 0 {
+		t.Fatalf("lotan exhausted (again): exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+	}
+	if code, body := clear(s.Token, true); code != http.StatusOK {
+		t.Errorf("an admin override of clear-exhausted = %d %s, want 200", code, body)
+	}
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: "sqlite", DSN: s.DBPath})
+	if err != nil {
+		t.Fatalf("open the hub store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	since := time.Now().Add(-time.Hour)
+	if n, err := st.CountSupervisorBudgetSince(ctx, "client:"+cid, hubstore.BudgetActionClearExhausted, hubRun, since); err != nil || n != 2 {
+		t.Errorf("clear_exhausted budget rows of client:%s = %d (%v), want 2 (the spend and the admin override)", cid, n, err)
+	}
+	if n, err := st.CountSupervisorBudgetSince(ctx, hubRepoName, hubstore.BudgetActionFixBead, blockedBead, since); err != nil || n != 2 {
+		t.Errorf("fix_bead budget rows of %s = %d (%v), want 2", hubRepoName, n, err)
+	}
+
+	// ---- audit: every outcome recorded, no secret ----
+	for action, want := range map[string][]string{
+		"run.clear_exhausted": {"ok", "denied", "denied", "ok"},
+		"drain.add":           {"denied"},
+	} {
+		var outcomes []string
+		for _, row := range hubAuditRows(t, s, action) {
+			outcomes = append(outcomes, strings.SplitN(row, ":", 2)[0])
+		}
+		slices.Sort(outcomes)
+		slices.Sort(want)
+		if !slices.Equal(outcomes, want) {
+			t.Errorf("%s audit outcomes %q, want %q", action, outcomes, want)
+		}
+	}
+	if code, body := hubCall(t, s, http.MethodGet, "/api/v1/audit", s.Token, nil); code != http.StatusOK || bytes.Contains(body, []byte(secretWhy)) {
+		t.Errorf("GET /api/v1/audit = %d, leaks the reason's secret: %v", code, bytes.Contains(body, []byte(secretWhy)))
+	}
+
+	// The org/other supervisor never saw org/app's question, and nothing
+	// secret reached the server log.
+	for _, w := range supOther.snapshot() {
+		if w.GetKind() == "worker-question" {
+			t.Errorf("the org/other supervisor got org/app's worker question: %v", w)
+		}
+	}
+	for _, secret := range []string{secretHVS, secretQ, secretPane, secretWhy} {
+		if strings.Contains(s.Output(), secret) {
+			t.Errorf("lotan-server logged the secret %q", secret)
+		}
+	}
+	if ask.Exited() {
+		t.Errorf("lotan ask exited while its question was pending:\n%s", ask.Output())
 	}
 }
