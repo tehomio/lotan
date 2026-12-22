@@ -78,7 +78,7 @@ import {
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad } from "../ui";
 import { hubRepoAnchor } from "./Overview";
-import { isHubDrainActive } from "./SharedDrains";
+import { isHubDrainActive, isWedged } from "./SharedDrains";
 import type {
   AuditEntry,
   DrainCloseout,
@@ -1236,7 +1236,17 @@ interface DrainRowData {
   rank: number;
   progress: { closed: number; total: number } | null;
   closeout: DrainCloseout | null;
+  wedged: boolean;
+  wedgedReason: string;
+  postMergeCount: number;
 }
+
+/** The wedged state and post-merge count of a drain's progress (none when unread). */
+const drainFlags = (d: DrainView | null | undefined) => ({
+  wedged: isWedged(d),
+  wedgedReason: d?.wedgedReason ?? "",
+  postMergeCount: d?.postMerge?.length ?? 0,
+});
 
 interface RepoDrainGroup {
   key: string;
@@ -1368,6 +1378,7 @@ function useSupervisorDrains(
             rank: e.rank,
             progress: e.progress ? { closed: e.progress.closed, total: e.progress.total } : null,
             closeout: e.closeout ?? e.progress?.closeout ?? null,
+            ...drainFlags(e.progress),
           }));
         out.push({
           key: `hub:${repoId}`,
@@ -1392,6 +1403,7 @@ function useSupervisorDrains(
           rank: d.rank,
           progress: { closed: d.closed, total: d.total },
           closeout: d.closeout ?? null,
+          ...drainFlags(d),
         }));
       out.push({
         key: `client:${c.clientId}`,
@@ -1414,6 +1426,7 @@ function useSupervisorDrains(
         rank: d.rank,
         progress: { closed: d.closed, total: d.total },
         closeout: d.closeout ?? null,
+        ...drainFlags(d),
       }));
     if (fallback.length > 0) {
       out.push({
@@ -1455,44 +1468,59 @@ function CompactDrainRow({ d }: { d: DrainRowData }) {
   const p = d.progress ? pct(d.progress.closed, d.progress.total) : 0;
   const closeout = d.closeout?.stage ? closeoutBadge(d.closeout.stage) : null;
   return (
-    <li className="flex flex-col gap-1.5 px-4 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 sm:flex-nowrap">
-        <span className={cx("shrink-0 font-mono text-xs", d.title ? "text-muted" : "font-medium text-fg")}>{d.id}</span>
-        {d.title && (
-          <span title={d.title} className="min-w-0 text-sm font-medium break-words text-fg sm:truncate">
-            {d.title}
-          </span>
-        )}
-        {d.kind && d.kind !== "epic" && <Pill tone="neutral">{d.kind}</Pill>}
-        {closeout && (
-          <Pill tone={closeout.tone} icon={closeout.icon}>
-            {closeout.label}
-          </Pill>
-        )}
-      </div>
-      <div className="flex shrink-0 items-center gap-2.5">
-        {d.progress ? (
-          <>
-            <div
-              role="progressbar"
-              aria-label={`${d.id}${d.title ? ` ${d.title}` : ""} progress`}
-              aria-valuemin={0}
-              aria-valuemax={d.progress.total}
-              aria-valuenow={d.progress.closed}
-              aria-valuetext={`${d.progress.closed} of ${d.progress.total} closed (${p}%)`}
-              className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full border border-line-strong bg-inset sm:w-28 sm:flex-none"
-            >
-              <div className="h-full rounded-full bg-ok" style={{ width: `${p}%` }} />
-            </div>
-            <span className="w-9 shrink-0 text-right text-xs font-semibold text-fg tabular-nums">{p}%</span>
-            <span className="w-11 shrink-0 text-right text-xs text-muted tabular-nums">
-              {d.progress.closed}/{d.progress.total}
+    <li className="flex flex-col gap-1 px-4 py-2">
+      <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 sm:flex-nowrap">
+          <span className={cx("shrink-0 font-mono text-xs", d.title ? "text-muted" : "font-medium text-fg")}>{d.id}</span>
+          {d.title && (
+            <span title={d.title} className="min-w-0 text-sm font-medium break-words text-fg sm:truncate">
+              {d.title}
             </span>
-          </>
-        ) : (
-          <span className="text-xs text-muted">no tracker read</span>
-        )}
+          )}
+          {d.kind && d.kind !== "epic" && <Pill tone="neutral">{d.kind}</Pill>}
+          {d.wedged && (
+            <Pill tone="danger" icon={TriangleAlert} title={d.wedgedReason || undefined}>
+              wedged
+            </Pill>
+          )}
+          {closeout && (
+            <Pill tone={closeout.tone} icon={closeout.icon}>
+              {closeout.label}
+            </Pill>
+          )}
+          {d.postMergeCount > 0 && <Pill tone="accent">{d.postMergeCount} post-merge</Pill>}
+        </div>
+        <div className="flex shrink-0 items-center gap-2.5">
+          {d.progress ? (
+            <>
+              <div
+                role="progressbar"
+                aria-label={`${d.id}${d.title ? ` ${d.title}` : ""} progress`}
+                aria-valuemin={0}
+                aria-valuemax={d.progress.total}
+                aria-valuenow={d.progress.closed}
+                aria-valuetext={`${d.progress.closed} of ${d.progress.total} closed (${p}%)`}
+                className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full border border-line-strong bg-inset sm:w-28 sm:flex-none"
+              >
+                <div className="h-full rounded-full bg-ok" style={{ width: `${p}%` }} />
+              </div>
+              <span className="w-9 shrink-0 text-right text-xs font-semibold text-fg tabular-nums">{p}%</span>
+              <span className="w-11 shrink-0 text-right text-xs text-muted tabular-nums">
+                {d.progress.closed}/{d.progress.total}
+              </span>
+            </>
+          ) : (
+            <span className="text-xs text-muted">no tracker read</span>
+          )}
+        </div>
       </div>
+      {/* The reason is text too, not only the pill's hover title, so touch and keyboard users can read it. */}
+      {d.wedged && d.wedgedReason && (
+        <p className="m-0 text-xs break-words text-danger">
+          <span className="sr-only">{d.id} is wedged: </span>
+          {d.wedgedReason}
+        </p>
+      )}
     </li>
   );
 }

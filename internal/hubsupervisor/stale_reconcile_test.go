@@ -2,12 +2,14 @@ package hubsupervisor_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
@@ -164,5 +166,42 @@ func TestLevelFlowRunClosesEscalationsItNoLongerReports(t *testing.T) {
 	}
 	if got := relay.state("sup-1"); !slices.Equal(got, []string{"e-a:needs_decision", "e-norepo:needs_decision", "e-once:needs_decision", "e-other:needs_decision"}) {
 		t.Fatalf("escalations = %v, want lvl's unreported level escalation e-b and the renewed vault's e-vault closed", got)
+	}
+}
+
+// TestUnblockRunKeepsEpicWedgedOfAnUnreadableRepo pins that a server unblock
+// run whose tracker read fails for a repository reports it unobserved, so
+// level pruning keeps that repository's open epic-wedged escalation.
+func TestUnblockRunKeepsEpicWedgedOfAnUnreadableRepo(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "wg-epic", Kind: string(drains.KindEpic), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	relay := newFakeEscalations("sup-1", &hubpb.SupervisorEscalation{
+		Id: "e-wedged", Flow: supervisorflows.UnblockFlowName, Kind: supervisorflows.WakeEpicWedged, Repo: repoID,
+		DedupKey: "unblock|epic-wedged|hub:" + repoID + "|wg-epic",
+	})
+	cfg := config.DefaultSupervisor()
+	cfg.Unblock.Enabled = true
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.UnblockFlow{Source: &hubsupervisor.ServerUnblockSource{
+			Store:    st,
+			Trackers: func(hubstore.Repo) (beads.Client, error) { return nil, errors.New("dolt down") },
+		}}},
+		Relay:    &supervisorflows.FakeRelay{},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Sink:     &fakeSink{},
+		Stale:    &hubsupervisor.StaleReconciler{Repos: st, Escalations: relay},
+	})
+	if err := h.RunFlow(ctx, supervisorflows.UnblockFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if got := relay.state("sup-1"); !slices.Equal(got, []string{"e-wedged:needs_decision"}) {
+		t.Fatalf("escalations = %v, want the unreadable repo's e-wedged kept", got)
 	}
 }

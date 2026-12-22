@@ -266,7 +266,18 @@ func (t *fakeDoltTracker) Blockers(beadID string) ([]string, error) {
 	return out, nil
 }
 
-func (t *fakeDoltTracker) FocusTree([]string) ([]beads.Record, error)     { return t.Unfinished() }
+// FocusTree returns every record, closed and unfinished, so drain measurement
+// counts closed scope beads the way the Dolt tracker does.
+func (t *fakeDoltTracker) FocusTree([]string) ([]beads.Record, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]beads.Record, 0, len(t.records))
+	for _, r := range t.records {
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 func (t *fakeDoltTracker) ClosedSince(time.Time, []string) (int, error)   { return 0, nil }
 func (t *fakeDoltTracker) ResearchGoals() (map[string]string, error)      { return nil, nil }
 func (t *fakeDoltTracker) Subtree(root string) ([]beads.Record, error)    { return nil, nil }
