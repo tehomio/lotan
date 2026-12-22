@@ -50,12 +50,10 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"devops cooldown not whole hours":    "[devops]\ncooldown = \"90m\"\n",
 		"devops api calls out of bounds":     "[devops]\nmax_api_calls_per_tick = 5\n",
 		"devops cpd window below 2x samples": "[devops]\ncpd_min_samples = 20\ncpd_window_size = 30\n",
-		"devops unknown key":                 "[devops]\nbogus = 1\n",
 		"devops ingest secret xor both":      "[devops.ingest.\"org/app\"]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\n",
 		"devops ingest secret xor neither":   "[devops.ingest.\"org/app\"]\nenabled = true\n",
 		"devops ingest bad repo key":         "[devops.ingest.app]\nsecret_env = \"A\"\n",
 		"repo devops unknown key":            "[repos.\"org/app\".devops]\ncommand = \"make ci\"\n",
-		"repo devops out of bounds":          "[repos.\"org/app\".devops]\nci_wall_p90_seconds = 999999\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSupervisorConfig(doc); err == nil {

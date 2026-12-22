@@ -186,26 +186,29 @@ func TestHubForgeDevOpsSourceCollectsOnlyNewRunsWithinTheCallBudget(t *testing.T
 			CompletedAt: at, QueueMS: 60000, DurationMS: 120000,
 		})
 	}
+	// A run past retention (pruned by the flow) must not be re-imported.
+	stale := devopsNow.Add(-100 * 24 * time.Hour)
+	runs = append(runs, forge.ActionsRun{ID: 99, Attempt: 1, Workflow: "ci", Conclusion: "success", StartedAt: stale, CompletedAt: stale})
 	actions := &fakeActions{runs: runs, cacheHits: true}
 	src := &hubsupervisor.HubForgeDevOpsSource{Repos: st, Actions: actions, MaxAPICallsPerTick: 4}
-	target := supervisorflows.DevOpsTarget{Repo: repoID, HubRepoID: repoID, Store: st, SLO: enabledSLO()}
+	target := supervisorflows.DevOpsTarget{Repo: repoID, HubRepoID: repoID, Store: st, SLO: enabledSLO(), DevOps: enabledPolicy()}
 
 	col, err := src.Collect(ctx, target, devopsNow)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(col.Runs) != 5 {
-		t.Fatalf("collected %d runs, want all 5 (runs past the job budget are kept without jobs)", len(col.Runs))
+	if len(col.Runs) != 5 || col.Runs[0].RunID != "1" {
+		t.Fatalf("collected %+v; want runs 1..5 oldest first (none past retention; runs past the job budget kept without jobs)", col.Runs)
 	}
 	if actions.jobCalls != 3 || len(col.Jobs) != 3 {
 		t.Fatalf("job calls = %d, jobs = %d; want 3 within a budget of 4 calls", actions.jobCalls, len(col.Jobs))
 	}
-	first := col.Runs[0]
-	if first.RunID != "1" || first.DurationMS != 180000 || first.QueueMS != 60000 || first.CacheHit == nil || !*first.CacheHit {
-		t.Fatalf("oldest run = %+v; want run 1, total 180s including a 60s queue, cache hit", first)
+	newest := col.Runs[4]
+	if newest.RunID != "5" || newest.DurationMS != 180000 || newest.QueueMS != 60000 || newest.CacheHit == nil || !*newest.CacheHit {
+		t.Fatalf("newest run = %+v; want run 5 with jobs (budget spent newest first), total 180s including a 60s queue, cache hit", newest)
 	}
-	if col.Runs[4].CacheHit != nil {
-		t.Fatalf("run without jobs has cache verdict %v, want unknown", *col.Runs[4].CacheHit)
+	if col.Runs[0].CacheHit != nil {
+		t.Fatalf("oldest run past the job budget has cache verdict %v, want unknown", *col.Runs[0].CacheHit)
 	}
 
 	// Persist what was collected (the flow does this); the next poll is empty.
@@ -306,7 +309,7 @@ func TestHostIngestDevOpsReportStoresEvaluatesAndRoutesTheWake(t *testing.T) {
 		t.Fatalf("ingest result = %+v; want run-23, 1 test, 1 regression, 1 wake", res)
 	}
 	tests, err := st.ListDevOpsTests(ctx, hubstore.DevOpsTestFilter{HubRepoID: repoID})
-	if err != nil || len(tests) != 1 || tests[0].Suite != "default" {
+	if err != nil || len(tests) != 1 || tests[0].Suite != "default" || tests[0].TestName != "pkg/TestSlow" {
 		t.Fatalf("stored tests = %+v, %v", tests, err)
 	}
 	wakes := sink.got()

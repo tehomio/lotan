@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/devops"
 	"github.com/tehomio/lotan/internal/hubcloseout"
@@ -573,10 +572,8 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Targets:    deps.DevOps.Targets,
 			StateStore: &hubsupervisor.HubDevOpsStateStore{Store: deps.Store},
 			Factory:    &hubsupervisor.HubFactoryVelocitySource{Store: deps.Store},
-			Beads: &hubsupervisor.DoltDevOpsBeads{Repos: deps.Store, Trackers: func(repo hubstore.Repo) (beads.Client, error) {
-				return deps.Trackers(repo)
-			}},
-			Metrics: deps.DevOpsMetrics,
+			Beads:      &hubsupervisor.DoltDevOpsBeads{Repos: deps.Store, Trackers: deps.Trackers},
+			Metrics:    deps.DevOpsMetrics,
 		}
 		if c.DevOpsGitHubPoll && deps.Forge != nil {
 			flow.Source = &hubsupervisor.HubForgeDevOpsSource{

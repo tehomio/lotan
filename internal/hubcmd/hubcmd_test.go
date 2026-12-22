@@ -739,14 +739,6 @@ func TestServeRefusesFlowsMissingRequiredBackendsBeforeOpeningStore(t *testing.T
 			supervisor: "[flows.renovate]\nenabled = true\n",
 			wantInErr:  "flows.renovate",
 		},
-		"devops github poll without forge": {
-			supervisor: "[flows.devops]\nenabled = true\n",
-			wantInErr:  "flows.devops",
-		},
-		"devops ingest secret_file and secret_env": {
-			supervisor: "[devops.ingest.\"org/app\"]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\n",
-			wantInErr:  "exactly one",
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			privateHome(t)

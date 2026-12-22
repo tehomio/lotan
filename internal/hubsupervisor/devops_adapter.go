@@ -186,7 +186,7 @@ type HubForgeDevOpsSource struct {
 var _ supervisorflows.DevOpsSource = (*HubForgeDevOpsSource)(nil)
 
 // Collect implements supervisorflows.DevOpsSource.
-func (s *HubForgeDevOpsSource) Collect(ctx context.Context, t supervisorflows.DevOpsTarget, _ time.Time) (supervisorflows.DevOpsCollection, error) {
+func (s *HubForgeDevOpsSource) Collect(ctx context.Context, t supervisorflows.DevOpsTarget, now time.Time) (supervisorflows.DevOpsCollection, error) {
 	var out supervisorflows.DevOpsCollection
 	if s.Actions == nil {
 		return out, errNoServerForge
@@ -215,28 +215,39 @@ func (s *HubForgeDevOpsSource) Collect(ctx context.Context, t supervisorflows.De
 		return out, nil
 	}
 	budget -= max(1, (len(res.Runs)+forge.ActionsPerPage-1)/forge.ActionsPerPage)
-	fresh, err := s.unseen(ctx, t, res.Runs)
+	runs := res.Runs
+	if !now.IsZero() && t.DevOps.RetentionDays > 0 {
+		// Runs past retention were pruned on purpose; do not re-import them.
+		cutoff := now.Add(-time.Duration(t.DevOps.RetentionDays) * 24 * time.Hour)
+		runs = slices.DeleteFunc(slices.Clone(runs), func(r forge.ActionsRun) bool { return r.CompletedAt.Before(cutoff) })
+		if len(runs) == 0 {
+			return out, nil
+		}
+	}
+	fresh, err := s.unseen(ctx, t, runs)
 	if err != nil {
 		return out, err
 	}
+	// Spend the job budget newest first: the newest runs matter most.
+	jobs := make([][]forge.ActionsJob, len(fresh))
 	quotaLow := res.Throttled
-	for _, run := range fresh {
-		var jobs []forge.ActionsJob
-		if budget > 0 && !quotaLow {
-			jr, err := s.Actions.ListRunJobs(ctx, repo, run.ID, run.Attempt)
-			budget--
-			switch {
-			case errors.Is(err, forge.ErrActionsQuotaLow):
-				quotaLow = true
-			case err != nil:
-				return supervisorflows.DevOpsCollection{}, fmt.Errorf("list jobs of run %d: %w", run.ID, err)
-			default:
-				jobs = jr.Jobs
-				quotaLow = jr.Throttled
-			}
+	for i := len(fresh) - 1; i >= 0 && budget > 0 && !quotaLow; i-- {
+		run := fresh[i]
+		jr, err := s.Actions.ListRunJobs(ctx, repo, run.ID, max(1, run.Attempt))
+		budget -= max(1, (len(jr.Jobs)+forge.ActionsPerPage-1)/forge.ActionsPerPage)
+		switch {
+		case errors.Is(err, forge.ErrActionsQuotaLow):
+			quotaLow = true
+		case err != nil:
+			return supervisorflows.DevOpsCollection{}, fmt.Errorf("list jobs of run %d: %w", run.ID, err)
+		default:
+			jobs[i] = jr.Jobs
+			quotaLow = jr.Throttled
 		}
-		out.Runs = append(out.Runs, devopsRunOf(run, jobs))
-		for _, j := range jobs {
+	}
+	for i, run := range fresh {
+		out.Runs = append(out.Runs, devopsRunOf(run, jobs[i]))
+		for _, j := range jobs[i] {
 			out.Jobs = append(out.Jobs, devopsJobOf(run, j))
 		}
 	}
@@ -400,7 +411,7 @@ type DevOpsSLOResolver interface {
 }
 
 // MirrorDevOpsSLOResolver reads a repository's committed .agents/lifecycle.toml
-// straight from its bare mirror (git cat-file / git show
+// straight from its bare mirror (git cat-file -s, then git cat-file blob
 // origin/<default>:.agents/lifecycle.toml, at most MaxLifecycleTOMLBytes, no
 // checkout, no hook, nothing executed from the repository), decodes only its
 // numeric [devops] table, and layers the trusted --supervisor-config
@@ -494,7 +505,7 @@ func (m *MirrorDevOpsSLOResolver) readLifecycle(ctx context.Context, repo hubsto
 		if n > MaxLifecycleTOMLBytes {
 			return fmt.Errorf("devops slo %s: %s is larger than %d bytes", repo.HubRepoID, lifecyclePath, MaxLifecycleTOMLBytes)
 		}
-		res, err := runner.Run([]string{"git", "-C", path, "show", rev}, process.Options{})
+		res, err := runner.Run([]string{"git", "-C", path, "cat-file", "blob", rev}, process.Options{})
 		if err != nil {
 			return err
 		}
@@ -892,7 +903,7 @@ func storeReport(ctx context.Context, store hubstore.DevOpsStore, hubRepoID stri
 		for _, tc := range rep.Tests {
 			tests = append(tests, hubstore.DevOpsTest{
 				HubRepoID: hubRepoID, RunID: rep.RunID, Attempt: rep.Attempt,
-				Suite: cmp.Or(tc.Suite, rep.Suite, defaultSuite), TestName: tc.Name, PackageName: tc.Package,
+				Suite: cmp.Or(tc.Suite, rep.Suite, defaultSuite), TestName: tc.QualifiedName(), PackageName: tc.Package,
 				Status: tc.Status, DurationMS: tc.DurationMS, RetryCount: tc.RetryCount,
 				HeadSHA: rep.HeadSHA, RecordedAt: at,
 			})
