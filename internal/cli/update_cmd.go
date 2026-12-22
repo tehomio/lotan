@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
@@ -60,6 +61,15 @@ type updateDocument struct {
 	Siblings []string          `json:"siblings,omitempty"`
 	Assets   []json.RawMessage `json:"assets"`
 	Channel  string            `json:"channel"`
+	// SnapshotID is the pre-upgrade rollback snapshot captured before the swap
+	// (omitted when none was captured).
+	SnapshotID string `json:"snapshot_id,omitempty"`
+	// RolledBack is true when the post-swap health or soak check failed and the
+	// host was restored from SnapshotID; Swapped is then false.
+	RolledBack bool `json:"rolled_back"`
+	// RollbackError is set when that rollback itself failed (the host holds
+	// further updates until `lotan rollback clear-hold --host`).
+	RollbackError string `json:"rollback_error,omitempty"`
 }
 
 // runUpdateSubcommand swaps in the newest release on the chosen channel (--channel,
@@ -109,9 +119,14 @@ func runUpdateSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 // updateApplyAndEmit swaps in the newest release on ch and prints the outcome.
 func updateApplyAndEmit(ch update.Channel, opts options, repoRoot string, target install.Target, stdout, stderr io.Writer) int {
 	fail := func(err error) int { return updateFail(stderr, err) }
+	soak, keep := updateRollbackSettings(opts)
 	res, err := applyUpdate(update.Request{Current: version, RepoRoot: repoRoot,
-		Targets: []install.Target{target}, JSON: opts.json, Channel: ch})
+		Targets: []install.Target{target}, JSON: opts.json, Channel: ch,
+		VerifyHealth: true, SoakDuration: soak, KeepSnapshots: keep})
 	if err != nil {
+		if res.RolledBack || res.RollbackError != "" {
+			return updateEmitRolledBack(res, ch, err, opts.json, stdout, stderr)
+		}
 		return fail(err)
 	}
 	if !res.Swapped {
@@ -127,6 +142,32 @@ func updateApplyAndEmit(ch update.Channel, opts options, repoRoot string, target
 		return code
 	}
 	return updateEmitSwapped(res, ch, opts.json, stdout, stderr)
+}
+
+// updateRollbackSettings is the [update] soak window and snapshot retention
+// the swap runs with. A configuration that cannot load falls back to no soak
+// and the default retention: update is the repair path for a binary that does
+// not know a key the configuration now carries (see updateChannel).
+func updateRollbackSettings(opts options) (soak time.Duration, keep int) {
+	cfg, err := buildConfig(opts)
+	if err != nil {
+		return 0, config.DefaultRollbackKeepSnapshots
+	}
+	return time.Duration(cfg.Update.SoakSeconds) * time.Second, cfg.Update.RollbackKeepSnapshots
+}
+
+// updateEmitRolledBack reports an update whose swapped binary failed its
+// post-swap health or soak check: the host was restored from the pre-upgrade
+// snapshot (rolled_back), or the restore itself failed (rollback_error). The
+// document goes to stdout with --json; the failure is always on stderr and the
+// exit status is the runtime-error one.
+func updateEmitRolledBack(res update.Result, ch update.Channel, cause error, asJSON bool, stdout, stderr io.Writer) int {
+	out := updateDocument{From: res.From, To: res.To, Swapped: false, Exe: res.Exe, Assets: []json.RawMessage{}, Channel: string(ch),
+		SnapshotID: res.SnapshotID, RolledBack: res.RolledBack, RollbackError: res.RollbackError}
+	if asJSON {
+		emitTo(stdout, stderr, out, "", true)
+	}
+	return updateFail(stderr, cause)
 }
 
 // updateAssetsOnly reconciles target from this binary and prints the result.
@@ -173,7 +214,8 @@ func updateEmitCurrent(res update.Result, ch update.Channel, target install.Targ
 	if err != nil {
 		return 0, err
 	}
-	out := updateDocument{From: res.From, To: res.To, Swapped: false, Exe: res.Exe, Assets: []json.RawMessage{raw}, Channel: string(ch)}
+	out := updateDocument{From: res.From, To: res.To, Swapped: false, Exe: res.Exe, Assets: []json.RawMessage{raw}, Channel: string(ch),
+		SnapshotID: res.SnapshotID}
 	noun := "stable"
 	if ch == update.ChannelNightly {
 		noun = "stable or nightly"
@@ -185,7 +227,8 @@ func updateEmitCurrent(res update.Result, ch update.Channel, target install.Targ
 
 // updateEmitSwapped prints the swap outcome with each child's reconcile output.
 func updateEmitSwapped(res update.Result, ch update.Channel, asJSON bool, stdout, stderr io.Writer) int {
-	out := updateDocument{From: res.From, To: res.To, Swapped: true, Exe: res.Exe, Server: res.Server, Siblings: res.Siblings, Assets: []json.RawMessage{}, Channel: string(ch)}
+	out := updateDocument{From: res.From, To: res.To, Swapped: true, Exe: res.Exe, Server: res.Server, Siblings: res.Siblings, Assets: []json.RawMessage{}, Channel: string(ch),
+		SnapshotID: res.SnapshotID}
 	var text strings.Builder
 	exeName := filepath.Base(res.Exe)
 	fmt.Fprintf(&text, "updated %s %s -> %s at %s\nnote: a running loop with [reload] enabled re-execs onto it at its next service boundary\n", exeName, res.From, res.To, res.Exe)
@@ -197,6 +240,9 @@ func updateEmitSwapped(res update.Result, ch update.Channel, asJSON bool, stdout
 	}
 	for _, s := range res.Siblings {
 		fmt.Fprintf(&text, "installed %s at %s\n", filepath.Base(s), s)
+	}
+	if res.SnapshotID != "" {
+		fmt.Fprintf(&text, "rollback snapshot: %s (see `%s rollback status --host`)\n", res.SnapshotID, config.Program)
 	}
 	for _, a := range res.Assets {
 		_, _ = io.WriteString(stderr, term.ScrubTerminalText(a.Stderr))
@@ -313,7 +359,7 @@ func updateUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] update [--user] [--assets-only] [--channel stable|nightly]\n\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "Fetch the newest release of v<version> on tehomio/lotan on the chosen channel (stable: stable releases only, prereleases ignored; nightly: stable releases plus the nightly prereleases; never a downgrade), verify its checksum, and atomically swap the running binary; the new binary then reconciles the installed agent assets. Dev builds refuse. Running loops re-exec onto the new binary at their next service boundary.\n\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "Fetch the newest release of v<version> on tehomio/lotan on the chosen channel (stable: stable releases only, prereleases ignored; nightly: stable releases plus the nightly prereleases; never a downgrade), verify its checksum, and atomically swap the running binary; the new binary then reconciles the installed agent assets. Dev builds refuse. Running loops re-exec onto the new binary at their next service boundary. Before the swap the prior binaries and reconcile records are snapshotted under $XDG_STATE_HOME/lotan/rollback; a swapped binary that fails its health check (and the [update] soak_seconds window) is rolled back from that snapshot and its version held (see `lotan rollback`).\n\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "Exit status: 0 swapped or current and assets reconciled, 1 an asset was refused or the new binary's reconcile failed, 2 a usage, network or I/O error."); err != nil {

@@ -1,0 +1,191 @@
+# Scheduler: Escaped defects, QA and rollback
+
+> Operator reference for the closed-loop QA and escaped-defect surface
+> (OpenSpec change `closed-loop-qa-escaped-defects`). The hub side is described in
+> [`scheduler-web.md`](./scheduler-web.md) and the flow's design in
+> [`ARCHITECTURE.md`](../ARCHITECTURE.md); this page is the CLI and the host
+> rollback a person drives.
+
+[Overview](./scheduler.md)
+
+Three pieces close the loop between a defect that escaped to a running system and
+the change that caused it:
+
+- **Defects.** A hub (or, standalone, `lotan supervisor run`) ingests vendor
+  alerts and error reports, deduplicates them by fingerprint into one *defect*,
+  files a forward-fix `bug` bead carrying a non-blocking `caused-by` edge to the
+  epic that shipped it, and runs an escape *retro* once it is fixed.
+- **Soak and rollback.** After a deploy the hub verifies and soaks the new
+  commit; a failed check runs the trusted adapter's `rollback_command` and holds
+  further deploys. Lotan never reverts `main`: the fix always moves forward.
+- **Host self-rollback.** `lotan update` snapshots what it is about to replace,
+  health-checks (and optionally soaks) the new binary, and restores the snapshot
+  and pins the bad version if that fails.
+
+`lotan defect` and `lotan rollback` are the operator's window on all three.
+
+## `lotan defect`
+
+```
+lotan [options] defect list   (--hub-repo R | --local) [--status S] [--origin-epic E] [--limit N] [--json]
+lotan [options] defect show   (--hub-repo R | --local) [--json] DEFECT_ID
+lotan [options] defect ingest --source S [--hub-repo R] [--file PATH|-] [--json]
+lotan [options] defect retro  --hub-repo R [--file PATH|-] [--json] DEFECT_ID
+lotan [options] defect resume --hub-repo R [--json]
+```
+
+Every verb is a thin client of the hub's defect API: it reads `[server] address`
+and the admin token the way the `supervisor bead|pr|deploy` actions do, and the
+hub owns the tracker, redaction, breakers and audit. The one exception is
+`list` and `show` with `--local`, which read this repository's standalone store,
+`~/.lotan/repos/<key>/defects.sqlite`, the store `lotan supervisor run` fills
+when `[supervisor.defects] enabled = true`. A store that was never created reads
+as empty, and reading never creates it. `ingest`, `retro` and `resume` need a hub
+(`--local` with them is a usage error).
+
+| Verb | Hub request | What it does |
+| --- | --- | --- |
+| `list` | `GET /api/v1/repos/{repoId}/defects` | the repository's defects, newest first, with the breaker state (`--status` is one of `open`, `remediating`, `fixed`, `soaking`, `resolved`, `unreproducible`, `oscillating`, `suppressed`; `--limit` is 1..500, default 100) |
+| `show` | `GET /api/v1/repos/{repoId}/defects/{defectId}` | one defect with its sanitized evidence, recent events and escape retros |
+| `ingest` | `POST /api/v1/defects/ingest/{source}` | posts one vendor webhook payload (JSON, from `--file` or stdin, at most 1 MiB) through the named source's mapper. `--hub-repo` is optional: the source decides the repository, and a mismatch is reported and exits 1 |
+| `retro` | `POST /api/v1/repos/{repoId}/defects/{defectId}/retro` | files a `lotan.defect.retro/v1` report: it records the retro, files deduplicated sibling beads within the open-defect cap and, for a Tier-2 eligible escape, one human-gated guardrail bead |
+| `resume` | `POST /api/v1/repos/{repoId}/defects/resume` | clears a storm pause and a failed-rollback halt (human only: an admin token, never a supervisor's) |
+
+Incoming payloads are redacted on the hub before anything is stored, and the text
+the CLI prints is scrubbed of terminal control sequences.
+
+### JSON: `lotan.defect.cli/v1`
+
+Every document opens with `schema`, `command` (the verb), `target` (`hub` or
+`local`) and `hub_repo` (the hub repository id, or for `--local` the repository's
+home key). The rest is per verb:
+
+| Verb | Fields |
+| --- | --- |
+| `list` | `breaker` (hub only: `storm_paused`, `storm_paused_at`, `halted`, `halt_reason`, `auto_drains`, `max_open_defects`), `defects[]` |
+| `show` | `defect`, `events[]`, `retros[]` |
+| `ingest` | `source`, `received`, `recorded`, `correlated`, `wakes`, `defects[]` (`defect_id`, `fingerprint`, `status`, `bead_id`, `correlated`) |
+| `retro` | `retro_id`, `defect_id`, `siblings_found`, `siblings_filed`, `sibling_beads[]`, `tier2_eligible`, `tier2_reason`, `tier2_bead_id` |
+| `resume` | `breaker` |
+
+A defect (`defects[]`, `defect`) has `defect_id`, `fingerprint`, `source_kind`,
+`service`, `severity` (`p0`..`p4`), `status`, `title`, `bead_id`, `soak_id`,
+`deploy_sha`, `fix_pr_number`, `fix_deploy_sha`, `fix_attempts`,
+`recurrence_count`, `occurrence_count`, `origin` (`epic`, `bead`, `commit`,
+`confidence`), `escape_class`, `first_seen_at`, `last_seen_at`, `resolved_at`,
+and, in `show` only, `evidence` (`lotan.defect.evidence/v1`).
+
+Exit status: `0` done, `1` the hub refused or could not serve the request (its
+error document is on stdout with `--json`, its reason on stderr), `2` a usage or
+I/O error.
+
+## `lotan rollback`
+
+```
+lotan [options] rollback status     (--host | --hub-repo R [--adapter A]) [--json]
+lotan [options] rollback list       (--host | --hub-repo R [--adapter A]) [--limit N] [--json]
+lotan [options] rollback apply      --host [--snapshot ID] [--reason TEXT] [--json]
+lotan [options] rollback apply      --hub-repo R [--adapter A | --soak-id ID] [--previous-sha SHA] [--reason TEXT] [--json]
+lotan [options] rollback clear-hold (--host | --hub-repo R [--reason TEXT]) [--json]
+```
+
+Exactly one of `--host` and `--hub-repo` names what the command acts on.
+
+### Host (`--host`)
+
+The host keeps its rollback state under `$XDG_STATE_HOME/lotan/rollback/`
+(else `~/.local/state/lotan/rollback/`):
+
+- `snapshots/<UTC-timestamp>-<version>/`: a `0700` directory per snapshot with the
+  prior `lotan` (and `lotan-server` beside it, when present), the reconcile
+  records under `reconciled/`, and a `manifest.json` (`lotan.rollback.snapshot/v1`)
+  of SHA-256 digests.
+- `hold.json` (`lotan.rollback.hold/v1`): the bad-version hold a rollback writes.
+  `update` and the release watch refuse any release at or below `blocked_version`,
+  and any release at all while `failed_rollback` is true.
+
+`status` reports the hold and the newest snapshot, `list` the snapshots newest
+first. `apply` restores a snapshot (`--snapshot`, default the newest): it
+verifies the digests, atomically replaces `lotan-server` and then `lotan`, runs
+the restored binary's `update --assets-only --user` so the reconcile records
+return to the restored version, health-checks it, and pins the running version in
+`hold.json`. A running loop with `[reload] enabled` re-execs onto the restored
+binary at its next service boundary. If the restore does not verify, the hold is
+written with `failed_rollback = true`, which halts every update until a person
+has recovered the host and run `clear-hold`. `clear-hold` removes `hold.json`;
+nothing is restored or reinstalled by it.
+
+### Hub (`--hub-repo`)
+
+`status` reads the repository's release-train holds (`deploy_hold`,
+`release_hold`, `hold_reason`) and its newest deploy soak, and `list` its soaks,
+newest first (`GET .../soaks`). `--adapter` narrows both to one deploy adapter.
+
+`apply` is `POST /api/v1/repos/{repoId}/rollback`. It runs the adapter's trusted
+`rollback_command` at the soak's previous commit (`--previous-sha` supplies it
+when the soak recorded none), re-runs `verify_command`, sets `deploy_hold` and
+`release_hold`, and hands a forward-fix defect to the defects flow. With
+`--adapter A` the CLI picks that adapter's newest soak that is not already
+`rolled_back`; `--soak-id` names one outright (the two are mutually exclusive); with
+neither, the hub picks the repository's newest soak. A failed rollback exits `1`
+and leaves the holds set.
+
+`clear-hold` lifts both holds through the release-train holds route (human only)
+once the forward fix is deployed. It does not resume a paused defect flow: use
+`lotan defect resume` for that.
+
+### JSON: `lotan.rollback/v1`
+
+Every document opens with `schema`, `command`, `target` (`host` or `hub`) and, for
+a hub, `hub_repo` and `adapter`.
+
+| Verb | Host fields | Hub fields |
+| --- | --- | --- |
+| `status` | `held`, `hold`, `latest_snapshot`, `snapshots` | `deploy_hold`, `release_hold`, `hold_reason`, `latest_soak`, `soaks` |
+| `list` | `snapshots[]` (`snapshot_id`, `version`, `created_at`, `exe_path`, `server_path`) | `soaks[]` (`soak_id`, `adapter`, `deploy_bead_id`, `deploy_sha`, `previous_sha`, `status`, `error_count`, `error_threshold`, `started_at`, `soak_ends_at`, `completed_at`, `rollback_reason`) |
+| `apply` | `snapshot_id`, `restored_version`, `blocked_version`, `exe`, `server`, `rolled_back`, `assets_reset`, `health_ok`, `failed_rollback`, `hold_written`, `error` | `soak`, `rolled_back`, `rollback_exit_code`, `verify_exit_code` |
+| `clear-hold` | `cleared`, `hold` (the hold removed) | `cleared`, `deploy_hold`, `release_hold` |
+
+A host `hold` has `blocked_version`, `restored_version`, `snapshot_id`, `reason`,
+`failed_rollback`, `defect_bead` and `set_at`.
+
+Exit status: `0` done, `1` the rollback did not complete or the hub refused it
+(a failed host `apply` still prints its document with `--json`), `2` a usage or
+I/O error.
+
+## `lotan update`: snapshot, health gate and soak
+
+`lotan update` captures a snapshot (as above) immediately before it renames any
+binary, then, after the new binary has reconciled the assets, probes it: the
+version it reports must be the release just installed, and `verify --user` must
+pass. A failing probe restores the snapshot, resets the reconcile records and
+holds the failed version, exactly as `rollback apply --host` does.
+
+Two local-only `[update]` keys tune this (refused in a committed
+`.agents/lotan.toml`, like the rest of the table):
+
+| Key | Range | Default | Meaning |
+| --- | --- | --- | --- |
+| `soak_seconds` | `0..1800` | `0` | keep probing the swapped binary for this long before accepting it; `0` is one immediate probe |
+| `rollback_keep_snapshots` | `1..10` | `3` | how many snapshots to retain; older ones are pruned |
+
+`update --json` adds `snapshot_id` (the snapshot captured before the swap) and
+`rolled_back` to its document, and `rollback_error` when the restore itself
+failed. A rolled-back update reports `"swapped": false, "rolled_back": true` on
+stdout (with `--json`) and the failed probe on stderr, and exits `2`; when
+`rollback_error` is set the host is held (`failed_rollback`), so check
+`lotan rollback status --host`.
+
+## Related configuration
+
+- `[supervisor.defects]` (local-only, default disabled): the standalone flow's
+  poll interval, retention, drain mode and circuit-breaker caps. `lotan supervisor
+  defects [--json]` prints the effective values (`lotan.supervisor.defects/v1`).
+- `--supervisor-config` for `lotan-server`: `[flows.defects]`, `[defects]`,
+  `[defects.webhooks.<name>]` and the `[deploy.adapters.<name>]` keys
+  `verify_command`, `rollback_command`, `soak_window` and `soak_error_threshold`;
+  see [`scheduler-web.md`](./scheduler-web.md).
+- `[qa]` in `.agents/lifecycle.toml`: the data-only verification contract the
+  `qa-breaker` persona's `lotan-qa-verify` gate reads (`lotan status` prints it
+  resolved). It is executed only inside worker sandboxes, never by `lotan` or the
+  server.
