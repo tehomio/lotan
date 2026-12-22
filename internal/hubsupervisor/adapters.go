@@ -1002,7 +1002,9 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 		})
 		d.auditPostDeploy(ctx, repo, bead, adapter, post, perr)
 		if post.VerifyFailed && d.OnRegression != nil {
-			d.OnRegression(ctx, repo, post.Soak, post.Reason)
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), regressionTimeout)
+			d.OnRegression(rctx, repo, post.Soak, post.Reason)
+			cancel()
 		}
 		switch {
 		case perr != nil:

@@ -350,3 +350,96 @@ func TestBeadRoutesCarryCausedByAndMetadata(t *testing.T) {
 		t.Fatalf("update with a caused-by dep and metadata = %d %v (deps %v, metadata %v)", code, body, writer.deps, writer.metadata)
 	}
 }
+
+func TestRollbackRefusalsAndNoDefectsFlowLeaveStateAlone(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	deploy, verify, rollback, _ := deployScripts(t, "good-old", true)
+	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
+		"soak":      {Command: []string{deploy}, VerifyCommand: []string{verify}, RollbackCommand: []string{rollback}, SoakWindow: time.Hour},
+		"no-roll":   {Command: []string{deploy}, VerifyCommand: []string{verify}, SoakWindow: time.Hour},
+		"with-roll": {Command: []string{deploy}, VerifyCommand: []string{verify}, RollbackCommand: []string{rollback}, SoakWindow: time.Hour},
+	}}
+	tok := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	// Without the defects flow nothing promotes a soak, so a verified deploy
+	// is healthy at once rather than soaking forever.
+	_, noFlow := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor})
+	code, body := apiJSON(t, http.MethodPost, noFlow+actionRepoURL+"/deploy", tok, `{"adapter":"soak","deploySha":"good-old"}`)
+	if pd, _ := body["postDeploy"].(map[string]any); code != http.StatusOK || pd["status"] != "healthy" {
+		t.Fatalf("deploy without the defects flow = %d %v, want 200 and a healthy soak", code, body)
+	}
+
+	// A rollback the executor would refuse changes nothing: the soak stays as
+	// it was, no hold is set and the flow is not told.
+	backend := &fakeDefectsBackend{}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor, Defects: backend})
+	seed := func(id, adapter, prev string) {
+		t.Helper()
+		if err := st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+			SoakID: id, HubRepoID: actionRepo, Adapter: adapter, DeploySHA: "new", PreviousSHA: prev, Status: "soaking",
+			StartedAt: time.Now(), SoakEndsAt: time.Now().Add(time.Hour), ErrorThreshold: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("soak-no-target", "with-roll", "")
+	seed("soak-no-roll", "no-roll", "good-old")
+	seed("soak-unknown", "gone", "good-old")
+	for _, c := range []struct{ soak, payload string }{
+		{"soak-no-target", `{"soakId":"soak-no-target","previousSha":"   "}`},
+		{"soak-no-roll", `{"soakId":"soak-no-roll"}`},
+		{"soak-unknown", `{"soakId":"soak-unknown"}`},
+	} {
+		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", tok, c.payload); code != http.StatusConflict {
+			t.Fatalf("rollback of %s = %d %v, want 409", c.soak, code, body)
+		}
+		if sk, err := st.GetDeploySoak(ctx, c.soak); err != nil || sk.Status != "soaking" {
+			t.Fatalf("soak %s after a refused rollback = %+v, %v; want it still soaking", c.soak, sk, err)
+		}
+	}
+	if rt, err := st.GetReleaseTrain(ctx, actionRepo); err == nil && (rt.DeployHold || rt.ReleaseHold) {
+		t.Fatalf("release train after refused rollbacks = %+v, want no holds", rt)
+	}
+	if got := backend.regressed(); len(got) != 0 {
+		t.Fatalf("regressions after refused rollbacks = %+v, want none", got)
+	}
+	// The supplied target is applied once it is non-blank.
+	seed("soak-ok", "with-roll", "")
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", tok, `{"soakId":"soak-ok","previousSha":" good-old "}`); code != http.StatusOK {
+		t.Fatalf("rollback with a supplied target = %d %v, want 200", code, body)
+	}
+}
+
+func TestDefectRetroSiblingFilingHonorsAConfiguredOpenDefectCap(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	now := time.Now().UTC()
+	for _, d := range []hubstore.Defect{
+		{DefectID: "def-1", Fingerprint: "aaaaaaaaaaaaaaaa", Status: "resolved"},
+		{DefectID: "def-2", Fingerprint: "bbbbbbbbbbbbbbbb", Status: "open"},
+	} {
+		d.HubRepoID, d.Severity, d.Title, d.OriginEpic, d.OriginConfidence = actionRepo, "p2", "boom", "rp-1", "correlated"
+		d.FirstSeenAt, d.LastSeenAt = now, now
+		if _, err := st.UpsertDefect(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writer := newFakeBeadWriter(beads.Bead("rp-1", "the originating epic"))
+	// One open defect against a cap of 2 leaves room for one sibling, not the
+	// default cap's four.
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, Defects: &fakeDefectsBackend{status: DefectsStatus{MaxOpenDefects: 2}},
+		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	retro := `{"schema":"lotan.defect.retro/v1","defect_id":"def-1","hub_repo_id":"` + actionRepo + `","origin_epic":"rp-1",
+"origin_confidence":"correlated","escape_stage":"over-mocked-test","root_cause_summary":"the seam was stubbed",
+"sibling_findings":[{"file":"a.go","line":1,"summary":"one"},{"file":"b.go","line":2,"summary":"two"},{"file":"c.go","line":3,"summary":"three"}]}`
+	code, body := apiJSON(t, http.MethodPost, base+defectsURL("defects", "def-1", "retro"), sup, retro)
+	if code != http.StatusOK || body["siblingsFiled"] != float64(1) || len(writer.created) != 1 {
+		t.Fatalf("POST retro = %d %v with %d beads, want one sibling filed under the configured cap of 2", code, body, len(writer.created))
+	}
+}

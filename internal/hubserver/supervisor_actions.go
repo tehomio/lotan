@@ -1550,9 +1550,11 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			s.publish(ChangeDefects, repo.HubRepoID)
 		}
 		if post.VerifyFailed && s.opts.Defects != nil {
-			if derr := s.opts.Defects.DeployRegression(r.Context(), repo.HubRepoID, post.Soak, post.Reason); derr != nil {
+			dctx, dcancel := context.WithTimeout(context.WithoutCancel(r.Context()), regressionTimeout)
+			if derr := s.opts.Defects.DeployRegression(dctx, repo.HubRepoID, post.Soak, post.Reason); derr != nil {
 				s.log.Warn("defects flow was not told of the failed deploy", "soak", post.Soak.SoakID, "err", derr)
 			}
+			dcancel()
 		}
 		switch {
 		case perr != nil:

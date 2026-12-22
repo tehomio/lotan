@@ -362,6 +362,10 @@ func bound(s string, limit int) string {
 	return s[:cut]
 }
 
+// regressionTimeout bounds telling the defects flow of a rollback or failed
+// deploy once the runtime changed, after the caller's context may be gone.
+const regressionTimeout = 30 * time.Second
+
 // postDeploy builds the route's post-deploy runner, or nil when the deploy
 // executor cannot verify or roll back.
 func (s *Server) postDeploy() *PostDeploy {
@@ -371,7 +375,10 @@ func (s *Server) postDeploy() *PostDeploy {
 	}
 	return &PostDeploy{
 		Exec: pd, Store: s.opts.Store, Now: s.auth.now,
-		OnHold: func(hubRepoID string) { s.publish(ChangeReleaseTrain, hubRepoID) },
+		// Without the defects flow nothing promotes a soak, so a verified
+		// deploy is recorded healthy at once.
+		NoSoakWatch: s.opts.Defects == nil,
+		OnHold:      func(hubRepoID string) { s.publish(ChangeReleaseTrain, hubRepoID) },
 	}
 }
 
@@ -965,6 +972,7 @@ func (s *Server) handleDefectRetro(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", "persisting the retro: "+err.Error())
 		return
 	}
+	s.publish(ChangeDefects, repo.HubRepoID)
 	ev.Detail = map[string]any{
 		"retroId": retroID, "siblingsFound": row.SiblingsFound, "siblingsFiled": len(siblings),
 		"tier2Eligible": decision.Eligible, "tier2Bead": row.Tier2BeadID,
@@ -1003,7 +1011,10 @@ func (s *Server) fileSiblingDefects(ctx context.Context, st hubstore.Store, bw B
 	if err != nil {
 		return nil, err
 	}
-	budget := min(maxSiblingBeads, max(maxOpen, defects.DefaultMaxOpenDefects)-len(open)-len(rem))
+	if maxOpen <= 0 {
+		maxOpen = defects.DefaultMaxOpenDefects
+	}
+	budget := min(maxSiblingBeads, max(0, maxOpen-len(open)-len(rem)))
 	epic := cmp.Or(retro.OriginEpic, d.OriginEpic)
 	origin := defects.Origin{
 		Schema: defects.OriginSchema, OriginEpic: epic, OriginBead: cmp.Or(retro.OriginBead, d.OriginBead),
@@ -1146,6 +1157,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.SoakID, body.Reason = strings.TrimSpace(body.SoakID), strings.TrimSpace(body.Reason)
+	body.PreviousSHA = strings.TrimSpace(body.PreviousSHA)
 	if len(body.Reason) > maxActionReasonBytes {
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxActionReasonBytes))
 		return
@@ -1174,6 +1186,22 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	if soak.PreviousSHA == "" {
 		soak.PreviousSHA = body.PreviousSHA
 	}
+	// Refuse what the executor would refuse before any state changes: a
+	// refused rollback ran nothing, so it must not flip a healthy soak to
+	// rollback_failed, set holds or halt the repository.
+	if soak.PreviousSHA == "" {
+		s.deny(w, r, ev, http.StatusConflict, "no-rollback-target", "the soak recorded no previous commit; supply previousSha")
+		return
+	}
+	cfg, known := pd.Exec.AdapterConfig(soak.Adapter)
+	switch {
+	case !known:
+		s.deny(w, r, ev, http.StatusConflict, "unknown-adapter", fmt.Sprintf("deploy adapter %q is not configured on this hub", soak.Adapter))
+		return
+	case len(cfg.RollbackCommand) == 0:
+		s.deny(w, r, ev, http.StatusConflict, "no-rollback-command", fmt.Sprintf("deploy adapter %q declares no rollback_command", soak.Adapter))
+		return
+	}
 	reason := "operator rollback"
 	if body.Reason != "" {
 		reason += ": " + body.Reason
@@ -1184,7 +1212,9 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	if derr := backend.DeployRegression(r.Context(), repo.HubRepoID, rolled, reason); derr != nil {
+	dctx, dcancel := context.WithTimeout(context.WithoutCancel(r.Context()), regressionTimeout)
+	defer dcancel()
+	if derr := backend.DeployRegression(dctx, repo.HubRepoID, rolled, reason); derr != nil {
 		s.log.Warn("defects flow was not told of the rollback", "soak", rolled.SoakID, "err", derr)
 	}
 	out := soakRollbackBody{Soak: newSoakView(rolled), Rollback: newDeployResponse(rr.Rollback, "")}

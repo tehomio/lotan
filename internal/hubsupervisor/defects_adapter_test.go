@@ -2,6 +2,7 @@ package hubsupervisor_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -261,5 +262,28 @@ func TestDeployRunnerRollsBackAFailedSmokeCheckAndHandsTheRegressionToDefects(t 
 	}
 	if !failed {
 		t.Fatalf("wakes = %v, want a deploy-failed wake naming the rollback", sink.got())
+	}
+}
+
+func TestDefectsRollbackReportsARollbackWhosePostVerifyErroredAsFailed(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	// The rollback command ran, then the post-rollback verify errored before it
+	// produced a Result: RolledBack with no Verify and FailedRollback set.
+	exec := fakePostDeployer{
+		rollback:    hubdeploy.RollbackResult{Adapter: "k8s", RolledBack: true, FailedRollback: true},
+		rollbackErr: errors.New("vault: token mint failed"),
+	}
+	a := &hubsupervisor.HubDefectsAdapter{PostDeploy: &hubserver.PostDeploy{Exec: exec, Store: st}}
+	soak := hubstore.DeploySoak{
+		SoakID: "soak-1", HubRepoID: repoID, Adapter: "k8s", DeploySHA: "bad-new", PreviousSHA: "good-old",
+		Status: "soaking", StartedAt: time.Now(), SoakEndsAt: time.Now(), ErrorThreshold: 1,
+	}
+	out, err := a.Rollbacker().RollbackSoak(ctx, supervisorflows.DefectsTarget{RepoID: repoID}, soak, "breach")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict := defects.FailedRollbackBreaker(out); !verdict.Failed || !verdict.HaltRepo {
+		t.Fatalf("outcome %+v gives verdict %+v, want a failed rollback that halts the repo", out, verdict)
 	}
 }

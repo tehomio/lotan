@@ -366,9 +366,15 @@ type hubDefectsRollback struct{ run hubserver.PostDeploy }
 // its previous_sha, re-verify, set deploy_hold and release_hold. It never
 // touches main.
 func (r *hubDefectsRollback) RollbackSoak(ctx context.Context, _ supervisorflows.DefectsTarget, soak hubstore.DeploySoak, reason string) (defects.RollbackOutcome, error) {
-	_, rr, err := r.run.Rollback(ctx, soak, reason)
+	rolled, rr, err := r.run.Rollback(ctx, soak, reason)
 	if rr == nil {
 		return defects.RollbackOutcome{}, err
+	}
+	if rr.FailedRollback || rolled.Status == string(defects.SoakRollbackFailed) {
+		// A rollback that ran but did not leave a verified runtime (including
+		// a post-verify that errored before it produced a Result) is a failure
+		// whatever else the result reports.
+		return defects.RollbackOutcome{CommandOK: rr.RolledBack, VerifyRan: true, VerifyOK: false}, nil
 	}
 	// The flow persists the soak itself; a store error here must not mask
 	// what the rollback actually did.

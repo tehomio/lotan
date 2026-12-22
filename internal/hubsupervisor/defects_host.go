@@ -18,10 +18,16 @@ import (
 // flow itself (supervisorflows.DefectsFlow) is registered like any other and
 // ticked by Run.
 
+var errDefectsNotHosted = errors.New("hubsupervisor: the defects flow is not hosted")
+
+// regressionTimeout bounds telling the defects flow of a failed deploy once
+// the runtime changed, after the caller's context may be gone.
+const regressionTimeout = 30 * time.Second
+
 // defectsFlow returns the registered DefectsFlow.
 func (h *Host) defectsFlow() (*supervisorflows.DefectsFlow, error) {
 	if h.o.Defects == nil {
-		return nil, errors.New("hubsupervisor: the defects flow is not hosted")
+		return nil, errDefectsNotHosted
 	}
 	f, ok := h.reg.Get(supervisorflows.DefectsFlowName)
 	if !ok {
@@ -58,6 +64,9 @@ func (h *Host) defectsEnv() supervisorflows.Env {
 // into DefectsFlow (the source's target repository), normalizes the wakes the
 // breakers raise with DefectsFlowName and routes them.
 func (h *Host) IngestDefectEvent(ctx context.Context, source string, ev defects.Event) (supervisorflows.DefectsIngestResult, error) {
+	if h.o.Defects == nil {
+		return supervisorflows.DefectsIngestResult{}, errDefectsNotHosted
+	}
 	t, err := h.o.Defects.SourceTarget(ctx, source)
 	if err != nil {
 		return supervisorflows.DefectsIngestResult{}, err
@@ -87,6 +96,9 @@ func (h *Host) routeDefectWakes(ctx context.Context, wakes []supervisorflows.Wak
 // summarizes them for the HTTP response. A failing event does not stop the
 // rest; the errors are joined.
 func (h *Host) IngestDefectEvents(ctx context.Context, source string, events []defects.Event) (hubserver.DefectIngestSummary, error) {
+	if h.o.Defects == nil {
+		return hubserver.DefectIngestSummary{}, errDefectsNotHosted
+	}
 	t, err := h.o.Defects.SourceTarget(ctx, source)
 	if err != nil {
 		return hubserver.DefectIngestSummary{}, err
