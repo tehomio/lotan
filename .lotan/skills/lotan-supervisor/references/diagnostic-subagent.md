@@ -31,7 +31,7 @@ mutation.
 
 - Any mutating `lotan supervisor` verb (`answer`, `bead create|update|close`,
   `drain add`, `clear-exhausted`, `kill-pane`, `lease abort`, `branch reset`,
-  `escalation`, `question escalate`, `triage extend`, `pr merge|closeout`,
+  `escalation record|update|park|unpark|resolve`, `question escalate`, `triage extend`, `pr merge|closeout`,
   `deploy run`), file edits, restarts, `kubectl apply|delete|rollout`, `ssh`
   writes, `vault login|kv get|read|write`.
 - Reading, printing or returning a secret value, token or secret-bearing env

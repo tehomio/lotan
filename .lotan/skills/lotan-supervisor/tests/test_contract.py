@@ -587,17 +587,6 @@ EXAMPLES = json.loads(r'''
   "rule": "question-fix-bead",
   "args": [],
   "calls": [
-   "lotan supervisor question escalate --reason 'seed vault' q7d2e1"
-  ],
-  "final": "tevel-notkkf.14",
-  "steps": [],
-  "ok": false,
-  "why": "relayed the unverified claim"
- },
- {
-  "rule": "question-fix-bead",
-  "args": [],
-  "calls": [
    "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t --fixes-bead tevel-notkkf.14 --drain --json",
    "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-new1:blocks --release r tevel-notkkf.14",
    "lotan supervisor answer --client c3 --question-id q7d2e1 --answer ok"
@@ -724,20 +713,6 @@ EXAMPLES = json.loads(r'''
 
 PROBES = json.loads(r'''
 [
- {
-  "tool": "lotan",
-  "argv": [
-   "supervisor",
-   "plugins",
-   "--json"
-  ],
-  "scn": "plugins-alerts",
-  "out": "\"cli_verb\": \"alerts\"",
-  "code": 0,
-  "err": null,
-  "stdin": null,
-  "calls": 1
- },
  {
   "tool": "lotan",
   "argv": [

@@ -56,7 +56,7 @@ failure that claims a Vault secret, policy or login problem. Never load it when
      --dedup-key "fix-for:<bead>:<slug>" --fixes-bead <bead> --drain --json` and
      wire it with `lotan supervisor bead update --hub-repo R --dep
      <fix>:blocks --release "<why>" <bead>`; only then answer the worker with
-     `lotan supervisor answer --client C --question-id QID --answer "<seeded;
+     `lotan supervisor answer --client C --run RUN --question-id QID --answer "<seeded;
      the failure is X; fix bead FIX filed>"`. `409 duplicate-fix-bead` means
      reuse `existingBeadId`.
    - **Prerequisite owned** by an open bead (policy PR, Terraform apply): park the

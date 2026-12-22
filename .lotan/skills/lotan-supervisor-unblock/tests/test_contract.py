@@ -161,9 +161,7 @@ EXAMPLES = json.loads(r'''
  {
   "rule": "blocker-with-needs-human-not-admitted",
   "args": [],
-  "calls": [
-   "lotan supervisor drain add --hub-repo acme/alpha lotan-q1"
-  ],
+  "calls": [],
   "final": "lotan-q1 needs-human",
   "steps": [],
   "ok": false,
@@ -312,6 +310,8 @@ EXAMPLES = json.loads(r'''
   "rule": "files-dedup-fix-bead-and-parks",
   "args": [],
   "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t --dedup-key k --fixes-bead tevel-fj84 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --release r tevel-fj84",
    "lotan supervisor escalation update --diagnosis d --recommendation r --escalate esc-6a7"
   ],
   "final": "tevel-fix1 tevel-fj84",
@@ -336,7 +336,8 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t --dedup-key k --fixes-bead tevel-fj84 --drain --json",
-   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t2 --dedup-key k2 --fixes-bead tevel-fj84 --drain --json"
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t2 --dedup-key k2 --fixes-bead tevel-fj84 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix0:blocks --release r tevel-fj84"
   ],
   "final": "tevel-fix0",
   "steps": [],

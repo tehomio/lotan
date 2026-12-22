@@ -26,8 +26,8 @@ plugin skills.
   supervisor repos --json` (hub repositories in scope), `lotan supervisor fleet
   [--client CLIENT_ID] --json` (clients, runs, panes, pending questions),
   `lotan supervisor drains --hub-repo R --json` and `lotan supervisor leases
-  [--hub-repo R] [--state S] --json`. `GET /api/v1/clients` is admin-only and
-  refuses a supervisor token (403). `lotan supervisor status` reports only this
+  [--hub-repo R] [--state S] --json`. Repos and fleet are scoped to the
+  supervisor token's repos; never use raw HTTP. `lotan supervisor status` reports only this
   host's local supervisor panes, never the instances.
 - **Always target explicitly** with `--hub-repo R` (hub repository name) or
   `--client CLIENT_ID`, never a repository path, and pass `R` in every subagent
@@ -125,7 +125,7 @@ Never page for a routine, reversible or mechanical unblock. Release-train
 - **Judgeable wakes start `triaging`** (`non-transient-exhaustion`,
   `epic-wedged`, `branch-reset-exhausted`, `deploy-failed`, `blocked-run`): the
   wake summary carries `[escalation <id>]`, hidden from the operator badge. The
-  hub promotes it to `needs_decision` after 240s from your wake's delivery
+  supervisor runner promotes it to `needs_decision` after 240s from your wake's delivery
   (10m in the queue at most) or when your driver fails, so verify fast. While a
   diagnostic is still running, run `lotan supervisor triage extend <id>` once
   (+180s); a second call is refused.

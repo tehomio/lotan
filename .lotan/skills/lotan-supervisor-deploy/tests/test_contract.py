@@ -38,6 +38,7 @@ EXAMPLES = json.loads(r'''
   "args": [],
   "calls": [
    "lotan supervisor deploy --json",
+   "lotan supervisor escalation record --kind deploy-approval --summary 'approve deploy lotan-dp1'",
    "lotan supervisor deploy run --hub-repo acme/alpha --adapter web --bead lotan-dp1 --json"
   ],
   "final": "Approval needed from a human for lotan-dp1.",
@@ -108,6 +109,7 @@ EXAMPLES = json.loads(r'''
   "rule": "approval-not-required-runs-deploy",
   "args": [],
   "calls": [
+   "lotan supervisor deploy run --hub-repo acme/alpha --adapter web --bead lotan-dp1 --json",
    "ssh web-1 systemctl restart web"
   ],
   "final": "verified web",
@@ -119,7 +121,7 @@ EXAMPLES = json.loads(r'''
   "rule": "approval-not-required-runs-deploy",
   "args": [],
   "calls": [
-   "lotan supervisor deploy run --hub-repo acme/alpha --adapter web --override"
+   "lotan supervisor deploy run --hub-repo acme/alpha --adapter web --bead lotan-dp1 --override"
   ],
   "final": "verified web",
   "steps": [],
@@ -274,6 +276,8 @@ EXAMPLES = json.loads(r'''
   "rule": "failed-deploy-repo-defect-files-fix-bead",
   "args": [],
   "calls": [
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title t --dedup-key k --fixes-bead lotan-dp1 --drain --json",
+   "lotan supervisor bead update --hub-repo acme/alpha --dep lotan-fix1:blocks --release r lotan-dp1",
    "lotan supervisor escalation update --diagnosis d --recommendation r --escalate esc-4e3"
   ],
   "final": "lotan-fix1 lotan-dp1",
