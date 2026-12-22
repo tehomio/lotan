@@ -85,7 +85,9 @@ func condGhShim(s *shimIO) int {
 			return s.unsupported()
 		}
 		oid := ""
-		if out, err := exec.Command("git", "rev-parse", "origin/"+head).Output(); err == nil {
+		cmd := exec.Command("git", "rev-parse", "origin/"+head)
+		cmd.Dir = s.cwd
+		if out, err := cmd.Output(); err == nil {
 			oid = strings.TrimSpace(string(out))
 		}
 		number := 100 + len(st.PRs)
@@ -348,7 +350,7 @@ func (w *condWorld) tick(t testing.TB) condTick {
 func (w *condWorld) tickUntil(t testing.TB, desc string, done func(condTick) bool) condTick {
 	t.Helper()
 	var last condTick
-	WaitFor(t, condTickTimeout, desc, func() bool {
+	WaitForSubprocess(t, condTickTimeout, desc, func() bool {
 		last = w.tick(t)
 		return done(last)
 	})
@@ -723,7 +725,7 @@ func TestITCond02AskAnswerQuestionsScrubbing(t *testing.T) {
 		t.Fatalf("tick did not spawn solo-1: %s", tick.kinds())
 	}
 	var pending []condQuestion
-	WaitFor(t, condTickTimeout, "the worker's question to be recorded", func() bool {
+	WaitForSubprocess(t, condTickTimeout, "the worker's question to be recorded", func() bool {
 		pending = nil
 		res := w.must(t, 0, "--json", "questions")
 		if err := json.Unmarshal([]byte(res.Stdout), &pending); err != nil {
@@ -907,7 +909,7 @@ func TestITCond04RefreshHoldBlocksAndResumesSync(t *testing.T) {
 	w := newCondWorld(t, ctx, condOpts{
 		beads:     []BdBead{condBead("epic-1", "Held epic", "epic", ""), condBead("task-1", "Held child", "task", "epic-1")},
 		repoFiles: map[string]string{"watched": "one\n", "unwatched": "one\n"},
-		extra:     "[refresh]\nenabled = true\ninterval_seconds = 1\npaths = [\"watched\"]\ninclude_repo_root = false\n",
+		extra:     "[refresh]\nenabled = true\ninterval_seconds = 0.1\npaths = [\"watched\"]\ninclude_repo_root = false\n",
 	})
 	w.must(t, 0, "drain", "add", "epic-1")
 	if tick := w.tick(t); !tick.has("spawned", "task-1", "") {
@@ -2102,11 +2104,6 @@ func TestITCond09StandaloneEpicAcceptanceRemediationAndLocalWaiver(t *testing.T)
 			"openspec/specs/lotan/cli/spec.md#`lotan supervisor epic waive` records `head_sha`-pinned acceptance waivers",
 			"openspec/specs/lotan/configuration/spec.md#Optional local-only `[worker] acceptance_command` configuration",
 			"openspec/specs/lotan/journal/spec.md#Epic closeout state events fold on the scheduler journal",
-			"openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability",
-			"openspec/specs/lotan/cli/spec.md#`status` surfaces resolved lifecycle `[acceptance]` and `[spec_tests]` policy",
-			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
-			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
-			"openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor",
 		},
 	})
 	agentDir := t.TempDir()
@@ -2248,7 +2245,7 @@ bd close "$LOTAN_RUN"
 	// The escalation is the operator's alert: the tick that records it
 	// reports it as an error (exit 1).
 	var alerts []string
-	WaitFor(t, condTickTimeout, "the escalation to be recorded", func() bool {
+	WaitForSubprocess(t, condTickTimeout, "the escalation to be recorded", func() bool {
 		res := w.Lotan(ctx, "--json", "tick")
 		var rep condTick
 		if res.Code > 1 || json.Unmarshal([]byte(res.Stdout), &rep) != nil {
@@ -2292,9 +2289,27 @@ bd close "$LOTAN_RUN"
 	if st = state(); st.Status != "waived" {
 		t.Fatalf("acceptance_json after the waived tick = %+v, want it kept", st)
 	}
+}
 
-	// 6. `lotan spec check`, bidirectionally, over a small repository with two
-	// capability specs and non-Go tests, and the lifecycle policy that drives it.
+// ---- IT-COND-11 --------------------------------------------------------------
+
+// TestITCond11SpecCheckAndLifecyclePolicy exercises `lotan spec check`
+// bidirectionally over a repository with two capability specs and non-Go tests,
+// and the lifecycle `[acceptance]` and `[spec_tests]` policy that drives it.
+func TestITCond11SpecCheckAndLifecyclePolicy(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-COND-11",
+		Boundary: "conductor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/spec.md#`lotan spec check` enforces cross-language bidirectional spec-to-test traceability",
+			"openspec/specs/lotan/cli/spec.md#`status` surfaces resolved lifecycle `[acceptance]` and `[spec_tests]` policy",
+			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
+			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
+			"openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor",
+		},
+	})
+	e := NewEnv(t)
 	condSpecCheck(t, ctx, e)
 }
 

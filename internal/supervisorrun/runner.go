@@ -133,6 +133,8 @@ type RunnerConfig struct {
 	FlowEnv supervisorflows.Env
 	// FlowTimeout bounds one flow run; default DefaultFlowTimeout.
 	FlowTimeout time.Duration
+	// FlowPollInterval overrides FlowPollInterval when positive.
+	FlowPollInterval time.Duration
 
 	// Prompts triages pending questions and opens an interactive prompt pane
 	// per question and approval card; a nil Prompts.Launcher opens no pane
@@ -350,7 +352,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		{r.cfg.HostHygiene.Enabled && r.cfg.Tmp != nil, TmpCleanupInterval, &tmpC},
 		{r.cfg.Status != nil, time.Duration(r.cfg.Runtime.StatusIntervalSec) * time.Second, &statusC},
 		{r.cfg.Plugins != nil, PluginPollInterval, &pluginC},
-		{r.cfg.Flows != nil, FlowPollInterval, &flowC},
+		{r.cfg.Flows != nil, r.flowPollInterval(), &flowC},
 		// Always on: it also fails open overdue triaging escalations.
 		{true, PromptReconcileInterval, &promptC},
 	} {

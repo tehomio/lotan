@@ -166,7 +166,7 @@ type hubLoop struct {
 	WorkerCommand []string
 	// MaxPanes is [zellij] max_panes; zero leaves the default.
 	MaxPanes int
-	// Interval is start's --interval; empty means one second.
+	// Interval is start's --interval; empty means 0.2s.
 	Interval string
 }
 
@@ -255,7 +255,7 @@ func killHeadlessPanes(e *Env) {
 // start starts `lotan loop` in the repository, ticking every Interval.
 func (h hubLoop) start(name string, extra ...string) *Proc {
 	h.e.t.Helper()
-	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", cmp.Or(h.Interval, "1")}, extra...)
+	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", cmp.Or(h.Interval, "0.2")}, extra...)
 	return h.e.Start(name, h.e.Repo, argv...)
 }
 
@@ -638,7 +638,7 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 	_, client := startHubConductor(t, e, s, func(string) {
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
-		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
 			res := e.Lotan(t.Context(), "--json", "status")
 			return strings.Contains(res.Stdout, question)
 		})
@@ -934,7 +934,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: []BdBead{{Record: beads.Record{
 		ID: hubRun, Title: "one", Status: beads.StatusInProgress, IssueType: "task", Priority: &p,
 	}, Assignee: "lotan-hub"}}})
-	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt), "--dispatch-interval", "200ms")
+	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt), "--dispatch-interval", "100ms")
 	tokenFile := filepath.Join(e.Root, "worker.token")
 	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
 	agentDir := filepath.Join(e.Root, "agent")
@@ -1828,7 +1828,7 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
 		forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
 	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg,
-		"--dispatch-interval", "200ms", "--closeout-interval", "200ms")
+		"--dispatch-interval", "100ms", "--closeout-interval", "100ms")
 	tokenFile := filepath.Join(e.Root, "worker.token")
 	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
 	agentDir := filepath.Join(e.Root, "agent")
@@ -2075,9 +2075,9 @@ timeout = "10s"
 
 [release_train]
 watch = true
-watch_interval = "300ms"
+watch_interval = "100ms"
 sync_held_prs = true
-sync_interval = "300ms"
+sync_interval = "100ms"
 
 [dependencies]
 authors = ["renovate[bot]", "dependabot[bot]"]
@@ -3753,9 +3753,9 @@ api_url = %q
 timeout = "10s"
 
 [release_prs]
-poll_interval = "300ms"
-nudge_after = "250ms"
-sync_cooldown = "200ms"
+poll_interval = "100ms"
+nudge_after = "80ms"
+sync_cooldown = "50ms"
 
 [repos.%q.release]
 mode = "release-please"
@@ -4144,7 +4144,7 @@ func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	pane, client := startHubConductor(t, e, s, func(string) {
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
-		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
 			return strings.Contains(e.Lotan(ctx, "--json", "status").Stdout, "still valid")
 		})
 	})
@@ -4518,7 +4518,7 @@ func TestITHubEpicAcceptanceDispatchRemediationEscalationAndMergeGate(t *testing
 	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
 		forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
 	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg,
-		"--dispatch-interval", "200ms", "--closeout-interval", "200ms")
+		"--dispatch-interval", "100ms", "--closeout-interval", "100ms")
 	sup := connectHubSupervisor(t, s, "itest-sup")
 
 	// The acceptance worker is the pane's agent: it records its workflow,
