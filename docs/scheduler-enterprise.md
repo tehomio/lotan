@@ -939,6 +939,18 @@ status_interval_sec = 600            # 60..86400
 tmp_cleanup_enabled = false          # DEPRECATED: use [supervisor.host_hygiene] enabled
 vault_renew_enabled = false          # DEPRECATED: use [supervisor.vault] enabled
 vault_address = ""                   # DEPRECATED: use [supervisor.vault] address
+triage_timeout_seconds = 240         # 0 disables LLM triage of server wakes, else 1..3600
+question_triage_timeout_seconds = 240  # -1 disables question triage; 0..3600
+triage_max_queue_wait_seconds = 600  # 60..3600 backstop for a triage wake never delivered
+triage_extend_seconds = 180          # 30..1800 added by one `triage extend`
+
+[[supervisor.runtime.mcp_servers]]   # optional, repeatable; read-only MCP servers for the ACP session
+name = "grafana"                     # ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$, unique, at most 16 entries
+type = "stdio"                       # "stdio", "http" or "sse"
+command = "grafana-mcp"              # stdio: program; also args = [...], env = { K = "v" }
+env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }  # stdio: child variable = host variable name
+# type = "http" | "sse": url = "https://mcp.example.com/sse" (no user info),
+# headers_from = { Authorization = "HOST_MCP_AUTH" }  # header = host variable name
 ```
 
 **Harnesses.** The default harness is `agy`: the runner starts `agy acp` and
@@ -986,6 +998,17 @@ now defaults to `false`. A local layer that sets one prints a one-line deprecati
 warning on stderr (naming the file, the key and its replacement, never a value). The
 deprecated key still applies, but only when no local layer sets the authoritative key;
 whenever one does, the authoritative key wins.
+
+**Triage and MCP servers.** The four `*triage*` keys set the delivery-anchored
+LLM-triage SLA for server wakes and worker questions, the queue-starvation
+backstop and the single `triage extend` increment. `[[supervisor.runtime.mcp_servers]]`
+lists read-only MCP servers for the ACP session. A `stdio` server takes `command`,
+`args`, `env` and `env_from`; an `http` or `sse` server takes `url` and
+`headers_from`; mixing the two is refused. `env_from` and `headers_from` hold only
+the *names* of host environment variables (identifier names, and a header token for
+a `headers_from` key), never secret values. A layer that sets any `mcp_servers`
+entry replaces the list from earlier layers. Refusals name the key by entry index
+(for example `supervisor.runtime.mcp_servers[0].url`) and never echo a value.
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is

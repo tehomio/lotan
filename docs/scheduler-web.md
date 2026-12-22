@@ -139,6 +139,12 @@ noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
 # [alerts.webhooks.<name>]   # POST /api/v1/alerts/webhook/<name>; secret_file XOR secret_env (re-read through symlinks)
 
 # Optional flow tuning: [unblock], [closeout], [renovate]
+
+[supervisor.budgets]         # optional rolling 24h caps on governed supervisor actions; 0 refuses the action
+max_fix_beads_per_24h = 3    # 0..50
+max_clear_exhausted_per_24h = 1   # 0..20
+max_kill_pane_per_24h = 1    # 0..20
+max_lease_abort_per_24h = 1  # 0..20
 # Optional per-repo overrides (keys lowercased):
 # [repos."owner/repo".guardrails]   never_unattended = [...]
 # [repos."owner/repo".closeout]     enabled, terminal_gate
