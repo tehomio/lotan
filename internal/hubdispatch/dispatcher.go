@@ -57,9 +57,13 @@ import (
 
 // Defaults for zero Options fields.
 const (
-	DefaultLeaseTTL        = 5 * time.Minute
-	DefaultInterval        = 5 * time.Second
-	DefaultAckTimeout      = 15 * time.Second
+	DefaultLeaseTTL = 5 * time.Minute
+	DefaultInterval = 5 * time.Second
+	// DefaultAckTimeout leaves a worker room to finish an in-progress tick
+	// and create the lease's worktree before it acks: a worker acks only
+	// once the pane is up, and a too-short timeout aborted leases whose pane
+	// had just spawned, then re-leased the bead (lotan-831q).
+	DefaultAckTimeout      = 2 * time.Minute
 	DefaultRefusalCooldown = time.Minute
 	// defaultWorkflow is the workflow a lease runs when selection names none.
 	defaultWorkflow = "build"

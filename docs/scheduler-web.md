@@ -59,6 +59,7 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--db-driver` | `LOTAN_SERVER_DB_DRIVER` | `sqlite` | hub store: `sqlite` or `postgres`; a `postgres://` or `postgresql://` `--db-dsn` implies `postgres` |
 | `--db-dsn` | `LOTAN_SERVER_DB_DSN` | `~/.lotan/hub.sqlite` | hub store path (SQLite) or connection URL (Postgres) |
 | `--lease-ttl` | `LOTAN_SERVER_LEASE_TTL` | `5m` | bead lease time-to-live without renewal (positive) |
+| `--lease-ack-timeout` | `LOTAN_SERVER_LEASE_ACK_TIMEOUT` | `2m` | how long a dispatched lease waits for the worker's acknowledgement before its bead is re-dispatched (positive) |
 | `--dispatch-interval` | `LOTAN_SERVER_DISPATCH_INTERVAL` | `5s` | how often queued beads are dispatched to workers (positive) |
 | `--closeout-interval` | `LOTAN_SERVER_CLOSEOUT_INTERVAL` | `30s` | how often the server-side epic closeout pass runs (positive) |
 | `--strict-worker-auth` | `LOTAN_SERVER_STRICT_WORKER_AUTH` | `false` | refuse the admin `--token-file` as a worker credential; require per-worker tokens |
@@ -196,7 +197,12 @@ Use one credential mode: the three GitHub App fields (`app_id`,
 App mode mints an installation token for the `repositories` allowlist and caches
 it until five minutes before it expires. Credentials are never passed on argv,
 written to `.git/config`, or included in logs, audit rows or errors. Redirects
-are not followed with credentials attached.
+are not followed with credentials attached. REST `GET` reads cache `ETag`
+responses and send `If-None-Match` (`304 Not Modified` does not count against
+GitHub's primary rate limit), and a rate-limit response (`429`, `403` with
+`X-RateLimit-Remaining: 0` or `Retry-After`, or low `X-RateLimit-Remaining`)
+triggers an installation-wide backoff until reset so closeout and supervisor
+flows pause cleanly instead of hammering the API.
 
 Without a configured forge the PR routes and the PR closeout route answer
 `503 unavailable`, even when `--supervisor-config` enables `[vault]` or
@@ -289,9 +295,11 @@ the one with fewest leases, then the lowest client id:
 
 A lease is a hub-store row (at most one live lease per bead), then the Dolt
 claim, then a `DispatchLease` on the worker's `Connect` stream. A lease the
-worker does not acknowledge within 15 s goes back to Dolt with a
-`[hub-lease-ack-timeout]` note. A refused lease goes back with no note, and the
-hub offers that bead to other workers for a minute. An active lease not renewed
+worker does not acknowledge within `--lease-ack-timeout` (2 minutes by default)
+goes back to Dolt with a `[hub-lease-ack-timeout]` note, and the worker is told
+to abort it. A refused lease goes back with no note. Either way the hub offers
+that bead to other workers for a minute, and the lease's slot is handed back to
+the worker, never past the free slots it last advertised. An active lease not renewed
 before `--lease-ttl` runs out is marked `expired`. Its bead goes back to Dolt
 with a `[hub-lease-expired]` handoff note and is leased again with the next
 `fencing_token`. A worker that later renews or reports holding an expired,
@@ -344,20 +352,26 @@ auth_keys` providers, OS, architecture, `worker_tags`, `max_slots` =
 `[zellij] max_panes`) and its tracker (Dolt host, port and database, the
 `.beads/config.yaml` `issue-prefix`, the `origin` remote URL and the
 `[worktree] base_ref` branch). It records the `hub_repo_id` the hub resolves in
-`<state dir>/hub-repo-id`. After each tick it advertises its free slots, its
+`<state dir>/hub-repo-id`. After each tick it advertises its free slots (the
+leases its next tick would start: free panes capped by `max_spawns_per_tick`,
+less the leases already waiting or being started, and none under a hold), its
 held leases and a hold reason (operator pause, worker command or worktree
 guardrail, API budget, provider throttle or memory pressure).
 
 Each tick still runs every reconcile phase (reconcile, revive, park, dead
 workers, reap, worktree sweep) over its runs, but never lists drains, closes
 epics, calls `bd ready` or `bd claim`. Instead it takes the `DispatchLease`
-messages the hub sent; a lease wakes the conductor's cadence at once, so it is
-answered well within the 15 s ack timeout. A lease is refused
+messages the hub sent; a lease wakes the conductor's cadence at once. A worker
+acknowledges an admitted lease only once its worktree and pane are up, so the
+ack timeout must cover a tick already under way plus that start. A lease is refused
 (`LeaseAck{accepted: false}`, nothing written to the tracker) when the local
 guardrails a selected bead faces refuse it: no worker command, worktrees off
 under `require_worktree`, a `never_unattended` or control-character label, an
 operator pause, a memory, API-budget or provider hold, no free pane, the
-per-tick spawn ramp, or a bead that already has a run here. An admitted lease
+per-tick spawn ramp, or a bead that already has a run here. A tick queues every
+refusal before it starts the first admitted lease, so an excess lease goes back
+to the hub before the slow worktree and pane start of the leases ahead of it.
+An admitted lease
 starts exactly like a claimed bead — `run.claimed` (with `lease_id` and
 `fencing_token`), a worktree off `target_branch` when set (else the drain epic's
 integration branch, as a drained child gets), a pane — and is answered
@@ -385,7 +399,9 @@ reports `completed` (with its pull request URL and branch), a run the
 scheduler would release reports `failed`, one it would block reports `parked`.
 On `AbortLease` or `LeaseRenewed{valid: false}` the worker culls the run's pane
 and journals it released, and drops every later tracker write for that bead;
-it never calls `bd release`. While the hub is unreachable the worker keeps
+it never calls `bd release`. A lease aborted while its worktree was being
+created gets no pane: the run is journalled released, the worktree that start
+created is removed and the run is archived. While the hub is unreachable the worker keeps
 supervising its leased panes, queues acks and reports and delivers them after
 the next `Hello` and capacity, and never selects or claims locally. Every
 report is also journalled on the scheduler run (`lease.report_queued`, settled
@@ -612,9 +628,20 @@ are admin-only, and a supervisor gets `403` there.
 - `GET /api/v1/approvals?hub_repo_id=&status=&kind=`, and *human*
   `POST /api/v1/approvals/{approvalId}/decide` (`{"decision":"approve"|
   "reject","note"?}`). The first decision wins, and a later one is `409`.
-  Approving a release-train card opens the window. A decision also wakes the
-  connected supervisors that may see the repository with a
-  `SupervisorWake{kind: "approval-decided"}`.
+  Approving a `release-train` card opens the window. When `RenovateFlow` blocks
+  a PR on `renovate-guardrail` (using narrowed secrets path matching — exact
+  `secret`/`secrets` path segments or secret-material basenames `*secret*`,
+  `*.sops.*`, `*.sops`, `*.pem`, `*.key`, shared with `DeployFlow`) or a green
+  PR on `renovate-major-approval`, it opens a deterministic `renovate-merge`
+  card pinned to repo, PR number, `head_sha`, and `merge_method`, and withdraws
+  pending cards whose PR closed, merged, or moved to a new head SHA. Approving
+  a `renovate-merge` card checks forge availability, card payload match,
+  matching `head_sha`, merge readiness, and `release_hold` before resolving the
+  card (leaving it `pending` and retryable on `409`), then resolves the card,
+  merges the PR server-side pinned to `head_sha` and `merge_method`, and audits
+  both `approval.decide` and `pr.merge`; rejecting skips merge execution. A
+  decision also wakes the connected supervisors that may see the repository
+  with a `SupervisorWake{kind: "approval-decided"}`.
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).

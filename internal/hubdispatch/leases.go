@@ -36,7 +36,11 @@ func (d *Dispatcher) sweepLocked(ctx context.Context, now time.Time) error {
 			NoteLeaseAckTimeout, l.LeaseID, l.WorkerClientID, l.FencingToken, d.opts.AckTimeout)
 		if err := d.takeBackLocked(ctx, l, note, hubstore.LeaseReleased, "ack timeout", now, true); err != nil {
 			errsOut = append(errsOut, err)
+			continue
 		}
+		// The slot comes back (takeBackLocked), but not for this bead: like a
+		// refusal, it is offered to other workers first.
+		d.refusals[refusalKey{l.HubRepoID, l.BeadID, l.WorkerClientID}] = now
 	}
 	expired, err := d.store.ExpiredLeases(ctx, now)
 	if err != nil {
@@ -76,8 +80,17 @@ func (d *Dispatcher) takeBackLocked(
 	}
 	d.log.Info("hub dispatch: lease taken back", "lease", l.LeaseID, "bead", l.BeadID, "state", state, "reason", reason)
 	d.queueVaultRevokeLocked(l.LeaseID)
-	if w := d.workers[l.WorkerClientID]; w != nil && abort {
-		d.abortLocked(w, l.LeaseID, l.FencingToken, reason)
+	if w := d.workers[l.WorkerClientID]; w != nil {
+		if l.State == hubstore.LeasePendingAck {
+			// A lease never acknowledged (refused, ack timeout, operator
+			// abort) hands its slot back, never past what the worker last
+			// advertised: the worker's capacity may read as it did before
+			// the lease, so it would not re-advertise the slot itself.
+			w.freeSlots = min(w.freeSlots+1, w.advertisedSlots)
+		}
+		if abort {
+			d.abortLocked(w, l.LeaseID, l.FencingToken, reason)
+		}
 	}
 	return nil
 }
@@ -153,6 +166,7 @@ func (d *Dispatcher) Capacity(ctx context.Context, clientID, sessionID string, c
 	}
 	w.capacityKnown = true
 	w.freeSlots = int(c.GetFreeSlots())
+	w.advertisedSlots = w.freeSlots
 	w.hold = c.GetHoldReason()
 	if c.GetCapabilities() != nil {
 		w.Capabilities = c.GetCapabilities()
@@ -169,8 +183,10 @@ func (d *Dispatcher) Capacity(ctx context.Context, clientID, sessionID string, c
 }
 
 // LeaseAck activates an accepted lease (refreshing its expiry to a full
-// TTL) or, on refusal, releases its bead in Dolt without a handoff note and
-// keeps the bead away from that worker for RefusalCooldown. An ack for a
+// TTL) or, on refusal, releases its bead in Dolt without a handoff note,
+// keeps the bead away from that worker for RefusalCooldown and hands the
+// lease's slot back (takeBackLocked), up to the worker's last advertised free
+// slots. An ack for a
 // lease the worker no longer holds is answered with AbortLease.
 func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a *hubpb.LeaseAck) {
 	defer d.flushVaultRevokes(ctx) // after the unlock below
@@ -214,7 +230,6 @@ func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a
 		return
 	}
 	d.refusals[refusalKey{l.HubRepoID, l.BeadID, clientID}] = now
-	w.freeSlots++
 	d.Wake()
 }
 

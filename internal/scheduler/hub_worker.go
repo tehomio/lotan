@@ -100,6 +100,15 @@ type HubWorker struct {
 	free     int
 	hold     string
 	measured bool
+	// admit is how many leases the next tick could start, as last
+	// published: the free slots capped by max_spawns_per_tick, 0 under a
+	// hold. The worker advertises admit less the leases already waiting
+	// (pending) and those a running tick took and has not settled
+	// (inflight), so the hub never pushes more leases than the next tick
+	// admits and an excess lease's refusal cannot free a slot the worker
+	// never had.
+	admit    int
+	inflight int
 
 	// ended runs with the Vault token file path of every lease that ends
 	// (reported, refused, failed or aborted), under mu; nil does nothing. The
@@ -206,7 +215,12 @@ func (h *HubWorker) Abort(a *hubpb.AbortLease) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	waiting := len(h.pending)
 	h.pending = slices.DeleteFunc(h.pending, func(p *hubpb.DispatchLease) bool { return p.GetLeaseId() == a.GetLeaseId() })
+	if len(h.pending) != waiting {
+		// The dropped lease no longer counts against the advertised capacity.
+		signal(h.notify)
+	}
 	l, ok := h.leases[a.GetLeaseId()]
 	if !ok {
 		// Possibly taken from pending by a tick that has not held it yet.
@@ -231,12 +245,15 @@ func (h *HubWorker) Abort(a *hubpb.AbortLease) {
 	signal(h.notify)
 }
 
-// Capacity is the worker's capacity to advertise: the free slots and hold
-// the last tick published, and every lease it holds.
+// Capacity is the worker's capacity to advertise: the leases its next tick
+// would admit (the free slots the last tick published, capped by
+// max_spawns_per_tick, less the leases already waiting or being started),
+// the hold the last tick published, and every lease it holds.
 func (h *HubWorker) Capacity() *hubpb.WorkerCapacity {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	c := &hubpb.WorkerCapacity{FreeSlots: int32(max(0, min(h.free, 1<<20))), HoldReason: h.hold} //nolint:gosec // clamped
+	intake := h.admit - len(h.pending) - h.inflight
+	c := &hubpb.WorkerCapacity{FreeSlots: int32(max(0, min(intake, 1<<20))), HoldReason: h.hold} //nolint:gosec // clamped
 	if !h.measured {
 		c.FreeSlots = 0
 	}
@@ -329,12 +346,14 @@ func (h *HubWorker) queue(m *hubpb.ConnectRequest) {
 	signal(h.notify)
 }
 
-// takePending removes and returns the pending leases.
+// takePending removes and returns the pending leases; they count against
+// the advertised capacity until the tick publishes.
 func (h *HubWorker) takePending() []*hubpb.DispatchLease {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := h.pending
 	h.pending = nil
+	h.inflight = len(out)
 	return out
 }
 
@@ -533,15 +552,18 @@ func (h *HubWorker) reconcile(board model.Board) {
 	}
 }
 
-// publish records the capacity the tick measured.
-func (h *HubWorker) publish(free int, hold string) {
+// publish records the capacity the tick measured and how many leases the
+// next tick could start (admit), settling the leases the tick took. It
+// always signals the hub client, which sends the capacity only when it
+// differs from what it last sent: a capacity read while an earlier tick held
+// leases in flight (one that failed before publishing) must be corrected even
+// when this tick measured what that tick last published.
+func (h *HubWorker) publish(free, admit int, hold string) {
 	h.mu.Lock()
-	changed := !h.measured || h.free != free || h.hold != hold
-	h.free, h.hold, h.measured = free, hold, true
+	admit = max(0, admit)
+	h.free, h.admit, h.hold, h.measured, h.inflight = free, admit, hold, true, 0
 	h.mu.Unlock()
-	if changed {
-		signal(h.notify)
-	}
+	signal(h.notify)
 }
 
 // UseHubWorker puts s in hub-worker mode: the tick takes its work only from
@@ -775,25 +797,19 @@ type leaseTick struct {
 // startLeases starts or refuses every pending lease and publishes the
 // worker's capacity. A lease is started only when every local guardrail a
 // locally selected bead faces admits it; a refused one is answered
-// LeaseAck{accepted: false} and nothing is asked of the tracker.
+// LeaseAck{accepted: false} and nothing is asked of the tracker. Every
+// refusal is queued before the first (slow: worktree, pane) start, so a
+// lease over capacity or past max_spawns_per_tick is answered at once
+// rather than after the leases ahead of it started.
 func (s *Scheduler) startLeases(t *leaseTick, report *TickReport) error {
 	hold := s.workerHold(t)
 	started := 0
-	leases := s.hubWorker.takePending()
 	gate := &memoryGate{s: s}
-	for i, l := range leases {
+	var admitted []*hubpb.DispatchLease
+	for _, l := range s.hubWorker.takePending() {
 		reason := hold
 		if reason == "" {
-			reason = s.leaseRefusal(l, t, started, gate)
-		}
-		if reason == "" && !t.prepared {
-			if err := t.prepare(); err != nil {
-				for _, rest := range leases[i:] {
-					s.hubWorker.refuse(rest, "the worker could not place a pane: "+err.Error())
-				}
-				return err
-			}
-			t.prepared = true
+			reason = s.leaseRefusal(l, t, len(admitted), gate)
 		}
 		if reason != "" {
 			s.hubWorker.refuse(l, reason)
@@ -801,9 +817,21 @@ func (s *Scheduler) startLeases(t *leaseTick, report *TickReport) error {
 			report.Rejections = append(report.Rejections, map[string]string{"bead": l.GetBeadId(), "reason": reason})
 			continue
 		}
+		admitted = append(admitted, l)
+	}
+	for i, l := range admitted {
+		if !t.prepared {
+			if err := t.prepare(); err != nil {
+				for _, rest := range admitted[i:] {
+					s.hubWorker.refuse(rest, "the worker could not place a pane: "+err.Error())
+				}
+				return err
+			}
+			t.prepared = true
+		}
 		ok, err := s.startLease(l, t, report)
 		if err != nil {
-			for _, rest := range leases[i+1:] {
+			for _, rest := range admitted[i+1:] {
 				s.hubWorker.refuse(rest, "the worker's tick failed")
 			}
 			return err
@@ -816,7 +844,11 @@ func (s *Scheduler) startLeases(t *leaseTick, report *TickReport) error {
 	if hold == "" && free > 0 {
 		hold = gate.reason([]selection.Candidate{{}})
 	}
-	s.hubWorker.publish(free, hold)
+	admit := min(free, s.Config.Guardrails.MaxSpawnsPerTick)
+	if hold != "" {
+		admit = 0
+	}
+	s.hubWorker.publish(free, admit, hold)
 	return nil
 }
 
@@ -927,6 +959,36 @@ func (s *Scheduler) startLease(l *hubpb.DispatchLease, t *leaseTick, report *Tic
 		s.hubWorker.end(runID, LeaseOutcomeFailed, "the worker could not start the lease")
 	}
 	return ok, err
+}
+
+// endAbortedLeaseStart ends the start of a hub lease the hub aborted while
+// it was starting (its ack timeout, an operator abort); aborted is false, and
+// nothing is done, for any other run. The run is journalled released (the
+// Beads decorator drops the tracker write: the bead is fenced), the worktree
+// this start created (createdTree, "" for none) is removed, and the run is
+// archived so it pins no path for the worktree sweep and a re-dispatched
+// lease of the bead starts afresh. Failing to remove or archive is a report
+// error; err is only a failed release.
+func (s *Scheduler) endAbortedLeaseStart(runID, createdTree string, report *TickReport) (aborted bool, err error) {
+	if s.hubWorker == nil || !s.hubWorker.fencedBead(runID) {
+		return false, nil
+	}
+	reason := "lotan-server aborted the lease before its pane was spawned"
+	report.Add(LeaseAbortedKind, runID, reason)
+	if err := s.release(runID, reason, report); err != nil {
+		return true, err
+	}
+	if createdTree != "" {
+		if worktrees.Remove(&s.Config, createdTree, s.Runner) {
+			report.Add(worktreeRemovedKind, runID, createdTree)
+		} else {
+			report.Errors = append(report.Errors, fmt.Sprintf("%s: worktree %s of the aborted lease could not be removed", runID, createdTree))
+		}
+	}
+	if _, err := s.archiveRun(runID, report, nil); err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("%s: archiving the aborted lease's run: %v", runID, err))
+	}
+	return true, nil
 }
 
 // leaseBranch is the ref a lease's worktree branches off and the branch its
