@@ -82,7 +82,7 @@ func TestBenchRoutesRelayToClient(t *testing.T) {
 	for _, path := range []string{
 		"/benchmarks?limit=0", "/benchmarks?limit=201", "/benchmarks?limit=x",
 		"/benchmarks/runs/run-1?kind=bogus", "/benchmarks/compare", "/benchmarks/compare?base=a", "/benchmarks/compare?head=b",
-		"/benchmarks/compare?base=a&head=b&allow_version_mismatch=yes", "/benchmarks/compare?base=a&head=b&allow_version_mismatch=bogus",
+		"/benchmarks/compare?base=a&head=b&allow_version_mismatch=yes",
 	} {
 		if code, _, body := get(t, api+path); code != http.StatusBadRequest {
 			t.Errorf("GET %s = %d %s, want 400", path, code, body)

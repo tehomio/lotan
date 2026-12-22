@@ -151,6 +151,9 @@ func TestBenchCompareGuardrailsAndVersionMismatch(t *testing.T) {
 	headDiffVer := fakeBenchRun("run-v2", "golden", t0.Add(2*time.Hour), 2)
 	headDiffVer.DatasetVersion = "2"
 	storeFakeBenchRun(t, f.cfg.StateDir, headDiffVer)
+	headLowCache := fakeBenchRun("run-v1-low-cache", "golden", t0.Add(3*time.Hour), 2)
+	headLowCache.Arms[0].MeanCacheHitRatio = 0.2
+	storeFakeBenchRun(t, f.cfg.StateDir, headLowCache)
 
 	// Dataset version mismatch is refused unless allow_version_mismatch is true.
 	if code, _ := getCompare("base=run-v1&head=run-v2"); code != http.StatusBadRequest {
@@ -161,10 +164,10 @@ func TestBenchCompareGuardrailsAndVersionMismatch(t *testing.T) {
 		t.Fatalf("version mismatch with flag = %d %v", code, cmp)
 	}
 
-	// Without bench.toml, default guardrails apply (min_cache_hit_ratio=0.25; head has 0.5).
-	code, cmp = getCompare("base=run-v1&head=run-v1-head")
-	if code != http.StatusOK || cmp.GetVerdict() == "revise" {
-		t.Fatalf("default guardrails = %d verdict=%q reason=%q", code, cmp.GetVerdict(), cmp.GetVerdictReason())
+	// Without bench.toml, default guardrails apply (min_cache_hit_ratio=0.25).
+	code, cmp = getCompare("base=run-v1&head=run-v1-low-cache")
+	if code != http.StatusOK || cmp.GetVerdict() != "revise" || !strings.Contains(cmp.GetVerdictReason(), "min_cache_hit_ratio 0.25") {
+		t.Fatalf("default guardrails = %d verdict=%q reason=%q, want revise for min_cache_hit_ratio 0.25", code, cmp.GetVerdict(), cmp.GetVerdictReason())
 	}
 
 	// A golden bench.toml with a different dataset_id falls back to default guardrails.
