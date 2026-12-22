@@ -1,13 +1,25 @@
 // The operations screens: Benchmarks (interactive Pareto chart with
 // collision-free labels, tooltip and arm-table sync, the candidate diff),
 // Terminals (Kill and Remove behind a confirmation dialog, an attached
-// xterm.js that follows the theme live) and Tokens (copy-once secret,
-// the Revoke dialog). Screen data lives here; builders come from ./fixtures.
+// xterm.js that follows the theme live), Tokens (copy-once secret,
+// the Revoke dialog) and a repository's read-only Defects tab (soak windows,
+// breaker banners, caused-by badges, the retro drawer, live SSE updates and
+// its standalone, 501, empty and retryable error states). Screen data lives here; builders come from ./fixtures.
 // Runs in desktop/mobile x dark/light projects (playwright.config.ts).
-import { before, client, expect, expectAccessible, isMobile, repoState, snap, test, type HubMock, type MockRequest } from "./fixtures";
+import { before, client, expect, expectAccessible, isMobile, NOW, repoState, snap, test, type HubMock, type MockRequest } from "./fixtures";
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import path from "node:path";
-import type { BenchArmSummary, BenchCompareResult, BenchRunSummary, HubTokenInfo, TerminalList } from "../src/types";
+import type {
+  BenchArmSummary,
+  BenchCompareResult,
+  BenchRunSummary,
+  DefectDetail,
+  DefectList,
+  DefectView,
+  DeploySoakView,
+  HubTokenInfo,
+  TerminalList,
+} from "../src/types";
 
 /** Requests the page sent to the mocked hub, by "METHOD path". */
 type Sent = Record<string, unknown[]>;
@@ -443,5 +455,268 @@ test.describe("tokens", () => {
     await snapViewport(page, testInfo, "token-revoke-dialog");
     await page.keyboard.press("Escape");
     await expect(revoke).toBeFocused();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Defects
+
+const DEFECTS_REPO = "tehomio/atlas";
+const DEFECTS_PATH = `/api/v1/repos/${encodeURIComponent(DEFECTS_REPO)}`;
+
+/** An RFC 3339 time the given seconds after NOW. */
+const after = (seconds: number) => new Date(NOW + seconds * 1000).toISOString();
+
+function defectView(over: Partial<DefectView>): DefectView {
+  return {
+    defectId: "def-1",
+    hubRepoId: DEFECTS_REPO,
+    fingerprint: "9f1c2e7a5b3d4c60",
+    sourceKind: "sentry",
+    service: "atlas-api",
+    severity: "p1",
+    status: "remediating",
+    title: "Checkout returns 500 on an empty cart",
+    beadId: "atlas-31",
+    soakId: "soak-7",
+    deploySha: "7d1e3a9c0b2f4e6d8a1c3b5d7f9e1a3c5b7d9f1e",
+    fixPrNumber: 0,
+    fixDeploySha: "",
+    fixAttempts: 1,
+    recurrenceCount: 0,
+    occurrenceCount: 14,
+    origin: { epic: "atlas-e1", bead: "atlas-e1.4", commit: "b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7", confidence: "confirmed" },
+    escapeClass: "missing-edge-case",
+    firstSeenAt: before(5_400),
+    lastSeenAt: before(240),
+    evidence: {},
+    ...over,
+  };
+}
+
+function soakView(over: Partial<DeploySoakView>): DeploySoakView {
+  return {
+    soakId: "soak-7",
+    hubRepoId: DEFECTS_REPO,
+    adapter: "k3s-prod",
+    deployBeadId: "atlas-deploy-7",
+    deploySha: "7d1e3a9c0b2f4e6d8a1c3b5d7f9e1a3c5b7d9f1e",
+    previousSha: "2a4c6e8f0b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a",
+    status: "soaking",
+    errorCount: 2,
+    errorThreshold: 5,
+    startedAt: before(600),
+    soakEndsAt: after(1_200),
+    rollbackReason: "",
+    detail: {},
+    ...over,
+  };
+}
+
+const DEFECT_DETAIL: DefectDetail = {
+  defect: defectView({}),
+  events: [
+    { eventId: "ev-2", source: "sentry-prod", sourceKind: "sentry", fingerprint: "9f1c2e7a5b3d4c60", deploySha: "7d1e3a9c0b2f4e6d8a1c3b5d7f9e1a3c5b7d9f1e", soakId: "soak-7", severity: "p1", occurredAt: before(240), ingestedAt: before(238), payload: {} },
+    { eventId: "ev-1", source: "alertmanager", sourceKind: "alertmanager", fingerprint: "9f1c2e7a5b3d4c60", deploySha: "", soakId: "", severity: "p2", occurredAt: before(5_400), ingestedAt: before(5_398), payload: {} },
+  ],
+  retros: [
+    {
+      retroId: "retro-def-1",
+      defectId: "def-1",
+      originEpic: "atlas-e1",
+      escapeStage: "over-mocked-test",
+      escapeClass: "missing-edge-case",
+      summary: "The cart total divided by the item count, which is zero for an empty cart.",
+      siblingsFound: 2,
+      siblingsFiled: 1,
+      tier2Eligible: true,
+      tier2BeadId: "atlas-40",
+      createdAt: before(1_800),
+      report: {
+        why_missed: "The checkout test mocked the cart repository, so an empty cart never reached the total.",
+        sibling_findings: [
+          { file: "internal/billing/invoice_total.go", line: 88, symbol: "InvoiceTotal", summary: "Same division by the line count in the invoice total.", bead_id: "atlas-41" },
+          { file: "internal/billing/tax.go", line: 31, summary: "Tax rounding divides by the item count.", confidence: "likely" },
+        ],
+        guardrail_proposals: [
+          { tier: 1, kind: "regression-test", target_path: "internal/checkout/total_test.go", rationale: "Cover an empty cart through the real cart store." },
+          { tier: 2, kind: "lint-rule", target_path: "tools/lint/nodivlen.go", rationale: "Flag division by a slice length without a zero guard." },
+        ],
+        tier2_trigger_reason: "second escape of class missing-edge-case from atlas-e1",
+      },
+    },
+  ],
+};
+
+type DefectsMode = "ok" | "empty" | "disabled" | "failing";
+
+/** The defects routes of a worker-mode client (w01) on DEFECTS_REPO and a standalone one (c01). */
+function defects(hub: HubMock) {
+  const state = {
+    mode: "ok" as DefectsMode,
+    list: {
+      hubRepoId: DEFECTS_REPO,
+      status: { stormPaused: true, stormPausedAt: before(900), halted: false, autoDrains: 3, maxOpenDefects: 10 },
+      defects: [
+        defectView({}),
+        defectView({
+          defectId: "def-2",
+          title: "Tile requests retry forever after a 429",
+          severity: "p2",
+          status: "oscillating",
+          sourceKind: "otel",
+          service: "atlas-tiles",
+          recurrenceCount: 2,
+          occurrenceCount: 231,
+          fixPrNumber: 118,
+          origin: { epic: "atlas-e2", bead: "", commit: "", confidence: "correlated" },
+          escapeClass: "retry-policy",
+          lastSeenAt: before(60),
+        }),
+        defectView({
+          defectId: "def-3",
+          title: "Search takes over two seconds on a cold cache",
+          severity: "p3",
+          status: "open",
+          sourceKind: "grafana",
+          service: "atlas-search",
+          beadId: "",
+          occurrenceCount: 3,
+          origin: { epic: "", bead: "", commit: "", confidence: "" },
+          escapeClass: "",
+          lastSeenAt: before(1_200),
+        }),
+        defectView({ defectId: "def-0", title: "Login redirect drops the return path", severity: "p2", status: "resolved", occurrenceCount: 5, resolvedAt: before(86_400), lastSeenAt: before(90_000) }),
+      ],
+    } as DefectList,
+    soaks: [
+      soakView({}),
+      soakView({ soakId: "soak-6", status: "healthy", deploySha: "2a4c6e8f0b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a", startedAt: before(90_000), completedAt: before(88_200) }),
+      soakView({
+        soakId: "soak-5",
+        status: "rolled_back",
+        deploySha: "e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0",
+        startedAt: before(180_000),
+        completedAt: before(179_000),
+        rollbackReason: "post-deploy verify_command failed: exited 1",
+      }),
+    ] as DeploySoakView[],
+    gets: 0,
+  };
+  const refusal = (status: number, error: string, message: string) => ({ status, json: { error, message } });
+  const answer = (ok: () => unknown) => {
+    if (state.mode === "disabled") return refusal(501, "not-implemented", "the defects flow is not enabled on this hub");
+    if (state.mode === "failing") return refusal(500, "internal", "defect store unavailable");
+    return { json: ok() };
+  };
+  hub.clients = [
+    client({ clientId: "w01", repoKey: DEFECTS_REPO, repoName: DEFECTS_REPO, repoRoot: "/src/atlas", mode: "worker", hubRepoId: DEFECTS_REPO }),
+    client({ clientId: "c01", repoKey: "tehomio/tevel", repoName: "tehomio/tevel" }),
+  ];
+  hub.states = { c01: repoState() };
+  hub
+    .on("GET", `${DEFECTS_PATH}/defects`, () => {
+      state.gets++;
+      return answer(() => (state.mode === "empty" ? { ...state.list, status: { ...state.list.status, stormPaused: false }, defects: [] } : state.list));
+    })
+    .on("GET", `${DEFECTS_PATH}/soaks`, () => answer(() => ({ hubRepoId: DEFECTS_REPO, soaks: state.mode === "empty" ? [] : state.soaks })))
+    .on("GET", `${DEFECTS_PATH}/defects/def-1`, { json: DEFECT_DETAIL });
+  return state;
+}
+
+test.describe("defects", () => {
+  test("shows soaks, breaker banners and attributed defects read-only, opens the retro drawer and follows defects events", async ({ page, hub }, testInfo) => {
+    const state = defects(hub);
+    await page.goto("/repos/w01/defects");
+
+    const nav = page.getByRole("navigation", { name: "Repository sections" });
+    await expect(nav.getByRole("link", { name: "Defects" })).toHaveAttribute("aria-current", "page");
+    const soaks = page.getByRole("region", { name: /Deploy soak windows/ });
+    await expect(soaks.getByRole("meter", { name: "Soak errors for deploy 7d1e3a9" })).toHaveAttribute("aria-valuetext", "2 of 5 errors before rollback");
+    await expect(soaks).toContainText("in 20m");
+    await expect(soaks.getByText("rolled back")).toBeVisible();
+    await expect(page.getByText(/Defect storm: autonomous drains paused/)).toBeVisible();
+    await expect(page.getByText("1 defect is oscillating")).toBeVisible();
+
+    const list = page.getByRole("region", { name: /Escaped defects/ });
+    const checkout = list.getByRole("listitem").filter({ hasText: "Checkout returns 500 on an empty cart" });
+    await expect(checkout.getByText("caused by atlas-e1")).toBeVisible();
+    await expect(checkout.getByText("commit b4c5d6e")).toBeVisible();
+    await expect(checkout.getByText("×14 occurrences")).toBeVisible();
+    await expect(list.getByRole("listitem").filter({ hasText: "Search takes over two seconds" }).getByText("unattributed")).toBeVisible();
+
+    // Zero mutation controls: the tab's only buttons open a defect's details.
+    const tab = nav.locator("xpath=following-sibling::*[1]");
+    const names = await tab.getByRole("button").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label") ?? el.textContent));
+    expect(names.every((n) => n?.startsWith("Details for "))).toBe(true);
+    expect(names).toHaveLength(4);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "defects");
+    await snap(page, testInfo, "defects");
+
+    const details = checkout.getByRole("button", { name: "Details for Checkout returns 500 on an empty cart" });
+    await details.click();
+    await expect(details).toHaveAttribute("aria-expanded", "true");
+    await expect(checkout.getByText("internal/billing/invoice_total.go:88 (InvoiceTotal)")).toBeVisible();
+    await expect(checkout.getByText("filed atlas-41")).toBeVisible();
+    await expect(checkout.getByRole("list", { name: "Guardrail proposals" })).toContainText("tools/lint/nodivlen.go");
+    await expect(checkout).toContainText("human-gated guardrail bead atlas-40");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "defects-drawer");
+    await snap(page, testInfo, "defects-drawer");
+
+    // A defects event re-fetches: the soak's rollback failed and the breaker halted.
+    const fetched = state.gets;
+    state.soaks = [
+      soakView({ status: "rollback_failed", completedAt: new Date(NOW).toISOString(), rollbackReason: "rollback_command exited 2" }),
+      ...state.soaks.slice(1),
+    ];
+    state.list = { ...state.list, status: { ...state.list.status, halted: true, haltReason: "rollback of soak-7 failed" } };
+    await hub.emit(page, "defects", { hubRepoId: DEFECTS_REPO });
+    await expect(page.getByText("Rollback failed: the runtime is not verified")).toBeVisible();
+    await expect(page.getByText("Autonomous defect actions are halted")).toBeVisible();
+    await expect(soaks).toContainText("No deploy is soaking now.");
+    expect(state.gets).toBe(fetched + 1);
+    await expect(details).toHaveAttribute("aria-expanded", "true");
+    await expectAccessible(page, testInfo, "defects-rollback-failed");
+    await snap(page, testInfo, "defects-rollback-failed");
+  });
+
+  test("explains a standalone loop, a hub without the defects flow, a quiet repository and a failed load", async ({ page, hub }, testInfo) => {
+    const state = defects(hub);
+    hub.allowConsole(/501 \(Not Implemented\)/).allowConsole(/500 \(Internal Server Error\)/);
+
+    await page.goto("/repos/c01/defects");
+    await expect(page.getByText("Defects are tracked for hub-managed repositories.")).toBeVisible();
+    await expectAccessible(page, testInfo, "defects-standalone");
+    await snap(page, testInfo, "defects-standalone");
+
+    state.mode = "disabled";
+    await page.goto("/repos/w01/defects");
+    await expect(page.getByText("The defects flow is not enabled on this hub.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Retry loading defects" })).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "defects-disabled");
+    await snap(page, testInfo, "defects-disabled");
+
+    state.mode = "empty";
+    await page.goto("/repos/w01/defects");
+    await expect(page.getByText(`No escaped defects recorded for ${DEFECTS_REPO}.`)).toBeVisible();
+    await expect(page.getByText("No post-deploy soak windows recorded yet.")).toBeVisible();
+    await expectAccessible(page, testInfo, "defects-empty");
+    await snap(page, testInfo, "defects-empty");
+
+    state.mode = "failing";
+    await page.goto("/repos/w01/defects");
+    await expect(page.getByRole("alert")).toHaveText("Defects: internal: defect store unavailable");
+    const retry = page.getByRole("button", { name: "Retry loading defects" });
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "defects-error");
+    await snap(page, testInfo, "defects-error");
+
+    state.mode = "ok";
+    await retry.click();
+    await expect(page.getByText("Checkout returns 500 on an empty cart")).toBeVisible();
+    await expect(retry).toHaveCount(0);
   });
 });
