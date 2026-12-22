@@ -884,35 +884,6 @@ func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *tes
 	}
 }
 
-// readingBeadWriter is a fakeBeadWriter that also implements BeadReader:
-// List filters the unfinished records by label, and Comments returns the
-// canned comments of a bead in the tracker's (created_at, id) order.
-type readingBeadWriter struct {
-	*fakeBeadWriter
-	comments map[string][]doltbeads.Comment
-}
-
-func (f readingBeadWriter) List(filter doltbeads.ListFilter) ([]beads.Record, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []beads.Record
-	for _, id := range f.order {
-		rec := f.records[id]
-		if rec.Status == "closed" || (filter.Label != "" && !slices.Contains(rec.Labels, filter.Label)) {
-			continue
-		}
-		out = append(out, rec)
-	}
-	return out, nil
-}
-
-func (f readingBeadWriter) Comments(id string) ([]doltbeads.Comment, error) {
-	if _, err := f.Show(id); err != nil {
-		return nil, err
-	}
-	return f.comments[id], nil
-}
-
 // governedClient registers a standalone conductor of actionRepo that answers
 // ClearExhausted and KillPane, and returns its id.
 func governedClient(t *testing.T, srv *Server, base string) string {
