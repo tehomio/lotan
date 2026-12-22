@@ -11,6 +11,7 @@ import (
 const (
 	secretTranscript = "TRANSCRIPT-SECRET the agent said hello"
 	secretPath       = "/home/someone/private/worktree"
+	secretError      = "ERROR-SECRET stack trace"
 )
 
 func fakeUSD(v float64) *float64 { return &v }
@@ -23,21 +24,24 @@ func fakeRun(id string, created time.Time) bench.Run {
 			Status: "ok", Passed: passed, WallMS: 1200, Turns: 3, TotalTokens: tokens,
 			CacheHitRatio: 0.5, USDCost: usd, FinalText: secretTranscript,
 			TrajectoryJSON: `["` + secretPath + `"]`, FailuresJSON: "[]",
+			EfficiencyPassed: true, Error: secretError,
 		}
 	}
 	return bench.Run{
 		RunRecord: bench.RunRecord{
 			RunID: id, DatasetID: "golden", DatasetVersion: "1", MatrixName: "ablation-4",
-			GitSHA: "0123456789abcdef0123456789abcdef01234567", Harness: "pi", Model: "anthropic/claude",
+			GitSHA: "0123456789abcdef0123456789abcdef01234567", Harness: "pi", HarnessVersion: "1.2.3", Model: "anthropic/claude",
 			Tier: "balanced", Repeats: 1, CreatedAt: created, Status: "complete",
 			Verdict: "keep", VerdictReason: "positive lift", ConfigJSON: `{"worktree":"` + secretPath + `"}`,
 		},
 		Arms: []bench.ArmSummary{
 			{Arm: "full-baseline", Trials: 2, Valid: 2, Passed: 2, PassRate: 1, WilsonLo: 0.34, WilsonHi: 1,
 				PassAtK: 1, PassPowK: 1, MeanTokens: 150, MeanUSD: 0.02, USDKnown: true, MeanWallMS: 1200,
-				MeanCacheHitRatio: 0.5, ParetoOptimal: true},
+				MeanCacheHitRatio: 0.5, ParetoOptimal: true, MedianTokens: 150, MedianUSD: 0.02, MedianKnown: true,
+				CostPerPassUSD: 0.02, CostPerPassKnown: true, CacheKnown: true, EfficiencyPassRate: 1, EfficiencyKnown: true},
 			{Arm: "bare", Trials: 2, Valid: 2, Passed: 1, PassRate: 0.5, WilsonLo: 0.09, WilsonHi: 0.91,
-				PassAtK: 0.5, PassPowK: 0.5, MeanTokens: 100, MeanWallMS: 1200},
+				PassAtK: 0.5, PassPowK: 0.5, MeanTokens: 100, MeanWallMS: 1200, MedianTokens: 100, MedianKnown: true,
+				EfficiencyPassRate: 1, EfficiencyKnown: true},
 		},
 		Trials: []bench.TrialRecord{
 			trial("t1", "bare", true, 100, nil),

@@ -42,6 +42,8 @@ directory, or a repository root that holds the default dataset
 
 `report` and `compare` accept a stored run id or a committed snapshot id (or a
 snapshot file). With no run id, `report` uses the latest stored run.
+`compare` refuses two sides of different dataset versions (a refusal naming both);
+the library accepts an explicit override that compares them with a `warning`.
 
 ## Dataset authoring
 
@@ -66,12 +68,14 @@ dataset_id = "lotan-golden"        # lowercase letters, digits, '.', '_', '-'; s
 dataset_version = "2026.12.1"      # required, free text
 default_matrix = "ablation-4"      # built-in, or a [[matrices]] name in this file
 default_repeats = 3                # >= 1
+default_judge_model = ""           # optional judge model for rubric tasks
 
 [guardrails]                       # all optional; defaults shown
 max_usd_delta_pct = 25.0           # >= 0
 max_token_tax_pct = 30.0           # >= 0
 min_cache_hit_ratio = 0.25         # within [0, 1]
 min_pass_pow_k_delta = 0.0
+max_sign_test_p = 0.10             # within (0, 1]; 1.0 disables the significance gate
 ```
 
 Custom matrices are declared with `[[matrices]]` and `[[matrices.arms]]`; see
@@ -263,15 +267,18 @@ There is no absolute spend ceiling flag in v1. Cost is controlled in three ways:
    (`--repeats`), fewer or cheaper tasks, a lower `--parallel`, and a tighter
    `timeout_s` and `[expect.efficiency].max_tokens` on each task all cap what a run
    can cost. `plan` gives the trial count.
-2. **Judge what the run cost.** The verdict compares the head arm to the base arm and
-   breaches a verdict when the candidate costs more than the baseline:
-   - `max_usd_delta_pct`: mean USD per trial may rise by at most this percentage when
-     the candidate also lifts pass rate. The USD check runs only when both arms are
-     priced in `internal/pricing`; an unpriced model has a null USD cost and skips it.
-   - `max_token_tax_pct`: mean total tokens per trial may rise by at most this
-     percentage under the same condition.
-   - `min_cache_hit_ratio`: the candidate's mean KV-cache hit ratio must stay at or
-     above this floor when cache telemetry is present.
+2. **Judge what the run cost.** A candidate verdict compares the head arm to the base
+   arm on per-task-median cost (the mean over tasks of each task's median trial) and
+   breaches a verdict when the candidate costs more than the baseline. An ablation
+   verdict (a head arm other than `candidate`) reports the same deltas but enforces no
+   cost guardrail:
+   - `max_usd_delta_pct`: USD per trial may rise by at most this percentage. It applies
+     when both arms are priced (by `internal/pricing`, else by the harness-reported
+     cost); then `max_token_tax_pct` is reported but not enforced.
+   - `max_token_tax_pct`: when either arm is unpriced, tokens per trial may rise by at
+     most this percentage.
+   - `min_cache_hit_ratio`: the head arm's mean KV-cache hit ratio must stay at or
+     above this floor when cache telemetry is present. It applies in both modes.
 3. **Refuse on an empty return.** A candidate that raises cost with no pass-rate lift
    returns `reject`, and any incomplete trial returns `run-more`.
 
@@ -284,20 +291,20 @@ Precedence, highest first; the verdict is mutually exclusive:
 
 | Verdict | When | Exit |
 |---|---|---|
-| `run-more` | Any compared arm has an invalid, timed-out or missing trial; or no difference observed between the arms (zero lift at equal cost) | 1 |
-| `reject` | Negative pass-rate lift; `pass^k` delta below `min_pass_pow_k_delta`; zero lift with a positive token or USD increase | 1 |
-| `revise` | Positive lift, but a cost or cache guardrail is breached; the breach is listed in `verdict_reason` | 1 |
-| `keep` | Positive lift within every guardrail, or zero lift at lower cost (a Pareto improvement) | 0 |
+| `run-more` | Any compared arm has an invalid, timed-out or missing trial; a pass-rate change whose sign-test p exceeds `max_sign_test_p` (with no guardrail breach on a negative one); or no difference observed between the arms | 1 |
+| `reject` | `pass^k` delta below `min_pass_pow_k_delta`; a significant negative pass-rate lift, or an insignificant one with a cost or cache breach; zero lift with a cost tax (candidate mode) or a cache breach | 1 |
+| `revise` | Positive lift, but a cost or cache guardrail is breached, whatever its significance; the breach is listed in `verdict_reason` | 1 |
+| `keep` | A significant positive lift within every guardrail, or zero lift at lower cost (a Pareto improvement) | 0 |
 
 The verdict follows the arms' aggregate change: the pass-rate and `pass^k` deltas, the
-token and USD change, and the guardrails. The exact sign test over paired
-`(task, repeat)` blocks (per-task changes for `compare`) is reported as a p-value for
-judging significance, and it does not affect the verdict.
+cost change and the guardrails. The exact sign test over paired `(task, repeat)` blocks
+(per-task changes for `compare`) gates a pass-rate change: it is significant when its p
+is at most `max_sign_test_p`, always at `1.0`.
 
 Reports also show per-arm pass rate with a 95% Wilson interval, `pass@k` and
-`pass^k` at `k = repeats`, mean tokens and USD, mean wall time, cache hit ratio and
+`pass^k` at `k = repeats`, mean tokens and USD, per-task-median USD, cost per pass, the efficiency pass rate, mean wall time, cache hit ratio and
 the Pareto flag. An arm is Pareto-optimal when no other arm has both a pass rate at
-least as high and a mean cost at most as high, with one of the two strictly better.
+least as high and a cost (per-task-median USD, else mean USD, else tokens) at most as high, with one of the two strictly better.
 
 ## Snapshotting
 
@@ -313,11 +320,11 @@ lotan bench snapshot <run-id> --name baseline-2026-12 --force
   JSON with a fixed key order, so a re-export of the same run is byte-identical and
   git diffs stay small.
 - **Contents.** Schema `lotan.bench.snapshot/v1` with dataset id and version, git
-  SHA, harness, model, tier, matrix, repeats, per-arm summary metrics and Pareto
+  SHA, harness and its version, model, tier, matrix, repeats, per-arm summary metrics and Pareto
   flags, per-task per-arm pass rates and metrics, and the verdict.
 - **Excluded.** Raw model transcripts, grader stdout and stderr, API keys, and host
   filesystem paths. A snapshot contains no content that a model or a grader produced.
-- **Limits.** Export refuses a snapshot over 32 KiB. Reads accept up to 1 MiB.
+- **Limits.** Export refuses a snapshot over 64 KiB. Reads accept up to 1 MiB.
 - **Use.** `validate` checks every committed snapshot. `compare` and `report` accept a
   snapshot id as a baseline, so a branch can be measured against a committed baseline
   with `lotan bench compare <baseline-id> <run-id>`. Snapshots of different datasets
