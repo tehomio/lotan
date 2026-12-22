@@ -158,7 +158,7 @@ func run(t *testing.T, dir string, opts RunOptions) []invocation {
 	t.Helper()
 	pi, log := fakePi(t)
 	opts.ApproveModelRun = true
-	opts.Runner = &evalcore.PiRunner{Pi: pi}
+	opts.Runner = &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi}
 	sum, err := Run(context.Background(), dir, opts)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -329,7 +329,7 @@ func TestRunRefusesWithoutApprovalAndOnTierModelOverride(t *testing.T) {
 	persona := standalone(t, "", "Solo body.\n", evalsFor("solo"))
 	ablation := prepare(t, PrepareOptions{Persona: persona}).Dir
 	pi, log := fakePi(t)
-	runner := &evalcore.PiRunner{Pi: pi}
+	runner := &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi}
 	if _, err := Run(context.Background(), ablation, RunOptions{Runner: runner}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("unapproved run: err = %v", err)
 	}

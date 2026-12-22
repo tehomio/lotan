@@ -208,8 +208,19 @@ which journals the agent's lifetime and forwards signals.
   login (`internal/evalcore`). Refresh tokens are blanked, `!command` keys are
   dropped, and the copy is removed when pi exits. Every secret in the host
   store is masked in trial records. Only the host `pi auth` refreshes a token.
-  Trials are not sandboxed. See
-  [the decision record](./.agents/docs/decisions/eval-host-pi-login.md).
+  See [the decision record](./.agents/docs/decisions/eval-host-pi-login.md).
+- **Eval trial sandbox.** `internal/evalcore` confines each Pi trial and every
+  code grader with its own allowlist sandbox, separate from `internal/sandbox`:
+  bubblewrap on Linux, a `sandbox-exec` Seatbelt profile on macOS. Only the
+  trial scratch directory is writable. The real `$HOME`, the host repository,
+  and `TrialSpec.BlockedReadPaths` stay unreadable, and graders run without
+  network. A repository fixture is checked out with `git archive` into a
+  standalone single-commit repository, so the trial holds no link back to the
+  host repository. Toolchain shims (mise) are resolved once on the host to
+  concrete install roots exposed read-only. Pi's output and the grader inputs
+  sit beside the scratch, not in it, and host code touching the scratch after
+  Pi ran never follows a symlink out of it (the agent may plant any).
+  `PiRunner.UnsafeNoSandbox` is the only opt-out.
 - **Supervisor launch environment.** A multiplexer daemon does not pass the
   caller's environment to a new pane. `lotan supervisor start` therefore writes
   a filtered copy to a `0600` launch-env file. That file lives under
@@ -338,7 +349,7 @@ answer "where does X live?".
 | `internal/worktrees`, `internal/worktreesweep` | Per-run worktrees; reaping of leftovers with a hidden-ref save |
 | `internal/multiplexer` | The backend-neutral pane contract; a leaf package |
 | `internal/zellij`, `internal/herdr`, `internal/herdrcore`, `internal/tmux`, `internal/headless` | One multiplexer adapter each; `headless` runs detached subprocesses |
-| `internal/harness`, `internal/sandbox` | Harness command templating and environment; OS sandbox wrappers |
+| `internal/harness`, `internal/sandbox` | Harness command templating and environment; OS sandbox wrappers for agents |
 
 ### Scheduler
 
@@ -416,6 +427,9 @@ unavailable instead of running the agent unsandboxed.
 
 ### Fail closed
 
+- An eval trial refuses (`ErrRefused`) before any model call when its sandbox
+  cannot run: `Preflight` probes the backend, and any OS other than Linux
+  or macOS is refused.
 - A requested sandbox that cannot be provided is an error. Network
   `isolated` is refused on macOS Seatbelt, which has no per-process network
   namespace, and on Linux when `pasta` is missing.

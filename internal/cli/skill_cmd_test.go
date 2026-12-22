@@ -207,7 +207,7 @@ func TestSkillEvalLifecycleExitCodes(t *testing.T) {
 		return func() { newTrialRunner = old }
 	}(newTrialRunner))
 	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
-		return &skilleval.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+		return &skilleval.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 
 	cases := `{"schema_version":1,"skill":"demo","evals":[{"id":"c1","mode":"trigger","prompt":"Convert it.","expect":{"outcome":{"contains":["DONE"]}}}]}`
@@ -304,7 +304,7 @@ func TestSkillEvalCorpusMode(t *testing.T) {
 		return func() { newTrialRunner = old }
 	}(newTrialRunner))
 	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
-		return &skilleval.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+		return &skilleval.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	t.Setenv("HOME", t.TempDir()) // no operator price overrides
 	loaded := func(name string) string {
@@ -403,7 +403,7 @@ func TestSkillEvalUsesLocalPiLogin(t *testing.T) {
 	oldTrial := newTrialRunner
 	t.Cleanup(func() { newTrialRunner = oldTrial })
 	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
-		return &skilleval.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+		return &skilleval.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	cases := `{"schema_version":1,"skill":"demo","evals":[{"id":"c1","mode":"trigger","prompt":"Convert it.","expect":{"outcome":{"contains":["DONE"]}}}]}`
 	skill := demoSkill(t, skillBody, map[string]string{"evals/evals.json": cases})

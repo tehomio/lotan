@@ -158,7 +158,7 @@ func TestPersonaEvalLifecycleExitCodes(t *testing.T) {
 		return func() { newPersonaTrialRunner = old }
 	}(newPersonaTrialRunner))
 	newPersonaTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
-		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 
 	persona := demoPersona(t, personaBody, map[string]string{"evals/evals.json": personaEvals})
@@ -266,10 +266,10 @@ func TestPersonaAndContextEvalUseLocalPiLogin(t *testing.T) {
 	oldPersona, oldContext := newPersonaTrialRunner, newContextTrialRunner
 	t.Cleanup(func() { newPersonaTrialRunner, newContextTrialRunner = oldPersona, oldContext })
 	newPersonaTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
-		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
-		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	persona := demoPersona(t, personaBody, map[string]string{"evals/evals.json": personaEvals})
 	repo := demoContextRepo(t, map[string]string{".agents/context-evals/evals.json": contextEvals})
