@@ -259,6 +259,10 @@ func (p *publisher) reconcileLocal(t install.Target, installed bool) (install.Re
 	for _, e := range entries {
 		if !install.IsOverlayFormula(e) {
 			paths = append(paths, e.Path)
+			// A retired legacy agy agent is retired in place only while ignored.
+			if legacy := install.LegacyAgyPath(e.Path); legacy != "" {
+				paths = append(paths, legacy)
+			}
 		}
 	}
 	ignored, err := p.ignored(t.Root, paths)
@@ -346,6 +350,8 @@ func mergeReports(t install.Target, published, local install.ReconcileReport, un
 	out.Written = append(out.Written, local.Written...)
 	sort.Strings(out.Written)
 	out.Removed = append(slices.Clone(published.Removed), local.Removed...)
+	out.Retired = append(slices.Clone(published.Retired), local.Retired...)
+	sort.Strings(out.Retired)
 	out.Refused = append(slices.Clone(published.Refused), local.Refused...)
 	sort.Slice(out.Refused, func(i, j int) bool { return out.Refused[i].Path < out.Refused[j].Path })
 	return out

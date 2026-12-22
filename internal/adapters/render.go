@@ -457,7 +457,14 @@ func (r *renderer) addAgy(name, source, role string) error {
 	if !isResearchSkill(name) {
 		contextBrief = "\n\n" + strings.TrimSuffix(contextBriefSection, "\n")
 	}
-	content, err := renderTemplate(r.tmpls["agy"], map[string]string{"name": name, "source": source, "description": quoted, "tools": tools, "model": model, "context_brief": contextBrief})
+	// A repo-scope canonical persona pointer also names the user-scope copy:
+	// a worktree can lack the gitignored .lotan/. Overlay sources and the
+	// research skill carry no such hint.
+	sourceFallback := ""
+	if strings.HasPrefix(source, lotanCore+"/personas/") {
+		sourceFallback = " (or `~/" + source + "` if `" + lotanCore + "/` is absent in a worktree)"
+	}
+	content, err := renderTemplate(r.tmpls["agy"], map[string]string{"name": name, "source": source, "source_fallback": sourceFallback, "description": quoted, "tools": tools, "model": model, "context_brief": contextBrief})
 	if err != nil {
 		return err
 	}
