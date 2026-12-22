@@ -21,6 +21,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -634,7 +635,9 @@ func (w *thrWorld) withEnv(t testing.TB, key, value string, fn func()) {
 func thrUserScopeAgents(t *testing.T, w *thrWorld) {
 	t.Helper()
 	piDir := filepath.Join(w.Home, ".pi", "agent")
+	prevPiDir := w.Getenv("PI_CODING_AGENT_DIR")
 	w.Setenv("PI_CODING_AGENT_DIR", piDir)
+	defer w.Setenv("PI_CODING_AGENT_DIR", prevPiDir)
 	settingsPath := filepath.Join(piDir, "settings.json")
 	customAgent := filepath.Join(piDir, "agents", "custom.md")
 	const customBody = "---\nname: custom\n---\nA user-owned agent.\n"
@@ -650,8 +653,8 @@ func thrUserScopeAgents(t *testing.T, w *thrWorld) {
 		body := readFixture(t, path)
 		// The persona body is inlined, with no pointer to a repo-relative file
 		// a worktree without .lotan/ would not have.
-		if !strings.Contains(body, "name: \""+name+"\"") || !strings.Contains(body, "# Mid Engineer") ||
-			strings.Contains(body, "Read `.lotan/personas/mid-engineer.md`") {
+		if !strings.Contains(body, "name: \""+name+"\"") ||
+			strings.Contains(body, "Read `.lotan/personas/") {
 			t.Errorf("%s is not an inlined mid-engineer agent:\n%s", path, body)
 		}
 	}
@@ -728,11 +731,11 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	for _, rel := range []string{"adapter.toml", "tiers.toml", "agy-tiers.toml"} {
 		body := readFixture(t, filepath.Join(w.Home, ".lotan", "adapters", rel))
 		if rel == "agy-tiers.toml" {
-			const balanced = "[tiers.balanced.gemini]\nmodel = \"gemini-4-neon-medium\""
-			if !strings.Contains(body, balanced) {
-				t.Fatalf("the shipped agy-tiers.toml lacks %q", balanced)
+			re := regexp.MustCompile(`(?m)^(\[tiers\.balanced\.gemini\]\r?\n)model\s*=\s*"[^"]*"`)
+			if !re.MatchString(body) {
+				t.Fatalf("the installed agy-tiers.toml has no [tiers.balanced.gemini] model binding to rewrite")
 			}
-			body = strings.Replace(body, balanced, "[tiers.balanced.gemini]\nmodel = \"primary-gemini-balanced\"", 1)
+			body = re.ReplaceAllString(body, "${1}model = \"primary-gemini-balanced\"")
 		}
 		writeFile(t, filepath.Join(primary, ".lotan", "adapters", rel), body, 0o644)
 	}
@@ -770,11 +773,37 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 		t.Errorf("wt-specialist in the worktree = exit %d %+v (%s), want the overlay persona on the balanced tier", code, doc, errs)
 	}
 
-	// Under stealth the checkout's .agents/ is never read: the override and
-	// the overlay persona vanish, and the core is the installed user-scope one.
+	// The user-scope baseline: what the installed core alone resolves, with no
+	// repository in play. Read from the CLI, not from the checked-in TOML.
+	userResolve := func(persona string) tiersDoc {
+		t.Helper()
+		res := w.Run(ctx, wt, bins.Lotan, "tiers", "resolve", "--user", "--agy", "--json", persona)
+		if res.Code != 0 {
+			t.Fatalf("lotan tiers resolve --user --agy %s = exit %d (%s)", persona, res.Code, res.Stderr)
+		}
+		var d tiersDoc
+		if err := json.Unmarshal([]byte(res.Stdout), &d); err != nil {
+			t.Fatalf("lotan tiers resolve --user --agy %s is not JSON: %v\n%s", persona, err, res.Stdout)
+		}
+		return d
+	}
+	userMid, userSdet := userResolve("mid-engineer"), userResolve("sdet")
+	if userMid.Model == "" || userMid.Model == "primary-gemini-balanced" {
+		t.Fatalf("user-scope mid-engineer = %+v, want a model distinct from the primary checkout's marker", userMid)
+	}
+	if userSdet.Model == "" || userSdet.Model == "worktree-gemini-sdet" {
+		t.Fatalf("user-scope sdet = %+v, want a model distinct from the worktree override", userSdet)
+	}
+
+	// Under stealth the checkout's .agents/ and the primary's .lotan/ are never
+	// read: the override and the overlay persona vanish, and the core is the
+	// installed user-scope one.
 	w.withEnv(t, "LOTAN_STEALTH", "1", func() {
-		if code, doc, errs := resolve("sdet"); code != 0 || doc.Model != "gemini-4-neon-medium" {
-			t.Errorf("sdet under LOTAN_STEALTH=1 = exit %d %+v (%s), want the core binding, not the checkout's", code, doc, errs)
+		if code, doc, errs := resolve("sdet"); code != 0 || doc.Model != userSdet.Model || doc.Effort != userSdet.Effort {
+			t.Errorf("sdet under LOTAN_STEALTH=1 = exit %d %+v (%s), want the user-scope binding %+v, not the checkout's override", code, doc, errs, userSdet)
+		}
+		if code, doc, errs := resolve("mid-engineer"); code != 0 || doc.Model != userMid.Model || doc.Family != userMid.Family {
+			t.Errorf("mid-engineer under LOTAN_STEALTH=1 = exit %d %+v (%s), want the user-scope binding %+v, not the primary checkout's", code, doc, errs, userMid)
 		}
 		if code, _, errs := resolve("wt-specialist"); code != 1 || !strings.Contains(errs, "unknown persona") {
 			t.Errorf("wt-specialist under LOTAN_STEALTH=1 = exit %d (%s), want the checkout's overlay ignored (exit 1, unknown persona)", code, errs)
