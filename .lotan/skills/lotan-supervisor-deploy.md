@@ -81,6 +81,8 @@ output, probe and rollout state (`kubectl get|describe|logs`, telemetry MCPs,
 - **Verified human-only gate** (physical host or network fault, unapproved
   destructive step, credentials, a held plan): `lotan supervisor escalation
   update --diagnosis "<root cause>" --recommendation "<next step>" --escalate <id>`.
+  Run this command with the wake's seeded `<id>` before replying; the escalation
+  record is the handoff, and a prose summary without it leaves the human unpaged.
 - Never re-run the deploy blindly, and never roll back by hand.
 
 ## Wake exceptions
