@@ -191,6 +191,8 @@ func (*DevOpsFlow) Interval(cfg config.Supervisor) time.Duration {
 // every tick while it holds.
 func (*DevOpsFlow) LevelKinds() []string { return []string{DevOpsWakeSourceUnavailable} }
 
+var _ LevelFlow = (*DevOpsFlow)(nil)
+
 // devopsState is the persisted flow state.
 type devopsState struct {
 	Version   int                         `json:"version"`

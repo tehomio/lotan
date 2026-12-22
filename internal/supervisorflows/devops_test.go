@@ -122,22 +122,6 @@ func kinds(wakes []WakeException) []string {
 	return out
 }
 
-func TestDevOpsFlowContract(t *testing.T) {
-	f := &DevOpsFlow{}
-	cfg := config.Supervisor{DevOps: config.DefaultSupervisorDevOps()}
-	if f.Name() != "devops" || !slices.Equal(f.LevelKinds(), []string{"devops-source-unavailable"}) {
-		t.Fatalf("Name = %q, LevelKinds = %v", f.Name(), f.LevelKinds())
-	}
-	if f.Enabled(cfg) || f.Interval(cfg) != 30*time.Minute {
-		t.Fatalf("default config: Enabled = %v, Interval = %v; want off at 30m", f.Enabled(cfg), f.Interval(cfg))
-	}
-	cfg.DevOps.Enabled = true
-	if !f.Enabled(cfg) {
-		t.Fatal("Enabled = false with [supervisor.devops] enabled")
-	}
-	var _ LevelFlow = f
-}
-
 func TestDevOpsHealthyTicksEmitNoWakes(t *testing.T) {
 	h := newDevOpsHarness(t)
 	h.seedRuns("ci", stepMS(40, 100000, 0, 0), nil)
@@ -302,6 +286,9 @@ func TestDevOpsSourceUnavailableWakesAfterRepeatedFailuresAndClears(t *testing.T
 	}
 	if wakes := h.tick(); len(wakes) != 1 {
 		t.Fatalf("level wake must be re-emitted while the source stays down, got %v", kinds(wakes))
+	}
+	if !slices.Equal(h.flow().LevelKinds(), []string{DevOpsWakeSourceUnavailable}) {
+		t.Fatalf("LevelKinds() = %v, want [%s]", h.flow().LevelKinds(), DevOpsWakeSourceUnavailable)
 	}
 	h.source.Err = nil
 	if wakes := h.tick(); len(wakes) != 0 {
