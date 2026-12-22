@@ -82,6 +82,7 @@ func runContract(t *testing.T, open backend) {
 		"reset counters":                         testCounters,
 		"vault lease accessor lifecycle":         testVaultLeases,
 		"flow state crud":                        testFlowState,
+		"devops runs, jobs, tests, regressions":  testDevOps,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}

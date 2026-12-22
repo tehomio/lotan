@@ -150,7 +150,7 @@ type DevOpsPruneStats struct {
 }
 
 // OpenDevOpsSQLite opens (or creates) a standalone local SQLite database at
-// path and applies only migration v4 (the hub_devops_* schema).
+// path and applies only migration v5 (the hub_devops_* schema).
 func OpenDevOpsSQLite(ctx context.Context, path string) (DevOpsStore, error) {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
