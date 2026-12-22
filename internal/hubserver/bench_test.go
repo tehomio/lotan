@@ -58,13 +58,31 @@ func TestBenchRoutesRelayToClient(t *testing.T) {
 	if code != http.StatusOK || field(t, body, "verdict") != "keep" || field(t, body, "signTestP") != 0.25 {
 		t.Fatalf("compare = %d %s", code, body)
 	}
-	if got := recv(t, fc.requests).GetBenchCompare(); got.GetBaseId() != "a" || got.GetHeadId() != "b" {
+	if got := recv(t, fc.requests).GetBenchCompare(); got.GetBaseId() != "a" || got.GetHeadId() != "b" || got.GetAllowVersionMismatch() {
 		t.Fatalf("client got %v", got)
+	}
+
+	for _, tc := range []struct {
+		param string
+		want  bool
+	}{
+		{"false", false},
+		{"0", false},
+		{"true", true},
+		{"1", true},
+	} {
+		if code, _, body := get(t, api+"/benchmarks/compare?base=a&head=b&allow_version_mismatch="+tc.param); code != http.StatusOK {
+			t.Fatalf("compare allow_version_mismatch=%s = %d %s", tc.param, code, body)
+		}
+		if got := recv(t, fc.requests).GetBenchCompare(); got.GetAllowVersionMismatch() != tc.want {
+			t.Fatalf("allow_version_mismatch=%s forwarded %v, want %v", tc.param, got.GetAllowVersionMismatch(), tc.want)
+		}
 	}
 
 	for _, path := range []string{
 		"/benchmarks?limit=0", "/benchmarks?limit=201", "/benchmarks?limit=x",
 		"/benchmarks/runs/run-1?kind=bogus", "/benchmarks/compare", "/benchmarks/compare?base=a", "/benchmarks/compare?head=b",
+		"/benchmarks/compare?base=a&head=b&allow_version_mismatch=yes", "/benchmarks/compare?base=a&head=b&allow_version_mismatch=bogus",
 	} {
 		if code, _, body := get(t, api+path); code != http.StatusBadRequest {
 			t.Errorf("GET %s = %d %s, want 400", path, code, body)
