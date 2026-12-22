@@ -375,6 +375,34 @@ func (d *Dispatcher) ResolveEscalation(ctx context.Context, id string) error {
 	return err
 }
 
+// ParkEscalation parks open escalation id out of the active queue. It writes
+// the store directly and sends the runner no input, so parking costs no LLM
+// turn.
+func (d *Dispatcher) ParkEscalation(ctx context.Context, id, reason, resumeCondition string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("%w: escalation id is required", ErrInvalidCommand)
+	}
+	if d.Store == nil {
+		return errors.New("supervisorrun: no runtime store to park escalations in")
+	}
+	_, err := NewEscalationStore(d.Store, nil).Park(ctx, id, reason, resumeCondition)
+	return err
+}
+
+// UnparkEscalation returns parked escalation id to needs_decision. It writes
+// the store directly and sends the runner no input, so unparking costs no LLM
+// turn.
+func (d *Dispatcher) UnparkEscalation(ctx context.Context, id string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("%w: escalation id is required", ErrInvalidCommand)
+	}
+	if d.Store == nil {
+		return errors.New("supervisorrun: no runtime store to unpark escalations in")
+	}
+	_, err := NewEscalationStore(d.Store, nil).Unpark(ctx, id)
+	return err
+}
+
 // Control runs an operator action: "trim", "recycle", "wake" or
 // "self_release" (the explicit self-release flow).
 func (d *Dispatcher) Control(ctx context.Context, action string) error {

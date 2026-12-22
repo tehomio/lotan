@@ -914,6 +914,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/admission/spec.md#Centralized hub bead dispatch and capability-aware routing",
 			"openspec/specs/lotan/admission/spec.md#Lease TTL expiry, handoff release, and stale-worker fencing",
+			"openspec/specs/lotan/admission/spec.md#One-bead drains",
 			"openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views",
 		},
 		RegressionBead: "lotan-tx9z",
@@ -975,6 +976,9 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	if is, _ := dolt.Issue(hubRun); is.Status != "closed" {
 		t.Errorf("Dolt %s status after LeaseReport(completed) = %q, want closed", hubRun, is.Status)
 	}
+	WaitFor(t, hubWait, "the completed one-bead drain to be removed", func() bool {
+		return !slices.Contains(hubDrainIDs(t, s), hubRun)
+	})
 
 	var bd BdState
 	e.ReadShimState("bd", &bd)
@@ -1022,6 +1026,8 @@ type forgePR struct {
 	Author string
 	Body   string
 	Labels []string
+	// Files is the PR's changed file paths; empty defaults to ["go.mod"].
+	Files []string
 	// State is the pull request's mergeable_state; "" is "clean". "dirty"
 	// also reports mergeable=false.
 	State string
@@ -1058,8 +1064,22 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 	m.HandleFunc("GET /repos/org/app/pulls", g.authed(g.list))
 	m.HandleFunc("POST /repos/org/app/pulls", g.authed(g.create))
 	m.HandleFunc("GET /repos/org/app/pulls/{n}", g.authed(g.detail))
-	m.HandleFunc("GET /repos/org/app/pulls/{n}/files", g.authed(func(w http.ResponseWriter, _ *http.Request) {
-		g.json(w, http.StatusOK, []map[string]any{{"filename": "go.mod"}})
+	m.HandleFunc("GET /repos/org/app/pulls/{n}/files", g.authed(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.PathValue("n"))
+		files := []string{"go.mod"}
+		g.mu.Lock()
+		for _, p := range g.prs {
+			if p.Number == n && len(p.Files) > 0 {
+				files = slices.Clone(p.Files)
+				break
+			}
+		}
+		g.mu.Unlock()
+		out := make([]map[string]any, 0, len(files))
+		for _, f := range files {
+			out = append(out, map[string]any{"filename": f})
+		}
+		g.json(w, http.StatusOK, out)
 	}))
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/merge", g.authed(g.merge))
 	m.HandleFunc("PUT /repos/org/app/pulls/{n}/update-branch", g.authed(g.updateBranch))
@@ -1409,7 +1429,7 @@ func closeoutAuditOutcomes(t testing.TB, s *Server) []string {
 // and the release train refuses a capability merge until its window opens.
 func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=release-train-capability-gate
+	// itaudit:drift-reviewed=pr-506
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-07",
 		Boundary: "hub",
@@ -1896,6 +1916,7 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 // patch-only when a new .0 release is tagged upstream.
 func TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-506
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-11",
 		Boundary: "hub",
@@ -2695,6 +2716,7 @@ func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Safe coexistence of server-hosted flows over shared hub backends",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `unblock` flow emits `epic-wedged` wakes for Hub-managed and standalone epic drains",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `deploy` flow withholds `post-merge` deploy beads until `CloseoutPostMerge`",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Renovate merge approvals and server-side execution",
 		},
 		Invariant: "concurrency:server-flows-share-hub-backends",
 	})
@@ -2751,11 +2773,14 @@ func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 	const (
 		patchSHA = "3333333333333333333333333333333333333333"
 		capSHA   = "4444444444444444444444444444444444444444"
+		majorSHA = "5555555555555555555555555555555555555555"
 	)
 	gh := newFakeGitHub(t, pub, []forgePR{
 		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA},
-		{Number: 2, Title: "chore(deps): update module foo from 1.2.3 to 1.2.4", Ref: "renovate/foo", SHA: patchSHA, Author: "renovate[bot]"},
+		{Number: 2, Title: "chore(deps): update module foo from 1.2.3 to 1.2.4", Ref: "renovate/foo", SHA: patchSHA, Author: "renovate[bot]",
+			Files: []string{"infra/instances/infra/vault-secrets-operator/values.yaml"}},
 		{Number: 3, Title: "feat(deps): add bar support from 2.1.0 to 2.2.0", Ref: "renovate/bar", SHA: capSHA, Author: "renovate[bot]"},
+		{Number: 4, Title: "chore(deps): update major baz from 1.0.0 to 2.0.0", Ref: "renovate/baz", SHA: majorSHA, Author: "renovate[bot]"},
 	})
 	webhookSecret := filepath.Join(e.Root, "webhook-secret")
 	writeFile(t, webhookSecret, "itest-webhook\n", 0o600)
@@ -2850,7 +2875,47 @@ target_repo = %q
 	})
 	_, _, merges := gh.snapshot()
 	if len(merges) != 1 || merges[0]["number"] != "2" || merges[0]["sha"] != patchSHA {
-		t.Errorf("REST merges %v, want only the patch-safe Renovate PR #2 pinned to %s (capability PR #3 held by the release train)", merges, patchSHA)
+		t.Errorf("REST merges %v, want only the patch-safe Renovate PR #2 pinned to %s (capability PR #3 held by the release train, major PR #4 awaiting approval)", merges, patchSHA)
+	}
+
+	// RenovateFlow opened a pending renovate-merge card for major PR #4;
+	// operator approval executes the pinned merge server-side and audits it.
+	var renCard struct {
+		ApprovalID string
+		Status     string
+	}
+	WaitFor(t, hubWait, "RenovateFlow to publish the renovate-merge approval card for #4", func() bool {
+		code, body := hubCall(t, s, http.MethodGet, "/api/v1/approvals?kind=renovate-merge", s.Token, nil)
+		var out struct {
+			Approvals []struct {
+				ApprovalID string `json:"approvalId"`
+				TargetRef  string `json:"targetRef"`
+				Status     string `json:"status"`
+			} `json:"approvals"`
+		}
+		if code != http.StatusOK || json.Unmarshal(body, &out) != nil {
+			return false
+		}
+		for _, a := range out.Approvals {
+			if a.TargetRef == "#4" {
+				renCard.ApprovalID, renCard.Status = a.ApprovalID, a.Status
+				return true
+			}
+		}
+		return false
+	})
+	if renCard.Status != "pending" {
+		t.Fatalf("renovate-merge card %s is %q, want pending", renCard.ApprovalID, renCard.Status)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, "/api/v1/approvals/"+renCard.ApprovalID+"/decide", s.Token, map[string]string{"decision": "approve", "note": "merge major"}); code != http.StatusOK {
+		t.Fatalf("POST approvals/%s/decide = %d %s, want 200", renCard.ApprovalID, code, body)
+	}
+	_, _, merges = gh.snapshot()
+	if len(merges) != 2 || merges[1]["number"] != "4" || merges[1]["sha"] != majorSHA {
+		t.Errorf("REST merges after renovate-merge approval = %v, want PR #4 merged at %s", merges, majorSHA)
+	}
+	if rows := hubAuditRows(t, s, "pr.merge"); !slices.Equal(rows, []string{"ok:merge major"}) {
+		t.Errorf("pr.merge audit rows = %v, want [ok:merge major]", rows)
 	}
 
 	// UnblockFlow: the open blocker of the drained gated bead is admitted
@@ -2933,6 +2998,18 @@ target_repo = %q
 	WaitFor(t, hubWait, "the approved deploy to close "+deployBead, func() bool {
 		is, _ := dolt.Issue(deployBead)
 		return is.Status == "closed"
+	})
+	// The decision reaches the supervisor as an actionable wake, so no
+	// supervisor opens an escalation about what the operator just did.
+	WaitFor(t, hubWait, "the actionable approval-decided wake for "+card.ApprovalID, func() bool {
+		for _, w := range sup.snapshot() {
+			var d struct{ Severity string }
+			if w.GetKind() == "approval-decided" && w.GetTarget() == card.ApprovalID &&
+				json.Unmarshal([]byte(w.GetDetailsJson()), &d) == nil && d.Severity == "actionable" {
+				return true
+			}
+		}
+		return false
 	})
 	if out, err := os.ReadFile(deployMarker); err != nil || string(out) != "deployed\n" {
 		t.Errorf("deploy adapter marker = %q, %v; want the adapter to have run", out, err)

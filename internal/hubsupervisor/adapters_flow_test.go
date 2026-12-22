@@ -449,6 +449,45 @@ func TestServerUnblockSourceSurfacesWedgedEpicDrainsOncePerRepo(t *testing.T) {
 	}
 }
 
+// TestCloseoutSourceNamesTheReposItCouldNotRead pins that a repository the
+// closeout source cannot read is named in a *CloseoutListError beside the
+// epics it did read, so the flow closes no escalation of that repository.
+func TestCloseoutSourceNamesTheReposItCouldNotRead(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	for _, id := range []string{repoID, "r2"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: "tehomio/" + id, DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutDrain(ctx, hubstore.Drain{
+			HubRepoID: id, BeadID: "ep-1", Kind: string(drains.KindEpic), SetBy: "operator", SetAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetDrainCloseout(ctx, id, "ep-1", &model.EpicCloseout{Epic: "ep-1", Stage: model.CloseoutPROpen, PRNumber: 42}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tracker := newFakeDoltTracker("ep", beads.Record{ID: "ep-1", Title: "Epic 1", IssueType: "epic"})
+	src := &hubsupervisor.ServerCloseoutSource{
+		Store: st,
+		Trackers: func(repo hubstore.Repo) (beads.Client, error) {
+			if repo.HubRepoID == "r2" {
+				return nil, errors.New("dolt down")
+			}
+			return tracker, nil
+		},
+	}
+	epics, err := src.Epics(ctx)
+	var partial *supervisorflows.CloseoutListError
+	if !errors.As(err, &partial) || !slices.Equal(partial.Repos, []string{"r2"}) {
+		t.Fatalf("Epics err = %v, want a *CloseoutListError naming r2", err)
+	}
+	if len(epics) != 1 || epics[0].Repo != repoID {
+		t.Fatalf("Epics = %+v, want the readable repo's epic", epics)
+	}
+}
+
 func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
 	ctx := context.Background()
 	bare, _ := initBareUpstream(t, "demo-change")
@@ -483,6 +522,10 @@ func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
 		Store:          st,
 		Trackers:       func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
 		OnDrainsChange: func(id string) { drainEvents = append(drainEvents, id) },
+		Trains:         st,
+	}
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly, ReleaseHold: true}); err != nil {
+		t.Fatal(err)
 	}
 	epics, err := src.Epics(ctx)
 	if err != nil {
@@ -490,6 +533,11 @@ func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
 	}
 	if len(epics) != 2 {
 		t.Fatalf("Epics = %+v, want 2 (in-flight + finished research)", epics)
+	}
+	for _, e := range epics {
+		if e.TrainMode != hubstore.ModePatchOnly || !e.ReleaseHold {
+			t.Fatalf("epic %s train = %q hold=%v, want the repo's patch-only release hold", e.Epic, e.TrainMode, e.ReleaseHold)
+		}
 	}
 
 	// CloseEpic closes in Dolt, removes drain idempotently, and fires OnDrainsChange.
@@ -599,6 +647,70 @@ func TestRenovateAdaptersStateFixBeadsAndTargets(t *testing.T) {
 	}
 	if !slices.Equal(list[0].Guardrails.NeverUnattended, []string{"secrets", "prod-db"}) {
 		t.Fatalf("guardrails = %v", list[0].Guardrails.NeverUnattended)
+	}
+
+	// HubRenovateApprovals: EnsureCard creates once, never reopens decided
+	// cards, and WithdrawStale withdraws only unkept pending cards.
+	var changes []string
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	approvals := &hubsupervisor.HubRenovateApprovals{
+		Store:    st,
+		OnChange: func(repo string) { changes = append(changes, repo) },
+		Now:      func() time.Time { return now },
+	}
+	card1 := supervisorflows.RenovateApprovalCard{
+		ID:        supervisorflows.RenovateMergeCardID(repoID, 7, "sha1"),
+		Repo:      repoID,
+		TargetRef: "#7",
+		Summary:   "Merge Renovate PR #7",
+		Details: supervisorflows.RenovateApprovalDetails{
+			Repo: repoID, PRNumber: 7, HeadSHA: "sha1", MergeMethod: "squash",
+			Gate: supervisorflows.RenovateWakeGuardrail, Reason: "secrets path",
+		},
+	}
+	card2 := supervisorflows.RenovateApprovalCard{
+		ID:        supervisorflows.RenovateMergeCardID(repoID, 8, "sha2"),
+		Repo:      repoID,
+		TargetRef: "#8",
+		Summary:   "Merge Renovate PR #8",
+		Details: supervisorflows.RenovateApprovalDetails{
+			Repo: repoID, PRNumber: 8, HeadSHA: "sha2", MergeMethod: "squash",
+			Gate: supervisorflows.RenovateWakeMajorApproval, Reason: "major",
+		},
+	}
+	if err := approvals.EnsureCard(ctx, card1); err != nil {
+		t.Fatalf("EnsureCard(card1) = %v", err)
+	}
+	if err := approvals.EnsureCard(ctx, card1); err != nil {
+		t.Fatalf("EnsureCard(card1 duplicate) = %v", err)
+	}
+	if len(changes) != 1 {
+		t.Fatalf("OnChange calls after duplicate EnsureCard = %d, want 1", len(changes))
+	}
+	// Reject card1; a subsequent EnsureCard for the same SHA must not reopen it.
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: card1.ID, Status: hubstore.ApprovalRejected, DecidedBy: "op", Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := approvals.EnsureCard(ctx, card1); err != nil {
+		t.Fatalf("EnsureCard(rejected card1) = %v", err)
+	}
+	if got, err := st.GetApproval(ctx, card1.ID); err != nil || got.Status != hubstore.ApprovalRejected {
+		t.Fatalf("card1 after EnsureCard = %+v, %v; want rejected preserved", got, err)
+	}
+	// Create card2, then withdraw stale with empty keepIDs: card2 becomes withdrawn.
+	if err := approvals.EnsureCard(ctx, card2); err != nil {
+		t.Fatalf("EnsureCard(card2) = %v", err)
+	}
+	if err := approvals.WithdrawStale(ctx, repoID, map[string]bool{}); err != nil {
+		t.Fatalf("WithdrawStale = %v", err)
+	}
+	if got, err := st.GetApproval(ctx, card2.ID); err != nil || got.Status != hubstore.ApprovalWithdrawn {
+		t.Fatalf("card2 after WithdrawStale = %+v, %v; want withdrawn", got, err)
+	}
+	if len(changes) != 3 {
+		t.Fatalf("OnChange calls = %d, want 3 (create card1, create card2, withdraw card2)", len(changes))
 	}
 }
 

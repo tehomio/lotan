@@ -2,12 +2,14 @@
 // supervisors, the two-column layout (Drains-first tabbed primary column with
 // Chat & wakes on demand beside a sticky rail), safe Markdown chat that
 // follows the end with "Jump to latest", the Cmd/Ctrl+Enter composer,
-// dialog-confirmed controls and the dangerous deploy badge. Screen data lives
+// dialog-confirmed controls, the dangerous deploy badge, and escalations split
+// into Needs decision (with Park) and a quiet Parked panel. Screen data lives
 // here; builders come from ./fixtures. Runs in desktop/mobile x dark/light
 // projects (playwright.config.ts).
 import {
   before,
   client,
+  escalation,
   expect,
   expectAccessible,
   question,
@@ -526,5 +528,95 @@ test.describe("supervisor workstation", () => {
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete supervisor" }).click();
     await expect(page).toHaveURL(/\/supervisors$/);
     expect(sent["DELETE /api/v1/supervisors/sup-2"]).toHaveLength(1);
+  });
+
+  test("keeps parked escalations out of Needs decision, and parks and unparks from the rail", async ({ page, hub }, testInfo) => {
+    const sent = workstation(hub);
+    const active = escalation();
+    const parked = escalation({
+      id: "esc-parked000001",
+      dedupKey: "unblock|scope-fork|tehomio/tevel|tevel-e2",
+      kind: "scope-fork",
+      target: "tevel-e2",
+      runId: "",
+      summary: "Scope fork on session cookie rotation",
+      diagnosis: "Two rotation schemes are viable; the choice waits on security review.",
+      recommendation: "",
+      suggestedAction: "",
+      disposition: "parked",
+      parkedReason: "Security review is booked for next week",
+      resumeCondition: "after the security review signs off",
+      parkedAt: before(3_000),
+    });
+    hub.supervisors[0] = { ...hub.supervisors[0], openEscalations: 1, parkedEscalations: 1 };
+    hub.stream(EVENTS, [{ event: "snapshot", data: runtime({ escalations: [active, parked] }) }]);
+    hub.on("POST", /^\/api\/v1\/supervisors\/sup-1\/escalations\/[^/]+\/(park|unpark)$/, (req) => {
+      record(sent, req);
+      return { status: 204 };
+    });
+
+    // The list flags the open escalation and shows the parked one as a quiet count.
+    await page.goto("/supervisors");
+    const card = page.getByRole("article", { name: "control-01" });
+    await expect(card.getByText("needs decision")).toBeVisible();
+    await expect(card.getByText("1 escalation", { exact: true })).toBeVisible();
+    await expect(card.getByText("1 parked")).toBeVisible();
+    await expectAccessible(page, testInfo, "supervisors-list-parked");
+
+    await page.goto("/supervisors/sup-1");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("1 needs decision");
+    const rail = page.getByRole("complementary", { name: "Supervisor controls" });
+    const needs = rail.getByRole("region", { name: /^Needs decision/ });
+    await expect(needs.getByRole("heading")).toContainText("1");
+    await expect(needs.getByText("Run r1 exhausted its retries")).toBeVisible();
+    await expect(needs.getByText("Scope fork on session cookie rotation")).toHaveCount(0);
+    const parkedPanel = rail.getByRole("region", { name: /^Parked/ });
+    const parkedCard = parkedPanel.getByRole("article", { name: "Scope fork on session cookie rotation" });
+    await expect(parkedCard.getByText("Security review is booked for next week")).toBeVisible();
+    await expect(parkedCard.getByText("after the security review signs off")).toBeVisible();
+    await expect(parkedCard.locator("time")).toHaveAttribute("datetime", before(3_000));
+
+    await parkedPanel.scrollIntoViewIfNeeded();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-escalations");
+    await snap(page, testInfo, "supervisor-escalations");
+
+    // Park asks for an optional reason and resume condition in an accessible dialog.
+    const park = needs.getByRole("button", { name: "Park" });
+    await park.click();
+    const dialog = page.getByRole("dialog", { name: "Park escalation" });
+    await expect(dialog).toContainText("Run r1 exhausted its retries");
+    await expect(dialog.getByLabel(/^Reason/)).toBeVisible();
+    await expectAccessible(page, testInfo, "supervisor-park-dialog");
+    await snapViewport(page, testInfo, "supervisor-park-dialog");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(park).toBeFocused();
+    expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-0123456789ab/park"]).toBeUndefined();
+
+    await park.click();
+    await dialog.getByLabel(/^Reason/).fill("Fixture owner is out today");
+    await dialog.getByLabel(/^Resume condition/).fill("when the fixture is restored");
+    await dialog.getByRole("button", { name: "Park" }).click();
+    await expect(dialog).toBeHidden();
+    expect(sent["POST /api/v1/supervisors/sup-1/escalations/esc-0123456789ab/park"]).toEqual([
+      { reason: "Fixture owner is out today", resumeCondition: "when the fixture is restored" },
+    ]);
+
+    // The supervisor's next snapshot moves it to Parked: nothing is left needing a decision.
+    const nowParked = {
+      ...active,
+      disposition: "parked" as const,
+      parkedReason: "Fixture owner is out today",
+      resumeCondition: "when the fixture is restored",
+      parkedAt: before(1),
+    };
+    await hub.emit(page, "snapshot", runtime({ escalations: [nowParked, parked] }), EVENTS);
+    await expect(needs.getByText("Nothing is waiting on your decision.")).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).not.toContainText("needs decision");
+    await expect(parkedPanel.getByRole("article")).toHaveCount(2);
+
+    await parkedCard.getByRole("button", { name: "Unpark" }).click();
+    await expect.poll(() => sent["POST /api/v1/supervisors/sup-1/escalations/esc-parked000001/unpark"]?.length).toBe(1);
   });
 });

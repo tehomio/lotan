@@ -220,6 +220,7 @@ func sandboxBackend(t *testing.T) string {
 // upstream through lotan's loopback relay. The run journals worker.sandbox.
 func TestITLiveSandboxConfinesTheCompiledWorker(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-03",
 		Boundary: "live",

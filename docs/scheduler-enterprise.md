@@ -970,7 +970,12 @@ The runner watches the context size the harness reports (the ACP
 `usage_update`); when it exceeds `trim_high_tokens` it schedules a clean
 recycle, which waits until the active turn, every in-flight subagent and every
 pending approval have cleared, then closes the session, opens a fresh one with
-the model applied and re-hydrates it from `runtime-state.json`. Under `pi` the
+the model applied and re-hydrates it from `runtime-state.json`. If a turn stays
+wedged active while a recycle is pending and context reaches `2 ×
+trim_high_tokens`, or if an active turn exceeds 15 minutes with pending wakes
+queued, the runner forces an abort (`session/cancel`) — dropping any steers
+queued into the wedged turn — and opens a fresh session so queued wakes flush
+instead of starving. Under `pi` the
 Lotan extension windows the context in place above `trim_high_tokens` instead
 (down to `trim_target_tokens`) and the runner never recycles for size. Idle recycle and plugin-skill
 fingerprint changes use the same deferred recycle path.
@@ -1071,10 +1076,11 @@ supervisor or the operator resolves it, or automatically for a *tracked*
 kind: one its flow re-emits on every tick while the condition holds
 (`non-transient-exhaustion`, `branch-reset-exhausted` and
 `unblock-relay-unsupported` from `unblock`; `release-failed`,
-`rebase-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
+`merge-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
 from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
 that no longer emits its key, the runner removes the tracked record; a failed
-run changes nothing. Self-deduping kinds (`renovate`, `self_release`, alerts,
+run changes nothing, nor does a run for a repository it could not read or a
+run that observed nothing (a rate-limit backoff). Self-deduping kinds (`renovate`, `self_release`, alerts,
 `deploy-relay-unsupported`) and records the supervisor raised stay until
 resolved or capped. A tracked record the operator resolves while its flow
 keeps emitting the same key stays closed; it opens again only once the key
@@ -1137,7 +1143,27 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 (over the hub's client state only), the prompt panes and, when enabled, the
 `[supervisor.host_hygiene]` `/tmp` cleaner. The hub's `SupervisorWake` commands
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
-produced, and a non-actionable one also opens an escalation. The LLM acts
+produced, and a non-actionable one also opens an escalation. An
+`approval-decided` wake (the operator decided a hub card) never opens one: it
+is sent `actionable`, the runner refuses to seed it whatever its severity, and
+it closes the open escalations about the same card (target = approval id),
+the card's target in the same repository (a leading `#` ignored) or its bead.
+The hub keeps the rest honest itself. After each successful run of a server
+flow with tracked kinds it resolves the escalations of those kinds whose key
+the run no longer emitted, as the runner does for local flows, skipping a
+repository the run could not read and every one while the flow backs off
+(an escalation with no repository closes only for the hub-wide `vault`). Every minute a
+stale reconciler, over hub repositories only, resolves an escalation whose
+bead is closed or whose pull request (a numeric target of `closeout`,
+`renovate`, `branch-sync` or a supervisor-raised record) is merged or closed,
+and withdraws a pending card whose PR is merged, closed or no longer at the
+card's pinned `head_sha`, or whose `bead` is closed. An escalation an open or
+`in_progress` fix bead is draining (its title or description names `PR #<n>`,
+or, for `closeout`, a non-epic child of the epic outside its post-merge phase
+or a title naming it; never `research-epic-open`) is parked with
+reason `auto: superseded by active fix bead <id>` and returned to
+`needs_decision` once no such bead is active; other parks are never touched.
+A read that fails leaves the item for the next pass. The LLM acts
 through `lotan supervisor bead create|update|close`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
@@ -1171,7 +1197,7 @@ sequences before it is printed. A missing socket (with no live supervisor pane) 
 | `<text>` | send a message (steered into an active turn) |
 | `/approve [id] [note]`, `/reject [id] [note]` | decide a pending approval; the id may be omitted only for a bare `/approve` or `/reject` with exactly one pending; a given id the supervisor does not know is refused |
 | `/trim` | trim the harness context now (neither harness has an on-demand trim; `agy` recycles at the watermark instead) |
-| `/recycle` | recycle the session once subagents and approvals have drained |
+| `/recycle` | recycle the session once subagents and approvals have drained (`/recycle` while a recycle is already pending and a turn is active forces abort and recycle) |
 | `/wake` | wake the supervisor |
 | `/self-release` | run the self-release flow now (an approved self-release card also resumes it at once) |
 | `/status`, `/help` | redraw the header, list the commands |
@@ -1192,7 +1218,9 @@ runtime state (`lotan.supervisor.escalations/v1` for `list`,
 unknown id or a store failure). It writes the store directly, so no running
 supervisor is needed:
 
-- `list [--json]` prints the open records, oldest first.
+- `list [--disposition all|needs_decision|parked] [--json]` prints the open
+  records, oldest first (default `all`; parked records are tagged `[parked]` in
+  text output).
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
   [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
@@ -1200,6 +1228,9 @@ supervisor is needed:
 - `update [...fields] ESCALATION_ID` enriches an open record by id; it never
   changes its flow, kind, repo or target.
 - `resolve ESCALATION_ID` removes an open record.
+- `park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID` parks an
+  open record without resolving it.
+- `unpark [--json] ESCALATION_ID` returns a parked record to `needs_decision`.
 
 The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
 `[escalation <id>]` they escalate and resolve it once handled.

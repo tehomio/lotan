@@ -652,6 +652,67 @@ test.describe("repository", () => {
     await expect(card.getByText("Drains", { exact: true }).locator("xpath=following-sibling::dd")).toHaveText("3");
   });
 
+  test("done shared drains collapse behind a keyboard-operable Completed toggle on the worker tab and the Overview", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    const done: HubDrainEntry = {
+      ...sharedDrains()[0],
+      beadId: "atlas-e3",
+      kind: "bead",
+      rank: 2,
+      allowed: [],
+      setAt: before(86_400),
+      progress: drainView({ id: "atlas-e3", title: "Retire the legacy tile server", total: 1, closed: 1, workable: 0, done: true }),
+    };
+    hub.on("GET", `${HUB_REPO_PATH}/drains`, { json: { hubRepoId: HUB_REPO, drains: [...sharedDrains(), done] } });
+    await page.goto("/repos/w01/drains");
+
+    // Worker tab (full-bleed panel): only the active drains show; the done one waits behind the toggle.
+    const panel = page.getByRole("region", { name: /^Shared drains/ });
+    await expect(panel.getByRole("button", { name: "Remove drain atlas-e2" })).toBeVisible();
+    await expect(panel.getByText("atlas-e3")).toHaveCount(0);
+    const toggle = panel.getByRole("button", { name: "Completed (1)" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-worker-drains-completed-collapsed");
+    await snap(page, testInfo, "repo-worker-drains-completed-collapsed");
+
+    // Keyboard: focus the toggle, Enter expands, Space collapses, focus stays put.
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(toggle).toBeFocused();
+    const controlled = await toggle.getAttribute("aria-controls");
+    const completedList = panel.getByRole("list", { name: `Completed shared drains of ${HUB_REPO}` });
+    await expect(completedList).toHaveAttribute("id", controlled!);
+    await expect(completedList.getByRole("button", { name: "Remove drain atlas-e3" })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-worker-drains-completed-expanded");
+    await page.evaluate(() => window.scrollTo(0, 0)); // fixed bars render mid-page in a scrolled full-page capture
+    await snap(page, testInfo, "repo-worker-drains-completed-expanded");
+    await page.keyboard.press("Space");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toBeFocused();
+    await expect(completedList).toHaveCount(0);
+
+    // Overview card: same behavior inside the shared repository article.
+    await page.goto("/");
+    const shared = page.getByRole("article", { name: new RegExp(HUB_REPO) });
+    await expect(shared.getByRole("button", { name: "Remove drain atlas-e2" })).toBeVisible();
+    await expect(shared.getByText("atlas-e3")).toHaveCount(0);
+    const cardToggle = shared.getByRole("button", { name: "Completed (1)" });
+    await cardToggle.focus();
+    await expect(cardToggle).toHaveAttribute("aria-expanded", "false");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap(page, testInfo, "overview-shared-drains-completed-collapsed");
+    await page.keyboard.press("Enter");
+    await expect(cardToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(shared.getByRole("button", { name: "Remove drain atlas-e3" })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-shared-drains-completed-expanded");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap(page, testInfo, "overview-shared-drains-completed-expanded");
+  });
+
   test("Backlog lists epics, searches and drains a bead in one click", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     await page.goto("/repos/c01/backlog");

@@ -274,7 +274,12 @@ closeout is not persisted there, so its release timeout restarts each pass.
 The Hub's closeout pass runs every `--closeout-interval`
 (`LOTAN_SERVER_CLOSEOUT_INTERVAL`, default `30s`), and the drain's `post-merge`
 stage is what lets its dispatcher lease post-merge beads against the default
-branch: it never infers integration from the tracker alone.
+branch: it never infers integration from the tracker alone. Standalone
+one-bead drains (`kind = "bead"`) do not go through epic closeout; instead,
+the dispatcher removes them from `hub_drains` idempotently when a worker
+`LeaseReport` reports a terminal completion or during dispatch reconciliation
+once Dolt reports the bead `closed`, publishing `ChangeDrains`. Epic drains
+(`kind = "epic"`) are never removed by the dispatcher; epic closeout owns them.
 
 The Hub also closes out a drain epic whose `epic/<id>` already landed (it is
 gone, or nothing is ahead of the default branch) while its OpenSpec change is

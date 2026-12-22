@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claim, release, close, and replicate workflow beads via `shachar tracker commit`."""
+"""Claim, release, close, and replicate workflow beads via `lotan tracker commit`."""
 
 from __future__ import annotations
 
@@ -20,7 +20,8 @@ SERVER_MODE, EMBEDDED_MODE = "external", "embedded"
 HALT_LABEL = "claim-replication-halted"
 HUB_LEASE_ENV = "LOTAN_HUB_LEASE"
 HUB_ACTOR = "lotan-hub"
-COMMITTED_POLICY = Path(".agents") / "scheduler.toml"
+COMMITTED_POLICY = Path(".agents") / "lotan.toml"
+LEGACY_COMMITTED_POLICY = Path(".agents") / "scheduler.toml"
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 RELEASE_STATUSES = ("open", "blocked", "in_progress")
 WORKFLOWS = ("build", "deploy", "research")
@@ -71,17 +72,23 @@ def _scrub(text: str) -> str:
     return _URL_USERINFO.sub(r"\1[redacted]@", text).strip()[-_OUTPUT_CAP:]
 
 
-def _run(argv: list[str], cwd: Path) -> Result:
+def _run(argv: list[str], cwd: Path, env: dict[str, str] | None = None) -> Result:
     try:
-        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            argv, cwd=cwd, env=env, capture_output=True, text=True, check=False
+        )
     except OSError as exc:
         return Result(tuple(argv), 127, str(exc))
     out = proc.stdout or ""
     return Result(tuple(argv), proc.returncode, out + (proc.stderr or ""), out)
 
 
-def _bd(repo: Path, *args: str) -> Result:
-    return _run(["bd", *args], repo)
+def _bd(repo: Path, *args: str, bead: str = "") -> Result:
+    """Run `bd`; for a bead outside this pane's hub lease, drop the inherited hub actor."""
+    env = None
+    if bead and _foreign_lease(bead):
+        env = {k: v for k, v in os.environ.items() if k != "BEADS_ACTOR"}
+    return _run(["bd", *args], repo, env)
 
 
 def _bead(value: str) -> str:
@@ -98,7 +105,7 @@ def _parse_json(text: str | None) -> Any:
 
 
 def _show(repo: Path, bead: str) -> dict[str, Any]:
-    shown = _bd(repo, "show", bead, "--json")
+    shown = _bd(repo, "show", bead, "--json", bead=bead)
     if shown.returncode != 0:
         raise Refusal("bead-show-failed", shown.describe())
     records = _parse_json(shown.stdout if shown.stdout is not None else shown.output)
@@ -107,18 +114,34 @@ def _show(repo: Path, bead: str) -> dict[str, Any]:
     return records[0]
 
 
-def _hub_lease_actor() -> str:
-    """Return the hub lease actor when running inside a hub-leased worker pane."""
+def _foreign_lease(bead: str) -> bool:
+    """True when this pane is hub-leased for a different bead than `bead`."""
     if not os.environ.get(HUB_LEASE_ENV, "").strip():
+        return False
+    run = os.environ.get("LOTAN_RUN", "").strip()
+    return bool(run) and run != bead
+
+
+def _hub_lease_actor(bead: str) -> str:
+    """Return the hub lease actor when this pane is hub-leased for `bead`.
+
+    A leased pane (LOTAN_HUB_LEASE set) may only act as the hub against the bead it
+    leased (LOTAN_RUN == bead, or LOTAN_RUN unset), never another bead.
+    """
+    if not os.environ.get(HUB_LEASE_ENV, "").strip() or _foreign_lease(bead):
         return ""
     return os.environ.get("BEADS_ACTOR", "").strip() or HUB_ACTOR
 
 
-def _actor(repo: Path) -> str:
-    """Resolve actor: hub lease -> `bd config get actor` -> $BEADS_ACTOR -> git user.name -> $USER."""
-    if hub_actor := _hub_lease_actor():
+def _actor(repo: Path, bead: str) -> str:
+    """Resolve actor: hub lease -> `bd config get actor` -> $BEADS_ACTOR -> git user.name -> $USER.
+
+    $BEADS_ACTOR is skipped for a bead outside this pane's hub lease: the lease exports it
+    as the hub actor, which must not authorise writes to another bead.
+    """
+    if hub_actor := _hub_lease_actor(bead):
         return hub_actor
-    cfg = _bd(repo, "config", "get", "actor", "--json")
+    cfg = _bd(repo, "config", "get", "actor", "--json", bead=bead)
     parsed = _parse_json(cfg.stdout) if cfg.returncode == 0 else None
     if (
         isinstance(parsed, dict)
@@ -126,7 +149,7 @@ def _actor(repo: Path) -> str:
         and parsed["value"].strip()
     ):
         return parsed["value"].strip()
-    if actor := os.environ.get("BEADS_ACTOR", "").strip():
+    if not _foreign_lease(bead) and (actor := os.environ.get("BEADS_ACTOR", "").strip()):
         return actor
     name = _run(["git", "config", "user.name"], repo)
     if name.returncode == 0 and (name.stdout or "").strip():
@@ -135,12 +158,15 @@ def _actor(repo: Path) -> str:
 
 
 def _verify_probe(repo: Path, rep: Replication) -> Replication:
-    """When `shachar` is missing/too old, verify `bd dolt status` against `[tracker]`."""
+    """When `lotan` is missing/too old, verify `bd dolt status` against `[tracker]`."""
     unavailable = rep.reason
+    policy = COMMITTED_POLICY
+    if not (repo / policy).exists() and (repo / LEGACY_COMMITTED_POLICY).exists():
+        policy = LEGACY_COMMITTED_POLICY
     try:
-        tbl = tomllib.loads((repo / COMMITTED_POLICY).read_bytes().decode("utf-8")).get("tracker")
+        tbl = tomllib.loads((repo / policy).read_bytes().decode("utf-8")).get("tracker")
     except FileNotFoundError:
-        rep.reason, rep.failure = "identity-missing", f"{unavailable}: no {COMMITTED_POLICY}"
+        rep.reason, rep.failure = "identity-missing", f"{unavailable}: no {policy}"
         return rep
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         rep.reason, rep.failure = "identity-invalid", f"{unavailable}: {exc}"
@@ -185,10 +211,15 @@ def _verify_probe(repo: Path, rep: Replication) -> Replication:
 
 def replicate(repo: Path, message: str, point: str, bead: str = "") -> Replication:
     rep = Replication(replicated=False)
-    override = os.environ.get("TEVEL_SHACHAR_BIN", "")
-    binary = override if override and os.path.isabs(override) else (shutil.which("shachar") or "")
+    binary = ""
+    for name in ("LOTAN_BIN", "TEVEL_SHACHAR_BIN"):
+        override = os.environ.get(name, "")
+        if override and os.path.isabs(override):
+            binary = override
+            break
+    binary = binary or shutil.which("lotan") or shutil.which("shachar") or ""
     if not binary:
-        rep.reason = "shachar-unavailable"
+        rep.reason = "lotan-unavailable"
         return _verify_probe(repo, rep)
     argv = [
         binary,
@@ -207,7 +238,7 @@ def replicate(repo: Path, message: str, point: str, bead: str = "") -> Replicati
     rep.attempts.append(ran.describe())
     parsed = _parse_json(ran.stdout)
     if not isinstance(parsed, dict) or not isinstance(parsed.get("durable"), bool):
-        rep.reason = "shachar-too-old"
+        rep.reason = "lotan-too-old"
         return _verify_probe(repo, rep)
     rep.replicated = parsed["durable"]
     rep.reason = str(parsed.get("reason", ""))
@@ -227,11 +258,11 @@ def _write_or_reread(
     *,
     reread: bool = True,
 ) -> dict[str, Any]:
-    done = _bd(repo, *argv)
+    done = _bd(repo, *argv, bead=bead)
     if done.returncode == 0:
         return {}
     if reread and any(m in done.output.lower() for m in _TRANSPORT_MARKERS):
-        shown = _bd(repo, "show", bead, "--json")
+        shown = _bd(repo, "show", bead, "--json", bead=bead)
         recs = _parse_json(shown.stdout) if shown.returncode == 0 else None
         if (
             isinstance(recs, list)
@@ -245,7 +276,7 @@ def _write_or_reread(
 
 
 def _record_halt(repo: Path, bead: str, rep: Replication) -> dict[str, Any]:
-    label = _bd(repo, "update", bead, "--add-label", HALT_LABEL)
+    label = _bd(repo, "update", bead, "--add-label", HALT_LABEL, bead=bead)
     report = (
         f"claim-replication halted ({rep.reason}): claim on {bead} did not replicate.\n\n"
         f"{rep.failure or 'no command output was captured'}\n"
@@ -253,7 +284,7 @@ def _record_halt(repo: Path, bead: str, rep: Replication) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="bead-tracker-") as scratch:
         path = Path(scratch) / "comment.md"
         path.write_text(report)
-        comment = _bd(repo, "comment", bead, "--file", str(path))
+        comment = _bd(repo, "comment", bead, "--file", str(path), bead=bead)
     ok = label.returncode == comment.returncode == 0
     return {
         "label_recorded": label.returncode == 0,
@@ -281,7 +312,7 @@ def _add_note(repo: Path, bead: str, note_file: Path) -> None:
         raise Refusal("note-unreadable", str(exc)) from exc
     if not text.strip():
         raise Refusal("note-empty", str(note_file))
-    noted = _bd(repo, "comment", bead, "--file", str(note_file))
+    noted = _bd(repo, "comment", bead, "--file", str(note_file), bead=bead)
     if noted.returncode != 0:
         raise Refusal("note-failed", noted.describe())
 
@@ -293,7 +324,7 @@ def claim(repo: Path, bead: str, workflow: str | None = None) -> tuple[int, dict
     before = _show(repo, bead)
     if HALT_LABEL in list(before.get("labels") or []):
         raise Refusal("prior-replication-halt", f"{bead} carries {HALT_LABEL}", EXIT_PRIOR_HALT)
-    actor = _actor(repo)
+    actor = _actor(repo, bead)
     held_other = before.get("status") == "in_progress" and before.get("assignee") not in {
         None,
         "",
@@ -325,8 +356,8 @@ def release(repo: Path, bead: str, status: str, note_file: Path) -> tuple[int, d
     _add_note(repo, bead, note_file)
     reread: dict[str, Any] = {}
     if status != "in_progress":
-        args = ["update", bead, "--status", status]
-        if hub_actor := _hub_lease_actor():
+        args = ["update", bead, "--status", status, "--assignee", ""]
+        if hub_actor := _hub_lease_actor(bead):
             args.append(f"--actor={hub_actor}")
         reread = _write_or_reread(repo, args, bead, status, "status-failed")
     rep = replicate(repo, f"release {bead} ({status})", "handoff", bead)
@@ -339,7 +370,7 @@ def close(repo: Path, bead: str, reason: str, note_file: Path | None = None) -> 
     if note_file is not None:
         _add_note(repo, bead, note_file)
     args = ["close", bead]
-    if hub_actor := _hub_lease_actor():
+    if hub_actor := _hub_lease_actor(bead):
         args.append(f"--actor={hub_actor}")
     if reason:
         args += ["--reason", reason]

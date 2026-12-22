@@ -493,10 +493,18 @@ func (s *Scheduler) launchClaimed(
 		return false, err
 	}
 
+	// A hub lease the hub aborted since it was taken (its ack timeout, an
+	// operator abort) gets no worktree and no pane: the hub has the bead back.
+	if aborted, err := s.endAbortedLeaseStart(runID, "", report); aborted {
+		return false, err
+	}
 	baseRef, targetBranch, err := branchFor()
-	var cwd, branch string
+	var (
+		cwd, branch string
+		created     bool
+	)
 	if err == nil {
-		cwd, branch, err = s.makeWorktreeAt(runID, baseRef, targetBranch, candidate.ExternalRef, report)
+		cwd, branch, created, err = s.makeWorktreeCreated(runID, baseRef, targetBranch, candidate.ExternalRef, report)
 	}
 	if err != nil {
 		// Mirrors the spawnPane gate below: only a scheduler-family error is
@@ -553,6 +561,16 @@ func (s *Scheduler) launchClaimed(
 			return false, abandonErr
 		}
 		return false, nil
+	}
+
+	// Likewise a lease aborted while its worktree was being created: a pane
+	// spawned now would only be culled, and the tree this start created goes.
+	createdTree := ""
+	if created {
+		createdTree = cwd
+	}
+	if aborted, err := s.endAbortedLeaseStart(runID, createdTree, report); aborted {
+		return false, err
 	}
 
 	// The chain: buildPaneModel decides the provider, model, effort and
@@ -652,12 +670,21 @@ func (s *Scheduler) makeWorktree(runID string, report *TickReport) (string, stri
 // none) is the run's external tracker reference, which the worktree and
 // branch templates' {external_ref} and {external_slug} expand.
 func (s *Scheduler) makeWorktreeAt(runID, baseRef, targetBranch, externalRef string, report *TickReport) (string, string, error) {
+	cwd, branch, _, err := s.makeWorktreeCreated(runID, baseRef, targetBranch, externalRef, report)
+	return cwd, branch, err
+}
+
+// makeWorktreeCreated is makeWorktreeAt also reporting whether this call
+// created the worktree (false for one it adopted, or worktrees off).
+func (s *Scheduler) makeWorktreeCreated(
+	runID, baseRef, targetBranch, externalRef string, report *TickReport,
+) (cwd, branch string, created bool, err error) {
 	if !s.Config.Worktree.Enabled {
-		return s.Config.RepoRoot, "", nil
+		return s.Config.RepoRoot, "", false, nil
 	}
 	wt, err := worktrees.EnsureForExternalRef(&s.Config, runID, 1, baseRef, externalRef, s.Runner)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	ready := map[string]any{"path": wt.Path, "branch": wt.Branch}
 	if targetBranch != "" {
@@ -665,14 +692,14 @@ func (s *Scheduler) makeWorktreeAt(runID, baseRef, targetBranch, externalRef str
 		ready[events.RunWorktreeReadyTargetBranchKey] = targetBranch
 	}
 	if _, err := s.Store.Record(runID, events.RunWorktreeReady, ready, events.ActorScheduler); err != nil {
-		return "", "", err
+		return "", "", wt.Created, err
 	}
 	if report != nil {
 		for _, failure := range wt.SetupFailures {
 			report.Errors = append(report.Errors, fmt.Sprintf("%s: worktree setup: %s", runID, failure))
 		}
 	}
-	return wt.Path, wt.Branch, nil
+	return wt.Path, wt.Branch, wt.Created, nil
 }
 
 // abandon reports why a bead did not get a pane and hands it back —

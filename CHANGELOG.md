@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.14.7](https://github.com/tehomio/lotan/compare/v0.14.6...v0.14.7) (2026-12-22)
+
+
+### Bug Fixes
+
+* **closeout:** check ChangeActive on matched PR head ref (lotan-zuee) ([#476](https://github.com/tehomio/lotan/issues/476)) ([63355c8](https://github.com/tehomio/lotan/commit/63355c827019c3e1162c4dbe39c2d8857ceffb50))
+* **hubdispatch:** stop lease ack-timeout churn on busy workers ([#487](https://github.com/tehomio/lotan/issues/487)) ([755586a](https://github.com/tehomio/lotan/commit/755586aaabb65e906aa24cebbea5955faae6b2e3))
+* **hubforge:** stop server flows exhausting GitHub App rate limit ([#492](https://github.com/tehomio/lotan/issues/492)) ([5cd40c7](https://github.com/tehomio/lotan/commit/5cd40c797fbbd28250dd170bf7e5425a61aa83c1))
+* **renovate:** narrow secrets guardrail and merge approved Renovate PRs server-side ([#488](https://github.com/tehomio/lotan/issues/488)) ([69400bf](https://github.com/tehomio/lotan/commit/69400bf93689501b57d5c856b297f1ffe9a7ddff))
+* **supervisorrun:** force recycle wedged agy turns and forbid schedule tool ([#485](https://github.com/tehomio/lotan/issues/485)) ([d244912](https://github.com/tehomio/lotan/commit/d24491272d81390ea1042d097b27af65b1d9cd9a))
+* **tracker:** lotan binary/policy lookup, lease guard, assignee clear ([#468](https://github.com/tehomio/lotan/issues/468)) ([a1ea10e](https://github.com/tehomio/lotan/commit/a1ea10ede5ce1fb22fc058d5732b8b51c06488e6))
+
+## [0.14.6](https://github.com/tehomio/lotan/compare/v0.14.5...v0.14.6) (2026-12-21)
+
+
+### Bug Fixes
+
+* **beads:** classify bd v1.3.4 plural not-found output as ErrNotFound ([#462](https://github.com/tehomio/lotan/issues/462)) ([ec6eacc](https://github.com/tehomio/lotan/commit/ec6eacc9d4e5194fdccac2ae5998f5bf496b3476))
+* **hubcloseout:** use full clones for closeout mirrors ([#461](https://github.com/tehomio/lotan/issues/461)) ([32a40e6](https://github.com/tehomio/lotan/commit/32a40e6295d6d0711a2447ca3afdffb34455ee1a))
+* **hubforge:** parallelize PR hydration to unblock release-train ([#459](https://github.com/tehomio/lotan/issues/459)) ([5c6b42a](https://github.com/tehomio/lotan/commit/5c6b42add6d58f7910e24fc857b1a8340b0c68ad))
+* **hubserver:** serve index.html for dotted SPA routes ([#451](https://github.com/tehomio/lotan/issues/451)) ([686d56c](https://github.com/tehomio/lotan/commit/686d56cb9487893cf894383f118258e7dada3045))
+* **hubui:** show shared hub drains on worker-mode drains tab ([#452](https://github.com/tehomio/lotan/issues/452)) ([b91ff0c](https://github.com/tehomio/lotan/commit/b91ff0c95fdc637a280038b1c793d1874fbf6c97))
+
 ## [0.14.5](https://github.com/tehomio/lotan/compare/v0.14.4...v0.14.5) (2026-12-21)
 
 

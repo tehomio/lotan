@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -227,6 +228,34 @@ func (s *Server) Call(ctx context.Context, clientID string, req *hubpb.Request) 
 // Registry is the server's client registry.
 func (s *Server) Registry() *Registry { return s.reg }
 
+// SupervisorEscalations is one managed supervisor's open escalations, as its
+// last runtime push reported them.
+type SupervisorEscalations struct {
+	SupervisorID string
+	Escalations  []*hubpb.SupervisorEscalation
+}
+
+// OpenEscalations lists the open escalations of every registered supervisor
+// that has pushed a runtime state, in Registry.Supervisors order; a
+// supervisor with none is left out.
+func (s *Server) OpenEscalations() []SupervisorEscalations {
+	var out []SupervisorEscalations
+	for _, sv := range s.reg.Supervisors().GetSupervisors() {
+		st, err := s.reg.SupervisorRuntime(sv.GetSupervisorId())
+		if err != nil || len(st.GetEscalations()) == 0 {
+			continue
+		}
+		out = append(out, SupervisorEscalations{SupervisorID: sv.GetSupervisorId(), Escalations: st.GetEscalations()})
+	}
+	return out
+}
+
+// SupervisorCall sends cmd to a managed supervisor and waits for its reply
+// (Service.SupervisorCall).
+func (s *Server) SupervisorCall(ctx context.Context, supervisorID string, cmd *hubpb.SupervisorCommand) (*hubpb.SupervisorReply, error) {
+	return s.svc.SupervisorCall(ctx, supervisorID, cmd)
+}
+
 // Handler dispatches gRPC (HTTP/2 with an application/grpc content type) to
 // the gRPC server (whose interceptors authenticate every call) and everything
 // else to the HTTP mux behind the /api/ authentication guard. It never uses
@@ -310,6 +339,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/messages", s.handleSupervisorMessage)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}", s.handleSupervisorApproval)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/resolve", s.handleSupervisorEscalationResolve)
+	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/park", s.handleSupervisorEscalationPark)
+	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/unpark", s.handleSupervisorEscalationUnpark)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/control", s.handleSupervisorControl)
 	m.HandleFunc("GET /api/v1/tokens", s.handleTokenList)
 	m.HandleFunc("POST /api/v1/tokens", s.handleTokenMint)
@@ -507,6 +538,32 @@ func decodeBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
 		}
 		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
 		return false
+	}
+	if err := protojson.Unmarshal(b, m); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// decodeOptionalBody is decodeBody, except an empty or whitespace-only body
+// leaves m untouched and succeeds.
+func decodeOptionalBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
+	if r.Body == nil {
+		return true
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too-large", "request body over 1 MiB")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		return false
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return true
 	}
 	if err := protojson.Unmarshal(b, m); err != nil {
 		writeError(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())

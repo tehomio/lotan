@@ -1090,7 +1090,7 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor answer --client CLIENT_ID [--run RUN] --question-id QID --answer TEXT\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "       %s supervisor escalation list|record|update|resolve [--json] (see `%s supervisor escalation --help`)\n", config.Program, config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor escalation list|record|update|resolve|park|unpark [--json] (see `%s supervisor escalation --help`)\n", config.Program, config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor question escalate [--reason TEXT] [--json] QUESTION_ID\n", config.Program); err != nil {

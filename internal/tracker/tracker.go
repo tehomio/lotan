@@ -173,7 +173,7 @@ func Commit(_ process.Runner, req Request) Result {
 	}
 	c := &committer{req: req, res: Result{Point: req.Point, Attempts: []string{}}}
 	c.note("no tracker identity is committed in " + config.CommittedPolicyPath(repo) +
-		" or set in the home-local config layer (shachar config --paths): set [tracker] shape = \"local\", or shape = \"server\" with server_host, server_port and server_database. Nothing committed.")
+		" or set in the home-local config layer (lotan config --paths): set [tracker] shape = \"local\", or shape = \"server\" with server_host, server_port and server_database. Nothing committed.")
 	return c.fail(reasonIdentityMissing)
 }
 

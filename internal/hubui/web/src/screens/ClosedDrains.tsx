@@ -9,13 +9,14 @@ import { api } from "../api";
 import { Button, cx, ErrorText, LoadError, useAction } from "../ui";
 import { control } from "./ActiveWork";
 import {
+  activeHubDrains,
   CloseoutLinks,
   closeoutTone,
   Ids,
   isWedged,
   Pill,
   SharedDrainForms,
-  SharedDrainRow,
+  SharedDrainList,
   WedgedPill,
   WedgedReason,
 } from "./SharedDrains";
@@ -233,7 +234,7 @@ function SharedDrainsPanel({ shared }: { shared: SharedDrainsLoad }) {
     <LoadError error={error && `Shared drains: ${error}`} what="shared drains" onRetry={reload} busy={loading} />
   );
   return (
-    <Panel title="Shared drains" count={drains?.length}>
+    <Panel title="Shared drains" count={drains ? activeHubDrains(drains) : undefined}>
       <p className="m-0 border-b border-line px-4 py-2 text-[0.8125rem] text-muted">
         The hub dispatches these drains for <span className="font-mono break-all text-fg">{hubRepoId}</span> to its
         worker loops.
@@ -249,17 +250,7 @@ function SharedDrainsPanel({ shared }: { shared: SharedDrainsLoad }) {
       ) : (
         <>
           {error && <div className="border-b border-line px-4 py-3">{loadError}</div>}
-          {drains.length === 0 ? (
-            <p className="m-0 px-4 py-4 text-[0.8125rem] text-muted">
-              No shared drain: nothing is dispatched for this repository.
-            </p>
-          ) : (
-            <ol aria-label={`Shared drains of ${hubRepoId}`} className="m-0 list-none divide-y divide-line p-0">
-              {drains.map((d) => (
-                <SharedDrainRow key={d.beadId} drain={d} onChanged={reload} inset="px-4" />
-              ))}
-            </ol>
-          )}
+          <SharedDrainList hubRepoId={hubRepoId} drains={drains} onChanged={reload} variant="panel" />
           <div className="border-t border-line px-4 py-3">
             <SharedDrainForms hubRepoId={hubRepoId} drains={drains} onChanged={reload} />
           </div>

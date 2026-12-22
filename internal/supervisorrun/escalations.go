@@ -122,7 +122,8 @@ func (e *EscalationStore) Record(ctx context.Context, f EscalationFields) (rec E
 				ID: EscalationID(key), DedupKey: key, Flow: f.Flow, Kind: f.Kind, Repo: f.Repo, Target: f.Target,
 				Summary: f.Summary, Diagnosis: f.Diagnosis, Recommendation: f.Recommendation,
 				SuggestedAction: f.SuggestedAction, ClientID: f.ClientID, RunID: f.RunID, BeadID: f.BeadID,
-				CreatedAt: now, UpdatedAt: now,
+				Disposition: EscalationDispositionNeedsDecision,
+				CreatedAt:   now, UpdatedAt: now,
 			})
 			rec, created = s.Escalations[len(s.Escalations)-1], true
 			return
@@ -169,6 +170,73 @@ func (e *EscalationStore) Update(ctx context.Context, id string, f EscalationFie
 		f.apply(&s.Escalations[i])
 		s.Escalations[i].UpdatedAt = now
 		rec = s.Escalations[i]
+	}); err != nil {
+		return EscalationRecord{}, err
+	}
+	if !found {
+		return EscalationRecord{}, fmt.Errorf("%w: %s", ErrUnknownEscalation, id)
+	}
+	return rec, nil
+}
+
+// Park moves open escalation id to the parked disposition with scrubbed,
+// bounded reason and resumeCondition. ParkedAt is stamped on the first park and
+// preserved if already set. An id that is not open is ErrUnknownEscalation.
+func (e *EscalationStore) Park(ctx context.Context, id, reason, resumeCondition string) (EscalationRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return EscalationRecord{}, err
+	}
+	reason = supervisorflows.Scrub(reason, maxEscalationFieldBytes)
+	resumeCondition = supervisorflows.Scrub(resumeCondition, maxEscalationFieldBytes)
+	now := e.now()
+	var rec EscalationRecord
+	found := false
+	if _, err := e.Store.Update(func(s *RuntimeState) {
+		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id })
+		if i < 0 {
+			return
+		}
+		found = true
+		r := &s.Escalations[i]
+		r.Disposition = EscalationDispositionParked
+		r.ParkedReason = reason
+		r.ResumeCondition = resumeCondition
+		if r.ParkedAt.IsZero() {
+			r.ParkedAt = now
+		}
+		r.UpdatedAt = now
+		rec = *r
+	}); err != nil {
+		return EscalationRecord{}, err
+	}
+	if !found {
+		return EscalationRecord{}, fmt.Errorf("%w: %s", ErrUnknownEscalation, id)
+	}
+	return rec, nil
+}
+
+// Unpark returns open escalation id to needs_decision and clears its parked
+// metadata. An id that is not open is ErrUnknownEscalation.
+func (e *EscalationStore) Unpark(ctx context.Context, id string) (EscalationRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return EscalationRecord{}, err
+	}
+	now := e.now()
+	var rec EscalationRecord
+	found := false
+	if _, err := e.Store.Update(func(s *RuntimeState) {
+		i := slices.IndexFunc(s.Escalations, func(x EscalationRecord) bool { return x.ID == id })
+		if i < 0 {
+			return
+		}
+		found = true
+		r := &s.Escalations[i]
+		r.Disposition = EscalationDispositionNeedsDecision
+		r.ParkedReason = ""
+		r.ResumeCondition = ""
+		r.ParkedAt = time.Time{}
+		r.UpdatedAt = now
+		rec = *r
 	}); err != nil {
 		return EscalationRecord{}, err
 	}
@@ -267,7 +335,8 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 		ID: id, DedupKey: e.DedupKey, Flow: e.Flow, Kind: e.Kind, Repo: e.Repo, Target: e.Target,
 		Summary:  supervisorflows.Scrub(e.Summary, maxEscalationSummaryBytes),
 		ClientID: clientID, RunID: runID, BeadID: beadID, Tracked: tracked,
-		CreatedAt: now.UTC(), UpdatedAt: now.UTC(),
+		Disposition: EscalationDispositionNeedsDecision,
+		CreatedAt:   now.UTC(), UpdatedAt: now.UTC(),
 	}
 	if e.Severity == supervisorflows.WakeApproval {
 		rec.SuggestedAction = EscalationActionReply
@@ -276,12 +345,38 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 	return id
 }
 
-// pruneEscalations removes every tracked escalation of flow whose dedup key the
-// flow's latest successful run no longer emitted, and returns the removed ones.
-func pruneEscalations(s *RuntimeState, flow string, emitted map[string]bool) []EscalationRecord {
+// resolveDecidedEscalations removes every open escalation an operator decision
+// on approval card approvalID settles, and returns the removed ones: the
+// escalation about the card itself (Target is the approval id), the one about
+// the card's target in the same repository (targetRef, a leading "#" ignored),
+// and the one about the card's bead. Empty arguments match nothing.
+func resolveDecidedEscalations(s *RuntimeState, approvalID, repo, targetRef, bead string) []EscalationRecord {
+	norm := func(t string) string { return strings.TrimPrefix(strings.TrimSpace(t), "#") }
+	targetRef = norm(targetRef)
 	var closed []EscalationRecord
 	s.Escalations = slices.DeleteFunc(s.Escalations, func(x EscalationRecord) bool {
-		if x.Tracked && x.Flow == flow && !emitted[x.DedupKey] {
+		sameRepo := x.Repo == "" || repo == "" || x.Repo == repo
+		match := (approvalID != "" && x.Target == approvalID) ||
+			(targetRef != "" && sameRepo && norm(x.Target) == targetRef) ||
+			(bead != "" && sameRepo && x.BeadID == bead)
+		if match {
+			closed = append(closed, x)
+		}
+		return match
+	})
+	return closed
+}
+
+// pruneEscalations removes every tracked escalation of flow whose dedup key the
+// flow's latest successful run, rep, no longer emitted, and returns the
+// removed ones. One of a repository the run could not observe is kept.
+func pruneEscalations(s *RuntimeState, flow string, rep supervisorflows.FlowReport) []EscalationRecord {
+	if !rep.Observed("") {
+		return nil
+	}
+	var closed []EscalationRecord
+	s.Escalations = slices.DeleteFunc(s.Escalations, func(x EscalationRecord) bool {
+		if x.Tracked && x.Flow == flow && !rep.Emitted[x.DedupKey] && rep.Observed(x.Repo) {
 			closed = append(closed, x)
 			return true
 		}

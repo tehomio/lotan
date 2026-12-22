@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -32,11 +34,15 @@ class Rules:
     roots: list[str] = field(default_factory=list)
 
 
-def _shachar_json(repo: Path, *args: str) -> dict[str, object]:
-    """Parsed `shachar --repo <repo> --json ...` output, or {} on any failure."""
+def _lotan_json(repo: Path, *args: str) -> dict[str, object]:
+    """Parsed `lotan --repo <repo> --json ...` output, or {} on any failure."""
+    override = os.environ.get("LOTAN_BIN", "")
+    cli = (override if os.path.isabs(override) else "") or shutil.which("lotan") or shutil.which("shachar")
+    if not cli:
+        return {}
     try:
         proc = subprocess.run(
-            ["shachar", "--repo", str(repo), *args],
+            [cli, "--repo", str(repo), *args],
             check=False,
             capture_output=True,
             text=True,
@@ -75,7 +81,7 @@ def _add_toml(rules: Rules, path: Path) -> None:
 
 def load_rules(repo: Path) -> Rules:
     rules = Rules()
-    status = _shachar_json(repo, "--json", "status")
+    status = _lotan_json(repo, "--json", "status")
     lifecycle = status.get("lifecycle")
     trigger = lifecycle.get("security_trigger", {}) if isinstance(lifecycle, dict) else {}
     value = trigger.get("value", {}) if isinstance(trigger, dict) else {}
@@ -86,7 +92,7 @@ def load_rules(repo: Path) -> Rules:
         rules.basenames = _strs(value.get("basenames"))
         rules.roots = [r.rstrip("/") for r in _strs(value.get("live_apply_roots"))]
     _add_toml(rules, repo / ".agents/blast-radius.toml")
-    local = _shachar_json(repo, "config", "--paths").get("local_config")
+    local = _lotan_json(repo, "config", "--paths").get("local_config")
     if isinstance(local, str) and local:
         _add_toml(rules, Path(local).parent / "blast-radius.toml")
     return rules

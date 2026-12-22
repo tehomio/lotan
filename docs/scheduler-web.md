@@ -59,6 +59,7 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--db-driver` | `LOTAN_SERVER_DB_DRIVER` | `sqlite` | hub store: `sqlite` or `postgres`; a `postgres://` or `postgresql://` `--db-dsn` implies `postgres` |
 | `--db-dsn` | `LOTAN_SERVER_DB_DSN` | `~/.lotan/hub.sqlite` | hub store path (SQLite) or connection URL (Postgres) |
 | `--lease-ttl` | `LOTAN_SERVER_LEASE_TTL` | `5m` | bead lease time-to-live without renewal (positive) |
+| `--lease-ack-timeout` | `LOTAN_SERVER_LEASE_ACK_TIMEOUT` | `2m` | how long a dispatched lease waits for the worker's acknowledgement before its bead is re-dispatched (positive) |
 | `--dispatch-interval` | `LOTAN_SERVER_DISPATCH_INTERVAL` | `5s` | how often queued beads are dispatched to workers (positive) |
 | `--closeout-interval` | `LOTAN_SERVER_CLOSEOUT_INTERVAL` | `30s` | how often the server-side epic closeout pass runs (positive) |
 | `--strict-worker-auth` | `LOTAN_SERVER_STRICT_WORKER_AUTH` | `false` | refuse the admin `--token-file` as a worker credential; require per-worker tokens |
@@ -121,8 +122,8 @@ enabled = true
 enabled = false
 [flows.unblock]              # opt-in; mechanical unblocking + hub drain admission
 enabled = false
-[flows.closeout]             # opt-in; requires a server forge ([forge] or --forge-*)
-enabled = false
+[flows.closeout]             # opt-in; requires a server forge ([forge] or --forge-*); a PR the release train holds
+enabled = false              # (release_hold, or capability/unknown in patch-only) is left alone, never escalated
 [flows.renovate]             # opt-in; requires a server forge ([forge] or --forge-*)
 enabled = false
 [flows.deploy]               # opt-in; deploy approval cards + DeployRunner when adapters exist
@@ -196,7 +197,12 @@ Use one credential mode: the three GitHub App fields (`app_id`,
 App mode mints an installation token for the `repositories` allowlist and caches
 it until five minutes before it expires. Credentials are never passed on argv,
 written to `.git/config`, or included in logs, audit rows or errors. Redirects
-are not followed with credentials attached.
+are not followed with credentials attached. REST `GET` reads cache `ETag`
+responses and send `If-None-Match` (`304 Not Modified` does not count against
+GitHub's primary rate limit), and a rate-limit response (`429`, `403` with
+`X-RateLimit-Remaining: 0` or `Retry-After`, or low `X-RateLimit-Remaining`)
+triggers an installation-wide backoff until reset so closeout and supervisor
+flows pause cleanly instead of hammering the API.
 
 Without a configured forge the PR routes and the PR closeout route answer
 `503 unavailable`, even when `--supervisor-config` enables `[vault]` or
@@ -304,9 +310,11 @@ the one with fewest leases, then the lowest client id:
 
 A lease is a hub-store row (at most one live lease per bead), then the Dolt
 claim, then a `DispatchLease` on the worker's `Connect` stream. A lease the
-worker does not acknowledge within 15 s goes back to Dolt with a
-`[hub-lease-ack-timeout]` note. A refused lease goes back with no note, and the
-hub offers that bead to other workers for a minute. An active lease not renewed
+worker does not acknowledge within `--lease-ack-timeout` (2 minutes by default)
+goes back to Dolt with a `[hub-lease-ack-timeout]` note, and the worker is told
+to abort it. A refused lease goes back with no note. Either way the hub offers
+that bead to other workers for a minute, and the lease's slot is handed back to
+the worker, never past the free slots it last advertised. An active lease not renewed
 before `--lease-ttl` runs out is marked `expired`. Its bead goes back to Dolt
 with a `[hub-lease-expired]` handoff note and is leased again with the next
 `fencing_token`. A worker that later renews or reports holding an expired,
@@ -359,20 +367,26 @@ auth_keys` providers, OS, architecture, `worker_tags`, `max_slots` =
 `[zellij] max_panes`) and its tracker (Dolt host, port and database, the
 `.beads/config.yaml` `issue-prefix`, the `origin` remote URL and the
 `[worktree] base_ref` branch). It records the `hub_repo_id` the hub resolves in
-`<state dir>/hub-repo-id`. After each tick it advertises its free slots, its
+`<state dir>/hub-repo-id`. After each tick it advertises its free slots (the
+leases its next tick would start: free panes capped by `max_spawns_per_tick`,
+less the leases already waiting or being started, and none under a hold), its
 held leases and a hold reason (operator pause, worker command or worktree
 guardrail, API budget, provider throttle or memory pressure).
 
 Each tick still runs every reconcile phase (reconcile, revive, park, dead
 workers, reap, worktree sweep) over its runs, but never lists drains, closes
 epics, calls `bd ready` or `bd claim`. Instead it takes the `DispatchLease`
-messages the hub sent; a lease wakes the conductor's cadence at once, so it is
-answered well within the 15 s ack timeout. A lease is refused
+messages the hub sent; a lease wakes the conductor's cadence at once. A worker
+acknowledges an admitted lease only once its worktree and pane are up, so the
+ack timeout must cover a tick already under way plus that start. A lease is refused
 (`LeaseAck{accepted: false}`, nothing written to the tracker) when the local
 guardrails a selected bead faces refuse it: no worker command, worktrees off
 under `require_worktree`, a `never_unattended` or control-character label, an
 operator pause, a memory, API-budget or provider hold, no free pane, the
-per-tick spawn ramp, or a bead that already has a run here. An admitted lease
+per-tick spawn ramp, or a bead that already has a run here. A tick queues every
+refusal before it starts the first admitted lease, so an excess lease goes back
+to the hub before the slow worktree and pane start of the leases ahead of it.
+An admitted lease
 starts exactly like a claimed bead — `run.claimed` (with `lease_id` and
 `fencing_token`), a worktree off `target_branch` when set (else the drain epic's
 integration branch, as a drained child gets), a pane — and is answered
@@ -400,7 +414,9 @@ reports `completed` (with its pull request URL and branch), a run the
 scheduler would release reports `failed`, one it would block reports `parked`.
 On `AbortLease` or `LeaseRenewed{valid: false}` the worker culls the run's pane
 and journals it released, and drops every later tracker write for that bead;
-it never calls `bd release`. While the hub is unreachable the worker keeps
+it never calls `bd release`. A lease aborted while its worktree was being
+created gets no pane: the run is journalled released, the worktree that start
+created is removed and the run is archived. While the hub is unreachable the worker keeps
 supervising its leased panes, queues acks and reports and delivers them after
 the next `Hello` and capacity, and never selects or claims locally. Every
 report is also journalled on the scheduler run (`lease.report_queued`, settled
@@ -653,9 +669,24 @@ are admin-only, and a supervisor gets `403` there.
 - `GET /api/v1/approvals?hub_repo_id=&status=&kind=`, and *human*
   `POST /api/v1/approvals/{approvalId}/decide` (`{"decision":"approve"|
   "reject","note"?}`). The first decision wins, and a later one is `409`.
-  Approving a release-train card opens the window. A decision also wakes the
-  connected supervisors that may see the repository with a
-  `SupervisorWake{kind: "approval-decided"}`.
+  Approving a `release-train` card opens the window. When `RenovateFlow` blocks
+  a PR on `renovate-guardrail` (using narrowed secrets path matching — exact
+  `secret`/`secrets` path segments or secret-material basenames `*secret*`,
+  `*.sops.*`, `*.sops`, `*.pem`, `*.key`, shared with `DeployFlow`) or a green
+  PR on `renovate-major-approval`, it opens a deterministic `renovate-merge`
+  card pinned to repo, PR number, `head_sha`, and `merge_method`, and withdraws
+  pending cards whose PR closed, merged, or moved to a new head SHA. Approving
+  a `renovate-merge` card checks forge availability, card payload match,
+  matching `head_sha`, merge readiness, and `release_hold` before resolving the
+  card (leaving it `pending` and retryable on `409`), then resolves the card,
+  merges the PR server-side pinned to `head_sha` and `merge_method`, and audits
+  both `approval.decide` and `pr.merge`; rejecting skips merge execution. A
+  decision also wakes the connected supervisors that may see the repository
+  with an `actionable` `SupervisorWake{kind: "approval-decided"}`, which opens
+  no escalation and closes the ones about that card, its target or its bead.
+  The hub withdraws a pending card on its own once its PR is merged, closed or
+  moved past the pinned `head_sha`, or its bead closes (decided by
+  `lotan-server:reconcile`).
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).
@@ -751,11 +782,14 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   escalation). A newer stream for the same supervisor replaces the old one (`ABORTED`). While the
   stream is open the supervisor's `SupervisorInfo` has `managedRuntime: true`
   with `contextTokens`, `contextHighTokens`, `pendingApprovals`,
-  `openEscalations` and `inFlightSubagents` from its latest state. The runtime
-  state carries `escalations`: the open `SupervisorEscalation`s (`id`,
+  `openEscalations` (active `needs_decision` or legacy empty-disposition
+  escalations only), `parkedEscalations` (deferred escalations with
+  `disposition: "parked"`) and `inFlightSubagents` from its latest state. The
+  runtime state carries `escalations`: the open `SupervisorEscalation`s (`id`,
   `dedupKey`, `flow`, `kind`, `repo`, `target`, `summary`, `diagnosis`,
   `recommendation`, `suggestedAction`, `clientId`, `runId`, `beadId`,
-  `createdAt`, `updatedAt`), oldest first. Legacy
+  `createdAt`, `updatedAt`, `disposition`, `parkedReason`, `resumeCondition`,
+  `parkedAt`), oldest first. Legacy
   `POST /api/v1/supervisors/heartbeat` callers are unchanged. Routes, all
   behind the `/api/` auth guard: `GET /api/v1/supervisors/{id}/runtime`
   (`SupervisorRuntimeState`, kept while offline but then 409
@@ -765,11 +799,17 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   again on each new state or after falling behind, a keepalive comment every
   15 s; the stream ends when the supervisor is forgotten),
   `POST .../messages` (`{"text"}`, at most 16 KiB), `POST .../approvals/{approvalId}`
-  (`{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"|"..._REJECTED","note"}`)
+  (`{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"|"..._REJECTED","note"}`),
   `POST .../escalations/{escalationId}/resolve` (no body; closes an open
   escalation straight in the runtime's state, costing no model turn; 404
   `not-found` when the id is not open, 400 for a blank id or one over 128
-  bytes) and `POST .../control`
+  bytes), `POST .../escalations/{escalationId}/park` (optional JSON body
+  `{"reason","resumeCondition"}`, each at most 16 KiB, 413 `too-large` over the
+  limit; moves an open escalation to `disposition: "parked"` out of the active
+  queue; 404 `not-found` when the id is not open, 400 for a blank/overlong id
+  or invalid JSON), `POST .../escalations/{escalationId}/unpark` (no body;
+  returns a parked escalation to `needs_decision`; 404 `not-found` when the id
+  is not open, 400 for a blank/overlong id) and `POST .../control`
   (`{"action":"trim"|"recycle"|"wake"|"self_release"}`, or the
   `SUPERVISOR_CONTROL_ACTION_*` name), each relayed over the stream within the
   15 s relay timeout and answering 204 on the runtime's ack. Unknown supervisor
@@ -845,8 +885,9 @@ action disabled.
   A stale client offers Forget (`DELETE /api/v1/clients/{id}`).
 - **Supervisors** (`/supervisors`): one card per registered supervisor (live or
   stale, host, status text and, for a managed runtime, its context tokens,
-  pending approvals, open escalation count from `openEscalations`, and
-  in-flight subagents). A stale supervisor offers Delete
+  pending approvals, active `needs_decision` escalation count from
+  `openEscalations`, quiet neutral parked count from `parkedEscalations` when
+  non-zero, and in-flight subagents). A stale supervisor offers Delete
   (`DELETE /api/v1/supervisors/{id}`).
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
@@ -855,21 +896,28 @@ action disabled.
   Markdown with no raw HTML; Cmd/Ctrl+Enter sends. Below it is the status
   snapshot. The sticky right rail holds the context-token meter, the controls
   (Wake, Trim context, Recycle session and Self-release, the last two behind a
-  confirmation), **Needs decision** (open escalations), pending deploy and
-  release approvals with Approve, Reject and a note (a dangerous deploy carries
-  a solid danger badge), worker questions, in-flight subagents, and skills and
-  plugins. Messages, approvals and controls use `.../messages`,
-  `.../approvals/{id}` and `.../control`, and are disabled while the runtime has
-  no open `SupervisorConnect` stream (its last state stays visible read-only).
-  **Needs decision** lists the runtime state's open escalations: each card
-  shows flow and kind, repository, target, age, summary, the supervisor's
-  diagnosis (or that it is awaiting one), its recommendation and a suggested
-  action. Three actions: *Send decision* posts `Decision on escalation <id>:
-  <text>` to `POST .../messages` (the card stays until the supervisor resolves
-  it); *Clear exhaustion*, offered only for an exhausted run the hub state
-  lists for a live client, confirms via `ConfirmDialog`, posts to
-  `POST /api/v1/clients/{id}/clear-exhausted` and then closes the card;
-  *Dismiss* posts to `POST .../escalations/{escalationId}/resolve`.
+  confirmation), **Needs decision** (active `needs_decision` escalations only),
+  pending deploy and release approvals with Approve, Reject and a note (a
+  dangerous deploy carries a solid danger badge), worker questions, **Parked**
+  escalations (when non-empty), in-flight subagents, and skills and plugins.
+  Messages, approvals and controls use `.../messages`, `.../approvals/{id}` and
+  `.../control`, and are disabled while the runtime has no open
+  `SupervisorConnect` stream (its last state stays visible read-only).
+  **Needs decision** lists only non-parked escalations: each card shows flow
+  and kind, repository, target, age, summary, the supervisor's diagnosis (or
+  that it is awaiting one), its recommendation and a suggested action. Actions:
+  *Send decision* posts `Decision on escalation <id>: <text>` to
+  `POST .../messages` (the card stays until the supervisor resolves it);
+  *Clear exhaustion*, offered only for an exhausted run the hub state lists for
+  a live client, confirms via `ConfirmDialog`, posts to
+  `POST /api/v1/clients/{id}/clear-exhausted` and then closes the card; *Park*
+  posts optional `{"reason","resumeCondition"}` to
+  `POST .../escalations/{escalationId}/park`; *Dismiss* posts to
+  `POST .../escalations/{escalationId}/resolve`. **Parked** lists deferred
+  escalations quietly below the actionable panels with their parked reason,
+  resume condition and parked age, offering *Unpark*
+  (`POST .../escalations/{escalationId}/unpark`) and *Dismiss*
+  (`POST .../escalations/{escalationId}/resolve`).
 - **Terminals** (`/terminals`): per client, the hc machines' terminals with
   Attach, Kill and Remove (after a confirmation), and a start form (machine,
   working directory, name). Attach (`/terminals/{client}/{machine}/{terminal}`)
@@ -889,15 +937,17 @@ action disabled.
     ceiling, closed/total progress, workable, blocked and needs-human beads,
     and the closeout of each finished epic. On a live standalone client an Add
     drain form admits another bead or epic. A worker-mode client keeps no
-    drain list of its own: the tab shows its hub repository's shared drains
+    drain list of its own (and omits local journal drains from its pushed
+    `board.drains` snapshot): the tab shows its hub repository's shared drains
     (`GET /api/v1/repos/{hubRepoId}/drains`, re-fetched on `drains` and
     `leases` events and on a reconnect, with Retry on a failed load) with
-    their progress, closeout stage, Add drain, Remove and `no-auto` Allow, and
-    the tab badge counts the active ones. Each drain row (shared or
-    standalone) shows a `wedged` danger pill with its visible `wedgedReason`,
-    the `post-merge`, `blocked` and `needs-human` ids, and the closeout stage
-    with its pull-request, release pull-request and release-run links
-    (`post-merge` toned as active, `awaiting-release-pr` as a warning,
+    active drains shown by default and any done/closed drains collapsed behind
+    a `Completed (n)` toggle, their progress, closeout stage, Add drain, Remove
+    and `no-auto` Allow, and the tab badge counts the active ones. Each drain
+    row (shared or standalone) shows a `wedged` danger pill with its visible
+    `wedgedReason`, the `post-merge`, `blocked` and `needs-human` ids, and the
+    closeout stage with its pull-request, release pull-request and release-run
+    links (`post-merge` toned as active, `awaiting-release-pr` as a warning,
     `release-failed` as danger). The tab badge turns hot when any active
     drain is wedged or `release-failed`; the Overview KPI strip is unchanged.
     The Supervisors screen's compact drain rows (worker, standalone and

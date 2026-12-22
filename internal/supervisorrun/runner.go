@@ -24,6 +24,15 @@ const (
 	// DefaultPassTimeout bounds one vault, tmp or status pass.
 	DefaultPassTimeout = 30 * time.Second
 
+	// DefaultMaxTurnDuration bounds how long an active turn may block pending
+	// wakes before the runner forces an abort and session recycle.
+	DefaultMaxTurnDuration = 15 * time.Minute
+
+	// forcedRecycleCeilingMultiplier is the multiple of trim_high_tokens at
+	// which a wedged active turn with a pending recycle is forcefully aborted
+	// and recycled.
+	forcedRecycleCeilingMultiplier = 2
+
 	inputBuffer = 64
 
 	// maxApprovalNoteBytes caps the operator note kept in a decision record.
@@ -154,14 +163,17 @@ type Runner struct {
 	inputs chan Input
 
 	// orchestrator-goroutine state
-	active    bool // a turn is active or a prompt was just accepted
-	driverUp  bool
-	upSince   time.Time
-	delay     time.Duration
-	restart   Timer
-	idle      Timer
-	pending   []Wake
-	anomalies map[string]map[string]bool // source -> raised keys
+	active            bool // a turn is active or a prompt was just accepted
+	activeSince       time.Time
+	awaitFreshSession bool // drop stale pre-recycle events until the fresh session's EventAgentStart
+	driverUp          bool
+	upSince           time.Time
+	delay             time.Duration
+	restart           Timer
+	idle              Timer
+	turnTimer         Timer
+	pending           []Wake
+	anomalies         map[string]map[string]bool // source -> raised keys
 
 	flowCtx     context.Context
 	flowWG      sync.WaitGroup
@@ -257,6 +269,7 @@ func (r *Runner) Send(ctx context.Context, in Input) error {
 func DefaultBootstrapPrompt(s RuntimeState) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Supervisor session %d starting. Resume from the externalized runtime state.\n", s.SessionGeneration)
+	b.WriteString("Do not call `schedule`, recurring timers, or self-polling loops: the runtime owns polling and wakes. End each turn cleanly so queued wakes flush and context recycles.\n")
 	if s.RecycleReason != "" {
 		fmt.Fprintf(&b, "Recycle reason: %s.\n", s.RecycleReason)
 	}
@@ -266,13 +279,20 @@ func DefaultBootstrapPrompt(s RuntimeState) string {
 	for _, a := range s.PendingApprovals {
 		fmt.Fprintf(&b, "Awaiting approval %s: %s\n", a.ID, a.Summary)
 	}
-	if n := len(s.Escalations); n > 0 {
+	var activeIDs, parkedIDs []string
+	for _, e := range s.Escalations {
 		// Ids only: every other escalation field is untrusted text.
-		ids := make([]string, n)
-		for i, e := range s.Escalations {
-			ids[i] = e.ID
+		if e.IsParked() {
+			parkedIDs = append(parkedIDs, e.ID)
+		} else {
+			activeIDs = append(activeIDs, e.ID)
 		}
-		fmt.Fprintf(&b, "Open escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(ids, ", "))
+	}
+	if n := len(activeIDs); n > 0 {
+		fmt.Fprintf(&b, "Open escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(activeIDs, ", "))
+	}
+	if n := len(parkedIDs); n > 0 {
+		fmt.Fprintf(&b, "Parked escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(parkedIDs, ", "))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -335,12 +355,15 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	events := r.cfg.Driver.Events()
 	for {
-		var restartC, idleC <-chan time.Time
+		var restartC, idleC, turnC <-chan time.Time
 		if r.restart != nil {
 			restartC = r.restart.C()
 		}
 		if r.idle != nil {
 			idleC = r.idle.C()
+		}
+		if r.turnTimer != nil {
+			turnC = r.turnTimer.C()
 		}
 		select {
 		case <-ctx.Done():
@@ -376,12 +399,18 @@ func (r *Runner) Run(ctx context.Context) error {
 		case <-idleC:
 			r.idle = nil
 			r.requestRecycle(ctx, fmt.Sprintf("idle for %d minutes", r.cfg.Runtime.IdleRecycleMinutes))
+		case <-turnC:
+			r.turnTimer = nil
+			if r.active && len(r.pending) > 0 {
+				r.forceRecycle(ctx, fmt.Sprintf("active turn exceeded %s with %d pending wake(s)", DefaultMaxTurnDuration, len(r.pending)))
+			}
 		case <-restartC:
 			r.restart = nil
 			if err := r.startDriver(ctx); err != nil {
 				return err
 			}
 		}
+		r.checkWedgedTurn(ctx)
 		r.flushWakes(ctx)
 	}
 }
@@ -480,6 +509,7 @@ func (r *Runner) shutdown() {
 	if r.idle != nil {
 		r.idle.Stop()
 	}
+	r.stopTurnTimer()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := r.cfg.Driver.Close(ctx); err != nil && !errors.Is(err, ErrDriverClosed) {
@@ -500,7 +530,7 @@ func (r *Runner) startDriver(ctx context.Context) error {
 		return nil
 	}
 	r.driverUp = true
-	r.active = false
+	r.markTurnIdle()
 	r.upSince = r.clock.Now()
 	st := r.load()
 	r.prompt(ctx, r.cfg.Bootstrap(st))
@@ -517,7 +547,8 @@ func (r *Runner) startDriver(ctx context.Context) error {
 // before dying starts over at BackoffMin.
 func (r *Runner) scheduleRestart() {
 	r.driverUp = false
-	r.active = false
+	r.awaitFreshSession = false
+	r.markTurnIdle()
 	if r.idle != nil {
 		r.idle.Stop()
 		r.idle = nil
@@ -537,16 +568,22 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 	}
 	switch ev.Kind {
 	case EventAgentStart:
-		r.active = true
-		r.stopIdle()
+		r.awaitFreshSession = false
+		r.markTurnActive()
 	case EventAgentEnd:
-		r.active = false
+		if r.awaitFreshSession {
+			return nil
+		}
+		r.markTurnIdle()
 		r.startIdle()
 		r.maybeRecycle(ctx)
 		if len(r.triageWoken) > 0 && r.cfg.Prompts.Launcher != nil {
 			r.reconcilePrompts(ctx)
 		}
 	case EventContextStats:
+		if r.awaitFreshSession {
+			return nil
+		}
 		if ev.Context != nil {
 			c := *ev.Context
 			r.update(func(s *RuntimeState) { s.Context = c })
@@ -557,8 +594,16 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 			if r.cfg.Runtime.Harness == config.SupervisorHarnessAgy && high > 0 && c.EstimatedTokens > high {
 				r.requestRecycle(ctx, fmt.Sprintf("context tokens %d exceeded high watermark %d", c.EstimatedTokens, high))
 			}
+			if r.active && high > 0 && c.EstimatedTokens >= high*forcedRecycleCeilingMultiplier {
+				if st := r.load(); st.RecyclePending {
+					r.forceRecycle(ctx, fmt.Sprintf("context tokens %d exceeded hard ceiling %d while turn active", c.EstimatedTokens, high*forcedRecycleCeilingMultiplier))
+				}
+			}
 		}
 	case EventSubagentState:
+		if r.awaitFreshSession {
+			return nil
+		}
 		r.update(func(s *RuntimeState) { applySubagent(s, ev) })
 		r.maybeRecycle(ctx)
 	case EventMessageEnd:
@@ -586,6 +631,43 @@ func (r *Runner) stopIdle() {
 		r.idle.Stop()
 		r.idle = nil
 	}
+}
+
+func (r *Runner) markTurnActive() {
+	if !r.active {
+		r.active = true
+		r.activeSince = r.clock.Now()
+		r.stopTurnTimer()
+		if DefaultMaxTurnDuration > 0 && r.driverUp {
+			r.turnTimer = r.clock.NewTimer(DefaultMaxTurnDuration)
+		}
+	}
+	r.stopIdle()
+}
+
+func (r *Runner) markTurnIdle() {
+	r.active = false
+	r.activeSince = time.Time{}
+	r.stopTurnTimer()
+}
+
+func (r *Runner) stopTurnTimer() {
+	if r.turnTimer != nil {
+		r.turnTimer.Stop()
+		r.turnTimer = nil
+	}
+}
+
+// checkWedgedTurn forces a recycle when an active turn has already exceeded
+// DefaultMaxTurnDuration and at least one wake is waiting to be delivered.
+func (r *Runner) checkWedgedTurn(ctx context.Context) {
+	if !r.active || !r.driverUp || len(r.pending) == 0 || r.activeSince.IsZero() {
+		return
+	}
+	if r.clock.Now().Sub(r.activeSince) < DefaultMaxTurnDuration {
+		return
+	}
+	r.forceRecycle(ctx, fmt.Sprintf("active turn exceeded %s with %d pending wake(s)", DefaultMaxTurnDuration, len(r.pending)))
 }
 
 // subagentRunning reports whether a subagent status means still in flight.
@@ -651,7 +733,11 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 				r.cfg.Logf("trim: %v", err)
 			}
 		case "recycle":
-			r.requestRecycle(ctx, "operator request")
+			if r.active && r.load().RecyclePending {
+				r.forceRecycle(ctx, "operator forced recycle while turn active")
+			} else {
+				r.requestRecycle(ctx, "operator request")
+			}
 		case "wake":
 			r.pending = append(r.pending, Wake{Source: "operator", Summary: "operator requested a wake"})
 			r.notify(r.pending[len(r.pending)-1])
@@ -666,11 +752,22 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 // onServerWake queues an exception a server flow raised as a wake, framed
 // exactly as a local flow's: only the flow-chosen kind and severity ride outside
 // the untrusted envelope. A non-actionable one also opens its escalation, so the
-// operator-facing record exists whichever side ran the flow.
+// operator-facing record exists whichever side ran the flow. An
+// approval-decided wake never opens one, whatever its severity: it closes the
+// escalations about the card the operator just decided instead.
 func (r *Runner) onServerWake(e supervisorflows.WakeException) {
 	var id string
 	state := RuntimeState{}
-	if e.Severity != supervisorflows.WakeActionable {
+	switch {
+	case e.Kind == supervisorflows.WakeApprovalDecided:
+		targetRef, _ := e.Facts["targetRef"].(string)
+		bead, _ := e.Facts["bead"].(string)
+		var closed []EscalationRecord
+		r.update(func(s *RuntimeState) { closed = resolveDecidedEscalations(s, e.Target, e.Repo, targetRef, bead) })
+		for _, c := range closed {
+			r.cfg.Logf("approval %s decided: escalation %s closed", e.Target, c.ID)
+		}
+	case e.Severity != supervisorflows.WakeActionable:
 		now := r.clock.Now()
 		state = r.update(func(s *RuntimeState) { id = seedEscalation(s, e, false, now) })
 	}
@@ -727,6 +824,7 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 			}
 			s.ResolvedApprovals[in.ApprovalID] = rec
 			pruneResolvedApprovals(s.ResolvedApprovals)
+			resolveDecidedEscalations(s, in.ApprovalID, rec.Repo, "", "")
 		})
 	} else if norm == "" {
 		r.cfg.Logf("approval %s: unrecognized decision %q; not recorded", in.ApprovalID, in.Decision)
@@ -811,8 +909,7 @@ func (r *Runner) prompt(ctx context.Context, text string) bool {
 		r.cfg.Logf("prompt failed: %v", err)
 		return false
 	}
-	r.active = true
-	r.stopIdle()
+	r.markTurnActive()
 	return true
 }
 
@@ -913,6 +1010,47 @@ func (r *Runner) maybeRecycle(ctx context.Context) {
 	if !st.RecyclePending || !st.CanRecycle(r.active) {
 		return
 	}
+	r.recycleSession(ctx, st, false)
+}
+
+// forceRecycle aborts a wedged active turn and starts a fresh session via the
+// clean recycle path, resetting r.active so pending wakes can flush.
+func (r *Runner) forceRecycle(ctx context.Context, reason string) {
+	if !r.driverUp {
+		return
+	}
+	r.cfg.Logf("forcing session recycle: %s", reason)
+	st := r.update(func(s *RuntimeState) {
+		s.RequestRecycle(reason)
+	})
+	if err := r.call(ctx, r.cfg.Driver.Abort); err != nil {
+		r.cfg.Logf("forced recycle abort failed: %v", err)
+		if errors.Is(err, ErrNotRunning) {
+			r.update(func(s *RuntimeState) { s.ClearRecycle() })
+			if r.restart == nil {
+				r.scheduleRestart()
+			}
+			return
+		}
+	}
+	r.markTurnIdle()
+	// Clear aborted subagents and triage tracking before NewSession so a
+	// failing NewSession does not leave dead subagents blocking maybeRecycle
+	// and the fresh session can re-triage any question whose wake was aborted.
+	if len(st.InFlightSubagents) > 0 {
+		r.update(func(s *RuntimeState) { s.InFlightSubagents = nil })
+	}
+	clear(r.triageWoken)
+	clear(r.triageFailed)
+	for _, w := range r.pending {
+		if w.triageKey != "" {
+			r.triageWoken[w.triageKey] = true
+		}
+	}
+	r.recycleSession(ctx, st, true)
+}
+
+func (r *Runner) recycleSession(ctx context.Context, st RuntimeState, forced bool) {
 	var snap PluginSnapshot
 	if r.cfg.Plugins != nil {
 		err := r.call(ctx, func(c context.Context) (e error) { snap, e = r.cfg.Plugins.Snapshot(c); return e })
@@ -926,6 +1064,9 @@ func (r *Runner) maybeRecycle(ctx context.Context) {
 	boot := r.cfg.Bootstrap(next)
 	if err := r.call(ctx, func(c context.Context) error { return r.cfg.Driver.NewSession(c, boot) }); err != nil {
 		r.cfg.Logf("recycle failed, will retry: %v", err)
+		if errors.Is(err, ErrNotRunning) && r.restart == nil {
+			r.scheduleRestart()
+		}
 		return
 	}
 	r.update(func(s *RuntimeState) {
@@ -935,8 +1076,14 @@ func (r *Runner) maybeRecycle(ctx context.Context) {
 			applyPlugins(s, snap)
 		}
 	})
-	r.active = true // the bootstrap prompt starts a turn
-	r.stopIdle()
+	if forced {
+		r.awaitFreshSession = true
+	}
+	if boot != "" {
+		r.markTurnActive() // the bootstrap prompt starts a turn
+	} else {
+		r.markTurnIdle()
+	}
 }
 
 // scrubbedHarnessError makes a harness error safe for the log: terminal

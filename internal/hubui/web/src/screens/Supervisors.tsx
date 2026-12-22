@@ -7,8 +7,12 @@
 // stream (/supervisors/:id/chat; follows the end only while the reader is
 // there, else offers "Jump to latest"; replies render as safe Markdown;
 // Cmd/Ctrl+Enter sends); the sticky right rail holds the context meter and
-// controls (Recycle and Self-Release confirm in a dialog), approvals (a solid
-// danger badge on dangerous deploys), worker questions, subagents and skills.
+// controls (Recycle and Self-Release confirm in a dialog), the escalations
+// needing a decision (each can be parked, with an optional reason and resume
+// condition, from a dialog), approvals (a solid danger badge on dangerous
+// deploys), worker questions, a quiet Parked panel (Unpark or Dismiss),
+// subagents and skills. Parked escalations never count as waiting on anyone.
+import * as Dialog from "@radix-ui/react-dialog";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
   AlarmClock,
@@ -16,6 +20,7 @@ import {
   Bot,
   Check,
   ChevronLeft,
+  CirclePause,
   ClipboardList,
   Gauge,
   Info,
@@ -23,6 +28,7 @@ import {
   LoaderCircle,
   MessageCircleQuestion,
   MessageSquare,
+  Pause,
   Power,
   Puzzle,
   RefreshCw,
@@ -33,6 +39,7 @@ import {
   Sparkles,
   Trash2,
   TriangleAlert,
+  Undo2,
   Unplug,
   User,
   Workflow,
@@ -58,7 +65,16 @@ import { api, ApiError, errorText, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { QuestionCard } from "../components/QuestionCard";
-import { activeQuestions, exhaustedRunTarget, isLive, isSupervisorLive, repoLabel, scopedClients, useHub } from "../hub";
+import {
+  activeQuestions,
+  exhaustedRunTarget,
+  isEscalationParked,
+  isLive,
+  isSupervisorLive,
+  repoLabel,
+  scopedClients,
+  useHub,
+} from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad } from "../ui";
 import { hubRepoAnchor } from "./Overview";
@@ -607,12 +623,13 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
   const [sent, setSent] = useState("");
   const send = useAction();
   const dismiss = useAction();
+  const [parking, setParking] = useState(false);
   const summaryId = useId();
   const target = exhaustedRunTarget(hubState, e);
   const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
   const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
   const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
-  const busy = send.busy || dismiss.busy;
+  const busy = send.busy || dismiss.busy || parking;
   const decide = async (ev: FormEvent) => {
     ev.preventDefault();
     setSent("");
@@ -693,6 +710,17 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
             onConfirm={clearExhaustion}
           />
         )}
+        <ParkEscalationDialog
+          escalation={e}
+          onBusyChange={setParking}
+          onPark={(reason, resumeCondition) => api.supervisorParkEscalation(supervisorId, e.id, reason, resumeCondition)}
+          trigger={
+            <Button type="button" variant="secondary" size="sm" disabled={!enabled || busy}>
+              <Pause aria-hidden="true" className="size-3.5" />
+              Park
+            </Button>
+          }
+        />
         <Button
           type="button"
           variant="secondary"
@@ -715,6 +743,211 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
     </article>
   );
 }
+/** The runner scrubs a parked escalation's reason and resume condition to this many bytes. */
+const MAX_PARK_FIELD_BYTES = 512;
+
+const utf8Length = (v: string) => new TextEncoder().encode(v).length;
+
+/**
+ * Parks an escalation from an accessible modal dialog: two optional labeled
+ * fields (reason, resume condition), an explicit Park verb, and busy/error
+ * states. Escape, Cancel and the backdrop close it; focus returns to the trigger.
+ */
+function ParkEscalationDialog({ escalation: e, trigger, onPark, onBusyChange }: {
+  escalation: SupervisorEscalation;
+  trigger: ReactNode;
+  onPark: (reason: string, resumeCondition: string) => Promise<unknown>;
+  onBusyChange?: (busy: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [resume, setResume] = useState("");
+  const { busy, error, run, clearError } = useAction();
+  const reasonId = useId();
+  const resumeId = useId();
+  const reasonHintId = useId();
+  const resumeHintId = useId();
+  const reasonTooLong = utf8Length(reason.trim()) > MAX_PARK_FIELD_BYTES;
+  const resumeTooLong = utf8Length(resume.trim()) > MAX_PARK_FIELD_BYTES;
+
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
+
+  const change = (next: boolean) => {
+    if (busy && !next) return;
+    if (!next) {
+      setReason("");
+      setResume("");
+      clearError();
+    }
+    setOpen(next);
+  };
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault();
+    // The dialog portals out of the DOM but React bubbles through the tree:
+    // never let this submit reach the decision form the trigger sits in.
+    ev.stopPropagation();
+    if (reasonTooLong || resumeTooLong) return;
+    if (await run(() => onPark(reason.trim(), resume.trim()))) change(false);
+  };
+  const hint = (tooLong: boolean, id: string, text: string) => (
+    <p id={id} className={cx("m-0 mt-1 text-xs", tooLong ? "text-danger" : "text-muted")}>
+      {tooLong ? `Too long: at most ${MAX_PARK_FIELD_BYTES} bytes.` : text}
+    </p>
+  );
+  const FIELD =
+    "block w-full rounded-md border border-line-strong bg-inset px-2.5 py-1.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60";
+  return (
+    <Dialog.Root open={open} onOpenChange={change}>
+      <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim" />
+        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-line bg-elevated p-5 text-fg shadow-overlay">
+          <form onSubmit={submit}>
+            <Dialog.Title className="m-0 text-base font-semibold">Park escalation</Dialog.Title>
+            <Dialog.Description asChild>
+              <div className="mt-1 text-sm text-muted">
+                <p className="m-0 font-medium whitespace-pre-wrap text-fg">{e.summary}</p>
+                <p className="m-0 mt-1">
+                  It leaves Needs decision and stops counting as waiting on you. It stays open under Parked until you
+                  unpark or dismiss it.
+                </p>
+              </div>
+            </Dialog.Description>
+            <div className="mt-4">
+              <label htmlFor={reasonId} className="mb-1 block text-[0.8125rem] font-medium">
+                Reason <span className="font-normal text-muted">(optional)</span>
+              </label>
+              <textarea
+                id={reasonId}
+                value={reason}
+                onChange={(ev) => setReason(ev.target.value)}
+                rows={2}
+                disabled={busy}
+                aria-invalid={reasonTooLong || undefined}
+                aria-describedby={reasonHintId}
+                className={cx(FIELD, "resize-y")}
+              />
+              {hint(reasonTooLong, reasonHintId, "Why it can wait.")}
+            </div>
+            <div className="mt-3">
+              <label htmlFor={resumeId} className="mb-1 block text-[0.8125rem] font-medium">
+                Resume condition <span className="font-normal text-muted">(optional)</span>
+              </label>
+              <input
+                id={resumeId}
+                value={resume}
+                onChange={(ev) => setResume(ev.target.value)}
+                disabled={busy}
+                aria-invalid={resumeTooLong || undefined}
+                aria-describedby={resumeHintId}
+                className={cx(FIELD, "h-8 py-0")}
+              />
+              {hint(resumeTooLong, resumeHintId, "When to pick it back up, e.g. after the release ships.")}
+            </div>
+            <div className="mt-3 text-sm">
+              <ErrorText error={error} />
+            </div>
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <Dialog.Close asChild>
+                <Button type="button" variant="secondary" disabled={busy}>
+                  Cancel
+                </Button>
+              </Dialog.Close>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={busy || reasonTooLong || resumeTooLong}
+                aria-busy={busy || undefined}
+              >
+                {busy && <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />}
+                Park
+              </Button>
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+/** A parked escalation: quiet, read-mostly, with Unpark and Dismiss. */
+function ParkedEscalationCard({ supervisorId, escalation: e, enabled }: {
+  supervisorId: string;
+  escalation: SupervisorEscalation;
+  enabled: boolean;
+}) {
+  const hubState = useHub();
+  const unpark = useAction();
+  const dismiss = useAction();
+  const summaryId = useId();
+  const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
+  const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
+  const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
+  const busy = unpark.busy || dismiss.busy;
+  return (
+    <article aria-labelledby={summaryId} className="rounded-lg border border-line bg-inset p-3">
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        <Pill tone="neutral" icon={CirclePause}>
+          parked
+        </Pill>
+        <Pill tone="neutral">{badge}</Pill>
+        {repo && <span className="font-mono break-all">{repo}</span>}
+        {e.target && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono break-all">{e.target}</span>
+          </>
+        )}
+      </p>
+      <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
+        {e.summary}
+      </p>
+      {e.diagnosis && <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">{e.diagnosis}</p>}
+      <dl className="m-0 mt-2 [display:grid] grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[0.8125rem]">
+        <dt className="text-muted">Reason</dt>
+        <dd className="m-0 whitespace-pre-wrap text-fg">{e.parkedReason || <span className="text-muted">None given</span>}</dd>
+        <dt className="text-muted">Resume when</dt>
+        <dd className="m-0 whitespace-pre-wrap text-fg">{e.resumeCondition || <span className="text-muted">None given</span>}</dd>
+        {e.parkedAt && (
+          <>
+            <dt className="text-muted">Parked</dt>
+            <dd className="m-0 text-fg">
+              <Ago iso={e.parkedAt} />
+            </dd>
+          </>
+        )}
+      </dl>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={!enabled || busy}
+          onClick={() => void unpark.run(() => api.supervisorUnparkEscalation(supervisorId, e.id))}
+        >
+          <Undo2 aria-hidden="true" className="size-3.5" />
+          Unpark
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={!enabled || busy}
+          onClick={() => void dismiss.run(() => api.supervisorResolveEscalation(supervisorId, e.id))}
+        >
+          Dismiss
+        </Button>
+      </div>
+      <div className="text-[0.8125rem]">
+        <ErrorText error={unpark.error} />
+        <ErrorText error={dismiss.error} />
+      </div>
+    </article>
+  );
+}
+
 function Controls({ supervisorId, state, enabled }: {
   supervisorId: string;
   state: SupervisorRuntimeState | null;
@@ -1572,6 +1805,8 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   const questions = activeQuestions(hubState, info.managedRepos);
   const approvals = state?.pendingApprovals ?? [];
   const escalations = state?.escalations ?? [];
+  const needsDecision = escalations.filter((e) => !isEscalationParked(e));
+  const parked = escalations.filter((e) => isEscalationParked(e));
   const unseenChat =
     tab === "chat"
       ? 0
@@ -1602,9 +1837,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
                 turn running
               </Pill>
             )}
-            {escalations.length > 0 && (
+            {needsDecision.length > 0 && (
               <Pill tone="warn" icon={TriangleAlert}>
-                {escalations.length} needs decision
+                {needsDecision.length} needs decision
               </Pill>
             )}
           </h1>
@@ -1705,10 +1940,10 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
             <ContextMeter meter={state?.context ?? null} />
             <Controls supervisorId={supervisorId} state={state} enabled={online} />
           </Panel>
-          <Panel title="Needs decision" icon={TriangleAlert} count={escalations.length} hot>
-            {escalations.length > 0 ? (
+          <Panel title="Needs decision" icon={TriangleAlert} count={needsDecision.length} hot>
+            {needsDecision.length > 0 ? (
               <div className="flex flex-col gap-3">
-                {escalations.map((e) => (
+                {needsDecision.map((e) => (
                   <EscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
                 ))}
               </div>
@@ -1742,6 +1977,16 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
               <p className={MUTED}>No worker questions are waiting on you.</p>
             )}
           </Panel>
+          {parked.length > 0 && (
+            <Panel title="Parked" icon={CirclePause} count={parked.length}>
+              <p className={cx(MUTED, "mb-3")}>Deferred on purpose; not counted as waiting on you.</p>
+              <div className="flex flex-col gap-3">
+                {parked.map((e) => (
+                  <ParkedEscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
+                ))}
+              </div>
+            </Panel>
+          )}
           {state ? (
             <>
               <Panel title="In-flight subagents" icon={Workflow} count={state.inFlightSubagents.length}>
@@ -1764,6 +2009,7 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
   const approvals = s.pendingApprovals ?? 0;
   const subagents = s.inFlightSubagents ?? 0;
   const escalations = s.openEscalations ?? 0;
+  const parked = s.parkedEscalations ?? 0;
   return (
     <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0" aria-label="Activity">
       <li>
@@ -1782,6 +2028,13 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
             <li>
               <Pill tone={escalations > 0 ? "warn" : "neutral"} icon={TriangleAlert}>
                 {plural(escalations, "escalation")}
+              </Pill>
+            </li>
+          )}
+          {parked > 0 && (
+            <li>
+              <Pill tone="neutral" icon={CirclePause}>
+                {parked} parked
               </Pill>
             </li>
           )}

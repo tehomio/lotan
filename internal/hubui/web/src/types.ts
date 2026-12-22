@@ -72,8 +72,10 @@ export interface SupervisorInfo {
   contextHighTokens?: number;
   pendingApprovals?: number;
   inFlightSubagents?: number;
-  /** Open escalations awaiting an operator decision; absent from older hubs. */
+  /** Open escalations awaiting an operator decision (never parked ones); absent from older hubs. */
   openEscalations?: number;
+  /** Escalations the operator parked out of the active queue; absent from older hubs. */
+  parkedEscalations?: number;
 }
 
 export interface SupervisorList {
@@ -427,6 +429,9 @@ export interface SupervisorApproval {
 /** Suggested operator action on an escalation; empty when none. */
 export type SupervisorEscalationAction = "" | "clear-exhausted" | "reply" | "close-bead";
 
+/** Whether an escalation waits on the operator or was parked; empty means needs_decision. */
+export type SupervisorEscalationDisposition = "needs_decision" | "parked";
+
 /** A condition the supervisor could not resolve and handed to the operator. */
 export interface SupervisorEscalation {
   id: string;
@@ -447,6 +452,14 @@ export interface SupervisorEscalation {
   beadId?: string;
   createdAt: string;
   updatedAt: string;
+  /** Absent or empty on older runners: treat as "needs_decision". */
+  disposition?: SupervisorEscalationDisposition | "";
+  /** Why the operator parked it; empty when not parked. */
+  parkedReason?: string;
+  /** When to pick it back up; empty when not parked. */
+  resumeCondition?: string;
+  /** When it was parked, RFC 3339 UTC; empty when not parked. */
+  parkedAt?: string;
 }
 
 export interface SupervisorStatusSnapshot {
