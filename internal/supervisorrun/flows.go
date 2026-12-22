@@ -33,7 +33,7 @@ type flowResult struct {
 	name    string
 	trigger string
 	wakes   []supervisorflows.WakeException
-	emitted map[string]bool
+	report  supervisorflows.FlowReport
 	err     error
 }
 
@@ -97,7 +97,7 @@ func (r *Runner) startFlow(name, trigger string) bool {
 		defer cancel()
 		rep, err := r.cfg.Flows.RunReport(ctx, name, env)
 		select {
-		case r.flowResults <- flowResult{name: name, trigger: trigger, wakes: rep.Wakes, emitted: rep.Emitted, err: err}:
+		case r.flowResults <- flowResult{name: name, trigger: trigger, wakes: rep.Wakes, report: rep, err: err}:
 		case <-parent.Done():
 		}
 	}()
@@ -136,7 +136,7 @@ func (r *Runner) onFlowResult(res flowResult) {
 		fs.Wakes += len(res.wakes)
 		s.Flows[res.name] = fs
 		if res.err == nil {
-			for _, c := range pruneEscalations(s, res.name, res.emitted) {
+			for _, c := range pruneEscalations(s, res.name, res.report) {
 				closed = append(closed, c.ID)
 			}
 		}
