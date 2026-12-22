@@ -582,7 +582,8 @@ func TestSupervisorDevOpsInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 }
 
 func TestLoadSupervisorDevOpsReadsTheUserGlobalFile(t *testing.T) {
-	home := os.Getenv("HOME")
+	home := privateTempHome(t)
+	t.Setenv("HOME", home)
 	if got, err := LoadSupervisorDevOps(home); err != nil || !reflect.DeepEqual(got, DefaultSupervisorDevOps()) {
 		t.Fatalf("LoadSupervisorDevOps without a file = %+v, %v; want the defaults", got, err)
 	}

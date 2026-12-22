@@ -348,3 +348,73 @@ func TestDevOpsCollectedRunsAreStoredAndPrunedDaily(t *testing.T) {
 		t.Fatalf("after the daily prune runs = %v, want rows past retention gone", got)
 	}
 }
+
+func TestDevOpsHealthyP90WorkflowDoesNotBreachItsBudget(t *testing.T) {
+	h := newDevOpsHarness(t)
+	// 92% of runs are within the p90 bound: a p90 SLO is met, though a p95
+	// objective would not be.
+	h.target.SLO.CIWallP90Seconds.Value = 110
+	runMS := make([]int64, 50)
+	for i := range runMS {
+		runMS[i] = 100000
+		if i%12 == 0 {
+			runMS[i] = 150000
+		}
+	}
+	h.seedRuns("ci", runMS, nil)
+	for i := range 3 {
+		if wakes := h.tick(); len(wakes) != 0 {
+			t.Fatalf("tick %d woke %v on a workflow meeting its p90 bound", i, kinds(wakes))
+		}
+		h.advance(30 * time.Minute)
+	}
+}
+
+func TestDevOpsGuardedSubjectFoldedIntoAnotherStillNeedsAHuman(t *testing.T) {
+	h := newDevOpsHarness(t)
+	h.target.Guardrails = config.Guardrails{NeverUnattended: config.StringList{"release"}}
+	var tests []hubstore.DevOpsTest
+	for i := range 40 {
+		at := h.now.Add(-time.Duration(40-i) * time.Hour)
+		per := int64(10000)
+		if i >= 30 {
+			per = 20000
+		}
+		// "alpha" sorts first, so the guarded suite folds into it.
+		for _, suite := range []string{"alpha", "release"} {
+			for _, name := range []string{"TestA", "TestB", "TestC"} {
+				tests = append(tests, hubstore.DevOpsTest{
+					HubRepoID: "repo-1", RunID: fmt.Sprintf("it-%d", i), Attempt: 1, Suite: suite, TestName: name, Status: "pass",
+					DurationMS: per + int64(i%3)*100, HeadSHA: devopsSHA(i), RecordedAt: at,
+				})
+			}
+		}
+	}
+	if err := h.store.UpsertDevOpsTests(context.Background(), tests); err != nil {
+		t.Fatal(err)
+	}
+	var human, drainable int
+	for _, w := range h.tick() {
+		if w.Facts["needs_human"] == true && w.Facts["drain_mode"] == config.AlertDrainBeadOnly && w.Facts["subject"] == "release" {
+			human++
+		} else if w.Facts["needs_human"] == false && w.Facts["subject"] == "alpha" {
+			drainable++
+		}
+	}
+	if human != 1 || drainable != 1 {
+		t.Fatalf("human release wakes = %d, drainable alpha wakes = %d; want the guarded suite kept bead-only and apart from alpha", human, drainable)
+	}
+}
+
+func TestDevOpsAlreadyRecoveredChangePointDoesNotWake(t *testing.T) {
+	h := newDevOpsHarness(t)
+	// The regression began and healed before the flow first ran.
+	runMS := slices.Concat(stepMS(30, 100000, 10, 160000), stepMS(15, 100000, 0, 0))
+	h.seedRuns("ci", runMS, nil)
+	if wakes := h.tick(); len(wakes) != 0 {
+		t.Fatalf("backfilled, already-recovered regression woke %v", kinds(wakes))
+	}
+	if open := h.regressions("open"); len(open) != 0 {
+		t.Fatalf("open regressions = %+v, want none", open)
+	}
+}

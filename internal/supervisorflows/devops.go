@@ -480,17 +480,12 @@ func (r *devopsRun) persist(ctx context.Context, col DevOpsCollection) error {
 func (r *devopsRun) load(ctx context.Context) error {
 	since := r.now.Add(-devopsHistoryDays * 24 * time.Hour)
 	runs, err := r.t.Store.ListDevOpsRuns(ctx, hubstore.DevOpsRunFilter{
-		HubRepoID: r.t.HubRepoID, Since: since, Limit: devopsMaxRuns,
+		HubRepoID: r.t.HubRepoID, Branch: r.t.SLO.DefaultBranch.Value, Since: since, Limit: devopsMaxRuns,
 	})
 	if err != nil {
 		return fmt.Errorf("list runs: %w", err)
 	}
-	branch := r.t.SLO.DefaultBranch.Value
-	for _, run := range runs {
-		if branch == "" || run.Branch == branch {
-			r.runs = append(r.runs, run)
-		}
-	}
+	r.runs = runs
 	slices.SortStableFunc(r.runs, func(a, b hubstore.DevOpsRun) int {
 		if c := a.CompletedAt.Compare(b.CompletedAt); c != 0 {
 			return c
@@ -512,7 +507,13 @@ func (r *devopsRun) load(ctx context.Context) error {
 		if c := strings.Compare(a.Suite, b.Suite); c != 0 {
 			return c
 		}
-		return strings.Compare(a.TestName, b.TestName)
+		if c := strings.Compare(a.TestName, b.TestName); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.RunID, b.RunID); c != 0 {
+			return c
+		}
+		return a.Attempt - b.Attempt
 	})
 	return nil
 }
@@ -795,6 +796,11 @@ func (r *devopsRun) observe(ctx context.Context, s devopsSeries, cp devops.Chang
 		return nil
 	}
 	if !seen {
+		// A change point that already healed inside the window (first
+		// enable, a restart gap) is history, not an incident.
+		if healed, err := devops.IsRecovered(devops.OpenRegression{FirstBadSHA: cp.FirstBadSHA, BeforeValue: cp.BeforeMean}, s.series, s.opts, s.sloLimit); err == nil && healed {
+			return nil
+		}
 		reg = hubstore.DevOpsRegression{
 			RegressionID: r.t.HubRepoID + ":" + cp.Fingerprint, HubRepoID: r.t.HubRepoID,
 			Fingerprint: cp.Fingerprint, Kind: cp.Kind, Subject: cp.Subject, Status: "open",
@@ -903,11 +909,11 @@ func (r *devopsRun) scoreSLOs() {
 		lim := r.workflowLimits(wf)
 		run, queue := devops.SplitQueue(byWorkflow[wf])
 		if lim.p50 > 0 || lim.p90 > 0 {
-			t := devops.SLOTarget{Indicator: devops.IndicatorCIWall, Subject: wf, P50Max: lim.p50, P90Max: lim.p90}
-			if lim.p90 > 0 {
-				t.EventMax, t.TargetCompliance = lim.p90, target
-			}
-			eval(t, run, DevOpsWakeSLOBudget, false)
+			// EventMax and TargetCompliance stay unset so the engine derives
+			// the objective from the percentile (0.90 for P90Max, 0.50 for
+			// P50Max); forcing the default ratio would turn a p90 bound
+			// into a p95 one.
+			eval(devops.SLOTarget{Indicator: devops.IndicatorCIWall, Subject: wf, P50Max: lim.p50, P90Max: lim.p90}, run, DevOpsWakeSLOBudget, false)
 		}
 		if lim.queueP90 > 0 {
 			// Runner congestion is an infrastructure issue for a human.
@@ -927,6 +933,9 @@ func (r *devopsRun) scoreSLOs() {
 			continue
 		}
 		t := devops.SLOTarget{Indicator: devops.IndicatorTestSuite, Subject: suite, P90Max: secondsToMS(lim.p90), EventMax: secondsToMS(lim.maxDuration)}
+		if lim.maxDuration > 0 {
+			t.TargetCompliance = target
+		}
 		eval(t, suites[suite], DevOpsWakeSLOBudget, false)
 	}
 }
@@ -1062,8 +1071,19 @@ func (r *devopsRun) gate(ctx context.Context) ([]WakeException, error) {
 		open = n
 	}
 	r.openBeads = open
-	r.cands = mergeSameCommit(r.cands)
 	cooldown := time.Duration(max(1, cfg.CooldownHours)) * time.Hour
+	// Cooldown and the never_unattended guard are per candidate, so they run
+	// before same-commit candidates fold: a folded candidate must neither
+	// revive a cooled-down fingerprint nor shed its guardrail.
+	live := r.cands[:0:0]
+	for _, c := range r.cands {
+		if at, ok := parseTime(r.rs.Cooldowns[c.fingerprint]); ok && r.now.Sub(at) < cooldown {
+			continue
+		}
+		c.needsHuman = c.needsHuman || devopsGuardHit(r.guard, append([]string{c.kind}, c.guardTexts...)...) != ""
+		live = append(live, c)
+	}
+	r.cands = mergeSameCommit(live)
 	slices.SortStableFunc(r.cands, func(a, b devopsCandidate) int {
 		if a.critical != b.critical {
 			if a.critical {
@@ -1081,9 +1101,6 @@ func (r *devopsRun) gate(ctx context.Context) ([]WakeException, error) {
 	for _, c := range r.cands {
 		if len(wakes) >= devopsMaxWakes {
 			break
-		}
-		if at, ok := parseTime(r.rs.Cooldowns[c.fingerprint]); ok && r.now.Sub(at) < cooldown {
-			continue
 		}
 		hit := devopsGuardHit(r.guard, append([]string{c.kind}, c.guardTexts...)...)
 		human := c.needsHuman || hit != ""
@@ -1127,6 +1144,7 @@ func mergeSameCommit(cands []devopsCandidate) []devopsCandidate {
 		p := &out[i]
 		p.related = append(p.related, c.fingerprint)
 		p.critical = p.critical || c.critical
+		p.guardTexts = append(p.guardTexts, c.guardTexts...)
 		if subjects, _ := p.facts["related_subjects"].([]string); len(subjects) < devopsMaxTestSeries {
 			subject, _ := c.facts["subject"].(string)
 			p.facts["related_subjects"] = append(subjects, subject)
@@ -1200,14 +1218,18 @@ func (r *devopsRun) record(ctx context.Context, wakes int) {
 		return
 	}
 	f64 := func(v float64) *float64 { return &v }
+	// The SLO gauges are keyed by (repo, workflow), so only ci_wall owns
+	// them; cache hit emits its own ratio, and suite SLOs have no gauge.
 	for _, res := range r.slos {
-		snap := telemetry.DevOpsSnapshot{Repo: r.t.Repo, Workflow: res.Subject, SLOComplianceRatio: f64(res.ComplianceRatio), SLOErrorBudgetRemaining: f64(res.ErrorBudgetRemaining)}
+		if res.Insufficient {
+			continue
+		}
+		snap := telemetry.DevOpsSnapshot{Repo: r.t.Repo, Workflow: res.Subject}
 		switch res.Indicator {
 		case devops.IndicatorCIWall:
+			snap.SLOComplianceRatio, snap.SLOErrorBudgetRemaining = f64(res.ComplianceRatio), f64(res.ErrorBudgetRemaining)
 		case devops.IndicatorCacheHit:
 			snap.CICacheHitRatio = f64(res.Ratio)
-		case devops.IndicatorTestSuite:
-			snap.Workflow, snap.Suite = "", res.Subject
 		default:
 			continue
 		}
