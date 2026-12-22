@@ -224,3 +224,19 @@ The `lotan-supervisor` and `lotan-supervisor-alerts` skills SHALL delegate every
 
 - **WHEN** a thin supervisor handles a `new-alert` for a held Terraform drift plan or an `alert-recurring-noise` wake
 - **THEN** it delegates read-only diagnosis before mutating beads, never runs local `bd`/`gh`/live mutations, and creates or updates a durable escalation record via `lotan supervisor escalation`
+
+### Requirement: Renovate merge approvals and server-side execution
+
+`sensitivePath` (shared by `RenovateFlow` and `DeployFlow` via `guardrailHit`) SHALL match dedicated `secret` or `secrets` path segments or secret-material basenames (containing `secret`, `.sops.`, or ending in `.sops`, `.pem`, or `.key`), and MUST NOT treat arbitrary component directory names containing `"secret"` (such as `vault-secrets-operator/values.yaml`) as secrets paths. When `RenovateFlow` blocks a PR on `renovate-guardrail` or a green PR on `renovate-major-approval` and `RenovateApprovals` is wired, it SHALL ensure a deterministic `renovate-merge` approval card in `hub_approvals` pinned to repository, PR number, `head_sha`, `merge_method`, and gate, and SHALL withdraw pending `renovate-merge` cards when a PR closes, merges, or moves to a new head SHA without reopening decided cards for the same SHA. When a human (`RoleAdmin`) approves a `renovate-merge` card via `POST /api/v1/approvals/{approvalId}/decide`, `lotan-server` SHALL validate all merge preconditions (forge availability, payload/card match, open PR, matching `head_sha`, merge readiness, and `release_hold`) before resolving the card so any refusal leaves the card `pending` and retryable, then resolve the card and execute `PullRequests.MergePR` pinned to the approved `head_sha` and `merge_method`, auditing both `approval.decide` and `pr.merge` in `hub_action_audit`; rejecting a `renovate-merge` card SHALL skip merge execution.
+
+#### Scenario: Component path containing `secret` substring is not blocked by secrets guardrail
+
+- **WHEN** `RenovateFlow` evaluates a green minor Renovate PR touching `infra/instances/infra/vault-secrets-operator/values.yaml`
+- **THEN** it does not trigger `renovate-guardrail` and merges the PR normally
+- **AND** a PR touching `deploy/secrets/prod.env` or `infra/app/values.sops.yaml` still triggers `renovate-guardrail`
+
+#### Scenario: Operator approval merges a gated Renovate PR server-side and retries after transient readiness refusal
+
+- **WHEN** `RenovateFlow` opens a pending `renovate-merge` card for a gated Renovate PR and an operator approves it while checks are still pending
+- **THEN** `POST /api/v1/approvals/{approvalId}/decide` refuses with HTTP `409`, audits the refusal, and leaves the card `pending`
+- **AND** once the PR is green and mergeable at the same `head_sha`, approving the same card resolves it to `approved`, merges the PR server-side pinned to `head_sha` and `merge_method`, and records `ok` audit rows for `approval.decide` and `pr.merge`
