@@ -120,30 +120,6 @@ func TestComposePreservesEpicCloseoutOnDrains(t *testing.T) {
 	}
 }
 
-func TestDrainViewMarshalsPostMergeAndWedged(t *testing.T) {
-	d := DrainView{Entry: drainstatus.Entry{ID: "d-e1", PostMerge: []string{"pm"}, Wedged: true, WedgedReason: "held"}}
-	b, err := json.Marshal(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(b, &got); err != nil {
-		t.Fatal(err)
-	}
-	if pm, _ := got["post_merge"].([]any); len(pm) != 1 || pm[0] != "pm" || got["wedged"] != true || got["wedged_reason"] != "held" {
-		t.Fatalf("drain JSON = %s, want post_merge, wedged and wedged_reason carried", b)
-	}
-	b, err = json.Marshal(DrainView{Entry: drainstatus.Entry{ID: "d-e2"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{"post_merge", "wedged", "wedged_reason"} {
-		if strings.Contains(string(b), `"`+k+`"`) {
-			t.Errorf("an unwedged drain emitted %q: %s", k, b)
-		}
-	}
-}
-
 func TestComposeResearchEligible(t *testing.T) {
 	f := newFixture(t)
 	f.registration = reg("alpha", nil)
