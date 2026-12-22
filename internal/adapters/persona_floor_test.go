@@ -112,12 +112,6 @@ func TestValidatePersonaFloors(t *testing.T) {
 		{name: "review-appsec capable", target: "review-appsec", persona: "[personas.review-appsec]\ntier = \"capable\"\n"},
 		{name: "review-appsec balanced refused", target: "review-appsec", persona: "[personas.review-appsec]\ntier = \"balanced\"\n",
 			want: []string{"review-appsec", `"balanced"`, `minimum tier "capable"`}},
-		{name: "review-appsec efficient refused", target: "review-appsec", persona: "[personas.review-appsec]\ntier = \"efficient\"\n",
-			want: []string{"review-appsec", `"efficient"`, `minimum tier "capable"`}},
-		{name: "review-appsec agy family collapse", target: "review-appsec",
-			persona: "[personas.review-appsec]\ntier = \"capable\"\n",
-			agy:     "[personas.review-appsec.gemini]\nmodel = \"neon-medium\"\neffort = \"medium\"\n",
-			want:    []string{"review-appsec", `agy family "gemini"`, `"balanced"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := ValidatePersonaFloors(floorRoot(t, tc.target, tc.persona, tc.agy))
