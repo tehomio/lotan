@@ -40,11 +40,11 @@ The supervisor skill keeps its rule "report, never cut". The reason still holds:
 
 ## 3. Run and steps
 
-Migration (next free number): `hub_release_runs` (`run_id`, `plan_id`, `hub_repo_id`, `attempt`, `state`, `control_json`, `control_digest`, `baseline_json`, `soak_json`, `hold_id`, timestamps) and `hub_release_steps` (`step_id`, `run_id`, `attempt`, `seq`, `kind`, `target_repo`, `status`, `external_ref`, `detail_json`, timestamps; unique on `run_id, attempt, seq`).
+Migration (next free number): `hub_release_runs` (`run_id`, `plan_id`, `hub_repo_id`, `attempt`, `state`, `control_json`, `control_digest`, `baseline_json`, `soak_json`, timestamps) and `hub_release_steps` (`step_id`, `run_id`, `attempt`, `seq`, `kind`, `target_repo`, `status`, `external_ref`, `detail_json`, timestamps; unique on `run_id, attempt, seq`). `hub_release_train` gains a nullable `hold_run_id` (§9).
 
 Run states: `preparing`, `merging`, `qualifying`, `awaiting_promotion`, `releasing`, `rolling_out`, `soaking`, `updating_fleet`, `released`, `rolling_back`, `retrying`, `needs_human`, `cancelled`.
 
-**Restart rule:** a step saves its intent before it acts and its result after. On start, the controller looks up what an unfinished step was about to create (PR by branch name, merge by head commit, workflow run by run id and step id) and adopts it. No step is repeated without that lookup. A server replaced by its own rollout continues at the same step.
+**Restart rule:** a step saves its intent before it acts and its result after. On start, the controller looks up what an unfinished step was about to create (PR by branch name, merge by head commit, workflow run by the lookup in §6) and adopts it. No step is repeated without that lookup. A server replaced by its own rollout continues at the same step.
 
 | Step | `lotan` | `zaphon` component | `tevel` |
 |---|---|---|---|
@@ -93,12 +93,16 @@ Then the run goes to `needs_human` with the exact state. Fixes for `lotan` itsel
 
 ## 6. Operator steps in locked CI jobs
 
-1. The hub dispatches the target's workflow on `main` with only `run_id`, `step_id` and a nonce.
-2. The job asks for a GitHub OIDC token with audience `lotan-hub` and calls `POST /api/v1/release-steps/{stepId}/claim`.
-3. The hub checks the signature against GitHub's keys, and the `repository`, `ref`, `workflow_ref`, `event_name` and `run_id` claims against the step. It checks that the approved digest contains the target, that the run is at this step and that the release has not been taken over. It answers with the target once; a second claim is `409`.
+1. The hub saves the step as `dispatched` with the hash of a random nonce, then dispatches the target's workflow on `main` with the step id and the nonce. GitHub's dispatch call returns no run id.
+2. The job asks for a GitHub OIDC token with audience `lotan-hub` and calls `POST /api/v1/release-steps/{stepId}/claim` with the token as bearer and the nonce in the body.
+3. The hub checks the token's signature against GitHub's keys and its `iss` (`https://token.actions.githubusercontent.com`), `aud`, `exp`, `nbf`, `repository`, `ref`, `workflow_ref` and `event_name` (`workflow_dispatch`), and compares the nonce hash in constant time. It checks that the approved digest contains the target, that the release run is at this step and that no one else has taken over the release. Then it moves the step from `dispatched` to `running` in one update, stores the token's `run_id` claim as `external_ref` and answers with the target. Any second claim is `409`.
 4. Only then does the job log in to Vault with its own role, bound to that workflow file on `main` and to `workflow_dispatch`.
 5. Terraform jobs plan, send the counts and addresses (never values) to the hub, and apply that saved plan. Moloch jobs run the deploy.
-6. The job reports the result with the same OIDC identity. The hub also reads the workflow result, so a job that dies is a failed step. A failed operator step is never retried automatically, because it may have partly applied. It goes to `needs_human`.
+6. The job reports the result with an OIDC token whose `run_id` must equal the stored one. The hub also reads that workflow run, so a job that dies is a failed step.
+7. A step not claimed within 15 minutes is looked up among the workflow's dispatch runs since the dispatch time. If none is still waiting or running, the step fails and its nonce is void, so a late job cannot claim it. The hub never dispatches the same step twice.
+8. These two routes accept only OIDC tokens; hub tokens are refused there, and OIDC tokens everywhere else. `internal/itaudit/manifests.go` gains the auth tier `oidc`.
+
+ A failed operator step is never retried automatically, because it may have partly applied. It goes to `needs_human`.
 
 Targets, workflow names and repositories come from `--supervisor-config`. Without a configured workflow for a target, the run pauses, tells Aaron what to run and continues when he confirms. This keeps releases possible before the companion jobs exist.
 
@@ -111,7 +115,10 @@ Targets, workflow names and repositories come from `--supervisor-config`. Withou
 - Hosts opt in with local-only `[update] follow = "hub"`. It cannot be combined with `auto_update = true`.
 - **The hub sends only a version number.** The host downloads that release from GitHub and verifies its checksum as `lotan update` does today. It accepts an older version only when the message is a rollback and the version is one of its own snapshots from `lotan-lgw5`.
 - **Host settings** are limited to a list compiled into the client, starting with `acceptance.mode`. They are written to `~/.lotan/repos/<key>/lifecycle.toml` atomically with mode `0600`, keeping other keys.
-- **Order up:** stop taking new leases, wait for running work, snapshot, swap the binary, write settings that need the new version, update user assets, restart the loop. The supervisor restarts after every worker on its host. **Order down:** the reverse, with settings removed first.
+- **One updater per host:** all loops on a host share one binary. The target is stored in `~/.lotan/fleet-target.json`, and the process holding a lock beside it does the update once per `generation`. Every following loop on the host stops taking leases and marks itself drained there. The update starts when all are drained.
+- **Order up:** drain all loops, snapshot, swap the binary, update user assets, restart each loop. The new binary writes the settings that need it after its restart, once every loop on the host runs it, and only then do the loops take leases again. The supervisor restarts itself last, after it sees all local loops on the target.
+- **Order down:** drain all loops, remove those settings, then `update.Rollback` from `lotan-lgw5` with the failed version as `BlockedVersion`. Its `hold.json` then refuses the failed version and accepts the retry's higher one. If `failed_rollback` is set, the host stops and escalates.
+- **Pinned version:** `update.Apply` picks the newest release today. It gains an exact version, still subject to `hold.json`.
 - **Asset PRs:** the host opens them as today. The hub merges one when only asset paths changed, checks are green and every live worker of that repository runs the new version.
 - **New asset formats:** a plan item can set `minClientVersion` for a repository. The dispatcher then gives that repository's beads only to workers at that version. This replaces pausing `lotan` by hand.
 - The run is `released` when every live host is on the target. Offline hosts are listed as lagging and do not block. A live host that fails to update within 2 hours is an escalation, not a rollback.
@@ -153,7 +160,7 @@ stateDiagram-v2
 
 - An attempt is one pass from the merge step to a passed soak. Conflict tries, one CI rerun and soak extensions do not count.
 - The supervisor diagnoses the failure and files fix beads linked `caused-by` to the plan's epic.
-- After a failed soak, `lotan-xc5p6`'s freeze sets `release_hold`. The hold records the run that caused it, and only that run's fix PRs and release PR may pass. A hold set or changed by a person has no such exception.
+- After a failed soak, `lotan-xc5p6`'s freeze sets `release_hold` and `hold_run_id`. Only that run's fix PRs and release PR may pass. Every call to `POST …/release-train/holds` clears `hold_run_id`, so a hold set or changed by a person has no exception. The exception also needs `updated_by` to be the hub's own actor, because an older server does not know the new column. One function in `internal/releasetrain/gate.go` decides this, and `CheckMerge`, `ReleasePRManager` (`release_prs.go:819`) and the approval path (`supervisor_actions.go:2695`) all use it.
 - **A retry goes ahead without asking** when everything merged since the last attempt is a fix PR for this run (plus archive and asset commits), and it adds no migration, companion, operator step or gate change. All gates, qualification and the soak run again. The promote approval then carries over to the new head.
 - After success, the hold is lifted and frozen plans return to their previous state. After `needs_human`, they stay frozen until Aaron decides.
 
@@ -226,7 +233,7 @@ Filed as epics in the other repositories at publish and blocked on this one wher
 | Supervisor offline | fixed steps continue; a needed review or diagnosis waits 30 minutes and then escalates |
 | Two servers during a rolling update | steps take a row lock with the instance id and expire after 2 minutes |
 | Flux reopens its PR after a rollback | the hub closes it while the version is held |
-| Forged claim call | the OIDC checks fail with `401`; nothing is dispatched to it |
+| Forged claim call | the OIDC or nonce check fails with `401`; no target is released |
 
 ## 13. Testing
 
@@ -244,6 +251,6 @@ Tier 1 has 48 scenarios and reaches 60, its limit, with the epics planned before
 | `update` | `IT-SUP-11` | `lotan release run` verbs and the refused local self-release |
 | `update` | `IT-HUB-03` | a worker follows the hub's version target, up and down |
 | `update` | `IT-LIVE-04`, `IT-LIVE-05` | the migration on Postgres; the old-new-old-new database test |
-| `retire` | `IT-SUP-02` | its deploy-scope check moves into `IT-SUP-03`, which protects the same requirement |
+| `retire` | `IT-SUP-02` | its deploy-scope check moves into `IT-SUP-03`, which protects the same requirement; `manifests.go` drops it from the `deploy` plugin |
 
 Spec bindings: `supervisor-server-actions`, `configuration` and `web` requirements to `IT-HUB-21`, with modified ones to `IT-HUB-17` and `IT-HUB-12`; `cli` to `IT-SUP-11`; `worker` to `IT-HUB-03`. No waivers.

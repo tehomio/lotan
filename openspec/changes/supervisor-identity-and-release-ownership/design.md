@@ -12,16 +12,17 @@ One helper replaces the direct `hubAdminTokenFile` calls on supervisor paths:
 | Everything else: a person's or session's shell, `lotan drain` | the admin order, unchanged |
 
 - A configured but unreadable supervisor token file is an error. It never falls back, so a broken file cannot quietly restore admin power.
-- The fallback warning is one line on stderr per process. `lotan supervisor status --json` gains `hub_credential: "supervisor" | "admin-fallback"`.
+- The harness environment drops every `LOTAN_*` name that contains `TOKEN` (`isCredentialEnv`, `harness_env.go:71`). It would drop the new variable too, and the harness's own verbs would silently use the admin token. So `LOTAN_HUB_SUPERVISOR_TOKEN_FILE`, which holds a path and not a secret, is kept. The admin token variable is still dropped.
+- The fallback warning is one line per process, written straight to stderr even where a caller passes no logger (`supervisor_decide_cmd.go:182`). `lotan supervisor status --json` gains `hub_credential: "supervisor" | "admin-fallback"`, computed from the local configuration.
 - The runtime marker is not a security boundary: the harness runs as the same OS user and can read the admin token file. Decision 1 accepts this.
 
 **Rejected:** choosing by command name alone. A person also runs `lotan supervisor pr merge --override`, and needs the admin token there.
 
 ## 2. Actor names
 
-- `internal/hubserver/auth.go`: the admin token file gets the reserved name `admin-token-file` and the dashboard session cookie `dashboard`. `token mint` and `--auth-config` refuse reserved names. Role and access do not change.
+- `internal/hubserver/auth.go`: the admin token file gets the reserved name `admin-token-file` and the dashboard session cookie `dashboard`. A server started with `--insecure-no-auth` records `insecure-no-auth`. `MintToken` and `LoadAuthConfig` (`internal/hubserver/tokens.go`) refuse these reserved names. Role and access do not change.
 - The CLI sends `X-Lotan-Actor: supervisor/<id>` from the supervisor runtime. The hub stores it as `detail.declaredActor` when it matches `^[a-z]+/[A-Za-z0-9._-]{1,64}$` and drops it otherwise. It is a hint for a supervisor on an admin token and never affects access.
-- `supConn` already keeps the stream's principal. `SupervisorInfo` gains the additive field `credential_role`, so the dashboard can show the warning.
+- `supConn` already keeps the stream's principal. `SupervisorInfo` (`http.proto:102`) gains the additive field `credential_role`, so the dashboard can show the warning.
 
 ## 3. Release owner
 
@@ -44,7 +45,7 @@ Changes are audited (`release_owner.take`, `release_owner.return`), publish the 
 
 **What a supervisor token is refused** (`409 release-owned-by-other`, naming the owner, audited `denied`) while an admin owns the release:
 - merge, closeout and update-branch on a listed PR, and on any Release Please PR of the repository;
-- `bead create` with `fixesBead` equal to a listed epic or one of its children. This is the `lotan-9p9s` case;
+- `bead create` with `fixesBead` equal to a listed epic or one of its children. This is the `lotan-9p9s` case. The hub looks up the bead's parent in the tracker; if that lookup fails, the request is refused with `503`;
 - `deploy run` for the repository.
 
 Reads, escalations, answers and unrelated work are not affected.

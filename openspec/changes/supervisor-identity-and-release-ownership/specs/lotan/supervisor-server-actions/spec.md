@@ -2,7 +2,7 @@
 
 ### Requirement: Every audited action names its actor
 
-Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file` and actions made with the dashboard session as `dashboard`; token creation SHALL refuse both names. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
+Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file` actions made with the dashboard session as `dashboard`, and actions on a server without authentication as `insecure-no-auth`; token creation SHALL refuse these names. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
 
 #### Scenario: The supervisor and a person are told apart
 

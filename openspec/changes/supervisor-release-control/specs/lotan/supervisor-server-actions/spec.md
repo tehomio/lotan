@@ -58,12 +58,17 @@ The hub SHALL roll out through one pull request in the configured GitOps reposit
 
 ### Requirement: Operator steps run only in authorized CI jobs
 
-The hub SHALL start operator steps only as configured GitHub workflows on the default branch and SHALL never hold their credentials. A job SHALL claim its step with a GitHub OIDC token. The hub SHALL release the target once, only when repository, workflow, ref, event and run match, the approved digest contains the target and the run is at that step. Without a configured workflow the run SHALL pause for a human confirmation. A failed operator step SHALL NOT be retried automatically.
+The hub SHALL start operator steps only as configured GitHub workflows on the default branch and SHALL never hold their credentials. A job SHALL claim its step with a valid GitHub OIDC token for the hub and the step's one-time nonce. The hub SHALL release the target once, only when repository, workflow, ref and event match, the approved digest contains the target and the run is at that step. Without a configured workflow the run SHALL pause for a human confirmation. A failed operator step SHALL NOT be retried automatically.
 
 #### Scenario: A job outside the plan is refused
 
 - **WHEN** a workflow on `main` claims a step whose target is not in the approved plan, or claims a step twice
 - **THEN** the hub refuses the claim, audits it as `denied` and releases no target
+
+#### Scenario: Another run of the same workflow cannot claim the step
+
+- **WHEN** someone starts the same workflow by hand on `main` and it claims a waiting step without the step's nonce
+- **THEN** the hub refuses the claim, and only the run that claimed a step can report its result
 
 #### Scenario: An approved Terraform root applies its whole plan
 
@@ -107,7 +112,7 @@ A release SHALL have at most 3 attempts including the first. A retry SHALL proce
 
 ### Requirement: Release-train capability gate and PR classification
 
-New repos SHALL default to `patch-only`, preserving existing `accepting-capabilities` rows on upgrade. On a newer `.0` tag, `ReleaseTrainWatcher` SHALL silently return a repo to `patch-only` (recording `last_major_tag`, audit, and SSE) without approval cards or wakes. Patch/Minor Release Please PRs SHALL auto-merge unless `release_hold` is set; Major (`X.0.0`) PRs SHALL always require human merge. A capability PR named in an approved release plan with release control enabled SHALL be mergeable in `patch-only`, and approving that plan SHALL NOT open `accepting-capabilities`. Admin `override` merges SHALL require green CI, clean mergeability, matching `headSha`, and no `release_hold`.
+New repos SHALL default to `patch-only`, preserving existing `accepting-capabilities` rows on upgrade. On a newer `.0` tag, `ReleaseTrainWatcher` SHALL silently return a repo to `patch-only` (recording `last_major_tag`, audit, and SSE) without approval cards or wakes. Patch/Minor Release Please PRs SHALL auto-merge unless `release_hold` is set; Major (`X.0.0`) PRs SHALL always require human merge. A capability PR named in an approved release plan with release control enabled SHALL be mergeable in `patch-only`, and approving that plan SHALL NOT open `accepting-capabilities`. Admin `override` merges SHALL require green CI, clean mergeability, matching `headSha`, and no `release_hold`. A hold set by a failed soak SHALL admit only the fix and release PRs of the run that caused it.
 
 #### Scenario: Capability PR is held during `patch-only` window
 
@@ -150,7 +155,7 @@ New repos SHALL default to `patch-only`, preserving existing `accepting-capabili
 
 ### Requirement: Release Please merge approval cards and fail-closed server execution
 
-Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classified as `release-major`, `lotan-server` SHALL NOT auto-merge it, unless an approved release plan with release control enabled covers a PR that is not `release-major`, and SHALL instead create a deterministic `hub_approvals` card with `kind = "release-pr-merge"` pinned to `repo`, `pr_number`, `head_sha`, and `merge_method`, withdrawing pending cards when the PR closes, merges, or moves to a new `head_sha` without reopening decided cards for the same SHA. When a human (`RoleAdmin`) approves a `release-pr-merge` card via `POST /api/v1/approvals/{approvalId}/decide`, `lotan-server` SHALL validate all merge preconditions (forge availability, payload/card match, no other Release Please PR `merging` or `verifying_release` in the same repo, open PR, matching `head_sha`, merge readiness honoring `allow_no_checks`, and `release_hold == false`) before resolving the card so any refusal returns HTTP `409` and leaves the card `pending` and retryable, then resolve the card and execute `PullRequests.MergePR` server-side, auditing both `approval.decide` and `pr.merge` in `hub_action_audit`.
+Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classified as `release-major`, `lotan-server` SHALL NOT auto-merge it, unless an approved release plan with release control enabled covers a PR that is not `release-major`, and SHALL instead create a deterministic `hub_approvals` card with `kind = "release-pr-merge"` pinned to `repo`, `pr_number`, `head_sha`, and `merge_method`, withdrawing pending cards when the PR closes, merges, or moves to a new `head_sha` without reopening decided cards for the same SHA. When a human (`RoleAdmin`) approves a `release-pr-merge` card via `POST /api/v1/approvals/{approvalId}/decide`, `lotan-server` SHALL validate all merge preconditions (forge availability, payload/card match, no other Release Please PR `merging` or `verifying_release` in the same repo, open PR, matching `head_sha`, merge readiness honoring `allow_no_checks`, and `release_hold == false` or a hold set by the failed soak of the run that owns the PR) before resolving the card so any refusal returns HTTP `409` and leaves the card `pending` and retryable, then resolve the card and execute `PullRequests.MergePR` server-side, auditing both `approval.decide` and `pr.merge` in `hub_action_audit`.
 
 #### Scenario: Major or human-gated Release Please PR requires approval card and fails closed on stale SHA or release hold
 
@@ -192,3 +197,25 @@ When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `Release
 
 - **WHEN** a `RoleSupervisor` token posts `healthy` to `/release-promotions/{promoId}/soak-result` for a repository with release control enabled
 - **THEN** the hub answers `403`, records the denial and keeps soaking
+
+### Requirement: Server-side Release Please PR lifecycle manager
+
+`lotan-server` SHALL run a background Release Please lifecycle manager for repositories configured with `mode = "release-please"` in trusted `--supervisor-config`, backed by the relational `hub_release_prs` table (migration v6, SQLite and Postgres). It SHALL match only open PRs targeting the repository's default branch whose head ref starts with `release-please--` or that carry the `autorelease: pending` label, ignoring legacy `release-bump/*` PRs. It SHALL call `UpdateBranch` when a matched PR is `BEHIND` (bounded per `(head, base)`), perform at most one close/reopen CI nudge per `head_sha` when `CIState == CiUnknown` after the grace window (persisted before calling the forge so restarts never duplicate nudges; workflow runs that GitHub only holds for approval as `action_required` SHALL count as `CiUnknown`, never as passing), enforce one-at-a-time merge serialization per repository while verifying the post-merge release workflow, and auto-merge green `release-patch` and `release-minor` PRs when effective `release_pr_merge = "auto"` and `release_hold` is false or was set by the failed soak of the release run that owns the PR (requiring green CI by default, with explicit opt-in `allow_no_checks = true`). It SHALL expose `GET /api/v1/release-prs` (filterable by `repo` and `state`) and publish `ChangeReleasePRs` (`release-prs`) SSE events, rendered in both the per-repo and fleet-wide Hub UI surfaces.
+
+#### Scenario: Behind and no-CI Release Please PR is synced, nudged once across restarts, and auto-merged
+
+- **WHEN** a repository with `mode = "release-please"`, `release_pr_merge = "auto"`, and `allow_no_checks = false` has an open `release-please--branches--main` patch PR that is `BEHIND` with `CIState == CiUnknown`, alongside a legacy `release-bump/pkg/0.1.0` PR
+- **THEN** `lotan-server` ignores `release-bump/pkg/0.1.0`, calls `UpdateBranch` pinned to `head_sha` for the Release Please PR, and after the grace window persists `nudge_sha` and performs exactly one close/reopen nudge without duplicating it across a server restart
+- **AND** once CI turns green and mergeable, `lotan-server` merges the PR, transitions `hub_release_prs` through `verifying_release` to `released` when the configured release workflow succeeds, and publishes `release-prs` SSE updates
+
+#### Scenario: Multi-component monorepo serializes Release Please merges one at a time
+
+- **WHEN** a repository with `allow_no_checks = true` has two ready `release-please--branches--main--components--*` patch PRs open simultaneously
+- **THEN** `lotan-server` merges only the first PR and holds the second until the first PR's post-merge release workflow concludes `success` and reaches `released`
+- **AND** `GET /api/v1/release-prs?repo=<id>` reports the lifecycle state, component, version, bump kind, and release workflow URL for each tracked PR
+
+#### Scenario: A retry's release PR passes only its own run's hold
+
+- **WHEN** a failed soak set `release_hold` for a release run and that run's retry reaches its green release PR
+- **THEN** the hub merges it, while release PRs of other plans stay held
+- **AND** once an admin sets the hold through `POST /api/v1/repos/{repoId}/release-train/holds`, the retry's PR is held too

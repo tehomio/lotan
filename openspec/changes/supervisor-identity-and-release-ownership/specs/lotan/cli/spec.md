@@ -2,7 +2,7 @@
 
 ### Requirement: The supervisor runtime uses its own hub token
 
-`lotan supervisor run`, and `lotan supervisor` verbs started inside its harness, SHALL use the configured supervisor token before any admin token. Without a configured supervisor token they SHALL fall back to the admin token, print one warning per process and report `hub_credential: "admin-fallback"` in `lotan supervisor status --json`. A configured but unreadable supervisor token file SHALL be an error with no fallback.
+`lotan supervisor run`, and `lotan supervisor` verbs inside its harness, SHALL use the configured supervisor token before any admin token, however it was configured. Without one they SHALL use the admin token, warn once per process and report `hub_credential: "admin-fallback"` in `lotan supervisor status --json`. A configured but unreadable supervisor token file SHALL be an error with no fallback.
 
 #### Scenario: Fallback to an admin token warns
 
@@ -13,6 +13,11 @@
 
 - **WHEN** `[server] supervisor_token_file` names a file with mode `0644`
 - **THEN** the command fails naming the file and sends no request
+
+#### Scenario: A token path from the environment reaches the harness
+
+- **WHEN** the supervisor token file is set only through `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` and the harness runs a `lotan supervisor` verb
+- **THEN** that verb uses the supervisor token, not the admin token
 
 ### Requirement: `lotan release owner` shows and changes release ownership
 

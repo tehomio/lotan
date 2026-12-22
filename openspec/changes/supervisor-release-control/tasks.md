@@ -10,12 +10,12 @@ Fifteen packages. Packages in the same wave change different files. The epic is 
   - Verify: `mise run go:test:race -- ./internal/releasecontrol/... && mise run go:lint`
 - [ ] 1.2 **`pkg-release-runs-store`: run and step tables** (`mid-engineer`, depends on: none)
   - Files: `internal/hubstore/{migrations,store,store_test}.go`, `internal/hubstore/release_runs.go` and test
-  - Scope: one additive migration with the next free number at build time, step locks, upgrade and downgrade safe.
+  - Scope: one additive migration with the next free number at build time, including `hub_release_train.hold_run_id`, step locks, upgrade and downgrade safe.
   - Verify: `mise run go:test:race -- ./internal/hubstore/...`
 - [ ] 1.3 **`pkg-fleet-proto-config`: version target message and `[update] follow`** (`mid-engineer`, depends on: none)
-  - Files: `proto/lotan/hub/v1/hub.proto`, `internal/config/update.go` and test, `docs/scheduler-enterprise.md`
+  - Files: `proto/lotan/hub/v1/hub.proto`, `internal/config/update.go` and test, `internal/cli/config_cmd.go`, `docs/scheduler-enterprise.md`
   - Scope: additive fields with numbers after those planned by `lotan-q1xvd`.
-  - Verify: `mise run go:generate && mise run repo:lint && mise run go:test -- ./internal/config/...`
+  - Verify: `mise run go:generate && mise run repo:lint && mise run go:test -- ./internal/config/... ./internal/cli/...`
 - [ ] 1.4 **`pkg-forge-dispatch`: workflow dispatch, rerun, branch commit and revert PR** (`mid-engineer`, depends on: none)
   - Files: `internal/hubforge/client.go` and test, `internal/hubcloseout/mirror_revert.go` and test
   - Verify: `mise run go:test:race -- ./internal/hubforge/... ./internal/hubcloseout/...`
@@ -23,7 +23,7 @@ Fifteen packages. Packages in the same wave change different files. The epic is 
 ## Wave 2
 
 - [ ] 2.1 **`pkg-plan-merge-authority`: merges, holds and planned-PR closeout** (`senior-engineer`, depends on: `pkg-release-control-core`, `pkg-release-runs-store`)
-  - Files: `internal/hubcloseout/merge.go`, `internal/releasetrain/plan_gate.go`, `internal/supervisorflows/closeout.go`, `internal/hubsupervisor/{closeout_adapter,branch_sync,release_prs}.go`, tests
+  - Files: `internal/hubcloseout/merge.go`, `internal/releasetrain/{gate,plan_gate}.go`, `internal/supervisorflows/closeout.go`, `internal/hubsupervisor/{closeout_adapter,branch_sync,release_prs}.go`, tests
   - Scope: `PlanAuthorization`, the run-scoped hold exception, conflict beads, the combined-change review requirement, plan approval in place of the release PR card.
   - Verify: `mise run go:test:race -- ./internal/hubcloseout/... ./internal/releasetrain/... ./internal/supervisorflows/... ./internal/hubsupervisor/...`
 - [ ] 2.2 **`pkg-soak-signals`: baseline, sampling and verdict** (`senior-engineer`, depends on: `pkg-release-control-core`, `pkg-release-runs-store`)
@@ -31,9 +31,9 @@ Fifteen packages. Packages in the same wave change different files. The epic is 
   - Scope: design §8, including missing data.
   - Verify: `mise run go:test:race -- ./internal/releasesoak/... ./internal/hubcmd/...`
 - [ ] 2.3 **`pkg-host-follow`: hosts follow the target** (`senior-engineer`, depends on: `pkg-fleet-proto-config`)
-  - Files: `internal/update/hub_follow.go` and test, `internal/hubclient/`, `internal/lifecycleconfig/host_setting.go` and test, `internal/supervisorrun/hub_bridge.go`, `internal/cli/{release_watch,supervisor_run_cmd}.go`
-  - Scope: design §7 host side: order up and down, settings list, supervisor last.
-  - Verify: `mise run go:test:race -- ./internal/update/... ./internal/hubclient/... ./internal/lifecycleconfig/... ./internal/supervisorrun/...`
+  - Files: `internal/update/{hub_follow,update}.go` and tests, `internal/hubclient/`, `internal/lifecycleconfig/host_setting.go` and test, `internal/supervisorrun/hub_bridge.go`, `internal/cli/{release_watch,conduct,hub_client,supervisor_run_cmd}.go`
+  - Scope: design §7 host side: one updater per host, order up and down, settings list, pinned version, supervisor restart last.
+  - Verify: `mise run go:test:race -- ./internal/update/... ./internal/hubclient/... ./internal/lifecycleconfig/... ./internal/supervisorrun/... ./internal/cli/...`
 
 ## Wave 3
 
@@ -41,8 +41,9 @@ Fifteen packages. Packages in the same wave change different files. The epic is 
   - Files: `internal/hubsupervisor/release_control*.go`, `internal/hubsupervisor/{host,release_pipeline}.go`, tests
   - Scope: design §3, §5 and §9 for all three types, adoption after restart, rollback PR, wakes, owner check, the changed freeze and soak rules.
   - Verify: `mise run go:test:race -- ./internal/hubsupervisor/...`
-- [ ] 3.2 **`pkg-release-control-api`: routes, OIDC claims and fleet delivery** (`senior-engineer`, depends on: `pkg-release-runs-store`, `pkg-soak-signals`, `pkg-fleet-proto-config`)
-  - Files: `internal/hubserver/{http,auth,registry,service,supervisor_relay,release_pipeline}.go`, `internal/hubserver/{release_runs,release_claims,fleet_target}.go`, tests, `internal/hubdispatch/` (minimum version), `internal/itaudit/manifests.go`
+- [ ] 3.2 **`pkg-release-control-api`: routes, OIDC claims and fleet delivery** (`senior-engineer`, depends on: `pkg-plan-merge-authority`, `pkg-soak-signals`, `pkg-fleet-proto-config`)
+  - Files: `internal/hubserver/{http,auth,registry,service,supervisor_relay,supervisor_actions,release_pipeline}.go`, `internal/hubserver/{release_runs,release_claims,fleet_target}.go`, tests, `internal/hubdispatch/` (minimum version), `internal/itaudit/manifests.go`
+  - Scope: design §6, §7 hub side and §10. Merge and approval handlers use the shared hold and plan checks; the holds route clears `hold_run_id`; the `oidc` auth tier. New routes start as `unit-only`; 5.1 binds them to `IT-HUB-21`.
   - Verify: `mise run go:test:race -- ./internal/hubserver/... ./internal/hubdispatch/... && mise run go:it:audit`
 
 ## Wave 4
