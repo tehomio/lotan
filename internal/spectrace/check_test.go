@@ -304,18 +304,28 @@ func TestCheckAgainstADiffBase(t *testing.T) {
 		{"removed requirement still referenced", nil,
 			map[string]string{authSpec: strings.Replace(authSrc, "### Requirement: Session expiry\nSessions expire.\n\n", "", 1)},
 			[]string{"spec-drift " + authSpec + "#Session expiry"}},
-		{"delta adds an uncovered requirement", nil,
-			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n"},
-			[]string{"uncovered-requirement " + authSpec + "#MFA enrollment"}},
-		{"delta adds a requirement a test binds by its canonical path", nil,
+		{"planning delta adds an unlinked requirement", nil,
+			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n"}, nil},
+		{"planning delta modifies a requirement whose test file is unchanged", nil,
+			map[string]string{delta: "## MODIFIED Requirements\n\n### Requirement: Token rotation\nTokens rotate hourly.\n"}, nil},
+		{"planning delta removes a referenced requirement", nil,
+			map[string]string{delta: "## REMOVED Requirements\n\n### Requirement: Token rotation\n"}, nil},
+		{"planning delta with ADDED and MODIFIED requirements and no linked test", nil,
+			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n\n## MODIFIED Requirements\n\n### Requirement: Token rotation\nTokens rotate hourly.\n"}, nil},
+		{"planning delta, test binds it by its canonical path", nil,
 			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n",
 				rsTest: baseRepo()[rsTest] + "// @spec-ref: openspec/specs/app/auth/spec.md#MFA enrollment\n"}, nil},
-		{"delta modifies a requirement whose test file is unchanged", nil,
-			map[string]string{delta: "## MODIFIED Requirements\n\n### Requirement: Token rotation\nTokens rotate hourly.\n"},
+		{"planning delta alongside an uncovered canonical addition", nil,
+			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n",
+				authSpec: authSrc + "\n### Requirement: Refresh tokens\nx\n"},
+			[]string{"uncovered-requirement " + authSpec + "#Refresh tokens"}},
+		{"planning delta alongside a canonical drift", nil,
+			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n", authSpec: modified},
 			[]string{"spec-drift " + authSpec + "#Token rotation"}},
-		{"delta removes a referenced requirement", nil,
-			map[string]string{delta: "## REMOVED Requirements\n\n### Requirement: Token rotation\n"},
-			[]string{"spec-drift " + authSpec + "#Token rotation"}},
+		{"planning delta alongside a dangling ref", nil,
+			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n",
+				rsTest: baseRepo()[rsTest] + "// @spec-ref: openspec/specs/app/auth/spec.md#No such requirement\n"},
+			[]string{"dangling-ref " + authSpec + "#No such requirement"}},
 		{"archived delta is ignored", nil,
 			map[string]string{"openspec/changes/archive/2026-01-01-old/specs/app/auth/spec.md": "## ADDED Requirements\n\n### Requirement: Old thing\nx\n"}, nil},
 	} {
@@ -327,6 +337,19 @@ func TestCheckAgainstADiffBase(t *testing.T) {
 			wantFindings(t, check(t, dir, spectrace.Options{DiffBase: "main"}), tc.want)
 		})
 	}
+}
+
+// A planning delta for a capability with no canonical spec yet is not an
+// uncovered spec file per diff, but a full-tree audit still demands coverage.
+func TestCheckRequireEverySpecIgnoresPlanningOnlySpecFilesPerDiff(t *testing.T) {
+	newDelta := "openspec/changes/next/specs/app/mfa/spec.md"
+	dir, git := gitRepo(t, baseRepo())
+	writeRepo(t, dir, map[string]string{newDelta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n"})
+	git("add", "-A")
+	git("commit", "-q", "-m", "plan")
+	wantFindings(t, check(t, dir, spectrace.Options{DiffBase: "main", RequireEverySpec: true}), nil)
+	wantFindings(t, check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll, RequireEverySpec: true}),
+		[]string{"uncovered-requirement openspec/specs/app/mfa/spec.md#MFA enrollment", "uncovered-spec-file openspec/specs/app/mfa/spec.md"})
 }
 
 func TestCheckRefusesWhatItCannotCheck(t *testing.T) {
