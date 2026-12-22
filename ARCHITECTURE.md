@@ -27,7 +27,7 @@ The operator uses both. The system depends on these external systems:
 | Pi, Claude, Codex, Agy | Agent harnesses that run inside worker panes, and the LLM harness `lotan supervisor run` drives (Agy by default, or Pi) | `internal/harness`; for the supervisor, `internal/supervisorrun` |
 | zellij, herdr, herdr-core, tmux | Terminal multiplexers that host panes | `internal/multiplexer` and its adapters |
 | OpenTelemetry (OTLP) collector | Optional trace, metric, and log sink | `internal/telemetry`, `internal/journalotel` |
-| HashiCorp Vault | Optional per-lease worker tokens brokered by the hub | `internal/hubvault` |
+| HashiCorp Vault | Optional per-lease worker tokens brokered by the hub, and credential rotation primitives | `internal/hubvault`, `internal/hubrotate` |
 
 ```mermaid
 flowchart LR
@@ -108,9 +108,11 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubserver` routes by content type.
 - **Hub to Dolt.** `internal/doltbeads` speaks the MySQL wire protocol.
   Worker-mode hubs select and claim beads there without the `bd` binary.
-- **Hub to Vault.** `internal/hubvault` calls Vault's HTTP token API through
-  `internal/netutil`, with no `vault` binary. It never follows redirects and
-  never disables TLS verification.
+- **Hub to Vault.** `internal/hubvault` calls Vault's HTTP API (token, KV v2,
+  AppRole secret id and lease revocation endpoints) through `internal/netutil`,
+  with no `vault` binary. It never follows redirects and never disables TLS
+  verification. `ValidateVaultPath` refuses any mount, path, role or lease id
+  that could change the addressed URL before one is built.
 - **Conductor to herdr-core.** `internal/hcrpc` speaks JSON-RPC 2.0 over a
   unix socket for terminal list, start, attach, and kill.
 - **Supervisor to its LLM harness.** `lotan supervisor run` spawns the
@@ -219,13 +221,24 @@ which journals the agent's lifetime and forwards signals.
 - **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
   non-renewable token per lease. `internal/hubdispatch` revokes it when the lease
   ends. No supervisor action or flow returns a Vault token to a caller.
+- **Credential rotation.** `internal/hubrotate` rotates with the server's own
+  Vault token through `internal/hubvault`, or runs a trusted adapter argv
+  through `internal/process` without a shell. An adapter inherits only an
+  allowlist of ambient variables (never `GH_TOKEN` or `VAULT_TOKEN`), its own
+  `env`, and the `LOTAN_*` rotation context. An adapter that names a
+  `vault_policy` gets a token minted for that run and revoked when it ends.
+  The executor scrubs that token and every newly generated secret from the
+  bounded output and errors it returns. `internal/hubvault` keeps secret bytes
+  and Vault response bodies out of its errors.
 - **Untrusted repository isolation.** The hub runs no repository-controlled code
   from a checkout. `internal/hubcloseout` keeps bare, full (never partial) mirrors
   (`Mirrors`) and re-clones any partial mirror on sync, so a merge never
   lazily fetches blobs without forge auth. It runs git with hooks disabled
   and works in ephemeral detached worktrees.
   `internal/hubdeploy` runs only adapters from the server's own
-  `--supervisor-config`. No repository, branch or mirror supplies an adapter.
+  `--supervisor-config`, and `internal/hubrotate` runs only the rotation rules
+  and adapters in its `[security.rotation.*]` tables. No repository, branch or
+  mirror supplies an adapter or a rule.
   `NormalizeMirrorRemoteURL` rewrites SSH and empty mirror remotes to
   `https://<host>/<owner>/<repo>.git`. It refuses URLs with embedded userinfo
   or control characters. Forge auth reaches git only as an origin-scoped
@@ -325,13 +338,14 @@ answer "where does X live?".
 | `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, the push alert webhook route and its `AlertWebhookHandler` seam, and supervisor wake delivery |
 | `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
-| `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
+| `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor; rotation primitives (KV v2 key replacement with check-and-set, AppRole secret-id generation and accessor destroy, lease revocation) |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
 | `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
+| `internal/hubrotate` | Trusted credential-rotation executor: runs one `[security.rotation.rules.*]` rule from the server's own `--supervisor-config` through a Vault-native backend (`vault-kv-v2`, `vault-approle`, `vault-lease`) or an `adapter` command, then the adapter's `verify_command`. Like `internal/hubdeploy`, it takes last run, approval state and force as `Request` inputs and opens neither the hub store nor the HTTP layer; no server code calls it yet |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
@@ -450,6 +464,16 @@ unavailable instead of running the agent unsandboxed.
   stops dispatch for that tick, so a Vault outage costs one attempt per tick.
   `hubvault.ErrReauth` marks a server Vault token that only an operator can
   fix. A worker that cannot stage a lease's token refuses the lease.
+- `internal/hubrotate` refuses, before it changes anything, an unknown rule or
+  adapter, an unsafe request, a rule whose `rotation_cooldown` (5m to 168h,
+  default 1h) has not elapsed unless an admin forced it
+  (`ErrRotationCooldown`), and a rule that is not `auto_rotate` without an
+  approved approval (`ErrApprovalRequired`). A force never stands in for an
+  approval. It destroys an AppRole's previous secret-id accessor only after
+  `verify_command` passes, so a failed verification leaves the old credential
+  usable. `hubvault.RotateKVv2Secret` writes with check-and-set and gives up
+  after three conflicting attempts with `ErrCASConflict`, having rotated
+  nothing.
 - `internal/hubclient` refuses a relayed `ResetBranch` for the default branch
   (`main`, `master`, the `[worktree] base_ref` branch, or the remote's `HEAD`)
   or for a branch whose checked-out worktree has uncommitted changes. A refusal
@@ -574,7 +598,8 @@ unavailable instead of running the agent unsandboxed.
   renovate, unblock, self_release, alerts, and deploy flows locally, and it
   renews its own Vault token.
 - A server deploy runs only an adapter from the server's own
-  `--supervisor-config`.
+  `--supervisor-config`. A server credential rotation runs only a rule and
+  adapter from that same file.
 - A `RoleSupervisor` token never reaches an admin-only route.
 - A supervisor branch reset is capped at `MaxBranchResets`. Only an admin
   override passes the cap.
