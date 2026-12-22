@@ -901,6 +901,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/admission/spec.md#Centralized hub bead dispatch and capability-aware routing",
 			"openspec/specs/lotan/admission/spec.md#Lease TTL expiry, handoff release, and stale-worker fencing",
+			"openspec/specs/lotan/admission/spec.md#One-bead drains",
 			"openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views",
 		},
 		RegressionBead: "lotan-tx9z",
@@ -962,6 +963,9 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	if is, _ := dolt.Issue(hubRun); is.Status != "closed" {
 		t.Errorf("Dolt %s status after LeaseReport(completed) = %q, want closed", hubRun, is.Status)
 	}
+	WaitFor(t, hubWait, "the completed one-bead drain to be removed", func() bool {
+		return !slices.Contains(hubDrainIDs(t, s), hubRun)
+	})
 
 	var bd BdState
 	e.ReadShimState("bd", &bd)

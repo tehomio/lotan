@@ -47,6 +47,12 @@ func (s *StateSource) Compose(ctx context.Context) (*hubpb.RepoState, error) {
 	if err != nil {
 		return nil, err
 	}
+	workerMode := s.Config.Server.Mode == config.ServerModeWorker
+	if workerMode {
+		// Hub-worker mode uses shared hub_drains on lotan-server; never
+		// measure or serialize stale pre-hub local journal drains.
+		board.Focuses = nil
+	}
 	now := s.clock()
 	in := webview.Inputs{
 		Board: board, Registration: registeredFleet(s.Config), Selection: s.Config.Selection,
@@ -54,7 +60,7 @@ func (s *StateSource) Compose(ctx context.Context) (*hubpb.RepoState, error) {
 		Terminals: s.localTerminals(ctx),
 	}
 	in.Unfinished, err = s.Beads.Unfinished()
-	if err == nil {
+	if err == nil && !workerMode {
 		var report drainstatus.Report
 		report, err = drainstatus.Measure(drains.Entries(board), string(in.Mode), s.Beads)
 		in.Drains = report.Entries

@@ -425,7 +425,16 @@ func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.Su
 		info.ContextTokens = sv.runtime.GetContext().GetEstimatedTokens()
 		info.ContextHighTokens = sv.runtime.GetContext().GetTrimHighTokens()
 		info.PendingApprovals = int32(min(len(sv.runtime.GetPendingApprovals()), math.MaxInt32))
-		info.OpenEscalations = int32(min(len(sv.runtime.GetEscalations()), math.MaxInt32))
+		var openEsc, parkedEsc int
+		for _, e := range sv.runtime.GetEscalations() {
+			if e.GetDisposition() == "parked" {
+				parkedEsc++
+			} else {
+				openEsc++
+			}
+		}
+		info.OpenEscalations = int32(min(openEsc, math.MaxInt32))
+		info.ParkedEscalations = int32(min(parkedEsc, math.MaxInt32))
 		info.InFlightSubagents = int32(min(len(sv.runtime.GetInFlightSubagents()), math.MaxInt32))
 	}
 	return info

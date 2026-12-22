@@ -737,11 +737,14 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   escalation). A newer stream for the same supervisor replaces the old one (`ABORTED`). While the
   stream is open the supervisor's `SupervisorInfo` has `managedRuntime: true`
   with `contextTokens`, `contextHighTokens`, `pendingApprovals`,
-  `openEscalations` and `inFlightSubagents` from its latest state. The runtime
-  state carries `escalations`: the open `SupervisorEscalation`s (`id`,
+  `openEscalations` (active `needs_decision` or legacy empty-disposition
+  escalations only), `parkedEscalations` (deferred escalations with
+  `disposition: "parked"`) and `inFlightSubagents` from its latest state. The
+  runtime state carries `escalations`: the open `SupervisorEscalation`s (`id`,
   `dedupKey`, `flow`, `kind`, `repo`, `target`, `summary`, `diagnosis`,
   `recommendation`, `suggestedAction`, `clientId`, `runId`, `beadId`,
-  `createdAt`, `updatedAt`), oldest first. Legacy
+  `createdAt`, `updatedAt`, `disposition`, `parkedReason`, `resumeCondition`,
+  `parkedAt`), oldest first. Legacy
   `POST /api/v1/supervisors/heartbeat` callers are unchanged. Routes, all
   behind the `/api/` auth guard: `GET /api/v1/supervisors/{id}/runtime`
   (`SupervisorRuntimeState`, kept while offline but then 409
@@ -751,11 +754,17 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   again on each new state or after falling behind, a keepalive comment every
   15 s; the stream ends when the supervisor is forgotten),
   `POST .../messages` (`{"text"}`, at most 16 KiB), `POST .../approvals/{approvalId}`
-  (`{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"|"..._REJECTED","note"}`)
+  (`{"verdict":"SUPERVISOR_APPROVAL_VERDICT_APPROVED"|"..._REJECTED","note"}`),
   `POST .../escalations/{escalationId}/resolve` (no body; closes an open
   escalation straight in the runtime's state, costing no model turn; 404
   `not-found` when the id is not open, 400 for a blank id or one over 128
-  bytes) and `POST .../control`
+  bytes), `POST .../escalations/{escalationId}/park` (optional JSON body
+  `{"reason","resumeCondition"}`, each at most 16 KiB, 413 `too-large` over the
+  limit; moves an open escalation to `disposition: "parked"` out of the active
+  queue; 404 `not-found` when the id is not open, 400 for a blank/overlong id
+  or invalid JSON), `POST .../escalations/{escalationId}/unpark` (no body;
+  returns a parked escalation to `needs_decision`; 404 `not-found` when the id
+  is not open, 400 for a blank/overlong id) and `POST .../control`
   (`{"action":"trim"|"recycle"|"wake"|"self_release"}`, or the
   `SUPERVISOR_CONTROL_ACTION_*` name), each relayed over the stream within the
   15 s relay timeout and answering 204 on the runtime's ack. Unknown supervisor
@@ -831,8 +840,9 @@ action disabled.
   A stale client offers Forget (`DELETE /api/v1/clients/{id}`).
 - **Supervisors** (`/supervisors`): one card per registered supervisor (live or
   stale, host, status text and, for a managed runtime, its context tokens,
-  pending approvals, open escalation count from `openEscalations`, and
-  in-flight subagents). A stale supervisor offers Delete
+  pending approvals, active `needs_decision` escalation count from
+  `openEscalations`, quiet neutral parked count from `parkedEscalations` when
+  non-zero, and in-flight subagents). A stale supervisor offers Delete
   (`DELETE /api/v1/supervisors/{id}`).
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
@@ -841,21 +851,28 @@ action disabled.
   Markdown with no raw HTML; Cmd/Ctrl+Enter sends. Below it is the status
   snapshot. The sticky right rail holds the context-token meter, the controls
   (Wake, Trim context, Recycle session and Self-release, the last two behind a
-  confirmation), **Needs decision** (open escalations), pending deploy and
-  release approvals with Approve, Reject and a note (a dangerous deploy carries
-  a solid danger badge), worker questions, in-flight subagents, and skills and
-  plugins. Messages, approvals and controls use `.../messages`,
-  `.../approvals/{id}` and `.../control`, and are disabled while the runtime has
-  no open `SupervisorConnect` stream (its last state stays visible read-only).
-  **Needs decision** lists the runtime state's open escalations: each card
-  shows flow and kind, repository, target, age, summary, the supervisor's
-  diagnosis (or that it is awaiting one), its recommendation and a suggested
-  action. Three actions: *Send decision* posts `Decision on escalation <id>:
-  <text>` to `POST .../messages` (the card stays until the supervisor resolves
-  it); *Clear exhaustion*, offered only for an exhausted run the hub state
-  lists for a live client, confirms via `ConfirmDialog`, posts to
-  `POST /api/v1/clients/{id}/clear-exhausted` and then closes the card;
-  *Dismiss* posts to `POST .../escalations/{escalationId}/resolve`.
+  confirmation), **Needs decision** (active `needs_decision` escalations only),
+  pending deploy and release approvals with Approve, Reject and a note (a
+  dangerous deploy carries a solid danger badge), worker questions, **Parked**
+  escalations (when non-empty), in-flight subagents, and skills and plugins.
+  Messages, approvals and controls use `.../messages`, `.../approvals/{id}` and
+  `.../control`, and are disabled while the runtime has no open
+  `SupervisorConnect` stream (its last state stays visible read-only).
+  **Needs decision** lists only non-parked escalations: each card shows flow
+  and kind, repository, target, age, summary, the supervisor's diagnosis (or
+  that it is awaiting one), its recommendation and a suggested action. Actions:
+  *Send decision* posts `Decision on escalation <id>: <text>` to
+  `POST .../messages` (the card stays until the supervisor resolves it);
+  *Clear exhaustion*, offered only for an exhausted run the hub state lists for
+  a live client, confirms via `ConfirmDialog`, posts to
+  `POST /api/v1/clients/{id}/clear-exhausted` and then closes the card; *Park*
+  posts optional `{"reason","resumeCondition"}` to
+  `POST .../escalations/{escalationId}/park`; *Dismiss* posts to
+  `POST .../escalations/{escalationId}/resolve`. **Parked** lists deferred
+  escalations quietly below the actionable panels with their parked reason,
+  resume condition and parked age, offering *Unpark*
+  (`POST .../escalations/{escalationId}/unpark`) and *Dismiss*
+  (`POST .../escalations/{escalationId}/resolve`).
 - **Terminals** (`/terminals`): per client, the hc machines' terminals with
   Attach, Kill and Remove (after a confirmation), and a start form (machine,
   working directory, name). Attach (`/terminals/{client}/{machine}/{terminal}`)
@@ -875,11 +892,14 @@ action disabled.
     ceiling, closed/total progress, workable, blocked and needs-human beads,
     and the closeout of each finished epic. On a live standalone client an Add
     drain form admits another bead or epic. A worker-mode client keeps no
-    drain list of its own: the tab shows its hub repository's shared drains
+    drain list of its own (and omits local journal drains from its pushed
+    `board.drains` snapshot): the tab shows its hub repository's shared drains
     (`GET /api/v1/repos/{hubRepoId}/drains`, re-fetched on `drains` and
     `leases` events and on a reconnect, with Retry on a failed load) with
-    their progress, closeout stage, Add drain, Remove and `no-auto` Allow, and
-    the tab badge counts the active ones. Then `Closed (24h)`.
+    active drains shown by default and any done/closed drains collapsed behind
+    a `Completed (n)` toggle, their progress, closeout stage, Add drain, Remove
+    and `no-auto` Allow, and the tab badge counts the active ones. Then
+    `Closed (24h)`.
   - *Backlog*: top-level epics on open and when the search box is cleared
     (`epics_only=1`); a non-empty query searches all unfinished beads. A table
     on wide screens and stacked rows on phones; a live standalone client gets a

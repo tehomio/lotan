@@ -352,7 +352,9 @@ func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true})
 	hub := dial(t, base)
 	sup := newFakeSupervisor(t, srv, hub, supHello("sup-1"), func(cmd *hubpb.SupervisorCommand) *hubpb.SupervisorReply {
-		if cmd.GetEscalation().GetEscalationId() == "esc-gone" {
+		if cmd.GetEscalation().GetEscalationId() == "esc-gone" ||
+			cmd.GetEscalationPark().GetEscalationId() == "esc-gone" ||
+			cmd.GetEscalationUnpark().GetEscalationId() == "esc-gone" {
 			return &hubpb.SupervisorReply{Result: &hubpb.SupervisorReply_Error{Error: &hubpb.ReplyError{Code: hubpb.ErrorCode_ERROR_CODE_NOT_FOUND, Message: "unknown escalation"}}}
 		}
 		return ackAll(cmd)
@@ -360,14 +362,16 @@ func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 
 	st := runtimeState(1000)
 	st.Escalations = []*hubpb.SupervisorEscalation{
-		{Id: "esc-a", DedupKey: "k1", Flow: "unblock", Kind: "non-transient-exhaustion", Summary: "one", SuggestedAction: "clear-exhausted", ClientId: "c1", RunId: "r1", CreatedAt: "2026-05-01T12:00:00Z"},
-		{Id: "esc-b", DedupKey: "k2", Kind: "scope-fork", Summary: "two"},
+		{Id: "esc-a", DedupKey: "k1", Flow: "unblock", Kind: "non-transient-exhaustion", Summary: "one", SuggestedAction: "clear-exhausted", ClientId: "c1", RunId: "r1", CreatedAt: "2026-05-01T12:00:00Z", Disposition: "needs_decision"},
+		{Id: "esc-b", DedupKey: "k2", Kind: "scope-fork", Summary: "two"}, // legacy empty disposition counts as active
+		{Id: "esc-p", DedupKey: "k3", Kind: "waiting", Summary: "deferred", Disposition: "parked", ParkedReason: "waiting on vendor", ResumeCondition: "vendor ticket closed", ParkedAt: "2026-05-01T13:00:00Z"},
 	}
 	sup.pushState(st)
 	waitFor(t, func() bool { _, err := srv.reg.SupervisorRuntime("sup-1"); return err == nil })
 
-	if _, _, body := get(t, base+"/api/v1/supervisors"); field(t, body, "supervisors", 0, "openEscalations") != float64(2) {
-		t.Fatalf("supervisors = %s, want openEscalations 2", body)
+	if _, _, body := get(t, base+"/api/v1/supervisors"); field(t, body, "supervisors", 0, "openEscalations") != float64(2) ||
+		field(t, body, "supervisors", 0, "parkedEscalations") != float64(1) {
+		t.Fatalf("supervisors = %s, want openEscalations 2 and parkedEscalations 1", body)
 	}
 	url := base + "/api/v1/supervisors/sup-1/escalations/"
 	if code, body := post(t, url+"esc-a/resolve", ``); code != http.StatusNoContent {
@@ -383,6 +387,62 @@ func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 	for _, id := range []string{"%20%20", strings.Repeat("x", 129)} {
 		if code, body := post(t, url+id+"/resolve", ``); code != http.StatusBadRequest {
 			t.Fatalf("resolve id %q = %d %s, want 400", id, code, body)
+		}
+	}
+
+	// Park with JSON body.
+	if code, body := post(t, url+"esc-a/park", `{"reason":"blocked upstream","resumeCondition":"PR #42 merged"}`); code != http.StatusNoContent {
+		t.Fatalf("park with body = %d %s, want 204", code, body)
+	}
+	pk := recv(t, sup.commands).GetEscalationPark()
+	if pk.GetEscalationId() != "esc-a" || pk.GetReason() != "blocked upstream" || pk.GetResumeCondition() != "PR #42 merged" {
+		t.Fatalf("relayed park = %v", pk)
+	}
+
+	// Park with empty body.
+	if code, body := post(t, url+"esc-b/park", ``); code != http.StatusNoContent {
+		t.Fatalf("park empty body = %d %s, want 204", code, body)
+	}
+	pk = recv(t, sup.commands).GetEscalationPark()
+	if pk.GetEscalationId() != "esc-b" || pk.GetReason() != "" || pk.GetResumeCondition() != "" {
+		t.Fatalf("relayed empty park = %v", pk)
+	}
+
+	// Park 404, 400 (bad id / bad JSON), 413 (oversized reason / resumeCondition).
+	if code, body := post(t, url+"esc-gone/park", `{"reason":"later"}`); code != http.StatusNotFound || field(t, body, "error") != "not-found" {
+		t.Fatalf("park unknown = %d %s, want 404", code, body)
+	}
+	<-sup.commands
+	for _, id := range []string{"%20%20", strings.Repeat("x", 129)} {
+		if code, body := post(t, url+id+"/park", ``); code != http.StatusBadRequest {
+			t.Fatalf("park id %q = %d %s, want 400", id, code, body)
+		}
+	}
+	if code, body := post(t, url+"esc-a/park", `{not-json`); code != http.StatusBadRequest || field(t, body, "error") != "bad-request" {
+		t.Fatalf("park bad JSON = %d %s, want 400", code, body)
+	}
+	oversized := strings.Repeat("a", maxSupervisorTextBytes+1)
+	if code, body := post(t, url+"esc-a/park", `{"reason":"`+oversized+`"}`); code != http.StatusRequestEntityTooLarge || field(t, body, "error") != "too-large" {
+		t.Fatalf("park oversized reason = %d %s, want 413 too-large", code, body)
+	}
+	if code, body := post(t, url+"esc-a/park", `{"resumeCondition":"`+oversized+`"}`); code != http.StatusRequestEntityTooLarge || field(t, body, "error") != "too-large" {
+		t.Fatalf("park oversized resumeCondition = %d %s, want 413 too-large", code, body)
+	}
+
+	// Unpark 204, 404, 400.
+	if code, body := post(t, url+"esc-p/unpark", ``); code != http.StatusNoContent {
+		t.Fatalf("unpark = %d %s, want 204", code, body)
+	}
+	if got := recv(t, sup.commands).GetEscalationUnpark().GetEscalationId(); got != "esc-p" {
+		t.Fatalf("relayed unpark id = %q", got)
+	}
+	if code, body := post(t, url+"esc-gone/unpark", ``); code != http.StatusNotFound || field(t, body, "error") != "not-found" {
+		t.Fatalf("unpark unknown = %d %s, want 404", code, body)
+	}
+	<-sup.commands
+	for _, id := range []string{"%20%20", strings.Repeat("x", 129)} {
+		if code, body := post(t, url+id+"/unpark", ``); code != http.StatusBadRequest {
+			t.Fatalf("unpark id %q = %d %s, want 400", id, code, body)
 		}
 	}
 }

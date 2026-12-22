@@ -1236,6 +1236,10 @@ message SupervisorCommand {
     SupervisorEscalationResolve escalation = 5;
     // Wake the supervisor on a structured exception raised by a server flow.
     SupervisorWake wake = 6;
+    // Park an open escalation out of the active queue.
+    SupervisorEscalationPark escalation_park = 7;
+    // Return a parked escalation to needs_decision.
+    SupervisorEscalationUnpark escalation_unpark = 8;
   }
 }
 
@@ -1259,6 +1263,22 @@ message SupervisorWake {
 // SupervisorEscalationResolve closes one open escalation on the operator's
 // behalf.
 message SupervisorEscalationResolve {
+  // Id of the open escalation, from SupervisorEscalation.id.
+  string escalation_id = 1;
+}
+
+// SupervisorEscalationPark parks one open escalation out of the active queue.
+message SupervisorEscalationPark {
+  // Id of the open escalation, from SupervisorEscalation.id.
+  string escalation_id = 1;
+  // Optional reason why the escalation is parked.
+  string reason = 2;
+  // Optional condition under which the escalation should be resumed.
+  string resume_condition = 3;
+}
+
+// SupervisorEscalationUnpark returns one parked escalation to needs_decision.
+message SupervisorEscalationUnpark {
   // Id of the open escalation, from SupervisorEscalation.id.
   string escalation_id = 1;
 }
@@ -1419,6 +1439,14 @@ message SupervisorEscalation {
   string created_at = 14;
   // When it last changed, RFC 3339 UTC.
   string updated_at = 15;
+  // Disposition: "needs_decision" (default/empty) or "parked".
+  string disposition = 16;
+  // Why the escalation was parked; empty when not parked.
+  string parked_reason = 17;
+  // Condition under which the escalation should be resumed; empty when not parked.
+  string resume_condition = 18;
+  // When it was parked, RFC 3339 UTC; empty when not parked.
+  string parked_at = 19;
 }
 
 // SupervisorStatusSnapshot is the latest periodic status snapshot.

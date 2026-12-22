@@ -7,6 +7,7 @@ import {
   initialHubState,
   repoLabel,
   scopedClients,
+  supervisorAttentionCount,
   useHubStream,
 } from "../src/hub";
 import { client, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
@@ -121,6 +122,25 @@ describe("activeQuestions", () => {
 
   it("returns nothing, not other repos' questions, when managed repos match no live client", () => {
     expect(texts(["tehomio/gone"])).toEqual([]);
+  });
+});
+
+describe("supervisorAttentionCount", () => {
+  const clients = [client({ clientId: "c1" }), client({ clientId: "c2", status: "CLIENT_STATUS_STALE" })];
+  const states = { c1: repoState(), c2: repoState() };
+
+  it("sums live questions, open escalations and pending approvals, never parked escalations", () => {
+    const supervisors = [
+      supervisor({ supervisorId: "a", openEscalations: 2, parkedEscalations: 5, pendingApprovals: 1 }),
+      supervisor({ supervisorId: "b", openEscalations: 0, parkedEscalations: 3, pendingApprovals: 3 }),
+    ];
+    // 1 question on the live client + 2 open escalations + 4 approvals.
+    expect(supervisorAttentionCount({ clients, states, supervisors })).toBe(7);
+  });
+
+  it("is zero when only parked escalations remain, and tolerates absent counts", () => {
+    const supervisors = [supervisor({ parkedEscalations: 4 }), supervisor({ supervisorId: "old" })];
+    expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(0);
   });
 });
 
