@@ -33,15 +33,26 @@
 //
 // With RunnerConfig.Prompts.Launcher set, the runner opens one interactive
 // prompt pane per pending question and approval card (prompt_panes.go), at
-// startup, every PromptReconcileInterval, and right after an approval input
-// or flow result. The full prompt goes into a private 0600 file under
+// startup, every PromptReconcileInterval, right after an approval input or
+// flow result, and at once on a Hub-pushed worker-question wake. The full prompt goes into a private 0600 file under
 // PromptFileDir, and the pane's argv is one short line naming it. A pane is
 // closed and its file removed once its item resolves; RuntimeState.PromptPanes
 // lets a restart adopt panes instead of duplicating them, and each item gets
 // at most MaxPromptSpawns launches. Shutdown leaves the panes open. A new
 // question first wakes the LLM for triage (question_triage.go); its pane opens
 // only once the LLM escalates it, the triage times out, or the LLM is
-// unavailable.
+// unavailable. Without a launcher (a headless host) question triage still
+// runs, and a question it hands to the operator becomes a needs_decision
+// escalation instead of a pane, resolved once the question is answered.
+//
+// # Triage
+//
+// A judgeable server wake (JudgeableWakeKinds) opens its escalation as
+// "triaging", hidden from the operator, while the LLM verifies it (triage.go).
+// It fails open to needs_decision when its deadline passes (the queue
+// backstop until the wake is delivered, then the delivery-anchored SLA, once
+// extendable with ExtendTriage), when the wake cannot be delivered, or when
+// the harness is down.
 //
 // # Files
 //
@@ -116,6 +127,17 @@ type RuntimeState struct {
 	Escalations []EscalationRecord `json:"escalations,omitempty"`
 }
 
+// Escalation dispositions. An empty Disposition on disk is treated as
+// EscalationDispositionNeedsDecision for backward compatibility.
+const (
+	EscalationDispositionNeedsDecision = "needs_decision"
+	EscalationDispositionParked        = "parked"
+	// EscalationDispositionTriaging is a judgeable server wake the supervisor
+	// LLM is still verifying: it is hidden from the operator's needs_decision
+	// queue until the LLM escalates it or its triage deadline passes.
+	EscalationDispositionTriaging = "triaging"
+)
+
 // EscalationRecord is one open escalation: a condition the supervisor could not
 // resolve and needs the operator to decide. Every string is control-scrubbed
 // and bounded; only ID is safe to place outside the untrusted envelope.
@@ -140,18 +162,94 @@ type EscalationRecord struct {
 	Tracked   bool      `json:"tracked,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Disposition is "needs_decision" (default/empty), "parked" or
+	// "triaging".
+	Disposition     string    `json:"disposition,omitempty"`
+	ParkedReason    string    `json:"parked_reason,omitempty"`
+	ResumeCondition string    `json:"resume_condition,omitempty"`
+	ParkedAt        time.Time `json:"parked_at,omitempty"`
+	// TriageDeliveredAt is when the triage wake reached the LLM; zero while
+	// it is queued. TriageDeadlineAt is when a triaging record fails open to
+	// needs_decision: the queue-starvation backstop until delivery, then the
+	// delivery-anchored SLA. TriageExtended records the one extension.
+	TriageDeliveredAt time.Time `json:"triage_delivered_at,omitempty"`
+	TriageDeadlineAt  time.Time `json:"triage_deadline_at,omitempty"`
+	TriageExtended    bool      `json:"triage_extended,omitempty"`
 }
 
-// pruneEscalationCap evicts the escalations with the oldest CreatedAt (ties
-// by position) until at most maxEscalations remain.
+// EffectiveDisposition returns the escalation's normalized disposition,
+// treating an empty or unknown disposition as needs_decision.
+func (e EscalationRecord) EffectiveDisposition() string {
+	switch e.Disposition {
+	case EscalationDispositionParked, EscalationDispositionTriaging:
+		return e.Disposition
+	}
+	return EscalationDispositionNeedsDecision
+}
+
+// IsTriaging reports whether the supervisor LLM is still verifying the
+// escalation before it may reach the operator.
+func (e EscalationRecord) IsTriaging() bool {
+	return e.EffectiveDisposition() == EscalationDispositionTriaging
+}
+
+// NeedsDecision reports whether the escalation awaits an operator decision:
+// neither parked nor triaging.
+func (e EscalationRecord) NeedsDecision() bool {
+	return e.EffectiveDisposition() == EscalationDispositionNeedsDecision
+}
+
+// IsParked reports whether the escalation has been parked out of the active
+// needs_decision queue.
+func (e EscalationRecord) IsParked() bool {
+	return e.EffectiveDisposition() == EscalationDispositionParked
+}
+
+// ActiveEscalations returns the open escalations awaiting an operator
+// decision (neither parked nor triaging), preserving their order.
+func (s RuntimeState) ActiveEscalations() []EscalationRecord {
+	out := make([]EscalationRecord, 0, len(s.Escalations))
+	for _, e := range s.Escalations {
+		if e.NeedsDecision() {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// pruneEscalationCap evicts escalations until at most maxEscalations remain,
+// preferring the oldest parked escalations before active needs_decision ones
+// (ties by position) while preserving oldest-first CreatedAt order of kept
+// records.
 func pruneEscalationCap(s *RuntimeState) {
 	if len(s.Escalations) <= maxEscalations {
 		return
 	}
-	sort.SliceStable(s.Escalations, func(i, j int) bool {
-		return s.Escalations[i].CreatedAt.Before(s.Escalations[j].CreatedAt)
+	order := make([]int, len(s.Escalations))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := s.Escalations[order[i]], s.Escalations[order[j]]
+		if a.IsParked() != b.IsParked() {
+			return a.IsParked()
+		}
+		return a.CreatedAt.Before(b.CreatedAt)
 	})
-	s.Escalations = s.Escalations[len(s.Escalations)-maxEscalations:]
+	evict := make([]bool, len(s.Escalations))
+	for _, idx := range order[:len(s.Escalations)-maxEscalations] {
+		evict[idx] = true
+	}
+	kept := make([]EscalationRecord, 0, maxEscalations)
+	for i, e := range s.Escalations {
+		if !evict[i] {
+			kept = append(kept, e)
+		}
+	}
+	sort.SliceStable(kept, func(i, j int) bool {
+		return kept[i].CreatedAt.Before(kept[j].CreatedAt)
+	})
+	s.Escalations = kept
 }
 
 // ApprovalDecisionRecord is one approval a decision was made on.

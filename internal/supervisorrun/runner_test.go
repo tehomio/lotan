@@ -2,9 +2,11 @@ package supervisorrun
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -863,6 +865,49 @@ func TestServerWakeReachesTheLLMFramedAndOpensAnEscalation(t *testing.T) {
 	}
 }
 
+// TestApprovalDecidedWakeClosesItsEscalationsAndOpensNone pins that an
+// operator's decision on a Hub approval card never becomes an escalation, even
+// from a hub that sends it without a severity, and that it closes the open
+// escalations about the same card, pull request or bead.
+func TestApprovalDecidedWakeClosesItsEscalationsAndOpensNone(t *testing.T) {
+	g := newRig(t, nil)
+	g.prompt() // bootstrap
+	// Send only enqueues on the runner's input channel, which the orchestrator
+	// selects against driver events in random order, so g.sync() is no barrier
+	// for a wake: wait for the escalation count the wake must produce instead.
+	send := func(flow string, e supervisorflows.WakeException, wantEscalations int) {
+		g.t.Helper()
+		e = e.Normalize(flow, g.clock.Now())
+		if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
+			g.t.Fatal(err)
+		}
+		eventually(g.t, fmt.Sprintf("%d open escalations after the %s wake", wantEscalations, e.Kind), func() bool {
+			s, err := g.store.Load()
+			return err == nil && len(s.Escalations) == wantEscalations
+		})
+	}
+	esc := supervisorflows.WakeEscalate
+	send("closeout", supervisorflows.WakeException{Kind: "merge-conflict", Severity: esc, Repo: "hub-1", Target: "12", Summary: "pr"}, 1)
+	send("deploy", supervisorflows.WakeException{Kind: "deploy-failed", Severity: esc, Repo: "hub-1", Target: "x", Summary: "bead", Facts: map[string]any{"bead": "lotan-5"}}, 2)
+	send("renovate", supervisorflows.WakeException{Kind: "needs-human", Severity: esc, Repo: "hub-1", Target: "ap-9", Summary: "card"}, 3)
+	send("closeout", supervisorflows.WakeException{Kind: "merge-conflict", Severity: esc, Repo: "hub-1", Target: "99", Summary: "other pr"}, 4)
+	send("closeout", supervisorflows.WakeException{Kind: "merge-conflict", Severity: esc, Repo: "hub-2", Target: "12", Summary: "other repo", DedupKey: "closeout|merge-conflict|hub-2|12"}, 5)
+
+	// The decision closes the three related escalations and opens none; one
+	// opened in their place would leave the count at 3 and time out here.
+	send("renovate-merge", supervisorflows.WakeException{
+		Kind: supervisorflows.WakeApprovalDecided, Repo: "hub-1", Target: "ap-9", Summary: "approved",
+		Facts: map[string]any{"status": "approved", "targetRef": "#12", "bead": "lotan-5"},
+	}, 2)
+	var left []string
+	for _, e := range g.state().Escalations {
+		left = append(left, e.Repo+" "+e.Target)
+	}
+	if !reflect.DeepEqual(left, []string{"hub-1 99", "hub-2 12"}) {
+		t.Fatalf("open escalations after the decision = %v, want only the unrelated ones", left)
+	}
+}
+
 func TestAgyContextWatermarkDefersRecycleUntilDrain(t *testing.T) {
 	t.Run("agy defers while active and recycles on drain", func(t *testing.T) {
 		g := newRig(t, func(c *RunnerConfig) {
@@ -937,6 +982,352 @@ func TestAgyContextWatermarkDefersRecycleUntilDrain(t *testing.T) {
 		}
 		if s := g.state(); s.RecyclePending {
 			t.Fatalf("pi unexpectedly set RecyclePending (%q)", s.RecycleReason)
+		}
+	})
+}
+
+func TestForcedRecycleUnsticksWedgedTurnAndFlushesWakes(t *testing.T) {
+	t.Run("context hard ceiling forces abort, recycle, and wake flush", func(t *testing.T) {
+		g := newRig(t, func(c *RunnerConfig) {
+			c.Runtime.Harness = config.SupervisorHarnessAgy
+			c.Runtime.TrimHighTokens = 70000
+		})
+		ctx := context.Background()
+		g.prompt() // bootstrap turn stays wedged active
+
+		// Queue a wake while the turn is wedged; it cannot flush yet.
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "wake"}); err != nil {
+			t.Fatal(err)
+		}
+		g.sync()
+		g.noPrompt()
+
+		// Exceeding 2x trim_high_tokens while active forces Abort + NewSession.
+		g.drv.events <- DriverEvent{
+			Kind:    EventContextStats,
+			Context: &ContextMeter{EstimatedTokens: 145000, TrimHighTokens: 70000},
+		}
+		mustReceive(t, g.drv.aborts, "forced recycle abort")
+		boot := mustReceive(t, g.drv.newSessions, "forced recycle new session")
+		if !strings.Contains(boot, "hard ceiling") {
+			t.Errorf("bootstrap = %q, want hard ceiling recycle reason", boot)
+		}
+		eventually(t, "forced recycle recorded", func() bool {
+			s := g.state()
+			return s.SessionGeneration == 1 && !s.RecyclePending
+		})
+
+		// Once the new session settles, the queued wake flushes.
+		g.settle()
+		if wake := g.prompt(); !strings.Contains(wake, "operator requested a wake") {
+			t.Errorf("flushed wake = %q, want queued operator wake", wake)
+		}
+	})
+
+	t.Run("abort error still recycles and flushes queued wakes", func(t *testing.T) {
+		g := newRig(t, func(c *RunnerConfig) {
+			c.Runtime.Harness = config.SupervisorHarnessAgy
+			c.Runtime.TrimHighTokens = 70000
+		})
+		g.drv.setAbortErr(errBoom)
+		ctx := context.Background()
+		g.prompt() // wedged active turn
+
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "wake"}); err != nil {
+			t.Fatal(err)
+		}
+		g.sync()
+
+		g.drv.events <- DriverEvent{
+			Kind:    EventContextStats,
+			Context: &ContextMeter{EstimatedTokens: 150000, TrimHighTokens: 70000},
+		}
+		mustReceive(t, g.drv.aborts, "forced recycle abort attempt")
+		mustReceive(t, g.drv.newSessions, "new session after abort error")
+		g.settle()
+		if wake := g.prompt(); !strings.Contains(wake, "operator requested a wake") {
+			t.Errorf("flushed wake = %q, want queued operator wake", wake)
+		}
+	})
+
+	t.Run("max turn duration with pending wake forces recycle", func(t *testing.T) {
+		g := newRig(t, nil)
+		ctx := context.Background()
+		g.prompt() // wedged active turn
+
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "wake"}); err != nil {
+			t.Fatal(err)
+		}
+		g.sync()
+		g.noPrompt()
+
+		g.clock.waitFor(DefaultMaxTurnDuration)
+		g.clock.Advance(DefaultMaxTurnDuration)
+		mustReceive(t, g.drv.aborts, "max turn duration abort")
+		boot := mustReceive(t, g.drv.newSessions, "max turn duration new session")
+		if !strings.Contains(boot, "active turn exceeded") {
+			t.Errorf("bootstrap = %q, want max turn duration reason", boot)
+		}
+		g.settle()
+		if wake := g.prompt(); !strings.Contains(wake, "operator requested a wake") {
+			t.Errorf("flushed wake = %q, want queued operator wake", wake)
+		}
+	})
+
+	t.Run("second operator recycle while turn active forces abort and recycle", func(t *testing.T) {
+		g := newRig(t, nil)
+		ctx := context.Background()
+		g.prompt() // wedged active turn
+
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "wake"}); err != nil {
+			t.Fatal(err)
+		}
+		// First recycle defers while turn is active.
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "recycle"}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "recycle pending", func() bool { return g.state().RecyclePending })
+		g.sync()
+		select {
+		case <-g.drv.newSessions:
+			t.Fatal("first recycle did not defer while turn was active")
+		default:
+		}
+
+		// Second recycle while still active forces abort + new session.
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "recycle"}); err != nil {
+			t.Fatal(err)
+		}
+		mustReceive(t, g.drv.aborts, "operator forced recycle abort")
+		boot := mustReceive(t, g.drv.newSessions, "operator forced recycle new session")
+		if !strings.Contains(boot, "operator forced recycle") {
+			t.Errorf("bootstrap = %q, want operator forced recycle reason", boot)
+		}
+		g.settle()
+		if wake := g.prompt(); !strings.Contains(wake, "operator requested a wake") {
+			t.Errorf("flushed wake = %q, want queued operator wake", wake)
+		}
+	})
+
+	t.Run("stale pre-recycle events do not retrigger recycle or re-add subagents", func(t *testing.T) {
+		g := newRig(t, func(c *RunnerConfig) {
+			c.Runtime.Harness = config.SupervisorHarnessAgy
+			c.Runtime.TrimHighTokens = 70000
+		})
+		g.prompt() // wedged active turn
+
+		// Simulate stale events from the aborted session queued before
+		// NewSession switches sessions and emits the fresh EventAgentStart:
+		// a second >=2x context stats event, a stale subagent start, and the
+		// aborted turn's EventAgentEnd.
+		var once sync.Once
+		g.drv.setOnAbort(func() {
+			once.Do(func() {
+				g.drv.events <- DriverEvent{
+					Kind:    EventContextStats,
+					Context: &ContextMeter{EstimatedTokens: 150000, TrimHighTokens: 70000},
+				}
+				g.drv.events <- DriverEvent{
+					Kind:         EventSubagentState,
+					SubagentID:   "sub-stale",
+					SubagentInfo: &SubagentRecord{ID: "sub-stale", Status: "running"},
+				}
+				g.drv.events <- DriverEvent{Kind: EventAgentEnd}
+			})
+		})
+
+		g.drv.events <- DriverEvent{
+			Kind:    EventContextStats,
+			Context: &ContextMeter{EstimatedTokens: 150000, TrimHighTokens: 70000},
+		}
+		mustReceive(t, g.drv.aborts, "forced recycle abort")
+		mustReceive(t, g.drv.newSessions, "forced recycle new session")
+
+		// sync round-trips a fresh EventContextStats after the bootstrap
+		// EventAgentStart, proving all stale events were drained first.
+		g.sync()
+
+		select {
+		case boot := <-g.drv.newSessions:
+			t.Fatalf("stale context stats triggered extra NewSession: %q", boot)
+		default:
+		}
+		select {
+		case <-g.drv.aborts:
+			t.Fatal("stale context stats triggered extra Abort")
+		default:
+		}
+		s := g.state()
+		if s.SessionGeneration != 1 || s.RecyclePending {
+			t.Fatalf("state after stale events = gen %d pending=%v, want gen 1 pending=false", s.SessionGeneration, s.RecyclePending)
+		}
+		if len(s.InFlightSubagents) != 0 {
+			t.Fatalf("stale subagent re-added: %+v", s.InFlightSubagents)
+		}
+	})
+}
+
+// triageRig is a rig whose 15s reconcile tick is observable: its empty
+// question source counts the passes that follow every reconcileTriage.
+type triageRig struct {
+	*rig
+	src *fakeQuestions
+}
+
+// newTriageRig seeds the question source with seed before the runner
+// starts, so its startup reconcile pass deterministically sees them.
+func newTriageRig(t *testing.T, seed ...PendingQuestion) *triageRig {
+	t.Helper()
+	src := &fakeQuestions{}
+	src.set(nil, seed...)
+	g := &triageRig{src: src}
+	g.rig = newRig(t, func(c *RunnerConfig) { c.Prompts = PromptConfig{Questions: src} })
+	return g
+}
+
+func (s *fakeQuestions) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// tick fires the reconcile ticker once and waits for its pass to finish.
+func (g *triageRig) tick() {
+	g.t.Helper()
+	before := g.src.callCount()
+	g.clock.waitFor(PromptReconcileInterval)
+	g.clock.Advance(PromptReconcileInterval)
+	eventually(g.t, "a reconcile pass", func() bool { return g.src.callCount() > before })
+	g.sync()
+}
+
+// ticksUntil ticks until the fake clock reaches at.
+func (g *triageRig) ticksUntil(at time.Time) {
+	g.t.Helper()
+	for g.clock.Now().Before(at) {
+		g.tick()
+	}
+}
+
+// wake sends a judgeable unblock wake and waits for its escalation.
+func (g *triageRig) wake() EscalationRecord {
+	g.t.Helper()
+	e := supervisorflows.WakeException{
+		Kind: supervisorflows.WakeNonTransientExhaustion, Severity: supervisorflows.WakeEscalate,
+		Repo: "hub-1", Target: "run-7", Summary: "run exhausted",
+	}.Normalize(supervisorflows.UnblockFlowName, g.clock.Now())
+	if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
+		g.t.Fatal(err)
+	}
+	var rec EscalationRecord
+	eventually(g.t, "the seeded escalation", func() bool {
+		s, err := g.store.Load()
+		if err != nil || len(s.Escalations) != 1 {
+			return false
+		}
+		rec = s.Escalations[0]
+		return true
+	})
+	return rec
+}
+
+func (g *triageRig) escalation() EscalationRecord {
+	g.t.Helper()
+	esc := g.state().Escalations
+	if len(esc) != 1 {
+		g.t.Fatalf("escalations = %+v, want one", esc)
+	}
+	return esc[0]
+}
+
+func TestJudgeableWakeTriagesHiddenThenFailsOpenAfterItsDeliveredDeadline(t *testing.T) {
+	g := newTriageRig(t)
+	g.prompt() // bootstrap
+	seededAt := g.clock.Now()
+	rec := g.wake()
+	if !rec.IsTriaging() || !rec.TriageDeadlineAt.Equal(seededAt.Add(DefaultTriageMaxQueueWait)) || !rec.TriageDeliveredAt.IsZero() {
+		t.Fatalf("seeded = %+v, want triaging with the %s queue backstop", rec, DefaultTriageMaxQueueWait)
+	}
+	if active := g.state().ActiveEscalations(); len(active) != 0 {
+		t.Fatalf("a triaging escalation reached the operator queue: %+v", active)
+	}
+
+	g.tick() // 15s queued: the wake waits for the bootstrap turn
+	g.settle()
+	deliveredAt := g.clock.Now()
+	if wake := g.prompt(); !strings.Contains(wake, "[triaging escalation "+rec.ID+"]") {
+		t.Fatalf("wake %q does not name the triaging escalation", wake)
+	}
+	rec = g.escalation()
+	if !rec.TriageDeliveredAt.Equal(deliveredAt) || !rec.TriageDeadlineAt.Equal(deliveredAt.Add(DefaultTriageTimeout)) {
+		t.Fatalf("after delivery = %+v, want the %s SLA anchored at %s", rec, DefaultTriageTimeout, deliveredAt)
+	}
+
+	es := NewEscalationStore(g.store, g.clock)
+	ext, err := es.ExtendTriage(context.Background(), rec.ID, 0)
+	if err != nil || !ext.DeadlineAt.Equal(rec.TriageDeadlineAt.Add(DefaultTriageExtend)) {
+		t.Fatalf("ExtendTriage = %+v, %v", ext, err)
+	}
+	if _, err := es.ExtendTriage(context.Background(), rec.ID, 0); !errors.Is(err, ErrTriageAlreadyExtended) {
+		t.Fatalf("second ExtendTriage = %v, want ErrTriageAlreadyExtended", err)
+	}
+
+	g.ticksUntil(ext.DeadlineAt.Add(-PromptReconcileInterval))
+	if rec := g.escalation(); !rec.IsTriaging() {
+		t.Fatalf("failed open at %s, before the extended deadline %s: %+v", g.clock.Now(), ext.DeadlineAt, rec)
+	}
+	g.tick()
+	rec = g.escalation()
+	if !rec.NeedsDecision() || !strings.Contains(rec.Diagnosis, "not triaged within the deadline") {
+		t.Fatalf("at the deadline = %+v, want needs_decision with a timeout diagnosis", rec)
+	}
+}
+
+func TestStarvedTriageWakeFailsOpenAtTheQueueBackstop(t *testing.T) {
+	g := newTriageRig(t)
+	g.prompt() // bootstrap; its turn never ends, so the wake stays queued
+	rec := g.wake()
+	g.ticksUntil(rec.TriageDeadlineAt.Add(-PromptReconcileInterval))
+	if rec := g.escalation(); !rec.IsTriaging() {
+		t.Fatalf("failed open before the queue backstop: %+v", rec)
+	}
+	g.tick()
+	if rec := g.escalation(); !rec.NeedsDecision() || !strings.Contains(rec.Diagnosis, "queue backstop") {
+		t.Fatalf("at the backstop = %+v, want needs_decision", rec)
+	}
+}
+
+func TestTriageFailsOpenWhenTheLLMCannotTakeIt(t *testing.T) {
+	t.Run("prompt fails", func(t *testing.T) {
+		g := newTriageRig(t)
+		g.prompt() // bootstrap
+		g.wake()
+		g.drv.failPrompts(1, errBoom)
+		g.settle()
+		if rec := g.escalation(); !rec.NeedsDecision() || !strings.Contains(rec.Diagnosis, "not delivered") {
+			t.Fatalf("after a failed delivery = %+v, want needs_decision", rec)
+		}
+	})
+	t.Run("harness exits", func(t *testing.T) {
+		g := newTriageRig(t)
+		g.prompt() // bootstrap
+		g.wake()
+		g.drv.events <- DriverEvent{Kind: EventProcessExit, Err: "boom"}
+		g.sync()
+		if rec := g.escalation(); !rec.NeedsDecision() || !strings.Contains(rec.Diagnosis, "unavailable") {
+			t.Fatalf("after the harness died = %+v, want needs_decision", rec)
+		}
+	})
+	t.Run("triage off", func(t *testing.T) {
+		src := &fakeQuestions{}
+		g := &triageRig{src: src}
+		g.rig = newRig(t, func(c *RunnerConfig) {
+			c.Prompts = PromptConfig{Questions: src}
+			c.Runtime.TriageTimeoutSeconds = 0
+		})
+		g.prompt()
+		if rec := g.wake(); !rec.NeedsDecision() {
+			t.Fatalf("with triage_timeout_seconds = 0 the wake seeded %+v, want needs_decision", rec)
 		}
 	})
 }

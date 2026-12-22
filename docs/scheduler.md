@@ -261,8 +261,16 @@ While the `google-ai-ultra` → `agy` fallback is active (the pane's spawn
 journaled `agy_fallback: true`, or `~/.lotan/agy-fallback.json` is latched), the
 same extension also routes to `lotan-agy-<persona>` agents: `external-cli`
 runtime agents backed by `.lotan/scripts/antigravity_delegate/launch.mjs`,
-registered for each delegable review or build persona with a rendered
-`.lotan/agy-agents/agy-<persona>.md`. The pane's logical provider then comes
+registered for each delegable review or build persona (the canonical ones plus
+`add`-mode overlay personas) with a discoverable `agy-<persona>.md`: in the user
+plugin directory `~/.gemini/config/plugins/lotan/agents/` or
+`~/.gemini/config/agents/`, or under a directory `.agents/agents.json` names
+inside the worktree (the tracked `.agents/agy-agents/`; a symlink escaping the
+worktree is rejected). With none discoverable nothing registers and calls stay
+on Pi/Claude. `launch.mjs` resolves the model and effort with `lotan tiers
+resolve --agy <persona> --json`, so a linked worktree without `.lotan/` still
+resolves. Blocking single calls go out as `{ async: false, tasks: [{ agent,
+task }] }` (the `pi-subagents` 0.91 shape). The pane's logical provider then comes
 from the journal first. An `anthropic` pane keeps builders on Claude and sends
 reviews to `agy` when its Gemini quota is the healthiest non-self choice; a
 latched `google-ai-ultra` pane sends delegable builders to `agy` and reviews
@@ -271,6 +279,22 @@ the fallback, and a call `pi-subagents` cannot run as `external-cli` (model or
 other overrides, unresolved placeholders, input over 16 KiB) stays on Pi/Claude.
 The same extension latches the fallback itself: two `google-ai-ultra` HTTP 429s
 within five minutes, or one monthly-quota 429, set the file under its lock.
+`lotan fallback status` explains an active or forced latch that is not
+effective with an `effective_reason` in its JSON (and in parentheses in the
+text): `api-billing-mode`, `policy-off`, `provider-unconfigured`,
+`outside-repo-unconfigured` (no Git repository here, so `auth_keys` is
+unresolved; pass `--repo <target>`) or `agy-unavailable`. It is absent when the
+fallback is effective or inactive.
+
+For Pi, `lotan activate --user` merges the ladder's `subagents`
+bindings into the user-scope `$PI_CODING_AGENT_DIR/settings.json` (no
+`modelScope`, every other key kept), and `lotan init --user` installs inlined
+persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/` and
+`~/.gemini/config/plugins/lotan/agents/`. The reviewer-routing extension reads
+bindings from the checkout's `.pi/settings.json`, then `$LOTAN_RENDERED_ROOT`,
+then that user settings file. The repo-scope agy agents live in the tracked
+`.agents/agy-agents/` (formerly the gitignored `.lotan/agy-agents/`, retired by
+`init`/`update`); see [scheduler-payload.md](./scheduler-payload.md#user-scope-persona-agents).
 
 **Research panes** are routed like Build panes when `[worker] research_command`
 uses `{model}` (see Provider choice above): they flip provider by headroom, and

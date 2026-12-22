@@ -864,14 +864,15 @@ func (c *CLI) actor() string {
 
 // Release hands beadID back so another tick (or a human) can take it. When
 // reason is non-empty it is noted FIRST, so a bead that leaves the queue is
-// never sitting there without the explanation of why.
+// never sitting there without the explanation of why. The assignee is cleared
+// so a released bead never keeps a stale holder.
 func (c *CLI) Release(beadID, reason string) error {
 	if reason != "" {
 		if err := c.Note(beadID, reason); err != nil {
 			return err
 		}
 	}
-	_, err := c.text(beadArgv("update", []string{"--status", StatusOpen}, beadID))
+	_, err := c.text(beadArgv("update", []string{"--status", StatusOpen, "--assignee", ""}, beadID))
 	return err
 }
 
@@ -891,7 +892,7 @@ func (c *CLI) Block(beadID, reason string) error {
 			return err
 		}
 	}
-	_, err := c.text(beadArgv("update", []string{"--status", StatusBlocked}, beadID))
+	_, err := c.text(beadArgv("update", []string{"--status", StatusBlocked, "--assignee", ""}, beadID))
 	return err
 }
 

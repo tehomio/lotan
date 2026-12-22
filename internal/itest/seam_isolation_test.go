@@ -1053,7 +1053,7 @@ func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 		t.Errorf("Pi qa-breaker excludeTools = %q, want edit and write masked with bash kept", ex)
 	}
 	agyTools := func(persona string) string {
-		return isoFrontmatterKey(isoFrontmatter(t, filepath.Join(e.Repo, ".lotan", "agy-agents", "agy-"+persona+".md")), "tools")
+		return isoFrontmatterKey(isoFrontmatter(t, filepath.Join(e.Repo, ".agents", "agy-agents", "agy-"+persona+".md")), "tools")
 	}
 	qa := agyTools("qa-breaker")
 	if !strings.Contains(qa, "run_command") {
@@ -1081,7 +1081,7 @@ func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 	})
 
 	// ---- personaaudit refuses a shell on a reviewer outside review_shell ----
-	tvPath := filepath.Join(e.Repo, ".lotan", "agy-agents", "agy-test-verifier.md")
+	tvPath := filepath.Join(e.Repo, ".agents", "agy-agents", "agy-test-verifier.md")
 	tvBody, err := os.ReadFile(tvPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1103,7 +1103,7 @@ func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 			shellFindings = append(shellFindings, f.Path)
 		}
 	}
-	if res.Code != 1 || !slices.Equal(shellFindings, []string{".lotan/agy-agents/agy-test-verifier.md"}) {
+	if res.Code != 1 || !slices.Equal(shellFindings, []string{".agents/agy-agents/agy-test-verifier.md"}) {
 		t.Errorf("persona audit: exit %d, review-agy-mutating-tool findings %v; want exit 1 flagging test-verifier only", res.Code, shellFindings)
 	}
 	writeFile(t, tvPath, string(tvBody), 0o644)

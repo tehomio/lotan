@@ -8,7 +8,10 @@ package itestlive_test
 // restart, lease
 // exclusivity and fencing under concurrent creates from two store
 // connections, as the servers then report it, the hub_flow_state table
-// (migration v3) round-tripping flow state between them, and the migration v5
+// (migration v3) round-tripping flow state between them, the
+// hub_supervisor_budgets table (migration v5) counting rolling-window
+// supervisor budgets for hub repositories and standalone clients, finding live
+// dedup entries and cascading a repository's deletion, and the migration v7
 // defect tables (hub_deploy_soaks, hub_defects, hub_defect_events,
 // hub_defect_retros) shared between the connections, pruned by retention and
 // cleaned by DeleteRepo. Everything lives in a scratch schema dropped at the
@@ -73,9 +76,13 @@ func scratchSchema(t *testing.T, dsn string) string {
 // is refused, the next lease gets token 2, and both servers report that
 // history. The migrated schema's hub_flow_state
 // rows can be put, read back (also from the second connection), upserted,
-// listed per flow in state-key order and deleted idempotently. Its migration
-// v5 defect tables hold a soaking deploy, a defect deduplicated on
-// (hub_repo_id, fingerprint) across both connections, its events (a
+// listed per flow in state-key order and deleted idempotently. Its
+// hub_supervisor_budgets rows, hub-repository scoped (hub_repo_id set) and
+// standalone ("client:<id>" with a NULL hub_repo_id), count within the rolling
+// 24h window from either connection, resolve a live dedup key, prune by age,
+// and the hub-repository rows go with their repository (ON DELETE CASCADE).
+// Its migration v7 defect tables hold a soaking deploy, a defect deduplicated
+// on (hub_repo_id, fingerprint) across both connections, its events (a
 // redelivered event_id refused) and its escape retro; PruneDefects drops only
 // aged events and resolved defects; and DeleteRepo removes every defect row
 // of the repository and no other repository's.
@@ -89,7 +96,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/web/spec.md#Persistent hub store and per-worker credential RBAC",
 			"openspec/specs/lotan/admission/spec.md#Lease TTL expiry, handoff release, and stale-worker fencing",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Four deterministic defect circuit breakers and durable migration v5 store",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Four deterministic defect circuit breakers and durable migration v7 store",
 			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
 		},
 		MaxDuration: 2 * time.Minute,
@@ -252,7 +259,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 		t.Fatalf("ListFlowStates alerts after a delete = %q, want webhook:grafana only", got)
 	}
 
-	// Migration v5: the defect tables, shared between the two connections.
+	// Migration v7: the defect tables, shared between the two connections.
 	const defectRepo, otherRepo = "org/live-defects", "org/live-other"
 	for _, id := range []string{defectRepo, otherRepo} {
 		if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
@@ -333,5 +340,75 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	if kept, err := stores[0].ListDefects(ctx, hubstore.DefectFilter{HubRepoID: otherRepo}); err != nil || len(kept) != 1 {
 		t.Fatalf("the other repository's defects after DeleteRepo = %+v, %v; want its one defect kept", kept, err)
+	}
+	// hub_supervisor_budgets (migration v5).
+	const (
+		budgetRepo = "org/budget-cascade"
+		standalone = "client:c-live"
+		dedupKey   = "fix-for:app-9:rffmpeg-argv"
+	)
+	if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: budgetRepo, RepoName: budgetRepo, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+		t.Fatalf("UpsertRepo %s: %v", budgetRepo, err)
+	}
+	record := func(e hubstore.BudgetEntry) {
+		t.Helper()
+		if _, err := stores[0].RecordSupervisorBudget(ctx, e); err != nil {
+			t.Fatalf("RecordSupervisorBudget %+v: %v", e, err)
+		}
+	}
+	record(hubstore.BudgetEntry{ScopeKey: budgetRepo, HubRepoID: budgetRepo, Action: hubstore.BudgetActionFixBead, TargetKey: "app-9",
+		DedupKey: dedupKey, LinkedBeadID: "app-fix1", FixesBeadID: "app-9", CreatedAt: now})
+	record(hubstore.BudgetEntry{ScopeKey: budgetRepo, HubRepoID: budgetRepo, Action: hubstore.BudgetActionFixBead, TargetKey: "app-9",
+		CreatedAt: now.Add(-25 * time.Hour)})
+	record(hubstore.BudgetEntry{ScopeKey: standalone, Action: hubstore.BudgetActionClearExhausted, TargetKey: "run-1", CreatedAt: now})
+	if _, err := stores[0].RecordSupervisorBudget(ctx, hubstore.BudgetEntry{ScopeKey: "org/missing", HubRepoID: "org/missing",
+		Action: hubstore.BudgetActionKillPane, TargetKey: "run-1", CreatedAt: now}); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("RecordSupervisorBudget for an unknown repository: %v, want ErrNotFound (the foreign key)", err)
+	}
+	count := func(scope, action, target string, since time.Time) int {
+		t.Helper()
+		n, err := stores[1].CountSupervisorBudgetSince(ctx, scope, action, target, since)
+		if err != nil {
+			t.Fatalf("CountSupervisorBudgetSince %s/%s/%s: %v", scope, action, target, err)
+		}
+		return n
+	}
+	window := now.Add(-24 * time.Hour)
+	if n := count(budgetRepo, hubstore.BudgetActionFixBead, "app-9", window); n != 1 {
+		t.Errorf("fix_bead budget of %s in the last 24h = %d, want 1 (the 25h-old entry is outside the window)", budgetRepo, n)
+	}
+	if n := count(standalone, hubstore.BudgetActionClearExhausted, "run-1", window); n != 1 {
+		t.Errorf("clear_exhausted budget of %s = %d, want 1", standalone, n)
+	}
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	var nulls int
+	if err := raw.QueryRowContext(ctx, "SELECT COUNT(*) FROM hub_supervisor_budgets WHERE scope_key = $1 AND hub_repo_id IS NULL", standalone).Scan(&nulls); err != nil || nulls != 1 {
+		t.Errorf("standalone budget rows with a NULL hub_repo_id = %d (%v), want 1", nulls, err)
+	}
+	hit, err := stores[1].FindActiveBudgetByDedup(ctx, budgetRepo, dedupKey, window)
+	if err != nil || hit.LinkedBeadID != "app-fix1" || hit.HubRepoID != budgetRepo {
+		t.Errorf("FindActiveBudgetByDedup %s = %+v, %v; want the entry linking app-fix1", dedupKey, hit, err)
+	}
+	if _, err := stores[1].FindActiveBudgetByDedup(ctx, budgetRepo, dedupKey, now.Add(time.Minute)); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Errorf("FindActiveBudgetByDedup past the window: %v, want ErrNotFound", err)
+	}
+	if err := stores[1].PruneSupervisorBudgetsBefore(ctx, window); err != nil {
+		t.Fatalf("PruneSupervisorBudgetsBefore: %v", err)
+	}
+	if n := count(budgetRepo, hubstore.BudgetActionFixBead, "app-9", time.Time{}); n != 1 {
+		t.Errorf("fix_bead entries of %s after pruning = %d, want 1 (the 25h-old one pruned)", budgetRepo, n)
+	}
+	if err := stores[0].DeleteRepo(ctx, budgetRepo); err != nil {
+		t.Fatalf("DeleteRepo %s: %v", budgetRepo, err)
+	}
+	if n := count(budgetRepo, hubstore.BudgetActionFixBead, "app-9", time.Time{}); n != 0 {
+		t.Errorf("fix_bead entries of %s after deleting it = %d, want 0 (ON DELETE CASCADE)", budgetRepo, n)
+	}
+	if n := count(standalone, hubstore.BudgetActionClearExhausted, "run-1", time.Time{}); n != 1 {
+		t.Errorf("standalone budget entries after a repository deletion = %d, want 1 (untouched)", n)
 	}
 }

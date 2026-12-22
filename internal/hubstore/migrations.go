@@ -221,6 +221,78 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 	},
 	{
 		version: 5,
+		// Rolling-24h budget ledger for the supervisor's governed mutations.
+		// scope_key is hub_repo_id for hub repos (hub_repo_id non-NULL, so the
+		// FK cascades on DeleteRepo) and "client:<id>" for standalone clients
+		// (hub_repo_id SQL NULL, which the FK permits on both dialects).
+		statements: []string{
+			`CREATE TABLE hub_supervisor_budgets (
+  entry_id       TEXT PRIMARY KEY,
+  scope_key      TEXT NOT NULL,
+  hub_repo_id    TEXT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  action         TEXT NOT NULL CHECK (action IN ('fix_bead', 'clear_exhausted', 'kill_pane', 'lease_abort')),
+  target_key     TEXT NOT NULL,
+  actor_role     TEXT NOT NULL DEFAULT '',
+  actor_name     TEXT NOT NULL DEFAULT '',
+  dedup_key      TEXT NOT NULL DEFAULT '',
+  linked_bead_id TEXT NOT NULL DEFAULT '',
+  fixes_bead_id  TEXT NOT NULL DEFAULT '',
+  created_at     TEXT NOT NULL
+)`,
+			`CREATE INDEX idx_hub_supervisor_budgets_window
+  ON hub_supervisor_budgets (scope_key, action, target_key, created_at)`,
+			`CREATE INDEX idx_hub_supervisor_budgets_dedup
+  ON hub_supervisor_budgets (scope_key, dedup_key)
+  WHERE dedup_key <> ''`,
+		},
+	},
+	{
+		version: 6,
+		// hub_release_prs tracks the Release Please PR lifecycle per
+		// (hub_repo_id, pr_number). Purely additive; shared DDL.
+		statements: []string{
+			`CREATE TABLE hub_release_prs (
+  hub_repo_id        TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  pr_number          INTEGER NOT NULL,
+  head_ref           TEXT NOT NULL,
+  base_ref           TEXT NOT NULL DEFAULT 'main',
+  component          TEXT NOT NULL DEFAULT '',
+  version            TEXT NOT NULL DEFAULT '',
+  bump_kind          TEXT NOT NULL DEFAULT 'major' CHECK (bump_kind IN ('patch','minor','major')),
+  title              TEXT NOT NULL DEFAULT '',
+  url                TEXT NOT NULL DEFAULT '',
+  head_sha           TEXT NOT NULL DEFAULT '',
+  base_sha           TEXT NOT NULL DEFAULT '',
+  state              TEXT NOT NULL CHECK (state IN (
+                       'discovered','syncing','nudged','awaiting_ci',
+                       'awaiting_approval','merging','verifying_release',
+                       'released','failed','held'
+                     )),
+  ci_state           TEXT NOT NULL DEFAULT '',
+  mergeable          TEXT NOT NULL DEFAULT '',
+  merge_state_status TEXT NOT NULL DEFAULT '',
+  first_seen_at      TEXT NOT NULL,
+  nudge_sha          TEXT NOT NULL DEFAULT '',
+  nudged_at          TEXT,
+  sync_pair          TEXT NOT NULL DEFAULT '',
+  sync_attempts      INTEGER NOT NULL DEFAULT 0,
+  last_sync_at       TEXT,
+  approval_id        TEXT NOT NULL DEFAULT '',
+  merge_sha          TEXT NOT NULL DEFAULT '',
+  merged_at          TEXT,
+  release_run_id     TEXT NOT NULL DEFAULT '',
+  release_run_url    TEXT NOT NULL DEFAULT '',
+  release_tag        TEXT NOT NULL DEFAULT '',
+  last_error         TEXT NOT NULL DEFAULT '',
+  updated_at         TEXT NOT NULL,
+  PRIMARY KEY (hub_repo_id, pr_number)
+)`,
+			`CREATE INDEX idx_hub_release_prs_state ON hub_release_prs (state, updated_at)`,
+		},
+	},
+	{
+		version: 7,
+		// Closed-loop QA: deploy soaks, defects, defect events and retros.
 		statements: []string{
 			`CREATE TABLE hub_deploy_soaks (
   soak_id          TEXT PRIMARY KEY,

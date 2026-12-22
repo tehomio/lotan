@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import entry from "../index.ts";
 import type { HarnessApi, HarnessContext } from "../src/adapter.ts";
@@ -13,8 +14,10 @@ const CANONICAL_FIXTURE = JSON.parse(
   readFileSync(new URL("../../../../internal/usage/testdata/snapshot-v1.json", import.meta.url), "utf8"),
 ) as Record<string, unknown>;
 
-// A scheduler pane's checkout must not leak delegation assets into these workspaces.
-delete process.env.LOTAN_REPO;
+// A scheduler pane's checkout, stealth roots or user-scope Pi/Gemini/Lotan dirs must not leak
+// delegation assets, bindings or overlays into these workspaces.
+for (const k of ["LOTAN_REPO", "LOTAN_ASSETS_ROOT", "LOTAN_RENDERED_ROOT", "LOTAN_STEALTH", "PI_CODING_AGENT_DIR"]) delete process.env[k];
+process.env.HOME = mkdtempSync(join(tmpdir(), "lotan-routing-default-home-"));
 
 const NOW = 1760000600000;
 const PROVIDERS = ["anthropic", "openai-codex", "google-ai-ultra"] as const;
@@ -339,15 +342,29 @@ test("entry wires reviewer routing with telemetry off", async () => {
   }
 });
 
-/** The antigravity_delegate bridge as the asset suite ships it, with agy agents for `personas`. */
+/** Writes `path` (and its parent dirs) with `content`. */
+function put(path: string, content = ""): string {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+  return path;
+}
+
+/** The launch.mjs path under an asset root (`<root>/.lotan/scripts/antigravity_delegate/launch.mjs`). */
+const launchUnder = (root: string) => join(root, ".lotan", "scripts", "antigravity_delegate", "launch.mjs");
+
+/**
+ * The antigravity_delegate bridge as the asset suite ships it, with workspace agy agents for
+ * `personas` listed in `.agents/agents.json`.
+ */
 function addDelegationAssets(ws: string, personas: readonly string[]): string {
-  const launch = join(ws, ".lotan", "scripts", "antigravity_delegate", "launch.mjs");
-  mkdirSync(join(launch, ".."), { recursive: true });
-  writeFileSync(launch, "");
-  mkdirSync(join(ws, ".lotan", "agy-agents"), { recursive: true });
-  for (const persona of personas) writeFileSync(join(ws, ".lotan", "agy-agents", `agy-${persona}.md`), "");
+  const launch = put(launchUnder(ws));
+  put(join(ws, ".agents", "agents.json"), JSON.stringify({ entries: [{ path: ".agents/agy-agents" }] }));
+  mkdirSync(join(ws, ".agents", "agy-agents"), { recursive: true });
+  for (const persona of personas) put(join(ws, ".agents", "agy-agents", `agy-${persona}.md`));
   return launch;
 }
+
+const agyNames = (pi: ReturnType<typeof makePi>) => [...pi.registered.keys()].filter((n) => n.startsWith("lotan-agy-")).sort();
 
 const AGY_PERSONAS = ["mid-engineer", "review-senior-engineer", "sdet", "test-verifier", "plan-architect"] as const;
 const envelope = (task: string) => `LOTAN_AGY_TASK_V2:${Buffer.from(task, "utf8").toString("base64url")}`;
@@ -397,11 +414,10 @@ test("a latched google-ai-ultra pane delegates builders to agy and keeps reviews
     assert.deepEqual(await routed(pi, { agent: "mid-engineer", task: "fix ✓" }, "anthropic"), { agent: "lotan-agy-mid-engineer", task: envelope("fix ✓") });
     assert.equal((await routed(pi, { agent: "review-senior-engineer", task: "r" }, "anthropic")).agent, "shachar-review-anthropic-review-senior-engineer");
 
-    // A blocking single call becomes a one-task parallel workflow pi-subagents awaits.
+    // A blocking single call becomes a one-task `tasks` call pi-subagents awaits.
     assert.deepEqual(await routed(pi, { agent: "mid-engineer", task: "fix", async: false }, "anthropic"), {
       async: false,
-      workflow: "parallel",
-      args: { tasks: [{ agent: "lotan-agy-mid-engineer", task: envelope("fix") }] },
+      tasks: [{ agent: "lotan-agy-mid-engineer", task: envelope("fix") }],
     });
 
     // Non-delegable targets and external-cli-incompatible calls stay on Pi/Claude.
@@ -457,5 +473,238 @@ test("an anthropic pane under an active latch keeps builders on Claude and revie
     assert.equal((await routed(pi, { agent: "sdet", task: "r" }, "anthropic")).agent, "shachar-review-google-ai-ultra-sdet");
   } finally {
     rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+/** A latched google-ai-ultra pane: journal file plus deps that route its builders to agy. */
+function latchedGeminiPane(home: string, env: Record<string, string> = {}) {
+  const journal = writeJournal([{ event: "run.spawned", data: { provider: "google-ai-ultra", agy_fallback: true, spawn: "s1" } }]);
+  const deps = {
+    env: { LOTAN_JOURNAL: journal, LOTAN_SPAWN: "s1", ...env },
+    home: () => home,
+    read: async () => makeSnapshot({ anthropic: 30, "google-ai-ultra": 10 }),
+    readFallback: async () => UNLATCHED,
+    now: () => NOW,
+  };
+  return { journal, deps, cleanup: () => rmSync(dirname(journal), { recursive: true, force: true }) };
+}
+
+test("a consumer worktree without .lotan delegates every canonical builder via user-scope launch.mjs and Gemini agents", async () => {
+  const ws = makeWorkspace({ settings: false, personas: [] });
+  const home = mkdtempSync(join(tmpdir(), "lotan-routing-home-"));
+  const pane = latchedGeminiPane(home);
+  try {
+    const launch = put(launchUnder(home));
+    const plugin = join(home, ".gemini", "config", "plugins", "lotan", "agents");
+    for (const p of ["ux-designer", "architecture-documenter", "build-orchestrator", "lotan-research"]) put(join(plugin, `agy-${p}.md`));
+    put(join(home, ".gemini", "config", "agents", "agy-video-producer.md"));
+
+    const pi = makePi();
+    registerReviewerRouting(pi.api, pane.deps);
+    await pi.emit("session_start", {}, { cwd: ws, sessionManager: { getSessionId: () => "s1" } });
+
+    assert.deepEqual(agyNames(pi), ["lotan-agy-architecture-documenter", "lotan-agy-ux-designer", "lotan-agy-video-producer"]);
+    assert.equal((pi.registered.get("lotan-agy-ux-designer")!.definition.runner as { args: string[] }).args[0], launch);
+    for (const p of ["ux-designer", "architecture-documenter", "video-producer"]) {
+      assert.deepEqual(await routed(pi, { agent: p, task: "design" }, "anthropic"), { agent: `lotan-agy-${p}`, task: envelope("design") });
+    }
+  } finally {
+    pane.cleanup();
+    rmSync(ws, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("agy agents register only when agy can load them from the workspace, failing closed to Pi/Claude", async () => {
+  const ws = makeWorkspace({ settings: false, personas: [] });
+  const outside = mkdtempSync(join(tmpdir(), "lotan-routing-outside-"));
+  const home = mkdtempSync(join(tmpdir(), "lotan-routing-home-"));
+  try {
+    put(launchUnder(ws));
+    // Unlisted directory: agy never reads it.
+    put(join(ws, ".agents", "unlisted", "agy-senior-engineer.md"));
+    // A listed directory symlinked outside the workspace, and a listed in-workspace file symlinked outside.
+    put(join(outside, "agy-agents", "agy-mid-engineer.md"));
+    symlinkSync(join(outside, "agy-agents"), join(ws, ".lotan-agy-link"));
+    mkdirSync(join(ws, ".agents", "agy-agents"), { recursive: true });
+    symlinkSync(put(join(outside, "agy-sdet.md")), join(ws, ".agents", "agy-agents", "agy-sdet.md"));
+    put(join(ws, ".agents", "agy-agents", "agy-junior-engineer.md"));
+    put(
+      join(ws, ".agents", "agents.json"),
+      JSON.stringify({ entries: [{ path: ".lotan-agy-link" }, { path: ".agents/agy-agents" }, { path: outside }, { path: ".agents/missing" }] }),
+    );
+
+    const pane = latchedGeminiPane(home);
+    try {
+      const pi = makePi();
+      registerReviewerRouting(pi.api, pane.deps);
+      await pi.emit("session_start", {}, { cwd: ws });
+      assert.deepEqual(agyNames(pi), ["lotan-agy-junior-engineer"]);
+      for (const p of ["mid-engineer", "senior-engineer"]) {
+        assert.deepEqual(await routed(pi, { agent: p, task: "fix" }, "anthropic"), { agent: p, task: "fix" });
+      }
+      assert.equal((await routed(pi, { agent: "junior-engineer", task: "fix" }, "anthropic")).agent, "lotan-agy-junior-engineer");
+
+      // Without any launch.mjs nothing registers, even with loadable agy agents.
+      rmSync(join(ws, ".lotan"), { recursive: true, force: true });
+      const bare = makePi();
+      registerReviewerRouting(bare.api, pane.deps);
+      await bare.emit("session_start", {}, { cwd: ws });
+      assert.deepEqual(agyNames(bare), []);
+      assert.deepEqual(await routed(bare, { agent: "junior-engineer", task: "fix" }, "anthropic"), { agent: "junior-engineer", task: "fix" });
+    } finally {
+      pane.cleanup();
+    }
+  } finally {
+    for (const d of [ws, outside, home]) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("add-mode overlay personas join the delegable sets by role and the repo overlay is ignored under LOTAN_STEALTH=1", async () => {
+  const home = mkdtempSync(join(tmpdir(), "lotan-routing-home-"));
+  put(
+    join(home, ".lotan", "overlay", "overlay.toml"),
+    '# user overlay\n[personas.global-writer]\ndescription = "x"\nrole = "author"\ntier = "balanced"\n',
+  );
+  const settings = (personas: string[]) =>
+    JSON.stringify({ subagents: { reviewerBindings: Object.fromEntries(personas.map((p) => [p, { anthropic: { model: MODELS.anthropic } }])) } });
+  const makeOverlayWorkspace = () => {
+    const ws = makeWorkspace({ settings: false, personas: [...REVIEW_PERSONAS, "security-reviewer", "tuned-reviewer"] });
+    put(join(ws, ".pi", "settings.json"), settings(["sdet", "security-reviewer", "tuned-reviewer"]));
+    put(
+      join(ws, ".agents", "overlay", "overlay.toml"),
+      [
+        "[personas.infra-devops-engineer]",
+        'description = "Infra"',
+        'role = "author" # builds infra',
+        'owns = [',
+        '  "deploy/",',
+        '  "[weird]/",',
+        ']',
+        "",
+        "[personas.security-reviewer]",
+        'mode = "add"',
+        "role = 'review'",
+        "",
+        "[personas.tuned-reviewer]",
+        'mode = "append"',
+        'role = "review"',
+        "",
+        "[personas.build-orchestrator]",
+        'role = "author"',
+      ].join("\n"),
+    );
+    addDelegationAssets(ws, ["infra-devops-engineer", "security-reviewer", "tuned-reviewer", "global-writer", "build-orchestrator"]);
+    return ws;
+  };
+  const normal = makeOverlayWorkspace();
+  const stealth = makeOverlayWorkspace();
+  try {
+    // Latched anthropic pane: builders stay on Claude, reviews go to agy.
+    const pi = makePi();
+    registerReviewerRouting(pi.api, {
+      env: {},
+      home: () => home,
+      read: async () => makeSnapshot({ anthropic: 30, "google-ai-ultra": 10 }),
+      readFallback: async () => LATCHED,
+      now: () => NOW,
+    });
+    await pi.emit("session_start", {}, { cwd: normal });
+    assert.deepEqual(agyNames(pi), ["lotan-agy-global-writer", "lotan-agy-infra-devops-engineer", "lotan-agy-security-reviewer"]);
+    assert.ok(pi.registered.has("shachar-review-anthropic-security-reviewer"));
+    assert.ok(!pi.registered.has("shachar-review-anthropic-tuned-reviewer"));
+    // An overlay author takes the build branch (stays on Claude); an overlay reviewer the review branch.
+    assert.deepEqual(await routed(pi, { agent: "infra-devops-engineer", task: "fix" }, "anthropic"), { agent: "infra-devops-engineer", task: "fix" });
+    assert.deepEqual(await routed(pi, { agent: "security-reviewer", task: "r" }, "anthropic"), { agent: "lotan-agy-security-reviewer", task: envelope("r") });
+
+    const hidden = makePi();
+    registerReviewerRouting(hidden.api, { env: { LOTAN_STEALTH: "1" }, home: () => home, readFallback: async () => LATCHED });
+    await hidden.emit("session_start", {}, { cwd: stealth });
+    assert.deepEqual(agyNames(hidden), ["lotan-agy-global-writer"]);
+    assert.ok(!hidden.registered.has("shachar-review-anthropic-security-reviewer"));
+  } finally {
+    for (const d of [normal, stealth, home]) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("reviewer bindings and persona agents fall back from the workspace to the stealth rendered root to user-scope Pi", async () => {
+  const bindings = (model: string) => JSON.stringify({ subagents: { reviewerBindings: { sdet: { "openai-codex": { model } } } } });
+  const agent = "---\ndescription: \"sdet\"\n---\n\nBe an sdet.\n";
+  const home = mkdtempSync(join(tmpdir(), "lotan-routing-home-"));
+  const rendered = mkdtempSync(join(tmpdir(), "lotan-routing-rendered-"));
+  const piDir = mkdtempSync(join(tmpdir(), "lotan-routing-pi-"));
+  const bare = makeWorkspace({ settings: false, personas: [] });
+  const repo = makeWorkspace({ settings: false, personas: ["sdet"] });
+  try {
+    put(join(rendered, ".pi", "settings.json"), bindings("openai-codex/rendered"));
+    put(join(rendered, ".agents", "agents", "sdet.md"), agent);
+    for (const dir of [piDir, join(home, ".pi", "agent")]) {
+      put(join(dir, "settings.json"), bindings(`openai-codex/user:${dir}`));
+      put(join(dir, "agents", "lotan", "sdet.md"), agent);
+    }
+    put(join(repo, ".pi", "settings.json"), bindings("openai-codex/workspace"));
+
+    const modelFor = async (cwd: string, env: Record<string, string>) => {
+      const pi = makePi();
+      registerReviewerRouting(pi.api, { env, home: () => home, readFallback: async () => UNLATCHED });
+      await pi.emit("session_start", {}, { cwd });
+      return pi.registered.get("shachar-review-openai-codex-sdet")?.definition.model;
+    };
+    assert.equal(await modelFor(repo, { LOTAN_RENDERED_ROOT: rendered, PI_CODING_AGENT_DIR: piDir }), "openai-codex/workspace");
+    assert.equal(await modelFor(bare, { LOTAN_RENDERED_ROOT: rendered, PI_CODING_AGENT_DIR: piDir }), "openai-codex/rendered");
+    assert.equal(await modelFor(bare, { PI_CODING_AGENT_DIR: piDir }), `openai-codex/user:${piDir}`);
+    // A relative PI_CODING_AGENT_DIR is ignored in favour of ~/.pi/agent.
+    assert.equal(await modelFor(bare, { PI_CODING_AGENT_DIR: "relative" }), `openai-codex/user:${join(home, ".pi", "agent")}`);
+  } finally {
+    for (const d of [home, rendered, piDir, bare, repo]) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+/** Runs the shipped launch.mjs with fake `lotan` and `agy` executables on PATH. */
+function runLaunch(resolveOutput: string, resolveStatus = 0) {
+  const bin = mkdtempSync(join(tmpdir(), "lotan-launch-bin-"));
+  try {
+    put(join(bin, "lotan"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${bin}/lotan.args"\nprintf '%s' '${resolveOutput}'\nexit ${resolveStatus}\n`);
+    put(join(bin, "agy"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${bin}/agy.args"\nprintf '%s' "$LOTAN_PI_AGY_PERSONA" > "${bin}/agy.persona"\necho '{"ok":true}'\n`);
+    for (const f of ["lotan", "agy"]) chmodSync(join(bin, f), 0o755);
+    const launch = new URL("../../../scripts/antigravity_delegate/launch.mjs", import.meta.url).pathname;
+    const res = spawnSync(process.execPath, [launch, "ux-designer", "sess-1", ""], {
+      input: `Persona preamble\n\n<Task>\n${envelope("design the page")}\n`,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const read = (f: string) => {
+      try {
+        return readFileSync(join(bin, f), "utf8");
+      } catch {
+        return undefined;
+      }
+    };
+    return { status: res.status, stdout: res.stdout, lotanArgs: read("lotan.args"), agyArgs: read("agy.args"), agyPersona: read("agy.persona") };
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+test("launch.mjs resolves the agy binding with lotan tiers resolve and refuses an empty model or effort", () => {
+  const ok = runLaunch(JSON.stringify({ schema: "lotan.tiers.resolve/v1", persona: "ux-designer", target: "agy", model: "gemini-4-neon-medium", effort: "medium" }));
+  assert.equal(ok.status, 0);
+  assert.equal(ok.stdout.trim(), '{"ok":true}');
+  assert.equal(ok.lotanArgs, "tiers\nresolve\n--agy\nux-designer\n--json\n");
+  assert.equal(
+    ok.agyArgs,
+    ["--agent", "agy-ux-designer", "--model", "gemini-4-neon-medium", "--effort", "medium", "-p", "design the page", "--output-format", "json", ""].join("\n"),
+  );
+  assert.equal(ok.agyPersona, "ux-designer");
+
+  for (const [out, status] of [
+    [JSON.stringify({ model: "gemini-4-neon-medium", effort: " " }), 0],
+    [JSON.stringify({ model: "", effort: "medium" }), 0],
+    ["not json", 0],
+    [JSON.stringify({ model: "m", effort: "e" }), 1],
+  ] as const) {
+    const bad = runLaunch(out, status);
+    assert.notEqual(bad.status, 0, out);
+    assert.equal(bad.agyArgs, undefined, out);
   }
 });

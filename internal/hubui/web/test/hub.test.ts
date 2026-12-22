@@ -5,8 +5,11 @@ import {
   exhaustedRunTarget,
   hubReducer,
   initialHubState,
+  isEscalationNeedsDecision,
+  isEscalationTriaging,
   repoLabel,
   scopedClients,
+  supervisorAttentionCount,
   useHubStream,
 } from "../src/hub";
 import { client, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
@@ -129,6 +132,42 @@ describe("activeQuestions", () => {
 
   it("returns nothing, not other repos' questions, when managed repos match no live client", () => {
     expect(texts(["tehomio/gone"])).toEqual([]);
+  });
+});
+
+describe("supervisorAttentionCount", () => {
+  const clients = [client({ clientId: "c1" }), client({ clientId: "c2", status: "CLIENT_STATUS_STALE" })];
+  const states = { c1: repoState(), c2: repoState() };
+
+  it("sums live questions, open escalations and pending approvals, never parked escalations", () => {
+    const supervisors = [
+      supervisor({ supervisorId: "a", openEscalations: 2, parkedEscalations: 5, pendingApprovals: 1 }),
+      supervisor({ supervisorId: "b", openEscalations: 0, parkedEscalations: 3, pendingApprovals: 3 }),
+    ];
+    // 1 question on the live client + 2 open escalations + 4 approvals.
+    expect(supervisorAttentionCount({ clients, states, supervisors })).toBe(7);
+  });
+
+  it("is zero when only parked escalations remain, and tolerates absent counts", () => {
+    const supervisors = [supervisor({ parkedEscalations: 4 }), supervisor({ supervisorId: "old" })];
+    expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(0);
+  });
+
+  it("never counts triaging escalations", () => {
+    const supervisors = [supervisor({ openEscalations: 1, triagingEscalations: 6 })];
+    expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(1);
+  });
+});
+
+describe("escalation dispositions", () => {
+  it("needs a decision unless parked or triaging, failing open on empty, absent or unknown dispositions", () => {
+    const needs = (disposition?: string) =>
+      isEscalationNeedsDecision(escalation({ disposition: disposition as "needs_decision" | undefined }));
+    expect([undefined, "", "needs_decision", "future-state"].map(needs)).toEqual([true, true, true, true]);
+    expect(needs("parked")).toBe(false);
+    expect(needs("triaging")).toBe(false);
+    expect(isEscalationTriaging(escalation({ disposition: "triaging" }))).toBe(true);
+    expect(isEscalationTriaging(escalation({ disposition: "parked" }))).toBe(false);
   });
 });
 

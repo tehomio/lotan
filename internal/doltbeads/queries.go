@@ -62,6 +62,9 @@ WHERE is_blocked <> (status <> 'closed' AND id IN (SELECT issue_id FROM blocked_
 WHERE status <> 'closed' AND (ephemeral = 0 OR ephemeral IS NULL)
 ORDER BY priority, created_at, id`
 
+	sqlCommentRows = `SELECT id, issue_id, author, text, created_at FROM comments
+WHERE issue_id = ? ORDER BY created_at, id`
+
 	sqlChildIDs = `SELECT i.id FROM issues i
 JOIN dependencies d ON d.issue_id = i.id AND d.type = 'parent-child' AND d.depends_on_issue_id = ?
 WHERE i.status <> 'closed'
@@ -95,7 +98,10 @@ WHERE id = ? AND status = 'open'`
 	sqlRelease = `UPDATE issues SET status = 'open', assignee = '', updated_at = ?
 WHERE id = ? AND status IN ('open', 'in_progress')`
 
-	sqlBlock = `UPDATE issues SET status = 'blocked', updated_at = ? WHERE id = ?`
+	sqlReopen = `UPDATE issues SET status = 'open', assignee = '', updated_at = ?
+WHERE id = ? AND status IN ('open', 'in_progress', 'blocked')`
+
+	sqlBlock = `UPDATE issues SET status = 'blocked', assignee = '', updated_at = ? WHERE id = ?`
 
 	sqlClose = `UPDATE issues SET status = 'closed', closed_at = ?, close_reason = ?, updated_at = ?
 WHERE id = ? AND status <> 'closed'`
@@ -138,6 +144,60 @@ WHERE i.status = 'closed' AND i.closed_at >= ? AND l.label IN (` + placeholders(
 func placeholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
+
+// listArgs is the normalized form of a ListFilter: statuses is nil for "all
+// statuses" and the default otherwise, and limit is already clamped.
+type listArgs struct {
+	statuses  []string
+	label     string
+	issueType string
+	parent    string
+	query     string
+	limit     int
+}
+
+// sqlListIDs builds the List id query. Ephemeral wisps are always excluded;
+// every other filter is an optional clause, bound as an argument.
+func sqlListIDs(a listArgs) (string, []any) {
+	var (
+		where []string
+		args  []any
+	)
+	where = append(where, "(i.ephemeral = 0 OR i.ephemeral IS NULL)")
+	if len(a.statuses) > 0 {
+		where = append(where, "i.status IN ("+placeholders(len(a.statuses))+")")
+		for _, s := range a.statuses {
+			args = append(args, s)
+		}
+	} else if a.statuses == nil {
+		where = append(where, "i.status <> 'closed'")
+	}
+	if a.label != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label = ?)")
+		args = append(args, a.label)
+	}
+	if a.issueType != "" {
+		where = append(where, "i.issue_type = ?")
+		args = append(args, a.issueType)
+	}
+	if a.parent != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM dependencies d WHERE d.issue_id = i.id AND d.type = 'parent-child' AND d.depends_on_issue_id = ?)")
+		args = append(args, a.parent)
+	}
+	if a.query != "" {
+		pattern := "%" + likeEscaper.Replace(strings.ToLower(a.query)) + "%"
+		where = append(where, `(LOWER(i.id) LIKE ? OR LOWER(i.title) LIKE ? OR EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND LOWER(l.label) LIKE ?))`)
+		args = append(args, pattern, pattern, pattern)
+	}
+	args = append(args, a.limit)
+	return `SELECT i.id FROM issues i
+WHERE ` + strings.Join(where, "\n  AND ") + `
+ORDER BY i.priority, i.created_at, i.id
+LIMIT ?`, args
+}
+
+// likeEscaper escapes LIKE wildcards and the escape character itself.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // shape picks which of beads.Dependency's two field sets a record carries:
 // the `bd show` shape {id, dependency_type, status} or the `bd list` shape

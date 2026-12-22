@@ -478,6 +478,7 @@ interval_seconds = 3600
 
 func TestITSup04HubBridgeAttachAndShutdown(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-04",
 		Boundary: "supervisor",
@@ -1292,4 +1293,236 @@ max_open_defects_per_repo = 3
 	if !cleared.Cleared || status.Held {
 		t.Errorf("clear-hold %+v then status held=%v, want the hold removed", cleared, status.Held)
 	}
+}
+
+// ---- IT-SUP-14 --------------------------------------------------------------
+
+// escalationsOf is the escalations of st that match keep.
+func escalationsOf(st supervisorrun.RuntimeState, keep func(supervisorrun.EscalationRecord) bool) []supervisorrun.EscalationRecord {
+	var out []supervisorrun.EscalationRecord
+	for _, e := range st.Escalations {
+		if keep(e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// hubSupervisorCounts is the open and triaging escalation counts the Hub
+// projects for supervisor id.
+func hubSupervisorCounts(t testing.TB, s *Server, id string) (open, triaging int, found bool) {
+	t.Helper()
+	var list struct {
+		Supervisors []struct {
+			SupervisorID        string `json:"supervisorId"`
+			OpenEscalations     int    `json:"openEscalations"`
+			TriagingEscalations int    `json:"triagingEscalations"`
+		} `json:"supervisors"`
+	}
+	hubGetJSON(t, s, "/api/v1/supervisors", &list)
+	for _, sup := range list.Supervisors {
+		if sup.SupervisorID == id {
+			return sup.OpenEscalations, sup.TriagingEscalations, true
+		}
+	}
+	return 0, 0, false
+}
+
+// TestITSup14ThinTriageLifecycleAndMCP: a committed .agents/lotan.toml that
+// sets a supervisor triage timeout or an MCP server stops `supervisor run`
+// with exit 2. A thin (headless) `lotan supervisor run` connected to a
+// lotan-server whose UnblockFlow reports two wedged epics opens both
+// escalations "triaging": the Hub counts them as triaging, never as open.
+// `supervisor triage extend` extends one exactly once, `escalation update
+// --escalate` promotes the other to needs_decision, and a worker's `lotan
+// ask` pushed by the Hub is triaged by the LLM (the agy shim), which escalates
+// it into a needs_decision "reply" escalation without any prompt pane. The
+// configured stdio MCP server reaches ACP session/new with its env_from value
+// resolved, and when the harness crashes printing that value the supervisor
+// logs its stderr redacted and fails the remaining triaging escalation open.
+func TestITSup14ThinTriageLifecycleAndMCP(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:        "IT-SUP-14",
+		Boundary:  "supervisor",
+		Invariant: "wiring:supervisor-llm-unblocker-judge-runtime",
+	})
+	w := newSupWorld(t, ctx, nil, nil)
+	UpdateShimState(w.Env, "agy", func(st *AgyState) { st.EscalateTriage = bins.Lotan })
+
+	// ---- committed-layer refusal ----
+	committed := filepath.Join(w.Repo, ".agents", "lotan.toml")
+	for key, body := range map[string]string{
+		"triage_timeout_seconds": "[supervisor.runtime]\ntriage_timeout_seconds = 30\n",
+		"mcp_servers":            "[[supervisor.runtime.mcp_servers]]\nname = \"grafana\"\ntype = \"stdio\"\ncommand = \"mcp-grafana\"\n",
+	} {
+		writeFile(t, committed, body, 0o644)
+		if res := w.lotan(w.Repo, "supervisor", "run", "--id", "sup-refused"); res.Code != 2 || !strings.Contains(res.Stderr, key) {
+			t.Errorf("supervisor run with a committed %s: exit %d, stderr %q; want exit 2 naming it", key, res.Code, res.Stderr)
+		}
+	}
+	if err := os.Remove(committed); err != nil {
+		t.Fatal(err)
+	}
+
+	// ---- the hub and its UnblockFlow ----
+	const epicA, epicB = "app-wa", "app-wb"
+	dolt := StartDolt(t,
+		DoltIssue{ID: epicA, Title: "Ship the gadget", IssueType: "epic"},
+		DoltIssue{ID: epicA + ".1", Title: "Rack the gadget", Parent: epicA, Status: "blocked", Labels: []string{"needs-human"}},
+		DoltIssue{ID: epicB, Title: "Ship the widget", IssueType: "epic"},
+		DoltIssue{ID: epicB + ".1", Title: "Rack the widget", Parent: epicB, Status: "blocked", Labels: []string{"needs-human"}},
+	)
+	repos := hubReposConfig(w.Env, dolt)
+	first := w.StartServer("--repos-config", repos)
+	waitHubRepo(t, first)
+	for _, epic := range []string{epicA, epicB} {
+		if code, body := hubCall(t, first, http.MethodPost, hubRepoPath+"/drains", first.Token, map[string]string{"beadId": epic}); code != http.StatusCreated {
+			t.Fatalf("POST drains %s = %d %s, want 201", epic, code, body)
+		}
+	}
+	first.Stop()
+	supCfg := filepath.Join(w.Root, "supervisor.toml")
+	writeFile(t, supCfg, "[flows.unblock]\nenabled = true\n", 0o600)
+	s := w.StartServer("--repos-config", repos, "--supervisor-config", supCfg)
+
+	// ---- the thin supervisor ----
+	const mcpSecret = "itest-grafana-secret-value-42"
+	w.Setenv("HOST_GRAFANA_TOKEN", mcpSecret)
+	w.userConfig(`[server]
+enabled = true
+address = "` + s.Addr + `"
+token_file = "` + s.TokenFile + `"
+admin_token_file = "` + s.TokenFile + `"
+
+[supervisor.runtime]
+triage_timeout_seconds = 3600
+question_triage_timeout_seconds = 3600
+
+[[supervisor.runtime.mcp_servers]]
+name = "grafana"
+type = "stdio"
+command = "mcp-grafana"
+args = ["--read-only"]
+env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
+`)
+	const id = "sup-thin"
+	p := w.startSupervisor(id, w.Repo)
+
+	wedged := func(e supervisorrun.EscalationRecord) bool { return e.Kind == "epic-wedged" }
+	st := w.waitState(supStepTimeout, "both epic-wedged wakes to open triaging escalations, delivered", func(s supervisorrun.RuntimeState) bool {
+		es := escalationsOf(s, wedged)
+		return len(es) == 2 && !slices.ContainsFunc(es, func(e supervisorrun.EscalationRecord) bool {
+			return !e.IsTriaging() || e.TriageDeliveredAt.IsZero()
+		})
+	})
+	es := escalationsOf(st, wedged)
+	slices.SortFunc(es, func(a, b supervisorrun.EscalationRecord) int { return strings.Compare(a.Target, b.Target) })
+	if es[0].Target != epicA || es[1].Target != epicB {
+		t.Fatalf("triaging escalations target %s and %s, want %s and %s", es[0].Target, es[1].Target, epicA, epicB)
+	}
+	extendID, escalateID := es[0].ID, es[1].ID
+	WaitFor(t, supStepTimeout, "the hub to count 2 triaging and 0 open escalations", func() bool {
+		open, triaging, ok := hubSupervisorCounts(t, s, id)
+		return ok && open == 0 && triaging == 2
+	})
+	res := w.lotan(w.Repo, "supervisor", "escalation", "list", "--disposition", "triaging", "--json")
+	if res.Code != 0 || !strings.Contains(res.Stdout, extendID) || !strings.Contains(res.Stdout, escalateID) {
+		t.Errorf("escalation list --disposition triaging: exit %d\n%s%s\nwant both triaging escalations", res.Code, res.Stdout, res.Stderr)
+	}
+
+	// The configured MCP server reached session/new, its env_from resolved.
+	var agy AgyState
+	w.ReadShimState("agy", &agy)
+	i := slices.IndexFunc(agy.Commands, func(c AgyCommand) bool { return c.Method == "session/new" })
+	if i < 0 {
+		t.Fatal("the agy shim saw no session/new")
+	}
+	var servers []struct {
+		Name    string   `json:"name"`
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+		Env     []struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		} `json:"env"`
+	}
+	if err := json.Unmarshal(agy.Commands[i].MCPServers, &servers); err != nil || len(servers) != 1 || servers[0].Name != "grafana" ||
+		servers[0].Command != "mcp-grafana" || !slices.Equal(servers[0].Args, []string{"--read-only"}) || len(servers[0].Env) != 1 ||
+		servers[0].Env[0].Name != "GRAFANA_TOKEN" || servers[0].Env[0].Value != mcpSecret {
+		t.Fatalf("session/new mcpServers = %s (%v); want the grafana stdio server with GRAFANA_TOKEN resolved from the host", agy.Commands[i].MCPServers, err)
+	}
+
+	// ---- triage extend: once, then refused ----
+	res = w.lotan(w.Repo, "supervisor", "triage", "extend", "--json", extendID)
+	var ext struct {
+		Schema     string    `json:"schema"`
+		Target     string    `json:"target"`
+		DeadlineAt time.Time `json:"deadline_at"`
+		Extended   bool      `json:"triage_extended"`
+	}
+	if res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &ext) != nil || ext.Schema != "lotan.supervisor.triage/v1" ||
+		ext.Target != "escalation" || !ext.Extended || !ext.DeadlineAt.After(es[0].TriageDeadlineAt) {
+		t.Fatalf("triage extend %s: exit %d\n%s%s\nwant the escalation's deadline moved past %s", extendID, res.Code, res.Stdout, res.Stderr, es[0].TriageDeadlineAt)
+	}
+	if res := w.lotan(w.Repo, "supervisor", "triage", "extend", extendID); res.Code != 1 {
+		t.Errorf("a second triage extend %s: exit %d\n%s%s\nwant exit 1", extendID, res.Code, res.Stdout, res.Stderr)
+	}
+	for _, e := range w.state().Escalations {
+		if e.ID == extendID && (!e.TriageExtended || !e.TriageDeadlineAt.Equal(ext.DeadlineAt)) {
+			t.Errorf("after the refused second extend %s holds deadline %s extended %v, want %s extended", extendID, e.TriageDeadlineAt, e.TriageExtended, ext.DeadlineAt)
+		}
+	}
+
+	// ---- escalation update --escalate promotes a genuine human gate ----
+	if res := w.lotan(w.Repo, "supervisor", "escalation", "update", "--escalate", "--diagnosis", "the rack needs hands", escalateID); res.Code != 0 {
+		t.Fatalf("escalation update --escalate %s: exit %d\n%s%s", escalateID, res.Code, res.Stdout, res.Stderr)
+	}
+	WaitFor(t, supStepTimeout, "the hub to count 1 open and 1 triaging escalation", func() bool {
+		open, triaging, ok := hubSupervisorCounts(t, s, id)
+		return ok && open == 1 && triaging == 1
+	})
+
+	// ---- a Hub-pushed worker question, triaged headless ----
+	e2 := NewEnv(t)
+	const question = "Was the vault secret for rffmpeg seeded?"
+	startHubConductor(t, e2, s, func(string) {
+		e2.Start("lotan ask", e2.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question, "--timeout", "60")
+		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+			return strings.Contains(e2.Lotan(ctx, "--json", "status").Stdout, "rffmpeg seeded")
+		})
+	})
+	st = w.waitState(supStepTimeout, "the LLM-escalated question to open a needs_decision reply escalation", func(s supervisorrun.RuntimeState) bool {
+		return len(escalationsOf(s, func(e supervisorrun.EscalationRecord) bool { return e.Flow == "question" })) == 1
+	})
+	q := escalationsOf(st, func(e supervisorrun.EscalationRecord) bool { return e.Flow == "question" })[0]
+	if !q.NeedsDecision() || q.SuggestedAction != "reply" || q.Target == "" || q.RunID != hubRun {
+		t.Errorf("question escalation %+v, want needs_decision, action reply, targeting the question of run %s", q, hubRun)
+	}
+	if n := countContaining(w.prompts(), "lotan.supervisor.question/v1"); n != 1 {
+		t.Errorf("%d question triage wakes reached the harness, want 1", n)
+	}
+	if _, err := os.Stat(supervisorrun.PromptFileDir(w.Home)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a headless supervisor created its prompt pane directory (stat: %v)", err)
+	}
+
+	// ---- the harness crashes: stderr redacted, triage fails open ----
+	UpdateShimState(w.Env, "agy", func(st *AgyState) { st.CrashOn = "itest-crash-now" })
+	if code, body := hubRequest(t, s, http.MethodPost, "/api/v1/supervisors/"+id+"/messages", `{"text":"itest-crash-now"}`); code != http.StatusNoContent && code != http.StatusOK {
+		t.Fatalf("POST supervisor message = %d %s", code, body)
+	}
+	w.waitState(supStepTimeout, "the extended triaging escalation to fail open when the harness dies", func(s supervisorrun.RuntimeState) bool {
+		return len(escalationsOf(s, func(e supervisorrun.EscalationRecord) bool { return e.ID == extendID && e.NeedsDecision() })) == 1
+	})
+	WaitFor(t, supStepTimeout, "the supervisor to log the harness exit", func() bool {
+		return strings.Contains(p.Output(), "mcp env GRAFANA_TOKEN=")
+	})
+	if out := p.Output(); strings.Contains(out, mcpSecret) || !strings.Contains(out, "GRAFANA_TOKEN=[REDACTED]") {
+		t.Errorf("supervisor output after the harness crash leaks or misses the redacted MCP env value:\n%s", out)
+	}
+	WaitFor(t, supStepTimeout, "the hub to count every escalation open", func() bool {
+		open, triaging, ok := hubSupervisorCounts(t, s, id)
+		return ok && open == 3 && triaging == 0
+	})
+	p.terminate()
 }

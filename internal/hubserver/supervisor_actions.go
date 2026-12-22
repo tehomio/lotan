@@ -24,7 +24,10 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/selection"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -55,6 +58,7 @@ const (
 	actionBeadCreateDrain  = "bead.create_drain"
 	actionBeadUpdate       = "bead.update"
 	actionBeadClose        = "bead.close"
+	actionBeadUnblock      = "bead.unblock"
 	actionPRMerge          = "pr.merge"
 	actionPRCloseout       = "pr.closeout"
 	actionPRUpdateBranch   = "pr.update_branch"
@@ -63,12 +67,18 @@ const (
 	actionReleaseTrainHold = "release_train.hold"
 	actionDeploy           = "deploy.exec"
 	actionApprovalDecide   = "approval.decide"
+	actionDrainAdd         = "drain.add"
+	actionClearExhausted   = "run.clear_exhausted"
+	actionKillPane         = "pane.kill"
+	actionLeaseAbort       = "lease.abort"
 )
 
 // Approval kinds the action routes create or act on.
 const (
-	approvalKindDeploy       = "deploy"
-	approvalKindReleaseTrain = "release-train"
+	approvalKindDeploy         = "deploy"
+	approvalKindReleaseTrain   = "release-train"
+	approvalKindRenovateMerge  = supervisorflows.RenovateMergeApprovalKind
+	approvalKindReleasePRMerge = supervisorflows.ReleasePRMergeApprovalKind
 )
 
 // BeadWriter is the tracker write surface the bead routes use;
@@ -83,10 +93,24 @@ type BeadWriter interface {
 	SetMetadata(beadID string, metadata json.RawMessage) error
 	Block(beadID, reason string) error
 	Release(beadID, reason string) error
+	// Reopen returns a bead to open from open, in_progress or blocked with
+	// reason noted; a closed bead is left untouched and is an error.
+	Reopen(beadID, reason string) error
 	Close(beadID, reason string) error
 }
 
 var _ BeadWriter = (*doltbeads.Client)(nil)
+
+// BeadReader is the optional tracker read surface of the bead list and show
+// routes and of the fix-bead dedup check; *doltbeads.Client implements it. It
+// is type-asserted on the BeadWriter (or the Trackers client), so a
+// BeadWriter without it keeps working and those routes answer 503.
+type BeadReader interface {
+	List(filter doltbeads.ListFilter) ([]beads.Record, error)
+	Comments(beadID string) ([]doltbeads.Comment, error)
+}
+
+var _ BeadReader = (*doltbeads.Client)(nil)
 
 // BeadWriterFunc opens a hub repository's tracker for writes.
 type BeadWriterFunc func(repo hubstore.Repo) (BeadWriter, error)
@@ -329,6 +353,168 @@ func syncStatesByPR(ctx context.Context, st hubstore.Store, hubRepoID string) (m
 
 func (s *Server) publish(kind ChangeKind, hubRepoID string) { s.reg.PublishHubChange(kind, hubRepoID) }
 
+// ---- governance: budgets, guardrails, fix-bead dedup ----
+
+// BudgetWindow is the rolling window of the supervisor action budgets.
+const BudgetWindow = 24 * time.Hour
+
+// Budgets are the rolling 24h caps on governed supervisor actions
+// (hub_supervisor_budgets), counted per target within a scope: a hub
+// repository, or "client:<id>" for a standalone client. A zero cap refuses
+// the action outright; only an admin's override passes a spent cap.
+type Budgets struct {
+	MaxFixBeadsPer24h       int
+	MaxClearExhaustedPer24h int
+	MaxKillPanePer24h       int
+	MaxLeaseAbortPer24h     int
+}
+
+// DefaultBudgets are the built-in caps: three fix beads per fixed bead (or
+// per repository), one clear-exhausted and one kill-pane per run, and one
+// lease abort per bead.
+func DefaultBudgets() Budgets {
+	return Budgets{MaxFixBeadsPer24h: 3, MaxClearExhaustedPer24h: 1, MaxKillPanePer24h: 1, MaxLeaseAbortPer24h: 1}
+}
+
+// Limit is the cap of a hubstore.BudgetAction*; an unknown action is 0.
+func (b Budgets) Limit(action string) int {
+	switch action {
+	case hubstore.BudgetActionFixBead:
+		return b.MaxFixBeadsPer24h
+	case hubstore.BudgetActionClearExhausted:
+		return b.MaxClearExhaustedPer24h
+	case hubstore.BudgetActionKillPane:
+		return b.MaxKillPanePer24h
+	case hubstore.BudgetActionLeaseAbort:
+		return b.MaxLeaseAbortPer24h
+	}
+	return 0
+}
+
+// BudgetScope is the hub_supervisor_budgets scope of an action on a client:
+// the hub repository it is dispatched for (hubRepoID, which the row also
+// references), or "client:<clientID>" with no repository for a standalone
+// client.
+func BudgetScope(hubRepoID, clientID string) (scopeKey, repoID string) {
+	if hubRepoID != "" {
+		return hubRepoID, hubRepoID
+	}
+	return "client:" + clientID, ""
+}
+
+func (s *Server) budgets() Budgets {
+	if s.opts.Budgets != nil {
+		return *s.opts.Budgets
+	}
+	return DefaultBudgets()
+}
+
+// enforceBudget refuses an override from a non-admin (403) and, without an
+// override, an action whose rolling 24h budget for target is spent (409
+// budget-exceeded); both are audited as denied. It reports whether the action
+// may proceed, having written the response when it may not.
+func (s *Server) enforceBudget(w http.ResponseWriter, r *http.Request, st hubstore.Store, ev AuditEvent, scope, action, target string, override bool) bool {
+	if override && !isAdmin(r) {
+		s.deny(w, r, ev, http.StatusForbidden, "forbidden", "only an admin may override the supervisor action budget")
+		return false
+	}
+	if override {
+		return true
+	}
+	limit := s.budgets().Limit(action)
+	used, err := st.CountSupervisorBudgetSince(r.Context(), scope, action, target, s.auth.now().Add(-BudgetWindow))
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", "read the supervisor budget: "+err.Error())
+		return false
+	}
+	if used < limit {
+		return true
+	}
+	msg := fmt.Sprintf("the %s budget for %s is spent (%d of %d in the last 24h); an admin may override", action, target, used, limit)
+	detail := map[string]any{"budgetAction": action, "budgetTarget": target, "used": used, "limit": limit}
+	if prev, ok := ev.Detail.(map[string]any); ok {
+		for k, v := range prev {
+			if _, exists := detail[k]; !exists {
+				detail[k] = v
+			}
+		}
+	}
+	ev.Detail, ev.Outcome, ev.Reason = detail, AuditDenied, msg
+	s.auditBestEffort(r, ev)
+	writeJSON(w, http.StatusConflict, budgetExceededResponse{
+		Error: "budget-exceeded", Message: msg, Action: action, Target: target, Used: used, Limit: limit,
+		WindowHours: int(BudgetWindow / time.Hour),
+	})
+	return false
+}
+
+type budgetExceededResponse struct {
+	Error       string `json:"error"`
+	Message     string `json:"message"`
+	Action      string `json:"action"`
+	Target      string `json:"target"`
+	Used        int    `json:"used"`
+	Limit       int    `json:"limit"`
+	WindowHours int    `json:"windowHours"`
+}
+
+// recordBudget spends one unit of a budget for the request's principal. The
+// action already happened, so a failed write is logged, not reported.
+func (s *Server) recordBudget(r *http.Request, st hubstore.Store, e hubstore.BudgetEntry) {
+	p, _ := PrincipalFrom(r.Context())
+	e.ActorRole, e.ActorName, e.CreatedAt = p.Role, actor(r), s.auth.now()
+	if _, err := st.RecordSupervisorBudget(r.Context(), e); err != nil {
+		s.log.Warn("supervisor budget entry not recorded", "action", e.Action, "target", e.TargetKey, "err", err)
+	}
+}
+
+// guardedLabels refuse drain admission whatever the configured guardrails.
+var guardedLabels = []string{"needs-spec", "needs-human"}
+
+// guardrailViolation names why a bead carrying labels may not be drained for
+// unattended work in repo (needs-spec, needs-human, or a server or repository
+// never_unattended token, matched through selection.LabelTokens), or "".
+func (s *Server) guardrailViolation(repo hubstore.Repo, labels []string) string {
+	for _, g := range guardedLabels {
+		if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), g) }) {
+			return "carries " + g
+		}
+	}
+	never := slices.Clone(s.opts.Guardrails.NeverUnattended)
+	if s.opts.GuardrailsForRepo != nil {
+		never = append(never, s.opts.GuardrailsForRepo(repo).NeverUnattended...)
+	}
+	for _, tok := range never {
+		tok = strings.ToLower(strings.TrimSpace(tok))
+		if tok == "" {
+			continue
+		}
+		for _, l := range labels {
+			if _, hit := selection.LabelTokens(l)[tok]; hit {
+				return fmt.Sprintf("matches the never_unattended guardrail %q", tok)
+			}
+		}
+	}
+	return ""
+}
+
+// beadReader returns repo's optional tracker read surface, or nil.
+func (s *Server) beadReader(repo hubstore.Repo) BeadReader {
+	if bw, err := s.beadWriter(repo); err == nil {
+		if br, ok := bw.(BeadReader); ok {
+			return br
+		}
+	}
+	if s.opts.Trackers != nil {
+		if tr, err := s.opts.Trackers(repo); err == nil {
+			if br, ok := tr.(BeadReader); ok {
+				return br
+			}
+		}
+	}
+	return nil
+}
+
 // ---- views ----
 
 func orEmpty(v []string) []string {
@@ -529,6 +715,15 @@ type beadCreateRequest struct {
 	// wakes the dispatcher.
 	Drain     bool   `json:"drain"`
 	DrainNote string `json:"drainNote"`
+	// DedupKey stamps the label dedup:<key>; an unfinished bead already
+	// carrying it (or a live fix-bead budget entry naming it) refuses the
+	// create 409 duplicate-fix-bead.
+	DedupKey string `json:"dedupKey"`
+	// FixesBead names the bead this one fixes; with DedupKey it spends the
+	// fix_bead budget of that bead (or of the repository).
+	FixesBead string `json:"fixesBead"`
+	// Override lets an admin pass a spent fix_bead budget.
+	Override bool `json:"override"`
 }
 
 type beadCreateResponse struct {
@@ -545,10 +740,53 @@ func nextDrainRank(existing []hubstore.Drain) int {
 	return rank
 }
 
+// dedupLabelPrefix marks a fix bead's dedup key.
+const dedupLabelPrefix = "dedup:"
+
+// maxDedupKeyBytes bounds a dedupKey.
+const maxDedupKeyBytes = 200
+
+// duplicateFixBead returns the unfinished bead already filed under
+// dedupKey in repo: one carrying the dedup:<key> label, else the linked bead
+// of a live fix_bead budget entry that is not closed.
+func (s *Server) duplicateFixBead(r *http.Request, st hubstore.Store, repo hubstore.Repo, bw BeadWriter, dedupKey string) (string, error) {
+	if br := s.beadReader(repo); br != nil {
+		open, err := br.List(doltbeads.ListFilter{Label: dedupLabelPrefix + dedupKey, Limit: 1})
+		if err != nil {
+			return "", err
+		}
+		if len(open) > 0 {
+			return open[0].ID, nil
+		}
+	}
+	e, err := st.FindActiveBudgetByDedup(r.Context(), repo.HubRepoID, dedupKey, s.auth.now().Add(-BudgetWindow))
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		return "", nil
+	case err != nil:
+		return "", err
+	case e.LinkedBeadID == "":
+		return "", nil
+	}
+	rec, err := bw.Show(e.LinkedBeadID)
+	switch {
+	case errors.Is(err, beads.ErrNotFound):
+		return "", nil
+	case err != nil:
+		return "", err
+	case strings.EqualFold(rec.Status, "closed"):
+		return "", nil
+	}
+	return e.LinkedBeadID, nil
+}
+
 // handleBeadCreate serves POST /api/v1/repos/{repoId}/beads: one Dolt
 // transaction creates the bead with its labels, host:/worker-tag: targeting
 // and parent/blocker edges; with drain it is then admitted as a shared drain
-// and the dispatcher is woken.
+// and the dispatcher is woken. A drained bead carrying needs-spec,
+// needs-human or a never_unattended label is refused 409 guardrail-blocked;
+// a dedupKey already filed is refused 409 duplicate-fix-bead; a fix bead
+// (dedupKey or fixesBead) spends the rolling 24h fix_bead budget.
 func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 	st, repo, ok := s.actionRepo(w, r, actionBeadCreate)
 	if !ok {
@@ -560,6 +798,8 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Title = strings.TrimSpace(body.Title)
 	body.TargetHost = strings.TrimSpace(body.TargetHost)
+	body.DedupKey = strings.TrimSpace(body.DedupKey)
+	body.FixesBead = strings.TrimSpace(body.FixesBead)
 	switch {
 	case body.Title == "":
 		writeError(w, http.StatusBadRequest, "bad-request", "title is required")
@@ -575,6 +815,12 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	case len(body.DrainNote) > maxActionReasonBytes:
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("drainNote over %d bytes", maxActionReasonBytes))
+		return
+	case len(body.DedupKey) > maxDedupKeyBytes || strings.ContainsAny(body.DedupKey, "\n\r\x00 \t"):
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("dedupKey must be a single token of at most %d bytes", maxDedupKeyBytes))
+		return
+	case body.FixesBead != "" && !beads.ValidID(body.FixesBead):
+		writeError(w, http.StatusBadRequest, "bad-request", "fixesBead is not a valid bead id")
 		return
 	}
 	if err := checkBeadLinks(body.CausedBy, body.Metadata); err != nil {
@@ -598,6 +844,9 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		labels = append(labels, hubdispatch.LabelWorkerTag+tag)
 	}
+	if body.DedupKey != "" && !slices.Contains(labels, dedupLabelPrefix+body.DedupKey) {
+		labels = append(labels, dedupLabelPrefix+body.DedupKey)
+	}
 	bw := s.beadWriterOr503(w, repo)
 	if bw == nil {
 		return
@@ -606,11 +855,46 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 	if body.Drain {
 		action = actionBeadCreateDrain
 	}
+	title, description := redact.Secrets(body.Title), redact.Secrets(body.Description)
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Detail: map[string]any{
-		"title": body.Title, "targetHost": body.TargetHost, "targetTags": body.TargetTags, "drain": body.Drain,
+		"title": title, "targetHost": body.TargetHost, "targetTags": body.TargetTags, "drain": body.Drain,
+		"dedupKey": body.DedupKey, "fixesBead": body.FixesBead, "override": body.Override,
 	}}
+	if body.Drain {
+		if why := s.guardrailViolation(repo, labels); why != "" {
+			s.deny(w, r, ev, http.StatusConflict, "guardrail-blocked", "an auto-drained bead "+why)
+			return
+		}
+	}
+	fixBead := body.DedupKey != "" || body.FixesBead != ""
+	budgetTarget := cmp.Or(body.FixesBead, "repo")
+	if body.DedupKey != "" {
+		existing, err := s.duplicateFixBead(r, st, repo, bw, body.DedupKey)
+		if err != nil {
+			s.fail(w, r, ev, http.StatusBadGateway, "tracker-error", "dedup check: "+err.Error())
+			return
+		}
+		if existing != "" {
+			msg := fmt.Sprintf("open bead %s already carries dedup key %q", existing, body.DedupKey)
+			ev.Target, ev.Outcome, ev.Reason = existing, AuditDenied, msg
+			s.auditBestEffort(r, ev)
+			writeJSON(w, http.StatusConflict, struct {
+				Error          string `json:"error"`
+				Message        string `json:"message"`
+				ExistingBeadID string `json:"existingBeadId"`
+			}{"duplicate-fix-bead", msg, existing})
+			return
+		}
+	}
+	if fixBead && !s.enforceBudget(w, r, st, ev, repo.HubRepoID, hubstore.BudgetActionFixBead, budgetTarget, body.Override) {
+		return
+	}
+	if body.Override && !fixBead && !isAdmin(r) {
+		s.deny(w, r, ev, http.StatusForbidden, "forbidden", "only an admin may override the supervisor action budget")
+		return
+	}
 	rec, err := bw.Create(doltbeads.CreateBeadRequest{
-		Title: body.Title, Description: body.Description, IssueType: body.IssueType, Priority: body.Priority,
+		Title: title, Description: description, IssueType: body.IssueType, Priority: body.Priority,
 		Labels: labels, Parent: strings.TrimSpace(body.Parent), Blockers: body.BlockedBy,
 		CausedBy: body.CausedBy, Metadata: body.Metadata,
 	})
@@ -620,6 +904,12 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Target = rec.ID
+	if fixBead {
+		s.recordBudget(r, st, hubstore.BudgetEntry{
+			ScopeKey: repo.HubRepoID, HubRepoID: repo.HubRepoID, Action: hubstore.BudgetActionFixBead, TargetKey: budgetTarget,
+			DedupKey: body.DedupKey, LinkedBeadID: rec.ID, FixesBeadID: body.FixesBead,
+		})
+	}
 	out := beadCreateResponse{Bead: newBeadView(rec)}
 	if body.Drain {
 		existing, err := st.ListDrains(r.Context(), repo.HubRepoID)
@@ -633,7 +923,7 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		d := hubstore.Drain{
 			HubRepoID: repo.HubRepoID, BeadID: rec.ID, Kind: kind, Rank: nextDrainRank(existing),
-			Note: strings.TrimSpace(body.DrainNote), SetBy: actor(r), SetAt: s.auth.now(),
+			Note: redact.Secrets(strings.TrimSpace(body.DrainNote)), SetBy: actor(r), SetAt: s.auth.now(),
 		}
 		if err := st.PutDrain(r.Context(), d); err != nil {
 			s.fail(w, r, ev, http.StatusInternalServerError, "internal", fmt.Sprintf("bead %s was created but not drained: %v", rec.ID, err))
@@ -670,6 +960,173 @@ func checkBeadLinks(causedBy []string, metadata json.RawMessage) error {
 		return errors.New("metadata must be a JSON object")
 	}
 	return nil
+}
+
+// readRepo resolves {repoId} for a read route and checks the principal's
+// repository scope (fail closed, unaudited: nothing is acted on).
+func (s *Server) readRepo(w http.ResponseWriter, r *http.Request) (hubstore.Repo, bool) {
+	_, repo, ok := s.repoOr404(w, r)
+	if !ok {
+		return hubstore.Repo{}, false
+	}
+	if !allowsRepo(r, repo.RepoName) {
+		writeError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for repository %q", repo.HubRepoID))
+		return hubstore.Repo{}, false
+	}
+	return repo, true
+}
+
+// beadReaderOr503 returns repo's BeadReader or writes a 503.
+func (s *Server) beadReaderOr503(w http.ResponseWriter, repo hubstore.Repo) BeadReader {
+	br := s.beadReader(repo)
+	if br == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "no tracker read access is configured on this hub")
+	}
+	return br
+}
+
+// Bounds of GET /api/v1/repos/{repoId}/beads?limit=.
+const (
+	maxBeadListLimit = 500
+)
+
+type beadListResponse struct {
+	HubRepoID string     `json:"hubRepoId"`
+	Beads     []beadView `json:"beads"`
+}
+
+// scrubbedBeadView is newBeadView with the title secret-scrubbed.
+func scrubbedBeadView(rec beads.Record) beadView {
+	v := newBeadView(rec)
+	v.Title = redact.Secrets(v.Title)
+	return v
+}
+
+// handleBeadList serves GET /api/v1/repos/{repoId}/beads?status=&label=&type=
+// &parent=&q=&limit=: the repository's non-ephemeral beads (unfinished by
+// default; status is a comma list or "all"), at most limit (1..500, default
+// 100), with secret-scrubbed titles.
+func (s *Server) handleBeadList(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.readRepo(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	f := doltbeads.ListFilter{Label: q.Get("label"), IssueType: q.Get("type"), Parent: q.Get("parent"), Query: q.Get("q")}
+	for _, v := range q["status"] {
+		for _, st := range strings.Split(v, ",") {
+			if st = strings.TrimSpace(st); st != "" {
+				f.Statuses = append(f.Statuses, st)
+			}
+		}
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxBeadListLimit {
+			writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("limit must be 1..%d", maxBeadListLimit))
+			return
+		}
+		f.Limit = n
+	}
+	br := s.beadReaderOr503(w, repo)
+	if br == nil {
+		return
+	}
+	recs, err := br.List(f)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "tracker-error", err.Error())
+		return
+	}
+	out := beadListResponse{HubRepoID: repo.HubRepoID, Beads: make([]beadView, 0, len(recs))}
+	for _, rec := range recs {
+		out.Beads = append(out.Beads, scrubbedBeadView(rec))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type beadDepView struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"`
+	Status string `json:"status,omitempty"`
+}
+
+type beadCommentView struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	Text      string `json:"text"`
+	CreatedAt string `json:"createdAt"`
+}
+
+type beadShowResponse struct {
+	beadView
+	Description  string            `json:"description"`
+	Notes        string            `json:"notes"`
+	ExternalRef  string            `json:"externalRef,omitempty"`
+	CreatedAt    string            `json:"createdAt,omitempty"`
+	ClosedAt     string            `json:"closedAt,omitempty"`
+	Dependencies []beadDepView     `json:"dependencies"`
+	Metadata     json.RawMessage   `json:"metadata"`
+	Comments     []beadCommentView `json:"comments"`
+}
+
+// scrubbedJSON is raw with every string value secret-scrubbed, so valid JSON
+// stays valid; invalid JSON is scrubbed as text and carried as a JSON string.
+// Absent metadata is null.
+func scrubbedJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage("null")
+	}
+	if out, ok := redact.JSON(raw); ok {
+		return out
+	}
+	b, _ := json.Marshal(redact.Secrets(string(raw)))
+	return b
+}
+
+// handleBeadShow serves GET /api/v1/repos/{repoId}/beads/{beadId}: the
+// record with its dependencies, metadata and comments in (created_at, id)
+// order, every free-text field secret-scrubbed.
+func (s *Server) handleBeadShow(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.readRepo(w, r)
+	if !ok {
+		return
+	}
+	br := s.beadReaderOr503(w, repo)
+	if br == nil {
+		return
+	}
+	bw := s.beadWriterOr503(w, repo)
+	if bw == nil {
+		return
+	}
+	id := r.PathValue("beadId")
+	rec, err := bw.Show(id)
+	if err != nil {
+		trackerFailure(w, id, err)
+		return
+	}
+	comments, err := br.Comments(rec.ID)
+	if err != nil {
+		trackerFailure(w, id, err)
+		return
+	}
+	out := beadShowResponse{
+		beadView: scrubbedBeadView(rec), Description: redact.Secrets(rec.Description), Notes: redact.Secrets(rec.Notes),
+		ExternalRef: rec.ExternalRef, CreatedAt: rec.CreatedAt, ClosedAt: rec.ClosedAt,
+		Dependencies: make([]beadDepView, 0, len(rec.Dependencies)), Metadata: scrubbedJSON(rec.Metadata),
+		Comments: make([]beadCommentView, 0, len(comments)),
+	}
+	for _, d := range rec.Dependencies {
+		out.Dependencies = append(out.Dependencies, beadDepView{
+			ID: cmp.Or(d.ID, d.DependsOnID), Type: cmp.Or(d.DependencyType, d.Type), Status: d.Status,
+		})
+	}
+	for _, c := range comments {
+		out.Comments = append(out.Comments, beadCommentView{
+			ID: c.ID, Author: redact.Secrets(c.Author), Text: redact.Secrets(c.Text), CreatedAt: c.CreatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 type depEdit struct {
@@ -739,6 +1196,12 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 	bw := s.beadWriterOr503(w, repo)
 	if bw == nil {
 		return
+	}
+	body.Note = redact.Secrets(body.Note)
+	for _, p := range []*string{body.Block, body.Release} {
+		if p != nil {
+			*p = redact.Secrets(*p)
+		}
 	}
 	var applied []string
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionBeadUpdate, Target: id}
@@ -812,6 +1275,7 @@ func (s *Server) handleBeadClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("beadId")
+	body.Reason = redact.Secrets(body.Reason)
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionBeadClose, Target: id, Reason: body.Reason}
 	if err := bw.Close(id, body.Reason); err != nil {
 		status, code := trackerStatus(err)
@@ -823,6 +1287,251 @@ func (s *Server) handleBeadClose(w http.ResponseWriter, r *http.Request) {
 		rec = beads.Record{ID: id, Status: "closed"}
 	}
 	s.succeed(w, r, ev, http.StatusOK, newBeadView(rec))
+}
+
+// Held labels a parked bead carries until bead unblock clears them.
+const (
+	labelNeedsHuman             = "needs-human"
+	labelClaimReplicationHalted = "claim-replication-halted"
+)
+
+var heldLabels = []string{labelNeedsHuman, labelClaimReplicationHalted}
+
+type beadUnblockRequest struct {
+	Reason string `json:"reason"`
+	// ApprovalID names the approved card a gated (deploy or
+	// never_unattended) bead needs; it must target the bead in this repo.
+	ApprovalID string `json:"approvalId"`
+}
+
+type beadUnblockResponse struct {
+	beadView
+	RemovedLabels       []string `json:"removedLabels"`
+	AbortedLease        string   `json:"abortedLease,omitempty"`
+	PreviousStatus      string   `json:"previousStatus"`
+	EscalationsResolved int      `json:"escalationsResolved"`
+}
+
+// unblockGate names why rec needs an approved decision before an unblock:
+// the deploy label, or a label carrying one of the repo's never_unattended
+// tokens. "" means ungated.
+func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
+	if selection.IsDeployBead(selection.ParseBead(rec)) {
+		return "deploy"
+	}
+	if s.opts.NeverUnattended == nil {
+		return ""
+	}
+	for _, tok := range s.opts.NeverUnattended(repo) {
+		tok = strings.ToLower(strings.TrimSpace(tok))
+		if tok == "" {
+			continue
+		}
+		for _, l := range rec.Labels {
+			if _, ok := selection.LabelTokens(l)[tok]; ok {
+				return "never_unattended:" + tok
+			}
+		}
+	}
+	return ""
+}
+
+// unblockApproval checks a gated bead's approved decision: an approved
+// approval of repo whose TargetRef is the bead (approvalID, when set, must be
+// that card). It returns the 409 code and message of a refusal, or "" with
+// the approval id that admits the unblock.
+func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo, beadID, approvalID string) (id, code, msg string, err error) {
+	if approvalID != "" {
+		a, gerr := st.GetApproval(ctx, approvalID)
+		switch {
+		case errors.Is(gerr, hubstore.ErrApprovalNotFound):
+			return "", "approval-mismatch", "no such approval: " + approvalID, nil
+		case gerr != nil:
+			return "", "", "", gerr
+		case a.HubRepoID != repo.HubRepoID || a.TargetRef != beadID:
+			return "", "approval-mismatch", fmt.Sprintf("approval %s targets %s in %s, not %s in %s", a.ApprovalID, a.TargetRef, a.HubRepoID, beadID, repo.HubRepoID), nil
+		case a.Status != hubstore.ApprovalApproved:
+			return "", "approval-required", fmt.Sprintf("approval %s for %s is %s, not approved", a.ApprovalID, beadID, a.Status), nil
+		}
+		return a.ApprovalID, "", "", nil
+	}
+	list, lerr := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repo.HubRepoID, Status: hubstore.ApprovalApproved})
+	if lerr != nil {
+		return "", "", "", lerr
+	}
+	for _, a := range list {
+		if a.TargetRef == beadID {
+			return a.ApprovalID, "", "", nil
+		}
+	}
+	return "", "approval-required", fmt.Sprintf("%s is gated and has no approved approval targeting it in %s", beadID, repo.HubRepoID), nil
+}
+
+// handleBeadUnblock serves POST /api/v1/repos/{repoId}/beads/{beadId}/unblock:
+// the governed unpark of a bead that is blocked or carries needs-human /
+// claim-replication-halted. It is refused 409 for a closed or unparked bead,
+// one with open blocks dependencies, or a gated (deploy / never_unattended)
+// bead without an approved decision targeting it. Otherwise it removes the
+// held labels, reopens the bead with the reason noted (while any old lease
+// still excludes it), aborts that live lease, wakes the dispatcher and
+// resolves the open supervisor escalations about the bead.
+func (s *Server) handleBeadUnblock(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, actionBeadUnblock)
+	if !ok {
+		return
+	}
+	var body beadUnblockRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	body.Reason, body.ApprovalID = strings.TrimSpace(body.Reason), strings.TrimSpace(body.ApprovalID)
+	switch {
+	case body.Reason == "":
+		writeError(w, http.StatusBadRequest, "bad-request", "reason is required")
+		return
+	case len(body.Reason) > maxCloseReasonByte:
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxCloseReasonByte))
+		return
+	}
+	bw := s.beadWriterOr503(w, repo)
+	if bw == nil {
+		return
+	}
+	id := r.PathValue("beadId")
+	detail := map[string]any{}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionBeadUnblock, Target: id, Reason: body.Reason, Detail: detail}
+	rec, err := bw.Show(id)
+	if err != nil {
+		status, code := trackerStatus(err)
+		s.fail(w, r, ev, status, code, fmt.Sprintf("read %s: %v", id, err))
+		return
+	}
+	detail["previousStatus"] = rec.Status
+	var held []string
+	for _, l := range heldLabels {
+		if slices.Contains(rec.Labels, l) {
+			held = append(held, l)
+		}
+	}
+	switch {
+	case strings.EqualFold(rec.Status, beads.StatusClosed):
+		s.deny(w, r, ev, http.StatusConflict, "bead-closed", id+" is closed")
+		return
+	case !strings.EqualFold(rec.Status, beads.StatusBlocked) && len(held) == 0:
+		s.deny(w, r, ev, http.StatusConflict, "not-parked",
+			fmt.Sprintf("%s is %s without %s; nothing to unblock", id, rec.Status, strings.Join(heldLabels, " or ")))
+		return
+	}
+	if blockers := beads.BlockersOf(rec); len(blockers) > 0 {
+		detail["openBlockers"] = blockers
+		s.deny(w, r, ev, http.StatusConflict, "open-blockers",
+			fmt.Sprintf("%s still has open blocking dependencies: %s", id, strings.Join(blockers, ", ")))
+		return
+	}
+	if gate := s.unblockGate(repo, rec); gate != "" {
+		detail["gate"] = gate
+		approval, code, msg, err := unblockApproval(r.Context(), st, repo, id, body.ApprovalID)
+		switch {
+		case err != nil:
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+			return
+		case code != "":
+			s.deny(w, r, ev, http.StatusConflict, code, msg)
+			return
+		}
+		detail["approvalId"] = approval
+	}
+	lease, err := st.ActiveLease(r.Context(), repo.HubRepoID, id)
+	switch {
+	case errors.Is(err, hubstore.ErrLeaseNotFound):
+		lease = hubstore.Lease{}
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	case s.opts.Dispatcher == nil:
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable",
+			fmt.Sprintf("%s holds live lease %s and this hub does not dispatch leases", id, lease.LeaseID))
+		return
+	}
+
+	// Labels first, then the reopen while any old lease still excludes the
+	// bead from dispatch, then the abort that frees it.
+	applied := []string{}
+	removed := []string{}
+	failStep := func(step string, err error) {
+		detail["applied"], detail["failed"] = applied, step
+		status, code := trackerStatus(err)
+		s.fail(w, r, ev, status, code, fmt.Sprintf("%s %s: %v", id, step, err))
+	}
+	for _, l := range held {
+		if err := bw.RemoveLabel(id, l); err != nil {
+			failStep("-label "+l, err)
+			return
+		}
+		applied = append(applied, "-label "+l)
+		removed = append(removed, l)
+	}
+	if err := bw.Reopen(id, body.Reason); err != nil {
+		failStep("reopen", err)
+		return
+	}
+	applied = append(applied, "reopen")
+	aborted := ""
+	if lease.LeaseID != "" {
+		err := s.opts.Dispatcher.AbortLease(r.Context(), lease.LeaseID, "bead unblock: "+body.Reason)
+		switch {
+		case err == nil:
+			aborted = lease.LeaseID
+			applied = append(applied, "abort lease "+lease.LeaseID)
+		case errors.Is(err, hubdispatch.ErrLeaseNotLive), errors.Is(err, hubstore.ErrLeaseNotFound):
+		default:
+			failStep("abort lease "+lease.LeaseID, err)
+			return
+		}
+	}
+	if aborted == "" {
+		s.wakeDispatch()
+	}
+	resolved := s.resolveBeadEscalations(r.Context(), repo, id)
+	detail["applied"], detail["removedLabels"], detail["abortedLease"], detail["escalationsResolved"] = applied, removed, aborted, resolved
+	after, err := bw.Show(id)
+	if err != nil {
+		after = beads.Record{ID: id, Status: beads.StatusOpen, Labels: slices.DeleteFunc(slices.Clone(rec.Labels), func(l string) bool { return slices.Contains(removed, l) })}
+	}
+	s.succeed(w, r, ev, http.StatusOK, beadUnblockResponse{
+		beadView: newBeadView(after), RemovedLabels: removed, AbortedLease: aborted,
+		PreviousStatus: rec.Status, EscalationsResolved: resolved,
+	})
+}
+
+// resolveBeadEscalations best-effort resolves every open supervisor
+// escalation about beadID whose repository is empty or names repo (by id or
+// name), each relay bounded by RelayTimeout. It returns how many resolved.
+func (s *Server) resolveBeadEscalations(ctx context.Context, repo hubstore.Repo, beadID string) int {
+	n := 0
+	for _, sup := range s.OpenEscalations() {
+		for _, e := range sup.Escalations {
+			if e.GetBeadId() != beadID || !escalationNamesRepo(e.GetRepo(), repo) {
+				continue
+			}
+			cctx, cancel := context.WithTimeout(ctx, s.opts.RelayTimeout)
+			_, err := s.SupervisorCall(cctx, sup.SupervisorID, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Escalation{
+				Escalation: &hubpb.SupervisorEscalationResolve{EscalationId: e.GetId()},
+			}})
+			cancel()
+			if err != nil {
+				s.log.Debug("bead unblock: escalation not resolved", "supervisor", sup.SupervisorID, "escalation", e.GetId(), "err", err)
+				continue
+			}
+			n++
+		}
+	}
+	return n
+}
+
+func escalationNamesRepo(ref string, repo hubstore.Repo) bool {
+	ref = strings.TrimSpace(ref)
+	return ref == "" || ref == repo.HubRepoID || (repo.RepoName != "" && strings.EqualFold(ref, repo.RepoName))
 }
 
 // ---- pull requests ----
@@ -961,7 +1670,15 @@ func (s *Server) gateRefusal(w http.ResponseWriter, r *http.Request, ev AuditEve
 	reason := "blocked"
 	if errors.As(err, &blocked) {
 		reason = blocked.Reason
-		ev.Detail = map[string]any{"reason": blocked.Reason, "classification": blocked.Class.String()}
+		detail := map[string]any{"reason": blocked.Reason, "classification": blocked.Class.String()}
+		if prev, ok := ev.Detail.(map[string]any); ok {
+			for k, v := range prev {
+				if _, exists := detail[k]; !exists {
+					detail[k] = v
+				}
+			}
+		}
+		ev.Detail = detail
 	}
 	ev.Reason = reason
 	s.deny(w, r, ev, http.StatusConflict, "release-train-blocked", err.Error())
@@ -1697,6 +2414,14 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Repo = a.HubRepoID
+	if a.Kind == approvalKindRenovateMerge && status == hubstore.ApprovalApproved {
+		s.decideRenovateMergeApproval(w, r, st, a, body.Note, ev)
+		return
+	}
+	if a.Kind == approvalKindReleasePRMerge && status == hubstore.ApprovalApproved {
+		s.decideReleasePRMergeApproval(w, r, st, a, body.Note, ev)
+		return
+	}
 	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{ApprovalID: id, Status: status, DecidedBy: actor(r), Note: body.Note, Now: s.auth.now()})
 	switch {
 	case errors.Is(err, hubstore.ErrApprovalNotPending):
@@ -1724,15 +2449,523 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	s.succeed(w, r, ev, http.StatusOK, newApprovalView(a))
 }
 
+// decideRenovateMergeApproval executes an operator approval of a renovate-merge
+// card. All pre-checks run before ResolveApproval so any refusal leaves the
+// card pending and retryable. Once resolved, the hub merges the PR pinned to
+// the approved head SHA and merge method, auditing both approval.decide and
+// pr.merge.
+func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, note string, decideEv AuditEvent) {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return
+	}
+	if s.opts.PullRequests == nil {
+		s.fail(w, r, decideEv, http.StatusServiceUnavailable, "unavailable", "no forge access is configured on this hub")
+		return
+	}
+	details, err := supervisorflows.ParseRenovateApprovalDetails(a.DetailsJSON)
+	if err != nil {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", err.Error())
+		return
+	}
+	wantTarget := "#" + strconv.Itoa(details.PRNumber)
+	if !strings.EqualFold(details.Repo, a.HubRepoID) || a.TargetRef != wantTarget {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch",
+			fmt.Sprintf("approval %s payload (%s %s) does not match card (%s %s)", a.ApprovalID, details.Repo, wantTarget, a.HubRepoID, a.TargetRef))
+		return
+	}
+	method := supervisorforge.MergeMethod(details.MergeMethod)
+	mergeEv := AuditEvent{
+		Repo:   a.HubRepoID,
+		Action: actionPRMerge,
+		Target: wantTarget,
+		Reason: note,
+		Detail: map[string]any{
+			"approvalId": a.ApprovalID,
+			"headSha":    details.HeadSHA,
+			"method":     method,
+			"gate":       details.Gate,
+		},
+	}
+	repo, err := st.GetRepo(r.Context(), a.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		s.fail(w, r, mergeEv, http.StatusNotFound, "repo-not-found", "no such repository: "+a.HubRepoID)
+		return
+	case err != nil:
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
+	if err != nil {
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	open, err := s.opts.PullRequests.ListOpenPRs(r.Context(), repo)
+	if err != nil {
+		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
+		return
+	}
+	idx := slices.IndexFunc(open, func(p supervisorforge.PRSummary) bool { return p.Number == details.PRNumber })
+	if idx < 0 {
+		s.fail(w, r, mergeEv, http.StatusNotFound, "pr-not-found", fmt.Sprintf("#%d is not an open pull request of %s", details.PRNumber, repo.HubRepoID))
+		return
+	}
+	pr := open[idx]
+	if !strings.EqualFold(pr.HeadSHA, details.HeadSHA) {
+		s.deny(w, r, mergeEv, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the approved %s", pr.Number, pr.HeadSHA, details.HeadSHA))
+		return
+	}
+	if ready, code, reason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus); !ready {
+		mergeEv.Detail = map[string]any{
+			"approvalId":    a.ApprovalID,
+			"headSha":       details.HeadSHA,
+			"method":        method,
+			"gate":          details.Gate,
+			"readinessCode": code,
+		}
+		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
+		return
+	}
+	req := hubcloseout.MergeRequest{
+		Number:        pr.Number,
+		HeadSHA:       details.HeadSHA,
+		Method:        method,
+		Title:         pr.Title,
+		HeadRef:       pr.HeadRef,
+		PRLabels:      pr.Labels,
+		Mode:          releasetrain.Mode(rt.Mode),
+		ReleaseHold:   rt.ReleaseHold,
+		HumanOverride: true,
+	}
+	if err := hubcloseout.CheckMerge(req); err != nil {
+		s.gateRefusal(w, r, mergeEv, err)
+		return
+	}
+
+	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+		ApprovalID: a.ApprovalID,
+		Status:     hubstore.ApprovalApproved,
+		DecidedBy:  actor(r),
+		Note:       note,
+		Now:        s.auth.now(),
+	})
+	switch {
+	case errors.Is(err, hubstore.ErrApprovalNotPending):
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
+		return
+	case err != nil:
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
+		a = decided
+	}
+	decideEv.Outcome = AuditOK
+	s.auditBestEffort(r, decideEv)
+	s.publish(ChangeApprovals, a.HubRepoID)
+
+	class := releasetrain.ClassifyPR(releasetrain.PRInput{
+		Title: req.Title, HeadRef: req.HeadRef, Labels: req.PRLabels,
+	}).String()
+	mergeEv.Detail = map[string]any{
+		"approvalId":     a.ApprovalID,
+		"headSha":        details.HeadSHA,
+		"method":         method,
+		"gate":           details.Gate,
+		"classification": class,
+		"mode":           rt.Mode,
+	}
+	if err := s.opts.PullRequests.MergePR(r.Context(), repo, req); err != nil {
+		s.approvalDecided(r.Context(), a)
+		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
+			s.gateRefusal(w, r, mergeEv, err)
+			return
+		}
+		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
+		return
+	}
+	s.publish(ChangeReleaseTrain, repo.HubRepoID)
+	s.approvalDecided(r.Context(), a)
+	s.succeed(w, r, mergeEv, http.StatusOK, newApprovalView(a))
+}
+
+// releasePRStates are the hub_release_prs lifecycle states GET /release-prs
+// accepts in ?state=.
+var releasePRStates = []string{
+	hubstore.ReleasePRDiscovered, hubstore.ReleasePRSyncing, hubstore.ReleasePRNudged, hubstore.ReleasePRAwaitingCI,
+	hubstore.ReleasePRAwaitingApproval, hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease,
+	hubstore.ReleasePRReleased, hubstore.ReleasePRFailed, hubstore.ReleasePRHeld,
+}
+
+type releasePRView struct {
+	HubRepoID        string `json:"hubRepoId"`
+	PRNumber         int    `json:"prNumber"`
+	HeadRef          string `json:"headRef"`
+	BaseRef          string `json:"baseRef"`
+	Component        string `json:"component"`
+	Version          string `json:"version"`
+	BumpKind         string `json:"bumpKind"`
+	Title            string `json:"title"`
+	URL              string `json:"url"`
+	HeadSHA          string `json:"headSha"`
+	BaseSHA          string `json:"baseSha"`
+	State            string `json:"state"`
+	CIState          string `json:"ciState"`
+	Mergeable        string `json:"mergeable"`
+	MergeStateStatus string `json:"mergeStateStatus"`
+	ApprovalID       string `json:"approvalId"`
+	MergeSHA         string `json:"mergeSha"`
+	MergedAt         string `json:"mergedAt,omitempty"`
+	ReleaseRunURL    string `json:"releaseRunUrl"`
+	ReleaseTag       string `json:"releaseTag"`
+	LastError        string `json:"lastError"`
+	FirstSeenAt      string `json:"firstSeenAt"`
+	UpdatedAt        string `json:"updatedAt"`
+}
+
+func newReleasePRView(p hubstore.ReleasePR) releasePRView {
+	v := releasePRView{
+		HubRepoID: p.HubRepoID, PRNumber: p.PRNumber, HeadRef: p.HeadRef, BaseRef: p.BaseRef,
+		Component: p.Component, Version: p.Version, BumpKind: p.BumpKind, Title: p.Title, URL: p.URL,
+		HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA, State: p.State, CIState: p.CIState, Mergeable: p.Mergeable,
+		MergeStateStatus: p.MergeStateStatus, ApprovalID: p.ApprovalID, MergeSHA: p.MergeSHA,
+		ReleaseRunURL: p.ReleaseRunURL, ReleaseTag: p.ReleaseTag, LastError: p.LastError,
+		FirstSeenAt: formatTime(p.FirstSeenAt), UpdatedAt: formatTime(p.UpdatedAt),
+	}
+	if p.MergedAt != nil {
+		v.MergedAt = formatTime(*p.MergedAt)
+	}
+	return v
+}
+
+// handleReleasePRList serves GET /api/v1/release-prs: the tracked Release
+// Please PRs, optionally narrowed by ?repo=<hubRepoId> and
+// ?state=<comma-separated states> (repeatable). A repository-scoped supervisor token only
+// sees the rows of the repositories it is authorized for.
+func (s *Server) handleReleasePRList(w http.ResponseWriter, r *http.Request) {
+	st := s.tokenStore(w)
+	if st == nil {
+		return
+	}
+	q := r.URL.Query()
+	f := hubstore.ReleasePRFilter{HubRepoID: q.Get("repo")}
+	for _, v := range q["state"] {
+		for _, state := range strings.Split(v, ",") {
+			state = strings.TrimSpace(state)
+			if state == "" {
+				continue
+			}
+			if !slices.Contains(releasePRStates, state) {
+				writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown release PR state %q", state))
+				return
+			}
+			f.States = append(f.States, state)
+		}
+	}
+	list, err := st.ListReleasePRs(r.Context(), f)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	p, _ := PrincipalFrom(r.Context())
+	allowed := map[string]bool{} // hubRepoID -> verdict, so each repo is resolved once
+	out := struct {
+		ReleasePRs []releasePRView `json:"releasePrs"`
+	}{ReleasePRs: make([]releasePRView, 0, len(list))}
+	for _, row := range list {
+		ok, seen := allowed[row.HubRepoID]
+		if !seen {
+			ok = p.AllowsRepo("")
+			if !ok {
+				repo, gerr := st.GetRepo(r.Context(), row.HubRepoID)
+				ok = gerr == nil && p.AllowsRepo(repo.RepoName)
+			}
+			allowed[row.HubRepoID] = ok
+		}
+		if ok {
+			out.ReleasePRs = append(out.ReleasePRs, newReleasePRView(row))
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// updateReleasePR read-modify-writes the tracked row of one Release Please
+// PR; an untracked PR is a no-op. It reports whether a row was written.
+func (s *Server) updateReleasePR(ctx context.Context, st hubstore.Store, hubRepoID string, number int, fn func(*hubstore.ReleasePR)) bool {
+	row, err := st.GetReleasePR(ctx, hubRepoID, number)
+	if err != nil {
+		if !errors.Is(err, hubstore.ErrNotFound) {
+			s.log.Error("release PR row not read", "repo", hubRepoID, "pr", number, "err", err)
+		}
+		return false
+	}
+	fn(&row)
+	row.UpdatedAt = s.auth.now()
+	if err := st.UpsertReleasePR(ctx, row); err != nil {
+		s.log.Error("release PR row not written", "repo", hubRepoID, "pr", number, "err", err)
+		return false
+	}
+	return true
+}
+
+// decideReleasePRMergeApproval executes an operator approval of a
+// release-pr-merge card, mirroring decideRenovateMergeApproval: every
+// pre-check runs before ResolveApproval so any refusal leaves the card pending
+// and retryable. Once resolved, the hub merges the PR pinned to the approved
+// head SHA and merge method and tracks the hub_release_prs row through
+// merging to verifying_release (or failed), auditing approval.decide and
+// pr.merge.
+func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, note string, decideEv AuditEvent) {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return
+	}
+	if s.opts.PullRequests == nil {
+		s.fail(w, r, decideEv, http.StatusServiceUnavailable, "unavailable", "no forge access is configured on this hub")
+		return
+	}
+	details, err := supervisorflows.ParseReleasePRApprovalDetails(a.DetailsJSON)
+	if err != nil {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", err.Error())
+		return
+	}
+	wantTarget := "#" + strconv.Itoa(details.PRNumber)
+	if !strings.EqualFold(details.Repo, a.HubRepoID) || a.TargetRef != wantTarget {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch",
+			fmt.Sprintf("approval %s payload (%s %s) does not match card (%s %s)", a.ApprovalID, details.Repo, wantTarget, a.HubRepoID, a.TargetRef))
+		return
+	}
+	method := supervisorforge.MergeMethod(details.MergeMethod)
+	mergeDetail := func(extra map[string]any) map[string]any {
+		d := map[string]any{"approvalId": a.ApprovalID, "headSha": details.HeadSHA, "method": method, "gate": details.Gate}
+		for k, v := range extra {
+			d[k] = v
+		}
+		return d
+	}
+	mergeEv := AuditEvent{Repo: a.HubRepoID, Action: actionPRMerge, Target: wantTarget, Reason: note, Detail: mergeDetail(nil)}
+	repo, err := st.GetRepo(r.Context(), a.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		s.fail(w, r, mergeEv, http.StatusNotFound, "repo-not-found", "no such repository: "+a.HubRepoID)
+		return
+	case err != nil:
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	// Fast-fail before the forge round trip; re-checked under releaseMergeMu
+	// right before the approval is resolved.
+	if blocker, err := releaseInFlight(r.Context(), st, repo.HubRepoID, details.PRNumber); err != nil {
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	} else if blocker != nil {
+		s.deny(w, r, mergeEv, http.StatusConflict, "release-in-flight", releaseInFlightMsg(repo.HubRepoID, blocker))
+		return
+	}
+	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
+	if err != nil {
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if rt.ReleaseHold {
+		s.deny(w, r, mergeEv, http.StatusConflict, "release-train-blocked", "a release hold is active")
+		return
+	}
+	open, err := s.opts.PullRequests.ListOpenPRs(r.Context(), repo)
+	if err != nil {
+		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
+		return
+	}
+	idx := slices.IndexFunc(open, func(p supervisorforge.PRSummary) bool { return p.Number == details.PRNumber })
+	if idx < 0 {
+		s.fail(w, r, mergeEv, http.StatusNotFound, "pr-not-found", fmt.Sprintf("#%d is not an open pull request of %s", details.PRNumber, repo.HubRepoID))
+		return
+	}
+	pr := open[idx]
+	if !strings.EqualFold(pr.HeadSHA, details.HeadSHA) {
+		s.deny(w, r, mergeEv, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the approved %s", pr.Number, pr.HeadSHA, details.HeadSHA))
+		return
+	}
+	allowNoChecks := s.opts.ReleaseAllowNoChecks != nil && s.opts.ReleaseAllowNoChecks(repo)
+	if ready, code, reason := releasetrain.CheckMergeReadinessWithOptions(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus, allowNoChecks); !ready {
+		mergeEv.Detail = mergeDetail(map[string]any{"readinessCode": code})
+		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
+		return
+	}
+	req := hubcloseout.MergeRequest{
+		Number:        pr.Number,
+		HeadSHA:       details.HeadSHA,
+		Method:        method,
+		Title:         pr.Title,
+		HeadRef:       pr.HeadRef,
+		PRLabels:      pr.Labels,
+		Mode:          releasetrain.Mode(rt.Mode),
+		ReleaseHold:   rt.ReleaseHold,
+		HumanOverride: true,
+	}
+	if err := hubcloseout.CheckMerge(req); err != nil {
+		s.gateRefusal(w, r, mergeEv, err)
+		return
+	}
+
+	// Claim the repository's single release slot: re-check in-flight, resolve
+	// the approval and flip the row to merging under one lock, so two
+	// concurrent approvals of different release PRs cannot both pass. The lock
+	// is released before MergePR (no lock across network I/O); the merging row
+	// is what the next approval's re-check sees. Post-claim writes use a
+	// detached bounded context so a client disconnect cannot strand the row.
+	// An untracked PR (no hub_release_prs row) has no row to flip, so it is
+	// not visible to the re-check; the poller tracks release PRs, so this only
+	// narrows the guarantee for PRs it has not yet seen.
+	dctx, dcancel := detachedReleaseCtx(r)
+	defer dcancel()
+	dr := r.WithContext(dctx)
+	class := releasetrain.ClassifyPR(releasetrain.PRInput{
+		Title: req.Title, HeadRef: req.HeadRef, Labels: req.PRLabels,
+	}).String()
+	rowTracked, refusal := func() (bool, *releaseClaimRefusal) {
+		s.releaseMergeMu.Lock()
+		defer s.releaseMergeMu.Unlock()
+		blocker, err := releaseInFlight(r.Context(), st, repo.HubRepoID, details.PRNumber)
+		if err != nil {
+			return false, &releaseClaimRefusal{ev: mergeEv, failed: true, status: http.StatusInternalServerError, code: "internal", msg: err.Error()}
+		}
+		if blocker != nil {
+			return false, &releaseClaimRefusal{ev: mergeEv, status: http.StatusConflict, code: "release-in-flight", msg: releaseInFlightMsg(repo.HubRepoID, blocker)}
+		}
+		err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+			ApprovalID: a.ApprovalID,
+			Status:     hubstore.ApprovalApproved,
+			DecidedBy:  actor(r),
+			Note:       note,
+			Now:        s.auth.now(),
+		})
+		switch {
+		case errors.Is(err, hubstore.ErrApprovalNotPending):
+			return false, &releaseClaimRefusal{ev: decideEv, status: http.StatusConflict, code: "already-decided", msg: fmt.Sprintf("approval %s is already decided", a.ApprovalID)}
+		case err != nil:
+			return false, &releaseClaimRefusal{ev: decideEv, failed: true, status: http.StatusInternalServerError, code: "internal", msg: err.Error()}
+		}
+		return s.updateReleasePR(dctx, st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+			row.State = hubstore.ReleasePRMerging
+			row.ApprovalID = a.ApprovalID
+			row.LastError = ""
+		}), nil
+	}()
+	if refusal != nil {
+		if refusal.failed {
+			s.fail(w, r, refusal.ev, refusal.status, refusal.code, refusal.msg)
+		} else {
+			s.deny(w, r, refusal.ev, refusal.status, refusal.code, refusal.msg)
+		}
+		return
+	}
+	if rowTracked {
+		s.publish(ChangeReleasePRs, repo.HubRepoID)
+	}
+	if decided, gerr := st.GetApproval(dctx, a.ApprovalID); gerr == nil {
+		a = decided
+	}
+	decideEv.Outcome = AuditOK
+	s.auditBestEffort(dr, decideEv)
+	s.publish(ChangeApprovals, a.HubRepoID)
+
+	mergeEv.Detail = mergeDetail(map[string]any{"classification": class, "mode": rt.Mode})
+	mergeErr := s.opts.PullRequests.MergePR(r.Context(), repo, req)
+	// The forge call may outlive dctx's budget, so post-merge writes get a
+	// fresh bounded context rather than stranding the row in merging.
+	mctx, mcancel := detachedReleaseCtx(r)
+	defer mcancel()
+	mr := r.WithContext(mctx)
+	if err := mergeErr; err != nil {
+		if s.updateReleasePR(mctx, st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+			row.State = hubstore.ReleasePRFailed
+			row.LastError = err.Error()
+		}) {
+			s.publish(ChangeReleasePRs, repo.HubRepoID)
+		}
+		s.approvalDecided(mctx, a)
+		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
+			s.gateRefusal(w, mr, mergeEv, err)
+			return
+		}
+		s.fail(w, mr, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
+		return
+	}
+	now := s.auth.now()
+	s.updateReleasePR(mctx, st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+		row.State = hubstore.ReleasePRVerifyingRelease
+		row.MergedAt = &now
+		row.LastError = ""
+	})
+	s.publish(ChangeReleaseTrain, repo.HubRepoID)
+	s.publish(ChangeReleasePRs, repo.HubRepoID)
+	s.approvalDecided(mctx, a)
+	s.succeed(w, mr, mergeEv, http.StatusOK, newApprovalView(a))
+}
+
+// releaseClaimRefusal is a refusal found while claiming the release slot.
+type releaseClaimRefusal struct {
+	ev     AuditEvent
+	failed bool // audited as failed rather than denied
+	status int
+	code   string
+	msg    string
+}
+
+// releaseFinalizeTimeout bounds the post-claim bookkeeping of a release PR
+// merge approval, which must outlive the HTTP request.
+const releaseFinalizeTimeout = 30 * time.Second
+
+// detachedReleaseCtx returns a context carrying r's values (principal) but
+// not its cancellation, bounded by releaseFinalizeTimeout.
+func detachedReleaseCtx(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), releaseFinalizeTimeout)
+}
+
+// releaseInFlight returns a tracked release PR of the repository, other than
+// except, that is still merging or verifying_release, or nil. An untracked PR
+// has no row and so is not represented here.
+func releaseInFlight(ctx context.Context, st hubstore.Store, hubRepoID string, except int) (*hubstore.ReleasePR, error) {
+	rows, err := st.ListReleasePRs(ctx, hubstore.ReleasePRFilter{
+		HubRepoID: hubRepoID,
+		States:    []string{hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if i := slices.IndexFunc(rows, func(p hubstore.ReleasePR) bool { return p.PRNumber != except }); i >= 0 {
+		return &rows[i], nil
+	}
+	return nil, nil
+}
+
+func releaseInFlightMsg(hubRepoID string, p *hubstore.ReleasePR) string {
+	return fmt.Sprintf("release PR #%d of %s is still %s", p.PRNumber, hubRepoID, p.State)
+}
+
 // approvalDecided wakes whatever waits on a decided approval: the configured
 // server flow hook and the connected supervisors.
 func (s *Server) approvalDecided(ctx context.Context, a hubstore.Approval) {
 	if s.opts.ApprovalDecided != nil {
 		s.opts.ApprovalDecided(ctx, a)
 	}
-	details, _ := json.Marshal(map[string]string{"status": a.Status, "targetRef": a.TargetRef, "decidedBy": a.DecidedBy})
+	// The operator has just acted: the wake is actionable, so a supervisor
+	// never opens an escalation telling the operator what they decided.
+	facts := map[string]string{
+		"severity": string(supervisorflows.WakeActionable),
+		"status":   a.Status, "targetRef": a.TargetRef, "decidedBy": a.DecidedBy,
+	}
+	var card struct {
+		Bead string `json:"bead"`
+	}
+	if json.Unmarshal([]byte(a.DetailsJSON), &card) == nil && card.Bead != "" {
+		facts["bead"] = card.Bead
+	}
+	details, _ := json.Marshal(facts)
 	wake := &hubpb.SupervisorWake{
-		Flow: a.Kind, Kind: "approval-decided", HubRepoId: a.HubRepoID, Target: a.ApprovalID,
+		Flow: a.Kind, Kind: supervisorflows.WakeApprovalDecided, HubRepoId: a.HubRepoID, Target: a.ApprovalID,
 		Summary: fmt.Sprintf("%s approval %s was %s", a.Kind, a.ApprovalID, a.Status), DetailsJson: string(details),
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchSendTimeout)
@@ -1829,6 +3062,7 @@ func (s *Server) handleResetBranch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxActionReasonBytes))
 		return
 	}
+	body.Reason = redact.Secrets(body.Reason)
 	clientID := r.PathValue("clientId")
 	repoName, err := s.reg.RepoName(clientID)
 	if err != nil {

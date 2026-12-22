@@ -1,0 +1,3 @@
+tevel-y1ok3r.15 open P1 [deploy] Apply vault/prod Terraform policy for jellyfin/rffmpeg-ssh KV secret
+tevel-notkkf.12 in_progress P1 Provision mac01 worker host for rffmpeg transcode
+tevel-notkkf.14 in_progress P1 Deploy Jellyfin rffmpeg-ssh sidecar

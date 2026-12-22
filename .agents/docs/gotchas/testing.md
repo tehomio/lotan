@@ -39,6 +39,10 @@
 - A supervisor runner with a live harness triages every new question with the
   LLM before opening its prompt pane (`question_triage.go`). A test that pins
   pane mechanics rather than triage sets `PromptConfig.TriageTimeout: -1`.
+- The runner's 15s reconcile ticker races driver events in one `select`, so
+  `rig.sync()` is no barrier for a tick. Give the runner a fake question
+  source and wait for its call count (`triageRig.tick` in
+  `internal/supervisorrun/runner_test.go`) before asserting a tick's effect.
 - Pass `lotan skill eval prepare ... --out` an absolute directory outside the
   repo (e.g. `/tmp/<name>`): the default relative `.lotan/eval-runs/...` plan
   makes every code grader resolve its script under the trial work dir, so all
@@ -51,3 +55,14 @@
 - The Dolt double also answers `doltbeads.Create` (issue prefix `app`, ids
   `app-<4>`), `caused-by` edges and `metadata`: `DoltServer.Issues` and
   `Issue(...).CausedBy` / `.Metadata` let a hub scenario assert filed beads.
+- The governed hub action routes (`clear-exhausted`, `kill-pane`,
+  `drain-add`, `lease abort`) answer `503` without `Options.Store`, and
+  `clear-exhausted`/`kill-pane` spend a 1-per-run rolling 24h budget, so a
+  test relaying them passes a store (`openTestStore`) and uses a fresh run id
+  (or an admin `override: true`) for every successful call it repeats.
+- A thin supervisor's triage timeout fails open only on the fixed 15s
+  `PromptReconcileInterval` tick, past the 15s Tier-1 scenario budget, so
+  `IT-SUP-14` fails a `triaging` escalation open through a harness crash (the
+  agy shim's `CrashOn`) and leaves the timeout path to `runner_test.go`. For
+  the same reason (plus the 10s `RepoState` refresh) a headless question
+  escalation's auto-resolve on answer is unit-tested only.

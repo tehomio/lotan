@@ -302,8 +302,8 @@ func (t *tree) lintRenderedPair(r *repo, p *Persona, piPath string) {
 }
 
 // lintRendered checks one generated adapter: it exists, carries the generated
-// marker and points at its canonical source. It returns what its frontmatter
-// declares, nil when the adapter is missing or unreadable.
+// marker and points at its canonical source, or inlines a composed body. It
+// returns what its frontmatter declares, nil when the adapter is missing or unreadable.
 func (t *tree) lintRendered(rel, source string) *Rendered {
 	data, ok := t.readFinding(rel, "adapter-missing")
 	if !ok {
@@ -312,7 +312,7 @@ func (t *tree) lintRendered(rel, source string) *Rendered {
 	if !adapters.HasGeneratedMarker(data) {
 		t.report.add(SeverityError, rel, 0, "adapter-not-generated", "does not carry the generated-adapter marker")
 	}
-	if !bytes.Contains(data, []byte("`"+source+"`")) {
+	if !bytes.Contains(data, []byte("`"+source+"`")) && !overlay.HasCompositionMarker(data) {
 		t.report.add(SeverityError, rel, 0, "adapter-pointer", "does not point at %s", source)
 	}
 	fm, _, err := parseFrontmatter(data)

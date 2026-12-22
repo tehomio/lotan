@@ -107,6 +107,37 @@ func TestRenderNativeAgentsAndManifest(t *testing.T) {
 	}
 }
 
+// A repo-scope agy pointer to a canonical persona also names the user-scope
+// copy for worktrees without .lotan/; a stealth render has no such copy and
+// names the absolute core path alone.
+func TestRenderAgyPointerWorktreeFallback(t *testing.T) {
+	config := baseTOML + "\n[targets.agy]\npersonas = \".agents/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"author\"\n"
+	tmpl := "---\nname: agy-{{name}}\n---\n" + GeneratedMarker + "\nRead `{{source}}`{{source_fallback}} now and follow it exactly.\n"
+	entries := fixture(withTiers(t, tiersTOML, map[string]*string{
+		ConfigPath:                           &config,
+		templatesDir + "agy-persona.md.tmpl": &tmpl,
+		".lotan/adapters/agy-tiers.toml":     s("[named_agents]\ncheap = \"flash\"\n"),
+	}))
+	got := renderMap(t, entries)
+	const hint = " (or `~/.lotan/personas/alpha.md` if `.lotan/` is absent in a worktree)"
+	if p := got[".agents/agy-agents/agy-alpha.md"]; !strings.Contains(p, "Read `.lotan/personas/alpha.md`"+hint+" now") {
+		t.Fatalf("persona pointer lacks the worktree fallback: %s", p)
+	}
+	if r := got[".agents/agy-agents/agy-lotan-research.md"]; strings.Contains(r, "worktree") {
+		t.Fatalf("research skill pointer carries a persona fallback: %s", r)
+	}
+	core := t.TempDir()
+	stealth, err := RenderStealth(RepoOptions{CoreRoot: core}, entries, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range stealth {
+		if e.Path == ".agents/agy-agents/agy-alpha.md" && !strings.Contains(string(e.Content), "Read `"+core+"/.lotan/personas/alpha.md` now") {
+			t.Fatalf("stealth pointer is not the bare absolute path: %s", e.Content)
+		}
+	}
+}
+
 func TestRenderPersonaToolDenylist(t *testing.T) {
 	config := baseTOML + "excludeTools = \"edit, bg_run_pi_attested\"\n"
 	out := renderMap(t, fixture(map[string]*string{ConfigPath: &config}))

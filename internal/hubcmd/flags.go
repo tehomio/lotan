@@ -12,6 +12,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
 )
 
@@ -26,6 +27,7 @@ const (
 	DefaultDBDriver         = DBDriverSQLite
 	DefaultDBDSN            = "~/" + fspath.AppDirName + "/hub.sqlite"
 	DefaultLeaseTTL         = 5 * time.Minute
+	DefaultLeaseAckTimeout  = hubdispatch.DefaultAckTimeout
 	DefaultDispatchInterval = 5 * time.Second
 	DefaultCloseoutInterval = hubcloseout.DefaultInterval
 	DefaultWorkspaceDir     = "~/" + fspath.AppDirName + "/hub-workspaces"
@@ -37,6 +39,7 @@ const (
 	envDBDriver         serverEnv = "LOTAN_SERVER_DB_DRIVER"
 	envDBDSN            serverEnv = "LOTAN_SERVER_DB_DSN"
 	envLeaseTTL         serverEnv = "LOTAN_SERVER_LEASE_TTL"
+	envLeaseAckTimeout  serverEnv = "LOTAN_SERVER_LEASE_ACK_TIMEOUT"
 	envDispatchInterval serverEnv = "LOTAN_SERVER_DISPATCH_INTERVAL"
 	envCloseoutInterval serverEnv = "LOTAN_SERVER_CLOSEOUT_INTERVAL"
 	envStrictWorkerAuth serverEnv = "LOTAN_SERVER_STRICT_WORKER_AUTH"
@@ -81,6 +84,7 @@ type ServeFlags struct {
 	dbDriver         *string
 	dbDSN            *string
 	leaseTTL         *string
+	leaseAckTimeout  *string
 	dispatchInterval *string
 	closeoutInterval *string
 	strictWorkerAuth *bool
@@ -112,6 +116,7 @@ type ServeConfig struct {
 	DBDriver         string
 	DBDSN            string
 	LeaseTTL         time.Duration
+	LeaseAckTimeout  time.Duration
 	DispatchInterval time.Duration
 	CloseoutInterval time.Duration
 	StrictWorkerAuth bool
@@ -137,6 +142,7 @@ func BindServeFlags(fs *pflag.FlagSet) *ServeFlags {
 	f.dbDriver = fs.String("db-driver", envString(envDBDriver, DefaultDBDriver), "hub store driver: sqlite or postgres (a postgres:// or postgresql:// --db-dsn implies postgres)")
 	f.dbDSN = fs.String("db-dsn", envString(envDBDSN, DefaultDBDSN), "hub store DSN (SQLite file path, or a postgres:// URL)")
 	f.leaseTTL = fs.String("lease-ttl", f.envDurationString(envLeaseTTL, DefaultLeaseTTL), "lease time-to-live without renewal (positive duration)")
+	f.leaseAckTimeout = fs.String("lease-ack-timeout", f.envDurationString(envLeaseAckTimeout, DefaultLeaseAckTimeout), "how long a dispatched lease waits for the worker's acknowledgement before its bead is re-dispatched (positive duration)")
 	f.dispatchInterval = fs.String("dispatch-interval", f.envDurationString(envDispatchInterval, DefaultDispatchInterval), "how often queued beads are dispatched to workers (positive duration)")
 	f.closeoutInterval = fs.String("closeout-interval", f.envDurationString(envCloseoutInterval, DefaultCloseoutInterval), "how often the server-side epic closeout pass runs (positive duration)")
 	f.strictWorkerAuth = fs.Bool("strict-worker-auth", f.envBool(envStrictWorkerAuth), "refuse the admin --token-file as a worker credential; require per-worker tokens")
@@ -265,6 +271,10 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 	if err != nil {
 		return ServeConfig{}, err
 	}
+	ackTimeout, err := parsePositiveDuration("--lease-ack-timeout", *f.leaseAckTimeout)
+	if err != nil {
+		return ServeConfig{}, err
+	}
 	dispatch, err := parsePositiveDuration("--dispatch-interval", *f.dispatchInterval)
 	if err != nil {
 		return ServeConfig{}, err
@@ -289,6 +299,7 @@ func (f *ServeFlags) Resolve() (ServeConfig, error) {
 		DBDriver:         driver,
 		DBDSN:            dsn,
 		LeaseTTL:         leaseTTL,
+		LeaseAckTimeout:  ackTimeout,
 		DispatchInterval: dispatch,
 		CloseoutInterval: closeoutInterval,
 		StrictWorkerAuth: *f.strictWorkerAuth,

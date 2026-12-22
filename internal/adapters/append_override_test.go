@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/overlay"
 )
 
 func writeTree(t *testing.T, root string, files map[string]string) {
@@ -85,4 +87,103 @@ func TestRenderRepoRefusesInvalidComposition(t *testing.T) {
 			}
 		})
 	}
+}
+
+func reviewInputsWithAgy(t *testing.T) map[string]*string {
+	t.Helper()
+	inputs := reviewInputs(t)
+	cfg := *inputs[ConfigPath] + "\n[targets.agy]\npersonas = \".lotan/agy-agents/agy-{name}.md\"\n"
+	inputs[ConfigPath] = &cfg
+	inputs[templatesDir+"agy-persona.md.tmpl"] = s("---\nname: \"agy-{{name}}\"\ndescription: {{description}}\nmodel: {{model}}\ntools: [{{tools}}]\n---\n\n" +
+		GeneratedMarker + "\n\nRead `{{source}}` now and follow it exactly.{{context_brief}}\n")
+	inputs[".lotan/adapters/agy-tiers.toml"] = s("[named_agents]\ncheap = \"flash\"\n")
+	return inputs
+}
+
+func TestRenderRepoLayeredComposesAgyAppendAndOverride(t *testing.T) {
+	t.Run("multi-layer append preserves review tools and layer order", func(t *testing.T) {
+		global, repo, home := t.TempDir(), t.TempDir(), t.TempDir()
+		writeTree(t, global, map[string]string{
+			"overlay/overlay.toml":       "[personas.alpha]\nmode = \"append\"\n[personas.custom]\ndescription = \"custom\"\nrole = \"author\"\ntier = \"cheap\"\n",
+			"overlay/personas/alpha.md":  "enterprise checklist\n",
+			"overlay/personas/custom.md": "---\nname: custom\n---\n\ncustom base\n",
+		})
+		writeTree(t, repo, map[string]string{
+			".agents/overlay/overlay.toml":       "[personas.custom]\nmode = \"append\"\n",
+			".agents/overlay/personas/custom.md": "custom addendum\n",
+		})
+		writeTree(t, home, map[string]string{
+			"overlay/overlay.toml":      "[personas.alpha]\nmode = \"append\"\nexclude_tools = \"edit, write, bash\"\n",
+			"overlay/personas/alpha.md": "repo criteria\n",
+		})
+		got, err := RenderRepoLayered(RepoOptions{Root: repo, GlobalDir: global, RepoHomeDir: home}, fixture(reviewInputsWithAgy(t)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]string{}
+		for _, e := range got {
+			m[e.Path] = string(e.Content)
+		}
+		agyAlpha := m[".lotan/agy-agents/agy-alpha.md"]
+		if !overlay.HasCompositionMarker([]byte(agyAlpha)) {
+			t.Fatalf("agy-alpha missing composition marker:\n%s", agyAlpha)
+		}
+		for _, want := range []string{
+			`name: "agy-alpha"`,
+			"model: inherit\n",
+			"tools: [read_file, list_dir, grep_search, find_by_name]\n",
+			GeneratedMarker,
+			"## Context brief",
+			"core body\n\n<!-- lotan-overlay-append: global:" + filepath.ToSlash(filepath.Join(global, "overlay/personas/alpha.md")) + " -->\n\nenterprise checklist\n\n" +
+				"<!-- lotan-overlay-append: home-local:" + filepath.ToSlash(filepath.Join(home, "overlay/personas/alpha.md")) + " -->\n\nrepo criteria\n",
+		} {
+			if !strings.Contains(agyAlpha, want) {
+				t.Errorf("agy-alpha missing %q:\n%s", want, agyAlpha)
+			}
+		}
+		for _, forbid := range []string{".lotan/personas/", "run_command", "write_to_file", "replace_file_content"} {
+			if strings.Contains(agyAlpha, forbid) {
+				t.Errorf("agy-alpha unexpectedly contains %q:\n%s", forbid, agyAlpha)
+			}
+		}
+
+		// Appending onto an earlier layer's add persona also composes its agy adapter.
+		agyCustom := m[".lotan/agy-agents/agy-custom.md"]
+		if !overlay.HasCompositionMarker([]byte(agyCustom)) {
+			t.Fatalf("agy-custom missing composition marker:\n%s", agyCustom)
+		}
+		if !strings.Contains(agyCustom, "custom base\n\n<!-- lotan-overlay-append: repo:.agents/overlay/personas/custom.md -->\n\ncustom addendum\n") {
+			t.Errorf("agy-custom missing composed body:\n%s", agyCustom)
+		}
+		if !strings.Contains(agyCustom, "run_command") || strings.Contains(agyCustom, "Read `") {
+			t.Errorf("agy-custom unexpected header/tools:\n%s", agyCustom)
+		}
+	})
+
+	t.Run("override replaces core body and keeps read-only review tools", func(t *testing.T) {
+		repo := t.TempDir()
+		writeTree(t, repo, map[string]string{
+			".agents/overlay/overlay.toml":      "[personas.alpha]\nmode = \"override\"\nexclude_tools = \"edit, write\"\n",
+			".agents/overlay/personas/alpha.md": "---\nname: alpha\n---\n\noverridden review body\n",
+		})
+		got, err := RenderRepo(repo, fixture(reviewInputsWithAgy(t)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]string{}
+		for _, e := range got {
+			m[e.Path] = string(e.Content)
+		}
+		agyAlpha := m[".lotan/agy-agents/agy-alpha.md"]
+		if !overlay.HasCompositionMarker([]byte(agyAlpha)) {
+			t.Fatalf("overridden agy-alpha missing composition marker:\n%s", agyAlpha)
+		}
+		if strings.Contains(agyAlpha, "core body") || strings.Contains(agyAlpha, ".lotan/personas/") {
+			t.Errorf("overridden agy-alpha still contains core body or pointer:\n%s", agyAlpha)
+		}
+		if !strings.Contains(agyAlpha, "tools: [read_file, list_dir, grep_search, find_by_name]\n") ||
+			!strings.Contains(agyAlpha, "<!-- lotan-overlay-override: repo:.agents/overlay/personas/alpha.md -->\n\noverridden review body\n") {
+			t.Errorf("overridden agy-alpha unexpected:\n%s", agyAlpha)
+		}
+	})
 }

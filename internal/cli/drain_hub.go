@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/drainstatus"
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
@@ -319,14 +320,70 @@ func (h *hubDrains) list(only string, status bool) int {
 			ceiling = fmt.Sprintf("P%d", d.GetMaxPriority())
 		}
 		line := fmt.Sprintf("%s [%s] ceiling %s %s", d.GetBeadId(), d.GetKind(), ceiling, d.GetNote())
-		if p := d.GetProgress(); status && p != nil {
+		p := d.GetProgress()
+		if status && p != nil {
 			line = fmt.Sprintf("%s [%s] %d/%d closed, %d workable, %d blocked, %d need a person",
 				d.GetBeadId(), d.GetKind(), p.GetClosed(), p.GetTotal(), p.GetWorkable(), len(p.GetBlocked()), len(p.GetNeedsHuman()))
 		}
 		lines = append(lines, strings.TrimRight(line, " "))
+		if !status {
+			continue
+		}
+		if c := hubDrainCloseout(d); c != nil {
+			lines = append(lines, "  "+c.Line())
+		}
+		if p == nil {
+			continue
+		}
+		for _, detail := range []struct {
+			label string
+			ids   []string
+		}{
+			{"blocked", p.GetBlocked()},
+			{"needs-human", p.GetNeedsHuman()},
+			{"no-auto", p.GetNoAuto()},
+			{"post-merge", p.GetPostMerge()},
+		} {
+			if len(detail.ids) > 0 {
+				lines = append(lines, fmt.Sprintf("  %s: %s", detail.label, strings.Join(detail.ids, ", ")))
+			}
+		}
+		if p.GetWedgedReason() != "" {
+			lines = append(lines, "  wedged: "+p.GetWedgedReason())
+		} else if p.GetWedged() {
+			lines = append(lines, "  wedged: yes")
+		}
 	}
 	_, _ = fmt.Fprintln(h.stdout, term.ScrubTerminalText(strings.Join(lines, "\n")))
 	return exitOK
+}
+
+// hubDrainCloseout maps a HubDrainEntry's closeout (falling back to its
+// progress closeout) onto drainstatus.Closeout for consistent Line rendering.
+func hubDrainCloseout(d *hubpb.HubDrainEntry) *drainstatus.Closeout {
+	c := d.GetCloseout()
+	if c == nil || c.GetStage() == "" {
+		c = d.GetProgress().GetCloseout()
+	}
+	if c == nil || c.GetStage() == "" {
+		return nil
+	}
+	return &drainstatus.Closeout{
+		Stage:           c.GetStage(),
+		PRNumber:        int(c.GetPrNumber()),
+		PRURL:           c.GetPrUrl(),
+		PRCI:            c.GetPrCi(),
+		MergeSHA:        c.GetMergeSha(),
+		ReleaseMode:     c.GetReleaseMode(),
+		ReleasePRMerge:  c.GetReleasePrMerge(),
+		ReleasePRNumber: int(c.GetReleasePrNumber()),
+		ReleasePRURL:    c.GetReleasePrUrl(),
+		ReleaseRunID:    c.GetReleaseRunId(),
+		ReleaseRunURL:   c.GetReleaseRunUrl(),
+		ReleaseTag:      c.GetReleaseTag(),
+		Detail:          c.GetDetail(),
+		UpdatedAt:       c.GetUpdatedAt(),
+	}
 }
 
 func firstNonEmpty(values ...string) string {

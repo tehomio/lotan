@@ -6,7 +6,7 @@ workflows = ".agents/skills/{name}/SKILL.md"
 personas = ".agents/agents/{name}.md"
 
 [targets.agy]
-personas = ".lotan/agy-agents/agy-{name}.md"
+personas = ".agents/agy-agents/agy-{name}.md"
 
 [descriptions]
 architect = "Use this agent as the default architect for Build and standard Research to turn requirements into a concise, read-only implementation plan and dependency-minimal parallel work graph of file-disjoint packages. It never writes code and escalates to principal-architect strictly for frontier deep design."

@@ -1,0 +1,374 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/drains"
+	"github.com/tehomio/lotan/internal/hubforge"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// TestStaleReconcilerClearsWhatNoLongerNeedsAHuman pins the reconcile rules:
+// an escalation or pending card whose bead closed or whose pull request
+// merged, closed or moved on is closed or withdrawn; an escalation a fix bead
+// is already draining is parked until that bead is no longer active; anything
+// still live, outside a hub repository or not about a PR is left alone, as is
+// a closeout escalation whose epic's only open children are post-merge work
+// (which cannot run until the release succeeds) or a research epic left open.
+func TestStaleReconcilerClearsWhatNoLongerNeedsAHuman(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	forge := supervisorforge.NewFakeClient()
+	forge.PRs = []supervisorforge.PRSummary{{Number: 5, HeadSHA: shaB}, {Number: 6, HeadSHA: shaA}}
+	tracker := newFakeDoltTracker("b",
+		beads.Record{ID: "b-open"},
+		beads.Record{ID: "b-closed", Status: beads.StatusClosed},
+		beads.Record{ID: "fix-1", Status: beads.StatusInProgress, Title: "fix(ci): repair PR #6"},
+		beads.Record{ID: "b-epic", IssueType: "epic"},
+		beads.Record{ID: "b-epic.1", Parent: "b-epic", Labels: []string{"post-merge"}},
+		beads.Record{ID: "b-res", IssueType: "epic"},
+		beads.Record{ID: "b-res.1", Parent: "b-res"},
+	)
+	for _, a := range []hubstore.Approval{
+		{ApprovalID: "ap-merged", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#4", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
+		{ApprovalID: "ap-moved", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#5", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
+		{ApprovalID: "ap-current", Kind: supervisorflows.RenovateMergeApprovalKind, TargetRef: "#6", DetailsJSON: `{"head_sha":"` + shaA + `"}`},
+		{ApprovalID: "ap-bead", Kind: supervisorflows.DeployCardKind, TargetRef: "b-closed", DetailsJSON: `{"bead":"b-closed"}`},
+		{ApprovalID: "ap-live", Kind: supervisorflows.DeployCardKind, TargetRef: "b-open", DetailsJSON: `{"bead":"b-open"}`},
+	} {
+		a.HubRepoID, a.Summary, a.CreatedAt = repoID, "card", time.Now()
+		if _, err := st.PutApproval(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	esc := func(id, flow, repo, target, bead string) *hubpb.SupervisorEscalation {
+		return &hubpb.SupervisorEscalation{Id: id, Flow: flow, Kind: "k", Repo: repo, Target: target, BeadId: bead}
+	}
+	relay := newFakeEscalations("sup-1",
+		esc("e-bead", "deploy", repoID, "x", "b-closed"),
+		esc("e-pr-gone", supervisorflows.CloseoutFlowName, "tehomio/alpha", "4", ""),
+		esc("e-fixing", supervisorflows.CloseoutFlowName, repoID, "6", ""),
+		esc("e-live", supervisorflows.CloseoutFlowName, repoID, "5", ""),
+		esc("e-card", supervisorflows.RenovateMergeApprovalKind, repoID, "ap-moved", ""),
+		esc("e-local", supervisorflows.CloseoutFlowName, "/home/op/alpha", "4", "b-closed"),
+		esc("e-alert", supervisorflows.AlertsFlowName, repoID, "4", ""),
+		&hubpb.SupervisorEscalation{Id: "e-release", Flow: supervisorflows.CloseoutFlowName, Kind: supervisorflows.WakeReleaseFailed, Repo: repoID, Target: "b-epic", BeadId: "b-epic"},
+		&hubpb.SupervisorEscalation{Id: "e-research", Flow: supervisorflows.CloseoutFlowName, Kind: supervisorflows.WakeResearchEpicOpen, Repo: repoID, Target: "b-res", BeadId: "b-res"},
+	)
+	var changed []string
+	r := &hubsupervisor.StaleReconciler{
+		Repos: st, Approvals: st, Escalations: relay, Forge: fakePRSummaries{forge},
+		Trackers:          func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		OnApprovalsChange: func(id string) { changed = append(changed, id) },
+	}
+	if err := r.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	pending, err := st.ListApprovals(ctx, hubstore.ApprovalFilter{Status: hubstore.ApprovalPending})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, a := range pending {
+		left = append(left, a.ApprovalID)
+	}
+	slices.Sort(left)
+	if !slices.Equal(left, []string{"ap-current", "ap-live"}) || !slices.Equal(changed, []string{repoID}) {
+		t.Fatalf("pending cards = %v (changes %v), want only ap-current and ap-live after one change", left, changed)
+	}
+	if got := relay.state("sup-1"); !slices.Equal(got, []string{
+		"e-alert:needs_decision", "e-fixing:parked", "e-live:needs_decision", "e-local:needs_decision",
+		"e-release:needs_decision", "e-research:needs_decision",
+	}) {
+		t.Fatalf("escalations = %v, want stale ones closed and the one a fix drains parked", got)
+	}
+
+	// Once the fix bead is no longer active, the parked escalation returns to
+	// the operator's queue.
+	if err := tracker.Close("fix-1", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := relay.state("sup-1"); !slices.Contains(got, "e-fixing:needs_decision") {
+		t.Fatalf("escalations = %v, want e-fixing back in needs_decision", got)
+	}
+}
+
+const obsoleteFixTitle = "fix(deps): repair failing checks on Renovate PR #3486"
+
+// obsoleteFixRig is a hub repo with a renovate-fix bead for PR #3486, a drain
+// and a live lease on it, and escalations about it.
+type obsoleteFixRig struct {
+	st      hubstore.Store
+	forge   *supervisorforge.FakeClient
+	tracker *fakeDoltTracker
+	relay   *fakeEscalations
+	aborter *fakeLeaseAborter
+	waker   *fakeWaker
+	lease   hubstore.Lease
+}
+
+func newObsoleteFixRig(t *testing.T, extra ...beads.Record) *obsoleteFixRig {
+	t.Helper()
+	ctx := context.Background()
+	st := newStore(t)
+	recs := append([]beads.Record{{
+		ID: "b-fix", Title: obsoleteFixTitle, Labels: []string{"no-spec", "renovate-fix"}, Status: beads.StatusInProgress,
+	}}, extra...)
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "b-fix", Kind: "bead", SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	lease, err := st.CreateLease(ctx, hubstore.NewLease{
+		HubRepoID: repoID, BeadID: "b-fix", WorkerClientID: "w1", Now: now, ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	esc := func(id, target, bead string) *hubpb.SupervisorEscalation {
+		return &hubpb.SupervisorEscalation{Id: id, Flow: supervisorflows.RenovateFlowName, Kind: "k", Repo: repoID, Target: target, BeadId: bead}
+	}
+	return &obsoleteFixRig{
+		st: st, forge: supervisorforge.NewFakeClient(), tracker: newFakeDoltTracker("b", recs...),
+		relay:   newFakeEscalations("sup-1", esc("e-bead", "x", "b-fix"), esc("e-target", "#3486", "")),
+		aborter: &fakeLeaseAborter{}, waker: &fakeWaker{}, lease: lease,
+	}
+}
+
+func (g *obsoleteFixRig) reconciler(tracker beads.Client) *hubsupervisor.StaleReconciler {
+	return &hubsupervisor.StaleReconciler{
+		Repos: g.st, Escalations: g.relay, Forge: fakePRSummaries{g.forge},
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		Fixes:    g.st, Leases: g.aborter, Wake: g.waker,
+	}
+}
+
+func (g *obsoleteFixRig) drains(t *testing.T) int {
+	t.Helper()
+	ds, err := g.st.ListDrains(context.Background(), repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(ds)
+}
+
+func (g *obsoleteFixRig) audits(t *testing.T) []hubstore.AuditEntry {
+	t.Helper()
+	as, err := g.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "bead.close"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return as
+}
+
+// TestStaleReconcilerClosesRenovateFixOfGonePR pins the obsolete-fix rule: a
+// renovate-fix bead whose pull request is absent from a complete open list is
+// closed with its drain removed, its live lease aborted and the close audited,
+// and its escalations resolve in the same tick; an open PR, an unreadable or
+// capped list, or a bead without the label leaves everything alone, and a
+// failed close is audited and keeps the drain and lease.
+func TestStaleReconcilerClosesRenovateFixOfGonePR(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("closes the bead of a gone PR", func(t *testing.T) {
+		g := newObsoleteFixRig(t)
+		g.forge.PRs = []supervisorforge.PRSummary{{Number: 7}}
+		if err := g.reconciler(g.tracker).Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.tracker.closedIDs(); !slices.Equal(got, []string{"b-fix"}) {
+			t.Fatalf("closed = %v, want b-fix", got)
+		}
+		if g.drains(t) != 0 {
+			t.Fatal("drain was kept")
+		}
+		if got := g.aborter.got(); !slices.Equal(got, []string{g.lease.LeaseID}) {
+			t.Fatalf("aborted leases = %v, want %s", got, g.lease.LeaseID)
+		}
+		as := g.audits(t)
+		if len(as) != 1 || as[0].Outcome != hubstore.AuditOK || as[0].Target != "b-fix" || as[0].ActorRole != hubstore.RoleSupervisor ||
+			as[0].DetailJSON != `{"pr":3486,"rule":"obsolete-renovate-fix"}` {
+			t.Fatalf("audit = %+v, want one ok bead.close row for PR 3486", as)
+		}
+		if n := g.waker.calls.Load(); n != 1 {
+			t.Fatalf("wake calls = %d, want 1", n)
+		}
+		if got := g.relay.state("sup-1"); len(got) != 0 {
+			t.Fatalf("escalations = %v, want both resolved in the same tick", got)
+		}
+	})
+
+	t.Run("names the PR in the description when the title does not", func(t *testing.T) {
+		g := newObsoleteFixRig(t, beads.Record{
+			ID: "b-desc", Title: "fix(deps): update foo", Labels: []string{"renovate-fix"},
+			Description: "PR: https://github.com/tehomio/tevel/pull/3486\nheadRefName: renovate/foo",
+		})
+		if err := g.reconciler(g.tracker).Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.tracker.closedIDs(); !slices.Equal(got, []string{"b-desc", "b-fix"}) {
+			t.Fatalf("closed = %v, want b-desc and b-fix", got)
+		}
+	})
+
+	capped := make([]supervisorforge.PRSummary, hubforge.OpenPRListCap)
+	for i := range capped {
+		capped[i].Number = 10000 + i
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(g *obsoleteFixRig)
+	}{
+		{name: "PR still open", setup: func(g *obsoleteFixRig) { g.forge.PRs = []supervisorforge.PRSummary{{Number: 3486}} }},
+		{name: "open list unreadable", setup: func(g *obsoleteFixRig) { g.forge.Err = errors.New("forge down") }},
+		{name: "open list at the cap", setup: func(g *obsoleteFixRig) { g.forge.PRs = capped }},
+	} {
+		t.Run(tc.name+" leaves the bead", func(t *testing.T) {
+			g := newObsoleteFixRig(t)
+			tc.setup(g)
+			if err := g.reconciler(g.tracker).Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(g.tracker.closedIDs()) != 0 || g.drains(t) != 1 || len(g.aborter.got()) != 0 || len(g.audits(t)) != 0 || g.waker.calls.Load() != 0 {
+				t.Fatal("bead, drain or lease was touched")
+			}
+		})
+	}
+
+	t.Run("a bead without the renovate-fix label is untouched", func(t *testing.T) {
+		g := newObsoleteFixRig(t, beads.Record{ID: "b-other", Title: obsoleteFixTitle, Labels: []string{"no-spec"}})
+		if err := g.reconciler(g.tracker).Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.tracker.closedIDs(); slices.Contains(got, "b-other") {
+			t.Fatalf("closed = %v, b-other must stay open", got)
+		}
+	})
+
+	t.Run("a failed close is audited and keeps the drain and lease", func(t *testing.T) {
+		g := newObsoleteFixRig(t)
+		if err := g.reconciler(failCloseTracker{g.tracker, errors.New("dolt down")}).Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		as := g.audits(t)
+		if len(as) != 1 || as[0].Outcome != hubstore.AuditFailed {
+			t.Fatalf("audit = %+v, want one failed row", as)
+		}
+		if g.drains(t) != 1 || len(g.aborter.got()) != 0 || g.waker.calls.Load() != 0 {
+			t.Fatal("drain was removed, lease aborted or dispatcher woken despite the failed close")
+		}
+	})
+}
+
+// TestLevelFlowRunClosesEscalationsItNoLongerReports pins the server-side twin
+// of the runner's level pruning: after a successful run of a server flow, its
+// escalations of a level kind that the run no longer emitted are closed, while
+// other kinds, other flows, a failed run and a run that could not observe the
+// escalation's repository (or anything) change nothing. An escalation with no
+// repository is closed only for a hub-wide flow (vault).
+func TestLevelFlowRunClosesEscalationsItNoLongerReports(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	flow := &supervisorflows.FakeFlow{FlowName: "lvl", Level: []string{"stuck"}}
+	stuckA := supervisorflows.WakeException{Kind: "stuck", Severity: supervisorflows.WakeEscalate, Repo: repoID, Target: "a", DedupKey: "lvl|stuck|a"}
+	relay := newFakeEscalations("sup-1",
+		&hubpb.SupervisorEscalation{Id: "e-a", Flow: "lvl", Kind: "stuck", Repo: repoID, DedupKey: "lvl|stuck|a"},
+		&hubpb.SupervisorEscalation{Id: "e-b", Flow: "lvl", Kind: "stuck", Repo: repoID, DedupKey: "lvl|stuck|b"},
+		&hubpb.SupervisorEscalation{Id: "e-norepo", Flow: "lvl", Kind: "stuck", DedupKey: "lvl|stuck|z"},
+		&hubpb.SupervisorEscalation{Id: "e-once", Flow: "lvl", Kind: "once", Repo: repoID, DedupKey: "lvl|once|c"},
+		&hubpb.SupervisorEscalation{Id: "e-other", Flow: "other", Kind: "stuck", Repo: repoID, DedupKey: "other|stuck|b"},
+		&hubpb.SupervisorEscalation{Id: "e-vault", Flow: hubsupervisor.VaultFlowName, Kind: hubsupervisor.WakeVaultReauth, DedupKey: "vault|reauth"},
+	)
+	h := newHost(t, hubsupervisor.Options{
+		Config: config.DefaultSupervisor(),
+		Flows:  []supervisorflows.Flow{flow, &hubsupervisor.VaultFlow{Renewer: fakeRenewer{}}},
+		Sink:   &fakeSink{},
+		Stale:  &hubsupervisor.StaleReconciler{Repos: st, Escalations: relay},
+	})
+
+	flow.Set(context.Canceled)
+	if err := h.RunFlow(ctx, "lvl"); err == nil {
+		t.Fatal("RunFlow of a failing flow succeeded")
+	}
+	if got := relay.state("sup-1"); len(got) != 6 {
+		t.Fatalf("escalations after a failed run = %v, want all 6 kept", got)
+	}
+
+	flow.Set(nil, stuckA)
+	for _, gap := range []string{"", repoID, "tehomio/alpha"} {
+		flow.Hook = func(_ context.Context, env supervisorflows.Env) { env.Unobserved(gap) }
+		if err := h.RunFlow(ctx, "lvl"); err != nil {
+			t.Fatal(err)
+		}
+		if got := relay.state("sup-1"); len(got) != 6 {
+			t.Fatalf("escalations after a run that did not observe %q = %v, want all 6 kept", gap, got)
+		}
+	}
+
+	flow.Hook = nil
+	if err := h.RunFlow(ctx, "lvl"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.RunFlow(ctx, hubsupervisor.VaultFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if got := relay.state("sup-1"); !slices.Equal(got, []string{"e-a:needs_decision", "e-norepo:needs_decision", "e-once:needs_decision", "e-other:needs_decision"}) {
+		t.Fatalf("escalations = %v, want lvl's unreported level escalation e-b and the renewed vault's e-vault closed", got)
+	}
+}
+
+// TestUnblockRunKeepsEpicWedgedOfAnUnreadableRepo pins that a server unblock
+// run whose tracker read fails for a repository reports it unobserved, so
+// level pruning keeps that repository's open epic-wedged escalation.
+func TestUnblockRunKeepsEpicWedgedOfAnUnreadableRepo(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "wg-epic", Kind: string(drains.KindEpic), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	relay := newFakeEscalations("sup-1", &hubpb.SupervisorEscalation{
+		Id: "e-wedged", Flow: supervisorflows.UnblockFlowName, Kind: supervisorflows.WakeEpicWedged, Repo: repoID,
+		DedupKey: "unblock|epic-wedged|hub:" + repoID + "|wg-epic",
+	})
+	cfg := config.DefaultSupervisor()
+	cfg.Unblock.Enabled = true
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.UnblockFlow{Source: &hubsupervisor.ServerUnblockSource{
+			Store:    st,
+			Trackers: func(hubstore.Repo) (beads.Client, error) { return nil, errors.New("dolt down") },
+		}}},
+		Relay:    &supervisorflows.FakeRelay{},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Sink:     &fakeSink{},
+		Stale:    &hubsupervisor.StaleReconciler{Repos: st, Escalations: relay},
+	})
+	if err := h.RunFlow(ctx, supervisorflows.UnblockFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if got := relay.state("sup-1"); !slices.Equal(got, []string{"e-wedged:needs_decision"}) {
+		t.Fatalf("escalations = %v, want the unreadable repo's e-wedged kept", got)
+	}
+}

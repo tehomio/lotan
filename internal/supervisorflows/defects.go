@@ -51,7 +51,7 @@ const (
 	defectsTitleBytes = 200
 )
 
-// DefectsStore is the persistence the flow needs: the hubstore migration v5
+// DefectsStore is the persistence the flow needs: the hubstore migration v7
 // defect tables plus hub_flow_state for per-repository breaker state.
 // hubstore.Store satisfies it on the server (shared Postgres or SQLite) and in
 // standalone mode (hubstore.OpenDefectsSQLite).

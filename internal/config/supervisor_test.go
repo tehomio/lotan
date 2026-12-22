@@ -306,6 +306,127 @@ func TestSupervisorRuntimeRefusesOutOfBoundsNamingTheKey(t *testing.T) {
 	}
 }
 
+func TestSupervisorRuntimeTriageDefaultsAndLayering(t *testing.T) {
+	r := mustLoad(t, "").Supervisor.Runtime
+	if r.TriageTimeoutSeconds != 240 || r.QuestionTriageTimeoutSeconds != 240 || r.TriageMaxQueueWaitSeconds != 600 ||
+		r.TriageExtendSeconds != 180 || len(r.MCPServers) != 0 {
+		t.Fatalf("triage defaults = %+v", r)
+	}
+
+	repo := newRepo(t)
+	writeUserGlobal(t, `[supervisor.runtime]
+triage_timeout_seconds = 0
+triage_extend_seconds = 60
+[[supervisor.runtime.mcp_servers]]
+name = "global"
+type = "http"
+url = "https://mcp.example.com/sse"
+`)
+	write(t, repo, LocalConfigRelPath, `[supervisor.runtime]
+question_triage_timeout_seconds = -1
+triage_extend_seconds = 90
+[[supervisor.runtime.mcp_servers]]
+name = "grafana"
+type = "stdio"
+command = "grafana-mcp"
+args = ["--read-only"]
+env = { LOG_LEVEL = "warn" }
+env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
+[[supervisor.runtime.mcp_servers]]
+name = "docs"
+type = "sse"
+url = "http://127.0.0.1:9000/sse"
+headers_from = { Authorization = "HOST_DOCS_AUTH" }
+`)
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = cfg.Supervisor.Runtime
+	if r.TriageTimeoutSeconds != 0 || r.QuestionTriageTimeoutSeconds != -1 || r.TriageMaxQueueWaitSeconds != 600 || r.TriageExtendSeconds != 90 {
+		t.Fatalf("layered triage keys = %+v", r)
+	}
+	// A layer that sets mcp_servers replaces the earlier layer's list.
+	if len(r.MCPServers) != 2 || r.MCPServers[0].Name != "grafana" || r.MCPServers[0].EnvFrom["GRAFANA_TOKEN"] != "HOST_GRAFANA_TOKEN" ||
+		r.MCPServers[0].Args[0] != "--read-only" || r.MCPServers[1].Type != "sse" || r.MCPServers[1].HeadersFrom["Authorization"] != "HOST_DOCS_AUTH" {
+		t.Fatalf("mcp_servers = %+v", r.MCPServers)
+	}
+}
+
+// A layer's mcp_servers replaces the earlier list outright: a longer earlier
+// list must not leak fields (a secret mapping, a url) into the later layer's
+// entries at the same index, nor make a valid later list refuse.
+func TestSupervisorRuntimeMCPServersLayerReplacesWithoutLeaking(t *testing.T) {
+	repo := newRepo(t)
+	writeUserGlobal(t, `[[supervisor.runtime.mcp_servers]]
+name = "g1"
+type = "http"
+url = "https://mcp.example.com/one"
+headers_from = { Authorization = "HOST_G1_AUTH" }
+[[supervisor.runtime.mcp_servers]]
+name = "g2"
+type = "stdio"
+command = "g2-mcp"
+args = ["--g2"]
+env_from = { G2_TOKEN = "HOST_G2_TOKEN" }
+[[supervisor.runtime.mcp_servers]]
+name = "g3"
+type = "http"
+url = "https://mcp.example.com/three"
+`)
+	write(t, repo, LocalConfigRelPath, `[[supervisor.runtime.mcp_servers]]
+name = "local"
+type = "stdio"
+command = "local-mcp"
+`)
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("local stdio list over a longer http list must load: %v", err)
+	}
+	want := []SupervisorMCPServer{{Name: "local", Type: SupervisorMCPTypeStdio, Command: "local-mcp"}}
+	if got := cfg.Supervisor.Runtime.MCPServers; !reflect.DeepEqual(got, want) {
+		t.Fatalf("mcp_servers = %+v, want %+v", got, want)
+	}
+}
+
+func TestSupervisorRuntimeTriageAndMCPRefusalsNameTheKeyWithoutEchoing(t *testing.T) {
+	const secret = "s3cr3t-sentinel"
+	mcp := func(body string) string { return "[[supervisor.runtime.mcp_servers]]\n" + body }
+	stdio := "name = \"a\"\ntype = \"stdio\"\ncommand = \"mcp-a\"\n"
+	httpSrv := "name = \"h\"\ntype = \"http\"\nurl = \"https://mcp.example.com\"\n"
+	for _, tc := range []struct{ body, key string }{
+		{"[supervisor.runtime]\ntriage_timeout_seconds = -1\n", "supervisor.runtime.triage_timeout_seconds"},
+		{"[supervisor.runtime]\ntriage_timeout_seconds = 3601\n", "supervisor.runtime.triage_timeout_seconds"},
+		{"[supervisor.runtime]\nquestion_triage_timeout_seconds = -2\n", "supervisor.runtime.question_triage_timeout_seconds"},
+		{"[supervisor.runtime]\nquestion_triage_timeout_seconds = 3601\n", "supervisor.runtime.question_triage_timeout_seconds"},
+		{"[supervisor.runtime]\ntriage_max_queue_wait_seconds = 59\n", "supervisor.runtime.triage_max_queue_wait_seconds"},
+		{"[supervisor.runtime]\ntriage_max_queue_wait_seconds = 3601\n", "supervisor.runtime.triage_max_queue_wait_seconds"},
+		{"[supervisor.runtime]\ntriage_extend_seconds = 29\n", "supervisor.runtime.triage_extend_seconds"},
+		{"[supervisor.runtime]\ntriage_extend_seconds = 1801\n", "supervisor.runtime.triage_extend_seconds"},
+		{mcp("name = \"Bad Name " + secret + "\"\ntype = \"stdio\"\ncommand = \"c\"\n"), "supervisor.runtime.mcp_servers[0].name"},
+		{mcp(stdio) + mcp(stdio), "supervisor.runtime.mcp_servers[1].name"},
+		{mcp("name = \"a\"\ntype = \"ws\"\n"), "supervisor.runtime.mcp_servers[0].type"},
+		{mcp("name = \"a\"\ntype = \"stdio\"\n"), "supervisor.runtime.mcp_servers[0].command"},
+		{mcp(stdio + "url = \"https://mcp.example.com\"\n"), "supervisor.runtime.mcp_servers[0].url"},
+		{mcp(stdio + "env_from = { \"1BAD\" = \"HOST\" }\n"), "supervisor.runtime.mcp_servers[0].env_from"},
+		{mcp(stdio + "env_from = { OK = \"bad name\" }\n"), "supervisor.runtime.mcp_servers[0].env_from"},
+		{mcp(stdio + "env = { OK = \"v\" }\nenv_from = { OK = \"HOST\" }\n"), "must not both set one variable"},
+		{mcp(httpSrv + "command = \"c\"\n"), "supervisor.runtime.mcp_servers[0].command"},
+		{mcp("name = \"h\"\ntype = \"http\"\nurl = \"https://user:" + secret + "@mcp.example.com\"\n"), "supervisor.runtime.mcp_servers[0].url"},
+		{mcp("name = \"h\"\ntype = \"http\"\nurl = \"ftp://mcp.example.com/" + secret + "\"\n"), "supervisor.runtime.mcp_servers[0].url"},
+		{mcp("name = \"h\"\ntype = \"sse\"\n"), "supervisor.runtime.mcp_servers[0].url"},
+		{mcp(httpSrv + "headers_from = { \"Bad Header\" = \"HOST\" }\n"), "supervisor.runtime.mcp_servers[0].headers_from"},
+		{mcp(httpSrv + "headers_from = { Authorization = \"1BAD\" }\n"), "supervisor.runtime.mcp_servers[0].headers_from"},
+		{mcp(stdio + "bogus = 1\n"), "supervisor.runtime.mcp_servers.bogus"},
+	} {
+		_, err := loadLocal(t, tc.body)
+		requireRefusalNaming(t, tc.body, err, tc.key)
+		if err != nil && strings.Contains(err.Error(), secret) {
+			t.Errorf("refusal for %q echoes a value: %v", tc.body, err)
+		}
+	}
+}
+
 func TestLoadSupervisorRuntimeAndPaths(t *testing.T) {
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)

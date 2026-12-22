@@ -216,3 +216,47 @@ func TestCheckMergeReadiness(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckMergeReadinessWithOptionsAllowNoChecks(t *testing.T) {
+	tests := []struct {
+		name                     string
+		draft                    bool
+		checks, mergeable, state string
+		allowNoChecks            bool
+		wantReady                bool
+		wantCode                 string
+	}{
+		{"empty checks allowed", false, "", "MERGEABLE", "CLEAN", true, true, ""},
+		{"unknown checks allowed", false, "unknown", "MERGEABLE", "CLEAN", true, true, ""},
+		{"unrecognized checks still refused", false, "WEIRD", "MERGEABLE", "CLEAN", true, false, "ci-unknown"},
+		{"failing still refused", false, "FAILURE", "MERGEABLE", "CLEAN", true, false, "ci-failing"},
+		{"pending still refused", false, "PENDING", "MERGEABLE", "CLEAN", true, false, "ci-pending"},
+		{"draft still refused", true, "", "MERGEABLE", "CLEAN", true, false, "pr-draft"},
+		{"post-CI gate still refused", false, "", "MERGEABLE", "BLOCKED", true, false, "pr-blocked"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ready, code, _ := CheckMergeReadinessWithOptions(tc.draft, tc.checks, tc.mergeable, tc.state, tc.allowNoChecks)
+			if ready != tc.wantReady || code != tc.wantCode {
+				t.Fatalf("got (%v, %q), want ready=%v code=%q", ready, code, tc.wantReady, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestReleasePleaseComponent(t *testing.T) {
+	tests := map[string]string{
+		"release-please--branches--main--components--lotan":     "lotan",
+		"release-please--branches--main--components--sub/pkg":   "sub/pkg",
+		"  release-please--branches--epic/x--components--hub  ": "hub",
+		"release-please--branches--main":                        "",
+		"release-please--branches--main--components--":          "",
+		"feature--components--lotan":                            "",
+		"":                                                      "",
+	}
+	for ref, want := range tests {
+		if got := ReleasePleaseComponent(ref); got != want {
+			t.Errorf("ReleasePleaseComponent(%q) = %q, want %q", ref, got, want)
+		}
+	}
+}
