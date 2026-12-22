@@ -55,7 +55,8 @@ Additive migration `version: 5` (shared SQLite + Postgres DDL; if another epic m
 ```sql
 CREATE TABLE IF NOT EXISTS hub_supervisor_budgets (
   entry_id       TEXT PRIMARY KEY,
-  hub_repo_id    TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  scope_key      TEXT NOT NULL,
+  hub_repo_id    TEXT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
   action         TEXT NOT NULL CHECK (action IN ('fix_bead', 'clear_exhausted', 'kill_pane', 'lease_abort')),
   target_key     TEXT NOT NULL,
   actor_role     TEXT NOT NULL DEFAULT '',
@@ -66,13 +67,13 @@ CREATE TABLE IF NOT EXISTS hub_supervisor_budgets (
   created_at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_hub_supervisor_budgets_window
-  ON hub_supervisor_budgets (hub_repo_id, action, target_key, created_at);
+  ON hub_supervisor_budgets (scope_key, action, target_key, created_at);
 CREATE INDEX IF NOT EXISTS idx_hub_supervisor_budgets_dedup
-  ON hub_supervisor_budgets (hub_repo_id, dedup_key)
+  ON hub_supervisor_budgets (scope_key, dedup_key)
   WHERE dedup_key <> '';
 ```
 
-`SupervisorStateStore` adds `RecordSupervisorBudget`, `CountSupervisorBudgetSince`, `FindActiveBudgetByDedup`, and `PruneSupervisorBudgetsBefore` over `BudgetEntry` and `BudgetAction*` constants (`fix_bead`, `clear_exhausted`, `kill_pane`, `lease_abort`). Monotonic lifetime branch-reset counters stay on `hub_reset_counters`.
+For hub-managed repositories, `scope_key = hub_repo_id` and `hub_repo_id` is non-NULL (enabling `ON DELETE CASCADE`). For standalone clients (`hubRepoID == ""`), `scope_key = "client:" + clientId` and `hub_repo_id` is SQL `NULL` (satisfying the FK cleanly on SQLite and Postgres). `SupervisorStateStore` adds `RecordSupervisorBudget`, `CountSupervisorBudgetSince(ctx, scopeKey, action, targetKey, since)`, `FindActiveBudgetByDedup(ctx, scopeKey, dedupKey, since)`, and `PruneSupervisorBudgetsBefore` over `BudgetEntry` and `BudgetAction*` constants (`fix_bead`, `clear_exhausted`, `kill_pane`, `lease_abort`). Monotonic lifetime branch-reset counters stay on `hub_reset_counters`.
 
 ### 3.2 Dolt Read Methods (`internal/doltbeads/`)
 - `Client.Comments(beadID string) ([]Comment, error)`: validates issue existence (`beads.ErrNotFound` if absent) and queries `comments(id, issue_id, author, text, created_at)` ordered by `created_at, id`.
@@ -82,12 +83,12 @@ CREATE INDEX IF NOT EXISTS idx_hub_supervisor_budgets_dedup
 
 ### 4.1 Worker Relay (`internal/hubclient/`)
 - `Actions.PaneTail(ctx, runID, lines)`: validates run ID and active pane (`ERROR_CODE_NOT_FOUND` / `ERROR_CODE_REFUSED` / `ERROR_CODE_UNAVAILABLE`), reads `ScreenReader` under 2s timeout, takes tail `clamp(lines, 1, 500)` (default `120`), scrubs via `term.ScrubTerminalText(redact.Secrets(text))`, caps UTF-8 safely at `32 KiB`, and sets `Truncated` when sliced/trimmed.
-- `Actions.RunEvents(runID, limit)`: validates run ID, reads `journal.Read(Store.JournalPath(runID))` (`ERROR_CODE_NOT_FOUND` on missing file), takes tail `clamp(limit, 1, 200)` (default `50`), scrubs `Data` JSON / `Actor` / `Event` via `redact.Secrets`, drops oldest entries past `64 KiB`, and sets `Truncated`.
+- `Actions.RunEvents(runID, limit)`: validates run ID, checks `os.Stat(Store.JournalPath(runID))` BEFORE reading (`journal.Read` returns `(nil, nil)` on missing files, so `errors.Is(err, os.ErrNotExist)` MUST return `ERROR_CODE_NOT_FOUND`), reads `journal.Read(path)`, takes tail `clamp(limit, 1, 200)` (default `50`), scrubs `Data` JSON / `Actor` / `Event` via `redact.Secrets`, drops oldest entries past `64 KiB`, and sets `Truncated`.
 - Older workers without handlers `18`/`19` hit `dispatch.go`'s `default:` branch returning `ERROR_CODE_UNSUPPORTED`, translated by `lotan-server` to HTTP `501 unsupported`.
 
 ### 4.2 Scoped `RoleSupervisor` Discovery & Read Routes (`internal/hubserver/`)
 - **Scoped discovery fix (`auth.go`, `dispatch_api.go`, `api.go`):** `supervisorAdmitted` admits `GET /api/v1/repos` and `GET /api/v1/clients` for repo-scoped `RoleSupervisor` tokens; `handleHubRepoList` and `handleClients` filter returned entries strictly to `p.AllowsRepo(repoName)`. (`leases`, `approvals`, and `audit` keep their `?hub_repo_id=` filter rule.)
-- **New read-only routes** (all repo-scoped via `supervisorRoute`, registered in `internal/itaudit/manifests.go`):
+- **New read-only routes** (all repo-scoped via `supervisorRoute`, registered in `internal/itaudit/manifests.go`; bead read routes type-assert an optional `BeadReader` interface `{List, Comments}` implemented by `*doltbeads.Client` so existing `BeadWriter` fakes remain unchanged):
   - `GET /api/v1/repos/{repoId}/beads?status=&label=&type=&parent=&q=&limit=`
   - `GET /api/v1/repos/{repoId}/beads/{beadId}` (record + deps + metadata + ordered `comments`, all text scrubbed via `redact.Secrets`)
   - `GET /api/v1/clients/{clientId}/runs/{runId}/pane-tail?lines=N`
@@ -99,7 +100,8 @@ CREATE INDEX IF NOT EXISTS idx_hub_supervisor_budgets_dedup
   - Target keys: `fixesBead` (or `"repo"`) for `fix_bead`; `runId` for `clear_exhausted` and `kill_pane`; `lease.BeadID` for `lease_abort`.
   - Refusal: `409` `{"error":"budget-exceeded","action":...,"target":...,"used":N,"limit":M,"windowHours":24}` + `AuditDenied` row.
   - Admin override: `override: true` succeeds ONLY for `RoleAdmin`; `RoleSupervisor` sending `override: true` fails `403` + `AuditDenied`.
-  - **Shared `UnblockFlow` cap:** `hubsupervisor.HubActionRelay.ClearExhausted` and `KillPane` check and record against `hub_supervisor_budgets`, returning `supervisorflows.ErrRelayRefused` once the shared 24h cap is spent.
+  - **Shared `UnblockFlow` cap:** `hubsupervisor.HubActionRelay` accepts an optional budget-store interface and `Budgets` config field wired from `hubcmd/supervisor_wire.go`; `ClearExhausted` and `KillPane` check and record against `hub_supervisor_budgets` (keyed by `hubRepoID` or `"client:" + clientID`), returning `supervisorflows.ErrRelayRefused` once the shared 24h cap is spent.
+  - **Fail-closed store requirement:** Governed budget/audit routes (`clear-exhausted`, `kill-pane`, `drain-add`, `lease-abort`) return `503 unavailable` when `s.opts.Store == nil`.
 - **Open fix-bead dedup & auto-drain guardrail (`POST /api/v1/repos/{repoId}/beads`):**
   - Accepts additive `dedupKey`, `fixesBead`, and `override`.
   - When `drain: true`: checks effective labels against `needs-human`, `needs-spec`, and server `Guardrails`/`GuardrailsForRepo` `never_unattended`; on violation returns `409 guardrail-blocked` + `AuditDenied` without creating the bead. Any `bug` fix bead without those guarded labels may `--drain`.
@@ -109,15 +111,16 @@ CREATE INDEX IF NOT EXISTS idx_hub_supervisor_budgets_dedup
 - **Governed `clear-exhausted`, `kill-pane`, `lease abort`:** verify repo scope, enforce 24h budget + admin-only `override`, and record `hub_action_audit` rows (`run.clear_exhausted`, `pane.kill`, `lease.abort`).
 - **Secret scrubbing (`D3`):** `redact.Secrets` runs in `audit.go` (`Reason`, `DetailJSON`) and across all bead/drain/answer/action/relay handlers.
 
-### 4.4 Immediate Worker Question Push (`hubserver/registry.go`, `service.go`)
+### 4.4 Immediate Worker Question Push (`hubserver/registry.go`, `service.go`, `supervisor_relay.go`)
 - `Registry.SetState` diffs `Fleet.Questions` against the prior snapshot by `(run, question_id)` and returns newly appearing questions.
-- `Service.handle(ConnectRequest_State)` asynchronously calls `SendSupervisorWake` with `Flow: "question"`, `Kind: "worker-question"`, and `DetailsJson` carrying `severity: "actionable"`, `client_id`, `repo_key`, `repo_name`, `run`, `bead`, `question_id`, `question`, `asked_by`, `options`, `asked_at`. Repo-scoped `Principal` filtering runs automatically inside `SendSupervisorWake`, and older supervisors ignore the wake safely because `severity == "actionable"`.
+- `Service.handle(ConnectRequest_State)` asynchronously calls a repo-scoped wake helper `SendSupervisorWakeForRepo(ctx, nq.RepoName, wake)` in `supervisor_relay.go` with `Flow: "question"`, `Kind: "worker-question"`, and `DetailsJson` carrying `severity: "actionable"`, `client_id`, `repo_key`, `repo_name`, `run`, `bead`, `question_id`, `question`, `asked_by`, `options`, `asked_at`.
+- `SendSupervisorWakeForRepo` checks `p.AllowsRepo(repoName)` directly (falling back to `s.opts.RepoName(ctx, wake.HubRepoId)` only when `repoName == ""`), so BOTH hub-managed and standalone clients strictly filter to authorized supervisors and fail closed without cross-repo broadcasts or drops. Older supervisors ignore the wake safely because `severity == "actionable"`.
 
 ## 5. Two-Phase Triage Lifecycle, Headless Questions & ACP MCP (`internal/supervisorrun/`)
 
 1. **`"triaging"` escalation state (`state.go`, `escalations.go`, `runner.go`):**
    - `EscalationDispositionTriaging = "triaging"`, plus `TriageDeliveredAt`, `TriageDeadlineAt`, `TriageExtended`.
-   - `ActiveEscalations()` and `SupervisorInfo.OpenEscalations` count ONLY `needs_decision` (hiding both `parked` and `triaging`); `SupervisorInfo.TriagingEscalations` reports the `"triaging"` count.
+   - `ActiveEscalations()` and `SupervisorInfo.OpenEscalations` count ONLY `needs_decision` (hiding both `parked` and `triaging`); `SupervisorInfo.TriagingEscalations` reports the `"triaging"` count; `DefaultBootstrap` in `runner.go` separates `e.IsTriaging()` from `NeedsDecision()` on restart.
    - Judgeable server wakes (`non-transient-exhaustion`, `epic-wedged`, `branch-reset-exhausted`, `deploy-failed`, `blocked-run`) seed `"triaging"` when `triage_timeout_seconds > 0` and `driverUp`, with initial queue-starvation backstop `now + triage_max_queue_wait_seconds` (default `600s`).
    - On `flushWakes` delivery, `TriageDeliveredAt = now` and `TriageDeadlineAt = now + triage_timeout_seconds` (default `240s`). On prompt send failure or `!driverUp`, fail open immediately to `"needs_decision"`.
    - `ExtendTriage` (`lotan supervisor triage extend <id>`) extends `TriageDeadlineAt` by `+triage_extend_seconds` (default `180s`) at most once (`TriageExtended = true`; second call returns `ErrTriageAlreadyExtended`).
@@ -154,5 +157,5 @@ Per [`docs/testing.md`](../../../docs/testing.md), fast unit tests cover SQLite 
 | Action | IT ID | File | Boundary | Seam & Binding |
 | --- | --- | --- | --- | --- |
 | `add` | `IT-HUB-18` | `internal/itest/seam_hub_test.go` | `hub` | Real `lotan-server` (SQLite) + fake Dolt SQL + real worker-mode `lotan` loop: scoped `RoleSupervisor` `/repos` & `/clients` filtering; `GET /beads` & `/beads/{id}` with scrubbed comments; `PaneTail`/`RunEvents` relay (and `501 unsupported` fallback); `drain add` & `bead create --drain` `409 guardrail-blocked`; `hub_supervisor_budgets` 24h caps (`409 budget-exceeded`) across `fix_bead`, `clear_exhausted` (shared with `UnblockFlow`), `kill_pane`, `lease_abort` + `RoleAdmin` override / `RoleSupervisor` `403`; `dedup_key` `409 duplicate-fix-bead` returning `existingBeadId`; immediate `SupervisorWake` (`flow="question"`) push on new worker `lotan ask`; secret redaction across audit/notes/relays. Bound initially via `Invariant: "wiring:supervisor-llm-unblocker-judge-hub"` (rebind to canonical `SpecRefs` on archive). |
-| `add` | `IT-SUP-12` | `internal/itest/seam_supervisor_test.go` | `supervisor` | Real `supervisorrun.Runner` (scripted driver, `Launcher == nil`, fake clock): judgeable wakes seed `"triaging"` (excluded from `OpenEscalations`, counted in `TriagingEscalations`); delivery stamps `240s` deadline; `triage extend` succeeds once (`+180s`) and refuses 2nd call; deadline expiry & `600s` queue-starvation backstop fail open to `"needs_decision"`; headless pushed `lotan ask` triages, escalates to `"needs_decision"` on timeout/escalate, and auto-resolves once answered; `AgyACPDriver` passes configured `mcpServers` into `session/new` with `env_from` values redacted from stderr; committed `.agents/lotan.toml` triage/MCP keys exit `2`. Bound initially via `Invariant: "wiring:supervisor-llm-unblocker-judge-runtime"` (rebind to canonical `SpecRefs` on archive). |
-| `update` | `IT-LIVE-04` | `internal/itest/live/seam_postgres_live_test.go` | `live` | Extend Postgres Tier-2 journey to exercise migration v5 `hub_supervisor_budgets` CRUD, rolling-window counts, `FindActiveBudgetByDedup`, and `ON DELETE CASCADE` on repo deletion. |
+| `add` | `IT-SUP-12` | `internal/itest/seam_supervisor_test.go` | `supervisor` | Real compiled `lotan supervisor run` (headless, `Launcher == nil`) + `lotan-server` + `agy` shim (`shims_test.go`; exact fake-clock `240s`/`600s`/`+180s` math stays in `internal/supervisorrun/runner_test.go`): judgeable wake seeds `"triaging"` (excluded from `OpenEscalations`, counted in `TriagingEscalations`); real `lotan supervisor triage extend` extends once and refuses 2nd call; short `triage_timeout_seconds` fails open to `"needs_decision"`; `escalation update --escalate` promotes `"triaging"` to `"needs_decision"`; headless Hub-pushed `lotan ask` triages, opens `"needs_decision"` escalation on timeout/escalate, and auto-resolves once answered; `agy` shim verifies configured `mcpServers` in `session/new` with `env_from` values redacted from stderr; committed `.agents/lotan.toml` triage/MCP keys exit `2`. Bound initially via `Invariant: "wiring:supervisor-llm-unblocker-judge-runtime"` (rebind to canonical `SpecRefs` on archive). |
+| `update` | `IT-LIVE-04` | `internal/itest/live/seam_postgres_live_test.go` | `live` | Extend Postgres Tier-2 journey to exercise migration v5 `hub_supervisor_budgets` CRUD (both hub-repo scoped with `hub_repo_id` non-NULL and standalone `"client:<id>"` with `hub_repo_id` NULL), rolling-window counts, `FindActiveBudgetByDedup`, and `ON DELETE CASCADE` on repo deletion. |

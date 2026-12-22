@@ -38,16 +38,21 @@ packages:
       - internal/hubstore/store_test.go
     spec: |
       Append idempotent migration version 5 to internal/hubstore/migrations.go creating
-      hub_supervisor_budgets (shared SQLite+Postgres DDL, ON DELETE CASCADE on hub_repo_id)
-      plus idx_hub_supervisor_budgets_window and partial idx_hub_supervisor_budgets_dedup.
+      hub_supervisor_budgets (shared SQLite+Postgres DDL with `scope_key TEXT NOT NULL` and
+      nullable `hub_repo_id TEXT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE`
+      so standalone clients use `scope_key="client:<id>"` + SQL NULL while hub repos cascade)
+      plus idx_hub_supervisor_budgets_window(scope_key, action, target_key, created_at) and
+      partial idx_hub_supervisor_budgets_dedup(scope_key, dedup_key) WHERE dedup_key <> ''.
       (If another migration claims v5 on main before merge, rebase cleanly to max(version)+1.)
       Add BudgetAction* constants (fix_bead, clear_exhausted, kill_pane, lease_abort),
-      BudgetEntry struct, and SupervisorStateStore methods (RecordSupervisorBudget,
-      CountSupervisorBudgetSince, FindActiveBudgetByDedup, PruneSupervisorBudgetsBefore)
-      in internal/hubstore/supervisor_state.go; add hub_supervisor_budgets to store_test.go cleanup.
+      BudgetEntry struct (ScopeKey, optional HubRepoID, ...), and SupervisorStateStore methods
+      (RecordSupervisorBudget, CountSupervisorBudgetSince, FindActiveBudgetByDedup,
+      PruneSupervisorBudgetsBefore) in internal/hubstore/supervisor_state.go; add
+      hub_supervisor_budgets to store_test.go cleanup.
     acceptance_tests: |
-      store_test.go verifies v4->v5 upgrade, rolling 24h CountSupervisorBudgetSince boundary,
-      FindActiveBudgetByDedup hit/miss/window, PruneSupervisorBudgetsBefore, and ON DELETE CASCADE.
+      store_test.go verifies v4->v5 upgrade, hub-repo and standalone (NULL hub_repo_id) rows,
+      rolling 24h CountSupervisorBudgetSince boundary, FindActiveBudgetByDedup hit/miss/window,
+      PruneSupervisorBudgetsBefore, and ON DELETE CASCADE on DeleteRepo.
 
   - id: pkg-doltbeads-read
     title: Add doltbeads Client.List and Client.Comments read methods
@@ -107,9 +112,11 @@ packages:
     spec: |
       Add Actions.PaneTail(ctx, runID, lines) (reads ScreenReader under 2s timeout, tails 1..500
       lines default 120, applies term.ScrubTerminalText(redact.Secrets(...)), caps UTF-8 safely at
-      32 KiB with Truncated flag) and Actions.RunEvents(runID, limit) (reads journal.Read, tails
-      1..200 events default 50, scrubs Data JSON/Actor/Event with redact.Secrets, caps at 64 KiB
-      with Truncated flag). Wire Request_PaneTail and Request_RunEvents in hubclient/dispatch.go.
+      32 KiB with Truncated flag) and Actions.RunEvents(runID, limit) (checks os.Stat(path) BEFORE
+      calling journal.Read because journal.Read returns (nil, nil) on missing files, returning
+      ERROR_CODE_NOT_FOUND when os.ErrNotExist; then tails 1..200 events default 50, scrubs
+      Data JSON/Actor/Event with redact.Secrets, caps at 64 KiB with Truncated flag). Wire
+      Request_PaneTail and Request_RunEvents in hubclient/dispatch.go.
     acceptance_tests: |
       hubclient_test.go verifies PaneTail & RunEvents round-trips, line/byte truncation flags,
       secret redaction (Bearer, hvs., sk-, PEM, URL userinfo), and NOT_FOUND/REFUSED/UNAVAILABLE errors.
@@ -128,6 +135,7 @@ packages:
       - internal/hubserver/audit.go
       - internal/hubserver/registry.go
       - internal/hubserver/service.go
+      - internal/hubserver/supervisor_relay.go
       - internal/hubserver/api.go
       - internal/hubserver/dispatch_api.go
       - internal/hubserver/supervisor_actions.go
@@ -135,6 +143,7 @@ packages:
       - internal/hubcmd/supervisor_wire.go
       - internal/hubcmd/hubcmd.go
       - internal/itaudit/manifests.go
+      - internal/hubserver/server_test.go
       - internal/hubserver/tokens_test.go
       - internal/hubserver/supervisor_actions_test.go
       - internal/hubserver/dispatch_api_test.go
@@ -144,32 +153,42 @@ packages:
       1. Scoped RoleSupervisor discovery: admit GET /api/v1/repos and GET /api/v1/clients in
          supervisorAdmitted; filter handleHubRepoList and handleClients to p.AllowsRepo(...).
          Update tokens_test.go to verify 200 filtered to allowed repo only.
-      2. Add read routes in http.go + register in itaudit/manifests.go (initial unit-only coverage):
+      2. Add read routes in http.go + register in itaudit/manifests.go (initial unit-only coverage);
+         define optional BeadReader interface ({List, Comments}, implemented by *doltbeads.Client)
+         in supervisor_actions.go so existing BeadWriter test fakes stay unchanged:
          - GET /api/v1/repos/{repoId}/beads (handleBeadList)
          - GET /api/v1/repos/{repoId}/beads/{beadId} (handleBeadShow with Comments + redact.Secrets)
          - GET /api/v1/clients/{clientId}/runs/{runId}/pane-tail (handlePaneTail)
          - GET /api/v1/clients/{clientId}/runs/{runId}/events (handleRunEvents)
       3. Budgets, dedup & guardrails:
          - Wire Budgets, Guardrails, GuardrailsForRepo on hubserver.Options & hubcmd/supervisor_wire.go.
+         - Fail closed (503 unavailable) on governed routes when Store == nil; update
+           TestSupervisorActionRoutesRelay in server_test.go to pass openTestStore(t) and add
+           a nil-store 503 test.
          - Wrap handleHubDrainAdd with guardrail refusal (409 guardrail-blocked on needs-spec/
            needs-human/never_unattended) + hub_action_audit; audit standalone handleDrainAdd.
          - Wrap handleClearExhausted, handleKillPane, handleLeaseAbort with repo check,
-           hub_supervisor_budgets 24h cap (409 budget-exceeded), RoleAdmin override (403 for
-           RoleSupervisor), and hub_action_audit.
+           hub_supervisor_budgets 24h cap (scope_key=hubRepoID or "client:"+clientId with NULL
+           hub_repo_id for standalone clients -> 409 budget-exceeded), RoleAdmin override (403
+           for RoleSupervisor), and hub_action_audit.
          - Extend handleBeadCreate with dedupKey (stamps dedup:<key>, checks open beads + active
            budget link -> 409 duplicate-fix-bead {existingBeadId}), fixesBead (24h fix_bead cap 3),
            override, and auto-drain guardrail (409 guardrail-blocked).
-         - Share clear_exhausted & kill_pane 24h budgets in hubsupervisor.HubActionRelay with UnblockFlow.
+         - Add budget-store interface & Budgets config field on hubsupervisor.HubActionRelay
+           (wired in hubcmd/supervisor_wire.go) sharing clear_exhausted & kill_pane 24h budgets
+           with UnblockFlow.
       4. Secret scrubbing: apply redact.Secrets in audit.go (Reason + DetailJSON) and all
          bead/drain/answer/action/relay handlers.
       5. Triaging counts & immediate question push:
          - In registry.go supervisorInfoLocked: exclude "triaging" from OpenEscalations; populate
            TriagingEscalations.
-         - In registry.go SetState + service.go handle(ConnectRequest_State): diff newly appearing
-           Fleet.Questions and asynchronously push SupervisorWake (flow="question",
-           kind="worker-question", severity="actionable") via SendSupervisorWake.
+         - In registry.go SetState + service.go handle(ConnectRequest_State) + supervisor_relay.go:
+           diff newly appearing Fleet.Questions and asynchronously push SupervisorWake
+           (flow="question", kind="worker-question", severity="actionable") via a repo-scoped
+           SendSupervisorWakeForRepo(ctx, repoName, wake) helper so both hub-managed and
+           standalone clients strictly enforce p.AllowsRepo(repoName) and fail closed.
     acceptance_tests: |
-      All updated unit suites (tokens_test, supervisor_actions_test, dispatch_api_test,
+      All updated unit suites (server_test, tokens_test, supervisor_actions_test, dispatch_api_test,
       supervisor_relay_test, adapters_flow_test) and `mise run go:it:audit` pass.
 
   - id: pkg-supervisorrun-triage-mcp
@@ -187,13 +206,15 @@ packages:
       - internal/supervisorrun/hub_bridge.go
       - internal/supervisorrun/agy_acp.go
       - internal/supervisorrun/escalations_test.go
+      - internal/supervisorrun/prompt_panes_test.go
       - internal/supervisorrun/question_triage_test.go
       - internal/supervisorrun/runner_test.go
       - internal/supervisorrun/agy_acp_test.go
     spec: |
       1. Add EscalationDispositionTriaging="triaging" and TriageDeliveredAt/TriageDeadlineAt/
          TriageExtended to EscalationRecord; EffectiveDisposition/IsTriaging/NeedsDecision/
-         ActiveEscalations exclude triaging.
+         ActiveEscalations exclude triaging; update DefaultBootstrap in runner.go to separate
+         e.IsTriaging() from NeedsDecision().
       2. Seed judgeable server wakes (non-transient-exhaustion, epic-wedged, branch-reset-exhausted,
          deploy-failed, blocked-run) as "triaging" with queue-starvation backstop deadline (600s);
          stamp TriageDeliveredAt & delivery-anchored deadline (240s) on flushWakes delivery;
@@ -203,8 +224,11 @@ packages:
          EscalationFields.scrubbed() & Park().
       4. Decouple question triage from PromptLauncher: run 15s reconciler unconditionally; handle
          pushed flow="question", kind="worker-question" immediately in onServerWake; when
-         Launcher==nil, fail open to a needs_decision EscalationRecord (SuggestedAction="reply")
-         and auto-resolve once answered.
+         Launcher==nil, never create PromptFileDir or spawn mux panes, fail open to a
+         needs_decision EscalationRecord (SuggestedAction="reply"), and auto-resolve once
+         answered. Update TestNilPromptLauncherDisablesPromptPanes in prompt_panes_test.go
+         accordingly (polling disabled only when Questions==nil or QuestionTriageTimeout<0 &&
+         Launcher==nil).
       5. Wire TriageDeliveredAt/DeadlineAt/Extended in hub_bridge.go escalationProto.
       6. Pass configured MCPServers (resolving env_from/headers_from and registering secret values
          in stderrRing.secrets) into AgyACPDriver session/new.
@@ -315,19 +339,29 @@ packages:
       - pkg-hubui-triaging
     files:
       - internal/itest/seam_hub_test.go
+      - internal/itest/seam_hub_dolt_test.go
       - internal/itest/seam_supervisor_test.go
+      - internal/itest/shims_test.go
       - internal/itest/live/seam_postgres_live_test.go
       - internal/itaudit/manifests.go
       - docs/scheduler-web.md
       - docs/scheduler-drains.md
       - .agents/docs/reference/scheduler-cli.md
     spec: |
-      1. Add IT-HUB-18 (seam_hub_test.go) and IT-SUP-12 (seam_supervisor_test.go) registered via
-         itest.Register (zero time.Sleep, bound per design.md IT Impact table).
-      2. Extend IT-LIVE-04 (seam_postgres_live_test.go) for Postgres hub_supervisor_budgets CRUD + cascade.
-      3. Seal the 4 new HTTP routes in internal/itaudit/manifests.go to `it:IT-HUB-18`.
-      4. Update docs/scheduler-web.md, docs/scheduler-drains.md, and .agents/docs/reference/scheduler-cli.md
-         for new endpoints, budgets, triage lifecycle, MCP config, and CLI verbs.
+      1. Extend DoltServer in seam_hub_dolt_test.go to serve Client.List, Client.Comments, and
+         Client.Create (issue_prefix config lookup, INSERT issues/dependencies), and add IT-HUB-18
+         in seam_hub_test.go registered via itest.Register (zero time.Sleep, bound per design.md).
+      2. Extend the agy shim in shims_test.go to capture session/new mcpServers, and add IT-SUP-12
+         in seam_supervisor_test.go driving compiled `lotan supervisor run` + `lotan-server` +
+         `agy` shim (headless triaging, `triage extend` 1x/refuse-2nd, short-timeout fail-open,
+         `escalation update --escalate`, Hub-pushed headless question, mcpServers + stderr
+         redaction, committed-layer refusal exit 2).
+      3. Extend IT-LIVE-04 (seam_postgres_live_test.go) for Postgres hub_supervisor_budgets CRUD
+         (both hub-repo scoped and standalone NULL hub_repo_id) + ON DELETE CASCADE.
+      4. Seal the 4 new HTTP routes in internal/itaudit/manifests.go to `it:IT-HUB-18`.
+      5. Update docs/scheduler-web.md, docs/scheduler-drains.md, and
+         .agents/docs/reference/scheduler-cli.md for new endpoints, budgets, triage lifecycle,
+         MCP config, and CLI verbs.
     acceptance_tests: |
       `mise run go:generate`, `mise run go:lint`, `mise run go:test:race`, `mise run go:test:it`,
       `mise run go:it:audit`, `mise run go:context:lint`, and `mise run repo:lint` all pass.
