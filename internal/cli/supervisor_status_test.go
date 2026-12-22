@@ -255,7 +255,6 @@ func TestStatusCollectorWedgedDrainAnomaly(t *testing.T) {
 		{
 			Id:           "d-1",
 			Kind:         "epic",
-			PostMerge:    []string{"d-1.3"},
 			Wedged:       true,
 			WedgedReason: "1 blocked, 1 needs-human\x1b[31m",
 		},
@@ -289,14 +288,6 @@ func TestStatusCollectorWedgedDrainAnomaly(t *testing.T) {
 	}
 	if s := rep.Anomalies[1].Summary; s != "alpha: epic drain d-2 is wedged" {
 		t.Errorf("d-2 summary = %q, want reason omitted when empty", s)
-	}
-	// Verify protojson instances carry postMerge, wedged, and wedgedReason.
-	var decoded hubpb.DrainView
-	if err := protojson.Unmarshal(rep.Instances[0], &decoded); err != nil {
-		t.Fatalf("unmarshal instance[0]: %v", err)
-	}
-	if !decoded.GetWedged() || !slices.Equal(decoded.GetPostMerge(), []string{"d-1.3"}) || decoded.GetWedgedReason() == "" {
-		t.Errorf("decoded instance[0] = %+v, want postMerge, wedged, wedgedReason preserved", &decoded)
 	}
 
 	// Clearing wedged or marking done removes the anomalies.

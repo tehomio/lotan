@@ -194,7 +194,7 @@ func TestUnblockAdapterUnreadableTrackerKeepsPanesAndExhaustions(t *testing.T) {
 	}
 }
 
-func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
+func wedgedLocalFixture() (model.Board, *beads.Fake) {
 	board := unblockBoard()
 	board.Focuses = []model.Focus{{Epic: "ep-wedged"}, {Epic: "ep-active"}}
 	bd := &beads.Fake{
@@ -213,6 +213,11 @@ func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
 			},
 		},
 	}
+	return board, bd
+}
+
+func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
+	board, bd := wedgedLocalFixture()
 	src := localUnblock(board, nil, bd)
 	clients, err := src.Clients(context.Background())
 	if err != nil {
@@ -232,16 +237,14 @@ func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
 }
 
 func TestUnblockAdapterLocalDrainsSkippedInWorkerMode(t *testing.T) {
-	board := unblockBoard()
-	board.Focuses = []model.Focus{{Epic: "ep-stale"}}
-	bd := &beads.Fake{ReadError: fmt.Errorf("tracker must not be queried in worker mode")}
-	cfg := config.Config{Server: config.Server{Enabled: true, Mode: config.ServerModeWorker}}
-	src := &prodUnblockSource{
-		Targets:   staticTargets{{RepoRoot: "/work/worker", Local: true, Config: cfg}},
+	board, bd := wedgedLocalFixture()
+	workerCfg := config.Config{Server: config.Server{Enabled: true, Mode: config.ServerModeWorker}}
+	workerSrc := &prodUnblockSource{
+		Targets:   staticTargets{{RepoRoot: "/work/worker", Local: true, Config: workerCfg}},
 		LoadBoard: func(config.Config) (model.Board, error) { return board, nil },
 		Beads:     func(config.Config) beads.Client { return bd },
 	}
-	clients, err := src.Clients(context.Background())
+	clients, err := workerSrc.Clients(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,6 +253,19 @@ func TestUnblockAdapterLocalDrainsSkippedInWorkerMode(t *testing.T) {
 	}
 	if len(clients[0].Blocked) != 0 || len(clients[0].WedgedEpics) != 0 {
 		t.Errorf("worker mode emitted local drains: blocked=%+v wedged=%+v, want empty", clients[0].Blocked, clients[0].WedgedEpics)
+	}
+	if len(bd.ChildrenCalls) != 0 || len(bd.FocusTreeCalls) != 0 {
+		t.Errorf("worker mode queried tracker: children=%v focus_tree=%v, want none", bd.ChildrenCalls, bd.FocusTreeCalls)
+	}
+
+	// Contrast with a non-worker config using the same fixture: local drains are measured.
+	nonWorkerSrc := localUnblock(board, nil, bd)
+	nonWorkerClients, err := nonWorkerSrc.Clients(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nonWorkerClients) != 1 || len(nonWorkerClients[0].WedgedEpics) != 1 || nonWorkerClients[0].WedgedEpics[0].Epic != "ep-wedged" {
+		t.Errorf("non-worker wedged = %+v, want ep-wedged", nonWorkerClients)
 	}
 }
 
