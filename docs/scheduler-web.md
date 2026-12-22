@@ -122,8 +122,8 @@ enabled = true
 enabled = false
 [flows.unblock]              # opt-in; mechanical unblocking + hub drain admission
 enabled = false
-[flows.closeout]             # opt-in; requires a server forge ([forge] or --forge-*)
-enabled = false
+[flows.closeout]             # opt-in; requires a server forge ([forge] or --forge-*); a PR the release train holds
+enabled = false              # (release_hold, or capability/unknown in patch-only) is left alone, never escalated
 [flows.renovate]             # opt-in; requires a server forge ([forge] or --forge-*)
 enabled = false
 [flows.deploy]               # opt-in; deploy approval cards + DeployRunner when adapters exist
@@ -646,7 +646,11 @@ are admin-only, and a supervisor gets `403` there.
   merges the PR server-side pinned to `head_sha` and `merge_method`, and audits
   both `approval.decide` and `pr.merge`; rejecting skips merge execution. A
   decision also wakes the connected supervisors that may see the repository
-  with a `SupervisorWake{kind: "approval-decided"}`.
+  with an `actionable` `SupervisorWake{kind: "approval-decided"}`, which opens
+  no escalation and closes the ones about that card, its target or its bead.
+  The hub withdraws a pending card on its own once its PR is merged, closed or
+  moved past the pinned `head_sha`, or its bead closes (decided by
+  `lotan-server:reconcile`).
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).

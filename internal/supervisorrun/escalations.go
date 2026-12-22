@@ -345,12 +345,38 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 	return id
 }
 
-// pruneEscalations removes every tracked escalation of flow whose dedup key the
-// flow's latest successful run no longer emitted, and returns the removed ones.
-func pruneEscalations(s *RuntimeState, flow string, emitted map[string]bool) []EscalationRecord {
+// resolveDecidedEscalations removes every open escalation an operator decision
+// on approval card approvalID settles, and returns the removed ones: the
+// escalation about the card itself (Target is the approval id), the one about
+// the card's target in the same repository (targetRef, a leading "#" ignored),
+// and the one about the card's bead. Empty arguments match nothing.
+func resolveDecidedEscalations(s *RuntimeState, approvalID, repo, targetRef, bead string) []EscalationRecord {
+	norm := func(t string) string { return strings.TrimPrefix(strings.TrimSpace(t), "#") }
+	targetRef = norm(targetRef)
 	var closed []EscalationRecord
 	s.Escalations = slices.DeleteFunc(s.Escalations, func(x EscalationRecord) bool {
-		if x.Tracked && x.Flow == flow && !emitted[x.DedupKey] {
+		sameRepo := x.Repo == "" || repo == "" || x.Repo == repo
+		match := (approvalID != "" && x.Target == approvalID) ||
+			(targetRef != "" && sameRepo && norm(x.Target) == targetRef) ||
+			(bead != "" && sameRepo && x.BeadID == bead)
+		if match {
+			closed = append(closed, x)
+		}
+		return match
+	})
+	return closed
+}
+
+// pruneEscalations removes every tracked escalation of flow whose dedup key the
+// flow's latest successful run, rep, no longer emitted, and returns the
+// removed ones. One of a repository the run could not observe is kept.
+func pruneEscalations(s *RuntimeState, flow string, rep supervisorflows.FlowReport) []EscalationRecord {
+	if !rep.Observed("") {
+		return nil
+	}
+	var closed []EscalationRecord
+	s.Escalations = slices.DeleteFunc(s.Escalations, func(x EscalationRecord) bool {
+		if x.Tracked && x.Flow == flow && !rep.Emitted[x.DedupKey] && rep.Observed(x.Repo) {
 			closed = append(closed, x)
 			return true
 		}

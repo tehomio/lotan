@@ -1786,9 +1786,21 @@ func (s *Server) approvalDecided(ctx context.Context, a hubstore.Approval) {
 	if s.opts.ApprovalDecided != nil {
 		s.opts.ApprovalDecided(ctx, a)
 	}
-	details, _ := json.Marshal(map[string]string{"status": a.Status, "targetRef": a.TargetRef, "decidedBy": a.DecidedBy})
+	// The operator has just acted: the wake is actionable, so a supervisor
+	// never opens an escalation telling the operator what they decided.
+	facts := map[string]string{
+		"severity": string(supervisorflows.WakeActionable),
+		"status":   a.Status, "targetRef": a.TargetRef, "decidedBy": a.DecidedBy,
+	}
+	var card struct {
+		Bead string `json:"bead"`
+	}
+	if json.Unmarshal([]byte(a.DetailsJSON), &card) == nil && card.Bead != "" {
+		facts["bead"] = card.Bead
+	}
+	details, _ := json.Marshal(facts)
 	wake := &hubpb.SupervisorWake{
-		Flow: a.Kind, Kind: "approval-decided", HubRepoId: a.HubRepoID, Target: a.ApprovalID,
+		Flow: a.Kind, Kind: supervisorflows.WakeApprovalDecided, HubRepoId: a.HubRepoID, Target: a.ApprovalID,
 		Summary: fmt.Sprintf("%s approval %s was %s", a.Kind, a.ApprovalID, a.Status), DetailsJson: string(details),
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchSendTimeout)

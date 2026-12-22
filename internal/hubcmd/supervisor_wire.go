@@ -362,6 +362,7 @@ func fixBeadTrackerOpener(trackers hubdispatch.TrackerFunc) func(hubstore.Repo) 
 type hubServerBridge interface {
 	hubsupervisor.WakeSink
 	hubsupervisor.Caller
+	hubsupervisor.EscalationRelay
 }
 
 var _ hubServerBridge = (*hubserver.Server)(nil)
@@ -434,6 +435,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				Trackers:       deps.Trackers,
 				Policy:         c.closeoutPolicy,
 				OnDrainsChange: func(hubRepoID string) { deps.Changes.PublishHubChange(hubserver.ChangeDrains, hubRepoID) },
+				Trains:         deps.Store,
 				Log:            deps.Log,
 			},
 			Git: &hubsupervisor.ServerCloseoutGit{
@@ -518,6 +520,19 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		Deploy:     deployRunner,
 		Webhooks:   deps.Webhooks,
 		Log:        deps.Log,
+	}
+	o.Stale = &hubsupervisor.StaleReconciler{
+		Repos:       deps.Store,
+		Approvals:   deps.Store,
+		Escalations: deps.Server,
+		Trackers:    deps.Trackers,
+		OnApprovalsChange: func(hubRepoID string) {
+			deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+		},
+		Log: deps.Log,
+	}
+	if deps.Forge != nil {
+		o.Stale.Forge = deps.Forge
 	}
 	if c.ReleaseWatch {
 		o.Watcher = &hubsupervisor.ReleaseTrainWatcher{

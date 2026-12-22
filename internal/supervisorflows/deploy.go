@@ -324,8 +324,13 @@ func (f *DeployFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 	}
 	var excs []WakeException
 	var errs []error
-	if partial != nil && env.Logf != nil {
-		env.Logf("deploy: %v", partial)
+	if partial != nil {
+		for _, repo := range partial.Repos {
+			env.unobserved(repo)
+		}
+		if env.Logf != nil {
+			env.Logf("deploy: %v", partial)
+		}
 	}
 	if err := f.prune(ctx, env, beads, partial); err != nil {
 		errs = append(errs, err)
@@ -336,6 +341,7 @@ func (f *DeployFlow) Tick(ctx context.Context, env Env) ([]WakeException, error)
 	for _, d := range beads {
 		w, err := f.one(ctx, env, d)
 		if err != nil {
+			env.unobserved(d.Repo)
 			err = fmt.Errorf("deploy %s: %w", d.Bead, err)
 			errs = append(errs, err)
 			if env.Logf != nil {
