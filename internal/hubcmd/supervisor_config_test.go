@@ -2,11 +2,14 @@ package hubcmd
 
 import (
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
@@ -46,6 +49,22 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"relative adapter argv0":             "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
 		"release_train non-positive sync":    "[release_train]\nsync_interval = \"0s\"\n",
 		"dependencies empty author":          "[dependencies]\nauthors = [\"\"]\n",
+		"release_prs non-positive poll":      "[release_prs]\npoll_interval = \"0s\"\n",
+		"release_prs poll below bound":       "[release_prs]\npoll_interval = \"10s\"\n",
+		"release_prs poll above bound":       "[release_prs]\npoll_interval = \"2h\"\n",
+		"release_prs nudge below bound":      "[release_prs]\nnudge_after = \"1s\"\n",
+		"release_prs cooldown above bound":   "[release_prs]\nsync_cooldown = \"1h\"\n",
+		"release_prs unknown key":            "[release_prs]\nbogus = 1\n",
+		"release unknown mode":               "[repos.\"org/app\".release]\nmode = \"command\"\n",
+		"release bad release_pr_merge":       "[repos.\"org/app\".release]\nrelease_pr_merge = \"maybe\"\n",
+		"release bad merge_method":           "[repos.\"org/app\".release]\nmerge_method = \"fast-forward\"\n",
+		"release timeout zero":               "[repos.\"org/app\".release]\ntimeout_minutes = 0\n",
+		"release timeout too high":           "[repos.\"org/app\".release]\ntimeout_minutes = 241\n",
+		"release workflow name with space":   "[repos.\"org/app\".release]\nworkflow_name = \"release please\"\n",
+		"release unknown key":                "[repos.\"org/app\".release]\nbogus = true\n",
+		"release component bad merge value":  "[repos.\"org/app\".release.components.release_pr_merge]\nzaphon = \"yes\"\n",
+		"release component empty allow name": "[repos.\"org/app\".release.components]\nallow = [\"\"]\n",
+		"release component empty deny name":  "[repos.\"org/app\".release.components]\ndeny = [\" \"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSupervisorConfig(doc); err == nil {
@@ -331,4 +350,124 @@ func TestParseSupervisorConfigReleaseTrainSyncAndDependencies(t *testing.T) {
 			t.Fatal("Matches(label Deps) = false, want true")
 		}
 	})
+}
+
+func TestParseSupervisorConfigReleasePRsCadence(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ReleasePRsInterval != 2*time.Minute || cfg.ReleasePRNudgeAfter != 60*time.Second || cfg.ReleasePRSyncCooldown != 2*time.Minute {
+			t.Fatalf("cadence = %v/%v/%v, want 2m/60s/2m", cfg.ReleasePRsInterval, cfg.ReleasePRNudgeAfter, cfg.ReleasePRSyncCooldown)
+		}
+	})
+	t.Run("explicit and partial", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[release_prs]\npoll_interval = \"45s\"\nnudge_after = \"2m\"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ReleasePRsInterval != 45*time.Second || cfg.ReleasePRNudgeAfter != 2*time.Minute || cfg.ReleasePRSyncCooldown != 2*time.Minute {
+			t.Fatalf("cadence = %v/%v/%v, want 45s/2m/2m", cfg.ReleasePRsInterval, cfg.ReleasePRNudgeAfter, cfg.ReleasePRSyncCooldown)
+		}
+	})
+}
+
+func TestParseSupervisorConfigReleasePolicy(t *testing.T) {
+	t.Run("defaults fail closed", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[repos.\"Org/App\".release]\nmode = \"release-please\"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := hubsupervisor.ReleaseRepoPolicy{
+			Mode: "release-please", WorkflowName: "release-please", ReleasePRMerge: "human",
+			MergeMethod: "squash", TimeoutMinutes: 45,
+		}
+		got := cfg.ReleasePolicy(hubstore.Repo{HubRepoID: "org/app"})
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("ReleasePolicy = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("explicit values, matched by id or name", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig(`
+[repos."org/app".release]
+mode = "release-please"
+workflow_name = "publish"
+release_pr_merge = "auto"
+allow_no_checks = true
+merge_method = "rebase"
+timeout_minutes = 240
+[repos."org/app".release.components]
+allow = ["a", "b"]
+deny = ["b"]
+release_pr_merge = { a = "human", c = "auto" }
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := hubsupervisor.ReleaseRepoPolicy{
+			Mode: "release-please", WorkflowName: "publish", ReleasePRMerge: "auto", AllowNoChecks: true,
+			MergeMethod: "rebase", TimeoutMinutes: 240,
+			ComponentsAllow: []string{"a", "b"}, ComponentsDeny: []string{"b"},
+			ComponentMerge: map[string]string{"a": "human", "c": "auto"},
+		}
+		for _, repo := range []hubstore.Repo{{HubRepoID: "org/app"}, {HubRepoID: "hub-1", RepoName: "Org/App"}} {
+			if got := cfg.ReleasePolicy(repo); !reflect.DeepEqual(got, want) {
+				t.Fatalf("ReleasePolicy(%+v) = %+v, want %+v", repo, got, want)
+			}
+		}
+	})
+
+	t.Run("unconfigured repositories have no policy", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[repos.\"org/app\".release]\nmode = \"workflow\"\n[repos.\"org/other\".closeout]\nenabled = true\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"org/other", "org/unknown"} {
+			if got := cfg.ReleasePolicy(hubstore.Repo{HubRepoID: id}); got.Mode != "" {
+				t.Fatalf("ReleasePolicy(%s).Mode = %q, want none", id, got.Mode)
+			}
+		}
+	})
+
+	t.Run("the returned policy cannot alter the config", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[repos.\"org/app\".release]\nmode = \"release-please\"\n[repos.\"org/app\".release.components]\nallow = [\"a\"]\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo := hubstore.Repo{HubRepoID: "org/app"}
+		cfg.ReleasePolicy(repo).ComponentsAllow[0] = "mutated"
+		if got := cfg.ReleasePolicy(repo).ComponentsAllow; !slices.Equal(got, []string{"a"}) {
+			t.Fatalf("ComponentsAllow = %v, want [a]", got)
+		}
+	})
+}
+
+func TestValidateWithRuntimeRequiresAServerForgeForReleasePlease(t *testing.T) {
+	for name, c := range map[string]struct {
+		doc      string
+		hasForge bool
+		wantErr  string
+	}{
+		"release-please without forge": {"[repos.\"org/app\".release]\nmode = \"release-please\"\n", false, "repos.org/app.release"},
+		"release-please with forge":    {"[repos.\"org/app\".release]\nmode = \"release-please\"\n", true, ""},
+		"workflow without forge":       {"[repos.\"org/app\".release]\nmode = \"workflow\"\n", false, ""},
+		"none without forge":           {"[repos.\"org/app\".release]\nmode = \"none\"\n", false, ""},
+		"no release table":             {"[repos.\"org/app\".closeout]\nenabled = true\n", false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := ParseSupervisorConfig(c.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = cfg.ValidateWithRuntime(c.hasForge)
+			switch {
+			case c.wantErr == "" && err != nil:
+				t.Fatalf("ValidateWithRuntime = %v, want nil", err)
+			case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "forge")):
+				t.Fatalf("ValidateWithRuntime = %v, want a forge error naming %q", err, c.wantErr)
+			}
+		})
+	}
 }

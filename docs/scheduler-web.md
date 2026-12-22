@@ -144,12 +144,22 @@ noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
 # [repos."owner/repo".closeout]     enabled, terminal_gate
 # [repos."owner/repo".renovate]     enabled, auto_merge_majors, merge_method, max_fix_attempts, authors, labels
 # [repos."owner/repo".deploy]       enabled, require_approval, adapter
+# [repos."owner/repo".release]      mode ("" | "none" | "release-please" | "workflow"), workflow_name,
+#                                   release_pr_merge ("human" default | "auto"), allow_no_checks (false),
+#                                   merge_method ("squash" default), timeout_minutes (45, 1..240);
+#                                   [..release.components] allow, deny, release_pr_merge = { component = "auto"|"human" }
+#                                   mode = "release-please" needs a server forge (startup exits 2 without one)
 
 [release_train]
 watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
 watch_interval = "5m"
 sync_held_prs = true         # optional; default true when a server forge is configured
 sync_interval = "5m"         # optional positive duration, default 5m
+
+[release_prs]                # optional; Release Please PR manager cadence (repos with release mode "release-please")
+poll_interval = "2m"         # 30s..1h
+nudge_after = "60s"          # 10s..30m
+sync_cooldown = "2m"         # 30s..30m
 
 [dependencies]               # optional; selects pending dependency-update PRs
 authors = ["renovate[bot]", "dependabot[bot]"]   # omitted uses default; [] disables author matching
