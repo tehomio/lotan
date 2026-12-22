@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -183,8 +184,9 @@ func TestUnblockAdapterUnreadableTrackerKeepsPanesAndExhaustions(t *testing.T) {
 	var logged []string
 	src.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
 	clients, err := src.Clients(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	var partial *supervisorflows.UnblockListError
+	if !errors.As(err, &partial) || len(partial.Repos) != 1 || partial.Repos[0] != clients[0].Repo {
+		t.Fatalf("err = %v, want an UnblockListError naming the unreadable repository", err)
 	}
 	if c := clients[0]; len(c.Exhausted) != 1 || len(c.Panes) != 1 || len(c.Blocked) != 0 {
 		t.Errorf("client = %+v, want exhausted and panes kept, no blockers", c)
@@ -194,7 +196,7 @@ func TestUnblockAdapterUnreadableTrackerKeepsPanesAndExhaustions(t *testing.T) {
 	}
 }
 
-func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
+func wedgedLocalFixture() (model.Board, *beads.Fake) {
 	board := unblockBoard()
 	board.Focuses = []model.Focus{{Epic: "ep-wedged"}, {Epic: "ep-active"}}
 	bd := &beads.Fake{
@@ -213,6 +215,11 @@ func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
 			},
 		},
 	}
+	return board, bd
+}
+
+func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
+	board, bd := wedgedLocalFixture()
 	src := localUnblock(board, nil, bd)
 	clients, err := src.Clients(context.Background())
 	if err != nil {
@@ -228,6 +235,79 @@ func TestUnblockAdapterLocalWedgedEpics(t *testing.T) {
 	w := wedged[0]
 	if w.Epic != "ep-wedged" || !slices.Equal(w.Blocked, []string{"w-1"}) || !slices.Equal(w.NeedsHuman, []string{"w-1"}) || w.Reason == "" {
 		t.Errorf("wedged[0] = %+v, want ep-wedged with blocked=[w-1], needs_human=[w-1], and non-empty reason", w)
+	}
+}
+
+func TestUnblockAdapterLocalDrainsSkippedInWorkerMode(t *testing.T) {
+	board, bd := wedgedLocalFixture()
+	workerCfg := config.Config{Server: config.Server{Enabled: true, Mode: config.ServerModeWorker}}
+	workerSrc := &prodUnblockSource{
+		Targets:   staticTargets{{RepoRoot: "/work/worker", Local: true, Config: workerCfg}},
+		LoadBoard: func(config.Config) (model.Board, error) { return board, nil },
+		Beads:     func(config.Config) beads.Client { return bd },
+	}
+	clients, err := workerSrc.Clients(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clients) != 1 {
+		t.Fatalf("clients = %d, want 1", len(clients))
+	}
+	if len(clients[0].Blocked) != 0 || len(clients[0].WedgedEpics) != 0 {
+		t.Errorf("worker mode emitted local drains: blocked=%+v wedged=%+v, want empty", clients[0].Blocked, clients[0].WedgedEpics)
+	}
+	if len(bd.ChildrenCalls) != 0 || len(bd.FocusTreeCalls) != 0 {
+		t.Errorf("worker mode queried tracker: children=%v focus_tree=%v, want none", bd.ChildrenCalls, bd.FocusTreeCalls)
+	}
+
+	// Contrast with a non-worker config using the same fixture: local drains are measured.
+	nonWorkerSrc := localUnblock(board, nil, bd)
+	nonWorkerClients, err := nonWorkerSrc.Clients(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nonWorkerClients) != 1 || len(nonWorkerClients[0].WedgedEpics) != 1 || nonWorkerClients[0].WedgedEpics[0].Epic != "ep-wedged" {
+		t.Errorf("non-worker wedged = %+v, want ep-wedged", nonWorkerClients)
+	}
+}
+
+func TestUnblockAdapterRemoteWedgedEpicsEvenWithoutOutsideBlockers(t *testing.T) {
+	state := &hubpb.RepoState{Board: &hubpb.BoardView{
+		Drains: []*hubpb.DrainView{
+			{
+				Id:           "ep-wedged",
+				Blocked:      []string{"ep-wedged.1"},
+				NeedsHuman:   []string{"ep-wedged.1"},
+				Wedged:       true,
+				WedgedReason: "1 blocked, 1 needs-human",
+			},
+			{
+				Id:           "ep-done",
+				Done:         true,
+				Wedged:       true,
+				WedgedReason: "already finished",
+			},
+		},
+	}}
+	src := &prodUnblockSource{
+		Targets: staticTargets{{RepoRoot: "/remote/beta", ClientID: "c-remote", Host: "other"}},
+		Hub:     remoteHub(t, state),
+	}
+	clients, err := src.Clients(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clients) != 1 {
+		t.Fatalf("clients = %d, want 1", len(clients))
+	}
+	wedged := clients[0].WedgedEpics
+	if len(wedged) != 1 {
+		t.Fatalf("wedged = %+v, want 1 unfinished wedged epic", wedged)
+	}
+	w := wedged[0]
+	if w.Epic != "ep-wedged" || w.Reason != "1 blocked, 1 needs-human" ||
+		!slices.Equal(w.Blocked, []string{"ep-wedged.1"}) || !slices.Equal(w.NeedsHuman, []string{"ep-wedged.1"}) {
+		t.Errorf("wedged[0] = %+v, want ep-wedged with reason, blocked, and needs-human", w)
 	}
 }
 
@@ -344,8 +424,9 @@ func TestUnblockAdapterRemoteUnavailableHubFailsOnlyWhenNothingReadable(t *testi
 	}
 	src.Targets = staticTargets{{RepoRoot: "/remote/beta", ClientID: "c-down"}, {RepoRoot: "/remote/x", ClientID: "c-remote"}}
 	clients, err := src.Clients(context.Background())
-	if err != nil || len(clients) != 1 || clients[0].ClientID != "c-remote" {
-		t.Errorf("clients = %+v, err = %v; want the readable client only", clients, err)
+	var partial *supervisorflows.UnblockListError
+	if !errors.As(err, &partial) || !slices.Equal(partial.Repos, []string{"/remote/beta"}) || len(clients) != 1 || clients[0].ClientID != "c-remote" {
+		t.Errorf("clients = %+v, err = %v; want the readable client only and an UnblockListError naming /remote/beta", clients, err)
 	}
 }
 

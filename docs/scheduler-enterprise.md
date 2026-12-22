@@ -1079,7 +1079,8 @@ kind: one its flow re-emits on every tick while the condition holds
 `merge-conflict`, `ci-red`, `research-epic-open` and `release-pr-approval`
 from `closeout`; `deploy-bead-unclosed` from `deploy`). After a successful run
 that no longer emits its key, the runner removes the tracked record; a failed
-run changes nothing. Self-deduping kinds (`renovate`, `self_release`, alerts,
+run changes nothing, nor does a run for a repository it could not read or a
+run that observed nothing (a rate-limit backoff). Self-deduping kinds (`renovate`, `self_release`, alerts,
 `deploy-relay-unsupported`) and records the supervisor raised stay until
 resolved or capped. A tracked record the operator resolves while its flow
 keeps emitting the same key stays closed; it opens again only once the key
@@ -1142,7 +1143,27 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 (over the hub's client state only), the prompt panes and, when enabled, the
 `[supervisor.host_hygiene]` `/tmp` cleaner. The hub's `SupervisorWake` commands
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
-produced, and a non-actionable one also opens an escalation. The LLM acts
+produced, and a non-actionable one also opens an escalation. An
+`approval-decided` wake (the operator decided a hub card) never opens one: it
+is sent `actionable`, the runner refuses to seed it whatever its severity, and
+it closes the open escalations about the same card (target = approval id),
+the card's target in the same repository (a leading `#` ignored) or its bead.
+The hub keeps the rest honest itself. After each successful run of a server
+flow with tracked kinds it resolves the escalations of those kinds whose key
+the run no longer emitted, as the runner does for local flows, skipping a
+repository the run could not read and every one while the flow backs off
+(an escalation with no repository closes only for the hub-wide `vault`). Every minute a
+stale reconciler, over hub repositories only, resolves an escalation whose
+bead is closed or whose pull request (a numeric target of `closeout`,
+`renovate`, `branch-sync` or a supervisor-raised record) is merged or closed,
+and withdraws a pending card whose PR is merged, closed or no longer at the
+card's pinned `head_sha`, or whose `bead` is closed. An escalation an open or
+`in_progress` fix bead is draining (its title or description names `PR #<n>`,
+or, for `closeout`, a non-epic child of the epic outside its post-merge phase
+or a title naming it; never `research-epic-open`) is parked with
+reason `auto: superseded by active fix bead <id>` and returned to
+`needs_decision` once no such bead is active; other parks are never touched.
+A read that fails leaves the item for the next pass. The LLM acts
 through `lotan supervisor bead create|update|close`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`

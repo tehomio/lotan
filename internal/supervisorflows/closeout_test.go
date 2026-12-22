@@ -279,6 +279,52 @@ func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 	}
 }
 
+// TestTrainHeldEpicPRIsLeftAloneWithoutEscalating pins that a PR the release
+// train intentionally holds (any PR under a release hold, a capability PR in
+// patch-only) raises no closeout wake: the Release Train view shows it held.
+func TestTrainHeldEpicPRIsLeftAloneWithoutEscalating(t *testing.T) {
+	conflicting := func(title string) func(*supervisorforge.PRSummary) {
+		return func(p *supervisorforge.PRSummary) {
+			p.Title, p.Mergeable, p.MergeStateStatus = title, "CONFLICTING", "DIRTY"
+		}
+	}
+	for name, tc := range map[string]struct {
+		mode     string
+		hold     bool
+		title    string
+		files    []string
+		unsynced bool
+		want     []string
+	}{
+		"release hold":                   {mode: "accepting-capabilities", hold: true, title: "fix: x"},
+		"patch-only capability":          {mode: "patch-only", title: "feat: x"},
+		"patch-only capability unsynced": {mode: "patch-only", title: "feat: x", unsynced: true},
+		"patch-only patch-safe":          {mode: "patch-only", title: "fix: x", want: []string{WakeMergeConflict}},
+		"patch-only feat over docs only": {mode: "patch-only", title: "feat: x", files: []string{"docs/x.md"}, want: []string{WakeMergeConflict}},
+		"accepting capability":           {mode: "accepting-capabilities", title: "feat: x", want: []string{WakeMergeConflict}},
+		"no train known (local source)":  {title: "feat: x", want: []string{WakeMergeConflict}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			epic := epicPR(gateMergedPR)
+			epic.TrainMode, epic.ReleaseHold = tc.mode, tc.hold
+			h := newCoHarness(epic)
+			openPR(h, conflicting(tc.title))
+			if tc.files != nil {
+				h.forge.Files[7] = tc.files
+			}
+			h.git.Merge = MergeResult{Conflict: true, Files: []string{"a.go"}}
+			if tc.unsynced {
+				h.git.Active["origin/epic/e1|chg"] = true
+				h.git.ArchiveErr = &ArchiveRefusal{Reason: "delta-spec-unsynced", Detail: "spec.md"}
+			}
+			wantKinds(t, h.tick(t), tc.want...)
+			if len(h.forge.Merges) != 0 {
+				t.Fatalf("merged a conflicting PR: %+v", h.forge.Merges)
+			}
+		})
+	}
+}
+
 func TestRedCIWakesOncePerHeadAndEscalatesPastFixRounds(t *testing.T) {
 	h := newCoHarness(epicPR(gateMergedPR))
 	openPR(h, nil)
@@ -402,10 +448,11 @@ func TestReleasePRWaitsForAHumanWhenNotAutoAndWakesOnFailure(t *testing.T) {
 		t.Fatalf("unrelated release PR merged: %+v", h.forge.Merges)
 	}
 
-	// Stages that name no release PR act on nothing.
+	// Stages that name no release PR, and a release hold, act on nothing.
 	for _, mod := range []func(*CloseoutEpic){
 		func(e *CloseoutEpic) { e.Stage = model.CloseoutAwaitingRelease },
 		func(e *CloseoutEpic) { e.ReleasePRNumber = 0 },
+		func(e *CloseoutEpic) { e.ReleaseHold = true },
 	} {
 		e := releaseEpic("auto")
 		mod(&e)
@@ -519,12 +566,24 @@ func TestCloseoutFlowStopsCleanlyAndBacksOffOnRateLimit(t *testing.T) {
 		listErr:    &supervisorforge.RateLimitError{RetryAfter: 5 * time.Minute, Err: errors.New("quota")},
 	}
 
+	// unobserved collects what each tick reports it could not observe, so
+	// level pruning leaves escalations alone while the flow backs off.
+	var unobserved []string
+	env := func() Env {
+		unobserved = nil
+		return Env{
+			Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
+			Unobserved: func(repo string) { unobserved = append(unobserved, repo) },
+		}
+	}
+
 	// Tick 1: rate limit on repoA stops the tick cleanly without touching repoB.
-	w, err := h.flow.Tick(context.Background(), Env{
-		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
-	})
+	w, err := h.flow.Tick(context.Background(), env())
 	if err != nil || len(w) != 0 {
 		t.Fatalf("rate-limited tick = %+v err=%v, want nil, nil", w, err)
+	}
+	if !slices.Contains(unobserved, "") {
+		t.Fatalf("rate-limited tick reported unobserved %q, want the whole flow", unobserved)
 	}
 	if cf.listCalls["/repoA"] != 1 || cf.listCalls["/repoB"] != 0 {
 		t.Fatalf("calls after rate limit = %v, want repoA=1 repoB=0", cf.listCalls)
@@ -532,24 +591,20 @@ func TestCloseoutFlowStopsCleanlyAndBacksOffOnRateLimit(t *testing.T) {
 
 	// Tick 2 (within backoff window): skipped entirely.
 	h.now = h.now.Add(2 * time.Minute)
-	if _, err := h.flow.Tick(context.Background(), Env{
-		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
-	}); err != nil {
+	if _, err := h.flow.Tick(context.Background(), env()); err != nil {
 		t.Fatalf("backed-off tick err = %v", err)
 	}
-	if cf.listCalls["/repoA"] != 1 {
-		t.Fatalf("calls during backoff = %v, want unchanged", cf.listCalls)
+	if cf.listCalls["/repoA"] != 1 || !slices.Contains(unobserved, "") {
+		t.Fatalf("calls during backoff = %v (unobserved %q), want unchanged and the whole flow unobserved", cf.listCalls, unobserved)
 	}
 
 	// Tick 3 (past backoff window): resumes normally.
 	h.now = h.now.Add(4 * time.Minute)
 	cf.listErr = nil
-	if _, err := h.flow.Tick(context.Background(), Env{
-		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
-	}); err != nil {
+	if _, err := h.flow.Tick(context.Background(), env()); err != nil {
 		t.Fatalf("resumed tick err = %v", err)
 	}
-	if cf.listCalls["/repoA"] != 2 || cf.listCalls["/repoB"] != 1 {
-		t.Fatalf("calls after resume = %v, want repoA=2 repoB=1", cf.listCalls)
+	if cf.listCalls["/repoA"] != 2 || cf.listCalls["/repoB"] != 1 || len(unobserved) != 0 {
+		t.Fatalf("calls after resume = %v (unobserved %q), want repoA=2 repoB=1, all observed", cf.listCalls, unobserved)
 	}
 }

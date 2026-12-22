@@ -106,11 +106,25 @@ type UnblockClient struct {
 	WedgedEpics []UnblockWedgedEpic
 }
 
+// UnblockListError is returned by UnblockSource.Clients, alongside the
+// clients it did read, when some repositories could not be read ("" when the
+// set of repositories itself could not be listed): the flow acts on what it
+// got and closes no level escalation of the unread repositories.
+type UnblockListError struct {
+	Repos []string
+	Err   error
+}
+
+func (e *UnblockListError) Error() string { return "listing unblock clients: " + e.Err.Error() }
+
+func (e *UnblockListError) Unwrap() error { return e.Err }
+
 // UnblockSource lists the loops' state and performs the one action the relay
 // does not carry.
 type UnblockSource interface {
 	// Clients reports every loop's exhausted runs, blocked beads, panes and
-	// wedged branches.
+	// wedged branches. A *UnblockListError names the repositories it could
+	// not read.
 	Clients(ctx context.Context) ([]UnblockClient, error)
 	// ResetBranch performs one clean reset of branch on the loop.
 	ResetBranch(ctx context.Context, c UnblockClient, branch, reason string) error
@@ -158,8 +172,17 @@ func (f *UnblockFlow) Tick(ctx context.Context, env Env) ([]WakeException, error
 		return nil, errors.New("unblock: source, relay and counters are required")
 	}
 	clients, err := f.Source.Clients(ctx)
-	if err != nil {
+	var partial *UnblockListError
+	if err != nil && !errors.As(err, &partial) {
 		return nil, fmt.Errorf("unblock: listing clients: %w", err)
+	}
+	if partial != nil {
+		for _, repo := range partial.Repos {
+			env.unobserved(repo)
+		}
+		if env.Logf != nil {
+			env.Logf("unblock: %v", partial)
+		}
 	}
 	u := &unblockRun{f: f, env: env, cfg: env.Config.Unblock, seen: map[string]bool{}}
 	for _, c := range clients {

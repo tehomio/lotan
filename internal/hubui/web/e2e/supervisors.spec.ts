@@ -156,9 +156,9 @@ function workstation(hub: HubMock): Sent {
       note: "",
       total: 5,
       closed: 2,
-      workable: 3,
-      blocked: [],
-      needsHuman: [],
+      workable: 0,
+      blocked: ["tevel-e2.4"],
+      needsHuman: ["tevel-e2.3"],
       noAuto: [],
       pulledIn: [],
       outside: [],
@@ -166,6 +166,9 @@ function workstation(hub: HubMock): Sent {
       setBy: "operator",
       setAt: before(1_800),
       closeout: null,
+      postMerge: ["tevel-e2.5"],
+      wedged: true,
+      wedgedReason: "tevel-e2.3 needs a person; tevel-e2.4 is blocked on it",
     },
     {
       id: "tevel-e0",
@@ -399,6 +402,10 @@ test.describe("supervisor workstation", () => {
     await expect(drainsSection.getByText("63%")).toBeVisible();
     await expect(drainsSection.getByText("Session cookie rotation")).toBeVisible();
     await expect(drainsSection.getByText("40%")).toBeVisible();
+    const wedged = drainsSection.getByRole("listitem").filter({ hasText: "Session cookie rotation" });
+    await expect(wedged.getByText("wedged", { exact: true })).toBeVisible();
+    await expect(wedged.getByText("tevel-e2.3 needs a person; tevel-e2.4 is blocked on it")).toBeVisible();
+    await expect(wedged.getByText("1 post-merge")).toBeVisible();
     await expect(drainsSection.getByText("Hub dispatch lease fencing")).toBeVisible();
     await expect(drainsSection.getByText("75%")).toBeVisible();
     await expect(drainsSection.getByText("Supervisor drain dashboard")).toBeVisible();

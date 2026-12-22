@@ -446,7 +446,9 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 		{argv: []string{"add", "app-7", "--max-priority", "2", "--note", "ship it"}, stdout: "added hub drain app-7", want: []string{"app-7"}},
 		{argv: []string{"add", "app-7", "--if-absent"}, stdout: "skipped hub drain app-7", want: []string{"app-7"}},
 		{argv: []string{"list"}, stdout: "app-7 [epic] ceiling P2 ship it", want: []string{"app-7"}},
-		{argv: []string{"status", "app-7"}, stdout: "app-7 [epic] 0/2 closed", want: []string{"app-7"}},
+		// One summary line, then the indented detail lines the hub's progress
+		// carries.
+		{argv: []string{"status", "app-7"}, stdout: "app-7 [epic] 0/2 closed, 2 workable, 0 blocked, 0 need a person\n  no-auto: app-9\n", want: []string{"app-7"}},
 		{argv: []string{"allow", "app-9", "--note", "ok"}, stdout: "allowed app-9", want: []string{"app-7+allow:app-9"}},
 		{argv: []string{"remove", "app-7", "--note", "done"}, stdout: "removed hub drain app-7", stderr: "--note is not recorded", want: []string{}},
 		{argv: []string{"add", "app-8"}, stdout: "added hub drain app-8", want: []string{"app-8"}},
@@ -465,8 +467,19 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 		t.Errorf("managing drains wrote the tracker: app-7 %s, commits %q; want it untouched", is.Status, dolt.Commits())
 	}
 
+	// --json status is the hub's HubDrainList with each drain's progress.
+	res := e.Lotan(ctx, "--json", "drain", "status")
+	var status hubpb.HubDrainList
+	if err := (protojson.UnmarshalOptions{}).Unmarshal([]byte(res.Stdout), &status); err != nil || res.Code != 0 ||
+		len(status.GetDrains()) != 1 || status.GetDrains()[0].GetBeadId() != "app-8" {
+		t.Fatalf("lotan --json drain status: exit %d (%v)\nstdout: %s\nwant the hub's drain list holding app-8", res.Code, err, res.Stdout)
+	}
+	if p := status.GetDrains()[0].GetProgress(); p.GetTotal() != 1 || p.GetWorkable() != 1 || p.GetWedged() || p.GetWedgedReason() != "" || len(p.GetPostMerge()) != 0 {
+		t.Errorf("lotan --json drain status progress of app-8 = %v, want 1 workable bead, not wedged, no post-merge beads", p)
+	}
+
 	// A skipped add reports the hub's drain list as JSON.
-	res := e.Lotan(ctx, "--json", "drain", "add", "app-8", "--if-absent")
+	res = e.Lotan(ctx, "--json", "drain", "add", "app-8", "--if-absent")
 	var skip struct {
 		Skipped bool   `json:"skipped"`
 		BeadID  string `json:"bead_id"`
@@ -1610,18 +1623,25 @@ func agentStarted(dir, run string) bool {
 	return err == nil && slices.Contains(strings.Fields(string(b)), run)
 }
 
-// hubDrainCloseout is the closeout the hub's drain API reports for epic (nil
-// when none, or when the drain is gone).
-func hubDrainCloseout(t testing.TB, s *Server, epic string) *hubpb.DrainCloseout {
+// hubDrainEntry is the entry the hub's drain API reports for bead (nil when
+// the drain is gone).
+func hubDrainEntry(t testing.TB, s *Server, bead string) *hubpb.HubDrainEntry {
 	t.Helper()
 	var list hubpb.HubDrainList
 	hubGet(t, s, hubRepoPath+"/drains", &list)
 	for _, d := range list.GetDrains() {
-		if d.GetBeadId() == epic {
-			return d.GetCloseout()
+		if d.GetBeadId() == bead {
+			return d
 		}
 	}
 	return nil
+}
+
+// hubDrainCloseout is the closeout the hub's drain API reports for epic (nil
+// when none, or when the drain is gone).
+func hubDrainCloseout(t testing.TB, s *Server, epic string) *hubpb.DrainCloseout {
+	t.Helper()
+	return hubDrainEntry(t, s, epic).GetCloseout()
 }
 
 // leasesOf is every lease the hub holds or held for bead.
@@ -1645,15 +1665,19 @@ func leasesOf(t testing.TB, s *Server, bead string) []*hubpb.LeaseInfo {
 // it is squash-merged (its branch kept), moves the drain's closeout to
 // post-merge without closing the epic. Only then are the post-merge child and
 // its dependent leased, each targeting main, and the epic closes once they
-// have, with no second integration pull request.
+// have, with no second integration pull request. Throughout, the hub's drain
+// API and worker-mode `lotan drain status` (text and --json) surface the
+// post-merge children and the post-merge closeout.
 func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 	t.Parallel()
-	itest.Register(t, itest.Scenario{
+	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-10",
 		Boundary: "hub",
 		SpecRefs: []string{
 			"openspec/specs/lotan/admission/spec.md#Post-merge epic children wait for `epic/<id>` integration and target `base_ref`",
 			"openspec/specs/lotan/admission/spec.md#Two-phase epic closeout integrates `epic/<id>` before closing post-merge children",
+			"openspec/specs/lotan/web/spec.md#Mode and drain progress",
+			"openspec/specs/lotan/cli/spec.md#Worker-mode `lotan loop --hub-mode` and `lotan drain` hub proxy",
 		},
 		RegressionBead: "lotan-5k1e",
 	})
@@ -1737,6 +1761,10 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 			t.Fatalf("%s was leased before %s merged: %v", id, epicRef, got)
 		}
 	}
+	wantPostMerge := []string{postMerge, dependent}
+	if p := hubDrainEntry(t, s, epic).GetProgress(); !slices.Equal(p.GetPostMerge(), wantPostMerge) || p.GetWedged() {
+		t.Fatalf("drain progress of %s while its PR is open = %v, want postMerge %q and not wedged", epic, p, wantPostMerge)
+	}
 
 	// 2. GitHub squash-merges it into main and keeps the branch: the closeout
 	// moves to post-merge with the merge facts; the epic stays open.
@@ -1757,6 +1785,30 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 	}
 	if is, _ := dolt.Issue(epic); is.Status == "closed" {
 		t.Fatalf("%s closed over its open post-merge children", epic)
+	}
+	// The post-merge children stay unfinished until the scenario finishes
+	// them, so the drain API and worker-mode `lotan drain status` (with the
+	// admin token: the worker token is refused under --strict-worker-auth)
+	// still report them beside the post-merge closeout.
+	if p := hubDrainEntry(t, s, epic).GetProgress(); !slices.Equal(p.GetPostMerge(), wantPostMerge) || p.GetDone() || p.GetWedged() {
+		t.Fatalf("drain progress of %s in post-merge = %v, want postMerge %q, not done and not wedged", epic, p, wantPostMerge)
+	}
+	res := e.Lotan(ctx, "drain", "status", epic, "--hub-token-file", s.TokenFile)
+	lines := strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n")
+	wantCloseout := fmt.Sprintf("  closeout: post-merge (PR #%d", prs[0].Number)
+	if res.Code != 0 || len(lines) < 3 || !strings.HasPrefix(lines[0], epic+" [epic] 1/3 closed, ") ||
+		!strings.HasPrefix(lines[1], wantCloseout) || !slices.Contains(lines, "  post-merge: "+strings.Join(wantPostMerge, ", ")) ||
+		strings.Contains(res.Stdout, "wedged:") {
+		t.Fatalf("worker-mode lotan drain status %s: exit %d\nstdout: %s\nstderr: %s\nwant the summary line, %q... and the post-merge line, no wedged line",
+			epic, res.Code, res.Stdout, res.Stderr, wantCloseout)
+	}
+	res = e.Lotan(ctx, "--json", "drain", "status", epic, "--hub-token-file", s.TokenFile)
+	var status hubpb.HubDrainList
+	if err := (protojson.UnmarshalOptions{}).Unmarshal([]byte(res.Stdout), &status); err != nil || res.Code != 0 || len(status.GetDrains()) != 1 ||
+		status.GetDrains()[0].GetCloseout().GetStage() != "post-merge" ||
+		!slices.Equal(status.GetDrains()[0].GetProgress().GetPostMerge(), wantPostMerge) {
+		t.Fatalf("worker-mode lotan --json drain status %s: exit %d (%v)\nstdout: %s\nwant one drain in post-merge with progress.postMerge %q",
+			epic, res.Code, err, res.Stdout, wantPostMerge)
 	}
 
 	// 3. The post-merge child, then its dependent, are leased onto main; the
@@ -2650,7 +2702,10 @@ func refuseServe(ctx context.Context, e *Env, name, supervisorConfig string) Res
 // DeployFlow cards a drained deploy bead and, once the operator approves the
 // card over the API, the server runs the configured deploy adapter and closes
 // the bead, the alert webhook wakes the supervisor, and a PR closeout archives
-// and merges on the shared mirror, with no flow failing.
+// and merges on the shared mirror, with no flow failing. A drained epic whose
+// only pre-merge child is blocked on a person is reported wedged by the drain
+// API and wakes the supervisor once as epic-wedged, while its post-merge
+// deploy child, not yet integrated, never gets a deploy card.
 func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -2659,6 +2714,8 @@ func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Safe coexistence of server-hosted flows over shared hub backends",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `unblock` flow emits `epic-wedged` wakes for Hub-managed and standalone epic drains",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `deploy` flow withholds `post-merge` deploy beads until `CloseoutPostMerge`",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Renovate merge approvals and server-side execution",
 		},
 		Invariant: "concurrency:server-flows-share-hub-backends",
@@ -2678,12 +2735,18 @@ func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 	}
 
 	// ---- the shared backends ----
-	// A deploy bead and a drained bead held back by an open blocker.
+	// A deploy bead and a drained bead held back by an open blocker; an epic
+	// wedged on its blocked, needs-human pre-merge child (which also keeps the
+	// closeout runner from integrating it) beside a post-merge deploy child.
 	const deployBead, gatedBead, blockerBead = "app-deploy", "app-gated", "app-blocker"
+	const wedgedEpic, heldChild, postMergeDeploy = "app-wedged", "app-wedged.1", "app-wedged.2"
 	dolt := StartDolt(t,
 		DoltIssue{ID: deployBead, Title: "Deploy the widget service", Labels: []string{"deploy"}},
 		DoltIssue{ID: gatedBead, Title: "Feature gated on the blocker", Blockers: []string{blockerBead}},
 		DoltIssue{ID: blockerBead, Title: "Upstream blocker"},
+		DoltIssue{ID: wedgedEpic, Title: "Ship the gadget", IssueType: "epic"},
+		DoltIssue{ID: heldChild, Title: "Build the gadget", Parent: wedgedEpic, Status: "blocked", Labels: []string{"needs-human"}},
+		DoltIssue{ID: postMergeDeploy, Title: "Deploy the gadget from main", Parent: wedgedEpic, Labels: []string{"deploy", "post-merge"}},
 	)
 	// The trusted deploy adapter: a script the server runs directly, which
 	// records its run in a marker file.
@@ -2764,9 +2827,9 @@ target_repo = %q
 	if code, body := hubCall(t, first, http.MethodPost, hubRepoPath+"/release-train/holds", first.Token, map[string]any{"patchOnly": true, "reason": "stabilize"}); code != http.StatusOK {
 		t.Fatalf("POST release-train/holds = %d %s, want 200", code, body)
 	}
-	// The deploy bead and the gated bead are drained before the flows start,
-	// so their first tick sees them.
-	for _, bead := range []string{deployBead, gatedBead} {
+	// The deploy bead, the gated bead and the wedged epic are drained before
+	// the flows start, so their first tick sees them.
+	for _, bead := range []string{deployBead, gatedBead, wedgedEpic} {
 		if code, body := hubCall(t, first, http.MethodPost, hubRepoPath+"/drains", first.Token, &hubpb.HubDrainAddRequest{BeadId: bead}); code != http.StatusCreated {
 			t.Fatalf("POST %s/drains %s = %d %s, want 201", hubRepoPath, bead, code, body)
 		}
@@ -2869,8 +2932,27 @@ target_repo = %q
 		drainedIDs = append(drainedIDs, d.GetBeadId())
 	}
 	slices.Sort(drainedIDs)
-	if want := []string{blockerBead, deployBead, gatedBead}; !slices.Equal(drainedIDs, want) {
-		t.Errorf("hub drains %q, want %q (the blocker admitted beside the two drained beads)", drainedIDs, want)
+	if want := []string{blockerBead, deployBead, gatedBead, wedgedEpic}; !slices.Equal(drainedIDs, want) {
+		t.Errorf("hub drains %q, want %q (the blocker admitted beside the three drains)", drainedIDs, want)
+	}
+
+	// UnblockFlow: the drain API reports the epic wedged, and the supervisor
+	// gets one epic-wedged wake for it under the hub repository's client.
+	wedged := hubDrainEntry(t, s, wedgedEpic).GetProgress()
+	if !wedged.GetWedged() || !strings.Contains(wedged.GetWedgedReason(), "needs-human: "+heldChild) ||
+		!strings.Contains(wedged.GetWedgedReason(), "post-merge: "+postMergeDeploy) || wedged.GetWorkable() != 0 {
+		t.Errorf("drain progress of %s = %v, want wedged with a reason naming %s (needs-human) and %s (post-merge), 0 workable",
+			wedgedEpic, wedged, heldChild, postMergeDeploy)
+	}
+	wake := sup.waitWake(t, "unblock", "epic-wedged", "epic", wedgedEpic)
+	var wakeDetails struct {
+		Severity string `json:"severity"`
+		DedupKey string `json:"dedup_key"`
+	}
+	if err := json.Unmarshal([]byte(wake.GetDetailsJson()), &wakeDetails); err != nil || wake.GetTarget() != wedgedEpic ||
+		wakeDetails.Severity != "escalate" || wakeDetails.DedupKey != "unblock|epic-wedged|hub:"+hubRepoName+"|"+wedgedEpic {
+		t.Errorf("epic-wedged wake = %v (%v), want target %s, escalate, dedup key unblock|epic-wedged|hub:%s|%s",
+			wake, err, wedgedEpic, hubRepoName, wedgedEpic)
 	}
 
 	// DeployFlow: the drained deploy bead gets a pending card, and nothing
@@ -2917,6 +2999,18 @@ target_repo = %q
 		is, _ := dolt.Issue(deployBead)
 		return is.Status == "closed"
 	})
+	// The decision reaches the supervisor as an actionable wake, so no
+	// supervisor opens an escalation about what the operator just did.
+	WaitFor(t, hubWait, "the actionable approval-decided wake for "+card.ApprovalID, func() bool {
+		for _, w := range sup.snapshot() {
+			var d struct{ Severity string }
+			if w.GetKind() == "approval-decided" && w.GetTarget() == card.ApprovalID &&
+				json.Unmarshal([]byte(w.GetDetailsJson()), &d) == nil && d.Severity == "actionable" {
+				return true
+			}
+		}
+		return false
+	})
 	if out, err := os.ReadFile(deployMarker); err != nil || string(out) != "deployed\n" {
 		t.Errorf("deploy adapter marker = %q, %v; want the adapter to have run", out, err)
 	}
@@ -2927,6 +3021,17 @@ target_repo = %q
 	}
 	if rows := hubAuditRows(t, s, "deploy.exec"); !slices.Equal(rows, []string{"ok:"}) {
 		t.Errorf("deploy.exec audit rows %v, want one ok", rows)
+	}
+	// DeployFlow ticked again to run the approved card, and every tick saw the
+	// unintegrated post-merge deploy child: it never got a card.
+	if code, body := hubCall(t, s, http.MethodGet, "/api/v1/approvals?kind=deploy", s.Token, nil); code != http.StatusOK ||
+		strings.Contains(string(body), "deploy-"+postMergeDeploy+"-") {
+		t.Errorf("GET /api/v1/approvals?kind=deploy = %d %s, want no card for the unintegrated post-merge %s", code, body, postMergeDeploy)
+	}
+	if n := slices.IndexFunc(sup.snapshot(), func(w *hubpb.SupervisorWake) bool {
+		return w.GetKind() == "epic-wedged" && w.GetTarget() == wedgedEpic && w != wake
+	}); n >= 0 {
+		t.Errorf("the supervisor got a second epic-wedged wake for %s: %v", wedgedEpic, sup.snapshot()[n])
 	}
 
 	// The alert webhook and a PR closeout run beside the flows.

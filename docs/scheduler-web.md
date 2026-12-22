@@ -122,8 +122,8 @@ enabled = true
 enabled = false
 [flows.unblock]              # opt-in; mechanical unblocking + hub drain admission
 enabled = false
-[flows.closeout]             # opt-in; requires a server forge ([forge] or --forge-*)
-enabled = false
+[flows.closeout]             # opt-in; requires a server forge ([forge] or --forge-*); a PR the release train holds
+enabled = false              # (release_hold, or capability/unknown in patch-only) is left alone, never escalated
 [flows.renovate]             # opt-in; requires a server forge ([forge] or --forge-*)
 enabled = false
 [flows.deploy]               # opt-in; deploy approval cards + DeployRunner when adapters exist
@@ -231,6 +231,21 @@ dispatcher and closeout. Missing required backends (such as `closeout` or
 `renovate` without a server forge, `alerts` without an enabled source or webhook,
 or `transport = "command"`) are refused at startup with exit `2` before the hub
 store opens.
+
+The server-hosted `unblock` flow measures each repository's shared drains
+(`hub_drains`) and raises one `escalate` `SupervisorWake` (`flow: "unblock"`,
+`kind: "epic-wedged"`, `target: <epic>`) per wedged epic drain under the
+synthetic client `hub:<hub_repo_id>`, so its `dedup_key`
+`unblock|epic-wedged|hub:<hub_repo_id>|<epic>` is the same however many
+workers are attached; a standalone client's wedged drains wake from its own
+`DrainView.wedged`, and worker clients' boards are never read for it. The
+wake clears once the epic is workable, in progress, actively closing out or
+done. The server-hosted `deploy` flow keeps every unfinished `deploy` bead in
+an epic drain's post-merge set unblocked-false (no pending approval card, no
+`DeployRunner` run) until that drain's closeout reaches `post-merge`, even
+without an explicit `blocks` edge. See
+[Post-merge children](scheduler-drains.md#post-merge-children) and
+[lotan drain status](scheduler-drains.md#lotan-drain-status).
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default).
@@ -396,7 +411,12 @@ changes nothing.
 
 A run's end becomes a `LeaseReport` the hub applies to Dolt: a reaped run
 reports `completed` (with its pull request URL and branch), a run the
-scheduler would release reports `failed`, one it would block reports `parked`.
+scheduler would release reports `failed`, and one it blocks or parks (blocked,
+exhausted or off-workflow) reports `parked` (releasing and archiving the local
+run once flagged so the slot frees and a later re-dispatch starts afresh). A
+parked hub run is never auto-revived by the worker: the hub blocks the bead and
+the worker leaves `needs-human` on it, so clearing the bead's blocked status
+and `needs-human` label lets the hub re-dispatch it.
 On `AbortLease` or `LeaseRenewed{valid: false}` the worker culls the run's pane
 and journals it released, and drops every later tracker write for that bead;
 it never calls `bd release`. A lease aborted while its worktree was being
@@ -414,7 +434,14 @@ In a worker-mode repository `lotan drain add|remove|list|status|allow` manage
 the hub's shared drain list through `/api/v1/repos/{hub_repo_id}/drains`
 (`add` posts `HubDrainAddRequest`, `remove` is `DELETE …/drains/{bead}`,
 `allow` posts `HubDrainAllowRequest` to `…/drains/{bead}/allow`, `list` and
-`status` read `HubDrainList`; `--json` prints the hub's document). The hub
+`status` read `HubDrainList`; `--json` prints the hub's document, whose
+`progress` carries `postMerge`, `wedged` and `wedgedReason`). `status` text
+keeps one summary line per drain (`<id> [<kind>] <closed>/<total> closed,
+<workable> workable, <blocked> blocked, <needs-human> need a person`) and
+indents the `closeout:`, `blocked:`, `needs-human:`, `no-auto:`, `post-merge:`
+and `wedged:` lines under it when present, `closeout:` even when the hub could
+not measure the drain (see
+[Worker-mode `lotan drain status`](scheduler-drains.md#worker-mode-lotan-drain-status)). The hub
 answers `add` with the new `HubDrainEntry` (201), or, for an `--if-absent`
 bead already drained or covered by an epic drain, with the unchanged
 `HubDrainList` (200), printed as a skip (`--json`:
@@ -560,6 +587,25 @@ path-escaped (`org%2Frepo`).
 - `GET /api/v1/tokens`, `POST /api/v1/tokens` (`{"name","repos","role"?}`;
   the response carries the raw `token` once) and `DELETE /api/v1/tokens/{tokenId}`.
 
+#### Hub drain progress fields
+
+A drain's `progress` (`lotan.hub.v1.DrainView`) is the measurement
+`lotan drain status` makes, in protojson camelCase. Fields 21 to 23 are
+additive, so an older client or hub reads them as empty or `false`, and the
+minimum client version is unchanged:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `postMerge` | string[] | the epic's unfinished post-merge set; `[]` when none |
+| `wedged` | boolean | the epic drain cannot move by itself (0 workable, 0 in progress, no closeout progressing) |
+| `wedgedReason` | string | one line naming what holds a wedged drain; `""` otherwise |
+
+The same fields ride on `GET /api/v1/clients/{clientId}/state`
+(`board.drains`), SSE `event: state` and `SupervisorStatusSnapshot.instances`.
+While `closeout.stage` is `post-merge` the drain stays `done: false` and
+active. When Dolt is unreachable `progress` is unset but `closeout` is still
+reported from `hub_drains`.
+
 `GET /api/v1/events` adds `drains` and `leases` events, each
 `{"hubRepoId"}`, whenever a repository's shared drains or leases change; a
 client re-reads the lists. It also sends `release-train` and `approvals`
@@ -641,7 +687,11 @@ are admin-only, and a supervisor gets `403` there.
   merges the PR server-side pinned to `head_sha` and `merge_method`, and audits
   both `approval.decide` and `pr.merge`; rejecting skips merge execution. A
   decision also wakes the connected supervisors that may see the repository
-  with a `SupervisorWake{kind: "approval-decided"}`.
+  with an `actionable` `SupervisorWake{kind: "approval-decided"}`, which opens
+  no escalation and closes the ones about that card, its target or its bead.
+  The hub withdraws a pending card on its own once its PR is merged, closed or
+  moved past the pinned `head_sha`, or its bead closes (decided by
+  `lotan-server:reconcile`).
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).
@@ -898,8 +948,16 @@ action disabled.
     `leases` events and on a reconnect, with Retry on a failed load) with
     active drains shown by default and any done/closed drains collapsed behind
     a `Completed (n)` toggle, their progress, closeout stage, Add drain, Remove
-    and `no-auto` Allow, and the tab badge counts the active ones. Then
-    `Closed (24h)`.
+    and `no-auto` Allow, and the tab badge counts the active ones. Each drain
+    row (shared or standalone) shows a `wedged` danger pill with its visible
+    `wedgedReason`, the `post-merge`, `blocked` and `needs-human` ids, and the
+    closeout stage with its pull-request, release pull-request and release-run
+    links (`post-merge` toned as active, `awaiting-release-pr` as a warning,
+    `release-failed` as danger). The tab badge turns hot when any active
+    drain is wedged or `release-failed`; the Overview KPI strip is unchanged.
+    The Supervisors screen's compact drain rows (worker, standalone and
+    status-snapshot drains) carry the same `wedged` pill, with its reason as
+    a sub-line, and a `N post-merge` count. Then `Closed (24h)`.
   - *Backlog*: top-level epics on open and when the search box is cleared
     (`epics_only=1`); a non-empty query searches all unfinished beads. A table
     on wide screens and stacked rows on phones; a live standalone client gets a
