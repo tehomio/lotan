@@ -186,6 +186,38 @@ func TestVerifyStrayFileIsUnexpected(t *testing.T) {
 	}
 }
 
+// A payload source checkout holds user-only skill sources the repo scope never
+// installs; verify skips them there but still flags them in a consumer repo.
+func TestVerifyUserOnlySkillSourcesAreUnexpectedOnlyOutsideThePayloadSource(t *testing.T) {
+	strays := []string{
+		".lotan/skills/lotan-session-handoff.md",
+		".lotan/skills/lotan-session-handoff/references/template.md",
+	}
+	for _, source := range []bool{false, true} {
+		t.Run(fmt.Sprintf("payload source %v", source), func(t *testing.T) {
+			tg, entries := newInstall(t)
+			if source {
+				writeAt(t, tg.Path(PayloadSourceMarker), []byte("package main\n"))
+			}
+			for _, p := range strays {
+				writeAt(t, tg.Path(p), []byte("x"))
+			}
+			r := mustVerify(t, tg, entries)
+			if !source {
+				for _, p := range strays {
+					if a := find(t, r, p); a.State != Unexpected {
+						t.Errorf("%s = %+v, want Unexpected in a consumer repo", p, a)
+					}
+				}
+				return
+			}
+			if !r.Clean() || r.Counts().Unexpected != 0 {
+				t.Fatalf("payload source counts = %+v, want no Unexpected", r.Counts())
+			}
+		})
+	}
+}
+
 func TestVerifyIgnoresForeignFormulasAndToolCaches(t *testing.T) {
 	tg, entries := newInstall(t)
 	foreign := []string{".beads/formulas/build.formula.toml", ".lotan/scripts/__pycache__/x.pyc", ".lotan/scripts/.venv/lib/y.py"}

@@ -356,7 +356,7 @@ func discover(entries []archive.Entry, kind string) ([]string, error) {
 			continue
 		}
 		name := strings.TrimSuffix(rest, ".md")
-		if IsExcluded(name) {
+		if IsExcluded(name) || (kind == "skills" && IsUserOnlySkill(name)) {
 			continue
 		}
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {

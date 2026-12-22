@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -64,7 +65,93 @@ func TestRenderUserSkills(t *testing.T) {
 	}
 }
 
-func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
+const userOnlySource = "---\nname: lotan-session-handoff\ndescription: Hands off sessions. Not for commits.\n---\n\n# Handoff\n"
+
+func TestIsUserOnlySkillPath(t *testing.T) {
+	for p, want := range map[string]bool{
+		".lotan/skills/lotan-session-handoff.md":                      true,
+		".lotan/skills/lotan-session-handoff":                         true,
+		".lotan/skills/lotan-session-handoff/references/template.md":  true,
+		".lotan/skills/lotan-session-handoff-extra.md":                false,
+		".lotan/skills/lotan-session-handoffs/references/template.md": false,
+		".lotan/skills/lotan-skill-author.md":                         false,
+		".lotan/workflows/lotan-session-handoff.md":                   false,
+		".agents/skills/lotan-session-handoff/SKILL.md":               false,
+	} {
+		if got := IsUserOnlySkillPath(p); got != want {
+			t.Errorf("IsUserOnlySkillPath(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
+func TestRenderSkipsUserOnlySkills(t *testing.T) {
+	files := routerFixture(s(routerSource))
+	files[".lotan/skills/lotan-session-handoff.md"] = s(userOnlySource)
+	got := renderMap(t, fixture(files))
+	if _, ok := got[".agents/skills/lotan-skill-author/SKILL.md"]; !ok {
+		t.Fatal("fixture: the router wrapper was not rendered")
+	}
+	for p := range got {
+		if strings.Contains(p, "lotan-session-handoff") {
+			t.Errorf("Render emitted %s for a user-only skill", p)
+		}
+	}
+}
+
+func TestUserOnlySkillWrapperHasNoLintPreamble(t *testing.T) {
+	old := UserScopeSkills
+	UserScopeSkills = append(slices.Clone(old), SessionHandoffSkill)
+	t.Cleanup(func() { UserScopeSkills = old })
+	files := routerFixture(s(routerSource))
+	files[".lotan/skills/lotan-session-handoff.md"] = s(userOnlySource)
+	out, err := RenderUserSkills(fixture(files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 || out[1].Path != UserSkillWrapperPath(SessionHandoffSkill) {
+		t.Fatalf("RenderUserSkills = %+v, want the author and handoff wrappers", out)
+	}
+	if router := string(out[0].Content); !strings.Contains(router, "lotan skill lint") {
+		t.Errorf("router wrapper lost its lint preamble:\n%s", router)
+	}
+	body := string(out[1].Content)
+	if strings.Contains(body, "lotan skill lint") {
+		t.Errorf("user-only wrapper carries the lint preamble:\n%s", body)
+	}
+	if !strings.Contains(body, "](../../../skills/lotan-session-handoff.md)") {
+		t.Errorf("user-only wrapper does not link the user-scope source:\n%s", body)
+	}
+}
+
+func TestRenderUserGeminiSkillsIncludesUserOnlySkills(t *testing.T) {
+	out, err := RenderUserGeminiSkills(fixture(map[string]*string{
+		templateFiles["skills"]:                                      s(tokenSkillTmpl),
+		".lotan/skills/lotan-session-handoff.md":                     s(userOnlySource),
+		".lotan/skills/lotan-session-handoff/references/template.md": s("# t\n"),
+		".lotan/skills/lotan-skill-author.md":                        s(routerSource),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].Path != UserGeminiSkillWrapperPath(SessionHandoffSkill) {
+		t.Fatalf("RenderUserGeminiSkills = %+v, want only the handoff wrapper", out)
+	}
+	body := string(out[0].Content)
+	for _, want := range []string{
+		`description: "Hands off sessions. Not for commits."`,
+		GeneratedMarker,
+		"Read `~/.lotan/skills/lotan-session-handoff.md` now.",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("handoff wrapper lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "disable-model-invocation") || strings.Contains(body, "lotan skill lint") {
+		t.Errorf("handoff wrapper is hidden or carries the lint preamble:\n%s", body)
+	}
+}
+
+func TestRenderUserGeminiSkills(t *testing.T) {
 	sup := "---\nname: lotan-supervisor\ndescription: Manage \"fleet\" runs.\n---\n\n# Supervisor\n"
 	deploy := "---\nname: lotan-supervisor-deploy\ndescription: Request deploys.\ndisable-model-invocation: true\n---\n\n# Deploy\n"
 	files := map[string]*string{
@@ -75,14 +162,14 @@ func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
 		".lotan/skills/lotan-supervisory.md":                         s("---\nname: lotan-supervisory\ndescription: Not supervisor.\n---\n"),
 		".lotan/skills/lotan-skill-author.md":                        s(routerSource),
 	}
-	out, err := RenderUserGeminiSupervisorSkills(fixture(files))
+	out, err := RenderUserGeminiSkills(fixture(files))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(out) != 2 ||
 		out[0].Path != UserGeminiSkillWrapperPath("lotan-supervisor-deploy") ||
 		out[1].Path != UserGeminiSkillWrapperPath("lotan-supervisor") {
-		t.Fatalf("RenderUserGeminiSupervisorSkills = %+v, want sorted supervisor wrappers", out)
+		t.Fatalf("RenderUserGeminiSkills = %+v, want sorted supervisor wrappers", out)
 	}
 	deployBody := string(out[0].Content)
 	for _, want := range []string{
@@ -117,17 +204,17 @@ func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
 		t.Errorf("supervisor wrapper leaks repo-relative pointer:\n%s", supBody)
 	}
 
-	empty, err := RenderUserGeminiSupervisorSkills(fixture(nil))
+	empty, err := RenderUserGeminiSkills(fixture(nil))
 	if err != nil || len(empty) != 0 {
-		t.Fatalf("RenderUserGeminiSupervisorSkills without supervisor sources = %+v, %v; want nothing", empty, err)
+		t.Fatalf("RenderUserGeminiSkills without supervisor sources = %+v, %v; want nothing", empty, err)
 	}
 
 	bad := strings.Replace(sup, "name: lotan-supervisor", "name: other", 1)
-	if _, err := RenderUserGeminiSupervisorSkills(fixture(map[string]*string{
+	if _, err := RenderUserGeminiSkills(fixture(map[string]*string{
 		templateFiles["skills"]:             s(tokenSkillTmpl),
 		".lotan/skills/lotan-supervisor.md": &bad,
 	})); err == nil || !strings.Contains(err.Error(), "does not match") {
-		t.Fatalf("RenderUserGeminiSupervisorSkills with mismatched name: err = %v", err)
+		t.Fatalf("RenderUserGeminiSkills with mismatched name: err = %v", err)
 	}
 }
 

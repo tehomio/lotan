@@ -12,6 +12,8 @@ import {
   PERSONA_AUTHORING_SKILL,
   privateWrapperPath,
   registerSkillDiscovery,
+  SESSION_HANDOFF_SKILL,
+  USER_ONLY_SKILLS,
 } from "../src/skill-discovery.ts";
 
 function put(root: string, rel: string, text = "x\n"): void {
@@ -60,11 +62,14 @@ const REPO_MARKERS: Array<[string, string]> = [
   ["canonical core adapter", ".lotan/adapters/adapter.toml"],
 ];
 for (const [label, marker] of REPO_MARKERS) {
-  test(`inside a repository install (${label}) nothing is offered: stock Pi discovers the repo wrapper`, () => {
+  test(`inside a repository install (${label}) only the user-only skills are offered: stock Pi discovers the repo wrappers`, () => {
     const { home, project, cleanup } = userInstall();
     try {
       put(join(home, "scratch"), marker);
-      assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
+      assert.deepEqual(discover(home, project), {
+        result: { skillPaths: USER_ONLY_SKILLS.map((name) => privateWrapperPath(home, name)) },
+        warnings: [],
+      });
     } finally {
       cleanup();
     }
@@ -76,7 +81,10 @@ for (const router of [PERSONA_AUTHORING_SKILL, CONTEXT_AUTHORING_SKILL]) {
     const { home, project, cleanup } = userInstall();
     try {
       put(join(home, "scratch"), `.lotan/skills/${router}.md`);
-      assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
+      assert.deepEqual(discover(home, project), {
+        result: { skillPaths: USER_ONLY_SKILLS.map((name) => privateWrapperPath(home, name)) },
+        warnings: [],
+      });
     } finally {
       cleanup();
     }
@@ -127,3 +135,30 @@ for (const [label, dirName] of [["canonical", "lotan-skill-audit"]]) {
     }
   });
 }
+
+test("the user-only session handoff skill is a lifecycle wrapper offered outside any repository", () => {
+  assert.ok(LIFECYCLE_SKILLS.includes(SESSION_HANDOFF_SKILL));
+  assert.deepEqual(USER_ONLY_SKILLS, [SESSION_HANDOFF_SKILL]);
+});
+
+test("inside a repository an ancestor .agents/skills copy shadows the user-only skill", () => {
+  const { home, project, cleanup } = userInstall();
+  try {
+    put(join(home, "scratch"), `.agents/skills/${AUTHORING_SKILL}/SKILL.md`);
+    put(join(home, "scratch"), `.agents/skills/${SESSION_HANDOFF_SKILL}/SKILL.md`);
+    assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
+  } finally {
+    cleanup();
+  }
+});
+
+test("a user-level ~/.agents/skills copy shadows the user-only skill inside a repository", () => {
+  const { home, project, cleanup } = userInstall();
+  try {
+    put(join(home, "scratch"), ".lotan/adapters/adapter.toml");
+    put(home, `.agents/skills/${SESSION_HANDOFF_SKILL}/SKILL.md`);
+    assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
+  } finally {
+    cleanup();
+  }
+});

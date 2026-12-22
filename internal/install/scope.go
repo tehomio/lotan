@@ -52,7 +52,7 @@ type Target struct {
 // override layer when it exists), sorted by Path; the user scope holds the payload
 // (payload.Entries), harness entries included, plus the private Pi wrapper of
 // the skill lifecycle skills (adapters.RenderUserSkills), the Gemini plugin
-// wrappers of the supervisor skills (adapters.RenderUserGeminiSupervisorSkills),
+// wrappers of the supervisor and user-only skills (adapters.RenderUserGeminiSkills),
 // and the inlined Gemini plugin and Pi persona agents
 // (adapters.RenderUserGeminiAgents, adapters.RenderUserPiAgents) when the
 // payload carries their sources. Like a repo adapter, a private Pi
@@ -78,7 +78,7 @@ func expectedEntries(t Target, es []archive.Entry) ([]archive.Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		gemini, err := adapters.RenderUserGeminiSupervisorSkills(es)
+		gemini, err := adapters.RenderUserGeminiSkills(es)
 		if err != nil {
 			return nil, err
 		}
@@ -112,7 +112,7 @@ func expectedEntries(t Target, es []archive.Entry) ([]archive.Entry, error) {
 	}
 	out := make([]archive.Entry, 0, len(es)+len(r))
 	for _, e := range es {
-		if !IsHarnessPath(e.Path) {
+		if !IsHarnessPath(e.Path) && !adapters.IsUserOnlySkillPath(e.Path) {
 			out = append(out, e)
 		}
 	}
