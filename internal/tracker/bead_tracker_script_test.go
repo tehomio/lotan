@@ -123,7 +123,10 @@ sys.exit(2)
 		t.Helper()
 		cmd := exec.Command(python, append([]string{script, "--repo", repo}, args...)...)
 		// Isolate PATH so lotan is not found and fake bd is used.
+		// HOME defaults to a per-test temp dir so the script never inspects the
+		// operator's real ~/.lotan/handoffs; extraEnv can override it.
 		env := []string{
+			"HOME=" + t.TempDir(),
 			"PATH=" + binDir + string(os.PathListSeparator) + "/usr/bin:/bin",
 			"FAKE_BD_STATE=" + statePath,
 			"TEVEL_SHACHAR_BIN=",
@@ -360,6 +363,178 @@ print(json.dumps({"durable": True, "reason": ""}))
 					t.Fatalf("after release status=%q assignee=%q, want open and empty", status, assignee)
 				}
 			})
+		}
+	})
+
+	// Bead-close handoff cleanup: HOME is pointed at a per-case temp dir.
+	const handoffBead = "lotan-l18ck.2"
+	closeWithHome := func(t *testing.T, home string) (int, string) {
+		t.Helper()
+		repo, binDir, statePath := setup(t, heldBead(handoffBead, "aaron"))
+		return run(t, repo, binDir, statePath, []string{"HOME=" + home}, "close", "--bead", handoffBead)
+	}
+	writeFile := func(t *testing.T, path, content string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	exists := func(path string) bool {
+		_, err := os.Lstat(path)
+		return err == nil
+	}
+	handoffDoc := func(beadLine string) string {
+		return "---\nschema: 1\n" + beadLine + "\ncreated: 2026-01-02\n---\n# Handoff\n"
+	}
+
+	t.Run("close removes only handoffs whose frontmatter bead matches exactly", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			rel     string
+			content string
+			removed bool
+		}{
+			{"active unquoted", "proj/a.md", handoffDoc("bead: lotan-l18ck.2"), true},
+			{"archived unquoted", "proj/archive/a.md", handoffDoc("bead: lotan-l18ck.2"), true},
+			{"double quoted", "proj/dq.md", handoffDoc(`bead: "lotan-l18ck.2"`), true},
+			{"single quoted", "proj/sq.md", handoffDoc("bead: 'lotan-l18ck.2'"), true},
+			{"inline comment and CRLF", "proj/c.md", "---\r\nbead: lotan-l18ck.2 # note\r\n...\r\nbody\r\n", true},
+			{"longer sibling id", "proj/p1.md", handoffDoc("bead: lotan-l18ck.20"), false},
+			{"shorter parent id", "proj/p2.md", handoffDoc("bead: lotan-l18ck"), false},
+			{"quoted longer sibling id", "proj/archive/p3.md", handoffDoc(`bead: "lotan-l18ck.2.1"`), false},
+			{"no frontmatter", "proj/nofm.md", "bead: lotan-l18ck.2\n# Handoff\n", false},
+			{"bead only in body", "proj/body.md", "---\nschema: 1\n---\nbead: lotan-l18ck.2\n", false},
+			{"unterminated nested key", "proj/nested.md", handoffDoc("meta:\n  bead: lotan-l18ck.2"), false},
+			{"non-md file", "proj/a.txt", handoffDoc("bead: lotan-l18ck.2"), false},
+			{"too deep", "proj/archive/old/deep.md", handoffDoc("bead: lotan-l18ck.2"), false},
+			{"no project dir", "loose.md", handoffDoc("bead: lotan-l18ck.2"), false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				path := writeFile(t, filepath.Join(home, ".lotan", "handoffs", filepath.FromSlash(tc.rel)), tc.content)
+				code, out := closeWithHome(t, home)
+				if code != 0 {
+					t.Fatalf("close exited %d:\n%s", code, out)
+				}
+				if got := !exists(path); got != tc.removed {
+					t.Fatalf("removed = %v, want %v\n%s", got, tc.removed, out)
+				}
+				if tc.removed != strings.Contains(out, "handoffs_removed") {
+					t.Fatalf("handoffs_removed presence = %v, want %v\n%s", !tc.removed, tc.removed, out)
+				}
+				if strings.Contains(out, "handoff_cleanup_errors") {
+					t.Fatalf("unexpected handoff_cleanup_errors:\n%s", out)
+				}
+			})
+		}
+	})
+
+	t.Run("close without a handoffs directory omits cleanup keys", func(t *testing.T) {
+		code, out := closeWithHome(t, t.TempDir())
+		if code != 0 || strings.Contains(out, "handoffs_removed") || strings.Contains(out, "handoff_cleanup_errors") {
+			t.Fatalf("close = exit %d:\n%s\nwant exit 0 and no handoff keys", code, out)
+		}
+	})
+
+	t.Run("close refuses symlinks and leaves their targets untouched", func(t *testing.T) {
+		const match = "bead: lotan-l18ck.2"
+		for _, tc := range []struct {
+			name string
+			// seed returns the external target file that must survive.
+			seed func(t *testing.T, home, external string) string
+		}{
+			{"symlinked leaf file", func(t *testing.T, home, external string) string {
+				target := writeFile(t, filepath.Join(external, "t.md"), handoffDoc(match))
+				if err := os.MkdirAll(filepath.Join(home, ".lotan", "handoffs", "proj"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, filepath.Join(home, ".lotan", "handoffs", "proj", "link.md")); err != nil {
+					t.Fatal(err)
+				}
+				return target
+			}},
+			{"symlinked archive dir", func(t *testing.T, home, external string) string {
+				target := writeFile(t, filepath.Join(external, "t.md"), handoffDoc(match))
+				if err := os.MkdirAll(filepath.Join(home, ".lotan", "handoffs", "proj"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(external, filepath.Join(home, ".lotan", "handoffs", "proj", "archive")); err != nil {
+					t.Fatal(err)
+				}
+				return target
+			}},
+			{"symlinked project dir", func(t *testing.T, home, external string) string {
+				target := writeFile(t, filepath.Join(external, "t.md"), handoffDoc(match))
+				if err := os.MkdirAll(filepath.Join(home, ".lotan", "handoffs"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(external, filepath.Join(home, ".lotan", "handoffs", "proj")); err != nil {
+					t.Fatal(err)
+				}
+				return target
+			}},
+			{"symlinked handoffs root", func(t *testing.T, home, external string) string {
+				target := writeFile(t, filepath.Join(external, "proj", "t.md"), handoffDoc(match))
+				if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(external, filepath.Join(home, ".lotan", "handoffs")); err != nil {
+					t.Fatal(err)
+				}
+				return target
+			}},
+			{"symlinked .lotan dir", func(t *testing.T, home, external string) string {
+				target := writeFile(t, filepath.Join(external, "handoffs", "proj", "t.md"), handoffDoc(match))
+				if err := os.Symlink(external, filepath.Join(home, ".lotan")); err != nil {
+					t.Fatal(err)
+				}
+				return target
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				target := tc.seed(t, home, t.TempDir())
+				code, out := closeWithHome(t, home)
+				if code != 0 {
+					t.Fatalf("close exited %d:\n%s", code, out)
+				}
+				if raw, err := os.ReadFile(target); err != nil || string(raw) != handoffDoc(match) {
+					t.Fatalf("symlink target was touched: err=%v content=%q", err, raw)
+				}
+				if strings.Contains(out, "handoffs_removed") || !strings.Contains(out, "handoff_cleanup_errors") {
+					t.Fatalf("want a refusal in handoff_cleanup_errors and nothing removed:\n%s", out)
+				}
+			})
+		}
+	})
+
+	t.Run("handoff cleanup errors never change close's exit code", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("directory permissions do not bind root")
+		}
+		home := t.TempDir()
+		root := filepath.Join(home, ".lotan", "handoffs")
+		locked := filepath.Join(root, "locked")
+		stuck := writeFile(t, filepath.Join(locked, "stuck.md"), handoffDoc("bead: "+handoffBead))
+		free := writeFile(t, filepath.Join(root, "open", "free.md"), handoffDoc("bead: "+handoffBead))
+		if err := os.Chmod(locked, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+		code, out := closeWithHome(t, home)
+		if code != 0 {
+			t.Fatalf("close exited %d:\n%s", code, out)
+		}
+		if !exists(stuck) || exists(free) {
+			t.Fatalf("stuck exists=%v (want true), free exists=%v (want false)\n%s", exists(stuck), exists(free), out)
+		}
+		if !strings.Contains(out, "handoff_cleanup_errors") || !strings.Contains(out, "handoffs_removed") {
+			t.Fatalf("want both handoffs_removed and handoff_cleanup_errors:\n%s", out)
 		}
 	})
 }

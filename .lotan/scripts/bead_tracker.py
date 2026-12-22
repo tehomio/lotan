@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,12 @@ POINTS = ("claim", "handoff", "interval")
 SAFE_BEAD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 EXIT_OK, EXIT_UNREPLICATED, EXIT_PRIOR_HALT, EXIT_REFUSED = 0, 2, 3, 4
+
+_FRONTMATTER_CAP = 8192
+_BEAD_KEY = re.compile(r"^bead[ \t]*:[ \t]*(.*)$")
+_DOUBLE_QUOTED = re.compile(r'^"((?:[^"\\]|\\.)*)"[ \t]*(?:#.*)?$')
+_SINGLE_QUOTED = re.compile(r"^'((?:[^']|'')*)'[ \t]*(?:#.*)?$")
+_INLINE_COMMENT = re.compile(r"[ \t]#.*$")
 
 _OUTPUT_CAP, _SCRUB_WINDOW = 2000, 4000
 _TRANSPORT_MARKERS = (
@@ -376,12 +383,124 @@ def close(repo: Path, bead: str, reason: str, note_file: Path | None = None) -> 
         args += ["--reason", reason]
     reread = _write_or_reread(repo, args, bead, "closed", "close-failed")
     rep = replicate(repo, f"close {bead}", "handoff", bead)
-    return (EXIT_OK if rep.replicated else EXIT_UNREPLICATED), {
-        "action": "close",
-        "bead": bead,
-        **asdict(rep),
-        **reread,
-    }
+    result = {"action": "close", "bead": bead, **asdict(rep), **reread}
+    try:  # best-effort: handoff cleanup must never change close's outcome
+        removed, errors = _cleanup_bead_handoffs(bead)
+    except Exception as exc:
+        removed, errors = [], [f"handoff cleanup failed: {exc}"]
+    if removed:
+        result["handoffs_removed"] = removed
+    if errors:
+        result["handoff_cleanup_errors"] = [_scrub(e) for e in errors]
+    return (EXIT_OK if rep.replicated else EXIT_UNREPLICATED), result
+
+
+def _read_frontmatter_bead(path: str) -> str | None:
+    """Return the top-level `bead:` scalar of a `---` YAML frontmatter block, else None."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:  # includes ELOOP when a symlink was swapped in
+        return None
+    try:
+        chunks: list[bytes] = []
+        remaining = _FRONTMATTER_CAP
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    lines = b"".join(chunks).decode("utf-8", errors="replace").split("\n")
+    if lines[0].rstrip("\r") != "---":
+        return None
+    for raw in lines[1:]:
+        line = raw.rstrip("\r")
+        if line in ("---", "..."):
+            return None
+        if not (match := _BEAD_KEY.match(line)):
+            continue
+        value = match.group(1).strip()
+        if quoted := _DOUBLE_QUOTED.match(value):
+            return re.sub(r"\\(.)", r"\1", quoted.group(1))
+        if quoted := _SINGLE_QUOTED.match(value):
+            return quoted.group(1).replace("''", "'")
+        return _INLINE_COMMENT.sub("", value).strip()
+    return None
+
+
+def _cleanup_handoffs_dir(
+    directory: str, root_real: Path, bead: str, removed: list[str], errors: list[str]
+) -> None:
+    try:
+        entries = sorted(os.scandir(directory), key=lambda e: e.name)
+    except OSError as exc:
+        errors.append(f"scan {directory}: {exc}")
+        return
+    for entry in entries:
+        if not entry.name.endswith(".md"):
+            continue
+        try:
+            if entry.is_symlink():
+                errors.append(f"refused symlink {entry.path}")
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            if not Path(os.path.realpath(entry.path)).is_relative_to(root_real):
+                errors.append(f"refused path outside handoffs root {entry.path}")
+                continue
+            if _read_frontmatter_bead(entry.path) != bead:
+                continue
+            try:
+                os.unlink(entry.path)
+            except FileNotFoundError:
+                continue
+            removed.append(entry.path)
+        except OSError as exc:
+            errors.append(f"{entry.path}: {exc}")
+
+
+def _cleanup_bead_handoffs(bead: str) -> tuple[list[str], list[str]]:
+    """Delete session handoffs whose frontmatter `bead:` equals `bead` (never follows symlinks)."""
+    removed: list[str] = []
+    errors: list[str] = []
+    lotan_dir = Path.home() / ".lotan"
+    root = lotan_dir / "handoffs"
+    try:
+        root_stat = root.lstat()
+    except FileNotFoundError:
+        return removed, errors
+    except OSError as exc:
+        return removed, [f"{root}: {exc}"]
+    if lotan_dir.is_symlink() or stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
+        return removed, [f"refused handoffs root {root}: symlink or not a directory"]
+    root_real = Path(os.path.realpath(root))
+    try:
+        projects = sorted(os.scandir(root), key=lambda e: e.name)
+    except OSError as exc:
+        return removed, [f"scan {root}: {exc}"]
+    for project in projects:
+        try:
+            if project.is_symlink():
+                errors.append(f"refused symlink {project.path}")
+                continue
+            if not project.is_dir(follow_symlinks=False):
+                continue
+            archive = os.path.join(project.path, "archive")
+            archive_mode = os.lstat(archive).st_mode if os.path.lexists(archive) else 0
+        except OSError as exc:
+            errors.append(f"{project.path}: {exc}")
+            continue
+        _cleanup_handoffs_dir(project.path, root_real, bead, removed, errors)
+        if stat.S_ISLNK(archive_mode):
+            errors.append(f"refused symlink {archive}")
+        elif stat.S_ISDIR(archive_mode):
+            _cleanup_handoffs_dir(archive, root_real, bead, removed, errors)
+    return removed, errors
 
 
 def sync(repo: Path, message: str, point: str = "handoff", bead: str = "") -> tuple[int, dict]:
