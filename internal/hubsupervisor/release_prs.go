@@ -784,6 +784,9 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 	next.HeadRef, next.BaseRef, next.Component, next.Version = pr.HeadRef, pr.BaseRef, component, titleVersion(pr.Title)
 	next.BumpKind, next.Title, next.URL, next.HeadSHA, next.BaseSHA = bumpKind(class), pr.Title, pr.URL, pr.HeadSHA, pr.BaseSHA
 	next.CIState, next.Mergeable, next.MergeStateStatus = ciState(pr.ChecksState), pr.Mergeable, pr.MergeStateStatus
+	if pr.ChecksHeld {
+		next.CIState = "unknown" // held for approval: no job has run
+	}
 	// Whatever the checks below decide is persisted on the way out; the ones
 	// that touch the forge persist first.
 	defer func() {
@@ -805,7 +808,7 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 	}
 
 	// CI.
-	if next.CIState == "unknown" && !r.pol.AllowNoChecks &&
+	if next.CIState == "unknown" && (pr.ChecksHeld || !r.pol.AllowNoChecks) &&
 		r.now.Sub(next.FirstSeenAt) >= r.m.nudgeAfter() && next.NudgeSHA != pr.HeadSHA {
 		return r.nudge(ctx, pr, &next)
 	}

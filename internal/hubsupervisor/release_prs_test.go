@@ -314,6 +314,37 @@ func TestReleasePRsNudgeOncePerHeadAcrossRestarts(t *testing.T) {
 	}
 }
 
+// GitHub holds the runs of a bot's pull request for approval, which folds to
+// FAILURE although no job ran: the manager starts CI once instead of failing.
+func TestReleasePRsNudgeOnceWhenRunsAreHeldForApproval(t *testing.T) {
+	for _, allowNoChecks := range []bool{false, true} {
+		t.Run(fmt.Sprintf("allow_no_checks=%v", allowNoChecks), func(t *testing.T) {
+			st := newStore(t)
+			pr := rpPR(1, "0.1.1")
+			pr.ChecksState, pr.ChecksHeld = "FAILURE", true
+			f := &fakeReleaseForge{open: []supervisorforge.PRSummary{pr}}
+			c := &clock{t: rpStart}
+			pol := autoPolicy()
+			pol.AllowNoChecks = allowNoChecks
+			m := newReleaseManager(st, f, c, pol)
+
+			for range 3 {
+				tick(t, m)
+				c.t = c.t.Add(2 * time.Minute)
+			}
+			if f.count("close 1") != 1 || f.count("reopen 1") != 1 || f.count("merge 1") != 0 {
+				t.Fatalf("calls = %v, want one nudge and no merge while the runs are held", f.calls)
+			}
+			wantState(t, st, 1, hubstore.ReleasePRAwaitingCI)
+
+			// The reopened PR's own runs are red: that is a real failure.
+			f.open[0].ChecksHeld = false
+			tick(t, m)
+			wantState(t, st, 1, hubstore.ReleasePRFailed)
+		})
+	}
+}
+
 func TestReleasePRsAllowNoChecksMergesWithoutNudge(t *testing.T) {
 	st := newStore(t)
 	pr := rpPR(1, "0.1.1")
