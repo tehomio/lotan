@@ -970,7 +970,11 @@ The runner watches the context size the harness reports (the ACP
 `usage_update`); when it exceeds `trim_high_tokens` it schedules a clean
 recycle, which waits until the active turn, every in-flight subagent and every
 pending approval have cleared, then closes the session, opens a fresh one with
-the model applied and re-hydrates it from `runtime-state.json`. Under `pi` the
+the model applied and re-hydrates it from `runtime-state.json`. If a turn stays
+wedged active while a recycle is pending and context reaches `2 ×
+trim_high_tokens`, or if an active turn exceeds 15 minutes while wakes are
+queued, the runner forces an abort (`session/cancel`) and opens a fresh session
+so queued wakes flush instead of starving. Under `pi` the
 Lotan extension windows the context in place above `trim_high_tokens` instead
 (down to `trim_target_tokens`) and the runner never recycles for size. Idle recycle and plugin-skill
 fingerprint changes use the same deferred recycle path.
@@ -1171,7 +1175,7 @@ sequences before it is printed. A missing socket (with no live supervisor pane) 
 | `<text>` | send a message (steered into an active turn) |
 | `/approve [id] [note]`, `/reject [id] [note]` | decide a pending approval; the id may be omitted only for a bare `/approve` or `/reject` with exactly one pending; a given id the supervisor does not know is refused |
 | `/trim` | trim the harness context now (neither harness has an on-demand trim; `agy` recycles at the watermark instead) |
-| `/recycle` | recycle the session once subagents and approvals have drained |
+| `/recycle` | recycle the session once subagents and approvals have drained (sending `/recycle` again while a recycle is already pending and a turn is active forces an immediate abort and recycle) |
 | `/wake` | wake the supervisor |
 | `/self-release` | run the self-release flow now (an approved self-release card also resumes it at once) |
 | `/status`, `/help` | redraw the header, list the commands |

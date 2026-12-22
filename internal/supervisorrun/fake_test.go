@@ -117,8 +117,10 @@ type fakeDriver struct {
 	startErrs   map[int]error // by 1-based start number
 	promptFails int           // prompts still to fail with promptErr
 	promptErr   error
+	abortErr    error
 	closed      bool
 	prompts     chan string
+	aborts      chan struct{}
 	newSessions chan string
 }
 
@@ -126,6 +128,7 @@ func newFakeDriver() *fakeDriver {
 	return &fakeDriver{
 		events:      make(chan DriverEvent, 64),
 		prompts:     make(chan string, 64),
+		aborts:      make(chan struct{}, 64),
 		newSessions: make(chan string, 64),
 		startErrs:   map[int]error{},
 	}
@@ -173,7 +176,20 @@ func (d *fakeDriver) Prompt(_ context.Context, text string) error {
 }
 
 func (d *fakeDriver) Steer(context.Context, string) error { return nil }
-func (d *fakeDriver) Abort(context.Context) error         { return nil }
+
+func (d *fakeDriver) setAbortErr(err error) {
+	d.mu.Lock()
+	d.abortErr = err
+	d.mu.Unlock()
+}
+
+func (d *fakeDriver) Abort(context.Context) error {
+	d.mu.Lock()
+	err := d.abortErr
+	d.mu.Unlock()
+	d.aborts <- struct{}{}
+	return err
+}
 
 func (d *fakeDriver) NewSession(_ context.Context, bootstrap string) error {
 	d.newSessions <- bootstrap
