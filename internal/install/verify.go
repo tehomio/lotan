@@ -470,7 +470,9 @@ func unexpectedUnder(t Target, root string, expected map[string]archive.Entry, t
 	case fd < 0:
 		return nil, nil
 	}
-	w := unexpectedWalk{root: root, expected: expected}
+	// A payload source checkout carries the user-only skill sources as
+	// canonical payload that no repo scope installs; a consumer repo does not.
+	w := unexpectedWalk{root: root, expected: expected, skipUserOnly: t.Scope == ScopeRepo && IsPayloadSource(t.Root)}
 	if root == formulasRoot && t.Scope == ScopeRepo {
 		w.formulas = tracking
 	}
@@ -503,10 +505,12 @@ func openRoot(d dirAt, name, dir string) (fd int, detail string, err error) {
 
 // unexpectedWalk holds the state that stays fixed across one walk for
 // unexpected files: the walked root and the payload entries that are expected.
+// skipUserOnly leaves adapters.IsUserOnlySkillPath sources unreported.
 type unexpectedWalk struct {
-	root     string
-	expected map[string]archive.Entry
-	formulas *formulaTracking
+	root         string
+	expected     map[string]archive.Entry
+	formulas     *formulaTracking
+	skipUserOnly bool
 }
 
 // walk lists the unexpected files under the directory fd (which it
@@ -528,6 +532,9 @@ func (w unexpectedWalk) walk(fd int, prefix string, depth int) (_ []Asset, err e
 		r := prefix + ent.Name()
 		if ent.IsDir() {
 			if archive.IsSkippedDir(ent.Name()) || archive.IsSkillTestPath(root+"/"+r) {
+				continue
+			}
+			if w.skipUserOnly && adapters.IsUserOnlySkillPath(root+"/"+r) {
 				continue
 			}
 			if depth+1 > maxWalkDepth {
@@ -557,6 +564,9 @@ func (w unexpectedWalk) walk(fd int, prefix string, depth int) (_ []Asset, err e
 					continue
 				}
 			}
+		}
+		if w.skipUserOnly && adapters.IsUserOnlySkillPath(root+"/"+r) {
+			continue
 		}
 		if a, ok := unexpectedAsset(root, r, !ent.Type().IsRegular(), expected); ok {
 			out = append(out, a)

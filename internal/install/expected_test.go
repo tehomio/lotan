@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/payload"
+	"github.com/tehomio/lotan/internal/payload/archive"
 	"github.com/tehomio/lotan/internal/testutil"
 )
 
@@ -17,7 +19,7 @@ func TestExpectedEntriesIsScopeAware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gemini, err := adapters.RenderUserGeminiSupervisorSkills(base)
+	gemini, err := adapters.RenderUserGeminiSkills(base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +158,12 @@ func TestExpectedEntriesRepoScopeExcludesHarnessPathsKeepsEverythingElse(t *test
 			harness++
 			continue
 		}
+		if adapters.IsUserOnlySkillPath(e.Path) {
+			if _, ok := got[e.Path]; ok {
+				t.Errorf("repo scope holds user-only skill entry %s", e.Path)
+			}
+			continue
+		}
 		nonHarness++
 		if c, ok := got[e.Path]; !ok || !bytes.Equal(c, e.Content) {
 			t.Errorf("payload entry %s missing or changed in repo scope", e.Path)
@@ -197,8 +205,48 @@ func TestExpectedEntriesSupersetOfNonHarnessPayloadSortedNoDuplicates(t *testing
 		}
 	}
 	for _, e := range base {
-		if !IsHarnessPath(e.Path) && !seen[e.Path] {
+		if !IsHarnessPath(e.Path) && !adapters.IsUserOnlySkillPath(e.Path) && !seen[e.Path] {
 			t.Errorf("archive entry %s missing from expected set", e.Path)
+		}
+	}
+}
+
+// A user-only skill's source is payload the user scope installs, with its
+// Gemini plugin wrapper, and the repo scope carries none of it.
+func TestExpectedEntriesUserOnlySkillIsUserScopeOnly(t *testing.T) {
+	base, err := payload.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = adapters.SessionHandoffSkill
+	src := ".lotan/skills/" + name + ".md"
+	ref := ".lotan/skills/" + name + "/references/template.md"
+	// Drop any real user-only skill entries so the synthetic ones do not duplicate them.
+	es := slices.DeleteFunc(slices.Clone(base), func(e archive.Entry) bool { return adapters.IsUserOnlySkillPath(e.Path) })
+	es = append(es,
+		archive.Entry{Path: src, Content: []byte("---\nname: " + name + "\ndescription: Hands off sessions.\n---\n\n# Handoff\n")},
+		archive.Entry{Path: ref, Content: []byte("# Template\n")},
+	)
+	paths := func(scope Scope) map[string]bool {
+		out, err := expectedEntries(Target{Scope: scope, Root: "/repo"}, es)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]bool{}
+		for _, e := range out {
+			m[e.Path] = true
+		}
+		return m
+	}
+	user := paths(ScopeUser)
+	for _, p := range []string{src, ref, adapters.UserGeminiSkillWrapperPath(name)} {
+		if !user[p] {
+			t.Errorf("user scope lacks %s", p)
+		}
+	}
+	for p := range paths(ScopeRepo) {
+		if strings.Contains(p, name) {
+			t.Errorf("repo scope holds %s for a user-only skill", p)
 		}
 	}
 }

@@ -409,3 +409,16 @@ func TestEveryBuiltinMachineRuleHasAnImplementation(t *testing.T) {
 		t.Errorf("an unimplemented check must refuse the audit: %v", err)
 	}
 }
+
+func TestUserOnlySourceAuditsWithoutAWrapperAndCollidesWithSiblings(t *testing.T) {
+	const near = "Audits skill packages for standards violations and reports findings. Not for tests."
+	src := ".lotan/skills/lotan-session-handoff.md"
+	root := ownedRoot(t, map[string][2]string{"zz-audit": {near, cleanBody}})
+	write(t, root, map[string]string{src: skillFile("lotan-session-handoff", near+" Also lists costs.", cleanBody)})
+	// The advertised-description finding names the source, not an empty wrapper path.
+	wantFindings(t, audit(t, root, Options{}),
+		"warning "+src+" sibling-vocabulary-collision")
+
+	write(t, root, map[string]string{src: skillFile("lotan-session-handoff", "Adapter for the canonical lotan-session-handoff skill.", cleanBody)})
+	wantFindings(t, audit(t, root, Options{}), "warning "+src+" description-generic")
+}

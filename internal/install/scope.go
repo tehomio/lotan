@@ -47,12 +47,14 @@ type Target struct {
 // ExpectedEntries is the entry set an install of this binary should hold in
 // t's scope, and the one selector init, verify, update and the release watch
 // share. The repo scope holds the payload less every harness entry
-// (IsHarnessPath) plus the adapters rendered from the payload by
+// (IsHarnessPath) and every user-only skill source (adapters.IsUserOnlySkillPath)
+// plus the adapters rendered from the payload by
 // adapters.RenderRepo (with the repository overlay and tiers.OverridePath as the
 // override layer when it exists), sorted by Path; the user scope holds the payload
-// (payload.Entries), harness entries included, plus the private Pi wrapper of
+// (payload.Entries), harness entries and user-only skill sources
+// (adapters.IsUserOnlySkillPath) included, plus the private Pi wrapper of
 // the skill lifecycle skills (adapters.RenderUserSkills), the Gemini plugin
-// wrappers of the supervisor skills (adapters.RenderUserGeminiSupervisorSkills),
+// wrappers of the supervisor and user-only skills (adapters.RenderUserGeminiSkills),
 // and the inlined Gemini plugin and Pi persona agents
 // (adapters.RenderUserGeminiAgents, adapters.RenderUserPiAgents) when the
 // payload carries their sources. Like a repo adapter, a private Pi
@@ -78,7 +80,7 @@ func expectedEntries(t Target, es []archive.Entry) ([]archive.Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		gemini, err := adapters.RenderUserGeminiSupervisorSkills(es)
+		gemini, err := adapters.RenderUserGeminiSkills(es)
 		if err != nil {
 			return nil, err
 		}
@@ -112,7 +114,7 @@ func expectedEntries(t Target, es []archive.Entry) ([]archive.Entry, error) {
 	}
 	out := make([]archive.Entry, 0, len(es)+len(r))
 	for _, e := range es {
-		if !IsHarnessPath(e.Path) {
+		if !IsHarnessPath(e.Path) && !adapters.IsUserOnlySkillPath(e.Path) {
 			out = append(out, e)
 		}
 	}

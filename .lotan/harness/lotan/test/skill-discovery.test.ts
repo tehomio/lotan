@@ -12,6 +12,7 @@ import {
   PERSONA_AUTHORING_SKILL,
   privateWrapperPath,
   registerSkillDiscovery,
+  SESSION_HANDOFF_SKILL,
 } from "../src/skill-discovery.ts";
 
 function put(root: string, rel: string, text = "x\n"): void {
@@ -20,7 +21,7 @@ function put(root: string, rel: string, text = "x\n"): void {
 }
 
 /** A user-scope install under <tmp>/home and an unrelated project directory below it. */
-function userInstall(): { home: string; project: string; cleanup: () => void } {
+function userInstall(): { base: string; home: string; project: string; cleanup: () => void } {
   const base = mkdtempSync(join(tmpdir(), "skill-discovery-"));
   const home = join(base, "home");
   put(home, ".lotan/adapters/adapter.toml");
@@ -30,7 +31,7 @@ function userInstall(): { home: string; project: string; cleanup: () => void } {
   }
   const project = join(home, "scratch", "empty");
   mkdirSync(project, { recursive: true });
-  return { home, project, cleanup: () => rmSync(base, { recursive: true, force: true }) };
+  return { base, home, project, cleanup: () => rmSync(base, { recursive: true, force: true }) };
 }
 
 function discover(home: string, cwd: string): { result: unknown; warnings: string[] } {
@@ -46,6 +47,8 @@ function discover(home: string, cwd: string): { result: unknown; warnings: strin
 test("outside any repository every valid user-scope lifecycle wrapper is offered", () => {
   const { home, project, cleanup } = userInstall();
   try {
+    const { result } = discover(home, project);
+    assert.ok((result as { skillPaths: string[] }).skillPaths.includes(privateWrapperPath(home, SESSION_HANDOFF_SKILL)));
     assert.deepEqual(discover(home, project), {
       result: { skillPaths: LIFECYCLE_SKILLS.map((name) => privateWrapperPath(home, name)) },
       warnings: [],
@@ -60,11 +63,14 @@ const REPO_MARKERS: Array<[string, string]> = [
   ["canonical core adapter", ".lotan/adapters/adapter.toml"],
 ];
 for (const [label, marker] of REPO_MARKERS) {
-  test(`inside a repository install (${label}) nothing is offered: stock Pi discovers the repo wrapper`, () => {
+  test(`inside a repository install (${label}) only the user-only skills are offered: stock Pi discovers the repo wrappers`, () => {
     const { home, project, cleanup } = userInstall();
     try {
       put(join(home, "scratch"), marker);
-      assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
+      assert.deepEqual(discover(home, project), {
+        result: { skillPaths: [privateWrapperPath(home, SESSION_HANDOFF_SKILL)] },
+        warnings: [],
+      });
     } finally {
       cleanup();
     }
@@ -76,7 +82,10 @@ for (const router of [PERSONA_AUTHORING_SKILL, CONTEXT_AUTHORING_SKILL]) {
     const { home, project, cleanup } = userInstall();
     try {
       put(join(home, "scratch"), `.lotan/skills/${router}.md`);
-      assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
+      assert.deepEqual(discover(home, project), {
+        result: { skillPaths: [privateWrapperPath(home, SESSION_HANDOFF_SKILL)] },
+        warnings: [],
+      });
     } finally {
       cleanup();
     }
@@ -127,3 +136,45 @@ for (const [label, dirName] of [["canonical", "lotan-skill-audit"]]) {
     }
   });
 }
+
+test("inside a repository an ancestor .agents/skills copy shadows the user-only skill", () => {
+  const { home, project, cleanup } = userInstall();
+  try {
+    put(join(home, "scratch"), `.agents/skills/${AUTHORING_SKILL}/SKILL.md`);
+    put(join(home, "scratch"), `.agents/skills/${SESSION_HANDOFF_SKILL}/SKILL.md`);
+    assert.deepEqual(discover(home, project), { result: undefined, warnings: [] });
+  } finally {
+    cleanup();
+  }
+});
+
+test("a user-level ~/.agents/skills copy shadows the user-only skill inside a repository", () => {
+  const { home, base, cleanup } = userInstall();
+  try {
+    // The repository sits beside home, so only the ~/.agents/skills copy can shadow the skill.
+    const repo = join(base, "repo");
+    put(repo, ".lotan/adapters/adapter.toml");
+    put(home, `.agents/skills/${SESSION_HANDOFF_SKILL}/SKILL.md`);
+    assert.deepEqual(discover(home, repo), { result: undefined, warnings: [] });
+    rmSync(join(home, ".agents"), { recursive: true });
+    assert.deepEqual(discover(home, repo), {
+      result: { skillPaths: [privateWrapperPath(home, SESSION_HANDOFF_SKILL)] },
+      warnings: [],
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test("outside a repository an ancestor .agents/skills copy shadows only the user-only skill", () => {
+  const { home, project, cleanup } = userInstall();
+  try {
+    put(join(home, "scratch"), `.agents/skills/${SESSION_HANDOFF_SKILL}/SKILL.md`);
+    assert.deepEqual(discover(home, project), {
+      result: { skillPaths: LIFECYCLE_SKILLS.filter((n) => n !== SESSION_HANDOFF_SKILL).map((name) => privateWrapperPath(home, name)) },
+      warnings: [],
+    });
+  } finally {
+    cleanup();
+  }
+});

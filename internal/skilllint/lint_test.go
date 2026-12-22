@@ -347,3 +347,68 @@ func TestResourceReachabilityCoversScriptsAndAssetsButNotEvals(t *testing.T) {
 		t.Fatalf("findings = %q, want %q", got, want)
 	}
 }
+
+func TestUserOnlySourceLintsWithoutARepoWrapper(t *testing.T) {
+	const name = "lotan-session-handoff"
+	src := ".lotan/skills/" + name + ".md"
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"cmd/lotan/main.go":         "module x\n",
+		".lotan/workflows/keep.txt": "x\n",
+		src:                         "---\nname: " + name + "\ndescription: Hands off sessions. Not for commits.\n---\n\n# Handoff\n\n[tpl](" + name + "/references/template.md)\n",
+		".lotan/skills/" + name + "/references/template.md": "# Template\n",
+	})
+	r, err := Lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Findings) != 0 {
+		t.Fatalf("findings = %v, want none and no wrapper-missing", rules(r))
+	}
+	if len(r.Skills) != 1 || !r.Skills[0].Owned || r.Skills[0].Wrapper != "" || !r.Skills[0].HasHeader || r.Skills[0].Header.Name != name {
+		t.Fatalf("skills = %+v, want one wrapperless owned skill with its source header", r.Skills)
+	}
+
+	// The source's own frontmatter is enforced, and its links and resources are checked.
+	write(t, root, map[string]string{
+		src: "---\nname: other\ndescription: Hands off sessions.\n---\n\n[gone](" + name + "/references/gone.md)\n",
+	})
+	r, err = Lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"error " + src + " link-missing",
+		"error " + src + " name-mismatch",
+		"warning .lotan/skills/" + name + "/references/template.md resource-unreachable",
+	}
+	if got := rules(r); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("findings = %q, want %q", got, want)
+	}
+
+	// Malformed frontmatter is one finding, not a panic or a wrapper error.
+	write(t, root, map[string]string{src: "---\nname: [\n---\n"})
+	r, err = Lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rules(r); len(got) != 1 || got[0] != "error "+src+" frontmatter-invalid" {
+		t.Fatalf("findings = %q, want one frontmatter-invalid", got)
+	}
+}
+
+func TestOwnedAdvertisedFallsBackToAUserOnlySource(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"cmd/lotan/main.go":                      "module x\n",
+		".lotan/skills/lotan-session-handoff.md": "---\nname: lotan-session-handoff\ndescription: Hands off sessions.\n---\n\n# Handoff\n",
+		".lotan/skills/orphan.md":                "---\nname: orphan\ndescription: No wrapper.\n---\n",
+	})
+	got, err := OwnedAdvertised(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "lotan-session-handoff" || got[0].Path != ".lotan/skills/lotan-session-handoff.md" || got[0].Header.Description != "Hands off sessions." {
+		t.Fatalf("OwnedAdvertised = %+v, want only the user-only source's header", got)
+	}
+}
