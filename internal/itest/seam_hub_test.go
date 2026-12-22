@@ -1041,7 +1041,8 @@ type forgePR struct {
 	// also reports mergeable=false.
 	State string
 	// CI is the head's Actions verdict: "success" (default), "pending",
-	// "failure", or "unknown" (no workflow runs).
+	// "failure", "held" (action_required: GitHub holds a bot PR's runs for
+	// approval), or "unknown" (no workflow runs).
 	CI string
 	// UpdateConflict makes PUT .../update-branch refuse with a 422 merge
 	// conflict.
@@ -1116,6 +1117,8 @@ func newFakeGitHub(t testing.TB, pub *rsa.PublicKey, prs []forgePR) *fakeGitHub 
 			run["status"], run["conclusion"] = "in_progress", ""
 		case "failure":
 			run["conclusion"] = "failure"
+		case "held":
+			run["conclusion"] = "action_required"
 		}
 		g.json(w, http.StatusOK, map[string]any{"workflow_runs": []map[string]any{run}})
 	}))
@@ -3706,8 +3709,8 @@ type approvalItem struct {
 //  1. ignores legacy release-bump/* PRs while listing release-please--* PRs on
 //     GET /api/v1/release-prs;
 //  2. updates a BEHIND Release Please PR via UpdateBranch and performs exactly
-//     one durable close/reopen nudge for CIState == unknown that persists
-//     across a lotan-server restart;
+//     one durable close/reopen nudge for a PR whose runs GitHub holds for
+//     approval, which persists across a lotan-server restart;
 //  3. merges two ready component PRs one at a time, holding the second until
 //     the first's post-merge release workflow succeeds (-> released);
 //  4. opens a release-pr-merge approval card for a major (1.0.0) PR, returns
@@ -3737,7 +3740,7 @@ func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	gh := newFakeGitHub(t, pub, []forgePR{
 		{Number: 10, Title: "chore(main): release 0.14.1", Ref: "release-bump/0.14.1", SHA: sha(10), Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
 		{Number: 11, Title: "chore(main): release comp-a 0.1.1", Ref: rpBase + "comp-a", SHA: sha(11), State: "behind", CI: "pending", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
-		{Number: 12, Title: "chore(main): release comp-b 0.2.0", Ref: rpBase + "comp-b", SHA: sha(12), State: "clean", CI: "unknown", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
+		{Number: 12, Title: "chore(main): release comp-b 0.2.0", Ref: rpBase + "comp-b", SHA: sha(12), State: "clean", CI: "held", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
 		{Number: 13, Title: "chore(main): release core 1.0.0", Ref: rpBase + "core", SHA: sha(13), State: "clean", CI: "success", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
 	})
 	reposCfg := forgeHubRepos(e, dolt, e.Origin)
@@ -3811,7 +3814,7 @@ merge_method = "squash"
 	}
 
 	// 1 & 2. Wait for discovery, BEHIND UpdateBranch on #11, close/reopen nudge
-	// on #12 (CI unknown), and approval card creation on major #13.
+	// on #12 (runs held for approval), and approval card creation on major #13.
 	var items map[int]releasePRItem
 	WaitFor(t, hubWait, "release PRs #11 (updated), #12 (nudged), and #13 (awaiting_approval)", func() bool {
 		items = listReleasePRs(s)
