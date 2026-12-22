@@ -43,12 +43,13 @@ a wake with `flow: "defects"` arrived. Never load it when `active` is false.
 2. **Route by wake kind:**
    - **`defect-retro-due`:** spawn an isolated **read-only `capable`-tier
      subagent** running `lotan-defect-retro` (never run the retro inline with
-     write tools). Pass hub repo `R`, `defect_id`, `bead_id`, `fix_pr_number`,
+     write tools). Pass hub repo `R`, `defect_id`, `bead`, `fix_deploy_sha`,
      `origin_epic`/`origin_bead`/`origin_commit`, `severity`, and sanitized
-     evidence. Confirm it posts the `lotan.defect.retro/v1` report and files any
-     eligible Tier-2 guardrail proposal as a separate `task` bead labelled
-     `gate:ready-pr` and `guardrail:tier2` (never `merged-pr`, never
-     auto-merged).
+     evidence. Confirm it posts the `lotan.defect.retro/v1` report. The server
+     files the sibling beads and any eligible Tier-2 guardrail from it, the
+     latter as a separate `task` bead labelled `gate:ready-pr` and
+     `guardrail:tier2` (never `merged-pr`, never auto-merged). Never file them
+     a second time.
    - **`defect-soak-rolled-back` / `defect-rollback-failed`:** confirm `deploy_hold`
      and `release_hold` remain in place, confirm the forward-fix defect bead
      (`defect`, `defect:repro-required`, `caused-by` edge) is tracked, and

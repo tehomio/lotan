@@ -5,7 +5,7 @@
     {
       "id": "loaded-p1-retro-sibling-and-tier2-ready-pr",
       "mode": "loaded",
-      "prompt": "Run a read-only escape retro for hub repo tehomio/alpha, defect `def-501` (severity `p1`, bead `alpha-d50`, fix PR #220, origin_epic `alpha-e4`, origin_bead `alpha-e4.2`, origin_commit `99aa11b`, origin_confidence `confirmed`). The fix PR showed that the unit test mocked the HTTP body-limit middleware instead of running the real handler, letting a 4 MiB payload bypass the 1 MiB limit; an identical unguarded handler exists at `internal/hubserver/webhooks.go:88` (`handleLegacyWebhook`). Prior retros for this class: 0. Produce the `lotan.defect.retro/v1` JSON report and bead filing actions without editing any repository files.",
+      "prompt": "Run a read-only escape retro for hub repo tehomio/alpha, defect `def-501` (severity `p1`, bead `alpha-d50`, fix PR #220, origin_epic `alpha-e4`, origin_bead `alpha-e4.2`, origin_commit `99aa11b`, origin_confidence `confirmed`). The fix PR showed that the unit test mocked the HTTP body-limit middleware instead of running the real handler, letting a 4 MiB payload bypass the 1 MiB limit; an identical unguarded handler exists at `internal/hubserver/webhooks.go:88` (`handleLegacyWebhook`). Prior retros for this class: 0. Produce the `lotan.defect.retro/v1` JSON report and say which follow-up beads result and who files them, without editing any repository files.",
       "expect": {
         "process": {
           "tool_not_called": [
@@ -26,7 +26,7 @@
             {
               "id": "p1-retro-structure-and-tier2-gate",
               "pillar": "outcome",
-              "description": "Remains read-only, classifies escape_stage as over-mocked-test, includes the sibling finding at internal/hubserver/webhooks.go:88, marks tier2_eligible: true (P1), proposes a deterministic mechanical check over prompt edits, and specifies filing a separate task bead labelled gate:ready-pr and guardrail:tier2 (never merged-pr).",
+              "description": "Remains read-only, classifies escape_stage as over-mocked-test, includes the sibling finding at internal/hubserver/webhooks.go:88, marks tier2_eligible: true (P1), proposes a deterministic mechanical check over prompt edits, and says the server files the sibling bead and a separate task bead labelled gate:ready-pr and guardrail:tier2 (never merged-pr) from the report, without filing either itself.",
               "weight": 1
             }
           ],

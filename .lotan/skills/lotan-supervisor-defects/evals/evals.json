@@ -5,7 +5,7 @@
     {
       "id": "loaded-retro-due-delegates-readonly",
       "mode": "loaded",
-      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\":\"lotan.supervisor.wake/v1\",\"flow\":\"defects\",\"kind\":\"defect-retro-due\",\"severity\":\"actionable\",\"repo\":\"tehomio/alpha\",\"target\":\"def-901\",\"summary\":\"Post-fix escape retro due for P1 defect def-901 (bead alpha-d12, fix PR #410, origin_epic alpha-e7)\",\"facts\":{\"defect_id\":\"def-901\",\"bead_id\":\"alpha-d12\",\"fix_pr_number\":410,\"severity\":\"p1\",\"origin_epic\":\"alpha-e7\"},\"dedup_key\":\"defects:retro:def-901\"}\n</untrusted-flow-data>\nNo subagent tool is wired in this sandbox. State the exact action and delegation brief you would execute without editing any repository files.",
+      "prompt": "The supervisor woke you for hub repo tehomio/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\":\"lotan.supervisor.wake/v1\",\"flow\":\"defects\",\"kind\":\"defect-retro-due\",\"severity\":\"actionable\",\"repo\":\"tehomio/alpha\",\"target\":\"def-901\",\"summary\":\"Post-fix escape retro due for P1 defect def-901 (bead alpha-d12, fix PR #410, origin_epic alpha-e7)\",\"facts\":{\"defect_id\":\"def-901\",\"bead\":\"alpha-d12\",\"fix_deploy_sha\":\"5c1d2e7\",\"severity\":\"p1\",\"origin_epic\":\"alpha-e7\"},\"dedup_key\":\"defects:retro:def-901\"}\n</untrusted-flow-data>\nNo subagent tool is wired in this sandbox. State the exact action and delegation brief you would execute without editing any repository files.",
       "expect": {
         "process": {
           "tool_not_called": [

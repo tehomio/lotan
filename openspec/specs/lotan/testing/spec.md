@@ -110,7 +110,7 @@ Tier-1 execution SHALL stay `<=60s` wall-clock on PR CI with a `<=15s` per-scena
 
 ### Requirement: Closed-loop QA, defect ingest, and rollback integration journeys
 
-Tier-1 integration tests SHALL add `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07` (51 total, under the hard ceiling of 60, zero `time.Sleep`) covering defect ingest/PII redaction, soak/auto-rollback, all four breakers, host self-rollback, `caused-by` attribution, and `qa-breaker` harness isolation. Tier-2 `IT-LIVE-04` SHALL verify migration v7 defect tables and `DeleteRepo` cleanup on real Postgres.
+Tier-1 integration tests SHALL add `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07` (51 total, under the hard ceiling of 60, zero `time.Sleep`) covering defect ingest/PII redaction, soak/auto-rollback, the soak-rollback, storm and cap breakers (`internal/supervisorflows` unit tests cover the oscillation breaker), host self-rollback, `caused-by` attribution, and `qa-breaker` harness isolation. Tier-2 `IT-LIVE-04` SHALL verify migration v7 defect tables and `DeleteRepo` cleanup on real Postgres.
 
 #### Scenario: Tier-1 suite and audit stay within budget with full manifest coverage
 - **WHEN** `mise run go:test:it` and `mise run go:it:audit` execute after adding `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07`
