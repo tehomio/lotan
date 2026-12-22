@@ -152,6 +152,7 @@ type ReleasePRStore interface {
 	ReleaseTrainReader
 	ApprovalStore
 	ListReleasePRs(ctx context.Context, f hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error)
+	GetReleasePR(ctx context.Context, hubRepoID string, prNumber int) (hubstore.ReleasePR, error)
 	UpsertReleasePR(ctx context.Context, pr hubstore.ReleasePR) error
 	DeleteReleasePR(ctx context.Context, hubRepoID string, prNumber int) error
 	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
@@ -569,10 +570,10 @@ func (r *prRun) verify(ctx context.Context, row hubstore.ReleasePR) error {
 		if err != nil {
 			return r.m.forgeError(err, r.now)
 		}
-		if run, ok := newestRun(runs, r.pol.workflow()); ok && run.Status == "completed" {
+		if run, ok := newestRun(runs, r.pol.workflow()); ok && strings.EqualFold(run.Status, "completed") {
 			row.ReleaseRunID = strconv.FormatInt(run.DatabaseID, 10)
 			row.ReleaseRunURL = run.URL
-			if run.Conclusion == "success" {
+			if strings.EqualFold(run.Conclusion, "success") {
 				row.State, row.LastError = hubstore.ReleasePRReleased, ""
 				if r.put(ctx, row) {
 					r.audit(ctx, AuditActionReleasePRReleased, row.PRNumber, hubstore.AuditOK, "release workflow succeeded",
@@ -628,9 +629,10 @@ func (r *prRun) reconcile(ctx context.Context, row hubstore.ReleasePR) error {
 			if rateLimit(err) != nil {
 				return r.m.forgeError(err, r.now)
 			}
-			row.LastError = "reopen after nudge failed: " + scrubError(err)
+			r.fail(ctx, row, "reopen after nudge failed: "+scrubError(err), "reopen:"+row.HeadSHA, true)
+			return nil
 		}
-		row.State = hubstore.ReleasePRAwaitingCI
+		row.State, row.LastError = hubstore.ReleasePRAwaitingCI, ""
 		r.put(ctx, row)
 	default:
 		r.withdraw(ctx, row.PRNumber, "")
@@ -667,6 +669,26 @@ func (r *prRun) withdraw(ctx context.Context, number int, keepID string) {
 			r.errs = append(r.errs, fmt.Errorf("#%d: withdrawing approval %s: %w", number, a.ApprovalID, err))
 		}
 	}
+}
+
+// claimedElsewhere reports whether the live row of PR number moved to a merge
+// state (merging, verifying_release, released) that this run did not itself
+// record: the Hub's approval-triggered merge can do so mid-tick, and this
+// run's stale view must not overwrite it. A failed read also reports true.
+func (r *prRun) claimedElsewhere(ctx context.Context, number int) bool {
+	live, err := r.m.Store.GetReleasePR(ctx, r.repo.HubRepoID, number)
+	if errors.Is(err, hubstore.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		r.errs = append(r.errs, fmt.Errorf("#%d: re-reading release PR: %w", number, err))
+		return true
+	}
+	switch live.State {
+	case hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease, hubstore.ReleasePRReleased:
+		return r.rows[number].State != live.State
+	}
+	return false
 }
 
 // ---- one open Release Please PR ----
@@ -725,11 +747,8 @@ func (r *prRun) base(ctx context.Context, pr supervisorforge.PRSummary) (string,
 }
 
 func (r *prRun) approvalID(pr supervisorforge.PRSummary) string {
-	name := r.repo.RepoName
-	if name == "" {
-		name = r.repo.HubRepoID
-	}
-	return supervisorflows.ReleasePRApprovalID(name, pr.Number, pr.HeadSHA)
+	// The hub's decide path and the Renovate adapter key a card by HubRepoID.
+	return supervisorflows.ReleasePRApprovalID(r.repo.HubRepoID, pr.Number, pr.HeadSHA)
 }
 
 func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error {
@@ -767,7 +786,12 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 	next.CIState, next.Mergeable, next.MergeStateStatus = ciState(pr.ChecksState), pr.Mergeable, pr.MergeStateStatus
 	// Whatever the checks below decide is persisted on the way out; the ones
 	// that touch the forge persist first.
-	defer func() { r.put(ctx, next) }()
+	defer func() {
+		if r.claimedElsewhere(ctx, pr.Number) {
+			return
+		}
+		r.put(ctx, next)
+	}()
 
 	status := strings.ToUpper(strings.TrimSpace(pr.MergeStateStatus))
 	mergeable := strings.ToUpper(strings.TrimSpace(pr.Mergeable))
@@ -881,11 +905,15 @@ func (r *prRun) behind(ctx context.Context, pr supervisorforge.PRSummary, next *
 // reopen never repeats it.
 func (r *prRun) nudge(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR) error {
 	at := r.now
-	next.NudgeSHA, next.NudgedAt, next.State, next.LastError = pr.HeadSHA, &at, hubstore.ReleasePRNudged, ""
-	if !r.put(ctx, *next) {
-		return nil // not durable: do not touch the forge
+	staged := *next
+	staged.NudgeSHA, staged.NudgedAt, staged.State, staged.LastError = pr.HeadSHA, &at, hubstore.ReleasePRNudged, ""
+	if !r.put(ctx, staged) {
+		return nil // not durable: do not touch the forge, keep the old state
 	}
+	*next = staged
 	if err := r.m.Forge.ClosePR(ctx, r.repo, pr.Number, releasePRNudgeComment); err != nil {
+		// The PR stays open: the nudge is spent, nothing to reopen.
+		next.State = hubstore.ReleasePRAwaitingCI
 		if rateLimit(err) != nil {
 			return r.m.forgeError(err, r.now)
 		}
@@ -897,23 +925,21 @@ func (r *prRun) nudge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 		if rateLimit(err) != nil {
 			return r.m.forgeError(err, r.now)
 		}
+		// Stays nudged: reconcile retries the reopen of the closed PR.
 		next.LastError = "nudge reopen failed: " + scrubError(err)
 		r.audit(ctx, AuditActionReleasePRNudge, pr.Number, hubstore.AuditFailed, next.LastError, map[string]any{"head_sha": pr.HeadSHA})
 		return nil
 	}
+	next.State = hubstore.ReleasePRAwaitingCI
 	r.audit(ctx, AuditActionReleasePRNudge, pr.Number, hubstore.AuditOK, "closed and reopened once to trigger CI", map[string]any{"head_sha": pr.HeadSHA})
 	return nil
 }
 
 // requestApproval ensures the PR's deterministic release-pr-merge card.
 func (r *prRun) requestApproval(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR, gate string) error {
-	name := r.repo.RepoName
-	if name == "" {
-		name = r.repo.HubRepoID
-	}
 	id := r.approvalID(pr)
 	details, err := json.Marshal(supervisorflows.ReleasePRApprovalDetails{
-		Repo: name, PRNumber: pr.Number, HeadSHA: pr.HeadSHA, MergeMethod: string(r.pol.method()),
+		Repo: r.repo.HubRepoID, PRNumber: pr.Number, HeadSHA: pr.HeadSHA, MergeMethod: string(r.pol.method()),
 		Component: next.Component, Version: next.Version, BumpKind: next.BumpKind, URL: pr.URL, Gate: gate,
 	})
 	if err != nil {
@@ -950,12 +976,28 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 		next.State, next.LastError = hubstore.ReleasePRHeld, scrubError(err)
 		return nil
 	}
-	r.inflight = true
-	next.State, next.LastError = hubstore.ReleasePRMerging, ""
-	if !r.put(ctx, *next) {
+	// The snapshot is older than the forge reads: the Hub's approval-triggered
+	// merge may have claimed the slot since.
+	live, err := r.m.Store.ListReleasePRs(ctx, hubstore.ReleasePRFilter{
+		HubRepoID: r.repo.HubRepoID,
+		States:    []string{hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease},
+	})
+	if err != nil {
+		return fmt.Errorf("re-reading in-flight release PRs: %w", err)
+	}
+	if slices.ContainsFunc(live, r.inFlight) {
+		r.inflight = true
+		next.State = hubstore.ReleasePRAwaitingCI
 		return nil
 	}
-	err := r.m.Forge.MergePR(ctx, r.repo, req)
+	staged := *next
+	staged.State, staged.LastError = hubstore.ReleasePRMerging, ""
+	if !r.put(ctx, staged) {
+		return nil // not durable: do not merge, keep the old state
+	}
+	*next = staged
+	r.inflight = true
+	err = r.m.Forge.MergePR(ctx, r.repo, req)
 	switch {
 	case err == nil:
 		at := r.now

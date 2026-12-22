@@ -2,6 +2,7 @@ package hubsupervisor_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/tehomio/lotan/internal/github"
@@ -23,11 +24,29 @@ type fakeReleaseForge struct {
 	updateErr map[int]error
 	mergeErr  error
 	listErr   error
+	closeErr  error
+	reopenErr error
 
 	calls    []string
 	hydrated []int
 	// onClose runs inside ClosePR, to observe what was persisted before it.
 	onClose func(number int)
+	// onList runs inside the PR list, i.e. after the manager read its store
+	// snapshot, to play a concurrent writer such as the Hub's approval merge.
+	onList func()
+}
+
+// failingReleaseStore fails the release PR writes of the states in failStates.
+type failingReleaseStore struct {
+	hubstore.Store
+	failStates map[string]bool
+}
+
+func (s failingReleaseStore) UpsertReleasePR(ctx context.Context, pr hubstore.ReleasePR) error {
+	if s.failStates[pr.State] {
+		return errors.New("disk full")
+	}
+	return s.Store.UpsertReleasePR(ctx, pr)
 }
 
 type fakeGotPR struct {
@@ -38,6 +57,9 @@ type fakeGotPR struct {
 
 func (f *fakeReleaseForge) ListOpenPRSummaries(context.Context, hubstore.Repo) ([]supervisorforge.PRSummary, error) {
 	f.calls = append(f.calls, "list")
+	if f.onList != nil {
+		f.onList()
+	}
 	return f.open, f.listErr
 }
 
@@ -68,12 +90,12 @@ func (f *fakeReleaseForge) ClosePR(_ context.Context, _ hubstore.Repo, number in
 	if f.onClose != nil {
 		f.onClose(number)
 	}
-	return nil
+	return f.closeErr
 }
 
 func (f *fakeReleaseForge) ReopenPR(_ context.Context, _ hubstore.Repo, number int) error {
 	f.calls = append(f.calls, fmt.Sprintf("reopen %d", number))
-	return nil
+	return f.reopenErr
 }
 
 func (f *fakeReleaseForge) MergePR(_ context.Context, _ hubstore.Repo, req hubcloseout.MergeRequest) error {
