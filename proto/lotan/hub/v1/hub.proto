@@ -351,6 +351,10 @@ message Request {
     PaneDigestRequest pane_digest = 16;
     // Reset a branch in the client's repository to a base ref.
     ResetBranch reset_branch = 17;
+    // Read the bounded, scrubbed tail of a run's pane screen.
+    PaneTailRequest pane_tail = 18;
+    // Read the bounded, scrubbed tail of a run's journal events.
+    RunEventsRequest run_events = 19;
   }
 }
 
@@ -493,6 +497,58 @@ message PaneDigestResponse {
   repeated PaneScreenDigest panes = 1;
 }
 
+// PaneTailRequest asks a client for the tail of one active run's pane screen.
+message PaneTailRequest {
+  // Run id; required, a valid run id.
+  string run_id = 1;
+  // Number of trailing lines; 0 means 120, clamped to 1..500.
+  int32 lines = 2;
+}
+
+// PaneTailResponse carries the scrubbed tail of one run's pane screen.
+message PaneTailResponse {
+  // Run id the tail belongs to.
+  string run_id = 1;
+  // Pane id the tail was read from.
+  string pane_id = 2;
+  // Secret-scrubbed and terminal-scrubbed text, capped at 32 KiB.
+  string text = 3;
+  // Whether the text was sliced or trimmed to fit.
+  bool truncated = 4;
+}
+
+// RunEventsRequest asks a client for the tail of one run's journal events.
+message RunEventsRequest {
+  // Run id; required, a valid run id.
+  string run_id = 1;
+  // Maximum number of events; 0 means 50, clamped to 1..200.
+  int32 limit = 2;
+}
+
+// RunEventView is one scrubbed run journal event.
+message RunEventView {
+  // Journal sequence number.
+  int32 seq = 1;
+  // Event time, RFC 3339 UTC.
+  string ts = 2;
+  // Actor that caused the event.
+  string actor = 3;
+  // Event name.
+  string event = 4;
+  // Event payload as a JSON object, secret-scrubbed.
+  string data_json = 5;
+}
+
+// RunEventsResponse carries the scrubbed tail of one run's journal events.
+message RunEventsResponse {
+  // Run id the events belong to.
+  string run_id = 1;
+  // Events, oldest first.
+  repeated RunEventView events = 2;
+  // Whether older events were dropped to fit the 64 KiB payload cap.
+  bool truncated = 3;
+}
+
 // Reply answers the Request with the same request_id.
 message Reply {
   // Correlation id of the Request.
@@ -533,6 +589,10 @@ message Reply {
     PaneDigestResponse pane_digest = 17;
     // Branch reset outcome.
     ResetBranchResult reset_branch = 18;
+    // Pane tail read outcome.
+    PaneTailResponse pane_tail = 19;
+    // Run events read outcome.
+    RunEventsResponse run_events = 20;
   }
 }
 
@@ -1445,7 +1505,7 @@ message SupervisorEscalation {
   string created_at = 14;
   // When it last changed, RFC 3339 UTC.
   string updated_at = 15;
-  // Disposition: "needs_decision" (default/empty) or "parked".
+  // Disposition: "needs_decision" (default/empty), "parked", or "triaging".
   string disposition = 16;
   // Why the escalation was parked; empty when not parked.
   string parked_reason = 17;
@@ -1453,6 +1513,14 @@ message SupervisorEscalation {
   string resume_condition = 18;
   // When it was parked, RFC 3339 UTC; empty when not parked.
   string parked_at = 19;
+  // When the triage question was delivered to the supervisor, RFC 3339 UTC;
+  // empty when not triaging.
+  string triage_delivered_at = 20;
+  // When the triage verdict is due before fail-open, RFC 3339 UTC; empty when
+  // not triaging.
+  string triage_deadline_at = 21;
+  // Whether the triage deadline was extended once.
+  bool triage_extended = 22;
 }
 
 // SupervisorStatusSnapshot is the latest periodic status snapshot.
