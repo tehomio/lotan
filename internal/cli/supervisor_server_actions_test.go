@@ -100,8 +100,8 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 		},
 		{
 			name: "deploy run", wantMethod: "POST", wantURI: "/api/v1/repos/r1/deploy",
-			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "prod", "--bead", "b-7", "--changed-file", "a.go", "--changed-file", "b.go", "--approval", "ap-1"},
-			wantBody: `{"adapter":"prod","beadId":"b-7","changedFiles":["a.go","b.go"],"approvalId":"ap-1"}`,
+			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "prod", "--bead", "b-7", "--deploy-sha", "abcdef1", "--changed-file", "a.go", "--changed-file", "b.go", "--approval", "ap-1"},
+			wantBody: `{"adapter":"prod","beadId":"b-7","deploySha":"abcdef1","changedFiles":["a.go","b.go"],"approvalId":"ap-1"}`,
 			reply:    `{"adapter":"prod","exitCode":0,"durationMs":2000}`, wantText: "deployed with adapter prod: exit 0 in 2s",
 		},
 		{
@@ -307,6 +307,13 @@ func TestSupervisorServerActionsExitNonZeroWithTheHubsReason(t *testing.T) {
 	code, out, errOut = runCapture(t, "--json", "supervisor", "deploy", "run", "--hub-repo", "r1", "--adapter", "prod")
 	if code != exitHubRefused || !strings.Contains(out, `"exitCode":3`) || !strings.Contains(errOut, "deploy-failed") {
 		t.Fatalf("failed deploy = exit %d stdout %q stderr %q", code, out, errOut)
+	}
+
+	// A non-default-branch commit refusal prints the default-branch hint.
+	startActionHub(t, http.StatusConflict, `{"error":"commit-not-on-default-branch","message":"commit abcdef1 is not an ancestor of origin/main"}`)
+	code, _, errOut = runCapture(t, "supervisor", "deploy", "run", "--hub-repo", "r1", "--adapter", "prod", "--deploy-sha", "abcdef1")
+	if code != exitHubRefused || !strings.Contains(errOut, "commit-not-on-default-branch") || !strings.Contains(errOut, "default branch") {
+		t.Fatalf("non-default-branch deploy = exit %d stderr %q, want exit %d with default-branch hint", code, errOut, exitHubRefused)
 	}
 }
 

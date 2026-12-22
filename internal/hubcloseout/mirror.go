@@ -1,6 +1,7 @@
 package hubcloseout
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -247,6 +248,59 @@ func (m *Mirrors) Path(hubRepoID string) string {
 }
 
 // With is WithContext under context.Background().
+// ErrCommitNotOnDefaultBranch means a commit SHA is invalid, unreachable on
+// the remote, or not an ancestor of origin/<default_branch>.
+var ErrCommitNotOnDefaultBranch = errors.New("hubcloseout: commit is not on the default branch")
+
+// IsValidCommitSHA reports whether s is a 7-40 character ASCII hex commit SHA.
+func IsValidCommitSHA(s string) bool {
+	if len(s) < 7 || len(s) > 40 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// VerifyCommitOnDefaultBranch refreshes repo's bare mirror and verifies that
+// commit is a valid SHA reachable on origin and an ancestor of
+// origin/<default_branch>. Non-ancestry or invalid/unreachable commits return
+// an error wrapping ErrCommitNotOnDefaultBranch; git or mirror I/O failures
+// return a plain operational error.
+func (m *Mirrors) VerifyCommitOnDefaultBranch(ctx context.Context, repo hubstore.Repo, commit string) error {
+	commit = strings.TrimSpace(commit)
+	if !IsValidCommitSHA(commit) {
+		return fmt.Errorf("%w: invalid commit SHA %q", ErrCommitNotOnDefaultBranch, commit)
+	}
+	branch := cmp.Or(strings.TrimSpace(repo.DefaultBranch), "main")
+	ref := mirrorRemote + "/" + branch + "^{commit}"
+	return m.WithContext(ctx, repo, func(path string, runner process.Runner) error {
+		res, err := runner.Run([]string{"git", "-C", path, "rev-parse", "--verify", "--quiet", commit + "^{commit}"}, process.Options{NoCheck: true})
+		if err != nil {
+			return err
+		}
+		if res.ReturnCode != 0 {
+			return fmt.Errorf("%w: commit %s is not reachable on %s/%s", ErrCommitNotOnDefaultBranch, commit, mirrorRemote, branch)
+		}
+		res, err = runner.Run([]string{"git", "-C", path, "merge-base", "--is-ancestor", commit, ref}, process.Options{NoCheck: true})
+		if err != nil {
+			return err
+		}
+		switch res.ReturnCode {
+		case 0:
+			return nil
+		case 1:
+			return fmt.Errorf("%w: commit %s is not an ancestor of %s/%s", ErrCommitNotOnDefaultBranch, commit, mirrorRemote, branch)
+		default:
+			return fmt.Errorf("git merge-base --is-ancestor failed (exit %d): %s", res.ReturnCode, strings.TrimSpace(res.Stderr))
+		}
+	})
+}
+
 func (m *Mirrors) With(repo hubstore.Repo, fn func(path string, runner process.Runner) error) error {
 	return m.WithContext(context.Background(), repo, fn)
 }

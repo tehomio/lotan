@@ -982,7 +982,7 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	changed := append(slices.Clone(details.Files), details.Matches...)
 	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
 		Adapter: adapter, HubRepoID: repo, Bead: bead, ChangedFiles: changed,
-		DeployHold: rt.DeployHold, Approval: state,
+		DeployHold: rt.DeployHold, Approval: state, DeploySHA: details.Commit,
 	})
 	d.audit(ctx, repo, bead, adapter, cardID, res, err)
 	if err != nil {
@@ -1007,7 +1007,8 @@ func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID st
 	}
 	outcome, reason := hubstore.AuditOK, ""
 	switch {
-	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired), errors.Is(err, hubdeploy.ErrUnknownAdapter):
+	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired),
+		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch):
 		outcome, reason = hubstore.AuditDenied, err.Error()
 	case err != nil:
 		outcome, reason = hubstore.AuditFailed, err.Error()
