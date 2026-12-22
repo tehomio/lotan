@@ -25,7 +25,7 @@ New files are strictly disjoint from `internal/hubvault/rotate.go` (owned by `ap
 - `internal/hubvault/policy.go` (trusted secret registry, prefix allowlist, and fail-closed authorization resolver)
 - `internal/hubvault/probe.go` (path validators, `Status`, `Probe`, auth-role + ACL policy resolution)
 - `internal/hubvault/seed.go` (`Seed` with KV-v2 CAS `create-only` and `add-missing-keys`)
-- `internal/hubvault/vault.go` (small helper `withOpToken` + generic `op` naming in `Client.do`)
+- `internal/hubvault/vault.go` (small helper `withOpToken`, generic `op` naming in `Client.do`, and explicit `limit+1` truncation detection with a `256 KiB` body cap for KV-v2/ACL responses)
 
 #### Ephemeral Child Token Minting (D2)
 `(c *Client) withOpToken(ctx context.Context, policy, op string, ttl time.Duration, fn func(token string) error) (revokeWarn string, err error)`:
@@ -166,7 +166,7 @@ default_auth_mount = "kubernetes"          # optional; default "kubernetes"
 [vault.secrets."jellyfin-rffmpeg-ssh"]
 repos = ["tehomio/tevel"]                  # required non-empty repo ids/names (or ["*"])
 source = "mechanical"                      # required: "mechanical" | "human"
-mount = "kv"                               # optional; defaults to repo/vault default_mount
+mount = "kv"                               # optional; defaults strictly to [vault] default_mount (default "kv")
 path = "jellyfin/rffmpeg-ssh"              # required
 reader_policy = "vso-jellyfin"             # optional
 reader_auth_role = "jellyfin"              # optional
@@ -199,7 +199,7 @@ secret_id = "cloudflare-api-token"
 ```
 
 #### Policy Resolution Rules (`internal/hubvault/policy.go`, fail-closed)
-- **Registry uniqueness:** Two `[vault.secrets.*]` entries naming the same `(mount, path)` fail startup with exit `2`.
+- **Registry uniqueness:** Omitted `mount` on `[vault.secrets.*]` defaults strictly to `[vault] default_mount` (default `"kv"`), while `[repos.<id>.vault] default_mount` applies only to ad-hoc path requests without `secret_id`. Two `[vault.secrets.*]` entries naming the same `(mount, path)` fail startup with exit `2`.
 - **`source = "human"` invariants:** Startup fails (`exit 2`) if a `source = "human"` entry sets `generator` or `keys`. At runtime, **explicit `source = "human"` ALWAYS wins over `seed_prefixes`**: seeding any `(mount, path)` registered as `source = "human"` is refused `403 human-secret-denied` even if it falls under a repo's `seed_prefixes`.
 - **Probe authorization for `(repo, mount, path)`:**
   1. Matching registry entry allowing `repo` -> allowed (registry's `required_keys`, `reader_policy`, `reader_auth_role`, `reader_auth_mount` fill omitted request fields).
@@ -328,9 +328,9 @@ Sandboxed workers (`bwrap`/`pasta`/`sandbox-exec`) cannot reach `lotan-server` o
    - Polls `<runDir>/vault-probe-resp-<id>.json` via `time.NewTicker(50 * time.Millisecond)` up to `--timeout` (default `20s`), reads and deletes both files on completion/timeout (`defer`).
    - Prints compact summary or `--json`; exits `0` on completed probe (`1` if `--require-present` is set and `verdict != "present"`, or on IPC/hub refusal/timeout).
 2. **Host `lotan loop --hub-mode` relay (`internal/scheduler/hub_worker.go` + `internal/hubclient/worker.go`):**
-   - `scheduler.HubWorker` exposes held leases `(leaseID, fencingToken, runID, runDir)` via `HeldLeaseDirs()`.
-   - A lightweight host goroutine inside `hubclient`'s worker loop scans active held leases' `runDir`s every `100ms` (using `time.NewTicker`) for `vault-probe-req-*.json`.
-   - Claims each request atomically via `os.Rename(reqPath, inflightPath)`, enforces `<= 16 KiB`, verifies `req.LeaseID == heldLease.id`, stamps the host's authoritative `heldLease.fencing` (`FencingToken`), and sends `ConnectRequest_VaultProbe` over the persistent `RoleWorker` `Connect` stream.
+   - `internal/worker/vault_probe.go` defines the shared `type HeldLeaseDir struct { LeaseID string; FencingToken uint32; RunID string; RunDir string }` so both `scheduler.HubWorker.HeldLeaseDirs() []worker.HeldLeaseDir` and `hubclient.Worker.HeldLeaseDirs() []worker.HeldLeaseDir` share one type with zero import cycles.
+   - A lightweight host goroutine inside `hubclient`'s worker loop scans active held leases' `runDir`s every `100ms` (using `time.NewTicker`) for `vault-probe-req-*.json`, dispatching each claimed request onto a semaphore-bounded goroutine so one slow 15s probe never stalls concurrent panes.
+   - Each handler claims the request atomically via `os.Rename(reqPath, inflightPath)`, enforces `<= 16 KiB`, verifies `req.LeaseID == heldLease.LeaseID`, stamps the host's authoritative `heldLease.FencingToken`, and sends `ConnectRequest_VaultProbe` over the persistent `RoleWorker` `Connect` stream.
    - On receiving `ConnectResponse_VaultProbeResult` (or 15s timeout / stream disconnect), atomically writes `.vault-probe-resp-<id>.tmp` (`0600`) -> `vault-probe-resp-<id>.json` and deletes `inflightPath`.
    - `scheduler.RemoveRunVaultFiles(runDir)` removes any leftover `vault-probe-*` / `.vault-probe-*` files on archival/cleanup.
 3. **Server-side verification (`internal/hubserver/service.go` + `vault_api.go`):**

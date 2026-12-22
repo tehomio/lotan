@@ -52,6 +52,7 @@ packages:
         - Define `VaultProbeRequest` (`request_id`, `lease_id`, `fencing_token` uint32, `secret_id`, `mount`, `path`, `check_keys`, `required_keys`, `reader_policy`, `reader_auth_role`, `reader_auth_mount`) and `VaultProbeResponse` (`request_id`, `error_code` ErrorCode, `error_message`, `verdict`, `mount`, `path`, `secret_exists`, `current_version` int32, `keys_checked`, `keys`, `missing_keys`, `reader_checked`, `reader_exists`, `reader_allowed`, `evaluated_policies`, `missing_policies`, `eval_error`, `detail`, `source`). Use zero 64-bit integer types per hub.proto header.
         - Run `mise run go:generate` to verify protobuf compilation (do not commit gitignored `*.pb.go`).
       - `internal/worker/vault_probe.go`:
+        - Define shared `type HeldLeaseDir struct { LeaseID string; FencingToken uint32; RunID string; RunDir string }` so both `internal/scheduler` and `internal/hubclient` reference one canonical type without import cycles.
         - Define schemas `VaultProbeReqSchema = "lotan.worker.vault-probe-req/v1"` and `VaultProbeRespSchema = "lotan.worker.vault-probe-resp/v1"`, filename prefixes `VaultProbeReqPrefix = "vault-probe-req-"`, `VaultProbeRespPrefix = "vault-probe-resp-"`, max payload `16 KiB`, `VaultProbeIPCRequest`, `VaultProbeIPCResponse`, `VaultProbeIPCResult`.
         - Implement `RequestVaultProbe(ctx context.Context, runDir string, req VaultProbeIPCRequest, poll time.Duration) (VaultProbeIPCResponse, error)`: generates 16-hex `request_id`, writes `.vault-probe-req-<id>.tmp` (0600) and atomically renames to `vault-probe-req-<id>.json`, polls for `vault-probe-resp-<id>.json` with `time.NewTicker` (no `time.Sleep`) until `ctx.Done()`, reads and deletes response (and cleans up request on timeout/cancel).
         - Implement host helpers `ClaimVaultProbeRequests(runDir string) ([]ClaimedVaultProbe, error)` (atomic rename to `.inflight`, size cap, JSON parse), `WriteVaultProbeResponse(runDir, requestID string, resp VaultProbeIPCResponse) error` (atomic 0600 tmp + rename), and `RemoveVaultProbeFiles(runDir string)` (removes all `vault-probe-*` / `.vault-probe-*` files).
@@ -79,7 +80,7 @@ packages:
     spec: |
       - Keep `internal/hubvault/rotate.go` untouched (zero collision with `appsec-review-and-cve-triage`).
       - `internal/hubvault/vault.go`:
-        - Generalize `op` extraction in `Client.do` (trim `/v1/` prefix) without changing existing token-API error semantics.
+        - Generalize `op` extraction in `Client.do` (trim `/v1/` prefix) without changing existing token-API error semantics; support a `256 KiB` response cap for KV-v2/ACL reads with explicit `limit+1` truncation detection so oversized policies or payloads fail closed cleanly.
         - Add `(c *Client) withOpToken(ctx context.Context, policy, op string, ttl time.Duration, fn func(token string) error) (revokeWarn string, err error)`:
           - When `policy == ""`: uses `c.serverToken()` and does not revoke.
           - When `policy != ""`: calls `POST /v1/auth/token/create` with `policies: [policy]`, `renewable: false`, `ttl`, `display_name: "lotan-op-"+op`, `meta: {"source":"lotan-server","op":op}`. Fail closed on any mint error (never silently fall back to server token). Always revokes via `defer c.RevokeAccessor(rctx, accessor)` with 5s detached timeout; records non-secret warning on revoke failure.
@@ -115,12 +116,12 @@ packages:
       - internal/cli/hub_client.go
     spec: |
       - `internal/scheduler/hub_worker.go`:
-        - Record `runDir` (via `s.Config.RunDir(runID)`) on `hubLease` when held/restored; add `HeldLeaseDirs() []HeldLeaseDir` (`LeaseID`, `FencingToken`, `RunID`, `RunDir`) on `*HubWorker`.
+        - Record `runDir` (via `s.Config.RunDir(runID)`) on `hubLease` when held/restored; add `HeldLeaseDirs() []worker.HeldLeaseDir` on `*HubWorker` (using `worker.HeldLeaseDir` from `internal/worker/vault_probe.go`).
         - Update `RemoveRunVaultFiles(runDir)` to also call `worker.RemoveVaultProbeFiles(runDir)`.
       - `internal/hubclient/worker.go` & `client.go`:
-        - Extend `hubclient.Worker` interface with `HeldLeaseDirs() []HeldLeaseDir` (implemented by `*scheduler.HubWorker` and `fakeworkerhub_test.go`).
+        - Extend `hubclient.Worker` interface with `HeldLeaseDirs() []worker.HeldLeaseDir` (implemented by `*scheduler.HubWorker` and `fakeworkerhub_test.go`).
         - In `session`: add `vaultProbes map[string]chan *hubpb.VaultProbeResponse` under `s.mu`, route `*hubpb.ConnectResponse_VaultProbeResult` to the waiting channel, and cancel all waiters on session end.
-        - In `workerLoop`: start a session-scoped goroutine scanning `w.HeldLeaseDirs()` on a `100ms` ticker via `worker.ClaimVaultProbeRequests(dir)`:
+        - In `workerLoop`: start a session-scoped goroutine scanning `w.HeldLeaseDirs()` on a `100ms` ticker via `worker.ClaimVaultProbeRequests(dir)`, dispatching each claimed request onto a semaphore-bounded goroutine so one slow 15s probe never stalls concurrent panes:
           - Verify `req.LeaseID == lease.LeaseID` (write `ERROR_CODE_REFUSED` response immediately on mismatch).
           - Stamp authoritative `lease.FencingToken`, register waiter channel, send `ConnectRequest_VaultProbe`, wait up to `15s` (or `ctx.Done()`), and write `worker.WriteVaultProbeResponse(dir, req.RequestID, ...)`.
       - `internal/cli/hub_client.go`: ensure `startHubClient` wiring compiles cleanly with the extended `Worker` interface (already passes `*scheduler.HubWorker`).
@@ -167,7 +168,8 @@ packages:
       - internal/cli/vault_cmd.go
       - internal/cli/vault_cmd_test.go
       - internal/cli/dispatch.go
-      - internal/cli/main.go
+      - internal/cli/argv.go
+      - internal/cli/admission_cmd.go
       - internal/cli/supervisor_server_actions.go
       - internal/cli/supervisor_server_actions_test.go
       - internal/cli/supervisor_cmd.go
@@ -181,8 +183,8 @@ packages:
           - `vault seed`: `--hub-repo R (--secret-id ID | [--mount M] --path P --generator G [--encoding E] [--length N] [--bcrypt-cost C] [--comment C] [--key-spec NAME:GEN[:OPTS]]...) [--mode create-only|add-missing-keys] [--json]` -> `POST /api/v1/repos/{R}/vault/seed`
         - Extend `deploy run` (`buildDeployRun`) with repeatable `--preflight-secret ID` and `--preflight-auto-seed` (default false) populating `preflightVault` in the JSON body.
         - Update `supervisorServerActionUsage` and `supervisorUsage`.
-      - `internal/cli/vault_cmd.go`, `dispatch.go`, `main.go`:
-        - Register top-level command `vaultSubcommand = "vault"` in `dispatch.go` (`runVaultSubcommand`) and usage in `main.go`.
+      - `internal/cli/vault_cmd.go`, `dispatch.go`, `argv.go`, `admission_cmd.go`:
+        - Register top-level command `vaultSubcommand = "vault"` in `dispatch.go` (`runVaultSubcommand`), add `vault` to root `usage` in `argv.go`, and add `vault` to `admissionRootUsage` in `admission_cmd.go` (preserving `TestAdmissionRootUsageListsEverySubcommand`).
         - Implement `lotan vault probe (--secret-id ID | [--mount M] --path P) [--check-keys] [--require-key K]... [--reader-policy P] [--reader-auth-role R] [--reader-auth-mount M] [--timeout 20s] [--require-present] [--json]`.
         - Refuse any other subcommand (e.g. `lotan vault seed`) with exit `2` explaining seeding is supervisor/server-only.
         - Require `$LOTAN_HUB_LEASE` (and runDir from `$LOTAN_JOURNAL` / `--run`); fail with exit `1` when outside a hub-leased worker run.
@@ -273,6 +275,7 @@ packages:
       - .lotan/skills/lotan-deploy/tests/
       - .lotan/skills/lotan-supervisor.md
       - .lotan/skills/lotan-supervisor/evals/
+      - .lotan/skills/lotan-supervisor/tests/
       - .agents/skills/lotan-supervisor-vault/SKILL.md
       - .agents/skills/lotan-supervisor-deploy/SKILL.md
       - .agents/skills/lotan-deploy/SKILL.md
