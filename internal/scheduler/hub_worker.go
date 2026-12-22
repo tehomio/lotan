@@ -772,12 +772,22 @@ func (s *Scheduler) abortLeases(
 }
 
 // releaseParkedHubRun finishes a parked run's local lifecycle in hub-worker
-// mode: ends its lease with LeaseOutcomeParked (idempotent if parkOne or
-// hubBeads.Block already ended it), records run.released, finishes its
-// telemetry session as parked, and archives the run directory without
-// stripping ParkLabel so the bead stays flagged for a person while the worker
-// slot frees and a later hub re-dispatch starts afresh on this worker.
-func (s *Scheduler) releaseParkedHubRun(run model.RunState, report *TickReport) error {
+// mode once flagging is complete: reloads the run after parkOne and leaves it
+// active when !ParkFlagged || ParkLabelPending so the next tick retries the
+// comment or ParkLabel add (the lease was already ended in parkOne). Once
+// fully flagged, it ends the lease idempotently with LeaseOutcomeParked,
+// records run.released, finishes its telemetry session as parked, and archives
+// the run directory without stripping ParkLabel so the bead stays flagged for
+// a person while the worker slot frees and a later hub re-dispatch starts
+// afresh on this worker.
+func (s *Scheduler) releaseParkedHubRun(runID string, report *TickReport) error {
+	run, err := s.Store.LoadRun(runID)
+	if err != nil {
+		return err
+	}
+	if !run.ParkFlagged || run.ParkLabelPending {
+		return nil
+	}
 	reason := parkReason(run)
 	s.hubWorker.end(run.BeadID, LeaseOutcomeParked, reason)
 	if _, err := s.Store.Record(run.RunID, events.RunReleased, map[string]any{"reason": "parked: " + reason}, events.ActorScheduler); err != nil {

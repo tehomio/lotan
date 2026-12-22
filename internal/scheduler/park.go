@@ -47,7 +47,7 @@ func (s *Scheduler) parkRuns(
 ) ([]HumanGatedPark, error) {
 	pt := s.newParkTick(board, report)
 	pane := paneCtx{snapshot: snapshot, tabs: tabs, homePaneID: homePaneID}
-	var hubParked []model.RunState
+	var hubParked []string
 	for _, run := range board.Active() {
 		if skipPark(run) {
 			continue
@@ -57,7 +57,7 @@ func (s *Scheduler) parkRuns(
 		case run.BlockedOrExhausted():
 			err = s.parkOne(run, pt, pane, report)
 			if err == nil && s.hubWorker != nil {
-				hubParked = append(hubParked, run)
+				hubParked = append(hubParked, run.RunID)
 			}
 		case run.ParkFlagged && hasLivePaneID(run):
 			err = s.unflagParked(run, report)
@@ -70,8 +70,8 @@ func (s *Scheduler) parkRuns(
 	if err := s.commentGatedBlockers(pt, report); err != nil {
 		return nil, err
 	}
-	for _, run := range hubParked {
-		if err := s.releaseParkedHubRun(run, report); err != nil {
+	for _, runID := range hubParked {
+		if err := s.releaseParkedHubRun(runID, report); err != nil {
 			return nil, err
 		}
 	}

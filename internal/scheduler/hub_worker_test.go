@@ -17,6 +17,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/pressure"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/worker"
@@ -818,26 +819,91 @@ func TestHubWorkerParksALeasedRunAndReportsParked(t *testing.T) {
 		}
 	})
 
-	t.Run("idempotent when hubBeads.Block already ended the lease", func(t *testing.T) {
+	t.Run("off-workflow Build run reports parked, drops lease, and archives", func(t *testing.T) {
+		w, hw, counting := newWorkerWorld(t)
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+		hw.TakeOutbox()
+
+		owShowPR(t, w, "tevel-h1", 91, model.PrOpen)
+		w.tick()
+
+		got := reports(hw.TakeOutbox())
+		if len(got) != 1 || got[0].GetLeaseId() != "lease-1" || got[0].GetOutcome() != LeaseOutcomeParked ||
+			!strings.Contains(got[0].GetReason(), "off-workflow") {
+			t.Fatalf("reports = %v, want one parked report for off-workflow park", got)
+		}
+		if ids := hw.RenewIDs(); len(ids) != 0 {
+			t.Errorf("renew ids = %v, want none", ids)
+		}
+		if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); !os.IsNotExist(err) {
+			t.Errorf("run directory still in runs/ (%v), want it archived", err)
+		}
+		if !slices.Contains(w.Beads.LabelsAdded["tevel-h1"], ParkLabel) || slices.Contains(w.Beads.LabelsRemoved["tevel-h1"], ParkLabel) {
+			t.Errorf("labels added=%v removed=%v, want %q added and kept",
+				w.Beads.LabelsAdded["tevel-h1"], w.Beads.LabelsRemoved["tevel-h1"], ParkLabel)
+		}
+		assertNoLocalTrackerWrites(t, w, counting)
+	})
+
+	t.Run("transient park-flag and label failures keep run active until bd recovers", func(t *testing.T) {
 		w, hw, _ := newWorkerWorld(t)
 		hw.Lease(lease("lease-1", "tevel-h1"))
 		w.tick()
 		hw.TakeOutbox()
 
-		if err := w.S.Beads.Block("tevel-h1", "already blocked"); err != nil {
+		if _, err := w.Store.Record("tevel-h1", events.RunBlocked, map[string]any{"reason": "needs schema"}, events.ActorWorker); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := w.Store.Record("tevel-h1", events.RunBlocked, map[string]any{"reason": "already blocked"}, events.ActorWorker); err != nil {
-			t.Fatal(err)
-		}
+
+		// Tick 1: Comment fails (flagParked deferred, !ParkFlagged).
+		// Lease still ends immediately, but run stays active for retry.
+		w.Beads.CommentError = errors.New("bd comment failed")
 		w.tick()
 
 		got := reports(hw.TakeOutbox())
 		if len(got) != 1 || got[0].GetLeaseId() != "lease-1" || got[0].GetOutcome() != LeaseOutcomeParked {
-			t.Fatalf("reports = %v, want exactly one parked report (no duplicate)", got)
+			t.Fatalf("tick 1 reports = %v, want one parked report", got)
 		}
 		if ids := hw.RenewIDs(); len(ids) != 0 {
-			t.Errorf("renew ids = %v, want none", ids)
+			t.Errorf("tick 1 renew ids = %v, want none", ids)
+		}
+		if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); err != nil {
+			t.Fatalf("tick 1 run dir stat = %v, want active (unarchived) run after comment failure", err)
+		}
+
+		// Tick 2: Comment succeeds, AddLabel fails (ParkFlagged && ParkLabelPending).
+		// Still not archived; no duplicate report.
+		w.Beads.CommentError = nil
+		w.Beads.LabelError = errors.New("bd label add failed")
+		w.tick()
+
+		if dup := reports(hw.TakeOutbox()); len(dup) != 0 {
+			t.Errorf("tick 2 reports = %v, want none (lease already ended)", dup)
+		}
+		if ids := hw.RenewIDs(); len(ids) != 0 {
+			t.Errorf("tick 2 renew ids = %v, want none", ids)
+		}
+		if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); err != nil {
+			t.Fatalf("tick 2 run dir stat = %v, want active (unarchived) run while ParkLabelPending", err)
+		}
+		if slices.Contains(w.Beads.LabelsAdded["tevel-h1"], ParkLabel) {
+			t.Errorf("tick 2 labels added = %v, want %q not yet applied", w.Beads.LabelsAdded["tevel-h1"], ParkLabel)
+		}
+
+		// Tick 3: bd healthy -> applies ParkLabel and archives without stripping it.
+		w.Beads.LabelError = nil
+		w.tick()
+
+		if dup := reports(hw.TakeOutbox()); len(dup) != 0 {
+			t.Errorf("tick 3 reports = %v, want none", dup)
+		}
+		if !slices.Contains(w.Beads.LabelsAdded["tevel-h1"], ParkLabel) || slices.Contains(w.Beads.LabelsRemoved["tevel-h1"], ParkLabel) {
+			t.Errorf("tick 3 labels added=%v removed=%v, want %q applied and kept",
+				w.Beads.LabelsAdded["tevel-h1"], w.Beads.LabelsRemoved["tevel-h1"], ParkLabel)
+		}
+		if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); !os.IsNotExist(err) {
+			t.Errorf("tick 3 run directory still in runs/ (%v), want it archived once fully flagged", err)
 		}
 	})
 }
