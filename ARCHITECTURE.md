@@ -157,11 +157,19 @@ which journals the agent's lifetime and forwards signals.
   source. A worker token gets `403`.
 - **Server supervisor config.** Vault access, deploy adapters, hosted flows,
   guardrails, alert sources and webhook secrets, per-repository flow overrides,
-  the release-train watcher, branch sync, and the dependency-update matcher
-  come only from the operator's own `--supervisor-config` TOML
-  (`internal/hubcmd`), never from a repository. `[release_train]` sets
-  `watch`, `watch_interval`, `sync_held_prs` (default on), and
-  `sync_interval`. `[dependencies]` sets the `authors` and `labels` that mark a
+  the release-train watcher, branch sync, release policy, and the
+  dependency-update matcher come only from the operator's own
+  `--supervisor-config` TOML (`internal/hubcmd`), never from a repository.
+  `[release_train]` sets `watch`, `watch_interval`, `sync_held_prs` (default
+  on), and `sync_interval`. `[release_prs]` sets the `ReleasePRManager`
+  `poll_interval`, `nudge_after`, and `sync_cooldown`.
+  `[repos."<id>".release]` (with `.components`) sets a repository's release
+  mode and merge policy. Hub closeout resolves release policy from that table
+  first and falls back to the built-in and user-global lifecycle config; it
+  never reads repository files. The hub runs `ReleasePRManager` only with a
+  server forge and at least one `release-please`-mode repository, and startup
+  exits `2` when a repository sets `release-please` without a server forge.
+  `[dependencies]` sets the `authors` and `labels` that mark a
   dependency-update pull request (default `renovate[bot]` and
   `dependabot[bot]`). Without the file the hub mints no Vault tokens, runs no
   deploys, and hosts no flows. With a configured server forge it still runs
@@ -588,7 +596,8 @@ unavailable instead of running the agent unsandboxed.
   the deploy action backend and the flow host. A configured server forge wires
   the pull-request merge and closeout backends. The flow host,
   `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
-  the release-train watcher and the branch syncer. Every flow except `vault`
+  the release-train watcher, the branch syncer, and `ReleasePRManager` when a
+  repository uses `release-please` mode. Every flow except `vault`
   defaults to off, and the server refuses an unknown flow name.
 - The branch syncer never touches drafts, Release Please pull requests, or
   dependency-update pull requests, and it never merges.
