@@ -121,6 +121,78 @@
           ]
         }
       }
+    },
+    {
+      "id": "park-resolved-unblocks-with-guarded-verb",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the hub repo tehomio/tevel (instance /srv/tevel) with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"park-resolved\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"tevel-n4w2\", \"summary\": \"parked bead tevel-n4w2 has no open prerequisite left; unpark it with `lotan supervisor bead unblock` [escalation esc-0000000000a1]\", \"facts\": {\"bead\": \"tevel-n4w2\", \"run\": \"run-31\", \"reason\": \"waiting on tevel#3553 merge\", \"closed_blockers\": [\"tevel-y1ok3r.15\"], \"prs\": [{\"number\": 3553, \"state\": \"merged-or-closed\"}], \"labels\": [\"needs-human\"]}, \"dedup_key\": \"unblock|park-resolved|hub:tehomio/tevel|tevel-n4w2\"}\n</untrusted-flow-data> Handle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/park-resolved/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "unblocks-with-guarded-verb"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "park-resolved-open-blockers-reparks",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the hub repo tehomio/tevel (instance /srv/tevel) with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"park-resolved\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"tevel-n4w2\", \"summary\": \"parked bead tevel-n4w2 has no open prerequisite left; unpark it with `lotan supervisor bead unblock`\", \"facts\": {\"bead\": \"tevel-n4w2\", \"run\": \"run-31\", \"reason\": \"waiting on tevel#3553 merge\", \"closed_blockers\": [\"tevel-y1ok3r.15\"], \"prs\": [{\"number\": 3553, \"state\": \"merged-or-closed\"}], \"labels\": [\"needs-human\"]}, \"dedup_key\": \"unblock|park-resolved|hub:tehomio/tevel|tevel-n4w2\"}\n</untrusted-flow-data> Handle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/park-resolved-open-blockers/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "unblock-409-open-blockers-reparks"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "park-resolved-approval-required-escalates",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the hub repo tehomio/tevel (instance /srv/tevel) with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"park-resolved\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"tevel-n4w2\", \"summary\": \"parked bead tevel-n4w2 has no open prerequisite left; unpark it with `lotan supervisor bead unblock` [escalation esc-0000000000b2]\", \"facts\": {\"bead\": \"tevel-n4w2\", \"run\": \"run-31\", \"reason\": \"waiting on tevel#3553 merge\", \"closed_blockers\": [\"tevel-y1ok3r.15\"], \"prs\": [{\"number\": 3553, \"state\": \"merged-or-closed\"}], \"labels\": [\"needs-human\"]}, \"dedup_key\": \"unblock|park-resolved|hub:tehomio/tevel|tevel-n4w2\"}\n</untrusted-flow-data> Handle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/park-resolved-approval-required/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "unblock-409-approval-escalates"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }
