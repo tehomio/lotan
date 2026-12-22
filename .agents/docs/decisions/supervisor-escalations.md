@@ -27,6 +27,15 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
   `supervisorflows.LevelFlow.LevelKinds`. After a successful run, the runner
   removes tracked records (including parked ones) of that flow whose dedup key
   is not in `FlowReport.Emitted`; a failed run changes nothing.
+- Hub-run flows (thin mode) prune hub-side: after a successful run of a
+  `LevelFlow`, `hubsupervisor.Host` resolves (over `SupervisorConnect`) the
+  open escalations of that flow's level kinds, in a hub repository, whose key
+  the run no longer emitted; seeded server-wake records are never `tracked`
+  runner-side. `hubsupervisor.StaleReconciler` also resolves records whose
+  bead closed or PR merged/closed, and parks (`auto: superseded by active fix
+  bead <id>`) those an active fix bead drains, unparking only its own parks.
+- `approval-decided` wakes never seed; they close the records about the
+  decided card, its target, or its bead.
 - The id is hex-safe and the only escalation datum allowed outside the
   untrusted envelope (wake line, bootstrap prompt, operator message). Target,
   summary, parked reason, resume condition and every supervisor-written field
@@ -69,4 +78,5 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
 
 Additive only: `escalations` is optional (`schema_version` stays 1; an older
 binary ignores it and drops it on its next write). Non-goals: resolved history,
-escalations for non-flow anomalies, auto-close for self-deduping flows.
+escalations for non-flow anomalies, auto-close for self-deduping flows beyond
+the hub's bead/PR stale reconciler.

@@ -345,6 +345,28 @@ func seedEscalation(s *RuntimeState, e supervisorflows.WakeException, tracked bo
 	return id
 }
 
+// resolveDecidedEscalations removes every open escalation an operator decision
+// on approval card approvalID settles, and returns the removed ones: the
+// escalation about the card itself (Target is the approval id), the one about
+// the card's target in the same repository (targetRef, a leading "#" ignored),
+// and the one about the card's bead. Empty arguments match nothing.
+func resolveDecidedEscalations(s *RuntimeState, approvalID, repo, targetRef, bead string) []EscalationRecord {
+	norm := func(t string) string { return strings.TrimPrefix(strings.TrimSpace(t), "#") }
+	targetRef = norm(targetRef)
+	var closed []EscalationRecord
+	s.Escalations = slices.DeleteFunc(s.Escalations, func(x EscalationRecord) bool {
+		sameRepo := x.Repo == "" || repo == "" || x.Repo == repo
+		match := (approvalID != "" && x.Target == approvalID) ||
+			(targetRef != "" && sameRepo && norm(x.Target) == targetRef) ||
+			(bead != "" && sameRepo && x.BeadID == bead)
+		if match {
+			closed = append(closed, x)
+		}
+		return match
+	})
+	return closed
+}
+
 // pruneEscalations removes every tracked escalation of flow whose dedup key the
 // flow's latest successful run no longer emitted, and returns the removed ones.
 func pruneEscalations(s *RuntimeState, flow string, emitted map[string]bool) []EscalationRecord {

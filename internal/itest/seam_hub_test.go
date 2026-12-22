@@ -2917,6 +2917,18 @@ target_repo = %q
 		is, _ := dolt.Issue(deployBead)
 		return is.Status == "closed"
 	})
+	// The decision reaches the supervisor as an actionable wake, so no
+	// supervisor opens an escalation about what the operator just did.
+	WaitFor(t, hubWait, "the actionable approval-decided wake for "+card.ApprovalID, func() bool {
+		for _, w := range sup.snapshot() {
+			var d struct{ Severity string }
+			if w.GetKind() == "approval-decided" && w.GetTarget() == card.ApprovalID &&
+				json.Unmarshal([]byte(w.GetDetailsJson()), &d) == nil && d.Severity == "actionable" {
+				return true
+			}
+		}
+		return false
+	})
 	if out, err := os.ReadFile(deployMarker); err != nil || string(out) != "deployed\n" {
 		t.Errorf("deploy adapter marker = %q, %v; want the adapter to have run", out, err)
 	}

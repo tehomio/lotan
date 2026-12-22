@@ -85,6 +85,28 @@ type CloseoutEpic struct {
 	// Detail and ReleaseRunURL describe a release-failed stage.
 	Detail        string
 	ReleaseRunURL string
+	// TrainMode and ReleaseHold are the repository's release train, when the
+	// source knows it (lotan-server does; a local source leaves them zero).
+	// A PR the train holds, every PR under a release hold and a capability
+	// PR in patch-only, is left alone: the flow neither drives nor escalates
+	// it, and the Release Train view shows it as held instead.
+	TrainMode   string
+	ReleaseHold bool
+}
+
+// heldByTrain reports whether the release train intentionally holds pr: a
+// release hold, or a patch-only train that does not admit the PR's
+// classification. A source that names no train mode holds nothing.
+func (e CloseoutEpic) heldByTrain(pr *supervisorforge.PRSummary) bool {
+	if e.ReleaseHold {
+		return true
+	}
+	if e.TrainMode != string(releasetrain.ModePatchOnly) || pr == nil {
+		return false
+	}
+	ok, _ := releasetrain.AllowsMerge(releasetrain.ModePatchOnly, false,
+		releasetrain.ClassifyPR(releasetrain.PRInput{Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels}))
+	return !ok
 }
 
 func (e CloseoutEpic) branch() string {
@@ -360,6 +382,9 @@ func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
 	if err != nil || pr == nil {
 		return nil, err
 	}
+	if r.e.heldByTrain(pr) {
+		return nil, nil
+	}
 	if r.e.TerminalGate == gateMergedPR && r.e.Change != "" {
 		head := pr.HeadRef
 		if head == "" {
@@ -416,6 +441,9 @@ func (r *closeoutRun) archiveFailure(err error) ([]WakeException, error) {
 func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary) ([]WakeException, error) {
 	if err := validGate(r.e.TerminalGate); err != nil {
 		return nil, err
+	}
+	if r.e.heldByTrain(pr) {
+		return nil, nil
 	}
 	forge := r.env.Forge
 	files, err := forge.PRFiles(ctx, r.e.Repo, pr.Number)
@@ -528,7 +556,7 @@ func shortSHA(s string) string {
 // release waits for, nudges and merges the Release Please PR the scheduler
 // named by number.
 func (r *closeoutRun) release(ctx context.Context) ([]WakeException, error) {
-	if r.e.ReleaseMode != "release-please" {
+	if r.e.ReleaseMode != "release-please" || r.e.ReleaseHold {
 		return nil, nil
 	}
 	rp, err := r.findPR(ctx, r.e.ReleasePRNumber, "")

@@ -279,6 +279,50 @@ func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 	}
 }
 
+// TestTrainHeldEpicPRIsLeftAloneWithoutEscalating pins that a PR the release
+// train intentionally holds (any PR under a release hold, a capability PR in
+// patch-only) raises no closeout wake: the Release Train view shows it held.
+func TestTrainHeldEpicPRIsLeftAloneWithoutEscalating(t *testing.T) {
+	conflicting := func(title string) func(*supervisorforge.PRSummary) {
+		return func(p *supervisorforge.PRSummary) {
+			p.Title, p.Mergeable, p.MergeStateStatus = title, "CONFLICTING", "DIRTY"
+		}
+	}
+	for name, tc := range map[string]struct {
+		mode     string
+		hold     bool
+		title    string
+		unsynced bool
+		want     []string
+	}{
+		"release hold":                    {mode: "accepting-capabilities", hold: true, title: "fix: x"},
+		"patch-only capability":           {mode: "patch-only", title: "feat: x"},
+		"patch-only capability unsynced":  {mode: "patch-only", title: "feat: x", unsynced: true},
+		"patch-only patch-safe":           {mode: "patch-only", title: "fix: x", want: []string{WakeMergeConflict}},
+		"accepting capability":            {mode: "accepting-capabilities", title: "feat: x", want: []string{WakeMergeConflict}},
+		"no train known (local source)":   {title: "feat: x", want: []string{WakeMergeConflict}},
+		"accepting capability unsynced":   {mode: "accepting-capabilities", title: "feat: x", unsynced: true, want: []string{WakeDeltaSpecUnsynced}},
+		"patch-only patch-safe unsynced":  {mode: "patch-only", title: "fix: x", unsynced: true, want: []string{WakeDeltaSpecUnsynced}},
+		"release hold on a release train": {mode: "patch-only", hold: true, title: "feat: x", unsynced: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			epic := epicPR(gateMergedPR)
+			epic.TrainMode, epic.ReleaseHold = tc.mode, tc.hold
+			h := newCoHarness(epic)
+			openPR(h, conflicting(tc.title))
+			h.git.Merge = MergeResult{Conflict: true, Files: []string{"a.go"}}
+			if tc.unsynced {
+				h.git.Active["origin/epic/e1|chg"] = true
+				h.git.ArchiveErr = &ArchiveRefusal{Reason: "delta-spec-unsynced", Detail: "spec.md"}
+			}
+			wantKinds(t, h.tick(t), tc.want...)
+			if len(h.forge.Merges) != 0 {
+				t.Fatalf("merged a conflicting PR: %+v", h.forge.Merges)
+			}
+		})
+	}
+}
+
 func TestRedCIWakesOncePerHeadAndEscalatesPastFixRounds(t *testing.T) {
 	h := newCoHarness(epicPR(gateMergedPR))
 	openPR(h, nil)

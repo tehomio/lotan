@@ -54,7 +54,11 @@ type ServerCloseoutSource struct {
 	Trackers       func(repo hubstore.Repo) (beads.Client, error)
 	Policy         func(repo hubstore.Repo) CloseoutRepoPolicy
 	OnDrainsChange func(hubRepoID string)
-	Log            *slog.Logger
+	// Trains, when set, stamps each epic with its repository's release
+	// train, so the flow leaves a PR the train intentionally holds alone
+	// rather than escalating it.
+	Trains ReleaseTrainReader
+	Log    *slog.Logger
 }
 
 var _ supervisorflows.CloseoutSource = (*ServerCloseoutSource)(nil)
@@ -146,6 +150,13 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 	if gate == "" {
 		gate = defaultTerminalGate
 	}
+	var train hubstore.ReleaseTrain
+	if s.Trains != nil {
+		if train, err = releaseTrain(ctx, s.Trains, repo.HubRepoID); err != nil {
+			s.log().Warn("closeout: release train unreadable; no PR is treated as held", "repo", repo.HubRepoID, "err", err)
+			train = hubstore.ReleaseTrain{}
+		}
+	}
 
 	var out []supervisorflows.CloseoutEpic
 	for _, d := range inFlight {
@@ -170,6 +181,8 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 			ReleasePRNumber: c.ReleasePRNumber,
 			Detail:          c.Detail,
 			ReleaseRunURL:   c.ReleaseRunURL,
+			TrainMode:       train.Mode,
+			ReleaseHold:     train.ReleaseHold,
 		})
 	}
 
@@ -199,11 +212,13 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 				}
 			}
 			out = append(out, supervisorflows.CloseoutEpic{
-				Repo:     repo.HubRepoID,
-				Epic:     d.BeadID,
-				Research: true,
-				Change:   change,
-				BaseRef:  baseRef,
+				Repo:        repo.HubRepoID,
+				Epic:        d.BeadID,
+				Research:    true,
+				Change:      change,
+				BaseRef:     baseRef,
+				TrainMode:   train.Mode,
+				ReleaseHold: train.ReleaseHold,
 			})
 		}
 	}

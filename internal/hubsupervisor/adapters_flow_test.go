@@ -379,6 +379,10 @@ func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
 		Store:          st,
 		Trackers:       func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
 		OnDrainsChange: func(id string) { drainEvents = append(drainEvents, id) },
+		Trains:         st,
+	}
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly, ReleaseHold: true}); err != nil {
+		t.Fatal(err)
 	}
 	epics, err := src.Epics(ctx)
 	if err != nil {
@@ -386,6 +390,11 @@ func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
 	}
 	if len(epics) != 2 {
 		t.Fatalf("Epics = %+v, want 2 (in-flight + finished research)", epics)
+	}
+	for _, e := range epics {
+		if e.TrainMode != hubstore.ModePatchOnly || !e.ReleaseHold {
+			t.Fatalf("epic %s train = %q hold=%v, want the repo's patch-only release hold", e.Epic, e.TrainMode, e.ReleaseHold)
+		}
 	}
 
 	// CloseEpic closes in Dolt, removes drain idempotently, and fires OnDrainsChange.

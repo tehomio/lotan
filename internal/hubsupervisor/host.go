@@ -85,9 +85,14 @@ type Options struct {
 	// Webhooks, when set, configures push alert webhooks ingested via
 	// Host.IngestAlertWebhook.
 	Webhooks *WebhookRegistry
-	Tick     time.Duration
-	Now      func() time.Time
-	Log      *slog.Logger
+	// Stale, when set, runs its Tick every StaleInterval, and after every
+	// successful run of a level flow closes the escalations of that flow's
+	// level kinds the run stopped reporting (StaleReconciler.PruneLevel).
+	Stale         *StaleReconciler
+	StaleInterval time.Duration
+	Tick          time.Duration
+	Now           func() time.Time
+	Log           *slog.Logger
 }
 
 // Host runs the flows and routes their wakes.
@@ -108,6 +113,7 @@ type Host struct {
 	pending   []pendingWake
 	watchedAt time.Time
 	syncedAt  time.Time
+	staleAt   time.Time
 }
 
 type pendingWake struct {
@@ -133,6 +139,9 @@ func New(o Options) (*Host, error) {
 	if o.BranchSyncInterval <= 0 {
 		o.BranchSyncInterval = DefaultBranchSyncInterval
 	}
+	if o.StaleInterval <= 0 {
+		o.StaleInterval = DefaultStaleReconcileInterval
+	}
 	if o.Tick <= 0 {
 		// A short configured interval must fire promptly, not a Tick late.
 		o.Tick = DefaultTick
@@ -142,9 +151,14 @@ func New(o Options) (*Host, error) {
 		if o.BranchSync != nil {
 			o.Tick = min(o.Tick, o.BranchSyncInterval)
 		}
+		if o.Stale != nil {
+			o.Tick = min(o.Tick, o.StaleInterval)
+		}
 		o.Tick = max(o.Tick, minTick)
 	}
-	sems := map[string]chan struct{}{ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1)}
+	sems := map[string]chan struct{}{
+		ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1), StaleReconcileName: make(chan struct{}, 1),
+	}
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
 	}
@@ -221,6 +235,10 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	if syncDue {
 		h.syncedAt = now
 	}
+	staleDue := h.o.Stale != nil && now.Sub(h.staleAt) >= h.o.StaleInterval && h.tryAcquire(StaleReconcileName)
+	if staleDue {
+		h.staleAt = now
+	}
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
@@ -240,6 +258,18 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 			h.logRun(BranchSyncFlowName, h.syncBranches(ctx))
 		})
 	}
+	if staleDue {
+		wg.Go(func() {
+			defer h.release(StaleReconcileName)
+			h.logRun(StaleReconcileName, h.reconcileStale(ctx))
+		})
+	}
+}
+
+func (h *Host) reconcileStale(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	return h.o.Stale.Tick(ctx)
 }
 
 func (h *Host) logRun(name string, err error) {
@@ -357,11 +387,16 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 		tc = &tickCounters{c: h.o.Counters, ctx: ctx}
 		env.Counters = tc
 	}
-	wakes, err := h.reg.Run(ctx, name, env)
+	rep, err := h.reg.RunReport(ctx, name, env)
 	if tc != nil && tc.err != nil {
 		h.o.Log.Warn("supervisor flow read a reset counter it could not load; budgets read as spent", "flow", name, "err", tc.err)
 	}
-	h.route(ctx, wakes)
+	h.route(ctx, rep.Wakes)
+	if lf, ok := f.(supervisorflows.LevelFlow); ok && err == nil {
+		// A successful run that no longer reports a level condition closes
+		// its escalation, as the runner does for its local flows.
+		h.o.Stale.PruneLevel(ctx, name, lf.LevelKinds(), rep.Emitted)
+	}
 	return err
 }
 
