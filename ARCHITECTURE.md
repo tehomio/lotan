@@ -409,6 +409,7 @@ answer "where does X live?".
 | `internal/adapters`, `internal/overlay`, `internal/tiers` | Harness adapter rendering, layered overlays, and the agent tier ladder |
 | `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, journal-to-log mirroring, and run spans |
 | `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
+| `internal/spectrace` | Offline, language-neutral spec-to-test traceability behind `lotan spec check`: OpenSpec `### Requirement:` headings (plus active change deltas) against `@spec-ref:`/`@spec-waiver:`/`@spec-drift-reviewed:` test comments, Go `itest.Register` `SpecRefs` and a TOML waiver file, checked both ways under the lifecycle `[spec_tests]` policy; reports `lotan.spec.check/v1` |
 
 ## 4. Cross-cutting contracts and error-handling strategy
 
@@ -531,6 +532,12 @@ unavailable instead of running the agent unsandboxed.
   `epic/<id>` tip. An unreadable policy, remote or branch count holds it open
   for the tick, and a corrupt `acceptance_json` or failed remediation filing
   escalates for a person.
+- `lotan spec check` exits 1 on any coverage gap, dangling reference, invalid
+  waiver, malformed annotation, or unreviewed drift on a bound requirement,
+  and 2 on invalid options, an unreadable repository, or a Git failure. It
+  skips with 0 only when `[spec_tests]` is disabled and no flag forces the
+  check. CI runs it on every pull request against the base branch and on
+  every push to `main`.
 - The alert webhook route answers `401` to a missing or unmatched secret,
   `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
   `400` to invalid JSON, a missing `alerts` array, more than 200 alerts, or an
