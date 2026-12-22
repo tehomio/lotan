@@ -3230,15 +3230,10 @@ func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-12",
 		Boundary: "hub",
-		// The change server-release-please-lifecycle ADDs the requirements
-		// "Server-side Release Please PR lifecycle manager",
-		// "Release Please merge approval cards and fail-closed server execution",
-		// and "Trusted per-repo release policy and multi-component epic closeout"
-		// to openspec/specs/lotan/supervisor-server-actions/spec.md; bind them
-		// here once its archive lands them in the canonical spec (itaudit
-		// resolves SpecRefs against openspec/specs only).
 		SpecRefs: []string{
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side Release Please PR lifecycle manager",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release Please merge approval cards and fail-closed server execution",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Trusted per-repo release policy and multi-component epic closeout",
 		},
 		Invariant: "wiring:server-release-please-pr-lifecycle",
 	})
