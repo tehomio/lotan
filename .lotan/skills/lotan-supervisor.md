@@ -148,8 +148,9 @@ operator on an escalate-class question.
 - Thin supervisors get wakes over the gRPC `SupervisorConnect` stream through
   the hub bridge; do not open an SSE watcher on `GET /api/v1/events` (the
   supervisor role is refused there). Wait for the next wake instead of polling.
-- A **10-minute status timer** (restart after every fire) posts the drain
-  status update even in quiet stretches.
+- Under managed `lotan supervisor run`, never call `schedule`, recurring
+  timers, or self-polling loops: the runtime owns polling, status snapshots,
+  and wakes. End each turn cleanly so queued wakes flush and context recycles.
 - **Hub auth:** the `lotan supervisor` subcommands and any direct hub call send
   `Authorization: Bearer <token>` from `[server] token_file` (default
   `~/.lotan/server.token`); never log, echo, or print the token.
