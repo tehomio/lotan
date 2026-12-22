@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -150,6 +151,10 @@ type Server struct {
 	auth *authenticator
 	// origins is AllowedOrigins normalized to lowercase host[:port].
 	origins []string
+	// releaseMergeMu serializes the claim step of a release-pr-merge approval
+	// (in-flight re-check, ResolveApproval, row -> merging) across repos; it is
+	// never held across forge I/O.
+	releaseMergeMu sync.Mutex
 }
 
 // New builds a Server with an empty registry.

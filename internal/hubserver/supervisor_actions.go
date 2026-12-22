@@ -1836,7 +1836,7 @@ func newReleasePRView(p hubstore.ReleasePR) releasePRView {
 
 // handleReleasePRList serves GET /api/v1/release-prs: the tracked Release
 // Please PRs, optionally narrowed by ?repo=<hubRepoId> and
-// ?state=<comma-separated states>. A repository-scoped supervisor token only
+// ?state=<comma-separated states> (repeatable). A repository-scoped supervisor token only
 // sees the rows of the repositories it is authorized for.
 func (s *Server) handleReleasePRList(w http.ResponseWriter, r *http.Request) {
 	st := s.tokenStore(w)
@@ -1845,16 +1845,18 @@ func (s *Server) handleReleasePRList(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	f := hubstore.ReleasePRFilter{HubRepoID: q.Get("repo")}
-	for _, state := range strings.Split(q.Get("state"), ",") {
-		state = strings.TrimSpace(state)
-		if state == "" {
-			continue
+	for _, v := range q["state"] {
+		for _, state := range strings.Split(v, ",") {
+			state = strings.TrimSpace(state)
+			if state == "" {
+				continue
+			}
+			if !slices.Contains(releasePRStates, state) {
+				writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown release PR state %q", state))
+				return
+			}
+			f.States = append(f.States, state)
 		}
-		if !slices.Contains(releasePRStates, state) {
-			writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown release PR state %q", state))
-			return
-		}
-		f.States = append(f.States, state)
 	}
 	list, err := st.ListReleasePRs(r.Context(), f)
 	if err != nil {
@@ -1947,17 +1949,13 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	inFlight, err := st.ListReleasePRs(r.Context(), hubstore.ReleasePRFilter{
-		HubRepoID: repo.HubRepoID,
-		States:    []string{hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease},
-	})
-	if err != nil {
+	// Fast-fail before the forge round trip; re-checked under releaseMergeMu
+	// right before the approval is resolved.
+	if blocker, err := releaseInFlight(r.Context(), st, repo.HubRepoID, details.PRNumber); err != nil {
 		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
 		return
-	}
-	if i := slices.IndexFunc(inFlight, func(p hubstore.ReleasePR) bool { return p.PRNumber != details.PRNumber }); i >= 0 {
-		s.deny(w, r, mergeEv, http.StatusConflict, "release-in-flight",
-			fmt.Sprintf("release PR #%d of %s is still %s", inFlight[i].PRNumber, repo.HubRepoID, inFlight[i].State))
+	} else if blocker != nil {
+		s.deny(w, r, mergeEv, http.StatusConflict, "release-in-flight", releaseInFlightMsg(repo.HubRepoID, blocker))
 		return
 	}
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
@@ -2006,64 +2004,134 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
-		ApprovalID: a.ApprovalID,
-		Status:     hubstore.ApprovalApproved,
-		DecidedBy:  actor(r),
-		Note:       note,
-		Now:        s.auth.now(),
-	})
-	switch {
-	case errors.Is(err, hubstore.ErrApprovalNotPending):
-		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
-		return
-	case err != nil:
-		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
-		a = decided
-	}
-	decideEv.Outcome = AuditOK
-	s.auditBestEffort(r, decideEv)
-	s.publish(ChangeApprovals, a.HubRepoID)
-
+	// Claim the repository's single release slot: re-check in-flight, resolve
+	// the approval and flip the row to merging under one lock, so two
+	// concurrent approvals of different release PRs cannot both pass. The lock
+	// is released before MergePR (no lock across network I/O); the merging row
+	// is what the next approval's re-check sees. Post-claim writes use a
+	// detached bounded context so a client disconnect cannot strand the row.
+	// An untracked PR (no hub_release_prs row) has no row to flip, so it is
+	// not visible to the re-check; the poller tracks release PRs, so this only
+	// narrows the guarantee for PRs it has not yet seen.
+	dctx, dcancel := detachedReleaseCtx(r)
+	defer dcancel()
+	dr := r.WithContext(dctx)
 	class := releasetrain.ClassifyPR(releasetrain.PRInput{
 		Title: req.Title, HeadRef: req.HeadRef, Labels: req.PRLabels,
 	}).String()
-	mergeEv.Detail = mergeDetail(map[string]any{"classification": class, "mode": rt.Mode})
-	if s.updateReleasePR(r.Context(), st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
-		row.State = hubstore.ReleasePRMerging
-		row.ApprovalID = a.ApprovalID
-		row.LastError = ""
-	}) {
+	rowTracked, refusal := func() (bool, *releaseClaimRefusal) {
+		s.releaseMergeMu.Lock()
+		defer s.releaseMergeMu.Unlock()
+		blocker, err := releaseInFlight(r.Context(), st, repo.HubRepoID, details.PRNumber)
+		if err != nil {
+			return false, &releaseClaimRefusal{ev: mergeEv, failed: true, status: http.StatusInternalServerError, code: "internal", msg: err.Error()}
+		}
+		if blocker != nil {
+			return false, &releaseClaimRefusal{ev: mergeEv, status: http.StatusConflict, code: "release-in-flight", msg: releaseInFlightMsg(repo.HubRepoID, blocker)}
+		}
+		err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+			ApprovalID: a.ApprovalID,
+			Status:     hubstore.ApprovalApproved,
+			DecidedBy:  actor(r),
+			Note:       note,
+			Now:        s.auth.now(),
+		})
+		switch {
+		case errors.Is(err, hubstore.ErrApprovalNotPending):
+			return false, &releaseClaimRefusal{ev: decideEv, status: http.StatusConflict, code: "already-decided", msg: fmt.Sprintf("approval %s is already decided", a.ApprovalID)}
+		case err != nil:
+			return false, &releaseClaimRefusal{ev: decideEv, failed: true, status: http.StatusInternalServerError, code: "internal", msg: err.Error()}
+		}
+		return s.updateReleasePR(dctx, st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+			row.State = hubstore.ReleasePRMerging
+			row.ApprovalID = a.ApprovalID
+			row.LastError = ""
+		}), nil
+	}()
+	if refusal != nil {
+		if refusal.failed {
+			s.fail(w, r, refusal.ev, refusal.status, refusal.code, refusal.msg)
+		} else {
+			s.deny(w, r, refusal.ev, refusal.status, refusal.code, refusal.msg)
+		}
+		return
+	}
+	if rowTracked {
 		s.publish(ChangeReleasePRs, repo.HubRepoID)
 	}
+	if decided, gerr := st.GetApproval(dctx, a.ApprovalID); gerr == nil {
+		a = decided
+	}
+	decideEv.Outcome = AuditOK
+	s.auditBestEffort(dr, decideEv)
+	s.publish(ChangeApprovals, a.HubRepoID)
+
+	mergeEv.Detail = mergeDetail(map[string]any{"classification": class, "mode": rt.Mode})
 	if err := s.opts.PullRequests.MergePR(r.Context(), repo, req); err != nil {
-		if s.updateReleasePR(r.Context(), st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+		if s.updateReleasePR(dctx, st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
 			row.State = hubstore.ReleasePRFailed
 			row.LastError = err.Error()
 		}) {
 			s.publish(ChangeReleasePRs, repo.HubRepoID)
 		}
-		s.approvalDecided(r.Context(), a)
+		s.approvalDecided(dctx, a)
 		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
-			s.gateRefusal(w, r, mergeEv, err)
+			s.gateRefusal(w, dr, mergeEv, err)
 			return
 		}
-		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
+		s.fail(w, dr, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
 		return
 	}
 	now := s.auth.now()
-	s.updateReleasePR(r.Context(), st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
+	s.updateReleasePR(dctx, st, repo.HubRepoID, pr.Number, func(row *hubstore.ReleasePR) {
 		row.State = hubstore.ReleasePRVerifyingRelease
 		row.MergedAt = &now
 		row.LastError = ""
 	})
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.publish(ChangeReleasePRs, repo.HubRepoID)
-	s.approvalDecided(r.Context(), a)
-	s.succeed(w, r, mergeEv, http.StatusOK, newApprovalView(a))
+	s.approvalDecided(dctx, a)
+	s.succeed(w, dr, mergeEv, http.StatusOK, newApprovalView(a))
+}
+
+// releaseClaimRefusal is a refusal found while claiming the release slot.
+type releaseClaimRefusal struct {
+	ev     AuditEvent
+	failed bool // audited as failed rather than denied
+	status int
+	code   string
+	msg    string
+}
+
+// releaseFinalizeTimeout bounds the post-claim bookkeeping of a release PR
+// merge approval, which must outlive the HTTP request.
+const releaseFinalizeTimeout = 30 * time.Second
+
+// detachedReleaseCtx returns a context carrying r's values (principal) but
+// not its cancellation, bounded by releaseFinalizeTimeout.
+func detachedReleaseCtx(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), releaseFinalizeTimeout)
+}
+
+// releaseInFlight returns a tracked release PR of the repository, other than
+// except, that is still merging or verifying_release, or nil. An untracked PR
+// has no row and so is not represented here.
+func releaseInFlight(ctx context.Context, st hubstore.Store, hubRepoID string, except int) (*hubstore.ReleasePR, error) {
+	rows, err := st.ListReleasePRs(ctx, hubstore.ReleasePRFilter{
+		HubRepoID: hubRepoID,
+		States:    []string{hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if i := slices.IndexFunc(rows, func(p hubstore.ReleasePR) bool { return p.PRNumber != except }); i >= 0 {
+		return &rows[i], nil
+	}
+	return nil, nil
+}
+
+func releaseInFlightMsg(hubRepoID string, p *hubstore.ReleasePR) string {
+	return fmt.Sprintf("release PR #%d of %s is still %s", p.PRNumber, hubRepoID, p.State)
 }
 
 // approvalDecided wakes whatever waits on a decided approval: the configured

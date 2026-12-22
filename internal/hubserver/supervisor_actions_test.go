@@ -919,6 +919,7 @@ func TestReleasePRListFiltersAndScopesSupervisorTokens(t *testing.T) {
 		{testToken, "", []int{9, 1, 2, 3}},
 		{testToken, "?repo=" + url.QueryEscape(actionRepo), []int{1, 2, 3}},
 		{testToken, "?repo=" + url.QueryEscape(actionRepo) + "&state=held,failed", []int{2, 3}},
+		{testToken, "?repo=" + url.QueryEscape(actionRepo) + "&state=held&state=failed", []int{2, 3}},
 		{testToken, "?state=awaiting_ci", []int{9, 1}},
 		// A scoped supervisor sees only its repository, named or not.
 		{sup, "", []int{1, 2, 3}},
