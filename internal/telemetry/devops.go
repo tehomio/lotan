@@ -50,20 +50,35 @@ const MaxDevOpsLabelsPerRepo = 32
 // MaxDevOpsLabelsPerRepo distinct workflows or suites.
 const DevOpsOverflowLabel = "other"
 
-// DevOpsLabelLimiter bounds workflow/suite cardinality per repo.
+type devOpsLabelKey struct {
+	repo      string
+	dimension string
+}
+
+// DevOpsLabelLimiter bounds workflow and suite cardinality separately per repo.
 type DevOpsLabelLimiter struct {
 	mu   sync.Mutex
-	seen map[string]map[string]struct{}
+	seen map[devOpsLabelKey]map[string]struct{}
 }
 
 // NewDevOpsLabelLimiter returns an initialized DevOpsLabelLimiter.
 func NewDevOpsLabelLimiter() *DevOpsLabelLimiter {
-	return &DevOpsLabelLimiter{seen: make(map[string]map[string]struct{})}
+	return &DevOpsLabelLimiter{seen: make(map[devOpsLabelKey]map[string]struct{})}
 }
 
-// Bound returns name if repo has fewer than MaxDevOpsLabelsPerRepo distinct
-// values recorded (or name was already seen), otherwise DevOpsOverflowLabel.
-func (l *DevOpsLabelLimiter) Bound(repo, name string) string {
+// BoundWorkflow returns name if repo has fewer than MaxDevOpsLabelsPerRepo
+// distinct workflows recorded (or name was already seen), otherwise DevOpsOverflowLabel.
+func (l *DevOpsLabelLimiter) BoundWorkflow(repo, name string) string {
+	return l.bound(repo, "workflow", name)
+}
+
+// BoundSuite returns name if repo has fewer than MaxDevOpsLabelsPerRepo
+// distinct suites recorded (or name was already seen), otherwise DevOpsOverflowLabel.
+func (l *DevOpsLabelLimiter) BoundSuite(repo, name string) string {
+	return l.bound(repo, "suite", name)
+}
+
+func (l *DevOpsLabelLimiter) bound(repo, dimension, name string) string {
 	if name == "" {
 		return DevOpsOverflowLabel
 	}
@@ -73,12 +88,13 @@ func (l *DevOpsLabelLimiter) Bound(repo, name string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.seen == nil {
-		l.seen = make(map[string]map[string]struct{})
+		l.seen = make(map[devOpsLabelKey]map[string]struct{})
 	}
-	set := l.seen[repo]
+	key := devOpsLabelKey{repo: repo, dimension: dimension}
+	set := l.seen[key]
 	if set == nil {
 		set = make(map[string]struct{})
-		l.seen[repo] = set
+		l.seen[key] = set
 	}
 	if _, ok := set[name]; ok {
 		return name
@@ -139,51 +155,54 @@ func RecordDevOpsEvent(ctx context.Context, m metric.Meter, ev DevOpsEvent, limi
 		limiter = defaultDevOpsLimiter
 	}
 
-	wf := limiter.Bound(ev.Repo, ev.Workflow)
-	suite := limiter.Bound(ev.Repo, ev.Suite)
-
-	ciAttrs := metric.WithAttributes(
-		AttrDevOpsRepo.String(ev.Repo),
-		AttrDevOpsWorkflow.String(wf),
-		AttrDevOpsOutcome.String(ev.Outcome),
-	)
-	if ev.CIRunDurationSec > 0 {
-		if h, err := m.Float64Histogram(MetricDevOpsCIRunDuration, metric.WithUnit("s")); err == nil {
-			h.Record(ctx, ev.CIRunDurationSec, ciAttrs)
-		}
-	}
-	if ev.CIQueueDurationSec > 0 {
-		if h, err := m.Float64Histogram(MetricDevOpsCIQueueDuration, metric.WithUnit("s")); err == nil {
-			h.Record(ctx, ev.CIQueueDurationSec, ciAttrs)
-		}
-	}
-	if ev.CIRuns > 0 {
-		if c, err := m.Int64Counter(MetricDevOpsCIRuns, metric.WithUnit("{run}")); err == nil {
-			c.Add(ctx, ev.CIRuns, ciAttrs)
-		}
-	}
-	if ev.CIReruns > 0 {
-		if c, err := m.Int64Counter(MetricDevOpsCIReruns, metric.WithUnit("{run}")); err == nil {
-			c.Add(ctx, ev.CIReruns, ciAttrs)
-		}
-	}
-	if ev.TestSuiteDurSec > 0 {
-		suiteAttrs := metric.WithAttributes(
+	if ev.CIRunDurationSec > 0 || ev.CIQueueDurationSec > 0 || ev.CIRuns > 0 || ev.CIReruns > 0 {
+		wf := limiter.BoundWorkflow(ev.Repo, ev.Workflow)
+		ciAttrs := metric.WithAttributes(
 			AttrDevOpsRepo.String(ev.Repo),
-			AttrDevOpsSuite.String(suite),
+			AttrDevOpsWorkflow.String(wf),
 			AttrDevOpsOutcome.String(ev.Outcome),
 		)
-		if h, err := m.Float64Histogram(MetricDevOpsTestSuiteDuration, metric.WithUnit("s")); err == nil {
-			h.Record(ctx, ev.TestSuiteDurSec, suiteAttrs)
+		if ev.CIRunDurationSec > 0 {
+			if h, err := m.Float64Histogram(MetricDevOpsCIRunDuration, metric.WithUnit("s")); err == nil {
+				h.Record(ctx, ev.CIRunDurationSec, ciAttrs)
+			}
+		}
+		if ev.CIQueueDurationSec > 0 {
+			if h, err := m.Float64Histogram(MetricDevOpsCIQueueDuration, metric.WithUnit("s")); err == nil {
+				h.Record(ctx, ev.CIQueueDurationSec, ciAttrs)
+			}
+		}
+		if ev.CIRuns > 0 {
+			if c, err := m.Int64Counter(MetricDevOpsCIRuns, metric.WithUnit("{run}")); err == nil {
+				c.Add(ctx, ev.CIRuns, ciAttrs)
+			}
+		}
+		if ev.CIReruns > 0 {
+			if c, err := m.Int64Counter(MetricDevOpsCIReruns, metric.WithUnit("{run}")); err == nil {
+				c.Add(ctx, ev.CIReruns, ciAttrs)
+			}
 		}
 	}
-	if ev.FlakeWasteMin > 0 {
-		suiteAttrs := metric.WithAttributes(
-			AttrDevOpsRepo.String(ev.Repo),
-			AttrDevOpsSuite.String(suite),
-		)
-		if c, err := m.Float64Counter(MetricDevOpsFlakeWaste, metric.WithUnit("min")); err == nil {
-			c.Add(ctx, ev.FlakeWasteMin, suiteAttrs)
+	if ev.TestSuiteDurSec > 0 || ev.FlakeWasteMin > 0 {
+		suite := limiter.BoundSuite(ev.Repo, ev.Suite)
+		if ev.TestSuiteDurSec > 0 {
+			suiteAttrs := metric.WithAttributes(
+				AttrDevOpsRepo.String(ev.Repo),
+				AttrDevOpsSuite.String(suite),
+				AttrDevOpsOutcome.String(ev.Outcome),
+			)
+			if h, err := m.Float64Histogram(MetricDevOpsTestSuiteDuration, metric.WithUnit("s")); err == nil {
+				h.Record(ctx, ev.TestSuiteDurSec, suiteAttrs)
+			}
+		}
+		if ev.FlakeWasteMin > 0 {
+			suiteAttrs := metric.WithAttributes(
+				AttrDevOpsRepo.String(ev.Repo),
+				AttrDevOpsSuite.String(suite),
+			)
+			if c, err := m.Float64Counter(MetricDevOpsFlakeWaste, metric.WithUnit("min")); err == nil {
+				c.Add(ctx, ev.FlakeWasteMin, suiteAttrs)
+			}
 		}
 	}
 	if ev.RegressionsDetect > 0 {
@@ -219,18 +238,20 @@ func RecordDevOpsSnapshot(ctx context.Context, m metric.Meter, snap DevOpsSnapsh
 		limiter = defaultDevOpsLimiter
 	}
 
-	wf := limiter.Bound(snap.Repo, snap.Workflow)
-	suite := limiter.Bound(snap.Repo, snap.Suite)
-
 	repoOpt := metric.WithAttributes(AttrDevOpsRepo.String(snap.Repo))
-	wfOpt := metric.WithAttributes(AttrDevOpsRepo.String(snap.Repo), AttrDevOpsWorkflow.String(wf))
-	suiteOpt := metric.WithAttributes(AttrDevOpsRepo.String(snap.Repo), AttrDevOpsSuite.String(suite))
-
-	recordF64Gauge(ctx, m, MetricDevOpsCICacheHitRatio, "1", snap.CICacheHitRatio, wfOpt)
-	recordF64Gauge(ctx, m, MetricDevOpsTestFlakeRate, "1", snap.TestFlakeRate, suiteOpt)
-	recordF64Gauge(ctx, m, MetricDevOpsSLOComplianceRatio, "1", snap.SLOComplianceRatio, wfOpt)
-	recordF64Gauge(ctx, m, MetricDevOpsSLOErrorBudgetRemaining, "1", snap.SLOErrorBudgetRemaining, wfOpt)
-	recordF64Gauge(ctx, m, MetricDevOpsSLOTarget, "s", snap.SLOTargetSec, wfOpt)
+	if snap.CICacheHitRatio != nil || snap.SLOComplianceRatio != nil || snap.SLOErrorBudgetRemaining != nil || snap.SLOTargetSec != nil {
+		wf := limiter.BoundWorkflow(snap.Repo, snap.Workflow)
+		wfOpt := metric.WithAttributes(AttrDevOpsRepo.String(snap.Repo), AttrDevOpsWorkflow.String(wf))
+		recordF64Gauge(ctx, m, MetricDevOpsCICacheHitRatio, "1", snap.CICacheHitRatio, wfOpt)
+		recordF64Gauge(ctx, m, MetricDevOpsSLOComplianceRatio, "1", snap.SLOComplianceRatio, wfOpt)
+		recordF64Gauge(ctx, m, MetricDevOpsSLOErrorBudgetRemaining, "1", snap.SLOErrorBudgetRemaining, wfOpt)
+		recordF64Gauge(ctx, m, MetricDevOpsSLOTarget, "s", snap.SLOTargetSec, wfOpt)
+	}
+	if snap.TestFlakeRate != nil {
+		suite := limiter.BoundSuite(snap.Repo, snap.Suite)
+		suiteOpt := metric.WithAttributes(AttrDevOpsRepo.String(snap.Repo), AttrDevOpsSuite.String(suite))
+		recordF64Gauge(ctx, m, MetricDevOpsTestFlakeRate, "1", snap.TestFlakeRate, suiteOpt)
+	}
 	recordI64Gauge(ctx, m, MetricDevOpsRegressionsOpen, "{regression}", snap.RegressionsOpen, repoOpt)
 	recordI64Gauge(ctx, m, MetricDevOpsSelfHealOpenBeads, "{bead}", snap.SelfHealOpenBeads, repoOpt)
 	recordF64Gauge(ctx, m, MetricDevOpsFactoryCIMergeWaitP90, "s", snap.FactoryCIMergeWaitP90, repoOpt)
