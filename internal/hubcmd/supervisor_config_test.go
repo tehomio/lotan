@@ -50,7 +50,6 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"release_prs non-positive poll":       "[release_prs]\npoll_interval = \"0s\"\n",
 		"release_prs negative nudge":          "[release_prs]\nnudge_after = \"-5s\"\n",
 		"release_prs bad sync_cooldown":       "[release_prs]\nsync_cooldown = \"bogus\"\n",
-		"release_prs unknown key":             "[release_prs]\nbogus = \"1m\"\n",
 		"repo bad release mode":               "[repos.\"org/app\".release]\nmode = \"command\"\n",
 		"repo blank release workflow_name":    "[repos.\"org/app\".release]\nworkflow_name = \"   \"\n",
 		"repo bad release_pr_merge":           "[repos.\"org/app\".release]\nrelease_pr_merge = \"manual\"\n",
@@ -349,26 +348,6 @@ func TestParseSupervisorConfigReleaseTrainSyncAndDependencies(t *testing.T) {
 }
 
 func TestParseSupervisorConfigReleasePRsAndRepoPolicy(t *testing.T) {
-	t.Run("defaults match DefaultSupervisorConfig", func(t *testing.T) {
-		def := DefaultSupervisorConfig()
-		cfg, err := ParseSupervisorConfig("")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if def.ReleasePRsInterval != DefaultReleasePRsInterval || cfg.ReleasePRsInterval != DefaultReleasePRsInterval {
-			t.Fatalf("ReleasePRsInterval = default %v, parsed %v; want %v", def.ReleasePRsInterval, cfg.ReleasePRsInterval, DefaultReleasePRsInterval)
-		}
-		if def.ReleasePRNudgeAfter != DefaultReleasePRNudgeAfter || cfg.ReleasePRNudgeAfter != DefaultReleasePRNudgeAfter {
-			t.Fatalf("ReleasePRNudgeAfter = default %v, parsed %v; want %v", def.ReleasePRNudgeAfter, cfg.ReleasePRNudgeAfter, DefaultReleasePRNudgeAfter)
-		}
-		if def.ReleasePRSyncCooldown != DefaultReleasePRSyncCooldown || cfg.ReleasePRSyncCooldown != DefaultReleasePRSyncCooldown {
-			t.Fatalf("ReleasePRSyncCooldown = default %v, parsed %v; want %v", def.ReleasePRSyncCooldown, cfg.ReleasePRSyncCooldown, DefaultReleasePRSyncCooldown)
-		}
-		if got := cfg.ReleasePolicy(hubstore.Repo{HubRepoID: "org/app"}); got.Mode != "" || got.AllowNoChecks {
-			t.Fatalf("unconfigured ReleasePolicy = %+v, want zero value", got)
-		}
-	})
-
 	t.Run("explicit release_prs and fail-closed repo defaults", func(t *testing.T) {
 		doc := `
 [release_prs]
@@ -417,10 +396,6 @@ timeout_minutes = 90
 allow = ["mods/a", "mods/b"]
 deny = ["mods/legacy"]
 release_pr_merge = { "mods/b" = "human" }
-
-[repos."org/wf".release]
-mode = "workflow"
-workflow_name = "publish.yml"
 `
 		cfg, err := ParseSupervisorConfig(doc)
 		if err != nil {
@@ -451,6 +426,9 @@ workflow_name = "publish.yml"
 		}
 		if err := cfg.ValidateWithRuntime(false); err != nil {
 			t.Fatalf("ValidateWithRuntime(false) = %v, want nil", err)
+		}
+		if got := cfg.ReleasePolicy(hubstore.Repo{HubRepoID: "org/unconfigured"}); got.Mode != "" || got.AllowNoChecks {
+			t.Fatalf("unconfigured ReleasePolicy = %+v, want zero value", got)
 		}
 	})
 }

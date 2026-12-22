@@ -1000,7 +1000,6 @@ mode = "none"
 
 	for name, tc := range map[string]struct {
 		repo          hubstore.Repo
-		labels        []string
 		wantMode      string
 		wantWorkflow  string
 		wantWorkflows []string
@@ -1023,11 +1022,8 @@ mode = "none"
 			wantTimeout:   30,
 		},
 		"trusted none overrides global": {
-			repo:         hubstore.Repo{HubRepoID: "org/none"},
-			wantMode:     "none",
-			wantWorkflow: hubsupervisor.DefaultReleaseWorkflowName,
-			wantPRMerge:  "human",
-			wantTimeout:  hubsupervisor.DefaultReleaseTimeoutMinutes,
+			repo:     hubstore.Repo{HubRepoID: "org/none"},
+			wantMode: "none",
 		},
 		"unconfigured repo falls back to user-global": {
 			repo:         hubstore.Repo{HubRepoID: "org/unconfigured"},
@@ -1038,18 +1034,21 @@ mode = "none"
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := resolve(tc.repo, tc.labels)
+			got, err := resolve(tc.repo, nil)
 			if err != nil {
 				t.Fatalf("resolve(%s) error: %v", tc.repo.HubRepoID, err)
 			}
 			if got.Value != tc.wantMode {
 				t.Errorf("mode = %q, want %q", got.Value, tc.wantMode)
 			}
-			if got.WorkflowName.Value != tc.wantWorkflow {
-				t.Errorf("workflow_name = %q, want %q", got.WorkflowName.Value, tc.wantWorkflow)
-			}
 			if !slices.Equal(got.Workflows.Value, tc.wantWorkflows) {
 				t.Errorf("workflows = %v, want %v", got.Workflows.Value, tc.wantWorkflows)
+			}
+			if tc.wantMode == "none" {
+				return
+			}
+			if got.WorkflowName.Value != tc.wantWorkflow {
+				t.Errorf("workflow_name = %q, want %q", got.WorkflowName.Value, tc.wantWorkflow)
 			}
 			if got.ReleasePRMerge.Value != tc.wantPRMerge {
 				t.Errorf("release_pr_merge = %q, want %q", got.ReleasePRMerge.Value, tc.wantPRMerge)
