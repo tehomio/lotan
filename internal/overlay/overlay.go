@@ -85,6 +85,16 @@ var assetName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 const manifestName = "overlay.toml"
 
+// userLayerReservedFiles are root-level configuration files ignored by
+// overlay discovery in user layers ("global" and "repo-user").
+var userLayerReservedFiles = map[string]bool{
+	"config.toml":       true,
+	"lifecycle.toml":    true,
+	"tiers.toml":        true,
+	"agy-tiers.toml":    true,
+	"blast-radius.toml": true,
+}
+
 // CoreIndex lists the slash-separated repository-relative render destinations
 // reserved by core assets, irrespective of their kinds or source locations.
 // An empty index leaves core unknown: add assets are not checked against core
@@ -167,12 +177,20 @@ func discover(tree fs.FS, spec LayerSpec) (result Overlay, hasManifest bool, err
 			return &LoadError{InvalidPath, source, "symlinks are not allowed"}
 		}
 		dir, file, nested := strings.Cut(rel, "/")
+		if spec.isUserLayer() && !nested {
+			if dir == "repos" && entry.IsDir() {
+				return fs.SkipDir
+			}
+			if userLayerReservedFiles[rel] && entry.Type().IsRegular() {
+				return nil
+			}
+		}
 		if dir == "deploy" {
 			if !nested {
 				if !entry.IsDir() {
 					return &LoadError{InvalidPath, source, "deploy must be a directory"}
 				}
-				if spec.Name != LayerRepo {
+				if spec.Name != LayerRepo && spec.Name != LayerRepoUser {
 					return &LoadError{InvalidPath, source, "deploy is only allowed in the repository overlay"}
 				}
 				result.HasDeploy = true

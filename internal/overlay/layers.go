@@ -14,6 +14,7 @@ const (
 	LayerGlobal    = "global"
 	LayerRepo      = "repo"
 	LayerHomeLocal = "home-local"
+	LayerRepoUser  = "repo-user"
 )
 
 // Composition modes an overlay.toml entry may declare.
@@ -49,6 +50,25 @@ func Layers(globalDir, repoRoot, repoHomeDir string) []LayerSpec {
 		out = append(out, LayerSpec{LayerHomeLocal, filepath.Join(repoHomeDir, overlayDirName)})
 	}
 	return out
+}
+
+// UserLayers returns the two user-scoped overlay layers in evaluation order:
+// userDir (layer "global", e.g. ~/.lotan/overlay) then repoDir (layer
+// "repo-user", e.g. ~/.lotan/overlay/repos/<key>). Each layer is rooted at the
+// directory itself. A blank directory skips its layer.
+func UserLayers(userDir, repoDir string) []LayerSpec {
+	var out []LayerSpec
+	if userDir != "" {
+		out = append(out, LayerSpec{LayerGlobal, filepath.Clean(userDir)})
+	}
+	if repoDir != "" {
+		out = append(out, LayerSpec{LayerRepoUser, filepath.Clean(repoDir)})
+	}
+	return out
+}
+
+func (s LayerSpec) isUserLayer() bool {
+	return s.Name == LayerGlobal || s.Name == LayerRepoUser
 }
 
 // display is the path a refusal or Source names for rel under the layer: the
@@ -109,7 +129,8 @@ func LoadLayered(layers []LayerSpec, core CoreIndex) (Overlay, error) {
 // loadLayer reads one tree. present is false when its overlay directory, or
 // for a home layer its parent, does not exist.
 func loadLayer(spec LayerSpec) (Overlay, bool, error) {
-	anchor, components := filepath.Dir(spec.Root), []string{filepath.Base(spec.Root)}
+	cleanRoot := filepath.Clean(spec.Root)
+	anchor, components := filepath.Dir(cleanRoot), []string{filepath.Base(cleanRoot)}
 	if spec.Name == LayerRepo {
 		// The repo layer is anchored at the checkout and checks .agents too.
 		anchor = filepath.Dir(anchor)
@@ -136,7 +157,7 @@ func loadLayer(spec LayerSpec) (Overlay, bool, error) {
 		if !info.IsDir() {
 			display := dir
 			if spec.Name != LayerRepo {
-				display = filepath.ToSlash(spec.Root)
+				display = filepath.ToSlash(cleanRoot)
 			}
 			return Overlay{}, false, &LoadError{InvalidPath, display, "must be a directory, not a symlink or file"}
 		}
