@@ -656,12 +656,12 @@ test.describe("repository", () => {
     fleet(hub);
     const done: HubDrainEntry = {
       ...sharedDrains()[0],
-      beadId: "atlas-e3",
+      beadId: "atlas-e4",
       kind: "bead",
       rank: 2,
       allowed: [],
       setAt: before(86_400),
-      progress: drainView({ id: "atlas-e3", title: "Retire the legacy tile server", total: 1, closed: 1, workable: 0, done: true }),
+      progress: drainView({ id: "atlas-e4", title: "Retire the legacy tile server", total: 1, closed: 1, workable: 0, done: true }),
     };
     hub.on("GET", `${HUB_REPO_PATH}/drains`, { json: { hubRepoId: HUB_REPO, drains: [...sharedDrains(), done] } });
     await page.goto("/repos/w01/drains");
@@ -669,7 +669,7 @@ test.describe("repository", () => {
     // Worker tab (full-bleed panel): only the active drains show; the done one waits behind the toggle.
     const panel = page.getByRole("region", { name: /^Shared drains/ });
     await expect(panel.getByRole("button", { name: "Remove drain atlas-e2" })).toBeVisible();
-    await expect(panel.getByText("atlas-e3")).toHaveCount(0);
+    await expect(panel.getByText("atlas-e4")).toHaveCount(0);
     const toggle = panel.getByRole("button", { name: "Completed (1)" });
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expectNoHorizontalScroll(page);
@@ -684,7 +684,7 @@ test.describe("repository", () => {
     const controlled = await toggle.getAttribute("aria-controls");
     const completedList = panel.getByRole("list", { name: `Completed shared drains of ${HUB_REPO}` });
     await expect(completedList).toHaveAttribute("id", controlled!);
-    await expect(completedList.getByRole("button", { name: "Remove drain atlas-e3" })).toBeVisible();
+    await expect(completedList.getByRole("button", { name: "Remove drain atlas-e4" })).toBeVisible();
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "repo-worker-drains-completed-expanded");
     await page.evaluate(() => window.scrollTo(0, 0)); // fixed bars render mid-page in a scrolled full-page capture
@@ -698,7 +698,7 @@ test.describe("repository", () => {
     await page.goto("/");
     const shared = page.getByRole("article", { name: new RegExp(HUB_REPO) });
     await expect(shared.getByRole("button", { name: "Remove drain atlas-e2" })).toBeVisible();
-    await expect(shared.getByText("atlas-e3")).toHaveCount(0);
+    await expect(shared.getByText("atlas-e4")).toHaveCount(0);
     const cardToggle = shared.getByRole("button", { name: "Completed (1)" });
     await cardToggle.focus();
     await expect(cardToggle).toHaveAttribute("aria-expanded", "false");
@@ -706,7 +706,7 @@ test.describe("repository", () => {
     await snap(page, testInfo, "overview-shared-drains-completed-collapsed");
     await page.keyboard.press("Enter");
     await expect(cardToggle).toHaveAttribute("aria-expanded", "true");
-    await expect(shared.getByRole("button", { name: "Remove drain atlas-e3" })).toBeVisible();
+    await expect(shared.getByRole("button", { name: "Remove drain atlas-e4" })).toBeVisible();
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "overview-shared-drains-completed-expanded");
     await page.evaluate(() => window.scrollTo(0, 0));
