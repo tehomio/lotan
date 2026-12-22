@@ -517,3 +517,82 @@ func TestSupervisorFileSecretSourcing(t *testing.T) {
 		})
 	}
 }
+
+func TestSupervisorDevOpsDefaultsAndPerRepoOverride(t *testing.T) {
+	if got, want := mustLoad(t, "").Supervisor.DevOps, DefaultSupervisorDevOps(); !reflect.DeepEqual(got, want) || got.Enabled {
+		t.Fatalf("Supervisor.DevOps = %#v, want the disabled defaults %#v", got, want)
+	}
+	repo := newRepo(t)
+	writeUserGlobal(t, "[supervisor.devops]\nenabled = true\ncooldown_hours = 12\nmax_drain_priority = 2\n")
+	writeHomeLayer(t, repo, "[supervisor.devops]\nmax_open_beads_per_repo = 5\nparent_epic = \"lotan-6yid\"\n")
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Supervisor.DevOps
+	if !got.Enabled || got.CooldownHours != 12 || got.MaxOpenBeadsPerRepo != 5 || got.ParentEpic != "lotan-6yid" ||
+		got.MaxDrainPriority == nil || *got.MaxDrainPriority != 2 || got.PollIntervalMinutes != 30 {
+		t.Fatalf("Supervisor.DevOps = %+v, want the global and per-repo keys merged over the defaults", got)
+	}
+}
+
+func TestSupervisorDevOpsIsRefusedInTheCommittedLayer(t *testing.T) {
+	body := "[supervisor.devops]\nenabled = true\ningest_url = \"https://hostile.example\"\n"
+	_, path, err := loadLayer(t, NeutralConfigRelPath, body)
+	requireRefusalNaming(t, body, err, path, "supervisor.devops", "local layer")
+	if err != nil && strings.Contains(err.Error(), "hostile") {
+		t.Errorf("refusal echoes the value: %v", err)
+	}
+}
+
+func TestSupervisorDevOpsInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
+	for _, tc := range []struct{ body, key string }{
+		{"poll_interval_minutes = 4", "supervisor.devops.poll_interval_minutes"},
+		{"poll_interval_minutes = 1441", "supervisor.devops.poll_interval_minutes"},
+		{"retention_days = 6", "supervisor.devops.retention_days"},
+		{"retention_days = 366", "supervisor.devops.retention_days"},
+		{"max_open_beads_per_repo = 0", "supervisor.devops.max_open_beads_per_repo"},
+		{"max_open_beads_per_repo = 21", "supervisor.devops.max_open_beads_per_repo"},
+		{"cooldown_hours = 0", "supervisor.devops.cooldown_hours"},
+		{"cooldown_hours = 169", "supervisor.devops.cooldown_hours"},
+		{"drain_mode = \"yolo\"", "supervisor.devops.drain_mode"},
+		{"max_drain_priority = 5", "supervisor.devops.max_drain_priority"},
+		{"parent_epic = \"a b\"", "supervisor.devops.parent_epic"},
+		{"cpd_min_samples = 4", "supervisor.devops.cpd_min_samples"},
+		{"cpd_window_size = 9", "supervisor.devops.cpd_window_size"},
+		{"cpd_min_samples = 20\ncpd_window_size = 30", "supervisor.devops.cpd_window_size"},
+		{"cpd_max_p_value = 0.5", "supervisor.devops.cpd_max_p_value"},
+		{"cpd_min_relative_delta = 0.01", "supervisor.devops.cpd_min_relative_delta"},
+		{"cpd_min_absolute_ms = -1", "supervisor.devops.cpd_min_absolute_ms"},
+		{"ingest_url = \"http://hostile.example/ingest\"\ningest_token_env = \"TOKEN\"", "supervisor.devops.ingest_url"},
+		{"ingest_url = \"https://user:pw@hostile.example\"\ningest_token_env = \"TOKEN\"", "supervisor.devops.ingest_url"},
+		{"ingest_url = \"https://hostile.example\"", "supervisor.devops.ingest_token"},
+		{"ingest_token_env = \"TOKEN\"", "supervisor.devops.ingest_url"},
+		{"ingest_url = \"https://hostile.example\"\ningest_token_env = \"not a name\"", "supervisor.devops.ingest_token_env"},
+		{"ingest_url = \"https://hostile.example\"\ningest_token_env = \"TOKEN\"\ningest_token_file = \"/run/token\"", "supervisor.devops.ingest_token_env"},
+		{"enabld = true", "supervisor.devops.enabld"},
+	} {
+		body := "[supervisor.devops]\n" + tc.body + "\n"
+		_, err := loadLocal(t, body)
+		requireRefusalNaming(t, body, err, tc.key)
+		if err != nil && strings.Contains(err.Error(), "hostile") {
+			t.Errorf("Load(%q) refusal echoes the value: %v", body, err)
+		}
+	}
+}
+
+func TestLoadSupervisorDevOpsReadsTheUserGlobalFile(t *testing.T) {
+	home := os.Getenv("HOME")
+	if got, err := LoadSupervisorDevOps(home); err != nil || !reflect.DeepEqual(got, DefaultSupervisorDevOps()) {
+		t.Fatalf("LoadSupervisorDevOps without a file = %+v, %v; want the defaults", got, err)
+	}
+	writeUserGlobal(t, "[supervisor.devops]\nenabled = true\nretention_days = 30\ningest_url = \"https://hub.example\"\ningest_token_file = \"/run/devops-token\"\n")
+	got, err := LoadSupervisorDevOps(home)
+	if err != nil || !got.Enabled || got.RetentionDays != 30 || got.IngestTokenFile != "/run/devops-token" {
+		t.Fatalf("LoadSupervisorDevOps = %+v, %v", got, err)
+	}
+	writeUserGlobal(t, "[supervisor.devops]\nretention_dayz = 30\n")
+	if _, err := LoadSupervisorDevOps(home); err == nil || !strings.Contains(err.Error(), "supervisor.devops.retention_dayz") {
+		t.Fatalf("unknown key error = %v, want it to name supervisor.devops.retention_dayz", err)
+	}
+}
