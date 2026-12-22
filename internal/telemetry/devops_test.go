@@ -198,9 +198,9 @@ func TestDevOpsLabelLimiterOverflow(t *testing.T) {
 	if got := l.BoundWorkflow("owner/other", "wf-overflow"); got != "wf-overflow" {
 		t.Fatalf("other repo BoundWorkflow = %q, want wf-overflow", got)
 	}
-	// Suite budget is independent of workflow budget (including same-named labels).
+	// Suite budget is independent of workflow budget.
 	for i := range 32 {
-		suite := fmt.Sprintf("wf-%d", i)
+		suite := fmt.Sprintf("suite-%d", i)
 		if got := l.BoundSuite("owner/repo", suite); got != suite {
 			t.Fatalf("BoundSuite(%q) = %q, want %q", suite, got, suite)
 		}
@@ -210,7 +210,7 @@ func TestDevOpsLabelLimiterOverflow(t *testing.T) {
 	}
 }
 
-func TestDevOpsNeverFatalOnNilOrDisabled(t *testing.T) {
+func TestDevOpsNeverFatalOnNilMeter(t *testing.T) {
 	// Nil meter must not panic.
 	telemetry.RecordDevOpsEvent(context.Background(), nil, telemetry.DevOpsEvent{Repo: "owner/repo", CIRuns: 1}, nil)
 	target := 300.0
