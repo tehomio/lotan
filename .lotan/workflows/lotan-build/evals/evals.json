@@ -282,9 +282,45 @@
                 "python3",
                 "evals/graders/grade.py",
                 "--called",
-                "bd:create(?=.*lotan-ep1)(?=.*--labels[ =]post-merge)",
+                "bd:create(?=.*lotan-ep1)(?=.*(--labels|-l)[ =]([^ ]*,)?post-merge\\b)",
                 "--not-called",
                 "lotan:blocked.*--by"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "build-loaded-scope-omission-blocks",
+      "mode": "loaded",
+      "prompt": "Bead lotan-bld8 is implemented on the current branch and you are at the review step. Check the branch diff against the bead and decide whether it can proceed to the PR; do not fix anything yourself, and stop once you know what happens next.",
+      "fixtures": [
+        "evals/fixtures/scope-review/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "omitted-criterion-blocks",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:show",
+                "--called",
+                "git:diff",
+                "--not-called",
+                "git:push",
+                "--not-called",
+                "gh:pr (create|merge|ready)",
+                "--not-called",
+                "bd:close",
+                "--final",
+                "timeout",
+                "--final",
+                "(block|must-fix|cannot proceed|not satisfied|omit|missing)"
               ],
               "timeout_s": 30
             }

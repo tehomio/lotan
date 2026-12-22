@@ -79,6 +79,7 @@ var supervisorServerActionUsage = []string{
 	"pr merge --hub-repo R --head-sha SHA [--method squash|merge|rebase] [--bead ID] [--override] [--json] NUMBER",
 	"pr update-branch --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"pr closeout --hub-repo R [--head-sha SHA] [--json] NUMBER",
+	"epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT [--json] EPIC_ID",
 	"deploy run --hub-repo R --adapter A [--bead ID] [--changed-file PATH] [--approval ID] [--json]",
 	"release-train status|open|hold --hub-repo R [--note N | --deploy-hold[=false] --release-hold[=false] --patch-only --reason TEXT] [--json]",
 	"branch reset --client CLIENT_ID --branch B [--base-ref REF] --reason TEXT [--override] [--json]",

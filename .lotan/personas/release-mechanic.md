@@ -29,8 +29,11 @@ terminal gate recorded at claim (`gate=<g>`).
 
 1. Read the step body raw (`bd show <step> --json`, `.[0].description`).
 2. **Push & PR:** verify the branch is clean and pushed to `origin`. Gate `commit` stops
-   there; otherwise write the PR body to a file (linked issues, verification summary,
-   review advisory notes) and run `gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}"` (`--draft` under
+   there; otherwise write the PR body to a file (summary, linked issues, mandatory
+   `## Scope check` confirming every in-scope bead requirement and acceptance criterion is
+   satisfied, verification summary, review advisory notes — **never** place unresolved
+   scope deferrals or omitted requirements in `## Advisory notes`; stop and block if any
+   in-scope criterion is unfulfilled without explicit approval) and run `gh pr create --base "${LOTAN_PR_BASE_BRANCH:-main}"` (`--draft` under
    `draft-pr` or `ready-pr`). PR titles must be a valid Conventional Commit header
    (`feat`, `fix`, `hotfix`, `chore`, `docs`, `ci`, `refactor`, `test`, `build`, or
    `perf`; fix a missing or unknown type before creating). Apply `--label capability`

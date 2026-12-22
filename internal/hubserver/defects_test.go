@@ -346,8 +346,9 @@ func TestBeadRoutesCarryCausedByAndMetadata(t *testing.T) {
 	}
 	code, body = apiJSON(t, http.MethodPatch, base+actionRepoURL+"/beads/"+id, sup,
 		`{"deps":[{"dependsOn":"rp-epic","type":"caused-by"}],"metadata":{"k":"v"}}`)
-	if code != http.StatusOK || writer.metadata[id] == nil || len(writer.deps) != 1 || !strings.HasSuffix(writer.deps[0], ":caused-by") {
-		t.Fatalf("update with a caused-by dep and metadata = %d %v (deps %v, metadata %v)", code, body, writer.deps, writer.metadata)
+	updated, _ := writer.Show(id)
+	if code != http.StatusOK || string(updated.Metadata) != `{"k":"v"}` || len(writer.deps) != 1 || !strings.HasSuffix(writer.deps[0], ":caused-by") {
+		t.Fatalf("update with a caused-by dep and metadata = %d %v (deps %v, metadata %s)", code, body, writer.deps, updated.Metadata)
 	}
 }
 

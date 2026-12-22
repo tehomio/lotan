@@ -10,6 +10,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
 
@@ -42,6 +43,8 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"repo unknown deploy adapter":         "[repos.\"org/app\".deploy]\nadapter = \"missing\"\n",
 		"repo duplicate after lowercasing":    "[repos.\"Org/App\".closeout]\nenabled = true\n[repos.\"org/app\".closeout]\nenabled = false\n",
 		"repo bad closeout terminal_gate":     "[repos.\"org/app\".closeout]\nterminal_gate = \"ship-it\"\n",
+		"repo bad acceptance mode":            "[repos.\"org/app\".acceptance]\nmode = \"maybe\"\n",
+		"repo acceptance rounds over cap":     "[repos.\"org/app\".acceptance]\nmax_remediation_rounds = 6\n",
 		"plain http vault":                    "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
 		"forge empty":                         "[forge]\n",
 		"forge token file and env":            "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
@@ -396,6 +399,32 @@ func TestParseSupervisorConfigReleaseTrainSyncAndDependencies(t *testing.T) {
 			t.Fatal("Matches(label Deps) = false, want true")
 		}
 	})
+}
+
+func TestRepoAcceptanceOverridesDefaultToRequiredWithTwoRounds(t *testing.T) {
+	cfg, err := ParseSupervisorConfig("[repos.\"org/app\".acceptance]\nmode = \"off\"\n" +
+		"[repos.\"org/lib\".acceptance]\nmax_remediation_rounds = 4\n" +
+		"[repos.\"org/lib\".guardrails]\nnever_unattended = [\"security-review\"]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		repo   string
+		mode   string
+		rounds int
+	}{
+		{"org/app", lifecycleconfig.AcceptanceModeOff, 2},
+		{"org/lib", lifecycleconfig.AcceptanceModeRequired, 4},
+		{"org/other", lifecycleconfig.AcceptanceModeRequired, 2},
+	} {
+		got, err := cfg.acceptanceResolver(hubstore.Repo{HubRepoID: tc.repo, RepoName: tc.repo})
+		if err != nil || got.Mode.Value != tc.mode || got.MaxRemediationRounds.Value != tc.rounds {
+			t.Errorf("%s: acceptance = %+v, %v; want mode %s, %d rounds", tc.repo, got, err, tc.mode, tc.rounds)
+		}
+	}
+	if got := cfg.neverUnattended(hubstore.Repo{HubRepoID: "org/lib"}); !slices.Contains(got, "security-review") || !slices.Contains(got, "secrets") {
+		t.Errorf("never_unattended = %v, want the repo's and the top-level tokens", got)
+	}
 }
 
 func TestParseSupervisorConfigReadsDefectsFlowWebhooksAndAdapterRollout(t *testing.T) {

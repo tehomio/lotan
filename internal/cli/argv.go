@@ -250,6 +250,9 @@ func usage(w io.Writer, fs *pflag.FlagSet) {
 	if _, err := fmt.Fprintf(w, "  bench       scaffold, validate, plan, run, report, compare and snapshot agentic benchmarks (bench init|validate|plan|run|report|compare|snapshot)\n"); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "  spec        check bidirectional spec-to-test traceability (spec check [--diff-base REF] [--all] [--require-every-spec])\n"); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "  import      import external tracker tickets as beads (import github|external)\n"); err != nil {
 		return
 	}

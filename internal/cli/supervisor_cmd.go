@@ -72,6 +72,8 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorEscalation(argv[1:], opts, stdout, stderr)
 		case supervisorQuestionVerb:
 			return runSupervisorQuestion(argv[1:], opts, stdout, stderr)
+		case supervisorEpicVerb:
+			return runSupervisorEpic(argv[1:], opts, stdout, stderr)
 		case supervisorTriageVerb:
 			return runSupervisorTriage(argv[1:], opts, stdout, stderr)
 		case "-h", "--help":
@@ -85,7 +87,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, defects, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, deploy run, release-train, branch, audit, fleet, repos, drains, leases, drain add, lease abort, clear-exhausted, kill-pane, run pane, run logs, triage"
+	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, defects, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, epic, deploy run, release-train, branch, audit, fleet, repos, drains, leases, drain add, lease abort, clear-exhausted, kill-pane, run pane, run logs, triage"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage

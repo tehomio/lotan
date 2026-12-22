@@ -112,6 +112,8 @@ func TestResolveValidConfigurations(t *testing.T) {
 		},
 		Release:      defaultRelease(),
 		Architecture: defaultArchitecture(),
+		Acceptance:   defaultAcceptance(),
+		SpecTests:    defaultSpecTests(),
 		UX:           defaultUX(),
 		QA:           defaultQA(),
 	}
@@ -158,6 +160,8 @@ func TestResolveValidConfigurations(t *testing.T) {
 		},
 		Release:      defaultRelease(),
 		Architecture: defaultArchitecture(),
+		Acceptance:   defaultAcceptance(),
+		SpecTests:    defaultSpecTests(),
 		UX:           defaultUX(),
 		QA:           defaultQA(),
 	}
@@ -199,6 +203,8 @@ func TestResolveValidConfigurations(t *testing.T) {
 		PackageOwners: []Owner{},
 		Release:       defaultRelease(),
 		Architecture:  defaultArchitecture(),
+		Acceptance:    defaultAcceptance(),
+		SpecTests:     defaultSpecTests(),
 		UX:            defaultUX(),
 		QA:            defaultQA(),
 	}

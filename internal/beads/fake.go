@@ -11,7 +11,10 @@ import (
 	"github.com/tehomio/lotan/internal/errs"
 )
 
-var _ Client = (*Fake)(nil)
+var (
+	_ Client  = (*Fake)(nil)
+	_ Creator = (*Fake)(nil)
+)
 
 // Fake is the in-memory double for Client. It is a NON-TEST file (fake.go,
 // not fake_test.go) on purpose: Go cannot import a _test.go file across packages, and other
@@ -152,6 +155,12 @@ type Fake struct {
 	FocusTreeCalls [][]string
 	// ClosedSinceCalls is every ClosedSince call, in call order (labels cloned).
 	ClosedSinceCalls []ClosedSinceCall
+	// CreateError, when set, is returned by CreateChild instead of creating a bead.
+	CreateError error
+	// Created records every CreateChild request in call order (cloned).
+	Created []CreateRequest
+	// nextCreatedID is a monotonic counter for deterministic Fake.CreateChild IDs.
+	nextCreatedID int
 }
 
 // ClosedSinceCall is one recorded ClosedSince call.
@@ -189,6 +198,7 @@ func NewFake() *Fake {
 		CloseReasons:    map[string]string{},
 
 		ChildrenByParent: map[string][]Record{},
+		Created:          []CreateRequest{},
 	}
 }
 
@@ -732,6 +742,57 @@ func (f *Fake) SetMetadata(id string, metadata json.RawMessage) error {
 	r.Metadata = append(json.RawMessage(nil), compact...)
 	f.Records[id] = r
 	return nil
+}
+
+// CreateChild validates req, records it in Created, stores the new open child
+// bead in Records and ChildrenByParent, and returns a deep copy.
+func (f *Fake) CreateChild(req CreateRequest) (Record, error) {
+	norm, err := normalizeCreateRequest(req)
+	if err != nil {
+		return Record{}, err
+	}
+	if f.CreateError != nil {
+		return Record{}, f.CreateError
+	}
+	f.Created = append(f.Created, norm)
+	f.nextCreatedID++
+	id := fmt.Sprintf("fake-%d", f.nextCreatedID)
+	if norm.Parent != "" {
+		id = fmt.Sprintf("%s.c%d", norm.Parent, f.nextCreatedID)
+	}
+	priority := 2
+	if norm.Priority != nil {
+		priority = *norm.Priority
+	}
+	rec := Record{
+		ID:          id,
+		Title:       norm.Title,
+		Description: norm.Description,
+		Status:      StatusOpen,
+		IssueType:   norm.IssueType,
+		Priority:    &priority,
+		Labels:      slices.Clone(norm.Labels),
+		Parent:      norm.Parent,
+		CreatedAt:   "2026-01-01",
+	}
+	for _, blocker := range norm.Blockers {
+		rec.Dependencies = append(rec.Dependencies, Dependency{
+			IssueID:     id,
+			DependsOnID: blocker,
+			Type:        BlockingDependency,
+		})
+	}
+	if f.Records == nil {
+		f.Records = map[string]Record{}
+	}
+	f.Records[id] = cloneRecord(rec)
+	if norm.Parent != "" {
+		if f.ChildrenByParent == nil {
+			f.ChildrenByParent = map[string][]Record{}
+		}
+		f.ChildrenByParent[norm.Parent] = append(f.ChildrenByParent[norm.Parent], cloneRecord(rec))
+	}
+	return cloneRecord(rec), nil
 }
 
 // WithBuildTransition sets valid transition metadata on a test bead.

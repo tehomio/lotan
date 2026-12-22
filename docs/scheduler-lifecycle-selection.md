@@ -528,6 +528,38 @@ never exempted; it holds as above. Code: `closeoutAwareHold` and
 in `internal/scheduler/openspecguard.go`, over the shared guard in
 `internal/closeout/openspec.go`.
 
+## The `[acceptance]` and `[spec_tests]` tables
+
+Two optional tables configure the epic acceptance gate and spec-to-test
+traceability. Both are data only: config resolution never runs a command. Layers
+are read `Core -> Global -> Repo -> HomeLocal`, the later one winning key by
+key, and `lotan status` prints each resolved table with its highest contributing
+layer under `lifecycle` (`lotan --json status` carries each field with its
+`value` and `source` as `lifecycle.acceptance` and `lifecycle.spec_tests`).
+Every key may come from a committed layer.
+
+`[acceptance]`:
+
+- `mode`: `required` (default) or `off`.
+- `max_remediation_rounds`: `0` to `5`, default `2`.
+
+`[spec_tests]`:
+
+- `enabled`: default `false`. When `true`, `test_globs` must be non-empty.
+- `spec_glob`: repository-relative glob of spec files, default
+  `openspec/specs/**/spec.md`.
+- `test_globs`: repository-relative globs of test files, default `[]`.
+- `run_command`: optional single-line command; an empty string clears a lower
+  layer's value.
+- `coverage_mode`: `diff` (default) or `all`.
+- `require_every_spec`: default `false`.
+- `waiver_file`: optional repository-relative path.
+
+Globs and `waiver_file` refuse a leading `/`, any `\`, a `..` segment and
+control characters. Each violation is refused on load naming the key, and
+`lotan verify` reports it. Code: `ResolveAcceptanceLayered` and
+`ResolveSpecTestsLayered` in `internal/lifecycleconfig`.
+
 ## The `[architecture]` table
 
 The optional `[architecture]` table names the repository's architecture

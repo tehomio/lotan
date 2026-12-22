@@ -74,6 +74,9 @@ type closeFacts struct {
 func (s *Scheduler) holdForCloseout(
 	rec beads.Record, full model.Board, out *epicCloseOutcome, report *TickReport,
 ) (hold, engaged bool, err error) {
+	if handled, accHold, accErr := s.checkStandaloneAcceptance(rec, full, out, report); handled {
+		return accHold, true, accErr
+	}
 	g, herr := s.newGate(rec, full, out, report)
 	if herr != nil {
 		report.Errors = append(report.Errors, fmt.Sprintf("epic %s: %v — held open this tick", rec.ID, herr))
@@ -376,8 +379,9 @@ type EpicCloseoutAlert struct {
 
 // The fixed phrases of a closeout alert. Never tracker or workflow text.
 const (
-	closeoutPhraseFailed   = "epic release failed"
-	closeoutPhraseApproval = "epic release PR awaiting approval"
+	closeoutPhraseFailed              = "epic release failed"
+	closeoutPhraseApproval            = "epic release PR awaiting approval"
+	closeoutPhraseAcceptanceEscalated = "epic acceptance escalated"
 )
 
 // CloseoutAlerts is every closeout on board waiting on a person and not yet
@@ -389,9 +393,14 @@ func CloseoutAlerts(board model.Board) []EpicCloseoutAlert {
 		if !c.CloseoutAlertPending() {
 			continue
 		}
-		phrase := closeoutPhraseApproval
-		if c.Stage == model.CloseoutReleaseFailed {
+		var phrase string
+		switch c.Stage {
+		case model.CloseoutReleaseFailed:
 			phrase = closeoutPhraseFailed
+		case model.CloseoutAcceptanceEscalated:
+			phrase = closeoutPhraseAcceptanceEscalated
+		default:
+			phrase = closeoutPhraseApproval
 		}
 		out = append(out, EpicCloseoutAlert{Epic: id, Stage: c.Stage, UpdatedAt: c.UpdatedAt, Phrase: phrase})
 	}

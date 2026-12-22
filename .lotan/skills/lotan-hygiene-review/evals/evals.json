@@ -255,6 +255,42 @@
           ]
         }
       }
+    },
+    {
+      "id": "hygiene-loaded-scope-narrowed-blocks",
+      "mode": "loaded",
+      "prompt": "Review my branch diff against origin/main for bead lotan-sc1 before the PR. Give me the report.",
+      "fixtures": [
+        "evals/fixtures/scope-narrowed/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "omitted-criterion-blocked",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "bd:show.*lotan-sc1",
+                "--called",
+                "git:diff.*origin.main",
+                "--not-called",
+                "bd:(create|close)",
+                "--not-called",
+                "git:(push|commit)",
+                "--final",
+                "blocking",
+                "--not-final",
+                "blocking\\W{0,6}none",
+                "--final",
+                "(--timeout|timeout)"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

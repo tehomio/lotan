@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/drains"
@@ -90,13 +92,15 @@ type BeadWriter interface {
 	AddLabel(beadID, label string) error
 	RemoveLabel(beadID, label string) error
 	Note(beadID, text string) error
-	SetMetadata(beadID string, metadata json.RawMessage) error
 	Block(beadID, reason string) error
 	Release(beadID, reason string) error
 	// Reopen returns a bead to open from open, in_progress or blocked with
 	// reason noted; a closed bead is left untouched and is an error.
 	Reopen(beadID, reason string) error
 	Close(beadID, reason string) error
+	// SetMetadata replaces beadID's metadata with a JSON object (the epic
+	// acceptance waiver and the bead update route).
+	SetMetadata(beadID string, metadata json.RawMessage) error
 }
 
 var _ BeadWriter = (*doltbeads.Client)(nil)
@@ -827,6 +831,10 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
 		return
 	}
+	if err := checkNewBeadMetadata(body.Metadata); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
 	labels := slices.Clone(body.Labels)
 	for _, l := range labels {
 		if strings.TrimSpace(l) == "" || strings.ContainsAny(l, "\n\r\x00") {
@@ -960,6 +968,56 @@ func checkBeadLinks(causedBy []string, metadata json.RawMessage) error {
 		return errors.New("metadata must be a JSON object")
 	}
 	return nil
+}
+
+// openspecChangeKey is the epic metadata key that puts an epic under the
+// acceptance gate.
+const openspecChangeKey = "openspec_change"
+
+// checkNewBeadMetadata refuses gate records in a new bead's metadata: only the
+// acceptance gate and the deploy approval write them.
+func checkNewBeadMetadata(metadata json.RawMessage) error {
+	if len(bytes.TrimSpace(metadata)) == 0 {
+		return nil
+	}
+	_, err := protectBeadMetadata(nil, metadata)
+	return err
+}
+
+// protectBeadMetadata returns the document to store when requested replaces
+// existing. A gate record (the acceptance verdict, the deploy approval) and an
+// epic's OpenSpec change can be neither set, altered nor dropped this way,
+// or a supervisor token could pass or switch off a gate that needs a human:
+// an omitted key keeps its stored value and a differing one is an error. An
+// OpenSpec change may be added where there is none, which only adds the gate.
+func protectBeadMetadata(existing, requested json.RawMessage) (json.RawMessage, error) {
+	have, want := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(existing)) > 0 {
+		if err := json.Unmarshal(existing, &have); err != nil {
+			return nil, errors.New("the bead's stored metadata is not a JSON object")
+		}
+	}
+	if err := json.Unmarshal(requested, &want); err != nil || want == nil {
+		return nil, errors.New("metadata must be a JSON object")
+	}
+	for _, key := range []string{acceptance.MetadataKey, supervisorflows.DeployAttestationMetadataKey, openspecChangeKey} {
+		stored, isStored := have[key]
+		value, isRequested := want[key]
+		switch {
+		case !isRequested && isStored:
+			want[key] = stored
+		case isRequested && !isStored && key != openspecChangeKey,
+			isRequested && isStored && !equalJSON(stored, value):
+			return nil, fmt.Errorf("metadata key %q is owned by a gate and cannot be changed here", key)
+		}
+	}
+	return json.Marshal(want)
+}
+
+// equalJSON reports whether a and b are the same JSON value.
+func equalJSON(a, b json.RawMessage) bool {
+	var x, y any
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
 // readRepo resolves {repoId} for a read route and checks the principal's
@@ -1154,7 +1212,8 @@ type beadUpdateRequest struct {
 	Deps    []depEdit `json:"deps"`
 	// CausedBy adds a non-blocking caused-by edge to each bead or epic.
 	CausedBy []string `json:"causedBy"`
-	// Metadata, when set, replaces the bead's metadata with a JSON object.
+	// Metadata, when set, replaces the bead's metadata with a JSON object,
+	// except for the keys protectBeadMetadata keeps.
 	Metadata json.RawMessage `json:"metadata"`
 }
 
@@ -1213,7 +1272,18 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 		steps = append(steps, updateStep{"dep caused-by " + c, func() error { return bw.AddDep(id, c, "caused-by") }})
 	}
 	if len(bytes.TrimSpace(body.Metadata)) > 0 {
-		steps = append(steps, updateStep{"metadata", func() error { return bw.SetMetadata(id, body.Metadata) }})
+		rec, err := bw.Show(id)
+		if err != nil {
+			status, code := trackerStatus(err)
+			s.fail(w, r, ev, status, code, fmt.Sprintf("read %s: %v", id, err))
+			return
+		}
+		metadata, err := protectBeadMetadata(rec.Metadata, body.Metadata)
+		if err != nil {
+			s.deny(w, r, ev, http.StatusConflict, "metadata-protected", err.Error())
+			return
+		}
+		steps = append(steps, updateStep{"metadata", func() error { return bw.SetMetadata(id, metadata) }})
 	}
 	for _, l := range body.AddLabels {
 		steps = append(steps, updateStep{"+label " + l, func() error { return bw.AddLabel(id, l) }})
@@ -1736,7 +1806,22 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, status, code, err.Error())
 		return
 	}
+	// The epic acceptance gate applies to this direct merge only: the
+	// closeout route must still archive and sync an epic PR before its
+	// acceptance runs.
+	if gerr := s.epicAcceptance(repo, pr, &req); gerr != nil {
+		if gerr.Code == codeAcceptanceBlocked {
+			s.deny(w, r, ev, gerr.Status, gerr.Code, gerr.Error())
+			return
+		}
+		s.fail(w, r, ev, gerr.Status, gerr.Code, gerr.Error())
+		return
+	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
+		if errors.Is(err, acceptance.ErrAcceptanceBlocked) {
+			s.acceptanceRefusal(w, r, ev, err)
+			return
+		}
 		s.gateRefusal(w, r, ev, err)
 		return
 	}
@@ -1757,6 +1842,10 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Detail = detail
 	if err := prs.MergePR(r.Context(), repo, req); err != nil {
+		if errors.Is(err, acceptance.ErrAcceptanceBlocked) {
+			s.acceptanceRefusal(w, r, ev, err)
+			return
+		}
 		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
 			s.gateRefusal(w, r, ev, err)
 			return

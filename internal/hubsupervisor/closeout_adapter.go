@@ -8,12 +8,14 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/drains"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -46,13 +48,19 @@ var _ CloseoutStore = hubstore.Store(nil)
 
 // ServerCloseoutSource implements supervisorflows.CloseoutSource on
 // lotan-server: it enumerates drained epics in closeout stages (pr-open,
+// acceptance-running, acceptance-remediating, acceptance-escalated,
 // awaiting-release-pr, awaiting-release, release-failed) and finished research
 // drains (set_by == "research" with 0 unfinished children), and closes epics
 // in Dolt while removing their drain idempotently.
 type ServerCloseoutSource struct {
-	Store          CloseoutStore
-	Trackers       func(repo hubstore.Repo) (beads.Client, error)
-	Policy         func(repo hubstore.Repo) CloseoutRepoPolicy
+	Store    CloseoutStore
+	Trackers func(repo hubstore.Repo) (beads.Client, error)
+	Policy   func(repo hubstore.Repo) CloseoutRepoPolicy
+	// Acceptance is the repository's [acceptance] policy: an epic carrying
+	// an OpenSpec change under mode "required" has its acceptance gate
+	// filled from its metadata acceptance_json (a policy that cannot be
+	// resolved requires it). Nil applies no acceptance gate.
+	Acceptance     func(repo hubstore.Repo) (lifecycleconfig.Acceptance, error)
 	OnDrainsChange func(hubRepoID string)
 	// Trains, when set, stamps each epic with its repository's release
 	// train, so the flow leaves a PR the train intentionally holds alone
@@ -113,7 +121,8 @@ func (s *ServerCloseoutSource) Epics(ctx context.Context) ([]supervisorflows.Clo
 
 func isCloseoutFlowStage(stage model.CloseoutStage) bool {
 	switch stage {
-	case model.CloseoutPROpen, model.CloseoutAwaitingReleasePR, model.CloseoutAwaitingRelease, model.CloseoutReleaseFailed:
+	case model.CloseoutPROpen, model.CloseoutAcceptanceRunning, model.CloseoutAcceptanceRemediating, model.CloseoutAcceptanceEscalated,
+		model.CloseoutAwaitingReleasePR, model.CloseoutAwaitingRelease, model.CloseoutReleaseFailed:
 		return true
 	default:
 		return false
@@ -174,7 +183,7 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 			continue
 		}
 		change, _ := closeout.OpenSpecChangeOf(rec)
-		out = append(out, supervisorflows.CloseoutEpic{
+		e := supervisorflows.CloseoutEpic{
 			Repo:            repo.HubRepoID,
 			Epic:            d.BeadID,
 			Stage:           c.Stage,
@@ -190,7 +199,11 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 			ReleaseRunURL:   c.ReleaseRunURL,
 			TrainMode:       train.Mode,
 			ReleaseHold:     train.ReleaseHold,
-		})
+		}
+		if change != "" {
+			s.fillAcceptance(repo, rec, &e)
+		}
+		out = append(out, e)
 	}
 
 	if len(research) > 0 {
@@ -229,6 +242,36 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 		}
 	}
 	return out, errors.Join(skipped...)
+}
+
+// fillAcceptance fills e's acceptance gate from rec's acceptance_json when
+// the repository's [acceptance] mode is "required". It fails closed: an
+// unresolvable policy requires the gate, and a corrupt acceptance_json reads
+// as escalated.
+func (s *ServerCloseoutSource) fillAcceptance(repo hubstore.Repo, rec beads.Record, e *supervisorflows.CloseoutEpic) {
+	if s.Acceptance == nil {
+		return
+	}
+	policy, err := s.Acceptance(repo)
+	if err != nil {
+		s.log().Warn("closeout: [acceptance] unresolved; gate required", "repo", repo.HubRepoID, "epic", e.Epic, "err", err)
+	} else if policy.Mode.Value != lifecycleconfig.AcceptanceModeRequired {
+		return
+	}
+	e.AcceptanceRequired = true
+	st, err := acceptance.ReadState(rec)
+	if err != nil {
+		e.AcceptanceStatus = acceptance.StatusEscalated
+		e.AcceptanceDetail = "corrupt acceptance_json: " + err.Error()
+		return
+	}
+	if st == nil {
+		return
+	}
+	e.AcceptanceStatus, e.AcceptanceHeadSHA, e.AcceptanceDetail = st.Status, st.HeadSHA, st.EscalationReason
+	if w := st.Waiver; w != nil && strings.EqualFold(strings.TrimSpace(w.ActorRole), acceptance.RoleAdmin) && strings.TrimSpace(w.Reason) != "" {
+		e.AcceptanceWaivedSHA = w.HeadSHA
+	}
 }
 
 // CloseEpic implements supervisorflows.CloseoutSource: closes the epic in

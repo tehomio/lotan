@@ -97,15 +97,27 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
 
 ## Cross-step SDLC rules
 
+- **Scope integrity:** implementers must satisfy every requirement and
+  acceptance criterion in the full bead description (`bd show <goal>`) — never
+  silently narrow scope or defer in-scope criteria (block or escalate with the
+  exact conflict instead). `review-senior-engineer` compares the diff against
+  the full bead description and acceptance criteria and classifies any omitted
+  requirement or unapproved deferral as blocking `must-fix` (never `advisory`).
+  PR bodies require a `## Scope check` section and ban unresolved scope
+  deferrals from `## Advisory notes`.
 - **Testing discipline:** follow [`docs/testing.md`](../../docs/testing.md).
   Write minimal behavioral tests when observable behavior changes; zero new
   tests is valid for refactors, config, docs, or covered behavior.
-  `test-verifier` gates added/modified tests; on a seam or spec diff `sdet`
-  verifies integration coverage (the whole seam check, including `go:test:it` +
-  `go:it:audit`, is a no-op unless both `internal/itest` and `internal/itaudit` exist); `review-senior-engineer` blocks
-  on real bugs, regressions, and broken contracts ONLY (advisory notes go in
-  the PR body, never block, never auto-file beads). Stance and extra reviewers:
-  lifecycle `review.stance`, `review.extra_personas` (spawn each extra persona too).
+  `test-verifier` gates added/modified tests; on a seam/spec diff or whenever
+  lifecycle `[spec_tests] enabled` is `true`, `sdet` verifies integration and
+  spec-to-test coverage (`go:test:it` + `go:it:audit` when both `internal/itest`
+  and `internal/itaudit` exist and seams are touched; `lotan spec check
+  --diff-base "origin/${LOTAN_PR_BASE_BRANCH:-main}"` plus `[spec_tests]
+  run_command` when `[spec_tests] enabled` is `true`; skip cleanly when neither
+  applies); `review-senior-engineer` blocks on real bugs, regressions, broken
+  contracts, and scope omissions ONLY (advisory notes go in the PR body, never
+  block, never auto-file beads). Stance and extra reviewers: lifecycle
+  `review.stance`, `review.extra_personas` (spawn each extra persona too).
 - **Skill-eval gate:** a diff touching `.lotan/skills/` or `.lotan/workflows/`
   needs a passing blast-radius `lotan skill eval` score report
   (`lotan.skill.eval.suite.score/v1`, `passed: true`, 0 invalid, 0 missing).

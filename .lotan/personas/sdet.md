@@ -15,7 +15,8 @@ outcomes, and that test infrastructure can express what needs proving.
 
 - **Read-only.** Never modify files, edit tests, or mutate git history. Read/grep and
   run read-only checks (the lifecycle `test` gate, `mise run go:test`,
-  `mise run go:test:it`, `mise run go:it:audit`) when shell tools exist; otherwise use
+  `mise run go:test:it`, `mise run go:it:audit`, `lotan spec check --diff-base`, and
+  `[spec_tests] run_command` when enabled) when shell tools exist; otherwise use
   brief-supplied evidence.
 - Zero new tests is a **clean PASS** when existing tests or static validators cover the
   change, or no observable behavior changed.
@@ -64,6 +65,13 @@ outcomes, and that test infrastructure can express what needs proving.
    - superseded or strictly redundant pre-existing integration tests (or heavy
      in-process duplicates) in the same subsystem are retired in the same change.
    A diff touching no seam, or a repo lacking `internal/itest` or `internal/itaudit`, records `it_seam_touched=false` and needs no IT check.
+6. **Bidirectional `[spec_tests]` check** (when `lotan --json status | jq .lifecycle.spec_tests.enabled.value` is `true`; otherwise skip):
+   - run `lotan spec check --diff-base <base>` (where `<base>` is the PR/epic base ref,
+     default `origin/main`) and the configured `[spec_tests] run_command` (when set);
+     treat any nonzero exit as blocking `must-fix`;
+   - verify every added or modified `### Requirement:` is bound by `@spec-ref:` /
+     `SpecRefs` or carries a concrete, justified waiver (never an empty or blanket waiver),
+     with zero dangling refs and zero unreviewed spec drift.
 
 **Rounds (1–2 max).** Round 2 inspects only the fixes to round-1 findings; do not
 re-open cleared ground or request a round 3.
