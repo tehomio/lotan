@@ -156,7 +156,7 @@ const ResearchGrantsSentence = "this run is a scheduler-dispatched Research run:
 // {grants} an Acceptance pane is given. Like ResearchGrantsSentence it is a
 // constant injected at spawn and included in InjectedPrompts.
 const AcceptanceGrantsSentence = "this run is a scheduler-dispatched read-only epic acceptance audit: " +
-	"follow .lotan/workflows/lotan-epic-acceptance.md (NOT lotan-build) against exact commit " +
+	"follow the lotan-epic-acceptance workflow skill (NOT lotan-build) against exact commit " +
 	"$LOTAN_ACCEPTANCE_HEAD_SHA, do not modify code, commit, push, open PRs, or close the epic bead, " +
 	"write the validated lotan.epic.acceptance.report/v1 JSON to $LOTAN_ACCEPTANCE_OUTPUT, " +
 	"and spawn as a direct subagent the persona each workflow step's Persona: line names"
@@ -1074,12 +1074,14 @@ func DefaultPrompts() Prompts {
 		workerDefault:     true,
 		Supervisor: []string{
 			".lotan/skills/lotan-scheduler.md",
-			".lotan/skills/lotan-epic-drain.md",
+			".lotan/skills/lotan-drain.md",
 		},
 		Worker: []string{
 			".lotan/workflows/lotan-build.md",
+			".lotan/skills/lotan-research.md",
 			".beads/formulas/lotan-build.formula.toml",
 			".beads/formulas/lotan-build-direct.formula.toml",
+			".beads/formulas/lotan-research.formula.toml",
 		},
 	}
 }

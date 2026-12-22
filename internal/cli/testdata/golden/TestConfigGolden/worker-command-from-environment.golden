@@ -172,12 +172,14 @@
   "prompts": {
     "supervisor": [
       ".lotan/skills/lotan-scheduler.md",
-      ".lotan/skills/lotan-epic-drain.md"
+      ".lotan/skills/lotan-drain.md"
     ],
     "worker": [
       ".lotan/workflows/lotan-build.md",
+      ".lotan/skills/lotan-research.md",
       ".beads/formulas/lotan-build.formula.toml",
-      ".beads/formulas/lotan-build-direct.formula.toml"
+      ".beads/formulas/lotan-build-direct.formula.toml",
+      ".beads/formulas/lotan-research.formula.toml"
     ]
   },
   "usage": {

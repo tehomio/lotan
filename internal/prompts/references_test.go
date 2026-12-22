@@ -35,8 +35,8 @@ func TestCoreReferenceDefaults(t *testing.T) {
 	}
 	write(t, root, researchLeaf, "two")
 	last := Resolve(cfg)
-	if last.Supervisor != after.Supervisor || last.Worker != after.Worker {
-		t.Fatal("default research leaf widened selection")
+	if last.Supervisor != after.Supervisor || last.Worker == after.Worker {
+		t.Fatalf("research leaf: after=%+v last=%+v", after, last)
 	}
 }
 
