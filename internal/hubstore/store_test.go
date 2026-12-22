@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -36,7 +37,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_release_prs", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -82,6 +83,7 @@ func runContract(t *testing.T, open backend) {
 		"reset counters":                         testCounters,
 		"vault lease accessor lifecycle":         testVaultLeases,
 		"flow state crud":                        testFlowState,
+		"release pr crud filter cascade":         testReleasePRs,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}
@@ -1056,6 +1058,119 @@ VALUES ('o/old', 'accepting-capabilities', 'v1.0.0', 1, 1, 'window', 'A1', 'ops'
 	}
 	if err := s.UpsertPRSyncState(ctx, PRSyncState{HubRepoID: "o/old", PRNumber: 1, Status: PRSyncSynced, LastAttemptAt: t0}); err != nil {
 		t.Fatalf("hub_pr_sync_state missing after upgrade: %v", err)
+	}
+}
+
+func testReleasePRs(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	mustRepo(t, s, "o/other")
+	if _, err := s.GetReleasePR(ctx, "o/r", 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleasePR before write = %v", err)
+	}
+	base := ReleasePR{HubRepoID: "o/r", PRNumber: 1, HeadRef: "release-please--branches--main", State: ReleasePRDiscovered}
+	if err := s.UpsertReleasePR(ctx, ReleasePR{HubRepoID: "ghost", PRNumber: 1, HeadRef: "h", State: ReleasePRDiscovered, FirstSeenAt: t0, UpdatedAt: t0}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("upsert for unknown repo = %v", err)
+	}
+	bad := base
+	bad.State = "bogus"
+	if err := s.UpsertReleasePR(ctx, bad); err == nil {
+		t.Fatal("invalid state accepted")
+	}
+	bad = base
+	bad.BumpKind = "bogus"
+	if err := s.UpsertReleasePR(ctx, bad); err == nil {
+		t.Fatal("invalid bump_kind accepted")
+	}
+
+	// Unset base_ref and bump_kind take their defaults.
+	if err := s.UpsertReleasePR(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetReleasePR(ctx, "o/r", 1); err != nil || got.BaseRef != "main" || got.BumpKind != ReleasePRBumpMajor {
+		t.Fatalf("release pr defaults = %+v, %v", got, err)
+	}
+	if err := s.DeleteReleasePR(ctx, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+
+	nudged, merged, synced := t0.Add(time.Minute), t0.Add(2*time.Minute), t0.Add(30*time.Second)
+	first := ReleasePR{HubRepoID: "o/r", PRNumber: 7, HeadRef: "release-please--branches--main--components--pkg", BaseRef: "main",
+		Component: "pkg", Version: "1.2.0", BumpKind: ReleasePRBumpMinor, Title: "chore: release 1.2.0", URL: "https://x/pr/7",
+		HeadSHA: "h1", BaseSHA: "b1", State: ReleasePRNudged, CIState: "unknown", Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND",
+		FirstSeenAt: t0, NudgeSHA: "h1", NudgedAt: &nudged, SyncPair: "h1:b1", SyncAttempts: 1, LastSyncAt: &synced,
+		ApprovalID: "A1", MergeSHA: "m1", MergedAt: &merged, ReleaseRunID: "99", ReleaseRunURL: "https://x/run/99",
+		ReleaseTag: "pkg-v1.2.0", LastError: "boom", UpdatedAt: t0.Add(time.Hour)}
+	if err := s.UpsertReleasePR(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetReleasePR(ctx, "o/r", 7); err != nil || !reflect.DeepEqual(got, first) {
+		t.Fatalf("GetReleasePR = %+v, %v; want %+v", got, err, first)
+	}
+
+	// Upsert replaces, including clearing optional timestamps.
+	second := first
+	second.State, second.HeadSHA, second.NudgedAt, second.MergedAt, second.UpdatedAt = ReleasePRHeld, "h2", nil, nil, t0.Add(2*time.Hour)
+	if err := s.UpsertReleasePR(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetReleasePR(ctx, "o/r", 7); err != nil || !reflect.DeepEqual(got, second) {
+		t.Fatalf("GetReleasePR after replace = %+v, %v; want %+v", got, err, second)
+	}
+
+	for _, p := range []ReleasePR{
+		{HubRepoID: "o/r", PRNumber: 3, State: ReleasePRAwaitingCI},
+		{HubRepoID: "o/other", PRNumber: 2, State: ReleasePRHeld},
+	} {
+		p.HeadRef, p.FirstSeenAt, p.UpdatedAt = "release-please--x", t0, t0
+		if err := s.UpsertReleasePR(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := func(f ReleasePRFilter) []string {
+		t.Helper()
+		list, err := s.ListReleasePRs(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, p := range list {
+			out = append(out, fmt.Sprintf("%s#%d", p.HubRepoID, p.PRNumber))
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		f    ReleasePRFilter
+		want []string
+	}{
+		"all":            {ReleasePRFilter{}, []string{"o/other#2", "o/r#3", "o/r#7"}},
+		"repo":           {ReleasePRFilter{HubRepoID: "o/r"}, []string{"o/r#3", "o/r#7"}},
+		"state":          {ReleasePRFilter{States: []string{ReleasePRHeld}}, []string{"o/other#2", "o/r#7"}},
+		"multi state":    {ReleasePRFilter{States: []string{ReleasePRHeld, ReleasePRAwaitingCI}}, []string{"o/other#2", "o/r#3", "o/r#7"}},
+		"repo and state": {ReleasePRFilter{HubRepoID: "o/r", States: []string{ReleasePRHeld}}, []string{"o/r#7"}},
+		"no match":       {ReleasePRFilter{HubRepoID: "o/r", States: []string{ReleasePRReleased}}, nil},
+	} {
+		if got := keys(tc.f); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("ListReleasePRs %s = %v, want %v", name, got, tc.want)
+		}
+	}
+
+	if err := s.DeleteReleasePR(ctx, "o/r", 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteReleasePR(ctx, "o/r", 3); err != nil {
+		t.Fatalf("idempotent delete: %v", err)
+	}
+	if _, err := s.GetReleasePR(ctx, "o/r", 3); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleasePR after delete = %v", err)
+	}
+
+	// Deleting a repo cascades to its release PRs and leaves others alone.
+	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(ReleasePRFilter{}); !reflect.DeepEqual(got, []string{"o/other#2"}) {
+		t.Fatalf("release prs after repo delete = %v", got)
 	}
 }
 

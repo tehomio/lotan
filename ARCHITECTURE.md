@@ -70,7 +70,8 @@ which journals the agent's lifetime and forwards signals.
   token hashes, and supervisor state in SQLite (default) or Postgres.
   Supervisor state covers approvals (`hub_approvals`), an action audit log
   (`hub_action_audit`), per-repository release-train holds
-  (`hub_release_train`, patch-only unless set otherwise), per-pull-request
+  (`hub_release_train`, patch-only unless set otherwise), per-repository
+  Release Please pull-request lifecycle rows (`hub_release_prs`), per-pull-request
   branch-sync outcomes (`hub_pr_sync_state`), reset counters
   (`hub_reset_counters`), Vault token accessors per lease (`hub_vault_leases`),
   and versioned JSON state documents for hosted supervisor flows keyed by flow
