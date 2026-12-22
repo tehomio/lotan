@@ -292,9 +292,9 @@ A lease is a hub-store row (at most one live lease per bead), then the Dolt
 claim, then a `DispatchLease` on the worker's `Connect` stream. A lease the
 worker does not acknowledge within `--lease-ack-timeout` (2 minutes by default)
 goes back to Dolt with a `[hub-lease-ack-timeout]` note, and the worker is told
-to abort it. A refused lease goes back with no note, the
-hub offers that bead to other workers for a minute, and the lease's slot is
-handed back to the worker, never past the free slots it last advertised. An active lease not renewed
+to abort it. A refused lease goes back with no note. Either way the hub offers
+that bead to other workers for a minute, and the lease's slot is handed back to
+the worker, never past the free slots it last advertised. An active lease not renewed
 before `--lease-ttl` runs out is marked `expired`. Its bead goes back to Dolt
 with a `[hub-lease-expired]` handoff note and is leased again with the next
 `fencing_token`. A worker that later renews or reports holding an expired,

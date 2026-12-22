@@ -5,6 +5,7 @@
 package scheduler
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -605,4 +606,70 @@ func TestHubWorkerSpawnsNoPaneForALeaseAbortedDuringItsStart(t *testing.T) {
 	}
 	assertNoLocalTrackerWrites(t, w, counting)
 	w.tick()
+}
+
+// failingWorktreeRunner fails every `git worktree add` with a plain error,
+// which fails the tick after the lease was taken.
+type failingWorktreeRunner struct{ process.RecordingRunner }
+
+func (r *failingWorktreeRunner) Run(argv []string, opts process.Options) (process.CommandResult, error) {
+	if slices.Contains(argv, "worktree") && slices.Contains(argv, "add") {
+		return process.CommandResult{}, errors.New("disk on fire")
+	}
+	return r.RecordingRunner.Run(argv, opts)
+}
+
+// advertised is the capacity the hub client would send now: the worker's
+// capacity when Changed fired since the last call, else nil (nothing sent).
+func advertised(hw *HubWorker) *hubpb.WorkerCapacity {
+	select {
+	case <-hw.Changed():
+		return hw.Capacity()
+	default:
+		return nil
+	}
+}
+
+// TestHubWorkerReadvertisesItsSlotsAfterATickFailedMidStart: a tick that
+// fails after taking a lease advertises no slot for it while it is in flight;
+// the next healthy tick advertises the slots again even though it measured
+// what the last good tick published, so the hub is not left at zero.
+func TestHubWorkerReadvertisesItsSlotsAfterATickFailedMidStart(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t, worldConfig(func(c *config.Config) { c.Guardrails.MaxSpawnsPerTick = 1 }))
+	w.tick()
+	if c := advertised(hw); c.GetFreeSlots() != 1 {
+		t.Fatalf("advertised after the first tick = %v, want 1 free slot", c)
+	}
+
+	w.S.Runner = &failingWorktreeRunner{}
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	if _, err := w.tickErr(nil, nil); err == nil {
+		t.Fatal("the tick with a failing worktree did not fail")
+	}
+	if c := advertised(hw); c == nil || c.GetFreeSlots() != 0 {
+		t.Fatalf("advertised after the failed tick = %v, want 0 free slots", c)
+	}
+	_ = hw.TakeOutbox()
+
+	w.S.Runner = &process.RecordingRunner{}
+	w.tick()
+	if c := advertised(hw); c == nil || c.GetFreeSlots() != 1 {
+		t.Fatalf("advertised after the healthy tick = %v, want 1 free slot again", c)
+	}
+}
+
+// TestHubWorkerReadvertisesAPendingLeaseTheHubAborted: a lease the hub aborts
+// before the tick takes it stops counting against the advertised slots at
+// once.
+func TestHubWorkerReadvertisesAPendingLeaseTheHubAborted(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t, worldConfig(func(c *config.Config) { c.Guardrails.MaxSpawnsPerTick = 1 }))
+	w.tick()
+	_ = advertised(hw)
+	hw.Lease(lease("lease-1", "tevel-h1"))
+
+	hw.Abort(&hubpb.AbortLease{LeaseId: "lease-1", FencingToken: 3, Reason: "ack timeout"})
+
+	if c := advertised(hw); c == nil || c.GetFreeSlots() != 1 {
+		t.Fatalf("advertised after the abort = %v, want 1 free slot", c)
+	}
 }

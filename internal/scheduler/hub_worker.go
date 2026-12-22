@@ -215,7 +215,12 @@ func (h *HubWorker) Abort(a *hubpb.AbortLease) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	waiting := len(h.pending)
 	h.pending = slices.DeleteFunc(h.pending, func(p *hubpb.DispatchLease) bool { return p.GetLeaseId() == a.GetLeaseId() })
+	if len(h.pending) != waiting {
+		// The dropped lease no longer counts against the advertised capacity.
+		signal(h.notify)
+	}
 	l, ok := h.leases[a.GetLeaseId()]
 	if !ok {
 		// Possibly taken from pending by a tick that has not held it yet.
@@ -548,16 +553,17 @@ func (h *HubWorker) reconcile(board model.Board) {
 }
 
 // publish records the capacity the tick measured and how many leases the
-// next tick could start (admit), settling the leases the tick took.
+// next tick could start (admit), settling the leases the tick took. It
+// always signals the hub client, which sends the capacity only when it
+// differs from what it last sent: a capacity read while an earlier tick held
+// leases in flight (one that failed before publishing) must be corrected even
+// when this tick measured what that tick last published.
 func (h *HubWorker) publish(free, admit int, hold string) {
 	h.mu.Lock()
 	admit = max(0, admit)
-	changed := !h.measured || h.free != free || h.admit != admit || h.hold != hold || h.inflight != 0
 	h.free, h.admit, h.hold, h.measured, h.inflight = free, admit, hold, true, 0
 	h.mu.Unlock()
-	if changed {
-		signal(h.notify)
-	}
+	signal(h.notify)
 }
 
 // UseHubWorker puts s in hub-worker mode: the tick takes its work only from
