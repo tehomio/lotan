@@ -128,6 +128,8 @@ enabled = false
 enabled = false
 [flows.deploy]               # opt-in; deploy approval cards + DeployRunner when adapters exist
 enabled = false
+[flows.devops]               # opt-in; DevOps velocity flow; with github_poll = true requires a server forge
+enabled = false
 
 [alerts]                     # optional alerts flow tuning (used when [flows.alerts] enabled = true)
 poll_interval = "10m"        # 60s..24h (XOR poll_interval_seconds)
@@ -138,12 +140,27 @@ noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
 # [alerts.sources.<name>]    # transport = "http" | "mcp" ("command" refused); credential_env XOR credential_file XOR [..oidc]
 # [alerts.webhooks.<name>]   # POST /api/v1/alerts/webhook/<name>; secret_file XOR secret_env (re-read through symlinks)
 
+[devops]                     # optional DevOps flow policy (used when [flows.devops] enabled = true)
+poll_interval = "30m"        # 5m..24h, whole minutes
+github_poll = true           # Layer 1 GitHub Actions polling; false scores ingested reports only
+max_api_calls_per_tick = 100 # 10..500 GitHub calls per repository per tick
+retention_days = 90          # 7..365
+max_open_beads_per_repo = 3  # 1..20 open devops-velocity beads
+cooldown = "24h"             # 1h..168h, whole hours, per regression fingerprint
+drain_mode = "auto"          # auto | ask | bead-only; also max_drain_priority (0..4), parent_epic
+# also: cpd_min_samples (5..50), cpd_window_size (10..200, >= 2x samples),
+#       cpd_max_p_value (0.0001..0.05), cpd_min_relative_delta (0.05..2.0), cpd_min_absolute_ms
+[devops.ingest."owner/repo"] # POST /api/v1/repos/{id}/devops/ingest Bearer secret for this repo only
+secret_file = "/etc/lotan/devops/owner-repo/token"   # XOR secret_env; re-read through symlinks
+# enabled = true
+
 # Optional flow tuning: [unblock], [closeout], [renovate]
 # Optional per-repo overrides (keys lowercased):
 # [repos."owner/repo".guardrails]   never_unattended = [...]
 # [repos."owner/repo".closeout]     enabled, terminal_gate
 # [repos."owner/repo".renovate]     enabled, auto_merge_majors, merge_method, max_fix_attempts, authors, labels
 # [repos."owner/repo".deploy]       enabled, require_approval, adapter
+# [repos."owner/repo".devops]       lifecycle [devops] SLO keys, layered over the repo's committed .agents/lifecycle.toml
 
 [release_train]
 watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
@@ -226,11 +243,31 @@ With the flag set, `serve` mints worker Vault tokens through `[vault]` when a
 policy applies, serves the deploy, alert webhook (`POST /api/v1/alerts/webhook/{source}`)
 and pull-request routes from the config and the repository mirrors, and runs the
 supervisor flow host (any enabled subset of `vault`, `alerts`, `unblock`,
-`closeout`, `renovate`, `deploy`, plus the release-train watcher) beside the
+`closeout`, `renovate`, `deploy`, `devops`, plus the release-train watcher) beside the
 dispatcher and closeout. Missing required backends (such as `closeout` or
-`renovate` without a server forge, `alerts` without an enabled source or webhook,
+`renovate` without a server forge, `devops` with `github_poll = true` and no
+server forge, `alerts` without an enabled source or webhook,
 or `transport = "command"`) are refused at startup with exit `2` before the hub
 store opens.
+
+**DevOps flow.** `[flows.devops]` runs the deterministic DevOps velocity flow
+every `[devops] poll_interval` for each hub repository whose committed
+`[devops]` SLO table is enabled. The server reads that table straight from the
+repository's bare mirror (`origin/<default>:.agents/lifecycle.toml`, at most
+64 KiB, never checked out, nothing executed) and layers any
+`[repos."owner/repo".devops]` override over it. Each tick polls completed
+GitHub Actions runs through the server forge (ETag, rate-limit floor, jobs only
+for newly seen runs within `max_api_calls_per_tick`), reads ingested test
+timings and factory velocity (`hub_leases`, `hub_drains`), and wakes the
+supervisor only for a confirmed regression that clears the open-bead cap and
+the per-fingerprint cooldown. A report posted to the ingest route is stored
+and, with the flow enabled, evaluated for that repository at once.
+
+**Telemetry.** `serve` installs OTLP export with `service.name="lotan-server"`
+and `lotan.component="server"`. It stays silent unless `OTEL_EXPORTER_OTLP_*`
+(or the user OTLP file) configures an exporter, and an exporter failure never
+stops the server. The DevOps flow records the bounded-cardinality
+`lotan.devops.*` metrics through it.
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default).
