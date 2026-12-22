@@ -7,24 +7,32 @@ escalation record in `runtime-state.json` (`RuntimeState.Escalations`), not
 prose in the wake log. The runner seeds one for every flow wake whose severity
 is not `actionable` (`escalate`, plus `approval` wakes, which have no approval
 card), keyed by `EscalationID(dedup_key)`. The supervisor enriches or raises
-records with `lotan supervisor escalation record|update|resolve`
+records with `lotan supervisor escalation record|update|park|unpark|resolve`
 (`supervisorrun.EscalationStore`), which write the store under its flock; the
-Hub sees them on the existing `SupervisorConnect` state push and relays one
-`resolve` command.
+Hub sees them on the existing `SupervisorConnect` state push and relays
+`resolve`, `park`, and `unpark` commands without waking the runner.
 
-- Open records only, oldest first, capped at 32 (oldest `created_at` evicted in
-  `Store.Update`). Resolve or dismiss deletes the record, with no tombstone; it
-  returns only when the flow wakes the LLM for that key again.
-- Seeding leaves an existing record untouched, so the supervisor's diagnosis
-  survives a restart re-wake.
+- Open records only, oldest first, capped at 32 (evicted in `Store.Update`,
+  preferring oldest `parked` records before active `needs_decision` ones).
+  Resolve or dismiss deletes the record, with no tombstone; it returns only when
+  the flow wakes the LLM for that key again.
+- Each record carries an additive `disposition` (`needs_decision` default/empty
+  or `parked`, plus optional `parked_reason`, `resume_condition`, and
+  `parked_at`). `Park` and `Unpark` write the store directly with zero LLM
+  turns; `Record` upserts, `Update`, and `seedEscalation` preserve existing
+  parked state.
+- Seeding leaves an existing record untouched, so the supervisor's diagnosis and
+  parked disposition survive a restart re-wake.
 - A kind a flow re-emits on every tick is *tracked* when its flow lists it in
   `supervisorflows.LevelFlow.LevelKinds`. After a successful run, the runner
-  removes tracked records of that flow whose dedup key is not in
-  `FlowReport.Emitted`; a failed run changes nothing.
+  removes tracked records (including parked ones) of that flow whose dedup key
+  is not in `FlowReport.Emitted`; a failed run changes nothing.
 - The id is hex-safe and the only escalation datum allowed outside the
   untrusted envelope (wake line, bootstrap prompt, operator message). Target,
-  summary and every supervisor-written field stay untrusted; the supervisor
-  reads them with `lotan supervisor escalation list --json`.
+  summary, parked reason, resume condition and every supervisor-written field
+  stay untrusted; `DefaultBootstrapPrompt` lists active and parked IDs
+  separately, and the supervisor reads fields with `lotan supervisor escalation
+  list --json`.
 
 ## Rejected routes
 

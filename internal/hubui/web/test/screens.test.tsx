@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { AppShell } from "../src/components/AppShell";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { Backlog } from "../src/screens/Backlog";
 import { Overview } from "../src/screens/Overview";
@@ -435,6 +436,34 @@ describe("Overview", () => {
     expect(value("Pending input")).toBe("1");
   });
 
+  it("counts open escalations and approvals as waiting on supervisors, never parked escalations", () => {
+    renderOverview(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [
+          supervisor({ host: "control-01", openEscalations: 1, parkedEscalations: 4, pendingApprovals: 2 }),
+          supervisor({ supervisorId: "sup-2", host: "quiet-box", openEscalations: 0, parkedEscalations: 3 }),
+        ],
+      }),
+    );
+
+    const kpis = screen.getByRole("region", { name: "Fleet summary" });
+    const hint = within(kpis).getByText("Live supervisors").closest("div")!.querySelectorAll("dd")[1].textContent;
+    expect(hint).toBe("1 escalation · 2 approvals waiting");
+    const busy = screen.getByRole("link", { name: "control-01" }).closest("article")!;
+    expect(within(busy).getByText("1 needs decision")).toBeTruthy();
+    expect(within(busy).getByText("2 pending")).toBeTruthy();
+    const quiet = screen.getByRole("link", { name: "quiet-box" }).closest("article")!;
+    expect(within(quiet).queryByText(/needs decision|pending/)).toBeNull();
+  });
+
+  it("says nothing is waiting when supervisors only hold parked escalations", () => {
+    renderOverview(hubWith("CLIENT_STATUS_LIVE", { supervisors: [supervisor({ openEscalations: 0, parkedEscalations: 2 })] }));
+
+    const kpis = screen.getByRole("region", { name: "Fleet summary" });
+    expect(within(kpis).getByText("nothing waiting on you")).toBeTruthy();
+    expect(screen.queryByText(/needs decision/)).toBeNull();
+  });
+
   it("renders the Supervisor card with a 3-segment Attach link when its client is live", () => {
     renderOverview(
       hubWith("CLIENT_STATUS_LIVE", {
@@ -605,5 +634,27 @@ describe("Overview shared repositories", () => {
     expect(callsTo(fetchMock, "POST", "/api/v1/repos/org%2Fapp/drains/app-12/allow")).toHaveLength(1);
     expect(callsTo(fetchMock, "GET", "/api/v1/repos/org%2Fapp/drains").length).toBeGreaterThan(1);
     expect(screen.getByText("Allowed:")).toBeTruthy();
+  });
+});
+
+describe("AppShell Supervisors badge", () => {
+  const renderShell = (state: HubState) =>
+    render(
+      <HubContext.Provider value={state}>
+        <AppShell onSignOut={async () => {}}>
+          <p>content</p>
+        </AppShell>
+      </HubContext.Provider>,
+    );
+  const supervisorsLinks = () => screen.getAllByRole("link", { name: /^Supervisors/ });
+
+  it("counts questions, open escalations and approvals as items needing attention, never parked ones", () => {
+    renderShell(
+      hubWith("CLIENT_STATUS_LIVE", {
+        supervisors: [supervisor({ openEscalations: 1, parkedEscalations: 5, pendingApprovals: 2 })],
+      }),
+    );
+    // 1 worker question + 1 open escalation + 2 approvals.
+    for (const link of supervisorsLinks()) expect(link.textContent).toContain("4 items needing attention");
   });
 });

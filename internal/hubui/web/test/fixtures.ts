@@ -52,6 +52,24 @@ export function escalation(over: Partial<SupervisorEscalation> = {}): Supervisor
   };
 }
 
+/** An escalation the operator parked, with a reason and resume condition. */
+export function parkedEscalation(over: Partial<SupervisorEscalation> = {}): SupervisorEscalation {
+  return escalation({
+    id: "esc-parked000001",
+    dedupKey: "unblock|scope-fork|tehomio/tevel|r9",
+    kind: "scope-fork",
+    target: "r9",
+    runId: "r9",
+    summary: "Scope fork on the billing epic",
+    diagnosis: "Two designs are viable; the choice waits on product.",
+    disposition: "parked",
+    parkedReason: "Waiting on the product review",
+    resumeCondition: "after the Q3 roadmap is published",
+    parkedAt: "2026-01-02T00:00:00Z",
+    ...over,
+  });
+}
+
 /** A repo state whose fleet lists run r1 as exhausted. */
 export function exhaustedState(runId = "r1"): RepoState {
   const st = repoState();

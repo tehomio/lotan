@@ -135,6 +135,12 @@ function KpiStrip() {
   const t = fleetTotals(clients, states);
   const liveSups = supervisors.filter((s) => isSupervisorLive(s)).length;
   const supApprovals = supervisors.reduce((n, s) => n + (s.pendingApprovals ?? 0), 0);
+  // Parked escalations are deferred on purpose: only open (needs_decision) ones count.
+  const supEscalations = supervisors.reduce((n, s) => n + (s.openEscalations ?? 0), 0);
+  const supWaiting = [
+    supEscalations > 0 && `${supEscalations} ${supEscalations === 1 ? "escalation" : "escalations"}`,
+    supApprovals > 0 && `${supApprovals} ${supApprovals === 1 ? "approval" : "approvals"}`,
+  ].filter(Boolean);
   const pending = t.questions + t.approvals;
   return (
     <section aria-label="Fleet summary">
@@ -179,7 +185,7 @@ function KpiStrip() {
             <span className="text-base font-medium text-muted">/{supervisors.length}</span>
           </>
         }
-        hint={supApprovals > 0 ? `${supApprovals} ${supApprovals === 1 ? "approval" : "approvals"} pending` : "no approvals pending"}
+        hint={supWaiting.length > 0 ? `${supWaiting.join(" · ")} waiting` : "nothing waiting on you"}
       />
     </dl>
     </section>
@@ -197,6 +203,7 @@ function SupervisorCard({
   const attachClient = supervisor.terminalClientId ? clientsById.get(supervisor.terminalClientId) : undefined;
   const canAttach = Boolean(supervisor.terminalClientId && supervisor.terminalId && isLive(attachClient));
   const approvals = supervisor.pendingApprovals ?? 0;
+  const escalations = supervisor.openEscalations ?? 0;
   return (
     <article className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-line bg-panel p-4">
       <header className="flex items-start justify-between gap-2">
@@ -209,6 +216,7 @@ function SupervisorCard({
             {supervisor.host || supervisor.supervisorId}
           </Link>
           <LivePill live={live} />
+          {escalations > 0 && <Pill tone="warn">{escalations} needs decision</Pill>}
           {approvals > 0 && <Pill tone="warn">{approvals} pending</Pill>}
         </div>
         {canAttach && (

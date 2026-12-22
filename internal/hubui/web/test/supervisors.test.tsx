@@ -4,7 +4,7 @@ import { retryPolicy } from "../src/api";
 import { HubContext, initialHubState, type HubState } from "../src/hub";
 import { MarkdownMessage } from "../src/components/MarkdownMessage";
 import { SupervisorScreen, Supervisors, type SupervisorTab } from "../src/screens/Supervisors";
-import { client, drain, escalation, exhaustedState, repoState, supervisor } from "./fixtures";
+import { client, drain, escalation, exhaustedState, parkedEscalation, repoState, supervisor } from "./fixtures";
 import type { SupervisorEvent, SupervisorRuntimeState } from "../src/types";
 
 class FakeEventSource {
@@ -948,7 +948,160 @@ describe("Needs decision", () => {
   });
 });
 
+describe("Parked escalations", () => {
+  const stubFetch = () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+  const section = (name: RegExp) => screen.getByRole("heading", { name }).closest("section")!;
+  const parkedCard = () => within(section(/^Parked/)).getByRole("article", { name: "Scope fork on the billing epic" });
+
+  it("keeps parked escalations out of the h1 pill and Needs decision, in a quiet Parked panel below the hot panels", () => {
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [escalation(), parkedEscalation()] }));
+
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("1 needs decision");
+    const needs = section(/^Needs decision/);
+    expect(screen.getByRole("heading", { name: /^Needs decision/ }).textContent).toContain("1");
+    expect(within(needs).getByText("Run r1 exhausted its retries")).toBeTruthy();
+    expect(within(needs).queryByText("Scope fork on the billing epic")).toBeNull();
+
+    const heading = screen.getByRole("heading", { name: /^Parked/ });
+    expect(heading.textContent).toContain("1");
+    const questions = screen.getByRole("heading", { name: /^Active questions/ });
+    expect(questions.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const card = parkedCard();
+    expect(within(card).getByText("parked")).toBeTruthy();
+    expect(within(card).getByText("Two designs are viable; the choice waits on product.")).toBeTruthy();
+    expect(within(card).getByText("Waiting on the product review")).toBeTruthy();
+    expect(within(card).getByText("after the Q3 roadmap is published")).toBeTruthy();
+    expect(card.querySelector("time")?.getAttribute("dateTime")).toBe("2026-01-02T00:00:00Z");
+  });
+
+  it("shows the empty Needs decision text and no h1 pill when only parked escalations remain", () => {
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [parkedEscalation()] }));
+
+    expect(within(section(/^Needs decision/)).getByText("Nothing is waiting on your decision.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Needs decision/ }).textContent).toContain("0");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("needs decision");
+    expect(parkedCard()).toBeTruthy();
+  });
+
+  it("omits the Parked panel when nothing is parked", () => {
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [escalation()] }));
+    expect(screen.queryByRole("heading", { name: /^Parked/ })).toBeNull();
+  });
+
+  it("parks from a dialog, posting the trimmed reason and resume condition", async () => {
+    const fetchMock = stubFetch();
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    fireEvent.click(within(section(/^Needs decision/)).getByRole("button", { name: "Park" }));
+    const dialog = screen.getByRole("dialog", { name: "Park escalation" });
+    expect(within(dialog).getByText("Run r1 exhausted its retries")).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: " waiting on the fixture owner " } });
+    fireEvent.change(within(dialog).getByLabelText(/^Resume condition/), { target: { value: "after the fixture lands" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Park" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-0123456789ab/park");
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      reason: "waiting on the fixture owner",
+      resumeCondition: "after the fixture lands",
+    });
+  });
+
+  it("parks with an empty body when both fields are left blank, and sends nothing on Cancel", async () => {
+    const fetchMock = stubFetch();
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [escalation()] }));
+    const park = () => within(section(/^Needs decision/)).getByRole("button", { name: "Park" });
+
+    fireEvent.click(park());
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fireEvent.click(park());
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Park" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({});
+  });
+
+  it("refuses an over-long reason before sending", () => {
+    const fetchMock = stubFetch();
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [escalation()] }));
+
+    fireEvent.click(within(section(/^Needs decision/)).getByRole("button", { name: "Park" }));
+    const dialog = screen.getByRole("dialog");
+    const reason = within(dialog).getByLabelText(/^Reason/);
+    fireEvent.change(reason, { target: { value: "x".repeat(513) } });
+    expect(reason.getAttribute("aria-invalid")).toBe("true");
+    expect(within(dialog).getByText("Too long: at most 512 bytes.")).toBeTruthy();
+    expect((within(dialog).getByRole("button", { name: "Park" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("unparks and dismisses a parked escalation through their routes", async () => {
+    const fetchMock = stubFetch();
+    const { push } = renderScreen();
+    push("snapshot", runtime({ escalations: [parkedEscalation()] }));
+
+    fireEvent.click(within(parkedCard()).getByRole("button", { name: "Unpark" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-parked000001/unpark");
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[0][1]?.body).toBeUndefined();
+
+    fireEvent.click(within(parkedCard()).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/supervisors/sup-1/escalations/esc-parked000001/resolve");
+  });
+
+  it("disables Park, Unpark and Dismiss while the runtime is offline", () => {
+    const { push } = renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: false })] }));
+    push("snapshot", runtime({ escalations: [escalation(), parkedEscalation()] }));
+
+    const park = within(section(/^Needs decision/)).getByRole("button", { name: "Park" }) as HTMLButtonElement;
+    expect(park.disabled).toBe(true);
+    for (const name of ["Unpark", "Dismiss"]) {
+      expect((within(parkedCard()).getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+});
+
 describe("Supervisors", () => {
+  it("shows a quiet parked count without flagging the supervisor as needing a decision", () => {
+    render(
+      <HubContext.Provider
+        value={hubWith({
+          supervisors: [
+            supervisor({ supervisorId: "a", host: "a-host", managedRuntime: true, openEscalations: 0, parkedEscalations: 3 }),
+            supervisor({ supervisorId: "b", host: "b-host", managedRuntime: true, openEscalations: 1, parkedEscalations: 0 }),
+          ],
+        })}
+      >
+        <Supervisors />
+      </HubContext.Provider>,
+    );
+
+    const quiet = screen.getByRole("article", { name: "a-host" });
+    expect(within(quiet).getByText("3 parked")).toBeTruthy();
+    expect(within(quiet).queryByText("needs decision")).toBeNull();
+    expect(within(quiet).getByText("0 escalations")).toBeTruthy();
+    const busy = screen.getByRole("article", { name: "b-host" });
+    expect(within(busy).getByText("needs decision")).toBeTruthy();
+    expect(within(busy).queryByText(/parked/)).toBeNull();
+  });
+
   it("shows the open escalation count next to approvals, and nothing when the hub omits it", () => {
     render(
       <HubContext.Provider

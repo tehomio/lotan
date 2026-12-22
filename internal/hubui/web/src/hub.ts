@@ -296,3 +296,17 @@ export function exhaustedRunTarget(
   const attention = s.states[clientId]?.board?.fleet?.attention ?? [];
   return attention.some((r) => r.run === runId && r.kind === "exhausted") ? { clientId, runId } : null;
 }
+
+/** Whether the operator parked an escalation out of the active queue; empty disposition is needs_decision. */
+export const isEscalationParked = (e: Pick<SupervisorEscalation, "disposition">) => e.disposition === "parked";
+
+/**
+ * Everything on the supervisors waiting on the operator right now: pending
+ * worker questions, open (needs_decision) escalations and pending approvals.
+ * Parked escalations are deliberately deferred, so they never count.
+ */
+export function supervisorAttentionCount(s: Pick<HubState, "clients" | "states" | "supervisors">): number {
+  let n = activeQuestions(s).length;
+  for (const sup of s.supervisors) n += (sup.openEscalations ?? 0) + (sup.pendingApprovals ?? 0);
+  return n;
+}

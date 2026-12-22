@@ -25,7 +25,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { activeQuestions, isLive, repoLabel, useHub } from "../hub";
+import { isLive, repoLabel, supervisorAttentionCount, useHub } from "../hub";
 import { Link, pathOf, usePath } from "../router";
 import { useTheme, type ThemeMode } from "../theme";
 import { Button, cx, Kbd, modKey, useAction } from "../ui";
@@ -326,7 +326,7 @@ function SidebarContent({
 }: SidebarProps) {
   const path = usePath();
   const hubState = useHub();
-  const pending = activeQuestions(hubState).length;
+  const pending = supervisorAttentionCount(hubState);
   const mod = modKey();
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -402,7 +402,7 @@ function SidebarContent({
             active={path.startsWith("/supervisors")}
             collapsed={collapsed}
             badge={pending}
-            badgeLabel={pending === 1 ? "pending question" : "pending questions"}
+            badgeLabel={pending === 1 ? "item needing attention" : "items needing attention"}
           />
           <NavItem to="/terminals" label="Terminals" icon={SquareTerminal} active={path.startsWith("/terminals")} collapsed={collapsed} />
           <NavItem to="/tokens" label="Tokens" icon={KeyRound} active={path === "/tokens"} collapsed={collapsed} />

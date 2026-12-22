@@ -133,6 +133,8 @@ message SupervisorInfo {
   int32 in_flight_subagents = 15;
   // Open escalations awaiting an operator decision.
   int32 open_escalations = 16;
+  // Parked escalations deferred by the operator.
+  int32 parked_escalations = 17;
 }
 
 // SupervisorList is every registered supervisor.
