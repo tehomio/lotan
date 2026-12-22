@@ -26,12 +26,12 @@ import (
 )
 
 const (
-	tiersSubcommand   = "tiers"
-	tiersVerbResolve  = "resolve"
-	tiersResolveV1    = "lotan.tiers.resolve/v1"
-	tiersTargetPi     = "pi"
-	tiersTargetAgy    = "agy"
-	exitTiersResolved = 1 // a well-formed request the ladder could not satisfy
+	tiersSubcommand     = "tiers"
+	tiersVerbResolve    = "resolve"
+	tiersResolveV1      = "lotan.tiers.resolve/v1"
+	tiersTargetPi       = "pi"
+	tiersTargetAgy      = "agy"
+	exitTiersUnresolved = 1 // a well-formed request the ladder could not satisfy
 )
 
 // tiersPersonaRe is the persona name grammar the ladder itself enforces.
@@ -126,7 +126,7 @@ func runTiersSubcommand(argv []string, opts options, stdout, stderr io.Writer) i
 
 func tiersFailure(stderr io.Writer, err error) int {
 	scrubbedPrintf(stderr, "%s: %v\n", config.Program, err)
-	return exitTiersResolved
+	return exitTiersUnresolved
 }
 
 // loadTierLadder loads the layered ladder, validates the Antigravity companion

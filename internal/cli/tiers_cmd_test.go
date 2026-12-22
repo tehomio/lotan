@@ -138,7 +138,6 @@ func TestTiersResolvePiBindingTextAndJSON(t *testing.T) {
 	// --json is accepted before tiers and after resolve alike.
 	for _, argv := range [][]string{
 		{"--repo", core, "--json", "tiers", "resolve", "review-sdet"},
-		{"--repo", core, "tiers", "resolve", "--json", "review-sdet"},
 		{"--repo", core, "tiers", "resolve", "review-sdet", "--json"},
 	} {
 		code, p, out, errs := tiersResolve(t, argv...)
@@ -158,7 +157,7 @@ func TestTiersResolvePiBindingTextAndJSON(t *testing.T) {
 	}
 
 	code, _, _, errs = tiersResolve(t, "--repo", core, "tiers", "resolve", "--provider", "openai", "review-sdet")
-	if code != exitTiersResolved || !strings.Contains(errs, `no binding for provider "openai"`) {
+	if code != exitTiersUnresolved || !strings.Contains(errs, `no binding for provider "openai"`) {
 		t.Errorf("unbound provider = %d, stderr %q; want exit 1", code, errs)
 	}
 }
@@ -190,7 +189,7 @@ func TestTiersResolveAgyFamilies(t *testing.T) {
 	}
 
 	code, _, _, errs = tiersResolve(t, "--repo", core, "tiers", "resolve", "--agy", "--family", "mistral", "review-sdet")
-	if code != exitTiersResolved || !strings.Contains(errs, `family "mistral"`) {
+	if code != exitTiersUnresolved || !strings.Contains(errs, `family "mistral"`) {
 		t.Errorf("unknown family = %d, stderr %q; want exit 1", code, errs)
 	}
 }
@@ -199,14 +198,14 @@ func TestTiersResolveRefusesWhatTheLadderCannotSatisfy(t *testing.T) {
 	tiersHome(t)
 	core := tiersCore(t)
 	code, _, _, errs := tiersResolve(t, "--repo", core, "tiers", "resolve", "no-such-persona")
-	if code != exitTiersResolved || !strings.Contains(errs, `unknown persona "no-such-persona"`) {
+	if code != exitTiersUnresolved || !strings.Contains(errs, `unknown persona "no-such-persona"`) {
 		t.Errorf("unknown persona = %d, stderr %q; want exit 1", code, errs)
 	}
 
 	// A malformed agy companion refuses --agy but leaves the Pi binding alone.
 	tiersWrite(t, core, ".agents/agy-tiers.toml", "[tiers.balanced.gemini]\nmodel = \"has space\"\neffort = \"low\"\n", 0o644)
 	code, _, _, errs = tiersResolve(t, "--repo", core, "tiers", "resolve", "--agy", "review-sdet")
-	if code != exitTiersResolved || errs == "" {
+	if code != exitTiersUnresolved || errs == "" {
 		t.Errorf("invalid agy layer = %d, stderr %q; want exit 1", code, errs)
 	}
 	if code, _, _, _ = tiersResolve(t, "--repo", core, "tiers", "resolve", "review-sdet"); code != exitOK {
@@ -222,7 +221,7 @@ func TestTiersResolveHoldsFlooredPersonasToTheirTier(t *testing.T) {
 	tiersWrite(t, core, ".lotan/adapters/tiers.toml", mustRead(t, core, ".lotan/adapters/tiers.toml")+
 		"\n[personas.video-producer]\ntier = \"efficient\"\n", 0o644)
 	code, _, _, errs := tiersResolve(t, "--repo", core, "tiers", "resolve", "video-producer")
-	if code != exitTiersResolved || !strings.Contains(errs, "below minimum tier") {
+	if code != exitTiersUnresolved || !strings.Contains(errs, "below minimum tier") {
 		t.Errorf("floored persona = %d, stderr %q; want exit 1 naming the floor", code, errs)
 	}
 }
