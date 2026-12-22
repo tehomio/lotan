@@ -28,6 +28,10 @@ type fakeRotateVault struct {
 	leases    []string
 	destroyed []string
 	secretIDs int
+	// kvRaw, when set, is served verbatim for every KV GET.
+	kvRaw string
+	// lastWrite is the data of the last KV write.
+	lastWrite map[string]any
 }
 
 type fakeKVSecret struct {
@@ -64,7 +68,9 @@ func (v *fakeRotateVault) serve(w http.ResponseWriter, r *http.Request) {
 			Cas int64 `json:"cas"`
 		} `json:"options"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
+	_ = dec.Decode(&body)
 	p := r.URL.Path
 	switch {
 	case p == "/v1/sys/leases/revoke":
@@ -89,6 +95,10 @@ func (v *fakeRotateVault) serveKV(w http.ResponseWriter, r *http.Request, key st
 	mount, path, _ := strings.Cut(key, "/data/")
 	s := v.kv[mount+"/"+path]
 	if r.Method == http.MethodGet {
+		if v.kvRaw != "" {
+			_, _ = w.Write([]byte(v.kvRaw))
+			return
+		}
 		if s == nil {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -97,6 +107,7 @@ func (v *fakeRotateVault) serveKV(w http.ResponseWriter, r *http.Request, key st
 		return
 	}
 	v.casSeen = append(v.casSeen, cas)
+	v.lastWrite = data
 	var current int64
 	if s != nil {
 		current = s.version

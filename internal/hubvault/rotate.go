@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -60,6 +61,9 @@ func ValidateVaultPath(p string) error {
 	}
 	if strings.Contains(p, "..") {
 		return errors.New("hubvault: vault path must not contain '..'")
+	}
+	if slices.Contains(strings.Split(p, "/"), ".") {
+		return errors.New("hubvault: vault path must not contain a '.' segment")
 	}
 	for _, r := range p {
 		switch {
@@ -272,18 +276,22 @@ func (c *Client) readKVv2(ctx context.Context, url string) (int64, map[string]an
 			} `json:"metadata"`
 		} `json:"data"`
 	}
-	_ = json.Unmarshal(bytes.TrimSpace(body), &resp)
 	data := map[string]any{}
-	var version int64
-	if resp.Data != nil {
-		version = resp.Data.Metadata.Version
-		for k, v := range resp.Data.Data {
-			data[k] = v
-		}
-	} else if status == http.StatusOK {
+	if status == http.StatusNotFound {
+		return 0, data, nil
+	}
+	// UseNumber keeps integer siblings exact across the read-modify-write.
+	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(body)))
+	dec.UseNumber()
+	if err := dec.Decode(&resp); err != nil || resp.Data == nil || resp.Data.Data == nil || resp.Data.Metadata.Version <= 0 {
+		// Fail closed without echoing the body: writing back a partial read
+		// (a KV v1 mount, a truncated reply) would drop the sibling keys.
 		return 0, nil, errors.New("hubvault: vault kv-read: malformed response")
 	}
-	return version, data, nil
+	for k, v := range resp.Data.Data {
+		data[k] = v
+	}
+	return resp.Data.Metadata.Version, data, nil
 }
 
 func generateSecret(n int, encoding string) (string, error) {

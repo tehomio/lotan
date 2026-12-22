@@ -106,12 +106,12 @@ type Backend string
 // The rotation backends.
 const (
 	// BackendKVv2 replaces one key of a Vault KV v2 secret.
-	BackendKVv2 Backend = "vault-kv-v2"
+	BackendKVv2 Backend = "vault_kv_v2"
 	// BackendAppRole generates a new AppRole secret id.
-	BackendAppRole Backend = "vault-approle"
+	BackendAppRole Backend = "vault_approle"
 	// BackendLease revokes the Vault lease named by Request.LeaseID (a leaked
 	// dynamic credential).
-	BackendLease Backend = "vault-lease"
+	BackendLease Backend = "vault_lease_revoke"
 	// BackendAdapter has the adapter's command do the rotation itself.
 	BackendAdapter Backend = "adapter"
 )
@@ -119,13 +119,15 @@ const (
 // Status is the recorded outcome of an Execute.
 type Status string
 
-// The statuses a Result carries.
+// The statuses a Result carries: a subset of the hub_security_rotations.status
+// enum (the caller records "running" itself while an Execute is in flight). A
+// failed verification is StatusFailed with Result.VerifyPassed false.
 const (
 	StatusSucceeded       Status = "succeeded"
 	StatusFailed          Status = "failed"
-	StatusVerifyFailed    Status = "verify_failed"
 	StatusCooldownBlocked Status = "cooldown_blocked"
-	StatusApprovalNeeded  Status = "approval_required"
+	StatusApprovalNeeded  Status = "pending_approval"
+	StatusRejected        Status = "rejected"
 )
 
 // RotationAdapterConfig is one [security.rotation.adapters.<name>] table of
@@ -137,7 +139,7 @@ type RotationAdapterConfig struct {
 	// rotated secret (an ESO sync, ...) after Vault changed.
 	Command []string
 	// VerifyCommand, when set, is an argv of the same shape run after the
-	// rotation; a non-zero exit fails the rotation (StatusVerifyFailed).
+	// rotation; a non-zero exit fails the rotation (StatusFailed with Result.VerifyPassed false).
 	VerifyCommand []string
 	// Timeout bounds each command; zero is DefaultTimeout.
 	Timeout time.Duration
@@ -150,7 +152,8 @@ type RotationAdapterConfig struct {
 
 // Validate refuses an adapter that cannot be run safely: an empty or relative
 // or shell-wrapped argv (for Command and VerifyCommand), an empty argument, a
-// negative timeout or an invalid env name.
+// negative timeout, a vault_policy with whitespace or control characters, or
+// an invalid env name.
 func (c RotationAdapterConfig) Validate() error {
 	if err := validateArgv("command", c.Command); err != nil {
 		return err
@@ -162,6 +165,9 @@ func (c RotationAdapterConfig) Validate() error {
 	}
 	if c.Timeout < 0 {
 		return errors.New("timeout is negative")
+	}
+	if strings.ContainsFunc(c.VaultPolicy, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return errors.New("vault_policy has whitespace or control characters")
 	}
 	for name := range c.Env {
 		if name == "" || strings.ContainsAny(name, "=\x00") {
@@ -257,7 +263,7 @@ func (c RotationRuleConfig) Validate() error {
 			return errors.New("role is not a single valid path segment")
 		}
 		if c.Adapter == "" {
-			return errors.New("a vault-approle rule needs an adapter with a verify_command")
+			return errors.New("a vault_approle rule needs an adapter with a verify_command")
 		}
 	case BackendLease:
 	case BackendAdapter:
@@ -327,6 +333,9 @@ type Result struct {
 	// Rotated reports that the credential changed in Vault or at the adapter
 	// (a later step may still have failed).
 	Rotated bool
+	// VerifyPassed is the verify_command's outcome; nil when none ran (no
+	// verify_command, or the rotation failed before it).
+	VerifyPassed *bool
 	// NewAccessor is the generated AppRole secret-id accessor and KVVersion the
 	// written KV v2 version; neither is secret.
 	NewAccessor string
@@ -488,6 +497,9 @@ func (e *Executor) execute(ctx context.Context, req Request) (Result, error) {
 	}
 	if !rule.AutoRotate && req.Approval != ApprovalApproved {
 		res.Status = StatusApprovalNeeded
+		if req.Approval == ApprovalRejected {
+			res.Status = StatusRejected
+		}
 		return res, fmt.Errorf("%w (rule %s is not auto_rotate; approval is %q)", ErrApprovalRequired, req.Rule, req.Approval)
 	}
 	vaultNative := rule.Backend != BackendAdapter
@@ -538,7 +550,7 @@ func (e *Executor) execute(ctx context.Context, req Request) (Result, error) {
 		return res, &FailedError{Rule: req.Rule, Stage: "rotate", Result: res, err: err}
 	}
 	if ad != nil {
-		stage, err := rn.commands(rule, ad, &res)
+		stage, err := rn.commands(ctx, rule, ad, &res)
 		if err != nil {
 			return res, err
 		}
@@ -628,8 +640,8 @@ func (r *run) addSecret(s string) {
 // commands runs the adapter's command and then its verify_command. It returns
 // the failed stage ("command", "verify") or "" and a non-nil error only when
 // the runner itself failed.
-func (r *run) commands(rule RotationRuleConfig, ad *RotationAdapterConfig, res *Result) (string, error) {
-	out, err := r.runArgv(ad.Command)
+func (r *run) commands(ctx context.Context, rule RotationRuleConfig, ad *RotationAdapterConfig, res *Result) (string, error) {
+	out, err := r.runArgv(ad.Command, r.timeout)
 	if err != nil {
 		res.Status = StatusFailed
 		return "", &FailedError{Rule: r.req.Rule, Stage: "command", Result: *res, err: err}
@@ -646,19 +658,37 @@ func (r *run) commands(rule RotationRuleConfig, ad *RotationAdapterConfig, res *
 	if len(ad.VerifyCommand) == 0 {
 		return "", nil
 	}
-	vout, err := r.runArgv(ad.VerifyCommand)
+	if err := ctx.Err(); err != nil {
+		res.Status = StatusFailed
+		return "", &FailedError{Rule: r.req.Rule, Stage: "verify", Result: *res, err: err}
+	}
+	vout, err := r.runArgv(ad.VerifyCommand, r.remaining(ctx))
 	if err != nil {
-		res.Status = StatusVerifyFailed
+		res.Status, res.VerifyPassed = StatusFailed, boolPtr(false)
 		return "", &FailedError{Rule: r.req.Rule, Stage: "verify", Result: *res, err: err}
 	}
 	res.VerifyExitCode, res.VerifyStdout, res.VerifyStderr = vout.code, vout.stdout, vout.stderr
 	res.Truncated = res.Truncated || vout.truncated
 	res.TimedOut = res.TimedOut || vout.timedOut
+	res.VerifyPassed = boolPtr(vout.ok())
 	if !vout.ok() {
-		res.Status = StatusVerifyFailed
+		res.Status = StatusFailed
 		return "verify", nil
 	}
 	return "", nil
+}
+
+func boolPtr(b bool) *bool { return &b }
+
+// remaining is the run's timeout, cut to what is left of ctx's deadline.
+func (r *run) remaining(ctx context.Context) time.Duration {
+	timeout := r.timeout
+	if dl, ok := ctx.Deadline(); ok {
+		if left := time.Until(dl); left < timeout {
+			timeout = max(left, time.Millisecond)
+		}
+	}
+	return timeout
 }
 
 type output struct {
@@ -669,12 +699,12 @@ type output struct {
 
 func (o output) ok() bool { return o.code == 0 && !o.timedOut }
 
-func (r *run) runArgv(argv []string) (output, error) {
+func (r *run) runArgv(argv []string, timeout time.Duration) (output, error) {
 	runner := r.e.Runner
 	if runner == nil {
 		runner = process.Default
 	}
-	cr, err := runner.Run(append([]string(nil), argv...), process.Options{Env: r.env, Timeout: r.timeout, NoCheck: true})
+	cr, err := runner.Run(append([]string(nil), argv...), process.Options{Env: r.env, Timeout: timeout, NoCheck: true})
 	if err != nil {
 		return output{}, r.scrub(err)
 	}

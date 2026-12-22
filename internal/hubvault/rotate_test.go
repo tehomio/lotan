@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -21,6 +22,8 @@ func TestValidateVaultPathRefusesAmbiguousPaths(t *testing.T) {
 		"leading slash":    "/kv/app",
 		"trailing slash":   "kv/app/",
 		"dot dot":          "kv/../sys",
+		"dot segment":      "kv/./sys",
+		"leading dot seg":  "./kv",
 		"percent":          "kv/%2e%2e/sys",
 		"space":            "kv/my app",
 		"tab":              "kv/app\t",
@@ -106,7 +109,7 @@ func TestRotateKVv2SecretReplacesOneKeyAndKeepsSiblingsUnderCAS(t *testing.T) {
 		t.Fatalf("result = %+v (decode err %v), want 24 hex bytes at version 5", got, err)
 	}
 	s := v.kv["kv/app/db"]
-	if s.data["password"] != got.Value || s.data["user"] != "svc" || s.data["port"] != float64(5432) {
+	if s.data["password"] != got.Value || s.data["user"] != "svc" || fmt.Sprint(s.data["port"]) != "5432" {
 		t.Fatalf("stored data = %v, want only password replaced", s.data)
 	}
 	if len(v.casSeen) != 1 || v.casSeen[0] != 4 {
@@ -174,6 +177,42 @@ func TestRotateKVv2SecretRefusesBadInputAndNeverEchoesTheSecret(t *testing.T) {
 	v.override["/v1/kv/data/a"] = http.StatusInternalServerError
 	if _, err := c.RotateKVv2Secret(context.Background(), KVv2Rotation{Mount: "kv", Path: "a", Key: "k"}); err == nil || strings.Contains(err.Error(), "boom") || !strings.Contains(err.Error(), "HTTP 500") {
 		t.Fatalf("err = %v, want a bare HTTP 500", err)
+	}
+}
+
+func TestRotateKVv2SecretFailsClosedOnMalformedRead(t *testing.T) {
+	for name, raw := range map[string]string{
+		"kv v1 shape":  `{"data":{"password":"old","other":"keep"}}`,
+		"not json":     `<html>`,
+		"null data":    `{"data":null}`,
+		"no inner":     `{"data":{"metadata":{"version":3}}}`,
+		"zero version": `{"data":{"data":{"a":"b"},"metadata":{"version":0}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newFakeRotateVault(t)
+			v.kvRaw = raw
+			c := newRotateClient(t, v)
+			_, err := c.RotateKVv2Secret(context.Background(), KVv2Rotation{Mount: "kv", Path: "a", Key: "password"})
+			if err == nil || strings.Contains(err.Error(), "keep") {
+				t.Fatalf("err = %v, want a malformed-response error with no body", err)
+			}
+			if len(v.casSeen) != 0 {
+				t.Fatalf("a write was issued after a malformed read: %v", v.casSeen)
+			}
+		})
+	}
+}
+
+func TestRotateKVv2SecretPreservesIntegerSiblings(t *testing.T) {
+	v := newFakeRotateVault(t)
+	v.kv["kv/a"] = &fakeKVSecret{version: 2, data: map[string]any{"password": "old"}}
+	v.kvRaw = `{"data":{"data":{"password":"old","big":9007199254740993},"metadata":{"version":2}}}`
+	c := newRotateClient(t, v)
+	if _, err := c.RotateKVv2Secret(context.Background(), KVv2Rotation{Mount: "kv", Path: "a", Key: "password"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.lastWrite["big"]; fmt.Sprint(got) != "9007199254740993" {
+		t.Fatalf("sibling = %v, want 9007199254740993 preserved", got)
 	}
 }
 

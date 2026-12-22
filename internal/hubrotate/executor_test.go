@@ -53,7 +53,7 @@ func TestExecuteRefusesBeforeRunningAnything(t *testing.T) {
 		{"explicit cooldown", kvRule(func(r *RotationRuleConfig) { r.Cooldown = 6 * time.Hour }), Request{Rule: "r", LastRun: t0.Add(-2 * time.Hour)}, ErrRotationCooldown, StatusCooldownBlocked},
 		{"no approval", kvRule(func(r *RotationRuleConfig) { r.AutoRotate = false }), Request{Rule: "r"}, ErrApprovalRequired, StatusApprovalNeeded},
 		{"pending approval", kvRule(func(r *RotationRuleConfig) { r.AutoRotate = false }), Request{Rule: "r", Approval: ApprovalPending}, ErrApprovalRequired, StatusApprovalNeeded},
-		{"rejected approval", kvRule(func(r *RotationRuleConfig) { r.AutoRotate = false }), Request{Rule: "r", Approval: ApprovalRejected}, ErrApprovalRequired, StatusApprovalNeeded},
+		{"rejected approval", kvRule(func(r *RotationRuleConfig) { r.AutoRotate = false }), Request{Rule: "r", Approval: ApprovalRejected}, ErrApprovalRequired, StatusRejected},
 		{"force never satisfies approval", kvRule(func(r *RotationRuleConfig) { r.AutoRotate = false }), Request{Rule: "r", Force: true, LastRun: t0.Add(-time.Minute)}, ErrApprovalRequired, StatusApprovalNeeded},
 		{"unknown rule", kvRule(), Request{Rule: "other"}, ErrUnknownRule, ""},
 		{"control characters in context", kvRule(), Request{Rule: "r", FindingID: "f\nLD_PRELOAD=x"}, ErrInvalidRequest, ""},
@@ -159,8 +159,8 @@ func TestAppRoleOldAccessorIsDestroyedOnlyAfterVerificationPasses(t *testing.T) 
 	vault = &FakeVault{SecretID: "new-secret-id-0123456789"}
 	res, err = newExecutor(rule, fail, vault).Execute(context.Background(), req)
 	var failed *FailedError
-	if !errors.As(err, &failed) || failed.Stage != "verify" || res.Status != StatusVerifyFailed || res.VerifyExitCode != 4 || !res.Rotated {
-		t.Fatalf("Execute = %+v, %v; want a verify_failed *FailedError", res, err)
+	if !errors.As(err, &failed) || failed.Stage != "verify" || res.Status != StatusFailed || res.VerifyPassed == nil || *res.VerifyPassed || res.VerifyExitCode != 4 || !res.Rotated {
+		t.Fatalf("Execute = %+v, %v; want a failed verify *FailedError", res, err)
 	}
 	if got := vault.Calls(); !slices.Equal(got, []string{"rotate-approle:approle/ci"}) {
 		t.Fatalf("vault calls = %v, want the old accessor kept after a failed verification", got)
