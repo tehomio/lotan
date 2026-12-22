@@ -892,11 +892,14 @@ action disabled.
     ceiling, closed/total progress, workable, blocked and needs-human beads,
     and the closeout of each finished epic. On a live standalone client an Add
     drain form admits another bead or epic. A worker-mode client keeps no
-    drain list of its own: the tab shows its hub repository's shared drains
+    drain list of its own (and omits local journal drains from its pushed
+    `board.drains` snapshot): the tab shows its hub repository's shared drains
     (`GET /api/v1/repos/{hubRepoId}/drains`, re-fetched on `drains` and
     `leases` events and on a reconnect, with Retry on a failed load) with
-    their progress, closeout stage, Add drain, Remove and `no-auto` Allow, and
-    the tab badge counts the active ones. Then `Closed (24h)`.
+    active drains shown by default and any done/closed drains collapsed behind
+    a `Completed (n)` toggle, their progress, closeout stage, Add drain, Remove
+    and `no-auto` Allow, and the tab badge counts the active ones. Then
+    `Closed (24h)`.
   - *Backlog*: top-level epics on open and when the search box is cleared
     (`epics_only=1`); a non-empty query searches all unfinished beads. A table
     on wide screens and stacked rows on phones; a live standalone client gets a
