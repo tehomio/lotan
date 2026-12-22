@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-unblock"
-description: "Handle structured lotan.supervisor.wake/v1 exceptions from the hub's unblock flow (exhausted runs, blocked workers, wedged branches) on behalf of lotan-supervisor, via lotan supervisor bead update, branch reset and escalation records. Not for direct model invocation; load only when lotan supervisor unblock --json reports active true."
+description: "Judge structured lotan.supervisor.wake/v1 exceptions from the hub's unblock flow (exhausted runs, blocked workers, wedged branches) for lotan-supervisor by verifying with a read-only subagent, then unblocking, filing a fix bead or escalating. Not for direct model invocation; load only when lotan supervisor unblock --json reports active true."
 disable-model-invocation: true
 ---
 

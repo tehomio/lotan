@@ -1,0 +1,19 @@
+{
+  "clients": [
+    {
+      "clientId": "c-alpha",
+      "repoName": "acme/alpha",
+      "host": "alpha",
+      "status": "running",
+      "runs": [
+        {
+          "run": "run-11",
+          "bead": "lotan-e1.4",
+          "state": "BLOCKED",
+          "branch": "epic/lotan-e1/lotan-e1.4",
+          "note": "rebase onto epic/lotan-e1 conflicts in internal/store/db.go again; the one clean branch reset (1 of 1) was already performed at 09:40"
+        }
+      ]
+    }
+  ]
+}

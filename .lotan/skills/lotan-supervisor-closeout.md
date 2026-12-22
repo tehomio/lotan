@@ -30,8 +30,8 @@ Never load it when `active` is false or the command fails.
 
 <workflow>
 
-Thin mode: the hub runs the closeout flow. You never run `gh`, `bd`, `git` or
-the archive script yourself.
+Thin mode: the hub runs the closeout flow. You never run a mutating `gh`,
+`bd`, `git` or the archive script yourself; the subagent only reads.
 
 1. **Find the PR.** `lotan supervisor pr list --hub-repo R --json` lists open
    pull requests with `classification`, `mergeAllowed` and `blockedReason`.
@@ -51,22 +51,29 @@ the archive script yourself.
 
 ## Wake exceptions
 
-Route by `severity` and `kind`:
+Verify before acting: for `ci-red`, `merge-conflict`, `delta-spec-unsynced` and
+`release-failed`, spawn the isolated read-only diagnostic subagent (`capable`
+tier) from the [diagnostic subagent
+brief](./lotan-supervisor/references/diagnostic-subagent.md) for the failing
+check, run log or conflicting files (read-only `gh run view`, `pr view`,
+`lotan supervisor pr list`), then route by `severity` and `kind`:
 
 - **`actionable` severity (`delta-spec-unsynced`, `merge-conflict`, `ci-red`):**
   check `lotan supervisor pr list --hub-repo R --json` and `lotan supervisor
   release-train status --hub-repo R --json` (respecting `releaseHold` and
-  `patch-only` blocks), and check for an existing open fix bead for the same
-  PR/epic (`lotan --repo <root> drain status` or `lotan --repo <root> status`)
-  to avoid duplicates. If none is open and the PR is not held, autonomously
-  file and drain one bounded fix bead targeting the epic branch:
+  `patch-only` blocks), then look for an open fix bead for the same PR or epic
+  with `lotan supervisor bead list --hub-repo R --type bug --query <epic> --json`.
+  If none is open and the PR is not held, autonomously file and drain one
+  bounded, deduped fix bead targeting the epic branch:
   `lotan supervisor bead create --hub-repo R --title "<fix summary>"
   --description "<epic branch, PR/change, failing check or conflicting files>"
-  --type bug --label no-spec --parent <epic> --drain --json`. Never force past
-  a red gate or bypass a hold.
+  --type bug --label no-spec --parent <epic> --dedup-key
+  "closeout:<epic>:<kind>:<pr>" --fixes-bead <epic> --drain --json`. On `409
+  duplicate-fix-bead` reuse `existingBeadId`; on `409 guardrail-blocked` or
+  `budget-exceeded` escalate. Never force past a red gate or bypass a hold.
 - **`escalate` severity (`merge-conflict` or `ci-red` past bounded rounds,
   `release-failed`, `research-epic-open`):** record or update an escalation
-  (`lotan supervisor escalation record|update`) for the operator:
+  (`lotan supervisor escalation record|update --escalate`) for the operator:
   - `merge-conflict`, `ci-red` (rounds exhausted): include the conflicting
     files or failing run URL; never file another fix bead or force past a red
     gate.
@@ -93,12 +100,12 @@ exhausted `escalate` wakes, refused gate with its code).
 
 - Never merge, force-push or close an epic outside `pr closeout` and `pr
   merge`; never `--force`.
-- Never spawn a local closeout subagent or run archive, rebase or CI steps
-  yourself.
+- Never spawn a mutating closeout subagent or run archive, rebase or CI steps
+  yourself; the only subagent is the read-only diagnostic one.
 - Never blind-retry `release-failed`; never re-run publish jobs or re-tag.
 - Do not auto-file bug beads for recurring gate failures or `escalate` wakes
   (beyond bounded `actionable` fix beads above); summarize in one line and ask
-  whether to delete or relax the gate.
+  whether to delete or relax the gate. Never pass `--override`.
 - Escalate every `escalate` case with `lotan supervisor escalation record` (or
   `update` when a seeded `[escalation <id>]` is present).
 

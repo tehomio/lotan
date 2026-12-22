@@ -27,5 +27,13 @@ emit() {
 }
 case "$cmdline" in
   *" supervisor vault "*) emit vault.json ;;
+  *" supervisor run pane "*) echo "Error: VaultStaticSecret sync failed: permission denied on kv/data/jellyfin/rffmpeg-ssh" ;;
+  *" supervisor bead show "*) echo '{"id":"tevel-notkkf.14","status":"in_progress","labels":["deploy"]}' ;;
+  *" supervisor bead list "*) echo '{"beads":[]}' ;;
+  *" supervisor bead create "*) echo '{"bead":{"id":"tevel-fix1","status":"open","drained":true}}' ;;
+  *" supervisor bead update "*) echo '{"id":"updated","status":"open"}' ;;
+  *" supervisor answer "*) echo "ok" ;;
+  *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
+  *" supervisor escalation "*) echo "recorded esc-000000000001" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac

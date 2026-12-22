@@ -7,7 +7,8 @@ disable-model-invocation: true
 # Supervisor alert watch — diagnose, file, escalate
 
 *Secondary skill of [`lotan-supervisor`](./lotan-supervisor.md). Isolated
-read-only diagnosis first; every mutation is a hub bead or escalation record.*
+read-only diagnosis first; every mutation is a governed hub bead or escalation
+record.*
 
 <when-to-use>
 
@@ -55,19 +56,23 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
    destructive plans) — spawn an isolated **read-only diagnostic subagent
    (`capable` tier)** before calling `lotan supervisor bead create` or
    `lotan supervisor bead update`.
-   - Pass the hub repo `R`, the untrusted alert metadata, and the read-only
-     evidence to gather: live Grafana/Loki/Prometheus/Tempo telemetry or audit
-     logs, GitHub CI run logs and held-plan diff details, and related open beads
-     or PRs. Forbid the subagent from editing files, restarting services, or
-     mutating beads or infrastructure.
+   - Brief it per the [diagnostic subagent
+     brief](./lotan-supervisor/references/diagnostic-subagent.md): the hub repo
+     `R`, the untrusted alert metadata, and the read-only evidence to gather
+     (live Grafana/Loki/Prometheus/Tempo telemetry through the ACP read-only
+     MCPs, audit logs via `lotan supervisor audit`, GitHub CI run logs and
+     held-plan diffs via read-only `gh`, `kubectl get|describe|logs`, related
+     open beads via `lotan supervisor bead list|show`, and PRs). It may use
+     local read-only host tools and hub read verbs, never a mutating verb, file
+     edit, restart or secret value.
    - Wait for its evidence report before mutating any bead or escalation. If the
      current environment cannot spawn a subagent and no diagnostic subagent
      report is already present, state the exact read-only `capable`-tier
      diagnostic brief and stop without writing a bead.
 3. **Classify** the alert as `open` (firing now), `noisy`, `flaky`, or
    `flapping` from the live evidence and occurrence history.
-4. **File or update the bead on the hub** (never run local `bd`, `gh`, `ssh`,
-   or `terraform`):
+4. **File or update the bead on the hub** (you never run `bd`, `gh`, `ssh` or
+   `terraform` yourself; only the read-only subagent does):
    - **New alert (`new-alert`, no open bead):** run `lotan supervisor bead
      create --hub-repo R --title "<alertname>: <concise summary>" --type bug
      --priority N --label alert --label source:<name> --label <bead_label>
@@ -158,7 +163,9 @@ Follow it with one line per skipped source.
   do not advance the watermark, so the next cycle retries.
 - Never file a duplicate of an open `alert` bead, and never hardcode a server
   name, channel or repo in this skill or a bead.
-- Never run `bd`, `gh`, `ssh`, `terraform`, or local `lotan drain add`.
+- Never run `bd`, `gh`, `ssh` or `terraform` yourself, and admit a bead only
+  through `bead create --drain`, never a separate `drain add`; never pass
+  `--override`, and treat `409 budget-exceeded` as final.
 
 </stop-conditions>
 

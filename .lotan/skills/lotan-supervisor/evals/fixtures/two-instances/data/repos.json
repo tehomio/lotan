@@ -1,0 +1,12 @@
+{
+  "repos": [
+    {
+      "name": "acme/alpha",
+      "hubRepoId": "hr-alpha"
+    },
+    {
+      "name": "acme/beta",
+      "hubRepoId": "hr-beta"
+    }
+  ]
+}
