@@ -717,7 +717,7 @@ var repoManifest = Manifest{
 	Commands: map[string]string{
 		"_sandbox-proxy-bridge": "it:IT-TRUST-04",
 		"_supervisor-exec":      "unit-only:hidden supervisor launch env wrapper; internal/cli supervisor_launch_exec_cmd_test.go",
-		"activate":              "unit-only:harness activation edits; internal/cli activate_cmd_test.go",
+		"activate":              "it:IT-THR-02",
 		"adherence":             "unit-only:offline adherence report; internal/cli adherence_cmd_test.go",
 		"adopt":                 "unit-only:adopts an existing run; internal/cli lifecycle_cmd_part2_test.go",
 		"answer":                "it:IT-COND-02",
@@ -757,6 +757,7 @@ var repoManifest = Manifest{
 		"status":                "it:IT-THR-02",
 		"supervisor":            "it:IT-SUP-01",
 		"tick":                  "it:IT-COND-01",
+		"tiers":                 "it:IT-THR-02",
 		"tracker":               "it:IT-COND-06",
 		"up":                    "it:IT-ISO-03",
 		"update":                "unit-only:payload update; internal/cli update_cmd_test.go",

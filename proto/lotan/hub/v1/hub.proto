@@ -788,6 +788,12 @@ message DrainView {
   string set_at = 19;
   // The epic's closeout in flight (PR, then release); unset when none.
   DrainCloseout closeout = 20;
+  // Unfinished scope beads in the epic's post-merge set.
+  repeated string post_merge = 21;
+  // Whether the epic drain is wedged with no workable or in-progress work.
+  bool wedged = 22;
+  // Deterministic one-line summary of what holds a wedged drain.
+  string wedged_reason = 23;
 }
 
 // DrainCloseout mirrors drainstatus.Closeout, the closeout of one drain's epic.

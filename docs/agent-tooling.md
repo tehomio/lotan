@@ -14,8 +14,25 @@ and generated adapters.
 - `.beads/formulas/{shachar-,mol-shachar-}*.formula.toml` — core workflow DAG
   formulas.
 - `.agents/agents/*.md`, `.agents/skills/shachar-*/SKILL.md`,
-  `.lotan/agy-agents/*.md` — generated harness adapters kept in sync via
-  `mise run go:adapters:render` and verified by `mise run go:adapters:check`.
+  `.agents/agy-agents/*.md` (with `.agents/agents.json`) — generated harness
+  adapters kept in sync via `mise run go:adapters:render` and verified by
+  `mise run go:adapters:check`. The agy agents moved from the retired
+  gitignored `.lotan/agy-agents/`; `init`/`update` retire the old generated
+  files.
+- User scope (`lotan init --user`): inlined persona agents at
+  `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` (agy) and
+  `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` (Pi), for worktrees and
+  stealth checkouts without `.lotan/`. `lotan activate --user` merges the
+  ladder's `subagents.{agentOverrides,agentOverridesByProvider,reviewerBindings}`
+  into `$PI_CODING_AGENT_DIR/settings.json` and nothing else.
+- `lotan tiers resolve [--agy] [--family F | --provider P] [--user] [--json]
+  <persona>` — offline, read-only binding lookup over the layered ladder (the
+  reader `launch.mjs` calls); `--agy` reads `agy-tiers.toml` (core, `~/.lotan`,
+  the checkout's `.agents/agy-tiers.toml`, the repo home layer) and honors the
+  checkout's `.agents/overlay/`. In a linked worktree without `.lotan/` the
+  core comes from the primary checkout; under `LOTAN_STEALTH=1` or
+  `[repo] mode = "stealth"` no checkout `.agents/*` is read. Exit 1 when the
+  ladder cannot satisfy the request.
 
 ## 15-Persona SDLC Roster
 

@@ -118,24 +118,28 @@ func LoadLayered(opts LoadOptions) (*Ladder, error) {
 	}
 	assets, err := overlay.LoadLayered(overlay.Layers(opts.GlobalDir, opts.RepoRoot, opts.RepoHomeDir), overlay.CoreIndex{})
 	var rootErr *os.PathError
+	var l *Ladder
 	if opts.RepoRoot != "" && errors.As(err, &rootErr) && rootErr.Path == filepath.Clean(opts.RepoRoot) && errors.Is(err, fs.ErrNotExist) {
-		return parseLayers(adapter, layers, overlay.Overlay{})
+		l, err = parseLayers(adapter, layers, overlay.Overlay{})
+	} else if err == nil {
+		l, err = parseLayers(adapter, layers, assets)
 	}
 	if err != nil {
 		return nil, err
 	}
-	l, err := parseLayers(adapter, layers, assets)
-	if err != nil {
-		return nil, err
-	}
-	if opts.RepoRoot == "" {
+	if opts.CoreRoot == "" {
 		return l, nil
 	}
-	absRoot, err := filepath.Abs(opts.CoreRoot)
-	if err != nil {
+	state := &agyState{globalDir: opts.GlobalDir, repoHomeDir: opts.RepoHomeDir}
+	if state.coreRoot, err = filepath.Abs(opts.CoreRoot); err != nil {
 		return nil, fmt.Errorf("tiers: resolve root: %w", err)
 	}
-	l.agy = &agyState{root: absRoot}
+	if opts.RepoRoot != "" {
+		if state.repoRoot, err = filepath.Abs(opts.RepoRoot); err != nil {
+			return nil, fmt.Errorf("tiers: resolve root: %w", err)
+		}
+	}
+	l.agy = state
 	return l, nil
 }
 
