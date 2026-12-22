@@ -111,6 +111,8 @@ func TestServerUnblockSourceSurfacesParkedDrainedBeads(t *testing.T) {
 			Dependencies: []beads.Dependency{{IssueID: "tevel-rel", DependsOnID: "tevel-open", Type: beads.BlockingDependency}},
 		},
 		{ID: "tevel-open"},
+		// A real tracker still shows a closed bead; drain measurement reads it.
+		{ID: "tevel-dep", Status: beads.StatusClosed},
 		// Open but held by a label: parked all the same. Its notes name an
 		// open PR (#99), a fork's PR (not this repo) and more than five refs.
 		{
@@ -176,6 +178,8 @@ func TestServerUnblockSourceSurfacesLiveBlockedRuns(t *testing.T) {
 				{ID: "tevel-wip", DependencyType: beads.BlockingDependency, Status: beads.StatusInProgress},
 			},
 		},
+		beads.Record{ID: "tevel-done", Status: beads.StatusClosed},
+		beads.Record{ID: "tevel-wip", Status: beads.StatusInProgress},
 	)
 	workerID, sess := g.reg.RegisterDispatched(&hubpb.RegisterRequest{
 		MachineId: "m1", Host: "h1", RepoKey: "rk1", StateDir: "/tmp/s1", RepoName: "tehomio/tevel",
