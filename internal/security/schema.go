@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -172,6 +173,16 @@ func invalid(format string, args ...any) error {
 // checkText validates one free-form string: bounded, UTF-8, no control
 // characters (tab excluded). The name is a field name, never a value.
 func checkText(name, v string, limit int) error {
+	return checkBounded(name, v, limit, false)
+}
+
+// checkMultiline is checkText for fields that may span lines: '\n' is
+// allowed (ScrubText preserves it); every other control character is not.
+func checkMultiline(name, v string, limit int) error {
+	return checkBounded(name, v, limit, true)
+}
+
+func checkBounded(name, v string, limit int, multiline bool) error {
 	if len(v) > limit {
 		return invalid("%s exceeds %d bytes", name, limit)
 	}
@@ -179,6 +190,9 @@ func checkText(name, v string, limit int) error {
 		return invalid("%s is not valid UTF-8", name)
 	}
 	for _, r := range v {
+		if r == '\n' && multiline {
+			continue
+		}
 		if r < 0x20 && r != '\t' || r == 0x7f || r >= 0x80 && r < 0xa0 {
 			return invalid("%s contains control characters", name)
 		}
@@ -190,6 +204,9 @@ func checkText(name, v string, limit int) error {
 func ValidateSource(source string) error {
 	if !sourceRE.MatchString(source) {
 		return invalid("source name")
+	}
+	if AssertNoRawSecret(source) != nil {
+		return fmt.Errorf("%w in source", ErrRawSecret)
 	}
 	return nil
 }
@@ -255,9 +272,21 @@ func (f Finding) Validate() error {
 		if err := checkText("detail key", k, 64); err != nil {
 			return err
 		}
-		if err := checkText("detail value", v, MaxFieldBytes); err != nil {
+		if err := checkMultiline("detail value", v, MaxFieldBytes); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// checkRepo validates an envelope-level repo: bounded, control-free and free
+// of credential signatures.
+func checkRepo(repo string) error {
+	if err := checkText("repo", repo, MaxFieldBytes); err != nil {
+		return err
+	}
+	if AssertNoRawSecret(repo) != nil {
+		return fmt.Errorf("%w in repo", ErrRawSecret)
 	}
 	return nil
 }
@@ -271,6 +300,9 @@ func (b Batch) Validate() error {
 		if err := ValidateSource(b.Source); err != nil {
 			return err
 		}
+	}
+	if err := checkRepo(b.Repo); err != nil {
+		return err
 	}
 	if len(b.Findings) > MaxFindingsPerBatch {
 		return ErrTooManyFindings
@@ -309,7 +341,8 @@ func strictDecode(data []byte, v any) error {
 	if err := dec.Decode(v); err != nil {
 		return invalid("malformed JSON document")
 	}
-	if dec.More() {
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return invalid("trailing data after JSON document")
 	}
 	return nil
@@ -340,6 +373,14 @@ func DecodeBatch(data []byte) (Batch, error) {
 	b, err := decodeBatchRaw(data)
 	if err != nil {
 		return Batch{}, err
+	}
+	if err := checkRepo(b.Repo); err != nil {
+		return Batch{}, err
+	}
+	if b.Source != "" {
+		if err := ValidateSource(b.Source); err != nil {
+			return Batch{}, err
+		}
 	}
 	for i := range b.Findings {
 		f := &b.Findings[i]
@@ -438,15 +479,18 @@ func (r Rotation) Validate() error {
 			return err
 		}
 	}
-	return checkText("error_message", r.ErrorMessage, MaxFieldBytes)
+	return checkMultiline("error_message", r.ErrorMessage, MaxFieldBytes)
 }
 
 // ScrubRotation returns r with its free-text fields scrubbed.
 func ScrubRotation(r Rotation) Rotation {
+	l := func(v string) string { return ScrubLine(v, MaxFieldBytes) }
 	r.Schema = SchemaRotation
+	r.RotationID, r.Repo, r.RuleName = l(r.RotationID), l(r.Repo), l(r.RuleName)
+	r.FindingID, r.ApprovalID = l(r.FindingID), l(r.ApprovalID)
+	r.TargetRef, r.Actor = l(r.TargetRef), l(r.Actor)
+	r.StartedAt, r.CompletedAt = l(r.StartedAt), l(r.CompletedAt)
 	r.ErrorMessage = ScrubText(r.ErrorMessage, MaxFieldBytes)
-	r.TargetRef = ScrubText(r.TargetRef, MaxFieldBytes)
-	r.Actor = ScrubText(r.Actor, MaxFieldBytes)
 	return r
 }
 
@@ -470,6 +514,9 @@ func (c CLIReport) Validate() error {
 	if !oneOf(c.Command, "status", "list", "show", "record", "audit", "rotate") {
 		return invalid("command")
 	}
+	if err := checkText("repo", c.Repo, MaxFieldBytes); err != nil {
+		return err
+	}
 	if len(c.Findings) > MaxFindingsPerBatch {
 		return ErrTooManyFindings
 	}
@@ -483,7 +530,7 @@ func (c CLIReport) Validate() error {
 			return err
 		}
 	}
-	return checkText("message", c.Message, MaxFieldBytes)
+	return checkMultiline("message", c.Message, MaxFieldBytes)
 }
 
 // SupervisorReport is the lotan.supervisor.security/v1 projection printed by

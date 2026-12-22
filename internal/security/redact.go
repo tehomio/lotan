@@ -31,9 +31,35 @@ func scrubOnce(s string) string {
 }
 
 // ScrubText returns s with terminal control sequences and every recognised
-// credential removed, truncated to at most limit bytes on a rune boundary.
-// It is synchronous and applies redaction until a fixed point.
+// credential removed, truncated to at most limit bytes on a rune boundary
+// (limit <= 0 means unbounded). Newlines are preserved; use ScrubLine for
+// single-line fields. The result always satisfies AssertNoRawSecret and the
+// limit: truncation never leaves half of a redaction placeholder behind, and
+// a string that cannot be made clean within the limit collapses to "".
 func ScrubText(s string, limit int) string {
+	for range 4 {
+		s = scrubFixedPoint(s)
+		if limit > 0 && len(s) > limit {
+			s = trimPartialPlaceholder(truncate(s, limit))
+		}
+		if (limit <= 0 || len(s) <= limit) && cleanText(s) {
+			return s
+		}
+	}
+	return ""
+}
+
+// ScrubLine is ScrubText for single-line fields: CR and LF collapse to
+// spaces first so the result never contains a line break.
+func ScrubLine(s string, limit int) string {
+	return ScrubText(collapseLines(s), limit)
+}
+
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+
+func collapseLines(s string) string { return lineBreaks.Replace(s) }
+
+func scrubFixedPoint(s string) string {
 	for range 4 {
 		next := scrubOnce(s)
 		if next == s {
@@ -41,7 +67,24 @@ func ScrubText(s string, limit int) string {
 		}
 		s = next
 	}
-	return truncate(s, limit)
+	return s
+}
+
+// cleanText reports whether s is stable under scrubbing and carries no
+// credential signature.
+func cleanText(s string) bool {
+	return AssertNoRawSecret(s) == nil && term.ScrubTerminalText(s) == s
+}
+
+// trimPartialPlaceholder drops a trailing proper prefix of the redaction
+// placeholder, which truncation may have cut in half ("token=[REDAC").
+func trimPartialPlaceholder(s string) string {
+	for n := len(redact.Placeholder) - 1; n > 0; n-- {
+		if strings.HasSuffix(s, redact.Placeholder[:n]) {
+			return s[:len(s)-n]
+		}
+	}
+	return s
 }
 
 func truncate(s string, limit int) string {
@@ -60,11 +103,12 @@ func truncate(s string, limit int) string {
 // dropped entirely for secret leaks, where only coordinates (file, line,
 // commit, rule, secret type) may persist. The input is not modified.
 func ScrubFinding(f Finding) Finding {
-	s := func(v string, limit int) string { return ScrubText(v, limit) }
+	s := func(v string, limit int) string { return ScrubLine(v, limit) }
 	out := f
 	out.Schema = SchemaFinding
 	out.Title = s(f.Title, MaxTitleBytes)
 	out.Repo = s(f.Repo, MaxFieldBytes)
+	out.Source = s(f.Source, 64)
 	out.ExternalID = s(f.ExternalID, MaxFieldBytes)
 	out.AdvisoryID = s(f.AdvisoryID, MaxFieldBytes)
 	out.PackageName = s(f.PackageName, MaxFieldBytes)
@@ -88,7 +132,7 @@ func ScrubFinding(f Finding) Finding {
 			if len(out.Detail) == MaxDetailEntries {
 				break
 			}
-			out.Detail[s(k, 64)] = s(v, MaxFieldBytes)
+			out.Detail[s(k, 64)] = ScrubText(v, MaxFieldBytes)
 		}
 	}
 	return out
@@ -99,8 +143,10 @@ func ScrubFinding(f Finding) Finding {
 // error never quotes the text. Stores call it on every persisted string and
 // JSON document as the fail-closed backstop behind ScrubFinding.
 func AssertNoRawSecret(text string) error {
-	if redact.Secrets(text) != text || extraSecretRE.MatchString(text) {
-		return ErrRawSecret
+	for _, t := range [...]string{text, term.ScrubTerminalText(text)} {
+		if redact.Secrets(t) != t || extraSecretRE.MatchString(t) {
+			return ErrRawSecret
+		}
 	}
 	return nil
 }
@@ -119,7 +165,7 @@ func AssertFindingClean(f Finding) error {
 		{"advisory_id", f.AdvisoryID}, {"package_name", f.PackageName},
 		{"ecosystem", f.Ecosystem}, {"installed_version", f.InstalledVersion},
 		{"fixed_version", f.FixedVersion}, {"file_path", f.FilePath},
-		{"rule_id", f.RuleID}, {"secret_type", f.SecretType},
+		{"rule_id", f.RuleID}, {"secret_type", f.SecretType}, {"source", f.Source},
 	}
 	for _, a := range f.Aliases {
 		fields = append(fields, [2]string{"aliases", a})
@@ -137,12 +183,16 @@ func AssertFindingClean(f Finding) error {
 
 // AssertRotationClean is AssertFindingClean for rotation records.
 func AssertRotationClean(r Rotation) error {
-	for name, v := range map[string]string{
-		"rule_name": r.RuleName, "target_ref": r.TargetRef, "actor": r.Actor,
-		"error_message": r.ErrorMessage, "repo": r.Repo,
+	for _, p := range [][2]string{
+		{"rotation_id", r.RotationID}, {"repo", r.Repo}, {"rule_name", r.RuleName},
+		{"trigger_kind", r.TriggerKind}, {"finding_id", r.FindingID},
+		{"approval_id", r.ApprovalID}, {"backend", r.Backend},
+		{"target_ref", r.TargetRef}, {"status", r.Status}, {"actor", r.Actor},
+		{"error_message", r.ErrorMessage}, {"started_at", r.StartedAt},
+		{"completed_at", r.CompletedAt},
 	} {
-		if AssertNoRawSecret(v) != nil {
-			return fmt.Errorf("%w in %s", ErrRawSecret, name)
+		if AssertNoRawSecret(p[1]) != nil {
+			return fmt.Errorf("%w in %s", ErrRawSecret, p[0])
 		}
 	}
 	return nil

@@ -399,3 +399,119 @@ func containsStr(vs []string, s string) bool {
 	}
 	return false
 }
+
+func TestMultilineTextParsesAndValidates(t *testing.T) {
+	in := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"scanner"}},"results":[
+	  {"ruleId":"js/xss","message":{"text":"line one\nline two"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.js"},"region":{"startLine":1,"snippet":{"text":"a();\nb();\r\nc();"}}}}]}]}]}`
+	got, err := Parse(SourceSARIF, []byte(in), ParseOptions{Repo: "o/r", CommitSHA: "abc1234"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("multiline SARIF rejected: %v", err)
+	}
+	if strings.ContainsAny(got[0].Title, "\r\n") || !strings.Contains(got[0].Detail["snippet"], "\n") {
+		t.Fatalf("title/snippet = %q / %q", got[0].Title, got[0].Detail["snippet"])
+	}
+	f := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityLow, Title: "a\nb\r\nc"})
+	if f.Title != "a b c" || f.Validate() != nil {
+		t.Fatalf("title = %q", f.Title)
+	}
+	r := ScrubRotation(Rotation{RotationID: "r", RuleName: "k", TriggerKind: RotationTriggerManual, Backend: RotationBackendAdapter, Status: RotationFailed, ErrorMessage: "x\ny"})
+	if err := r.Validate(); err != nil {
+		t.Fatalf("multiline error_message rejected: %v", err)
+	}
+}
+
+func TestScrubTextTruncationNeverBreaksPlaceholder(t *testing.T) {
+	for n := 1; n < 40; n++ {
+		in := "token=" + fakeGHToken + " tail"
+		got := ScrubText(in, n)
+		if len(got) > n {
+			t.Fatalf("limit %d: len %d", n, len(got))
+		}
+		if err := AssertNoRawSecret(got); err != nil {
+			t.Fatalf("limit %d: %q fails AssertNoRawSecret", n, got)
+		}
+	}
+	f := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityLow, Title: "token=" + fakeGHToken, Detail: map[string]string{"k": strings.Repeat("x", MaxFieldBytes-6) + "token=" + fakeGHToken}})
+	if _, err := finalize(f); err != nil {
+		t.Fatalf("freshly scrubbed finding rejected: %v", err)
+	}
+}
+
+func TestSourceRepoAndRotationIDsFailClosed(t *testing.T) {
+	lowerToken := strings.ToLower(fakeGHToken)
+	f := Finding{Kind: KindSAST, Severity: SeverityLow, Title: "t", Source: lowerToken}
+	if _, err := finalize(f); err == nil {
+		t.Fatal("secret-shaped source accepted")
+	}
+	if err := AssertFindingClean(Finding{Title: "t", Source: lowerToken}); !errors.Is(err, ErrRawSecret) {
+		t.Fatalf("source not checked: %v", err)
+	}
+	for _, repo := range []string{fakeGHToken, "o/r\n"} {
+		raw := `{"schema":"` + SchemaFinding + `","repo":"` + strings.ReplaceAll(repo, "\n", `\n`) + `","findings":[]}`
+		if _, err := DecodeBatch([]byte(raw)); err == nil {
+			t.Fatalf("batch repo %.8q accepted", repo)
+		}
+		if err := (Batch{Schema: SchemaFinding, Repo: repo}).Validate(); err == nil {
+			t.Fatalf("Batch.Validate repo %.8q accepted", repo)
+		}
+	}
+	for _, r := range []Rotation{
+		{RotationID: fakeGHToken}, {FindingID: fakeGHToken}, {ApprovalID: fakeGHToken},
+		{StartedAt: fakeGHToken}, {CompletedAt: fakeGHToken},
+	} {
+		if err := AssertRotationClean(r); !errors.Is(err, ErrRawSecret) {
+			t.Fatalf("rotation %+v not blocked", r)
+		}
+	}
+	if err := AssertNoRawSecret("ghp\x00_" + strings.Repeat("Ab1", 12)); !errors.Is(err, ErrRawSecret) {
+		t.Fatal("control-spliced token not blocked")
+	}
+}
+
+func TestStrictDecodeRejectsTrailingData(t *testing.T) {
+	for _, tail := range []string{` {}`, ` x`, `]`, ` 1`} {
+		raw := `{"schema":"` + SchemaFinding + `","findings":[]}` + tail
+		if _, err := DecodeBatch([]byte(raw)); err == nil {
+			t.Fatalf("trailing %q accepted", tail)
+		}
+	}
+}
+
+func TestTriageOnlyDependencyBotsAndPinnedHeads(t *testing.T) {
+	human := greenPR(4, "Update module example.com/lib to v1.4.3")
+	human.Author = "mallory"
+	if d := Triage(cveFinding(SeverityHigh), []PullRequest{human}, Policy{}, Context{}); d.Action != ActionFileBead {
+		t.Fatalf("non-bot PR correlated: %+v", d)
+	}
+	for _, a := range []string{"dependabot[bot]", "app/renovate"} {
+		pr := greenPR(4, "Update module example.com/lib to v1.4.3")
+		pr.Author = a
+		if d := Triage(cveFinding(SeverityHigh), []PullRequest{pr}, Policy{}, Context{}); d.Action != ActionFastTrack {
+			t.Fatalf("%s: %+v", a, d)
+		}
+	}
+	unpinned := greenPR(4, "Update module example.com/lib to v1.4.3")
+	unpinned.HeadSHA = "  "
+	if d := Triage(cveFinding(SeverityHigh), []PullRequest{unpinned}, Policy{}, Context{}); d.Action != ActionAwaitPR {
+		t.Fatalf("blank head SHA not held: %+v", d)
+	}
+}
+
+func TestReachesFixedPrereleaseAndPseudoVersions(t *testing.T) {
+	cases := []struct {
+		to, fixed string
+		want      bool
+	}{
+		{"v1.4.2-rc.1", "v1.4.2", false},
+		{"v1.4.2", "v1.4.2-rc.1", true},
+		{"v1.4.3-rc.1", "v1.4.2", true},
+		{"v0.0.0-20240101120000-abcdef123456", "v0.0.0", false},
+		{"v0.0.0-20240101120000-abcdef123456", "v0.0.0-20230101120000-123456abcdef", false},
+		{"v1.4.2", "v1.4.2", true},
+	}
+	for _, c := range cases {
+		if got := reachesFixed(c.to, c.fixed); got != c.want {
+			t.Errorf("reachesFixed(%q,%q) = %v, want %v", c.to, c.fixed, got, c.want)
+		}
+	}
+}

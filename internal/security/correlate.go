@@ -235,8 +235,8 @@ func Triage(f Finding, prs []PullRequest, p Policy, c Context) Decision {
 				MergeMethod: p.MergeMethod, Gate: gate, Reason: why,
 				AdvisoryID: f.AdvisoryID, Severity: string(f.Severity),
 				PackageName: f.PackageName, FixedVersion: f.FixedVersion,
-				Fingerprint: fp, Title: ScrubText(best.Title, MaxFieldBytes),
-				URL: ScrubText(best.URL, MaxFieldBytes),
+				Fingerprint: fp, Title: ScrubLine(best.Title, MaxFieldBytes),
+				URL: ScrubLine(best.URL, MaxFieldBytes),
 			}
 		}
 		return d
@@ -269,6 +269,9 @@ func prRank(pr PullRequest) int {
 	switch {
 	case pr.Draft, pr.Conflicting, pr.CI == CIFailure:
 		return rankBroken
+	case strings.TrimSpace(pr.HeadSHA) == "":
+		// Never emit an unpinned fast-track or approval card.
+		return rankPending
 	case pr.CI == CISuccess && pr.Mergeable:
 		if g, _ := cveGate(pr); g == "" {
 			return rankFast
@@ -283,7 +286,7 @@ func cveGate(pr PullRequest) (gate, reason string) {
 	case pr.Major:
 		return GateMajor, "major version bump"
 	case len(pr.GuardrailHits) > 0:
-		return GateGuardrail, "touches never_unattended: " + ScrubText(strings.Join(pr.GuardrailHits, ", "), 256)
+		return GateGuardrail, "touches never_unattended: " + ScrubLine(strings.Join(pr.GuardrailHits, ", "), 256)
 	case !pr.ReleaseTrainAllowed:
 		return GateReleaseTrain, "release train holds merges"
 	}
@@ -308,8 +311,8 @@ func cveBead(f Finding, fp string, c Context) *BeadSpec {
 		fmt.Fprintf(&desc, "Summary: %s\n", t)
 	}
 	b := &BeadSpec{
-		Title:       ScrubText(title, MaxTitleBytes),
-		Description: desc.String(),
+		Title:       ScrubLine(title, MaxTitleBytes),
+		Description: ScrubText(desc.String(), 4*MaxFieldBytes),
 		Labels:      []string{CVEBeadLabel, FingerprintLabel(fp)},
 		Type:        "bug",
 		Priority:    1,
@@ -334,8 +337,11 @@ var (
 
 // MatchesPR reports whether pr fixes f: any advisory id of f (its own or an
 // alias) appears in the PR's title, body or branch, or a bump of f's package
-// reaches f's fixed version.
+// reaches f's fixed version. Only Renovate and Dependabot PRs correlate.
 func MatchesPR(f Finding, pr PullRequest) bool {
+	if !IsDependencyBot(pr.Author) {
+		return false
+	}
 	ids := map[string]bool{}
 	for _, id := range append([]string{f.AdvisoryID}, f.Aliases...) {
 		if id = strings.ToUpper(strings.TrimSpace(id)); id != "" {
@@ -376,7 +382,8 @@ func titleBumps(title string) []PackageBump {
 
 // reachesFixed reports whether version to is at or above one of the
 // comma-separated fixed versions on the same major line (a fix list such as
-// "1.2.3, 2.0.1" names one fix per supported line).
+// "1.2.3, 2.0.1" names one fix per supported line). Pre-releases sort below
+// their release and Go pseudo-versions never satisfy a fix.
 func reachesFixed(to, fixed string) bool {
 	tv, ok := parseVersion(to)
 	if !ok {
@@ -387,19 +394,35 @@ func reachesFixed(to, fixed string) bool {
 		if !ok {
 			continue
 		}
-		if tv[0] == fv[0] && compareVersion(tv, fv) >= 0 {
+		if tv.num[0] == fv.num[0] && compareVersion(tv, fv) >= 0 {
 			return true
 		}
 	}
 	return false
 }
 
-func parseVersion(s string) ([3]int, bool) {
+type version struct {
+	num [3]int
+	pre string
+}
+
+// pseudoVersionRE matches the Go pseudo-version pre-release forms
+// "<ts>-<sha>", "0.<ts>-<sha>" and "pre.0.<ts>-<sha>".
+var pseudoVersionRE = regexp.MustCompile(`^(?:[0-9A-Za-z.-]*\.)?\d{14}-[0-9a-f]{12}$`)
+
+func parseVersion(s string) (version, bool) {
+	var v version
 	s = strings.TrimPrefix(strings.TrimSpace(s), "v")
-	if i := strings.IndexAny(s, "-+"); i >= 0 {
+	if i := strings.IndexByte(s, '+'); i >= 0 {
 		s = s[:i]
 	}
-	var v [3]int
+	if i := strings.IndexByte(s, '-'); i >= 0 {
+		v.pre = s[i+1:]
+		s = s[:i]
+		if v.pre == "" || pseudoVersionRE.MatchString(v.pre) {
+			return v, false
+		}
+	}
 	parts := strings.Split(s, ".")
 	if s == "" || len(parts) > 3 {
 		return v, false
@@ -409,21 +432,29 @@ func parseVersion(s string) ([3]int, bool) {
 		if err != nil || n < 0 {
 			return v, false
 		}
-		v[i] = n
+		v.num[i] = n
 	}
 	return v, true
 }
 
-func compareVersion(a, b [3]int) int {
-	for i := range a {
+func compareVersion(a, b version) int {
+	for i := range a.num {
 		switch {
-		case a[i] < b[i]:
+		case a.num[i] < b.num[i]:
 			return -1
-		case a[i] > b[i]:
+		case a.num[i] > b.num[i]:
 			return 1
 		}
 	}
-	return 0
+	switch {
+	case a.pre == b.pre:
+		return 0
+	case a.pre == "":
+		return 1
+	case b.pre == "":
+		return -1
+	}
+	return strings.Compare(a.pre, b.pre)
 }
 
 // --- approval card ----------------------------------------------------------
