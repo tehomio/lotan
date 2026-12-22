@@ -380,3 +380,12 @@ The repository SHALL provide a `@playwright/test` and `@axe-core/playwright` sui
 
 - **WHEN** a hub-managed repository has pending Renovate and Dependabot PRs and the operator opens `/repos/:client/dependencies`
 - **THEN** the `Dependencies` tab displays a live count badge and lists each PR with its semver bump kind (`major`/`minor`/`patch`/`digest`), draft badge, CI and mergeability/behind state, GitHub link, and manual `Merge` and `Update branch` controls, passing `mise run hubui:verify` with zero console errors and zero serious/critical WCAG 2.2 AA violations
+
+### Requirement: Hub UI excludes `triaging` escalations from operator attention badges
+
+`SupervisorInfo` SHALL expose `triaging_escalations` separately from `open_escalations`, and `SupervisorEscalation` SHALL expose `triage_delivered_at`, `triage_deadline_at`, and `triage_extended`. The Hub Web UI SHALL exclude `"triaging"` escalations from operator attention badges and Needs Decision panels, and SHALL display them in a quiet, collapsible secondary section meeting WCAG 2.2 AA.
+
+#### Scenario: Active triaging escalation does not trigger operator attention badges
+
+- **WHEN** a supervisor reports 0 `"needs_decision"`, 1 `"parked"`, and 2 `"triaging"` escalations
+- **THEN** the Hub UI shows 0 operator attention items in `Overview` and `Supervisors` badges and renders the 2 items inside the collapsed secondary Triaging section with their deadlines and extended indicator

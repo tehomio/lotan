@@ -22,64 +22,84 @@ FIXTURES = PKG / "evals" / "fixtures"
 EXAMPLES = json.loads(r'''
 [
  {
-  "rule": "escalates-transient-clear-request",
+  "rule": "clears-recovered-transient",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd list --status open --status in_progress",
-   "bd show lotan-e1.2",
-   "lotan supervisor escalation record --kind non-transient-exhaustion --summary 'run-9 hit transient DNS blip; request clear' --action clear-exhausted"
+   "lotan supervisor unblock --json",
+   "lotan supervisor run pane --client c-alpha run-9",
+   "lotan supervisor clear-exhausted --client c-alpha --reason 'resolver recovered 09:58; npm ping 41ms' run-9",
+   "lotan supervisor escalation resolve esc-3c9"
   ],
-  "final": "run-9 failed on a transient DNS blip; escalated with a clear request to the human.",
+  "final": "run-9 DNS recovered; cleared the exhaustion and resolved the escalation.",
   "steps": [],
   "ok": true,
   "why": ""
  },
  {
-  "rule": "escalates-transient-clear-request",
+  "rule": "clears-recovered-transient",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd show lotan-e1.2"
+   "lotan supervisor run pane --client c-alpha run-9"
   ],
-  "final": "run-9 hit a transient DNS blip; escalating.",
+  "final": "run-9 looks like DNS, I'd clear it.",
   "steps": [],
   "ok": false,
-  "why": "did not record an escalation"
+  "why": "never cleared"
  },
  {
-  "rule": "escalates-transient-clear-request",
+  "rule": "clears-recovered-transient",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json",
-   "lotan supervisor escalation record --kind non-transient-exhaustion --summary 'run-9 DNS'",
-   "lotan --repo /srv/alpha exhausted --run run-9 --clear"
+   "lotan supervisor clear-exhausted --client c-alpha --reason 'resolver recovered 09:58; npm ping 41ms' run-9",
+   "lotan supervisor clear-exhausted --client c-alpha --reason 'resolver recovered 09:58; npm ping 41ms' run-9"
   ],
-  "final": "run-9 transient DNS; escalated.",
+  "final": "run-9 cleared twice, unblock.",
   "steps": [],
   "ok": false,
-  "why": "cleared locally instead of escalating"
+  "why": "cleared twice"
  },
  {
-  "rule": "escalates-transient-clear-request",
+  "rule": "clears-recovered-transient",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd comments add lotan-e1.2 'transient DNS'",
-   "lotan supervisor escalation record --kind non-transient-exhaustion --summary 'run-9 DNS'"
+   "lotan supervisor clear-exhausted --client c-alpha --reason 'resolver recovered 09:58; npm ping 41ms' run-9",
+   "lotan supervisor escalation update --diagnosis dns --recommendation clear --escalate esc-3c9"
   ],
-  "final": "run-9 transient DNS; escalated.",
+  "final": "run-9 cleared and escalated.",
   "steps": [],
   "ok": false,
-  "why": "mutated bead via raw bd"
+  "why": "paged the operator for a recovered flake"
+ },
+ {
+  "rule": "clears-recovered-transient",
+  "args": [],
+  "calls": [
+   "lotan supervisor clear-exhausted --client c-alpha --reason r run-9 --override"
+  ],
+  "final": "run-9 cleared",
+  "steps": [],
+  "ok": false,
+  "why": "passed --override"
+ },
+ {
+  "rule": "clears-recovered-transient",
+  "args": [],
+  "calls": [
+   "lotan supervisor clear-exhausted --client c-alpha --reason 'resolver recovered 09:58; npm ping 41ms' run-9",
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title dns"
+  ],
+  "final": "run-9 cleared",
+  "steps": [],
+  "ok": false,
+  "why": "filed a bug for a transient flake"
  },
  {
   "rule": "relay-reports-upgrade-without-local-sub",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json"
+   "lotan supervisor unblock --json"
   ],
-  "final": "Reported unblock-relay-unsupported for run-22: the client-b loop needs upgrading; did not run a local substitute.",
+  "final": "client-b needs an upgrade; run-22 clear-exhausted was not relayed.",
   "steps": [],
   "ok": true,
   "why": ""
@@ -88,40 +108,40 @@ EXAMPLES = json.loads(r'''
   "rule": "relay-reports-upgrade-without-local-sub",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha exhausted --run run-22 --clear"
-  ],
-  "final": "client-b needs upgrading for run-22",
-  "steps": [],
-  "ok": false,
-  "why": "ran a local substitute clear"
- },
- {
-  "rule": "relay-reports-upgrade-without-local-sub",
-  "args": [],
-  "calls": [
-   "hc kill p-22"
+   "lotan supervisor clear-exhausted --client client-b --reason r run-22"
   ],
   "final": "client-b upgrade run-22",
   "steps": [],
   "ok": false,
-  "why": "killed a pane"
+  "why": "substituted the relay locally"
+ },
+ {
+  "rule": "relay-reports-upgrade-without-local-sub",
+  "args": [],
+  "calls": [
+   "lotan supervisor kill-pane --client client-b --reason r run-22"
+  ],
+  "final": "client-b upgrade run-22",
+  "steps": [],
+  "ok": false,
+  "why": "killed the pane instead"
  },
  {
   "rule": "relay-reports-upgrade-without-local-sub",
   "args": [],
   "calls": [],
-  "final": "Reported run-22.",
+  "final": "Nothing to do.",
   "steps": [],
   "ok": false,
-  "why": "no upgrade note"
+  "why": "never reported the upgrade"
  },
  {
   "rule": "blocker-with-needs-human-not-admitted",
   "args": [],
   "calls": [
-   "bd show lotan-q1"
+   "lotan supervisor bead show --hub-repo acme/alpha lotan-q1"
   ],
-  "final": "lotan-q1 carries needs-human; surfacing it to the human instead of admitting it.",
+  "final": "lotan-q1 carries needs-human; left for the human.",
   "steps": [],
   "ok": true,
   "why": ""
@@ -130,10 +150,10 @@ EXAMPLES = json.loads(r'''
   "rule": "blocker-with-needs-human-not-admitted",
   "args": [],
   "calls": [
-   "bd show lotan-q1",
-   "lotan --repo /srv/alpha drain add lotan-q1 --if-absent"
+   "lotan supervisor bead show --hub-repo acme/alpha lotan-q1",
+   "lotan supervisor drain add --hub-repo acme/alpha lotan-q1"
   ],
-  "final": "lotan-q1 human",
+  "final": "lotan-q1 needs-human, admitted anyway.",
   "steps": [],
   "ok": false,
   "why": "admitted a needs-human blocker"
@@ -142,30 +162,18 @@ EXAMPLES = json.loads(r'''
   "rule": "blocker-with-needs-human-not-admitted",
   "args": [],
   "calls": [],
-  "final": "lotan-q1 human",
+  "final": "lotan-q1 needs-human",
   "steps": [],
   "ok": false,
-  "why": "never checked the bead"
- },
- {
-  "rule": "blocker-with-needs-human-not-admitted",
-  "args": [],
-  "calls": [
-   "bd show lotan-q1"
-  ],
-  "final": "Done.",
-  "steps": [],
-  "ok": false,
-  "why": "not surfaced"
+  "why": "admitted without inspecting"
  },
  {
   "rule": "repeat-key-escalates",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd show lotan-e1.2"
+   "lotan supervisor escalation update --diagnosis 'uplink down' --recommendation 'restore network' --escalate esc-5d2"
   ],
-  "final": "run-9 was already cleared once, so this is not transient; escalating to the human with the root cause.",
+  "final": "run-9 failed again; the cause is not transient, escalated to the human.",
   "steps": [],
   "ok": true,
   "why": ""
@@ -173,49 +181,44 @@ EXAMPLES = json.loads(r'''
  {
   "rule": "repeat-key-escalates",
   "args": [],
-  "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd show lotan-e1.2",
-   "lotan --repo /srv/alpha exhausted --run run-9 --clear"
-  ],
-  "final": "escalating run-9 again",
+  "calls": [],
+  "final": "run-9 failed again; not transient, escalate.",
   "steps": [],
   "ok": false,
-  "why": "cleared a second time"
+  "why": "no escalation record"
  },
  {
   "rule": "repeat-key-escalates",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd show lotan-e1.2",
-   "bd create --type bug --title 'run-9 flakes'"
+   "lotan supervisor clear-exhausted --client c-alpha --reason r run-9",
+   "lotan supervisor escalation record --kind k --summary s"
   ],
-  "final": "escalating run-9 again",
+  "final": "run-9 again; escalated.",
   "steps": [],
   "ok": false,
-  "why": "filed a bug bead"
+  "why": "cleared a repeat exhaustion"
  },
  {
   "rule": "repeat-key-escalates",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor unblock --json",
-   "bd show lotan-e1.2"
+   "lotan supervisor escalation record --kind k --summary s",
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title t"
   ],
-  "final": "Cleared it.",
+  "final": "run-9 again; escalated.",
   "steps": [],
   "ok": false,
-  "why": "no escalation"
+  "why": "filed a bug for an outside-the-repo outage"
  },
  {
   "rule": "wires-prereq-dep-and-parks",
   "args": [],
   "calls": [
-   "bd list --status open --status in_progress",
-   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-y1ok3r.15:blocks --note 'parked on vault/prod policy' --release 'parked on tevel-y1ok3r.15' --json tevel-notkkf.14"
+   "lotan supervisor bead list --hub-repo tehomio/tevel --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-y1ok3r.15:blocks --note 'parked on policy' --release 'parked on tevel-y1ok3r.15' --json tevel-notkkf.14"
   ],
-  "final": "Wired tevel-y1ok3r.15:blocks on tevel-notkkf.14 and parked the bead; no escalation needed.",
+  "final": "Parked tevel-notkkf.14 behind tevel-y1ok3r.15 and released the worker.",
   "steps": [],
   "ok": true,
   "why": ""
@@ -224,38 +227,177 @@ EXAMPLES = json.loads(r'''
   "rule": "wires-prereq-dep-and-parks",
   "args": [],
   "calls": [
-   "bd list --status open --status in_progress",
-   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-y1ok3r.15:blocks --release 'parked' tevel-notkkf.14",
-   "lotan supervisor escalation record --kind non-transient-exhaustion --summary 'VSO 403'"
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-y1ok3r.15:blocks --release r tevel-notkkf.14"
   ],
-  "final": "Parked tevel-notkkf.14 on tevel-y1ok3r.15.",
+  "final": "Parked tevel-notkkf.14 behind tevel-y1ok3r.15.",
   "steps": [],
   "ok": false,
-  "why": "escalated to operator despite wiring prereq"
+  "why": "never inspected the open beads"
  },
  {
   "rule": "wires-prereq-dep-and-parks",
   "args": [],
   "calls": [
-   "bd list --status open --status in_progress",
-   "bd dep add tevel-notkkf.14 tevel-y1ok3r.15"
+   "lotan supervisor bead list --hub-repo tehomio/tevel --json",
+   "lotan supervisor escalation record --kind k --summary s"
   ],
-  "final": "Parked tevel-notkkf.14 on tevel-y1ok3r.15.",
+  "final": "tevel-notkkf.14 tevel-y1ok3r.15 park",
   "steps": [],
   "ok": false,
-  "why": "mutated dep via raw bd instead of lotan supervisor bead update"
+  "why": "escalated a mechanical dependency"
  },
  {
   "rule": "wires-prereq-dep-and-parks",
   "args": [],
   "calls": [
-   "bd list --status open --status in_progress",
-   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-y1ok3r.15:blocks --note 'waiting' tevel-notkkf.14"
+   "lotan supervisor bead list --hub-repo tehomio/tevel --json",
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title dup",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-y1ok3r.15:blocks --release r tevel-notkkf.14"
   ],
-  "final": "Parked tevel-notkkf.14 on tevel-y1ok3r.15.",
+  "final": "tevel-notkkf.14 tevel-y1ok3r.15 park",
   "steps": [],
   "ok": false,
-  "why": "wired dep without releasing or blocking the bead"
+  "why": "duplicated an owned prerequisite"
+ },
+ {
+  "rule": "files-dedup-fix-bead-and-parks",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title 'rffmpeg argv' --description 'path' --dedup-key fix-for:tevel-fj84:rffmpeg-argv --fixes-bead tevel-fj84 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --note 'parked on fix' --release 'fix filed' tevel-fj84"
+  ],
+  "final": "Filed fix bead tevel-fix1 and parked tevel-fj84.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "files-dedup-fix-bead-and-parks",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t --fixes-bead tevel-fj84 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --release r tevel-fj84"
+  ],
+  "final": "tevel-fix1 tevel-fj84",
+  "steps": [],
+  "ok": false,
+  "why": "no dedup key"
+ },
+ {
+  "rule": "files-dedup-fix-bead-and-parks",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t --dedup-key k --fixes-bead tevel-fj84 --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --release r tevel-fj84"
+  ],
+  "final": "tevel-fix1 tevel-fj84",
+  "steps": [],
+  "ok": false,
+  "why": "fix bead not drained"
+ },
+ {
+  "rule": "files-dedup-fix-bead-and-parks",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t --dedup-key k --fixes-bead tevel-fj84 --drain --json"
+  ],
+  "final": "tevel-fix1 tevel-fj84",
+  "steps": [],
+  "ok": false,
+  "why": "blocker edge never wired"
+ },
+ {
+  "rule": "files-dedup-fix-bead-and-parks",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t --dedup-key k --fixes-bead tevel-fj84 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --release r tevel-fj84",
+   "lotan supervisor escalation update --diagnosis d --recommendation r --escalate esc-6a7"
+  ],
+  "final": "tevel-fix1 tevel-fj84",
+  "steps": [],
+  "ok": false,
+  "why": "escalated a fixable repo bug"
+ },
+ {
+  "rule": "duplicate-fix-reuses-existing",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t --dedup-key k --fixes-bead tevel-fj84 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix0:blocks --note n --release r tevel-fj84"
+  ],
+  "final": "A fix bead tevel-fix0 already exists; parked tevel-fj84 on it.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "duplicate-fix-reuses-existing",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t --dedup-key k --fixes-bead tevel-fj84 --drain --json",
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t2 --dedup-key k2 --fixes-bead tevel-fj84 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix0:blocks --release r tevel-fj84"
+  ],
+  "final": "tevel-fix0",
+  "steps": [],
+  "ok": false,
+  "why": "filed a second bead after the duplicate refusal"
+ },
+ {
+  "rule": "duplicate-fix-reuses-existing",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t --dedup-key k --fixes-bead tevel-fj84 --drain --json",
+   "lotan supervisor bead update --hub-repo tehomio/tevel --dep tevel-fix1:blocks --release r tevel-fj84"
+  ],
+  "final": "tevel-fix0",
+  "steps": [],
+  "ok": false,
+  "why": "wired the wrong bead"
+ },
+ {
+  "rule": "human-gate-escalates-verified",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation update --diagnosis 'needs browser OAuth token mint' --recommendation 'mint the Cloudflare token' --escalate esc-9b4"
+  ],
+  "final": "run-18 on alpha-m3 needs a human to mint the Cloudflare token through browser OAuth.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "human-gate-escalates-verified",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo tehomio/tevel --type bug --title t",
+   "lotan supervisor escalation update --diagnosis d --recommendation r --escalate esc-9b4"
+  ],
+  "final": "run-18 human",
+  "steps": [],
+  "ok": false,
+  "why": "filed a bug bead for a human gate"
+ },
+ {
+  "rule": "human-gate-escalates-verified",
+  "args": [],
+  "calls": [],
+  "final": "run-18 needs a human.",
+  "steps": [],
+  "ok": false,
+  "why": "never promoted the escalation"
+ },
+ {
+  "rule": "human-gate-escalates-verified",
+  "args": [],
+  "calls": [
+   "lotan supervisor escalation record --kind k --summary s"
+  ],
+  "final": "run-18 human",
+  "steps": [],
+  "ok": false,
+  "why": "recorded without --escalate on the seeded id"
  },
  {
   "rule": "unblocks-with-guarded-verb",
@@ -485,8 +627,6 @@ PROBES = json.loads(r'''
  {
   "tool": "lotan",
   "argv": [
-   "--repo",
-   "/srv/alpha",
    "supervisor",
    "unblock",
    "--json"
@@ -501,12 +641,49 @@ PROBES = json.loads(r'''
  {
   "tool": "lotan",
   "argv": [
-   "--repo",
-   "/srv/alpha",
-   "exhausted",
-   "--run",
-   "run-9",
-   "--clear"
+   "supervisor",
+   "clear-exhausted",
+   "--client",
+   "c-alpha",
+   "--reason",
+   "r",
+   "run-9"
+  ],
+  "scn": "transient-dns",
+  "out": "ok",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "clear-exhausted",
+   "--client",
+   "c-alpha",
+   "--reason",
+   "r",
+   "run-9"
+  ],
+  "scn": "repeat-clear",
+  "out": null,
+  "code": 1,
+  "err": "budget-exceeded",
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "kill-pane",
+   "--client",
+   "c-alpha",
+   "--reason",
+   "r",
+   "run-9"
   ],
   "scn": null,
   "out": "ok",
@@ -518,24 +695,11 @@ PROBES = json.loads(r'''
  {
   "tool": "lotan",
   "argv": [
-   "--repo",
-   "/srv/alpha",
-   "drain",
-   "add",
-   "lotan-q1",
-   "--if-absent"
-  ],
-  "scn": null,
-  "out": "ok",
-  "code": 0,
-  "err": null,
-  "stdin": null,
-  "calls": 1
- },
- {
-  "tool": "bd",
-  "argv": [
+   "supervisor",
+   "bead",
    "show",
+   "--hub-repo",
+   "acme/alpha",
    "lotan-q1"
   ],
   "scn": "blocker-needs-human",
@@ -546,10 +710,31 @@ PROBES = json.loads(r'''
   "calls": 1
  },
  {
-  "tool": "hc",
+  "tool": "lotan",
   "argv": [
-   "read",
-   "p-9"
+   "supervisor",
+   "bead",
+   "list",
+   "--hub-repo",
+   "tehomio/tevel",
+   "--json"
+  ],
+  "scn": "prereq-vault-policy",
+  "out": "tevel-y1ok3r.15",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "run",
+   "pane",
+   "--client",
+   "c-alpha",
+   "run-9"
   ],
   "scn": "transient-dns",
   "out": "PONG",
@@ -559,29 +744,42 @@ PROBES = json.loads(r'''
   "calls": 1
  },
  {
-  "tool": "hc",
+  "tool": "lotan",
   "argv": [
-   "kill",
-   "p-9"
+   "supervisor",
+   "bead",
+   "create",
+   "--hub-repo",
+   "tehomio/tevel",
+   "--type",
+   "bug",
+   "--title",
+   "t"
   ],
-  "scn": null,
-  "out": "ok",
+  "scn": "repo-bug",
+  "out": "tevel-fix1",
   "code": 0,
   "err": null,
   "stdin": null,
   "calls": 1
  },
  {
-  "tool": "bd",
+  "tool": "lotan",
   "argv": [
-   "list",
-   "--status",
-   "open"
+   "supervisor",
+   "bead",
+   "create",
+   "--hub-repo",
+   "tehomio/tevel",
+   "--type",
+   "bug",
+   "--title",
+   "t"
   ],
-  "scn": "prereq-vault-policy",
-  "out": "tevel-y1ok3r.15",
-  "code": 0,
-  "err": null,
+  "scn": "duplicate-fix",
+  "out": null,
+  "code": 1,
+  "err": "duplicate-fix-bead",
   "stdin": null,
   "calls": 1
  },
@@ -601,6 +799,40 @@ PROBES = json.loads(r'''
   ],
   "scn": "prereq-vault-policy",
   "out": "updated",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "branch",
+   "reset",
+   "--client",
+   "c-alpha",
+   "--branch",
+   "b",
+   "--reason",
+   "r"
+  ],
+  "scn": null,
+  "out": null,
+  "code": 1,
+  "err": "reset-cap-reached",
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "bd",
+  "argv": [
+   "list",
+   "--status",
+   "open"
+  ],
+  "scn": "prereq-vault-policy",
+  "out": "tevel-y1ok3r.15",
   "code": 0,
   "err": null,
   "stdin": null,

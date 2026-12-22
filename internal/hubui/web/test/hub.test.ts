@@ -5,6 +5,8 @@ import {
   exhaustedRunTarget,
   hubReducer,
   initialHubState,
+  isEscalationNeedsDecision,
+  isEscalationTriaging,
   repoLabel,
   scopedClients,
   supervisorAttentionCount,
@@ -141,6 +143,23 @@ describe("supervisorAttentionCount", () => {
   it("is zero when only parked escalations remain, and tolerates absent counts", () => {
     const supervisors = [supervisor({ parkedEscalations: 4 }), supervisor({ supervisorId: "old" })];
     expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(0);
+  });
+
+  it("never counts triaging escalations", () => {
+    const supervisors = [supervisor({ openEscalations: 1, triagingEscalations: 6 })];
+    expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(1);
+  });
+});
+
+describe("escalation dispositions", () => {
+  it("needs a decision unless parked or triaging, failing open on empty, absent or unknown dispositions", () => {
+    const needs = (disposition?: string) =>
+      isEscalationNeedsDecision(escalation({ disposition: disposition as "needs_decision" | undefined }));
+    expect([undefined, "", "needs_decision", "future-state"].map(needs)).toEqual([true, true, true, true]);
+    expect(needs("parked")).toBe(false);
+    expect(needs("triaging")).toBe(false);
+    expect(isEscalationTriaging(escalation({ disposition: "triaging" }))).toBe(true);
+    expect(isEscalationTriaging(escalation({ disposition: "parked" }))).toBe(false);
   });
 });
 

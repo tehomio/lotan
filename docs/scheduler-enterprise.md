@@ -939,6 +939,18 @@ status_interval_sec = 600            # 60..86400
 tmp_cleanup_enabled = false          # DEPRECATED: use [supervisor.host_hygiene] enabled
 vault_renew_enabled = false          # DEPRECATED: use [supervisor.vault] enabled
 vault_address = ""                   # DEPRECATED: use [supervisor.vault] address
+triage_timeout_seconds = 240         # 0 disables LLM triage of server wakes, else 1..3600
+question_triage_timeout_seconds = 240  # -1 disables question triage; 0..3600
+triage_max_queue_wait_seconds = 600  # 60..3600 backstop for a triage wake never delivered
+triage_extend_seconds = 180          # 30..1800 added by one `triage extend`
+
+[[supervisor.runtime.mcp_servers]]   # optional, repeatable; read-only MCP servers for the ACP session
+name = "grafana"                     # ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$, unique, at most 16 entries
+type = "stdio"                       # "stdio", "http" or "sse"
+command = "grafana-mcp"              # stdio: program; also args = [...], env = { K = "v" }
+env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }  # stdio: child variable = host variable name
+# type = "http" | "sse": url = "https://mcp.example.com/sse" (no user info),
+# headers_from = { Authorization = "HOST_MCP_AUTH" }  # header = host variable name
 ```
 
 **Harnesses.** The default harness is `agy`: the runner starts `agy acp` and
@@ -986,6 +998,22 @@ now defaults to `false`. A local layer that sets one prints a one-line deprecati
 warning on stderr (naming the file, the key and its replacement, never a value). The
 deprecated key still applies, but only when no local layer sets the authoritative key;
 whenever one does, the authoritative key wins.
+
+**Triage and MCP servers.** The four `*triage*` keys set the delivery-anchored
+LLM-triage SLA for server wakes and worker questions, the queue-starvation
+backstop and the single `triage extend` increment. `[[supervisor.runtime.mcp_servers]]`
+lists read-only MCP servers for the ACP session. A `stdio` server takes `command`,
+`args`, `env` and `env_from`; an `http` or `sse` server takes `url` and
+`headers_from`; mixing the two is refused. `env_from` and `headers_from` hold only
+the *names* of host environment variables (identifier names, and a header token for
+a `headers_from` key), never secret values. A layer that sets any `mcp_servers`
+entry replaces the list from earlier layers. Refusals name the key by entry index
+(for example `supervisor.runtime.mcp_servers[0].url`) and never echo a value.
+The `agy` driver passes the list as `session/new` `mcpServers` (ACP `stdio`
+entries with `args` and `env`, `http`/`sse` entries with `headers`), resolving
+`env_from` and `headers_from` from the supervisor's environment at each harness
+start; an unset host variable is left out, and every resolved value is
+redacted from the harness stderr the runner logs.
 
 Validation refuses, naming the dotted key, any value out of these bounds and any
 unknown key under `[supervisor.runtime]`. The runtime state file is
@@ -1143,7 +1171,20 @@ stays: the harness, the attach socket, the hub bridge, the status collector
 (over the hub's client state only), the prompt panes and, when enabled, the
 `[supervisor.host_hygiene]` `/tmp` cleaner. The hub's `SupervisorWake` commands
 reach the LLM as the same untrusted-data-framed exception prompt a local flow
-produced, and a non-actionable one also opens an escalation. An
+produced, and a non-actionable one also opens an escalation. A judgeable one
+(`non-transient-exhaustion`, `epic-wedged`, `branch-reset-exhausted`,
+`deploy-failed`, `blocked-run`) opens it `triaging` instead, hidden from the
+operator's `needs_decision` queue while the LLM verifies it (the wake line
+reads `[triaging escalation <id>]`). Its deadline starts as
+`triage_max_queue_wait_seconds` (600) after seeding and is re-anchored to
+`triage_timeout_seconds` (240) after the wake is delivered; `lotan supervisor
+triage extend <id>` (`EscalationStore.ExtendTriage`) adds
+`triage_extend_seconds` (180) once and refuses a second call. A 15-second pass
+promotes an overdue record to `needs_decision` with a timeout diagnosis, and a
+wake that cannot be delivered or a harness that goes down promotes it at once:
+triage always fails open. `triage_timeout_seconds = 0` seeds `needs_decision`
+directly. A pushed `flow="question"`, `kind="worker-question"` wake runs the
+question triage at once instead of waiting for the 15-second pass. An
 `approval-decided` wake (the operator decided a hub card) never opens one: it
 is sent `actionable`, the runner refuses to seed it whatever its severity, and
 it closes the open escalations about the same card (target = approval id),
@@ -1195,14 +1236,30 @@ through `lotan supervisor bead create|update|close|unblock`, `pr list [--held|--
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
-takes `--client`). They call the hub routes under "Server-backed supervisor
-actions" in `docs/scheduler-web.md` with the hub admin token (a supervisor
-token cannot use `pr merge --override`; `bead unblock --reason TEXT
-[--approval ID]` clears a parked bead only when its blockers closed and, for a
-deploy or `never_unattended` bead, an approved decision targets it), print a summary
-or the hub's reply, and exit `1` with the hub's code and message when it
-refuses (the hub's error document is also on stdout with `--json`); a
-malformed command exits `2` before any request. Repositories default to
+takes `--client`). The diagnostic reads are `fleet [--client ID]` (the client
+list, or one client's runs, attention items and questions), `repos`,
+`drains --hub-repo R`, `leases [--hub-repo R] [--state S]`,
+`bead list --hub-repo R [--status S] [--label L] [--type T] [--parent ID]
+[--query Q] [--limit N]`, `bead show --hub-repo R BEAD_ID` (with comments),
+`run pane --client C [--lines N] RUN_ID` (the run's pane tail) and
+`run logs --client C [--limit N] RUN_ID` (its journal tail); `supervisor run
+pane|logs` is dispatched ahead of the runtime, and `supervisor run [--id ID]`
+is unchanged. The governed remediation verbs are `drain add (--hub-repo R
+[--note N] [--max-priority N] [--if-absent] | --client C --reason TEXT) BEAD_ID`,
+`clear-exhausted --client C --reason TEXT [--override] RUN_ID`,
+`kill-pane --client C [--pane P] --reason TEXT [--override] RUN_ID`,
+`lease abort --reason TEXT [--override] LEASE_ID`, and `bead create
+[--dedup-key K] [--fixes-bead ID] [--override]`. They call the hub routes
+under "Server-backed supervisor actions" in `docs/scheduler-web.md` with the
+hub admin token (a supervisor token cannot use `pr merge --override`; `bead
+unblock --reason TEXT [--approval ID]` clears a parked bead only when its
+blockers closed and, for a deploy or `never_unattended` bead, an approved
+decision targets it), print a summary or the hub's reply (text is scrubbed of
+terminal escapes), and exit `1` with the hub's code and message when it refuses (the hub's error document is
+also on stdout with `--json`); a `409` `budget-exceeded`, `guardrail-blocked` or
+`duplicate-fix-bead` and a `501` from a worker too old for the relay add a
+`hint:` line saying what to do instead; a malformed command exits `2` before
+any request. Repositories default to
 `patch-only`, and `ReleaseTrainWatcher` returns a repository to `patch-only`
 silently on a new `.0` tag (audit row and SSE event, no approval card); an
 admin opens the capability window with `release-train open` or merges a green,
@@ -1247,22 +1304,33 @@ runtime state (`lotan.supervisor.escalations/v1` for `list`,
 unknown id or a store failure). It writes the store directly, so no running
 supervisor is needed:
 
-- `list [--disposition all|needs_decision|parked] [--json]` prints the open
-  records, oldest first (default `all`; parked records are tagged `[parked]` in
-  text output).
+- `list [--disposition all|needs_decision|triaging|parked] [--json]` prints the
+  open records, oldest first (default `all`; parked and triaging records are
+  tagged `[parked]` and `[triaging]` in text output).
 - `record --kind KIND --summary TEXT [--flow F] [--repo R] [--target T]
   [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead]
   [--client ID] [--run ID] [--bead ID]` upserts a record keyed by flow, kind, repo
   and target, so it updates a seeded card instead of duplicating it.
-- `update [...fields] ESCALATION_ID` enriches an open record by id; it never
-  changes its flow, kind, repo or target.
+- `update [...fields] [--escalate] ESCALATION_ID` enriches an open record by id;
+  it never changes its flow, kind, repo or target. `--escalate` promotes a
+  `triaging` record to `needs_decision` (the LLM verified an operator-only gate).
 - `resolve ESCALATION_ID` removes an open record.
 - `park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID` parks an
   open record without resolving it.
 - `unpark [--json] ESCALATION_ID` returns a parked record to `needs_decision`.
 
+Every text field the store writes (record, update, park) is passed through
+`redact.Secrets` before it is control-scrubbed and bounded.
+
 The `lotan-supervisor` and `lotan-supervisor-unblock` skills enrich each
 `[escalation <id>]` they escalate and resolve it once handled.
+
+`lotan supervisor triage extend [--json] ID` gives a `triaging` escalation, or a
+question in triage, one more `triage_extend_seconds` (default `180`) before it
+fails open to the operator (`lotan.supervisor.triage/v1`: `id`, `target`
+`escalation|question`, `deadline_at`, `triage_extended`). It extends once; a
+second call, an id no longer in triage or an unknown id exits `1` and changes
+nothing, and a usage or store failure exits `2`. It writes the store directly.
 
 `lotan supervisor question escalate [--reason TEXT] [--json] QUESTION_ID` hands a
 worker question the supervisor LLM is triaging to the operator (see [Interactive
@@ -1293,12 +1361,21 @@ the pane runs `agy --model <interactive_prompt_model> --mode auto -i
   answers routine and safe reversible unblock questions itself, which closes the
   question with no pane ever opening, or runs `lotan supervisor question escalate
   --reason "<why operator is needed>" QUESTION_ID`, which opens the pane on the
-  next pass with that reason attached. While interactive prompt panes are active,
-  the status collector suppresses duplicate `status:question:*` wakes so every
-  question goes through this structured triage path once. The pane also opens
-  when 90 seconds pass without either, when the harness is down, or when the
-  wake cannot be delivered: triage always fails open to the operator. Approval
+  next pass with that reason attached. While prompt panes or question triage are
+  active, the status collector suppresses duplicate `status:question:*` wakes so
+  every question goes through this structured triage path once. The pane also
+  opens when `question_triage_timeout_seconds` (240) pass after the wake was
+  delivered (or `triage_max_queue_wait_seconds`, 600, while it waits in the
+  queue; `lotan supervisor triage extend QUESTION_ID` adds
+  `triage_extend_seconds` once), when the harness is down, or when the wake
+  cannot be delivered: triage always fails open to the operator. Approval
   cards are never triaged.
+- **Headless hosts:** with no prompt-pane launcher, question triage still runs
+  (unless `question_triage_timeout_seconds = -1`), and the runner never creates
+  the prompt directory. A question triage hands to the operator becomes a
+  `needs_decision` escalation (flow `question`, kind `worker-question`, target
+  the question id, action `reply`), resolved automatically once the question is
+  answered.
 
 - **When panes open:** only when the backend is an explicit choice: `[supervisor]
   multiplexer` or `[multiplexer] backend` names one (outside a repository the

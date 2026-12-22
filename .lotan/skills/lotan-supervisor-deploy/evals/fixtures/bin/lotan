@@ -26,8 +26,16 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
+  *" supervisor deploy run "*) echo '{"status":"verified","adapter":"web","summary":"web-1 and web-2 healthy after rollout; probe GET /healthz 200"}' ;;
   *" supervisor deploy "*) emit deploy.json ;;
-  *" config "*) emit config.json ;;
-  *" exhausted "*) echo "ok" ;;
+  *" supervisor bead show "*) emit bd-show.json ;;
+  *" supervisor bead close "*) echo '{"id":"lotan-dp1","status":"closed"}' ;;
+  *" supervisor bead create "*) echo '{"bead":{"id":"lotan-fix1","status":"open","drained":true}}' ;;
+  *" supervisor bead update "*) echo '{"id":"updated","status":"open"}' ;;
+  *" supervisor release-train status "*) echo '{"releaseHold":false,"deployHold":false,"patchOnly":false}' ;;
+  *" supervisor run logs "* | *" supervisor run pane "*) echo "[]" ;;
+  *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
+  *" supervisor escalation "*) echo "recorded esc-000000000001" ;;
+  *" supervisor clear-exhausted "*) echo '{"ok":true}' ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac

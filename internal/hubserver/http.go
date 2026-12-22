@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -138,6 +139,14 @@ type Options struct {
 	// AlertWebhooks, when set, enables POST /api/v1/alerts/webhook/{source}
 	// for Grafana Unified Alerting and Alertmanager push webhooks.
 	AlertWebhooks AlertWebhookHandler
+	// Budgets are the rolling 24h caps on governed supervisor actions
+	// (hub_supervisor_budgets); nil means DefaultBudgets.
+	Budgets *Budgets
+	// Guardrails are the server's [guardrails]: never_unattended labels
+	// refuse drain admission and auto-drained bead creation.
+	Guardrails config.Guardrails
+	// GuardrailsForRepo, when set, adds a repository's own guardrails.
+	GuardrailsForRepo func(repo hubstore.Repo) config.Guardrails
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -222,6 +231,12 @@ func (s *Server) PublishDrains(hubRepoID string) { s.reg.PublishHubChange(Change
 // flows.
 func (s *Server) SendSupervisorWake(ctx context.Context, wake *hubpb.SupervisorWake) (int, error) {
 	return s.svc.SendSupervisorWake(ctx, wake)
+}
+
+// SendSupervisorWakeForRepo pushes wake to the connected supervisors whose
+// token allows repoName (Service.SendSupervisorWakeForRepo).
+func (s *Server) SendSupervisorWakeForRepo(ctx context.Context, repoName string, wake *hubpb.SupervisorWake) (int, error) {
+	return s.svc.SendSupervisorWakeForRepo(ctx, repoName, wake)
 }
 
 // Call sends req to clientID and waits for its Reply (Service.Call).
@@ -356,7 +371,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/drains/{beadId}/allow", s.handleHubDrainAllow)
 	m.HandleFunc("GET /api/v1/leases", s.handleLeaseList)
 	m.HandleFunc("POST /api/v1/leases/{leaseId}/abort", s.handleLeaseAbort)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/beads", s.handleBeadList)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/beads", s.handleBeadCreate)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/beads/{beadId}", s.handleBeadShow)
 	m.HandleFunc("PATCH /api/v1/repos/{repoId}/beads/{beadId}", s.handleBeadUpdate)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/beads/{beadId}/close", s.handleBeadClose)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/beads/{beadId}/unblock", s.handleBeadUnblock)
@@ -386,6 +403,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/clients/{clientId}/kill-pane", s.handleKillPane)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/reset-branch", s.handleResetBranch)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/pane-digests", s.handlePaneDigests)
+	m.HandleFunc("GET /api/v1/clients/{clientId}/runs/{runId}/pane-tail", s.handlePaneTail)
+	m.HandleFunc("GET /api/v1/clients/{clientId}/runs/{runId}/events", s.handleRunEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/terminals", s.handleTerminalList)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals", s.handleTerminalStart)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals/kill", s.handleTerminalKill)

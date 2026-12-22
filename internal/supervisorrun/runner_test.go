@@ -2,6 +2,7 @@ package supervisorrun
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1162,6 +1163,171 @@ func TestForcedRecycleUnsticksWedgedTurnAndFlushesWakes(t *testing.T) {
 		}
 		if len(s.InFlightSubagents) != 0 {
 			t.Fatalf("stale subagent re-added: %+v", s.InFlightSubagents)
+		}
+	})
+}
+
+// triageRig is a rig whose 15s reconcile tick is observable: its empty
+// question source counts the passes that follow every reconcileTriage.
+type triageRig struct {
+	*rig
+	src *fakeQuestions
+}
+
+// newTriageRig seeds the question source with seed before the runner
+// starts, so its startup reconcile pass deterministically sees them.
+func newTriageRig(t *testing.T, seed ...PendingQuestion) *triageRig {
+	t.Helper()
+	src := &fakeQuestions{}
+	src.set(nil, seed...)
+	g := &triageRig{src: src}
+	g.rig = newRig(t, func(c *RunnerConfig) { c.Prompts = PromptConfig{Questions: src} })
+	return g
+}
+
+func (s *fakeQuestions) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// tick fires the reconcile ticker once and waits for its pass to finish.
+func (g *triageRig) tick() {
+	g.t.Helper()
+	before := g.src.callCount()
+	g.clock.waitFor(PromptReconcileInterval)
+	g.clock.Advance(PromptReconcileInterval)
+	eventually(g.t, "a reconcile pass", func() bool { return g.src.callCount() > before })
+	g.sync()
+}
+
+// ticksUntil ticks until the fake clock reaches at.
+func (g *triageRig) ticksUntil(at time.Time) {
+	g.t.Helper()
+	for g.clock.Now().Before(at) {
+		g.tick()
+	}
+}
+
+// wake sends a judgeable unblock wake and waits for its escalation.
+func (g *triageRig) wake() EscalationRecord {
+	g.t.Helper()
+	e := supervisorflows.WakeException{
+		Kind: supervisorflows.WakeNonTransientExhaustion, Severity: supervisorflows.WakeEscalate,
+		Repo: "hub-1", Target: "run-7", Summary: "run exhausted",
+	}.Normalize(supervisorflows.UnblockFlowName, g.clock.Now())
+	if err := g.runner.Send(context.Background(), Input{Kind: InputWake, Exception: &e}); err != nil {
+		g.t.Fatal(err)
+	}
+	var rec EscalationRecord
+	eventually(g.t, "the seeded escalation", func() bool {
+		s, err := g.store.Load()
+		if err != nil || len(s.Escalations) != 1 {
+			return false
+		}
+		rec = s.Escalations[0]
+		return true
+	})
+	return rec
+}
+
+func (g *triageRig) escalation() EscalationRecord {
+	g.t.Helper()
+	esc := g.state().Escalations
+	if len(esc) != 1 {
+		g.t.Fatalf("escalations = %+v, want one", esc)
+	}
+	return esc[0]
+}
+
+func TestJudgeableWakeTriagesHiddenThenFailsOpenAfterItsDeliveredDeadline(t *testing.T) {
+	g := newTriageRig(t)
+	g.prompt() // bootstrap
+	seededAt := g.clock.Now()
+	rec := g.wake()
+	if !rec.IsTriaging() || !rec.TriageDeadlineAt.Equal(seededAt.Add(DefaultTriageMaxQueueWait)) || !rec.TriageDeliveredAt.IsZero() {
+		t.Fatalf("seeded = %+v, want triaging with the %s queue backstop", rec, DefaultTriageMaxQueueWait)
+	}
+	if active := g.state().ActiveEscalations(); len(active) != 0 {
+		t.Fatalf("a triaging escalation reached the operator queue: %+v", active)
+	}
+
+	g.tick() // 15s queued: the wake waits for the bootstrap turn
+	g.settle()
+	deliveredAt := g.clock.Now()
+	if wake := g.prompt(); !strings.Contains(wake, "[triaging escalation "+rec.ID+"]") {
+		t.Fatalf("wake %q does not name the triaging escalation", wake)
+	}
+	rec = g.escalation()
+	if !rec.TriageDeliveredAt.Equal(deliveredAt) || !rec.TriageDeadlineAt.Equal(deliveredAt.Add(DefaultTriageTimeout)) {
+		t.Fatalf("after delivery = %+v, want the %s SLA anchored at %s", rec, DefaultTriageTimeout, deliveredAt)
+	}
+
+	es := NewEscalationStore(g.store, g.clock)
+	ext, err := es.ExtendTriage(context.Background(), rec.ID, 0)
+	if err != nil || !ext.DeadlineAt.Equal(rec.TriageDeadlineAt.Add(DefaultTriageExtend)) {
+		t.Fatalf("ExtendTriage = %+v, %v", ext, err)
+	}
+	if _, err := es.ExtendTriage(context.Background(), rec.ID, 0); !errors.Is(err, ErrTriageAlreadyExtended) {
+		t.Fatalf("second ExtendTriage = %v, want ErrTriageAlreadyExtended", err)
+	}
+
+	g.ticksUntil(ext.DeadlineAt.Add(-PromptReconcileInterval))
+	if rec := g.escalation(); !rec.IsTriaging() {
+		t.Fatalf("failed open at %s, before the extended deadline %s: %+v", g.clock.Now(), ext.DeadlineAt, rec)
+	}
+	g.tick()
+	rec = g.escalation()
+	if !rec.NeedsDecision() || !strings.Contains(rec.Diagnosis, "not triaged within the deadline") {
+		t.Fatalf("at the deadline = %+v, want needs_decision with a timeout diagnosis", rec)
+	}
+}
+
+func TestStarvedTriageWakeFailsOpenAtTheQueueBackstop(t *testing.T) {
+	g := newTriageRig(t)
+	g.prompt() // bootstrap; its turn never ends, so the wake stays queued
+	rec := g.wake()
+	g.ticksUntil(rec.TriageDeadlineAt.Add(-PromptReconcileInterval))
+	if rec := g.escalation(); !rec.IsTriaging() {
+		t.Fatalf("failed open before the queue backstop: %+v", rec)
+	}
+	g.tick()
+	if rec := g.escalation(); !rec.NeedsDecision() || !strings.Contains(rec.Diagnosis, "queue backstop") {
+		t.Fatalf("at the backstop = %+v, want needs_decision", rec)
+	}
+}
+
+func TestTriageFailsOpenWhenTheLLMCannotTakeIt(t *testing.T) {
+	t.Run("prompt fails", func(t *testing.T) {
+		g := newTriageRig(t)
+		g.prompt() // bootstrap
+		g.wake()
+		g.drv.failPrompts(1, errBoom)
+		g.settle()
+		if rec := g.escalation(); !rec.NeedsDecision() || !strings.Contains(rec.Diagnosis, "not delivered") {
+			t.Fatalf("after a failed delivery = %+v, want needs_decision", rec)
+		}
+	})
+	t.Run("harness exits", func(t *testing.T) {
+		g := newTriageRig(t)
+		g.prompt() // bootstrap
+		g.wake()
+		g.drv.events <- DriverEvent{Kind: EventProcessExit, Err: "boom"}
+		g.sync()
+		if rec := g.escalation(); !rec.NeedsDecision() || !strings.Contains(rec.Diagnosis, "unavailable") {
+			t.Fatalf("after the harness died = %+v, want needs_decision", rec)
+		}
+	})
+	t.Run("triage off", func(t *testing.T) {
+		src := &fakeQuestions{}
+		g := &triageRig{src: src}
+		g.rig = newRig(t, func(c *RunnerConfig) {
+			c.Prompts = PromptConfig{Questions: src}
+			c.Runtime.TriageTimeoutSeconds = 0
+		})
+		g.prompt()
+		if rec := g.wake(); !rec.NeedsDecision() {
+			t.Fatalf("with triage_timeout_seconds = 0 the wake seeded %+v, want needs_decision", rec)
 		}
 	})
 }

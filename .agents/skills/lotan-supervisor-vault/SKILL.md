@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-vault"
-description: "Report Vault status for lotan-supervisor and escalate Vault failures; lotan-server holds and renews its own Vault token and brokers per-lease tokens, so the supervisor never runs vault or holds a token. Not for direct model invocation, repos not using Vault, or secret retrieval; load only when lotan supervisor vault --json reports active true."
+description: "Verify Vault claims and failures for lotan-supervisor through a read-only metadata-only subagent, then answer, file a fix bead or escalate; lotan-server owns its Vault token and per-lease tokens, so the supervisor never holds a token or reads a secret. Not for direct model invocation, repos not using Vault, or secret retrieval; load only when lotan supervisor vault --json reports active true."
 disable-model-invocation: true
 ---
 

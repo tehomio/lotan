@@ -131,10 +131,13 @@ message SupervisorInfo {
   int32 pending_approvals = 14;
   // Subagents the supervisor has in flight.
   int32 in_flight_subagents = 15;
-  // Open escalations awaiting an operator decision.
+  // Open escalations awaiting an operator decision; counts only
+  // "needs_decision" (excludes "parked" and "triaging").
   int32 open_escalations = 16;
   // Parked escalations deferred by the operator.
   int32 parked_escalations = 17;
+  // Escalations under LLM triage, hidden from operator attention.
+  int32 triaging_escalations = 18;
 }
 
 // SupervisorList is every registered supervisor.
@@ -283,6 +286,30 @@ message LeaseList {
 message LeaseAbortRequest {
   // Why, at most 256 bytes.
   string reason = 1;
+  // Admin-only override of the rolling 24h budget; RoleAdmin only.
+  bool override = 2;
+}
+
+// ClearExhaustedHTTPRequest is the body of the clear-exhausted HTTP route.
+message ClearExhaustedHTTPRequest {
+  // Run id; required, a valid run id.
+  string run_id = 1;
+  // Why, at most 256 bytes; audit-logged in the run's journal.
+  string reason = 2;
+  // Admin-only override of the rolling 24h budget; RoleAdmin only.
+  bool override = 3;
+}
+
+// KillPaneHTTPRequest is the body of the kill-pane HTTP route.
+message KillPaneHTTPRequest {
+  // Run id; required, a valid run id.
+  string run_id = 1;
+  // Pane id; optional. Empty targets the run's own pane.
+  string pane_id = 2;
+  // Why, at most 256 bytes.
+  string reason = 3;
+  // Admin-only override of the rolling 24h budget; RoleAdmin only.
+  bool override = 4;
 }
 
 // HubTokenInfo is one worker or admin bearer token; it never carries the

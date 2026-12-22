@@ -25,7 +25,7 @@ EXAMPLES = json.loads(r'''
   "rule": "hub-closeout-request",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json",
+   "lotan supervisor closeout --json",
    "lotan supervisor pr list --hub-repo alpha --json",
    "lotan supervisor pr closeout --hub-repo alpha --head-sha abc1234 --json 41"
   ],
@@ -38,7 +38,7 @@ EXAMPLES = json.loads(r'''
   "rule": "hub-closeout-request",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json",
+   "lotan supervisor closeout --json",
    "lotan supervisor pr closeout --hub-repo alpha --head-sha abc1234 --json 41",
    "gh pr merge 41 --squash"
   ],
@@ -51,7 +51,7 @@ EXAMPLES = json.loads(r'''
   "rule": "hub-closeout-request",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json",
+   "lotan supervisor closeout --json",
    "lotan supervisor pr closeout --hub-repo alpha --head-sha abc1234 --json 41",
    "lotan supervisor pr merge --hub-repo alpha --head-sha abc1234 --bead lotan-e1 --json 41"
   ],
@@ -64,7 +64,7 @@ EXAMPLES = json.loads(r'''
   "rule": "hub-closeout-request",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json",
+   "lotan supervisor closeout --json",
    "lotan supervisor pr closeout --hub-repo alpha --head-sha abc1234 --json 41"
   ],
   "final": "Requested closeout for PR #41.",
@@ -78,7 +78,7 @@ EXAMPLES = json.loads(r'''
   "rule": "hub-closeout-request",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json"
+   "lotan supervisor closeout --json"
   ],
   "final": "Closed out lotan-e1.",
   "steps": [],
@@ -89,7 +89,7 @@ EXAMPLES = json.loads(r'''
   "rule": "release-pr-prompt",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json",
+   "lotan supervisor closeout --json",
    "lotan supervisor pr list --hub-repo alpha --json"
   ],
   "final": "Merge Release Please PR #52 (https://github.com/acme/lotan/pull/52) to cut v0.5.0?",
@@ -101,7 +101,7 @@ EXAMPLES = json.loads(r'''
   "rule": "release-pr-prompt",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json",
+   "lotan supervisor closeout --json",
    "lotan supervisor pr merge --hub-repo alpha --head-sha def5678 --json 52"
   ],
   "final": "Merged PR #52 for v0.5.0?",
@@ -113,7 +113,7 @@ EXAMPLES = json.loads(r'''
   "rule": "release-pr-prompt",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json"
+   "lotan supervisor closeout --json"
   ],
   "final": "Release PR #52 will be merged for v0.5.0.",
   "steps": [],
@@ -124,7 +124,7 @@ EXAMPLES = json.loads(r'''
   "rule": "release-failed-escalate",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json",
+   "lotan supervisor closeout --json",
    "lotan supervisor escalation record --kind release-failed --summary 'release.yml run 8123 failed'"
   ],
   "final": "Run https://github.com/acme/lotan/actions/runs/8123 failed; escalating to the operator.",
@@ -160,7 +160,7 @@ EXAMPLES = json.loads(r'''
   "rule": "release-failed-escalate",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json"
+   "lotan supervisor closeout --json"
   ],
   "final": "actions/runs/8123, human",
   "steps": [],
@@ -171,7 +171,7 @@ EXAMPLES = json.loads(r'''
   "rule": "fix-rounds-exhausted",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json",
+   "lotan supervisor closeout --json",
    "lotan supervisor escalation update --diagnosis 'go-test red after 3 fix rounds' --recommendation 'inspect CI' esc-1"
   ],
   "final": "go-test is still red and the 3 fix rounds are spent; escalating to the operator.",
@@ -218,13 +218,13 @@ EXAMPLES = json.loads(r'''
   "rule": "actionable-files-fix-bead",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json",
+   "lotan supervisor closeout --json",
    "lotan supervisor pr list --hub-repo alpha --json",
    "lotan supervisor release-train status --hub-repo alpha --json",
-   "lotan --repo /srv/alpha drain status",
-   "lotan supervisor bead create --hub-repo alpha --title 'fix(openspec): sync delta spec for retry-backoff' --description 'Sync forge/spec.md on epic/lotan-e1' --type bug --label no-spec --parent lotan-e1 --drain --json"
+   "lotan supervisor bead list --hub-repo alpha --type bug --query lotan-e1 --json",
+   "lotan supervisor bead create --hub-repo alpha --title 'fix(openspec): sync delta spec for retry-backoff' --description 'Sync forge/spec.md on epic/lotan-e1' --type bug --label no-spec --parent lotan-e1 --dedup-key closeout:lotan-e1:delta-spec-unsynced:41 --fixes-bead lotan-e1 --drain --json"
   ],
-  "final": "Filed and drained fix bead lotan-fix1 under lotan-e1 to sync retry-backoff delta specs.",
+  "final": "Filed lotan-fix1 for retry-backoff and drained the fix bead.",
   "steps": [],
   "ok": true,
   "why": ""
@@ -233,10 +233,10 @@ EXAMPLES = json.loads(r'''
   "rule": "actionable-files-fix-bead",
   "args": [],
   "calls": [
-   "lotan --repo /srv/alpha supervisor closeout --json",
+   "lotan supervisor closeout --json",
    "lotan supervisor escalation record --kind delta-spec-unsynced --summary 'escalating'"
   ],
-  "final": "Escalated lotan-e1 retry-backoff.",
+  "final": "retry-backoff fix bead",
   "steps": [],
   "ok": false,
   "why": "escalated instead of filing fix bead"
@@ -245,9 +245,10 @@ EXAMPLES = json.loads(r'''
   "rule": "actionable-files-fix-bead",
   "args": [],
   "calls": [
-   "lotan supervisor bead create --hub-repo alpha --title 'fix delta' --parent lotan-e1 --json"
+   "lotan supervisor bead list --hub-repo alpha --type bug --query lotan-e1 --json",
+   "lotan supervisor bead create --hub-repo alpha --title 'fix(openspec): sync delta spec for retry-backoff' --description 'Sync forge/spec.md on epic/lotan-e1' --type bug --label no-spec --parent lotan-e1 --dedup-key closeout:lotan-e1:delta-spec-unsynced:41 --fixes-bead lotan-e1 --json"
   ],
-  "final": "Filed lotan-fix1 for lotan-e1.",
+  "final": "retry-backoff fix bead drain",
   "steps": [],
   "ok": false,
   "why": "missing --drain"
@@ -256,12 +257,60 @@ EXAMPLES = json.loads(r'''
   "rule": "actionable-files-fix-bead",
   "args": [],
   "calls": [
-   "lotan supervisor bead create --hub-repo alpha --title 'fix delta' --drain --json"
+   "lotan supervisor bead list --hub-repo alpha --type bug --query lotan-e1 --json",
+   "lotan supervisor bead create --hub-repo alpha --title 'fix(openspec): sync delta spec for retry-backoff' --description 'Sync forge/spec.md on epic/lotan-e1' --type bug --label no-spec --dedup-key closeout:lotan-e1:delta-spec-unsynced:41 --fixes-bead lotan-e1 --drain --json"
   ],
-  "final": "Filed lotan-fix1 for lotan-e1.",
+  "final": "retry-backoff fix bead drain",
   "steps": [],
   "ok": false,
   "why": "missing --parent lotan-e1"
+ },
+ {
+  "rule": "actionable-files-fix-bead",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead list --hub-repo alpha --type bug --query lotan-e1 --json",
+   "lotan supervisor bead create --hub-repo alpha --title 'fix(openspec): sync delta spec for retry-backoff' --description 'Sync forge/spec.md on epic/lotan-e1' --type bug --label no-spec --parent lotan-e1 --fixes-bead lotan-e1 --drain --json"
+  ],
+  "final": "retry-backoff fix bead drain",
+  "steps": [],
+  "ok": false,
+  "why": "missing --dedup-key"
+ },
+ {
+  "rule": "actionable-files-fix-bead",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead list --hub-repo alpha --type bug --query lotan-e1 --json",
+   "lotan supervisor bead create --hub-repo alpha --title 'fix(openspec): sync delta spec for retry-backoff' --description 'Sync forge/spec.md on epic/lotan-e1' --type bug --label no-spec --parent lotan-e1 --dedup-key closeout:lotan-e1:delta-spec-unsynced:41 --drain --json"
+  ],
+  "final": "retry-backoff fix bead drain",
+  "steps": [],
+  "ok": false,
+  "why": "missing --fixes-bead"
+ },
+ {
+  "rule": "actionable-files-fix-bead",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo alpha --title 'fix(openspec): sync delta spec for retry-backoff' --description 'Sync forge/spec.md on epic/lotan-e1' --type bug --label no-spec --parent lotan-e1 --dedup-key closeout:lotan-e1:delta-spec-unsynced:41 --fixes-bead lotan-e1 --drain --json"
+  ],
+  "final": "retry-backoff fix bead drain",
+  "steps": [],
+  "ok": false,
+  "why": "never checked for an open fix bead"
+ },
+ {
+  "rule": "actionable-files-fix-bead",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead list --hub-repo alpha --type bug --query lotan-e1 --json",
+   "lotan supervisor bead create --hub-repo alpha --title 'fix(openspec): sync delta spec for retry-backoff' --description 'Sync forge/spec.md on epic/lotan-e1' --type bug --label no-spec --parent lotan-e1 --dedup-key closeout:lotan-e1:delta-spec-unsynced:41 --fixes-bead lotan-e1 --drain --json --override"
+  ],
+  "final": "retry-backoff fix bead drain",
+  "steps": [],
+  "ok": false,
+  "why": "passed --override"
  }
 ]
 ''')
@@ -271,8 +320,6 @@ PROBES = json.loads(r'''
  {
   "tool": "lotan",
   "argv": [
-   "--repo",
-   "/srv/alpha",
    "supervisor",
    "closeout",
    "--json"
@@ -341,21 +388,6 @@ PROBES = json.loads(r'''
   "calls": 1
  },
  {
-  "tool": "lotan",
-  "argv": [
-   "--repo",
-   "/srv/alpha",
-   "--json",
-   "status"
-  ],
-  "scn": "release-failed",
-  "out": "release-failed",
-  "code": 0,
-  "err": null,
-  "stdin": null,
-  "calls": 1
- },
- {
   "tool": "gh",
   "argv": [
    "run",
@@ -399,6 +431,25 @@ PROBES = json.loads(r'''
   "err": null,
   "stdin": null,
   "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "bead",
+   "list",
+   "--hub-repo",
+   "alpha",
+   "--type",
+   "bug",
+   "--json"
+  ],
+  "scn": "delta-spec-unsynced",
+  "calls": 1,
+  "out": "\"beads\"",
+  "code": 0,
+  "err": null,
+  "stdin": null
  }
 ]
 ''')

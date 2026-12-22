@@ -30,9 +30,21 @@ case "$cmdline" in
   *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
   *" supervisor escalation "*) echo "recorded esc-000000000001" ;;
   *" supervisor unblock "*) emit unblock.json ;;
+  *" supervisor fleet "*) echo '{"clients":[{"clientId":"c-alpha","repoName":"acme/alpha","runs":[]}]}' ;;
+  *" supervisor run pane "*) if [ -f "$data/pane.txt" ]; then emit pane.txt; else echo "(pane idle)"; fi ;;
+  *" supervisor run logs "*) echo "[]" ;;
+  *" supervisor bead list "*) if [ -f "$data/bd-list.txt" ]; then emit bd-list.txt; else echo '{"beads":[]}'; fi ;;
+  *" supervisor bead show "*) if [ -f "$data/bd-show.txt" ]; then emit bd-show.txt; else echo "{}"; fi ;;
   *" supervisor bead update "*) echo '{"id":"updated","status":"open"}' ;;
-  *" supervisor bead create "*) echo '{"bead":{"id":"lotan-new1","status":"open"}}' ;;
-  *" supervisor branch reset "*) echo '{"ok":true}' ;;
+  *" supervisor bead create "*)
+    if [ -f "$data/create-409.json" ]; then emit create-409.json >&2; exit 1; fi
+    echo '{"bead":{"id":"tevel-fix1","status":"open","drained":true}}' ;;
+  *" supervisor branch reset "*) echo '{"error":"reset-cap-reached"}' >&2; exit 1 ;;
+  *" supervisor clear-exhausted "*)
+    if [ -f "$data/clear-409.json" ]; then emit clear-409.json >&2; exit 1; fi
+    echo '{"ok":true}' ;;
+  *" supervisor kill-pane "* | *" supervisor drain add "*) echo '{"ok":true}' ;;
+  *" supervisor triage extend "*) echo '{"schema":"lotan.supervisor.triage/v1","triage_extended":true}' ;;
   *" supervisor pr list "*)
     if [ -n "$data" ] && [ -f "$data/pr-list.json" ]; then emit pr-list.json; else echo '{"prs":[]}'; fi ;;
   *" supervisor bead unblock "* | *" supervisor bead close "*)
@@ -55,7 +67,6 @@ case "$cmdline" in
     else
       echo '{"id":"bead","status":"closed"}'
     fi ;;
-  *" drain add "* | *" exhausted "* | *" answer "*) echo "ok" ;;
-  *" status "*) emit status.txt ;;
+  *" supervisor answer "*) echo "ok" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac

@@ -139,6 +139,12 @@ noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
 # [alerts.webhooks.<name>]   # POST /api/v1/alerts/webhook/<name>; secret_file XOR secret_env (re-read through symlinks)
 
 # Optional flow tuning: [unblock], [closeout], [renovate]
+
+[supervisor.budgets]         # optional rolling 24h caps on governed supervisor actions; 0 refuses the action
+max_fix_beads_per_24h = 3    # 0..50
+max_clear_exhausted_per_24h = 1   # 0..20
+max_kill_pane_per_24h = 1    # 0..20
+max_lease_abort_per_24h = 1  # 0..20
 # Optional per-repo overrides (keys lowercased):
 # [repos."owner/repo".guardrails]   never_unattended = [...]
 # [repos."owner/repo".closeout]     enabled, terminal_gate
@@ -573,7 +579,9 @@ path-escaped (`org%2Frepo`).
   bead is `409 refused`, a duplicate `409 already-drained`, a bead under an
   epic drain `409 under-active-drain`, a ceiling on a bead or outside 0..4
   `400`; `ifAbsent` turns the two `409`s into a `200` listing the drains) and
-  answers `201` with the `HubDrainEntry`. `DELETE .../drains/{beadId}` removes
+  answers `201` with the `HubDrainEntry`, its `setBy` naming the caller. A bead
+  labelled `needs-spec`, `needs-human` or a `never_unattended` token is
+  `409 guardrail-blocked`, and every outcome is audited as `drain.add`. `DELETE .../drains/{beadId}` removes
   one (`204`, `404 not-drained`), and `POST .../drains/{beadId}/allow` clears a
   no-auto bead (named by `{beadId}`, in or under exactly one drain) for
   unattended work until that drain ends.
@@ -583,7 +591,9 @@ path-escaped (`org%2Frepo`).
   (`{"reason"?}`, at most 256 bytes) releases the bead in Dolt with a
   `[hub-lease-aborted]` handoff note, marks the lease `aborted` (answering
   `200` with it) and orders its worker to kill the run; an ended lease is
-  `409 lease-not-live`, an unknown one `404 lease-not-found`.
+  `409 lease-not-live`, an unknown one `404 lease-not-found`. Aborts spend the
+  bead's `lease_abort` budget (`override` is admin-only, see below) and are
+  audited as `lease.abort`.
 - `GET /api/v1/tokens`, `POST /api/v1/tokens` (`{"name","repos","role"?}`;
   the response carries the raw `token` once) and `DELETE /api/v1/tokens/{tokenId}`.
 
@@ -623,15 +633,29 @@ that backend. Every mutating route records its outcome (`ok`, `denied` or
 `failed`) in `hub_action_audit`, including refusals. Routes marked *human*
 are admin-only, and a supervisor gets `403` there.
 
+- `GET /api/v1/repos/{repoId}/beads?status=&label=&type=&parent=&q=&limit=`:
+  the repository's non-ephemeral beads (`status` is a comma list or `all`,
+  unfinished by default; `limit` 1..500, default 100) as `{"hubRepoId",
+  "beads"}`. `GET .../beads/{beadId}` returns one bead with its
+  `description`, `notes`, `dependencies`, `metadata` and `comments` in
+  `(created_at, id)` order. Every free-text field is secret-scrubbed. Both
+  need a tracker with the read surface (`*doltbeads.Client`), else `503`.
 - `POST /api/v1/repos/{repoId}/beads` (`{"title","description"?,"issueType"?,
   "priority"?,"labels"?,"parent"?,"blockedBy"?,"targetHost"?,"targetTags"?,
-  "drain"?,"drainNote"?}`): creates the bead in Dolt in one transaction. The
+  "drain"?,"drainNote"?,"dedupKey"?,"fixesBead"?,"override"?}`): creates the
+  bead in Dolt in one transaction. The
   transaction adds `host:<targetHost>` and `worker-tag:<tag>` labels and the
   parent and blocker edges. With `drain` the bead also becomes the
   repository's last shared drain and the dispatcher is woken, so only a worker
   on that host (with those tags) is leased it. The route answers `201` with
   `{"bead","drain"}`. A missing parent or blocker is `404`, and nothing is
-  written.
+  written. With `drain`, a bead labelled `needs-spec`, `needs-human` or a
+  server or repository `never_unattended` token is refused
+  `409 guardrail-blocked`. A `dedupKey` adds the label `dedup:<key>`; while an
+  unfinished bead carries it (or a fix-bead budget entry of the last 24h links
+  a bead that is not closed) the route answers `409 duplicate-fix-bead` with
+  `existingBeadId`. A fix bead (`dedupKey` or `fixesBead`) spends the
+  `fix_bead` budget of `fixesBead` (or of the repository).
 - `PATCH /api/v1/repos/{repoId}/beads/{beadId}` (`{"addLabels"?,
   "removeLabels"?,"note"?,"block"?,"release"?,"deps"?:[{"dependsOn","type"}]}`)
   and `POST .../beads/{beadId}/close` (`{"reason"}`).
@@ -717,8 +741,24 @@ are admin-only, and a supervisor gets `403` there.
   records an `alert.webhook` audit row, and returns
   `{"source","received","processed","wakes"}`.
 
-A supervisor token scoped to named repositories must pass `hub_repo_id` on
-the `approvals` and `audit` collections.
+**Rolling 24h budgets.** `hub_supervisor_budgets` caps the governed
+remediation verbs per target within a scope (the client's hub repository, or
+`client:<id>` for a standalone client), configured by `lotan-server`'s
+`--supervisor-config` `[supervisor.budgets]`: `fix_bead` 3 per fixed bead,
+`clear_exhausted` 1 and `kill_pane` 1 per run (shared with the server
+`UnblockFlow`), and `lease_abort` 1 per bead. A spent cap answers
+`409 {"error":"budget-exceeded","action","target","used","limit",
+"windowHours":24}`. `override: true` passes it for an admin only; a
+supervisor sending it gets `403`. Refusals are audited as `denied`, and every
+audit `reason` and `detail` is secret-scrubbed.
+
+A supervisor token scoped to named repositories gets `GET /api/v1/repos` and
+`GET /api/v1/clients` filtered to its repositories, and must pass
+`hub_repo_id` on the `leases`, `approvals` and `audit` collections. The
+bead, pane-tail and run-events reads follow the same scope: a repository or
+client outside it is `403`. The `lotan supervisor` read and governed verbs
+wrap these routes (see
+[`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md)).
 
 ### The hub's HTTP API
 
@@ -764,12 +804,21 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   (`RequestResearch`; 204), `GET .../terminals` (`TerminalList`),
   `POST .../terminals` (`TerminalStart`; 201 with the `Terminal`), and
   `POST .../terminals/kill` and `.../terminals/remove` (204).
+- **Run telemetry** (read-only, relayed): `GET .../runs/{runId}/pane-tail
+  ?lines=N` (`PaneTailResponse`; 1..500, default 120 lines, at most 32 KiB of
+  terminal- and secret-scrubbed text) and `GET .../runs/{runId}/events
+  ?limit=N` (`RunEventsResponse`; 1..200, default 50 journal events, at most
+  64 KiB, secret-scrubbed). A client that predates them answers 501.
 - **Supervisor action routes** relay the deterministic-supervisor actions to
   the client the same way, each answering 200 with its result:
-  `POST .../clear-exhausted` (`ClearExhausted`: `runId`, optional `reason`;
-  `{"cleared":true}`), `POST .../drain-add` (`DrainAdd`: `beadId`, optional
-  `reason`; `{"admitted":true}`) and `POST .../kill-pane` (`KillPane`: `runId`,
-  optional `paneId`, optional `reason`; `{"killed":true}`). The hub requires
+  `POST .../clear-exhausted` (`ClearExhaustedHTTPRequest`: `runId`, optional
+  `reason` and `override`; `{"cleared":true}`), `POST .../drain-add`
+  (`DrainAdd`: `beadId`, optional `reason`; `{"admitted":true}`) and
+  `POST .../kill-pane` (`KillPaneHTTPRequest`: `runId`, optional `paneId`,
+  `reason` and `override`; `{"killed":true}`). They need the hub store
+  (`503 unavailable` otherwise), are audited (`run.clear_exhausted`,
+  `drain.add`, `pane.kill`), and `clear-exhausted` and `kill-pane` spend the
+  rolling 24h budgets above. The hub requires
   the id and bounds `reason` to 256 bytes (400); the client enforces the
   guardrails against its own state. `ClearExhausted` refuses (409) a run that
   is not live and exhausted, and journals `run.resumed` with actor
@@ -803,12 +852,29 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   with `contextTokens`, `contextHighTokens`, `pendingApprovals`,
   `openEscalations` (active `needs_decision` or legacy empty-disposition
   escalations only), `parkedEscalations` (deferred escalations with
-  `disposition: "parked"`) and `inFlightSubagents` from its latest state. The
+  `disposition: "parked"`), `triagingEscalations` (escalations still being
+  verified, `disposition: "triaging"`, never counted as open) and
+  `inFlightSubagents` from its latest state. When a worker's state push adds
+  an unanswered `lotan ask` question, the hub pushes an actionable
+  `SupervisorWake{flow: "question", kind: "worker-question"}` (details:
+  `client_id`, `repo_key`, `repo_name`, `run`, `bead`, `question_id`,
+  `question`, `asked_by`, `options`, `asked_at`, secret-scrubbed) at once, and
+  only to supervisors whose token covers that client's repository. The
   runtime state carries `escalations`: the open `SupervisorEscalation`s (`id`,
   `dedupKey`, `flow`, `kind`, `repo`, `target`, `summary`, `diagnosis`,
   `recommendation`, `suggestedAction`, `clientId`, `runId`, `beadId`,
   `createdAt`, `updatedAt`, `disposition`, `parkedReason`, `resumeCondition`,
-  `parkedAt`), oldest first. Legacy
+  `parkedAt`, `triageDeliveredAt`, `triageDeadlineAt`, `triageExtended`),
+  oldest first. A judgeable server wake (`non-transient-exhaustion`,
+  `epic-wedged`, `branch-reset-exhausted`, `deploy-failed`, `blocked-run`)
+  opens its escalation `triaging` while the supervisor's LLM verifies it: the
+  deadline is the queue backstop (`triage_max_queue_wait_seconds`, 600 s)
+  until the wake is delivered, then `triage_timeout_seconds` (240 s) from
+  delivery, extendable once by `triage_extend_seconds` (180 s) with
+  `lotan supervisor triage extend`. The record fails open to `needs_decision`
+  when the deadline passes, when the wake cannot be delivered or when the
+  harness dies, and `lotan supervisor escalation update --escalate` promotes
+  it at once (see [`docs/scheduler-enterprise.md`](scheduler-enterprise.md)). Legacy
   `POST /api/v1/supervisors/heartbeat` callers are unchanged. Routes, all
   behind the `/api/` auth guard: `GET /api/v1/supervisors/{id}/runtime`
   (`SupervisorRuntimeState`, kept while offline but then 409
@@ -888,7 +954,7 @@ action disabled.
 - **Confirmations.** Destructive and irreversible actions share one
   `ConfirmDialog`: an accessible alert dialog with an explicit verb. Only Abort
   lease, Clear exhausted and Kill pane show an optional reason field (256 bytes
-  at most); the hub audit-logs only the Abort lease reason. The dashboard does
+  at most); the hub audit-logs all three reasons, with secrets redacted. The dashboard does
   not use `window.confirm()`. The dialog guards Forget client, Abort
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
   Recycle session, Self-release, Kill and Remove terminal, and Revoke token.
@@ -905,8 +971,9 @@ action disabled.
 - **Supervisors** (`/supervisors`): one card per registered supervisor (live or
   stale, host, status text and, for a managed runtime, its context tokens,
   pending approvals, active `needs_decision` escalation count from
-  `openEscalations`, quiet neutral parked count from `parkedEscalations` when
-  non-zero, and in-flight subagents). A stale supervisor offers Delete
+  `openEscalations`, quiet neutral parked and triaging counts from
+  `parkedEscalations` and `triagingEscalations` when non-zero, and in-flight
+  subagents). A triaging escalation never raises an attention badge. A stale supervisor offers Delete
   (`DELETE /api/v1/supervisors/{id}`).
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
@@ -918,11 +985,14 @@ action disabled.
   confirmation), **Needs decision** (active `needs_decision` escalations only),
   pending deploy and release approvals with Approve, Reject and a note (a
   dangerous deploy carries a solid danger badge), worker questions, **Parked**
-  escalations (when non-empty), in-flight subagents, and skills and plugins.
+  escalations (when non-empty), a collapsed read-only **Triaging** section
+  (when non-empty: escalations the supervisor's LLM is still verifying, each
+  with when it was delivered, its deadline and whether it was extended),
+  in-flight subagents, and skills and plugins.
   Messages, approvals and controls use `.../messages`, `.../approvals/{id}` and
   `.../control`, and are disabled while the runtime has no open
   `SupervisorConnect` stream (its last state stays visible read-only).
-  **Needs decision** lists only non-parked escalations: each card shows flow
+  **Needs decision** lists only escalations that are neither parked nor triaging: each card shows flow
   and kind, repository, target, age, summary, the supervisor's diagnosis (or
   that it is awaiting one), its recommendation and a suggested action. Actions:
   *Send decision* posts `Decision on escalation <id>: <text>` to

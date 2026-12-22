@@ -219,6 +219,33 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 )`,
 		},
 	},
+	{
+		version: 5,
+		// Rolling-24h budget ledger for the supervisor's governed mutations.
+		// scope_key is hub_repo_id for hub repos (hub_repo_id non-NULL, so the
+		// FK cascades on DeleteRepo) and "client:<id>" for standalone clients
+		// (hub_repo_id SQL NULL, which the FK permits on both dialects).
+		statements: []string{
+			`CREATE TABLE hub_supervisor_budgets (
+  entry_id       TEXT PRIMARY KEY,
+  scope_key      TEXT NOT NULL,
+  hub_repo_id    TEXT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  action         TEXT NOT NULL CHECK (action IN ('fix_bead', 'clear_exhausted', 'kill_pane', 'lease_abort')),
+  target_key     TEXT NOT NULL,
+  actor_role     TEXT NOT NULL DEFAULT '',
+  actor_name     TEXT NOT NULL DEFAULT '',
+  dedup_key      TEXT NOT NULL DEFAULT '',
+  linked_bead_id TEXT NOT NULL DEFAULT '',
+  fixes_bead_id  TEXT NOT NULL DEFAULT '',
+  created_at     TEXT NOT NULL
+)`,
+			`CREATE INDEX idx_hub_supervisor_budgets_window
+  ON hub_supervisor_budgets (scope_key, action, target_key, created_at)`,
+			`CREATE INDEX idx_hub_supervisor_budgets_dedup
+  ON hub_supervisor_budgets (scope_key, dedup_key)
+  WHERE dedup_key <> ''`,
+		},
+	},
 }
 
 // migrate applies every migration not yet recorded in schema_migrations, each

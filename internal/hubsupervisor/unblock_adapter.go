@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/webview"
 )
@@ -69,9 +70,26 @@ type HubActionRelay struct {
 	Wake              DispatcherWaker
 	Guardrails        config.Guardrails
 	GuardrailsForRepo func(repo hubstore.Repo) config.Guardrails
-	Actor             string
-	Now               func() time.Time
+	// BudgetStore, when set, holds ClearExhausted and KillPane to the
+	// rolling 24h hub_supervisor_budgets caps they share with the governed
+	// HTTP routes (per run, scoped to the client's hub repository or
+	// "client:<id>"); nil leaves them uncapped.
+	BudgetStore SupervisorBudgetStore
+	// Budgets are the caps BudgetStore enforces; nil means
+	// hubserver.DefaultBudgets.
+	Budgets *hubserver.Budgets
+	Actor   string
+	Now     func() time.Time
 }
+
+// SupervisorBudgetStore is the part of hubstore.Store HubActionRelay spends
+// supervisor budgets through.
+type SupervisorBudgetStore interface {
+	RecordSupervisorBudget(ctx context.Context, e hubstore.BudgetEntry) (hubstore.BudgetEntry, error)
+	CountSupervisorBudgetSince(ctx context.Context, scopeKey, action, targetKey string, since time.Time) (int, error)
+}
+
+var _ SupervisorBudgetStore = hubstore.Store(nil)
 
 var _ supervisorflows.ActionRelay = (*HubActionRelay)(nil)
 
@@ -89,20 +107,65 @@ func (r *HubActionRelay) now() time.Time {
 	return time.Now()
 }
 
-// ClearExhausted implements supervisorflows.ActionRelay.
+// ClearExhausted implements supervisorflows.ActionRelay, within the shared
+// clear_exhausted budget.
 func (r *HubActionRelay) ClearExhausted(ctx context.Context, clientID, runID, reason string) error {
 	if r.Relay == nil {
 		return errors.New("hubsupervisor: action relay is not configured")
 	}
-	return r.Relay.ClearExhausted(ctx, clientID, runID, reason)
+	return r.withinBudget(ctx, hubstore.BudgetActionClearExhausted, clientID, runID, func() error {
+		return r.Relay.ClearExhausted(ctx, clientID, runID, reason)
+	})
 }
 
-// KillPane implements supervisorflows.ActionRelay.
+// KillPane implements supervisorflows.ActionRelay, within the shared
+// kill_pane budget.
 func (r *HubActionRelay) KillPane(ctx context.Context, clientID, runID, paneID, reason string) error {
 	if r.Relay == nil {
 		return errors.New("hubsupervisor: action relay is not configured")
 	}
-	return r.Relay.KillPane(ctx, clientID, runID, paneID, reason)
+	return r.withinBudget(ctx, hubstore.BudgetActionKillPane, clientID, runID, func() error {
+		return r.Relay.KillPane(ctx, clientID, runID, paneID, reason)
+	})
+}
+
+// withinBudget runs act unless the rolling 24h budget of action for runID
+// is spent (supervisorflows.ErrRelayRefused), and spends one unit after act
+// succeeds. Without a BudgetStore it just runs act.
+func (r *HubActionRelay) withinBudget(ctx context.Context, action, clientID, runID string, act func() error) error {
+	if r.BudgetStore == nil {
+		return act()
+	}
+	var hubRepoID string
+	if r.Registry != nil {
+		hubRepoID, _, _, _ = r.Registry.Dispatched(clientID)
+	}
+	scope, repoID := hubserver.BudgetScope(hubRepoID, clientID)
+	budgets := hubserver.DefaultBudgets()
+	if r.Budgets != nil {
+		budgets = *r.Budgets
+	}
+	limit := budgets.Limit(action)
+	now := r.now().UTC()
+	used, err := r.BudgetStore.CountSupervisorBudgetSince(ctx, scope, action, runID, now.Add(-hubserver.BudgetWindow))
+	if err != nil {
+		return fmt.Errorf("hubsupervisor: read the %s budget: %w", action, err)
+	}
+	if used >= limit {
+		return fmt.Errorf("%w: budget-exceeded: the %s budget for run %s is spent (%d of %d in the last 24h)",
+			supervisorflows.ErrRelayRefused, action, supervisorflows.Scrub(runID, 64), used, limit)
+	}
+	if err := act(); err != nil {
+		return err
+	}
+	_, err = r.BudgetStore.RecordSupervisorBudget(context.WithoutCancel(ctx), hubstore.BudgetEntry{
+		ScopeKey: scope, HubRepoID: repoID, Action: action, TargetKey: runID,
+		ActorRole: hubstore.RoleSupervisor, ActorName: r.actor(), CreatedAt: now,
+	})
+	if err != nil {
+		slog.Default().Warn("supervisor budget entry not recorded", "action", action, "run", runID, "err", err)
+	}
+	return nil
 }
 
 // DrainAdd implements supervisorflows.ActionRelay.
@@ -130,6 +193,7 @@ func (r *HubActionRelay) hubRepoFor(clientID string) (string, bool) {
 }
 
 func (r *HubActionRelay) admitHubDrain(ctx context.Context, hubRepoID, beadID, reason string) error {
+	reason = redact.Secrets(reason)
 	if !beads.ValidID(beadID) {
 		return fmt.Errorf("%w: %q is not a valid bead id", supervisorflows.ErrRelayRefused, supervisorflows.Scrub(beadID, 64))
 	}

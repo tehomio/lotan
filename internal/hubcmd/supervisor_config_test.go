@@ -55,6 +55,47 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 	}
 }
 
+func TestParseSupervisorConfigBudgets(t *testing.T) {
+	cfg, err := ParseSupervisorConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (SupervisorBudgets{MaxFixBeadsPer24h: 3, MaxClearExhaustedPer24h: 1, MaxKillPanePer24h: 1, MaxLeaseAbortPer24h: 1}); cfg.Budgets != want {
+		t.Fatalf("default budgets = %+v, want %+v", cfg.Budgets, want)
+	}
+
+	// A key the table omits keeps its default; 0 and the upper bounds are valid.
+	cfg, err = ParseSupervisorConfig("[supervisor.budgets]\nmax_fix_beads_per_24h = 50\nmax_kill_pane_per_24h = 0\nmax_lease_abort_per_24h = 20\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (SupervisorBudgets{MaxFixBeadsPer24h: 50, MaxClearExhaustedPer24h: 1, MaxKillPanePer24h: 0, MaxLeaseAbortPer24h: 20}); cfg.Budgets != want {
+		t.Fatalf("budgets = %+v, want %+v", cfg.Budgets, want)
+	}
+}
+
+func TestParseSupervisorConfigBudgetsRefusalsNameTheKeyWithoutEchoing(t *testing.T) {
+	for _, tc := range []struct{ doc, key, value string }{
+		{"[supervisor.budgets]\nmax_fix_beads_per_24h = -7\n", "supervisor.budgets.max_fix_beads_per_24h", "-7"},
+		{"[supervisor.budgets]\nmax_fix_beads_per_24h = 51\n", "supervisor.budgets.max_fix_beads_per_24h", "51"},
+		{"[supervisor.budgets]\nmax_clear_exhausted_per_24h = 21\n", "supervisor.budgets.max_clear_exhausted_per_24h", "21"},
+		{"[supervisor.budgets]\nmax_kill_pane_per_24h = 21\n", "supervisor.budgets.max_kill_pane_per_24h", "21"},
+		{"[supervisor.budgets]\nmax_lease_abort_per_24h = 21\n", "supervisor.budgets.max_lease_abort_per_24h", "21"},
+		{"[supervisor.budgets]\nmax_lease_abort_per_24h = 4242\n", "supervisor.budgets.max_lease_abort_per_24h", "4242"},
+		{"[supervisor.budgets]\nmax_branch_resets_per_24h = 1\n", "max_branch_resets_per_24h", ""},
+		{"[supervisor.runtime]\ntriage_timeout_seconds = 1\n", "supervisor.runtime", ""},
+	} {
+		_, err := ParseSupervisorConfig(tc.doc)
+		if err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("ParseSupervisorConfig(%q) error = %v, want it to name %q", tc.doc, err, tc.key)
+			continue
+		}
+		if tc.value != "" && strings.Contains(err.Error(), tc.value) {
+			t.Errorf("ParseSupervisorConfig(%q) error echoes the value %q: %v", tc.doc, tc.value, err)
+		}
+	}
+}
+
 func TestParseSupervisorConfigBackwardsCompatibleVaultOnlyDefaults(t *testing.T) {
 	cfg, err := ParseSupervisorConfig("[vault]\naddress = \"https://vault.example.com\"\ntoken_file = \"/tmp/t\"\n")
 	if err != nil {

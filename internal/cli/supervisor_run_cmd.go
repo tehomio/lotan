@@ -141,6 +141,9 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 	}
 
 	promptLauncher := supervisorPromptLauncher(in.Config, in.Home, in.ID, in.Logf)
+	// A question reaches the LLM through its triage wake whenever a pane or
+	// the headless triage handles it, so the status loop does not wake for it.
+	questionsHandled := promptLauncher != nil || sup.Runtime.QuestionTriageTimeoutSeconds >= 0
 	rc := supervisorrun.RunnerConfig{
 		SupervisorID: in.ID,
 		Runtime:      sup.Runtime,
@@ -148,7 +151,7 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 		Store:        store,
 		Plugins:      supervisorPluginRegistry(in.Opts, in.Home, in.Config.RepoRoot),
 		HostHygiene:  sup.HostHygiene,
-		Status:       &prodStatusCollector{targets: targets, hub: hub, logf: in.Logf, skipQuestionAnomalies: promptLauncher != nil},
+		Status:       &prodStatusCollector{targets: targets, hub: hub, logf: in.Logf, skipQuestionAnomalies: questionsHandled},
 		Flows:        flows.Registry,
 		FlowEnv:      flows.Env,
 		Logf:         in.Logf,

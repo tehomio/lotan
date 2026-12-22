@@ -66,6 +66,36 @@ var (
 	deployPersonaPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 )
 
+// SupervisorBudgets are the rolling 24h caps on governed supervisor remediation
+// actions, from [supervisor.budgets]. Each counts per target within its scope
+// (a hub repository or standalone client); 0 refuses the action outright.
+type SupervisorBudgets struct {
+	MaxFixBeadsPer24h       int
+	MaxClearExhaustedPer24h int
+	MaxKillPanePer24h       int
+	MaxLeaseAbortPer24h     int
+}
+
+// Defaults and upper bounds of [supervisor.budgets].
+const (
+	defaultMaxFixBeadsPer24h       = 3
+	defaultMaxClearExhaustedPer24h = 1
+	defaultMaxKillPanePer24h       = 1
+	defaultMaxLeaseAbortPer24h     = 1
+	maxFixBeadsPer24h              = 50
+	maxActionPer24h                = 20
+)
+
+// DefaultSupervisorBudgets returns the built-in [supervisor.budgets] caps.
+func DefaultSupervisorBudgets() SupervisorBudgets {
+	return SupervisorBudgets{
+		MaxFixBeadsPer24h:       defaultMaxFixBeadsPer24h,
+		MaxClearExhaustedPer24h: defaultMaxClearExhaustedPer24h,
+		MaxKillPanePer24h:       defaultMaxKillPanePer24h,
+		MaxLeaseAbortPer24h:     defaultMaxLeaseAbortPer24h,
+	}
+}
+
 // RepoOverride holds optional per-repository overrides under [repos."owner/repo"].
 type RepoOverride struct {
 	Guardrails config.Guardrails
@@ -109,6 +139,9 @@ type SupervisorConfig struct {
 	// Supervisor holds the resolved flow configuration (alerts, unblock,
 	// closeout, renovate, deploy, vault) passed to hubsupervisor.Host.
 	Supervisor config.Supervisor
+	// Budgets are the [supervisor.budgets] rolling 24h caps on governed
+	// supervisor actions (defaults from DefaultSupervisorBudgets).
+	Budgets SupervisorBudgets
 	// Webhooks are the configured push alert webhooks by source name.
 	Webhooks map[string]hubsupervisor.WebhookConfig
 	// Adapters are the trusted deploy adapters, by name.
@@ -142,6 +175,7 @@ func DefaultSupervisorConfig() SupervisorConfig {
 	return SupervisorConfig{
 		Guardrails:           config.DefaultGuardrails(),
 		Supervisor:           config.DefaultSupervisor(),
+		Budgets:              DefaultSupervisorBudgets(),
 		ReleaseWatchInterval: DefaultReleaseWatchInterval,
 		SyncHeldPRs:          true,
 		SyncInterval:         DefaultBranchSyncInterval,
@@ -175,6 +209,20 @@ type supervisorConfigFile struct {
 	Repos        map[string]repoTable `toml:"repos"`
 	ReleaseTrain releaseTrainTable    `toml:"release_train"`
 	Dependencies dependenciesTable    `toml:"dependencies"`
+	Supervisor   *supervisorTable     `toml:"supervisor"`
+}
+
+// supervisorTable is the [supervisor] table: only [supervisor.budgets]
+// is trusted server configuration; the runtime keys are local-only.
+type supervisorTable struct {
+	Budgets *budgetsTable `toml:"budgets"`
+}
+
+type budgetsTable struct {
+	MaxFixBeadsPer24h       *int `toml:"max_fix_beads_per_24h"`
+	MaxClearExhaustedPer24h *int `toml:"max_clear_exhausted_per_24h"`
+	MaxKillPanePer24h       *int `toml:"max_kill_pane_per_24h"`
+	MaxLeaseAbortPer24h     *int `toml:"max_lease_abort_per_24h"`
 }
 
 type guardrailsTable struct {
@@ -428,6 +476,11 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	}
 	if raw.Renovate != nil {
 		if err := cfg.applyRenovate(*raw.Renovate); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if raw.Supervisor != nil && raw.Supervisor.Budgets != nil {
+		if err := cfg.applyBudgets(*raw.Supervisor.Budgets); err != nil {
 			return SupervisorConfig{}, err
 		}
 	}
@@ -1160,6 +1213,33 @@ func expandConfigFilePath(key, p string) (string, error) {
 		return "", fmt.Errorf("%s: %w", key, err)
 	}
 	return out, nil
+}
+
+// applyBudgets applies [supervisor.budgets]. A refusal names the key and the
+// allowed range, never the offending value.
+func (c *SupervisorConfig) applyBudgets(b budgetsTable) error {
+	out := DefaultSupervisorBudgets()
+	for _, f := range []struct {
+		key string
+		in  *int
+		max int
+		dst *int
+	}{
+		{"max_fix_beads_per_24h", b.MaxFixBeadsPer24h, maxFixBeadsPer24h, &out.MaxFixBeadsPer24h},
+		{"max_clear_exhausted_per_24h", b.MaxClearExhaustedPer24h, maxActionPer24h, &out.MaxClearExhaustedPer24h},
+		{"max_kill_pane_per_24h", b.MaxKillPanePer24h, maxActionPer24h, &out.MaxKillPanePer24h},
+		{"max_lease_abort_per_24h", b.MaxLeaseAbortPer24h, maxActionPer24h, &out.MaxLeaseAbortPer24h},
+	} {
+		if f.in == nil {
+			continue
+		}
+		if *f.in < 0 || *f.in > f.max {
+			return fmt.Errorf("supervisor.budgets.%s must be an integer from 0 to %d", f.key, f.max)
+		}
+		*f.dst = *f.in
+	}
+	c.Budgets = out
+	return nil
 }
 
 func (c *SupervisorConfig) applyUnblock(u unblockTable) error {

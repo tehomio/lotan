@@ -316,6 +316,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		Dispatcher:           dispatcher,
 		Trackers:             trackers,
 		Dependencies:         &effectiveSup.Dependencies,
+		Budgets:              effectiveSup.serverBudgets(),
+		Guardrails:           effectiveSup.Guardrails,
+		GuardrailsForRepo:    effectiveSup.repoGuardrails,
 		NeverUnattended: func(repo hubstore.Repo) []string {
 			return append(slices.Clone(effectiveSup.Guardrails.NeverUnattended), effectiveSup.repoGuardrails(repo).NeverUnattended...)
 		},

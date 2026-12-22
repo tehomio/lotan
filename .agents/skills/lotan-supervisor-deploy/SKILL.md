@@ -1,6 +1,6 @@
 ---
 name: "lotan-supervisor-deploy"
-description: "Request deploys from lotan-server through lotan supervisor deploy run, against an operator-approved card, and report the result. Not for direct model invocation, running deploy commands locally, or repos where deploy is inactive; load only when lotan supervisor plugins --json reports deploy active true."
+description: "Request deploys from lotan-server through lotan supervisor deploy run against an operator-approved card, judge deploy-failed wakes with read-only evidence and report the result. Not for direct model invocation, running deploy commands locally, or repos where deploy is inactive; load only when lotan supervisor plugins --json reports deploy active true."
 disable-model-invocation: true
 ---
 
