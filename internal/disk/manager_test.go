@@ -68,6 +68,11 @@ func TestManagerInspectIsReadOnlyAndGCExecutesTieredOrder(t *testing.T) {
 	writeSizedFile(t, filepath.Join(tmpDir, "lotan-old", "f"), 500, now.Add(-5*time.Hour))
 	_ = os.Chtimes(filepath.Join(tmpDir, "lotan-old"), now.Add(-5*time.Hour), now.Add(-5*time.Hour))
 	seedBenchRuns(t, stateDir, now)
+	handoffs := filepath.Join(home, ".lotan", "handoffs", "proj")
+	agedArchived := filepath.Join(handoffs, "archive", "old.md")
+	agedActive := filepath.Join(handoffs, "active-old.md")
+	writeSizedFile(t, agedArchived, 300, now.Add(-45*24*time.Hour))
+	writeSizedFile(t, agedActive, 300, now.Add(-60*24*time.Hour))
 
 	cfg := config.DefaultDisk()
 	cfg.TmpDir = tmpDir
@@ -120,6 +125,18 @@ func TestManagerInspectIsReadOnlyAndGCExecutesTieredOrder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(goCache, "00", "old")); err != nil {
 		t.Errorf("Inspect mutated GOCACHE: %v", err)
 	}
+	var inspHandoff CategoryReport
+	for _, c := range insp.Categories {
+		if c.Category == CategoryHandoffArchive {
+			inspHandoff = c
+		}
+	}
+	if inspHandoff.BytesBefore != 300 || inspHandoff.ReclaimedBytes != 0 {
+		t.Errorf("Inspect handoff_archive = %+v, want 300 bytes measured and none reclaimed", inspHandoff)
+	}
+	if _, err := os.Stat(agedArchived); err != nil {
+		t.Errorf("Inspect removed the archived handoff: %v", err)
+	}
 
 	// GC dry-run plans without mutating disk.
 	plan, err := mgr.GC(context.Background(), GCOptions{Apply: false})
@@ -131,6 +148,9 @@ func TestManagerInspectIsReadOnlyAndGCExecutesTieredOrder(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(goCache, "00", "old")); err != nil {
 		t.Errorf("GC dry-run mutated GOCACHE: %v", err)
+	}
+	if _, err := os.Stat(agedArchived); err != nil {
+		t.Errorf("GC dry-run removed the archived handoff: %v", err)
 	}
 
 	// GC --apply runs tiered order and writes 0600 disk-state.json.
@@ -145,7 +165,14 @@ func TestManagerInspectIsReadOnlyAndGCExecutesTieredOrder(t *testing.T) {
 		t.Errorf("hook order = %v, want [worktree artifacts]", order)
 	}
 
-	// Verify category order in report: worktree -> artifacts -> caches -> archive -> bench -> tmp.
+	if _, err := os.Stat(agedArchived); !os.IsNotExist(err) {
+		t.Errorf("GC apply left the aged archived handoff: %v", err)
+	}
+	if _, err := os.Stat(agedActive); err != nil {
+		t.Errorf("GC apply touched the active handoff: %v", err)
+	}
+
+	// Verify category order in report: worktree -> artifacts -> caches -> archive -> handoff archive -> bench -> tmp.
 	var catNames []string
 	for _, c := range applied.Categories {
 		catNames = append(catNames, c.Category)
@@ -153,7 +180,7 @@ func TestManagerInspectIsReadOnlyAndGCExecutesTieredOrder(t *testing.T) {
 	wantOrder := []string{
 		CategoryWorktree, CategoryArtifacts,
 		CategoryGoCache, CategoryGolangCILint, CategoryUV, CategoryNPM, CategoryCargo,
-		CategoryArchive, CategoryBench, CategoryTmp,
+		CategoryArchive, CategoryHandoffArchive, CategoryBench, CategoryTmp,
 	}
 	if !slices.Equal(catNames, wantOrder) {
 		t.Errorf("category order = %v, want %v", catNames, wantOrder)
@@ -196,6 +223,8 @@ func TestManagerCheckAndReclaimHoldTransitionsAndLockSkip(t *testing.T) {
 
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	availGiB := 10.0 // below 15 GiB hard floor
+	agedArchived := filepath.Join(home, ".lotan", "handoffs", "proj", "archive", "old.md")
+	writeSizedFile(t, agedArchived, 100, now.Add(-45*24*time.Hour))
 
 	cfg := config.DefaultDisk()
 	cfg.TmpDir = tmpDir
@@ -229,6 +258,9 @@ func TestManagerCheckAndReclaimHoldTransitionsAndLockSkip(t *testing.T) {
 	}
 	if !res1.RanReclaim || res1.Tier != "hard" || !res1.HoldEntered || !res1.Decision.HoldActive {
 		t.Fatalf("res1 = %+v, want RanReclaim=true Tier=hard HoldEntered=true HoldActive=true", res1)
+	}
+	if _, err := os.Stat(agedArchived); !os.IsNotExist(err) {
+		t.Errorf("CheckAndReclaim left the aged archived handoff: %v", err)
 	}
 
 	// 2. Free space rises to 16 GiB (above 15 GiB hard floor, below 17 GiB hysteresis) -> stays held.

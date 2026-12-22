@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDiskDecodesInLocalLayer(t *testing.T) {
 	body := `
@@ -22,6 +25,7 @@ uv_cache_max_gib = 4
 npm_cache_max_gib = 1
 archive_max_days = 14
 archive_max_gib = 1.5
+handoff_archive_max_days = 0
 bench_max_runs = 25
 bench_max_days = 10
 bench_max_gib = 0.5
@@ -47,6 +51,7 @@ tmp_min_age_minutes = 60
 		cfg.Disk.NPMCacheMaxGiB != 1 ||
 		cfg.Disk.ArchiveMaxDays != 14 ||
 		cfg.Disk.ArchiveMaxGiB != 1.5 ||
+		cfg.Disk.HandoffArchiveMaxDays != 0 ||
 		cfg.Disk.BenchMaxRuns != 25 ||
 		cfg.Disk.BenchMaxDays != 10 ||
 		cfg.Disk.BenchMaxGiB != 0.5 ||
@@ -74,6 +79,7 @@ func TestDiskValidationRefusals(t *testing.T) {
 		{"inf gocache gib", "[disk]\ngocache_max_gib = inf\n", "disk.gocache_max_gib"},
 		{"percent over 100", "[disk]\nsoft_min_free_percent = 101\n", "disk.soft_min_free_percent"},
 		{"hysteresis inode over 50", "[disk]\nrecovery_hysteresis_inode_percent = 51\n", "disk.recovery_hysteresis_inode_percent"},
+		{"negative handoff_archive_max_days", "[disk]\nhandoff_archive_max_days = -1\n", "disk.handoff_archive_max_days"},
 		{"negative cache_max_age_days", "[disk]\ncache_max_age_days = -1\n", "disk.cache_max_age_days"},
 		{"git maintenance interval zero when enabled", "[disk]\ngit_maintenance_enabled = true\ngit_maintenance_interval_hours = 0\n", "disk.git_maintenance_interval_hours"},
 		{"relative tmp_dir", "[disk]\ntmp_dir = \"relative/tmp\"\n", "disk.tmp_dir"},
@@ -86,5 +92,14 @@ func TestDiskValidationRefusals(t *testing.T) {
 			_, _, err := loadLayer(t, LocalConfigRelPath, tc.body)
 			requireRefusalNaming(t, tc.body, err, tc.key)
 		})
+	}
+}
+
+func TestCommittedLayerRefusesHandoffArchiveMaxDays(t *testing.T) {
+	body := "[disk]\nhandoff_archive_max_days = 9137\n"
+	_, path, err := loadLayer(t, NeutralConfigRelPath, body)
+	requireRefusalNaming(t, body, err, path, "disk.handoff_archive_max_days", "local layer")
+	if err != nil && strings.Contains(err.Error(), "9137") {
+		t.Errorf("refusal echoes the value: %v", err)
 	}
 }
