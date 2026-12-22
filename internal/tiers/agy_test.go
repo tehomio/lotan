@@ -309,24 +309,15 @@ func agyModel(t *testing.T, l *Ladder, tier, family string) string {
 	return b.Model
 }
 
-func TestAgySplitRootComposesCoreDefaultsWithWorktreeOverride(t *testing.T) {
-	core, worktree := t.TempDir(), t.TempDir()
-	writeRel(t, core, AgyDefaultPath, nativeCoreOnly)
-	writeRel(t, worktree, AgyOverridePath, "[tiers.frontier.gemini]\nmodel='worktree'\n")
-	l := loadAgyLayered(t, LoadOptions{CoreRoot: core, RepoRoot: worktree})
-	if got := agyModel(t, l, "frontier", "gemini"); got != "worktree" {
-		t.Fatalf("worktree override not applied: %q", got)
-	}
-	if got := agyModel(t, l, "frontier", "claude"); got != "claude" {
-		t.Fatalf("core default lost: %q", got)
-	}
-}
-
 func TestAgyStealthSkipsCheckoutOverrideButLoadsTrustedHome(t *testing.T) {
 	core, checkout := t.TempDir(), t.TempDir()
 	global, _ := privateHome(t)
 	writeRel(t, core, AgyDefaultPath, nativeCoreOnly)
+	// Catches a fallback to coreRoot when RepoRoot is empty.
+	writeRel(t, core, AgyOverridePath, "[tiers.frontier.gemini]\nmodel='checkout'\n")
+	// Catches a cwd-relative read of the override.
 	writeRel(t, checkout, AgyOverridePath, "[tiers.frontier.gemini]\nmodel='checkout'\n")
+	t.Chdir(checkout)
 	writePrivate(t, global, homeAgyName, "[tiers.frontier.claude]\nmodel='home'\n")
 	l := loadAgyLayered(t, LoadOptions{CoreRoot: core, GlobalDir: global})
 	if got := agyModel(t, l, "frontier", "gemini"); got != "base" {
@@ -342,7 +333,7 @@ func TestAgyLayersFourSourcesInPrecedenceOrder(t *testing.T) {
 	global, home := privateHome(t)
 	writeRel(t, core, AgyDefaultPath, nativeCoreOnly)
 	writePrivate(t, global, homeAgyName, "[tiers.frontier.gemini]\nmodel='global'\n[tiers.frontier.claude]\nmodel='global'\n")
-	writeRel(t, repo, AgyOverridePath, "[tiers.frontier.claude]\nmodel='repo'\n")
+	writeRel(t, repo, AgyOverridePath, "[tiers.frontier.claude]\nmodel='repo'\n[research.gemini]\nmodel='repo-research'\n")
 	writePrivate(t, home, homeAgyName, "[research.gemini]\nmodel='home-research'\n")
 	l := loadAgyLayered(t, LoadOptions{CoreRoot: core, GlobalDir: global, RepoRoot: repo, RepoHomeDir: home})
 	if got := agyModel(t, l, "frontier", "gemini"); got != "global" {
@@ -352,7 +343,10 @@ func TestAgyLayersFourSourcesInPrecedenceOrder(t *testing.T) {
 		t.Fatalf("repo layer must beat global: %q", got)
 	}
 	if b, ok := l.AgyResearchBinding("gemini"); !ok || b.Model != "home-research" {
-		t.Fatalf("repo-home layer: %v %v", b, ok)
+		t.Fatalf("repo-home layer must beat repo: %v %v", b, ok)
+	}
+	if got := agyModel(t, l, "efficient", "gemini"); got != "base-e" {
+		t.Fatalf("untouched core default lost: %q", got)
 	}
 }
 
