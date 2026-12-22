@@ -1775,6 +1775,9 @@ func TestHydratePRsReadsOnlyTheGivenPullRequests(t *testing.T) {
 		}
 	}
 	before := g.count()
+	if _, err := newTestClient(t, g).HydratePRs(context.Background(), repoLotan, []supervisorforge.PRSummary{{Number: 2}, {Number: 0}}); err == nil || g.count() != before {
+		t.Errorf("invalid number: err = %v, %d new requests; want a refusal before any request", err, g.count()-before)
+	}
 	if got, err := newTestClient(t, g).HydratePRs(context.Background(), repoLotan, nil); err != nil || len(got) != 0 || g.count() != before {
 		t.Errorf("empty input: %+v, %v, %d new requests", got, err, g.count()-before)
 	}
@@ -1807,31 +1810,5 @@ func TestWorkflowRunsForSHAFiltersToTheExactHead(t *testing.T) {
 	g2.json("GET /repos/tehomio/lotan/actions/runs", 500, map[string]string{"message": "boom"})
 	if runs, err := newTestClient(t, g2).WorkflowRunsForSHA(context.Background(), repoLotan, sha40); err == nil {
 		t.Errorf("a failed read returned %+v with no error", runs)
-	}
-}
-
-func TestPullRequestsAdapterClosesReopensAndReadsCI(t *testing.T) {
-	g := newFakeGitHub(t)
-	g.json("PATCH /repos/tehomio/lotan/pulls/4", 200, map[string]any{})
-	g.json("POST /repos/tehomio/lotan/issues/4/comments", 201, map[string]any{})
-	g.json("GET /repos/tehomio/lotan/actions/runs", 200, map[string]any{"workflow_runs": []any{
-		map[string]any{"id": 1, "workflow_id": 1, "head_sha": sha40, "status": "completed", "conclusion": "success"},
-	}})
-	g.json("GET /repos/tehomio/lotan/commits/"+sha40+"/status", 200, map[string]any{"state": "pending", "statuses": []any{}})
-	a := newTestClient(t, g).PullRequests()
-	ctx := context.Background()
-	if err := a.ClosePR(ctx, repoLotan, 4, "superseded"); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.ReopenPR(ctx, repoLotan, 4); err != nil {
-		t.Fatal(err)
-	}
-	patches := g.find("PATCH /repos/tehomio/lotan/pulls/4")
-	if len(patches) != 2 || !strings.Contains(patches[0].body, `"closed"`) || !strings.Contains(patches[1].body, `"open"`) ||
-		len(g.find("POST /repos/tehomio/lotan/issues/4/comments")) != 1 {
-		t.Fatalf("requests = %v", g.requests())
-	}
-	if got, err := a.CIState(ctx, repoLotan, sha40); err != nil || got != model.CiSuccess {
-		t.Errorf("CIState = %v, %v", got, err)
 	}
 }

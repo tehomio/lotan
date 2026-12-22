@@ -968,6 +968,11 @@ func (w prWire) summary() supervisorforge.PRSummary {
 // ListOpenPRSummaries and need detail on a few). A read failure is returned,
 // never folded to "" (which a caller would read as green).
 func (c *Client) HydratePRs(ctx context.Context, repo hubstore.Repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error) {
+	for _, pr := range prs {
+		if err := checkNumber(pr.Number); err != nil {
+			return nil, err
+		}
+	}
 	ref, err := c.resolve(repo)
 	if err != nil {
 		return nil, err
