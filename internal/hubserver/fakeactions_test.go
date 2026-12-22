@@ -13,6 +13,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -348,4 +349,27 @@ func (f readingBeadWriter) Comments(id string) ([]doltbeads.Comment, error) {
 		return nil, err
 	}
 	return f.comments[id], nil
+}
+
+// fakeDeployer records every deploy execution without spawning a subprocess.
+type fakeDeployer struct {
+	mu    sync.Mutex
+	calls []hubdeploy.Request
+	err   error
+}
+
+func (f *fakeDeployer) Execute(_ context.Context, req hubdeploy.Request) (hubdeploy.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, req)
+	if f.err != nil {
+		return hubdeploy.Result{}, f.err
+	}
+	return hubdeploy.Result{Adapter: req.Adapter, ExitCode: 0}, nil
+}
+
+func (f *fakeDeployer) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
 }

@@ -65,6 +65,9 @@ var (
 	ErrTokenExists = errors.New("hubstore: token name or hash already exists")
 	// ErrTokenNotFound is returned when no (active) token matches.
 	ErrTokenNotFound = errors.New("hubstore: token not found")
+	// ErrReleaseOwnerConflict is returned by SetReleaseOwner when
+	// expectedGeneration does not match the current stored generation.
+	ErrReleaseOwnerConflict = errors.New("hubstore: release owner generation mismatch")
 )
 
 // Config selects and locates the backing database.
@@ -276,6 +279,25 @@ type Store interface {
 	SyncConfigTokens(ctx context.Context, tokens []ConfigToken, now time.Time) error
 
 	SupervisorStateStore
+
+	// GetReleaseOwner returns the repository's release owner record from
+	// hub_flow_state (flow_name = "release-owner"). ErrNotFound means no admin
+	// owns the release (the supervisor owns it by default). A corrupt or
+	// unreadable record returns a non-ErrNotFound error.
+	GetReleaseOwner(ctx context.Context, hubRepoID string) (ReleaseOwner, error)
+	// SetReleaseOwner writes or updates the repository's release owner record
+	// atomically with an optional expected-generation check. When
+	// ExpectedGeneration is non-nil and does not match the stored generation (0
+	// when absent), it returns ErrReleaseOwnerConflict without modifying the
+	// record.
+	SetReleaseOwner(ctx context.Context, u ReleaseOwnerUpdate) (ReleaseOwner, error)
+	// TouchReleaseOwner updates lastActiveAt on an existing release owner
+	// record without changing generation or takenAt. It is a no-op when no
+	// record exists.
+	TouchReleaseOwner(ctx context.Context, hubRepoID string, now time.Time) error
+	// DeleteReleaseOwner removes the repository's release owner record,
+	// returning ownership to the supervisor. Idempotent.
+	DeleteReleaseOwner(ctx context.Context, hubRepoID string) error
 
 	Close() error
 }

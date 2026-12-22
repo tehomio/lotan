@@ -723,8 +723,9 @@ type beadCreateRequest struct {
 }
 
 type beadCreateResponse struct {
-	Bead  beadView   `json:"bead"`
-	Drain *drainView `json:"drain"`
+	Bead     beadView   `json:"bead"`
+	Drain    *drainView `json:"drain"`
+	Warnings []string   `json:"warnings,omitempty"`
 }
 
 // nextDrainRank is one past the highest rank in existing.
@@ -852,6 +853,16 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		"title": title, "targetHost": body.TargetHost, "targetTags": body.TargetTags, "drain": body.Drain,
 		"dedupKey": body.DedupKey, "fixesBead": body.FixesBead, "override": body.Override,
 	}}
+	var own ownerCheckResult
+	if body.FixesBead != "" {
+		var ok bool
+		own, ok = s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+			return ownerCoversFixesBead(owner, bw, body.FixesBead)
+		})
+		if !ok {
+			return
+		}
+	}
 	if body.Drain {
 		if why := s.guardrailViolation(repo, labels); why != "" {
 			s.deny(w, r, ev, http.StatusConflict, "guardrail-blocked", "an auto-drained bead "+why)
@@ -901,7 +912,7 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 			DedupKey: body.DedupKey, LinkedBeadID: rec.ID, FixesBeadID: body.FixesBead,
 		})
 	}
-	out := beadCreateResponse{Bead: newBeadView(rec)}
+	out := beadCreateResponse{Bead: newBeadView(rec), Warnings: own.warnings}
 	if body.Drain {
 		existing, err := st.ListDrains(r.Context(), repo.HubRepoID)
 		if err != nil {
@@ -926,6 +937,8 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 			SetAt: formatTime(d.SetAt),
 		}
 	}
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.succeed(w, r, ev, http.StatusCreated, out)
 }
 
@@ -1673,6 +1686,12 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+		return ownerCoversPR(owner, pr), nil
+	})
+	if !ok {
+		return
+	}
 	if !strings.EqualFold(pr.HeadSHA, body.HeadSHA) {
 		s.deny(w, r, ev, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the reviewed %s", pr.Number, pr.HeadSHA, body.HeadSHA))
 		return
@@ -1736,9 +1755,15 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
-	s.succeed(w, r, ev, http.StatusOK, map[string]any{
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	resp := map[string]any{
 		"merged": true, "number": pr.Number, "headSha": body.HeadSHA, "method": method, "classification": class, "override": body.Override,
-	})
+	}
+	if len(own.warnings) > 0 {
+		resp["warnings"] = own.warnings
+	}
+	s.succeed(w, r, ev, http.StatusOK, resp)
 }
 
 type prCloseoutRequest struct {
@@ -1750,7 +1775,7 @@ type prCloseoutRequest struct {
 // it starts the deterministic archive, merge-base and push pass without
 // merging the PR, including held PRs in patch-only mode.
 func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
-	_, repo, ok := s.actionRepo(w, r, actionPRCloseout)
+	st, repo, ok := s.actionRepo(w, r, actionPRCloseout)
 	if !ok {
 		return
 	}
@@ -1771,6 +1796,12 @@ func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+		return ownerCoversPR(owner, pr), nil
+	})
+	if !ok {
+		return
+	}
 	if body.HeadSHA != "" && !strings.EqualFold(pr.HeadSHA, body.HeadSHA) {
 		s.deny(w, r, ev, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the reviewed %s", pr.Number, pr.HeadSHA, body.HeadSHA))
 		return
@@ -1780,7 +1811,13 @@ func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Detail = map[string]any{"headSha": pr.HeadSHA}
-	s.succeed(w, r, ev, http.StatusAccepted, map[string]any{"accepted": true, "number": pr.Number, "headSha": pr.HeadSHA})
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	resp := map[string]any{"accepted": true, "number": pr.Number, "headSha": pr.HeadSHA}
+	if len(own.warnings) > 0 {
+		resp["warnings"] = own.warnings
+	}
+	s.succeed(w, r, ev, http.StatusAccepted, resp)
 }
 
 type prUpdateBranchRequest struct {
@@ -1807,6 +1844,12 @@ func (s *Server) handlePRUpdateBranch(w http.ResponseWriter, r *http.Request) {
 	}
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionPRUpdateBranch, Target: "#" + r.PathValue("number")}
 	pr, ok := s.openPR(w, r, prs, repo, ev)
+	if !ok {
+		return
+	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+		return ownerCoversPR(owner, pr), nil
+	})
 	if !ok {
 		return
 	}
@@ -1859,7 +1902,13 @@ func (s *Server) handlePRUpdateBranch(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("persist pr synced state failed", "repo", repo.HubRepoID, "pr", pr.Number, "err", uerr)
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
-	s.succeed(w, r, ev, http.StatusAccepted, map[string]any{"updated": true, "number": pr.Number, "headSha": pr.HeadSHA})
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	resp := map[string]any{"updated": true, "number": pr.Number, "headSha": pr.HeadSHA}
+	if len(own.warnings) > 0 {
+		resp["warnings"] = own.warnings
+	}
+	s.succeed(w, r, ev, http.StatusAccepted, resp)
 }
 
 // ---- release train ----
@@ -2072,6 +2121,7 @@ type deployResponse struct {
 	BlastPaths  []string `json:"blastMatches"`
 	ApprovalID  string   `json:"approvalId,omitempty"`
 	BlastReason string   `json:"blastCallout,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
 }
 
 func newDeployResponse(res hubdeploy.Result, approvalID string) deployResponse {
@@ -2159,6 +2209,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDeploy, Target: target}
 	detail := map[string]any{"adapter": body.Adapter, "bead": body.BeadID}
 	ev.Detail = detail
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
@@ -2223,7 +2279,11 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.succeed(w, r, ev, http.StatusOK, newDeployResponse(res, approval.ApprovalID))
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	resp := newDeployResponse(res, approval.ApprovalID)
+	resp.Warnings = own.warnings
+	s.succeed(w, r, ev, http.StatusOK, resp)
 }
 
 // deployNeedsApproval answers a deploy refused for want of approval: 409,
