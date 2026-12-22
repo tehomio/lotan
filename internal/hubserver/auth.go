@@ -783,9 +783,13 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 		return true
 	case seg[2] == "supervisors":
 		return true // the heartbeat; supervisorRoute admits no other path
+	case len(seg) == 3 && r.Method == http.MethodGet && (seg[2] == "repos" || seg[2] == "clients"):
+		// Discovery: the handler filters the list to p's repositories
+		// (handleHubRepoList, handleClients).
+		return true
 	}
-	// A collection read (repos, clients, leases, approvals, audit) is allowed
-	// only when narrowed to one authorized repo via ?hub_repo_id=.
+	// Any other collection read (leases, approvals, audit) is allowed only
+	// when narrowed to one authorized repo via ?hub_repo_id=.
 	if id := r.URL.Query().Get("hub_repo_id"); id != "" && (len(seg) > 3 || (seg[2] != "repos" && seg[2] != "clients")) {
 		return s.supervisorRepoAllowed(w, r, p, id)
 	}

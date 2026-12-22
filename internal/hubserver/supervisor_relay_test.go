@@ -365,13 +365,14 @@ func TestSupervisorEscalationsCountAndResolveRoute(t *testing.T) {
 		{Id: "esc-a", DedupKey: "k1", Flow: "unblock", Kind: "non-transient-exhaustion", Summary: "one", SuggestedAction: "clear-exhausted", ClientId: "c1", RunId: "r1", CreatedAt: "2026-05-01T12:00:00Z", Disposition: "needs_decision"},
 		{Id: "esc-b", DedupKey: "k2", Kind: "scope-fork", Summary: "two"}, // legacy empty disposition counts as active
 		{Id: "esc-p", DedupKey: "k3", Kind: "waiting", Summary: "deferred", Disposition: "parked", ParkedReason: "waiting on vendor", ResumeCondition: "vendor ticket closed", ParkedAt: "2026-05-01T13:00:00Z"},
+		{Id: "esc-t", DedupKey: "k4", Kind: "epic-wedged", Summary: "being verified", Disposition: "triaging"}, // hidden from the operator count
 	}
 	sup.pushState(st)
 	waitFor(t, func() bool { _, err := srv.reg.SupervisorRuntime("sup-1"); return err == nil })
 
 	if _, _, body := get(t, base+"/api/v1/supervisors"); field(t, body, "supervisors", 0, "openEscalations") != float64(2) ||
-		field(t, body, "supervisors", 0, "parkedEscalations") != float64(1) {
-		t.Fatalf("supervisors = %s, want openEscalations 2 and parkedEscalations 1", body)
+		field(t, body, "supervisors", 0, "parkedEscalations") != float64(1) || field(t, body, "supervisors", 0, "triagingEscalations") != float64(1) {
+		t.Fatalf("supervisors = %s, want openEscalations 2, parkedEscalations 1 and triagingEscalations 1", body)
 	}
 	url := base + "/api/v1/supervisors/sup-1/escalations/"
 	if code, body := post(t, url+"esc-a/resolve", ``); code != http.StatusNoContent {
@@ -458,5 +459,56 @@ func TestSupervisorConnectTriggersOnSupervisorConnect(t *testing.T) {
 	case <-connected:
 	case <-time.After(5 * time.Second):
 		t.Fatal("OnSupervisorConnect not called after SupervisorConnect")
+	}
+}
+
+// TestNewWorkerQuestionPushesARepoScopedWake: a question that newly appears
+// in a worker's state is pushed at once as an actionable worker-question wake
+// to the supervisors whose token covers the worker's repository, once per
+// question, with its text secret-scrubbed.
+func TestNewWorkerQuestionPushesARepoScopedWake(t *testing.T) {
+	st := openTestStore(t)
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	connect := func(tok string) hubpb.HubServiceClient {
+		hub, closeHub, err := dialAs(base, tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(closeHub)
+		return hub
+	}
+	noReply := func(*hubpb.SupervisorCommand) *hubpb.SupervisorReply { return nil }
+	supA := newFakeSupervisor(t, srv, connect(mint(t, st, "sup-a", RoleSupervisor, "org/repo-a")), supHello("sup-a"), noReply)
+	newFakeSupervisor(t, srv, connect(mint(t, st, "sup-b", RoleSupervisor, "org/repo-b")), supHello("sup-b"), noReply)
+	worker := newFakeClient(t, srv, connect(testToken), registerFor("org/repo-a"), func(*hubpb.Request) *hubpb.Reply { return nil })
+
+	q1 := &hubpb.QuestionView{Run: "r1", QuestionId: "q1", Question: "Is token=hvs.ABCDEFGHIJKLMN still valid?", AskedBy: "worker", Options: []string{"yes", "no"}}
+	fleet := &hubpb.FleetView{InProgress: []*hubpb.RunView{{Run: "r1", Bead: "b1"}}, Questions: []*hubpb.QuestionView{q1}}
+	worker.pushState(&hubpb.RepoState{Board: &hubpb.BoardView{Fleet: fleet}})
+	wake := recv(t, supA.commands).GetWake()
+	if wake.GetFlow() != "question" || wake.GetKind() != "worker-question" || wake.GetTarget() != "q1" ||
+		field(t, wake.GetDetailsJson(), "severity") != "actionable" || field(t, wake.GetDetailsJson(), "bead") != "b1" ||
+		field(t, wake.GetDetailsJson(), "client_id") != worker.id() || field(t, wake.GetDetailsJson(), "repo_name") != "org/repo-a" {
+		t.Fatalf("pushed wake = %v, want an actionable worker-question for q1 of run r1 (bead b1)", wake)
+	}
+	if strings.Contains(wake.GetSummary()+wake.GetDetailsJson(), "hvs.ABCDEFGHIJKLMN") {
+		t.Fatalf("pushed wake leaks the token: %v", wake)
+	}
+
+	// A re-pushed question is not pushed again; only the new one is.
+	fleet.Questions = append(fleet.Questions, &hubpb.QuestionView{Run: "r1", QuestionId: "q2", Question: "Proceed?"})
+	worker.pushState(&hubpb.RepoState{Board: &hubpb.BoardView{Fleet: fleet}})
+	if got := recv(t, supA.commands).GetWake().GetTarget(); got != "q2" {
+		t.Fatalf("second push woke for %q, want only the new q2", got)
+	}
+
+	// The repo-scoped helper reaches only the supervisor covering the
+	// repository, and an unknown repository no repo-scoped supervisor.
+	ctx := context.Background()
+	if n, err := srv.SendSupervisorWakeForRepo(ctx, "org/repo-b", &hubpb.SupervisorWake{Flow: "question"}); err != nil || n != 1 {
+		t.Fatalf("wake for org/repo-b reached %d (%v), want 1 (sup-b only)", n, err)
+	}
+	if n, err := srv.SendSupervisorWakeForRepo(ctx, "", &hubpb.SupervisorWake{Flow: "question"}); err == nil {
+		t.Fatalf("wake for an unknown repository reached %d repo-scoped supervisors, want none", n)
 	}
 }

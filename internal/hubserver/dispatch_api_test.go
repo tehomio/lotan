@@ -3,6 +3,7 @@ package hubserver
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -89,7 +91,7 @@ func TestSharedDrainsAndLeasesAreManagedThroughTheAdminAPI(t *testing.T) {
 
 	// A drain is admitted once, announced on the event stream and listed.
 	if code, body := send(t, http.MethodPost, repoURL+"/drains", `{"beadId":"b1","note":"go"}`); code != http.StatusCreated ||
-		field(t, body, "kind") != "bead" || field(t, body, "setBy") != "hub-admin" {
+		field(t, body, "kind") != "bead" || field(t, body, "setBy") != "admin" {
 		t.Fatalf("POST drain = %d %s, want 201 bead drain", code, body)
 	}
 	awaitEvent(t, events, "drains", "org/repo")
@@ -245,5 +247,45 @@ func TestAdminAPIOfAHubWithoutAStoreIsUnavailable(t *testing.T) {
 		if code, body := fetch(t, base+p); code != http.StatusServiceUnavailable {
 			t.Fatalf("GET %s without a store = %d %s, want 503", p, code, body)
 		}
+	}
+}
+
+func TestHubDrainAddRefusesGuardedBeadsAndAuditsEveryOutcome(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/repo", RepoName: "org/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := beads.NewFake()
+	tracker.Records = map[string]beads.Record{
+		"b-human":  {ID: "b-human", Title: "Decide", Labels: []string{"needs-human"}},
+		"b-secret": {ID: "b-secret", Title: "Rotate", Labels: []string{"area:secrets"}},
+		"b-ok":     {ID: "b-ok", Title: "Fix", Labels: []string{"bug"}},
+	}
+	trackers := func(hubstore.Repo) (beads.Client, error) { return tracker, nil }
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Trackers: trackers,
+		Guardrails: config.Guardrails{NeverUnattended: []string{"secrets"}}})
+	sup := mint(t, st, "sup", RoleSupervisor, "org/repo")
+	drainsURL := base + "/api/v1/repos/" + url.PathEscape("org/repo") + "/drains"
+
+	for _, id := range []string{"b-human", "b-secret"} {
+		if code, body := apiJSON(t, http.MethodPost, drainsURL, sup, `{"beadId":"`+id+`"}`); code != http.StatusConflict || body["error"] != "guardrail-blocked" {
+			t.Fatalf("drain %s = %d %v, want 409 guardrail-blocked", id, code, body)
+		}
+	}
+	if code, body := apiJSON(t, http.MethodPost, drainsURL, sup, `{"beadId":"b-ok","note":"token=abcdef123456"}`); code != http.StatusCreated ||
+		body["setBy"] != "sup" || strings.Contains(fmt.Sprint(body["note"]), "abcdef123456") {
+		t.Fatalf("drain b-ok = %d %v, want 201 set by sup with a scrubbed note", code, body)
+	}
+	rows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: "drain.add"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcomes := map[string]string{}
+	for _, e := range rows {
+		outcomes[e.Target] = e.Outcome
+	}
+	if outcomes["b-human"] != hubstore.AuditDenied || outcomes["b-secret"] != hubstore.AuditDenied || outcomes["b-ok"] != hubstore.AuditOK {
+		t.Fatalf("drain.add audit = %v, want b-human and b-secret denied, b-ok ok", outcomes)
 	}
 }

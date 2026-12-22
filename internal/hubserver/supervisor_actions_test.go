@@ -9,10 +9,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
@@ -877,5 +881,185 @@ func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *tes
 	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#42") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#42") ||
 		!hasAudit(mergeRows, "pr.merge", "failed", RoleAdmin, "#44") || !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#45") {
 		t.Fatalf("pr.merge audit = %v, want denied+ok for #42, failed for #44, denied for #45", mergeRows)
+	}
+}
+
+// governedClient registers a standalone conductor of actionRepo that answers
+// ClearExhausted and KillPane, and returns its id.
+func governedClient(t *testing.T, srv *Server, base string) string {
+	t.Helper()
+	hub, closeHub, err := dialAs(base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+	fc := newFakeClient(t, srv, hub, registerFor(actionRepo), func(req *hubpb.Request) *hubpb.Reply {
+		switch {
+		case req.GetClearExhausted() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{Cleared: true}}}
+		case req.GetKillPane() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_KillPane{KillPane: &hubpb.KillPaneResult{Killed: true}}}
+		}
+		return nil
+	})
+	return fc.id()
+}
+
+func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, RelayTimeout: 2 * time.Second})
+	client := base + "/api/v1/clients/" + governedClient(t, srv, base)
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	for _, route := range []string{"/clear-exhausted", "/kill-pane"} {
+		if code, body := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r1","reason":"stuck"}`); code != http.StatusOK {
+			t.Fatalf("first %s = %d %v, want 200", route, code, body)
+		}
+		code, body := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r1","reason":"again"}`)
+		if code != http.StatusConflict || body["error"] != "budget-exceeded" || body["used"] != float64(1) ||
+			body["limit"] != float64(1) || body["windowHours"] != float64(24) || body["target"] != "r1" {
+			t.Fatalf("second %s = %d %v, want 409 budget-exceeded 1 of 1 in 24h", route, code, body)
+		}
+		if code, _ := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r2"}`); code != http.StatusOK {
+			t.Fatalf("%s for another run = %d, want 200 (budgets count per run)", route, code)
+		}
+		if code, body := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r1","override":true}`); code != http.StatusForbidden {
+			t.Fatalf("supervisor override of %s = %d %v, want 403", route, code, body)
+		}
+		if code, body := apiJSON(t, http.MethodPost, client+route, testToken, `{"runId":"r1","override":true}`); code != http.StatusOK {
+			t.Fatalf("admin override of %s = %d %v, want 200", route, code, body)
+		}
+	}
+	rows, err := st.ListAudit(ctx, hubstore.AuditFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denied, ok int
+	for _, e := range rows {
+		if e.Action == "run.clear_exhausted" || e.Action == "pane.kill" {
+			switch e.Outcome {
+			case hubstore.AuditDenied:
+				denied++
+			case hubstore.AuditOK:
+				ok++
+			}
+		}
+	}
+	if denied != 4 || ok != 6 {
+		t.Fatalf("clear-exhausted/kill-pane audit = %d denied, %d ok; want 4 and 6", denied, ok)
+	}
+}
+
+func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	writer := readingBeadWriter{fakeBeadWriter: newFakeBeadWriter()}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st,
+		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+		Budgets:     &Budgets{MaxFixBeadsPer24h: 2},
+		Guardrails:  config.Guardrails{NeverUnattended: []string{"secrets"}},
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	beadsURL := base + actionRepoURL + "/beads"
+	create := func(tok, body string) (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, beadsURL, tok, body)
+	}
+
+	code, body := create(sup, `{"title":"Fix rffmpeg argv (Bearer abc123def)","issueType":"bug","labels":["bug"],"dedupKey":"fix-for:tevel-1:rffmpeg-argv","fixesBead":"tevel-1","drain":true}`)
+	if code != http.StatusCreated {
+		t.Fatalf("fix bead = %d %v, want 201", code, body)
+	}
+	first, _ := body["bead"].(map[string]any)["id"].(string)
+	rec, _ := writer.Show(first)
+	if !slices.Contains(rec.Labels, "dedup:fix-for:tevel-1:rffmpeg-argv") || strings.Contains(rec.Title, "abc123def") {
+		t.Fatalf("fix bead = %+v, want the dedup label and a scrubbed title", rec)
+	}
+
+	// The same dedup key while the first is open: 409 with its id, nothing filed.
+	code, body = create(sup, `{"title":"Fix it again","dedupKey":"fix-for:tevel-1:rffmpeg-argv","fixesBead":"tevel-1"}`)
+	if code != http.StatusConflict || body["error"] != "duplicate-fix-bead" || body["existingBeadId"] != first {
+		t.Fatalf("duplicate fix bead = %d %v, want 409 duplicate-fix-bead naming %s", code, body, first)
+	}
+	// Once the first closes the key is free, and the second spends the cap of 2.
+	if err := writer.Close(first, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := create(sup, `{"title":"Fix it again","dedupKey":"fix-for:tevel-1:rffmpeg-argv","fixesBead":"tevel-1"}`); code != http.StatusCreated {
+		t.Fatalf("fix bead after the first closed = %d %v, want 201", code, body)
+	}
+	code, body = create(sup, `{"title":"Third fix","dedupKey":"fix-for:tevel-1:other","fixesBead":"tevel-1"}`)
+	if code != http.StatusConflict || body["error"] != "budget-exceeded" || body["action"] != "fix_bead" || body["target"] != "tevel-1" {
+		t.Fatalf("third fix bead = %d %v, want 409 budget-exceeded on tevel-1", code, body)
+	}
+	if code, _ := create(sup, `{"title":"Third fix","fixesBead":"tevel-1","override":true}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor override = %d, want 403", code)
+	}
+	if code, body := create(testToken, `{"title":"Third fix","fixesBead":"tevel-1","override":true}`); code != http.StatusCreated {
+		t.Fatalf("admin override = %d %v, want 201", code, body)
+	}
+
+	// Auto-drain refuses a guarded bead; without drain it may be filed.
+	for _, labels := range []string{`["needs-human"]`, `["area:secrets"]`} {
+		if code, body := create(sup, `{"title":"guarded","labels":`+labels+`,"drain":true}`); code != http.StatusConflict || body["error"] != "guardrail-blocked" {
+			t.Fatalf("auto-drained %s bead = %d %v, want 409 guardrail-blocked", labels, code, body)
+		}
+	}
+	if code, _ := create(sup, `{"title":"guarded","labels":["needs-human"]}`); code != http.StatusCreated {
+		t.Fatalf("undrained needs-human bead = %d, want 201", code)
+	}
+	rows := auditRows(t, base, sup, "hub_repo_id="+url.QueryEscape(actionRepo))
+	if !hasAudit(rows, "bead.create", "denied", RoleSupervisor, first) || !hasAudit(rows, "bead.create_drain", "denied", RoleSupervisor, "") {
+		t.Fatalf("audit = %v, want the denied duplicate and guarded drain", rows)
+	}
+	for _, r := range rows {
+		if strings.Contains(jsonOf(t, r), "abc123def") {
+			t.Fatalf("audit row leaks a secret: %v", r)
+		}
+	}
+}
+
+func TestBeadListAndShowReturnScrubbedRecordsAndOrderedComments(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	writer := readingBeadWriter{
+		fakeBeadWriter: newFakeBeadWriter(beads.Record{ID: "rp-1", Title: "Deploy fails", Status: "open", Labels: []string{"bug"},
+			Description: "password=hunter2-hunter2", Metadata: json.RawMessage(`{"token":"sk-ABCDEFGHIJKL"}`),
+			Dependencies: []beads.Dependency{{ID: "rp-0", DependencyType: "blocks", Status: "open"}}},
+			beads.Record{ID: "rp-2", Title: "Docs", Status: "open"}),
+		comments: map[string][]doltbeads.Comment{"rp-1": {
+			{ID: "1", Author: "worker", Text: "first: vault says hvs.ABCDEFGHIJKLMN is unknown", CreatedAt: "2026-05-01T10:00:00Z"},
+			{ID: "2", Author: "supervisor", Text: "second", CreatedAt: "2026-05-01T11:00:00Z"},
+		}},
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads?label=bug&limit=10", sup, "")
+	if list := listOf(body, "beads"); code != http.StatusOK || len(list) != 1 || list[0]["id"] != "rp-1" {
+		t.Fatalf("GET beads?label=bug = %d %v, want rp-1 only", code, body)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads?limit=501", sup, ""); code != http.StatusBadRequest {
+		t.Fatalf("GET beads?limit=501 = %d, want 400", code)
+	}
+	code, body = apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads/rp-1", sup, "")
+	comments := listOf(body, "comments")
+	if code != http.StatusOK || len(comments) != 2 || comments[0]["text"] == "second" || comments[1]["text"] != "second" ||
+		len(listOf(body, "dependencies")) != 1 || listOf(body, "dependencies")[0]["id"] != "rp-0" {
+		t.Fatalf("GET bead = %d %v, want rp-1 with its blocker and both comments in order", code, body)
+	}
+	if out := jsonOf(t, body); strings.Contains(out, "hvs.ABCDEFGHIJKLMN") || strings.Contains(out, "hunter2") || strings.Contains(out, "sk-ABCDEFGHIJKL") {
+		t.Fatalf("GET bead leaks a secret: %s", out)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads/rp-404", sup, ""); code != http.StatusNotFound {
+		t.Fatalf("GET unknown bead = %d, want 404", code)
+	}
+
+	// A tracker without the read surface answers 503.
+	_, plain := startServer(t, Options{AuthToken: testToken, Store: st, BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return newFakeBeadWriter(), nil }})
+	if code, _ := apiJSON(t, http.MethodGet, plain+actionRepoURL+"/beads", testToken, ""); code != http.StatusServiceUnavailable {
+		t.Fatalf("GET beads without a BeadReader = %d, want 503", code)
 	}
 }

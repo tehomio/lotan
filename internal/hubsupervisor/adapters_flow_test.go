@@ -265,6 +265,8 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 			switch req.Kind.(type) {
 			case *hubpb.Request_PaneDigest:
 				return nil, &hubserver.ReplyErr{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "old worker"}
+			case *hubpb.Request_ClearExhausted:
+				return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{Cleared: true}}}, nil
 			case *hubpb.Request_DrainAdd:
 				standaloneDrains++
 				return &hubpb.Reply{Result: &hubpb.Reply_DrainAdd{DrainAdd: &hubpb.DrainAddResult{}}}, nil
@@ -309,6 +311,25 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 	}
 	if standaloneDrains != 1 {
 		t.Fatalf("standaloneDrains = %d, want 1", standaloneDrains)
+	}
+
+	// ClearExhausted spends the clear_exhausted budget it shares with the
+	// governed HTTP route: per run, scoped to the worker's hub repository or
+	// to "client:<id>" for a standalone client; the spent cap refuses.
+	relay.BudgetStore = st
+	for _, clientID := range []string{workerID, "standalone-client"} {
+		if err := relay.ClearExhausted(ctx, clientID, "run-1", "transient"); err != nil {
+			t.Fatalf("first ClearExhausted(%s) = %v", clientID, err)
+		}
+		if err := relay.ClearExhausted(ctx, clientID, "run-1", "again"); !errors.Is(err, supervisorflows.ErrRelayRefused) {
+			t.Fatalf("second ClearExhausted(%s) = %v, want ErrRelayRefused (budget spent)", clientID, err)
+		}
+	}
+	since := time.Now().Add(-time.Hour)
+	for scope, want := range map[string]int{repoID: 1, "client:standalone-client": 1} {
+		if n, err := st.CountSupervisorBudgetSince(ctx, scope, hubstore.BudgetActionClearExhausted, "run-1", since); err != nil || n != want {
+			t.Fatalf("clear_exhausted budget of %s = %d, %v; want %d", scope, n, err, want)
+		}
 	}
 
 	// ServerUnblockSource lists live client + hub repo blocked beads, ignores unsupported PaneDigest, delegates ResetBranch.

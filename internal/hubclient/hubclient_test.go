@@ -34,6 +34,7 @@ import (
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/webview"
@@ -288,7 +289,13 @@ func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 // refusal writes nothing.
 func TestClientRelaysSupervisorActions(t *testing.T) {
 	f := newFixture(t)
-	addr := startHub(t)
+	// The governed action routes audit and budget in the hub store.
+	store, err := hubstore.Open(context.Background(), hubstore.Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	addr := startHubWith(t, hubserver.Options{AllowUnauthenticated: true, Store: store})
 	base := "http://" + addr
 	worker := map[string]string{hcrpc.LabelFleet: "alpha", hcrpc.LabelBead: "t"}
 	f.hc.AddTerminal(hcrpc.Terminal{Address: "t3", Labels: worker})
@@ -437,11 +444,19 @@ func TestClientRelaysPaneDigest(t *testing.T) {
 func TestClientKillPaneWithoutHCIs503(t *testing.T) {
 	f := newFixture(t)
 	f.record("run-2", events.RunSpawned, map[string]any{"pane_id": "t3", "spawn": "s-2"}, events.ActorScheduler)
-	addr := startHub(t)
+	// A hub store keeps the hub's own fail-closed 503 out of the way, so the
+	// refusal comes from the client.
+	store, err := hubstore.Open(context.Background(), hubstore.Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	addr := startHubWith(t, hubserver.Options{AllowUnauthenticated: true, Store: store})
 	f.run(addr, func(o *Options) { o.HC = nil })
 	api := "http://" + addr + "/api/v1/clients/" + f.connected("http://"+addr)
-	if code, body := call(t, "POST", api+"/kill-pane", `{"runId":"run-2"}`); code != http.StatusServiceUnavailable {
-		t.Fatalf("kill-pane without hc = %d %s, want 503", code, body)
+	code, body := call(t, "POST", api+"/kill-pane", `{"runId":"run-2"}`)
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, "no hc core is configured") {
+		t.Fatalf("kill-pane without hc = %d %s, want 503 for the missing hc core", code, body)
 	}
 }
 
