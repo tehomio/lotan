@@ -195,7 +195,13 @@ func TestVerifyUserOnlySkillSourcesAreUnexpectedOnlyOutsideThePayloadSource(t *t
 	}
 	for _, source := range []bool{false, true} {
 		t.Run(fmt.Sprintf("payload source %v", source), func(t *testing.T) {
-			tg, entries := newInstall(t)
+			// Install only non-user-only entries so the stray writes cannot overwrite an
+			// expected payload entry (which would read Modified, not Unexpected).
+			entries := slices.DeleteFunc(slices.Clone(realEntries(t)), func(e archive.Entry) bool {
+				return adapters.IsUserOnlySkillPath(e.Path)
+			})
+			tg := Target{Scope: ScopeRepo, Root: t.TempDir(), Harness: testHarnessDirs(t)}
+			installAll(t, tg, entries)
 			if source {
 				writeAt(t, tg.Path(PayloadSourceMarker), []byte("package main\n"))
 			}
