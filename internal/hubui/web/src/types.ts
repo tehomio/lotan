@@ -749,6 +749,67 @@ export interface ApprovalFilter {
   kind?: string;
 }
 
+// Release Please pull requests the hub's lifecycle manager tracks (GET /api/v1/release-prs).
+
+/** Where a tracked Release Please pull request is in the hub's lifecycle. */
+export type ReleasePRState =
+  | "discovered"
+  | "syncing"
+  | "nudged"
+  | "awaiting_ci"
+  | "awaiting_approval"
+  | "merging"
+  | "verifying_release"
+  | "released"
+  | "failed"
+  | "held";
+
+/** The semver magnitude of a Release Please release. */
+export type ReleaseBumpKind = "patch" | "minor" | "major";
+
+/** One tracked Release Please pull request and its lifecycle state. */
+export interface ReleasePRView {
+  hubRepoId: string;
+  prNumber: number;
+  headRef: string;
+  baseRef: string;
+  /** The monorepo component from the head ref; empty for a single-package repository. */
+  component: string;
+  version: string;
+  bumpKind: ReleaseBumpKind | (string & {});
+  title: string;
+  url: string;
+  headSha: string;
+  baseSha: string;
+  state: ReleasePRState | (string & {});
+  /** The head commit's CI: unknown, pending, success or failure. */
+  ciState: string;
+  /** GitHub's mergeable: MERGEABLE, CONFLICTING or UNKNOWN. */
+  mergeable: string;
+  /** GitHub's mergeStateStatus: CLEAN, BEHIND, DIRTY, BLOCKED, UNSTABLE, ... */
+  mergeStateStatus: string;
+  /** The pending release-pr-merge approval card, when a person must merge it. */
+  approvalId: string;
+  mergeSha: string;
+  mergedAt?: string;
+  /** The post-merge release workflow run. */
+  releaseRunUrl: string;
+  releaseTag: string;
+  lastError: string;
+  firstSeenAt: string;
+  updatedAt: string;
+}
+
+export interface ReleasePRList {
+  releasePrs: ReleasePRView[];
+}
+
+/** GET /api/v1/release-prs filters: one repository and/or a set of states. */
+export interface ReleasePRFilter {
+  hubRepoId?: string;
+  states?: readonly ReleasePRState[];
+}
+
 export interface AuditEntry {
   auditId: string;
   at: string;

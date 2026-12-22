@@ -70,7 +70,8 @@ which journals the agent's lifetime and forwards signals.
   token hashes, and supervisor state in SQLite (default) or Postgres.
   Supervisor state covers approvals (`hub_approvals`), an action audit log
   (`hub_action_audit`), per-repository release-train holds
-  (`hub_release_train`, patch-only unless set otherwise), per-pull-request
+  (`hub_release_train`, patch-only unless set otherwise), per-repository
+  Release Please pull-request lifecycle rows (`hub_release_prs`), per-pull-request
   branch-sync outcomes (`hub_pr_sync_state`), reset counters
   (`hub_reset_counters`), Vault token accessors per lease (`hub_vault_leases`),
   a rolling-window budget and dedup ledger of governed supervisor mutations
@@ -94,8 +95,11 @@ which journals the agent's lifetime and forwards signals.
   create (optionally targeted by `host:` and worker-tag labels, drained, and
   deduplicated by a `dedup:<key>` label), bead update, close, and unblock (the
   governed unpark of a parked bead), pull-request list, merge, closeout,
-  and update-branch, release-train read, open, and holds, deploy, approvals list and decide (approving a `renovate-merge` card
-  makes the hub merge that PR itself), the audit log, lease abort, and
+  and update-branch, release-train read, open, and holds, tracked Release
+  Please PR list (`GET /api/v1/release-prs`, refreshed by `ChangeReleasePRs`
+  `release-prs` SSE events), deploy, approvals list and decide (approving a
+  `renovate-merge` or `release-pr-merge` card makes the hub merge that PR
+  itself), the audit log, lease abort, and
   relays to a client: `ResetBranch`, `ClearExhausted`, `DrainAdd`,
   `KillPane`, and the read-only run telemetry `pane-tail` and `events`. The
   hub pushes a `SupervisorWake` down each stream whose token scope allows the
@@ -174,16 +178,20 @@ which journals the agent's lifetime and forwards signals.
   supervisor token whose repository scope `AllowsSupervisor` accepts for the
   source. A worker token gets `403`.
 - **Server supervisor config.** Vault access, deploy adapters, hosted flows,
-  guardrails, alert sources and webhook secrets, per-repository flow overrides,
-  the release-train watcher, branch sync, and the dependency-update matcher
-  come only from the operator's own `--supervisor-config` TOML
-  (`internal/hubcmd`), never from a repository. `[release_train]` sets
-  `watch`, `watch_interval`, `sync_held_prs` (default on), and
-  `sync_interval`. `[dependencies]` sets the `authors` and `labels` that mark a
-  dependency-update pull request (default `renovate[bot]` and
-  `dependabot[bot]`). Without the file the hub mints no Vault tokens, runs no
-  deploys, and hosts no flows. With a configured server forge it still runs
-  the branch syncer on these defaults.
+  guardrails, alert sources and webhook secrets, per-repository flow overrides
+  and release policies, the release-train watcher, branch sync, and the
+  dependency-update matcher come only from the operator's own
+  `--supervisor-config` TOML (`internal/hubcmd`), never from a repository.
+  `[release_train]` sets `watch`, `watch_interval`, `sync_held_prs` (default
+  on), and `sync_interval`. `[repos."<id>".release]` sets a repository's
+  trusted release policy (`mode = "release-please"`, `release_pr_merge`,
+  `allow_no_checks`, `merge_method`, `workflow_name`, `timeout_minutes`, and
+  component allow/deny or merge overrides). `[release_prs]` sets the manager's
+  `poll_interval`, `nudge_after`, and `sync_cooldown` cadence. `[dependencies]` sets
+  the `authors` and `labels` that mark a dependency-update pull request
+  (default `renovate[bot]` and `dependabot[bot]`). Without the file the hub
+  mints no Vault tokens, runs no deploys, and hosts no flows. With a configured
+  server forge it still runs the branch syncer on these defaults.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
   private `~/.lotan` roots and masks credential locations. On Linux, network
@@ -356,13 +364,13 @@ answer "where does X live?".
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (continuous branch sync for held PRs) and `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (continuous branch sync for held PRs), `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting) and, when configured, `ReleasePRManager` (the `release-prs` slot: drives Release Please PRs of `release-please`-mode repos through `hub_release_prs`, syncing `BEHIND` branches with `UpdateBranch`, running at most one close/reopen CI nudge per head SHA, raising `release-pr-merge` approval cards for major or human-policy merges, merging one PR per repo at a time, and verifying the post-merge release workflow on the merge commit) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
-| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
-| `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
+| `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events) |
 
 ### Asset suite and tooling
 
@@ -433,8 +441,9 @@ unavailable instead of running the agent unsandboxed.
   hub store, on an invalid `--supervisor-config`. Refusals include an unknown
   key or flow name, a Vault setting that fails validation, and an alert source
   with `transport = "command"`. They also include an enabled flow without its
-  backend: `alerts` without an enabled source or webhook, and `closeout` or
-  `renovate` without a server forge (`SupervisorConfig.ValidateWithRuntime`).
+  backend: `alerts` without an enabled source or webhook, and `closeout`,
+  `renovate`, or a `[repos."<id>".release]` `mode = "release-please"` policy
+  without a server forge (`SupervisorConfig.ValidateWithRuntime`).
 - `lotan-server serve` refuses to start when both a `[forge]` table and
   `--forge-*` settings configure the server forge, or when `hubforge.New`
   rejects a mixed or incomplete credential mode.
@@ -449,6 +458,17 @@ unavailable instead of running the agent unsandboxed.
   retry. Once recorded, the hub merges pinned to that head and method and
   audits `approval.decide` and `pr.merge`. Only a `MergePR` failure after the
   decision leaves the card approved with the PR unmerged.
+- Approving a `release-pr-merge` card follows the same fail-closed order,
+  validated by `ParseReleasePRApprovalDetails`. Its pre-checks refuse with `409`
+  (leaving the card pending) when the head moved, `release_hold` is active, or
+  another release PR of the repository is `merging` or `verifying_release`.
+  Merge readiness accepts a PR without CI checks only when the trusted
+  `Options.ReleaseAllowNoChecks` policy allows it (unset means never).
+  `releaseMergeMu` serializes the claim step (re-checking in-flight rows,
+  resolving the approval, and marking `hub_release_prs` `merging`) without
+  holding the lock across forge I/O. The hub then merges pinned to the approved
+  head SHA and method, moving the row to `verifying_release` on success or to
+  `failed` with `last_error` when `MergePR` fails.
 - The shared Renovate and deploy guardrail (`guardrailHit`) treats a path as
   secret material when a path segment is `secret` or `secrets`, or the
   basename contains `secret` or `.sops` or ends in `.pem` or `.key`. A directory whose name
@@ -545,6 +565,21 @@ unavailable instead of running the agent unsandboxed.
   error is recorded as `failed` with a scrubbed message and audited, and the
   next tick retries after a cooldown. The manual update-branch route maps the
   same cases to `409`, `429` with `Retry-After`, and `502`.
+- **Release PRs.** `ReleasePRManager` in `internal/hubsupervisor` caps
+  `UpdateBranch` calls per repository per tick with a per-(head, base) cooldown,
+  and persists `nudge_sha` in `hub_release_prs` before closing a PR for its
+  single CI nudge so restarts never loop (a failed reopen retries once, then
+  marks `failed`). It records a `merging` row durably before it calls merge,
+  and never merges when that write fails. Each merge passes the release-train
+  gate (`hubcloseout.CheckMerge`); a gate refusal holds the row (`held`)
+  without a wake. A repository allows one `merging` or `verifying_release` row
+  at a time; a `merging` row older than five minutes counts as a dead call and
+  frees the slot. Red CI, a refused merge, or a failed or timed-out release
+  workflow marks the row `failed`, audits it and wakes once
+  (`release-pr-failed`); a merge conflict marks it `failed` and wakes
+  `release-pr-conflict` once per (head, base) pair. A forge rate limit ends the
+  tick and pauses the manager until the retry time, and a failing repository
+  does not stop the others.
 - **Forge rate limits.** A `hubforge.Client` keeps one backoff for its whole
   installation. A `429`, a rate-limited `403`, or a near-exhausted
   `X-RateLimit-Remaining` sets it until the forge's reset time. Until then,
@@ -605,10 +640,10 @@ unavailable instead of running the agent unsandboxed.
 - **Hub leases.** `internal/hubstore` enforces one live lease per bead and
   increments the fencing token in the inserting statement. Migrations are
   numbered and forward-only, with shared DDL plus per-dialect statements in one
-  transaction. A decided approval never reopens: the first decision wins. A
-  `renovate-merge` card ID derives from repo, PR number, and head SHA, so a
-  rejected card never reappears for the same head. The
-  hub assumes one active writer per store.
+  transaction. A decided approval never reopens: the first decision wins. Both
+  `renovate-merge` and `release-pr-merge` card IDs derive from repo, PR number,
+  and head SHA, so a rejected card never reappears for the same head. The hub
+  assumes one active writer per store.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
@@ -654,10 +689,16 @@ unavailable instead of running the agent unsandboxed.
   the deploy action backend and the flow host. A configured server forge wires
   the pull-request merge and closeout backends. The flow host,
   `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
-  the release-train watcher, the branch syncer and the stale reconciler. Every flow except `vault`
-  defaults to off, and the server refuses an unknown flow name.
+  the release-train watcher, the branch syncer, the stale reconciler, and (when a server forge and at
+  least one `release-please`-mode repository are configured) `ReleasePRManager`.
+  Every flow except `vault` defaults to off, and the server refuses an unknown
+  flow name.
 - The branch syncer never touches drafts, Release Please pull requests, or
   dependency-update pull requests, and it never merges.
+- Per-repository release policy (`[repos."<id>".release]`) comes only from
+  `--supervisor-config`; `ReleasePRManager` merges at most one Release Please
+  PR per repository at a time, never auto-merges a major bump, and ignores
+  legacy `release-bump/*` branches.
 - With `[server] enabled = false`, `lotan supervisor run` runs the closeout,
   renovate, unblock, self_release, alerts, and deploy flows locally, and it
   renews its own Vault token.

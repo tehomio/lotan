@@ -329,6 +329,17 @@ environment policy applied (`[worker.env_policy]`, default `scrub`), plus the fi
 `LOTAN_*` probe variables, so ambient credentials such as `AWS_SECRET_ACCESS_KEY` are
 not inherited.
 
+Server-side Release Please automation is also trusted-only: per-repository
+release policy (`mode`, `workflow_name`, `release_pr_merge`, `allow_no_checks`,
+`merge_method`, `timeout_minutes`, and `[repos."<id>".release.components]`
+`allow`/`deny`/`release_pr_merge`) lives exclusively in `lotan-server`'s
+`--supervisor-config` under `[repos."<id>".release]` (defaulting fail-closed to
+`release_pr_merge = "human"` and `allow_no_checks = false`), never in committed
+repository config. See
+[Release Please PR lifecycle manager](./scheduler-web.md#release-please-pr-lifecycle-manager)
+for `[release_prs]` cadence, `hub_release_prs` persistence, `GET /api/v1/release-prs`,
+`release-prs` SSE, `release-pr-merge` approvals, and the Hub UI panels.
+
 ```toml
 [review]
 stance = "enterprise"      # pragmatic (default) | enterprise | regulated

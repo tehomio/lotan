@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -962,4 +963,127 @@ func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) 
 	if len(fakeBeads.Closed) != 1 || fakeBeads.Closed[0] != "dep-1" {
 		t.Fatalf("closed deploy beads = %v, want [dep-1]", fakeBeads.Closed)
 	}
+}
+
+func TestReleaseResolverPrefersTheTrustedPolicyOverTheUserGlobalLayers(t *testing.T) {
+	// The user-global layer says "workflow"; it must lose to the trusted
+	// config of a configured repository and win for an unconfigured one.
+	globalDir := filepath.Join(privateHome(t), ".lotan")
+	if err := os.Mkdir(globalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(globalDir, "lifecycle.toml"), "[release]\nmode = \"workflow\"\nworkflows = [\"global-wf\"]\n")
+
+	sup, err := ParseSupervisorConfig(`
+[repos."org/rp".release]
+mode = "release-please"
+workflow_name = "publish"
+release_pr_merge = "auto"
+timeout_minutes = 30
+[repos."org/wf".release]
+mode = "workflow"
+workflow_name = "ship"
+[repos."org/off".release]
+mode = "none"
+[repos."org/unset".release]
+allow_no_checks = true
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := releaseResolver(sup, globalDir)
+
+	t.Run("release-please", func(t *testing.T) {
+		rel, err := resolve(hubstore.Repo{HubRepoID: "org/rp"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rel.Value != "release-please" || rel.WorkflowName.Value != "publish" || rel.ReleasePRMerge.Value != "auto" || rel.TimeoutMinutes.Value != 30 {
+			t.Fatalf("release = %+v", rel)
+		}
+		if len(rel.Workflows.Value) != 0 {
+			t.Fatalf("Workflows = %v, want none outside workflow mode", rel.Workflows.Value)
+		}
+	})
+	t.Run("workflow mode names its workflow", func(t *testing.T) {
+		rel, err := resolve(hubstore.Repo{HubRepoID: "org/wf"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rel.Value != "workflow" || !slices.Equal(rel.Workflows.Value, []string{"ship"}) {
+			t.Fatalf("release = %+v, want workflow mode over [ship]", rel)
+		}
+	})
+	t.Run("none is a trusted choice too", func(t *testing.T) {
+		rel, err := resolve(hubstore.Repo{HubRepoID: "org/off"}, nil)
+		if err != nil || rel.Value != "none" {
+			t.Fatalf("release = %+v, %v; want mode none", rel, err)
+		}
+	})
+	for name, id := range map[string]string{"unconfigured": "org/other", "release table without a mode": "org/unset"} {
+		t.Run(name+" falls back to the user-global layers", func(t *testing.T) {
+			rel, err := resolve(hubstore.Repo{HubRepoID: id}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rel.Value != "workflow" || !slices.Equal(rel.Workflows.Value, []string{"global-wf"}) {
+				t.Fatalf("release = %+v, want the user-global workflow policy", rel)
+			}
+		})
+	}
+}
+
+func TestSupervisorHostRunsTheReleasePRManagerForReleasePleaseRepos(t *testing.T) {
+	ctx := context.Background()
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: DBDriverSQLite, DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	fakeGH := newFakeGitHub(t, "release-please--branches--main", "1111111111111111111111111111111111111111")
+	tok := writeFile(t, filepath.Join(t.TempDir(), "forge-tok"), "ghs_"+strings.Repeat("d", 30)+"\n")
+	forge := "[forge]\ntoken_file = \"" + tok + "\"\napi_url = \"" + fakeGH.srv.URL + "\"\n"
+
+	syncOnce := func(t *testing.T, doc string) []hubstore.ReleasePR {
+		t.Helper()
+		sup, err := ParseSupervisorConfig(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteReleasePR(ctx, "org/app", 7); err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+			t.Fatal(err)
+		}
+		srv := hubserver.New(hubserver.Options{Store: st, AuthToken: "admin-tok"})
+		host, err := supervisorHost(sup, supervisorHostDeps{
+			Forge: sup.Forge, Store: st, Server: srv, Changes: srv.Registry(),
+			Mirrors: &hubcloseout.Mirrors{Dir: t.TempDir()},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := host.SyncReleasePRs(ctx); err != nil {
+			t.Fatalf("SyncReleasePRs = %v", err)
+		}
+		rows, err := st.ListReleasePRs(ctx, hubstore.ReleasePRFilter{HubRepoID: "org/app"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+
+	t.Run("a release-please repo's Release Please PR is tracked", func(t *testing.T) {
+		rows := syncOnce(t, forge+"[repos.\"org/app\".release]\nmode = \"release-please\"\n")
+		if len(rows) != 1 || rows[0].PRNumber != 7 {
+			t.Fatalf("hub_release_prs = %+v, want PR 7 tracked", rows)
+		}
+	})
+	t.Run("another repo's policy leaves it alone", func(t *testing.T) {
+		rows := syncOnce(t, forge+"[repos.\"org/other\".release]\nmode = \"release-please\"\n")
+		if len(rows) != 0 {
+			t.Fatalf("hub_release_prs = %+v, want none", rows)
+		}
+	})
 }

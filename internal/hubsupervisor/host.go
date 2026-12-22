@@ -6,8 +6,9 @@
 // merge (ServerForge), the Hub's Connect streams for loop actions
 // (ServiceRelay) and the trusted deploy executor for approved deploys
 // (DeployRunner). A ReleaseTrainWatcher moves a repository to patch-only when
-// it cuts a .0 release, and a BranchSyncer keeps held pull requests current
-// with their base.
+// it cuts a .0 release, a BranchSyncer keeps held pull requests current
+// with their base, and a ReleasePRManager drives Release Please PRs from
+// discovery through merge to a verified release.
 //
 // A flow's happy path stays on the server. Every exception a flow raises is
 // delivered to the connected thin supervisors as a SupervisorWake through a
@@ -80,6 +81,9 @@ type Options struct {
 	// BranchSync, when set, runs every BranchSyncInterval.
 	BranchSync         *BranchSyncer
 	BranchSyncInterval time.Duration
+	// ReleasePRs, when set, runs every ReleasePRsInterval.
+	ReleasePRs         *ReleasePRManager
+	ReleasePRsInterval time.Duration
 	// Deploy, when set, executes approved deploys instead of waking the LLM.
 	Deploy *DeployRunner
 	// Webhooks, when set, configures push alert webhooks ingested via
@@ -113,6 +117,7 @@ type Host struct {
 	pending   []pendingWake
 	watchedAt time.Time
 	syncedAt  time.Time
+	releaseAt time.Time
 	staleAt   time.Time
 }
 
@@ -139,6 +144,9 @@ func New(o Options) (*Host, error) {
 	if o.BranchSyncInterval <= 0 {
 		o.BranchSyncInterval = DefaultBranchSyncInterval
 	}
+	if o.ReleasePRsInterval <= 0 {
+		o.ReleasePRsInterval = DefaultReleasePRsInterval
+	}
 	if o.StaleInterval <= 0 {
 		o.StaleInterval = DefaultStaleReconcileInterval
 	}
@@ -151,6 +159,9 @@ func New(o Options) (*Host, error) {
 		if o.BranchSync != nil {
 			o.Tick = min(o.Tick, o.BranchSyncInterval)
 		}
+		if o.ReleasePRs != nil {
+			o.Tick = min(o.Tick, o.ReleasePRsInterval)
+		}
 		if o.Stale != nil {
 			o.Tick = min(o.Tick, o.StaleInterval)
 		}
@@ -158,12 +169,13 @@ func New(o Options) (*Host, error) {
 	}
 	sems := map[string]chan struct{}{
 		ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1), StaleReconcileName: make(chan struct{}, 1),
+		ReleasePRsFlowName: make(chan struct{}, 1),
 	}
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
 	}
-	// The syncer's first run waits one interval, so startup does not race
-	// the registration of repositories.
+	// The syncer's and the release PR manager's first run waits one
+	// interval, so startup does not race the registration of repositories.
 	return &Host{
 		o:               o,
 		reg:             reg,
@@ -171,6 +183,7 @@ func New(o Options) (*Host, error) {
 		approvalDecided: make(chan hubstore.Approval, approvalQueueCap),
 		last:            map[string]time.Time{},
 		syncedAt:        o.Now(),
+		releaseAt:       o.Now(),
 	}, nil
 }
 
@@ -235,6 +248,10 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	if syncDue {
 		h.syncedAt = now
 	}
+	releaseDue := h.o.ReleasePRs != nil && now.Sub(h.releaseAt) >= h.o.ReleasePRsInterval && h.tryAcquire(ReleasePRsFlowName)
+	if releaseDue {
+		h.releaseAt = now
+	}
 	staleDue := h.o.Stale != nil && now.Sub(h.staleAt) >= h.o.StaleInterval && h.tryAcquire(StaleReconcileName)
 	if staleDue {
 		h.staleAt = now
@@ -256,6 +273,12 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 		wg.Go(func() {
 			defer h.release(BranchSyncFlowName)
 			h.logRun(BranchSyncFlowName, h.syncBranches(ctx))
+		})
+	}
+	if releaseDue {
+		wg.Go(func() {
+			defer h.release(ReleasePRsFlowName)
+			h.logRun(ReleasePRsFlowName, h.syncReleasePRs(ctx))
 		})
 	}
 	if staleDue {
@@ -446,6 +469,31 @@ func (h *Host) syncBranches(ctx context.Context) error {
 	now := h.o.Now()
 	for i := range wakes {
 		wakes[i] = wakes[i].Normalize(BranchSyncFlowName, now)
+	}
+	h.route(ctx, wakes)
+	return err
+}
+
+// SyncReleasePRs runs the release PR manager once and routes its wakes. It
+// waits, until ctx ends, for a manager run already in flight.
+func (h *Host) SyncReleasePRs(ctx context.Context) error {
+	if h.o.ReleasePRs == nil {
+		return nil
+	}
+	if err := h.acquire(ctx, ReleasePRsFlowName); err != nil {
+		return err
+	}
+	defer h.release(ReleasePRsFlowName)
+	return h.syncReleasePRs(ctx)
+}
+
+func (h *Host) syncReleasePRs(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	wakes, err := h.o.ReleasePRs.Tick(ctx)
+	now := h.o.Now()
+	for i := range wakes {
+		wakes[i] = wakes[i].Normalize(ReleasePRsFlowName, now)
 	}
 	h.route(ctx, wakes)
 	return err

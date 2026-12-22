@@ -1,5 +1,7 @@
 // Managed supervisors: a card list at /supervisors (Delete on stale ones),
-// server-held approvals & audit log, and, per supervisor, a two-column
+// server-held approvals (a release-pr-merge card names the pull request,
+// version and head it merges), the fleet's active Release Please pull
+// requests and the audit log, and, per supervisor, a two-column
 // workstation at /supervisors/:id following the hub's per-supervisor
 // server-sent events. The primary column defaults to live active drains
 // grouped by supervised repository (epic + completion %) with the periodic
@@ -36,6 +38,7 @@ import {
   Power,
   Puzzle,
   RefreshCw,
+  Rocket,
   Scissors,
   Send,
   ShieldAlert,
@@ -84,6 +87,7 @@ import {
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad, useNow } from "../ui";
 import { hubRepoAnchor } from "./Overview";
+import { ReleaseBumpBadge, ReleasePRRow, SafeLink, useReleasePRs } from "./RepoPage";
 import { isHubDrainActive, isWedged } from "./SharedDrains";
 import type {
   AuditEntry,
@@ -2245,7 +2249,98 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
   );
 }
 
+/** The pinned payload of a release-pr-merge approval card (supervisorflows.ReleasePRApprovalDetails). */
+interface ReleasePRApprovalDetails {
+  repo: string;
+  prNumber: number;
+  headSha: string;
+  mergeMethod: string;
+  component: string;
+  version: string;
+  bumpKind: string;
+  url: string;
+  /** major-release for a major version, human-policy when the repository's policy wants a person. */
+  gate: string;
+}
+
+/** A release-pr-merge card's details, or null when they are not a well-formed payload. */
+function releasePRApprovalDetails(details: unknown): ReleasePRApprovalDetails | null {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) return null;
+  const d = details as Record<string, unknown>;
+  const str = (k: string) => (typeof d[k] === "string" ? (d[k] as string) : "");
+  const prNumber = d.pr_number;
+  if (typeof prNumber !== "number" || !Number.isInteger(prNumber) || prNumber <= 0) return null;
+  return {
+    repo: str("repo"),
+    prNumber,
+    headSha: str("head_sha"),
+    mergeMethod: str("merge_method"),
+    component: str("component"),
+    version: str("version"),
+    bumpKind: str("bump_kind"),
+    url: str("url"),
+    gate: str("gate"),
+  };
+}
+
+/** What approving a release-pr-merge card merges: the pull request, component, version and pinned head. */
+function ReleasePRApprovalFacts({ d }: { d: ReleasePRApprovalDetails }) {
+  const row = "flex min-w-0 gap-1.5";
+  return (
+    <>
+      <dl className="m-0 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+        <div className={row}>
+          <dt>Pull request</dt>
+          <dd className="m-0 min-w-0">
+            <SafeLink url={d.url} className="font-mono">
+              #{d.prNumber}
+            </SafeLink>
+          </dd>
+        </div>
+        <div className={row}>
+          <dt>Component</dt>
+          <dd className="m-0 min-w-0 font-mono break-all text-fg">{d.component || "(single package)"}</dd>
+        </div>
+        {d.version && (
+          <div className={row}>
+            <dt>Version</dt>
+            <dd className="m-0 font-mono text-fg">{d.version}</dd>
+          </div>
+        )}
+        {d.bumpKind && (
+          <div className={cx(row, "items-center")}>
+            <dt>Bump</dt>
+            <dd className="m-0">
+              <ReleaseBumpBadge kind={d.bumpKind} />
+            </dd>
+          </div>
+        )}
+        {d.headSha && (
+          <div className={row}>
+            <dt>Head</dt>
+            <dd className="m-0 font-mono text-fg" title={d.headSha}>
+              {d.headSha.slice(0, 7)}
+            </dd>
+          </div>
+        )}
+        {d.mergeMethod && (
+          <div className={row}>
+            <dt>Merge</dt>
+            <dd className="m-0 text-fg">{d.mergeMethod}</dd>
+          </div>
+        )}
+      </dl>
+      {d.gate === "major-release" && (
+        <p className="m-0 mb-2 text-xs font-medium text-danger">
+          A major release: approving merges it and publishes a new major version.
+        </p>
+      )}
+    </>
+  );
+}
+
 function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval; onDecided: () => void }) {
+  const releasePR = approval.kind === "release-pr-merge" ? releasePRApprovalDetails(approval.details) : null;
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
   const decide = (decision: "approve" | "reject") =>
@@ -2268,6 +2363,7 @@ function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval;
         )}
       </div>
       <p className="m-0 mb-2 text-sm text-fg">{approval.summary}</p>
+      {releasePR && <ReleasePRApprovalFacts d={releasePR} />}
       <div className="flex flex-wrap items-center gap-2">
         <input
           aria-label={`Note for ${approval.approvalId}`}
@@ -2312,6 +2408,36 @@ export function ServerApprovals() {
           ))}
         </div>
       )}
+    </Panel>
+  );
+}
+
+/**
+ * Release Please pull requests in flight (or failed) across every repository
+ * (GET /api/v1/release-prs), refreshed on release-prs events. It is optional:
+ * hidden while there are none, on a hub that predates the endpoint and after
+ * a failed first load (the panels around it report an unreachable hub); a
+ * refresh failure over listed rows offers Retry.
+ */
+export function ActiveReleasePRs() {
+  const { prs, error, loading, reload } = useReleasePRs("", { fleet: true });
+  const active = (prs ?? []).filter((p) => p.state !== "released");
+  if (active.length === 0) return null;
+  const hot = active.some((p) => p.state === "failed" || p.state === "awaiting_approval");
+  return (
+    <Panel title="Active release PRs" icon={Rocket} count={active.length} hot={hot} className="mb-4" bodyClassName="">
+      <LoadError
+        error={error}
+        what="active release pull requests"
+        onRetry={() => void reload()}
+        busy={loading}
+        className="px-4 py-3"
+      />
+      <ul aria-label="Active release PRs" className="m-0 list-none divide-y divide-line p-0">
+        {active.map((pr) => (
+          <ReleasePRRow key={`${pr.hubRepoId}#${pr.prNumber}`} pr={pr} showRepo />
+        ))}
+      </ul>
     </Panel>
   );
 }
@@ -2454,6 +2580,7 @@ export function Supervisors() {
         </p>
       </header>
       <ServerApprovals />
+      <ActiveReleasePRs />
       {supervisors.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-line-strong bg-panel px-4 py-10 text-center">
           <Bot aria-hidden="true" className="size-6 text-subtle" />

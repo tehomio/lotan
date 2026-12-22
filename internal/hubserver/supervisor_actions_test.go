@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1244,5 +1246,236 @@ func TestBeadUnblockOfAGatedBeadNeedsAnApprovedDecision(t *testing.T) {
 				t.Fatalf("approved = %d %v, want 200 open", code, body)
 			}
 		})
+	}
+}
+
+func TestReleasePRListFiltersAndScopesSupervisorTokens(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	const other = "org/other"
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: other, RepoName: other}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []hubstore.ReleasePR{
+		{HubRepoID: actionRepo, PRNumber: 1, HeadRef: "release-please--branches--main", State: hubstore.ReleasePRAwaitingCI, Version: "1.0.1", BumpKind: hubstore.ReleasePRBumpPatch},
+		{HubRepoID: actionRepo, PRNumber: 2, HeadRef: "release-please--branches--main--b", State: hubstore.ReleasePRHeld},
+		{HubRepoID: actionRepo, PRNumber: 3, HeadRef: "release-please--branches--main--c", State: hubstore.ReleasePRFailed, LastError: "boom"},
+		{HubRepoID: other, PRNumber: 9, HeadRef: "release-please--branches--main", State: hubstore.ReleasePRAwaitingCI},
+	} {
+		if err := st.UpsertReleasePR(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+
+	numbers := func(tok, query string) []int {
+		t.Helper()
+		code, body := apiJSON(t, http.MethodGet, base+"/api/v1/release-prs"+query, tok, "")
+		if code != http.StatusOK {
+			t.Fatalf("GET /release-prs%s = %d %v", query, code, body)
+		}
+		var out []int
+		for _, e := range body["releasePrs"].([]any) {
+			out = append(out, int(e.(map[string]any)["prNumber"].(float64)))
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		tok, query string
+		want       []int
+	}{
+		{testToken, "", []int{9, 1, 2, 3}},
+		{testToken, "?repo=" + url.QueryEscape(actionRepo), []int{1, 2, 3}},
+		{testToken, "?repo=" + url.QueryEscape(actionRepo) + "&state=held,failed", []int{2, 3}},
+		{testToken, "?repo=" + url.QueryEscape(actionRepo) + "&state=held&state=failed", []int{2, 3}},
+		{testToken, "?state=awaiting_ci", []int{9, 1}},
+		// A scoped supervisor sees only its repository, named or not.
+		{sup, "", []int{1, 2, 3}},
+		{sup, "?repo=" + url.QueryEscape(actionRepo) + "&state=failed", []int{3}},
+	} {
+		if got := numbers(tc.tok, tc.query); !slices.Equal(got, tc.want) {
+			t.Errorf("GET /release-prs%s = %v, want %v", tc.query, got, tc.want)
+		}
+	}
+	code, body := apiJSON(t, http.MethodGet, base+"/api/v1/release-prs?repo="+url.QueryEscape(actionRepo)+"&state=failed", testToken, "")
+	row := body["releasePrs"].([]any)[0].(map[string]any)
+	if code != http.StatusOK || row["lastError"] != "boom" || row["state"] != "failed" || row["hubRepoId"] != actionRepo {
+		t.Fatalf("release PR row = %d %v", code, row)
+	}
+	if code, body := apiJSON(t, http.MethodGet, base+"/api/v1/release-prs?state=bogus", testToken, ""); code != http.StatusBadRequest || body["error"] != "bad-request" {
+		t.Fatalf("unknown state = %d %v, want 400 bad-request", code, body)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, base+"/api/v1/release-prs?repo="+url.QueryEscape(other), sup, ""); code != http.StatusForbidden {
+		t.Fatalf("supervisor naming another repo = %d, want 403", code)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, base+"/api/v1/release-prs", "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated = %d, want 401", code)
+	}
+}
+
+func TestReleasePRsSSEEvent(t *testing.T) {
+	srv, base := startServer(t, Options{AllowUnauthenticated: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/events", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	events := sseReader{bufio.NewScanner(resp.Body)}
+	for range 3 { // hub, clients, supervisors snapshots
+		events.next(t)
+	}
+	srv.Registry().PublishHubChange(ChangeReleasePRs, actionRepo)
+	if ev, data := events.next(t); ev != "release-prs" || data != `{"hubRepoId":"`+actionRepo+`"}` {
+		t.Fatalf("event = %s %s, want release-prs for %s", ev, data, actionRepo)
+	}
+}
+
+func TestReleasePRMergeApprovalDecideFailsClosedThenMerges(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+
+	putTracked := func(number int, sha, state string) string {
+		t.Helper()
+		id := supervisorflows.ReleasePRApprovalID(actionRepo, number, sha)
+		raw, err := json.Marshal(supervisorflows.ReleasePRApprovalDetails{
+			Repo: actionRepo, PRNumber: number, HeadSHA: sha, MergeMethod: "squash",
+			Version: "2.0.0", BumpKind: "major", Gate: "major-release",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID: id, HubRepoID: actionRepo, Kind: supervisorflows.ReleasePRMergeApprovalKind,
+			TargetRef: "#" + strconv.Itoa(number), Summary: "Merge release PR", DetailsJSON: string(raw), CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+			HubRepoID: actionRepo, PRNumber: number, HeadRef: "release-please--branches--main", HeadSHA: sha,
+			State: state, ApprovalID: id,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	decide := func(base, id string) (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+id+"/decide", testToken, `{"decision":"approve","note":"ship"}`)
+	}
+	wantPending := func(id, why string) {
+		t.Helper()
+		if a, err := st.GetApproval(ctx, id); err != nil || a.Status != hubstore.ApprovalPending {
+			t.Fatalf("card after %s = %+v, %v; want pending (retryable)", why, a, err)
+		}
+	}
+	id10 := putTracked(10, "sha10", hubstore.ReleasePRAwaitingApproval)
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 10, Title: "chore(main): release 2.0.0", HeadRef: "release-please--branches--main", HeadSHA: "sha10", Labels: []string{"autorelease: pending"}, ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 11, Title: "chore(main): release 2.1.0", HeadRef: "release-please--branches--main--b", HeadSHA: "sha11", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+	}}
+	allowNoChecks := false
+	srv, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: prs,
+		ReleaseAllowNoChecks: func(hubstore.Repo) bool { return allowNoChecks },
+	})
+
+	// Another release already merging in the repo -> 409 release-in-flight.
+	id11 := putTracked(11, "sha11", hubstore.ReleasePRMerging)
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "release-in-flight" {
+		t.Fatalf("approve while #11 merging = %d %v, want 409 release-in-flight", code, body)
+	}
+	wantPending(id10, "release-in-flight")
+	if err := st.UpsertReleasePR(ctx, hubstore.ReleasePR{HubRepoID: actionRepo, PRNumber: 11, HeadRef: "release-please--branches--main--b", HeadSHA: "sha11", State: hubstore.ReleasePRAwaitingApproval, ApprovalID: id11}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Checks pending -> 409 ci-pending.
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "ci-pending" {
+		t.Fatalf("approve while ci-pending = %d %v, want 409 ci-pending", code, body)
+	}
+	wantPending(id10, "ci-pending")
+
+	// Head moved -> 409 head-moved.
+	prs.updatePR(10, func(pr *supervisorforge.PRSummary) { pr.ChecksState = "SUCCESS"; pr.HeadSHA = "sha10-new" })
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "head-moved" {
+		t.Fatalf("approve after head moved = %d %v, want 409 head-moved", code, body)
+	}
+	wantPending(id10, "head-moved")
+
+	// Release hold -> 409 release-train-blocked.
+	prs.updatePR(10, func(pr *supervisorforge.PRSummary) { pr.HeadSHA = "sha10" })
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":true,"reason":"freeze"}`); code != http.StatusOK {
+		t.Fatalf("set releaseHold = %d", code)
+	}
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "release-train-blocked" {
+		t.Fatalf("approve under release_hold = %d %v, want 409 release-train-blocked", code, body)
+	}
+	wantPending(id10, "release_hold")
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"releaseHold":false}`); code != http.StatusOK {
+		t.Fatalf("clear releaseHold = %d", code)
+	}
+
+	// No checks reported: refused unless the trusted release policy allows it.
+	prs.updatePR(10, func(pr *supervisorforge.PRSummary) { pr.ChecksState = "" })
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "ci-unknown" {
+		t.Fatalf("approve with no checks = %d %v, want 409 ci-unknown", code, body)
+	}
+	wantPending(id10, "ci-unknown")
+	allowNoChecks = true
+
+	events, cancel := srv.Registry().Subscribe()
+	defer cancel()
+	if code, body := decide(base, id10); code != http.StatusOK || body["status"] != hubstore.ApprovalApproved {
+		t.Fatalf("approve with allow_no_checks = %d %v, want 200 approved", code, body)
+	}
+	if got := prs.merges(); len(got) != 1 || got[0].Number != 10 || got[0].HeadSHA != "sha10" || got[0].Method != supervisorforge.MergeSquash {
+		t.Fatalf("merges = %+v, want #10 at sha10 squash", got)
+	}
+	row, err := st.GetReleasePR(ctx, actionRepo, 10)
+	if err != nil || row.State != hubstore.ReleasePRVerifyingRelease || row.MergedAt == nil {
+		t.Fatalf("row after merge = %+v, %v; want verifying_release with merged_at", row, err)
+	}
+	seen := map[ChangeKind]bool{}
+	for range 4 { // approvals, release-prs (merging), release-train, release-prs
+		select {
+		case ev := <-events:
+			seen[ev.Kind] = true
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for SSE events; saw %v", seen)
+		}
+	}
+	if !seen[ChangeApprovals] || !seen[ChangeReleaseTrain] || !seen[ChangeReleasePRs] {
+		t.Fatalf("SSE events = %v, want approvals, release-train and release-prs", seen)
+	}
+	if code, body := decide(base, id10); code != http.StatusConflict || body["error"] != "already-decided" {
+		t.Fatalf("second approve = %d %v, want 409 already-decided", code, body)
+	}
+
+	// A forge merge failure marks the tracked row failed with the error (the
+	// first release has finished verifying, so #11 is no longer held back).
+	row.State = hubstore.ReleasePRReleased
+	if err := st.UpsertReleasePR(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	prs.setMergeErr(errors.New("forge exploded"))
+	if code, body := decide(base, id11); code != http.StatusBadGateway || body["error"] != "forge-error" {
+		t.Fatalf("approve with merge failure = %d %v, want 502 forge-error", code, body)
+	}
+	if row, err := st.GetReleasePR(ctx, actionRepo, 11); err != nil || row.State != hubstore.ReleasePRFailed || !strings.Contains(row.LastError, "forge exploded") {
+		t.Fatalf("row after failed merge = %+v, %v; want failed with last_error", row, err)
+	}
+
+	decideRows := auditRows(t, base, testToken, "action=approval.decide")
+	if !hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, id10) {
+		t.Fatalf("approval.decide audit = %v, want ok row for %s", decideRows, id10)
+	}
+	mergeRows := auditRows(t, base, testToken, "action=pr.merge")
+	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#10") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#10") || !hasAudit(mergeRows, "pr.merge", "failed", RoleAdmin, "#11") {
+		t.Fatalf("pr.merge audit = %v, want denied+ok for #10 and failed for #11", mergeRows)
 	}
 }

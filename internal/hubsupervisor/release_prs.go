@@ -1,0 +1,1026 @@
+package hubsupervisor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+// Release PR manager names and defaults.
+const (
+	// ReleasePRsFlowName is the flow name of the release PR manager's wakes
+	// and the Host's run slot.
+	ReleasePRsFlowName = "release-prs"
+	// WakeReleasePRConflict reports a Release Please PR whose branch cannot
+	// take its base.
+	WakeReleasePRConflict = "release-pr-conflict"
+	// WakeReleasePRFailed reports a Release Please PR that failed: red CI, a
+	// refused merge or a failed or timed-out release workflow.
+	WakeReleasePRFailed = "release-pr-failed"
+
+	// DefaultReleasePRsInterval is the manager's cadence.
+	DefaultReleasePRsInterval = 2 * time.Minute
+	// DefaultReleasePRNudgeAfter is how long a PR with no CI signal waits
+	// before its one close/reopen nudge.
+	DefaultReleasePRNudgeAfter = 60 * time.Second
+	// DefaultReleasePRSyncCooldown is the least time between update-branch
+	// calls for one PR at one (head, base) pair.
+	DefaultReleasePRSyncCooldown = 2 * time.Minute
+	// DefaultReleaseWorkflowName is the release workflow verified after a merge.
+	DefaultReleaseWorkflowName = "release-please"
+	// DefaultReleaseTimeoutMinutes bounds the post-merge release workflow.
+	DefaultReleaseTimeoutMinutes = 45
+
+	// ReleaseModeReleasePlease is the policy mode that enables the manager
+	// for a repository.
+	ReleaseModeReleasePlease = "release-please"
+	// ReleasePRMergeAuto and ReleasePRMergeHuman are the merge policies.
+	ReleasePRMergeAuto  = "auto"
+	ReleasePRMergeHuman = "human"
+
+	// Audit actions of the manager.
+	AuditActionReleasePRSync     = "release_pr.sync"
+	AuditActionReleasePRNudge    = "release_pr.nudge"
+	AuditActionReleasePRMerge    = "release_pr.merge"
+	AuditActionReleasePRReleased = "release_pr.released"
+	AuditActionReleasePRFailed   = "release_pr.failed"
+
+	// maxReleasePRSyncsPerRepo caps update-branch calls per repo per tick.
+	maxReleasePRSyncsPerRepo = 3
+	// releasePRMergingStale is how long a row may sit in merging before the
+	// manager assumes the merge call died and treats it as retryable.
+	releasePRMergingStale = 5 * time.Minute
+	// releasePRMergeFailedPrefix starts the last_error of a refused merge; the
+	// row stays failed until its head moves.
+	releasePRMergeFailedPrefix = "merge failed: "
+
+	releasePRNudgeComment = "Closing and reopening once to trigger CI (GITHUB_TOKEN pushes start no workflows)."
+	releasePendingLabel   = "autorelease: pending"
+	releasePleasePrefix   = "release-please--"
+	releaseBumpPrefix     = "release-bump/"
+)
+
+// ReleaseRepoPolicy is a repository's trusted Release Please policy
+// (--supervisor-config [repos."<id>".release]).
+type ReleaseRepoPolicy struct {
+	// Mode enables the manager when it is "release-please".
+	Mode string
+	// WorkflowName is the release workflow verified after a merge; ""
+	// is DefaultReleaseWorkflowName.
+	WorkflowName string
+	// ReleasePRMerge is "auto" or "human"; anything else is "human".
+	ReleasePRMerge string
+	// AllowNoChecks lets a PR without any CI signal merge.
+	AllowNoChecks bool
+	// MergeMethod is "squash", "merge" or "rebase"; "" is squash.
+	MergeMethod string
+	// TimeoutMinutes bounds the post-merge release workflow; <= 0 is
+	// DefaultReleaseTimeoutMinutes.
+	TimeoutMinutes int
+	// ComponentsAllow limits the managed components (empty: all);
+	// ComponentsDeny takes precedence.
+	ComponentsAllow []string
+	ComponentsDeny  []string
+	// ComponentMerge overrides ReleasePRMerge per component.
+	ComponentMerge map[string]string
+}
+
+func (p ReleaseRepoPolicy) workflow() string {
+	if p.WorkflowName != "" {
+		return p.WorkflowName
+	}
+	return DefaultReleaseWorkflowName
+}
+
+func (p ReleaseRepoPolicy) timeout() time.Duration {
+	if p.TimeoutMinutes > 0 {
+		return time.Duration(p.TimeoutMinutes) * time.Minute
+	}
+	return DefaultReleaseTimeoutMinutes * time.Minute
+}
+
+func (p ReleaseRepoPolicy) method() supervisorforge.MergeMethod {
+	switch m := supervisorforge.MergeMethod(p.MergeMethod); m {
+	case supervisorforge.MergeMerge, supervisorforge.MergeRebase:
+		return m
+	}
+	return supervisorforge.MergeSquash
+}
+
+// managed reports whether the policy leaves component to the manager.
+func (p ReleaseRepoPolicy) managed(component string) bool {
+	if slices.Contains(p.ComponentsDeny, component) {
+		return false
+	}
+	return len(p.ComponentsAllow) == 0 || slices.Contains(p.ComponentsAllow, component)
+}
+
+// mergeMode is "auto" only when the component's (else the repo's) policy says
+// so; everything else is "human".
+func (p ReleaseRepoPolicy) mergeMode(component string) string {
+	mode := p.ReleasePRMerge
+	if v, ok := p.ComponentMerge[component]; ok {
+		mode = v
+	}
+	if mode == ReleasePRMergeAuto {
+		return ReleasePRMergeAuto
+	}
+	return ReleasePRMergeHuman
+}
+
+// ReleasePRStore is the part of the store the manager uses.
+type ReleasePRStore interface {
+	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
+	ReleaseTrainReader
+	ApprovalStore
+	ListReleasePRs(ctx context.Context, f hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error)
+	GetReleasePR(ctx context.Context, hubRepoID string, prNumber int) (hubstore.ReleasePR, error)
+	UpsertReleasePR(ctx context.Context, pr hubstore.ReleasePR) error
+	DeleteReleasePR(ctx context.Context, hubRepoID string, prNumber int) error
+	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
+}
+
+var _ ReleasePRStore = hubstore.Store(nil)
+
+// ReleasePRForge is the forge the manager reads and acts through;
+// *hubforge.PullRequestsAdapter implements it.
+type ReleasePRForge interface {
+	ListOpenPRSummaries(ctx context.Context, repo hubstore.Repo) ([]supervisorforge.PRSummary, error)
+	HydratePRs(ctx context.Context, repo hubstore.Repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error)
+	// GetPR is the pull request, its merge commit (when merged) and whether
+	// it was merged.
+	GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error)
+	BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error)
+	UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error
+	ClosePR(ctx context.Context, repo hubstore.Repo, number int, comment string) error
+	ReopenPR(ctx context.Context, repo hubstore.Repo, number int) error
+	MergePR(ctx context.Context, repo hubstore.Repo, req hubcloseout.MergeRequest) error
+	WorkflowRunsForSHA(ctx context.Context, repo hubstore.Repo, sha string) ([]github.WorkflowRun, error)
+}
+
+// ReleasePRManager drives every Release Please PR of the repositories whose
+// policy mode is "release-please" through hub_release_prs:
+//
+//	discovered -> syncing -> nudged -> awaiting_ci -> awaiting_approval |
+//	merging -> verifying_release -> released
+//
+// plus failed and held. A BEHIND branch gets one update-branch call per
+// (head, base) pair; a PR with no CI signal gets one durable close/reopen
+// nudge per head SHA; a major bump or a human policy raises a deterministic
+// release-pr-merge approval card; anything else merges unattended, one PR per
+// repository at a time, and is verified through the release workflow's run on
+// the merge commit. A rate limit pauses the whole manager until the forge's
+// retry time.
+type ReleasePRManager struct {
+	Store  ReleasePRStore
+	Forge  ReleasePRForge
+	Policy func(repo hubstore.Repo) ReleaseRepoPolicy
+	// OnChange is called once per repo after its hub_release_prs rows
+	// changed (the Hub's release-prs SSE update); OnApprovalsChange after an
+	// approval card was created or withdrawn; OnReleaseTrainChange after a
+	// merge.
+	OnChange             func(hubRepoID string)
+	OnApprovalsChange    func(hubRepoID string)
+	OnReleaseTrainChange func(hubRepoID string)
+	// NudgeAfter is how long a PR without CI signal waits before its nudge;
+	// <= 0 is DefaultReleasePRNudgeAfter.
+	NudgeAfter time.Duration
+	// SyncCooldown is the least gap between update-branch calls at one
+	// (head, base) pair; <= 0 is DefaultReleasePRSyncCooldown.
+	SyncCooldown time.Duration
+	// Actor is the audit and approval actor name; "" is DefaultActor.
+	Actor string
+	Now   func() time.Time
+	Log   *slog.Logger
+
+	mu         sync.Mutex
+	retryAfter time.Time
+}
+
+func (m *ReleasePRManager) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
+}
+
+func (m *ReleasePRManager) nudgeAfter() time.Duration {
+	if m.NudgeAfter > 0 {
+		return m.NudgeAfter
+	}
+	return DefaultReleasePRNudgeAfter
+}
+
+func (m *ReleasePRManager) syncCooldown() time.Duration {
+	if m.SyncCooldown > 0 {
+		return m.SyncCooldown
+	}
+	return DefaultReleasePRSyncCooldown
+}
+
+func (m *ReleasePRManager) actor() string {
+	if m.Actor != "" {
+		return m.Actor
+	}
+	return DefaultActor
+}
+
+func (m *ReleasePRManager) backingOff(now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return now.Before(m.retryAfter)
+}
+
+func (m *ReleasePRManager) backOff(until time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if until.After(m.retryAfter) {
+		m.retryAfter = until
+	}
+}
+
+// forgeError pauses the manager on a rate limit (and reports errStopTick) and
+// returns any other error unchanged.
+func (m *ReleasePRManager) forgeError(err error, now time.Time) error {
+	rl := rateLimit(err)
+	if rl == nil {
+		return err
+	}
+	m.backOff(now.Add(rl.RetryAfter))
+	if m.Log != nil {
+		m.Log.Warn("release PR manager paused by a forge rate limit", "retry_after", rl.RetryAfter)
+	}
+	return errStopTick
+}
+
+// Tick runs every release-please repository once. A failing repository does
+// not stop the others; the errors are joined. A rate-limited forge ends the
+// tick cleanly and pauses the manager until its retry time.
+func (m *ReleasePRManager) Tick(ctx context.Context) ([]supervisorflows.WakeException, error) {
+	now := m.now()
+	if m.backingOff(now) {
+		return nil, nil
+	}
+	repos, err := m.Store.ListRepos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var wakes []supervisorflows.WakeException
+	var errs []error
+	for _, repo := range repos {
+		if m.Policy == nil {
+			break
+		}
+		pol := m.Policy(repo)
+		if pol.Mode != ReleaseModeReleasePlease {
+			continue
+		}
+		w, err := m.repo(ctx, repo, pol, now)
+		wakes = append(wakes, w...)
+		stop := errors.Is(err, errStopTick)
+		if err = dropStop(err); err != nil {
+			errs = append(errs, fmt.Errorf("release PRs %s: %w", repo.HubRepoID, err))
+		}
+		if stop {
+			break
+		}
+	}
+	return wakes, errors.Join(errs...)
+}
+
+// prRun is one repository's pass.
+type prRun struct {
+	m    *ReleasePRManager
+	repo hubstore.Repo
+	pol  ReleaseRepoPolicy
+	rt   hubstore.ReleaseTrain
+	now  time.Time
+
+	rows     map[int]hubstore.ReleasePR
+	baseSHA  map[string]string
+	syncs    int
+	inflight bool // a row of the repo is merging or verifying_release
+
+	changed, approvalsChanged, trainChanged bool
+	wakes                                   []supervisorflows.WakeException
+	errs                                    []error
+}
+
+func (m *ReleasePRManager) repo(ctx context.Context, repo hubstore.Repo, pol ReleaseRepoPolicy, now time.Time) ([]supervisorflows.WakeException, error) {
+	rt, err := releaseTrain(ctx, m.Store, repo.HubRepoID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := m.Store.ListReleasePRs(ctx, hubstore.ReleasePRFilter{HubRepoID: repo.HubRepoID})
+	if err != nil {
+		return nil, fmt.Errorf("reading release PRs: %w", err)
+	}
+	r := &prRun{m: m, repo: repo, pol: pol, rt: rt, now: now, rows: map[int]hubstore.ReleasePR{}, baseSHA: map[string]string{}}
+	for _, row := range rows {
+		r.rows[row.PRNumber] = row
+	}
+	defer r.notify()
+	err = r.run(ctx)
+	return r.wakes, errors.Join(append(r.errs, err)...)
+}
+
+func (r *prRun) notify() {
+	m, id := r.m, r.repo.HubRepoID
+	if r.changed && m.OnChange != nil {
+		m.OnChange(id)
+	}
+	if r.approvalsChanged && m.OnApprovalsChange != nil {
+		m.OnApprovalsChange(id)
+	}
+	if r.trainChanged && m.OnReleaseTrainChange != nil {
+		m.OnReleaseTrainChange(id)
+	}
+}
+
+func (r *prRun) run(ctx context.Context) error {
+	// 1. Verify the releases of merged PRs first.
+	for _, row := range r.sortedRows() {
+		if row.State != hubstore.ReleasePRVerifyingRelease {
+			continue
+		}
+		if err := r.verify(ctx, row); err != nil {
+			if errors.Is(err, errStopTick) {
+				return err
+			}
+			r.errs = append(r.errs, fmt.Errorf("#%d: %w", row.PRNumber, err))
+		}
+	}
+
+	// 2. Discover: list cheaply, hydrate only the matches.
+	listed, err := r.m.Forge.ListOpenPRSummaries(ctx, r.repo)
+	if err != nil {
+		return r.m.forgeError(err, r.now)
+	}
+	openAny := map[int]bool{}
+	var matched []supervisorforge.PRSummary
+	for _, pr := range listed {
+		openAny[pr.Number] = true
+		if r.matches(pr) {
+			matched = append(matched, pr)
+		}
+	}
+	if len(matched) > 0 {
+		matched, err = r.m.Forge.HydratePRs(ctx, r.repo, matched)
+		if err != nil {
+			return r.m.forgeError(err, r.now)
+		}
+	}
+	open := map[int]supervisorforge.PRSummary{}
+	for _, pr := range matched {
+		open[pr.Number] = pr
+	}
+
+	// 3. Reconcile tracked rows whose PR left the open list.
+	for _, row := range r.sortedRows() {
+		if _, ok := open[row.PRNumber]; ok || openAny[row.PRNumber] || !reconcilable(row) {
+			continue
+		}
+		if err := r.reconcile(ctx, row); err != nil {
+			if errors.Is(err, errStopTick) {
+				return err
+			}
+			r.errs = append(r.errs, fmt.Errorf("#%d: %w", row.PRNumber, err))
+		}
+	}
+
+	// 4. One-at-a-time: is any release of the repo still in flight?
+	for _, row := range r.rows {
+		if r.inFlight(row) {
+			r.inflight = true
+		}
+	}
+
+	// 5. Drive every open Release Please PR, oldest first.
+	sort.Slice(matched, func(i, j int) bool {
+		a, b := r.firstSeen(matched[i]), r.firstSeen(matched[j])
+		if !a.Equal(b) {
+			return a.Before(b)
+		}
+		return matched[i].Number < matched[j].Number
+	})
+	for _, pr := range matched {
+		if err := r.handle(ctx, pr); err != nil {
+			if errors.Is(err, errStopTick) {
+				return err
+			}
+			r.errs = append(r.errs, fmt.Errorf("#%d: %w", pr.Number, err))
+		}
+	}
+	return nil
+}
+
+func (r *prRun) sortedRows() []hubstore.ReleasePR {
+	out := make([]hubstore.ReleasePR, 0, len(r.rows))
+	for _, row := range r.rows {
+		out = append(out, row)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PRNumber < out[j].PRNumber })
+	return out
+}
+
+func (r *prRun) firstSeen(pr supervisorforge.PRSummary) time.Time {
+	if row, ok := r.rows[pr.Number]; ok && row.HeadSHA == pr.HeadSHA {
+		return row.FirstSeenAt
+	}
+	return r.now
+}
+
+// inFlight reports whether row holds the repository's single release slot.
+func (r *prRun) inFlight(row hubstore.ReleasePR) bool {
+	switch row.State {
+	case hubstore.ReleasePRVerifyingRelease:
+		return true
+	case hubstore.ReleasePRMerging:
+		return r.now.Sub(row.UpdatedAt) < releasePRMergingStale
+	}
+	return false
+}
+
+// reconcilable reports whether a row's PR might still merge or close behind
+// the manager's back.
+func reconcilable(row hubstore.ReleasePR) bool {
+	switch row.State {
+	case hubstore.ReleasePRVerifyingRelease, hubstore.ReleasePRReleased:
+		return false
+	case hubstore.ReleasePRFailed:
+		return row.MergedAt == nil
+	}
+	return true
+}
+
+// matches reports whether the manager looks after pr: a Release Please PR into
+// the default branch that the component policy allows. Legacy release-bump/*
+// branches are never matched.
+func (r *prRun) matches(pr supervisorforge.PRSummary) bool {
+	def := r.repo.DefaultBranch
+	if def == "" {
+		def = "main"
+	}
+	if pr.BaseRef != def {
+		return false
+	}
+	head := strings.TrimSpace(pr.HeadRef)
+	if strings.HasPrefix(head, releaseBumpPrefix) {
+		return false
+	}
+	if !strings.HasPrefix(head, releasePleasePrefix) &&
+		!slices.ContainsFunc(pr.Labels, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), releasePendingLabel) }) {
+		return false
+	}
+	return r.pol.managed(releasetrain.ReleasePleaseComponent(pr.HeadRef))
+}
+
+// ---- persistence ----
+
+// put persists next when it differs from the stored row and reports whether
+// next is now durable (written, or already stored as is).
+func (r *prRun) put(ctx context.Context, next hubstore.ReleasePR) bool {
+	prev, had := r.rows[next.PRNumber]
+	if had {
+		next.UpdatedAt = prev.UpdatedAt
+		if reflect.DeepEqual(prev, next) {
+			return true
+		}
+	}
+	next.UpdatedAt = r.now
+	if err := r.m.Store.UpsertReleasePR(ctx, next); err != nil {
+		r.errs = append(r.errs, fmt.Errorf("#%d: recording release PR: %w", next.PRNumber, err))
+		return false
+	}
+	r.rows[next.PRNumber] = next
+	r.changed = true
+	return true
+}
+
+func (r *prRun) audit(ctx context.Context, action string, number int, outcome, reason string, detail map[string]any) {
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	detail["number"] = number
+	raw, _ := json.Marshal(detail)
+	if _, err := r.m.Store.AppendAudit(ctx, hubstore.AuditEntry{
+		At: r.now.UTC(), ActorRole: "system", ActorName: r.m.actor(), HubRepoID: r.repo.HubRepoID,
+		Action: action, Target: "#" + strconv.Itoa(number), Outcome: outcome, Reason: reason, DetailJSON: string(raw),
+	}); err != nil {
+		r.errs = append(r.errs, fmt.Errorf("#%d: auditing %s: %w", number, action, err))
+	}
+}
+
+func (r *prRun) wake(kind string, row hubstore.ReleasePR, summary, dedupPart string) {
+	target := "#" + strconv.Itoa(row.PRNumber)
+	r.wakes = append(r.wakes, supervisorflows.WakeException{
+		Kind: kind, Severity: supervisorflows.WakeActionable, Repo: r.repo.HubRepoID, Target: target,
+		Summary: supervisorflows.Scrub(summary, 400),
+		Facts: map[string]any{
+			"number": row.PRNumber, "head_ref": row.HeadRef, "head_sha": row.HeadSHA, "component": row.Component,
+			"version": row.Version, "url": row.URL, "error": row.LastError,
+		},
+		DedupKey: strings.Join([]string{ReleasePRsFlowName, kind, r.repo.HubRepoID, target, dedupPart}, "|"),
+	})
+}
+
+// fail records row as failed and wakes once per transition into it.
+func (r *prRun) fail(ctx context.Context, row hubstore.ReleasePR, msg, dedupPart string, notify bool) hubstore.ReleasePR {
+	row.State, row.LastError = hubstore.ReleasePRFailed, msg
+	if r.put(ctx, row) && notify {
+		r.wake(WakeReleasePRFailed, row, fmt.Sprintf("Release PR #%d (%s) failed: %s", row.PRNumber, row.HeadRef, msg), dedupPart)
+		r.audit(ctx, AuditActionReleasePRFailed, row.PRNumber, hubstore.AuditFailed, msg, nil)
+	}
+	return row
+}
+
+// ---- verification of merged releases ----
+
+func (r *prRun) verify(ctx context.Context, row hubstore.ReleasePR) error {
+	if row.MergeSHA == "" {
+		_, sha, merged, err := r.m.Forge.GetPR(ctx, r.repo, row.PRNumber)
+		if err != nil {
+			return r.m.forgeError(err, r.now)
+		}
+		if merged && sha != "" {
+			row.MergeSHA = sha
+			r.put(ctx, row)
+		}
+	}
+	if row.MergeSHA != "" {
+		runs, err := r.m.Forge.WorkflowRunsForSHA(ctx, r.repo, row.MergeSHA)
+		if err != nil {
+			return r.m.forgeError(err, r.now)
+		}
+		if run, ok := newestRun(runs, r.pol.workflow()); ok && strings.EqualFold(run.Status, "completed") {
+			row.ReleaseRunID = strconv.FormatInt(run.DatabaseID, 10)
+			row.ReleaseRunURL = run.URL
+			if strings.EqualFold(run.Conclusion, "success") {
+				row.State, row.LastError = hubstore.ReleasePRReleased, ""
+				if r.put(ctx, row) {
+					r.audit(ctx, AuditActionReleasePRReleased, row.PRNumber, hubstore.AuditOK, "release workflow succeeded",
+						map[string]any{"run_url": run.URL, "merge_sha": row.MergeSHA})
+				}
+				return nil
+			}
+			r.fail(ctx, row, "release workflow "+r.pol.workflow()+" concluded "+scrubText(run.Conclusion), "run-"+row.ReleaseRunID, true)
+			return nil
+		}
+	}
+	if row.MergedAt != nil && r.now.Sub(*row.MergedAt) >= r.pol.timeout() {
+		r.fail(ctx, row, fmt.Sprintf("release workflow %s did not finish within %s", r.pol.workflow(), r.pol.timeout()), "timeout", true)
+	}
+	return nil
+}
+
+// newestRun is the newest run of the named workflow.
+func newestRun(runs []github.WorkflowRun, workflow string) (github.WorkflowRun, bool) {
+	var best github.WorkflowRun
+	found := false
+	for _, run := range runs {
+		if !strings.EqualFold(run.WorkflowName, workflow) {
+			continue
+		}
+		if !found || run.CreatedAt.After(best.CreatedAt) || (run.CreatedAt.Equal(best.CreatedAt) && run.DatabaseID > best.DatabaseID) {
+			best, found = run, true
+		}
+	}
+	return best, found
+}
+
+// ---- reconciliation of PRs that left the open list ----
+
+func (r *prRun) reconcile(ctx context.Context, row hubstore.ReleasePR) error {
+	pr, mergeSHA, merged, err := r.m.Forge.GetPR(ctx, r.repo, row.PRNumber)
+	if err != nil {
+		return r.m.forgeError(err, r.now)
+	}
+	switch {
+	case merged:
+		at := r.now
+		row.State, row.MergeSHA, row.MergedAt, row.ApprovalID, row.LastError = hubstore.ReleasePRVerifyingRelease, mergeSHA, &at, "", ""
+		r.put(ctx, row)
+		r.trainChanged = true
+		r.withdraw(ctx, row.PRNumber, "")
+	case pr.Mergeable != "":
+		// Hydrated, so still open (the list was incomplete): leave it be.
+	case row.State == hubstore.ReleasePRNudged:
+		// A nudge closed the PR and its reopen failed: retry it once, then
+		// let the next tick judge the PR as any other.
+		if err := r.m.Forge.ReopenPR(ctx, r.repo, row.PRNumber); err != nil {
+			if rateLimit(err) != nil {
+				return r.m.forgeError(err, r.now)
+			}
+			r.fail(ctx, row, "reopen after nudge failed: "+scrubError(err), "reopen:"+row.HeadSHA, true)
+			return nil
+		}
+		row.State, row.LastError = hubstore.ReleasePRAwaitingCI, ""
+		r.put(ctx, row)
+	default:
+		r.withdraw(ctx, row.PRNumber, "")
+		if err := r.m.Store.DeleteReleasePR(ctx, r.repo.HubRepoID, row.PRNumber); err != nil {
+			return fmt.Errorf("deleting release PR: %w", err)
+		}
+		delete(r.rows, row.PRNumber)
+		r.changed = true
+	}
+	return nil
+}
+
+// withdraw withdraws the pending release-pr-merge cards of PR number except
+// keepID.
+func (r *prRun) withdraw(ctx context.Context, number int, keepID string) {
+	pending, err := r.m.Store.ListApprovals(ctx, hubstore.ApprovalFilter{
+		HubRepoID: r.repo.HubRepoID, Kind: supervisorflows.ReleasePRMergeApprovalKind, Status: hubstore.ApprovalPending,
+	})
+	if err != nil {
+		r.errs = append(r.errs, fmt.Errorf("#%d: listing approvals: %w", number, err))
+		return
+	}
+	target := "#" + strconv.Itoa(number)
+	for _, a := range pending {
+		if a.TargetRef != target || a.ApprovalID == keepID {
+			continue
+		}
+		err := r.m.Store.WithdrawApproval(ctx, a.ApprovalID, r.m.actor(), "PR closed, merged, or updated to a new head SHA", r.now)
+		switch {
+		case err == nil:
+			r.approvalsChanged = true
+		case errors.Is(err, hubstore.ErrApprovalNotPending):
+		default:
+			r.errs = append(r.errs, fmt.Errorf("#%d: withdrawing approval %s: %w", number, a.ApprovalID, err))
+		}
+	}
+}
+
+// claimedElsewhere reports whether the live row of PR number moved to a merge
+// state (merging, verifying_release, released) that this run did not itself
+// record: the Hub's approval-triggered merge can do so mid-tick, and this
+// run's stale view must not overwrite it. A failed read also reports true.
+func (r *prRun) claimedElsewhere(ctx context.Context, number int) bool {
+	live, err := r.m.Store.GetReleasePR(ctx, r.repo.HubRepoID, number)
+	if errors.Is(err, hubstore.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		r.errs = append(r.errs, fmt.Errorf("#%d: re-reading release PR: %w", number, err))
+		return true
+	}
+	switch live.State {
+	case hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease, hubstore.ReleasePRReleased:
+		return r.rows[number].State != live.State
+	}
+	return false
+}
+
+// ---- one open Release Please PR ----
+
+func ciState(checks string) string {
+	switch strings.ToUpper(strings.TrimSpace(checks)) {
+	case "SUCCESS":
+		return "success"
+	case "FAILURE":
+		return "failure"
+	case "PENDING":
+		return "pending"
+	}
+	return "unknown"
+}
+
+func bumpKind(c releasetrain.Classification) string {
+	switch c {
+	case releasetrain.ClassReleasePatch:
+		return hubstore.ReleasePRBumpPatch
+	case releasetrain.ClassReleaseMinor:
+		return hubstore.ReleasePRBumpMinor
+	}
+	return hubstore.ReleasePRBumpMajor
+}
+
+var releasePRVersion = regexp.MustCompile(`^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$`)
+
+// titleVersion is the first semver token of a Release Please title.
+func titleVersion(title string) string {
+	for _, tok := range strings.FieldsFunc(title, func(c rune) bool { return strings.ContainsRune(" \t,;()[]/:", c) }) {
+		if m := releasePRVersion.FindStringSubmatch(tok); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+func (r *prRun) base(ctx context.Context, pr supervisorforge.PRSummary) (string, error) {
+	if sha, ok := r.baseSHA[pr.BaseRef]; ok {
+		if sha != "" {
+			return sha, nil
+		}
+		return pr.BaseSHA, nil
+	}
+	sha, err := r.m.Forge.BranchHeadSHA(ctx, r.repo, pr.BaseRef)
+	if err != nil {
+		if rateLimit(err) != nil {
+			return "", r.m.forgeError(err, r.now)
+		}
+		r.baseSHA[pr.BaseRef] = ""
+		return pr.BaseSHA, nil
+	}
+	r.baseSHA[pr.BaseRef] = sha
+	return sha, nil
+}
+
+func (r *prRun) approvalID(pr supervisorforge.PRSummary) string {
+	// The hub's decide path and the Renovate adapter key a card by HubRepoID.
+	return supervisorflows.ReleasePRApprovalID(r.repo.HubRepoID, pr.Number, pr.HeadSHA)
+}
+
+func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error {
+	prev, tracked := r.rows[pr.Number]
+	if tracked {
+		switch prev.State {
+		case hubstore.ReleasePRVerifyingRelease, hubstore.ReleasePRReleased:
+			return nil // merged; the open list is stale
+		case hubstore.ReleasePRMerging:
+			if r.inFlight(prev) {
+				return nil // a merge call is in progress
+			}
+		case hubstore.ReleasePRFailed:
+			// A merge the forge refused stays refused until the head moves.
+			if prev.HeadSHA == pr.HeadSHA && strings.HasPrefix(prev.LastError, releasePRMergeFailedPrefix) {
+				return nil
+			}
+		}
+	}
+	component := releasetrain.ReleasePleaseComponent(pr.HeadRef)
+	class := releasetrain.ClassifyPR(releasetrain.PRInput{Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels})
+	next := prev
+	next.HubRepoID, next.PRNumber = r.repo.HubRepoID, pr.Number
+	headMoved := tracked && prev.HeadSHA != "" && prev.HeadSHA != pr.HeadSHA
+	switch {
+	case !tracked:
+		next.State, next.FirstSeenAt = hubstore.ReleasePRDiscovered, r.now
+	case headMoved:
+		// New content: restart the clocks and forget the old approval.
+		next.FirstSeenAt, next.State, next.ApprovalID, next.LastError = r.now, hubstore.ReleasePRDiscovered, "", ""
+		r.withdraw(ctx, pr.Number, r.approvalID(pr))
+	}
+	next.HeadRef, next.BaseRef, next.Component, next.Version = pr.HeadRef, pr.BaseRef, component, titleVersion(pr.Title)
+	next.BumpKind, next.Title, next.URL, next.HeadSHA, next.BaseSHA = bumpKind(class), pr.Title, pr.URL, pr.HeadSHA, pr.BaseSHA
+	next.CIState, next.Mergeable, next.MergeStateStatus = ciState(pr.ChecksState), pr.Mergeable, pr.MergeStateStatus
+	// Whatever the checks below decide is persisted on the way out; the ones
+	// that touch the forge persist first.
+	defer func() {
+		if r.claimedElsewhere(ctx, pr.Number) {
+			return
+		}
+		r.put(ctx, next)
+	}()
+
+	status := strings.ToUpper(strings.TrimSpace(pr.MergeStateStatus))
+	mergeable := strings.ToUpper(strings.TrimSpace(pr.Mergeable))
+
+	// Branch freshness.
+	if mergeable == "CONFLICTING" || status == "DIRTY" {
+		return r.conflict(ctx, pr, &next, "")
+	}
+	if status == "BEHIND" {
+		return r.behind(ctx, pr, &next)
+	}
+
+	// CI.
+	if next.CIState == "unknown" && !r.pol.AllowNoChecks &&
+		r.now.Sub(next.FirstSeenAt) >= r.m.nudgeAfter() && next.NudgeSHA != pr.HeadSHA {
+		return r.nudge(ctx, pr, &next)
+	}
+	if next.CIState == "failure" {
+		next = r.fail(ctx, next, "required checks are failing", "ci:"+pr.HeadSHA, next.State != hubstore.ReleasePRFailed)
+		return nil
+	}
+	if r.rt.ReleaseHold {
+		next.State, next.LastError = hubstore.ReleasePRHeld, "release hold is set"
+		return nil
+	}
+	if ready, _, _ := releasetrain.CheckMergeReadinessWithOptions(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus, r.pol.AllowNoChecks); !ready {
+		next.State, next.LastError = hubstore.ReleasePRAwaitingCI, ""
+		if !tracked || headMoved {
+			next.State = hubstore.ReleasePRDiscovered
+		}
+		return nil
+	}
+	next.LastError = ""
+
+	// Ready: a person or the manager merges.
+	if class == releasetrain.ClassReleaseMajor || r.pol.mergeMode(component) != ReleasePRMergeAuto {
+		gate := "human-policy"
+		if class == releasetrain.ClassReleaseMajor {
+			gate = "major-release"
+		}
+		return r.requestApproval(ctx, pr, &next, gate)
+	}
+	return r.merge(ctx, pr, &next, class)
+}
+
+// conflict records a branch that cannot take its base: failed, one wake per
+// (head, base) pair.
+func (r *prRun) conflict(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR, msg string) error {
+	baseSHA, err := r.base(ctx, pr)
+	if err != nil {
+		return err
+	}
+	pair := pr.HeadSHA + ":" + baseSHA
+	if msg == "" {
+		msg = "merge conflict with " + pr.BaseRef
+	}
+	announce := next.State != hubstore.ReleasePRFailed || next.SyncPair != pair
+	next.SyncPair = pair
+	next.State, next.LastError = hubstore.ReleasePRFailed, msg
+	if announce && r.put(ctx, *next) {
+		r.wake(WakeReleasePRConflict, *next, fmt.Sprintf("Release PR #%d (%s) conflicts with %s; resolve it by hand", pr.Number, pr.HeadRef, pr.BaseRef), pair)
+	}
+	return nil
+}
+
+// behind updates a BEHIND branch, bounded per (head, base) pair.
+func (r *prRun) behind(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR) error {
+	baseSHA, err := r.base(ctx, pr)
+	if err != nil {
+		return err
+	}
+	pair := pr.HeadSHA + ":" + baseSHA
+	if next.SyncPair != pair {
+		next.SyncPair, next.SyncAttempts, next.LastSyncAt = pair, 0, nil
+	} else if next.State == hubstore.ReleasePRFailed {
+		return nil // a conflict at this pair waits until a SHA moves
+	} else if next.SyncAttempts >= 1 || (next.LastSyncAt != nil && r.now.Sub(*next.LastSyncAt) < r.m.syncCooldown()) {
+		next.State = hubstore.ReleasePRSyncing
+		return nil
+	}
+	next.State = hubstore.ReleasePRSyncing
+	if r.syncs >= maxReleasePRSyncsPerRepo {
+		return nil
+	}
+	r.syncs++
+	err = r.m.Forge.UpdateBranch(ctx, r.repo, pr.Number, pr.HeadSHA)
+	at := r.now
+	switch {
+	case err == nil:
+		next.SyncAttempts, next.LastSyncAt, next.LastError = next.SyncAttempts+1, &at, ""
+		r.audit(ctx, AuditActionReleasePRSync, pr.Number, hubstore.AuditOK, "branch updated", map[string]any{"pair": pair})
+	case errors.Is(err, supervisorforge.ErrUpdateBranchConflict):
+		next.SyncAttempts, next.LastSyncAt = next.SyncAttempts+1, &at
+		r.audit(ctx, AuditActionReleasePRSync, pr.Number, hubstore.AuditFailed, "merge-conflict", map[string]any{"pair": pair})
+		return r.conflict(ctx, pr, next, "merge conflict updating branch from "+pr.BaseRef)
+	case errors.Is(err, supervisorforge.ErrUpdateBranchHeadMismatch):
+		// The head moved under the call; the next tick reads the new one.
+		r.syncs--
+	case rateLimit(err) != nil:
+		return r.m.forgeError(err, r.now)
+	default:
+		msg := scrubError(err)
+		next.SyncAttempts, next.LastSyncAt, next.LastError = next.SyncAttempts+1, &at, msg
+		r.audit(ctx, AuditActionReleasePRSync, pr.Number, hubstore.AuditFailed, msg, map[string]any{"pair": pair})
+	}
+	return nil
+}
+
+// nudge closes and reopens a PR with no CI signal, once per head SHA. The
+// nudge is persisted before the forge is touched, so a restart or a failed
+// reopen never repeats it.
+func (r *prRun) nudge(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR) error {
+	at := r.now
+	staged := *next
+	staged.NudgeSHA, staged.NudgedAt, staged.State, staged.LastError = pr.HeadSHA, &at, hubstore.ReleasePRNudged, ""
+	if !r.put(ctx, staged) {
+		return nil // not durable: do not touch the forge, keep the old state
+	}
+	*next = staged
+	if err := r.m.Forge.ClosePR(ctx, r.repo, pr.Number, releasePRNudgeComment); err != nil {
+		// The PR stays open: the nudge is spent, nothing to reopen.
+		next.State = hubstore.ReleasePRAwaitingCI
+		if rateLimit(err) != nil {
+			return r.m.forgeError(err, r.now)
+		}
+		next.LastError = "nudge close failed: " + scrubError(err)
+		r.audit(ctx, AuditActionReleasePRNudge, pr.Number, hubstore.AuditFailed, next.LastError, map[string]any{"head_sha": pr.HeadSHA})
+		return nil
+	}
+	if err := r.m.Forge.ReopenPR(ctx, r.repo, pr.Number); err != nil {
+		if rateLimit(err) != nil {
+			return r.m.forgeError(err, r.now)
+		}
+		// Stays nudged: reconcile retries the reopen of the closed PR.
+		next.LastError = "nudge reopen failed: " + scrubError(err)
+		r.audit(ctx, AuditActionReleasePRNudge, pr.Number, hubstore.AuditFailed, next.LastError, map[string]any{"head_sha": pr.HeadSHA})
+		return nil
+	}
+	next.State = hubstore.ReleasePRAwaitingCI
+	r.audit(ctx, AuditActionReleasePRNudge, pr.Number, hubstore.AuditOK, "closed and reopened once to trigger CI", map[string]any{"head_sha": pr.HeadSHA})
+	return nil
+}
+
+// requestApproval ensures the PR's deterministic release-pr-merge card.
+func (r *prRun) requestApproval(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR, gate string) error {
+	id := r.approvalID(pr)
+	details, err := json.Marshal(supervisorflows.ReleasePRApprovalDetails{
+		Repo: r.repo.HubRepoID, PRNumber: pr.Number, HeadSHA: pr.HeadSHA, MergeMethod: string(r.pol.method()),
+		Component: next.Component, Version: next.Version, BumpKind: next.BumpKind, URL: pr.URL, Gate: gate,
+	})
+	if err != nil {
+		return fmt.Errorf("marshaling approval details: %w", err)
+	}
+	summary := fmt.Sprintf("Merge Release Please PR #%d (%s): %s", pr.Number, gate, supervisorflows.Scrub(pr.Title, 160))
+	_, err = r.m.Store.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: id, HubRepoID: r.repo.HubRepoID, Kind: supervisorflows.ReleasePRMergeApprovalKind,
+		TargetRef: "#" + strconv.Itoa(pr.Number), Summary: summary, DetailsJSON: string(details), CreatedAt: r.now,
+	})
+	switch {
+	case err == nil:
+		r.approvalsChanged = true
+	case errors.Is(err, hubstore.ErrApprovalExists):
+	default:
+		return fmt.Errorf("raising approval card: %w", err)
+	}
+	next.State, next.ApprovalID = hubstore.ReleasePRAwaitingApproval, id
+	return nil
+}
+
+// merge merges a ready PR unattended unless another release of the repository
+// is still in flight.
+func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR, class releasetrain.Classification) error {
+	if r.inflight {
+		next.State = hubstore.ReleasePRAwaitingCI
+		return nil
+	}
+	req := hubcloseout.MergeRequest{
+		Number: pr.Number, HeadSHA: pr.HeadSHA, Method: r.pol.method(), Title: pr.Title, PRLabels: pr.Labels,
+		HeadRef: pr.HeadRef, Mode: releasetrain.Mode(r.rt.Mode), ReleaseHold: r.rt.ReleaseHold,
+	}
+	if err := hubcloseout.CheckMerge(req); err != nil {
+		next.State, next.LastError = hubstore.ReleasePRHeld, scrubError(err)
+		return nil
+	}
+	// The snapshot is older than the forge reads: the Hub's approval-triggered
+	// merge may have claimed the slot since.
+	live, err := r.m.Store.ListReleasePRs(ctx, hubstore.ReleasePRFilter{
+		HubRepoID: r.repo.HubRepoID,
+		States:    []string{hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease},
+	})
+	if err != nil {
+		return fmt.Errorf("re-reading in-flight release PRs: %w", err)
+	}
+	if slices.ContainsFunc(live, r.inFlight) {
+		r.inflight = true
+		next.State = hubstore.ReleasePRAwaitingCI
+		return nil
+	}
+	staged := *next
+	staged.State, staged.LastError = hubstore.ReleasePRMerging, ""
+	if !r.put(ctx, staged) {
+		return nil // not durable: do not merge, keep the old state
+	}
+	*next = staged
+	r.inflight = true
+	err = r.m.Forge.MergePR(ctx, r.repo, req)
+	switch {
+	case err == nil:
+		at := r.now
+		next.State, next.MergedAt, next.MergeSHA, next.ApprovalID = hubstore.ReleasePRVerifyingRelease, &at, "", ""
+		r.trainChanged = true
+		r.audit(ctx, AuditActionReleasePRMerge, pr.Number, hubstore.AuditOK, "merged "+class.String(), map[string]any{"head_sha": pr.HeadSHA})
+	case errors.Is(err, hubcloseout.ErrMergeBlocked):
+		r.inflight = false
+		next.State, next.LastError = hubstore.ReleasePRHeld, scrubError(err)
+	case rateLimit(err) != nil:
+		r.inflight = false
+		next.State = hubstore.ReleasePRAwaitingCI
+		return r.m.forgeError(err, r.now)
+	default:
+		r.inflight = false
+		msg := releasePRMergeFailedPrefix + scrubError(err)
+		r.audit(ctx, AuditActionReleasePRMerge, pr.Number, hubstore.AuditFailed, msg, map[string]any{"head_sha": pr.HeadSHA})
+		*next = r.fail(ctx, *next, msg, "merge:"+pr.HeadSHA, true)
+	}
+	return nil
+}
+
+// scrubText is s without secrets or control characters, bounded.
+func scrubText(s string) string {
+	return supervisorflows.Scrub(redact.Secrets(s), maxSyncErrorBytes)
+}

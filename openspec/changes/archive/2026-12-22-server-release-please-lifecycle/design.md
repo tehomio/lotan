@@ -6,7 +6,7 @@
 
 | Route | Shape | Verdict | Trade-off |
 | --- | --- | --- | --- |
-| **A (Recommended)** | Dedicated `hubsupervisor.ReleasePRManager` periodic loop in `hubsupervisor.Host`, backed by relational `hub_release_prs` (migration v5), emitting `release-pr-merge` cards in `hub_approvals` executed by `hubserver.decideReleasePRMergeApproval`. | **Selected** | Clean ownership boundary: covers both epic-driven and standalone Release Please PRs, supports indexed `GET /api/v1/release-prs` queries and atomic per-repo 1-at-a-time merge serialization, and mirrors `BranchSyncer` + `decideRenovateMergeApproval`. |
+| **A (Recommended)** | Dedicated `hubsupervisor.ReleasePRManager` periodic loop in `hubsupervisor.Host`, backed by relational `hub_release_prs` (migration v6), emitting `release-pr-merge` cards in `hub_approvals` executed by `hubserver.decideReleasePRMergeApproval`. | **Selected** | Clean ownership boundary: covers both epic-driven and standalone Release Please PRs, supports indexed `GET /api/v1/release-prs` queries and atomic per-repo 1-at-a-time merge serialization, and mirrors `BranchSyncer` + `decideRenovateMergeApproval`. |
 | **B (Rejected)** | Extend `supervisorflows.CloseoutFlow` to scan all Release Please PRs. | Rejected | `CloseoutFlow` is scoped to `hub_drains` epics. Standalone merges to `main` (hotfixes, Renovate, manual PRs) have no drain row, so Release Please PRs would remain stranded. Preferable only if every commit to `main` were guaranteed to originate from a drained epic. |
 | **C (Rejected)** | Store Release Please PR state as JSON blobs in `hub_flow_state`. | Rejected | Cannot query/filter by `(repo, state)` cleanly for `GET /api/v1/release-prs`, lacks relational foreign-key cascade on `hub_repos`, and makes per-repo serialization checks brittle. |
 
@@ -16,9 +16,9 @@
 - Shared approval card constants and payload parser (`ReleasePRMergeApprovalKind = "release-pr-merge"`, `ReleasePRApprovalID(...)`, `ReleasePRApprovalDetails`, `ParseReleasePRApprovalDetails`) live in `internal/supervisorflows/release_pr_approval.go` (mirroring `RenovateMergeApprovalKind` in `internal/supervisorflows/renovate.go`).
 - `hubserver.Options` accepts an optional `ReleaseAllowNoChecks func(repo hubstore.Repo) bool` wired by `internal/hubcmd/hubcmd.go` from trusted `SupervisorConfig`, so `decideReleasePRMergeApproval` evaluates `allow_no_checks` without importing `hubcmd` or `hubsupervisor`.
 
-## Database Schema (hubstore Migration v5)
+## Database Schema (hubstore Migration v6)
 
-Append migration `version: 5` to `internal/hubstore/migrations.go` (shared DDL valid on both SQLite and Postgres; no dialect-specific statements required):
+Append migration `version: 6` to `internal/hubstore/migrations.go` (shared DDL valid on both SQLite and Postgres; no dialect-specific statements required):
 
 ```sql
 CREATE TABLE hub_release_prs (
@@ -72,9 +72,9 @@ Parsed strictly (unknown keys rejected, exit code `2` on invalid values) in `int
 
 ```toml
 [release_prs]
-poll_interval = "2m"    # default 2m, bounds 30s..1h
-nudge_after = "60s"     # default 60s, bounds 10s..30m
-sync_cooldown = "2m"    # default 2m, bounds 30s..30m
+poll_interval = "2m"    # default 2m, positive, at most 1h
+nudge_after = "60s"     # default 60s, positive, at most 30m
+sync_cooldown = "2m"    # default 2m, positive, at most 30m
 
 [repos."owner/repo".release]
 mode = "release-please"          # "" | "none" | "release-please" | "workflow"
@@ -275,7 +275,7 @@ Once a PR transitions to `merging` and `MergePR` succeeds:
 
 ## Blast Radius & Rollback
 
-- **Schema (v5)**: Purely additive (`CREATE TABLE hub_release_prs` + index). Zero edits to v1–v4 tables. Forward-compatible with running workers and thin supervisors.
+- **Schema (v6)**: Purely additive (`CREATE TABLE hub_release_prs` + index). Zero edits to v1–v5 tables. Forward-compatible with running workers and thin supervisors.
 - **Behavior**: Opt-in per repository via `[repos."<id>".release] mode = "release-please"`. Unconfigured repositories experience zero behavior change and zero additional GitHub API calls.
 - **Rollback**:
   1. Remove or set `release_pr_merge = "human"` (or `mode = "none"`) in `--supervisor-config` to halt unattended Release Please merges immediately without reverting the binary.
@@ -292,7 +292,7 @@ Once a PR transitions to `merging` and `MergePR` succeeds:
 
 Per `docs/testing.md`:
 - **Unit tests (`mise run go:test`)**:
-  - `internal/hubstore/store_test.go`: migration v4->v5 upgrade, `hub_release_prs` CRUD/filtering/cascade delete on SQLite (and Postgres via Tier-2 `IT-LIVE-04`).
+  - `internal/hubstore/store_test.go`: migration v5->v6 upgrade, `hub_release_prs` CRUD/filtering/cascade delete on SQLite (and Postgres via Tier-2 `IT-LIVE-04`).
   - `internal/releasetrain/gate_test.go`: `CheckMergeReadinessWithOptions` (`allowNoChecks` true/false across `UNKNOWN`, `PENDING`, `FAILURE`, `BEHIND`, `CONFLICTING`, `BLOCKED`) and `ReleasePleaseComponent`.
   - `internal/hubforge/client_test.go`: `GetPR`, `HydratePRs`, `WorkflowRunsForSHA`.
   - `internal/closeout/gate_test.go`: multi-component monorepo PR matching by changed paths vs single-package repos.
