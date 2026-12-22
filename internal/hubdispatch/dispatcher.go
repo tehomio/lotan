@@ -596,7 +596,8 @@ func (d *Dispatcher) reconcileIdleBeadDrainsLocked(ctx context.Context, dispatch
 		}
 		unfinished, err := tr.Unfinished()
 		if err != nil {
-			d.log.Warn("hub dispatch: listing unfinished beads for bead drain reconciliation", "repo", repo.HubRepoID, "err", err)
+			// Deliberately skip this repo on Unfinished() failure (fail-safe; retried next tick).
+			d.log.Debug("hub dispatch: listing unfinished beads for bead drain reconciliation", "repo", repo.HubRepoID, "err", err)
 			continue
 		}
 		_ = d.pruneClosedBeadDrainsLocked(ctx, repo.HubRepoID, tr, drains, unfinished)

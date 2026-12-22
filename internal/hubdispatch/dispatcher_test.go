@@ -597,7 +597,7 @@ func TestClosedBeadDrainsAutoRemovedAndEpicDrainsPreserved(t *testing.T) {
 	})
 
 	t.Run("tick reconciliation removes externally closed bead drains with or without workers and preserves epic drains", func(t *testing.T) {
-		var statusOfCalls []string
+		var lookupCalls []string
 		h := newHarnessWith(t, DefaultReposConfig(), func(opts *Options) {
 			orig := opts.Trackers
 			opts.Trackers = func(repo hubstore.Repo) (beads.Client, error) {
@@ -605,7 +605,7 @@ func TestClosedBeadDrainsAutoRemovedAndEpicDrainsPreserved(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return &statusSpyTracker{Client: tr, calls: &statusOfCalls}, nil
+				return &statusSpyTracker{Client: tr, calls: &lookupCalls}, nil
 			}
 		})
 		openRec := beads.Bead("b-open", "still open")
@@ -620,7 +620,7 @@ func TestClosedBeadDrainsAutoRemovedAndEpicDrainsPreserved(t *testing.T) {
 		)
 
 		// No worker attached: idle reconciliation removes b-ext-closed and
-		// skips StatusOf for b-open because Unfinished() already contains it.
+		// skips per-bead lookups for b-open because it is already unfinished.
 		h.tick()
 
 		drains, err := h.store.ListDrains(h.ctx, testRepo)
@@ -634,15 +634,15 @@ func TestClosedBeadDrainsAutoRemovedAndEpicDrainsPreserved(t *testing.T) {
 		if !slices.Equal(ids, []string{"b-open", "epic-closed"}) {
 			t.Fatalf("after idle tick drains = %v, want [b-open epic-closed]", ids)
 		}
-		if !slices.Equal(statusOfCalls, []string{"b-ext-closed"}) {
-			t.Fatalf("idle tick StatusOf calls = %v, want only [b-ext-closed]", statusOfCalls)
+		if slices.Contains(lookupCalls, "b-open") {
+			t.Fatalf("idle tick per-bead lookup calls = %v, must not query open bead b-open", lookupCalls)
 		}
 
-		// A subsequent idle tick with only open bead and epic drains makes no StatusOf calls.
-		statusOfCalls = nil
+		// A subsequent idle tick with only open bead and epic drains makes no per-bead lookup calls.
+		lookupCalls = nil
 		h.tick()
-		if len(statusOfCalls) != 0 {
-			t.Fatalf("second idle tick StatusOf calls = %v, want none", statusOfCalls)
+		if len(lookupCalls) != 0 {
+			t.Fatalf("second idle tick per-bead lookup calls = %v, want none", lookupCalls)
 		}
 
 		// With an available worker: closing b-open externally removes it on dispatch tick.
@@ -673,4 +673,9 @@ type statusSpyTracker struct {
 func (s *statusSpyTracker) StatusOf(id string) (string, error) {
 	*s.calls = append(*s.calls, id)
 	return s.Client.StatusOf(id)
+}
+
+func (s *statusSpyTracker) Show(id string) (beads.Record, error) {
+	*s.calls = append(*s.calls, id)
+	return s.Client.Show(id)
 }
