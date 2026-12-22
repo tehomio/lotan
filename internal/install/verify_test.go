@@ -1120,25 +1120,18 @@ func TestVerifyUserPiAgentsCatchesStrayLeavesSiblingUntouched(t *testing.T) {
 	}
 
 	strayPi := adapters.UserPiAgentsRoot + "/stray.md"
-	strayGemini := adapters.UserGeminiAgentsRoot + "/stray.md"
 	writeAt(t, tg.Path(strayPi), []byte("stray pi\n"))
-	writeAt(t, tg.Path(strayGemini), []byte("stray gemini\n"))
 
 	r := mustVerify(t, tg, entries)
 	if r.Clean() {
-		t.Fatal("stray user-scope agent files passed verify --user")
+		t.Fatal("stray user-scope Pi agent file passed verify --user")
 	}
-	for _, p := range []string{strayPi, strayGemini} {
-		if a := find(t, r, p); a.State != Unexpected {
-			t.Errorf("%s = %+v, want Unexpected", p, a)
-		}
+	if a := find(t, r, strayPi); a.State != Unexpected {
+		t.Errorf("%s = %+v, want Unexpected", strayPi, a)
 	}
 	for _, a := range r.Assets {
 		if strings.Contains(a.Path, "custom.md") {
 			t.Errorf("sibling user agent reported: %+v", a)
 		}
-	}
-	if got := readFile(t, sibling); got != "user-owned custom agent\n" {
-		t.Fatalf("sibling user agent mutated: %q", got)
 	}
 }

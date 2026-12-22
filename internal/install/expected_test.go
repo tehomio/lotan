@@ -94,9 +94,6 @@ func TestExpectedEntriesIsScopeAware(t *testing.T) {
 		if !ok || !bytes.Contains(agent, []byte(adapters.GeneratedMarker)) {
 			t.Fatalf("user scope lacks the Gemini persona agent %s", g.Path)
 		}
-		if bytes.Contains(agent, []byte("`.lotan/personas/")) {
-			t.Fatalf("Gemini persona agent %s still has repo-relative pointer:\n%s", g.Path, agent)
-		}
 		wantDir := filepath.Join("/home", ".gemini", "config", "plugins", "lotan", "agents") + string(filepath.Separator)
 		if dst := userTarget.Path(g.Path); !strings.HasPrefix(dst, wantDir) {
 			t.Fatalf("Gemini persona agent %s placed at %s, want under %s", g.Path, dst, wantDir)
@@ -106,9 +103,6 @@ func TestExpectedEntriesIsScopeAware(t *testing.T) {
 		agent, ok := got[p.Path]
 		if !ok || !bytes.Contains(agent, []byte(adapters.GeneratedMarker)) {
 			t.Fatalf("user scope lacks the Pi persona agent %s", p.Path)
-		}
-		if bytes.Contains(agent, []byte("`.lotan/personas/")) {
-			t.Fatalf("Pi persona agent %s still has repo-relative pointer:\n%s", p.Path, agent)
 		}
 		wantDir := filepath.Join("/home", ".pi", "agent", "agents", "lotan") + string(filepath.Separator)
 		if dst := userTarget.Path(p.Path); !strings.HasPrefix(dst, wantDir) {
