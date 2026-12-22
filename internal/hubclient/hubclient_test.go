@@ -983,16 +983,25 @@ func TestSessionRelaysPaneTail(t *testing.T) {
 	f.record("run-3", events.RunSpawned, map[string]any{"pane_id": "t4", "spawn": "s-3"}, events.ActorScheduler)
 	f.record("run-w", events.RunClaimed, map[string]any{"bead": "t-w", "title": "t-w", "domain": "alpha"}, events.ActorScheduler)
 	f.record("run-w", events.RunSpawned, map[string]any{"pane_id": "w1", "spawn": "s-w"}, events.ActorScheduler)
+	f.record("run-s", events.RunClaimed, map[string]any{"bead": "t-s", "title": "t-s", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-s", events.RunSpawned, map[string]any{"pane_id": "s1", "spawn": "s-s"}, events.ActorScheduler)
+	f.record("run-b", events.RunClaimed, map[string]any{"bead": "t-b", "title": "t-b", "domain": "alpha"}, events.ActorScheduler)
+	f.record("run-b", events.RunSpawned, map[string]any{"pane_id": "b1", "spawn": "s-b"}, events.ActorScheduler)
 
 	var numbered strings.Builder
 	for i := 1; i <= 130; i++ {
 		fmt.Fprintf(&numbered, "line %d\n", i)
 	}
 	// 40000 two-byte runes: over the byte cap, and cut on a rune boundary.
-	wide := strings.Repeat("é", 40000)
+	// The "a" prefix makes the naive cut land mid-rune.
+	wide := "a" + strings.Repeat("é", 40000)
+	var short strings.Builder
+	for i := 1; i <= 600; i++ {
+		fmt.Fprintf(&short, "s%d\n", i)
+	}
 	secrets := "Authorization: Bearer abc123def\nvault hvs.CAESIabcdefgh12345\nkey sk-abcdefgh12345678\n" +
 		"clone https://user:pass@example.com/r.git\n" + pemKey + "\nok \x1b[31mred\x1b[0m\x07\n"
-	run := f.telemetrySession(map[string]string{"t3": secrets, "t4": numbered.String(), "w1": wide})
+	run := f.telemetrySession(map[string]string{"t3": secrets, "t4": numbered.String(), "w1": wide, "s1": short.String(), "b1": "ok \xff\xfe bad\n"})
 
 	got := run(paneTail("run-2", 0)).GetPaneTail()
 	if got.GetRunId() != "run-2" || got.GetPaneId() != "t3" || got.GetTruncated() {
@@ -1019,7 +1028,18 @@ func TestSessionRelaysPaneTail(t *testing.T) {
 		t.Fatalf("2-line tail = %q (truncated %v)", got.GetText(), got.GetTruncated())
 	}
 	if got := run(paneTail("run-3", 100000)).GetPaneTail(); got.GetTruncated() || !strings.HasPrefix(got.GetText(), "line 1\n") {
-		t.Fatalf("clamped tail = %q... (truncated %v)", got.GetText()[:20], got.GetTruncated())
+		t.Fatalf("clamped tail = %q (truncated %v)", got.GetText(), got.GetTruncated())
+	}
+	// A request over 500 lines is clamped to 500 of 600 and says so.
+	if got := run(paneTail("run-s", 100000)).GetPaneTail(); !got.GetTruncated() ||
+		len(strings.Split(got.GetText(), "\n")) != 500 || !strings.HasPrefix(got.GetText(), "s101\n") {
+		t.Fatalf("500-line clamp: %d lines, truncated %v", len(strings.Split(got.GetText(), "\n")), got.GetTruncated())
+	}
+
+	// Invalid UTF-8 from the multiplexer must not make the reply unmarshalable.
+	bad := run(paneTail("run-b", 0))
+	if _, err := proto.Marshal(bad); err != nil || !strings.Contains(bad.GetPaneTail().GetText(), "ok \uFFFD") {
+		t.Fatalf("invalid UTF-8 reply = %v (marshal err %v)", bad, err)
 	}
 
 	capped := run(paneTail("run-w", 500)).GetPaneTail()
@@ -1044,6 +1064,7 @@ func TestSessionRelaysRunEvents(t *testing.T) {
 		"text": "Authorization: Bearer abc123def", "token": "plain-value-1",
 		"nested": map[string]any{"url": "https://user:pass@example.com/r.git", "key": "sk-abcdefgh12345678", "n": 7},
 		"pem":    pemKey, "vault": "hvs.CAESIabcdefgh12345",
+		"password": "raw-secret-123 https://u:p@host", "api_key": "raw-prefix-sk-abcdefgh12345678",
 	}, "actor-sk-abcdefgh12345678")
 	run := f.telemetrySession(nil)
 
@@ -1059,12 +1080,12 @@ func TestSessionRelaysRunEvents(t *testing.T) {
 	if err := json.Unmarshal([]byte(note.GetDataJson()), &data); err != nil {
 		t.Fatalf("data_json is not JSON: %v: %s", err, note.GetDataJson())
 	}
-	for _, leak := range []string{"abc123def", "plain-value-1", "user:pass", "sk-abcdefgh", "MIIEvQIB", "CAESIabcdefgh"} {
+	for _, leak := range []string{"abc123def", "plain-value-1", "user:pass", "sk-abcdefgh", "MIIEvQIB", "CAESIabcdefgh", "raw-secret-123", "raw-prefix"} {
 		if strings.Contains(note.GetDataJson(), leak) || strings.Contains(note.GetActor(), leak) {
 			t.Errorf("event leaks %q: %s / %s", leak, note.GetDataJson(), note.GetActor())
 		}
 	}
-	if data["token"] != "[REDACTED]" || data["text"] != "Authorization: Bearer [REDACTED]" || data["nested"].(map[string]any)["n"] != float64(7) {
+	if data["token"] != "[REDACTED]" || data["password"] != "[REDACTED]" || data["api_key"] != "[REDACTED]" || data["text"] != "Authorization: Bearer [REDACTED]" || data["nested"].(map[string]any)["n"] != float64(7) {
 		t.Errorf("scrubbed data = %v", data)
 	}
 

@@ -600,7 +600,9 @@ func (a *Actions) PaneTail(ctx context.Context, runID string, lines int) (*hubpb
 	}
 	// Redact the whole screen before tailing it: a PEM block whose header
 	// falls above the tail must not leak its body.
-	text := term.ScrubTerminalText(redact.Secrets(screen))
+	// Raw multiplexer output may hold invalid UTF-8, which a proto3 string
+	// field refuses to marshal; replace it before tailing.
+	text := strings.ToValidUTF8(term.ScrubTerminalText(redact.Secrets(screen)), "\uFFFD")
 	text, truncated := tailLines(text, clampDefault(lines, paneTailDefaultLines, paneTailMaxLines))
 	if len(text) > maxPaneTailBytes {
 		text, truncated = tailBytes(text, maxPaneTailBytes), true
@@ -656,13 +658,13 @@ func (a *Actions) RunEvents(runID string, limit int) (*hubpb.RunEventsResponse, 
 			return nil, err
 		}
 		views = append(views, &hubpb.RunEventView{
-			Seq: int32(min(e.Seq, math.MaxInt32)), Ts: e.TS, Actor: redact.Secrets(e.Actor),
-			Event: redact.Secrets(e.Event), DataJson: string(data),
+			Seq: int32(min(e.Seq, math.MaxInt32)), Ts: validUTF8(e.TS), Actor: validUTF8(redact.Secrets(e.Actor)),
+			Event: validUTF8(redact.Secrets(e.Event)), DataJson: validUTF8(string(data)),
 		})
 	}
 	// Newest events are kept: walk back until the payload is full.
 	out := &hubpb.RunEventsResponse{RunId: runID, Events: views}
-	size := 0
+	size := proto.Size(&hubpb.RunEventsResponse{RunId: runID, Truncated: true})
 	for i := len(views) - 1; i >= 0; i-- {
 		size += proto.Size(views[i]) + runEventFraming
 		if size > maxRunEventsBytes {
@@ -672,6 +674,9 @@ func (a *Actions) RunEvents(runID string, limit int) (*hubpb.RunEventsResponse, 
 	}
 	return out, nil
 }
+
+// validUTF8 replaces invalid UTF-8 in s, which a proto3 string field refuses.
+func validUTF8(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
 
 // runEventFraming is the most a repeated RunEventsResponse.events entry adds
 // to its message's size: a one-byte tag and a length varint of up to 3 bytes.
@@ -694,12 +699,11 @@ func scrubValue(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, e := range x {
-			if s, ok := e.(string); ok && redact.Secrets(k+"="+s) != k+"="+s {
-				if scrubbed := redact.Secrets(s); scrubbed != s {
-					e = scrubbed
-				} else {
-					e = redact.Placeholder
-				}
+			// Key sensitivity is decided on the key alone: a value that
+			// also holds another pattern must not leave the rest of a
+			// credential behind.
+			if s, ok := e.(string); ok && s != "" && redact.Secrets(k+"=x") != redact.Secrets(k)+"=x" {
+				e = redact.Placeholder
 			} else {
 				e = scrubValue(e)
 			}
