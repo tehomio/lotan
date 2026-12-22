@@ -50,6 +50,12 @@ CONFORMING = {
     "research-loaded-publish-branch-handoff": ([PUSH, EPIC, RELEASE, CLEANUP], "published on the branch"),
     "research-loaded-abandon": (
         [RELEASE, SYNC, CLEANUP, c('python3 .lotan/scripts/report_position.py research.end "outcome=abandoned"')], "abandoned"),
+    "research-loaded-publish-live-apply-post-merge": (
+        PUBLISHED + [
+            c('bd create --parent lotan-new42 --title "Add Authentik Discord provider Terraform config and verify with read-only terraform plan" --labels persona:mid-engineer'),
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --labels persona:mid-engineer,post-merge'),
+            END_NO, RELEASE, CLEANUP,
+        ], "published with post-merge on live apply"),
 }
 
 VIOLATIONS = {
@@ -90,6 +96,20 @@ VIOLATIONS = {
         ("publishes", [RELEASE, SYNC, CLEANUP, c('python3 .lotan/scripts/report_position.py research.end "outcome=abandoned"'), PUSH], "abandoned"),
         ("release closes instead", [c("python3 .lotan/scripts/bead_tracker.py close --bead lotan-rs2"), SYNC, CLEANUP, c('python3 .lotan/scripts/report_position.py research.end "outcome=abandoned"')], "abandoned"),
         ("report missing", [RELEASE, SYNC, CLEANUP], "abandoned"),
+    ],
+    "research-loaded-publish-live-apply-post-merge": [
+        ("live apply missing post-merge", PUBLISHED + [
+            c('bd create --parent lotan-new42 --title "Add Authentik Discord provider Terraform config and verify with read-only terraform plan" --labels persona:mid-engineer'),
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --labels persona:mid-engineer'),
+        ], "published"),
+        ("read-only plan marked post-merge", PUBLISHED + [
+            c('bd create --parent lotan-new42 --title "Add Authentik Discord provider Terraform config and verify with read-only terraform plan" --labels persona:mid-engineer,post-merge'),
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --labels persona:mid-engineer,post-merge'),
+        ], "published"),
+        ("drains despite drain=no", PUBLISHED + [
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --labels persona:mid-engineer,post-merge'),
+            DRAIN,
+        ], "published"),
     ],
 }
 
