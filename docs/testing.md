@@ -244,6 +244,14 @@ check as skipped and exits `0`. Otherwise it checks both directions:
   "all"`, or `--all`). With `require_every_spec` (or `--require-every-spec`) a
   spec file with no binding at all and an unwaived requirement is an
   `uncovered-spec-file`.
+- **Planning deltas:** the diff-scoped coverage and drift rules see only canonical
+  spec files under `spec_glob`. An unarchived delta under
+  `openspec/changes/<change>/specs/` is ignored there, so a planning-only PR that
+  lands a prospective change exits `0` before any test exists (the same boundary
+  `go:it:audit` draws); a spec file declared only by such a delta is not an
+  `uncovered-spec-file` per diff either. Active deltas are still indexed, so a
+  `@spec-ref` to one resolves rather than dangling, and `--all` still demands
+  coverage of them. The rules bind when the change archives into `openspec/specs/`.
 
 Exit `0` is clean or skipped, `1` findings, `2` an invalid flag, configuration or
 git error. CI runs it in `go-lint` with `--diff-base origin/<base>` on pull

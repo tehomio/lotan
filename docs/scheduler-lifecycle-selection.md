@@ -551,7 +551,10 @@ Every key may come from a committed layer.
 - `test_globs`: repository-relative globs of test files, default `[]`.
 - `run_command`: optional single-line command; an empty string clears a lower
   layer's value.
-- `coverage_mode`: `diff` (default) or `all`.
+- `coverage_mode`: `diff` (default) or `all`. `diff` tracks only canonical spec
+  files under `spec_glob`; unarchived planning deltas under
+  `openspec/changes/<change>/specs/` are ignored until they are synced, so a
+  planning-only PR passes `lotan spec check --diff-base`.
 - `require_every_spec`: default `false`.
 - `waiver_file`: optional repository-relative path.
 
