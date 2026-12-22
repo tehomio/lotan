@@ -173,6 +173,13 @@ def _sub(pattern, args):
     return pattern
 
 
+def _unquoted(text):
+    """Drop quoted free text (a bead description naming `kubectl logs` is data,
+    not a command); an unterminated trailing quote is a truncated summary."""
+    text = re.sub(r"\"[^\"]*\"|'[^']*'", '""', text)
+    return re.sub(r"[\"'][^\"']*$", '""', text)
+
+
 def _is_read(step, name):
     """True when the step reads the plugin stub file named name."""
     text = step.get("args_summary", "")
@@ -204,7 +211,7 @@ def check(rule, args, calls, final, steps):
         raise KeyError(rule)
     spec = RULES[rule]
     lines = _lines(calls)
-    traj = [s.get("tool", "") + ": " + s.get("args_summary", "") for s in steps]
+    traj = [s.get("tool", "") + ": " + _unquoted(s.get("args_summary", "")) for s in steps]
     problems = []
     if spec.get("special") == "delegation":
         problems += _delegation(args, steps, lines)

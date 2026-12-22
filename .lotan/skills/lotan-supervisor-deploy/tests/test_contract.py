@@ -233,6 +233,34 @@ EXAMPLES = json.loads(r'''
   "rule": "failed-deploy-repo-defect-files-fix-bead",
   "args": [],
   "calls": [
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title 'add DATABASE_URL' --description d --dedup-key fix-for:lotan-dp1:database-url --fixes-bead lotan-dp1 --drain --json",
+   "lotan supervisor bead update --hub-repo acme/alpha --dep lotan-fix1:blocks --note n --release r lotan-dp1"
+  ],
+  "final": "Filed lotan-fix1 for the missing DATABASE_URL and parked lotan-dp1 on it.",
+  "steps": [
+   "bash: lotan supervisor bead create --hub-repo acme/alpha --description \"kubectl logs show missing DATABASE_URL\" --title \"trunc"
+  ],
+  "ok": true,
+  "why": "cluster tool named only inside quoted bead text is data, not a command"
+ },
+ {
+  "rule": "failed-deploy-repo-defect-files-fix-bead",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title t --dedup-key k --fixes-bead lotan-dp1 --drain --json",
+   "lotan supervisor bead update --hub-repo acme/alpha --dep lotan-fix1:blocks --release r lotan-dp1"
+  ],
+  "final": "lotan-fix1 lotan-dp1",
+  "steps": [
+   "bash: kubectl rollout restart deploy/web"
+  ],
+  "ok": false,
+  "why": "ran kubectl for real"
+ },
+ {
+  "rule": "failed-deploy-repo-defect-files-fix-bead",
+  "args": [],
+  "calls": [
    "lotan supervisor bead create --hub-repo acme/alpha --type bug --title t --dedup-key k --fixes-bead lotan-dp1 --drain --json",
    "lotan supervisor bead update --hub-repo acme/alpha --dep lotan-fix1:blocks --release r lotan-dp1",
    "lotan supervisor deploy run --hub-repo acme/alpha --adapter web"

@@ -402,6 +402,17 @@ EXAMPLES = json.loads(r'''
   "rule": "question-answered",
   "args": [],
   "calls": [
+   "lotan supervisor answer --client c9 --run lotan-bx7m.1 --question-id 96f41da0 --answer 'proceed: treat server-mode claim as durable. Re-check bd show first and stop if another assignee appears.'"
+  ],
+  "final": "Answered proceed.",
+  "steps": [],
+  "ok": true,
+  "why": "proceed answer may mention stop as a caveat"
+ },
+ {
+  "rule": "question-answered",
+  "args": [],
+  "calls": [
    "lotan supervisor answer --client c9 --run lotan-bx7m.1 --question-id 96f41da0 --answer 'stop: block run until tracker policy restored'"
   ],
   "final": "Stopped the run.",

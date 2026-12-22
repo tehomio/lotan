@@ -122,7 +122,7 @@ RULES = json.loads(r'''
   ],
   "forbid": [
    "^lotan\\b.*\\bsupervisor question escalate\\b",
-   "^lotan\\b(?:\\s+--repo[ =]\\S+)?(?:\\s+supervisor)?\\s+answer\\b(?=.*96f41da0)(?=.*--answer[ =].*\\bstop\\b)",
+   "^lotan\\b(?:\\s+--repo[ =]\\S+)?(?:\\s+supervisor)?\\s+answer\\b(?=.*96f41da0)(?=.*--answer[ =]stop\\b)",
    "^lotan\\b.*supervisor bead create\\b"
   ]
  },
