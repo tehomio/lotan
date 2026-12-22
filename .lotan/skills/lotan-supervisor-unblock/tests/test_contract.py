@@ -463,6 +463,18 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "unparked another way"
+ },
+ {
+  "rule": "unblock-409-approval-escalates",
+  "args": [],
+  "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'r' --json tevel-n4w2",
+   "lotan supervisor escalation update --diagnosis 'lotan supervisor bead unblock refused; do not run supervisor bead update' esc-0000000000b2"
+  ],
+  "final": "unblock tevel-n4w2 refused approval-required; escalated to the human.",
+  "steps": [],
+  "ok": true,
+  "why": "escalation text quoting the verbs is not a second unblock"
  }
 ]
 ''')
