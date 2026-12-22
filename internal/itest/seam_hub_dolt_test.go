@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,8 +51,11 @@ type DoltServer struct {
 // DoltIssue is one bead in the Dolt double.
 type DoltIssue struct {
 	ID, Title, Status, IssueType, Assignee, Notes string
-	Priority                                      int
-	Labels                                        []string
+	// Description is the bead's description; Metadata its metadata JSON
+	// object ("" for none), written by SetMetadata and read by Show.
+	Description, Metadata string
+	Priority              int
+	Labels                []string
 	// Parent is the parent-child target; Blockers are "blocks" targets.
 	Parent   string
 	Blockers []string
@@ -566,12 +570,78 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 		d.comments = append(d.comments, lits[1]+": "+lits[3])
 		return m.ok(1)
 	case strings.HasPrefix(q, "UPDATE issues SET metadata ="):
-		if d.byID[lits[len(lits)-1]] == nil {
+		is := d.byID[lits[len(lits)-1]]
+		if is == nil {
 			return m.ok(0)
+		}
+		is.Metadata = lits[0]
+		return m.ok(1)
+	case strings.HasPrefix(q, "SELECT value FROM config WHERE `key` = 'issue_prefix'"):
+		return m.rows(strCols("value"), [][]*string{{strp(d.prefix())}})
+	case strings.HasPrefix(q, "SELECT id FROM issues WHERE id ="):
+		var rows [][]*string
+		if is := d.byID[lits[0]]; is != nil {
+			rows = append(rows, []*string{strp(is.ID)})
+		}
+		return m.rows(strCols("id"), rows)
+	case strings.HasPrefix(q, "INSERT INTO issues (id, title, description,"): // create
+		// VALUES (id, title, description, '', '', '', 'open', <priority>, type, created, updated, 0)
+		pm := createPriority.FindStringSubmatch(q)
+		if len(lits) < 10 || pm == nil {
+			return m.fail(1105, "itest dolt double: malformed create: "+q)
+		}
+		priority, _ := strconv.Atoi(pm[1])
+		d.seq++
+		d.byID[lits[0]] = &DoltIssue{ID: lits[0], Title: lits[1], Description: lits[2], Status: "open",
+			IssueType: lits[7], Priority: priority, created: time.Date(2026, 1, 1, 0, 0, d.seq, 0, time.UTC)}
+		return m.ok(1)
+	case strings.HasPrefix(q, "INSERT INTO dependencies (id, issue_id, type, depends_on_issue_id,"):
+		// SELECT id, issue, type, depends_on, created, actor FROM DUAL WHERE NOT EXISTS (...)
+		is := d.byID[lits[1]]
+		if is == nil {
+			return m.ok(0)
+		}
+		switch lits[2] {
+		case "parent-child":
+			if is.Parent == lits[3] {
+				return m.ok(0)
+			}
+			is.Parent = lits[3]
+		case "blocks":
+			if slices.Contains(is.Blockers, lits[3]) {
+				return m.ok(0)
+			}
+			is.Blockers = append(is.Blockers, lits[3])
+		default:
+			return m.fail(1105, "itest dolt double: unsupported dependency type "+lits[2])
 		}
 		return m.ok(1)
 	}
 	return m.fail(1105, "itest dolt double: unsupported statement: "+q)
+}
+
+// createPriority reads the numeric priority out of an interpolated create.
+var createPriority = regexp.MustCompile(`'open', (\d+), `)
+
+// prefix is the bead id prefix of the tracker: that of its issues.
+func (d *DoltServer) prefix() string {
+	for id := range d.byID {
+		if i := strings.IndexByte(id, '-'); i > 0 {
+			return id[:i]
+		}
+	}
+	return "app"
+}
+
+// Children returns the open and closed children of parent, in creation order.
+func (d *DoltServer) Children(parent string) []DoltIssue {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []DoltIssue
+	for _, is := range d.sortedLocked(func(is *DoltIssue) bool { return is.Parent == parent }) {
+		out = append(out, *is)
+	}
+	return out
 }
 
 func idRows(issues []*DoltIssue) [][]*string {
@@ -638,8 +708,12 @@ func (d *DoltServer) issueRowsLocked(m *myConn, ids []string) error {
 		if !is.closed.IsZero() {
 			closed = strp(is.closed.Format(time.DateTime))
 		}
-		rows = append(rows, []*string{strp(is.ID), strp(is.Title), strp(""), nil, strp(is.Notes), strp(is.Status),
-			strp(is.IssueType), strp(strconv.Itoa(is.Priority)), strp(is.created.Format(time.DateTime)), closed, nil})
+		var metadata *string
+		if is.Metadata != "" {
+			metadata = strp(is.Metadata)
+		}
+		rows = append(rows, []*string{strp(is.ID), strp(is.Title), strp(is.Description), nil, strp(is.Notes), strp(is.Status),
+			strp(is.IssueType), strp(strconv.Itoa(is.Priority)), strp(is.created.Format(time.DateTime)), closed, metadata})
 	}
 	return m.rows(cols, rows)
 }

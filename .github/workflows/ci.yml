@@ -78,6 +78,17 @@ jobs:
             export LOTAN_ITAUDIT_DIFF_BASE="origin/${GITHUB_BASE_REF}"
           fi
           mise run go:it:audit
+      # The same two directions between the specs and their tests, for every
+      # language: [spec_tests] in .agents/lifecycle.toml. A pull request is
+      # checked over <base>...HEAD; a push to main checks the whole tree's
+      # per-spec floor.
+      - name: Check spec-to-test traceability (lotan spec check)
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            mise exec -- go run ./cmd/lotan spec check --diff-base "origin/${GITHUB_BASE_REF}"
+          else
+            mise exec -- go run ./cmd/lotan spec check
+          fi
 
   go-test:
     runs-on: ubuntu-latest

@@ -68,6 +68,8 @@ worker = [
   ".lotan/workflows/lotan-build.md",
   ".beads/formulas/lotan-build.formula.toml",
   ".beads/formulas/lotan-build-direct.formula.toml",
+  ".lotan/workflows/lotan-epic-acceptance.md",
+  ".beads/formulas/lotan-epic-acceptance.formula.toml",
   ".lotan/skills/lotan-research.md",
   ".beads/formulas/lotan-research.formula.toml",
 ]

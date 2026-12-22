@@ -1,0 +1,101 @@
+# Spec-to-test waivers for `lotan spec check` ([spec_tests] waiver_file).
+# Each entry names exactly one requirement as `<spec file>#<Requirement title>`
+# and justifies why no Tier-1 journey in internal/itest binds it.
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Dashboard public surfaces change only through this specification"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Lotan fleet dashboard"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Dashboard applied from the repository"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Stuck-now table"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Stuck-now freshness and links"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Step duration and rounds"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Waits, subagents, exhaustions and run results"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Model usage"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Token types and cache hit ratio"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Approximate cost"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Subscription usage"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Fleet health"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Metric panels link to traces"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#The dashboard consumes only observability names"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Stall counts by step"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Build wall-clock by lane"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Subscription usage by provider"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Same-family review fallbacks"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Research fallbacks are labelled research"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Spawns by tier"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Drain variable"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+# Pending in the active devops-velocity-self-healing change; the same
+# tehomio/tevel Grafana Terraform stack, so it is waived here too.
+[[waiver]]
+spec_ref = "openspec/specs/lotan/dashboard/spec.md#Lotan DevOps and Velocity SLOs Grafana dashboard"
+reason = "external-repo: the dashboard is the tehomio/tevel Grafana Terraform stack; it is verified in that repository, not by a lotan Tier-1 journey"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/testing/spec.md#CI and nightly workflows gate PRs on Tier-1 race runs and audit"
+reason = "workflow-definition: GitHub Actions CI itself enforces this workflow definition (.github/workflows/ci.yml and nightly_tests.yml run on every PR); per docs/testing.md a Go IT over workflow YAML would be a fake prose/YAML test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/testing/spec.md#Agent workflows enforce freshness and active retirement of integration tests"
+reason = "workflow-definition: the lotan skill/workflow eval gate (`lotan skill eval`, mise run go:skills:lint) verifies these agent workflow definitions per docs/testing.md; a Go IT over workflow prose would be a fake prose test"
