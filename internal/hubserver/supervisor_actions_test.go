@@ -1009,6 +1009,10 @@ func TestApprovalDecideSecurityCVEMergeAndRotate(t *testing.T) {
 		!hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, "sec-rot-1") {
 		t.Fatalf("approval.decide audit missing security cards: %v", decideRows)
 	}
+	mergeRows := auditRows(t, base, testToken, "action=pr.merge")
+	if !hasAudit(mergeRows, "pr.merge", AuditOK, RoleAdmin, "#77") {
+		t.Fatalf("pr.merge audit missing security-cve-merge #77: %v", mergeRows)
+	}
 	rotRows := auditRows(t, base, testToken, "action=security.rotate")
 	if !hasAudit(rotRows, actionSecurityRotate, AuditOK, RoleAdmin, "api-key") {
 		t.Fatalf("security.rotate audit missing: %v", rotRows)

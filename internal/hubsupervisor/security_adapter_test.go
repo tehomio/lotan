@@ -80,6 +80,81 @@ func TestSecurityWebhookRegistrySymlinkRotationAndRepoScope(t *testing.T) {
 	}
 }
 
+func TestSecurityWebhookRegistryAllowsSupervisor(t *testing.T) {
+	ctx := context.Background()
+	reg := &hubsupervisor.SecurityWebhookRegistry{
+		Webhooks: map[string]hubsupervisor.SecurityWebhookConfig{
+			"gitleaks": {
+				Enabled: true,
+				Format:  security.SourceGitleaks,
+				Repos:   []string{"tehomio/lotan"},
+			},
+			"multi": {
+				Enabled: true,
+				Format:  security.SourceGitleaks,
+				Repos:   []string{"tehomio/lotan", "tehomio/other"},
+			},
+			"unrestricted": {
+				Enabled: true,
+				Format:  security.SourceGeneric,
+			},
+		},
+	}
+
+	cases := []struct {
+		name       string
+		source     string
+		allowsRepo func(string) bool
+		want       bool
+	}{
+		{
+			name:       "allowed matching repo",
+			source:     "gitleaks",
+			allowsRepo: func(r string) bool { return r == "tehomio/lotan" },
+			want:       true,
+		},
+		{
+			name:       "refused wrong repo",
+			source:     "gitleaks",
+			allowsRepo: func(r string) bool { return r == "tehomio/other" },
+			want:       false,
+		},
+		{
+			name:       "refused partial multi-repo allowlist",
+			source:     "multi",
+			allowsRepo: func(r string) bool { return r == "tehomio/lotan" },
+			want:       false,
+		},
+		{
+			name:       "wildcard supervisor allowed",
+			source:     "gitleaks",
+			allowsRepo: func(r string) bool { return r == "" },
+			want:       true,
+		},
+		{
+			name:       "empty allowlist allows repo-scoped supervisor",
+			source:     "unrestricted",
+			allowsRepo: func(r string) bool { return r == "tehomio/other" },
+			want:       true,
+		},
+		{
+			name:       "nil predicate refused",
+			source:     "gitleaks",
+			allowsRepo: nil,
+			want:       false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, err := reg.AllowsSupervisor(ctx, tc.source, tc.allowsRepo)
+			if err != nil || ok != tc.want {
+				t.Fatalf("AllowsSupervisor(%q) = (%v, %v), want (%v, nil)", tc.source, ok, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestHubSecurityAdapterApprovalsDoNotTouchRenovateCards(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -216,13 +291,4 @@ func TestHostIngestSecurityFindingsPersistsAndTriagesImmediately(t *testing.T) {
 	if !secNotified {
 		t.Fatal("expected OnSecurityChange callback after Rotate")
 	}
-}
-
-type fakeRotateExec struct {
-	res hubrotate.Result
-	err error
-}
-
-func (f fakeRotateExec) Execute(_ context.Context, _ hubrotate.Request) (hubrotate.Result, error) {
-	return f.res, f.err
 }

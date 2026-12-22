@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -33,11 +34,26 @@ func TestSecurityIngestWebhookAuthZeroEchoAndSSE(t *testing.T) {
 		allowedRepos: map[string][]string{"gitleaks": {actionRepo}},
 		store:        st,
 	}
-	s, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityWebhooks: wh})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, SecurityWebhooks: wh})
 
-	// Subscribe to registry changes to prove ChangeSecurity SSE fires on ingest.
-	changes, cancel := s.reg.Subscribe()
+	// Open the public SSE stream before ingest to prove an `event: security`
+	// frame arrives for actionRepo on ingest.
+	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	sreq, err := http.NewRequestWithContext(sctx, http.MethodGet, base+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sreq.Header.Set("Authorization", "Bearer "+testToken)
+	sresp, err := http.DefaultClient.Do(sreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sresp.Body.Close() }()
+	if sresp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/events = %d, want 200", sresp.StatusCode)
+	}
+	events := sseReader{bufio.NewScanner(sresp.Body)}
 
 	supAllowed := mint(t, st, "sup-ok", RoleSupervisor, actionRepo)
 	supOther := mint(t, st, "sup-other", RoleSupervisor, "org/other")
@@ -85,19 +101,21 @@ func TestSecurityIngestWebhookAuthZeroEchoAndSSE(t *testing.T) {
 		t.Fatalf("ingest response echoed raw secret")
 	}
 
-	// Verify ChangeSecurity event was published.
-	gotSecChange := false
-	deadline := time.After(2 * time.Second)
-	for !gotSecChange {
-		select {
-		case ch := <-changes:
-			if ch.Kind == ChangeSecurity && ch.HubRepoID == actionRepo {
-				gotSecChange = true
-			}
-		case <-deadline:
-			t.Fatal("timed out waiting for ChangeSecurity event")
-		}
+	// Verify public SSE stream delivers `event: security` with hubRepoId == actionRepo.
+	awaitEvent(t, events, "security", actionRepo)
+
+	// Repo-scoped supervisor token posting to ingest -> 200 OK + SSE event.
+	code, supResp := apiJSON(t, http.MethodPost, ingestURL, supAllowed, gitleaksPayload)
+	if code != http.StatusOK {
+		t.Fatalf("scoped supervisor ingest = %d %v, want 200", code, supResp)
 	}
+	if supResp["stored"] != float64(1) {
+		t.Fatalf("supervisor ingest stored = %v, want 1", supResp["stored"])
+	}
+	if strings.Contains(jsonOf(t, supResp), rawLeak) {
+		t.Fatalf("supervisor ingest response echoed raw secret")
+	}
+	awaitEvent(t, events, "security", actionRepo)
 
 	// GET findings, finding detail, summary, and audit: zero raw secret bytes anywhere.
 	code, listBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/findings?kind=secret_leak", supAllowed, "")
@@ -139,6 +157,9 @@ func TestSecurityIngestWebhookAuthZeroEchoAndSSE(t *testing.T) {
 	rows := auditRows(t, base, testToken, "action=security.ingest")
 	if !hasAudit(rows, actionSecurityIngest, AuditOK, RoleWebhook, "gitleaks") {
 		t.Fatalf("missing ok webhook security.ingest audit row: %v", rows)
+	}
+	if !hasAudit(rows, actionSecurityIngest, AuditOK, RoleSupervisor, "gitleaks") {
+		t.Fatalf("missing ok supervisor security.ingest audit row: %v", rows)
 	}
 	auditRaw, _ := json.Marshal(rows)
 	if strings.Contains(string(auditRaw), rawLeak) {

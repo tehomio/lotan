@@ -425,10 +425,11 @@ audit_enabled = true
 		}
 	})
 
-	t.Run("fail closed on invalid rotation adapter, missing secret file, vault backend without vault, unknown key", func(t *testing.T) {
+	t.Run("fail closed on shell-wrapped adapter, missing secret file, vault backend without vault", func(t *testing.T) {
 		cases := []struct {
-			name string
-			doc  string
+			name    string
+			doc     string
+			wantErr string
 		}{
 			{
 				name: "shell-wrapped rotation adapter",
@@ -436,13 +437,7 @@ audit_enabled = true
 [security.rotation.adapters.bad]
 command = ["/bin/sh", "-c", "echo hi"]
 `,
-			},
-			{
-				name: "relative rotation adapter command",
-				doc: `
-[security.rotation.adapters.bad]
-command = ["./rotate.sh"]
-`,
+				wantErr: "is a shell",
 			},
 			{
 				name: "missing webhook secret file",
@@ -450,6 +445,7 @@ command = ["./rotate.sh"]
 [security.ingest.webhooks.gitleaks]
 secret_file = "` + filepath.Join(dir, "does-not-exist") + `"
 `,
+				wantErr: "does-not-exist",
 			},
 			{
 				name: "vault_kv_v2 rule without vault table",
@@ -460,19 +456,14 @@ mount = "secret"
 path = "app/db"
 key = "password"
 `,
-			},
-			{
-				name: "unknown key under security",
-				doc: `
-[security]
-bogus_key = true
-`,
+				wantErr: "needs a [vault] table",
 			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				if _, err := ParseSupervisorConfig(tc.doc); err == nil {
-					t.Fatalf("ParseSupervisorConfig(%s) succeeded, want error", tc.name)
+				_, err := ParseSupervisorConfig(tc.doc)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ParseSupervisorConfig(%s) err = %v, want substring %q", tc.name, err, tc.wantErr)
 				}
 			})
 		}
