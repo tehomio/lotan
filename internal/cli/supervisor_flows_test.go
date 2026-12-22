@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -61,5 +64,36 @@ func TestSupervisorSelfReleaseRunFailsClosedOnReleaseHold(t *testing.T) {
 	}
 	if tags := gitIn(t, origin, "tag", "--list"); tags != "v0.1.0" {
 		t.Fatalf("origin tags = %q, want only v0.1.0: a held release cuts no tag", tags)
+	}
+}
+
+func TestGitSecurityMirrorReadsTheHeadWithoutACheckout(t *testing.T) {
+	repo := t.TempDir()
+	gitIn(t, repo, "init", "-q", "--initial-branch=main")
+	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".agents", "lifecycle.toml"), []byte("[security_trigger]\nprefixes = [\"auth/\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "init")
+	head := gitIn(t, repo, "rev-parse", "HEAD")
+	// An uncommitted edit is not what the audit reads.
+	if err := os.WriteFile(filepath.Join(repo, ".agents", "lifecycle.toml"), []byte("dirty"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := gitSecurityMirror{}
+	data, sha, err := m.ReadHeadFile(context.Background(), repo, ".agents/lifecycle.toml")
+	if err != nil || sha != head || !strings.Contains(string(data), "prefixes") {
+		t.Fatalf("ReadHeadFile = %q, %q, %v; want the committed file at %s", data, sha, err, head)
+	}
+	if _, _, err := m.ReadHeadFile(context.Background(), repo, "missing.toml"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing file: err = %v, want os.ErrNotExist", err)
+	}
+	files, err := m.ListHeadFiles(context.Background(), repo, sha)
+	if err != nil || !slices.Equal(files, []string{".agents/lifecycle.toml"}) {
+		t.Fatalf("ListHeadFiles = %v, %v", files, err)
 	}
 }

@@ -36,6 +36,7 @@ func allEnabled() config.Supervisor {
 	sup.HostHygiene.Enabled = true
 	sup.Renovate.Enabled = true
 	sup.SelfRelease.Enabled = true
+	sup.Security.Enabled = true
 	sup.Unblock.Enabled = true
 	sup.Vault.Enabled = true
 	return sup
@@ -49,6 +50,7 @@ type wiredFlows struct {
 	release  *supervisorflows.SelfReleaseFlow
 	alerts   *supervisorflows.AlertsFlow
 	renovate *supervisorflows.RenovateFlow
+	security *supervisorflows.SecurityFlow
 }
 
 func wiredRunner(t *testing.T) (RunnerConfig, *wiredFlows) {
@@ -61,8 +63,12 @@ func wiredRunner(t *testing.T) (RunnerConfig, *wiredFlows) {
 		release:  &supervisorflows.SelfReleaseFlow{Git: rel, CI: rel, Host: rel, Approvals: rel},
 		alerts:   &supervisorflows.AlertsFlow{Beads: stubAlertBeads{}, FeedClient: &supervisorflows.AlertsFeedClient{}},
 		renovate: &supervisorflows.RenovateFlow{Beads: stubFixBeads{}},
+		security: &supervisorflows.SecurityFlow{
+			Beads:   &supervisorflows.FakeSecurityBeads{},
+			Targets: func(context.Context) ([]supervisorflows.SecurityTarget, error) { return nil, nil },
+		},
 	}
-	reg, err := supervisorflows.NewRegistry(w.closeout, w.unblock, w.deploy, w.release, w.alerts, w.renovate)
+	reg, err := supervisorflows.NewRegistry(w.closeout, w.unblock, w.deploy, w.release, w.alerts, w.renovate, w.security)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,6 +129,8 @@ func TestValidateRunnerWiringRefusesAnyUnwiredEnabledPlugin(t *testing.T) {
 		{"alerts beads", "alerts", func(_ *RunnerConfig, w *wiredFlows) { w.alerts.Beads = nil }},
 		{"alerts feed client", "alerts", func(_ *RunnerConfig, w *wiredFlows) { w.alerts.FeedClient = nil }},
 		{"renovate beads", "renovate", func(_ *RunnerConfig, w *wiredFlows) { w.renovate.Beads = nil }},
+		{"security beads", "security", func(_ *RunnerConfig, w *wiredFlows) { w.security.Beads = nil }},
+		{"security store", "security", func(_ *RunnerConfig, w *wiredFlows) { w.security.Targets = nil }},
 		{"forge", "closeout", func(rc *RunnerConfig, _ *wiredFlows) { rc.FlowEnv.Forge = nil }},
 		{"relay", "renovate", func(rc *RunnerConfig, _ *wiredFlows) { rc.FlowEnv.Relay = nil }},
 		{"vault config switch", "vault", func(rc *RunnerConfig, _ *wiredFlows) { rc.VaultConfig.Enabled = false }},

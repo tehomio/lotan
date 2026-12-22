@@ -80,7 +80,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, deploy run, release-train, branch, audit"
+	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, security, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, deploy run, release-train, branch, audit"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -290,6 +290,26 @@ func (s supervisorRenovateSettings) summary() string {
 		s.PollIntervalMinutes, s.MergeMethod, s.AutoMergeMajors, s.MaxFixAttempts, strings.Join(s.Authors, ","))
 }
 
+// supervisorSecuritySettings are the effective [supervisor.security] policy.
+// They hold no secret: rotation rules and credentials live only in the
+// server's --supervisor-config. Its field names match
+// security.SupervisorReport (lotan.supervisor.security/v1).
+type supervisorSecuritySettings struct {
+	PollIntervalMinutes int    `json:"poll_interval_minutes"`
+	PollGitHub          bool   `json:"poll_github"`
+	MinSeverity         string `json:"min_severity"`
+	MaxOpenBeads        int    `json:"max_open_beads"`
+	MergeMethod         string `json:"merge_method"`
+	AutoRotate          bool   `json:"auto_rotate"`
+	AuditEnabled        bool   `json:"audit_enabled"`
+	AuditIntervalDays   int    `json:"audit_interval_days"`
+}
+
+func (s supervisorSecuritySettings) summary() string {
+	return fmt.Sprintf("poll %dm, poll_github=%t, min_severity=%s, max_open_beads=%d, merge %s, audit_enabled=%t, audit_interval_days=%d",
+		s.PollIntervalMinutes, s.PollGitHub, s.MinSeverity, s.MaxOpenBeads, s.MergeMethod, s.AuditEnabled, s.AuditIntervalDays)
+}
+
 // builtinSupervisorSettings resolves the named built-in plugin's effective
 // settings in sc, expanding paths.
 func builtinSupervisorSettings(name string, sc supervisorScope) (supervisorSettings, error) {
@@ -315,6 +335,15 @@ func builtinSupervisorSettings(name string, sc supervisorScope) (supervisorSetti
 			MaxFixAttempts:      s.Renovate.MaxFixAttempts,
 			Authors:             nonNilStrings(s.Renovate.Authors),
 			Labels:              nonNilStrings(s.Renovate.Labels),
+		}, nil
+	case "security":
+		c := s.Security
+		// auto_rotate is always false locally: rotation runs only on
+		// lotan-server, gated per rule by its own --supervisor-config.
+		return supervisorSecuritySettings{
+			PollIntervalMinutes: c.PollIntervalMinutes, PollGitHub: c.PollGitHub, MinSeverity: c.MinSeverity,
+			MaxOpenBeads: c.MaxOpenBeads, MergeMethod: c.MergeMethod,
+			AuditEnabled: c.AuditEnabled, AuditIntervalDays: c.AuditIntervalDays,
 		}, nil
 	case "closeout":
 		c := s.Closeout
@@ -396,6 +425,11 @@ type supervisorHostHygieneDocument struct {
 	supervisorHostHygieneSettings
 }
 
+type supervisorSecurityDocument struct {
+	supervisorPluginHeader
+	supervisorSecuritySettings
+}
+
 // runSupervisorBuiltinPlugin implements `supervisor <verb> [--json]` for a
 // built-in plugin: its effective settings for a repository (layered) or,
 // outside any repository, the user-global ones. It is strictly read-only.
@@ -434,6 +468,8 @@ func runSupervisorBuiltinPlugin(d config.SupervisorPluginDescriptor, argv []stri
 			doc = supervisorVaultDocument{hdr, v}
 		case supervisorHostHygieneSettings:
 			doc = supervisorHostHygieneDocument{hdr, v}
+		case supervisorSecuritySettings:
+			doc = supervisorSecurityDocument{hdr, v}
 		}
 		head := d.CLIVerb + ": disabled"
 		if hdr.Enabled {
@@ -1102,7 +1138,7 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor plugins [--json]\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|self-release|unblock|vault|host-hygiene [--json]\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor alerts|renovate|closeout|deploy|security|self-release|unblock|vault|host-hygiene [--json]\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor self-release run [--json]\n", config.Program); err != nil {
@@ -1143,7 +1179,7 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintln(w, "plugins   lists every built-in and custom local-only supervisor plugin with its effective state (repo scope inside a repository, user scope outside)."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "alerts, renovate, closeout, deploy, self-release, unblock, vault, host-hygiene"); err != nil {
+	if _, err := fmt.Fprintln(w, "alerts, renovate, closeout, deploy, security, self-release, unblock, vault, host-hygiene"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "          print that built-in plugin's effective local-only [supervisor.<name>] configuration (same scoping); all are read-only."); err != nil {

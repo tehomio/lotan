@@ -352,6 +352,16 @@
       "alert_percent": 80,
       "min_age_minutes": 120
     },
+    "security": {
+      "enabled": false,
+      "poll_interval_minutes": 60,
+      "poll_github": true,
+      "min_severity": "high",
+      "max_open_beads": 3,
+      "merge_method": "squash",
+      "audit_enabled": false,
+      "audit_interval_days": 7
+    },
     "plugins": {}
   },
   "disk": {

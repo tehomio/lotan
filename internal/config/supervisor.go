@@ -1,7 +1,7 @@
 // The [supervisor] table: the local-only supervisor-pane launch keys
 // (command, cwd, multiplexer, session, pane_name, id), the managed
-// [supervisor.runtime], [supervisor.unblock], the eight built-in plugins in
-// supervisor_plugins.go, and custom [supervisor.plugins.<name>] entries. All
+// [supervisor.runtime], [supervisor.unblock], the nine built-in plugins in
+// supervisor_plugins.go (security's table in supervisor_security.go), and custom [supervisor.plugins.<name>] entries. All
 // are LOCAL-ONLY (absent from committableKeys, so a committed layer is refused
 // before decode): the launch command runs on the operator's machine, an alert
 // source names an MCP server, command or endpoint there, and every other
@@ -62,6 +62,7 @@ type Supervisor struct {
 	SelfRelease SupervisorSelfRelease             `toml:"self_release"`
 	Vault       SupervisorVault                   `toml:"vault"`
 	HostHygiene SupervisorHostHygiene             `toml:"host_hygiene"`
+	Security    SupervisorSecurity                `toml:"security"`
 	Plugins     map[string]SupervisorCustomPlugin `toml:"plugins"`
 }
 
@@ -263,6 +264,7 @@ func DefaultSupervisor() Supervisor {
 		SelfRelease: DefaultSupervisorSelfRelease(),
 		Vault:       DefaultSupervisorVault(),
 		HostHygiene: DefaultSupervisorHostHygiene(),
+		Security:    DefaultSupervisorSecurity(),
 		Plugins:     map[string]SupervisorCustomPlugin{},
 	}
 }
@@ -633,6 +635,7 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 		{"unblock", &dst.Unblock},
 		{"vault", &dst.Vault},
 		{"host_hygiene", &dst.HostHygiene},
+		{"security", &dst.Security},
 		{"runtime", &dst.Runtime},
 	} {
 		if tp, ok := top[t.key]; ok {
@@ -827,6 +830,9 @@ func validateSupervisor(section Supervisor) error {
 		return err
 	}
 	if err := validateSupervisorHostHygiene(section.HostHygiene); err != nil {
+		return err
+	}
+	if err := validateSupervisorSecurity(section.Security); err != nil {
 		return err
 	}
 	return validateSupervisorPlugins(section.Plugins)
