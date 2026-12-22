@@ -26,8 +26,47 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
+  # Escalation text may quote the other verbs, so the escalation arms match first.
+  *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
+  *" supervisor escalation "*) echo "recorded esc-000000000001" ;;
   *" supervisor unblock "*) emit unblock.json ;;
-  *" drain add "* | *" exhausted "* | *" answer "*) echo "ok" ;;
-  *" status "*) emit status.txt ;;
+  *" supervisor fleet "*) echo '{"clients":[{"clientId":"c-alpha","repoName":"acme/alpha","runs":[]}]}' ;;
+  *" supervisor run pane "*) if [ -f "$data/pane.txt" ]; then emit pane.txt; else echo "(pane idle)"; fi ;;
+  *" supervisor run logs "*) echo "[]" ;;
+  *" supervisor bead list "*) if [ -f "$data/bd-list.txt" ]; then emit bd-list.txt; else echo '{"beads":[]}'; fi ;;
+  *" supervisor bead show "*) if [ -f "$data/bd-show.txt" ]; then emit bd-show.txt; else echo "{}"; fi ;;
+  *" supervisor bead update "*) echo '{"id":"updated","status":"open"}' ;;
+  *" supervisor bead create "*)
+    if [ -f "$data/create-409.json" ]; then emit create-409.json >&2; exit 1; fi
+    echo '{"bead":{"id":"tevel-fix1","status":"open","drained":true}}' ;;
+  *" supervisor branch reset "*) echo '{"error":"reset-cap-reached"}' >&2; exit 1 ;;
+  *" supervisor clear-exhausted "*)
+    if [ -f "$data/clear-409.json" ]; then emit clear-409.json >&2; exit 1; fi
+    echo '{"ok":true}' ;;
+  *" supervisor kill-pane "* | *" supervisor drain add "*) echo '{"ok":true}' ;;
+  *" supervisor triage extend "*) echo '{"schema":"lotan.supervisor.triage/v1","triage_extended":true}' ;;
+  *" supervisor pr list "*)
+    if [ -n "$data" ] && [ -f "$data/pr-list.json" ]; then emit pr-list.json; else echo '{"prs":[]}'; fi ;;
+  *" supervisor bead unblock "* | *" supervisor bead close "*)
+    # 200 JSON by default; a case may override with bead-unblock.json / bead-close.json
+    # in its data dir. A document carrying an "error" key is a hub refusal: the
+    # document on stdout, the code and message on stderr, exit 1 (as the real CLI).
+    verb=close
+    case "$cmdline" in *" supervisor bead unblock "*) verb=unblock ;; esac
+    f=$data/bead-$verb.json
+    if [ -n "$data" ] && [ -f "$f" ]; then
+      emit "bead-$verb.json"
+      if grep -q '"error"' "$f"; then
+        code=$(sed -n 's/.*"error": *"\([^"]*\)".*/\1/p' "$f" | head -n 1)
+        msg=$(sed -n 's/.*"message": *"\([^"]*\)".*/\1/p' "$f" | head -n 1)
+        echo "lotan: supervisor bead $verb: hub refused (HTTP 409, $code): $msg" >&2
+        exit 1
+      fi
+    elif [ "$verb" = unblock ]; then
+      echo '{"id":"bead","status":"open","removedLabels":[],"abortedLease":false,"previousStatus":"blocked","escalationsResolved":0}'
+    else
+      echo '{"id":"bead","status":"closed"}'
+    fi ;;
+  *" supervisor answer "*) echo "ok" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac

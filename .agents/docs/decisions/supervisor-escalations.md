@@ -21,12 +21,31 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
   `parked_at`). `Park` and `Unpark` write the store directly with zero LLM
   turns; `Record` upserts, `Update`, and `seedEscalation` preserve existing
   parked state.
+- A judgeable server wake (`supervisorrun.JudgeableWakeKinds`) seeds
+  `triaging` (hidden from `ActiveEscalations` and the operator) with a
+  delivery-anchored deadline; it fails open to `needs_decision` on timeout,
+  undelivered wake or harness down, and `ExtendTriage` moves the deadline once.
+  A headless runner's question hand-off is a `needs_decision` record (flow
+  `question`, kind `worker-question`) resolved with the question.
 - Seeding leaves an existing record untouched, so the supervisor's diagnosis and
   parked disposition survive a restart re-wake.
 - A kind a flow re-emits on every tick is *tracked* when its flow lists it in
   `supervisorflows.LevelFlow.LevelKinds`. After a successful run, the runner
   removes tracked records (including parked ones) of that flow whose dedup key
-  is not in `FlowReport.Emitted`; a failed run changes nothing.
+  is not in `FlowReport.Emitted`; a failed run changes nothing, and a record
+  of a repository in `FlowReport.Unobserved` (or every record, when `""` is
+  in it: e.g. a rate-limit backoff) is kept. A flow reports such a gap with
+  `Env.Unobserved` instead of failing its tick.
+- Hub-run flows (thin mode) prune hub-side: after a successful run of a
+  `LevelFlow`, `hubsupervisor.Host` resolves (over `SupervisorConnect`) the
+  open escalations of that flow's level kinds, in a hub repository, whose key
+  the run no longer emitted (or, with no repository, of the hub-wide `vault`
+  flow), skipping what the run did not observe; seeded server-wake records are never `tracked`
+  runner-side. `hubsupervisor.StaleReconciler` also resolves records whose
+  bead closed or PR merged/closed, and parks (`auto: superseded by active fix
+  bead <id>`) those an active fix bead drains, unparking only its own parks.
+- `approval-decided` wakes never seed; they close the records about the
+  decided card, its target, or its bead.
 - The id is hex-safe and the only escalation datum allowed outside the
   untrusted envelope (wake line, bootstrap prompt, operator message). Target,
   summary, parked reason, resume condition and every supervisor-written field
@@ -69,4 +88,5 @@ Hub sees them on the existing `SupervisorConnect` state push and relays
 
 Additive only: `escalations` is optional (`schema_version` stays 1; an older
 binary ignores it and drops it on its next write). Non-goals: resolved history,
-escalations for non-flow anomalies, auto-close for self-deduping flows.
+escalations for non-flow anomalies, auto-close for self-deduping flows beyond
+the hub's bead/PR stale reconciler.

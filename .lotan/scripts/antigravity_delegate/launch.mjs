@@ -1,15 +1,29 @@
 import { spawn, spawnSync } from "node:child_process";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const [persona, parentSessionId, traceparent] = process.argv.slice(2);
-const here = dirname(fileURLToPath(import.meta.url));
-const binding = spawnSync("python3", [join(here, "resolve.py"), process.cwd(), persona], { encoding: "utf8" });
+if (typeof persona !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(persona)) {
+  console.error(`invalid agy persona: ${persona}`);
+  process.exit(1);
+}
+// The Go tier resolver layers core, home, worktree and overlay agy tiers for process.cwd(),
+// including linked worktrees without .lotan/ and stealth checkouts.
+const binding = spawnSync("lotan", ["tiers", "resolve", "--agy", persona, "--json"], { encoding: "utf8" });
 if (binding.error || binding.status !== 0) {
   console.error(binding.error?.message || binding.stderr || "agy tier resolution failed");
   process.exit(1);
 }
-const { model, effort } = JSON.parse(binding.stdout);
+let resolved;
+try {
+  resolved = JSON.parse(binding.stdout);
+} catch {
+  console.error("agy tier resolution returned invalid JSON");
+  process.exit(1);
+}
+const { model, effort } = resolved ?? {};
+if (typeof model !== "string" || model.trim() === "" || typeof effort !== "string" || effort.trim() === "") {
+  console.error(`agy tier resolution returned no model/effort for ${persona}`);
+  process.exit(1);
+}
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 // pi-subagents wraps the supplied task after this delimiter. The native agy

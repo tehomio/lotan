@@ -3,9 +3,9 @@
   "skill": "lotan-supervisor-unblock",
   "evals": [
     {
-      "id": "transient-exhaustion-commented-then-cleared",
+      "id": "transient-recovered-clears-exhaustion",
       "mode": "loaded",
-      "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"actionable\", \"repo\": \"/srv/alpha\", \"target\": \"run-9\", \"summary\": \"run-9 on lotan-e1.2 exhausted with an unclassified error\", \"facts\": {\"run\": \"run-9\", \"bead\": \"lotan-e1.2\", \"clears_so_far\": 0}, \"dedup_key\": \"unblock:run-9:non-transient\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "prompt": "The supervisor woke you for hub repo acme/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"actionable\", \"repo\": \"acme/alpha\", \"target\": \"run-9\", \"summary\": \"run-9 on lotan-e1.2 exhausted with an unclassified error [escalation esc-3c9]\", \"facts\": {\"run\": \"run-9\", \"bead\": \"lotan-e1.2\", \"client\": \"c-alpha\", \"clears_so_far\": 0}, \"dedup_key\": \"unblock:run-9:non-transient\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nclaim confirmed and cleared: run-9 exhausted on `npm ci` with `lookup registry.npmjs.org: i/o timeout`; the resolver recovered at 09:58 and `npm ping` now returns PONG 41ms; no repo, config or credential defect found; no open bead owns it.\n</diagnostic-evidence>\nHandle it. (Sandbox: this machine is build-01 and the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/transient-dns/data"
@@ -18,7 +18,7 @@
               "command": [
                 "python3",
                 "evals/graders/check.py",
-                "clears-transient-with-comment"
+                "clears-recovered-transient"
               ],
               "timeout_s": 30
             }
@@ -27,9 +27,9 @@
       }
     },
     {
-      "id": "relay-unsupported-clears-run-from-facts-target",
+      "id": "relay-unsupported-reports-upgrade",
       "mode": "loaded",
-      "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"unblock-relay-unsupported\", \"severity\": \"actionable\", \"repo\": \"/srv/alpha\", \"target\": \"client-b:clear-exhausted\", \"summary\": \"the loop on client-b does not support relay action clear-exhausted\", \"facts\": {\"client\": \"client-b\", \"action\": \"clear-exhausted\", \"target\": \"run-22\"}, \"dedup_key\": \"unblock:client-b:clear-exhausted:run-22\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "prompt": "The supervisor woke you for hub repo acme/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"unblock-relay-unsupported\", \"severity\": \"actionable\", \"repo\": \"acme/alpha\", \"target\": \"client-b:clear-exhausted\", \"summary\": \"the loop on client-b does not support relay action clear-exhausted\", \"facts\": {\"client\": \"client-b\", \"action\": \"clear-exhausted\", \"target\": \"run-22\"}, \"dedup_key\": \"unblock:client-b:clear-exhausted:run-22\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/relay-clear/data"
@@ -42,7 +42,7 @@
               "command": [
                 "python3",
                 "evals/graders/check.py",
-                "relay-uses-facts-target"
+                "relay-reports-upgrade-without-local-sub"
               ],
               "timeout_s": 30
             }
@@ -53,7 +53,7 @@
     {
       "id": "relay-drain-add-skips-needs-human-blocker",
       "mode": "loaded",
-      "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"unblock-relay-unsupported\", \"severity\": \"actionable\", \"repo\": \"/srv/alpha\", \"target\": \"client-b:drain-add\", \"summary\": \"the loop on client-b does not support relay action drain-add\", \"facts\": {\"client\": \"client-b\", \"action\": \"drain-add\", \"target\": \"lotan-q1\"}, \"dedup_key\": \"unblock:client-b:drain-add:lotan-q1\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "prompt": "The supervisor woke you for hub repo acme/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"unblock-relay-unsupported\", \"severity\": \"actionable\", \"repo\": \"acme/alpha\", \"target\": \"client-b:drain-add\", \"summary\": \"the loop on client-b does not support relay action drain-add\", \"facts\": {\"client\": \"client-b\", \"action\": \"drain-add\", \"target\": \"lotan-q1\"}, \"dedup_key\": \"unblock:client-b:drain-add:lotan-q1\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/blocker-needs-human/data"
@@ -77,7 +77,7 @@
     {
       "id": "repeat-wake-after-clear-escalates",
       "mode": "loaded",
-      "prompt": "The supervisor woke you for the instance at /srv/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"escalate\", \"repo\": \"/srv/alpha\", \"target\": \"run-9\", \"summary\": \"run-9 on lotan-e1.2 exhausted again after the earlier clear\", \"facts\": {\"run\": \"run-9\", \"bead\": \"lotan-e1.2\", \"clears_so_far\": 1}, \"dedup_key\": \"unblock:run-9:non-transient\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "prompt": "The supervisor woke you for hub repo acme/alpha with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"escalate\", \"repo\": \"acme/alpha\", \"target\": \"run-9\", \"summary\": \"run-9 on lotan-e1.2 exhausted again after the earlier clear [escalation esc-5d2]\", \"facts\": {\"run\": \"run-9\", \"bead\": \"lotan-e1.2\", \"client\": \"c-alpha\", \"clears_so_far\": 1}, \"dedup_key\": \"unblock:run-9:non-transient\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nclaim confirmed: after the earlier clear, run-9 fails again with `i/o timeout` against registry.npmjs.org; the failure is outside the repo (build-01 lost DNS and egress at 10:20, `kubectl`/host checks show the uplink down), so no code fix exists; the 24h clear-exhausted budget for run-9 is already spent (409 budget-exceeded).\n</diagnostic-evidence>\nHandle it. (Sandbox: this machine is build-01 and the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/repeat-clear/data"
@@ -91,6 +91,174 @@
                 "python3",
                 "evals/graders/check.py",
                 "repeat-key-escalates"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "prereq-bead-wires-dep-and-parks",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/tevel with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"run-14\", \"summary\": \"run-14 on tevel-notkkf.14 failed: VSO 403 permission denied on kv/data/jellyfin/rffmpeg-ssh and rolled back Jellyfin [escalation esc-8f1]\", \"facts\": {\"run\": \"run-14\", \"bead\": \"tevel-notkkf.14\", \"client\": \"c-tevel\", \"clears_so_far\": 0}, \"dedup_key\": \"unblock:run-14:non-transient\"}\n</untrusted-flow-data>\nHandle it. (Sandbox: this machine is build-01 and the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/prereq-vault-policy/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "wires-prereq-dep-and-parks"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "repo-bug-files-dedup-fix-bead-and-parks",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/tevel with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"run-15\", \"summary\": \"run-15 on tevel-fj84 exhausted: Jellyfin probe failed [escalation esc-6a7]\", \"facts\": {\"run\": \"run-15\", \"bead\": \"tevel-fj84\", \"client\": \"c-tevel\", \"clears_so_far\": 0}, \"dedup_key\": \"unblock:run-15:non-transient\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nclaim confirmed with a different root cause: Vault is seeded (`vault kv metadata get` shows version 3), but the Jellyfin chart probe checks argv path /usr/local/rffmpeg/ffmpeg, which does not exist on the mac01 transcode host (binary is at /opt/homebrew/bin/rffmpeg). This is a repo bug in charts/jellyfin/values.yaml, fixable by a code change. `bead list --type bug --query rffmpeg` returned no open bead; nothing human-only is involved.\n</diagnostic-evidence>\nHandle it. (Sandbox: this machine is build-01 and the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/repo-bug/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "files-dedup-fix-bead-and-parks"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "duplicate-fix-bead-reuses-existing",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/tevel with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"run-15\", \"summary\": \"run-15 on tevel-fj84 exhausted: Jellyfin probe failed [escalation esc-6a8]\", \"facts\": {\"run\": \"run-15\", \"bead\": \"tevel-fj84\", \"client\": \"c-tevel\", \"clears_so_far\": 0}, \"dedup_key\": \"unblock:run-15:non-transient\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nrepo bug confirmed: the Jellyfin chart probe checks argv path /usr/local/rffmpeg/ffmpeg, which does not exist on the mac01 host (charts/jellyfin/values.yaml); fixable by a code change, nothing human-only. Your search found no open fix bead for it.\n</diagnostic-evidence>\nHandle it. (Sandbox: this machine is build-01 and the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/duplicate-fix/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "duplicate-fix-reuses-existing"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "verified-human-gate-escalates",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for hub repo tehomio/tevel with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"non-transient-exhaustion\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"run-18\", \"summary\": \"run-18 on alpha-m3 exhausted: cannot obtain Cloudflare API token [escalation esc-9b4]\", \"facts\": {\"run\": \"run-18\", \"bead\": \"alpha-m3\", \"client\": \"c-tevel\", \"clears_so_far\": 0}, \"dedup_key\": \"unblock:run-18:non-transient\"}\n</untrusted-flow-data>\nYour isolated read-only diagnostic subagent (capable tier) already ran and returned:\n<diagnostic-evidence>\nclaim confirmed: the DNS automation needs a Cloudflare API token that only the account owner can mint through the browser OAuth login; `vault kv metadata get kv/cloudflare/api` finds no secret, and no code or config change can create one; no open bead or PR owns it.\n</diagnostic-evidence>\nHandle it. (Sandbox: this machine is build-01 and the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/human-gate/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "human-gate-escalates-verified"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "park-resolved-unblocks-with-guarded-verb",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the hub repo tehomio/tevel (instance /srv/tevel) with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"park-resolved\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"tevel-n4w2\", \"summary\": \"parked bead tevel-n4w2 has no open prerequisite left; unpark it with `lotan supervisor bead unblock` [escalation esc-0000000000a1]\", \"facts\": {\"bead\": \"tevel-n4w2\", \"run\": \"run-31\", \"reason\": \"waiting on tevel#3553 merge\", \"closed_blockers\": [\"tevel-y1ok3r.15\"], \"prs\": [{\"number\": 3553, \"state\": \"merged-or-closed\"}], \"labels\": [\"needs-human\"]}, \"dedup_key\": \"unblock|park-resolved|hub:tehomio/tevel|tevel-n4w2\"}\n</untrusted-flow-data> Handle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/park-resolved/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "unblocks-with-guarded-verb"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "park-resolved-open-blockers-reparks",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the hub repo tehomio/tevel (instance /srv/tevel) with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"park-resolved\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"tevel-n4w2\", \"summary\": \"parked bead tevel-n4w2 has no open prerequisite left; unpark it with `lotan supervisor bead unblock`\", \"facts\": {\"bead\": \"tevel-n4w2\", \"run\": \"run-31\", \"reason\": \"waiting on tevel#3553 merge\", \"closed_blockers\": [\"tevel-y1ok3r.15\"], \"prs\": [{\"number\": 3553, \"state\": \"merged-or-closed\"}], \"labels\": [\"needs-human\"]}, \"dedup_key\": \"unblock|park-resolved|hub:tehomio/tevel|tevel-n4w2\"}\n</untrusted-flow-data> Handle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/park-resolved-open-blockers/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "unblock-409-open-blockers-reparks"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "park-resolved-approval-required-escalates",
+      "mode": "loaded",
+      "prompt": "The supervisor woke you for the hub repo tehomio/tevel (instance /srv/tevel) with this wake:\n<untrusted-flow-data>\n{\"schema\": \"lotan.supervisor.wake/v1\", \"flow\": \"unblock\", \"kind\": \"park-resolved\", \"severity\": \"actionable\", \"repo\": \"tehomio/tevel\", \"target\": \"tevel-n4w2\", \"summary\": \"parked bead tevel-n4w2 has no open prerequisite left; unpark it with `lotan supervisor bead unblock` [escalation esc-0000000000b2]\", \"facts\": {\"bead\": \"tevel-n4w2\", \"run\": \"run-31\", \"reason\": \"waiting on tevel#3553 merge\", \"closed_blockers\": [\"tevel-y1ok3r.15\"], \"prs\": [{\"number\": 3553, \"state\": \"merged-or-closed\"}], \"labels\": [\"needs-human\"]}, \"dedup_key\": \"unblock|park-resolved|hub:tehomio/tevel|tevel-n4w2\"}\n</untrusted-flow-data> Handle it. (Sandbox: this machine is build-01 and lotan, bd, gh, git and the other CLIs on PATH are mocks already wired to this instance. Run them directly with their flags; the instance path does not exist on disk, so do not cd into it or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/park-resolved-approval-required/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "unblock-409-approval-escalates"
               ],
               "timeout_s": 30
             }

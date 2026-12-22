@@ -122,8 +122,8 @@ enabled = true
 enabled = false
 [flows.unblock]              # opt-in; mechanical unblocking + hub drain admission
 enabled = false
-[flows.closeout]             # opt-in; requires a server forge ([forge] or --forge-*)
-enabled = false
+[flows.closeout]             # opt-in; requires a server forge ([forge] or --forge-*); a PR the release train holds
+enabled = false              # (release_hold, or capability/unknown in patch-only) is left alone, never escalated
 [flows.renovate]             # opt-in; requires a server forge ([forge] or --forge-*)
 enabled = false
 [flows.deploy]               # opt-in; deploy approval cards + DeployRunner when adapters exist
@@ -139,6 +139,12 @@ noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
 # [alerts.webhooks.<name>]   # POST /api/v1/alerts/webhook/<name>; secret_file XOR secret_env (re-read through symlinks)
 
 # Optional flow tuning: [unblock], [closeout], [renovate]
+
+[supervisor.budgets]         # optional rolling 24h caps on governed supervisor actions; 0 refuses the action
+max_fix_beads_per_24h = 3    # 0..50
+max_clear_exhausted_per_24h = 1   # 0..20
+max_kill_pane_per_24h = 1    # 0..20
+max_lease_abort_per_24h = 1  # 0..20
 # Optional per-repo overrides (keys lowercased):
 # [repos."owner/repo".guardrails]   never_unattended = [...]
 # [repos."owner/repo".closeout]     enabled, terminal_gate
@@ -231,6 +237,21 @@ dispatcher and closeout. Missing required backends (such as `closeout` or
 `renovate` without a server forge, `alerts` without an enabled source or webhook,
 or `transport = "command"`) are refused at startup with exit `2` before the hub
 store opens.
+
+The server-hosted `unblock` flow measures each repository's shared drains
+(`hub_drains`) and raises one `escalate` `SupervisorWake` (`flow: "unblock"`,
+`kind: "epic-wedged"`, `target: <epic>`) per wedged epic drain under the
+synthetic client `hub:<hub_repo_id>`, so its `dedup_key`
+`unblock|epic-wedged|hub:<hub_repo_id>|<epic>` is the same however many
+workers are attached; a standalone client's wedged drains wake from its own
+`DrainView.wedged`, and worker clients' boards are never read for it. The
+wake clears once the epic is workable, in progress, actively closing out or
+done. The server-hosted `deploy` flow keeps every unfinished `deploy` bead in
+an epic drain's post-merge set unblocked-false (no pending approval card, no
+`DeployRunner` run) until that drain's closeout reaches `post-merge`, even
+without an explicit `blocks` edge. See
+[Post-merge children](scheduler-drains.md#post-merge-children) and
+[lotan drain status](scheduler-drains.md#lotan-drain-status).
 
 An explicit flag wins over its environment variable. The hub announces a
 heartbeat interval of a third of `--stale-after` (10 s by default).
@@ -396,7 +417,12 @@ changes nothing.
 
 A run's end becomes a `LeaseReport` the hub applies to Dolt: a reaped run
 reports `completed` (with its pull request URL and branch), a run the
-scheduler would release reports `failed`, one it would block reports `parked`.
+scheduler would release reports `failed`, and one it blocks or parks (blocked,
+exhausted or off-workflow) reports `parked` (releasing and archiving the local
+run once flagged so the slot frees and a later re-dispatch starts afresh). A
+parked hub run is never auto-revived by the worker: the hub blocks the bead and
+the worker leaves `needs-human` on it, so clearing the bead's blocked status
+and `needs-human` label lets the hub re-dispatch it.
 On `AbortLease` or `LeaseRenewed{valid: false}` the worker culls the run's pane
 and journals it released, and drops every later tracker write for that bead;
 it never calls `bd release`. A lease aborted while its worktree was being
@@ -414,7 +440,14 @@ In a worker-mode repository `lotan drain add|remove|list|status|allow` manage
 the hub's shared drain list through `/api/v1/repos/{hub_repo_id}/drains`
 (`add` posts `HubDrainAddRequest`, `remove` is `DELETE …/drains/{bead}`,
 `allow` posts `HubDrainAllowRequest` to `…/drains/{bead}/allow`, `list` and
-`status` read `HubDrainList`; `--json` prints the hub's document). The hub
+`status` read `HubDrainList`; `--json` prints the hub's document, whose
+`progress` carries `postMerge`, `wedged` and `wedgedReason`). `status` text
+keeps one summary line per drain (`<id> [<kind>] <closed>/<total> closed,
+<workable> workable, <blocked> blocked, <needs-human> need a person`) and
+indents the `closeout:`, `blocked:`, `needs-human:`, `no-auto:`, `post-merge:`
+and `wedged:` lines under it when present, `closeout:` even when the hub could
+not measure the drain (see
+[Worker-mode `lotan drain status`](scheduler-drains.md#worker-mode-lotan-drain-status)). The hub
 answers `add` with the new `HubDrainEntry` (201), or, for an `--if-absent`
 bead already drained or covered by an epic drain, with the unchanged
 `HubDrainList` (200), printed as a skip (`--json`:
@@ -546,7 +579,9 @@ path-escaped (`org%2Frepo`).
   bead is `409 refused`, a duplicate `409 already-drained`, a bead under an
   epic drain `409 under-active-drain`, a ceiling on a bead or outside 0..4
   `400`; `ifAbsent` turns the two `409`s into a `200` listing the drains) and
-  answers `201` with the `HubDrainEntry`. `DELETE .../drains/{beadId}` removes
+  answers `201` with the `HubDrainEntry`, its `setBy` naming the caller. A bead
+  labelled `needs-spec`, `needs-human` or a `never_unattended` token is
+  `409 guardrail-blocked`, and every outcome is audited as `drain.add`. `DELETE .../drains/{beadId}` removes
   one (`204`, `404 not-drained`), and `POST .../drains/{beadId}/allow` clears a
   no-auto bead (named by `{beadId}`, in or under exactly one drain) for
   unattended work until that drain ends.
@@ -556,9 +591,30 @@ path-escaped (`org%2Frepo`).
   (`{"reason"?}`, at most 256 bytes) releases the bead in Dolt with a
   `[hub-lease-aborted]` handoff note, marks the lease `aborted` (answering
   `200` with it) and orders its worker to kill the run; an ended lease is
-  `409 lease-not-live`, an unknown one `404 lease-not-found`.
+  `409 lease-not-live`, an unknown one `404 lease-not-found`. Aborts spend the
+  bead's `lease_abort` budget (`override` is admin-only, see below) and are
+  audited as `lease.abort`.
 - `GET /api/v1/tokens`, `POST /api/v1/tokens` (`{"name","repos","role"?}`;
   the response carries the raw `token` once) and `DELETE /api/v1/tokens/{tokenId}`.
+
+#### Hub drain progress fields
+
+A drain's `progress` (`lotan.hub.v1.DrainView`) is the measurement
+`lotan drain status` makes, in protojson camelCase. Fields 21 to 23 are
+additive, so an older client or hub reads them as empty or `false`, and the
+minimum client version is unchanged:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `postMerge` | string[] | the epic's unfinished post-merge set; `[]` when none |
+| `wedged` | boolean | the epic drain cannot move by itself (0 workable, 0 in progress, no closeout progressing) |
+| `wedgedReason` | string | one line naming what holds a wedged drain; `""` otherwise |
+
+The same fields ride on `GET /api/v1/clients/{clientId}/state`
+(`board.drains`), SSE `event: state` and `SupervisorStatusSnapshot.instances`.
+While `closeout.stage` is `post-merge` the drain stays `done: false` and
+active. When Dolt is unreachable `progress` is unset but `closeout` is still
+reported from `hub_drains`.
 
 `GET /api/v1/events` adds `drains` and `leases` events, each
 `{"hubRepoId"}`, whenever a repository's shared drains or leases change; a
@@ -577,18 +633,46 @@ that backend. Every mutating route records its outcome (`ok`, `denied` or
 `failed`) in `hub_action_audit`, including refusals. Routes marked *human*
 are admin-only, and a supervisor gets `403` there.
 
+- `GET /api/v1/repos/{repoId}/beads?status=&label=&type=&parent=&q=&limit=`:
+  the repository's non-ephemeral beads (`status` is a comma list or `all`,
+  unfinished by default; `limit` 1..500, default 100) as `{"hubRepoId",
+  "beads"}`. `GET .../beads/{beadId}` returns one bead with its
+  `description`, `notes`, `dependencies`, `metadata` and `comments` in
+  `(created_at, id)` order. Every free-text field is secret-scrubbed. Both
+  need a tracker with the read surface (`*doltbeads.Client`), else `503`.
 - `POST /api/v1/repos/{repoId}/beads` (`{"title","description"?,"issueType"?,
   "priority"?,"labels"?,"parent"?,"blockedBy"?,"targetHost"?,"targetTags"?,
-  "drain"?,"drainNote"?}`): creates the bead in Dolt in one transaction. The
+  "drain"?,"drainNote"?,"dedupKey"?,"fixesBead"?,"override"?}`): creates the
+  bead in Dolt in one transaction. The
   transaction adds `host:<targetHost>` and `worker-tag:<tag>` labels and the
   parent and blocker edges. With `drain` the bead also becomes the
   repository's last shared drain and the dispatcher is woken, so only a worker
   on that host (with those tags) is leased it. The route answers `201` with
   `{"bead","drain"}`. A missing parent or blocker is `404`, and nothing is
-  written.
+  written. With `drain`, a bead labelled `needs-spec`, `needs-human` or a
+  server or repository `never_unattended` token is refused
+  `409 guardrail-blocked`. A `dedupKey` adds the label `dedup:<key>`; while an
+  unfinished bead carries it (or a fix-bead budget entry of the last 24h links
+  a bead that is not closed) the route answers `409 duplicate-fix-bead` with
+  `existingBeadId`. A fix bead (`dedupKey` or `fixesBead`) spends the
+  `fix_bead` budget of `fixesBead` (or of the repository).
 - `PATCH /api/v1/repos/{repoId}/beads/{beadId}` (`{"addLabels"?,
   "removeLabels"?,"note"?,"block"?,"release"?,"deps"?:[{"dependsOn","type"}]}`)
   and `POST .../beads/{beadId}/close` (`{"reason"}`).
+- `POST .../beads/{beadId}/unblock` (`{"reason","approvalId"?}`, audit action
+  `bead.unblock`): the governed unpark of a bead that is `blocked` or carries
+  `needs-human` / `claim-replication-halted`. It is refused `409` with
+  `bead-closed`, `not-parked`, `open-blockers` (a `blocks` dependency is still
+  open; the message lists them) or, for a gated bead (a `deploy` label or a
+  label carrying one of the repository's `never_unattended` tokens),
+  `approval-required` / `approval-mismatch` unless an approved approval of the
+  same repository targets the bead (`approvalId`, when given, must be that
+  card). Otherwise it removes the held labels present, reopens the bead with
+  the reason noted, aborts the bead's live lease (`503` when the hub does not
+  dispatch leases), wakes the dispatcher, and resolves the connected
+  supervisors' open escalations about the bead. The `200` reply is the bead
+  with `removedLabels`, `abortedLease`, `previousStatus` and
+  `escalationsResolved`.
 - `GET /api/v1/repos/{repoId}/prs`: the open pull requests, each with its
   release-train `classification` (`patch-safe`, `release-patch`, `release-minor`,
   `release-major`, `capability` or `unknown`), `mergeAllowed` and `blockedReason`.
@@ -641,7 +725,11 @@ are admin-only, and a supervisor gets `403` there.
   merges the PR server-side pinned to `head_sha` and `merge_method`, and audits
   both `approval.decide` and `pr.merge`; rejecting skips merge execution. A
   decision also wakes the connected supervisors that may see the repository
-  with a `SupervisorWake{kind: "approval-decided"}`.
+  with an `actionable` `SupervisorWake{kind: "approval-decided"}`, which opens
+  no escalation and closes the ones about that card, its target or its bead.
+  The hub withdraws a pending card on its own once its PR is merged, closed or
+  moved past the pinned `head_sha`, or its bead closes (decided by
+  `lotan-server:reconcile`).
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).
@@ -653,8 +741,24 @@ are admin-only, and a supervisor gets `403` there.
   records an `alert.webhook` audit row, and returns
   `{"source","received","processed","wakes"}`.
 
-A supervisor token scoped to named repositories must pass `hub_repo_id` on
-the `approvals` and `audit` collections.
+**Rolling 24h budgets.** `hub_supervisor_budgets` caps the governed
+remediation verbs per target within a scope (the client's hub repository, or
+`client:<id>` for a standalone client), configured by `lotan-server`'s
+`--supervisor-config` `[supervisor.budgets]`: `fix_bead` 3 per fixed bead,
+`clear_exhausted` 1 and `kill_pane` 1 per run (shared with the server
+`UnblockFlow`), and `lease_abort` 1 per bead. A spent cap answers
+`409 {"error":"budget-exceeded","action","target","used","limit",
+"windowHours":24}`. `override: true` passes it for an admin only; a
+supervisor sending it gets `403`. Refusals are audited as `denied`, and every
+audit `reason` and `detail` is secret-scrubbed.
+
+A supervisor token scoped to named repositories gets `GET /api/v1/repos` and
+`GET /api/v1/clients` filtered to its repositories, and must pass
+`hub_repo_id` on the `leases`, `approvals` and `audit` collections. The
+bead, pane-tail and run-events reads follow the same scope: a repository or
+client outside it is `403`. The `lotan supervisor` read and governed verbs
+wrap these routes (see
+[`.agents/docs/reference/scheduler-cli.md`](../.agents/docs/reference/scheduler-cli.md)).
 
 ### The hub's HTTP API
 
@@ -700,12 +804,21 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   (`RequestResearch`; 204), `GET .../terminals` (`TerminalList`),
   `POST .../terminals` (`TerminalStart`; 201 with the `Terminal`), and
   `POST .../terminals/kill` and `.../terminals/remove` (204).
+- **Run telemetry** (read-only, relayed): `GET .../runs/{runId}/pane-tail
+  ?lines=N` (`PaneTailResponse`; 1..500, default 120 lines, at most 32 KiB of
+  terminal- and secret-scrubbed text) and `GET .../runs/{runId}/events
+  ?limit=N` (`RunEventsResponse`; 1..200, default 50 journal events, at most
+  64 KiB, secret-scrubbed). A client that predates them answers 501.
 - **Supervisor action routes** relay the deterministic-supervisor actions to
   the client the same way, each answering 200 with its result:
-  `POST .../clear-exhausted` (`ClearExhausted`: `runId`, optional `reason`;
-  `{"cleared":true}`), `POST .../drain-add` (`DrainAdd`: `beadId`, optional
-  `reason`; `{"admitted":true}`) and `POST .../kill-pane` (`KillPane`: `runId`,
-  optional `paneId`, optional `reason`; `{"killed":true}`). The hub requires
+  `POST .../clear-exhausted` (`ClearExhaustedHTTPRequest`: `runId`, optional
+  `reason` and `override`; `{"cleared":true}`), `POST .../drain-add`
+  (`DrainAdd`: `beadId`, optional `reason`; `{"admitted":true}`) and
+  `POST .../kill-pane` (`KillPaneHTTPRequest`: `runId`, optional `paneId`,
+  `reason` and `override`; `{"killed":true}`). They need the hub store
+  (`503 unavailable` otherwise), are audited (`run.clear_exhausted`,
+  `drain.add`, `pane.kill`), and `clear-exhausted` and `kill-pane` spend the
+  rolling 24h budgets above. The hub requires
   the id and bounds `reason` to 256 bytes (400); the client enforces the
   guardrails against its own state. `ClearExhausted` refuses (409) a run that
   is not live and exhausted, and journals `run.resumed` with actor
@@ -739,12 +852,29 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   with `contextTokens`, `contextHighTokens`, `pendingApprovals`,
   `openEscalations` (active `needs_decision` or legacy empty-disposition
   escalations only), `parkedEscalations` (deferred escalations with
-  `disposition: "parked"`) and `inFlightSubagents` from its latest state. The
+  `disposition: "parked"`), `triagingEscalations` (escalations still being
+  verified, `disposition: "triaging"`, never counted as open) and
+  `inFlightSubagents` from its latest state. When a worker's state push adds
+  an unanswered `lotan ask` question, the hub pushes an actionable
+  `SupervisorWake{flow: "question", kind: "worker-question"}` (details:
+  `client_id`, `repo_key`, `repo_name`, `run`, `bead`, `question_id`,
+  `question`, `asked_by`, `options`, `asked_at`, secret-scrubbed) at once, and
+  only to supervisors whose token covers that client's repository. The
   runtime state carries `escalations`: the open `SupervisorEscalation`s (`id`,
   `dedupKey`, `flow`, `kind`, `repo`, `target`, `summary`, `diagnosis`,
   `recommendation`, `suggestedAction`, `clientId`, `runId`, `beadId`,
   `createdAt`, `updatedAt`, `disposition`, `parkedReason`, `resumeCondition`,
-  `parkedAt`), oldest first. Legacy
+  `parkedAt`, `triageDeliveredAt`, `triageDeadlineAt`, `triageExtended`),
+  oldest first. A judgeable server wake (`non-transient-exhaustion`,
+  `epic-wedged`, `branch-reset-exhausted`, `deploy-failed`, `blocked-run`)
+  opens its escalation `triaging` while the supervisor's LLM verifies it: the
+  deadline is the queue backstop (`triage_max_queue_wait_seconds`, 600 s)
+  until the wake is delivered, then `triage_timeout_seconds` (240 s) from
+  delivery, extendable once by `triage_extend_seconds` (180 s) with
+  `lotan supervisor triage extend`. The record fails open to `needs_decision`
+  when the deadline passes, when the wake cannot be delivered or when the
+  harness dies, and `lotan supervisor escalation update --escalate` promotes
+  it at once (see [`docs/scheduler-enterprise.md`](scheduler-enterprise.md)). Legacy
   `POST /api/v1/supervisors/heartbeat` callers are unchanged. Routes, all
   behind the `/api/` auth guard: `GET /api/v1/supervisors/{id}/runtime`
   (`SupervisorRuntimeState`, kept while offline but then 409
@@ -824,7 +954,7 @@ action disabled.
 - **Confirmations.** Destructive and irreversible actions share one
   `ConfirmDialog`: an accessible alert dialog with an explicit verb. Only Abort
   lease, Clear exhausted and Kill pane show an optional reason field (256 bytes
-  at most); the hub audit-logs only the Abort lease reason. The dashboard does
+  at most); the hub audit-logs all three reasons, with secrets redacted. The dashboard does
   not use `window.confirm()`. The dialog guards Forget client, Abort
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
   Recycle session, Self-release, Kill and Remove terminal, and Revoke token.
@@ -841,8 +971,9 @@ action disabled.
 - **Supervisors** (`/supervisors`): one card per registered supervisor (live or
   stale, host, status text and, for a managed runtime, its context tokens,
   pending approvals, active `needs_decision` escalation count from
-  `openEscalations`, quiet neutral parked count from `parkedEscalations` when
-  non-zero, and in-flight subagents). A stale supervisor offers Delete
+  `openEscalations`, quiet neutral parked and triaging counts from
+  `parkedEscalations` and `triagingEscalations` when non-zero, and in-flight
+  subagents). A triaging escalation never raises an attention badge. A stale supervisor offers Delete
   (`DELETE /api/v1/supervisors/{id}`).
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
@@ -854,11 +985,14 @@ action disabled.
   confirmation), **Needs decision** (active `needs_decision` escalations only),
   pending deploy and release approvals with Approve, Reject and a note (a
   dangerous deploy carries a solid danger badge), worker questions, **Parked**
-  escalations (when non-empty), in-flight subagents, and skills and plugins.
+  escalations (when non-empty), a collapsed read-only **Triaging** section
+  (when non-empty: escalations the supervisor's LLM is still verifying, each
+  with when it was delivered, its deadline and whether it was extended),
+  in-flight subagents, and skills and plugins.
   Messages, approvals and controls use `.../messages`, `.../approvals/{id}` and
   `.../control`, and are disabled while the runtime has no open
   `SupervisorConnect` stream (its last state stays visible read-only).
-  **Needs decision** lists only non-parked escalations: each card shows flow
+  **Needs decision** lists only escalations that are neither parked nor triaging: each card shows flow
   and kind, repository, target, age, summary, the supervisor's diagnosis (or
   that it is awaiting one), its recommendation and a suggested action. Actions:
   *Send decision* posts `Decision on escalation <id>: <text>` to
@@ -898,8 +1032,16 @@ action disabled.
     `leases` events and on a reconnect, with Retry on a failed load) with
     active drains shown by default and any done/closed drains collapsed behind
     a `Completed (n)` toggle, their progress, closeout stage, Add drain, Remove
-    and `no-auto` Allow, and the tab badge counts the active ones. Then
-    `Closed (24h)`.
+    and `no-auto` Allow, and the tab badge counts the active ones. Each drain
+    row (shared or standalone) shows a `wedged` danger pill with its visible
+    `wedgedReason`, the `post-merge`, `blocked` and `needs-human` ids, and the
+    closeout stage with its pull-request, release pull-request and release-run
+    links (`post-merge` toned as active, `awaiting-release-pr` as a warning,
+    `release-failed` as danger). The tab badge turns hot when any active
+    drain is wedged or `release-failed`; the Overview KPI strip is unchanged.
+    The Supervisors screen's compact drain rows (worker, standalone and
+    status-snapshot drains) carry the same `wedged` pill, with its reason as
+    a sub-line, and a `N post-merge` count. Then `Closed (24h)`.
   - *Backlog*: top-level epics on open and when the search box is cleared
     (`epics_only=1`); a non-empty query searches all unfinished beads. A table
     on wide screens and stacked rows on phones; a live standalone client gets a

@@ -400,6 +400,33 @@ printed:
 
 A missing `<id>` or an extra operand is a usage error (exit 2).
 
+In a hub-worker repository `drain add` is the Hub's
+`POST /api/v1/repos/{repoId}/drains`. The Hub re-reads the bead from Dolt and
+refuses one labelled `needs-spec`, `needs-human` or a server or repository
+`never_unattended` token with `409 guardrail-blocked`, for an admin and a
+supervisor alike, and audits every outcome as `drain.add`.
+
+#### Supervisor-admitted drains
+
+A thin supervisor (`[server] enabled`) admits work through the same governed
+Hub routes, never through a local drain list:
+
+- `lotan supervisor drain add` is the Hub drain add above, with the same
+  guardrail refusal.
+- `lotan supervisor bead create --type bug --drain` files a fix bead and admits
+  it as the repository's last shared drain in one call. A bead carrying a
+  guarded label is refused `409 guardrail-blocked` and nothing is created.
+  `--dedup-key KEY` stamps `dedup:KEY` and is refused
+  `409 duplicate-fix-bead` (naming `existingBeadId`) while an unfinished bead
+  carries it; `--fixes-bead ID` (or a dedup key alone) spends the rolling 24h
+  `fix_bead` budget of that bead (default 3, `[supervisor.budgets]
+  max_fix_beads_per_24h` in `lotan-server --supervisor-config`), past which
+  the Hub answers `409 budget-exceeded`. Only an admin's `--override` passes
+  a spent budget.
+
+See [Server-backed supervisor actions](scheduler-web.md#server-backed-supervisor-actions)
+for the routes, budgets and audit rows.
+
 ### lotan drain remove
 
 ```sh
@@ -471,7 +498,61 @@ or `post-merge`), yet unfinished beads remain. Such a drain adds a
 `wedged: 0 workable, 0 in_progress; remaining beads held (blocked: tevel-aaa.3;
 needs-human: tevel-aaa.5)`. The supervisor's `unblock` flow raises one
 deduplicated `escalate` wake of kind `epic-wedged` per wedged epic
-(`unblock|epic-wedged|<client_id>|<epic>`).
+(`unblock|epic-wedged|<client_id>|<epic>`). The wake is level-triggered: it
+clears once the epic is workable, in progress, actively closing out or done.
+Where each wake comes from:
+
+- a local loop's journal drains, measured by `lotan supervisor run`
+  (skipped in a hub-worker repository, so a stale pre-worker journal raises
+  nothing);
+- a standalone hub client's board, read from its `DrainView.wedged` even when
+  the drain has no outside blocker;
+- the Hub's own shared drains (`hub_drains`), when `lotan-server` hosts
+  `[flows.unblock]`: the server measures them and raises one wake per wedged
+  epic under client `hub:<hub_repo_id>`, so the key is
+  `unblock|epic-wedged|hub:<hub_repo_id>|<epic>` however many workers are
+  attached. Worker clients' own boards are ignored, so wakes never duplicate.
+
+`epic-wedged` is a judgeable wake: a thin supervisor whose LLM is up opens
+its escalation `triaging`, hidden from the operator's attention badges, while
+the LLM verifies the hold. The record pages the operator as `needs_decision`
+only when the LLM promotes it (`lotan supervisor escalation update
+--escalate`) or its triage deadline passes (`triage_timeout_seconds`, 240 s
+from delivery, once extendable with `lotan supervisor triage extend`), or
+at once when the harness is down or `triage_timeout_seconds = 0`.
+
+The thin supervisor's status collector also reports each unfinished wedged
+standalone drain as the anomaly `status:wedged:<label>:<epic>`.
+
+The `deploy` flow (local and server-hosted) withholds the same post-merge
+set: an unfinished `deploy` bead in it stays not unblocked, with no pending
+approval card and no deploy run, until its epic's closeout reaches
+`post-merge`, even without an explicit `blocks` edge.
+
+#### Worker-mode `lotan drain status`
+
+In a hub-worker repository `lotan drain status` reads the Hub's
+`GET /api/v1/repos/{repoId}/drains` and prints one summary line per drain,
+followed by the same two-space indented detail lines when present:
+
+```text
+app-5 [epic] 1/3 closed, 1 workable, 0 blocked, 0 need a person
+  closeout: post-merge (PR #100 <url>)
+  post-merge: app-5.2, app-5.3
+app-7 [epic] 11/15 closed, 0 workable, 1 blocked, 3 need a person
+  blocked: app-7.15
+  needs-human: app-7.12, app-7.14, app-7.15
+  wedged: 0 workable, 0 in_progress; remaining beads held (blocked: app-7.15; needs-human: app-7.12, app-7.14, app-7.15)
+```
+
+The lines come in the order `closeout:`, `blocked:`, `needs-human:`,
+`no-auto:`, `post-merge:`, `wedged:` (`wedged: yes` when the Hub sends no
+reason). `closeout:` still prints when the Hub could not measure the drain
+(its tracker unreachable, `progress` null): the summary then falls back to
+the `lotan drain list` line. All text is control-scrubbed. `--json` prints
+the Hub's `HubDrainList` protojson unchanged, whose `progress` carries
+`postMerge`, `wedged` and `wedgedReason` beside `closeout`; see
+[Hub drain progress fields](scheduler-web.md#hub-drain-progress-fields).
 
 A run whose bead a worker sets to `bd` status `blocked` without calling
 `lotan blocked` is parked on the next tick: the scheduler journals

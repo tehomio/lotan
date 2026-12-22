@@ -70,6 +70,24 @@ export function parkedEscalation(over: Partial<SupervisorEscalation> = {}): Supe
   });
 }
 
+/** An escalation the supervisor's LLM is still triaging, delivered and extended once. */
+export function triagingEscalation(over: Partial<SupervisorEscalation> = {}): SupervisorEscalation {
+  return escalation({
+    id: "esc-triage000001",
+    dedupKey: "unblock|epic-wedged|tehomio/tevel|tevel-e3",
+    kind: "epic-wedged",
+    target: "tevel-e3",
+    runId: "",
+    summary: "Epic tevel-e3 looks wedged",
+    diagnosis: "",
+    disposition: "triaging",
+    triageDeliveredAt: "2026-01-03T00:00:00Z",
+    triageDeadlineAt: "2026-01-03T00:04:00Z",
+    triageExtended: true,
+    ...over,
+  });
+}
+
 /** A repo state whose fleet lists run r1 as exhausted. */
 export function exhaustedState(runId = "r1"): RepoState {
   const st = repoState();

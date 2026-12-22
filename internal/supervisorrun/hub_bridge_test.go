@@ -188,9 +188,14 @@ func TestRuntimeStateProtoCarriesEscalations(t *testing.T) {
 			ResumeCondition: "cabling done", ParkedAt: at.Add(2 * time.Minute),
 			CreatedAt: at, UpdatedAt: at.Add(2 * time.Minute),
 		},
+		{
+			ID: "esc-3", DedupKey: "k3", Kind: "epic-wedged", Summary: "verifying",
+			Disposition: EscalationDispositionTriaging, TriageDeliveredAt: at, TriageDeadlineAt: at.Add(7 * time.Minute),
+			TriageExtended: true, CreatedAt: at, UpdatedAt: at,
+		},
 	}}
 	got := RuntimeStateProto(st, false).GetEscalations()
-	if len(got) != 2 {
+	if len(got) != 3 {
 		t.Fatalf("escalations = %v", got)
 	}
 	e := got[0]
@@ -208,6 +213,13 @@ func TestRuntimeStateProtoCarriesEscalations(t *testing.T) {
 	if p.GetDisposition() != EscalationDispositionParked || p.GetParkedReason() != "waiting on hardware" ||
 		p.GetResumeCondition() != "cabling done" || p.GetParkedAt() != "2026-05-01T12:32:00Z" {
 		t.Fatalf("parked escalation = %v", p)
+	}
+	if tr := got[2]; tr.GetDisposition() != EscalationDispositionTriaging || tr.GetTriageDeliveredAt() != "2026-05-01T12:30:00Z" ||
+		tr.GetTriageDeadlineAt() != "2026-05-01T12:37:00Z" || !tr.GetTriageExtended() {
+		t.Fatalf("triaging escalation = %v", tr)
+	}
+	if e.GetTriageDeliveredAt() != "" || e.GetTriageDeadlineAt() != "" || e.GetTriageExtended() {
+		t.Fatalf("needs_decision escalation carries triage timing: %v", e)
 	}
 }
 

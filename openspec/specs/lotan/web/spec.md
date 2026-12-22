@@ -16,7 +16,7 @@ The browser-facing fleet console lotan serves over the LAN: what it shows, the H
 
 ### Requirement: Mode and drain progress
 
-The console and Hub dashboard SHALL show the admission mode and each drain entry's progress and active `closeout` status from the same measurement as `lotan drain status`; new protobuf `DrainView` fields SHALL use only 32-bit integers and strings. While `closeout` is active, `done` SHALL be `false`, `Closed & drains` SHALL keep the row active (highlighting `release-failed`) with stage and links, and `Overview` SHALL count it in `active drains`.
+The console and Hub dashboard SHALL show the admission mode and each drain entry's progress and active `closeout` status from `drainstatus.Measure`. `lotan.hub.v1.DrainView` SHALL use only 32-bit integers, booleans, and strings, adding `post_merge = 21`, `wedged = 22`, and `wedged_reason = 23` without bumping `hubversion.Min()`, and `webview.DrainView` SHALL serialize them directly. Active closeouts (including `post-merge`) SHALL keep `done: false` and remain counted in `active drains`.
 
 #### Scenario: Drain mode
 
@@ -27,6 +27,11 @@ The console and Hub dashboard SHALL show the admission mode and each drain entry
 
 - **WHEN** epic drain E has all children closed and is in closeout stage `awaiting-release` (or `release-failed`)
 - **THEN** `/api/board` and Hub `BoardView` emit E with `done: false` and `closeout` populated, `ClosedDrains` renders the closeout stage and links without the `done` class, and `Overview` counts E in `active drains`
+
+#### Scenario: Hub drain progress carries `post_merge`, `wedged`, and `wedged_reason`
+
+- **WHEN** a Hub-managed or standalone epic drain E has unfinished `post-merge` children or is wedged with zero workable and zero `in_progress` work
+- **THEN** `GET /api/v1/repos/{repoId}/drains` (`progress`), `GET /api/v1/clients/{clientId}/state` (`board.drains`), `SupervisorStatusSnapshot.instances`, and SSE `event: state` carry `postMerge`, `wedged`, and `wedgedReason`, and during `closeout.stage == "post-merge"` E stays `done: false` and active across the dashboard (while older clients omitting fields 21–23 decode cleanly as empty/false)
 
 #### Scenario: Domain mode
 
@@ -349,6 +354,15 @@ The repository SHALL provide a `@playwright/test` and `@axe-core/playwright` sui
 - **WHEN** the built `lotan-server` container image runs with a read-only root filesystem, dropped capabilities, writable workspace and temp mounts, and empty `HOME`
 - **THEN** it runs as UID/GID `65532:65532`, provides `git`, lacks `/bin/sh` and `gh`, and answers `GET /healthz` with `200 ok`
 
+### Requirement: Hub Web UI surfaces wedged drains, post-merge beads, and `post-merge` closeout
+
+`internal/hubui/web/` SHALL type optional `postMerge`, `wedged`, and `wedgedReason` on `DrainView` and surface them across `SharedDrainRow`, `DrainItem`, and `CompactDrainRow` (`post-merge` `"accent"`, `awaiting-release-pr` `"warn"`, `wedged` `"danger"` with visible reason), mark `RepoPage`'s `Closed & drains` tab badge `hot` on `wedged` or `release-failed` drains without changing `Overview` `KpiStrip`, and pass `mise run hubui:verify` (WCAG 2.2 AA).
+
+#### Scenario: Shared and standalone drain rows display wedged reason and post-merge phase
+
+- **WHEN** a shared Hub drain or standalone drain has `wedged: true`, `wedgedReason`, and `postMerge` beads (or `closeout.stage == "post-merge"` with an integration PR link)
+- **THEN** `SharedDrainRow` renders the `wedged` danger indicator with `wedgedReason`, `postMerge` / `blocked` / `needs-human` IDs, and closeout links; `DrainItem` renders `postMerge` IDs and `wedged` with `wedgedReason`; `CompactDrainRow` renders a concise `wedged` indicator (with accessible reason) and post-merge count across worker, standalone, and snapshot drains; and `RepoPage` marks the `Closed & drains` tab badge hot with zero WCAG 2.2 AA violations
+
 ### Requirement: Inverted per-repository release-train controls and actionable held PR list
 
 `RepoPage` SHALL display `ReleaseTrainPanel` with inverted controls (`Patch-only (default)` ↔ `Enter capability mode` / `Return to patch-only`), separate emergency `Deploy hold` and `Release hold` switches, and a prominent held/human-gated PR list with safe GitHub links, hold reasons, CI & sync/conflict badges, manual `Update branch`, and direct `Merge` (disabled with clear reason unless green and mergeable, confirmed via accessible modal), verified by `mise run hubui:verify`.
@@ -366,3 +380,12 @@ The repository SHALL provide a `@playwright/test` and `@axe-core/playwright` sui
 
 - **WHEN** a hub-managed repository has pending Renovate and Dependabot PRs and the operator opens `/repos/:client/dependencies`
 - **THEN** the `Dependencies` tab displays a live count badge and lists each PR with its semver bump kind (`major`/`minor`/`patch`/`digest`), draft badge, CI and mergeability/behind state, GitHub link, and manual `Merge` and `Update branch` controls, passing `mise run hubui:verify` with zero console errors and zero serious/critical WCAG 2.2 AA violations
+
+### Requirement: Hub UI excludes `triaging` escalations from operator attention badges
+
+`SupervisorInfo` SHALL expose `triaging_escalations` separately from `open_escalations`, and `SupervisorEscalation` SHALL expose `triage_delivered_at`, `triage_deadline_at`, and `triage_extended`. The Hub Web UI SHALL exclude `"triaging"` escalations from operator attention badges and Needs Decision panels, and SHALL display them in a quiet, collapsible secondary section meeting WCAG 2.2 AA.
+
+#### Scenario: Active triaging escalation does not trigger operator attention badges
+
+- **WHEN** a supervisor reports 0 `"needs_decision"`, 1 `"parked"`, and 2 `"triaging"` escalations
+- **THEN** the Hub UI shows 0 operator attention items in `Overview` and `Supervisors` badges and renders the 2 items inside the collapsed secondary Triaging section with their deadlines and extended indicator

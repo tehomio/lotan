@@ -300,10 +300,22 @@ export function exhaustedRunTarget(
 /** Whether the operator parked an escalation out of the active queue; empty disposition is needs_decision. */
 export const isEscalationParked = (e: Pick<SupervisorEscalation, "disposition">) => e.disposition === "parked";
 
+/** Whether the supervisor's LLM is still triaging an escalation; it is not the operator's until it fails open. */
+export const isEscalationTriaging = (e: Pick<SupervisorEscalation, "disposition">) => e.disposition === "triaging";
+
+/**
+ * Whether an escalation waits on the operator: anything neither parked nor
+ * triaging, so an empty or unrecognized disposition fails open to needing a
+ * decision, as the hub counts it.
+ */
+export const isEscalationNeedsDecision = (e: Pick<SupervisorEscalation, "disposition">) =>
+  !isEscalationParked(e) && !isEscalationTriaging(e);
+
 /**
  * Everything on the supervisors waiting on the operator right now: pending
  * worker questions, open (needs_decision) escalations and pending approvals.
- * Parked escalations are deliberately deferred, so they never count.
+ * Parked and triaging escalations are not the operator's yet, so they never
+ * count (the hub's openEscalations already excludes both).
  */
 export function supervisorAttentionCount(s: Pick<HubState, "clients" | "states" | "supervisors">): number {
   let n = activeQuestions(s).length;

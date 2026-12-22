@@ -268,7 +268,11 @@ func (s *Service) handle(c *conn, msg *hubpb.ConnectRequest, leases chan<- *hubp
 	case *hubpb.ConnectRequest_Heartbeat:
 		err = s.reg.Touch(c.clientID, c.sessionID)
 	case *hubpb.ConnectRequest_State:
-		err = s.reg.SetState(c.clientID, c.sessionID, body.State)
+		var added []NewQuestion
+		added, err = s.reg.SetStateQuestions(c.clientID, c.sessionID, body.State)
+		if len(added) > 0 {
+			go s.pushQuestions(added)
+		}
 	case *hubpb.ConnectRequest_Reply:
 		c.deliverReply(body.Reply)
 	case *hubpb.ConnectRequest_TerminalData:

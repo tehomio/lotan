@@ -67,7 +67,9 @@ type PromptLauncher interface {
 
 // PromptConfig wires the interactive prompt panes into the Runner.
 type PromptConfig struct {
-	// Launcher opens the panes; nil disables the feature entirely.
+	// Launcher opens the panes. Nil (a headless host) opens none: approvals
+	// get no prompt, and a question the triage hands to the operator becomes
+	// a needs_decision escalation instead of a pane.
 	Launcher PromptLauncher
 	// Questions lists the pending questions; nil means approvals only.
 	Questions PendingQuestionSource
@@ -84,9 +86,11 @@ type PromptConfig struct {
 	// Cwd is the working directory of the panes.
 	Cwd string
 	// TriageTimeout bounds the supervisor LLM's first-line triage of a new
-	// question before its pane opens (question_triage.go); 0 means
-	// DefaultQuestionTriageTimeout, and a negative value turns triage off so
-	// every question opens its pane at once.
+	// question, from the delivery of its triage wake, before its pane opens
+	// (question_triage.go); 0 takes [supervisor.runtime]
+	// question_triage_timeout_seconds (DefaultQuestionTriageTimeout when that
+	// is 0), and a negative value turns triage off so every question opens
+	// its pane at once.
 	TriageTimeout time.Duration
 }
 
@@ -115,6 +119,18 @@ type PromptPaneRecord struct {
 	// EscalationReason is the optional reason passed to
 	// `supervisor question escalate --reason`, shown in the operator prompt pane.
 	EscalationReason string `json:"escalation_reason,omitempty"`
+	// TriageDeliveredAt is when the triage wake reached the LLM; zero while
+	// queued. TriageDeadlineAt is when the triage fails open: the queue
+	// backstop until delivery, then the delivery-anchored SLA; zero on a
+	// record written before it existed. TriageExtended records the one
+	// ExtendTriage.
+	TriageDeliveredAt time.Time `json:"triage_delivered_at,omitempty"`
+	TriageDeadlineAt  time.Time `json:"triage_deadline_at,omitempty"`
+	TriageExtended    bool      `json:"triage_extended,omitempty"`
+	// EscalationID is the needs_decision escalation a headless runner (no
+	// launcher) opened for the question in place of a pane; it is resolved
+	// with the question.
+	EscalationID string `json:"escalation_id,omitempty"`
 }
 
 // QuestionPromptKey is the prompt key of a question.
@@ -135,10 +151,17 @@ type promptItem struct {
 	a    *ApprovalRecord
 }
 
-// reconcilePrompts runs one bounded prompt-pane pass; it is a no-op without a
-// launcher.
+// promptsActive reports whether the prompt reconciler has work: it has a
+// launcher, or it triages questions headless.
+func (r *Runner) promptsActive() bool {
+	pc := r.cfg.Prompts
+	return pc.Launcher != nil || (pc.Questions != nil && pc.triageTimeout() > 0)
+}
+
+// reconcilePrompts runs one bounded prompt-pane pass; it is a no-op while
+// promptsActive is false.
 func (r *Runner) reconcilePrompts(ctx context.Context) {
-	if r.cfg.Prompts.Launcher == nil {
+	if !r.promptsActive() {
 		return
 	}
 	r.pass(ctx, r.promptPass)
@@ -155,8 +178,12 @@ func (r *Runner) promptPass(ctx context.Context) {
 		r.cfg.Logf("prompt panes: runtime state load failed: %v", err)
 		return
 	}
+	headless := pc.Launcher == nil
 	desired := map[string]promptItem{}
 	for i := range st.PendingApprovals {
+		if headless {
+			break // an approval is the Hub card's; there is no pane to open
+		}
 		a := st.PendingApprovals[i]
 		desired[ApprovalPromptKey(a.ID)] = promptItem{kind: promptKindApproval, name: "lotan approval " + a.ID, a: &a}
 	}
@@ -178,20 +205,26 @@ func (r *Runner) promptPass(ctx context.Context) {
 		}
 	}
 	resolvable := func(key string) bool {
-		return strings.HasPrefix(key, promptKindApproval+":") || questionsKnown
+		if strings.HasPrefix(key, promptKindApproval+":") {
+			return !headless
+		}
+		return questionsKnown
 	}
 	tracked := map[string]PromptPaneRecord{}
 	for k, rec := range st.PromptPanes {
 		tracked[k] = rec
 	}
 
-	listed, err := pc.Launcher.List(ctx)
-	switch {
-	case errors.Is(err, ErrPromptListUnsupported):
-		listed = nil
-	case err != nil:
-		r.cfg.Logf("prompt panes: list failed: %s", scrubbedHarnessError(err.Error()))
-		listed = nil
+	var listed map[string]string
+	if !headless {
+		listed, err = pc.Launcher.List(ctx)
+		switch {
+		case errors.Is(err, ErrPromptListUnsupported):
+			listed = nil
+		case err != nil:
+			r.cfg.Logf("prompt panes: list failed: %s", scrubbedHarnessError(err.Error()))
+			listed = nil
+		}
 	}
 	for _, key := range sortedKeys(listed) {
 		pane := listed[key]
@@ -224,7 +257,7 @@ func (r *Runner) promptPass(ctx context.Context) {
 		if _, pending := desired[key]; pending || !resolvable(key) {
 			continue
 		}
-		if rec.PaneID != "" {
+		if rec.PaneID != "" && !headless {
 			if err := pc.Launcher.Close(ctx, rec.PaneID); err != nil {
 				r.cfg.Logf("prompt panes: %s: close: %s", key, scrubbedHarnessError(err.Error()))
 				continue
@@ -245,7 +278,7 @@ func (r *Runner) promptPass(ctx context.Context) {
 					continue
 				}
 			}
-			r.launchPrompt(ctx, tracked, key, item, rec)
+			r.handToOperator(ctx, tracked, key, item, rec, "question triage unavailable")
 			continue
 		}
 		if inTriage(rec) {
@@ -255,8 +288,13 @@ func (r *Runner) promptPass(ctx context.Context) {
 				continue
 			}
 			r.endTriage(key)
-			r.cfg.Logf("prompt panes: %s: %s; opening the operator prompt pane", key, reason)
-			r.launchPrompt(ctx, tracked, key, item, rec)
+			r.handToOperator(ctx, tracked, key, item, rec, reason)
+			continue
+		}
+		if headless {
+			if rec.EscalationID == "" && item.q != nil {
+				r.handToOperator(ctx, tracked, key, item, rec, "question awaits the operator")
+			}
 			continue
 		}
 		if rec.GaveUp {
@@ -281,6 +319,9 @@ func (r *Runner) promptPass(ctx context.Context) {
 		r.launchPrompt(ctx, tracked, key, item, rec)
 	}
 
+	if headless {
+		return // no pane ever wrote a prompt file
+	}
 	keep := make(map[string]bool, len(tracked))
 	for key := range tracked {
 		keep[promptFileName(key)] = true
@@ -288,6 +329,38 @@ func (r *Runner) promptPass(ctx context.Context) {
 	if err := sweepPromptFiles(r.cfg.Store.home, keep); err != nil {
 		r.cfg.Logf("prompt panes: sweep: %s", scrubbedHarnessError(err.Error()))
 	}
+}
+
+// handToOperator gives item to the operator for reason: it opens the prompt
+// pane, or on a headless host records a needs_decision escalation for the
+// question.
+func (r *Runner) handToOperator(ctx context.Context, tracked map[string]PromptPaneRecord, key string, item promptItem, rec PromptPaneRecord, reason string) {
+	if r.cfg.Prompts.Launcher != nil {
+		if item.q != nil {
+			r.cfg.Logf("prompt panes: %s: %s; opening the operator prompt pane", key, reason)
+		}
+		r.launchPrompt(ctx, tracked, key, item, rec)
+		return
+	}
+	if item.q == nil {
+		return
+	}
+	if rec.Escalated && rec.EscalationReason != "" {
+		reason = "escalated by the supervisor: " + rec.EscalationReason
+	}
+	now := r.clock.Now().UTC()
+	var id string
+	_, err := r.cfg.Store.Update(func(s *RuntimeState) {
+		id = upsertQuestionEscalation(s, *item.q, reason, now)
+		rec.EscalationID = id
+		rec = mergePromptRecord(s, rec)
+	})
+	if err != nil {
+		r.cfg.Logf("prompt panes: %s: record operator escalation: %v", key, err)
+		return
+	}
+	tracked[key] = rec
+	r.cfg.Logf("prompt panes: %s: %s; escalation %s opened for the operator", key, reason, id)
 }
 
 // launchPrompt writes the prompt file and launches the pane for item, then
@@ -336,20 +409,7 @@ func (r *Runner) promptEnviron() []string {
 // savePromptRecord persists rec and, only once it is stored, tracks it; a
 // failed write is logged and returned.
 func (r *Runner) savePromptRecord(tracked map[string]PromptPaneRecord, rec PromptPaneRecord) error {
-	_, err := r.cfg.Store.Update(func(s *RuntimeState) {
-		if s.PromptPanes == nil {
-			s.PromptPanes = map[string]PromptPaneRecord{}
-		}
-		// An escalation written by the CLI since this pass loaded the state
-		// must survive the runner's write.
-		if old, ok := s.PromptPanes[rec.Key]; ok && old.Escalated {
-			rec.Escalated = true
-			if rec.EscalationReason == "" {
-				rec.EscalationReason = old.EscalationReason
-			}
-		}
-		s.PromptPanes[rec.Key] = rec
-	})
+	_, err := r.cfg.Store.Update(func(s *RuntimeState) { rec = mergePromptRecord(s, rec) })
 	if err != nil {
 		r.cfg.Logf("prompt panes: %s: save record: %v", rec.Key, err)
 		return err
@@ -358,13 +418,57 @@ func (r *Runner) savePromptRecord(tracked map[string]PromptPaneRecord, rec Promp
 	return nil
 }
 
+// mergePromptRecord stores rec in s and returns what it stored. What the CLI
+// or the delivery stamp wrote since the pass loaded the state (an escalation,
+// a triage extension, the delivery anchor) survives the runner's write.
+func mergePromptRecord(s *RuntimeState, rec PromptPaneRecord) PromptPaneRecord {
+	if s.PromptPanes == nil {
+		s.PromptPanes = map[string]PromptPaneRecord{}
+	}
+	if old, ok := s.PromptPanes[rec.Key]; ok {
+		if old.Escalated {
+			rec.Escalated = true
+			if rec.EscalationReason == "" {
+				rec.EscalationReason = old.EscalationReason
+			}
+		}
+		if rec.TriageStartedAt.Equal(old.TriageStartedAt) {
+			rec.TriageDeliveredAt, rec.TriageDeadlineAt = old.TriageDeliveredAt, old.TriageDeadlineAt
+			rec.TriageExtended = old.TriageExtended
+		}
+		if rec.EscalationID == "" {
+			rec.EscalationID = old.EscalationID
+		}
+	}
+	s.PromptPanes[rec.Key] = rec
+	return rec
+}
+
 // dropPromptRecord forgets the resolved item's pane and removes its prompt
 // file.
 func (r *Runner) dropPromptRecord(tracked map[string]PromptPaneRecord, key string) {
 	delete(tracked, key)
 	delete(r.promptLaunchErrLogged, key)
 	r.endTriage(key)
-	r.update(func(s *RuntimeState) { delete(s.PromptPanes, key) })
+	var closed string
+	r.update(func(s *RuntimeState) {
+		if id := s.PromptPanes[key].EscalationID; id != "" {
+			s.Escalations = slices.DeleteFunc(s.Escalations, func(x EscalationRecord) bool {
+				if x.ID == id {
+					closed = id
+					return true
+				}
+				return false
+			})
+		}
+		delete(s.PromptPanes, key)
+	})
+	if closed != "" {
+		r.cfg.Logf("prompt panes: %s: answered; escalation %s resolved", key, closed)
+	}
+	if r.cfg.Prompts.Launcher == nil {
+		return // no prompt file was ever written
+	}
 	if err := removePromptFile(r.cfg.Store.home, key); err != nil {
 		r.cfg.Logf("prompt panes: %s: remove prompt file: %s", key, scrubbedHarnessError(err.Error()))
 	}

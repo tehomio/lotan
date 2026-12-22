@@ -27,6 +27,8 @@ emit() {
 }
 case "$cmdline" in
   *" create "*) echo '{"id":"lotan-new1"}' ;;
+  *" list "*)
+    if [ -n "$data" ] && [ -f "$data/bd-list.txt" ]; then emit bd-list.txt; else echo ""; fi ;;
   *" show "*) emit bd-show.txt ;;
   *) echo "ok" ;;
 esac

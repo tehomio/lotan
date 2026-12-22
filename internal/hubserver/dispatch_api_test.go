@@ -3,16 +3,20 @@ package hubserver
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/model"
 )
 
 func send(t *testing.T, method, url, body string) (int, string) {
@@ -87,7 +91,7 @@ func TestSharedDrainsAndLeasesAreManagedThroughTheAdminAPI(t *testing.T) {
 
 	// A drain is admitted once, announced on the event stream and listed.
 	if code, body := send(t, http.MethodPost, repoURL+"/drains", `{"beadId":"b1","note":"go"}`); code != http.StatusCreated ||
-		field(t, body, "kind") != "bead" || field(t, body, "setBy") != "hub-admin" {
+		field(t, body, "kind") != "bead" || field(t, body, "setBy") != "admin" {
 		t.Fatalf("POST drain = %d %s, want 201 bead drain", code, body)
 	}
 	awaitEvent(t, events, "drains", "org/repo")
@@ -161,11 +165,127 @@ func TestSharedDrainsAndLeasesAreManagedThroughTheAdminAPI(t *testing.T) {
 	}
 }
 
+func TestHubDrainListCarriesPostMergeWedgedAndCloseout(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/repo", RepoName: "org/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := beads.NewFake()
+	tracker.Records["E"] = beads.Bead("E", "two-phase epic", beads.WithField("issue_type", "epic"))
+	tracker.ChildrenByParent["E"] = []beads.Record{
+		beads.Bead("pre", "pre-merge", beads.WithStatus("blocked"), beads.WithLabels([]string{"needs-human"})),
+		beads.Bead("pm", "post-merge", beads.WithLabels([]string{"post-merge"})),
+	}
+	tracker.Statuses["pre"] = "blocked"
+	var down atomic.Bool
+	trackers := func(hubstore.Repo) (beads.Client, error) {
+		if down.Load() {
+			return nil, beads.ErrUnreachable
+		}
+		return tracker, nil
+	}
+	_, base := startServer(t, Options{AllowUnauthenticated: true, Store: st, Trackers: trackers})
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: "org/repo", BeadID: "E", Kind: "epic", SetBy: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	listURL := base + "/api/v1/repos/" + url.PathEscape("org/repo") + "/drains"
+
+	// Before the epic lands, the held pre-merge bead and the withheld
+	// post-merge bead leave nothing workable: the drain is wedged.
+	code, body := fetch(t, listURL)
+	if code != http.StatusOK {
+		t.Fatalf("GET drains = %d %s, want 200", code, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "postMerge", 0); got != "pm" {
+		t.Errorf("progress.postMerge[0] = %v, want pm: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "wedged"); got != true {
+		t.Errorf("progress.wedged = %v, want true: %s", got, body)
+	}
+	if got, _ := field(t, body, "drains", 0, "progress", "wedgedReason").(string); !strings.Contains(got, "post-merge: pm") {
+		t.Errorf("progress.wedgedReason = %q, want it to name post-merge: pm", got)
+	}
+
+	// Once the epic lands the drain stays active in its post-merge closeout,
+	// the post-merge bead is released to work and the drain is no longer wedged.
+	closeout := &model.EpicCloseout{Epic: "E", Stage: model.CloseoutPostMerge, PRNumber: 7, PRURL: "https://gh/pr/7"}
+	if err := st.SetDrainCloseout(ctx, "org/repo", "E", closeout, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, body = fetch(t, listURL)
+	if got := field(t, body, "drains", 0, "closeout", "stage"); got != "post-merge" {
+		t.Errorf("closeout.stage = %v, want post-merge: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "postMerge", 0); got != "pm" {
+		t.Errorf("progress.postMerge[0] = %v during post-merge closeout, want pm: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "wedged"); got != false {
+		t.Errorf("progress.wedged = %v during post-merge closeout, want false: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "done"); got == true {
+		t.Errorf("progress.done = true during post-merge closeout: %s", body)
+	}
+
+	// Unreachable tracker: no progress, but the stored closeout still shows.
+	down.Store(true)
+	code, body = fetch(t, listURL)
+	if code != http.StatusOK {
+		t.Fatalf("GET drains with the tracker down = %d %s, want 200", code, body)
+	}
+	if got := field(t, body, "drains", 0, "progress"); got != nil {
+		t.Errorf("progress = %v with the tracker down, want null: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "closeout", "stage"); got != "post-merge" {
+		t.Errorf("closeout.stage = %v with the tracker down, want post-merge: %s", got, body)
+	}
+}
+
 func TestAdminAPIOfAHubWithoutAStoreIsUnavailable(t *testing.T) {
 	_, base := startServer(t, Options{AllowUnauthenticated: true})
 	for _, p := range []string{"/api/v1/repos", "/api/v1/leases", "/api/v1/repos/x/drains"} {
 		if code, body := fetch(t, base+p); code != http.StatusServiceUnavailable {
 			t.Fatalf("GET %s without a store = %d %s, want 503", p, code, body)
 		}
+	}
+}
+
+func TestHubDrainAddRefusesGuardedBeadsAndAuditsEveryOutcome(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/repo", RepoName: "org/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := beads.NewFake()
+	tracker.Records = map[string]beads.Record{
+		"b-human":  {ID: "b-human", Title: "Decide", Labels: []string{"needs-human"}},
+		"b-secret": {ID: "b-secret", Title: "Rotate", Labels: []string{"area:secrets"}},
+		"b-ok":     {ID: "b-ok", Title: "Fix", Labels: []string{"bug"}},
+	}
+	trackers := func(hubstore.Repo) (beads.Client, error) { return tracker, nil }
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Trackers: trackers,
+		Guardrails: config.Guardrails{NeverUnattended: []string{"secrets"}}})
+	sup := mint(t, st, "sup", RoleSupervisor, "org/repo")
+	drainsURL := base + "/api/v1/repos/" + url.PathEscape("org/repo") + "/drains"
+
+	for _, id := range []string{"b-human", "b-secret"} {
+		if code, body := apiJSON(t, http.MethodPost, drainsURL, sup, `{"beadId":"`+id+`"}`); code != http.StatusConflict || body["error"] != "guardrail-blocked" {
+			t.Fatalf("drain %s = %d %v, want 409 guardrail-blocked", id, code, body)
+		}
+	}
+	if code, body := apiJSON(t, http.MethodPost, drainsURL, sup, `{"beadId":"b-ok","note":"token=abcdef123456"}`); code != http.StatusCreated ||
+		body["setBy"] != "sup" || strings.Contains(fmt.Sprint(body["note"]), "abcdef123456") {
+		t.Fatalf("drain b-ok = %d %v, want 201 set by sup with a scrubbed note", code, body)
+	}
+	rows, err := st.ListAudit(ctx, hubstore.AuditFilter{Action: "drain.add"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcomes := map[string]string{}
+	for _, e := range rows {
+		outcomes[e.Target] = e.Outcome
+	}
+	if outcomes["b-human"] != hubstore.AuditDenied || outcomes["b-secret"] != hubstore.AuditDenied || outcomes["b-ok"] != hubstore.AuditOK {
+		t.Fatalf("drain.add audit = %v, want b-human and b-secret denied, b-ok ok", outcomes)
 	}
 }
