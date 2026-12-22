@@ -1099,7 +1099,7 @@ The CLI SHALL provide a read-only `lotan supervisor unblock [--json]` subcommand
 - **THEN** the command creates no git tag, makes no install changes, and exits non-zero reporting `release-hold-active`
 
 ### Requirement: `lotan-server token` administration subcommands and serve flags
-`lotan-server` SHALL provide `lotan-server token mint --name <name> --repos <csv> [--role worker]`, `lotan-server token list`, and `lotan-server token revoke <name-or-id>` operating against the configured hub store (`--db-driver`, `--db-dsn`), printing a newly minted raw token once to stdout and never printing raw secrets on `list`. `lotan-server serve` SHALL accept `--db-driver`, `--db-dsn`, `--lease-ttl`, `--dispatch-interval`, `--strict-worker-auth`, `--auth-config`, `--repos-config`, and `--workspace-dir` (with matching `LOTAN_SERVER_*` environment defaults).
+`lotan-server` SHALL provide `lotan-server token mint --name <name> --repos <csv> [--role worker]`, `lotan-server token list`, and `lotan-server token revoke <name-or-id>` operating against the configured hub store (`--db-driver`, `--db-dsn`), printing a newly minted raw token once to stdout and never printing raw secrets on `list`. `lotan-server serve` SHALL accept `--db-driver`, `--db-dsn`, `--lease-ttl`, `--lease-ack-timeout`, `--dispatch-interval`, `--strict-worker-auth`, `--auth-config`, `--repos-config`, and `--workspace-dir` (with matching `LOTAN_SERVER_*` environment defaults).
 
 #### Scenario: `lotan-server token mint` stores only a hash and prints the secret once
 - **WHEN** an operator runs `lotan-server token mint --name ci-mac --repos org/app` followed by `lotan-server token list`

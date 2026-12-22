@@ -503,3 +503,60 @@ func TestPostMergeWithheldUntilCloseoutPostMergeThenTargetsDefaultBranch(t *test
 		})
 	}
 }
+
+// TestRefusalNeverRaisesAWorkersSlotsPastItsAdvertisedCapacity: a refused
+// lease hands its slot back only up to the free slots the worker last
+// advertised, so refusals cannot inflate the slots the hub pushes leases into.
+func TestRefusalNeverRaisesAWorkersSlotsPastItsAdvertisedCapacity(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b1", "one"), beads.Bead("b2", "two"), beads.Bead("b3", "three"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"}, hubstore.Drain{BeadID: "b2"}, hubstore.Drain{BeadID: "b3"})
+	sess := h.connect("w", 1, linux())
+	h.tick()
+	first := h.leases("w")
+	if len(first) != 1 {
+		t.Fatalf("first dispatch = %v, want one lease", first)
+	}
+	// The worker re-advertises one slot, then refuses the first lease.
+	h.d.Capacity(h.ctx, "w", sess, &hubpb.WorkerCapacity{FreeSlots: 1})
+	h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: first[0].GetLeaseId(), FencingToken: 1, Reason: "max_spawns_per_tick reached on this tick"})
+
+	h.tick()
+
+	if got := h.leases("w"); len(got) != 1 {
+		t.Fatalf("after the refusal the worker got %v, want one lease (its advertised capacity)", got)
+	}
+}
+
+// TestAckTimeoutHandsTheLeasesSlotBack: a lease taken back for an ack
+// timeout returns its slot to the worker (which may advertise the same
+// capacity as before and so never re-advertise it), and its bead is offered
+// to other workers first.
+func TestAckTimeoutHandsTheLeasesSlotBack(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b1", "one"), beads.Bead("b2", "two"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"}, hubstore.Drain{BeadID: "b2"})
+	h.connect("w", 1, linux())
+	h.tick()
+	if got := h.leases("w"); len(got) != 1 {
+		t.Fatalf("first dispatch = %v, want one lease", got)
+	}
+
+	h.advance(16 * time.Second)
+	h.tick()
+
+	var aborted int
+	var leased []string
+	for _, m := range h.take("w") {
+		if m.GetAbortLease() != nil {
+			aborted++
+		}
+		if l := m.GetDispatchLease(); l != nil {
+			leased = append(leased, l.GetBeadId())
+		}
+	}
+	// The timed-out bead itself waits out the refusal cooldown on this worker.
+	if aborted != 1 || len(leased) != 1 || leased[0] != "b2" {
+		t.Fatalf("after the ack timeout the worker got %d aborts and leases of %v, want 1 abort and b2", aborted, leased)
+	}
+}
