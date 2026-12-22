@@ -676,6 +676,7 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/beads":                      {Auth: AuthAdmin, Coverage: unitSupActions},
 		"PATCH /api/v1/repos/{repoId}/beads/{beadId}":            {Auth: AuthAdmin, Coverage: unitSupActions},
 		"POST /api/v1/repos/{repoId}/beads/{beadId}/close":       {Auth: AuthAdmin, Coverage: unitSupActions},
+		"POST /api/v1/repos/{repoId}/beads/{beadId}/unblock":     {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/repos/{repoId}/prs":                         {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/prs/{number}/merge":         {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/prs/{number}/closeout":      {Auth: AuthAdmin, Coverage: "it:IT-HUB-07"},

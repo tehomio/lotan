@@ -24,6 +24,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -55,6 +56,7 @@ const (
 	actionBeadCreateDrain  = "bead.create_drain"
 	actionBeadUpdate       = "bead.update"
 	actionBeadClose        = "bead.close"
+	actionBeadUnblock      = "bead.unblock"
 	actionPRMerge          = "pr.merge"
 	actionPRCloseout       = "pr.closeout"
 	actionPRUpdateBranch   = "pr.update_branch"
@@ -83,6 +85,9 @@ type BeadWriter interface {
 	Note(beadID, text string) error
 	Block(beadID, reason string) error
 	Release(beadID, reason string) error
+	// Reopen returns a bead to open from open, in_progress or blocked with
+	// reason noted; a closed bead is left untouched and is an error.
+	Reopen(beadID, reason string) error
 	Close(beadID, reason string) error
 }
 
@@ -773,6 +778,251 @@ func (s *Server) handleBeadClose(w http.ResponseWriter, r *http.Request) {
 		rec = beads.Record{ID: id, Status: "closed"}
 	}
 	s.succeed(w, r, ev, http.StatusOK, newBeadView(rec))
+}
+
+// Held labels a parked bead carries until bead unblock clears them.
+const (
+	labelNeedsHuman             = "needs-human"
+	labelClaimReplicationHalted = "claim-replication-halted"
+)
+
+var heldLabels = []string{labelNeedsHuman, labelClaimReplicationHalted}
+
+type beadUnblockRequest struct {
+	Reason string `json:"reason"`
+	// ApprovalID names the approved card a gated (deploy or
+	// never_unattended) bead needs; it must target the bead in this repo.
+	ApprovalID string `json:"approvalId"`
+}
+
+type beadUnblockResponse struct {
+	beadView
+	RemovedLabels       []string `json:"removedLabels"`
+	AbortedLease        string   `json:"abortedLease,omitempty"`
+	PreviousStatus      string   `json:"previousStatus"`
+	EscalationsResolved int      `json:"escalationsResolved"`
+}
+
+// unblockGate names why rec needs an approved decision before an unblock:
+// the deploy label, or a label carrying one of the repo's never_unattended
+// tokens. "" means ungated.
+func (s *Server) unblockGate(repo hubstore.Repo, rec beads.Record) string {
+	if selection.IsDeployBead(selection.ParseBead(rec)) {
+		return "deploy"
+	}
+	if s.opts.NeverUnattended == nil {
+		return ""
+	}
+	for _, tok := range s.opts.NeverUnattended(repo) {
+		tok = strings.ToLower(strings.TrimSpace(tok))
+		if tok == "" {
+			continue
+		}
+		for _, l := range rec.Labels {
+			if _, ok := selection.LabelTokens(l)[tok]; ok {
+				return "never_unattended:" + tok
+			}
+		}
+	}
+	return ""
+}
+
+// unblockApproval checks a gated bead's approved decision: an approved
+// approval of repo whose TargetRef is the bead (approvalID, when set, must be
+// that card). It returns the 409 code and message of a refusal, or "" with
+// the approval id that admits the unblock.
+func unblockApproval(ctx context.Context, st hubstore.Store, repo hubstore.Repo, beadID, approvalID string) (id, code, msg string, err error) {
+	if approvalID != "" {
+		a, gerr := st.GetApproval(ctx, approvalID)
+		switch {
+		case errors.Is(gerr, hubstore.ErrApprovalNotFound):
+			return "", "approval-mismatch", "no such approval: " + approvalID, nil
+		case gerr != nil:
+			return "", "", "", gerr
+		case a.HubRepoID != repo.HubRepoID || a.TargetRef != beadID:
+			return "", "approval-mismatch", fmt.Sprintf("approval %s targets %s in %s, not %s in %s", a.ApprovalID, a.TargetRef, a.HubRepoID, beadID, repo.HubRepoID), nil
+		case a.Status != hubstore.ApprovalApproved:
+			return "", "approval-required", fmt.Sprintf("approval %s for %s is %s, not approved", a.ApprovalID, beadID, a.Status), nil
+		}
+		return a.ApprovalID, "", "", nil
+	}
+	list, lerr := st.ListApprovals(ctx, hubstore.ApprovalFilter{HubRepoID: repo.HubRepoID, Status: hubstore.ApprovalApproved})
+	if lerr != nil {
+		return "", "", "", lerr
+	}
+	for _, a := range list {
+		if a.TargetRef == beadID {
+			return a.ApprovalID, "", "", nil
+		}
+	}
+	return "", "approval-required", fmt.Sprintf("%s is gated and has no approved approval targeting it in %s", beadID, repo.HubRepoID), nil
+}
+
+// handleBeadUnblock serves POST /api/v1/repos/{repoId}/beads/{beadId}/unblock:
+// the governed unpark of a bead that is blocked or carries needs-human /
+// claim-replication-halted. It is refused 409 for a closed or unparked bead,
+// one with open blocks dependencies, or a gated (deploy / never_unattended)
+// bead without an approved decision targeting it. Otherwise it removes the
+// held labels, reopens the bead with the reason noted (while any old lease
+// still excludes it), aborts that live lease, wakes the dispatcher and
+// resolves the open supervisor escalations about the bead.
+func (s *Server) handleBeadUnblock(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, actionBeadUnblock)
+	if !ok {
+		return
+	}
+	var body beadUnblockRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	body.Reason, body.ApprovalID = strings.TrimSpace(body.Reason), strings.TrimSpace(body.ApprovalID)
+	switch {
+	case body.Reason == "":
+		writeError(w, http.StatusBadRequest, "bad-request", "reason is required")
+		return
+	case len(body.Reason) > maxCloseReasonByte:
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxCloseReasonByte))
+		return
+	}
+	bw := s.beadWriterOr503(w, repo)
+	if bw == nil {
+		return
+	}
+	id := r.PathValue("beadId")
+	detail := map[string]any{}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionBeadUnblock, Target: id, Reason: body.Reason, Detail: detail}
+	rec, err := bw.Show(id)
+	if err != nil {
+		status, code := trackerStatus(err)
+		s.fail(w, r, ev, status, code, fmt.Sprintf("read %s: %v", id, err))
+		return
+	}
+	detail["previousStatus"] = rec.Status
+	var held []string
+	for _, l := range heldLabels {
+		if slices.Contains(rec.Labels, l) {
+			held = append(held, l)
+		}
+	}
+	switch {
+	case strings.EqualFold(rec.Status, beads.StatusClosed):
+		s.deny(w, r, ev, http.StatusConflict, "bead-closed", id+" is closed")
+		return
+	case !strings.EqualFold(rec.Status, beads.StatusBlocked) && len(held) == 0:
+		s.deny(w, r, ev, http.StatusConflict, "not-parked",
+			fmt.Sprintf("%s is %s without %s; nothing to unblock", id, rec.Status, strings.Join(heldLabels, " or ")))
+		return
+	}
+	if blockers := beads.BlockersOf(rec); len(blockers) > 0 {
+		detail["openBlockers"] = blockers
+		s.deny(w, r, ev, http.StatusConflict, "open-blockers",
+			fmt.Sprintf("%s still has open blocking dependencies: %s", id, strings.Join(blockers, ", ")))
+		return
+	}
+	if gate := s.unblockGate(repo, rec); gate != "" {
+		detail["gate"] = gate
+		approval, code, msg, err := unblockApproval(r.Context(), st, repo, id, body.ApprovalID)
+		switch {
+		case err != nil:
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+			return
+		case code != "":
+			s.deny(w, r, ev, http.StatusConflict, code, msg)
+			return
+		}
+		detail["approvalId"] = approval
+	}
+	lease, err := st.ActiveLease(r.Context(), repo.HubRepoID, id)
+	switch {
+	case errors.Is(err, hubstore.ErrLeaseNotFound):
+		lease = hubstore.Lease{}
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	case s.opts.Dispatcher == nil:
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable",
+			fmt.Sprintf("%s holds live lease %s and this hub does not dispatch leases", id, lease.LeaseID))
+		return
+	}
+
+	// Labels first, then the reopen while any old lease still excludes the
+	// bead from dispatch, then the abort that frees it.
+	applied := []string{}
+	removed := []string{}
+	failStep := func(step string, err error) {
+		detail["applied"], detail["failed"] = applied, step
+		status, code := trackerStatus(err)
+		s.fail(w, r, ev, status, code, fmt.Sprintf("%s %s: %v", id, step, err))
+	}
+	for _, l := range held {
+		if err := bw.RemoveLabel(id, l); err != nil {
+			failStep("-label "+l, err)
+			return
+		}
+		applied = append(applied, "-label "+l)
+		removed = append(removed, l)
+	}
+	if err := bw.Reopen(id, body.Reason); err != nil {
+		failStep("reopen", err)
+		return
+	}
+	applied = append(applied, "reopen")
+	aborted := ""
+	if lease.LeaseID != "" {
+		err := s.opts.Dispatcher.AbortLease(r.Context(), lease.LeaseID, "bead unblock: "+body.Reason)
+		switch {
+		case err == nil:
+			aborted = lease.LeaseID
+			applied = append(applied, "abort lease "+lease.LeaseID)
+		case errors.Is(err, hubdispatch.ErrLeaseNotLive), errors.Is(err, hubstore.ErrLeaseNotFound):
+		default:
+			failStep("abort lease "+lease.LeaseID, err)
+			return
+		}
+	}
+	if aborted == "" {
+		s.wakeDispatch()
+	}
+	resolved := s.resolveBeadEscalations(r.Context(), repo, id)
+	detail["applied"], detail["removedLabels"], detail["abortedLease"], detail["escalationsResolved"] = applied, removed, aborted, resolved
+	after, err := bw.Show(id)
+	if err != nil {
+		after = beads.Record{ID: id, Status: beads.StatusOpen, Labels: slices.DeleteFunc(slices.Clone(rec.Labels), func(l string) bool { return slices.Contains(removed, l) })}
+	}
+	s.succeed(w, r, ev, http.StatusOK, beadUnblockResponse{
+		beadView: newBeadView(after), RemovedLabels: removed, AbortedLease: aborted,
+		PreviousStatus: rec.Status, EscalationsResolved: resolved,
+	})
+}
+
+// resolveBeadEscalations best-effort resolves every open supervisor
+// escalation about beadID whose repository is empty or names repo (by id or
+// name), each relay bounded by RelayTimeout. It returns how many resolved.
+func (s *Server) resolveBeadEscalations(ctx context.Context, repo hubstore.Repo, beadID string) int {
+	n := 0
+	for _, sup := range s.OpenEscalations() {
+		for _, e := range sup.Escalations {
+			if e.GetBeadId() != beadID || !escalationNamesRepo(e.GetRepo(), repo) {
+				continue
+			}
+			cctx, cancel := context.WithTimeout(ctx, s.opts.RelayTimeout)
+			_, err := s.SupervisorCall(cctx, sup.SupervisorID, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Escalation{
+				Escalation: &hubpb.SupervisorEscalationResolve{EscalationId: e.GetId()},
+			}})
+			cancel()
+			if err != nil {
+				s.log.Debug("bead unblock: escalation not resolved", "supervisor", sup.SupervisorID, "escalation", e.GetId(), "err", err)
+				continue
+			}
+			n++
+		}
+	}
+	return n
+}
+
+func escalationNamesRepo(ref string, repo hubstore.Repo) bool {
+	ref = strings.TrimSpace(ref)
+	return ref == "" || ref == repo.HubRepoID || (repo.RepoName != "" && strings.EqualFold(ref, repo.RepoName))
 }
 
 // ---- pull requests ----

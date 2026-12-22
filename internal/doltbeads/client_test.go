@@ -407,6 +407,49 @@ func TestReleaseOnlyMovesWorkableBeads(t *testing.T) {
 	})
 }
 
+func TestReopenMovesParkedBeadsBackToOpen(t *testing.T) {
+	t.Run("a blocked bead goes back to open with the note", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'open'", affected(1))
+		f.respond("UPDATE issues SET notes", affected(1))
+		if err := c.Reopen("b-1", "prerequisite landed"); err != nil {
+			t.Fatal(err)
+		}
+		reopen := f.sent("UPDATE issues SET status = 'open'")
+		if len(reopen) != 1 || !strings.Contains(reopen[0].sql, "assignee = ''") || !strings.Contains(reopen[0].sql, "'blocked'") {
+			t.Errorf("reopen statement = %+v", reopen)
+		}
+		note := f.sent("UPDATE issues SET notes")
+		if len(note) != 1 || note[0].args[0] != "prerequisite landed" {
+			t.Errorf("note = %+v", note)
+		}
+		if len(f.sent("DOLT_COMMIT")) != 1 || ended(f) != "commit" {
+			t.Errorf("events = %v, want one DOLT_COMMIT then commit", f.events())
+		}
+	})
+
+	t.Run("a closed bead is left untouched and reported", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'open'", affected(0))
+		holderIs(f, beads.StatusClosed, "")
+		if err := c.Reopen("b-1", "why"); err == nil || errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("Reopen of a closed bead = %v, want a non-not-found error", err)
+		}
+		if len(f.sent("SET notes")) != 0 || len(f.sent("DOLT_COMMIT")) != 0 || ended(f) != "rollback" {
+			t.Errorf("events = %v, want nothing written", f.events())
+		}
+	})
+
+	t.Run("a missing bead is ErrNotFound", func(t *testing.T) {
+		f, c := newFakeDolt(t)
+		f.respond("UPDATE issues SET status = 'open'", affected(0))
+		noHolder(f)
+		if err := c.Reopen("b-1", "why"); !errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("Reopen = %v, want beads.ErrNotFound", err)
+		}
+	})
+}
+
 func TestBlockCloseNoteWrites(t *testing.T) {
 	t.Run("Block blocks with the reason noted", func(t *testing.T) {
 		f, c := newFakeDolt(t)

@@ -76,6 +76,13 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 			reply: `{"id":"b-7","status":"closed"}`, wantText: "closed b-7",
 		},
 		{
+			name: "bead unblock", wantMethod: "POST", wantURI: "/api/v1/repos/r1/beads/b-7/unblock",
+			args:     []string{"bead", "unblock", "--hub-repo", "r1", "--reason", "#3553 merged", "--approval", "ap-1", "b-7"},
+			wantBody: `{"reason":"#3553 merged","approvalId":"ap-1"}`,
+			reply:    `{"id":"b-7","status":"open","removedLabels":["needs-human"],"abortedLease":"l-1"}`,
+			wantText: "unblocked b-7 (open); removed needs-human; aborted lease l-1",
+		},
+		{
 			name: "pr list", wantMethod: "GET", wantURI: "/api/v1/repos/r1/prs",
 			args:  []string{"pr", "list", "--hub-repo", "r1"},
 			reply: `{"hubRepoId":"r1","mode":"patch-only","releaseHold":false,"prs":[{"number":12,"title":"feat x","headSha":"abc","classification":"capability","mergeAllowed":false,"blockedReason":"patch-only"}]}`, wantText: "#12 feat x [capability] abc held: patch-only",
@@ -238,10 +245,12 @@ func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *te
 	for _, args := range [][]string{
 		{"bead"},
 		{"bead", "frobnicate"},
-		{"bead", "create", "--title", "t"},            // no --hub-repo
-		{"bead", "create", "--hub-repo", "r1"},        // no title
-		{"bead", "update", "--hub-repo", "r1", "b-1"}, // nothing to update
-		{"bead", "close", "--hub-repo", "r1", "b-1"},  // no reason
+		{"bead", "create", "--title", "t"},                                       // no --hub-repo
+		{"bead", "create", "--hub-repo", "r1"},                                   // no title
+		{"bead", "update", "--hub-repo", "r1", "b-1"},                            // nothing to update
+		{"bead", "close", "--hub-repo", "r1", "b-1"},                             // no reason
+		{"bead", "unblock", "--hub-repo", "r1", "b-1"},                           // no reason
+		{"bead", "unblock", "--hub-repo", "r1", "--reason", "go"},                // no bead
 		{"pr", "merge", "--hub-repo", "r1", "--head-sha", "abc", "not-a-number"}, // bad PR number
 		{"pr", "merge", "--hub-repo", "r1", "12"},                                // no head sha
 		{"pr", "list", "--hub-repo", "r1", "--held", "--deps"},                   // mutually exclusive filters
