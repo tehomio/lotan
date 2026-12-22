@@ -225,23 +225,69 @@ func (s *Server) handleSupervisorApproval(w http.ResponseWriter, r *http.Request
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Approval{Approval: &body}})
 }
 
-// maxEscalationIDBytes bounds the escalation id in the resolve route.
+// maxEscalationIDBytes bounds the escalation id in escalation routes.
 const maxEscalationIDBytes = 128
 
-// handleSupervisorEscalationResolve relays the closing of an open escalation;
-// the id comes from the path and the request has no body.
-func (s *Server) handleSupervisorEscalationResolve(w http.ResponseWriter, r *http.Request) {
+func escalationIDParam(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("escalationId")
 	switch {
 	case strings.TrimSpace(id) == "":
 		writeError(w, http.StatusBadRequest, "bad-request", "escalation id is required")
-		return
+		return "", false
 	case len(id) > maxEscalationIDBytes:
 		writeError(w, http.StatusBadRequest, "bad-request", "escalation id over 128 bytes")
+		return "", false
+	}
+	return id, true
+}
+
+// handleSupervisorEscalationResolve relays the closing of an open escalation;
+// the id comes from the path and the request has no body.
+func (s *Server) handleSupervisorEscalationResolve(w http.ResponseWriter, r *http.Request) {
+	id, ok := escalationIDParam(w, r)
+	if !ok {
 		return
 	}
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Escalation{
 		Escalation: &hubpb.SupervisorEscalationResolve{EscalationId: id},
+	}})
+}
+
+// handleSupervisorEscalationPark relays parking an open escalation out of the
+// active queue; the id comes from the path and the JSON body
+// ({reason, resumeCondition}) is optional.
+func (s *Server) handleSupervisorEscalationPark(w http.ResponseWriter, r *http.Request) {
+	id, ok := escalationIDParam(w, r)
+	if !ok {
+		return
+	}
+	var body hubpb.SupervisorEscalationPark
+	if !decodeOptionalBody(w, r, &body) {
+		return
+	}
+	switch {
+	case len(body.GetReason()) > maxSupervisorTextBytes:
+		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "reason over 16 KiB")
+		return
+	case len(body.GetResumeCondition()) > maxSupervisorTextBytes:
+		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "resumeCondition over 16 KiB")
+		return
+	}
+	body.EscalationId = id
+	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationPark{
+		EscalationPark: &body,
+	}})
+}
+
+// handleSupervisorEscalationUnpark relays returning a parked escalation to
+// needs_decision; the id comes from the path and the request has no body.
+func (s *Server) handleSupervisorEscalationUnpark(w http.ResponseWriter, r *http.Request) {
+	id, ok := escalationIDParam(w, r)
+	if !ok {
+		return
+	}
+	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationUnpark{
+		EscalationUnpark: &hubpb.SupervisorEscalationUnpark{EscalationId: id},
 	}})
 }
 
