@@ -353,6 +353,42 @@ headers_from = { Authorization = "HOST_DOCS_AUTH" }
 	}
 }
 
+// A layer's mcp_servers replaces the earlier list outright: a longer earlier
+// list must not leak fields (a secret mapping, a url) into the later layer's
+// entries at the same index, nor make a valid later list refuse.
+func TestSupervisorRuntimeMCPServersLayerReplacesWithoutLeaking(t *testing.T) {
+	repo := newRepo(t)
+	writeUserGlobal(t, `[[supervisor.runtime.mcp_servers]]
+name = "g1"
+type = "http"
+url = "https://mcp.example.com/one"
+headers_from = { Authorization = "HOST_G1_AUTH" }
+[[supervisor.runtime.mcp_servers]]
+name = "g2"
+type = "stdio"
+command = "g2-mcp"
+args = ["--g2"]
+env_from = { G2_TOKEN = "HOST_G2_TOKEN" }
+[[supervisor.runtime.mcp_servers]]
+name = "g3"
+type = "http"
+url = "https://mcp.example.com/three"
+`)
+	write(t, repo, LocalConfigRelPath, `[[supervisor.runtime.mcp_servers]]
+name = "local"
+type = "stdio"
+command = "local-mcp"
+`)
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("local stdio list over a longer http list must load: %v", err)
+	}
+	want := []SupervisorMCPServer{{Name: "local", Type: SupervisorMCPTypeStdio, Command: "local-mcp"}}
+	if got := cfg.Supervisor.Runtime.MCPServers; !reflect.DeepEqual(got, want) {
+		t.Fatalf("mcp_servers = %+v, want %+v", got, want)
+	}
+}
+
 func TestSupervisorRuntimeTriageAndMCPRefusalsNameTheKeyWithoutEchoing(t *testing.T) {
 	const secret = "s3cr3t-sentinel"
 	mcp := func(body string) string { return "[[supervisor.runtime.mcp_servers]]\n" + body }
@@ -374,7 +410,7 @@ func TestSupervisorRuntimeTriageAndMCPRefusalsNameTheKeyWithoutEchoing(t *testin
 		{mcp(stdio + "url = \"https://mcp.example.com\"\n"), "supervisor.runtime.mcp_servers[0].url"},
 		{mcp(stdio + "env_from = { \"1BAD\" = \"HOST\" }\n"), "supervisor.runtime.mcp_servers[0].env_from"},
 		{mcp(stdio + "env_from = { OK = \"bad name\" }\n"), "supervisor.runtime.mcp_servers[0].env_from"},
-		{mcp(stdio + "env = { OK = \"v\" }\nenv_from = { OK = \"HOST\" }\n"), "supervisor.runtime.mcp_servers[0].env"},
+		{mcp(stdio + "env = { OK = \"v\" }\nenv_from = { OK = \"HOST\" }\n"), "must not both set one variable"},
 		{mcp(httpSrv + "command = \"c\"\n"), "supervisor.runtime.mcp_servers[0].command"},
 		{mcp("name = \"h\"\ntype = \"http\"\nurl = \"https://user:" + secret + "@mcp.example.com\"\n"), "supervisor.runtime.mcp_servers[0].url"},
 		{mcp("name = \"h\"\ntype = \"http\"\nurl = \"ftp://mcp.example.com/" + secret + "\"\n"), "supervisor.runtime.mcp_servers[0].url"},

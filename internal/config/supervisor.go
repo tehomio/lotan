@@ -659,6 +659,22 @@ func LoadSupervisorRuntime(home string) (SupervisorRuntime, error) {
 	return section.Runtime, nil
 }
 
+// resetRuntimeLists clears the runtime lists a layer sets, so the layer
+// replaces the earlier list as a whole. The decoder would otherwise reuse the
+// earlier slice and decode into its existing entries, leaking an earlier
+// server's env, env_from, url, headers_from or args into a later layer's
+// entry at the same index.
+func resetRuntimeLists(md toml.MetaData, tp toml.Primitive, rt *SupervisorRuntime) error {
+	var tbl map[string]toml.Primitive
+	if err := md.PrimitiveDecode(tp, &tbl); err != nil {
+		return err
+	}
+	if _, ok := tbl["mcp_servers"]; ok {
+		rt.MCPServers = nil
+	}
+	return nil
+}
+
 // decodeSupervisor decodes one layer's [supervisor] table into dst, merging
 // rather than replacing: scalar keys the layer omits keep their earlier value,
 // sources merge by name, a named source merges field by field, and
@@ -686,6 +702,11 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 		{"runtime", &dst.Runtime},
 	} {
 		if tp, ok := top[t.key]; ok {
+			if t.key == "runtime" {
+				if err := resetRuntimeLists(md, tp, &dst.Runtime); err != nil {
+					return err
+				}
+			}
 			if err := md.PrimitiveDecode(tp, t.dst); err != nil {
 				return err
 			}
