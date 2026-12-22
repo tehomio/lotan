@@ -3,6 +3,7 @@ package bench_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -247,6 +248,135 @@ func TestExecuteRecordsCancelledTrialsMissingAndRunsMore(t *testing.T) {
 	for _, tr := range run.Trials {
 		if tr.Status != evalcore.StatusMissing || tr.Passed {
 			t.Fatalf("trial %+v should be missing", tr)
+		}
+	}
+}
+
+type preflightHarness struct {
+	*fakeHarness
+	version       string
+	preflightErr  error
+	preflightCall int
+	graderTools   []string
+	runErr        error
+}
+
+func (p *preflightHarness) HarnessVersion() string { return p.version }
+
+func (p *preflightHarness) Preflight(_ context.Context, tools []string) error {
+	p.preflightCall++
+	p.graderTools = append([]string(nil), tools...)
+	return p.preflightErr
+}
+
+func (p *preflightHarness) Run(ctx context.Context, spec evalcore.TrialSpec) (evalcore.TrialOutput, error) {
+	if p.runErr != nil {
+		return evalcore.TrialOutput{}, p.runErr
+	}
+	return p.fakeHarness.Run(ctx, spec)
+}
+
+func TestExecutePreflightRefusalStopsBeforeTrials(t *testing.T) {
+	repo, _, d := benchFixture(t)
+	d.Tasks[0].Expect.Outcome.CodeGraders = []bench.CodeGrader{
+		{ID: "g1", Command: []string{"go", "test", "./..."}},
+		{ID: "g2", Command: []string{"go", "vet", "./..."}},
+		{ID: "g3", Command: []string{"buf", "lint"}},
+	}
+	h := &preflightHarness{
+		fakeHarness:  &fakeHarness{},
+		preflightErr: evalcore.Refusef("sandbox unavailable"),
+	}
+	opts := execOpts(repo, h.fakeHarness)
+	opts.Runner = h
+	_, err := bench.Execute(context.Background(), d, bench.Ablation4(), opts)
+	if !errors.Is(err, evalcore.ErrRefused) {
+		t.Fatalf("err = %v, want ErrRefused", err)
+	}
+	if h.preflightCall != 1 || h.count() != 0 {
+		t.Fatalf("preflight calls=%d, trial calls=%d, want 1 and 0", h.preflightCall, h.count())
+	}
+	if got := strings.Join(h.graderTools, ","); got != "go,buf" {
+		t.Fatalf("graderTools = %q, want %q", got, "go,buf")
+	}
+}
+
+func TestExecuteWiresVersionBlockedPathsJudgeModelAndPillarPass(t *testing.T) {
+	repo, _, d := benchFixture(t)
+	d.Manifest.DefaultJudgeModel = "anthropic/claude-sonnet-5-6"
+	// Set efficiency max_wall_ms = 1 (fakeHarness reports WallMS: 10) and skill_read = true
+	// on the micro task so we verify PillarPass splits quality from efficiency and skips
+	// skill_read on arms without skills.
+	skillReadTrue := true
+	maxWall := int64(1)
+	d.Tasks[0].Expect.Process = &bench.Process{SkillRead: &skillReadTrue}
+	d.Tasks[0].Expect.Efficiency = &bench.Efficiency{MaxWallMS: &maxWall}
+	d.Tasks[0].Expect.Outcome.Contains = nil // allow bare to pass quality on task 0
+
+	h := &preflightHarness{fakeHarness: &fakeHarness{}, version: "1.11.0"}
+	opts := execOpts(repo, h.fakeHarness)
+	opts.Runner = h
+	opts.JudgeModel = ""
+	run, err := bench.Execute(context.Background(), d, bench.Ablation4(), opts)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if run.HarnessVersion != "1.11.0" {
+		t.Errorf("HarnessVersion = %q, want 1.11.0", run.HarnessVersion)
+	}
+	absRepo, _ := filepath.Abs(repo)
+	for id, call := range h.trials() {
+		if !slices.Contains(call.Spec.BlockedReadPaths, absRepo) {
+			t.Errorf("trial %s BlockedReadPaths = %v, want %q", id, call.Spec.BlockedReadPaths, absRepo)
+		}
+	}
+	judges := h.judges()
+	if len(judges) == 0 {
+		t.Fatal("expected judge calls")
+	}
+	for _, j := range judges {
+		if j.Spec.Model != "anthropic/claude-sonnet-5-6" {
+			t.Errorf("judge model = %q, want manifest default_judge_model", j.Spec.Model)
+		}
+	}
+	var checkedBare bool
+	for _, tr := range run.Trials {
+		if tr.TaskID == d.Tasks[0].ID && tr.Arm == bench.ArmBare {
+			checkedBare = true
+			if !tr.Passed || tr.EfficiencyPassed {
+				t.Errorf("bare trial on efficiency-failing task: Passed=%v EfficiencyPassed=%v, want true/false", tr.Passed, tr.EfficiencyPassed)
+			}
+		}
+	}
+	if !checkedBare {
+		t.Fatal("missing bare trial for task 0")
+	}
+
+	// Explicit --judge-model overrides Manifest.DefaultJudgeModel.
+	h2 := &preflightHarness{fakeHarness: &fakeHarness{}, version: "1.11.0"}
+	opts2 := execOpts(repo, h2.fakeHarness)
+	opts2.Runner = h2
+	opts2.JudgeModel = "anthropic/claude-opus-5-6"
+	if _, err := bench.Execute(context.Background(), d, bench.Ablation4(), opts2); err != nil {
+		t.Fatalf("Execute with explicit JudgeModel: %v", err)
+	}
+	for _, j := range h2.judges() {
+		if j.Spec.Model != "anthropic/claude-opus-5-6" {
+			t.Errorf("judge model = %q, want explicit override", j.Spec.Model)
+		}
+	}
+
+	// Runner error populates TrialRecord.Error.
+	h3 := &preflightHarness{fakeHarness: &fakeHarness{}, runErr: errors.New("boom-stderr")}
+	opts3 := execOpts(repo, h3.fakeHarness)
+	opts3.Runner = h3
+	run3, err := bench.Execute(context.Background(), d, bench.Ablation4(), opts3)
+	if err != nil {
+		t.Fatalf("Execute with runner error: %v", err)
+	}
+	for _, tr := range run3.Trials {
+		if tr.Status != evalcore.StatusInvalid || !strings.Contains(tr.Error, "boom-stderr") {
+			t.Errorf("invalid trial %s: status=%s error=%q, want invalid with boom-stderr", tr.TrialID, tr.Status, tr.Error)
 		}
 	}
 }

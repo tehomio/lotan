@@ -192,21 +192,21 @@ func fakePi(t *testing.T, answer string, code int) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "pi")
-	writeFiles(t, filepath.Dir(path), map[string]string{"pi": "#!/bin/sh\nprintf '%s\\n' '" + string(event) + "'\nexit " + string(rune('0'+code)) + "\n"})
+	writeFiles(t, filepath.Dir(path), map[string]string{"pi": "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '0.0.0-test'; exit 0; fi\nprintf '%s\\n' '" + string(event) + "'\nexit " + string(rune('0'+code)) + "\n"})
 	return path
 }
 
 func TestSkillEvalLifecycleExitCodes(t *testing.T) {
 	// The real runner switches the process into subreaper mode; keep that out
 	// of the test binary but still check the entrypoint asks for it.
-	real, ok := newTrialRunner("pi", nil, "").(*skilleval.PiRunner)
+	real, ok := newTrialRunner("pi", nil, "", false).(*skilleval.PiRunner)
 	if !ok || !real.EnableSubreaper {
 		t.Fatalf("eval run must enable the subreaper on its PiRunner, got %#v", real)
 	}
-	t.Cleanup(func(old func(string, map[string]string, string) skilleval.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner) func() {
 		return func() { newTrialRunner = old }
 	}(newTrialRunner))
-	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
+	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) skilleval.Runner {
 		return &skilleval.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 
@@ -300,10 +300,10 @@ func TestSkillEvalLifecycleExitCodes(t *testing.T) {
 }
 
 func TestSkillEvalCorpusMode(t *testing.T) {
-	t.Cleanup(func(old func(string, map[string]string, string) skilleval.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner) func() {
 		return func() { newTrialRunner = old }
 	}(newTrialRunner))
-	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
+	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) skilleval.Runner {
 		return &skilleval.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	t.Setenv("HOME", t.TempDir()) // no operator price overrides
@@ -402,7 +402,7 @@ func TestSkillEvalUsesLocalPiLogin(t *testing.T) {
 	// so this test never sets the subreaper process-wide.
 	oldTrial := newTrialRunner
 	t.Cleanup(func() { newTrialRunner = oldTrial })
-	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) skilleval.Runner {
+	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) skilleval.Runner {
 		return &skilleval.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	cases := `{"schema_version":1,"skill":"demo","evals":[{"id":"c1","mode":"trigger","prompt":"Convert it.","expect":{"outcome":{"contains":["DONE"]}}}]}`
@@ -462,5 +462,34 @@ func TestSkillEvalUsesLocalPiLogin(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(plan, "records")); err == nil {
 		t.Fatal("unusable store created records/")
+	}
+}
+
+func TestSkillEvalRunUnsafeNoSandboxPassThrough(t *testing.T) {
+	realUnsafe, ok := newTrialRunner("pi", nil, "", true).(*skilleval.PiRunner)
+	if !ok || !realUnsafe.UnsafeNoSandbox {
+		t.Fatalf("newTrialRunner(..., true) must set UnsafeNoSandbox, got %#v", realUnsafe)
+	}
+	var gotUnsafe []bool
+	old := newTrialRunner
+	t.Cleanup(func() { newTrialRunner = old })
+	newTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, unsafeNoSandbox bool) skilleval.Runner {
+		gotUnsafe = append(gotUnsafe, unsafeNoSandbox)
+		return &skilleval.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+	t.Setenv("HOME", t.TempDir())
+	cases := `{"schema_version":1,"skill":"demo","evals":[{"id":"c1","mode":"trigger","prompt":"Convert it.","expect":{"outcome":{"contains":["DONE"]}}}]}`
+	skill := demoSkill(t, skillBody, map[string]string{"evals/evals.json": cases})
+	pi := fakePi(t, "DONE", 0)
+	for _, extra := range [][]string{nil, {"--unsafe-no-sandbox"}} {
+		plan := filepath.Join(t.TempDir(), "plan")
+		runCapture(t, "skill", "eval", "prepare", "--skill", skill, "--out", plan)
+		argv := append([]string{"skill", "eval", "run", "--plan", plan, "--approve-model-run", "--pi", pi}, extra...)
+		if code, _, errs := runCapture(t, argv...); code != exitOK {
+			t.Fatalf("skill eval run %v: code=%d err=%q", extra, code, errs)
+		}
+	}
+	if len(gotUnsafe) != 2 || gotUnsafe[0] || !gotUnsafe[1] {
+		t.Fatalf("unsafeNoSandbox pass-through = %v, want [false true]", gotUnsafe)
 	}
 }

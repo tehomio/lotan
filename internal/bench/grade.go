@@ -73,11 +73,6 @@ func evalExpect(e Expect) (evalcore.Expect, *evalcore.Rubric) {
 	return out, nil
 }
 
-// gradeTrial grades a trial of an arm that mounts skills.
-func gradeTrial(e evalcore.Expect, out *evalcore.TrialOutput, j *evalcore.Judgment) []evalcore.Failure {
-	return gradeTrialWithSkills(e, out, j, true)
-}
-
 // gradeTrialWithSkills runs the deterministic pillar checks, the skill-read
 // check (only for an arm that mounts skills: an arm without any cannot read
 // one) and the judgment (nil without a rubric) against one valid trial output

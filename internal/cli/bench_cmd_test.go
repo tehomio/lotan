@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/bench"
 	"github.com/tehomio/lotan/internal/evalcore"
 )
 
@@ -112,10 +114,10 @@ func TestBenchRunRefusesWithoutApproval(t *testing.T) {
 	dir := benchDataset(t)
 	state := t.TempDir()
 	built := false
-	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) evalcore.Runner) func() {
 		return func() { newBenchRunner = old }
 	}(newBenchRunner))
-	newBenchRunner = func(string, map[string]string, string) evalcore.Runner { built = true; return nil }
+	newBenchRunner = func(string, map[string]string, string, bool) evalcore.Runner { built = true; return nil }
 
 	code, _, errs := runCapture(t, "--state-dir", state, "bench", "run", dir, "--model", "anthropic/m")
 	if code != exitUsage || !strings.Contains(errs, "--approve-model-run") || built {
@@ -127,10 +129,10 @@ func TestBenchRunRefusesWithoutApproval(t *testing.T) {
 }
 
 func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
-	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) evalcore.Runner) func() {
 		return func() { newBenchRunner = old }
 	}(newBenchRunner))
-	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) evalcore.Runner {
 		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "test-key-not-real")
@@ -194,10 +196,10 @@ func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
 }
 
 func TestBenchRunFallsBackToHostPiLogin(t *testing.T) {
-	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) evalcore.Runner) func() {
 		return func() { newBenchRunner = old }
 	}(newBenchRunner))
-	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) evalcore.Runner {
 		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 
@@ -205,6 +207,7 @@ func TestBenchRunFallsBackToHostPiLogin(t *testing.T) {
 	piDir := t.TempDir()
 	pi := filepath.Join(piDir, "pi")
 	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then echo '0.0.0-test'; exit 0; fi\n" +
 		"if [ ! -f \"$PI_CODING_AGENT_DIR/auth.json\" ] || [ -n \"${ANTHROPIC_API_KEY:-}\" ]; then echo 'missing seeded auth or unexpected key' >&2; exit 1; fi\n" +
 		"printf '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"The codeword is MAGENTA.\"}]}}\\n'\n"
 	writeFiles(t, piDir, map[string]string{"pi": script})
@@ -275,5 +278,93 @@ func TestBenchRunFallsBackToHostPiLogin(t *testing.T) {
 		if arm["valid"] != arm["trials"] {
 			t.Fatalf("arm %v had valid=%v != trials=%v (seeded auth.json check failed)", arm["arm"], arm["valid"], arm["trials"])
 		}
+	}
+}
+
+func TestBenchCompareVersionMismatchFlag(t *testing.T) {
+	dir, state := benchDataset(t), t.TempDir()
+	snap := func(id, version string) string {
+		p := filepath.Join(t.TempDir(), id+".json")
+		s := bench.Snapshot{
+			Schema: bench.SnapshotSchema, SnapshotID: id, DatasetID: "starter", DatasetVersion: version,
+			Matrix: "ablation-4", Harness: "pi", Model: "anthropic/m", Repeats: 1, CreatedAt: "2026-12-22T00:00:00Z",
+			Verdict: bench.SnapshotVerdict{Verdict: evalcore.VerdictRunMore, Reason: "tie"},
+			Arms: []bench.SnapshotArm{{
+				Arm: bench.ArmFullBaseline, Trials: 1, Valid: 1, Passed: 1, PassRate: 1,
+				WilsonCI: [2]float64{0.2, 1}, PassAtK: 1, PassPowK: 1, MeanTokens: 100, MeanWallMS: 10,
+				MeanCacheHitRatio: 0.5, ParetoOptimal: true,
+			}},
+			Tasks: []bench.SnapshotTask{{
+				TaskID: "t1",
+				Arms: []bench.SnapshotTaskArm{{
+					Arm: bench.ArmFullBaseline, PassRate: 1, PassPowK: 1, MeanTokens: 100,
+				}},
+			}},
+		}
+		var buf bytes.Buffer
+		if err := bench.WriteSnapshot(&buf, s); err != nil {
+			t.Fatalf("WriteSnapshot: %v", err)
+		}
+		writeFiles(t, filepath.Dir(p), map[string]string{filepath.Base(p): buf.String()})
+		return p
+	}
+	base, head := snap("base-v1", "2026.12.1"), snap("head-v2", "2026.12.2")
+
+	// Default refuses with exit 2 naming both versions and --allow-version-mismatch.
+	code, _, errs := runCapture(t, "--state-dir", state, "bench", "compare", "--dataset", dir, base, head)
+	if code != exitError || !strings.Contains(errs, "2026.12.1") || !strings.Contains(errs, "2026.12.2") || !strings.Contains(errs, "--allow-version-mismatch") {
+		t.Fatalf("version mismatch without flag: code=%d err=%q", code, errs)
+	}
+
+	// With --allow-version-mismatch it proceeds, warns on stderr, and emits warning in JSON.
+	code, out, errs := runCapture(t, "--state-dir", state, "--json", "bench", "compare", "--dataset", dir, "--allow-version-mismatch", base, head)
+	if code == exitError {
+		t.Fatalf("version mismatch with flag refused: code=%d err=%q", code, errs)
+	}
+	if !strings.Contains(errs, "warning:") || !strings.Contains(errs, "2026.12.1") {
+		t.Errorf("expected version mismatch warning on stderr, got %q", errs)
+	}
+	doc := decode(t, out)
+	if w, _ := doc["warning"].(string); w == "" || !strings.Contains(w, "2026.12.2") {
+		t.Errorf("expected warning in JSON compare output, got %v", doc["warning"])
+	}
+}
+
+func TestBenchRunUnsafeNoSandboxAndPriceOverrides(t *testing.T) {
+	realSandboxed, ok := newBenchRunner("pi", nil, "", false).(*evalcore.PiRunner)
+	if !ok || realSandboxed.UnsafeNoSandbox {
+		t.Fatalf("default bench runner must keep sandbox enabled, got %#v", realSandboxed)
+	}
+	realUnsafe, ok := newBenchRunner("pi", nil, "", true).(*evalcore.PiRunner)
+	if !ok || !realUnsafe.UnsafeNoSandbox {
+		t.Fatalf("bench runner with unsafeNoSandbox=true must set UnsafeNoSandbox, got %#v", realUnsafe)
+	}
+
+	var gotUnsafe []bool
+	t.Cleanup(func(old func(string, map[string]string, string, bool) evalcore.Runner) func() {
+		return func() { newBenchRunner = old }
+	}(newBenchRunner))
+	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string, unsafeNoSandbox bool) evalcore.Runner {
+		gotUnsafe = append(gotUnsafe, unsafeNoSandbox)
+		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+	dir, repo := benchDataset(t), t.TempDir()
+	pi := fakePi(t, "The codeword is MAGENTA.", 0)
+
+	runCapture(t, "--repo", repo, "--state-dir", t.TempDir(), "bench", "run", dir, "--approve-model-run", "--model", "anthropic/m", "--pi", pi, "--repeats", "1")
+	runCapture(t, "--repo", repo, "--state-dir", t.TempDir(), "bench", "run", dir, "--approve-model-run", "--model", "anthropic/m", "--pi", pi, "--repeats", "1", "--unsafe-no-sandbox")
+	if len(gotUnsafe) != 2 || gotUnsafe[0] || !gotUnsafe[1] {
+		t.Fatalf("unsafeNoSandbox pass-through = %v, want [false true]", gotUnsafe)
+	}
+
+	// Malformed ~/.lotan/prices.toml refuses before running trials.
+	writeFiles(t, filepath.Join(home, ".lotan"), map[string]string{"prices.toml": "not valid toml = = ="})
+	code, _, errs := runCapture(t, "--repo", repo, "--state-dir", t.TempDir(), "bench", "run", dir, "--approve-model-run", "--model", "anthropic/m", "--pi", pi, "--repeats", "1")
+	if code != exitError || !strings.Contains(errs, "prices.toml") {
+		t.Fatalf("malformed prices.toml: code=%d err=%q, want exit 2 naming prices.toml", code, errs)
 	}
 }

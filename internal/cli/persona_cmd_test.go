@@ -150,14 +150,14 @@ func TestPersonaInstallsNoTelemetry(t *testing.T) {
 func TestPersonaEvalLifecycleExitCodes(t *testing.T) {
 	// The real runner switches the process into subreaper mode; keep that out
 	// of the test binary but still check the entrypoint asks for it.
-	real, ok := newPersonaTrialRunner("pi", nil, "").(*evalcore.PiRunner)
+	real, ok := newPersonaTrialRunner("pi", nil, "", false).(*evalcore.PiRunner)
 	if !ok || !real.EnableSubreaper {
 		t.Fatalf("eval run must enable the subreaper on its PiRunner, got %#v", real)
 	}
-	t.Cleanup(func(old func(string, map[string]string, string) evalcore.Runner) func() {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) evalcore.Runner) func() {
 		return func() { newPersonaTrialRunner = old }
 	}(newPersonaTrialRunner))
-	newPersonaTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+	newPersonaTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) evalcore.Runner {
 		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 
@@ -265,10 +265,10 @@ func TestPersonaAndContextEvalUseLocalPiLogin(t *testing.T) {
 	pi := fakeLoginPi(t)
 	oldPersona, oldContext := newPersonaTrialRunner, newContextTrialRunner
 	t.Cleanup(func() { newPersonaTrialRunner, newContextTrialRunner = oldPersona, oldContext })
-	newPersonaTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+	newPersonaTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) evalcore.Runner {
 		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
-	newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
+	newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, _ bool) evalcore.Runner {
 		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	persona := demoPersona(t, personaBody, map[string]string{"evals/evals.json": personaEvals})
@@ -300,5 +300,33 @@ func TestPersonaAndContextEvalUseLocalPiLogin(t *testing.T) {
 		if len(files) == 0 || !strings.Contains(all.String(), "SEEDED") || strings.Contains(all.String(), "BARE") {
 			t.Fatalf("%s login run did not seed trials: files=%d records=%s", tc.family, len(files), all.String())
 		}
+	}
+}
+
+func TestPersonaEvalRunUnsafeNoSandboxPassThrough(t *testing.T) {
+	realUnsafe, ok := newPersonaTrialRunner("pi", nil, "", true).(*evalcore.PiRunner)
+	if !ok || !realUnsafe.UnsafeNoSandbox {
+		t.Fatalf("newPersonaTrialRunner(..., true) must set UnsafeNoSandbox, got %#v", realUnsafe)
+	}
+	var gotUnsafe []bool
+	old := newPersonaTrialRunner
+	t.Cleanup(func() { newPersonaTrialRunner = old })
+	newPersonaTrialRunner = func(pi string, keys map[string]string, hostAgentDir string, unsafeNoSandbox bool) evalcore.Runner {
+		gotUnsafe = append(gotUnsafe, unsafeNoSandbox)
+		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+	}
+	t.Setenv("HOME", t.TempDir())
+	persona := demoPersona(t, personaBody, map[string]string{"evals/evals.json": personaEvals})
+	pi := fakePi(t, "DONE", 0)
+	for _, extra := range [][]string{nil, {"--unsafe-no-sandbox"}} {
+		plan := filepath.Join(t.TempDir(), "plan")
+		runCapture(t, "persona", "eval", "prepare", "--persona", persona, "--out", plan)
+		argv := append([]string{"persona", "eval", "run", "--plan", plan, "--approve-model-run", "--pi", pi}, extra...)
+		if code, _, errs := runCapture(t, argv...); code != exitOK {
+			t.Fatalf("persona eval run %v: code=%d err=%q", extra, code, errs)
+		}
+	}
+	if len(gotUnsafe) != 2 || gotUnsafe[0] || !gotUnsafe[1] {
+		t.Fatalf("unsafeNoSandbox pass-through = %v, want [false true]", gotUnsafe)
 	}
 }
