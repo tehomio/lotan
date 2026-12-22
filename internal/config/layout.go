@@ -45,8 +45,6 @@ const (
 	reposIndexName    = "repos.json"
 	migrationsDirName = "migrations"
 	overlayDirName    = "overlay"
-	userAssetsDirName = "user-assets"
-	renderedDirName   = "rendered"
 )
 
 // lotanSourceMarker is the generated file, relative to the repository root, that only the Lotan
@@ -142,8 +140,8 @@ func (l *Layout) setUserFields() {
 	l.PrivateRoot = appRoot
 	l.UserConfigPath = filepath.Join(appRoot, homeConfigName)
 	l.UserLayerDir = filepath.Join(appRoot, overlayDirName)
-	l.UserCoreRoot = filepath.Join(appRoot, userAssetsDirName)
-	l.UserRenderedRoot = filepath.Join(l.UserCoreRoot, renderedDirName)
+	l.UserCoreRoot = filepath.Join(appRoot, UserAssetsDirName)
+	l.UserRenderedRoot = filepath.Join(l.UserCoreRoot, RenderedDirName)
 	l.FormulasDir = filepath.Join(l.HomeDir, ".beads", "formulas")
 }
 

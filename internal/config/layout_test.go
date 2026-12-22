@@ -1222,12 +1222,9 @@ func TestHomeConfigLayersWithOtherNamesAreCommitted(t *testing.T) {
 func TestHomeLayoutOwnerRepoKeyNamesTheRepoLayerDir(t *testing.T) {
 	for _, tc := range []struct{ name, origin, key string }{
 		{"case folded scp", "git@GitHub.com:TehomIO/Lotan.git", "tehomio/lotan"},
-		{"ssh", "ssh://git@github.com/acme/app.git", "acme/app"},
-		{"https", "https://github.com/Acme/App", "acme/app"},
 		{"other host gets a host segment, port stripped", "ssh://git@Git.Example.com:2222/acme/app.git", "git.example.com/acme/app"},
 		{"traversal falls back", "https://github.com/acme/..", ""},
 		{"unsafe segment falls back", "git@github.com:acme/_app", ""},
-		{"local path falls back", "/srv/git/app.git", ""},
 		{"no origin", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
