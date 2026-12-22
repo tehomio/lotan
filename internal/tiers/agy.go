@@ -2,6 +2,7 @@ package tiers
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,13 +17,25 @@ import (
 // AgyDefaultPath is the shipped Antigravity tier companion, relative to the
 // core root.
 const AgyDefaultPath = ".lotan/adapters/agy-tiers.toml"
-const agyOverridePath = ".agents/agy-tiers.toml"
 
+// AgyOverridePath is the repository-tracked Antigravity override, relative to
+// the repo root.
+const AgyOverridePath = ".agents/agy-tiers.toml"
+
+// homeAgyName is the Antigravity companion under GlobalDir and RepoHomeDir.
+const homeAgyName = "agy-tiers.toml"
+
+// agyState carries the four layer directories of the lazily loaded native
+// companion. A blank repoRoot (stealth, user scope) skips the checkout layer; a
+// blank globalDir or repoHomeDir skips that home layer.
 type agyState struct {
-	root   string
-	once   sync.Once
-	ladder *Ladder
-	err    error
+	coreRoot    string
+	globalDir   string
+	repoRoot    string
+	repoHomeDir string
+	once        sync.Once
+	ladder      *Ladder
+	err         error
 }
 
 // ValidateAgy lazily validates the native companion without affecting Pi.
@@ -33,7 +46,7 @@ func (l *Ladder) ValidateAgy() error {
 	s := l.agy
 	s.once.Do(func() {
 		n := &Ladder{tiers: l.tiers, personas: l.personas}
-		s.err = n.loadAgy(s.root)
+		s.err = n.loadAgy(s)
 		if s.err == nil {
 			s.ladder = n
 		}
@@ -41,19 +54,59 @@ func (l *Ladder) ValidateAgy() error {
 	return s.err
 }
 
-func (l *Ladder) loadAgy(root string) error {
+// readAgyLayer returns the bytes of dir/rel, nil when dir is blank or the file
+// is absent. A home layer opens through readPrivate and fails closed.
+func readAgyLayer(dir, rel, display string, home bool) ([]byte, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	path := filepath.Join(dir, filepath.FromSlash(rel))
+	var data []byte
+	var err error
+	if home {
+		data, err = readPrivate(path)
+	} else {
+		data, err = os.ReadFile(path)
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case err != nil && home:
+		return nil, fmt.Errorf("tiers: refusing %s: %w", display, err)
+	case err != nil:
+		return nil, layerErr(display, "agy read: %v", err)
+	case data == nil:
+		data = []byte{} // present but empty, not absent
+	}
+	return data, nil
+}
+
+func (l *Ladder) loadAgy(s *agyState) error {
 	m := newMerged()
 	fallback := AgyDefaultPath
 	foundDefault := false
-	for _, file := range []string{AgyDefaultPath, agyOverridePath} {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
-		if errors.Is(err, fs.ErrNotExist) {
+	for _, in := range []struct {
+		dir, rel string
+		home     bool
+	}{
+		{s.coreRoot, AgyDefaultPath, false},
+		{s.globalDir, homeAgyName, true},
+		{s.repoRoot, AgyOverridePath, false},
+		{s.repoHomeDir, homeAgyName, true},
+	} {
+		file := in.rel
+		if in.home && in.dir != "" {
+			file = filepath.Join(in.dir, in.rel)
+		}
+		data, err := readAgyLayer(in.dir, in.rel, file, in.home)
+		if err != nil {
+			return err
+		}
+		if data == nil {
 			continue
 		}
-		if err != nil {
-			return layerErr(file, "agy read: %v", err)
-		}
-		if file == AgyDefaultPath {
+		isDefault := in.rel == AgyDefaultPath
+		if isDefault {
 			foundDefault = true
 		}
 		if !foundDefault {
@@ -63,7 +116,7 @@ func (l *Ladder) loadAgy(root string) error {
 		if _, err = toml.Decode(string(data), &raw); err != nil {
 			return layerErr(file, "agy: %v", err)
 		}
-		if file == AgyDefaultPath {
+		if isDefault {
 			delete(raw, "named_agents") // consumed by the adapter renderer, not the CLI binding
 		}
 		if err = l.checkAgyLayer(file, raw); err != nil {

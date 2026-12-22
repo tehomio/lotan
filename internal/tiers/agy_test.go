@@ -1,9 +1,14 @@
 package tiers
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 func agyFixture(t *testing.T, a, b string) *Ladder {
@@ -14,9 +19,9 @@ func agyFixture(t *testing.T, a, b string) *Ladder {
 		writeRel(t, root, AgyDefaultPath, a)
 	}
 	if b != "" {
-		writeRel(t, root, agyOverridePath, b)
+		writeRel(t, root, AgyOverridePath, b)
 	}
-	l.agy = &agyState{root: root}
+	l.agy = &agyState{coreRoot: root, repoRoot: root}
 	return l
 }
 
@@ -141,7 +146,7 @@ func TestAgyInvalidLayers(t *testing.T) {
 		t.Run(tc.want+tc.text, func(t *testing.T) {
 			l := agyFixture(t, "", tc.text)
 			err := l.ValidateAgy()
-			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), agyOverridePath) {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), AgyOverridePath) {
 				t.Fatalf("error: %v", err)
 			}
 			if strings.Contains(err.Error(), "bad\nname") {
@@ -158,8 +163,8 @@ func TestAgyErrorProvenanceAcrossLayers(t *testing.T) {
 	}
 	root := t.TempDir()
 	writeRel(t, root, AgyDefaultPath, "")
-	writeRel(t, root, agyOverridePath, "[research.gemini]\nmodel='r'\neffort='low'\n")
-	x := &Ladder{agy: &agyState{root: root}}
+	writeRel(t, root, AgyOverridePath, "[research.gemini]\nmodel='r'\neffort='low'\n")
+	x := &Ladder{agy: &agyState{coreRoot: root, repoRoot: root}}
 	if err := x.ValidateAgy(); err == nil || !strings.Contains(err.Error(), AgyDefaultPath) {
 		t.Fatalf("empty shipped provenance: %v", err)
 	}
@@ -246,7 +251,7 @@ effort = 'high'
 model = 'gemini-4-neon-medium'
 effort = 'medium'
 `)
-	l.agy = &agyState{root: root}
+	l.agy = &agyState{coreRoot: root, repoRoot: root}
 	if err := l.ValidateAgy(); err != nil {
 		t.Fatal(err)
 	}
@@ -255,5 +260,146 @@ effort = 'medium'
 	}
 	if got, ok := l.AgyBinding("reviewer", "gemini"); !ok || got != (Binding{"gemini-4-neon-medium", "medium"}) {
 		t.Fatalf("explicit persona override: %v %v", got, ok)
+	}
+}
+
+// nativeCoreOnly binds the tiers of testDefault so a real LoadLayered ladder
+// validates it.
+const nativeCoreOnly = `default_family = 'gemini'
+[tiers.frontier.gemini]
+model='base'
+effort='high'
+[tiers.frontier.claude]
+model='claude'
+effort='high'
+[tiers.efficient.gemini]
+model='base-e'
+effort='low'
+[tiers.efficient.claude]
+model='claude-e'
+effort='low'
+[research.gemini]
+model='research'
+effort='high'
+[research.claude]
+model='other-research'
+effort='high'
+`
+
+func loadAgyLayered(t *testing.T, opts LoadOptions) *Ladder {
+	t.Helper()
+	writeRel(t, opts.CoreRoot, AdapterPath, testAdapter)
+	writeRel(t, opts.CoreRoot, DefaultPath, testDefault)
+	l, err := LoadLayered(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func agyModel(t *testing.T, l *Ladder, tier, family string) string {
+	t.Helper()
+	if err := l.ValidateAgy(); err != nil {
+		t.Fatal(err)
+	}
+	b, ok := l.AgyTier(tier, family)
+	if !ok {
+		t.Fatalf("no %s/%s binding", tier, family)
+	}
+	return b.Model
+}
+
+func TestAgySplitRootComposesCoreDefaultsWithWorktreeOverride(t *testing.T) {
+	core, worktree := t.TempDir(), t.TempDir()
+	writeRel(t, core, AgyDefaultPath, nativeCoreOnly)
+	writeRel(t, worktree, AgyOverridePath, "[tiers.frontier.gemini]\nmodel='worktree'\n")
+	l := loadAgyLayered(t, LoadOptions{CoreRoot: core, RepoRoot: worktree})
+	if got := agyModel(t, l, "frontier", "gemini"); got != "worktree" {
+		t.Fatalf("worktree override not applied: %q", got)
+	}
+	if got := agyModel(t, l, "frontier", "claude"); got != "claude" {
+		t.Fatalf("core default lost: %q", got)
+	}
+}
+
+func TestAgyStealthSkipsCheckoutOverrideButLoadsTrustedHome(t *testing.T) {
+	core, checkout := t.TempDir(), t.TempDir()
+	global, _ := privateHome(t)
+	writeRel(t, core, AgyDefaultPath, nativeCoreOnly)
+	writeRel(t, checkout, AgyOverridePath, "[tiers.frontier.gemini]\nmodel='checkout'\n")
+	writePrivate(t, global, homeAgyName, "[tiers.frontier.claude]\nmodel='home'\n")
+	l := loadAgyLayered(t, LoadOptions{CoreRoot: core, GlobalDir: global})
+	if got := agyModel(t, l, "frontier", "gemini"); got != "base" {
+		t.Fatalf("checkout override read in stealth: %q", got)
+	}
+	if got := agyModel(t, l, "frontier", "claude"); got != "home" {
+		t.Fatalf("trusted home override skipped: %q", got)
+	}
+}
+
+func TestAgyLayersFourSourcesInPrecedenceOrder(t *testing.T) {
+	core, repo := t.TempDir(), t.TempDir()
+	global, home := privateHome(t)
+	writeRel(t, core, AgyDefaultPath, nativeCoreOnly)
+	writePrivate(t, global, homeAgyName, "[tiers.frontier.gemini]\nmodel='global'\n[tiers.frontier.claude]\nmodel='global'\n")
+	writeRel(t, repo, AgyOverridePath, "[tiers.frontier.claude]\nmodel='repo'\n")
+	writePrivate(t, home, homeAgyName, "[research.gemini]\nmodel='home-research'\n")
+	l := loadAgyLayered(t, LoadOptions{CoreRoot: core, GlobalDir: global, RepoRoot: repo, RepoHomeDir: home})
+	if got := agyModel(t, l, "frontier", "gemini"); got != "global" {
+		t.Fatalf("global layer: %q", got)
+	}
+	if got := agyModel(t, l, "frontier", "claude"); got != "repo" {
+		t.Fatalf("repo layer must beat global: %q", got)
+	}
+	if b, ok := l.AgyResearchBinding("gemini"); !ok || b.Model != "home-research" {
+		t.Fatalf("repo-home layer: %v %v", b, ok)
+	}
+}
+
+func TestAgyHomeLayerRefusesNamedAgentsOutsideCore(t *testing.T) {
+	core := t.TempDir()
+	global, _ := privateHome(t)
+	writeRel(t, core, AgyDefaultPath, "named_agents = {}\n"+nativeCoreOnly)
+	writePrivate(t, global, homeAgyName, "[named_agents]\n")
+	l := loadAgyLayered(t, LoadOptions{CoreRoot: core, GlobalDir: global})
+	if err := l.ValidateAgy(); err == nil || !strings.Contains(err.Error(), filepath.Join(global, homeAgyName)) {
+		t.Fatalf("home named_agents accepted: %v", err)
+	}
+}
+
+func TestAgyRefusesUnsafeHomeFileFailClosed(t *testing.T) {
+	for _, name := range []string{"mode 0644", "symlink"} {
+		for _, layer := range []string{"global", "repo-home"} {
+			t.Run(name+"/"+layer, func(t *testing.T) {
+				core := t.TempDir()
+				global, home := privateHome(t)
+				writeRel(t, core, AgyDefaultPath, nativeCoreOnly)
+				dir := global
+				if layer == "repo-home" {
+					dir = home
+				}
+				path := filepath.Join(dir, homeAgyName)
+				body := []byte("[tiers.frontier.gemini]\nmodel='evil'\n")
+				if name == "symlink" {
+					target := filepath.Join(t.TempDir(), "elsewhere.toml")
+					if err := os.WriteFile(target, body, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(target, path); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(path, body, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				l := loadAgyLayered(t, LoadOptions{CoreRoot: core, GlobalDir: global, RepoHomeDir: home})
+				err := l.ValidateAgy()
+				if !errors.Is(err, fspath.ErrUnsafePrivatePath) || !strings.Contains(err.Error(), path) {
+					t.Fatalf("ValidateAgy = %v, want ErrUnsafePrivatePath naming %s", err, path)
+				}
+				if _, ok := l.AgyTier("frontier", "gemini"); ok {
+					t.Fatal("binding resolved despite unsafe home file")
+				}
+			})
+		}
 	}
 }
