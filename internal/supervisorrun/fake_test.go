@@ -118,6 +118,7 @@ type fakeDriver struct {
 	promptFails int           // prompts still to fail with promptErr
 	promptErr   error
 	abortErr    error
+	onAbort     func()
 	closed      bool
 	prompts     chan string
 	aborts      chan struct{}
@@ -183,15 +184,28 @@ func (d *fakeDriver) setAbortErr(err error) {
 	d.mu.Unlock()
 }
 
+func (d *fakeDriver) setOnAbort(fn func()) {
+	d.mu.Lock()
+	d.onAbort = fn
+	d.mu.Unlock()
+}
+
 func (d *fakeDriver) Abort(context.Context) error {
 	d.mu.Lock()
 	err := d.abortErr
+	fn := d.onAbort
 	d.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 	d.aborts <- struct{}{}
 	return err
 }
 
 func (d *fakeDriver) NewSession(_ context.Context, bootstrap string) error {
+	if bootstrap != "" {
+		d.events <- DriverEvent{Kind: EventAgentStart}
+	}
 	d.newSessions <- bootstrap
 	return nil
 }

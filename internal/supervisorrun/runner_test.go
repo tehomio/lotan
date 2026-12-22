@@ -1063,4 +1063,61 @@ func TestForcedRecycleUnsticksWedgedTurnAndFlushesWakes(t *testing.T) {
 			t.Errorf("flushed wake = %q, want queued operator wake", wake)
 		}
 	})
+
+	t.Run("stale pre-recycle events do not retrigger recycle or re-add subagents", func(t *testing.T) {
+		g := newRig(t, func(c *RunnerConfig) {
+			c.Runtime.Harness = config.SupervisorHarnessAgy
+			c.Runtime.TrimHighTokens = 70000
+		})
+		g.prompt() // wedged active turn
+
+		// Simulate stale events from the aborted session queued before
+		// NewSession switches sessions and emits the fresh EventAgentStart:
+		// a second >=2x context stats event, a stale subagent start, and the
+		// aborted turn's EventAgentEnd.
+		var once sync.Once
+		g.drv.setOnAbort(func() {
+			once.Do(func() {
+				g.drv.events <- DriverEvent{
+					Kind:    EventContextStats,
+					Context: &ContextMeter{EstimatedTokens: 150000, TrimHighTokens: 70000},
+				}
+				g.drv.events <- DriverEvent{
+					Kind:         EventSubagentState,
+					SubagentID:   "sub-stale",
+					SubagentInfo: &SubagentRecord{ID: "sub-stale", Status: "running"},
+				}
+				g.drv.events <- DriverEvent{Kind: EventAgentEnd}
+			})
+		})
+
+		g.drv.events <- DriverEvent{
+			Kind:    EventContextStats,
+			Context: &ContextMeter{EstimatedTokens: 150000, TrimHighTokens: 70000},
+		}
+		mustReceive(t, g.drv.aborts, "forced recycle abort")
+		mustReceive(t, g.drv.newSessions, "forced recycle new session")
+
+		// sync round-trips a fresh EventContextStats after the bootstrap
+		// EventAgentStart, proving all stale events were drained first.
+		g.sync()
+
+		select {
+		case boot := <-g.drv.newSessions:
+			t.Fatalf("stale context stats triggered extra NewSession: %q", boot)
+		default:
+		}
+		select {
+		case <-g.drv.aborts:
+			t.Fatal("stale context stats triggered extra Abort")
+		default:
+		}
+		s := g.state()
+		if s.SessionGeneration != 1 || s.RecyclePending {
+			t.Fatalf("state after stale events = gen %d pending=%v, want gen 1 pending=false", s.SessionGeneration, s.RecyclePending)
+		}
+		if len(s.InFlightSubagents) != 0 {
+			t.Fatalf("stale subagent re-added: %+v", s.InFlightSubagents)
+		}
+	})
 }

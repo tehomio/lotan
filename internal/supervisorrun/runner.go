@@ -163,16 +163,17 @@ type Runner struct {
 	inputs chan Input
 
 	// orchestrator-goroutine state
-	active      bool // a turn is active or a prompt was just accepted
-	activeSince time.Time
-	driverUp    bool
-	upSince     time.Time
-	delay       time.Duration
-	restart     Timer
-	idle        Timer
-	turnTimer   Timer
-	pending     []Wake
-	anomalies   map[string]map[string]bool // source -> raised keys
+	active            bool // a turn is active or a prompt was just accepted
+	activeSince       time.Time
+	awaitFreshSession bool // drop stale pre-recycle events until the fresh session's EventAgentStart
+	driverUp          bool
+	upSince           time.Time
+	delay             time.Duration
+	restart           Timer
+	idle              Timer
+	turnTimer         Timer
+	pending           []Wake
+	anomalies         map[string]map[string]bool // source -> raised keys
 
 	flowCtx     context.Context
 	flowWG      sync.WaitGroup
@@ -539,6 +540,7 @@ func (r *Runner) startDriver(ctx context.Context) error {
 // before dying starts over at BackoffMin.
 func (r *Runner) scheduleRestart() {
 	r.driverUp = false
+	r.awaitFreshSession = false
 	r.markTurnIdle()
 	if r.idle != nil {
 		r.idle.Stop()
@@ -559,8 +561,12 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 	}
 	switch ev.Kind {
 	case EventAgentStart:
+		r.awaitFreshSession = false
 		r.markTurnActive()
 	case EventAgentEnd:
+		if r.awaitFreshSession {
+			return nil
+		}
 		r.markTurnIdle()
 		r.startIdle()
 		r.maybeRecycle(ctx)
@@ -568,6 +574,9 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 			r.reconcilePrompts(ctx)
 		}
 	case EventContextStats:
+		if r.awaitFreshSession {
+			return nil
+		}
 		if ev.Context != nil {
 			c := *ev.Context
 			r.update(func(s *RuntimeState) { s.Context = c })
@@ -585,6 +594,9 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 			}
 		}
 	case EventSubagentState:
+		if r.awaitFreshSession {
+			return nil
+		}
 		r.update(func(s *RuntimeState) { applySubagent(s, ev) })
 		r.maybeRecycle(ctx)
 	case EventMessageEnd:
@@ -995,6 +1007,7 @@ func (r *Runner) forceRecycle(ctx context.Context, reason string) {
 	if err := r.call(ctx, r.cfg.Driver.Abort); err != nil {
 		r.cfg.Logf("forced recycle abort failed: %v", err)
 		if errors.Is(err, ErrNotRunning) {
+			r.update(func(s *RuntimeState) { s.ClearRecycle() })
 			if r.restart == nil {
 				r.scheduleRestart()
 			}
@@ -1002,6 +1015,19 @@ func (r *Runner) forceRecycle(ctx context.Context, reason string) {
 		}
 	}
 	r.markTurnIdle()
+	// Clear aborted subagents and triage tracking before NewSession so a
+	// failing NewSession does not leave dead subagents blocking maybeRecycle
+	// and the fresh session can re-triage any question whose wake was aborted.
+	if len(st.InFlightSubagents) > 0 {
+		r.update(func(s *RuntimeState) { s.InFlightSubagents = nil })
+	}
+	clear(r.triageWoken)
+	clear(r.triageFailed)
+	for _, w := range r.pending {
+		if w.triageKey != "" {
+			r.triageWoken[w.triageKey] = true
+		}
+	}
 	r.recycleSession(ctx, st, true)
 }
 
@@ -1027,13 +1053,13 @@ func (r *Runner) recycleSession(ctx context.Context, st RuntimeState, forced boo
 	r.update(func(s *RuntimeState) {
 		s.SessionGeneration++
 		s.ClearRecycle()
-		if forced && len(s.InFlightSubagents) > 0 {
-			s.InFlightSubagents = nil
-		}
 		if r.cfg.Plugins != nil {
 			applyPlugins(s, snap)
 		}
 	})
+	if forced {
+		r.awaitFreshSession = true
+	}
 	if boot != "" {
 		r.markTurnActive() // the bootstrap prompt starts a turn
 	} else {
