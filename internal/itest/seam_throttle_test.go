@@ -13,6 +13,7 @@ package itest_test
 // stand-in's recorded argv.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -393,6 +395,8 @@ type thrFallbackDoc struct {
 	Reason       string `json:"reason"`
 	ExpiresAt    string `json:"expires_at"`
 	Recent429    int    `json:"recent_429"`
+	// EffectiveReason says why an active or forced latch is not effective.
+	EffectiveReason string `json:"effective_reason"`
 }
 
 func (w *thrWorld) fallbackStatus(t testing.TB) thrFallbackDoc {
@@ -463,6 +467,11 @@ func TestITThrAgyFallbackLatch(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/throttling/spec.md#Persisted google-ai-ultra fallback latch with monthly auto-clear",
 			"openspec/specs/lotan/harness/spec.md#Telemetry-independent google-ai-ultra 429 detection",
+			"openspec/specs/lotan/harness/spec.md#Dynamic N-provider cross-family reviewer routing",
+			"openspec/specs/lotan/harness/spec.md#Fallback subagent delegation via antigravity_delegate",
+			"openspec/specs/lotan/payload/spec.md#Three-layer overlays with opt-in `append` and `override` modes",
+			"openspec/specs/lotan/tiers/spec.md#Bindings resolve per persona and provider",
+			"openspec/specs/lotan/cli/spec.md#Fallback management subcommand",
 		},
 		RegressionBead: "lotan-831o",
 	})
@@ -533,6 +542,26 @@ func TestITThrAgyFallbackLatch(t *testing.T) {
 	if fb := w.statusFallback(t); fb == nil || !fb.Active || !fb.Effective || fb.Reason != "consecutive-429" {
 		t.Fatalf("status agy_fallback = %+v, want the active, effective latch", fb)
 	}
+	if doc.EffectiveReason != "" {
+		t.Errorf("an effective latch reports effective_reason %q, want none", doc.EffectiveReason)
+	}
+
+	// Outside any Git repository no [usage] auth_keys can be resolved for the
+	// directory (and no explicit config is in play), so the same latch is not
+	// effective, and says to pass --repo.
+	w.withEnv(t, "LOTAN_CONFIG", "", func() {
+		res := w.Run(ctx, w.Home, bins.Lotan, "fallback", "status", "--json")
+		var outside thrFallbackDoc
+		if res.Code != 0 || json.Unmarshal([]byte(res.Stdout), &outside) != nil {
+			t.Fatalf("lotan fallback status --json outside a repo: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+		}
+		if !outside.Active || outside.Effective || outside.EffectiveReason != "outside-repo-unconfigured" {
+			t.Errorf("fallback status outside a repo = %+v, want active, not effective, outside-repo-unconfigured", outside)
+		}
+		if text := w.Run(ctx, w.Home, bins.Lotan, "fallback", "status"); !strings.Contains(text.Stdout, "--repo") {
+			t.Errorf("fallback status text outside a repo does not name --repo:\n%s", text.Stdout)
+		}
+	})
 
 	// With agy on PATH the next pane routes to google-ai-ultra but launches
 	// Claude (anthropic's binding), delegating to agy: run.spawned says so.
@@ -548,8 +577,8 @@ func TestITThrAgyFallbackLatch(t *testing.T) {
 	// engage — it fails closed, so status says so and routing is native again.
 	withoutAgy(t, w.Env)
 	doc = w.fallbackStatus(t)
-	if !doc.Active || doc.Effective || doc.AgyAvailable {
-		t.Fatalf("fallback status without agy = %+v, want active, not effective, agy unavailable", doc)
+	if !doc.Active || doc.Effective || doc.AgyAvailable || doc.EffectiveReason != "agy-unavailable" {
+		t.Fatalf("fallback status without agy = %+v, want active, not effective, agy unavailable (effective_reason agy-unavailable)", doc)
 	}
 	if fb := w.statusFallback(t); fb == nil || !fb.Active || fb.Effective || fb.AgyAvailable {
 		t.Fatalf("status agy_fallback without agy = %+v, want the latch reported but not effective", fb)
@@ -582,6 +611,214 @@ func TestITThrAgyFallbackLatch(t *testing.T) {
 	if fb := w.statusFallback(t); fb != nil {
 		t.Errorf("status still reports an agy_fallback section after the latch was cleared: %+v", fb)
 	}
+
+	// The same agy delegation must work where the repository carries no
+	// .lotan/: user-scope install and activation, then a linked worktree.
+	thrUserScopeAgents(t, w)
+	thrWorktreeTiersResolve(t, w)
+}
+
+// withEnv runs fn with key set to value in the scenario environment, then
+// restores the previous value. A blank value reads as unset to lotan.
+func (w *thrWorld) withEnv(t testing.TB, key, value string, fn func()) {
+	t.Helper()
+	prev := w.Getenv(key)
+	w.Setenv(key, value)
+	defer w.Setenv(key, prev)
+	fn()
+}
+
+// thrUserScopeAgents is the user-scope half of the agy fallback: `lotan init
+// --user` installs inlined persona agents for agy and Pi, `lotan verify
+// --user` audits them, and `lotan activate --user` merges only the subagent
+// bindings into the operator's existing Pi settings.
+func thrUserScopeAgents(t *testing.T, w *thrWorld) {
+	t.Helper()
+	piDir := filepath.Join(w.Home, ".pi", "agent")
+	prevPiDir := w.Getenv("PI_CODING_AGENT_DIR")
+	w.Setenv("PI_CODING_AGENT_DIR", piDir)
+	defer w.Setenv("PI_CODING_AGENT_DIR", prevPiDir)
+	settingsPath := filepath.Join(piDir, "settings.json")
+	customAgent := filepath.Join(piDir, "agents", "custom.md")
+	const customBody = "---\nname: custom\n---\nA user-owned agent.\n"
+	writeFile(t, settingsPath, `{"defaultProvider": "operator-provider", "defaultModel": "operator-model", "packages": ["npm:operator-pkg"], "subagents": {"keepMe": {"x": 1}}}`, 0o600)
+	writeFile(t, customAgent, customBody, 0o600)
+
+	// Install: no repository is involved, and the user's own files stay put.
+	w.must(t, 0, "init", "--user", "--yes")
+	w.must(t, 0, "verify", "--user")
+	agyAgent := filepath.Join(w.Home, ".gemini", "config", "plugins", "lotan", "agents", "agy-mid-engineer.md")
+	piAgent := filepath.Join(piDir, "agents", "lotan", "mid-engineer.md")
+	for path, name := range map[string]string{agyAgent: "agy-mid-engineer", piAgent: "mid-engineer"} {
+		body := readFixture(t, path)
+		// The persona body is inlined, with no pointer to a repo-relative file
+		// a worktree without .lotan/ would not have.
+		if !strings.Contains(body, "name: \""+name+"\"") ||
+			strings.Contains(body, "Read `.lotan/personas/") {
+			t.Errorf("%s is not an inlined mid-engineer agent:\n%s", path, body)
+		}
+	}
+	if got := readFixture(t, customAgent); got != customBody {
+		t.Errorf("init --user rewrote the user-owned agent: %q", got)
+	}
+
+	// verify audits $PI_CODING_AGENT_DIR/agents/lotan/ only: a stray file
+	// there is drift, a sibling user agent is not.
+	stray := filepath.Join(piDir, "agents", "lotan", "stray.md")
+	writeFile(t, stray, "stray\n", 0o600)
+	w.must(t, 1, "verify", "--user")
+	if err := os.Remove(stray); err != nil {
+		t.Fatal(err)
+	}
+	w.must(t, 0, "verify", "--user")
+
+	// Activate merges only the subagent bindings.
+	var act struct {
+		Schema   string `json:"schema"`
+		Settings string `json:"settings"`
+		Changed  bool   `json:"changed"`
+	}
+	if err := json.Unmarshal([]byte(w.must(t, 0, "--json", "activate", "--user").Stdout), &act); err != nil {
+		t.Fatal(err)
+	}
+	if act.Schema != "lotan.activate.user/v1" || act.Settings != settingsPath || !act.Changed {
+		t.Errorf("activate --user = %+v, want a change to %s", act, settingsPath)
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(readFixture(t, settingsPath)), &settings); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"defaultProvider": `"operator-provider"`, "defaultModel": `"operator-model"`, "packages": `["npm:operator-pkg"]`} {
+		var got bytes.Buffer
+		if err := json.Compact(&got, settings[key]); err != nil || got.String() != want {
+			t.Errorf("settings.%s = %s, want the operator's %s kept", key, settings[key], want)
+		}
+	}
+	var subagents map[string]json.RawMessage
+	if err := json.Unmarshal(settings["subagents"], &subagents); err != nil {
+		t.Fatalf("settings.subagents: %v", err)
+	}
+	for _, key := range []string{"agentOverrides", "agentOverridesByProvider", "reviewerBindings", "keepMe"} {
+		if _, ok := subagents[key]; !ok {
+			t.Errorf("settings.subagents lacks %q; has %v", key, slices.Sorted(maps.Keys(subagents)))
+		}
+	}
+	if _, ok := subagents["modelScope"]; ok {
+		t.Errorf("activate --user wrote subagents.modelScope, which would block the operator's own agents")
+	}
+	// A second activation finds the settings current, and verify stays clean.
+	if err := json.Unmarshal([]byte(w.must(t, 0, "--json", "activate", "--user").Stdout), &act); err != nil || act.Changed {
+		t.Errorf("second activate --user = %+v (%v), want unchanged", act, err)
+	}
+	if got := readFixture(t, customAgent); got != customBody {
+		t.Errorf("activate --user rewrote the user-owned agent: %q", got)
+	}
+	w.must(t, 0, "verify", "--user")
+}
+
+// thrWorktreeTiersResolve runs `lotan tiers resolve --agy` in a linked
+// worktree of a primary checkout whose core assets are untracked, so the
+// worktree has no .lotan/: the core comes from the primary checkout, layered
+// with the worktree's own .agents/agy-tiers.toml and .agents/overlay/; under
+// LOTAN_STEALTH=1 the checkout's .agents/ is ignored.
+func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
+	t.Helper()
+	ctx := w.ctx
+	// The primary's core is the installed one (init --user ran), with its
+	// balanced gemini binding changed so its origin shows in the answer.
+	primary := filepath.Join(w.Root, "primary")
+	w.run("", "git", "init", "--quiet", "--initial-branch=main", primary)
+	for _, rel := range []string{"adapter.toml", "tiers.toml", "agy-tiers.toml"} {
+		body := readFixture(t, filepath.Join(w.Home, ".lotan", "adapters", rel))
+		if rel == "agy-tiers.toml" {
+			re := regexp.MustCompile(`(?m)^(\[tiers\.balanced\.gemini\]\r?\n)model\s*=\s*"[^"]*"`)
+			if !re.MatchString(body) {
+				t.Fatalf("the installed agy-tiers.toml has no [tiers.balanced.gemini] model binding to rewrite")
+			}
+			body = re.ReplaceAllString(body, "${1}model = \"primary-gemini-balanced\"")
+		}
+		writeFile(t, filepath.Join(primary, ".lotan", "adapters", rel), body, 0o644)
+	}
+	w.run(primary, "git", "commit", "--quiet", "--allow-empty", "-m", "chore: empty root")
+	wt := filepath.Join(w.Root, "primary-wt")
+	w.run(primary, "git", "worktree", "add", "--quiet", "-b", "feature", wt)
+	if thrExists(filepath.Join(wt, ".lotan")) {
+		t.Fatalf("the linked worktree has a .lotan/: the journey needs one without")
+	}
+	writeFile(t, filepath.Join(wt, ".agents", "agy-tiers.toml"), "[personas.sdet.gemini]\nmodel = \"worktree-gemini-sdet\"\neffort = \"high\"\n", 0o644)
+	writeFile(t, filepath.Join(wt, ".agents", "overlay", "overlay.toml"), "[personas.wt-specialist]\ndescription = \"A worktree-local specialist\"\nrole = \"review\"\ntier = \"balanced\"\n", 0o644)
+	writeFile(t, filepath.Join(wt, ".agents", "overlay", "personas", "wt-specialist.md"), "# Worktree specialist\n", 0o644)
+
+	resolve := func(persona string) (int, tiersDoc, string) {
+		t.Helper()
+		res := w.Run(ctx, wt, bins.Lotan, "tiers", "resolve", "--agy", "--json", persona)
+		var doc tiersDoc
+		if res.Code == 0 {
+			if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+				t.Fatalf("lotan tiers resolve --agy %s is not JSON: %v\n%s", persona, err, res.Stdout)
+			}
+		}
+		return res.Code, doc, res.Stderr
+	}
+
+	// The worktree's override and overlay persona layer over the primary's core.
+	code, doc, errs := resolve("sdet")
+	if code != 0 || doc.Schema != "lotan.tiers.resolve/v1" || doc.Target != "agy" || doc.Model != "worktree-gemini-sdet" || doc.Effort != "high" {
+		t.Errorf("sdet in the worktree = exit %d %+v (%s), want the worktree override", code, doc, errs)
+	}
+	if code, doc, errs = resolve("mid-engineer"); code != 0 || doc.Model != "primary-gemini-balanced" || doc.Family != "gemini" {
+		t.Errorf("mid-engineer in the worktree = exit %d %+v (%s), want the primary checkout's core binding", code, doc, errs)
+	}
+	if code, doc, errs = resolve("wt-specialist"); code != 0 || doc.Tier != "balanced" || doc.Model != "primary-gemini-balanced" {
+		t.Errorf("wt-specialist in the worktree = exit %d %+v (%s), want the overlay persona on the balanced tier", code, doc, errs)
+	}
+
+	// The user-scope baseline: what the installed core alone resolves, with no
+	// repository in play. Read from the CLI, not from the checked-in TOML.
+	userResolve := func(persona string) tiersDoc {
+		t.Helper()
+		res := w.Run(ctx, wt, bins.Lotan, "tiers", "resolve", "--user", "--agy", "--json", persona)
+		if res.Code != 0 {
+			t.Fatalf("lotan tiers resolve --user --agy %s = exit %d (%s)", persona, res.Code, res.Stderr)
+		}
+		var d tiersDoc
+		if err := json.Unmarshal([]byte(res.Stdout), &d); err != nil {
+			t.Fatalf("lotan tiers resolve --user --agy %s is not JSON: %v\n%s", persona, err, res.Stdout)
+		}
+		return d
+	}
+	userMid, userSdet := userResolve("mid-engineer"), userResolve("sdet")
+	if userMid.Model == "" || userMid.Model == "primary-gemini-balanced" {
+		t.Fatalf("user-scope mid-engineer = %+v, want a model distinct from the primary checkout's marker", userMid)
+	}
+	if userSdet.Model == "" || userSdet.Model == "worktree-gemini-sdet" {
+		t.Fatalf("user-scope sdet = %+v, want a model distinct from the worktree override", userSdet)
+	}
+
+	// Under stealth the checkout's .agents/ and the primary's .lotan/ are never
+	// read: the override and the overlay persona vanish, and the core is the
+	// installed user-scope one.
+	w.withEnv(t, "LOTAN_STEALTH", "1", func() {
+		if code, doc, errs := resolve("sdet"); code != 0 || doc.Model != userSdet.Model || doc.Effort != userSdet.Effort {
+			t.Errorf("sdet under LOTAN_STEALTH=1 = exit %d %+v (%s), want the user-scope binding %+v, not the checkout's override", code, doc, errs, userSdet)
+		}
+		if code, doc, errs := resolve("mid-engineer"); code != 0 || doc.Model != userMid.Model || doc.Family != userMid.Family {
+			t.Errorf("mid-engineer under LOTAN_STEALTH=1 = exit %d %+v (%s), want the user-scope binding %+v, not the primary checkout's", code, doc, errs, userMid)
+		}
+		if code, _, errs := resolve("wt-specialist"); code != 1 || !strings.Contains(errs, "unknown persona") {
+			t.Errorf("wt-specialist under LOTAN_STEALTH=1 = exit %d (%s), want the checkout's overlay ignored (exit 1, unknown persona)", code, errs)
+		}
+	})
+}
+
+// tiersDoc is `lotan tiers resolve --json`.
+type tiersDoc struct {
+	Schema string `json:"schema"`
+	Tier   string `json:"tier"`
+	Target string `json:"target"`
+	Family string `json:"family"`
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
 }
 
 // ---- IT-THR-03 ---------------------------------------------------------------
