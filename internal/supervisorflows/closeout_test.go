@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -505,6 +506,70 @@ func TestResearchEpicClosesDirectlyOrThroughAnArchivePR(t *testing.T) {
 	wantKinds(t, h.tick(t), WakeResearchEpicOpen)
 	if len(h.src.Closed) != 0 {
 		t.Fatalf("closed with auto-close off: %v", h.src.Closed)
+	}
+}
+
+func TestAcceptanceGateHoldsTheEpicMergeAfterArchiveAndSync(t *testing.T) {
+	const other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	accEpic := func(stage model.CloseoutStage, status acceptance.Status, headSHA, waived string) CloseoutEpic {
+		e := epicPR(gateMergedPR)
+		e.Stage, e.AcceptanceRequired, e.AcceptanceStatus, e.AcceptanceHeadSHA, e.AcceptanceWaivedSHA = stage, true, status, headSHA, waived
+		return e
+	}
+
+	// While acceptance runs the change is still archived onto the branch
+	// first, and the merge waits.
+	h := newCoHarness(accEpic(model.CloseoutAcceptanceRunning, acceptance.StatusRunning, coHead, ""))
+	openPR(h, nil)
+	h.git.Active["origin/epic/e1|chg"] = true
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.git.Calls, []string{"archive chg", "push epic/e1"}) || len(h.forge.Merges) != 0 {
+		t.Fatalf("calls = %v merges = %+v, want archive+push and no merge", h.git.Calls, h.forge.Merges)
+	}
+
+	// A behind branch is synced with origin/main before acceptance is judged.
+	h = newCoHarness(accEpic(model.CloseoutAcceptanceRemediating, acceptance.StatusRemediating, coHead, ""))
+	openPR(h, func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "BEHIND" })
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.git.Calls, []string{"merge origin/main", "push epic/e1"}) || len(h.forge.Merges) != 0 {
+		t.Fatalf("calls = %v merges = %+v, want merge-sync and no merge", h.git.Calls, h.forge.Merges)
+	}
+
+	// Green and clean never merges unless acceptance passed or was waived at
+	// exactly the PR head.
+	for name, tc := range map[string]struct {
+		e     CloseoutEpic
+		merge bool
+	}{
+		"pending":          {accEpic(model.CloseoutPROpen, acceptance.StatusPending, coHead, ""), false},
+		"passed elsewhere": {accEpic(model.CloseoutPROpen, acceptance.StatusPassed, other, ""), false},
+		"waived elsewhere": {accEpic(model.CloseoutPROpen, acceptance.StatusWaived, other, other), false},
+		"passed at head":   {accEpic(model.CloseoutPROpen, acceptance.StatusPassed, coHead, ""), true},
+		"waived at head":   {accEpic(model.CloseoutPROpen, acceptance.StatusWaived, coHead, coHead), true},
+	} {
+		h := newCoHarness(tc.e)
+		openPR(h, nil)
+		wantKinds(t, h.tick(t))
+		if got := len(h.forge.Merges) == 1; got != tc.merge {
+			t.Fatalf("%s: merges = %+v, want merged=%v", name, h.forge.Merges, tc.merge)
+		}
+	}
+
+	// Escalated acceptance wakes even before the PR is open, and never merges.
+	h = newCoHarness(accEpic(model.CloseoutAcceptanceEscalated, acceptance.StatusEscalated, coHead, ""))
+	w := h.tick(t)
+	wantKinds(t, w, WakeAcceptanceEscalated)
+	if w[0].Severity != WakeEscalate {
+		t.Fatalf("escalated wake severity = %s, want escalate", w[0].Severity)
+	}
+	openPR(h, nil)
+	if w, err := h.rawTick(); err != nil {
+		t.Fatal(err)
+	} else {
+		wantKinds(t, w, WakeAcceptanceEscalated)
+	}
+	if len(h.forge.Merges) != 0 {
+		t.Fatalf("escalated acceptance merged: %+v", h.forge.Merges)
 	}
 }
 

@@ -33,6 +33,11 @@ func TestStatusPrintsEffectiveLifecycleAndSources(t *testing.T) {
 test = "check repo"
 [handoff]
 default = "branch"
+[acceptance]
+max_remediation_rounds = 3
+[spec_tests]
+enabled = true
+test_globs = ["internal/**/*_test.go"]
 [ux]
 surface = "web"
 paths = ["internal/hubui/"]
@@ -68,6 +73,11 @@ owns = ["tools/"]
 		ux.VerifyCommand.Value == nil || *ux.VerifyCommand.Value != "mise run hubui:verify" ||
 		e.PackageOwners[2].Persona != "ux-designer" || e.PackageOwners[2].Paths[0] != "internal/hubui/" {
 		t.Fatalf("unexpected lifecycle ux %+v and owners %+v", ux, e.PackageOwners)
+	}
+	if a, st := e.Acceptance, e.SpecTests; a.Mode.Value != "required" || a.Mode.Source != "core" ||
+		a.MaxRemediationRounds.Value != 3 || a.MaxRemediationRounds.Source != "repo" ||
+		!st.Enabled.Value || st.Enabled.Source != "repo" || st.CoverageMode.Value != "diff" || st.CoverageMode.Source != "core" {
+		t.Fatalf("unexpected lifecycle acceptance %+v and spec_tests %+v", a, st)
 	}
 	var raw struct {
 		Lifecycle struct {

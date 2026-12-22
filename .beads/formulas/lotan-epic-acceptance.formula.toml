@@ -1,0 +1,112 @@
+# lotan-epic-acceptance — isolated, read-only epic acceptance audit.
+# Overview: .lotan/workflows/lotan-epic-acceptance.md.
+#
+#   bd mol wisp lotan-epic-acceptance --var epic_id=<epic-id> \
+#     --var head_sha=$LOTAN_ACCEPTANCE_HEAD_SHA \
+#     --var output_path=$LOTAN_ACCEPTANCE_OUTPUT \
+#     [--var base_ref=origin/main]
+
+formula = "lotan-epic-acceptance"
+description = "Read-only epic acceptance audit: intake OpenSpec (active or archived), plan-architect OpenSpec-to-diff audit, sdet hermetic verification, emit lotan.epic.acceptance.report/v1"
+version = 1
+type = "workflow"
+phase = "vapor"
+
+[vars.epic_id]
+description = "Epic bead ID being audited"
+required = true
+
+[vars.head_sha]
+description = "Exact 40-hex commit SHA pinned for acceptance ($LOTAN_ACCEPTANCE_HEAD_SHA)"
+required = true
+
+[vars.output_path]
+description = "Output file path for lotan.epic.acceptance.report/v1 JSON ($LOTAN_ACCEPTANCE_OUTPUT)"
+required = true
+
+[vars.base_ref]
+description = "Base ref for epic diff comparison (default origin/main)"
+default = "origin/main"
+
+[[steps]]
+id = "intake"
+title = "Verify clean pinned worktree, read epic metadata, and locate OpenSpec change"
+phase = "intake"
+type = "task"
+description = """
+Persona: workflow-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py acceptance.intake "step=<step-id> mol=<root-id> epic={{epic_id}} head={{head_sha}}" || true
+```
+
+Read-only: never edit repo files, commit, push, create beads, or write `acceptance_json`.
+
+1. Verify clean worktree (`git status --short` empty) and `git rev-parse HEAD` equals `{{head_sha}}`. Record any mismatch or dirty tree as a blocking failure for `emit-report`.
+2. Read `bd show {{epic_id}} --json` to extract `openspec_change` (from metadata or notes) and list child bead statuses/notes.
+3. Locate the OpenSpec directory in either `openspec/changes/<change>/` (active) **or** `openspec/changes/archive/*-<change>/` (already archived). Record the resolved path (or missing-OpenSpec blocking failure) in step notes.
+"""
+acceptance = "Worktree cleanliness and HEAD SHA verified, epic and child notes read, and active or archived OpenSpec change path located."
+
+[[steps]]
+id = "spec-audit"
+title = "Audit OpenSpec artifacts and child notes against integrated epic diff (read-only)"
+phase = "review"
+type = "task"
+needs = ["intake"]
+description = """
+Persona: plan-architect
+
+```sh
+python3 .lotan/scripts/report_position.py acceptance.spec-audit "step=<step-id> mol=<root-id> epic={{epic_id}} head={{head_sha}}" || true
+```
+
+Spawn `plan-architect` (strictly read-only) on the resolved OpenSpec directory (`openspec/changes/<change>/` or `openspec/changes/archive/*-<change>/`) and `git diff {{base_ref}}...HEAD`:
+1. Compare `proposal.md` (in-scope items, settled decisions), `design.md` (architecture, `## IT Impact`), `tasks.md`, `specs/**/spec.md`, and child bead/PR notes against the integrated diff.
+2. Flag every omitted requirement, silently narrowed criterion, unapproved deferral, unsynced delta spec, or `spec-contradiction` / `needs-human` blocker as a `blocking` gap with concrete evidence, owning engineer persona (`junior-engineer` | `mid-engineer` | `senior-engineer`), and affected file paths.
+3. Record all gaps and advisory observations in step notes; never edit files or file beads.
+"""
+acceptance = "Read-only OpenSpec-to-diff audit complete with structured gap list recorded in step notes."
+
+[[steps]]
+id = "verify-audit"
+title = "Run hermetic quality, spec-test, integration, and skill-eval checks (read-only)"
+phase = "review"
+type = "task"
+needs = ["intake"]
+description = """
+Persona: sdet
+
+```sh
+python3 .lotan/scripts/report_position.py acceptance.verify-audit "step=<step-id> mol=<root-id> epic={{epic_id}} head={{head_sha}}" || true
+```
+
+Spawn `sdet` (strictly read-only) to run and judge hermetic verification on exact `HEAD`:
+1. Read `lotan --json status | jq .lifecycle`.
+2. Run lifecycle `quality_gates` (`test`, `lint`, `format` check) with unmasked exit codes.
+3. When `lifecycle.spec_tests.enabled.value` is `true`, run `lotan spec check --diff-base {{base_ref}}` and `[spec_tests] run_command.value` (when set); record pass/fail and any uncovered/dangling/drifted requirements.
+4. When `internal/itest` and `internal/itaudit` both exist and `git diff --name-only {{base_ref}}...HEAD` touches seams or `openspec/specs/lotan/`, run `mise run go:test:it` and `mise run go:it:audit`.
+5. When `git diff --name-only {{base_ref}}...HEAD` touches `.lotan/skills/` or `.lotan/workflows/`, verify passing blast-radius `lotan skill eval` evidence (or run `lotan skill eval prepare --affected {{base_ref}}`, `run`, `score --json`).
+6. Judge behavioral/integration-test adequacy per `docs/testing.md` and record all check outcomes and blocking gaps in step notes.
+"""
+acceptance = "Hermetic verification checks executed and SDET adequacy findings recorded in step notes."
+
+[[steps]]
+id = "emit-report"
+title = "Assemble and write lotan.epic.acceptance.report/v1 JSON manifest"
+phase = "close"
+type = "task"
+needs = ["spec-audit", "verify-audit"]
+description = """
+Persona: workflow-mechanic
+
+```sh
+python3 .lotan/scripts/report_position.py acceptance.emit-report "step=<step-id> mol=<root-id> epic={{epic_id}} head={{head_sha}}" || true
+```
+
+1. Combine `intake`, `spec-audit`, and `verify-audit` results into a single `lotan.epic.acceptance.report/v1` JSON object (<= 64 KiB) with `schema`, `epic_id` (`{{epic_id}}`), `head_sha` (`{{head_sha}}`), `verdict` (`pass` iff zero `blocking` gaps and zero `fail` checks, else `fail`), `summary`, `checks` (each check `status` must be `pass`, `fail`, or `skip`), and `gaps`.
+2. Write the JSON file to `{{output_path}}` and validate JSON syntax, schema version, `head_sha` match, check statuses (`pass`, `fail`, or `skip`), verdict consistency, and size <= 65536 bytes.
+3. Confirm `git status --short` is clean and `git rev-parse HEAD` still equals `{{head_sha}}`. Never run `bd create`, `bd close`, `bd update --set-metadata`, `git commit`, `git push`, or `gh pr merge`.
+4. Burn this wisp (`bd mol burn <root-id>`), report `acceptance.end "epic={{epic_id}} verdict=<pass|fail> head={{head_sha}}"`, and end with `lotan done` when `$LOTAN_RUN` is set.
+"""
+acceptance = "Valid lotan.epic.acceptance.report/v1 written to output_path (<= 64 KiB), tree clean, zero state mutations."

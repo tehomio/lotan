@@ -1313,3 +1313,29 @@ func TestRunExportsHubLeaseActorAndStripsMarkerWhenStandalone(t *testing.T) {
 		}
 	})
 }
+
+func TestRunAcceptanceEnvPassthrough(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	outPath := filepath.Join(t.TempDir(), "acceptance-report.json")
+	var out bytes.Buffer
+	code := Run(Options{
+		RunID:             "lotan-epic",
+		JournalFile:       journalPath(t),
+		Argv:              []string{"sh", "-c", `printf '%s|%s|%s' "$LOTAN_WORKFLOW" "$LOTAN_ACCEPTANCE_HEAD_SHA" "$LOTAN_ACCEPTANCE_OUTPUT"`},
+		EnvPolicy:         config.DefaultEnvPolicy(), // scrubbed
+		ExtraEnv:          map[string]string{EnvWorkflow: "spoofed", EnvAcceptanceHeadSHA: "spoofed"},
+		Workflow:          events.WorkflowAcceptance,
+		AcceptanceHeadSHA: sha,
+		AcceptanceOutput:  outPath,
+		Clock:             frozen,
+		stdout:            &out,
+		stderr:            &bytes.Buffer{},
+	})
+	if code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	want := events.WorkflowAcceptance + "|" + sha + "|" + outPath
+	if got := out.String(); got != want {
+		t.Fatalf("child saw %q, want %q", got, want)
+	}
+}

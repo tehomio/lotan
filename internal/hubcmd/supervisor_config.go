@@ -23,6 +23,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
@@ -114,9 +115,18 @@ type RepoOverride struct {
 	Closeout   hubsupervisor.CloseoutRepoPolicy
 	Renovate   *hubsupervisor.RenovateRepoOverride
 	Deploy     RepoDeployOverride
+	Acceptance RepoAcceptanceOverride
 	// Release is the trusted [repos."<id>".release] policy; the zero value
 	// (Mode "") when the repository configures none.
 	Release hubsupervisor.ReleaseRepoPolicy
+}
+
+// RepoAcceptanceOverride holds per-repository epic acceptance gate overrides
+// under [repos.<r>.acceptance]; an unset field keeps the default (mode
+// "required", max_remediation_rounds 2).
+type RepoAcceptanceOverride struct {
+	Mode                 string
+	MaxRemediationRounds *int
 }
 
 // RepoDeployOverride holds per-repository deploy overrides under [repos.<r>.deploy].
@@ -418,11 +428,17 @@ type adapterTable struct {
 }
 
 type repoTable struct {
-	Guardrails *guardrailsTable   `toml:"guardrails"`
-	Closeout   *repoCloseoutTable `toml:"closeout"`
-	Renovate   *repoRenovateTable `toml:"renovate"`
-	Deploy     *repoDeployTable   `toml:"deploy"`
-	Release    *repoReleaseTable  `toml:"release"`
+	Guardrails *guardrailsTable     `toml:"guardrails"`
+	Closeout   *repoCloseoutTable   `toml:"closeout"`
+	Renovate   *repoRenovateTable   `toml:"renovate"`
+	Deploy     *repoDeployTable     `toml:"deploy"`
+	Acceptance *repoAcceptanceTable `toml:"acceptance"`
+	Release    *repoReleaseTable    `toml:"release"`
+}
+
+type repoAcceptanceTable struct {
+	Mode                 string `toml:"mode"`
+	MaxRemediationRounds *int   `toml:"max_remediation_rounds"`
 }
 
 // releasePRsTable is the [release_prs] table.
@@ -1545,6 +1561,16 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 				Adapter:         rt.Deploy.Adapter,
 			}
 		}
+		if rt.Acceptance != nil {
+			mode := strings.TrimSpace(rt.Acceptance.Mode)
+			if mode != "" && mode != lifecycleconfig.AcceptanceModeRequired && mode != lifecycleconfig.AcceptanceModeOff {
+				return fmt.Errorf(`%s.acceptance.mode must be "required" or "off"`, prefix)
+			}
+			if r := rt.Acceptance.MaxRemediationRounds; r != nil && (*r < 0 || *r > maxAcceptanceRemediationRounds) {
+				return fmt.Errorf("%s.acceptance.max_remediation_rounds must be an integer from 0 to %d", prefix, maxAcceptanceRemediationRounds)
+			}
+			ov.Acceptance = RepoAcceptanceOverride{Mode: mode, MaxRemediationRounds: rt.Acceptance.MaxRemediationRounds}
+		}
 		if rt.Release != nil {
 			rel, err := parseRepoRelease(prefix+".release", *rt.Release)
 			if err != nil {
@@ -1556,6 +1582,49 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 	}
 	c.Repos = out
 	return nil
+}
+
+// maxAcceptanceRemediationRounds bounds [repos.<r>.acceptance]
+// max_remediation_rounds, as lifecycle [acceptance] does.
+const maxAcceptanceRemediationRounds = 5
+
+// acceptancePolicy is repo's epic acceptance gate policy: the defaults (mode
+// "required", max_remediation_rounds 2) with any [repos.<r>.acceptance]
+// override applied.
+func (c SupervisorConfig) acceptancePolicy(repo hubstore.Repo) lifecycleconfig.Acceptance {
+	a := lifecycleconfig.Acceptance{
+		Mode:                 lifecycleconfig.Point[string]{Value: lifecycleconfig.AcceptanceModeRequired, Source: lifecycleconfig.Core},
+		MaxRemediationRounds: lifecycleconfig.Point[int]{Value: lifecycleconfig.DefaultAcceptanceMaxRemediationRounds, Source: lifecycleconfig.Core},
+	}
+	ov, ok := c.repoOverride(repo)
+	if !ok {
+		return a
+	}
+	if ov.Acceptance.Mode != "" {
+		a.Mode = lifecycleconfig.Point[string]{Value: ov.Acceptance.Mode, Source: lifecycleconfig.Global}
+	}
+	if r := ov.Acceptance.MaxRemediationRounds; r != nil {
+		a.MaxRemediationRounds = lifecycleconfig.Point[int]{Value: *r, Source: lifecycleconfig.Global}
+	}
+	return a
+}
+
+// acceptanceResolver is acceptancePolicy as the resolver the hub's
+// components take.
+func (c SupervisorConfig) acceptanceResolver(repo hubstore.Repo) (lifecycleconfig.Acceptance, error) {
+	return c.acceptancePolicy(repo), nil
+}
+
+// neverUnattended is the guardrail tokens of repo: the top-level
+// [guardrails] never_unattended plus the repository's own.
+func (c SupervisorConfig) neverUnattended(repo hubstore.Repo) []string {
+	out := slices.Clone(c.Guardrails.NeverUnattended)
+	for _, tok := range c.repoGuardrails(repo).NeverUnattended {
+		if !slices.Contains(out, tok) {
+			out = append(out, tok)
+		}
+	}
+	return out
 }
 
 func (c *SupervisorConfig) applyReleasePRs(t releasePRsTable) error {

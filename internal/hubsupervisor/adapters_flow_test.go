@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/acceptance"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
@@ -24,6 +25,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -1109,5 +1111,45 @@ func TestConcurrentCoexistenceAllSixFlows(t *testing.T) {
 
 	if deployExecRunner.count() != 1 || !slices.Contains(tracker.closedIDs(), "co-dep") {
 		t.Fatalf("deployExec=%d closed=%v, want 1 and co-dep closed", deployExecRunner.count(), tracker.closedIDs())
+	}
+}
+
+func TestCloseoutSourceEnumeratesAcceptanceStagesWithTheirGate(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "ep-acc", Kind: string(drains.KindEpic), SetBy: "operator", SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDrainCloseout(ctx, repoID, "ep-acc", &model.EpicCloseout{Epic: "ep-acc", Stage: model.CloseoutAcceptanceEscalated, PRNumber: 7}, 0); err != nil {
+		t.Fatal(err)
+	}
+	waivedSHA := strings.Repeat("b", 40)
+	tracker := newFakeDoltTracker("ep", beads.Record{
+		ID: "ep-acc", Title: "Epic", IssueType: "epic", Notes: "openspec=demo-change",
+		Metadata: json.RawMessage(`{"acceptance_json":{"schema_version":1,"status":"waived","head_sha":"` + waivedSHA +
+			`","escalation_reason":"cap","waiver":{"head_sha":"` + waivedSHA + `","actor":"ops","actor_role":"admin","reason":"verified"}}}`),
+	})
+	src := &hubsupervisor.ServerCloseoutSource{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		Acceptance: func(hubstore.Repo) (lifecycleconfig.Acceptance, error) {
+			return lifecycleconfig.Acceptance{Mode: lifecycleconfig.Point[string]{Value: lifecycleconfig.AcceptanceModeRequired}}, nil
+		},
+	}
+
+	epics, err := src.Epics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(epics) != 1 {
+		t.Fatalf("Epics = %+v, want the acceptance-escalated epic", epics)
+	}
+	e := epics[0]
+	if e.Stage != model.CloseoutAcceptanceEscalated || e.Change != "demo-change" || !e.AcceptanceRequired ||
+		e.AcceptanceStatus != acceptance.StatusWaived || e.AcceptanceHeadSHA != waivedSHA || e.AcceptanceWaivedSHA != waivedSHA {
+		t.Fatalf("epic = %+v, want acceptance-escalated with the required gate, its status, head and admin waiver", e)
 	}
 }

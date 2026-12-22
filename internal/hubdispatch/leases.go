@@ -80,6 +80,9 @@ func (d *Dispatcher) takeBackLocked(
 	}
 	d.log.Info("hub dispatch: lease taken back", "lease", l.LeaseID, "bead", l.BeadID, "state", state, "reason", reason)
 	d.queueVaultRevokeLocked(l.LeaseID)
+	if l.Workflow == events.WorkflowAcceptance {
+		d.resetAcceptanceLocked(tr, l.BeadID, now)
+	}
 	if w := d.workers[l.WorkerClientID]; w != nil {
 		if l.State == hubstore.LeasePendingAck {
 			// A lease never acknowledged (refused, ack timeout, operator
@@ -292,11 +295,14 @@ func (d *Dispatcher) renewedLocked(w *workerState, l hubstore.Lease, valid bool,
 // closes a non-research bead in Dolt idempotently if it is still open
 // (leaving an already-closed bead or a research goal bead alone), failed
 // releases the bead with a [hub-lease-failed] note for re-dispatch, and parked
-// blocks it with a [hub-lease-parked] note for a person. A report whose lease
+// blocks it with a [hub-lease-parked] note for a person. An acceptance lease's
+// report, whatever its outcome, is evaluated as the epic's acceptance verdict
+// instead (acceptanceReportLocked). A report whose lease
 // or fencing token is not the worker's live lease is ignored: a fenced worker
 // never mutates Dolt.
 func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string, r *hubpb.LeaseReport) {
-	defer d.flushVaultRevokes(ctx) // after the unlock below
+	defer d.flushVaultRevokes(ctx)    // after the unlock below
+	defer d.flushAcceptanceWakes(ctx) // after the unlock below
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.worker(clientID, sessionID) == nil {
@@ -316,8 +322,12 @@ func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string
 		return
 	}
 	who := fmt.Sprintf("lease %s on worker %s (fencing_token %d)", l.LeaseID, clientID, l.FencingToken)
-	switch outcome {
-	case OutcomeCompleted:
+	switch {
+	case l.Workflow == events.WorkflowAcceptance:
+		// The report carries the acceptance manifest, not a close: the hub
+		// evaluates it, records the verdict and gives the epic back.
+		detail, err = d.acceptanceReportLocked(ctx, tr, l, who, outcome, detail, now)
+	case outcome == OutcomeCompleted:
 		if l.Workflow != events.WorkflowResearch {
 			var status string
 			status, err = tr.StatusOf(l.BeadID)
@@ -331,7 +341,7 @@ func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string
 				}
 			}
 		}
-	case OutcomeParked:
+	case outcome == OutcomeParked:
 		err = tr.Block(l.BeadID, fmt.Sprintf("%s %s parked: %s", NoteLeaseParked, who, detail))
 	default:
 		err = tr.Release(l.BeadID, fmt.Sprintf("%s %s ended %s: %s", NoteLeaseFailed, who, outcome, detail))

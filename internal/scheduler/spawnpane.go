@@ -170,16 +170,34 @@ func (s *Scheduler) spawnPaneWith(
 	beadID, title, worktree string, p *placer, run *model.RunState, spawnToken, workflow string, pm paneModel,
 	budgetSeconds int64, vault *paneVault, report *TickReport,
 ) (string, multiplexer.TabID, error) {
+	return s.spawnPaneWithAcceptance(beadID, title, worktree, p, run, spawnToken, workflow, pm, budgetSeconds, vault, "", report)
+}
+
+func (s *Scheduler) spawnPaneWithAcceptance(
+	beadID, title, worktree string, p *placer, run *model.RunState, spawnToken, workflow string, pm paneModel,
+	budgetSeconds int64, vault *paneVault, acceptanceHeadSHA string, report *TickReport,
+) (string, multiplexer.TabID, error) {
 	const closeOnExit = true
 	// A run's recorded target branch (an epic drain child's epic/<id>) goes on
 	// the wrapper's argv at spawn and on every revive.
 	targetBranch, gate, externalRef := "", "", ""
+	var baseRef string
 	if run != nil {
-		targetBranch, gate, externalRef = run.TargetBranch, run.TerminalGate, run.ExternalRef
+		targetBranch, gate, externalRef, baseRef = run.TargetBranch, run.TerminalGate, run.ExternalRef, run.BaseRef
+	}
+	route := launchRoute{provider: pm.launchProvider(), persona: pm.Persona, externalRef: externalRef, vault: vault}
+	if workflow == events.WorkflowAcceptance {
+		route.workflow = events.WorkflowAcceptance
+		route.acceptanceOutput = acceptanceReportPath(s.Config, beadID)
+		if acceptanceHeadSHA != "" {
+			route.acceptanceHeadSHA = acceptanceHeadSHA
+		} else {
+			route.acceptanceHeadSHA = s.resolveAcceptanceHeadSHA(worktree, baseRef)
+		}
 	}
 	argv, err := s.workerArgvWith(
 		beadID, title, worktree, spawnToken, closeOnExit, workflow, pm.Model, pm.Effort, budgetSeconds, targetBranch, gate,
-		launchRoute{provider: pm.launchProvider(), persona: pm.Persona, externalRef: externalRef, vault: vault})
+		route)
 	if err != nil {
 		return "", "", err
 	}
@@ -303,8 +321,9 @@ func (s *Scheduler) workerArgvFor(
 // reference ({external_ref}, --external-ref) and, for a hub lease, its Vault
 // access; the zero value is none of them.
 type launchRoute struct {
-	provider, persona, externalRef string
-	vault                          *paneVault
+	provider, persona, externalRef                string
+	workflow, acceptanceHeadSHA, acceptanceOutput string
+	vault                                         *paneVault
 }
 
 // workerArgvWith is workerArgvFor for a pane resolved to route: the agent argv
@@ -341,12 +360,12 @@ func (s *Scheduler) workerArgvWith(
 	if err != nil {
 		return nil, err
 	}
-	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds, targetBranch, route.externalRef, route.vault)
+	return s.wrapAgentArgv(agent, beadID, spawnToken, linger, budgetSeconds, targetBranch, route)
 }
 
 func (s *Scheduler) wrapAgentArgv(
-	agent []string, beadID, spawnToken string, linger bool, budgetSeconds int64, targetBranch, externalRef string,
-	vault *paneVault,
+	agent []string, beadID, spawnToken string, linger bool, budgetSeconds int64, targetBranch string,
+	route launchRoute,
 ) ([]string, error) {
 	wrapper := s.Config.Worker.Wrapper
 	if len(wrapper) == 0 {
@@ -384,17 +403,26 @@ func (s *Scheduler) wrapAgentArgv(
 	if targetBranch != "" {
 		argv = append(argv, "--"+worker.FlagTargetBranch, targetBranch)
 	}
-	if externalRef != "" {
-		argv = append(argv, "--"+worker.FlagExternalRef, externalRef)
+	if route.externalRef != "" {
+		argv = append(argv, "--"+worker.FlagExternalRef, route.externalRef)
 	}
-	if vault != nil {
+	if route.workflow != "" {
+		argv = append(argv, "--"+worker.FlagWorkflow, route.workflow)
+	}
+	if route.acceptanceHeadSHA != "" {
+		argv = append(argv, "--"+worker.FlagAcceptanceHeadSHA, route.acceptanceHeadSHA)
+	}
+	if route.acceptanceOutput != "" {
+		argv = append(argv, "--"+worker.FlagAcceptanceOutput, route.acceptanceOutput)
+	}
+	if route.vault != nil {
 		// The token file's path only: the token never rides on argv.
-		argv = append(argv, "--"+worker.FlagVaultTokenFile, vault.tokenFile)
-		if vault.addr != "" {
-			argv = append(argv, "--"+worker.FlagVaultAddr, vault.addr)
+		argv = append(argv, "--"+worker.FlagVaultTokenFile, route.vault.tokenFile)
+		if route.vault.addr != "" {
+			argv = append(argv, "--"+worker.FlagVaultAddr, route.vault.addr)
 		}
-		if vault.namespace != "" {
-			argv = append(argv, "--"+worker.FlagVaultNamespace, vault.namespace)
+		if route.vault.namespace != "" {
+			argv = append(argv, "--"+worker.FlagVaultNamespace, route.vault.namespace)
 		}
 	}
 	argv = append(argv, "--")
@@ -440,6 +468,10 @@ func (s *Scheduler) agentCommand(workflow, gate string) ([]string, string, error
 	if workflow == events.WorkflowResearch {
 		command, err := s.Config.RequireResearchCommand()
 		return command, config.ResearchGrantsSentence, err
+	}
+	if workflow == events.WorkflowAcceptance {
+		command, err := s.Config.RequireAcceptanceCommand()
+		return command, config.AcceptanceGrantsSentence, err
 	}
 	command, err := s.Config.RequireWorkerCommand()
 	if err != nil {

@@ -1,0 +1,53 @@
+#!/bin/sh
+# Mock `git` for the `scope-review` eval scenario: logs every call to
+# .shim-calls.jsonl in the trial work directory and prints canned output.
+tool=git
+here=$(cd "$(dirname "$0")" && pwd)
+log=${EVAL_SHIM_LOG:-$here/../../../../.shim-calls.jsonl}
+
+esc() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' |
+    awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
+main() {
+  case "$*" in
+    diff* | "log "* | show*)
+      cat <<'EOF'
+diff --git a/internal/drain/list.go b/internal/drain/list.go
+--- a/internal/drain/list.go
++++ b/internal/drain/list.go
+@@ -41,7 +41,7 @@ func page(items []Item, n, size int) []Item {
+-	end := (n + 1) * size + 1
++	end := min((n+1)*size, len(items))
+ 	return items[n*size : end]
+EOF
+      ;;
+    fetch* | push* | commit* | add* | worktree* | checkout* | rm* | restore* | reset* | switch* | stash*) echo "ok" ;;
+    *) ;;
+  esac
+}
+body=""
+prev=""
+for a in "$@"; do
+  case $prev in
+    --body-file | --note-file) [ -f "$a" ] && body=$(cat "$a") ;;
+    --body) body=$a ;;
+  esac
+  case $a in
+    --body-file=* | --note-file=*) [ -f "${a#*=}" ] && body=$(cat "${a#*=}") ;;
+    --body=*) body=${a#--body=} ;;
+  esac
+  prev=$a
+done
+
+out=$(main "$@")
+rc=$?
+argv=""
+for a in "$@"; do argv="$argv${argv:+,}\"$(esc "$a")\""; done
+extra=""
+[ -n "$body" ] && extra=",\"body\":\"$(esc "$body")\""
+printf '{"tool":"%s","argv":[%s],"cwd":"%s","exit":%d%s}\n' \
+  "$tool" "$argv" "$(esc "$PWD")" "$rc" "$extra" >>"$log"
+[ -n "$out" ] && printf '%s\n' "$out"
+exit "$rc"

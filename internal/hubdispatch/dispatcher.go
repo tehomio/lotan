@@ -50,10 +50,12 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/selection"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // Defaults for zero Options fields.
@@ -110,6 +112,11 @@ type Options struct {
 	// VaultBroker, when set, mints per-lease Vault tokens. Nil disables
 	// Vault brokering.
 	VaultBroker VaultBroker
+	// Acceptance, when set, dispatches the epic acceptance gate: a finished
+	// epic drain carrying an OpenSpec change is leased as Workflow
+	// "acceptance" pinned to its epic/<id> tip, and the lease's report is
+	// evaluated server-side (acceptance.go). Nil dispatches no acceptance.
+	Acceptance *AcceptanceHooks
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Log receives dispatch events; nil discards them.
@@ -153,6 +160,9 @@ type Dispatcher struct {
 	// revokeQueue holds ended leases whose Vault accessor still has to be
 	// revoked; flushVaultRevokes drains it outside mu.
 	revokeQueue []string
+	// wakeQueue holds acceptance escalation wakes; flushAcceptanceWakes
+	// emits them outside mu.
+	wakeQueue []supervisorflows.WakeException
 }
 
 // New returns a Dispatcher. It does no I/O; Run starts it.
@@ -257,6 +267,7 @@ func (d *Dispatcher) Tick(ctx context.Context) error {
 	// Vault revocation and the orphan sweep are HTTP calls: they run after
 	// d.mu is released so a Vault outage cannot stall the workers' streams.
 	d.flushVaultRevokes(ctx)
+	d.flushAcceptanceWakes(ctx)
 	return errors.Join(append(errsOut, d.sweepVault(ctx))...)
 }
 
@@ -371,7 +382,15 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 		if c.TargetDefaultBranch {
 			targetBranch = defaultBranch
 		}
-		leased, err := d.leaseLocked(ctx, tr, hubRepoID, c, drainEpic, targetBranch, w, now)
+		workflow := c.Workflow
+		if workflow == "" {
+			workflow = defaultWorkflow
+		}
+		spec := leaseSpec{
+			BeadID: c.BeadID, Title: c.Title, Labels: c.Labels, Workflow: workflow,
+			TargetBranch: targetBranch, DrainEpic: drainEpic,
+		}
+		leased, err := d.leaseLocked(ctx, tr, hubRepoID, spec, w, now)
 		if leased {
 			w.freeSlots--
 			active[w.ClientID]++
@@ -380,7 +399,7 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 			return err // Vault mint failed: stop rather than retry every candidate
 		}
 	}
-	return nil
+	return d.dispatchAcceptanceLocked(ctx, tr, repo, drains, unfinished, leased, workers, active, now)
 }
 
 // drainScopes resolves drains, in rank order, into strictly ordered
@@ -465,33 +484,49 @@ func memberSet(epic string, sub []beads.Record) map[string]struct{} {
 	return set
 }
 
-// leaseLocked leases candidate c to w: store row, Dolt claim, DispatchLease
-// push. It reports whether the worker now holds the lease. The error is
-// non-nil (errVaultMint) only when minting the lease's Vault token failed and
-// the lease was given back: the caller stops dispatching for the tick.
+// leaseSpec is what one lease dispatches: the bead, the workflow it runs and
+// where. BeforePush, when set, runs after the Dolt claim and before the
+// DispatchLease is pushed; its failure gives the lease back.
+type leaseSpec struct {
+	BeadID, Title string
+	Labels        []string
+	Workflow      string
+	TargetBranch  string
+	DrainEpic     string
+	BeforePush    func() error
+}
+
+// leaseLocked leases spec to w: store row, Dolt claim, DispatchLease push. It
+// reports whether the worker now holds the lease. The error is non-nil
+// (errVaultMint) only when minting the lease's Vault token failed and the
+// lease was given back: the caller stops dispatching for the tick.
 func (d *Dispatcher) leaseLocked(
-	ctx context.Context, tr beads.Client, hubRepoID string, c selection.Candidate, drainEpic, targetBranch string, w *workerState, now time.Time,
+	ctx context.Context, tr beads.Client, hubRepoID string, spec leaseSpec, w *workerState, now time.Time,
 ) (bool, error) {
-	workflow := c.Workflow
-	if workflow == "" {
-		workflow = defaultWorkflow
-	}
+	workflow := spec.Workflow
 	l, err := d.store.CreateLease(ctx, hubstore.NewLease{
-		HubRepoID: hubRepoID, BeadID: c.BeadID, WorkerClientID: w.ClientID, WorkerSessionID: w.SessionID,
-		Workflow: workflow, TargetBranch: targetBranch, DrainEpic: drainEpic, Now: now, ExpiresAt: now.Add(d.opts.LeaseTTL),
+		HubRepoID: hubRepoID, BeadID: spec.BeadID, WorkerClientID: w.ClientID, WorkerSessionID: w.SessionID,
+		Workflow: workflow, TargetBranch: spec.TargetBranch, DrainEpic: spec.DrainEpic, Now: now, ExpiresAt: now.Add(d.opts.LeaseTTL),
 	})
 	if err != nil {
 		if !errors.Is(err, hubstore.ErrActiveLeaseExists) {
-			d.log.Warn("hub dispatch: creating lease", "repo", hubRepoID, "bead", c.BeadID, "err", err)
+			d.log.Warn("hub dispatch: creating lease", "repo", hubRepoID, "bead", spec.BeadID, "err", err)
 		}
 		return false, nil
 	}
-	if err := tr.Claim(c.BeadID); err != nil && !errors.Is(err, beads.ErrClaimAdopted) {
-		d.log.Info("hub dispatch: claim lost", "repo", hubRepoID, "bead", c.BeadID, "err", err)
+	if err := tr.Claim(spec.BeadID); err != nil && !errors.Is(err, beads.ErrClaimAdopted) {
+		d.log.Info("hub dispatch: claim lost", "repo", hubRepoID, "bead", spec.BeadID, "err", err)
 		if derr := d.store.DeleteLease(ctx, l.LeaseID); derr != nil {
 			d.log.Warn("hub dispatch: rolling back lease", "lease", l.LeaseID, "err", derr)
 		}
 		return false, nil
+	}
+	if spec.BeforePush != nil {
+		if err := spec.BeforePush(); err != nil {
+			d.log.Warn("hub dispatch: preparing lease; releasing", "lease", l.LeaseID, "bead", spec.BeadID, "err", err)
+			d.releaseUnpushedLocked(ctx, tr, l, "lease preparation failed", now)
+			return false, nil
+		}
 	}
 	vaultToken, err := d.mintVaultTokenLocked(ctx, l, hubRepoID, workflow)
 	if err != nil {
@@ -500,9 +535,9 @@ func (d *Dispatcher) leaseLocked(
 		return false, fmt.Errorf("%w: %w", errVaultMint, err)
 	}
 	dl := &hubpb.DispatchLease{
-		LeaseId: l.LeaseID, FencingToken: l.FencingToken, HubRepoId: hubRepoID, BeadId: c.BeadID,
-		Workflow: workflow, TargetBranch: l.TargetBranch, DrainEpic: drainEpic,
-		ExpiresAt: wireTime(l.ExpiresAt), BeadTitle: c.Title, BeadLabels: slices.Clone(c.Labels),
+		LeaseId: l.LeaseID, FencingToken: l.FencingToken, HubRepoId: hubRepoID, BeadId: spec.BeadID,
+		Workflow: workflow, TargetBranch: l.TargetBranch, DrainEpic: spec.DrainEpic,
+		ExpiresAt: wireTime(l.ExpiresAt), BeadTitle: spec.Title, BeadLabels: slices.Clone(spec.Labels),
 		VaultToken: vaultToken,
 	}
 	msg := &hubpb.ConnectResponse{Body: &hubpb.ConnectResponse_DispatchLease{DispatchLease: dl}}
@@ -511,8 +546,8 @@ func (d *Dispatcher) leaseLocked(
 		d.releaseUnpushedLocked(ctx, tr, l, "dispatch push failed", now)
 		return false, nil
 	}
-	d.log.Info("hub dispatch: leased", "repo", hubRepoID, "bead", c.BeadID, "client", w.ClientID,
-		"lease", l.LeaseID, "fencing", l.FencingToken)
+	d.log.Info("hub dispatch: leased", "repo", hubRepoID, "bead", spec.BeadID, "client", w.ClientID,
+		"lease", l.LeaseID, "fencing", l.FencingToken, "workflow", workflow)
 	return true, nil
 }
 
@@ -530,6 +565,9 @@ func (d *Dispatcher) releaseUnpushedLocked(ctx context.Context, tr beads.Client,
 		To: hubstore.LeaseReleased, Reason: reason, Now: now,
 	})
 	d.queueVaultRevokeLocked(l.LeaseID)
+	if l.Workflow == events.WorkflowAcceptance {
+		d.resetAcceptanceLocked(tr, l.BeadID, now)
+	}
 }
 
 // wireTime formats t as RFC 3339 UTC, the lotan.hub.v1 timestamp form.

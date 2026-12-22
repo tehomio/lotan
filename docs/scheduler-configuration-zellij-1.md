@@ -99,6 +99,9 @@ own command. Existing panes are not replaced.
 [worker]
 command = ["pi", "--model", "{model}", "--thinking", "{effort}", "Run the lotan-build skill for {bead}. {grants}"]
 research_command = ["pi", "Run the lotan-research skill for {bead}. {grants}"]
+# Optional local-only override for read-only epic acceptance panes; falls back to
+# `command` with AcceptanceGrantsSentence expanded into {grants} when unset.
+# acceptance_command = ["pi", "--model", "{model}", "--thinking", "{effort}", "Run the lotan-epic-acceptance workflow for {bead}. {grants}"]
 ```
 
 Worker argv, `usage.auth_file`/`usage.auth_key`, and

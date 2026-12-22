@@ -162,3 +162,88 @@ the flake, not silently extending the date.
   integration test in the same subsystem as `must-fix`.
 - Before each minor release, the read-only `lotan-it-audit` skill reviews the
   suite for retire/consolidate/fix candidates.
+
+## Spec-to-test traceability (`[spec_tests]` and `lotan spec check`)
+
+`itest.Register` binds Go integration journeys to requirements. The same two
+directions hold for tests in any language through the lifecycle `[spec_tests]`
+table, which this repository enables in `.agents/lifecycle.toml`:
+
+```toml
+[spec_tests]
+enabled = true
+spec_glob = "openspec/specs/lotan/*/spec.md"
+test_globs = ["internal/itest/**/*_test.go"]
+run_command = "mise run go:test:it"
+coverage_mode = "diff"
+require_every_spec = true
+waiver_file = ".agents/spec-waivers.toml"
+```
+
+`test_globs` is required when `enabled` is true; `run_command` is a single line
+that `lotan` never runs itself (a Build or Epic Acceptance gate runs it); the
+globs and `waiver_file` are clean repository-relative paths. The full key list
+and layering are in
+[`scheduler-lifecycle-selection.md`](./scheduler-lifecycle-selection.md#the-acceptance-and-spec_tests-tables).
+
+### Binding a test to a requirement
+
+A requirement is the `### Requirement: <Title>` heading of a spec under
+`spec_glob` (or of an active change's delta spec). A test file under
+`test_globs` names it by `<spec file>#<Title>` in one of:
+
+- `itest.Register(t, itest.Scenario{SpecRefs: [...]})` in Go (read from the
+  syntax tree, as `go:it:audit` does);
+- a source comment in any language, `@spec-ref: <spec file>#<Title>`, in a `//`,
+  `#`, `/* */`, `--` or `<!-- -->` comment: a Python, TypeScript, Rust or SQL test
+  binds the same way;
+- `@spec-waiver: <spec file>#<Title> | <reason>`, which declares that the
+  requirement has no test here and says why (a waiver without a reason is a
+  finding);
+- `@spec-drift-reviewed: <change-or-pr>`, which records that a test bound to a
+  `MODIFIED` requirement was reviewed against the new text without editing it
+  (the same role as `// itaudit:drift-reviewed=` for Go).
+
+Waivers that are not about one test (a requirement verified in another
+repository, or enforced by CI itself and the `lotan skill eval` gate rather than
+by Go code) go in the `waiver_file`, one `[[waiver]]` per requirement with an exact
+`spec_ref` and a non-empty `reason`. Do not write a Go journey over workflow YAML
+or skill prose to avoid a waiver: that is a prohibited prose test.
+
+### `lotan spec check`
+
+```sh
+lotan spec check [--diff-base <ref>] [--all] [--require-every-spec] [--json]
+mise exec -- go run ./cmd/lotan spec check --diff-base origin/main
+```
+
+It reads files and git history only and emits `lotan.spec.check/v1` with
+`--json`. With `[spec_tests]` disabled and neither strict flag it reports the
+check as skipped and exits `0`. Otherwise it checks both directions:
+
+- **Test to spec:** a reference naming no requirement (`dangling-ref`), a waiver
+  without a reason (`invalid-waiver`), and a test still bound to a `REMOVED`
+  requirement, or to a `MODIFIED` one from an unchanged file with no drift-review
+  note (`spec-drift`).
+- **Spec to test:** a requirement with neither a binding nor a waiver
+  (`uncovered-requirement`) is a finding for the requirements the diff against
+  `--diff-base` adds or modifies (`coverage_mode = "diff"`, the default; the base
+  defaults to `[worktree] base_ref`) or for every requirement (`coverage_mode =
+  "all"`, or `--all`). With `require_every_spec` (or `--require-every-spec`) a
+  spec file with no binding at all and an unwaived requirement is an
+  `uncovered-spec-file`.
+- **Planning deltas:** the diff-scoped coverage and drift rules see only canonical
+  spec files under `spec_glob`. An unarchived delta under
+  `openspec/changes/<change>/specs/` is ignored there, so a planning-only PR that
+  lands a prospective change exits `0` before any test exists (the same boundary
+  `go:it:audit` draws); a spec file declared only by such a delta is not an
+  `uncovered-spec-file` per diff either. Active deltas are still indexed, so a
+  `@spec-ref` to one resolves rather than dangling, and `--all` still demands
+  coverage of them. The rules bind when the change archives into `openspec/specs/`.
+
+Exit `0` is clean or skipped, `1` findings, `2` an invalid flag, configuration or
+git error. CI runs it in `go-lint` with `--diff-base origin/<base>` on pull
+requests, next to `go:it:audit`. Requirements that predate the table are held to
+the per-spec floor (every capability spec has at least one bound journey, or is
+fully waived), not one by one; a requirement a change adds or modifies must be
+bound or waived in that change.

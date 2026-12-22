@@ -4,11 +4,11 @@ package itest_test
 
 // Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy, UI
 // API projection, server-hosted supervisor flows, two-phase epic closeout,
-// release-train gate and branch sync (IT-HUB-01..11). Every scenario runs the
-// compiled lotan-server over a real SQLite hub store and compiled lotan loops,
-// stubbing only the external edges: the shared Dolt tracker the hub dispatches
-// from (DoltServer, seam_hub_dolt_test.go), bd, hc, GitHub and the worker's
-// agent.
+// release-train gate and branch sync, and the epic acceptance gate
+// (IT-HUB-01..12). Every scenario runs the compiled lotan-server over a real
+// SQLite hub store and compiled lotan loops, stubbing only the external edges:
+// the shared Dolt tracker the hub dispatches from (DoltServer,
+// seam_hub_dolt_test.go), bd, hc, GitHub and the worker's agent.
 
 import (
 	"bytes"
@@ -3926,4 +3926,356 @@ func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	if ask.Exited() {
 		t.Errorf("lotan ask exited while its question was pending:\n%s", ask.Output())
 	}
+}
+
+// ---- IT-HUB-13 --------------------------------------------------------------
+
+// hubAcceptanceState is the acceptance_json of an epic's metadata.
+type hubAcceptanceState struct {
+	Status           string   `json:"status"`
+	HeadSHA          string   `json:"head_sha"`
+	RoundsUsed       int      `json:"rounds_used"`
+	RemediationBeads []string `json:"remediation_beads"`
+	EscalationReason string   `json:"escalation_reason"`
+	Waiver           *struct {
+		HeadSHA   string `json:"head_sha"`
+		Actor     string `json:"actor"`
+		ActorRole string `json:"actor_role"`
+		Reason    string `json:"reason"`
+	} `json:"waiver"`
+}
+
+// hubAcceptanceOf is the acceptance_json the Dolt tracker holds for epic, with
+// the sibling metadata key openspec_change checked to survive every write.
+func hubAcceptanceOf(t testing.TB, dolt *DoltServer, epic string) hubAcceptanceState {
+	t.Helper()
+	is, ok := dolt.Issue(epic)
+	if !ok {
+		t.Fatalf("Dolt has no %s", epic)
+	}
+	var meta struct {
+		Change     string             `json:"openspec_change"`
+		Acceptance hubAcceptanceState `json:"acceptance_json"`
+	}
+	if err := json.Unmarshal([]byte(is.Metadata), &meta); err != nil || meta.Change == "" {
+		t.Fatalf("%s metadata = %q (%v), want acceptance_json beside its openspec_change", epic, is.Metadata, err)
+	}
+	return meta.Acceptance
+}
+
+// TestITHubEpicAcceptanceDispatchRemediationEscalationAndMergeGate: a
+// lotan-server drains three finished epics that each carry an OpenSpec change.
+// For each it leases the epic bead itself to the worker as an acceptance run
+// pinned to the exact tip of epic/<id>, in a detached checkout at that tip,
+// and refuses (409 acceptance-blocked, audited denied, no forge merge) to merge
+// the epic's integration PR while the run is out. The worker's report alone
+// decides: a remediable gap files one deduplicated child bead under its epic
+// and leaves the epic remediating; a spec-contradiction escalates with no child
+// bead and wakes the supervisor; a pass lets the merge through at that head. A
+// supervisor token cannot waive (403, audited); an admin's waiver is pinned to
+// one head and merges only there, never at a moved head, and leaves the epic's
+// other metadata alone.
+func TestITHubEpicAcceptanceDispatchRemediationEscalationAndMergeGate(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-13",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/admission/spec.md#Epic acceptance gate holds `openspec_change` epic merge until `head_sha` pass or waiver",
+			"openspec/specs/lotan/admission/spec.md#Dispatched isolated acceptance worker with bounded remediation and guardrail escalation",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-enforced epic acceptance merge gate on pull-request merge and closeout",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#`RoleAdmin`-only audited epic acceptance waiver endpoint",
+		},
+	})
+	const (
+		fixable    = "app-6" // a remediable gap
+		contradict = "app-7" // a spec contradiction
+		passing    = "app-8" // a clean pass
+	)
+	epics := []string{fixable, contradict, passing}
+	e := NewEnv(t)
+	var issues []DoltIssue
+	for _, id := range epics {
+		issues = append(issues,
+			DoltIssue{ID: id, Title: "Epic " + id, IssueType: "epic", Priority: 1, Metadata: `{"openspec_change":"change-` + id + `"}`},
+			DoltIssue{ID: id + ".1", Title: "Build " + id, Parent: id, Priority: 1, Status: "closed"})
+	}
+	dolt := StartDolt(t, issues...)
+	p := 1
+	var mine []BdBead
+	for _, id := range epics {
+		mine = append(mine, BdBead{Record: beads.Record{ID: id, Title: id, Status: beads.StatusInProgress, IssueType: "epic", Priority: &p}, Assignee: "lotan-hub"})
+	}
+	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: mine})
+
+	// Each epic branch is one commit ahead of main, pushed to the shared origin.
+	tips := map[string]string{}
+	for _, id := range epics {
+		e.Git("checkout", "--quiet", "-b", "epic/"+id, "main")
+		writeFile(t, filepath.Join(e.Repo, "feature-"+id+".txt"), id+"\n", 0o644)
+		e.Git("add", "-A")
+		e.Git("commit", "--quiet", "-m", "feat: "+id)
+		e.Git("push", "--quiet", "origin", "epic/"+id)
+		tips[id] = e.Git("rev-parse", "HEAD")
+		e.Git("checkout", "--quiet", "main")
+	}
+	keyPath, pub := writeForgeKey(t, e.Root)
+	var prs []forgePR
+	for i, id := range epics {
+		prs = append(prs, forgePR{Number: 6 + i, Title: "fix: ship " + id, Ref: "epic/" + id, SHA: tips[id]})
+	}
+	gh := newFakeGitHub(t, pub, prs)
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
+		forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
+	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg,
+		"--dispatch-interval", "200ms", "--closeout-interval", "200ms")
+	sup := connectHubSupervisor(t, s, "itest-sup")
+
+	// The acceptance worker is the pane's agent: it records its workflow,
+	// pinned tip and checkout, then holds until the scenario releases it, and
+	// writes the report prepared for that tip. (It must not exit before the
+	// worker journals the spawn.)
+	agentDir := filepath.Join(e.Root, "agent")
+	writeFile(t, filepath.Join(agentDir, "pi"), fmt.Sprintf(`#!/bin/sh
+dir=%s
+echo "$LOTAN_WORKFLOW|$LOTAN_ACCEPTANCE_HEAD_SHA|$(git rev-parse HEAD)|$(git symbolic-ref -q HEAD || echo detached)" >> "$dir/starts"
+# Polls: this is the agent standing in for pi, not the scenario's Go code.
+while [ ! -e "$dir/finish-$LOTAN_ACCEPTANCE_HEAD_SHA" ]; do sleep 0.05; done
+sed "s/HEADSHA/$LOTAN_ACCEPTANCE_HEAD_SHA/" "$dir/report-$LOTAN_ACCEPTANCE_HEAD_SHA.json" > "$LOTAN_ACCEPTANCE_OUTPUT"
+`, shellQuote(agentDir)), 0o755)
+	gapReport := func(epic, id, category, label string) string {
+		return `{"schema":"lotan.epic.acceptance.report/v1","epic_id":"` + epic + `","head_sha":"HEADSHA","verdict":"fail","summary":"gaps found",` +
+			`"gaps":[{"id":"` + id + `","title":"Gap ` + id + `","severity":"blocking","category":"` + category + `","owner":"mid-engineer",` +
+			`"summary":"The requirement is not implemented.","labels":[` + label + `]}]}`
+	}
+	reports := map[string]string{
+		fixable:    gapReport(fixable, "gap-1", "missing-requirement", `"worker-tag:remediation-pool"`),
+		contradict: gapReport(contradict, "gap-2", "spec-contradiction", ""),
+		passing: `{"schema":"lotan.epic.acceptance.report/v1","epic_id":"` + passing + `","head_sha":"HEADSHA","verdict":"pass",` +
+			`"summary":"every requirement is implemented","checks":[{"name":"go:test:it","status":"pass"}]}`,
+	}
+	for id, report := range reports {
+		writeFile(t, filepath.Join(agentDir, "report-"+tips[id]+".json"), report+"\n", 0o644)
+	}
+	tokenFile := filepath.Join(e.Root, "worker.token")
+	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
+	hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt,
+		WorkerCommand: []string{filepath.Join(agentDir, "pi")}}.configure()
+	installLifecycle(e)
+	hubLoop{e: e, Interval: "0.2"}.start("lotan loop (worker)")
+	waitClient(t, s, "the worker to register", func(c *hubpb.ClientInfo) bool { return c.GetMode() == "worker" })
+
+	post := func(token, path string, body any) (int, []byte) {
+		t.Helper()
+		return hubCall(t, s, http.MethodPost, hubRepoPath+path, token, body)
+	}
+	prOf := func(epic string) int { return 6 + slices.Index(epics, epic) }
+	merge := func(epic, head string) (int, []byte) {
+		t.Helper()
+		return post(s.Token, "/prs/"+strconv.Itoa(prOf(epic))+"/merge", map[string]any{"headSha": head})
+	}
+	mergedPRs := func() []string {
+		_, _, merges := gh.snapshot()
+		var got []string
+		for _, m := range merges {
+			got = append(got, m["number"])
+		}
+		return got
+	}
+	// denied is the reasons of the denied audit rows of action for target.
+	denied := func(action, target string) []string {
+		t.Helper()
+		var reasons []string
+		for _, row := range gateAudit(t, s, action) {
+			if row.Outcome == "denied" && row.Target == target {
+				reasons = append(reasons, row.Reason)
+			}
+		}
+		return reasons
+	}
+
+	// 1. Each finished epic is leased to the worker as an acceptance run
+	// pinned to its own epic/<id> tip. They are enrolled one at a time: the
+	// worker starts one pane per tick, and a lease it refuses is barred from it
+	// for a minute.
+	startCount := func() int {
+		b, _ := os.ReadFile(filepath.Join(agentDir, "starts"))
+		return len(strings.Fields(string(b)))
+	}
+	for n, id := range epics {
+		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: id})
+		if code != http.StatusCreated {
+			t.Fatalf("POST %s/drains for %s = %d %s, want 201", hubRepoPath, id, code, body)
+		}
+		l := leaseWith(t, s, id, 1, "active", "")
+		if l.GetWorkflow() != "acceptance" || l.GetTargetBranch() != "epic/"+id || l.GetDrainEpic() != id {
+			t.Fatalf("lease of %s = %v, want the acceptance workflow onto epic/%s under drain epic %s", id, l, id, id)
+		}
+		if st := hubAcceptanceOf(t, dolt, id); st.Status != "running" || st.HeadSHA != tips[id] {
+			t.Fatalf("%s acceptance_json = %+v, want running at %s", id, st, tips[id])
+		}
+		WaitFor(t, hubWait, "the acceptance pane of "+id+" to start", func() bool { return startCount() == n+1 })
+	}
+	b, _ := os.ReadFile(filepath.Join(agentDir, "starts"))
+	for _, id := range epics {
+		if want := "acceptance|" + tips[id] + "|" + tips[id] + "|detached"; !slices.Contains(strings.Fields(string(b)), want) {
+			t.Errorf("acceptance panes started as %q, want one as %q (workflow, pinned tip, checkout HEAD, detached)", b, want)
+		}
+	}
+
+	// 2. While a run is out its epic's integration PR cannot merge: 409 before
+	// any forge merge call, audited denied.
+	if code, body := merge(fixable, tips[fixable]); code != http.StatusConflict || gateError(body) != "acceptance-blocked" {
+		t.Fatalf("merge while acceptance runs = %d %s, want 409 acceptance-blocked", code, body)
+	}
+	if got := denied("pr.merge", "#"+strconv.Itoa(prOf(fixable))); !slices.Equal(got, []string{"acceptance_running"}) {
+		t.Errorf("denied pr.merge audit reasons = %v, want [acceptance_running]", got)
+	}
+	if got := mergedPRs(); len(got) != 0 {
+		t.Fatalf("forge merges %v while acceptance runs, want none", got)
+	}
+
+	// 3. The reports decide.
+	for _, id := range epics {
+		writeFile(t, filepath.Join(agentDir, "finish-"+tips[id]), "", 0o600)
+	}
+	for _, id := range epics {
+		leaseWith(t, s, id, 1, "released", "")
+	}
+	// remediable: one deduplicated child under the epic, remediating, round 1.
+	st := hubAcceptanceOf(t, dolt, fixable)
+	var children []DoltIssue
+	for _, c := range dolt.Children(fixable) {
+		if c.ID != fixable+".1" {
+			children = append(children, c)
+		}
+	}
+	if st.Status != "remediating" || st.HeadSHA != tips[fixable] || st.RoundsUsed != 1 || len(children) != 1 || !slices.Equal(st.RemediationBeads, []string{children[0].ID}) {
+		t.Fatalf("%s acceptance_json = %+v with children %+v, want remediating at %s in round 1 with one remediation bead", fixable, st, children, tips[fixable])
+	}
+	if c := children[0]; !strings.Contains(c.Description, "acceptance-dedup: acceptance:"+fixable+":") || !slices.Contains(c.Labels, "acceptance-remediation") || c.IssueType != "task" {
+		t.Errorf("remediation bead = %+v, want an acceptance-remediation task carrying its dedup marker", c)
+	}
+	// contradiction: escalated, no child bead, the supervisor woken once.
+	st = hubAcceptanceOf(t, dolt, contradict)
+	if got := len(dolt.Children(contradict)); st.Status != "escalated" || st.EscalationReason == "" || got != 1 {
+		t.Errorf("%s acceptance_json = %+v with %d children, want escalated with a reason and no remediation bead", contradict, st, got)
+	}
+	wake := sup.waitWake(t, "closeout", "epic-acceptance-escalated", "epic", contradict)
+	if wakeFacts(t, wake)["head_sha"] != tips[contradict] {
+		t.Errorf("escalation wake facts = %v, want head_sha %s", wakeFacts(t, wake), tips[contradict])
+	}
+	// pass: recorded at the tip.
+	if st = hubAcceptanceOf(t, dolt, passing); st.Status != "passed" || st.HeadSHA != tips[passing] {
+		t.Errorf("%s acceptance_json = %+v, want passed at %s", passing, st, tips[passing])
+	}
+	// each epic bead is given back, noting why.
+	for _, id := range epics {
+		if is, _ := dolt.Issue(id); is.Status != "open" || !strings.Contains(is.Notes, "[hub-acceptance]") {
+			t.Errorf("%s = %s with notes %q, want it open again with a [hub-acceptance] note", id, is.Status, is.Notes)
+		}
+	}
+
+	// 4. The gate follows the verdict: refused for the remediating and the
+	// escalated epic, open for the passed one at exactly its head.
+	if code, body := merge(contradict, tips[contradict]); code != http.StatusConflict || gateError(body) != "acceptance-blocked" {
+		t.Fatalf("merge of the escalated epic = %d %s, want 409 acceptance-blocked", code, body)
+	}
+	if code, body := merge(fixable, tips[fixable]); code != http.StatusConflict || gateError(body) != "acceptance-blocked" {
+		t.Fatalf("merge of the remediating epic = %d %s, want 409 acceptance-blocked", code, body)
+	}
+	if got := denied("pr.merge", "#"+strconv.Itoa(prOf(contradict))); !slices.Equal(got, []string{"acceptance_escalated"}) {
+		t.Errorf("denied audit reasons of the escalated epic = %v, want [acceptance_escalated]", got)
+	}
+	if got := denied("pr.merge", "#"+strconv.Itoa(prOf(fixable))); !slices.Equal(got, []string{"acceptance_remediating", "acceptance_running"}) {
+		t.Errorf("denied audit reasons of the remediating epic = %v, want remediating (newest) then running", got)
+	}
+	if code, body := merge(passing, tips[passing]); code != http.StatusOK {
+		t.Fatalf("merge of the passed epic = %d %s, want 200", code, body)
+	}
+	if got := mergedPRs(); !slices.Equal(got, []string{strconv.Itoa(prOf(passing))}) {
+		t.Fatalf("forge merges %v, want only the passed epic's PR", got)
+	}
+
+	// 5. Only an admin may waive; the waiver is pinned to one head.
+	supToken := func() string {
+		code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, map[string]any{"name": "sup", "role": "supervisor", "repos": []string{hubRepoName}})
+		var minted struct {
+			Token string `json:"token"`
+		}
+		if (code != http.StatusOK && code != http.StatusCreated) || json.Unmarshal(body, &minted) != nil || minted.Token == "" {
+			t.Fatalf("mint supervisor token = %d %s", code, body)
+		}
+		return minted.Token
+	}()
+	waivePath := "/epics/" + fixable + "/acceptance/waive"
+	waive := map[string]any{"headSha": tips[fixable], "reason": "Emergency hotfix verified manually"}
+	if code, body := post(supToken, waivePath, waive); code != http.StatusForbidden {
+		t.Fatalf("supervisor waiver = %d %s, want 403", code, body)
+	}
+	if got := hubAcceptanceOf(t, dolt, fixable); got.Status != "remediating" || got.Waiver != nil {
+		t.Fatalf("%s acceptance_json after the refused waiver = %+v, want it untouched", fixable, got)
+	}
+	// The route is refused before its handler, so the denial is audited as the
+	// request itself.
+	var refused int
+	for _, row := range gateAudit(t, s, "api.request") {
+		if row.Outcome == "denied" && row.ActorRole == "supervisor" && row.Target == "POST "+hubRepoPath+waivePath {
+			refused++
+		}
+	}
+	if refused != 1 {
+		t.Errorf("%d denied audit rows for the supervisor's waiver request, want 1", refused)
+	}
+	if code, body := post(s.Token, waivePath, map[string]any{"headSha": tips[fixable], "reason": " "}); code != http.StatusBadRequest {
+		t.Errorf("admin waiver without a reason = %d %s, want 400", code, body)
+	}
+	if code, body := post(s.Token, waivePath, map[string]any{"headSha": "abc123", "reason": "x"}); code != http.StatusBadRequest {
+		t.Errorf("admin waiver with a short head = %d %s, want 400", code, body)
+	}
+	var waived hubAcceptanceState
+	code, body := post(s.Token, waivePath, waive)
+	if err := json.Unmarshal(body, &waived); code != http.StatusOK || err != nil || waived.Status != "waived" || waived.HeadSHA != tips[fixable] {
+		t.Fatalf("admin waiver = %d %s (%v), want 200 returning the waived state at %s", code, body, err, tips[fixable])
+	}
+	if got := hubAcceptanceOf(t, dolt, fixable); got.Status != "waived" || got.Waiver == nil || got.Waiver.HeadSHA != tips[fixable] ||
+		got.Waiver.ActorRole != "admin" || got.Waiver.Reason != "Emergency hotfix verified manually" || !slices.Equal(got.RemediationBeads, doltIDs(children)) {
+		t.Fatalf("%s acceptance_json after the waiver = %+v, want the admin's waiver pinned to %s, remediation history kept", fixable, got, tips[fixable])
+	}
+	var ok int
+	for _, row := range gateAudit(t, s, "epic.acceptance.waive") {
+		if row.Outcome == "ok" && row.Target == fixable && strings.Contains(string(row.Detail), tips[fixable]) {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Errorf("%d ok epic.acceptance.waive audit rows at %s, want 1", ok, tips[fixable])
+	}
+
+	// 6. The waiver holds for its head only: a PR head that moved on is stale.
+	moved := strings.Repeat("d", 40)
+	gh.edit(t, prOf(fixable), func(p *forgePR) { p.SHA = moved })
+	if code, body := merge(fixable, moved); code != http.StatusConflict || gateError(body) != "acceptance-blocked" {
+		t.Fatalf("merge at a head the waiver does not cover = %d %s, want 409 acceptance-blocked", code, body)
+	}
+	if got := denied("pr.merge", "#"+strconv.Itoa(prOf(fixable))); !slices.Contains(got, "acceptance_stale") {
+		t.Errorf("denied audit reasons = %v, want acceptance_stale among them", got)
+	}
+	gh.edit(t, prOf(fixable), func(p *forgePR) { p.SHA = tips[fixable] })
+	if code, body := merge(fixable, tips[fixable]); code != http.StatusOK {
+		t.Fatalf("merge at the waived head = %d %s, want 200", code, body)
+	}
+	if got := mergedPRs(); !slices.Equal(got, []string{strconv.Itoa(prOf(passing)), strconv.Itoa(prOf(fixable))}) {
+		t.Errorf("forge merges %v, want the passed epic's PR then the waived epic's", got)
+	}
+}
+
+// doltIDs is the ids of the remediation beads in children.
+func doltIDs(children []DoltIssue) []string {
+	ids := make([]string, len(children))
+	for i, c := range children {
+		ids[i] = c.ID
+	}
+	return ids
 }
