@@ -1149,7 +1149,7 @@ func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 
 	// ---- Claude and Codex (stealth, rendered outside the checkout) ----
 	stealth := isoSiblingRepo(t, e, "stealth")
-	var rendered string
+	var rendered, claudeRoot string
 	for _, harness := range []string{"claude", "codex"} {
 		cfg := filepath.Join(e.Root, harness+".toml")
 		writeFile(t, cfg, "[worker]\nharness = \""+harness+"\"\n", 0o600)
@@ -1162,8 +1162,11 @@ func TestITIsoQABreakerHarnessIsolationAndQAPolicy(t *testing.T) {
 			t.Fatalf("init --stealth with %s: exit %d\n%s\n%s", harness, res.Code, res.Stdout, res.Stderr)
 		}
 		rendered = doc.RenderedRoot
+		if harness == "claude" {
+			claudeRoot = doc.RenderedRoot
+		}
 	}
-	claude := isoFrontmatter(t, filepath.Join(rendered, ".claude", "agents", "qa-breaker.md"))
+	claude := isoFrontmatter(t, filepath.Join(claudeRoot, ".claude", "agents", "qa-breaker.md"))
 	if dis := isoFrontmatterKey(claude, "disallowedTools"); !strings.Contains(dis, "Write") || !strings.Contains(dis, "Edit") || strings.Contains(dis, "Bash") {
 		t.Errorf("Claude qa-breaker disallowedTools = %q, want Edit and Write masked with Bash kept", dis)
 	}

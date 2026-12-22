@@ -3376,7 +3376,7 @@ soak_window = "10m"
 		t.Errorf("breaker state %+v after the operator resume, want neither halted nor paused", st)
 	}
 
-	// Lotan rolls forward: main was never reverted and nothing ran gh.
+	// Lotan rolls forward: main was never reverted.
 	if got := e.Git("--git-dir", e.Origin, "rev-parse", "main"); got != mainSHA {
 		t.Errorf("upstream main moved from %s to %s; a rollback must never revert main", mainSHA, got)
 	}

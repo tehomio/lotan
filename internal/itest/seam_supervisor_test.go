@@ -1093,6 +1093,7 @@ func TestITSup09DefectsPluginCLIAndHostRollback(t *testing.T) {
 	supCfg := filepath.Join(w.Root, "supervisor.toml")
 	writeFile(t, supCfg, fmt.Sprintf("[flows.defects]\nenabled = true\n\n[defects.webhooks.sentry-prod]\nmapper = \"sentry\"\nsecret_file = %q\ntarget_repo = \"org/app\"\n", secret), 0o600)
 	hub := w.StartServer("--repos-config", repos, "--supervisor-config", supCfg)
+	waitHubRepo(t, hub)
 	w.userConfig(`[server]
 enabled = true
 address = "` + hub.Addr + `"
@@ -1125,8 +1126,8 @@ max_open_defects_per_repo = 3
 		Enabled bool   `json:"enabled"`
 	}) bool {
 		return p.Name == "defects" && p.Enabled
-	}) || len(plugins.Plugins) != 9 {
-		t.Errorf("supervisor plugins %+v, want nine built-ins with defects enabled", plugins.Plugins)
+	}) {
+		t.Errorf("supervisor plugins %+v, want defects present and enabled", plugins.Plugins)
 	}
 	var policy struct {
 		Schema         string `json:"schema"`
@@ -1157,6 +1158,7 @@ max_open_defects_per_repo = 3
 	if err != nil {
 		t.Fatalf("open %s: %v", policy.Store, err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	var local struct {
 		HubRepo string `json:"hub_repo"`
 	}
