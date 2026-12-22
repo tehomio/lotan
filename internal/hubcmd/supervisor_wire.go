@@ -380,8 +380,8 @@ type supervisorHostDeps struct {
 }
 
 // supervisorHost builds the server-hosted flow host for all enabled flows
-// (vault, alerts, unblock, closeout, renovate, deploy) and the release-train
-// watcher, delivering wakes to connected supervisors through deps.Server and
+// (vault, alerts, unblock, closeout, renovate, deploy), the release-train
+// watcher, the held-PR branch syncer and the Release Please PR manager, delivering wakes to connected supervisors through deps.Server and
 // publishing SSE updates through deps.Changes.
 func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor.Host, error) {
 	sup := c.Supervisor
@@ -541,6 +541,26 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Log: deps.Log,
 		}
 		o.BranchSyncInterval = c.SyncInterval
+	}
+	if deps.Forge != nil && c.releasePleaseRepo() != "" {
+		o.ReleasePRs = &hubsupervisor.ReleasePRManager{
+			Store:  deps.Store,
+			Forge:  deps.Forge.PullRequests(),
+			Policy: c.ReleasePolicy,
+			OnChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleasePRs, hubRepoID)
+			},
+			OnApprovalsChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+			},
+			OnReleaseTrainChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
+			},
+			NudgeAfter:   c.ReleasePRNudgeAfter,
+			SyncCooldown: c.ReleasePRSyncCooldown,
+			Log:          deps.Log,
+		}
+		o.ReleasePRsInterval = c.ReleasePRsInterval
 	}
 	return hubsupervisor.New(o)
 }
