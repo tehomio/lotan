@@ -487,23 +487,28 @@ unavailable instead of running the agent unsandboxed.
   `security-cve-merge` card runs the same head-SHA-pinned path, with the
   advisory ID in its audit detail.
 - Approving a `security-rotate` card refuses, leaving it pending, when no
-  rotation executor is configured (503) or the payload does not match the
-  card (409). Once recorded, the hub runs the rule with an approved approval
+  rotation executor is configured (503), the payload does not match the
+  card (409), or the rule's `repos` scope excludes the repository (403). Once
+  recorded, the hub runs the rule with an approved approval
   and records the result in `hub_security_rotations`: a cooldown answers 409,
   an unknown rule 404, and an executor failure 502, each with the card
   approved. Rejecting the card marks its pending rotation `rejected`.
 - The security ingest route answers `401` to a missing or unmatched
-  credential, `403` to a worker, an out-of-scope supervisor, or a webhook
-  outside its `repos`, `413` to a body over 4 MiB, `400` to an unknown format,
+  credential, `403` to a worker, an out-of-scope supervisor, a webhook
+  outside its `repos`, or an unknown repository for non-admin callers, `413` to
+  a body over 4 MiB, `400` to an unknown or mismatched webhook format,
   a parse error, more than 500 findings, a missing repository, or a finding
   that looks like a raw credential (`secret-echo-blocked`), `404` to an
-  unknown repository, and `503` when the webhook secret cannot be loaded.
+  unknown repository for an admin caller, and `503` when the webhook secret
+  cannot be loaded. Non-admin ingest is report-only (forced `open` status), and
+  webhook findings bind `source` to the authenticated path segment.
   A refusal before ingest stores nothing. Ingest stores findings one at a
   time, so a batch refused midway keeps the findings stored before the
   refused one. Every call records a `security.ingest` row in
   `hub_action_audit`, best effort. Error text in responses, audit rows and
   rotation records passes through `internal/security` scrubbing.
-- The admin rotate route answers `503` without a rotation executor, `404` to
+- The admin rotate route answers `503` without a rotation executor, `403` when
+  the rule's `repos` scope excludes the repository, `404` to
   an unknown rule or adapter, `409` to an unelapsed cooldown, and `502` to a
   failed rotation. The admin call counts as the approval, and it passes the
   cooldown only when the request sets `force`. A cooldown refusal or failed
