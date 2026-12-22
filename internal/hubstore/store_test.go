@@ -1061,6 +1061,75 @@ VALUES ('o/old', 'accepting-capabilities', 'v1.0.0', 1, 1, 'window', 'A1', 'ops'
 	}
 }
 
+// TestMigrateV4ToV5AddsReleasePRs upgrades a store frozen at schema v4 with
+// pre-existing repo and PR-sync rows, verifies existing data survives, confirms
+// hub_release_prs works via the public ReleasePR methods, and checks that
+// reopening the upgraded store is idempotent.
+func TestMigrateV4ToV5AddsReleasePRs(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dialect{}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:4] {
+		if err := applyMigration(ctx, db, d, m, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
+VALUES ('o/old', 'h', 3306, 'd', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_pr_sync_state (hub_repo_id, pr_number, head_sha, base_sha, status, last_attempt_at)
+VALUES ('o/old', 7, 'h1', 'b1', 'synced', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	wantPR := ReleasePR{
+		HubRepoID:   "o/old",
+		PRNumber:    42,
+		HeadRef:     "release-please--branches--main",
+		BaseRef:     "main",
+		Version:     "1.2.3",
+		BumpKind:    ReleasePRBumpMinor,
+		Title:       "chore(main): release 1.2.3",
+		State:       ReleasePRDiscovered,
+		FirstSeenAt: t0,
+		UpdatedAt:   t0,
+	}
+
+	for i := 0; i < 2; i++ { // upgrade, then idempotent re-open
+		s, err := Open(ctx, Config{DSN: path})
+		if err != nil {
+			t.Fatalf("open #%d: %v", i, err)
+		}
+		repo, err := s.GetRepo(ctx, "o/old")
+		if err != nil || repo.DoltHost != "h" || repo.DoltPort != 3306 || repo.DoltDatabase != "d" {
+			t.Fatalf("open #%d: preserved repo = %+v, %v", i, repo, err)
+		}
+		syncState, err := s.GetPRSyncState(ctx, "o/old", 7)
+		if err != nil || syncState.Status != PRSyncSynced || syncState.HeadSHA != "h1" {
+			t.Fatalf("open #%d: preserved pr sync state = %+v, %v", i, syncState, err)
+		}
+		if i == 0 {
+			if err := s.UpsertReleasePR(ctx, wantPR); err != nil {
+				t.Fatalf("UpsertReleasePR after upgrade: %v", err)
+			}
+		}
+		gotPR, err := s.GetReleasePR(ctx, "o/old", 42)
+		if err != nil || !reflect.DeepEqual(gotPR, wantPR) {
+			t.Fatalf("open #%d: GetReleasePR = %+v, %v; want %+v", i, gotPR, err, wantPR)
+		}
+		_ = s.Close()
+	}
+}
+
 func testReleasePRs(t *testing.T, s Store) {
 	ctx := context.Background()
 	mustRepo(t, s, "o/r")
