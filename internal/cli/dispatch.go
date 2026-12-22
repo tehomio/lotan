@@ -40,6 +40,7 @@ func commandHandlers(opts options, stdout, stderr io.Writer) map[string]commandH
 		trackerSubcommand:    standard(runTrackerSubcommand),
 		adherenceSubcommand:  standard(runAdherenceSubcommand),
 		baselineSubcommand:   standard(runBaselineSubcommand),
+		devopsSubcommand:     standard(runDevOpsSubcommand),
 		worktreesSubcommand:  standard(runWorktreesSubcommand),
 		diskSubcommand:       standard(runDiskSubcommand),
 		activateSubcommand:   standard(runActivateSubcommand),

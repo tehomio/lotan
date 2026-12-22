@@ -84,7 +84,10 @@ which journals the agent's lifetime and forwards signals.
   `DeleteRepo` deletes their rows explicitly. `PruneDevOps` enforces retention:
   it deletes run, job, and test rows older than a cutoff, plus regressions
   resolved before it. `OpenDevOpsSQLite` opens a standalone local SQLite file
-  with the same DDL.
+  with the same DDL at `~/.lotan/repos/<repo key>/devops.sqlite`. `lotan devops
+  record --store` and the standalone `devops` supervisor flow write it, and
+  `lotan devops status|report|check --local` read it. The standalone flow keeps
+  its own JSON state in `~/.lotan/supervisor/devops-state.json`.
 
 ### Protocols
 
@@ -113,9 +116,14 @@ which journals the agent's lifetime and forwards signals.
   `Ingest`. `internal/hubcmd` supplies that handler only when the `alerts` flow
   is enabled and `[alerts.webhooks.*]` declares a webhook. Its `Ingest` feeds
   the hosted `alerts` flow through `hubsupervisor.Host.IngestAlertWebhook`.
-- **CI to hub (DevOps telemetry).** A CI job pushes one
-  `lotan.devops.report/v1` JSON document to
+- **CI to hub (DevOps telemetry).** In CI, `lotan devops record`
+  (`internal/cli/devops_cmd.go`) parses JUnit XML, `go test -json`, or generic
+  JSON into one `lotan.devops.report/v1` document. With `--push` it sends that
+  document with a Bearer ingest token to
   `POST /api/v1/repos/{repoId}/devops/ingest` (`internal/hubserver/devops.go`).
+  The target comes from `--ingest-url`, `[supervisor.devops] ingest_url`, or
+  `--hub-repo` against the `[server]` hub. The URL must be `https`, or `http`
+  on loopback, with no user info.
   The hub caps the body at `devops.MaxIngestBytes` (4 MiB), parses it with
   `devops.ParseGenericJSON`, and hands it to the `DevOpsIngester` that
   `Options.DevOps` supplies. `internal/hubcmd` supplies one when
@@ -127,7 +135,12 @@ which journals the agent's lifetime and forwards signals.
   read the stored series through
   `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`, which
   read `Options.Store` directly. A stored report publishes a `devops` change
-  (`ChangeDevOps`) on the server-sent event stream.
+  (`ChangeDevOps`) on the server-sent event stream. `lotan devops status`,
+  `report`, and `check` read either those routes (`--hub-repo`) or the local
+  store.
+- **Forge to local supervisor (DevOps telemetry).** With `[server] enabled =
+  false`, the standalone `devops` flow polls GitHub Actions workflow runs and
+  jobs through `internal/forge` and writes them to the local `devops.sqlite`.
 - **Hosted DevOps flow.** With `[flows.devops]` enabled, the `devops` flow
   runs every `[devops] poll_interval` for each hub repository whose committed
   `[devops]` SLO table is enabled. `hubsupervisor.MirrorDevOpsSLOResolver`
@@ -385,7 +398,7 @@ answer "where does X live?".
 | `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy` and `devops` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided), the DevOps adapters (`ServerDevOpsTargets`, `MirrorDevOpsSLOResolver`, `HubForgeDevOpsSource`, `HubFactoryVelocitySource`, `DoltDevOpsBeads`, `HubDevOpsStateStore`, `MeterDevOpsMetrics`, `DevOpsIngestRegistry`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
-| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, devops, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, devops, self_release) that run without an LLM wake. `DevOpsFlow` detects CI, test, cache, and flake regressions and SLO breaches over a `DevOpsStore`, and caps its open `devops-velocity` beads per repository. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
@@ -430,7 +443,10 @@ unavailable instead of running the agent unsandboxed.
 - `internal/process` caps each captured stream at 64 MiB and kills the process
   group on timeout. `Describe` bounds failure text.
 - `internal/cli` maps outcomes to exit codes: 0 success, 1 a conductor tick
-  failed, 2 usage or configuration refusal.
+  failed, 2 usage or configuration refusal. `lotan devops check` is a CI gate.
+  It exits 0 on a pass or when `[devops]` is disabled, 1 on an SLO breach (or
+  open regressions with `--fail-on-regression`), and 2 on usage, config,
+  parse, or store or hub read errors.
 
 ### Fail closed
 
@@ -519,6 +535,14 @@ unavailable instead of running the agent unsandboxed.
   stops dispatch for that tick, so a Vault outage costs one attempt per tick.
   `hubvault.ErrReauth` marks a server Vault token that only an operator can
   fix. A worker that cannot stage a lease's token refuses the lease.
+- `lotan devops record` validates the report before it writes anything. It
+  writes `--output`, then `--store`, then `--push`, and exits 2 at the first
+  failure, so a refused or unreachable push still leaves the local copy. The
+  push has a 30-second timeout and no retry. It never sends a token to a URL
+  that fails `config.IsSafeEndpointURL`.
+- `lotan supervisor run` refuses to start when an enabled built-in plugin is
+  not wired (`internal/supervisorrun/validate.go`). For `devops` that means
+  `DevOpsFlow` without targets or a state store.
 - `internal/hubclient` refuses a relayed `ResetBranch` for the default branch
   (`main`, `master`, the `[worktree] base_ref` branch, or the remote's `HEAD`)
   or for a branch whose checked-out worktree has uncommitted changes. A refusal
@@ -574,6 +598,11 @@ unavailable instead of running the agent unsandboxed.
   `CloseoutFlow` (`internal/supervisorflows`) treat that error like the branch
   syncer does: they end the tick cleanly and skip ticks until the retry time.
   `CloseoutFlow` lists a repository's open PRs at most once per tick.
+- **DevOps flow.** The standalone `devops` flow logs and skips a repository
+  whose lifecycle config, layout, or local store fails to resolve, and polls
+  the others. A source that fails several polls in a row raises a level wake
+  (`devops-source-unavailable`) that repeats every tick until the source
+  recovers.
 - **Supervisor wakes.** `SendSupervisorWake` returns `ErrSupervisorOffline`
   when no permitted supervisor is connected, so the caller can buffer the
   wake. An approval-decided wake that is not delivered is only logged.
