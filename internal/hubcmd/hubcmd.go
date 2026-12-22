@@ -35,7 +35,6 @@ import (
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubui"
 	"github.com/tehomio/lotan/internal/hubversion"
-	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/worker"
 )
@@ -315,6 +314,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		Dispatcher:           dispatcher,
 		Trackers:             trackers,
 		Dependencies:         &effectiveSup.Dependencies,
+		ReleaseAllowNoChecks: func(repo hubstore.Repo) bool {
+			return effectiveSup.ReleasePolicy(repo).AllowNoChecks
+		},
 		OnSupervisorConnect: func(ctx context.Context) {
 			if host != nil {
 				host.Replay(ctx)
@@ -361,7 +363,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		srvOpts.Closeout = prCloseout
 	}
 	srv = hubserver.New(srvOpts)
-	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, cfg.CloseoutInterval, log)
+	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, effectiveSup, cfg.CloseoutInterval, log)
 	if supCfg != nil || forgeClient != nil {
 		if host, err = supervisorHost(effectiveSup, supervisorHostDeps{
 			Forge:      forgeClient,
@@ -405,10 +407,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 
 // closeoutRunner is the server-side epic closeout over the hub store: the
 // bare full mirrors, the server's pure-Go GitHub forge (forgeClient; nil
-// means none is configured),
-// and the built-in and user-global release policy (the hub holds no checkout,
-// so a repository's own files are never read).
-func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, forgeClient *hubforge.Client, interval time.Duration, log *slog.Logger) *hubcloseout.Runner {
+// means none is configured), and the trusted per-repo release policy from
+// --supervisor-config (falling back to the built-in and user-global release
+// policy when unconfigured; the hub holds no checkout, so a repository's own
+// files are never read).
+func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, forgeClient *hubforge.Client, supCfg SupervisorConfig, interval time.Duration, log *slog.Logger) *hubcloseout.Runner {
 	globalDir := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		globalDir = filepath.Join(home, fspath.AppDirName)
@@ -425,10 +428,8 @@ func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdi
 			}
 			return forgeClient.ForgeFor(repo)
 		},
-		ReleaseResolver: func(_ hubstore.Repo, labels []string) (lifecycleconfig.Release, error) {
-			return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{GlobalDir: globalDir, Labels: labels})
-		},
-		ProbeEnv: func() map[string]string { return worker.ScrubEnv(os.Environ(), config.DefaultEnvPolicy()) },
+		ReleaseResolver: supCfg.releaseResolver(globalDir),
+		ProbeEnv:        func() map[string]string { return worker.ScrubEnv(os.Environ(), config.DefaultEnvPolicy()) },
 		// An archive-only closeout PR is a patch: label it so while the
 		// repo's release train only admits patches.
 		ArchiveLabels: func(ctx context.Context, repo hubstore.Repo) []string {

@@ -36,6 +36,15 @@ const (
 	// DefaultBranchSyncInterval is how often the branch syncer checks held PRs
 	// when [release_train] sync_held_prs is on.
 	DefaultBranchSyncInterval = hubsupervisor.DefaultBranchSyncInterval
+	// DefaultReleasePRsInterval is how often the Release Please PR manager
+	// polls repositories configured with release.mode = "release-please".
+	DefaultReleasePRsInterval = hubsupervisor.DefaultReleasePRsInterval
+	// DefaultReleasePRNudgeAfter is how long a Release Please PR with no CI
+	// signal waits before its one close/reopen nudge.
+	DefaultReleasePRNudgeAfter = hubsupervisor.DefaultReleasePRNudgeAfter
+	// DefaultReleasePRSyncCooldown is the minimum gap between update-branch
+	// calls for one Release Please PR at one (head, base) pair.
+	DefaultReleasePRSyncCooldown = hubsupervisor.DefaultReleasePRSyncCooldown
 	// workerTokenTTLMargin is added to --lease-ttl for a worker's Vault token
 	// when [vault] sets no lease_token_ttl.
 	workerTokenTTLMargin  = 2 * time.Minute
@@ -72,6 +81,7 @@ type RepoOverride struct {
 	Closeout   hubsupervisor.CloseoutRepoPolicy
 	Renovate   *hubsupervisor.RenovateRepoOverride
 	Deploy     RepoDeployOverride
+	Release    hubsupervisor.ReleaseRepoPolicy
 }
 
 // RepoDeployOverride holds per-repository deploy overrides under [repos.<r>.deploy].
@@ -125,6 +135,11 @@ type SupervisorConfig struct {
 	// requests (when a server forge is configured), every SyncInterval.
 	SyncHeldPRs  bool
 	SyncInterval time.Duration
+	// ReleasePRsInterval, ReleasePRNudgeAfter, and ReleasePRSyncCooldown
+	// configure the server-side Release Please PR manager ([release_prs]).
+	ReleasePRsInterval    time.Duration
+	ReleasePRNudgeAfter   time.Duration
+	ReleasePRSyncCooldown time.Duration
 	// Dependencies selects pending dependency-update pull requests for the
 	// release-train API and branch syncer exclusion.
 	Dependencies releasetrain.DepMatcher
@@ -140,12 +155,15 @@ type SupervisorConfig struct {
 // when --supervisor-config is omitted.
 func DefaultSupervisorConfig() SupervisorConfig {
 	return SupervisorConfig{
-		Guardrails:           config.DefaultGuardrails(),
-		Supervisor:           config.DefaultSupervisor(),
-		ReleaseWatchInterval: DefaultReleaseWatchInterval,
-		SyncHeldPRs:          true,
-		SyncInterval:         DefaultBranchSyncInterval,
-		Dependencies:         releasetrain.DefaultDepMatcher(),
+		Guardrails:            config.DefaultGuardrails(),
+		Supervisor:            config.DefaultSupervisor(),
+		ReleaseWatchInterval:  DefaultReleaseWatchInterval,
+		SyncHeldPRs:           true,
+		SyncInterval:          DefaultBranchSyncInterval,
+		ReleasePRsInterval:    DefaultReleasePRsInterval,
+		ReleasePRNudgeAfter:   DefaultReleasePRNudgeAfter,
+		ReleasePRSyncCooldown: DefaultReleasePRSyncCooldown,
+		Dependencies:          releasetrain.DefaultDepMatcher(),
 	}
 }
 
@@ -159,7 +177,28 @@ func (c SupervisorConfig) ValidateWithRuntime(hasForge bool) error {
 	if c.RenovateFlow && !hasForge {
 		return errors.New("flows.renovate: enabled requires a server forge ([forge] or --forge-*)")
 	}
+	if !hasForge {
+		names := make([]string, 0, len(c.Repos))
+		for name := range c.Repos {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if c.Repos[name].Release.Mode == hubsupervisor.ReleaseModeReleasePlease {
+				return fmt.Errorf("repos.%s.release.mode: %q requires a server forge ([forge] or --forge-*)", name, hubsupervisor.ReleaseModeReleasePlease)
+			}
+		}
+	}
 	return nil
+}
+
+func (c SupervisorConfig) hasReleasePleaseRepo() bool {
+	for _, ov := range c.Repos {
+		if ov.Release.Mode == hubsupervisor.ReleaseModeReleasePlease {
+			return true
+		}
+	}
+	return false
 }
 
 type supervisorConfigFile struct {
@@ -174,6 +213,7 @@ type supervisorConfigFile struct {
 	Deploy       deployTable          `toml:"deploy"`
 	Repos        map[string]repoTable `toml:"repos"`
 	ReleaseTrain releaseTrainTable    `toml:"release_train"`
+	ReleasePRs   releasePRsTable      `toml:"release_prs"`
 	Dependencies dependenciesTable    `toml:"dependencies"`
 }
 
@@ -313,6 +353,23 @@ type repoTable struct {
 	Closeout   *repoCloseoutTable `toml:"closeout"`
 	Renovate   *repoRenovateTable `toml:"renovate"`
 	Deploy     *repoDeployTable   `toml:"deploy"`
+	Release    *repoReleaseTable  `toml:"release"`
+}
+
+type repoReleaseTable struct {
+	Mode           string                      `toml:"mode"`
+	WorkflowName   string                      `toml:"workflow_name"`
+	ReleasePRMerge string                      `toml:"release_pr_merge"`
+	AllowNoChecks  *bool                       `toml:"allow_no_checks"`
+	MergeMethod    string                      `toml:"merge_method"`
+	TimeoutMinutes *int                        `toml:"timeout_minutes"`
+	Components     *repoReleaseComponentsTable `toml:"components"`
+}
+
+type repoReleaseComponentsTable struct {
+	Allow          []string          `toml:"allow"`
+	Deny           []string          `toml:"deny"`
+	ReleasePRMerge map[string]string `toml:"release_pr_merge"`
 }
 
 type repoCloseoutTable struct {
@@ -344,6 +401,12 @@ type releaseTrainTable struct {
 	WatchInterval string `toml:"watch_interval"`
 	SyncHeldPRs   *bool  `toml:"sync_held_prs"`
 	SyncInterval  string `toml:"sync_interval"`
+}
+
+type releasePRsTable struct {
+	PollInterval string `toml:"poll_interval"`
+	NudgeAfter   string `toml:"nudge_after"`
+	SyncCooldown string `toml:"sync_cooldown"`
 }
 
 type dependenciesTable struct {
@@ -448,6 +511,22 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	}
 	if rt.SyncInterval != "" {
 		if cfg.SyncInterval, err = parsePositiveDuration("release_train.sync_interval", rt.SyncInterval); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	rp := raw.ReleasePRs
+	if rp.PollInterval != "" {
+		if cfg.ReleasePRsInterval, err = parsePositiveDuration("release_prs.poll_interval", rp.PollInterval); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if rp.NudgeAfter != "" {
+		if cfg.ReleasePRNudgeAfter, err = parsePositiveDuration("release_prs.nudge_after", rp.NudgeAfter); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if rp.SyncCooldown != "" {
+		if cfg.ReleasePRSyncCooldown, err = parsePositiveDuration("release_prs.sync_cooldown", rp.SyncCooldown); err != nil {
 			return SupervisorConfig{}, err
 		}
 	}
@@ -1374,10 +1453,98 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 				Adapter:         rt.Deploy.Adapter,
 			}
 		}
+		if rt.Release != nil {
+			rel, err := parseRepoRelease(prefix+".release", *rt.Release)
+			if err != nil {
+				return err
+			}
+			ov.Release = rel
+		}
 		out[norm] = ov
 	}
 	c.Repos = out
 	return nil
+}
+
+func parseRepoRelease(prefix string, raw repoReleaseTable) (hubsupervisor.ReleaseRepoPolicy, error) {
+	if raw.Mode != "" && !slices.Contains([]string{"none", hubsupervisor.ReleaseModeReleasePlease, "workflow"}, raw.Mode) {
+		return hubsupervisor.ReleaseRepoPolicy{}, fmt.Errorf(`%s.mode must be "none", %q or "workflow"`, prefix, hubsupervisor.ReleaseModeReleasePlease)
+	}
+	wfName := hubsupervisor.DefaultReleaseWorkflowName
+	if raw.WorkflowName != "" {
+		if strings.TrimSpace(raw.WorkflowName) == "" || hasControl(raw.WorkflowName) {
+			return hubsupervisor.ReleaseRepoPolicy{}, fmt.Errorf("%s.workflow_name must be non-empty without control characters", prefix)
+		}
+		wfName = strings.TrimSpace(raw.WorkflowName)
+	}
+	prMerge := hubsupervisor.ReleasePRMergeHuman
+	if raw.ReleasePRMerge != "" {
+		if !slices.Contains([]string{hubsupervisor.ReleasePRMergeAuto, hubsupervisor.ReleasePRMergeHuman}, raw.ReleasePRMerge) {
+			return hubsupervisor.ReleaseRepoPolicy{}, fmt.Errorf(`%s.release_pr_merge must be %q or %q`, prefix, hubsupervisor.ReleasePRMergeAuto, hubsupervisor.ReleasePRMergeHuman)
+		}
+		prMerge = raw.ReleasePRMerge
+	}
+	allowNoChecks := false
+	if raw.AllowNoChecks != nil {
+		allowNoChecks = *raw.AllowNoChecks
+	}
+	mergeMethod := "squash"
+	if raw.MergeMethod != "" {
+		if !slices.Contains([]string{"squash", "merge", "rebase"}, raw.MergeMethod) {
+			return hubsupervisor.ReleaseRepoPolicy{}, fmt.Errorf(`%s.merge_method must be "squash", "merge" or "rebase"`, prefix)
+		}
+		mergeMethod = raw.MergeMethod
+	}
+	timeoutMinutes := hubsupervisor.DefaultReleaseTimeoutMinutes
+	if raw.TimeoutMinutes != nil {
+		v := *raw.TimeoutMinutes
+		if v < 1 || v > 240 {
+			return hubsupervisor.ReleaseRepoPolicy{}, fmt.Errorf("%s.timeout_minutes must be an integer from 1 to 240, not %d", prefix, v)
+		}
+		timeoutMinutes = v
+	}
+	out := hubsupervisor.ReleaseRepoPolicy{
+		Mode:           raw.Mode,
+		WorkflowName:   wfName,
+		ReleasePRMerge: prMerge,
+		AllowNoChecks:  allowNoChecks,
+		MergeMethod:    mergeMethod,
+		TimeoutMinutes: timeoutMinutes,
+	}
+	if raw.Components != nil {
+		for _, comp := range raw.Components.Allow {
+			if strings.TrimSpace(comp) == "" || hasControl(comp) {
+				return hubsupervisor.ReleaseRepoPolicy{}, fmt.Errorf("%s.components.allow entries must be non-empty without control characters", prefix)
+			}
+		}
+		for _, comp := range raw.Components.Deny {
+			if strings.TrimSpace(comp) == "" || hasControl(comp) {
+				return hubsupervisor.ReleaseRepoPolicy{}, fmt.Errorf("%s.components.deny entries must be non-empty without control characters", prefix)
+			}
+		}
+		out.ComponentsAllow = slices.Clone(raw.Components.Allow)
+		out.ComponentsDeny = slices.Clone(raw.Components.Deny)
+		if len(raw.Components.ReleasePRMerge) > 0 {
+			keys := make([]string, 0, len(raw.Components.ReleasePRMerge))
+			for k := range raw.Components.ReleasePRMerge {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			cm := make(map[string]string, len(keys))
+			for _, k := range keys {
+				if strings.TrimSpace(k) == "" || hasControl(k) {
+					return hubsupervisor.ReleaseRepoPolicy{}, fmt.Errorf("%s.components.release_pr_merge keys must be non-empty without control characters", prefix)
+				}
+				v := raw.Components.ReleasePRMerge[k]
+				if !slices.Contains([]string{hubsupervisor.ReleasePRMergeAuto, hubsupervisor.ReleasePRMergeHuman}, v) {
+					return hubsupervisor.ReleaseRepoPolicy{}, fmt.Errorf(`%s.components.release_pr_merge.%s must be %q or %q`, prefix, k, hubsupervisor.ReleasePRMergeAuto, hubsupervisor.ReleasePRMergeHuman)
+				}
+				cm[k] = v
+			}
+			out.ComponentMerge = cm
+		}
+	}
+	return out, nil
 }
 
 func hasControl(s string) bool {

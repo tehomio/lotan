@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -290,6 +292,61 @@ func (c SupervisorConfig) closeoutPolicy(repo hubstore.Repo) hubsupervisor.Close
 	return ov.Closeout
 }
 
+// ReleasePolicy returns the trusted [repos."<id>".release] policy for repo,
+// or the zero value when unconfigured.
+func (c SupervisorConfig) ReleasePolicy(repo hubstore.Repo) hubsupervisor.ReleaseRepoPolicy {
+	ov, ok := c.repoOverride(repo)
+	if !ok {
+		return hubsupervisor.ReleaseRepoPolicy{}
+	}
+	out := ov.Release
+	out.ComponentsAllow = slices.Clone(ov.Release.ComponentsAllow)
+	out.ComponentsDeny = slices.Clone(ov.Release.ComponentsDeny)
+	out.ComponentMerge = maps.Clone(ov.Release.ComponentMerge)
+	return out
+}
+
+// releaseResolver returns a hubcloseout ReleaseResolver that prefers the
+// trusted [repos."<id>".release] policy from --supervisor-config when mode is
+// configured, falling back to the user-global lifecycle policy (never reading
+// repository files).
+func (c SupervisorConfig) releaseResolver(globalDir string) func(hubstore.Repo, []string) (lifecycleconfig.Release, error) {
+	return func(repo hubstore.Repo, labels []string) (lifecycleconfig.Release, error) {
+		if policy := c.ReleasePolicy(repo); policy.Mode != "" {
+			return releasePolicyToLifecycle(policy), nil
+		}
+		return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{GlobalDir: globalDir, Labels: labels})
+	}
+}
+
+func releasePolicyToLifecycle(policy hubsupervisor.ReleaseRepoPolicy) lifecycleconfig.Release {
+	wf := policy.WorkflowName
+	if wf == "" && policy.Mode == hubsupervisor.ReleaseModeReleasePlease {
+		wf = hubsupervisor.DefaultReleaseWorkflowName
+	}
+	merge := policy.ReleasePRMerge
+	if merge == "" {
+		merge = hubsupervisor.ReleasePRMergeHuman
+	}
+	timeout := policy.TimeoutMinutes
+	if timeout <= 0 {
+		timeout = hubsupervisor.DefaultReleaseTimeoutMinutes
+	}
+	rel := lifecycleconfig.Release{
+		Choice: lifecycleconfig.Choice{
+			Point:   lifecycleconfig.Point[string]{Value: policy.Mode, Source: lifecycleconfig.Global},
+			Allowed: []string{policy.Mode},
+		},
+		ReleasePRMerge: lifecycleconfig.Point[string]{Value: merge, Source: lifecycleconfig.Global},
+		WorkflowName:   lifecycleconfig.Point[string]{Value: wf, Source: lifecycleconfig.Global},
+		TimeoutMinutes: lifecycleconfig.Point[int]{Value: timeout, Source: lifecycleconfig.Global},
+	}
+	if policy.Mode == "workflow" && policy.WorkflowName != "" {
+		rel.Workflows = lifecycleconfig.Point[[]string]{Value: []string{policy.WorkflowName}, Source: lifecycleconfig.Global}
+	}
+	return rel
+}
+
 func (c SupervisorConfig) renovateOverride(repo hubstore.Repo) *hubsupervisor.RenovateRepoOverride {
 	ov, ok := c.repoOverride(repo)
 	if !ok {
@@ -541,6 +598,26 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Log: deps.Log,
 		}
 		o.BranchSyncInterval = c.SyncInterval
+	}
+	if deps.Forge != nil && c.hasReleasePleaseRepo() {
+		o.ReleasePRs = &hubsupervisor.ReleasePRManager{
+			Store:  deps.Store,
+			Forge:  deps.Forge.PullRequests(),
+			Policy: c.ReleasePolicy,
+			OnChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleasePRs, hubRepoID)
+			},
+			OnApprovalsChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+			},
+			OnReleaseTrainChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
+			},
+			NudgeAfter:   c.ReleasePRNudgeAfter,
+			SyncCooldown: c.ReleasePRSyncCooldown,
+			Log:          deps.Log,
+		}
+		o.ReleasePRsInterval = c.ReleasePRsInterval
 	}
 	return hubsupervisor.New(o)
 }

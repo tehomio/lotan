@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
@@ -739,6 +741,10 @@ func TestServeRefusesFlowsMissingRequiredBackendsBeforeOpeningStore(t *testing.T
 			supervisor: "[flows.renovate]\nenabled = true\n",
 			wantInErr:  "flows.renovate",
 		},
+		"release-please repo without forge": {
+			supervisor: "[repos.\"org/app\".release]\nmode = \"release-please\"\n",
+			wantInErr:  "repos.org/app.release.mode",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			privateHome(t)
@@ -961,5 +967,96 @@ func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) 
 	}
 	if len(fakeBeads.Closed) != 1 || fakeBeads.Closed[0] != "dep-1" {
 		t.Fatalf("closed deploy beads = %v, want [dep-1]", fakeBeads.Closed)
+	}
+}
+
+func TestTrustedReleaseResolverPrecedence(t *testing.T) {
+	home := privateHome(t)
+	globalDir := filepath.Join(home, fspath.AppDirName)
+	if err := os.MkdirAll(globalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(globalDir, "lifecycle.toml"), "[release]\nmode = \"release-please\"\nrelease_pr_merge = \"auto\"\nworkflow_name = \"global-rp\"\ntimeout_minutes = 20\n")
+
+	supCfg, err := ParseSupervisorConfig(`
+[repos."org/rp".release]
+mode = "release-please"
+workflow_name = "custom-rp"
+release_pr_merge = "human"
+timeout_minutes = 60
+
+[repos."org/wf".release]
+mode = "workflow"
+workflow_name = "publish.yml"
+timeout_minutes = 30
+
+[repos."org/none".release]
+mode = "none"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := supCfg.releaseResolver(globalDir)
+
+	for name, tc := range map[string]struct {
+		repo          hubstore.Repo
+		labels        []string
+		wantMode      string
+		wantWorkflow  string
+		wantWorkflows []string
+		wantPRMerge   string
+		wantTimeout   int
+	}{
+		"trusted release-please overrides global": {
+			repo:         hubstore.Repo{HubRepoID: "org/rp"},
+			wantMode:     "release-please",
+			wantWorkflow: "custom-rp",
+			wantPRMerge:  "human",
+			wantTimeout:  60,
+		},
+		"trusted workflow populates Workflows slice": {
+			repo:          hubstore.Repo{HubRepoID: "org/wf"},
+			wantMode:      "workflow",
+			wantWorkflow:  "publish.yml",
+			wantWorkflows: []string{"publish.yml"},
+			wantPRMerge:   "human",
+			wantTimeout:   30,
+		},
+		"trusted none overrides global": {
+			repo:         hubstore.Repo{HubRepoID: "org/none"},
+			wantMode:     "none",
+			wantWorkflow: hubsupervisor.DefaultReleaseWorkflowName,
+			wantPRMerge:  "human",
+			wantTimeout:  hubsupervisor.DefaultReleaseTimeoutMinutes,
+		},
+		"unconfigured repo falls back to user-global": {
+			repo:         hubstore.Repo{HubRepoID: "org/unconfigured"},
+			wantMode:     "release-please",
+			wantWorkflow: "global-rp",
+			wantPRMerge:  "auto",
+			wantTimeout:  20,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := resolve(tc.repo, tc.labels)
+			if err != nil {
+				t.Fatalf("resolve(%s) error: %v", tc.repo.HubRepoID, err)
+			}
+			if got.Value != tc.wantMode {
+				t.Errorf("mode = %q, want %q", got.Value, tc.wantMode)
+			}
+			if got.WorkflowName.Value != tc.wantWorkflow {
+				t.Errorf("workflow_name = %q, want %q", got.WorkflowName.Value, tc.wantWorkflow)
+			}
+			if !slices.Equal(got.Workflows.Value, tc.wantWorkflows) {
+				t.Errorf("workflows = %v, want %v", got.Workflows.Value, tc.wantWorkflows)
+			}
+			if got.ReleasePRMerge.Value != tc.wantPRMerge {
+				t.Errorf("release_pr_merge = %q, want %q", got.ReleasePRMerge.Value, tc.wantPRMerge)
+			}
+			if got.TimeoutMinutes.Value != tc.wantTimeout {
+				t.Errorf("timeout_minutes = %d, want %d", got.TimeoutMinutes.Value, tc.wantTimeout)
+			}
+		})
 	}
 }
