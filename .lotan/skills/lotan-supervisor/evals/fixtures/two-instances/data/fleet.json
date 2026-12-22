@@ -1,0 +1,16 @@
+{
+  "clients": [
+    {
+      "clientId": "c-alpha",
+      "repoName": "acme/alpha",
+      "host": "alpha",
+      "status": "running"
+    },
+    {
+      "clientId": "c-beta",
+      "repoName": "acme/beta",
+      "host": "alpha",
+      "status": "running"
+    }
+  ]
+}

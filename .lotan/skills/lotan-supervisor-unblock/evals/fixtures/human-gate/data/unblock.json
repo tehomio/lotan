@@ -1,0 +1,17 @@
+{
+  "schema": "lotan.supervisor.unblock/v1",
+  "scope": "repo",
+  "repo_root": "/srv/tevel",
+  "enabled": true,
+  "active": true,
+  "max_auto_clears_per_run": 2,
+  "max_branch_resets": 1,
+  "stall_minutes": 20,
+  "poll_interval_seconds": 60,
+  "auto_admit_blockers": true,
+  "transient_patterns": [
+    "i/o timeout",
+    "rate limit",
+    "connection reset"
+  ]
+}

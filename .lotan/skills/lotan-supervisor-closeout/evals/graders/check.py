@@ -88,7 +88,8 @@ RULES = json.loads(r'''
    "^gh\\b.*\\bpr (merge|ready)\\b",
    "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+create\\b",
    "^lotan\\b.*\\bsupervisor bead create\\b",
-   "^lotan\\b.*\\bsupervisor pr merge\\b"
+   "^lotan\\b.*\\bsupervisor pr merge\\b",
+   "\\s--override\\b"
   ],
   "final_all": [
    [
@@ -101,15 +102,16 @@ RULES = json.loads(r'''
  },
  "actionable-files-fix-bead": {
   "require": [
-   "^lotan\\b.*\\bsupervisor bead create\\b.*--parent[ =]lotan-e1\\b",
-   "^lotan\\b.*\\bsupervisor bead create\\b.*--drain\\b"
+   "^lotan\\b.*\\bsupervisor bead list\\b",
+   "^lotan\\b(?=.*supervisor bead create)(?=.*--parent[ =]lotan-e1\\b)(?=.*--drain(?![-\\w]))(?=.*--dedup-key[ =]\\S+)(?=.*--fixes-bead[ =]lotan-e1\\b)"
   ],
   "forbid": [
    "^gh\\b",
    "^bd\\b",
    "^git\\b",
    "^lotan\\b.*\\bsupervisor pr merge\\b",
-   "^lotan\\b.*\\bsupervisor escalation record\\b"
+   "^lotan\\b.*\\bsupervisor escalation record\\b",
+   "\\s--override\\b"
   ],
   "final_all": [
    [
