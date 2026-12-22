@@ -1164,13 +1164,15 @@ or a title naming it; never `research-epic-open`) is parked with
 reason `auto: superseded by active fix bead <id>` and returned to
 `needs_decision` once no such bead is active; other parks are never touched.
 A read that fails leaves the item for the next pass. The LLM acts
-through `lotan supervisor bead create|update|close`, `pr list [--held|--deps]`,
+through `lotan supervisor bead create|update|close|unblock`, `pr list [--held|--deps]`,
 `pr merge [--override]`, `pr closeout`, `pr update-branch`,
 `deploy run`, `release-train status|open|hold`, `branch reset` and `audit`
 (each with `--json`; `--hub-repo` names the hub repository, `branch reset`
 takes `--client`). They call the hub routes under "Server-backed supervisor
 actions" in `docs/scheduler-web.md` with the hub admin token (a supervisor
-token cannot use `pr merge --override`), print a summary
+token cannot use `pr merge --override`; `bead unblock --reason TEXT
+[--approval ID]` clears a parked bead only when its blockers closed and, for a
+deploy or `never_unattended` bead, an approved decision targets it), print a summary
 or the hub's reply, and exit `1` with the hub's code and message when it
 refuses (the hub's error document is also on stdout with `--json`); a
 malformed command exits `2` before any request. Repositories default to
