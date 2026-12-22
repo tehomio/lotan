@@ -754,3 +754,66 @@ func TestLandedEpicWithPostMergeChildGetsArchivePRThenEntersPostMerge(t *testing
 		t.Fatal("epic closed while post-merge child remains")
 	}
 }
+
+type rateLimitAwareForge struct {
+	*forge.Fake
+	wait time.Duration
+}
+
+func (f *rateLimitAwareForge) RateLimitWait() time.Duration { return f.wait }
+
+func TestRunnerBacksOffOnForgeRateLimit(t *testing.T) {
+	h := newHub(t)
+	h.beads.ChildrenByParent[epic] = nil // epic finished
+
+	rlForge := &rateLimitAwareForge{Fake: h.forge, wait: 3 * time.Minute}
+	forgeCalls := 0
+	r := New(Options{
+		Store:   h.store,
+		Mirrors: &Mirrors{Dir: h.mirrors},
+		Beads:   func(hubstore.Repo) (beads.Client, error) { return h.beads, nil },
+		Forge: func(hubstore.Repo, string) (forge.Forge, error) {
+			forgeCalls++
+			return rlForge, nil
+		},
+		ReleaseResolver: func(hubstore.Repo, []string) (lifecycleconfig.Release, error) {
+			return h.release, nil
+		},
+		Publisher: h.pub,
+		Now:       func() time.Time { return h.now },
+	})
+
+	// Tick 1: forge reports active rate-limit backoff -> Tick returns nil and
+	// stops before opening a PR or closing the epic.
+	if err := r.Tick(context.Background()); err != nil {
+		t.Fatalf("rate-limited Tick: %v", err)
+	}
+	if forgeCalls != 1 {
+		t.Fatalf("forgeCalls = %d, want 1", forgeCalls)
+	}
+	if len(h.forge.Created) != 0 {
+		t.Fatalf("created PRs during rate limit = %+v, want none", h.forge.Created)
+	}
+
+	// Tick 2 (within 3m backoff): skipped before touching mirrors or forge.
+	h.now = h.now.Add(time.Minute)
+	if err := r.Tick(context.Background()); err != nil {
+		t.Fatalf("backed-off Tick: %v", err)
+	}
+	if forgeCalls != 1 {
+		t.Fatalf("forgeCalls during backoff = %d, want 1", forgeCalls)
+	}
+
+	// Tick 3 (past 3m backoff): clears and resumes normally.
+	h.now = h.now.Add(3 * time.Minute)
+	rlForge.wait = 0
+	if err := r.Tick(context.Background()); err != nil {
+		t.Fatalf("resumed Tick: %v", err)
+	}
+	if forgeCalls != 2 || len(h.forge.Created) != 1 {
+		t.Fatalf("after resume: forgeCalls=%d created=%d, want 2 and 1", forgeCalls, len(h.forge.Created))
+	}
+	if d := h.drain(); d.CloseoutFails != 0 {
+		t.Fatalf("CloseoutFails = %d, want 0", d.CloseoutFails)
+	}
+}

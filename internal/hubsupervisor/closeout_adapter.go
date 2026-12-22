@@ -62,7 +62,11 @@ type ServerCloseoutSource struct {
 	// resolved requires it). Nil applies no acceptance gate.
 	Acceptance     func(repo hubstore.Repo) (lifecycleconfig.Acceptance, error)
 	OnDrainsChange func(hubRepoID string)
-	Log            *slog.Logger
+	// Trains, when set, stamps each epic with its repository's release
+	// train, so the flow leaves a PR the train intentionally holds alone
+	// rather than escalating it.
+	Trains ReleaseTrainReader
+	Log    *slog.Logger
 }
 
 var _ supervisorflows.CloseoutSource = (*ServerCloseoutSource)(nil)
@@ -86,6 +90,7 @@ func (s *ServerCloseoutSource) Epics(ctx context.Context) ([]supervisorflows.Clo
 	var (
 		out      []supervisorflows.CloseoutEpic
 		failures []error
+		failed   []string
 		tried    int
 	)
 	for _, repo := range repos {
@@ -99,14 +104,17 @@ func (s *ServerCloseoutSource) Epics(ctx context.Context) ([]supervisorflows.Clo
 		tried++
 		epics, err := s.repoEpics(ctx, repo, policy)
 		if err != nil {
-			s.log().Warn("closeout: repo skipped", "repo", repo.HubRepoID, "err", err)
+			s.log().Warn("closeout: repo not fully read", "repo", repo.HubRepoID, "err", err)
 			failures = append(failures, fmt.Errorf("%s: %w", repo.HubRepoID, err))
-			continue
+			failed = append(failed, repo.HubRepoID)
 		}
 		out = append(out, epics...)
 	}
-	if len(out) == 0 && tried > 0 && len(failures) == tried {
+	switch {
+	case len(out) == 0 && tried > 0 && len(failures) == tried:
 		return nil, errors.Join(failures...)
+	case len(failures) > 0:
+		return out, &supervisorflows.CloseoutListError{Repos: failed, Err: errors.Join(failures...)}
 	}
 	return out, nil
 }
@@ -155,13 +163,23 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 	if gate == "" {
 		gate = defaultTerminalGate
 	}
+	var train hubstore.ReleaseTrain
+	if s.Trains != nil {
+		if train, err = releaseTrain(ctx, s.Trains, repo.HubRepoID); err != nil {
+			s.log().Warn("closeout: release train unreadable; no PR is treated as held", "repo", repo.HubRepoID, "err", err)
+			train = hubstore.ReleaseTrain{}
+		}
+	}
 
-	var out []supervisorflows.CloseoutEpic
+	var (
+		out     []supervisorflows.CloseoutEpic
+		skipped []error
+	)
 	for _, d := range inFlight {
 		c := d.Closeout
 		rec, err := cli.Show(d.BeadID)
 		if err != nil {
-			s.log().Warn("closeout: skipping epic with unreadable bead", "repo", repo.HubRepoID, "epic", d.BeadID, "err", err)
+			skipped = append(skipped, fmt.Errorf("epic %s: %w", d.BeadID, err))
 			continue
 		}
 		change, _ := closeout.OpenSpecChangeOf(rec)
@@ -179,6 +197,8 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 			ReleasePRNumber: c.ReleasePRNumber,
 			Detail:          c.Detail,
 			ReleaseRunURL:   c.ReleaseRunURL,
+			TrainMode:       train.Mode,
+			ReleaseHold:     train.ReleaseHold,
 		}
 		if change != "" {
 			s.fillAcceptance(repo, rec, &e)
@@ -189,8 +209,7 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 	if len(research) > 0 {
 		unfinished, err := cli.Unfinished()
 		if err != nil {
-			s.log().Warn("closeout: skipping research drains (unfinished query failed)", "repo", repo.HubRepoID, "err", err)
-			return out, nil
+			return out, errors.Join(append(skipped, fmt.Errorf("research drains: listing unfinished beads: %w", err))...)
 		}
 		children := beads.IndexChildren(unfinished)
 		for _, d := range research {
@@ -199,7 +218,7 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 			}
 			rec, err := cli.Show(d.BeadID)
 			if err != nil {
-				s.log().Warn("closeout: skipping research epic", "repo", repo.HubRepoID, "epic", d.BeadID, "err", err)
+				skipped = append(skipped, fmt.Errorf("research epic %s: %w", d.BeadID, err))
 				continue
 			}
 			if rec.Status == beads.StatusClosed {
@@ -212,15 +231,17 @@ func (s *ServerCloseoutSource) repoEpics(ctx context.Context, repo hubstore.Repo
 				}
 			}
 			out = append(out, supervisorflows.CloseoutEpic{
-				Repo:     repo.HubRepoID,
-				Epic:     d.BeadID,
-				Research: true,
-				Change:   change,
-				BaseRef:  baseRef,
+				Repo:        repo.HubRepoID,
+				Epic:        d.BeadID,
+				Research:    true,
+				Change:      change,
+				BaseRef:     baseRef,
+				TrainMode:   train.Mode,
+				ReleaseHold: train.ReleaseHold,
 			})
 		}
 	}
-	return out, nil
+	return out, errors.Join(skipped...)
 }
 
 // fillAcceptance fills e's acceptance gate from rec's acceptance_json when

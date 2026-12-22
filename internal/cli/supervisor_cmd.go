@@ -54,6 +54,9 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 		case supervisorPluginsVerb:
 			return runSupervisorPlugins(argv[1:], opts, stdout, stderr)
 		case supervisorRunVerb:
+			if isSupervisorServerAction(argv) {
+				return runSupervisorServerAction(verb, argv[1:], opts, stdout, stderr)
+			}
 			return runSupervisorRun(argv[1:], opts, stdout, stderr)
 		case supervisorSelfReleaseVerb:
 			if len(argv) > 1 && argv[1] == supervisorRunVerb {
@@ -71,6 +74,8 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorQuestion(argv[1:], opts, stdout, stderr)
 		case supervisorEpicVerb:
 			return runSupervisorEpic(argv[1:], opts, stdout, stderr)
+		case supervisorTriageVerb:
+			return runSupervisorTriage(argv[1:], opts, stdout, stderr)
 		case "-h", "--help":
 			supervisorUsage(stdout)
 			return exitOK
@@ -82,7 +87,7 @@ func runSupervisorSubcommand(argv []string, opts options, stdout, stderr io.Writ
 			return runSupervisorBuiltinPlugin(d, argv[1:], opts, stdout, stderr)
 		}
 	}
-	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, epic, deploy run, release-train, branch, audit"
+	const verbs = "start, stop, status, attach, approve, reject, answer, escalation, question, run, heartbeat, plugins, alerts, renovate, closeout, deploy, self-release, self-release run, unblock, vault, host-hygiene, bead, pr, epic, deploy run, release-train, branch, audit, fleet, repos, drains, leases, drain add, lease abort, clear-exhausted, kill-pane, run pane, run logs, triage"
 	if len(argv) == 0 {
 		if _, err := fmt.Fprintf(stderr, "%s: supervisor needs a verb (%s)\n", config.Program, verbs); err != nil {
 			return exitUsage
@@ -1092,7 +1097,10 @@ func supervisorUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "       %s supervisor answer --client CLIENT_ID [--run RUN] --question-id QID --answer TEXT\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "       %s supervisor escalation list|record|update|resolve [--json] (see `%s supervisor escalation --help`)\n", config.Program, config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "       %s supervisor escalation list|record|update|resolve|park|unpark [--json] (see `%s supervisor escalation --help`)\n", config.Program, config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s supervisor triage extend [--json] ID\n", config.Program); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintf(w, "       %s supervisor question escalate [--reason TEXT] [--json] QUESTION_ID\n", config.Program); err != nil {

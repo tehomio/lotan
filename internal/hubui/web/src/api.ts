@@ -24,6 +24,8 @@ import type {
   MintTokenResponse,
   PRMergeResult,
   PRUpdateBranchResult,
+  ReleasePRFilter,
+  ReleasePRList,
   ReleaseTrainHoldsRequest,
   ReleaseTrainView,
   ServerApproval,
@@ -209,6 +211,16 @@ export const api = {
   deleteSupervisor: (id: string) => call<void>("DELETE", supervisor(id)),
   supervisorResolveEscalation: (id: string, escalationId: string) =>
     call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/resolve`),
+  /** Parks an open escalation out of the active queue; blank fields are omitted. */
+  supervisorParkEscalation: (id: string, escalationId: string, reason = "", resumeCondition = "") =>
+    call<void>(
+      "POST",
+      `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/park`,
+      withOptional({}, { reason, resumeCondition }),
+    ),
+  /** Returns a parked escalation to needs_decision. */
+  supervisorUnparkEscalation: (id: string, escalationId: string) =>
+    call<void>("POST", `${supervisor(id)}/escalations/${encodeURIComponent(escalationId)}/unpark`),
   removeTerminal: (id: string, machine: string, terminal: string) =>
     call<void>("POST", `${client(id)}/terminals/remove`, { machine, terminal }),
   hubRepos: (signal?: AbortSignal) => get<HubRepoList>("/api/v1/repos", signal),
@@ -258,6 +270,14 @@ export const api = {
     if (f.kind) params.set("kind", f.kind);
     const q = params.toString();
     return get<ApprovalList>(`/api/v1/approvals${q ? `?${q}` : ""}`, signal);
+  },
+  /** Tracked Release Please pull requests, optionally narrowed to one repository and to states. */
+  releasePRs: (f: ReleasePRFilter = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (f.hubRepoId) params.set("repo", f.hubRepoId);
+    if (f.states?.length) params.set("state", f.states.join(","));
+    const q = params.toString();
+    return get<ReleasePRList>(`/api/v1/release-prs${q ? `?${q}` : ""}`, signal);
   },
   /** Human only: the first decision wins (409 already-decided afterwards). */
   decideApproval: (approvalId: string, decision: "approve" | "reject", note = "") =>

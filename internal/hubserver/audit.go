@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/redact"
 )
 
 // Audit outcomes, re-exported so action handlers need no hubstore import.
@@ -39,7 +40,8 @@ var errNoAuditStore = errors.New("no hub store is configured for the action audi
 
 // audit appends ev to hub_action_audit, attributed to the Principal on ctx
 // (an absent principal is recorded with an empty role). Denied and failed
-// attempts are recorded like successes. A returned error means the row is NOT
+// attempts are recorded like successes. Reason and detail are secret-scrubbed
+// (redact.Secrets) before they are written. A returned error means the row is NOT
 // durable; mutating handlers must treat that as a failure rather than act
 // unaudited.
 func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
@@ -52,13 +54,18 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 		if err != nil {
 			return fmt.Errorf("audit %s: encode detail: %w", ev.Action, err)
 		}
-		detail = string(b)
+		detail = redact.Secrets(string(b))
+		if !json.Valid([]byte(detail)) {
+			// A redaction that broke the JSON keeps the row's detail an object.
+			b, _ = json.Marshal(map[string]string{"redacted": detail})
+			detail = string(b)
+		}
 	}
 	p, _ := PrincipalFrom(ctx)
 	_, err := s.opts.Store.AppendAudit(ctx, hubstore.AuditEntry{
 		At: s.auth.now(), ActorRole: p.Role, ActorName: p.Name, ActorTokenID: p.TokenID,
 		HubRepoID: ev.Repo, Action: ev.Action, Target: ev.Target,
-		Outcome: ev.Outcome, Reason: ev.Reason, DetailJSON: detail,
+		Outcome: ev.Outcome, Reason: redact.Secrets(ev.Reason), DetailJSON: detail,
 	})
 	if err != nil {
 		return fmt.Errorf("audit %s: %w", ev.Action, err)

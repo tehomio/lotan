@@ -119,6 +119,22 @@ func (f *fakeBeadWriter) Release(id, _ string) error {
 	return f.edit(id, func(r *beads.Record) { r.Status = "open" })
 }
 
+func (f *fakeBeadWriter) Reopen(id, reason string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.get(id)
+	if err != nil {
+		return err
+	}
+	if r.Status == "closed" {
+		return fmt.Errorf("%s: closed, not reopenable", id)
+	}
+	r.Status = "open"
+	f.records[id] = r
+	f.notes[id] = append(f.notes[id], reason)
+	return nil
+}
+
 func (f *fakeBeadWriter) Close(id, _ string) error {
 	return f.edit(id, func(r *beads.Record) { r.Status = "closed" })
 }
@@ -157,6 +173,7 @@ type fakePullRequests struct {
 	// mergeCalls counts every MergePR call, refused or not: a gate the
 	// handler applies itself must leave it zero.
 	mergeCalls int
+	mergeErr   error
 	updated    []fakeUpdateBranchCall
 	updateErr  error
 }
@@ -202,6 +219,9 @@ func (f *fakePullRequests) MergePR(_ context.Context, _ hubstore.Repo, req hubcl
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		return err
 	}
+	if f.mergeErr != nil {
+		return f.mergeErr
+	}
 	f.merged = append(f.merged, req)
 	return nil
 }
@@ -218,6 +238,23 @@ func (f *fakePullRequests) setHead(number int, sha string) {
 	for i := range f.open {
 		if f.open[i].Number == number {
 			f.open[i].HeadSHA = sha
+		}
+	}
+}
+
+func (f *fakePullRequests) setMergeErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mergeErr = err
+}
+
+func (f *fakePullRequests) updatePR(number int, fn func(*supervisorforge.PRSummary)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.open {
+		if f.open[i].Number == number {
+			fn(&f.open[i])
+			return
 		}
 	}
 }
@@ -282,4 +319,33 @@ func dialAs(baseURL, token string) (hubpb.HubServiceClient, func(), error) {
 		return nil, nil, err
 	}
 	return hubpb.NewHubServiceClient(cc), func() { _ = cc.Close() }, nil
+}
+
+// readingBeadWriter is a fakeBeadWriter that also implements BeadReader:
+// List filters the unfinished records by label, and Comments returns the
+// canned comments of a bead in the tracker's (created_at, id) order.
+type readingBeadWriter struct {
+	*fakeBeadWriter
+	comments map[string][]doltbeads.Comment
+}
+
+func (f readingBeadWriter) List(filter doltbeads.ListFilter) ([]beads.Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []beads.Record
+	for _, id := range f.order {
+		rec := f.records[id]
+		if rec.Status == "closed" || (filter.Label != "" && !slices.Contains(rec.Labels, filter.Label)) {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func (f readingBeadWriter) Comments(id string) ([]doltbeads.Comment, error) {
+	if _, err := f.Show(id); err != nil {
+		return nil, err
+	}
+	return f.comments[id], nil
 }

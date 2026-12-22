@@ -2,8 +2,8 @@
 // shared hub repositories (no-auto Allow, lease Abort), registered loops
 // (Forget stale), and the repository tabs with their client controls
 // (Clear exhausted, Kill pane, Add drain, quick Drain), inline research
-// findings, the release-train panel's held pull requests and the Dependencies
-// tab. Screen data lives here; builders come from ./fixtures. Runs in
+// findings, the release-train panel's held pull requests, the tracked Release
+// Please pull requests and the Dependencies tab. Screen data lives here; builders come from ./fixtures. Runs in
 // desktop/mobile x dark/light projects (playwright.config.ts).
 import {
   before,
@@ -11,6 +11,7 @@ import {
   expect,
   expectAccessible,
   question,
+  releasePR,
   repoState,
   run,
   snap,
@@ -21,7 +22,7 @@ import {
 } from "./fixtures";
 import type { Page, TestInfo } from "@playwright/test";
 import path from "node:path";
-import type { DrainView, HubDrainEntry, HubRepoInfo, LeaseInfo, ReleaseTrainPR, ReleaseTrainView } from "../src/types";
+import type { DrainView, HubDrainEntry, HubRepoInfo, LeaseInfo, ReleasePRView, ReleaseTrainPR, ReleaseTrainView } from "../src/types";
 
 const HUB_REPO = "tehomio/atlas";
 const HUB_REPO_PATH = `/api/v1/repos/${encodeURIComponent(HUB_REPO)}`;
@@ -93,6 +94,31 @@ function sharedDrains(): HubDrainEntry[] {
       closeoutFails: 1,
       progress: drainView({ id: "atlas-e2", title: "Ingest API v2", total: 6, closed: 6, workable: 0, done: true }),
     },
+    {
+      hubRepoId: HUB_REPO,
+      beadId: "atlas-e3",
+      kind: "epic",
+      rank: 2,
+      note: "",
+      setBy: "operator",
+      setAt: before(1_800),
+      allowed: [],
+      // Integrated on main; its post-merge deploy waits on a person.
+      closeout: { stage: "post-merge", prNumber: 52, prUrl: "https://github.com/tehomio/atlas/pull/52" },
+      closeoutFails: 0,
+      progress: drainView({
+        id: "atlas-e3",
+        title: "Edge cache rollout",
+        total: 5,
+        closed: 3,
+        workable: 0,
+        blocked: ["atlas-34"],
+        needsHuman: ["atlas-33"],
+        postMerge: ["atlas-33", "atlas-34"],
+        wedged: true,
+        wedgedReason: "atlas-33 needs a person; atlas-34 is blocked on it",
+      }),
+    },
   ];
 }
 
@@ -139,6 +165,22 @@ function openPR(over: Partial<ReleaseTrainPR> = {}): ReleaseTrainPR {
 }
 
 /** A patch-only release train holding a feat: PR and a major Release Please PR, with pending dependency updates. */
+/** A monorepo's tracked Release Please pull requests: one per lifecycle stage worth a look. */
+function atlasReleasePRs(): ReleasePRView[] {
+  const component = (name: string, version: string) => ({
+    component: name,
+    version,
+    headRef: `release-please--branches--main--components--${name}`,
+    title: `chore(main): release ${name} ${version}`,
+  });
+  return [
+    releasePR({ prNumber: 69, ...component("tiles", "1.3.2"), url: "https://github.com/tehomio/atlas/pull/69", state: "released", ciState: "success", mergeSha: "6969696969696969696969696969696969696969", mergedAt: before(7_200), releaseRunUrl: "https://github.com/tehomio/atlas/actions/runs/69", releaseTag: "tiles-v1.3.2", updatedAt: before(6_900) }),
+    releasePR({ prNumber: 73, ...component("cli", "0.9.3"), url: "https://github.com/tehomio/atlas/pull/73", state: "syncing", ciState: "unknown", mergeStateStatus: "BEHIND" }),
+    releasePR({ prNumber: 71, ...component("tiles", "1.4.0"), bumpKind: "minor", url: "https://github.com/tehomio/atlas/pull/71", headSha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", state: "awaiting_approval", ciState: "success", approvalId: "release-pr-0123456789abcdef" }),
+    releasePR({ prNumber: 72, ...component("ingest", "3.0.0"), bumpKind: "major", url: "https://github.com/tehomio/atlas/pull/72", state: "failed", ciState: "success", mergeSha: "7272727272727272727272727272727272727272", mergedAt: before(1_200), releaseRunUrl: "https://github.com/tehomio/atlas/actions/runs/72", lastError: "release workflow failed: the arm64 build timed out" }),
+  ];
+}
+
 function releaseTrain(over: Partial<ReleaseTrainView> = {}): ReleaseTrainView {
   return {
     hubRepoId: HUB_REPO,
@@ -549,13 +591,34 @@ test.describe("repository", () => {
     await snapViewport(page, testInfo, "kill-pane-error");
   });
 
-  test("Closed & drains shows progress and closeouts and admits a drain", async ({ page, hub }, testInfo) => {
+  test("Closed & drains shows progress, closeouts and wedged drains and admits a drain", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
+    hub.states.c01.board!.drains.push(
+      drainView({
+        id: "tevel-epic5",
+        rank: 4,
+        title: "Payments cutover",
+        total: 6,
+        closed: 4,
+        workable: 0,
+        needsHuman: ["tevel-q9"],
+        postMerge: ["tevel-d4", "tevel-d5"],
+        wedged: true,
+        wedgedReason: "tevel-q9 needs a person",
+      }),
+    );
     await page.goto("/repos/c01/drains");
 
     await expect(page.getByRole("progressbar", { name: "tevel-epic1 progress" })).toHaveAttribute("aria-valuetext", "5 of 8 closed");
     await expect(page.getByText("closeout: release-failed")).toBeVisible();
     await expect(page.getByRole("link", { name: /PR #41/ })).toHaveAttribute("href", "https://github.com/tehomio/tevel/pull/41");
+    const wedged = page.getByRole("listitem").filter({ hasText: "tevel-epic5" });
+    await expect(wedged.getByText("wedged", { exact: true })).toBeVisible();
+    await expect(wedged.getByText("tevel-q9 needs a person")).toBeVisible();
+    await expect(wedged.getByText("tevel-d4, tevel-d5")).toBeVisible();
+    // A release-failed and a wedged drain both wait on a person.
+    const nav = page.getByRole("navigation", { name: "Repository sections" });
+    await expect(nav.getByRole("link", { name: /Closed & drains/ })).toHaveText("Closed & drains4 active drains, attention needed");
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "repo-drains");
     await snap(page, testInfo, "repo-drains");
@@ -582,11 +645,18 @@ test.describe("repository", () => {
     await expect(panel.getByRole("progressbar", { name: "atlas-e1 progress" })).toHaveAttribute("aria-valuetext", "7 of 12 closed (58%)");
     await expect(panel.getByText("closeout: release-failed")).toBeVisible();
     await expect(panel.getByRole("button", { name: "Remove drain atlas-e2" })).toBeVisible();
+    const wedged = panel.getByRole("listitem").filter({ hasText: "Edge cache rollout" });
+    await expect(wedged.getByText("wedged", { exact: true })).toBeVisible();
+    await expect(wedged.getByText("atlas-33 needs a person; atlas-34 is blocked on it")).toBeVisible();
+    await expect(wedged.getByText("closeout: post-merge")).toBeVisible();
+    await expect(wedged.getByText("atlas-33, atlas-34")).toBeVisible();
+    await expect(wedged.getByRole("link", { name: /PR #52/ })).toHaveAttribute("href", "https://github.com/tehomio/atlas/pull/52");
     await expect(panel.getByLabel(`Drain bead for ${HUB_REPO}`)).toBeVisible();
     await expect(page.getByText("atlas-old1")).toHaveCount(0);
-    // atlas-e1 is in progress and atlas-e2 is closing out: both are active.
+    // atlas-e1 is in progress and atlas-e2 and atlas-e3 are closing out: all are active, and the
+    // release-failed atlas-e2 and wedged atlas-e3 wait on a person.
     const nav = page.getByRole("navigation", { name: "Repository sections" });
-    await expect(nav.getByRole("link", { name: /Closed & drains/ })).toHaveText("Closed & drains2 active drains");
+    await expect(nav.getByRole("link", { name: /Closed & drains/ })).toHaveText("Closed & drains3 active drains, attention needed");
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "repo-worker-drains");
     await snap(page, testInfo, "repo-worker-drains");
@@ -596,7 +666,68 @@ test.describe("repository", () => {
 
     await page.goto("/");
     const card = page.getByRole("article").filter({ has: page.getByRole("link", { name: `${HUB_REPO} (mac-studio)` }) });
-    await expect(card.getByText("Drains", { exact: true }).locator("xpath=following-sibling::dd")).toHaveText("2");
+    await expect(card.getByText("Drains", { exact: true }).locator("xpath=following-sibling::dd")).toHaveText("3");
+  });
+
+  test("done shared drains collapse behind a keyboard-operable Completed toggle on the worker tab and the Overview", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    const done: HubDrainEntry = {
+      ...sharedDrains()[0],
+      beadId: "atlas-e4",
+      kind: "bead",
+      rank: 2,
+      allowed: [],
+      setAt: before(86_400),
+      progress: drainView({ id: "atlas-e4", title: "Retire the legacy tile server", total: 1, closed: 1, workable: 0, done: true }),
+    };
+    hub.on("GET", `${HUB_REPO_PATH}/drains`, { json: { hubRepoId: HUB_REPO, drains: [...sharedDrains(), done] } });
+    await page.goto("/repos/w01/drains");
+
+    // Worker tab (full-bleed panel): only the active drains show; the done one waits behind the toggle.
+    const panel = page.getByRole("region", { name: /^Shared drains/ });
+    await expect(panel.getByRole("button", { name: "Remove drain atlas-e2" })).toBeVisible();
+    await expect(panel.getByText("atlas-e4")).toHaveCount(0);
+    const toggle = panel.getByRole("button", { name: "Completed (1)" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-worker-drains-completed-collapsed");
+    await snap(page, testInfo, "repo-worker-drains-completed-collapsed");
+
+    // Keyboard: focus the toggle, Enter expands, Space collapses, focus stays put.
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(toggle).toBeFocused();
+    const controlled = await toggle.getAttribute("aria-controls");
+    const completedList = panel.getByRole("list", { name: `Completed shared drains of ${HUB_REPO}` });
+    await expect(completedList).toHaveAttribute("id", controlled!);
+    await expect(completedList.getByRole("button", { name: "Remove drain atlas-e4" })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-worker-drains-completed-expanded");
+    await page.evaluate(() => window.scrollTo(0, 0)); // fixed bars render mid-page in a scrolled full-page capture
+    await snap(page, testInfo, "repo-worker-drains-completed-expanded");
+    await page.keyboard.press("Space");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toBeFocused();
+    await expect(completedList).toHaveCount(0);
+
+    // Overview card: same behavior inside the shared repository article.
+    await page.goto("/");
+    const shared = page.getByRole("article", { name: new RegExp(HUB_REPO) });
+    await expect(shared.getByRole("button", { name: "Remove drain atlas-e2" })).toBeVisible();
+    await expect(shared.getByText("atlas-e4")).toHaveCount(0);
+    const cardToggle = shared.getByRole("button", { name: "Completed (1)" });
+    await cardToggle.focus();
+    await expect(cardToggle).toHaveAttribute("aria-expanded", "false");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap(page, testInfo, "overview-shared-drains-completed-collapsed");
+    await page.keyboard.press("Enter");
+    await expect(cardToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(shared.getByRole("button", { name: "Remove drain atlas-e4" })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-shared-drains-completed-expanded");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap(page, testInfo, "overview-shared-drains-completed-expanded");
   });
 
   test("Backlog lists epics, searches and drains a bead in one click", async ({ page, hub }, testInfo) => {
@@ -704,6 +835,56 @@ test.describe("repository", () => {
     await expect(dialog).toBeHidden();
     expect(sent[`POST ${HUB_REPO_PATH}/prs/51/merge`]).toEqual([{ headSha: "5a1b2c3d4e5f60718293a4b5c6d7e8f901234567", override: true }]);
     await expect(panel.getByRole("list", { name: /Held for a person/ }).getByRole("listitem")).toHaveCount(1);
+  });
+
+  test("Release PRs lists the tracked Release Please pull requests below the release train and follows release-prs events", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    hub.releasePRs = [...atlasReleasePRs(), releasePR({ hubRepoId: "tehomio/other", prNumber: 5 })];
+    await page.goto("/repos/w01");
+
+    const train = page.getByRole("region", { name: /Release train/ });
+    const panel = page.getByRole("region", { name: /^Release PRs/ });
+    await expect(panel.getByRole("heading", { name: "Release PRs 3 in flight" })).toBeVisible();
+    expect((await train.boundingBox())!.y, "the panel sits below the release train").toBeLessThan((await panel.boundingBox())!.y);
+
+    // In flight by number, then the latest release; another repository's pull request never shows.
+    const rows = panel.getByRole("list").getByRole("listitem");
+    await expect(rows).toHaveCount(4);
+    await expect(rows.nth(0).getByRole("link", { name: /#71 chore\(main\): release tiles 1\.4\.0/ })).toHaveAttribute(
+      "href",
+      "https://github.com/tehomio/atlas/pull/71",
+    );
+    for (const text of ["Awaiting approval", "minor", "CI passing", "Mergeable", "component tiles", "version 1.4.0"]) {
+      await expect(rows.nth(0)).toContainText(text);
+    }
+    await expect(rows.nth(0).getByRole("link", { name: "Pending approvals" })).toHaveAttribute("href", "/supervisors");
+    await expect(rows.nth(1)).toContainText("Failed");
+    await expect(rows.nth(1)).toContainText("major");
+    await expect(rows.nth(1)).toContainText("merged as 7272727");
+    await expect(rows.nth(1)).toContainText("Error: release workflow failed: the arm64 build timed out");
+    await expect(rows.nth(1)).not.toContainText("CI ");
+    await expect(rows.nth(1).getByRole("link", { name: /Release workflow\s*of #72/ })).toHaveAttribute(
+      "href",
+      "https://github.com/tehomio/atlas/actions/runs/72",
+    );
+    await expect(rows.nth(2)).toContainText("Syncing branch");
+    await expect(rows.nth(2)).toContainText("Behind main");
+    await expect(rows.nth(2)).toContainText("CI unknown");
+    await expect(rows.nth(3)).toContainText("Released");
+    await expect(rows.nth(3).getByRole("link", { name: /Release workflow tiles-v1\.3\.2\s*of #69/ })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-release-prs");
+    await snap(page, testInfo, "repo-release-prs");
+
+    // The hub merged #71 and the release workflow is running: the row follows the release-prs event.
+    hub.releasePRs = hub.releasePRs.map((p) =>
+      p.prNumber === 71 ? { ...p, state: "verifying_release", approvalId: "", mergeSha: "7171717171717171717171717171717171717171" } : p,
+    );
+    await hub.emit(page, "release-prs", { hubRepoId: HUB_REPO });
+    await expect(rows.nth(0)).toContainText("Verifying release");
+    await expect(rows.nth(0)).toContainText("merged as 7171717");
+    await expect(rows.nth(0)).not.toContainText("CI passing");
+    await expect(panel.getByRole("heading", { name: "Release PRs 3 in flight" })).toBeVisible();
   });
 
   test("Dependencies lists pending dependency updates with bump kinds and admin controls", async ({ page, hub }, testInfo) => {

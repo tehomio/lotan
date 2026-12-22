@@ -503,3 +503,179 @@ func TestPostMergeWithheldUntilCloseoutPostMergeThenTargetsDefaultBranch(t *test
 		})
 	}
 }
+
+// TestRefusalNeverRaisesAWorkersSlotsPastItsAdvertisedCapacity: a refused
+// lease hands its slot back only up to the free slots the worker last
+// advertised, so refusals cannot inflate the slots the hub pushes leases into.
+func TestRefusalNeverRaisesAWorkersSlotsPastItsAdvertisedCapacity(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b1", "one"), beads.Bead("b2", "two"), beads.Bead("b3", "three"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"}, hubstore.Drain{BeadID: "b2"}, hubstore.Drain{BeadID: "b3"})
+	sess := h.connect("w", 1, linux())
+	h.tick()
+	first := h.leases("w")
+	if len(first) != 1 {
+		t.Fatalf("first dispatch = %v, want one lease", first)
+	}
+	// The worker re-advertises one slot, then refuses the first lease.
+	h.d.Capacity(h.ctx, "w", sess, &hubpb.WorkerCapacity{FreeSlots: 1})
+	h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: first[0].GetLeaseId(), FencingToken: 1, Reason: "max_spawns_per_tick reached on this tick"})
+
+	h.tick()
+
+	if got := h.leases("w"); len(got) != 1 {
+		t.Fatalf("after the refusal the worker got %v, want one lease (its advertised capacity)", got)
+	}
+}
+
+// TestAckTimeoutHandsTheLeasesSlotBack: a lease taken back for an ack
+// timeout returns its slot to the worker (which may advertise the same
+// capacity as before and so never re-advertise it), and its bead is offered
+// to other workers first.
+func TestAckTimeoutHandsTheLeasesSlotBack(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	ready(h, beads.Bead("b1", "one"), beads.Bead("b2", "two"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"}, hubstore.Drain{BeadID: "b2"})
+	h.connect("w", 1, linux())
+	h.tick()
+	if got := h.leases("w"); len(got) != 1 {
+		t.Fatalf("first dispatch = %v, want one lease", got)
+	}
+
+	h.advance(16 * time.Second)
+	h.tick()
+
+	var aborted int
+	var leased []string
+	for _, m := range h.take("w") {
+		if m.GetAbortLease() != nil {
+			aborted++
+		}
+		if l := m.GetDispatchLease(); l != nil {
+			leased = append(leased, l.GetBeadId())
+		}
+	}
+	// The timed-out bead itself waits out the refusal cooldown on this worker.
+	if aborted != 1 || len(leased) != 1 || leased[0] != "b2" {
+		t.Fatalf("after the ack timeout the worker got %d aborts and leases of %v, want 1 abort and b2", aborted, leased)
+	}
+}
+
+func TestClosedBeadDrainsAutoRemovedAndEpicDrainsPreserved(t *testing.T) {
+	t.Run("LeaseReport completed removes standalone bead drain but keeps failed and epic drains", func(t *testing.T) {
+		h := newHarness(t, DefaultReposConfig())
+		h.tracker.ChildrenByParent["epic-1"] = []beads.Record{beads.Bead("epic-child", "child")}
+		ready(h, beads.Bead("b-done", "done"), beads.Bead("b-fail", "fails"), beads.Bead("epic-child", "child"))
+		h.repoWithDrains(
+			hubstore.Drain{BeadID: "b-done", Kind: "bead"},
+			hubstore.Drain{BeadID: "b-fail", Kind: "bead"},
+			hubstore.Drain{BeadID: "epic-1", Kind: "epic"},
+		)
+		sess := h.connect("w", 3, linux())
+		h.tick()
+		byBead := map[string]*hubpb.DispatchLease{}
+		for _, l := range h.leases("w") {
+			byBead[l.GetBeadId()] = l
+			h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken(), Accepted: true})
+		}
+
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{LeaseId: byBead["b-done"].GetLeaseId(), FencingToken: 1, Outcome: OutcomeCompleted})
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{LeaseId: byBead["b-fail"].GetLeaseId(), FencingToken: 1, Outcome: OutcomeFailed, Reason: "red"})
+		h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{LeaseId: byBead["epic-child"].GetLeaseId(), FencingToken: 1, Outcome: OutcomeCompleted})
+
+		drains, err := h.store.ListDrains(h.ctx, testRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, dr := range drains {
+			ids = append(ids, dr.BeadID)
+		}
+		if !slices.Equal(ids, []string{"b-fail", "epic-1"}) {
+			t.Fatalf("remaining drains = %v, want [b-fail epic-1]", ids)
+		}
+	})
+
+	t.Run("tick reconciliation removes externally closed bead drains with or without workers and preserves epic drains", func(t *testing.T) {
+		var lookupCalls []string
+		h := newHarnessWith(t, DefaultReposConfig(), func(opts *Options) {
+			orig := opts.Trackers
+			opts.Trackers = func(repo hubstore.Repo) (beads.Client, error) {
+				tr, err := orig(repo)
+				if err != nil {
+					return nil, err
+				}
+				return &statusSpyTracker{Client: tr, calls: &lookupCalls}, nil
+			}
+		})
+		openRec := beads.Bead("b-open", "still open")
+		h.tracker.ChildrenByParent[""] = []beads.Record{openRec}
+		h.tracker.ReadyBeads = []beads.Record{openRec}
+		h.tracker.Statuses["b-ext-closed"] = beads.StatusClosed
+		h.tracker.Statuses["epic-closed"] = beads.StatusClosed
+		h.repoWithDrains(
+			hubstore.Drain{BeadID: "b-ext-closed", Kind: "bead"},
+			hubstore.Drain{BeadID: "b-open", Kind: "bead"},
+			hubstore.Drain{BeadID: "epic-closed", Kind: "epic"},
+		)
+
+		// No worker attached: idle reconciliation removes b-ext-closed and
+		// skips per-bead lookups for b-open because it is already unfinished.
+		h.tick()
+
+		drains, err := h.store.ListDrains(h.ctx, testRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, dr := range drains {
+			ids = append(ids, dr.BeadID)
+		}
+		if !slices.Equal(ids, []string{"b-open", "epic-closed"}) {
+			t.Fatalf("after idle tick drains = %v, want [b-open epic-closed]", ids)
+		}
+		if slices.Contains(lookupCalls, "b-open") {
+			t.Fatalf("idle tick per-bead lookup calls = %v, must not query open bead b-open", lookupCalls)
+		}
+
+		// A subsequent idle tick with only open bead and epic drains makes no per-bead lookup calls.
+		lookupCalls = nil
+		h.tick()
+		if len(lookupCalls) != 0 {
+			t.Fatalf("second idle tick per-bead lookup calls = %v, want none", lookupCalls)
+		}
+
+		// With an available worker: closing b-open externally removes it on dispatch tick.
+		h.tracker.ReadyBeads = nil
+		h.tracker.Statuses["b-open"] = beads.StatusClosed
+		h.connect("w", 1, linux())
+		h.tick()
+
+		drains, err = h.store.ListDrains(h.ctx, testRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = nil
+		for _, dr := range drains {
+			ids = append(ids, dr.BeadID)
+		}
+		if !slices.Equal(ids, []string{"epic-closed"}) {
+			t.Fatalf("after worker tick drains = %v, want [epic-closed]", ids)
+		}
+	})
+}
+
+type statusSpyTracker struct {
+	beads.Client
+	calls *[]string
+}
+
+func (s *statusSpyTracker) StatusOf(id string) (string, error) {
+	*s.calls = append(*s.calls, id)
+	return s.Client.StatusOf(id)
+}
+
+func (s *statusSpyTracker) Show(id string) (beads.Record, error) {
+	*s.calls = append(*s.calls, id)
+	return s.Client.Show(id)
+}

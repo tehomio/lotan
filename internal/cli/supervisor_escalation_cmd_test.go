@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestSupervisorEscalationRecordUpdateResolve drives the store-writing verbs
@@ -87,6 +88,9 @@ func TestSupervisorEscalationRefusals(t *testing.T) {
 		{"supervisor", "escalation", "update", "--summary", "x", "--action", "nope", id},
 		{"supervisor", "escalation", "update", "--summary", "x", id, "extra"},
 		{"supervisor", "escalation", "resolve", id, "extra"},
+		{"supervisor", "escalation", "list", "--disposition", "bogus"},
+		{"supervisor", "escalation", "park"},
+		{"supervisor", "escalation", "unpark"},
 	}
 	for _, argv := range usageCases {
 		if code, _, errOut := runCapture(t, argv...); code != exitUsage || !strings.Contains(errOut, "usage:") {
@@ -102,5 +106,78 @@ func TestSupervisorEscalationRefusals(t *testing.T) {
 		if code, _, errOut := runCapture(t, argv...); code != exitError || !strings.Contains(errOut, "is not open") || !strings.Contains(errOut, argv[len(argv)-1]) {
 			t.Fatalf("%v = %d stderr=%q, want exit %d naming the id as not open", argv, code, errOut, exitError)
 		}
+	}
+}
+
+// TestSupervisorEscalationParkUnpark drives park, unpark, and list --disposition.
+func TestSupervisorEscalationParkUnpark(t *testing.T) {
+	t.Setenv("HOME", fitHome(t))
+
+	code, out, errOut := runCapture(t, "supervisor", "escalation", "record", "--kind", "k", "--summary", "s", "--json")
+	if code != exitOK {
+		t.Fatalf("record = %d stderr=%q", code, errOut)
+	}
+	var rec struct{ Escalation struct{ ID string } }
+	if err := json.Unmarshal([]byte(out), &rec); err != nil {
+		t.Fatalf("record JSON: %v", err)
+	}
+	id := rec.Escalation.ID
+
+	if code, out, errOut := runCapture(t, "supervisor", "escalation", "park", "--reason", "waiting", "--resume-condition", "ci green", "--json", id); code != exitOK ||
+		!strings.Contains(out, `"schema": "lotan.supervisor.escalation/v1"`) ||
+		!strings.Contains(out, `"verb": "park"`) ||
+		!strings.Contains(out, `"disposition": "parked"`) ||
+		!strings.Contains(out, `"parked_reason": "waiting"`) ||
+		!strings.Contains(out, `"resume_condition": "ci green"`) {
+		t.Fatalf("park = %d out=%q stderr=%q", code, out, errOut)
+	}
+
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list"); code != exitOK || !strings.Contains(out, id) || !strings.Contains(out, "[parked]") {
+		t.Fatalf("list all = %d %q, want [parked] tag", code, out)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "needs_decision"); code != exitOK || out != "no open escalations\n" {
+		t.Fatalf("list needs_decision = %d %q, want empty", code, out)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "parked"); code != exitOK || !strings.Contains(out, id) {
+		t.Fatalf("list parked = %d %q, want %s", code, out, id)
+	}
+
+	if code, out, errOut := runCapture(t, "supervisor", "escalation", "unpark", id); code != exitOK || out != "unparked "+id+"\n" || errOut != "" {
+		t.Fatalf("unpark = %d out=%q stderr=%q", code, out, errOut)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "needs_decision"); code != exitOK || !strings.Contains(out, id) || strings.Contains(out, "[parked]") {
+		t.Fatalf("list after unpark = %d %q", code, out)
+	}
+}
+
+// TestSupervisorEscalationTriagingDispositionAndEscalate drives `list
+// --disposition triaging` and `update --escalate` over a seeded triaging
+// escalation: --escalate promotes it to needs_decision, and is a no-op on one
+// that is not triaging.
+func TestSupervisorEscalationTriagingDispositionAndEscalate(t *testing.T) {
+	home := fitHome(t)
+	t.Setenv("HOME", home)
+	id, _ := seedTriage(t, home, time.Now().Add(time.Minute))
+
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "triaging"); code != exitOK || !strings.Contains(out, id) || !strings.Contains(out, "[triaging]") {
+		t.Fatalf("list triaging = %d %q, want %s tagged [triaging]", code, out, id)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "needs_decision"); code != exitOK || out != "no open escalations\n" {
+		t.Fatalf("list needs_decision = %d %q, want none while triaging", code, out)
+	}
+
+	code, out, errOut := runCapture(t, "supervisor", "escalation", "update", "--escalate", "--json", id)
+	if code != exitOK || !strings.Contains(out, `"disposition": "needs_decision"`) {
+		t.Fatalf("update --escalate = %d out=%q stderr=%q", code, out, errOut)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "triaging"); code != exitOK || out != "no open escalations\n" {
+		t.Fatalf("list triaging after escalate = %d %q, want none", code, out)
+	}
+	if code, out, _ := runCapture(t, "supervisor", "escalation", "list", "--disposition", "needs_decision"); code != exitOK || !strings.Contains(out, id) {
+		t.Fatalf("list needs_decision after escalate = %d %q, want %s", code, out, id)
+	}
+	// --escalate belongs to update only, and alone satisfies its "something to update".
+	if code, _, errOut := runCapture(t, "supervisor", "escalation", "resolve", "--escalate", id); code != exitUsage || !strings.Contains(errOut, "usage:") {
+		t.Fatalf("resolve --escalate = %d stderr=%q, want a usage refusal", code, errOut)
 	}
 }

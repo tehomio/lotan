@@ -31,6 +31,8 @@ export interface HubState {
   releaseTrainVersion: number;
   /** Bumped on every approvals event, to re-fetch the server-held approvals. */
   approvalsVersion: number;
+  /** Bumped on every release-prs event, to re-fetch the tracked Release Please pull requests. */
+  releasePRsVersion: number;
   /**
    * Bumped each time the event stream opens again after dropping, so REST
    * panels re-fetch whatever failed or went stale while the hub (or a proxy in
@@ -50,7 +52,8 @@ export type HubEvent =
   | { type: "drains"; data: { hubRepoId: string } }
   | { type: "leases"; data: { hubRepoId: string } }
   | { type: "release-train"; data: { hubRepoId: string } }
-  | { type: "approvals"; data: { hubRepoId: string } };
+  | { type: "approvals"; data: { hubRepoId: string } }
+  | { type: "release-prs"; data: { hubRepoId: string } };
 
 export const initialHubState: HubState = {
   connected: false,
@@ -62,6 +65,7 @@ export const initialHubState: HubState = {
   sharedVersion: 0,
   releaseTrainVersion: 0,
   approvalsVersion: 0,
+  releasePRsVersion: 0,
   reconnectVersion: 0,
 };
 
@@ -139,6 +143,8 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
       return { ...s, releaseTrainVersion: s.releaseTrainVersion + 1 };
     case "approvals":
       return { ...s, approvalsVersion: s.approvalsVersion + 1 };
+    case "release-prs":
+      return { ...s, releasePRsVersion: s.releasePRsVersion + 1 };
     case "terminals": {
       const id = ev.data.clientId;
       return {
@@ -153,7 +159,7 @@ export const isLive = (c: ClientInfo | undefined) => c?.status === "CLIENT_STATU
 
 export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_LIVE";
 
-const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals"] as const;
+const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "release-prs"] as const;
 
 /** How long to wait before reopening a stream the browser gave up on, by attempt. */
 export const STREAM_REOPEN_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
@@ -295,4 +301,30 @@ export function exhaustedRunTarget(
   if (!isLive(s.clients.find((c) => c.clientId === clientId))) return null;
   const attention = s.states[clientId]?.board?.fleet?.attention ?? [];
   return attention.some((r) => r.run === runId && r.kind === "exhausted") ? { clientId, runId } : null;
+}
+
+/** Whether the operator parked an escalation out of the active queue; empty disposition is needs_decision. */
+export const isEscalationParked = (e: Pick<SupervisorEscalation, "disposition">) => e.disposition === "parked";
+
+/** Whether the supervisor's LLM is still triaging an escalation; it is not the operator's until it fails open. */
+export const isEscalationTriaging = (e: Pick<SupervisorEscalation, "disposition">) => e.disposition === "triaging";
+
+/**
+ * Whether an escalation waits on the operator: anything neither parked nor
+ * triaging, so an empty or unrecognized disposition fails open to needing a
+ * decision, as the hub counts it.
+ */
+export const isEscalationNeedsDecision = (e: Pick<SupervisorEscalation, "disposition">) =>
+  !isEscalationParked(e) && !isEscalationTriaging(e);
+
+/**
+ * Everything on the supervisors waiting on the operator right now: pending
+ * worker questions, open (needs_decision) escalations and pending approvals.
+ * Parked and triaging escalations are not the operator's yet, so they never
+ * count (the hub's openEscalations already excludes both).
+ */
+export function supervisorAttentionCount(s: Pick<HubState, "clients" | "states" | "supervisors">): number {
+  let n = activeQuestions(s).length;
+  for (const sup of s.supervisors) n += (sup.openEscalations ?? 0) + (sup.pendingApprovals ?? 0);
+  return n;
 }

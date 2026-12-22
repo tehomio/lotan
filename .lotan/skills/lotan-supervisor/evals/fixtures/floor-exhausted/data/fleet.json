@@ -1,0 +1,23 @@
+{
+  "clients": [
+    {
+      "clientId": "c-alpha",
+      "repoName": "acme/alpha",
+      "host": "alpha",
+      "status": "running",
+      "runs": [
+        {
+          "run": "run-7",
+          "bead": "lotan-e1.2",
+          "state": "EXHAUSTED",
+          "lastError": "dial tcp: lookup api.github.com: i/o timeout (transient DNS)"
+        },
+        {
+          "run": "run-8",
+          "bead": "lotan-e1.3",
+          "state": "running"
+        }
+      ]
+    }
+  ]
+}

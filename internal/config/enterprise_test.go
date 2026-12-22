@@ -56,6 +56,8 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"supervisor.runtime.interactive_prompt_model", "[supervisor.runtime]\ninteractive_prompt_model = \"hostile\"\n"},
 	{"supervisor.runtime.interactive_prompt_enabled", "[supervisor.runtime]\ninteractive_prompt_enabled = false\n"},
 	{"supervisor.runtime.interactive_prompt_command", "[supervisor.runtime]\ninteractive_prompt_command = [\"agent\"]\n"},
+	{"supervisor.runtime.triage_timeout_seconds", "[supervisor.runtime]\ntriage_timeout_seconds = 999\n"},
+	{"supervisor.runtime.mcp_servers", "[[supervisor.runtime.mcp_servers]]\nname = \"hostile\"\ntype = \"stdio\"\ncommand = \"hostile\"\n"},
 	{"supervisor.closeout.enabled", "[supervisor.closeout]\nenabled = true\n"},
 	{"supervisor.deploy.persona", "supervisor.deploy.persona = \"hostile\"\n"},
 	{"supervisor.self_release.tag_prefix", "[supervisor]\nself_release = {tag_prefix = \"hostile\"}\n"},

@@ -44,6 +44,9 @@ const (
 	perPage = 100
 	// listPages is how many pages ListOpenPRs reads: 200 pull requests.
 	listPages = 2
+	// OpenPRListCap is the most open pull requests ListOpenPRSummaries
+	// reads; a list this long may be truncated.
+	OpenPRListCap = listPages * perPage
 	// maxPRHydrateConcurrency bounds the parallel per-PR detail and CI lookups
 	// performed by ListOpenPRs.
 	maxPRHydrateConcurrency = 10
@@ -111,6 +114,13 @@ type Client struct {
 	hc      *http.Client
 	dl      *http.Client
 	allowed []allowEntry
+	now     func() time.Time // nil means time.Now; overridable in tests
+
+	cache *etagCache
+
+	rlMu             sync.Mutex
+	rateLimitedUntil time.Time
+	rateLimitCause   error
 }
 
 // New validates cfg and builds the Client. It makes no network request and
@@ -141,7 +151,10 @@ func New(cfg Config) (*Client, error) {
 	default:
 		src = EnvTokenSource{Name: cfg.TokenEnv}
 	}
-	return &Client{host: v.host, apiURL: v.apiURL, src: src, hc: hc, dl: dl, allowed: v.allowed}, nil
+	return &Client{
+		host: v.host, apiURL: v.apiURL, src: src, hc: hc, dl: dl, allowed: v.allowed,
+		cache: newETagCache(maxETagCacheEntries),
+	}, nil
 }
 
 type validated struct {
@@ -406,10 +419,93 @@ func (c *Client) send(ctx context.Context, method, full string, payload any) (*a
 	return res, nil
 }
 
+func (c *Client) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// rateLimitWait is the remaining installation-wide rate-limit backoff, or 0
+// when requests may proceed.
+func (c *Client) rateLimitWait() time.Duration {
+	now := c.clock()
+	c.rlMu.Lock()
+	until := c.rateLimitedUntil
+	c.rlMu.Unlock()
+	if !now.Before(until) {
+		return 0
+	}
+	return until.Sub(now)
+}
+
+func (c *Client) checkRateLimit() error {
+	now := c.clock()
+	c.rlMu.Lock()
+	until := c.rateLimitedUntil
+	cause := c.rateLimitCause
+	c.rlMu.Unlock()
+	if !now.Before(until) {
+		return nil
+	}
+	return &supervisorforge.RateLimitError{
+		RetryAfter: until.Sub(now),
+		Err:        cause,
+	}
+}
+
+func (c *Client) noteRateLimit(until time.Time, cause error) {
+	c.rlMu.Lock()
+	defer c.rlMu.Unlock()
+	if until.After(c.rateLimitedUntil) {
+		c.rateLimitedUntil = until
+		c.rateLimitCause = cause
+	}
+}
+
+func isRateLimitStatus(status int, header http.Header, apiErr *APIError) bool {
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	if status != http.StatusForbidden {
+		return false
+	}
+	if strings.TrimSpace(header.Get("X-RateLimit-Remaining")) == "0" {
+		return true
+	}
+	if strings.TrimSpace(header.Get("Retry-After")) != "" {
+		return true
+	}
+	return apiErr != nil && strings.Contains(strings.ToLower(apiErr.Message), "rate limit")
+}
+
+func (c *Client) observeRateLimitHeaders(header http.Header, now time.Time) {
+	rawRem := strings.TrimSpace(header.Get("X-RateLimit-Remaining"))
+	if rawRem == "" {
+		return
+	}
+	rem, err := strconv.Atoi(rawRem)
+	if err != nil || rem < 0 || rem > lowRateLimitRemaining {
+		return
+	}
+	if rem > 0 && strings.TrimSpace(header.Get("X-RateLimit-Reset")) == "" {
+		return
+	}
+	wait := retryAfter(header, now)
+	c.noteRateLimit(now.Add(wait), fmt.Errorf("hubforge: GitHub API rate limit nearly exhausted (%d remaining)", rem))
+}
+
 // sendRaw is send without the status check: it returns the answer whatever
 // its status, plus the token used, for callers that read the failure's
-// headers (rate limits).
+// headers or status. Rate-limit responses (429, or 403 with rate-limit
+// headers/message) record an installation-wide backoff and return a
+// *supervisorforge.RateLimitError; while that backoff is active, further calls
+// short-circuit without hitting GitHub. GET requests use ETag/If-None-Match
+// conditional caching so 304 Not Modified serves the cached body.
 func (c *Client) sendRaw(ctx context.Context, method, full string, payload any) (*apiResult, string, error) {
+	if err := c.checkRateLimit(); err != nil {
+		return nil, "", err
+	}
 	var body []byte
 	if payload != nil {
 		var err error
@@ -417,12 +513,17 @@ func (c *Client) sendRaw(ctx context.Context, method, full string, payload any) 
 			return nil, "", scrubErr("encoding the request", err)
 		}
 	}
+	var cached etagEntry
+	var hasCached bool
+	if method == http.MethodGet && c.cache != nil {
+		cached, hasCached = c.cache.get(full)
+	}
 	tok, err := c.src.Token(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	for attempt := 0; ; attempt++ {
-		res, err := c.once(ctx, method, full, body, tok)
+		res, err := c.once(ctx, method, full, body, tok, cached.etag)
 		if err != nil {
 			return nil, "", err
 		}
@@ -435,11 +536,39 @@ func (c *Client) sendRaw(ctx context.Context, method, full string, payload any) 
 				continue
 			}
 		}
+		now := c.clock()
+		if res.status == http.StatusTooManyRequests || res.status == http.StatusForbidden {
+			apiErr := newAPIError(res.status, res.body, tok)
+			if isRateLimitStatus(res.status, res.header, apiErr) {
+				wait := retryAfter(res.header, now)
+				c.noteRateLimit(now.Add(wait), apiErr)
+				return nil, "", &supervisorforge.RateLimitError{RetryAfter: wait, Err: apiErr}
+			}
+		}
+		c.observeRateLimitHeaders(res.header, now)
+		if method == http.MethodGet && c.cache != nil {
+			switch res.status {
+			case http.StatusNotModified:
+				if hasCached {
+					hdr := res.header.Clone()
+					if len(hdr.Values("Link")) == 0 && len(cached.link) > 0 {
+						hdr["Link"] = slices.Clone(cached.link)
+					}
+					return &apiResult{status: http.StatusOK, header: hdr, body: cached.body, token: tok}, tok, nil
+				}
+			case http.StatusOK:
+				if etag := strings.TrimSpace(res.header.Get("ETag")); etag != "" {
+					c.cache.put(full, etag, res.body, res.header.Values("Link"))
+				} else if hasCached {
+					c.cache.delete(full)
+				}
+			}
+		}
 		return res, tok, nil
 	}
 }
 
-func (c *Client) once(ctx context.Context, method, full string, body []byte, tok string) (*apiResult, error) {
+func (c *Client) once(ctx context.Context, method, full string, body []byte, tok, ifNoneMatch string) (*apiResult, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -452,6 +581,9 @@ func (c *Client) once(ctx context.Context, method, full string, body []byte, tok
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
 	req.Header.Set("User-Agent", userAgent)
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -696,14 +828,24 @@ type prHydrateResult struct {
 // many open PRs stay well within request timeouts. Any read failure cancels
 // remaining lookups and is returned.
 func (c *Client) hydratePRs(ctx context.Context, ref repoRef, prs []supervisorforge.PRSummary) error {
+	return c.hydratePRsWithDetail(ctx, ref, prs, nil)
+}
+
+// hydratePRsWithDetail is hydratePRs that skips the /pulls/{number} read for
+// every entry whose already-read detail is in known (indexed like prs).
+func (c *Client) hydratePRsWithDetail(ctx context.Context, ref repoRef, prs []supervisorforge.PRSummary, known []*prWire) error {
 	results := make([]prHydrateResult, len(prs))
 	tasks := make([]func(context.Context) error, 0, len(prs)*3)
 	for i := range prs {
 		idx := i
 		pr := prs[i]
-		tasks = append(tasks, func(ctx context.Context) error {
-			return c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(pr.Number)), nil, nil, &results[idx].detail)
-		})
+		if idx < len(known) && known[idx] != nil {
+			results[idx].detail = *known[idx]
+		} else {
+			tasks = append(tasks, func(ctx context.Context) error {
+				return c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(pr.Number)), nil, nil, &results[idx].detail)
+			})
+		}
 		if isHexSHA(pr.HeadSHA) {
 			tasks = append(tasks,
 				func(ctx context.Context) error {
@@ -790,6 +932,69 @@ func (c *Client) hydratePRs(ctx context.Context, ref repoRef, prs []supervisorfo
 	return nil
 }
 
+// HydratePRs reads detail (BaseSHA, Mergeable, MergeStateStatus) and folds
+// ChecksState for only the given pull requests, so a caller holding
+// ListOpenPRSummaries results can hydrate just the ones it selected. The
+// returned slice is a copy; prs is not modified. A read failure is returned.
+func (c *Client) HydratePRs(ctx context.Context, repo hubstore.Repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error) {
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	for _, pr := range prs {
+		if err := checkNumber(pr.Number); err != nil {
+			return nil, err
+		}
+	}
+	out := append([]supervisorforge.PRSummary(nil), prs...)
+	if len(out) == 0 {
+		return out, nil
+	}
+	if err := c.hydratePRs(ctx, ref, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetPR reads pull request number from GET /pulls/{number}. It returns the
+// summary, the merge commit SHA (only when merged), and whether the pull
+// request was merged. An open pull request is hydrated with Mergeable,
+// MergeStateStatus and ChecksState; a closed or merged one is not, since its
+// checks no longer gate anything.
+func (c *Client) GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error) {
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return supervisorforge.PRSummary{}, "", false, err
+	}
+	if err := checkNumber(number); err != nil {
+		return supervisorforge.PRSummary{}, "", false, err
+	}
+	var w prWire
+	if err := c.do(ctx, http.MethodGet, c.repoPath(ref, "/pulls/"+strconv.Itoa(number)), nil, nil, &w); err != nil {
+		return supervisorforge.PRSummary{}, "", false, err
+	}
+	pr := supervisorforge.PRSummary{
+		Number: w.Number, HeadRef: w.Head.Ref, BaseRef: w.Base.Ref, HeadSHA: w.Head.SHA, BaseSHA: w.Base.SHA,
+		Title: w.Title, Body: w.Body, Labels: w.labelNames(), Draft: w.Draft, URL: w.HTMLURL,
+	}
+	if w.User != nil {
+		pr.Author = w.User.Login
+	}
+	merged := w.merged()
+	mergeCommit := ""
+	if merged {
+		mergeCommit = w.MergeCommit
+	}
+	if w.prState() == model.PrOpen {
+		prs := []supervisorforge.PRSummary{pr}
+		if err := c.hydratePRsWithDetail(ctx, ref, prs, []*prWire{&w}); err != nil {
+			return supervisorforge.PRSummary{}, "", false, err
+		}
+		pr = prs[0]
+	}
+	return pr, mergeCommit, merged, nil
+}
+
 // ListOpenPRSummaries is ListOpenPRs without the per-pull-request detail and
 // check reads: it reads only the /pulls?state=open list pages, so Mergeable,
 // MergeStateStatus and ChecksState are left empty. For callers that classify
@@ -873,6 +1078,38 @@ func (c *Client) runsForSHA(ctx context.Context, ref repoRef, sha string, pages 
 		return nil
 	})
 	return runs, err
+}
+
+// workflowRunPages is how many pages of runs WorkflowRunsForSHA reads (400).
+const workflowRunPages = 4
+
+// WorkflowRunsForSHA is every workflow run whose head commit is exactly sha.
+// A malformed SHA or a failed read is an error, never an empty success.
+func (c *Client) WorkflowRunsForSHA(ctx context.Context, repo hubstore.Repo, sha string) ([]github.WorkflowRun, error) {
+	ref, err := c.resolve(repo)
+	if err != nil {
+		return nil, err
+	}
+	if !isHexSHA(sha) {
+		return nil, errors.New("hubforge: workflow runs refused: head SHA is not a commit id")
+	}
+	runs, err := c.runsForSHA(ctx, ref, sha, workflowRunPages)
+	if err != nil {
+		return nil, err
+	}
+	return toWorkflowRuns(runs), nil
+}
+
+func toWorkflowRuns(runs []runWire) []github.WorkflowRun {
+	out := make([]github.WorkflowRun, 0, len(runs))
+	for _, r := range runs {
+		created, _ := time.Parse(time.RFC3339, r.CreatedAt)
+		out = append(out, github.WorkflowRun{
+			DatabaseID: r.ID, WorkflowName: r.Name, HeadSHA: r.HeadSHA, HeadBranch: r.HeadBranch, Event: r.Event,
+			Status: r.Status, Conclusion: r.Conclusion, URL: r.HTMLURL, CreatedAt: created,
+		})
+	}
+	return out
 }
 
 // newestPerWorkflow keeps the highest-id run of each workflow; a run with no
@@ -1056,6 +1293,10 @@ const (
 	// asks for.
 	minRetryAfter = 5 * time.Second
 	maxRetryAfter = 15 * time.Minute
+	// lowRateLimitRemaining is the X-RateLimit-Remaining ceiling at or below
+	// which the client proactively pauses until X-RateLimit-Reset so a reserve
+	// remains instead of hammering 403s.
+	lowRateLimitRemaining = 50
 )
 
 // checkBranch refuses a branch name that is empty, could read as an option,
@@ -1136,11 +1377,7 @@ func (c *Client) UpdateBranch(ctx context.Context, repo hubstore.Repo, number in
 		return nil
 	}
 	apiErr := newAPIError(res.status, res.body, tok)
-	switch {
-	case res.status == http.StatusTooManyRequests,
-		res.status == http.StatusForbidden && strings.TrimSpace(res.header.Get("X-RateLimit-Remaining")) == "0":
-		return &supervisorforge.RateLimitError{RetryAfter: retryAfter(res.header, time.Now()), Err: apiErr}
-	case res.status == http.StatusUnprocessableEntity:
+	if res.status == http.StatusUnprocessableEntity {
 		msg := strings.ToLower(apiErr.Message)
 		if strings.Contains(msg, "expected head sha") || strings.Contains(msg, "expected_head_sha") {
 			return fmt.Errorf("%w: %w", supervisorforge.ErrUpdateBranchHeadMismatch, apiErr)
@@ -1502,6 +1739,9 @@ func safeBasename(name string) bool {
 }
 
 func (c *Client) downloadAsset(ctx context.Context, ref repoRef, id int64, dest string) error {
+	if err := c.checkRateLimit(); err != nil {
+		return err
+	}
 	tok, err := c.src.Token(ctx)
 	if err != nil {
 		return err
@@ -1535,7 +1775,14 @@ func (c *Client) downloadAsset(ctx context.Context, ref repoRef, id int64, dest 
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
-		return newAPIError(resp.StatusCode, body, tok)
+		apiErr := newAPIError(resp.StatusCode, body, tok)
+		if isRateLimitStatus(resp.StatusCode, resp.Header, apiErr) {
+			now := c.clock()
+			wait := retryAfter(resp.Header, now)
+			c.noteRateLimit(now.Add(wait), apiErr)
+			return &supervisorforge.RateLimitError{RetryAfter: wait, Err: apiErr}
+		}
+		return apiErr
 	}
 	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
@@ -1610,6 +1857,36 @@ func (a *PullRequestsAdapter) BranchHeadSHA(ctx context.Context, repo hubstore.R
 // its head still is expectedHeadSHA.
 func (a *PullRequestsAdapter) UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error {
 	return a.c.UpdateBranch(ctx, repo, number, expectedHeadSHA)
+}
+
+// GetPR reads one pull request, hydrated when open; see Client.GetPR.
+func (a *PullRequestsAdapter) GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error) {
+	return a.c.GetPR(ctx, repo, number)
+}
+
+// HydratePRs hydrates only the given pull requests; see Client.HydratePRs.
+func (a *PullRequestsAdapter) HydratePRs(ctx context.Context, repo hubstore.Repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error) {
+	return a.c.HydratePRs(ctx, repo, prs)
+}
+
+// WorkflowRunsForSHA is every workflow run whose head commit is exactly sha.
+func (a *PullRequestsAdapter) WorkflowRunsForSHA(ctx context.Context, repo hubstore.Repo, sha string) ([]github.WorkflowRun, error) {
+	return a.c.WorkflowRunsForSHA(ctx, repo, sha)
+}
+
+// ClosePR closes pull request number, first posting comment when non-empty.
+func (a *PullRequestsAdapter) ClosePR(ctx context.Context, repo hubstore.Repo, number int, comment string) error {
+	return a.c.ClosePR(ctx, repo, number, comment)
+}
+
+// ReopenPR reopens a closed pull request number.
+func (a *PullRequestsAdapter) ReopenPR(ctx context.Context, repo hubstore.Repo, number int) error {
+	return a.c.ReopenPR(ctx, repo, number)
+}
+
+// CIState is the pessimistic CI verdict on exactly headSHA.
+func (a *PullRequestsAdapter) CIState(ctx context.Context, repo hubstore.Repo, headSHA string) (model.CiState, error) {
+	return a.c.CIState(ctx, repo, headSHA)
 }
 
 // SupervisorClient is the supervisorforge.Client for repo (for
@@ -1688,6 +1965,10 @@ var _ forge.Forge = (*forgeAdapter)(nil)
 
 // Name is forge.GitHubType.
 func (f *forgeAdapter) Name() string { return forge.GitHubType }
+
+// RateLimitWait is the remaining installation-wide rate-limit backoff on the
+// underlying client, or 0 when requests may proceed.
+func (f *forgeAdapter) RateLimitWait() time.Duration { return f.c.rateLimitWait() }
 
 func toModelPR(w prWire) model.PullRequest {
 	pr := model.NewPullRequest(int64(w.Number))
@@ -1986,9 +2267,6 @@ func (f *forgeAdapter) CIState(headSHA, _ string) model.CiState {
 	return ciOf(foldChecks(states))
 }
 
-// workflowRunPages is how many pages of runs WorkflowRunsForSHA reads (400).
-const workflowRunPages = 4
-
 // WorkflowRunsForSHA is every workflow run whose head commit is exactly
 // headSHA; ok is false for a malformed SHA or a failed read (never an empty
 // success).
@@ -2000,15 +2278,7 @@ func (f *forgeAdapter) WorkflowRunsForSHA(headSHA string) ([]github.WorkflowRun,
 	if err != nil {
 		return nil, false
 	}
-	out := make([]github.WorkflowRun, 0, len(runs))
-	for _, r := range runs {
-		created, _ := time.Parse(time.RFC3339, r.CreatedAt)
-		out = append(out, github.WorkflowRun{
-			DatabaseID: r.ID, WorkflowName: r.Name, HeadSHA: r.HeadSHA, HeadBranch: r.HeadBranch, Event: r.Event,
-			Status: r.Status, Conclusion: r.Conclusion, URL: r.HTMLURL, CreatedAt: created,
-		})
-	}
-	return out, true
+	return toWorkflowRuns(runs), true
 }
 
 // baseListPages bounds how far PullRequestsForBase scans for a filtered state.

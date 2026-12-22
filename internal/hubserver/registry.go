@@ -52,6 +52,9 @@ const (
 	// ChangeApprovals: a server-held approval card of HubRepoID was created
 	// or decided.
 	ChangeApprovals ChangeKind = "approvals"
+	// ChangeReleasePRs: a tracked Release Please PR of HubRepoID changed
+	// state.
+	ChangeReleasePRs ChangeKind = "release-prs"
 	// ChangeResync: the subscriber fell behind and lost changes; it should
 	// re-read everything.
 	ChangeResync ChangeKind = "resync"
@@ -67,7 +70,7 @@ type Change struct {
 }
 
 // PublishHubChange publishes a repository-scoped change (ChangeDrains,
-// ChangeLeases, ChangeReleaseTrain or ChangeApprovals) for hubRepoID.
+// ChangeLeases, ChangeReleaseTrain, ChangeApprovals or ChangeReleasePRs) for hubRepoID.
 func (r *Registry) PublishHubChange(kind ChangeKind, hubRepoID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -328,15 +331,63 @@ func (r *Registry) Touch(clientID, sessionID string) error {
 // SetState stores a copy of the client's latest state. It never changes
 // liveness: only Register and Touch do.
 func (r *Registry) SetState(clientID, sessionID string, st *hubpb.RepoState) error {
+	_, err := r.SetStateQuestions(clientID, sessionID, st)
+	return err
+}
+
+// NewQuestion is an unanswered worker question (lotan ask) that appeared in a
+// client's state push.
+type NewQuestion struct {
+	ClientID  string
+	RepoKey   string
+	RepoName  string
+	HubRepoID string
+	// Bead is the bead of the asking run, when the fleet lists the run.
+	Bead     string
+	Question *hubpb.QuestionView
+}
+
+// questionKey identifies a question across state pushes.
+func questionKey(q *hubpb.QuestionView) string { return q.GetRun() + "\x00" + q.GetQuestionId() }
+
+// SetStateQuestions is SetState that also returns the fleet questions the
+// new state holds and the previous one (if any) did not, by (run,
+// question_id), in the order the state lists them.
+func (r *Registry) SetStateQuestions(clientID, sessionID string, st *hubpb.RepoState) ([]NewQuestion, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c, err := r.lookupLocked(clientID, sessionID)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, q := range c.state.GetBoard().GetFleet().GetQuestions() {
+		seen[questionKey(q)] = true
+	}
+	var added []NewQuestion
+	for _, q := range st.GetBoard().GetFleet().GetQuestions() {
+		if q.GetQuestionId() == "" || seen[questionKey(q)] {
+			continue
+		}
+		seen[questionKey(q)] = true
+		added = append(added, NewQuestion{
+			ClientID: c.id, RepoKey: c.repoKey, RepoName: c.repoName, HubRepoID: c.hubRepoID,
+			Bead: runBead(st.GetBoard().GetFleet(), q.GetRun()), Question: proto.CloneOf(q),
+		})
 	}
 	c.state = proto.CloneOf(st)
 	r.publishLocked(Change{Kind: ChangeState, ClientID: clientID})
-	return nil
+	return added, nil
+}
+
+// runBead is the bead of run in fleet's in-progress or attention runs, or "".
+func runBead(fleet *hubpb.FleetView, run string) string {
+	for _, rv := range append(slices.Clone(fleet.GetInProgress()), fleet.GetAttention()...) {
+		if rv.GetRun() == run {
+			return rv.GetBead()
+		}
+	}
+	return ""
 }
 
 // TerminalsChanged publishes ChangeTerminals for a known client; it is a no-op
@@ -425,7 +476,20 @@ func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.Su
 		info.ContextTokens = sv.runtime.GetContext().GetEstimatedTokens()
 		info.ContextHighTokens = sv.runtime.GetContext().GetTrimHighTokens()
 		info.PendingApprovals = int32(min(len(sv.runtime.GetPendingApprovals()), math.MaxInt32))
-		info.OpenEscalations = int32(min(len(sv.runtime.GetEscalations()), math.MaxInt32))
+		var openEsc, parkedEsc, triagingEsc int
+		for _, e := range sv.runtime.GetEscalations() {
+			switch e.GetDisposition() {
+			case "parked":
+				parkedEsc++
+			case "triaging":
+				triagingEsc++
+			default:
+				openEsc++
+			}
+		}
+		info.OpenEscalations = int32(min(openEsc, math.MaxInt32))
+		info.ParkedEscalations = int32(min(parkedEsc, math.MaxInt32))
+		info.TriagingEscalations = int32(min(triagingEsc, math.MaxInt32))
 		info.InFlightSubagents = int32(min(len(sv.runtime.GetInFlightSubagents()), math.MaxInt32))
 	}
 	return info

@@ -287,7 +287,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 	}
 	dispatchOpts := hubdispatch.Options{
-		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, Interval: cfg.DispatchInterval, Log: log,
+		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, AckTimeout: cfg.LeaseAckTimeout,
+		Interval: cfg.DispatchInterval, Log: log,
 		Acceptance: &hubdispatch.AcceptanceHooks{
 			EpicBranchTip:     newEpicTips(loops, mirrors, log).Tip,
 			ResolveAcceptance: effectiveSup.acceptanceResolver,
@@ -331,11 +332,16 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		Trackers:             trackers,
 		Dependencies:         &effectiveSup.Dependencies,
 		AcceptanceResolver:   effectiveSup.acceptanceResolver,
+		Budgets:              effectiveSup.serverBudgets(),
+		Guardrails:           effectiveSup.Guardrails,
+		GuardrailsForRepo:    effectiveSup.repoGuardrails,
+		NeverUnattended:      effectiveSup.neverUnattended,
 		OnSupervisorConnect: func(ctx context.Context) {
 			if host != nil {
 				host.Replay(ctx)
 			}
 		},
+		ReleaseAllowNoChecks: func(repo hubstore.Repo) bool { return effectiveSup.ReleasePolicy(repo).AllowNoChecks },
 		ApprovalDecided: func(_ context.Context, a hubstore.Approval) {
 			if host != nil {
 				host.QueueApprovalDecided(a)
@@ -370,7 +376,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		srvOpts.Closeout = prCloseout
 	}
 	srv = hubserver.New(srvOpts)
-	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, effectiveSup.acceptanceResolver, cfg.CloseoutInterval, log)
+	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, effectiveSup, cfg.CloseoutInterval, log)
 	if supCfg != nil || forgeClient != nil {
 		if host, err = supervisorHost(effectiveSup, supervisorHostDeps{
 			Forge:      forgeClient,
@@ -415,13 +421,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 // closeoutRunner is the server-side epic closeout over the hub store: the
 // bare full mirrors, the server's pure-Go GitHub forge (forgeClient; nil
 // means none is configured),
-// the built-in and user-global release policy (the hub holds no checkout,
-// so a repository's own files are never read) and the --supervisor-config
-// epic acceptance policy.
-func closeoutRunner(
-	st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, forgeClient *hubforge.Client,
-	acceptance func(hubstore.Repo) (lifecycleconfig.Acceptance, error), interval time.Duration, log *slog.Logger,
-) *hubcloseout.Runner {
+// and the trusted release policy of sup, then the built-in and user-global
+// release policy (the hub holds no checkout, so a repository's own files are
+// never read), and sup's epic acceptance policy.
+func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, forgeClient *hubforge.Client, sup SupervisorConfig, interval time.Duration, log *slog.Logger) *hubcloseout.Runner {
 	globalDir := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		globalDir = filepath.Join(home, fspath.AppDirName)
@@ -438,10 +441,8 @@ func closeoutRunner(
 			}
 			return forgeClient.ForgeFor(repo)
 		},
-		ReleaseResolver: func(_ hubstore.Repo, labels []string) (lifecycleconfig.Release, error) {
-			return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{GlobalDir: globalDir, Labels: labels})
-		},
-		ProbeEnv: func() map[string]string { return worker.ScrubEnv(os.Environ(), config.DefaultEnvPolicy()) },
+		ReleaseResolver: releaseResolver(sup, globalDir),
+		ProbeEnv:        func() map[string]string { return worker.ScrubEnv(os.Environ(), config.DefaultEnvPolicy()) },
 		// An archive-only closeout PR is a patch: label it so while the
 		// repo's release train only admits patches.
 		ArchiveLabels: func(ctx context.Context, repo hubstore.Repo) []string {
@@ -450,11 +451,49 @@ func closeoutRunner(
 			}
 			return nil
 		},
-		AcceptanceResolver: acceptance,
+		AcceptanceResolver: sup.acceptanceResolver,
 		Publisher:          pub,
 		Interval:           interval,
 		Log:                log,
 	})
+}
+
+// releaseResolver resolves the closeout's release policy: the trusted
+// [repos."<id>".release] of sup when it sets a mode, else the built-in and
+// user-global layers under globalDir. It reads no repository file.
+func releaseResolver(sup SupervisorConfig, globalDir string) func(hubstore.Repo, []string) (lifecycleconfig.Release, error) {
+	return func(repo hubstore.Repo, labels []string) (lifecycleconfig.Release, error) {
+		if p := sup.ReleasePolicy(repo); p.Mode != "" {
+			return trustedRelease(p), nil
+		}
+		return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{GlobalDir: globalDir, Labels: labels})
+	}
+}
+
+// trustedRelease converts a trusted release policy to the closeout's
+// lifecycleconfig.Release; the operator's file is the "global" layer.
+func trustedRelease(p hubsupervisor.ReleaseRepoPolicy) lifecycleconfig.Release {
+	merge := p.ReleasePRMerge
+	if merge != hubsupervisor.ReleasePRMergeAuto {
+		merge = hubsupervisor.ReleasePRMergeHuman
+	}
+	timeout := p.TimeoutMinutes
+	if timeout <= 0 {
+		timeout = hubsupervisor.DefaultReleaseTimeoutMinutes
+	}
+	rel := lifecycleconfig.Release{
+		Choice: lifecycleconfig.Choice{
+			Point:   lifecycleconfig.Point[string]{Value: p.Mode, Source: lifecycleconfig.Global},
+			Allowed: []string{p.Mode},
+		},
+		ReleasePRMerge: lifecycleconfig.Point[string]{Value: merge, Source: lifecycleconfig.Global},
+		WorkflowName:   lifecycleconfig.Point[string]{Value: p.WorkflowName, Source: lifecycleconfig.Global},
+		TimeoutMinutes: lifecycleconfig.Point[int]{Value: timeout, Source: lifecycleconfig.Global},
+	}
+	if p.Mode == "workflow" && p.WorkflowName != "" {
+		rel.Workflows = lifecycleconfig.Point[[]string]{Value: []string{p.WorkflowName}, Source: lifecycleconfig.Global}
+	}
+	return rel
 }
 
 // runMirrorMaintenance runs Mirrors.Maintain on interval until ctx is

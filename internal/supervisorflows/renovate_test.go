@@ -425,3 +425,166 @@ func TestRenovateStateStoreRoundTrip(t *testing.T) {
 		t.Fatalf("saves=%d, want 2 after recording exhaustion", store.Saves)
 	}
 }
+
+func TestRenovateSecretsGuardrailPathMatching(t *testing.T) {
+	cases := []struct {
+		name      string
+		file      string
+		wantGuard bool
+	}{
+		{name: "vault-secrets-operator values", file: "infra/instances/infra/vault-secrets-operator/values.yaml", wantGuard: false},
+		{name: "secret directory segment", file: "deploy/secret/app.yaml", wantGuard: true},
+		{name: "secret basename", file: "infra/app/db-secret.yaml", wantGuard: true},
+		{name: "sops middle extension", file: "infra/app/values.sops.yaml", wantGuard: true},
+		{name: "sops suffix", file: "infra/app/env.sops", wantGuard: true},
+		{name: "pem key file", file: "certs/ca.pem", wantGuard: true},
+		{name: "private key file", file: "certs/tls.key", wantGuard: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newRenovate(t)
+			fc := supervisorforge.NewFakeClient()
+			fc.PRs = []supervisorforge.PRSummary{greenMinor("aaa1111")}
+			fc.Files[7] = []string{tc.file}
+			wakes := tickRenovate(t, f, fc, renovateConfig(false, 2), nil)
+			if tc.wantGuard {
+				if len(wakes) != 1 || wakes[0].Kind != RenovateWakeGuardrail || len(fc.Merges) != 0 {
+					t.Fatalf("path %q: wakes=%+v merges=%+v, want guardrail wake and no merge", tc.file, wakes, fc.Merges)
+				}
+				return
+			}
+			if len(wakes) != 0 || len(fc.Merges) != 1 {
+				t.Fatalf("path %q: wakes=%+v merges=%+v, want clean auto-merge without guardrail", tc.file, wakes, fc.Merges)
+			}
+		})
+	}
+}
+
+func TestRenovateApprovalCardLifecycleAndDetailsValidation(t *testing.T) {
+	f, _ := newRenovate(t)
+	approvals := &FakeRenovateApprovals{}
+	f.Approvals = approvals
+	fc := supervisorforge.NewFakeClient()
+
+	// Guardrail PR starts with CI pending, then becomes green on the next tick.
+	guardPR := greenMinor("sha-guard-1")
+	guardPR.Number = 10
+	guardPR.ChecksState = "PENDING"
+	fc.Files[10] = []string{"deploy/secrets/prod.env"}
+
+	// Green major PR.
+	majorPR := greenMinor("sha-major-1")
+	majorPR.Number = 11
+	majorPR.Title = "chore(deps): update foo to 2.0.0"
+	majorPR.Body = "| foo | `1.0.0` -> `2.0.0` | major |"
+
+	fc.PRs = []supervisorforge.PRSummary{guardPR, majorPR}
+	cfg := renovateConfig(false, 2)
+	cfg.Renovate.MergeMethod = string(supervisorforge.MergeRebase)
+
+	w1 := tickRenovate(t, f, fc, cfg, nil)
+	if len(w1) != 2 {
+		t.Fatalf("tick 1 wakes = %+v, want guardrail + major wakes", w1)
+	}
+	guardCardID := RenovateMergeCardID(renovateRoot, 10, "sha-guard-1")
+	majorCardID := RenovateMergeCardID(renovateRoot, 11, "sha-major-1")
+	pending := approvals.Pending()
+	if len(pending) != 2 || pending[guardCardID].TargetRef != "#10" || pending[majorCardID].TargetRef != "#11" {
+		t.Fatalf("cards after tick 1 = %+v, want cards for #10 and #11", pending)
+	}
+	raw, err := json.Marshal(pending[guardCardID].Details)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseRenovateApprovalDetails(string(raw))
+	if err != nil || parsed.Repo != renovateRoot || parsed.PRNumber != 10 || parsed.HeadSHA != "sha-guard-1" ||
+		parsed.MergeMethod != string(supervisorforge.MergeRebase) || parsed.Gate != RenovateWakeGuardrail || parsed.Path != "deploy/secrets/prod.env" {
+		t.Fatalf("parsed guardrail details = %+v, %v", parsed, err)
+	}
+
+	// Tick 2: guardrail PR becomes green on the same SHA; wakes are deduped,
+	// both cards stay pending and neither PR is merged.
+	fc.PRs[0].ChecksState = "SUCCESS"
+	w2 := tickRenovate(t, f, fc, cfg, nil)
+	if len(w2) != 0 {
+		t.Fatalf("tick 2 wakes = %+v, want 0 (same SHAs deduped)", w2)
+	}
+	pending = approvals.Pending()
+	if len(pending) != 2 || pending[guardCardID].TargetRef != "#10" || pending[majorCardID].TargetRef != "#11" ||
+		approvals.Withdrawn(guardCardID) || approvals.Withdrawn(majorCardID) || len(fc.Merges) != 0 {
+		t.Fatalf("after tick 2 pending=%+v withdrawn=(%v,%v) merges=%+v, want both cards pending and no merges",
+			pending, approvals.Withdrawn(guardCardID), approvals.Withdrawn(majorCardID), fc.Merges)
+	}
+
+	// Tick 3: #10 moves to a new SHA and #11 closes; old cards are withdrawn
+	// and #10 gets a card for the new SHA.
+	fc.PRs = []supervisorforge.PRSummary{fc.PRs[0]}
+	fc.PRs[0].HeadSHA = "sha-guard-2"
+	w3 := tickRenovate(t, f, fc, cfg, nil)
+	if len(w3) != 1 || w3[0].Kind != RenovateWakeGuardrail {
+		t.Fatalf("tick 3 wakes = %+v, want one guardrail wake for new SHA", w3)
+	}
+	newGuardCardID := RenovateMergeCardID(renovateRoot, 10, "sha-guard-2")
+	pending = approvals.Pending()
+	if len(pending) != 1 || pending[newGuardCardID].Details.HeadSHA != "sha-guard-2" ||
+		!approvals.Withdrawn(guardCardID) || !approvals.Withdrawn(majorCardID) {
+		t.Fatalf("cards after SHA move + close = %+v, want only %s (old cards withdrawn)", pending, newGuardCardID)
+	}
+
+	// ParseRenovateApprovalDetails fails closed on missing or invalid fields.
+	for _, bad := range []string{
+		"",
+		"[]",
+		`{}`,
+		`{"repo":"o/r","pr_number":0,"head_sha":"a","merge_method":"squash","gate":"renovate-guardrail"}`,
+		`{"repo":"o/r","pr_number":7,"head_sha":"","merge_method":"squash","gate":"renovate-guardrail"}`,
+		`{"repo":"o/r","pr_number":7,"head_sha":"a","merge_method":"fast-forward","gate":"renovate-guardrail"}`,
+		`{"repo":"o/r","pr_number":7,"head_sha":"a","merge_method":"squash","gate":"unknown"}`,
+	} {
+		if _, err := ParseRenovateApprovalDetails(bad); err == nil {
+			t.Errorf("ParseRenovateApprovalDetails(%q) = nil error, want failure", bad)
+		}
+	}
+}
+
+func TestRenovateApprovalCardSurvivesTransientNonGreenTickOnSameSHA(t *testing.T) {
+	f, _ := newRenovate(t)
+	approvals := &FakeRenovateApprovals{}
+	f.Approvals = approvals
+	fc := supervisorforge.NewFakeClient()
+
+	majorPR := greenMinor("sha-major-1")
+	majorPR.Number = 12
+	majorPR.Title = "chore(deps): update foo to 2.0.0"
+	majorPR.Body = "| foo | `1.0.0` -> `2.0.0` | major |"
+	fc.PRs = []supervisorforge.PRSummary{majorPR}
+	cfg := renovateConfig(false, 2)
+	cardID := RenovateMergeCardID(renovateRoot, 12, "sha-major-1")
+
+	// Tick 1: green major PR opens a pending approval card and wakes once.
+	if w := tickRenovate(t, f, fc, cfg, nil); len(w) != 1 || w[0].Kind != RenovateWakeMajorApproval {
+		t.Fatalf("tick 1 wakes = %+v, want one renovate-major-approval", w)
+	}
+	if _, ok := approvals.Pending()[cardID]; !ok {
+		t.Fatalf("tick 1 pending = %+v, want %s", approvals.Pending(), cardID)
+	}
+
+	// Tick 2: transient non-green state (ChecksState=PENDING) on the same SHA
+	// leaves the card pending rather than withdrawing and tombstoning it.
+	fc.PRs[0].ChecksState = "PENDING"
+	if w := tickRenovate(t, f, fc, cfg, nil); len(w) != 0 {
+		t.Fatalf("tick 2 wakes = %+v, want 0", w)
+	}
+	if _, ok := approvals.Pending()[cardID]; !ok || approvals.Withdrawn(cardID) {
+		t.Fatalf("tick 2 pending=%+v withdrawn=%v, want %s still pending", approvals.Pending(), approvals.Withdrawn(cardID), cardID)
+	}
+
+	// Tick 3: PR returns to green on the same SHA; the same pending card remains.
+	fc.PRs[0].ChecksState = "SUCCESS"
+	if w := tickRenovate(t, f, fc, cfg, nil); len(w) != 0 {
+		t.Fatalf("tick 3 wakes = %+v, want 0 (same SHA deduped)", w)
+	}
+	if _, ok := approvals.Pending()[cardID]; !ok || approvals.Withdrawn(cardID) || len(fc.Merges) != 0 {
+		t.Fatalf("tick 3 pending=%+v withdrawn=%v merges=%+v, want %s still pending and no merge", approvals.Pending(), approvals.Withdrawn(cardID), fc.Merges, cardID)
+	}
+}

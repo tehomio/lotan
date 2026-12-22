@@ -261,6 +261,13 @@ func (c SupervisorConfig) repoGuardrails(repo hubstore.Repo) config.Guardrails {
 	return config.Guardrails{NeverUnattended: slices.Clone(ov.Guardrails.NeverUnattended)}
 }
 
+// serverBudgets is [supervisor.budgets] as the hub server and the
+// UnblockFlow relay enforce it.
+func (c SupervisorConfig) serverBudgets() *hubserver.Budgets {
+	b := hubserver.Budgets(c.Budgets)
+	return &b
+}
+
 func (c SupervisorConfig) guardrailsForRepoRef(repos hubsupervisor.RepoStore) func(repoRef string) config.Guardrails {
 	if len(c.Repos) == 0 {
 		return nil
@@ -364,6 +371,7 @@ func fixBeadTrackerOpener(trackers hubdispatch.TrackerFunc) func(hubstore.Repo) 
 type hubServerBridge interface {
 	hubsupervisor.WakeSink
 	hubsupervisor.Caller
+	hubsupervisor.EscalationRelay
 }
 
 var _ hubServerBridge = (*hubserver.Server)(nil)
@@ -382,8 +390,8 @@ type supervisorHostDeps struct {
 }
 
 // supervisorHost builds the server-hosted flow host for all enabled flows
-// (vault, alerts, unblock, closeout, renovate, deploy) and the release-train
-// watcher, delivering wakes to connected supervisors through deps.Server and
+// (vault, alerts, unblock, closeout, renovate, deploy), the release-train
+// watcher, the held-PR branch syncer and the Release Please PR manager, delivering wakes to connected supervisors through deps.Server and
 // publishing SSE updates through deps.Changes.
 func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor.Host, error) {
 	sup := c.Supervisor
@@ -401,6 +409,8 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		Wake:              deps.Dispatcher,
 		Guardrails:        c.Guardrails,
 		GuardrailsForRepo: c.repoGuardrails,
+		BudgetStore:       deps.Store,
+		Budgets:           c.serverBudgets(),
 	}
 
 	var flows []supervisorflows.Flow
@@ -416,18 +426,20 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		})
 	}
 	if c.UnblockFlow {
-		flows = append(flows, &supervisorflows.UnblockFlow{
-			Source: &hubsupervisor.ServerUnblockSource{
-				Store:             deps.Store,
-				Registry:          deps.Changes,
-				Caller:            deps.Server,
-				Relay:             serviceRelay,
-				Trackers:          deps.Trackers,
-				Guardrails:        c.Guardrails,
-				GuardrailsForRepo: c.repoGuardrails,
-				Log:               deps.Log,
-			},
-		})
+		src := &hubsupervisor.ServerUnblockSource{
+			Store:             deps.Store,
+			Registry:          deps.Changes,
+			Caller:            deps.Server,
+			Relay:             serviceRelay,
+			Trackers:          deps.Trackers,
+			Guardrails:        c.Guardrails,
+			GuardrailsForRepo: c.repoGuardrails,
+			Log:               deps.Log,
+		}
+		if deps.Forge != nil {
+			src.Forge = deps.Forge
+		}
+		flows = append(flows, &supervisorflows.UnblockFlow{Source: src})
 	}
 	if c.CloseoutFlow {
 		flows = append(flows, &supervisorflows.CloseoutFlow{
@@ -437,6 +449,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				Policy:         c.closeoutPolicy,
 				Acceptance:     c.acceptanceResolver,
 				OnDrainsChange: func(hubRepoID string) { deps.Changes.PublishHubChange(hubserver.ChangeDrains, hubRepoID) },
+				Trains:         deps.Store,
 				Log:            deps.Log,
 			},
 			Git: &hubsupervisor.ServerCloseoutGit{
@@ -461,7 +474,13 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		flows = append(flows, &supervisorflows.RenovateFlow{
 			StateStore: &hubsupervisor.HubRenovateStateStore{Store: deps.Store},
 			Beads:      &hubsupervisor.DoltFixBeads{Repos: deps.Store, Trackers: fixBeadTrackerOpener(deps.Trackers)},
-			Targets:    targets.Targets,
+			Approvals: &hubsupervisor.HubRenovateApprovals{
+				Store: deps.Store,
+				OnChange: func(hubRepoID string) {
+					deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+				},
+			},
+			Targets: targets.Targets,
 		})
 	}
 	var deployRunner *hubsupervisor.DeployRunner
@@ -516,6 +535,24 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		Webhooks:   deps.Webhooks,
 		Log:        deps.Log,
 	}
+	o.Stale = &hubsupervisor.StaleReconciler{
+		Repos:       deps.Store,
+		Approvals:   deps.Store,
+		Escalations: deps.Server,
+		Trackers:    deps.Trackers,
+		OnApprovalsChange: func(hubRepoID string) {
+			deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+		},
+		Log: deps.Log,
+	}
+	if deps.Forge != nil {
+		o.Stale.Forge = deps.Forge
+	}
+	o.Stale.Fixes = deps.Store
+	o.Stale.Wake = deps.Dispatcher
+	if aborter, ok := deps.Dispatcher.(hubsupervisor.LeaseAborter); ok {
+		o.Stale.Leases = aborter
+	}
 	if c.ReleaseWatch {
 		o.Watcher = &hubsupervisor.ReleaseTrainWatcher{
 			Store: deps.Store,
@@ -538,6 +575,26 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Log: deps.Log,
 		}
 		o.BranchSyncInterval = c.SyncInterval
+	}
+	if deps.Forge != nil && c.releasePleaseRepo() != "" {
+		o.ReleasePRs = &hubsupervisor.ReleasePRManager{
+			Store:  deps.Store,
+			Forge:  deps.Forge.PullRequests(),
+			Policy: c.ReleasePolicy,
+			OnChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleasePRs, hubRepoID)
+			},
+			OnApprovalsChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+			},
+			OnReleaseTrainChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
+			},
+			NudgeAfter:   c.ReleasePRNudgeAfter,
+			SyncCooldown: c.ReleasePRSyncCooldown,
+			Log:          deps.Log,
+		}
+		o.ReleasePRsInterval = c.ReleasePRsInterval
 	}
 	return hubsupervisor.New(o)
 }

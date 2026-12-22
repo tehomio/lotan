@@ -2,12 +2,14 @@ package hubcmd
 
 import (
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/releasetrain"
 )
@@ -21,41 +23,95 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\ntarget_repo = \"org/app\"\n"
 
 	for name, doc := range map[string]string{
-		"unknown key":                        "[release_train]\nwatch = true\nbogus = 1\n",
-		"unknown flow":                       "[flows.self_release]\nenabled = true\n",
-		"vault flow without vault":           "[flows.vault]\nenabled = true\n",
-		"alerts flow without sources":        "[flows.alerts]\nenabled = true\n",
-		"alerts webhooks without flow":       "[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\ntarget_repo = \"org/app\"\n",
-		"alerts command transport":           "[flows.alerts]\nenabled = true\n[alerts.sources.cmd]\nprovider = \"custom\"\ntransport = \"command\"\ntarget_repo = \"org/app\"\n",
-		"alerts http without target":         "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\n",
-		"alerts webhook without target":      "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\n",
-		"alerts poll_interval xor seconds":   validWebhook + "[alerts]\npoll_interval = \"5m\"\npoll_interval_seconds = 300\n",
-		"alerts cooldown sub-minute":         validWebhook + "[alerts]\nnoise_rewake_cooldown = \"90s\"\n",
-		"alerts cooldown too high":           validWebhook + "[alerts]\nnoise_rewake_cooldown = \"169h\"\n",
-		"alerts source cred env and file":    "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\ncredential_env = \"A\"\ncredential_file = \"/tmp/a\"\n",
-		"alerts oidc client_id xor":          "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\n[alerts.sources.s.oidc]\ntoken_url = \"https://idp.example.com/token\"\nclient_id_env = \"ID\"\nclient_id_file = \"/tmp/id\"\nclient_secret_env = \"SEC\"\n",
-		"alerts webhook secret xor both":     "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\ntarget_repo = \"org/app\"\n",
-		"alerts webhook secret xor neither":  "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\ntarget_repo = \"org/app\"\n",
-		"adapter vault policy without vault": "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
-		"deploy unknown default_adapter":     "[deploy]\ndefault_adapter = \"missing\"\n",
-		"repo unknown deploy adapter":        "[repos.\"org/app\".deploy]\nadapter = \"missing\"\n",
-		"repo duplicate after lowercasing":   "[repos.\"Org/App\".closeout]\nenabled = true\n[repos.\"org/app\".closeout]\nenabled = false\n",
-		"repo bad closeout terminal_gate":    "[repos.\"org/app\".closeout]\nterminal_gate = \"ship-it\"\n",
-		"repo bad acceptance mode":           "[repos.\"org/app\".acceptance]\nmode = \"maybe\"\n",
-		"repo acceptance rounds over cap":    "[repos.\"org/app\".acceptance]\nmax_remediation_rounds = 6\n",
-		"plain http vault":                   "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
-		"forge empty":                        "[forge]\n",
-		"forge token file and env":           "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
-		"forge bad timeout":                  "[forge]\ntoken_env = \"GH_TOKEN\"\ntimeout = \"-1s\"\n",
-		"relative adapter argv0":             "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
-		"release_train non-positive sync":    "[release_train]\nsync_interval = \"0s\"\n",
-		"dependencies empty author":          "[dependencies]\nauthors = [\"\"]\n",
+		"unknown key":                         "[release_train]\nwatch = true\nbogus = 1\n",
+		"unknown flow":                        "[flows.self_release]\nenabled = true\n",
+		"vault flow without vault":            "[flows.vault]\nenabled = true\n",
+		"alerts flow without sources":         "[flows.alerts]\nenabled = true\n",
+		"alerts webhooks without flow":        "[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\ntarget_repo = \"org/app\"\n",
+		"alerts command transport":            "[flows.alerts]\nenabled = true\n[alerts.sources.cmd]\nprovider = \"custom\"\ntransport = \"command\"\ntarget_repo = \"org/app\"\n",
+		"alerts http without target":          "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\n",
+		"alerts webhook without target":       "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"WH_SECRET\"\n",
+		"alerts poll_interval xor seconds":    validWebhook + "[alerts]\npoll_interval = \"5m\"\npoll_interval_seconds = 300\n",
+		"alerts cooldown sub-minute":          validWebhook + "[alerts]\nnoise_rewake_cooldown = \"90s\"\n",
+		"alerts cooldown too high":            validWebhook + "[alerts]\nnoise_rewake_cooldown = \"169h\"\n",
+		"alerts source cred env and file":     "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\ncredential_env = \"A\"\ncredential_file = \"/tmp/a\"\n",
+		"alerts oidc client_id xor":           "[flows.alerts]\nenabled = true\n[alerts.sources.s]\nprovider = \"custom\"\ntransport = \"http\"\nendpoint = \"https://alerts.example.com/feed\"\ntarget_repo = \"org/app\"\n[alerts.sources.s.oidc]\ntoken_url = \"https://idp.example.com/token\"\nclient_id_env = \"ID\"\nclient_id_file = \"/tmp/id\"\nclient_secret_env = \"SEC\"\n",
+		"alerts webhook secret xor both":      "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\nsecret_env = \"A\"\nsecret_file = \"/tmp/a\"\ntarget_repo = \"org/app\"\n",
+		"alerts webhook secret xor neither":   "[flows.alerts]\nenabled = true\n[alerts.webhooks.grafana]\ntarget_repo = \"org/app\"\n",
+		"adapter vault policy without vault":  "[deploy.adapters.k8s]\ncommand = [\"/usr/bin/deploy\"]\nvault_policy = \"p\"\n",
+		"deploy unknown default_adapter":      "[deploy]\ndefault_adapter = \"missing\"\n",
+		"repo unknown deploy adapter":         "[repos.\"org/app\".deploy]\nadapter = \"missing\"\n",
+		"repo duplicate after lowercasing":    "[repos.\"Org/App\".closeout]\nenabled = true\n[repos.\"org/app\".closeout]\nenabled = false\n",
+		"repo bad closeout terminal_gate":     "[repos.\"org/app\".closeout]\nterminal_gate = \"ship-it\"\n",
+		"repo bad acceptance mode":            "[repos.\"org/app\".acceptance]\nmode = \"maybe\"\n",
+		"repo acceptance rounds over cap":     "[repos.\"org/app\".acceptance]\nmax_remediation_rounds = 6\n",
+		"plain http vault":                    "[vault]\ntoken_file = \"/tmp/t\"\naddress = \"http://vault.example.com:8200\"\n",
+		"forge empty":                         "[forge]\n",
+		"forge token file and env":            "[forge]\ntoken_file = \"/t\"\ntoken_env = \"GH_TOKEN\"\n",
+		"forge bad timeout":                   "[forge]\ntoken_env = \"GH_TOKEN\"\ntimeout = \"-1s\"\n",
+		"relative adapter argv0":              "[deploy.adapters.k8s]\ncommand = [\"deploy\", \"--env\", \"prod\"]\n",
+		"release_train non-positive sync":     "[release_train]\nsync_interval = \"0s\"\n",
+		"dependencies empty author":           "[dependencies]\nauthors = [\"\"]\n",
+		"release_prs non-positive poll":       "[release_prs]\npoll_interval = \"0s\"\n",
+		"release_prs poll above bound":        "[release_prs]\npoll_interval = \"2h\"\n",
+		"release_prs cooldown above bound":    "[release_prs]\nsync_cooldown = \"1h\"\n",
+		"release unknown mode":                "[repos.\"org/app\".release]\nmode = \"command\"\n",
+		"release bad release_pr_merge":        "[repos.\"org/app\".release]\nrelease_pr_merge = \"maybe\"\n",
+		"release bad merge_method":            "[repos.\"org/app\".release]\nmerge_method = \"fast-forward\"\n",
+		"release timeout zero":                "[repos.\"org/app\".release]\ntimeout_minutes = 0\n",
+		"release timeout too high":            "[repos.\"org/app\".release]\ntimeout_minutes = 241\n",
+		"release workflow name leading space": "[repos.\"org/app\".release]\nworkflow_name = \" Release Please\"\n",
+		"release workflow name trailing tab":  "[repos.\"org/app\".release]\nworkflow_name = \"Release Please\\t\"\n",
+		"release component bad merge value":   "[repos.\"org/app\".release.components.release_pr_merge]\nzaphon = \"yes\"\n",
+		"release component empty allow name":  "[repos.\"org/app\".release.components]\nallow = [\"\"]\n",
+		"release component empty deny name":   "[repos.\"org/app\".release.components]\ndeny = [\" \"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSupervisorConfig(doc); err == nil {
 				t.Fatal("ParseSupervisorConfig accepted an invalid document")
 			}
 		})
+	}
+}
+
+func TestParseSupervisorConfigBudgets(t *testing.T) {
+	cfg, err := ParseSupervisorConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (SupervisorBudgets{MaxFixBeadsPer24h: 3, MaxClearExhaustedPer24h: 1, MaxKillPanePer24h: 1, MaxLeaseAbortPer24h: 1}); cfg.Budgets != want {
+		t.Fatalf("default budgets = %+v, want %+v", cfg.Budgets, want)
+	}
+
+	// A key the table omits keeps its default; 0 and the upper bounds are valid.
+	cfg, err = ParseSupervisorConfig("[supervisor.budgets]\nmax_fix_beads_per_24h = 50\nmax_kill_pane_per_24h = 0\nmax_lease_abort_per_24h = 20\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (SupervisorBudgets{MaxFixBeadsPer24h: 50, MaxClearExhaustedPer24h: 1, MaxKillPanePer24h: 0, MaxLeaseAbortPer24h: 20}); cfg.Budgets != want {
+		t.Fatalf("budgets = %+v, want %+v", cfg.Budgets, want)
+	}
+}
+
+func TestParseSupervisorConfigBudgetsRefusalsNameTheKeyWithoutEchoing(t *testing.T) {
+	for _, tc := range []struct{ doc, key, value string }{
+		{"[supervisor.budgets]\nmax_fix_beads_per_24h = -7\n", "supervisor.budgets.max_fix_beads_per_24h", "-7"},
+		{"[supervisor.budgets]\nmax_fix_beads_per_24h = 51\n", "supervisor.budgets.max_fix_beads_per_24h", "51"},
+		{"[supervisor.budgets]\nmax_clear_exhausted_per_24h = 21\n", "supervisor.budgets.max_clear_exhausted_per_24h", "21"},
+		{"[supervisor.budgets]\nmax_kill_pane_per_24h = 21\n", "supervisor.budgets.max_kill_pane_per_24h", "21"},
+		{"[supervisor.budgets]\nmax_lease_abort_per_24h = 21\n", "supervisor.budgets.max_lease_abort_per_24h", "21"},
+		{"[supervisor.budgets]\nmax_lease_abort_per_24h = 4242\n", "supervisor.budgets.max_lease_abort_per_24h", "4242"},
+		{"[supervisor.budgets]\nmax_branch_resets_per_24h = 1\n", "max_branch_resets_per_24h", ""},
+		{"[supervisor.runtime]\ntriage_timeout_seconds = 1\n", "supervisor.runtime", ""},
+	} {
+		_, err := ParseSupervisorConfig(tc.doc)
+		if err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("ParseSupervisorConfig(%q) error = %v, want it to name %q", tc.doc, err, tc.key)
+			continue
+		}
+		if tc.value != "" && strings.Contains(err.Error(), tc.value) {
+			t.Errorf("ParseSupervisorConfig(%q) error echoes the value %q: %v", tc.doc, tc.value, err)
+		}
 	}
 }
 
@@ -360,5 +416,111 @@ func TestRepoAcceptanceOverridesDefaultToRequiredWithTwoRounds(t *testing.T) {
 	}
 	if got := cfg.neverUnattended(hubstore.Repo{HubRepoID: "org/lib"}); !slices.Contains(got, "security-review") || !slices.Contains(got, "secrets") {
 		t.Errorf("never_unattended = %v, want the repo's and the top-level tokens", got)
+	}
+}
+
+func TestParseSupervisorConfigReleasePRsCadence(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ReleasePRsInterval != 2*time.Minute || cfg.ReleasePRNudgeAfter != 60*time.Second || cfg.ReleasePRSyncCooldown != 2*time.Minute {
+			t.Fatalf("cadence = %v/%v/%v, want 2m/60s/2m", cfg.ReleasePRsInterval, cfg.ReleasePRNudgeAfter, cfg.ReleasePRSyncCooldown)
+		}
+	})
+	t.Run("explicit and partial", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[release_prs]\npoll_interval = \"45s\"\nnudge_after = \"2m\"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ReleasePRsInterval != 45*time.Second || cfg.ReleasePRNudgeAfter != 2*time.Minute || cfg.ReleasePRSyncCooldown != 2*time.Minute {
+			t.Fatalf("cadence = %v/%v/%v, want 45s/2m/2m", cfg.ReleasePRsInterval, cfg.ReleasePRNudgeAfter, cfg.ReleasePRSyncCooldown)
+		}
+	})
+}
+
+func TestParseSupervisorConfigReleasePolicy(t *testing.T) {
+	t.Run("defaults fail closed", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[repos.\"Org/App\".release]\nmode = \"release-please\"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := hubsupervisor.ReleaseRepoPolicy{
+			Mode: "release-please", WorkflowName: "release-please", ReleasePRMerge: "human",
+			MergeMethod: "squash", TimeoutMinutes: 45,
+		}
+		got := cfg.ReleasePolicy(hubstore.Repo{HubRepoID: "org/app"})
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("ReleasePolicy = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("explicit values, matched by id or name", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig(`
+[repos."org/app".release]
+mode = "release-please"
+workflow_name = "Release Please"
+release_pr_merge = "auto"
+allow_no_checks = true
+merge_method = "rebase"
+timeout_minutes = 240
+[repos."org/app".release.components]
+allow = ["a", "b"]
+deny = ["b"]
+release_pr_merge = { a = "human", c = "auto" }
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := hubsupervisor.ReleaseRepoPolicy{
+			Mode: "release-please", WorkflowName: "Release Please", ReleasePRMerge: "auto", AllowNoChecks: true,
+			MergeMethod: "rebase", TimeoutMinutes: 240,
+			ComponentsAllow: []string{"a", "b"}, ComponentsDeny: []string{"b"},
+			ComponentMerge: map[string]string{"a": "human", "c": "auto"},
+		}
+		for _, repo := range []hubstore.Repo{{HubRepoID: "org/app"}, {HubRepoID: "hub-1", RepoName: "Org/App"}} {
+			if got := cfg.ReleasePolicy(repo); !reflect.DeepEqual(got, want) {
+				t.Fatalf("ReleasePolicy(%+v) = %+v, want %+v", repo, got, want)
+			}
+		}
+	})
+
+	t.Run("unconfigured repositories have no policy", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("[repos.\"org/app\".release]\nmode = \"workflow\"\n[repos.\"org/other\".closeout]\nenabled = true\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"org/other", "org/unknown"} {
+			if got := cfg.ReleasePolicy(hubstore.Repo{HubRepoID: id}); got.Mode != "" {
+				t.Fatalf("ReleasePolicy(%s).Mode = %q, want none", id, got.Mode)
+			}
+		}
+	})
+}
+
+func TestValidateWithRuntimeRequiresAServerForgeForReleasePlease(t *testing.T) {
+	for name, c := range map[string]struct {
+		doc      string
+		hasForge bool
+		wantErr  string
+	}{
+		"release-please without forge": {"[repos.\"org/app\".release]\nmode = \"release-please\"\n", false, "repos.org/app.release"},
+		"release-please with forge":    {"[repos.\"org/app\".release]\nmode = \"release-please\"\n", true, ""},
+		"workflow without forge":       {"[repos.\"org/app\".release]\nmode = \"workflow\"\n", false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := ParseSupervisorConfig(c.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = cfg.ValidateWithRuntime(c.hasForge)
+			switch {
+			case c.wantErr == "" && err != nil:
+				t.Fatalf("ValidateWithRuntime = %v, want nil", err)
+			case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "forge")):
+				t.Fatalf("ValidateWithRuntime = %v, want a forge error naming %q", err, c.wantErr)
+			}
+		})
 	}
 }

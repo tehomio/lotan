@@ -45,6 +45,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,9 +60,13 @@ import (
 
 // Defaults for zero Options fields.
 const (
-	DefaultLeaseTTL        = 5 * time.Minute
-	DefaultInterval        = 5 * time.Second
-	DefaultAckTimeout      = 15 * time.Second
+	DefaultLeaseTTL = 5 * time.Minute
+	DefaultInterval = 5 * time.Second
+	// DefaultAckTimeout leaves a worker room to finish an in-progress tick
+	// and create the lease's worktree before it acks: a worker acks only
+	// once the pane is up, and a too-short timeout aborted leases whose pane
+	// had just spawned, then re-leased the bead (lotan-831q).
+	DefaultAckTimeout      = 2 * time.Minute
 	DefaultRefusalCooldown = time.Minute
 	// defaultWorkflow is the workflow a lease runs when selection names none.
 	defaultWorkflow = "build"
@@ -285,7 +290,9 @@ func (d *Dispatcher) tickDispatch(ctx context.Context) []error {
 		}
 	}
 	slices.Sort(repos)
+	dispatched := make(map[string]bool, len(repos))
 	for _, id := range repos {
+		dispatched[id] = true
 		err := d.dispatchRepoLocked(ctx, id, now)
 		if errors.Is(err, errVaultMint) {
 			break // already logged; Vault is shared: one failed mint per tick, not one per repo
@@ -294,6 +301,7 @@ func (d *Dispatcher) tickDispatch(ctx context.Context) []error {
 			errsOut = append(errsOut, fmt.Errorf("repo %s: %w", id, err))
 		}
 	}
+	d.reconcileIdleBeadDrainsLocked(ctx, dispatched)
 	return errsOut
 }
 
@@ -333,6 +341,10 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 	unfinished, err := tr.Unfinished()
 	if err != nil {
 		return err
+	}
+	drains = d.pruneClosedBeadDrainsLocked(ctx, hubRepoID, tr, drains, unfinished)
+	if len(drains) == 0 {
+		return nil
 	}
 	ready, err := tr.Ready()
 	if err != nil {
@@ -560,3 +572,122 @@ func (d *Dispatcher) releaseUnpushedLocked(ctx context.Context, tr beads.Client,
 
 // wireTime formats t as RFC 3339 UTC, the lotan.hub.v1 timestamp form.
 func wireTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// pruneClosedBeadDrainsLocked removes standalone kind="bead" drains whose
+// tracker status is closed and returns the remaining drains. Epic drains are
+// left untouched (internal/hubcloseout owns them).
+func (d *Dispatcher) pruneClosedBeadDrainsLocked(
+	ctx context.Context, hubRepoID string, tr beads.Client, drains []hubstore.Drain, unfinished []beads.Record,
+) []hubstore.Drain {
+	if !hasBeadDrain(drains) {
+		return drains
+	}
+	openIDs := make(map[string]struct{}, len(unfinished))
+	for _, r := range unfinished {
+		openIDs[r.ID] = struct{}{}
+	}
+	kept := make([]hubstore.Drain, 0, len(drains))
+	for _, dr := range drains {
+		if dr.Kind != "bead" {
+			kept = append(kept, dr)
+			continue
+		}
+		if _, open := openIDs[dr.BeadID]; open {
+			kept = append(kept, dr)
+			continue
+		}
+		if !d.isBeadClosed(tr, hubRepoID, dr.BeadID) {
+			kept = append(kept, dr)
+			continue
+		}
+		if !d.removeBeadDrainLocked(ctx, hubRepoID, dr.BeadID) {
+			kept = append(kept, dr)
+		}
+	}
+	return kept
+}
+
+// reconcileIdleBeadDrainsLocked prunes closed standalone kind="bead" drains on
+// repositories that had no available worker during this tick.
+func (d *Dispatcher) reconcileIdleBeadDrainsLocked(ctx context.Context, dispatched map[string]bool) {
+	repos, err := d.store.ListRepos(ctx)
+	if err != nil {
+		d.log.Warn("hub dispatch: listing repos for bead drain reconciliation", "err", err)
+		return
+	}
+	for _, repo := range repos {
+		if dispatched[repo.HubRepoID] {
+			continue
+		}
+		drains, err := d.store.ListDrains(ctx, repo.HubRepoID)
+		if err != nil {
+			d.log.Warn("hub dispatch: listing drains for reconciliation", "repo", repo.HubRepoID, "err", err)
+			continue
+		}
+		if !hasBeadDrain(drains) {
+			continue
+		}
+		tr, err := d.trackers(repo)
+		if err != nil {
+			d.log.Debug("hub dispatch: opening tracker for bead drain reconciliation", "repo", repo.HubRepoID, "err", err)
+			continue
+		}
+		unfinished, err := tr.Unfinished()
+		if err != nil {
+			// Deliberately skip this repo on Unfinished() failure (fail-safe; retried next tick).
+			d.log.Debug("hub dispatch: listing unfinished beads for bead drain reconciliation", "repo", repo.HubRepoID, "err", err)
+			continue
+		}
+		_ = d.pruneClosedBeadDrainsLocked(ctx, repo.HubRepoID, tr, drains, unfinished)
+	}
+}
+
+func hasBeadDrain(drains []hubstore.Drain) bool {
+	for _, dr := range drains {
+		if dr.Kind == "bead" {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Dispatcher) isBeadClosed(tr beads.Client, hubRepoID, beadID string) bool {
+	status, err := tr.StatusOf(beadID)
+	if err != nil {
+		d.log.Warn("hub dispatch: checking bead drain status", "repo", hubRepoID, "bead", beadID, "err", err)
+		return false
+	}
+	_, closed := beads.SatisfiedStatuses[strings.ToLower(status)]
+	return closed
+}
+
+// removeBeadDrainLocked removes a closed standalone bead drain from the store
+// and logs the outcome. It reports whether the drain is gone (removed or
+// already absent).
+func (d *Dispatcher) removeBeadDrainLocked(ctx context.Context, hubRepoID, beadID string) bool {
+	err := d.store.RemoveDrain(ctx, hubRepoID, beadID)
+	if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+		d.log.Warn("hub dispatch: removing closed bead drain", "repo", hubRepoID, "bead", beadID, "err", err)
+		return false
+	}
+	if err == nil {
+		d.log.Info("hub dispatch: removed closed bead drain", "repo", hubRepoID, "bead", beadID)
+	}
+	return true
+}
+
+// removeClosedBeadDrainLocked idempotently removes a standalone kind="bead"
+// drain after its bead reached a terminal closed status.
+func (d *Dispatcher) removeClosedBeadDrainLocked(ctx context.Context, hubRepoID, beadID string) {
+	drains, err := d.store.ListDrains(ctx, hubRepoID)
+	if err != nil {
+		d.log.Warn("hub dispatch: listing drains after close", "repo", hubRepoID, "bead", beadID, "err", err)
+		return
+	}
+	for _, dr := range drains {
+		if dr.BeadID == beadID && dr.Kind == "bead" {
+			d.removeBeadDrainLocked(ctx, hubRepoID, beadID)
+			return
+		}
+	}
+}

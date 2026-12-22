@@ -5,6 +5,7 @@
 package scheduler
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,7 +17,9 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/pressure"
+	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -494,4 +497,413 @@ func TestArchivingALeasedRunLeavesNoVaultTokenInTheArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestHubWorkerRefusesExcessLeasesBeforeStartingAny: with max_spawns_per_tick
+// 1, the second lease's refusal is queued before the first lease's (slow)
+// start answers it accepted, so the hub re-dispatches it at once rather than
+// after its ack timeout.
+func TestHubWorkerRefusesExcessLeasesBeforeStartingAny(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t, worldConfig(func(c *config.Config) { c.Guardrails.MaxSpawnsPerTick = 1 }))
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	hw.Lease(lease("lease-2", "tevel-h2"))
+
+	w.tick()
+
+	got := acks(hw.TakeOutbox())
+	if len(got) != 2 || got[0].GetLeaseId() != "lease-2" || got[0].GetAccepted() ||
+		!strings.Contains(got[0].GetReason(), "max_spawns_per_tick") ||
+		got[1].GetLeaseId() != "lease-1" || !got[1].GetAccepted() {
+		t.Fatalf("acks = %v, want lease-2 refused before lease-1 is accepted", got)
+	}
+}
+
+// TestHubWorkerAdvertisesOnlyTheLeasesItsNextTickAdmits: the free slots the
+// worker advertises are what its next tick would start (free panes capped by
+// max_spawns_per_tick) less the leases already waiting or being started, so
+// the hub is never told of a slot whose lease the worker would refuse.
+func TestHubWorkerAdvertisesOnlyTheLeasesItsNextTickAdmits(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t, worldConfig(func(c *config.Config) {
+		c.Zellij.MaxPanes = 4
+		c.Guardrails.MaxSpawnsPerTick = 1
+	}))
+	w.tick()
+	if got := hw.Capacity().GetFreeSlots(); got != 1 {
+		t.Fatalf("advertised free slots = %d, want 1 (4 free panes, one spawn per tick)", got)
+	}
+
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	if got := hw.Capacity().GetFreeSlots(); got != 0 {
+		t.Fatalf("advertised free slots with a lease waiting = %d, want 0", got)
+	}
+	if got := hw.TakeOutbox(); len(got) != 0 {
+		t.Fatalf("outbox on receipt = %v, want nothing before the tick", got)
+	}
+
+	// While the tick starts the lease, the worker still advertises no slot.
+	midTick := int32(-1)
+	w.S.Runner = &abortingRunner{abort: func() { midTick = hw.Capacity().GetFreeSlots() }}
+	w.tick()
+	if midTick != 0 {
+		t.Errorf("advertised free slots mid-start = %d, want 0", midTick)
+	}
+	if got := acks(hw.TakeOutbox()); len(got) != 1 || !got[0].GetAccepted() {
+		t.Fatalf("acks = %v, want lease-1 accepted", got)
+	}
+	if got := hw.Capacity().GetFreeSlots(); got != 1 {
+		t.Errorf("advertised free slots after the tick = %d, want 1 (3 free panes, one spawn per tick)", got)
+	}
+}
+
+// abortingRunner is a git runner that runs abort once, when the lease's
+// worktree is being created: the hub aborting a lease mid-start.
+type abortingRunner struct {
+	process.RecordingRunner
+	abort func()
+}
+
+func (r *abortingRunner) Run(argv []string, opts process.Options) (process.CommandResult, error) {
+	if r.abort != nil && slices.Contains(argv, "worktree") && slices.Contains(argv, "add") {
+		r.abort()
+		r.abort = nil
+	}
+	return r.RecordingRunner.Run(argv, opts)
+}
+
+// TestHubWorkerSpawnsNoPaneForALeaseAbortedDuringItsStart: an AbortLease
+// (the hub's ack timeout) that arrives while the lease's worktree is created
+// leaves it with no pane, no ack and no tracker write; the worktree that
+// start created is removed and the run archived, so nothing pins its path.
+func TestHubWorkerSpawnsNoPaneForALeaseAbortedDuringItsStart(t *testing.T) {
+	w, hw, counting := newWorkerWorld(t)
+	runner := &abortingRunner{abort: func() {
+		hw.Abort(&hubpb.AbortLease{LeaseId: "lease-1", FencingToken: 3, Reason: "ack timeout"})
+	}}
+	w.S.Runner = runner
+	hw.Lease(lease("lease-1", "tevel-h1"))
+
+	report := w.tick()
+
+	if titles := w.paneTitles(worldSlavesTab); strings.Contains(titles, "tevel-h1") {
+		t.Fatalf("worker panes = %q, want none for the aborted lease", titles)
+	}
+	has := func(kind string) bool {
+		return slices.ContainsFunc(report.Actions, func(a Action) bool { return a.Kind == kind && a.RunID == "tevel-h1" })
+	}
+	if !has(LeaseAbortedKind) || !has("archived") {
+		t.Errorf("actions = %v, want tevel-h1 lease-aborted and archived", report.Actions)
+	}
+	if got := acks(hw.TakeOutbox()); len(got) != 0 {
+		t.Errorf("acks = %v, want none for an aborted lease", got)
+	}
+	removed := slices.ContainsFunc(runner.Calls, func(argv []string) bool {
+		return slices.Contains(argv, "worktree") && slices.Contains(argv, "remove")
+	})
+	if !removed || !has(worktreeRemovedKind) {
+		t.Errorf("git calls = %v, want the aborted lease's new worktree removed", runner.Calls)
+	}
+	if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); !os.IsNotExist(err) {
+		t.Errorf("run directory still in runs/ (%v), want it archived", err)
+	}
+	assertNoLocalTrackerWrites(t, w, counting)
+	w.tick()
+}
+
+// failingWorktreeRunner fails every `git worktree add` with a plain error,
+// which fails the tick after the lease was taken.
+type failingWorktreeRunner struct{ process.RecordingRunner }
+
+func (r *failingWorktreeRunner) Run(argv []string, opts process.Options) (process.CommandResult, error) {
+	if slices.Contains(argv, "worktree") && slices.Contains(argv, "add") {
+		return process.CommandResult{}, errors.New("disk on fire")
+	}
+	return r.RecordingRunner.Run(argv, opts)
+}
+
+// advertised is the capacity the hub client would send now: the worker's
+// capacity when Changed fired since the last call, else nil (nothing sent).
+func advertised(hw *HubWorker) *hubpb.WorkerCapacity {
+	select {
+	case <-hw.Changed():
+		return hw.Capacity()
+	default:
+		return nil
+	}
+}
+
+// TestHubWorkerReadvertisesItsSlotsAfterATickFailedMidStart: a tick that
+// fails after taking a lease advertises no slot for it while it is in flight;
+// the next healthy tick advertises the slots again even though it measured
+// what the last good tick published, so the hub is not left at zero.
+func TestHubWorkerReadvertisesItsSlotsAfterATickFailedMidStart(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t, worldConfig(func(c *config.Config) { c.Guardrails.MaxSpawnsPerTick = 1 }))
+	w.tick()
+	if c := advertised(hw); c.GetFreeSlots() != 1 {
+		t.Fatalf("advertised after the first tick = %v, want 1 free slot", c)
+	}
+
+	w.S.Runner = &failingWorktreeRunner{}
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	if _, err := w.tickErr(nil, nil); err == nil {
+		t.Fatal("the tick with a failing worktree did not fail")
+	}
+	if c := advertised(hw); c == nil || c.GetFreeSlots() != 0 {
+		t.Fatalf("advertised after the failed tick = %v, want 0 free slots", c)
+	}
+	_ = hw.TakeOutbox()
+
+	w.S.Runner = &process.RecordingRunner{}
+	w.tick()
+	if c := advertised(hw); c == nil || c.GetFreeSlots() != 1 {
+		t.Fatalf("advertised after the healthy tick = %v, want 1 free slot again", c)
+	}
+}
+
+// TestHubWorkerReadvertisesAPendingLeaseTheHubAborted: a lease the hub aborts
+// before the tick takes it stops counting against the advertised slots at
+// once.
+func TestHubWorkerReadvertisesAPendingLeaseTheHubAborted(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t, worldConfig(func(c *config.Config) { c.Guardrails.MaxSpawnsPerTick = 1 }))
+	w.tick()
+	_ = advertised(hw)
+	hw.Lease(lease("lease-1", "tevel-h1"))
+
+	hw.Abort(&hubpb.AbortLease{LeaseId: "lease-1", FencingToken: 3, Reason: "ack timeout"})
+
+	if c := advertised(hw); c == nil || c.GetFreeSlots() != 1 {
+		t.Fatalf("advertised after the abort = %v, want 1 free slot", c)
+	}
+}
+
+// TestHubWorkerParksALeasedRunAndReportsParked: parking a hub-leased run
+// (via lotan blocked, bd status=blocked, or run.exhausted) queues one
+// LeaseReport{outcome: "parked"}, drops the lease from RenewIDs() and
+// Capacity(), removes its Vault token file, frees the worker slot, keeps
+// ParkLabel on the bead, and archives the run so a later hub re-dispatch
+// starts afresh without unauthorized revive or manual lease abort.
+func TestHubWorkerParksALeasedRunAndReportsParked(t *testing.T) {
+	t.Run("lotan blocked reports parked, revokes vault file, frees slot and keeps needs-human", func(t *testing.T) {
+		w, hw, counting := newWorkerWorld(t)
+		leased := lease("lease-1", "tevel-h1")
+		leased.VaultToken = &hubpb.LeaseVaultToken{Token: "hvs.parked-secret", Address: "https://vault.example:8200"}
+		hw.Lease(leased)
+		w.tick()
+		hw.TakeOutbox()
+
+		tokenPath := ""
+		for _, spawn := range w.Zellij.Spawns {
+			if slices.Contains(spawn.Argv, "tevel-h1") {
+				tokenPath = flagValue(spawn.Argv, worker.FlagVaultTokenFile)
+			}
+		}
+		if tokenPath == "" {
+			t.Fatal("expected vault token file on leased pane argv")
+		}
+
+		if _, err := w.Store.Record("tevel-h1", events.RunBlocked, map[string]any{"reason": "waiting on schema"}, events.ActorWorker); err != nil {
+			t.Fatal(err)
+		}
+		w.tick()
+
+		got := reports(hw.TakeOutbox())
+		if len(got) != 1 || got[0].GetLeaseId() != "lease-1" || got[0].GetFencingToken() != 3 ||
+			got[0].GetOutcome() != LeaseOutcomeParked || !strings.Contains(got[0].GetReason(), "waiting on schema") {
+			t.Fatalf("reports = %v, want one parked report for lease-1", got)
+		}
+		if ids := hw.RenewIDs(); len(ids) != 0 {
+			t.Errorf("renew ids = %v, want none", ids)
+		}
+		if c := hw.Capacity(); c.GetFreeSlots() != 2 || len(c.GetActiveLeases()) != 0 {
+			t.Errorf("capacity = %v, want 2 free slots and no active leases", c)
+		}
+		if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+			t.Errorf("vault token file survives park: %v", err)
+		}
+		if titles := w.paneTitles(worldSlavesTab); strings.Contains(titles, "tevel-h1") {
+			t.Errorf("worker panes = %q, want parked pane culled", titles)
+		}
+		if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); !os.IsNotExist(err) {
+			t.Errorf("run directory still in runs/ (%v), want it archived", err)
+		}
+		if !slices.Contains(w.Beads.LabelsAdded["tevel-h1"], ParkLabel) || slices.Contains(w.Beads.LabelsRemoved["tevel-h1"], ParkLabel) {
+			t.Errorf("labels added=%v removed=%v, want %q added and kept for human follow-up",
+				w.Beads.LabelsAdded["tevel-h1"], w.Beads.LabelsRemoved["tevel-h1"], ParkLabel)
+		}
+		assertNoLocalTrackerWrites(t, w, counting)
+
+		// A follow-up tick sends no duplicate report.
+		w.tick()
+		if dup := reports(hw.TakeOutbox()); len(dup) != 0 {
+			t.Errorf("follow-up tick reports = %v, want none", dup)
+		}
+	})
+
+	t.Run("bd status=blocked reports parked and clean re-dispatch succeeds after unblock", func(t *testing.T) {
+		w, hw, counting := newWorkerWorld(t)
+		w.S.ReviveEnabled = true
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+		hw.TakeOutbox()
+
+		w.Beads.Statuses["tevel-h1"] = beads.StatusBlocked
+		w.tick()
+
+		got := reports(hw.TakeOutbox())
+		if len(got) != 1 || got[0].GetLeaseId() != "lease-1" ||
+			got[0].GetOutcome() != LeaseOutcomeParked || !strings.Contains(got[0].GetReason(), bdStatusBlockedReason) {
+			t.Fatalf("reports = %v, want one parked report for bd status=blocked", got)
+		}
+		if ids := hw.RenewIDs(); len(ids) != 0 {
+			t.Errorf("renew ids = %v, want none", ids)
+		}
+		if c := hw.Capacity(); c.GetFreeSlots() != 2 || len(c.GetActiveLeases()) != 0 {
+			t.Errorf("capacity = %v, want 2 free slots and no active leases", c)
+		}
+		assertNoLocalTrackerWrites(t, w, counting)
+
+		// Human clears the block and label in Dolt: worker must not revive
+		// without a new hub lease.
+		w.Beads.Statuses["tevel-h1"] = beads.StatusOpen
+		if err := w.Beads.RemoveLabel("tevel-h1", ParkLabel); err != nil {
+			t.Fatal(err)
+		}
+		w.tick()
+		if titles := w.paneTitles(worldSlavesTab); strings.Contains(titles, "tevel-h1") {
+			t.Fatalf("worker panes = %q, want no unleased revive after unblock", titles)
+		}
+
+		// Hub re-dispatches tevel-h1 on a fresh lease to the same worker.
+		redispatch := lease("lease-2", "tevel-h1")
+		redispatch.FencingToken = 4
+		hw.Lease(redispatch)
+		w.tick()
+
+		gotAcks := acks(hw.TakeOutbox())
+		if len(gotAcks) != 1 || !gotAcks[0].GetAccepted() || gotAcks[0].GetLeaseId() != "lease-2" || gotAcks[0].GetFencingToken() != 4 {
+			t.Fatalf("re-dispatch acks = %v, want lease-2 accepted at fencing 4", gotAcks)
+		}
+		if ids := hw.RenewIDs(); len(ids) != 1 || ids[0] != "lease-2" {
+			t.Errorf("renew ids after re-dispatch = %v, want [lease-2]", ids)
+		}
+		if titles := w.paneTitles(worldSlavesTab); !strings.Contains(titles, "tevel-h1") {
+			t.Errorf("worker panes = %q, want re-dispatched pane running", titles)
+		}
+		// Next tick keeps lease-2 running (no stale blocked state re-parking it).
+		w.tick()
+		if dup := reports(hw.TakeOutbox()); len(dup) != 0 {
+			t.Errorf("reports after re-dispatch tick = %v, want none", dup)
+		}
+		if ids := hw.RenewIDs(); len(ids) != 1 || ids[0] != "lease-2" {
+			t.Errorf("renew ids on next tick = %v, want [lease-2]", ids)
+		}
+	})
+
+	t.Run("exhausted run reports parked and leaves RenewIDs", func(t *testing.T) {
+		w, hw, _ := newWorkerWorld(t)
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+		hw.TakeOutbox()
+
+		if _, err := w.Store.Record("tevel-h1", events.RunExhausted, map[string]any{"reason": "spawn-budget"}, events.ActorScheduler); err != nil {
+			t.Fatal(err)
+		}
+		w.tick()
+
+		got := reports(hw.TakeOutbox())
+		if len(got) != 1 || got[0].GetLeaseId() != "lease-1" || got[0].GetOutcome() != LeaseOutcomeParked ||
+			!strings.Contains(got[0].GetReason(), "spawn-budget") {
+			t.Fatalf("reports = %v, want one parked report mentioning spawn-budget", got)
+		}
+		if ids := hw.RenewIDs(); len(ids) != 0 {
+			t.Errorf("renew ids = %v, want none", ids)
+		}
+	})
+
+	t.Run("off-workflow Build run reports parked, drops lease, and archives", func(t *testing.T) {
+		w, hw, counting := newWorkerWorld(t)
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+		hw.TakeOutbox()
+
+		owShowPR(t, w, "tevel-h1", 91, model.PrOpen)
+		w.tick()
+
+		got := reports(hw.TakeOutbox())
+		if len(got) != 1 || got[0].GetLeaseId() != "lease-1" || got[0].GetOutcome() != LeaseOutcomeParked ||
+			!strings.Contains(got[0].GetReason(), "off-workflow") {
+			t.Fatalf("reports = %v, want one parked report for off-workflow park", got)
+		}
+		if ids := hw.RenewIDs(); len(ids) != 0 {
+			t.Errorf("renew ids = %v, want none", ids)
+		}
+		if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); !os.IsNotExist(err) {
+			t.Errorf("run directory still in runs/ (%v), want it archived", err)
+		}
+		if !slices.Contains(w.Beads.LabelsAdded["tevel-h1"], ParkLabel) || slices.Contains(w.Beads.LabelsRemoved["tevel-h1"], ParkLabel) {
+			t.Errorf("labels added=%v removed=%v, want %q added and kept",
+				w.Beads.LabelsAdded["tevel-h1"], w.Beads.LabelsRemoved["tevel-h1"], ParkLabel)
+		}
+		assertNoLocalTrackerWrites(t, w, counting)
+	})
+
+	t.Run("transient park-flag and label failures keep run active until bd recovers", func(t *testing.T) {
+		w, hw, _ := newWorkerWorld(t)
+		hw.Lease(lease("lease-1", "tevel-h1"))
+		w.tick()
+		hw.TakeOutbox()
+
+		if _, err := w.Store.Record("tevel-h1", events.RunBlocked, map[string]any{"reason": "needs schema"}, events.ActorWorker); err != nil {
+			t.Fatal(err)
+		}
+
+		// Tick 1: Comment fails (flagParked deferred, !ParkFlagged).
+		// Lease still ends immediately, but run stays active for retry.
+		w.Beads.CommentError = errors.New("bd comment failed")
+		w.tick()
+
+		got := reports(hw.TakeOutbox())
+		if len(got) != 1 || got[0].GetLeaseId() != "lease-1" || got[0].GetOutcome() != LeaseOutcomeParked {
+			t.Fatalf("tick 1 reports = %v, want one parked report", got)
+		}
+		if ids := hw.RenewIDs(); len(ids) != 0 {
+			t.Errorf("tick 1 renew ids = %v, want none", ids)
+		}
+		if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); err != nil {
+			t.Fatalf("tick 1 run dir stat = %v, want active (unarchived) run after comment failure", err)
+		}
+
+		// Tick 2: Comment succeeds, AddLabel fails (ParkFlagged && ParkLabelPending).
+		// Still not archived; no duplicate report.
+		w.Beads.CommentError = nil
+		w.Beads.LabelError = errors.New("bd label add failed")
+		w.tick()
+
+		if dup := reports(hw.TakeOutbox()); len(dup) != 0 {
+			t.Errorf("tick 2 reports = %v, want none (lease already ended)", dup)
+		}
+		if ids := hw.RenewIDs(); len(ids) != 0 {
+			t.Errorf("tick 2 renew ids = %v, want none", ids)
+		}
+		if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); err != nil {
+			t.Fatalf("tick 2 run dir stat = %v, want active (unarchived) run while ParkLabelPending", err)
+		}
+		if slices.Contains(w.Beads.LabelsAdded["tevel-h1"], ParkLabel) {
+			t.Errorf("tick 2 labels added = %v, want %q not yet applied", w.Beads.LabelsAdded["tevel-h1"], ParkLabel)
+		}
+
+		// Tick 3: bd healthy -> applies ParkLabel and archives without stripping it.
+		w.Beads.LabelError = nil
+		w.tick()
+
+		if dup := reports(hw.TakeOutbox()); len(dup) != 0 {
+			t.Errorf("tick 3 reports = %v, want none", dup)
+		}
+		if !slices.Contains(w.Beads.LabelsAdded["tevel-h1"], ParkLabel) || slices.Contains(w.Beads.LabelsRemoved["tevel-h1"], ParkLabel) {
+			t.Errorf("tick 3 labels added=%v removed=%v, want %q applied and kept",
+				w.Beads.LabelsAdded["tevel-h1"], w.Beads.LabelsRemoved["tevel-h1"], ParkLabel)
+		}
+		if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); !os.IsNotExist(err) {
+			t.Errorf("tick 3 run directory still in runs/ (%v), want it archived once fully flagged", err)
+		}
+	})
 }

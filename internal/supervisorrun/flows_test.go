@@ -372,3 +372,61 @@ func TestResolvedTrackedEscalationStaysClosedUntilTheConditionReturns(t *testing
 	g.settle()
 	g.escalations(func(r []EscalationRecord) bool { return len(r) == 1 })
 }
+
+func TestParkedTrackedEscalationStaysParkedOnReseedAndAutoCloses(t *testing.T) {
+	ctx := context.Background()
+	exh := supervisorflows.WakeException{
+		Kind: "non-transient-exhaustion", Severity: supervisorflows.WakeEscalate, Repo: "r", Target: "run-1",
+		Summary: "run exhausted", DedupKey: "exh-park",
+	}
+	newFlow := func() *supervisorflows.FakeFlow {
+		return &supervisorflows.FakeFlow{
+			FlowName: "unblock", Every: time.Minute, Ticked: make(chan struct{}, 8),
+			Level: []string{exh.Kind},
+		}
+	}
+	f := newFlow()
+	f.Set(nil, exh)
+	g := newFlowRig(t, f)
+
+	g.clock.Advance(FlowPollInterval)
+	mustReceive(t, f.Ticked, "initial tick")
+	g.prompt()
+	g.settle()
+	g.escalations(func(r []EscalationRecord) bool { return len(r) == 1 })
+
+	parked, err := NewEscalationStore(g.store, g.clock).Park(ctx, EscalationID(exh.DedupKey), "waiting on PR", "PR merged")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Repeat tick keeps the escalation parked with its metadata intact.
+	g.clock.Advance(time.Minute)
+	mustReceive(t, f.Ticked, "repeat tick")
+	g.flowStatus("unblock", func(s FlowStatus) bool { return s.Runs == 2 })
+	g.sync()
+	if s, err := g.store.Load(); err != nil || len(s.Escalations) != 1 || !s.Escalations[0].IsParked() ||
+		s.Escalations[0].ParkedReason != "waiting on PR" || s.Escalations[0].ResumeCondition != "PR merged" ||
+		!s.Escalations[0].ParkedAt.Equal(parked.ParkedAt) {
+		t.Fatalf("after repeat tick = %+v, err=%v", s.Escalations, err)
+	}
+
+	// A restart re-seeds the same key: parked disposition and metadata survive.
+	f = newFlow()
+	f.Set(nil, exh)
+	g = restartFlowRig(g, f)
+	g.clock.Advance(FlowPollInterval)
+	mustReceive(t, f.Ticked, "post-restart tick")
+	g.prompt()
+	g.settle()
+	if s, err := g.store.Load(); err != nil || len(s.Escalations) != 1 || !s.Escalations[0].IsParked() ||
+		s.Escalations[0].ParkedReason != "waiting on PR" || !s.Escalations[0].ParkedAt.Equal(parked.ParkedAt) {
+		t.Fatalf("after restart re-seed = %+v, err=%v", s.Escalations, err)
+	}
+
+	// When the flow stops emitting the key, the parked tracked escalation auto-closes.
+	f.Set(nil)
+	g.clock.Advance(time.Minute)
+	mustReceive(t, f.Ticked, "cleared tick")
+	g.escalations(func(r []EscalationRecord) bool { return len(r) == 0 })
+}

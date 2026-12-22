@@ -92,7 +92,11 @@ type workerState struct {
 	// worker receives no lease.
 	capacityKnown bool
 	freeSlots     int
-	hold          string
+	// advertisedSlots is the free slots the worker last advertised: a
+	// refused lease hands its slot back, but never past what the worker
+	// said it would take.
+	advertisedSlots int
+	hold            string
 }
 
 // available reports whether w may take a new lease at all.

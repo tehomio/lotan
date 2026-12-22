@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -191,6 +192,7 @@ func (s *ServerDeploySource) repoDeploys(ctx context.Context, repo hubstore.Repo
 
 	edges := beads.BlockingEdges(unfinished)
 	scope := serverDeployScope(drainRows, leases, unfinished, edges)
+	withheld := withheldHubPostMerge(drainRows, unfinished)
 	worked := make(map[string]bool, len(leases))
 	for _, l := range leases {
 		worked[l.BeadID] = true
@@ -221,7 +223,7 @@ func (s *ServerDeploySource) repoDeploys(ctx context.Context, repo hubstore.Repo
 			ParentTitle:     titles[rec.Parent],
 			ExternalRef:     rec.ExternalRef,
 			Files:           deployFiles(rec),
-			Unblocked:       !blocked && len(edges[rec.ID]) == 0,
+			Unblocked:       !blocked && len(edges[rec.ID]) == 0 && !withheld[rec.ID],
 			Finished:        !worked[rec.ID],
 			Running:         worked[rec.ID],
 			InDrain:         scope[rec.ID],
@@ -281,6 +283,25 @@ func (s *ServerDeploySource) dispatched(ctx context.Context, d supervisorflows.D
 	}
 	doneCount, err := s.Counters.get(ctx, supervisorflows.DeployDoneKey(d))
 	return err == nil && doneCount == 0
+}
+
+// withheldHubPostMerge returns the unfinished post-merge beads of every epic
+// drain whose integration has not landed (closeout not in CloseoutPostMerge):
+// they must not deploy until epic/<id> reaches the default branch.
+func withheldHubPostMerge(drainRows []hubstore.Drain, unfinished []beads.Record) map[string]bool {
+	out := map[string]bool{}
+	for _, d := range drainRows {
+		if d.Kind != string(drains.KindEpic) {
+			continue
+		}
+		if d.Closeout != nil && d.Closeout.Stage == model.CloseoutPostMerge {
+			continue
+		}
+		for id := range selection.PostMergeSet(d.BeadID, unfinished) {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 func serverDeployScope(drainRows []hubstore.Drain, leases []hubstore.Lease, unfinished []beads.Record, edges map[string][]string) map[string]bool {

@@ -3,13 +3,13 @@
 // /api/v1/repos/{id}/drains load that re-fetches on drains/leases events and
 // on a reconnect. The Overview's shared-repository panels and a worker-mode
 // repository's Closed & drains tab both render them.
-import { Check, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Check, ChevronRight, ExternalLink, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useHub } from "../hub";
 import { Button, cx, ErrorText, useAction, useLoad } from "../ui";
-import type { HubDrainEntry } from "../types";
+import type { DrainCloseout, DrainView, HubDrainEntry } from "../types";
 
 export type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
 
@@ -44,6 +44,80 @@ export const isHubDrainActive = (d: HubDrainEntry) =>
 
 /** The active shared drains of one hub repository, as a count. */
 export const activeHubDrains = (drains: readonly HubDrainEntry[]) => drains.filter(isHubDrainActive).length;
+
+/** An unfinished drain with no workable and no in-progress work left. */
+export const isWedged = (d: Pick<DrainView, "wedged" | "done"> | null | undefined) => Boolean(d?.wedged && !d.done);
+
+/** A drain that waits on a person: wedged, or its release failed. */
+export const drainNeedsPerson = (d: Pick<DrainView, "wedged" | "done" | "closeout">) =>
+  isWedged(d) || d.closeout?.stage === "release-failed";
+
+/** A shared drain that waits on a person, reading the hub's closeout before the tracker's. */
+export const hubDrainNeedsPerson = (d: HubDrainEntry) =>
+  isWedged(d.progress) || (d.closeout ?? d.progress?.closeout)?.stage === "release-failed";
+
+// release-failed needs a person; awaiting-release-pr waits on a human merge
+// of the release PR; the other stages (post-merge included) are the closeout
+// moving on its own.
+export function closeoutTone(stage: string): Tone {
+  if (stage === "release-failed") return "danger";
+  if (stage === "awaiting-release-pr") return "warn";
+  return "accent";
+}
+
+/** A closeout's PR, release PR and release run links, and its release tag. */
+export function CloseoutLinks({ c }: { c: DrainCloseout }) {
+  const links: [string, string | undefined][] = [
+    [`PR #${c.prNumber}`, c.prUrl],
+    [`release PR #${c.releasePrNumber}`, c.releasePrUrl],
+    ["release run", c.releaseRunUrl],
+  ];
+  return (
+    <>
+      {links.map(
+        ([label, url]) =>
+          url && (
+            <a key={label} href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1">
+              {label}
+              <ExternalLink aria-hidden="true" className="size-3" />
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+          ),
+      )}
+      {c.releaseTag && <span className="font-mono text-xs">{c.releaseTag}</span>}
+    </>
+  );
+}
+
+/** One labelled bead-id list inside a <dl>; renders nothing when empty. */
+export function Ids({ label, ids, tone }: { label: string; ids: readonly string[]; tone?: "warn" }) {
+  if (ids.length === 0) return null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+      <dt className={cx("text-xs font-medium", tone === "warn" ? "text-warn" : "text-muted")}>{label}</dt>
+      <dd className="m-0 min-w-0 font-mono text-xs break-all">{ids.join(", ")}</dd>
+    </div>
+  );
+}
+
+/** The wedged pill a drain row carries in its header. */
+export function WedgedPill() {
+  return (
+    <Pill tone="danger">
+      <TriangleAlert aria-hidden="true" className="size-3" />
+      wedged
+    </Pill>
+  );
+}
+
+/** Why a wedged drain is held, as a visible danger callout. */
+export function WedgedReason({ reason }: { reason: string }) {
+  return (
+    <p className="m-0 rounded-md border border-danger/40 bg-danger-tint px-2.5 py-1.5 text-xs break-words text-danger">
+      <span className="font-semibold">Wedged:</span> {reason}
+    </p>
+  );
+}
 
 /**
  * One hub repository's shared drains (GET /api/v1/repos/{id}/drains), re-fetched
@@ -137,7 +211,15 @@ export function SharedDrainRow({
   const p = drain.progress;
   const allowed = drain.allowed ?? [];
   const noAuto = (p?.noAuto ?? []).filter((b) => !allowed.includes(b));
-  const failed = drain.closeout?.stage === "release-failed";
+  // The hub's closeout outlives an unreadable tracker; the tracker's is the fallback.
+  const closeout = drain.closeout ?? p?.closeout ?? null;
+  const tone = closeout ? closeoutTone(closeout.stage) : "accent";
+  const failed = tone === "danger";
+  const wedged = isWedged(p);
+  const postMerge = p?.postMerge ?? [];
+  const blocked = p?.blocked ?? [];
+  const needsHuman = p?.needsHuman ?? [];
+  const links = Boolean(closeout?.prUrl || closeout?.releasePrUrl || closeout?.releaseRunUrl || closeout?.releaseTag);
   return (
     <li className={cx("flex flex-col gap-2 py-3", inset)}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -145,10 +227,11 @@ export function SharedDrainRow({
           <span className="font-mono text-[0.8125rem] font-medium">{drain.beadId}</span>
           <Pill tone="neutral">{drain.kind}</Pill>
           {p?.title && <span className="min-w-0 truncate text-sm">{p.title}</span>}
-          {drain.closeout && (
-            <Pill tone={failed ? "danger" : "accent"}>
+          {wedged && <WedgedPill />}
+          {closeout && (
+            <Pill tone={tone}>
               {failed && <TriangleAlert aria-hidden="true" className="size-3" />}
-              closeout: {drain.closeout.stage}
+              closeout: {closeout.stage}
             </Pill>
           )}
         </div>
@@ -179,6 +262,14 @@ export function SharedDrainRow({
           />
         </div>
       </div>
+      {wedged && p?.wedgedReason && <WedgedReason reason={p.wedgedReason} />}
+      {(postMerge.length > 0 || blocked.length > 0 || needsHuman.length > 0) && (
+        <dl className="m-0 flex flex-wrap gap-x-4 gap-y-1">
+          <Ids label="Post-merge" ids={postMerge} />
+          <Ids label="Blocked" ids={blocked} />
+          <Ids label="Needs human" ids={needsHuman} tone="warn" />
+        </dl>
+      )}
       {(noAuto.length > 0 || allowed.length > 0) && (
         <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
           {noAuto.length > 0 && (
@@ -204,9 +295,12 @@ export function SharedDrainRow({
           )}
         </div>
       )}
-      {drain.closeout?.detail && (
-        <p className={cx("m-0 text-xs", failed ? "text-danger" : "text-muted")}>{drain.closeout.detail}</p>
+      {closeout && links && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.8125rem]">
+          <CloseoutLinks c={closeout} />
+        </div>
       )}
+      {closeout?.detail && <p className={cx("m-0 text-xs", failed ? "text-danger" : "text-muted")}>{closeout.detail}</p>}
     </li>
   );
 }
@@ -273,6 +367,89 @@ function ManualAllow({ hubRepoId, onAllowed }: { hubRepoId: string; onAllowed: (
       </div>
       <ErrorText error={error} />
     </form>
+  );
+}
+
+/**
+ * Renders a hub repository's shared drains: active drains by default, with any
+ * done/closed drains collapsed behind an accessible "Completed (n)" toggle.
+ */
+export function SharedDrainList({
+  hubRepoId,
+  drains,
+  onChanged,
+  variant = "card",
+}: {
+  hubRepoId: string;
+  drains: readonly HubDrainEntry[];
+  onChanged: () => void;
+  /** "card" for Overview's bordered list; "panel" for ClosedDrains' full-bleed Panel body. */
+  variant?: "card" | "panel";
+}) {
+  const [showCompleted, setShowCompleted] = useState(false);
+  const completedId = useId();
+  const active = drains.filter(isHubDrainActive);
+  const completed = drains.filter((d) => !isHubDrainActive(d));
+  const inset = variant === "panel" ? "px-4" : "px-3";
+  const listClass =
+    variant === "panel"
+      ? "m-0 list-none divide-y divide-line p-0"
+      : "m-0 list-none divide-y divide-line rounded-lg border border-line bg-inset p-0";
+
+  if (drains.length === 0) {
+    return (
+      <p className={cx("m-0 text-[0.8125rem] text-muted", variant === "panel" ? "px-4 py-4" : "mb-3")}>
+        No shared drain: nothing is dispatched for this repository.
+      </p>
+    );
+  }
+
+  return (
+    <div className={variant === "card" ? "mb-3 flex flex-col gap-2" : ""}>
+      {active.length === 0 ? (
+        <p className={cx("m-0 text-[0.8125rem] text-muted", variant === "panel" && "px-4 py-3")}>
+          No active shared drain: nothing is dispatched for this repository.
+        </p>
+      ) : (
+        <ol aria-label={`Shared drains of ${hubRepoId}`} className={listClass}>
+          {active.map((d) => (
+            <SharedDrainRow key={d.beadId} drain={d} onChanged={onChanged} inset={inset} />
+          ))}
+        </ol>
+      )}
+      {completed.length > 0 && (
+        <div className={variant === "panel" ? "border-t border-line" : ""}>
+          <div className={variant === "panel" ? "px-4 py-2" : ""}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-expanded={showCompleted}
+              aria-controls={completedId}
+              onClick={() => setShowCompleted((v) => !v)}
+              className="-ml-2"
+            >
+              <ChevronRight
+                aria-hidden="true"
+                className={cx("size-3.5 transition-transform motion-reduce:transition-none", showCompleted && "rotate-90")}
+              />
+              Completed ({completed.length})
+            </Button>
+          </div>
+          {showCompleted && (
+            <ol
+              id={completedId}
+              aria-label={`Completed shared drains of ${hubRepoId}`}
+              className={cx(listClass, variant === "panel" ? "border-t border-line" : "mt-1.5")}
+            >
+              {completed.map((d) => (
+                <SharedDrainRow key={d.beadId} drain={d} onChanged={onChanged} inset={inset} />
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 

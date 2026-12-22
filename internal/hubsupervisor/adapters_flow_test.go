@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -265,6 +267,8 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 			switch req.Kind.(type) {
 			case *hubpb.Request_PaneDigest:
 				return nil, &hubserver.ReplyErr{Code: hubpb.ErrorCode_ERROR_CODE_UNSUPPORTED, Message: "old worker"}
+			case *hubpb.Request_ClearExhausted:
+				return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{Cleared: true}}}, nil
 			case *hubpb.Request_DrainAdd:
 				standaloneDrains++
 				return &hubpb.Reply{Result: &hubpb.Reply_DrainAdd{DrainAdd: &hubpb.DrainAddResult{}}}, nil
@@ -311,6 +315,25 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 		t.Fatalf("standaloneDrains = %d, want 1", standaloneDrains)
 	}
 
+	// ClearExhausted spends the clear_exhausted budget it shares with the
+	// governed HTTP route: per run, scoped to the worker's hub repository or
+	// to "client:<id>" for a standalone client; the spent cap refuses.
+	relay.BudgetStore = st
+	for _, clientID := range []string{workerID, "standalone-client"} {
+		if err := relay.ClearExhausted(ctx, clientID, "run-1", "transient"); err != nil {
+			t.Fatalf("first ClearExhausted(%s) = %v", clientID, err)
+		}
+		if err := relay.ClearExhausted(ctx, clientID, "run-1", "again"); !errors.Is(err, supervisorflows.ErrRelayRefused) {
+			t.Fatalf("second ClearExhausted(%s) = %v, want ErrRelayRefused (budget spent)", clientID, err)
+		}
+	}
+	since := time.Now().Add(-time.Hour)
+	for scope, want := range map[string]int{repoID: 1, "client:standalone-client": 1} {
+		if n, err := st.CountSupervisorBudgetSince(ctx, scope, hubstore.BudgetActionClearExhausted, "run-1", since); err != nil || n != want {
+			t.Fatalf("clear_exhausted budget of %s = %d, %v; want %d", scope, n, err, want)
+		}
+	}
+
 	// ServerUnblockSource lists live client + hub repo blocked beads, ignores unsupported PaneDigest, delegates ResetBranch.
 	src := &hubsupervisor.ServerUnblockSource{
 		Store:      st,
@@ -344,6 +367,147 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 	}
 	if !slices.Equal(resetBranches, []string{workerID + ":feat/x->origin/main"}) {
 		t.Fatalf("resetBranches = %v", resetBranches)
+	}
+}
+
+func TestServerUnblockSourceSurfacesWedgedEpicDrainsOncePerRepo(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "r-solo", RepoName: "tehomio/solo", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	// A hub-managed epic whose only remaining child needs a person: no
+	// workable or in-progress bead and no blocker outside the epic.
+	tracker := newFakeDoltTracker("wg",
+		beads.Record{ID: "wg-epic", Title: "Wedged epic", IssueType: "epic"},
+		beads.Record{ID: "wg-done", Title: "Landed", Parent: "wg-epic", Status: beads.StatusClosed},
+		beads.Record{ID: "wg-held", Title: "Held", Parent: "wg-epic", Status: beads.StatusBlocked, Labels: []string{"needs-human"}},
+	)
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "wg-epic", Kind: string(drains.KindEpic), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := hubserver.NewRegistry(time.Minute, 5*time.Minute, time.Now)
+	wedgedBoard := func(epic string) *hubpb.RepoState {
+		return &hubpb.RepoState{Board: &hubpb.BoardView{Drains: []*hubpb.DrainView{
+			{Id: epic, Kind: "epic", Wedged: true, WedgedReason: "0 workable, 0 in_progress; remaining beads held (needs-human: x)", NeedsHuman: []string{"x"}},
+			{Id: "done-epic", Kind: "epic", Done: true, Wedged: true},
+		}}}
+	}
+	// Two workers on the hub repo push their (stale) local drains; neither
+	// may duplicate the hub:<repo> wake.
+	for i, m := range []string{"m1", "m2"} {
+		id, sess := reg.RegisterDispatched(&hubpb.RegisterRequest{
+			MachineId: m, Host: m, RepoKey: "rk" + m, StateDir: "/tmp/" + m, RepoName: "tehomio/alpha",
+		}, repoID)
+		if err := reg.SetState(id, sess, wedgedBoard(fmt.Sprintf("worker-epic-%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	soloID, soloSess := reg.Register(&hubpb.RegisterRequest{
+		MachineId: "m3", Host: "h3", RepoKey: "rk3", StateDir: "/tmp/s3", RepoName: "tehomio/solo",
+	})
+	if err := reg.SetState(soloID, soloSess, wedgedBoard("solo-epic")); err != nil {
+		t.Fatal(err)
+	}
+
+	caller := &fakeCaller{}
+	flow := &supervisorflows.UnblockFlow{Source: &hubsupervisor.ServerUnblockSource{
+		Store:    st,
+		Registry: reg,
+		Caller:   caller,
+		Relay:    hubsupervisor.ServiceRelay{Caller: caller},
+		Trackers: func(r hubstore.Repo) (beads.Client, error) {
+			if r.HubRepoID != repoID {
+				return newFakeDoltTracker("solo"), nil
+			}
+			return tracker, nil
+		},
+	}}
+	env := supervisorflows.Env{
+		Relay:    hubsupervisor.ServiceRelay{Caller: caller},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Now:      time.Now(),
+	}
+	tick := func() map[string]supervisorflows.WakeException {
+		t.Helper()
+		excs, err := flow.Tick(ctx, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]supervisorflows.WakeException{}
+		for _, x := range excs {
+			if x.Kind == supervisorflows.WakeEpicWedged {
+				got[x.DedupKey] = x
+			}
+		}
+		return got
+	}
+
+	got := tick()
+	hubKey := "unblock|epic-wedged|hub:" + repoID + "|wg-epic"
+	soloKey := "unblock|epic-wedged|" + soloID + "|solo-epic"
+	if len(got) != 2 {
+		t.Fatalf("epic-wedged wakes = %v, want exactly %s and %s", slices.Collect(maps.Keys(got)), hubKey, soloKey)
+	}
+	hub, ok := got[hubKey]
+	if !ok || hub.Target != "wg-epic" || hub.Repo != repoID || !strings.Contains(hub.Summary, "needs-human: wg-held") {
+		t.Fatalf("hub wake = %+v (present %v), want wg-epic held by needs-human wg-held", hub, ok)
+	}
+	if solo, ok := got[soloKey]; !ok || solo.Target != "solo-epic" || solo.Repo != "r-solo" {
+		t.Fatalf("standalone wake = %+v (present %v), want solo-epic on r-solo", solo, ok)
+	}
+
+	// Once the held child is picked up the hub epic is no longer wedged.
+	rec, _ := tracker.Show("wg-held")
+	rec.Status = beads.StatusInProgress
+	tracker.mu.Lock()
+	tracker.records["wg-held"] = rec
+	tracker.mu.Unlock()
+	if got := tick(); len(got) != 1 || got[soloKey].Target != "solo-epic" {
+		t.Fatalf("epic-wedged wakes after progress = %v, want only %s", slices.Collect(maps.Keys(got)), soloKey)
+	}
+}
+
+// TestCloseoutSourceNamesTheReposItCouldNotRead pins that a repository the
+// closeout source cannot read is named in a *CloseoutListError beside the
+// epics it did read, so the flow closes no escalation of that repository.
+func TestCloseoutSourceNamesTheReposItCouldNotRead(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	for _, id := range []string{repoID, "r2"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: "tehomio/" + id, DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutDrain(ctx, hubstore.Drain{
+			HubRepoID: id, BeadID: "ep-1", Kind: string(drains.KindEpic), SetBy: "operator", SetAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetDrainCloseout(ctx, id, "ep-1", &model.EpicCloseout{Epic: "ep-1", Stage: model.CloseoutPROpen, PRNumber: 42}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tracker := newFakeDoltTracker("ep", beads.Record{ID: "ep-1", Title: "Epic 1", IssueType: "epic"})
+	src := &hubsupervisor.ServerCloseoutSource{
+		Store: st,
+		Trackers: func(repo hubstore.Repo) (beads.Client, error) {
+			if repo.HubRepoID == "r2" {
+				return nil, errors.New("dolt down")
+			}
+			return tracker, nil
+		},
+	}
+	epics, err := src.Epics(ctx)
+	var partial *supervisorflows.CloseoutListError
+	if !errors.As(err, &partial) || !slices.Equal(partial.Repos, []string{"r2"}) {
+		t.Fatalf("Epics err = %v, want a *CloseoutListError naming r2", err)
+	}
+	if len(epics) != 1 || epics[0].Repo != repoID {
+		t.Fatalf("Epics = %+v, want the readable repo's epic", epics)
 	}
 }
 
@@ -381,6 +545,10 @@ func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
 		Store:          st,
 		Trackers:       func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
 		OnDrainsChange: func(id string) { drainEvents = append(drainEvents, id) },
+		Trains:         st,
+	}
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly, ReleaseHold: true}); err != nil {
+		t.Fatal(err)
 	}
 	epics, err := src.Epics(ctx)
 	if err != nil {
@@ -388,6 +556,11 @@ func TestCloseoutAdaptersSourceGitAndGH(t *testing.T) {
 	}
 	if len(epics) != 2 {
 		t.Fatalf("Epics = %+v, want 2 (in-flight + finished research)", epics)
+	}
+	for _, e := range epics {
+		if e.TrainMode != hubstore.ModePatchOnly || !e.ReleaseHold {
+			t.Fatalf("epic %s train = %q hold=%v, want the repo's patch-only release hold", e.Epic, e.TrainMode, e.ReleaseHold)
+		}
 	}
 
 	// CloseEpic closes in Dolt, removes drain idempotently, and fires OnDrainsChange.
@@ -498,6 +671,70 @@ func TestRenovateAdaptersStateFixBeadsAndTargets(t *testing.T) {
 	if !slices.Equal(list[0].Guardrails.NeverUnattended, []string{"secrets", "prod-db"}) {
 		t.Fatalf("guardrails = %v", list[0].Guardrails.NeverUnattended)
 	}
+
+	// HubRenovateApprovals: EnsureCard creates once, never reopens decided
+	// cards, and WithdrawStale withdraws only unkept pending cards.
+	var changes []string
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	approvals := &hubsupervisor.HubRenovateApprovals{
+		Store:    st,
+		OnChange: func(repo string) { changes = append(changes, repo) },
+		Now:      func() time.Time { return now },
+	}
+	card1 := supervisorflows.RenovateApprovalCard{
+		ID:        supervisorflows.RenovateMergeCardID(repoID, 7, "sha1"),
+		Repo:      repoID,
+		TargetRef: "#7",
+		Summary:   "Merge Renovate PR #7",
+		Details: supervisorflows.RenovateApprovalDetails{
+			Repo: repoID, PRNumber: 7, HeadSHA: "sha1", MergeMethod: "squash",
+			Gate: supervisorflows.RenovateWakeGuardrail, Reason: "secrets path",
+		},
+	}
+	card2 := supervisorflows.RenovateApprovalCard{
+		ID:        supervisorflows.RenovateMergeCardID(repoID, 8, "sha2"),
+		Repo:      repoID,
+		TargetRef: "#8",
+		Summary:   "Merge Renovate PR #8",
+		Details: supervisorflows.RenovateApprovalDetails{
+			Repo: repoID, PRNumber: 8, HeadSHA: "sha2", MergeMethod: "squash",
+			Gate: supervisorflows.RenovateWakeMajorApproval, Reason: "major",
+		},
+	}
+	if err := approvals.EnsureCard(ctx, card1); err != nil {
+		t.Fatalf("EnsureCard(card1) = %v", err)
+	}
+	if err := approvals.EnsureCard(ctx, card1); err != nil {
+		t.Fatalf("EnsureCard(card1 duplicate) = %v", err)
+	}
+	if len(changes) != 1 {
+		t.Fatalf("OnChange calls after duplicate EnsureCard = %d, want 1", len(changes))
+	}
+	// Reject card1; a subsequent EnsureCard for the same SHA must not reopen it.
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: card1.ID, Status: hubstore.ApprovalRejected, DecidedBy: "op", Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := approvals.EnsureCard(ctx, card1); err != nil {
+		t.Fatalf("EnsureCard(rejected card1) = %v", err)
+	}
+	if got, err := st.GetApproval(ctx, card1.ID); err != nil || got.Status != hubstore.ApprovalRejected {
+		t.Fatalf("card1 after EnsureCard = %+v, %v; want rejected preserved", got, err)
+	}
+	// Create card2, then withdraw stale with empty keepIDs: card2 becomes withdrawn.
+	if err := approvals.EnsureCard(ctx, card2); err != nil {
+		t.Fatalf("EnsureCard(card2) = %v", err)
+	}
+	if err := approvals.WithdrawStale(ctx, repoID, map[string]bool{}); err != nil {
+		t.Fatalf("WithdrawStale = %v", err)
+	}
+	if got, err := st.GetApproval(ctx, card2.ID); err != nil || got.Status != hubstore.ApprovalWithdrawn {
+		t.Fatalf("card2 after WithdrawStale = %+v, %v; want withdrawn", got, err)
+	}
+	if len(changes) != 3 {
+		t.Fatalf("OnChange calls = %d, want 3 (create card1, create card2, withdraw card2)", len(changes))
+	}
 }
 
 func TestDeployAdapterSourceBlastRadiusHeadCommitAndAttestation(t *testing.T) {
@@ -603,6 +840,56 @@ func TestDeployAdapterSourceBlastRadiusHeadCommitAndAttestation(t *testing.T) {
 	}
 	if len(tracker.getComments("dep-1")) != 1 {
 		t.Fatalf("attestation comment missing: %v", tracker.getComments("dep-1"))
+	}
+}
+
+func TestServerDeploySourceWithholdsPostMergeDeploysUntilIntegrated(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "pm-epic", Kind: string(drains.KindEpic), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newFakeDoltTracker("pm",
+		beads.Record{ID: "pm-epic", Title: "Epic", IssueType: "epic"},
+		beads.Record{ID: "pm-pre", Title: "Deploy staging", Parent: "pm-epic", Labels: []string{"deploy"}},
+		beads.Record{ID: "pm-post", Title: "Deploy prod", Parent: "pm-epic", Labels: []string{"deploy", "post-merge"}},
+	)
+	src := &hubsupervisor.ServerDeploySource{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+	}
+	unblocked := func() map[string]bool {
+		t.Helper()
+		list, err := src.Deploys(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, d := range list {
+			out[d.Bead] = d.Unblocked
+		}
+		return out
+	}
+
+	for _, stage := range []model.CloseoutStage{"", model.CloseoutPROpen} {
+		if stage != "" {
+			if err := st.SetDrainCloseout(ctx, repoID, "pm-epic", &model.EpicCloseout{Epic: "pm-epic", Stage: stage}, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := unblocked(); !got["pm-pre"] || got["pm-post"] {
+			t.Fatalf("closeout %q: Unblocked = %v, want pm-pre true and pm-post withheld", stage, got)
+		}
+	}
+
+	if err := st.SetDrainCloseout(ctx, repoID, "pm-epic", &model.EpicCloseout{Epic: "pm-epic", Stage: model.CloseoutPostMerge}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := unblocked(); !got["pm-pre"] || !got["pm-post"] {
+		t.Fatalf("post-merge closeout: Unblocked = %v, want both deploys unblocked", got)
 	}
 }
 

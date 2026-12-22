@@ -1,7 +1,9 @@
 package hubserver
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
 // ErrSupervisorOffline: the supervisor has no open SupervisorConnect stream.
@@ -269,7 +273,7 @@ func (s *Service) SendSupervisorWake(ctx context.Context, wake *hubpb.Supervisor
 			repoName, resolved = name, true
 		}
 	}
-	allowed := func(p Principal) bool {
+	return s.sendWake(ctx, wake, func(p Principal) bool {
 		switch {
 		case wake.GetHubRepoId() == "":
 			return true
@@ -277,7 +281,30 @@ func (s *Service) SendSupervisorWake(ctx context.Context, wake *hubpb.Supervisor
 			return true
 		}
 		return resolved && p.AllowsRepo(repoName)
+	})
+}
+
+// SendSupervisorWakeForRepo pushes wake to the connected supervisors whose
+// principal allows repoName ("owner/repo") — for a hub-managed and a
+// standalone client alike. An empty repoName falls back to the name of
+// wake.HubRepoId (ServiceOptions.RepoName); a repository that stays unknown
+// reaches wildcard-scoped supervisors only, so a wake never crosses into a
+// repository a token does not cover. The return values are SendSupervisorWake's.
+func (s *Service) SendSupervisorWakeForRepo(ctx context.Context, repoName string, wake *hubpb.SupervisorWake) (int, error) {
+	if wake == nil {
+		return 0, errors.New("hubserver: nil supervisor wake")
 	}
+	if repoName == "" && wake.GetHubRepoId() != "" && s.opts.RepoName != nil {
+		if name, err := s.opts.RepoName(ctx, wake.GetHubRepoId()); err == nil {
+			repoName = name
+		}
+	}
+	return s.sendWake(ctx, wake, func(p Principal) bool { return p.AllowsRepo(repoName) })
+}
+
+// sendWake pushes wake to every connected supervisor whose principal allowed
+// admits (see SendSupervisorWake).
+func (s *Service) sendWake(ctx context.Context, wake *hubpb.SupervisorWake, allowed func(Principal) bool) (int, error) {
 	s.mu.Lock()
 	targets := make([]*supConn, 0, len(s.sups))
 	for _, c := range s.sups {
@@ -305,4 +332,50 @@ func (s *Service) SendSupervisorWake(ctx context.Context, wake *hubpb.Supervisor
 		return 0, fmt.Errorf("%w: no connected supervisor may receive this wake", ErrSupervisorOffline)
 	}
 	return sent, nil
+}
+
+// Worker-question wake identity (flow "question", kind "worker-question").
+const (
+	WakeFlowQuestion       = "question"
+	WakeKindWorkerQuestion = "worker-question"
+	maxWakeSummaryText     = 200
+)
+
+// workerQuestionWake is the actionable SupervisorWake for a new worker
+// question; its text fields are secret-scrubbed.
+func workerQuestionWake(nq NewQuestion) *hubpb.SupervisorWake {
+	q := nq.Question
+	text := redact.Secrets(q.GetQuestion())
+	options := make([]string, 0, len(q.GetOptions()))
+	for _, o := range q.GetOptions() {
+		options = append(options, redact.Secrets(o))
+	}
+	details, _ := json.Marshal(map[string]any{
+		"severity": string(supervisorflows.WakeActionable), "client_id": nq.ClientID, "repo_key": nq.RepoKey, "repo_name": nq.RepoName,
+		"run": q.GetRun(), "bead": nq.Bead, "question_id": q.GetQuestionId(), "question": text,
+		"asked_by": q.GetAskedBy(), "options": options, "asked_at": q.GetAskedAt(),
+	})
+	summary := text
+	if r := []rune(summary); len(r) > maxWakeSummaryText {
+		summary = string(r[:maxWakeSummaryText]) + "…"
+	}
+	return &hubpb.SupervisorWake{
+		Flow: WakeFlowQuestion, Kind: WakeKindWorkerQuestion, HubRepoId: nq.HubRepoID, Target: q.GetQuestionId(),
+		Summary:     fmt.Sprintf("worker question from run %s in %s: %s", q.GetRun(), cmp.Or(nq.RepoName, nq.RepoKey), summary),
+		DetailsJson: string(details),
+	}
+}
+
+// pushQuestions pushes one worker-question wake per new question to the
+// supervisors allowed to see the asking client's repository. It runs off the
+// client's receive loop; an undelivered wake is left to the supervisors'
+// question polling.
+func (s *Service) pushQuestions(added []NewQuestion) {
+	for _, nq := range added {
+		ctx, cancel := context.WithTimeout(context.Background(), dispatchSendTimeout)
+		if _, err := s.SendSupervisorWakeForRepo(ctx, nq.RepoName, workerQuestionWake(nq)); err != nil {
+			s.log.Debug("worker question wake not delivered", "client", nq.ClientID, "question", nq.Question.GetQuestionId(), "err", err)
+		}
+		cancel()
+	}
 }

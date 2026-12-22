@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tehomio/lotan/internal/acceptance"
@@ -32,6 +33,7 @@ import (
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/selection"
+	"github.com/tehomio/lotan/internal/supervisorforge"
 	"github.com/tehomio/lotan/internal/worktrees"
 )
 
@@ -97,9 +99,21 @@ type Options struct {
 	Log                *slog.Logger
 }
 
+// rateLimitAware is optionally implemented by a forge.Forge (such as
+// hubforge's adapter) that tracks installation-wide rate-limit backoff.
+type rateLimitAware interface {
+	RateLimitWait() time.Duration
+}
+
+// errStopTick ends a closeout tick cleanly after a forge rate limit.
+var errStopTick = errors.New("hub epic closeout: rate limited")
+
 // Runner is the server-side closeout loop.
 type Runner struct {
 	o Options
+
+	mu         sync.Mutex
+	retryAfter time.Time
 }
 
 // New returns a Runner.
@@ -132,9 +146,47 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 }
 
+func (r *Runner) backingOff(now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return now.Before(r.retryAfter)
+}
+
+func (r *Runner) backOff(until time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if until.After(r.retryAfter) {
+		r.retryAfter = until
+	}
+}
+
+func (r *Runner) noteRateLimit(err error, fg forge.Forge, now time.Time) bool {
+	var rl *supervisorforge.RateLimitError
+	if errors.As(err, &rl) {
+		if rl.RetryAfter > 0 {
+			r.backOff(now.Add(rl.RetryAfter))
+		}
+		r.o.Log.Warn("hub epic closeout: forge rate limited; backing off", "retry_after", rl.RetryAfter)
+		return true
+	}
+	if aware, ok := fg.(rateLimitAware); ok {
+		if wait := aware.RateLimitWait(); wait > 0 {
+			r.backOff(now.Add(wait))
+			r.o.Log.Warn("hub epic closeout: forge rate limited; backing off", "retry_after", wait)
+			return true
+		}
+	}
+	return false
+}
+
 // Tick runs one closeout pass over every repo with an epic drain. A failing
-// repo does not stop the others; the errors are joined.
+// repo does not stop the others; the errors are joined. A rate-limited forge
+// ends the tick cleanly and pauses the runner until its retry time.
 func (r *Runner) Tick(ctx context.Context) error {
+	now := r.o.Now()
+	if r.backingOff(now) {
+		return nil
+	}
 	repos, err := r.o.Store.ListRepos(ctx)
 	if err != nil {
 		return err
@@ -144,14 +196,18 @@ func (r *Runner) Tick(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return errors.Join(append(errs, ctx.Err())...)
 		}
-		if err := r.closeRepo(ctx, repo); err != nil {
+		err := r.closeRepo(ctx, repo, now)
+		if errors.Is(err, errStopTick) {
+			break
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("repo %s: %w", repo.HubRepoID, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (r *Runner) closeRepo(ctx context.Context, repo hubstore.Repo) error {
+func (r *Runner) closeRepo(ctx context.Context, repo hubstore.Repo, now time.Time) error {
 	drains, err := r.o.Store.ListDrains(ctx, repo.HubRepoID)
 	if err != nil {
 		return err
@@ -174,6 +230,9 @@ func (r *Runner) closeRepo(ctx context.Context, repo hubstore.Repo) error {
 		if err != nil {
 			return fmt.Errorf("forge: %w", err)
 		}
+		if r.noteRateLimit(nil, fg, now) {
+			return errStopTick
+		}
 		unfinished, err := bc.Unfinished()
 		if err != nil {
 			return fmt.Errorf("cannot list unfinished beads: %w", err)
@@ -181,7 +240,11 @@ func (r *Runner) closeRepo(ctx context.Context, repo hubstore.Repo) error {
 		rp := &repoPass{r: r, repo: repo, bc: bc, fg: fg, path: path, runner: runner, closed: map[string]struct{}{}}
 		var errs []error
 		for _, d := range epics {
-			if err := rp.drain(ctx, d, unfinished); err != nil {
+			err := rp.drain(ctx, d, unfinished)
+			if errors.Is(err, errStopTick) || r.noteRateLimit(err, fg, now) {
+				return errStopTick
+			}
+			if err != nil {
 				errs = append(errs, fmt.Errorf("drain %s: %w", d.BeadID, err))
 			}
 		}

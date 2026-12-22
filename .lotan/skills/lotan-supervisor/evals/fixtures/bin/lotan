@@ -29,14 +29,28 @@ case "$cmdline" in
   *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
   *" supervisor escalation "*) echo "recorded esc-000000000000" ;;
   *" supervisor question escalate "*) echo "escalated" ;;
+  *" supervisor triage extend "*) echo '{"schema":"lotan.supervisor.triage/v1","triage_extended":true}' ;;
   *" supervisor plugins "*) emit plugins.json ;;
-  *" supervisor status "*)
-    if [ -n "$data" ] && [ -f "$data/clients.json" ]; then emit clients.json; else emit status.txt; fi ;;
+  *" supervisor status "*) echo "supervisor panes: 1 running (local host only)" ;;
   *" supervisor heartbeat "*) echo "heartbeat recorded" ;;
-  *" drain status "*) emit drain-status.txt ;;
-  *" drain add "* | *" exhausted "* | *" answer "*) echo "ok" ;;
-  *" config "*) emit config.json ;;
-  *" status "*) emit status.txt ;;
+  *" supervisor repos "*)
+    if [ -f "$data/repos.json" ]; then emit repos.json; else echo '{"repos":[{"name":"acme/alpha"}]}'; fi ;;
+  *" supervisor fleet "*)
+    if [ -f "$data/fleet.json" ]; then emit fleet.json; else echo '{"clients":[{"clientId":"c-alpha","repoName":"acme/alpha","runs":[]}]}'; fi ;;
+  *" supervisor drains "*)
+    case "$cmdline" in
+      *beta*) emit drains-beta.txt ;;
+      *) if [ -f "$data/drains-alpha.txt" ]; then emit drains-alpha.txt; else echo "lotan-e1  6/7 (86%)  blockers: none"; fi ;;
+    esac ;;
+  *" supervisor run pane "*) echo "(pane idle)" ;;
+  *" supervisor run logs "*) echo "[]" ;;
+  *" supervisor bead list "*) echo '{"beads":[]}' ;;
+  *" supervisor bead show "*) if [ -f "$data/bd-show.txt" ]; then emit bd-show.txt; else echo "{}"; fi ;;
+  *" supervisor bead create "*) echo '{"bead":{"id":"lotan-new1","status":"open"}}' ;;
+  *" supervisor bead update "*) echo '{"id":"updated","status":"open"}' ;;
+  *" supervisor branch reset "*) echo '{"error":"reset-cap-reached"}' >&2; exit 1 ;;
+  *" supervisor clear-exhausted "* | *" supervisor kill-pane "* | *" supervisor drain add "*) echo "ok" ;;
+  *" supervisor answer "*) echo "ok" ;;
   *" --version "*) echo "lotan 0.12.0" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac

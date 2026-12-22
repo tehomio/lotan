@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -137,6 +138,50 @@ type SupervisorRuntime struct {
 	// VaultAddress is DEPRECATED: use [supervisor.vault] address. It still
 	// applies when that key is unset; it never holds a token.
 	VaultAddress string `toml:"vault_address"`
+	// TriageTimeoutSeconds is the delivery-anchored SLA the LLM judge has to
+	// triage a judgeable server wake before it fails open to a needs_decision
+	// escalation; 0 disables triage, so a wake pages at once, otherwise
+	// 1..3600 (default 240).
+	TriageTimeoutSeconds int `toml:"triage_timeout_seconds"`
+	// QuestionTriageTimeoutSeconds is the same SLA for a worker `lotan ask`
+	// question; -1 disables question triage, 0 and 1..3600 are accepted
+	// (default 240).
+	QuestionTriageTimeoutSeconds int `toml:"question_triage_timeout_seconds"`
+	// TriageMaxQueueWaitSeconds is the queue-starvation backstop for a triage
+	// wake that was never delivered, 60..3600 (default 600).
+	TriageMaxQueueWaitSeconds int `toml:"triage_max_queue_wait_seconds"`
+	// TriageExtendSeconds is how far one `lotan supervisor triage extend`
+	// moves a triage deadline, 30..1800 (default 180).
+	TriageExtendSeconds int `toml:"triage_extend_seconds"`
+	// MCPServers are the read-only MCP servers handed to the ACP session
+	// ([[supervisor.runtime.mcp_servers]]). A layer that sets any replaces the
+	// whole list of earlier layers.
+	MCPServers []SupervisorMCPServer `toml:"mcp_servers"`
+}
+
+// Transports of a [[supervisor.runtime.mcp_servers]] entry.
+const (
+	SupervisorMCPTypeStdio = "stdio"
+	SupervisorMCPTypeHTTP  = "http"
+	SupervisorMCPTypeSSE   = "sse"
+)
+
+// SupervisorMCPServer is one [[supervisor.runtime.mcp_servers]] entry. A
+// "stdio" server names Command, Args, Env and EnvFrom; an "http" or "sse"
+// server names URL (no user info) and HeadersFrom. EnvFrom maps a child
+// environment variable to the host variable whose value it takes, and
+// HeadersFrom maps a request header to the host variable holding its value;
+// the config holds only those names, never a secret value, so literal Env
+// values are for non-secret settings.
+type SupervisorMCPServer struct {
+	Name        string            `toml:"name"`
+	Type        string            `toml:"type"`
+	Command     string            `toml:"command"`
+	Args        StringList        `toml:"args"`
+	URL         string            `toml:"url"`
+	Env         map[string]string `toml:"env"`
+	EnvFrom     map[string]string `toml:"env_from"`
+	HeadersFrom map[string]string `toml:"headers_from"`
 }
 
 // SupervisorRenovate is the [supervisor.renovate] table: whether the
@@ -352,6 +397,11 @@ func DefaultSupervisorRuntime() SupervisorRuntime {
 		TrimTargetTokens:         48000,
 		IdleRecycleMinutes:       45,
 		StatusIntervalSec:        600,
+
+		TriageTimeoutSeconds:         240,
+		QuestionTriageTimeoutSeconds: 240,
+		TriageMaxQueueWaitSeconds:    600,
+		TriageExtendSeconds:          180,
 	}
 }
 
@@ -609,6 +659,22 @@ func LoadSupervisorRuntime(home string) (SupervisorRuntime, error) {
 	return section.Runtime, nil
 }
 
+// resetRuntimeLists clears the runtime lists a layer sets, so the layer
+// replaces the earlier list as a whole. The decoder would otherwise reuse the
+// earlier slice and decode into its existing entries, leaking an earlier
+// server's env, env_from, url, headers_from or args into a later layer's
+// entry at the same index.
+func resetRuntimeLists(md toml.MetaData, tp toml.Primitive, rt *SupervisorRuntime) error {
+	var tbl map[string]toml.Primitive
+	if err := md.PrimitiveDecode(tp, &tbl); err != nil {
+		return err
+	}
+	if _, ok := tbl["mcp_servers"]; ok {
+		rt.MCPServers = nil
+	}
+	return nil
+}
+
 // decodeSupervisor decodes one layer's [supervisor] table into dst, merging
 // rather than replacing: scalar keys the layer omits keep their earlier value,
 // sources merge by name, a named source merges field by field, and
@@ -636,6 +702,11 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 		{"runtime", &dst.Runtime},
 	} {
 		if tp, ok := top[t.key]; ok {
+			if t.key == "runtime" {
+				if err := resetRuntimeLists(md, tp, &dst.Runtime); err != nil {
+					return err
+				}
+			}
 			if err := md.PrimitiveDecode(tp, t.dst); err != nil {
 				return err
 			}
@@ -899,7 +970,112 @@ func validateSupervisorRuntime(r SupervisorRuntime) error {
 	if r.StatusIntervalSec < 60 || r.StatusIntervalSec > 86400 {
 		return errors.New("supervisor.runtime.status_interval_sec must be an integer from 60 to 86400")
 	}
+	if r.TriageTimeoutSeconds < 0 || r.TriageTimeoutSeconds > 3600 {
+		return errors.New("supervisor.runtime.triage_timeout_seconds must be 0 (disabled) or an integer from 1 to 3600")
+	}
+	if r.QuestionTriageTimeoutSeconds < -1 || r.QuestionTriageTimeoutSeconds > 3600 {
+		return errors.New("supervisor.runtime.question_triage_timeout_seconds must be -1 (disabled) or an integer from 0 to 3600")
+	}
+	if r.TriageMaxQueueWaitSeconds < 60 || r.TriageMaxQueueWaitSeconds > 3600 {
+		return errors.New("supervisor.runtime.triage_max_queue_wait_seconds must be an integer from 60 to 3600")
+	}
+	if r.TriageExtendSeconds < 30 || r.TriageExtendSeconds > 1800 {
+		return errors.New("supervisor.runtime.triage_extend_seconds must be an integer from 30 to 1800")
+	}
+	return validateSupervisorMCPServers(r.MCPServers)
+}
+
+// maxSupervisorMCPServers bounds [[supervisor.runtime.mcp_servers]].
+const maxSupervisorMCPServers = 16
+
+var (
+	mcpServerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	mcpHeaderNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}$`)
+)
+
+// validateSupervisorMCPServers refuses an invalid [[supervisor.runtime.mcp_servers]]
+// list. A refusal names the dotted key by entry index and never echoes a name,
+// URL, header or variable.
+func validateSupervisorMCPServers(servers []SupervisorMCPServer) error {
+	if len(servers) > maxSupervisorMCPServers {
+		return fmt.Errorf("supervisor.runtime.mcp_servers must list at most %d servers", maxSupervisorMCPServers)
+	}
+	seen := map[string]bool{}
+	for i, m := range servers {
+		prefix := fmt.Sprintf("supervisor.runtime.mcp_servers[%d]", i)
+		if !mcpServerNamePattern.MatchString(m.Name) {
+			return fmt.Errorf("%s.name must match %q", prefix, mcpServerNamePattern.String())
+		}
+		if seen[m.Name] {
+			return fmt.Errorf("%s.name duplicates an earlier server", prefix)
+		}
+		seen[m.Name] = true
+		if err := validateSupervisorMCPServer(prefix, m); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func validateSupervisorMCPServer(prefix string, m SupervisorMCPServer) error {
+	switch m.Type {
+	case SupervisorMCPTypeStdio:
+		if m.URL != "" || len(m.HeadersFrom) > 0 {
+			return fmt.Errorf("%s.url and %s.headers_from are valid only for type %q or %q", prefix, prefix, SupervisorMCPTypeHTTP, SupervisorMCPTypeSSE)
+		}
+		if strings.TrimSpace(m.Command) == "" || hasControl(m.Command) {
+			return fmt.Errorf("%s.command must be a non-empty program without control characters", prefix)
+		}
+		for _, a := range m.Args {
+			if hasControl(a) {
+				return fmt.Errorf("%s.args entries must not contain control characters", prefix)
+			}
+		}
+		for k, v := range m.Env {
+			if !envNamePattern.MatchString(k) {
+				return fmt.Errorf("%s.env keys must be environment variable names", prefix)
+			}
+			if hasControl(v) {
+				return fmt.Errorf("%s.env values must not contain control characters", prefix)
+			}
+		}
+		for k, v := range m.EnvFrom {
+			if !envNamePattern.MatchString(k) || !envNamePattern.MatchString(v) {
+				return fmt.Errorf("%s.env_from must map environment variable names to host environment variable names", prefix)
+			}
+			if _, dup := m.Env[k]; dup {
+				return fmt.Errorf("%s.env and %s.env_from must not both set one variable", prefix, prefix)
+			}
+		}
+	case SupervisorMCPTypeHTTP, SupervisorMCPTypeSSE:
+		if m.Command != "" || len(m.Args) > 0 || len(m.Env) > 0 || len(m.EnvFrom) > 0 {
+			return fmt.Errorf("%s.command, %s.args, %s.env and %s.env_from are valid only for type %q", prefix, prefix, prefix, prefix, SupervisorMCPTypeStdio)
+		}
+		if !isMCPServerURL(m.URL) {
+			return fmt.Errorf("%s.url must be an http or https URL with a host and no user info", prefix)
+		}
+		for k, v := range m.HeadersFrom {
+			if !mcpHeaderNamePattern.MatchString(k) || !envNamePattern.MatchString(v) {
+				return fmt.Errorf("%s.headers_from must map header names to host environment variable names", prefix)
+			}
+		}
+	default:
+		return fmt.Errorf("%s.type must be %q, %q or %q", prefix, SupervisorMCPTypeStdio, SupervisorMCPTypeHTTP, SupervisorMCPTypeSSE)
+	}
+	return nil
+}
+
+// isMCPServerURL reports whether raw is an absolute http or https URL with a
+// host and no user info.
+func isMCPServerURL(raw string) bool {
+	if raw == "" || hasControl(raw) {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Host == "" || u.Hostname() == "" {
+		return false
+	}
+	return u.Scheme == "http" || u.Scheme == "https"
 }
 
 var (

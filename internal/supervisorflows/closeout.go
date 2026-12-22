@@ -103,6 +103,52 @@ type CloseoutEpic struct {
 	AcceptanceWaivedSHA string
 	// AcceptanceDetail explains an escalated acceptance gate.
 	AcceptanceDetail string
+	// TrainMode and ReleaseHold are the repository's release train, when the
+	// source knows it (lotan-server does; a local source leaves them zero).
+	// A PR the train holds, every PR under a release hold and a capability
+	// PR in patch-only, is left alone: the flow neither drives nor escalates
+	// it, and the Release Train view shows it as held instead.
+	TrainMode   string
+	ReleaseHold bool
+}
+
+// heldByTrain reports whether the release train intentionally holds pr: a
+// release hold, or a patch-only train that does not admit the PR's
+// classification. The PR is classified by the title the flow would give it
+// (NormalizePRTitle over its files), so a docs- or tooling-only PR whose
+// title still claims feat is not held forever. A source that names no train
+// mode holds nothing.
+func (r *closeoutRun) heldByTrain(ctx context.Context, pr *supervisorforge.PRSummary) (bool, error) {
+	if r.e.ReleaseHold {
+		return true, nil
+	}
+	if r.e.TrainMode != string(releasetrain.ModePatchOnly) || pr == nil {
+		return false, nil
+	}
+	files, err := r.prFiles(ctx, pr.Number)
+	if err != nil {
+		return false, err
+	}
+	title := NormalizePRTitle(pr.Title, files)
+	ok, _ := releasetrain.AllowsMerge(releasetrain.ModePatchOnly, false,
+		releasetrain.ClassifyPR(releasetrain.PRInput{Title: title, HeadRef: pr.HeadRef, Labels: pr.Labels}))
+	return !ok, nil
+}
+
+// prFiles lists PR n's changed files at most once per step.
+func (r *closeoutRun) prFiles(ctx context.Context, n int) ([]string, error) {
+	if files, ok := r.files[n]; ok {
+		return files, nil
+	}
+	files, err := r.env.Forge.PRFiles(ctx, r.e.Repo, n)
+	if err != nil {
+		return nil, err
+	}
+	if r.files == nil {
+		r.files = map[int][]string{}
+	}
+	r.files[n] = files
+	return files, nil
 }
 
 // acceptanceSatisfied reports whether the acceptance gate lets headSHA merge:
@@ -143,11 +189,24 @@ func (e CloseoutEpic) baseBranch() string {
 	return name
 }
 
+// CloseoutListError is returned by CloseoutSource.Epics, alongside the epics
+// it did read, when some repositories could not be read: the flow acts on
+// what it got and closes no escalation of the unread repositories.
+type CloseoutListError struct {
+	Repos []string
+	Err   error
+}
+
+func (e *CloseoutListError) Error() string { return "listing closeout epics: " + e.Err.Error() }
+
+func (e *CloseoutListError) Unwrap() error { return e.Err }
+
 // CloseoutSource lists the epics to close out and closes finished ones.
 type CloseoutSource interface {
 	// Epics lists drained epics in pr-open, acceptance-running,
 	// acceptance-remediating, acceptance-escalated, awaiting-release-pr,
-	// awaiting-release or release-failed, and finished research epics.
+	// awaiting-release or release-failed, and finished research epics. A
+	// *CloseoutListError names the repositories it could not read.
 	Epics(ctx context.Context) ([]CloseoutEpic, error)
 	// CloseEpic closes an epic bead (bd close).
 	CloseEpic(ctx context.Context, repo, epic, reason string) error
@@ -211,8 +270,9 @@ type CloseoutFlow struct {
 	Git    CloseoutGit
 	GH     CloseoutGH
 
-	mu       sync.Mutex
-	inflight map[string]bool
+	mu         sync.Mutex
+	inflight   map[string]bool
+	retryAfter time.Time
 }
 
 var _ Flow = (*CloseoutFlow)(nil)
@@ -245,21 +305,55 @@ func (f *CloseoutFlow) claim(e CloseoutEpic) (release func(), ok bool) {
 	}, true
 }
 
+func (f *CloseoutFlow) backingOff(now time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return now.Before(f.retryAfter)
+}
+
+func (f *CloseoutFlow) backOff(until time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if until.After(f.retryAfter) {
+		f.retryAfter = until
+	}
+}
+
 // LevelKinds implements LevelFlow.
 func (*CloseoutFlow) LevelKinds() []string {
 	return []string{WakeReleaseFailed, WakeMergeConflict, WakeCIRed, WakeResearchEpicOpen, WakeReleasePRApproval, WakeAcceptanceEscalated}
 }
 
 // Tick implements Flow. A failing epic does not stop the others; its error
-// is logged and returned only when the tick produced no exception.
+// is logged and returned only when the tick produced no exception. A
+// rate-limited forge ends the tick cleanly and pauses the flow until its
+// retry time.
 func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, error) {
 	if f.Source == nil || f.Git == nil || f.GH == nil || env.Forge == nil || env.Counters == nil {
 		return nil, errors.New("closeout: source, git, gh, forge and counters are required")
 	}
+	now := env.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if f.backingOff(now) {
+		env.unobserved("")
+		return nil, nil
+	}
 	epics, err := f.Source.Epics(ctx)
-	if err != nil {
+	var partial *CloseoutListError
+	if err != nil && !errors.As(err, &partial) {
 		return nil, fmt.Errorf("closeout: listing epics: %w", err)
 	}
+	if partial != nil {
+		for _, repo := range partial.Repos {
+			env.unobserved(repo)
+		}
+		if env.Logf != nil {
+			env.Logf("closeout: %v", partial)
+		}
+	}
+	openPRs := map[string][]supervisorforge.PRSummary{}
 	var excs []WakeException
 	var errs []error
 	for _, e := range epics {
@@ -267,10 +361,22 @@ func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 		if !ok {
 			continue
 		}
-		run := &closeoutRun{f: f, env: env, e: e}
+		run := &closeoutRun{f: f, env: env, e: e, openPRs: openPRs}
 		wake, err := run.step(ctx)
 		release()
 		if err != nil {
+			var rl *supervisorforge.RateLimitError
+			if errors.As(err, &rl) {
+				if rl.RetryAfter > 0 {
+					f.backOff(now.Add(rl.RetryAfter))
+				}
+				if env.Logf != nil {
+					env.Logf("closeout: forge rate limited; backing off for %s", rl.RetryAfter)
+				}
+				env.unobserved("")
+				break
+			}
+			env.unobserved(e.Repo)
 			errs = append(errs, fmt.Errorf("epic %s: %w", e.Epic, err))
 			if env.Logf != nil {
 				env.Logf("closeout: epic %s: %v", e.Epic, err)
@@ -287,9 +393,11 @@ func (f *CloseoutFlow) Tick(ctx context.Context, env Env) ([]WakeException, erro
 
 // closeoutRun is one epic's step.
 type closeoutRun struct {
-	f   *CloseoutFlow
-	env Env
-	e   CloseoutEpic
+	f       *CloseoutFlow
+	env     Env
+	e       CloseoutEpic
+	openPRs map[string][]supervisorforge.PRSummary
+	files   map[int][]string
 }
 
 func (r *closeoutRun) key(kind string, extra ...string) string {
@@ -330,14 +438,23 @@ func (r *closeoutRun) step(ctx context.Context) ([]WakeException, error) {
 }
 
 // findPR returns the open PR numbered number, else the one with head ref.
+// Open PRs are listed at most once per repo per tick.
 func (r *closeoutRun) findPR(ctx context.Context, number int, head string) (*supervisorforge.PRSummary, error) {
-	prs, err := r.env.Forge.ListOpenPRs(ctx, r.e.Repo, nil, nil)
-	if err != nil {
-		return nil, err
+	prs, ok := r.openPRs[r.e.Repo]
+	if !ok {
+		var err error
+		prs, err = r.env.Forge.ListOpenPRs(ctx, r.e.Repo, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if r.openPRs != nil {
+			r.openPRs[r.e.Repo] = prs
+		}
 	}
 	for i := range prs {
 		if (number > 0 && prs[i].Number == number) || (number == 0 && prs[i].HeadRef == head) {
-			return &prs[i], nil
+			pr := prs[i]
+			return &pr, nil
 		}
 	}
 	return nil, nil
@@ -357,6 +474,11 @@ func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
 	}
 	if pr == nil {
 		return escalated, nil
+	}
+	// A train-held PR is neither driven nor escalated, but the epic's own
+	// acceptance escalation still surfaces.
+	if held, err := r.heldByTrain(ctx, pr); err != nil || held {
+		return escalated, err
 	}
 	if r.e.TerminalGate == gateMergedPR && r.e.Change != "" {
 		head := pr.HeadRef
@@ -430,8 +552,11 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 	if err := validGate(r.e.TerminalGate); err != nil {
 		return nil, err
 	}
+	if held, err := r.heldByTrain(ctx, pr); err != nil || held {
+		return nil, err
+	}
 	forge := r.env.Forge
-	files, err := forge.PRFiles(ctx, r.e.Repo, pr.Number)
+	files, err := r.prFiles(ctx, pr.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -546,7 +671,7 @@ func shortSHA(s string) string {
 // release waits for, nudges and merges the Release Please PR the scheduler
 // named by number.
 func (r *closeoutRun) release(ctx context.Context) ([]WakeException, error) {
-	if r.e.ReleaseMode != "release-please" {
+	if r.e.ReleaseMode != "release-please" || r.e.ReleaseHold {
 		return nil, nil
 	}
 	rp, err := r.findPR(ctx, r.e.ReleasePRNumber, "")

@@ -176,24 +176,50 @@ func TestBridgeSurvivesHubWithoutSupervisorConnectAndBadToken(t *testing.T) {
 
 func TestRuntimeStateProtoCarriesEscalations(t *testing.T) {
 	at := time.Date(2026, 5, 1, 12, 30, 0, 0, time.UTC)
-	st := RuntimeState{Escalations: []EscalationRecord{{
-		ID: "esc-1", DedupKey: "k", Flow: "unblock", Kind: "non-transient-exhaustion", Repo: "o/r", Target: "run-9",
-		Summary: "stuck", Diagnosis: "d", Recommendation: "r", SuggestedAction: "clear-exhausted",
-		ClientID: "c1", RunID: "run-9", BeadID: "b-1", Tracked: true, CreatedAt: at, UpdatedAt: at.Add(time.Minute),
-	}}}
+	st := RuntimeState{Escalations: []EscalationRecord{
+		{
+			ID: "esc-1", DedupKey: "k", Flow: "unblock", Kind: "non-transient-exhaustion", Repo: "o/r", Target: "run-9",
+			Summary: "stuck", Diagnosis: "d", Recommendation: "r", SuggestedAction: "clear-exhausted",
+			ClientID: "c1", RunID: "run-9", BeadID: "b-1", Tracked: true, CreatedAt: at, UpdatedAt: at.Add(time.Minute),
+		},
+		{
+			ID: "esc-2", DedupKey: "k2", Kind: "deferred", Summary: "later",
+			Disposition: EscalationDispositionParked, ParkedReason: "waiting on hardware",
+			ResumeCondition: "cabling done", ParkedAt: at.Add(2 * time.Minute),
+			CreatedAt: at, UpdatedAt: at.Add(2 * time.Minute),
+		},
+		{
+			ID: "esc-3", DedupKey: "k3", Kind: "epic-wedged", Summary: "verifying",
+			Disposition: EscalationDispositionTriaging, TriageDeliveredAt: at, TriageDeadlineAt: at.Add(7 * time.Minute),
+			TriageExtended: true, CreatedAt: at, UpdatedAt: at,
+		},
+	}}
 	got := RuntimeStateProto(st, false).GetEscalations()
-	if len(got) != 1 {
+	if len(got) != 3 {
 		t.Fatalf("escalations = %v", got)
 	}
 	e := got[0]
 	if e.GetId() != "esc-1" || e.GetDedupKey() != "k" || e.GetFlow() != "unblock" || e.GetKind() != "non-transient-exhaustion" ||
 		e.GetRepo() != "o/r" || e.GetTarget() != "run-9" || e.GetSummary() != "stuck" || e.GetDiagnosis() != "d" ||
 		e.GetRecommendation() != "r" || e.GetSuggestedAction() != "clear-exhausted" || e.GetClientId() != "c1" ||
-		e.GetRunId() != "run-9" || e.GetBeadId() != "b-1" {
+		e.GetRunId() != "run-9" || e.GetBeadId() != "b-1" || e.GetDisposition() != EscalationDispositionNeedsDecision ||
+		e.GetParkedReason() != "" || e.GetResumeCondition() != "" || e.GetParkedAt() != "" {
 		t.Fatalf("escalation = %v", e)
 	}
 	if e.GetCreatedAt() != "2026-05-01T12:30:00Z" || e.GetUpdatedAt() != "2026-05-01T12:31:00Z" {
 		t.Fatalf("times = %q %q", e.GetCreatedAt(), e.GetUpdatedAt())
+	}
+	p := got[1]
+	if p.GetDisposition() != EscalationDispositionParked || p.GetParkedReason() != "waiting on hardware" ||
+		p.GetResumeCondition() != "cabling done" || p.GetParkedAt() != "2026-05-01T12:32:00Z" {
+		t.Fatalf("parked escalation = %v", p)
+	}
+	if tr := got[2]; tr.GetDisposition() != EscalationDispositionTriaging || tr.GetTriageDeliveredAt() != "2026-05-01T12:30:00Z" ||
+		tr.GetTriageDeadlineAt() != "2026-05-01T12:37:00Z" || !tr.GetTriageExtended() {
+		t.Fatalf("triaging escalation = %v", tr)
+	}
+	if e.GetTriageDeliveredAt() != "" || e.GetTriageDeadlineAt() != "" || e.GetTriageExtended() {
+		t.Fatalf("needs_decision escalation carries triage timing: %v", e)
 	}
 }
 
@@ -230,6 +256,71 @@ func TestBridgeResolvesEscalationCommands(t *testing.T) {
 	select {
 	case in := <-r.sink.got:
 		t.Fatalf("a dismissal sent the runner %+v, want no input", in)
+	default:
+	}
+}
+
+func TestBridgeParksAndUnparksEscalationCommands(t *testing.T) {
+	hub := startFakeHub(t, "", false)
+	store := NewStore(testHome(t))
+	rec, _, err := NewEscalationStore(store, nil).Record(context.Background(), EscalationFields{Kind: "k", Summary: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := startBridgeWithStore(t, hub, "", store)
+	nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetHello, "hello")
+
+	send := func(id string, cmd *hubpb.SupervisorCommand) *hubpb.SupervisorReply {
+		cmd.RequestId = id
+		hub.out <- &hubpb.SupervisorConnectResponse{Body: &hubpb.SupervisorConnectResponse_Command{Command: cmd}}
+		return nextBody(t, hub, (*hubpb.SupervisorConnectRequest).GetReply, "reply to "+id)
+	}
+
+	if rep := send("p1", &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationPark{
+		EscalationPark: &hubpb.SupervisorEscalationPark{EscalationId: rec.ID, Reason: "deferred", ResumeCondition: "tomorrow"},
+	}}); rep.GetRequestId() != "p1" || rep.GetAck() == nil {
+		t.Fatalf("park reply = %v, want ack", rep)
+	}
+	open, err := NewEscalationStore(store, nil).List(context.Background())
+	if err != nil || len(open) != 1 || !open[0].IsParked() || open[0].ParkedReason != "deferred" || open[0].ResumeCondition != "tomorrow" {
+		t.Fatalf("after park = %+v, %v", open, err)
+	}
+
+	if rep := send("u1", &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationUnpark{
+		EscalationUnpark: &hubpb.SupervisorEscalationUnpark{EscalationId: rec.ID},
+	}}); rep.GetRequestId() != "u1" || rep.GetAck() == nil {
+		t.Fatalf("unpark reply = %v, want ack", rep)
+	}
+	open, err = NewEscalationStore(store, nil).List(context.Background())
+	if err != nil || len(open) != 1 || open[0].IsParked() || open[0].ParkedReason != "" || open[0].ResumeCondition != "" {
+		t.Fatalf("after unpark = %+v, %v", open, err)
+	}
+
+	if rep := send("p2", &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationPark{
+		EscalationPark: &hubpb.SupervisorEscalationPark{EscalationId: "esc-missing"},
+	}}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+		t.Fatalf("unknown park reply = %v, want NOT_FOUND", rep)
+	}
+	if rep := send("u2", &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationUnpark{
+		EscalationUnpark: &hubpb.SupervisorEscalationUnpark{EscalationId: "esc-missing"},
+	}}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+		t.Fatalf("unknown unpark reply = %v, want NOT_FOUND", rep)
+	}
+	for _, id := range []string{"", "  "} {
+		if rep := send("p3", &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationPark{
+			EscalationPark: &hubpb.SupervisorEscalationPark{EscalationId: id},
+		}}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_INVALID {
+			t.Fatalf("park blank id %q reply = %v, want INVALID", id, rep)
+		}
+		if rep := send("u3", &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationUnpark{
+			EscalationUnpark: &hubpb.SupervisorEscalationUnpark{EscalationId: id},
+		}}); rep.GetError().GetCode() != hubpb.ErrorCode_ERROR_CODE_INVALID {
+			t.Fatalf("unpark blank id %q reply = %v, want INVALID", id, rep)
+		}
+	}
+	select {
+	case in := <-r.sink.got:
+		t.Fatalf("park/unpark sent the runner %+v, want no input", in)
 	default:
 	}
 }
