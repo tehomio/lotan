@@ -170,11 +170,36 @@ func loadShimState(dir, tool string, v any) error {
 }
 
 func saveShimState(dir, tool string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return writeAtomic(shimStatePath(dir, tool), b, 0o600)
+	return writeAtomicData(shimStatePath(dir, tool), b, 0o600)
+}
+
+// writeAtomicData writes b to a temp file beside path and renames it into
+// place, so a concurrent reader sees the old file or the new one, never a torn
+// one. Unlike writeAtomic, it does not take syscall.ForkLock because data files
+// are never exec'd.
+func writeAtomicData(path string, b []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(b)
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // writeAtomic writes b to a temp file beside path and renames it into place,

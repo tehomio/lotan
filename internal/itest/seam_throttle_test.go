@@ -137,7 +137,7 @@ func newThrWorld(t *testing.T, ctx context.Context, o thrOpts) *thrWorld {
 	if o.stall {
 		// The first-report grace is off (0), so grace_seconds alone selects a
 		// silent pane; the settle gap between the two screen samples is short.
-		extra += "\n[stall]\ngrace_seconds = 1\nfirst_report_grace_seconds = 0\nsettle_seconds = 0.2\n"
+		extra += "\n[stall]\ngrace_seconds = 0.2\nfirst_report_grace_seconds = 0\nsettle_seconds = 0.05\n"
 	}
 	w := newCondWorld(t, ctx, condOpts{
 		beads:  o.beads,

@@ -164,19 +164,9 @@ func resolveBinaries() (func(), error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			srcDir := filepath.Join(dir, "shimsrc")
-			if err := os.MkdirAll(srcDir, 0o700); err != nil {
-				recordErr(err)
-				return
-			}
-			srcFile := filepath.Join(srcDir, "main.go")
-			if err := os.WriteFile(srcFile, []byte(shimClientSource), 0o600); err != nil {
-				recordErr(err)
-				return
-			}
 			// Intentionally built without -race: shimclient is a tiny stdio/socket
 			// forwarder invoked thousands of times by the suite.
-			cmd := exec.Command("go", "build", "-o", bins.ShimClient, srcFile)
+			cmd := exec.Command("go", "build", "-o", bins.ShimClient, "./internal/itest/shimclient")
 			cmd.Dir = root
 			if b, err := cmd.CombinedOutput(); err != nil {
 				recordErr(fmt.Errorf("go build shimclient: %w\n%s", err, b))

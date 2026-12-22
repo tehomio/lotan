@@ -1226,7 +1226,7 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 	const question = "Was the vault secret for rffmpeg seeded?"
 	startHubConductor(t, e2, s, func(string) {
 		e2.Start("lotan ask", e2.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question, "--timeout", "60")
-		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
 			return strings.Contains(e2.Lotan(ctx, "--json", "status").Stdout, "rffmpeg seeded")
 		})
 	})

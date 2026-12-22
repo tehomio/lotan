@@ -45,6 +45,28 @@ func WaitFor(t testing.TB, timeout time.Duration, desc string, cond func() bool)
 	}
 }
 
+// WaitForSubprocess is WaitFor with a gentler backoff (50ms -> 200ms) for
+// conditions that spawn a race-instrumented subprocess (such as `lotan tick`
+// or `lotan status`), avoiding busy-polling CPU contention on low-vCPU runners.
+func WaitForSubprocess(t testing.TB, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	interval := 50 * time.Millisecond
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("itest: timed out after %s waiting for %s", timeout, desc)
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-timer.C:
+		case <-t.Context().Done():
+			timer.Stop()
+			t.Fatalf("itest: context canceled while waiting for %s", desc)
+		}
+		interval = min(interval*2, 200*time.Millisecond)
+	}
+}
+
 // passthroughEnv are the only ambient variables a scenario's processes
 // inherit. Everything else — LOTAN_*, SHACHAR_*, VAULT_*, OTEL_*, GIT_*,
 // ZELLIJ_*, TMUX*, HC_*, GH_*/GITHUB_*, XDG_* — is dropped, so the host's
@@ -115,6 +137,9 @@ func NewEnv(t testing.TB) *Env {
 	// A -race binary sleeps 1s at exit by default; every race-built lotan,
 	// lotan-server and shim re-exec would pay it.
 	e.vars["GORACE"] = strings.TrimSpace(e.vars["GORACE"] + " atexit_sleep_ms=0")
+	// Keep each race-instrumented child process to a single OS thread/P so
+	// parallel scenarios do not oversubscribe 4-vCPU CI runners.
+	e.vars["GOMAXPROCS"] = "1"
 	// Git reads only the private global config below: no system config, no
 	// host ~/.gitconfig. It carries the identity commits need (env identity
 	// variables would be scrubbed from some child environments) and the
@@ -383,10 +408,13 @@ func (e *Env) StartServer(extra ...string) *Server {
 		e.t.Fatal(err)
 	}
 	s := &Server{TokenFile: filepath.Join(dir, "token"), DBPath: filepath.Join(dir, "hub.sqlite")}
+	// Disable fsync on disposable per-test SQLite stores so slow virtual disks
+	// on CI runners do not add variance to migrations and writes.
+	dbDSN := "file:" + filepath.ToSlash(s.DBPath) + "?_pragma=synchronous(OFF)"
 	argv := append([]string{bins.Server, "serve",
 		"--listen", "127.0.0.1:0",
 		"--token-file", s.TokenFile,
-		"--db-dsn", s.DBPath,
+		"--db-dsn", dbDSN,
 		"--workspace-dir", filepath.Join(dir, "workspaces"),
 	}, extra...)
 	s.Proc = e.Start("lotan-server", dir, argv...)
