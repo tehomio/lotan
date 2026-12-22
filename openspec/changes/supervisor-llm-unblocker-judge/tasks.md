@@ -331,7 +331,7 @@ packages:
       for all 6 affected skills with score report attached.
 
   - id: pkg-it-and-docs
-    title: Add Tier-1 IT-HUB-18 and IT-SUP-12, extend IT-LIVE-04, seal manifests, and update docs
+    title: Add Tier-1 IT-HUB-20 and IT-SUP-14, extend IT-LIVE-04, seal manifests, and update docs
     owner: senior-engineer
     depends_on:
       - pkg-worker-telemetry-relay
@@ -349,16 +349,16 @@ packages:
       - .agents/docs/reference/scheduler-cli.md
     spec: |
       1. Extend DoltServer in seam_hub_dolt_test.go to serve Client.List, Client.Comments, and
-         Client.Create (issue_prefix config lookup, INSERT issues/dependencies), and add IT-HUB-18
+         Client.Create (issue_prefix config lookup, INSERT issues/dependencies), and add IT-HUB-20
          in seam_hub_test.go registered via itest.Register (zero time.Sleep, bound per design.md).
-      2. Extend the agy shim in shims_test.go to capture session/new mcpServers, and add IT-SUP-12
+      2. Extend the agy shim in shims_test.go to capture session/new mcpServers, and add IT-SUP-14
          in seam_supervisor_test.go driving compiled `lotan supervisor run` + `lotan-server` +
          `agy` shim (headless triaging, `triage extend` 1x/refuse-2nd, short-timeout fail-open,
          `escalation update --escalate`, Hub-pushed headless question, mcpServers + stderr
          redaction, committed-layer refusal exit 2).
       3. Extend IT-LIVE-04 (seam_postgres_live_test.go) for Postgres hub_supervisor_budgets CRUD
          (both hub-repo scoped and standalone NULL hub_repo_id) + ON DELETE CASCADE.
-      4. Seal the 4 new HTTP routes in internal/itaudit/manifests.go to `it:IT-HUB-18`.
+      4. Seal the 4 new HTTP routes in internal/itaudit/manifests.go to `it:IT-HUB-20`.
       5. Update docs/scheduler-web.md, docs/scheduler-drains.md, and
          .agents/docs/reference/scheduler-cli.md for new endpoints, budgets, triage lifecycle,
          MCP config, and CLI verbs.
