@@ -492,7 +492,7 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 	case strings.HasPrefix(q, "WITH RECURSIVE") && strings.Contains(q, "SELECT i.id FROM issues i"):
 		return m.rows(strCols("id"), idRows(d.readyLocked()))
 	case strings.HasPrefix(q, "SELECT id FROM issues WHERE status <> 'closed'"):
-		return m.rows(strCols("id"), idRows(d.sortedLocked(func(is *DoltIssue) bool { return is.Status != "closed" })))
+		return m.rows(strCols("id"), idRows(d.sortedLocked(func(is *DoltIssue) bool { return is.Status != "closed" && !is.Ephemeral })))
 	case strings.HasPrefix(q, "SELECT i.id FROM issues i JOIN dependencies d"):
 		parent := lits[1]
 		return m.rows(strCols("id"), idRows(d.sortedLocked(func(is *DoltIssue) bool {
@@ -674,7 +674,7 @@ func (d *DoltServer) readyLocked() []*DoltIssue {
 		return false
 	}
 	return d.sortedLocked(func(is *DoltIssue) bool {
-		return is.Status == "open" && is.IssueType != "molecule" && !blocked(is, 0)
+		return is.Status == "open" && is.IssueType != "molecule" && !is.Ephemeral && !blocked(is, 0)
 	})
 }
 

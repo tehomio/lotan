@@ -3130,6 +3130,13 @@ func startOldWorker(t testing.TB, s *Server, repo string) string {
 			}
 		}
 	}()
+	// The stream is attached once a relayed request is no longer refused
+	// client-offline.
+	probe := "/api/v1/clients/" + reg.GetClientId() + "/runs/itest-probe/pane-tail"
+	WaitFor(t, hubWait, "the old worker's Connect stream to attach", func() bool {
+		code, _ := hubCall(t, s, http.MethodGet, probe, s.Token, nil)
+		return code != http.StatusConflict
+	})
 	return reg.GetClientId()
 }
 
@@ -3204,15 +3211,20 @@ func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	supApp := connectHubSupervisorAs(t, s, "sup-app", supTok)
 	supOther := connectHubSupervisorAs(t, s, "sup-other", otherTok)
 	oldClient := startOldWorker(t, s, otherRepo)
+	// Both supervisor streams are attached before any question can be pushed.
+	WaitFor(t, hubWait, "sup-app and sup-other to attach", func() bool {
+		_, _, app := hubSupervisorCounts(t, s, "sup-app")
+		_, _, other := hubSupervisorCounts(t, s, "sup-other")
+		return app && other
+	})
 
-	// The conductor's run is exhausted and asks a question before its loop
-	// connects, so the loop's first state push carries the new question.
+	// The conductor's run asks a question before its loop connects, so the
+	// loop's first state push carries the new question. The run is marked
+	// exhausted only after the pane-tail and run-events reads: parking an
+	// exhausted run culls its pane.
 	const question = "Is the vault token " + secretQ + " still valid?"
 	var ask *Proc
 	pane, client := startHubConductor(t, e, s, func(string) {
-		if res := e.Lotan(ctx, "exhausted", "--run", hubRun, "--reason", "retries spent", "--human"); res.Code != 0 {
-			t.Fatalf("lotan exhausted: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
-		}
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
 		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
@@ -3416,6 +3428,9 @@ func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	}
 
 	// ---- the standalone client's clear_exhausted budget ----
+	if res := e.Lotan(ctx, "exhausted", "--run", hubRun, "--reason", "retries spent", "--human"); res.Code != 0 {
+		t.Fatalf("lotan exhausted: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+	}
 	clear := func(token string, override bool) (int, []byte) {
 		t.Helper()
 		return hubCall(t, s, http.MethodPost, "/api/v1/clients/"+cid+"/clear-exhausted", token,

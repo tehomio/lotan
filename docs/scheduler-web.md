@@ -940,7 +940,7 @@ action disabled.
 - **Confirmations.** Destructive and irreversible actions share one
   `ConfirmDialog`: an accessible alert dialog with an explicit verb. Only Abort
   lease, Clear exhausted and Kill pane show an optional reason field (256 bytes
-  at most); the hub audit-logs only the Abort lease reason. The dashboard does
+  at most); the hub audit-logs all three reasons, with secrets redacted. The dashboard does
   not use `window.confirm()`. The dialog guards Forget client, Abort
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
   Recycle session, Self-release, Kill and Remove terminal, and Revoke token.
@@ -978,7 +978,7 @@ action disabled.
   Messages, approvals and controls use `.../messages`, `.../approvals/{id}` and
   `.../control`, and are disabled while the runtime has no open
   `SupervisorConnect` stream (its last state stays visible read-only).
-  **Needs decision** lists only non-parked escalations: each card shows flow
+  **Needs decision** lists only escalations that are neither parked nor triaging: each card shows flow
   and kind, repository, target, age, summary, the supervisor's diagnosis (or
   that it is awaiting one), its recommendation and a suggested action. Actions:
   *Send decision* posts `Decision on escalation <id>: <text>` to
