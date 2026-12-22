@@ -73,7 +73,9 @@ which journals the agent's lifetime and forwards signals.
   (`hub_release_train`, patch-only unless set otherwise), per-pull-request
   branch-sync outcomes (`hub_pr_sync_state`), reset counters
   (`hub_reset_counters`), Vault token accessors per lease (`hub_vault_leases`),
-  and versioned JSON state documents for hosted supervisor flows keyed by flow
+  a rolling-window budget and dedup ledger of governed supervisor mutations
+  per hub repository or standalone client (`hub_supervisor_budgets`, removed
+  with its repository), and versioned JSON state documents for hosted supervisor flows keyed by flow
   name and state key (`hub_flow_state`). The hub keeps registered
   clients and their last pushed state in memory only.
 
