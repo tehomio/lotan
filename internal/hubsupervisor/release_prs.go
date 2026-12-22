@@ -69,6 +69,13 @@ const (
 	// reopenAttempts bounds the retries that reopen a nudged PR.
 	reopenAttempts = 3
 
+	// reopenFailedPrefix starts the last_error of a row whose nudge closed the
+	// PR but could not reopen it; reconcile retries the reopen for such rows.
+	reopenFailedPrefix = "nudge reopen failed"
+	// conflictPrefix starts the last_error of a row whose PR conflicts with
+	// its base.
+	conflictPrefix = "merge-conflict"
+
 	releaseNudgeComment = "Closing and reopening once to trigger CI (GITHUB_TOKEN pushes start no workflows)."
 )
 
@@ -292,6 +299,16 @@ func (m *ReleasePRManager) Tick(ctx context.Context) ([]supervisorflows.WakeExce
 	return wakes, errors.Join(errs...)
 }
 
+// errRowMoved reports that a row is now merging, verifying or released in the
+// store (a concurrent Hub action moved it), so this pass leaves it alone.
+var errRowMoved = errors.New("release PR row moved by a concurrent action")
+
+// settledOrFlying reports whether state is one the manager must never
+// overwrite from a stale snapshot.
+func settledOrFlying(state string) bool {
+	return state == hubstore.ReleasePRMerging || state == hubstore.ReleasePRVerifyingRelease || state == hubstore.ReleasePRReleased
+}
+
 // releaseRun is one repository's pass.
 type releaseRun struct {
 	m       *ReleasePRManager
@@ -300,7 +317,7 @@ type releaseRun struct {
 	rt      hubstore.ReleaseTrain
 	now     time.Time
 	rows    map[int]hubstore.ReleasePR
-	bases   map[string]string
+	bases   map[string]string // base ref -> head commit; "" when the read failed
 	wakes   []supervisorflows.WakeException
 	errs    []error
 	updates int
@@ -381,11 +398,16 @@ func (r *releaseRun) run(ctx context.Context) error {
 	keep := map[string]bool{}
 	for _, pr := range matched {
 		keep[supervisorflows.ReleasePRApprovalID(r.repo.HubRepoID, pr.Number, pr.HeadSHA)] = true
-		if err := r.handle(ctx, pr); err != nil {
-			if errors.Is(err, errStopTick) {
-				return err
-			}
+		err := r.handle(ctx, pr)
+		if errors.Is(err, errStopTick) {
+			return err
+		}
+		if err != nil && !errors.Is(err, errRowMoved) {
 			r.errs = append(r.errs, fmt.Errorf("#%d: %w", pr.Number, err))
+		}
+		if settledOrFlying(r.rows[pr.Number].State) {
+			// A merge is under way or done: its card must not stay pending.
+			delete(keep, supervisorflows.ReleasePRApprovalID(r.repo.HubRepoID, pr.Number, pr.HeadSHA))
 		}
 	}
 	r.withdrawStale(ctx, keep)
@@ -430,6 +452,17 @@ func (r *releaseRun) save(ctx context.Context, row hubstore.ReleasePR) error {
 	if had && rowKey(prev, true) == rowKey(row, true) {
 		return nil
 	}
+	if !had || !settledOrFlying(prev.State) {
+		// The snapshot may be stale: never overwrite a live merge or a
+		// finished release written since it was read.
+		if err := r.reload(ctx, row.PRNumber); err != nil {
+			return err
+		}
+		if cur, ok := r.rows[row.PRNumber]; ok && settledOrFlying(cur.State) {
+			return errRowMoved
+		}
+		prev, had = r.rows[row.PRNumber]
+	}
 	row.UpdatedAt = r.now
 	if err := r.m.Store.UpsertReleasePR(ctx, row); err != nil {
 		return fmt.Errorf("recording release PR #%d: %w", row.PRNumber, err)
@@ -437,6 +470,20 @@ func (r *releaseRun) save(ctx context.Context, row hubstore.ReleasePR) error {
 	r.rows[row.PRNumber] = row
 	if !had || rowKey(prev, false) != rowKey(row, false) {
 		r.m.changed(r.repo.HubRepoID)
+	}
+	return nil
+}
+
+// reload refreshes the snapshot of one row from the store.
+func (r *releaseRun) reload(ctx context.Context, number int) error {
+	row, err := r.m.Store.GetReleasePR(ctx, r.repo.HubRepoID, number)
+	switch {
+	case err == nil:
+		r.rows[number] = row
+	case errors.Is(err, hubstore.ErrNotFound):
+		delete(r.rows, number)
+	default:
+		return fmt.Errorf("reading release PR #%d: %w", number, err)
 	}
 	return nil
 }
@@ -607,12 +654,28 @@ func (r *releaseRun) reconcile(ctx context.Context, open map[int]bool) error {
 			row.MergedAt = &now
 			row.LastError = ""
 			if err := r.save(ctx, row); err != nil {
-				r.errs = append(r.errs, err)
+				if !errors.Is(err, errRowMoved) {
+					r.errs = append(r.errs, err)
+				}
 				continue
 			}
 			r.audit(ctx, AuditActionReleasePRMerge, row, hubstore.AuditOK, "merged outside the manager", nil)
 			if r.m.OnReleaseTrainChange != nil {
 				r.m.OnReleaseTrainChange(r.repo.HubRepoID)
+			}
+			continue
+		}
+		if row.State == hubstore.ReleasePRFailed && strings.HasPrefix(row.LastError, reopenFailedPrefix) {
+			// The nudge closed this PR and could not reopen it: keep the row
+			// (it holds nudge_sha) and retry the reopen.
+			if err := r.recoverReopen(ctx, row); err != nil {
+				if errors.Is(err, errStopTick) {
+					return err
+				}
+				// The failure was announced once; do not repeat it every tick.
+				if r.m.Log != nil {
+					r.m.Log.Warn("release PR reopen retry failed", "pr", row.PRNumber, "err", err)
+				}
 			}
 			continue
 		}
@@ -623,6 +686,26 @@ func (r *releaseRun) reconcile(ctx context.Context, open map[int]bool) error {
 		delete(r.rows, row.PRNumber)
 		r.m.changed(r.repo.HubRepoID)
 	}
+	return nil
+}
+
+// recoverReopen retries the reopen of a PR a nudge closed; on success the row
+// goes back to nudged so the PR flows on once its CI runs.
+func (r *releaseRun) recoverReopen(ctx context.Context, row hubstore.ReleasePR) error {
+	if err := r.m.Forge.ReopenPR(ctx, r.repo, row.PRNumber); err != nil {
+		if rateLimit(err) != nil {
+			return r.m.forgeError(err, r.now)
+		}
+		return fmt.Errorf("reopening nudged PR: %w", err)
+	}
+	row.State, row.LastError = hubstore.ReleasePRNudged, ""
+	if err := r.save(ctx, row); err != nil {
+		if errors.Is(err, errRowMoved) {
+			return nil
+		}
+		return err
+	}
+	r.audit(ctx, AuditActionReleasePRNudge, row, hubstore.AuditOK, "reopened after a failed nudge", nil)
 	return nil
 }
 
@@ -684,6 +767,9 @@ func ciUnknown(checks string) bool {
 
 // handle advances one open Release Please PR by at most one lifecycle step.
 func (r *releaseRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error {
+	if err := r.reload(ctx, pr.Number); err != nil {
+		return err
+	}
 	row, tracked := r.rows[pr.Number]
 	switch row.State {
 	case hubstore.ReleasePRReleased, hubstore.ReleasePRVerifyingRelease:
@@ -697,7 +783,8 @@ func (r *releaseRun) handle(ctx context.Context, pr supervisorforge.PRSummary) e
 	headMoved := tracked && row.HeadSHA != "" && row.HeadSHA != pr.HeadSHA
 	// A failure sticks to its head SHA, except a CI failure that has cleared.
 	ciCleared := row.CIState == "failure" && !strings.EqualFold(pr.ChecksState, "FAILURE")
-	if tracked && !headMoved && row.State == hubstore.ReleasePRFailed && !ciCleared {
+	reopened := strings.HasPrefix(row.LastError, reopenFailedPrefix)
+	if tracked && !headMoved && row.State == hubstore.ReleasePRFailed && !ciCleared && !reopened {
 		return nil
 	}
 	if !tracked {
@@ -707,6 +794,15 @@ func (r *releaseRun) handle(ctx context.Context, pr supervisorforge.PRSummary) e
 		row.FirstSeenAt = r.now
 		row.State = hubstore.ReleasePRDiscovered
 		row.ApprovalID = ""
+		row.LastError = ""
+	}
+	if tracked && row.State == hubstore.ReleasePRFailed && (ciCleared || reopened) {
+		// A cleared CI failure, or a PR reopened by hand after a failed nudge,
+		// is live again.
+		row.State = hubstore.ReleasePRDiscovered
+		if reopened {
+			row.State = hubstore.ReleasePRNudged
+		}
 		row.LastError = ""
 	}
 	class := releasetrain.ClassifyPR(releasetrain.PRInput{Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels})
@@ -720,6 +816,9 @@ func (r *releaseRun) handle(ctx context.Context, pr supervisorforge.PRSummary) e
 	row.BumpKind = bumpKind(class)
 	row.CIState, row.Mergeable, row.MergeStateStatus = ciState(pr.ChecksState), pr.Mergeable, pr.MergeStateStatus
 
+	if strings.EqualFold(pr.Mergeable, "CONFLICTING") || strings.EqualFold(pr.MergeStateStatus, "DIRTY") {
+		return r.conflict(ctx, row)
+	}
 	if strings.EqualFold(pr.MergeStateStatus, "BEHIND") {
 		return r.sync(ctx, row, pr)
 	}
@@ -760,18 +859,38 @@ func (r *releaseRun) handle(ctx context.Context, pr supervisorforge.PRSummary) e
 	return r.merge(ctx, row, pr)
 }
 
+// conflict records a PR whose branch conflicts with its base as failed and
+// wakes once per head SHA; update-branch cannot fix it.
+func (r *releaseRun) conflict(ctx context.Context, row hubstore.ReleasePR) error {
+	msg := fmt.Sprintf("%s: %s conflicts with %s; resolve it by hand", conflictPrefix, row.HeadRef, row.BaseRef)
+	row.State, row.LastError = hubstore.ReleasePRFailed, msg
+	if err := r.save(ctx, row); err != nil {
+		return err
+	}
+	r.audit(ctx, AuditActionReleasePRFailed, row, hubstore.AuditFailed, conflictPrefix, nil)
+	r.wake(WakeReleasePRConflict, row,
+		fmt.Sprintf("Release PR #%d (%s) conflicts with %s; resolve it by hand", row.PRNumber, row.HeadRef, row.BaseRef),
+		row.HeadSHA)
+	return nil
+}
+
 // base is the head commit of baseRef, read once per ref per tick; a failed
-// read falls back to fallback.
+// read is remembered as "" and each PR falls back to what its own listing
+// reported.
 func (r *releaseRun) base(ctx context.Context, baseRef, fallback string) (string, error) {
 	if sha, ok := r.bases[baseRef]; ok {
-		return sha, nil
+		if sha != "" {
+			return sha, nil
+		}
+		return fallback, nil
 	}
 	sha, err := r.m.Forge.BranchHeadSHA(ctx, r.repo, baseRef)
 	if err != nil {
 		if rateLimit(err) != nil {
 			return "", r.m.forgeError(err, r.now)
 		}
-		sha = fallback
+		r.bases[baseRef] = ""
+		return fallback, nil
 	}
 	r.bases[baseRef] = sha
 	return sha, nil
@@ -854,10 +973,24 @@ func (r *releaseRun) nudge(ctx context.Context, row hubstore.ReleasePR) error {
 			break
 		}
 		if rateLimit(err) != nil || attempt >= reopenAttempts {
-			return r.nudgeFailed(ctx, row, err)
+			return r.reopenFailed(ctx, row, err)
 		}
 	}
 	r.audit(ctx, AuditActionReleasePRNudge, row, hubstore.AuditOK, "closed and reopened to start CI", nil)
+	return nil
+}
+
+// reopenFailed records a PR the nudge closed and could not reopen: failed with
+// the nudge kept (nudge_sha), one wake, and a reopen retry by reconcile.
+func (r *releaseRun) reopenFailed(ctx context.Context, row hubstore.ReleasePR, err error) error {
+	r.audit(ctx, AuditActionReleasePRNudge, row, hubstore.AuditFailed, scrubError(err), nil)
+	msg := reopenFailedPrefix + ": " + scrubError(err)
+	if ferr := r.fail(ctx, row, msg, row.HeadSHA, "reopen"); ferr != nil {
+		return ferr
+	}
+	if rateLimit(err) != nil {
+		return r.m.forgeError(err, r.now)
+	}
 	return nil
 }
 
@@ -894,8 +1027,11 @@ func (r *releaseRun) requestApproval(ctx context.Context, row hubstore.ReleasePR
 	switch {
 	case created:
 	case errors.Is(err, hubstore.ErrApprovalExists):
-		if card, gerr := r.m.Store.GetApproval(ctx, id); gerr == nil && card.Status == hubstore.ApprovalRejected {
-			row.LastError = "approval rejected for this head SHA; waiting for a new commit"
+		if card, gerr := r.m.Store.GetApproval(ctx, id); gerr == nil {
+			switch card.Status {
+			case hubstore.ApprovalRejected, hubstore.ApprovalWithdrawn:
+				row.LastError = "approval " + card.Status + " for this head SHA; waiting for a new commit"
+			}
 		}
 	default:
 		return fmt.Errorf("creating release-pr-merge card: %w", err)
@@ -921,10 +1057,50 @@ func (r *releaseRun) inFlight() bool {
 	return false
 }
 
+// inFlightStored reports whether a PR other than number is merging or
+// verifying its release, per the store.
+func (r *releaseRun) inFlightStored(ctx context.Context, number int) (bool, error) {
+	if r.inFlight() {
+		return true, nil
+	}
+	rows, err := r.m.Store.ListReleasePRs(ctx, hubstore.ReleasePRFilter{
+		HubRepoID: r.repo.HubRepoID,
+		States:    []string{hubstore.ReleasePRMerging, hubstore.ReleasePRVerifyingRelease},
+	})
+	if err != nil {
+		return false, fmt.Errorf("reading in-flight release PRs: %w", err)
+	}
+	for _, other := range rows {
+		if other.PRNumber != number {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // merge merges a ready PR when no other PR of the repository is in flight.
 func (r *releaseRun) merge(ctx context.Context, row hubstore.ReleasePR, pr supervisorforge.PRSummary) error {
-	if r.inFlight() {
+	// The snapshot predates the forge calls of this pass: re-read what a
+	// concurrent Hub action may have changed before merging.
+	busy, err := r.inFlightStored(ctx, row.PRNumber)
+	if err != nil {
+		return err
+	}
+	if busy {
 		row.State = hubstore.ReleasePRAwaitingCI
+		return r.save(ctx, row)
+	}
+	rt, err := releaseTrain(ctx, r.m.Store, r.repo.HubRepoID)
+	if err != nil {
+		return err
+	}
+	r.rt = rt
+	if rt.ReleaseHold {
+		row.State = hubstore.ReleasePRHeld
+		return r.save(ctx, row)
+	}
+	if ok, reason := releasetrain.AllowsMerge(releasetrain.Mode(rt.Mode), rt.ReleaseHold, releasetrain.ClassifyPR(releasetrain.PRInput{Title: pr.Title, HeadRef: pr.HeadRef, Labels: pr.Labels})); !ok {
+		row.State, row.LastError = hubstore.ReleasePRHeld, reason
 		return r.save(ctx, row)
 	}
 	waiting := row
@@ -932,7 +1108,7 @@ func (r *releaseRun) merge(ctx context.Context, row hubstore.ReleasePR, pr super
 	if err := r.save(ctx, row); err != nil {
 		return err
 	}
-	err := r.m.Forge.MergePR(ctx, r.repo, hubcloseout.MergeRequest{
+	err = r.m.Forge.MergePR(ctx, r.repo, hubcloseout.MergeRequest{
 		Number: pr.Number, HeadSHA: pr.HeadSHA, Method: r.pol.mergeMethod(), Title: pr.Title, PRLabels: pr.Labels,
 		HeadRef: pr.HeadRef, Mode: releasetrain.Mode(r.rt.Mode), ReleaseHold: r.rt.ReleaseHold,
 	})

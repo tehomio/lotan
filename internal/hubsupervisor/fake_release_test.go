@@ -24,6 +24,11 @@ type fakeReleaseForge struct {
 	updateErr map[int]error
 	mergeErr  error
 	listErr   error
+	reopenErr error
+	// onHydrate runs once, after the manager read its snapshot and before it
+	// handles any PR: it simulates a concurrent Hub write.
+	onHydrate func()
+	closed    map[int]supervisorforge.PRSummary
 
 	hydrated []int
 	updates  []int
@@ -49,6 +54,10 @@ func (f *fakeReleaseForge) ListOpenPRSummaries(context.Context, hubstore.Repo) (
 }
 
 func (f *fakeReleaseForge) HydratePRs(_ context.Context, _ hubstore.Repo, prs []supervisorforge.PRSummary) ([]supervisorforge.PRSummary, error) {
+	if hook := f.onHydrate; hook != nil {
+		f.onHydrate = nil
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, pr := range prs {
@@ -83,6 +92,17 @@ func (f *fakeReleaseForge) ClosePR(_ context.Context, _ hubstore.Repo, number in
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.closes = append(f.closes, number)
+	for i, pr := range f.open {
+		if pr.Number == number {
+			if f.closed == nil {
+				f.closed, f.gone = map[int]supervisorforge.PRSummary{}, map[int]fakeGonePR{}
+			}
+			f.closed[number] = pr
+			f.gone[number] = fakeGonePR{}
+			f.open = append(f.open[:i], f.open[i+1:]...)
+			break
+		}
+	}
 	return nil
 }
 
@@ -90,6 +110,14 @@ func (f *fakeReleaseForge) ReopenPR(_ context.Context, _ hubstore.Repo, number i
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reopens = append(f.reopens, number)
+	if f.reopenErr != nil {
+		return f.reopenErr
+	}
+	if pr, ok := f.closed[number]; ok {
+		f.open = append(f.open, pr)
+		delete(f.closed, number)
+		delete(f.gone, number)
+	}
 	return nil
 }
 
