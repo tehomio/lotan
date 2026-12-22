@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/redact"
 )
 
 // maxSupervisorTextBytes bounds a supervisor message's text and an approval's
@@ -32,8 +35,20 @@ func (s *Server) handleHub(w http.ResponseWriter, _ *http.Request) {
 	writeProto(w, http.StatusOK, s.hubInfo())
 }
 
-func (s *Server) handleClients(w http.ResponseWriter, _ *http.Request) {
-	writeProto(w, http.StatusOK, s.reg.List())
+// handleClients serves GET /api/v1/clients, filtered to the clients whose
+// repository the caller's token allows (all of them for an admin or a
+// wildcard-scoped supervisor).
+func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
+	list := s.reg.List()
+	list.Clients = slices.DeleteFunc(list.Clients, func(c *hubpb.ClientInfo) bool { return !allowsRepo(r, c.GetRepoName()) })
+	writeProto(w, http.StatusOK, list)
+}
+
+// allowsRepo reports whether r's principal may see repository name
+// ("owner/repo"); a request without a principal fails closed.
+func allowsRepo(r *http.Request, name string) bool {
+	p, ok := PrincipalFrom(r.Context())
+	return ok && p.AllowsRepo(name)
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
@@ -225,23 +240,69 @@ func (s *Server) handleSupervisorApproval(w http.ResponseWriter, r *http.Request
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Approval{Approval: &body}})
 }
 
-// maxEscalationIDBytes bounds the escalation id in the resolve route.
+// maxEscalationIDBytes bounds the escalation id in escalation routes.
 const maxEscalationIDBytes = 128
 
-// handleSupervisorEscalationResolve relays the closing of an open escalation;
-// the id comes from the path and the request has no body.
-func (s *Server) handleSupervisorEscalationResolve(w http.ResponseWriter, r *http.Request) {
+func escalationIDParam(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("escalationId")
 	switch {
 	case strings.TrimSpace(id) == "":
 		writeError(w, http.StatusBadRequest, "bad-request", "escalation id is required")
-		return
+		return "", false
 	case len(id) > maxEscalationIDBytes:
 		writeError(w, http.StatusBadRequest, "bad-request", "escalation id over 128 bytes")
+		return "", false
+	}
+	return id, true
+}
+
+// handleSupervisorEscalationResolve relays the closing of an open escalation;
+// the id comes from the path and the request has no body.
+func (s *Server) handleSupervisorEscalationResolve(w http.ResponseWriter, r *http.Request) {
+	id, ok := escalationIDParam(w, r)
+	if !ok {
 		return
 	}
 	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Escalation{
 		Escalation: &hubpb.SupervisorEscalationResolve{EscalationId: id},
+	}})
+}
+
+// handleSupervisorEscalationPark relays parking an open escalation out of the
+// active queue; the id comes from the path and the JSON body
+// ({reason, resumeCondition}) is optional.
+func (s *Server) handleSupervisorEscalationPark(w http.ResponseWriter, r *http.Request) {
+	id, ok := escalationIDParam(w, r)
+	if !ok {
+		return
+	}
+	var body hubpb.SupervisorEscalationPark
+	if !decodeOptionalBody(w, r, &body) {
+		return
+	}
+	switch {
+	case len(body.GetReason()) > maxSupervisorTextBytes:
+		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "reason over 16 KiB")
+		return
+	case len(body.GetResumeCondition()) > maxSupervisorTextBytes:
+		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "resumeCondition over 16 KiB")
+		return
+	}
+	body.EscalationId = id
+	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationPark{
+		EscalationPark: &body,
+	}})
+}
+
+// handleSupervisorEscalationUnpark relays returning a parked escalation to
+// needs_decision; the id comes from the path and the request has no body.
+func (s *Server) handleSupervisorEscalationUnpark(w http.ResponseWriter, r *http.Request) {
+	id, ok := escalationIDParam(w, r)
+	if !ok {
+		return
+	}
+	s.relaySupervisor(w, r, &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_EscalationUnpark{
+		EscalationUnpark: &hubpb.SupervisorEscalationUnpark{EscalationId: id},
 	}})
 }
 
@@ -421,6 +482,7 @@ func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "too-large", "answer text over 16 KiB")
 		return
 	}
+	body.Text = redact.Secrets(body.GetText())
 	s.relayAck(w, r, &hubpb.Request{Kind: &hubpb.Request_AnswerQuestion{AnswerQuestion: &body}},
 		func(rp *hubpb.Reply) bool { return rp.GetAnswerQuestion() != nil })
 }
@@ -445,8 +507,51 @@ func badActionReason(w http.ResponseWriter, reason string) bool {
 	return true
 }
 
+// clientAction resolves the client of a governed relay route: the hub store
+// must hold the audit trail (503 otherwise), the client must be known (404)
+// and its repository allowed by the principal (403, audited). It sets ev.Repo
+// to the client's hub repository ("" for a standalone client) and returns the
+// store and that repository, having written the response when it fails.
+func (s *Server) clientAction(w http.ResponseWriter, r *http.Request, ev *AuditEvent) (hubstore.Store, string, bool) {
+	st := s.tokenStore(w)
+	if st == nil {
+		return nil, "", false
+	}
+	clientID := r.PathValue("clientId")
+	repoName, err := s.reg.RepoName(clientID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "client-not-found", ErrClientNotFound.Error())
+		return nil, "", false
+	}
+	hubRepoID, _, _, _ := s.reg.Dispatched(clientID)
+	ev.Repo = hubRepoID
+	if !allowsRepo(r, repoName) {
+		s.deny(w, r, *ev, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for the repository of client %q", clientID))
+		return nil, "", false
+	}
+	return st, hubRepoID, true
+}
+
+// relayAudited relays req to {clientId} bounded by RelayTimeout; a failure is
+// audited as failed and written, returning nil.
+func (s *Server) relayAudited(w http.ResponseWriter, r *http.Request, ev AuditEvent, req *hubpb.Request) *hubpb.Reply {
+	ctx, cancel := context.WithTimeout(r.Context(), s.opts.RelayTimeout)
+	defer cancel()
+	reply, err := s.svc.Call(ctx, r.PathValue("clientId"), req)
+	if err != nil {
+		status, code, msg := errorFor(err)
+		s.fail(w, r, ev, status, code, msg)
+		return nil
+	}
+	return reply
+}
+
+// handleClearExhausted serves POST /api/v1/clients/{clientId}/clear-exhausted
+// (ClearExhaustedHTTPRequest): a governed relay of ClearExhausted, capped per
+// run by the rolling 24h clear_exhausted budget it shares with the server
+// UnblockFlow, and audited (run.clear_exhausted).
 func (s *Server) handleClearExhausted(w http.ResponseWriter, r *http.Request) {
-	var body hubpb.ClearExhausted
+	var body hubpb.ClearExhaustedHTTPRequest
 	if !decodeBody(w, r, &body) {
 		return
 	}
@@ -457,17 +562,35 @@ func (s *Server) handleClearExhausted(w http.ResponseWriter, r *http.Request) {
 	if badActionReason(w, body.GetReason()) {
 		return
 	}
-	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_ClearExhausted{ClearExhausted: &body}})
+	clientID, reason := r.PathValue("clientId"), redact.Secrets(body.GetReason())
+	ev := AuditEvent{Action: actionClearExhausted, Target: body.GetRunId(), Reason: reason,
+		Detail: map[string]any{"clientId": clientID, "override": body.GetOverride()}}
+	st, hubRepoID, ok := s.clientAction(w, r, &ev)
+	if !ok {
+		return
+	}
+	scope, repoID := BudgetScope(hubRepoID, clientID)
+	if !s.enforceBudget(w, r, st, ev, scope, hubstore.BudgetActionClearExhausted, body.GetRunId(), body.GetOverride()) {
+		return
+	}
+	reply := s.relayAudited(w, r, ev, &hubpb.Request{Kind: &hubpb.Request_ClearExhausted{ClearExhausted: &hubpb.ClearExhausted{
+		RunId: body.GetRunId(), Reason: reason,
+	}}})
 	if reply == nil {
 		return
 	}
-	if res := reply.GetClearExhausted(); res != nil {
-		writeProto(w, http.StatusOK, res)
+	res := reply.GetClearExhausted()
+	if res == nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", errUnexpectedReply.Error())
 		return
 	}
-	writeErr(w, errUnexpectedReply)
+	s.recordBudget(r, st, hubstore.BudgetEntry{ScopeKey: scope, HubRepoID: repoID, Action: hubstore.BudgetActionClearExhausted, TargetKey: body.GetRunId()})
+	s.succeed(w, r, ev, http.StatusOK, protoJSON(res))
 }
 
+// handleDrainAdd serves POST /api/v1/clients/{clientId}/drain-add: relays
+// DrainAdd to a standalone client (which enforces its own guardrails) and
+// audits the outcome (drain.add).
 func (s *Server) handleDrainAdd(w http.ResponseWriter, r *http.Request) {
 	var body hubpb.DrainAdd
 	if !decodeBody(w, r, &body) {
@@ -480,19 +603,30 @@ func (s *Server) handleDrainAdd(w http.ResponseWriter, r *http.Request) {
 	if badActionReason(w, body.GetReason()) {
 		return
 	}
-	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_DrainAdd{DrainAdd: &body}})
+	body.Reason = redact.Secrets(body.GetReason())
+	ev := AuditEvent{Action: actionDrainAdd, Target: body.GetBeadId(), Reason: body.GetReason(),
+		Detail: map[string]any{"clientId": r.PathValue("clientId")}}
+	if _, _, ok := s.clientAction(w, r, &ev); !ok {
+		return
+	}
+	reply := s.relayAudited(w, r, ev, &hubpb.Request{Kind: &hubpb.Request_DrainAdd{DrainAdd: &body}})
 	if reply == nil {
 		return
 	}
-	if res := reply.GetDrainAdd(); res != nil {
-		writeProto(w, http.StatusOK, res)
+	res := reply.GetDrainAdd()
+	if res == nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", errUnexpectedReply.Error())
 		return
 	}
-	writeErr(w, errUnexpectedReply)
+	s.succeed(w, r, ev, http.StatusOK, protoJSON(res))
 }
 
+// handleKillPane serves POST /api/v1/clients/{clientId}/kill-pane
+// (KillPaneHTTPRequest): a governed relay of KillPane, capped per run by the
+// rolling 24h kill_pane budget it shares with the server UnblockFlow, and
+// audited (pane.kill).
 func (s *Server) handleKillPane(w http.ResponseWriter, r *http.Request) {
-	var body hubpb.KillPane
+	var body hubpb.KillPaneHTTPRequest
 	if !decodeBody(w, r, &body) {
 		return
 	}
@@ -503,15 +637,104 @@ func (s *Server) handleKillPane(w http.ResponseWriter, r *http.Request) {
 	if badActionReason(w, body.GetReason()) {
 		return
 	}
-	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_KillPane{KillPane: &body}})
+	clientID, reason := r.PathValue("clientId"), redact.Secrets(body.GetReason())
+	ev := AuditEvent{Action: actionKillPane, Target: body.GetRunId(), Reason: reason,
+		Detail: map[string]any{"clientId": clientID, "paneId": body.GetPaneId(), "override": body.GetOverride()}}
+	st, hubRepoID, ok := s.clientAction(w, r, &ev)
+	if !ok {
+		return
+	}
+	scope, repoID := BudgetScope(hubRepoID, clientID)
+	if !s.enforceBudget(w, r, st, ev, scope, hubstore.BudgetActionKillPane, body.GetRunId(), body.GetOverride()) {
+		return
+	}
+	reply := s.relayAudited(w, r, ev, &hubpb.Request{Kind: &hubpb.Request_KillPane{KillPane: &hubpb.KillPane{
+		RunId: body.GetRunId(), PaneId: body.GetPaneId(), Reason: reason,
+	}}})
 	if reply == nil {
 		return
 	}
-	if res := reply.GetKillPane(); res != nil {
-		writeProto(w, http.StatusOK, res)
+	res := reply.GetKillPane()
+	if res == nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", errUnexpectedReply.Error())
 		return
 	}
-	writeErr(w, errUnexpectedReply)
+	s.recordBudget(r, st, hubstore.BudgetEntry{ScopeKey: scope, HubRepoID: repoID, Action: hubstore.BudgetActionKillPane, TargetKey: body.GetRunId()})
+	s.succeed(w, r, ev, http.StatusOK, protoJSON(res))
+}
+
+// Bounds of the pane-tail and run-events relays.
+const (
+	maxPaneTailLines = 500
+	maxRunEvents     = 200
+)
+
+// boundedQueryInt parses the optional query parameter name as an integer in
+// 1..maxN (absent is 0, the client's default); on a bad value it writes 400.
+func boundedQueryInt(w http.ResponseWriter, r *http.Request, name string, maxN int) (int32, bool) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > maxN {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("%s must be an integer in 1..%d", name, maxN))
+		return 0, false
+	}
+	return int32(n), true //nolint:gosec // bounded above
+}
+
+// handlePaneTail serves GET /api/v1/clients/{clientId}/runs/{runId}/pane-tail
+// ?lines=N (1..500; the client defaults to 120): the relayed, terminal- and
+// secret-scrubbed tail of the run's pane, capped at 32 KiB by the client and
+// secret-scrubbed again here. An older client answers 501.
+func (s *Server) handlePaneTail(w http.ResponseWriter, r *http.Request) {
+	lines, ok := boundedQueryInt(w, r, "lines", maxPaneTailLines)
+	if !ok {
+		return
+	}
+	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_PaneTail{PaneTail: &hubpb.PaneTailRequest{
+		RunId: r.PathValue("runId"), Lines: lines,
+	}}})
+	if reply == nil {
+		return
+	}
+	res := reply.GetPaneTail()
+	if res == nil {
+		writeErr(w, errUnexpectedReply)
+		return
+	}
+	res.Text = redact.Secrets(res.GetText())
+	writeProto(w, http.StatusOK, res)
+}
+
+// handleRunEvents serves GET /api/v1/clients/{clientId}/runs/{runId}/events
+// ?limit=N (1..200; the client defaults to 50): the relayed, secret-scrubbed
+// tail of the run's journal, capped at 64 KiB by the client. An older client
+// answers 501.
+func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
+	limit, ok := boundedQueryInt(w, r, "limit", maxRunEvents)
+	if !ok {
+		return
+	}
+	reply := s.relay(w, r, &hubpb.Request{Kind: &hubpb.Request_RunEvents{RunEvents: &hubpb.RunEventsRequest{
+		RunId: r.PathValue("runId"), Limit: limit,
+	}}})
+	if reply == nil {
+		return
+	}
+	res := reply.GetRunEvents()
+	if res == nil {
+		writeErr(w, errUnexpectedReply)
+		return
+	}
+	for _, e := range res.GetEvents() {
+		e.Actor, e.Event, e.DataJson = redact.Secrets(e.GetActor()), redact.Secrets(e.GetEvent()), string(scrubbedJSON(json.RawMessage(e.GetDataJson())))
+		if e.GetDataJson() == "null" {
+			e.DataJson = ""
+		}
+	}
+	writeProto(w, http.StatusOK, res)
 }
 
 // handlePaneDigests relays a PaneDigestRequest for the optional repeated

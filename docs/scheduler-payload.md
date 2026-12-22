@@ -43,7 +43,7 @@ materialised overlay formula: untracked by git and exactly the first line
 source it names (`.agents/overlay/formulas/<name>.formula.toml`). A tracked path
 is always bundled whatever its first line says, and so is a marked file that
 differs from its source. `archive.Collect` gathers the entry set. Also excluded: the rendered harness adapter trees, such as
-`.agents/skills/*`, `.lotan/agy-agents/*`, and the rendered persona adapters (harness layer, derived — rendered at install
+`.agents/skills/*`, `.agents/agy-agents/*`, and the rendered persona adapters (harness layer, derived — rendered at install
 time into the repo-local scope (see [Per-scope expected set](#per-scope-expected-set)) and never archived);
 `.agents/docs/**` (this repository's own fleet knowledge, not the product);
 and nothing else: a bare-named formula under `.beads/formulas` is refused by `Build`/`Read`, because only `lotan-`/`mol-lotan-` names are core formulas.
@@ -337,7 +337,9 @@ reconcile all share it:
 - **Repo-local scope:** `Entries()` minus every harness entry (a path under
   `.lotan/harness/`), plus the harness adapters rendered by
   `internal/adapters`.
-- **User scope:** `Entries()`, harness entries included, plus one private Pi
+- **User scope:** `Entries()`, harness entries included, plus the inlined
+  persona agents described under
+  [User-scope persona agents](#user-scope-persona-agents) and one private Pi
   wrapper for each lifecycle skill present in the payload,
   `.lotan/pi-resources/skills/<name>/SKILL.md` for `<name>` in the 16
   `adapters.UserScopeSkills`: `shachar-skill-{author,create,audit,test,eval}`,
@@ -350,9 +352,9 @@ reconcile all share it:
   `lotan-skill-author`, `lotan-persona-author` and `lotan-context-author`,
   are passively advertised; the other thirteen carry
   `disable-model-invocation: true`. The repo
-  adapters are never rendered there, because a harness reads its user-level
-  agents from elsewhere and their bodies point at a repo-relative `.lotan/`
-  path. A private wrapper lies outside every payload root, so like a repo
+  adapters are never copied there, because their bodies point at a
+  repo-relative `.lotan/` path; the user-scope persona agents inline the
+  persona body instead. A private wrapper lies outside every payload root, so like a repo
   adapter it is shachar-owned only while it carries the generated-adapter
   marker (an unmarked file there is refused by `update`), and the directories
   created on the way to it are 0700. Lotan, the Pi extension, offers every
@@ -363,6 +365,43 @@ reconcile all share it:
   omits it. Every owned neutral source links only files under `.lotan/skills/`,
   so the installed wrappers lint clean (`lotan skill lint`) outside any
   repository.
+
+### User-scope persona agents
+
+`init --user` (and `update --user`) renders every canonical persona with its
+body inlined, so a worktree or home directory without `.lotan/` still has a
+working agent: `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` for
+Antigravity (`agy --agent agy-<name>`; review personas keep read-only tools) and
+`$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` for Pi (default
+`~/.pi/agent/agents/lotan/`; a project `.agents/agents/<name>.md` overrides it).
+Both sit under the harness roots owned by the user scope: `verify --user`
+audits those directories only, so a sibling user-owned
+`$PI_CODING_AGENT_DIR/agents/*.md` is never judged or touched. `lotan activate
+--user` then merges only `subagents.agentOverrides`,
+`subagents.agentOverridesByProvider` and `subagents.reviewerBindings` from the
+tier ladder into `$PI_CODING_AGENT_DIR/settings.json`, keeping every other key
+(`defaultProvider`, `defaultModel`, `packages`, other `subagents` keys) and
+writing no `subagents.modelScope`; a symlinked, non-regular or malformed
+settings file is refused and left alone.
+
+### Dual-tier agy agent placement
+
+Antigravity agents therefore exist in two tiers. The repo scope renders the
+tracked `.agents/agy-agents/agy-<name>.md` and points
+`.agents/agents.json` at that directory (git worktrees carry both), composing
+`append` and `override` persona overlays into them. The user scope supplies the
+inlined plugin agents above, which cover a worktree, stealth checkout or home
+directory with no `.lotan/` or `.agents/agy-agents/`. Pi registers
+`lotan-agy-<persona>` only for a persona with a discoverable
+`agy-<persona>.md` in either tier.
+
+**Migration from `.lotan/agy-agents/`.** Repo-scope agy agents moved from the
+gitignored `.lotan/agy-agents/agy-<name>.md` to the tracked
+`.agents/agy-agents/agy-<name>.md`. `verify` reports a marker-bearing leftover
+in the old directory as `unexpected`; `init` and `update` retire it (listed as
+`retired`) once the replacement matches, never touching an unmarked file or a
+symlink. A git-tracked old file is left in place by the primary checkout's
+local reconcile; the asset PR that `update` opens removes it.
 
 **Retired `shachar-skill-authoring`.** The earlier router and its companions
 are no longer in the payload. A home install upgraded from it still holds a

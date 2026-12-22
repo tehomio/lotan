@@ -37,7 +37,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_release_prs", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -83,6 +83,7 @@ func runContract(t *testing.T, open backend) {
 		"reset counters":                         testCounters,
 		"vault lease accessor lifecycle":         testVaultLeases,
 		"flow state crud":                        testFlowState,
+		"supervisor budgets rolling window":      testSupervisorBudgets,
 		"release pr crud filter cascade":         testReleasePRs,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
@@ -1061,11 +1062,11 @@ VALUES ('o/old', 'accepting-capabilities', 'v1.0.0', 1, 1, 'window', 'A1', 'ops'
 	}
 }
 
-// TestMigrateV4ToV5AddsReleasePRs upgrades a store frozen at schema v4 with
-// pre-existing repo and PR-sync rows, verifies existing data survives, confirms
+// TestMigrateV5ToV6AddsReleasePRs upgrades a store frozen at schema v5 with
+// pre-existing repo, PR-sync and budget rows, verifies existing data survives, confirms
 // hub_release_prs works via the public ReleasePR methods, and checks that
 // reopening the upgraded store is idempotent.
-func TestMigrateV4ToV5AddsReleasePRs(t *testing.T) {
+func TestMigrateV5ToV6AddsReleasePRs(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "hub.sqlite")
 	db, err := openSQLite(ctx, path)
@@ -1076,7 +1077,7 @@ func TestMigrateV4ToV5AddsReleasePRs(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range migrations[:4] {
+	for _, m := range migrations[:5] {
 		if err := applyMigration(ctx, db, d, m, t0); err != nil {
 			t.Fatal(err)
 		}
@@ -1087,6 +1088,10 @@ VALUES ('o/old', 'h', 3306, 'd', ?)`, formatTime(t0)); err != nil {
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO hub_pr_sync_state (hub_repo_id, pr_number, head_sha, base_sha, status, last_attempt_at)
 VALUES ('o/old', 7, 'h1', 'b1', 'synced', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_supervisor_budgets (entry_id, scope_key, hub_repo_id, action, target_key, created_at)
+VALUES ('e1', 'o/old', 'o/old', 'fix_bead', 'b-1', ?)`, formatTime(t0)); err != nil {
 		t.Fatal(err)
 	}
 	_ = db.Close()
@@ -1116,6 +1121,9 @@ VALUES ('o/old', 7, 'h1', 'b1', 'synced', ?)`, formatTime(t0)); err != nil {
 		syncState, err := s.GetPRSyncState(ctx, "o/old", 7)
 		if err != nil || syncState.Status != PRSyncSynced || syncState.HeadSHA != "h1" {
 			t.Fatalf("open #%d: preserved pr sync state = %+v, %v", i, syncState, err)
+		}
+		if n, err := s.CountSupervisorBudgetSince(ctx, "o/old", BudgetActionFixBead, "b-1", t0); err != nil || n != 1 {
+			t.Fatalf("open #%d: preserved budget rows = %d, %v; want 1", i, n, err)
 		}
 		if i == 0 {
 			if err := s.UpsertReleasePR(ctx, wantPR); err != nil {
@@ -1311,5 +1319,166 @@ func testFlowState(t *testing.T, s Store) {
 	}
 	if _, err := s.GetFlowState(ctx, "alerts", "a"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetFlowState after delete: got %v, want ErrNotFound", err)
+	}
+}
+
+// testSupervisorBudgets covers hub-repo and standalone (NULL hub_repo_id)
+// rows, the rolling-window count boundary, dedup lookup, pruning, and the
+// cascade from DeleteRepo.
+func testSupervisorBudgets(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	mustRepo(t, s, "o/keep")
+	window := t0.Add(-24 * time.Hour)
+	record := func(e BudgetEntry) BudgetEntry {
+		t.Helper()
+		got, err := s.RecordSupervisorBudget(ctx, e)
+		if err != nil {
+			t.Fatalf("RecordSupervisorBudget(%+v): %v", e, err)
+		}
+		return got
+	}
+
+	// Hub-repo row (scope = repo id) and standalone row (scope = client:<id>, no repo).
+	hub := record(BudgetEntry{ScopeKey: "o/r", HubRepoID: "o/r", Action: BudgetActionKillPane, TargetKey: "pane-1",
+		ActorRole: "supervisor", ActorName: "sup", CreatedAt: t0})
+	if hub.EntryID == "" {
+		t.Fatal("entry id not generated")
+	}
+	record(BudgetEntry{ScopeKey: "client:c1", Action: BudgetActionKillPane, TargetKey: "pane-1", CreatedAt: t0})
+	_ = record(BudgetEntry{ScopeKey: "o/keep", HubRepoID: "o/keep", Action: BudgetActionKillPane, TargetKey: "pane-1", CreatedAt: t0})
+
+	if _, err := s.RecordSupervisorBudget(ctx, BudgetEntry{ScopeKey: "x", HubRepoID: "ghost", Action: BudgetActionKillPane,
+		TargetKey: "p", CreatedAt: t0}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown hub repo = %v, want ErrNotFound", err)
+	}
+	if _, err := s.RecordSupervisorBudget(ctx, BudgetEntry{ScopeKey: "o/r", Action: "bogus", TargetKey: "p", CreatedAt: t0}); err == nil {
+		t.Fatal("invalid action accepted")
+	}
+
+	count := func(scope string, since time.Time) int {
+		t.Helper()
+		n, err := s.CountSupervisorBudgetSince(ctx, scope, BudgetActionKillPane, "pane-1", since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count("o/r", window); n != 1 {
+		t.Fatalf("hub count = %d, want 1", n)
+	}
+	if n := count("client:c1", window); n != 1 {
+		t.Fatalf("standalone count = %d, want 1", n)
+	}
+
+	// Rolling 24h boundary: an entry exactly at the window start counts; one
+	// nanosecond earlier does not.
+	record(BudgetEntry{ScopeKey: "client:c1", Action: BudgetActionKillPane, TargetKey: "pane-1", CreatedAt: window})
+	record(BudgetEntry{ScopeKey: "client:c1", Action: BudgetActionKillPane, TargetKey: "pane-1", CreatedAt: window.Add(-time.Nanosecond)})
+	if n := count("client:c1", window); n != 2 {
+		t.Fatalf("boundary count = %d, want 2 (inclusive start, exclusive before)", n)
+	}
+	if n := s2count(t, s, "client:c1", BudgetActionFixBead, "pane-1", window); n != 0 {
+		t.Fatalf("other action leaked into count: %d", n)
+	}
+
+	// Dedup: hit, miss (other key), and outside the window.
+	dedupAt := t0.Add(-time.Hour)
+	fix := record(BudgetEntry{ScopeKey: "o/r", HubRepoID: "o/r", Action: BudgetActionFixBead, TargetKey: "repo",
+		DedupKey: "k1", LinkedBeadID: "bd-9", CreatedAt: dedupAt})
+	if got, err := s.FindActiveBudgetByDedup(ctx, "o/r", "k1", window); err != nil || got.EntryID != fix.EntryID ||
+		got.LinkedBeadID != "bd-9" || !got.CreatedAt.Equal(dedupAt) || got.HubRepoID != "o/r" {
+		t.Fatalf("dedup hit = %+v, %v", got, err)
+	}
+	if _, err := s.FindActiveBudgetByDedup(ctx, "o/r", "other", window); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dedup miss = %v", err)
+	}
+	if _, err := s.FindActiveBudgetByDedup(ctx, "o/r", "k1", t0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dedup outside window = %v", err)
+	}
+	if _, err := s.FindActiveBudgetByDedup(ctx, "o/r", "", window); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("empty dedup key = %v", err)
+	}
+
+	// Prune drops only entries strictly before the cutoff, across scopes.
+	if err := s.PruneSupervisorBudgetsBefore(ctx, window); err != nil {
+		t.Fatal(err)
+	}
+	if n := count("client:c1", window.Add(-time.Hour)); n != 2 {
+		t.Fatalf("prune removed entries at/after cutoff: count = %d", n)
+	}
+	if n := count("client:c1", window); n != 2 {
+		t.Fatalf("after prune count = %d, want 2", n)
+	}
+	if _, err := s.FindActiveBudgetByDedup(ctx, "o/r", "k1", window.Add(-time.Hour)); err != nil {
+		t.Fatalf("recent dedup entry pruned: %v", err)
+	}
+
+	// Repo delete cascades hub rows only; the standalone client row survives.
+	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count("o/r", window.Add(-time.Hour)); n != 0 {
+		t.Fatalf("hub budget rows survived repo delete: %d", n)
+	}
+	if _, err := s.FindActiveBudgetByDedup(ctx, "o/r", "k1", window.Add(-time.Hour)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dedup row survived repo delete: %v", err)
+	}
+	if n := count("client:c1", window); n != 2 {
+		t.Fatalf("standalone rows affected by repo delete: %d", n)
+	}
+	if n := count("o/keep", window); n != 1 {
+		t.Fatalf("unrelated repo rows affected: %d", n)
+	}
+}
+
+func s2count(t *testing.T, s Store, scope, action, target string, since time.Time) int {
+	t.Helper()
+	n, err := s.CountSupervisorBudgetSince(context.Background(), scope, action, target, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestMigrateV4ToV5 upgrades a store frozen at schema v4 and verifies the
+// budget table accepts both hub-repo and standalone (NULL hub_repo_id) rows.
+func TestMigrateV4ToV5(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.sqlite")
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dialect{}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:4] {
+		if err := applyMigration(ctx, db, d, m, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO hub_repos (hub_repo_id, dolt_host, dolt_port, dolt_database, updated_at)
+VALUES ('o/old', 'h', 1, 'd', ?)`, formatTime(t0)); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	s, err := Open(ctx, Config{DSN: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := s.RecordSupervisorBudget(ctx, BudgetEntry{ScopeKey: "o/old", HubRepoID: "o/old",
+		Action: BudgetActionLeaseAbort, TargetKey: "L1", CreatedAt: t0}); err != nil {
+		t.Fatalf("hub row after upgrade: %v", err)
+	}
+	if _, err := s.RecordSupervisorBudget(ctx, BudgetEntry{ScopeKey: "client:c1",
+		Action: BudgetActionLeaseAbort, TargetKey: "L1", CreatedAt: t0}); err != nil {
+		t.Fatalf("standalone row after upgrade: %v", err)
+	}
+	if n, err := s.CountSupervisorBudgetSince(ctx, "o/old", BudgetActionLeaseAbort, "L1", t0); err != nil || n != 1 {
+		t.Fatalf("count after upgrade = %d, %v", n, err)
 	}
 }

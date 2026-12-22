@@ -29,7 +29,7 @@ type ReconcileReport struct {
 	Target     Target
 	Installed  bool      // false only from Reconcile: no payload entry was present before; nothing written
 	Written    []string  // payload paths written, sorted
-	Retired    []string  // generated Pi personas removed from their old paths, sorted
+	Retired    []string  // generated Pi personas and agy agents removed from their old paths, sorted
 	Removed    []string  // retired managed overlay formulas removed, sorted
 	Refused    []Refusal // sorted by Path
 	Unexpected []string  // paths Verify judged Unexpected, left in place, sorted
@@ -270,6 +270,9 @@ func prepareLegacyLotan(roots *rootFds, entries []archive.Entry, before Report, 
 
 func finishReconcile(t Target, entries []archive.Entry, byPath map[string]archive.Entry, before Report, rep ReconcileReport, fresh bool) (ReconcileReport, error) {
 	if err := retireLegacyPersonas(t, before, byPath, &rep); err != nil {
+		return ReconcileReport{}, err
+	}
+	if err := retireLegacyAgyAgents(t, before, byPath, nil, &rep); err != nil {
 		return ReconcileReport{}, err
 	}
 	if !fresh {

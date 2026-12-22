@@ -44,6 +44,9 @@ const (
 	perPage = 100
 	// listPages is how many pages ListOpenPRs reads: 200 pull requests.
 	listPages = 2
+	// OpenPRListCap is the most open pull requests ListOpenPRSummaries
+	// reads; a list this long may be truncated.
+	OpenPRListCap = listPages * perPage
 	// maxPRHydrateConcurrency bounds the parallel per-PR detail and CI lookups
 	// performed by ListOpenPRs.
 	maxPRHydrateConcurrency = 10

@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -125,6 +127,10 @@ type Options struct {
 	// (hub_reset_counters) that a supervisor may make; an admin may
 	// override it. Zero means DefaultMaxBranchResets.
 	MaxBranchResets int
+	// NeverUnattended returns a repository's never_unattended guardrail
+	// tokens; a bead carrying one needs an approved decision before bead
+	// unblock clears it. nil gates only deploy beads.
+	NeverUnattended func(repo hubstore.Repo) []string
 	// ReleaseAllowNoChecks reports whether repo's trusted release policy
 	// accepts a Release Please PR with no CI checks (allow_no_checks); nil
 	// means false for every repository.
@@ -138,6 +144,14 @@ type Options struct {
 	// AlertWebhooks, when set, enables POST /api/v1/alerts/webhook/{source}
 	// for Grafana Unified Alerting and Alertmanager push webhooks.
 	AlertWebhooks AlertWebhookHandler
+	// Budgets are the rolling 24h caps on governed supervisor actions
+	// (hub_supervisor_budgets); nil means DefaultBudgets.
+	Budgets *Budgets
+	// Guardrails are the server's [guardrails]: never_unattended labels
+	// refuse drain admission and auto-drained bead creation.
+	Guardrails config.Guardrails
+	// GuardrailsForRepo, when set, adds a repository's own guardrails.
+	GuardrailsForRepo func(repo hubstore.Repo) config.Guardrails
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -228,6 +242,12 @@ func (s *Server) SendSupervisorWake(ctx context.Context, wake *hubpb.SupervisorW
 	return s.svc.SendSupervisorWake(ctx, wake)
 }
 
+// SendSupervisorWakeForRepo pushes wake to the connected supervisors whose
+// token allows repoName (Service.SendSupervisorWakeForRepo).
+func (s *Server) SendSupervisorWakeForRepo(ctx context.Context, repoName string, wake *hubpb.SupervisorWake) (int, error) {
+	return s.svc.SendSupervisorWakeForRepo(ctx, repoName, wake)
+}
+
 // Call sends req to clientID and waits for its Reply (Service.Call).
 func (s *Server) Call(ctx context.Context, clientID string, req *hubpb.Request) (*hubpb.Reply, error) {
 	return s.svc.Call(ctx, clientID, req)
@@ -235,6 +255,34 @@ func (s *Server) Call(ctx context.Context, clientID string, req *hubpb.Request) 
 
 // Registry is the server's client registry.
 func (s *Server) Registry() *Registry { return s.reg }
+
+// SupervisorEscalations is one managed supervisor's open escalations, as its
+// last runtime push reported them.
+type SupervisorEscalations struct {
+	SupervisorID string
+	Escalations  []*hubpb.SupervisorEscalation
+}
+
+// OpenEscalations lists the open escalations of every registered supervisor
+// that has pushed a runtime state, in Registry.Supervisors order; a
+// supervisor with none is left out.
+func (s *Server) OpenEscalations() []SupervisorEscalations {
+	var out []SupervisorEscalations
+	for _, sv := range s.reg.Supervisors().GetSupervisors() {
+		st, err := s.reg.SupervisorRuntime(sv.GetSupervisorId())
+		if err != nil || len(st.GetEscalations()) == 0 {
+			continue
+		}
+		out = append(out, SupervisorEscalations{SupervisorID: sv.GetSupervisorId(), Escalations: st.GetEscalations()})
+	}
+	return out
+}
+
+// SupervisorCall sends cmd to a managed supervisor and waits for its reply
+// (Service.SupervisorCall).
+func (s *Server) SupervisorCall(ctx context.Context, supervisorID string, cmd *hubpb.SupervisorCommand) (*hubpb.SupervisorReply, error) {
+	return s.svc.SupervisorCall(ctx, supervisorID, cmd)
+}
 
 // Handler dispatches gRPC (HTTP/2 with an application/grpc content type) to
 // the gRPC server (whose interceptors authenticate every call) and everything
@@ -319,6 +367,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/messages", s.handleSupervisorMessage)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/approvals/{approvalId}", s.handleSupervisorApproval)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/resolve", s.handleSupervisorEscalationResolve)
+	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/park", s.handleSupervisorEscalationPark)
+	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/escalations/{escalationId}/unpark", s.handleSupervisorEscalationUnpark)
 	m.HandleFunc("POST /api/v1/supervisors/{supervisorId}/control", s.handleSupervisorControl)
 	m.HandleFunc("GET /api/v1/tokens", s.handleTokenList)
 	m.HandleFunc("POST /api/v1/tokens", s.handleTokenMint)
@@ -330,9 +380,12 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/drains/{beadId}/allow", s.handleHubDrainAllow)
 	m.HandleFunc("GET /api/v1/leases", s.handleLeaseList)
 	m.HandleFunc("POST /api/v1/leases/{leaseId}/abort", s.handleLeaseAbort)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/beads", s.handleBeadList)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/beads", s.handleBeadCreate)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/beads/{beadId}", s.handleBeadShow)
 	m.HandleFunc("PATCH /api/v1/repos/{repoId}/beads/{beadId}", s.handleBeadUpdate)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/beads/{beadId}/close", s.handleBeadClose)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/beads/{beadId}/unblock", s.handleBeadUnblock)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/prs", s.handlePRList)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/merge", s.handlePRMerge)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/prs/{number}/closeout", s.handlePRCloseout)
@@ -360,6 +413,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/clients/{clientId}/kill-pane", s.handleKillPane)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/reset-branch", s.handleResetBranch)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/pane-digests", s.handlePaneDigests)
+	m.HandleFunc("GET /api/v1/clients/{clientId}/runs/{runId}/pane-tail", s.handlePaneTail)
+	m.HandleFunc("GET /api/v1/clients/{clientId}/runs/{runId}/events", s.handleRunEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/terminals", s.handleTerminalList)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals", s.handleTerminalStart)
 	m.HandleFunc("POST /api/v1/clients/{clientId}/terminals/kill", s.handleTerminalKill)
@@ -517,6 +572,32 @@ func decodeBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
 		}
 		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
 		return false
+	}
+	if err := protojson.Unmarshal(b, m); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// decodeOptionalBody is decodeBody, except an empty or whitespace-only body
+// leaves m untouched and succeeds.
+func decodeOptionalBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
+	if r.Body == nil {
+		return true
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too-large", "request body over 1 MiB")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		return false
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return true
 	}
 	if err := protojson.Unmarshal(b, m); err != nil {
 		writeError(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())

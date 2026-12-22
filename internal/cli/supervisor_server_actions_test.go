@@ -76,6 +76,13 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 			reply: `{"id":"b-7","status":"closed"}`, wantText: "closed b-7",
 		},
 		{
+			name: "bead unblock", wantMethod: "POST", wantURI: "/api/v1/repos/r1/beads/b-7/unblock",
+			args:     []string{"bead", "unblock", "--hub-repo", "r1", "--reason", "#3553 merged", "--approval", "ap-1", "b-7"},
+			wantBody: `{"reason":"#3553 merged","approvalId":"ap-1"}`,
+			reply:    `{"id":"b-7","status":"open","removedLabels":["needs-human"],"abortedLease":"l-1"}`,
+			wantText: "unblocked b-7 (open); removed needs-human; aborted lease l-1",
+		},
+		{
 			name: "pr list", wantMethod: "GET", wantURI: "/api/v1/repos/r1/prs",
 			args:  []string{"pr", "list", "--hub-repo", "r1"},
 			reply: `{"hubRepoId":"r1","mode":"patch-only","releaseHold":false,"prs":[{"number":12,"title":"feat x","headSha":"abc","classification":"capability","mergeAllowed":false,"blockedReason":"patch-only"}]}`, wantText: "#12 feat x [capability] abc held: patch-only",
@@ -144,6 +151,88 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 			reply:    `{"reset":true,"headSha":"abc","branch":"sched/x","baseRef":"origin/dev","resets":2,"maxResets":3}`, wantText: "reset sched/x to origin/dev at abc (reset 2 of 3)",
 		},
 		{
+			name: "bead create fix bead", wantMethod: "POST", wantURI: "/api/v1/repos/r1/beads",
+			args:     []string{"bead", "create", "--hub-repo", "r1", "--title", "Fix it", "--type", "bug", "--dedup-key", "fix-for:b-1:x", "--fixes-bead", "b-1", "--override", "--drain"},
+			wantBody: `{"title":"Fix it","issueType":"bug","drain":true,"dedupKey":"fix-for:b-1:x","fixesBead":"b-1","override":true}`,
+			reply:    `{"bead":{"id":"b-8","title":"Fix it","status":"open"}}`, wantText: "created b-8: Fix it",
+		},
+		{
+			name: "bead list", wantMethod: "GET", wantURI: "/api/v1/repos/r1/beads?label=bug&limit=5&parent=e-1&q=wedge&status=all&type=task",
+			args:  []string{"bead", "list", "--hub-repo", "r1", "--status", "all", "--label", "bug", "--type", "task", "--parent", "e-1", "--query", "wedge", "--limit", "5"},
+			reply: `{"hubRepoId":"r1","beads":[{"id":"b-1","title":"wedged \u001b[31mred","status":"open","issueType":"bug","priority":1,"labels":["bug","dedup:k"]}]}`, wantText: "b-1 [open] P1 bug wedged [31mred {bug,dedup:k}",
+		},
+		{
+			name: "bead show", wantMethod: "GET", wantURI: "/api/v1/repos/r1/beads/b-1",
+			args:     []string{"bead", "show", "--hub-repo", "r1", "b-1"},
+			reply:    `{"id":"b-1","title":"t","status":"open","issueType":"bug","labels":["bug"],"description":"why","notes":"n","dependencies":[{"id":"b-0","type":"blocks","status":"open"}],"metadata":null,"comments":[{"id":"c1","author":"bob","text":"looked","createdAt":"2026-01-01T00:00:00Z"}]}`,
+			wantText: "dep: b-0 (blocks, open)",
+		},
+		{
+			name: "fleet", wantMethod: "GET", wantURI: "/api/v1/clients",
+			args:  []string{"fleet"},
+			reply: `{"clients":[{"clientId":"c-1","repoName":"o/r","host":"box","status":"CLIENT_STATUS_LIVE","mode":"worker","freeSlots":2,"activeLeases":1}]}`, wantText: "c-1 o/r host=box LIVE mode=worker free-slots=2 leases=1",
+		},
+		{
+			name: "fleet client", wantMethod: "GET", wantURI: "/api/v1/clients/c-1/state",
+			args:  []string{"fleet", "--client", "c-1"},
+			reply: `{"board":{"mode":"drain","fleet":{"inProgress":[{"run":"run-1","bead":"b-1","stage":"impl","lifecycle":"running","pane":"p1","title":"t"}],"questions":[{"run":"run-1","questionId":"q1","question":"which?","askedBy":"w"}]}}}`, wantText: "in-progress run-1 bead=b-1 impl/running pane=p1 t\nquestion q1 run=run-1 asked-by=w: which?",
+		},
+		{
+			name: "repos", wantMethod: "GET", wantURI: "/api/v1/repos",
+			args:  []string{"repos"},
+			reply: `{"repos":[{"hubRepoId":"h1","repoName":"o/r","defaultBranch":"main","tracker":{"ok":false,"error":"dolt down"}}]}`, wantText: "h1 o/r branch=main tracker down: dolt down",
+		},
+		{
+			name: "drains", wantMethod: "GET", wantURI: "/api/v1/repos/r1/drains",
+			args:  []string{"drains", "--hub-repo", "r1"},
+			reply: `{"hubRepoId":"r1","drains":[{"beadId":"e-1","kind":"epic","rank":1,"note":"go","progress":{"title":"Epic","status":"open","total":4,"closed":1}}]}`, wantText: "#1 e-1 [epic] Epic 1/4 closed (open) note: go",
+		},
+		{
+			name: "leases", wantMethod: "GET", wantURI: "/api/v1/leases?hub_repo_id=r1&state=active&state=expired",
+			args:  []string{"leases", "--hub-repo", "r1", "--state", "active", "--state", "expired"},
+			reply: `{"leases":[{"leaseId":"l-1","hubRepoId":"r1","beadId":"b-1","workerClientId":"c-1","state":"active","expiresAt":"2026-01-01T00:00:00Z"}]}`, wantText: "l-1 repo=r1 bead=b-1 worker=c-1 active",
+		},
+		{
+			name: "run pane", wantMethod: "GET", wantURI: "/api/v1/clients/c-1/runs/run-1/pane-tail?lines=80",
+			args:  []string{"run", "pane", "--client", "c-1", "--lines", "80", "run-1"},
+			reply: `{"runId":"run-1","paneId":"p1","text":"building\u001b[2J done","truncated":true}`, wantText: "building[2J done\n[truncated]",
+		},
+		{
+			name: "run logs", wantMethod: "GET", wantURI: "/api/v1/clients/c-1/runs/run-1/events?limit=20",
+			args:  []string{"run", "logs", "--client", "c-1", "--limit", "20", "run-1"},
+			reply: `{"runId":"run-1","events":[{"seq":3,"ts":"2026-01-01T00:00:00Z","actor":"loop","event":"stage","dataJson":"{\"a\":1}"}]}`, wantText: `3 2026-01-01T00:00:00Z loop stage {"a":1}`,
+		},
+		{
+			name: "drain add hub repo", wantMethod: "POST", wantURI: "/api/v1/repos/r1/drains",
+			args:     []string{"drain", "add", "--hub-repo", "r1", "--note", "n", "--max-priority", "1", "--if-absent", "b-9"},
+			wantBody: `{"beadId":"b-9","note":"n","maxPriority":1,"ifAbsent":true}`,
+			reply:    `{"hubRepoId":"r1","beadId":"b-9"}`, wantText: "drain of b-9 accepted",
+		},
+		{
+			name: "drain add client", wantMethod: "POST", wantURI: "/api/v1/clients/c-1/drain-add",
+			args:     []string{"drain", "add", "--client", "c-1", "--reason", "fix", "b-9"},
+			wantBody: `{"beadId":"b-9","reason":"fix"}`,
+			reply:    `{"admitted":true}`, wantText: "admitted b-9 as a drain",
+		},
+		{
+			name: "clear-exhausted", wantMethod: "POST", wantURI: "/api/v1/clients/c-1/clear-exhausted",
+			args:     []string{"clear-exhausted", "--client", "c-1", "--reason", "transient", "--override", "run-1"},
+			wantBody: `{"runId":"run-1","reason":"transient","override":true}`,
+			reply:    `{"cleared":true}`, wantText: "cleared exhausted state of run-1",
+		},
+		{
+			name: "kill-pane", wantMethod: "POST", wantURI: "/api/v1/clients/c-1/kill-pane",
+			args:     []string{"kill-pane", "--client", "c-1", "--pane", "p1", "--reason", "hung", "run-1"},
+			wantBody: `{"runId":"run-1","paneId":"p1","reason":"hung"}`,
+			reply:    `{"killed":true}`, wantText: "killed the pane of run-1",
+		},
+		{
+			name: "lease abort", wantMethod: "POST", wantURI: "/api/v1/leases/l-1/abort",
+			args:     []string{"lease", "abort", "--reason", "wedged", "--override", "l-1"},
+			wantBody: `{"reason":"wedged","override":true}`,
+			reply:    `{"leaseId":"l-1","state":"aborted"}`, wantText: "aborted lease l-1 (aborted)",
+		},
+		{
 			name: "audit", wantMethod: "GET", wantURI: "/api/v1/audit?action=deploy&hub_repo_id=r1&limit=5&since=2026-01-02T03%3A04%3A05Z",
 			args:  []string{"audit", "--hub-repo", "r1", "--action", "deploy", "--since", "2026-01-02T03:04:05Z", "--limit", "5"},
 			reply: `{"entries":[{"at":"2026-01-02T03:04:06Z","actorName":"sup","action":"deploy","target":"b-7","outcome":"denied","reason":"hold"}]}`, wantText: "2026-01-02T03:04:06Z sup deploy b-7 denied: hold",
@@ -158,6 +247,9 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 			}
 			if !strings.Contains(out, tc.wantText) {
 				t.Errorf("text output %q lacks %q", out, tc.wantText)
+			}
+			if strings.Contains(out, "\x1b") {
+				t.Errorf("text output %q carries a terminal escape", out)
 			}
 			method, uri, auth, body, _ := hub.got()
 			if method != tc.wantMethod || uri != tc.wantURI {
@@ -238,10 +330,12 @@ func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *te
 	for _, args := range [][]string{
 		{"bead"},
 		{"bead", "frobnicate"},
-		{"bead", "create", "--title", "t"},            // no --hub-repo
-		{"bead", "create", "--hub-repo", "r1"},        // no title
-		{"bead", "update", "--hub-repo", "r1", "b-1"}, // nothing to update
-		{"bead", "close", "--hub-repo", "r1", "b-1"},  // no reason
+		{"bead", "create", "--title", "t"},                                       // no --hub-repo
+		{"bead", "create", "--hub-repo", "r1"},                                   // no title
+		{"bead", "update", "--hub-repo", "r1", "b-1"},                            // nothing to update
+		{"bead", "close", "--hub-repo", "r1", "b-1"},                             // no reason
+		{"bead", "unblock", "--hub-repo", "r1", "b-1"},                           // no reason
+		{"bead", "unblock", "--hub-repo", "r1", "--reason", "go"},                // no bead
 		{"pr", "merge", "--hub-repo", "r1", "--head-sha", "abc", "not-a-number"}, // bad PR number
 		{"pr", "merge", "--hub-repo", "r1", "12"},                                // no head sha
 		{"pr", "list", "--hub-repo", "r1", "--held", "--deps"},                   // mutually exclusive filters
@@ -250,6 +344,26 @@ func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *te
 		{"deploy", "run", "--hub-repo", "r1"},                                    // no adapter
 		{"audit", "extra"},                                                       // stray positional
 		{"audit", "--bogus"},                                                     // unknown flag
+		{"bead", "list"},                                                         // no --hub-repo
+		{"bead", "list", "--hub-repo", "r1", "--limit", "501"},                   // limit out of range
+		{"bead", "show", "--hub-repo", "r1"},                                     // no bead
+		{"fleet", "extra"},                                                       // stray positional
+		{"drains"},                                                               // no --hub-repo
+		{"run", "pane", "--client", "c"},                                         // no run id
+		{"run", "pane", "--lines", "5", "run-1"},                                 // no client
+		{"run", "pane", "--client", "c", "--lines", "501", "run-1"},              // lines out of range
+		{"run", "logs", "--client", "c", "--limit", "0", "run-1"},                // limit out of range
+		{"drain"},               // no subcommand
+		{"drain", "add", "b-1"}, // neither --hub-repo nor --client
+		{"drain", "add", "--hub-repo", "r", "--client", "c", "b-1"},       // both
+		{"drain", "add", "--client", "c", "b-1"},                          // client form needs a reason
+		{"drain", "add", "--hub-repo", "r", "--max-priority", "9", "b-1"}, // priority out of range
+		{"clear-exhausted", "--client", "c", "run-1"},                     // no reason
+		{"clear-exhausted", "--reason", "x", "run-1"},                     // no client
+		{"kill-pane", "--client", "c", "--reason", "x"},                   // no run id
+		{"lease", "abort", "l-1"},                                         // no reason
+		{"lease", "abort", "--reason", "x"},                               // no lease id
+		{"lease", "frobnicate"},
 	} {
 		if code, out, _ := runCapture(t, append([]string{"supervisor"}, args...)...); code != exitUsage || out != "" {
 			t.Errorf("%q = exit %d stdout %q, want exit %d", args, code, out, exitUsage)
@@ -273,5 +387,76 @@ func TestSupervisorActionVerbHelpPrintsUsageToStdout(t *testing.T) {
 	}
 	if _, _, _, _, hits := hub.got(); hits != 0 {
 		t.Fatalf("--help reached the hub %d time(s)", hits)
+	}
+}
+
+func TestSupervisorRunVerbsDoNotShadowTheRuntime(t *testing.T) {
+	hub := startActionHub(t, http.StatusOK, `{"text":"x"}`)
+	// `run pane|logs` go to the hub; any other `run` argv is still the runtime's.
+	if code, _, errOut := runCapture(t, "supervisor", "run", "pane", "--client", "c", "run-1"); code != exitOK || errOut != "" {
+		t.Fatalf("run pane = exit %d stderr %q", code, errOut)
+	}
+	if _, uri, _, _, hits := hub.got(); hits != 1 || uri != "/api/v1/clients/c/runs/run-1/pane-tail" {
+		t.Fatalf("run pane reached the hub as %q (%d hit(s))", uri, hits)
+	}
+	for _, args := range [][]string{{"run", "--bogus"}, {"run", "stray"}, {"run", "--id"}} {
+		if code, _, errOut := runCapture(t, append([]string{"supervisor"}, args...)...); code != exitUsage || !strings.Contains(errOut, "usage:") {
+			t.Errorf("%q = exit %d stderr %q, want the runtime's usage refusal", args, code, errOut)
+		}
+	}
+	if _, _, _, _, hits := hub.got(); hits != 1 {
+		t.Fatalf("hub hits = %d, want 1 (only `run pane`)", hits)
+	}
+}
+
+func TestSupervisorGovernedVerbsHintOnTheRefusalsASupervisorCanActOn(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		reply    string
+		args     []string
+		wantHint []string
+	}{
+		{
+			name: "budget exceeded", status: http.StatusConflict,
+			reply:    `{"error":"budget-exceeded","message":"spent","action":"clear_exhausted","target":"run-1","used":1,"limit":1,"windowHours":24}`,
+			args:     []string{"clear-exhausted", "--client", "c", "--reason", "x", "run-1"},
+			wantHint: []string{"budget-exceeded", "hint:", "clear_exhausted budget for run-1 is spent (1 of 1 in 24h)", "escalate to a human"},
+		},
+		{
+			name: "guardrail blocked", status: http.StatusConflict,
+			reply:    `{"error":"guardrail-blocked","message":"b-1 is labelled needs-human"}`,
+			args:     []string{"drain", "add", "--hub-repo", "r1", "b-1"},
+			wantHint: []string{"guardrail-blocked", "hint:", "escalate to a human instead"},
+		},
+		{
+			name: "duplicate fix bead", status: http.StatusConflict,
+			reply:    `{"error":"duplicate-fix-bead","message":"dup","existingBeadId":"b-77"}`,
+			args:     []string{"bead", "create", "--hub-repo", "r1", "--title", "t", "--dedup-key", "k"},
+			wantHint: []string{"duplicate-fix-bead", "hint: bead b-77 is already open", "bead update --dep"},
+		},
+		{
+			name: "unsupported worker", status: http.StatusNotImplemented,
+			reply:    `{"error":"unsupported","message":"worker too old"}`,
+			args:     []string{"run", "pane", "--client", "c", "run-1"},
+			wantHint: []string{"HTTP 501", "hint:", "does not support this relay"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			startActionHub(t, tc.status, tc.reply)
+			code, out, errOut := runCapture(t, append([]string{"supervisor"}, tc.args...)...)
+			if code != exitHubRefused || out != "" {
+				t.Fatalf("exit %d stdout %q, want exit %d and no stdout", code, out, exitHubRefused)
+			}
+			for _, w := range tc.wantHint {
+				if !strings.Contains(errOut, w) {
+					t.Errorf("stderr %q lacks %q", errOut, w)
+				}
+			}
+			// --json keeps the hub's error document on stdout for the caller to parse.
+			if code, out, _ := runCapture(t, append([]string{"--json", "supervisor"}, tc.args...)...); code != exitHubRefused || !jsonEqual(t, out, tc.reply) {
+				t.Errorf("--json = exit %d stdout %q, want exit %d and the hub's document", code, out, exitHubRefused)
+			}
+		})
 	}
 }

@@ -46,6 +46,12 @@ const (
 	WakeApproval WakeSeverity = "approval"
 )
 
+// WakeApprovalDecided is the kind of the wake the Hub sends when an operator
+// decides one of its approval cards. It is informational: it never opens an
+// escalation, and it closes the open escalations that concern the same card,
+// target or bead, since the operator has just acted on them.
+const WakeApprovalDecided = "approval-decided"
+
 // WakeException is the only thing a flow hands the LLM: the one case the
 // deterministic path cannot decide. A flow's happy path emits none.
 type WakeException struct {

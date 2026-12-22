@@ -47,6 +47,7 @@ func (s *Scheduler) parkRuns(
 ) ([]HumanGatedPark, error) {
 	pt := s.newParkTick(board, report)
 	pane := paneCtx{snapshot: snapshot, tabs: tabs, homePaneID: homePaneID}
+	var hubParked []string
 	for _, run := range board.Active() {
 		if skipPark(run) {
 			continue
@@ -55,6 +56,9 @@ func (s *Scheduler) parkRuns(
 		switch {
 		case run.BlockedOrExhausted():
 			err = s.parkOne(run, pt, pane, report)
+			if err == nil && s.hubWorker != nil {
+				hubParked = append(hubParked, run.RunID)
+			}
 		case run.ParkFlagged && hasLivePaneID(run):
 			err = s.unflagParked(run, report)
 		}
@@ -63,7 +67,15 @@ func (s *Scheduler) parkRuns(
 		}
 	}
 	report.HumanGateNotice = humanGateNotice(pt.fresh)
-	return pt.fresh, s.commentGatedBlockers(pt, report)
+	if err := s.commentGatedBlockers(pt, report); err != nil {
+		return nil, err
+	}
+	for _, runID := range hubParked {
+		if err := s.releaseParkedHubRun(runID, report); err != nil {
+			return nil, err
+		}
+	}
+	return pt.fresh, nil
 }
 
 // skipPark leaves closed goals to reap and leaves a merged worker alone unless
@@ -103,13 +115,15 @@ func (s *Scheduler) parkOne(
 		}
 	}
 	pt.queueFlaggedWait(run)
-	if !hasLivePaneID(run) {
-		return nil
+	if hasLivePaneID(run) {
+		// No snapshot.Pane presence check: closeRunPane/ReleasePane already treat a pane the snapshot
+		// no longer shows as nothing to do (no pane action, no signal), so a second guard here would
+		// be redundant.
+		s.closeRunPane(run, pane.snapshot, pane.tabs, pane.homePaneID, report)
 	}
-	// No snapshot.Pane presence check: closeRunPane/ReleasePane already treat a pane the snapshot
-	// no longer shows as nothing to do (no pane action, no signal), so a second guard here would
-	// be redundant.
-	s.closeRunPane(run, pane.snapshot, pane.tabs, pane.homePaneID, report)
+	if s.hubWorker != nil {
+		s.hubWorker.end(run.BeadID, LeaseOutcomeParked, parkReason(run))
+	}
 	return nil
 }
 

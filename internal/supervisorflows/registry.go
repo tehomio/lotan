@@ -63,6 +63,15 @@ type FlowReport struct {
 	// Emitted holds every dedup key the run produced, including the repeats
 	// that Wakes suppresses.
 	Emitted map[string]bool
+	// Unobserved holds what the run could not observe (Env.Unobserved): a
+	// repository, or "" for the whole flow. Nil when it saw everything.
+	Unobserved map[string]bool
+}
+
+// Observed reports whether the run observed repo, so a level escalation of
+// it that the run no longer emitted may be closed.
+func (r FlowReport) Observed(repo string) bool {
+	return !r.Unobserved[""] && !r.Unobserved[repo]
 }
 
 // Counters is the supervisor's persisted reset-counter map (runtime-state.json
@@ -94,6 +103,18 @@ type Env struct {
 	Relay    ActionRelay
 	Counters Counters
 	Logf     func(format string, args ...any)
+	// Unobserved, set by RunReport, is told what a run that still succeeds
+	// could not observe: a repository it could not read, or "" for the whole
+	// flow (a rate-limit backoff). Level pruning never closes an escalation
+	// on what the run did not see.
+	Unobserved func(repo string)
+}
+
+// unobserved reports a gap in this run's observation; see Env.Unobserved.
+func (e Env) unobserved(repo string) {
+	if e.Unobserved != nil {
+		e.Unobserved(repo)
+	}
 }
 
 // Registry holds the flows and suppresses repeat wakes. It is safe for
@@ -184,10 +205,29 @@ func (r *Registry) RunReport(ctx context.Context, name string, env Env) (rep Flo
 			rep, err = FlowReport{}, fmt.Errorf("supervisorflows: flow %s panicked: %v", name, p)
 		}
 	}()
+	var (
+		gapsMu sync.Mutex
+		gaps   map[string]bool
+	)
+	outer := env.Unobserved
+	env.Unobserved = func(repo string) {
+		gapsMu.Lock()
+		if gaps == nil {
+			gaps = map[string]bool{}
+		}
+		gaps[repo] = true
+		gapsMu.Unlock()
+		if outer != nil {
+			outer(repo)
+		}
+	}
 	excs, err := f.Tick(ctx, env)
 	if err != nil {
 		return FlowReport{}, err
 	}
+	gapsMu.Lock()
+	rep.Unobserved = maps.Clone(gaps)
+	gapsMu.Unlock()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,9 +27,11 @@ import (
 // a drift in doltbeads' SQL fails a scenario instead of passing silently.
 //
 // It models the bd 1.2.x schema only as far as doltbeads reads it: issues
-// with status, priority, type, assignee, notes and labels, parent-child and
-// blocks edges, and comments. Every write and Dolt commit message is kept
-// for the scenario to inspect.
+// with status, priority, type, assignee, description, notes, labels and the
+// ephemeral flag, parent-child and blocks edges, comments, and the
+// issue_prefix config row Create mints ids from. It answers the filtered
+// List query, the ordered comment read and Create's inserts. Every write and
+// Dolt commit message is kept for the scenario to inspect.
 type DoltServer struct {
 	// Addr is 127.0.0.1:<port>; Port is the port alone.
 	Addr string
@@ -41,23 +44,35 @@ type DoltServer struct {
 	byID map[string]*DoltIssue
 	// commits are the CALL DOLT_COMMIT messages, in order.
 	commits []string
-	// comments are "issue: text" for every INSERT INTO comments.
-	comments []string
-	conns    map[net.Conn]struct{}
-	closed   bool
+	// comments are every comment, seeded or written, in insertion order.
+	comments []doltComment
+	// Prefix is the tracker's issue_prefix ("app" unless set before use).
+	Prefix string
+	conns  map[net.Conn]struct{}
+	closed bool
+}
+
+// doltComment is one row of the comments table.
+type doltComment struct {
+	id, issue, author, text string
+	created                 time.Time
 }
 
 // DoltIssue is one bead in the Dolt double.
 type DoltIssue struct {
-	ID, Title, Status, IssueType, Assignee, Notes string
-	Priority                                      int
-	Labels                                        []string
+	ID, Title, Status, IssueType, Assignee, Notes, Description string
+	Priority                                                   int
+	Labels                                                     []string
+	// Ephemeral marks a wisp, which List never returns.
+	Ephemeral bool
 	// Parent is the parent-child target; Blockers are "blocks" targets.
 	Parent   string
 	Blockers []string
 
 	created time.Time
 	closed  time.Time
+	// inserted marks an issue written by INSERT INTO issues (Create).
+	inserted bool
 }
 
 // StartDolt serves a Dolt double on a loopback port until the test ends.
@@ -68,7 +83,7 @@ func StartDolt(t testing.TB, issues ...DoltIssue) *DoltServer {
 		t.Fatal(err)
 	}
 	d := &DoltServer{l: l, Addr: l.Addr().String(), Port: l.Addr().(*net.TCPAddr).Port,
-		byID: map[string]*DoltIssue{}, conns: map[net.Conn]struct{}{}}
+		byID: map[string]*DoltIssue{}, conns: map[net.Conn]struct{}{}, Prefix: "app"}
 	for _, is := range issues {
 		d.Put(is)
 	}
@@ -121,11 +136,36 @@ func (d *DoltServer) Commits() []string {
 	return slices.Clone(d.commits)
 }
 
-// Comments returns the "issue: text" of every bead comment written so far.
+// Comments returns the "issue: text" of every bead comment so far.
 func (d *DoltServer) Comments() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return slices.Clone(d.comments)
+	out := make([]string, 0, len(d.comments))
+	for _, c := range d.comments {
+		out = append(out, c.issue+": "+c.text)
+	}
+	return out
+}
+
+// AddComment seeds a comment by author on issue, created at the given
+// offset from the double's epoch so a scenario controls the read order.
+func (d *DoltServer) AddComment(issue, id, author, text string, at time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.comments = append(d.comments, doltComment{id: id, issue: issue, author: author, text: text,
+		created: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(at)})
+}
+
+// Created returns the ids of the issues Create inserted, in order.
+func (d *DoltServer) Created() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []string
+	for _, is := range d.sortedLocked(func(is *DoltIssue) bool { return is.inserted }) {
+		out = append(out, is.ID)
+	}
+	slices.SortFunc(out, func(a, b string) int { return d.byID[a].created.Compare(d.byID[b].created) })
+	return out
 }
 
 // Close stops the server and drops every connection.
@@ -452,7 +492,7 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 	case strings.HasPrefix(q, "WITH RECURSIVE") && strings.Contains(q, "SELECT i.id FROM issues i"):
 		return m.rows(strCols("id"), idRows(d.readyLocked()))
 	case strings.HasPrefix(q, "SELECT id FROM issues WHERE status <> 'closed'"):
-		return m.rows(strCols("id"), idRows(d.sortedLocked(func(is *DoltIssue) bool { return is.Status != "closed" })))
+		return m.rows(strCols("id"), idRows(d.sortedLocked(func(is *DoltIssue) bool { return is.Status != "closed" && !is.Ephemeral })))
 	case strings.HasPrefix(q, "SELECT i.id FROM issues i JOIN dependencies d"):
 		parent := lits[1]
 		return m.rows(strCols("id"), idRows(d.sortedLocked(func(is *DoltIssue) bool {
@@ -563,8 +603,24 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 		}
 		return m.ok(0)
 	case strings.HasPrefix(q, "INSERT INTO comments"):
-		d.comments = append(d.comments, lits[1]+": "+lits[3])
+		created, _ := time.Parse(time.DateTime, lits[4])
+		d.comments = append(d.comments, doltComment{id: lits[0], issue: lits[1], author: lits[2], text: lits[3], created: created})
 		return m.ok(1)
+	case strings.HasPrefix(q, "SELECT id, issue_id, author, text, created_at FROM comments WHERE issue_id ="):
+		return d.commentRowsLocked(m, lits[0])
+	case strings.HasPrefix(q, "SELECT id FROM issues WHERE id ="):
+		if d.byID[lits[0]] == nil {
+			return m.rows(strCols("id"), nil)
+		}
+		return m.rows(strCols("id"), [][]*string{{strp(lits[0])}})
+	case strings.HasPrefix(q, "SELECT value FROM config WHERE `key` = 'issue_prefix'"):
+		return m.rows(strCols("value"), [][]*string{{strp(d.Prefix)}})
+	case strings.HasPrefix(q, "SELECT i.id FROM issues i WHERE (i.ephemeral = 0 OR i.ephemeral IS NULL)"):
+		return m.rows(strCols("id"), idRows(d.listLocked(q, lits)))
+	case strings.HasPrefix(q, "INSERT INTO issues"):
+		return d.insertIssueLocked(m, q, lits)
+	case strings.HasPrefix(q, "INSERT INTO dependencies"):
+		return d.insertDependencyLocked(m, lits)
 	case strings.HasPrefix(q, "UPDATE issues SET metadata ="):
 		if d.byID[lits[len(lits)-1]] == nil {
 			return m.ok(0)
@@ -618,7 +674,7 @@ func (d *DoltServer) readyLocked() []*DoltIssue {
 		return false
 	}
 	return d.sortedLocked(func(is *DoltIssue) bool {
-		return is.Status == "open" && is.IssueType != "molecule" && !blocked(is, 0)
+		return is.Status == "open" && is.IssueType != "molecule" && !is.Ephemeral && !blocked(is, 0)
 	})
 }
 
@@ -638,8 +694,154 @@ func (d *DoltServer) issueRowsLocked(m *myConn, ids []string) error {
 		if !is.closed.IsZero() {
 			closed = strp(is.closed.Format(time.DateTime))
 		}
-		rows = append(rows, []*string{strp(is.ID), strp(is.Title), strp(""), nil, strp(is.Notes), strp(is.Status),
+		rows = append(rows, []*string{strp(is.ID), strp(is.Title), strp(is.Description), nil, strp(is.Notes), strp(is.Status),
 			strp(is.IssueType), strp(strconv.Itoa(is.Priority)), strp(is.created.Format(time.DateTime)), closed, nil})
 	}
 	return m.rows(cols, rows)
+}
+
+// commentRowsLocked answers Comments' read: issue's comments in
+// (created_at, id) order.
+func (d *DoltServer) commentRowsLocked(m *myConn, issue string) error {
+	var cs []doltComment
+	for _, c := range d.comments {
+		if c.issue == issue {
+			cs = append(cs, c)
+		}
+	}
+	slices.SortStableFunc(cs, func(a, b doltComment) int {
+		if c := a.created.Compare(b.created); c != 0 {
+			return c
+		}
+		return strings.Compare(a.id, b.id)
+	})
+	cols := strCols("id", "issue_id", "author", "text", "created_at")
+	cols[4].typ = myTypeDatetime
+	rows := make([][]*string, 0, len(cs))
+	for _, c := range cs {
+		rows = append(rows, []*string{strp(c.id), strp(c.issue), strp(c.author), strp(c.text), strp(c.created.Format(time.DateTime))})
+	}
+	return m.rows(cols, rows)
+}
+
+var (
+	listLimitRE    = regexp.MustCompile(`LIMIT (\d+)$`)
+	listStatusInRE = regexp.MustCompile(`i\.status IN \(([^)]*)\)`)
+	insertPrioRE   = regexp.MustCompile(`'open', (\d+), '`)
+)
+
+// listLocked answers List's id query. Its optional clauses come in a fixed
+// order (status, label, type, parent, query), so their bound literals are
+// consumed in that order; the literals the SQL text itself holds ('closed',
+// 'parent-child') are skipped where they occur.
+func (d *DoltServer) listLocked(q string, lits []string) []*DoltIssue {
+	pos := 0
+	next := func() string {
+		if pos >= len(lits) {
+			return ""
+		}
+		pos++
+		return lits[pos-1]
+	}
+	var statuses []string
+	unfinished := false
+	if m := listStatusInRE.FindStringSubmatch(q); m != nil {
+		for range sqlLiterals(m[1]) {
+			statuses = append(statuses, next())
+		}
+	} else if strings.Contains(q, "i.status <> 'closed'") {
+		unfinished = true
+		next()
+	}
+	var label, issueType, parent, query string
+	if strings.Contains(q, "AND l.label = ") {
+		label = next()
+	}
+	if strings.Contains(q, "i.issue_type = ") {
+		issueType = next()
+	}
+	if strings.Contains(q, "d.type = 'parent-child' AND d.depends_on_issue_id = ") {
+		next()
+		parent = next()
+	}
+	if strings.Contains(q, "LOWER(i.id) LIKE ") {
+		raw := strings.TrimSuffix(strings.TrimPrefix(next(), "%"), "%")
+		next()
+		next()
+		var b strings.Builder
+		for i := 0; i < len(raw); i++ {
+			if raw[i] == '\\' && i+1 < len(raw) {
+				i++
+			}
+			b.WriteByte(raw[i])
+		}
+		query = b.String()
+	}
+	limit := len(d.byID)
+	if m := listLimitRE.FindStringSubmatch(q); m != nil {
+		limit, _ = strconv.Atoi(m[1])
+	}
+	out := d.sortedLocked(func(is *DoltIssue) bool {
+		switch {
+		case is.Ephemeral,
+			unfinished && is.Status == "closed",
+			len(statuses) > 0 && !slices.Contains(statuses, is.Status),
+			label != "" && !slices.Contains(is.Labels, label),
+			issueType != "" && is.IssueType != issueType,
+			parent != "" && is.Parent != parent:
+			return false
+		case query == "":
+			return true
+		}
+		hay := append([]string{is.ID, is.Title}, is.Labels...)
+		return slices.ContainsFunc(hay, func(s string) bool { return strings.Contains(strings.ToLower(s), query) })
+	})
+	return out[:min(limit, len(out))]
+}
+
+// insertIssueLocked answers Create's INSERT INTO issues: the literals are
+// id, title, description, three empty texts, 'open', the issue type and two
+// timestamps; the priority is the bare number after 'open'.
+func (d *DoltServer) insertIssueLocked(m *myConn, q string, lits []string) error {
+	if len(lits) < 8 {
+		return m.fail(1105, "itest dolt double: malformed insert: "+q)
+	}
+	if d.byID[lits[0]] != nil {
+		return m.fail(1062, "Duplicate entry '"+lits[0]+"' for key 'PRIMARY'")
+	}
+	prio := 2
+	if pm := insertPrioRE.FindStringSubmatch(q); pm != nil {
+		prio, _ = strconv.Atoi(pm[1])
+	}
+	d.seq++
+	d.byID[lits[0]] = &DoltIssue{ID: lits[0], Title: lits[1], Description: lits[2], Status: "open", IssueType: lits[7],
+		Priority: prio, created: time.Date(2026, 1, 1, 0, 0, d.seq, 0, time.UTC), inserted: true}
+	return m.ok(1)
+}
+
+// insertDependencyLocked answers the insert-unless-present edge write: the
+// literals open with the row id, issue, type and target.
+func (d *DoltServer) insertDependencyLocked(m *myConn, lits []string) error {
+	if len(lits) < 4 {
+		return m.fail(1105, "itest dolt double: malformed dependency insert")
+	}
+	is := d.byID[lits[1]]
+	if is == nil {
+		return m.ok(0)
+	}
+	switch target := lits[3]; lits[2] {
+	case "parent-child":
+		if is.Parent == target {
+			return m.ok(0)
+		}
+		is.Parent = target
+	case "blocks":
+		if slices.Contains(is.Blockers, target) {
+			return m.ok(0)
+		}
+		is.Blockers = append(is.Blockers, target)
+	default:
+		return m.ok(0)
+	}
+	return m.ok(1)
 }

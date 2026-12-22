@@ -87,6 +87,9 @@ type Wake struct {
 
 	// triageKey is the prompt key of the question a triage wake is about.
 	triageKey string
+	// triageEscalation is the id of the triaging escalation a judgeable
+	// server wake is about.
+	triageEscalation string
 }
 
 // RunnerConfig wires the Runner. Driver, Store and SupervisorID are required;
@@ -131,8 +134,9 @@ type RunnerConfig struct {
 	// FlowTimeout bounds one flow run; default DefaultFlowTimeout.
 	FlowTimeout time.Duration
 
-	// Prompts opens an interactive prompt pane per pending question and
-	// approval card; a nil Prompts.Launcher disables it.
+	// Prompts triages pending questions and opens an interactive prompt pane
+	// per question and approval card; a nil Prompts.Launcher opens no pane
+	// (see PromptConfig.Launcher).
 	Prompts PromptConfig
 
 	// Bootstrap builds the prompt that re-hydrates a new or restarted
@@ -235,6 +239,14 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	if cfg.Prompts.Harness == "" {
 		cfg.Prompts.Harness = cfg.Runtime.Harness
 	}
+	if cfg.Prompts.TriageTimeout == 0 {
+		switch q := cfg.Runtime.QuestionTriageTimeoutSeconds; {
+		case q < 0:
+			cfg.Prompts.TriageTimeout = -1
+		case q > 0:
+			cfg.Prompts.TriageTimeout = time.Duration(q) * time.Second
+		}
+	}
 	return &Runner{
 		cfg:       cfg,
 		clock:     cfg.Clock,
@@ -279,13 +291,26 @@ func DefaultBootstrapPrompt(s RuntimeState) string {
 	for _, a := range s.PendingApprovals {
 		fmt.Fprintf(&b, "Awaiting approval %s: %s\n", a.ID, a.Summary)
 	}
-	if n := len(s.Escalations); n > 0 {
+	var activeIDs, parkedIDs, triagingIDs []string
+	for _, e := range s.Escalations {
 		// Ids only: every other escalation field is untrusted text.
-		ids := make([]string, n)
-		for i, e := range s.Escalations {
-			ids[i] = e.ID
+		switch {
+		case e.IsParked():
+			parkedIDs = append(parkedIDs, e.ID)
+		case e.IsTriaging():
+			triagingIDs = append(triagingIDs, e.ID)
+		case e.NeedsDecision():
+			activeIDs = append(activeIDs, e.ID)
 		}
-		fmt.Fprintf(&b, "Open escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(ids, ", "))
+	}
+	if n := len(triagingIDs); n > 0 {
+		fmt.Fprintf(&b, "Triaging escalations (%d, hidden from the operator until their deadline): %s. Verify each, then resolve or park it, or promote a genuine human gate with `lotan supervisor escalation update --escalate <id>`.\n", n, strings.Join(triagingIDs, ", "))
+	}
+	if n := len(activeIDs); n > 0 {
+		fmt.Fprintf(&b, "Open escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(activeIDs, ", "))
+	}
+	if n := len(parkedIDs); n > 0 {
+		fmt.Fprintf(&b, "Parked escalations (%d): %s. Read them with `lotan supervisor escalation list --json`.\n", n, strings.Join(parkedIDs, ", "))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -326,7 +351,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		{r.cfg.Status != nil, time.Duration(r.cfg.Runtime.StatusIntervalSec) * time.Second, &statusC},
 		{r.cfg.Plugins != nil, PluginPollInterval, &pluginC},
 		{r.cfg.Flows != nil, FlowPollInterval, &flowC},
-		{r.cfg.Prompts.Launcher != nil, PromptReconcileInterval, &promptC},
+		// Always on: it also fails open overdue triaging escalations.
+		{true, PromptReconcileInterval, &promptC},
 	} {
 		if l.on && l.every > 0 {
 			t := r.clock.NewTicker(l.every)
@@ -385,6 +411,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		case <-flowC:
 			r.onFlowPoll()
 		case <-promptC:
+			r.reconcileTriage()
 			r.reconcilePrompts(ctx)
 		case res := <-r.flowResults:
 			r.onFlowResult(res)
@@ -539,6 +566,11 @@ func (r *Runner) startDriver(ctx context.Context) error {
 // (BackoffMin doubling to BackoffMax); a harness that ran for BackoffReset
 // before dying starts over at BackoffMin.
 func (r *Runner) scheduleRestart() {
+	if r.driverUp {
+		r.failOpenAllTriage("supervisor LLM unavailable")
+		r.untagEscalationWakes()
+		r.failQuestionTriage()
+	}
 	r.driverUp = false
 	r.awaitFreshSession = false
 	r.markTurnIdle()
@@ -570,7 +602,7 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 		r.markTurnIdle()
 		r.startIdle()
 		r.maybeRecycle(ctx)
-		if len(r.triageWoken) > 0 && r.cfg.Prompts.Launcher != nil {
+		if len(r.triageWoken) > 0 && r.promptsActive() {
 			r.reconcilePrompts(ctx)
 		}
 	case EventContextStats:
@@ -607,6 +639,11 @@ func (r *Runner) onEvent(ctx context.Context, ev DriverEvent) error {
 		if r.restart == nil {
 			r.cfg.Logf("harness exited: %s", ev.Err)
 			r.scheduleRestart()
+			// Hand the questions the dead session was triaging to the
+			// operator now, before the restart's backoff brings it back up.
+			if len(r.triageWoken) > 0 && r.promptsActive() {
+				r.reconcilePrompts(ctx)
+			}
 		}
 	}
 	return nil
@@ -717,7 +754,7 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 		r.onApproval(ctx, in)
 	case InputWake:
 		if in.Exception != nil {
-			r.onServerWake(*in.Exception)
+			r.onServerWake(ctx, *in.Exception)
 		}
 	case InputControl:
 		switch in.Action {
@@ -745,21 +782,44 @@ func (r *Runner) onInput(ctx context.Context, in Input) {
 // onServerWake queues an exception a server flow raised as a wake, framed
 // exactly as a local flow's: only the flow-chosen kind and severity ride outside
 // the untrusted envelope. A non-actionable one also opens its escalation, so the
-// operator-facing record exists whichever side ran the flow.
-func (r *Runner) onServerWake(e supervisorflows.WakeException) {
+// operator-facing record exists whichever side ran the flow; a judgeable one
+// opens it triaging (triage.go). An approval-decided wake never opens one,
+// whatever its severity: it closes the escalations about the card the operator
+// just decided instead. A pushed worker question runs the question triage at
+// once instead of waiting for the next reconcile tick.
+func (r *Runner) onServerWake(ctx context.Context, e supervisorflows.WakeException) {
+	if e.Flow == QuestionWakeFlow && e.Kind == QuestionWakeKind && r.cfg.Prompts.Questions != nil && r.promptsActive() {
+		r.reconcilePrompts(ctx)
+		return
+	}
 	var id string
 	state := RuntimeState{}
-	if e.Severity != supervisorflows.WakeActionable {
+	switch {
+	case e.Kind == supervisorflows.WakeApprovalDecided:
+		targetRef, _ := e.Facts["targetRef"].(string)
+		bead, _ := e.Facts["bead"].(string)
+		var closed []EscalationRecord
+		r.update(func(s *RuntimeState) { closed = resolveDecidedEscalations(s, e.Target, e.Repo, targetRef, bead) })
+		for _, c := range closed {
+			r.cfg.Logf("approval %s decided: escalation %s closed", e.Target, c.ID)
+		}
+	case e.Severity != supervisorflows.WakeActionable:
 		now := r.clock.Now()
-		state = r.update(func(s *RuntimeState) { id = seedEscalation(s, e, false, now) })
+		deadline := r.triageSeedDeadline(e, now)
+		state = r.update(func(s *RuntimeState) { id = seedEscalation(s, e, false, now, deadline) })
 	}
 	w := Wake{
 		Source:  "flow:" + e.Flow,
 		Summary: fmt.Sprintf("%s exception (%s)", e.Kind, e.Severity),
 		Detail:  e.Prompt(),
 	}
-	if id != "" && slices.ContainsFunc(state.Escalations, func(x EscalationRecord) bool { return x.ID == id }) {
-		w.Summary += " [escalation " + id + "]"
+	if i := slices.IndexFunc(state.Escalations, func(x EscalationRecord) bool { return x.ID == id }); id != "" && i >= 0 {
+		if state.Escalations[i].IsTriaging() {
+			w.Summary += " [triaging escalation " + id + "]"
+			w.triageEscalation = id
+		} else {
+			w.Summary += " [escalation " + id + "]"
+		}
 	}
 	r.pending = append(r.pending, w)
 	r.notify(w)
@@ -806,6 +866,7 @@ func (r *Runner) onApproval(ctx context.Context, in Input) {
 			}
 			s.ResolvedApprovals[in.ApprovalID] = rec
 			pruneResolvedApprovals(s.ResolvedApprovals)
+			resolveDecidedEscalations(s, in.ApprovalID, rec.Repo, "", "")
 		})
 	} else if norm == "" {
 		r.cfg.Logf("approval %s: unrecognized decision %q; not recorded", in.ApprovalID, in.Decision)
@@ -954,13 +1015,28 @@ func (r *Runner) flushWakes(ctx context.Context) {
 			fmt.Fprintf(&b, "\n%s", w.Detail)
 		}
 	}
+	var escalations, questions []string
+	for _, w := range r.pending {
+		if w.triageEscalation != "" {
+			escalations = append(escalations, w.triageEscalation)
+		}
+		if w.triageKey != "" {
+			questions = append(questions, w.triageKey)
+		}
+	}
 	if r.prompt(ctx, b.String()) {
 		r.pending = nil
+		r.markTriageDelivered(escalations, questions)
 		return
 	}
-	// The LLM could not take the wake: its questions fail open to the
-	// operator on the next prompt pass, and only there, so a later flush
-	// never also hands them to the LLM.
+	// The LLM could not take the wake: its triaging escalations fail open to
+	// the operator now, and its questions on the next prompt pass, and only
+	// there, so a later flush never also hands them to the LLM.
+	due := map[string]string{}
+	for _, id := range escalations {
+		due[id] = "triage wake not delivered"
+	}
+	r.failOpenTriage(due)
 	r.pending = slices.DeleteFunc(r.pending, func(w Wake) bool {
 		if w.triageKey == "" {
 			return false
@@ -968,6 +1044,29 @@ func (r *Runner) flushWakes(ctx context.Context) {
 		r.triageFailed[w.triageKey] = true
 		return true
 	})
+	r.untagEscalationWakes()
+}
+
+// untagEscalationWakes rewrites the retained wakes of escalations that failed
+// open: they are plain escalation notices now, no longer triage asks.
+func (r *Runner) untagEscalationWakes() {
+	for i := range r.pending {
+		if id := r.pending[i].triageEscalation; id != "" {
+			r.pending[i].Summary = strings.Replace(r.pending[i].Summary, "[triaging escalation "+id+"]", "[escalation "+id+"]", 1)
+			r.pending[i].triageEscalation = ""
+		}
+	}
+}
+
+// failQuestionTriage fails open every question the session was triaging when
+// the harness went down: the restarted session never re-receives a wake it
+// already got (the bootstrap omits prompt panes), so each one is handed to
+// the operator on the next prompt pass and its undelivered wake is dropped.
+func (r *Runner) failQuestionTriage() {
+	for key := range r.triageWoken {
+		r.triageFailed[key] = true
+	}
+	r.pending = slices.DeleteFunc(r.pending, func(w Wake) bool { return w.triageKey != "" })
 }
 
 // requestRecycle marks a recycle pending for reason (keeping the first
@@ -1021,14 +1120,22 @@ func (r *Runner) forceRecycle(ctx context.Context, reason string) {
 	if len(st.InFlightSubagents) > 0 {
 		r.update(func(s *RuntimeState) { s.InFlightSubagents = nil })
 	}
-	clear(r.triageWoken)
 	clear(r.triageFailed)
+	r.resetTriageWakes()
+	r.recycleSession(ctx, st, true)
+}
+
+// resetTriageWakes forgets which questions a replaced session was woken for,
+// keeping only those whose wake is still queued, so the next prompt pass
+// re-wakes the fresh session for every question still in triage (a question
+// whose wake failed stays in triageFailed and still goes to the operator).
+func (r *Runner) resetTriageWakes() {
+	clear(r.triageWoken)
 	for _, w := range r.pending {
 		if w.triageKey != "" {
 			r.triageWoken[w.triageKey] = true
 		}
 	}
-	r.recycleSession(ctx, st, true)
 }
 
 func (r *Runner) recycleSession(ctx context.Context, st RuntimeState, forced bool) {
@@ -1050,6 +1157,7 @@ func (r *Runner) recycleSession(ctx context.Context, st RuntimeState, forced boo
 		}
 		return
 	}
+	r.resetTriageWakes()
 	r.update(func(s *RuntimeState) {
 		s.SessionGeneration++
 		s.ClearRecycle()

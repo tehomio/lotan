@@ -180,7 +180,12 @@ func TestAliveTreatsAnUnreapedExitedProcessAsDead(t *testing.T) {
 func TestHeadlessLogStaysBounded(t *testing.T) {
 	c := newClient(t)
 	id := spawn(t, c, `yes 0123456789abcdef | head -c 3000000; echo END; sleep 60`)
-	eventually(t, "the burst to finish", screenHas(c, id, "END"))
+	// Read the log directly: DumpScreen trims it, and a trim racing the burst
+	// can drop END.
+	eventually(t, "the burst to finish", func() bool {
+		got, err := readTail(c.logPath(id), DumpTail)
+		return err == nil && strings.HasSuffix(got, "END\n")
+	})
 	if _, err := c.Snapshot(); err != nil {
 		t.Fatal(err)
 	}

@@ -9,22 +9,32 @@
 // stream (/supervisors/:id/chat; follows the end only while the reader is
 // there, else offers "Jump to latest"; replies render as safe Markdown;
 // Cmd/Ctrl+Enter sends); the sticky right rail holds the context meter and
-// controls (Recycle and Self-Release confirm in a dialog), approvals (a solid
-// danger badge on dangerous deploys), worker questions, subagents and skills.
+// controls (Recycle and Self-Release confirm in a dialog), the escalations
+// needing a decision (each can be parked, with an optional reason and resume
+// condition, from a dialog), approvals (a solid danger badge on dangerous
+// deploys), worker questions, a quiet Parked panel (Unpark or Dismiss), a
+// collapsed read-only Triaging panel (escalations the supervisor's LLM is
+// still judging, with their fail-open deadline), subagents and skills. Parked
+// and triaging escalations never count as waiting on anyone.
+import * as Dialog from "@radix-ui/react-dialog";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
   AlarmClock,
   ArrowDown,
   Bot,
   Check,
+  ChevronDown,
   ChevronLeft,
+  CirclePause,
   ClipboardList,
   Gauge,
+  Hourglass,
   Info,
   ListChecks,
   LoaderCircle,
   MessageCircleQuestion,
   MessageSquare,
+  Pause,
   Power,
   Puzzle,
   RefreshCw,
@@ -36,6 +46,7 @@ import {
   Sparkles,
   Trash2,
   TriangleAlert,
+  Undo2,
   Unplug,
   User,
   Workflow,
@@ -61,12 +72,23 @@ import { api, ApiError, errorText, supervisorEventsURL } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { QuestionCard } from "../components/QuestionCard";
-import { activeQuestions, exhaustedRunTarget, isLive, isSupervisorLive, repoLabel, scopedClients, useHub } from "../hub";
+import {
+  activeQuestions,
+  exhaustedRunTarget,
+  isEscalationNeedsDecision,
+  isEscalationParked,
+  isEscalationTriaging,
+  isLive,
+  isSupervisorLive,
+  repoLabel,
+  scopedClients,
+  useHub,
+} from "../hub";
 import { Link, navigate, pathOf } from "../router";
-import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad } from "../ui";
+import { Ago, Button, cx, ErrorText, Kbd, LoadError, modKey, Skeleton, useAction, useLoad, useNow } from "../ui";
 import { hubRepoAnchor } from "./Overview";
 import { ReleaseBumpBadge, ReleasePRRow, SafeLink, useReleasePRs } from "./RepoPage";
-import { isHubDrainActive } from "./SharedDrains";
+import { isHubDrainActive, isWedged } from "./SharedDrains";
 import type {
   AuditEntry,
   DrainCloseout,
@@ -611,12 +633,13 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
   const [sent, setSent] = useState("");
   const send = useAction();
   const dismiss = useAction();
+  const [parking, setParking] = useState(false);
   const summaryId = useId();
   const target = exhaustedRunTarget(hubState, e);
   const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
   const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
   const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
-  const busy = send.busy || dismiss.busy;
+  const busy = send.busy || dismiss.busy || parking;
   const decide = async (ev: FormEvent) => {
     ev.preventDefault();
     setSent("");
@@ -697,6 +720,17 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
             onConfirm={clearExhaustion}
           />
         )}
+        <ParkEscalationDialog
+          escalation={e}
+          onBusyChange={setParking}
+          onPark={(reason, resumeCondition) => api.supervisorParkEscalation(supervisorId, e.id, reason, resumeCondition)}
+          trigger={
+            <Button type="button" variant="secondary" size="sm" disabled={!enabled || busy}>
+              <Pause aria-hidden="true" className="size-3.5" />
+              Park
+            </Button>
+          }
+        />
         <Button
           type="button"
           variant="secondary"
@@ -719,6 +753,333 @@ function EscalationCard({ supervisorId, escalation: e, enabled }: {
     </article>
   );
 }
+/** How long until a future instant, coarsely ("in 3m"); "now" once it has passed. */
+function dueIn(iso: string, now: number): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return iso;
+  const s = Math.round((t - now) / 1000);
+  if (s <= 0) return "now";
+  if (s < 60) return `in ${s}s`;
+  if (s < 3600) return `in ${Math.floor(s / 60)}m`;
+  return `in ${Math.floor(s / 3600)}h`;
+}
+
+/** A live-ticking countdown to a deadline; the absolute time is in the tooltip and datetime. */
+function DueIn({ iso }: { iso: string }) {
+  // Subscribing re-renders on each tick; reading the wall clock keeps a first
+  // render between ticks fresh, as Ago does.
+  useNow();
+  return (
+    <time dateTime={iso} title={iso}>
+      {dueIn(iso, Date.now())}
+    </time>
+  );
+}
+
+/**
+ * Escalations the supervisor's LLM is still judging: diagnostic only, so the
+ * panel starts collapsed, stays neutral and offers no actions. Anything not
+ * resolved by its deadline fails open to Needs decision on its own.
+ */
+function TriagingPanel({ escalations }: { escalations: SupervisorEscalation[] }) {
+  const [open, setOpen] = useState(false);
+  const headingId = useId();
+  const bodyId = useId();
+  return (
+    <section aria-labelledby={headingId} className="min-w-0 rounded-lg border border-line bg-panel">
+      <h2 id={headingId} className="m-0 text-sm font-semibold">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => setOpen((v) => !v)}
+          className={cx(
+            "flex min-h-11 w-full cursor-pointer items-center justify-start gap-2 rounded-lg border-0 bg-transparent px-4 py-2",
+            "text-left font-semibold",
+            "hover:bg-neutral-tint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
+            open && "rounded-b-none",
+          )}
+        >
+          <Hourglass aria-hidden="true" className="size-4 shrink-0 text-muted" />
+          Triaging
+          <span className="rounded-full bg-neutral-tint px-2 text-xs font-semibold text-fg tabular-nums">
+            {escalations.length}
+          </span>
+          <ChevronDown
+            aria-hidden="true"
+            className={cx(
+              "ml-auto size-4 shrink-0 text-muted transition-transform motion-reduce:transition-none",
+              open && "rotate-180",
+            )}
+          />
+        </button>
+      </h2>
+      <div id={bodyId} hidden={!open} className="border-t border-line p-4">
+        <p className={cx(MUTED, "mb-3")}>
+          The supervisor is still judging these. Not counted as waiting on you: any it cannot resolve by its deadline
+          moves to Needs decision.
+        </p>
+        <div className="flex flex-col gap-3">
+          {escalations.map((e) => (
+            <TriagingEscalationCard key={e.id} escalation={e} />
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** A triaging escalation: read-only, with when it reached the supervisor, its deadline and extension. */
+function TriagingEscalationCard({ escalation: e }: { escalation: SupervisorEscalation }) {
+  const hubState = useHub();
+  const summaryId = useId();
+  const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
+  const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
+  const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
+  return (
+    <article aria-labelledby={summaryId} className="rounded-lg border border-line bg-inset p-3">
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        <Pill tone="neutral" icon={Hourglass}>
+          triaging
+        </Pill>
+        <Pill tone="neutral">{badge}</Pill>
+        {repo && <span className="font-mono break-all">{repo}</span>}
+        {e.target && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono break-all">{e.target}</span>
+          </>
+        )}
+      </p>
+      <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
+        {e.summary}
+      </p>
+      {e.diagnosis && <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">{e.diagnosis}</p>}
+      <dl className="m-0 mt-2 [display:grid] grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[0.8125rem]">
+        <dt className="text-muted">Delivered</dt>
+        <dd className="m-0 text-fg">
+          {e.triageDeliveredAt ? <Ago iso={e.triageDeliveredAt} /> : <span className="text-muted">Queued</span>}
+        </dd>
+        {e.triageDeadlineAt && (
+          <>
+            <dt className="text-muted">Deadline</dt>
+            <dd className="m-0 text-fg">
+              <DueIn iso={e.triageDeadlineAt} />
+            </dd>
+          </>
+        )}
+        <dt className="text-muted">Extension</dt>
+        <dd className="m-0 text-fg">{e.triageExtended ? "Extended once" : "Not extended"}</dd>
+      </dl>
+    </article>
+  );
+}
+
+/** The runner scrubs a parked escalation's reason and resume condition to this many bytes. */
+const MAX_PARK_FIELD_BYTES = 512;
+
+const utf8Length = (v: string) => new TextEncoder().encode(v).length;
+
+/**
+ * Parks an escalation from an accessible modal dialog: two optional labeled
+ * fields (reason, resume condition), an explicit Park verb, and busy/error
+ * states. Escape, Cancel and the backdrop close it; focus returns to the trigger.
+ */
+function ParkEscalationDialog({ escalation: e, trigger, onPark, onBusyChange }: {
+  escalation: SupervisorEscalation;
+  trigger: ReactNode;
+  onPark: (reason: string, resumeCondition: string) => Promise<unknown>;
+  onBusyChange?: (busy: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [resume, setResume] = useState("");
+  const { busy, error, run, clearError } = useAction();
+  const reasonId = useId();
+  const resumeId = useId();
+  const reasonHintId = useId();
+  const resumeHintId = useId();
+  const reasonTooLong = utf8Length(reason.trim()) > MAX_PARK_FIELD_BYTES;
+  const resumeTooLong = utf8Length(resume.trim()) > MAX_PARK_FIELD_BYTES;
+
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
+
+  const change = (next: boolean) => {
+    if (busy && !next) return;
+    if (!next) {
+      setReason("");
+      setResume("");
+      clearError();
+    }
+    setOpen(next);
+  };
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault();
+    // The dialog portals out of the DOM but React bubbles through the tree:
+    // never let this submit reach the decision form the trigger sits in.
+    ev.stopPropagation();
+    if (reasonTooLong || resumeTooLong) return;
+    if (await run(() => onPark(reason.trim(), resume.trim()))) change(false);
+  };
+  const hint = (tooLong: boolean, id: string, text: string) => (
+    <p id={id} className={cx("m-0 mt-1 text-xs", tooLong ? "text-danger" : "text-muted")}>
+      {tooLong ? `Too long: at most ${MAX_PARK_FIELD_BYTES} bytes.` : text}
+    </p>
+  );
+  const FIELD =
+    "block w-full rounded-md border border-line-strong bg-inset px-2.5 py-1.5 text-sm text-fg placeholder:text-subtle disabled:opacity-60";
+  return (
+    <Dialog.Root open={open} onOpenChange={change}>
+      <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim" />
+        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-line bg-elevated p-5 text-fg shadow-overlay">
+          <form onSubmit={submit}>
+            <Dialog.Title className="m-0 text-base font-semibold">Park escalation</Dialog.Title>
+            <Dialog.Description asChild>
+              <div className="mt-1 text-sm text-muted">
+                <p className="m-0 font-medium whitespace-pre-wrap text-fg">{e.summary}</p>
+                <p className="m-0 mt-1">
+                  It leaves Needs decision and stops counting as waiting on you. It stays open under Parked until you
+                  unpark or dismiss it.
+                </p>
+              </div>
+            </Dialog.Description>
+            <div className="mt-4">
+              <label htmlFor={reasonId} className="mb-1 block text-[0.8125rem] font-medium">
+                Reason <span className="font-normal text-muted">(optional)</span>
+              </label>
+              <textarea
+                id={reasonId}
+                value={reason}
+                onChange={(ev) => setReason(ev.target.value)}
+                rows={2}
+                disabled={busy}
+                aria-invalid={reasonTooLong || undefined}
+                aria-describedby={reasonHintId}
+                className={cx(FIELD, "resize-y")}
+              />
+              {hint(reasonTooLong, reasonHintId, "Why it can wait.")}
+            </div>
+            <div className="mt-3">
+              <label htmlFor={resumeId} className="mb-1 block text-[0.8125rem] font-medium">
+                Resume condition <span className="font-normal text-muted">(optional)</span>
+              </label>
+              <input
+                id={resumeId}
+                value={resume}
+                onChange={(ev) => setResume(ev.target.value)}
+                disabled={busy}
+                aria-invalid={resumeTooLong || undefined}
+                aria-describedby={resumeHintId}
+                className={cx(FIELD, "h-8 py-0")}
+              />
+              {hint(resumeTooLong, resumeHintId, "When to pick it back up, e.g. after the release ships.")}
+            </div>
+            <div className="mt-3 text-sm">
+              <ErrorText error={error} />
+            </div>
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <Dialog.Close asChild>
+                <Button type="button" variant="secondary" disabled={busy}>
+                  Cancel
+                </Button>
+              </Dialog.Close>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={busy || reasonTooLong || resumeTooLong}
+                aria-busy={busy || undefined}
+              >
+                {busy && <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />}
+                Park
+              </Button>
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+/** A parked escalation: quiet, read-mostly, with Unpark and Dismiss. */
+function ParkedEscalationCard({ supervisorId, escalation: e, enabled }: {
+  supervisorId: string;
+  escalation: SupervisorEscalation;
+  enabled: boolean;
+}) {
+  const hubState = useHub();
+  const unpark = useAction();
+  const dismiss = useAction();
+  const summaryId = useId();
+  const owner = e.clientId ? hubState.clients.find((c) => c.clientId === e.clientId) : undefined;
+  const repo = owner ? repoLabel(owner, hubState.clients) : e.repo;
+  const badge = e.flow ? `${e.flow}/${e.kind}` : e.kind;
+  const busy = unpark.busy || dismiss.busy;
+  return (
+    <article aria-labelledby={summaryId} className="rounded-lg border border-line bg-inset p-3">
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        <Pill tone="neutral" icon={CirclePause}>
+          parked
+        </Pill>
+        <Pill tone="neutral">{badge}</Pill>
+        {repo && <span className="font-mono break-all">{repo}</span>}
+        {e.target && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono break-all">{e.target}</span>
+          </>
+        )}
+      </p>
+      <p id={summaryId} className="m-0 mt-1.5 text-sm font-medium whitespace-pre-wrap text-fg">
+        {e.summary}
+      </p>
+      {e.diagnosis && <p className="m-0 mt-1 text-[0.8125rem] whitespace-pre-wrap text-fg">{e.diagnosis}</p>}
+      <dl className="m-0 mt-2 [display:grid] grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[0.8125rem]">
+        <dt className="text-muted">Reason</dt>
+        <dd className="m-0 whitespace-pre-wrap text-fg">{e.parkedReason || <span className="text-muted">None given</span>}</dd>
+        <dt className="text-muted">Resume when</dt>
+        <dd className="m-0 whitespace-pre-wrap text-fg">{e.resumeCondition || <span className="text-muted">None given</span>}</dd>
+        {e.parkedAt && (
+          <>
+            <dt className="text-muted">Parked</dt>
+            <dd className="m-0 text-fg">
+              <Ago iso={e.parkedAt} />
+            </dd>
+          </>
+        )}
+      </dl>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={!enabled || busy}
+          onClick={() => void unpark.run(() => api.supervisorUnparkEscalation(supervisorId, e.id))}
+        >
+          <Undo2 aria-hidden="true" className="size-3.5" />
+          Unpark
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={!enabled || busy}
+          onClick={() => void dismiss.run(() => api.supervisorResolveEscalation(supervisorId, e.id))}
+        >
+          Dismiss
+        </Button>
+      </div>
+      <div className="text-[0.8125rem]">
+        <ErrorText error={unpark.error} />
+        <ErrorText error={dismiss.error} />
+      </div>
+    </article>
+  );
+}
+
 function Controls({ supervisorId, state, enabled }: {
   supervisorId: string;
   state: SupervisorRuntimeState | null;
@@ -1007,7 +1368,17 @@ interface DrainRowData {
   rank: number;
   progress: { closed: number; total: number } | null;
   closeout: DrainCloseout | null;
+  wedged: boolean;
+  wedgedReason: string;
+  postMergeCount: number;
 }
+
+/** The wedged state and post-merge count of a drain's progress (none when unread). */
+const drainFlags = (d: DrainView | null | undefined) => ({
+  wedged: isWedged(d),
+  wedgedReason: d?.wedgedReason ?? "",
+  postMergeCount: d?.postMerge?.length ?? 0,
+});
 
 interface RepoDrainGroup {
   key: string;
@@ -1139,6 +1510,7 @@ function useSupervisorDrains(
             rank: e.rank,
             progress: e.progress ? { closed: e.progress.closed, total: e.progress.total } : null,
             closeout: e.closeout ?? e.progress?.closeout ?? null,
+            ...drainFlags(e.progress),
           }));
         out.push({
           key: `hub:${repoId}`,
@@ -1163,6 +1535,7 @@ function useSupervisorDrains(
           rank: d.rank,
           progress: { closed: d.closed, total: d.total },
           closeout: d.closeout ?? null,
+          ...drainFlags(d),
         }));
       out.push({
         key: `client:${c.clientId}`,
@@ -1185,6 +1558,7 @@ function useSupervisorDrains(
         rank: d.rank,
         progress: { closed: d.closed, total: d.total },
         closeout: d.closeout ?? null,
+        ...drainFlags(d),
       }));
     if (fallback.length > 0) {
       out.push({
@@ -1226,44 +1600,59 @@ function CompactDrainRow({ d }: { d: DrainRowData }) {
   const p = d.progress ? pct(d.progress.closed, d.progress.total) : 0;
   const closeout = d.closeout?.stage ? closeoutBadge(d.closeout.stage) : null;
   return (
-    <li className="flex flex-col gap-1.5 px-4 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 sm:flex-nowrap">
-        <span className={cx("shrink-0 font-mono text-xs", d.title ? "text-muted" : "font-medium text-fg")}>{d.id}</span>
-        {d.title && (
-          <span title={d.title} className="min-w-0 text-sm font-medium break-words text-fg sm:truncate">
-            {d.title}
-          </span>
-        )}
-        {d.kind && d.kind !== "epic" && <Pill tone="neutral">{d.kind}</Pill>}
-        {closeout && (
-          <Pill tone={closeout.tone} icon={closeout.icon}>
-            {closeout.label}
-          </Pill>
-        )}
-      </div>
-      <div className="flex shrink-0 items-center gap-2.5">
-        {d.progress ? (
-          <>
-            <div
-              role="progressbar"
-              aria-label={`${d.id}${d.title ? ` ${d.title}` : ""} progress`}
-              aria-valuemin={0}
-              aria-valuemax={d.progress.total}
-              aria-valuenow={d.progress.closed}
-              aria-valuetext={`${d.progress.closed} of ${d.progress.total} closed (${p}%)`}
-              className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full border border-line-strong bg-inset sm:w-28 sm:flex-none"
-            >
-              <div className="h-full rounded-full bg-ok" style={{ width: `${p}%` }} />
-            </div>
-            <span className="w-9 shrink-0 text-right text-xs font-semibold text-fg tabular-nums">{p}%</span>
-            <span className="w-11 shrink-0 text-right text-xs text-muted tabular-nums">
-              {d.progress.closed}/{d.progress.total}
+    <li className="flex flex-col gap-1 px-4 py-2">
+      <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 sm:flex-nowrap">
+          <span className={cx("shrink-0 font-mono text-xs", d.title ? "text-muted" : "font-medium text-fg")}>{d.id}</span>
+          {d.title && (
+            <span title={d.title} className="min-w-0 text-sm font-medium break-words text-fg sm:truncate">
+              {d.title}
             </span>
-          </>
-        ) : (
-          <span className="text-xs text-muted">no tracker read</span>
-        )}
+          )}
+          {d.kind && d.kind !== "epic" && <Pill tone="neutral">{d.kind}</Pill>}
+          {d.wedged && (
+            <Pill tone="danger" icon={TriangleAlert} title={d.wedgedReason || undefined}>
+              wedged
+            </Pill>
+          )}
+          {closeout && (
+            <Pill tone={closeout.tone} icon={closeout.icon}>
+              {closeout.label}
+            </Pill>
+          )}
+          {d.postMergeCount > 0 && <Pill tone="accent">{d.postMergeCount} post-merge</Pill>}
+        </div>
+        <div className="flex shrink-0 items-center gap-2.5">
+          {d.progress ? (
+            <>
+              <div
+                role="progressbar"
+                aria-label={`${d.id}${d.title ? ` ${d.title}` : ""} progress`}
+                aria-valuemin={0}
+                aria-valuemax={d.progress.total}
+                aria-valuenow={d.progress.closed}
+                aria-valuetext={`${d.progress.closed} of ${d.progress.total} closed (${p}%)`}
+                className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full border border-line-strong bg-inset sm:w-28 sm:flex-none"
+              >
+                <div className="h-full rounded-full bg-ok" style={{ width: `${p}%` }} />
+              </div>
+              <span className="w-9 shrink-0 text-right text-xs font-semibold text-fg tabular-nums">{p}%</span>
+              <span className="w-11 shrink-0 text-right text-xs text-muted tabular-nums">
+                {d.progress.closed}/{d.progress.total}
+              </span>
+            </>
+          ) : (
+            <span className="text-xs text-muted">no tracker read</span>
+          )}
+        </div>
       </div>
+      {/* The reason is text too, not only the pill's hover title, so touch and keyboard users can read it. */}
+      {d.wedged && d.wedgedReason && (
+        <p className="m-0 text-xs break-words text-danger">
+          <span className="sr-only">{d.id} is wedged: </span>
+          {d.wedgedReason}
+        </p>
+      )}
     </li>
   );
 }
@@ -1548,6 +1937,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   const questions = activeQuestions(hubState, info.managedRepos);
   const approvals = state?.pendingApprovals ?? [];
   const escalations = state?.escalations ?? [];
+  const needsDecision = escalations.filter(isEscalationNeedsDecision);
+  const parked = escalations.filter(isEscalationParked);
+  const triaging = escalations.filter(isEscalationTriaging);
   const unseenChat =
     tab === "chat"
       ? 0
@@ -1578,9 +1970,9 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
                 turn running
               </Pill>
             )}
-            {escalations.length > 0 && (
+            {needsDecision.length > 0 && (
               <Pill tone="warn" icon={TriangleAlert}>
-                {escalations.length} needs decision
+                {needsDecision.length} needs decision
               </Pill>
             )}
           </h1>
@@ -1681,10 +2073,10 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
             <ContextMeter meter={state?.context ?? null} />
             <Controls supervisorId={supervisorId} state={state} enabled={online} />
           </Panel>
-          <Panel title="Needs decision" icon={TriangleAlert} count={escalations.length} hot>
-            {escalations.length > 0 ? (
+          <Panel title="Needs decision" icon={TriangleAlert} count={needsDecision.length} hot>
+            {needsDecision.length > 0 ? (
               <div className="flex flex-col gap-3">
-                {escalations.map((e) => (
+                {needsDecision.map((e) => (
                   <EscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
                 ))}
               </div>
@@ -1718,6 +2110,17 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
               <p className={MUTED}>No worker questions are waiting on you.</p>
             )}
           </Panel>
+          {parked.length > 0 && (
+            <Panel title="Parked" icon={CirclePause} count={parked.length}>
+              <p className={cx(MUTED, "mb-3")}>Deferred on purpose; not counted as waiting on you.</p>
+              <div className="flex flex-col gap-3">
+                {parked.map((e) => (
+                  <ParkedEscalationCard key={e.id} supervisorId={supervisorId} escalation={e} enabled={online} />
+                ))}
+              </div>
+            </Panel>
+          )}
+          {triaging.length > 0 && <TriagingPanel escalations={triaging} />}
           {state ? (
             <>
               <Panel title="In-flight subagents" icon={Workflow} count={state.inFlightSubagents.length}>
@@ -1740,6 +2143,8 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
   const approvals = s.pendingApprovals ?? 0;
   const subagents = s.inFlightSubagents ?? 0;
   const escalations = s.openEscalations ?? 0;
+  const parked = s.parkedEscalations ?? 0;
+  const triaging = s.triagingEscalations ?? 0;
   return (
     <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0" aria-label="Activity">
       <li>
@@ -1758,6 +2163,20 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
             <li>
               <Pill tone={escalations > 0 ? "warn" : "neutral"} icon={TriangleAlert}>
                 {plural(escalations, "escalation")}
+              </Pill>
+            </li>
+          )}
+          {parked > 0 && (
+            <li>
+              <Pill tone="neutral" icon={CirclePause}>
+                {parked} parked
+              </Pill>
+            </li>
+          )}
+          {triaging > 0 && (
+            <li>
+              <Pill tone="neutral" icon={Hourglass}>
+                {triaging} triaging
               </Pill>
             </li>
           )}

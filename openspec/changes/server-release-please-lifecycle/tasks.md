@@ -6,7 +6,7 @@ Parallel waves are strictly file-disjoint. Every package passes `mise run go:tes
 packages:
   # ---- Wave 1: Schema, Policy Helpers, Forge Reads & Multi-Component Closeout (3 parallel, strictly file-disjoint) ----
   - id: hubstore-release-prs-v5
-    title: Add hubstore migration v5 (hub_release_prs) and ReleasePR CRUD/filter methods
+    title: Add hubstore migration v6 (hub_release_prs) and ReleasePR CRUD/filter methods
     owner: mid-engineer
     depends_on: []
     files:
@@ -14,11 +14,11 @@ packages:
       - internal/hubstore/supervisor_state.go
       - internal/hubstore/store_test.go
     spec: |
-      - internal/hubstore/migrations.go: append migration version 5 (shared SQLite + Postgres DDL) creating hub_release_prs (PK (hub_repo_id, pr_number), FK hub_repo_id -> hub_repos ON DELETE CASCADE, CHECK constraints on bump_kind IN ('patch','minor','major') and state IN ('discovered','syncing','nudged','awaiting_ci','awaiting_approval','merging','verifying_release','released','failed','held')) and index idx_hub_release_prs_state (state, updated_at). Never modify v1..v4.
+      - internal/hubstore/migrations.go: append migration version 6 (shared SQLite + Postgres DDL) creating hub_release_prs (PK (hub_repo_id, pr_number), FK hub_repo_id -> hub_repos ON DELETE CASCADE, CHECK constraints on bump_kind IN ('patch','minor','major') and state IN ('discovered','syncing','nudged','awaiting_ci','awaiting_approval','merging','verifying_release','released','failed','held')) and index idx_hub_release_prs_state (state, updated_at). Never modify v1..v4.
       - internal/hubstore/supervisor_state.go:
         - Add ReleasePRState constants (ReleasePRDiscovered, ReleasePRSyncing, ReleasePRNudged, ReleasePRAwaitingCI, ReleasePRAwaitingApproval, ReleasePRMerging, ReleasePRVerifyingRelease, ReleasePRReleased, ReleasePRFailed, ReleasePRHeld), ReleasePR struct, and ReleasePRFilter{HubRepoID string; States []string}.
         - Add GetReleasePR, ListReleasePRs, UpsertReleasePR, DeleteReleasePR to SupervisorStateStore and implement on sqlStore using existing dialect helpers (rebind, formatTime/optTime, isForeignKey).
-      - internal/hubstore/store_test.go: add migration v4->v5 upgrade test, ReleasePR upsert/get/list/filter-by-repo-and-state/delete tests, and ON DELETE CASCADE test when deleting a repo.
+      - internal/hubstore/store_test.go: add migration v5->v6 upgrade test, ReleasePR upsert/get/list/filter-by-repo-and-state/delete tests, and ON DELETE CASCADE test when deleting a repo.
     acceptance_tests: |
       `mise run go:test` and `mise run go:lint` pass.
 

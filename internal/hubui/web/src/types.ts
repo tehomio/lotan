@@ -72,8 +72,12 @@ export interface SupervisorInfo {
   contextHighTokens?: number;
   pendingApprovals?: number;
   inFlightSubagents?: number;
-  /** Open escalations awaiting an operator decision; absent from older hubs. */
+  /** Open escalations awaiting an operator decision (never parked ones); absent from older hubs. */
   openEscalations?: number;
+  /** Escalations the operator parked out of the active queue; absent from older hubs. */
+  parkedEscalations?: number;
+  /** Escalations still under the supervisor's LLM triage, never waiting on the operator; absent from older hubs. */
+  triagingEscalations?: number;
 }
 
 export interface SupervisorList {
@@ -158,6 +162,13 @@ export interface DrainView {
   setBy: string;
   setAt: string;
   closeout?: DrainCloseout | null;
+  // Older hubs and clients omit these; absent reads as none, not wedged.
+  /** Unfinished beads that run only after the epic's integration lands on the default branch. */
+  postMerge?: string[];
+  /** No workable and no in-progress work is left: the drain waits on a person. */
+  wedged?: boolean;
+  /** One line on what holds a wedged drain. */
+  wedgedReason?: string;
 }
 
 export interface RunTerminal {
@@ -420,6 +431,13 @@ export interface SupervisorApproval {
 /** Suggested operator action on an escalation; empty when none. */
 export type SupervisorEscalationAction = "" | "clear-exhausted" | "reply" | "close-bead";
 
+/**
+ * Whether an escalation waits on the operator, was parked, or is still under
+ * the supervisor's LLM triage (it fails open to needs_decision at its
+ * deadline); empty means needs_decision.
+ */
+export type SupervisorEscalationDisposition = "needs_decision" | "parked" | "triaging";
+
 /** A condition the supervisor could not resolve and handed to the operator. */
 export interface SupervisorEscalation {
   id: string;
@@ -440,6 +458,20 @@ export interface SupervisorEscalation {
   beadId?: string;
   createdAt: string;
   updatedAt: string;
+  /** Absent or empty on older runners: treat as "needs_decision". */
+  disposition?: SupervisorEscalationDisposition | "";
+  /** Why the operator parked it; empty when not parked. */
+  parkedReason?: string;
+  /** When to pick it back up; empty when not parked. */
+  resumeCondition?: string;
+  /** When it was parked, RFC 3339 UTC; empty when not parked. */
+  parkedAt?: string;
+  /** When the triage question reached the supervisor, RFC 3339 UTC; empty while queued or not triaging. */
+  triageDeliveredAt?: string;
+  /** When the triage fails open to needs_decision, RFC 3339 UTC; empty when not triaging. */
+  triageDeadlineAt?: string;
+  /** Whether the triage deadline was already extended (at most once). */
+  triageExtended?: boolean;
 }
 
 export interface SupervisorStatusSnapshot {

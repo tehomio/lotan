@@ -11,7 +11,7 @@ import { isLive, repoLabel, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, LoadError, useAction, useLoad } from "../ui";
 import { ForgetClient, hubRepoAnchor } from "./Overview";
-import { activeHubDrains, useHubDrains } from "./SharedDrains";
+import { activeHubDrains, drainNeedsPerson, hubDrainNeedsPerson, useHubDrains } from "./SharedDrains";
 import { ActiveWork } from "./ActiveWork";
 import { Backlog } from "./Backlog";
 import { Benchmarks } from "./Benchmarks";
@@ -462,6 +462,18 @@ export function ReleasePRsPanel({
   );
 }
 
+/** Active drains, and whether one of them waits on a person (wedged or release-failed). */
+interface DrainTally {
+  n: number;
+  hot: boolean;
+}
+
+const drainsBadge = ({ n, hot }: DrainTally) => ({
+  n,
+  hot,
+  label: hot ? "active drains, attention needed" : "active drains",
+});
+
 /**
  * The count a tab carries, and whether it wants a person. sharedDrains is a
  * worker-mode client's active shared drains (null until loaded), counted
@@ -471,15 +483,17 @@ function tabCount(
   key: RepoTab,
   state: RepoState | undefined,
   train: ReleaseTrainView | null,
-  sharedDrains: number | null | undefined,
+  sharedDrains: DrainTally | null | undefined,
 ): { n: number; hot: boolean; label: string } | null {
   const fleet = state?.board?.fleet;
   switch (key) {
     case "":
       return { n: fleet?.attention.length ?? 0, hot: true, label: "need attention" };
-    case "drains":
-      if (sharedDrains !== undefined) return sharedDrains === null ? null : { n: sharedDrains, hot: false, label: "active drains" };
-      return { n: (state?.board?.drains ?? []).filter((d) => !d.done || d.closeout).length, hot: false, label: "active drains" };
+    case "drains": {
+      if (sharedDrains !== undefined) return sharedDrains === null ? null : drainsBadge(sharedDrains);
+      const active = (state?.board?.drains ?? []).filter((d) => !d.done || d.closeout);
+      return drainsBadge({ n: active.length, hot: active.some(drainNeedsPerson) });
+    }
     case "questions":
       return { n: (fleet?.questions.length ?? 0) + (fleet?.researchApprovals.length ?? 0), hot: true, label: "waiting" };
     case "dependencies":
@@ -561,7 +575,12 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
   // A worker-mode client's drains are the hub's shared drains for its repository.
   const sharedRepoId = standalone ? "" : hubRepoId;
   const shared = useHubDrains(sharedRepoId);
-  const sharedCount = sharedRepoId ? (shared.drains ? activeHubDrains(shared.drains) : null) : undefined;
+  const sharedTally: DrainTally | null | undefined = sharedRepoId
+    ? shared.drains
+      ? { n: activeHubDrains(shared.drains), hot: shared.drains.some(hubDrainNeedsPerson) }
+      : null
+    : undefined;
+  const sharedCount = sharedTally?.n;
   const depCount = rt.train?.dependencyPrs?.length ?? 0;
   useEffect(() => {
     // On a narrow screen the tab strip scrolls: keep the current tab (and its badge) in view.
@@ -643,7 +662,7 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
         <ul className="m-0 flex min-w-max list-none gap-1 p-0">
           {REPO_TABS.map(([key, text]) => {
             const active = tab === key;
-            const count = tabCount(key, state, rt.train, sharedCount);
+            const count = tabCount(key, state, rt.train, sharedTally);
             return (
               <li key={key}>
                 <Link

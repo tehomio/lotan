@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
@@ -559,6 +562,10 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 	if wake.GetFlow() != "deploy" || wake.GetKind() != "approval-decided" || wake.GetTarget() != approvalID || wake.GetHubRepoId() != actionRepo {
 		t.Fatalf("supervisor wake = %v, want the deploy approval decision", wake)
 	}
+	var decided struct{ Severity, Status string }
+	if err := json.Unmarshal([]byte(wake.GetDetailsJson()), &decided); err != nil || decided.Severity != "actionable" || decided.Status != "approved" {
+		t.Fatalf("decision wake details = %s, want an actionable approved decision (the operator already acted)", wake.GetDetailsJson())
+	}
 	select {
 	case cmd := <-outsider.commands:
 		t.Fatalf("a supervisor scoped to another repo was woken with %v", cmd)
@@ -876,6 +883,369 @@ func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *tes
 	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#42") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#42") ||
 		!hasAudit(mergeRows, "pr.merge", "failed", RoleAdmin, "#44") || !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#45") {
 		t.Fatalf("pr.merge audit = %v, want denied+ok for #42, failed for #44, denied for #45", mergeRows)
+	}
+}
+
+// governedClient registers a standalone conductor of actionRepo that answers
+// ClearExhausted and KillPane, and returns its id.
+func governedClient(t *testing.T, srv *Server, base string) string {
+	t.Helper()
+	hub, closeHub, err := dialAs(base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeHub)
+	fc := newFakeClient(t, srv, hub, registerFor(actionRepo), func(req *hubpb.Request) *hubpb.Reply {
+		switch {
+		case req.GetClearExhausted() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_ClearExhausted{ClearExhausted: &hubpb.ClearExhaustedResult{Cleared: true}}}
+		case req.GetKillPane() != nil:
+			return &hubpb.Reply{Result: &hubpb.Reply_KillPane{KillPane: &hubpb.KillPaneResult{Killed: true}}}
+		}
+		return nil
+	})
+	return fc.id()
+}
+
+func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, RelayTimeout: 2 * time.Second})
+	client := base + "/api/v1/clients/" + governedClient(t, srv, base)
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	for _, route := range []string{"/clear-exhausted", "/kill-pane"} {
+		if code, body := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r1","reason":"stuck"}`); code != http.StatusOK {
+			t.Fatalf("first %s = %d %v, want 200", route, code, body)
+		}
+		code, body := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r1","reason":"again"}`)
+		if code != http.StatusConflict || body["error"] != "budget-exceeded" || body["used"] != float64(1) ||
+			body["limit"] != float64(1) || body["windowHours"] != float64(24) || body["target"] != "r1" {
+			t.Fatalf("second %s = %d %v, want 409 budget-exceeded 1 of 1 in 24h", route, code, body)
+		}
+		if code, _ := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r2"}`); code != http.StatusOK {
+			t.Fatalf("%s for another run = %d, want 200 (budgets count per run)", route, code)
+		}
+		if code, body := apiJSON(t, http.MethodPost, client+route, sup, `{"runId":"r1","override":true}`); code != http.StatusForbidden {
+			t.Fatalf("supervisor override of %s = %d %v, want 403", route, code, body)
+		}
+		if code, body := apiJSON(t, http.MethodPost, client+route, testToken, `{"runId":"r1","override":true}`); code != http.StatusOK {
+			t.Fatalf("admin override of %s = %d %v, want 200", route, code, body)
+		}
+	}
+	rows, err := st.ListAudit(ctx, hubstore.AuditFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denied, ok int
+	for _, e := range rows {
+		if e.Action == "run.clear_exhausted" || e.Action == "pane.kill" {
+			switch e.Outcome {
+			case hubstore.AuditDenied:
+				denied++
+			case hubstore.AuditOK:
+				ok++
+			}
+		}
+	}
+	if denied != 4 || ok != 6 {
+		t.Fatalf("clear-exhausted/kill-pane audit = %d denied, %d ok; want 4 and 6", denied, ok)
+	}
+}
+
+func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	writer := readingBeadWriter{fakeBeadWriter: newFakeBeadWriter()}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st,
+		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+		Budgets:     &Budgets{MaxFixBeadsPer24h: 2},
+		Guardrails:  config.Guardrails{NeverUnattended: []string{"secrets"}},
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	beadsURL := base + actionRepoURL + "/beads"
+	create := func(tok, body string) (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, beadsURL, tok, body)
+	}
+
+	code, body := create(sup, `{"title":"Fix rffmpeg argv (Bearer abc123def)","issueType":"bug","labels":["bug"],"dedupKey":"fix-for:tevel-1:rffmpeg-argv","fixesBead":"tevel-1","drain":true}`)
+	if code != http.StatusCreated {
+		t.Fatalf("fix bead = %d %v, want 201", code, body)
+	}
+	first, _ := body["bead"].(map[string]any)["id"].(string)
+	rec, _ := writer.Show(first)
+	if !slices.Contains(rec.Labels, "dedup:fix-for:tevel-1:rffmpeg-argv") || strings.Contains(rec.Title, "abc123def") {
+		t.Fatalf("fix bead = %+v, want the dedup label and a scrubbed title", rec)
+	}
+
+	// The same dedup key while the first is open: 409 with its id, nothing filed.
+	code, body = create(sup, `{"title":"Fix it again","dedupKey":"fix-for:tevel-1:rffmpeg-argv","fixesBead":"tevel-1"}`)
+	if code != http.StatusConflict || body["error"] != "duplicate-fix-bead" || body["existingBeadId"] != first {
+		t.Fatalf("duplicate fix bead = %d %v, want 409 duplicate-fix-bead naming %s", code, body, first)
+	}
+	// Once the first closes the key is free, and the second spends the cap of 2.
+	if err := writer.Close(first, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := create(sup, `{"title":"Fix it again","dedupKey":"fix-for:tevel-1:rffmpeg-argv","fixesBead":"tevel-1"}`); code != http.StatusCreated {
+		t.Fatalf("fix bead after the first closed = %d %v, want 201", code, body)
+	}
+	code, body = create(sup, `{"title":"Third fix","dedupKey":"fix-for:tevel-1:other","fixesBead":"tevel-1"}`)
+	if code != http.StatusConflict || body["error"] != "budget-exceeded" || body["action"] != "fix_bead" || body["target"] != "tevel-1" {
+		t.Fatalf("third fix bead = %d %v, want 409 budget-exceeded on tevel-1", code, body)
+	}
+	if code, _ := create(sup, `{"title":"Third fix","fixesBead":"tevel-1","override":true}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor override = %d, want 403", code)
+	}
+	if code, body := create(testToken, `{"title":"Third fix","fixesBead":"tevel-1","override":true}`); code != http.StatusCreated {
+		t.Fatalf("admin override = %d %v, want 201", code, body)
+	}
+
+	// Auto-drain refuses a guarded bead; without drain it may be filed.
+	for _, labels := range []string{`["needs-human"]`, `["area:secrets"]`} {
+		if code, body := create(sup, `{"title":"guarded","labels":`+labels+`,"drain":true}`); code != http.StatusConflict || body["error"] != "guardrail-blocked" {
+			t.Fatalf("auto-drained %s bead = %d %v, want 409 guardrail-blocked", labels, code, body)
+		}
+	}
+	if code, _ := create(sup, `{"title":"guarded","labels":["needs-human"]}`); code != http.StatusCreated {
+		t.Fatalf("undrained needs-human bead = %d, want 201", code)
+	}
+	rows := auditRows(t, base, sup, "hub_repo_id="+url.QueryEscape(actionRepo))
+	if !hasAudit(rows, "bead.create", "denied", RoleSupervisor, first) || !hasAudit(rows, "bead.create_drain", "denied", RoleSupervisor, "") {
+		t.Fatalf("audit = %v, want the denied duplicate and guarded drain", rows)
+	}
+	for _, r := range rows {
+		if strings.Contains(jsonOf(t, r), "abc123def") {
+			t.Fatalf("audit row leaks a secret: %v", r)
+		}
+	}
+}
+
+func TestBeadListAndShowReturnScrubbedRecordsAndOrderedComments(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	writer := readingBeadWriter{
+		fakeBeadWriter: newFakeBeadWriter(beads.Record{ID: "rp-1", Title: "Deploy fails", Status: "open", Labels: []string{"bug"},
+			Description: "password=hunter2-hunter2", Metadata: json.RawMessage(`{"token":"sk-ABCDEFGHIJKL"}`),
+			Dependencies: []beads.Dependency{{ID: "rp-0", DependencyType: "blocks", Status: "open"}}},
+			beads.Record{ID: "rp-2", Title: "Docs", Status: "open"}),
+		comments: map[string][]doltbeads.Comment{"rp-1": {
+			{ID: "1", Author: "worker", Text: "first: vault says hvs.ABCDEFGHIJKLMN is unknown", CreatedAt: "2026-05-01T10:00:00Z"},
+			{ID: "2", Author: "supervisor", Text: "second", CreatedAt: "2026-05-01T11:00:00Z"},
+		}},
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	code, body := apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads?label=bug&limit=10", sup, "")
+	if list := listOf(body, "beads"); code != http.StatusOK || len(list) != 1 || list[0]["id"] != "rp-1" {
+		t.Fatalf("GET beads?label=bug = %d %v, want rp-1 only", code, body)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads?limit=501", sup, ""); code != http.StatusBadRequest {
+		t.Fatalf("GET beads?limit=501 = %d, want 400", code)
+	}
+	code, body = apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads/rp-1", sup, "")
+	comments := listOf(body, "comments")
+	if code != http.StatusOK || len(comments) != 2 || comments[0]["text"] == "second" || comments[1]["text"] != "second" ||
+		len(listOf(body, "dependencies")) != 1 || listOf(body, "dependencies")[0]["id"] != "rp-0" {
+		t.Fatalf("GET bead = %d %v, want rp-1 with its blocker and both comments in order", code, body)
+	}
+	if out := jsonOf(t, body); strings.Contains(out, "hvs.ABCDEFGHIJKLMN") || strings.Contains(out, "hunter2") || strings.Contains(out, "sk-ABCDEFGHIJKL") {
+		t.Fatalf("GET bead leaks a secret: %s", out)
+	}
+	if code, _ := apiJSON(t, http.MethodGet, base+actionRepoURL+"/beads/rp-404", sup, ""); code != http.StatusNotFound {
+		t.Fatalf("GET unknown bead = %d, want 404", code)
+	}
+
+	// A tracker without the read surface answers 503.
+	_, plain := startServer(t, Options{AuthToken: testToken, Store: st, BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return newFakeBeadWriter(), nil }})
+	if code, _ := apiJSON(t, http.MethodGet, plain+actionRepoURL+"/beads", testToken, ""); code != http.StatusServiceUnavailable {
+		t.Fatalf("GET beads without a BeadReader = %d, want 503", code)
+	}
+}
+
+// unblockHub is a hub with a real store and dispatcher over writer, whose
+// supervisor token is scoped to actionRepo.
+type unblockHub struct {
+	srv  *Server
+	base string
+	st   hubstore.Store
+	sup  string
+}
+
+func startUnblockHub(t *testing.T, writer *fakeBeadWriter, withDispatcher bool, neverUnattended ...string) unblockHub {
+	t.Helper()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	opts := Options{
+		AuthToken: testToken, Store: st, Trackers: writer.tracker,
+		BeadWriters:     func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+		NeverUnattended: func(hubstore.Repo) []string { return neverUnattended },
+	}
+	if withDispatcher {
+		d, err := hubdispatch.New(hubdispatch.Options{Store: st, Trackers: writer.tracker, Repos: hubdispatch.DefaultReposConfig(), LeaseTTL: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.Dispatcher = d
+	}
+	srv, base := startServer(t, opts)
+	return unblockHub{srv: srv, base: base, st: st, sup: mint(t, st, "sup", RoleSupervisor, actionRepo)}
+}
+
+func (h unblockHub) unblock(t *testing.T, tok, bead, body string) (int, map[string]any) {
+	t.Helper()
+	return apiJSON(t, http.MethodPost, h.base+actionRepoURL+"/beads/"+bead+"/unblock", tok, body)
+}
+
+func (h unblockHub) lease(t *testing.T, bead string) hubstore.Lease {
+	t.Helper()
+	l, err := h.st.CreateLease(context.Background(), hubstore.NewLease{HubRepoID: actionRepo, BeadID: bead, WorkerClientID: "w1", Now: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// parkedBead is a blocked bead held by both labels whose blocks dep closed.
+func parkedBead(id string, labels ...string) beads.Record {
+	rec := beads.Bead(id, "parked "+id)
+	rec.Status = beads.StatusBlocked
+	rec.Labels = append([]string{"needs-human", "claim-replication-halted", "domain:lotan"}, labels...)
+	rec.Dependencies = []beads.Dependency{{ID: "rp-dep", DependencyType: "blocks", Status: beads.StatusClosed}}
+	return rec
+}
+
+func TestBeadUnblockReopensAParkedBeadAbortsItsLeaseAndResolvesItsEscalation(t *testing.T) {
+	writer := newFakeBeadWriter(parkedBead("rp-1"))
+	h := startUnblockHub(t, writer, true)
+	l := h.lease(t, "rp-1")
+	hub, closeHub, err := dialAs(h.base, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeHub()
+	sup := newFakeSupervisor(t, h.srv, hub, supHello("sup-1"), ackAll)
+	sup.pushState(&hubpb.SupervisorRuntimeState{Escalations: []*hubpb.SupervisorEscalation{
+		{Id: "esc-1", Kind: "waiting", Repo: actionRepo, BeadId: "rp-1", Summary: "waiting on #3553"},
+		{Id: "esc-other", Kind: "waiting", Repo: actionRepo, BeadId: "rp-9", Summary: "another bead"},
+	}})
+	waitFor(t, func() bool { _, err := h.srv.reg.SupervisorRuntime("sup-1"); return err == nil })
+
+	code, body := h.unblock(t, h.sup, "rp-1", `{"reason":"tevel#3553 merged"}`)
+	if code != http.StatusOK || body["status"] != "open" || body["previousStatus"] != "blocked" ||
+		body["abortedLease"] != l.LeaseID || body["escalationsResolved"] != float64(1) {
+		t.Fatalf("unblock = %d %v, want 200 open with the lease aborted and one escalation resolved", code, body)
+	}
+	rec, _ := writer.Show("rp-1")
+	if rec.Status != "open" || strings.Join(rec.Labels, ",") != "domain:lotan" {
+		t.Fatalf("bead = %+v, want open with only domain:lotan left", rec)
+	}
+	if got, err := h.st.GetLease(context.Background(), l.LeaseID); err != nil || got.State != hubstore.LeaseAborted {
+		t.Fatalf("lease = %+v, %v; want aborted", got, err)
+	}
+	select {
+	case cmd := <-sup.commands:
+		if cmd.GetEscalation().GetEscalationId() != "esc-1" {
+			t.Fatalf("supervisor command = %v, want resolve esc-1", cmd)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervisor received no resolve command")
+	}
+	rows := auditRows(t, h.base, h.sup, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=bead.unblock")
+	if len(rows) != 1 || rows[0]["outcome"] != "ok" || rows[0]["reason"] != "tevel#3553 merged" || rows[0]["target"] != "rp-1" {
+		t.Fatalf("audit = %v, want one ok bead.unblock row with the reason", rows)
+	}
+}
+
+func TestBeadUnblockRefusesWhatItMustNotUnpark(t *testing.T) {
+	blocked := parkedBead("rp-blocked")
+	blocked.Dependencies = append(blocked.Dependencies, beads.Dependency{ID: "rp-open", DependencyType: "blocks", Status: "open"})
+	working := beads.Bead("rp-working", "busy")
+	working.Status = beads.StatusInProgress
+	closed := parkedBead("rp-closed")
+	closed.Status = beads.StatusClosed
+	writer := newFakeBeadWriter(blocked, working, closed)
+	h := startUnblockHub(t, writer, true)
+	l := h.lease(t, "rp-working")
+	other := mint(t, h.st, "other", RoleSupervisor, "org/other")
+
+	for _, tc := range []struct {
+		name, tok, bead, body string
+		code                  int
+		errCode               string
+	}{
+		{"open blocks dep", h.sup, "rp-blocked", `{"reason":"go"}`, http.StatusConflict, "open-blockers"},
+		{"not parked", h.sup, "rp-working", `{"reason":"go"}`, http.StatusConflict, "not-parked"},
+		{"closed", h.sup, "rp-closed", `{"reason":"go"}`, http.StatusConflict, "bead-closed"},
+		{"missing reason", h.sup, "rp-blocked", `{}`, http.StatusBadRequest, "bad-request"},
+		{"unknown bead", h.sup, "rp-404", `{"reason":"go"}`, http.StatusNotFound, "bead-not-found"},
+		{"other repo token", other, "rp-blocked", `{"reason":"go"}`, http.StatusForbidden, "forbidden"},
+	} {
+		if code, body := h.unblock(t, tc.tok, tc.bead, tc.body); code != tc.code || body["error"] != tc.errCode {
+			t.Errorf("%s: unblock = %d %v, want %d %s", tc.name, code, body, tc.code, tc.errCode)
+		}
+	}
+	if rec, _ := writer.Show("rp-blocked"); rec.Status != beads.StatusBlocked || len(rec.Labels) != 3 {
+		t.Errorf("refused bead = %+v, want unchanged", rec)
+	}
+	if got, _ := h.st.GetLease(context.Background(), l.LeaseID); got.State == hubstore.LeaseAborted {
+		t.Errorf("lease of an unparked bead = %s, want untouched", got.State)
+	}
+	rows := auditRows(t, h.base, h.sup, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=bead.unblock")
+	if !hasAudit(rows, "bead.unblock", "denied", RoleSupervisor, "rp-blocked") {
+		t.Errorf("audit = %v, want a denied row for rp-blocked", rows)
+	}
+}
+
+func TestBeadUnblockOfALeasedBeadNeedsADispatcher(t *testing.T) {
+	writer := newFakeBeadWriter(parkedBead("rp-1"))
+	h := startUnblockHub(t, writer, false)
+	h.lease(t, "rp-1")
+	if code, body := h.unblock(t, h.sup, "rp-1", `{"reason":"go"}`); code != http.StatusServiceUnavailable {
+		t.Fatalf("unblock = %d %v, want 503", code, body)
+	}
+	if rec, _ := writer.Show("rp-1"); rec.Status != beads.StatusBlocked || len(rec.Labels) != 3 {
+		t.Fatalf("bead = %+v, want unchanged", rec)
+	}
+}
+
+func TestBeadUnblockOfAGatedBeadNeedsAnApprovedDecision(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ name, label string }{{"deploy", "deploy"}, {"never_unattended", "risk:secrets"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := newFakeBeadWriter(parkedBead("rp-1", tc.label))
+			h := startUnblockHub(t, writer, true, "Secrets")
+			card := func(target, status string) string {
+				a, err := h.st.PutApproval(ctx, hubstore.Approval{HubRepoID: actionRepo, Kind: "unblock", TargetRef: target, Summary: "unblock?", CreatedAt: time.Now()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status != hubstore.ApprovalPending {
+					if err := h.st.ResolveApproval(ctx, hubstore.ApprovalDecision{ApprovalID: a.ApprovalID, Status: status, DecidedBy: "ops", Now: time.Now()}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return a.ApprovalID
+			}
+			with := func(id string) string { return `{"reason":"go","approvalId":"` + id + `"}` }
+			if code, body := h.unblock(t, h.sup, "rp-1", `{"reason":"go"}`); code != http.StatusConflict || body["error"] != "approval-required" {
+				t.Fatalf("no approval = %d %v, want 409 approval-required", code, body)
+			}
+			for _, refused := range []string{card("rp-1", hubstore.ApprovalPending), card("rp-1", hubstore.ApprovalRejected), card("rp-2", hubstore.ApprovalApproved)} {
+				if code, body := h.unblock(t, h.sup, "rp-1", with(refused)); code != http.StatusConflict {
+					t.Fatalf("approval %s = %d %v, want 409", refused, code, body)
+				}
+			}
+			if code, body := h.unblock(t, h.sup, "rp-1", `{"reason":"go"}`); code != http.StatusConflict || body["error"] != "approval-required" {
+				t.Fatalf("only other-target approvals = %d %v, want 409 approval-required", code, body)
+			}
+			if code, body := h.unblock(t, h.sup, "rp-1", with(card("rp-1", hubstore.ApprovalApproved))); code != http.StatusOK || body["status"] != "open" {
+				t.Fatalf("approved = %d %v, want 200 open", code, body)
+			}
+		})
 	}
 }
 
