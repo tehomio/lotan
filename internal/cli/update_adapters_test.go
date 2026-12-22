@@ -8,15 +8,23 @@ import (
 	"github.com/tehomio/lotan/internal/payload/archive"
 
 	"github.com/tehomio/lotan/internal/adapters"
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/update"
 )
 
 func TestUpdateAssetsOnlyMigratesLegacyPersona(t *testing.T) {
-	repo, _ := verifyEnv(t)
+	repo, home := verifyEnv(t)
 	writeStatusTiersFile(t, repo, overlayManifest, "[personas.local]\nrole = 'author'\ntier = 'capable'\ndescription = 'Local persona'\n")
 	writeStatusTiersFile(t, repo, ".agents/overlay/personas/local.md", "Local persona instructions.\n")
 	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 		t.Fatalf("init %d %s", c, e)
+	}
+	for _, rel := range []string{".lotan/adapters/adapter.toml", ".lotan/adapters/tiers.toml", lifecycleCorePath} {
+		coreBytes, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeStatusTiersFile(t, config.UserAssetsDir(home), rel, string(coreBytes))
 	}
 	old := []string{".pi/agents/architect.md", ".pi/agents/local.md"}
 	dest := []string{".agents/agents/architect.md", ".agents/agents/local.md"}

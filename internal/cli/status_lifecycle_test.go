@@ -27,7 +27,7 @@ paths = []
 
 func TestStatusPrintsEffectiveLifecycleAndSources(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
-	writeStatusTiersFile(t, root, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
+	writeStatusTiersFile(t, config.UserAssetsDir(os.Getenv("HOME")), ".lotan/adapters/lifecycle.toml", testLifecycleCore)
 	writeStatusTiersFile(t, root, ".agents/lifecycle.toml", `prepare = "prepare repo"
 [quality_gates]
 test = "check repo"
@@ -110,15 +110,20 @@ func TestVerifyRejectsInvalidLifecycleAndOwnerRegistration(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, _ := verifyEnv(t)
+			repo, home := verifyEnv(t)
 			if tc.core == "" {
 				// Keep the installed asset set clean so the lifecycle finding is
 				// the only cause of drift.
 				if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 					t.Fatalf("init %d: %s", code, errs)
 				}
+				coreBytes, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(lifecycleCorePath)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, string(coreBytes))
 			} else {
-				writeStatusTiersFile(t, repo, lifecycleCorePath, tc.core)
+				writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, tc.core)
 			}
 			if tc.repo != "" {
 				writeStatusTiersFile(t, repo, lifecycleRepoPath, tc.repo)
@@ -136,8 +141,8 @@ func TestVerifyRejectsInvalidLifecycleAndOwnerRegistration(t *testing.T) {
 }
 
 func TestVerifyReportsIndependentOverlayAndLifecycleRefusals(t *testing.T) {
-	repo, _ := verifyEnv(t)
-	writeStatusTiersFile(t, repo, lifecycleCorePath, testLifecycleCore)
+	repo, home := verifyEnv(t)
+	writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, testLifecycleCore)
 	writeStatusTiersFile(t, repo, lifecycleRepoPath, "[handoff]\ndefault = 'bogus'\n")
 	writeStatusTiersFile(t, repo, overlayManifest, "[personas.local]\nrole = 'review'\ntier = 'never-defined'\n")
 	writeStatusTiersFile(t, repo, ".agents/overlay/personas/local.md", "local")
@@ -158,8 +163,8 @@ func TestVerifyOperationalErrorsAreNotFindings(t *testing.T) {
 		{name: "lifecycle read", directory: lifecycleRepoPath, want: "read " + lifecycleRepoPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, _ := verifyEnv(t)
-			writeStatusTiersFile(t, repo, lifecycleCorePath, testLifecycleCore)
+			repo, home := verifyEnv(t)
+			writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, testLifecycleCore)
 			if tc.directory != "" {
 				if err := os.MkdirAll(filepath.Join(repo, tc.directory), 0o700); err != nil {
 					t.Fatal(err)
@@ -175,7 +180,6 @@ func TestVerifyOperationalErrorsAreNotFindings(t *testing.T) {
 
 func TestStatusLifecycleLayersReviewAndHooks(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
-	writeStatusTiersFile(t, root, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
 	writeStatusTiersFile(t, root, ".agents/lifecycle.toml", `[review]
 stance = "enterprise"
 [[hooks.pre_pr]]
@@ -190,23 +194,24 @@ command = "never-run-by-status"
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeStatusTiersFile(t, layout.UserCoreRoot, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
 	// The home tree is private: the config loader refuses a broader mode.
-	if err := os.MkdirAll(layout.RepoDir, 0o700); err != nil {
+	if err := os.MkdirAll(layout.RepoLayerDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for dir := layout.RepoDir; dir != home; dir = filepath.Dir(dir) {
+	for dir := layout.RepoLayerDir; dir != home; dir = filepath.Dir(dir) {
 		if err := os.Chmod(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// The user's own lifecycle files are private (0600): the resolver refuses a broader mode.
-	writePrivateStatusFile(t, filepath.Join(layout.PrivateRoot, "lifecycle.toml"), `[terminal_gate]
+	writePrivateStatusFile(t, filepath.Join(layout.UserLayerDir, "lifecycle.toml"), `[terminal_gate]
 default = "ready-pr"
 [[hooks.pre_intake]]
 kind = "ask"
 prompt = "ticket?"
 `)
-	writePrivateStatusFile(t, filepath.Join(layout.RepoDir, "lifecycle.toml"), "[review]\nrounds = 2\nextra_personas = ['sdet']\n")
+	writePrivateStatusFile(t, filepath.Join(layout.RepoLayerDir, "lifecycle.toml"), "[review]\nrounds = 2\nextra_personas = ['sdet']\n")
 
 	code, out, errs := runCapture(t, "--repo", root, "--state-dir", filepath.Join(t.TempDir(), "state"), "--json", "status")
 	var doc statusPayload

@@ -217,16 +217,15 @@ func newCondWorld(t *testing.T, ctx context.Context, o condOpts) *condWorld {
 	// A real agy on the host's PATH must never answer a scenario.
 	e.InstallShim("agy", &AgyState{})
 
-	files := map[string]string{".lotan/adapters/lifecycle.toml": readFixture(t, condCoreLifecycleFixture)}
-	for p, body := range o.repoFiles {
-		files[p] = body
+	writeFile(t, filepath.Join(e.Home, ".lotan", "user-assets", ".lotan", "adapters", "lifecycle.toml"), readFixture(t, condCoreLifecycleFixture), 0o644)
+	if len(o.repoFiles) > 0 {
+		for p, body := range o.repoFiles {
+			writeFile(t, filepath.Join(e.Repo, p), body, 0o644)
+		}
+		e.Git("add", "-A")
+		e.Git("commit", "--quiet", "-m", "chore: conductor fixtures")
+		e.Git("push", "--quiet")
 	}
-	for p, body := range files {
-		writeFile(t, filepath.Join(e.Repo, p), body, 0o644)
-	}
-	e.Git("add", "-A")
-	e.Git("commit", "--quiet", "-m", "chore: conductor fixtures")
-	e.Git("push", "--quiet")
 
 	worker := o.worker
 	if worker == "" {
@@ -2369,7 +2368,7 @@ func condSpecCheck(t *testing.T, ctx context.Context, e *Env) {
 			t.Errorf("spec check = %+v, want no findings", doc)
 		}
 	}
-	put(".lotan/adapters/lifecycle.toml", readFixture(t, condCoreLifecycleFixture))
+	writeFile(t, filepath.Join(e.Home, ".lotan", "user-assets", ".lotan", "adapters", "lifecycle.toml"), readFixture(t, condCoreLifecycleFixture), 0o644)
 	put("openspec/specs/app/auth/spec.md", condAuthSpec)
 	put("openspec/specs/app/billing/spec.md", condBillingSpec)
 	commit("chore: specs")

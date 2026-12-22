@@ -524,14 +524,14 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 // a loop refuses every claim without one.
 const hubLifecycle = "testdata/hub/lifecycle.toml"
 
-// installLifecycle copies the lifecycle fixture into the repository.
+// installLifecycle copies the lifecycle fixture into the user core root.
 func installLifecycle(e *Env) {
 	e.t.Helper()
 	b, err := os.ReadFile(hubLifecycle)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	writeFile(e.t, filepath.Join(e.Repo, ".lotan", "adapters", "lifecycle.toml"), string(b), 0o644)
+	writeFile(e.t, filepath.Join(e.Home, ".lotan", "user-assets", ".lotan", "adapters", "lifecycle.toml"), string(b), 0o644)
 }
 
 // hubRun is the one run a hub conductor scenario spawns.

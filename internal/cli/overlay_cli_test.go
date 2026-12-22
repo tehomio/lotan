@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/update"
 )
 
@@ -139,11 +140,11 @@ func TestOverlayRefusalsAgreeBeforeInstallWrites(t *testing.T) {
 		}, `".agents": must be a directory, not a symlink or file`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, _ := verifyEnv(t)
+			repo, home := verifyEnv(t)
 			for p, content := range tc.files {
 				writeStatusTiersFile(t, repo, p, content)
 			}
-			writeStatusTiersFile(t, repo, lifecycleCorePath, testLifecycleCore)
+			writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, testLifecycleCore)
 			ic, _, ie := runCapture(t, "--repo", repo, "init", "--yes")
 			detail := strings.TrimSuffix(strings.TrimPrefix(ie, "lotan: init: "), "\n")
 			if ic == exitOK || !strings.Contains(detail, tc.want) {

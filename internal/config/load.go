@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -97,15 +98,21 @@ type configLayer struct {
 	path string
 }
 
-// layers lists the config layers for this layout in precedence order: the user-global layer, the
-// committed policy, the home-local layer, then the environment-named and explicit files when given.
+// layers lists the config layers for this layout in precedence order: the
+// shareable user-global layer (<UserLayerDir>/config.toml), the machine-local
+// user-global layer (~/.lotan/config.toml), the committed policy, the
+// shareable per-repo user layer (<RepoLayerDir>/config.toml), the machine-local
+// per-repo layer (<RepoDir>/config.toml), then the environment-named and
+// explicit files when given.
 func (l Layout) layers(explicit string) ([]configLayer, error) {
 	if err := requireExpandableConfigEnv(); err != nil {
 		return nil, err
 	}
 	layers := []configLayer{
+		{layerUserGlobal, filepath.Join(l.UserLayerDir, homeConfigName)},
 		{layerUserGlobal, l.UserConfigPath},
 		{layerPolicy, filepath.Join(l.RepoRoot, NeutralConfigRelPath)},
+		{layerHome, filepath.Join(l.RepoLayerDir, homeConfigName)},
 		{layerHome, l.LocalConfigPath},
 	}
 	if env := os.Getenv(ConfigPathEnv); env != "" {
@@ -350,6 +357,7 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 	maps.Copy(retired, warnRetiredUsageEnabled(md, path))
 	maps.Copy(retired, warnRetiredWorkerKeys(md, path))
 	maps.Copy(retired, warnRetiredTopTier(md, path))
+	warnMisplacedLifecycleTables(md, path, committed)
 	// [[fleets]] and [fleet] are retired tables: nothing under them is an
 	// unknown key. Their own warning is normalizeDrains's, below.
 	retired["fleets"] = true
@@ -515,11 +523,11 @@ func readLayer(layout Layout, layer configLayer, keepOpen bool) (read layerRead,
 // opening a home layer as absent (see LoadOptions.TolerateUnreadableHome).
 func readLayerWith(layout Layout, layer configLayer, keepOpen, tolerateUnreadableHome bool) (read layerRead, ok bool, err error) {
 	if layer.kind == layerHome || layer.kind == layerUserGlobal {
-		open := openHomeLayer
+		open := openHomePath
 		if layer.kind == layerUserGlobal {
-			open = openUserGlobalLayer
+			open = openUserGlobalPath
 		}
-		f, err := open(layout, tolerateUnreadableHome)
+		f, err := open(layer.path, tolerateUnreadableHome)
 		if err != nil || f == nil {
 			return layerRead{}, false, err
 		}
@@ -584,6 +592,74 @@ type layerRead struct {
 	data []byte
 	info os.FileInfo
 	file *os.File
+}
+
+// openHomePath opens a per-repository home-side config layer (<RepoLayerDir>/config.toml or
+// <RepoDir>/config.toml) through the private-path validator: a regular, single-link,
+// owner-owned 0600 file reached without a symlink.
+func openHomePath(path string, tolerateUnreadable bool) (*os.File, error) {
+	f, err := fspath.OpenPrivateRegular(path)
+	if err == nil {
+		return f, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) || (tolerateUnreadable && errors.Is(err, fs.ErrPermission)) {
+		return nil, nil
+	}
+	return nil, errs.Configf("%s: refusing the home-local config layer: %v", path, err)
+}
+
+// LifecycleOwnedTables are the top-level tables owned by lifecycle.toml rather than a config
+// layer. When any appears in a config layer, loading warns once per layer and still loads.
+var LifecycleOwnedTables = []string{
+	"quality_gates",
+	"prepare",
+	"terminal_gate",
+	"handoff",
+	"deploy_adapter",
+	"security_trigger",
+	"package_owners",
+	"review",
+	"hooks",
+	"release",
+	"acceptance",
+	"spec_tests",
+	"architecture",
+	"ux",
+}
+
+// MisplacedLifecycleTables returns the lifecycle-owned top-level table names defined in md, in
+// canonical order.
+func MisplacedLifecycleTables(md toml.MetaData) []string {
+	var found []string
+	for _, name := range LifecycleOwnedTables {
+		if md.IsDefined(name) {
+			found = append(found, name)
+		}
+	}
+	return found
+}
+
+// warnMisplacedLifecycleTables writes one warning line per layer to retiredKeyWarnings when
+// the config layer defines any lifecycle-owned top-level table, naming the table(s) and
+// lifecycle.toml. Never a load error.
+func warnMisplacedLifecycleTables(md toml.MetaData, path string, committed bool) {
+	found := MisplacedLifecycleTables(md)
+	if len(found) == 0 {
+		return
+	}
+	target := "lifecycle.toml"
+	if committed {
+		target = ".agents/lifecycle.toml"
+	}
+	if len(found) == 1 {
+		_, _ = fmt.Fprintf(retiredKeyWarnings,
+			"%s: warning: %s: [%s] belongs in %s, not a config layer; move it there (ignored here)\n",
+			Program, path, found[0], target)
+		return
+	}
+	_, _ = fmt.Fprintf(retiredKeyWarnings,
+		"%s: warning: %s: lifecycle tables %s belong in %s, not a config layer; move them there (ignored here)\n",
+		Program, path, strings.Join(found, ", "), target)
 }
 
 // localOnlyUsageKeys are the [usage] keys that decide WHERE the subscription

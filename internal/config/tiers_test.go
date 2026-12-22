@@ -56,15 +56,16 @@ tier = "efficient"
 tier = "efficient"
 `
 
-// tierRepo is a checkout root holding the adapter manifest, a tier ladder (the
-// product default layer) and the committed scheduler policy. An empty ladder
-// or policy writes no file.
+// tierRepo is a checkout root holding the adapter manifest and tier ladder in
+// the user core root (consumer layout) and the committed scheduler policy in
+// the checkout. An empty ladder or policy writes no file.
 func tierRepo(t *testing.T, ladder, policy string) string {
 	t.Helper()
 	repo := newRepo(t)
-	write(t, repo, tiers.AdapterPath, tierTestAdapter)
+	layout := mustLayout(t, repo)
+	write(t, layout.UserCoreRoot, tiers.AdapterPath, tierTestAdapter)
 	if ladder != "" {
-		write(t, repo, tiers.DefaultPath, ladder)
+		write(t, layout.UserCoreRoot, tiers.DefaultPath, ladder)
 	}
 	if policy != "" {
 		write(t, repo, NeutralConfigRelPath, policy)
@@ -146,9 +147,10 @@ func TestLoadTierKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		writePrivate(filepath.Join(os.Getenv("HOME"), ".lotan", "tiers.toml"), "default_provider = \"corp-bedrock\"\n[providers.corp-bedrock]\nbackend = \"bedrock\"\nregion = \"us-east-1\"\nauth_env = [\"AWS_PROFILE\"]\n"+
+		layout := mustLayout(t, repo)
+		writePrivate(filepath.Join(layout.UserLayerDir, "tiers.toml"), "default_provider = \"corp-bedrock\"\n[providers.corp-bedrock]\nbackend = \"bedrock\"\nregion = \"us-east-1\"\nauth_env = [\"AWS_PROFILE\"]\n"+
 			"[tiers.frontier.corp-bedrock]\nmodel = \"f\"\neffort = \"high\"\n[tiers.efficient.corp-bedrock]\nmodel = \"e\"\neffort = \"low\"\n")
-		writePrivate(filepath.Join(filepath.Dir(homeLayerPath(t, repo)), "tiers.toml"), "[tiers.corp.anthropic]\nmodel = \"c\"\neffort = \"low\"\n[tiers.corp.openai-codex]\nmodel = \"c\"\neffort = \"low\"\n[tiers.corp.corp-bedrock]\nmodel = \"c\"\neffort = \"low\"\n")
+		writePrivate(filepath.Join(layout.RepoLayerDir, "tiers.toml"), "[tiers.corp.anthropic]\nmodel = \"c\"\neffort = \"low\"\n[tiers.corp.openai-codex]\nmodel = \"c\"\neffort = \"low\"\n[tiers.corp.corp-bedrock]\nmodel = \"c\"\neffort = \"low\"\n")
 		if _, err := Load(repo, ""); err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -268,4 +270,61 @@ func TestResolveTopTier(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLifecycleAndTierLoadOptionsFromLayout(t *testing.T) {
+	t.Run("consumer repo uses UserCoreRoot and user layer dirs", func(t *testing.T) {
+		repo := newRepo(t)
+		layout := mustLayout(t, repo)
+
+		lcOpts, err := LifecycleOptions(repo)
+		if err != nil {
+			t.Fatalf("LifecycleOptions: %v", err)
+		}
+		if lcOpts.CoreRoot != layout.UserCoreRoot || lcOpts.GlobalDir != layout.UserLayerDir ||
+			lcOpts.RepoHomeDir != layout.RepoLayerDir || lcOpts.RepoRoot != repo {
+			t.Fatalf("LifecycleOptions = %+v, want CoreRoot=%q GlobalDir=%q RepoHomeDir=%q RepoRoot=%q",
+				lcOpts, layout.UserCoreRoot, layout.UserLayerDir, layout.RepoLayerDir, repo)
+		}
+
+		tOpts, err := TierLoadOptions(repo, RepoModeAuto)
+		if err != nil {
+			t.Fatalf("TierLoadOptions: %v", err)
+		}
+		if tOpts.CoreRoot != layout.UserCoreRoot || tOpts.GlobalDir != layout.UserLayerDir ||
+			tOpts.RepoHomeDir != layout.RepoLayerDir || tOpts.RepoRoot != repo {
+			t.Fatalf("TierLoadOptions = %+v, want CoreRoot=%q GlobalDir=%q RepoHomeDir=%q RepoRoot=%q",
+				tOpts, layout.UserCoreRoot, layout.UserLayerDir, layout.RepoLayerDir, repo)
+		}
+	})
+
+	t.Run("LotanSource repo uses RepoRoot core and user layer dirs", func(t *testing.T) {
+		repo := newGitRepo(t)
+		git(t, repo, "remote", "add", "origin", "https://github.com/tehomio/lotan.git")
+		write(t, repo, lotanSourceMarker, "package main\n")
+		layout := mustLayout(t, repo)
+		if !IsLotanSource(layout) {
+			t.Fatalf("expected IsLotanSource=true for %+v", layout)
+		}
+
+		lcOpts, err := LifecycleOptions(repo)
+		if err != nil {
+			t.Fatalf("LifecycleOptions: %v", err)
+		}
+		if lcOpts.CoreRoot != layout.RepoRoot || lcOpts.GlobalDir != layout.UserLayerDir ||
+			lcOpts.RepoHomeDir != layout.RepoLayerDir || lcOpts.RepoRoot != repo {
+			t.Fatalf("LifecycleOptions = %+v, want CoreRoot=%q GlobalDir=%q RepoHomeDir=%q RepoRoot=%q",
+				lcOpts, layout.RepoRoot, layout.UserLayerDir, layout.RepoLayerDir, repo)
+		}
+
+		tOpts, err := TierLoadOptions(repo, RepoModeAuto)
+		if err != nil {
+			t.Fatalf("TierLoadOptions: %v", err)
+		}
+		if tOpts.CoreRoot != layout.RepoRoot || tOpts.GlobalDir != layout.UserLayerDir ||
+			tOpts.RepoHomeDir != layout.RepoLayerDir || tOpts.RepoRoot != repo {
+			t.Fatalf("TierLoadOptions = %+v, want CoreRoot=%q GlobalDir=%q RepoHomeDir=%q RepoRoot=%q",
+				tOpts, layout.RepoRoot, layout.UserLayerDir, layout.RepoLayerDir, repo)
+		}
+	})
 }
