@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tehomio/lotan/internal/devops"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -136,7 +137,11 @@ func (s *Server) auditDevOpsIngest(r *http.Request, hubRepoID, runID, outcome, r
 		return
 	}
 	if len(reason) > maxDevOpsAuditReason {
-		reason = reason[:maxDevOpsAuditReason]
+		cut := maxDevOpsAuditReason
+		for cut > 0 && !utf8.RuneStart(reason[cut]) {
+			cut--
+		}
+		reason = reason[:cut]
 	}
 	err := s.audit(r.Context(), AuditEvent{
 		Repo: hubRepoID, Action: actionDevOpsIngest, Target: runID,
@@ -336,8 +341,6 @@ func (s *Server) handleDevOpsSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	records := runRecords(runs)
-	runObs, queueObs := devops.SplitQueue(records)
-	cacheObs := devops.CacheObservations(records)
 	total := make([]float64, 0, len(records))
 	runDur := map[string]int64{}
 	for _, rec := range records {
@@ -361,6 +364,8 @@ func (s *Server) handleDevOpsSummary(w http.ResponseWriter, r *http.Request) {
 		offenders = append(offenders, devOpsOffenderView(o))
 	}
 
+	runObs, queueObs := devops.SplitQueue(records)
+	cacheObs := devops.CacheObservations(records)
 	var cacheRatio *float64
 	if len(cacheObs) > 0 {
 		sum := 0.0
@@ -371,7 +376,7 @@ func (s *Server) handleDevOpsSummary(w http.ResponseWriter, r *http.Request) {
 		cacheRatio = &v
 	}
 
-	slos := s.devOpsSLOs(ctx, repo.HubRepoID, now, window, runObs, queueObs, cacheObs)
+	slos := s.devOpsSLOs(ctx, repo.HubRepoID, now, window, records)
 
 	writeJSON(w, http.StatusOK, struct {
 		HubRepoID       string               `json:"hubRepoId"`
@@ -403,8 +408,9 @@ func (s *Server) handleDevOpsSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 // devOpsSLOs evaluates the configured SLO targets; with no source, or on a
-// source error, it returns an empty (non-nil) list.
-func (s *Server) devOpsSLOs(ctx context.Context, hubRepoID string, now time.Time, window time.Duration, run, queue, cache []devops.SLOObservation) []devOpsSLOView {
+// source error, it returns an empty (non-nil) list. A target with a Subject
+// is a per-workflow objective and is evaluated only on that workflow's runs.
+func (s *Server) devOpsSLOs(ctx context.Context, hubRepoID string, now time.Time, window time.Duration, records []devops.RunRecord) []devOpsSLOView {
 	out := []devOpsSLOView{}
 	src, ok := s.opts.DevOps.(DevOpsSLOSource)
 	if !ok {
@@ -416,14 +422,18 @@ func (s *Server) devOpsSLOs(ctx context.Context, hubRepoID string, now time.Time
 		return out
 	}
 	for _, t := range targets {
+		scoped := records
+		if t.Subject != "" {
+			scoped = slices.DeleteFunc(slices.Clone(records), func(r devops.RunRecord) bool { return r.Workflow != t.Subject })
+		}
 		var obs []devops.SLOObservation
 		switch t.Indicator {
 		case devops.IndicatorCIWall:
-			obs = run
+			obs, _ = devops.SplitQueue(scoped)
 		case devops.IndicatorCIQueue:
-			obs = queue
+			_, obs = devops.SplitQueue(scoped)
 		case devops.IndicatorCacheHit:
-			obs = cache
+			obs = devops.CacheObservations(scoped)
 		default:
 			continue
 		}

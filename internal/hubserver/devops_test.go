@@ -50,6 +50,16 @@ func (f *fakeDevOpsIngester) reports() []devops.Report {
 	return append([]devops.Report(nil), f.got...)
 }
 
+// sloSourceIngester adds a fixed SLO target list to the fake ingester.
+type sloSourceIngester struct {
+	*fakeDevOpsIngester
+	targets []devops.SLOTarget
+}
+
+func (f sloSourceIngester) DevOpsSLOTargets(context.Context, string) ([]devops.SLOTarget, error) {
+	return f.targets, nil
+}
+
 func ingestURL(base, repo string) string {
 	return base + "/api/v1/repos/" + url.PathEscape(repo) + "/devops/ingest"
 }
@@ -192,7 +202,11 @@ func TestDevOpsReadRoutesReportEmptyAndSeededHistory(t *testing.T) {
 	ctx := context.Background()
 	seedRepo(t, st)
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Now: func() time.Time { return now }})
+	slos := sloSourceIngester{fakeDevOpsIngester: &fakeDevOpsIngester{}, targets: []devops.SLOTarget{
+		{Indicator: devops.IndicatorCIWall, P50Max: 1e9},
+		{Indicator: devops.IndicatorCIWall, Subject: "deploy", P50Max: 1e9},
+	}}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, DevOps: slos, Now: func() time.Time { return now }})
 	supTok := mintRoleToken(t, base, "s1", hubstore.RoleSupervisor, []string{actionRepo})
 	supOtherTok := mintRoleToken(t, base, "s2", hubstore.RoleSupervisor, []string{"org/other"})
 	get := func(tok, path string) (int, map[string]any) {
@@ -285,5 +299,32 @@ func TestDevOpsReadRoutesReportEmptyAndSeededHistory(t *testing.T) {
 	}
 	if code, _ := get(supOtherTok, "summary"); code != http.StatusForbidden {
 		t.Errorf("out-of-scope supervisor summary = %d, want 403", code)
+	}
+
+	// A subject-scoped SLO target is evaluated only on that workflow's runs.
+	for i := range 5 {
+		done := now.Add(time.Duration(-i-1) * time.Minute)
+		err := st.UpsertDevOpsRun(ctx, hubstore.DevOpsRun{
+			HubRepoID: actionRepo, RunID: fmt.Sprintf("deploy-%d", i), Attempt: 1, Workflow: "deploy",
+			Conclusion: "success", StartedAt: done, CompletedAt: done, DurationMS: 10000, IngestedAt: done,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, sum = get(testToken, "summary")
+	sloViews, _ := sum["slos"].([]any)
+	if len(sloViews) != 2 {
+		t.Fatalf("slos = %v, want 2", sum["slos"])
+	}
+	for _, v := range sloViews {
+		view, _ := v.(map[string]any)
+		want := float64(25)
+		if view["subject"] == "deploy" {
+			want = 5
+		}
+		if view["samples"] != want {
+			t.Errorf("slo %v samples = %v, want %v", view["subject"], view["samples"], want)
+		}
 	}
 }
