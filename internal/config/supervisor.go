@@ -1,6 +1,7 @@
 // The [supervisor] table: the local-only supervisor-pane launch keys
 // (command, cwd, multiplexer, session, pane_name, id), the managed
-// [supervisor.runtime], [supervisor.unblock], the eight built-in plugins in
+// [supervisor.runtime], [supervisor.unblock], [supervisor.devops] in
+// supervisor_devops.go, the eight built-in plugins in
 // supervisor_plugins.go, and custom [supervisor.plugins.<name>] entries. All
 // are LOCAL-ONLY (absent from committableKeys, so a committed layer is refused
 // before decode): the launch command runs on the operator's machine, an alert
@@ -62,6 +63,7 @@ type Supervisor struct {
 	SelfRelease SupervisorSelfRelease             `toml:"self_release"`
 	Vault       SupervisorVault                   `toml:"vault"`
 	HostHygiene SupervisorHostHygiene             `toml:"host_hygiene"`
+	DevOps      SupervisorDevOps                  `toml:"devops"`
 	Plugins     map[string]SupervisorCustomPlugin `toml:"plugins"`
 }
 
@@ -263,6 +265,7 @@ func DefaultSupervisor() Supervisor {
 		SelfRelease: DefaultSupervisorSelfRelease(),
 		Vault:       DefaultSupervisorVault(),
 		HostHygiene: DefaultSupervisorHostHygiene(),
+		DevOps:      DefaultSupervisorDevOps(),
 		Plugins:     map[string]SupervisorCustomPlugin{},
 	}
 }
@@ -634,6 +637,7 @@ func decodeSupervisor(dst *Supervisor, md toml.MetaData, p toml.Primitive) error
 		{"vault", &dst.Vault},
 		{"host_hygiene", &dst.HostHygiene},
 		{"runtime", &dst.Runtime},
+		{"devops", &dst.DevOps},
 	} {
 		if tp, ok := top[t.key]; ok {
 			if err := md.PrimitiveDecode(tp, t.dst); err != nil {
@@ -827,6 +831,9 @@ func validateSupervisor(section Supervisor) error {
 		return err
 	}
 	if err := validateSupervisorHostHygiene(section.HostHygiene); err != nil {
+		return err
+	}
+	if err := validateSupervisorDevOps(section.DevOps); err != nil {
 		return err
 	}
 	return validateSupervisorPlugins(section.Plugins)
