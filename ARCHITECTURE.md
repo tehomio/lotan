@@ -534,12 +534,12 @@ unavailable instead of running the agent unsandboxed.
   action stands, so a store failure may under-count by one.
 - **Supervisor wakes.** `SendSupervisorWake` returns `ErrSupervisorOffline`
   when no permitted supervisor is connected, so the caller can buffer the
-  wake. An approval-decided wake that is not delivered is only logged. A
+  wake. An approval-decided wake that is not delivered is only logged. That
+  wake is actionable: it never opens an escalation, and the supervisor closes
+  the open escalations about the decided card, its target or its bead. A
   worker-question wake is pushed off the client's receive loop; an
   undelivered one is logged at debug level and left to the supervisor's
-  question polling. That
-  wake is actionable: it never opens an escalation, and the supervisor closes
-  the open escalations about the decided card, its target or its bead.
+  question polling.
 - **Stale reconciliation.** `StaleReconciler` in `internal/hubsupervisor`
   runs once a minute by default. A failed read (beads, forge, repo list) leaves the
   affected escalations and cards untouched until the next pass; a failed
