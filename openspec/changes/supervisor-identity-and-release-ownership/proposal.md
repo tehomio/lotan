@@ -37,6 +37,7 @@ Decided by Aaron on 2026-12-22. The full list is in `openspec/changes/supervisor
 4. **Sequencing:** "Two phases". This phase does not depend on `lotan-xc5p6` and can ship early.
 5. **Repos:** `lotan`, `tevel` and `zaphon` from the start.
 6. **Ownership:** "One owner, recorded on the hub". The supervisor owns by default; an admin takes over with one command. While someone else owns the release, the hub refuses the supervisor's release actions and it only reports. Admin actions by a non-owner work, but warn and are logged.
+16. **Order and other repositories:** Phase 1 ships as its own release between 0.17.0 and `lotan-xc5p6`, because `lotan-xc5p6` relies on the hub refusing the supervisor. The `tevel` and `zaphon` companion epics are filed at publish, blocked by the `lotan` release they need. Neither plan is added to the drain list at publish.
 
 ## Accepted risk
 

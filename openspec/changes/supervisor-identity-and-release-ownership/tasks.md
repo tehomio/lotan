@@ -1,6 +1,6 @@
 # Tasks: Supervisor Identity & Release Ownership
 
-Six packages. Packages in the same wave change different files. The epic has no dependency on `lotan-xc5p6`.
+Six packages. Packages in the same wave change different files. The epic does not depend on `lotan-xc5p6` and ships before it.
 
 ## Wave 1
 

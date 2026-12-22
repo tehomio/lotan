@@ -69,6 +69,7 @@ Answered by Aaron on 2026-12-22 (chosen option first; free text quoted).
 13. **Fleet update:** "Hosts follow a hub-approved version": binary, user assets and the local settings named in the plan. Busy workers finish first; the supervisor restarts last. A repo's asset PR merges only once that repo's worker runs the new version. A rollback moves hosts back the same way.
 14. **Soak:** "Hub measures, supervisor can only be stricter". Fixed signals against the level before the release. The supervisor may extend or fail a soak, never shorten or pass it. Defaults: 60 minutes, 2 hours for high-risk releases.
 15. **Scope summary confirmed**, including: the hub runs every fixed step; models only propose plans, diagnose, resolve conflicts (workers) and review merged results.
+16. **Order and other repositories:** Phase 1 ships as its own release between 0.17.0 and `lotan-xc5p6`, because `lotan-xc5p6` relies on the hub refusing the supervisor. The `tevel` and `zaphon` companion epics are filed at publish, blocked by the `lotan` release they need. Neither plan is added to the drain list at publish.
 
 ## Changes to `lotan-xc5p6`
 
