@@ -1151,9 +1151,9 @@ message BenchArmSummary {
   double mean_cache_hit_ratio = 14;
   // Whether the arm is on the Pareto frontier.
   bool pareto_optimal = 15;
-  // Median total tokens per trial.
+  // Mean of per-task median tokens per trial.
   double median_tokens = 16;
-  // Median USD cost per trial; meaningful only when median_known.
+  // Mean of per-task median USD per trial; meaningful only when median_known.
   double median_usd = 17;
   // Whether median_tokens and median_usd are known.
   bool median_known = 18;
@@ -1161,7 +1161,7 @@ message BenchArmSummary {
   double cost_per_pass_usd = 19;
   // Whether cost_per_pass_usd is priced.
   bool cost_per_pass_known = 20;
-  // Pass rate per unit of cost efficiency.
+  // Fraction of valid trials within the efficiency limits.
   double efficiency_pass_rate = 21;
   // Whether the efficiency fields are known.
   bool efficiency_known = 22;
