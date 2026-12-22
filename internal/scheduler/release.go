@@ -251,12 +251,20 @@ func (s *Scheduler) captureResearch(run model.RunState, report *TickReport) {
 // returned error into UNARCHIVED; reap lets it propagate — see each call
 // site's own doc comment for why the two failure policies differ.
 func (s *Scheduler) archiveRun(runID string, report *TickReport, when *time.Time) (string, error) {
+	return s.archiveRunWith(runID, report, when, false)
+}
+
+// archiveRunWith is archiveRun with keepParkLabel: true leaves a parked bead's
+// ParkLabel in place (hub-worker park hands the block to the hub and keeps the
+// human-attention label on the bead while archiving the local run so a later
+// re-dispatch starts afresh).
+func (s *Scheduler) archiveRunWith(runID string, report *TickReport, when *time.Time, keepParkLabel bool) (string, error) {
 	runDir := s.Config.RunDir(runID)
 	run, err := s.Store.LoadRun(runID)
 	if err != nil {
 		return "", err
 	}
-	if run.ParkFlagged {
+	if run.ParkFlagged && !keepParkLabel {
 		// Archiving ends the parking episode; once the journal moves, nothing could remove the
 		// label later. A refused removal is reported, not raised.
 		if err := s.endParking(run, report); err != nil {
