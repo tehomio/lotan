@@ -33,6 +33,7 @@ import (
 	"github.com/tehomio/lotan/internal/hcrpc"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/prompts"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/webview"
@@ -287,7 +288,13 @@ func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 // refusal writes nothing.
 func TestClientRelaysSupervisorActions(t *testing.T) {
 	f := newFixture(t)
-	addr := startHub(t)
+	// The governed action routes audit and budget in the hub store.
+	store, err := hubstore.Open(context.Background(), hubstore.Config{DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	addr := startHubWith(t, hubserver.Options{AllowUnauthenticated: true, Store: store})
 	base := "http://" + addr
 	worker := map[string]string{hcrpc.LabelFleet: "alpha", hcrpc.LabelBead: "t"}
 	f.hc.AddTerminal(hcrpc.Terminal{Address: "t3", Labels: worker})

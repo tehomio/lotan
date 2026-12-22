@@ -315,6 +315,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		Dispatcher:           dispatcher,
 		Trackers:             trackers,
 		Dependencies:         &effectiveSup.Dependencies,
+		Budgets:              effectiveSup.serverBudgets(),
+		Guardrails:           effectiveSup.Guardrails,
+		GuardrailsForRepo:    effectiveSup.repoGuardrails,
 		OnSupervisorConnect: func(ctx context.Context) {
 			if host != nil {
 				host.Replay(ctx)

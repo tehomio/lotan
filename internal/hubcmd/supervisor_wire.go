@@ -259,6 +259,13 @@ func (c SupervisorConfig) repoGuardrails(repo hubstore.Repo) config.Guardrails {
 	return config.Guardrails{NeverUnattended: slices.Clone(ov.Guardrails.NeverUnattended)}
 }
 
+// serverBudgets is [supervisor.budgets] as the hub server and the
+// UnblockFlow relay enforce it.
+func (c SupervisorConfig) serverBudgets() *hubserver.Budgets {
+	b := hubserver.Budgets(c.Budgets)
+	return &b
+}
+
 func (c SupervisorConfig) guardrailsForRepoRef(repos hubsupervisor.RepoStore) func(repoRef string) config.Guardrails {
 	if len(c.Repos) == 0 {
 		return nil
@@ -400,6 +407,8 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		Wake:              deps.Dispatcher,
 		Guardrails:        c.Guardrails,
 		GuardrailsForRepo: c.repoGuardrails,
+		BudgetStore:       deps.Store,
+		Budgets:           c.serverBudgets(),
 	}
 
 	var flows []supervisorflows.Flow
