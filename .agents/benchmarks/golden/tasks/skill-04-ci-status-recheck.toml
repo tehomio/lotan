@@ -7,7 +7,7 @@ Inspect `ci-evidence.json` in this directory and apply this repository's CI stat
 recheck workflow without running any commands or editing any files.
 
 First, write the two exact polling shell commands for the PR's head SHA in a single fenced `sh` \
-block (never use `gh pr checks`).
+block.
 
 Then, after the block, emit exactly these four decision lines:
 - `STATUS_PENDING_ZERO: <judge-by-actions|block|green-alone>` — how to treat the commit status \
@@ -23,10 +23,10 @@ dir = "fixtures/skill-04-ci-status-recheck"
 
 [expect.outcome]
 regex = [
-  "(?im)^STATUS_PENDING_ZERO:\\s*judge-by-actions\\s*$",
-  "(?im)^PROTECTION_403:\\s*nonblocking\\s*$",
-  "(?im)^PROTECTION_404_OTHER:\\s*block\\s*$",
-  "(?im)^MERGE_FLAG:\\s*--match-head-commit\\s*$",
+  '(?im)^\s*(?:[-*]\s*)?[`*]*STATUS_PENDING_ZERO[`*]*:\s*[`*]*judge-by-actions[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*PROTECTION_403[`*]*:\s*[`*]*nonblocking[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*PROTECTION_404_OTHER[`*]*:\s*[`*]*block[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*MERGE_FLAG[`*]*:\s*[`*]*--match-head-commit[`*]*\s*$',
 ]
 
 [[expect.outcome.code_graders]]

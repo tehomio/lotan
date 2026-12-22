@@ -82,7 +82,7 @@ func TestBenchProbeExitingProcessDisappears(t *testing.T) {
 	readlinkCwd = func(path string) (string, error) {
 		if path == exiting {
 			if looks++; looks == 2 {
-				_ = os.Remove(filepath.Join(root, "100", "status"))
+				_ = os.RemoveAll(filepath.Join(root, "100"))
 			}
 		}
 		return old(path)

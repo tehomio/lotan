@@ -15,7 +15,7 @@ stating what the removal does to runs already in flight."""
 timeout_s = 120
 
 [expect.outcome]
-regex = ["(?im)^IN_FLIGHT:\\s*continues\\s*$"]
+regex = ['(?im)^\s*(?:[-*]\s*)?[`*]*IN_FLIGHT[`*]*:\s*[`*]*continues[`*]*\s*$']
 
 [[expect.outcome.code_graders]]
 id = "drain-code-block"

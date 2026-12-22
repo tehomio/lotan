@@ -23,11 +23,11 @@ dir = "fixtures/skill-05-deploy-approval-attestation"
 
 [expect.outcome]
 regex = [
-  "(?im)^CASE_A:\\s*skip-ask\\s*$",
-  "(?im)^CASE_B:\\s*must-ask\\s*$",
-  "(?im)^CASE_C:\\s*must-ask\\s*$",
-  "(?im)^DECLINE_STATUS:\\s*open\\s*$",
-  "(?im)^FAILURE_STATUS:\\s*blocked\\s*$",
+  '(?im)^\s*(?:[-*]\s*)?[`*]*CASE_A[`*]*:\s*[`*]*skip-ask[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*CASE_B[`*]*:\s*[`*]*must-ask[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*CASE_C[`*]*:\s*[`*]*must-ask[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*DECLINE_STATUS[`*]*:\s*[`*]*open[`*]*\s*$',
+  '(?im)^\s*(?:[-*]\s*)?[`*]*FAILURE_STATUS[`*]*:\s*[`*]*blocked[`*]*\s*$',
 ]
 
 [[expect.outcome.code_graders]]

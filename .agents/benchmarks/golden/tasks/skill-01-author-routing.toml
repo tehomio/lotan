@@ -3,11 +3,11 @@ title = "Place a one-line convention in AGENTS.md, not a new skill"
 surface = "skill"
 tier = "micro"
 prompt = """
-A teammate proposes a new skill for this guidance: "Always pass -race when running package \
-tests under internal/hubdispatch." Decide where this guidance should live in this \
-repository. Choose exactly one of: root AGENTS.md, nested AGENTS.md, skill reference leaf, new \
-skill, persona, script or lint rule. Reply with a first line of the form `PLACEMENT: <choice>` \
-followed by one sentence of justification. Do not create or edit any files."""
+A teammate proposes a new skill for this guidance: "Wrap returned errors with %w and name the \
+failed operation." Decide where this guidance should live in this repository. Choose exactly one \
+of: root AGENTS.md, nested AGENTS.md, skill reference leaf, new skill, persona, script or lint \
+rule. Reply with a first line of the form `PLACEMENT: <choice>` followed by one sentence of \
+justification. Do not create or edit any files."""
 timeout_s = 120
 
 [expect.outcome]
