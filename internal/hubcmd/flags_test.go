@@ -13,7 +13,7 @@ func resolveServe(t *testing.T, env map[string]string, args ...string) (ServeCon
 	t.Helper()
 	t.Setenv("HOME", "/home/tester")
 	for _, k := range []string{
-		string(envDBDriver), string(envDBDSN), string(envLeaseTTL), string(envDispatchInterval),
+		string(envDBDriver), string(envDBDSN), string(envLeaseTTL), string(envLeaseAckTimeout), string(envDispatchInterval),
 		string(envCloseoutInterval), string(envStrictWorkerAuth), string(envAuthConfig),
 		string(envReposConfig), string(envWorkspaceDir),
 	} {
@@ -42,20 +42,25 @@ func TestServeFlagsDefaultsAndPrecedence(t *testing.T) {
 	}{
 		{name: "defaults", want: func(c ServeConfig) bool {
 			return c.DBDriver == DBDriverSQLite && c.DBDSN == "/home/tester/.lotan/hub.sqlite" &&
-				c.LeaseTTL == 5*time.Minute && c.DispatchInterval == 5*time.Second &&
+				c.LeaseTTL == 5*time.Minute && c.LeaseAckTimeout == 2*time.Minute && c.DispatchInterval == 5*time.Second &&
 				c.CloseoutInterval == 30*time.Second && !c.StrictWorkerAuth &&
 				c.AuthConfig == "" && c.ReposConfig == "" && c.WorkspaceDir == "/home/tester/.lotan/hub-workspaces"
 		}},
 		{name: "env beats default", env: map[string]string{
 			"LOTAN_SERVER_LEASE_TTL": "2m", "LOTAN_SERVER_CLOSEOUT_INTERVAL": "10s", "LOTAN_SERVER_STRICT_WORKER_AUTH": "true",
+			"LOTAN_SERVER_LEASE_ACK_TIMEOUT": "45s",
 		},
 			want: func(c ServeConfig) bool {
-				return c.LeaseTTL == 2*time.Minute && c.CloseoutInterval == 10*time.Second && c.StrictWorkerAuth
+				return c.LeaseTTL == 2*time.Minute && c.CloseoutInterval == 10*time.Second && c.StrictWorkerAuth &&
+					c.LeaseAckTimeout == 45*time.Second
 			}},
-		{name: "flag beats env", env: map[string]string{"LOTAN_SERVER_DISPATCH_INTERVAL": "9s", "LOTAN_SERVER_CLOSEOUT_INTERVAL": "9s"},
-			args: []string{"--dispatch-interval", "1s", "--closeout-interval", "200ms"},
+		{name: "flag beats env", env: map[string]string{
+			"LOTAN_SERVER_DISPATCH_INTERVAL": "9s", "LOTAN_SERVER_CLOSEOUT_INTERVAL": "9s", "LOTAN_SERVER_LEASE_ACK_TIMEOUT": "9s",
+		},
+			args: []string{"--dispatch-interval", "1s", "--closeout-interval", "200ms", "--lease-ack-timeout", "3m"},
 			want: func(c ServeConfig) bool {
-				return c.DispatchInterval == time.Second && c.CloseoutInterval == 200*time.Millisecond
+				return c.DispatchInterval == time.Second && c.CloseoutInterval == 200*time.Millisecond &&
+					c.LeaseAckTimeout == 3*time.Minute
 			}},
 		{name: "postgres dsn implies postgres", args: []string{"--db-dsn", "postgres://u@h/db"},
 			want: func(c ServeConfig) bool { return c.DBDriver == DBDriverPostgres && c.DBDSN == "postgres://u@h/db" }},
@@ -131,6 +136,8 @@ func TestServeFlagsRefusesInvalidValues(t *testing.T) {
 		{name: "zero lease ttl", args: []string{"--lease-ttl", "0s"}},
 		{name: "negative dispatch interval", args: []string{"--dispatch-interval=-1s"}},
 		{name: "zero closeout interval", args: []string{"--closeout-interval", "0s"}},
+		{name: "zero lease ack timeout", args: []string{"--lease-ack-timeout", "0s"}},
+		{name: "env bad lease ack timeout", env: map[string]string{"LOTAN_SERVER_LEASE_ACK_TIMEOUT": "soon"}},
 		{name: "unparsable lease ttl", args: []string{"--lease-ttl", "soon"}},
 		{name: "unknown driver", args: []string{"--db-driver", "mysql"}},
 		{name: "explicit sqlite with postgres dsn", args: []string{"--db-driver", "sqlite", "--db-dsn", "postgres://h/db"}},

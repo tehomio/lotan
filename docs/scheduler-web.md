@@ -59,6 +59,7 @@ terminal attach, dashboard). Logs go to stderr; SIGINT and SIGTERM shut it down.
 | `--db-driver` | `LOTAN_SERVER_DB_DRIVER` | `sqlite` | hub store: `sqlite` or `postgres`; a `postgres://` or `postgresql://` `--db-dsn` implies `postgres` |
 | `--db-dsn` | `LOTAN_SERVER_DB_DSN` | `~/.lotan/hub.sqlite` | hub store path (SQLite) or connection URL (Postgres) |
 | `--lease-ttl` | `LOTAN_SERVER_LEASE_TTL` | `5m` | bead lease time-to-live without renewal (positive) |
+| `--lease-ack-timeout` | `LOTAN_SERVER_LEASE_ACK_TIMEOUT` | `2m` | how long a dispatched lease waits for the worker's acknowledgement before its bead is re-dispatched (positive) |
 | `--dispatch-interval` | `LOTAN_SERVER_DISPATCH_INTERVAL` | `5s` | how often queued beads are dispatched to workers (positive) |
 | `--closeout-interval` | `LOTAN_SERVER_CLOSEOUT_INTERVAL` | `30s` | how often the server-side epic closeout pass runs (positive) |
 | `--strict-worker-auth` | `LOTAN_SERVER_STRICT_WORKER_AUTH` | `false` | refuse the admin `--token-file` as a worker credential; require per-worker tokens |
@@ -289,8 +290,9 @@ the one with fewest leases, then the lowest client id:
 
 A lease is a hub-store row (at most one live lease per bead), then the Dolt
 claim, then a `DispatchLease` on the worker's `Connect` stream. A lease the
-worker does not acknowledge within 15 s goes back to Dolt with a
-`[hub-lease-ack-timeout]` note. A refused lease goes back with no note, and the
+worker does not acknowledge within `--lease-ack-timeout` (2 minutes by default)
+goes back to Dolt with a `[hub-lease-ack-timeout]` note, and the worker is told
+to abort it. A refused lease goes back with no note, and the
 hub offers that bead to other workers for a minute. An active lease not renewed
 before `--lease-ttl` runs out is marked `expired`. Its bead goes back to Dolt
 with a `[hub-lease-expired]` handoff note and is leased again with the next
@@ -351,13 +353,19 @@ guardrail, API budget, provider throttle or memory pressure).
 Each tick still runs every reconcile phase (reconcile, revive, park, dead
 workers, reap, worktree sweep) over its runs, but never lists drains, closes
 epics, calls `bd ready` or `bd claim`. Instead it takes the `DispatchLease`
-messages the hub sent; a lease wakes the conductor's cadence at once, so it is
-answered well within the 15 s ack timeout. A lease is refused
+messages the hub sent; a lease wakes the conductor's cadence at once. A worker
+acknowledges an admitted lease only once its worktree and pane are up, so the
+ack timeout must cover a tick already under way plus that start. A lease is refused
 (`LeaseAck{accepted: false}`, nothing written to the tracker) when the local
 guardrails a selected bead faces refuse it: no worker command, worktrees off
 under `require_worktree`, a `never_unattended` or control-character label, an
 operator pause, a memory, API-budget or provider hold, no free pane, the
-per-tick spawn ramp, or a bead that already has a run here. An admitted lease
+per-tick spawn ramp, or a bead that already has a run here. A tick queues every
+refusal before it starts the first admitted lease, and once a tick has published
+the worker's capacity, a lease received while as many leases already wait as
+the next tick can start (the free panes, capped by `max_spawns_per_tick`) is
+refused on receipt. Either way an excess lease goes back to the hub at once
+instead of waiting out its ack timeout. An admitted lease
 starts exactly like a claimed bead — `run.claimed` (with `lease_id` and
 `fencing_token`), a worktree off `target_branch` when set (else the drain epic's
 integration branch, as a drained child gets), a pane — and is answered
@@ -385,7 +393,8 @@ reports `completed` (with its pull request URL and branch), a run the
 scheduler would release reports `failed`, one it would block reports `parked`.
 On `AbortLease` or `LeaseRenewed{valid: false}` the worker culls the run's pane
 and journals it released, and drops every later tracker write for that bead;
-it never calls `bd release`. While the hub is unreachable the worker keeps
+it never calls `bd release`. A lease aborted while its worktree was being
+created gets no pane: the run is journalled released just before the spawn. While the hub is unreachable the worker keeps
 supervising its leased panes, queues acks and reports and delivers them after
 the next `Hello` and capacity, and never selects or claims locally. Every
 report is also journalled on the scheduler run (`lease.report_queued`, settled

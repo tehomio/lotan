@@ -262,7 +262,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	}
 	trackers := hubdispatch.DoltTrackers(os.Getenv(string(envDoltUser)), os.Getenv(string(envDoltPassword)), *doltTLS)
 	dispatchOpts := hubdispatch.Options{
-		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, Interval: cfg.DispatchInterval, Log: log,
+		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, AckTimeout: cfg.LeaseAckTimeout,
+		Interval: cfg.DispatchInterval, Log: log,
 	}
 	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir}
 	mirrorsFor(mirrors, forgeClient, forgeCfg)

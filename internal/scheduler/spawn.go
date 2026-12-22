@@ -555,6 +555,15 @@ func (s *Scheduler) launchClaimed(
 		return false, nil
 	}
 
+	// A hub lease aborted while its worktree was being created (the hub's
+	// ack timeout, an operator abort) gets no pane: the hub has already
+	// taken the bead back, and a pane spawned now would only be culled.
+	if s.hubWorker != nil && s.hubWorker.fencedBead(runID) {
+		reason := "lotan-server aborted the lease before its pane was spawned"
+		report.Add(LeaseAbortedKind, runID, reason)
+		return false, s.release(runID, reason, report)
+	}
+
 	// The chain: buildPaneModel decides the provider, model, effort and
 	// cross_family; spawnPane launches the worker; run.spawned journals the
 	// route below (provider and cross_family, for Build and Research).

@@ -100,6 +100,11 @@ type HubWorker struct {
 	free     int
 	hold     string
 	measured bool
+	// admit is how many leases the next tick could start, as last
+	// published: the free slots capped by max_spawns_per_tick. Once measured,
+	// a lease received while admit leases already wait is refused on
+	// receipt rather than left unanswered behind a slow tick.
+	admit int
 
 	// ended runs with the Vault token file path of every lease that ends
 	// (reported, refused, failed or aborted), under mu; nil does nothing. The
@@ -165,7 +170,10 @@ func (h *HubWorker) Wake() <-chan struct{} { return h.wake }
 func (h *HubWorker) Changed() <-chan struct{} { return h.notify }
 
 // Lease queues a DispatchLease for the next tick. A lease already pending or
-// held is ignored.
+// held is ignored. A lease beyond what the next tick could start (the last
+// published free slots, capped by max_spawns_per_tick) is refused at once,
+// so the hub re-dispatches it instead of waiting out its ack timeout behind
+// the leases ahead of it.
 func (h *HubWorker) Lease(l *hubpb.DispatchLease) {
 	if l == nil || l.GetLeaseId() == "" {
 		return
@@ -173,11 +181,19 @@ func (h *HubWorker) Lease(l *hubpb.DispatchLease) {
 	h.mu.Lock()
 	_, held := h.leases[l.GetLeaseId()]
 	dup := held || slices.ContainsFunc(h.pending, func(p *hubpb.DispatchLease) bool { return p.GetLeaseId() == l.GetLeaseId() })
-	if !dup {
+	excess := !dup && h.measured && len(h.pending) >= h.admit
+	switch {
+	case excess:
+		h.queue(&hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_LeaseAck{LeaseAck: &hubpb.LeaseAck{
+			LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken(),
+			Reason: fmt.Sprintf("the worker is at capacity: %d lease(s) already wait for the %d its next tick can start (free slots, max_spawns_per_tick)",
+				len(h.pending), h.admit),
+		}}})
+	case !dup:
 		h.pending = append(h.pending, l)
 	}
 	h.mu.Unlock()
-	if !dup {
+	if !dup && !excess {
 		signal(h.wake)
 	}
 }
@@ -533,11 +549,12 @@ func (h *HubWorker) reconcile(board model.Board) {
 	}
 }
 
-// publish records the capacity the tick measured.
-func (h *HubWorker) publish(free int, hold string) {
+// publish records the capacity the tick measured and how many leases the
+// next tick could start (admit).
+func (h *HubWorker) publish(free, admit int, hold string) {
 	h.mu.Lock()
 	changed := !h.measured || h.free != free || h.hold != hold
-	h.free, h.hold, h.measured = free, hold, true
+	h.free, h.admit, h.hold, h.measured = free, max(0, admit), hold, true
 	h.mu.Unlock()
 	if changed {
 		signal(h.notify)
@@ -775,25 +792,19 @@ type leaseTick struct {
 // startLeases starts or refuses every pending lease and publishes the
 // worker's capacity. A lease is started only when every local guardrail a
 // locally selected bead faces admits it; a refused one is answered
-// LeaseAck{accepted: false} and nothing is asked of the tracker.
+// LeaseAck{accepted: false} and nothing is asked of the tracker. Every
+// refusal is queued before the first (slow: worktree, pane) start, so a
+// lease over capacity or past max_spawns_per_tick is answered at once
+// rather than after the leases ahead of it started.
 func (s *Scheduler) startLeases(t *leaseTick, report *TickReport) error {
 	hold := s.workerHold(t)
 	started := 0
-	leases := s.hubWorker.takePending()
 	gate := &memoryGate{s: s}
-	for i, l := range leases {
+	var admitted []*hubpb.DispatchLease
+	for _, l := range s.hubWorker.takePending() {
 		reason := hold
 		if reason == "" {
-			reason = s.leaseRefusal(l, t, started, gate)
-		}
-		if reason == "" && !t.prepared {
-			if err := t.prepare(); err != nil {
-				for _, rest := range leases[i:] {
-					s.hubWorker.refuse(rest, "the worker could not place a pane: "+err.Error())
-				}
-				return err
-			}
-			t.prepared = true
+			reason = s.leaseRefusal(l, t, len(admitted), gate)
 		}
 		if reason != "" {
 			s.hubWorker.refuse(l, reason)
@@ -801,9 +812,21 @@ func (s *Scheduler) startLeases(t *leaseTick, report *TickReport) error {
 			report.Rejections = append(report.Rejections, map[string]string{"bead": l.GetBeadId(), "reason": reason})
 			continue
 		}
+		admitted = append(admitted, l)
+	}
+	for i, l := range admitted {
+		if !t.prepared {
+			if err := t.prepare(); err != nil {
+				for _, rest := range admitted[i:] {
+					s.hubWorker.refuse(rest, "the worker could not place a pane: "+err.Error())
+				}
+				return err
+			}
+			t.prepared = true
+		}
 		ok, err := s.startLease(l, t, report)
 		if err != nil {
-			for _, rest := range leases[i+1:] {
+			for _, rest := range admitted[i+1:] {
 				s.hubWorker.refuse(rest, "the worker's tick failed")
 			}
 			return err
@@ -816,7 +839,7 @@ func (s *Scheduler) startLeases(t *leaseTick, report *TickReport) error {
 	if hold == "" && free > 0 {
 		hold = gate.reason([]selection.Candidate{{}})
 	}
-	s.hubWorker.publish(free, hold)
+	s.hubWorker.publish(free, min(free, s.Config.Guardrails.MaxSpawnsPerTick), hold)
 	return nil
 }
 
