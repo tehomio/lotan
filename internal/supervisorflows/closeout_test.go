@@ -2,6 +2,7 @@ package supervisorflows
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -197,6 +198,36 @@ func TestActiveChangeIsArchivedAndPushedThenUnsyncedDeltasWake(t *testing.T) {
 	wantKinds(t, w, WakeDeltaSpecUnsynced)
 	if len(h.git.Calls) != 0 || len(h.forge.Merges) != 0 {
 		t.Fatalf("unsynced deltas pushed or merged: %v %+v", h.git.Calls, h.forge.Merges)
+	}
+}
+
+func TestArchiveOnlyPROnNonEpicHeadChecksPRHeadAndMerges(t *testing.T) {
+	// When epic/<id> was already merged and deleted and the open PR is an
+	// archive-only PR on another head, ChangeActive queries origin/<pr.HeadRef>
+	// so the CLEAN archive PR reaches squash-merge.
+	epic := CloseoutEpic{
+		Epic: "e1", Stage: model.CloseoutPROpen, PRNumber: 7, TerminalGate: gateMergedPR, Change: "chg",
+	}
+	h := newCoHarness(epic)
+	openPR(h, func(p *supervisorforge.PRSummary) { p.HeadRef = "openspec-archive/e1" })
+	h.git.ActiveErr = map[string]error{"origin/epic/e1": errors.New("exit status 128: Not a valid object name origin/epic/e1")}
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.git.ActiveChecks, []string{"origin/openspec-archive/e1"}) {
+		t.Fatalf("ChangeActive refs = %v, want [origin/openspec-archive/e1]", h.git.ActiveChecks)
+	}
+	if len(h.forge.Merges) != 1 || h.forge.Merges[0].Number != 7 || h.forge.Merges[0].HeadSHA != coHead {
+		t.Fatalf("merges = %+v, want #7 squash-merged at %s", h.forge.Merges, coHead)
+	}
+
+	// If the change is still active on that non-epic PR head, archiving opens
+	// and pushes the PR's head ref rather than epic/<id>.
+	h = newCoHarness(epic)
+	openPR(h, func(p *supervisorforge.PRSummary) { p.HeadRef = "openspec-archive/e1" })
+	h.git.Active["origin/openspec-archive/e1|chg"] = true
+	wantKinds(t, h.tick(t))
+	if !slices.Equal(h.git.OpenedRefs, []string{"origin/openspec-archive/e1"}) ||
+		!slices.Equal(h.git.Calls, []string{"archive chg", "push openspec-archive/e1"}) {
+		t.Fatalf("opened=%v calls=%v, want origin/openspec-archive/e1 archive+push", h.git.OpenedRefs, h.git.Calls)
 	}
 }
 

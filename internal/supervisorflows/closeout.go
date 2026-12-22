@@ -359,12 +359,16 @@ func (r *closeoutRun) epicPR(ctx context.Context) ([]WakeException, error) {
 		return escalated, nil
 	}
 	if r.e.TerminalGate == gateMergedPR && r.e.Change != "" {
-		active, err := r.f.Git.ChangeActive(ctx, r.e.Repo, "origin/"+r.e.branch(), r.e.Change)
+		head := pr.HeadRef
+		if head == "" {
+			head = r.e.branch()
+		}
+		active, err := r.f.Git.ChangeActive(ctx, r.e.Repo, "origin/"+head, r.e.Change)
 		if err != nil {
 			return escalated, err
 		}
 		if active {
-			wake, err := r.archiveEpicBranch(ctx)
+			wake, err := r.archiveEpicBranch(ctx, head)
 			return append(escalated, wake...), err
 		}
 	}
@@ -395,10 +399,10 @@ func validGate(gate string) error {
 	return fmt.Errorf("unknown terminal gate %q (want commit, draft-pr, ready-pr or merged-pr)", gate)
 }
 
-// archiveEpicBranch archives the change on epic/<id> and pushes it; the next
+// archiveEpicBranch archives the change on branch and pushes it; the next
 // tick sees the new head. It ends the epic's step either way.
-func (r *closeoutRun) archiveEpicBranch(ctx context.Context) ([]WakeException, error) {
-	tree, err := r.f.Git.OpenTree(ctx, r.e.Repo, "origin/"+r.e.branch())
+func (r *closeoutRun) archiveEpicBranch(ctx context.Context, branch string) ([]WakeException, error) {
+	tree, err := r.f.Git.OpenTree(ctx, r.e.Repo, "origin/"+branch)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +410,7 @@ func (r *closeoutRun) archiveEpicBranch(ctx context.Context) ([]WakeException, e
 	if err := tree.Archive(ctx, r.e.Change, r.e.Epic); err != nil {
 		return r.archiveFailure(err)
 	}
-	return nil, tree.Push(ctx, r.e.branch())
+	return nil, tree.Push(ctx, branch)
 }
 
 func (r *closeoutRun) archiveFailure(err error) ([]WakeException, error) {
