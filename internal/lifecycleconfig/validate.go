@@ -99,6 +99,7 @@ var (
 		"hooks":            hooksRule,
 		"architecture":     architectureRule,
 		"ux":               uxRule,
+		"devops":           devopsRule,
 		"package_owners": list(object(map[string]rule{
 			"persona":       ownerName,
 			"engineer_tier": oneOf("junior", "mid", "senior"),

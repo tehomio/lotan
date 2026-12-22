@@ -99,6 +99,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Release:      defaultRelease(),
 		Architecture: defaultArchitecture(),
 		UX:           defaultUX(),
+		DevOps:       defaultDevOps(),
 	}
 
 	overlayExpected := Effective{
@@ -144,6 +145,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Release:      defaultRelease(),
 		Architecture: defaultArchitecture(),
 		UX:           defaultUX(),
+		DevOps:       defaultDevOps(),
 	}
 
 	labeledExpected := overlayExpected
@@ -184,6 +186,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Release:       defaultRelease(),
 		Architecture:  defaultArchitecture(),
 		UX:            defaultUX(),
+		DevOps:        defaultDevOps(),
 	}
 
 	emptyTablesExpected := coreExpected
