@@ -118,6 +118,18 @@ func (e *Executor) ExecuteRollback(ctx context.Context, req Request) (RollbackRe
 	return out, nil
 }
 
+// AdapterConfig returns the named adapter's trusted configuration with every
+// unset optional knob defaulted (WithDefaults), and false when the server
+// config has no such adapter. A caller uses it to see whether an adapter has a
+// verify_command, a rollback_command or a soak window before it asks for one.
+func (e *Executor) AdapterConfig(name string) (DeployAdapterConfig, bool) {
+	cfg, ok := e.Adapters[name]
+	if !ok {
+		return DeployAdapterConfig{}, false
+	}
+	return cfg.WithDefaults(), true
+}
+
 // adapter resolves and validates req's adapter, and checks ctx.
 func (e *Executor) adapter(ctx context.Context, req Request) (DeployAdapterConfig, error) {
 	cfg, ok := e.Adapters[req.Adapter]

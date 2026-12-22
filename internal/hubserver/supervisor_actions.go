@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -79,6 +80,7 @@ type BeadWriter interface {
 	AddLabel(beadID, label string) error
 	RemoveLabel(beadID, label string) error
 	Note(beadID, text string) error
+	SetMetadata(beadID string, metadata json.RawMessage) error
 	Block(beadID, reason string) error
 	Release(beadID, reason string) error
 	Close(beadID, reason string) error
@@ -513,6 +515,12 @@ type beadCreateRequest struct {
 	Parent string `json:"parent"`
 	// BlockedBy are existing beads that block the new one.
 	BlockedBy []string `json:"blockedBy"`
+	// CausedBy are existing beads or epics that caused the new one: a
+	// non-blocking caused-by edge.
+	CausedBy []string `json:"causedBy"`
+	// Metadata, when set, is a JSON object stored on the new bead (for
+	// example metadata.defect_origin).
+	Metadata json.RawMessage `json:"metadata"`
 	// TargetHost pins the bead to the worker host of that name (host:<h>).
 	TargetHost string `json:"targetHost"`
 	// TargetTags require workers carrying each tag (worker-tag:<t>).
@@ -569,6 +577,10 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("drainNote over %d bytes", maxActionReasonBytes))
 		return
 	}
+	if err := checkBeadLinks(body.CausedBy, body.Metadata); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
 	labels := slices.Clone(body.Labels)
 	for _, l := range labels {
 		if strings.TrimSpace(l) == "" || strings.ContainsAny(l, "\n\r\x00") {
@@ -600,6 +612,7 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 	rec, err := bw.Create(doltbeads.CreateBeadRequest{
 		Title: body.Title, Description: body.Description, IssueType: body.IssueType, Priority: body.Priority,
 		Labels: labels, Parent: strings.TrimSpace(body.Parent), Blockers: body.BlockedBy,
+		CausedBy: body.CausedBy, Metadata: body.Metadata,
 	})
 	if err != nil {
 		status, code := trackerStatus(err)
@@ -635,11 +648,35 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 	s.succeed(w, r, ev, http.StatusCreated, out)
 }
 
+// maxBeadMetadataBytes bounds a bead's metadata document.
+const maxBeadMetadataBytes = 16 * 1024
+
+// checkBeadLinks validates the caused-by targets and metadata of a bead
+// request: each target must be a bead id and the metadata one JSON object.
+func checkBeadLinks(causedBy []string, metadata json.RawMessage) error {
+	for _, id := range causedBy {
+		if !beads.ValidID(id) {
+			return fmt.Errorf("causedBy %q is not a bead id", id)
+		}
+	}
+	if len(bytes.TrimSpace(metadata)) == 0 {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	switch {
+	case len(metadata) > maxBeadMetadataBytes:
+		return fmt.Errorf("metadata over %d bytes", maxBeadMetadataBytes)
+	case json.Unmarshal(metadata, &obj) != nil || obj == nil:
+		return errors.New("metadata must be a JSON object")
+	}
+	return nil
+}
+
 type depEdit struct {
 	// DependsOn is the bead the edited bead depends on.
 	DependsOn string `json:"dependsOn"`
-	// Type is "blocks" (DependsOn blocks it) or "parent-child" (DependsOn is
-	// its parent).
+	// Type is "blocks" (DependsOn blocks it), "parent-child" (DependsOn is
+	// its parent) or "caused-by" (DependsOn caused it; never blocks).
 	Type string `json:"type"`
 }
 
@@ -658,6 +695,10 @@ type beadUpdateRequest struct {
 	// Release, when set, returns the bead to open with this reason.
 	Release *string   `json:"release"`
 	Deps    []depEdit `json:"deps"`
+	// CausedBy adds a non-blocking caused-by edge to each bead or epic.
+	CausedBy []string `json:"causedBy"`
+	// Metadata, when set, replaces the bead's metadata with a JSON object.
+	Metadata json.RawMessage `json:"metadata"`
 }
 
 // handleBeadUpdate serves PATCH /api/v1/repos/{repoId}/beads/{beadId}. The
@@ -674,7 +715,8 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("beadId")
 	switch {
-	case len(body.AddLabels)+len(body.RemoveLabels)+len(body.Deps) == 0 && body.Note == "" && body.Block == nil && body.Release == nil:
+	case len(body.AddLabels)+len(body.RemoveLabels)+len(body.Deps)+len(body.CausedBy) == 0 && len(bytes.TrimSpace(body.Metadata)) == 0 &&
+		body.Note == "" && body.Block == nil && body.Release == nil:
 		writeError(w, http.StatusBadRequest, "bad-request", "nothing to update")
 		return
 	case body.Block != nil && body.Release != nil:
@@ -682,6 +724,10 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	case len(body.Note) > maxNoteBytes:
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("note over %d bytes", maxNoteBytes))
+		return
+	}
+	if err := checkBeadLinks(body.CausedBy, body.Metadata); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
 		return
 	}
 	for _, l := range append(slices.Clone(body.AddLabels), body.RemoveLabels...) {
@@ -699,6 +745,12 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 	var steps []updateStep
 	for _, d := range body.Deps {
 		steps = append(steps, updateStep{"dep " + d.Type + " " + d.DependsOn, func() error { return bw.AddDep(id, d.DependsOn, d.Type) }})
+	}
+	for _, c := range body.CausedBy {
+		steps = append(steps, updateStep{"dep caused-by " + c, func() error { return bw.AddDep(id, c, "caused-by") }})
+	}
+	if len(bytes.TrimSpace(body.Metadata)) > 0 {
+		steps = append(steps, updateStep{"metadata", func() error { return bw.SetMetadata(id, body.Metadata) }})
 	}
 	for _, l := range body.AddLabels {
 		steps = append(steps, updateStep{"+label " + l, func() error { return bw.AddLabel(id, l) }})
@@ -1318,6 +1370,12 @@ type deployRequest struct {
 	// ApprovalID names the approval card explicitly; otherwise the newest
 	// deploy card of the target is used.
 	ApprovalID string `json:"approvalId"`
+	// DeploySHA is the commit the deploy ships and PreviousSHA the one it
+	// replaces; the adapter's verify_command, soak window and
+	// rollback_command act on them. An unset PreviousSHA falls back to the
+	// last healthy soak's commit.
+	DeploySHA   string `json:"deploySha"`
+	PreviousSHA string `json:"previousSha"`
 }
 
 type deployResponse struct {
@@ -1332,6 +1390,9 @@ type deployResponse struct {
 	BlastPaths  []string `json:"blastMatches"`
 	ApprovalID  string   `json:"approvalId,omitempty"`
 	BlastReason string   `json:"blastCallout,omitempty"`
+	// PostDeploy is the adapter's post-deploy verification and soak, set when
+	// the adapter declares a verify_command or a soak_window.
+	PostDeploy *postDeployView `json:"postDeploy,omitempty"`
 }
 
 func newDeployResponse(res hubdeploy.Result, approvalID string) deployResponse {
@@ -1407,6 +1468,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Adapter, body.BeadID = strings.TrimSpace(body.Adapter), strings.TrimSpace(body.BeadID)
+	body.DeploySHA, body.PreviousSHA = strings.TrimSpace(body.DeploySHA), strings.TrimSpace(body.PreviousSHA)
 	if body.Adapter == "" {
 		writeError(w, http.StatusBadRequest, "bad-request", "adapter is required")
 		return
@@ -1444,7 +1506,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.opts.Deployer.Execute(r.Context(), hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
-		DeployHold: rt.DeployHold, Approval: state,
+		DeployHold: rt.DeployHold, Approval: state, DeploySHA: body.DeploySHA, PreviousDeploySHA: body.PreviousSHA,
 	})
 	var failed *hubdeploy.FailedError
 	switch {
@@ -1476,6 +1538,41 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail["exitCode"], detail["dangerous"] = res.ExitCode, res.BlastRadius.Dangerous
+	out := newDeployResponse(res, approval.ApprovalID)
+	if pd := s.postDeploy(); pd != nil {
+		post, perr := pd.Run(r.Context(), PostDeployRequest{
+			Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID,
+			DeploySHA: body.DeploySHA, PreviousSHA: body.PreviousSHA,
+		})
+		out.PostDeploy = newPostDeployView(post)
+		if post.Configured {
+			detail["soakId"], detail["soakStatus"] = post.Soak.SoakID, post.Soak.Status
+			s.publish(ChangeDefects, repo.HubRepoID)
+		}
+		if post.VerifyFailed && s.opts.Defects != nil {
+			if derr := s.opts.Defects.DeployRegression(r.Context(), repo.HubRepoID, post.Soak, post.Reason); derr != nil {
+				s.log.Warn("defects flow was not told of the failed deploy", "soak", post.Soak.SoakID, "err", derr)
+			}
+		}
+		switch {
+		case perr != nil:
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", "post-deploy: "+perr.Error())
+			return
+		case post.VerifyFailed:
+			code, msg := "deploy-rolled-back", "the deploy was rolled back after its smoke check failed; holds are set"
+			if post.RollbackFailed {
+				code, msg = "rollback-failed", "the smoke check failed and the rollback did not leave a verified runtime; holds are set"
+			}
+			ev.Outcome, ev.Reason = AuditFailed, post.Reason
+			s.auditBestEffort(r, ev)
+			writeJSON(w, http.StatusBadGateway, struct {
+				Error   string `json:"error"`
+				Message string `json:"message"`
+				deployResponse
+			}{code, msg, out})
+			return
+		}
+	}
 	if body.BeadID != "" {
 		if bw, berr := s.beadWriter(repo); berr == nil {
 			if nerr := bw.Note(body.BeadID, fmt.Sprintf("lotan-server deployed adapter %s (%s)", body.Adapter, res.Duration.Round(time.Second))); nerr != nil {
@@ -1483,7 +1580,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.succeed(w, r, ev, http.StatusOK, newDeployResponse(res, approval.ApprovalID))
+	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
 // deployNeedsApproval answers a deploy refused for want of approval: 409,

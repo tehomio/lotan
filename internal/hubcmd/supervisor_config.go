@@ -17,6 +17,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
@@ -57,6 +58,7 @@ const (
 	flowCloseout = supervisorflows.CloseoutFlowName
 	flowRenovate = supervisorflows.RenovateFlowName
 	flowDeploy   = supervisorflows.DeployFlowName
+	flowDefects  = supervisorflows.DefectsFlowName
 )
 
 var (
@@ -103,12 +105,17 @@ type SupervisorConfig struct {
 	CloseoutFlow bool
 	RenovateFlow bool
 	DeployFlow   bool
+	// DefectsFlow turns the escaped-defect flow on ([flows.defects]); default
+	// false.
+	DefectsFlow bool
 	// Guardrails is the top-level [guardrails] table (defaults from
 	// config.DefaultGuardrails).
 	Guardrails config.Guardrails
 	// Supervisor holds the resolved flow configuration (alerts, unblock,
 	// closeout, renovate, deploy, vault) passed to hubsupervisor.Host.
 	Supervisor config.Supervisor
+	// DefectWebhooks are the configured defect webhooks by source name.
+	DefectWebhooks map[string]hubsupervisor.DefectWebhookConfig
 	// Webhooks are the configured push alert webhooks by source name.
 	Webhooks map[string]hubsupervisor.WebhookConfig
 	// Adapters are the trusted deploy adapters, by name.
@@ -172,6 +179,7 @@ type supervisorConfigFile struct {
 	Closeout     *closeoutTable       `toml:"closeout"`
 	Renovate     *renovateTable       `toml:"renovate"`
 	Deploy       deployTable          `toml:"deploy"`
+	Defects      *defectsTable        `toml:"defects"`
 	Repos        map[string]repoTable `toml:"repos"`
 	ReleaseTrain releaseTrainTable    `toml:"release_train"`
 	Dependencies dependenciesTable    `toml:"dependencies"`
@@ -306,6 +314,41 @@ type adapterTable struct {
 	VaultPolicy     string            `toml:"vault_policy"`
 	BlastPatterns   []string          `toml:"blast_patterns"`
 	Env             map[string]string `toml:"env"`
+	VerifyCommand   []string          `toml:"verify_command"`
+	VerifyTimeout   string            `toml:"verify_timeout"`
+	RollbackCommand []string          `toml:"rollback_command"`
+	RollbackTimeout string            `toml:"rollback_timeout"`
+	SoakWindow      string            `toml:"soak_window"`
+	// SoakErrorThreshold is a pointer so an explicit value <= 0 is refused
+	// rather than read as unset.
+	SoakErrorThreshold *int `toml:"soak_error_threshold"`
+}
+
+// defectsTable is the server's [defects] table: the breaker, retention and
+// drain knobs of [supervisor.defects] (minus the standalone-only
+// inbound_revert_poll), plus the defect webhooks.
+type defectsTable struct {
+	PollInterval           string                        `toml:"poll_interval"`
+	RetentionDays          *int                          `toml:"retention_days"`
+	DrainMode              string                        `toml:"drain_mode"`
+	MaxDrainPriority       *int                          `toml:"max_drain_priority"`
+	MaxOpenDefectsPerRepo  *int                          `toml:"max_open_defects_per_repo"`
+	MaxDailyAutoPRsPerRepo *int                          `toml:"max_daily_auto_prs_per_repo"`
+	StormWindow            string                        `toml:"storm_window"`
+	StormThreshold         *int                          `toml:"storm_threshold"`
+	StormCooldown          string                        `toml:"storm_cooldown"`
+	MaxFixAttempts         *int                          `toml:"max_fix_attempts"`
+	RecurrenceWindow       string                        `toml:"recurrence_window"`
+	Webhooks               map[string]defectWebhookTable `toml:"webhooks"`
+}
+
+type defectWebhookTable struct {
+	Enabled    *bool  `toml:"enabled"`
+	Mapper     string `toml:"mapper"`
+	SecretFile string `toml:"secret_file"`
+	SecretEnv  string `toml:"secret_env"`
+	TargetRepo string `toml:"target_repo"`
+	DrainMode  string `toml:"drain_mode"`
 }
 
 type repoTable struct {
@@ -408,12 +451,18 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	if err := cfg.applyFlows(raw.Flows); err != nil {
 		return SupervisorConfig{}, err
 	}
+	if err := cfg.applyDefects(raw.Defects); err != nil {
+		return SupervisorConfig{}, err
+	}
 	if raw.Alerts != nil {
 		if err := cfg.applyAlerts(*raw.Alerts); err != nil {
 			return SupervisorConfig{}, err
 		}
 	}
 	if err := cfg.validateAlertsFlow(); err != nil {
+		return SupervisorConfig{}, err
+	}
+	if err := cfg.validateDefectsFlow(); err != nil {
 		return SupervisorConfig{}, err
 	}
 	if raw.Unblock != nil {
@@ -470,6 +519,7 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	cfg.Supervisor.Closeout.Enabled = cfg.CloseoutFlow
 	cfg.Supervisor.Renovate.Enabled = cfg.RenovateFlow
 	cfg.Supervisor.Deploy.Enabled = cfg.DeployFlow
+	cfg.Supervisor.Defects.Enabled = cfg.DefectsFlow
 	if cfg.VaultRenewInterval > 0 {
 		cfg.Supervisor.Vault.RenewIntervalMinutes = int(cfg.VaultRenewInterval / time.Minute)
 	}
@@ -673,6 +723,9 @@ func parseAdapters(raw map[string]adapterTable, haveVault bool) (map[string]hubd
 				return nil, err
 			}
 		}
+		if err := parseAdapterRollout(key, a, &ac); err != nil {
+			return nil, err
+		}
 		if err := ac.Validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
@@ -687,6 +740,43 @@ func parseAdapters(raw map[string]adapterTable, haveVault bool) (map[string]hubd
 		out[name] = ac
 	}
 	return out, nil
+}
+
+// parseAdapterRollout reads an adapter's post-deploy verify, rollback and soak
+// keys into ac; hubdeploy.DeployAdapterConfig.Validate then refuses shell and
+// relative argv, a soak window outside 30s..24h and a soak without a
+// rollback_command. An explicit soak_error_threshold must be 1..100: zero and
+// negative values are refused, not read as the default.
+func parseAdapterRollout(key string, a adapterTable, ac *hubdeploy.DeployAdapterConfig) error {
+	ac.VerifyCommand, ac.RollbackCommand = a.VerifyCommand, a.RollbackCommand
+	var err error
+	if a.VerifyTimeout != "" {
+		if ac.VerifyTimeout, err = parsePositiveDuration(key+".verify_timeout", a.VerifyTimeout); err != nil {
+			return err
+		}
+	}
+	if a.RollbackTimeout != "" {
+		if ac.RollbackTimeout, err = parsePositiveDuration(key+".rollback_timeout", a.RollbackTimeout); err != nil {
+			return err
+		}
+	}
+	if a.SoakWindow != "" {
+		d, err := time.ParseDuration(a.SoakWindow)
+		if err != nil {
+			return fmt.Errorf("%s.soak_window: %w", key, err)
+		}
+		if d != 0 && (d < hubdeploy.MinSoakWindow || d > hubdeploy.MaxSoakWindow) {
+			return fmt.Errorf("%s.soak_window must be 0 or between %s and %s", key, hubdeploy.MinSoakWindow, hubdeploy.MaxSoakWindow)
+		}
+		ac.SoakWindow = d
+	}
+	if t := a.SoakErrorThreshold; t != nil {
+		if *t < 1 || *t > hubdeploy.MaxSoakErrorThreshold {
+			return fmt.Errorf("%s.soak_error_threshold must be an integer from 1 to %d, not %d", key, hubdeploy.MaxSoakErrorThreshold, *t)
+		}
+		ac.SoakErrorThreshold = *t
+	}
+	return nil
 }
 
 func (c *SupervisorConfig) applyFlows(raw map[string]flowTable) error {
@@ -725,12 +815,118 @@ func (c *SupervisorConfig) applyFlows(raw map[string]flowTable) error {
 			if f.Enabled != nil {
 				c.DeployFlow = *f.Enabled
 			}
+		case flowDefects:
+			if f.Enabled != nil {
+				c.DefectsFlow = *f.Enabled
+			}
 		default:
-			return fmt.Errorf("flows.%s: unknown flow (allowed: %s, %s, %s, %s, %s, %s)",
-				name, flowVault, flowAlerts, flowUnblock, flowCloseout, flowRenovate, flowDeploy)
+			return fmt.Errorf("flows.%s: unknown flow (allowed: %s, %s, %s, %s, %s, %s, %s)",
+				name, flowVault, flowAlerts, flowUnblock, flowCloseout, flowRenovate, flowDeploy, flowDefects)
 		}
 	}
 	return nil
+}
+
+// applyDefects reads the server's [defects] table: the breaker, retention and
+// drain policy of every defect-managed repository, and the defect webhooks.
+// Configuring webhooks needs [flows.defects] enabled.
+func (c *SupervisorConfig) applyDefects(t *defectsTable) error {
+	out := config.DefaultSupervisorDefects()
+	if t == nil {
+		c.Supervisor.Defects = out
+		return nil
+	}
+	for _, d := range []struct {
+		key string
+		v   string
+		dst *string
+	}{
+		{"poll_interval", t.PollInterval, &out.PollInterval}, {"storm_window", t.StormWindow, &out.StormWindow},
+		{"storm_cooldown", t.StormCooldown, &out.StormCooldown}, {"recurrence_window", t.RecurrenceWindow, &out.RecurrenceWindow},
+	} {
+		if d.v != "" {
+			*d.dst = d.v
+		}
+	}
+	for _, n := range []struct {
+		v   *int
+		dst *int
+	}{
+		{t.RetentionDays, &out.RetentionDays}, {t.MaxOpenDefectsPerRepo, &out.MaxOpenDefectsPerRepo},
+		{t.MaxDailyAutoPRsPerRepo, &out.MaxDailyAutoPRsPerRepo}, {t.StormThreshold, &out.StormThreshold},
+		{t.MaxFixAttempts, &out.MaxFixAttempts},
+	} {
+		if n.v != nil {
+			*n.dst = *n.v
+		}
+	}
+	if t.DrainMode != "" {
+		out.DrainMode = t.DrainMode
+	}
+	if t.MaxDrainPriority != nil {
+		p := *t.MaxDrainPriority
+		out.MaxDrainPriority = &p
+	}
+	if err := config.ValidateServerDefects(out); err != nil {
+		return err
+	}
+	c.Supervisor.Defects = out
+
+	names := make([]string, 0, len(t.Webhooks))
+	for name := range t.Webhooks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(names) > 0 {
+		c.DefectWebhooks = make(map[string]hubsupervisor.DefectWebhookConfig, len(names))
+	}
+	for _, name := range names {
+		if !alertNamePattern.MatchString(name) {
+			return fmt.Errorf("defects.webhooks.%q: webhook names must match %q", name, alertNamePattern.String())
+		}
+		wh, err := parseDefectWebhook("defects.webhooks."+name, t.Webhooks[name])
+		if err != nil {
+			return err
+		}
+		c.DefectWebhooks[name] = wh
+	}
+	return nil
+}
+
+func parseDefectWebhook(prefix string, raw defectWebhookTable) (hubsupervisor.DefectWebhookConfig, error) {
+	enabled := true
+	if raw.Enabled != nil {
+		enabled = *raw.Enabled
+	}
+	kind, ok := defects.ParseSourceKind(raw.Mapper)
+	if !ok {
+		return hubsupervisor.DefectWebhookConfig{}, fmt.Errorf("%s.mapper must be one of %v, not %q", prefix, defects.SourceKinds(), raw.Mapper)
+	}
+	if (raw.SecretFile == "") == (raw.SecretEnv == "") {
+		return hubsupervisor.DefectWebhookConfig{}, fmt.Errorf("%s.secret_file and %s.secret_env: exactly one must be set", prefix, prefix)
+	}
+	secretFile := ""
+	if raw.SecretFile != "" {
+		var err error
+		if secretFile, err = expandConfigFilePath(prefix+".secret_file", raw.SecretFile); err != nil {
+			return hubsupervisor.DefectWebhookConfig{}, err
+		}
+	}
+	if raw.SecretEnv != "" && !envNamePattern.MatchString(raw.SecretEnv) {
+		return hubsupervisor.DefectWebhookConfig{}, fmt.Errorf("%s.secret_env must be an environment variable name", prefix)
+	}
+	target := strings.TrimSpace(raw.TargetRepo)
+	if hasControl(raw.TargetRepo) || (enabled && target == "") {
+		return hubsupervisor.DefectWebhookConfig{}, fmt.Errorf("%s.target_repo must be a repository without control characters", prefix)
+	}
+	if raw.DrainMode != "" {
+		if err := validateDrainMode(prefix+".drain_mode", raw.DrainMode); err != nil {
+			return hubsupervisor.DefectWebhookConfig{}, err
+		}
+	}
+	return hubsupervisor.DefectWebhookConfig{
+		Enabled: enabled, Mapper: kind, SecretFile: secretFile, SecretEnv: raw.SecretEnv, TargetRepo: target, DrainMode: raw.DrainMode,
+	}, nil
 }
 
 func (c *SupervisorConfig) applyAlerts(a alertsTable) error {
@@ -829,6 +1025,13 @@ func (c *SupervisorConfig) applyAlerts(a alertsTable) error {
 	}
 
 	c.Supervisor.Alerts = out
+	return nil
+}
+
+func (c *SupervisorConfig) validateDefectsFlow() error {
+	if len(c.DefectWebhooks) > 0 && !c.DefectsFlow {
+		return errors.New("defects.webhooks: configuring webhooks requires [flows.defects] enabled = true")
+	}
 	return nil
 }
 

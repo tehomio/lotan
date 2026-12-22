@@ -264,8 +264,19 @@ func (t *fakeDoltTracker) Claim(string) error                             { retu
 func (t *fakeDoltTracker) Release(string, string) error                   { return nil }
 func (t *fakeDoltTracker) Block(string, string) error                     { return nil }
 func (t *fakeDoltTracker) Note(string, string) error                      { return nil }
-func (t *fakeDoltTracker) AddLabel(string, string) error                  { return nil }
 func (t *fakeDoltTracker) RemoveLabel(string, string) error               { return nil }
+
+func (t *fakeDoltTracker) AddLabel(beadID, label string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r, ok := t.records[beadID]
+	if !ok {
+		return fmt.Errorf("bead %s not found", beadID)
+	}
+	r.Labels = append(r.Labels, label)
+	t.records[beadID] = r
+	return nil
+}
 
 func (t *fakeDoltTracker) StatusOf(beadID string) (string, error) {
 	r, err := t.Show(beadID)
@@ -319,7 +330,11 @@ func (t *fakeDoltTracker) Create(req doltbeads.CreateBeadRequest) (beads.Record,
 		IssueType:   req.IssueType,
 		Priority:    req.Priority,
 		Labels:      slices.Clone(req.Labels),
+		Metadata:    slices.Clone(req.Metadata),
 		Status:      beads.StatusOpen,
+	}
+	for _, c := range req.CausedBy {
+		r.Dependencies = append(r.Dependencies, beads.Dependency{DependsOnID: c, Type: beads.CausedByDependency})
 	}
 	t.records[id] = r
 	return r, nil

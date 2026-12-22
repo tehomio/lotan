@@ -285,6 +285,17 @@ func (f *DefectsFlow) Resume(ctx context.Context, env Env, t DefectsTarget) erro
 	return err
 }
 
+// Halt stops target's autonomous defect actions (drains and rollbacks) until
+// Resume: a rollback that did not leave a verified runtime, reported by the
+// deploy path that ran it rather than by this flow's own soak handling.
+func (f *DefectsFlow) Halt(ctx context.Context, env Env, t DefectsTarget, reason string) error {
+	_, err := f.withRepo(ctx, env, t, flowNow(env), func(r *defectsRun) error {
+		r.st.Halted, r.st.HaltReason, r.st.HaltedAt = true, Scrub(reason, defectsTitleBytes), r.now
+		return nil
+	})
+	return err
+}
+
 // Status reports target's breaker state.
 func (f *DefectsFlow) Status(ctx context.Context, env Env, t DefectsTarget) (DefectsRepoStatus, error) {
 	var out DefectsRepoStatus
@@ -1092,6 +1103,10 @@ func regressionFingerprint(s hubstore.DeploySoak) string {
 	sum := sha256.Sum256([]byte("deploy-regression\x00" + s.SoakID + "\x00" + s.DeploySHA))
 	return hex.EncodeToString(sum[:])[:16]
 }
+
+// DefectID is the id of the defect with fingerprint fp in repository repo, for
+// a caller that files a defect row itself (the retro's latent siblings).
+func DefectID(repo, fp string) string { return defectIDFor(repo, fp) }
 
 func defectIDFor(repo, fp string) string {
 	sum := sha256.Sum256([]byte(repo + "\x00" + fp))

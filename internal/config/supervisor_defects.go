@@ -11,6 +11,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/tehomio/lotan/internal/errs"
@@ -134,6 +135,16 @@ func validateSupervisorDefects(d SupervisorDefects) error {
 		return err
 	}
 	return alertDrainPriority("supervisor.defects.max_drain_priority", d.MaxDrainPriority)
+}
+
+// ValidateServerDefects refuses an out-of-range or malformed breaker and
+// retention policy of the server's trusted [defects] table, which takes the
+// same knobs as [supervisor.defects]; errors name the key under "defects.".
+func ValidateServerDefects(d SupervisorDefects) error {
+	if err := validateSupervisorDefects(d); err != nil {
+		return errs.Configf("%s", strings.Replace(err.Error(), "supervisor.defects.", "defects.", 1))
+	}
+	return nil
 }
 
 // defectsStoreName is the standalone defect store's file under a
