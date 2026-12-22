@@ -1,0 +1,228 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubrotate"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/security"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+)
+
+func TestSecurityWebhookRegistrySymlinkRotationAndRepoScope(t *testing.T) {
+	dir := t.TempDir()
+	v1 := filepath.Join(dir, "secret-v1")
+	v2 := filepath.Join(dir, "secret-v2")
+	link := filepath.Join(dir, "secret")
+	if err := os.WriteFile(v1, []byte("token-v1-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v2, []byte("token-v2-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(v1, link); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := &hubsupervisor.SecurityWebhookRegistry{
+		Webhooks: map[string]hubsupervisor.SecurityWebhookConfig{
+			"gitleaks": {
+				Enabled:    true,
+				Format:     security.SourceGitleaks,
+				SecretFile: link,
+				Repos:      []string{"tehomio/lotan"},
+			},
+			"disabled": {
+				Enabled:    false,
+				SecretFile: link,
+			},
+		},
+	}
+
+	ctx := context.Background()
+	if ok, err := reg.Authenticate(ctx, "gitleaks", "token-v1-secret"); err != nil || !ok {
+		t.Fatalf("Authenticate v1 = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := reg.Authenticate(ctx, "gitleaks", "wrong"); err != nil || ok {
+		t.Fatalf("Authenticate wrong = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := reg.Authenticate(ctx, "disabled", "token-v1-secret"); err != nil || ok {
+		t.Fatalf("Authenticate disabled = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// Atomically swap symlink target -> new secret takes effect live.
+	tmpLink := filepath.Join(dir, "secret.next")
+	if err := os.Symlink(v2, tmpLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpLink, link); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := reg.Authenticate(ctx, "gitleaks", "token-v1-secret"); err != nil || ok {
+		t.Fatalf("Authenticate old v1 after rotation = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := reg.Authenticate(ctx, "gitleaks", "token-v2-secret"); err != nil || !ok {
+		t.Fatalf("Authenticate v2 after rotation = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	if !reg.AllowsRepo(ctx, "gitleaks", hubstore.Repo{HubRepoID: "r1", RepoName: "tehomio/lotan"}) {
+		t.Fatal("AllowsRepo should match RepoName")
+	}
+	if reg.AllowsRepo(ctx, "gitleaks", hubstore.Repo{HubRepoID: "r2", RepoName: "tehomio/other"}) {
+		t.Fatal("AllowsRepo should reject unlisted repo")
+	}
+}
+
+func TestHubSecurityAdapterApprovalsDoNotTouchRenovateCards(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
+	// Seed a RenovateFlow card alongside two security-cve-merge cards.
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "ren-1", HubRepoID: repoID, Kind: supervisorflows.RenovateMergeApprovalKind,
+		TargetRef: "#10", Summary: "Renovate PR #10", DetailsJSON: "{}", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var changed []string
+	adapter := &hubsupervisor.HubSecurityAdapter{
+		Store: st,
+		Now:   func() time.Time { return now },
+		OnApprovalsChange: func(id string) {
+			changed = append(changed, id)
+		},
+	}
+
+	if err := adapter.EnsureCard(ctx, supervisorflows.SecurityApprovalCard{
+		ID: "sec-cve-keep", Kind: security.SecurityCVEMergeApprovalKind, Repo: repoID,
+		TargetRef: "#11", Summary: "Keep", Details: "{}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.EnsureCard(ctx, supervisorflows.SecurityApprovalCard{
+		ID: "sec-cve-stale", Kind: security.SecurityCVEMergeApprovalKind, Repo: repoID,
+		TargetRef: "#12", Summary: "Stale", Details: "{}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := adapter.WithdrawStale(ctx, repoID, security.SecurityCVEMergeApprovalKind, map[string]bool{"sec-cve-keep": true}); err != nil {
+		t.Fatal(err)
+	}
+
+	ren, err := st.GetApproval(ctx, "ren-1")
+	if err != nil || ren.Status != hubstore.ApprovalPending {
+		t.Fatalf("renovate card touched: %+v, %v", ren, err)
+	}
+	keep, err := st.GetApproval(ctx, "sec-cve-keep")
+	if err != nil || keep.Status != hubstore.ApprovalPending {
+		t.Fatalf("kept security card = %+v, %v; want pending", keep, err)
+	}
+	stale, err := st.GetApproval(ctx, "sec-cve-stale")
+	if err != nil || stale.Status != hubstore.ApprovalWithdrawn {
+		t.Fatalf("stale security card = %+v, %v; want withdrawn", stale, err)
+	}
+	if len(changed) == 0 {
+		t.Fatal("expected OnApprovalsChange notifications")
+	}
+}
+
+func TestHostIngestSecurityFindingsPersistsAndTriagesImmediately(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
+	secCfg := config.DefaultSupervisorSecurity()
+	secCfg.Enabled = true
+	secCfg.PollGitHub = false
+
+	adapter := &hubsupervisor.HubSecurityAdapter{
+		Store:  st,
+		Config: secCfg,
+		Now:    func() time.Time { return now },
+	}
+	sf := &supervisorflows.SecurityFlow{
+		Store:     st,
+		Approvals: adapter,
+		Targets:   adapter.Targets,
+	}
+	supCfg := config.DefaultSupervisor()
+	supCfg.Security = secCfg
+	sink := &fakeSink{}
+	host := newHost(t, hubsupervisor.Options{
+		Config: supCfg,
+		Flows:  []supervisorflows.Flow{sf},
+		Sink:   sink,
+		Now:    func() time.Time { return now },
+	})
+
+	// Enforces MaxFindingsPerBatch.
+	tooMany := make([]security.Finding, security.MaxFindingsPerBatch+1)
+	if _, err := host.IngestSecurityFindings(ctx, repoID, "gitleaks", tooMany); !errors.Is(err, security.ErrTooManyFindings) {
+		t.Fatalf("IngestSecurityFindings(>500) err = %v, want ErrTooManyFindings", err)
+	}
+
+	res, err := host.IngestSecurityFindings(ctx, repoID, "gitleaks", []security.Finding{
+		{
+			Kind:       security.KindSecretLeak,
+			Source:     "gitleaks",
+			Severity:   security.SeverityCritical,
+			Title:      "Leaked GitHub token",
+			SecretType: "github-pat",
+			FilePath:   "secrets.env",
+			LineNumber: 5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("IngestSecurityFindings: %v", err)
+	}
+	if res.Stored != 1 || len(res.FindingIDs) != 1 {
+		t.Fatalf("result = %+v, want Stored=1", res)
+	}
+
+	// SecurityFlow ran immediately and emitted urgent security-secret-leak wake.
+	wakes := sink.got()
+	foundWake := false
+	for _, w := range wakes {
+		if w.GetFlow() == supervisorflows.SecurityFlowName && w.GetKind() == supervisorflows.SecurityWakeSecretLeak {
+			foundWake = true
+		}
+	}
+	if !foundWake {
+		t.Fatalf("expected security-secret-leak wake after ingest, got %+v", wakes)
+	}
+
+	// Verify Rotate adapter maps hubrotate outcomes cleanly.
+	var secNotified bool
+	adapter.OnSecurityChange = func(string) { secNotified = true }
+	adapter.Rotator = fakeRotateExec{err: hubrotate.ErrRotationCooldown}
+	out, err := adapter.Rotate(ctx, supervisorflows.SecurityRotationRequest{
+		Rule:      supervisorflows.SecurityRotationRule{Name: "r1", Backend: security.RotationBackendAdapter},
+		HubRepoID: repoID,
+		Trigger:   security.RotationTriggerScheduled,
+	})
+	if err != nil || out.Status != security.RotationCooldownBlocked {
+		t.Fatalf("Rotate cooldown = (%+v, %v), want cooldown_blocked", out, err)
+	}
+	if !secNotified {
+		t.Fatal("expected OnSecurityChange callback after Rotate")
+	}
+}
+
+type fakeRotateExec struct {
+	res hubrotate.Result
+	err error
+}
+
+func (f fakeRotateExec) Execute(_ context.Context, _ hubrotate.Request) (hubrotate.Result, error) {
+	return f.res, f.err
+}

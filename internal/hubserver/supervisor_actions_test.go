@@ -17,8 +17,10 @@ import (
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubrotate"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/security"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -873,5 +875,142 @@ func TestRenovateMergeApprovalDecideExecutesPinnedMergeAndRetriesNotReady(t *tes
 	if !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#42") || !hasAudit(mergeRows, "pr.merge", "ok", RoleAdmin, "#42") ||
 		!hasAudit(mergeRows, "pr.merge", "failed", RoleAdmin, "#44") || !hasAudit(mergeRows, "pr.merge", "denied", RoleAdmin, "#45") {
 		t.Fatalf("pr.merge audit = %v, want denied+ok for #42, failed for #44, denied for #45", mergeRows)
+	}
+}
+
+func TestApprovalDecideSecurityCVEMergeAndRotate(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	prs := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{
+				Number: 77, Title: "fix(deps): update golang.org/x/net to v0.38.0", HeadRef: "renovate/x-net",
+				HeadSHA: "sha77", ChecksState: "success", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+			},
+		},
+	}
+	rot := &fakeSecurityRotator{}
+	_, base := startServer(t, Options{
+		AuthToken:       testToken,
+		Store:           st,
+		PullRequests:    prs,
+		SecurityRotator: rot,
+	})
+	supTok := mint(t, st, "sup", RoleSupervisor, actionRepo)
+
+	// 1. security-cve-merge: head moved -> 409 head-moved, card stays pending.
+	staleDetails, err := security.SecurityCVEMergeApprovalDetails{
+		Repo: actionRepo, PRNumber: 77, HeadSHA: "oldsha", MergeMethod: "squash",
+		Gate: security.GateMajor, AdvisoryID: "CVE-2026-0001",
+	}.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "sec-cve-stale", HubRepoID: actionRepo, Kind: approvalKindSecurityCVEMerge,
+		TargetRef: "#77", Summary: "Merge CVE fix #77", DetailsJSON: staleDetails, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-cve-stale/decide", testToken, `{"decision":"approve"}`); code != http.StatusConflict || body["error"] != "head-moved" {
+		t.Fatalf("stale security-cve-merge = %d %v, want 409 head-moved", code, body)
+	}
+	if a, err := st.GetApproval(ctx, "sec-cve-stale"); err != nil || a.Status != hubstore.ApprovalPending {
+		t.Fatalf("stale card status = %v, %v; want pending", a.Status, err)
+	}
+
+	// 2. security-cve-merge: pinned head matches -> merges PR, audits approval.decide + pr.merge.
+	okDetails, err := security.SecurityCVEMergeApprovalDetails{
+		Repo: actionRepo, PRNumber: 77, HeadSHA: "sha77", MergeMethod: "squash",
+		Gate: security.GateMajor, AdvisoryID: "CVE-2026-0001",
+	}.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "sec-cve-77", HubRepoID: actionRepo, Kind: approvalKindSecurityCVEMerge,
+		TargetRef: "#77", Summary: "Merge CVE fix #77", DetailsJSON: okDetails, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-cve-77/decide", testToken, `{"decision":"approve","note":"ship CVE fix"}`); code != http.StatusOK {
+		t.Fatalf("approve security-cve-merge = %d %v, want 200", code, body)
+	}
+	if merges := prs.merges(); len(merges) != 1 || merges[0].Number != 77 || merges[0].HeadSHA != "sha77" {
+		t.Fatalf("merges = %+v, want #77 @ sha77", merges)
+	}
+
+	// 3. security-rotate: supervisor refused 403; admin approve executes rotation and audits both.
+	if _, err := st.UpsertSecurityRotation(ctx, hubstore.SecurityRotation{
+		RotationID: "rot-1", HubRepoID: actionRepo, RuleName: "api-key", TriggerKind: security.RotationTriggerSecretLeak,
+		ApprovalID: "sec-rot-1", Backend: security.RotationBackendAdapter, Status: security.RotationPendingApproval,
+		StartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rotDetails, _ := json.Marshal(supervisorflows.SecurityRotateApprovalDetails{
+		Repo: actionRepo, HubRepoID: actionRepo, Rule: "api-key", RotationID: "rot-1",
+		Trigger: security.RotationTriggerSecretLeak, Backend: security.RotationBackendAdapter,
+	})
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "sec-rot-1", HubRepoID: actionRepo, Kind: approvalKindSecurityRotate,
+		TargetRef: "api-key", Summary: "Rotate api-key", DetailsJSON: string(rotDetails), CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-rot-1/decide", supTok, `{"decision":"approve"}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor decide security-rotate = %d, want 403", code)
+	}
+	if len(rot.calls()) != 0 {
+		t.Fatalf("rotator called on supervisor 403")
+	}
+
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-rot-1/decide", testToken, `{"decision":"approve","note":"rotate now"}`); code != http.StatusOK {
+		t.Fatalf("admin approve security-rotate = %d %v, want 200", code, body)
+	}
+	if calls := rot.calls(); len(calls) != 1 || calls[0].Rule != "api-key" || calls[0].Approval != hubrotate.ApprovalApproved {
+		t.Fatalf("rotator calls = %+v", calls)
+	}
+	storedRot, err := st.GetSecurityRotation(ctx, actionRepo, "rot-1")
+	if err != nil || storedRot.Status != security.RotationSucceeded {
+		t.Fatalf("stored rotation = %+v, %v; want succeeded", storedRot, err)
+	}
+
+	// 4. Rejecting a security-rotate card marks the rotation row rejected.
+	if _, err := st.UpsertSecurityRotation(ctx, hubstore.SecurityRotation{
+		RotationID: "rot-2", HubRepoID: actionRepo, RuleName: "api-key", TriggerKind: security.RotationTriggerScheduled,
+		ApprovalID: "sec-rot-2", Backend: security.RotationBackendAdapter, Status: security.RotationPendingApproval,
+		StartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rotDetails2, _ := json.Marshal(supervisorflows.SecurityRotateApprovalDetails{
+		Repo: actionRepo, HubRepoID: actionRepo, Rule: "api-key", RotationID: "rot-2",
+		Trigger: security.RotationTriggerScheduled, Backend: security.RotationBackendAdapter,
+	})
+	if _, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: "sec-rot-2", HubRepoID: actionRepo, Kind: approvalKindSecurityRotate,
+		TargetRef: "api-key", Summary: "Rotate api-key", DetailsJSON: string(rotDetails2), CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/sec-rot-2/decide", testToken, `{"decision":"reject","note":"defer"}`); code != http.StatusOK {
+		t.Fatalf("reject security-rotate = %d %v, want 200", code, body)
+	}
+	storedRot2, err := st.GetSecurityRotation(ctx, actionRepo, "rot-2")
+	if err != nil || storedRot2.Status != security.RotationRejected {
+		t.Fatalf("rejected rotation = %+v, %v; want rejected", storedRot2, err)
+	}
+
+	decideRows := auditRows(t, base, testToken, "action=approval.decide")
+	if !hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, "sec-cve-77") ||
+		!hasAudit(decideRows, "approval.decide", "ok", RoleAdmin, "sec-rot-1") {
+		t.Fatalf("approval.decide audit missing security cards: %v", decideRows)
+	}
+	rotRows := auditRows(t, base, testToken, "action=security.rotate")
+	if !hasAudit(rotRows, actionSecurityRotate, AuditOK, RoleAdmin, "api-key") {
+		t.Fatalf("security.rotate audit missing: %v", rotRows)
 	}
 }

@@ -102,3 +102,39 @@ func (n *NotifyStore) SetDrainAllowed(ctx context.Context, hubRepoID, beadID str
 	}
 	return err
 }
+
+// UpsertSecurityFinding implements hubstore.Store.
+func (n *NotifyStore) UpsertSecurityFinding(ctx context.Context, f hubstore.SecurityFinding) (hubstore.SecurityFinding, error) {
+	out, err := n.Store.UpsertSecurityFinding(ctx, f)
+	if err == nil {
+		n.notify(ChangeSecurity, out.HubRepoID)
+	}
+	return out, err
+}
+
+// MarkMissingSourceFindingsFixed implements hubstore.Store.
+func (n *NotifyStore) MarkMissingSourceFindingsFixed(ctx context.Context, hubRepoID, kind, source string, present []string, now time.Time) (int64, error) {
+	changed, err := n.Store.MarkMissingSourceFindingsFixed(ctx, hubRepoID, kind, source, present, now)
+	if err == nil && changed > 0 {
+		n.notify(ChangeSecurity, hubRepoID)
+	}
+	return changed, err
+}
+
+// UpsertSecurityRotation implements hubstore.Store.
+func (n *NotifyStore) UpsertSecurityRotation(ctx context.Context, r hubstore.SecurityRotation) (hubstore.SecurityRotation, error) {
+	out, err := n.Store.UpsertSecurityRotation(ctx, r)
+	if err == nil {
+		n.notify(ChangeSecurity, out.HubRepoID)
+	}
+	return out, err
+}
+
+// UpsertSecurityAudit implements hubstore.Store.
+func (n *NotifyStore) UpsertSecurityAudit(ctx context.Context, a hubstore.SecurityAudit) (hubstore.SecurityAudit, error) {
+	out, err := n.Store.UpsertSecurityAudit(ctx, a)
+	if err == nil {
+		n.notify(ChangeSecurity, out.HubRepoID)
+	}
+	return out, err
+}

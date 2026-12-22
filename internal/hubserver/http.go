@@ -133,6 +133,16 @@ type Options struct {
 	// AlertWebhooks, when set, enables POST /api/v1/alerts/webhook/{source}
 	// for Grafana Unified Alerting and Alertmanager push webhooks.
 	AlertWebhooks AlertWebhookHandler
+	// SecurityWebhooks, when set, authenticates and routes push security
+	// scanner webhooks delivered to POST /api/v1/security/ingest/{source}.
+	SecurityWebhooks SecurityWebhookHandler
+	// SecurityRotator, when set, executes server-side credential rotations
+	// (*hubrotate.Executor) for POST /api/v1/repos/{repoId}/security/rotate
+	// and approved security-rotate cards.
+	SecurityRotator SecurityRotator
+	// SecurityAuditor, when set, executes on-demand AppSec audits for
+	// POST /api/v1/repos/{repoId}/security/audit.
+	SecurityAuditor SecurityAuditor
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -338,6 +348,13 @@ func (s *Server) routes() {
 	if s.opts.AlertWebhooks != nil {
 		m.HandleFunc("POST /api/v1/alerts/webhook/{source}", s.handleAlertWebhook)
 	}
+	m.HandleFunc("POST /api/v1/security/ingest/{source}", s.handleSecurityIngest)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/security/summary", s.handleSecuritySummary)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/security/findings", s.handleSecurityFindings)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/security/findings/{findingId}", s.handleSecurityFindingGet)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/security/rotations", s.handleSecurityRotations)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/security/rotate", s.handleSecurityRotate)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/security/audit", s.handleSecurityAudit)
 	m.HandleFunc("GET /api/v1/events", s.handleEvents)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/backlog", s.handleBacklog)
 	m.HandleFunc("GET /api/v1/clients/{clientId}/benchmarks", s.handleBenchList)

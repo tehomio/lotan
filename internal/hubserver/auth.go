@@ -514,6 +514,15 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 					return
 				}
 			}
+			if source, ok := securityIngestSource(r); ok {
+				var admitted bool
+				r, admitted = s.authenticateSecurityIngest(w, r, source)
+				if !admitted {
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
 			p, err := s.auth.httpPrincipal(r)
 			switch {
 			case errors.Is(err, errStore):
@@ -613,6 +622,86 @@ func (s *Server) authenticateAlertWebhook(w http.ResponseWriter, r *http.Request
 	return r, false
 }
 
+// securityIngestSource reports whether r targets POST /api/v1/security/ingest/{source}
+// with a canonical path and returns the unescaped {source} segment.
+func securityIngestSource(r *http.Request) (string, bool) {
+	if r.Method != http.MethodPost {
+		return "", false
+	}
+	seg, ok := apiSegments(r)
+	if !ok || len(seg) != 5 || seg[0] != "api" || seg[1] != "v1" || seg[2] != "security" || seg[3] != "ingest" {
+		return "", false
+	}
+	return seg[4], true
+}
+
+// authenticateSecurityIngest applies scoped authentication for
+// POST /api/v1/security/ingest/{source}. Regular hub credentials are resolved
+// first (RoleAdmin allowed, RoleSupervisor allowed when authorized for source
+// and target repo, RoleWorker refused 403). If no regular principal matched and
+// a Bearer token is present, SecurityWebhooks.Authenticate is checked strictly
+// for this route and source. Webhook secrets are never consulted by
+// httpPrincipal or grpcPrincipal.
+func (s *Server) authenticateSecurityIngest(w http.ResponseWriter, r *http.Request, source string) (*http.Request, bool) {
+	p, err := s.auth.httpPrincipal(r)
+	switch {
+	case errors.Is(err, errStore):
+		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+		return r, false
+	case err == nil:
+		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+		switch p.Role {
+		case RoleAdmin:
+			return r, true
+		case RoleWorker:
+			s.auditSecurityIngest(r, "", source, AuditDenied, errForbiddenWorker.Error(), nil)
+			writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
+			return r, false
+		case RoleSupervisor:
+			if s.opts.SecurityWebhooks != nil {
+				allowed, aerr := s.opts.SecurityWebhooks.AllowsSupervisor(r.Context(), source, p.AllowsRepo)
+				if aerr != nil {
+					s.log.Warn("security ingest supervisor authorization failed", "source", source, "err", aerr)
+					s.auditSecurityIngest(r, "", source, AuditFailed, "supervisor authorization error", nil)
+					writeError(w, http.StatusServiceUnavailable, "unavailable", "security ingest authorization unavailable")
+					return r, false
+				}
+				if !allowed {
+					msg := fmt.Sprintf("supervisor token is not authorized for security ingest source %q", source)
+					s.auditSecurityIngest(r, "", source, AuditDenied, msg, nil)
+					writeError(w, http.StatusForbidden, "forbidden", msg)
+					return r, false
+				}
+			}
+			return r, true
+		default:
+			s.auditSecurityIngest(r, "", source, AuditDenied, errForbiddenSupervisor.Error(), nil)
+			writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
+			return r, false
+		}
+	}
+
+	if s.opts.SecurityWebhooks != nil {
+		if tok, ok := bearer(r.Header.Get("Authorization")); ok && tok != "" {
+			matched, aerr := s.opts.SecurityWebhooks.Authenticate(r.Context(), source, tok)
+			if aerr != nil {
+				s.log.Warn("security webhook authentication failed", "source", source, "err", aerr)
+				s.auditSecurityIngest(r, "", source, AuditFailed, "webhook authentication error", nil)
+				writeError(w, http.StatusServiceUnavailable, "unavailable", "security webhook authentication unavailable")
+				return r, false
+			}
+			if matched {
+				wp := Principal{Role: RoleWebhook, Name: "webhook:" + source}
+				return r.WithContext(context.WithValue(r.Context(), principalKey{}, wp)), true
+			}
+		}
+	}
+
+	s.auditSecurityIngest(r, "", source, AuditDenied, ErrUnauthenticated.Error(), nil)
+	writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
+	return r, false
+}
+
 // requireHuman is the reusable guard for human-only endpoints (token admin,
 // client forget, approval decisions, release-train open and holds). It
 // reports whether the request may proceed; otherwise it has written a 403
@@ -684,7 +773,13 @@ func humanOnlyRoute(method string, seg []string) bool {
 	case "approvals":
 		return len(seg) >= 5 && seg[4] == "decide"
 	case "repos":
-		return len(seg) >= 6 && seg[4] == "release-train" && (seg[5] == "open" || seg[5] == "holds")
+		if len(seg) >= 6 && seg[4] == "release-train" && (seg[5] == "open" || seg[5] == "holds") {
+			return true
+		}
+		if len(seg) >= 6 && seg[4] == "security" && seg[5] == "rotate" {
+			return true
+		}
+		return false
 	}
 	return false
 }
@@ -704,7 +799,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "deploy":
+			case "drains", "beads", "prs", "release-train", "deploy", "security":
 				return true, seg[3], "", ""
 			}
 		}

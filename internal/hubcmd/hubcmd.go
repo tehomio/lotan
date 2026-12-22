@@ -327,8 +327,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		},
 	}
 	var (
-		prCloseout *hubcloseout.PRCloseoutWorker
-		webhooks   *hubsupervisor.WebhookRegistry
+		prCloseout       *hubcloseout.PRCloseoutWorker
+		webhooks         *hubsupervisor.WebhookRegistry
+		securityWebhooks *hubsupervisor.SecurityWebhookRegistry
 	)
 	if supCfg != nil {
 		srvOpts.Deployer = supCfg.deployer()
@@ -339,6 +340,26 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 				host: func() *hubsupervisor.Host { return host },
 			}
 		}
+		if rotExec := supCfg.rotateExecutor(); rotExec != nil {
+			srvOpts.SecurityRotator = rotExec
+		}
+		if securityWebhooks = supCfg.securityWebhookRegistry(store); securityWebhooks != nil {
+			srvOpts.SecurityWebhooks = &securityWebhookHandler{
+				reg:  securityWebhooks,
+				host: func() *hubsupervisor.Host { return host },
+			}
+		}
+	}
+	srvOpts.SecurityAuditor = &hubsupervisor.HubSecurityAdapter{
+		Store:    store,
+		Trackers: fixBeadTrackerOpener(trackers),
+		Mirrors:  mirrors,
+		OnSecurityChange: func(hubRepoID string) {
+			if srv != nil {
+				srv.Registry().PublishHubChange(hubserver.ChangeSecurity, hubRepoID)
+			}
+		},
+		Log: log,
 	}
 	if forgeClient != nil {
 		// Explicit opt-in: the PR routes exist only with a server forge.
@@ -364,15 +385,16 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, cfg.CloseoutInterval, log)
 	if supCfg != nil || forgeClient != nil {
 		if host, err = supervisorHost(effectiveSup, supervisorHostDeps{
-			Forge:      forgeClient,
-			Store:      store,
-			Mirrors:    mirrors,
-			Trackers:   trackers,
-			Dispatcher: dispatcher,
-			Server:     srv,
-			Changes:    srv.Registry(),
-			Webhooks:   webhooks,
-			Log:        log,
+			Forge:            forgeClient,
+			Store:            store,
+			Mirrors:          mirrors,
+			Trackers:         trackers,
+			Dispatcher:       dispatcher,
+			Server:           srv,
+			Changes:          srv.Registry(),
+			Webhooks:         webhooks,
+			SecurityWebhooks: securityWebhooks,
+			Log:              log,
 		}); err != nil {
 			_ = l.Close()
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
