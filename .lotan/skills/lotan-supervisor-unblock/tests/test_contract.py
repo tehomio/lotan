@@ -692,6 +692,23 @@ PROBES = json.loads(r'''
   "err": "HTTP 409, approval-required",
   "stdin": null,
   "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "escalation",
+   "update",
+   "--diagnosis",
+   "lotan supervisor bead unblock refused",
+   "esc-1"
+  ],
+  "scn": "park-resolved-approval-required",
+  "out": "recorded",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
  }
 ]
 ''')
