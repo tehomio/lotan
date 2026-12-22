@@ -534,6 +534,11 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 	if deps.Forge != nil {
 		o.Stale.Forge = deps.Forge
 	}
+	o.Stale.Fixes = deps.Store
+	o.Stale.Wake = deps.Dispatcher
+	if aborter, ok := deps.Dispatcher.(hubsupervisor.LeaseAborter); ok {
+		o.Stale.Leases = aborter
+	}
 	if c.ReleaseWatch {
 		o.Watcher = &hubsupervisor.ReleaseTrainWatcher{
 			Store: deps.Store,

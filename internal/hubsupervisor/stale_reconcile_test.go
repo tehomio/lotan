@@ -2,12 +2,14 @@ package hubsupervisor_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
@@ -105,6 +107,172 @@ func TestStaleReconcilerClearsWhatNoLongerNeedsAHuman(t *testing.T) {
 	if got := relay.state("sup-1"); !slices.Contains(got, "e-fixing:needs_decision") {
 		t.Fatalf("escalations = %v, want e-fixing back in needs_decision", got)
 	}
+}
+
+const obsoleteFixTitle = "fix(deps): repair failing checks on Renovate PR #3486"
+
+// obsoleteFixRig is a hub repo with a renovate-fix bead for PR #3486, a drain
+// and a live lease on it, and escalations about it.
+type obsoleteFixRig struct {
+	st      hubstore.Store
+	forge   *supervisorforge.FakeClient
+	tracker *fakeDoltTracker
+	relay   *fakeEscalations
+	aborter *fakeLeaseAborter
+	waker   *fakeWaker
+	lease   hubstore.Lease
+}
+
+func newObsoleteFixRig(t *testing.T, extra ...beads.Record) *obsoleteFixRig {
+	t.Helper()
+	ctx := context.Background()
+	st := newStore(t)
+	recs := append([]beads.Record{{
+		ID: "b-fix", Title: obsoleteFixTitle, Labels: []string{"no-spec", "renovate-fix"}, Status: beads.StatusInProgress,
+	}}, extra...)
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "b-fix", Kind: "bead", SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	lease, err := st.CreateLease(ctx, hubstore.NewLease{
+		HubRepoID: repoID, BeadID: "b-fix", WorkerClientID: "w1", Now: now, ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	esc := func(id, target, bead string) *hubpb.SupervisorEscalation {
+		return &hubpb.SupervisorEscalation{Id: id, Flow: supervisorflows.RenovateFlowName, Kind: "k", Repo: repoID, Target: target, BeadId: bead}
+	}
+	return &obsoleteFixRig{
+		st: st, forge: supervisorforge.NewFakeClient(), tracker: newFakeDoltTracker("b", recs...),
+		relay:   newFakeEscalations("sup-1", esc("e-bead", "x", "b-fix"), esc("e-target", "#3486", "")),
+		aborter: &fakeLeaseAborter{}, waker: &fakeWaker{}, lease: lease,
+	}
+}
+
+func (g *obsoleteFixRig) reconciler(tracker beads.Client) *hubsupervisor.StaleReconciler {
+	return &hubsupervisor.StaleReconciler{
+		Repos: g.st, Escalations: g.relay, Forge: fakePRSummaries{g.forge},
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		Fixes:    g.st, Leases: g.aborter, Wake: g.waker,
+	}
+}
+
+func (g *obsoleteFixRig) drains(t *testing.T) int {
+	t.Helper()
+	ds, err := g.st.ListDrains(context.Background(), repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(ds)
+}
+
+func (g *obsoleteFixRig) audits(t *testing.T) []hubstore.AuditEntry {
+	t.Helper()
+	as, err := g.st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "bead.close"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return as
+}
+
+// TestStaleReconcilerClosesRenovateFixOfGonePR pins the obsolete-fix rule: a
+// renovate-fix bead whose pull request is absent from a complete open list is
+// closed with its drain removed, its live lease aborted and the close audited,
+// and its escalations resolve in the same tick; an open PR, an unreadable or
+// capped list, or a bead without the label leaves everything alone, and a
+// failed close is audited and keeps the drain and lease.
+func TestStaleReconcilerClosesRenovateFixOfGonePR(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("closes the bead of a gone PR", func(t *testing.T) {
+		g := newObsoleteFixRig(t)
+		g.forge.PRs = []supervisorforge.PRSummary{{Number: 7}}
+		if err := g.reconciler(g.tracker).Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.tracker.closedIDs(); !slices.Equal(got, []string{"b-fix"}) {
+			t.Fatalf("closed = %v, want b-fix", got)
+		}
+		if g.drains(t) != 0 {
+			t.Fatal("drain was kept")
+		}
+		if got := g.aborter.got(); !slices.Equal(got, []string{g.lease.LeaseID}) {
+			t.Fatalf("aborted leases = %v, want %s", got, g.lease.LeaseID)
+		}
+		as := g.audits(t)
+		if len(as) != 1 || as[0].Outcome != hubstore.AuditOK || as[0].Target != "b-fix" || as[0].ActorRole != hubstore.RoleSupervisor ||
+			as[0].DetailJSON != `{"pr":3486,"rule":"obsolete-renovate-fix"}` {
+			t.Fatalf("audit = %+v, want one ok bead.close row for PR 3486", as)
+		}
+		if n := g.waker.calls.Load(); n != 1 {
+			t.Fatalf("wake calls = %d, want 1", n)
+		}
+		if got := g.relay.state("sup-1"); len(got) != 0 {
+			t.Fatalf("escalations = %v, want both resolved in the same tick", got)
+		}
+	})
+
+	t.Run("names the PR in the description when the title does not", func(t *testing.T) {
+		g := newObsoleteFixRig(t, beads.Record{
+			ID: "b-desc", Title: "fix(deps): update foo", Labels: []string{"renovate-fix"},
+			Description: "PR: https://github.com/tehomio/tevel/pull/3486\nheadRefName: renovate/foo",
+		})
+		if err := g.reconciler(g.tracker).Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.tracker.closedIDs(); !slices.Equal(got, []string{"b-desc", "b-fix"}) {
+			t.Fatalf("closed = %v, want b-desc and b-fix", got)
+		}
+	})
+
+	capped := make([]supervisorforge.PRSummary, hubforge.OpenPRListCap)
+	for i := range capped {
+		capped[i].Number = 10000 + i
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(g *obsoleteFixRig)
+	}{
+		{name: "PR still open", setup: func(g *obsoleteFixRig) { g.forge.PRs = []supervisorforge.PRSummary{{Number: 3486}} }},
+		{name: "open list unreadable", setup: func(g *obsoleteFixRig) { g.forge.Err = errors.New("forge down") }},
+		{name: "open list at the cap", setup: func(g *obsoleteFixRig) { g.forge.PRs = capped }},
+	} {
+		t.Run(tc.name+" leaves the bead", func(t *testing.T) {
+			g := newObsoleteFixRig(t)
+			tc.setup(g)
+			if err := g.reconciler(g.tracker).Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(g.tracker.closedIDs()) != 0 || g.drains(t) != 1 || len(g.aborter.got()) != 0 || len(g.audits(t)) != 0 || g.waker.calls.Load() != 0 {
+				t.Fatal("bead, drain or lease was touched")
+			}
+		})
+	}
+
+	t.Run("a bead without the renovate-fix label is untouched", func(t *testing.T) {
+		g := newObsoleteFixRig(t, beads.Record{ID: "b-other", Title: obsoleteFixTitle, Labels: []string{"no-spec"}})
+		if err := g.reconciler(g.tracker).Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.tracker.closedIDs(); slices.Contains(got, "b-other") {
+			t.Fatalf("closed = %v, b-other must stay open", got)
+		}
+	})
+
+	t.Run("a failed close is audited and keeps the drain and lease", func(t *testing.T) {
+		g := newObsoleteFixRig(t)
+		if err := g.reconciler(failCloseTracker{g.tracker, errors.New("dolt down")}).Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		as := g.audits(t)
+		if len(as) != 1 || as[0].Outcome != hubstore.AuditFailed {
+			t.Fatalf("audit = %+v, want one failed row", as)
+		}
+		if g.drains(t) != 1 || len(g.aborter.got()) != 0 || g.waker.calls.Load() != 0 {
+			t.Fatal("drain was removed, lease aborted or dispatcher woken despite the failed close")
+		}
+	})
 }
 
 // TestLevelFlowRunClosesEscalationsItNoLongerReports pins the server-side twin
