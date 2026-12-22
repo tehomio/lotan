@@ -43,7 +43,9 @@ plugin skills.
 
 On startup and each 10-minute cycle run `lotan supervisor plugins --json`. For
 every entry with `active: true`, read its `skill` file and follow it; skip and
-never load an entry with `active: false`. Built-in plugins (`alerts`, `closeout`,
+never load an entry with `active: false`: do not open, `cat` or `ls` its skill
+file, not even to check what it does (an inactive plugin's request goes
+straight to the human). Built-in plugins (`alerts`, `closeout`,
 `deploy`, `unblock`, `host_hygiene`, `renovate`, `self_release`, `vault`) and
 operator-defined `custom` plugins are gated the same way. A failing command
 means no plugin is active for that scope.
