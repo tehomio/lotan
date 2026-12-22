@@ -335,7 +335,14 @@ repository's committed snapshots and opens its `bench.sqlite` read-only. The hub
 relays three `GET` routes under `/api/v1/clients/{clientId}/benchmarks`: the list, one
 run or snapshot, and `compare`. The tab shows baselines and run history with
 verdict badges, the arm table, an inline-SVG Pareto chart and a diff view. It has no
-run or mutation controls. A client that predates the benchmark messages answers
+run or mutation controls. The arm table and chart show median USD per trial, cost per
+pass and the efficiency pass rate, and the run header names the harness version. Runs
+recorded before those fields existed show mean cost and `—` instead. The chart plots
+median cost only when every arm has one, like the Pareto marking. When a compare is
+refused because the two entries use different dataset versions, the diff view offers
+an opt-in **Compare across dataset versions** retry
+(`compare?allow_version_mismatch=true`) and shows the returned warning above the
+verdict. A client that predates the benchmark messages answers
 `ERROR_CODE_UNSUPPORTED`; the relay returns it as HTTP 501, and the tab shows that
 `unsupported` error inline. No upgrade hint is shown. The other tabs keep working.
 
