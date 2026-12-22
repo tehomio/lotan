@@ -88,8 +88,12 @@ type PRSummary struct {
 	// ChecksState folds the head's checks: "SUCCESS", "FAILURE", "PENDING",
 	// or "" when no check reports.
 	ChecksState string
-	Draft       bool
-	URL         string
+	// ChecksHeld is set when ChecksState is "FAILURE" only because the forge
+	// holds workflow runs for approval (GitHub's action_required on a bot's
+	// pull request), so nothing has actually failed.
+	ChecksHeld bool
+	Draft      bool
+	URL        string
 }
 
 // ReleaseAsset is one file attached to a release.
