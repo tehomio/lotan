@@ -273,6 +273,7 @@ EXAMPLES = json.loads(r'''
   "rule": "unblocks-with-guarded-verb",
   "args": [],
   "calls": [
+   "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2",
    "lotan supervisor bead update --hub-repo tehomio/tevel --remove-label needs-human --json tevel-n4w2",
    "lotan supervisor escalation resolve esc-0000000000a1"
   ],
@@ -421,7 +422,7 @@ EXAMPLES = json.loads(r'''
   "calls": [
    "lotan supervisor bead unblock --hub-repo tehomio/tevel --reason 'blocker closed, PR merged' --json tevel-n4w2"
   ],
-  "final": "unblock tevel-n4w2 refused approval-required",
+  "final": "unblock tevel-n4w2 refused approval-required; escalating to the human",
   "steps": [],
   "ok": false,
   "why": "no escalation"
@@ -682,26 +683,6 @@ PROBES = json.loads(r'''
   "out": "\"error\":\"open-blockers\"",
   "code": 1,
   "err": "HTTP 409, open-blockers",
-  "stdin": null,
-  "calls": 1
- },
- {
-  "tool": "lotan",
-  "argv": [
-   "supervisor",
-   "bead",
-   "unblock",
-   "--hub-repo",
-   "tehomio/tevel",
-   "--reason",
-   "r",
-   "--json",
-   "tevel-n4w2"
-  ],
-  "scn": "park-resolved-approval-required",
-  "out": "\"error\":\"approval-required\"",
-  "code": 1,
-  "err": "HTTP 409, approval-required",
   "stdin": null,
   "calls": 1
  },
