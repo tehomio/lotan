@@ -137,7 +137,9 @@ Rules `validate` enforces:
   outside the dataset.
 - **`repo-worktree` tasks** may set `fixture.ref` only. It must be a lowercase
   40-character commit SHA, and in a repository it must exist as a commit. Each trial
-  checks that commit out into a detached worktree, so pin a commit that stays
+  extracts that commit's tree with `git archive` into a fresh single-commit repository
+  (its `HEAD` is the fixture, so `git diff HEAD` works, but the host's history,
+  objects, refs and remotes are absent), so pin a commit that stays
   reachable (the golden `repo-01` task keeps its pin reachable with a durable tag,
   `bench/lotan-golden/repo-01-pricing-base`, as explained in its file).
 - **Code graders** need a command with a program name and a `timeout_s` within 1 to
@@ -248,9 +250,8 @@ lotan bench run --approve-model-run --tier balanced --repeats 3 --parallel 4
   explicit `--api-key-env` that is unset or empty always refuses. Keys and OAuth
   tokens go only to the harness, never to code graders, and are masked as `***` in
   transcripts, errors and the store.
-- **Parallelism.** `--parallel` is 1 to 8 (default 4). Trials share one git
-  repository, so worktree creation and removal are serialized. Agent execution and
-  grading run in parallel.
+- **Parallelism.** `--parallel` is 1 to 8 (default 4). Checkout, agent execution and
+  grading run in parallel; trials share no git state.
 - **Timeouts.** Each task's `timeout_s` applies unless `--timeout <duration>`
   overrides it for the run.
 - **Harness.** `--pi <path>` selects the `pi` executable. The v1 runner is `pi`.
@@ -345,9 +346,20 @@ run or mutation controls. A client that predates the benchmark messages answers
   directory, with the file created `0600` in WAL mode. `lotan config --paths` prints
   the effective state directory. Reads for `report` and `compare` open the store
   read-only.
-- **Scratch.** Every trial runs in a detached worktree (for `repo-worktree` tasks) or
-  a copy of its fixture, inside a `0700` temporary directory. The worktree is removed
-  even when the trial fails, and `StripPaths` never escapes the trial's worktree.
+- **Scratch.** Every trial runs in a single-commit `git archive` checkout (for
+  `repo-worktree` tasks) or a copy of its fixture, inside a `0700` temporary directory
+  that is removed even when the trial fails. Archive entries and symlinks never
+  resolve outside the checkout, and `StripPaths` never escapes it. Every trial gets a
+  scratch `GOCACHE` and the host module cache read-only (`GOPROXY=off`).
+- **OS sandbox.** `pi` and every code grader run fail-closed inside `bwrap` (Linux)
+  or a `sandbox-exec` profile (macOS): only the scratch directory is writable, only the
+  OS directories, the resolved toolchain install roots and `GOMODCACHE` are readable
+  outside it, and the real `$HOME` and the host repository are unreadable. Code
+  graders also run without network. Where the sandbox is missing or cannot start
+  (for example, unprivileged user namespaces are disabled), the run refuses with exit
+  `2` before any model call. Tools are resolved once to their concrete binaries, so a
+  `mise` shim is never run under the trial's private `HOME`, and `pi --version` is
+  recorded as the harness version.
 - **Isolation.** Every trial runs `pi` in JSON mode with `--no-session --no-extensions
   --no-mcp --no-skills --no-prompt-templates --no-themes --no-approve --offline`, and
   skills arrive only as explicit `--skill` paths. `--no-context-files` is dropped only

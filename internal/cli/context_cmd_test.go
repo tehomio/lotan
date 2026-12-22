@@ -158,7 +158,7 @@ func TestContextEvalLifecycleExitCodes(t *testing.T) {
 		return func() { newContextTrialRunner = old }
 	}(newContextTrialRunner))
 	newContextTrialRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
-		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 
 	repo := demoContextRepo(t, map[string]string{".agents/context-evals/evals.json": contextEvals})

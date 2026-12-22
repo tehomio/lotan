@@ -131,7 +131,7 @@ func TestBenchRunReportCompareSnapshotLifecycle(t *testing.T) {
 		return func() { newBenchRunner = old }
 	}(newBenchRunner))
 	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
-		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "test-key-not-real")
 	dir, repo, state := benchDataset(t), t.TempDir(), t.TempDir()
@@ -198,7 +198,7 @@ func TestBenchRunFallsBackToHostPiLogin(t *testing.T) {
 		return func() { newBenchRunner = old }
 	}(newBenchRunner))
 	newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
-		return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
+		return &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi, Keys: keys, HostAgentDir: hostAgentDir}
 	}
 
 	// Fake pi verifies that the trial received a seeded auth.json and no API key env var.

@@ -63,17 +63,23 @@ func gitRepo(t *testing.T, files map[string]string) (string, string) {
 	return repo, sha
 }
 
-func worktreeCount(t *testing.T, repo string) int {
-	t.Helper()
-	out, err := git(repo, "worktree", "list", "--porcelain")
-	if err != nil {
-		t.Fatalf("worktree list: %v\n%s", err, out)
-	}
-	return strings.Count(string(out), "worktree ")
-}
-
 func TestPiRunnerRunsInAPinnedStrippedOverlaidWorktree(t *testing.T) {
-	repo, sha := gitRepo(t, map[string]string{"secret/notes.md": "hidden", "sub/x.txt": "x", "AGENTS.md": "ctx"})
+	repo, sha := gitRepo(t, map[string]string{"secret/notes.md": "hidden", "sub/x.txt": "x", "AGENTS.md": "ctx",
+		"link.txt": "symlink:sub/x.txt"})
+	head, err := git(repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := git(repo, "update-ref", "refs/remotes/origin/main", "HEAD"); err != nil {
+		t.Fatalf("update-ref: %v\n%s", err, out)
+	}
+	// The checkout is one fixture commit: the host's commits (pinned and
+	// later) and its origin refs are absent, and git diff HEAD shows exactly
+	// the trial's own edits.
+	history := "git rev-list --all --count; git for-each-ref --format='%(refname)'; " +
+		"git cat-file -e " + sha + " 2>/dev/null && echo leak-pinned; " +
+		"git cat-file -e " + strings.TrimSpace(string(head)) + " 2>/dev/null && echo leak-head; " +
+		"git status --porcelain; echo edit >> keep.txt; git diff --stat HEAD"
 	inputs := t.TempDir()
 	for name, data := range map[string]string{"overlay.txt": "o", "fixture.txt": "f"} {
 		if err := os.WriteFile(filepath.Join(inputs, name), []byte(data), 0o600); err != nil {
@@ -89,9 +95,11 @@ func TestPiRunnerRunsInAPinnedStrippedOverlaidWorktree(t *testing.T) {
 			{ID: "tree", Command: []string{"sh", "-c", "cat keep.txt; echo; ls -A"}, TimeoutS: 30},
 			// Without a GraderRoot, a ./ argument reaches the grader verbatim.
 			{ID: "verbatim", Command: []string{"ls", "-d", "./sub"}, TimeoutS: 30},
+			{ID: "history", Command: []string{"sh", "-c", history}, TimeoutS: 30},
+			{ID: "link", Command: []string{"cat", "link.txt"}, TimeoutS: 30},
 		}}
-	out, err := (&PiRunner{Pi: fakePi(t, "echo")}).Run(context.Background(), spec)
-	if err != nil || out.Status != StatusOK || len(out.Graders) != 2 {
+	out, err := (&PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "echo")}).Run(context.Background(), spec)
+	if err != nil || out.Status != StatusOK || len(out.Graders) != 4 {
 		t.Fatalf("Run = %+v, %v", out, err)
 	}
 	tree := out.Graders[0].Output
@@ -101,6 +109,13 @@ func TestPiRunnerRunsInAPinnedStrippedOverlaidWorktree(t *testing.T) {
 	}
 	if got := out.Graders[1].Output; got != "./sub\n" {
 		t.Errorf("verbatim grader output = %q, want %q", got, "./sub\n")
+	}
+	want := "1\nrefs/heads/bench\n keep.txt | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"
+	if got := out.Graders[2].Output; got != want {
+		t.Errorf("checkout history = %q, want one clean fixture commit %q", got, want)
+	}
+	if got := out.Graders[3].Output; got != "x" {
+		t.Errorf("in-tree symlink reads %q, want %q", got, "x")
 	}
 
 	var d piDump
@@ -124,9 +139,6 @@ func TestPiRunnerRunsInAPinnedStrippedOverlaidWorktree(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(gocache)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("scratch directory survives the trial: %v", err)
 	}
-	if n := worktreeCount(t, repo); n != 1 {
-		t.Errorf("repository has %d worktrees after the trial, want 1", n)
-	}
 }
 
 func TestPiRunnerRefusesStripPathsOutsideTheWorktree(t *testing.T) {
@@ -136,7 +148,7 @@ func TestPiRunnerRefusesStripPathsOutsideTheWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo, sha := gitRepo(t, map[string]string{"out": "symlink:" + outside})
-	r := &PiRunner{Pi: fakePi(t, "echo")}
+	r := &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "echo")}
 	for _, strip := range []string{"../escape", "/abs", ".", "out/victim"} {
 		t.Run(strip, func(t *testing.T) {
 			_, err := r.Run(context.Background(), TrialSpec{ID: "t", Prompt: "p",
@@ -147,8 +159,28 @@ func TestPiRunnerRefusesStripPathsOutsideTheWorktree(t *testing.T) {
 			if _, err := os.Stat(victim); err != nil {
 				t.Errorf("file outside the worktree was removed: %v", err)
 			}
-			if n := worktreeCount(t, repo); n != 1 {
-				t.Errorf("repository has %d worktrees after the refusal, want 1", n)
+		})
+	}
+}
+
+func TestPiRunnerRefusesCheckoutSymlinksEscapingTheWorktree(t *testing.T) {
+	outside := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	pi := fakePiEnv(t, "echo", "EVALCORE_START_MARKER", marker)
+	for name, files := range map[string]map[string]string{
+		"absolute": {"out": "symlink:" + outside},
+		"relative": {"sub/up": "symlink:../../escape"},
+		"chained":  {"a": "symlink:.", "b": "symlink:a/.."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, sha := gitRepo(t, files)
+			_, err := (&PiRunner{UnsafeNoSandbox: true, Pi: pi}).Run(context.Background(),
+				TrialSpec{ID: "t", Prompt: "p", Worktree: &WorktreeFixture{RepoRoot: repo, Ref: sha}})
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("err = %v, want ErrRefused", err)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Error("pi started on a checkout with an escaping symlink")
 			}
 		})
 	}
