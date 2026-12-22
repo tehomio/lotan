@@ -189,6 +189,7 @@ var additiveColumns = []additiveColumn{
 // queryer is the read half of *sql.DB and *sql.Tx.
 type queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // tableColumns lists the column names of table.
@@ -382,19 +383,21 @@ func (s *Store) initSchema() error {
 	if _, err := tx.ExecContext(ctx, storeDDL); err != nil {
 		return fmt.Errorf("bench store: %w", err)
 	}
-	if err := ensureAdditiveColumns(ctx, tx); err != nil {
-		return fmt.Errorf("bench store: %w", err)
-	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT OR IGNORE INTO bench_meta (key, value) VALUES ('schema_version', ?)`,
 		strconv.Itoa(StoreSchemaVersion)); err != nil {
 		return fmt.Errorf("bench store: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
+	// Refuse a foreign version before any additive ALTER; the deferred Rollback
+	// then leaves a future-version store untouched.
+	if err := checkVersion(ctx, tx); err != nil {
+		return err
+	}
+	if err := ensureAdditiveColumns(ctx, tx); err != nil {
 		return fmt.Errorf("bench store: %w", err)
 	}
-	if err := s.checkVersion(ctx); err != nil {
-		return err
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("bench store: %w", err)
 	}
 	if err := s.loadAdditiveColumns(ctx, s.db); err != nil {
 		return fmt.Errorf("bench store: %w", err)
@@ -402,9 +405,12 @@ func (s *Store) initSchema() error {
 	return nil
 }
 
-func (s *Store) checkVersion(ctx context.Context) error {
+func (s *Store) checkVersion(ctx context.Context) error { return checkVersion(ctx, s.db) }
+
+// checkVersion refuses a store whose schema_version is not StoreSchemaVersion.
+func checkVersion(ctx context.Context, q queryer) error {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM bench_meta WHERE key = 'schema_version'`).Scan(&v)
+	err := q.QueryRowContext(ctx, `SELECT value FROM bench_meta WHERE key = 'schema_version'`).Scan(&v)
 	if err != nil {
 		return fmt.Errorf("bench store: reading schema_version: %w", err)
 	}

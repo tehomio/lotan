@@ -520,3 +520,48 @@ func TestSaveRunRoundTripsTheAdditiveFields(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenRefusesAFutureSchemaVersionWithoutMigrating(t *testing.T) {
+	state := legacyState(t)
+	path := bench.StorePath(state)
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE bench_meta SET value = '2' WHERE key = 'schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	if s, err := bench.Open(state); !errors.Is(err, bench.ErrSchemaVersion) {
+		if s != nil {
+			_ = s.Close()
+		}
+		t.Fatalf("Open of a v2 store = %v, want ErrSchemaVersion", err)
+	}
+
+	db, err = sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	rows, err := db.Query(`PRAGMA table_info(bench_trials)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			t.Fatal(err)
+		}
+		if name == "error" || name == "efficiency_passed" {
+			t.Errorf("column %q was added to a future-version store", name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}

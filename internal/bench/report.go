@@ -176,7 +176,8 @@ func armSummaryOf(a SnapshotArm) ArmSummary {
 		s.MeanUSD, s.USDKnown = *a.MeanUSD, true
 	}
 	if a.MedianTokens != nil {
-		s.MedianTokens, s.MedianKnown = *a.MedianTokens, true
+		s.MedianTokens = *a.MedianTokens
+		s.MedianKnown = !s.USDKnown || a.MedianUSD != nil
 	}
 	if a.MedianUSD != nil {
 		s.MedianUSD = *a.MedianUSD
