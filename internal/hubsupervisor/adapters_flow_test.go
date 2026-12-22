@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -342,6 +344,108 @@ func TestUnblockAdaptersHubActionRelayAndServerUnblockSource(t *testing.T) {
 	}
 	if !slices.Equal(resetBranches, []string{workerID + ":feat/x->origin/main"}) {
 		t.Fatalf("resetBranches = %v", resetBranches)
+	}
+}
+
+func TestServerUnblockSourceSurfacesWedgedEpicDrainsOncePerRepo(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "r-solo", RepoName: "tehomio/solo", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	// A hub-managed epic whose only remaining child needs a person: no
+	// workable or in-progress bead and no blocker outside the epic.
+	tracker := newFakeDoltTracker("wg",
+		beads.Record{ID: "wg-epic", Title: "Wedged epic", IssueType: "epic"},
+		beads.Record{ID: "wg-done", Title: "Landed", Parent: "wg-epic", Status: beads.StatusClosed},
+		beads.Record{ID: "wg-held", Title: "Held", Parent: "wg-epic", Status: beads.StatusBlocked, Labels: []string{"needs-human"}},
+	)
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "wg-epic", Kind: string(drains.KindEpic), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := hubserver.NewRegistry(time.Minute, 5*time.Minute, time.Now)
+	wedgedBoard := func(epic string) *hubpb.RepoState {
+		return &hubpb.RepoState{Board: &hubpb.BoardView{Drains: []*hubpb.DrainView{
+			{Id: epic, Kind: "epic", Wedged: true, WedgedReason: "0 workable, 0 in_progress; remaining beads held (needs-human: x)", NeedsHuman: []string{"x"}},
+			{Id: "done-epic", Kind: "epic", Done: true, Wedged: true},
+		}}}
+	}
+	// Two workers on the hub repo push their (stale) local drains; neither
+	// may duplicate the hub:<repo> wake.
+	for i, m := range []string{"m1", "m2"} {
+		id, sess := reg.RegisterDispatched(&hubpb.RegisterRequest{
+			MachineId: m, Host: m, RepoKey: "rk" + m, StateDir: "/tmp/" + m, RepoName: "tehomio/alpha",
+		}, repoID)
+		if err := reg.SetState(id, sess, wedgedBoard(fmt.Sprintf("worker-epic-%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	soloID, soloSess := reg.Register(&hubpb.RegisterRequest{
+		MachineId: "m3", Host: "h3", RepoKey: "rk3", StateDir: "/tmp/s3", RepoName: "tehomio/solo",
+	})
+	if err := reg.SetState(soloID, soloSess, wedgedBoard("solo-epic")); err != nil {
+		t.Fatal(err)
+	}
+
+	caller := &fakeCaller{}
+	flow := &supervisorflows.UnblockFlow{Source: &hubsupervisor.ServerUnblockSource{
+		Store:    st,
+		Registry: reg,
+		Caller:   caller,
+		Relay:    hubsupervisor.ServiceRelay{Caller: caller},
+		Trackers: func(r hubstore.Repo) (beads.Client, error) {
+			if r.HubRepoID != repoID {
+				return newFakeDoltTracker("solo"), nil
+			}
+			return tracker, nil
+		},
+	}}
+	env := supervisorflows.Env{
+		Relay:    hubsupervisor.ServiceRelay{Caller: caller},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Now:      time.Now(),
+	}
+	tick := func() map[string]supervisorflows.WakeException {
+		t.Helper()
+		excs, err := flow.Tick(ctx, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]supervisorflows.WakeException{}
+		for _, x := range excs {
+			if x.Kind == supervisorflows.WakeEpicWedged {
+				got[x.DedupKey] = x
+			}
+		}
+		return got
+	}
+
+	got := tick()
+	hubKey := "unblock|epic-wedged|hub:" + repoID + "|wg-epic"
+	soloKey := "unblock|epic-wedged|" + soloID + "|solo-epic"
+	if len(got) != 2 {
+		t.Fatalf("epic-wedged wakes = %v, want exactly %s and %s", slices.Collect(maps.Keys(got)), hubKey, soloKey)
+	}
+	hub, ok := got[hubKey]
+	if !ok || hub.Target != "wg-epic" || hub.Repo != repoID || !strings.Contains(hub.Summary, "needs-human: wg-held") {
+		t.Fatalf("hub wake = %+v (present %v), want wg-epic held by needs-human wg-held", hub, ok)
+	}
+	if solo, ok := got[soloKey]; !ok || solo.Target != "solo-epic" || solo.Repo != "r-solo" {
+		t.Fatalf("standalone wake = %+v (present %v), want solo-epic on r-solo", solo, ok)
+	}
+
+	// Once the held child is picked up the hub epic is no longer wedged.
+	rec, _ := tracker.Show("wg-held")
+	rec.Status = beads.StatusInProgress
+	tracker.mu.Lock()
+	tracker.records["wg-held"] = rec
+	tracker.mu.Unlock()
+	if got := tick(); len(got) != 1 || got[soloKey].Target != "solo-epic" {
+		t.Fatalf("epic-wedged wakes after progress = %v, want only %s", slices.Collect(maps.Keys(got)), soloKey)
 	}
 }
 
@@ -713,6 +817,56 @@ func TestDeployAdapterSourceBlastRadiusHeadCommitAndAttestation(t *testing.T) {
 	}
 	if len(tracker.getComments("dep-1")) != 1 {
 		t.Fatalf("attestation comment missing: %v", tracker.getComments("dep-1"))
+	}
+}
+
+func TestServerDeploySourceWithholdsPostMergeDeploysUntilIntegrated(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: repoID, BeadID: "pm-epic", Kind: string(drains.KindEpic), SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newFakeDoltTracker("pm",
+		beads.Record{ID: "pm-epic", Title: "Epic", IssueType: "epic"},
+		beads.Record{ID: "pm-pre", Title: "Deploy staging", Parent: "pm-epic", Labels: []string{"deploy"}},
+		beads.Record{ID: "pm-post", Title: "Deploy prod", Parent: "pm-epic", Labels: []string{"deploy", "post-merge"}},
+	)
+	src := &hubsupervisor.ServerDeploySource{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+	}
+	unblocked := func() map[string]bool {
+		t.Helper()
+		list, err := src.Deploys(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, d := range list {
+			out[d.Bead] = d.Unblocked
+		}
+		return out
+	}
+
+	for _, stage := range []model.CloseoutStage{"", model.CloseoutPROpen} {
+		if stage != "" {
+			if err := st.SetDrainCloseout(ctx, repoID, "pm-epic", &model.EpicCloseout{Epic: "pm-epic", Stage: stage}, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := unblocked(); !got["pm-pre"] || got["pm-post"] {
+			t.Fatalf("closeout %q: Unblocked = %v, want pm-pre true and pm-post withheld", stage, got)
+		}
+	}
+
+	if err := st.SetDrainCloseout(ctx, repoID, "pm-epic", &model.EpicCloseout{Epic: "pm-epic", Stage: model.CloseoutPostMerge}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := unblocked(); !got["pm-pre"] || !got["pm-post"] {
+		t.Fatalf("post-merge closeout: Unblocked = %v, want both deploys unblocked", got)
 	}
 }
 

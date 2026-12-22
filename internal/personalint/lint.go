@@ -64,7 +64,7 @@ func isRegular(p string) bool {
 //
 //   - a Shachar repository root: every core and overlay persona;
 //   - <root>/.lotan/personas/<name>.md, <root>/.agents/overlay/personas/<name>.md,
-//     <root>/.agents/agents/<name>.md or <root>/.lotan/agy-agents/agy-<name>.md
+//     <root>/.agents/agents/<name>.md or <root>/.agents/agy-agents/agy-<name>.md
 //     of a Shachar repository: that one owned persona;
 //   - any other directory holding PERSONA.md, or PERSONA.md itself, or any
 //     other Markdown file: the standalone persona.
@@ -110,6 +110,7 @@ func ownedTarget(abs string) (root, name string, ok bool) {
 		{".shachar/personas/", ""},
 		{".agents/overlay/personas/", ""},
 		{".agents/agents/", ""},
+		{".agents/agy-agents/", "agy-"},
 		{".lotan/agy-agents/", "agy-"},
 		{".shachar/agy-agents/", "agy-"},
 	} {

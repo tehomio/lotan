@@ -10,12 +10,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/payload"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
@@ -154,11 +156,19 @@ func verifyWith(t Target, entries []archive.Entry, piFD int) (Report, error) {
 		}
 		assets = append(assets, a)
 	}
-	for _, r := range payloadRoots() {
+	roots := payloadRoots()
+	for _, r := range roots {
 		if archive.IsFileRoot(r) {
 			continue
 		}
 		extra, err := unexpectedUnder(t, r, expected, &tracking)
+		if err != nil {
+			return Report{}, err
+		}
+		assets = append(assets, extra...)
+	}
+	if t.Scope == ScopeUser && !slices.Contains(roots, adapters.UserPiAgentsRoot) {
+		extra, err := unexpectedUnder(t, adapters.UserPiAgentsRoot, expected, &tracking)
 		if err != nil {
 			return Report{}, err
 		}

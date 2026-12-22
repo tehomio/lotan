@@ -160,6 +160,13 @@ export interface DrainView {
   setBy: string;
   setAt: string;
   closeout?: DrainCloseout | null;
+  // Older hubs and clients omit these; absent reads as none, not wedged.
+  /** Unfinished beads that run only after the epic's integration lands on the default branch. */
+  postMerge?: string[];
+  /** No workable and no in-progress work is left: the drain waits on a person. */
+  wedged?: boolean;
+  /** One line on what holds a wedged drain. */
+  wedgedReason?: string;
 }
 
 export interface RunTerminal {

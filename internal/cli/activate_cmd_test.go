@@ -147,3 +147,108 @@ func TestActivateArgvErrors(t *testing.T) {
 		})
 	}
 }
+
+// userActivateHome makes a fresh user-scope home carrying the synthetic core
+// assets and points HOME at it; the agent directory defaults to <home>/.pi/agent.
+func userActivateHome(t *testing.T) (home, settings string) {
+	t.Helper()
+	isolateEnvironment(t)
+	home = activateCheckout(t)
+	t.Setenv("HOME", home)
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	return home, filepath.Join(home, ".pi", "agent", "settings.json")
+}
+
+func TestActivateUserWritesThenReportsCurrent(t *testing.T) {
+	_, settings := userActivateHome(t)
+	code, out, errs := runCapture(t, "activate", "--user")
+	if code != exitOK || errs != "" {
+		t.Fatalf("activate --user = %d, stderr %q", code, errs)
+	}
+	if want := "activated user settings: wrote " + settings + "\n"; out != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+	s := readActivatedSettings(t, settings)
+	if got := s.Subagents.AgentOverrides["principal-architect"]["model"]; got != "anthropic/claude-fable-5-2" {
+		t.Errorf("principal-architect model = %q", got)
+	}
+	if s.DefaultProvider != "" {
+		t.Errorf("defaultProvider = %q, want it left unset", s.DefaultProvider)
+	}
+
+	code, out, errs = runCapture(t, "activate", "--user")
+	if code != exitOK || errs != "" {
+		t.Fatalf("second activate --user = %d, stderr %q", code, errs)
+	}
+	if want := "user settings already current: " + settings + "\n"; out != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+}
+
+func TestActivateUserJSONBeforeOrAfterActivate(t *testing.T) {
+	for _, argv := range [][]string{
+		{"--json", "activate", "--user"},
+		{"activate", "--user", "--json"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			_, settings := userActivateHome(t)
+			code, out, errs := runCapture(t, argv...)
+			if code != exitOK || errs != "" {
+				t.Fatalf("%v = %d, stderr %q", argv, code, errs)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(out), &doc); err != nil {
+				t.Fatalf("stdout %q is not JSON: %v", out, err)
+			}
+			if doc["schema"] != "lotan.activate.user/v1" || doc["settings"] != settings || doc["changed"] != true {
+				t.Errorf("document = %v", doc)
+			}
+		})
+	}
+}
+
+func TestActivateUserRefusesProfileAndRepoScopeRefusesJSON(t *testing.T) {
+	_, settings := userActivateHome(t)
+	root := activateCheckout(t)
+	for _, tc := range []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{"user with profile", []string{"activate", "--user", "claude"}, "--user takes no profile"},
+		{"repo scope with json after", []string{"--repo", root, "activate", "--json", "claude"}, "--json applies to `activate --user` only"},
+		{"repo scope with global json", []string{"--json", "--repo", root, "activate", "claude"}, "--json applies to `activate --user` only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errs := runCapture(t, tc.argv...)
+			if code != exitUsage {
+				t.Fatalf("code = %d, want %d", code, exitUsage)
+			}
+			if out != "" || !strings.Contains(errs, tc.want) {
+				t.Errorf("stdout %q, stderr %q, want %q", out, errs, tc.want)
+			}
+			for _, p := range []string{settings, filepath.Join(root, ".pi", "settings.json")} {
+				if _, err := os.Stat(p); !os.IsNotExist(err) {
+					t.Errorf("%s written on a usage error (stat err %v)", p, err)
+				}
+			}
+		})
+	}
+}
+
+func TestActivateUserRefusalExitsError(t *testing.T) {
+	_, settings := userActivateHome(t)
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCapture(t, "activate", "--user")
+	if code != exitError || out != "" || !strings.Contains(errs, "settings.json") {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errs)
+	}
+	if data, _ := os.ReadFile(settings); string(data) != "{broken" {
+		t.Errorf("corrupt settings were modified: %q", data)
+	}
+}

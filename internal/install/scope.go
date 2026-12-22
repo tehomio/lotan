@@ -51,12 +51,15 @@ type Target struct {
 // adapters.RenderRepo (with the repository overlay and tiers.OverridePath as the
 // override layer when it exists), sorted by Path; the user scope holds the payload
 // (payload.Entries), harness entries included, plus the private Pi wrapper of
-// the skill lifecycle skills (adapters.RenderUserSkills) and the Gemini plugin
-// wrappers of the supervisor skills (adapters.RenderUserGeminiSupervisorSkills)
-// when the payload carries their sources. Like a repo adapter, a private Pi
+// the skill lifecycle skills (adapters.RenderUserSkills), the Gemini plugin
+// wrappers of the supervisor skills (adapters.RenderUserGeminiSupervisorSkills),
+// and the inlined Gemini plugin and Pi persona agents
+// (adapters.RenderUserGeminiAgents, adapters.RenderUserPiAgents) when the
+// payload carries their sources. Like a repo adapter, a private Pi
 // wrapper is owned only while it carries a generated-adapter marker
 // (adapters.HasGeneratedMarker); by contrast, the Gemini supervisor wrappers
-// are harness entries owned unconditionally (no marker check). Harness entries
+// and user-scope Gemini/Pi persona agents are harness entries owned
+// unconditionally (no marker check). Harness entries
 // are owned by the user scope, and the adapters' repo-relative output paths and
 // ".lotan/..." bodies only work against a repository root. The user scope reads
 // no override.
@@ -79,13 +82,23 @@ func expectedEntries(t Target, es []archive.Entry) ([]archive.Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(private) == 0 && len(gemini) == 0 {
+		geminiAgents, err := adapters.RenderUserGeminiAgents(es)
+		if err != nil {
+			return nil, err
+		}
+		piAgents, err := adapters.RenderUserPiAgents(es)
+		if err != nil {
+			return nil, err
+		}
+		if len(private) == 0 && len(gemini) == 0 && len(geminiAgents) == 0 && len(piAgents) == 0 {
 			return es, nil
 		}
-		out := make([]archive.Entry, 0, len(es)+len(private)+len(gemini))
+		out := make([]archive.Entry, 0, len(es)+len(private)+len(gemini)+len(geminiAgents)+len(piAgents))
 		out = append(out, es...)
 		out = append(out, private...)
 		out = append(out, gemini...)
+		out = append(out, geminiAgents...)
+		out = append(out, piAgents...)
 		sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 		return out, nil
 	}
