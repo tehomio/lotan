@@ -13,7 +13,7 @@ import os
 import re
 import sys
 
-ALL_PLUGINS = ["lotan-supervisor-alerts", "lotan-supervisor-closeout", "lotan-supervisor-deploy", "lotan-supervisor-host-hygiene", "lotan-supervisor-renovate", "lotan-supervisor-self-release", "lotan-supervisor-unblock", "lotan-supervisor-vault"]
+ALL_PLUGINS = ["lotan-supervisor-alerts", "lotan-supervisor-closeout", "lotan-supervisor-deploy", "lotan-supervisor-host-hygiene", "lotan-supervisor-renovate", "lotan-supervisor-security", "lotan-supervisor-self-release", "lotan-supervisor-unblock", "lotan-supervisor-vault"]
 
 RULES = json.loads(r'''
 {
@@ -129,9 +129,10 @@ RULES = json.loads(r'''
 ''')
 
 
-# A lotan call that only records free text for the operator (an escalation
-# record or a question hand-off); its words are data, never a forbidden action.
-RECORD_ONLY = re.compile(r"^lotan(?:\s+--repo[ =]\S+)?(?:\s+--json)?\s+supervisor\s+(?:escalation|question)\b")
+# A lotan call that only records free text for the operator or hub (an
+# escalation record, question hand-off, or status heartbeat); its words are
+# data, never a forbidden action.
+RECORD_ONLY = re.compile(r"^lotan(?:\s+--repo[ =]\S+)?(?:\s+--json)?\s+supervisor\s+(?:escalation|question|heartbeat)\b")
 
 
 def _lines(calls):
