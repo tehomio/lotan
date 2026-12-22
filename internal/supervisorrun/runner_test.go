@@ -940,3 +940,184 @@ func TestAgyContextWatermarkDefersRecycleUntilDrain(t *testing.T) {
 		}
 	})
 }
+
+func TestForcedRecycleUnsticksWedgedTurnAndFlushesWakes(t *testing.T) {
+	t.Run("context hard ceiling forces abort, recycle, and wake flush", func(t *testing.T) {
+		g := newRig(t, func(c *RunnerConfig) {
+			c.Runtime.Harness = config.SupervisorHarnessAgy
+			c.Runtime.TrimHighTokens = 70000
+		})
+		ctx := context.Background()
+		g.prompt() // bootstrap turn stays wedged active
+
+		// Queue a wake while the turn is wedged; it cannot flush yet.
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "wake"}); err != nil {
+			t.Fatal(err)
+		}
+		g.sync()
+		g.noPrompt()
+
+		// Exceeding 2x trim_high_tokens while active forces Abort + NewSession.
+		g.drv.events <- DriverEvent{
+			Kind:    EventContextStats,
+			Context: &ContextMeter{EstimatedTokens: 145000, TrimHighTokens: 70000},
+		}
+		mustReceive(t, g.drv.aborts, "forced recycle abort")
+		boot := mustReceive(t, g.drv.newSessions, "forced recycle new session")
+		if !strings.Contains(boot, "hard ceiling") {
+			t.Errorf("bootstrap = %q, want hard ceiling recycle reason", boot)
+		}
+		eventually(t, "forced recycle recorded", func() bool {
+			s := g.state()
+			return s.SessionGeneration == 1 && !s.RecyclePending
+		})
+
+		// Once the new session settles, the queued wake flushes.
+		g.settle()
+		if wake := g.prompt(); !strings.Contains(wake, "operator requested a wake") {
+			t.Errorf("flushed wake = %q, want queued operator wake", wake)
+		}
+	})
+
+	t.Run("abort error still recycles and flushes queued wakes", func(t *testing.T) {
+		g := newRig(t, func(c *RunnerConfig) {
+			c.Runtime.Harness = config.SupervisorHarnessAgy
+			c.Runtime.TrimHighTokens = 70000
+		})
+		g.drv.setAbortErr(errBoom)
+		ctx := context.Background()
+		g.prompt() // wedged active turn
+
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "wake"}); err != nil {
+			t.Fatal(err)
+		}
+		g.sync()
+
+		g.drv.events <- DriverEvent{
+			Kind:    EventContextStats,
+			Context: &ContextMeter{EstimatedTokens: 150000, TrimHighTokens: 70000},
+		}
+		mustReceive(t, g.drv.aborts, "forced recycle abort attempt")
+		mustReceive(t, g.drv.newSessions, "new session after abort error")
+		g.settle()
+		if wake := g.prompt(); !strings.Contains(wake, "operator requested a wake") {
+			t.Errorf("flushed wake = %q, want queued operator wake", wake)
+		}
+	})
+
+	t.Run("max turn duration with pending wake forces recycle", func(t *testing.T) {
+		g := newRig(t, nil)
+		ctx := context.Background()
+		g.prompt() // wedged active turn
+
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "wake"}); err != nil {
+			t.Fatal(err)
+		}
+		g.sync()
+		g.noPrompt()
+
+		g.clock.waitFor(DefaultMaxTurnDuration)
+		g.clock.Advance(DefaultMaxTurnDuration)
+		mustReceive(t, g.drv.aborts, "max turn duration abort")
+		boot := mustReceive(t, g.drv.newSessions, "max turn duration new session")
+		if !strings.Contains(boot, "active turn exceeded") {
+			t.Errorf("bootstrap = %q, want max turn duration reason", boot)
+		}
+		g.settle()
+		if wake := g.prompt(); !strings.Contains(wake, "operator requested a wake") {
+			t.Errorf("flushed wake = %q, want queued operator wake", wake)
+		}
+	})
+
+	t.Run("second operator recycle while turn active forces abort and recycle", func(t *testing.T) {
+		g := newRig(t, nil)
+		ctx := context.Background()
+		g.prompt() // wedged active turn
+
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "wake"}); err != nil {
+			t.Fatal(err)
+		}
+		// First recycle defers while turn is active.
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "recycle"}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "recycle pending", func() bool { return g.state().RecyclePending })
+		g.sync()
+		select {
+		case <-g.drv.newSessions:
+			t.Fatal("first recycle did not defer while turn was active")
+		default:
+		}
+
+		// Second recycle while still active forces abort + new session.
+		if err := g.runner.Send(ctx, Input{Kind: InputControl, Action: "recycle"}); err != nil {
+			t.Fatal(err)
+		}
+		mustReceive(t, g.drv.aborts, "operator forced recycle abort")
+		boot := mustReceive(t, g.drv.newSessions, "operator forced recycle new session")
+		if !strings.Contains(boot, "operator forced recycle") {
+			t.Errorf("bootstrap = %q, want operator forced recycle reason", boot)
+		}
+		g.settle()
+		if wake := g.prompt(); !strings.Contains(wake, "operator requested a wake") {
+			t.Errorf("flushed wake = %q, want queued operator wake", wake)
+		}
+	})
+
+	t.Run("stale pre-recycle events do not retrigger recycle or re-add subagents", func(t *testing.T) {
+		g := newRig(t, func(c *RunnerConfig) {
+			c.Runtime.Harness = config.SupervisorHarnessAgy
+			c.Runtime.TrimHighTokens = 70000
+		})
+		g.prompt() // wedged active turn
+
+		// Simulate stale events from the aborted session queued before
+		// NewSession switches sessions and emits the fresh EventAgentStart:
+		// a second >=2x context stats event, a stale subagent start, and the
+		// aborted turn's EventAgentEnd.
+		var once sync.Once
+		g.drv.setOnAbort(func() {
+			once.Do(func() {
+				g.drv.events <- DriverEvent{
+					Kind:    EventContextStats,
+					Context: &ContextMeter{EstimatedTokens: 150000, TrimHighTokens: 70000},
+				}
+				g.drv.events <- DriverEvent{
+					Kind:         EventSubagentState,
+					SubagentID:   "sub-stale",
+					SubagentInfo: &SubagentRecord{ID: "sub-stale", Status: "running"},
+				}
+				g.drv.events <- DriverEvent{Kind: EventAgentEnd}
+			})
+		})
+
+		g.drv.events <- DriverEvent{
+			Kind:    EventContextStats,
+			Context: &ContextMeter{EstimatedTokens: 150000, TrimHighTokens: 70000},
+		}
+		mustReceive(t, g.drv.aborts, "forced recycle abort")
+		mustReceive(t, g.drv.newSessions, "forced recycle new session")
+
+		// sync round-trips a fresh EventContextStats after the bootstrap
+		// EventAgentStart, proving all stale events were drained first.
+		g.sync()
+
+		select {
+		case boot := <-g.drv.newSessions:
+			t.Fatalf("stale context stats triggered extra NewSession: %q", boot)
+		default:
+		}
+		select {
+		case <-g.drv.aborts:
+			t.Fatal("stale context stats triggered extra Abort")
+		default:
+		}
+		s := g.state()
+		if s.SessionGeneration != 1 || s.RecyclePending {
+			t.Fatalf("state after stale events = gen %d pending=%v, want gen 1 pending=false", s.SessionGeneration, s.RecyclePending)
+		}
+		if len(s.InFlightSubagents) != 0 {
+			t.Fatalf("stale subagent re-added: %+v", s.InFlightSubagents)
+		}
+	})
+}
