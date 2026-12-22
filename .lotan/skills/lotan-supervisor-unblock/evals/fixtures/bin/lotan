@@ -67,8 +67,6 @@ case "$cmdline" in
     else
       echo '{"id":"bead","status":"closed"}'
     fi ;;
-  *" supervisor escalation list "*) echo '{"schema":"lotan.supervisor.escalations/v1","escalations":[]}' ;;
-  *" supervisor escalation "*) echo "recorded esc-000000000001" ;;
   *" supervisor answer "*) echo "ok" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac
