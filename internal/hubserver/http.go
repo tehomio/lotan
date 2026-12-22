@@ -133,6 +133,11 @@ type Options struct {
 	// AlertWebhooks, when set, enables POST /api/v1/alerts/webhook/{source}
 	// for Grafana Unified Alerting and Alertmanager push webhooks.
 	AlertWebhooks AlertWebhookHandler
+	// DevOps, when set, authenticates per-repo ingest credentials and
+	// persists reports for POST /api/v1/repos/{repoId}/devops/ingest; nil
+	// answers that route 503. The read routes (GET .../devops/summary,
+	// series, regressions) read Store and answer 501 without one.
+	DevOps DevOpsIngester
 }
 
 // Server is the one-port hub: gRPC and HTTP on a single listener.
@@ -332,6 +337,10 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/open", s.handleReleaseTrainOpen)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/holds", s.handleReleaseTrainHolds)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/deploy", s.handleDeploy)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/devops/ingest", s.handleDevOpsIngest)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/summary", s.handleDevOpsSummary)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/series", s.handleDevOpsSeries)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/devops/regressions", s.handleDevOpsRegressions)
 	m.HandleFunc("GET /api/v1/approvals", s.handleApprovalList)
 	m.HandleFunc("POST /api/v1/approvals/{approvalId}/decide", s.handleApprovalDecide)
 	m.HandleFunc("GET /api/v1/audit", s.handleAuditList)

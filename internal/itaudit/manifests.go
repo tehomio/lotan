@@ -682,6 +682,10 @@ var repoManifest = Manifest{
 		"POST /api/v1/repos/{repoId}/release-train/open":         {Auth: AuthAdmin, Coverage: "it:IT-HUB-07,IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/release-train/holds":        {Auth: AuthAdmin, Coverage: "it:IT-HUB-11"},
 		"POST /api/v1/repos/{repoId}/deploy":                     {Auth: AuthAdmin, Coverage: unitSupActions},
+		"POST /api/v1/repos/{repoId}/devops/ingest":              {Auth: AuthWebhook, Coverage: unitDevOps},
+		"GET /api/v1/repos/{repoId}/devops/summary":              {Auth: AuthAdmin, Coverage: unitDevOps},
+		"GET /api/v1/repos/{repoId}/devops/series":               {Auth: AuthAdmin, Coverage: unitDevOps},
+		"GET /api/v1/repos/{repoId}/devops/regressions":          {Auth: AuthAdmin, Coverage: unitDevOps},
 		"GET /api/v1/approvals":                                  {Auth: AuthAdmin, Coverage: unitSupActions},
 		"POST /api/v1/approvals/{approvalId}/decide":             {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/audit":                                      {Auth: AuthAdmin, Coverage: unitSupActions},
@@ -805,4 +809,5 @@ const (
 	unitClientRelay = "unit-only:dashboard-to-conductor relay verb; internal/hubserver server_test.go"
 	unitSupActions  = "unit-only:server-backed supervisor action API and audit/RBAC; internal/hubserver supervisor_actions_test.go"
 	unitTerminals   = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
+	unitDevOps      = "unit-only:DevOps ingest scoped auth and read-only query API; internal/hubserver devops_test.go"
 )

@@ -564,7 +564,8 @@ path-escaped (`org%2Frepo`).
 `{"hubRepoId"}`, whenever a repository's shared drains or leases change; a
 client re-reads the lists. It also sends `release-train` and `approvals`
 events with the same body when a repository's release-train state or its
-approval cards change.
+approval cards change, and a `devops` event when a repository's DevOps
+telemetry (CI runs, tests or regressions) changes.
 
 ### Server-backed supervisor actions
 
@@ -652,6 +653,27 @@ are admin-only, and a supervisor gets `403` there.
   source (or an admin/authorized supervisor token; worker tokens are `403`),
   records an `alert.webhook` audit row, and returns
   `{"source","received","processed","wakes"}`.
+
+- `POST /api/v1/repos/{repoId}/devops/ingest`: stores one
+  `lotan.devops.report/v1` document (4 MiB body cap, `413`; invalid report
+  `400`). It accepts the admin token, a supervisor token scoped to the
+  repository, or that repository's constant-time ingest Bearer secret, which
+  is valid on this route and repository only (worker tokens are `403`; any
+  other secret, repository or route is `401` and an unknown repository is
+  indistinguishable from a wrong secret). It records a `devops.ingest` audit
+  row (`ok` or `failed`), sends a `devops` event, and returns
+  `{"hubRepoId","runId","attempt","jobsStored","testsStored",
+  "regressionsDetected","wakes"}`. `503` when no ingest backend is configured.
+- `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`
+  (admin or repo-scoped supervisor only; an ingest secret is `401`). `summary`
+  and `series` take `window=7d|14d|30d`. `summary` reports run counts, wall,
+  run (without queue wait) and queue p50/p90, cache hit ratio, flake waste,
+  top flakes, open regressions and any SLO verdicts; `series` takes
+  `kind=ci_latency|ci_queue|cache_hit|suite_latency` (`subject` names the
+  workflow, or the suite for `suite_latency`) and returns commit-ordered
+  points with their change points; `regressions` takes `status`, `kind` and
+  `limit` (1..500). Each answers `200` with `hasData: false` when empty and
+  `501 unsupported` without a hub store.
 
 A supervisor token scoped to named repositories must pass `hub_repo_id` on
 the `approvals` and `audit` collections.
