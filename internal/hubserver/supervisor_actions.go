@@ -24,6 +24,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -66,8 +67,9 @@ const (
 
 // Approval kinds the action routes create or act on.
 const (
-	approvalKindDeploy       = "deploy"
-	approvalKindReleaseTrain = "release-train"
+	approvalKindDeploy        = "deploy"
+	approvalKindReleaseTrain  = "release-train"
+	approvalKindRenovateMerge = supervisorflows.RenovateMergeApprovalKind
 )
 
 // BeadWriter is the tracker write surface the bead routes use;
@@ -909,7 +911,15 @@ func (s *Server) gateRefusal(w http.ResponseWriter, r *http.Request, ev AuditEve
 	reason := "blocked"
 	if errors.As(err, &blocked) {
 		reason = blocked.Reason
-		ev.Detail = map[string]any{"reason": blocked.Reason, "classification": blocked.Class.String()}
+		detail := map[string]any{"reason": blocked.Reason, "classification": blocked.Class.String()}
+		if prev, ok := ev.Detail.(map[string]any); ok {
+			for k, v := range prev {
+				if _, exists := detail[k]; !exists {
+					detail[k] = v
+				}
+			}
+		}
+		ev.Detail = detail
 	}
 	ev.Reason = reason
 	s.deny(w, r, ev, http.StatusConflict, "release-train-blocked", err.Error())
@@ -1598,6 +1608,10 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Repo = a.HubRepoID
+	if a.Kind == approvalKindRenovateMerge && status == hubstore.ApprovalApproved {
+		s.decideRenovateMergeApproval(w, r, st, a, body.Note, ev)
+		return
+	}
 	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{ApprovalID: id, Status: status, DecidedBy: actor(r), Note: body.Note, Now: s.auth.now()})
 	switch {
 	case errors.Is(err, hubstore.ErrApprovalNotPending):
@@ -1623,6 +1637,147 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	s.publish(ChangeApprovals, a.HubRepoID)
 	s.approvalDecided(r.Context(), a)
 	s.succeed(w, r, ev, http.StatusOK, newApprovalView(a))
+}
+
+// decideRenovateMergeApproval executes an operator approval of a renovate-merge
+// card. All pre-checks run before ResolveApproval so any refusal leaves the
+// card pending and retryable. Once resolved, the hub merges the PR pinned to
+// the approved head SHA and merge method, auditing both approval.decide and
+// pr.merge.
+func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, note string, decideEv AuditEvent) {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return
+	}
+	if s.opts.PullRequests == nil {
+		s.fail(w, r, decideEv, http.StatusServiceUnavailable, "unavailable", "no forge access is configured on this hub")
+		return
+	}
+	details, err := supervisorflows.ParseRenovateApprovalDetails(a.DetailsJSON)
+	if err != nil {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", err.Error())
+		return
+	}
+	wantTarget := "#" + strconv.Itoa(details.PRNumber)
+	if !strings.EqualFold(details.Repo, a.HubRepoID) || a.TargetRef != wantTarget {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch",
+			fmt.Sprintf("approval %s payload (%s %s) does not match card (%s %s)", a.ApprovalID, details.Repo, wantTarget, a.HubRepoID, a.TargetRef))
+		return
+	}
+	method := supervisorforge.MergeMethod(details.MergeMethod)
+	mergeEv := AuditEvent{
+		Repo:   a.HubRepoID,
+		Action: actionPRMerge,
+		Target: wantTarget,
+		Reason: note,
+		Detail: map[string]any{
+			"approvalId": a.ApprovalID,
+			"headSha":    details.HeadSHA,
+			"method":     method,
+			"gate":       details.Gate,
+		},
+	}
+	repo, err := st.GetRepo(r.Context(), a.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		s.fail(w, r, mergeEv, http.StatusNotFound, "repo-not-found", "no such repository: "+a.HubRepoID)
+		return
+	case err != nil:
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
+	if err != nil {
+		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	open, err := s.opts.PullRequests.ListOpenPRs(r.Context(), repo)
+	if err != nil {
+		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
+		return
+	}
+	idx := slices.IndexFunc(open, func(p supervisorforge.PRSummary) bool { return p.Number == details.PRNumber })
+	if idx < 0 {
+		s.fail(w, r, mergeEv, http.StatusNotFound, "pr-not-found", fmt.Sprintf("#%d is not an open pull request of %s", details.PRNumber, repo.HubRepoID))
+		return
+	}
+	pr := open[idx]
+	if !strings.EqualFold(pr.HeadSHA, details.HeadSHA) {
+		s.deny(w, r, mergeEv, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the approved %s", pr.Number, pr.HeadSHA, details.HeadSHA))
+		return
+	}
+	if ready, code, reason := releasetrain.CheckMergeReadiness(pr.Draft, pr.ChecksState, pr.Mergeable, pr.MergeStateStatus); !ready {
+		mergeEv.Detail = map[string]any{
+			"approvalId":    a.ApprovalID,
+			"headSha":       details.HeadSHA,
+			"method":        method,
+			"gate":          details.Gate,
+			"readinessCode": code,
+		}
+		s.deny(w, r, mergeEv, http.StatusConflict, code, reason)
+		return
+	}
+	req := hubcloseout.MergeRequest{
+		Number:        pr.Number,
+		HeadSHA:       details.HeadSHA,
+		Method:        method,
+		Title:         pr.Title,
+		HeadRef:       pr.HeadRef,
+		PRLabels:      pr.Labels,
+		Mode:          releasetrain.Mode(rt.Mode),
+		ReleaseHold:   rt.ReleaseHold,
+		HumanOverride: true,
+	}
+	if err := hubcloseout.CheckMerge(req); err != nil {
+		s.gateRefusal(w, r, mergeEv, err)
+		return
+	}
+
+	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+		ApprovalID: a.ApprovalID,
+		Status:     hubstore.ApprovalApproved,
+		DecidedBy:  actor(r),
+		Note:       note,
+		Now:        s.auth.now(),
+	})
+	switch {
+	case errors.Is(err, hubstore.ErrApprovalNotPending):
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
+		return
+	case err != nil:
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
+		a = decided
+	}
+	decideEv.Outcome = AuditOK
+	s.auditBestEffort(r, decideEv)
+	s.publish(ChangeApprovals, a.HubRepoID)
+
+	class := releasetrain.ClassifyPR(releasetrain.PRInput{
+		Title: req.Title, HeadRef: req.HeadRef, Labels: req.PRLabels,
+	}).String()
+	mergeEv.Detail = map[string]any{
+		"approvalId":     a.ApprovalID,
+		"headSha":        details.HeadSHA,
+		"method":         method,
+		"gate":           details.Gate,
+		"classification": class,
+		"mode":           rt.Mode,
+	}
+	if err := s.opts.PullRequests.MergePR(r.Context(), repo, req); err != nil {
+		s.approvalDecided(r.Context(), a)
+		if errors.Is(err, hubcloseout.ErrMergeBlocked) {
+			s.gateRefusal(w, r, mergeEv, err)
+			return
+		}
+		s.fail(w, r, mergeEv, http.StatusBadGateway, "forge-error", err.Error())
+		return
+	}
+	s.publish(ChangeReleaseTrain, repo.HubRepoID)
+	s.approvalDecided(r.Context(), a)
+	s.succeed(w, r, mergeEv, http.StatusOK, newApprovalView(a))
 }
 
 // approvalDecided wakes whatever waits on a decided approval: the configured

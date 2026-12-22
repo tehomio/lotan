@@ -90,8 +90,9 @@ which journals the agent's lifetime and forwards signals.
   (`internal/hubserver/supervisor_actions.go`). That API covers bead create
   (optionally targeted by `host:` and worker-tag labels and drained), bead
   update and close, pull-request list, merge, closeout, and update-branch,
-  release-train read, open, and holds, deploy, approvals list and decide, the audit log, and
-  a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
+  release-train read, open, and holds, deploy, approvals list and decide
+  (approving a `renovate-merge` card makes the hub merge that PR itself), the
+  audit log, and a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
   each stream whose token scope allows the wake's repository, and it does not
   wait for a reply.
 - **Alert source to hub.** Grafana Unified Alerting and Alertmanager push
@@ -326,10 +327,10 @@ answer "where does X live?".
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope) and `DeployRunner` (runs a deploy once its approval is decided) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate` and `deploy` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), and `BranchSyncer` (continuous branch sync for held PRs) on server-native adapters, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` (alert webhook secrets and scope), `DeployRunner` (runs a deploy once its approval is decided) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, refuses on `deploy_hold` or missing approval, and runs argv without a shell under a scrubbed environment |
-| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, self_release) that run without an LLM wake. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard |
@@ -409,7 +410,20 @@ unavailable instead of running the agent unsandboxed.
   `--forge-*` settings configure the server forge, or when `hubforge.New`
   rejects a mixed or incomplete credential mode.
 - The PR merge and closeout routes answer `409` and act on nothing when the
-  head moved or the release-train gate refuses. A refused or conflicting PR closeout
+  head moved or the release-train gate refuses.
+- Approving a `renovate-merge` card (admin-only
+  `POST /api/v1/approvals/{approvalId}/decide`) runs every pre-check before it records
+  the decision: a pinned payload that `ParseRenovateApprovalDetails` accepts
+  and that matches the card, a configured forge, the PR still open at the
+  approved head SHA, merge readiness, and `hubcloseout.CheckMerge` with
+  `HumanOverride`. Any refusal leaves the card pending, so the operator can
+  retry. Once recorded, the hub merges pinned to that head and method and
+  audits `approval.decide` and `pr.merge`. Only a `MergePR` failure after the
+  decision leaves the card approved with the PR unmerged.
+- The shared Renovate and deploy guardrail (`guardrailHit`) treats a path as
+  secret material when a path segment is `secret` or `secrets`, or the
+  basename contains `secret` or `.sops` or ends in `.pem` or `.key`. A directory whose name
+  merely contains `secret` does not trip it. A refused or conflicting PR closeout
   run emits a supervisor wake.
 - The alert webhook route answers `401` to a missing or unmatched secret,
   `403` to a worker or out-of-scope supervisor, `413` to a body over 1 MiB,
@@ -496,7 +510,9 @@ unavailable instead of running the agent unsandboxed.
 - **Hub leases.** `internal/hubstore` enforces one live lease per bead and
   increments the fencing token in the inserting statement. Migrations are
   numbered and forward-only, with shared DDL plus per-dialect statements in one
-  transaction. A decided approval never reopens: the first decision wins. The
+  transaction. A decided approval never reopens: the first decision wins. A
+  `renovate-merge` card ID derives from repo, PR number, and head SHA, so a
+  rejected card never reappears for the same head. The
   hub assumes one active writer per store.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
