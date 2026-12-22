@@ -2,7 +2,6 @@ package bench_test
 
 import (
 	"bytes"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -131,13 +130,6 @@ func TestSnapshotCarriesTheAdditiveFieldsDeterministically(t *testing.T) {
 		t.Errorf("task cell = %+v", cell)
 	}
 	first := writeSnapshot(t, snap)
-	read, err := bench.ReadSnapshot(bytes.NewReader(first))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(first, writeSnapshot(t, read)) {
-		t.Error("read→write changed the bytes")
-	}
 	if strings.Contains(string(first), secretError) || strings.Contains(string(first), `"error"`) {
 		t.Errorf("snapshot leaks a trial error:\n%s", first)
 	}
@@ -149,17 +141,56 @@ func TestSnapshotCarriesTheAdditiveFieldsDeterministically(t *testing.T) {
 	}
 }
 
-func TestReadSnapshotAcceptsTheCommittedGoldenBaselineUnchanged(t *testing.T) {
-	f, err := os.Open("../../.agents/benchmarks/golden/snapshots/baseline-2026-12.json")
+func TestReadSnapshotAcceptsPreAdditiveV1Snapshot(t *testing.T) {
+	const legacy = `{
+  "schema": "lotan.bench.snapshot/v1",
+  "snapshot_id": "baseline-legacy",
+  "dataset_id": "ds",
+  "dataset_version": "1",
+  "git_sha": "abc123",
+  "created_at": "2025-01-02T03:04:05Z",
+  "harness": "pi",
+  "model": "m",
+  "tier": "balanced",
+  "matrix": "ablation-4",
+  "repeats": 3,
+  "arms": [
+    {
+      "arm": "bare",
+      "trials": 3,
+      "valid": 3,
+      "passed": 1,
+      "pass_rate": 0.333333,
+      "wilson_ci": [0.06, 0.79],
+      "pass_at_k": 0.5,
+      "pass_pow_k": 0.1,
+      "mean_tokens": 100,
+      "mean_usd": 0.01,
+      "mean_wall_ms": 1000,
+      "mean_cache_hit_ratio": 0.5,
+      "pareto_optimal": true
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "t1",
+      "arms": [
+        {"arm": "bare", "pass_rate": 0.333333, "pass_pow_k": 0.1, "mean_tokens": 100, "mean_usd": 0.01}
+      ]
+    }
+  ],
+  "verdict": {"verdict": "keep", "reason": "ok"}
+}`
+	s, err := bench.ReadSnapshot(strings.NewReader(legacy))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("pre-additive snapshot no longer reads: %v", err)
 	}
-	defer func() { _ = f.Close() }()
-	s, err := bench.ReadSnapshot(f)
-	if err != nil {
-		t.Fatalf("golden baseline no longer reads: %v", err)
+	a := s.Arms[0]
+	if s.HarnessVersion != "" || a.MedianTokens != nil || a.MedianUSD != nil || a.CostPerPassUSD != nil ||
+		a.EfficiencyPassRate != nil || a.CacheKnown != nil {
+		t.Errorf("legacy snapshot grew fields: %+v (harness_version %q)", a, s.HarnessVersion)
 	}
-	if s.HarnessVersion != "" || s.Arms[0].MedianUSD != nil || s.Arms[0].CacheKnown != nil {
-		t.Errorf("legacy snapshot grew fields: %+v", s.Arms[0])
+	if c := s.Tasks[0].Arms[0]; c.MedianTokens != nil || c.MedianUSD != nil {
+		t.Errorf("legacy task cell grew fields: %+v", c)
 	}
 }

@@ -227,6 +227,25 @@ func TestCompareArmsFlagsAZeroCacheRatioWithTelemetry(t *testing.T) {
 	}
 }
 
+func TestCompareArmsAblationModeDoesNotGateCost(t *testing.T) {
+	var trials []bench.TrialRecord
+	for i := range 5 {
+		trials = append(trials,
+			bench.TrialRecord{TrialID: "b" + string(rune('0'+i)), TaskID: "t", Arm: "full-baseline", BlockIdx: i, Status: "ok",
+				InputTokens: 100, CacheHitRatio: 0.5, TotalTokens: 100, USDCost: fakeUSD(0.01), Passed: false},
+			bench.TrialRecord{TrialID: "h" + string(rune('0'+i)), TaskID: "t", Arm: "ablated", BlockIdx: i, Status: "ok",
+				InputTokens: 100, CacheHitRatio: 0.5, TotalTokens: 100, USDCost: fakeUSD(0.02), Passed: true})
+	}
+	arms := bench.Summarize(trials, []string{"full-baseline", "ablated"}, 5)
+	c, err := bench.CompareArms(trials, arms, "full-baseline", "ablated", bench.DefaultGuardrails())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Verdict != evalcore.VerdictKeep || len(c.Breaches) != 0 || c.USDDeltaPct == nil || *c.USDDeltaPct < 99 {
+		t.Errorf("ablation with +100%% cost: %+v, want keep with the delta reported but not enforced", c.BenchVerdict)
+	}
+}
+
 func TestSummarizeComputesPerTaskMediansAndCostPerPass(t *testing.T) {
 	trial := func(task string, i int, tokens int64, usd float64, pass, eff bool) bench.TrialRecord {
 		return bench.TrialRecord{TrialID: task + string(rune('a'+i)), TaskID: task, Arm: "a", Status: "ok", Passed: pass,
