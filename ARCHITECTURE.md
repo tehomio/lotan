@@ -91,9 +91,11 @@ which journals the agent's lifetime and forwards signals.
   (`internal/hubserver/supervisor_actions.go`). That API covers bead create
   (optionally targeted by `host:` and worker-tag labels and drained), bead
   update and close, pull-request list, merge, closeout, and update-branch,
-  release-train read, open, and holds, deploy, approvals list and decide
-  (approving a `renovate-merge` card makes the hub merge that PR itself), the
-  audit log, and a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
+  release-train read, open, and holds, tracked Release Please PR list
+  (`GET /api/v1/release-prs`, refreshed by a `release-prs` SSE event), deploy,
+  approvals list and decide (approving a `renovate-merge` or
+  `release-pr-merge` card makes the hub merge that PR itself), the audit log,
+  and a `ResetBranch` relay to a client. The hub pushes a `SupervisorWake` down
   each stream whose token scope allows the wake's repository, and it does not
   wait for a reply.
 - **Alert source to hub.** Grafana Unified Alerting and Alertmanager push
@@ -423,6 +425,14 @@ unavailable instead of running the agent unsandboxed.
   retry. Once recorded, the hub merges pinned to that head and method and
   audits `approval.decide` and `pr.merge`. Only a `MergePR` failure after the
   decision leaves the card approved with the PR unmerged.
+- Approving a `release-pr-merge` card follows the same order. Its pre-checks
+  also refuse with `409` while another release PR of the repository is
+  `merging` or `verifying_release`, or a release hold is active. Merge
+  readiness accepts a PR without CI checks only when the trusted
+  `Options.ReleaseAllowNoChecks` policy allows it (unset means never). After
+  the decision, the hub moves the `hub_release_prs` row to `merging`, then to
+  `verifying_release` on a successful merge or to `failed` with `last_error`
+  when `MergePR` fails.
 - The shared Renovate and deploy guardrail (`guardrailHit`) treats a path as
   secret material when a path segment is `secret` or `secrets`, or the
   basename contains `secret` or `.sops` or ends in `.pem` or `.key`. A directory whose name

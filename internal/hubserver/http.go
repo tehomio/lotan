@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -124,6 +125,10 @@ type Options struct {
 	// (hub_reset_counters) that a supervisor may make; an admin may
 	// override it. Zero means DefaultMaxBranchResets.
 	MaxBranchResets int
+	// ReleaseAllowNoChecks reports whether repo's trusted release policy
+	// accepts a Release Please PR with no CI checks (allow_no_checks); nil
+	// means false for every repository.
+	ReleaseAllowNoChecks func(repo hubstore.Repo) bool
 	// ApprovalDecided, when set, is called after a human decides a
 	// server-held approval, to wake the server flow waiting on it.
 	ApprovalDecided func(ctx context.Context, a hubstore.Approval)
@@ -146,6 +151,10 @@ type Server struct {
 	auth *authenticator
 	// origins is AllowedOrigins normalized to lowercase host[:port].
 	origins []string
+	// releaseMergeMu serializes the claim step of a release-pr-merge approval
+	// (in-flight re-check, ResolveApproval, row -> merging) across repos; it is
+	// never held across forge I/O.
+	releaseMergeMu sync.Mutex
 }
 
 // New builds a Server with an empty registry.
@@ -334,6 +343,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/deploy", s.handleDeploy)
 	m.HandleFunc("GET /api/v1/approvals", s.handleApprovalList)
 	m.HandleFunc("POST /api/v1/approvals/{approvalId}/decide", s.handleApprovalDecide)
+	m.HandleFunc("GET /api/v1/release-prs", s.handleReleasePRList)
 	m.HandleFunc("GET /api/v1/audit", s.handleAuditList)
 	if s.opts.AlertWebhooks != nil {
 		m.HandleFunc("POST /api/v1/alerts/webhook/{source}", s.handleAlertWebhook)

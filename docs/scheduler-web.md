@@ -641,7 +641,20 @@ are admin-only, and a supervisor gets `403` there.
   merges the PR server-side pinned to `head_sha` and `merge_method`, and audits
   both `approval.decide` and `pr.merge`; rejecting skips merge execution. A
   decision also wakes the connected supervisors that may see the repository
-  with a `SupervisorWake{kind: "approval-decided"}`.
+  with a `SupervisorWake{kind: "approval-decided"}`. Approving a
+  `release-pr-merge` card (a Release Please PR) runs the same fail-closed
+  pre-checks before resolving the card (any `409` leaves it `pending`): no other
+  tracked release PR of the repo `merging` or `verifying_release`
+  (`release-in-flight`), no `release_hold`, the PR still open at the approved
+  `head_sha` (`head-moved`) and merge-ready (honoring the trusted
+  `allow_no_checks` policy). It then merges server-side, moves the tracked
+  `hub_release_prs` row to `verifying_release` (`failed` with `last_error` when
+  the forge merge fails), and audits `approval.decide` and `pr.merge`.
+- `GET /api/v1/release-prs?repo=&state=`: the tracked Release Please PRs as
+  `{"releasePrs":[...]}`, filtered by hub repo id and/or comma-separated
+  lifecycle states (`400` on an unknown state). A repository-scoped supervisor
+  token sees only its own repositories (`403` when `repo` names another). Changes
+  emit a `release-prs` SSE event (`{"hubRepoId"}`).
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).

@@ -723,6 +723,8 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		return true, "", "", ""
 	case "approvals", "audit":
 		return true, "", "", ""
+	case "release-prs":
+		return len(seg) == 3, "", "", ""
 	}
 	return false, "", "", ""
 }
@@ -772,6 +774,13 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 			return deny(fmt.Sprintf("token is not authorized for lease %q", leaseID))
 		}
 		return s.supervisorRepoAllowed(w, r, p, l.HubRepoID)
+	case seg[2] == "release-prs":
+		// Named by ?repo=: an unauthorized repo is refused here; omitted, the
+		// handler narrows the rows to the token's repositories.
+		if id := r.URL.Query().Get("repo"); id != "" {
+			return s.supervisorRepoAllowed(w, r, p, id)
+		}
+		return true
 	case seg[2] == "approvals" && len(seg) > 3:
 		// No repo to resolve for an approval item: fail closed.
 		return deny("a repository-scoped token cannot address an individual approval")
