@@ -361,6 +361,14 @@ func decodeBatchRaw(data []byte) (Batch, error) {
 	if len(b.Findings) > MaxFindingsPerBatch {
 		return Batch{}, ErrTooManyFindings
 	}
+	if err := checkRepo(b.Repo); err != nil {
+		return Batch{}, err
+	}
+	if b.Source != "" {
+		if err := ValidateSource(b.Source); err != nil {
+			return Batch{}, err
+		}
+	}
 	return b, nil
 }
 
@@ -373,14 +381,6 @@ func DecodeBatch(data []byte) (Batch, error) {
 	b, err := decodeBatchRaw(data)
 	if err != nil {
 		return Batch{}, err
-	}
-	if err := checkRepo(b.Repo); err != nil {
-		return Batch{}, err
-	}
-	if b.Source != "" {
-		if err := ValidateSource(b.Source); err != nil {
-			return Batch{}, err
-		}
 	}
 	for i := range b.Findings {
 		f := &b.Findings[i]

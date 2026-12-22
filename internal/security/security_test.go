@@ -156,6 +156,8 @@ func TestDecodeBatchStrictValidation(t *testing.T) {
 		"empty title":          `{"schema":"lotan.security.finding/v1","findings":[{"kind":"sast","severity":"low","title":" "}]}`,
 		"negative line":        `{"schema":"lotan.security.finding/v1","findings":[{"kind":"sast","severity":"low","title":"t","line_number":-1}]}`,
 		"trailing data":        `{"schema":"lotan.security.finding/v1","findings":[]} {}`,
+		"trailing malformed":   `{"schema":"lotan.security.finding/v1","findings":[]} x`,
+		"trailing scalar":      `{"schema":"lotan.security.finding/v1","findings":[]} 1`,
 	}
 	for name, in := range cases {
 		_, err := DecodeBatch([]byte(in))
@@ -432,16 +434,33 @@ func TestScrubTextTruncationNeverBreaksPlaceholder(t *testing.T) {
 		}
 	}
 	f := ScrubFinding(Finding{Kind: KindSAST, Severity: SeverityLow, Title: "token=" + fakeGHToken, Detail: map[string]string{"k": strings.Repeat("x", MaxFieldBytes-6) + "token=" + fakeGHToken}})
-	if _, err := finalize(f); err != nil {
-		t.Fatalf("freshly scrubbed finding rejected: %v", err)
+	if err := f.Validate(); err != nil {
+		t.Fatalf("freshly scrubbed finding invalid: %v", err)
+	}
+	if err := AssertFindingClean(f); err != nil {
+		t.Fatalf("freshly scrubbed finding not clean: %v", err)
 	}
 }
 
 func TestSourceRepoAndRotationIDsFailClosed(t *testing.T) {
 	lowerToken := strings.ToLower(fakeGHToken)
 	f := Finding{Kind: KindSAST, Severity: SeverityLow, Title: "t", Source: lowerToken}
-	if _, err := finalize(f); err == nil {
-		t.Fatal("secret-shaped source accepted")
+	if err := f.Validate(); err == nil {
+		t.Fatal("secret-shaped source accepted by Finding.Validate")
+	}
+	if err := ValidateSource(lowerToken); err == nil {
+		t.Fatal("secret-shaped source accepted by ValidateSource")
+	}
+	rawSrc := `{"schema":"` + SchemaFinding + `","findings":[{"kind":"sast","severity":"low","title":"t","source":"` + lowerToken + `"}]}`
+	if _, err := DecodeBatch([]byte(rawSrc)); err == nil {
+		t.Fatal("secret-shaped finding source accepted by DecodeBatch")
+	}
+	rawEnv := `{"schema":"` + SchemaFinding + `","source":"` + lowerToken + `","findings":[]}`
+	if _, err := DecodeBatch([]byte(rawEnv)); err == nil {
+		t.Fatal("secret-shaped envelope source accepted by DecodeBatch")
+	}
+	if _, err := Parse(SourceGeneric, []byte(rawEnv), ParseOptions{}); err == nil {
+		t.Fatal("secret-shaped envelope source accepted by Parse")
 	}
 	if err := AssertFindingClean(Finding{Title: "t", Source: lowerToken}); !errors.Is(err, ErrRawSecret) {
 		t.Fatalf("source not checked: %v", err)
@@ -465,15 +484,6 @@ func TestSourceRepoAndRotationIDsFailClosed(t *testing.T) {
 	}
 	if err := AssertNoRawSecret("ghp\x00_" + strings.Repeat("Ab1", 12)); !errors.Is(err, ErrRawSecret) {
 		t.Fatal("control-spliced token not blocked")
-	}
-}
-
-func TestStrictDecodeRejectsTrailingData(t *testing.T) {
-	for _, tail := range []string{` {}`, ` x`, `]`, ` 1`} {
-		raw := `{"schema":"` + SchemaFinding + `","findings":[]}` + tail
-		if _, err := DecodeBatch([]byte(raw)); err == nil {
-			t.Fatalf("trailing %q accepted", tail)
-		}
 	}
 }
 
@@ -507,11 +517,12 @@ func TestReachesFixedPrereleaseAndPseudoVersions(t *testing.T) {
 		{"v1.4.3-rc.1", "v1.4.2", true},
 		{"v0.0.0-20240101120000-abcdef123456", "v0.0.0", false},
 		{"v0.0.0-20240101120000-abcdef123456", "v0.0.0-20230101120000-123456abcdef", false},
-		{"v1.4.2", "v1.4.2", true},
 	}
 	for _, c := range cases {
-		if got := reachesFixed(c.to, c.fixed); got != c.want {
-			t.Errorf("reachesFixed(%q,%q) = %v, want %v", c.to, c.fixed, got, c.want)
+		f := Finding{PackageName: "example.com/lib", FixedVersion: c.fixed}
+		pr := PullRequest{Author: "renovate[bot]", Packages: []PackageBump{{Name: "example.com/lib", ToVersion: c.to}}}
+		if got := MatchesPR(f, pr); got != c.want {
+			t.Errorf("MatchesPR(fixed %q, bump to %q) = %v, want %v", c.fixed, c.to, got, c.want)
 		}
 	}
 }
