@@ -325,7 +325,7 @@ answer "where does X live?".
 | Package | Owns |
 |---|---|
 | `internal/hubserver` | The gRPC service, HTTP mux, authentication, relay of requests and terminal bytes, the audited supervisor action API, the push alert webhook route and its `AlertWebhookHandler` seam, and supervisor wake delivery |
-| `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset |
+| `internal/hubclient` | The conductor's best-effort connection to the hub, and the local handling of relayed hub requests, including a guarded branch reset and secret-scrubbed `PaneTail` and `RunEvents` reads |
 | `internal/hubdispatch` | Lease broker: sweep, route by capability and by `host:` labels against the host name a client registered with, lease, claim, and push; optional per-lease Vault token hook |
 | `internal/hubvault` | Vault client: server-token self-renewal, per-lease token mint, and revoke by accessor |
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
@@ -456,6 +456,12 @@ unavailable instead of running the agent unsandboxed.
   (`main`, `master`, the `[worktree] base_ref` branch, or the remote's `HEAD`)
   or for a branch whose checked-out worktree has uncommitted changes. A refusal
   changes nothing.
+- `internal/hubclient` scrubs a relayed `PaneTail` or `RunEvents` answer
+  before it leaves the worker. Pane text passes through `redact.Secrets` and
+  `term.ScrubTerminalText` and is capped at 32 KiB. Journal events are
+  redacted and capped at 64 KiB, keeping the newest. An unknown run or missing
+  journal answers `NOT_FOUND`, a run holding no pane answers `REFUSED`, and a
+  missing or failed screen reader answers `UNAVAILABLE`.
 
 ### Warn and continue
 
