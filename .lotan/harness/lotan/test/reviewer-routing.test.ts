@@ -397,11 +397,10 @@ test("a latched google-ai-ultra pane delegates builders to agy and keeps reviews
     assert.deepEqual(await routed(pi, { agent: "mid-engineer", task: "fix ✓" }, "anthropic"), { agent: "lotan-agy-mid-engineer", task: envelope("fix ✓") });
     assert.equal((await routed(pi, { agent: "review-senior-engineer", task: "r" }, "anthropic")).agent, "shachar-review-anthropic-review-senior-engineer");
 
-    // A blocking single call becomes a one-task parallel workflow pi-subagents awaits.
+    // A blocking single call becomes a one-task `tasks` call pi-subagents awaits.
     assert.deepEqual(await routed(pi, { agent: "mid-engineer", task: "fix", async: false }, "anthropic"), {
       async: false,
-      workflow: "parallel",
-      args: { tasks: [{ agent: "lotan-agy-mid-engineer", task: envelope("fix") }] },
+      tasks: [{ agent: "lotan-agy-mid-engineer", task: envelope("fix") }],
     });
 
     // Non-delegable targets and external-cli-incompatible calls stay on Pi/Claude.
