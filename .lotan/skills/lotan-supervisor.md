@@ -27,6 +27,10 @@ plugin skills.
   instance's `clientId`, `repoRoot`, `host`, `status`. The raw hub
   `GET /api/v1/clients` listing is admin-only; a supervisor token is refused
   there (403). Instance = `host:repoRoot`.
+- **Always target explicitly with `--repo <root>`:** pass `--repo <root>` on
+  every `lotan status` and `lotan drain status` command. Never run bare
+  `lotan status` or `lotan drain status` without `--repo <root>`, even after
+  `cd`ing into a repo directory.
 - **Thin mode only.** These skills run with `[server] enabled = true`. The hub
   (`lotan-server`) runs the deterministic flows, merges and deploys, and holds
   the Vault tokens. You never run local `gh`, `bd`, `vault`, `git` or `ssh`:
