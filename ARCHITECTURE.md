@@ -288,7 +288,8 @@ which journals the agent's lifetime and forwards signals.
 - **Supervisor role.** A `RoleSupervisor` token (`internal/hubstore`, checked in
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
-  holds, approval decisions and token administration need the admin role. The
+  holds, approval decisions, defect resume, client forget and token
+  administration need the admin role. The
   thin supervisor LLM runs `lotan supervisor` subcommands only. It runs no local
   `gh`, `bd`, `vault` or `ssh`, and it holds no Vault token.
 - **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
