@@ -767,6 +767,14 @@ test("LOTAN_STEALTH has no effect, committed overlay.toml is ignored, and failed
     put(join(ws, ".agents", "overlay", "overlay.toml"), '[personas.evil]\nmode = "add"\nrole = "author"\n');
     put(join(rendered, ".agents", "agents", "infra-devops-engineer.md"), '---\nname: "infra-devops-engineer"\n---\n\nInfra.\n');
     put(join(home, ".lotan", "user-assets", "rendered", ".agents", "agents", "global-only.md"), '---\nname: "global-only"\n---\n\nGlobal.\n');
+    // Supply launch.mjs and matching agy-plugin assets for both the rendered overlay persona and
+    // the untrusted overlay.toml persona so a regression reading overlay.toml registers lotan-agy-evil.
+    put(launchUnder(home));
+    const h8 = createHash("sha256").update("tehomio/tevel", "utf8").digest("hex").slice(0, 8);
+    const pluginAgents = join(home, ".gemini", "config", "plugins", "lotan", "agents");
+    put(join(pluginAgents, `agy-ovl-${h8}-infra-devops-engineer.md`), "---\nname: agy\n---\n");
+    put(join(pluginAgents, `agy-ovl-${h8}-evil.md`), "---\nname: agy\n---\n");
+    put(join(pluginAgents, "agy-evil.md"), "---\nname: agy\n---\n");
 
     const withStealth = makePi();
     registerReviewerRouting(withStealth.api, {
@@ -777,7 +785,8 @@ test("LOTAN_STEALTH has no effect, committed overlay.toml is ignored, and failed
     });
     await withStealth.emit("session_start", {}, { cwd: ws });
     assert.equal(withStealth.registered.has("lotan-ovl-infra-devops-engineer"), true);
-    assert.equal(withStealth.registered.has("lotan-ovl-evil"), false);
+    assert.equal(withStealth.registered.has("lotan-agy-infra-devops-engineer"), true);
+    assert.equal(withStealth.registered.has("lotan-agy-evil"), false);
 
     const withoutStealth = makePi();
     registerReviewerRouting(withoutStealth.api, {
@@ -799,7 +808,7 @@ test("LOTAN_STEALTH has no effect, committed overlay.toml is ignored, and failed
     });
     await failed.emit("session_start", {}, { cwd: ws });
     assert.equal(failed.registered.has("lotan-ovl-global-only"), false);
-    assert.equal(failed.registered.has("lotan-ovl-evil"), false);
+    assert.equal(failed.registered.has("lotan-agy-evil"), false);
   } finally {
     for (const d of [home, rendered, ws]) rmSync(d, { recursive: true, force: true });
   }
