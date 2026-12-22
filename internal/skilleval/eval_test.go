@@ -437,7 +437,7 @@ func TestPiRunnerCapturesTranscriptAndRunsCodeGraders(t *testing.T) {
 	}
 	u := with.Usage
 	if u.Input != 1570 || u.Output != 155 || u.CacheRead != 4000 || u.CacheWrite != 1200 || u.TotalTokens != 6925 ||
-		u.CacheHitRatio == nil || math.Abs(*u.CacheHitRatio-4000.0/5570.0) > 1e-9 {
+		u.CacheHitRatio == nil || math.Abs(*u.CacheHitRatio-4000.0/6770.0) > 1e-9 {
 		t.Errorf("usage = %+v", u)
 	}
 	tools := []string{}
