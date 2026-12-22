@@ -27,6 +27,13 @@ emit() {
 }
 case "$cmdline" in
   *" supervisor closeout "*) emit closeout.json ;;
+  *" supervisor pr list "*) emit pr-list.json ;;
+  *" supervisor pr closeout "*) echo '{"status":"accepted","pr":41}' ;;
+  *" supervisor pr merge "*) echo '{"status":"merged"}' ;;
+  *" supervisor release-train status "*) emit release-train.json ;;
+  *" supervisor bead create "*) echo '{"id":"lotan-fix1","drained":true}' ;;
+  *" supervisor escalation "*) echo '{"id":"esc-1","status":"recorded"}' ;;
+  *" drain status "*) emit drain-status.txt ;;
   *" status "*) emit status.json ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac

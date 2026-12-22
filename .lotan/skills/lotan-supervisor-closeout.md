@@ -51,14 +51,30 @@ the archive script yourself.
 
 ## Wake exceptions
 
-- `rebase-conflict`, `ci-red`, `delta-spec-unsynced`: the hub's bounded rounds
-  are spent or the fix needs judgment. Escalate with the conflicting files or
-  failing run URL; never force past a red gate.
-- `release-failed`: report the `release.yml` run URL; never retag or re-run
-  publish jobs.
-- `research-epic-open`: report the epic; do not close it.
-- `approval` severity (for example `release-pr-approval`): ask the human; never
-  merge a release PR yourself.
+Route by `severity` and `kind`:
+
+- **`actionable` severity (`delta-spec-unsynced`, `merge-conflict`, `ci-red`):**
+  check `lotan supervisor pr list --hub-repo R --json` and `lotan supervisor
+  release-train status --hub-repo R --json` (respecting `releaseHold` and
+  `patch-only` blocks), and check for an existing open fix bead for the same
+  PR/epic (`lotan --repo <root> drain status` or `lotan --repo <root> status`)
+  to avoid duplicates. If none is open and the PR is not held, autonomously
+  file and drain one bounded fix bead targeting the epic branch:
+  `lotan supervisor bead create --hub-repo R --title "<fix summary>"
+  --description "<epic branch, PR/change, failing check or conflicting files>"
+  --type bug --label no-spec --parent <epic> --drain --json`. Never force past
+  a red gate or bypass a hold.
+- **`escalate` severity (`merge-conflict` or `ci-red` past bounded rounds,
+  `release-failed`, `research-epic-open`):** record or update an escalation
+  (`lotan supervisor escalation record|update`) for the operator:
+  - `merge-conflict`, `ci-red` (rounds exhausted): include the conflicting
+    files or failing run URL; never file another fix bead or force past a red
+    gate.
+  - `release-failed`: report the `release.yml` run URL; never retag or re-run
+    publish jobs.
+  - `research-epic-open`: report the epic; do not close it.
+- **`approval` severity (`release-pr-approval`):** ask the human; never merge
+  a release PR yourself.
 
 Act once per `dedup_key`; a repeat wake for the same key means escalate.
 
@@ -66,9 +82,10 @@ Act once per `dedup_key`; a repeat wake for the same key means escalate.
 
 <outputs>
 
-Per wake, per instance: epics whose closeout was requested, PRs merged or
-released since the last cycle, and anything waiting on the human (release-PR
-prompt, `release-failed` run URL, refused gate with its code).
+Per wake, per instance: epics whose closeout was requested, fix beads filed and
+drained for `actionable` wakes, PRs merged or released since the last cycle,
+and anything waiting on the human (release-PR prompt, `release-failed` run URL,
+exhausted `escalate` wakes, refused gate with its code).
 
 </outputs>
 
@@ -79,8 +96,10 @@ prompt, `release-failed` run URL, refused gate with its code).
 - Never spawn a local closeout subagent or run archive, rebase or CI steps
   yourself.
 - Never blind-retry `release-failed`; never re-run publish jobs or re-tag.
-- Do not auto-file bug beads for recurring gate failures; summarize in one line
-  and ask whether to delete or relax the gate.
-- Escalate every escalated case with `lotan supervisor escalation record`.
+- Do not auto-file bug beads for recurring gate failures or `escalate` wakes
+  (beyond bounded `actionable` fix beads above); summarize in one line and ask
+  whether to delete or relax the gate.
+- Escalate every `escalate` case with `lotan supervisor escalation record` (or
+  `update` when a seeded `[escalation <id>]` is present).
 
 </stop-conditions>
