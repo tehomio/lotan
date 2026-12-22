@@ -1763,6 +1763,42 @@ func TestGetPRRefusesBadNumberAndSurfacesReadErrors(t *testing.T) {
 	}
 }
 
+func TestHydratePRsMarksRunsHeldForApproval(t *testing.T) {
+	run := func(id, wf int64, concl string) map[string]any {
+		return map[string]any{"id": id, "workflow_id": wf, "head_sha": sha('b'), "status": "completed", "conclusion": concl}
+	}
+	for name, tc := range map[string]struct {
+		runs   []any
+		status string
+		checks string
+		held   bool
+	}{
+		"only held runs":               {runs: []any{run(1, 7, "action_required"), run(2, 8, "action_required")}, checks: "FAILURE", held: true},
+		"held beside a green run":      {runs: []any{run(1, 7, "action_required"), run(2, 8, "success")}, checks: "FAILURE", held: true},
+		"held beside a real failure":   {runs: []any{run(1, 7, "action_required"), run(2, 8, "failure")}, checks: "FAILURE"},
+		"held beside a failing status": {runs: []any{run(1, 7, "action_required")}, status: "failure", checks: "FAILURE"},
+		"held run superseded":          {runs: []any{run(1, 7, "action_required"), run(2, 7, "success")}, checks: "SUCCESS"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.json("GET /repos/tehomio/lotan/pulls/2", 200, map[string]any{"mergeable": true, "mergeable_state": "unstable"})
+			g.json("GET /repos/tehomio/lotan/actions/runs", 200, map[string]any{"workflow_runs": tc.runs})
+			statuses := []any{}
+			if tc.status != "" {
+				statuses = append(statuses, map[string]string{"context": "x", "state": tc.status})
+			}
+			g.json("GET /repos/tehomio/lotan/commits/"+sha('b')+"/status", 200, map[string]any{"state": tc.status, "statuses": statuses})
+			out, err := newTestClient(t, g).PullRequests().HydratePRs(context.Background(), repoLotan, []supervisorforge.PRSummary{{Number: 2, HeadSHA: sha('b')}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out[0].ChecksState != tc.checks || out[0].ChecksHeld != tc.held {
+				t.Errorf("checks = %q held=%v, want %q held=%v", out[0].ChecksState, out[0].ChecksHeld, tc.checks, tc.held)
+			}
+		})
+	}
+}
+
 func TestHydratePRsReadsOnlyTheSelectedPRs(t *testing.T) {
 	g := newFakeGitHub(t)
 	headB := sha('b')

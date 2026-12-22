@@ -921,13 +921,24 @@ func (c *Client) hydratePRsWithDetail(ctx context.Context, ref repoRef, prs []su
 			continue
 		}
 		var states []string
+		held := 0
 		for _, r := range newestPerWorkflow(res.runs) {
 			states = append(states, runState(r.Status, r.Conclusion))
+			if strings.EqualFold(r.Conclusion, "action_required") {
+				held++
+			}
 		}
 		if len(res.combined.Statuses) > 0 {
 			states = append(states, statusVerdict(res.combined.State))
 		}
 		pr.ChecksState = foldChecks(states)
+		failed := 0
+		for _, s := range states {
+			if s == "FAILURE" {
+				failed++
+			}
+		}
+		pr.ChecksHeld = held > 0 && held == failed
 	}
 	return nil
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.1](https://github.com/tehomio/lotan/compare/v0.15.0...v0.15.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **hub:** start CI on release PRs whose runs GitHub holds for approval (lotan-9oyl8) ([#568](https://github.com/tehomio/lotan/issues/568)) ([800b0b1](https://github.com/tehomio/lotan/commit/800b0b1574a8f66fd2f7ef1a0580159fcee4e2fe))
+
 ## [0.15.0](https://github.com/tehomio/lotan/compare/v0.14.9...v0.15.0) (2026-12-22)
 
 
