@@ -133,9 +133,6 @@ type index struct {
 	// specFiles are the canonical spec files matched by the spec glob, plus
 	// delta targets that match it, each with its keys in heading order.
 	specFiles map[string][]string
-	// deltaOnly are the specFiles that exist only as the target of an active
-	// change delta: no canonical file is on disk yet.
-	deltaOnly map[string]bool
 	// deltaRemoved are keys an active delta REMOVES.
 	deltaRemoved map[string]bool
 }
@@ -162,7 +159,7 @@ func deltaTarget(p string) (string, bool) {
 // buildIndex reads the canonical spec files and the active change deltas
 // whose canonical target matches specGlob.
 func buildIndex(fsys fs.FS, specGlob string) (*index, error) {
-	idx := &index{reqs: map[string]*Requirement{}, specFiles: map[string][]string{}, deltaOnly: map[string]bool{}, deltaRemoved: map[string]bool{}}
+	idx := &index{reqs: map[string]*Requirement{}, specFiles: map[string][]string{}, deltaRemoved: map[string]bool{}}
 	canonical, err := globFiles(fsys, specGlob)
 	if err != nil {
 		return nil, fmt.Errorf("spec_glob: %w", err)
@@ -208,9 +205,6 @@ func buildIndex(fsys fs.FS, specGlob string) (*index, error) {
 					continue
 				}
 				idx.reqs[key] = &Requirement{Key: key, SpecFile: target, Title: s.Title, Source: d, Line: s.Start}
-				if _, ok := idx.specFiles[target]; !ok {
-					idx.deltaOnly[target] = true
-				}
 				idx.specFiles[target] = append(idx.specFiles[target], key)
 			}
 		}

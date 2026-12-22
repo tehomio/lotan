@@ -295,10 +295,17 @@ func (c *checker) diffOp(key string) string {
 // coverage applies Spec -> Test and fills the report's counters.
 func (c *checker) coverage() {
 	r := c.report
+	// Per diff, only canonical requirements are in play: an unarchived
+	// planning delta neither adds to nor (via REMOVED) subtracts from them
+	// until it is synced. A full-tree audit counts the deltas.
+	diffOnly := c.diff != nil && c.o.CoverageMode != CoverageAll
 	universe := map[string]bool{}
-	for key := range c.idx.reqs {
-		if !c.idx.deltaRemoved[key] {
-			universe[key] = true
+	for key, req := range c.idx.reqs {
+		switch {
+		case diffOnly:
+			universe[key] = req.Source == req.SpecFile
+		default:
+			universe[key] = !c.idx.deltaRemoved[key]
 		}
 	}
 	covered := func(key string) bool { return len(c.linked[key]) > 0 }
@@ -347,9 +354,7 @@ func (c *checker) coverage() {
 			r.SpecsCovered++
 		case allWaived:
 			r.SpecsWaived++
-		case c.o.RequireEverySpec && len(keys) > 0 && (c.o.CoverageMode == CoverageAll || !c.idx.deltaOnly[file]):
-			// Per diff, a spec file only an unarchived planning delta declares
-			// is not enforced; it becomes canonical when the change syncs.
+		case c.o.RequireEverySpec && len(keys) > 0:
 			c.add(Finding{Rule: RuleUncoveredSpecFile, File: file,
 				Message: fmt.Sprintf("spec file %s has no linked test and %d of its %d requirements are unwaived", file, countUnwaived(keys, c.waived), len(keys))})
 		}

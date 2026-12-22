@@ -310,22 +310,17 @@ func TestCheckAgainstADiffBase(t *testing.T) {
 			map[string]string{delta: "## MODIFIED Requirements\n\n### Requirement: Token rotation\nTokens rotate hourly.\n"}, nil},
 		{"planning delta removes a referenced requirement", nil,
 			map[string]string{delta: "## REMOVED Requirements\n\n### Requirement: Token rotation\n"}, nil},
-		{"planning delta with ADDED and MODIFIED requirements and no linked test", nil,
-			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n\n## MODIFIED Requirements\n\n### Requirement: Token rotation\nTokens rotate hourly.\n"}, nil},
 		{"planning delta, test binds it by its canonical path", nil,
 			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n",
 				rsTest: baseRepo()[rsTest] + "// @spec-ref: openspec/specs/app/auth/spec.md#MFA enrollment\n"}, nil},
-		{"planning delta alongside an uncovered canonical addition", nil,
+		{"planning delta alongside a canonical addition and a canonical drift", nil,
 			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n",
+				authSpec: modified + "\n### Requirement: Refresh tokens\nx\n"},
+			[]string{"uncovered-requirement " + authSpec + "#Refresh tokens", "spec-drift " + authSpec + "#Token rotation"}},
+		{"planning delta REMOVED does not mask an uncovered canonical addition", nil,
+			map[string]string{delta: "## REMOVED Requirements\n\n### Requirement: Refresh tokens\n",
 				authSpec: authSrc + "\n### Requirement: Refresh tokens\nx\n"},
 			[]string{"uncovered-requirement " + authSpec + "#Refresh tokens"}},
-		{"planning delta alongside a canonical drift", nil,
-			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n", authSpec: modified},
-			[]string{"spec-drift " + authSpec + "#Token rotation"}},
-		{"planning delta alongside a dangling ref", nil,
-			map[string]string{delta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n",
-				rsTest: baseRepo()[rsTest] + "// @spec-ref: openspec/specs/app/auth/spec.md#No such requirement\n"},
-			[]string{"dangling-ref " + authSpec + "#No such requirement"}},
 		{"archived delta is ignored", nil,
 			map[string]string{"openspec/changes/archive/2026-01-01-old/specs/app/auth/spec.md": "## ADDED Requirements\n\n### Requirement: Old thing\nx\n"}, nil},
 	} {
@@ -339,17 +334,29 @@ func TestCheckAgainstADiffBase(t *testing.T) {
 	}
 }
 
-// A planning delta for a capability with no canonical spec yet is not an
-// uncovered spec file per diff, but a full-tree audit still demands coverage.
-func TestCheckRequireEverySpecIgnoresPlanningOnlySpecFilesPerDiff(t *testing.T) {
+// Per diff, an unarchived planning delta neither makes a new capability an
+// uncovered spec file nor un-waives an existing one; a full-tree audit still
+// demands coverage of the new capability.
+func TestCheckRequireEverySpecIgnoresPlanningDeltasPerDiff(t *testing.T) {
+	const dashSpec = "openspec/specs/app/dashboard/spec.md"
+	const dashDelta = "openspec/changes/next/specs/app/dashboard/spec.md"
 	newDelta := "openspec/changes/next/specs/app/mfa/spec.md"
-	dir, git := gitRepo(t, baseRepo())
-	writeRepo(t, dir, map[string]string{newDelta: "## ADDED Requirements\n\n### Requirement: MFA enrollment\nx\n"})
+	added := func(title string) string { return "## ADDED Requirements\n\n### Requirement: " + title + "\nx\n" }
+	repo := with(baseRepo(), map[string]string{
+		dashSpec: "# dashboard\n\n### Requirement: Fleet panel\nx\n",
+		waivers:  "[[waiver]]\nspec_ref = \"" + dashSpec + "#Fleet panel\"\nreason = \"external-repo: tevel\"\n",
+	})
+	dir, git := gitRepo(t, repo)
+	writeRepo(t, dir, map[string]string{newDelta: added("MFA enrollment"), dashDelta: added("Alert panel")})
 	git("add", "-A")
 	git("commit", "-q", "-m", "plan")
-	wantFindings(t, check(t, dir, spectrace.Options{DiffBase: "main", RequireEverySpec: true}), nil)
-	wantFindings(t, check(t, dir, spectrace.Options{CoverageMode: spectrace.CoverageAll, RequireEverySpec: true}),
-		[]string{"uncovered-requirement openspec/specs/app/mfa/spec.md#MFA enrollment", "uncovered-spec-file openspec/specs/app/mfa/spec.md"})
+	diff := spectrace.Options{DiffBase: "main", RequireEverySpec: true, WaiverFile: waivers}
+	wantFindings(t, check(t, dir, diff), nil)
+	all := diff
+	all.CoverageMode = spectrace.CoverageAll
+	wantFindings(t, check(t, dir, all), []string{
+		"uncovered-requirement openspec/specs/app/mfa/spec.md#MFA enrollment", "uncovered-spec-file openspec/specs/app/mfa/spec.md",
+		"uncovered-requirement openspec/specs/app/dashboard/spec.md#Alert panel", "uncovered-spec-file openspec/specs/app/dashboard/spec.md"})
 }
 
 func TestCheckRefusesWhatItCannotCheck(t *testing.T) {
