@@ -887,7 +887,7 @@ action disabled.
   raw secret once with a Copy button, and revokes one after a confirmation.
 - **Repository** (`/repos/{client}`), with `ReleaseTrainPanel` (showing
   `patch-only` / `accepting-capabilities` mode, holds, `Enter capability mode`,
-  and held PRs with `Update branch` and admin `Merge` override) and six tabs:
+  and held PRs with `Update branch` and admin `Merge` override) and seven tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -918,6 +918,18 @@ action disabled.
   - *Dependencies*: pending dependency-update pull requests (matched by
     `[dependencies]` `authors` and `labels`), with `Update branch` and admin
     `Merge` actions.
+  - *Velocity* (`/repos/{client}/velocity`): read-only DevOps velocity of the
+    client's hub repository over a `7d`, `14d` or `30d` window
+    (`GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`,
+    re-fetched on that repository's `devops` events and on a reconnect). A KPI
+    strip (lowest SLO compliance, lowest error budget left, CI execution and
+    queue-wait p90, cache hit, flake waste), execution-time and queue-wait
+    trend charts with the SLO-evaluated p90 line (coloured by verdict) and
+    confirmed change-point markers, a Table view fallback, then the open
+    Confirmed regressions and the Top flakes. A hub without a DevOps store
+    (`501 unsupported`) shows an informational state, an empty window explains
+    itself, and a failed load offers Retry; a standalone client has no hub
+    repository and so no velocity.
 
 ### Building and developing the dashboard
 
@@ -937,7 +949,7 @@ output is committed**.
   Playwright with `@axe-core/playwright` in Chromium against WCAG 2.2 AA. The
   tests run `vite preview` on `dist/` and mock every hub REST and SSE call
   (`e2e/fixtures.ts`), so no `lotan-server` runs. Each spec (`shell`,
-  `overview-repos`, `supervisors`, `ops-screens`) runs at desktop (1440 px) and
+  `overview-repos`, `supervisors`, `ops-screens`, `velocity`) runs at desktop (1440 px) and
   mobile (390 px) widths in dark and light themes, and fails on a console or
   page error. Screenshots land in `internal/hubui/web/test-results/screenshots`
   and the HTML report in `playwright-report/`; both are gitignored.

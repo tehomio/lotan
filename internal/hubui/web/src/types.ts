@@ -755,3 +755,142 @@ export interface DrainAddResult {
 export interface KillPaneResult {
   killed: boolean;
 }
+
+// DevOps velocity (GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}):
+// read-only CI telemetry, SLO verdicts and confirmed change-point regressions.
+// Durations are milliseconds; ratios are in [0, 1]. 501 unsupported means the
+// hub has no DevOps store.
+
+export type DevOpsWindow = "7d" | "14d" | "30d";
+
+/** A series ?kind= the hub accepts (suite_latency also needs ?subject=). */
+export type DevOpsSeriesKind = "ci_latency" | "ci_queue" | "cache_hit" | "suite_latency";
+
+export interface DevOpsLatency {
+  p50Ms: number;
+  p90Ms: number;
+}
+
+/** One SLO's verdict over the window. */
+export interface DevOpsSLO {
+  /** ci_wall, ci_queue or cache_hit. */
+  indicator: string;
+  /** A workflow for a per-workflow objective; empty for the repository. */
+  subject: string;
+  samples: number;
+  /** Too few samples to judge: never breached, full budget. */
+  insufficient: boolean;
+  p50Ms: number;
+  p90Ms: number;
+  cacheHitRatio: number;
+  complianceRatio: number;
+  targetCompliance: number;
+  errorBudgetRemaining: number;
+  breached: boolean;
+  reasons: string[];
+}
+
+export interface DevOpsFlake {
+  suite: string;
+  package: string;
+  name: string;
+  executions: number;
+  flakyExecutions: number;
+  flakeRate: number;
+  wastedMinutes: number;
+}
+
+export interface DevOpsSummary {
+  hubRepoId: string;
+  window: DevOpsWindow;
+  generatedAt: string;
+  /** False when the window holds no runs and no tests. */
+  hasData: boolean;
+  runs: number;
+  /** Wall time (queue wait included). */
+  wall: DevOpsLatency;
+  /** Execution time (queue wait excluded). */
+  run: DevOpsLatency;
+  queue: DevOpsLatency;
+  /** Null when no run reported a cache result. */
+  cacheHitRatio: number | null;
+  rerunRate: number;
+  flakeRate: number;
+  flakeWasteMinutes: number;
+  topFlakes: DevOpsFlake[];
+  openRegressions: number;
+  slos: DevOpsSLO[];
+  testExecutions: number;
+  flakyExecutions: number;
+  rerunWasteMinutes: number;
+}
+
+export interface DevOpsPoint {
+  at: string;
+  runId: string;
+  headSha: string;
+  value: number;
+}
+
+export interface DevOpsChangePoint {
+  /** Index into points of the first sample after the shift. */
+  index: number;
+  /** True for a shift the wrong way (slower, or fewer cache hits). */
+  regression: boolean;
+  firstBadSha: string;
+  lastGoodSha: string;
+  firstBadRunId: string;
+  firstBadAt: string;
+  beforeMean: number;
+  afterMean: number;
+  deltaPct: number;
+  pValue: number;
+  severity: string;
+  fingerprint: string;
+}
+
+/** One commit-ordered series (oldest first) and its detected change points. */
+export interface DevOpsSeries {
+  hubRepoId: string;
+  kind: DevOpsSeriesKind;
+  subject: string;
+  window: DevOpsWindow;
+  hasData: boolean;
+  points: DevOpsPoint[];
+  changePoints: DevOpsChangePoint[];
+}
+
+export type DevOpsRegressionStatus = "open" | "resolved" | "suppressed";
+
+export interface DevOpsRegression {
+  regressionId: string;
+  fingerprint: string;
+  kind: string;
+  subject: string;
+  status: DevOpsRegressionStatus;
+  severity: string;
+  firstBadSha: string;
+  lastGoodSha: string;
+  firstBadRunId: string;
+  beforeValue: number;
+  afterValue: number;
+  deltaPct: number;
+  pValue: number;
+  wastedMinutes: number;
+  beadId: string;
+  detectedAt: string;
+  lastSeenAt: string;
+  resolvedAt: string | null;
+}
+
+export interface DevOpsRegressionList {
+  hubRepoId: string;
+  hasData: boolean;
+  regressions: DevOpsRegression[];
+}
+
+export interface DevOpsRegressionFilter {
+  status?: DevOpsRegressionStatus;
+  kind?: string;
+  limit?: number;
+}
