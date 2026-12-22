@@ -3,7 +3,8 @@
 // Chat & wakes on demand beside a sticky rail), safe Markdown chat that
 // follows the end with "Jump to latest", the Cmd/Ctrl+Enter composer,
 // dialog-confirmed controls, the dangerous deploy badge, and escalations split
-// into Needs decision (with Park) and a quiet Parked panel. Screen data lives
+// into Needs decision (with Park), a quiet Parked panel and a collapsed
+// Triaging panel. Screen data lives
 // here; builders come from ./fixtures. Runs in desktop/mobile x dark/light
 // projects (playwright.config.ts).
 import {
@@ -618,5 +619,52 @@ test.describe("supervisor workstation", () => {
 
     await parkedCard.getByRole("button", { name: "Unpark" }).click();
     await expect.poll(() => sent["POST /api/v1/supervisors/sup-1/escalations/esc-parked000001/unpark"]?.length).toBe(1);
+  });
+
+  test("keeps triaging escalations out of every attention count, in a collapsed Triaging panel", async ({ page, hub }, testInfo) => {
+    workstation(hub);
+    const triaging = escalation({
+      id: "esc-triage000001",
+      dedupKey: "unblock|epic-wedged|tehomio/tevel|tevel-e3",
+      kind: "epic-wedged",
+      target: "tevel-e3",
+      runId: "",
+      summary: "Epic tevel-e3 looks wedged",
+      diagnosis: "",
+      recommendation: "",
+      suggestedAction: "",
+      disposition: "triaging",
+      triageDeliveredAt: before(60),
+      triageDeadlineAt: before(-180),
+      triageExtended: true,
+    });
+    hub.supervisors[0] = { ...hub.supervisors[0], openEscalations: 0, triagingEscalations: 1 };
+    hub.stream(EVENTS, [{ event: "snapshot", data: runtime({ pendingApprovals: [], escalations: [triaging] }) }]);
+
+    await page.goto("/supervisors");
+    const card = page.getByRole("article", { name: "control-01" });
+    await expect(card.getByText("1 triaging")).toBeVisible();
+    await expect(card.getByText("needs decision")).toHaveCount(0);
+
+    await page.goto("/supervisors/sup-1");
+    await expect(page.getByRole("heading", { level: 1 })).not.toContainText("needs decision");
+    const rail = page.getByRole("complementary", { name: "Supervisor controls" });
+    await expect(rail.getByRole("region", { name: /^Needs decision/ }).getByText("Nothing is waiting on your decision.")).toBeVisible();
+    const toggle = rail.getByRole("button", { name: /^Triaging/ });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(rail.getByText("Epic tevel-e3 looks wedged")).toBeHidden();
+    await expectAccessible(page, testInfo, "supervisor-triaging-collapsed");
+
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const panel = rail.getByRole("region", { name: /^Triaging/ });
+    const triageCard = panel.getByRole("article", { name: "Epic tevel-e3 looks wedged" });
+    await expect(triageCard.getByText("Extended once")).toBeVisible();
+    await expect(triageCard.getByText("in 3m")).toBeVisible();
+    await panel.scrollIntoViewIfNeeded();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-triaging");
+    await snapViewport(page, testInfo, "supervisor-triaging");
   });
 });
