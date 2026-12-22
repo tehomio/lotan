@@ -24,6 +24,13 @@ const (
 	maxFlowErrorBytes = 256
 )
 
+func (r *Runner) flowPollInterval() time.Duration {
+	if r.cfg.FlowPollInterval > 0 {
+		return r.cfg.FlowPollInterval
+	}
+	return FlowPollInterval
+}
+
 // Control actions that run a flow on demand, by the flow each one triggers.
 var controlFlows = map[string]string{
 	"self_release": "self_release",
