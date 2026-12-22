@@ -349,3 +349,100 @@ func TestLoadLayeredRefusesInvalidComposition(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadLayeredUserLayersComposesAndIgnoresReserved(t *testing.T) {
+	userDir := t.TempDir()
+	repoDir := filepath.Join(userDir, "repos", "acme", "app")
+
+	for _, dir := range []string{userDir, repoDir} {
+		for _, reserved := range []string{
+			"config.toml",
+			"lifecycle.toml",
+			"tiers.toml",
+			"agy-tiers.toml",
+			"blast-radius.toml",
+		} {
+			layerFile(t, dir, reserved, "# reserved user-layer config\n")
+		}
+	}
+	layerFile(t, userDir, "repos/other/repo/unrelated.txt", "ignored sibling repo")
+	layerFile(t, repoDir, "repos/nested.txt", "ignored nested repos dir")
+
+	layerFile(t, userDir, "overlay.toml", "[skills.corp]\ndescription = 'Corp'\n[personas.reviewer]\nmode = 'append'\nexclude_tools = 'edit, write'\n")
+	layerFile(t, userDir, "skills/corp.md", "global corp")
+	layerFile(t, userDir, "personas/reviewer.md", "global addendum")
+
+	layerFile(t, repoDir, "overlay.toml", "[skills.corp]\nmode = 'override'\n[personas.reviewer]\nmode = 'append'\n")
+	layerFile(t, repoDir, "skills/corp.md", "repo-user replacement")
+	layerFile(t, repoDir, "personas/reviewer.md", "repo-user addendum")
+	layerFile(t, repoDir, "deploy/adapter.toml", "not interpreted")
+
+	core := overlay.CoreIndex{Destinations: []string{".agents/agents/reviewer.md"}}
+	got, err := overlay.LoadLayered(overlay.UserLayers(userDir, repoDir), core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.HasDeploy {
+		t.Fatal("HasDeploy = false, want true when repo-user has deploy/")
+	}
+	var trail []string
+	for _, a := range got.Assets {
+		body, err := overlay.ReadAsset(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trail = append(trail, a.Layer.Name+":"+a.Name+":"+a.Mode()+":"+string(body))
+	}
+	want := []string{
+		"global:reviewer:append:global addendum",
+		"global:corp:add:global corp",
+		"repo-user:reviewer:append:repo-user addendum",
+		"repo-user:corp:override:repo-user replacement",
+	}
+	if !reflect.DeepEqual(trail, want) {
+		t.Fatalf("user-layered assets = %q, want %q", trail, want)
+	}
+	if got.Assets[0].Source != filepath.ToSlash(filepath.Join(userDir, "personas/reviewer.md")) ||
+		got.Assets[2].Source != filepath.ToSlash(filepath.Join(repoDir, "personas/reviewer.md")) {
+		t.Fatalf("unexpected source paths: %+v", got.Assets)
+	}
+}
+
+func TestLoadLayeredUserLayersRefusesGlobalDeploy(t *testing.T) {
+	userDir := t.TempDir()
+	layerFile(t, userDir, "deploy/adapter.toml", "forbidden in global")
+
+	got, err := overlay.LoadLayered(overlay.UserLayers(userDir, ""), overlay.CoreIndex{})
+	var refusal *overlay.LoadError
+	wantPath := filepath.ToSlash(filepath.Join(userDir, "deploy"))
+	if !errors.As(err, &refusal) || refusal.Code != overlay.InvalidPath || refusal.Path != wantPath {
+		t.Fatalf("LoadLayered error = %v, want %s for %q", err, overlay.InvalidPath, wantPath)
+	}
+	if got.HasDeploy || len(got.Assets) != 0 {
+		t.Fatalf("refusal returned partial overlay: %+v", got)
+	}
+}
+
+func TestLoadLayeredUserLayersRefusesSymlinkedRoot(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		build func(link string) []overlay.LayerSpec
+	}{
+		{"global", func(link string) []overlay.LayerSpec { return overlay.UserLayers(link, "") }},
+		{"repo-user", func(link string) []overlay.LayerSpec { return overlay.UserLayers("", link) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			parent, target := t.TempDir(), t.TempDir()
+			link := filepath.Join(parent, "overlay-link")
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			_, err := overlay.LoadLayered(tt.build(link), overlay.CoreIndex{})
+			var refusal *overlay.LoadError
+			wantPath := filepath.ToSlash(link)
+			if !errors.As(err, &refusal) || refusal.Code != overlay.InvalidPath || refusal.Path != wantPath || !strings.Contains(err.Error(), "symlink") {
+				t.Fatalf("LoadLayered error = %v, want %s for %q mentioning symlink", err, overlay.InvalidPath, wantPath)
+			}
+		})
+	}
+}
