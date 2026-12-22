@@ -30,6 +30,10 @@ func TestMain(m *testing.M) {
 const fixture = "testdata/pi-1.7.0-session.jsonl"
 
 func fakePiMain() int {
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println("0.0.0-test")
+		return 0
+	}
 	mode := os.Getenv("SKILLEVAL_FAKE_MODE")
 	stream, err := os.ReadFile(os.Getenv("SKILLEVAL_FIXTURE"))
 	if err != nil {
@@ -783,5 +787,59 @@ func TestCalibrateReportsAgreementWithHumans(t *testing.T) {
 	write(t, path, string(b))
 	if _, err := Calibrate(res.Dir, path); !errors.Is(err, ErrRefused) {
 		t.Errorf("unknown trial: err = %v, want ErrRefused", err)
+	}
+}
+
+type preflightRefuseRunner struct {
+	err   error
+	tools []string
+	calls int
+}
+
+func (r *preflightRefuseRunner) Preflight(_ context.Context, tools []string) error {
+	r.tools = append([]string(nil), tools...)
+	return r.err
+}
+
+func (r *preflightRefuseRunner) Run(_ context.Context, _ TrialSpec) (TrialOutput, error) {
+	r.calls++
+	return TrialOutput{}, nil
+}
+
+func TestRunAndRunSuiteRefuseOnPreflightBeforeCreatingRecords(t *testing.T) {
+	evals := `{"schema_version":1,"skill":"demo","evals":[
+	  {"id":"c1","mode":"loaded","prompt":"Go.","expect":{"outcome":{"code_graders":[{"id":"g1","command":["go","test"],"timeout_s":30}]}}}
+	]}`
+	res := prepare(t, PrepareOptions{Skill: standalone(t, filepath.Join(t.TempDir(), "demo"), evals)})
+	r := &preflightRefuseRunner{err: refusef("sandbox unavailable")}
+	if _, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Run err = %v, want ErrRefused", err)
+	}
+	if r.calls != 0 {
+		t.Errorf("Run launched %d trials after preflight refusal", r.calls)
+	}
+	if _, err := os.Stat(filepath.Join(res.Dir, "records")); !os.IsNotExist(err) {
+		t.Errorf("Run created records/ on preflight refusal: %v", err)
+	}
+	if got := strings.Join(r.tools, ","); got != "go" {
+		t.Errorf("Preflight tools = %q, want go", got)
+	}
+
+	root := t.TempDir()
+	write(t, filepath.Join(root, ".lotan/skills/demo.md"), "---\nname: demo\ndescription: Demo skill.\ndisable-model-invocation: true\n---\n# Demo\n\nBody.\n")
+	write(t, filepath.Join(root, ".lotan/skills/demo/evals/evals.json"), evals)
+	suite, err := PrepareSuite(SuiteOptions{Root: root, All: true, Out: filepath.Join(t.TempDir(), "suite")})
+	if err != nil {
+		t.Fatalf("PrepareSuite: %v", err)
+	}
+	rs := &preflightRefuseRunner{err: refusef("sandbox unavailable")}
+	if _, err := RunSuite(context.Background(), suite.Dir, RunOptions{ApproveModelRun: true, Runner: rs}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("RunSuite err = %v, want ErrRefused", err)
+	}
+	if rs.calls != 0 {
+		t.Errorf("RunSuite launched %d trials after preflight refusal", rs.calls)
+	}
+	if _, err := os.Stat(filepath.Join(suite.Dir, "skills", "demo", "records")); !os.IsNotExist(err) {
+		t.Errorf("RunSuite created records/ on preflight refusal: %v", err)
 	}
 }
