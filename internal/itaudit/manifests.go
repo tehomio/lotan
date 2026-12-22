@@ -687,6 +687,13 @@ var repoManifest = Manifest{
 		"POST /api/v1/approvals/{approvalId}/decide":             {Auth: AuthAdmin, Coverage: unitSupActions},
 		"GET /api/v1/audit":                                      {Auth: AuthAdmin, Coverage: unitSupActions},
 		"POST /api/v1/alerts/webhook/{source}":                   {Auth: AuthWebhook, Coverage: "it:IT-HUB-08"},
+		"POST /api/v1/defects/ingest/{source}":                   {Auth: AuthWebhook, Coverage: unitDefects},
+		"GET /api/v1/repos/{repoId}/defects":                     {Auth: AuthAdmin, Coverage: unitDefects},
+		"GET /api/v1/repos/{repoId}/defects/{defectId}":          {Auth: AuthAdmin, Coverage: unitDefects},
+		"POST /api/v1/repos/{repoId}/defects/{defectId}/retro":   {Auth: AuthAdmin, Coverage: unitDefects},
+		"POST /api/v1/repos/{repoId}/defects/resume":             {Auth: AuthAdmin, Coverage: unitDefects},
+		"GET /api/v1/repos/{repoId}/soaks":                       {Auth: AuthAdmin, Coverage: unitDefects},
+		"POST /api/v1/repos/{repoId}/rollback":                   {Auth: AuthAdmin, Coverage: unitDefects},
 		"GET /api/v1/leases":                                     {Auth: AuthAdmin, Coverage: "it:IT-HUB-02,IT-HUB-10"},
 		"POST /api/v1/leases/{leaseId}/abort":                    {Auth: AuthAdmin, Coverage: "it:IT-HUB-02"},
 		"GET /api/v1/events":                                     {Auth: AuthAdmin, Coverage: "unit-only:dashboard SSE stream; internal/hubserver dispatch_api_test.go and server_test.go"},
@@ -806,4 +813,5 @@ const (
 	unitClientRelay = "unit-only:dashboard-to-conductor relay verb; internal/hubserver server_test.go"
 	unitSupActions  = "unit-only:server-backed supervisor action API and audit/RBAC; internal/hubserver supervisor_actions_test.go"
 	unitTerminals   = "unit-only:dashboard terminal relay; internal/hubserver server_test.go"
+	unitDefects     = "unit-only:hubserver defects_test.go"
 )

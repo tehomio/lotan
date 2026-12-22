@@ -85,9 +85,13 @@ type Options struct {
 	// Webhooks, when set, configures push alert webhooks ingested via
 	// Host.IngestAlertWebhook.
 	Webhooks *WebhookRegistry
-	Tick     time.Duration
-	Now      func() time.Time
-	Log      *slog.Logger
+	// Defects, when set, runs the escaped-defect flow's ingest, resume and
+	// breaker bookkeeping. Its alert bridge takes the push alert webhooks of
+	// every repository exclusively (see IngestAlertWebhook).
+	Defects *HubDefectsAdapter
+	Tick    time.Duration
+	Now     func() time.Time
+	Log     *slog.Logger
 }
 
 // Host runs the flows and routes their wakes.
@@ -285,8 +289,13 @@ func (h *Host) QueueApprovalDecided(a hubstore.Approval) {
 
 // IngestAlertWebhook feeds one push webhook batch into the registered
 // AlertsFlow under stateKey "webhook:<source>", normalizes every returned wake
-// with AlertsFlowName, and routes it through Host.route.
+// with AlertsFlowName, and routes it through Host.route. When the defects flow
+// is hosted, every repository is defect-managed and the batch goes exclusively
+// to DefectsFlow (ingestAlertDefects), never AlertsFlow.IngestMessages.
 func (h *Host) IngestAlertWebhook(ctx context.Context, source string, msgs []supervisorflows.AlertsFeedMessage) (supervisorflows.AlertsIngestResult, error) {
+	if h.defectsManaged() {
+		return h.ingestAlertDefects(ctx, source, msgs)
+	}
 	f, ok := h.reg.Get(supervisorflows.AlertsFlowName)
 	if !ok {
 		return supervisorflows.AlertsIngestResult{Received: len(msgs)}, errors.New("hubsupervisor: alerts flow is not registered")
