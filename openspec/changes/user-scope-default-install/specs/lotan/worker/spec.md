@@ -9,7 +9,12 @@ A consumer pane SHALL get `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT`, `LOTAN_TRA
 #### Scenario: A consumer pane finds its build workflow from a worktree
 
 - **WHEN** a Build pane spawns in a linked worktree of an onboarded consumer repository
-- **THEN** its environment carries `LOTAN_ASSETS_ROOT` and `LOTAN_RENDERED_ROOT`, its Pi argv carries `--skill <rendered>/.agents/skills`, and the workflow path that skill names exists
+- **THEN** its environment carries `LOTAN_ASSETS_ROOT` and `LOTAN_RENDERED_ROOT`, its Pi argv carries `--skill <rendered>/.agents/skills/lotan-build`, and the workflow path that skill names exists
+
+#### Scenario: Committed wrappers are not duplicated
+
+- **WHEN** the worktree still commits `.agents/skills/lotan-build/SKILL.md`
+- **THEN** the Pi argv carries a `--skill` for every other rendered skill but none for `lotan-build`
 
 #### Scenario: Claude and Codex panes get the rendered adapters
 

@@ -64,6 +64,20 @@ Overlays SHALL compose exactly two layers, `~/.lotan/overlay/` then `~/.lotan/ov
 - **WHEN** `~/.lotan/overlay/deploy/` exists
 - **THEN** rendering refuses it, naming the path, while `~/.lotan/overlay/repos/<key>/deploy/` is accepted
 
+### Requirement: Overlay agy agents are installed per repository under namespaced names
+
+The user scope SHALL install each overlay-derived agy agent of every registered repository as `~/.gemini/config/plugins/lotan/agents/agy-ovl-<h8>-<name>.md`, where `h8` is the first 8 hex of `sha256` of the repository's user key. Each file SHALL carry the generated marker. `verify` SHALL flag any other `agy-ovl-*` file. Reconciles SHALL retire marker-bearing ones whose overlay or repository is gone, and report unmarked ones.
+
+#### Scenario: Two repositories with one persona name get two agents
+
+- **WHEN** the user overlays of `acme/one` and `acme/two` both add persona `ops`
+- **THEN** two distinct `agy-ovl-<h8>-ops.md` files exist, each with its own repository's body
+
+#### Scenario: A removed overlay persona is retired
+
+- **WHEN** the `ops` persona is removed from `~/.lotan/overlay/repos/acme/one/` and `lotan update --assets-only` runs
+- **THEN** `acme/one`'s `agy-ovl-<h8>-ops.md` is removed, and `verify` exits `0`
+
 ### Requirement: The payload and user renders carry the `context-*` suite and `frontier-research-update`
 
 The embedded payload SHALL carry `.lotan/skills/lotan-context-{author,create,audit,test,eval}.md` and `.lotan/skills/lotan-frontier-research-update.md`. The user and repository renders SHALL carry a wrapper for every core skill. Only `lotan-skill-author`, `lotan-persona-author` and `lotan-context-author` are passively advertised. The other lifecycle wrappers carry `disable-model-invocation: true`.

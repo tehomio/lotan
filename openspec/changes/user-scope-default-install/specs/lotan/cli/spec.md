@@ -57,7 +57,7 @@ In a consumer repository, `lotan init` SHALL run the one-time user-layout migrat
 
 ### Requirement: `update` and the release watch reconcile the user core and every registered consumer render
 
-`lotan update`, `lotan update --assets-only` and the release watch SHALL reconcile the user scope in place, and the repo scope only in a repository that is not the source. They SHALL then re-render every registered repository whose rendered root exists. They SHALL never create a worktree, commit, push, or call `gh` for assets. A release-build loop SHALL run the same reconcile before its first dispatch, and only warn if it fails.
+`lotan update`, `update --assets-only` and the release watch SHALL migrate user layers, reconcile only the user scope (installing it fresh when empty on a host with a legacy core, record or registered repository), re-render every registered repository, and retire untracked checkout Lotan files when no run is live. They SHALL never reconcile any checkout, commit, push or call `gh`. A release-build loop SHALL do this before its first dispatch, warning on failure.
 
 #### Scenario: An asset update writes no branch or pull request
 
@@ -68,6 +68,21 @@ In a consumer repository, `lotan init` SHALL run the one-time user-layout migrat
 
 - **WHEN** the release watch runs in `tehomio/lotan`
 - **THEN** it reconciles only the user scope and leaves the checkout's `.lotan/` and `.beads/formulas/` untouched
+
+#### Scenario: A host with only the legacy layout is upgraded
+
+- **WHEN** `~/.lotan/skills/` holds an older `--user` install, `~/.lotan/user-assets/` does not exist, and `lotan update --assets-only` runs
+- **THEN** `~/.lotan/user-assets/` is created and filled, the user layers are migrated, and the legacy files equal to a recorded payload are retired
+
+#### Scenario: Stale checkout formulas stop shadowing the user formulas
+
+- **WHEN** a consumer checkout holds an untracked `.beads/formulas/lotan-build.formula.toml`
+- **THEN** update removes it when no run of the repository is live, and reports it as deferred while one is
+
+#### Scenario: An old binary's scoped child call is refused without blocking the upgrade
+
+- **WHEN** an older release swaps in this binary and runs it as `update --assets-only --user`
+- **THEN** the child exits `2` and records nothing, the swap stands, and the restarted loop's start reconcile installs the user scope
 
 ### Requirement: `verify` reports leftover committed Lotan assets and misplaced settings
 
@@ -105,7 +120,7 @@ In a consumer repository, `lotan activate` SHALL re-render the repository's rend
 
 ### Requirement: `lotan config --paths` reports the resolved asset roots
 
-`lotan config --paths` SHALL also print `scope`, `core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`, `repo_layer_dir` and `owner_repo_key` (empty for the path-hash fallback). It SHALL print only paths and stay read-only.
+`lotan config --paths` SHALL also print `scope`, `core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`, `repo_layer_dir`, `owner_repo_key` (empty for the path-hash fallback) and `repo_key`. It SHALL print only paths and stay read-only.
 
 #### Scenario: A consumer repository reports its roots
 

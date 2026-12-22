@@ -51,15 +51,30 @@ payload ──install──▶ ~/.lotan/user-assets/.lotan/**    (core .md rewri
    - With no origin, a local-path origin, or an unparseable or unsafe origin, the key falls back to `Layout.RepoKey` (64-hex path hash).
    - One parser, `config.ParseRemote`, serves both this key and source detection. `repos.ParseOriginOwnerRepo` delegates to it.
 6. **Harness delivery.**
-   - **Skills.** Both rendered roots carry the full suite with absolute pointers. Scheduler panes keep `pi --skill <rendered>/.agents/skills`, passed only when the directory exists. Interactive Pi sessions get skills from the Lotan extension's `resources_discover`, which runs `lotan --repo <cwd> config --paths` (2 s budget) and offers `rendered_root/.agents/skills`, falling back to the user rendered root. To avoid duplicates, the extension offers nothing when `LOTAN_RENDERED_ROOT` is set (the pane already has `--skill`) or inside the source repository (stock Pi discovers its committed `.agents/skills`). The private `pi-resources` wrappers, `LIFECYCLE_SKILLS` and `RenderUserSkills` are deleted.
-   - **Personas.** Core personas stay inlined user agents under `$PI_CODING_AGENT_DIR/agents/lotan/`. Global and per-repo overlay personas are registered by the extension at `session_start` through `pi-subagents:runtime-agent-register:v1`, from `<rendered>/.agents/agents/*.md`, with model and thinking from `<rendered>/.pi/settings.json`. agy overlay personas resolve from `<rendered>/.agents/agy-agents/`.
+   - **Skills.** Both rendered roots carry the full suite with absolute pointers. The private `pi-resources` wrappers, `LIFECYCLE_SKILLS` and `RenderUserSkills` are deleted.
+     - *Scope check.* The Lotan extension asks `lotan --repo <cwd> --json config --paths` (2 s budget, cached per cwd) for `scope`. If that lookup fails, it detects `source` itself: the git toplevel must hold `internal/payload/gen/main.go` and the `origin` or `upstream` remote must be `tehomio/lotan`. The old `REPO_MARKERS` are dropped, because a consumer with committed wrappers or a forged `adapter.toml` would match them.
+     - *Interactive sessions.* The extension offers nothing in `source` scope, where stock Pi finds the committed `.agents/skills`, or when `LOTAN_RENDERED_ROOT` is set. In a consumer it offers each `<rendered_root>/.agents/skills/<name>` that is not already a project skill (`.agents/skills/<name>/SKILL.md` from cwd up to the git toplevel, Pi's rule). Outside a repository it offers the same from `~/.lotan/user-assets/rendered/.agents/skills`.
+     - *Panes.* Each gets one `pi --skill <rendered>/.agents/skills/<name>` per rendered skill that the worktree does not commit.
+     - *Which copy wins until PR (a).* Pi keeps the first skill of a name and its order is unspecified, so Lotan never offers a duplicate name. A committed consumer wrapper therefore stays the skill Pi uses until that repository's PR (a), with no duplicate warning. Those wrappers point at repo-relative `.lotan/...`, which dangles in worker worktrees, so today's first-read failure rate persists in a repository until its PR (a). That is why PR (a) should follow the release promptly.
+   - **Personas.** Core personas stay inlined user agents under `$PI_CODING_AGENT_DIR/agents/lotan/`. Overlay personas (global and per-repo) come from `<rendered>/.agents/agents/*.md`.
+     - *Registration.* At `session_start` the extension registers each one as the runtime agent `lotan-ovl-<name>` through `pi-subagents:runtime-agent-register:v1`, with model and thinking from `<rendered>/.pi/settings.json`. It disposes every handle on a repeat `session_start` and on `session_shutdown`.
+     - *Why a namespaced name.* pi-subagents re-checks runtime agents against every configured agent (builtin, package, user and project, names and aliases) on each `subagent` call, and throws on a collision (`assertNoConfiguredCollision`). A plain-name registration would therefore break every subagent call in tevel while its committed `.agents/agents/infra-devops-engineer.md` exists, and mirroring discovery for builtins, packages, aliases and `agentScanDirs` is fragile.
+     - *Skip check.* The extension also skips (never registers) when `lotan-ovl-<name>` is itself already configured anywhere pi-subagents looks, so no registration can throw. Those places are the nearest project root's `.pi/agents/**` and `.agents/**` (nearest ancestor with `.pi` or `.agents` below home, or the git toplevel under `projectRootResolution = "git-root"`), `$PI_CODING_AGENT_DIR/agents/**`, and every `subagents.agentScanDirs` root. It also skips when the register call returns no result or `ok: false`.
+     - *Call rewrite.* A `subagent` call naming `<name>` is rewritten to `lotan-ovl-<name>` in that repository's sessions, the same mechanism that already rewrites review personas. So the user-level overlay copy wins over a leftover committed project agent.
+   - **agy overlay personas.** `agy --agent` only finds agents in `~/.gemini/config/plugins/lotan/agents/`, `~/.gemini/config/agents/` or `<cwd>/.agents/agents.json`.
+     - *Installed copies.* The user install writes every overlay-derived agy agent of each registered repository (an add-mode persona, or a core persona an overlay appends to or overrides) into the Lotan-owned plugin directory. The file is `agy-ovl-<h8>-<name>.md`, where `h8` = first 8 hex of `sha256(owner_repo_key || repo_key)`, with a matching frontmatter `name`, the generated marker and a `lotan-overlay-repo` line. The name passes agy's and launch.mjs's `^[a-z0-9][a-z0-9-]*$` rule. Two repositories with the same persona name get different files.
+     - *Session wiring.* The extension registers `lotan-agy-<name>` only in sessions whose repository hash is `h8`. It passes `ovl-<h8>-<name>` as launch.mjs's new optional 4th argument, so `agy --agent agy-ovl-<h8>-<name>` runs while the tier binding still resolves by persona from cwd.
+     - *Ownership and cleanup.* `verify` expects exactly these files for the repositories in `~/.lotan/repos.json` and flags any other `agy-ovl-*` file as `Unexpected`. `init` and `update` retire marker-bearing `agy-ovl-*` files whose overlay or repository is gone, and report an unmarked one.
+     - *What is lost.* Overlay personas have no agy agent in sessions outside any repository.
    - **Claude and Codex panes** keep `--add-dir <rendered>/.claude` and `CODEX_HOME=<rendered>/.codex` for every consumer pane.
-   - **Settings.** `<rendered>/.pi/settings.json` drives the scheduler's pane model and reviewer routing. `~/.pi/agent/settings.json` gets the user-ladder subagent bindings, because pi-subagents reads only user and project settings.
+   - **Settings.** `<rendered>/.pi/settings.json` drives the scheduler's pane model and reviewer routing. The scheduler never reads a consumer's committed `.pi/settings.json`. `~/.pi/agent/settings.json` gets the user-ladder subagent bindings, because pi-subagents reads only user and project settings.
 7. **`deploy_adapter`** is local-only, set in user lifecycle layers. Its value is `"deploy"`; the legacy `".agents/overlay/deploy"` is accepted as an alias with a warning. It resolves to the absolute `<RepoLayerDir>/deploy`, which must be a directory. `deploy/` is allowed only in the per-repo user overlay. A committed `deploy_adapter` is warned about and ignored. `appendOverlayOwners` reads the user overlay manifests.
 8. **Tracker identity.**
    - **Shape, host and port** come from the config user layers. The built-in default shape is `local`; a per-repo user `shape = "local"` opts out of a server default. A tracker kept under `~/.lotan` is always local.
    - **Database** is `dolt_database` from `<TrackerDir>/.beads/metadata.json`, falling back to the primary checkout's file. A server shape without it is `identity-invalid`, naming the file.
    - **Probe check.** The probe must match mode, `running`, host, port **and** database. tevel and zaphon share one server, so the database check catches a `BEADS_DOLT_*` environment or `--database` pointing at the wrong repository. bd itself refuses a `project_id` mismatch.
+   - **Loaded-config view.** `Tracker.Identity()` (the loopback sandbox port forward in `worker_cmd.go`) needs only shape, host and port. The server shape no longer requires `server_database`, so the isolated-sandbox Dolt forward keeps working. Only the shared reader adds the metadata database.
+   - **bd fallback.** `bead_tracker.py`'s fallback for a missing or too-old `lotan` no longer reads a committed `[tracker]`. It reports `identity-unavailable` and probes nothing (fail closed).
    - **Retired keys.** Committed `shape`, `server_host` and `server_port`, and `server_database` in any layer, are retired: warned about once and ignored. The committed policy therefore stays loadable by older binaries.
    - **tehomio/lotan** commits its `.beads/metadata.json` and `.beads/.gitignore`, and drops the identity from `.agents/lotan.toml`.
 9. **Commands by scope** (`--user`/`--stealth` exit 2 everywhere, naming the plain command):
@@ -67,18 +82,24 @@ payload ──install──▶ ~/.lotan/user-assets/.lotan/**    (core .md rewri
    | Command | consumer repository | tehomio/lotan | outside a repository |
    | --- | --- | --- | --- |
    | `init` | migration, user core, formulas, user render plus Pi user settings, repo render plus `.pi/settings.json`, tracker (`bd init` under `~/.lotan` only without `.beads/`), sandbox keys in `repos/<hash>/config.toml`, registry touch, retire the untracked legacy `.lotan/` when no run is live; zero checkout writes | repo scope as today (core only, no user overlay rendered into the checkout) | user core, formulas, user render, Pi user settings |
-   | `update` / release watch | binary, then user core, then re-render every registered consumer | binary, user core (repo scope skipped) | binary, user core, registered renders |
+   | `update` / release watch | binary, migration, user core (fresh install when `~/.lotan/user-assets` is empty on a host with a legacy core, a user record or registered repos), re-render every registered consumer, retire untracked checkout `.lotan/` and `.beads/formulas/lotan-*`/`mol-lotan-*` when no run is live | binary, user core; the checkout is never reconciled | binary, global migration, user core, registered renders |
    | `verify` | user core, repo render, layers, sandbox, plus findings: committed `.lotan/**`, marker-bearing `.agents/{agents,agy-agents,skills}`, `.beads/formulas/lotan-*`, `.agents/overlay/`, Lotan keys in `.pi/settings.json`, non-allowlisted committed keys, misplaced lifecycle tables, legacy user core, unmigrated legacy layer files, per-repo overlay formulas | repo scope plus misplaced tables | user core |
    | `activate` | re-render repo `.pi/settings.json` and merge user Pi bindings; `<profile>` exits 2 | `activate <profile>` as today | merge user Pi bindings |
    | `tiers resolve` | user core + user layers + committed `.agents/*tiers.toml` | checkout core + layers | user core + `~/.lotan/overlay` |
 
-   The asset-update PR publisher (`internal/update/publish.go`, `install.ReconcileLocal*`) has no remaining caller and is deleted.
+   `update` targets the user scope only, in every scope. The asset-update PR publisher (`internal/update/publish.go`, `install.ReconcileLocal*`, `ReconcileInstalled`) has no remaining caller and is deleted. Untracked checkout formulas are retired because bd searches `<checkout>/.beads/formulas/` before `~/.beads/formulas/`, so stale repo-relative copies would shadow the absolute ones.
 10. **In-place upgrade.**
-    1. The release watch swaps the binary and re-executes.
-    2. At start, a release-build loop runs the migration, the user-core reconcile and its own render before the first dispatch. A failure warns on stderr and in `status`, and dispatch continues on whatever exists. Dev builds, including Tier-1, are unaffected.
-    3. Nothing deletes a primary checkout's untracked `.lotan/` while a run is live, so in-flight worktrees keep their old pointers.
-    4. The operator runs dotfiles `--personal`, then `lotan init --yes` in each repository.
-    5. A consumer's PR (a) merges only once no run spawned before the upgrade is live.
+    1. The release watch of the old binary swaps the binary.
+    2. **The old binary's child call fails, and that is fine.** The old release's `update.Apply` swaps first, then runs the new binary as `update --assets-only --user` (`AssetsArgv`). The new binary exits 2 on `--user` (settled decision 2). `reconcileTargets` records that as a failed `AssetRun`, not an error.
+       - `ReleaseWatch.check` takes the `res.Swapped && !AssetsOK()` branch: it advances `Current`, warns "reconciling installed assets failed", and records nothing.
+       - `SourceWatch` sees the changed executable, runs the new binary's reload preflight, and restarts the loop into it. The new image's `ReleaseWatch` starts with `pending = true`, so its start reconcile installs the user core.
+       - The upgrade is therefore not blocked, and `--user` keeps exiting 2 with no tolerance added. The new binary's preflight must accept every old config, which holds because `[repo]`, committed tracker keys and misplaced tables only warn.
+       - A manual `lotan update` run by the old binary also swaps and then reports the failed child. The operator then runs `lotan init --yes` (or `lotan update --assets-only`) with the new binary.
+       - The new `AssetsArgv` drops the scope flag (`update --assets-only`, one user target). The exit statuses are unchanged.
+    3. At start, a release-build loop runs the migration, then the user-core reconcile (fresh install when `~/.lotan/user-assets` is empty), then its own render and the checkout retirement (deferred while runs are live), all before the first dispatch. A failure warns on stderr and in `status`, and dispatch continues on whatever exists. Dev builds, including Tier-1, are unaffected.
+    4. Nothing deletes a primary checkout's untracked `.lotan/` or `.beads/formulas/lotan-*` while a run is live, so in-flight worktrees and molecules keep their old copies.
+    5. The operator runs dotfiles `--personal`, then `lotan init --yes` in each repository.
+    6. A consumer's PR (a) merges only once no run spawned before the upgrade is live.
 
     tevel's `init.sh` (`lotan init --user --yes`) exits 2 until its PR (a) changes it to `lotan init --yes`. That affects only manual machine setup.
 
@@ -110,13 +131,16 @@ payload ──install──▶ ~/.lotan/user-assets/.lotan/**    (core .md rewri
   - `IsLotanSource(Layout) bool`
   - `LifecycleOptions` and `TierLoadOptions` take the core root and layer dirs from `Layout`.
 - `internal/assetroots`: `Roots{Scope, RepoRoot, CoreRoot, FormulasDir, RenderedRoot, TrackerDir, OpenSpecRoot, UserLayerDir, RepoLayerDir, RepoHomeDir}`. `WorkerEnv()` sets `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR`, `LOTAN_OPENSPEC_ROOT` and (externalized only) `BEADS_DIR` for consumer scope. `LOTAN_STEALTH` is removed.
-- `internal/overlay`: `UserLayers(userDir, repoDir string) []LayerSpec` replaces `Layers`.
+- `internal/overlay`: `UserLayers(userDir, repoDir string) []LayerSpec` replaces `Layers` for every runtime reader. `Layers` is deleted in `retire-repo-mode`. `overlay.Load` remains for the authoring lints only.
 - `internal/install`
   - `ResolveTarget(Layout) (Target, error)`. A user `Target` carries `FormulasDir`. `.beads/formulas/` paths split onto it.
   - `RewriteCoreRefs`
   - `InstallRepoRender(Roots, Options)` replaces `InstallStealth`.
-  - `MigrateUserLayout(Layout) (MigrationReport, error)`
-- `lotan config --paths` adds `scope`, `core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`, `repo_layer_dir` and `owner_repo_key`. The extension and `blast_radius.py` read these.
+  - `MigrateUserLayout(Layout) (MigrationReport, error)`, `RetireCheckoutInstall(Roots, live bool)`
+- `internal/adapters`: `RenderUserAgyOverlay(repoKey, rendered)` (the agy overlay agents)
+- `internal/activation`: `ActivateRendered` and `CheckRendered` (the `*Stealth` names stay as wrappers until `retire-repo-mode`)
+- `lotan config --paths` adds `scope`, `core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`, `repo_layer_dir`, `owner_repo_key` and `repo_key`. The extension and `blast_radius.py` read these.
+- `.lotan/scripts/antigravity_delegate/launch.mjs`: an optional 4th argument `agyName` (`ovl-<h8>-<name>`).
 - Retired configuration: the `[repo]` table (`mode`), committed `[tracker] shape|server_host|server_port`, and `server_database` in any layer. Each is warned about once and ignored.
 
 ## Failure modes
@@ -127,10 +151,23 @@ payload ──install──▶ ~/.lotan/user-assets/.lotan/**    (core .md rewri
 | Home path needs shell quoting | `init` and `update` refuse with exit 1, naming the path. Nothing is written. |
 | User core missing or partial at pane spawn | `--skill` and read-only binds are added only for directories that exist. `status` and `verify` report missing assets. Panes behave as today. |
 | Sandboxed pane | `CoreRoot`, `RenderedRoot`, `RepoLayerDir` and `~/.lotan/overlay/{skills,workflows,personas,scripts}` are re-exposed read-only when they exist. Tokens and other repositories' layer directories stay masked. |
-| Overlay name collisions across repos | None: per-repo personas live only in that repository's rendered root and are registered per session. |
+| Overlay name collisions across repos | None. Pi runtime agents are registered per session as `lotan-ovl-<name>`, and agy files are named `agy-ovl-<h8>-<name>`. |
+| Overlay persona with the same name as a committed project agent | No throw: the runtime name is namespaced. Calls are rewritten to the user-level copy. |
+| Old binary's `update --assets-only --user` child | The new binary exits 2. The swap stands, and the restarted image's start reconcile heals it (decision 10). |
+| Stale untracked checkout formulas | Retired by `init`, `update` and the release watch when no run is live; reported as deferred otherwise. |
 | Per-repo overlay formula | Refused at render and reported by `verify`. bd has no per-repository formula path outside the checkout. Global overlay formulas go to `~/.beads/formulas`. |
 | Server shape, wrong database in env | `server-mismatch`, nothing committed, the claim halts. |
 | Committed hostile `.agents/lotan.toml` key | Refused as today (fail closed, exit 2). Overlays, `.pi/settings.json` and the marker are ignored. |
+
+## Known limits
+
+- **Nested fanout.** pi-subagents runtime agents (`lotan-ovl-*`, `shachar-review-*`, `lotan-agy-*`) work for direct foreground and async spawns, but not inside nested `subagent` fanout children. This matches today's reviewer agents.
+- **Dead relative links.** Relative Markdown links from installed core to Lotan source docs, such as `../../docs/testing.md` in `lotan-build.md`, do not resolve under `~/.lotan/user-assets/`. Fixing that means editing `.lotan/workflows/`, which triggers the skill eval, so it is left for a later change.
+- **Per-repo tier overrides.** These do not change pi-subagents child models for core personas, which follow the user ladder in `~/.pi/agent/settings.json`.
+- **Per-repo overlay formulas** are refused.
+- **Interactive Claude and Codex sessions** in consumer repositories get Lotan skills only in panes.
+- **Overlay personas outside any repository** have no agy agent.
+- **Committed consumer wrappers** win, and dangle in worktrees, until that repository's PR (a).
 
 ## Testing approach (docs/testing.md)
 
@@ -151,12 +188,14 @@ TypeScript `node:test` suites cover extension discovery and runtime-agent regist
 
 No net new Tier-1 scenarios (count unchanged).
 
+- **Fixture move (`config-user-layers`).** Tier-1 checkouts have a local origin, so they are consumers. The harness helpers that commit `.lotan/adapters/*` into the checkout move those fixtures to `e.Home/.lotan/user-assets/.lotan/adapters/` in the same package that switches the core root. The helpers are `newCondWorld` and `seam_conductor_test.go:2372`, `isoWriteLifecycle`, `thrWorld` and `useLadder`, `seam_hub_test.go:534` and `live/seam_dolt_live_test.go:203`. No binding changes.
+
 - **Update `IT-TRUST-02`** (`seam_trust_test.go`): becomes consumer zero-commit onboarding with plain `lotan init --yes`. Hostile committed `.agents/overlay/`, `.pi/settings.json` and a forged `internal/payload/gen/main.go` are ignored. An allowlisted committed key is honored. `HEAD`, the tree and `git status` are unchanged. `verify` reports the leftovers and a misplaced `[ux]`. `--stealth` and `--user` exit 2. Pre-archive binding: `Invariant: "isolation:consumer-zero-commit"`, dropping both stealth SpecRefs.
 - **Update `IT-ISO-06`** (`seam_isolation_test.go`): install, verify and update the user core in a consumer repository.
   - Every `.lotan/` path named by the installed `lotan-build` formula and workflow resolves from a linked worktree without `.lotan/`.
   - A per-repo append overlay under `~/.lotan/overlay/repos/<key>/` reaches the rendered adapter.
   - Drop the "Three-layer overlays" SpecRef and keep the other four.
-- **Update `IT-THR-02`** (`seam_throttle_test.go`): `thrUserScopeAgents` runs `init`, `verify` and `activate` outside a repository without `--user`. `thrWorktreeTiersResolve` resolves from the user core plus the worktree's committed `.agents/agy-tiers.toml`, ignoring `.agents/overlay/`, and the `LOTAN_STEALTH` leg is deleted. Drop the "Three-layer overlays" SpecRef.
+- **Update `IT-THR-02`** (`seam_throttle_test.go`): `thrUserScopeAgents` runs `init`, `verify` and `activate` outside a repository without `--user`. `thrWorktreeTiersResolve` resolves from the user core plus the worktree's committed `.agents/agy-tiers.toml`, ignoring `.agents/overlay/`, and the `LOTAN_STEALTH` leg is deleted. A registered repository's overlay persona installs `agy-ovl-<h8>-<name>.md`, and removing the persona retires it. Drop the "Three-layer overlays" SpecRef.
 - **Update `IT-COND-06`** (`seam_conductor_test.go`): the identity comes from `~/.lotan/overlay/config.toml` plus `.beads/metadata.json`. A metadata database mismatch is `server-mismatch`, and the default local shape replaces `identity-missing`. Keep the "A failed or contradicting tracker probe halts a claim" SpecRef with `// itaudit:drift-reviewed=user-scope-default-install`. Replace the three removed SpecRefs with `Invariant: "wiring:user-level-tracker-identity"`.
 - **Update `IT-COND-01`** (`seam_conductor_test.go`): the spawned consumer pane's environment carries `LOTAN_ASSETS_ROOT` and `LOTAN_RENDERED_ROOT`, and editing the installed `lotan-research.md` moves the next spawn's `prompt_fingerprint`. Its existing SpecRefs are unchanged.
 - **Retire:** none.
@@ -169,7 +208,7 @@ No net new Tier-1 scenarios (count unchanged).
 | --- | --- |
 | cli `Lotan resolves one install scope per invocation`, `Plain lotan init onboards a consumer repository without writing to it`, `verify reports leftover committed Lotan assets and misplaced settings`, `Sandbox posture verification and unsandboxed consumer warnings`; configuration `Committed repository settings are optional allowlisted overrides and committed overlays are never read`, `Misplaced lifecycle tables in a configuration layer are reported`, `Home-scoped configuration and default state` (MODIFIED) | IT-TRUST-02 |
 | cli `update and the release watch reconcile the user core and every registered consumer render`, `lotan config --paths reports the resolved asset roots`; configuration `User-level files are keyed by owner/repo`; payload `User-scope core, formula and rendered roots`, `Installed core references are absolute outside the source repository`, `User-level overlays with opt-in append and override modes`, `The payload and user renders carry the context-* suite and frontier-research-update` | IT-ISO-06 |
-| cli `activate in a consumer repository and outside any repository`, `Offline lotan tiers resolve resolves the detected scope's ladder`, `User-scope installs publish inlined agy and Pi persona agents with absolute references`, `User-scope lotan install publishes supervisor skills for agy` (MODIFIED); configuration `Lifecycle UX table fields and layering` (MODIFIED); tiers `The tier ladder composes core, user and committed layers`, `Split-root and four-layer Antigravity (agy-tiers.toml) resolution` | IT-THR-02 |
+| cli `activate in a consumer repository and outside any repository`, `Offline lotan tiers resolve resolves the detected scope's ladder`, `User-scope installs publish inlined agy and Pi persona agents with absolute references`, `User-scope lotan install publishes supervisor skills for agy` (MODIFIED); configuration `Lifecycle UX table fields and layering` (MODIFIED); tiers `The tier ladder composes core, user and committed layers`, `Split-root and four-layer Antigravity (agy-tiers.toml) resolution`; payload `Overlay agy agents are installed per repository under namespaced names` | IT-THR-02 |
 | cli `The tracker commit follows the user-level tracker identity and the bd metadata database`, `A failed or contradicting tracker probe halts a claim under the resolved identity`; configuration `Tracker identity comes from user-level layers and bd metadata` | IT-COND-06 |
 | worker `Consumer worker panes run on the user-level asset roots`, `Prompt fingerprints watch the resolved core, including Research` | IT-COND-01 (spawned-pane env and `prompt_fingerprint` assertions added in `cli-scope-commands`) |
 | harness `Lotan offers the rendered skill suite outside the source repository`, `Canonical and user-overlay persona delegation parity` | `.agents/spec-waivers.toml`: verified by `.lotan/harness/lotan/test/{skill-discovery,reviewer-routing}.test.ts`, outside `test_globs` until legacy-spec-coverage-backfill widens them |
