@@ -18,7 +18,7 @@ const (
 
 	// supervisorEscalationsSchema versions the `supervisor escalation list --json` document.
 	supervisorEscalationsSchema = "lotan.supervisor.escalations/v1"
-	// supervisorEscalationSchema versions the record, update and resolve documents.
+	// supervisorEscalationSchema versions the record, update, resolve, park and unpark documents.
 	supervisorEscalationSchema = "lotan.supervisor.escalation/v1"
 )
 
@@ -37,10 +37,12 @@ type supervisorEscalationDocument struct {
 // supervisorEscalationUsage prints the escalation verbs' synopsis.
 func supervisorEscalationUsage(w io.Writer) {
 	lines := []string{
-		"usage: %[1]s supervisor escalation list [--json]",
+		"usage: %[1]s supervisor escalation list [--disposition all|needs_decision|parked] [--json]",
 		"       %[1]s supervisor escalation record --kind KIND --summary TEXT [--flow FLOW] [--repo REPO] [--target TARGET] [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead] [--client CLIENT_ID] [--run RUN_ID] [--bead BEAD_ID] [--json]",
 		"       %[1]s supervisor escalation update [--summary TEXT] [--diagnosis TEXT] [--recommendation TEXT] [--action ACTION] [--client CLIENT_ID] [--run RUN_ID] [--bead BEAD_ID] [--json] ESCALATION_ID",
 		"       %[1]s supervisor escalation resolve [--json] ESCALATION_ID",
+		"       %[1]s supervisor escalation park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID",
+		"       %[1]s supervisor escalation unpark [--json] ESCALATION_ID",
 	}
 	for _, l := range lines {
 		if _, err := fmt.Fprintf(w, l+"\n", config.Program); err != nil {
@@ -49,7 +51,7 @@ func supervisorEscalationUsage(w io.Writer) {
 	}
 }
 
-// runSupervisorEscalation implements `supervisor escalation list|record|update|resolve`.
+// runSupervisorEscalation implements `supervisor escalation list|record|update|resolve|park|unpark`.
 // It writes the runtime-state store directly under the flock, so no running
 // supervisor is needed.
 func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writer) int {
@@ -62,7 +64,7 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		return exitOK
 	}
 	if len(argv) == 0 {
-		return refuseUsage(stderr, "supervisor escalation needs a verb (list, record, update, resolve)", supervisorEscalationUsage)
+		return refuseUsage(stderr, "supervisor escalation needs a verb (list, record, update, resolve, park, unpark)", supervisorEscalationUsage)
 	}
 	verb, rest := argv[0], argv[1:]
 	fail := func(format string, args ...any) int {
@@ -81,16 +83,22 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		return fail("%v", err)
 	}
 	switch verb {
-	case "list", "record", "update", "resolve":
+	case "list", "record", "update", "resolve", "park", "unpark":
 	default:
-		return refuseUsage(stderr, fmt.Sprintf("unknown supervisor escalation verb %q (want list, record, update, resolve)", verb), supervisorEscalationUsage)
+		return refuseUsage(stderr, fmt.Sprintf("unknown supervisor escalation verb %q (want list, record, update, resolve, park, unpark)", verb), supervisorEscalationUsage)
 	}
 
 	asJSON := opts.json
 	fset := newSubcommandFlags(supervisorSubcommand + " " + supervisorEscalationVerb + " " + verb)
 	fset.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
 	var f supervisorrun.EscalationFields
+	var disposition, parkReason, resumeCondition string
 	switch verb {
+	case "list":
+		fset.StringVar(&disposition, "disposition", "all", "filter by disposition: all, needs_decision, or parked")
+	case "park":
+		fset.StringVar(&parkReason, "reason", "", "reason for parking")
+		fset.StringVar(&resumeCondition, "resume-condition", "", "condition to resume")
 	case "record":
 		fset.StringVar(&f.Kind, "kind", "", "kind of exception (required)")
 		fset.StringVar(&f.Flow, "flow", "", "flow that raised it (optional)")
@@ -116,6 +124,11 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		if fset.NArg() != 0 {
 			return refuseUsage(stderr, "supervisor escalation list takes no arguments", supervisorEscalationUsage)
 		}
+		switch disposition {
+		case "all", supervisorrun.EscalationDispositionNeedsDecision, supervisorrun.EscalationDispositionParked:
+		default:
+			return refuseUsage(stderr, fmt.Sprintf("unknown disposition %q (want all, needs_decision, parked)", disposition), supervisorEscalationUsage)
+		}
 	case "record":
 		if fset.NArg() != 0 {
 			return refuseUsage(stderr, "supervisor escalation record takes no positional arguments", supervisorEscalationUsage)
@@ -123,7 +136,7 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		if f.Kind == "" || f.Summary == "" {
 			return refuseUsage(stderr, "supervisor escalation record needs --kind and --summary", supervisorEscalationUsage)
 		}
-	case "update", "resolve":
+	case "update", "resolve", "park", "unpark":
 		if fset.NArg() != 1 || strings.TrimSpace(fset.Arg(0)) == "" {
 			return refuseUsage(stderr, fmt.Sprintf("supervisor escalation %s takes exactly one ESCALATION_ID", verb), supervisorEscalationUsage)
 		}
@@ -145,6 +158,15 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		if err != nil {
 			return failErr(err, "")
 		}
+		if disposition != "all" {
+			filtered := make([]supervisorrun.EscalationRecord, 0, len(recs))
+			for _, r := range recs {
+				if r.EffectiveDisposition() == disposition {
+					filtered = append(filtered, r)
+				}
+			}
+			recs = filtered
+		}
 		if recs == nil {
 			recs = []supervisorrun.EscalationRecord{}
 		}
@@ -157,12 +179,16 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		rec, err = store.Update(ctx, id, f)
 	case "resolve":
 		rec, err = store.Resolve(ctx, id)
+	case "park":
+		rec, err = store.Park(ctx, id, parkReason, resumeCondition)
+	case "unpark":
+		rec, err = store.Unpark(ctx, id)
 	}
 	if err != nil {
 		return failErr(err, id)
 	}
 	doc := supervisorEscalationDocument{Schema: supervisorEscalationSchema, Verb: verb, Created: created, Escalation: rec}
-	word := map[string]string{"record": "recorded", "update": "updated", "resolve": "resolved"}[verb]
+	word := map[string]string{"record": "recorded", "update": "updated", "resolve": "resolved", "park": "parked", "unpark": "unparked"}[verb]
 	if verb == "record" && !created {
 		word = "updated"
 	}
@@ -183,7 +209,11 @@ func escalationListText(recs []supervisorrun.EscalationRecord) string {
 		if r.Flow != "" {
 			kind = r.Flow + "/" + r.Kind
 		}
-		b.WriteString(r.ID + "  " + kind + "  " + r.Target + "  " + r.Summary + "\n")
+		line := r.ID + "  " + kind + "  " + r.Target + "  " + r.Summary
+		if r.IsParked() {
+			line += "  [parked]"
+		}
+		b.WriteString(line + "\n")
 	}
 	return term.ScrubTerminalText(strings.TrimRight(b.String(), "\n"))
 }

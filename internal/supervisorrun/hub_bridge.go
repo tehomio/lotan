@@ -325,6 +325,10 @@ func (b *HubBridge) answer(ctx context.Context, cmd *hubpb.SupervisorCommand) *h
 		err = d.Control(ctx, controlAction(k.Control.GetAction()))
 	case *hubpb.SupervisorCommand_Escalation:
 		err = d.ResolveEscalation(ctx, k.Escalation.GetEscalationId())
+	case *hubpb.SupervisorCommand_EscalationPark:
+		err = d.ParkEscalation(ctx, k.EscalationPark.GetEscalationId(), k.EscalationPark.GetReason(), k.EscalationPark.GetResumeCondition())
+	case *hubpb.SupervisorCommand_EscalationUnpark:
+		err = d.UnparkEscalation(ctx, k.EscalationUnpark.GetEscalationId())
 	case *hubpb.SupervisorCommand_Wake:
 		err = d.Wake(ctx, wakeException(k.Wake, time.Now()))
 	default:
@@ -439,6 +443,8 @@ func escalationProto(e EscalationRecord) *hubpb.SupervisorEscalation {
 		Summary: e.Summary, Diagnosis: e.Diagnosis, Recommendation: e.Recommendation,
 		SuggestedAction: e.SuggestedAction, ClientId: e.ClientID, RunId: e.RunID, BeadId: e.BeadID,
 		CreatedAt: ts(e.CreatedAt), UpdatedAt: ts(e.UpdatedAt),
+		Disposition: e.EffectiveDisposition(), ParkedReason: e.ParkedReason,
+		ResumeCondition: e.ResumeCondition, ParkedAt: ts(e.ParkedAt),
 	}
 }
 
