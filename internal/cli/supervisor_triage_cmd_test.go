@@ -2,8 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +30,16 @@ func seedTriage(t *testing.T, home string, deadline time.Time) (escalationID, qu
 	return escalationID, questionID
 }
 
+// triageHome is a private HOME holding the given user-global config body, with
+// the repo-selecting environment cleared and git stubbed to "not in a work
+// tree", so the verb resolves the user scope whatever the ambient environment.
+func triageHome(t *testing.T, body string) string {
+	t.Helper()
+	home := alertsHome(t, body)
+	stubGit(t, "", false)
+	return home
+}
+
 type triageDoc struct {
 	Schema     string    `json:"schema"`
 	Verb       string    `json:"verb"`
@@ -45,8 +53,7 @@ type triageDoc struct {
 // command entry point against a private HOME: the first call moves the
 // deadline by triage_extend_seconds, the second exits 1 and moves nothing.
 func TestSupervisorTriageExtendExtendsOnceThenRefuses(t *testing.T) {
-	home := fitHome(t)
-	t.Setenv("HOME", home)
+	home := triageHome(t, "")
 	deadline := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
 	escID, qID := seedTriage(t, home, deadline)
 
@@ -81,17 +88,7 @@ func TestSupervisorTriageExtendExtendsOnceThenRefuses(t *testing.T) {
 }
 
 func TestSupervisorTriageExtendHonoursTheConfiguredExtension(t *testing.T) {
-	home := writeHubConfig(t, "127.0.0.1:1", false)
-	t.Setenv("HOME", home)
-	cfg := "[supervisor.runtime]\ntriage_extend_seconds = 60\n"
-	path := filepath.Join(home, ".lotan", "config.toml")
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, append(body, cfg...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	home := triageHome(t, "[supervisor.runtime]\ntriage_extend_seconds = 60\n")
 	deadline := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
 	escID, _ := seedTriage(t, home, deadline)
 
@@ -103,8 +100,7 @@ func TestSupervisorTriageExtendHonoursTheConfiguredExtension(t *testing.T) {
 }
 
 func TestSupervisorTriageExtendRefusals(t *testing.T) {
-	home := fitHome(t)
-	t.Setenv("HOME", home)
+	home := triageHome(t, "")
 	escID, _ := seedTriage(t, home, time.Now().Add(time.Minute))
 	if code, _, errOut := runCapture(t, "supervisor", "escalation", "update", "--escalate", escID); code != exitOK {
 		t.Fatalf("escalate = %d stderr=%q", code, errOut)
