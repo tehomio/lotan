@@ -1,0 +1,423 @@
+package hubsupervisor_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/github"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorforge"
+)
+
+func rpSHA(n int) string { return fmt.Sprintf("%040x", n) }
+
+// rpPR is a ready (green, clean, mergeable) Release Please PR of component cN.
+func rpPR(n int, version string) supervisorforge.PRSummary {
+	return supervisorforge.PRSummary{
+		Number: n, Title: "chore(main): release " + version,
+		HeadRef: fmt.Sprintf("release-please--branches--main--components--c%d", n), BaseRef: "main",
+		HeadSHA: rpSHA(n), BaseSHA: shaB, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS",
+		URL: fmt.Sprintf("https://example.test/pull/%d", n),
+	}
+}
+
+var rpStart = time.Unix(1_700_000_000, 0)
+
+func autoPolicy() hubsupervisor.ReleaseRepoPolicy {
+	return hubsupervisor.ReleaseRepoPolicy{Mode: "release-please", ReleasePRMerge: "auto"}
+}
+
+func newReleaseManager(st hubstore.Store, f *fakeReleaseForge, c *clock, pol hubsupervisor.ReleaseRepoPolicy) *hubsupervisor.ReleasePRManager {
+	return &hubsupervisor.ReleasePRManager{
+		Store: st, Forge: f, Now: c.now, NudgeAfter: time.Minute,
+		Policy: func(hubstore.Repo) hubsupervisor.ReleaseRepoPolicy { return pol },
+	}
+}
+
+func tick(t *testing.T, m *hubsupervisor.ReleasePRManager) []supervisorflows.WakeException {
+	t.Helper()
+	wakes, err := m.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	return wakes
+}
+
+func releaseRow(t *testing.T, st hubstore.Store, n int) hubstore.ReleasePR {
+	t.Helper()
+	row, err := st.GetReleasePR(context.Background(), repoID, n)
+	if err != nil {
+		t.Fatalf("release PR #%d: %v", n, err)
+	}
+	return row
+}
+
+func wantState(t *testing.T, st hubstore.Store, n int, want string) hubstore.ReleasePR {
+	t.Helper()
+	row := releaseRow(t, st, n)
+	if row.State != want {
+		t.Fatalf("PR #%d state = %q (%s), want %q", n, row.State, row.LastError, want)
+	}
+	return row
+}
+
+func pendingCards(t *testing.T, st hubstore.Store) []hubstore.Approval {
+	t.Helper()
+	cards, err := st.ListApprovals(context.Background(), hubstore.ApprovalFilter{
+		Kind: supervisorflows.ReleasePRMergeApprovalKind, Status: hubstore.ApprovalPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cards
+}
+
+func TestReleasePRsTrackOnlyManagedReleasePleasePRs(t *testing.T) {
+	st := newStore(t)
+	legacy := rpPR(1, "0.1.0")
+	legacy.HeadRef = "release-bump/pkg/0.1.0"
+	wrongBase := rpPR(2, "0.1.0")
+	wrongBase.BaseRef = "dev"
+	labeled := rpPR(3, "0.1.0")
+	labeled.HeadRef, labeled.Labels, labeled.ChecksState = "bot/release", []string{"Autorelease: Pending"}, "PENDING"
+	denied := rpPR(9, "0.1.0")
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{legacy, wrongBase, labeled, denied, rpPR(4, "0.1.0")}}
+	pol := autoPolicy()
+	pol.ComponentsDeny = []string{"c9"}
+	c := &clock{t: rpStart}
+	m := newReleaseManager(st, f, c, pol)
+	repoChanges := 0
+	m.OnChange = func(string) { repoChanges++ }
+
+	tick(t, m)
+	if !slices.Equal(f.hydrated, []int{3, 4}) {
+		t.Fatalf("hydrated = %v, want only the managed PRs 3 and 4", f.hydrated)
+	}
+	rows, err := st.ListReleasePRs(context.Background(), hubstore.ReleasePRFilter{HubRepoID: repoID})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rows = %+v, %v; want PRs 3 and 4 only", rows, err)
+	}
+	wantState(t, st, 3, hubstore.ReleasePRDiscovered)
+	if row := releaseRow(t, st, 4); row.Component != "c4" || row.Version != "0.1.0" || row.BumpKind != "minor" {
+		t.Fatalf("row 4 = %+v, want component c4, version 0.1.0, minor", row)
+	}
+	if repoChanges != 1 {
+		t.Fatalf("OnChange calls = %d, want one per repo per tick", repoChanges)
+	}
+
+	// A repo without release-please mode costs no forge call.
+	f.calls = nil
+	pol.Mode = "none"
+	if wakes := tick(t, newReleaseManager(st, f, c, pol)); len(wakes) != 0 || len(f.calls) != 0 {
+		t.Fatalf("wakes = %v, calls = %v; want an untouched forge", wakes, f.calls)
+	}
+}
+
+func TestReleasePRsMergeOneAtATimeThenVerify(t *testing.T) {
+	st := newStore(t)
+	f := &fakeReleaseForge{
+		open: []supervisorforge.PRSummary{rpPR(2, "0.2.1"), rpPR(1, "0.1.1")},
+		got:  map[int]fakeGotPR{1: {sha: rpSHA(100), merged: true}},
+		runs: map[string][]github.WorkflowRun{},
+	}
+	c := &clock{t: rpStart}
+	m := newReleaseManager(st, f, c, autoPolicy())
+	trains := 0
+	m.OnReleaseTrainChange = func(string) { trains++ }
+
+	// Both are ready; the older-numbered one merges and holds the slot.
+	tick(t, m)
+	if f.count("merge 1") != 1 || f.count("merge 2") != 0 {
+		t.Fatalf("calls = %v, want exactly PR 1 merged", f.calls)
+	}
+	row := wantState(t, st, 1, hubstore.ReleasePRVerifyingRelease)
+	if row.MergedAt == nil || row.MergeSHA != "" || trains != 1 {
+		t.Fatalf("row 1 = %+v, train changes = %d; want merged_at, no merge_sha yet, one train change", row, trains)
+	}
+	if audit, _ := st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "release_pr.merge"}); len(audit) != 1 {
+		t.Fatalf("release_pr.merge audit = %+v, want one row", audit)
+	}
+
+	// Verifying: the merge SHA is resolved first, then the workflow is read.
+	c.t = c.t.Add(time.Minute)
+	f.runs[rpSHA(100)] = []github.WorkflowRun{{DatabaseID: 7, WorkflowName: "release-please", Status: "in_progress"}}
+	tick(t, m)
+	wantState(t, st, 1, hubstore.ReleasePRVerifyingRelease)
+	if got := releaseRow(t, st, 1).MergeSHA; got != rpSHA(100) {
+		t.Fatalf("merge_sha = %q, want it resolved via GetPR", got)
+	}
+	wantState(t, st, 2, hubstore.ReleasePRAwaitingCI)
+	if f.count("merge 2") != 0 {
+		t.Fatal("PR 2 merged while PR 1's release was still being verified")
+	}
+
+	// The release succeeds: PR 1 is released and PR 2 takes the slot.
+	f.runs[rpSHA(100)] = []github.WorkflowRun{
+		{DatabaseID: 7, WorkflowName: "release-please", Status: "completed", Conclusion: "failure", CreatedAt: rpStart},
+		{DatabaseID: 8, WorkflowName: "release-please", Status: "completed", Conclusion: "success", URL: "https://example.test/run/8", CreatedAt: rpStart.Add(time.Second)},
+		{DatabaseID: 9, WorkflowName: "other", Status: "completed", Conclusion: "failure", CreatedAt: rpStart.Add(time.Minute)},
+	}
+	tick(t, m)
+	if row := wantState(t, st, 1, hubstore.ReleasePRReleased); row.ReleaseRunID != "8" || row.ReleaseRunURL != "https://example.test/run/8" {
+		t.Fatalf("row 1 = %+v, want the newest release-please run recorded", row)
+	}
+	wantState(t, st, 2, hubstore.ReleasePRVerifyingRelease)
+	if audit, _ := st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "release_pr.released"}); len(audit) != 1 {
+		t.Fatalf("release_pr.released audit = %+v, want one row", audit)
+	}
+}
+
+func TestReleasePRsVerificationFailsOnBadConclusionAndTimeout(t *testing.T) {
+	for name, tc := range map[string]struct {
+		runs  []github.WorkflowRun
+		after time.Duration
+	}{
+		"bad conclusion": {runs: []github.WorkflowRun{{DatabaseID: 3, WorkflowName: "release-please", Status: "completed", Conclusion: "failure"}}},
+		"timeout":        {after: 46 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newStore(t)
+			merged := rpStart
+			if err := st.UpsertReleasePR(context.Background(), hubstore.ReleasePR{
+				HubRepoID: repoID, PRNumber: 5, HeadRef: "release-please--branches--main", HeadSHA: rpSHA(5),
+				State: hubstore.ReleasePRVerifyingRelease, MergeSHA: rpSHA(50), MergedAt: &merged, FirstSeenAt: rpStart,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f := &fakeReleaseForge{runs: map[string][]github.WorkflowRun{rpSHA(50): tc.runs}}
+			c := &clock{t: rpStart.Add(tc.after)}
+			wakes := tick(t, newReleaseManager(st, f, c, autoPolicy()))
+			wantState(t, st, 5, hubstore.ReleasePRFailed)
+			if len(wakes) != 1 || wakes[0].Kind != hubsupervisor.WakeReleasePRFailed {
+				t.Fatalf("wakes = %+v, want one release-pr-failed", wakes)
+			}
+			if wakes = tick(t, newReleaseManager(st, f, c, autoPolicy())); len(wakes) != 0 {
+				t.Fatalf("a failed release woke again: %+v", wakes)
+			}
+		})
+	}
+}
+
+func TestReleasePRsMajorAndHumanPolicyRaiseApprovalCards(t *testing.T) {
+	st := newStore(t)
+	f := &fakeReleaseForge{
+		open: []supervisorforge.PRSummary{rpPR(1, "1.0.0"), rpPR(2, "0.2.1"), rpPR(3, "0.3.1")},
+		got:  map[int]fakeGotPR{},
+	}
+	pol := autoPolicy()
+	pol.ComponentMerge = map[string]string{"c2": "human"}
+	c := &clock{t: rpStart}
+	m := newReleaseManager(st, f, c, pol)
+	approvals := 0
+	m.OnApprovalsChange = func(string) { approvals++ }
+
+	tick(t, m)
+	tick(t, m) // a repeat tick must not duplicate cards
+	if f.count("merge 1")+f.count("merge 2") != 0 || f.count("merge 3") != 1 {
+		t.Fatalf("calls = %v, want only the patch PR 3 on auto policy merged", f.calls)
+	}
+	cards := pendingCards(t, st)
+	if len(cards) != 2 || approvals != 1 {
+		t.Fatalf("cards = %+v, approval changes = %d; want two cards, announced once", cards, approvals)
+	}
+	for _, n := range []int{1, 2} {
+		row := wantState(t, st, n, hubstore.ReleasePRAwaitingApproval)
+		if want := supervisorflows.ReleasePRApprovalID(repoID, n, rpSHA(n)); row.ApprovalID != want {
+			t.Fatalf("PR #%d approval id = %q, want %q", n, row.ApprovalID, want)
+		}
+	}
+	card, err := st.GetApproval(context.Background(), supervisorflows.ReleasePRApprovalID(repoID, 1, rpSHA(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := supervisorflows.ParseReleasePRApprovalDetails(card.DetailsJSON)
+	if err != nil || card.TargetRef != "#1" || d.Gate != "major-release" || d.HeadSHA != rpSHA(1) || d.MergeMethod != "squash" || d.BumpKind != "major" {
+		t.Fatalf("card 1 = %+v, details %+v, %v; want a major-release card pinned to the head", card, d, err)
+	}
+
+	// PR 1 gets a new head: its old card is withdrawn and a new one raised.
+	f.open[0].HeadSHA = rpSHA(11)
+	tick(t, m)
+	if _, err := st.GetApproval(context.Background(), supervisorflows.ReleasePRApprovalID(repoID, 1, rpSHA(11))); err != nil {
+		t.Fatalf("no card for the new head: %v", err)
+	}
+	if old, _ := st.GetApproval(context.Background(), card.ApprovalID); old.Status != hubstore.ApprovalWithdrawn {
+		t.Fatalf("stale card status = %q, want withdrawn", old.Status)
+	}
+	if len(pendingCards(t, st)) != 2 {
+		t.Fatalf("pending cards = %+v, want one per PR", pendingCards(t, st))
+	}
+
+	// PR 1 closes unmerged, PR 2 is merged by hand: cards are withdrawn.
+	f.open = f.open[:0]
+	f.got[2] = fakeGotPR{sha: rpSHA(200), merged: true}
+	tick(t, m)
+	if cards := pendingCards(t, st); len(cards) != 0 {
+		t.Fatalf("pending cards = %+v, want none after the PRs left", cards)
+	}
+	if _, err := st.GetReleasePR(context.Background(), repoID, 1); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("closed PR row err = %v, want deleted", err)
+	}
+	if row := wantState(t, st, 2, hubstore.ReleasePRVerifyingRelease); row.MergeSHA != rpSHA(200) {
+		t.Fatalf("row 2 = %+v, want the hand-merged PR verified on its merge SHA", row)
+	}
+}
+
+func TestReleasePRsNudgeOncePerHeadAcrossRestarts(t *testing.T) {
+	st := newStore(t)
+	pr := rpPR(1, "0.1.1")
+	pr.ChecksState = ""
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{pr}}
+	f.onClose = func(n int) {
+		if row := releaseRow(t, st, n); row.NudgeSHA != f.open[0].HeadSHA || row.State != hubstore.ReleasePRNudged {
+			t.Errorf("row at close = %+v, want the nudge persisted before the forge call", row)
+		}
+	}
+	c := &clock{t: rpStart}
+	m := newReleaseManager(st, f, c, autoPolicy())
+
+	tick(t, m)
+	c.t = c.t.Add(30 * time.Second)
+	tick(t, m)
+	if f.count("close 1") != 0 {
+		t.Fatal("nudged before the grace window")
+	}
+	c.t = c.t.Add(time.Minute)
+	tick(t, m)
+	if f.count("close 1") != 1 || f.count("reopen 1") != 1 {
+		t.Fatalf("calls = %v, want one close and one reopen", f.calls)
+	}
+	if audit, _ := st.ListAudit(context.Background(), hubstore.AuditFilter{Action: "release_pr.nudge"}); len(audit) != 1 || audit[0].Outcome != hubstore.AuditOK {
+		t.Fatalf("nudge audit = %+v, want one ok row", audit)
+	}
+	tick(t, m)
+	wantState(t, st, 1, hubstore.ReleasePRAwaitingCI)
+	c.t = c.t.Add(time.Hour)
+	tick(t, newReleaseManager(st, f, c, autoPolicy())) // a restarted server
+	if f.count("close 1") != 1 || f.count("merge 1") != 0 {
+		t.Fatalf("calls = %v, want no second nudge and no merge without CI", f.calls)
+	}
+
+	// A new head earns one new nudge.
+	f.open[0].HeadSHA = rpSHA(12)
+	tick(t, m)
+	c.t = c.t.Add(2 * time.Minute)
+	tick(t, m)
+	if f.count("close 1") != 2 {
+		t.Fatalf("calls = %v, want one nudge for the new head", f.calls)
+	}
+}
+
+func TestReleasePRsAllowNoChecksMergesWithoutNudge(t *testing.T) {
+	st := newStore(t)
+	pr := rpPR(1, "0.1.1")
+	pr.ChecksState = ""
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{pr}}
+	pol := autoPolicy()
+	pol.AllowNoChecks = true
+	m := newReleaseManager(st, f, &clock{t: rpStart}, pol)
+	tick(t, m)
+	if f.count("merge 1") != 1 || f.count("close 1") != 0 {
+		t.Fatalf("calls = %v, want a merge and no nudge", f.calls)
+	}
+}
+
+func TestReleasePRsBehindSyncIsBoundedAndConflictWakesOnce(t *testing.T) {
+	st := newStore(t)
+	var prs []supervisorforge.PRSummary
+	for n := 1; n <= 5; n++ {
+		pr := rpPR(n, "0.1.1")
+		pr.MergeStateStatus = "BEHIND"
+		prs = append(prs, pr)
+	}
+	f := &fakeReleaseForge{open: prs, base: shaB, updateErr: map[int]error{1: supervisorforge.ErrUpdateBranchConflict}}
+	c := &clock{t: rpStart}
+	m := newReleaseManager(st, f, c, autoPolicy())
+
+	wakes := tick(t, m)
+	if f.count("update 1")+f.count("update 2")+f.count("update 3") != 3 || f.count("update 4") != 0 {
+		t.Fatalf("calls = %v, want at most 3 branch updates per repo per tick", f.calls)
+	}
+	if len(wakes) != 1 || wakes[0].Kind != hubsupervisor.WakeReleasePRConflict {
+		t.Fatalf("wakes = %+v, want one conflict wake", wakes)
+	}
+	wantState(t, st, 1, hubstore.ReleasePRFailed)
+	wantState(t, st, 2, hubstore.ReleasePRSyncing)
+
+	// Same (head, base) pairs: no second update, no second wake, even past the cooldown.
+	c.t = c.t.Add(10 * time.Minute)
+	wakes = tick(t, m)
+	if len(wakes) != 0 || f.count("update 1") != 1 || f.count("update 2") != 1 || f.count("update 4") != 1 {
+		t.Fatalf("calls = %v, wakes = %+v; want one update per pair and the rest of the queue served", f.calls, wakes)
+	}
+	wantState(t, st, 1, hubstore.ReleasePRFailed)
+}
+
+func TestReleasePRsCIFailureHoldAndRefusedMerge(t *testing.T) {
+	st := newStore(t)
+	red := rpPR(1, "0.1.1")
+	red.ChecksState = "FAILURE"
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{red}}
+	c := &clock{t: rpStart}
+	m := newReleaseManager(st, f, c, autoPolicy())
+	if wakes := tick(t, m); len(wakes) != 1 || wakes[0].Kind != hubsupervisor.WakeReleasePRFailed {
+		t.Fatalf("wakes = %+v, want one release-pr-failed for red CI", wakes)
+	}
+	wantState(t, st, 1, hubstore.ReleasePRFailed)
+	if wakes := tick(t, m); len(wakes) != 0 {
+		t.Fatalf("red CI woke twice: %+v", wakes)
+	}
+	// Green again on the same head recovers the row.
+	f.open[0].ChecksState = "PENDING"
+	tick(t, m)
+	wantState(t, st, 1, hubstore.ReleasePRAwaitingCI)
+
+	// A release hold keeps a ready PR unmerged.
+	if err := st.UpsertReleaseTrain(context.Background(), hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly, ReleaseHold: true, UpdatedAt: rpStart}); err != nil {
+		t.Fatal(err)
+	}
+	f.open[0].ChecksState = "SUCCESS"
+	tick(t, m)
+	wantState(t, st, 1, hubstore.ReleasePRHeld)
+	if f.count("merge 1") != 0 {
+		t.Fatal("merged under a release hold")
+	}
+
+	// A refused merge fails the row once and is not retried for that head.
+	if err := st.UpsertReleaseTrain(context.Background(), hubstore.ReleaseTrain{HubRepoID: repoID, Mode: hubstore.ModePatchOnly, UpdatedAt: rpStart}); err != nil {
+		t.Fatal(err)
+	}
+	f.mergeErr = errors.New("branch protection")
+	if wakes := tick(t, m); len(wakes) != 1 || wakes[0].Kind != hubsupervisor.WakeReleasePRFailed {
+		t.Fatalf("wakes = %+v, want one release-pr-failed for the refused merge", wakes)
+	}
+	tick(t, m)
+	wantState(t, st, 1, hubstore.ReleasePRFailed)
+	if f.count("merge 1") != 1 {
+		t.Fatalf("calls = %v, want the refused merge tried once", f.calls)
+	}
+}
+
+func TestReleasePRsRateLimitPausesManager(t *testing.T) {
+	st := newStore(t)
+	f := &fakeReleaseForge{listErr: &supervisorforge.RateLimitError{RetryAfter: time.Minute}}
+	c := &clock{t: rpStart}
+	m := newReleaseManager(st, f, c, autoPolicy())
+	tick(t, m)
+	tick(t, m)
+	if f.count("list") != 1 {
+		t.Fatalf("list calls = %d, want the manager paused after a rate limit", f.count("list"))
+	}
+	c.t = c.t.Add(2 * time.Minute)
+	f.listErr = nil
+	tick(t, m)
+	if f.count("list") != 2 {
+		t.Fatalf("list calls = %d, want the manager resumed after the retry time", f.count("list"))
+	}
+}

@@ -561,3 +561,45 @@ func TestIngestAlertWebhookNormalizesAndRoutes(t *testing.T) {
 		t.Fatalf("Replay = %d, want 1", n)
 	}
 }
+
+func TestHostRunsReleasePRsAndRoutesFailureWake(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	red := rpPR(1, "0.1.1")
+	red.ChecksState = "FAILURE"
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{red}}
+	sink := &fakeSink{}
+	h := newHost(t, hubsupervisor.Options{Sink: sink, ReleasePRs: newReleaseManager(st, f, &clock{t: rpStart}, autoPolicy())})
+
+	if err := h.SyncReleasePRs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wakes := sink.got()
+	if len(wakes) != 1 || wakes[0].GetFlow() != hubsupervisor.ReleasePRsFlowName || wakes[0].GetKind() != hubsupervisor.WakeReleasePRFailed {
+		t.Fatalf("wakes = %v, want one release-pr-failed wake from the release-prs flow", wakes)
+	}
+}
+
+func TestHostRunFiresShortReleasePRsIntervalPromptly(t *testing.T) {
+	st := newStore(t)
+	ran := make(chan struct{}, 1)
+	m := newReleaseManager(st, &fakeReleaseForge{open: []supervisorforge.PRSummary{rpPR(1, "0.1.1")}}, &clock{t: rpStart}, autoPolicy())
+	m.OnChange = func(string) {
+		select {
+		case ran <- struct{}{}:
+		default:
+		}
+	}
+	h := newHost(t, hubsupervisor.Options{ReleasePRs: m, ReleasePRsInterval: 60 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { h.Run(ctx); close(done) }()
+	select {
+	case <-ran:
+	case <-ctx.Done():
+		t.Fatal("the release PR manager did not run within a short interval; the default tick was not clamped")
+	}
+	cancel()
+	<-done
+}
