@@ -361,3 +361,75 @@ func TestDefectsFilingFailureWakesAndRetries(t *testing.T) {
 		t.Fatal("the next tick did not retry filing")
 	}
 }
+
+func TestDefectsResolvedEventForUnseenFingerprintRecordsNothing(t *testing.T) {
+	h := newDfHarness(t, nil)
+	ev := h.event("flaky probe", "Probe", "p2", "")
+	ev.State = defects.StateResolved
+	res := h.ingest(ev)
+	h.tick()
+	if res.Status != "" || len(h.beads.Specs()) != 0 {
+		t.Fatalf("result = %+v with %d beads, want no defect for a resolution never seen firing", res, len(h.beads.Specs()))
+	}
+	if _, err := h.store.GetDefectByFingerprint(context.Background(), h.target.RepoID, ev.Fingerprint); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("defect lookup err = %v, want not found", err)
+	}
+}
+
+func TestDefectsRolledBackFixDeployWaitsForALaterDeploy(t *testing.T) {
+	h := newDfHarness(t, nil)
+	h.soak(hubstore.DeploySoak{SoakID: "old", DeploySHA: "1111111", Status: string(defects.SoakHealthy),
+		StartedAt: testNow.Add(-time.Hour), SoakEndsAt: testNow.Add(-50 * time.Minute)})
+	ev := h.event("race in cart", "DataRace", "p1", "")
+	h.ingest(ev)
+	h.beads.Close("fix-1")
+	h.tick()
+
+	h.now = h.now.Add(time.Minute)
+	fix := hubstore.DeploySoak{SoakID: "fix", DeploySHA: "2222222", Status: string(defects.SoakSoaking),
+		StartedAt: h.now, SoakEndsAt: h.now.Add(10 * time.Minute)}
+	h.soak(fix)
+	h.tick()
+	fix.Status = string(defects.SoakRolledBack)
+	h.soak(fix)
+	h.now = h.now.Add(time.Minute)
+	h.tick()
+	for range 2 {
+		h.now = h.now.Add(time.Minute)
+		if wakes := h.tick(); slices.Contains(wakeKinds(wakes), defects.WakeRetroDue) {
+			t.Fatalf("wakes = %v: a rolled-back fix was resolved by an older healthy soak", wakeKinds(wakes))
+		}
+	}
+	if d := h.defect(ev.Fingerprint); d.Status != string(defects.DefectFixed) || d.FixDeploySHA != "" {
+		t.Fatalf("defect = %+v, want fixed and awaiting a new deploy", d)
+	}
+
+	h.soak(hubstore.DeploySoak{SoakID: "redeploy", DeploySHA: "3333333", Status: string(defects.SoakHealthy),
+		StartedAt: h.now, SoakEndsAt: h.now})
+	h.now = h.now.Add(time.Minute)
+	if wakes := h.tick(); !slices.Contains(wakeKinds(wakes), defects.WakeRetroDue) {
+		t.Fatalf("wakes = %v, want the later healthy deploy to resolve the fix", wakeKinds(wakes))
+	}
+	if d := h.defect(ev.Fingerprint); d.FixDeploySHA != "3333333" {
+		t.Fatalf("fix deploy = %s, want the redeploy", d.FixDeploySHA)
+	}
+}
+
+func TestDefectsStaleFiringEventDoesNotReopenAFixedDefect(t *testing.T) {
+	h := newDfHarness(t, nil)
+	ev := h.event("race in cart", "DataRace", "p1", "")
+	stale := h.event("race in cart", "DataRace", "p1", "")
+	h.ingest(ev)
+	h.beads.Close("fix-1")
+	h.now = h.now.Add(time.Minute)
+	h.tick()
+	if d := h.defect(ev.Fingerprint); d.Status != string(defects.DefectResolved) {
+		t.Fatalf("status = %s, want resolved", d.Status)
+	}
+
+	h.now = h.now.Add(time.Hour)
+	res := h.ingest(stale)
+	if res.Status != string(defects.DefectResolved) || len(res.Wakes) != 0 || len(h.beads.Specs()) != 1 {
+		t.Fatalf("stale repeat = %+v with %d beads, want the defect left resolved", res, len(h.beads.Specs()))
+	}
+}

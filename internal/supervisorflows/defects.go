@@ -442,6 +442,11 @@ func (r *defectsRun) ingest(ctx context.Context, ev defects.Event) (DefectsInges
 		}
 	}
 	res := DefectsIngestResult{DefectID: d.DefectID, Fingerprint: fp, Correlated: decided.Correlated}
+	if !firing && isNew {
+		// A resolution of a defect never seen firing records only its event:
+		// persisting it would file and drain a fix for nothing.
+		return res, nil
+	}
 	if !firing {
 		d.LastSeenAt = r.now
 		if d, err = r.store.UpsertDefect(ctx, d); err != nil {
@@ -527,8 +532,14 @@ func (r *defectsRun) applyRecurrence(ctx context.Context, d *hubstore.Defect, ev
 		// suppressed and unreproducible stay with the human.
 		return
 	}
+	deployedAt := r.fixDeployedAt(ctx, *d)
+	if !deployedAt.IsZero() && !ev.OccurredAt.After(deployedAt) {
+		// A stale event (e.g. an Alertmanager repeat carrying its original
+		// startsAt) predates the fix going live: it is not a recurrence.
+		return
+	}
 	dec := defects.RecurrenceBreaker(defects.RecurrenceInput{
-		FixDeployedAt:    r.fixDeployedAt(ctx, *d),
+		FixDeployedAt:    deployedAt,
 		FixAttempts:      d.FixAttempts,
 		MaxFixAttempts:   r.policy.MaxFixAttempts,
 		RecurrenceWindow: r.policy.RecurrenceWindowDuration(),
@@ -580,7 +591,11 @@ func (r *defectsRun) recordSighting(fp string) {
 }
 
 func (r *defectsRun) pruneSightings() {
-	cut := r.now.Add(-r.policy.StormWindowDuration())
+	window := r.policy.StormWindowDuration()
+	if window <= 0 {
+		window = defects.DefaultStormWindow
+	}
+	cut := r.now.Add(-window)
 	r.st.Sightings = slices.DeleteFunc(r.st.Sightings, func(s defectsSighting) bool { return s.At.Before(cut) })
 	if n := len(r.st.Sightings); n > defectsMaxSightings {
 		r.st.Sightings = slices.Clone(r.st.Sightings[n-defectsMaxSightings:])
@@ -788,6 +803,7 @@ func (r *defectsRun) beadSpec(d hubstore.Defect, ev *defects.Event) (DefectBeadS
 	if ev != nil {
 		event = *ev
 		event.Fingerprint, event.Title = d.Fingerprint, d.Title
+		event.Service, event.DeploySHA = cmp.Or(event.Service, d.Service), cmp.Or(event.DeploySHA, d.DeploySHA)
 	}
 	evidence, err := defects.NewEvidence(defects.EvidenceInput{
 		DefectID: d.DefectID, SoakID: d.SoakID, Origin: origin, Event: event,
@@ -912,13 +928,16 @@ func (r *defectsRun) advance(ctx context.Context, d *hubstore.Defect, soaks []hu
 			return false, err
 		}
 		d.Status = string(defects.DefectFixed)
-		if r.st.FixedAt == nil {
-			r.st.FixedAt = map[string]time.Time{}
-		}
-		r.st.FixedAt[d.DefectID] = r.now
+		r.markFixed(d.DefectID)
 		return true, nil
 	case defects.DefectFixed:
 		fixedAt := r.st.FixedAt[d.DefectID]
+		if fixedAt.IsZero() {
+			// Lost fix time: only a deploy from now on can ship the fix, so
+			// an older healthy soak never resolves it.
+			fixedAt = r.now
+			r.markFixed(d.DefectID)
+		}
 		if len(soaks) == 0 {
 			// No deploy pipeline reports soaks for this repository: the
 			// merged fix is the last signal there will be.
@@ -952,13 +971,23 @@ func (r *defectsRun) advance(ctx context.Context, d *hubstore.Defect, soaks []hu
 				return true, nil
 			case defects.SoakRolledBack, defects.SoakRollbackFailed:
 				// The deploy carrying the fix is gone: the fix is merged
-				// but not live.
-				d.Status, d.FixDeploySHA = string(defects.DefectFixed), ""
+				// but not live, and only a later deploy can ship it.
+				d.Status, d.FixDeploySHA, d.SoakID = string(defects.DefectFixed), "", ""
+				r.markFixed(d.DefectID)
 				return true, nil
 			}
 		}
 	}
 	return false, nil
+}
+
+// markFixed records now as when defect id's fix became eligible to ship: a
+// deploy started before it never carries the fix.
+func (r *defectsRun) markFixed(id string) {
+	if r.st.FixedAt == nil {
+		r.st.FixedAt = map[string]time.Time{}
+	}
+	r.st.FixedAt[id] = r.now
 }
 
 // resolve marks d resolved and wakes the LLM for its escape retro.
