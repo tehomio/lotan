@@ -859,3 +859,25 @@ func TestResolveStealthReadsTheCoreSuiteFromTheUserAssets(t *testing.T) {
 		t.Fatal("editing the stealth core workflow did not move the worker prompt")
 	}
 }
+
+func TestDefaultPromptsCoverResearchAndDrain(t *testing.T) {
+	cfg := baseConfig(t)
+	research := write(t, cfg.RepoRoot, ".lotan/skills/lotan-research.md", "research v1")
+	drain := write(t, cfg.RepoRoot, ".lotan/skills/lotan-drain.md", "drain v1")
+
+	before := Resolve(cfg)
+
+	if err := os.WriteFile(research, []byte("research v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if after := Resolve(cfg); after.Worker == before.Worker {
+		t.Fatal("editing .lotan/skills/lotan-research.md did not move the worker fingerprint")
+	}
+
+	if err := os.WriteFile(drain, []byte("drain v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if after := Resolve(cfg); after.Supervisor == before.Supervisor {
+		t.Fatal("editing .lotan/skills/lotan-drain.md did not move the supervisor fingerprint")
+	}
+}
