@@ -119,8 +119,10 @@ which journals the agent's lifetime and forwards signals.
   harness that `[supervisor.runtime] harness` names and drives it over stdio
   (`internal/supervisorrun`). `agy`, the default, runs `agy acp` and speaks
   ACP (JSON-RPC 2.0). Its `session/new` call appends a system prompt that
-  names the `lotan-supervisor.md` skill file to follow. `pi` is opt-in and
-  runs `pi --mode rpc`.
+  names the `lotan-supervisor.md` skill file to follow and passes the
+  `[supervisor.runtime] mcp_servers` list as `mcpServers`, so the harness
+  reaches those MCP servers directly. `pi` is opt-in and runs
+  `pi --mode rpc`.
 
 ### Trust boundaries
 
@@ -194,6 +196,12 @@ which journals the agent's lifetime and forwards signals.
   transcripts, or the hub. Worker panes stay isolated by
   `[worker.env_policy]`. See
   [the handoff reference](./docs/scheduler-enterprise.md#caller-environment-handoff).
+- **Supervisor harness secrets.** `internal/supervisorrun` resolves each MCP
+  server's `env_from` and `headers_from` from the supervisor's environment at
+  harness start. The config names only the variables, never the values. The
+  resolved values reach the harness only inside `session/new`, and the runner
+  redacts them from the harness stderr it logs. Every escalation text field
+  passes through `internal/redact` before the store writes it.
 - **Untrusted text.** Pull-request review feedback and worker-controlled text
   are untrusted. `internal/term` scrubs terminal control characters, and
   `internal/scheduler` sanitizes review feedback before an agent sees it.
@@ -511,6 +519,15 @@ unavailable instead of running the agent unsandboxed.
   wake. An approval-decided wake that is not delivered is only logged. That
   wake is actionable: it never opens an escalation, and the supervisor closes
   the open escalations about the decided card, its target or its bead.
+- **Supervisor triage.** `internal/supervisorrun` opens the escalation for a
+  judgeable server wake (`JudgeableWakeKinds`) as `triaging`, hidden from the
+  operator while the LLM verifies it. Its default deadline is a queue backstop (600 s)
+  until the wake is delivered, then 240 s from delivery, extendable once by
+  180 s. A passed deadline, an undelivered wake, or a harness that is down
+  promotes it to `needs_decision`, so triage always fails open to the
+  operator. Worker-question triage follows the same clock. With no prompt-pane
+  launcher, the runner hands an escalated question to the operator as a
+  `needs_decision` escalation instead of a pane.
 - **Stale reconciliation.** `StaleReconciler` in `internal/hubsupervisor`
   runs once a minute by default. A failed read (beads, forge, repo list) leaves the
   affected escalations and cards untouched until the next pass; a failed

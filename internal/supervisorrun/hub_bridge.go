@@ -438,7 +438,7 @@ func approvalProto(a ApprovalRecord) *hubpb.SupervisorApproval {
 }
 
 func escalationProto(e EscalationRecord) *hubpb.SupervisorEscalation {
-	return &hubpb.SupervisorEscalation{
+	out := &hubpb.SupervisorEscalation{
 		Id: e.ID, DedupKey: e.DedupKey, Flow: e.Flow, Kind: e.Kind, Repo: e.Repo, Target: e.Target,
 		Summary: e.Summary, Diagnosis: e.Diagnosis, Recommendation: e.Recommendation,
 		SuggestedAction: e.SuggestedAction, ClientId: e.ClientID, RunId: e.RunID, BeadId: e.BeadID,
@@ -446,6 +446,14 @@ func escalationProto(e EscalationRecord) *hubpb.SupervisorEscalation {
 		Disposition: e.EffectiveDisposition(), ParkedReason: e.ParkedReason,
 		ResumeCondition: e.ResumeCondition, ParkedAt: ts(e.ParkedAt),
 	}
+	// The triage fields are documented empty once the escalation left triage,
+	// whatever the record still carries from it.
+	if e.IsTriaging() {
+		out.TriageDeliveredAt = ts(e.TriageDeliveredAt)
+		out.TriageDeadlineAt = ts(e.TriageDeadlineAt)
+		out.TriageExtended = e.TriageExtended
+	}
+	return out
 }
 
 func snapshotProto(s StatusSnapshot) *hubpb.SupervisorStatusSnapshot {

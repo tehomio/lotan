@@ -142,7 +142,7 @@ func (r *Runner) onFlowResult(res flowResult) {
 		}
 		for i, e := range res.wakes {
 			if e.Severity != supervisorflows.WakeActionable {
-				seeded[i] = seedEscalation(s, e, r.flowTracks(res.name, e.Kind), now)
+				seeded[i] = seedEscalation(s, e, r.flowTracks(res.name, e.Kind), now, time.Time{})
 			}
 		}
 	})
