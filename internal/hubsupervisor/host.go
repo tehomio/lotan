@@ -7,7 +7,9 @@
 // (ServiceRelay) and the trusted deploy executor for approved deploys
 // (DeployRunner). A ReleaseTrainWatcher moves a repository to patch-only when
 // it cuts a .0 release, and a BranchSyncer keeps held pull requests current
-// with their base.
+// with their base. A ReleasePRManager drives Release Please PRs of repositories
+// configured for it through sync, CI nudge, merge or approval card, and release
+// verification.
 //
 // A flow's happy path stays on the server. Every exception a flow raises is
 // delivered to the connected thin supervisors as a SupervisorWake through a
@@ -80,6 +82,9 @@ type Options struct {
 	// BranchSync, when set, runs every BranchSyncInterval.
 	BranchSync         *BranchSyncer
 	BranchSyncInterval time.Duration
+	// ReleasePRs, when set, runs every ReleasePRsInterval.
+	ReleasePRs         *ReleasePRManager
+	ReleasePRsInterval time.Duration
 	// Deploy, when set, executes approved deploys instead of waking the LLM.
 	Deploy *DeployRunner
 	// Webhooks, when set, configures push alert webhooks ingested via
@@ -103,11 +108,12 @@ type Host struct {
 	// QueueApprovalDecided and drained asynchronously inside Run.
 	approvalDecided chan hubstore.Approval
 
-	mu        sync.Mutex
-	last      map[string]time.Time
-	pending   []pendingWake
-	watchedAt time.Time
-	syncedAt  time.Time
+	mu         sync.Mutex
+	last       map[string]time.Time
+	pending    []pendingWake
+	watchedAt  time.Time
+	syncedAt   time.Time
+	releasedAt time.Time
 }
 
 type pendingWake struct {
@@ -133,6 +139,9 @@ func New(o Options) (*Host, error) {
 	if o.BranchSyncInterval <= 0 {
 		o.BranchSyncInterval = DefaultBranchSyncInterval
 	}
+	if o.ReleasePRsInterval <= 0 {
+		o.ReleasePRsInterval = DefaultReleasePRsInterval
+	}
 	if o.Tick <= 0 {
 		// A short configured interval must fire promptly, not a Tick late.
 		o.Tick = DefaultTick
@@ -142,9 +151,12 @@ func New(o Options) (*Host, error) {
 		if o.BranchSync != nil {
 			o.Tick = min(o.Tick, o.BranchSyncInterval)
 		}
+		if o.ReleasePRs != nil {
+			o.Tick = min(o.Tick, o.ReleasePRsInterval)
+		}
 		o.Tick = max(o.Tick, minTick)
 	}
-	sems := map[string]chan struct{}{ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1)}
+	sems := map[string]chan struct{}{ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1), ReleasePRsFlowName: make(chan struct{}, 1)}
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
 	}
@@ -157,6 +169,7 @@ func New(o Options) (*Host, error) {
 		approvalDecided: make(chan hubstore.Approval, approvalQueueCap),
 		last:            map[string]time.Time{},
 		syncedAt:        o.Now(),
+		releasedAt:      o.Now(),
 	}, nil
 }
 
@@ -221,6 +234,10 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	if syncDue {
 		h.syncedAt = now
 	}
+	releaseDue := h.o.ReleasePRs != nil && now.Sub(h.releasedAt) >= h.o.ReleasePRsInterval && h.tryAcquire(ReleasePRsFlowName)
+	if releaseDue {
+		h.releasedAt = now
+	}
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
@@ -238,6 +255,12 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 		wg.Go(func() {
 			defer h.release(BranchSyncFlowName)
 			h.logRun(BranchSyncFlowName, h.syncBranches(ctx))
+		})
+	}
+	if releaseDue {
+		wg.Go(func() {
+			defer h.release(ReleasePRsFlowName)
+			h.logRun(ReleasePRsFlowName, h.syncReleasePRs(ctx))
 		})
 	}
 }
@@ -410,6 +433,31 @@ func (h *Host) syncBranches(ctx context.Context) error {
 	now := h.o.Now()
 	for i := range wakes {
 		wakes[i] = wakes[i].Normalize(BranchSyncFlowName, now)
+	}
+	h.route(ctx, wakes)
+	return err
+}
+
+// SyncReleasePRs runs the release PR manager once and routes its wakes. It
+// waits, until ctx ends, for a manager run already in flight.
+func (h *Host) SyncReleasePRs(ctx context.Context) error {
+	if h.o.ReleasePRs == nil {
+		return nil
+	}
+	if err := h.acquire(ctx, ReleasePRsFlowName); err != nil {
+		return err
+	}
+	defer h.release(ReleasePRsFlowName)
+	return h.syncReleasePRs(ctx)
+}
+
+func (h *Host) syncReleasePRs(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	wakes, err := h.o.ReleasePRs.Tick(ctx)
+	now := h.o.Now()
+	for i := range wakes {
+		wakes[i] = wakes[i].Normalize(ReleasePRsFlowName, now)
 	}
 	h.route(ctx, wakes)
 	return err

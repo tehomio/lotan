@@ -561,3 +561,47 @@ func TestIngestAlertWebhookNormalizesAndRoutes(t *testing.T) {
 		t.Fatalf("Replay = %d, want 1", n)
 	}
 }
+
+func TestReleasePRsRunOnTheirIntervalAndRouteWakes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	behind := rpPR(1, "", "0.1.1", shaA)
+	behind.MergeStateStatus = "BEHIND"
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{behind}, base: shaB,
+		updateErr: map[int]error{1: supervisorforge.ErrUpdateBranchConflict}}
+	sink := &fakeSink{}
+	// No Tick: the Host must clamp it to the short release PR interval.
+	h := newHost(t, hubsupervisor.Options{
+		Sink: sink,
+		ReleasePRs: &hubsupervisor.ReleasePRManager{
+			Store: newStore(t), Forge: f,
+			Policy: func(hubstore.Repo) hubsupervisor.ReleaseRepoPolicy { return autoPolicy() },
+		},
+		ReleasePRsInterval: 50 * time.Millisecond,
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.Run(ctx)
+	}()
+	deadline := time.After(5 * time.Second)
+	for len(sink.got()) == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for the periodic release PR run to wake")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	<-done
+	w := sink.got()
+	if w[0].GetFlow() != hubsupervisor.ReleasePRsFlowName || w[0].GetKind() != hubsupervisor.WakeReleasePRConflict || w[0].GetTarget() != "#1" {
+		t.Fatalf("wake = %v; want a release-prs release-pr-conflict wake for #1", w[0])
+	}
+	if err := h.SyncReleasePRs(context.Background()); err != nil {
+		t.Fatalf("SyncReleasePRs: %v", err)
+	}
+	if err := newHost(t, hubsupervisor.Options{}).SyncReleasePRs(context.Background()); err != nil {
+		t.Fatalf("SyncReleasePRs without a manager: %v", err)
+	}
+}
