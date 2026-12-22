@@ -27,6 +27,10 @@
 // needs its bound test file changed or drift-reviewed) and Spec -> Test
 // (coverage of the diff's ADDED/MODIFIED requirements or of every
 // requirement, and optionally at least one linked test per spec file unless
-// every requirement in it is waived). Its Report is the
+// every requirement in it is waived). The diff is scoped to canonical spec
+// files: unarchived planning deltas stay indexed, so references to them
+// resolve, but their requirements are not diff-tracked (no uncovered-requirement
+// or spec-drift) until they are synced into the canonical specs, matching
+// internal/itaudit. Its Report is the
 // "lotan.spec.check/v1" document.
 package spectrace
