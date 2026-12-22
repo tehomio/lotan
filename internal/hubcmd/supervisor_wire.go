@@ -415,18 +415,20 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		})
 	}
 	if c.UnblockFlow {
-		flows = append(flows, &supervisorflows.UnblockFlow{
-			Source: &hubsupervisor.ServerUnblockSource{
-				Store:             deps.Store,
-				Registry:          deps.Changes,
-				Caller:            deps.Server,
-				Relay:             serviceRelay,
-				Trackers:          deps.Trackers,
-				Guardrails:        c.Guardrails,
-				GuardrailsForRepo: c.repoGuardrails,
-				Log:               deps.Log,
-			},
-		})
+		src := &hubsupervisor.ServerUnblockSource{
+			Store:             deps.Store,
+			Registry:          deps.Changes,
+			Caller:            deps.Server,
+			Relay:             serviceRelay,
+			Trackers:          deps.Trackers,
+			Guardrails:        c.Guardrails,
+			GuardrailsForRepo: c.repoGuardrails,
+			Log:               deps.Log,
+		}
+		if deps.Forge != nil {
+			src.Forge = deps.Forge
+		}
+		flows = append(flows, &supervisorflows.UnblockFlow{Source: src})
 	}
 	if c.CloseoutFlow {
 		flows = append(flows, &supervisorflows.CloseoutFlow{
