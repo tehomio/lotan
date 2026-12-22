@@ -423,8 +423,8 @@ func (c *Gate) releasePlease(next model.EpicCloseout, rel lifecycleconfig.Releas
 }
 
 // releasePleasePRs picks, from prs, the Release Please pull request the epic
-// merged at mergeSHA is waiting on: covering is the earliest-merged one whose
-// merge commit descends from mergeSHA, open the first open one. ok is false
+// merged at mergeSHA is waiting on: covering is the covering pull request whose
+// release workflow completes the release, open the first open one. ok is false
 // when an ancestry check could not be answered.
 //
 // In a monorepo each package has its own Release Please pull request (head
@@ -446,6 +446,12 @@ func (c *Gate) releasePleasePRs(
 		dirs = c.releasePleaseComponentPaths(mergeSHA)
 	}
 	// coveredBy is each component's earliest-merged covering pull request.
+	earlier := func(a, b *github.PullRequestRef) bool {
+		if !a.MergedAt.Equal(b.MergedAt) {
+			return a.MergedAt.Before(b.MergedAt)
+		}
+		return a.Number < b.Number
+	}
 	coveredBy := map[string]*github.PullRequestRef{}
 	type openPR struct {
 		component string
@@ -470,7 +476,7 @@ func (c *Gate) releasePleasePRs(
 			if !answered {
 				return nil, nil, false
 			}
-			if prev := coveredBy[comp]; descends && (prev == nil || pr.MergedAt.Before(prev.MergedAt)) {
+			if prev := coveredBy[comp]; descends && (prev == nil || earlier(&pr, prev)) {
 				coveredBy[comp] = &pr
 			}
 		case pr.State == model.PrOpen:
@@ -488,7 +494,7 @@ func (c *Gate) releasePleasePRs(
 		return nil, open, true
 	}
 	for _, pr := range coveredBy {
-		if covering == nil || pr.MergedAt.Before(covering.MergedAt) {
+		if covering == nil || earlier(covering, pr) {
 			covering = pr
 		}
 	}
@@ -562,8 +568,12 @@ func (c *Gate) changedPathsForCommit(sha string) []string {
 
 // releasePleaseComponentPaths maps each component name in the
 // release-please-config.json at sha to its package directory (the "packages"
-// key). It is nil when the file is absent or unreadable; only the repository's
-// structural layout is read, never policy.
+// key). A package's component is, in priority order over sorted package keys:
+// its explicit "component"; else its "package-name" (and, for "@scope/name",
+// the unscoped "name"), when unclaimed; else, for a non-root directory, its
+// base name, when no other package shares it and it is unclaimed. It is nil
+// when the file is absent or unreadable; only the repository's structural
+// layout is read, never policy.
 func (c *Gate) releasePleaseComponentPaths(sha string) map[string]string {
 	result, err := c.runner().Run([]string{
 		worktrees.GitBin, "-C", c.Repo, "show", sha + ":" + releasePleaseConfigFile,
@@ -573,16 +583,42 @@ func (c *Gate) releasePleaseComponentPaths(sha string) map[string]string {
 	}
 	var cfg struct {
 		Packages map[string]struct {
-			Component string `json:"component"`
+			Component   string `json:"component"`
+			PackageName string `json:"package-name"`
 		} `json:"packages"`
 	}
 	if json.Unmarshal([]byte(result.Stdout), &cfg) != nil {
 		return nil
 	}
+	keys := slices.Sorted(maps.Keys(cfg.Packages))
 	dirs := make(map[string]string, len(cfg.Packages))
-	for dir, pkg := range cfg.Packages {
-		if pkg.Component != "" {
-			dirs[pkg.Component] = cleanRepoPath(dir)
+	mapped := map[string]bool{} // package keys that already have a component
+	claim := func(name, key string) {
+		if _, taken := dirs[name]; name != "" && !taken {
+			dirs[name] = cleanRepoPath(key)
+			mapped[key] = true
+		}
+	}
+	for _, key := range keys {
+		claim(cfg.Packages[key].Component, key)
+	}
+	for _, key := range keys {
+		if mapped[key] {
+			continue
+		}
+		name := cfg.Packages[key].PackageName
+		claim(name, key)
+		if _, suffix, scoped := strings.Cut(name, "/"); scoped && strings.HasPrefix(name, "@") {
+			claim(suffix, key)
+		}
+	}
+	bases := map[string]int{}
+	for _, key := range keys {
+		bases[path.Base(cleanRepoPath(key))]++
+	}
+	for _, key := range keys {
+		if dir := cleanRepoPath(key); !mapped[key] && dir != "." && bases[path.Base(dir)] == 1 {
+			claim(path.Base(dir), key)
 		}
 	}
 	return dirs

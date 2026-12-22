@@ -1,6 +1,8 @@
 package closeout
 
 import (
+	"cmp"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -140,6 +142,12 @@ const rpConfig = `{"packages": {
   "mods/plain": {}
 }}`
 
+const pkgConfig = `{"packages": {
+  "libs/core": {"package-name": "@acme/core"},
+  "libs/util": {"package-name": "util-pkg"},
+  "tools/cli": {}
+}}`
+
 func rpRef(number int64, component string, state model.PrState, merged int) github.PullRequestRef {
 	head := "release-please--branches--main"
 	if component != "" {
@@ -156,7 +164,12 @@ func rpRef(number int64, component string, state model.PrState, merged int) gith
 // runReleasePleaseGate runs a closeout gate whose epic merged at "epic-merge"
 // (changing paths, per git diff-tree; config is the release-please-config.json
 // there, "" for none) against pulls, and returns the sink.
-func runReleasePleaseGate(t *testing.T, paths []string, config string, pulls []github.PullRequestRef) (*recordSink, bool) {
+// tags scripts `git tag --points-at <sha>`; runsFor overrides the workflow
+// runs on a merge SHA (every merged PR otherwise has one successful run).
+func runReleasePleaseGate(
+	t *testing.T, paths []string, config string, pulls []github.PullRequestRef,
+	tags map[string]string, runsFor map[string][]github.WorkflowRun,
+) (*recordSink, bool) {
 	t.Helper()
 	runner := &process.RecordingRunner{}
 	runner.Register([]string{"git", "-C", "/repo", "ls-remote"}, "", 2)
@@ -171,6 +184,9 @@ func runReleasePleaseGate(t *testing.T, paths []string, config string, pulls []g
 	} else {
 		runner.Register([]string{"git", "-C", "/repo", "show", "epic-merge:release-please-config.json"}, config, 0)
 	}
+	for sha, tag := range tags {
+		runner.Register([]string{"git", "-C", "/repo", "tag", "--points-at", sha}, tag+"\n", 0)
+	}
 	success := func(id int64) []github.WorkflowRun {
 		return []github.WorkflowRun{{DatabaseID: id, WorkflowName: "release-please", Status: "completed", Conclusion: "success"}}
 	}
@@ -180,6 +196,7 @@ func runReleasePleaseGate(t *testing.T, paths []string, config string, pulls []g
 			runs[pr.MergeSHA] = success(pr.Number)
 		}
 	}
+	maps.Copy(runs, runsFor)
 	sink := &recordSink{}
 	g := Gate{
 		Rec:           beads.Record{ID: "lotan-e1", Title: "Epic"},
@@ -215,13 +232,17 @@ func TestGateMatchesReleasePleasePRsByChangedComponent(t *testing.T) {
 	modPath := "java/ae2-otel-mod/build.gradle"
 
 	tests := []struct {
-		name     string
-		paths    []string
-		config   string
-		pulls    []github.PullRequestRef
-		wantHold bool
-		wantPR   int // release PR the stage records; 0 when the gate passes
-		wantPass bool
+		name      string
+		paths     []string
+		config    string
+		pulls     []github.PullRequestRef
+		wantHold  bool
+		wantPR    int // release PR the stage records; 0 when the gate passes
+		wantPass  bool
+		wantTag   string // release tag the passing gate records
+		tags      map[string]string
+		runs      map[string][]github.WorkflowRun
+		wantStage model.CloseoutStage // overrides awaiting-release-pr when set
 	}{
 		{
 			name:  "config maps the logical component to its directory and skips unrelated PRs",
@@ -248,10 +269,70 @@ func TestGateMatchesReleasePleasePRsByChangedComponent(t *testing.T) {
 			wantHold: true, wantPR: 11,
 		},
 		{
-			name:  "two touched components pass once both PRs merged",
+			// Merged: zaphon #10 at 03:00, mod #11 at 02:00. Dropping either
+			// component from the touched set would leave an uncovered open PR
+			// (hold) or change the covering merge (tag), so a pass with the
+			// latest-merged tag proves both were matched.
+			name:  "two touched components pass on the latest-merged covering PR",
 			paths: []string{zaphonPath, modPath}, config: rpConfig,
-			pulls:    []github.PullRequestRef{mergedZaphon, mergedMod},
-			wantPass: true,
+			pulls: []github.PullRequestRef{
+				rpRef(12, "asherah/zaphon", model.PrOpen, 0), mergedMod, rpRef(13, "mods/ae2otel", model.PrOpen, 0), mergedZaphon,
+			},
+			tags:     map[string]string{"rp-merge-10": "zaphon-v1", "rp-merge-11": "mod-v1"},
+			wantPass: true, wantTag: "zaphon-v1",
+		},
+		{
+			name:  "two touched components pass on the latest-merged covering PR whichever component it is",
+			paths: []string{zaphonPath, modPath}, config: rpConfig,
+			pulls: []github.PullRequestRef{
+				rpRef(10, "asherah/zaphon", model.PrMerged, 2), rpRef(11, "mods/ae2otel", model.PrMerged, 3),
+				rpRef(12, "asherah/zaphon", model.PrOpen, 0), rpRef(13, "mods/ae2otel", model.PrOpen, 0),
+			},
+			tags:     map[string]string{"rp-merge-10": "zaphon-v1", "rp-merge-11": "mod-v1"},
+			wantPass: true, wantTag: "mod-v1",
+		},
+		{
+			name:  "equal merge times pick the higher PR number",
+			paths: []string{zaphonPath, modPath}, config: rpConfig,
+			pulls: []github.PullRequestRef{
+				rpRef(10, "asherah/zaphon", model.PrMerged, 2), rpRef(11, "mods/ae2otel", model.PrMerged, 2),
+			},
+			tags:     map[string]string{"rp-merge-10": "zaphon-v1", "rp-merge-11": "mod-v1"},
+			wantPass: true, wantTag: "mod-v1",
+		},
+		{
+			name:  "the last component to merge decides: its release run in progress holds though an earlier component's succeeded",
+			paths: []string{zaphonPath, modPath}, config: rpConfig,
+			pulls:    []github.PullRequestRef{rpRef(10, "asherah/zaphon", model.PrMerged, 2), rpRef(11, "mods/ae2otel", model.PrMerged, 3)},
+			runs:     map[string][]github.WorkflowRun{"rp-merge-11": {{DatabaseID: 99, WorkflowName: "release-please", Status: "in_progress"}}},
+			wantHold: true, wantPR: 11, wantStage: model.CloseoutAwaitingRelease,
+		},
+		{
+			name:  "the last component to merge decides: its release run failing fails though an earlier component's succeeded",
+			paths: []string{zaphonPath, modPath}, config: rpConfig,
+			pulls: []github.PullRequestRef{rpRef(10, "asherah/zaphon", model.PrMerged, 2), rpRef(11, "mods/ae2otel", model.PrMerged, 3)},
+			runs: map[string][]github.WorkflowRun{
+				"rp-merge-11": {{DatabaseID: 99, WorkflowName: "release-please", Status: "completed", Conclusion: "failure"}},
+			},
+			wantHold: true, wantPR: 11, wantStage: model.CloseoutReleaseFailed,
+		},
+		{
+			name:  "package-name maps a component without an explicit component to its directory",
+			paths: []string{"libs/util/src/index.ts"}, config: pkgConfig,
+			pulls:    []github.PullRequestRef{rpRef(40, "util-pkg", model.PrOpen, 0), rpRef(41, "core", model.PrOpen, 0)},
+			wantHold: true, wantPR: 40,
+		},
+		{
+			name:  "a scoped package-name maps by its unscoped suffix",
+			paths: []string{"libs/core/src/index.ts"}, config: pkgConfig,
+			pulls:    []github.PullRequestRef{rpRef(40, "util-pkg", model.PrOpen, 0), rpRef(41, "core", model.PrOpen, 0)},
+			wantHold: true, wantPR: 41,
+		},
+		{
+			name:  "a unique directory base name maps a package with no component or package-name",
+			paths: []string{"tools/cli/main.go"}, config: pkgConfig,
+			pulls:    []github.PullRequestRef{rpRef(40, "util-pkg", model.PrOpen, 0), rpRef(42, "cli", model.PrOpen, 0)},
+			wantHold: true, wantPR: 42,
 		},
 		{
 			name:  "a merged component PR covers the epic though a later one is open for it",
@@ -286,12 +367,15 @@ func TestGateMatchesReleasePleasePRsByChangedComponent(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sink, hold := runReleasePleaseGate(t, tt.paths, tt.config, tt.pulls)
+			sink, hold := runReleasePleaseGate(t, tt.paths, tt.config, tt.pulls, tt.tags, tt.runs)
 			if hold != tt.wantHold {
 				t.Fatalf("hold = %v, want %v (errors=%v holds=%v)", hold, tt.wantHold, sink.errors, sink.holds)
 			}
 			if tt.wantPass != (len(sink.passed) == 1) {
 				t.Fatalf("passed = %+v, want passed=%v (holds=%v)", sink.passed, tt.wantPass, sink.holds)
+			}
+			if tt.wantPass && sink.passed[0].ReleaseTag != tt.wantTag {
+				t.Fatalf("release tag = %q, want %q", sink.passed[0].ReleaseTag, tt.wantTag)
 			}
 			if tt.wantPR == 0 {
 				return
@@ -300,9 +384,10 @@ func TestGateMatchesReleasePleasePRsByChangedComponent(t *testing.T) {
 				t.Fatalf("upserts = %+v, want one", sink.upserts)
 			}
 			got := sink.upserts[0]
-			if got.Stage != model.CloseoutAwaitingReleasePR || got.ReleasePRNumber != tt.wantPR {
+			wantStage := cmp.Or(tt.wantStage, model.CloseoutAwaitingReleasePR)
+			if got.Stage != wantStage || got.ReleasePRNumber != tt.wantPR {
 				t.Fatalf("closeout = stage %s release PR #%d, want %s #%d",
-					got.Stage, got.ReleasePRNumber, model.CloseoutAwaitingReleasePR, tt.wantPR)
+					got.Stage, got.ReleasePRNumber, wantStage, tt.wantPR)
 			}
 		})
 	}
