@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -187,6 +188,9 @@ func number(value any) (float64, bool) {
 	case int64:
 		return float64(v), true
 	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
 		return v, true
 	}
 	return 0, false
@@ -309,8 +313,8 @@ func checkDevOps(d DevOps) error {
 	if len(d.Suites) > maxDevOpsNamed {
 		return fmt.Errorf("devops.suites: at most %d entries", maxDevOpsNamed)
 	}
-	for name, w := range d.Workflows {
-		v := w.Value
+	for _, name := range slices.Sorted(maps.Keys(d.Workflows)) {
+		v := d.Workflows[name].Value
 		if v.WallP50Seconds != nil && v.WallP90Seconds != nil && *v.WallP90Seconds < *v.WallP50Seconds {
 			return fmt.Errorf("devops.workflows.%s.wall_p90_seconds must be >= wall_p50_seconds", name)
 		}
@@ -346,8 +350,8 @@ func ParseDevOpsFromTOML(data []byte) (DevOps, error) {
 	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return DevOps{}, fmt.Errorf("lifecycle.toml: invalid TOML: %w", err)
 	}
-	if t := table(raw).child("devops"); t != nil {
-		if err := devopsRule(t, "devops"); err != nil {
+	if v, ok := raw["devops"]; ok {
+		if err := devopsRule(v, "devops"); err != nil {
 			return DevOps{}, err
 		}
 	}
