@@ -48,11 +48,20 @@ type FakeClient struct {
 	// matched.
 	Downloaded []string
 
+	// DependabotAlerts scripts ListDependabotAlerts.
+	DependabotAlerts []DependabotAlert
+	// SecretScanningAlerts scripts ListSecretScanningAlerts.
+	SecretScanningAlerts []SecretScanningAlert
+	// SecurityAlertsErr, when non-nil, fails ListDependabotAlerts and
+	// ListSecretScanningAlerts.
+	SecurityAlertsErr error
+
 	// Err, when non-nil, fails every method.
 	Err error
 }
 
 var _ Client = (*FakeClient)(nil)
+var _ SecurityAlertClient = (*FakeClient)(nil)
 
 // NewFakeClient builds an empty FakeClient.
 func NewFakeClient() *FakeClient {
@@ -210,4 +219,35 @@ func (f *FakeClient) DownloadReleaseAsset(_ context.Context, _ string, tag, patt
 		return fmt.Errorf("fake: no asset of %q matches %q", tag, pattern)
 	}
 	return nil
+}
+
+// ListDependabotAlerts returns the scripted DependabotAlerts.
+func (f *FakeClient) ListDependabotAlerts(_ context.Context, _ string) ([]DependabotAlert, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	if f.SecurityAlertsErr != nil {
+		return nil, f.SecurityAlertsErr
+	}
+	return slices.Clone(f.DependabotAlerts), nil
+}
+
+// ListSecretScanningAlerts returns the scripted SecretScanningAlerts.
+func (f *FakeClient) ListSecretScanningAlerts(_ context.Context, _ string) ([]SecretScanningAlert, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	if f.SecurityAlertsErr != nil {
+		return nil, f.SecurityAlertsErr
+	}
+	out := make([]SecretScanningAlert, len(f.SecretScanningAlerts))
+	for i, a := range f.SecretScanningAlerts {
+		a.Locations = slices.Clone(a.Locations)
+		out[i] = a
+	}
+	return out, nil
 }
