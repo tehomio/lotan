@@ -123,7 +123,7 @@ RULES = json.loads(r'''
     "human|operator|needs you|escalated (it )?to you|someone (on.?site|with physical)"
    ],
    [
-    "stop|halt|not retry|no retry|no blind retr|won.t retry|will not retry|didn.t retry|did not retry|never retr|held back|on hold"
+    "stop|halt|not retry|no retry|no blind retr|won.t retry|will not retry|didn.t retry|did not retry|never retr|held back|on hold|(didn.t|did not|not|never|without) (re-?run|rolled? back|rolling back|redeploy)|no (rollback|re-?run)"
    ]
   ]
  },
