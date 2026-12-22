@@ -15,6 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/drains"
+	"github.com/tehomio/lotan/internal/drainstatus"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -216,9 +217,11 @@ var _ HubUnblockStore = hubstore.Store(nil)
 // ServerUnblockSource implements supervisorflows.UnblockSource on lotan-server:
 // it reads live clients from Registry, queries Request_PaneDigest over Caller
 // (ignoring ErrRelayUnsupported once-logged), computes per-repo blocked drained
-// beads once per hub_repo_id from hub_drains + doltbeads under
-// ClientID = "hub:<hub_repo_id>", and delegates ResetBranch to
-// RelayUnblockSource.
+// beads and wedged epic drains once per hub_repo_id from hub_drains + doltbeads
+// under ClientID = "hub:<hub_repo_id>", and delegates ResetBranch to
+// RelayUnblockSource. Standalone clients report their own wedged drains from
+// their pushed BoardView; dispatched (worker-mode) clients' local drains are
+// ignored so the hub-managed drains wake exactly once.
 type ServerUnblockSource struct {
 	Store             HubUnblockStore
 	Registry          ClientRegistry
@@ -279,16 +282,16 @@ func (s *ServerUnblockSource) Clients(ctx context.Context) ([]supervisorflows.Un
 			s.log().Warn("unblock: listing repos failed", "err", err)
 		} else {
 			for _, repo := range repos {
-				blocked, err := s.repoBlocked(ctx, repo)
+				blocked, wedged, err := s.repoDrains(ctx, repo)
 				if err != nil {
-					s.log().Warn("unblock: reading blocked drains failed", "repo", repo.HubRepoID, "err", err)
-					continue
+					s.log().Warn("unblock: reading hub drains failed", "repo", repo.HubRepoID, "err", err)
 				}
-				if len(blocked) > 0 {
+				if len(blocked) > 0 || len(wedged) > 0 {
 					out = append(out, supervisorflows.UnblockClient{
-						ClientID: hubClientPrefix + repo.HubRepoID,
-						Repo:     repo.HubRepoID,
-						Blocked:  blocked,
+						ClientID:    hubClientPrefix + repo.HubRepoID,
+						Repo:        repo.HubRepoID,
+						Blocked:     blocked,
+						WedgedEpics: wedged,
 					})
 				}
 			}
@@ -324,7 +327,18 @@ func (s *ServerUnblockSource) liveClient(ctx context.Context, ci *hubpb.ClientIn
 		}
 		if !dispatched {
 			for _, d := range board.GetDrains() {
-				if d.GetDone() || len(d.GetOutside()) == 0 {
+				if d.GetDone() {
+					continue
+				}
+				if d.GetWedged() && d.GetId() != "" {
+					c.WedgedEpics = append(c.WedgedEpics, supervisorflows.UnblockWedgedEpic{
+						Epic:       d.GetId(),
+						Reason:     d.GetWedgedReason(),
+						Blocked:    slices.Clone(d.GetBlocked()),
+						NeedsHuman: slices.Clone(d.GetNeedsHuman()),
+					})
+				}
+				if len(d.GetOutside()) == 0 {
 					continue
 				}
 				bead := d.GetId()
@@ -398,18 +412,57 @@ func validSHA256Hex(d string) string {
 	return d
 }
 
-func (s *ServerUnblockSource) repoBlocked(ctx context.Context, repo hubstore.Repo) ([]supervisorflows.UnblockBlocked, error) {
+// repoDrains reads one hub repository's drains: the epic drains that are
+// wedged (measured with drainstatus.Measure, exactly as GET .../drains does)
+// and the drained beads held back by an unfinished blocker outside their
+// drain. A failure of one read still returns the other list, joined with the
+// error.
+func (s *ServerUnblockSource) repoDrains(ctx context.Context, repo hubstore.Repo) ([]supervisorflows.UnblockBlocked, []supervisorflows.UnblockWedgedEpic, error) {
 	drainRows, err := s.Store.ListDrains(ctx, repo.HubRepoID)
 	if err != nil || len(drainRows) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	cli, err := s.Trackers(repo)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	wedged, werr := hubWedgedEpics(drainRows, cli)
+	blocked, berr := s.repoBlocked(repo, drainRows, cli)
+	return blocked, wedged, errors.Join(werr, berr)
+}
+
+// hubWedgedEpics measures drainRows and returns every wedged epic drain.
+func hubWedgedEpics(drainRows []hubstore.Drain, cli beads.Client) ([]supervisorflows.UnblockWedgedEpic, error) {
+	entries := make([]drains.Entry, 0, len(drainRows))
+	for _, d := range drainRows {
+		entries = append(entries, drains.Entry{
+			ID: d.BeadID, Kind: drains.Kind(d.Kind), MaxPriority: d.MaxPriority,
+			Note: d.Note, Allowed: d.Allowed, Closeout: d.Closeout,
+		})
+	}
+	report, err := drainstatus.Measure(entries, "hub", cli)
+	if err != nil {
+		return nil, fmt.Errorf("measuring drains: %w", err)
+	}
+	var out []supervisorflows.UnblockWedgedEpic
+	for _, e := range report.Entries {
+		if !e.Wedged {
+			continue
+		}
+		out = append(out, supervisorflows.UnblockWedgedEpic{
+			Epic:       e.ID,
+			Reason:     e.WedgedReason,
+			Blocked:    slices.Clone(e.Blocked),
+			NeedsHuman: slices.Clone(e.NeedsHuman),
+		})
+	}
+	return out, nil
+}
+
+func (s *ServerUnblockSource) repoBlocked(repo hubstore.Repo, drainRows []hubstore.Drain, cli beads.Client) ([]supervisorflows.UnblockBlocked, error) {
 	unfinished, err := cli.Unfinished()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing unfinished beads: %w", err)
 	}
 	byID := make(map[string]beads.Record, len(unfinished))
 	for _, r := range unfinished {
