@@ -111,20 +111,40 @@ func TestServerUnblockSourceSurfacesParkedDrainedBeads(t *testing.T) {
 			Dependencies: []beads.Dependency{{IssueID: "tevel-rel", DependsOnID: "tevel-open", Type: beads.BlockingDependency}},
 		},
 		{ID: "tevel-open"},
+		// Open but held by a label: parked all the same. Its notes name an
+		// open PR (#99), a fork's PR (not this repo) and more than five refs.
+		{
+			ID: "tevel-held", Labels: []string{"claim-replication-halted"},
+			Notes: "tehomio/tevel#11 fork/tevel#12 PR #99 PR #13 PR #14 PR #15 PR #16",
+		},
 	}
-	g := newParkedRig(t, []string{"tevel-y1ok3r.15", "tevel-rel"}, recs...)
+	g := newParkedRig(t, []string{"tevel-y1ok3r.15", "tevel-rel", "tevel-held"}, recs...)
 
-	want := map[string][]supervisorflows.UnblockParked{"hub:" + repoID: {{
-		Bead: "tevel-y1ok3r.15", Labels: []string{"needs-human", "backend"},
-		ClosedBlockers: []string{"tevel-dep"},
-		PRs:            []supervisorflows.UnblockPRRef{{Number: 3553, State: supervisorflows.PRRefGone}},
-	}}}
+	gone := func(n int) supervisorflows.UnblockPRRef {
+		return supervisorflows.UnblockPRRef{Number: n, State: supervisorflows.PRRefGone}
+	}
+	want := map[string][]supervisorflows.UnblockParked{"hub:" + repoID: {
+		{
+			Bead: "tevel-held", Labels: []string{"claim-replication-halted"},
+			PRs: []supervisorflows.UnblockPRRef{
+				gone(11), {Number: 99, State: supervisorflows.PRRefOpen}, gone(13), gone(14), gone(15),
+			},
+		},
+		{
+			Bead: "tevel-y1ok3r.15", Labels: []string{"needs-human", "backend"},
+			ClosedBlockers: []string{"tevel-dep"},
+			PRs:            []supervisorflows.UnblockPRRef{gone(3553)},
+		},
+	}}
 	if got := parkedOf(g.clients(t)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("parked = %+v, want %+v", got, want)
 	}
 	ws := g.wakes(t)
 	if len(ws) != 1 || ws[0].Kind != supervisorflows.WakeParkResolved || ws[0].Target != "tevel-y1ok3r.15" {
 		t.Fatalf("wakes = %+v, want one park-resolved for tevel-y1ok3r.15", ws)
+	}
+	if want := []any{map[string]any{"number": float64(3553), "state": supervisorflows.PRRefGone}}; !reflect.DeepEqual(ws[0].Facts["prs"], want) {
+		t.Errorf("facts.prs = %#v, want %#v", ws[0].Facts["prs"], want)
 	}
 
 	t.Run("open list at the cap leaves the PR unknown", func(t *testing.T) {
