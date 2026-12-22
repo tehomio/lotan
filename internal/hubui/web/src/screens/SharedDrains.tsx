@@ -3,8 +3,8 @@
 // /api/v1/repos/{id}/drains load that re-fetches on drains/leases events and
 // on a reconnect. The Overview's shared-repository panels and a worker-mode
 // repository's Closed & drains tab both render them.
-import { Check, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Check, ChevronRight, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useHub } from "../hub";
@@ -273,6 +273,89 @@ function ManualAllow({ hubRepoId, onAllowed }: { hubRepoId: string; onAllowed: (
       </div>
       <ErrorText error={error} />
     </form>
+  );
+}
+
+/**
+ * Renders a hub repository's shared drains: active drains by default, with any
+ * done/closed drains collapsed behind an accessible "Completed (n)" toggle.
+ */
+export function SharedDrainList({
+  hubRepoId,
+  drains,
+  onChanged,
+  variant = "card",
+}: {
+  hubRepoId: string;
+  drains: readonly HubDrainEntry[];
+  onChanged: () => void;
+  /** "card" for Overview's bordered list; "panel" for ClosedDrains' full-bleed Panel body. */
+  variant?: "card" | "panel";
+}) {
+  const [showCompleted, setShowCompleted] = useState(false);
+  const completedId = useId();
+  const active = drains.filter(isHubDrainActive);
+  const completed = drains.filter((d) => !isHubDrainActive(d));
+  const inset = variant === "panel" ? "px-4" : "px-3";
+  const listClass =
+    variant === "panel"
+      ? "m-0 list-none divide-y divide-line p-0"
+      : "m-0 list-none divide-y divide-line rounded-lg border border-line bg-inset p-0";
+
+  if (drains.length === 0) {
+    return (
+      <p className={cx("m-0 text-[0.8125rem] text-muted", variant === "panel" ? "px-4 py-4" : "mb-3")}>
+        No shared drain: nothing is dispatched for this repository.
+      </p>
+    );
+  }
+
+  return (
+    <div className={variant === "card" ? "mb-3 flex flex-col gap-2" : ""}>
+      {active.length === 0 ? (
+        <p className={cx("m-0 text-[0.8125rem] text-muted", variant === "panel" && "px-4 py-3")}>
+          No active shared drain: nothing is dispatched for this repository.
+        </p>
+      ) : (
+        <ol aria-label={`Shared drains of ${hubRepoId}`} className={listClass}>
+          {active.map((d) => (
+            <SharedDrainRow key={d.beadId} drain={d} onChanged={onChanged} inset={inset} />
+          ))}
+        </ol>
+      )}
+      {completed.length > 0 && (
+        <div className={variant === "panel" ? "border-t border-line" : ""}>
+          <div className={variant === "panel" ? "px-4 py-2" : ""}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-expanded={showCompleted}
+              aria-controls={completedId}
+              onClick={() => setShowCompleted((v) => !v)}
+              className="-ml-2"
+            >
+              <ChevronRight
+                aria-hidden="true"
+                className={cx("size-3.5 transition-transform motion-reduce:transition-none", showCompleted && "rotate-90")}
+              />
+              Completed ({completed.length})
+            </Button>
+          </div>
+          {showCompleted && (
+            <ol
+              id={completedId}
+              aria-label={`Completed shared drains of ${hubRepoId}`}
+              className={cx(listClass, variant === "panel" ? "border-t border-line" : "mt-1.5")}
+            >
+              {completed.map((d) => (
+                <SharedDrainRow key={d.beadId} drain={d} onChanged={onChanged} inset={inset} />
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 

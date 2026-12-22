@@ -282,6 +282,9 @@ describe("Closed & drains", () => {
 
       expect(await screen.findByRole("progressbar", { name: "app-9 progress" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Allow app-12" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Remove drain app-8" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Completed (1)" }).getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(screen.getByRole("button", { name: "Completed (1)" }));
       expect(screen.getByRole("button", { name: "Remove drain app-8" })).toBeTruthy();
       expect(screen.queryByText("lotan-bx7m")).toBeNull();
       // app-8 is done with no closeout: only app-9 is active.
@@ -605,5 +608,40 @@ describe("Overview shared repositories", () => {
     expect(callsTo(fetchMock, "POST", "/api/v1/repos/org%2Fapp/drains/app-12/allow")).toHaveLength(1);
     expect(callsTo(fetchMock, "GET", "/api/v1/repos/org%2Fapp/drains").length).toBeGreaterThan(1);
     expect(screen.getByText("Allowed:")).toBeTruthy();
+  });
+
+  it("shows active shared drains by default and collapses done drains behind a Completed toggle", async () => {
+    const active = entry({
+      beadId: "app-active",
+      progress: drain({ id: "app-active", title: "Still running", total: 2, closed: 1, workable: 1, done: false }),
+    });
+    const closingOut = entry({
+      beadId: "app-closeout",
+      kind: "epic",
+      closeout: { stage: "pr-open", prUrl: "", prNumber: 0, releasePrUrl: "", releasePrNumber: 0, tag: "", detail: "" },
+      progress: drain({ id: "app-closeout", title: "Awaiting PR merge", total: 2, closed: 2, workable: 0, done: true }),
+    });
+    const completed = entry({
+      beadId: "app-done",
+      kind: "bead",
+      progress: drain({ id: "app-done", title: "Already closed", total: 1, closed: 1, workable: 0, done: true }),
+    });
+    sharedHub([active, closingOut, completed]);
+    renderShared();
+
+    expect(await screen.findByText("app-active")).toBeTruthy();
+    expect(screen.getByText("app-closeout")).toBeTruthy();
+    expect(screen.queryByText("app-done")).toBeNull();
+
+    const toggle = screen.getByRole("button", { name: "Completed (1)" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("app-done")).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("app-done")).toBeNull();
   });
 });

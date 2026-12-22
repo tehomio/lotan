@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -815,6 +816,45 @@ func TestComposeCarriesTheSupervisorSkillFingerprint(t *testing.T) {
 	got := compose().GetSupervisorSkillFingerprint()
 	if got == "" || got != want {
 		t.Fatalf("fingerprint = %q, want the non-empty resolved %q", got, want)
+	}
+}
+
+// TestComposeOmitsLocalDrainsInWorkerMode: a hub-worker client uses shared
+// hub_drains on lotan-server, so stale pre-hub local journal drains are never
+// serialized into board.drains (even when the tracker read fails), while
+// standalone mode keeps reporting them.
+func TestComposeOmitsLocalDrainsInWorkerMode(t *testing.T) {
+	f := newFixture(t)
+	f.record(config.SchedulerRunID, events.FocusSet, map[string]any{"epic": "stale-bead", "drain_kind": "bead", "set_by": "human"}, "human")
+
+	standalone := &StateSource{Store: f.st, Beads: f.beads, Config: f.cfg, Clock: func() time.Time { return fixedNow }}
+	st, err := standalone.Compose(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.GetBoard().GetDrains()) != 1 || st.GetBoard().GetDrains()[0].GetId() != "stale-bead" {
+		t.Fatalf("standalone drains = %v, want [stale-bead]", st.GetBoard().GetDrains())
+	}
+
+	workerCfg := f.cfg
+	workerCfg.Server.Mode = config.ServerModeWorker
+	worker := &StateSource{Store: f.st, Beads: f.beads, Config: workerCfg, Clock: func() time.Time { return fixedNow }}
+	wst, err := worker.Compose(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := wst.GetBoard().GetDrains(); len(got) != 0 {
+		t.Fatalf("worker-mode drains = %v, want empty", got)
+	}
+
+	// Even on a tracker failure, worker mode must not fall back to local journal drains.
+	f.beads.UnfinishedErr = errors.New("dolt unreachable")
+	wstErr, err := worker.Compose(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := wstErr.GetBoard().GetDrains(); len(got) != 0 {
+		t.Fatalf("worker-mode drains on tracker error = %v, want empty", got)
 	}
 }
 
