@@ -1,7 +1,8 @@
 // Deterministic hub mocks and verification helpers for the Playwright suite.
 //
 // - Data builders (hubInfo, client, supervisor, run, question, repoState,
-//   manyClients) produce protojson-shaped fixtures; override any field.
+//   manyClients, releasePR) produce protojson-shaped fixtures; override any
+//   field.
 // - `test` extends Playwright's with a `hub` fixture (HubMock): every
 //   /api/v1/* REST call is answered from its current data (routes added with
 //   hub.on() take precedence), EventSource is replaced by an in-page fake that
@@ -21,6 +22,7 @@ import type {
   ClientInfo,
   HubInfo,
   QuestionView,
+  ReleasePRView,
   RepoState,
   RunView,
   SupervisorInfo,
@@ -126,6 +128,35 @@ export function question(over: Partial<QuestionView> = {}): QuestionView {
   };
 }
 
+/** A Release Please pull request the hub tracks: a patch release awaiting CI. */
+export function releasePR(over: Partial<ReleasePRView> = {}): ReleasePRView {
+  return {
+    hubRepoId: "tehomio/atlas",
+    prNumber: 70,
+    headRef: "release-please--branches--main",
+    baseRef: "main",
+    component: "",
+    version: "2.3.1",
+    bumpKind: "patch",
+    title: "chore(main): release 2.3.1",
+    url: "https://github.com/tehomio/atlas/pull/70",
+    headSha: "7070707070707070707070707070707070707070",
+    baseSha: "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    state: "awaiting_ci",
+    ciState: "pending",
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    approvalId: "",
+    mergeSha: "",
+    releaseRunUrl: "",
+    releaseTag: "",
+    lastError: "",
+    firstSeenAt: before(1_800),
+    updatedAt: before(120),
+    ...over,
+  };
+}
+
 export interface FleetParts {
   inProgress?: RunView[];
   attention?: RunView[];
@@ -195,6 +226,8 @@ export class HubMock {
   clients: ClientInfo[] = [];
   supervisors: SupervisorInfo[] = [];
   states: Record<string, RepoState> = {};
+  /** Tracked Release Please pull requests, served by GET /api/v1/release-prs (?repo=, ?state=). */
+  releasePRs: ReleasePRView[] = [];
   /** When true, every call but POST /api/v1/auth/session needs a session. */
   authRequired = false;
   signedIn = true;
@@ -310,6 +343,13 @@ export class HubMock {
         return json(200, { approvals: [] });
       case "/api/v1/audit":
         return json(200, { entries: [] });
+      case "/api/v1/release-prs": {
+        const repo = req.search.get("repo");
+        const states = req.search.get("state")?.split(",");
+        return json(200, {
+          releasePrs: this.releasePRs.filter((p) => (!repo || p.hubRepoId === repo) && (!states || states.includes(p.state))),
+        });
+      }
     }
     return null;
   }
