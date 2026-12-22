@@ -68,7 +68,7 @@ func trustDropCommitted(e *Env, path string) {
 
 func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=disk-space-management
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-01",
 		Boundary: "trust",
@@ -200,7 +200,7 @@ func trustTree(t testing.TB, root string) []string {
 
 func TestITTrust02StealthZeroCommit(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=sandbox-network-isolation
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-02",
 		Boundary: "trust",
@@ -753,7 +753,7 @@ func (w *trustSandboxWorld) requireRefused(res Result, evs []condEvent, want str
 
 func TestITTrust04SandboxFailClosedAndTokenMasking(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=sandbox-network-isolation
+	// itaudit:drift-reviewed=pr-506
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-04",
 		Boundary: "trust",

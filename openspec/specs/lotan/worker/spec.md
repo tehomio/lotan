@@ -762,34 +762,58 @@ The scheduler SHALL write the spawned persona's resolved tier name on run.spawne
 - **THEN** its run.spawned record has no `tier` key
 
 ### Requirement: Worker environment scrubbing
-`worker.Run` SHALL scrub inherited env per `[worker.env_policy]` (`mode = "scrub"` baseline + `allow` minus `deny`; `mode = "inherit"` minus `deny`). Local `[worker.env]` keys SHALL NOT match `env_policy.deny` (refused at `config.Load`), and provider `harnessEnv` SHALL apply after `[worker.env]` so provider bindings cannot be silently clobbered. Host execution of a local `[release] mode = "command"` probe SHALL likewise scrub inherited env per `[worker.env_policy]` before adding `LOTAN_*` probe vars.
+
+`worker.Run` SHALL scrub inherited env per `[worker.env_policy]` (`mode = "scrub"` baseline + `allow` minus `deny`; `mode = "inherit"` minus `deny`), including `CARGO_TARGET_DIR` in the scrub baseline without forcing it when unset. Safe configured `CARGO_TARGET_DIR` paths SHALL be bound read-write in OS sandboxes. Local `[worker.env]` keys SHALL NOT match `env_policy.deny`, provider `harnessEnv` SHALL win over `[worker.env]`, and local `[release] mode = "command"` probes SHALL scrub env identically.
 
 #### Scenario: Sensitive ambient credentials are stripped by default
+
 - **WHEN** the parent environment contains `AWS_SECRET_ACCESS_KEY`, `VAULT_TOKEN`, `SSH_AUTH_SOCK`, and `HTTPS_PROXY` and `[worker.env_policy]` uses default `mode = "scrub"`
 - **THEN** the spawned worker receives `HTTPS_PROXY` and does NOT receive `AWS_SECRET_ACCESS_KEY`, `VAULT_TOKEN`, or `SSH_AUTH_SOCK`
 
 #### Scenario: Explicit deny overrides allow
+
 - **WHEN** `allow = ["AWS_*"]` and `deny = ["AWS_SECRET_ACCESS_KEY"]`
 - **THEN** `AWS_REGION` reaches the worker while `AWS_SECRET_ACCESS_KEY` is stripped
 
 #### Scenario: Provider `harnessEnv` wins over colliding local `[worker.env]`
+
 - **WHEN** local `[worker.env]` sets `AWS_REGION = "us-west-2"` and the active provider binding in `~/.lotan/tiers.toml` sets `region = "eu-west-1"`
 - **THEN** `workerExtraEnv` exports `AWS_REGION=eu-west-1` to the worker
 
 #### Scenario: Local command-mode release probe runs with scrubbed environment
+
 - **WHEN** `~/.lotan/repos/<key>/lifecycle.toml` (`0600`) configures `[release] mode = "command"` and `command = "probe"`, the host environment holds `AWS_SECRET_ACCESS_KEY=secret`, and `[worker.env_policy]` uses default `mode = "scrub"`
 - **THEN** `epiccloseout` runs `sh -c probe` with the five `LOTAN_*` variables and baseline scrubbed env, without `AWS_SECRET_ACCESS_KEY`
 
+#### Scenario: `CARGO_TARGET_DIR` passes through scrub baseline and binds RW in sandbox when safe
+
+- **WHEN** the parent environment or local `[worker.env]` sets `CARGO_TARGET_DIR=/var/tmp/cargo-shared` under default `mode = "scrub"` and `[worker.sandbox]` is enabled
+- **THEN** the spawned worker receives `CARGO_TARGET_DIR=/var/tmp/cargo-shared` and the OS sandbox (`bwrap` or `sandbox-exec`) grants read-write access to `/var/tmp/cargo-shared`
+
+#### Scenario: Unsafe `CARGO_TARGET_DIR` is never auto-bound into the sandbox
+
+- **WHEN** `CARGO_TARGET_DIR` resolves to `~/.lotan/target`, `~/.shachar/target`, `~/.ssh`, `~`, or `/`
+- **THEN** the OS sandbox does NOT add that path to its writable bind set
+
+#### Scenario: Unset `CARGO_TARGET_DIR` leaves parallel builds lock-free
+
+- **WHEN** `CARGO_TARGET_DIR` is unset in the parent environment and local `[worker.env]`
+- **THEN** `worker.Run` does not inject `CARGO_TARGET_DIR` and each worker builds in its own worktree
+
 ### Requirement: Pluggable OS sandbox wrapper
-`worker.Run` SHALL support local-only `[worker.sandbox]` (`none`, `auto`, `sandbox-exec`, `bwrap`, or custom `command`) and fail closed if the requested sandbox binary, OS backend, or network posture cannot be provided. On Linux, `bwrap` SHALL unconditionally pass `--unshare-pid`, `--unshare-ipc`, `--unshare-uts`, and `--new-session`.
+`worker.Run` SHALL support local-only `[worker.sandbox]` (`none`, `auto`, `sandbox-exec`, `bwrap`, or custom `command`) with `network` postures `full`, `isolated`, `none`, and `proxy-only`, failing closed if the requested binary, OS backend, or network posture cannot be provided. On Linux, `bwrap` SHALL unconditionally pass `--unshare-pid`, `--unshare-ipc`, `--unshare-uts`, and `--new-session`.
 
 #### Scenario: Missing sandbox binary fails closed
-- **WHEN** `[worker.sandbox] backend = "bwrap"` or `"auto"` is configured on a host lacking the required sandbox binary
-- **THEN** the worker refuses to spawn with a configuration error rather than executing unsandboxed
+- **WHEN** `[worker.sandbox] backend = "bwrap"` or `"auto"` is configured on a host lacking `bwrap` (or lacking `pasta` when `network = "isolated"`)
+- **THEN** the worker refuses to spawn with a configuration error rather than executing unsandboxed or with shared host networking
 
 #### Scenario: Linux `bwrap` isolates PID, IPC, UTS namespaces and detaches controlling session
 - **WHEN** `bwrap` wraps a worker invocation on Linux
 - **THEN** the generated command includes `--die-with-parent`, `--unshare-pid`, `--unshare-ipc`, `--unshare-uts`, and `--new-session`
+
+#### Scenario: macOS `sandbox-exec` fails closed on `network = "isolated"`
+- **WHEN** `[worker.sandbox] backend = "sandbox-exec"` (or `"auto"` on macOS) is configured with `network = "isolated"`
+- **THEN** sandbox selection/wrapping fails closed with a configuration error instead of degrading to shared host networking
 
 ### Requirement: Multi-harness worker execution
 The scheduler SHALL support pluggable `HarnessAdapter` implementations for `pi`, `claude`, `codex`, and `generic` (`[worker] harness`), replacing the Pi-only command restriction for both Build and Research panes. Each adapter SHALL validate its command, inject enterprise `[providers.*]` environment variables, and mount stealth rendered adapter directories.
@@ -1029,3 +1053,44 @@ Build `merged-pr` (`.beads/formulas/lotan-build*.formula.toml`) and epic closeou
 #### Scenario: Conflicting or `BEHIND` PR syncs with `merge` and escalates merge conflicts
 - **WHEN** GitHub reports `CONFLICTING`, `DIRTY`, or `BEHIND` on an epic closeout PR
 - **THEN** epic closeout runs `git merge --no-edit <base>` (aborting via `git merge --abort` and emitting `merge-conflict` on conflict) and pushes with a normal fast-forward push on clean merge
+
+### Requirement: Recursive stripping of gitignored worktree build artifacts
+
+When `[worktree] strip_artifacts_enabled` is true, Lotan SHALL recursively strip nested directories matching `[worktree] artifact_dirs` from non-active linked worktrees (parked, dead-worker, or grace-period). Stripping SHALL never touch the primary checkout, active unparked runs, in-use process cwds, or symlinks, and SHALL delete a matched directory only after verifying both `git check-ignore -q -- ./<rel>` (exit `0`) and empty `git ls-files -z -- ./<rel>`.
+
+#### Scenario: Nested gitignored Rust and Node build directories are stripped from an idle worktree
+
+- **WHEN** a parked or grace-period linked worktree contains gitignored `rust/target/` and `internal/hubui/web/node_modules/` with no tracked files inside them
+- **THEN** artifact stripping removes both nested directories and leaves all tracked and untracked source files intact
+
+#### Scenario: Tracked or non-ignored files inside a matching directory name are preserved
+
+- **WHEN** an idle worktree contains a directory named `build/` that is not gitignored, or a gitignored `dist/` directory containing a force-added tracked file `dist/keep.txt`
+- **THEN** artifact stripping skips the directory and leaves every tracked and non-ignored file untouched
+
+#### Scenario: Symlinked artifact directory is never followed or deleted outside the worktree
+
+- **WHEN** an idle worktree contains a symlink named `target` pointing to a directory outside the worktree
+- **THEN** artifact stripping skips the symlink and leaves the external target directory untouched
+
+### Requirement: Per-runner Linux network namespace isolation via `pasta`
+Under `network = "isolated"`, Linux `bwrap` SHALL wrap `bwrap` (omitting `--unshare-net`) in `pasta --quiet --config-net -t none -u none -T <none|ports> -U none --no-map-gw`. It SHALL auto-forward loopback `[tracker] server_port`, merge local-only `allow_host_ports`, and ALWAYS refuse the local `lotan-server` port. Loopback `/etc/resolv.conf` nameservers SHALL be forwarded via `pasta --dns-forward` and a read-only temp `/etc/resolv.conf` bind.
+
+#### Scenario: Parallel isolated runners bind the same loopback port without colliding
+- **WHEN** two Linux workers run concurrently under `backend = "bwrap"` and `network = "isolated"` and each binds `127.0.0.1:4173`
+- **THEN** both binds succeed simultaneously, host loopback listeners (including `< 32768` and gateway-mapped addresses) are unreachable by default, and outbound TCP/UDP/DNS traffic works
+
+#### Scenario: Loopback tracker and explicit `allow_host_ports` bridge selectively while refusing `lotan-server`
+- **WHEN** `network = "isolated"` runs with a loopback `[tracker] server_port = 3307` and `allow_host_ports = [4318]`
+- **THEN** `pasta` forwards only TCP ports `3307,4318` (`-T 3307,4318 -U none`), while adding the configured local `lotan-server` port (e.g. `7420`) to `allow_host_ports` fails closed before spawn
+
+#### Scenario: Loopback `/etc/resolv.conf` (`systemd-resolved`) is bridged transparently
+- **WHEN** host `/etc/resolv.conf` lists `nameserver 127.0.0.53` and a worker starts under `network = "isolated"`
+- **THEN** `pasta` receives `--dns-forward 169.254.0.53`, `bwrap` read-only binds a generated `resolv.conf` naming `169.254.0.53` (preserving `search`/`options`), and `Cleanup` removes the temp file after exit
+
+### Requirement: Process-group termination for wrapped network-isolated sandboxes
+When a sandbox wrapper sets `WrapResult.ProcessGroup = true` (Linux `pasta` wrapping `bwrap`), `worker.Run` SHALL launch the child in its own process group (`Setpgid: true`), deliver `SIGINT`/`SIGTERM`/`SIGHUP` to `-pgid` (including in the post-Start catch-up window), and journal `-int(signal)` on `worker.finished` when a signalled wrapper exits `0` or `128+signal`.
+
+#### Scenario: Reaping a `pasta`-wrapped worker leaves zero orphaned processes and records signal exit
+- **WHEN** `lotan worker` running under `network = "isolated"` receives `SIGTERM` while the agent is active
+- **THEN** both `pasta` and `bwrap` (plus the inner agent PID namespace) terminate cleanly with zero orphaned processes and `worker.finished` records `exit_code: -15`
