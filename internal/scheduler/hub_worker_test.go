@@ -500,8 +500,7 @@ func TestArchivingALeasedRunLeavesNoVaultTokenInTheArchive(t *testing.T) {
 // TestHubWorkerRefusesExcessLeasesBeforeStartingAny: with max_spawns_per_tick
 // 1, the second lease's refusal is queued before the first lease's (slow)
 // start answers it accepted, so the hub re-dispatches it at once rather than
-// after its ack timeout; once a tick published the worker's capacity, a lease
-// beyond what the next tick can start is refused on receipt, with no tick.
+// after its ack timeout.
 func TestHubWorkerRefusesExcessLeasesBeforeStartingAny(t *testing.T) {
 	w, hw, _ := newWorkerWorld(t, worldConfig(func(c *config.Config) { c.Guardrails.MaxSpawnsPerTick = 1 }))
 	hw.Lease(lease("lease-1", "tevel-h1"))
@@ -515,19 +514,42 @@ func TestHubWorkerRefusesExcessLeasesBeforeStartingAny(t *testing.T) {
 		got[1].GetLeaseId() != "lease-1" || !got[1].GetAccepted() {
 		t.Fatalf("acks = %v, want lease-2 refused before lease-1 is accepted", got)
 	}
+}
 
-	// One free slot and one spawn per tick: the first lease waits for the
-	// next tick, the second is refused on receipt.
-	hw.Lease(lease("lease-3", "tevel-h3"))
-	hw.Lease(lease("lease-4", "tevel-h4"))
-	got = acks(hw.TakeOutbox())
-	if len(got) != 1 || got[0].GetLeaseId() != "lease-4" || got[0].GetAccepted() || !strings.Contains(got[0].GetReason(), "at capacity") {
-		t.Fatalf("acks on receipt = %v, want lease-4 refused at capacity", got)
-	}
+// TestHubWorkerAdvertisesOnlyTheLeasesItsNextTickAdmits: the free slots the
+// worker advertises are what its next tick would start (free panes capped by
+// max_spawns_per_tick) less the leases already waiting or being started, so
+// the hub is never told of a slot whose lease the worker would refuse.
+func TestHubWorkerAdvertisesOnlyTheLeasesItsNextTickAdmits(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t, worldConfig(func(c *config.Config) {
+		c.Zellij.MaxPanes = 4
+		c.Guardrails.MaxSpawnsPerTick = 1
+	}))
 	w.tick()
-	got = acks(hw.TakeOutbox())
-	if len(got) != 1 || got[0].GetLeaseId() != "lease-3" || !got[0].GetAccepted() {
-		t.Fatalf("acks = %v, want lease-3 accepted on the next tick", got)
+	if got := hw.Capacity().GetFreeSlots(); got != 1 {
+		t.Fatalf("advertised free slots = %d, want 1 (4 free panes, one spawn per tick)", got)
+	}
+
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	if got := hw.Capacity().GetFreeSlots(); got != 0 {
+		t.Fatalf("advertised free slots with a lease waiting = %d, want 0", got)
+	}
+	if got := hw.TakeOutbox(); len(got) != 0 {
+		t.Fatalf("outbox on receipt = %v, want nothing before the tick", got)
+	}
+
+	// While the tick starts the lease, the worker still advertises no slot.
+	midTick := int32(-1)
+	w.S.Runner = &abortingRunner{abort: func() { midTick = hw.Capacity().GetFreeSlots() }}
+	w.tick()
+	if midTick != 0 {
+		t.Errorf("advertised free slots mid-start = %d, want 0", midTick)
+	}
+	if got := acks(hw.TakeOutbox()); len(got) != 1 || !got[0].GetAccepted() {
+		t.Fatalf("acks = %v, want lease-1 accepted", got)
+	}
+	if got := hw.Capacity().GetFreeSlots(); got != 1 {
+		t.Errorf("advertised free slots after the tick = %d, want 1 (3 free panes, one spawn per tick)", got)
 	}
 }
 
@@ -548,12 +570,14 @@ func (r *abortingRunner) Run(argv []string, opts process.Options) (process.Comma
 
 // TestHubWorkerSpawnsNoPaneForALeaseAbortedDuringItsStart: an AbortLease
 // (the hub's ack timeout) that arrives while the lease's worktree is created
-// leaves it with no pane, no ack and no tracker write.
+// leaves it with no pane, no ack and no tracker write; the worktree that
+// start created is removed and the run archived, so nothing pins its path.
 func TestHubWorkerSpawnsNoPaneForALeaseAbortedDuringItsStart(t *testing.T) {
 	w, hw, counting := newWorkerWorld(t)
-	w.S.Runner = &abortingRunner{abort: func() {
+	runner := &abortingRunner{abort: func() {
 		hw.Abort(&hubpb.AbortLease{LeaseId: "lease-1", FencingToken: 3, Reason: "ack timeout"})
 	}}
+	w.S.Runner = runner
 	hw.Lease(lease("lease-1", "tevel-h1"))
 
 	report := w.tick()
@@ -561,14 +585,23 @@ func TestHubWorkerSpawnsNoPaneForALeaseAbortedDuringItsStart(t *testing.T) {
 	if titles := w.paneTitles(worldSlavesTab); strings.Contains(titles, "tevel-h1") {
 		t.Fatalf("worker panes = %q, want none for the aborted lease", titles)
 	}
-	if !slices.ContainsFunc(report.Actions, func(a Action) bool { return a.Kind == LeaseAbortedKind && a.RunID == "tevel-h1" }) {
-		t.Errorf("actions = %v, want a lease-aborted action for tevel-h1", report.Actions)
+	has := func(kind string) bool {
+		return slices.ContainsFunc(report.Actions, func(a Action) bool { return a.Kind == kind && a.RunID == "tevel-h1" })
+	}
+	if !has(LeaseAbortedKind) || !has("archived") {
+		t.Errorf("actions = %v, want tevel-h1 lease-aborted and archived", report.Actions)
 	}
 	if got := acks(hw.TakeOutbox()); len(got) != 0 {
 		t.Errorf("acks = %v, want none for an aborted lease", got)
 	}
-	if findEvent(w.journal("tevel-h1"), events.RunReleased) == nil {
-		t.Error("the aborted lease's run was not journalled released")
+	removed := slices.ContainsFunc(runner.Calls, func(argv []string) bool {
+		return slices.Contains(argv, "worktree") && slices.Contains(argv, "remove")
+	})
+	if !removed || !has(worktreeRemovedKind) {
+		t.Errorf("git calls = %v, want the aborted lease's new worktree removed", runner.Calls)
+	}
+	if _, err := os.Stat(w.S.Config.RunDir("tevel-h1")); !os.IsNotExist(err) {
+		t.Errorf("run directory still in runs/ (%v), want it archived", err)
 	}
 	assertNoLocalTrackerWrites(t, w, counting)
 	w.tick()

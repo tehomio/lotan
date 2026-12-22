@@ -153,6 +153,7 @@ func (d *Dispatcher) Capacity(ctx context.Context, clientID, sessionID string, c
 	}
 	w.capacityKnown = true
 	w.freeSlots = int(c.GetFreeSlots())
+	w.advertisedSlots = w.freeSlots
 	w.hold = c.GetHoldReason()
 	if c.GetCapabilities() != nil {
 		w.Capabilities = c.GetCapabilities()
@@ -169,8 +170,9 @@ func (d *Dispatcher) Capacity(ctx context.Context, clientID, sessionID string, c
 }
 
 // LeaseAck activates an accepted lease (refreshing its expiry to a full
-// TTL) or, on refusal, releases its bead in Dolt without a handoff note and
-// keeps the bead away from that worker for RefusalCooldown. An ack for a
+// TTL) or, on refusal, releases its bead in Dolt without a handoff note,
+// keeps the bead away from that worker for RefusalCooldown and hands the
+// lease's slot back, up to the worker's last advertised free slots. An ack for a
 // lease the worker no longer holds is answered with AbortLease.
 func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a *hubpb.LeaseAck) {
 	defer d.flushVaultRevokes(ctx) // after the unlock below
@@ -214,7 +216,7 @@ func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a
 		return
 	}
 	d.refusals[refusalKey{l.HubRepoID, l.BeadID, clientID}] = now
-	w.freeSlots++
+	w.freeSlots = min(w.freeSlots+1, w.advertisedSlots)
 	d.Wake()
 }
 
