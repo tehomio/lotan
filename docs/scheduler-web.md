@@ -196,7 +196,12 @@ Use one credential mode: the three GitHub App fields (`app_id`,
 App mode mints an installation token for the `repositories` allowlist and caches
 it until five minutes before it expires. Credentials are never passed on argv,
 written to `.git/config`, or included in logs, audit rows or errors. Redirects
-are not followed with credentials attached.
+are not followed with credentials attached. REST `GET` reads cache `ETag`
+responses and send `If-None-Match` (`304 Not Modified` does not count against
+GitHub's primary rate limit), and a rate-limit response (`429`, `403` with
+`X-RateLimit-Remaining: 0` or `Retry-After`, or low `X-RateLimit-Remaining`)
+triggers an installation-wide backoff until reset so closeout and supervisor
+flows pause cleanly instead of hammering the API.
 
 Without a configured forge the PR routes and the PR closeout route answer
 `503 unavailable`, even when `--supervisor-config` enables `[vault]` or

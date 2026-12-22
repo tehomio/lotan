@@ -460,3 +460,96 @@ func TestResearchEpicClosesDirectlyOrThroughAnArchivePR(t *testing.T) {
 		t.Fatalf("closed with auto-close off: %v", h.src.Closed)
 	}
 }
+
+type countingCloseoutForge struct {
+	*supervisorforge.FakeClient
+	listCalls map[string]int
+	listErr   error
+}
+
+func (f *countingCloseoutForge) ListOpenPRs(ctx context.Context, repo string, authors, labels []string) ([]supervisorforge.PRSummary, error) {
+	if f.listCalls == nil {
+		f.listCalls = map[string]int{}
+	}
+	f.listCalls[repo]++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.FakeClient.ListOpenPRs(ctx, repo, authors, labels)
+}
+
+func TestCloseoutFlowDeduplicatesListOpenPRsPerRepo(t *testing.T) {
+	e1 := CloseoutEpic{Repo: "/repoA", Epic: "e1", Stage: model.CloseoutPROpen, Branch: "epic/e1", PRNumber: 1, TerminalGate: gateMergedPR}
+	e2 := CloseoutEpic{Repo: "/repoA", Epic: "e2", Stage: model.CloseoutPROpen, Branch: "epic/e2", PRNumber: 2, TerminalGate: gateMergedPR}
+	e3 := CloseoutEpic{Repo: "/repoB", Epic: "e3", Stage: model.CloseoutPROpen, Branch: "epic/e3", PRNumber: 3, TerminalGate: gateMergedPR}
+	h := newCoHarness(e1)
+	h.src.List = []CloseoutEpic{e1, e2, e3}
+	cf := &countingCloseoutForge{FakeClient: h.forge}
+	cf.PRs = []supervisorforge.PRSummary{
+		{Number: 1, HeadRef: "epic/e1", BaseRef: "main", HeadSHA: coHead, Title: "feat: one", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 2, HeadRef: "epic/e2", BaseRef: "main", HeadSHA: coHead, Title: "feat: two", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 3, HeadRef: "epic/e3", BaseRef: "main", HeadSHA: coHead, Title: "feat: three", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+	}
+	cf.Files[1] = []string{"a.go"}
+	cf.Files[2] = []string{"b.go"}
+	cf.Files[3] = []string{"c.go"}
+	h.gh.CI[coHead] = model.CiSuccess
+
+	w, err := h.flow.Tick(context.Background(), Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
+	})
+	if err != nil || len(w) != 0 {
+		t.Fatalf("tick = %+v err=%v", w, err)
+	}
+	if cf.listCalls["/repoA"] != 1 || cf.listCalls["/repoB"] != 1 {
+		t.Fatalf("ListOpenPRs calls = %v, want 1 per repo", cf.listCalls)
+	}
+	if len(cf.Merges) != 3 {
+		t.Fatalf("merges = %+v, want all 3 epics driven", cf.Merges)
+	}
+}
+
+func TestCloseoutFlowStopsCleanlyAndBacksOffOnRateLimit(t *testing.T) {
+	e1 := CloseoutEpic{Repo: "/repoA", Epic: "e1", Stage: model.CloseoutPROpen, Branch: "epic/e1", PRNumber: 1, TerminalGate: gateMergedPR}
+	e2 := CloseoutEpic{Repo: "/repoB", Epic: "e2", Stage: model.CloseoutPROpen, Branch: "epic/e2", PRNumber: 2, TerminalGate: gateMergedPR}
+	h := newCoHarness(e1)
+	h.src.List = []CloseoutEpic{e1, e2}
+	cf := &countingCloseoutForge{
+		FakeClient: h.forge,
+		listErr:    &supervisorforge.RateLimitError{RetryAfter: 5 * time.Minute, Err: errors.New("quota")},
+	}
+
+	// Tick 1: rate limit on repoA stops the tick cleanly without touching repoB.
+	w, err := h.flow.Tick(context.Background(), Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
+	})
+	if err != nil || len(w) != 0 {
+		t.Fatalf("rate-limited tick = %+v err=%v, want nil, nil", w, err)
+	}
+	if cf.listCalls["/repoA"] != 1 || cf.listCalls["/repoB"] != 0 {
+		t.Fatalf("calls after rate limit = %v, want repoA=1 repoB=0", cf.listCalls)
+	}
+
+	// Tick 2 (within backoff window): skipped entirely.
+	h.now = h.now.Add(2 * time.Minute)
+	if _, err := h.flow.Tick(context.Background(), Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
+	}); err != nil {
+		t.Fatalf("backed-off tick err = %v", err)
+	}
+	if cf.listCalls["/repoA"] != 1 {
+		t.Fatalf("calls during backoff = %v, want unchanged", cf.listCalls)
+	}
+
+	// Tick 3 (past backoff window): resumes normally.
+	h.now = h.now.Add(4 * time.Minute)
+	cf.listErr = nil
+	if _, err := h.flow.Tick(context.Background(), Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Forge: cf, Counters: h.counters,
+	}); err != nil {
+		t.Fatalf("resumed tick err = %v", err)
+	}
+	if cf.listCalls["/repoA"] != 2 || cf.listCalls["/repoB"] != 1 {
+		t.Fatalf("calls after resume = %v, want repoA=2 repoB=1", cf.listCalls)
+	}
+}
