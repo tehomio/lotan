@@ -18,6 +18,7 @@ import { Benchmarks } from "./Benchmarks";
 import { ClosedDrains } from "./ClosedDrains";
 import { Dependencies, PRRow } from "./Dependencies";
 import { Questions } from "./Questions";
+import { Velocity } from "./Velocity";
 import type { ClientInfo, ReleaseTrainHoldsRequest, ReleaseTrainView, RepoState } from "../types";
 
 export const REPO_TABS = [
@@ -27,6 +28,7 @@ export const REPO_TABS = [
   ["questions", "Questions & research"],
   ["benchmarks", "Benchmarks"],
   ["dependencies", "Dependencies"],
+  ["velocity", "Velocity"],
 ] as const;
 
 export type RepoTab = (typeof REPO_TABS)[number][0];
@@ -432,6 +434,7 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
           onRefresh={rt.reload}
         />
       )}
+      {tab === "velocity" && <Velocity hubRepoId={hubRepoId} />}
     </>
   );
 }
