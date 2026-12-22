@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.15.0](https://github.com/tehomio/lotan/compare/v0.14.9...v0.15.0) (2026-12-22)
+
+
+### Features
+
+* **envxj:** Server-side Release Please PR lifecycle & autonomous closeout (server-release-please-lifecycle) ([#557](https://github.com/tehomio/lotan/issues/557)) ([1883dd5](https://github.com/tehomio/lotan/commit/1883dd5e86e92c20b7849fe0a481e39826990e25))
+
+
+### Bug Fixes
+
+* **worktreesweep:** wait out a process caught exiting during the cwd scan (lotan-lv2ex) ([#566](https://github.com/tehomio/lotan/issues/566)) ([b17b683](https://github.com/tehomio/lotan/commit/b17b683294301bc4bb4fa3af941140edef973d8a))
+
 ## [0.14.9](https://github.com/tehomio/lotan/compare/v0.14.8...v0.14.9) (2026-12-22)
 
 
