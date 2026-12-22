@@ -37,9 +37,9 @@ type supervisorEscalationDocument struct {
 // supervisorEscalationUsage prints the escalation verbs' synopsis.
 func supervisorEscalationUsage(w io.Writer) {
 	lines := []string{
-		"usage: %[1]s supervisor escalation list [--disposition all|needs_decision|parked] [--json]",
+		"usage: %[1]s supervisor escalation list [--disposition all|needs_decision|triaging|parked] [--json]",
 		"       %[1]s supervisor escalation record --kind KIND --summary TEXT [--flow FLOW] [--repo REPO] [--target TARGET] [--diagnosis TEXT] [--recommendation TEXT] [--action clear-exhausted|reply|close-bead] [--client CLIENT_ID] [--run RUN_ID] [--bead BEAD_ID] [--json]",
-		"       %[1]s supervisor escalation update [--summary TEXT] [--diagnosis TEXT] [--recommendation TEXT] [--action ACTION] [--client CLIENT_ID] [--run RUN_ID] [--bead BEAD_ID] [--json] ESCALATION_ID",
+		"       %[1]s supervisor escalation update [--summary TEXT] [--diagnosis TEXT] [--recommendation TEXT] [--action ACTION] [--client CLIENT_ID] [--run RUN_ID] [--bead BEAD_ID] [--escalate] [--json] ESCALATION_ID",
 		"       %[1]s supervisor escalation resolve [--json] ESCALATION_ID",
 		"       %[1]s supervisor escalation park [--reason TEXT] [--resume-condition TEXT] [--json] ESCALATION_ID",
 		"       %[1]s supervisor escalation unpark [--json] ESCALATION_ID",
@@ -93,9 +93,10 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 	fset.BoolVar(&asJSON, "json", opts.json, "print the versioned JSON document")
 	var f supervisorrun.EscalationFields
 	var disposition, parkReason, resumeCondition string
+	var escalate bool
 	switch verb {
 	case "list":
-		fset.StringVar(&disposition, "disposition", "all", "filter by disposition: all, needs_decision, or parked")
+		fset.StringVar(&disposition, "disposition", "all", "filter by disposition: all, needs_decision, triaging, or parked")
 	case "park":
 		fset.StringVar(&parkReason, "reason", "", "reason for parking")
 		fset.StringVar(&resumeCondition, "resume-condition", "", "condition to resume")
@@ -113,6 +114,9 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 		fset.StringVar(&f.ClientID, "client", "", "Hub client id it concerns")
 		fset.StringVar(&f.RunID, "run", "", "run id it concerns")
 		fset.StringVar(&f.BeadID, "bead", "", "bead id it concerns")
+		if verb == "update" {
+			fset.BoolVar(&escalate, "escalate", false, "promote a triaging escalation to needs_decision (a verified operator-only gate)")
+		}
 	}
 
 	if code, ok := parseSubcommand(fset, rest, supervisorEscalationUsage, stdout, stderr); !ok {
@@ -125,9 +129,9 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 			return refuseUsage(stderr, "supervisor escalation list takes no arguments", supervisorEscalationUsage)
 		}
 		switch disposition {
-		case "all", supervisorrun.EscalationDispositionNeedsDecision, supervisorrun.EscalationDispositionParked:
+		case "all", supervisorrun.EscalationDispositionNeedsDecision, supervisorrun.EscalationDispositionTriaging, supervisorrun.EscalationDispositionParked:
 		default:
-			return refuseUsage(stderr, fmt.Sprintf("unknown disposition %q (want all, needs_decision, parked)", disposition), supervisorEscalationUsage)
+			return refuseUsage(stderr, fmt.Sprintf("unknown disposition %q (want all, needs_decision, triaging, parked)", disposition), supervisorEscalationUsage)
 		}
 	case "record":
 		if fset.NArg() != 0 {
@@ -176,6 +180,7 @@ func runSupervisorEscalation(argv []string, opts options, stdout, stderr io.Writ
 	case "record":
 		rec, created, err = store.Record(ctx, f)
 	case "update":
+		f.Escalate = escalate
 		rec, err = store.Update(ctx, id, f)
 	case "resolve":
 		rec, err = store.Resolve(ctx, id)
@@ -210,8 +215,11 @@ func escalationListText(recs []supervisorrun.EscalationRecord) string {
 			kind = r.Flow + "/" + r.Kind
 		}
 		line := r.ID + "  " + kind + "  " + r.Target + "  " + r.Summary
-		if r.IsParked() {
+		switch {
+		case r.IsParked():
 			line += "  [parked]"
+		case r.IsTriaging():
+			line += "  [triaging]"
 		}
 		b.WriteString(line + "\n")
 	}

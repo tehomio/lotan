@@ -32,6 +32,14 @@ const (
 	supervisorReleaseTrainVerb = "release-train"
 	supervisorBranchVerb       = "branch"
 	supervisorAuditVerb        = "audit"
+	supervisorFleetVerb        = "fleet"
+	supervisorReposVerb        = "repos"
+	supervisorDrainsVerb       = "drains"
+	supervisorLeasesVerb       = "leases"
+	supervisorDrainVerb        = "drain"
+	supervisorLeaseVerb        = "lease"
+	supervisorClearExhausted   = "clear-exhausted"
+	supervisorKillPaneVerb     = "kill-pane"
 
 	// supervisorActionTimeout bounds one action call; a trusted deploy can
 	// run for minutes.
@@ -45,7 +53,12 @@ const (
 // whose bare form prints its configuration, so only `deploy run` is an action.
 func isSupervisorServerAction(argv []string) bool {
 	switch argv[0] {
-	case supervisorBeadVerb, supervisorPRVerb, supervisorReleaseTrainVerb, supervisorBranchVerb, supervisorAuditVerb:
+	case supervisorRunVerb:
+		// Only `run pane|logs` is an action; a bare `run` is the runtime.
+		return len(argv) > 1 && (argv[1] == "pane" || argv[1] == "logs")
+	case supervisorBeadVerb, supervisorPRVerb, supervisorReleaseTrainVerb, supervisorBranchVerb,
+		supervisorFleetVerb, supervisorReposVerb, supervisorDrainsVerb, supervisorLeasesVerb,
+		supervisorDrainVerb, supervisorLeaseVerb, supervisorClearExhausted, supervisorKillPaneVerb, supervisorAuditVerb:
 		return true
 	case supervisorDeployVerb:
 		return len(argv) > 1 && argv[1] == "run"
@@ -56,7 +69,9 @@ func isSupervisorServerAction(argv []string) bool {
 // supervisorServerActionUsage is the usage line of every action verb, after
 // "lotan supervisor ".
 var supervisorServerActionUsage = []string{
-	"bead create --hub-repo R --title T [--description D] [--type T] [--priority N] [--label L] [--parent ID] [--blocked-by ID] [--target-host H] [--target-tag T] [--drain [--drain-note N]] [--json]",
+	"bead create --hub-repo R --title T [--description D] [--type T] [--priority N] [--label L] [--parent ID] [--blocked-by ID] [--target-host H] [--target-tag T] [--drain [--drain-note N]] [--dedup-key K] [--fixes-bead ID] [--override] [--json]",
+	"bead list --hub-repo R [--status S] [--label L] [--type T] [--parent ID] [--query Q] [--limit N] [--json]",
+	"bead show --hub-repo R [--json] BEAD_ID",
 	"bead update --hub-repo R [--add-label L] [--remove-label L] [--note N] [--block REASON | --release REASON] [--dep ID[:blocks|parent-child]] [--json] BEAD_ID",
 	"bead close --hub-repo R --reason TEXT [--json] BEAD_ID",
 	"pr list --hub-repo R [--held | --deps] [--json]",
@@ -67,6 +82,16 @@ var supervisorServerActionUsage = []string{
 	"release-train status|open|hold --hub-repo R [--note N | --deploy-hold[=false] --release-hold[=false] --patch-only --reason TEXT] [--json]",
 	"branch reset --client CLIENT_ID --branch B [--base-ref REF] --reason TEXT [--override] [--json]",
 	"audit [--hub-repo R] [--action A] [--since RFC3339] [--limit N] [--json]",
+	"fleet [--client CLIENT_ID] [--json]",
+	"repos [--json]",
+	"drains --hub-repo R [--json]",
+	"leases [--hub-repo R] [--state S] [--json]",
+	"run pane --client CLIENT_ID [--lines N] [--json] RUN_ID",
+	"run logs --client CLIENT_ID [--limit N] [--json] RUN_ID",
+	"drain add (--hub-repo R [--note N] [--max-priority N] [--if-absent] | --client CLIENT_ID --reason TEXT) [--json] BEAD_ID",
+	"clear-exhausted --client CLIENT_ID --reason TEXT [--override] [--json] RUN_ID",
+	"kill-pane --client CLIENT_ID [--pane PANE_ID] --reason TEXT [--override] [--json] RUN_ID",
+	"lease abort --reason TEXT [--override] [--json] LEASE_ID",
 }
 
 // serverAction is one hub request and how its reply reads as text.
@@ -93,6 +118,31 @@ func (e *hubActionError) Error() string {
 		return fmt.Sprintf("hub refused (HTTP %d): %s", e.status, msg)
 	}
 	return fmt.Sprintf("hub refused (HTTP %d, %s): %s", e.status, e.code, msg)
+}
+
+// hint advises what to do about a refusal a supervisor can act on, or "".
+func (e *hubActionError) hint() string {
+	var doc struct {
+		Action         string `json:"action"`
+		Target         string `json:"target"`
+		Used           int    `json:"used"`
+		Limit          int    `json:"limit"`
+		WindowHours    int    `json:"windowHours"`
+		ExistingBeadID string `json:"existingBeadId"`
+	}
+	_ = json.Unmarshal(e.body, &doc)
+	switch {
+	case e.status == http.StatusNotImplemented:
+		return "the worker does not support this relay (an older lotan); update the worker, or inspect its terminal instead"
+	case e.status == http.StatusConflict && e.code == "budget-exceeded":
+		return fmt.Sprintf("the %s budget for %s is spent (%d of %d in %dh); do not retry, escalate to a human (only an admin may pass --override)",
+			doc.Action, doc.Target, doc.Used, doc.Limit, doc.WindowHours)
+	case e.status == http.StatusConflict && e.code == "guardrail-blocked":
+		return "the bead is guarded (needs-human, needs-spec or never_unattended) and may not be drained unattended; escalate to a human instead"
+	case e.status == http.StatusConflict && e.code == "duplicate-fix-bead":
+		return fmt.Sprintf("bead %s is already open for this fix; depend on it (bead update --dep) instead of filing another", doc.ExistingBeadID)
+	}
+	return ""
 }
 
 // call sends one action request and returns the 2xx reply body. A non-2xx reply
@@ -180,6 +230,8 @@ type actionBuilder func(fs *pflag.FlagSet) func() (serverAction, error)
 // supervisorActionBuilders is every action verb by "<verb> <sub>".
 var supervisorActionBuilders = map[string]actionBuilder{
 	"bead create":          buildBeadCreate,
+	"bead list":            buildBeadList,
+	"bead show":            buildBeadShow,
 	"bead update":          buildBeadUpdate,
 	"bead close":           buildBeadClose,
 	"pr list":              buildPRList,
@@ -192,16 +244,34 @@ var supervisorActionBuilders = map[string]actionBuilder{
 	"release-train hold":   buildReleaseTrainHold,
 	"branch reset":         buildBranchReset,
 	"audit":                buildAudit,
+	"fleet":                buildFleet,
+	"repos":                buildRepos,
+	"drains":               buildDrains,
+	"leases":               buildLeases,
+	"run pane":             buildRunPane,
+	"run logs":             buildRunLogs,
+	"drain add":            buildDrainAdd,
+	"clear-exhausted":      buildClearExhausted,
+	"kill-pane":            buildKillPane,
+	"lease abort":          buildLeaseAbort,
+}
+
+// supervisorBareVerbs are the action verbs with no subcommand: the verb is the
+// whole key.
+var supervisorBareVerbs = map[string]bool{
+	supervisorAuditVerb: true, supervisorFleetVerb: true, supervisorReposVerb: true, supervisorDrainsVerb: true,
+	supervisorLeasesVerb: true, supervisorClearExhausted: true, supervisorKillPaneVerb: true,
 }
 
 // runSupervisorServerAction implements the server-backed action verbs:
-// `supervisor bead|pr|deploy|release-train|branch ... SUB` and `supervisor
-// audit`. Success prints a one-line summary, or with --json the hub's reply
+// `supervisor bead|pr|deploy|release-train|branch|drain|lease|run ... SUB` and
+// the bare verbs (`audit`, `fleet`, `repos`, `drains`, `leases`,
+// `clear-exhausted`, `kill-pane`). Success prints a one-line summary, or with --json the hub's reply
 // document. A hub refusal or failure exits 1 with the hub's reason on stderr
 // (and, with --json, its error document on stdout); a malformed command exits 2.
 func runSupervisorServerAction(verb string, argv []string, opts options, stdout, stderr io.Writer) int {
 	key := verb
-	if verb != supervisorAuditVerb {
+	if !supervisorBareVerbs[verb] {
 		if len(argv) > 0 && (argv[0] == "-h" || argv[0] == "--help") {
 			out := newCommandWriter(stdout)
 			supervisorUsage(out)
@@ -235,6 +305,15 @@ func runSupervisorServerAction(verb string, argv []string, opts options, stdout,
 		scrubbedPrintf(stderr, "%s: supervisor %s: %s\n", config.Program, key, fmt.Sprintf(format, args...))
 		return exitHubRefused
 	}
+	// refuse is fail for a hub refusal, plus the hint for the refusals a
+	// supervisor can act on.
+	refuse := func(e *hubActionError) int {
+		code := fail("%v", e)
+		if h := e.hint(); h != "" {
+			scrubbedPrintf(stderr, "%s: hint: %s\n", config.Program, h)
+		}
+		return code
+	}
 	hub, err := newSupervisorActionClient()
 	if err != nil {
 		return fail("%v", err)
@@ -247,7 +326,7 @@ func runSupervisorServerAction(verb string, argv []string, opts options, stdout,
 		if asJSON {
 			printCompactJSON(stdout, refused.body)
 		}
-		return fail("%v", err)
+		return refuse(refused)
 	}
 	if err != nil {
 		return fail("%v", err)
@@ -349,6 +428,9 @@ func buildBeadCreate(fs *pflag.FlagSet) func() (serverAction, error) {
 	targetTags := fs.StringArray("target-tag", nil, "worker tag the bead requires (repeatable)")
 	drain := fs.Bool("drain", false, "admit the new bead as a shared drain")
 	drainNote := fs.String("drain-note", "", "note recorded with the drain")
+	dedupKey := fs.String("dedup-key", "", "refuse (409 duplicate-fix-bead) while an unfinished bead carries this key")
+	fixesBead := fs.String("fixes-bead", "", "bead this one fixes; spends that bead's fix-bead budget")
+	override := fs.Bool("override", false, "admin only: pass a spent fix-bead budget")
 	return func() (serverAction, error) {
 		if err := requireFlags("hub-repo", *hubRepo, "title", *title); err != nil {
 			return serverAction{}, err
@@ -372,6 +454,9 @@ func buildBeadCreate(fs *pflag.FlagSet) func() (serverAction, error) {
 		set("targetTags", *targetTags, len(*targetTags) > 0)
 		set("drain", *drain, *drain)
 		set("drainNote", *drainNote, *drainNote != "")
+		set("dedupKey", *dedupKey, *dedupKey != "")
+		set("fixesBead", *fixesBead, *fixesBead != "")
+		set("override", true, *override)
 		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "beads"), body: body, render: func(raw []byte) string {
 			b := jsonField[beadDoc](raw, "bead")
 			out := fmt.Sprintf("created %s: %s", b.ID, b.Title)
@@ -816,6 +901,537 @@ func buildAudit(fs *pflag.FlagSet) func() (serverAction, error) {
 				b.WriteByte('\n')
 			}
 			return b.String()
+		}}, nil
+	}
+}
+
+// ---- read-only fleet, tracker and run inspection ----
+
+// boundedFlag validates an optional --NAME integer against 1..maxN.
+func boundedFlag(fs *pflag.FlagSet, name string, v, maxN int) error {
+	if fs.Changed(name) && (v < 1 || v > maxN) {
+		return fmt.Errorf("--%s must be 1..%d", name, maxN)
+	}
+	return nil
+}
+
+// withQuery appends the non-empty parameters of q to path.
+func withQuery(path string, q url.Values) string {
+	if len(q) > 0 {
+		return path + "?" + q.Encode()
+	}
+	return path
+}
+
+func buildFleet(fs *pflag.FlagSet) func() (serverAction, error) {
+	client := fs.String("client", "", "show this client's live board (runs, attention, questions) instead of the client list")
+	return func() (serverAction, error) {
+		if fs.NArg() != 0 {
+			return serverAction{}, errors.New("takes no positional arguments")
+		}
+		if *client != "" {
+			return serverAction{method: http.MethodGet, path: "/api/v1/clients/" + url.PathEscape(*client) + "/state", render: renderFleetState}, nil
+		}
+		return serverAction{method: http.MethodGet, path: "/api/v1/clients", render: func(raw []byte) string {
+			doc := decodeInto[struct {
+				Clients []struct {
+					ClientID     string `json:"clientId"`
+					RepoName     string `json:"repoName"`
+					Host         string `json:"host"`
+					Status       string `json:"status"`
+					Mode         string `json:"mode"`
+					FreeSlots    int    `json:"freeSlots"`
+					ActiveLeases int    `json:"activeLeases"`
+					LastSeen     string `json:"lastSeen"`
+				} `json:"clients"`
+			}](raw)
+			if len(doc.Clients) == 0 {
+				return "no clients"
+			}
+			var b strings.Builder
+			for _, c := range doc.Clients {
+				fmt.Fprintf(&b, "%s %s host=%s %s mode=%s free-slots=%d leases=%d last-seen=%s\n",
+					c.ClientID, c.RepoName, c.Host, strings.TrimPrefix(c.Status, "CLIENT_STATUS_"), c.Mode, c.FreeSlots, c.ActiveLeases, c.LastSeen)
+			}
+			return b.String()
+		}}, nil
+	}
+}
+
+// fleetRun is one run of a client's board.
+type fleetRun struct {
+	Run       string `json:"run"`
+	Bead      string `json:"bead"`
+	Title     string `json:"title"`
+	Stage     string `json:"stage"`
+	Lifecycle string `json:"lifecycle"`
+	Pane      string `json:"pane"`
+	NeedsIn   bool   `json:"needsInput"`
+	Kind      string `json:"kind"`
+	Reason    string `json:"reason"`
+}
+
+func renderFleetState(raw []byte) string {
+	doc := decodeInto[struct {
+		Board struct {
+			Mode      string `json:"mode"`
+			Scheduler struct {
+				Failing bool   `json:"failing"`
+				Error   string `json:"error"`
+			} `json:"scheduler"`
+			Fleet struct {
+				InProgress []fleetRun `json:"inProgress"`
+				Attention  []fleetRun `json:"attention"`
+				Questions  []struct {
+					Run        string `json:"run"`
+					QuestionID string `json:"questionId"`
+					Question   string `json:"question"`
+					AskedBy    string `json:"askedBy"`
+				} `json:"questions"`
+			} `json:"fleet"`
+		} `json:"board"`
+	}](raw)
+	var b strings.Builder
+	fmt.Fprintf(&b, "mode %s", doc.Board.Mode)
+	if doc.Board.Scheduler.Failing {
+		fmt.Fprintf(&b, ", scheduler failing: %s", doc.Board.Scheduler.Error)
+	}
+	run := func(label string, r fleetRun) {
+		fmt.Fprintf(&b, "\n%s %s bead=%s %s/%s pane=%s %s", label, r.Run, r.Bead, r.Stage, r.Lifecycle, r.Pane, r.Title)
+		if r.Kind != "" || r.Reason != "" {
+			fmt.Fprintf(&b, " [%s %s]", r.Kind, r.Reason)
+		}
+	}
+	for _, r := range doc.Board.Fleet.InProgress {
+		run("in-progress", r)
+	}
+	for _, r := range doc.Board.Fleet.Attention {
+		run("attention", r)
+	}
+	for _, q := range doc.Board.Fleet.Questions {
+		fmt.Fprintf(&b, "\nquestion %s run=%s asked-by=%s: %s", q.QuestionID, q.Run, q.AskedBy, q.Question)
+	}
+	return b.String()
+}
+
+func buildRepos(fs *pflag.FlagSet) func() (serverAction, error) {
+	return func() (serverAction, error) {
+		if fs.NArg() != 0 {
+			return serverAction{}, errors.New("takes no positional arguments")
+		}
+		return serverAction{method: http.MethodGet, path: "/api/v1/repos", render: func(raw []byte) string {
+			doc := decodeInto[struct {
+				Repos []struct {
+					HubRepoID     string `json:"hubRepoId"`
+					RepoName      string `json:"repoName"`
+					DefaultBranch string `json:"defaultBranch"`
+					Tracker       struct {
+						OK    bool   `json:"ok"`
+						Error string `json:"error"`
+					} `json:"tracker"`
+				} `json:"repos"`
+			}](raw)
+			if len(doc.Repos) == 0 {
+				return "no hub repositories"
+			}
+			var b strings.Builder
+			for _, r := range doc.Repos {
+				tracker := "tracker ok"
+				if !r.Tracker.OK {
+					tracker = "tracker down: " + r.Tracker.Error
+				}
+				fmt.Fprintf(&b, "%s %s branch=%s %s\n", r.HubRepoID, r.RepoName, r.DefaultBranch, tracker)
+			}
+			return b.String()
+		}}, nil
+	}
+}
+
+func buildDrains(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := hubRepoFlag(fs)
+	return func() (serverAction, error) {
+		if err := requireFlags("hub-repo", *hubRepo); err != nil {
+			return serverAction{}, err
+		}
+		if fs.NArg() != 0 {
+			return serverAction{}, errors.New("takes no positional arguments")
+		}
+		return serverAction{method: http.MethodGet, path: repoPath(*hubRepo, "drains"), render: func(raw []byte) string {
+			doc := decodeInto[struct {
+				Drains []struct {
+					BeadID   string `json:"beadId"`
+					Kind     string `json:"kind"`
+					Rank     int    `json:"rank"`
+					Note     string `json:"note"`
+					SetBy    string `json:"setBy"`
+					Progress struct {
+						Title  string `json:"title"`
+						Status string `json:"status"`
+						Total  int    `json:"total"`
+						Closed int    `json:"closed"`
+					} `json:"progress"`
+				} `json:"drains"`
+			}](raw)
+			if len(doc.Drains) == 0 {
+				return "no drains"
+			}
+			var b strings.Builder
+			for _, d := range doc.Drains {
+				fmt.Fprintf(&b, "#%d %s [%s] %s", d.Rank, d.BeadID, d.Kind, d.Progress.Title)
+				if d.Progress.Total > 0 {
+					fmt.Fprintf(&b, " %d/%d closed", d.Progress.Closed, d.Progress.Total)
+				}
+				if d.Progress.Status != "" {
+					fmt.Fprintf(&b, " (%s)", d.Progress.Status)
+				}
+				if d.Note != "" {
+					fmt.Fprintf(&b, " note: %s", d.Note)
+				}
+				b.WriteByte('\n')
+			}
+			return b.String()
+		}}, nil
+	}
+}
+
+func buildLeases(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := fs.String("hub-repo", "", "only this hub repository's leases")
+	states := fs.StringArray("state", nil, "lease state to list (repeatable, comma list or \"all\"; default the live states)")
+	return func() (serverAction, error) {
+		if fs.NArg() != 0 {
+			return serverAction{}, errors.New("takes no positional arguments")
+		}
+		q := url.Values{}
+		if *hubRepo != "" {
+			q.Set("hub_repo_id", *hubRepo)
+		}
+		for _, s := range *states {
+			q.Add("state", s)
+		}
+		return serverAction{method: http.MethodGet, path: withQuery("/api/v1/leases", q), render: func(raw []byte) string {
+			doc := decodeInto[struct {
+				Leases []struct {
+					LeaseID        string `json:"leaseId"`
+					HubRepoID      string `json:"hubRepoId"`
+					BeadID         string `json:"beadId"`
+					WorkerClientID string `json:"workerClientId"`
+					State          string `json:"state"`
+					ExpiresAt      string `json:"expiresAt"`
+				} `json:"leases"`
+			}](raw)
+			if len(doc.Leases) == 0 {
+				return "no leases"
+			}
+			var b strings.Builder
+			for _, l := range doc.Leases {
+				fmt.Fprintf(&b, "%s repo=%s bead=%s worker=%s %s expires=%s\n", l.LeaseID, l.HubRepoID, l.BeadID, l.WorkerClientID, l.State, l.ExpiresAt)
+			}
+			return b.String()
+		}}, nil
+	}
+}
+
+func buildBeadList(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := hubRepoFlag(fs)
+	status := fs.String("status", "", "status filter: a comma list or \"all\" (default unfinished)")
+	label := fs.String("label", "", "only beads carrying this label")
+	issueType := fs.String("type", "", "only this issue type")
+	parent := fs.String("parent", "", "only children of this bead")
+	query := fs.String("query", "", "case-insensitive substring of id, title or labels")
+	limit := fs.Int("limit", 0, "at most this many beads (1..500, hub default 100)")
+	return func() (serverAction, error) {
+		if err := requireFlags("hub-repo", *hubRepo); err != nil {
+			return serverAction{}, err
+		}
+		if fs.NArg() != 0 {
+			return serverAction{}, errors.New("takes no positional arguments")
+		}
+		if err := boundedFlag(fs, "limit", *limit, 500); err != nil {
+			return serverAction{}, err
+		}
+		q := url.Values{}
+		for k, v := range map[string]string{"status": *status, "label": *label, "type": *issueType, "parent": *parent, "q": *query} {
+			if v != "" {
+				q.Set(k, v)
+			}
+		}
+		if fs.Changed("limit") {
+			q.Set("limit", strconv.Itoa(*limit))
+		}
+		return serverAction{method: http.MethodGet, path: withQuery(repoPath(*hubRepo, "beads"), q), render: func(raw []byte) string {
+			doc := decodeInto[struct {
+				Beads []struct {
+					beadDoc
+					IssueType string   `json:"issueType"`
+					Priority  *int     `json:"priority"`
+					Labels    []string `json:"labels"`
+				} `json:"beads"`
+			}](raw)
+			if len(doc.Beads) == 0 {
+				return "no beads"
+			}
+			var b strings.Builder
+			for _, bd := range doc.Beads {
+				pri := "-"
+				if bd.Priority != nil {
+					pri = "P" + strconv.Itoa(*bd.Priority)
+				}
+				fmt.Fprintf(&b, "%s [%s] %s %s %s", bd.ID, bd.Status, pri, bd.IssueType, bd.Title)
+				if len(bd.Labels) > 0 {
+					fmt.Fprintf(&b, " {%s}", strings.Join(bd.Labels, ","))
+				}
+				b.WriteByte('\n')
+			}
+			return b.String()
+		}}, nil
+	}
+}
+
+func buildBeadShow(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := hubRepoFlag(fs)
+	return func() (serverAction, error) {
+		id, err := oneArg(fs, "BEAD_ID")
+		if err != nil {
+			return serverAction{}, err
+		}
+		if err := requireFlags("hub-repo", *hubRepo); err != nil {
+			return serverAction{}, err
+		}
+		return serverAction{method: http.MethodGet, path: repoPath(*hubRepo, "beads", id), render: func(raw []byte) string {
+			d := decodeInto[struct {
+				beadDoc
+				IssueType    string   `json:"issueType"`
+				Labels       []string `json:"labels"`
+				Description  string   `json:"description"`
+				Notes        string   `json:"notes"`
+				Dependencies []struct {
+					ID     string `json:"id"`
+					Type   string `json:"type"`
+					Status string `json:"status"`
+				} `json:"dependencies"`
+				Comments []struct {
+					Author    string `json:"author"`
+					Text      string `json:"text"`
+					CreatedAt string `json:"createdAt"`
+				} `json:"comments"`
+			}](raw)
+			var b strings.Builder
+			fmt.Fprintf(&b, "%s [%s] %s %s", d.ID, d.Status, d.IssueType, d.Title)
+			if len(d.Labels) > 0 {
+				fmt.Fprintf(&b, "\nlabels: %s", strings.Join(d.Labels, ", "))
+			}
+			for _, dep := range d.Dependencies {
+				fmt.Fprintf(&b, "\ndep: %s (%s, %s)", dep.ID, dep.Type, dep.Status)
+			}
+			if d.Description != "" {
+				fmt.Fprintf(&b, "\n\n%s", d.Description)
+			}
+			if d.Notes != "" {
+				fmt.Fprintf(&b, "\n\nnotes:\n%s", d.Notes)
+			}
+			for _, c := range d.Comments {
+				fmt.Fprintf(&b, "\n\ncomment by %s at %s:\n%s", c.Author, c.CreatedAt, c.Text)
+			}
+			return b.String()
+		}}, nil
+	}
+}
+
+func clientRunPath(client, run, leaf string) string {
+	return "/api/v1/clients/" + url.PathEscape(client) + "/runs/" + url.PathEscape(run) + "/" + leaf
+}
+
+func buildRunPane(fs *pflag.FlagSet) func() (serverAction, error) {
+	client := fs.String("client", "", "hub client id that runs it (required)")
+	lines := fs.Int("lines", 0, "tail this many lines (1..500, worker default 120)")
+	return func() (serverAction, error) {
+		id, err := oneArg(fs, "RUN_ID")
+		if err != nil {
+			return serverAction{}, err
+		}
+		if err := requireFlags("client", *client); err != nil {
+			return serverAction{}, err
+		}
+		if err := boundedFlag(fs, "lines", *lines, 500); err != nil {
+			return serverAction{}, err
+		}
+		q := url.Values{}
+		if fs.Changed("lines") {
+			q.Set("lines", strconv.Itoa(*lines))
+		}
+		return serverAction{method: http.MethodGet, path: withQuery(clientRunPath(*client, id, "pane-tail"), q), render: func(raw []byte) string {
+			d := decodeInto[struct {
+				Text      string `json:"text"`
+				Truncated bool   `json:"truncated"`
+			}](raw)
+			if d.Truncated {
+				return d.Text + "\n[truncated]"
+			}
+			return d.Text
+		}}, nil
+	}
+}
+
+func buildRunLogs(fs *pflag.FlagSet) func() (serverAction, error) {
+	client := fs.String("client", "", "hub client id that runs it (required)")
+	limit := fs.Int("limit", 0, "show this many journal events (1..200, worker default 50)")
+	return func() (serverAction, error) {
+		id, err := oneArg(fs, "RUN_ID")
+		if err != nil {
+			return serverAction{}, err
+		}
+		if err := requireFlags("client", *client); err != nil {
+			return serverAction{}, err
+		}
+		if err := boundedFlag(fs, "limit", *limit, 200); err != nil {
+			return serverAction{}, err
+		}
+		q := url.Values{}
+		if fs.Changed("limit") {
+			q.Set("limit", strconv.Itoa(*limit))
+		}
+		return serverAction{method: http.MethodGet, path: withQuery(clientRunPath(*client, id, "events"), q), render: func(raw []byte) string {
+			d := decodeInto[struct {
+				Events []struct {
+					Seq      int    `json:"seq"`
+					Ts       string `json:"ts"`
+					Actor    string `json:"actor"`
+					Event    string `json:"event"`
+					DataJSON string `json:"dataJson"`
+				} `json:"events"`
+				Truncated bool `json:"truncated"`
+			}](raw)
+			if len(d.Events) == 0 {
+				return "no events"
+			}
+			var b strings.Builder
+			if d.Truncated {
+				b.WriteString("[older events truncated]\n")
+			}
+			for _, e := range d.Events {
+				fmt.Fprintf(&b, "%d %s %s %s", e.Seq, e.Ts, e.Actor, e.Event)
+				if e.DataJSON != "" {
+					fmt.Fprintf(&b, " %s", e.DataJSON)
+				}
+				b.WriteByte('\n')
+			}
+			return b.String()
+		}}, nil
+	}
+}
+
+// ---- governed remediation ----
+
+func buildDrainAdd(fs *pflag.FlagSet) func() (serverAction, error) {
+	hubRepo := fs.String("hub-repo", "", "hub repository id: admit the bead as a shared drain")
+	client := fs.String("client", "", "standalone hub client id: relay the drain to that loop instead")
+	note := fs.String("note", "", "note recorded with the drain (hub repository form)")
+	maxPriority := fs.Int("max-priority", 0, "highest priority admitted, 0..4 (epics only)")
+	ifAbsent := fs.Bool("if-absent", false, "skip, instead of refuse, a bead already drained or covered")
+	reason := fs.String("reason", "", "why (client form, required; at most 256 bytes)")
+	return func() (serverAction, error) {
+		id, err := oneArg(fs, "BEAD_ID")
+		if err != nil {
+			return serverAction{}, err
+		}
+		if (*hubRepo == "") == (*client == "") {
+			return serverAction{}, errors.New("name exactly one of --hub-repo or --client")
+		}
+		render := func(raw []byte) string {
+			if jsonField[bool](raw, "admitted") || jsonField[*json.RawMessage](raw, "drain") != nil {
+				return "admitted " + id + " as a drain"
+			}
+			return "drain of " + id + " accepted"
+		}
+		if *client != "" {
+			if err := requireFlags("reason", *reason); err != nil {
+				return serverAction{}, err
+			}
+			return serverAction{method: http.MethodPost, path: "/api/v1/clients/" + url.PathEscape(*client) + "/drain-add",
+				body: map[string]any{"beadId": id, "reason": *reason}, render: render}, nil
+		}
+		body := map[string]any{"beadId": id}
+		if *note != "" {
+			body["note"] = *note
+		}
+		if fs.Changed("max-priority") {
+			if *maxPriority < 0 || *maxPriority > 4 {
+				return serverAction{}, errors.New("--max-priority must be 0..4")
+			}
+			body["maxPriority"] = *maxPriority
+		}
+		if *ifAbsent {
+			body["ifAbsent"] = true
+		}
+		return serverAction{method: http.MethodPost, path: repoPath(*hubRepo, "drains"), body: body, render: render}, nil
+	}
+}
+
+func buildClearExhausted(fs *pflag.FlagSet) func() (serverAction, error) {
+	client := fs.String("client", "", "hub client id that runs it (required)")
+	reason := fs.String("reason", "", "why the run's exhausted state is cleared (required)")
+	override := fs.Bool("override", false, "admin only: pass the spent 24h clear-exhausted budget")
+	return func() (serverAction, error) {
+		id, err := oneArg(fs, "RUN_ID")
+		if err != nil {
+			return serverAction{}, err
+		}
+		if err := requireFlags("client", *client, "reason", *reason); err != nil {
+			return serverAction{}, err
+		}
+		body := map[string]any{"runId": id, "reason": *reason}
+		if *override {
+			body["override"] = true
+		}
+		return serverAction{method: http.MethodPost, path: "/api/v1/clients/" + url.PathEscape(*client) + "/clear-exhausted", body: body, render: func([]byte) string {
+			return "cleared exhausted state of " + id
+		}}, nil
+	}
+}
+
+func buildKillPane(fs *pflag.FlagSet) func() (serverAction, error) {
+	client := fs.String("client", "", "hub client id that runs it (required)")
+	pane := fs.String("pane", "", "pane id the run must still own")
+	reason := fs.String("reason", "", "why the pane is killed (required)")
+	override := fs.Bool("override", false, "admin only: pass the spent 24h kill-pane budget")
+	return func() (serverAction, error) {
+		id, err := oneArg(fs, "RUN_ID")
+		if err != nil {
+			return serverAction{}, err
+		}
+		if err := requireFlags("client", *client, "reason", *reason); err != nil {
+			return serverAction{}, err
+		}
+		body := map[string]any{"runId": id, "reason": *reason}
+		if *pane != "" {
+			body["paneId"] = *pane
+		}
+		if *override {
+			body["override"] = true
+		}
+		return serverAction{method: http.MethodPost, path: "/api/v1/clients/" + url.PathEscape(*client) + "/kill-pane", body: body, render: func([]byte) string {
+			return "killed the pane of " + id
+		}}, nil
+	}
+}
+
+func buildLeaseAbort(fs *pflag.FlagSet) func() (serverAction, error) {
+	reason := fs.String("reason", "", "why the lease is aborted (at most 256 bytes)")
+	override := fs.Bool("override", false, "admin only: pass the spent 24h lease-abort budget")
+	return func() (serverAction, error) {
+		id, err := oneArg(fs, "LEASE_ID")
+		if err != nil {
+			return serverAction{}, err
+		}
+		if err := requireFlags("reason", *reason); err != nil {
+			return serverAction{}, err
+		}
+		body := map[string]any{"reason": *reason}
+		if *override {
+			body["override"] = true
+		}
+		return serverAction{method: http.MethodPost, path: "/api/v1/leases/" + url.PathEscape(id) + "/abort", body: body, render: func(raw []byte) string {
+			return fmt.Sprintf("aborted lease %s (%s)", id, jsonField[string](raw, "state"))
 		}}, nil
 	}
 }
