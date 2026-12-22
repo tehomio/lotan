@@ -1,5 +1,5 @@
 // The built-in supervisor plugin registry: one descriptor table that the
-// config package and the CLI share, so the eight built-in plugin names, verbs,
+// config package and the CLI share, so the nine built-in plugin names, verbs,
 // skills and schemas have a single source of truth.
 //
 // The blank line below keeps this header out of package-doc position:
@@ -33,7 +33,7 @@ type SupervisorPluginDescriptor struct {
 	Active func(Supervisor) bool
 }
 
-// BuiltinSupervisorPlugins returns the eight built-in plugin descriptors,
+// BuiltinSupervisorPlugins returns the nine built-in plugin descriptors,
 // sorted by Name.
 func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 	builtin := func(name, verb string, state func(string) string, enabled, active func(Supervisor) bool) SupervisorPluginDescriptor {
@@ -54,6 +54,7 @@ func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 	}
 	closeoutEnabled, closeoutActive := plain(func(s Supervisor) bool { return s.Closeout.Enabled })
 	deployEnabled, deployActive := plain(func(s Supervisor) bool { return s.Deploy.Enabled })
+	defectsEnabled, defectsActive := plain(func(s Supervisor) bool { return s.Defects.Enabled })
 	hygieneEnabled, hygieneActive := plain(func(s Supervisor) bool { return s.HostHygiene.Enabled })
 	releaseEnabled, releaseActive := plain(func(s Supervisor) bool { return s.SelfRelease.Enabled })
 	unblockEnabled, unblockActive := plain(func(s Supervisor) bool { return s.Unblock.Enabled })
@@ -63,6 +64,7 @@ func BuiltinSupervisorPlugins() []SupervisorPluginDescriptor {
 			func(s Supervisor) bool { return s.Alerts.Enabled },
 			func(s Supervisor) bool { return s.Alerts.Enabled && hasEnabledAlertSource(s.Alerts) }),
 		builtin("closeout", "closeout", nil, closeoutEnabled, closeoutActive),
+		builtin("defects", "defects", nil, defectsEnabled, defectsActive),
 		builtin("deploy", "deploy", nil, deployEnabled, deployActive),
 		builtin("host_hygiene", "host-hygiene", nil, hygieneEnabled, hygieneActive),
 		builtin("renovate", "renovate", SupervisorRenovateStatePath,
