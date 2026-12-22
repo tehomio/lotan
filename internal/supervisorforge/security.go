@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const maxSecretLocationsPerAlert = 10
+
 // ErrSecurityAlertsUnavailable is returned when Dependabot or Secret Scanning
 // alerts cannot be read because the repository returns HTTP 403 or 404 (for
 // example, GitHub Advanced Security is not enabled on a private repository).
@@ -213,11 +215,14 @@ func (g *GH) ListSecretScanningAlerts(ctx context.Context, repoRoot string) ([]S
 				UpdatedAt:             raw.UpdatedAt,
 			}
 			locOut, locErr := g.run(ctx, repoRoot, "api",
-				fmt.Sprintf("repos/{owner}/{repo}/secret-scanning/alerts/%d/locations?per_page=100", raw.Number))
+				fmt.Sprintf("repos/{owner}/{repo}/secret-scanning/alerts/%d/locations?per_page=%d", raw.Number, maxSecretLocationsPerAlert))
 			if locErr == nil {
 				var rawLocs []ghSecretLocation
 				if json.Unmarshal([]byte(locOut), &rawLocs) == nil {
-					for _, l := range rawLocs {
+					for i, l := range rawLocs {
+						if i >= maxSecretLocationsPerAlert {
+							break
+						}
 						loc := SecretLocation{Type: l.Type}
 						if l.Details != nil {
 							loc.Path = l.Details.Path

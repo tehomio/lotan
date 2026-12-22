@@ -184,24 +184,33 @@ func (c *Client) listSecretScanningAlerts(ctx context.Context, ref repoRef) ([]s
 				CreatedAt:             raw.CreatedAt,
 				UpdatedAt:             raw.UpdatedAt,
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			locURL := fmt.Sprintf("%s/repos/%s/%s/secret-scanning/alerts/%d/locations?per_page=%d",
 				c.apiURL, ref.owner, ref.name, raw.Number, maxSecretLocationsPerAlert)
-			if res, locErr := c.send(ctx, http.MethodGet, locURL, nil); locErr == nil {
-				var rawLocs []restSecretLocation
-				if json.Unmarshal(res.body, &rawLocs) == nil {
-					for i, l := range rawLocs {
-						if i >= maxSecretLocationsPerAlert {
-							break
-						}
-						loc := supervisorforge.SecretLocation{Type: l.Type}
-						if l.Details != nil {
-							loc.Path = l.Details.Path
-							loc.StartLine = l.Details.StartLine
-							loc.EndLine = l.Details.EndLine
-							loc.CommitSHA = l.Details.CommitSHA
-						}
-						a.Locations = append(a.Locations, loc)
+			res, locErr := c.send(ctx, http.MethodGet, locURL, nil)
+			if locErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				alerts = append(alerts, a)
+				continue
+			}
+			var rawLocs []restSecretLocation
+			if json.Unmarshal(res.body, &rawLocs) == nil {
+				for i, l := range rawLocs {
+					if i >= maxSecretLocationsPerAlert {
+						break
 					}
+					loc := supervisorforge.SecretLocation{Type: l.Type}
+					if l.Details != nil {
+						loc.Path = l.Details.Path
+						loc.StartLine = l.Details.StartLine
+						loc.EndLine = l.Details.EndLine
+						loc.CommitSHA = l.Details.CommitSHA
+					}
+					a.Locations = append(a.Locations, loc)
 				}
 			}
 			alerts = append(alerts, a)

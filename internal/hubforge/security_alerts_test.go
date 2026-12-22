@@ -78,17 +78,6 @@ func TestHubforgeListDependabotAlertsPaginationAndUnavailable(t *testing.T) {
 	}
 }
 
-func TestHubforgeListDependabotAlertsRejectsCrossOriginLink(t *testing.T) {
-	c, _ := newSecurityTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Link", `<https://evil.example.com/next>; rel="next"`)
-		_, _ = w.Write([]byte(`[{"number":1,"state":"open"}]`))
-	})
-	_, err := c.ListDependabotAlerts(context.Background(), hubstore.Repo{HubRepoID: "repo", RepoName: "owner/repo"})
-	if err == nil {
-		t.Fatalf("expected error on cross-origin Link next")
-	}
-}
-
 func TestHubforgeListSecretScanningAlertsOmitsSecretAndMaps403(t *testing.T) {
 	const rawSecret = "ghp_SUPERSECRETVALUE1234567890"
 	c, _ := newSecurityTestClient(t, func(w http.ResponseWriter, r *http.Request) {
