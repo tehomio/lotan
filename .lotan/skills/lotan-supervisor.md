@@ -39,7 +39,7 @@ plugin skills.
 On startup and each 10-minute cycle run `lotan supervisor plugins --json`. For
 every entry with `active: true`, read its `skill` file and follow it; skip and
 never load an entry with `active: false`. Built-in plugins (`alerts`, `closeout`, `deploy`, `unblock`,
-`host_hygiene`, `renovate`, `self_release`, `vault`) and operator-defined
+`host_hygiene`, `renovate`, `security`, `self_release`, `vault`) and operator-defined
 `custom` plugins are gated the same way. A failing command means no plugin is
 active for that scope.
 
@@ -79,7 +79,7 @@ run, **do everything within your power immediately**, on its instance:
 ## Deterministic flows first; LLM handles exceptions
 
 The hub-hosted, server-side flows (`unblock`, `closeout`, `renovate`,
-`self_release`, `alerts`, `deploy`, as configured in the hub's
+`security`, `self_release`, `alerts`, `deploy`, as configured in the hub's
 `--supervisor-config`) own the happy path. They make no LLM call when nothing
 needs judgment. You are woken only with a structured
 `lotan.supervisor.wake/v1` exception (`flow`, `kind`, `severity`, `target`,
@@ -109,9 +109,9 @@ needs judgment. You are woken only with a structured
   instead. Once it is handled, run `lotan supervisor escalation resolve <id>`.
   Read the open list with `lotan supervisor escalation list --json`. Do not
   leave an escalation only in the Chat & wakes summary.
-- **Human-only decisions.** Release-train `open` and `holds`, and approval
-  decisions, are admin routes: the hub answers `403` to you. Escalate them;
-  never try another route.
+- **Human-only decisions.** Release-train `open` and `holds`, credential
+  rotation (`POST .../security/rotate`), and approval decisions are admin
+  routes: the hub answers `403` to you. Escalate them; never try another route.
 
 ## Worker questions: you are the first line
 

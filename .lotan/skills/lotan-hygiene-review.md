@@ -50,6 +50,16 @@ Spawn each applicable persona directly with the diff and touched-file context:
 3. **`sdet` (on observable behavior changes)** — confirm behavioral tests
    cover the changed behavior adequately (zero new tests is valid when
    non-behavioral or already covered).
+4. **`review-appsec` (conditional — ONLY when diff matches
+   `lifecycle.security_trigger.value`)** — check the diff paths against
+   `lifecycle.security_trigger.value` (via `lotan --json status | jq
+   .lifecycle.security_trigger.value` or `python3 .lotan/scripts/blast_radius.py`).
+   When `security_trigger.value` is empty/absent or no diff path matches, record
+   `appsec_triggered=false` and do **not** spawn `review-appsec` (fast no-op).
+   When one or more paths match, record `appsec_triggered=true` and spawn
+   `review-appsec` — **blocking (`must-fix`) ONLY on concrete exploitable flaws**
+   (auth/authz bypass, injection, SSRF, path traversal, privilege escalation,
+   raw secret echo/leak); defense-in-depth hardening is **advisory only**.
 
 ## Resolution and output
 
