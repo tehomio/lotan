@@ -344,8 +344,8 @@ function addDelegationAssets(ws: string, personas: readonly string[]): string {
   const launch = join(ws, ".lotan", "scripts", "antigravity_delegate", "launch.mjs");
   mkdirSync(join(launch, ".."), { recursive: true });
   writeFileSync(launch, "");
-  mkdirSync(join(ws, ".lotan", "agy-agents"), { recursive: true });
-  for (const persona of personas) writeFileSync(join(ws, ".lotan", "agy-agents", `agy-${persona}.md`), "");
+  mkdirSync(join(ws, ".agents", "agy-agents"), { recursive: true });
+  for (const persona of personas) writeFileSync(join(ws, ".agents", "agy-agents", `agy-${persona}.md`), "");
   return launch;
 }
 

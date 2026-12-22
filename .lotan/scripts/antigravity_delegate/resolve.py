@@ -92,7 +92,9 @@ def main():
         raise ValueError("invalid persona")
     # The checkout's core directory: .lotan/, or the legacy .shachar/ while it holds only that.
     core = ".shachar" if (root / ".shachar").exists() and not (root / ".lotan").exists() else ".lotan"
-    if not (root / core / "agy-agents" / f"agy-{persona}.md").is_file():
+    # Repo-scope agy agents live under .agents/agy-agents; <core>/agy-agents is the legacy fallback.
+    agy_agent = f"agy-{persona}.md"
+    if not any((root / base / "agy-agents" / agy_agent).is_file() for base in (".agents", core)):
         raise ValueError(f"unknown agy persona: {persona}")
     ladder = load(root, [f"{core}/adapters/tiers.toml", ".agents/tiers.toml"])
     overlay = load(root, [".agents/overlay/overlay.toml"])
