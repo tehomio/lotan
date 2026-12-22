@@ -627,6 +627,10 @@ func TestBoardViewMapsEveryViewField(t *testing.T) {
 	if run.GetRun() != "s" || run.GetTerminal().GetMachine() != "s" || board.GetDrains()[0].GetMaxPriority() != 1 {
 		t.Fatalf("values not carried: %v", board)
 	}
+	d := board.GetDrains()[0]
+	if got := d.GetPostMerge(); len(got) != 1 || got[0] != "s" || !d.GetWedged() || d.GetWedgedReason() != "s" {
+		t.Fatalf("post-merge/wedged not carried: post_merge=%v wedged=%v wedged_reason=%q", got, d.GetWedged(), d.GetWedgedReason())
+	}
 }
 
 // fill gives every leaf a value: strings "s", numbers 1, bools true, one
