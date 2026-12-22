@@ -4,7 +4,8 @@ package itest_test
 
 // Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy, UI
 // API projection, server-hosted supervisor flows, two-phase epic closeout,
-// release-train gate and branch sync (IT-HUB-01..11). Every scenario runs the
+// release-train gate and branch sync, escaped-defect ingest, soak rollback and
+// circuit breakers (IT-HUB-01..11, IT-HUB-15). Every scenario runs the
 // compiled lotan-server over a real SQLite hub store and compiled lotan loops,
 // stubbing only the external edges: the shared Dolt tracker the hub dispatches
 // from (DoltServer, seam_hub_dolt_test.go), bd, hc, GitHub and the worker's
@@ -2895,5 +2896,493 @@ target_repo = %q
 	e.ReadShimState("gh", &shim)
 	if len(shim.Calls) != 0 {
 		t.Errorf("lotan-server ran gh %d times: %v", len(shim.Calls), shim.Calls)
+	}
+}
+
+// ---- IT-HUB-15 --------------------------------------------------------------
+
+// waitKind waits for a wake of flow and kind and returns it.
+func (h *hubSupervisorStream) waitKind(t testing.TB, flow, kind string) *hubpb.SupervisorWake {
+	t.Helper()
+	var found *hubpb.SupervisorWake
+	WaitFor(t, hubWait, "a "+flow+"/"+kind+" wake", func() bool {
+		for _, w := range h.snapshot() {
+			if w.GetFlow() == flow && w.GetKind() == kind {
+				found = w
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// hubDefectRow is one defect of GET /api/v1/repos/{repoId}/defects.
+type hubDefectRow struct {
+	DefectID   string `json:"defectId"`
+	HubRepoID  string `json:"hubRepoId"`
+	SourceKind string `json:"sourceKind"`
+	Severity   string `json:"severity"`
+	Status     string `json:"status"`
+	Title      string `json:"title"`
+	BeadID     string `json:"beadId"`
+	SoakID     string `json:"soakId"`
+}
+
+// hubDefects is the repository's defect list and breaker state.
+type hubDefects struct {
+	Status struct {
+		StormPaused bool `json:"stormPaused"`
+		Halted      bool `json:"halted"`
+	} `json:"status"`
+	Defects []hubDefectRow `json:"defects"`
+}
+
+func listHubDefects(t testing.TB, s *Server, token string) hubDefects {
+	t.Helper()
+	code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/defects", token, nil)
+	var out hubDefects
+	if code != http.StatusOK || json.Unmarshal(body, &out) != nil {
+		t.Fatalf("GET %s/defects = %d %s, want 200", hubRepoPath, code, body)
+	}
+	return out
+}
+
+// defectWhere is the one listed defect match accepts.
+func (d hubDefects) defectWhere(t testing.TB, desc string, match func(hubDefectRow) bool) hubDefectRow {
+	t.Helper()
+	var found []hubDefectRow
+	for _, row := range d.Defects {
+		if match(row) {
+			found = append(found, row)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("defects matching %s: %+v, want exactly one (all: %+v)", desc, found, d.Defects)
+	}
+	return found[0]
+}
+
+// hubSoakRows is GET /api/v1/repos/{repoId}/soaks, newest first.
+func hubSoakRows(t testing.TB, s *Server) []struct{ SoakID, DeploySHA, PreviousSHA, Status string } {
+	t.Helper()
+	var out struct {
+		Soaks []struct {
+			SoakID      string `json:"soakId"`
+			DeploySHA   string `json:"deploySha"`
+			PreviousSHA string `json:"previousSha"`
+			Status      string `json:"status"`
+		} `json:"soaks"`
+	}
+	hubGetJSON(t, s, hubRepoPath+"/soaks", &out)
+	rows := make([]struct{ SoakID, DeploySHA, PreviousSHA, Status string }, 0, len(out.Soaks))
+	for _, sk := range out.Soaks {
+		rows = append(rows, struct{ SoakID, DeploySHA, PreviousSHA, Status string }{sk.SoakID, sk.DeploySHA, sk.PreviousSHA, sk.Status})
+	}
+	return rows
+}
+
+// hubHolds is the repository's release-train deploy and release holds.
+func hubHolds(t testing.TB, s *Server) (deployHold, releaseHold bool) {
+	t.Helper()
+	var rt struct {
+		DeployHold  bool `json:"deployHold"`
+		ReleaseHold bool `json:"releaseHold"`
+	}
+	hubGetJSON(t, s, hubRepoPath+"/release-train", &rt)
+	return rt.DeployHold, rt.ReleaseHold
+}
+
+// sentryDefectPayload is a Sentry issue-alert webhook delivery of one event.
+// deploySHA, when set, is the event's deploy_sha tag.
+func sentryDefectPayload(eventID, errType, value, function, deploySHA string) map[string]any {
+	tags := [][]string{{"environment", "production"}}
+	if deploySHA != "" {
+		tags = append(tags, []string{"deploy_sha", deploySHA})
+	}
+	return map[string]any{
+		"action":  "triggered",
+		"project": "web",
+		"data": map[string]any{"event": map[string]any{
+			"event_id": eventID, "level": "fatal", "environment": "production", "tags": tags,
+			"message": "checkout failed for alice@example.com with Authorization: Bearer sk-live-0123456789abcdef0123456789",
+			"exception": map[string]any{"values": []any{map[string]any{
+				"type": errType, "value": value,
+				"stacktrace": map[string]any{"frames": []any{map[string]any{
+					"filename": "app/checkout.ts", "function": function, "lineno": 42, "in_app": true,
+				}}},
+			}}},
+		}},
+	}
+}
+
+// TestITHubDefectIngestSoakRollbackBreakersAndRetro: a lotan-server hosting
+// [flows.defects] beside [flows.alerts], with per-source defect webhook
+// secrets and a trusted deploy adapter declaring verify_command,
+// rollback_command and a soak window, over the Dolt double. A Sentry event
+// is admitted only on its own route with its own secret, redacted of secrets
+// and PII before it is stored or framed as <untrusted-flow-data> evidence on
+// a repro-first forward-fix bead; its escape retro files a caused-by sibling
+// bead and a human-gated Tier-2 guardrail bead. A Grafana alert on the alert
+// webhook adopts the open alert bead instead of filing a duplicate. A
+// soak-correlated event collapses onto one deploy regression, rolls the
+// runtime back to the previous commit and sets deploy_hold and release_hold.
+// Then the per-repo open-defect cap suppresses a drain, a fingerprint storm
+// pauses drains until a human admin (never a supervisor) resumes, and a
+// deploy whose smoke check and rollback both fail halts the repository until
+// an operator rollback and resume. main is never reverted.
+func TestITHubDefectIngestSoakRollbackBreakersAndRetro(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-15",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Canonical runtime defect ingestion with secret/PII redaction and taint framing",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Post-deploy smoke verification, soak window, and autonomous roll-forward runtime rollback",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Four deterministic defect circuit breakers and durable migration v5 store",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Mandatory originating-epic caused-by attribution on Dolt and defect beads",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Caused-by escape retro, sibling-defect sweep, and two-tier guardrail updater",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Authenticated defect, soak, retro, storm-resume, and runtime rollback HTTP APIs",
+		},
+	})
+	e := NewEnv(t)
+	const (
+		epic      = "app-epic1"
+		alertBead = "app-noisy1"
+		sha1      = "1111111111111111111111111111111111111111"
+		sha2      = "2222222222222222222222222222222222222222"
+		sha3      = "3333333333333333333333333333333333333333"
+	)
+	dolt := StartDolt(t,
+		DoltIssue{ID: epic, Title: "Checkout revamp", IssueType: "epic"},
+		DoltIssue{ID: alertBead, Title: "Disk pressure on db-1 (needs a bigger volume)", Labels: []string{"source:grafana"}},
+	)
+	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
+
+	secrets := map[string]string{"sentry": "itest-sentry-secret", "otel": "itest-otel-secret", "revert": "itest-revert-secret", "grafana": "itest-grafana-secret"}
+	secretFile := func(name string) string {
+		path := filepath.Join(e.Root, "secrets", name)
+		writeFile(t, path, secrets[name]+"\n", 0o600)
+		return path
+	}
+	// The trusted adapter: the deploy always succeeds; the smoke check and the
+	// rollback log their commits and fail while their marker file exists.
+	deployLog := filepath.Join(e.Root, "deploy.log")
+	verifyFails, rollbackFails := filepath.Join(e.Root, "verify-fails"), filepath.Join(e.Root, "rollback-fails")
+	deployScript, verifyScript, rollbackScript := filepath.Join(e.Root, "deploy"), filepath.Join(e.Root, "verify"), filepath.Join(e.Root, "rollback")
+	writeFile(t, deployScript, "#!/bin/sh\nexit 0\n", 0o700)
+	writeFile(t, verifyScript, "#!/bin/sh\nprintf 'verify %s\\n' \"$LOTAN_DEPLOY_SHA\" >> \"$1\"\n[ -e \"$2\" ] && exit 1\nexit 0\n", 0o700)
+	writeFile(t, rollbackScript, "#!/bin/sh\nprintf 'rollback %s from %s\\n' \"$LOTAN_ROLLBACK_TARGET_SHA\" \"$LOTAN_FAILED_DEPLOY_SHA\" >> \"$1\"\n[ -e \"$2\" ] && exit 1\nexit 0\n", 0o700)
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[flows.defects]
+enabled = true
+[flows.alerts]
+enabled = true
+
+[defects]
+drain_mode = "bead-only"
+max_open_defects_per_repo = 4
+storm_threshold = 5
+storm_window = "1h"
+storm_cooldown = "24h"
+
+[defects.webhooks.sentry-prod]
+mapper = "sentry"
+secret_file = %q
+target_repo = %[5]q
+
+[defects.webhooks.otel-prod]
+mapper = "otel"
+secret_file = %[2]q
+target_repo = %[5]q
+
+[defects.webhooks.reverts]
+mapper = "git-revert"
+secret_file = %[3]q
+target_repo = %[5]q
+
+[alerts.webhooks.grafana]
+secret_file = %[4]q
+target_repo = %[5]q
+
+[deploy]
+default_adapter = "web"
+
+[deploy.adapters.web]
+command = [%[6]q]
+timeout = "30s"
+verify_command = [%[7]q, %[9]q, %[10]q]
+rollback_command = [%[8]q, %[9]q, %[11]q]
+soak_window = "10m"
+`, secretFile("sentry"), secretFile("otel"), secretFile("revert"), secretFile("grafana"), hubRepoName,
+		deployScript, verifyScript, rollbackScript, deployLog, verifyFails, rollbackFails), 0o600)
+
+	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg)
+	waitHubRepo(t, s)
+	sup := connectHubSupervisor(t, s, "sup-defects")
+	workerToken := mintWorkerToken(t, s, "itest-worker", hubRepoName)
+	supToken := func() string {
+		code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, map[string]any{"name": "sup", "role": "supervisor", "repos": []string{hubRepoName}})
+		var minted struct {
+			Token string `json:"token"`
+		}
+		if (code != http.StatusOK && code != http.StatusCreated) || json.Unmarshal(body, &minted) != nil || minted.Token == "" {
+			t.Fatalf("mint supervisor token = %d %s", code, body)
+		}
+		return minted.Token
+	}()
+	type ingestReply struct {
+		Recorded   int `json:"recorded"`
+		Correlated int `json:"correlated"`
+		Defects    []struct {
+			DefectID string `json:"defectId"`
+			Status   string `json:"status"`
+			BeadID   string `json:"beadId"`
+		} `json:"defects"`
+	}
+	ingest := func(source, token string, payload any) ingestReply {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodPost, "/api/v1/defects/ingest/"+source, token, payload)
+		var out ingestReply
+		if code != http.StatusOK || json.Unmarshal(body, &out) != nil || out.Recorded != 1 {
+			t.Fatalf("POST defects/ingest/%s = %d %s, want 200 recording one event", source, code, body)
+		}
+		return out
+	}
+
+	// ---- per-source token isolation ----
+	const sentryHook = "/api/v1/defects/ingest/sentry-prod"
+	first := sentryDefectPayload("evt-checkout-1", "TypeError", "cannot read id of undefined", "submit", "")
+	for _, c := range []struct {
+		name, method, path, token string
+		want                      int
+	}{
+		{"no token", http.MethodPost, sentryHook, "", http.StatusUnauthorized},
+		{"a wrong token", http.MethodPost, sentryHook, "itest-nope", http.StatusUnauthorized},
+		{"another source's secret", http.MethodPost, sentryHook, secrets["otel"], http.StatusUnauthorized},
+		{"its secret on another source", http.MethodPost, "/api/v1/defects/ingest/otel-prod", secrets["sentry"], http.StatusUnauthorized},
+		{"its secret on another route", http.MethodGet, "/api/v1/repos", secrets["sentry"], http.StatusUnauthorized},
+		{"a worker token", http.MethodPost, sentryHook, workerToken, http.StatusForbidden},
+	} {
+		var body any
+		if c.method == http.MethodPost {
+			body = first
+		}
+		if code, out := hubCall(t, s, c.method, c.path, c.token, body); code != c.want {
+			t.Errorf("%s %s with %s = %d %s, want %d", c.method, c.path, c.name, code, out, c.want)
+		}
+	}
+
+	// ---- ingest: redaction, taint framing and a repro-first bead ----
+	got := ingest("sentry-prod", secrets["sentry"], first)
+	if len(got.Defects) != 1 || got.Defects[0].BeadID == "" || got.Defects[0].Status != "remediating" {
+		t.Fatalf("Sentry ingest defects %+v, want one remediating defect with a forward-fix bead", got.Defects)
+	}
+	checkout, checkoutBead := got.Defects[0].DefectID, got.Defects[0].BeadID
+	rows := hubAuditRows(t, s, "defect.ingest")
+	if !slices.Contains(rows, "ok:") || !slices.ContainsFunc(rows, func(r string) bool { return strings.HasPrefix(r, "denied:") }) {
+		t.Errorf("defect.ingest audit rows %v, want an ok row and the worker's denied row", rows)
+	}
+	code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/defects/"+checkout, s.Token, nil)
+	if code != http.StatusOK || !strings.Contains(string(body), "REDACTED") {
+		t.Fatalf("GET defects/%s = %d %s, want 200 with the stored event redacted", checkout, code, body)
+	}
+	bead, _ := dolt.Issue(checkoutBead)
+	for where, text := range map[string]string{"the stored defect": string(body), "the forward-fix bead": bead.Title + bead.Description} {
+		if strings.Contains(text, "alice@example.com") || strings.Contains(text, "sk-live-") {
+			t.Errorf("%s leaked a secret or PII:\n%s", where, text)
+		}
+	}
+	if !strings.Contains(bead.Description, "<untrusted-flow-data>") || bead.IssueType != "bug" ||
+		!slices.Contains(bead.Labels, "defect") || !slices.Contains(bead.Labels, "defect:repro-required") {
+		t.Errorf("forward-fix bead %s = %+v, want a repro-required defect bug framing its evidence as <untrusted-flow-data>", checkoutBead, bead)
+	}
+
+	// ---- escape retro: caused-by sibling bead and a human-gated Tier-2 bead ----
+	retro := map[string]any{
+		"schema": "lotan.defect.retro/v1", "defect_id": checkout, "hub_repo_id": hubRepoName,
+		"origin_epic": epic, "origin_confidence": "confirmed", "escape_stage": "over-mocked-test", "escape_class": "unchecked-id",
+		"root_cause_summary": "the checkout submit read an id the cart had not loaded",
+		"tier2_eligible":     true, "tier2_trigger_reason": "severity:p0",
+		"sibling_findings": []any{map[string]any{"file": "app/cart.ts", "line": 17, "symbol": "total", "summary": "the cart total reads the same unchecked id"}},
+		"guardrail_proposals": []any{
+			map[string]any{"tier": 1, "kind": "test", "target_path": "app/checkout.test.ts", "rationale": "pin the unloaded-cart submit"},
+			map[string]any{"tier": 2, "kind": "lint", "target_path": ".eslintrc.json", "rationale": "forbid unchecked optional id reads"},
+		},
+	}
+	var filed struct {
+		SiblingsFiled int      `json:"siblingsFiled"`
+		SiblingBeads  []string `json:"siblingBeads"`
+		Tier2Eligible bool     `json:"tier2Eligible"`
+		Tier2BeadID   string   `json:"tier2BeadId"`
+	}
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/defects/"+checkout+"/retro", supToken, retro)
+	if code != http.StatusOK || json.Unmarshal(body, &filed) != nil || filed.SiblingsFiled != 1 || len(filed.SiblingBeads) != 1 || !filed.Tier2Eligible || filed.Tier2BeadID == "" {
+		t.Fatalf("supervisor POST retro = %d %s, want one filed sibling and a Tier-2 guardrail bead", code, body)
+	}
+	sibling, _ := dolt.Issue(filed.SiblingBeads[0])
+	if !slices.Equal(sibling.CausedBy, []string{epic}) || !slices.Contains(sibling.Labels, "defect:repro-required") || !strings.Contains(sibling.Metadata, `"origin_epic":"`+epic+`"`) {
+		t.Errorf("sibling bead %+v, want caused-by %s with metadata.defect_origin naming it", sibling, epic)
+	}
+	guard, _ := dolt.Issue(filed.Tier2BeadID)
+	if !slices.Equal(guard.CausedBy, []string{epic}) || !slices.Contains(guard.Labels, "gate:ready-pr") || !slices.Contains(guard.Labels, "guardrail:tier2") || slices.Contains(guard.Labels, "merged-pr") {
+		t.Errorf("Tier-2 guardrail bead %+v, want caused-by %s, gate:ready-pr and guardrail:tier2, never merged-pr", guard, epic)
+	}
+	if is, _ := dolt.Issue(epic); is.Status != "open" {
+		t.Errorf("the caused-by epic is %s, want it untouched and open", is.Status)
+	}
+
+	// ---- Grafana through the alert webhook adopts the open alert bead ----
+	before := len(dolt.Issues())
+	if code, body := hubCall(t, s, http.MethodPost, "/api/v1/alerts/webhook/grafana", secrets["grafana"], grafanaPayload("firing", "fp-disk", "Disk pressure on db-1")); code != http.StatusOK {
+		t.Fatalf("POST alerts/webhook/grafana = %d %s, want 200", code, body)
+	}
+	disk := listHubDefects(t, s, s.Token).defectWhere(t, "the Grafana alert", func(d hubDefectRow) bool { return d.SourceKind == "alertmanager" })
+	if disk.BeadID != alertBead || len(dolt.Issues()) != before {
+		t.Errorf("Grafana defect bead %q with %d beads (was %d), want the open alert bead %s adopted and no new bead", disk.BeadID, len(dolt.Issues()), before, alertBead)
+	}
+	if is, _ := dolt.Issue(alertBead); !slices.ContainsFunc(is.Labels, func(l string) bool { return strings.HasPrefix(l, "defect-fp:") }) {
+		t.Errorf("alert bead labels %v, want its defect-fp: fingerprint label", is.Labels)
+	}
+
+	// ---- smoke + soak: a soak-correlated defect rolls the runtime back ----
+	type deployReply struct {
+		Error      string `json:"error"`
+		PostDeploy *struct {
+			SoakID string `json:"soakId"`
+			Status string `json:"status"`
+		} `json:"postDeploy"`
+	}
+	deploy := func(sha string) (int, deployReply) {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", s.Token, map[string]any{"adapter": "web", "deploySha": sha, "previousSha": sha1})
+		var out deployReply
+		_ = json.Unmarshal(body, &out)
+		return code, out
+	}
+	code, dep := deploy(sha2)
+	if code != http.StatusOK || dep.PostDeploy == nil || dep.PostDeploy.Status != "soaking" {
+		t.Fatalf("deploy %s = %d %+v (post-deploy %+v), want 200 with a verified deploy soaking", sha2, code, dep, dep.PostDeploy)
+	}
+	soakID := dep.PostDeploy.SoakID
+	regression := ingest("sentry-prod", secrets["sentry"], sentryDefectPayload("evt-cart-1", "RangeError", "cart index out of range", "render", sha2))
+	if regression.Correlated != 1 {
+		t.Errorf("soak-window event %+v, want it collapsed onto the deploy regression", regression)
+	}
+	sup.waitKind(t, "defects", "defect-soak-rolled-back")
+	soaks := hubSoakRows(t, s)
+	if len(soaks) != 1 || soaks[0].SoakID != soakID || soaks[0].Status != "rolled_back" || soaks[0].PreviousSHA != sha1 {
+		t.Errorf("soaks %+v, want %s rolled back to %s", soaks, soakID, sha1)
+	}
+	if dh, rh := hubHolds(t, s); !dh || !rh {
+		t.Errorf("holds after the soak rollback: deploy=%v release=%v, want both set", dh, rh)
+	}
+	if out, _ := os.ReadFile(deployLog); !strings.Contains(string(out), "rollback "+sha1+" from "+sha2) {
+		t.Errorf("deploy log %q, want rollback_command run toward %s from %s", out, sha1, sha2)
+	}
+	fix := listHubDefects(t, s, s.Token).defectWhere(t, "the deploy regression", func(d hubDefectRow) bool { return d.SoakID == soakID })
+	if fix.BeadID == "" || fix.Status != "remediating" || !strings.HasPrefix(fix.Title, "Deploy regression") {
+		t.Errorf("deploy regression defect %+v, want one remediating forward-fix bead", fix)
+	}
+	if code, out := deploy(sha3); code != http.StatusConflict || out.Error != "deploy-hold" {
+		t.Errorf("deploy under deploy_hold = %d %+v, want 409 deploy-hold", code, out)
+	}
+
+	// ---- breaker: the open-defect cap suppresses the next drain ----
+	otel := map[string]any{"resourceLogs": []any{map[string]any{
+		"resource": map[string]any{"attributes": []any{map[string]any{"key": "service.name", "value": map[string]any{"stringValue": "payments"}}}},
+		"scopeLogs": []any{map[string]any{"logRecords": []any{map[string]any{
+			"severityNumber": 17, "body": map[string]any{"stringValue": "payment worker crashed"},
+			"attributes": []any{map[string]any{"key": "exception.type", "value": map[string]any{"stringValue": "PanicError"}}},
+		}}}},
+	}}}
+	if capped := ingest("otel-prod", secrets["otel"], otel); capped.Defects[0].BeadID != "" {
+		t.Errorf("an OTel defect past the open-defect cap filed bead %s", capped.Defects[0].BeadID)
+	}
+	sup.waitKind(t, "defects", "defect-cap-reached")
+
+	// ---- breaker: a fingerprint storm pauses drains until a human resumes ----
+	ingest("reverts", secrets["revert"], map[string]any{
+		"repo": hubRepoName, "id": "4444444444444444444444444444444444444444",
+		"message": "Revert \"feat: cart totals\"\n\nThis reverts commit " + sha2 + ".",
+	})
+	sup.waitKind(t, "defects", "defect-storm-paused")
+	if st := listHubDefects(t, s, supToken).Status; !st.StormPaused {
+		t.Errorf("breaker state %+v after the storm, want storm_paused (read by the supervisor)", st)
+	}
+	resume := hubRepoPath + "/defects/resume"
+	if code, out := hubCall(t, s, http.MethodPost, resume, supToken, map[string]any{}); code != http.StatusForbidden {
+		t.Errorf("supervisor POST defects/resume = %d %s, want 403", code, out)
+	}
+	if code, out := hubCall(t, s, http.MethodPost, resume, s.Token, map[string]any{}); code != http.StatusOK {
+		t.Fatalf("admin POST defects/resume = %d %s, want 200", code, out)
+	}
+	if st := listHubDefects(t, s, s.Token).Status; st.StormPaused {
+		t.Errorf("breaker state %+v after the admin resume, want the storm cleared", st)
+	}
+	var resumes []string
+	for _, row := range gateAudit(t, s, "defect.resume") {
+		resumes = append(resumes, row.Outcome+":"+row.ActorRole)
+	}
+	if !slices.Equal(resumes, []string{"ok:admin"}) {
+		t.Errorf("defect.resume audit %v, want the admin's resume ok", resumes)
+	}
+	if !slices.ContainsFunc(gateAudit(t, s, "api.request"), func(row gateAuditRow) bool {
+		return row.Outcome == "denied" && row.ActorRole == "supervisor" && strings.HasSuffix(row.Target, "/defects/resume")
+	}) {
+		t.Errorf("no denied api.request audit row for the supervisor's resume")
+	}
+
+	// ---- breaker: a failed smoke check whose rollback also fails halts ----
+	if code, out := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/holds", s.Token, map[string]any{"deployHold": false, "releaseHold": false, "reason": "forward fix shipped"}); code != http.StatusOK {
+		t.Fatalf("clearing the holds = %d %s", code, out)
+	}
+	writeFile(t, verifyFails, "x\n", 0o600)
+	writeFile(t, rollbackFails, "x\n", 0o600)
+	if code, out := deploy(sha3); code != http.StatusBadGateway || out.Error != "rollback-failed" {
+		t.Fatalf("deploy %s with failing smoke and rollback = %d %+v, want 502 rollback-failed", sha3, code, out)
+	}
+	sup.waitKind(t, "defects", "defect-rollback-failed")
+	if st := listHubDefects(t, s, s.Token).Status; !st.Halted {
+		t.Errorf("breaker state %+v after the failed rollback, want halted", st)
+	}
+	if dh, rh := hubHolds(t, s); !dh || !rh {
+		t.Errorf("holds after the failed rollback: deploy=%v release=%v, want both kept", dh, rh)
+	}
+
+	// ---- operator rollback, then resume ----
+	for _, f := range []string{verifyFails, rollbackFails} {
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, out := hubCall(t, s, http.MethodPost, hubRepoPath+"/rollback", s.Token, map[string]any{"soakId": soakID}); code != http.StatusConflict {
+		t.Errorf("POST rollback of the already rolled-back soak = %d %s, want 409", code, out)
+	}
+	var rolled struct {
+		Soak struct {
+			DeploySHA string `json:"deploySha"`
+			Status    string `json:"status"`
+		} `json:"soak"`
+	}
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/rollback", supToken, map[string]any{"reason": "retry after fixing the runtime"})
+	if code != http.StatusOK || json.Unmarshal(body, &rolled) != nil || rolled.Soak.DeploySHA != sha3 || rolled.Soak.Status != "rolled_back" {
+		t.Fatalf("supervisor POST rollback = %d %s, want 200 rolling %s back", code, body, sha3)
+	}
+	if code, out := hubCall(t, s, http.MethodPost, resume, s.Token, map[string]any{}); code != http.StatusOK {
+		t.Fatalf("admin POST defects/resume after the rollback = %d %s", code, out)
+	}
+	if st := listHubDefects(t, s, s.Token).Status; st.Halted || st.StormPaused {
+		t.Errorf("breaker state %+v after the operator resume, want neither halted nor paused", st)
+	}
+
+	// Lotan rolls forward: main was never reverted and nothing ran gh.
+	if got := e.Git("--git-dir", e.Origin, "rev-parse", "main"); got != mainSHA {
+		t.Errorf("upstream main moved from %s to %s; a rollback must never revert main", mainSHA, got)
+	}
+	for _, bad := range []string{"panic", "database is locked", "itest-sentry-secret", "alice@example.com"} {
+		if strings.Contains(s.Output(), bad) {
+			t.Errorf("lotan-server output contains %q:\n%s", bad, s.Output())
+		}
 	}
 }

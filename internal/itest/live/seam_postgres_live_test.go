@@ -7,9 +7,12 @@ package itestlive_test
 // replica on the migrated one, state shared between them and kept across a
 // restart, lease
 // exclusivity and fencing under concurrent creates from two store
-// connections, as the servers then report it, and the hub_flow_state table
-// (migration v3) round-tripping flow state between them. Everything lives in a scratch
-// schema dropped at the end, so the DSN may name a shared database.
+// connections, as the servers then report it, the hub_flow_state table
+// (migration v3) round-tripping flow state between them, and the migration v5
+// defect tables (hub_deploy_soaks, hub_defects, hub_defect_events,
+// hub_defect_retros) shared between the connections, pruned by retention and
+// cleaned by DeleteRepo. Everything lives in a scratch schema dropped at the
+// end, so the DSN may name a shared database.
 
 import (
 	"crypto/rand"
@@ -70,7 +73,12 @@ func scratchSchema(t *testing.T, dsn string) string {
 // is refused, the next lease gets token 2, and both servers report that
 // history. The migrated schema's hub_flow_state
 // rows can be put, read back (also from the second connection), upserted,
-// listed per flow in state-key order and deleted idempotently.
+// listed per flow in state-key order and deleted idempotently. Its migration
+// v5 defect tables hold a soaking deploy, a defect deduplicated on
+// (hub_repo_id, fingerprint) across both connections, its events (a
+// redelivered event_id refused) and its escape retro; PruneDefects drops only
+// aged events and resolved defects; and DeleteRepo removes every defect row
+// of the repository and no other repository's.
 func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -81,6 +89,8 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/web/spec.md#Persistent hub store and per-worker credential RBAC",
 			"openspec/specs/lotan/admission/spec.md#Lease TTL expiry, handoff release, and stale-worker fencing",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Four deterministic defect circuit breakers and durable migration v5 store",
+			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
 		},
 		MaxDuration: 2 * time.Minute,
 	})
@@ -240,5 +250,88 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	if got := keys("alerts"); !slices.Equal(got, []string{"webhook:grafana"}) {
 		t.Fatalf("ListFlowStates alerts after a delete = %q, want webhook:grafana only", got)
+	}
+
+	// Migration v5: the defect tables, shared between the two connections.
+	const defectRepo, otherRepo = "org/live-defects", "org/live-other"
+	for _, id := range []string{defectRepo, otherRepo} {
+		if err := stores[0].UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DoltHost: "127.0.0.1", DoltPort: 1, DoltDatabase: "app"}); err != nil {
+			t.Fatalf("UpsertRepo %s: %v", id, err)
+		}
+	}
+	old := now.AddDate(0, 0, -120)
+	for _, repo := range []string{defectRepo, otherRepo} {
+		if err := stores[0].UpsertDeploySoak(ctx, hubstore.DeploySoak{SoakID: "soak-" + repo, HubRepoID: repo, Adapter: "prod",
+			DeploySHA: "2222222", PreviousSHA: "1111111", Status: "soaking", ErrorThreshold: 1, StartedAt: now, SoakEndsAt: now.Add(10 * time.Minute)}); err != nil {
+			t.Fatalf("UpsertDeploySoak %s: %v", repo, err)
+		}
+	}
+	if soak, ok, err := stores[1].ActiveDeploySoak(ctx, defectRepo); err != nil || !ok || soak.SoakID != "soak-"+defectRepo {
+		t.Fatalf("ActiveDeploySoak on the other connection = %+v, %v, %v; want the soaking deploy", soak, ok, err)
+	}
+	defect := func(id, repo, fp, status string, seen time.Time) hubstore.Defect {
+		return hubstore.Defect{DefectID: id, HubRepoID: repo, Fingerprint: fp, SourceKind: "sentry", Severity: "p1", Status: status,
+			Title: "checkout " + id, OriginEpic: "app-epic1", OriginConfidence: "confirmed", FirstSeenAt: seen, LastSeenAt: seen}
+	}
+	if _, err := stores[0].UpsertDefect(ctx, defect("def-1", defectRepo, "00000000000000a1", "open", now)); err != nil {
+		t.Fatalf("UpsertDefect: %v", err)
+	}
+	again := defect("def-1", defectRepo, "00000000000000a1", "remediating", now)
+	again.BeadID, again.OccurrenceCount = "app-fix1", 2
+	if _, err := stores[1].UpsertDefect(ctx, again); err != nil {
+		t.Fatalf("UpsertDefect on the other connection: %v", err)
+	}
+	for _, d := range []hubstore.Defect{
+		defect("def-old", defectRepo, "00000000000000b2", "resolved", old),
+		defect("def-other", otherRepo, "00000000000000a1", "open", now),
+	} {
+		if _, err := stores[0].UpsertDefect(ctx, d); err != nil {
+			t.Fatalf("UpsertDefect %s: %v", d.DefectID, err)
+		}
+	}
+	if got, err := stores[0].GetDefectByFingerprint(ctx, defectRepo, "00000000000000a1"); err != nil || got.DefectID != "def-1" || got.Status != "remediating" || got.BeadID != "app-fix1" {
+		t.Fatalf("GetDefectByFingerprint = %+v, %v; want def-1 updated in place by the other connection", got, err)
+	}
+	event := func(id string, at time.Time) hubstore.DefectEvent {
+		return hubstore.DefectEvent{EventID: id, DefectID: "def-1", HubRepoID: defectRepo, Source: "sentry-prod", SourceKind: "sentry",
+			Fingerprint: "00000000000000a1", Severity: "p1", OccurredAt: at, IngestedAt: at, PayloadJSON: `{"title":"[REDACTED_PII]"}`}
+	}
+	for _, ev := range []hubstore.DefectEvent{event("evt-new", now), event("evt-old", old)} {
+		if err := stores[0].AppendDefectEvent(ctx, ev); err != nil {
+			t.Fatalf("AppendDefectEvent %s: %v", ev.EventID, err)
+		}
+	}
+	if err := stores[1].AppendDefectEvent(ctx, event("evt-new", now)); err == nil {
+		t.Fatalf("a redelivered event_id was appended twice")
+	}
+	if err := stores[1].UpsertDefectRetro(ctx, hubstore.DefectRetro{RetroID: "retro-def-1", DefectID: "def-1", HubRepoID: defectRepo, OriginEpic: "app-epic1",
+		EscapeStage: "over-mocked-test", EscapeClass: "unchecked-id", Summary: "an unloaded cart id", SiblingsFound: 1, SiblingsFiled: 1,
+		Tier2Eligible: true, Tier2BeadID: "app-guard1", CreatedAt: now, ReportJSON: `{"schema":"lotan.defect.retro/v1"}`}); err != nil {
+		t.Fatalf("UpsertDefectRetro: %v", err)
+	}
+	if retros, err := stores[0].ListDefectRetros(ctx, defectRepo, "app-epic1", 10); err != nil || len(retros) != 1 || !retros[0].Tier2Eligible {
+		t.Fatalf("ListDefectRetros = %+v, %v; want the Tier-2 eligible retro", retros, err)
+	}
+	if n, err := stores[1].CountDistinctFingerprintsSince(ctx, defectRepo, now.Add(-time.Hour)); err != nil || n != 1 {
+		t.Fatalf("CountDistinctFingerprintsSince = %d, %v; want 1", n, err)
+	}
+	if n, err := stores[0].PruneDefects(ctx, defectRepo, now.AddDate(0, 0, -90)); err != nil || n != 2 {
+		t.Fatalf("PruneDefects = %d, %v; want the aged event and the aged resolved defect", n, err)
+	}
+	if events, err := stores[1].ListDefectEvents(ctx, "def-1", 10); err != nil || len(events) != 1 || events[0].EventID != "evt-new" {
+		t.Fatalf("ListDefectEvents after the prune = %+v, %v; want evt-new only", events, err)
+	}
+	if err := stores[1].DeleteRepo(ctx, defectRepo); err != nil {
+		t.Fatalf("DeleteRepo: %v", err)
+	}
+	gone, err := stores[0].ListDefects(ctx, hubstore.DefectFilter{HubRepoID: defectRepo})
+	soaks, serr := stores[0].ListDeploySoaks(ctx, defectRepo, 10)
+	retros, rerr := stores[0].ListDefectRetros(ctx, defectRepo, "", 10)
+	events, eerr := stores[0].ListDefectEvents(ctx, "def-1", 10)
+	if err := errors.Join(err, serr, rerr, eerr); err != nil || len(gone)+len(soaks)+len(retros)+len(events) != 0 {
+		t.Fatalf("after DeleteRepo: %d defects, %d soaks, %d retros, %d events (%v); want none", len(gone), len(soaks), len(retros), len(events), err)
+	}
+	if kept, err := stores[0].ListDefects(ctx, hubstore.DefectFilter{HubRepoID: otherRepo}); err != nil || len(kept) != 1 {
+		t.Fatalf("the other repository's defects after DeleteRepo = %+v, %v; want its one defect kept", kept, err)
 	}
 }

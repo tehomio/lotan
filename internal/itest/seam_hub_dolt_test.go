@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,9 +27,10 @@ import (
 // a drift in doltbeads' SQL fails a scenario instead of passing silently.
 //
 // It models the bd 1.2.x schema only as far as doltbeads reads it: issues
-// with status, priority, type, assignee, notes and labels, parent-child and
-// blocks edges, and comments. Every write and Dolt commit message is kept
-// for the scenario to inspect.
+// with status, priority, type, assignee, description, notes, metadata and
+// labels, parent-child, blocks and caused-by edges, comments, and the
+// issue_prefix a create draws new ids from. Every write and Dolt commit
+// message is kept for the scenario to inspect.
 type DoltServer struct {
 	// Addr is 127.0.0.1:<port>; Port is the port alone.
 	Addr string
@@ -50,11 +52,14 @@ type DoltServer struct {
 // DoltIssue is one bead in the Dolt double.
 type DoltIssue struct {
 	ID, Title, Status, IssueType, Assignee, Notes string
+	Description, Metadata                         string
 	Priority                                      int
 	Labels                                        []string
-	// Parent is the parent-child target; Blockers are "blocks" targets.
+	// Parent is the parent-child target; Blockers are "blocks" targets;
+	// CausedBy are the non-blocking "caused-by" targets.
 	Parent   string
 	Blockers []string
+	CausedBy []string
 
 	created time.Time
 	closed  time.Time
@@ -97,6 +102,7 @@ func (d *DoltServer) Put(is DoltIssue) {
 	cp := is
 	cp.Labels = slices.Clone(is.Labels)
 	cp.Blockers = slices.Clone(is.Blockers)
+	cp.CausedBy = slices.Clone(is.CausedBy)
 	d.byID[is.ID] = &cp
 }
 
@@ -111,7 +117,25 @@ func (d *DoltServer) Issue(id string) (DoltIssue, bool) {
 	cp := *is
 	cp.Labels = slices.Clone(is.Labels)
 	cp.Blockers = slices.Clone(is.Blockers)
+	cp.CausedBy = slices.Clone(is.CausedBy)
 	return cp, true
+}
+
+// Issues returns a copy of every issue, in creation order.
+func (d *DoltServer) Issues() []DoltIssue {
+	d.mu.Lock()
+	ids := make([]string, 0, len(d.byID))
+	for _, is := range d.sortedLocked(func(*DoltIssue) bool { return true }) {
+		ids = append(ids, is.ID)
+	}
+	d.mu.Unlock()
+	out := make([]DoltIssue, 0, len(ids))
+	for _, id := range ids {
+		if is, ok := d.Issue(id); ok {
+			out = append(out, is)
+		}
+	}
+	return out
 }
 
 // Commits returns the Dolt commit messages so far.
@@ -364,6 +388,12 @@ func (d *DoltServer) serve(c net.Conn, id uint32) error {
 
 // ---- statements ---------------------------------------------------------
 
+// doltIssuePrefix is the tracker's issue_prefix: created beads are app-<4>.
+const doltIssuePrefix = "app"
+
+// doltCreatePriority finds the unquoted priority of an INSERT INTO issues.
+var doltCreatePriority = regexp.MustCompile(`'open', ([0-4]), '`)
+
 // doltColumns is what SHOW COLUMNS reports: doltbeads' requiredSchema.
 var doltColumns = map[string][]string{
 	"issues": {"id", "title", "description", "notes", "status", "priority", "issue_type", "assignee",
@@ -504,6 +534,9 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 			for _, b := range is.Blockers {
 				edge(b, "blocks")
 			}
+			for _, c := range is.CausedBy {
+				edge(c, "caused-by")
+			}
 		}
 		return m.rows(strCols("issue_id", "depends_on_issue_id", "type", "status"), rows)
 	case strings.HasPrefix(q, "SELECT COUNT(DISTINCT i.id) FROM issues i"):
@@ -566,8 +599,53 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 		d.comments = append(d.comments, lits[1]+": "+lits[3])
 		return m.ok(1)
 	case strings.HasPrefix(q, "UPDATE issues SET metadata ="):
-		if d.byID[lits[len(lits)-1]] == nil {
+		is := d.byID[lits[len(lits)-1]]
+		if is == nil {
 			return m.ok(0)
+		}
+		is.Metadata = lits[0]
+		return m.ok(1)
+	case strings.HasPrefix(q, "SELECT id FROM issues WHERE id ="):
+		var rows [][]*string
+		if d.byID[lits[0]] != nil {
+			rows = append(rows, []*string{strp(lits[0])})
+		}
+		return m.rows(strCols("id"), rows)
+	case strings.HasPrefix(q, "SELECT value FROM config WHERE"):
+		return m.rows(strCols("value"), [][]*string{{strp(doltIssuePrefix)}})
+	case strings.HasPrefix(q, "INSERT INTO issues"):
+		// id, title, description, design, acceptance_criteria, notes, 'open',
+		// issue_type, created_at, updated_at; the priority is unquoted.
+		if len(lits) < 10 || d.byID[lits[0]] != nil {
+			return m.fail(1062, "duplicate or malformed issue insert")
+		}
+		prio := 2
+		if p := doltCreatePriority.FindAllStringSubmatch(q, -1); len(p) > 0 {
+			prio, _ = strconv.Atoi(p[len(p)-1][1])
+		}
+		d.seq++
+		d.byID[lits[0]] = &DoltIssue{ID: lits[0], Title: lits[1], Description: lits[2], Status: "open", IssueType: lits[7],
+			Priority: prio, created: time.Date(2026, 1, 1, 0, 0, d.seq, 0, time.UTC)}
+		return m.ok(1)
+	case strings.HasPrefix(q, "INSERT INTO dependencies"):
+		// id, issue_id, type, depends_on_issue_id, created_at, created_by,
+		// then the NOT EXISTS guard's issue_id, depends_on_issue_id, type.
+		is := d.byID[lits[1]]
+		if is == nil {
+			return m.ok(0)
+		}
+		switch target := lits[3]; lits[2] {
+		case "parent-child":
+			is.Parent = target
+		case "blocks":
+			is.Blockers = append(is.Blockers, target)
+		case "caused-by":
+			if slices.Contains(is.CausedBy, target) {
+				return m.ok(0)
+			}
+			is.CausedBy = append(is.CausedBy, target)
+		default:
+			return m.fail(1105, "itest dolt double: unsupported dependency type "+lits[2])
 		}
 		return m.ok(1)
 	}
@@ -638,8 +716,12 @@ func (d *DoltServer) issueRowsLocked(m *myConn, ids []string) error {
 		if !is.closed.IsZero() {
 			closed = strp(is.closed.Format(time.DateTime))
 		}
-		rows = append(rows, []*string{strp(is.ID), strp(is.Title), strp(""), nil, strp(is.Notes), strp(is.Status),
-			strp(is.IssueType), strp(strconv.Itoa(is.Priority)), strp(is.created.Format(time.DateTime)), closed, nil})
+		var meta *string
+		if is.Metadata != "" {
+			meta = strp(is.Metadata)
+		}
+		rows = append(rows, []*string{strp(is.ID), strp(is.Title), strp(is.Description), nil, strp(is.Notes), strp(is.Status),
+			strp(is.IssueType), strp(strconv.Itoa(is.Priority)), strp(is.created.Format(time.DateTime)), closed, meta})
 	}
 	return m.rows(cols, rows)
 }
