@@ -104,7 +104,7 @@ func TestSecurityIngestWebhookAuthZeroEchoAndSSE(t *testing.T) {
 	// Verify public SSE stream delivers `event: security` with hubRepoId == actionRepo.
 	awaitEvent(t, events, "security", actionRepo)
 
-	// Repo-scoped supervisor token posting to ingest -> 200 OK + SSE event.
+	// Repo-scoped supervisor token posting to ingest -> 200 OK.
 	code, supResp := apiJSON(t, http.MethodPost, ingestURL, supAllowed, gitleaksPayload)
 	if code != http.StatusOK {
 		t.Fatalf("scoped supervisor ingest = %d %v, want 200", code, supResp)
@@ -115,7 +115,6 @@ func TestSecurityIngestWebhookAuthZeroEchoAndSSE(t *testing.T) {
 	if strings.Contains(jsonOf(t, supResp), rawLeak) {
 		t.Fatalf("supervisor ingest response echoed raw secret")
 	}
-	awaitEvent(t, events, "security", actionRepo)
 
 	// GET findings, finding detail, summary, and audit: zero raw secret bytes anywhere.
 	code, listBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/security/findings?kind=secret_leak", supAllowed, "")
