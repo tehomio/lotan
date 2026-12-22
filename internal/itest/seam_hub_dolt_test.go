@@ -617,7 +617,7 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 		}
 		return m.rows(strCols("id"), [][]*string{{strp(lits[0])}})
 	case strings.HasPrefix(q, "SELECT value FROM config WHERE `key` = 'issue_prefix'"):
-		return m.rows(strCols("value"), [][]*string{{strp(d.Prefix)}})
+		return m.rows(strCols("value"), [][]*string{{strp(d.prefixLocked())}})
 	case strings.HasPrefix(q, "SELECT i.id FROM issues i WHERE (i.ephemeral = 0 OR i.ephemeral IS NULL)"):
 		return m.rows(strCols("id"), idRows(d.listLocked(q, lits)))
 	case strings.HasPrefix(q, "INSERT INTO issues"):
@@ -631,55 +631,16 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 		}
 		is.Metadata = lits[0]
 		return m.ok(1)
-	case strings.HasPrefix(q, "SELECT value FROM config WHERE `key` = 'issue_prefix'"):
-		return m.rows(strCols("value"), [][]*string{{strp(d.prefix())}})
-	case strings.HasPrefix(q, "SELECT id FROM issues WHERE id ="):
-		var rows [][]*string
-		if is := d.byID[lits[0]]; is != nil {
-			rows = append(rows, []*string{strp(is.ID)})
-		}
-		return m.rows(strCols("id"), rows)
-	case strings.HasPrefix(q, "INSERT INTO issues (id, title, description,"): // create
-		// VALUES (id, title, description, '', '', '', 'open', <priority>, type, created, updated, 0)
-		pm := createPriority.FindStringSubmatch(q)
-		if len(lits) < 10 || pm == nil {
-			return m.fail(1105, "itest dolt double: malformed create: "+q)
-		}
-		priority, _ := strconv.Atoi(pm[1])
-		d.seq++
-		d.byID[lits[0]] = &DoltIssue{ID: lits[0], Title: lits[1], Description: lits[2], Status: "open",
-			IssueType: lits[7], Priority: priority, created: time.Date(2026, 1, 1, 0, 0, d.seq, 0, time.UTC)}
-		return m.ok(1)
-	case strings.HasPrefix(q, "INSERT INTO dependencies (id, issue_id, type, depends_on_issue_id,"):
-		// SELECT id, issue, type, depends_on, created, actor FROM DUAL WHERE NOT EXISTS (...)
-		is := d.byID[lits[1]]
-		if is == nil {
-			return m.ok(0)
-		}
-		switch lits[2] {
-		case "parent-child":
-			if is.Parent == lits[3] {
-				return m.ok(0)
-			}
-			is.Parent = lits[3]
-		case "blocks":
-			if slices.Contains(is.Blockers, lits[3]) {
-				return m.ok(0)
-			}
-			is.Blockers = append(is.Blockers, lits[3])
-		default:
-			return m.fail(1105, "itest dolt double: unsupported dependency type "+lits[2])
-		}
-		return m.ok(1)
 	}
 	return m.fail(1105, "itest dolt double: unsupported statement: "+q)
 }
 
-// createPriority reads the numeric priority out of an interpolated create.
-var createPriority = regexp.MustCompile(`'open', (\d+), `)
-
-// prefix is the bead id prefix of the tracker: that of its issues.
-func (d *DoltServer) prefix() string {
+// prefixLocked is the tracker's issue_prefix: Prefix when set, else that of
+// its issues, else "app".
+func (d *DoltServer) prefixLocked() string {
+	if d.Prefix != "" {
+		return d.Prefix
+	}
 	for id := range d.byID {
 		if i := strings.IndexByte(id, '-'); i > 0 {
 			return id[:i]
@@ -874,18 +835,17 @@ func (d *DoltServer) listLocked(q string, lits []string) []*DoltIssue {
 
 // insertIssueLocked answers Create's INSERT INTO issues: the literals are
 // id, title, description, three empty texts, 'open', the issue type and two
-// timestamps; the priority is the bare number after 'open'.
+// timestamps; the priority is the bare number after 'open'. A create
+// missing any of them is refused, so drift in sqlCreateIssue fails loudly.
 func (d *DoltServer) insertIssueLocked(m *myConn, q string, lits []string) error {
-	if len(lits) < 8 {
-		return m.fail(1105, "itest dolt double: malformed insert: "+q)
+	pm := insertPrioRE.FindStringSubmatch(q)
+	if len(lits) < 10 || pm == nil {
+		return m.fail(1105, "itest dolt double: malformed create: "+q)
 	}
 	if d.byID[lits[0]] != nil {
 		return m.fail(1062, "Duplicate entry '"+lits[0]+"' for key 'PRIMARY'")
 	}
-	prio := 2
-	if pm := insertPrioRE.FindStringSubmatch(q); pm != nil {
-		prio, _ = strconv.Atoi(pm[1])
-	}
+	prio, _ := strconv.Atoi(pm[1])
 	d.seq++
 	d.byID[lits[0]] = &DoltIssue{ID: lits[0], Title: lits[1], Description: lits[2], Status: "open", IssueType: lits[7],
 		Priority: prio, created: time.Date(2026, 1, 1, 0, 0, d.seq, 0, time.UTC), inserted: true}
@@ -914,7 +874,7 @@ func (d *DoltServer) insertDependencyLocked(m *myConn, lits []string) error {
 		}
 		is.Blockers = append(is.Blockers, target)
 	default:
-		return m.ok(0)
+		return m.fail(1105, "itest dolt double: unsupported dependency type "+lits[2])
 	}
 	return m.ok(1)
 }
