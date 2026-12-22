@@ -93,7 +93,11 @@ run commands not listed below.
       supervisor escalation update --diagnosis "<verified root cause>"
       --recommendation "<next step>" [--action clear-exhausted|reply|close-bead]
       --escalate <id>`; with no seeded id use `escalation record --kind <kind>
-      --summary "<one line>"`.
+      --summary "<one line>"`. Add `--action` only when the human's approval
+      alone unlocks a mechanical step; on a human-only gate the operator does
+      the physical step, so omit `--action` and never write a runnable
+      `clear-exhausted`, `bead create` or `drain add` command into the
+      recommendation.
 3. **Route by `kind`:**
    - `branch-reset-exhausted`: the one bounded reset ran. Do not reset again;
      judge as above (a root-cause bug may take the fix-bead path), never spawn a
