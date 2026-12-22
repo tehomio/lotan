@@ -268,3 +268,31 @@ func TestGeneratedMarkerRecognisesLotanSpellingOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderReviewShellAllowlist(t *testing.T) {
+	tmpl := "---\nname: agy-{{name}}\ndescription: {{description}}\nmodel: {{model}}\ntools: [{{tools}}]\n---\n" + GeneratedMarker + "\nRead `{{source}}`.\n"
+	cfg := "review_shell = [\"alpha\"]\n" + baseTOML + "\n[targets.agy]\npersonas = \".lotan/agy-agents/agy-{name}.md\"\n[roles]\nalpha = \"review\"\n"
+	inputs := withTiers(t, tiersTOML, map[string]*string{
+		ConfigPath:                           &cfg,
+		templatesDir + "agy-persona.md.tmpl": &tmpl,
+		".lotan/adapters/agy-tiers.toml":     s("[named_agents]\ncheap = \"flash\"\n"),
+	})
+	got := renderMap(t, fixture(inputs))[".lotan/agy-agents/agy-alpha.md"]
+	if !strings.Contains(got, "tools: [read_file, list_dir, grep_search, find_by_name, run_command]\n") {
+		t.Fatalf("review_shell reviewer should get run_command without mutating/spawn tools: %s", got)
+	}
+	for _, bad := range []struct {
+		name, config, want string
+	}{
+		{"unknown persona", "review_shell = [\"ghost\"]\n" + baseTOML + "\n[roles]\nalpha = \"review\"\n", "unknown persona"},
+		{"author persona", "review_shell = [\"alpha\"]\n" + baseTOML + "\n[roles]\nalpha = \"author\"\n", `role "review"`},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			in := withTiers(t, tiersTOML, map[string]*string{ConfigPath: s(bad.config)})
+			_, err := Render(fixture(in))
+			if err == nil || !strings.Contains(err.Error(), bad.want) {
+				t.Fatalf("Render error = %v; want substring %q", err, bad.want)
+			}
+		})
+	}
+}

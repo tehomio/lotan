@@ -35,6 +35,7 @@ type table = map[string]any
 // repo is what a Shachar repository declares about its personas.
 type repo struct {
 	descs, roles, bindings table
+	reviewShell            map[string]bool
 	piPattern, agyPattern  string
 	assets                 []overlay.Asset
 	ladder                 *tiers.Ladder
@@ -121,7 +122,7 @@ func (t *tree) corePersonaNames() ([]string, error) {
 // loadRepo reads the adapter manifest, the repository overlay and the tier
 // ladders, reporting each that is unusable as a finding.
 func (t *tree) loadRepo() *repo {
-	r := &repo{descs: table{}, roles: table{}, bindings: table{}, piPattern: defaultPiPattern}
+	r := &repo{descs: table{}, roles: table{}, bindings: table{}, reviewShell: map[string]bool{}, piPattern: defaultPiPattern}
 	if data, ok := t.readFinding(t.adapterPath(), "manifest-missing"); ok {
 		var cfg table
 		if _, err := toml.Decode(string(data), &cfg); err != nil {
@@ -129,6 +130,13 @@ func (t *tree) loadRepo() *repo {
 		} else {
 			r.descs, r.roles = sub(cfg, "descriptions"), sub(cfg, "roles")
 			r.bindings = sub(cfg, "persona", "pi")
+			if raw, ok := cfg["review_shell"].([]any); ok {
+				for _, item := range raw {
+					if name, ok := str(item); ok && name != "" {
+						r.reviewShell[name] = true
+					}
+				}
+			}
 			if p, ok := str(sub(cfg, "targets", "pi")["personas"]); ok && p != "" {
 				r.piPattern = p
 			}
@@ -210,6 +218,7 @@ func (t *tree) lintCore(r *repo, name string, target bool) {
 	p.Description, p.HasDescription = str(r.descs[name])
 	p.HasDescription = p.HasDescription && strings.TrimSpace(p.Description) != ""
 	p.Role, _ = str(r.roles[name])
+	p.ReviewShell = r.reviewShell[name]
 	binding, declared := r.bindings[name].(table)
 	p.ExcludeTools, p.HasExcludeTools = str(binding["excludeTools"])
 	p.Tools, p.HasTools = str(binding["tools"])

@@ -79,6 +79,9 @@ type Persona struct {
 	HasDescription  bool
 	// Role is "author", "review" or "" when none is declared.
 	Role string
+	// ReviewShell is true when a review persona is declared in adapter.toml's
+	// review_shell allowlist and may hold run_command on Agy.
+	ReviewShell bool
 	// Tier is the tier the ladder resolves, "" when it is unknown.
 	Tier string
 	// ExcludeTools is the manifest (or standalone frontmatter) excludeTools;

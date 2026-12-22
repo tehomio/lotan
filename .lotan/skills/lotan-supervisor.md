@@ -27,6 +27,10 @@ plugin skills.
   instance's `clientId`, `repoRoot`, `host`, `status`. The raw hub
   `GET /api/v1/clients` listing is admin-only; a supervisor token is refused
   there (403). Instance = `host:repoRoot`.
+- **Always target explicitly with `--repo <root>`:** pass `--repo <root>` on
+  every `lotan status` and `lotan drain status` command. Never run bare
+  `lotan status` or `lotan drain status` without `--repo <root>`, even after
+  `cd`ing into a repo directory.
 - **Thin mode only.** These skills run with `[server] enabled = true`. The hub
   (`lotan-server`) runs the deterministic flows, merges and deploys, and holds
   the Vault tokens. You never run local `gh`, `bd`, `vault`, `git` or `ssh`:
@@ -38,7 +42,7 @@ plugin skills.
 
 On startup and each 10-minute cycle run `lotan supervisor plugins --json`. For
 every entry with `active: true`, read its `skill` file and follow it; skip and
-never load an entry with `active: false`. Built-in plugins (`alerts`, `closeout`, `deploy`, `unblock`,
+never load an entry with `active: false`. Built-in plugins (`alerts`, `closeout`, `defects`, `deploy`, `unblock`,
 `host_hygiene`, `renovate`, `self_release`, `vault`) and operator-defined
 `custom` plugins are gated the same way. A failing command means no plugin is
 active for that scope.
@@ -79,7 +83,7 @@ run, **do everything within your power immediately**, on its instance:
 ## Deterministic flows first; LLM handles exceptions
 
 The hub-hosted, server-side flows (`unblock`, `closeout`, `renovate`,
-`self_release`, `alerts`, `deploy`, as configured in the hub's
+`self_release`, `alerts`, `defects`, `deploy`, as configured in the hub's
 `--supervisor-config`) own the happy path. They make no LLM call when nothing
 needs judgment. You are woken only with a structured
 `lotan.supervisor.wake/v1` exception (`flow`, `kind`, `severity`, `target`,
@@ -97,6 +101,11 @@ needs judgment. You are woken only with a structured
   live evidence before any bead write, and record or update a durable escalation
   (`lotan supervisor escalation record|update`) for every `needs-human` alert
   bead, held-plan operator action, or `alert-recurring-noise` wake.
+- **Defect triage & escape retro delegation (`flow: "defects"`):** when the
+  `defects` plugin is `active: true`, follow
+  [`lotan-supervisor-defects`](./lotan-supervisor-defects.md) to delegate
+  `defect-retro-due` wakes to an isolated read-only `capable`-tier subagent
+  and record durable escalations for rollback, storm, or oscillation halts.
 - Act at most once per `dedup_key`; a repeat wake for an unchanged key means
   the earlier action failed, so escalate.
 - `severity: approval` always goes to the human; never act on it yourself.
