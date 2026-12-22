@@ -37,6 +37,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubversion"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/worker"
 )
 
@@ -73,6 +74,12 @@ const (
 	envDoltPassword serverEnv = "LOTAN_SERVER_DOLT_PASSWORD"
 	envDoltTLS      serverEnv = "LOTAN_SERVER_DOLT_TLS"
 )
+
+// serverServiceName is lotan-server's default OTel service.name.
+const serverServiceName = "lotan-server"
+
+// telemetryShutdownTimeout bounds the final OTLP flush on exit.
+const telemetryShutdownTimeout = 5 * time.Second
 
 // defaultListen is loopback-only: exposing the hub beyond this machine is an
 // explicit --listen choice.
@@ -238,6 +245,17 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
+	// OTLP export is silent unless OTEL_EXPORTER_OTLP_* (or the user OTLP
+	// file) configures it, and never fatal: Install already reported its one
+	// line and returned disabled providers on error.
+	tel, _ := telemetry.Install(ctx, telemetry.Options{
+		Mode: telemetry.LongLived, ServiceName: serverServiceName, Component: telemetry.ComponentServer, Version: version,
+	})
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryShutdownTimeout)
+		defer cancel()
+		_ = tel.Shutdown(sctx)
+	}()
 	st, err := hubstore.Open(ctx, hubstore.Config{Driver: cfg.DBDriver, DSN: cfg.DBDSN})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: hub store: %v\n", program, err)
@@ -327,10 +345,23 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		},
 	}
 	var (
-		prCloseout *hubcloseout.PRCloseoutWorker
-		webhooks   *hubsupervisor.WebhookRegistry
+		prCloseout    *hubcloseout.PRCloseoutWorker
+		webhooks      *hubsupervisor.WebhookRegistry
+		devopsTargets *hubsupervisor.ServerDevOpsTargets
 	)
 	if supCfg != nil {
+		devopsTargets = supCfg.devopsTargets(store, mirrors, func(hubRepoID string) {
+			if srv != nil {
+				srv.PublishDevOps(hubRepoID)
+			}
+		}, log)
+		if devopsTargets != nil {
+			srvOpts.DevOps = &devopsIngestHandler{
+				reg:     &hubsupervisor.DevOpsIngestRegistry{Repos: supCfg.DevOpsIngest},
+				targets: devopsTargets,
+				host:    func() *hubsupervisor.Host { return host },
+			}
+		}
 		srvOpts.Deployer = supCfg.deployer()
 		srvOpts.MaxBranchResets = supCfg.Supervisor.Unblock.MaxBranchResets
 		if webhooks = supCfg.webhookRegistry(store); webhooks != nil {
@@ -372,7 +403,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			Server:     srv,
 			Changes:    srv.Registry(),
 			Webhooks:   webhooks,
-			Log:        log,
+			DevOps:     devopsTargets,
+			DevOpsMetrics: &hubsupervisor.MeterDevOpsMetrics{
+				Meter: tel.Meter(), Limiter: telemetry.NewDevOpsLabelLimiter(),
+			},
+			Log: log,
 		}); err != nil {
 			_ = l.Close()
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)

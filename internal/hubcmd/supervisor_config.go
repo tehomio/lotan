@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path"
@@ -47,6 +48,11 @@ const (
 	minNoiseRewakeCooldown  = time.Minute
 	maxNoiseRewakeCooldown  = 168 * time.Hour
 	maxNoiseRewakeThreshold = 1000
+
+	minDevOpsPollInterval = 5 * time.Minute
+	maxDevOpsPollInterval = 24 * time.Hour
+	minDevOpsCooldown     = time.Hour
+	maxDevOpsCooldown     = 168 * time.Hour
 )
 
 // Names of the flows lotan-server can host from --supervisor-config.
@@ -57,6 +63,7 @@ const (
 	flowCloseout = supervisorflows.CloseoutFlowName
 	flowRenovate = supervisorflows.RenovateFlowName
 	flowDeploy   = supervisorflows.DeployFlowName
+	flowDevOps   = supervisorflows.DevOpsFlowName
 )
 
 var (
@@ -64,6 +71,7 @@ var (
 	alertParentEpicPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
 	envNamePattern         = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	deployPersonaPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	ownerRepoPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}/[a-z0-9._-]{1,100}$`)
 )
 
 // RepoOverride holds optional per-repository overrides under [repos."owner/repo"].
@@ -72,6 +80,11 @@ type RepoOverride struct {
 	Closeout   hubsupervisor.CloseoutRepoPolicy
 	Renovate   *hubsupervisor.RenovateRepoOverride
 	Deploy     RepoDeployOverride
+	// DevOps is the raw [repos."owner/repo".devops] table: committable
+	// lifecycle [devops] SLO keys layered over the repository's own
+	// .agents/lifecycle.toml (validated by
+	// hubsupervisor.ValidateDevOpsSLOOverride); nil when absent.
+	DevOps map[string]any
 }
 
 // RepoDeployOverride holds per-repository deploy overrides under [repos.<r>.deploy].
@@ -103,6 +116,17 @@ type SupervisorConfig struct {
 	CloseoutFlow bool
 	RenovateFlow bool
 	DeployFlow   bool
+	DevOpsFlow   bool
+	// DevOpsGitHubPoll turns Layer 1 GitHub Actions polling on for the
+	// DevOps flow ([devops] github_poll, default true); it needs a server
+	// forge when the flow is enabled.
+	DevOpsGitHubPoll bool
+	// DevOpsMaxAPICallsPerTick bounds one repository's GitHub calls per
+	// DevOps tick ([devops] max_api_calls_per_tick, 10..500, default 100).
+	DevOpsMaxAPICallsPerTick int
+	// DevOpsIngest holds the per-repository ingest secrets of POST
+	// /api/v1/repos/{repoId}/devops/ingest, keyed by lowercased owner/repo.
+	DevOpsIngest map[string]hubsupervisor.DevOpsIngestConfig
 	// Guardrails is the top-level [guardrails] table (defaults from
 	// config.DefaultGuardrails).
 	Guardrails config.Guardrails
@@ -146,6 +170,9 @@ func DefaultSupervisorConfig() SupervisorConfig {
 		SyncHeldPRs:          true,
 		SyncInterval:         DefaultBranchSyncInterval,
 		Dependencies:         releasetrain.DefaultDepMatcher(),
+
+		DevOpsGitHubPoll:         true,
+		DevOpsMaxAPICallsPerTick: hubsupervisor.DefaultMaxAPICallsPerTick,
 	}
 }
 
@@ -158,6 +185,9 @@ func (c SupervisorConfig) ValidateWithRuntime(hasForge bool) error {
 	}
 	if c.RenovateFlow && !hasForge {
 		return errors.New("flows.renovate: enabled requires a server forge ([forge] or --forge-*)")
+	}
+	if c.DevOpsFlow && c.DevOpsGitHubPoll && !hasForge {
+		return errors.New("flows.devops: enabled with [devops] github_poll = true requires a server forge ([forge] or --forge-*); set github_poll = false to score ingested reports only")
 	}
 	return nil
 }
@@ -172,6 +202,7 @@ type supervisorConfigFile struct {
 	Closeout     *closeoutTable       `toml:"closeout"`
 	Renovate     *renovateTable       `toml:"renovate"`
 	Deploy       deployTable          `toml:"deploy"`
+	DevOps       *devopsTable         `toml:"devops"`
 	Repos        map[string]repoTable `toml:"repos"`
 	ReleaseTrain releaseTrainTable    `toml:"release_train"`
 	Dependencies dependenciesTable    `toml:"dependencies"`
@@ -313,6 +344,33 @@ type repoTable struct {
 	Closeout   *repoCloseoutTable `toml:"closeout"`
 	Renovate   *repoRenovateTable `toml:"renovate"`
 	Deploy     *repoDeployTable   `toml:"deploy"`
+	DevOps     map[string]any     `toml:"devops"`
+}
+
+// devopsTable is the server's [devops] policy of the DevOps flow.
+type devopsTable struct {
+	PollInterval        string                       `toml:"poll_interval"`
+	GitHubPoll          *bool                        `toml:"github_poll"`
+	RetentionDays       *int                         `toml:"retention_days"`
+	MaxOpenBeadsPerRepo *int                         `toml:"max_open_beads_per_repo"`
+	Cooldown            string                       `toml:"cooldown"`
+	DrainMode           string                       `toml:"drain_mode"`
+	MaxDrainPriority    *int                         `toml:"max_drain_priority"`
+	ParentEpic          string                       `toml:"parent_epic"`
+	MaxAPICallsPerTick  *int                         `toml:"max_api_calls_per_tick"`
+	CPDMinSamples       *int                         `toml:"cpd_min_samples"`
+	CPDWindowSize       *int                         `toml:"cpd_window_size"`
+	CPDMaxPValue        *float64                     `toml:"cpd_max_p_value"`
+	CPDMinRelativeDelta *float64                     `toml:"cpd_min_relative_delta"`
+	CPDMinAbsoluteMS    *float64                     `toml:"cpd_min_absolute_ms"`
+	Ingest              map[string]devopsIngestTable `toml:"ingest"`
+}
+
+// devopsIngestTable is one [devops.ingest."owner/repo"] entry.
+type devopsIngestTable struct {
+	Enabled    *bool  `toml:"enabled"`
+	SecretFile string `toml:"secret_file"`
+	SecretEnv  string `toml:"secret_env"`
 }
 
 type repoCloseoutTable struct {
@@ -431,6 +489,11 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 			return SupervisorConfig{}, err
 		}
 	}
+	if raw.DevOps != nil {
+		if err := cfg.applyDevOps(*raw.DevOps); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
 	if len(raw.Repos) > 0 {
 		if err := cfg.applyRepos(raw.Repos); err != nil {
 			return SupervisorConfig{}, err
@@ -470,6 +533,7 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	cfg.Supervisor.Closeout.Enabled = cfg.CloseoutFlow
 	cfg.Supervisor.Renovate.Enabled = cfg.RenovateFlow
 	cfg.Supervisor.Deploy.Enabled = cfg.DeployFlow
+	cfg.Supervisor.DevOps.Enabled = cfg.DevOpsFlow
 	if cfg.VaultRenewInterval > 0 {
 		cfg.Supervisor.Vault.RenewIntervalMinutes = int(cfg.VaultRenewInterval / time.Minute)
 	}
@@ -725,9 +789,13 @@ func (c *SupervisorConfig) applyFlows(raw map[string]flowTable) error {
 			if f.Enabled != nil {
 				c.DeployFlow = *f.Enabled
 			}
+		case flowDevOps:
+			if f.Enabled != nil {
+				c.DevOpsFlow = *f.Enabled
+			}
 		default:
-			return fmt.Errorf("flows.%s: unknown flow (allowed: %s, %s, %s, %s, %s, %s)",
-				name, flowVault, flowAlerts, flowUnblock, flowCloseout, flowRenovate, flowDeploy)
+			return fmt.Errorf("flows.%s: unknown flow (allowed: %s, %s, %s, %s, %s, %s, %s)",
+				name, flowVault, flowAlerts, flowUnblock, flowCloseout, flowRenovate, flowDeploy, flowDevOps)
 		}
 	}
 	return nil
@@ -1362,6 +1430,12 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 				Guardrails:      ov.Guardrails,
 			}
 		}
+		if rt.DevOps != nil {
+			if err := hubsupervisor.ValidateDevOpsSLOOverride(rt.DevOps); err != nil {
+				return fmt.Errorf("%s.devops: %w", prefix, err)
+			}
+			ov.DevOps = rt.DevOps
+		}
 		if rt.Deploy != nil {
 			if rt.Deploy.Adapter != "" {
 				if _, ok := c.Adapters[rt.Deploy.Adapter]; !ok {
@@ -1378,6 +1452,140 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 	}
 	c.Repos = out
 	return nil
+}
+
+func (c *SupervisorConfig) applyDevOps(d devopsTable) error {
+	out := c.Supervisor.DevOps
+	if d.PollInterval != "" {
+		v, err := parsePositiveDuration("devops.poll_interval", d.PollInterval)
+		if err != nil {
+			return err
+		}
+		if v < minDevOpsPollInterval || v > maxDevOpsPollInterval || v%time.Minute != 0 {
+			return fmt.Errorf("devops.poll_interval must be whole minutes from %s to %s", minDevOpsPollInterval, maxDevOpsPollInterval)
+		}
+		out.PollIntervalMinutes = int(v / time.Minute)
+	}
+	if d.Cooldown != "" {
+		v, err := parsePositiveDuration("devops.cooldown", d.Cooldown)
+		if err != nil {
+			return err
+		}
+		if v < minDevOpsCooldown || v > maxDevOpsCooldown || v%time.Hour != 0 {
+			return fmt.Errorf("devops.cooldown must be whole hours from %s to %s", minDevOpsCooldown, maxDevOpsCooldown)
+		}
+		out.CooldownHours = int(v / time.Hour)
+	}
+	for _, r := range []struct {
+		key      string
+		v        *int
+		dst      *int
+		low, top int
+	}{
+		{"retention_days", d.RetentionDays, &out.RetentionDays, 7, 365},
+		{"max_open_beads_per_repo", d.MaxOpenBeadsPerRepo, &out.MaxOpenBeadsPerRepo, 1, 20},
+		{"max_api_calls_per_tick", d.MaxAPICallsPerTick, &c.DevOpsMaxAPICallsPerTick, 10, 500},
+		{"cpd_min_samples", d.CPDMinSamples, &out.CPDMinSamples, 5, 50},
+		{"cpd_window_size", d.CPDWindowSize, &out.CPDWindowSize, 10, 200},
+	} {
+		if r.v == nil {
+			continue
+		}
+		if *r.v < r.low || *r.v > r.top {
+			return fmt.Errorf("devops.%s must be an integer from %d to %d, not %d", r.key, r.low, r.top, *r.v)
+		}
+		*r.dst = *r.v
+	}
+	if out.CPDWindowSize < 2*out.CPDMinSamples {
+		return errors.New("devops.cpd_window_size must be at least twice cpd_min_samples")
+	}
+	for _, r := range []struct {
+		key      string
+		v        *float64
+		dst      *float64
+		low, top float64
+	}{
+		{"cpd_max_p_value", d.CPDMaxPValue, &out.CPDMaxPValue, 0.0001, 0.05},
+		{"cpd_min_relative_delta", d.CPDMinRelativeDelta, &out.CPDMinRelativeDelta, 0.05, 2.0},
+		{"cpd_min_absolute_ms", d.CPDMinAbsoluteMS, &out.CPDMinAbsoluteMS, 0, 86400000},
+	} {
+		if r.v == nil {
+			continue
+		}
+		if !(*r.v >= r.low && *r.v <= r.top) {
+			return fmt.Errorf("devops.%s must be a number from %g to %g", r.key, r.low, r.top)
+		}
+		*r.dst = *r.v
+	}
+	if d.DrainMode != "" {
+		if err := validateDrainMode("devops.drain_mode", d.DrainMode); err != nil {
+			return err
+		}
+		out.DrainMode = d.DrainMode
+	}
+	if err := validateDrainPriority("devops.max_drain_priority", d.MaxDrainPriority); err != nil {
+		return err
+	}
+	if d.MaxDrainPriority != nil {
+		p := *d.MaxDrainPriority
+		out.MaxDrainPriority = &p
+	}
+	if d.ParentEpic != "" {
+		if !alertParentEpicPattern.MatchString(d.ParentEpic) {
+			return fmt.Errorf("devops.parent_epic must match %q", alertParentEpicPattern.String())
+		}
+		out.ParentEpic = d.ParentEpic
+	}
+	if d.GitHubPoll != nil {
+		c.DevOpsGitHubPoll = *d.GitHubPoll
+	}
+	ingest, err := parseDevOpsIngest(d.Ingest)
+	if err != nil {
+		return err
+	}
+	c.DevOpsIngest = ingest
+	c.Supervisor.DevOps = out
+	return nil
+}
+
+// parseDevOpsIngest validates the [devops.ingest."owner/repo"] entries:
+// exactly one of secret_file and secret_env each, keyed by a lowercased
+// owner/repo.
+func parseDevOpsIngest(raw map[string]devopsIngestTable) (map[string]hubsupervisor.DevOpsIngestConfig, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]hubsupervisor.DevOpsIngestConfig, len(raw))
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
+		norm := strings.ToLower(strings.TrimSpace(name))
+		prefix := fmt.Sprintf("devops.ingest.%q", norm)
+		if !ownerRepoPattern.MatchString(norm) {
+			return nil, fmt.Errorf("devops.ingest: repository keys must be \"owner/repo\" matching %q", ownerRepoPattern.String())
+		}
+		if _, dup := out[norm]; dup {
+			return nil, fmt.Errorf("%s: duplicate repository key after lowercasing", prefix)
+		}
+		t := raw[name]
+		if (t.SecretFile == "") == (t.SecretEnv == "") {
+			return nil, fmt.Errorf("%s.secret_file and %s.secret_env: exactly one must be set", prefix, prefix)
+		}
+		ic := hubsupervisor.DevOpsIngestConfig{Enabled: true, SecretEnv: t.SecretEnv}
+		if t.Enabled != nil {
+			ic.Enabled = *t.Enabled
+		}
+		if t.SecretEnv != "" && !envNamePattern.MatchString(t.SecretEnv) {
+			return nil, fmt.Errorf("%s.secret_env must be an environment variable name", prefix)
+		}
+		if t.SecretFile != "" {
+			p, err := expandConfigFilePath(prefix+".secret_file", t.SecretFile)
+			if err != nil {
+				return nil, err
+			}
+			ic.SecretFile = p
+		}
+		out[norm] = ic
+	}
+	return out, nil
 }
 
 func hasControl(s string) bool {

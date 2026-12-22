@@ -85,9 +85,13 @@ type Options struct {
 	// Webhooks, when set, configures push alert webhooks ingested via
 	// Host.IngestAlertWebhook.
 	Webhooks *WebhookRegistry
-	Tick     time.Duration
-	Now      func() time.Time
-	Log      *slog.Logger
+	// DevOps, when set, resolves the DevOps flow's targets and stores the
+	// reports Host.IngestDevOpsReport receives; after every DevOps run it
+	// tells OnChange which repositories the run evaluated.
+	DevOps *ServerDevOpsTargets
+	Tick   time.Duration
+	Now    func() time.Time
+	Log    *slog.Logger
 }
 
 // Host runs the flows and routes their wakes.
@@ -342,11 +346,7 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	env := supervisorflows.Env{
-		Config: h.o.Config, Now: h.o.Now(), Trigger: trigger, Forge: h.o.Forge, Guardrails: h.o.Guardrails,
-		Relay: h.o.Relay,
-		Logf:  func(format string, args ...any) { h.o.Log.Info(fmt.Sprintf(format, args...), "flow", name) },
-	}
+	env := h.env(name, trigger)
 	var tc *tickCounters
 	if h.o.Counters != nil {
 		// A store that cannot be read skips the run rather than letting
@@ -362,7 +362,19 @@ func (h *Host) run(ctx context.Context, name, trigger string) error {
 		h.o.Log.Warn("supervisor flow read a reset counter it could not load; budgets read as spent", "flow", name, "err", tc.err)
 	}
 	h.route(ctx, wakes)
+	if name == supervisorflows.DevOpsFlowName {
+		h.o.DevOps.changed()
+	}
 	return err
+}
+
+// env is the Env of one run of flow name.
+func (h *Host) env(name, trigger string) supervisorflows.Env {
+	return supervisorflows.Env{
+		Config: h.o.Config, Now: h.o.Now(), Trigger: trigger, Forge: h.o.Forge, Guardrails: h.o.Guardrails,
+		Relay: h.o.Relay,
+		Logf:  func(format string, args ...any) { h.o.Log.Info(fmt.Sprintf(format, args...), "flow", name) },
+	}
 }
 
 // WatchReleases runs the release-train watcher once and routes its wakes. It
