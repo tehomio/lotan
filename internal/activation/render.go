@@ -114,6 +114,59 @@ func Render(in Inputs) ([]byte, error) {
 	return settings, nil
 }
 
+// RenderUser builds the user-scope Pi settings document ($PI_CODING_AGENT_DIR/
+// settings.json) from in.Ladder, in.AdapterTOML and the existing in.Settings
+// (nil when absent). It sets only subagents.agentOverrides,
+// subagents.agentOverridesByProvider and subagents.reviewerBindings, keeping
+// every other key of the document, and of its subagents object, with its value
+// and position; defaultProvider, defaultModel and subagents.modelScope are
+// never written, so the operator's own defaults and personal user agents are
+// not overridden or blocked. in.Profile is ignored: the default provider is
+// the ladder's (see synthesizeProfile). The persona tier floors and the
+// orchestrator floor are enforced as Render does. It touches no filesystem.
+func RenderUser(in Inputs) ([]byte, error) {
+	names := in.Ladder.PersonaNames()
+	roles, err := personaRoles(in.AdapterTOML, in.Ladder, names)
+	if err != nil {
+		return nil, err
+	}
+	provider, _, err := synthesizeProfile(in.Ladder, names)
+	if err != nil {
+		return nil, err
+	}
+	providers := uniqueSorted(in.Ladder.Providers())
+	if !slices.Contains(providers, provider) {
+		return nil, fmt.Errorf("activation: default provider %q is bound by no tier of the ladder", provider)
+	}
+	personas, err := resolve(in.Ladder, names, providers, roles, provider)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := existingSettingsLabeled(in.Settings, userSettingsLabel)
+	if err != nil {
+		return nil, err
+	}
+	var subagents *object
+	if v, _ := doc.get("subagents"); v != nil {
+		subagents = v.(*object).clone()
+	} else {
+		subagents = &object{}
+	}
+	subagents.set("agentOverrides", agentOverrides(personas, provider))
+	subagents.set("agentOverridesByProvider", byProvider(personas, providers))
+	subagents.set("reviewerBindings", reviewerBindings(personas, providers))
+	doc.set("subagents", subagents)
+
+	settings, err := dumps(doc)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkFloor(in.Ladder, names, providers, settings); err != nil {
+		return nil, err
+	}
+	return settings, nil
+}
+
 // documents sets the provider defaults and the subagents block on doc and
 // renders it.
 func documents(doc *object, personas []persona, providers []string, provider, model string) ([]byte, error) {
@@ -333,20 +386,29 @@ func resolve(ladder Ladder, names, providers []string, roles map[string]string, 
 // absent. It must be a JSON object whose subagents, when present and not
 // null, is an object.
 func existingSettings(data []byte) (*object, error) {
+	return existingSettingsLabeled(data, SettingsPath)
+}
+
+// userSettingsLabel names the user-scope settings file in RenderUser errors.
+const userSettingsLabel = "user settings.json"
+
+// existingSettingsLabeled is existingSettings with label naming the file in
+// its errors.
+func existingSettingsLabeled(data []byte, label string) (*object, error) {
 	if data == nil {
 		return &object{}, nil
 	}
 	v, err := decodeOrdered(data)
 	if err != nil {
-		return nil, fmt.Errorf("activation: %s: %w", SettingsPath, err)
+		return nil, fmt.Errorf("activation: %s: %w", label, err)
 	}
 	doc, ok := v.(*object)
 	if !ok {
-		return nil, fmt.Errorf("activation: %s must contain a JSON object", SettingsPath)
+		return nil, fmt.Errorf("activation: %s must contain a JSON object", label)
 	}
 	if sub, _ := doc.get("subagents"); sub != nil {
 		if _, ok := sub.(*object); !ok {
-			return nil, fmt.Errorf("activation: %s subagents must be an object", SettingsPath)
+			return nil, fmt.Errorf("activation: %s subagents must be an object", label)
 		}
 	}
 	return doc, nil
