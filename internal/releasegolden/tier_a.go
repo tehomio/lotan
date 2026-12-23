@@ -32,6 +32,8 @@ const (
 	RunStatusPassed = "passed"
 	// RunStatusFailed indicates one or more executed tasks failed.
 	RunStatusFailed = "failed"
+	// RunStatusSkipped indicates zero active tasks were selected so no trials ran.
+	RunStatusSkipped = "skipped"
 
 	maxTaskOutputBytes = 8 << 10
 )

@@ -365,7 +365,7 @@ func runReleaseGoldenRun(argv []string, opts options, stdout, stderr io.Writer) 
 		if !evalEmit(f.json(opts), rep, text, stdout, stderr) {
 			return exitError
 		}
-		if rep.Status != releasegolden.RunStatusPassed {
+		if rep.Status != releasegolden.RunStatusPassed && rep.Status != releasegolden.RunStatusSkipped {
 			return exitTickFailed
 		}
 		return exitOK

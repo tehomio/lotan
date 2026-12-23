@@ -91,7 +91,7 @@ func RunTierB(ctx context.Context, d *bench.Dataset, opts TierBOptions) (RunRepo
 			Schema:     RunSchema,
 			Tier:       bench.RegressionTierAgentic,
 			DatasetID:  d.Manifest.DatasetID,
-			Status:     RunStatusPassed,
+			Status:     RunStatusSkipped,
 			TasksTotal: 0,
 			CostUSD:    0,
 			Results:    []TaskResult{},

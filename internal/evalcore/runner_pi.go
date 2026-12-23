@@ -154,7 +154,7 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	if err != nil {
 		return TrialOutput{}, err
 	}
-	mask := newMasker(r.keyValues(), login.secrets)
+	mask := newMasker(r.keyValues(), login.secrets, spec.Secrets)
 	args := piArgs(spec.Mount)
 	if s.skill != "" {
 		args = append(args, "--skill", s.skill)
@@ -231,9 +231,20 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 		}
 	}
 	if out.Status != StatusOK {
-		tail, _ := readCapped(stderr, 1<<20)
-		// Masked before the tail is cut, so a cut cannot split a secret.
+		const maxStderrRead = 1 << 20
+		// Read maxStderrRead plus the longest secret length so a secret
+		// straddling maxStderrRead is captured whole and masked; if stderr
+		// still exceeds the cap, drop the trailing maxLen bytes after masking
+		// so a partial secret prefix at the cut cannot leak.
+		tail, truncated := readCapped(stderr, maxStderrRead+int64(mask.maxLen))
 		tail = []byte(mask.String(string(tail)))
+		if truncated && mask.maxLen > 0 {
+			if len(tail) > mask.maxLen {
+				tail = tail[:len(tail)-mask.maxLen]
+			} else {
+				tail = nil
+			}
+		}
 		if len(tail) > maxStderrTail {
 			tail = tail[len(tail)-maxStderrTail:]
 		}

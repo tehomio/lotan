@@ -284,8 +284,9 @@ which journals the agent's lifetime and forwards signals.
 - **Eval credentials.** `skill`, `persona`, and `context eval run` without
   `--key-env` seed each trial with an access-only copy of the operator's Pi
   login (`internal/evalcore`). Refresh tokens are blanked, `!command` keys are
-  dropped, and the copy is removed when pi exits. Every secret in the host
-  store is masked in trial records. Only the host `pi auth` refreshes a token.
+  dropped, and the copy is removed when pi exits. `internal/evalcore` masks
+  every secret in the host store and any `TrialSpec.Secrets` from trial outputs
+  before truncation. Only the host `pi auth` refreshes a token.
   See [the decision record](./.agents/docs/decisions/eval-host-pi-login.md).
 - **Eval trial sandbox.** `internal/evalcore` confines each Pi trial and every
   code grader with its own allowlist sandbox, separate from `internal/sandbox`:
@@ -308,6 +309,12 @@ which journals the agent's lifetime and forwards signals.
   enforces the boundary by refusing mutating `lotan` subcommands whenever
   `LOTAN_QA_PROBE` is set. See
   [the QA isolation reference](./docs/scheduler-defects-qa.md#qa-probe-isolation).
+- **RC Layer 2 QA isolation.** `internal/releaseqa` runs the bundled
+  `qa-breaker` persona inside `internal/evalcore` against an ephemeral loopback
+  `lotan-server` with an ephemeral bearer token. It mounts only the RC diff,
+  risk profile, and affected specs, blocks reads of the host repository, and
+  removes `edit` and `write` tools. It masks the probe token in trial outputs
+  and reports, and verifies `git status` and `HEAD` before and after the run.
 - **Supervisor launch environment.** A multiplexer daemon does not pass the
   caller's environment to a new pane. `lotan supervisor start` therefore writes
   a filtered copy to a `0600` launch-env file. That file lives under
@@ -524,6 +531,7 @@ answer "where does X live?".
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`), the `DepMatcher` for dependency-update PRs, and the release-plan and readiness checks (`CheckActivePlan` over an `ActivePlanGate`, `CheckReadiness` over a `ReadinessGate`) that `hubcloseout.CheckMerge` applies |
 | `internal/releaseplan` | Pure decision logic of the release pipeline, with no I/O and no dependency beyond the standard library and `internal/releasetrain`: the deterministic risk scorer (`ScoreCandidate` sorts a candidate into the `patch`, `batchable` or `solo` train), the `go/parser` detector of `internal/hubstore/migrations.go` version collisions, the shared `release-plan-approve` and `release-promote` approval card contracts, and the `lotan.release.readiness/v1` attestation, which `AttestationSatisfied` accepts only for the exact head SHA (passed, or waived by an admin with a reason). `NewReadinessGate` builds the gate `CheckMerge` enforces |
 | `internal/releasegolden` | Two-tier Golden Bug-Bead Regression engine over `internal/bench` (`.agents/benchmarks/release-regression/`): Tier A zero-LLM deterministic binary replay under a 5-minute ceiling (`RunTierA`), deterministic risk/component/recency slicing and fail-closed USD-capped Tier B agentic replay (`SelectTierBSlice`, `RunTierB`), task auto-scaffolding (`ScaffoldTask`), and graduation (`GraduateTask`) |
+| `internal/releaseqa` | Layer 2 context-isolated, repo-read-only, diff-scoped `qa-breaker` RC QA (`Run`, `ParseVerdict`, `lotan.release.qa.run/v1`) over `internal/evalcore`: probes a booted RC `lotan-server` with an ephemeral token under a 15-minute ceiling and optional USD cap, and enforces a clean working tree and strict verdict allowlist |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, and runs argv without a shell under a scrubbed environment. A deploy (`Execute`) refuses on `deploy_hold`, a commit outside the default branch (`VerifyCommit`), or missing approval. An adapter may also declare a verify command (`ExecuteVerify`, a read-only post-deploy check), a rollback command and a soak window. `ExecuteRollback` is the emergency path: it ignores `deploy_hold` and approval, restores the previous deploy SHA, then re-runs verify. A rollback that does not verify comes back as `FailedRollback` for the caller to escalate |
 | `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; `DefectsFlow` in `internal/supervisorflows` consumes it |
 | `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, defects, self_release) that run without an LLM wake. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, attributes each deployed defect to its originating epic through the `DefectsOrigins` port (`lotan.defect.origin/v1`: the soak's deploy bead, a deploy bead whose approval attestation names the commit, or the deployed merge commit's subject, each confirmed in the tracker and walked to an epic, else `legacy-unattributed`), files forward-fix beads with a non-blocking `caused-by` edge to that origin, and applies the `internal/defects` breakers before any drain. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals |
@@ -641,7 +649,14 @@ unavailable instead of running the agent unsandboxed.
   runs regardless of that variable. `rc_sandbox_layer1` runs the deterministic
   stack and Tier A Golden replay (`internal/releasegolden`). `rc_agentic_layer2`
   fails closed when `run_agentic_qa` or `run_tier_b` is true without
-  `LOTAN_RC_LLM_API_KEY`, and skips cleanly otherwise. `rc_attest` runs after
+  `LOTAN_RC_LLM_API_KEY`, and skips cleanly otherwise. When the key is present,
+  it boots an ephemeral loopback RC `lotan-server` and runs
+  `lotan release qualify --layer 2` (`internal/releaseqa` and Tier B
+  `internal/releasegolden`). `internal/releaseqa.Run` refuses missing approval,
+  endpoint, or probe token, timeouts above 15 minutes, and unpriced or exceeded
+  USD caps. It also fails closed on any repository working-tree or `HEAD`
+  mutation, any `must-fix` finding, or output outside `ParseVerdict`'s strict
+  allowlist. `rc_attest` runs after
   Layer 1 completes and posts `lotan.release.readiness/v1` to
   `POST /api/v1/repos/{repoId}/release-qualifications` when hub credentials are
   set. It exits non-zero if Layer 1 or Layer 2 failed. See

@@ -395,6 +395,54 @@ timeout_s = 10
 			t.Fatalf("started %d trials, expected budget cap to halt unstarted trials", r.count())
 		}
 	})
+
+	t.Run("empty active Tier B selection returns skipped, not passed", func(t *testing.T) {
+		emptyRoot := t.TempDir()
+		writeFile(t, emptyRoot, "bench.toml", `schema_version = 1
+dataset_id = "release-regression"
+dataset_version = "1"
+kind = "release-regression"
+`, 0o644)
+		writeFile(t, emptyRoot, "fixtures/det-only/replay.sh", "#!/bin/sh\nexit 0\n", 0o755)
+		writeFile(t, emptyRoot, "tasks/det-only.toml", `id = "det-only"
+title = "deterministic only"
+surface = "cross-surface"
+tier = "micro"
+prompt = "replay"
+timeout_s = 30
+[fixture]
+dir = "fixtures/det-only"
+[regression]
+bead_id = "det-only"
+escaped_version = "v0.14.7"
+regression_tier = "deterministic"
+status = "active"
+replay_command = ["fixtures/det-only/replay.sh"]
+[expect.outcome]
+contains = [""]
+`, 0o644)
+		emptyDS, err := bench.Load(emptyRoot)
+		if err != nil {
+			t.Fatalf("Load empty Tier B dataset: %v", err)
+		}
+		r := &fakeRunner{pass: true}
+		rep, err := releasegolden.RunTierB(context.Background(), emptyDS, releasegolden.TierBOptions{
+			ApproveModelRun: true,
+			Runner:          r,
+			Binding:         binding,
+			RepoRoot:        repo,
+			Prices:          &prices,
+		})
+		if err != nil {
+			t.Fatalf("RunTierB empty: %v", err)
+		}
+		if rep.Status != releasegolden.RunStatusSkipped || rep.TasksTotal != 0 || rep.Passed != 0 {
+			t.Fatalf("empty Tier B report = %+v, want status=%q tasks_total=0", rep, releasegolden.RunStatusSkipped)
+		}
+		if r.count() != 0 {
+			t.Fatalf("started %d trials on empty Tier B selection", r.count())
+		}
+	})
 }
 
 func TestScaffoldAndGraduateTaskLifecycle(t *testing.T) {

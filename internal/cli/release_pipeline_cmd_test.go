@@ -18,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasegolden"
 	"github.com/tehomio/lotan/internal/releaseplan"
+	"github.com/tehomio/lotan/internal/releaseqa"
 )
 
 func initReleaseTestGitRepo(t *testing.T) string {
@@ -514,5 +515,245 @@ func TestReleasePlanRefusesOptionLikeBaseRef(t *testing.T) {
 	}
 	if _, err := os.Stat(victim); !os.IsNotExist(err) {
 		t.Fatalf("option-like --base created/touched file %s (err=%v)", victim, err)
+	}
+}
+
+func TestReleaseQualifyLayer2RequiresQABreakerAndFoldsTierB(t *testing.T) {
+	isolateReleaseTestEnv(t)
+	dir := initReleaseTestGitRepo(t)
+	git := func(args ...string) {
+		t.Helper()
+		full := append([]string{"-C", dir, "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "tag.forceSignAnnotated=false"}, args...)
+		cmd := exec.Command("git", full...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	// Seed qa-breaker persona + one deterministic golden task (0 active Tier B tasks).
+	personaPath := filepath.Join(dir, ".lotan", "personas", "qa-breaker.md")
+	if err := os.MkdirAll(filepath.Dir(personaPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(personaPath, []byte("# QA Breaker\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".lotan/personas/qa-breaker.md")
+	git("commit", "-m", "chore: add qa-breaker")
+	git("tag", "v0.14.0")
+
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("rc change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "README.md")
+	git("commit", "-m", "feat: rc change")
+
+	dsDir := filepath.Join(dir, ".agents", "benchmarks", "release-regression")
+	code, _, errs := runCapture(t, "--repo", dir, "release", "golden", "scaffold",
+		"--dataset", dsDir, "--bead", "lotan-l2det", "--escaped", "v0.14.0",
+		"--tier", "deterministic", "--title", "det only")
+	if code != exitOK {
+		t.Fatalf("scaffold: code=%d err=%q", code, errs)
+	}
+
+	t.Setenv("TEST_RC_LLM_KEY", "sk-test-rc")
+	tokenFile := filepath.Join(t.TempDir(), "probe.token")
+	if err := os.WriteFile(tokenFile, []byte("ephemeral-rc-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origRunner := newBenchRunner
+	t.Cleanup(func() { newBenchRunner = origRunner })
+	fakeQA := &fakeReleaseQARunner{finalText: "No findings."}
+	newBenchRunner = func(string, map[string]string, string, bool) evalcore.Runner { return fakeQA }
+
+	// 1. Missing --rc-endpoint-url refuses fail-closed before invoking runner.
+	code, _, errs = runCapture(t, "--repo", dir, "release", "qualify",
+		"--layer", "2", "--approve-model-run",
+		"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "TEST_RC_LLM_KEY",
+		"--rc-probe-token-file", tokenFile, "--json")
+	if code != exitError || !strings.Contains(errs, "--rc-endpoint-url") || len(fakeQA.calls) != 0 {
+		t.Fatalf("missing endpoint: code=%d err=%q calls=%d", code, errs, len(fakeQA.calls))
+	}
+
+	// 2. Passing qa-breaker + empty Tier B -> layer2=passed, golden_tier_b=skipped, verdict=passed.
+	readinessOut := filepath.Join(t.TempDir(), "readiness.json")
+	code, out, errs := runCapture(t, "--repo", dir, "release", "qualify",
+		"--layer", "2", "--approve-model-run",
+		"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "TEST_RC_LLM_KEY",
+		"--rc-endpoint-url", "http://127.0.0.1:18080",
+		"--rc-probe-token-file", tokenFile,
+		"--readiness-out", readinessOut, "--json")
+	if code != exitOK || errs != "" {
+		t.Fatalf("layer 2 pass: code=%d err=%q out=%s", code, errs, out)
+	}
+	var qdoc releaseQualifyDoc
+	if err := json.Unmarshal([]byte(out), &qdoc); err != nil {
+		t.Fatalf("decode layer 2 pass: %v\n%s", err, out)
+	}
+	if qdoc.QA == nil || qdoc.QA.Status != releaseqa.StatusPassed ||
+		qdoc.Readiness.Layer2 != releaseplan.StatusPassed ||
+		qdoc.Readiness.GoldenTierB != "skipped" ||
+		qdoc.Readiness.Verdict != releaseplan.StatusPassed {
+		t.Fatalf("unexpected layer 2 pass doc: qa=%+v readiness=%+v", qdoc.QA, qdoc.Readiness)
+	}
+	if rawOut, err := os.ReadFile(readinessOut); err != nil {
+		t.Fatalf("read --readiness-out: %v", err)
+	} else if parsed, err := releaseplan.ParseReadiness(rawOut); err != nil || parsed.Layer2 != releaseplan.StatusPassed {
+		t.Fatalf("parsed readiness-out = %+v (err=%v)", parsed, err)
+	}
+
+	// 3. Failing qa-breaker (must-fix) fails Layer2 and Verdict even when Tier B is skipped.
+	fakeQA.finalText = "```json\n{\"findings\":[{\"id\":\"qa-rc-bug\",\"severity\":\"must-fix\",\"location\":\"/healthz\",\"invariant\":\"200\",\"repro\":\"curl\",\"observed\":\"500\",\"expected\":\"200\"}]}\n```"
+	code, out, _ = runCapture(t, "--repo", dir, "release", "qualify",
+		"--layer", "2", "--approve-model-run",
+		"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "TEST_RC_LLM_KEY",
+		"--rc-endpoint-url", "http://127.0.0.1:18080",
+		"--rc-probe-token-file", tokenFile, "--json")
+	if code != exitTickFailed {
+		t.Fatalf("layer 2 must-fix: code=%d want %d out=%s", code, exitTickFailed, out)
+	}
+	qdoc = releaseQualifyDoc{}
+	if err := json.Unmarshal([]byte(out), &qdoc); err != nil {
+		t.Fatalf("decode layer 2 fail: %v\n%s", err, out)
+	}
+	if qdoc.QA == nil || qdoc.QA.Status != releaseqa.StatusFailed ||
+		qdoc.Readiness.Layer2 != releaseplan.StatusFailed ||
+		qdoc.Readiness.Verdict != releaseplan.StatusFailed {
+		t.Fatalf("unexpected layer 2 fail doc: qa=%+v readiness=%+v", qdoc.QA, qdoc.Readiness)
+	}
+
+	// 4. Standalone `release golden run --tier agentic` exits 0 with status=skipped on empty Tier B selection.
+	code, out, errs = runCapture(t, "--repo", dir, "release", "golden", "run",
+		"--tier", "agentic", "--approve-model-run",
+		"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "TEST_RC_LLM_KEY", "--json")
+	if code != exitOK || errs != "" {
+		t.Fatalf("standalone golden tier B skipped: code=%d err=%q out=%s", code, errs, out)
+	}
+	if gdoc := decode(t, out); gdoc["status"] != "skipped" {
+		t.Fatalf("standalone golden tier B status = %v, want skipped (doc=%v)", gdoc["status"], gdoc)
+	}
+
+	// 5. Passing qa-breaker + failing Tier B -> layer2=failed, golden_tier_b=failed, verdict=failed, exitTickFailed.
+	headCmd := exec.Command("git", "-C", dir, "rev-parse", "HEAD")
+	headBytes, err := headCmd.Output()
+	if err != nil {
+		t.Fatalf("git rev-parse HEAD: %v", err)
+	}
+	headSHA := strings.TrimSpace(string(headBytes))
+	code, _, errs = runCapture(t, "--repo", dir, "release", "golden", "scaffold",
+		"--dataset", dsDir, "--bead", "lotan-l2ag", "--commit", headSHA, "--escaped", "v0.14.0",
+		"--tier", "agentic", "--title", "agentic fail")
+	if code != exitOK {
+		t.Fatalf("scaffold tier B: code=%d err=%q", code, errs)
+	}
+	fakeQA.finalText = "No findings."
+	code, out, _ = runCapture(t, "--repo", dir, "release", "qualify",
+		"--layer", "2", "--approve-model-run",
+		"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "TEST_RC_LLM_KEY",
+		"--rc-endpoint-url", "http://127.0.0.1:18080",
+		"--rc-probe-token-file", tokenFile, "--json")
+	if code != exitTickFailed {
+		t.Fatalf("layer 2 tier B fail: code=%d want %d out=%s", code, exitTickFailed, out)
+	}
+	qdoc = releaseQualifyDoc{}
+	if err := json.Unmarshal([]byte(out), &qdoc); err != nil {
+		t.Fatalf("decode layer 2 tier B fail: %v\n%s", err, out)
+	}
+	if qdoc.QA == nil || qdoc.QA.Status != releaseqa.StatusPassed ||
+		qdoc.Readiness.GoldenTierB != releaseplan.StatusFailed ||
+		qdoc.Readiness.Layer2 != releaseplan.StatusFailed ||
+		qdoc.Readiness.Verdict != releaseplan.StatusFailed {
+		t.Fatalf("unexpected layer 2 tier B fail doc: qa=%+v readiness=%+v", qdoc.QA, qdoc.Readiness)
+	}
+}
+
+func TestReleaseQualifyLayerAllValidatesLayer2BeforeLayer1(t *testing.T) {
+	isolateReleaseTestEnv(t)
+	dir := initReleaseTestGitRepo(t)
+	dsDir := filepath.Join(dir, ".agents", "benchmarks", "release-regression")
+	code, _, errs := runCapture(t, "--repo", dir, "release", "golden", "scaffold",
+		"--dataset", dsDir, "--bead", "lotan-l1guard", "--escaped", "v0.14.0",
+		"--tier", "deterministic", "--title", "sentinel replay")
+	if code != exitOK {
+		t.Fatalf("scaffold: code=%d err=%q", code, errs)
+	}
+	sentinel := filepath.Join(t.TempDir(), "tier-a-ran")
+	replayPath := filepath.Join(dsDir, "fixtures", "lotan-l1guard", "replay.sh")
+	if err := os.WriteFile(replayPath, []byte("#!/usr/bin/env bash\ntouch '"+sentinel+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing --rc-endpoint-url with --layer all must refuse before executing Layer 1.
+	code, _, errs = runCapture(t, "--repo", dir, "release", "qualify",
+		"--layer", "all", "--approve-model-run", "--rc-probe-token", "tok", "--json")
+	if code != exitError || !strings.Contains(errs, "--rc-endpoint-url") {
+		t.Fatalf("layer all missing endpoint: code=%d err=%q", code, errs)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("Layer 1 ran despite missing Layer 2 endpoint (sentinel exists)")
+	}
+
+	// --timeout over 15m cap must refuse before executing Layer 1.
+	code, _, errs = runCapture(t, "--repo", dir, "release", "qualify",
+		"--layer", "all", "--approve-model-run",
+		"--rc-endpoint-url", "http://127.0.0.1:18080", "--rc-probe-token", "tok",
+		"--timeout", "16m", "--json")
+	if code != exitError || !strings.Contains(errs, "--timeout") {
+		t.Fatalf("layer all over-cap timeout: code=%d err=%q", code, errs)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("Layer 1 ran despite over-cap --timeout (sentinel exists)")
+	}
+
+	// Unset --api-key-env, bad --model, unknown --model-tier, and bad --base must
+	// also refuse before Layer 1 executes.
+	t.Setenv("LOTAN_TEST_L2_KEY", "test-key")
+	earlyCases := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{
+			name:    "unset api-key-env",
+			args:    []string{"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "LOTAN_UNSET_KEY_XYZ"},
+			wantErr: "LOTAN_UNSET_KEY_XYZ",
+		},
+		{
+			name:    "bad model route",
+			args:    []string{"--model", "not-a-route", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+			wantErr: "not-a-route",
+		},
+		{
+			name:    "unknown model tier",
+			args:    []string{"--model-tier", "bogus-tier", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+			wantErr: "bogus-tier",
+		},
+		{
+			name:    "bad base ref",
+			args:    []string{"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "LOTAN_TEST_L2_KEY", "--base", "no-such-ref-xyz"},
+			wantErr: "no-such-ref-xyz",
+		},
+		{
+			name:    "unpriced model under cost cap",
+			args:    []string{"--model", "anthropic/no-such-model-zz", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+			wantErr: "unpriced",
+		},
+	}
+	for _, tc := range earlyCases {
+		argv := append([]string{"--repo", dir, "release", "qualify",
+			"--layer", "all", "--approve-model-run",
+			"--rc-endpoint-url", "http://127.0.0.1:18080", "--rc-probe-token", "tok", "--json"}, tc.args...)
+		code, _, errs = runCapture(t, argv...)
+		if code != exitError || !strings.Contains(errs, tc.wantErr) {
+			t.Fatalf("%s: code=%d err=%q, want exitError containing %q", tc.name, code, errs, tc.wantErr)
+		}
+		if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+			t.Fatalf("%s: Layer 1 ran despite invalid Layer 2 admission (sentinel exists)", tc.name)
+		}
 	}
 }
