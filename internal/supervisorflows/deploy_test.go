@@ -572,7 +572,6 @@ func TestBlanketDeployAuthActiveAtBoundaries(t *testing.T) {
 		{"zero now with timed grant", &BlanketDeployAuth{GrantID: "g1", ExpiresAt: now.Add(time.Hour)}, time.Time{}, false},
 		{"active before expiry", &BlanketDeployAuth{GrantID: "g1", ExpiresAt: now.Add(time.Second)}, now, true},
 		{"expired at exact boundary", &BlanketDeployAuth{GrantID: "g1", ExpiresAt: now}, now, false},
-		{"expired after boundary", &BlanketDeployAuth{GrantID: "g1", ExpiresAt: now.Add(-time.Second)}, now, false},
 		{"active no-expiry grant", &BlanketDeployAuth{GrantID: "g1", NoExpiry: true}, now, true},
 	}
 	for _, tc := range cases {

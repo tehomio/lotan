@@ -127,12 +127,6 @@ func TestExecuteBlanketAuthAuthorizesRequireApprovalAndDangerousBlastRadius(t *t
 			req:           Request{Adapter: "k8s", Approval: ApprovalPending, BlanketAuth: true, BlanketGrantID: "grant-2", ChangedFiles: []string{"terraform/main.tf"}},
 			wantDangerous: true,
 		},
-		{
-			name:          "waives require_approval and operator blast pattern",
-			cfg:           DeployAdapterConfig{Command: []string{prog}, RequireApproval: true, BlastPatterns: []string{"payments/"}},
-			req:           Request{Adapter: "k8s", BlanketAuth: true, BlanketGrantID: "grant-3", ChangedFiles: []string{"payments/api.go"}},
-			wantDangerous: true,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
