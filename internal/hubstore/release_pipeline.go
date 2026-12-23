@@ -362,6 +362,9 @@ func (s *sqlStore) PutReleasePlan(ctx context.Context, p ReleasePlan) (ReleasePl
 	if p.CreatedAt.IsZero() {
 		p.CreatedAt = now
 	}
+	if p.State == ReleasePlanFrozen {
+		p.WaitingReason = ""
+	}
 	if p.UpdatedAt.IsZero() {
 		p.UpdatedAt = p.CreatedAt
 	}
@@ -435,6 +438,9 @@ func (s *sqlStore) UpdateReleasePlan(ctx context.Context, p ReleasePlan) error {
 	if err := validateReleasePlan(&p); err != nil {
 		return err
 	}
+	if p.State == ReleasePlanFrozen {
+		p.WaitingReason = ""
+	}
 	if p.UpdatedAt.IsZero() {
 		p.UpdatedAt = time.Now()
 	}
@@ -469,7 +475,7 @@ func (s *sqlStore) FreezeQueuedReleasePlans(ctx context.Context, hubRepoID, reas
 		now = time.Now()
 	}
 	res, err := s.exec(ctx, `UPDATE hub_release_plans
-SET state = 'frozen', freeze_reason = ?, updated_at = ?
+SET state = 'frozen', freeze_reason = ?, waiting_reason = '', updated_at = ?
 WHERE hub_repo_id = ? AND state IN ('draft','awaiting_plan_approval','active','qualifying','awaiting_promotion_approval','promoting','soaking')`,
 		reason, formatTime(now), hubRepoID,
 	)

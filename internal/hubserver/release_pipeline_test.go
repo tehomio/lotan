@@ -1147,7 +1147,8 @@ func TestReleasePlanFreezeAllowedForSupervisorWithOwnerAuditAndWake(t *testing.T
 		if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
 			PlanID: id, HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
 			TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanActive,
-			MaxRCCycles: 2, CreatedBy: "aaron", CreatedAt: getNow(), UpdatedAt: getNow(),
+			WaitingReason: "waiting: release owned by aaron",
+			MaxRCCycles:   2, CreatedBy: "aaron", CreatedAt: getNow(), UpdatedAt: getNow(),
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1156,8 +1157,11 @@ func TestReleasePlanFreezeAllowedForSupervisorWithOwnerAuditAndWake(t *testing.T
 	// 1. Supervisor freeze is NOT refused: 200, audited with ownerName=aaron, wakes owner's side.
 	seedActivePlan("plan-sup-freeze")
 	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-sup-freeze/freeze", supTok, `{"reason":"canary error spike"}`)
-	if code != http.StatusOK || body["state"] != hubstore.ReleasePlanFrozen || body["warnings"] != nil {
-		t.Fatalf("supervisor freeze = %d %v, want 200 frozen with no warnings", code, body)
+	if code != http.StatusOK || body["state"] != hubstore.ReleasePlanFrozen || body["waitingReason"] != nil || body["warnings"] != nil {
+		t.Fatalf("supervisor freeze = %d %v, want 200 frozen with no waitingReason and no warnings", code, body)
+	}
+	if p, err := st.GetReleasePlan(ctx, "plan-sup-freeze"); err != nil || p.WaitingReason != "" {
+		t.Fatalf("stored frozen plan waitingReason = %q, %v; want empty", p.WaitingReason, err)
 	}
 	select {
 	case cmd := <-sup.commands:

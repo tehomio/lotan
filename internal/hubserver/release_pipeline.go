@@ -967,6 +967,7 @@ func (s *Server) handleReleasePlanFreeze(w http.ResponseWriter, r *http.Request)
 	}
 	plan.State = hubstore.ReleasePlanFrozen
 	plan.FreezeReason = reason
+	plan.WaitingReason = ""
 	plan.UpdatedAt = s.auth.now()
 	if err := st.UpdateReleasePlan(r.Context(), plan); err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())

@@ -861,7 +861,10 @@ func TestReleasePipelineFailedSoakStillRollsBackAndFreezesWhileOwned(t *testing.
 		}); err != nil {
 			t.Fatal(err)
 		}
-		putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanSoaking})
+		putPlan(t, rig.st, hubstore.ReleasePlan{
+			PlanID: "plan-1", State: hubstore.ReleasePlanSoaking,
+			WaitingReason: hubsupervisor.WaitingReleaseOwnerPrefix + "aaron",
+		})
 		putPlan(t, rig.st, hubstore.ReleasePlan{
 			PlanID: "plan-2", State: hubstore.ReleasePlanDraft,
 			WaitingReason: hubsupervisor.WaitingReleaseOwnerPrefix + "aaron",
@@ -888,8 +891,8 @@ func TestReleasePipelineFailedSoakStillRollsBackAndFreezesWhileOwned(t *testing.
 			t.Fatalf("release train = %+v, %v; want release_hold + patch-only", rt, err)
 		}
 		for _, id := range []string{"plan-1", "plan-2"} {
-			if p := getPlan(t, rig.st, id); p.State != hubstore.ReleasePlanFrozen {
-				t.Fatalf("%s = %s, want frozen", id, p.State)
+			if p := getPlan(t, rig.st, id); p.State != hubstore.ReleasePlanFrozen || p.WaitingReason != "" {
+				t.Fatalf("%s = (%s, waiting=%q), want (frozen, \"\")", id, p.State, p.WaitingReason)
 			}
 		}
 		if !slices.Contains(wakeKinds(wakes), hubsupervisor.WakeReleaseSoakFreeze) {
@@ -909,7 +912,10 @@ func TestReleasePipelineFailedSoakStillRollsBackAndFreezesWhileOwned(t *testing.
 		}); err != nil {
 			t.Fatal(err)
 		}
-		putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanSoaking})
+		putPlan(t, rig.st, hubstore.ReleasePlan{
+			PlanID: "plan-1", State: hubstore.ReleasePlanSoaking,
+			WaitingReason: hubsupervisor.WaitingReleaseOwnerPrefix + "aaron",
+		})
 		if _, err := rig.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
 			PromoID: "promo-rb", HubRepoID: repoID, PlanID: "plan-1", ReleaseTag: "v0.19.1", CommitSHA: shaB,
 			Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, SoakID: "soak-rb", OriginEpic: epicID,
@@ -925,8 +931,8 @@ func TestReleasePipelineFailedSoakStillRollsBackAndFreezesWhileOwned(t *testing.
 		if rt, err := rig.st.GetReleaseTrain(ctx, repoID); err != nil || !rt.ReleaseHold || rt.Mode != hubstore.ModePatchOnly {
 			t.Fatalf("release train = %+v, %v; want release_hold + patch-only", rt, err)
 		}
-		if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanFrozen {
-			t.Fatalf("plan-1 = %s, want frozen", p.State)
+		if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanFrozen || p.WaitingReason != "" {
+			t.Fatalf("plan-1 = (%s, waiting=%q), want (frozen, \"\")", p.State, p.WaitingReason)
 		}
 		if len(openBeads(t, rig.tracker)) != 1 {
 			t.Fatalf("soak fix beads = %d, want 1", len(openBeads(t, rig.tracker)))
