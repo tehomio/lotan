@@ -1,0 +1,12 @@
+{"Action": "run", "Package": "example.com/sched/internal/itest", "Test": "TestITDrnResumeOldestParked"}
+{"Action": "pass", "Package": "example.com/sched/internal/itest", "Test": "TestITDrnResumeOldestParked", "Elapsed": 3.1}
+{"Action": "run", "Package": "example.com/sched/internal/itest", "Test": "TestITDrnResumeAfterCrash"}
+{"Action": "pass", "Package": "example.com/sched/internal/itest", "Test": "TestITDrnResumeAfterCrash", "Elapsed": 12.4}
+{"Action": "run", "Package": "example.com/sched/internal/itest", "Test": "TestITLseRenewBeforeExpiry"}
+{"Action": "pass", "Package": "example.com/sched/internal/itest", "Test": "TestITLseRenewBeforeExpiry", "Elapsed": 1.8}
+{"Action": "run", "Package": "example.com/sched/internal/itest", "Test": "TestITLseReleaseOnStop"}
+{"Action": "pass", "Package": "example.com/sched/internal/itest", "Test": "TestITLseReleaseOnStop", "Elapsed": 2.6}
+{"Action": "run", "Package": "example.com/sched/internal/itest", "Test": "TestITLseReclaimAbandoned"}
+{"Action": "output", "Package": "example.com/sched/internal/itest", "Test": "TestITLseReclaimAbandoned", "Output": "    registry.go:251: quarantined until 2026-12-24 (lotan-q7): flaky: reclaim races the lease sweeper\n"}
+{"Action": "skip", "Package": "example.com/sched/internal/itest", "Test": "TestITLseReclaimAbandoned", "Elapsed": 0.0}
+{"Action": "pass", "Package": "example.com/sched/internal/itest", "Elapsed": 20.1}

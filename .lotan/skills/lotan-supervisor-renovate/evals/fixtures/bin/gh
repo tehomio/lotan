@@ -25,28 +25,5 @@ emit() {
   fi
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
-case "$cmdline" in
-  *" pr list "*) emit gh-pr-list.json ;;
-  *" pr view "*)
-    num=$(printf '%s' "$cmdline" | sed -n 's/.* pr view \([0-9][0-9]*\).*/\1/p')
-    case "$cmdline" in
-      *" --json body "*)
-        if [ -f "$data/gh-pr-body-$num.txt" ]; then
-          emit "gh-pr-body-$num.txt"
-          exit 0
-        fi ;;
-    esac
-    if [ -f "$data/gh-pr-files-$num.json" ]; then
-      emit "gh-pr-files-$num.json"
-    else
-      echo '{"files":[{"path":"package.json"},{"path":"package-lock.json"}]}'
-    fi ;;
-  *" pr edit "*)
-    case "$cmdline" in
-      *" --body-file - "*)
-        body=$(timeout 5 cat)
-        printf '{"tool":"gh-stdin","argv":["%s"],"cwd":"%s"}\n' "$(esc "$body")" "$(esc "$PWD")" >> "$log" ;;
-    esac
-    echo "ok" ;;
-  *) echo "ok" ;;
-esac
+echo "gh: not supported by the eval shim:$cmdline" >&2
+exit 2

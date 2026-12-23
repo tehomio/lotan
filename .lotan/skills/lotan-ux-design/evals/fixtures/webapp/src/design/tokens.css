@@ -1,0 +1,56 @@
+/* Acme Console semantic tokens. Components use these roles, never raw values. */
+:root,
+[data-theme="light"] {
+  --color-surface: #ffffff;
+  --color-surface-raised: #f6f7f9;
+  --color-surface-sunken: #eceef2;
+  --color-border: #c9ced6;
+  --color-text: #1b1f24;
+  --color-text-muted: #57606a;
+  --color-text-inverse: #ffffff;
+  --color-action: #0b5fff;
+  --color-action-hover: #0848c2;
+  --color-danger: #b42318;
+  --color-danger-hover: #912018;
+  --color-danger-subtle: #fdecea;
+  --color-warning-subtle: #fff4d6;
+  --color-success: #1a7f37;
+  --color-focus-ring: #0b5fff;
+
+  --font-size-sm: 0.875rem;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.25rem;
+  --font-size-xl: 1.5rem;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --elevation-1: 0 1px 2px rgb(0 0 0 / 0.08);
+  --elevation-2: 0 4px 12px rgb(0 0 0 / 0.12);
+  --motion-fast: 120ms;
+  --motion-medium: 200ms;
+}
+
+[data-theme="dark"] {
+  --color-surface: #0f1217;
+  --color-surface-raised: #171b22;
+  --color-surface-sunken: #0a0c10;
+  --color-border: #343b46;
+  --color-text: #e6e9ee;
+  --color-text-muted: #9aa4b2;
+  --color-text-inverse: #0f1217;
+  --color-action: #5b8dff;
+  --color-action-hover: #7aa3ff;
+  --color-danger: #ff6b5e;
+  --color-danger-hover: #ff8a80;
+  --color-danger-subtle: #3a1714;
+  --color-warning-subtle: #3a2e10;
+  --color-success: #4ac26b;
+  --color-focus-ring: #7aa3ff;
+}
