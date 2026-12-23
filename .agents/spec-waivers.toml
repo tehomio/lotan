@@ -99,3 +99,15 @@ reason = "workflow-definition: GitHub Actions CI itself enforces this workflow d
 [[waiver]]
 spec_ref = "openspec/specs/lotan/testing/spec.md#Agent workflows enforce freshness and active retirement of integration tests"
 reason = "workflow-definition: the lotan skill/workflow eval gate (`lotan skill eval`, mise run go:skills:lint) verifies these agent workflow definitions per docs/testing.md; a Go IT over workflow prose would be a fake prose test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/worker/spec.md#Build `merged-pr` and epic closeout squash-merge directly when mergeable and use merge-only sync when required"
+reason = "workflow-and-unit-verified: the Build formulas and workflows are verified by the lotan skill eval and mise run go:skills:lint, and CloseoutFlow is verified by internal/supervisorflows/closeout_test.go; per docs/testing.md a Go IT over formula prose would be a fake prose test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list"
+reason = "ui-verified: verified by Playwright + axe-core WCAG 2.2 AA in mise run hubui:verify and Vitest in mise run hubui:test; [spec_tests] test_globs index only the Go internal/itest/ suite"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/web/spec.md#Per-repository Dependencies tab for pending dependency updates"
+reason = "ui-verified: verified by Playwright + axe-core WCAG 2.2 AA in mise run hubui:verify and Vitest in mise run hubui:test; [spec_tests] test_globs index only the Go internal/itest/ suite"
