@@ -660,3 +660,138 @@ func (r *tableRig) runSoakCase(t *testing.T, name, repo, planFrom, promoFrom str
 	}
 	r.checkGate(t, name, repo)
 }
+
+// TestAdminWaiverHoldsAgainstLaterNonAdminRow checks that an admin waiver
+// holds for its exact head until an admin changes it: a later supervisor row
+// for the same head is recorded but neither closes the merge gate nor moves
+// the plan, and only an admin's change of the waived row ends it.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+func TestAdminWaiverHoldsAgainstLaterNonAdminRow(t *testing.T) {
+	ctx := context.Background()
+	r := newTableRig(t)
+	const promoting, awaiting = "rw-promoting", "rw-awaiting"
+	r.seedCase(t, promoting, hubstore.ReleasePlanPromoting, releaseplan.PromoNone, false)
+	r.seedCase(t, awaiting, hubstore.ReleasePlanAwaitingPromotionApproval, releaseplan.PromoNone, false)
+	for _, repo := range []string{promoting, awaiting} {
+		if code, out := r.post(t, r.ownerTok, repoPath(repo)+"/release-qualifications/q-"+repo+"/waive",
+			fmt.Sprintf(`{"headSha":%q,"reason":"verified flake"}`, tblHead)); code != http.StatusOK {
+			t.Fatalf("%s: admin waive = %d %v", repo, code, out)
+		}
+		code, out := r.post(t, r.supTok, repoPath(repo)+"/release-qualifications",
+			fmt.Sprintf(`{"qualId":"late-%s","planId":%q,"headSha":%q,"cycle":2,"status":"failed"}`, repo, tblPlan(repo), tblHead))
+		if code != http.StatusCreated {
+			t.Fatalf("%s: later supervisor row = %d %v, want 201 (recorded)", repo, code, out)
+		}
+		if _, err := r.st.GetReleaseQualification(ctx, "late-"+repo); err != nil {
+			t.Fatalf("%s: later supervisor row not recorded: %v", repo, err)
+		}
+		latest, err := r.st.LatestQualificationForSHA(ctx, repo, tblHead, "")
+		if err != nil || latest.QualID != "q-"+repo || latest.Status != hubstore.ReleaseQualWaived {
+			t.Fatalf("%s: effective qualification = (%+v, %v), want the admin waiver q-%s", repo, latest, err, repo)
+		}
+	}
+	if _, err := r.m.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.planState(t, awaiting); got != hubstore.ReleasePlanAwaitingPromotionApproval {
+		t.Errorf("later supervisor row shadowed the waiver: plan %s, want %s", got, hubstore.ReleasePlanAwaitingPromotionApproval)
+	}
+	if !r.gateOpen(t, promoting) {
+		t.Fatal("later supervisor row shadowed the waiver: merge gate closed")
+	}
+
+	// An admin changes the waived row: the waiver no longer holds.
+	if code, out := r.post(t, r.ownerTok, repoPath(promoting)+"/release-qualifications",
+		fmt.Sprintf(`{"qualId":"q-%s","planId":%q,"headSha":%q,"cycle":1,"status":"failed"}`, promoting, tblPlan(promoting), tblHead)); code != http.StatusCreated {
+		t.Fatalf("admin change of the waived row = %d %v", code, out)
+	}
+	if r.gateOpen(t, promoting) {
+		t.Fatal("merge gate open after an admin withdrew the waiver and the head failed")
+	}
+}
+
+// TestOnlyCurrentRing1PromotionAndApprovedHeadMoveForward checks two table
+// guards the exhaustive test meets only with a single promotion and a single
+// head: a superseded Ring 1 promotion neither becomes healthy nor rolls back,
+// and a release-promote card for another head never promotes the plan.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+func TestOnlyCurrentRing1PromotionAndApprovedHeadMoveForward(t *testing.T) {
+	ctx := context.Background()
+	r := newTableRig(t)
+	const repo = "rc-current"
+	r.seedCase(t, repo, hubstore.ReleasePlanSoaking, hubstore.ReleasePromoSoaking, false)
+	old := tblPromo + "-" + repo
+	if _, err := r.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "newer-" + repo, HubRepoID: repo, PlanID: tblPlan(repo), ReleaseTag: "v1.1.0", CommitSHA: tblHead,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, SoakID: "soak-" + repo,
+		StartedAt: rpStart, UpdatedAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, out := r.post(t, r.supTok, repoPath(repo)+"/release-promotions/"+old+"/soak-result", `{"result":"healthy"}`)
+	if code != http.StatusConflict || out["error"] != releaseplan.CodeNotCurrent {
+		t.Errorf("healthy soak of a superseded promotion = %d %v, want 409 %s", code, out, releaseplan.CodeNotCurrent)
+	}
+	if got := r.promoStatus(t, repo); got != hubstore.ReleasePromoSoaking {
+		t.Errorf("superseded promotion %s after a refused healthy report, want soaking", got)
+	}
+	if got := r.planState(t, repo); got != hubstore.ReleasePlanSoaking {
+		t.Errorf("plan %s after a refused healthy report of a superseded promotion, want soaking", got)
+	}
+	// The manager skips the step and records the table's reason.
+	_, _ = r.m.HandleSoakHealthy(ctx, repo, old)
+	if got := r.promoStatus(t, repo); got != hubstore.ReleasePromoSoaking {
+		t.Errorf("superseded promotion %s after the manager's healthy step, want soaking", got)
+	}
+	if got := r.planState(t, repo); got != hubstore.ReleasePlanSoaking {
+		t.Errorf("plan %s after the manager's healthy step on a superseded promotion, want soaking", got)
+	}
+	entries, err := r.st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(entries, func(e hubstore.AuditEntry) bool {
+		return e.Action == hubsupervisor.AuditActionReleaseTransitionSkipped && e.Target == old
+	}) {
+		t.Error("manager skipped a superseded promotion's healthy step without recording the reason")
+	}
+	rollbacks := r.rollbacks()
+	r.post(t, r.supTok, repoPath(repo)+"/release-promotions/"+old+"/soak-result", `{"result":"failed","reason":"alert"}`)
+	if r.rollbacks() != rollbacks {
+		t.Error("failed soak of a superseded promotion ran a rollback")
+	}
+	if got := r.promoStatus(t, repo); got == hubstore.ReleasePromoRollbackFailed || got == hubstore.ReleasePromoRolledBack || got == hubstore.ReleasePromoHealthy {
+		t.Errorf("superseded promotion %s after a failed report, want frozen", got)
+	}
+
+	// A promote card for another head never promotes the plan.
+	const plan = "rc-head"
+	r.seedCase(t, plan, hubstore.ReleasePlanAwaitingPromotionApproval, releaseplan.PromoNone, false)
+	other := strings.Repeat("d", 40)
+	details, _ := json.Marshal(releaseplan.PromoteApprovalDetails{Repo: plan, PlanID: tblPlan(plan), HeadSHA: other, TrainKind: releaseplan.TrainSolo})
+	card := releaseplan.PromoteApprovalID(plan, tblPlan(plan), other)
+	if _, err := r.st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID: card, HubRepoID: plan, Kind: releaseplan.PromoteKind, TargetRef: tblPlan(plan), Summary: "promote", DetailsJSON: string(details), CreatedAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, out = r.post(t, r.ownerTok, "/api/v1/approvals/"+card+"/decide", `{"decision":"approve"}`)
+	if code != http.StatusConflict {
+		t.Errorf("approving a promote card for another head = %d %v, want 409", code, out)
+	}
+	if got := r.planState(t, plan); got != hubstore.ReleasePlanAwaitingPromotionApproval {
+		t.Errorf("plan %s after approving another head's card, want %s", got, hubstore.ReleasePlanAwaitingPromotionApproval)
+	}
+	if a, err := r.st.GetApproval(ctx, card); err != nil || a.Status != hubstore.ApprovalPending {
+		t.Errorf("another head's card = (%+v, %v), want pending", a, err)
+	}
+	if _, err := r.m.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.planState(t, plan); got == hubstore.ReleasePlanPromoting {
+		t.Error("manager promoted the plan on another head's card")
+	}
+	r.checkGate(t, "other head card", plan)
+}

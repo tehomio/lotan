@@ -97,6 +97,14 @@ func AttestationSatisfied(q Qualification, headSHA string) bool {
 	return false
 }
 
+// AdminWaived reports whether q is an admin waiver (waived by an admin with a
+// non-blank reason). An admin waiver holds for its exact head_sha until an
+// admin changes it: a later non-admin row for the same head is recorded but
+// does not shadow it.
+func AdminWaived(q Qualification) bool {
+	return q.Status == StatusWaived && q.WaiverRole == WaiverRoleAdmin && strings.TrimSpace(q.WaiverReason) != ""
+}
+
 // NewReadinessGate builds the releasetrain gate CheckMerge enforces from the
 // latest recorded qualification for a Release Please PR's head SHA (nil when
 // none). The gate carries an attested head and status only when

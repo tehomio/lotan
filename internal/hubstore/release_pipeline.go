@@ -222,8 +222,11 @@ type ReleasePipelineStore interface {
 	UpsertReleaseQualificationAdmin(ctx context.Context, q ReleaseQualification) (ReleaseQualification, error)
 	// GetReleaseQualification returns a qualification by id (ErrNotFound if absent).
 	GetReleaseQualification(ctx context.Context, qualID string) (ReleaseQualification, error)
-	// LatestQualificationForSHA returns the highest-cycle qualification for
-	// (hub_repo_id, head_sha, component), or ErrNotFound if none exists.
+	// LatestQualificationForSHA returns the effective qualification for
+	// (hub_repo_id, head_sha, component): an admin waiver of that head when
+	// one exists (a later non-admin row for the same head is recorded but
+	// never shadows it; only an admin changes the waived row), otherwise the
+	// highest-cycle qualification. ErrNotFound if none exists.
 	LatestQualificationForSHA(ctx context.Context, hubRepoID, headSHA, component string) (ReleaseQualification, error)
 	// ListReleaseQualifications returns matching qualifications newest first.
 	ListReleaseQualifications(ctx context.Context, f ReleaseQualificationFilter) ([]ReleaseQualification, error)
@@ -667,7 +670,8 @@ func (s *sqlStore) LatestQualificationForSHA(ctx context.Context, hubRepoID, hea
 	q, err := scanReleaseQualification(s.queryRow(ctx,
 		`SELECT `+releaseQualCols+` FROM hub_release_qualifications
 WHERE hub_repo_id = ? AND head_sha = ? AND component = ?
-ORDER BY cycle DESC, updated_at DESC LIMIT 1`,
+ORDER BY CASE WHEN status = 'waived' AND waiver_role = 'admin' AND TRIM(waiver_reason) <> '' THEN 0 ELSE 1 END,
+	cycle DESC, updated_at DESC LIMIT 1`,
 		hubRepoID, headSHA, component,
 	))
 	if errors.Is(err, sql.ErrNoRows) {

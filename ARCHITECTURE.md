@@ -987,7 +987,11 @@ unavailable instead of running the agent unsandboxed.
   write. A route answers a refusal with `409` and the table's code; the manager
   skips the step and audits `release_pipeline.transition_skipped`. Nothing
   leads out of `frozen`, `cancelled` or `released`, and a `promoting` or
-  `soaking` plan that requires promote approval never changes its head.
+  `soaking` plan that requires promote approval never changes its head. An
+  admin waiver stays the effective qualification of its head
+  (`LatestQualificationForSHA`, the manager's current qualification) until an
+  admin changes the waived row; a later non-admin row for that head is
+  recorded and moves nothing.
   Release-pipeline routes answer storage failures with `internal error`, never
   with database error text.
 - **Release pipeline.** `ReleasePipelineManager` reconciles each enabled

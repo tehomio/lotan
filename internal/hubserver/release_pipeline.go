@@ -1420,10 +1420,26 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		s.deny(w, r, ev, http.StatusForbidden, "qualification-waived", "waived qualification can only be changed by an admin")
 		return
 	}
+	// An admin waiver holds for its exact head until an admin changes it: a
+	// later non-admin row for the same head is recorded but does not shadow the
+	// waiver, so it moves no plan.
+	waiverHeld := false
+	if !isAdmin(r) {
+		switch eff, lerr := st.LatestQualificationForSHA(r.Context(), repo.HubRepoID, saved.HeadSHA, saved.Component); {
+		case lerr == nil && eff.QualID != saved.QualID && releaseplan.AdminWaived(storeQualToReleasePlan(eff)):
+			waiverHeld = true
+			if d, ok := ev.Detail.(map[string]any); ok {
+				d["waiverHeldBy"] = eff.QualID
+			}
+		case lerr != nil && !errors.Is(lerr, hubstore.ErrNotFound):
+			s.failInternal(w, r, ev, lerr)
+			return
+		}
+	}
 	unlock()
 
 	var openedPromoteApproval bool
-	if linkedPlan != nil {
+	if linkedPlan != nil && !waiverHeld {
 		openedPromoteApproval = s.applyQualificationToPlan(r.Context(), st, repo.HubRepoID, *linkedPlan, saved, now)
 	}
 

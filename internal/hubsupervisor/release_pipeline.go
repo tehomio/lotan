@@ -591,6 +591,15 @@ func (r *plRun) latestQual(p hubstore.ReleasePlan) (hubstore.ReleaseQualificatio
 			best, found = q, true
 		}
 	}
+	// An admin waiver holds for its exact head until an admin changes it: a
+	// later non-admin row for the same head is recorded but never shadows it.
+	if found && !releaseplan.AdminWaived(qualOf(best)) {
+		for _, q := range quals {
+			if q.Component == best.Component && strings.EqualFold(q.HeadSHA, best.HeadSHA) && releaseplan.AdminWaived(qualOf(q)) {
+				return q, true
+			}
+		}
+	}
 	return best, found
 }
 

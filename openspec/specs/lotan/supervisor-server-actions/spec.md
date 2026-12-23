@@ -567,6 +567,12 @@ Every state change of a release plan (`hub_release_plans.state`) and of a releas
 - **WHEN** an admin approves a `release-promote` card whose `head_sha` is not the plan's current `rcHeadSha`
 - **THEN** the hub answers `409 head-mismatch`, the card stays pending and the plan does not move
 
+#### Scenario: An admin waiver holds until an admin changes it
+
+- **WHEN** an admin waived the qualification of `SHA1` and a supervisor later posts another qualification row for `SHA1` (a new `qualId`, a higher `cycle`, `status = "failed"`)
+- **THEN** the row is recorded (`201 Created`) but the waiver stays the effective qualification of `SHA1`: the plan does not move and the merge gate verdict for `SHA1` is unchanged
+- **AND** only an admin's change of the waived row ends the waiver
+
 #### Scenario: rollback_failed is recorded only when a due rollback did not restore the runtime
 
 - **WHEN** a failed soak is reported for a Ring 1 promotion that is `healthy`, superseded by a newer Ring 1 promotion, or already finished, and the soak-failure handler errors
