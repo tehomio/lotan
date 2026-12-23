@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/evalcore"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -491,7 +492,7 @@ func TestReleaseGoldenLifecycleAndGates(t *testing.T) {
 
 func TestStatusSurfacesRepoReleasePipelineSource(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
-	writeStatusTiersFile(t, root, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
+	writeStatusTiersFile(t, config.UserLayout(os.Getenv("HOME")).UserCoreRoot, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
 	writeStatusTiersFile(t, root, ".agents/lifecycle.toml", `
 [release.pipeline]
 archetype = "staged-monorepo"
