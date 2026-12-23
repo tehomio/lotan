@@ -701,24 +701,31 @@ func TestDispatchServesTheHigherPriorityDrainFirstWhateverItsRank(t *testing.T) 
 }
 
 func TestCeilingDrainNeverPullsInAHigherPriorityBeadDrainsBead(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	x := beads.Bead("x", "outside blocker", beads.WithPriority(0))
+	mid := beads.Bead("mid", "competing work", beads.WithPriority(1))
+	h.tracker.ChildrenByParent["root"] = []beads.Record{
+		beads.Bead("epic-c", "ceiling epic", beads.WithField("issue_type", "epic"), beads.WithPriority(2)), x, mid,
+	}
+	h.tracker.ChildrenByParent["epic-c"] = []beads.Record{
+		beads.Bead("c-1", "ceiling work", beads.WithPriority(1), beads.WithBlockedBy("x")),
+	}
+	ready(h, x, mid)
+	// The P2 ceiling drain is ranked first and would pull in its outside
+	// blocker x; x's own bead drain is P0 and must keep it, so x outranks the
+	// P1 drain on mid for the one slot.
 	two := 2
-	unfinished := []beads.Record{
-		beads.Bead("epic-c", "ceiling epic", beads.WithField("issue_type", "epic"), beads.WithPriority(2)),
-		beads.Bead("c-1", "ceiling work", beads.WithField("parent", "epic-c"), beads.WithPriority(1), beads.WithBlockedBy("x")),
-		beads.Bead("x", "outside blocker", beads.WithPriority(0)),
-	}
-	// The ceiling drain is ranked first but is P2; the bead drain on its
-	// outside blocker x is P0 and must keep x.
-	drains := []hubstore.Drain{
-		{BeadID: "epic-c", Kind: "epic", MaxPriority: &two},
-		{BeadID: "x"},
-	}
-	scopes, _ := drainScopes(drains, drainPriorities(drains, unfinished, nil), unfinished, nil)
+	h.repoWithDrains(
+		hubstore.Drain{BeadID: "epic-c", Kind: "epic", MaxPriority: &two},
+		hubstore.Drain{BeadID: "mid"},
+		hubstore.Drain{BeadID: "x"},
+	)
+	h.connect("w", 1, linux())
 
-	if _, ok := scopes[0].Scope.Members["x"]; ok {
-		t.Fatalf("ceiling drain members = %v, want x left to its own bead drain", scopes[0].Scope.Members)
-	}
-	if _, ok := scopes[1].Scope.Members["x"]; !ok || scopes[1].Priority != 0 {
-		t.Fatalf("bead drain scope = %+v, want x served at P0", scopes[1])
+	h.tick()
+
+	got := h.leases("w")
+	if len(got) != 1 || got[0].GetBeadId() != "x" || got[0].GetDrainEpic() != "" {
+		t.Fatalf("leases = %v, want x from its P0 bead drain, not pulled into the P2 ceiling drain", got)
 	}
 }

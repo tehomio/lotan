@@ -119,9 +119,16 @@ func (d *Dispatcher) dispatchAcceptanceLocked(
 		if policy.Mode.Value != lifecycleconfig.AcceptanceModeRequired {
 			return accepted, tipPending, nil
 		}
+		refused := func(clientID string) bool {
+			_, refused := d.refusals[refusalKey{repo.HubRepoID, dr.BeadID, clientID}]
+			return refused
+		}
 		tip, err := h.EpicBranchTip(ctx, repo, dr.BeadID)
 		if errors.Is(err, ErrEpicTipPending) {
-			tipPending++
+			// Hold a slot back only for a run some connected worker could take.
+			if pickWorker(workers, RequirementsOf(rec.Labels), active, refused) != nil {
+				tipPending++
+			}
 			continue
 		}
 		if err != nil {
@@ -146,10 +153,7 @@ func (d *Dispatcher) dispatchAcceptanceLocked(
 		if !prev.NeedsRun(tip) {
 			continue
 		}
-		w := pickWorker(workers, RequirementsOf(fresh.Labels), active, func(clientID string) bool {
-			_, refused := d.refusals[refusalKey{repo.HubRepoID, dr.BeadID, clientID}]
-			return refused
-		})
+		w := pickWorker(workers, RequirementsOf(fresh.Labels), active, refused)
 		if w == nil {
 			continue
 		}

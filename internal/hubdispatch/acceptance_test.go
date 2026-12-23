@@ -350,3 +350,24 @@ func TestOnlyAsManySlotsAsPendingTipsAreHeldBack(t *testing.T) {
 		t.Fatalf("leases = %v, want b-hot in the slot not held for %s", got, accEpic)
 	}
 }
+
+func TestNoSlotIsHeldForAnAcceptanceRunNoConnectedWorkerCouldTake(t *testing.T) {
+	a := newAccHarness(t, nil, "")
+	epic := beads.Bead(accEpic, "Epic", beads.WithField("issue_type", "epic"), beads.WithField("notes", "openspec=my-change"),
+		beads.WithLabels([]string{LabelOS + "darwin"}))
+	a.tracker.ChildrenByParent["root"] = []beads.Record{epic}
+	a.tracker.Records[accEpic] = epic
+	a.d.opts.Acceptance.EpicBranchTip = func(context.Context, hubstore.Repo, string) (string, error) {
+		return "", ErrEpicTipPending
+	}
+	ready(a.harness, beads.Bead("b-hot", "urgent", beads.WithPriority(0)))
+	if err := a.store.PutDrain(a.ctx, hubstore.Drain{HubRepoID: testRepo, BeadID: "b-hot", Kind: "bead", Rank: -1, SetAt: a.now}); err != nil {
+		t.Fatal(err)
+	}
+	a.connect("w", 1, linux())
+
+	a.tick()
+	if got := a.leases("w"); len(got) != 1 || got[0].GetBeadId() != "b-hot" {
+		t.Fatalf("leases = %v, want b-hot: no linux worker could take %s's darwin-only acceptance run", got, accEpic)
+	}
+}

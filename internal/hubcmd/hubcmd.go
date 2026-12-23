@@ -286,11 +286,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 			_, _ = srv.SendSupervisorWake(ctx, hubsupervisor.WakeOf(e.Normalize(cmp.Or(e.Flow, "hub"), time.Now())))
 		}
 	}
+	// The dispatcher does not exist yet; a finished tip read wakes it through
+	// wakeDispatch, which is set before its loop (the only tip reader) starts.
+	var wakeDispatch func()
+	epicTips := newEpicTips(loops, mirrors, func() { wakeDispatch() }, log)
 	dispatchOpts := hubdispatch.Options{
 		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, AckTimeout: cfg.LeaseAckTimeout,
 		Interval: cfg.DispatchInterval, Log: log,
 		Acceptance: &hubdispatch.AcceptanceHooks{
-			EpicBranchTip:     newEpicTips(loops, mirrors, log).Tip,
+			EpicBranchTip:     epicTips.Tip,
 			ResolveAcceptance: effectiveSup.acceptanceResolver,
 			NeverUnattended:   effectiveSup.neverUnattended,
 			EmitWake:          emitWake,
@@ -306,6 +310,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
 		return 1
 	}
+	wakeDispatch = dispatcher.Wake
 
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
