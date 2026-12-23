@@ -14,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 )
 
+// @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
 func TestBenchRelayReadsSnapshotsAndStoreReadOnly(t *testing.T) {
 	f := newFixture(t)
 	addr := startHub(t)

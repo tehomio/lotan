@@ -27,6 +27,7 @@ func writeSnapshot(t *testing.T, s bench.Snapshot) []byte {
 	return buf.Bytes()
 }
 
+// @spec-ref: openspec/specs/lotan/bench/spec.md#Local SQLite Store & Committed Compact Golden Snapshots
 func TestSnapshotIsDeterministicAndRoundTrips(t *testing.T) {
 	snap := fakeSnapshot(t)
 	first := writeSnapshot(t, snap)
@@ -61,6 +62,7 @@ func TestSnapshotIsDeterministicAndRoundTrips(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/bench/spec.md#Local SQLite Store & Committed Compact Golden Snapshots
 func TestSnapshotCarriesNoTranscriptsOrLocalPaths(t *testing.T) {
 	out := string(writeSnapshot(t, fakeSnapshot(t)))
 	for _, leak := range []string{secretTranscript, "TRANSCRIPT-SECRET", secretPath, "/home/", "final_text", "trajectory", "config_json"} {

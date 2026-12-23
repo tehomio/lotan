@@ -74,6 +74,7 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
 func TestParseSupervisorConfigBudgets(t *testing.T) {
 	cfg, err := ParseSupervisorConfig("")
 	if err != nil {
@@ -299,6 +300,7 @@ func TestHighestReleaseTagPicksTheNewestPlainSemverTag(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
 func TestParseSupervisorConfigBuildsTheServerForgeInEachCredentialMode(t *testing.T) {
 	for name, c := range map[string]struct{ doc, host string }{
 		"github app": {doc: "[forge]\napp_id = 123456\ninstallation_id = 78901234\nprivate_key_file = \"/etc/lotan/forge/private-key.pem\"\n" +
@@ -327,6 +329,7 @@ func TestParseSupervisorConfigBuildsTheServerForgeInEachCredentialMode(t *testin
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
 func TestParseSupervisorConfigReleaseTrainSyncAndDependencies(t *testing.T) {
 	defAuthors := releasetrain.DefaultDepMatcher().Authors
 

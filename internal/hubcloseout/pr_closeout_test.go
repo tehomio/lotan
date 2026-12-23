@@ -167,6 +167,7 @@ func (e *prEnv) detail(row hubstore.AuditEntry) closeoutResult {
 	return d
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees
 func TestPRCloseoutOutcomes(t *testing.T) {
 	const specV1, specV2 = "### Requirement: A\nbody one\n", "### Requirement: A\nbody two\n"
 	for _, tc := range []struct {
@@ -335,6 +336,7 @@ func (g *gatedRunner) Run(argv []string, opts process.Options) (process.CommandR
 	return process.Default.Run(argv, opts)
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees
 func TestPRCloseoutDedupsPerRepoAndPR(t *testing.T) {
 	gate := newGatedRunner()
 	e := newPREnv(t, gate)
