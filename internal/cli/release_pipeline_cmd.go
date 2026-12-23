@@ -22,10 +22,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tehomio/lotan/internal/bench"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/releasegolden"
 	"github.com/tehomio/lotan/internal/releaseplan"
+	"github.com/tehomio/lotan/internal/releaseqa"
+	tierladder "github.com/tehomio/lotan/internal/tiers"
 )
 
 const (
@@ -358,6 +361,7 @@ type releaseQualifyDoc struct {
 	HubRepo     string                   `json:"hub_repo,omitempty"`
 	Layer       string                   `json:"layer"`
 	Readiness   releaseplan.Readiness    `json:"readiness"`
+	QA          *releaseqa.Report        `json:"qa,omitempty"`
 	TierA       *releasegolden.RunReport `json:"tier_a,omitempty"`
 	TierB       *releasegolden.RunReport `json:"tier_b,omitempty"`
 	Posted      bool                     `json:"posted,omitempty"`
@@ -368,6 +372,8 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 	f := newSkillFlags(releaseSubcommand + " " + releaseQualifyVerb)
 	var (
 		hubRepo, planID, component, rcTag, layer, dataset string
+		baseRef, rcEndpointURL, rcProbeToken              string
+		rcProbeTokenFile, readinessOut                    string
 		rcBin, rcServerBin, model, modelTier, provider    string
 		pi, keyEnv                                        string
 		cycle, maxTasks, parallel                         int
@@ -381,18 +387,23 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 	f.fs.IntVar(&cycle, "cycle", 1, "RC qualification cycle number (1..max_rc_cycles)")
 	f.fs.StringVar(&layer, "layer", "1", "qualification layer: 1, 2, or all")
 	f.fs.StringVar(&dataset, "dataset", "", "golden regression dataset dir (default: [release.pipeline].golden_dataset_dir)")
+	f.fs.StringVar(&baseRef, "base", "", "base git ref / last stable tag for Layer 2 diff-scoped qa-breaker QA")
+	f.fs.StringVar(&rcEndpointURL, "rc-endpoint-url", "", "booted RC sandbox endpoint URL for Layer 2 qa-breaker QA")
+	f.fs.StringVar(&rcProbeToken, "rc-probe-token", "", "ephemeral bearer token for the booted RC endpoint")
+	f.fs.StringVar(&rcProbeTokenFile, "rc-probe-token-file", "", "path to file holding the ephemeral bearer token for the booted RC endpoint")
+	f.fs.StringVar(&readinessOut, "readiness-out", "", "optional path to write the lotan.release.readiness/v1 JSON attestation")
 	f.fs.StringVar(&rcBin, "rc-bin", "", "path to RC lotan binary (exported as LOTAN_RC_BIN)")
 	f.fs.StringVar(&rcServerBin, "rc-server-bin", "", "path to RC lotan-server binary (exported as LOTAN_RC_SERVER_BIN)")
 	f.fs.BoolVar(&approve, "approve-model-run", false, "operator approves spending model calls (required for layer 2 or all)")
-	f.fs.Float64Var(&maxCostUSD, "max-cost-usd", 0, "fail-closed USD spend cap for Layer 2 / Tier B")
+	f.fs.Float64Var(&maxCostUSD, "max-cost-usd", 0, "fail-closed USD spend cap for Layer 2 qa-breaker / Tier B")
 	f.fs.IntVar(&maxTasks, "max-tasks", 0, "maximum Tier B tasks to run (0 uses configured default)")
-	f.fs.StringVar(&model, "model", "", "<provider>/<model> route for Layer 2 / Tier B")
-	f.fs.StringVar(&modelTier, "model-tier", "", "tier-ladder tier for Layer 2 / Tier B")
+	f.fs.StringVar(&model, "model", "", "<provider>/<model> route for Layer 2 qa-breaker / Tier B")
+	f.fs.StringVar(&modelTier, "model-tier", "", "tier-ladder tier for Layer 2 qa-breaker / Tier B (default: capable)")
 	f.fs.StringVar(&provider, "provider", "", "provider for --model-tier")
-	f.fs.StringVar(&pi, "pi", "pi", "the pi executable for Layer 2 / Tier B")
+	f.fs.StringVar(&pi, "pi", "pi", "the pi executable for Layer 2 qa-breaker / Tier B")
 	f.fs.StringVar(&keyEnv, "api-key-env", "", "environment variable holding the provider API key")
 	f.fs.IntVar(&parallel, "parallel", 4, "Tier B trials run at once (1-8)")
-	f.fs.BoolVar(&unsafeNoSandbox, "unsafe-no-sandbox", false, "run Tier B trials without OS sandboxing")
+	f.fs.BoolVar(&unsafeNoSandbox, "unsafe-no-sandbox", false, "run Layer 2 trials without OS sandboxing")
 	f.fs.BoolVar(&post, "post", false, "post the lotan.release.readiness/v1 attestation to lotan-server")
 	if code, ok := releaseParseFlags(f, argv, stdout, stderr); !ok {
 		return code
@@ -495,6 +506,10 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 
 	if needsModel {
 		l2Start := time.Now()
+		probeToken, err := resolveRCProbeToken(rcProbeToken, rcProbeTokenFile)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
 		cfg, err := resolveConfig(opts)
 		if err != nil {
 			return admissionError(stderr, err)
@@ -512,46 +527,107 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 			}
 		}
 		effModel := model
-		if effModel == "" && modelTier == "" {
-			effModel = cfg.ReleasePipeline.GoldenModel
+		effModelTier := modelTier
+		if effModel == "" && effModelTier == "" {
+			if cfg.ReleasePipeline.GoldenModel != "" {
+				effModel = cfg.ReleasePipeline.GoldenModel
+			} else {
+				effModelTier = "capable"
+			}
 		}
-		rep, code, ok := executeGoldenTierB(ctx, loadedDS, cfg, goldenTierBParams{
-			approve:         approve,
-			model:           effModel,
-			modelTier:       modelTier,
-			provider:        provider,
-			pi:              pi,
-			keyEnv:          keyEnv,
-			maxTasks:        effMaxTasks,
-			maxCostUSD:      effMaxCost,
-			repeats:         releasegolden.DefaultTierBRepeats,
-			parallel:        parallel,
-			unsafeNoSandbox: unsafeNoSandbox,
-			gitSHA:          headSHA,
-		}, stderr)
+
+		agenticCap := time.Duration(pipeline.AgenticTimeoutMinutes.Value) * time.Minute
+		if agenticCap <= 0 || agenticCap > releaseqa.MaxTimeout {
+			agenticCap = releaseqa.MaxTimeout
+		}
+		l2Ctx, l2Cancel := context.WithTimeout(ctx, agenticCap)
+		defer l2Cancel()
+
+		qaBinding, qaKeys, qaHostDir, qaCode, ok := resolveLayer2ModelAuth(cfg, effModel, effModelTier, provider, keyEnv, approve, stderr)
 		if !ok {
-			return code
+			return qaCode
 		}
-		doc.TierB = &rep
-		readiness.GoldenCostUSD = rep.CostUSD
-		switch {
-		case rep.TasksTotal == 0:
-			scrubbedPrintf(stderr, "%s: release qualify: no active tier B golden tasks in %s\n", config.Program, dsDir)
-			readiness.GoldenTierB = "skipped"
-			readiness.Layer2 = releaseplan.StatusFailed
-			readiness.Verdict = releaseplan.StatusFailed
-		case rep.Status == releasegolden.RunStatusPassed:
-			readiness.GoldenTierB = releaseplan.StatusPassed
-			readiness.Layer2 = releaseplan.StatusPassed
-		default:
+		prices, err := benchPrices(cfg.RepoRoot)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		qaRunner := newBenchRunner(pi, qaKeys, qaHostDir, unsafeNoSandbox)
+		qaRep, err := releaseqa.Run(l2Ctx, releaseqa.Options{
+			ApproveModelRun:     approve,
+			Runner:              qaRunner,
+			Model:               qaBinding.Model,
+			Thinking:            qaBinding.Thinking,
+			RepoRoot:            cfg.RepoRoot,
+			BaseRef:             baseRef,
+			HeadSHA:             headSHA,
+			RCEndpointURL:       rcEndpointURL,
+			RCProbeToken:        probeToken,
+			ReadinessOutputPath: readinessOut,
+			Timeout:             agenticCap,
+			MaxCostUSD:          effMaxCost,
+			Prices:              prices,
+		})
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		doc.QA = &qaRep
+		readiness.GoldenCostUSD += qaRep.CostUSD
+
+		remainingCost := effMaxCost - qaRep.CostUSD
+		if effMaxCost > 0 && remainingCost <= 0 {
 			readiness.GoldenTierB = releaseplan.StatusFailed
-			readiness.Layer2 = releaseplan.StatusFailed
+		} else {
+			tierBMaxCost := remainingCost
+			if tierBMaxCost < 0 {
+				tierBMaxCost = 0
+			}
+			rep, code, ok := executeGoldenTierB(l2Ctx, loadedDS, cfg, goldenTierBParams{
+				approve:         approve,
+				model:           qaBinding.Model,
+				modelTier:       effModelTier,
+				provider:        provider,
+				pi:              pi,
+				keyEnv:          keyEnv,
+				changedFiles:    qaRep.ChangedFiles,
+				maxTasks:        effMaxTasks,
+				maxCostUSD:      tierBMaxCost,
+				repeats:         releasegolden.DefaultTierBRepeats,
+				parallel:        parallel,
+				unsafeNoSandbox: unsafeNoSandbox,
+				gitSHA:          headSHA,
+			}, stderr)
+			if !ok {
+				return code
+			}
+			doc.TierB = &rep
+			readiness.GoldenCostUSD += rep.CostUSD
+			switch {
+			case rep.Status == releasegolden.RunStatusSkipped || rep.TasksTotal == 0:
+				readiness.GoldenTierB = "skipped"
+			case rep.Status == releasegolden.RunStatusPassed:
+				readiness.GoldenTierB = releaseplan.StatusPassed
+			default:
+				readiness.GoldenTierB = releaseplan.StatusFailed
+			}
+		}
+
+		readiness.Layer2 = deriveLayer2Status(qaRep.Status, readiness.GoldenTierB)
+		if readiness.Layer2 != releaseplan.StatusPassed {
 			readiness.Verdict = releaseplan.StatusFailed
 		}
 		readiness.Layer2DurationMS = time.Since(l2Start).Milliseconds()
 	}
 
 	doc.Readiness = readiness
+	if strings.TrimSpace(readinessOut) != "" {
+		raw, err := json.MarshalIndent(readiness, "", "  ")
+		if err != nil {
+			return admissionError(stderr, fmt.Errorf("release qualify: marshal readiness: %w", err))
+		}
+		if err := os.WriteFile(readinessOut, append(raw, '\n'), 0o644); err != nil {
+			return admissionError(stderr, fmt.Errorf("release qualify: write --readiness-out %q: %w", readinessOut, err))
+		}
+	}
 	if post {
 		repoID, err := resolveReleaseHubRepo(hubRepo, opts)
 		if err != nil {
@@ -860,6 +936,70 @@ func resolveGoldenDatasetDir(repoRoot, explicit string, pipeline lifecycleconfig
 		return filepath.Join(repoRoot, d)
 	}
 	return d
+}
+
+func deriveLayer2Status(qaStatus, tierBStatus string) string {
+	if qaStatus != releaseqa.StatusPassed {
+		return releaseplan.StatusFailed
+	}
+	if tierBStatus == releaseplan.StatusFailed {
+		return releaseplan.StatusFailed
+	}
+	return releaseplan.StatusPassed
+}
+
+func resolveRCProbeToken(inline, filePath string) (string, error) {
+	inline = strings.TrimSpace(inline)
+	filePath = strings.TrimSpace(filePath)
+	if inline != "" && filePath != "" {
+		return "", errors.New("release qualify: --rc-probe-token and --rc-probe-token-file cannot be combined")
+	}
+	if filePath != "" {
+		raw, err := os.ReadFile(filePath)
+		if err != nil {
+			return "", fmt.Errorf("release qualify: read --rc-probe-token-file %q: %w", filePath, err)
+		}
+		tok := strings.TrimSpace(string(raw))
+		if tok == "" {
+			return "", fmt.Errorf("release qualify: --rc-probe-token-file %q is empty", filePath)
+		}
+		return tok, nil
+	}
+	return inline, nil
+}
+
+func resolveLayer2ModelAuth(
+	cfg config.Config, model, modelTier, provider, keyEnv string, approve bool, stderr io.Writer,
+) (bench.ModelBinding, map[string]string, string, int, bool) {
+	var ladder *tierladder.Ladder
+	if modelTier != "" {
+		l, err := tierladder.Load(cfg.RepoRoot)
+		if err != nil {
+			return bench.ModelBinding{}, nil, "", admissionError(stderr, err), false
+		}
+		ladder = l
+	}
+	binding, err := bench.Bind(ladder, bench.BindRequest{Tier: modelTier, Provider: provider, Model: model})
+	if err != nil {
+		return bench.ModelBinding{}, nil, "", admissionError(stderr, err), false
+	}
+	var hostDir string
+	keys, err := bench.APIKeys(binding.Provider, keyEnv, os.Getenv)
+	if err != nil {
+		if keyEnv != "" {
+			return bench.ModelBinding{}, nil, "", admissionError(stderr, err), false
+		}
+		var ok bool
+		hostDir, ok = evalHostLoginWithFlag("release qualify", "--api-key-env", approve, nil, stderr)
+		if !ok {
+			return bench.ModelBinding{}, nil, "", exitUsage, false
+		}
+		if hostDir == "" {
+			return bench.ModelBinding{}, nil, "", admissionError(stderr, err), false
+		}
+		keys = nil
+	}
+	return binding, keys, hostDir, exitOK, true
 }
 
 func shortSHA(sha string) string {

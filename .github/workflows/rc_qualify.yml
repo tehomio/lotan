@@ -220,11 +220,12 @@ jobs:
         with:
           tools: gh node python
       - id: layer2
-        name: Run Layer 2 Agentic QA and Tier B Golden Slice (<=15m)
+        name: Run Layer 2 qa-breaker RC QA and Tier B Golden Slice (<=15m)
         env:
           GH_TOKEN: ${{ github.token }}
           CI_REPO: ${{ github.repository }}
           RC_TAG: ${{ needs.rc_tag.outputs.tag }}
+          PLAN_ID: ${{ inputs.plan_id || '' }}
           RUN_AGENTIC_QA: ${{ inputs.run_agentic_qa && 'true' || 'false' }}
           RUN_TIER_B: ${{ inputs.run_tier_b && 'true' || 'false' }}
           LOTAN_RC_LLM_API_KEY: ${{ secrets.LOTAN_RC_LLM_API_KEY }}
@@ -255,15 +256,67 @@ jobs:
           ver="${RC_TAG#v}"
           bin_dir="$RUNNER_TEMP/rc-l2-bins"
           mkdir -p "$bin_dir"
-          asset="lotan-${ver}-linux-amd64"
-          gh release download "$RC_TAG" --repo "$CI_REPO" --pattern "$asset" --pattern "$asset.sha256" --dir "$bin_dir" --clobber
-          (cd "$bin_dir" && sha256sum -c --strict "$asset.sha256")
-          chmod 0755 "$bin_dir/$asset"
+          for bin in lotan lotan-server; do
+            asset="${bin}-${ver}-linux-amd64"
+            gh release download "$RC_TAG" --repo "$CI_REPO" --pattern "$asset" --pattern "$asset.sha256" --dir "$bin_dir" --clobber
+            (cd "$bin_dir" && sha256sum -c --strict "$asset.sha256")
+            chmod 0755 "$bin_dir/$asset"
+          done
+          rc_bin="$bin_dir/lotan-${ver}-linux-amd64"
+          rc_server_bin="$bin_dir/lotan-server-${ver}-linux-amd64"
+
+          rc_dir=$(mktemp -d "${TMPDIR:-/tmp}/lotan-rc-qa-srv-XXXXXX")
+          chmod 700 "$rc_dir"
+          srv_pid=""
+          # shellcheck disable=SC2329
+          cleanup_rc_server() {
+            if [ -n "$srv_pid" ]; then
+              kill -TERM "$srv_pid" 2>/dev/null || true
+              wait "$srv_pid" 2>/dev/null || true
+            fi
+            rm -rf "$rc_dir"
+          }
+          trap cleanup_rc_server EXIT
+
+          "$rc_server_bin" serve \
+            --listen 127.0.0.1:0 \
+            --token-file "$rc_dir/token" \
+            --db-dsn "$rc_dir/hub.sqlite" \
+            --workspace-dir "$rc_dir/workspaces" >"$rc_dir/server.log" 2>&1 &
+          srv_pid=$!
+
+          rc_addr=""
+          for _ in $(seq 1 120); do
+            rc_addr=$(sed -n 's/.*listening on \([^ ]*\).*/\1/p' "$rc_dir/server.log" 2>/dev/null | head -n 1 || true)
+            [ -z "$rc_addr" ] || break
+            kill -0 "$srv_pid" 2>/dev/null || { echo "::error::RC lotan-server exited before listening"; tail -n 30 "$rc_dir/server.log" >&2; exit 1; }
+            sleep 0.25
+          done
+          [ -n "$rc_addr" ] || { echo "::error::RC lotan-server never listened"; tail -n 30 "$rc_dir/server.log" >&2; exit 1; }
+          rc_url="http://${rc_addr}"
+          code=""
+          for _ in $(seq 1 120); do
+            code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$rc_url/healthz" || true)
+            [ "$code" != "200" ] || break
+            kill -0 "$srv_pid" 2>/dev/null || { echo "::error::RC lotan-server exited before /healthz"; tail -n 30 "$rc_dir/server.log" >&2; exit 1; }
+            sleep 0.25
+          done
+          [ "$code" = "200" ] || { echo "::error::RC lotan-server /healthz answered '$code'"; exit 1; }
+
           start_ms=$(date +%s%3N)
-          out_json="$RUNNER_TEMP/golden-tier-b.json"
+          out_json="$RUNNER_TEMP/layer2-qualify.json"
+          readiness_json="$RUNNER_TEMP/layer2-readiness.json"
           rc=0
-          "$bin_dir/$asset" release golden run --tier agentic \
+          "$rc_bin" release qualify \
+            --layer 2 \
             --approve-model-run \
+            --plan "$PLAN_ID" \
+            --rc-tag "$RC_TAG" \
+            --rc-bin "$rc_bin" \
+            --rc-server-bin "$rc_server_bin" \
+            --rc-endpoint-url "$rc_url" \
+            --rc-probe-token-file "$rc_dir/token" \
+            --readiness-out "$readiness_json" \
             --max-tasks 8 \
             --max-cost-usd 5.0 \
             --api-key-env LOTAN_RC_LLM_API_KEY \
@@ -271,12 +324,11 @@ jobs:
             --json > "$out_json" || rc=$?
           end_ms=$(date +%s%3N)
           dur_ms=$((end_ms - start_ms))
-          cost_usd=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("cost_usd", 0))' "$out_json" 2>/dev/null || echo "0")
-          status="failed"
-          tier_b="failed"
-          if [ "$rc" -eq 0 ]; then
-            status="passed"
-            tier_b="passed"
+          status=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("readiness",{}).get("layer2","failed"))' "$out_json" 2>/dev/null || echo "failed")
+          tier_b=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("readiness",{}).get("golden_tier_b","failed"))' "$out_json" 2>/dev/null || echo "failed")
+          cost_usd=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("readiness",{}).get("golden_cost_usd",0))' "$out_json" 2>/dev/null || echo "0")
+          if [ "$rc" -ne 0 ]; then
+            status="failed"
           fi
           {
             echo "status=$status"
@@ -285,6 +337,15 @@ jobs:
             echo "golden_cost_usd=$cost_usd"
           } >> "$GITHUB_OUTPUT"
           exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rc-layer2-qa-report
+          path: |
+            ${{ runner.temp }}/layer2-qualify.json
+            ${{ runner.temp }}/layer2-readiness.json
+          if-no-files-found: ignore
+          retention-days: 7
 
   rc_attest:
     needs:
@@ -315,6 +376,7 @@ jobs:
           L1_DURATION_MS: ${{ needs.rc_sandbox_layer1.outputs.duration_ms || '0' }}
           TIER_A_STATUS: ${{ needs.rc_sandbox_layer1.outputs.golden_tier_a || 'failed' }}
           L2_STATUS: ${{ needs.rc_agentic_layer2.outputs.status || 'skipped' }}
+          L2_JOB_RESULT: ${{ needs.rc_agentic_layer2.result }}
           L2_DURATION_MS: ${{ needs.rc_agentic_layer2.outputs.duration_ms || '0' }}
           TIER_B_STATUS: ${{ needs.rc_agentic_layer2.outputs.golden_tier_b || 'skipped' }}
           GOLDEN_COST_USD: ${{ needs.rc_agentic_layer2.outputs.golden_cost_usd || '0' }}
@@ -327,6 +389,8 @@ jobs:
           import json, os, sys
           l1 = os.environ["L1_STATUS"]
           l2 = os.environ["L2_STATUS"]
+          if os.environ.get("L2_JOB_RESULT") == "failure":
+              l2 = "failed"
           verdict = "passed" if (l1 == "passed" and l2 in ("passed", "skipped")) else "failed"
           att = {
               "schema": "lotan.release.readiness/v1",

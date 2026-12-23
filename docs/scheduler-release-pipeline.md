@@ -67,7 +67,9 @@ Push-triggered runs of `.github/workflows/rc_qualify.yml` on `main` are gated be
    - Unmocked live Playwright verification (`mise run hubui:verify:live`) against the running RC container;
    - Loopback rate-limited fake forge (`X-RateLimit-Remaining`, `304` ETags);
    - **Tier A Golden Bug-Bead Deterministic Replay** (`lotan release golden run --tier deterministic`, zero LLM, `<= 5m`).
-3. **Layer 2 Agentic QA & Tier B Golden Slice (`rc_agentic_layer2`, `<= 15m`):** Installs pinned `pi` and reads `LOTAN_RC_LLM_API_KEY`, failing closed when `run_agentic_qa=true` or `run_tier_b=true` without credentials and skipping cleanly with a notice otherwise. Runs `lotan release golden run --tier agentic --approve-model-run --max-tasks 8 --max-cost-usd 5.0`.
+3. **Layer 2 `qa-breaker` Agentic QA & Tier B Golden Slice (`rc_agentic_layer2`, `<= 15m`):** Installs pinned `pi` and reads `LOTAN_RC_LLM_API_KEY`, failing closed when `run_agentic_qa=true` or `run_tier_b=true` without credentials and skipping cleanly with a notice otherwise. Boots the RC `lotan-server` against an ephemeral scratch database with an ephemeral probe token and runs `lotan release qualify --layer 2 --approve-model-run --rc-endpoint-url <url> --rc-probe-token-file <file> --max-tasks 8 --max-cost-usd 5.0`, executing:
+   - The context-isolated, repo-read-only, diff-scoped `qa-breaker` RC QA agent (`internal/releaseqa`) targeting `git diff <last-stable-tag>..<rc-head-sha>`, active `ReleasePlan` risk, and affected OpenSpec requirements against the booted RC (`git status --porcelain` verified unchanged before/after, ephemeral probes under `${TMPDIR:-/tmp}/lotan-rc-qa-XXXXXX`);
+   - The Tier B Golden Bug-Bead agentic slice (`internal/releasegolden`), folded into `golden_tier_b` (`skipped` on an empty selection, never passing Layer 2 without a passing `qa-breaker` verdict).
 4. **Attestation (`rc_attest`):** Emits `lotan.release.readiness/v1` pinned to the exact `head_sha` and posts it to `POST /api/v1/repos/{repoId}/release-qualifications`. Moving `head_sha` marks prior qualifications `superseded` and re-locks `#519` `ReleasePRManager`. Up to `max_rc_cycles = 2` failed RC cycles file repro-first bug beads before escalating `needs_human` with an `rc-qualification-exhausted` wake.
 
 ## 5. Operator CLI, Hub APIs & Hub Web UI
@@ -77,7 +79,7 @@ Push-triggered runs of `.github/workflows/rc_qualify.yml` on `main` are gated be
 Legacy run teardown (`lotan release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]`) is preserved unchanged alongside six release-pipeline sub-verbs emitting `lotan.release.*/v1` JSON under `--json`:
 
 - `lotan release plan [--local | --propose] [--hub-repo R] [--base origin/main] [--component C] [--json]`
-- `lotan release qualify [--hub-repo R] [--plan ID] [--layer 1|2|all] [--rc-bin P] [--rc-server-bin P] [--approve-model-run] [--max-cost-usd F] [--post] [--json]`
+- `lotan release qualify [--hub-repo R] [--plan ID] [--layer 1|2|all] [--rc-bin P] [--rc-server-bin P] [--base REF] [--rc-endpoint-url URL] [--rc-probe-token T | --rc-probe-token-file P] [--readiness-out P] [--approve-model-run] [--max-cost-usd F] [--post] [--json]`
 - `lotan release status [--hub-repo R] [--json]`
 - `lotan release promote --hub-repo R --plan ID [--head-sha SHA] [--note TEXT] [--json]` (admin only)
 - `lotan release waive --hub-repo R --qual ID --head-sha SHA --reason TEXT [--json]` (admin only)
