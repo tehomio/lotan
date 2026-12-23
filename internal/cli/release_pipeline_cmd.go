@@ -26,6 +26,7 @@ import (
 	"github.com/tehomio/lotan/internal/bench"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
+	"github.com/tehomio/lotan/internal/pricing"
 	"github.com/tehomio/lotan/internal/releasegolden"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releaseqa"
@@ -457,6 +458,14 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 		validatedEndpoint string
 		probeToken        string
 		agenticCap        time.Duration
+		l2Cfg             config.Config
+		effMaxTasks       int
+		effMaxCost        float64
+		effModelTier      string
+		qaBinding         bench.ModelBinding
+		qaKeys            map[string]string
+		qaHostDir         string
+		l2Prices          *pricing.PriceTable
 	)
 	if needsModel {
 		if timeout < 0 || timeout > releaseqa.MaxTimeout {
@@ -483,6 +492,46 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 			if agenticCap <= 0 || agenticCap > releaseqa.MaxTimeout {
 				agenticCap = releaseqa.MaxTimeout
 			}
+		}
+		l2Cfg, err = resolveConfig(opts)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		effMaxTasks = maxTasks
+		if effMaxTasks == 0 {
+			effMaxTasks = pipeline.TierBMaxTasks.Value
+		}
+		effMaxCost = maxCostUSD
+		if effMaxCost == 0 {
+			if l2Cfg.ReleasePipeline.GoldenMaxCostUSD > 0 {
+				effMaxCost = l2Cfg.ReleasePipeline.GoldenMaxCostUSD
+			} else {
+				effMaxCost = pipeline.TierBMaxCostUSD.Value
+			}
+		}
+		effModel := model
+		effModelTier = modelTier
+		if effModel == "" && effModelTier == "" {
+			if l2Cfg.ReleasePipeline.GoldenModel != "" {
+				effModel = l2Cfg.ReleasePipeline.GoldenModel
+			} else {
+				effModelTier = "capable"
+			}
+		}
+		var (
+			qaCode int
+			ok     bool
+		)
+		qaBinding, qaKeys, qaHostDir, qaCode, ok = resolveLayer2ModelAuth(l2Cfg, effModel, effModelTier, provider, keyEnv, approve, stderr)
+		if !ok {
+			return qaCode
+		}
+		l2Prices, err = benchPrices(l2Cfg.RepoRoot)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		if _, err := releaseqa.ValidateBaseRef(l2Cfg.RepoRoot, baseRef, headSHA); err != nil {
+			return admissionError(stderr, err)
 		}
 	}
 
@@ -542,50 +591,16 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 
 	if needsModel {
 		l2Start := time.Now()
-		cfg, err := resolveConfig(opts)
-		if err != nil {
-			return admissionError(stderr, err)
-		}
-		effMaxTasks := maxTasks
-		if effMaxTasks == 0 {
-			effMaxTasks = pipeline.TierBMaxTasks.Value
-		}
-		effMaxCost := maxCostUSD
-		if effMaxCost == 0 {
-			if cfg.ReleasePipeline.GoldenMaxCostUSD > 0 {
-				effMaxCost = cfg.ReleasePipeline.GoldenMaxCostUSD
-			} else {
-				effMaxCost = pipeline.TierBMaxCostUSD.Value
-			}
-		}
-		effModel := model
-		effModelTier := modelTier
-		if effModel == "" && effModelTier == "" {
-			if cfg.ReleasePipeline.GoldenModel != "" {
-				effModel = cfg.ReleasePipeline.GoldenModel
-			} else {
-				effModelTier = "capable"
-			}
-		}
-
 		l2Ctx, l2Cancel := context.WithTimeout(ctx, agenticCap)
 		defer l2Cancel()
 
-		qaBinding, qaKeys, qaHostDir, qaCode, ok := resolveLayer2ModelAuth(cfg, effModel, effModelTier, provider, keyEnv, approve, stderr)
-		if !ok {
-			return qaCode
-		}
-		prices, err := benchPrices(cfg.RepoRoot)
-		if err != nil {
-			return admissionError(stderr, err)
-		}
 		qaRunner := newBenchRunner(pi, qaKeys, qaHostDir, unsafeNoSandbox)
 		qaRep, err := releaseqa.Run(l2Ctx, releaseqa.Options{
 			ApproveModelRun:     approve,
 			Runner:              qaRunner,
 			Model:               qaBinding.Model,
 			Thinking:            qaBinding.Thinking,
-			RepoRoot:            cfg.RepoRoot,
+			RepoRoot:            l2Cfg.RepoRoot,
 			BaseRef:             baseRef,
 			HeadSHA:             headSHA,
 			RCEndpointURL:       validatedEndpoint,
@@ -593,7 +608,7 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 			ReadinessOutputPath: readinessOut,
 			Timeout:             agenticCap,
 			MaxCostUSD:          effMaxCost,
-			Prices:              prices,
+			Prices:              l2Prices,
 		})
 		if err != nil {
 			return admissionError(stderr, err)
@@ -611,7 +626,7 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 			if tierBMaxCost < 0 {
 				tierBMaxCost = 0
 			}
-			rep, code, ok := executeGoldenTierB(l2Ctx, loadedDS, cfg, goldenTierBParams{
+			rep, code, ok := executeGoldenTierB(l2Ctx, loadedDS, l2Cfg, goldenTierBParams{
 				approve:         approve,
 				model:           qaBinding.Model,
 				modelTier:       effModelTier,

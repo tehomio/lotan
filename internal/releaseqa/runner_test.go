@@ -254,21 +254,57 @@ func TestRunMasksProbeTokenInFindingsAndErrors(t *testing.T) {
 }
 
 func TestParseVerdictFailsClosedOnAmbiguousOutput(t *testing.T) {
-	// Multiple fenced findings blocks (first empty, second must-fix) must fail closed.
-	multiBlock := "Example:\n```yaml\nfindings: []\n```\nActual:\n```yaml\nfindings:\n  - {id: qa-crash, severity: must-fix, location: /api, invariant: 200, repro: curl, observed: 500, expected: 200}\n```\n"
-	if verdict, _, err := releaseqa.ParseVerdict(multiBlock); verdict != releaseqa.StatusFailed || err == nil {
-		t.Fatalf("multi-block verdict = %q err=%v, want failed with error", verdict, err)
+	failCases := []struct {
+		name string
+		text string
+	}{
+		{
+			name: "multiple fenced yaml blocks",
+			text: "Example:\n```yaml\nfindings: []\n```\nActual:\n```yaml\nfindings:\n  - {id: qa-crash, severity: must-fix, location: /api, invariant: 200, repro: curl, observed: 500, expected: 200}\n```\n",
+		},
+		{
+			name: "multi-document yaml in single fence",
+			text: "```yaml\nfindings: []\n---\nfindings:\n  - {id: qa-bug, severity: must-fix}\n```\n",
+		},
+		{
+			name: "nested findings under unknown top-level key",
+			text: "```yaml\nreport:\n  findings:\n    - {id: qa-bug, severity: must-fix}\n```\n",
+		},
+		{
+			name: "yaml empty findings plus json must-fix block",
+			text: "```yaml\nfindings: []\n```\n```json\n{\"findings\":[{\"id\":\"qa-bug\",\"severity\":\"must-fix\"}]}\n```\n",
+		},
+		{
+			name: "unknown top-level key alongside findings",
+			text: "```yaml\nfindings: []\nsummary: all good\n```\n",
+		},
+		{
+			name: "json-only verdict fence",
+			text: "```json\n{\"findings\": []}\n```\n",
+		},
+		{
+			name: "unfenced findings without yaml fence",
+			text: "findings: []\n",
+		},
+		{
+			name: "contradictory prose before No findings.",
+			text: "Probe 3 crashed the RC server (500, panic) - this is a must-fix regression.\nNo findings.",
+		},
+	}
+	for _, tc := range failCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if verdict, _, err := releaseqa.ParseVerdict(tc.text); verdict != releaseqa.StatusFailed || err == nil {
+				t.Fatalf("ParseVerdict = (%q, err=%v), want failed with error", verdict, err)
+			}
+		})
 	}
 
-	// Contradictory prose mentioning must-fix followed by a "No findings." line must fail closed.
-	contradictory := "Probe 3 crashed the RC server (500, panic) - this is a must-fix regression.\nNo findings."
-	if verdict, _, err := releaseqa.ParseVerdict(contradictory); verdict != releaseqa.StatusFailed || err == nil {
-		t.Fatalf("contradictory prose verdict = %q err=%v, want failed with error", verdict, err)
-	}
-
-	// Bare "No findings." still passes cleanly.
+	// Bare "No findings." and valid single fenced YAML blocks still pass cleanly.
 	if verdict, findings, err := releaseqa.ParseVerdict("  No findings.\n"); verdict != releaseqa.StatusPassed || len(findings) != 0 || err != nil {
 		t.Fatalf("bare No findings. = (%q, %v, %v), want passed", verdict, findings, err)
+	}
+	if verdict, findings, err := releaseqa.ParseVerdict("```yaml\nfindings:\n```\n"); verdict != releaseqa.StatusPassed || len(findings) != 0 || err != nil {
+		t.Fatalf("null findings YAML = (%q, %v, %v), want passed", verdict, findings, err)
 	}
 }
 

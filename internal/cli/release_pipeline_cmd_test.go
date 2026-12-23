@@ -676,4 +676,41 @@ func TestReleaseQualifyLayerAllValidatesLayer2BeforeLayer1(t *testing.T) {
 	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
 		t.Fatalf("Layer 1 ran despite over-cap --timeout (sentinel exists)")
 	}
+
+	// Unset --api-key-env, bad --model, unknown --model-tier, and bad --base must
+	// also refuse before Layer 1 executes.
+	t.Setenv("LOTAN_TEST_L2_KEY", "test-key")
+	earlyCases := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "unset api-key-env",
+			args: []string{"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "LOTAN_UNSET_KEY_XYZ"},
+		},
+		{
+			name: "bad model route",
+			args: []string{"--model", "not-a-route", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+		},
+		{
+			name: "unknown model tier",
+			args: []string{"--model-tier", "bogus-tier", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+		},
+		{
+			name: "bad base ref",
+			args: []string{"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "LOTAN_TEST_L2_KEY", "--base", "no-such-ref-xyz"},
+		},
+	}
+	for _, tc := range earlyCases {
+		argv := append([]string{"--repo", dir, "release", "qualify",
+			"--layer", "all", "--approve-model-run",
+			"--rc-endpoint-url", "http://127.0.0.1:18080", "--rc-probe-token", "tok", "--json"}, tc.args...)
+		code, _, errs = runCapture(t, argv...)
+		if code != exitError {
+			t.Fatalf("%s: code=%d err=%q, want exitError", tc.name, code, errs)
+		}
+		if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+			t.Fatalf("%s: Layer 1 ran despite invalid Layer 2 admission (sentinel exists)", tc.name)
+		}
+	}
 }
