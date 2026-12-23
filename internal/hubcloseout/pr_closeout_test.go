@@ -86,6 +86,9 @@ func newPREnv(t *testing.T, runner process.Runner) *prEnv {
 	git(t, e.work, "push", "origin", "main")
 	e.repo = hubstore.Repo{HubRepoID: repoID, GitRemoteURL: e.upstream}
 	e.mirrors = &Mirrors{Dir: filepath.Join(root, "mirrors"), Runner: runner}
+	// A cancelled run stops waiting for the mirror's first clone, not the
+	// clone: let it finish before the temp dir goes.
+	t.Cleanup(e.mirrors.waitClones)
 	return e
 }
 
@@ -346,7 +349,11 @@ type gatedRunner struct {
 	started chan struct{}
 	release chan struct{}
 	once    sync.Once
+	opened  sync.Once
 }
+
+// open releases the gate; it may be called more than once.
+func (g *gatedRunner) open() { g.opened.Do(func() { close(g.release) }) }
 
 func newGatedRunner() *gatedRunner {
 	return &gatedRunner{started: make(chan struct{}), release: make(chan struct{})}
@@ -364,6 +371,7 @@ func (g *gatedRunner) Run(argv []string, opts process.Options) (process.CommandR
 func TestPRCloseoutDedupsPerRepoAndPR(t *testing.T) {
 	gate := newGatedRunner()
 	e := newPREnv(t, gate)
+	t.Cleanup(gate.open) // an early Fatalf must not leave a run blocked
 	e.start()
 	pr1 := e.branch("feat/x", 1, map[string]string{"feature.txt": "f\n"})
 	pr2 := e.branch("feat/y", 2, map[string]string{"other.txt": "o\n"})
@@ -379,7 +387,7 @@ func TestPRCloseoutDedupsPerRepoAndPR(t *testing.T) {
 	<-gate.started
 	trigger(pr1) // a duplicate of the run in flight: accepted, not run again
 	trigger(pr2) // another PR of the repo is its own run
-	close(gate.release)
+	gate.open()
 	e.worker.Wait()
 
 	count := func(target string) (n int) {
@@ -403,6 +411,7 @@ func TestPRCloseoutDedupsPerRepoAndPR(t *testing.T) {
 func TestPRCloseoutShutdownRejectsNewRunsAndDrains(t *testing.T) {
 	gate := newGatedRunner()
 	e := newPREnv(t, gate)
+	t.Cleanup(gate.open) // an early Fatalf must not leave a run blocked
 	e.start()
 	pr := e.branch("feat/x", 1, map[string]string{"feature.txt": "f\n"})
 	e.commit("main", "other.txt", "o\n")
@@ -416,7 +425,7 @@ func TestPRCloseoutShutdownRejectsNewRunsAndDrains(t *testing.T) {
 	if err := e.worker.TriggerCloseout(context.Background(), e.repo, supervisorforge.PRSummary{Number: 2, HeadRef: "feat/y", HeadSHA: "abc"}); err == nil {
 		t.Error("a trigger after shutdown was accepted")
 	}
-	close(gate.release)
+	gate.open()
 	e.worker.Wait()
 
 	rows := e.audit.all()

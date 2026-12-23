@@ -968,6 +968,16 @@ unavailable instead of running the agent unsandboxed.
   the forge's retry time. The manual update-branch route still calls the forge
   and maps a conflict, a rate limit, and any other forge error to `409`, `429`
   with `Retry-After`, and `502`.
+- **Alerts flow.** `AlertsFlow` in `internal/supervisorflows` raises
+  level-triggered, deduplicated `alert-source-unavailable` wakes for
+  `poll-failed`, `no-target-repo`, and local-only `stale-watermark` conditions.
+  It marks unroutable polled or webhook alerts processed so poll cursors
+  advance, and persists dropped channels until routing or exclusion clears them.
+  Hub-hosted `AlertsFlow` prefixes those dedup keys with `alerts@hub|`
+  (`AlertsHubDedupPrefix`) so hub level pruning targets only hub-emitted
+  escalations. At `lotan supervisor run` startup under `agy`, `internal/cli`
+  warns and records a deduplicated `alert-source-unavailable` escalation for any
+  enabled `mcp` source missing from `mcp_servers`.
 - **Defects flow.** On the local supervisor, a repository whose
   `defects.sqlite` cannot be opened is skipped for that tick while the others
   run. On the hub, a failure to hand a failed deploy or a rollback to the flow
@@ -1031,6 +1041,17 @@ unavailable instead of running the agent unsandboxed.
   `CloseoutFlow` (`internal/supervisorflows`) treat that error like the branch
   syncer does: they end the tick cleanly and skip ticks until the retry time.
   `CloseoutFlow` lists a repository's open PRs at most once per tick.
+- **Hub mirror first clone.** `hubcloseout.Mirrors` runs a missing mirror's
+  first `git clone --bare` in the background under `DefaultCloneTimeout`
+  (30 minutes), at most one per mirror, into a side directory renamed into
+  place, holding no mirror mutex. A failed clone backs off per mirror
+  (exponential, capped) and is logged once per failure episode, plus one
+  recovery log. Periodic passes (the closeout runner `Tick` and the
+  `hubsupervisor.Host` periodic flows) mark their context `NoCloneWait`, so
+  a not-ready repository fails fast with `ErrMirrorNotReady` and is skipped
+  quietly while the others run; explicit triggers still wait for the clone.
+  When a clone completes, `Mirrors.OnReady` (wired in `internal/hubcmd`)
+  calls `Host.MirrorReady`, which makes every periodic flow due again.
 - **Supervisor budgets.** A governed action spends its budget unit only
   after it succeeds. A budget entry that cannot be recorded is logged and the
   action stands, so a store failure may under-count by one.
@@ -1065,7 +1086,9 @@ unavailable instead of running the agent unsandboxed.
   and fails the tick. The same complete-list rule decides whether
   `ServerUnblockSource` reports a named PR as gone. Level pruning skips what a run could
   not observe (`FlowReport.Unobserved`: an unread repository, or the whole
-  flow during a rate-limit backoff).
+  flow during a rate-limit backoff). For `alerts`, `PruneLevel` resolves only
+  escalations whose dedup key starts with `supervisorflows.AlertsHubDedupPrefix`,
+  leaving local supervisor escalations intact.
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.
 - **Asset-update publishing.** When `internal/update` is offline, has no
