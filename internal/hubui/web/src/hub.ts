@@ -31,6 +31,8 @@ export interface HubState {
   releaseTrainVersion: number;
   /** Bumped on every approvals event, to re-fetch the server-held approvals. */
   approvalsVersion: number;
+  /** Bumped on every security event, to re-fetch security findings, rotations and audits. */
+  securityVersion: number;
   /**
    * Bumped each time the event stream opens again after dropping, so REST
    * panels re-fetch whatever failed or went stale while the hub (or a proxy in
@@ -50,7 +52,8 @@ export type HubEvent =
   | { type: "drains"; data: { hubRepoId: string } }
   | { type: "leases"; data: { hubRepoId: string } }
   | { type: "release-train"; data: { hubRepoId: string } }
-  | { type: "approvals"; data: { hubRepoId: string } };
+  | { type: "approvals"; data: { hubRepoId: string } }
+  | { type: "security"; data: { hubRepoId: string } };
 
 export const initialHubState: HubState = {
   connected: false,
@@ -62,6 +65,7 @@ export const initialHubState: HubState = {
   sharedVersion: 0,
   releaseTrainVersion: 0,
   approvalsVersion: 0,
+  securityVersion: 0,
   reconnectVersion: 0,
 };
 
@@ -139,6 +143,8 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
       return { ...s, releaseTrainVersion: s.releaseTrainVersion + 1 };
     case "approvals":
       return { ...s, approvalsVersion: s.approvalsVersion + 1 };
+    case "security":
+      return { ...s, securityVersion: s.securityVersion + 1 };
     case "terminals": {
       const id = ev.data.clientId;
       return {
@@ -153,7 +159,18 @@ export const isLive = (c: ClientInfo | undefined) => c?.status === "CLIENT_STATU
 
 export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_LIVE";
 
-const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals"] as const;
+const STREAM_EVENTS = [
+  "hub",
+  "clients",
+  "supervisors",
+  "state",
+  "terminals",
+  "drains",
+  "leases",
+  "release-train",
+  "approvals",
+  "security",
+] as const;
 
 /** How long to wait before reopening a stream the browser gave up on, by attempt. */
 export const STREAM_REOPEN_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;

@@ -755,3 +755,134 @@ export interface DrainAddResult {
 export interface KillPaneResult {
   killed: boolean;
 }
+
+// Security findings, credential rotations, and periodic AppSec audits
+// (GET /api/v1/repos/{id}/security/{summary,findings,findings/{id},rotations}).
+
+export type SecurityFindingKind = "cve" | "secret_leak" | "sast" | "appsec_audit";
+
+export type SecuritySeverity = "critical" | "high" | "medium" | "low" | "info";
+
+export type SecurityFindingStatus =
+  | "open"
+  | "triaged"
+  | "pr_linked"
+  | "fixed"
+  | "dismissed"
+  | "contained";
+
+export interface SecurityFinding {
+  findingId: string;
+  hubRepoId: string;
+  fingerprint: string;
+  kind: SecurityFindingKind | (string & {});
+  source: string;
+  externalId?: string;
+  severity: SecuritySeverity | (string & {});
+  status: SecurityFindingStatus | (string & {});
+  title: string;
+  advisoryId?: string;
+  packageName?: string;
+  ecosystem?: string;
+  installedVersion?: string;
+  fixedVersion?: string;
+  filePath?: string;
+  lineNumber?: number;
+  commitSha?: string;
+  ruleId?: string;
+  secretType?: string;
+  beadId?: string;
+  prNumber?: number;
+  rotationId?: string;
+  occurrenceCount: number;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  resolvedAt?: string;
+  /** Redacted non-secret detail; omitted by the server for secret_leak findings. */
+  detail?: unknown;
+}
+
+export interface SecurityFindingsResponse {
+  hubRepoId: string;
+  findings: SecurityFinding[];
+}
+
+export interface SecurityFindingFilter {
+  kind?: string;
+  severity?: string;
+  status?: string;
+  source?: string;
+}
+
+export type SecurityRotationTrigger = "secret_leak" | "scheduled" | "manual";
+
+export type SecurityRotationBackend =
+  | "vault_lease_revoke"
+  | "vault_approle"
+  | "vault_kv_v2"
+  | "adapter";
+
+export type SecurityRotationStatus =
+  | "pending_approval"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "rejected"
+  | "cooldown_blocked";
+
+export interface SecurityRotation {
+  rotationId: string;
+  hubRepoId: string;
+  ruleName: string;
+  triggerKind: SecurityRotationTrigger | (string & {});
+  findingId?: string;
+  approvalId?: string;
+  backend: SecurityRotationBackend | (string & {});
+  targetRef?: string;
+  status: SecurityRotationStatus | (string & {});
+  verifyPassed?: boolean;
+  actor?: string;
+  errorMessage?: string;
+  startedAt: string;
+  completedAt?: string;
+}
+
+export interface SecurityRotationsResponse {
+  hubRepoId: string;
+  rotations: SecurityRotation[];
+}
+
+export interface SecurityRotationFilter {
+  rule?: string;
+  status?: string;
+}
+
+export type SecurityAuditTrigger = "scheduled" | "manual";
+
+export type SecurityAuditStatus = "scheduled" | "completed" | "skipped" | "failed";
+
+export interface SecurityAudit {
+  auditId: string;
+  hubRepoId: string;
+  headSha?: string;
+  triggerKind: SecurityAuditTrigger | (string & {});
+  beadId?: string;
+  status: SecurityAuditStatus | (string & {});
+  matchedPathsCount: number;
+  findingsCount: number;
+  startedAt: string;
+  completedAt?: string;
+  summary?: string;
+}
+
+export interface SecuritySummaryResponse {
+  hubRepoId: string;
+  openTotal: number;
+  openSecretLeaks: number;
+  bySeverity: Record<string, number>;
+  byKind: Record<string, number>;
+  byStatus: Record<string, number>;
+  pendingRotations: number;
+  lastAudit?: SecurityAudit;
+  audits: SecurityAudit[];
+}

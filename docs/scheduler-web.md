@@ -865,7 +865,7 @@ action disabled.
   raw secret once with a Copy button, and revokes one after a confirmation.
 - **Repository** (`/repos/{client}`), with `ReleaseTrainPanel` (showing
   `patch-only` / `accepting-capabilities` mode, holds, `Enter capability mode`,
-  and held PRs with `Update branch` and admin `Merge` override) and six tabs:
+  and held PRs with `Update branch` and admin `Merge` override) and seven tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -896,6 +896,13 @@ action disabled.
   - *Dependencies*: pending dependency-update pull requests (matched by
     `[dependencies]` `authors` and `labels`), with `Update branch` and admin
     `Merge` actions.
+  - *Security*: strictly read-only security view for hub-managed repositories
+    (`GET /api/v1/repos/{hubRepoId}/security/{summary,findings,findings/{id},rotations}`,
+    re-fetched on `security` SSE events and reconnects), displaying KPI counts,
+    an urgent P0 secret-leak containment banner (zero raw secret bytes),
+    filterable redacted findings with an inspectable detail drawer, credential
+    rotations & rule schedule status, and periodic AppSec audits. Zero mutation
+    controls live here.
 
 ### Building and developing the dashboard
 
