@@ -731,7 +731,7 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	primary := filepath.Join(w.Root, "primary")
 	w.run("", "git", "init", "--quiet", "--initial-branch=main", primary)
 	for _, rel := range []string{"adapter.toml", "tiers.toml", "agy-tiers.toml"} {
-		body := readFixture(t, filepath.Join(w.Home, ".lotan", "adapters", rel))
+		body := readFixture(t, filepath.Join(w.Home, ".lotan", "user-assets", ".lotan", "adapters", rel))
 		if rel == "agy-tiers.toml" {
 			re := regexp.MustCompile(`(?m)^(\[tiers\.balanced\.gemini\]\r?\n)model\s*=\s*"[^"]*"`)
 			if !re.MatchString(body) {

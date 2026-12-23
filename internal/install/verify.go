@@ -61,6 +61,12 @@ type Counts struct{ Matches, Modified, Missing, Unexpected int }
 type Report struct {
 	Target Target
 	Assets []Asset
+	// LegacyUserCore lists, as absolute paths, the files of the legacy
+	// home-root user core (~/.lotan/{skills,scripts,...}, see LegacyUserCore)
+	// still present beside a user Target that carries the user render: each is
+	// a DetailLegacyUserCore finding. It never changes Clean, which judges the
+	// install itself.
+	LegacyUserCore []string
 }
 
 // Counts tallies the report's assets by state.
@@ -209,7 +215,13 @@ func verifyWith(t Target, entries []archive.Entry, piFD int) (Report, error) {
 		}
 	}
 	sort.Slice(assets, func(i, j int) bool { return assets[i].Path < assets[j].Path })
-	return Report{Target: t, Assets: assets}, nil
+	rep := Report{Target: t, Assets: assets}
+	if home := t.legacyHome(); home != "" {
+		if rep.LegacyUserCore, err = LegacyUserCore(home); err != nil {
+			return Report{}, err
+		}
+	}
+	return rep, nil
 }
 
 // dirAt is a directory reached below a destination root without following a

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/fspath"
@@ -34,8 +35,11 @@ var (
 // tree is a lint target root. Every read goes through os.Root, which refuses
 // any path (symlinks included) that resolves outside the root.
 type tree struct {
-	root    *os.Root
-	core    string // the checkout's core asset directory: .lotan
+	root *os.Root
+	core string // the checkout's core asset directory: .lotan
+	// anchor is the absolute core root an installed pair's text names; its
+	// own path is the install's, never a leaked machine path.
+	anchor  string
 	report  *Report
 	anchors map[string]map[string]struct{}
 }
@@ -146,7 +150,11 @@ func (t *tree) checkLength(d doc) {
 // checkLeaks flags machine-specific home paths anywhere in the file, code
 // included: a leaked path in an example leaks just the same.
 func (t *tree) checkLeaks(d doc) {
-	t.addFindings(mdstruct.CheckPathLeaks(d.rel, d.data))
+	data := d.data
+	if t.anchor != "" {
+		data = bytes.ReplaceAll(data, []byte(filepath.ToSlash(t.anchor)+"/"), []byte("<core-root>/"))
+	}
+	t.addFindings(mdstruct.CheckPathLeaks(d.rel, data))
 }
 
 // checkLinks validates every relative link of d against the tree root and

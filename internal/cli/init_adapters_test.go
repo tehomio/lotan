@@ -156,25 +156,29 @@ func TestUserScopeHoldsNoAdapters(t *testing.T) {
 	assertNoAdapterPaths(t, home)
 }
 
-// A user-scope install lives outside any repository (no .agents/skills, no
-// adapter config): every private lifecycle wrapper must lint clean against the
-// installed neutral sources alone, so no link may reach a repo-root file.
-func TestUserScopeInstalledLifecycleWrappersLintClean(t *testing.T) {
+// The user render lives outside any repository: `lotan skill lint` on each
+// rendered lifecycle wrapper lints the owned pair (the wrapper and the
+// canonical source its absolute pointer names under the user core root), and
+// the pair lints clean, so no link may reach a repo-root file.
+func TestUserScopeRenderedLifecycleWrappersLintAsOwnedPairs(t *testing.T) {
 	repo, home := initBare(t)
 	if code, _, errs := initJSON(t, initArgv(repo, true, []string{"--json"}, "--yes")); code != exitOK {
 		t.Fatalf("init --user code=%d stderr=%q", code, errs)
 	}
 	assertNoAdapterPaths(t, home)
 	for _, name := range adapters.UserScopeSkills {
-		wrapper := filepath.Join(home, filepath.FromSlash(adapters.UserSkillWrapperPath(name)))
+		wrapper := filepath.Join(home, ".lotan", "user-assets", "rendered", ".agents", "skills", name, "SKILL.md")
 		code, out, errs := runCapture(t, "--json", "skill", "lint", wrapper)
 		if code != exitOK {
 			t.Errorf("lint %s: code=%d stderr=%q out=%s", name, code, errs, out)
 			continue
 		}
-		var doc struct{ Errors int }
-		if err := json.Unmarshal([]byte(out), &doc); err != nil || doc.Errors != 0 {
-			t.Errorf("lint %s: errors=%d err=%v out=%s", name, doc.Errors, err, out)
+		var doc struct {
+			Kind   string
+			Errors int
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil || doc.Errors != 0 || doc.Kind != "owned pair" {
+			t.Errorf("lint %s: kind=%q errors=%d err=%v out=%s", name, doc.Kind, doc.Errors, err, out)
 		}
 	}
 }

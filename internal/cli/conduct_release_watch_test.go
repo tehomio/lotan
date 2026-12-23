@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -22,6 +23,17 @@ import (
 func conductReleaseWatchServe(t *testing.T, ver string, source *reload.SourceWatch, extra ...string) (reload.Poller, string, string) {
 	t.Helper()
 	return conductReleaseWatchServeAt(t, ver, source, t.TempDir(), t.TempDir(), extra...)
+}
+
+// userTargetOf is the user Target install.Resolve gives for home: the user
+// core root, formulas and user layer under it, and its harness directories.
+func userTargetOf(home string) install.Target {
+	return install.Target{
+		Scope: install.ScopeUser, Root: filepath.Join(home, ".lotan", "user-assets"),
+		Harness:      install.HarnessDirs{Pi: filepath.Join(home, ".pi", "agent"), Gemini: filepath.Join(home, ".gemini", "config"), Home: home},
+		FormulasDir:  filepath.Join(home, ".beads", "formulas"),
+		UserLayerDir: filepath.Join(home, ".lotan", "overlay"),
+	}
 }
 
 // autoUpdateOn is the user-global layer that opts the loop into the release
@@ -94,8 +106,7 @@ func TestConductReleaseWatchReleaseBuildWraps(t *testing.T) {
 		t.Fatalf("seamsFor got %T, want *update.ReleaseWatch", got)
 	}
 	req := rw.Request()
-	harness := install.HarnessDirs{Pi: filepath.Join(home, ".pi", "agent"), Gemini: filepath.Join(home, ".gemini", "config"), Home: home}
-	want := []install.Target{{Scope: install.ScopeRepo, Root: repo}, {Scope: install.ScopeUser, Root: home, Harness: harness}}
+	want := []install.Target{{Scope: install.ScopeRepo, Root: repo}, userTargetOf(home)}
 	if req.Current != "1.2.0" || req.RepoRoot != repo || !reflect.DeepEqual(req.Targets, want) {
 		t.Fatalf("request = %+v, want repo %q targets %+v", req, repo, want)
 	}
@@ -150,7 +161,11 @@ func TestConductReleaseWatchUserRootEqualsRepoRootDedupes(t *testing.T) {
 		t.Fatalf("reload.New = %v, %v", source, err)
 	}
 	dir := t.TempDir()
-	got, _, _ := conductReleaseWatchServeAt(t, "1.2.0", source, dir, dir)
+	repo := filepath.Join(dir, ".lotan", "user-assets") // the user core root
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := conductReleaseWatchServeAt(t, "1.2.0", source, dir, repo)
 	rw, ok := got.(*update.ReleaseWatch)
 	if !ok {
 		t.Fatalf("seamsFor got %T, want *update.ReleaseWatch", got)
@@ -167,6 +182,13 @@ func TestConductReleaseWatchSourceRepoSkipsRepoScope(t *testing.T) {
 		t.Fatalf("reload.New = %v, %v", source, err)
 	}
 	repo := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/tehomio/lotan.git"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
 	marker := filepath.Join(repo, filepath.FromSlash(install.PayloadSourceMarker))
 	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
 		t.Fatal(err)
@@ -181,7 +203,7 @@ func TestConductReleaseWatchSourceRepoSkipsRepoScope(t *testing.T) {
 		t.Fatalf("seamsFor got %T, want *update.ReleaseWatch", got)
 	}
 	req := rw.Request()
-	want := []install.Target{{Scope: install.ScopeUser, Root: home, Harness: install.HarnessDirs{Pi: filepath.Join(home, ".pi", "agent"), Gemini: filepath.Join(home, ".gemini", "config"), Home: home}}}
+	want := []install.Target{userTargetOf(home)}
 	if req.RepoRoot != repo || !reflect.DeepEqual(req.Targets, want) {
 		t.Fatalf("request = %+v, want repo %q and only the user target %+v", req, repo, want)
 	}
@@ -225,9 +247,9 @@ func TestConductReleaseWatchNightlyNotice(t *testing.T) {
 		name, ver, cfg string
 		want           int
 	}{
-		{"stable channel, nightly binary", nightlyVer, "", 1},
-		{"stable channel, stable binary", "1.2.0", "", 0},
-		{"nightly channel, nightly binary", nightlyVer, "[update]\nchannel = \"nightly\"\n", 0},
+		{"stable-channel-nightly-binary", nightlyVer, "", 1},
+		{"stable-channel-stable-binary", "1.2.0", "", 0},
+		{"nightly-channel-nightly-binary", nightlyVer, "[update]\nchannel = \"nightly\"\n", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source, err := reload.New(config.DefaultConfig(t.TempDir()), "")

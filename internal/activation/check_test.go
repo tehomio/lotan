@@ -326,9 +326,9 @@ func TestSync(t *testing.T) {
 	})
 }
 
-// CheckStealth compares the rendered root's settings with the synthesized
+// CheckRendered compares the rendered root's settings with the synthesized
 // profile's rendering.
-func TestCheckStealth(t *testing.T) {
+func TestCheckRendered(t *testing.T) {
 	core := fixtureRoot(t)
 	if err := os.Remove(filepath.Join(core, SettingsPath)); err != nil {
 		t.Fatal(err)
@@ -339,24 +339,24 @@ func TestCheckStealth(t *testing.T) {
 	}
 	multi := []string{"anthropic", "openai-codex"}
 
-	rep, err := CheckStealth(roots, multi)
+	rep, err := CheckRendered(roots, multi)
 	if err != nil {
-		t.Fatalf("CheckStealth: %v", err)
+		t.Fatalf("CheckRendered: %v", err)
 	}
 	if !rep.Drifted || rep.Skipped || rep.Remediation == "" {
 		t.Fatalf("absent rendered settings: report = %+v, want drifted", rep)
 	}
 	if _, err := os.Stat(filepath.Join(roots.RenderedRoot, SettingsPath)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("CheckStealth wrote settings: %v", err)
+		t.Fatalf("CheckRendered wrote settings: %v", err)
 	}
 
-	if _, err := ActivateStealth(roots); err != nil {
+	if _, err := ActivateRendered(roots); err != nil {
 		t.Fatal(err)
 	}
-	if rep, err := CheckStealth(roots, multi); err != nil || !rep.Clean() {
-		t.Fatalf("after ActivateStealth: %+v, %v; want clean", rep, err)
+	if rep, err := CheckRendered(roots, multi); err != nil || !rep.Clean() {
+		t.Fatalf("after ActivateRendered: %+v, %v; want clean", rep, err)
 	}
-	rep, err = CheckStealth(roots, []string{"anthropic", "google-ai-ultra"})
+	rep, err = CheckRendered(roots, []string{"anthropic", "google-ai-ultra"})
 	if err != nil || !reflect.DeepEqual(rep.MissingProviders, []string{"google-ai-ultra"}) {
 		t.Fatalf("unbound auth key: %+v, %v", rep, err)
 	}

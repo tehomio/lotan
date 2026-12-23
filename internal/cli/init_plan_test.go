@@ -28,15 +28,19 @@ func TestInitRefusalAfterPromptAccepted(t *testing.T) {
 			repo, _ := initBare(t)
 			tg := targetFor(t, repo, user)
 			outside := t.TempDir()
-			if err := os.MkdirAll(tg.Root, 0o755); err != nil {
+			link := tg.Path(".lotan")
+			if user {
+				// The user core root lies below ~/.lotan: link the private root itself.
+				link = filepath.Join(tg.Harness.Home, ".lotan")
+			} else if err := os.MkdirAll(tg.Root, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(outside, tg.Path(".lotan")); err != nil {
+			if err := os.Symlink(outside, link); err != nil {
 				t.Fatal(err)
 			}
 			if user {
-				// The user scope's payload directory is ~/.lotan, the home layout's private
-				// root: a symlink there makes the pending-migration guard refuse first (it
+				// The user core root lies below ~/.lotan, the home layout's private root:
+				// a symlink there makes the pending-migration guard refuse first (it
 				// fails closed), and nothing is written through the link.
 				initSeams(t, true, initFailReader{t})
 				code, out, errs := runCapture(t, initArgv(repo, user, []string{"--json"})...)
@@ -278,15 +282,19 @@ func TestInitRefusesSymlinkedPayloadDir(t *testing.T) {
 			repo, _ := initBare(t)
 			tg := targetFor(t, repo, user)
 			outside := t.TempDir()
-			if err := os.MkdirAll(tg.Root, 0o755); err != nil {
+			link := tg.Path(".lotan")
+			if user {
+				// The user core root lies below ~/.lotan: link the private root itself.
+				link = filepath.Join(tg.Harness.Home, ".lotan")
+			} else if err := os.MkdirAll(tg.Root, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(outside, tg.Path(".lotan")); err != nil {
+			if err := os.Symlink(outside, link); err != nil {
 				t.Fatal(err)
 			}
 			if user {
-				// The user scope's payload directory is ~/.lotan, the home layout's private
-				// root: a symlink there makes the pending-migration guard refuse first (it
+				// The user core root lies below ~/.lotan, the home layout's private root:
+				// a symlink there makes the pending-migration guard refuse first (it
 				// fails closed), and nothing is written through the link.
 				initSeams(t, true, initFailReader{t})
 				code, out, errs := runCapture(t, initArgv(repo, user, []string{"--json"}, "--yes")...)

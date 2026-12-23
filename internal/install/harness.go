@@ -25,9 +25,9 @@ const (
 	// scopeDirMode is the mode every directory created below a scope root is
 	// made with.
 	scopeDirMode = 0o755
-	// privateResourcesPrefix holds the user scope's private Pi resources;
-	// directories created below the scope root on the way there are 0700.
-	privateResourcesPrefix = ".lotan/pi-resources/"
+	// formulasPrefix is the payload prefix of the bd formulas; a user Target
+	// with FormulasDir places them there.
+	formulasPrefix = formulasRoot + "/"
 	// reasonScopeRootMissingFmt refuses a harness directory below a scope root
 	// that does not exist: a scope root is never created.
 	reasonScopeRootMissingFmt = "%s does not exist; a scope root is never created"
@@ -145,8 +145,10 @@ type placement struct {
 }
 
 // place returns where payload path p ("/"-separated) installs: below its
-// harness user directory when p lies under a harness prefix, otherwise below
-// the scope root.
+// harness user directory when p lies under a harness prefix, below FormulasDir
+// when the Target has one and p lies under the formulas root (the formulas
+// root itself splits into FormulasDir's parent and base), otherwise below the
+// scope root.
 func (t Target) place(p string) placement {
 	if h, ok := lookupHarness(p); ok {
 		return placement{
@@ -157,11 +159,16 @@ func (t Target) place(p string) placement {
 			cause:  h.cause(t.Harness),
 		}
 	}
-	mode := uint32(scopeDirMode)
-	if strings.HasPrefix(p, privateResourcesPrefix) {
-		mode = harnessDirMode
+	if t.FormulasDir != "" {
+		if rel, ok := strings.CutPrefix(p, formulasPrefix); ok && rel != "" {
+			return placement{root: t.FormulasDir, rel: rel, prefix: formulasPrefix, mode: harnessDirMode}
+		}
+		if p == formulasRoot {
+			dir := filepath.Clean(t.FormulasDir)
+			return placement{root: filepath.Dir(dir), rel: filepath.Base(dir), mode: harnessDirMode}
+		}
 	}
-	return placement{root: t.Root, rel: p, mode: mode}
+	return placement{root: t.Root, rel: p, mode: scopeDirMode}
 }
 
 // Split returns the destination root payload path p is written below, and p's

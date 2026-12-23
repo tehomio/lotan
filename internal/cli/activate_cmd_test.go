@@ -149,11 +149,18 @@ func TestActivateArgvErrors(t *testing.T) {
 }
 
 // userActivateHome makes a fresh user-scope home carrying the synthetic core
-// assets and points HOME at it; the agent directory defaults to <home>/.pi/agent.
+// assets in its user core root (~/.lotan/user-assets) and points HOME at it;
+// the agent directory defaults to <home>/.pi/agent.
 func userActivateHome(t *testing.T) (home, settings string) {
 	t.Helper()
 	isolateEnvironment(t)
-	home = activateCheckout(t)
+	home = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(activateCheckout(t), filepath.Join(home, ".lotan", "user-assets")); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	return home, filepath.Join(home, ".pi", "agent", "settings.json")

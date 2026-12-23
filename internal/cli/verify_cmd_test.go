@@ -21,13 +21,34 @@ import (
 // XDG_STATE_HOME is cleared, so a reconcile record lands under that HOME.
 func verifyEnv(t *testing.T) (repo, home string) {
 	t.Helper()
-	repo, home = t.TempDir(), t.TempDir()
+	repo, home = t.TempDir(), plainHome(t)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv(config.ConfigPathEnv, "")
 	return repo, home
+}
+
+// plainHome is a fresh home directory whose path needs no shell quoting
+// whatever the (sub)test is called: a user core root below it must match
+// install's core-root rule, which t.TempDir's name-derived path may not.
+func plainHome(t *testing.T) string {
+	t.Helper()
+	home, err := os.MkdirTemp("", "lotan-home-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+		_ = os.RemoveAll(home)
+	})
+	return home
 }
 
 // mirrorCoreToUserCore copies the checkout's .lotan/ core into the user core

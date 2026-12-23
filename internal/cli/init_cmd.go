@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -122,7 +123,7 @@ func gatherInitState(opts options, user bool) (initState, error) {
 	if st.target, st.repo, err = resolveInstallTargets(opts, user); err != nil {
 		return st, err
 	}
-	if err = initCheckRoot(st.target.Root); err != nil {
+	if err = initCheckRoot(st.target); err != nil {
 		return st, err
 	}
 	if st.entries, err = install.ExpectedEntries(st.target); err != nil {
@@ -414,8 +415,12 @@ func unexpectedLines(paths []string) []string {
 // initCheckRoot fails before any plan or prompt when the scope root is not an
 // existing directory: init never creates it (install.Install's contract), so
 // asking first would only fail after consent.
-func initCheckRoot(root string) error {
+func initCheckRoot(target install.Target) error {
+	root := target.Root
 	fi, err := os.Stat(root)
+	if errors.Is(err, fs.ErrNotExist) && target.UserLayerDir != "" {
+		return nil // the user core root: install.Install creates it
+	}
 	if err != nil {
 		return fmt.Errorf("scope root: %w; init never creates it", err)
 	}
