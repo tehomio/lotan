@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 
 	"github.com/tehomio/lotan/internal/fspath"
@@ -151,6 +152,61 @@ func headerAt(root, ref, name string) (skillmeta.Header, bool) {
 		return h, true
 	}
 	return skillmeta.Header{}, false
+}
+
+// MainRef is the one reference whose content never needs a new eval: a
+// skill an --affected selection picks that is unchanged against it is
+// dropped, whatever base ref the selection was made against.
+const MainRef = "origin/main"
+
+// resolveCommit is ref's commit in root; ok is false when it does not
+// resolve.
+func resolveCommit(root, ref string) (string, bool) {
+	out, err := gitRun(root, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", false
+	}
+	sha := strings.TrimSpace(out)
+	return sha, sha != ""
+}
+
+// mainExclusion narrows an --affected selection against ref to the skills
+// that also differ from MainRef: a skill identical to origin/main is never
+// re-evaluated. When MainRef does not resolve the selection stays as it is
+// (fail closed: evaluate more, never less). It returns MainRef's commit
+// ("" when unresolved) and the names it dropped.
+func mainExclusion(root, ref string, corpus []corpusSkill, names map[string]bool) (string, []string, error) {
+	mainCommit, ok := resolveCommit(root, MainRef)
+	if !ok {
+		return "", nil, nil
+	}
+	if refCommit, _ := resolveCommit(root, ref); refCommit == mainCommit {
+		return mainCommit, []string{}, nil
+	}
+	main, err := affectedSkills(root, MainRef, corpus)
+	if err != nil {
+		return "", nil, err
+	}
+	excluded := []string{}
+	for name := range names {
+		if !main[name] {
+			delete(names, name)
+			excluded = append(excluded, name)
+		}
+	}
+	sort.Strings(excluded)
+	return mainCommit, excluded, nil
+}
+
+// headState is root's HEAD commit and whether its work tree is dirty; ""
+// when root is not a git work tree.
+func headState(root string) (string, bool) {
+	sha, ok := resolveCommit(root, "HEAD")
+	if !ok {
+		return "", false
+	}
+	st, err := gitRun(root, "status", "--porcelain")
+	return sha, err != nil || strings.TrimSpace(st) != ""
 }
 
 // gitRun runs git in dir with hooks disabled and without inherited GIT_*
