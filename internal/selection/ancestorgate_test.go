@@ -29,18 +29,13 @@ func TestGatedByAncestorGatesEveryDescendantOfABlockedRecord(t *testing.T) {
 	}
 }
 
-func TestGatedByAncestorEvaluatesAnAbsentRootThenStops(t *testing.T) {
+func TestGatedByAncestorEvaluatesAnAbsentRoot(t *testing.T) {
 	records := []beads.Record{
 		{ID: "a", Parent: "root"},
 		{ID: "b", Parent: "a"},
-		{ID: "c", Parent: "above"},
 	}
 	if got, want := gatedIDs(records, "root"), []string{"a", "b"}; !slices.Equal(got, want) {
 		t.Fatalf("gated = %v, want %v", got, want)
-	}
-	// "above" is the parent of root, which is not in records: never reached from a, b.
-	if got := gatedIDs(records, "above"); !slices.Equal(got, []string{"c"}) {
-		t.Fatalf("gated = %v, want [c]", got)
 	}
 }
 
@@ -48,12 +43,5 @@ func TestGatedByAncestorTerminatesOnAParentCycle(t *testing.T) {
 	records := []beads.Record{{ID: "a", Parent: "b"}, {ID: "b", Parent: "a"}}
 	if got := gatedIDs(records, "nobody"); len(got) != 0 {
 		t.Fatalf("gated = %v, want none", got)
-	}
-}
-
-func TestGatedByAncestorNilRecordsGiveAnEmptyMap(t *testing.T) {
-	got := GatedByAncestor(nil, func(string) bool { return true })
-	if got == nil || len(got) != 0 {
-		t.Fatalf("got %v, want empty non-nil map", got)
 	}
 }

@@ -6,7 +6,7 @@ import "github.com/tehomio/lotan/internal/beads"
 // blocked(ancestorID) is true: bd ready's rule that a child of a blocked parent is
 // not ready, at any depth. The chain follows Parent through records and evaluates
 // one more Parent id that is absent from records (a drain root), then stops.
-// Cycle-safe (visited set). Never nil.
+// Cycle-safe (visited set).
 func GatedByAncestor(records []beads.Record, blocked func(id string) bool) map[string]struct{} {
 	gated := map[string]struct{}{}
 	parentOf := make(map[string]string, len(records))
