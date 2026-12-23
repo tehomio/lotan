@@ -569,6 +569,7 @@ type selfReleaseDoc struct {
 
 func TestITSup06SelfReleaseHoldAndDurableApproval(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-06",
 		Boundary: "supervisor",

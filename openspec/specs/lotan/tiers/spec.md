@@ -5,25 +5,6 @@ The agent tier ladder as configuration: the TOML schema and its two layers (the 
 
 ## Requirements
 
-### Requirement: Tier ladder configuration has one schema in two layers
-The tier ladder SHALL compose one TOML schema across core (`<CoreRoot>/.lotan/adapters/tiers.toml`), user-global (`~/.lotan/tiers.toml`), committed repo (`.agents/tiers.toml`), and home-local (`~/.lotan/repos/<key>/tiers.toml`), merging tables key by key. Home tier files SHALL open via `fspath.OpenPrivateRegular`. When `RepoRoot` is blank (stealth mode), `tiers.LoadLayered` SHALL skip repo tiers and `.agents/overlay/` while still loading trusted home tier files and home overlays.
-
-#### Scenario: A repo override rebinds one tier
-- **WHEN** `.agents/tiers.toml` sets only `[tiers.capable.anthropic] model` and `effort`
-- **THEN** every persona assigned `capable` resolves to the new anthropic binding and every other key keeps the product default
-
-#### Scenario: Home-local tier ladder overrides global and repo layers
-- **WHEN** `~/.lotan/tiers.toml` (`0600`) sets `default_provider = "corp-bedrock"` and `~/.lotan/repos/<key>/tiers.toml` (`0600`) overrides `[tiers.capable.corp-bedrock]` `model`
-- **THEN** `tiers.LoadLayered` resolves `default_provider = "corp-bedrock"` with the per-repo model override while keeping inherited tiers intact
-
-#### Scenario: Stealth mode skips repo tiers and repo overlays while keeping home overlays
-- **WHEN** `tiers.LoadLayered` runs with `CoreRoot = ~/.lotan/user-assets`, `RepoRoot = ""`, and `~/.lotan/overlay/` defines an overlay persona
-- **THEN** `tiers.LoadLayered` includes the home overlay persona and does not read `.agents/tiers.toml` or `.agents/overlay/`
-
-#### Scenario: Insecure home tiers file fails closed
-- **WHEN** `~/.lotan/tiers.toml` or `~/.lotan/repos/<key>/tiers.toml` has mode `0644` or is a symlink
-- **THEN** `tiers.LoadLayered` fails closed naming the file
-
 ### Requirement: Tier ladder keys
 Allowed keys SHALL be `default_provider`, `[tiers.<tier>.<provider>]` (`model`, `effort`), `[personas.<persona>]` (`tier`, optional `effort`), `[personas.<persona>.providers.<provider>]` (`model`, `effort`), and local-only `[providers.<name>]`. The entire `[providers.*]` table SHALL be refused in committed `.agents/tiers.toml`, in `.lotan/adapters/tiers.toml` whenever `CoreRoot == RepoRoot`, and in `Parse`/`ParseWithOverlay`.
 
@@ -40,7 +21,7 @@ Allowed keys SHALL be `default_provider`, `[tiers.<tier>.<provider>]` (`model`, 
 - **THEN** `tiers.LoadLayered` refuses `.lotan/adapters/tiers.toml` naming the file and the offending key
 
 #### Scenario: Trusted local layers bind enterprise cloud backends
-- **WHEN** `~/.lotan/tiers.toml` (`0600`) defines `[providers.corp-bedrock]` with `backend = "bedrock"`, `region = "us-east-1"`, and `auth_env = ["AWS_PROFILE"]`
+- **WHEN** `~/.lotan/overlay/tiers.toml` (`0600`) defines `[providers.corp-bedrock]` with `backend = "bedrock"`, `region = "us-east-1"`, and `auth_env = ["AWS_PROFILE"]`
 - **THEN** `tiers.LoadLayered` and `config.Load` accept `corp-bedrock` as a valid bound provider
 
 ### Requirement: Tier and persona names and an open provider set
@@ -140,13 +121,6 @@ The persona set SHALL be the set of `[persona.pi.<name>]` tables of `.lotan/adap
 - **WHEN** neither the adapter manifest nor any ladder file exists
 - **THEN** the ladder defines no tiers and no personas and the load succeeds
 
-### Requirement: Four-layer tier ladder paths under `.lotan/` and `~/.lotan/`
-The four-layer tier ladder SHALL resolve core defaults from `.lotan/adapters/tiers.toml` (or `~/.lotan/user-assets/.lotan/adapters/tiers.toml` in stealth mode), user-global overrides from `~/.lotan/tiers.toml`, committed repository overrides from `.agents/tiers.toml`, and home-local repository overrides from `~/.lotan/repos/<key>/tiers.toml`.
-
-#### Scenario: Stealth mode resolves core ladder from `~/.lotan/user-assets/`
-- **WHEN** a repository runs in stealth mode with `~/.lotan/` present
-- **THEN** `tiers.LoadLayered` loads core defaults from `~/.lotan/user-assets/.lotan/adapters/tiers.toml` and user/repo layers from `~/.lotan/`
-
 ### Requirement: Video-producer persona enforces a minimum capable tier floor
 
 When the persona `video-producer` is present in the tier ladder, adapter rendering (`internal/adapters`), persona linting (`internal/personalint`), and profile activation (`internal/activation`) SHALL enforce a minimum tier floor of `capable`. Assigning `video-producer` to `capable` or `frontier` SHALL be accepted; assigning `video-producer` to a built-in tier below `capable` (`balanced` or `efficient`) SHALL be refused naming `video-producer`, the offending tier, and minimum tier `capable`. Across every bound provider and every loaded Antigravity (`agy`) family, a resolved binding for `video-producer` that uses a lower built-in tier's (`balanced` or `efficient`) distinct model ID (at any effort) or equals a lower built-in tier's distinct `(model, effort)` pair when sharing the `capable` model ID (for example via a persona effort downgrade, per-provider escape hatch, or `agy-tiers.toml` override) SHALL also be refused naming `video-producer`, the provider or family, and the lower tier. A ladder that does not declare `video-producer` SHALL not trigger this refusal.
@@ -167,17 +141,47 @@ When the persona `video-producer` is present in the tier ladder, adapter renderi
 - **WHEN** `.lotan/adapters/agy-tiers.toml` or `.agents/agy-tiers.toml` overrides `[personas.video-producer.gemini]` or `[personas.video-producer.claude]` to match `balanced` or `efficient`'s distinct binding
 - **THEN** persona lint and floor validation refuse the ladder naming `video-producer`, the Antigravity family, and the matched lower tier
 
-### Requirement: Split-root, four-layer, and stealth Antigravity (`agy-tiers.toml`) resolution
-`tiers.LoadLayered` SHALL initialize `agy` resolution whenever `CoreRoot` is non-empty (including empty `RepoRoot` in stealth/user scopes) and merge up to four layers: `<CoreRoot>/.lotan/adapters/agy-tiers.toml` (sole layer allowing `named_agents`), `<GlobalDir>/agy-tiers.toml`, `<RepoRoot>/.agents/agy-tiers.toml` (skipped when `RepoRoot` is empty), and `<RepoHomeDir>/agy-tiers.toml`. Home layers SHALL open via `fspath.OpenPrivateRegular`, failing closed if insecure.
+### Requirement: The tier ladder composes core, user and committed layers
 
-#### Scenario: Split CoreRoot and RepoRoot compose primary defaults with worktree overrides
-- **WHEN** `tiers.LoadLayered` runs with `CoreRoot` pointing to a primary checkout containing `.lotan/adapters/agy-tiers.toml` and `RepoRoot` pointing to a linked worktree containing `.agents/agy-tiers.toml` (and no `.lotan/`)
-- **THEN** `AgyBinding` resolves core defaults merged with the worktree's `.agents/agy-tiers.toml` overrides
+The tier ladder SHALL merge one TOML schema key by key across four files:
+1. `<CoreRoot>/.lotan/adapters/tiers.toml`;
+2. `~/.lotan/overlay/tiers.toml`;
+3. the committed `.agents/tiers.toml`;
+4. `~/.lotan/overlay/repos/<key>/tiers.toml`.
 
-#### Scenario: Stealth and user scope load core and home `agy-tiers.toml` without reading checkout overrides
-- **WHEN** `tiers.LoadLayered` runs with `CoreRoot = ~/.lotan/user-assets`, `GlobalDir = ~/.lotan`, `RepoRoot = ""`, and `~/.lotan/agy-tiers.toml` (`0600`) overrides a tier binding
-- **THEN** `AgyBinding` applies the trusted home override and never reads any repository `.agents/agy-tiers.toml`
+User files SHALL open via `fspath.OpenPrivateRegular`. Overlay personas SHALL come only from the user overlay layers. A blank `RepoRoot` (outside a repository) skips only the committed file.
 
-#### Scenario: Insecure home `agy-tiers.toml` fails closed
-- **WHEN** `~/.lotan/agy-tiers.toml` or `~/.lotan/repos/<key>/agy-tiers.toml` has mode `0644` or is a symbolic link
-- **THEN** `ValidateAgy` / `AgyBinding` fails closed naming the offending file
+#### Scenario: A repo override rebinds one tier
+
+- **WHEN** `.agents/tiers.toml` sets only `[tiers.capable.anthropic] model` and `effort`
+- **THEN** every persona assigned `capable` resolves to the new anthropic binding, and every other key keeps the product default
+
+#### Scenario: The per-repository user layer wins over the committed file
+
+- **WHEN** `.agents/tiers.toml` and `~/.lotan/overlay/repos/<key>/tiers.toml` both set `[tiers.capable.anthropic] model`
+- **THEN** the per-repository user value is resolved
+
+#### Scenario: A committed overlay persona is not in the ladder
+
+- **WHEN** a consumer checkout carries `.agents/overlay/overlay.toml` declaring persona `wt-specialist` and no user overlay declares it
+- **THEN** `tiers.LoadLayered` knows no `wt-specialist`
+
+#### Scenario: Insecure user tiers file fails closed
+
+- **WHEN** `~/.lotan/overlay/tiers.toml` or `~/.lotan/overlay/repos/<key>/tiers.toml` has mode `0644` or is a symlink
+- **THEN** `tiers.LoadLayered` fails closed, naming the file
+
+### Requirement: Split-root and four-layer Antigravity (`agy-tiers.toml`) resolution
+
+`tiers.LoadLayered` SHALL initialize `agy` resolution whenever `CoreRoot` is non-empty, and merge up to four layers:
+1. `<CoreRoot>/.lotan/adapters/agy-tiers.toml`, the only layer that allows `named_agents`;
+2. `~/.lotan/overlay/agy-tiers.toml`;
+3. `<RepoRoot>/.agents/agy-tiers.toml`, skipped when `RepoRoot` is empty (outside a repository);
+4. `~/.lotan/overlay/repos/<key>/agy-tiers.toml`.
+
+User layers SHALL open via `fspath.OpenPrivateRegular`, failing closed when insecure.
+
+#### Scenario: Consumer worktree composes the user core with the worktree override
+
+- **WHEN** `CoreRoot` is `~/.lotan/user-assets` and a linked worktree carries `.agents/agy-tiers.toml` rebinding `[tiers.balanced.gemini]`
+- **THEN** the resolved `agy` binding for a `balanced` persona is the worktree's

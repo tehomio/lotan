@@ -8,22 +8,22 @@ Only one package edits `.lotan/skills/`: `skill-text-drop-user-flag`, which carr
 
 ## Checklist
 
-- [ ] 1.1 layout-identity
-- [ ] 1.2 core-ref-rewrite
-- [ ] 1.3 overlay-user-layers
-- [ ] 1.4 prompt-defaults
-- [ ] 1.5 pi-extension-full-suite
-- [ ] 1.6 blast-radius-user-layer
-- [ ] 1.7 skill-text-drop-user-flag (mandatory skill eval)
-- [ ] 2.1 config-user-layers
-- [ ] 3.1 tracker-identity-user-level
-- [ ] 3.2 roots-and-runtime
-- [ ] 3.3 render-overlay-lifecycle
-- [ ] 4.1 user-install-and-render
-- [ ] 5.1 cli-scope-commands
-- [ ] 6.1 retire-repo-mode
-- [ ] 7.1 docs-user-scope
-- [ ] 8.1 archive step (rebind journals, waivers, stale-mention sweep, README registry)
+- [x] 1.1 layout-identity
+- [x] 1.2 core-ref-rewrite
+- [x] 1.3 overlay-user-layers
+- [x] 1.4 prompt-defaults
+- [x] 1.5 pi-extension-full-suite
+- [x] 1.6 blast-radius-user-layer
+- [x] 1.7 skill-text-drop-user-flag (mandatory skill eval)
+- [x] 2.1 config-user-layers
+- [x] 3.1 tracker-identity-user-level
+- [x] 3.2 roots-and-runtime
+- [x] 3.3 render-overlay-lifecycle
+- [x] 4.1 user-install-and-render
+- [x] 5.1 cli-scope-commands
+- [x] 6.1 retire-repo-mode
+- [x] 7.1 docs-user-scope
+- [x] 8.1 archive step (rebind journals, waivers, stale-mention sweep, README registry)
 
 ## Packages
 

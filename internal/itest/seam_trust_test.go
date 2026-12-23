@@ -2,9 +2,9 @@
 
 package itest_test
 
-// Seam 5 — security trust boundaries: what a repository's committed files, a
-// stealth checkout, a hostile worktree configuration, a sandbox backend and a
-// fine-grained GitHub token may and may not make `lotan` do. Every journey
+// Seam 5 — security trust boundaries: what a repository's committed files,
+// consumer zero-commit onboarding, a hostile worktree configuration, a sandbox
+// backend and a fine-grained GitHub token may and may not make `lotan` do. Every journey
 // drives the real compiled `lotan` the way an operator does and observes the
 // refusals on exit codes, stderr, git and the filesystem — never a unit seam.
 
@@ -154,8 +154,8 @@ func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
 
 // ---- IT-TRUST-02 -------------------------------------------------------------
 
-// trustBdTool is the bd shim that also answers `bd init`, which stealth
-// onboarding runs once in the private tracker directory.
+// trustBdTool is the bd shim that also answers `bd init`, which consumer
+// zero-commit onboarding runs once in the private tracker directory.
 const trustBdTool = "bd-trust"
 
 func init() { shimHandlers[trustBdTool] = trustBdShim }
@@ -202,9 +202,15 @@ func TestITTrust02ConsumerZeroCommit(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
-		ID:             "IT-TRUST-02",
-		Boundary:       "trust",
-		Invariant:      "isolation:consumer-zero-commit",
+		ID:       "IT-TRUST-02",
+		Boundary: "trust",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation",
+			"openspec/specs/lotan/cli/spec.md#Plain `lotan init` onboards a consumer repository without writing to it",
+			"openspec/specs/lotan/cli/spec.md#`verify` reports leftover committed Lotan assets and misplaced settings",
+			"openspec/specs/lotan/configuration/spec.md#Committed repository settings are optional allowlisted overrides and committed overlays are never read",
+			"openspec/specs/lotan/configuration/spec.md#Misplaced lifecycle tables in a configuration layer are reported",
+		},
 		RegressionBead: "lotan-sv0",
 	})
 	e := NewEnv(t)
