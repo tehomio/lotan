@@ -516,7 +516,7 @@ func (w *condWorld) asWorker(run, dir string, args ...string) Result {
 
 // ---- IT-COND-01 --------------------------------------------------------------
 
-func TestITCond01DrainToCloseout(t *testing.T) {
+func TestITCond01DrainAndEpicAttr(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-COND-01",
@@ -526,8 +526,18 @@ func TestITCond01DrainToCloseout(t *testing.T) {
 			"openspec/specs/lotan/admission/spec.md#Epic closeout gates closure on integration PR merge and release confirmation",
 			"openspec/specs/lotan/worker/spec.md#Epic-drain children branch from and target `epic/<id>`",
 			"openspec/specs/lotan/cli/spec.md#Tick report lists epic closes",
+			"openspec/specs/lotan/observability/spec.md#Drain epic attribute on runs",
 		},
 	})
+	t.Run("closeout", func(t *testing.T) {
+		runITCond01DrainToCloseout(t, ctx)
+	})
+	t.Run("attr", func(t *testing.T) {
+		runITCond01WorkerDrainEpicAttribute(t, ctx)
+	})
+}
+
+func runITCond01DrainToCloseout(t *testing.T, ctx context.Context) {
 	w := newCondWorld(t, ctx, condOpts{
 		beads:     []BdBead{condBead("epic-1", "Ship the feature", "epic", ""), condBead("task-1", "Implement the feature", "task", "epic-1")},
 		repoFiles: map[string]string{".agents/lifecycle.toml": readFixture(t, condRepoLifecycleFixture)},
@@ -986,7 +996,7 @@ func TestITCond04RefreshHoldBlocksAndResumesSync(t *testing.T) {
 	}
 }
 
-// ---- IT-COND-05 --------------------------------------------------------------
+// ---- IT-COND-01 (drain-epic attribute) ---------------------------------------
 
 // resourceAttrs parses an OTEL_RESOURCE_ATTRIBUTES value into key -> values.
 func resourceAttrs(v string) map[string][]string {
@@ -999,14 +1009,7 @@ func resourceAttrs(v string) map[string][]string {
 	return out
 }
 
-func TestITCond05WorkerDrainEpicAttribute(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:             "IT-COND-05",
-		Boundary:       "conductor",
-		SpecRefs:       []string{"openspec/specs/lotan/observability/spec.md#Drain epic attribute on runs"},
-		RegressionBead: "lotan-pdds",
-	})
+func runITCond01WorkerDrainEpicAttribute(t *testing.T, ctx context.Context) {
 	// The agent records the resource attributes it was launched with, one
 	// line per launch, in a file named after its run.
 	out := filepath.Join(t.TempDir(), "agent")
@@ -1089,7 +1092,7 @@ func TestITCond05WorkerDrainEpicAttribute(t *testing.T) {
 	}
 }
 
-// ---- IT-COND-06 --------------------------------------------------------------
+// ---- IT-COND-11 (tracker durability) -----------------------------------------
 
 // condTrackerResult is `lotan tracker commit`'s JSON document.
 type condTrackerResult struct {
@@ -1102,19 +1105,7 @@ type condTrackerResult struct {
 	Attempts  []string `json:"attempts"`
 }
 
-func TestITCond06TrackerIdentityDurabilityGate(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-COND-06",
-		Boundary: "conductor",
-		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#A repository with no tracker identity is refused",
-			"openspec/specs/lotan/cli/spec.md#A failed or contradicting tracker probe halts a claim",
-			"openspec/specs/lotan/cli/spec.md#The tracker commit follows the committed tracker identity",
-			"openspec/specs/lotan/configuration/spec.md#The tracker identity is committed or home-local",
-		},
-		RegressionBead: "lotan-dfz",
-	})
+func runITCond11TrackerIdentityDurabilityGate(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	installShimAs(e, "bd", condBdTool, &BdState{Actor: "itest"})
 	const committedPolicy = ".agents/lotan.toml"
@@ -2424,7 +2415,7 @@ bd close "$LOTAN_RUN"
 // TestITCond11SpecCheckAndLifecyclePolicy exercises `lotan spec check`
 // bidirectionally over a repository with two capability specs and non-Go tests,
 // and the lifecycle `[acceptance]` and `[spec_tests]` policy that drives it.
-func TestITCond11SpecCheckAndLifecyclePolicy(t *testing.T) {
+func TestITCond11PolicyAndTracker(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-COND-11",
@@ -2435,10 +2426,20 @@ func TestITCond11SpecCheckAndLifecyclePolicy(t *testing.T) {
 			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[acceptance]` table fields, defaults, and layering",
 			"openspec/specs/lotan/configuration/spec.md#Lifecycle `[spec_tests]` table fields, validation, and layering",
 			"openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor",
+			"openspec/specs/lotan/cli/spec.md#A repository with no tracker identity is refused",
+			"openspec/specs/lotan/cli/spec.md#A failed or contradicting tracker probe halts a claim",
+			"openspec/specs/lotan/cli/spec.md#The tracker commit follows the committed tracker identity",
+			"openspec/specs/lotan/configuration/spec.md#The tracker identity is committed or home-local",
 		},
+		RegressionBead: "lotan-dfz",
 	})
-	e := NewEnv(t)
-	condSpecCheck(t, ctx, e)
+	t.Run("policy", func(t *testing.T) {
+		e := NewEnv(t)
+		condSpecCheck(t, ctx, e)
+	})
+	t.Run("tracker", func(t *testing.T) {
+		runITCond11TrackerIdentityDurabilityGate(t, ctx)
+	})
 }
 
 // condSpecCheckDoc is the part of lotan.spec.check/v1 the journey reads.

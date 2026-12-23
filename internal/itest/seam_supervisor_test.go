@@ -652,17 +652,29 @@ type selfReleaseDoc struct {
 	Wakes   []string `json:"wakes"`
 }
 
-func TestITSup06SelfReleaseHoldAndDurableApproval(t *testing.T) {
+func TestITSup06ReleaseRenovateCloseout(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-622
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-06",
 		Boundary: "supervisor",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#`lotan supervisor unblock` read-only inspection and `lotan supervisor self-release run` explicit trigger",
 			"openspec/specs/lotan/cli/spec.md#Durable approval decisions across `supervisor run`, `attach`, and `self-release run`",
+			"openspec/specs/lotan/forge/spec.md#Supervisor merge and write operations are isolated in `internal/supervisorforge`",
+			"openspec/specs/lotan/cli/spec.md#Complete production backings in `lotan supervisor run`",
 		},
 		RegressionBead: "lotan-jyi3",
 	})
+	t.Run("release", func(t *testing.T) {
+		runITSup06SelfRelease(t, ctx)
+	})
+	t.Run("flows", func(t *testing.T) {
+		runITSup06RenovateAndCloseout(t, ctx)
+	})
+}
+
+func runITSup06SelfRelease(t *testing.T, ctx context.Context) {
 	w := newSupWorld(t, ctx, nil, nil)
 	originTags := func() string { return w.run("", "git", "--git-dir", w.Origin, "tag", "--list") }
 
@@ -752,19 +764,28 @@ func TestITSup06SelfReleaseHoldAndDurableApproval(t *testing.T) {
 	}
 }
 
-// ---- IT-SUP-03 --------------------------------------------------------------
+// ---- IT-SUP-02 --------------------------------------------------------------
 
-func TestITSup03DeployApprovalSingleWake(t *testing.T) {
+func TestITSup02DeployScopeAndApproval(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-SUP-03",
+		ID:       "IT-SUP-02",
 		Boundary: "supervisor",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#Durable approval decisions across `supervisor run`, `attach`, and `self-release run`",
 		},
-		Invariant:      "concurrency:single-approval-wake",
+		Invariant:      "isolation:deploy-active-drain-scope",
 		RegressionBead: "lotan-bne0",
 	})
+	t.Run("approval", func(t *testing.T) {
+		runITSup02ApprovalSingleWake(t, ctx)
+	})
+	t.Run("scope", func(t *testing.T) {
+		runITSup02DeployScopeAndStaleCardPruning(t, ctx)
+	})
+}
+
+func runITSup02ApprovalSingleWake(t *testing.T, ctx context.Context) {
 	w := newSupWorld(t, ctx, &BdState{Beads: []BdBead{seedBead("dep-1", "Deploy the api", beads.StatusOpen, "deploy")}}, nil)
 	w.userConfig("[supervisor.deploy]\nenabled = true\nrequire_approval = true\n")
 	if res := w.lotan(w.Repo, "drain", "add", "dep-1"); res.Code != 0 {
@@ -824,19 +845,7 @@ func TestITSup03DeployApprovalSingleWake(t *testing.T) {
 	p.terminate()
 }
 
-// ---- IT-SUP-02 --------------------------------------------------------------
-
-func TestITSup02DeployScopeAndStaleCardPruning(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-SUP-02",
-		Boundary: "supervisor",
-		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Durable approval decisions across `supervisor run`, `attach`, and `self-release run`",
-		},
-		Invariant:      "isolation:deploy-active-drain-scope",
-		RegressionBead: "lotan-bne0",
-	})
+func runITSup02DeployScopeAndStaleCardPruning(t *testing.T, ctx context.Context) {
 	w := newSupWorld(t, ctx, &BdState{Beads: []BdBead{
 		seedBead("dep-live", "Deploy the drained api", beads.StatusOpen, "deploy"),
 		seedBead("dep-backlog", "Deploy an old backlog change", beads.StatusOpen, "deploy"),
@@ -902,20 +911,7 @@ func (w *supWorld) promptPanes(liveOnly bool) []string {
 	return out
 }
 
-// ---- IT-SUP-07 --------------------------------------------------------------
-
-func TestITSup07RenovateAndCloseoutFlows(t *testing.T) {
-	t.Parallel()
-	// itaudit:drift-reviewed=pr-622
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-SUP-07",
-		Boundary: "supervisor",
-		SpecRefs: []string{
-			"openspec/specs/lotan/forge/spec.md#Supervisor merge and write operations are isolated in `internal/supervisorforge`",
-			"openspec/specs/lotan/cli/spec.md#Complete production backings in `lotan supervisor run`",
-		},
-		RegressionBead: "lotan-zr5x",
-	})
+func runITSup06RenovateAndCloseout(t *testing.T, ctx context.Context) {
 	pendingSHA, majorSHA, humanSHA := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	renovatePR := func(number int, title, head string) map[string]any {
 		return map[string]any{
