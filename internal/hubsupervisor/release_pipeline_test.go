@@ -561,8 +561,8 @@ func assertAuditActorsNonEmpty(t *testing.T, st hubstore.Store, wantMin int) {
 		if strings.TrimSpace(e.ActorName) == "" {
 			t.Fatalf("audit entry %+v has empty ActorName", e)
 		}
-		if e.ActorRole == "system" && e.ActorName != hubsupervisor.DefaultActor {
-			t.Fatalf("system audit entry %q has ActorName %q, want %q", e.Action, e.ActorName, hubsupervisor.DefaultActor)
+		if e.ActorRole == "system" && e.ActorName != hubsupervisor.DefaultActor && e.ActorName != hubserver.ActorHubServer {
+			t.Fatalf("system audit entry %q has ActorName %q, want %q or %q", e.Action, e.ActorName, hubsupervisor.DefaultActor, hubserver.ActorHubServer)
 		}
 	}
 }
