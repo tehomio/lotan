@@ -523,6 +523,8 @@ func TestITCond01DrainToCloseout(t *testing.T) {
 			"openspec/specs/lotan/admission/spec.md#Epic closeout gates closure on integration PR merge and release confirmation",
 			"openspec/specs/lotan/worker/spec.md#Epic-drain children branch from and target `epic/<id>`",
 			"openspec/specs/lotan/cli/spec.md#Tick report lists epic closes",
+			"openspec/specs/lotan/worker/spec.md#Consumer worker panes run on the user-level asset roots",
+			"openspec/specs/lotan/worker/spec.md#Prompt fingerprints watch the resolved core, including Research",
 		},
 	})
 	w := newCondWorld(t, ctx, condOpts{
@@ -1140,9 +1142,11 @@ func TestITCond06TrackerIdentityDurabilityGate(t *testing.T) {
 		ID:       "IT-COND-06",
 		Boundary: "conductor",
 		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#A failed or contradicting tracker probe halts a claim",
+			"openspec/specs/lotan/cli/spec.md#The tracker commit follows the user-level tracker identity and the bd metadata database",
+			"openspec/specs/lotan/cli/spec.md#A failed or contradicting tracker probe halts a claim under the resolved identity",
+			"openspec/specs/lotan/configuration/spec.md#Tracker identity comes from user-level layers and bd metadata",
+			"openspec/specs/lotan/configuration/spec.md#User-level files are keyed by owner/repo",
 		},
-		Invariant:      "wiring:user-level-tracker-identity",
 		RegressionBead: "lotan-dfz",
 	})
 	e := NewEnv(t)

@@ -99,3 +99,27 @@ reason = "workflow-definition: GitHub Actions CI itself enforces this workflow d
 [[waiver]]
 spec_ref = "openspec/specs/lotan/testing/spec.md#Agent workflows enforce freshness and active retirement of integration tests"
 reason = "workflow-definition: the lotan skill/workflow eval gate (`lotan skill eval`, mise run go:skills:lint) verifies these agent workflow definitions per docs/testing.md; a Go IT over workflow prose would be a fake prose test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/harness/spec.md#Lotan offers the rendered skill suite outside the source repository"
+reason = "harness-ts-test: verified by .lotan/harness/lotan/test/skill-discovery.test.ts, outside test_globs until legacy-spec-coverage-backfill widens them"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/harness/spec.md#Canonical and user-overlay persona delegation parity"
+reason = "harness-ts-test: verified by .lotan/harness/lotan/test/reviewer-routing.test.ts, outside test_globs until legacy-spec-coverage-backfill widens them"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/configuration/spec.md#One-time user-layout migration"
+reason = "meta-or-one-time-migration: one-time copy-forward migration verified by unit tests in internal/install/migrate_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/configuration/spec.md#Lifecycle UX table fields and layering"
+reason = "unit-tested-config-layering: verified by unit tests in internal/lifecycleconfig/ux_test.go (TestResolveUXLayerPrecedenceAndClearing, TestResolveUXEmptyPathsClearLowerLayersAndUnbindOwner, TestResolveUXStealthSkipsOnlyTheOverlay) and internal/lifecycleconfig/resolve_test.go (TestResolveValidConfigurations)"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/cli/spec.md#Sandbox posture verification and unsandboxed consumer warnings"
+reason = "unit-tested-cli-sandbox-posture: verified by unit tests in internal/cli/verify_sandbox_test.go (TestVerifyWarnsOnUnsandboxedConsumerWithoutFailing, TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide, TestVerifyStaysSilentOutsideConsumerWithoutASandbox, TestVerifyPassesTheConfiguredServerAddressIntoSandboxValidation) and internal/cli/conduct_sandbox_test.go (TestConductWarnsOnlyForUnsandboxedConsumer)"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state"
+reason = "unit-tested-config-precedence: full overlay/committed/home/env/explicit precedence chain and home-scoped layout verified by unit tests in internal/config/load_test.go (TestUserAndRepoConfigLayerPrecedence, TestUserGlobalLayerSitsBelowTheCommittedAndHomeLayers, TestUnsafeUserGlobalLayerIsRefused, TestRepoLayerConfigRefusesSymlinkAndNonPrivateMode) and internal/config/layout_test.go (TestHomeConfigLayersApplyInPrecedenceOrder, TestHomeLayoutSharesOneIdentityAcrossWorktreesRoutesAndSubdirectories, TestHomeLayoutAnIndependentCloneGetsItsOwnRepoDir, TestHomeConfigDefaultStateDirIsTheLayoutsAndKeysAnchorAtTheRepoRoot, TestHomeConfigRejectsAnUnsafeHomeLayer)"
