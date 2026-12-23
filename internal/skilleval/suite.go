@@ -474,6 +474,10 @@ func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSu
 	if err := checkRunOptions(&opts); err != nil {
 		return SuiteRunSummary{}, err
 	}
+	suiteDir, err := filepath.Abs(suiteDir)
+	if err != nil {
+		return SuiteRunSummary{}, refusef("--plan: %v", err)
+	}
 	suite, err := loadSuite(suiteDir)
 	if err != nil {
 		return SuiteRunSummary{}, err

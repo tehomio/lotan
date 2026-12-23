@@ -114,6 +114,10 @@ func Run(ctx context.Context, planDir string, opts RunOptions) (RunSummary, erro
 	if err := checkRunOptions(&opts); err != nil {
 		return RunSummary{}, err
 	}
+	planDir, err := filepath.Abs(planDir)
+	if err != nil {
+		return RunSummary{}, refusef("--plan: %v", err)
+	}
 	plan, mapping, err := loadForRun(planDir)
 	if err != nil {
 		return RunSummary{}, err
