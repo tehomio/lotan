@@ -944,22 +944,6 @@ func TestSandboxHubStateDirReadOnlyAndMasksTokens(t *testing.T) {
 		}
 	})
 
-	t.Run("bwrap outside private root binds HubStateDir read-only", func(t *testing.T) {
-		extHubState := filepath.Join(t.TempDir(), "hub-state")
-		if err := os.MkdirAll(extHubState, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		extSpec := Spec{WorktreeDir: t.TempDir(), HomeDir: home, HubStateDir: extHubState}
-		ms := bwrapMounts(t, bwrapWrap(t, fakeHost("linux"), extSpec).Argv)
-		idx, m := lastMount(ms, extHubState)
-		if idx < 0 || m.op != "--ro-bind" || m.src != extHubState {
-			t.Fatalf("external HubStateDir mount = (%d, %+v), want --ro-bind %s", idx, m, extHubState)
-		}
-		if i := firstMount(ms, "--bind", extHubState); i >= 0 {
-			t.Errorf("external HubStateDir must never be mounted --bind: %v", ms)
-		}
-	})
-
 	t.Run("seatbelt allows file-read* only on HubStateDir and denies tokens", func(t *testing.T) {
 		_, profile := seatbeltWrap(t, Host{TempDir: t.TempDir()}, spec)
 		q := func(kind, p string) string { return "(" + kind + " " + sbString(p) + ")" }

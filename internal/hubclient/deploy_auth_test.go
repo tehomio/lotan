@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
-
 	"github.com/tehomio/lotan/internal/hubpb"
 )
 
@@ -157,29 +155,32 @@ func TestClientMirrorsDeployAuthStateAndMarksDisconnectedOnStreamDrop(t *testing
 	resp := hubDispatchResponse()
 	resp.StaleAfter = "45s"
 	hub := newFakeDispatchHub(resp)
-
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := grpc.NewServer()
-	hubpb.RegisterHubServiceServer(srv, hub)
-	go func() { _ = srv.Serve(l) }()
-	t.Cleanup(srv.Stop)
+	addr := serveFakeHub(t, hub, "")
 
 	stateDir := t.TempDir()
-	// Pre-seed a stale connected=true mirror to verify startup/reconnect resets it.
+	// Pre-seed a stale connected=true mirror to verify startup resets it before
+	// any live DeployAuthState arrives.
 	if err := SaveDeployAuthMirror(stateDir, &hubpb.DeployAuthState{
 		HubRepoId: "org/app", GrantId: "stale-grant", Active: true, Effective: true, Status: "active",
 	}, "30s", time.Now().UTC().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 
-	runWorkerClient(t, l.Addr().String(), newFakeWorker(), stateDir, &lines{})
+	runWorkerClient(t, addr, newFakeWorker(), stateDir, &lines{})
 	waitFor(t, "worker connected", func() bool {
 		k := kinds(hub.messages())
 		return len(k) >= 2 && k[0] == "hello" && k[1] == "capacity"
 	})
+
+	// Startup mark in loop() ran synchronously before Register/Connect, so the
+	// seeded stale mirror must already be marked disconnected before any push.
+	startup, err := LoadDeployAuthMirror(stateDir)
+	if err != nil {
+		t.Fatalf("LoadDeployAuthMirror(after startup): %v", err)
+	}
+	if startup.Connected || startup.Effective || startup.GrantID != "stale-grant" {
+		t.Fatalf("startup mirror = %+v, want Connected=false Effective=false GrantID=stale-grant", startup)
+	}
 
 	// Push live DeployAuthState over the Connect stream.
 	hub.out <- &hubpb.ConnectResponse{
@@ -202,8 +203,9 @@ func TestClientMirrorsDeployAuthStateAndMarksDisconnectedOnStreamDrop(t *testing
 		return err == nil && m.Connected && m.Effective && m.GrantID == "grant-live" && m.StaleAfter == "45s" && m.NoExpiry
 	})
 
-	// Stopping the hub drops the Connect stream and immediately marks connected=false.
-	srv.Stop()
+	// Ending the Connect stream while Register keeps succeeding must still mark
+	// the mirror disconnected via session()'s deferred mark.
+	hub.drop <- struct{}{}
 	waitFor(t, "deploy-auth mirror marked disconnected on stream drop", func() bool {
 		m, err := LoadDeployAuthMirror(stateDir)
 		return err == nil && !m.Connected && !m.Effective && m.GrantID == "grant-live"
