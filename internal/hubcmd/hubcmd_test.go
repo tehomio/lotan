@@ -742,6 +742,10 @@ func TestServeRefusesFlowsMissingRequiredBackendsBeforeOpeningStore(t *testing.T
 			supervisor: "[flows.renovate]\nenabled = true\n",
 			wantInErr:  "flows.renovate",
 		},
+		"release_pipeline without forge": {
+			supervisor: "[release_pipeline]\nenabled = true\n",
+			wantInErr:  "release_pipeline",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			privateHome(t)
@@ -1159,29 +1163,6 @@ func TestSupervisorHostRunsTheReleasePRManagerForReleasePleaseRepos(t *testing.T
 	})
 }
 
-func TestServeRefusesInvalidOrForgelessReleasePipelineWithExit2(t *testing.T) {
-	for name, doc := range map[string]string{
-		"enabled without forge": "[release_pipeline]\nenabled = true\n",
-		"agentic_cap over 15m":  "[release_pipeline]\nagentic_cap = \"25m\"\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfgPath := writeFile(t, filepath.Join(t.TempDir(), "supervisor.toml"), doc)
-			dbPath := filepath.Join(t.TempDir(), "should-not-exist.sqlite")
-			var stderr bytes.Buffer
-			code := run(context.Background(), []string{
-				"serve", "--listen", "127.0.0.1:0", "--insecure-no-auth",
-				"--db-dsn", dbPath, "--supervisor-config", cfgPath,
-			}, &bytes.Buffer{}, &stderr, nil)
-			if code != 2 {
-				t.Fatalf("exit = %d, want 2 (stderr: %s)", code, stderr.String())
-			}
-			if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("store %s was created despite exit-2 config refusal", dbPath)
-			}
-		})
-	}
-}
-
 func TestSupervisorHostWiresReleasePipelineAttestationGateAndSoakFreeze(t *testing.T) {
 	ctx := context.Background()
 	st, err := hubstore.Open(ctx, hubstore.Config{Driver: DBDriverSQLite, DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
@@ -1263,6 +1244,7 @@ auto_file_fix_bead = false
 }
 
 func TestServeWiresReleasePipelineSoakFailureFreezeCallback(t *testing.T) {
+	clearForgeEnv(t)
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "hub.sqlite")
 	st, err := hubstore.Open(ctx, hubstore.Config{Driver: DBDriverSQLite, DSN: dbPath})
@@ -1308,28 +1290,18 @@ freeze_on_soak_failure = true
 auto_file_fix_bead = false
 `, tok, fakeGH.srv.URL))
 
-	addr := startServe(t, io.Discard, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
 	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+	code, body := api(t, http.MethodPost,
 		"http://"+addr+"/api/v1/repos/org%2Fapp/release-promotions/promo-1/soak-result",
-		strings.NewReader(`{"result":"failed","reason":"error budget breached"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+admin)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("POST soak-result = %d (%s), want 200", resp.StatusCode, string(body))
+		admin, `{"result":"failed","reason":"error budget breached"}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST soak-result = %d (%s), want 200", code, body)
 	}
 	var payload struct {
 		Promotion struct {
@@ -1338,14 +1310,41 @@ auto_file_fix_bead = false
 		ReleaseHold bool   `json:"releaseHold"`
 		Mode        string `json:"mode"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
 		t.Fatal(err)
 	}
-	// OnReleaseSoakFailure ran through host.HandleSoakFailure: without a linked
-	// lgw5 deploy soak it reports rollback_failed (distinct from hubserver's
-	// unwired fallback status "frozen"), engages release_hold + patch-only,
-	// and freezes queued plans.
 	if payload.Promotion.Status != hubstore.ReleasePromoRollbackFailed || !payload.ReleaseHold || payload.Mode != hubstore.ModePatchOnly {
 		t.Fatalf("soak-result payload = %+v, want status=rollback_failed releaseHold=true mode=patch-only", payload)
+	}
+	if logs := stderr.String(); strings.Contains(logs, "release soak failure callback failed") {
+		t.Fatalf("soak failure callback returned an error instead of executing ReleasePipelineManager.soakFailed: %s", logs)
+	}
+
+	// Assert an outcome only ReleasePipelineManager.soakFailed produces:
+	// the AuditActionReleasePromoSoakFail audit row for promo-1.
+	auditCode, auditBody := api(t, http.MethodGet,
+		"http://"+addr+"/api/v1/audit?hub_repo_id=org%2Fapp&action="+hubsupervisor.AuditActionReleasePromoSoakFail,
+		admin, "")
+	if auditCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit = %d (%s), want 200", auditCode, auditBody)
+	}
+	var auditResp struct {
+		Entries []struct {
+			Action string `json:"action"`
+			Target string `json:"target"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(auditBody), &auditResp); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, entry := range auditResp.Entries {
+		if entry.Action == hubsupervisor.AuditActionReleasePromoSoakFail && entry.Target == "promo-1" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("audit entries = %+v, want %s row for target promo-1", auditResp.Entries, hubsupervisor.AuditActionReleasePromoSoakFail)
 	}
 }

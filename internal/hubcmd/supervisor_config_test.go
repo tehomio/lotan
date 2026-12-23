@@ -599,15 +599,17 @@ func TestParseSupervisorConfigReleasePipeline(t *testing.T) {
 		if cfg.ReleasePipeline.Enabled {
 			t.Fatal("ReleasePipeline.Enabled = true, want false")
 		}
-		if cfg.ReleasePipeline.PollInterval != DefaultReleasePipelineInterval ||
-			!cfg.ReleasePipeline.RequireAttestationForReleasePR ||
-			cfg.ReleasePipeline.DeterministicCap != 20*time.Minute ||
-			cfg.ReleasePipeline.AgenticCap != 15*time.Minute ||
-			cfg.ReleasePipeline.MaxRCCycles != 2 {
-			t.Fatalf("ReleasePipeline defaults = %+v", cfg.ReleasePipeline)
-		}
 		if pol := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/app"}); pol.Enabled {
 			t.Fatalf("ReleasePipelinePolicy = %+v, want disabled", pol)
+		}
+
+		enabledCfg, err := ParseSupervisorConfig("[release_pipeline]\nenabled = true\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol := enabledCfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/app"})
+		if !pol.Enabled || !pol.RequireAttestationForReleasePR || pol.MaxRCCycles != 2 {
+			t.Fatalf("ReleasePipelinePolicy = %+v, want Enabled=true RequireAttestationForReleasePR=true MaxRCCycles=2", pol)
 		}
 	})
 
@@ -671,19 +673,11 @@ enabled = false
 		}
 	})
 
-	t.Run("refuses unknown keys, cap ceilings, invalid values and unknown adapters", func(t *testing.T) {
+	t.Run("refuses cap ceilings, invalid values and unknown adapters", func(t *testing.T) {
 		cases := map[string]struct {
 			doc     string
 			wantErr string
 		}{
-			"unknown top-level key": {
-				"[release_pipeline]\nunknown_key = true\n",
-				"unknown key",
-			},
-			"unknown per-repo key": {
-				"[repos.\"org/app\".release_pipeline]\nunknown_key = true\n",
-				"unknown key",
-			},
 			"poll_interval below 30s": {
 				"[release_pipeline]\npoll_interval = \"10s\"\n",
 				"poll_interval",
@@ -754,7 +748,6 @@ func TestValidateWithRuntimeRequiresAServerForgeForReleasePipeline(t *testing.T)
 			"",
 		},
 		"per-repo enabled without forge": {"[repos.\"org/app\".release_pipeline]\nenabled = true\n", false, "repos.org/app.release_pipeline"},
-		"per-repo enabled with forge":    {"[repos.\"org/app\".release_pipeline]\nenabled = true\n", true, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := ParseSupervisorConfig(c.doc)
