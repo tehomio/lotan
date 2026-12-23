@@ -20,6 +20,7 @@ import (
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -50,7 +51,7 @@ const (
 	maxSiblingBeads = 5
 	// rolloutActor is the principal name server-side post-deploy holds and
 	// soak writes carry.
-	rolloutActor = "lotan-server"
+	rolloutActor = ActorHubServer
 )
 
 // DefectWebhookHandler authenticates and ingests the defect webhooks of
@@ -143,6 +144,14 @@ type PostDeploy struct {
 	Now func() time.Time
 	// OnHold, when set, is told the repository's release-train holds changed.
 	OnHold func(hubRepoID string)
+	// Lock, when set, serializes setHolds against other per-repository
+	// release-state writers (e.g. Server.lockReleaseState). Left nil when
+	// Rollback may be invoked from a caller that already holds that lock.
+	Lock func(hubRepoID string) func()
+	// Audit, when set, records hub-initiated hold audit rows (e.g. via
+	// Server.audit with WithHubActor). When nil, setHolds falls back to
+	// Store.AppendAudit if Store implements it.
+	Audit func(ctx context.Context, ev AuditEvent) error
 	// NoSoakWatch records a verified deploy healthy at once instead of
 	// opening a soak window: set when no defects flow is hosted to promote
 	// or breach it.
@@ -291,6 +300,10 @@ func (p PostDeploy) Rollback(ctx context.Context, soak hubstore.DeploySoak, reas
 
 // setHolds sets deploy_hold and release_hold on hubRepoID's release train.
 func (p PostDeploy) setHolds(ctx context.Context, hubRepoID, reason string, at time.Time) error {
+	if p.Lock != nil {
+		unlock := p.Lock(hubRepoID)
+		defer unlock()
+	}
 	rt, err := p.Store.GetReleaseTrain(ctx, hubRepoID)
 	if errors.Is(err, hubstore.ErrNotFound) {
 		rt, err = hubstore.ReleaseTrain{HubRepoID: hubRepoID, Mode: hubstore.ModePatchOnly}, nil
@@ -303,10 +316,46 @@ func (p PostDeploy) setHolds(ctx context.Context, hubRepoID, reason string, at t
 	if err := p.Store.UpsertReleaseTrain(ctx, rt); err != nil {
 		return err
 	}
+	p.auditHold(ctx, hubRepoID, rt.HoldReason, at)
 	if p.OnHold != nil {
 		p.OnHold(hubRepoID)
 	}
 	return nil
+}
+
+// auditHold records a hub-initiated release_train.hold audit row best-effort
+// under the reserved hub actor name, never empty or "unauthenticated".
+func (p PostDeploy) auditHold(ctx context.Context, hubRepoID, reason string, at time.Time) {
+	ev := AuditEvent{
+		Repo:    hubRepoID,
+		Action:  actionReleaseTrainHold,
+		Target:  hubRepoID,
+		Outcome: AuditOK,
+		Reason:  reason,
+		Detail:  map[string]any{"deployHold": true, "releaseHold": true},
+	}
+	if p.Audit != nil {
+		_ = p.Audit(ctx, ev)
+		return
+	}
+	auditor, ok := p.Store.(interface {
+		AppendAudit(context.Context, hubstore.AuditEntry) (hubstore.AuditEntry, error)
+	})
+	if !ok {
+		return
+	}
+	detail, _ := json.Marshal(ev.Detail)
+	_, _ = auditor.AppendAudit(ctx, hubstore.AuditEntry{
+		At:         at,
+		ActorRole:  "system",
+		ActorName:  rolloutActor,
+		HubRepoID:  hubRepoID,
+		Action:     ev.Action,
+		Target:     ev.Target,
+		Outcome:    ev.Outcome,
+		Reason:     redact.Secrets(ev.Reason),
+		DetailJSON: string(detail),
+	})
 }
 
 // describeVerify is a short, output-free description of a failed verify.
@@ -379,6 +428,10 @@ func (s *Server) postDeploy() *PostDeploy {
 		// deploy is recorded healthy at once.
 		NoSoakWatch: s.opts.Defects == nil,
 		OnHold:      func(hubRepoID string) { s.publish(ChangeReleaseTrain, hubRepoID) },
+		Lock:        s.lockReleaseState,
+		Audit: func(ctx context.Context, ev AuditEvent) error {
+			return s.audit(WithHubActor(ctx, ActorHubServer), ev)
+		},
 	}
 }
 

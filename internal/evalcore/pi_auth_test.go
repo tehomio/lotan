@@ -454,3 +454,40 @@ func TestHostPiLogin(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+func TestPiRunnerMasksSecretStraddlingStderrCap(t *testing.T) {
+	const secret = "PRB7tok-9f8e7d6c5b4a3210"
+	const prefix = "PRB7tok-9f"
+	for _, tc := range []struct {
+		name string
+		pad  int
+	}{
+		{name: "straddles 1MiB cap", pad: (1 << 20) - len(prefix)},
+		{name: "straddles 1MiB+secret cap", pad: (1 << 20) + len(secret) - len(prefix)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Write a tiny shell script that emits tc.pad bytes of 'x' followed by
+			// the secret to stderr and exits 1.
+			script := filepath.Join(t.TempDir(), "fake-pi")
+			body := fmt.Sprintf("#!/bin/sh\nhead -c %d /dev/zero | tr '\\0' 'x' >&2\nprintf '%%s' '%s' >&2\nexit 1\n", tc.pad, secret)
+			if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			r := &PiRunner{UnsafeNoSandbox: true, Pi: script}
+			out, err := r.Run(context.Background(), TrialSpec{
+				ID:      "stderr-cap",
+				Prompt:  "go",
+				Secrets: []string{secret},
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if out.Status != StatusInvalid {
+				t.Fatalf("status = %q, want invalid", out.Status)
+			}
+			if strings.Contains(out.Error, secret) || strings.Contains(out.Error, prefix) {
+				t.Fatalf("stderr tail leaked secret or partial prefix: %q", out.Error[max(0, len(out.Error)-64):])
+			}
+		})
+	}
+}
