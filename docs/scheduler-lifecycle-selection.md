@@ -590,15 +590,22 @@ workstation without changing committed config.
 When `[architecture.miro]` resolves to `enabled = true`, the Pi adapter renderer
 (`internal/adapters`: `RenderRepo`, `RenderRepoLayered`, `RenderStealth`) emits
 the Miro direct-MCP `tools` allowlist declared for `architecture-documenter`
-(its normal Pi builtins plus the five `mcp:miro/canvas_*` selectors). When
-`enabled` is `false` — including pure `Render`, user-scope renders, and repos
-without Miro configured — the renderer omits that `tools` key so Pi does not
-enforce a strict allowlist against a missing or disconnected Miro server. Under
-Pi's built-in MCP (`~/.pi/agent/mcp.json`, without `pi-mcp-adapter`), foreground
-direct subagent children connect configured `mcp.json` servers themselves;
-`async: true` is only required for servers registered by ambient extensions, so
-`architecture-documenter` runs under Lotan's foreground-only worker dispatch
-contract (`GrantsSentence`) without background delegation.
+(its normal Pi builtins plus the five `mcp:miro/canvas_*` selectors). For a
+repo-scope install (`RenderRepo`), the grant follows the repository's
+`.agents/lifecycle.toml` so committed adapters stay machine-independent; a
+home-local override affects adapter rendering only in stealth or layered renders
+(`RenderStealth`, `RenderRepoLayered`). Consequently, a machine without a
+working Miro connection in a Miro-enabled repo cannot launch
+`architecture-documenter` until Miro is connected or the repository disables
+Miro. When `enabled` is `false` — including pure `Render`, user-scope renders,
+and repos without Miro configured — the renderer omits that `tools` key so Pi
+does not enforce a strict allowlist against a missing or disconnected Miro
+server. Under Pi's built-in MCP (`~/.pi/agent/mcp.json`, without
+`pi-mcp-adapter`), foreground direct subagent children connect configured
+`mcp.json` servers themselves; `async: true` is only required for servers
+registered by ambient extensions, so `architecture-documenter` runs under
+Lotan's foreground-only worker dispatch contract (`GrantsSentence`) without
+background delegation.
 
 ## The `[ux]` table
 

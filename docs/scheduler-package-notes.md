@@ -252,10 +252,12 @@ persona in the persona set must have a tier; `adapter.toml` carries no
 per-persona model or effort (its `[persona.pi.<name>]` tables carry only
 frontmatter metadata such as `excludeTools` and `tools`), so there is no legacy
 binding for an untiered persona. A `tools` value containing `mcp:miro` /
-`mcp:miro/*` selectors is emitted only by `RenderRepo`, `RenderRepoLayered`, and
-`RenderStealth` when the resolved lifecycle enables `[architecture.miro]`,
-keeping Miro-disabled repos free of strict MCP allowlists that would fail child
-launch without a Miro server.
+`mcp:miro/*` selectors is emitted only when the resolved lifecycle enables
+`[architecture.miro]` — from the repository's `.agents/lifecycle.toml` in
+repo-scope `RenderRepo` (ignoring home-local overrides so committed adapters
+stay machine-independent) and from layered/stealth lifecycle resolution in
+`RenderRepoLayered` and `RenderStealth` — keeping Miro-disabled repos free of
+strict MCP allowlists that would fail child launch without a Miro server.
 `RenderRepo` renders the repository overlay; `RenderRepoLayered` also composes
 the global and home-local overlay layers, inlining `append` and `override`
 bodies into the target adapter (see

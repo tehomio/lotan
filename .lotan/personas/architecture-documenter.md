@@ -25,9 +25,11 @@ component boundaries, and error-handling strategy.
   package, and binary you name against the worktree.
 - **Keep error-handling strategy in the architecture document,** never on a Miro board.
 - **Miro is optional and non-blocking.** If it is disabled or its tools fail, report a
-  warning and continue; never delete unrelated board items. A machine without a working
-  Miro connection needs `[architecture.miro] enabled = false` in its home-local
-  lifecycle, because the Pi tool grant makes Miro required for launch.
+  warning and continue; never delete unrelated board items. In a repo-scope install, the
+  Pi Miro tool grant follows the repository's `.agents/lifecycle.toml`
+  `[architecture.miro] enabled` (home-local overrides apply only to stealth renders), so
+  a machine without a working Miro connection in a Miro-enabled repo cannot launch
+  `architecture-documenter` until Miro is connected or the repo disables it.
 - **Rewrite in place.** State current truth; no changelogs or `Superseded:` notes.
 - Commit only the architecture document in the assigned worktree. Never edit source
   code, tests, OpenSpec archive operations, or `/docs/` narrative pages (those stay

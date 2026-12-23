@@ -330,6 +330,7 @@ func TestRenderReviewShellAllowlist(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Rendered persona adapters carry the default provider binding
 func TestRenderConditionalMiroToolsGrant(t *testing.T) {
 	const miroTools = "read, bash, edit, write, grep, find, ls, mcp:miro/canvas_get_canvas_composer_skill, mcp:miro/canvas_search, mcp:miro/canvas_read_as_svg, mcp:miro/canvas_update_from_svg, mcp:miro/canvas_create_from_svg"
 	const enabledTOML = "[architecture.miro]\nenabled = true\nmode = \"per-repo\"\nboard_url = \"https://miro.com/app/board/x/\"\n"
