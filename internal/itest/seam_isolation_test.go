@@ -1012,7 +1012,7 @@ type isoPayloadReport struct {
 // reaches the rendered adapter alone, never the bundled core workflow.
 func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=user-scope-default-install
+	// itaudit:drift-reviewed=lotan-3yyzy.19
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-ISO-06",
 		Boundary: "isolation",

@@ -228,8 +228,10 @@ Each invocation resolves one install scope from the working directory (or
 repository), or **`user`** (outside any Git repository). `init`, `verify`,
 `activate`, and `tiers resolve` all share this detected-scope resolver; `update`
 and the release watch always target the user scope (`~/.lotan/user-assets`) and
-re-render registered consumers. The removed `--user` and `--stealth` flags are
-hidden and exit `2` naming the plain command before any read or write.
+re-render registered consumers. The removed `--stealth` flag, and `--user` on `activate` and `tiers resolve`, are
+hidden and exit `2` naming the plain command before any read or write. On `init`,
+`update` and `verify` the hidden `--user` is a deprecated user-scope alias that works
+anywhere, reads no repository and prints one deprecation line to stderr.
 
 ### The Lotan bundle and the earlier telemetry bundle
 

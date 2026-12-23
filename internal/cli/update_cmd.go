@@ -81,7 +81,8 @@ func runUpdateSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	if code, ok := parseNoPositional(fs, argv, updateUsage, stdout, stderr); !ok {
 		return code
 	}
-	if code, ok := removed.check(updateSubcommand, stderr); !ok {
+	forceUser, code, ok := removed.checkLegacyUser(updateSubcommand, stderr)
+	if !ok {
 		return code
 	}
 	if *assetsOnly && fs.Changed("channel") {
@@ -91,7 +92,7 @@ func runUpdateSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return exitUsage
 	}
 	fail := func(err error) int { return updateFail(stderr, err) }
-	rs, err := resolveDetectedScope(opts)
+	rs, err := resolveScope(opts, forceUser)
 	if err != nil {
 		return fail(err)
 	}
@@ -113,21 +114,21 @@ func runUpdateSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		}
 		return exitError
 	}
-	ch, code, ok := resolveUpdateChannel(opts, *channelFlag, fs.Changed("channel"), stderr)
+	ch, code, ok := resolveUpdateChannel(opts, forceUser, *channelFlag, fs.Changed("channel"), stderr)
 	if !ok {
 		return code
 	}
-	return updateApplyAndEmit(ch, opts, rs, userTarget, stdout, stderr)
+	return updateApplyAndEmit(ch, opts, forceUser, rs, userTarget, stdout, stderr)
 }
 
 // updateApplyAndEmit swaps in the newest release on ch and prints the outcome.
-func updateApplyAndEmit(ch update.Channel, opts options, rs resolvedScope, userTarget install.Target, stdout, stderr io.Writer) int {
+func updateApplyAndEmit(ch update.Channel, opts options, forceUser bool, rs resolvedScope, userTarget install.Target, stdout, stderr io.Writer) int {
 	fail := func(err error) int { return updateFail(stderr, err) }
 	repoRoot := ""
 	if rs.inRepo {
 		repoRoot = rs.layout.RepoRoot
 	}
-	soak, keep := updateRollbackSettings(opts)
+	soak, keep := updateRollbackSettings(opts, forceUser)
 	res, err := applyUpdate(update.Request{Current: version, RepoRoot: repoRoot,
 		Targets: []install.Target{userTarget}, JSON: opts.json, Channel: ch,
 		VerifyHealth: userTarget.Scope == install.ScopeUser, SoakDuration: soak, KeepSnapshots: keep})
@@ -152,12 +153,22 @@ func updateApplyAndEmit(ch update.Channel, opts options, rs resolvedScope, userT
 	return updateEmitSwapped(res, ch, opts.json, stdout, stderr)
 }
 
+// updateConfig loads the configuration update reads (the [update] table). Under the deprecated
+// --user it reads the user-global layers only and never the repository that --repo,
+// $LOTAN_REPO or the working directory names.
+func updateConfig(opts options, forceUser bool) (config.Config, error) {
+	if forceUser {
+		return resolveUserConfig(opts)
+	}
+	return buildConfig(opts)
+}
+
 // updateRollbackSettings is the [update] soak window and snapshot retention
 // the swap runs with. A configuration that cannot load falls back to no soak
 // and the default retention: update is the repair path for a binary that does
 // not know a key the configuration now carries (see updateChannel).
-func updateRollbackSettings(opts options) (soak time.Duration, keep int) {
-	cfg, err := buildConfig(opts)
+func updateRollbackSettings(opts options, forceUser bool) (soak time.Duration, keep int) {
+	cfg, err := updateConfig(opts, forceUser)
 	if err != nil {
 		return 0, config.DefaultRollbackKeepSnapshots
 	}
@@ -190,8 +201,8 @@ func updateAssetsOnly(rs resolvedScope, userTarget install.Target, opts options,
 
 // resolveUpdateChannel resolves the update channel; on failure it has printed
 // the error and returns the usage exit code with ok false.
-func resolveUpdateChannel(opts options, flagVal string, changed bool, stderr io.Writer) (update.Channel, int, bool) {
-	ch, err := updateChannel(opts, flagVal, changed, stderr)
+func resolveUpdateChannel(opts options, forceUser bool, flagVal string, changed bool, stderr io.Writer) (update.Channel, int, bool) {
+	ch, err := updateChannel(opts, forceUser, flagVal, changed, stderr)
 	if err != nil {
 		updateFail(stderr, err)
 		return "", exitUsage, false
@@ -336,7 +347,7 @@ func updateReconcileAssets(rs resolvedScope, userTarget install.Target, opts opt
 // [update] channel of the loaded configuration. A configuration that cannot
 // load (or names an unknown channel) falls back to stable with a warning on
 // stderr rather than failing.
-func updateChannel(opts options, flag string, set bool, stderr io.Writer) (update.Channel, error) {
+func updateChannel(opts options, forceUser bool, flag string, set bool, stderr io.Writer) (update.Channel, error) {
 	if set {
 		ch, err := update.ParseChannel(flag)
 		if err != nil {
@@ -344,7 +355,7 @@ func updateChannel(opts options, flag string, set bool, stderr io.Writer) (updat
 		}
 		return ch, nil
 	}
-	cfg, err := buildConfig(opts)
+	cfg, err := updateConfig(opts, forceUser)
 	if err == nil {
 		var ch update.Channel
 		if ch, err = channelFromConfig(cfg); err == nil {

@@ -68,7 +68,7 @@ func trustDropCommitted(e *Env, path string) {
 
 func TestITTrust01PolicyAndStealth(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=user-scope-default-install
+	// itaudit:drift-reviewed=lotan-3yyzy.19
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-01",
 		Boundary: "trust",
@@ -275,14 +275,16 @@ func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 		}
 	}
 
-	// Removed flags exit 2 naming the plain command before any read or write.
-	for _, flag := range []string{"--stealth", "--user"} {
-		if res := e.Lotan(ctx, "init", flag, "--yes"); res.Code != 2 || !strings.Contains(res.Stderr, "--user/--stealth were removed") || !strings.Contains(res.Stderr, "run lotan init") {
-			t.Fatalf("lotan init %s --yes: exit %d stderr %q, want exit 2 naming lotan init", flag, res.Code, res.Stderr)
+	// --stealth stays removed: exit 2 naming the plain command before any read or write, and no
+	// deprecation line (--stealth also wins over --user).
+	for _, flags := range [][]string{{"--stealth"}, {"--stealth", "--user"}} {
+		argv := append(append([]string{"init"}, flags...), "--yes")
+		if res := e.Lotan(ctx, argv...); res.Code != 2 || !strings.Contains(res.Stderr, "--stealth was removed") || !strings.Contains(res.Stderr, "run lotan init") || strings.Contains(res.Stderr, "deprecated") {
+			t.Fatalf("lotan %s: exit %d stderr %q, want exit 2 naming lotan init and no deprecation line", strings.Join(argv, " "), res.Code, res.Stderr)
 		}
-		assertPristine("after refused init " + flag)
+		assertPristine("after refused init " + strings.Join(flags, " "))
 		if _, err := os.Stat(filepath.Join(e.Home, ".lotan", "user-assets")); !os.IsNotExist(err) {
-			t.Errorf("refused init %s created ~/.lotan/user-assets (stat err %v)", flag, err)
+			t.Errorf("refused init %s created ~/.lotan/user-assets (stat err %v)", strings.Join(flags, " "), err)
 		}
 	}
 
@@ -297,6 +299,14 @@ func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 	// Zero repository footprint: no commit, no tracked change, no untracked
 	// or ignored file, no new path at all.
 	assertPristine("after init --yes")
+
+	// The deprecated --user (still sent by older releases) is the user scope even inside this
+	// repository: exit 0, one deprecation line, and the repository stays pristine.
+	userRes := e.Lotan(ctx, "init", "--user", "--yes")
+	if userRes.Code != 0 || !strings.Contains(userRes.Stdout, "scope: user") || strings.Count(userRes.Stderr, "--user is deprecated") != 1 {
+		t.Fatalf("lotan init --user --yes: exit %d\nstdout: %s\nstderr: %s", userRes.Code, userRes.Stdout, userRes.Stderr)
+	}
+	assertPristine("after init --user --yes")
 
 	// Hostile committed overlay and settings markers never reach the rendered root.
 	if leaked := trustFilesHolding(t, paths.RenderedRoot, "itest-hostile", ""); len(leaked) != 0 {

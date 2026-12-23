@@ -1367,7 +1367,7 @@ Whenever fallback is active or forced (`active || forced`) and `effective` is `f
 - `consumer` for any other Git repository;
 - `user` outside a repository.
 
-`--user` or `--stealth` SHALL exit `2` before any read or write, naming the plain command.
+`init`, `update` and `verify` SHALL accept the hidden, deprecated `--user` anywhere (also inside a repository, with `--repo` or with `$LOTAN_REPO`) as the user scope. They SHALL NOT read the repository those selectors name (no scope detection, pending-migration guard or configuration read of it; configuration comes from the user-global layers only) and SHALL print exactly one deprecation line to stderr. `--user` is removed only once no supported release still sends it. `--stealth`, and `--user` on `activate` or `tiers resolve`, SHALL exit `2` before any read or write, naming the plain command; `--stealth` wins over `--user` and prints no deprecation line.
 
 #### Scenario: A forged source marker stays a consumer
 
@@ -1381,8 +1381,14 @@ Whenever fallback is active or forced (`active || forced`) and `effective` is `f
 
 #### Scenario: Removed scope flags exit 2
 
-- **WHEN** an operator runs `lotan init --user --yes`, `lotan init --stealth --yes` or `lotan verify --user`
-- **THEN** the command exits `2`, writes nothing, and its message names `lotan init` (or `lotan verify`)
+- **WHEN** an operator runs `lotan init --stealth --yes`, `lotan verify --stealth` or `lotan activate --user`
+- **THEN** the command exits `2`, writes nothing, and its message names `lotan init` (`lotan verify`, `lotan activate`)
+
+#### Scenario: Deprecated --user selects the user scope anywhere
+
+- **WHEN** `lotan verify --user` or `lotan init --user --yes` runs inside a consumer repository, including one with pending legacy state selected by `--repo` or `$LOTAN_REPO`
+- **THEN** the command behaves as in the user scope and exits as it would outside a repository, with `scope` `user` in `--json`
+- **AND** it prints one deprecation line to stderr, never refuses on the repository's pending legacy state, and leaves the checkout unchanged
 
 ### Requirement: Plain `lotan init` onboards a consumer repository without writing to it
 
@@ -1437,10 +1443,10 @@ In a consumer repository, `lotan init` SHALL run the one-time user-layout migrat
 - **WHEN** a consumer checkout holds an untracked `.beads/formulas/lotan-build.formula.toml`
 - **THEN** update removes it when no run of the repository is live, and reports it as deferred while one is
 
-#### Scenario: An old binary's scoped child call is refused without blocking the upgrade
+#### Scenario: An old binary's scoped child calls succeed in the user scope
 
-- **WHEN** an older release swaps in this binary and runs it as `update --assets-only --user`
-- **THEN** the child exits `2` and records nothing, the swap stands, and the restarted loop's start reconcile installs the user scope
+- **WHEN** an older release swaps in this binary, inside or outside a repository, and runs `--repo R update --assets-only --user`, then `verify --user` as its health probe
+- **THEN** both exit `0` in the user scope, the swap stands, and no rollback or hold is recorded
 
 ### Requirement: `verify` reports leftover committed Lotan assets and misplaced settings
 

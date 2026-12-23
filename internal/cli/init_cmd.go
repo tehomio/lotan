@@ -150,8 +150,13 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 	if code, ok := parseNoPositional(fs, argv, initUsage, stdout, stderr); !ok {
 		return code
 	}
-	if code, ok := removed.check(initSubcommand, stderr); !ok {
+	forceUser, code, ok := removed.checkLegacyUser(initSubcommand, stderr)
+	if !ok {
 		return code
+	}
+	if forceUser && modes.count() > 0 {
+		_, _ = fmt.Fprintf(stderr, "%s: %s: --user cannot be combined with %s; nothing changed\n", config.Program, initSubcommand, modes.flag())
+		return exitUsage
 	}
 	// The migration, rollback and seed workflows return here, before any payload, record, Vault
 	// or telemetry step.
@@ -164,7 +169,7 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 		}
 		return exitError
 	}
-	rs, err := resolveDetectedScope(opts)
+	rs, err := resolveScope(opts, forceUser)
 	if err != nil {
 		return fail(err)
 	}
@@ -174,7 +179,7 @@ func runInitSubcommand(argv []string, opts options, stdout, stderr io.Writer) in
 	case scopeConsumer:
 		return runInitConsumer(rs, *yes, opts, stdout, stderr, fail)
 	default:
-		return runInitUser(rs, *yes, opts, stdout, stderr, fail)
+		return runInitUser(rs, *yes, forceUser, opts, stdout, stderr, fail)
 	}
 }
 
@@ -226,7 +231,7 @@ func runInitSource(rs resolvedScope, yes bool, opts options, stdout, stderr io.W
 		doc.Activation = initActivate(target)
 	}
 	doc.Harness = harnessDestinations(target)
-	tel := runInitTelemetry(opts)
+	tel := runInitTelemetry(opts, false)
 	doc.Telemetry = tel
 	lines := append([]string{fmt.Sprintf("scope: %s (%s)", scopeSource, term.ScrubName(target.Root))}, body...)
 	if l := doc.Activation.line(); l != "" {
@@ -246,8 +251,9 @@ func runInitSource(rs resolvedScope, yes bool, opts options, stdout, stderr io.W
 
 // runInitUser installs the user scope outside any repository:
 // global MigrateUserLayout -> user Install -> user Pi settings -> telemetry.
-func runInitUser(rs resolvedScope, yes bool, opts options, stdout, stderr io.Writer, fail func(error) int) int {
-	if opts.repo != "" {
+func runInitUser(rs resolvedScope, yes, forceUser bool, opts options, stdout, stderr io.Writer, fail func(error) int) int {
+	// The deprecated --user ignores --repo: it never reads the repository's pending legacy state.
+	if opts.repo != "" && !forceUser {
 		if err := initRefusePendingMigration(opts); err != nil {
 			return fail(err)
 		}
@@ -291,7 +297,7 @@ func runInitUser(rs resolvedScope, yes bool, opts options, stdout, stderr io.Wri
 			Unexpected: append([]string{}, unexpected...), Shadowed: []string{},
 			Harness: harnessDestinations(target), UserSettings: act.Settings,
 		}
-		doc.Telemetry = runInitTelemetry(opts)
+		doc.Telemetry = runInitTelemetry(opts, forceUser)
 		lines := []string{fmt.Sprintf("scope: %s (%s)", scopeUser, term.ScrubName(target.Root))}
 		lines = append(lines, unexpectedLines(unexpected)...)
 		lines = append(lines, "already installed: every payload asset matches; no asset written")
@@ -326,7 +332,7 @@ func runInitUser(rs resolvedScope, yes bool, opts options, stdout, stderr io.Wri
 		Harness: harnessDestinations(target), UserSettings: userSettings,
 	}
 	if doc.OK {
-		doc.Telemetry = runInitTelemetry(opts)
+		doc.Telemetry = runInitTelemetry(opts, forceUser)
 	}
 	lines := append([]string{fmt.Sprintf("scope: %s (%s)", scopeUser, term.ScrubName(target.Root))}, body...)
 	if userSettings != "" {
@@ -437,7 +443,7 @@ func runInitConsumer(rs resolvedScope, yes bool, opts options, stdout, stderr io
 		CheckoutRetired: retireRep.Removed, CheckoutDeferred: retireRep.Pending,
 	}
 	if doc.OK {
-		doc.Telemetry = runInitTelemetry(opts)
+		doc.Telemetry = runInitTelemetry(opts, false)
 	}
 	lines := []string{
 		fmt.Sprintf("scope: %s (%s; nothing written in the repository)", scopeConsumer, term.ScrubName(rs.layout.RepoRoot)),
@@ -512,7 +518,7 @@ func initEmitNoOp(target install.Target, unexpected []string, opts options, stdo
 		Written: []string{}, Refused: []updateRefusal{}, Unexpected: append([]string{}, unexpected...),
 		Shadowed: []string{}, Harness: harnessDestinations(target),
 	}
-	doc.Telemetry = runInitTelemetry(opts)
+	doc.Telemetry = runInitTelemetry(opts, false)
 	lines := []string{fmt.Sprintf("scope: %s (%s)", scopeSource, term.ScrubName(target.Root))}
 	lines = append(lines, unexpectedLines(unexpected)...)
 	lines = append(lines, "already installed: every payload asset matches; no asset written")
