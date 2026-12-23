@@ -20,9 +20,11 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/net/websocket"
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/unicode/norm"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -243,22 +245,50 @@ var declaredActorPattern = regexp.MustCompile(`^[a-z]+/[A-Za-z0-9._-]{1,64}$`)
 
 // IsReservedActorName reports whether name is reserved for a built-in hub
 // credential, hub-initiated actor, or unauthenticated call and therefore
-// refused for minted or configured tokens.
+// refused for minted or configured tokens. Matching is on the NFKC-normalised
+// name with format and control runes stripped, trimmed and case-folded, so
+// look-alikes such as "dashboard"+U+200B or full-width letters are reserved too.
 func IsReservedActorName(name string) bool {
-	return strings.EqualFold(name, ActorAdminTokenFile) ||
-		strings.EqualFold(name, ActorDashboard) ||
-		strings.EqualFold(name, ActorInsecureNoAuth) ||
-		strings.EqualFold(name, ActorUnauthenticated) ||
-		strings.EqualFold(name, ActorHubServer) ||
-		strings.EqualFold(name, ActorHubSupervisor) ||
-		strings.EqualFold(name, ActorHubCloseout) ||
-		strings.EqualFold(name, ActorHubServerReconcile)
+	n := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if isInvisibleRune(r) {
+			return -1
+		}
+		return r
+	}, norm.NFKC.String(name)))
+	for _, reserved := range reservedActorNames {
+		if strings.EqualFold(n, reserved) {
+			return true
+		}
+	}
+	return false
+}
+
+var reservedActorNames = []string{
+	ActorAdminTokenFile, ActorDashboard, ActorInsecureNoAuth, ActorUnauthenticated,
+	ActorHubServer, ActorHubSupervisor, ActorHubCloseout, ActorHubServerReconcile,
+}
+
+// hasInvisibleRunes reports whether name contains a format or control rune
+// (zero-width, bidi override, etc.), which can make an actor name
+// visually impersonate another.
+func hasInvisibleRunes(name string) bool {
+	return strings.IndexFunc(name, isInvisibleRune) >= 0
+}
+
+func isInvisibleRune(r rune) bool {
+	return unicode.In(r, unicode.Cf, unicode.Cc)
+}
+
+// ValidDeclaredActor reports whether v matches the X-Lotan-Actor hint format
+// ("<kind>/<id>", id of 1-64 characters from [A-Za-z0-9._-]).
+func ValidDeclaredActor(v string) bool {
+	return declaredActorPattern.MatchString(v)
 }
 
 // parseDeclaredActor returns v when it matches the X-Lotan-Actor format, or ""
 // otherwise.
 func parseDeclaredActor(v string) string {
-	if declaredActorPattern.MatchString(v) {
+	if ValidDeclaredActor(v) {
 		return v
 	}
 	return ""

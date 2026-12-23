@@ -27,6 +27,9 @@ const (
 var (
 	adminFallbackWarnMu sync.Mutex
 	adminFallbackWarned bool
+
+	invalidDeclaredActorWarnMu sync.Mutex
+	invalidDeclaredActorWarned bool
 )
 
 // isSupervisorRuntime reports whether this process is running inside the
@@ -46,8 +49,11 @@ func supervisorHubCredential(server config.Server) string {
 }
 
 // supervisorDeclaredActor returns the X-Lotan-Actor hint value for the
-// supervisor runtime ("supervisor/<id>"), or "" outside the runtime.
-func supervisorDeclaredActor(inRuntime bool, id string) string {
+// supervisor runtime ("supervisor/<id>"), or "" outside the runtime. The id is
+// never truncated: when the resulting hint is not a valid declared actor (for
+// example a default hostname id longer than 64 characters) the hub drops it, so
+// a one-line warning is written to w (or os.Stderr when nil) once per process.
+func supervisorDeclaredActor(w io.Writer, inRuntime bool, id string) string {
 	if !inRuntime {
 		return ""
 	}
@@ -58,7 +64,28 @@ func supervisorDeclaredActor(inRuntime bool, id string) string {
 	if id == "" {
 		id = defaultSupervisorID()
 	}
-	return "supervisor/" + id
+	actor := "supervisor/" + id
+	if !hubserver.ValidDeclaredActor(actor) {
+		warnInvalidDeclaredActor(w, id)
+	}
+	return actor
+}
+
+// warnInvalidDeclaredActor writes the once-per-process warning that the
+// supervisor id cannot be recorded as declaredActor.
+func warnInvalidDeclaredActor(w io.Writer, id string) {
+	invalidDeclaredActorWarnMu.Lock()
+	if invalidDeclaredActorWarned {
+		invalidDeclaredActorWarnMu.Unlock()
+		return
+	}
+	invalidDeclaredActorWarned = true
+	invalidDeclaredActorWarnMu.Unlock()
+	if w == nil {
+		w = os.Stderr
+	}
+	_, _ = fmt.Fprintf(w, "%s: supervisor id %q is not a valid declared actor (1-64 characters of A-Z a-z 0-9 . _ -); the hub will not record declaredActor for it; set %s to a shorter id\n",
+		config.Program, id, supervisor.EnvSupervisorID)
 }
 
 // warnSupervisorAdminFallback writes a one-line-per-process warning to w (or
