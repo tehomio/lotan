@@ -1153,3 +1153,291 @@ func TestCloseoutSourceEnumeratesAcceptanceStagesWithTheirGate(t *testing.T) {
 		t.Fatalf("epic = %+v, want acceptance-escalated with the required gate, its status, head and admin waiver", e)
 	}
 }
+
+// staticWakeFlow emits one preset WakeException on Tick, letting tests drive
+// DeployRunner directly with a specific wake (including stale wake facts).
+type staticWakeFlow struct {
+	name string
+	wake supervisorflows.WakeException
+}
+
+func (f staticWakeFlow) Name() string                             { return f.name }
+func (f staticWakeFlow) Enabled(config.Supervisor) bool           { return true }
+func (f staticWakeFlow) Interval(config.Supervisor) time.Duration { return time.Minute }
+func (f staticWakeFlow) Tick(context.Context, supervisorflows.Env) ([]supervisorflows.WakeException, error) {
+	return []supervisorflows.WakeException{f.wake}, nil
+}
+
+func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
+	t.Run("executes dangerous deploy under live blanket grant and records attestation and audit", func(t *testing.T) {
+		ctx := context.Background()
+		bare, headSHA := initBareUpstream(t, "")
+		st := newStore(t)
+		if err := st.UpsertRepo(ctx, hubstore.Repo{
+			HubRepoID: repoID, RepoName: "tehomio/alpha", GitRemoteURL: bare, DefaultBranch: "main",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutDrain(ctx, hubstore.Drain{
+			HubRepoID: repoID, BeadID: "dep-danger", Kind: string(drains.KindBead), SetAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		exp := now.Add(2 * time.Hour)
+		if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+			HubRepoID: repoID, GrantID: "grant-live", GrantedBy: "alice",
+			GrantedAt: now, ExpiresAt: &exp, Note: "approved window",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		meta, _ := json.Marshal(map[string]any{"files": []string{"terraform/main.tf"}})
+		tracker := newFakeDoltTracker("dep",
+			beads.Record{ID: "dep-danger", Title: "Apply prod Terraform", Labels: []string{"deploy", "prod"}, Metadata: meta},
+		)
+		approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return now }}
+		counters := &hubsupervisor.Counters{Store: st, Now: func() time.Time { return now }}
+		execRunner := &fakeRunner{}
+		sink := &fakeSink{}
+
+		cfg := config.DefaultSupervisor()
+		cfg.Deploy.Enabled = true
+		cfg.Deploy.RequireApproval = true
+
+		deploySrc := &hubsupervisor.ServerDeploySource{
+			Store:    st,
+			Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+			Mirrors:  &hubcloseout.Mirrors{Dir: t.TempDir()},
+			Counters: counters,
+			Policy: func(hubstore.Repo) hubsupervisor.DeployRepoPolicy {
+				return hubsupervisor.DeployRepoPolicy{
+					RequireApproval: boolPtr(true),
+					NeverUnattended: []string{"prod"},
+				}
+			},
+			Now: func() time.Time { return now },
+		}
+		h := newHost(t, hubsupervisor.Options{
+			Config:   cfg,
+			Flows:    []supervisorflows.Flow{&supervisorflows.DeployFlow{Source: deploySrc, Approvals: approvals}},
+			Counters: counters,
+			Sink:     sink,
+			Deploy: &hubsupervisor.DeployRunner{
+				Executor: &hubdeploy.Executor{
+					Adapters: map[string]hubdeploy.DeployAdapterConfig{
+						"tf": {Command: []string{"/usr/bin/terraform"}, RequireApproval: true},
+					},
+					Runner: execRunner,
+				},
+				Approvals:  approvals,
+				Trains:     st,
+				DeployAuth: st,
+				Audit:      st,
+				Adapter:    func(string, string) string { return "tf" },
+				Beads:      func(string) (hubsupervisor.DeployBeads, error) { return tracker, nil },
+				Now:        func() time.Time { return now },
+			},
+			Now: func() time.Time { return now },
+		})
+
+		if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+			t.Fatal(err)
+		}
+		if execRunner.count() != 1 {
+			t.Fatalf("deploy exec count = %d, want 1 (dangerous deploy authorized by live blanket grant)", execRunner.count())
+		}
+		if !slices.Contains(tracker.closedIDs(), "dep-danger") {
+			t.Fatalf("closed = %v, want dep-danger closed", tracker.closedIDs())
+		}
+
+		// Attestation metadata and comment carry blanket grant provenance.
+		rec, err := tracker.Show("dep-danger")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var beadMeta map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Metadata, &beadMeta); err != nil {
+			t.Fatalf("unmarshal bead metadata: %v", err)
+		}
+		var att supervisorflows.DeployAttestation
+		if err := json.Unmarshal(beadMeta[supervisorflows.DeployAttestationMetadataKey], &att); err != nil {
+			t.Fatalf("unmarshal attestation: %v", err)
+		}
+		if att.DecidedBy != supervisorflows.DeployDecidedByBlanket || att.GrantID != "grant-live" ||
+			att.GrantedBy != "alice" || att.Scope.Commit != headSHA {
+			t.Fatalf("attestation = %+v, want blanket grant-live by alice at %s", att, headSHA)
+		}
+		comments := tracker.getComments("dep-danger")
+		if len(comments) != 1 || !strings.Contains(comments[0], "grant_id=grant-live") || !strings.Contains(comments[0], "granted_by=alice") {
+			t.Fatalf("comments = %v, want blanket comment with grant_id and granted_by", comments)
+		}
+
+		// Audit entry records decidedBy="blanket" and grantId.
+		audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+		if err != nil || len(audits) != 1 {
+			t.Fatalf("audits = %+v, %v; want 1", audits, err)
+		}
+		if audits[0].Outcome != hubstore.AuditOK {
+			t.Fatalf("audit outcome = %q (reason %q), want ok", audits[0].Outcome, audits[0].Reason)
+		}
+		var detail map[string]any
+		if err := json.Unmarshal([]byte(audits[0].DetailJSON), &detail); err != nil {
+			t.Fatalf("unmarshal audit detail: %v", err)
+		}
+		if detail["decidedBy"] != supervisorflows.DeployDecidedByBlanket || detail["grantId"] != "grant-live" {
+			t.Fatalf("audit detail = %v, want decidedBy=blanket grantId=grant-live", detail)
+		}
+	})
+
+	t.Run("fails closed when blanket grant is revoked or expired mid-flight or under deploy_hold", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			setup      func(t *testing.T, ctx context.Context, st hubstore.Store, now time.Time) time.Time
+			wantReason string
+		}{
+			{
+				name: "revoked mid-flight",
+				setup: func(t *testing.T, ctx context.Context, st hubstore.Store, now time.Time) time.Time {
+					exp := now.Add(time.Hour)
+					if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+						HubRepoID: repoID, GrantID: "grant-rev", GrantedBy: "alice", GrantedAt: now, ExpiresAt: &exp,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if _, _, err := st.RevokeDeployAuth(ctx, repoID, "alice", "stop", now.Add(time.Minute)); err != nil {
+						t.Fatal(err)
+					}
+					return now.Add(2 * time.Minute)
+				},
+				wantReason: hubdeploy.ErrApprovalRequired.Error(),
+			},
+			{
+				name: "expired mid-flight",
+				setup: func(t *testing.T, ctx context.Context, st hubstore.Store, now time.Time) time.Time {
+					exp := now.Add(time.Minute)
+					if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+						HubRepoID: repoID, GrantID: "grant-exp", GrantedBy: "alice", GrantedAt: now, ExpiresAt: &exp,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return exp // exactly at expiry -> inactive
+				},
+				wantReason: hubdeploy.ErrApprovalRequired.Error(),
+			},
+			{
+				name: "deploy_hold overrides live blanket grant",
+				setup: func(t *testing.T, ctx context.Context, st hubstore.Store, now time.Time) time.Time {
+					exp := now.Add(time.Hour)
+					if _, err := st.PutDeployAuth(ctx, hubstore.DeployAuth{
+						HubRepoID: repoID, GrantID: "grant-held", GrantedBy: "alice", GrantedAt: now, ExpiresAt: &exp,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+						HubRepoID: repoID, Mode: hubstore.ModePatchOnly, DeployHold: true, HoldReason: "freeze",
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return now
+				},
+				wantReason: hubdeploy.ErrDeployHold.Error(),
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				st := newStore(t)
+				if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/alpha"}); err != nil {
+					t.Fatal(err)
+				}
+				baseNow := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+				runNow := tc.setup(t, ctx, st, baseNow)
+
+				approvals := &hubsupervisor.Approvals{Store: st, Now: func() time.Time { return baseNow }}
+				cardID := "deploy-midflight-1"
+				details, _ := json.Marshal(supervisorflows.DeployCardDetails{
+					Dangerous: true,
+					Matches:   []string{"terraform/main.tf"},
+					Bead:      "dep-mf",
+					Files:     []string{"terraform/main.tf"},
+					Commit:    shaA,
+				})
+				if err := approvals.Publish(ctx, supervisorflows.DeployCard{
+					ID: cardID, Kind: supervisorflows.DeployCardKind, Repo: repoID,
+					Summary: "Deploy Terraform", Details: string(details),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := approvals.Resolve(ctx, cardID, supervisorflows.DeployApproved, "approved under blanket deploy authorization (grant stale)"); err != nil {
+					t.Fatal(err)
+				}
+
+				execRunner := &fakeRunner{}
+				sink := &fakeSink{}
+				// Stale wake facts claim decided_by="blanket"; DeployRunner must re-check live store state.
+				staleWake := supervisorflows.WakeException{
+					Kind:     supervisorflows.WakeDeployExec,
+					Severity: supervisorflows.WakeActionable,
+					Repo:     repoID,
+					Target:   "dep-mf",
+					Summary:  "deploy dep-mf is approved",
+					Facts: map[string]any{
+						"card_id": cardID,
+						"approval_attestation": map[string]any{
+							"decided_by": supervisorflows.DeployDecidedByBlanket,
+							"grant_id":   "grant-stale",
+						},
+					},
+					DedupKey: "deploy|deploy-exec|" + repoID + "|" + cardID,
+				}
+				h := newHost(t, hubsupervisor.Options{
+					Config:   config.DefaultSupervisor(),
+					Flows:    []supervisorflows.Flow{staticWakeFlow{name: supervisorflows.DeployFlowName, wake: staleWake}},
+					Counters: &hubsupervisor.Counters{Store: st, Now: func() time.Time { return runNow }},
+					Sink:     sink,
+					Deploy: &hubsupervisor.DeployRunner{
+						Executor: &hubdeploy.Executor{
+							Adapters: map[string]hubdeploy.DeployAdapterConfig{
+								"tf": {Command: []string{"/usr/bin/terraform"}, RequireApproval: true},
+							},
+							Runner: execRunner,
+						},
+						Approvals:  approvals,
+						Trains:     st,
+						DeployAuth: st,
+						Audit:      st,
+						Adapter:    func(string, string) string { return "tf" },
+						Now:        func() time.Time { return runNow },
+					},
+					Now: func() time.Time { return runNow },
+				})
+
+				if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+					t.Fatal(err)
+				}
+				if execRunner.count() != 0 {
+					t.Fatalf("deploy executed %d time(s), want 0 (fail closed)", execRunner.count())
+				}
+				failedWakes := 0
+				for _, w := range sink.got() {
+					if w.GetKind() == hubsupervisor.WakeDeployFailed {
+						failedWakes++
+					}
+				}
+				if failedWakes != 1 {
+					t.Fatalf("wakes = %v, want 1 %s", sink.got(), hubsupervisor.WakeDeployFailed)
+				}
+				audits, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+				if err != nil || len(audits) != 1 {
+					t.Fatalf("audits = %+v, %v; want 1", audits, err)
+				}
+				if audits[0].Outcome != hubstore.AuditDenied || !strings.Contains(audits[0].Reason, tc.wantReason) {
+					t.Fatalf("audit = outcome=%q reason=%q, want denied containing %q", audits[0].Outcome, audits[0].Reason, tc.wantReason)
+				}
+			})
+		}
+	})
+}
