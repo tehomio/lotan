@@ -55,6 +55,7 @@ excludeTools = "edit, bg_run_pi_attested"
 
 [persona.pi.architecture-diagrammer]
 tools = "read, bash, grep, find, ls, mcp:miro/canvas_get_canvas_composer_skill, mcp:miro/canvas_search, mcp:miro/canvas_read_as_svg, mcp:miro/canvas_update_from_svg, mcp:miro/canvas_create_from_svg"
+excludeTools = "edit, write"
 
 [persona.pi.architecture-documenter]
 
