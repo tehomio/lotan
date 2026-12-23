@@ -2,19 +2,20 @@
 
 package itestlive_test
 
-// IT-LIVE-05: the published v0.19.0 binary upgrades to this one and back.
-// The real lotan-0.19.0-linux-amd64 ($LOTAN_ITEST_V0190_BIN, never built from
-// the tag) installs the user scope and self-updates, through a fake gh, to
-// this tree built as a release. It runs this binary's
-// `--repo R [--json] update --assets-only --user` and `verify --user` health
-// probe, outside and inside a repository. The swap must stand: no rollback,
-// no hold. This binary's `rollback apply --host` then restores 0.19.0, which
-// runs 0.19.0's own `update --assets-only --user` and `verify --user`. Last,
-// v0.19.0's supervisor self-release child calls (`init --user --yes`,
-// `verify --user`, no --json, inherited environment, cwd in the repository)
-// are replayed against this binary. Every world is private: its own HOME, XDG
-// state and config, Pi agent dir and TMPDIR. Neither the real gh nor GitHub
-// is contacted.
+// IT-LIVE-06: the published v0.19.0 and v0.20.1 binaries upgrade to this one
+// and back. The real lotan-<ver>-linux-amd64 ($LOTAN_ITEST_V0190_BIN and
+// $LOTAN_ITEST_V0201_BIN, never built from the tags) install the user scope
+// and self-update, through a fake gh, to this tree built as a release. Each
+// runs this binary's `--repo R [--json] update --assets-only --user` and
+// `verify --user` health probe, outside and inside a repository. The swap
+// must stand: no rollback, no hold, and no unedited legacy core file left
+// behind under ~/.lotan/. This binary's `rollback apply --host` then restores
+// the previous release, which runs its own `update --assets-only --user` and
+// `verify --user`. Last, the previous release's supervisor self-release child
+// calls (`init --user --yes`, `verify --user`, no --json, inherited
+// environment, cwd in the repository) are replayed against this binary. Every
+// world is private: its own HOME, XDG state and config, Pi agent dir and
+// TMPDIR. Neither the real gh nor GitHub is contacted.
 
 import (
 	"context"
@@ -29,17 +30,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/itest"
 )
 
-// oldVersion is the published release the journey upgrades from.
-const oldVersion = "0.19.0"
+// upgradeSource identifies one published release binary the journey upgrades from.
+type upgradeSource struct {
+	version string
+	envVar  string
+}
+
+var upgradeSources = []upgradeSource{
+	{version: "0.19.0", envVar: envV0190Bin},
+	{version: "0.20.1", envVar: envV0201Bin},
+}
 
 // deprecatedUser is the stderr line this binary prints for a deprecated --user.
 const deprecatedUser = "--user is deprecated and selects the user scope"
 
 // upgradeWorld is one private host: a HOME, XDG dirs, a bin dir holding the
-// installed lotan (a copy of v0.19.0), and a fake gh first on PATH.
+// installed lotan (a copy of the older release), and a fake gh first on PATH.
 type upgradeWorld struct {
 	*Env
 	ctx context.Context
@@ -49,10 +59,10 @@ type upgradeWorld struct {
 	GhLog string
 }
 
-func TestV0190UpgradeLive(t *testing.T) {
+func TestUpgradeLive(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-LIVE-05",
+		ID:       "IT-LIVE-06",
 		Boundary: "live",
 		SpecRefs: []string{
 			"openspec/specs/lotan/testing/spec.md#Tier-2 live integration tests exercise real external dependencies",
@@ -64,59 +74,63 @@ func TestV0190UpgradeLive(t *testing.T) {
 		MaxDuration: 5 * time.Minute,
 	})
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		notApplicable(t, "v0.19.0 self-update is linux/amd64 only")
+		notApplicable(t, "published release self-update is linux/amd64 only")
 	}
-	old := v0190Binary(ctx, t)
 	newBin, newSHA := releaseLotan(t)
 
-	t.Run("outside a repository", func(t *testing.T) {
-		w := newUpgradeWorld(ctx, t, old, newBin, newSHA)
-		cwd := filepath.Join(w.Root, "work")
-		mkdir(t, cwd)
-		upgradeFromV0190(t, w, cwd)
-		t.Run("rollback to 0.19.0", func(t *testing.T) { rollbackToV0190(t, w, cwd) })
-	})
-	t.Run("inside a repository", func(t *testing.T) {
-		w := newUpgradeWorld(ctx, t, old, newBin, newSHA)
-		w.InitRepo()
-		// An inherited repository selector, as in a scheduler pane.
-		w.Setenv("LOTAN_REPO", w.Repo)
-		before := checkoutState(w)
-		upgradeFromV0190(t, w, w.Repo)
-		if got := checkoutState(w); got != before {
-			t.Fatalf("the upgrade changed the checkout:\nbefore:\n%s\nafter:\n%s", before, got)
-		}
-		t.Run("self-release child calls", func(t *testing.T) { replaySelfRelease(t, w, before) })
-	})
+	for _, src := range upgradeSources {
+		t.Run("from v"+src.version, func(t *testing.T) {
+			old := releaseBinary(ctx, t, src)
+			t.Run("outside a repository", func(t *testing.T) {
+				w := newUpgradeWorld(ctx, t, old, src.version, newBin, newSHA)
+				cwd := filepath.Join(w.Root, "work")
+				mkdir(t, cwd)
+				upgradeFromRelease(t, w, src.version, cwd)
+				t.Run("rollback to "+src.version, func(t *testing.T) { rollbackToRelease(t, w, src.version, cwd) })
+			})
+			t.Run("inside a repository", func(t *testing.T) {
+				w := newUpgradeWorld(ctx, t, old, src.version, newBin, newSHA)
+				w.InitRepo()
+				// An inherited repository selector, as in a scheduler pane.
+				w.Setenv("LOTAN_REPO", w.Repo)
+				before := checkoutState(w)
+				upgradeFromRelease(t, w, src.version, w.Repo)
+				if got := checkoutState(w); got != before {
+					t.Fatalf("the upgrade changed the checkout:\nbefore:\n%s\nafter:\n%s", before, got)
+				}
+				t.Run("self-release child calls", func(t *testing.T) { replaySelfRelease(t, w, before) })
+			})
+		})
+	}
 }
 
-// v0190Binary is $LOTAN_ITEST_V0190_BIN, checked to be an executable that
-// reports exactly 0.19.0. Unset is a missing dependency; anything else wrong
-// fails, strict or not.
-func v0190Binary(ctx context.Context, t *testing.T) string {
+// releaseBinary is the published release executable named by src.envVar,
+// checked to report exactly src.version. Unset is a missing dependency;
+// anything else wrong fails, strict or not.
+func releaseBinary(ctx context.Context, t *testing.T, src upgradeSource) string {
 	t.Helper()
-	p := strings.TrimSpace(os.Getenv(envV0190Bin))
+	p := strings.TrimSpace(os.Getenv(src.envVar))
 	if p == "" {
-		missing(t, "%s (path to the published lotan-%s-linux-amd64, v%s)", envV0190Bin, oldVersion, oldVersion)
+		missing(t, "%s (path to the published lotan-%s-linux-amd64, v%s)", src.envVar, src.version, src.version)
 	}
 	st, err := os.Stat(p)
 	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("%s=%s: want the executable published lotan-%s-linux-amd64 (v%s): %v", envV0190Bin, p, oldVersion, oldVersion, err)
+		t.Fatalf("%s=%s: want the executable published lotan-%s-linux-amd64 (v%s): %v", src.envVar, p, src.version, src.version, err)
 	}
 	home := t.TempDir()
 	cmd := exec.CommandContext(ctx, p, "--version")
 	cmd.Dir = home
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
 	out, err := cmd.Output()
-	if got := strings.TrimSpace(string(out)); err != nil || got != oldVersion {
-		t.Fatalf("%s=%s: `--version` = %q (%v), want exactly %s: not the published v%s binary", envV0190Bin, p, got, err, oldVersion, oldVersion)
+	if got := strings.TrimSpace(string(out)); err != nil || got != src.version {
+		t.Fatalf("%s=%s: `--version` = %q (%v), want exactly %s: not the published v%s binary", src.envVar, p, got, err, src.version, src.version)
 	}
 	return p
 }
 
 // newUpgradeWorld builds a private host with a copy of old installed as
-// <root>/bin/lotan and a fake gh that publishes newBin as v0.20.0.
-func newUpgradeWorld(ctx context.Context, t *testing.T, old, newBin, newSHA string) *upgradeWorld {
+// <root>/bin/lotan and a fake gh that publishes newBin as releaseVersion.
+func newUpgradeWorld(ctx context.Context, t *testing.T, old, oldVersion, newBin, newSHA string) *upgradeWorld {
 	t.Helper()
 	e := NewEnv(t)
 	e.UseContext(ctx)
@@ -131,7 +145,7 @@ func newUpgradeWorld(ctx context.Context, t *testing.T, old, newBin, newSHA stri
 	if err := copyFileTo(old, w.Bin); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(e.Root, "fakebin", "gh"), fakeGh(w.GhLog, newBin, newSHA), 0o755)
+	writeFile(t, filepath.Join(e.Root, "fakebin", "gh"), fakeGh(w.GhLog, oldVersion, newBin, newSHA), 0o755)
 	e.Setenv("PATH", filepath.Join(e.Root, "bin")+string(os.PathListSeparator)+
 		filepath.Join(e.Root, "fakebin")+string(os.PathListSeparator)+e.Getenv("PATH"))
 	e.Setenv("XDG_STATE_HOME", w.State)
@@ -141,11 +155,11 @@ func newUpgradeWorld(ctx context.Context, t *testing.T, old, newBin, newSHA stri
 	return w
 }
 
-// fakeGh is a gh that lists v0.20.0 and v0.19.0 (both stable) and downloads
-// newBin as lotan-0.20.0-linux-amd64 with its sha256sum sidecar. It publishes
-// no lotan-server pair: v0.19.0 accepts a release without one. Any other call
-// fails.
-func fakeGh(log, newBin, newSHA string) string {
+// fakeGh is a gh that lists releaseVersion and oldVersion (both stable) and
+// downloads newBin as lotan-<releaseVersion>-linux-amd64 with its sha256sum
+// sidecar. It publishes no lotan-server pair: both releases accept one without
+// it. Any other call fails.
+func fakeGh(log, oldVersion, newBin, newSHA string) string {
 	asset := "lotan-" + releaseVersion + "-linux-amd64"
 	list := `[{"tagName":"v` + releaseVersion + `","isDraft":false,"isPrerelease":false},` +
 		`{"tagName":"v` + oldVersion + `","isDraft":false,"isPrerelease":false}]`
@@ -171,7 +185,7 @@ printf '%s  %s\n' ` + newSHA + ` ` + asset + ` > "$dir/` + asset + `.sha256"
 `
 }
 
-// updateDoc is the part of v0.19.0's `--json update` document the journey reads.
+// updateDoc is the part of the old binary's `--json update` document the journey reads.
 type updateDoc struct {
 	From          string            `json:"from"`
 	To            string            `json:"to"`
@@ -182,9 +196,10 @@ type updateDoc struct {
 	Assets        []json.RawMessage `json:"assets"`
 }
 
-// upgradeFromV0190 has the installed v0.19.0 install the user scope and
-// update itself from cwd, then checks the swap stood.
-func upgradeFromV0190(t *testing.T, w *upgradeWorld, cwd string) {
+// upgradeFromRelease has the installed oldVersion install the user scope and
+// update itself from cwd, then checks the swap stood and no unedited legacy
+// core file remains.
+func upgradeFromRelease(t *testing.T, w *upgradeWorld, oldVersion, cwd string) {
 	t.Helper()
 	if res := w.Run(w.ctx, cwd, w.Bin, "init", "--user", "--yes"); res.Code != 0 {
 		t.Fatalf("v%s init --user --yes: exit %d\n%s", oldVersion, res.Code, res.Stderr)
@@ -221,6 +236,14 @@ func upgradeFromV0190(t *testing.T, w *upgradeWorld, cwd string) {
 	if b, err := os.ReadFile(w.GhLog); err != nil || strings.Count(string(b), "\n") != 2 {
 		t.Errorf("fake gh calls (%v), want one list and one download:\n%s", err, b)
 	}
+	// Every unedited legacy core file written by oldVersion must be retired.
+	leftovers, err := install.LegacyUserCore(w.Home)
+	if err != nil {
+		t.Fatalf("LegacyUserCore(%s): %v", w.Home, err)
+	}
+	if len(leftovers) > 0 {
+		t.Fatalf("upgrade from v%s left %d unretired legacy core file(s):\n%s", oldVersion, len(leftovers), strings.Join(leftovers, "\n"))
+	}
 	// This binary's plain verify, in the user scope outside any repository.
 	selector := w.Getenv("LOTAN_REPO")
 	w.Unsetenv("LOTAN_REPO")
@@ -238,10 +261,10 @@ func upgradeFromV0190(t *testing.T, w *upgradeWorld, cwd string) {
 	}
 }
 
-// rollbackToV0190 restores the pre-upgrade snapshot with this binary's
-// `rollback apply --host`; the restored v0.19.0 resets its assets and passes
+// rollbackToRelease restores the pre-upgrade snapshot with this binary's
+// `rollback apply --host`; the restored oldVersion resets its assets and passes
 // its own verify --user.
-func rollbackToV0190(t *testing.T, w *upgradeWorld, cwd string) {
+func rollbackToRelease(t *testing.T, w *upgradeWorld, oldVersion, cwd string) {
 	res := w.Run(w.ctx, cwd, w.Bin, "--json", "rollback", "apply", "--host")
 	var doc struct {
 		RestoredVersion string `json:"restored_version"`
@@ -268,9 +291,9 @@ func rollbackToV0190(t *testing.T, w *upgradeWorld, cwd string) {
 	}
 }
 
-// replaySelfRelease runs v0.19.0's localReleaseHost child calls against this
-// binary exactly as it runs them: no --json, the inherited environment
-// (LOTAN_REPO included) and the cwd inside the repository.
+// replaySelfRelease runs the old release's localReleaseHost child calls
+// against this binary exactly as it runs them: no --json, the inherited
+// environment (LOTAN_REPO included) and the cwd inside the repository.
 func replaySelfRelease(t *testing.T, w *upgradeWorld, before string) {
 	for _, argv := range [][]string{{"init", "--user", "--yes"}, {"verify", "--user"}} {
 		res := w.Run(w.ctx, w.Repo, w.Bin, argv...)

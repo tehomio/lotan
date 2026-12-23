@@ -56,8 +56,11 @@ const (
 	// envPostgresDSN names the Postgres server the hub-store journey uses.
 	envPostgresDSN = "LOTAN_TEST_POSTGRES_DSN"
 	// envV0190Bin names the published, checksum-verified
-	// lotan-0.19.0-linux-amd64 the upgrade journey (IT-LIVE-05) drives.
+	// lotan-0.19.0-linux-amd64 the upgrade journey (IT-LIVE-06) drives.
 	envV0190Bin = "LOTAN_ITEST_V0190_BIN"
+	// envV0201Bin names the published, checksum-verified
+	// lotan-0.20.1-linux-amd64 the upgrade journey (IT-LIVE-06) drives.
+	envV0201Bin = "LOTAN_ITEST_V0201_BIN"
 )
 
 // agentArg as the first argument makes this test binary act as an in-pane
@@ -150,7 +153,7 @@ func buildBinaries() (func(), error) {
 
 // releaseVersion is the version releaseLotan stamps: newer than every
 // published release a journey upgrades from.
-const releaseVersion = "0.20.0"
+const releaseVersion = "0.21.0"
 
 // releaseBuild is cmd/lotan as a release build, made once by releaseLotan.
 var releaseBuild struct {
