@@ -38,7 +38,7 @@ plugin skills.
 
 On startup and each 10-minute cycle run `lotan supervisor plugins --json`. For
 every entry with `active: true`, read its `skill` file and follow it; skip and
-never load an entry with `active: false`. Built-in plugins (`alerts`, `closeout`, `deploy`, `unblock`,
+never load an entry with `active: false`. Built-in plugins (`alerts`, `closeout`, `deploy`, `devops`, `unblock`,
 `host_hygiene`, `renovate`, `self_release`, `vault`) and operator-defined
 `custom` plugins are gated the same way. A failing command means no plugin is
 active for that scope.
@@ -79,7 +79,7 @@ run, **do everything within your power immediately**, on its instance:
 ## Deterministic flows first; LLM handles exceptions
 
 The hub-hosted, server-side flows (`unblock`, `closeout`, `renovate`,
-`self_release`, `alerts`, `deploy`, as configured in the hub's
+`self_release`, `alerts`, `deploy`, `devops`, as configured in the hub's
 `--supervisor-config`) own the happy path. They make no LLM call when nothing
 needs judgment. You are woken only with a structured
 `lotan.supervisor.wake/v1` exception (`flow`, `kind`, `severity`, `target`,
@@ -97,6 +97,14 @@ needs judgment. You are woken only with a structured
   live evidence before any bead write, and record or update a durable escalation
   (`lotan supervisor escalation record|update`) for every `needs-human` alert
   bead, held-plan operator action, or `alert-recurring-noise` wake.
+- **DevOps velocity delegation (`flow: "devops"`):** on every confirmed
+  regression, SLO, flake, cache, or factory wake, follow
+  [`lotan-supervisor-devops`](./lotan-supervisor-devops.md) (when `devops` is
+  `active`) to spawn an isolated read-only diagnostic subagent (`capable` tier)
+  before any bead write, file/drain bounded `devops-velocity` beads within
+  `max_open_beads`, record durable escalations (`lotan supervisor escalation
+  record|update`) for `needs-human` or cap-suppressed wakes, and never
+  auto-revert or mutate infrastructure directly.
 - Act at most once per `dedup_key`; a repeat wake for an unchanged key means
   the earlier action failed, so escalate.
 - `severity: approval` always goes to the human; never act on it yourself.
@@ -210,7 +218,7 @@ active plugin subagent status, and anything waiting on the human.
   systemic friction; summarize it in **1 line** for the owner (via escalation
   record, not by blocking workers) and ask whether to **delete or relax the
   gate**. This does not restrict actions an active plugin skill authorizes
-  (alert triage beads, Renovate CI fix beads).
+  (alert triage beads, Renovate CI fix beads, DevOps velocity beads).
 - A clean branch reset is capped at 1; then escalate with the root cause.
   Escalate only true product/scope forks to the human.
 - Never deploy, close out an epic, release, renew Vault sessions or prune a
