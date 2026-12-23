@@ -580,6 +580,17 @@ unavailable instead of running the agent unsandboxed.
   direct promotion of a promote-approval plan at that head counts as the
   approval). A gate read error also holds the row. The same
   `ReleaseReadiness` gate rides the merge request into `hubcloseout.CheckMerge`.
+- **RC qualification workflow.** `.github/workflows/rc_qualify.yml` guards every
+  job to `refs/heads/main`, so `.github/workflows/release.yml` (`workflow_call`)
+  never widens its `lotan-release` Vault OIDC role to pull-request branches.
+  `rc_sandbox_layer1` runs the deterministic stack and Tier A Golden replay
+  (`internal/releasegolden`). `rc_agentic_layer2` fails closed when
+  `run_agentic_qa` or `run_tier_b` is true without `LOTAN_RC_LLM_API_KEY`, and
+  skips cleanly otherwise. `rc_attest` runs after Layer 1 completes and posts
+  `lotan.release.readiness/v1` to
+  `POST /api/v1/repos/{repoId}/release-qualifications` when hub credentials are
+  set. It exits non-zero if Layer 1 or Layer 2 failed. See
+  [the release pipeline reference](./docs/scheduler-release-pipeline.md).
 - **RC cycle cap.** `ReleasePipelineManager` follows a plan's most recently
   started qualification, so a fix commit's RC replaces an older head's at any
   cycle number. It counts each failed RC qualification once, files and drains
