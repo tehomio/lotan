@@ -202,6 +202,7 @@ type configRegistrationDocument struct {
 type configUpdateDocument struct {
 	Channel               string `json:"channel"`
 	AutoUpdate            bool   `json:"auto_update"`
+	Follow                string `json:"follow"`
 	SoakSeconds           int    `json:"soak_seconds"`
 	RollbackKeepSnapshots int    `json:"rollback_keep_snapshots"`
 }
@@ -881,7 +882,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 			APIBudget:           configAPIBudget(cfg.Usage.APIBudget),
 		},
 		Update: configUpdateDocument{
-			Channel: cfg.Update.Channel, AutoUpdate: cfg.Update.AutoUpdate,
+			Channel: cfg.Update.Channel, AutoUpdate: cfg.Update.AutoUpdate, Follow: cfg.Update.Follow,
 			SoakSeconds: cfg.Update.SoakSeconds, RollbackKeepSnapshots: cfg.Update.RollbackKeepSnapshots,
 		},
 		Telemetry: configTelemetryDocument{

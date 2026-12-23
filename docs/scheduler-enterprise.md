@@ -94,6 +94,7 @@ connection reads.
 | `[server] mode` / `worker_tags` / `lease_renew_interval` | `standalone` / none / hub-announced | `worker` only on a loop that executes hub-dispatched leases (local-only; refused in the committed `.agents/lotan.toml`) |
 | `lotan-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
 | `[update] auto_update` | `false`: no hourly GitHub swap | `true` |
+| `[update] follow` | unset (empty): the host follows no hub target | `"hub"`, to run the version the hub approves for the host's group (local-only; refused with `auto_update = true`) |
 | `[worker.env_policy] mode` | `scrub` | `inherit` (or name the variables in `allow`) |
 | `[worker.sandbox] backend` | `none` | left at `none` unless you opt in |
 | `[usage.api_budget]` caps | `0` (off) | the caps you want |
@@ -112,6 +113,15 @@ override a user-global `false`.
   watch also needs the reload watch (`[reload] enabled` and no `--no-reload`) to
   restart the loop onto the swapped binary. See
   [the release watch](./scheduler.md#installing-and-checking-the-asset-suite).
+  `[update] follow = "hub"` makes the host follow the version number its hub
+  sends in the fleet target (`RegisterResponse`, `ConnectResponse` and
+  `SupervisorConnectResponse`); the host downloads and verifies that release
+  itself. It is local-only like every other `[update]` key (a committed
+  `.agents/lotan.toml` setting it exits `2`; a legacy `.agents/scheduler.toml`
+  is not read, so its `[update]` is ignored and the value is not applied),
+  accepts only `"hub"` (empty is off), and cannot be combined with
+  `auto_update = true`: loading fails naming both keys, because a host has one
+  update source.
 - Legacy per-checkout state (`.scheduler/`) makes the scheduler refuse to start
   until `lotan init --migrate-state` moves it. It previews the paths and
   counts, and acts only after a typed confirmation on a terminal, with every loop
