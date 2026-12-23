@@ -6,9 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/tehomio/lotan/internal/config"
 )
@@ -24,6 +27,7 @@ type fakeCmdRunner struct {
 	available map[string]bool
 	failOn    map[string]error
 	onRun     func(name string, args []string)
+	runFn     func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
 	calls     []recordedCmd
 }
 
@@ -34,10 +38,13 @@ func (f *fakeCmdRunner) LookPath(file string) (string, error) {
 	return "", errors.New("not found")
 }
 
-func (f *fakeCmdRunner) Run(_ context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+func (f *fakeCmdRunner) Run(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
 	f.calls = append(f.calls, recordedCmd{dir: dir, env: env, name: name, args: slices.Clone(args)})
 	if f.onRun != nil {
 		f.onRun(name, args)
+	}
+	if f.runFn != nil {
+		return f.runFn(ctx, dir, env, name, args...)
 	}
 	key := name + " " + strings.Join(args, " ")
 	if err, ok := f.failOn[key]; ok {
@@ -283,4 +290,188 @@ func TestTrimCachesEmergencyEscalationProtectsCargoCredentials(t *testing.T) {
 			t.Errorf("expected aged cargo cache %s to be evicted, err=%v", gone, err)
 		}
 	}
+}
+
+func envLookup(env []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, prefix); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func holdSharedLock(t *testing.T, lockPath string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		_ = f.Close()
+		t.Fatalf("acquire shared lock on %s: %v", lockPath, err)
+	}
+	t.Cleanup(func() {
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+	})
+}
+
+func TestTrimUVCacheSkipsHeldLockAndStillTrimsByAgeAndSize(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	uvDir := filepath.Join(t.TempDir(), ".cache", "uv")
+
+	// Hold a real shared flock on .lock, as a live uvx process does.
+	lockPath := filepath.Join(uvDir, ".lock")
+	holdSharedLock(t, lockPath)
+
+	writeSizedFile(t, filepath.Join(uvDir, "archive-v0", "old-pkg", "a.whl"), 4000, now.Add(-3*time.Hour))
+	writeSizedFile(t, filepath.Join(uvDir, "archive-v0", "fresh-pkg", "b.whl"), 4000, now.Add(-15*time.Minute))
+	_ = os.Chtimes(filepath.Join(uvDir, "archive-v0", "old-pkg"), now.Add(-3*time.Hour), now.Add(-3*time.Hour))
+	_ = os.Chtimes(filepath.Join(uvDir, "archive-v0", "fresh-pkg"), now.Add(-15*time.Minute), now.Add(-15*time.Minute))
+
+	var sawLockBusy bool
+	runner := &fakeCmdRunner{
+		available: map[string]bool{"uv": true},
+		runFn: func(ctx context.Context, _ string, env []string, name string, args ...string) ([]byte, []byte, error) {
+			if name != "uv" || !slices.Equal(args, []string{"cache", "prune"}) {
+				t.Fatalf("unexpected command: %s %v", name, args)
+			}
+			if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+				t.Error("uv cache prune context has no deadline")
+			}
+			rawTimeout, ok := envLookup(env, "UV_LOCK_TIMEOUT")
+			if !ok {
+				t.Error("uv cache prune missing UV_LOCK_TIMEOUT env")
+			} else if secs, err := strconv.Atoi(rawTimeout); err != nil || secs <= 0 || secs > 5 {
+				t.Errorf("UV_LOCK_TIMEOUT = %q, want small positive integer seconds (1..5)", rawTimeout)
+			}
+			// Simulate uv trying to acquire an exclusive lock on $UV_CACHE_DIR/.lock.
+			cacheDir, _ := envLookup(env, "UV_CACHE_DIR")
+			f, err := os.OpenFile(filepath.Join(cacheDir, ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+			if err != nil {
+				return nil, nil, err
+			}
+			defer func() { _ = f.Close() }()
+			if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+				sawLockBusy = true
+				return nil, []byte("error: Timeout when waiting for lock"), errors.New("exit status 2")
+			}
+			return nil, nil, nil
+		},
+	}
+
+	cfg := config.DefaultDisk()
+	cfg.CacheMaxAgeDays = 0
+	cfg.UVCacheMaxGiB = 5000.0 / float64(GiB)
+
+	_, err := TrimCaches(context.Background(), CacheOptions{
+		Paths:  CachePaths{UV: uvDir},
+		Disk:   cfg,
+		Now:    now,
+		Runner: runner,
+	})
+	if err != nil {
+		t.Fatalf("TrimCaches failed when uv lock was held: %v", err)
+	}
+	if !sawLockBusy {
+		t.Fatal("fake uv did not observe held shared lock on .lock")
+	}
+	if _, err := os.Stat(filepath.Join(uvDir, "archive-v0", "old-pkg")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("aged uv entry should still be evicted when uv cache prune skips on held lock")
+	}
+	if _, err := os.Stat(filepath.Join(uvDir, "archive-v0", "fresh-pkg")); err != nil {
+		t.Errorf("fresh uv entry should be preserved: %v", err)
+	}
+}
+
+func TestTrimCachesBoundsStalledUVAndEmergencyCommands(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("stalled uv cache prune hits hard timeout and still trims", func(t *testing.T) {
+		uvDir := filepath.Join(t.TempDir(), ".cache", "uv")
+		writeSizedFile(t, filepath.Join(uvDir, "archive-v0", "old-pkg", "a.whl"), 4000, now.Add(-3*time.Hour))
+		_ = os.Chtimes(filepath.Join(uvDir, "archive-v0", "old-pkg"), now.Add(-3*time.Hour), now.Add(-3*time.Hour))
+
+		runner := &fakeCmdRunner{
+			available: map[string]bool{"uv": true},
+			runFn: func(ctx context.Context, _ string, _ []string, _ string, _ ...string) ([]byte, []byte, error) {
+				<-ctx.Done()
+				return nil, nil, ctx.Err()
+			},
+		}
+		cfg := config.DefaultDisk()
+		cfg.CacheMaxAgeDays = 0
+		cfg.UVCacheMaxGiB = 1000.0 / float64(GiB)
+
+		_, err := TrimCaches(context.Background(), CacheOptions{
+			Paths:        CachePaths{UV: uvDir},
+			Disk:         cfg,
+			Now:          now,
+			Runner:       runner,
+			UVCmdTimeout: 20 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("TrimCaches returned error after uv prune timeout: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(uvDir, "archive-v0", "old-pkg")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("aged uv entry should still be evicted after uv prune hard timeout")
+		}
+	})
+
+	t.Run("emergency toolchain commands carry deadlines and UV_LOCK_TIMEOUT", func(t *testing.T) {
+		home := t.TempDir()
+		goDir := filepath.Join(home, ".cache", "go-build")
+		uvDir := filepath.Join(home, ".cache", "uv")
+		npmDir := filepath.Join(home, ".npm")
+		writeSizedFile(t, filepath.Join(goDir, "00", "a"), 1000, now.Add(-2*time.Hour))
+		writeSizedFile(t, filepath.Join(uvDir, "a"), 1000, now.Add(-2*time.Hour))
+		writeSizedFile(t, filepath.Join(npmDir, "_cacache", "a"), 1000, now.Add(-2*time.Hour))
+
+		var sawUVLockTimeout bool
+		deadlines := map[string]bool{}
+		runner := &fakeCmdRunner{
+			available: map[string]bool{"go": true, "uv": true, "npm": true},
+			runFn: func(ctx context.Context, _ string, env []string, name string, _ ...string) ([]byte, []byte, error) {
+				_, ok := ctx.Deadline()
+				deadlines[name] = ok
+				if name == "go" {
+					// Simulate a stalled go clean -cache; later commands must still run.
+					<-ctx.Done()
+					return nil, nil, ctx.Err()
+				}
+				if name == "uv" {
+					if v, ok := envLookup(env, "UV_LOCK_TIMEOUT"); ok && v != "" {
+						sawUVLockTimeout = true
+					}
+				}
+				return nil, nil, nil
+			},
+		}
+
+		_, err := TrimCaches(context.Background(), CacheOptions{
+			Paths:               CachePaths{GoCache: goDir, UV: uvDir, NPM: npmDir},
+			Disk:                config.DefaultDisk(),
+			Emergency:           true,
+			Now:                 now,
+			Runner:              runner,
+			UVCmdTimeout:        20 * time.Millisecond,
+			ToolchainCmdTimeout: 20 * time.Millisecond,
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("emergency TrimCaches err = %v, want DeadlineExceeded from stalled go clean", err)
+		}
+		for _, tool := range []string{"go", "uv", "npm"} {
+			if !deadlines[tool] {
+				t.Errorf("emergency %s command ran without a deadline (deadlines=%v)", tool, deadlines)
+			}
+		}
+		if !sawUVLockTimeout {
+			t.Error("emergency uv cache clean missing UV_LOCK_TIMEOUT")
+		}
+	})
 }

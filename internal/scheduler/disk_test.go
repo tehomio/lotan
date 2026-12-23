@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/disk"
 	"github.com/tehomio/lotan/internal/events"
@@ -252,5 +254,144 @@ func TestDiskReclaimRunsBeforeTheHoldIsDecided(t *testing.T) {
 	st, err := disk.LoadState(w.S.Config.StateDir)
 	if err != nil || st.HoldActive {
 		t.Errorf("disk-state.json = %+v, %v; want no hold persisted", st, err)
+	}
+}
+
+type fakeUVLockRunner struct {
+	sawLockBusy    bool
+	sawLockTimeout bool
+}
+
+func (f *fakeUVLockRunner) LookPath(file string) (string, error) {
+	if file == "uv" {
+		return "/usr/bin/uv", nil
+	}
+	return "", errors.New("not found")
+}
+
+func (f *fakeUVLockRunner) Run(_ context.Context, _ string, env []string, name string, args ...string) ([]byte, []byte, error) {
+	if name != "uv" || len(args) != 2 || args[0] != "cache" || args[1] != "prune" {
+		return nil, nil, errors.New("unexpected command")
+	}
+	var cacheDir string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "UV_CACHE_DIR="); ok {
+			cacheDir = v
+		}
+		if v, ok := strings.CutPrefix(kv, "UV_LOCK_TIMEOUT="); ok && v != "" {
+			f.sawLockTimeout = true
+		}
+	}
+	lf, err := os.OpenFile(filepath.Join(cacheDir, ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = lf.Close() }()
+	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+		f.sawLockBusy = true
+		return nil, []byte("error: Timeout when waiting for lock"), errors.New("exit status 2")
+	}
+	return nil, nil, nil
+}
+
+func TestTickWithHeldUVLockReclaimsAndAcknowledgesHubLease(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t)
+	home, tmp := t.TempDir(), t.TempDir()
+	uvDir := filepath.Join(home, ".cache", "uv")
+	oldPkg := filepath.Join(uvDir, "archive-v0", "old-pkg")
+	if err := os.MkdirAll(oldPkg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldPkg, "a.whl"), make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := w.clock.now.Add(-3 * time.Hour)
+	_ = os.Chtimes(filepath.Join(oldPkg, "a.whl"), oldTime, oldTime)
+	_ = os.Chtimes(oldPkg, oldTime, oldTime)
+
+	// Hold a real shared flock on ~/.cache/uv/.lock, simulating a live uvx session.
+	lockFile, err := os.OpenFile(filepath.Join(uvDir, ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(int(lockFile.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		_ = lockFile.Close()
+		t.Fatalf("acquire shared uv lock: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = unix.Flock(int(lockFile.Fd()), unix.LOCK_UN)
+		_ = lockFile.Close()
+	})
+
+	cfg := w.S.Config.Disk
+	cfg.Enabled = true
+	cfg.GitMaintenanceEnabled = false
+	cfg.TmpDir = tmp
+	cfg.CacheMaxAgeDays = 0
+	cfg.UVCacheMaxGiB = 1000.0 / float64(gib)
+	w.S.Config.Disk = cfg
+
+	runner := &fakeUVLockRunner{}
+	w.S.Disk = disk.NewManager(disk.ManagerConfig{
+		Disk:           cfg,
+		RepoRoot:       w.S.Config.RepoRoot,
+		WorktreeParent: filepath.Dir(w.S.Config.RepoRoot),
+		StateDir:       w.S.Config.StateDir,
+		HomeDir:        home,
+		Env:            func(string) string { return "" },
+		StatFS: func(string) (disk.MountInfo, error) {
+			return disk.MountInfo{Device: 1, TotalBytes: 1000 * gib, AvailBytes: 500 * gib, FreeBytes: 500 * gib}, nil
+		},
+		Clock:  func() time.Time { return w.clock.now },
+		Runner: runner,
+	})
+
+	hw.Lease(lease("lease-1", "tevel-h1"))
+	w.tick()
+
+	if !runner.sawLockBusy || !runner.sawLockTimeout {
+		t.Fatalf("fake uv state: sawLockBusy=%v sawLockTimeout=%v, want both true", runner.sawLockBusy, runner.sawLockTimeout)
+	}
+	if _, err := os.Stat(oldPkg); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("aged uv cache entry %s should be evicted even when uv lock is held", oldPkg)
+	}
+	got := acks(hw.TakeOutbox())
+	if len(got) != 1 || !got[0].GetAccepted() || got[0].GetLeaseId() != "lease-1" {
+		t.Fatalf("acks = %v, want lease-1 accepted", got)
+	}
+}
+
+type blockingDiskHygiene struct {
+	sawDeadline bool
+}
+
+func (b *blockingDiskHygiene) CheckAndReclaim(ctx context.Context) (disk.ReclaimResult, error) {
+	_, b.sawDeadline = ctx.Deadline()
+	<-ctx.Done()
+	return disk.ReclaimResult{}, ctx.Err()
+}
+
+func TestDiskReclaimTimeoutCannotBlockHubLeaseAcknowledgement(t *testing.T) {
+	w, hw, _ := newWorkerWorld(t)
+	blocker := &blockingDiskHygiene{}
+	w.S.Disk = blocker
+	w.S.diskReclaimTimeout = 30 * time.Millisecond
+	hw.Lease(lease("lease-1", "tevel-h1"))
+
+	report := w.tick()
+
+	if !blocker.sawDeadline {
+		t.Fatal("CheckAndReclaim received a context without a deadline")
+	}
+	got := acks(hw.TakeOutbox())
+	if len(got) != 1 || !got[0].GetAccepted() || got[0].GetLeaseId() != "lease-1" {
+		t.Fatalf("acks = %v, want lease-1 accepted after disk reclaim deadline", got)
+	}
+	found := false
+	for _, e := range report.Errors {
+		found = found || strings.Contains(e, context.DeadlineExceeded.Error())
+	}
+	if !found {
+		t.Errorf("report.Errors = %v, want deadline error recorded", report.Errors)
 	}
 }
