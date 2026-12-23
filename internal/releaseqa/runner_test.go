@@ -216,7 +216,7 @@ func TestRunMasksProbeTokenInFindingsAndErrors(t *testing.T) {
 		ApproveModelRun: true,
 		Runner:          rFinding,
 		RepoRoot:        repo,
-		RCEndpointURL:   "http://127.0.0.1:18080",
+		RCEndpointURL:   "http://127.0.0.1:18080?token=" + secret,
 		RCProbeToken:    secret,
 	})
 	if err != nil {
@@ -291,36 +291,48 @@ func TestParseVerdictFailsClosedOnAmbiguousOutput(t *testing.T) {
 			text: "Probe 3 crashed the RC server (500, panic) - this is a must-fix regression.\nNo findings.",
 		},
 		{
-			name: "unfenced JSON must-fix item after yaml block",
-			text: "```yaml\nfindings: []\n```\n{\"id\":\"qa-x\",\"severity\":\"must-fix\"}\n",
+			name: "plain prose outside single yaml block",
+			text: "All probes completed cleanly; one minor note below.\n\n```yaml\nfindings:\n  - {id: qa-note, severity: advisory, location: /healthz}\n```\n",
 		},
 		{
-			name: "unfenced flow item after yaml block",
-			text: "```yaml\nfindings: []\n```\n- {id: qa-x, severity: must-fix}\n",
+			name: "fullwidth prose outside yaml block",
+			text: "\uff2d\uff35\uff33\uff34\uff0d\uff26\uff29\uff38: auth bypass on /api\n\n```yaml\nfindings: []\n```\n",
 		},
 		{
-			name: "prose severity must-fix outside yaml block",
-			text: "```yaml\nfindings: []\n```\nseverity: must-fix on /api/v1/healthz\n",
+			name: "opening fence info string with extra tokens",
+			text: "```yaml severity=must-fix blocker\nfindings: []\n```\n",
 		},
 		{
-			name: "prose bold MUST-FIX outside yaml block",
-			text: "```yaml\nfindings: []\n```\n**MUST-FIX**: endpoint returned 500\n",
+			name: "tilde opening fence info string with extra tokens",
+			text: "~~~yml must-fix: /api/auth\nfindings: []\n~~~\n",
 		},
 		{
-			name: "prose unicode hyphen must-fix and blocker outside yaml block",
-			text: "```yaml\nfindings: []\n```\nFound a must\u2010fix blocker in auth\n",
+			name: "yaml comment inside verdict block",
+			text: "```yaml\nfindings: []\n# - {id: qa-x, severity: must-fix, location: /api/auth}\n```\n",
 		},
 		{
-			name: "second text fence with MUST-FIX",
-			text: "```yaml\nfindings: []\n```\n```text\nMUST-FIX: crash on /healthz\n```\n",
+			name: "inline yaml comment on finding entry",
+			text: "```yaml\nfindings:\n  - {id: qa-note, severity: advisory} # severity: must-fix really\n```\n",
 		},
 		{
-			name: "second fence with escape-obfuscated severity key",
-			text: "```yaml\nfindings: []\n```\n```json\n{\"sev\\x65rity\":\"must-fix\"}\n```\n",
+			name: "yaml merge key overriding severity",
+			text: "```yaml\nfindings:\n  - {<<: {severity: must-fix}, id: qa-m, severity: advisory}\n```\n",
 		},
 		{
-			name: "HTML comment outside yaml block",
-			text: "```yaml\nfindings: []\n```\n<!-- must-fix: hidden crash -->\n",
+			name: "yaml anchor and alias",
+			text: "```yaml\nfindings:\n  - &f {id: qa-note, severity: advisory}\n  - *f\n```\n",
+		},
+		{
+			name: "explicit yaml tag on findings",
+			text: "```yaml\nfindings: !!null []\n```\n",
+		},
+		{
+			name: "duplicate key in finding mapping",
+			text: "```yaml\nfindings:\n  - {id: qa-m, severity: must-fix, severity: advisory}\n```\n",
+		},
+		{
+			name: "unknown severity value",
+			text: "```yaml\nfindings:\n  - {id: qa-m, severity: critical}\n```\n",
 		},
 		{
 			name: "null finding list item",
@@ -343,16 +355,16 @@ func TestParseVerdictFailsClosedOnAmbiguousOutput(t *testing.T) {
 		})
 	}
 
-	// Bare "No findings." and valid single fenced YAML blocks (including advisory-only with plain prose) still pass cleanly.
+	// Bare "No findings." and valid single fenced YAML blocks (whitespace-only outside) still pass cleanly.
 	if verdict, findings, err := releaseqa.ParseVerdict("  No findings.\n"); verdict != releaseqa.StatusPassed || len(findings) != 0 || err != nil {
 		t.Fatalf("bare No findings. = (%q, %v, %v), want passed", verdict, findings, err)
 	}
 	if verdict, findings, err := releaseqa.ParseVerdict("```yaml\nfindings:\n```\n"); verdict != releaseqa.StatusPassed || len(findings) != 0 || err != nil {
 		t.Fatalf("null findings YAML = (%q, %v, %v), want passed", verdict, findings, err)
 	}
-	advisoryWithProse := "All probes completed cleanly; one minor note below.\n\n```yaml\nfindings:\n  - {id: qa-note, severity: advisory, location: /healthz, observed: slow, expected: fast}\n```\n"
-	if verdict, findings, err := releaseqa.ParseVerdict(advisoryWithProse); verdict != releaseqa.StatusPassed || len(findings) != 1 || err != nil {
-		t.Fatalf("advisory-only with plain prose = (%q, %v, %v), want passed with 1 advisory", verdict, findings, err)
+	advisoryOnly := "\n```yaml\nfindings:\n  - {id: qa-note, severity: advisory, location: /healthz, observed: slow, expected: fast}\n```\n"
+	if verdict, findings, err := releaseqa.ParseVerdict(advisoryOnly); verdict != releaseqa.StatusPassed || len(findings) != 1 || err != nil {
+		t.Fatalf("single advisory-only block = (%q, %v, %v), want passed with 1 advisory", verdict, findings, err)
 	}
 }
 

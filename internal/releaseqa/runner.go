@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
@@ -53,8 +52,7 @@ const (
 )
 
 var (
-	stableSemverTagRe  = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
-	outsideForbiddenRe = regexp.MustCompile(`must-*fix|blocker|severity|findings`)
+	stableSemverTagRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 )
 
 // Finding is one structured finding emitted by qa-breaker.
@@ -355,12 +353,17 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	return finalize(rep)
 }
 
-// ParseVerdict parses qa-breaker's output contract fail-closed.
-//   - Bare "No findings." -> StatusPassed, empty findings.
-//   - Exactly one fenced YAML verdict block decoding strictly as a single YAML
-//     document with "findings" as its only top-level key -> StatusFailed if any
-//     finding has severity "must-fix" (or an unknown/empty severity),
-//     StatusPassed if empty/null or all findings are "advisory".
+// ParseVerdict parses qa-breaker's output contract fail-closed using a strict
+// allowlist:
+//   - Bare "No findings." (case-insensitive, optional trailing period) ->
+//     StatusPassed, empty findings.
+//   - Exactly one fenced YAML verdict block (empty, "yaml", or "yml" info
+//     string with no extra tokens, and only whitespace outside the fence)
+//     decoding strictly as a single YAML document with "findings" as its only
+//     top-level key and no comments, anchors, aliases, merge keys, or explicit
+//     tags -> StatusFailed if any finding has severity "must-fix" (or an
+//     unknown/empty severity), StatusPassed if empty/null or all findings are
+//     "advisory".
 //   - Any other, ambiguous, multi-document, or unparseable output fails closed.
 func ParseVerdict(text string) (string, []Finding, error) {
 	trimmed := strings.TrimSpace(text)
@@ -457,29 +460,13 @@ func extractFindingsYAML(text string) (string, error) {
 
 	vb := blocks[0]
 	if vb.lang != "" && vb.lang != "yaml" && vb.lang != "yml" {
-		return "", fmt.Errorf("qa-breaker verdict block must use a yaml fence, got %q", vb.lang)
+		return "", fmt.Errorf("qa-breaker verdict block must use a plain yaml fence, got %q", vb.lang)
 	}
 
-	outsideText := strings.Join(outside, "\n")
-	if strings.Contains(outsideText, "<!--") || outsideForbiddenRe.MatchString(normalizeOutsideText(outsideText)) {
-		return "", errors.New("qa-breaker emitted verdict or finding markers outside the single YAML block")
+	if strings.TrimSpace(strings.Join(outside, "\n")) != "" {
+		return "", errors.New("qa-breaker emitted non-whitespace content outside the single YAML block")
 	}
 	return vb.body, nil
-}
-
-func normalizeOutsideText(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range strings.ToLower(s) {
-		switch {
-		case unicode.Is(unicode.Cf, r):
-		case unicode.IsSpace(r), unicode.Is(unicode.Dash, r), r == '_':
-			b.WriteByte('-')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 func parseOpeningFence(trimmed string) (byte, int, string, bool) {
@@ -501,11 +488,7 @@ func parseOpeningFence(trimmed string) (byte, int, string, bool) {
 	if ch == '`' && strings.ContainsRune(info, '`') {
 		return 0, 0, "", false
 	}
-	lang := ""
-	if fields := strings.Fields(info); len(fields) > 0 {
-		lang = strings.ToLower(fields[0])
-	}
-	return ch, n, lang, true
+	return ch, n, strings.ToLower(info), true
 }
 
 func isClosingFence(trimmed string, ch byte, minLen int) bool {
@@ -530,8 +513,14 @@ func decodeStrictFindingsYAML(yamlDoc string) ([]Finding, error) {
 	if err := nodeDec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, errors.New("qa-breaker findings YAML contains multiple documents")
 	}
+	if extra.HeadComment != "" || extra.LineComment != "" || extra.FootComment != "" {
+		return nil, errors.New("qa-breaker findings YAML must not contain comments")
+	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
 		return nil, errors.New("qa-breaker findings YAML must be a single mapping document")
+	}
+	if err := validateFindingsAST(&doc); err != nil {
+		return nil, err
 	}
 	root := doc.Content[0]
 	if root.Kind != yaml.MappingNode {
@@ -541,9 +530,6 @@ func decodeStrictFindingsYAML(yamlDoc string) ([]Finding, error) {
 		return nil, errors.New("qa-breaker findings YAML must contain 'findings' as its only top-level key")
 	}
 	val := root.Content[1]
-	if val.Kind == yaml.AliasNode {
-		val = val.Alias
-	}
 	if val == nil {
 		return nil, errors.New("qa-breaker findings value is invalid")
 	}
@@ -553,14 +539,8 @@ func decodeStrictFindingsYAML(yamlDoc string) ([]Finding, error) {
 			return nil, errors.New("qa-breaker findings must be a list or null")
 		}
 	case yaml.SequenceNode:
-		if val.Tag == "!!null" {
-			return nil, errors.New("qa-breaker findings must not tag a sequence as null")
-		}
 		for _, item := range val.Content {
-			if item.Kind == yaml.AliasNode {
-				item = item.Alias
-			}
-			if item == nil || item.Kind != yaml.MappingNode || len(item.Content) == 0 || item.Tag == "!!null" {
+			if item == nil || item.Kind != yaml.MappingNode || len(item.Content) == 0 {
 				return nil, errors.New("qa-breaker findings entries must be non-empty mappings")
 			}
 		}
@@ -582,13 +562,59 @@ func decodeStrictFindingsYAML(yamlDoc string) ([]Finding, error) {
 	return parsed.Findings, nil
 }
 
+func validateFindingsAST(n *yaml.Node) error {
+	if n == nil {
+		return nil
+	}
+	if n.HeadComment != "" || n.LineComment != "" || n.FootComment != "" {
+		return errors.New("qa-breaker findings YAML must not contain comments")
+	}
+	if n.Anchor != "" {
+		return errors.New("qa-breaker findings YAML must not use anchors")
+	}
+	if n.Kind == yaml.AliasNode || n.Alias != nil {
+		return errors.New("qa-breaker findings YAML must not use aliases")
+	}
+	if n.Style&yaml.TaggedStyle != 0 {
+		return fmt.Errorf("qa-breaker findings YAML must not use explicit tags (%s)", n.Tag)
+	}
+	if n.Kind == yaml.MappingNode {
+		seen := make(map[string]bool, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i]
+			if k.Kind != yaml.ScalarNode {
+				return errors.New("qa-breaker findings YAML mapping keys must be scalars")
+			}
+			if k.Tag == "!!merge" || k.Value == "<<" {
+				return errors.New("qa-breaker findings YAML must not use merge keys")
+			}
+			if seen[k.Value] {
+				return fmt.Errorf("qa-breaker findings YAML contains duplicate key %q", k.Value)
+			}
+			seen[k.Value] = true
+		}
+	}
+	for _, child := range n.Content {
+		if err := validateFindingsAST(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func maskReport(rep *Report, secret string) {
 	if secret == "" {
 		return
 	}
+	escaped := url.QueryEscape(secret)
 	redact := func(s string) string {
-		return strings.ReplaceAll(s, secret, "***")
+		s = strings.ReplaceAll(s, secret, "***")
+		if escaped != "" && escaped != secret {
+			s = strings.ReplaceAll(s, escaped, "***")
+		}
+		return s
 	}
+	rep.RCEndpointURL = redact(rep.RCEndpointURL)
 	rep.Error = redact(rep.Error)
 	for i := range rep.Findings {
 		f := &rep.Findings[i]
@@ -612,7 +638,8 @@ func countMustFix(findings []Finding) int {
 	return n
 }
 
-// ValidateEndpointURL checks that raw is a non-empty http:// or https:// URL.
+// ValidateEndpointURL checks that raw is a non-empty http:// or https:// URL
+// without embedded userinfo credentials.
 func ValidateEndpointURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -621,6 +648,9 @@ func ValidateEndpointURL(raw string) (string, error) {
 	u, err := url.Parse(trimmed)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", evalcore.Refusef("invalid --rc-endpoint-url %q: must be an http:// or https:// URL", raw)
+	}
+	if u.User != nil {
+		return "", evalcore.Refusef("invalid --rc-endpoint-url: must not contain embedded userinfo credentials")
 	}
 	return trimmed, nil
 }
@@ -867,7 +897,10 @@ func buildIsolatedPrompt(
 	b.WriteString("\nConstraints:\n")
 	b.WriteString("- Probe the live booted RC endpoint strictly for regressions and contract violations introduced by the diff in `rc.diff`.\n")
 	b.WriteString("- Keep all ephemeral probe files strictly under the ephemeral probe scratch directory; never modify the repository.\n")
-	b.WriteString("- Follow the qa-breaker <output-contract> exactly: reply `No findings.` when all probes pass, or emit the YAML `findings:` block.\n")
+	b.WriteString("- Strict final-message output contract (machine-parsed fail-closed): your final message MUST be ONLY either:\n")
+	b.WriteString("  1. Literally `No findings.` with no surrounding prose or other text when all probes pass with no findings; OR\n")
+	b.WriteString("  2. Exactly one ```yaml fenced block (plain `yaml` info string, no extra tokens) and NOTHING else outside the fence (whitespace only).\n")
+	b.WriteString("     The block must be a single YAML document with `findings` as its only top-level key, mapping to a list of non-null objects with known fields (`id`, `severity` of `must-fix` or `advisory`, `location`, `invariant`, `repro`, `observed`, `expected`), with no YAML comments, anchors, aliases, merge keys (`<<`), or explicit tags. Put all explanatory detail inside the finding fields, never outside the fence.\n")
 	return b.String()
 }
 
