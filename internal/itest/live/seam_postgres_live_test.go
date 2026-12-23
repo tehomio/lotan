@@ -91,6 +91,7 @@ func scratchSchema(t *testing.T, dsn string) string {
 // of the repository and no other repository's.
 func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-697
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-04",
 		Boundary: "live",
