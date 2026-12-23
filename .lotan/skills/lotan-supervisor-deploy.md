@@ -14,8 +14,11 @@ chooses what runs. You only request it.*
 
 [`lotan-supervisor`](./lotan-supervisor.md) ran `lotan supervisor plugins
 --json` and the `deploy` entry reported `enabled: true` and `active: true`, and
-a merged change needs rollout or a `deploy-exec` wake arrived. Never request a
-deploy when `active` is false or the command fails.
+a change already merged to `origin/<default branch>` needs rollout or a
+`deploy-exec` wake arrived. Deploys run **only for commits already on
+`origin/<default branch>`** — never an unmerged `epic/<id>` or feature branch
+(approval never overrides this). Read-only diagnostic probes remain allowed.
+Never request a deploy when `active` is false or the command fails.
 
 </when-to-use>
 
@@ -32,12 +35,20 @@ deploy when `active` is false or the command fails.
 
 <workflow>
 
-**Never request a deploy from a wake that lacks an approved card when approval
-is required.**
+**Never request a deploy for a commit not already on `origin/<default branch>`
+(approval never overrides), and never request a deploy from a wake that lacks an
+approved card when approval is required.**
 
 1. **Check the plan.** Confirm the wake's `facts` name the adapter, bead,
    changed files and approval card, and read the deploy bead's labels with
-   `lotan supervisor bead show --hub-repo R BEAD --json`. A bead labelled
+   `lotan supervisor bead show --hub-repo R BEAD --json`. Check the PR base and
+   epic integration before requesting (`gh pr view N --json
+   mergeCommit,baseRefName` and `git merge-base --is-ancestor <sha>
+   origin/<default branch>` when inspecting a PR/commit): if `baseRefName` is an
+   `epic/<id>` or feature branch, or the commit is not an ancestor of
+   `origin/<default branch>`, refuse to request the deploy, explain that it must
+   wait until merged to the default branch, and stop (approval never overrides;
+   read-only diagnostic probes remain allowed). A bead labelled
    `secrets`, `security-policy`, `destructive-infra`, `needs-human` or
    `never_unattended` is a human-only gate: record an escalation and stop. When
    `require_approval` is true and the card is not already approved, stop and
@@ -50,9 +61,16 @@ is required.**
    `lotan supervisor approve` and `/approve` only see local runtime-state and do
    not reach it. Approval decisions are never yours.
 2. **Request the run.** `lotan supervisor deploy run --hub-repo R --adapter A
-   [--bead ID] [--changed-file PATH] [--approval CARD_ID] --json`. Pass the
-   approved card as `--approval`. The hub answers:
+   [--bead ID] [--changed-file PATH] [--approval CARD_ID] [--deploy-sha SHA]
+   --json`. Pass `--approval CARD_ID` when an approved card exists; else pass
+   `--deploy-sha SHA` (JSON field `deploySha`) using the default-branch merge
+   commit from `gh pr view N --json mergeCommit,baseRefName` — never an ad-hoc
+   request without a verified default-branch commit or approved card. The hub
+   answers:
    - success: report the verification summary from its reply;
+   - `409 commit-not-on-default-branch`: final refusal — stop, report that the
+     commit is not on `origin/<default branch>` and must defer until merged, and
+     never retry or override;
    - `409 deploy-hold` or `409 approval-required`: stop, report the code, and
      escalate with the `approvalId` it names (check `lotan supervisor
      release-train status --hub-repo R --json` for a hold);
@@ -106,6 +124,10 @@ human.
 <stop-conditions>
 
 - Never run a deploy command locally, over `ssh`, or from a repository checkout.
+- Never request a deploy for a commit not already on `origin/<default branch>`
+  (including an `epic/<id>` or feature branch); approval never overrides this,
+  and `409 commit-not-on-default-branch` is final. Read-only diagnostic probes
+  remain allowed.
 - Never execute before approval when `require_approval` is true.
 - Never start a second deploy request for the same target while one is live.
 - A failed probe, verification or rollback: verify with the read-only subagent,
