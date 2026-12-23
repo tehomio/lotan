@@ -200,7 +200,7 @@ func TestITLiveDoltHubDispatchClaimsAndClosesRealBeads(t *testing.T) {
 	// origin is a local bare path naming no owner/repo; the loop falls back
 	// to the next remote for its repository name.
 	e.Git("remote", "add", "hub", "git@example.com:"+liveRepoName+".git")
-	writeFile(t, filepath.Join(e.Repo, ".lotan", "adapters", "lifecycle.toml"), liveLifecycle, 0o644)
+	writeFile(t, filepath.Join(e.Home, ".lotan", "user-assets", ".lotan", "adapters", "lifecycle.toml"), liveLifecycle, 0o644)
 
 	var created bdIssue
 	out := e.Must(e.Repo, "bd", "create", "live dispatch", "-p", "1", "--json")

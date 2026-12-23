@@ -45,15 +45,15 @@ const (
 	isoAsyncTimeout = 10 * time.Second
 )
 
-// isoWriteLifecycle installs the core lifecycle declaration in root, where the
-// conductor reads it.
-func isoWriteLifecycle(t testing.TB, root string) {
+// isoWriteLifecycle installs the core lifecycle declaration under home's user
+// core root, where the conductor reads it for consumer repositories.
+func isoWriteLifecycle(t testing.TB, home string) {
 	t.Helper()
 	body, err := os.ReadFile(isoLifecycle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(root, ".lotan", "adapters", "lifecycle.toml"), string(body), 0o644)
+	writeFile(t, filepath.Join(home, ".lotan", "user-assets", ".lotan", "adapters", "lifecycle.toml"), string(body), 0o644)
 }
 
 // isoSiblingRepo creates a second Git checkout named name beside e.Repo (with
@@ -69,7 +69,7 @@ func isoSiblingRepo(t testing.TB, e *Env, name string) string {
 	e.run(dir, "git", "commit", "--quiet", "-m", "initial commit")
 	e.run(dir, "git", "remote", "add", "origin", origin)
 	e.run(dir, "git", "push", "--quiet", "-u", "origin", "main")
-	isoWriteLifecycle(t, dir)
+	isoWriteLifecycle(t, e.Home)
 	return dir
 }
 
@@ -336,7 +336,7 @@ func TestITIsoHerdrSpace(t *testing.T) {
 		RegressionBead: "lotan-mmas",
 	})
 	e := NewEnv(t)
-	isoWriteLifecycle(t, e.Repo)
+	isoWriteLifecycle(t, e.Home)
 	prio := 1
 	var work []BdBead
 	for _, id := range []string{"iso-1", "iso-2", "iso-3"} {
@@ -547,7 +547,7 @@ func TestITIsoDrainDaemonAndUpDownLifecycle(t *testing.T) {
 		RegressionBead: "lotan-hk8y",
 	})
 	e := NewEnv(t)
-	isoWriteLifecycle(t, e.Repo)
+	isoWriteLifecycle(t, e.Home)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
 	isoHome(e)
 	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"),
@@ -838,7 +838,7 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), "[multiplexer]\nbackend = \"herdr-core\"\n", 0o600)
 	remote := NewEnv(t)
 	remote.InstallShim("bd", &BdState{Actor: "itest"})
-	isoWriteLifecycle(t, remote.Repo)
+	isoWriteLifecycle(t, remote.Home)
 	writeFile(t, filepath.Join(remote.Home, ".lotan", "config.toml"), hubConfig, 0o600)
 	remoteKey := isoRepoKey(ctx, t, remote, remote.Repo)
 	remoteQ := ""
@@ -1101,6 +1101,7 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 
 	// 4. A repository append overlay is rendered into the adapter after the
 	// workflow body and is never payload: the bundled workflow is untouched.
+	isoWriteLifecycle(t, e.Home)
 	coreWorkflow := read(workflow)
 	writeFile(t, path(".agents/overlay/overlay.toml"), "[workflows.lotan-epic-acceptance]\nmode = \"append\"\n", 0o644)
 	writeFile(t, path(".agents/overlay/workflows/lotan-epic-acceptance.md"), "Team addendum: confirm the runbook too.\n", 0o644)

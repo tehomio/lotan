@@ -143,11 +143,10 @@ func newThrWorld(t *testing.T, ctx context.Context, o thrOpts) *thrWorld {
 		beads:  o.beads,
 		worker: thrWorkerTable(t, o.harness, dir, o.stall),
 		extra:  extra,
-		repoFiles: map[string]string{
-			".lotan/adapters/adapter.toml": readFixture(t, thrAdapterFixture),
-			thrTiersRepoPath:               readFixture(t, thrTiersFixture),
-		},
 	})
+	userCore := filepath.Join(w.Home, ".lotan", "user-assets")
+	writeFile(t, filepath.Join(userCore, ".lotan/adapters/adapter.toml"), readFixture(t, thrAdapterFixture), 0o644)
+	writeFile(t, filepath.Join(userCore, thrTiersRepoPath), readFixture(t, thrTiersFixture), 0o644)
 	return &thrWorld{condWorld: w, HarnessDir: dir}
 }
 
@@ -165,11 +164,11 @@ func (w *thrWorld) addBead(t testing.TB, id string) {
 	w.must(t, 0, "drain", "add", id)
 }
 
-// useLadder replaces the repository's tier ladder with fixture. Every tick is
+// useLadder replaces the user core's tier ladder with fixture. Every tick is
 // a fresh process, so the next one reads it.
 func (w *thrWorld) useLadder(t testing.TB, fixture string) {
 	t.Helper()
-	writeFile(t, filepath.Join(w.Repo, thrTiersRepoPath), readFixture(t, fixture), 0o644)
+	writeFile(t, filepath.Join(w.Home, ".lotan", "user-assets", thrTiersRepoPath), readFixture(t, fixture), 0o644)
 }
 
 // rotate runs one full conductor rotation (`lotan loop --max-ticks 1`), which
@@ -800,15 +799,17 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	// read: the override and the overlay persona vanish, and the core is the
 	// installed user-scope one.
 	w.withEnv(t, "LOTAN_STEALTH", "1", func() {
-		if code, doc, errs := resolve("sdet"); code != 0 || doc.Model != userSdet.Model || doc.Effort != userSdet.Effort {
-			t.Errorf("sdet under LOTAN_STEALTH=1 = exit %d %+v (%s), want the user-scope binding %+v, not the checkout's override", code, doc, errs, userSdet)
-		}
-		if code, doc, errs := resolve("mid-engineer"); code != 0 || doc.Model != userMid.Model || doc.Family != userMid.Family {
-			t.Errorf("mid-engineer under LOTAN_STEALTH=1 = exit %d %+v (%s), want the user-scope binding %+v, not the primary checkout's", code, doc, errs, userMid)
-		}
-		if code, _, errs := resolve("wt-specialist"); code != 1 || !strings.Contains(errs, "unknown persona") {
-			t.Errorf("wt-specialist under LOTAN_STEALTH=1 = exit %d (%s), want the checkout's overlay ignored (exit 1, unknown persona)", code, errs)
-		}
+		w.withEnv(t, "LOTAN_ASSETS_ROOT", w.Home, func() {
+			if code, doc, errs := resolve("sdet"); code != 0 || doc.Model != userSdet.Model || doc.Effort != userSdet.Effort {
+				t.Errorf("sdet under LOTAN_STEALTH=1 = exit %d %+v (%s), want the user-scope binding %+v, not the checkout's override", code, doc, errs, userSdet)
+			}
+			if code, doc, errs := resolve("mid-engineer"); code != 0 || doc.Model != userMid.Model || doc.Family != userMid.Family {
+				t.Errorf("mid-engineer under LOTAN_STEALTH=1 = exit %d %+v (%s), want the user-scope binding %+v, not the primary checkout's", code, doc, errs, userMid)
+			}
+			if code, _, errs := resolve("wt-specialist"); code != 1 || !strings.Contains(errs, "unknown persona") {
+				t.Errorf("wt-specialist under LOTAN_STEALTH=1 = exit %d (%s), want the checkout's overlay ignored (exit 1, unknown persona)", code, errs)
+			}
+		})
 	})
 }
 
