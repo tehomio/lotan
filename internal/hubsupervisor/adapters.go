@@ -1056,6 +1056,10 @@ type StagingRequest struct {
 // itself; a non-zero exit is a failed staging. It never opens a production
 // soak or touches the holds. The run is audited as release_plan.staging.exec.
 func (d *DeployRunner) RunStaging(ctx context.Context, req StagingRequest) (hubdeploy.Result, error) {
+	// The release pipeline's periodic tick reaches here under NoCloneWait;
+	// a staging run's commit check waits for a mirror still being cloned
+	// rather than failing the qualification on it.
+	ctx = hubcloseout.WaitForClone(ctx)
 	if d == nil || d.Executor == nil {
 		return hubdeploy.Result{}, errors.New("staging: no deploy executor is configured")
 	}
