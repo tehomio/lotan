@@ -70,6 +70,7 @@ func defaultRelease() Release {
 		Workflows:      Point[[]string]{nil, Core},
 		Command:        Point[*string]{nil, Core},
 		TimeoutMinutes: Point[int]{45, Core},
+		Pipeline:       resolveReleasePipeline(nil),
 	}
 }
 
