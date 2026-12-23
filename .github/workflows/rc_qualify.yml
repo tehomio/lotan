@@ -1,0 +1,395 @@
+---
+# rc_qualify — cuts an RC prerelease tag (`v<next>-rc.<N>.<sha7>`) from
+# refs/heads/main, invokes release.yml via workflow_call (preserving Vault OIDC
+# role `lotan-release` and separated build/publish pods), runs Layer 1
+# deterministic RC Sandbox qualification on ubuntu-latest (real Docker +
+# Postgres v(N-1)->RC upgrade + Dolt + bd v1.3.4 + CLI upgrade + unmocked
+# hubui:verify:live + Tier A Golden replay, <=20m), runs optional Layer 2
+# agentic QA + Tier B Golden slice (<=15m, pinned pi, LOTAN_RC_LLM_API_KEY),
+# posts a `lotan.release.readiness/v1` attestation to lotan-server, and prunes
+# older RC GitHub Releases via release_prune.py --line shachar --kind rc --keep 5
+# (never deleting git tags).
+#
+# POSTURE: every job is strictly guarded to refs/heads/main so Vault OIDC trust
+# is never widened to pull-request branches. Prerequisite: tehomio/tevel
+# vault/prod github-actions-lotan.tf (`lotan_release_callers`) must include
+# rc_qualify.yml@refs/heads/main before running live.
+
+name: rc_qualify
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan_id:
+        description: Optional ReleasePlan ID to bind into the ReleaseReadiness attestation.
+        type: string
+        default: ""
+      head_sha:
+        description: Optional 40-hex commit SHA on main tip to qualify (default github.sha).
+        type: string
+        default: ""
+      next_version:
+        description: Optional X.Y.Z target version (default highest stable patch + 1).
+        type: string
+        default: ""
+      run_agentic_qa:
+        description: Fail closed if LOTAN_RC_LLM_API_KEY is unset and run Layer 2 agentic QA / Tier B Golden slice.
+        type: boolean
+        default: false
+      run_tier_b:
+        description: Run Tier B Golden Bug-Bead agentic slice (<=8 tasks, <=$5).
+        type: boolean
+        default: false
+  push:
+    branches:
+      - main
+    paths:
+      - "cmd/**"
+      - "internal/**"
+      - "proto/**"
+      - "go.mod"
+      - "go.sum"
+      - ".lotan/**"
+      - ".beads/formulas/**"
+      - ".agents/benchmarks/release-regression/**"
+      - ".github/workflows/rc_qualify.yml"
+      - ".config/mise/scripts/lotan-rc-*.sh"
+
+permissions: {}
+
+concurrency:
+  group: rc-qualify-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rc_tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: lotan-trusted
+    container:
+      image: registry.infra.internal.tehom.io/ci-mise:latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      head_sha: ${{ steps.tag.outputs.head_sha }}
+      skipped: ${{ steps.tag.outputs.skipped }}
+      reason: ${{ steps.tag.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: gh
+      - id: tag
+        name: Cut RC prerelease tag on main tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_REPO: ${{ github.repository }}
+          RC_HEAD_SHA: ${{ inputs.head_sha || github.sha }}
+          RC_REF: ${{ github.ref }}
+          RC_NEXT_VERSION: ${{ inputs.next_version || '' }}
+        run: bash .config/mise/scripts/lotan-rc-tag.sh
+
+  rc_release:
+    needs: rc_tag
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.rc_tag.outputs.tag }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+  rc_sandbox_layer1:
+    needs:
+      - rc_tag
+      - rc_release
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.sandbox.outputs.status }}
+      duration_ms: ${{ steps.sandbox.outputs.duration_ms }}
+      golden_tier_a: ${{ steps.sandbox.outputs.golden_tier_a }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.rc_tag.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: gh go node python
+      - name: Install Hub UI Playwright Chromium for unmocked live verification
+        run: |
+          set -euo pipefail
+          mise run hubui:verify:setup
+      - id: sandbox
+        name: Run Ephemeral Real-Stack RC Sandbox (Layer 1, <=20m)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_REPO: ${{ github.repository }}
+          RC_TAG: ${{ needs.rc_tag.outputs.tag }}
+          RC_HEAD_SHA: ${{ needs.rc_tag.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          ver="${RC_TAG#v}"
+          bin_dir="$RUNNER_TEMP/rc-bins"
+          mkdir -p "$bin_dir"
+          for bin in lotan lotan-server; do
+            asset="${bin}-${ver}-linux-amd64"
+            gh release download "$RC_TAG" --repo "$CI_REPO" --pattern "$asset" --pattern "$asset.sha256" --dir "$bin_dir" --clobber
+            (cd "$bin_dir" && sha256sum -c --strict "$asset.sha256")
+            chmod 0755 "$bin_dir/$asset"
+          done
+          report="$RUNNER_TEMP/lotan-rc-sandbox-report.json"
+          start_ms=$(date +%s%3N)
+          rc=0
+          LOTAN_RC_BIN="$bin_dir/lotan-${ver}-linux-amd64" \
+          LOTAN_RC_SERVER_BIN="$bin_dir/lotan-server-${ver}-linux-amd64" \
+          LOTAN_RC_VERSION="$ver" \
+          LOTAN_RC_SHA="$RC_HEAD_SHA" \
+          LOTAN_RC_SKIP_PLAYWRIGHT_SETUP=1 \
+          LOTAN_RC_SANDBOX_REPORT="$report" \
+            bash .config/mise/scripts/lotan-rc-sandbox.sh || rc=$?
+          end_ms=$(date +%s%3N)
+          dur_ms=$((end_ms - start_ms))
+          status="failed"
+          tier_a="failed"
+          if [ "$rc" -eq 0 ]; then
+            status="passed"
+            tier_a="passed"
+          elif [ -f "$report" ]; then
+            tier_a=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); s=[x["status"] for x in d.get("stages",[]) if x.get("name")=="golden_tier_a"]; print(s[0] if s else "failed")' "$report" 2>/dev/null || echo "failed")
+          fi
+          {
+            echo "status=$status"
+            echo "duration_ms=$dur_ms"
+            echo "golden_tier_a=$tier_a"
+          } >> "$GITHUB_OUTPUT"
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rc-sandbox-report
+          path: ${{ runner.temp }}/lotan-rc-sandbox-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  rc_agentic_layer2:
+    needs:
+      - rc_tag
+      - rc_release
+      - rc_sandbox_layer1
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
+    runs-on: lotan-trusted
+    container:
+      image: registry.infra.internal.tehom.io/ci-mise:latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.layer2.outputs.status }}
+      duration_ms: ${{ steps.layer2.outputs.duration_ms }}
+      golden_tier_b: ${{ steps.layer2.outputs.golden_tier_b }}
+      golden_cost_usd: ${{ steps.layer2.outputs.golden_cost_usd }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.rc_tag.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: gh node python
+      - id: layer2
+        name: Run Layer 2 Agentic QA and Tier B Golden Slice (<=15m)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_REPO: ${{ github.repository }}
+          RC_TAG: ${{ needs.rc_tag.outputs.tag }}
+          RUN_AGENTIC_QA: ${{ inputs.run_agentic_qa && 'true' || 'false' }}
+          RUN_TIER_B: ${{ inputs.run_tier_b && 'true' || 'false' }}
+          LOTAN_RC_LLM_API_KEY: ${{ secrets.LOTAN_RC_LLM_API_KEY }}
+          PI_VERSION: "1.11.0"
+        run: |
+          set -euo pipefail
+          if [ -z "${LOTAN_RC_LLM_API_KEY:-}" ]; then
+            if [ "$RUN_AGENTIC_QA" = "true" ] || [ "$RUN_TIER_B" = "true" ]; then
+              echo "::error::LOTAN_RC_LLM_API_KEY is unset while run_agentic_qa/run_tier_b was requested (fail closed)"
+              {
+                echo "status=failed"
+                echo "duration_ms=0"
+                echo "golden_tier_b=failed"
+                echo "golden_cost_usd=0"
+              } >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+            echo "::notice::LOTAN_RC_LLM_API_KEY is unset and run_agentic_qa=false; skipping Layer 2 cleanly"
+            {
+              echo "status=skipped"
+              echo "duration_ms=0"
+              echo "golden_tier_b=skipped"
+              echo "golden_cost_usd=0"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          npm install -g --no-audit --no-fund "@earendil-works/pi-coding-agent@${PI_VERSION}"
+          ver="${RC_TAG#v}"
+          bin_dir="$RUNNER_TEMP/rc-l2-bins"
+          mkdir -p "$bin_dir"
+          asset="lotan-${ver}-linux-amd64"
+          gh release download "$RC_TAG" --repo "$CI_REPO" --pattern "$asset" --pattern "$asset.sha256" --dir "$bin_dir" --clobber
+          (cd "$bin_dir" && sha256sum -c --strict "$asset.sha256")
+          chmod 0755 "$bin_dir/$asset"
+          start_ms=$(date +%s%3N)
+          out_json="$RUNNER_TEMP/golden-tier-b.json"
+          rc=0
+          "$bin_dir/$asset" release golden run --tier agentic \
+            --approve-model-run \
+            --max-tasks 8 \
+            --max-cost-usd 5.0 \
+            --api-key-env LOTAN_RC_LLM_API_KEY \
+            --unsafe-no-sandbox \
+            --json > "$out_json" || rc=$?
+          end_ms=$(date +%s%3N)
+          dur_ms=$((end_ms - start_ms))
+          cost_usd=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("cost_usd", 0))' "$out_json" 2>/dev/null || echo "0")
+          status="failed"
+          tier_b="failed"
+          if [ "$rc" -eq 0 ]; then
+            status="passed"
+            tier_b="passed"
+          fi
+          {
+            echo "status=$status"
+            echo "duration_ms=$dur_ms"
+            echo "golden_tier_b=$tier_b"
+            echo "golden_cost_usd=$cost_usd"
+          } >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+  rc_attest:
+    needs:
+      - rc_tag
+      - rc_sandbox_layer1
+      - rc_agentic_layer2
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' && (needs.rc_sandbox_layer1.result == 'success' || needs.rc_sandbox_layer1.result == 'failure') }}
+    runs-on: lotan-trusted
+    container:
+      image: registry.infra.internal.tehom.io/ci-mise:latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: python
+      - name: Assemble and publish ReleaseReadiness attestation
+        env:
+          CI_REPO: ${{ github.repository }}
+          RC_TAG: ${{ needs.rc_tag.outputs.tag }}
+          RC_HEAD_SHA: ${{ needs.rc_tag.outputs.head_sha }}
+          PLAN_ID: ${{ inputs.plan_id || '' }}
+          L1_STATUS: ${{ needs.rc_sandbox_layer1.outputs.status || 'failed' }}
+          L1_DURATION_MS: ${{ needs.rc_sandbox_layer1.outputs.duration_ms || '0' }}
+          TIER_A_STATUS: ${{ needs.rc_sandbox_layer1.outputs.golden_tier_a || 'failed' }}
+          L2_STATUS: ${{ needs.rc_agentic_layer2.outputs.status || 'skipped' }}
+          L2_DURATION_MS: ${{ needs.rc_agentic_layer2.outputs.duration_ms || '0' }}
+          TIER_B_STATUS: ${{ needs.rc_agentic_layer2.outputs.golden_tier_b || 'skipped' }}
+          GOLDEN_COST_USD: ${{ needs.rc_agentic_layer2.outputs.golden_cost_usd || '0' }}
+          LOTAN_HUB_URL: ${{ secrets.LOTAN_HUB_URL }}
+          LOTAN_HUB_TOKEN: ${{ secrets.LOTAN_HUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          att_file="$RUNNER_TEMP/release-readiness.json"
+          python3 - "$att_file" <<'PY'
+          import json, os, sys
+          l1 = os.environ["L1_STATUS"]
+          l2 = os.environ["L2_STATUS"]
+          verdict = "passed" if (l1 == "passed" and l2 in ("passed", "skipped")) else "failed"
+          att = {
+              "schema": "lotan.release.readiness/v1",
+              "head_sha": os.environ["RC_HEAD_SHA"],
+              "rc_tag": os.environ["RC_TAG"],
+              "plan_id": os.environ.get("PLAN_ID", ""),
+              "cycle": 1,
+              "layer1": l1,
+              "layer1_duration_ms": int(os.environ.get("L1_DURATION_MS") or 0),
+              "layer2": l2,
+              "layer2_duration_ms": int(os.environ.get("L2_DURATION_MS") or 0),
+              "staging": "skipped",
+              "golden_tier_a": os.environ["TIER_A_STATUS"],
+              "golden_tier_b": os.environ["TIER_B_STATUS"],
+              "golden_cost_usd": float(os.environ.get("GOLDEN_COST_USD") or 0.0),
+              "verdict": verdict,
+          }
+          payload = {
+              "planId": att["plan_id"],
+              "headSha": att["head_sha"],
+              "rcTag": att["rc_tag"],
+              "cycle": 1,
+              "attestation": att,
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as f:
+              json.dump(payload, f, indent=2)
+              f.write("\n")
+          print(f"rc_attest: verdict={verdict} head_sha={att['head_sha']} rc_tag={att['rc_tag']}")
+          PY
+          if [ -n "${LOTAN_HUB_URL:-}" ] && [ -n "${LOTAN_HUB_TOKEN:-}" ]; then
+            repo_enc=$(python3 -c 'import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$CI_REPO")
+            curl -fsS -m 30 -X POST \
+              -H "Authorization: Bearer $LOTAN_HUB_TOKEN" \
+              -H "Content-Type: application/json" \
+              --data "@$att_file" \
+              "${LOTAN_HUB_URL%/}/api/v1/repos/${repo_enc}/release-qualifications" >/dev/null
+          else
+            echo "::notice::LOTAN_HUB_URL or LOTAN_HUB_TOKEN is unset; skipping Hub attestation POST"
+          fi
+          if [ "$L1_STATUS" != "passed" ] || { [ "$L2_STATUS" != "passed" ] && [ "$L2_STATUS" != "skipped" ]; }; then
+            echo "::error::RC qualification failed (layer1=$L1_STATUS, layer2=$L2_STATUS)"
+            exit 1
+          fi
+
+  rc_prune:
+    needs:
+      - rc_tag
+      - rc_release
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_release.result == 'success' }}
+    runs-on: lotan-trusted
+    container:
+      image: registry.infra.internal.tehom.io/ci-mise:latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          tools: gh python
+      - id: prune
+        name: Prune older RC GitHub Releases (keep 5, preserve git tags)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 .config/mise/scripts/release_prune.py --line shachar --kind rc --keep 5

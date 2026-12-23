@@ -423,8 +423,18 @@ verdict. A client that predates the benchmark messages answers
   skills arrive only as explicit `--skill` paths. `--no-context-files` is dropped only
   for arms that mount context files. Only the arm's own surfaces are mounted.
 
+## Golden Bug-Bead Regression Suite (`.agents/benchmarks/release-regression/`)
+
+Confirmed escaped release defects live in `.agents/benchmarks/release-regression/`, a sibling dataset validated alongside `.agents/benchmarks/golden/` by `mise run go:bench:validate` with zero changes to `lotan.bench.*/v1` schemas or `bench.sqlite` schema v1:
+
+- **Additive metadata:** `bench.toml` sets `kind = "release-regression"` and each task carries a `[regression]` table (`bead_id`, `escaped_version`, `regression_tier = "deterministic" | "agentic"`, `status = "active" | "graduated"`, `graduated_test`, `components`, `risk_weight`, `created_at`, and dataset-relative `replay_command` for Tier A). `bench.Validate` rejects missing required fields and requires a non-empty `graduated_test` whenever `status = "graduated"`.
+- **Tier A (Deterministic Replay, zero LLM, every RC, `<= 5m`):** `lotan release golden run --tier deterministic --rc-bin <lotan> --rc-server-bin <lotan-server>` executes every active deterministic task in an isolated temp workdir with scrubbed environment and fails closed on any non-zero replay or code-grader exit.
+- **Tier B (Agentic Replay, sliced on RC / full suite nightly):** `lotan release golden run --tier agentic --approve-model-run [--max-tasks 8] [--max-cost-usd 5.0]` refuses exit `2` without `--approve-model-run`, ranks active agentic tasks deterministically by risk weight, changed-file component match, and recency, and enforces fail-closed `--max-cost-usd` via `bench.Execute`. The nightly `nightly_golden_tier_b` job in `.github/workflows/nightly_tests.yml` runs the full suite (`--max-tasks 0 --repeats 3 --max-cost-usd 15.0`) when `LOTAN_RC_LLM_API_KEY` is configured and skips cleanly with a notice otherwise.
+- **Auto-scaffold & graduation:** `lotan release golden scaffold --bead <id> --escaped <ver> --tier deterministic|agentic --title <t>` creates and validates a new regression entry (invoked from `lotan-defect-retro` / `lotan-defect-fix`). Once a permanent fast unit or Tier-1 integration test protects the bug, `lotan release golden graduate --task <id> --test <symbol>` marks it `graduated` so it stays validated for traceability while skipping RC runtime budgets.
+
 ## Related
 
+- [Release pipeline & RC qualification](./scheduler-release-pipeline.md)
 - [Scheduler reference](./scheduler.md) — overview and the detailed references
 - [Hub dashboard](./scheduler-web.md) — the Benchmarks tab
 - [Agent tooling](./agent-tooling.md#15-persona-sdlc-roster) — personas, skills and the tier ladder the suite exercises
