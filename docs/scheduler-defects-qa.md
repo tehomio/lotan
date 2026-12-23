@@ -13,8 +13,10 @@ the change that caused it:
 
 - **Defects.** A hub (or, standalone, `lotan supervisor run`) ingests vendor
   alerts and error reports, deduplicates them by fingerprint into one *defect*,
-  files a forward-fix `bug` bead carrying a non-blocking `caused-by` edge to the
-  epic that shipped it, and runs an escape *retro* once it is fixed.
+  files a forward-fix `bug` bead, and runs an escape *retro* once it is fixed.
+  When the defect's deploy maps to the epic that shipped it, the bead carries a
+  non-blocking `caused-by` edge to that epic and `metadata.defect_origin` (see
+  [Originating-epic attribution](#originating-epic-attribution)).
 - **Soak and rollback.** After a deploy the hub verifies and soaks the new
   commit; a failed check runs the trusted adapter's `rollback_command` and holds
   further deploys. Lotan never reverts `main`: the fix always moves forward.
@@ -23,6 +25,42 @@ the change that caused it:
   and pins the bad version if that fails.
 
 `lotan defect` and `lotan rollback` are the operator's window on all three.
+
+## Originating-epic attribution
+
+When a defect is recorded (or a held one is about to be filed), the flow
+correlates the deploy it fired against with the epic that shipped it. The
+deploy is the commit the event's `deploy_sha` names, the soak it collapsed onto,
+or, for an inbound `git revert`, the reverted commit. Three sources are tried in
+order, and each must agree on a single epic:
+
+1. the deploy bead the deploy's soak recorded (`deploy_bead_id`);
+2. a deploy bead whose `supervisor_deploy_approval` attestation names the
+   commit;
+3. the bead ids in the deployed merge commit's subject: a `<prefix>-<id>`
+   token, a conventional-commit scope such as `feat(lgw5)` under the tracker's
+   id prefix, or the `epic/<id>` branch of `Merge pull request #N from ...`.
+
+Each candidate is read back from the tracker and walked up its parents to an
+epic, so Lotan never guesses from text alone. Candidates that disagree, or that
+the tracker does not hold, count as no match. A match records
+`origin_epic` (and the work bead the merge subject named, when there is one),
+`origin_commit` and `origin_confidence: "correlated"` on the defect, and the
+forward-fix bead gets a non-blocking `caused-by` edge to the epic (or to the
+originating bead when it has no epic) plus `metadata.defect_origin`.
+
+A deploy that maps to no epic falls back to `origin_commit` (the deployed
+commit) with `origin_confidence: "legacy-unattributed"` and the
+`legacy-unattributed` label, and the bead has no `caused-by` edge. The same
+fallback applies when the lookup fails. A defect whose event names no deploy,
+and that collapsed onto no soak, stays unattributed. Attribution never stops a
+defect bead from being filed.
+
+The escape retro (`lotan defect retro`) confirms or corrects the origin. Its
+`origin_epic`, `origin_bead`, `origin_commit` and `origin_confidence` are written
+back to the defect (`hub_defects.origin_*`). The primary forward-fix bead then
+gets the `caused-by` edge and an updated `metadata.defect_origin`, and the
+`legacy-unattributed` label is added or removed to match.
 
 ## `lotan defect`
 
@@ -48,7 +86,7 @@ as empty, and reading never creates it. `ingest`, `retro` and `resume` need a hu
 | `list` | `GET /api/v1/repos/{repoId}/defects` | the repository's defects, newest first, with the breaker state (`--status` is one of `open`, `remediating`, `fixed`, `soaking`, `resolved`, `unreproducible`, `oscillating`, `suppressed`; `--limit` is 1..500, default 100) |
 | `show` | `GET /api/v1/repos/{repoId}/defects/{defectId}` | one defect with its sanitized evidence, recent events and escape retros |
 | `ingest` | `POST /api/v1/defects/ingest/{source}` | posts one vendor webhook payload (JSON, from `--file` or stdin, at most 1 MiB) through the named source's mapper. `--hub-repo` is optional: the source decides the repository, and a mismatch is reported and exits 1 |
-| `retro` | `POST /api/v1/repos/{repoId}/defects/{defectId}/retro` | files a `lotan.defect.retro/v1` report: it records the retro, files deduplicated sibling beads within the open-defect cap and, for a Tier-2 eligible escape, one human-gated guardrail bead |
+| `retro` | `POST /api/v1/repos/{repoId}/defects/{defectId}/retro` | files a `lotan.defect.retro/v1` report: it records the retro, writes its confirmed origin back to the defect and its forward-fix bead (`caused-by` edge and `metadata.defect_origin`), files deduplicated sibling beads within the open-defect cap and, for a Tier-2 eligible escape, one human-gated guardrail bead |
 | `resume` | `POST /api/v1/repos/{repoId}/defects/resume` | clears a storm pause and a failed-rollback halt (human only: an admin token, never a supervisor's) |
 
 Incoming payloads are redacted on the hub before anything is stored, and the text

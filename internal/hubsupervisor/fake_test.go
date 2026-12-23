@@ -240,6 +240,21 @@ func (t *fakeDoltTracker) Unfinished() ([]beads.Record, error) {
 
 func (t *fakeDoltTracker) Ready() ([]beads.Record, error) { return t.Unfinished() }
 
+// List honours the label filter and the "all" status; any other filter reads
+// as unfinished.
+func (t *fakeDoltTracker) List(f doltbeads.ListFilter) ([]beads.Record, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	all := slices.Equal(f.Statuses, []string{"all"})
+	var out []beads.Record
+	for _, r := range t.records {
+		if (all || r.Status != beads.StatusClosed) && (f.Label == "" || slices.Contains(r.Labels, f.Label)) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 func (t *fakeDoltTracker) Show(beadID string) (beads.Record, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

@@ -92,3 +92,27 @@ func (f *FakeDefectsReverts) RevertEvents(_ context.Context, _ DefectsTarget, si
 	f.Events = nil
 	return out, f.Ref, nil
 }
+
+// FakeDefectsOrigins is a scripted DefectsOrigins: a query's deploy bead is
+// looked up in ByBead, then its commit in BySHA; Err fails every call.
+type FakeDefectsOrigins struct {
+	mu      sync.Mutex
+	ByBead  map[string]DeployOrigin
+	BySHA   map[string]DeployOrigin
+	Err     error
+	Queries []DeployOriginQuery
+}
+
+// DeployOrigin implements DefectsOrigins.
+func (f *FakeDefectsOrigins) DeployOrigin(_ context.Context, _ DefectsTarget, q DeployOriginQuery) (DeployOrigin, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Queries = append(f.Queries, q)
+	if f.Err != nil {
+		return DeployOrigin{}, f.Err
+	}
+	if o, ok := f.ByBead[q.DeployBeadID]; ok && q.DeployBeadID != "" {
+		return o, nil
+	}
+	return f.BySHA[q.DeploySHA], nil
+}

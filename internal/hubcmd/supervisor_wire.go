@@ -542,11 +542,13 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Trackers: defectBeadTrackerOpener(deps.Trackers),
 			Policy:   sup.Defects,
 			Webhooks: deps.DefectWebhooks,
+			Mirrors:  deps.Mirrors,
 		}
 		defectsAdapt.PostDeploy = postDeployRun
 		flows = append(flows, &supervisorflows.DefectsFlow{
 			Store:    deps.Store,
 			Beads:    defectsAdapt,
+			Origins:  defectsAdapt,
 			Rollback: defectsAdapt.Rollbacker(),
 			Targets:  defectsAdapt.Targets,
 		})

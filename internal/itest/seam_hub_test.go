@@ -3221,6 +3221,25 @@ type hubDefectRow struct {
 	SoakID     string `json:"soakId"`
 }
 
+// hubDefectOrigin is the origin of GET /api/v1/repos/{repoId}/defects/{defectId}.
+type hubDefectOrigin struct {
+	Epic       string `json:"epic"`
+	Bead       string `json:"bead"`
+	Commit     string `json:"commit"`
+	Confidence string `json:"confidence"`
+}
+
+func hubDefectOriginOf(t testing.TB, s *Server, defectID string) hubDefectOrigin {
+	t.Helper()
+	var out struct {
+		Defect struct {
+			Origin hubDefectOrigin `json:"origin"`
+		} `json:"defect"`
+	}
+	hubGetJSON(t, s, hubRepoPath+"/defects/"+defectID, &out)
+	return out.Defect.Origin
+}
+
 // hubDefects is the repository's defect list and breaker state.
 type hubDefects struct {
 	Status struct {
@@ -3314,11 +3333,15 @@ func sentryDefectPayload(eventID, errType, value, function, deploySHA string) ma
 // rollback_command and a soak window, over the Dolt double. A Sentry event
 // is admitted only on its own route with its own secret, redacted of secrets
 // and PII before it is stored or framed as <untrusted-flow-data> evidence on
-// a repro-first forward-fix bead; its escape retro files a caused-by sibling
-// bead and a human-gated Tier-2 guardrail bead. A Grafana alert on the alert
+// a repro-first forward-fix bead; its escape retro links that bead caused-by
+// to the confirmed epic and backfills the defect's origin, and files a
+// caused-by sibling bead and a human-gated Tier-2 guardrail bead. A Grafana alert on the alert
 // webhook adopts the open alert bead instead of filing a duplicate. A
 // soak-correlated event collapses onto one deploy regression, rolls the
-// runtime back to the previous commit and sets deploy_hold and release_hold.
+// runtime back to the previous commit and sets deploy_hold and release_hold;
+// its forward-fix bead is linked caused-by to the epic of the deploy bead the
+// soak recorded, while a deploy mapping to no epic falls back to its commit
+// as legacy-unattributed.
 // Then the per-repo open-defect cap suppresses a drain, a fingerprint storm
 // pauses drains until a human admin (never a supervisor) resumes, and a
 // deploy whose smoke check and rollback both fail halts the repository until
@@ -3339,14 +3362,16 @@ func TestITHubDefectIngestSoakRollbackBreakersAndRetro(t *testing.T) {
 	})
 	e := NewEnv(t)
 	const (
-		epic      = "app-epic1"
-		alertBead = "app-noisy1"
-		sha1      = "1111111111111111111111111111111111111111"
-		sha2      = "2222222222222222222222222222222222222222"
-		sha3      = "3333333333333333333333333333333333333333"
+		epic       = "app-epic1"
+		deployBead = "app-deploy1"
+		alertBead  = "app-noisy1"
+		sha1       = "1111111111111111111111111111111111111111"
+		sha2       = "2222222222222222222222222222222222222222"
+		sha3       = "3333333333333333333333333333333333333333"
 	)
 	dolt := StartDolt(t,
 		DoltIssue{ID: epic, Title: "Checkout revamp", IssueType: "epic"},
+		DoltIssue{ID: deployBead, Title: "Deploy the checkout revamp", IssueType: "task", Parent: epic, Labels: []string{"deploy"}},
 		DoltIssue{ID: alertBead, Title: "Disk pressure on db-1 (needs a bigger volume)", Labels: []string{"source:grafana"}},
 	)
 	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
@@ -3489,6 +3514,10 @@ soak_window = "10m"
 		!slices.Contains(bead.Labels, "defect") || !slices.Contains(bead.Labels, "defect:repro-required") {
 		t.Errorf("forward-fix bead %s = %+v, want a repro-required defect bug framing its evidence as <untrusted-flow-data>", checkoutBead, bead)
 	}
+	// The event named no deploy: nothing to correlate until the retro.
+	if len(bead.CausedBy) != 0 || strings.Contains(bead.Metadata, "defect_origin") {
+		t.Errorf("forward-fix bead %s caused-by %v, metadata %s; want no attribution before the retro", checkoutBead, bead.CausedBy, bead.Metadata)
+	}
 
 	// ---- escape retro: caused-by sibling bead and a human-gated Tier-2 bead ----
 	retro := map[string]any{
@@ -3523,6 +3552,14 @@ soak_window = "10m"
 	if is, _ := dolt.Issue(epic); is.Status != "open" {
 		t.Errorf("the caused-by epic is %s, want it untouched and open", is.Status)
 	}
+	primary, _ := dolt.Issue(checkoutBead)
+	if !slices.Equal(primary.CausedBy, []string{epic}) || !strings.Contains(primary.Metadata, `"origin_epic":"`+epic+`"`) ||
+		!strings.Contains(primary.Metadata, `"origin_confidence":"confirmed"`) {
+		t.Errorf("primary defect bead %s caused-by %v, metadata %s; want the retro to link it caused-by %s with a confirmed defect_origin", checkoutBead, primary.CausedBy, primary.Metadata, epic)
+	}
+	if o := hubDefectOriginOf(t, s, checkout); o.Epic != epic || o.Confidence != "confirmed" {
+		t.Errorf("defect %s origin %+v, want the retro's confirmed epic %s backfilled", checkout, o, epic)
+	}
 
 	// ---- Grafana through the alert webhook adopts the open alert bead ----
 	before := len(dolt.Issues())
@@ -3545,14 +3582,14 @@ soak_window = "10m"
 			Status string `json:"status"`
 		} `json:"postDeploy"`
 	}
-	deploy := func(sha string) (int, deployReply) {
+	deploy := func(sha, bead string) (int, deployReply) {
 		t.Helper()
-		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", s.Token, map[string]any{"adapter": "web", "deploySha": sha, "previousSha": sha1})
+		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", s.Token, map[string]any{"adapter": "web", "beadId": bead, "deploySha": sha, "previousSha": sha1})
 		var out deployReply
 		_ = json.Unmarshal(body, &out)
 		return code, out
 	}
-	code, dep := deploy(sha2)
+	code, dep := deploy(sha2, deployBead)
 	if code != http.StatusOK || dep.PostDeploy == nil || dep.PostDeploy.Status != "soaking" {
 		t.Fatalf("deploy %s = %d %+v (post-deploy %+v), want 200 with a verified deploy soaking", sha2, code, dep, dep.PostDeploy)
 	}
@@ -3576,7 +3613,12 @@ soak_window = "10m"
 	if fix.BeadID == "" || fix.Status != "remediating" || !strings.HasPrefix(fix.Title, "Deploy regression") {
 		t.Errorf("deploy regression defect %+v, want one remediating forward-fix bead", fix)
 	}
-	if code, out := deploy(sha3); code != http.StatusConflict || out.Error != "deploy-hold" {
+	fixBead, _ := dolt.Issue(fix.BeadID)
+	if !slices.Equal(fixBead.CausedBy, []string{epic}) || !strings.Contains(fixBead.Metadata, `"origin_epic":"`+epic+`"`) ||
+		!strings.Contains(fixBead.Metadata, `"origin_commit":"`+sha2+`"`) || slices.Contains(fixBead.Labels, "legacy-unattributed") {
+		t.Errorf("deploy regression bead %+v, want caused-by %s (the deploy bead's epic) with defect_origin at %s", fixBead, epic, sha2)
+	}
+	if code, out := deploy(sha3, ""); code != http.StatusConflict || out.Error != "deploy-hold" {
 		t.Errorf("deploy under deploy_hold = %d %+v, want 409 deploy-hold", code, out)
 	}
 
@@ -3631,7 +3673,7 @@ soak_window = "10m"
 	}
 	writeFile(t, verifyFails, "x\n", 0o600)
 	writeFile(t, rollbackFails, "x\n", 0o600)
-	if code, out := deploy(sha3); code != http.StatusBadGateway || out.Error != "rollback-failed" {
+	if code, out := deploy(sha3, ""); code != http.StatusBadGateway || out.Error != "rollback-failed" {
 		t.Fatalf("deploy %s with failing smoke and rollback = %d %+v, want 502 rollback-failed", sha3, code, out)
 	}
 	sup.waitKind(t, "defects", "defect-rollback-failed")
@@ -3640,6 +3682,13 @@ soak_window = "10m"
 	}
 	if dh, rh := hubHolds(t, s); !dh || !rh {
 		t.Errorf("holds after the failed rollback: deploy=%v release=%v, want both kept", dh, rh)
+	}
+	// No deploy bead, attestation or merge commit maps sha3 to an epic.
+	unmapped := listHubDefects(t, s, s.Token).defectWhere(t, "the unmapped deploy regression", func(d hubDefectRow) bool {
+		return strings.HasPrefix(d.Title, "Deploy regression at "+sha3[:12])
+	})
+	if o := hubDefectOriginOf(t, s, unmapped.DefectID); o.Epic != "" || o.Commit != sha3 || o.Confidence != "legacy-unattributed" {
+		t.Errorf("unmapped deploy regression origin %+v, want the legacy-unattributed fallback on %s", o, sha3)
 	}
 
 	// ---- operator rollback, then resume ----

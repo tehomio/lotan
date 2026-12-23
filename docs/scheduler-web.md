@@ -899,7 +899,9 @@ state in `hub_release_prs` (migration v6):
   supervisor scoped to the repository: `GET /defects?status=&originEpic=&limit=`
   (with the breaker state), `GET /defects/{defectId}` (events and retros),
   `GET /soaks?limit=`, `POST /defects/{defectId}/retro` (a
-  `lotan.defect.retro/v1` report: files deduplicated `caused-by` sibling beads
+  `lotan.defect.retro/v1` report: backfills the defect's `origin_*` and links
+  its forward-fix bead `caused-by` to the confirmed epic with
+  `metadata.defect_origin`, files deduplicated `caused-by` sibling beads
   within the open-defect cap and one `gate:ready-pr`, `guardrail:tier2` bead for
   a Tier-2 eligible escape), and `POST /rollback` (`{"soakId"?,"previousSha"?,
   "reason"?}`: runs the soak's `rollback_command`, sets both holds). *Human:*
