@@ -16,6 +16,7 @@ model call.
 |---|---|
 | `internal/cli/bench_cmd.go` | The `lotan bench` subcommands, flags, JSON documents and exit codes |
 | `internal/bench/` | Dataset schema and offline validator (`manifest.go`), matrices (`matrix.go`), tier binding (`tierbind.go`), trial execution (`executor.go`), grading, Pareto and verdict (`grade.go`), reports (`report.go`), snapshots (`snapshot.go`), the SQLite store (`store.go`) and the scaffolder (`init.go`) |
+| `internal/releasegolden/` | Two-tier Golden Bug-Bead Regression Suite engine (`RunTierA` deterministic replay, `SelectTierBSlice` / `RunTierB` sliced agentic replay, `ScaffoldTask`, `GraduateTask`) |
 | `internal/evalcore/` | The shared engine: `AssignMatrixTrials`, `PiRunner`, `RunParallel`, the blinded `Judge`, Wilson and pass@k / pass^k statistics |
 | `internal/pricing/` | The versioned USD-per-million-token table (`prices.toml`) |
 | `.agents/benchmarks/golden/` | Lotan's own dataset: `bench.toml`, `tasks/`, `fixtures/`, `snapshots/` |
@@ -67,6 +68,7 @@ until it reports `valid`.
 schema_version = 1                               # must be 1
 dataset_id = "lotan-golden"                      # lowercase letters, digits, '.', '_', '-'; starts with a lowercase letter or digit
 dataset_version = "2026.12.2"                    # required, free text
+kind = "golden"                                  # optional: "" | "golden" | "release-regression"
 default_matrix = "ablation-4"                    # built-in, or a [[matrices]] name in this file
 default_repeats = 3                              # >= 1
 default_judge_model = "anthropic/claude-sonnet-5-6" # optional judge model for rubric tasks
@@ -97,6 +99,18 @@ dir = "fixtures/ctx-01-fake-go-file"
 
 [persona]                          # required when surface = "persona"; optional otherwise
 name = "mid-engineer"              # needs .lotan/personas/<name>.md in the repository
+
+[regression]                       # optional (required when bench.toml kind = "release-regression")
+bead_id = "lotan-ymbx"             # confirmed bug bead id
+commit_sha = ""                    # optional 40-char lowercase hex SHA (provenance on micro tasks)
+escaped_version = "v0.14.7"        # required version in which the bug escaped
+regression_tier = "deterministic"  # deterministic (Tier A) | agentic (Tier B)
+status = "active"                  # active | graduated
+graduated_test = ""                # required non-empty when status = "graduated"
+components = ["hubsupervisor"]     # optional subsystem tags for Tier B slicing
+risk_weight = 5                    # 1..10 (default 5)
+created_at = "2026-12-22T00:00:00Z" # optional RFC3339 timestamp
+replay_command = ["fixtures/lotan-ymbx/replay.sh"] # required for deterministic tier; dataset-relative file
 
 [expect.outcome]                   # what the agent produced
 contains = []
