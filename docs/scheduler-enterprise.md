@@ -881,13 +881,13 @@ consecutive poll intervals (`stale-watermark`), and auto-resolves the escalation
 when the condition clears. At `lotan supervisor run` startup under the `agy`
 harness, any enabled `mcp` source whose `server` is absent from
 `[[supervisor.runtime.mcp_servers]]` logs a warning and records one deduplicated
-`alerts` / `source-unavailable` escalation (`--target
+`alerts` / `startup-source-unavailable` escalation (`--target
 "<source>|mcp-server-missing"`), which auto-resolves on startup once the server
-is configured or the source is no longer an enabled `agy` `mcp` source. When the
-supervisor LLM detects a missing MCP server, auth failure, or unroutable source
-during an `alerts-mcp-poll` wake, it records the same `alerts` /
-`source-unavailable` escalation instead of skipping silently and resolves it
-once the source polls cleanly again.
+is configured or the source is no longer an enabled `agy` `mcp` source (without
+closing LLM-recorded `source-unavailable` escalations). When the supervisor LLM
+detects a missing MCP server, auth failure, or unroutable source during an
+`alerts-mcp-poll` wake, it records an `alerts` / `source-unavailable` escalation
+instead of skipping silently and resolves it once the source polls cleanly again.
 
 ## Supervisor Renovate watch
 

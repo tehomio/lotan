@@ -479,9 +479,9 @@ var hubWideFlows = map[string]bool{
 	VaultFlowName: true,
 }
 
-// isHubAlertsEscalation reports whether an open alerts escalation with an empty
-// Repo was emitted by the hub's own AlertsFlow (marked by AlertsHubDedupPrefix)
-// rather than a local supervisor's AlertsFlow.
+// isHubAlertsEscalation reports whether an open alerts escalation was emitted
+// by the hub's own AlertsFlow (marked by AlertsHubDedupPrefix) rather than a
+// local supervisor's AlertsFlow.
 func isHubAlertsEscalation(flow, dedupKey string) bool {
 	return flow == supervisorflows.AlertsFlowName && strings.HasPrefix(dedupKey, supervisorflows.AlertsHubDedupPrefix)
 }
@@ -516,6 +516,9 @@ func (r *StaleReconciler) PruneLevel(ctx context.Context, flow string, kinds []s
 	for _, sup := range sups {
 		for _, e := range sup.Escalations {
 			if e.GetFlow() != flow || !slices.Contains(kinds, e.GetKind()) || rep.Emitted[e.GetDedupKey()] {
+				continue
+			}
+			if flow == supervisorflows.AlertsFlowName && !isHubAlertsEscalation(flow, e.GetDedupKey()) {
 				continue
 			}
 			if strings.TrimSpace(e.GetRepo()) == "" {

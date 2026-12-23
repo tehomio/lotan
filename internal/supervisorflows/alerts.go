@@ -45,15 +45,22 @@ const (
 	// MCP watermark, or has no resolvable target repository.
 	AlertsWakeSourceDown = "alert-source-unavailable"
 	// AlertsKindSourceUnavailable is the escalation kind recorded directly by
-	// the supervisor (LLM or startup check) via `lotan supervisor escalation
-	// record`, distinct from AlertsWakeSourceDown (a LevelKind owned by
-	// AlertsFlow.Tick) so hub-side LevelFlow pruning never closes it.
+	// the supervisor LLM via `lotan supervisor escalation record`, distinct
+	// from AlertsWakeSourceDown (a LevelKind owned by AlertsFlow.Tick) so
+	// hub-side LevelFlow pruning never closes it.
 	AlertsKindSourceUnavailable = "source-unavailable"
+	// AlertsKindStartupSourceUnavailable is the escalation kind recorded and
+	// auto-resolved by the `lotan supervisor run` startup MCP-server check,
+	// distinct from AlertsKindSourceUnavailable so startup reconciliation
+	// never closes an escalation the supervisor LLM recorded itself.
+	AlertsKindStartupSourceUnavailable = "startup-source-unavailable"
 	// AlertsHubDedupPrefix prefixes alert-source-unavailable DedupKeys emitted
 	// by a hub-hosted AlertsFlow (StateStore != nil), so hub-side level pruning
 	// resolves only escalations the hub's own AlertsFlow emitted and never
-	// closes escalations emitted by a local supervisor's AlertsFlow.
-	AlertsHubDedupPrefix = AlertsFlowName + "|" + AlertsWakeSourceDown + "|hub|"
+	// closes escalations emitted by a local supervisor's AlertsFlow. The
+	// "alerts@hub|" origin marker sits outside the local "alerts|..." key
+	// grammar, so no local source name (including "hub") can collide with it.
+	AlertsHubDedupPrefix = AlertsFlowName + "@hub|" + AlertsWakeSourceDown + "|"
 )
 
 // Standard reasons carried in Target "<source>|<reason>" and Facts["reason"]

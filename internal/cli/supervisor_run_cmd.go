@@ -300,7 +300,7 @@ func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.S
 			logf("alerts: mcp source %q requires MCP server %q, which is not configured in [supervisor.runtime.mcp_servers]", name, src.Server)
 			if _, _, err := esc.Record(ctx, supervisorrun.EscalationFields{
 				Flow:           supervisorflows.AlertsFlowName,
-				Kind:           supervisorflows.AlertsKindSourceUnavailable,
+				Kind:           supervisorflows.AlertsKindStartupSourceUnavailable,
 				Target:         target,
 				Summary:        fmt.Sprintf("Alert source %s requires MCP server %s, which is absent from supervisor.runtime.mcp_servers", name, src.Server),
 				Diagnosis:      fmt.Sprintf("Enabled mcp alert source %q references server %q, but no [[supervisor.runtime.mcp_servers]] entry with that name is configured for the agy harness.", name, src.Server),
@@ -316,9 +316,28 @@ func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.S
 		logf("alerts: reading open escalations at startup: %v", err)
 		return
 	}
-	const suffix = "|" + supervisorflows.AlertsReasonMCPServerMissing
+	const (
+		suffix             = "|" + supervisorflows.AlertsReasonMCPServerMissing
+		legacySourcePrefix = supervisorflows.AlertsFlowName + "|" + supervisorflows.AlertsWakeSourceDown + "|"
+	)
 	for _, rec := range open {
-		if rec.Flow != supervisorflows.AlertsFlowName || rec.Kind != supervisorflows.AlertsKindSourceUnavailable || !strings.HasSuffix(rec.Target, suffix) {
+		if rec.Flow != supervisorflows.AlertsFlowName {
+			continue
+		}
+		// Prune pre-upgrade 3-segment `alerts|alert-source-unavailable|<source>`
+		// keys (which lack `|<reason>`) so upgrades neither orphan them nor
+		// duplicate alongside the current 4-segment keys.
+		if rec.Kind == supervisorflows.AlertsWakeSourceDown &&
+			strings.HasPrefix(rec.DedupKey, legacySourcePrefix) &&
+			strings.Count(rec.DedupKey, "|") == 2 {
+			if _, err := esc.Resolve(ctx, rec.ID); err != nil {
+				logf("alerts: resolving legacy alert-source-unavailable escalation %s: %v", rec.ID, err)
+			} else {
+				logf("alerts: resolved legacy pre-upgrade escalation %s (%s)", rec.ID, rec.DedupKey)
+			}
+			continue
+		}
+		if rec.Kind != supervisorflows.AlertsKindStartupSourceUnavailable || !strings.HasSuffix(rec.Target, suffix) {
 			continue
 		}
 		srcName := strings.TrimSuffix(rec.Target, suffix)

@@ -19,6 +19,7 @@ import (
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
@@ -681,8 +682,59 @@ func TestReconcileStartupAlertMCPServersDedupAndOrphanResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recs) != 1 || recs[0].Repo != "" || recs[0].Target != "zaphon-alerts|mcp-server-missing" {
-		t.Fatalf("open escalations = %+v, want single empty-Repo zaphon-alerts|mcp-server-missing", recs)
+	if len(recs) != 1 || recs[0].Repo != "" || recs[0].Kind != supervisorflows.AlertsKindStartupSourceUnavailable || recs[0].Target != "zaphon-alerts|mcp-server-missing" {
+		t.Fatalf("open escalations = %+v, want single empty-Repo startup-source-unavailable zaphon-alerts|mcp-server-missing", recs)
+	}
+
+	// An LLM-recorded alerts/source-unavailable escalation for the same
+	// source+reason must NOT be resolved by startup reconciliation, whereas a
+	// legacy pre-upgrade 3-segment alert-source-unavailable key is pruned while
+	// current 4-segment alert-source-unavailable keys are preserved.
+	if _, _, err := esc.Record(ctx, supervisorrun.EscalationFields{
+		Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsKindSourceUnavailable,
+		Target: "zaphon-alerts|mcp-server-missing", Summary: "LLM recorded missing server",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(func(s *supervisorrun.RuntimeState) {
+		s.Escalations = append(s.Escalations,
+			supervisorrun.EscalationRecord{
+				ID: "esc-legacy", DedupKey: "alerts|alert-source-unavailable|norepo",
+				Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+				Target: "norepo", Summary: "legacy pre-upgrade source down",
+			},
+			supervisorrun.EscalationRecord{
+				ID: "esc-current", DedupKey: "alerts|alert-source-unavailable|norepo|poll-failed",
+				Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+				Target: "norepo|poll-failed", Summary: "current source down",
+			},
+		)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	piCfg := broken
+	piCfg.Runtime.Harness = config.SupervisorHarnessPi
+	reconcileStartupAlertMCPServers(ctx, store, piCfg, discard)
+	recs, err = esc.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hasLLM, hasLegacy, hasCurrent, hasStartup bool
+	for _, r := range recs {
+		switch {
+		case r.Kind == supervisorflows.AlertsKindStartupSourceUnavailable:
+			hasStartup = true
+		case r.Kind == supervisorflows.AlertsKindSourceUnavailable && r.Target == "zaphon-alerts|mcp-server-missing":
+			hasLLM = true
+		case r.ID == "esc-legacy":
+			hasLegacy = true
+		case r.ID == "esc-current":
+			hasCurrent = true
+		}
+	}
+	if hasStartup || !hasLLM || hasLegacy || !hasCurrent {
+		t.Fatalf("after pi startup reconcile: startup=%v llm=%v legacy=%v current=%v (recs=%+v), want startup=false llm=true legacy=false current=true",
+			hasStartup, hasLLM, hasLegacy, hasCurrent, recs)
 	}
 
 	// Switching harness, disabling alerts, or disabling/renaming the source

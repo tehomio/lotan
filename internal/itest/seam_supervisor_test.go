@@ -1656,7 +1656,7 @@ channel_patterns = ["alerts*"]
 		recs := listEscalations()
 		var hasMCP, hasRepo bool
 		for _, r := range recs {
-			if r.Flow == "alerts" && r.Kind == "source-unavailable" && r.Target == "zaphon-alerts|mcp-server-missing" {
+			if r.Flow == "alerts" && r.Kind == "startup-source-unavailable" && r.Target == "zaphon-alerts|mcp-server-missing" {
 				hasMCP = true
 			}
 			if r.Flow == "alerts" && r.Kind == "alert-source-unavailable" && r.Target == "zaphon-alerts|no-target-repo" {

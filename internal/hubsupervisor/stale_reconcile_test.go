@@ -376,10 +376,14 @@ func TestUnblockRunKeepsEpicWedgedOfAnUnreadableRepo(t *testing.T) {
 // TestPruneLevelAlertsClosesOnlyHubEscalations pins that hub-side level pruning
 // for the alerts flow resolves only escalations emitted by the hub's own
 // AlertsFlow (marked with AlertsHubDedupPrefix) and never closes escalations
-// emitted by a local supervisor's AlertsFlow (Repo empty, no hub prefix).
+// emitted by a local supervisor's AlertsFlow — including a local source named
+// "hub" or a local escalation whose Repo matches a hub repo name.
 func TestPruneLevelAlertsClosesOnlyHubEscalations(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "repo-alpha", RepoName: "tehomio/alpha"}); err != nil {
+		t.Fatal(err)
+	}
 	relay := newFakeEscalations("sup-local",
 		&hubpb.SupervisorEscalation{
 			Id: "e-local", Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
@@ -387,9 +391,26 @@ func TestPruneLevelAlertsClosesOnlyHubEscalations(t *testing.T) {
 			DedupKey: "alerts|alert-source-unavailable|zaphon-alerts|no-target-repo",
 		},
 		&hubpb.SupervisorEscalation{
+			Id: "e-local-hub-named", Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+			Target:   "hub|no-target-repo",
+			DedupKey: "alerts|alert-source-unavailable|hub|no-target-repo",
+		},
+		&hubpb.SupervisorEscalation{
+			Id: "e-local-repo-match", Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+			Repo:     "tehomio/alpha",
+			Target:   "local-feed|poll-failed",
+			DedupKey: "alerts|alert-source-unavailable|local-feed|poll-failed",
+		},
+		&hubpb.SupervisorEscalation{
 			Id: "e-hub", Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
 			Target:   "hub-alerts|no-target-repo",
 			DedupKey: supervisorflows.AlertsHubDedupPrefix + "hub-alerts|no-target-repo",
+		},
+		&hubpb.SupervisorEscalation{
+			Id: "e-hub-repo", Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+			Repo:     "tehomio/alpha",
+			Target:   "hub-feed|poll-failed",
+			DedupKey: supervisorflows.AlertsHubDedupPrefix + "hub-feed|poll-failed",
 		},
 	)
 	cfg := config.DefaultSupervisor()
@@ -405,7 +426,12 @@ func TestPruneLevelAlertsClosesOnlyHubEscalations(t *testing.T) {
 	if err := h.RunFlow(ctx, supervisorflows.AlertsFlowName); err != nil {
 		t.Fatal(err)
 	}
-	if got := relay.state("sup-local"); !slices.Equal(got, []string{"e-local:needs_decision"}) {
-		t.Fatalf("escalations = %v, want hub e-hub closed and local e-local kept", got)
+	want := []string{
+		"e-local-hub-named:needs_decision",
+		"e-local-repo-match:needs_decision",
+		"e-local:needs_decision",
+	}
+	if got := relay.state("sup-local"); !slices.Equal(got, want) {
+		t.Fatalf("escalations = %v, want %v (hub e-hub/e-hub-repo closed and all local escalations kept)", got, want)
 	}
 }
