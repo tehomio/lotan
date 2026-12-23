@@ -1878,6 +1878,26 @@ func testReleasePipeline(t *testing.T, s Store) {
 		t.Fatalf("ListReleaseQualifications(superseded) = (%+v, %v), want 2", quals, err)
 	}
 
+	// SupersedeOldQualificationsBefore must leave qualifications started after
+	// observedAt untouched (stale observation race) while still superseding
+	// non-waived rows started at or before observedAt.
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-newer", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-newer",
+		Component: "lotan", Cycle: 1, Status: ReleaseQualFailed,
+		StartedAt: t0.Add(25 * time.Minute), UpdatedAt: t0.Add(25 * time.Minute),
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-newer): %v", err)
+	}
+	if n, err := s.SupersedeOldQualificationsBefore(ctx, "o/r", "lotan", "sha-old", t0.Add(22*time.Minute), t0.Add(26*time.Minute)); err != nil || n != 1 {
+		t.Fatalf("SupersedeOldQualificationsBefore(stale) = (%d, %v), want 1 (only q-new, not q-newer)", n, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-newer"); err != nil || g.Status != ReleaseQualFailed {
+		t.Fatalf("q-newer after stale supersede = (%+v, %v), want failed unchanged", g, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-waived"); err != nil || g.Status != ReleaseQualWaived {
+		t.Fatalf("q-waived after SupersedeOldQualificationsBefore = (%+v, %v), want waived unchanged", g, err)
+	}
+
 	// ---- ReleasePromotions: Upsert, Get, List ----
 	if _, err := s.GetReleasePromotion(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetReleasePromotion(missing) = %v, want ErrNotFound", err)

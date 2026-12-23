@@ -309,12 +309,13 @@ func (m *ReleasePRManager) Tick(ctx context.Context) ([]supervisorflows.WakeExce
 
 // prRun is one repository's pass.
 type prRun struct {
-	m     *ReleasePRManager
-	repo  hubstore.Repo
-	pol   ReleaseRepoPolicy
-	rt    hubstore.ReleaseTrain
-	owner *hubstore.ReleaseOwner
-	now   time.Time
+	m          *ReleasePRManager
+	repo       hubstore.Repo
+	pol        ReleaseRepoPolicy
+	rt         hubstore.ReleaseTrain
+	owner      *hubstore.ReleaseOwner
+	now        time.Time
+	observedAt time.Time
 
 	rows     map[int]hubstore.ReleasePR
 	baseSHA  map[string]string
@@ -379,7 +380,10 @@ func (r *prRun) run(ctx context.Context) error {
 		}
 	}
 
-	// 2. Discover: list cheaply, hydrate only the matches.
+	// 2. Discover: list cheaply, hydrate only the matches. Capture observedAt
+	// before listing so an in-flight tick with a stale head SHA never
+	// supersedes qualifications recorded after this observation.
+	r.observedAt = r.m.now()
 	listed, err := r.m.Forge.ListOpenPRSummaries(ctx, r.repo)
 	if err != nil {
 		return r.m.forgeError(err, r.now)
@@ -864,7 +868,7 @@ func (r *prRun) attest(ctx context.Context, pr supervisorforge.PRSummary, next *
 	if r.m.Attestation == nil {
 		return nil, false, nil
 	}
-	v, err := r.m.Attestation.CheckReleasePR(ctx, r.repo, component, pr.HeadSHA, class)
+	v, err := r.m.Attestation.CheckReleasePR(ctx, r.repo, component, pr.HeadSHA, class, r.observedAt)
 	if err != nil {
 		next.State, next.LastError = hubstore.ReleasePRHeld, "RC attestation unavailable: "+scrubError(err)
 		return nil, true, err

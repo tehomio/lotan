@@ -342,6 +342,7 @@ func grpcCall(t testing.TB, s *Server, token string, fn func(context.Context, hu
 // (including admin-token-file + X-Lotan-Actor).
 func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-xc5p6.20
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-01",
 		Boundary: "hub",
@@ -4163,6 +4164,7 @@ type approvalItem struct {
 func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-x98c4
+	// itaudit:drift-reviewed=lotan-xc5p6.20
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-12",
 		Boundary: "hub",

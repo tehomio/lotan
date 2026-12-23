@@ -191,6 +191,15 @@ func (n *NotifyStore) SupersedeOldQualifications(ctx context.Context, hubRepoID,
 	return count, err
 }
 
+// SupersedeOldQualificationsBefore implements hubstore.Store.
+func (n *NotifyStore) SupersedeOldQualificationsBefore(ctx context.Context, hubRepoID, component, activeHeadSHA string, observedAt, now time.Time) (int, error) {
+	count, err := n.Store.SupersedeOldQualificationsBefore(ctx, hubRepoID, component, activeHeadSHA, observedAt, now)
+	if err == nil && count > 0 {
+		n.notify(ChangeReleasePipeline, hubRepoID)
+	}
+	return count, err
+}
+
 // UpsertReleasePromotion implements hubstore.Store.
 func (n *NotifyStore) UpsertReleasePromotion(ctx context.Context, p hubstore.ReleasePromotion) (hubstore.ReleasePromotion, error) {
 	out, err := n.Store.UpsertReleasePromotion(ctx, p)

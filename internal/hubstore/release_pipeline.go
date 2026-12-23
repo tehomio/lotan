@@ -232,6 +232,11 @@ type ReleasePipelineStore interface {
 	// activeHeadSHA as superseded and returns the count updated. Waived rows
 	// (status = 'waived' or waived_by <> '') are never superseded.
 	SupersedeOldQualifications(ctx context.Context, hubRepoID, component, activeHeadSHA string, now time.Time) (int, error)
+	// SupersedeOldQualificationsBefore is like SupersedeOldQualifications,
+	// except when observedAt is non-zero it only supersedes rows whose
+	// started_at is at or before observedAt so a stale observation cannot
+	// supersede qualifications recorded after it.
+	SupersedeOldQualificationsBefore(ctx context.Context, hubRepoID, component, activeHeadSHA string, observedAt, now time.Time) (int, error)
 
 	// UpsertReleasePromotion inserts or updates a promotion row keyed by promo_id.
 	// ErrNotFound when the repo does not exist.
@@ -709,17 +714,25 @@ func (s *sqlStore) ListReleaseQualifications(ctx context.Context, f ReleaseQuali
 }
 
 func (s *sqlStore) SupersedeOldQualifications(ctx context.Context, hubRepoID, component, activeHeadSHA string, now time.Time) (int, error) {
+	return s.SupersedeOldQualificationsBefore(ctx, hubRepoID, component, activeHeadSHA, time.Time{}, now)
+}
+
+func (s *sqlStore) SupersedeOldQualificationsBefore(ctx context.Context, hubRepoID, component, activeHeadSHA string, observedAt, now time.Time) (int, error) {
 	if hubRepoID == "" {
 		return 0, errors.New("hubstore: hub_repo_id is required")
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	res, err := s.exec(ctx, `UPDATE hub_release_qualifications
+	q := `UPDATE hub_release_qualifications
 SET status = 'superseded', updated_at = ?
-WHERE hub_repo_id = ? AND component = ? AND LOWER(head_sha) <> LOWER(?) AND status NOT IN ('superseded', 'waived') AND waived_by = ''`,
-		formatTime(now), hubRepoID, component, activeHeadSHA,
-	)
+WHERE hub_repo_id = ? AND component = ? AND LOWER(head_sha) <> LOWER(?) AND status NOT IN ('superseded', 'waived') AND waived_by = ''`
+	args := []any{formatTime(now), hubRepoID, component, activeHeadSHA}
+	if !observedAt.IsZero() {
+		q += ` AND started_at <= ?`
+		args = append(args, formatTime(observedAt))
+	}
+	res, err := s.exec(ctx, q, args...)
 	if err != nil {
 		return 0, err
 	}

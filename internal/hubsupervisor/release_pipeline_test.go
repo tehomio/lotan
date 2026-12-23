@@ -482,7 +482,7 @@ func TestReleasePipelineAttestationGateFollowsPlanState(t *testing.T) {
 				PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualPassed,
 				Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
 			})
-			v, err := rig.m.CheckReleasePR(ctx, hubstore.Repo{HubRepoID: repoID}, "", shaA, tc.class)
+			v, err := rig.m.CheckReleasePR(ctx, hubstore.Repo{HubRepoID: repoID}, "", shaA, tc.class, rpStart)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -491,6 +491,92 @@ func TestReleasePipelineAttestationGateFollowsPlanState(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReleasePipelineCheckReleasePRStaleObservationDoesNotSupersedeNewerQualification(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: repoID}
+
+	t.Run("stale tick after newer head qualification leaves newer row intact", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		observedAt := rpStart
+		// Newer qualification recorded after observedAt (PR moved shaA -> shaB).
+		qNew := putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-shaB", PlanID: "plan-1", HeadSHA: shaB, Cycle: 1, Status: hubstore.ReleaseQualFailed,
+			Layer1Status: hubstore.ReleaseCheckFailed, Layer2Status: hubstore.ReleaseCheckSkipped,
+			StartedAt: observedAt.Add(time.Second), UpdatedAt: observedAt.Add(time.Second),
+		})
+		// In-flight tick that observed shaA at observedAt reaches CheckReleasePR.
+		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaA, releasetrain.ClassReleaseMinor, observedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Satisfied {
+			t.Fatalf("stale CheckReleasePR(shaA) satisfied = true, want false")
+		}
+		got, err := rig.st.GetReleaseQualification(ctx, qNew.QualID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != hubstore.ReleaseQualFailed {
+			t.Fatalf("newer qualification status = %q, want %q (must not be superseded by stale tick)", got.Status, hubstore.ReleaseQualFailed)
+		}
+	})
+
+	t.Run("already-superseded head never supersedes newer qualification even with zero observedAt", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-shaA", PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualSuperseded,
+			Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+			StartedAt: rpStart, UpdatedAt: rpStart.Add(time.Second),
+		})
+		qNew := putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-shaB", PlanID: "plan-1", HeadSHA: shaB, Cycle: 1, Status: hubstore.ReleaseQualFailed,
+			Layer1Status: hubstore.ReleaseCheckFailed, Layer2Status: hubstore.ReleaseCheckSkipped,
+			StartedAt: rpStart.Add(time.Second), UpdatedAt: rpStart.Add(time.Second),
+		})
+		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaA, releasetrain.ClassReleaseMinor, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Satisfied {
+			t.Fatalf("superseded CheckReleasePR(shaA) satisfied = true, want false")
+		}
+		got, err := rig.st.GetReleaseQualification(ctx, qNew.QualID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != hubstore.ReleaseQualFailed {
+			t.Fatalf("newer qualification status = %q, want %q", got.Status, hubstore.ReleaseQualFailed)
+		}
+	})
+
+	t.Run("fresh observation supersedes older non-waived qualification and preserves waived", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		qOld := putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-old", PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+			Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+			StartedAt: rpStart, UpdatedAt: rpStart,
+		})
+		qWaived := putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-waived", PlanID: "plan-1", HeadSHA: "cccccccccccccccccccccccccccccccccccccccc", Cycle: 1,
+			Status: hubstore.ReleaseQualWaived, WaivedBy: "alice", WaiverRole: "admin", WaiverReason: "ok",
+			StartedAt: rpStart, UpdatedAt: rpStart,
+		})
+		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaB, releasetrain.ClassReleaseMinor, rpStart.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Satisfied {
+			t.Fatalf("unqualified CheckReleasePR(shaB) satisfied = true, want false")
+		}
+		if got, err := rig.st.GetReleaseQualification(ctx, qOld.QualID); err != nil || got.Status != hubstore.ReleaseQualSuperseded {
+			t.Fatalf("old qualification = (%+v, %v), want superseded", got, err)
+		}
+		if got, err := rig.st.GetReleaseQualification(ctx, qWaived.QualID); err != nil || got.Status != hubstore.ReleaseQualWaived {
+			t.Fatalf("waived qualification = (%+v, %v), want waived unchanged", got, err)
+		}
+	})
 }
 
 func TestReleasePipelineLateHealthySoakCannotReleaseRolledBackPromotion(t *testing.T) {

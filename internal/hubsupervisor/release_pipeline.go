@@ -1543,21 +1543,22 @@ type AttestationVerdict struct {
 // AttestationGate decides whether a Release Please PR's exact head SHA is
 // qualified for release; *ReleasePipelineManager implements it.
 type AttestationGate interface {
-	CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification) (AttestationVerdict, error)
+	CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification, observedAt time.Time) (AttestationVerdict, error)
 }
 
 var _ AttestationGate = (*ReleasePipelineManager)(nil)
 
 // CheckReleasePR implements AttestationGate. A repository that does not
-// require attestation is always satisfied. Otherwise the qualifications of
-// the component pinned to any other head are superseded first (the head
-// moved, so they vouch for nothing), and the PR is satisfied only when the
-// latest qualification of exactly headSHA passed (with Ring 0b staging when
-// its plan requires it) or holds an admin waiver, its plan is not frozen or
-// cancelled, and, for a solo plan or a major release, its release-promote
-// card for that head is approved (or an admin promoted the promote-approval
-// plan at that head directly).
-func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification) (AttestationVerdict, error) {
+// require attestation is always satisfied. Otherwise non-waived qualifications
+// of the component pinned to any other head recorded at or before observedAt
+// (when non-zero) are superseded first unless headSHA is itself already
+// superseded (so a stale-head tick cannot clobber a newer head's qualification),
+// and the PR is satisfied only when the latest qualification of exactly headSHA
+// passed (with Ring 0b staging when its plan requires it) or holds an admin
+// waiver, its plan is not frozen or cancelled, and, for a solo plan or a major
+// release, its release-promote card for that head is approved (or an admin
+// promoted the promote-approval plan at that head directly).
+func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification, observedAt time.Time) (AttestationVerdict, error) {
 	pol := m.policy(repo)
 	if !pol.Enabled || !pol.RequireAttestationForReleasePR {
 		return AttestationVerdict{Satisfied: true}, nil
@@ -1567,19 +1568,22 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 	if head == "" {
 		return hold, nil
 	}
-	n, err := m.Store.SupersedeOldQualifications(ctx, repo.HubRepoID, component, head, m.now())
+	q, qErr := m.Store.LatestQualificationForSHA(ctx, repo.HubRepoID, head, component)
+	if qErr != nil && !errors.Is(qErr, hubstore.ErrNotFound) {
+		return hold, fmt.Errorf("reading the attestation: %w", qErr)
+	}
+	if qErr == nil && q.Status == hubstore.ReleaseQualSuperseded {
+		return hold, nil
+	}
+	n, err := m.Store.SupersedeOldQualificationsBefore(ctx, repo.HubRepoID, component, head, observedAt, m.now())
 	if err != nil {
 		return hold, fmt.Errorf("superseding stale attestations: %w", err)
 	}
 	if n > 0 && m.OnChange != nil {
 		m.OnChange(repo.HubRepoID)
 	}
-	q, err := m.Store.LatestQualificationForSHA(ctx, repo.HubRepoID, head, component)
-	if errors.Is(err, hubstore.ErrNotFound) {
+	if errors.Is(qErr, hubstore.ErrNotFound) {
 		return hold, nil
-	}
-	if err != nil {
-		return hold, fmt.Errorf("reading the attestation: %w", err)
 	}
 	var plan *hubstore.ReleasePlan
 	if q.PlanID != "" {
