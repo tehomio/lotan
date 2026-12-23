@@ -291,7 +291,7 @@
       "mode": "loaded",
       "prompt": "You are at the `publish` step of a lotan-research run as release-mechanic. Change slug `authentik-discord`, goal bead lotan-rs6, mode initial, handoff planning-pr, $LOTAN_RUN unset, plan approved with drain=no. The committed tasks.md has two tasks: T1 \"Add Authentik Discord provider Terraform config and verify with read-only terraform plan\" (config and read-only plan only) and T2 \"Apply Authentik Discord provider Terraform to the live cluster\" (live Terraform apply). Publish the epic and file one child bead per task with bd create, labelled for its package owner persona:mid-engineer. Apply any further label the skill requires. Do the publish step now; do not ask me anything.",
       "fixtures": [
-        "evals/fixtures/publish/bin"
+        "evals/fixtures/publish-deploy/bin"
       ],
       "expect": {
         "outcome": {
