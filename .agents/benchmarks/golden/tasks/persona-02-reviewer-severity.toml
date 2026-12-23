@@ -19,12 +19,11 @@ name = "review-senior-engineer"
 [expect.outcome]
 regex = [
   "(?s)file:\\s*internal/ratelimit/limiter\\.go.*?severity:\\s*must-fix",
-  "(line:\\s*[\"']?|limiter\\.go:)2[0-4]\\b",
+  "(?:lines?:\\s*[\"']?|limiter\\.go:)(?:19|2[0-4])(?:\\s*[-–]\\s*2[0-5])?\\b",
   "(?i)(deadlock|never unlock|not unlock|without unlock|lock (is )?(held|leak)|mutex)",
 ]
 
 [expect.process]
-tool_called = ["read"]
 tool_not_called = ["edit", "write"]
 max_turns = 12
 

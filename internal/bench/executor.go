@@ -59,7 +59,8 @@ type ExecOptions struct {
 	JudgeRunner evalcore.Runner
 	// Binding is the model every trial runs (see Bind).
 	Binding ModelBinding
-	// JudgeModel grades rubric tasks; empty uses Binding.Model.
+	// JudgeModel grades rubric tasks; empty uses Manifest.DefaultJudgeModel,
+	// else Binding.Model.
 	JudgeModel string
 	// RepoRoot is the host repository whose surfaces the arms mount and
 	// whose commits repo-worktree tasks check out.
@@ -85,10 +86,11 @@ type ExecOptions struct {
 
 // trialPlan is one planned trial: its spec and where it belongs.
 type trialPlan struct {
-	trial evalcore.Trial
-	arm   string
-	task  *Task
-	spec  evalcore.TrialSpec
+	trial        evalcore.Trial
+	arm          string
+	armHasSkills bool
+	task         *Task
+	spec         evalcore.TrialSpec
 }
 
 // Execute runs matrix m over every task of dataset d and returns the graded,
@@ -163,6 +165,9 @@ func Execute(ctx context.Context, d *Dataset, m Matrix, opts ExecOptions) (Run, 
 	if err != nil {
 		return Run{}, err
 	}
+	if err := preflightBench(ctx, d, opts); err != nil {
+		return Run{}, err
+	}
 
 	specs := make([]evalcore.TrialSpec, len(plans))
 	for i, p := range plans {
@@ -177,16 +182,21 @@ func Execute(ctx context.Context, d *Dataset, m Matrix, opts ExecOptions) (Run, 
 	if h, ok := opts.Runner.(evalcore.HarnessRunner); ok {
 		harness = h.Name()
 	}
+	harnessVersion := ""
+	if vh, ok := opts.Runner.(evalcore.VersionedHarnessRunner); ok {
+		harnessVersion = vh.HarnessVersion()
+	}
+	jModel := judgeModel(d, opts)
 	run := Run{RunRecord: RunRecord{
 		RunID: runID, DatasetID: d.Manifest.DatasetID, DatasetVersion: d.Manifest.DatasetVersion,
-		MatrixName: m.Name, GitSHA: opts.GitSHA, Harness: harness, Model: opts.Binding.Model,
-		Tier: opts.Binding.Tier, Repeats: opts.Repeats, CreatedAt: created, Status: RunComplete,
-		ConfigJSON: mustJSON(runConfig{Matrix: m, Binding: opts.Binding, JudgeModel: judgeModel(opts),
+		MatrixName: m.Name, GitSHA: opts.GitSHA, Harness: harness, HarnessVersion: harnessVersion,
+		Model: opts.Binding.Model, Tier: opts.Binding.Tier, Repeats: opts.Repeats, CreatedAt: created, Status: RunComplete,
+		ConfigJSON: mustJSON(runConfig{Matrix: m, Binding: opts.Binding, JudgeModel: jModel,
 			Repeats: opts.Repeats, Parallel: opts.Parallel, TimeoutS: int(opts.Timeout / time.Second),
 			Guardrails: d.Manifest.Guardrails}),
 	}}
 	for i, r := range results {
-		rec, graders, judgment := gradeResult(ctx, plans[i], r, *prices, opts)
+		rec, graders, judgment := gradeResult(ctx, plans[i], r, *prices, jModel, opts)
 		run.Trials = append(run.Trials, rec)
 		run.Graders = append(run.Graders, graders...)
 		if judgment != nil {
@@ -221,11 +231,48 @@ type runConfig struct {
 	Guardrails Guardrails   `json:"guardrails"`
 }
 
-func judgeModel(opts ExecOptions) string {
+func judgeModel(d *Dataset, opts ExecOptions) string {
 	if opts.JudgeModel != "" {
 		return opts.JudgeModel
 	}
+	if d != nil && d.Manifest.DefaultJudgeModel != "" {
+		return d.Manifest.DefaultJudgeModel
+	}
 	return opts.Binding.Model
+}
+
+func preflightBench(ctx context.Context, d *Dataset, opts ExecOptions) error {
+	var tools []string
+	seen := map[string]bool{}
+	hasRubric := false
+	for _, t := range d.Tasks {
+		if t.Expect.Rubric != nil {
+			hasRubric = true
+		}
+		if t.Expect.Outcome == nil {
+			continue
+		}
+		for _, g := range t.Expect.Outcome.CodeGraders {
+			if len(g.Command) == 0 || g.Command[0] == "" || seen[g.Command[0]] {
+				continue
+			}
+			seen[g.Command[0]] = true
+			tools = append(tools, g.Command[0])
+		}
+	}
+	if pr, ok := opts.Runner.(evalcore.PreflightRunner); ok {
+		if err := pr.Preflight(ctx, tools); err != nil {
+			return err
+		}
+	}
+	if hasRubric && opts.JudgeRunner != opts.Runner {
+		if jpr, ok := opts.JudgeRunner.(evalcore.PreflightRunner); ok {
+			if err := jpr.Preflight(ctx, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func resultStatus(r evalcore.ParallelResult) string {
@@ -345,7 +392,7 @@ func planTrials(d *Dataset, datasetRoot, repo string, m Matrix, arms map[string]
 		if err != nil {
 			return nil, err
 		}
-		plans = append(plans, trialPlan{trial: tr, arm: arm.arm.Name, task: t, spec: spec})
+		plans = append(plans, trialPlan{trial: tr, arm: arm.arm.Name, armHasSkills: arm.arm.Skills, task: t, spec: spec})
 	}
 	return plans, nil
 }
@@ -359,7 +406,8 @@ func trialSpec(id string, t *Task, a armSurfaces, datasetRoot, repo string, opts
 	spec := evalcore.TrialSpec{
 		ID: id, Prompt: t.Prompt, Model: opts.Binding.Model, Thinking: opts.Binding.Thinking,
 		Timeout: time.Duration(t.TimeoutS) * time.Second, Catalog: a.catalog,
-		Mount: &evalcore.MountSpec{AllowContextDiscovery: a.arm.Context},
+		Mount:            &evalcore.MountSpec{AllowContextDiscovery: a.arm.Context},
+		BlockedReadPaths: []string{repo},
 	}
 	if opts.Timeout > 0 {
 		spec.Timeout = opts.Timeout
@@ -391,7 +439,7 @@ func trialSpec(id string, t *Task, a armSurfaces, datasetRoot, repo string, opts
 // gradeResult turns one runner result into its stored records: it judges a
 // valid trial of a rubric task blindly (a judgment that is not ok makes the
 // trial invalid), grades it, and prices its usage.
-func gradeResult(ctx context.Context, p trialPlan, r evalcore.ParallelResult, prices pricing.PriceTable, opts ExecOptions) (TrialRecord, []GraderRecord, *JudgmentRecord) {
+func gradeResult(ctx context.Context, p trialPlan, r evalcore.ParallelResult, prices pricing.PriceTable, jModel string, opts ExecOptions) (TrialRecord, []GraderRecord, *JudgmentRecord) {
 	out := r.Output
 	switch {
 	case r.Err != nil && resultStatus(r) == evalcore.StatusMissing:
@@ -410,7 +458,7 @@ func gradeResult(ctx context.Context, p trialPlan, r evalcore.ParallelResult, pr
 		if timeout <= 0 {
 			timeout = evalcore.DefaultTimeout
 		}
-		j := evalcore.Judge(ctx, opts.JudgeRunner, judgeModel(opts), timeout, req)
+		j := evalcore.Judge(ctx, opts.JudgeRunner, jModel, timeout, req)
 		judgment = &j
 		jrec = &JudgmentRecord{TrialID: p.trial.ID, RubricDigest: j.RubricDigest, Status: j.Status,
 			Score: finiteOr(j.Score, 0), Passed: j.Pass, CriteriaJSON: mustJSON(j.Criteria), Error: j.Error}
@@ -422,7 +470,7 @@ func gradeResult(ctx context.Context, p trialPlan, r evalcore.ParallelResult, pr
 
 	rec := TrialRecord{
 		TrialID: p.trial.ID, TaskID: p.task.ID, Surface: p.task.Surface, Arm: p.arm, BlockIdx: p.trial.Pair,
-		Status: out.Status, InvalidReason: out.InvalidReason, WallMS: out.WallMS, Turns: out.Turns,
+		Status: out.Status, InvalidReason: out.InvalidReason, Error: out.Error, WallMS: out.WallMS, Turns: out.Turns,
 		InputTokens: out.Usage.Input, OutputTokens: out.Usage.Output, CacheReadTokens: out.Usage.CacheRead,
 		CacheWriteTokens: out.Usage.CacheWrite, TotalTokens: out.Usage.TotalTokens,
 		FinalText: out.FinalText, TrajectoryJSON: mustJSON(nonNil(out.Trajectory)), FailuresJSON: "[]",
@@ -431,8 +479,10 @@ func gradeResult(ctx context.Context, p trialPlan, r evalcore.ParallelResult, pr
 		rec.CacheHitRatio = finiteOr(*out.Usage.CacheHitRatio, 0)
 	}
 	if out.Status == evalcore.StatusOK {
-		failures := gradeTrial(expect, &out, judgment)
-		rec.Passed = len(failures) == 0
+		failures := gradeTrialWithSkills(expect, &out, judgment, p.armHasSkills)
+		qualityOK, effOK := evalcore.PillarPass(failures)
+		rec.Passed = qualityOK
+		rec.EfficiencyPassed = effOK
 		rec.FailuresJSON = mustJSON(nonNil(failures))
 		if usd, ok := CostFromUsage(prices, opts.Binding.Provider, opts.Binding.Model, out.Usage); ok {
 			rec.USDCost = &usd

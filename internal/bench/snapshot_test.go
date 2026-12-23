@@ -103,3 +103,94 @@ func TestReadSnapshotRefusesMalformedInput(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotCarriesTheAdditiveFieldsDeterministically(t *testing.T) {
+	snap := fakeSnapshot(t)
+	if snap.HarnessVersion != "1.2.3" {
+		t.Errorf("HarnessVersion = %q", snap.HarnessVersion)
+	}
+	var bare, full bench.SnapshotArm
+	for _, a := range snap.Arms {
+		if a.Arm == "bare" {
+			bare = a
+		} else {
+			full = a
+		}
+	}
+	if full.MedianTokens == nil || *full.MedianTokens != 150 || full.MedianUSD == nil || *full.MedianUSD != 0.02 ||
+		full.CostPerPassUSD == nil || full.EfficiencyPassRate == nil || full.CacheKnown == nil || !*full.CacheKnown {
+		t.Errorf("full-baseline additive fields = %+v", full)
+	}
+	if bare.MedianUSD != nil || bare.CostPerPassUSD != nil || bare.MedianTokens == nil {
+		t.Errorf("an unpriced arm has token medians only: %+v", bare)
+	}
+	// t2/full-baseline's per-task cell medians.
+	cell := snap.Tasks[1].Arms[1]
+	if cell.MedianTokens == nil || *cell.MedianTokens != 160 || cell.MedianUSD == nil || *cell.MedianUSD != 0.03 {
+		t.Errorf("task cell = %+v", cell)
+	}
+	first := writeSnapshot(t, snap)
+	if strings.Contains(string(first), secretError) || strings.Contains(string(first), `"error"`) {
+		t.Errorf("snapshot leaks a trial error:\n%s", first)
+	}
+
+	run := fakeRun("run-1", time.Now())
+	run.HarnessVersion = secretPath
+	if _, err := bench.NewSnapshot(run, "baseline-1"); err == nil {
+		t.Error("NewSnapshot accepted a harness version that looks like a local path")
+	}
+}
+
+func TestReadSnapshotAcceptsPreAdditiveV1Snapshot(t *testing.T) {
+	const legacy = `{
+  "schema": "lotan.bench.snapshot/v1",
+  "snapshot_id": "baseline-legacy",
+  "dataset_id": "ds",
+  "dataset_version": "1",
+  "git_sha": "abc123",
+  "created_at": "2025-01-02T03:04:05Z",
+  "harness": "pi",
+  "model": "m",
+  "tier": "balanced",
+  "matrix": "ablation-4",
+  "repeats": 3,
+  "arms": [
+    {
+      "arm": "bare",
+      "trials": 3,
+      "valid": 3,
+      "passed": 1,
+      "pass_rate": 0.333333,
+      "wilson_ci": [0.06, 0.79],
+      "pass_at_k": 0.5,
+      "pass_pow_k": 0.1,
+      "mean_tokens": 100,
+      "mean_usd": 0.01,
+      "mean_wall_ms": 1000,
+      "mean_cache_hit_ratio": 0.5,
+      "pareto_optimal": true
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "t1",
+      "arms": [
+        {"arm": "bare", "pass_rate": 0.333333, "pass_pow_k": 0.1, "mean_tokens": 100, "mean_usd": 0.01}
+      ]
+    }
+  ],
+  "verdict": {"verdict": "keep", "reason": "ok"}
+}`
+	s, err := bench.ReadSnapshot(strings.NewReader(legacy))
+	if err != nil {
+		t.Fatalf("pre-additive snapshot no longer reads: %v", err)
+	}
+	a := s.Arms[0]
+	if s.HarnessVersion != "" || a.MedianTokens != nil || a.MedianUSD != nil || a.CostPerPassUSD != nil ||
+		a.EfficiencyPassRate != nil || a.CacheKnown != nil {
+		t.Errorf("legacy snapshot grew fields: %+v (harness_version %q)", a, s.HarnessVersion)
+	}
+	if c := s.Tasks[0].Arms[0]; c.MedianTokens != nil || c.MedianUSD != nil {
+		t.Errorf("legacy task cell grew fields: %+v", c)
+	}
+}

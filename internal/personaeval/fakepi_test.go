@@ -45,6 +45,10 @@ type invocation struct {
 var directiveRE = regexp.MustCompile(`fake\[([^\]]*)\] (tool|reply) ([^\n]+)`)
 
 func fakePiMain() int {
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println("0.0.0-test")
+		return 0
+	}
 	inv := invocation{Args: os.Args[1:]}
 	for i := 0; i < len(inv.Args); i++ {
 		a := inv.Args[i]

@@ -66,13 +66,15 @@ var (
 
 // Manifest is the parsed bench.toml.
 type Manifest struct {
-	SchemaVersion  int        `toml:"schema_version"`
-	DatasetID      string     `toml:"dataset_id"`
-	DatasetVersion string     `toml:"dataset_version"`
-	DefaultMatrix  string     `toml:"default_matrix"`
-	DefaultRepeats int        `toml:"default_repeats"`
-	Guardrails     Guardrails `toml:"guardrails"`
-	Matrices       []Matrix   `toml:"matrices"`
+	SchemaVersion  int    `toml:"schema_version"`
+	DatasetID      string `toml:"dataset_id"`
+	DatasetVersion string `toml:"dataset_version"`
+	DefaultMatrix  string `toml:"default_matrix"`
+	DefaultRepeats int    `toml:"default_repeats"`
+	// DefaultJudgeModel is the optional judge model for graded pillars.
+	DefaultJudgeModel string     `toml:"default_judge_model"`
+	Guardrails        Guardrails `toml:"guardrails"`
+	Matrices          []Matrix   `toml:"matrices"`
 }
 
 // Guardrails are the cost and quality limits a candidate verdict enforces.
@@ -81,11 +83,14 @@ type Guardrails struct {
 	MaxTokenTaxPct   float64 `toml:"max_token_tax_pct"`
 	MinCacheHitRatio float64 `toml:"min_cache_hit_ratio"`
 	MinPassPowKDelta float64 `toml:"min_pass_pow_k_delta"`
+	// MaxSignTestP is the largest paired sign-test p-value at which a
+	// pass-rate delta counts as significant; 1.0 disables the gate.
+	MaxSignTestP float64 `toml:"max_sign_test_p"`
 }
 
 // DefaultGuardrails are applied for every guardrail bench.toml leaves unset.
 func DefaultGuardrails() Guardrails {
-	return Guardrails{MaxUSDDeltaPct: 25, MaxTokenTaxPct: 30, MinCacheHitRatio: 0.25, MinPassPowKDelta: 0}
+	return Guardrails{MaxUSDDeltaPct: 25, MaxTokenTaxPct: 30, MinCacheHitRatio: 0.25, MinPassPowKDelta: 0, MaxSignTestP: 0.10}
 }
 
 // Task is one tasks/<id>.toml.
@@ -312,6 +317,9 @@ func (d *Dataset) check(opts ValidateOptions) []Issue {
 	}
 	if g.MinCacheHitRatio < 0 || g.MinCacheHitRatio > 1 {
 		add("", manifestFile, "guardrails.min_cache_hit_ratio must be within [0, 1]")
+	}
+	if !(g.MaxSignTestP > 0 && g.MaxSignTestP <= 1) {
+		add("", manifestFile, "guardrails.max_sign_test_p must be within (0, 1], got %v", g.MaxSignTestP)
 	}
 	seenMatrix := map[string]bool{MatrixAblation4: true}
 	for _, mx := range m.Matrices {

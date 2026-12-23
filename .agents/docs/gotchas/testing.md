@@ -51,6 +51,14 @@
   with `-` is a package path: prepare refuses it unless it exists in the skill
   package, and the runner rewrites it to the snapshot. Pass a work-directory
   path as `--flag=evals/fixtures/x/repo/FILE`, never as a separate argument.
+- A Build pane exports `LOTAN_REPO` (the primary checkout) and `LOTAN_STATE_DIR`.
+  An ad-hoc `lotan init`, `activate` or `update` probe run from a scratch dir
+  inherits them and writes into the primary checkout, not the scratch repo.
+  Probe with `env -i PATH=/usr/bin:/bin HOME=<scratch> lotan ...` (the itest
+  `Env` already drops every `LOTAN_*` variable).
+- The Dolt double also answers `doltbeads.Create` (issue prefix `app`, ids
+  `app-<4>`), `caused-by` edges and `metadata`: `DoltServer.Issues` and
+  `Issue(...).CausedBy` / `.Metadata` let a hub scenario assert filed beads.
 - The governed hub action routes (`clear-exhausted`, `kill-pane`,
   `drain-add`, `lease abort`) answer `503` without `Options.Store`, and
   `clear-exhausted`/`kill-pane` spend a 1-per-run rolling 24h budget, so a
@@ -62,3 +70,9 @@
   agy shim's `CrashOn`) and leaves the timeout path to `runner_test.go`. For
   the same reason (plus the 10s `RepoState` refresh) a headless question
   escalation's auto-resolve on answer is unit-tested only.
+- `evalcore.PiRunner` sandboxes every trial fail-closed (`bwrap`/`sandbox-exec`).
+  A unit test driving a fake `pi` sets `UnsafeNoSandbox: true` (the fake re-execs
+  the test binary, which the sandbox does not mount); sandbox wiring is tested
+  with the pass-through `fakeSandbox` in `internal/evalcore/fakesandbox_test.go`.
+  `bwrap` cannot mount onto a symlink (`/etc/resolv.conf` under
+  systemd-resolved), so the policy binds such `/etc` targets at their own path.

@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.17.0](https://github.com/tehomio/lotan/compare/v0.16.1...v0.17.0) (2026-12-23)
+
+
+### Features
+
+* **lgw5:** [epic] Closed-Loop QA Breaker & Automated Escaped-Defect Remediation (closed-loop-qa-escaped-defects) ([#510](https://github.com/tehomio/lotan/issues/510)) ([d9c828d](https://github.com/tehomio/lotan/commit/d9c828d972a3c25b51f28033751b5777be8a9440))
+* **te9ze:** Benchmark Scoring Validity, Runner Isolation & Golden Dataset Hardening ([#591](https://github.com/tehomio/lotan/issues/591)) ([14fc887](https://github.com/tehomio/lotan/commit/14fc88725c749a7eac612e6c6d86fea5c73302e9))
+
+
+### Bug Fixes
+
+* **itest:** fit Tier-1 integration suite in its 60s CI budget (lotan-0nbiy) ([#588](https://github.com/tehomio/lotan/issues/588)) ([c38addd](https://github.com/tehomio/lotan/commit/c38addd5117c3e0429dc5ad7a78ba298c95f80cc))
+
 ## [0.16.1](https://github.com/tehomio/lotan/compare/v0.16.0...v0.16.1) (2026-12-22)
 
 

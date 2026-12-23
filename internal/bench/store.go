@@ -46,6 +46,8 @@ type RunRecord struct {
 	MatrixName     string
 	GitSHA         string
 	Harness        string
+	// HarnessVersion is the harness binary's reported version, when known.
+	HarnessVersion string
 	Model          string
 	Tier           string
 	Repeats        int
@@ -76,19 +78,39 @@ type ArmSummary struct {
 	MeanWallMS        float64
 	MeanCacheHitRatio float64
 	ParetoOptimal     bool
+	// MedianTokens and MedianUSD are the mean over tasks of each task's
+	// median valid-trial tokens and USD; MedianKnown is true when the arm has
+	// at least one task with a valid trial, and MedianUSD needs USDKnown.
+	MedianTokens float64
+	MedianUSD    float64
+	MedianKnown  bool
+	// CostPerPassUSD is MedianUSD / PassRate, known only for a priced arm
+	// with at least one pass.
+	CostPerPassUSD   float64
+	CostPerPassKnown bool
+	// CacheKnown is whether any valid trial carried cache telemetry.
+	CacheKnown bool
+	// EfficiencyPassRate is the share of valid trials that passed the
+	// efficiency pillar.
+	EfficiencyPassRate float64
+	EfficiencyKnown    bool
 }
 
 // TrialRecord is one graded trial. FinalText and TrajectoryJSON are the raw
 // transcript; they live only in the local store and never reach a snapshot.
 type TrialRecord struct {
-	TrialID          string
-	TaskID           string
-	Surface          string
-	Arm              string
-	BlockIdx         int
-	Status           string
-	InvalidReason    string
-	Passed           bool
+	TrialID       string
+	TaskID        string
+	Surface       string
+	Arm           string
+	BlockIdx      int
+	Status        string
+	InvalidReason string
+	Passed        bool
+	// Error is the trial's failure text (local store only, never in a
+	// snapshot); EfficiencyPassed is whether it passed the efficiency pillar.
+	Error            string
+	EfficiencyPassed bool
 	WallMS           int64
 	Turns            int
 	InputTokens      int64
@@ -140,6 +162,101 @@ type Run struct {
 type Store struct {
 	db       *sql.DB
 	readOnly bool
+	// cols records which additive columns (as "table.column") the database
+	// has. A read-only store may be a pre-migration database, so reads select
+	// a typed default for an absent column instead of failing.
+	cols map[string]bool
+}
+
+// additiveColumn is a column added after schema v1 shipped. It is added with a
+// default so older rows read back unchanged and the schema version stays 1.
+type additiveColumn struct{ table, name, def string }
+
+var additiveColumns = []additiveColumn{
+	{"bench_runs", "harness_version", "TEXT NOT NULL DEFAULT ''"},
+	{"bench_arm_summaries", "median_tokens", "REAL NOT NULL DEFAULT 0"},
+	{"bench_arm_summaries", "median_usd", "REAL NOT NULL DEFAULT 0"},
+	{"bench_arm_summaries", "median_known", "INTEGER NOT NULL DEFAULT 0"},
+	{"bench_arm_summaries", "cost_per_pass_usd", "REAL NOT NULL DEFAULT 0"},
+	{"bench_arm_summaries", "cost_per_pass_known", "INTEGER NOT NULL DEFAULT 0"},
+	{"bench_arm_summaries", "cache_known", "INTEGER NOT NULL DEFAULT 0"},
+	{"bench_arm_summaries", "efficiency_pass_rate", "REAL NOT NULL DEFAULT 0"},
+	{"bench_arm_summaries", "efficiency_known", "INTEGER NOT NULL DEFAULT 0"},
+	{"bench_trials", "error", "TEXT NOT NULL DEFAULT ''"},
+	{"bench_trials", "efficiency_passed", "INTEGER NOT NULL DEFAULT 1"},
+}
+
+// queryer is the read half of *sql.DB and *sql.Tx.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// tableColumns lists the column names of table.
+func tableColumns(ctx context.Context, q queryer, table string) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]bool{}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		out[name] = true
+	}
+	return out, rows.Err()
+}
+
+// loadAdditiveColumns probes which additive columns the database has.
+func (s *Store) loadAdditiveColumns(ctx context.Context, q queryer) error {
+	s.cols = map[string]bool{}
+	have := map[string]map[string]bool{}
+	for _, c := range additiveColumns {
+		if have[c.table] == nil {
+			cols, err := tableColumns(ctx, q, c.table)
+			if err != nil {
+				return err
+			}
+			have[c.table] = cols
+		}
+		s.cols[c.table+"."+c.name] = have[c.table][c.name]
+	}
+	return nil
+}
+
+// ensureAdditiveColumns adds each missing additive column; it is idempotent.
+func ensureAdditiveColumns(ctx context.Context, tx *sql.Tx) error {
+	have := map[string]map[string]bool{}
+	for _, c := range additiveColumns {
+		if have[c.table] == nil {
+			cols, err := tableColumns(ctx, tx, c.table)
+			if err != nil {
+				return err
+			}
+			have[c.table] = cols
+		}
+		if have[c.table][c.name] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE `+c.table+` ADD COLUMN `+c.name+` `+c.def); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sel is the SELECT expression for an additive column: the column itself when
+// the database has it, else the typed literal lit, aliased to the column name.
+func (s *Store) sel(table, col, lit string) string {
+	if s.cols[table+"."+col] {
+		return col
+	}
+	return lit + " AS " + col
 }
 
 // StorePath is where the store lives inside stateDir.
@@ -232,6 +349,10 @@ func OpenReadOnly(stateDir string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := s.loadAdditiveColumns(context.Background(), db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("bench store: %w", err)
+	}
 	return s, nil
 }
 
@@ -267,15 +388,29 @@ func (s *Store) initSchema() error {
 		strconv.Itoa(StoreSchemaVersion)); err != nil {
 		return fmt.Errorf("bench store: %w", err)
 	}
+	// Refuse a foreign version before any additive ALTER; the deferred Rollback
+	// then leaves a future-version store untouched.
+	if err := checkVersion(ctx, tx); err != nil {
+		return err
+	}
+	if err := ensureAdditiveColumns(ctx, tx); err != nil {
+		return fmt.Errorf("bench store: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("bench store: %w", err)
 	}
-	return s.checkVersion(ctx)
+	if err := s.loadAdditiveColumns(ctx, s.db); err != nil {
+		return fmt.Errorf("bench store: %w", err)
+	}
+	return nil
 }
 
-func (s *Store) checkVersion(ctx context.Context) error {
+func (s *Store) checkVersion(ctx context.Context) error { return checkVersion(ctx, s.db) }
+
+// checkVersion refuses a store whose schema_version is not StoreSchemaVersion.
+func checkVersion(ctx context.Context, q queryer) error {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM bench_meta WHERE key = 'schema_version'`).Scan(&v)
+	err := q.QueryRowContext(ctx, `SELECT value FROM bench_meta WHERE key = 'schema_version'`).Scan(&v)
 	if err != nil {
 		return fmt.Errorf("bench store: reading schema_version: %w", err)
 	}
@@ -315,7 +450,8 @@ func (r Run) validate() error {
 			return fmt.Errorf("run %q: arm %q is empty or repeated", r.RunID, a.Arm)
 		}
 		arms[a.Arm] = true
-		if !finite(a.PassRate, a.WilsonLo, a.WilsonHi, a.PassAtK, a.PassPowK, a.MeanTokens, a.MeanUSD, a.MeanWallMS, a.MeanCacheHitRatio) {
+		if !finite(a.PassRate, a.WilsonLo, a.WilsonHi, a.PassAtK, a.PassPowK, a.MeanTokens, a.MeanUSD, a.MeanWallMS, a.MeanCacheHitRatio,
+			a.MedianTokens, a.MedianUSD, a.CostPerPassUSD, a.EfficiencyPassRate) {
 			return fmt.Errorf("run %q: arm %q has a non-finite metric", r.RunID, a.Arm)
 		}
 	}
@@ -380,26 +516,38 @@ func (s *Store) SaveRun(ctx context.Context, r Run) error {
 		_, err := tx.ExecContext(ctx, q, args...)
 		return err
 	}
-	if err := exec(`INSERT INTO bench_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if err := exec(`INSERT INTO bench_runs (run_id, dataset_id, dataset_version, matrix_name, git_sha,
+			harness, model, tier, repeats, created_at, status, verdict, verdict_reason, config_json, harness_version)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.RunID, r.DatasetID, r.DatasetVersion, r.MatrixName, r.GitSHA, r.Harness, r.Model, r.Tier,
 		r.Repeats, r.CreatedAt.UTC().Format(storeTimeLayout), r.Status, r.Verdict, r.VerdictReason,
-		r.ConfigJSON); err != nil {
+		r.ConfigJSON, r.HarnessVersion); err != nil {
 		return fmt.Errorf("bench store: %w", err)
 	}
 	for _, a := range r.Arms {
-		if err := exec(`INSERT INTO bench_arm_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		if err := exec(`INSERT INTO bench_arm_summaries (run_id, arm, trials, valid, passed, pass_rate,
+			wilson_lo, wilson_hi, pass_at_k, pass_pow_k, mean_tokens, mean_usd, usd_known, mean_wall_ms,
+			mean_cache_hit_ratio, pareto_optimal, median_tokens, median_usd, median_known,
+			cost_per_pass_usd, cost_per_pass_known, cache_known, efficiency_pass_rate, efficiency_known)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.RunID, a.Arm, a.Trials, a.Valid, a.Passed, a.PassRate, a.WilsonLo, a.WilsonHi,
 			a.PassAtK, a.PassPowK, a.MeanTokens, a.MeanUSD, b2i(a.USDKnown), a.MeanWallMS,
-			a.MeanCacheHitRatio, b2i(a.ParetoOptimal)); err != nil {
+			a.MeanCacheHitRatio, b2i(a.ParetoOptimal), a.MedianTokens, a.MedianUSD, b2i(a.MedianKnown),
+			a.CostPerPassUSD, b2i(a.CostPerPassKnown), b2i(a.CacheKnown), a.EfficiencyPassRate,
+			b2i(a.EfficiencyKnown)); err != nil {
 			return fmt.Errorf("bench store: %w", err)
 		}
 	}
 	for _, t := range r.Trials {
-		if err := exec(`INSERT INTO bench_trials VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		if err := exec(`INSERT INTO bench_trials (run_id, trial_id, task_id, surface, arm, block_idx, status,
+			invalid_reason, passed, wall_ms, turns, input_tokens, output_tokens, cache_read_tokens,
+			cache_write_tokens, total_tokens, cache_hit_ratio, usd_cost, final_text, trajectory_json,
+			failures_json, error, efficiency_passed)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.RunID, t.TrialID, t.TaskID, t.Surface, t.Arm, t.BlockIdx, t.Status, t.InvalidReason,
 			b2i(t.Passed), t.WallMS, t.Turns, t.InputTokens, t.OutputTokens, t.CacheReadTokens,
 			t.CacheWriteTokens, t.TotalTokens, t.CacheHitRatio, t.USDCost, t.FinalText,
-			t.TrajectoryJSON, t.FailuresJSON); err != nil {
+			t.TrajectoryJSON, t.FailuresJSON, t.Error, b2i(t.EfficiencyPassed)); err != nil {
 			return fmt.Errorf("bench store: %w", err)
 		}
 	}
@@ -421,8 +569,12 @@ func (s *Store) SaveRun(ctx context.Context, r Run) error {
 	return nil
 }
 
-const runColumns = `run_id, dataset_id, dataset_version, matrix_name, git_sha, harness, model, tier,
-	repeats, created_at, status, verdict, verdict_reason, config_json`
+// runColumns is the bench_runs SELECT list, in scanRun's order.
+func (s *Store) runColumns() string {
+	return `run_id, dataset_id, dataset_version, matrix_name, git_sha, harness, model, tier,
+	repeats, created_at, status, verdict, verdict_reason, config_json, ` +
+		s.sel("bench_runs", "harness_version", "''")
+}
 
 type scanner interface{ Scan(...any) error }
 
@@ -430,7 +582,8 @@ func scanRun(sc scanner) (RunRecord, error) {
 	var r RunRecord
 	var created string
 	if err := sc.Scan(&r.RunID, &r.DatasetID, &r.DatasetVersion, &r.MatrixName, &r.GitSHA, &r.Harness,
-		&r.Model, &r.Tier, &r.Repeats, &created, &r.Status, &r.Verdict, &r.VerdictReason, &r.ConfigJSON); err != nil {
+		&r.Model, &r.Tier, &r.Repeats, &created, &r.Status, &r.Verdict, &r.VerdictReason, &r.ConfigJSON,
+		&r.HarnessVersion); err != nil {
 		return r, err
 	}
 	t, err := time.Parse(storeTimeLayout, created)
@@ -444,7 +597,7 @@ func scanRun(sc scanner) (RunRecord, error) {
 // ListRuns returns every stored run header, newest first.
 func (s *Store) ListRuns(ctx context.Context) ([]RunRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+runColumns+` FROM bench_runs ORDER BY created_at DESC, run_id DESC`)
+		`SELECT `+s.runColumns()+` FROM bench_runs ORDER BY created_at DESC, run_id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("bench store: %w", err)
 	}
@@ -472,7 +625,7 @@ func (s *Store) GetRun(ctx context.Context, runID string) (Run, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	head, err := scanRun(tx.QueryRowContext(ctx, `SELECT `+runColumns+` FROM bench_runs WHERE run_id = ?`, runID))
+	head, err := scanRun(tx.QueryRowContext(ctx, `SELECT `+s.runColumns()+` FROM bench_runs WHERE run_id = ?`, runID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, fmt.Errorf("%w: %s", ErrRunNotFound, runID)
 	}
@@ -499,33 +652,44 @@ func (s *Store) GetRun(ctx context.Context, runID string) (Run, error) {
 		each  func(scanner) error
 	}{
 		{`SELECT arm, trials, valid, passed, pass_rate, wilson_lo, wilson_hi, pass_at_k, pass_pow_k,
-			mean_tokens, mean_usd, usd_known, mean_wall_ms, mean_cache_hit_ratio, pareto_optimal
+			mean_tokens, mean_usd, usd_known, mean_wall_ms, mean_cache_hit_ratio, pareto_optimal, ` +
+			s.sel("bench_arm_summaries", "median_tokens", "0") + `, ` +
+			s.sel("bench_arm_summaries", "median_usd", "0") + `, ` +
+			s.sel("bench_arm_summaries", "median_known", "0") + `, ` +
+			s.sel("bench_arm_summaries", "cost_per_pass_usd", "0") + `, ` +
+			s.sel("bench_arm_summaries", "cost_per_pass_known", "0") + `, ` +
+			s.sel("bench_arm_summaries", "cache_known", "0") + `, ` +
+			s.sel("bench_arm_summaries", "efficiency_pass_rate", "0") + `, ` +
+			s.sel("bench_arm_summaries", "efficiency_known", "0") + `
 			FROM bench_arm_summaries WHERE run_id = ? ORDER BY arm`, func(sc scanner) error {
 			var a ArmSummary
-			var known, pareto int
+			var known, pareto, medKnown, cppKnown, cacheKnown, effKnown int
 			if err := sc.Scan(&a.Arm, &a.Trials, &a.Valid, &a.Passed, &a.PassRate, &a.WilsonLo, &a.WilsonHi,
 				&a.PassAtK, &a.PassPowK, &a.MeanTokens, &a.MeanUSD, &known, &a.MeanWallMS,
-				&a.MeanCacheHitRatio, &pareto); err != nil {
+				&a.MeanCacheHitRatio, &pareto, &a.MedianTokens, &a.MedianUSD, &medKnown, &a.CostPerPassUSD,
+				&cppKnown, &cacheKnown, &a.EfficiencyPassRate, &effKnown); err != nil {
 				return err
 			}
 			a.USDKnown, a.ParetoOptimal = known != 0, pareto != 0
+			a.MedianKnown, a.CostPerPassKnown, a.CacheKnown, a.EfficiencyKnown = medKnown != 0, cppKnown != 0, cacheKnown != 0, effKnown != 0
 			run.Arms = append(run.Arms, a)
 			return nil
 		}},
 		{`SELECT trial_id, task_id, surface, arm, block_idx, status, invalid_reason, passed, wall_ms, turns,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens,
-			cache_hit_ratio, usd_cost, final_text, trajectory_json, failures_json
+			cache_hit_ratio, usd_cost, final_text, trajectory_json, failures_json, ` +
+			s.sel("bench_trials", "error", "''") + `, ` + s.sel("bench_trials", "efficiency_passed", "1") + `
 			FROM bench_trials WHERE run_id = ? ORDER BY trial_id`, func(sc scanner) error {
 			var t TrialRecord
-			var passed int
+			var passed, effPassed int
 			var usd sql.NullFloat64
 			if err := sc.Scan(&t.TrialID, &t.TaskID, &t.Surface, &t.Arm, &t.BlockIdx, &t.Status,
 				&t.InvalidReason, &passed, &t.WallMS, &t.Turns, &t.InputTokens, &t.OutputTokens,
 				&t.CacheReadTokens, &t.CacheWriteTokens, &t.TotalTokens, &t.CacheHitRatio, &usd,
-				&t.FinalText, &t.TrajectoryJSON, &t.FailuresJSON); err != nil {
+				&t.FinalText, &t.TrajectoryJSON, &t.FailuresJSON, &t.Error, &effPassed); err != nil {
 				return err
 			}
-			t.Passed = passed != 0
+			t.Passed, t.EfficiencyPassed = passed != 0, effPassed != 0
 			if usd.Valid {
 				t.USDCost = &usd.Float64
 			}
@@ -619,11 +783,15 @@ type runSize struct {
 
 // payloadSizes returns every run with its payload estimate, newest first.
 func (s *Store) payloadSizes(ctx context.Context) ([]runSize, error) {
+	trialErrorSize := ""
+	if s.cols["bench_trials.error"] {
+		trialErrorSize = ` + IFNULL(LENGTH(CAST(t.error AS BLOB)),0)`
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT r.run_id, r.created_at, r.status,
 			IFNULL(LENGTH(CAST(r.config_json AS BLOB)), 0)
 			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(CAST(t.final_text AS BLOB)),0) + IFNULL(LENGTH(CAST(t.trajectory_json AS BLOB)),0)
-				+ IFNULL(LENGTH(CAST(t.failures_json AS BLOB)),0) + IFNULL(LENGTH(CAST(t.invalid_reason AS BLOB)),0)), 0)
+				+ IFNULL(LENGTH(CAST(t.failures_json AS BLOB)),0) + IFNULL(LENGTH(CAST(t.invalid_reason AS BLOB)),0)`+trialErrorSize+`), 0)
 				FROM bench_trials t WHERE t.run_id = r.run_id)
 			+ (SELECT IFNULL(SUM(IFNULL(LENGTH(CAST(g.output AS BLOB)),0)), 0)
 				FROM bench_graders g WHERE g.run_id = r.run_id)
