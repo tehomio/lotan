@@ -378,7 +378,10 @@ func (r *plRun) transition(from, next hubstore.ReleasePlan, why string) bool {
 		next.WaitingReason = ""
 	}
 	next.UpdatedAt = r.now
-	if err := r.m.Store.UpdateReleasePlan(r.ctx, next); err != nil {
+	if err := r.m.Store.UpdateReleasePlanIfState(r.ctx, next, from.State); err != nil {
+		if errors.Is(err, hubstore.ErrReleasePlanConflict) {
+			return false // another writer moved it; the next tick sees the new state
+		}
 		r.fail("plan %s: recording %s: %w", from.PlanID, next.State, err)
 		return false
 	}
@@ -429,12 +432,21 @@ func (r *plRun) wake(kind string, sev supervisorflows.WakeSeverity, target, summ
 	})
 }
 
+func isWaivedQual(q hubstore.ReleaseQualification) bool {
+	return q.Status == hubstore.ReleaseQualWaived || q.WaivedBy != ""
+}
+
 func (r *plRun) putQual(q hubstore.ReleaseQualification) (hubstore.ReleaseQualification, bool) {
 	q.UpdatedAt = r.now
 	out, err := r.m.Store.UpsertReleaseQualification(r.ctx, q)
 	if err != nil {
 		r.fail("qualification %s: recording: %w", q.QualID, err)
 		return q, false
+	}
+	if isWaivedQual(out) && !isWaivedQual(q) {
+		// A human waived this qualification concurrently; keep the stored
+		// waived row and stop transitioning it on this tick.
+		return out, false
 	}
 	r.changed = true
 	return out, true
@@ -604,7 +616,11 @@ func (r *plRun) qualify(p hubstore.ReleasePlan) {
 		if r.owner != nil {
 			stagingSkippedForOwner = true
 		} else {
-			q = r.stage(p, q)
+			var ok bool
+			q, ok = r.stage(p, q)
+			if !ok {
+				return
+			}
 		}
 	}
 	switch q.Status {
@@ -648,7 +664,7 @@ func (r *plRun) stagingDue(p hubstore.ReleasePlan, q hubstore.ReleaseQualificati
 // outcome on the qualification and a ring0_staging promotion row. A failed
 // staging deploy fails the qualification; a deploy the executor refused
 // (deploy_hold, missing approval) leaves it open and wakes a person.
-func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) hubstore.ReleaseQualification {
+func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) (hubstore.ReleaseQualification, bool) {
 	if r.pol.StagingAdapter == "" || r.m.Deploy == nil {
 		why := "no staging adapter is configured"
 		if r.pol.StagingAdapter != "" {
@@ -657,7 +673,7 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) h
 		r.wake(WakeReleaseStagingBlocked, supervisorflows.WakeEscalate, p.PlanID,
 			fmt.Sprintf("Release plan %s requires Ring 0b staging of %s but %s", p.PlanID, shortSHA(q.HeadSHA), why), q.HeadSHA,
 			map[string]any{"plan_id": p.PlanID, "head_sha": q.HeadSHA, "rc_tag": q.RCTag})
-		return q
+		return q, true
 	}
 	promo := hubstore.ReleasePromotion{
 		PromoID: releasePromoID(p.HubRepoID, p.PlanID, q.HeadSHA, hubstore.ReleaseRing0Staging), HubRepoID: p.HubRepoID,
@@ -678,7 +694,7 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) h
 		r.wake(WakeReleaseStagingBlocked, supervisorflows.WakeEscalate, p.PlanID,
 			fmt.Sprintf("Release plan %s requires Ring 0b staging of %s but the deploy was refused: %s", p.PlanID, shortSHA(q.HeadSHA), why), q.HeadSHA,
 			map[string]any{"plan_id": p.PlanID, "head_sha": q.HeadSHA, "rc_tag": q.RCTag, "reason": why})
-		return q
+		return q, true
 	}
 	done := r.now
 	promo.CompletedAt = &done
@@ -701,8 +717,7 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) h
 			map[string]any{"adapter": r.pol.StagingAdapter, "head_sha": q.HeadSHA, "rc_tag": q.RCTag})
 	}
 	r.putPromo(promo)
-	q, _ = r.putQual(q)
-	return q
+	return r.putQual(q)
 }
 
 // planApprovedByPerson reports whether a person approved the plan's
@@ -841,7 +856,10 @@ func (r *plRun) rcFailed(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualifi
 	next.RCCyclesUsed = max(p.RCCyclesUsed+1, q.Cycle)
 	next.MaxRCCycles = maxCycles
 	exhausted := next.RCCyclesUsed >= maxCycles
-	bead := r.fileRCBead(p, q)
+	bead, ok := r.fileRCBead(p, q)
+	if !ok {
+		return
+	}
 	next.State = hubstore.ReleasePlanActive
 	why := fmt.Sprintf("RC %s failed cycle %d/%d", shortSHA(q.HeadSHA), next.RCCyclesUsed, maxCycles)
 	if exhausted {
@@ -873,9 +891,9 @@ func (r *plRun) rcFailed(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualifi
 
 // fileRCBead files (idempotently) the repro-first bug bead of a failed RC,
 // records it on the qualification and drains it; "" when none was filed.
-func (r *plRun) fileRCBead(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) string {
+func (r *plRun) fileRCBead(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) (string, bool) {
 	if r.m.Beads == nil {
-		return ""
+		return "", true
 	}
 	fp := releaseFingerprint("rc", p.HubRepoID, p.PlanID, strings.ToLower(q.HeadSHA), fmt.Sprint(q.Cycle))
 	meta, _ := json.Marshal(map[string]any{
@@ -898,7 +916,7 @@ Reproduce first: write a deterministic failing test of the regression before any
 	})
 	if err != nil {
 		r.fail("plan %s: filing the RC bug bead: %w", p.PlanID, err)
-		return ""
+		return "", true
 	}
 	var filed []string
 	_ = json.Unmarshal([]byte(q.FiledBeadsJSON), &filed)
@@ -906,10 +924,12 @@ Reproduce first: write a deterministic failing test of the regression before any
 		filed = append(filed, id)
 		raw, _ := json.Marshal(filed)
 		q.FiledBeadsJSON = string(raw)
-		r.putQual(q)
+		if _, ok := r.putQual(q); !ok {
+			return "", false
+		}
 	}
 	r.drain(id, "release pipeline: RC regression of "+p.PlanID)
-	return id
+	return id, true
 }
 
 func (r *plRun) target() supervisorflows.DefectsTarget {
@@ -1192,10 +1212,35 @@ func (m *ReleasePipelineManager) soakRun(ctx context.Context, hubRepoID, promoID
 	return r, promo, nil
 }
 
+func (r *plRun) isCurrentRing1(promo hubstore.ReleasePromotion) (bool, error) {
+	rows, err := r.m.Store.ListReleasePromotions(r.ctx, hubstore.ReleasePromotionFilter{
+		HubRepoID: r.repo.HubRepoID,
+		Ring:      hubstore.ReleaseRing1ProdSoak,
+	})
+	if err != nil {
+		return false, err
+	}
+	var newest *hubstore.ReleasePromotion
+	for i := range rows {
+		p := &rows[i]
+		if p.Component != promo.Component {
+			continue
+		}
+		if newest == nil || p.StartedAt.After(newest.StartedAt) ||
+			(p.StartedAt.Equal(newest.StartedAt) && (p.UpdatedAt.After(newest.UpdatedAt) ||
+				(p.UpdatedAt.Equal(newest.UpdatedAt) && p.PromoID > newest.PromoID))) {
+			newest = p
+		}
+	}
+	return newest != nil && newest.PromoID == promo.PromoID, nil
+}
+
 func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakFailureOutcome {
 	out := SoakFailureOutcome{PromoID: promo.PromoID, Status: promo.Status, FixBeadID: promo.FixBeadID}
-	terminal := promo.Status == hubstore.ReleasePromoRolledBack || promo.Status == hubstore.ReleasePromoRollbackFailed
-	if terminal && (promo.FixBeadID != "" || !r.pol.AutoFileFixBead) {
+	alreadyFailed := promo.Status == hubstore.ReleasePromoRolledBack ||
+		promo.Status == hubstore.ReleasePromoRollbackFailed ||
+		(promo.Status == hubstore.ReleasePromoFrozen && promo.FailureReason != "")
+	if alreadyFailed && (promo.FixBeadID != "" || !r.pol.AutoFileFixBead) {
 		out.AlreadyHandled = true
 		return out
 	}
@@ -1215,15 +1260,44 @@ func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakF
 		out.FrozenPlans = n
 	}
 
-	// 2. Roll back through lgw5, once.
-	if !terminal {
-		promo.Status = r.rollback(promo, reason)
+	// 2. Automatic rollback runs only for the current Ring 1 promotion while
+	// it is soaking or deploying and its own linked deploy soak is still
+	// running. Any other promotion records the failure without changing what
+	// is deployed.
+	var (
+		noSoakID         bool
+		rollbackSkipped  bool
+		rollbackExecuted bool
+	)
+	if !alreadyFailed {
+		eligibleStatus := promo.Status == hubstore.ReleasePromoSoaking || promo.Status == hubstore.ReleasePromoDeploying
+		current := false
+		if eligibleStatus {
+			var cerr error
+			current, cerr = r.isCurrentRing1(promo)
+			if cerr != nil {
+				r.fail("checking current Ring 1 promotion: %w", cerr)
+			}
+		}
+		switch {
+		case !eligibleStatus || !current:
+			promo.Status = hubstore.ReleasePromoFrozen
+			rollbackSkipped = true
+		case promo.SoakID == "":
+			promo.Status = hubstore.ReleasePromoRollbackFailed
+			noSoakID = true
+		default:
+			status, skipped, executed := r.rollback(promo, reason)
+			promo.Status = status
+			rollbackSkipped = skipped
+			rollbackExecuted = executed
+		}
 		done := r.now
 		promo.CompletedAt, promo.FailureReason = &done, reason
 		if p, ok := r.putPromo(promo); ok {
 			promo = p
 		}
-		if r.pol.FreezeOnSoakFailure {
+		if r.pol.FreezeOnSoakFailure && rollbackExecuted {
 			// lgw5's rollback rewrote the hold reason; restore the freeze's.
 			r.holdTrain(holdReason)
 		}
@@ -1248,7 +1322,12 @@ func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakF
 		"frozen_plans": out.FrozenPlans, "fix_bead": promo.FixBeadID, "origin_epic": promo.OriginEpic,
 	})
 	summary := fmt.Sprintf("Ring 1 soak of %s failed (%s): rolled back, release_hold and patch-only set, %d queued plan(s) frozen", promo.ReleaseTag, reason, out.FrozenPlans)
-	if promo.Status == hubstore.ReleasePromoRollbackFailed {
+	switch {
+	case noSoakID:
+		summary = fmt.Sprintf("Ring 1 soak of %s failed (%s) with no linked deploy soak id: no automatic rollback ran, holds stay set, %d queued plan(s) frozen; needs a human", promo.ReleaseTag, reason, out.FrozenPlans)
+	case rollbackSkipped || promo.Status == hubstore.ReleasePromoFrozen:
+		summary = fmt.Sprintf("Soak failure reported for non-active Ring 1 promotion %s (%s): no automatic rollback ran (nothing deployed changed); release_hold and patch-only set, %d queued plan(s) frozen; needs a human (use POST /rollback if a rollback is wanted)", promo.ReleaseTag, reason, out.FrozenPlans)
+	case promo.Status == hubstore.ReleasePromoRollbackFailed:
 		summary = fmt.Sprintf("Ring 1 soak of %s failed (%s) and the rollback did not leave a verified runtime; holds stay set, %d queued plan(s) frozen; needs a human", promo.ReleaseTag, reason, out.FrozenPlans)
 	}
 	if promo.FixBeadID != "" {
@@ -1279,40 +1358,46 @@ func (r *plRun) holdTrain(reason string) {
 	r.trainChanged = true
 }
 
-// rollback rolls promo's linked lgw5 deploy soak back and returns the
-// promotion's resulting status. A soak lgw5 already rolled back keeps its
-// outcome; no soak or no rollbacker is rollback_failed (nothing verified the
-// runtime), which keeps every hold for a person.
-func (r *plRun) rollback(promo hubstore.ReleasePromotion, reason string) string {
+// rollback rolls promo's own linked lgw5 deploy soak back when that soak is
+// still running (soaking or verifying) and returns the promotion's resulting
+// status, whether rollback was skipped because the soak is no longer running,
+// and whether the rollback runner was invoked. It never falls back to another
+// soak id.
+func (r *plRun) rollback(promo hubstore.ReleasePromotion, reason string) (status string, skipped bool, executed bool) {
 	soakID := promo.SoakID
 	if soakID == "" {
-		soakID = r.prodSoakID()
-	}
-	if soakID == "" {
-		return hubstore.ReleasePromoRollbackFailed
+		return hubstore.ReleasePromoRollbackFailed, false, false
 	}
 	soak, err := r.m.Store.GetDeploySoak(r.ctx, soakID)
 	if err != nil {
 		r.fail("reading soak %s: %w", soakID, err)
-		return hubstore.ReleasePromoRollbackFailed
+		return hubstore.ReleasePromoRollbackFailed, false, false
+	}
+	if soak.HubRepoID != r.repo.HubRepoID {
+		return hubstore.ReleasePromoRollbackFailed, false, false
 	}
 	switch soak.Status {
 	case string(defects.SoakRolledBack):
-		return hubstore.ReleasePromoRolledBack
+		return hubstore.ReleasePromoRolledBack, false, false
 	case string(defects.SoakRollbackFailed):
-		return hubstore.ReleasePromoRollbackFailed
+		return hubstore.ReleasePromoRollbackFailed, false, false
+	case string(defects.SoakSoaking), string(defects.SoakVerifying):
+		// Own deploy soak is still running; proceed with automatic rollback.
+	default:
+		// Soak already finished (e.g. healthy); do not change what is deployed.
+		return hubstore.ReleasePromoFrozen, true, false
 	}
 	if r.m.Rollback == nil {
-		return hubstore.ReleasePromoRollbackFailed
+		return hubstore.ReleasePromoRollbackFailed, false, false
 	}
 	rolled, rr, err := r.m.Rollback.Rollback(r.ctx, soak, "release soak failure: "+reason)
 	if err != nil {
 		r.fail("rolling back soak %s: %w", soakID, err)
 	}
 	if rr == nil || rr.FailedRollback || rolled.Status == string(defects.SoakRollbackFailed) || !rr.RolledBack {
-		return hubstore.ReleasePromoRollbackFailed
+		return hubstore.ReleasePromoRollbackFailed, false, true
 	}
-	return hubstore.ReleasePromoRolledBack
+	return hubstore.ReleasePromoRolledBack, false, true
 }
 
 // fileSoakBead files the P0 (rollback failed) or P1 repro-first fix bead of a
@@ -1458,43 +1543,47 @@ type AttestationVerdict struct {
 // AttestationGate decides whether a Release Please PR's exact head SHA is
 // qualified for release; *ReleasePipelineManager implements it.
 type AttestationGate interface {
-	CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification) (AttestationVerdict, error)
+	CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification, observedAt time.Time) (AttestationVerdict, error)
 }
 
 var _ AttestationGate = (*ReleasePipelineManager)(nil)
 
 // CheckReleasePR implements AttestationGate. A repository that does not
-// require attestation is always satisfied. Otherwise the qualifications of
-// the component pinned to any other head are superseded first (the head
-// moved, so they vouch for nothing), and the PR is satisfied only when the
-// latest qualification of exactly headSHA passed (with Ring 0b staging when
-// its plan requires it) or holds an admin waiver, its plan is not frozen or
-// cancelled, and, for a solo plan or a major release, its release-promote
-// card for that head is approved (or an admin promoted the promote-approval
-// plan at that head directly).
-func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification) (AttestationVerdict, error) {
+// require attestation is always satisfied. Otherwise non-waived qualifications
+// of the component pinned to any other head recorded at or before observedAt
+// (when non-zero) are superseded first unless headSHA is itself already
+// superseded (so a stale-head tick cannot clobber a newer head's qualification),
+// and the PR is satisfied only when the latest qualification of exactly headSHA
+// passed (with Ring 0b staging when its plan requires it) or holds an admin
+// waiver, its plan is not frozen or cancelled, and, for a solo plan or a major
+// release, its release-promote card for that head is approved (or an admin
+// promoted the promote-approval plan at that head directly).
+func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification, observedAt time.Time) (AttestationVerdict, error) {
 	pol := m.policy(repo)
 	if !pol.Enabled || !pol.RequireAttestationForReleasePR {
 		return AttestationVerdict{Satisfied: true}, nil
 	}
-	head := strings.TrimSpace(headSHA)
+	head := strings.ToLower(strings.TrimSpace(headSHA))
 	hold := AttestationVerdict{Reason: "awaiting RC qualification for " + shortSHA7(head), Readiness: &releasetrain.ReadinessGate{Required: true}}
 	if head == "" {
 		return hold, nil
 	}
-	n, err := m.Store.SupersedeOldQualifications(ctx, repo.HubRepoID, component, head, m.now())
+	q, qErr := m.Store.LatestQualificationForSHA(ctx, repo.HubRepoID, head, component)
+	if qErr != nil && !errors.Is(qErr, hubstore.ErrNotFound) {
+		return hold, fmt.Errorf("reading the attestation: %w", qErr)
+	}
+	if qErr == nil && q.Status == hubstore.ReleaseQualSuperseded {
+		return hold, nil
+	}
+	n, err := m.Store.SupersedeOldQualificationsBefore(ctx, repo.HubRepoID, component, head, observedAt, m.now())
 	if err != nil {
 		return hold, fmt.Errorf("superseding stale attestations: %w", err)
 	}
 	if n > 0 && m.OnChange != nil {
 		m.OnChange(repo.HubRepoID)
 	}
-	q, err := m.Store.LatestQualificationForSHA(ctx, repo.HubRepoID, head, component)
-	if errors.Is(err, hubstore.ErrNotFound) {
+	if errors.Is(qErr, hubstore.ErrNotFound) {
 		return hold, nil
-	}
-	if err != nil {
-		return hold, fmt.Errorf("reading the attestation: %w", err)
 	}
 	var plan *hubstore.ReleasePlan
 	if q.PlanID != "" {

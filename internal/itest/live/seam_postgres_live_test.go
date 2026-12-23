@@ -92,6 +92,7 @@ func scratchSchema(t *testing.T, dsn string) string {
 func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=pr-697
+	// itaudit:drift-reviewed=lotan-xc5p6.20
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-04",
 		Boundary: "live",

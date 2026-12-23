@@ -1688,23 +1688,24 @@ func testReleasePipeline(t *testing.T, s Store) {
 		t.Fatalf("GetReleasePlan = (%+v, %v), want %+v", gotPlan, err, p1)
 	}
 
+	prevState := p1.State
 	p1.State = ReleasePlanQualifying
 	p1.RCTag = "v0.20.0-rc.1.abcdef1"
 	p1.RCHeadSHA = "abcdef1234567890"
 	p1.RCCyclesUsed = 1
 	p1.WaitingReason = "waiting: release owned by aaron"
 	p1.UpdatedAt = t0.Add(time.Minute)
-	if err := s.UpdateReleasePlan(ctx, p1); err != nil {
-		t.Fatalf("UpdateReleasePlan: %v", err)
+	if err := s.UpdateReleasePlanIfState(ctx, p1, prevState); err != nil {
+		t.Fatalf("UpdateReleasePlanIfState: %v", err)
 	}
 	if got, err := s.GetReleasePlan(ctx, "plan-1"); err != nil || got.WaitingReason != p1.WaitingReason || got.FreezeReason != "" {
 		t.Fatalf("GetReleasePlan after waiting update = (%+v, %v), want waiting_reason=%q freeze_reason=\"\"", got, err, p1.WaitingReason)
 	}
-	if err := s.UpdateReleasePlan(ctx, ReleasePlan{
+	if err := s.UpdateReleasePlanIfState(ctx, ReleasePlan{
 		PlanID: "missing", Archetype: ReleaseArchetypeVersionedArtifact,
 		TrainKind: ReleaseTrainKindPatch, State: ReleasePlanActive, UpdatedAt: t0,
-	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("UpdateReleasePlan(missing) = %v, want ErrNotFound", err)
+	}, ReleasePlanActive); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateReleasePlanIfState(missing) = %v, want ErrNotFound", err)
 	}
 
 	// Seed additional plans across states and repos to verify List and FreezeQueued.
@@ -1843,9 +1844,21 @@ func testReleasePipeline(t *testing.T, s Store) {
 		t.Fatalf("UpsertReleaseQualification(other-repo): %v", err)
 	}
 
-	supersededN, err := s.SupersedeOldQualifications(ctx, "o/r", "lotan", "sha-new", t0.Add(20*time.Minute))
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-waived", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-waived",
+		Component: "lotan", Cycle: 1, Status: ReleaseQualWaived,
+		WaivedBy: "alice", WaiverRole: "admin", WaiverReason: "verified",
+		StartedAt: t0, UpdatedAt: t0,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-waived): %v", err)
+	}
+
+	supersededN, err := s.SupersedeOldQualifications(ctx, "o/r", "lotan", "SHA-NEW", t0.Add(20*time.Minute))
 	if err != nil || supersededN != 2 {
 		t.Fatalf("SupersedeOldQualifications = (%d, %v), want 2", supersededN, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-waived"); err != nil || g.Status != ReleaseQualWaived {
+		t.Fatalf("waived qualification mutated by supersede = (%+v, %v), want waived", g, err)
 	}
 	if g, err := s.GetReleaseQualification(ctx, q2.QualID); err != nil || g.Status != ReleaseQualSuperseded {
 		t.Fatalf("q-2 after supersede = (%+v, %v), want superseded", g, err)
@@ -1863,6 +1876,26 @@ func testReleasePipeline(t *testing.T, s Store) {
 	quals, err := s.ListReleaseQualifications(ctx, ReleaseQualificationFilter{HubRepoID: "o/r", Status: ReleaseQualSuperseded})
 	if err != nil || len(quals) != 2 {
 		t.Fatalf("ListReleaseQualifications(superseded) = (%+v, %v), want 2", quals, err)
+	}
+
+	// SupersedeOldQualificationsBefore must leave qualifications started after
+	// observedAt untouched (stale observation race) while still superseding
+	// non-waived rows started at or before observedAt.
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-newer", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-newer",
+		Component: "lotan", Cycle: 1, Status: ReleaseQualFailed,
+		StartedAt: t0.Add(25 * time.Minute), UpdatedAt: t0.Add(25 * time.Minute),
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-newer): %v", err)
+	}
+	if n, err := s.SupersedeOldQualificationsBefore(ctx, "o/r", "lotan", "sha-old", t0.Add(22*time.Minute), t0.Add(26*time.Minute)); err != nil || n != 1 {
+		t.Fatalf("SupersedeOldQualificationsBefore(stale) = (%d, %v), want 1 (only q-new, not q-newer)", n, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-newer"); err != nil || g.Status != ReleaseQualFailed {
+		t.Fatalf("q-newer after stale supersede = (%+v, %v), want failed unchanged", g, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-waived"); err != nil || g.Status != ReleaseQualWaived {
+		t.Fatalf("q-waived after SupersedeOldQualificationsBefore = (%+v, %v), want waived unchanged", g, err)
 	}
 
 	// ---- ReleasePromotions: Upsert, Get, List ----

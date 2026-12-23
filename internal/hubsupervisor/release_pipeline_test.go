@@ -3,6 +3,9 @@ package hubsupervisor_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
+	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -478,7 +482,7 @@ func TestReleasePipelineAttestationGateFollowsPlanState(t *testing.T) {
 				PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualPassed,
 				Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
 			})
-			v, err := rig.m.CheckReleasePR(ctx, hubstore.Repo{HubRepoID: repoID}, "", shaA, tc.class)
+			v, err := rig.m.CheckReleasePR(ctx, hubstore.Repo{HubRepoID: repoID}, "", shaA, tc.class, rpStart)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -487,6 +491,92 @@ func TestReleasePipelineAttestationGateFollowsPlanState(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReleasePipelineCheckReleasePRStaleObservationDoesNotSupersedeNewerQualification(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: repoID}
+
+	t.Run("stale tick after newer head qualification leaves newer row intact", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		observedAt := rpStart
+		// Newer qualification recorded after observedAt (PR moved shaA -> shaB).
+		qNew := putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-shaB", PlanID: "plan-1", HeadSHA: shaB, Cycle: 1, Status: hubstore.ReleaseQualFailed,
+			Layer1Status: hubstore.ReleaseCheckFailed, Layer2Status: hubstore.ReleaseCheckSkipped,
+			StartedAt: observedAt.Add(time.Second), UpdatedAt: observedAt.Add(time.Second),
+		})
+		// In-flight tick that observed shaA at observedAt reaches CheckReleasePR.
+		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaA, releasetrain.ClassReleaseMinor, observedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Satisfied {
+			t.Fatalf("stale CheckReleasePR(shaA) satisfied = true, want false")
+		}
+		got, err := rig.st.GetReleaseQualification(ctx, qNew.QualID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != hubstore.ReleaseQualFailed {
+			t.Fatalf("newer qualification status = %q, want %q (must not be superseded by stale tick)", got.Status, hubstore.ReleaseQualFailed)
+		}
+	})
+
+	t.Run("already-superseded head never supersedes newer qualification even with zero observedAt", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-shaA", PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualSuperseded,
+			Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+			StartedAt: rpStart, UpdatedAt: rpStart.Add(time.Second),
+		})
+		qNew := putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-shaB", PlanID: "plan-1", HeadSHA: shaB, Cycle: 1, Status: hubstore.ReleaseQualFailed,
+			Layer1Status: hubstore.ReleaseCheckFailed, Layer2Status: hubstore.ReleaseCheckSkipped,
+			StartedAt: rpStart.Add(time.Second), UpdatedAt: rpStart.Add(time.Second),
+		})
+		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaA, releasetrain.ClassReleaseMinor, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Satisfied {
+			t.Fatalf("superseded CheckReleasePR(shaA) satisfied = true, want false")
+		}
+		got, err := rig.st.GetReleaseQualification(ctx, qNew.QualID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != hubstore.ReleaseQualFailed {
+			t.Fatalf("newer qualification status = %q, want %q", got.Status, hubstore.ReleaseQualFailed)
+		}
+	})
+
+	t.Run("fresh observation supersedes older non-waived qualification and preserves waived", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		qOld := putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-old", PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+			Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+			StartedAt: rpStart, UpdatedAt: rpStart,
+		})
+		qWaived := putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-waived", PlanID: "plan-1", HeadSHA: "cccccccccccccccccccccccccccccccccccccccc", Cycle: 1,
+			Status: hubstore.ReleaseQualWaived, WaivedBy: "alice", WaiverRole: "admin", WaiverReason: "ok",
+			StartedAt: rpStart, UpdatedAt: rpStart,
+		})
+		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaB, releasetrain.ClassReleaseMinor, rpStart.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Satisfied {
+			t.Fatalf("unqualified CheckReleasePR(shaB) satisfied = true, want false")
+		}
+		if got, err := rig.st.GetReleaseQualification(ctx, qOld.QualID); err != nil || got.Status != hubstore.ReleaseQualSuperseded {
+			t.Fatalf("old qualification = (%+v, %v), want superseded", got, err)
+		}
+		if got, err := rig.st.GetReleaseQualification(ctx, qWaived.QualID); err != nil || got.Status != hubstore.ReleaseQualWaived {
+			t.Fatalf("waived qualification = (%+v, %v), want waived unchanged", got, err)
+		}
+	})
 }
 
 func TestReleasePipelineLateHealthySoakCannotReleaseRolledBackPromotion(t *testing.T) {
@@ -960,4 +1050,317 @@ func TestReleasePipelineFailsClosedOnCorruptReleaseOwnerRecord(t *testing.T) {
 	if p := getPlan(t, rig.st, "plan-draft"); p.State != hubstore.ReleasePlanDraft {
 		t.Fatalf("plan-draft = %s on corrupt owner record, want draft (fail closed)", p.State)
 	}
+}
+
+// TestReleasePipelineManagerTransitionDoesNotOverwriteConcurrentFreeze verifies
+// that ReleasePipelineManager.transition uses conditional CAS
+// (UpdateReleasePlanIfState) and treats ErrReleasePlanConflict as "another
+// writer moved it", never overwriting a freeze that landed between its read
+// and write.
+func TestReleasePipelineManagerTransitionDoesNotOverwriteConcurrentFreeze(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	putPlan(t, rig.st, hubstore.ReleasePlan{
+		PlanID:    "plan-race-freeze",
+		TrainKind: hubstore.ReleaseTrainKindPatch,
+		State:     hubstore.ReleasePlanDraft,
+	})
+	wrapped := &freezeBetweenReadAndWriteStore{
+		Store:    rig.st,
+		planID:   "plan-race-freeze",
+		freezeAt: rpStart.Add(time.Second),
+	}
+	rig.m.Store = wrapped
+
+	if _, err := rig.m.Tick(ctx); err != nil {
+		t.Fatalf("Tick with concurrent freeze returned error: %v", err)
+	}
+	got := getPlan(t, rig.st, "plan-race-freeze")
+	if got.State != hubstore.ReleasePlanFrozen || got.FreezeReason != "emergency freeze" {
+		t.Fatalf("plan after manager/freeze race = (%s, %q), want (frozen, emergency freeze)", got.State, got.FreezeReason)
+	}
+}
+
+// TestReleasePipelineManagerStagingDoesNotOverwriteConcurrentWaiver verifies
+// that an admin waiver recorded while RunStaging is in flight survives the
+// runner's post-staging UpsertReleaseQualification and stops the manager from
+// transitioning the qualification as failed.
+func TestReleasePipelineManagerStagingDoesNotOverwriteConcurrentWaiver(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	putPlan(t, rig.st, hubstore.ReleasePlan{
+		PlanID:          "plan-stage-waive",
+		TrainKind:       hubstore.ReleaseTrainKindPatch,
+		State:           hubstore.ReleasePlanQualifying,
+		RCHeadSHA:       shaA,
+		RequiresStaging: true,
+	})
+	q := putQual(t, rig.st, hubstore.ReleaseQualification{
+		QualID:        "qual-stage-waive",
+		PlanID:        "plan-stage-waive",
+		HeadSHA:       shaA,
+		Cycle:         1,
+		Status:        hubstore.ReleaseQualRunning,
+		Layer1Status:  hubstore.ReleaseCheckPassed,
+		StagingStatus: hubstore.ReleaseCheckPending,
+	})
+	rig.runner.hook = func(argv []string) (process.CommandResult, error) {
+		waivedAt := rpStart.Add(time.Second)
+		waived := q
+		waived.Status = hubstore.ReleaseQualWaived
+		waived.WaivedBy = "aaron"
+		waived.WaiverRole = releaseplan.WaiverRoleAdmin
+		waived.WaiverReason = "staging flake verified"
+		waived.CompletedAt = &waivedAt
+		waived.UpdatedAt = waivedAt
+		if _, err := rig.st.UpsertReleaseQualificationAdmin(ctx, waived); err != nil {
+			t.Errorf("UpsertReleaseQualificationAdmin inside RunStaging: %v", err)
+		}
+		return process.CommandResult{Argv: argv, ReturnCode: 1, Stderr: "staging failed"}, nil
+	}
+
+	if _, err := rig.m.Tick(ctx); err != nil {
+		t.Fatalf("Tick with concurrent waiver during staging: %v", err)
+	}
+	got, err := rig.st.GetReleaseQualification(ctx, q.QualID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != hubstore.ReleaseQualWaived || got.WaivedBy != "aaron" ||
+		got.WaiverRole != releaseplan.WaiverRoleAdmin || got.WaiverReason != "staging flake verified" {
+		t.Fatalf("qualification after concurrent waiver + failed staging = %+v, want intact admin waiver", got)
+	}
+	if pl := getPlan(t, rig.st, "plan-stage-waive"); pl.State != hubstore.ReleasePlanQualifying {
+		t.Fatalf("plan state = %s, want qualifying (manager must stop transitioning after concurrent waiver)", pl.State)
+	}
+	if gotBeads := openBeads(t, rig.tracker); len(gotBeads) != 0 {
+		t.Fatalf("defect beads filed = %v, want 0", gotBeads)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+func TestReleasePipelineLateFailedSoakDoesNotRollBackFinishedOrSupersededRelease(t *testing.T) {
+	postSoakFailed := func(t *testing.T, baseURL, token, promoID, reason string) (int, map[string]any) {
+		t.Helper()
+		u := baseURL + "/api/v1/repos/" + url.PathEscape(repoID) + "/release-promotions/" + promoID + "/soak-result"
+		body, _ := json.Marshal(map[string]string{"result": "failed", "reason": reason})
+		req, err := http.NewRequest(http.MethodPost, u, strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	newHTTPFixture := func(t *testing.T) (*pipelineRig, *fakeSink, string, string, string) {
+		t.Helper()
+		rig := newPipeline(t, pipelinePolicy())
+		sink := &fakeSink{}
+		h := newHost(t, hubsupervisor.Options{ReleasePipeline: rig.m, Sink: sink})
+		adminTok := "test-admin-token"
+		srv := hubserver.New(hubserver.Options{
+			AuthToken: adminTok,
+			Store:     rig.st,
+			Now:       func() time.Time { return rpStart },
+			ReleasePipelineEnabled: func(hubstore.Repo) bool {
+				return true
+			},
+			OnReleaseSoakFailure: func(ctx context.Context, repo hubstore.Repo, promo hubstore.ReleasePromotion, reason string) (hubserver.ReleaseSoakFailureResult, error) {
+				out, err := h.HandleSoakFailure(ctx, repo.HubRepoID, promo.PromoID, reason)
+				return hubserver.ReleaseSoakFailureResult{Status: out.Status, FixBeadID: out.FixBeadID}, err
+			},
+		})
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+		supTok, _, err := hubserver.MintToken(context.Background(), rig.st, "sup-soak", hubserver.RoleSupervisor, []string{"*"}, rpStart)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rig, sink, ts.URL, supTok, adminTok
+	}
+
+	// 1. Failed on a healthy old promotion while a newer one is live runs NO
+	// rollback command, for supervisor and admin, with and without a release owner.
+	for _, actorKind := range []string{"supervisor", "admin"} {
+		for _, owned := range []bool{false, true} {
+			name := actorKind
+			if owned {
+				name += "+owned"
+			} else {
+				name += "+unowned"
+			}
+			t.Run("healthy old promo while newer live/"+name, func(t *testing.T) {
+				ctx := context.Background()
+				rig, sink, baseURL, supTok, adminTok := newHTTPFixture(t)
+				if owned {
+					setReleaseOwner(t, rig.st, "aaron")
+				}
+				// Seed an old healthy soak + promotion, and a newer live soaking promotion.
+				if err := rig.st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+					SoakID: "soak-old", HubRepoID: repoID, Adapter: "prod", DeploySHA: shaA, PreviousSHA: "0000000000000000000000000000000000000000",
+					Status: "healthy", StartedAt: rpStart.Add(-2 * time.Hour), SoakEndsAt: rpStart.Add(-time.Hour),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := rig.st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+					SoakID: "soak-new", HubRepoID: repoID, Adapter: "prod", DeploySHA: shaB, PreviousSHA: shaA,
+					Status: "soaking", StartedAt: rpStart, SoakEndsAt: rpStart.Add(15 * time.Minute),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-queued", State: hubstore.ReleasePlanActive})
+				if _, err := rig.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+					PromoID: "promo-old", HubRepoID: repoID, PlanID: "plan-old", ReleaseTag: "v0.19.0", CommitSHA: shaA,
+					Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoHealthy, SoakID: "soak-old", OriginEpic: epicID,
+					StartedAt: rpStart.Add(-2 * time.Hour), UpdatedAt: rpStart.Add(-time.Hour),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rig.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+					PromoID: "promo-new", HubRepoID: repoID, PlanID: "plan-new", ReleaseTag: "v0.20.0", CommitSHA: shaB,
+					Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, SoakID: "soak-new", OriginEpic: epicID,
+					StartedAt: rpStart, UpdatedAt: rpStart,
+				}); err != nil {
+					t.Fatal(err)
+				}
+
+				tok := supTok
+				if actorKind == "admin" {
+					tok = adminTok
+				}
+				code, resp := postSoakFailed(t, baseURL, tok, "promo-old", "late alert")
+				if code != http.StatusOK {
+					t.Fatalf("POST soak-result failed on old promo = %d %v, want 200", code, resp)
+				}
+				if rig.runner.count() != 0 {
+					t.Fatalf("rollback runs = %v, want 0 (late failed must not roll back old healthy release)", rig.runner.runs)
+				}
+				if p, err := rig.st.GetReleasePromotion(ctx, "promo-old"); err != nil || p.Status != hubstore.ReleasePromoFrozen || p.FailureReason != "late alert" {
+					t.Fatalf("promo-old = (%+v, %v), want frozen with failureReason", p, err)
+				}
+				if rt, err := rig.st.GetReleaseTrain(ctx, repoID); err != nil || !rt.ReleaseHold || rt.Mode != hubstore.ModePatchOnly {
+					t.Fatalf("release train = (%+v, %v), want release_hold + patch-only", rt, err)
+				}
+				if pl := getPlan(t, rig.st, "plan-queued"); pl.State != hubstore.ReleasePlanFrozen {
+					t.Fatalf("plan-queued = %s, want frozen", pl.State)
+				}
+				var sawWake bool
+				for _, w := range sink.got() {
+					if w.GetKind() == hubsupervisor.WakeReleaseSoakFreeze && strings.Contains(w.GetDetailsJson(), "no automatic rollback") {
+						sawWake = true
+					}
+				}
+				if !sawWake {
+					t.Fatalf("expected %s wake stating no automatic rollback ran, got %v", hubsupervisor.WakeReleaseSoakFreeze, sink.got())
+				}
+				// Repeated failed report is idempotent: no second rollback, no second fix bead.
+				code2, _ := postSoakFailed(t, baseURL, tok, "promo-old", "late alert repeat")
+				if code2 != http.StatusOK || rig.runner.count() != 0 || len(openBeads(t, rig.tracker)) != 1 {
+					t.Fatalf("repeat failed: code=%d runs=%d beads=%d; want 200, 0 runs, 1 bead", code2, rig.runner.count(), len(openBeads(t, rig.tracker)))
+				}
+			})
+		}
+	}
+
+	// 2. Older promotion still soaking with a newer current Ring 1 promotion
+	// present must NOT roll back (isCurrentRing1 is false); status becomes frozen.
+	t.Run("superseded soaking promo with newer Ring 1 live does not roll back", func(t *testing.T) {
+		ctx := context.Background()
+		rig, sink, baseURL, supTok, _ := newHTTPFixture(t)
+		if err := rig.st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+			SoakID: "soak-older-soaking", HubRepoID: repoID, Adapter: "prod", DeploySHA: shaA, PreviousSHA: "0000000000000000000000000000000000000000",
+			Status: "soaking", StartedAt: rpStart.Add(-30 * time.Minute), SoakEndsAt: rpStart.Add(-15 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+			SoakID: "soak-newer-current", HubRepoID: repoID, Adapter: "prod", DeploySHA: shaB, PreviousSHA: shaA,
+			Status: "soaking", StartedAt: rpStart, SoakEndsAt: rpStart.Add(15 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rig.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+			PromoID: "promo-older-soaking", HubRepoID: repoID, PlanID: "plan-older", ReleaseTag: "v0.19.0", CommitSHA: shaA,
+			Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, SoakID: "soak-older-soaking", OriginEpic: epicID,
+			StartedAt: rpStart.Add(-30 * time.Minute), UpdatedAt: rpStart.Add(-30 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rig.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+			PromoID: "promo-newer-current", HubRepoID: repoID, PlanID: "plan-newer", ReleaseTag: "v0.20.0", CommitSHA: shaB,
+			Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, SoakID: "soak-newer-current", OriginEpic: epicID,
+			StartedAt: rpStart, UpdatedAt: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		code, resp := postSoakFailed(t, baseURL, supTok, "promo-older-soaking", "late alert on superseded soak")
+		if code != http.StatusOK {
+			t.Fatalf("POST soak-result failed on superseded soaking promo = %d %v, want 200", code, resp)
+		}
+		if rig.runner.count() != 0 {
+			t.Fatalf("rollback runs = %v, want 0 (superseded soaking promo must not roll back)", rig.runner.runs)
+		}
+		if p, err := rig.st.GetReleasePromotion(ctx, "promo-older-soaking"); err != nil || p.Status != hubstore.ReleasePromoFrozen || p.FailureReason != "late alert on superseded soak" {
+			t.Fatalf("promo-older-soaking = (%+v, %v), want frozen with failureReason", p, err)
+		}
+		var sawWake bool
+		for _, w := range sink.got() {
+			if w.GetKind() == hubsupervisor.WakeReleaseSoakFreeze && strings.Contains(w.GetDetailsJson(), "no automatic rollback") {
+				sawWake = true
+			}
+		}
+		if !sawWake {
+			t.Fatalf("expected %s wake stating no automatic rollback ran, got %v", hubsupervisor.WakeReleaseSoakFreeze, sink.got())
+		}
+	})
+
+	// 3. Empty soak id does NOT fall back to prodSoakID(): no rollback, status & wake say human needed.
+	t.Run("empty soak id does not guess or roll back", func(t *testing.T) {
+		ctx := context.Background()
+		rig, sink, baseURL, supTok, _ := newHTTPFixture(t)
+		// Even with an active prod deploy soak in the store, an empty promo.SoakID must NOT use it.
+		if err := rig.st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+			SoakID: "soak-other-active", HubRepoID: repoID, Adapter: "prod", DeploySHA: shaB, PreviousSHA: shaA,
+			Status: "soaking", StartedAt: rpStart, SoakEndsAt: rpStart.Add(15 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-nosoak", State: hubstore.ReleasePlanSoaking})
+		if _, err := rig.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+			PromoID: "promo-nosoak", HubRepoID: repoID, PlanID: "plan-nosoak", ReleaseTag: "v0.20.1", CommitSHA: shaB,
+			Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, SoakID: "", OriginEpic: epicID,
+			StartedAt: rpStart, UpdatedAt: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		code, resp := postSoakFailed(t, baseURL, supTok, "promo-nosoak", "alert without soak id")
+		if code != http.StatusOK {
+			t.Fatalf("POST soak-result failed (empty soak id) = %d %v, want 200", code, resp)
+		}
+		if rig.runner.count() != 0 {
+			t.Fatalf("rollback runs = %v, want 0 (empty soak id must not fall back to active soak)", rig.runner.runs)
+		}
+		if p, err := rig.st.GetReleasePromotion(ctx, "promo-nosoak"); err != nil || p.Status != hubstore.ReleasePromoRollbackFailed {
+			t.Fatalf("promo-nosoak = (%+v, %v), want rollback_failed", p, err)
+		}
+		var sawHumanWake bool
+		for _, w := range sink.got() {
+			if w.GetKind() == hubsupervisor.WakeReleaseSoakFreeze && strings.Contains(w.GetDetailsJson(), "needs a human") && strings.Contains(w.GetDetailsJson(), "no linked deploy soak id") {
+				sawHumanWake = true
+			}
+		}
+		if !sawHumanWake {
+			t.Fatalf("expected wake stating no linked deploy soak id and needs a human, got %v", sink.got())
+		}
+	})
 }

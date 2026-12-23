@@ -215,7 +215,11 @@ func TestReleaseQualifyPostRoundTripsRealHubServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hub := hubserver.New(hubserver.Options{Store: st, AuthToken: supervisorTestToken})
+	hub := hubserver.New(hubserver.Options{
+		Store:                  st,
+		AuthToken:              supervisorTestToken,
+		ReleasePipelineEnabled: func(hubstore.Repo) bool { return true },
+	})
 	ts := httptest.NewServer(hub.Handler())
 	t.Cleanup(ts.Close)
 	writeHubConfig(t, strings.TrimPrefix(ts.URL, "http://"), true)

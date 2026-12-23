@@ -201,8 +201,6 @@ type ReleasePipelineStore interface {
 	GetReleasePlan(ctx context.Context, planID string) (ReleasePlan, error)
 	// ListReleasePlans returns matching plans newest updated_at first.
 	ListReleasePlans(ctx context.Context, f ReleasePlanFilter) ([]ReleasePlan, error)
-	// UpdateReleasePlan replaces mutable fields of an existing plan (ErrNotFound if absent).
-	UpdateReleasePlan(ctx context.Context, p ReleasePlan) error
 	// UpdateReleasePlanIfState replaces mutable fields of an existing plan only
 	// when its stored state equals expectedState (ErrNotFound if absent,
 	// ErrReleasePlanConflict if the stored state differs).
@@ -213,8 +211,15 @@ type ReleasePipelineStore interface {
 
 	// UpsertReleaseQualification inserts or updates a qualification idempotently
 	// on (hub_repo_id, head_sha, component, cycle), preserving the original
-	// qual_id and started_at on conflict. ErrNotFound when the repo does not exist.
+	// qual_id and started_at on conflict. On conflict with an existing waived
+	// row (status = 'waived' or waived_by <> ''), the stored waived row is left
+	// untouched and returned. ErrNotFound when the repo does not exist.
 	UpsertReleaseQualification(ctx context.Context, q ReleaseQualification) (ReleaseQualification, error)
+	// UpsertReleaseQualificationAdmin inserts or updates a qualification
+	// idempotently on (hub_repo_id, head_sha, component, cycle) with an explicit
+	// admin override that may modify an already-waived row (used for admin
+	// waivers and admin re-records). ErrNotFound when the repo does not exist.
+	UpsertReleaseQualificationAdmin(ctx context.Context, q ReleaseQualification) (ReleaseQualification, error)
 	// GetReleaseQualification returns a qualification by id (ErrNotFound if absent).
 	GetReleaseQualification(ctx context.Context, qualID string) (ReleaseQualification, error)
 	// LatestQualificationForSHA returns the highest-cycle qualification for
@@ -222,9 +227,16 @@ type ReleasePipelineStore interface {
 	LatestQualificationForSHA(ctx context.Context, hubRepoID, headSHA, component string) (ReleaseQualification, error)
 	// ListReleaseQualifications returns matching qualifications newest first.
 	ListReleaseQualifications(ctx context.Context, f ReleaseQualificationFilter) ([]ReleaseQualification, error)
-	// SupersedeOldQualifications marks qualifications for (hub_repo_id, component)
-	// whose head_sha differs from activeHeadSHA as superseded and returns the count updated.
+	// SupersedeOldQualifications marks non-waived qualifications for
+	// (hub_repo_id, component) whose head_sha differs case-insensitively from
+	// activeHeadSHA as superseded and returns the count updated. Waived rows
+	// (status = 'waived' or waived_by <> '') are never superseded.
 	SupersedeOldQualifications(ctx context.Context, hubRepoID, component, activeHeadSHA string, now time.Time) (int, error)
+	// SupersedeOldQualificationsBefore is like SupersedeOldQualifications,
+	// except when observedAt is non-zero it only supersedes rows whose
+	// started_at is at or before observedAt so a stale observation cannot
+	// supersede qualifications recorded after it.
+	SupersedeOldQualificationsBefore(ctx context.Context, hubRepoID, component, activeHeadSHA string, observedAt, now time.Time) (int, error)
 
 	// UpsertReleasePromotion inserts or updates a promotion row keyed by promo_id.
 	// ErrNotFound when the repo does not exist.
@@ -439,42 +451,6 @@ func (s *sqlStore) ListReleasePlans(ctx context.Context, f ReleasePlanFilter) ([
 	return out, rows.Err()
 }
 
-func (s *sqlStore) UpdateReleasePlan(ctx context.Context, p ReleasePlan) error {
-	if p.PlanID == "" {
-		return errors.New("hubstore: release plan plan_id is required")
-	}
-	if err := validateReleasePlan(&p); err != nil {
-		return err
-	}
-	if p.State == ReleasePlanFrozen {
-		p.WaitingReason = ""
-	}
-	if p.UpdatedAt.IsZero() {
-		p.UpdatedAt = time.Now()
-	}
-	res, err := s.exec(ctx, `UPDATE hub_release_plans SET
-  archetype = ?, component = ?, train_kind = ?, state = ?, target_version = ?,
-  risk_score = ?, risk_reasons_json = ?, items_json = ?, migration_versions_json = ?, collision_error = ?,
-  requires_plan_approval = ?, requires_promote_approval = ?, requires_staging = ?,
-  plan_approval_id = ?, promote_approval_id = ?, rc_tag = ?, rc_head_sha = ?,
-  rc_cycles_used = ?, max_rc_cycles = ?, freeze_reason = ?, waiting_reason = ?, updated_at = ?
-WHERE plan_id = ?`,
-		p.Archetype, p.Component, p.TrainKind, p.State, p.TargetVersion,
-		p.RiskScore, p.RiskReasonsJSON, p.ItemsJSON, p.MigrationVersionsJSON, p.CollisionError,
-		boolInt(p.RequiresPlanApproval), boolInt(p.RequiresPromoteApproval), boolInt(p.RequiresStaging),
-		p.PlanApprovalID, p.PromoteApprovalID, p.RCTag, p.RCHeadSHA,
-		p.RCCyclesUsed, p.MaxRCCycles, p.FreezeReason, p.WaitingReason, formatTime(p.UpdatedAt),
-		p.PlanID,
-	)
-	if err != nil {
-		return err
-	}
-	if affected(res) == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 func (s *sqlStore) releasePlanCASMiss(ctx context.Context, planID string) error {
 	var one int
 	err := s.queryRow(ctx, `SELECT 1 FROM hub_release_plans WHERE plan_id = ?`, planID).Scan(&one)
@@ -577,6 +553,14 @@ func scanReleaseQualification(sc scanner) (ReleaseQualification, error) {
 }
 
 func (s *sqlStore) UpsertReleaseQualification(ctx context.Context, q ReleaseQualification) (ReleaseQualification, error) {
+	return s.upsertReleaseQualification(ctx, q, false)
+}
+
+func (s *sqlStore) UpsertReleaseQualificationAdmin(ctx context.Context, q ReleaseQualification) (ReleaseQualification, error) {
+	return s.upsertReleaseQualification(ctx, q, true)
+}
+
+func (s *sqlStore) upsertReleaseQualification(ctx context.Context, q ReleaseQualification, allowOverwriteWaived bool) (ReleaseQualification, error) {
 	switch {
 	case q.HubRepoID == "":
 		return ReleaseQualification{}, errors.New("hubstore: release qualification hub_repo_id is required")
@@ -627,7 +611,7 @@ func (s *sqlStore) UpsertReleaseQualification(ctx context.Context, q ReleaseQual
 	if q.UpdatedAt.IsZero() {
 		q.UpdatedAt = now
 	}
-	_, err := s.exec(ctx, `INSERT INTO hub_release_qualifications (`+releaseQualCols+`)
+	query := `INSERT INTO hub_release_qualifications (` + releaseQualCols + `)
 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT (hub_repo_id, head_sha, component, cycle) DO UPDATE SET
   plan_id = excluded.plan_id,
@@ -647,7 +631,13 @@ ON CONFLICT (hub_repo_id, head_sha, component, cycle) DO UPDATE SET
   waiver_role = excluded.waiver_role,
   waiver_reason = excluded.waiver_reason,
   completed_at = excluded.completed_at,
-  updated_at = excluded.updated_at`,
+  updated_at = excluded.updated_at`
+	if !allowOverwriteWaived {
+		query += `
+WHERE hub_release_qualifications.status <> 'waived'
+  AND hub_release_qualifications.waived_by = ''`
+	}
+	_, err := s.exec(ctx, query,
 		q.QualID, q.HubRepoID, q.PlanID, q.HeadSHA, q.RCTag, q.Component, q.Cycle, q.Status,
 		q.Layer1Status, q.Layer1DurationMS, q.Layer2Status, q.Layer2DurationMS, q.StagingStatus,
 		q.GoldenTierAStatus, q.GoldenTierBStatus, q.GoldenCostUSD, q.AttestationJSON, q.FiledBeadsJSON,
@@ -724,17 +714,25 @@ func (s *sqlStore) ListReleaseQualifications(ctx context.Context, f ReleaseQuali
 }
 
 func (s *sqlStore) SupersedeOldQualifications(ctx context.Context, hubRepoID, component, activeHeadSHA string, now time.Time) (int, error) {
+	return s.SupersedeOldQualificationsBefore(ctx, hubRepoID, component, activeHeadSHA, time.Time{}, now)
+}
+
+func (s *sqlStore) SupersedeOldQualificationsBefore(ctx context.Context, hubRepoID, component, activeHeadSHA string, observedAt, now time.Time) (int, error) {
 	if hubRepoID == "" {
 		return 0, errors.New("hubstore: hub_repo_id is required")
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	res, err := s.exec(ctx, `UPDATE hub_release_qualifications
+	q := `UPDATE hub_release_qualifications
 SET status = 'superseded', updated_at = ?
-WHERE hub_repo_id = ? AND component = ? AND head_sha <> ? AND status <> 'superseded'`,
-		formatTime(now), hubRepoID, component, activeHeadSHA,
-	)
+WHERE hub_repo_id = ? AND component = ? AND LOWER(head_sha) <> LOWER(?) AND status NOT IN ('superseded', 'waived') AND waived_by = ''`
+	args := []any{formatTime(now), hubRepoID, component, activeHeadSHA}
+	if !observedAt.IsZero() {
+		q += ` AND started_at <= ?`
+		args = append(args, formatTime(observedAt))
+	}
+	res, err := s.exec(ctx, q, args...)
 	if err != nil {
 		return 0, err
 	}

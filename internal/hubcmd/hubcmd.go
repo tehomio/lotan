@@ -363,6 +363,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		srvOpts.Deployer = supCfg.deployer()
 		if supCfg.releasePipelineActive() {
 			srvOpts.ReleasePipelineEnabled = func(repo hubstore.Repo) bool {
+				return supCfg.ReleasePipelinePolicy(repo).Enabled
+			}
+			srvOpts.ReleasePipelineRequireAttestation = func(repo hubstore.Repo) bool {
 				pol := supCfg.ReleasePipelinePolicy(repo)
 				return pol.Enabled && pol.RequireAttestationForReleasePR
 			}
