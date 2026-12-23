@@ -133,8 +133,19 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
   `lotan-server` binaries plus the non-race `shimclient` via
   `LOTAN_ITEST_BIN`/`LOTAN_SERVER_ITEST_BIN`/`LOTAN_ITEST_SHIM_BIN` in the
   compile step so the budget measures suite execution, not linking). The CI
-  step warns above **60s** and fails above **75s** (the 60s budget plus a **15s**
-  runner-jitter margin). Each scenario has a **15s** ceiling enforced by
+  step measures the suite, not the runner, with one rule: the suite wall-clock
+  is normalised by a same-runner calibration, a fixed single-threaded CPU probe
+  (20M-iteration Python loop) timed before and after the suite and compared
+  with its **1500ms** time on a fast shared runner. `normalized = elapsed /
+  slowness`, where `slowness = probe / 1500ms`, clamped to **1x–2x** (GitHub's
+  shared runners vary about 2x: the same code took 40s to 78s). The step
+  **warns** when the raw wall-clock exceeds **60s**, **fails** when `normalized`
+  exceeds **75s** (the 60s budget plus a **15s** margin), and **fails
+  regardless of calibration** above a **150s** hard stop, which is also the
+  `go test -timeout` that catches hangs. A green run on a slow runner therefore
+  only warns; a real slowdown of the suite still raises `normalized`. If the
+  printed probe time drifts from 1500ms on healthy runners, retune `ref_ms` in
+  the step. Each scenario has a **15s** ceiling enforced by
   `Register` (doubled under `-race`; a `live` scenario may ask for up to 5
   minutes). Scenarios run in parallel on isolated `Env`s; a scenario's
   subtests run sequentially (no `t.Parallel()` inside `t.Run`), because the
