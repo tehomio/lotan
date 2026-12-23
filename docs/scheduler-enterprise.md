@@ -393,22 +393,24 @@ directories above them follow the same rule as the tier files: every directory b
 `~/.lotan` must be `0700` and owned by you, and `~/.lotan` and your home directory
 must not be writable by group or others.
 
-A committed `.agents/lifecycle.toml` is tighten-only against the user-global file. It
-cannot weaken `terminal_gate.default` (order: `commit` > `draft-pr` > `ready-pr` >
-`merged-pr`), re-admit a token that `~/.lotan/lifecycle.toml`'s `terminal_gate.allowed`
-excludes, weaken `review.stance` (`regulated` > `enterprise` > `pragmatic`), or lower
+A committed `.agents/lifecycle.toml` is tighten-only against the user-global file
+(`~/.lotan/overlay/lifecycle.toml`). It cannot weaken `terminal_gate.default`
+(order: `commit` > `draft-pr` > `ready-pr` > `merged-pr`), re-admit a token that
+`~/.lotan/overlay/lifecycle.toml`'s `terminal_gate.allowed` excludes, weaken
+`review.stance` (`regulated` > `enterprise` > `pragmatic`), or lower
 `review.rounds`. When it attempts one, the value stays at the user-global setting and
-its source reads `global`. A stricter committed value still applies. The home-local
-layer keeps full override power.
+its source reads `global`. A stricter committed value still applies. The
+per-repository user layer (`~/.lotan/overlay/repos/<key>/lifecycle.toml`) keeps full
+override power.
 
 Command-mode release is local-only. `release.command` and `release.mode = "command"`
 are refused in `.agents/lifecycle.toml` and in a repo-backed
 `.lotan/adapters/lifecycle.toml`, and `"command"` in `release.allowed` is refused in
-`.agents/lifecycle.toml`. The command must come from `~/.lotan/lifecycle.toml` or
-`~/.lotan/repos/<key>/lifecycle.toml`. At closeout it runs as `sh -c` with the worker
-environment policy applied (`[worker.env_policy]`, default `scrub`), plus the five
-`LOTAN_*` probe variables, so ambient credentials such as `AWS_SECRET_ACCESS_KEY` are
-not inherited.
+`.agents/lifecycle.toml`. The command must come from
+`~/.lotan/overlay/lifecycle.toml` or `~/.lotan/overlay/repos/<key>/lifecycle.toml`.
+At closeout it runs as `sh -c` with the worker environment policy applied
+(`[worker.env_policy]`, default `scrub`), plus the five `LOTAN_*` probe variables,
+so ambient credentials such as `AWS_SECRET_ACCESS_KEY` are not inherited.
 
 Server-side Release Please automation is also trusted-only: per-repository
 release policy (`mode`, `workflow_name`, `release_pr_merge`, `allow_no_checks`,

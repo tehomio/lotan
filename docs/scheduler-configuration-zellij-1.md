@@ -386,7 +386,7 @@ it matches the local `lotan-server` port. A committed
 `allow_credential_paths` is refused, and an invalid value is
 refused naming the key and never echoing the value (a proxy URL may carry
 `user:password@`). `shachar config` prints `proxy` with any userinfo replaced by
-`redacted@`. Stealth setup and the sandbox checks are described in
+`redacted@`. Consumer onboarding and the sandbox checks are described in
 [scheduler-enterprise.md](./scheduler-enterprise.md#os-sandboxing).
 
 The sandbox never degrades silently: a missing `sandbox-exec`/`bwrap`/template

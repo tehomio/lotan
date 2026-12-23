@@ -25,7 +25,7 @@ Python, and the Lotan Pi extension and native Antigravity plugin. Their
 JavaScript bundles are generated from `.lotan/harness/lotan` and never
 committed; the native manifests are tracked. The source tree is not bundled.
 User-scope install maps these two roots to Pi’s user-level extension directory
-and `~/.gemini/config/plugins/lotan/` respectively; repo scope ignores both.
+and `~/.gemini/config/plugins/lotan/` respectively; source scope (`tehomio/lotan`) ignores both.
 `init` and `update` install these
 inputs and render the harness adapters from them, through
 `internal/adapters`, which renders from the binary's own embedded
@@ -347,7 +347,7 @@ Consumers (`internal/install`'s `Verify` and `Shadowed`, through the `verify` co
 expected to hold, and `init`, `verify`, `update` and the release-watch start
 reconcile all share it:
 
-- **Repo-local scope:** `Entries()` minus every harness entry (a path under
+- **Source scope (`tehomio/lotan`):** `Entries()` minus every harness entry (a path under
   `.lotan/harness/`), plus the harness adapters rendered by
   `internal/adapters`.
 - **User scope:** rooted at the user core root `~/.lotan/user-assets/`

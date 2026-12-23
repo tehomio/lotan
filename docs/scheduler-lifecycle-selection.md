@@ -475,11 +475,11 @@ the pull request title and the supervisor's handoff are in
 - `command`: a read-only probe run as `sh -c` in the repository. Required by
   `command` mode. Exit `0` confirms, `75` is pending, anything else fails. It
   is never executed by config resolution, only at closeout. It is local-only:
-  it may come only from `~/.shachar/lifecycle.toml` or
-  `~/.shachar/repos/<key>/lifecycle.toml` (both `0600`), never from the committed
-  `.agents/lifecycle.toml` or a repo-backed `.shachar/adapters/lifecycle.toml`. At
+  it may come only from `~/.lotan/overlay/lifecycle.toml` or
+  `~/.lotan/overlay/repos/<key>/lifecycle.toml` (both `0600`), never from the committed
+  `.agents/lifecycle.toml` or a repo-backed `.lotan/adapters/lifecycle.toml`. At
   closeout it runs with the `[worker.env_policy]` scrub applied and the five
-  `SHACHAR_*` probe variables added.
+  `LOTAN_*` probe variables added.
 - `timeout_minutes`: `1` to `240`, default `45`. A stage still waiting after
   this long becomes `release-failed`.
 
