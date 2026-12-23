@@ -110,7 +110,8 @@ func (s *Server) handleReleaseOwnerGet(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, hubstore.ErrNotFound):
 		writeJSON(w, http.StatusOK, defaultReleaseOwnerView(repo.HubRepoID))
 	case err != nil:
-		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+		s.log.Error("release owner read failed", "repo", repo.HubRepoID, "err", err)
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable")
 	default:
 		writeJSON(w, http.StatusOK, newReleaseOwnerView(repo.HubRepoID, rec))
 	}
@@ -183,7 +184,7 @@ func (s *Server) handleReleaseOwnerPut(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, r, ev, http.StatusConflict, codeOwnerChanged, "release owner changed concurrently; re-read and retry")
 		return
 	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	ev.Detail = map[string]any{
@@ -211,7 +212,7 @@ func (s *Server) handleReleaseOwnerDelete(w http.ResponseWriter, r *http.Request
 		Target: repo.HubRepoID,
 	}
 	if err := st.DeleteReleaseOwner(r.Context(), repo.HubRepoID); err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	view := defaultReleaseOwnerView(repo.HubRepoID)
@@ -325,7 +326,8 @@ func (s *Server) checkReleaseOwner(
 	}
 	if err != nil {
 		if !isAdmin(r) {
-			s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable: "+err.Error())
+			s.log.Warn("release owner record unreadable", "repo", repo.HubRepoID, "err", err)
+			s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable")
 			return ownerCheckResult{}, false
 		}
 		s.log.Warn("release owner record unreadable; admin action proceeding with warning", "repo", repo.HubRepoID, "err", err)
@@ -339,7 +341,8 @@ func (s *Server) checkReleaseOwner(
 	}
 	matched, err := applies(owner)
 	if err != nil {
-		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", err.Error())
+		s.log.Warn("release owner scope check failed", "repo", repo.HubRepoID, "err", err)
+		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner scope could not be checked")
 		return ownerCheckResult{}, false
 	}
 	if !matched {

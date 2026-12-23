@@ -436,7 +436,7 @@ func (s *Server) handleReleasePlanList(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := st.ListReleasePlans(r.Context(), f)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.writeInternal(w, err)
 		return
 	}
 	out := struct {
@@ -689,7 +689,7 @@ func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request)
 			States:    nonTerminalPlanStates,
 		})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			s.writeInternal(w, err)
 			return
 		}
 		for _, other := range existing {
@@ -788,6 +788,12 @@ func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if !s.checkPlanRoute(w, r, ev, withOwner(releaseplan.Request{
+		From: releaseplan.PlanNone, Event: releaseplan.EventCreate, To: state, Actor: routeActor(r),
+		ApprovalRequired: profile.RequiresPlanApproval || collisionErr != "",
+	}, own)) {
+		return
+	}
 	if state == hubstore.ReleasePlanAwaitingPlanApproval {
 		plan.PlanApprovalID = releaseplan.PlanApprovalID(repo.HubRepoID, planID)
 	}
@@ -798,7 +804,7 @@ func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request)
 		s.deny(w, r, ev, http.StatusConflict, "release-plan-exists", fmt.Sprintf("release plan %s already exists", planID))
 		return
 	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 
@@ -824,7 +830,7 @@ func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request)
 			CreatedAt:   now,
 		})
 		if err != nil && !errors.Is(err, hubstore.ErrApprovalExists) {
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+			s.failInternal(w, r, ev, err)
 			return
 		}
 		openedApproval = err == nil
@@ -858,7 +864,7 @@ func (s *Server) handleReleasePlanGet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "release-plan-not-found", "no such release plan: "+planID)
 		return
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.writeInternal(w, err)
 		return
 	}
 	quals, err := st.ListReleaseQualifications(r.Context(), hubstore.ReleaseQualificationFilter{
@@ -866,7 +872,7 @@ func (s *Server) handleReleasePlanGet(w http.ResponseWriter, r *http.Request) {
 		PlanID:    plan.PlanID,
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.writeInternal(w, err)
 		return
 	}
 	qViews := make([]releaseQualificationView, 0, len(quals))
@@ -916,19 +922,20 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 		s.fail(w, r, ev, http.StatusNotFound, "release-plan-not-found", "no such release plan: "+planID)
 		return
 	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
-	switch plan.State {
-	case hubstore.ReleasePlanActive, hubstore.ReleasePlanQualifying, hubstore.ReleasePlanAwaitingPromotionApproval, hubstore.ReleasePlanNeedsHuman:
-		// Plan has passed plan approval (or auto-admitted patch) and is eligible for promotion once attested.
-	default:
-		s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s cannot be promoted from state %s", planID, plan.State))
+	// The table admits only plans past plan approval (or auto-admitted patch
+	// plans) that are eligible for promotion once attested.
+	if !s.checkPlanRoute(w, r, ev, releaseplan.Request{
+		From: plan.State, Event: releaseplan.EventPromote, To: hubstore.ReleasePlanPromoting, Actor: routeActor(r),
+		ApprovalRequired: plan.RequiresPromoteApproval,
+	}) {
 		return
 	}
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	if rt.ReleaseHold {
@@ -950,7 +957,7 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 		s.deny(w, r, ev, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("no RC qualification recorded for %s", headSHA))
 		return
 	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	case !releaseplan.AttestationSatisfied(storeQualToReleasePlan(qual), headSHA):
 		s.deny(w, r, ev, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("RC qualification for %s is %s, not satisfied", headSHA, qual.Status))
@@ -986,7 +993,7 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 			s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s changed state concurrently", planID))
 			return
 		}
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	var resolvedApproval bool
@@ -1068,11 +1075,12 @@ func (s *Server) handleReleasePlanFreeze(w http.ResponseWriter, r *http.Request)
 			s.fail(w, r, ev, http.StatusNotFound, "release-plan-not-found", "no such release plan: "+planID)
 			return
 		case err != nil:
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+			s.failInternal(w, r, ev, err)
 			return
 		}
-		if plan.State == hubstore.ReleasePlanReleased || plan.State == hubstore.ReleasePlanCancelled {
-			s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s cannot be frozen from state %s", planID, plan.State))
+		if !s.checkPlanRoute(w, r, ev, releaseplan.Request{
+			From: plan.State, Event: releaseplan.EventFreeze, To: hubstore.ReleasePlanFrozen, Actor: routeActor(r),
+		}) {
 			return
 		}
 		if !ownerLoaded {
@@ -1117,7 +1125,7 @@ func (s *Server) handleReleasePlanFreeze(w http.ResponseWriter, r *http.Request)
 			s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s changed state concurrently", planID))
 			return
 		}
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	applyOwnerConflictDetail(&ev, own)
@@ -1159,7 +1167,7 @@ func (s *Server) handleReleaseQualificationList(w http.ResponseWriter, r *http.R
 		Limit:     int(limit),
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.writeInternal(w, err)
 		return
 	}
 	out := struct {
@@ -1299,7 +1307,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 			writeError(w, http.StatusNotFound, "release-plan-not-found", "no such release plan: "+planID)
 			return
 		case err != nil:
-			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			s.writeInternal(w, err)
 			return
 		}
 		if p.MaxRCCycles > 0 && p.MaxRCCycles < maxCycles {
@@ -1342,7 +1350,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 				s.deny(w, r, ev, http.StatusForbidden, "qualification-waived", "waived qualification can only be changed by an admin")
 				return
 			} else if gerr != nil && !errors.Is(gerr, hubstore.ErrNotFound) {
-				s.fail(w, r, ev, http.StatusInternalServerError, "internal", gerr.Error())
+				s.failInternal(w, r, ev, gerr)
 				return
 			}
 		}
@@ -1352,7 +1360,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 			Component: component,
 		})
 		if lerr != nil {
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", lerr.Error())
+			s.failInternal(w, r, ev, lerr)
 			return
 		}
 		for _, existing := range existingRows {
@@ -1365,7 +1373,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 	}
 
 	if _, err := st.SupersedeOldQualifications(r.Context(), repo.HubRepoID, component, headSHA, now); err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	qual := hubstore.ReleaseQualification{
@@ -1412,10 +1420,26 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		s.deny(w, r, ev, http.StatusForbidden, "qualification-waived", "waived qualification can only be changed by an admin")
 		return
 	}
+	// An admin waiver holds for its exact head until an admin changes it: a
+	// later non-admin row for the same head is recorded but does not shadow the
+	// waiver, so it moves no plan.
+	waiverHeld := false
+	if !isAdmin(r) {
+		switch eff, lerr := st.LatestQualificationForSHA(r.Context(), repo.HubRepoID, saved.HeadSHA, saved.Component); {
+		case lerr == nil && eff.QualID != saved.QualID && releaseplan.AdminWaived(storeQualToReleasePlan(eff)):
+			waiverHeld = true
+			if d, ok := ev.Detail.(map[string]any); ok {
+				d["waiverHeldBy"] = eff.QualID
+			}
+		case lerr != nil && !errors.Is(lerr, hubstore.ErrNotFound):
+			s.failInternal(w, r, ev, lerr)
+			return
+		}
+	}
 	unlock()
 
 	var openedPromoteApproval bool
-	if linkedPlan != nil {
+	if linkedPlan != nil && !waiverHeld {
 		openedPromoteApproval = s.applyQualificationToPlan(r.Context(), st, repo.HubRepoID, *linkedPlan, saved, now)
 	}
 
@@ -1444,8 +1468,10 @@ func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store
 		next.UpdatedAt = now
 
 		var promoteApproval *hubstore.Approval
+		event := releaseplan.EventQualificationRunning
 		switch saved.Status {
 		case hubstore.ReleaseQualPassed:
+			event = releaseplan.EventQualificationPassed
 			if next.RequiresPromoteApproval {
 				if next.State == hubstore.ReleasePlanActive || next.State == hubstore.ReleasePlanQualifying || next.State == hubstore.ReleasePlanNeedsHuman {
 					next.State = hubstore.ReleasePlanAwaitingPromotionApproval
@@ -1476,11 +1502,14 @@ func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store
 					s.log.Warn("release owner check failed during qualification record; suppressing auto-advance", "repo", hubRepoID, "plan", next.PlanID, "err", oerr)
 				} else if !ownedByAdmin {
 					next.State = hubstore.ReleasePlanPromoting
+					event = releaseplan.EventAutoPromote
 				}
 			}
 		case hubstore.ReleaseQualFailed:
+			event = releaseplan.EventQualificationFailed
 			if saved.Cycle >= next.MaxRCCycles {
 				next.State = hubstore.ReleasePlanNeedsHuman
+				event = releaseplan.EventQualificationExhausted
 			} else if next.State == hubstore.ReleasePlanQualifying {
 				next.State = hubstore.ReleasePlanActive
 			}
@@ -1490,6 +1519,16 @@ func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store
 			}
 		}
 
+		// Recording evidence is the caller's act; moving the plan is the hub's
+		// automatic follow-up, so the hub is the actor of the plan transition.
+		if _, terr := releaseplan.CheckPlan(releaseplan.Request{
+			From: expectedState, Event: event, To: next.State, Actor: releaseplan.ActorHub,
+			ApprovalRequired: next.RequiresPromoteApproval, PromoteApprovalRequired: next.RequiresPromoteApproval,
+			HeadChanged: planHeadChanged(plan, next),
+		}); terr != nil {
+			s.log.Info("skipping linked release plan update after qualification", "plan", plan.PlanID, "reason", terr.Error())
+			return false
+		}
 		err := st.UpdateReleasePlanIfState(ctx, next, expectedState)
 		if err == nil {
 			if promoteApproval != nil {
@@ -1567,7 +1606,7 @@ func (s *Server) handleReleaseQualificationWaive(w http.ResponseWriter, r *http.
 		s.fail(w, r, ev, http.StatusNotFound, "release-qualification-not-found", "no such release qualification: "+qualID)
 		return
 	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	if reqSHA := strings.TrimSpace(body.HeadSHA); reqSHA != "" && !strings.EqualFold(reqSHA, q.HeadSHA) {
@@ -1593,7 +1632,7 @@ func (s *Server) handleReleaseQualificationWaive(w http.ResponseWriter, r *http.
 	q.UpdatedAt = now
 	saved, err := st.UpsertReleaseQualificationAdmin(r.Context(), q)
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	ev.Detail = map[string]any{"headSha": saved.HeadSHA, "waivedBy": saved.WaivedBy, "waiverRole": saved.WaiverRole}
@@ -1638,7 +1677,7 @@ func (s *Server) handleReleasePromotionList(w http.ResponseWriter, r *http.Reque
 		Limit:      int(limit),
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.writeInternal(w, err)
 		return
 	}
 	out := struct {
@@ -1715,7 +1754,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		s.fail(w, r, ev, http.StatusNotFound, "release-promotion-not-found", "no such release promotion: "+promoID)
 		return
 	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 
@@ -1738,13 +1777,18 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 				v := newReleasePromotionView(ring2)
 				ring2View = &v
 			case !errors.Is(rerr, hubstore.ErrNotFound):
-				s.fail(w, r, ev, http.StatusInternalServerError, "internal", rerr.Error())
+				s.failInternal(w, r, ev, rerr)
 				return
 			}
 			own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
 				return true, nil
 			})
 			if !ok {
+				return
+			}
+			if !s.checkPromoRoute(w, r, ev, withOwner(releaseplan.Request{
+				From: promo.Status, Event: releaseplan.EventPromoHealthy, To: hubstore.ReleasePromoHealthy, Actor: routeActor(r),
+			}, own)) {
 				return
 			}
 			ev.Detail = map[string]any{"result": "healthy", "ring": promo.Ring, "releaseTag": promo.ReleaseTag, "idempotent": true}
@@ -1765,9 +1809,14 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 				fmt.Sprintf("release promotion %s cannot be marked healthy from status %s", promo.PromoID, promo.Status))
 			return
 		}
+		current, cerr := IsCurrentRing1(r.Context(), st, promo)
+		if cerr != nil {
+			s.failInternal(w, r, ev, cerr)
+			return
+		}
 		rt, rterr := releaseTrain(r.Context(), st, repo.HubRepoID)
 		if rterr != nil {
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", rterr.Error())
+			s.failInternal(w, r, ev, rterr)
 			return
 		}
 		if rt.ReleaseHold {
@@ -1781,7 +1830,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 			case errors.Is(perr, hubstore.ErrNotFound):
 				// Plan not found; proceed without mutating a plan.
 			case perr != nil:
-				s.fail(w, r, ev, http.StatusInternalServerError, "internal", perr.Error())
+				s.failInternal(w, r, ev, perr)
 				return
 			case plan.HubRepoID == repo.HubRepoID:
 				switch plan.State {
@@ -1808,13 +1857,29 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		case rerr == nil:
 			existingRing2 = &r2
 		case !errors.Is(rerr, hubstore.ErrNotFound):
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", rerr.Error())
+			s.failInternal(w, r, ev, rerr)
 			return
 		}
 		own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
 			return true, nil
 		})
 		if !ok {
+			return
+		}
+		if !s.checkPromoRoute(w, r, ev, withOwner(releaseplan.Request{
+			From: promo.Status, Event: releaseplan.EventPromoHealthy, To: hubstore.ReleasePromoHealthy, Actor: routeActor(r),
+			Current: current,
+		}, own)) {
+			return
+		}
+		if linkedPlan != nil && !s.checkPlanRoute(w, r, ev, withOwner(releaseplan.Request{
+			From: linkedPlan.State, Event: releaseplan.EventSoakHealthy, To: hubstore.ReleasePlanReleased, Actor: routeActor(r),
+		}, own)) {
+			return
+		}
+		if existingRing2 == nil && !s.checkPromoRoute(w, r, ev, releaseplan.Request{
+			From: releaseplan.PromoNone, Event: releaseplan.EventPromoOpen, To: hubstore.ReleasePromoPending, Actor: routeActor(r),
+		}) {
 			return
 		}
 		if linkedPlan != nil {
@@ -1827,7 +1892,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 						fmt.Sprintf("release plan %s changed state concurrently", linkedPlan.PlanID))
 					return
 				}
-				s.fail(w, r, ev, http.StatusInternalServerError, "internal", uerr.Error())
+				s.failInternal(w, r, ev, uerr)
 				return
 			}
 		}
@@ -1836,7 +1901,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		promo.UpdatedAt = now
 		saved, err := st.UpsertReleasePromotion(r.Context(), promo)
 		if err != nil {
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+			s.failInternal(w, r, ev, err)
 			return
 		}
 		var ring2View *releasePromotionView
@@ -1858,7 +1923,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 				UpdatedAt:  now,
 			})
 			if uerr != nil {
-				s.fail(w, r, ev, http.StatusInternalServerError, "internal", uerr.Error())
+				s.failInternal(w, r, ev, uerr)
 				return
 			}
 			v := newReleasePromotionView(ring2)
@@ -1885,6 +1950,12 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		promo.Status == hubstore.ReleasePromoRollbackFailed ||
 		(promo.Status == hubstore.ReleasePromoFrozen && promo.FailureReason != "")
 	failReason := cmp.Or(reason, "soak failed")
+	current, cerr := IsCurrentRing1(r.Context(), st, promo)
+	if cerr != nil {
+		s.failInternal(w, r, ev, cerr)
+		return
+	}
+	fromStatus := promo.Status
 	nextPromo := promo
 	if !alreadyFailed {
 		nextPromo.Status = hubstore.ReleasePromoFrozen
@@ -1892,32 +1963,66 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		nextPromo.CompletedAt = &now
 	}
 	nextPromo.UpdatedAt = now
+	rollbackRan := false
 	if s.opts.OnReleaseSoakFailure != nil && promo.Ring == hubstore.ReleaseRing1ProdSoak {
+		// The hub's soak-failure handler runs any due rollback and reports
+		// its outcome. A rollback is due only for the current Ring 1
+		// promotion while it is deploying or soaking: then every outcome that
+		// does not report a restored runtime (a handler error, an outcome the
+		// table does not admit) is rollback_failed. When no rollback is due
+		// the promotion is never rollback_failed.
+		rollbackDue := !alreadyFailed && current &&
+			(fromStatus == hubstore.ReleasePromoSoaking || fromStatus == hubstore.ReleasePromoDeploying)
 		res, cbErr := s.opts.OnReleaseSoakFailure(r.Context(), repo, promo, failReason)
+		outcome := ""
 		if cbErr != nil {
 			s.log.Error("release soak failure callback failed", "repo", repo.HubRepoID, "promo", promo.PromoID, "err", cbErr)
-			if !alreadyFailed {
-				nextPromo.Status = hubstore.ReleasePromoRollbackFailed
-			}
 		} else {
-			if res.Status != "" && slices.Contains(releasePromoStatuses, res.Status) {
-				nextPromo.Status = res.Status
-			}
+			outcome = res.Status
 			if res.FixBeadID != "" {
 				nextPromo.FixBeadID = res.FixBeadID
 			}
 		}
+		if outcome == "" {
+			if after, gerr := st.GetReleasePromotion(r.Context(), promo.PromoID); gerr == nil && after.HubRepoID == repo.HubRepoID &&
+				after.Status != fromStatus {
+				outcome = after.Status
+				nextPromo.FixBeadID = cmp.Or(nextPromo.FixBeadID, after.FixBeadID)
+			}
+		}
+		if !alreadyFailed {
+			switch {
+			case outcome == hubstore.ReleasePromoRolledBack && rollbackDue:
+				nextPromo.Status, rollbackRan = outcome, true
+			case outcome == hubstore.ReleasePromoFrozen:
+				nextPromo.Status = outcome
+			case rollbackDue:
+				nextPromo.Status = hubstore.ReleasePromoRollbackFailed
+			}
+		}
+	}
+	if s.opts.OnReleaseSoakFailure == nil && promo.Ring == hubstore.ReleaseRing1ProdSoak && !alreadyFailed && current &&
+		(fromStatus == hubstore.ReleasePromoSoaking || fromStatus == hubstore.ReleasePromoDeploying) {
+		// A rollback is due but no rollback handler is configured: the
+		// runtime was not restored.
+		nextPromo.Status = hubstore.ReleasePromoRollbackFailed
+	}
+	if !s.checkPromoRoute(w, r, ev, releaseplan.Request{
+		From: fromStatus, Event: releaseplan.EventPromoSoakFailed, To: nextPromo.Status, Actor: routeActor(r),
+		Current: current, RollbackRan: rollbackRan,
+	}) {
+		return
 	}
 	saved, err := st.UpsertReleasePromotion(r.Context(), nextPromo)
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 
 	holdReason := fmt.Sprintf("soak failure on %s: %s", saved.ReleaseTag, saved.FailureReason)
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	rt.ReleaseHold = true
@@ -1926,12 +2031,12 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 	rt.UpdatedBy = actor(r)
 	rt.UpdatedAt = now
 	if err := st.UpsertReleaseTrain(r.Context(), rt); err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
-	frozenCount, err := st.FreezeQueuedReleasePlans(r.Context(), repo.HubRepoID, holdReason, now)
+	frozenCount, err := FreezeQueuedPlans(r.Context(), st, repo.HubRepoID, holdReason, routeActor(r), now)
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 
@@ -1993,7 +2098,7 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 			s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", "no such release plan: "+details.PlanID)
 			return
 		case perr != nil:
-			s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", perr.Error())
+			s.failInternal(w, r, decideEv, perr)
 			return
 		}
 		if plan.CollisionError != "" {
@@ -2002,15 +2107,17 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 		}
 		rt, rterr := releaseTrain(r.Context(), st, a.HubRepoID)
 		if rterr != nil {
-			s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", rterr.Error())
+			s.failInternal(w, r, decideEv, rterr)
 			return
 		}
 		if rt.ReleaseHold {
 			s.deny(w, r, decideEv, http.StatusConflict, "release-train-blocked", "release_hold is active for "+a.HubRepoID)
 			return
 		}
-		if plan.State != hubstore.ReleasePlanAwaitingPlanApproval && plan.State != hubstore.ReleasePlanDraft {
-			s.deny(w, r, decideEv, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s is in state %s", plan.PlanID, plan.State))
+		if !s.checkPlanRoute(w, r, decideEv, releaseplan.Request{
+			From: plan.State, Event: releaseplan.EventApprovePlan, To: hubstore.ReleasePlanActive, Actor: releaseplan.ActorAdmin,
+			ApprovalRequired: true,
+		}) {
 			return
 		}
 		own, ok := s.checkReleaseOwner(w, r, st, hubstore.Repo{HubRepoID: a.HubRepoID}, &decideEv, func(hubstore.ReleaseOwner) (bool, error) {
@@ -2029,23 +2136,30 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 			s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
 			return
 		case err != nil:
-			s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+			s.failInternal(w, r, decideEv, err)
 			return
 		}
 		expectedState := plan.State
 		plan.State = hubstore.ReleasePlanActive
 		plan.UpdatedAt = now
+		if _, terr := releaseplan.CheckPlan(releaseplan.Request{
+			From: expectedState, Event: releaseplan.EventApprovePlan, To: plan.State, Actor: releaseplan.ActorAdmin,
+			Owned: own.isOwner || own.conflict, IsOwner: own.isOwner, ApprovalRequired: true,
+		}); terr != nil {
+			s.denyTransition(w, r, decideEv, terr)
+			return
+		}
 		if uerr := st.UpdateReleasePlanIfState(r.Context(), plan, expectedState); uerr != nil {
 			if errors.Is(uerr, hubstore.ErrReleasePlanConflict) {
 				s.deny(w, r, decideEv, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s changed state concurrently", plan.PlanID))
 				return
 			}
-			s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", "approved, but release plan did not transition: "+uerr.Error())
+			s.failInternal(w, r, decideEv, fmt.Errorf("approved, but release plan did not transition: "+"%w", uerr))
 			return
 		}
 		if rt.Mode != hubstore.ModeAcceptingCapabilities {
 			if _, werr := s.openWindow(r.Context(), st, rt, actor(r), note); werr != nil {
-				s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", "approved, but capability window did not open: "+werr.Error())
+				s.failInternal(w, r, decideEv, fmt.Errorf("approved, but capability window did not open: "+"%w", werr))
 				return
 			}
 		}
@@ -2073,12 +2187,14 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 			s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
 			return
 		}
-		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", rerr.Error())
+		s.failInternal(w, r, decideEv, rerr)
 		return
 	}
 	if s.releasePipelineEnabled(repo) && err == nil && details.PlanID != "" {
 		if plan, perr := st.GetReleasePlan(r.Context(), details.PlanID); perr == nil && plan.HubRepoID == a.HubRepoID &&
-			(plan.State == hubstore.ReleasePlanAwaitingPlanApproval || plan.State == hubstore.ReleasePlanDraft) {
+			releasePlanTransitionAllowed(releaseplan.Request{
+				From: plan.State, Event: releaseplan.EventRejectPlan, To: hubstore.ReleasePlanCancelled, Actor: releaseplan.ActorAdmin,
+			}) {
 			expectedState := plan.State
 			plan.State = hubstore.ReleasePlanCancelled
 			plan.UpdatedAt = now
@@ -2130,7 +2246,14 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", "no such release plan: "+details.PlanID)
 		return
 	case err != nil:
-		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, decideEv, err)
+		return
+	}
+	// A card for a head the plan no longer carries is stale whatever state the
+	// plan is in: it answers head-mismatch before any state refusal.
+	if planHead := strings.TrimSpace(plan.RCHeadSHA); planHead != "" && !strings.EqualFold(strings.TrimSpace(details.HeadSHA), planHead) {
+		s.deny(w, r, decideEv, http.StatusConflict, releaseplan.CodeHeadMismatch,
+			fmt.Sprintf("approved head %s is not the plan's head %s", details.HeadSHA, plan.RCHeadSHA))
 		return
 	}
 	if plan.State != hubstore.ReleasePlanAwaitingPromotionApproval {
@@ -2143,11 +2266,20 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 	}
 	rt, err := releaseTrain(r.Context(), st, a.HubRepoID)
 	if err != nil {
-		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, decideEv, err)
 		return
 	}
 	if rt.ReleaseHold {
 		s.deny(w, r, decideEv, http.StatusConflict, "release-train-blocked", "release_hold is active for "+a.HubRepoID)
+		return
+	}
+	// The card is valid for exactly the head on it: a plan whose RC head moved
+	// since needs a new qualification and a new approval. This check runs
+	// before the qualification lookup so a stale card answers head-mismatch.
+	if !s.checkPlanRoute(w, r, decideEv, releaseplan.Request{
+		From: plan.State, Event: releaseplan.EventApprovePromote, To: hubstore.ReleasePlanPromoting, Actor: releaseplan.ActorAdmin,
+		ApprovalRequired: true, CardHeadSHA: details.HeadSHA, PlanHeadSHA: plan.RCHeadSHA,
+	}) {
 		return
 	}
 	component := cmp.Or(details.Component, plan.Component)
@@ -2158,7 +2290,7 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("no RC qualification recorded for %s", headSHA))
 		return
 	case err != nil:
-		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, decideEv, err)
 		return
 	case !releaseplan.AttestationSatisfied(storeQualToReleasePlan(qual), headSHA):
 		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("RC qualification for %s is %s, not satisfied", headSHA, qual.Status))
@@ -2180,7 +2312,7 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
 		return
 	case err != nil:
-		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, decideEv, err)
 		return
 	}
 	expectedState := plan.State
@@ -2193,7 +2325,7 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 			s.deny(w, r, decideEv, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s changed state concurrently", plan.PlanID))
 			return
 		}
-		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", "approved, but release plan did not transition: "+uerr.Error())
+		s.failInternal(w, r, decideEv, fmt.Errorf("approved, but release plan did not transition: "+"%w", uerr))
 		return
 	}
 	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
@@ -2208,6 +2340,38 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 	out := newApprovalView(a)
 	out.Warnings = own.warnings
 	s.succeed(w, r, decideEv, http.StatusOK, out)
+}
+
+// decideReleasePromoteReject executes a human rejection of a release-promote
+// card. It only resolves the card: the plan's move to needs_human is the
+// table's reject_promote transition, which the release-pipeline manager
+// applies (as the hub acting on the person's decision) to the plan whose head
+// is the card's head, so a stale card moves no plan. A storage failure
+// answers 500 "internal error" without the storage text.
+func (s *Server) decideReleasePromoteReject(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, note string, decideEv AuditEvent) {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return
+	}
+	unlock := s.lockReleaseState(a.HubRepoID)
+	defer unlock()
+	if err := st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+		ApprovalID: a.ApprovalID, Status: hubstore.ApprovalRejected, DecidedBy: actor(r), Note: note, Now: s.auth.now(),
+	}); err != nil {
+		if errors.Is(err, hubstore.ErrApprovalNotPending) {
+			s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
+			return
+		}
+		s.failInternal(w, r, decideEv, err)
+		return
+	}
+	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
+		a = decided
+	}
+	s.publish(ChangeApprovals, a.HubRepoID)
+	unlock()
+	s.approvalDecided(r.Context(), a)
+	s.succeed(w, r, decideEv, http.StatusOK, newApprovalView(a))
 }
 
 // ---- handlePRMerge plan and readiness gate wiring ----
@@ -2266,32 +2430,50 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 	}
 
 	headSHA := strings.ToLower(strings.TrimSpace(req.HeadSHA))
-	component := ""
+	component, resolved, err := releasePRComponent(ctx, st, repo.HubRepoID, req, plans)
+	if err != nil {
+		return err
+	}
+	// A PR of a known component is gated only by that component's plans
+	// (and component-less ones), exactly as CheckReleasePR gates it; a PR
+	// whose component cannot be resolved keeps the repo-wide plan set.
+	gatePlans := plans
+	gatePlan := activePlan
+	if resolved {
+		gatePlans, gatePlan = ComponentReleasePlans(plans, component), nil
+		for i := range gatePlans {
+			p := &gatePlans[i]
+			if !activeGatePlanStates[p.State] {
+				continue
+			}
+			if gatePlan == nil || (gatePlan.TrainKind != hubstore.ReleaseTrainKindSolo && p.TrainKind == hubstore.ReleaseTrainKindSolo) {
+				gatePlan = p
+			}
+		}
+	}
+	componentActive := gatePlan
 	promotionRequired := false
 	promotionApproved := false
-	if activePlan != nil {
-		component = activePlan.Component
-		promotionRequired = activePlan.RequiresPromoteApproval
-		if headSHA != "" {
-			apprIDs := []string{releaseplan.PromoteApprovalID(repo.HubRepoID, activePlan.PlanID, headSHA)}
-			if activePlan.PromoteApprovalID != "" && activePlan.PromoteApprovalID != apprIDs[0] {
-				apprIDs = append(apprIDs, activePlan.PromoteApprovalID)
+	if headSHA != "" {
+		approvedPlan, aerr := ApprovedReleasePlanForHead(ctx, st, repo.HubRepoID, gatePlans, headSHA)
+		if aerr != nil {
+			return aerr
+		}
+		if approvedPlan != nil {
+			gatePlan, promotionApproved = approvedPlan, true
+		}
+	}
+	if gatePlan != nil {
+		if !resolved {
+			component = gatePlan.Component
+		}
+		promotionRequired = gatePlan.RequiresPromoteApproval
+		if headSHA != "" && !promotionApproved {
+			ok, aerr := ReleasePromoteApproved(ctx, st, repo.HubRepoID, *gatePlan, headSHA)
+			if aerr != nil {
+				return aerr
 			}
-			for _, apprID := range apprIDs {
-				if a, aerr := st.GetApproval(ctx, apprID); aerr == nil && a.Status == hubstore.ApprovalApproved {
-					if d, derr := releaseplan.ParsePromoteApprovalDetails(a.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, headSHA) {
-						promotionApproved = true
-						break
-					}
-				}
-			}
-			// Direct admin promotion (POST /release-plans/{id}/promote) without a
-			// promote-approval card pins approval to activePlan.RCHeadSHA.
-			if !promotionApproved && promotionRequired && activePlan.PromoteApprovalID == "" &&
-				(activePlan.State == hubstore.ReleasePlanPromoting || activePlan.State == hubstore.ReleasePlanSoaking || activePlan.State == hubstore.ReleasePlanReleased) &&
-				strings.EqualFold(activePlan.RCHeadSHA, headSHA) {
-				promotionApproved = true
-			}
+			promotionApproved = ok
 		}
 	}
 
@@ -2299,11 +2481,147 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 	if q, qerr := st.LatestQualificationForSHA(ctx, repo.HubRepoID, headSHA, component); qerr == nil {
 		rq := storeQualToReleasePlan(q)
 		qual = &rq
+		// A frozen or cancelled plan holds the head, whichever card approved
+		// it: the plan the qualification names or the component's active
+		// gate plan (the same hold CheckReleasePR answers).
+		var namedPlan *hubstore.ReleasePlan
+		if q.PlanID != "" {
+			switch p, perr := st.GetReleasePlan(ctx, q.PlanID); {
+			case perr == nil:
+				namedPlan = &p
+			case !errors.Is(perr, hubstore.ErrNotFound):
+				return fmt.Errorf("read release plan: %w", perr)
+			}
+		}
+		if ReleasePlanHeld(namedPlan) || ReleasePlanHeld(componentActive) {
+			qual = nil
+		}
 	} else if !errors.Is(qerr, hubstore.ErrNotFound) {
 		return fmt.Errorf("read release qualification: %w", qerr)
 	}
 	req.ReleaseReadiness = releaseplan.NewReadinessGate(qual, headSHA, promotionRequired, promotionApproved)
 	return nil
+}
+
+// ReleasePlanHeld reports whether p is a frozen or cancelled plan, which
+// holds every release PR head it governs at both merge gates (the hub's
+// POST /prs/{n}/merge route and CheckReleasePR), approved card or not.
+func ReleasePlanHeld(p *hubstore.ReleasePlan) bool {
+	return p != nil && (p.State == hubstore.ReleasePlanFrozen || p.State == hubstore.ReleasePlanCancelled)
+}
+
+// ComponentReleasePlans returns the plans that gate a release PR of
+// component: the component's own plans and the component-less ones. Both
+// merge gates narrow the plan set this way before resolving a plan.
+func ComponentReleasePlans(plans []hubstore.ReleasePlan, component string) []hubstore.ReleasePlan {
+	out := make([]hubstore.ReleasePlan, 0, len(plans))
+	for _, p := range plans {
+		if p.Component == "" || p.Component == component {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// releasePRComponent resolves the component of the PR being merged: the
+// component its Release Please head ref names (as the release-pipeline
+// manager derives it), else its hub_release_prs row's, else the one
+// component whose plans list the PR. resolved is false when none (or more
+// than one plan component) names it.
+func releasePRComponent(ctx context.Context, st hubstore.Store, hubRepoID string, req *hubcloseout.MergeRequest, plans []hubstore.ReleasePlan) (component string, resolved bool, err error) {
+	if c := releasetrain.ReleasePleaseComponent(req.HeadRef); c != "" {
+		return c, true, nil
+	}
+	switch row, rerr := st.GetReleasePR(ctx, hubRepoID, req.Number); {
+	case rerr == nil && row.Component != "":
+		return row.Component, true, nil
+	case rerr != nil && !errors.Is(rerr, hubstore.ErrNotFound):
+		return "", false, fmt.Errorf("read release PR: %w", rerr)
+	}
+	for _, p := range plans {
+		if p.Component == "" || p.Component == component {
+			continue
+		}
+		if prs, _ := parsePlanItems(p.ItemsJSON); slices.Contains(prs, req.Number) {
+			if component != "" {
+				return "", false, nil
+			}
+			component = p.Component
+		}
+	}
+	return component, component != "", nil
+}
+
+// ApprovalReader reads one approval card by id; the release merge gates need
+// nothing else from the store.
+type ApprovalReader interface {
+	GetApproval(ctx context.Context, approvalID string) (hubstore.Approval, error)
+}
+
+// ApprovedReleasePlanForHead returns the promoting or soaking plan among
+// plans whose release promotion is approved at head (see
+// ReleasePromoteApproved), or nil. Both merge gates (the hub's
+// POST /prs/{n}/merge route and the release-pipeline manager's
+// CheckReleasePR) resolve the plan this way first, so a newer plan that is
+// still qualifying or awaiting its own promote card never displaces the plan
+// a person approved at head. Callers pass only plans of the PR's component.
+func ApprovedReleasePlanForHead(ctx context.Context, st ApprovalReader, hubRepoID string, plans []hubstore.ReleasePlan, head string) (*hubstore.ReleasePlan, error) {
+	head = strings.ToLower(strings.TrimSpace(head))
+	if head == "" {
+		return nil, nil
+	}
+	for i := range plans {
+		p := &plans[i]
+		if p.HubRepoID != hubRepoID || (p.State != hubstore.ReleasePlanPromoting && p.State != hubstore.ReleasePlanSoaking) {
+			continue
+		}
+		ok, err := ReleasePromoteApproved(ctx, st, hubRepoID, *p, head)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return p, nil
+		}
+	}
+	return nil, nil
+}
+
+// ReleasePromoteApproved reports whether plan's release promotion is approved
+// at head: its release-promote card for head (or the card the plan recorded)
+// is approved and that card's own head is head, or, for a promote-approval
+// plan an admin promoted directly (POST /release-plans/{id}/promote, no card),
+// the plan is promoting, soaking or released at head. A storage failure other
+// than a missing card is returned.
+func ReleasePromoteApproved(ctx context.Context, st ApprovalReader, hubRepoID string, plan hubstore.ReleasePlan, head string) (bool, error) {
+	head = strings.ToLower(strings.TrimSpace(head))
+	if head == "" {
+		return false, nil
+	}
+	apprIDs := []string{releaseplan.PromoteApprovalID(hubRepoID, plan.PlanID, head)}
+	if plan.PromoteApprovalID != "" && plan.PromoteApprovalID != apprIDs[0] {
+		apprIDs = append(apprIDs, plan.PromoteApprovalID)
+	}
+	for _, apprID := range apprIDs {
+		a, err := st.GetApproval(ctx, apprID)
+		switch {
+		case errors.Is(err, hubstore.ErrApprovalNotFound):
+			continue
+		case err != nil:
+			return false, fmt.Errorf("read release-promote approval: %w", err)
+		}
+		if a.Status != hubstore.ApprovalApproved {
+			continue
+		}
+		if d, derr := releaseplan.ParsePromoteApprovalDetails(a.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, head) {
+			return true, nil
+		}
+	}
+	if plan.RequiresPromoteApproval && plan.PromoteApprovalID == "" &&
+		(plan.State == hubstore.ReleasePlanPromoting || plan.State == hubstore.ReleasePlanSoaking || plan.State == hubstore.ReleasePlanReleased) &&
+		strings.EqualFold(plan.RCHeadSHA, head) {
+		return true, nil
+	}
+	return false, nil
 }
 
 func storeQualToReleasePlan(q hubstore.ReleaseQualification) releaseplan.Qualification {

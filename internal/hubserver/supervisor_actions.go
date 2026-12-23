@@ -1819,7 +1819,7 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	req, err := s.mergeRequest(repo, pr, rt, body.HeadSHA, method, strings.TrimSpace(body.BeadID), body.Override)
@@ -1840,7 +1840,7 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.applyReleasePipelineGates(r.Context(), st, repo, &req); err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err) // never echo database error text
 		return
 	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
@@ -2049,14 +2049,14 @@ func (s *Server) handleReleaseTrain(w http.ResponseWriter, r *http.Request) {
 	}
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.writeInternal(w, err)
 		return
 	}
 	out := s.newReleaseTrainView(rt)
 	if s.opts.PullRequests != nil {
 		syncStates, err := syncStatesByPR(r.Context(), st, repo.HubRepoID)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			s.writeInternal(w, err)
 			return
 		}
 		timeout := s.opts.ReleaseTrainPRTimeout
@@ -2142,13 +2142,13 @@ func (s *Server) handleReleaseTrainOpen(w http.ResponseWriter, r *http.Request) 
 	defer unlock()
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	ev.Detail = map[string]any{"from": rt.Mode}
 	rt, err = s.openWindow(r.Context(), st, rt, actor(r), body.Note)
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	s.succeed(w, r, ev, http.StatusOK, s.newReleaseTrainView(rt))
@@ -2195,7 +2195,7 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 	defer unlock()
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	if body.DeployHold != nil {
@@ -2215,7 +2215,7 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 	}
 	rt.UpdatedBy, rt.UpdatedAt = actor(r), s.auth.now()
 	if err := st.UpsertReleaseTrain(r.Context(), rt); err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
@@ -2610,7 +2610,7 @@ func (s *Server) handleApprovalList(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := st.ListApprovals(r.Context(), f)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.writeInternal(w, err)
 		return
 	}
 	out := struct {
@@ -2666,7 +2666,7 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+id)
 		return
 	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	ev.Repo = a.HubRepoID
@@ -2682,8 +2682,12 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.decideReleasePlanApproval(w, r, st, a, status, body.Note, ev)
 		return
 	}
-	if a.Kind == releaseplan.PromoteKind && status == hubstore.ApprovalApproved {
-		s.decideReleasePromoteApproval(w, r, st, a, body.Note, ev)
+	if a.Kind == releaseplan.PromoteKind {
+		if status == hubstore.ApprovalApproved {
+			s.decideReleasePromoteApproval(w, r, st, a, body.Note, ev)
+		} else {
+			s.decideReleasePromoteReject(w, r, st, a, body.Note, ev)
+		}
 		return
 	}
 	var own ownerCheckResult
@@ -2705,7 +2709,7 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, r, ev, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", id, a.Status))
 		return
 	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	if a.Kind == approvalKindReleaseTrain && status == hubstore.ApprovalApproved {
@@ -2716,7 +2720,7 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		}
 		unlock()
 		if err != nil {
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", "approved, but the capability window did not open: "+err.Error())
+			s.failInternal(w, r, ev, fmt.Errorf("approved, but the capability window did not open: %w", err))
 			return
 		}
 	}

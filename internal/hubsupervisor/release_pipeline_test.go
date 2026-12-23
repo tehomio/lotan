@@ -1641,3 +1641,78 @@ func TestReleasePipelineLateFailedSoakDoesNotRollBackFinishedOrSupersededRelease
 		}
 	})
 }
+
+// A Ring 1 promotion's currency depends only on other promotions that rolled
+// out: the manager's healthy step refuses a promotion superseded by a newer
+// rolled-out Ring 1 promotion of another plan (nothing moves, no Ring 2 opens
+// for the older tag), and a failed soak of the live promotion still rolls it
+// back when another plan with a newer, never-promoted Ring 1 row is frozen by
+// the same failure.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+func TestReleasePipelineRing1CurrencyAcrossPlans(t *testing.T) {
+	ctx := context.Background()
+	t.Run("healthy soak of a promotion superseded by another plan is skipped", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-old", State: hubstore.ReleasePlanSoaking})
+		putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-new", State: hubstore.ReleasePlanSoaking})
+		for _, p := range []hubstore.ReleasePromotion{
+			{PromoID: "promo-old", PlanID: "plan-old", Ring: hubstore.ReleaseRing1ProdSoak, CommitSHA: shaA, StartedAt: rpStart.Add(-10 * time.Minute)},
+			{PromoID: "promo-old-r2", PlanID: "plan-old", Ring: hubstore.ReleaseRing2Fleet, CommitSHA: shaA, StartedAt: rpStart.Add(-10 * time.Minute)},
+			{PromoID: "promo-new", PlanID: "plan-new", Ring: hubstore.ReleaseRing1ProdSoak, CommitSHA: shaB, StartedAt: rpStart},
+		} {
+			p.HubRepoID, p.ReleaseTag, p.UpdatedAt = repoID, "v0.19.0", p.StartedAt
+			p.Status = hubstore.ReleasePromoSoaking
+			if p.Ring == hubstore.ReleaseRing2Fleet {
+				p.Status = hubstore.ReleasePromoPending
+			}
+			if _, err := rig.st.UpsertReleasePromotion(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		_, _ = rig.m.HandleSoakHealthy(ctx, repoID, "promo-old")
+		for id, want := range map[string]string{"promo-old": hubstore.ReleasePromoSoaking, "promo-old-r2": hubstore.ReleasePromoPending} {
+			if got, err := rig.st.GetReleasePromotion(ctx, id); err != nil || got.Status != want {
+				t.Fatalf("%s = %q, %v; want %s unchanged", id, got.Status, err, want)
+			}
+		}
+		if pl := getPlan(t, rig.st, "plan-old"); pl.State != hubstore.ReleasePlanSoaking {
+			t.Fatalf("plan-old = %s, want soaking", pl.State)
+		}
+	})
+
+	t.Run("failed soak rolls back despite a newer unpromoted plan frozen by it", func(t *testing.T) {
+		rig := newTableRig(t)
+		const repo = "currency"
+		rig.seedCase(t, repo, hubstore.ReleasePlanSoaking, hubstore.ReleasePromoSoaking, false)
+		if _, err := rig.st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+			PlanID: "plan-other", HubRepoID: repo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+			TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanAwaitingPromotionApproval,
+			ItemsJSON: `["` + epicID + `"]`, CreatedAt: rpStart.Add(-time.Hour), UpdatedAt: rpStart.Add(-time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rig.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+			PromoID: "promo-other", HubRepoID: repo, PlanID: "plan-other", ReleaseTag: "v1.1.0", CommitSHA: shaB,
+			Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoPending, StartedAt: rpStart, UpdatedAt: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		code, body := rig.post(t, rig.supTok, "/api/v1/repos/"+url.PathEscape(repo)+"/release-promotions/"+tblPromo+"-"+repo+"/soak-result",
+			`{"result":"failed","reason":"error budget"}`)
+		if code != http.StatusOK {
+			t.Fatalf("soak-result failed = %d %v, want 200", code, body)
+		}
+		if got := rig.promoStatus(t, repo); got != hubstore.ReleasePromoRolledBack && got != hubstore.ReleasePromoRollbackFailed {
+			t.Fatalf("promotion = %s, want rolled_back or rollback_failed", got)
+		}
+		if rig.rollbacks() != 1 {
+			t.Fatalf("rollback commands = %d, want 1", rig.rollbacks())
+		}
+		if pl := getPlan(t, rig.st, "plan-other"); pl.State != hubstore.ReleasePlanFrozen {
+			t.Fatalf("plan-other = %s, want frozen", pl.State)
+		}
+	})
+}
