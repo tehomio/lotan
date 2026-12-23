@@ -316,18 +316,17 @@ describe("Benchmarks tab", () => {
     expect(calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
   });
 
-  // Covers the non-fatal degradation half of the older-client 501 behavior
-  // (the UI shows the server's error text inline; no client-authored upgrade
-  // hint exists yet).
   // @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
-  it("degrades inline on HTTP 501 from an older client", async () => {
+  it("shows an upgrade hint inline on HTTP 501 from an older client", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ error: "unsupported", message: "unsupported request" }), { status: 501 }),
     );
     vi.stubGlobal("fetch", fetchMock);
     renderTab();
 
-    expect((await screen.findByRole("alert")).textContent).toBe("unsupported: unsupported request");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "This client's lotan version cannot show benchmarks; upgrade it to see them here.",
+    );
     expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("tehomio/tevel");
     expect(screen.getByRole("navigation", { name: "Repository sections" })).toBeTruthy();
   });
