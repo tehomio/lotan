@@ -101,7 +101,10 @@ func checkedOutElsewhere(t Target, r process.Runner, ref string) (string, bool) 
 
 // mergePrimary brings the checked-out base branch up to the base ref:
 // --ff-only when it can, a clean 3-way merge when it has diverged, and
-// NeedsMainSync when tracked dirty files or a conflict stand in the way.
+// NeedsMainSync when overlapping dirty files or a conflict stand in the way.
+// Dirty files disjoint from incoming commits do not trigger NeedsMainSync:
+// fast-forward still advances the branch cleanly while leaving them untouched,
+// and a diverged branch with tracked dirty files is skipped safely.
 func mergePrimary(t Target, r process.Runner, base, expected string) Outcome {
 	headSHA := revParse(t, r, "HEAD")
 	baseSHA := revParse(t, r, base+"^{commit}")
@@ -118,12 +121,18 @@ func mergePrimary(t Target, r process.Runner, base, expected string) Outcome {
 	needs := func(detail string) Outcome {
 		return Outcome{Target: t, Action: NeedsMainSync, Detail: detail, Commits: behind, HeadSHA: headSHA, BaseSHA: baseSHA}
 	}
-	dirty, ok := blockingDirty(t, r)
+	dirty, ok := primaryDirtyPaths(t, r)
 	if !ok {
 		return Outcome{Target: t, Action: Failed, Detail: "could not read the working tree's status", Commits: behind}
 	}
-	if dirty {
-		return needs("tracked dirty files blocking merge")
+	if len(dirty.tracked) > 0 || len(dirty.untracked) > 0 {
+		incoming, ok := incomingPaths(t, r, baseSHA)
+		if !ok {
+			return Outcome{Target: t, Action: Failed, Detail: "could not compare against " + base, Commits: behind}
+		}
+		if anyOverlap(dirty, incoming) {
+			return needs("tracked dirty files blocking merge")
+		}
 	}
 
 	noun := plural(behind, "commit", "commits")
@@ -134,6 +143,21 @@ func mergePrimary(t Target, r process.Runner, base, expected string) Outcome {
 		}
 		return moved(t, r, headSHA, baseSHA, behind, res,
 			fmt.Sprintf("fast-forwarded onto %s (%d %s)", base, behind, noun))
+	}
+
+	if len(dirty.tracked) > 0 {
+		// Disjoint tracked dirty files on a diverged branch: a 3-way merge
+		// cannot run safely (staged edits are refused and git merge --abort
+		// can lose unstaged edits on conflict), and spawning main-sync for
+		// disjoint local work is unnecessary.
+		return Outcome{
+			Target:  t,
+			Action:  Skipped,
+			Detail:  "disjoint tracked dirty files on diverged branch",
+			Commits: behind,
+			HeadSHA: headSHA,
+			BaseSHA: baseSHA,
+		}
 	}
 
 	argv := append(identityArgs(t, r), "merge", "--no-edit", "--quiet", "-m", "Merge "+base+" into "+expected, baseSHA)
@@ -178,30 +202,73 @@ func moved(t Target, r process.Runner, before, baseSHA string, behind int, res p
 	return Outcome{Target: t, Action: Synced, Detail: detail, Commits: behind, Head: after, HeadSHA: before, BaseSHA: baseSHA}
 }
 
-// blockingDirty reports whether the primary checkout has any tracked change,
-// staged or not, or any untracked file outside the runtime noise under .beads/
-// and .pi/. The second result is false when git could not read the status,
-// which the caller reports as Failed rather than as a main-sync need.
-func blockingDirty(t Target, r process.Runner) (dirty, ok bool) {
+// dirtyTree classifies dirty working-tree paths outside runtimeNoise.
+type dirtyTree struct {
+	tracked   []string
+	untracked []string
+}
+
+// primaryDirtyPaths returns the primary checkout's tracked changes (staged,
+// unstaged, and both sides of renames/copies) and untracked files outside the
+// runtime noise under .beads/ and .pi/. The second result is false when git
+// could not read the status, which the caller reports as Failed rather than as
+// a main-sync need.
+func primaryDirtyPaths(t Target, r process.Runner) (dirtyTree, bool) {
 	status := gitCmd(t, r, "status", "--porcelain", "-z", "--untracked-files=all")
 	if !status.OK() {
-		return false, false
+		return dirtyTree{}, false
 	}
+	var dirty dirtyTree
 	fields := splitZ(status.Stdout)
 	for i := 0; i < len(fields); i++ {
 		row := fields[i]
 		if len(row) < 4 {
 			continue
 		}
-		if row[0] == 'R' || row[0] == 'C' {
-			return true, true
-		}
-		if row[:2] == "??" && isRuntimeNoise(row[3:]) {
+		path := row[3:]
+		if row[:2] == "??" {
+			if isRuntimeNoise(path) {
+				continue
+			}
+			dirty.untracked = append(dirty.untracked, path)
 			continue
 		}
-		return true, true
+		dirty.tracked = append(dirty.tracked, path)
+		if row[0] == 'R' || row[0] == 'C' || row[1] == 'R' || row[1] == 'C' {
+			// The original path follows as its own NUL-terminated field.
+			if i+1 < len(fields) {
+				i++
+				dirty.tracked = append(dirty.tracked, fields[i])
+			}
+		}
 	}
-	return false, true
+	return dirty, true
+}
+
+// incomingPaths returns the repo-relative paths changed on baseSHA since the
+// merge base with HEAD (identical to HEAD..baseSHA when HEAD is an ancestor).
+func incomingPaths(t Target, r process.Runner, baseSHA string) ([]string, bool) {
+	diff := gitCmd(t, r, "diff", "--name-only", "--no-renames", "-z", "HEAD..."+baseSHA)
+	if !diff.OK() {
+		return nil, false
+	}
+	return splitZ(diff.Stdout), true
+}
+
+// anyOverlap reports whether any dirty path collides with an incoming path
+// (exact match or ancestor/descendant file-vs-directory swap).
+func anyOverlap(dirty dirtyTree, incoming []string) bool {
+	for _, p := range dirty.tracked {
+		if collidesWithAny(strings.TrimSuffix(p, "/"), incoming) {
+			return true
+		}
+	}
+	for _, p := range dirty.untracked {
+		if collidesWithAny(strings.TrimSuffix(p, "/"), incoming) {
+			return true
+		}
+	}
+	return false
 }
 
 // isRuntimeNoise reports whether path lies under one of runtimeNoise.
