@@ -119,11 +119,17 @@ which journals the agent's lifetime and forwards signals.
   create (optionally targeted by `host:` and worker-tag labels, drained, and
   deduplicated by a `dedup:<key>` label), bead update, close, and unblock (the
   governed unpark of a parked bead), pull-request list, merge, closeout,
-  and update-branch, release-train read, open, and holds, tracked Release
+  and update-branch, release-train read, open, and holds, release-pipeline
+  plans, RC qualifications, and ringed promotions
+  (`/api/v1/repos/{repoId}/release-{plans,qualifications,promotions}*` in
+  `internal/hubserver/release_pipeline.go`, refreshed by
+  `ChangeReleasePipeline` `release-pipeline` SSE events), tracked Release
   Please PR list (`GET /api/v1/release-prs`, refreshed by `ChangeReleasePRs`
   `release-prs` SSE events), deploy, approvals list and decide (approving a
   `renovate-merge` or `release-pr-merge` card makes the hub merge that PR
-  itself), the audit log, lease abort, defect and soak reads, defect retros,
+  itself; deciding `release-plan-approve` or `release-promote` advances or
+  cancels the linked release plan), the audit log, lease abort, defect and soak
+  reads, defect retros,
   runtime rollback (`internal/hubserver/defects.go`), and
   relays to a client: `ResetBranch`, `ClearExhausted`, `DrainAdd`,
   `KillPane`, and the read-only run telemetry `pane-tail` and `events`. The
@@ -192,9 +198,12 @@ which journals the agent's lifetime and forwards signals.
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
   to the token's repositories; the repository and client lists are filtered
   to them. Token administration, client forget, approval decisions,
-  release-train open and holds, defect resume, and epic acceptance waivers
-  are human-only (admin); a supervisor or worker token gets `403`, audited as
-  `denied`. Each
+  release-train open and holds, release-plan promotion
+  (`POST /api/v1/repos/{repoId}/release-plans/{planId}/promote`),
+  release-qualification waivers
+  (`POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive`), defect
+  resume, and epic acceptance waivers are human-only (admin); a supervisor or
+  worker token gets `403`, audited as `denied` (`AuditDenied`). Each
   supervisor action re-checks the repository scope in its handler, and a
   supervisor may reset a branch only `MaxBranchResets` times (default 1)
   before an admin must override. Rolling 24-hour budgets in
@@ -310,10 +319,11 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubcloseout` runs the `CheckMerge` release-train gate before every
   hub merge, and for an `epic/<id>` integration pull request whose epic carries
   an OpenSpec change under acceptance mode `required` it also applies the
-  `internal/acceptance` merge gate. When the caller supplies an active release
-  plan or a readiness gate, `CheckMerge` also applies the `internal/releasetrain`
-  plan and readiness checks; a nil field applies no check, and no hub route
-  supplies either yet. Every supervisor merge names the reviewed head SHA, and
+  `internal/acceptance` merge gate. Before calling `CheckMerge`,
+  `POST /api/v1/repos/{repoId}/prs/{number}/merge` populates
+  `releasetrain.ActivePlanGate` and `releasetrain.ReadinessGate` from
+  `hub_release_plans` and `hub_release_qualifications`; a nil gate applies no
+  check. Every supervisor merge names the reviewed head SHA, and
   the forge refuses a moved head.
 - **Epic acceptance waiver.** Only an admin token may call
   `POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive`
@@ -333,8 +343,9 @@ which journals the agent's lifetime and forwards signals.
 - **Supervisor role.** A `RoleSupervisor` token (`internal/hubstore`, checked in
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
-  holds, approval decisions, defect resume, epic acceptance waivers, client
-  forget and token administration need the admin role. The
+  holds, release-plan promotion, release-qualification waivers, approval
+  decisions, defect resume, epic acceptance waivers, client forget and token
+  administration need the admin role. The
   thin supervisor LLM runs `lotan supervisor` subcommands only. It runs no local
   `gh`, `bd`, `vault` or `ssh`, and it holds no Vault token.
 - **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
@@ -582,8 +593,11 @@ unavailable instead of running the agent unsandboxed.
 - The PR merge and closeout routes answer `409` and act on nothing when the
   head moved or the release-train gate refuses.
 - `hubcloseout.CheckMerge` refuses with a stable `MergeBlockedError` reason
-  when given a release plan or readiness gate. An active (not cancelled or
-  released) plan refuses every non-Release-Please PR on a migration collision
+  when given a release plan or readiness gate.
+  `POST /api/v1/repos/{repoId}/prs/{number}/merge` loads `ActivePlanGate` and
+  `ReadinessGate` from `hub_release_plans` and `hub_release_qualifications`
+  before calling `CheckMerge`. An active (not cancelled or released) plan
+  refuses every non-Release-Please PR on a migration collision
   (`migration-version-collision`), and, outside the plan's own PRs and epics,
   refuses a capability or unclassifiable change while the train is solo or an
   RC is in flight, and a patch-safe change only when both hold
@@ -591,7 +605,9 @@ unavailable instead of running the agent unsandboxed.
   release hold or the readiness check. A required readiness gate refuses a
   Release Please PR without an attestation for its exact head SHA
   (`rc-qualification-required`) and a solo or major release without a
-  `release-promote` approval (`release-promote-approval-required`).
+  `release-promote` approval (`release-promote-approval-required`). The merge
+  route emits those four reasons as their specific `409` error codes and keeps
+  `409 release-train-blocked` for other release-train refusals.
 - Approving a `renovate-merge` card (admin-only
   `POST /api/v1/approvals/{approvalId}/decide`) runs every pre-check before it records
   the decision: a pinned payload that `ParseRenovateApprovalDetails` accepts
@@ -612,6 +628,17 @@ unavailable instead of running the agent unsandboxed.
   holding the lock across forge I/O. The hub then merges pinned to the approved
   head SHA and method, moving the row to `verifying_release` on success or to
   `failed` with `last_error` when `MergePR` fails.
+- Approving a `release-plan-approve` or `release-promote` card follows the same
+  fail-closed order: every pre-check runs before `ResolveApproval`, so any `409`
+  leaves the card pending. `release-plan-approve` checks
+  `releaseplan.ParsePlanApprovalDetails`, the repository and plan match, zero
+  migration collisions, no `release_hold`, and a `draft` or
+  `awaiting_plan_approval` plan state. Approval activates the plan and opens
+  the capability window; rejection cancels an awaiting plan. `release-promote`
+  checks `releaseplan.ParsePromoteApprovalDetails`, the repository and plan
+  match, `awaiting_promotion_approval` state, zero collisions, no
+  `release_hold`, and `releaseplan.AttestationSatisfied` for the exact
+  `headSha`. Approval moves the plan to `promoting`.
 - The shared Renovate and deploy guardrail (`guardrailHit`) treats a path as
   secret material when a path segment is `secret` or `secrets`, or the
   basename contains `secret` or `.sops` or ends in `.pem` or `.key`. A directory whose name
