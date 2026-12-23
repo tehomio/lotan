@@ -8,8 +8,9 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 )
 
-// NotifyStore wraps a hubstore.Store and reports every drain or lease write
-// that succeeds as a ChangeDrains or ChangeLeases, so the SSE stream tells
+// NotifyStore wraps a hubstore.Store and reports every drain, lease, deploy
+// soak, defect or defect retro write that succeeds as a ChangeDrains,
+// ChangeLeases or ChangeDefects, so the SSE stream tells
 // the dashboard without the writers (the dispatcher, the closeout runner, the
 // admin API) knowing about it. Hand the same NotifyStore to the Server
 // (Options.Store) and to whatever else writes: New binds it to the server's
@@ -99,6 +100,33 @@ func (n *NotifyStore) SetDrainAllowed(ctx context.Context, hubRepoID, beadID str
 	err := n.Store.SetDrainAllowed(ctx, hubRepoID, beadID, allowed)
 	if err == nil {
 		n.notify(ChangeDrains, hubRepoID)
+	}
+	return err
+}
+
+// UpsertDeploySoak implements hubstore.Store.
+func (n *NotifyStore) UpsertDeploySoak(ctx context.Context, d hubstore.DeploySoak) error {
+	err := n.Store.UpsertDeploySoak(ctx, d)
+	if err == nil {
+		n.notify(ChangeDefects, d.HubRepoID)
+	}
+	return err
+}
+
+// UpsertDefect implements hubstore.Store.
+func (n *NotifyStore) UpsertDefect(ctx context.Context, d hubstore.Defect) (hubstore.Defect, error) {
+	out, err := n.Store.UpsertDefect(ctx, d)
+	if err == nil {
+		n.notify(ChangeDefects, d.HubRepoID)
+	}
+	return out, err
+}
+
+// UpsertDefectRetro implements hubstore.Store.
+func (n *NotifyStore) UpsertDefectRetro(ctx context.Context, r hubstore.DefectRetro) error {
+	err := n.Store.UpsertDefectRetro(ctx, r)
+	if err == nil {
+		n.notify(ChangeDefects, r.HubRepoID)
 	}
 	return err
 }

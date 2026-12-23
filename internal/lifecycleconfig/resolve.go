@@ -105,6 +105,7 @@ type Effective struct {
 	SpecTests       SpecTests                  `json:"spec_tests"`
 	Architecture    Architecture               `json:"architecture"`
 	UX              UX                         `json:"ux"`
+	QA              QA                         `json:"qa"`
 }
 
 // ResolveOptions names every layer's location. A blank directory skips its
@@ -185,6 +186,10 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 	if err != nil {
 		return Effective{}, err
 	}
+	qa, err := resolveQA(layers)
+	if err != nil {
+		return Effective{}, err
+	}
 	owners, err := resolveOwners(opts.RepoRoot, array(layers[0].table["package_owners"]), ux)
 	if err != nil {
 		return Effective{}, err
@@ -205,6 +210,7 @@ func ResolveLayered(opts ResolveOptions) (Effective, error) {
 		SpecTests:       specTests,
 		Architecture:    architecture,
 		UX:              ux,
+		QA:              qa,
 	}, nil
 }
 

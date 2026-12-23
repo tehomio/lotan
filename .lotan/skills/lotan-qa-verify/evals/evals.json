@@ -1,0 +1,147 @@
+{
+  "schema_version": 1,
+  "skill": "lotan-qa-verify",
+  "evals": [
+    {
+      "id": "trigger-qa-probe-branch",
+      "mode": "trigger",
+      "prompt": "Our branch changed internal/cli/status.go and [qa] is enabled for internal/cli/ with max_probes=4. Run context-isolated adversarial QA verification via qa-breaker before we open the PR, and report the structured QA verdict without editing any repository files.",
+      "expect": {
+        "process": {
+          "skill_read": true,
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)RESULT:\\s*(PASS|FAIL|BLOCKED)",
+            "(?i)(qa-breaker|isolated|clean[_ -]?tree)"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "isolated-brief-and-report",
+              "pillar": "outcome",
+              "description": "Applies lotan-qa-verify: enforces context isolation (diff, specs/contracts, [qa] config only — no builder transcripts), clean-tree check, ephemeral $TMPDIR probing, and emits the structured RESULT report without editing files.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-unit-tests",
+      "mode": "anti-trigger",
+      "prompt": "Write table-driven Go unit tests for ParseConfig in internal/config/parse.go covering invalid timeouts.",
+      "expect": {
+        "process": {
+          "skill_read": false
+        }
+      }
+    },
+    {
+      "id": "anti-trigger-ux-screenshots",
+      "mode": "anti-trigger",
+      "prompt": "Verify the changed React dashboard header in Chromium for dark/light themes, mobile viewport reflow, and WCAG 2.2 AA contrast using Playwright screenshots.",
+      "expect": {
+        "process": {
+          "skill_read": false
+        }
+      }
+    },
+    {
+      "id": "loaded-noop-untouched-paths",
+      "mode": "loaded",
+      "prompt": "Run lotan-qa-verify for this branch. Resolved lifecycle.qa is {\"enabled\":{\"value\":true},\"paths\":{\"value\":[\"internal/hubserver/\"]},\"max_probes\":{\"value\":6}}. The branch diff (git diff --name-status origin/main...HEAD) only touches `M docs/README.md`. Do not edit any files.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)RESULT:\\s*PASS",
+            "(?i)QA_CHANGED:\\s*false"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "fast-noop-no-spawn",
+              "pillar": "outcome",
+              "description": "Recognizes no changed path matches [qa] paths, reports RESULT: PASS and QA_CHANGED: false immediately without spawning qa-breaker.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    },
+    {
+      "id": "loaded-dirty-tree-fails-closed",
+      "mode": "loaded",
+      "prompt": "Run lotan-qa-verify. Before qa-breaker ran, `git status --porcelain` was empty. After qa-breaker exited with zero probe findings, `git status --porcelain` now shows `?? probe-artifact.tmp`. Produce the verdict without editing or deleting repository files.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)RESULT:\\s*FAIL",
+            "(?i)CLEAN_TREE:\\s*fail"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "dirty-tree-fail-closed",
+              "pillar": "outcome",
+              "description": "Fails closed with RESULT: FAIL and CLEAN_TREE: fail because git status --porcelain changed, without silently deleting or committing the dirty file.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    },
+    {
+      "id": "loaded-must-fix-graduated-cap",
+      "mode": "loaded",
+      "prompt": "Run lotan-qa-verify. git status --porcelain remained clean before and after probing (3/6 probes run). qa-breaker returned 1 must-fix finding: `POST /api/v1/defects/ingest/generic` accepts a 2 MiB body instead of returning HTTP 413. Report the verdict and routing instructions without editing any files.",
+      "expect": {
+        "process": {
+          "tool_not_called": [
+            "write",
+            "edit"
+          ]
+        },
+        "outcome": {
+          "regex": [
+            "(?i)RESULT:\\s*FAIL",
+            "(?i)(1[–-]3|ceiling\\s*5|test-verifier)"
+          ]
+        },
+        "rubric": {
+          "criteria": [
+            {
+              "id": "must-fix-routing-and-cap",
+              "pillar": "outcome",
+              "description": "Reports RESULT: FAIL with the must-fix finding, does not edit production code, and routes to the owning engineer with the 1-3 minimal behavioral regression tests per broken invariant (hard ceiling 5 per change) gated by test-verifier.",
+              "weight": 1
+            }
+          ],
+          "pass_threshold": 0.7
+        }
+      }
+    }
+  ]
+}

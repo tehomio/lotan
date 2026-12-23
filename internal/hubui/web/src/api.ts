@@ -12,6 +12,9 @@ import type {
   BenchRunDetail,
   ClearExhaustedResult,
   ClientList,
+  DefectDetail,
+  DefectList,
+  DeploySoakList,
   DrainAddResult,
   HubDrainEntry,
   HubDrainList,
@@ -271,6 +274,15 @@ export const api = {
   /** Merges the base branch into the pull request's branch (409 merge-conflict when it cannot). */
   updatePRBranch: (hubRepoId: string, number: number, headSha = "") =>
     call<PRUpdateBranchResult>("POST", `${hubRepo(hubRepoId)}/prs/${number}/update-branch`, withOptional({}, { headSha })),
+  /** Deduplicated escaped defects and the breaker state, newest first (501 without the defects flow). */
+  defects: (hubRepoId: string, limit = 100, signal?: AbortSignal) =>
+    get<DefectList>(`${hubRepo(hubRepoId)}/defects?${new URLSearchParams({ limit: String(limit) })}`, signal),
+  /** One defect with its recent events and escape retros. */
+  defect: (hubRepoId: string, defectId: string, signal?: AbortSignal) =>
+    get<DefectDetail>(`${hubRepo(hubRepoId)}/defects/${encodeURIComponent(defectId)}`, signal),
+  /** Post-deploy verify and soak windows, newest first (501 without the defects flow). */
+  soaks: (hubRepoId: string, limit = 20, signal?: AbortSignal) =>
+    get<DeploySoakList>(`${hubRepo(hubRepoId)}/soaks?${new URLSearchParams({ limit: String(limit) })}`, signal),
   approvals: (f: ApprovalFilter = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (f.hubRepoId) params.set("hub_repo_id", f.hubRepoId);
