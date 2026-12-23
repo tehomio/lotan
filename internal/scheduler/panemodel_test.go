@@ -340,6 +340,7 @@ func paneProviderScheduler(t *testing.T, settings string, orders *ThrottleOrders
 	return s
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Build pane model and effort follow the chosen provider
 func TestPaneProviderCodexRouteWhenCodexHasHeadroom(t *testing.T) {
 	s := paneProviderScheduler(t, paneProviderSettings, paneProviderOrders(70, 10, false))
 	pm, err := s.buildPaneModel(events.WorkflowBuild, paneModelBead)
@@ -450,6 +451,7 @@ func TestPaneProviderResearchPersonaSkipsOrchestratorFloor(t *testing.T) {
 
 // TestPaneProviderNilOrders: nil orders without direct seam stays anthropic,
 // fails closed on CrossFamily, and makes zero runner calls.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Same-family fallback is applied per pane worktree
 func TestPaneProviderNilOrders(t *testing.T) {
 	s := paneProviderScheduler(t, paneProviderSettings, nil)
 	runner := &process.RecordingRunner{}

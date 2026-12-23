@@ -88,6 +88,8 @@ func runContract(t *testing.T, open backend) {
 		"supervisor budgets rolling window":      testSupervisorBudgets,
 		"release pr crud filter cascade":         testReleasePRs,
 		"release pipeline store":                 testReleasePipeline,
+		"release owner generations":              testReleaseOwnerGenerations,
+		"release owner corrupt record":           testReleaseOwnerCorruptRecord,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}

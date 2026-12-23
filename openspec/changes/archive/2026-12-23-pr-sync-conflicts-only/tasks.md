@@ -282,16 +282,14 @@ packages:
            worker/spec.md, and web/spec.md verbatim into canonical
            openspec/specs/lotan/supervisor-server-actions/spec.md,
            openspec/specs/lotan/worker/spec.md, and openspec/specs/lotan/web/spec.md.
-         - Add three [[waiver]] entries in .agents/spec-waivers.toml:
+         - Add no waivers: `coverage_mode = "all"` (lotan-sfys) binds these three with
+           `@spec-ref:` above the tests that verify them. Keep the refs when editing the tests:
            * "openspec/specs/lotan/worker/spec.md#Build `merged-pr` and epic closeout squash-merge directly when mergeable and use merge-only sync when required"
-             (reason: Build formulas/workflows verified by lotan skill eval and
-             go:skills:lint; CloseoutFlow verified by internal/supervisorflows/closeout_test.go).
+             (internal/supervisorflows/closeout_test.go).
            * "openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list"
-             (reason: verified by Playwright + axe-core WCAG 2.2 AA in mise run hubui:verify
-             and Vitest in mise run hubui:test).
+             (internal/hubui/web/test/releaseTrain.test.tsx, e2e/overview-repos.spec.ts).
            * "openspec/specs/lotan/web/spec.md#Per-repository Dependencies tab for pending dependency updates"
-             (reason: verified by Playwright + axe-core WCAG 2.2 AA in mise run hubui:verify
-             and Vitest in mise run hubui:test).
+             (internal/hubui/web/test/releaseTrain.test.tsx, e2e/overview-repos.spec.ts).
     acceptance_tests: |
       `mise run go:test`, `mise run go:test:it`, `mise run go:it:audit`, `mise run go:lint`,
       `mise exec -- go run ./cmd/lotan spec check --diff-base origin/epic/<id>`, and

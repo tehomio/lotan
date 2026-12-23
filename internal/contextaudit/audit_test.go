@@ -221,6 +221,7 @@ func TestAuditMachineRules(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan context` lifecycle subcommand family
 func TestAuditBudgetRollupExcludesHiddenSkills(t *testing.T) {
 	agents := "# Repo\n\nRun make test. Testing policy: [docs](docs/testing.md).\n"
 	dir := t.TempDir()
@@ -351,6 +352,7 @@ func writeOverlay(t *testing.T, content string) string {
 	return p
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan context` lifecycle subcommand family
 func TestAuditRefusesRelaxingOverlay(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, map[string]string{"AGENTS.md": "# Repo\n"})

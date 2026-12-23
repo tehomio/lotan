@@ -243,6 +243,12 @@ func run(argv []string, stdout, stderr io.Writer) (code int) {
 		usage(stderr, fs)
 		return exitUsage
 	}
+	if probeGuardRefuses(command) {
+		if _, err := fmt.Fprintf(stderr, "%s: refusing mutating command %q inside a QA probe ($%s is set)\n", config.Program, command, envQAProbe); err != nil {
+			return exitUsage
+		}
+		return exitError
+	}
 	// skill, persona, context, standards, bench and spec are offline
 	// command families: they install no telemetry.
 	if offlineCommands[command] {

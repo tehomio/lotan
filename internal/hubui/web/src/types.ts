@@ -78,6 +78,8 @@ export interface SupervisorInfo {
   parkedEscalations?: number;
   /** Escalations still under the supervisor's LLM triage, never waiting on the operator; absent from older hubs. */
   triagingEscalations?: number;
+  /** Role of the credential the supervisor authenticated with ("supervisor" or "admin"); empty or absent when unknown. */
+  credentialRole?: string;
 }
 
 export interface SupervisorList {
@@ -626,11 +628,14 @@ export interface LeaseList {
   leases: LeaseInfo[];
 }
 
+/** Bearer token role minted or declared on the hub. */
+export type TokenRole = "worker" | "supervisor" | "admin";
+
 /** A bearer token as listed: never the secret or its hash. */
 export interface HubTokenInfo {
   tokenId: string;
   name: string;
-  role: "worker" | "admin";
+  role: TokenRole;
   repos: string[];
   source: "db" | "config";
   createdAt: string;
@@ -749,6 +754,32 @@ export interface ReleaseTrainHoldsRequest {
   /** Only true is accepted: opening the window is release-train/open. */
   patchOnly?: true;
   reason?: string;
+}
+
+/** Role currently holding release ownership for a repository. */
+export type ReleaseOwnerRole = "supervisor" | "admin";
+
+/** Current release owner for a hub repository (GET/PUT/DELETE .../release-owner). */
+export interface ReleaseOwnerView {
+  schema: string;
+  hubRepoId: string;
+  ownerRole: ReleaseOwnerRole | (string & {});
+  ownerName: string;
+  ownerTokenId?: string;
+  prs: number[];
+  epics: string[];
+  note?: string;
+  takenAt?: string;
+  lastActiveAt?: string;
+  generation: number;
+}
+
+/** Request body for PUT /api/v1/repos/{repoId}/release-owner. */
+export interface ReleaseOwnerPutRequest {
+  prs?: number[];
+  epics?: string[];
+  note?: string;
+  expectedGeneration?: number;
 }
 
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "withdrawn";

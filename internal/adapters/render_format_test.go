@@ -87,6 +87,7 @@ func TestMetadataOrder(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Rendered persona adapters carry the default provider binding
 func TestPersonaTableWithoutManifestBindingRendersIdentically(t *testing.T) {
 	cfg := strings.SplitN(baseTOML, "effort =", 2)[0]
 	want := renderMap(t, fixture(nil))[".agents/agents/alpha.md"]

@@ -33,6 +33,7 @@ func resolveServe(t *testing.T, env map[string]string, args ...string) (ServeCon
 	return f.Resolve()
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan-server token` administration subcommands and serve flags
 func TestServeFlagsDefaultsAndPrecedence(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -78,6 +79,7 @@ func TestServeFlagsDefaultsAndPrecedence(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
 func TestServeFlagsBuildTheStandaloneServerForgeFromFlagsAndEnv(t *testing.T) {
 	t.Run("none set means no forge", func(t *testing.T) {
 		got, err := resolveServe(t, nil)
@@ -108,6 +110,7 @@ func TestServeFlagsBuildTheStandaloneServerForgeFromFlagsAndEnv(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
 func TestServeFlagsRefuseAnInvalidServerForge(t *testing.T) {
 	for name, tc := range map[string]struct {
 		env  map[string]string
@@ -127,6 +130,7 @@ func TestServeFlagsRefuseAnInvalidServerForge(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan-server token` administration subcommands and serve flags
 func TestServeFlagsRefusesInvalidValues(t *testing.T) {
 	for _, tc := range []struct {
 		name string

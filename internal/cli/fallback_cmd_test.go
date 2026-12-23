@@ -119,6 +119,7 @@ func TestFallbackRefusesBadUsage(t *testing.T) {
 	requireAbsent(t, f.latch)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status reports active agy fallback
 func TestStatusSurfacesAgyFallbackOnlyWhenActiveOrForced(t *testing.T) {
 	const ultra = "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n"
 	status := func(f fallbackFixture) (string, map[string]json.RawMessage) {
@@ -202,6 +203,7 @@ func (f fallbackFixture) jsonText(args ...string) string {
 
 // TestFallbackEffectiveReasonNamesWhyNotEffective drives an active latch through
 // `fallback --json` and text so each non-effective cause is observed as reported.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan fallback status` reports `effective_reason` when an active latch is ineffective
 func TestFallbackEffectiveReasonNamesWhyNotEffective(t *testing.T) {
 	const ultra = "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n"
 	cases := []struct {

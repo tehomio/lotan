@@ -13,6 +13,7 @@ import (
 // repository has no persona profiles, so the default provider and
 // build-orchestrator's model on it stand in for one; the settings land in the
 // rendered root and the checkout stays empty.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Zero-commit stealth asset and tracker resolution
 func TestActivateStealthSynthesizesTheProfileOutsideTheCheckout(t *testing.T) {
 	core := fixtureRoot(t)
 	if err := os.Remove(filepath.Join(core, SettingsPath)); err != nil {

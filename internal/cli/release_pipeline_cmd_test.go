@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -138,7 +139,7 @@ func TestReleasePipelineHubVerbs(t *testing.T) {
 
 	origClient := newSupervisorActionClient
 	t.Cleanup(func() { newSupervisorActionClient = origClient })
-	newSupervisorActionClient = func() (*hubAPIClient, error) {
+	newSupervisorActionClient = func(io.Writer) (*hubAPIClient, error) {
 		return &hubAPIClient{base: srv.URL, http: srv.Client()}, nil
 	}
 

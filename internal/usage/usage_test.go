@@ -39,6 +39,7 @@ func TestClampPct(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#The pooled binding reset is the earliest account release
 func TestBindingWindowReset(t *testing.T) {
 	t1 := time.Date(2026, 1, 1, 5, 0, 0, 0, time.UTC)
 	t2 := t1.Add(48 * time.Hour)
@@ -73,6 +74,8 @@ func TestBindingWindowReset(t *testing.T) {
 }
 
 // BindingWindow's NominalReset bit follows the binding choice.
+//
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#The pooled binding reset is the earliest account release
 func TestBindingWindowCarriesNominalReset(t *testing.T) {
 	t1 := time.Date(2026, 1, 1, 5, 0, 0, 0, time.UTC)
 	t2 := t1.Add(48 * time.Hour)

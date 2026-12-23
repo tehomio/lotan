@@ -52,6 +52,7 @@ func assertSingleFileEntry(t *testing.T, entries []Entry, file, content string) 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#The payload carries the default tier ladder
 func TestCollectCopiesSyntheticFileRootBytes(t *testing.T) {
 	oldRoots := Roots
 	t.Cleanup(func() { Roots = oldRoots })
@@ -103,6 +104,7 @@ func TestCollectSortsAcrossRootsAndSkipsToolCaches(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Skill `evals/` and `tests/` directories are excluded from the bundled payload and install verification
 func TestCollectExcludesSkillEvalsAndTestsButBundlesReferences(t *testing.T) {
 	root := miniTree(t)
 	for _, rel := range []string{
@@ -197,14 +199,19 @@ func TestCollectRefusesASymlink(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#The harness adapter bundle is generated at build time
 func TestCollectRefusesAMissingRoot(t *testing.T) {
-	root := miniTree(t)
-	if err := os.RemoveAll(filepath.Join(root, ".lotan/schemas")); err != nil {
-		t.Fatal(err)
-	}
-	_, err := Collect(root)
-	if err == nil || !strings.Contains(err.Error(), `payload root ".lotan/schemas" is missing`) {
-		t.Fatalf("got %v", err)
+	for _, missing := range []string{".lotan/schemas", ".lotan/harness/pi/extensions/lotan"} {
+		t.Run(missing, func(t *testing.T) {
+			root := miniTree(t)
+			if err := os.RemoveAll(filepath.Join(root, filepath.FromSlash(missing))); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Collect(root)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("payload root %q is missing", missing)) {
+				t.Fatalf("got %v", err)
+			}
+		})
 	}
 }
 

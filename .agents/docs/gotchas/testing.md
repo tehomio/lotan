@@ -70,6 +70,13 @@
   agy shim's `CrashOn`) and leaves the timeout path to `runner_test.go`. For
   the same reason (plus the 10s `RepoState` refresh) a headless question
   escalation's auto-resolve on answer is unit-tested only.
+- Run `lotan spec check` from a worktree as `LOTAN_REPO=$PWD lotan --repo . spec
+  check ...`, or as `go run ./cmd/lotan spec check` (what CI runs): an exported
+  `LOTAN_REPO` naming the main checkout masks the worktree's `[spec_tests]`, and
+  an installed binary older than the canonical-only `all` mode also counts
+  unarchived `openspec/changes/*` deltas. `coverage_mode = "all"` is on, so a
+  new canonical requirement fails CI until it has a `@spec-ref:` or an
+  allowlisted waiver (see `docs/testing.md`).
 - `evalcore.PiRunner` sandboxes every trial fail-closed (`bwrap`/`sandbox-exec`).
   A unit test driving a fake `pi` sets `UnsafeNoSandbox: true` (the fake re-execs
   the test binary, which the sandbox does not mount); sandbox wiring is tested

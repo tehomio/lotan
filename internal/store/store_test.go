@@ -1224,6 +1224,7 @@ func mustEncode(t *testing.T, line map[string]any) string {
 
 // TestLoadBoardCarriesEveryFocusDrain: the board carries the whole drain set in
 // journal order.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Focus is a set of drains
 func TestLoadBoardCarriesEveryFocusDrain(t *testing.T) {
 	s, _ := newStore(t)
 	for _, epic := range []string{"tevel-a", "tevel-b"} {

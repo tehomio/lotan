@@ -80,6 +80,7 @@ func hasAudit(rows []map[string]any, action, outcome, role, target string) bool 
 	return false
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Host-targeted dispatch and atomic create-target-drain
 func TestBeadCreateTargetsAHostAndDrainsForDispatch(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -234,6 +235,7 @@ func TestPRMergeIsHeldInPatchOnlyUntilAnAdminOpensTheWindow(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
 func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -337,6 +339,7 @@ func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees
 func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -347,6 +350,7 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 		{Number: 3, Title: "feat: pending ci", HeadSHA: "ccc333", ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
 		{Number: 4, Title: "feat: behind base", HeadSHA: "ddd444", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND"},
 		{Number: 5, Title: "chore(main): release 1.0.0", HeadRef: "release-please--branches--main", HeadSHA: "eee555", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 7, Title: "feat: dirty pr", HeadSHA: "ggg777", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "DIRTY"},
 	}}
 	closeout := &fakeCloseoutTrigger{}
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs, Closeout: closeout})
@@ -374,11 +378,21 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	}{
 		{"2", "bbb222", "pr-draft"},
 		{"3", "ccc333", "ci-pending"},
-		{"4", "ddd444", "pr-behind"},
+		{"7", "ggg777", "pr-conflicting"},
 	} {
 		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/"+tc.num+"/merge", testToken, `{"headSha":"`+tc.sha+`","override":true}`); code != http.StatusConflict || body["error"] != tc.wantCode {
 			t.Fatalf("override merge #%s = %d %v, want 409 %s", tc.num, code, body, tc.wantCode)
 		}
+	}
+
+	// Admin override lands a green, MERGEABLE/BEHIND held PR while keeping
+	// the repo in patch-only.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/4/merge", testToken, `{"headSha":"ddd444","override":true}`); code != http.StatusOK ||
+		body["merged"] != true || body["classification"] != "capability" || body["override"] != true {
+		t.Fatalf("admin override merge of behind held PR = %d %v, want 200", code, body)
+	}
+	if rt, err := releaseTrain(ctx, st, actionRepo); err != nil || rt.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("release train after behind override merge = %+v, %v; want patch-only unchanged", rt, err)
 	}
 
 	// Admin override lands a green, clean held PR while keeping repo in patch-only
@@ -410,6 +424,8 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
+// @spec-drift-reviewed: lotan-x98c4
 func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -759,6 +775,7 @@ func TestDeployAndApprovalRefuseCommitNotOnDefaultBranch(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Remote `ResetBranch` relay with server-side reset counters
 func TestResetBranchRelaysToTheClientWithinItsCap(t *testing.T) {
 	st := openTestStore(t)
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st})
@@ -1065,6 +1082,7 @@ func governedClient(t *testing.T, srv *Server, base string) string {
 	return fc.id()
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
 func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -1112,6 +1130,8 @@ func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
 func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -1181,6 +1201,7 @@ func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped `RoleSupervisor` discovery and read-only bead inspection
 func TestBeadListAndShowReturnScrubbedRecordsAndOrderedComments(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)

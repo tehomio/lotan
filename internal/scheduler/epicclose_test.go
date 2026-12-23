@@ -58,6 +58,7 @@ func ecClosedEvents(w *world) []events.Event {
 // TestClosePlanJournalsAndReports pins that each successful close calls bd
 // close in order, journals epic.closed on the scheduler's run as the
 // scheduler, and reports an epic-closed action.
+// @spec-ref: openspec/specs/lotan/journal/spec.md#epic.closed records every epic the scheduler closes
 func TestClosePlanJournalsAndReports(t *testing.T) {
 	w := newWorld(t)
 	out := newEpicCloseOutcome()
@@ -101,6 +102,7 @@ func TestClosePlanJournalsAndReports(t *testing.T) {
 
 // TestClosePlanOmitsFocusEpicOutsideDrains pins that an empty focusEpic
 // leaves the focus_epic key out of the journal data.
+// @spec-ref: openspec/specs/lotan/journal/spec.md#epic.closed records every epic the scheduler closes
 func TestClosePlanOmitsFocusEpicOutsideDrains(t *testing.T) {
 	w := newWorld(t)
 	out := newEpicCloseOutcome()

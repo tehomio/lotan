@@ -232,6 +232,7 @@ func TestInitHomeSeedRefusesASourceWithoutTheEndpointAndVaultKeys(t *testing.T) 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Attended migration of legacy Lotan configuration and state
 func TestInitHomeSeedRefusesAPendingMigrationBeforeWriting(t *testing.T) {
 	home := isolate(t)
 	root := newRepo(t)

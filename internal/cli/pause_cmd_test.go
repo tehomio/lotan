@@ -127,6 +127,7 @@ func expectPauseRecord(t *testing.T, rec events.Event, event string, data map[st
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`pause` pauses every fleet
 func TestPauseSetsAGlobalPause(t *testing.T) {
 	f := newPauseFixture(t, "")
 	f.holdPane("one", "rust")
@@ -138,6 +139,7 @@ func TestPauseSetsAGlobalPause(t *testing.T) {
 	expectPauseRecord(t, f.lastRecord(before), events.PauseSet, map[string]any{"set_by": "operator", "note": "why"})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`pause` pauses every fleet
 func TestPauseIsIdempotent(t *testing.T) {
 	f := newPauseFixture(t, "")
 	at := f.pause("", "first", "")
@@ -150,6 +152,7 @@ func TestPauseIsIdempotent(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Bare `pause --clear` lifts every pause
 func TestPauseClearLiftsEveryPauseOneEventPerScope(t *testing.T) {
 	f := newPauseFixture(t, "")
 	f.pause("", "op", "")
@@ -188,6 +191,8 @@ func decodePauses(t *testing.T, out string) []pausePayload {
 	return got
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Bare `pause --clear` lifts every pause
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`pause --status` shows pauses read-only
 func TestPauseStatusListsPauses(t *testing.T) {
 	f := newPauseFixture(t, "")
 	f.expectUnchanged(func() {
@@ -217,6 +222,7 @@ func TestPauseStatusListsPauses(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`pause --status` shows pauses read-only
 func TestPauseStatusRefusesNoteAndClear(t *testing.T) {
 	f := newPauseFixture(t, "")
 	f.pause("", "op", "")
@@ -251,6 +257,8 @@ func TestPauseSetUnderJSONPrintsTheStateAfter(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#No command accepts `--domain`
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`pause` pauses every fleet
 func TestPauseRefusesTheDomainFlagAndExtras(t *testing.T) {
 	f := newPauseFixture(t, "")
 	before := f.journal()

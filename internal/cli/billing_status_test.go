@@ -26,6 +26,7 @@ func billingStatusRun(t *testing.T, schedulerTOML string, asJSON bool) string {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status, verify and tick state the billing mode
 func TestBillingStatusReportsTheConfiguredMode(t *testing.T) {
 	for _, row := range []struct{ name, toml, want string }{
 		{"api", "[usage]\nmode = \"api\"\n", "api"},

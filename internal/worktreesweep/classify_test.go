@@ -180,6 +180,7 @@ func wantEntry(t *testing.T, got map[string]Entry, path string, verdict Verdict,
 	return e
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep removes merged trees
 func TestClassifyTreesByMergeGraceAndBead(t *testing.T) {
 	f := newSweepFixture(t)
 	repo := f.repo
@@ -345,6 +346,8 @@ func TestClassifyKeepsEverythingInUseWhenProcCannotBeRead(t *testing.T) {
 	wantEntry(t, got, empty, VerdictKeep, ReasonInUse)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep ages hidden refs and scratch
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep scope and mapping
 func TestClassifyGoalDirsAndScratch(t *testing.T) {
 	f := newSweepFixture(t)
 	wt := filepath.Join(f.repo, ".worktrees")
@@ -449,6 +452,7 @@ func looseCommit(t *testing.T, repo, msg string) string {
 	return git(t, repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", msg)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep ages hidden refs and scratch
 func TestClassifyHiddenRefs(t *testing.T) {
 	f := newSweepFixture(t)
 	old := f.now.Add(-40 * day)

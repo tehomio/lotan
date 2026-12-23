@@ -275,6 +275,7 @@ func ownedBy(r beads.Record, run string) beads.Record {
 
 const ownedByRun1 = "deploy bead owned by active run tevel-run1"
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Deploy beads are dispatched under the ordinary gates
 func TestAnOptedInDeployBeadIsACandidate(t *testing.T) {
 	cfg := config.DefaultSelection()
 	d := bead("tevel-d1", withLabels("auto", "deploy"), withDomain("infra"))
@@ -312,6 +313,7 @@ func TestDeployTokenMatching(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A deploy-labelled epic admits no children
 func TestADeployLabelledEpicAdmitsNoChildren(t *testing.T) {
 	cfg := config.DefaultSelection()
 	epicRec := bead("tevel-e1", withIssueType("epic"), withLabels("auto", "deploy"), withDomain("infra"))
@@ -328,6 +330,7 @@ func TestADeployLabelledEpicAdmitsNoChildren(t *testing.T) {
 
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A deploy-labelled epic admits no children
 func TestAMoleculeStepLabelledDeployReportsTheMoleculeReason(t *testing.T) {
 	c := ParseBead(bead("tevel-mol-x1", withLabels("auto", "deploy")))
 	if got := StructuralVeto(c, EpicNessApplies); got != moleculeStructuralReason {
@@ -345,6 +348,7 @@ func TestAMoleculeStepLabelledDeployReportsTheMoleculeReason(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A deploy bead an active run owns is skipped
 func TestAnOwnedDeployBeadIsRejectedNamingItsRun(t *testing.T) {
 	cfg := config.DefaultSelection()
 	d := ownedBy(bead("tevel-d1", withLabels("auto", "deploy"), withDomain("infra")), "tevel-run1")
@@ -372,6 +376,7 @@ func TestOwnershipOnlyAppliesToDeployBeads(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A deploy bead an active run owns is skipped
 func TestUnownedMetadataShapesAreCandidates(t *testing.T) {
 	for _, meta := range []string{``, `{"deploy_run":7}`, `"x"`, `{not json`} {
 		t.Run(meta, func(t *testing.T) {

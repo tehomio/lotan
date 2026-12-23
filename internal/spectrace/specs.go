@@ -136,8 +136,6 @@ type index struct {
 	// canonical are the spec files matched by the spec glob, as opposed to
 	// capabilities only an active delta adds.
 	canonical map[string]bool
-	// deltaRemoved are keys an active delta REMOVES.
-	deltaRemoved map[string]bool
 }
 
 // deltaTarget maps openspec/changes/<change>/specs/<rest>/spec.md to
@@ -162,7 +160,7 @@ func deltaTarget(p string) (string, bool) {
 // buildIndex reads the canonical spec files and the active change deltas
 // whose canonical target matches specGlob.
 func buildIndex(fsys fs.FS, specGlob string) (*index, error) {
-	idx := &index{reqs: map[string]*Requirement{}, specFiles: map[string][]string{}, canonical: map[string]bool{}, deltaRemoved: map[string]bool{}}
+	idx := &index{reqs: map[string]*Requirement{}, specFiles: map[string][]string{}, canonical: map[string]bool{}}
 	canonical, err := globFiles(fsys, specGlob)
 	if err != nil {
 		return nil, fmt.Errorf("spec_glob: %w", err)
@@ -200,17 +198,17 @@ func buildIndex(fsys fs.FS, specGlob string) (*index, error) {
 			return nil, err
 		}
 		for _, s := range requirementSpans(src) {
-			key := refKey(target, s.Title)
-			switch s.Op {
-			case opRemoved:
-				idx.deltaRemoved[key] = true
-			case opAdded, opModified:
-				if _, ok := idx.reqs[key]; ok {
-					continue
-				}
-				idx.reqs[key] = &Requirement{Key: key, SpecFile: target, Title: s.Title, Source: d, Line: s.Start}
-				idx.specFiles[target] = append(idx.specFiles[target], key)
+			// A REMOVED section stays unindexed: until the delta syncs, the
+			// canonical requirement it names is still in force.
+			if s.Op != opAdded && s.Op != opModified {
+				continue
 			}
+			key := refKey(target, s.Title)
+			if _, ok := idx.reqs[key]; ok {
+				continue
+			}
+			idx.reqs[key] = &Requirement{Key: key, SpecFile: target, Title: s.Title, Source: d, Line: s.Start}
+			idx.specFiles[target] = append(idx.specFiles[target], key)
 		}
 	}
 	return idx, nil

@@ -53,6 +53,7 @@ async function session(env: Record<string, string>, deps: Partial<AdapterDeps> =
   return pi;
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension exports over gRPC from its bundle
 test("grpc to a loopback collector: every signal over plaintext gRPC with the file's headers as metadata", async () => {
   const rx = await grpcCollector();
   try {
@@ -74,6 +75,7 @@ test("grpc to a loopback collector: every signal over plaintext gRPC with the fi
   }
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension selects exporters like the Go processes
 test("grpc: LOTAN_TELEMETRY_SIGNALS_OFF=metrics keeps metrics off while traces and logs export", async () => {
   const rx = await grpcCollector();
   try {

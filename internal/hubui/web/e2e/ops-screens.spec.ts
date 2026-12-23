@@ -19,6 +19,7 @@ import type {
   DeploySoakView,
   HubTokenInfo,
   TerminalList,
+  TokenRole,
 } from "../src/types";
 
 /** Requests the page sent to the mocked hub, by "METHOD path". */
@@ -216,6 +217,8 @@ function benchmarks(hub: HubMock): Sent {
 }
 
 test.describe("benchmarks", () => {
+  // @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   test("plots arms with non-overlapping labels and inspects them by hover and keyboard in sync with the table", async ({ page, hub }, testInfo) => {
     benchmarks(hub);
     await page.goto("/repos/c01/benchmarks");
@@ -293,6 +296,7 @@ test.describe("benchmarks", () => {
     }
   });
 
+  // @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
   test("compares a candidate with a baseline and lists regressions", async ({ page, hub }, testInfo) => {
     const sent = benchmarks(hub);
     await page.goto("/repos/c01/benchmarks");
@@ -385,6 +389,7 @@ function terminals(hub: HubMock): Sent {
 }
 
 test.describe("terminals", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   test("Kill and Remove each ask in a dialog before they are sent", async ({ page, hub }, testInfo) => {
     const sent = terminals(hub);
     await page.goto("/terminals");
@@ -425,6 +430,7 @@ test.describe("terminals", () => {
     expect(sent["POST /api/v1/clients/c01/terminals/remove"]).toEqual([{ machine: "local", terminal: "t-3" }]);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI workspace navigation, theme toggle, and command palette
   test("an attached terminal repaints with the theme without reconnecting", async ({ page, hub }, testInfo) => {
     terminals(hub);
     let connections = 0;
@@ -494,6 +500,7 @@ function tokens(hub: HubMock): Sent {
   let list: HubTokenInfo[] = [
     tokenInfo({ tokenId: "t1", name: "ci-mac", repos: ["tehomio/tevel", "tehomio/lotan"], lastUsedAt: before(40) }),
     tokenInfo({ tokenId: "t2", name: "ops-admin", role: "admin", repos: ["*"], lastUsedAt: before(3_600) }),
+    tokenInfo({ tokenId: "t5", name: "sup-prod", role: "supervisor", repos: ["tehomio/lotan"], lastUsedAt: before(120) }),
     tokenInfo({ tokenId: "t3", name: "k3s-worker", source: "config", repos: ["tehomio/shachar"] }),
     tokenInfo({ tokenId: "t4", name: "old-laptop", revokedAt: before(86_400 * 3), lastUsedAt: before(86_400 * 4) }),
   ];
@@ -501,7 +508,7 @@ function tokens(hub: HubMock): Sent {
     .on("GET", "/api/v1/tokens", () => ({ json: { tokens: list } }))
     .on("POST", "/api/v1/tokens", (req) => {
       record(sent, req);
-      const body = req.body as { name: string; repos: string[]; role: "worker" | "admin" };
+      const body = req.body as { name: string; repos: string[]; role: TokenRole };
       const minted = tokenInfo({ tokenId: "t9", name: body.name, repos: body.repos, role: body.role, createdAt: before(1) });
       list = [...list, minted];
       return { status: 201, json: { ...minted, token: SECRET } };
@@ -510,6 +517,8 @@ function tokens(hub: HubMock): Sent {
 }
 
 test.describe("tokens", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   test("mints a token, shows its secret once with Copy, then forgets it", async ({ page, hub, context }, testInfo) => {
     const sent = tokens(hub);
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);

@@ -6,6 +6,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 )
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#PR review feedback loop events
 func TestReviewLoopEventsFoldCursorRoundsAndPendingQuestion(t *testing.T) {
 	claimed := evt(events.RunClaimed, d{"bead": "tevel-a1"})
 	seen := func(cursor, question string) events.Event {

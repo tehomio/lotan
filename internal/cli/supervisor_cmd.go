@@ -704,7 +704,8 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 	if !server.Enabled {
 		return exitOK // [server] enabled = false: there is no hub to report to
 	}
-	token, err := readHubToken(hubAdminTokenFile(server, ""))
+	inRuntime := isSupervisorRuntime()
+	token, err := resolveSupervisorHubToken(server, inRuntime, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor heartbeat: %v\n", config.Program, err)
 		return exitError
@@ -724,6 +725,7 @@ func runSupervisorHeartbeat(argv []string, opts options, stdout, stderr io.Write
 		client:  netutil.NewHTTPClient(supervisorHTTPTimeout, true),
 		baseURL: baseURL,
 		token:   token,
+		actor:   supervisorDeclaredActor(inRuntime, id),
 	}
 	if offline {
 		return sendSupervisorOffline(hub, id, stderr)
@@ -1039,12 +1041,16 @@ type hubHTTP struct {
 	client  *http.Client
 	baseURL string
 	token   string
+	actor   string
 }
 
 // do sends req with the bearer token, when there is one.
 func (h hubHTTP) do(req *http.Request) (*http.Response, error) {
 	if h.token != "" {
 		req.Header.Set("Authorization", "Bearer "+h.token)
+	}
+	if h.actor != "" {
+		req.Header.Set(hubserver.HeaderLotanActor, h.actor)
 	}
 	return h.client.Do(req)
 }
@@ -1247,9 +1253,10 @@ type supervisorStopDocument struct {
 
 // supervisorStatusDocument is `supervisor status --json`.
 type supervisorStatusDocument struct {
-	Schema      string                   `json:"schema"`
-	Supervisors []supervisor.StatusEntry `json:"supervisors"`
-	Warnings    []string                 `json:"warnings"`
+	Schema        string                   `json:"schema"`
+	HubCredential string                   `json:"hub_credential"`
+	Supervisors   []supervisor.StatusEntry `json:"supervisors"`
+	Warnings      []string                 `json:"warnings"`
 }
 
 // supervisorLifecycleOptions resolves what the lifecycle needs: the
@@ -1283,7 +1290,7 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 		Home:          home,
 		Supervisor:    cfg.Supervisor,
 		Server:        server,
-		HubTokenFile:  hubAdminTokenFile(server, ""),
+		HubTokenFile:  supervisorHubTokenFile(server, isSupervisorRuntime()),
 		MuxFlag:       opts.multiplexer,
 		MuxConfigured: cfg.Multiplexer.Backend,
 		Session:       opts.session,
@@ -1291,7 +1298,8 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 			return newMultiplexer(cfg, backend, session, nil)
 		},
 		HubOffline: func(ctx context.Context, id string) error {
-			token, err := readHubToken(hubAdminTokenFile(server, ""))
+			inRuntime := isSupervisorRuntime()
+			token, err := resolveSupervisorHubToken(server, inRuntime, nil)
 			if err != nil {
 				return err
 			}
@@ -1301,7 +1309,12 @@ func supervisorLifecycleOptions(opts options) (supervisor.Options, error) {
 			}
 			ctx, cancel := context.WithTimeout(ctx, supervisorHTTPTimeout)
 			defer cancel()
-			hub := hubHTTP{client: netutil.NewHTTPClient(supervisorHTTPTimeout, true), baseURL: baseURL, token: token}
+			hub := hubHTTP{
+				client:  netutil.NewHTTPClient(supervisorHTTPTimeout, true),
+				baseURL: baseURL,
+				token:   token,
+				actor:   supervisorDeclaredActor(inRuntime, id),
+			}
 			return hubSupervisorOffline(ctx, hub, id)
 		},
 	}, nil
@@ -1417,7 +1430,17 @@ func runSupervisorStatus(argv []string, opts options, stdout, stderr io.Writer) 
 	if err != nil {
 		return supervisorFailure(stderr, supervisorStatusVerb, err)
 	}
-	doc := supervisorStatusDocument{Schema: supervisorStatusSchema, Supervisors: res.Supervisors, Warnings: nonNilStrings(res.Warnings)}
+	cred := supervisorHubCredential(o.Server)
+	warnings := nonNilStrings(res.Warnings)
+	if o.Server.Enabled && cred == hubCredentialAdminFallback {
+		warnings = append(warnings, supervisorAdminFallbackWarning)
+	}
+	doc := supervisorStatusDocument{
+		Schema:        supervisorStatusSchema,
+		HubCredential: cred,
+		Supervisors:   res.Supervisors,
+		Warnings:      warnings,
+	}
 	emitTo(stdout, stderr, doc, term.ScrubTerminalText(supervisorStatusText(doc)), asJSON)
 	return exitOK
 }

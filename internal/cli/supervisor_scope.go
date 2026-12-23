@@ -68,12 +68,20 @@ type targetResolver interface {
 type hubAPIClient struct {
 	base  string
 	token func() string
+	actor string
 	http  *http.Client
 }
 
 // newHubAPIClient returns the client for server, or nil when [server] is not
 // enabled. The bearer token is read lazily and never logged.
-func newHubAPIClient(server config.Server, logf func(string, ...any)) (*hubAPIClient, error) {
+func newHubAPIClient(server config.Server, logf func(string, ...any), stderr io.Writer) (*hubAPIClient, error) {
+	return newHubAPIClientFor(server, isSupervisorRuntime(), "", logf, stderr)
+}
+
+// newHubAPIClientFor is newHubAPIClient with an explicit runtime flag,
+// supervisor id (for X-Lotan-Actor) and stderr writer (for the admin-fallback
+// warning).
+func newHubAPIClientFor(server config.Server, inRuntime bool, supervisorID string, logf func(string, ...any), stderr io.Writer) (*hubAPIClient, error) {
 	if !server.Enabled {
 		return nil, nil
 	}
@@ -81,9 +89,14 @@ func newHubAPIClient(server config.Server, logf func(string, ...any)) (*hubAPICl
 	if err != nil {
 		return nil, err
 	}
+	tok, err := resolveSupervisorLazyHubToken(server, inRuntime, logf, stderr)
+	if err != nil {
+		return nil, err
+	}
 	return &hubAPIClient{
 		base:  base,
-		token: lazyHubToken(hubAdminTokenFile(server, ""), warnWith(logf)),
+		token: tok,
+		actor: supervisorDeclaredActor(inRuntime, supervisorID),
 		http:  netutil.NewHTTPClient(supervisorHubQueryTimeout, true),
 	}, nil
 }
@@ -109,6 +122,9 @@ func (h *hubAPIClient) getProto(ctx context.Context, path string, msg proto.Mess
 		if t := h.token(); t != "" {
 			req.Header.Set("Authorization", "Bearer "+t)
 		}
+	}
+	if h.actor != "" {
+		req.Header.Set(hubserver.HeaderLotanActor, h.actor)
 	}
 	resp, err := h.http.Do(req)
 	if err != nil {
@@ -145,6 +161,9 @@ func (h *hubAPIClient) postProto(ctx context.Context, path string, msg proto.Mes
 		if t := h.token(); t != "" {
 			req.Header.Set("Authorization", "Bearer "+t)
 		}
+	}
+	if h.actor != "" {
+		req.Header.Set(hubserver.HeaderLotanActor, h.actor)
 	}
 	resp, err := h.http.Do(req)
 	if err != nil {
@@ -563,9 +582,15 @@ func newCompositeRelay(server config.Server, targets targetResolver, logf func(s
 	if err != nil {
 		return nil, err
 	}
+	inRuntime := isSupervisorRuntime()
+	tok, err := resolveSupervisorLazyHubToken(server, inRuntime, logf, nil)
+	if err != nil {
+		return nil, err
+	}
 	c.Hub = supervisorflows.HubRelay{
 		BaseURL: base,
-		Token:   lazyHubToken(hubAdminTokenFile(server, ""), warnWith(logf)),
+		Token:   tok,
+		Actor:   supervisorDeclaredActor(inRuntime, ""),
 		HTTP:    netutil.NewHTTPClient(30*time.Second, true),
 	}
 	return c, nil

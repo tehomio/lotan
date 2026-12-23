@@ -12,6 +12,7 @@ func loadUsageLayers(t *testing.T, committed, local string) (Config, error) {
 	return Load(root, "")
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery configuration
 func TestUsageProvidersSingleLayerErrors(t *testing.T) {
 	for name, tc := range map[string]struct{ body, want string }{
 		"empty entry":  {`auth_keys = ["a", " "]`, "usage.auth_keys entries must not be empty"},
@@ -46,6 +47,7 @@ func TestUsageLegacyAuthKeyFoldsAndDefault(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery configuration
 func TestUsageProviderWeightsFillAndCommittedLayer(t *testing.T) {
 	cfg, err := loadUsageLayers(t, "[usage]\nauth_keys = [\"anthropic\", \"openai-codex\"]\nprovider_weights = { anthropic = 2 }\n", "")
 	if err != nil {
@@ -56,6 +58,7 @@ func TestUsageProviderWeightsFillAndCommittedLayer(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery configuration
 func TestUsageCommittedLegacyKeysStillRefused(t *testing.T) {
 	for _, k := range []string{"auth_key = \"x\"", "auth_file = \"/x\""} {
 		if _, err := loadUsageLayers(t, "[usage]\n"+k+"\n", ""); err == nil || !strings.Contains(err.Error(), "may only be set in the local layer") {
@@ -64,6 +67,7 @@ func TestUsageCommittedLegacyKeysStillRefused(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery configuration
 func TestUsageCommittedAuthKeysWithLocalAuthKeyRefused(t *testing.T) {
 	root, _ := writeLayers(t, "[usage]\nauth_keys = [\"a\"]\n", "[usage]\nauth_key = \"b\"\n", "")
 	_, err := Load(root, "")

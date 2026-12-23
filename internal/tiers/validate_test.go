@@ -57,6 +57,8 @@ func TestAdapterRefusals(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier and persona names and an open provider set
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Every ladder reader refuses a structurally invalid ladder
 func TestLayerSchemaRefusals(t *testing.T) {
 	runRefusals(t, []refusal{
 		{name: "default does not decode", def: "default_provider = \n", want: defaultFile, prefix: true},
@@ -105,6 +107,8 @@ func TestLayerSchemaRefusals(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Every ladder reader refuses a structurally invalid ladder
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Ladder refusals name the file, the persona or tier, and the provider
 func TestMergedCheckRefusals(t *testing.T) {
 	withoutMechanic := strings.TrimSuffix(testDefault, "\n[personas.mechanic]\ntier = \"efficient\"\n")
 	runRefusals(t, []refusal{
@@ -194,6 +198,7 @@ func TestMergedChecksRunInOrderAndSorted(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Every persona of the persona set has a tier
 func TestPersonaWithoutTierAssignmentIsRefused(t *testing.T) {
 	const def = "default_provider = \"anthropic\"\n[tiers.t.anthropic]\nmodel = \"m\"\neffort = \"low\"\n[personas.architect]\ntier = \"t\"\n"
 	_, err := Parse(layer(testAdapter), layer(def), nil)

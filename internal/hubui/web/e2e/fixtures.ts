@@ -23,6 +23,7 @@ import type {
   ClientInfo,
   HubInfo,
   QuestionView,
+  ReleaseOwnerView,
   ReleasePlanView,
   ReleasePRView,
   ReleasePromotionView,
@@ -237,6 +238,20 @@ export function releasePromotion(over: Partial<ReleasePromotionView> = {}): Rele
   };
 }
 
+/** Current release owner for a repository (defaults to supervisor). */
+export function releaseOwner(over: Partial<ReleaseOwnerView> = {}): ReleaseOwnerView {
+  return {
+    schema: "lotan.release.owner/v1",
+    hubRepoId: "tehomio/atlas",
+    ownerRole: "supervisor",
+    ownerName: "supervisor",
+    prs: [],
+    epics: [],
+    generation: 0,
+    ...over,
+  };
+}
+
 /** An open (needs_decision) supervisor escalation; pass disposition "parked" and its fields to park it. */
 export function escalation(over: Partial<SupervisorEscalation> = {}): SupervisorEscalation {
   return {
@@ -441,6 +456,8 @@ export class HubMock {
       if (pipeline[2] === "release-qualifications") return json(200, { qualifications: mine(this.releaseQualifications) });
       return json(200, { promotions: mine(this.releasePromotions) });
     }
+    const ro = /^\/api\/v1\/repos\/([^/]+)\/release-owner$/.exec(req.path);
+    if (ro) return json(200, releaseOwner({ hubRepoId: decodeURIComponent(ro[1]) }));
     switch (req.path) {
       case "/api/v1/hub":
         return json(200, this.hub);

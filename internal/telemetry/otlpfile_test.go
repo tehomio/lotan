@@ -132,6 +132,7 @@ func TestValidateOTLPVectorsRejectsMisplacedKind(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration file format (R13)
 func TestOTLPConfigVectors(t *testing.T) {
 	raw, err := os.ReadFile("testdata/otlp-config-vectors.json")
 	if err != nil {
@@ -418,6 +419,7 @@ func writeOTLPTest(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration file refusal (R13)
 func TestReadOTLPFileRefusals(t *testing.T) {
 	const secret = "s3cr3t-token"
 	line := "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20" + secret + "\n"
@@ -823,4 +825,21 @@ func TestReadOTLPFileUnreadable(t *testing.T) {
 		}
 		requireOTLPUnreadable(t, p, secret)
 	})
+}
+
+// @spec-ref: openspec/specs/lotan/observability/spec.md#XDG telemetry paths and `otlp.env` keys
+func TestReadOTLPFileRejectsLegacyShacharKeys(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "otlp.env")
+	writeOTLPTest(t, p, "SHACHAR_TELEMETRY_DISABLED=true\n", 0o600)
+	got := ReadOTLPFile(p)
+	if got.Problem == nil || got.Problem.Rule != RuleGrammar {
+		t.Fatalf("expected grammar refusal for SHACHAR_TELEMETRY_DISABLED, got: %+v", got)
+	}
+	if got.Values != nil {
+		t.Fatalf("refused file must contribute no values, got: %+v", got.Values)
+	}
+	res := ResolveOTLP(func(string) string { return "" }, got)
+	if res.Disabled {
+		t.Fatalf("SHACHAR_TELEMETRY_DISABLED must not disable telemetry")
+	}
 }

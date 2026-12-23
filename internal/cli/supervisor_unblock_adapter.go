@@ -611,8 +611,9 @@ func rebasingBranch(dir string, git func(bool, ...string) (string, error)) strin
 // hubPaneDigests is the paneDigester over HubService.PaneDigest on the Hub's
 // gRPC address, dialled lazily on first use.
 type hubPaneDigests struct {
-	address string
-	token   func() string
+	address  string
+	token    func() string
+	tokenErr error
 
 	mu     sync.Mutex
 	cc     *grpc.ClientConn
@@ -627,10 +628,14 @@ func newHubPaneDigests(server config.Server, logf func(string, ...any)) *hubPane
 	if !server.Enabled {
 		return nil
 	}
-	return &hubPaneDigests{address: server.Address, token: lazyHubToken(hubAdminTokenFile(server, ""), warnWith(logf))}
+	tok, err := resolveSupervisorLazyHubToken(server, isSupervisorRuntime(), logf, nil)
+	return &hubPaneDigests{address: server.Address, token: tok, tokenErr: err}
 }
 
 func (h *hubPaneDigests) conn() (hubpb.HubServiceClient, error) {
+	if h.tokenErr != nil {
+		return nil, h.tokenErr
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.client != nil {

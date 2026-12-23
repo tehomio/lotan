@@ -28,6 +28,8 @@ func newFleet(t *testing.T, anth, codex func() PooledObservation, codexUp func()
 	}, func() time.Time { return fleetNow }, nil), l
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#The fleet width is shared by provider weight
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Each provider is capped within its share
 func TestFleetControllerSplitsFullWidth(t *testing.T) {
 	c, _ := newFleet(t, fleetObs(60), fleetObs(30), fleetUp)
 	d, err := c.Advance(6)
@@ -43,6 +45,7 @@ func TestFleetControllerSplitsFullWidth(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Each provider is capped within its share
 func TestFleetControllerRedistributesWithheldWidthOnlyToFullSpeed(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
@@ -71,6 +74,7 @@ func TestFleetControllerRedistributesWithheldWidthOnlyToFullSpeed(t *testing.T) 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#The fleet width is shared by provider weight
 func TestFleetControllerHaltedProviderYieldsShare(t *testing.T) {
 	c, _ := newFleet(t, fleetObs(10), fleetObs(95), fleetUp)
 	d, err := c.Advance(6)
@@ -160,6 +164,7 @@ func TestFleetControllerPrimaryUnavailableMatchesPooled(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Hardening and the forced handoff act per provider
 func TestFleetControllerHardeningForceCapPerProvider(t *testing.T) {
 	c, _ := newFleet(t, fleetObs(10), fleetObs(90), fleetUp)
 	d, err := c.Advance(6)
@@ -173,6 +178,7 @@ func TestFleetControllerHardeningForceCapPerProvider(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Hardening and the forced handoff act per provider
 func TestFleetControllerLegacyLedgerFoldsIntoPrimary(t *testing.T) {
 	l := NewLedger(filepath.Join(t.TempDir(), "l.jsonl"), func() time.Time { return fleetNow })
 	if _, _, recs := AdvancePooled(State{}, fleetObs(85)(), 6, fleetNow); true {

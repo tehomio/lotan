@@ -539,6 +539,7 @@ func TestFocusVetoDoesNotRefuseADeployBead(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Deploy beads are dispatched under the ordinary gates
 func TestAFocusedDeployBeadIsACandidate(t *testing.T) {
 	sel := Select([]beads.Record{bead("tevel-e1.1", withLabels("deploy"))}, config.DefaultSelection(),
 		Options{Focuses: focusOn(scope([]string{"tevel-e1.1"}))})
@@ -547,6 +548,7 @@ func TestAFocusedDeployBeadIsACandidate(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Deploy beads are dispatched under the ordinary gates
 func TestAFocusedNoAutoDeployBeadNeedsConsent(t *testing.T) {
 	d := bead("tevel-e1.1", withLabels("deploy", "no-auto"))
 	sel := Select([]beads.Record{d}, config.DefaultSelection(),
@@ -561,6 +563,7 @@ func TestAFocusedNoAutoDeployBeadNeedsConsent(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A deploy bead an active run owns is skipped
 func TestFocusSkipsAnOwnedDeployBead(t *testing.T) {
 	d := ownedBy(bead("tevel-e1.1", withLabels("deploy", "no-auto")), "tevel-run1")
 	focus := focusOn(scope([]string{"tevel-e1.1"}, withAllowed("tevel-e1.1")))
@@ -608,6 +611,7 @@ func TestFocusOwnershipOnlyAppliesToDeployBeads(t *testing.T) {
 
 // -- a set of drains ---------------------------------------------------------
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Fair share across drains
 func TestSelectFocusedInterleavesDrains(t *testing.T) {
 	batch := []beads.Record{
 		bead("b3", withPriority(3)), bead("a2", withPriority(2)), bead("b1", withPriority(1)),
@@ -650,6 +654,7 @@ func TestSelectFocusedInterleavesDrains(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Each drain keeps today's focus rules
 func TestSelectFocusedConsentIsPerDrain(t *testing.T) {
 	batch := []beads.Record{
 		bead("a-na", withLabels("no-auto")), bead("b-na", withLabels("no-auto")), bead("b1"),
