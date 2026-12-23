@@ -38,18 +38,4 @@ hub_repo_id = "repo-123"
 		cfg.ReleasePipeline.HubRepoID != "repo-123" {
 		t.Fatalf("unexpected ReleasePipeline: %+v", cfg.ReleasePipeline)
 	}
-
-	committed := filepath.Join(repo, ".agents", "lotan.toml")
-	if err := os.MkdirAll(filepath.Dir(committed), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(committed, []byte(`
-[release_pipeline]
-golden_tier = "A"
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(repo, ""); err == nil {
-		t.Fatalf("expected committed .agents/lotan.toml [release_pipeline] to be refused")
-	}
 }

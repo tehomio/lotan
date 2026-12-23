@@ -142,10 +142,10 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "solo_prefixes": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*\\\\)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f\\u007f]+$"}},
+                "solo_prefixes": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*\\\\)(?!.*\\.\\.)[^\\u0000-\\u001f\\u007f]+$"}},
                 "solo_tokens": {"$ref": "#/$defs/strings"},
-                "migration_files": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*\\\\)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f\\u007f]+$"}},
-                "proto_files": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*\\\\)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f\\u007f]+$"}}
+                "migration_files": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*\\\\)(?!.*\\.\\.)[^\\u0000-\\u001f\\u007f]+$"}},
+                "proto_files": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*\\\\)(?!.*\\.\\.)[^\\u0000-\\u001f\\u007f]+$"}}
               }
             }
           }

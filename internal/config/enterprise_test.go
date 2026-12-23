@@ -29,6 +29,7 @@ func writeUserGlobal(t *testing.T, body string) string {
 // committed layer, naming the key.
 var localOnlyBodies = []struct{ key, body string }{
 	{"server.enabled", "[server]\nenabled = true\n"},
+	{"release_pipeline.golden_tier", "[release_pipeline]\ngolden_tier = \"A\"\n"},
 	{"server.mode", "[server]\nmode = \"worker\"\n"},
 	{"server.worker_tags", "[server]\nworker_tags = [\"gpu\"]\n"},
 	{"server.lease_renew_interval", "[server]\nlease_renew_interval = \"30s\"\n"},

@@ -3,6 +3,7 @@ package lifecycleconfig
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -106,18 +107,19 @@ func TestReleasePipelineValidation(t *testing.T) {
 	cases := []struct {
 		name string
 		toml string
+		want string
 	}{
-		{"deterministic_timeout_minutes > 20", "[release.pipeline]\ndeterministic_timeout_minutes = 21\n"},
-		{"agentic_timeout_minutes > 15", "[release.pipeline]\nagentic_timeout_minutes = 16\n"},
-		{"max_rc_cycles > 2", "[release.pipeline]\nmax_rc_cycles = 3\n"},
-		{"tier_a_timeout_minutes > 5", "[release.pipeline]\ntier_a_timeout_minutes = 6\n"},
-		{"tier_b_max_tasks > 8", "[release.pipeline]\ntier_b_max_tasks = 9\n"},
-		{"tier_b_max_cost_usd <= 0", "[release.pipeline]\ntier_b_max_cost_usd = 0\n"},
-		{"tier_b_max_cost_usd > 25", "[release.pipeline]\ntier_b_max_cost_usd = 25.1\n"},
-		{"invalid archetype", "[release.pipeline]\narchetype = \"unknown\"\n"},
-		{"absolute golden_dataset_dir", "[release.pipeline]\ngolden_dataset_dir = \"/etc/passwd\"\n"},
-		{"traversal solo_prefixes", "[release.pipeline.risk_paths]\nsolo_prefixes = [\"../secret\"]\n"},
-		{"backslash migration_files", "[release.pipeline.risk_paths]\nmigration_files = [\"db\\\\mig.go\"]\n"},
+		{"deterministic_timeout_minutes > 20", "[release.pipeline]\ndeterministic_timeout_minutes = 21\n", "release.pipeline.deterministic_timeout_minutes: must be between 1 and 20"},
+		{"agentic_timeout_minutes > 15", "[release.pipeline]\nagentic_timeout_minutes = 16\n", "release.pipeline.agentic_timeout_minutes: must be between 1 and 15"},
+		{"max_rc_cycles > 2", "[release.pipeline]\nmax_rc_cycles = 3\n", "release.pipeline.max_rc_cycles: must be between 1 and 2"},
+		{"tier_a_timeout_minutes > 5", "[release.pipeline]\ntier_a_timeout_minutes = 6\n", "release.pipeline.tier_a_timeout_minutes: must be between 1 and 5"},
+		{"tier_b_max_tasks > 8", "[release.pipeline]\ntier_b_max_tasks = 9\n", "release.pipeline.tier_b_max_tasks: must be between 1 and 8"},
+		{"tier_b_max_cost_usd <= 0", "[release.pipeline]\ntier_b_max_cost_usd = 0\n", "release.pipeline.tier_b_max_cost_usd: must be finite, > 0, and <= 25"},
+		{"tier_b_max_cost_usd > 25", "[release.pipeline]\ntier_b_max_cost_usd = 25.1\n", "release.pipeline.tier_b_max_cost_usd: must be finite, > 0, and <= 25"},
+		{"invalid archetype", "[release.pipeline]\narchetype = \"unknown\"\n", "release.pipeline.archetype: not an allowed value"},
+		{"absolute golden_dataset_dir", "[release.pipeline]\ngolden_dataset_dir = \"/etc/passwd\"\n", "release.pipeline.golden_dataset_dir: must be a non-empty relative path"},
+		{"traversal solo_prefixes", "[release.pipeline.risk_paths]\nsolo_prefixes = [\"../secret\"]\n", "release.pipeline.risk_paths.solo_prefixes[0]: must be a non-empty relative path"},
+		{"backslash migration_files", "[release.pipeline.risk_paths]\nmigration_files = [\"db\\\\mig.go\"]\n", "release.pipeline.risk_paths.migration_files[0]: must be a non-empty relative path"},
 	}
 
 	for _, tc := range cases {
@@ -147,8 +149,12 @@ engineer_tier = "junior"
 paths = []
 `)
 			writeTestFile(t, filepath.Join(repoRoot, ".agents/lifecycle.toml"), tc.toml)
-			if _, err := ResolveLayered(ResolveOptions{CoreRoot: coreRoot, RepoRoot: repoRoot}); err == nil {
+			_, err := ResolveLayered(ResolveOptions{CoreRoot: coreRoot, RepoRoot: repoRoot})
+			if err == nil {
 				t.Fatalf("expected validation error for %s", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error for %s = %q, want substring %q", tc.name, err.Error(), tc.want)
 			}
 		})
 	}
