@@ -50,6 +50,7 @@ type upgradeWorld struct {
 }
 
 func TestV0190UpgradeLive(t *testing.T) {
+	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-LIVE-05",
 		Boundary: "live",
