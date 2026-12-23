@@ -305,6 +305,19 @@ func (e *securityEnv) doc() securityDocument {
 	return securityDocument{Schema: security.SchemaCLI, Command: e.command, Repo: e.repoID, Mode: e.mode()}
 }
 
+// securityPrintf writes formatted text to w with secrets redacted and terminal
+// escapes neutralised. Every stderr line of a security verb goes through it:
+// Hub replies and operator input can both carry credential bytes.
+func securityPrintf(w io.Writer, format string, args ...any) {
+	line := security.ScrubText(fmt.Sprintf(format, args...), 0)
+	_, _ = io.WriteString(w, term.ScrubTerminalText(line))
+}
+
+// securityRefuseUsage is refuseUsage with the message secret-redacted first.
+func securityRefuseUsage(stderr io.Writer, msg string, usage func(io.Writer)) int {
+	return refuseUsage(stderr, security.ScrubText(msg, 0), usage)
+}
+
 // emit prints doc as the --json document, or text as the operator view.
 func (e *securityEnv) emit(doc securityDocument, text string) {
 	emitTo(e.stdout, e.stderr, doc, term.ScrubTerminalText(text), e.asJSON)
@@ -314,7 +327,7 @@ func (e *securityEnv) emit(doc securityDocument, text string) {
 // Hub exits 1, a local failure 2. With --json the refusal is also a document.
 func (e *securityEnv) fail(code int, format string, args ...any) int {
 	msg := fmt.Sprintf(format, args...)
-	scrubbedPrintf(e.stderr, "%s: security %s: %s\n", config.Program, e.command, msg)
+	securityPrintf(e.stderr, "%s: security %s: %s\n", config.Program, e.command, msg)
 	if e.asJSON {
 		doc := e.doc()
 		doc.Message = security.ScrubText(msg, security.MaxFieldBytes)
@@ -484,7 +497,7 @@ func runSecuritySubcommand(argv []string, opts options, stdout, stderr io.Writer
 	if run := securityRunner(verb); run != nil {
 		return run(rest, opts, stdout, stderr)
 	}
-	scrubbedPrintf(stderr, "%s: unknown security verb %q\n", config.Program, verb)
+	securityPrintf(stderr, "%s: unknown security verb %q\n", config.Program, verb)
 	securityUsage(stderr)
 	return exitUsage
 }
@@ -691,11 +704,11 @@ func runSecurityList(argv []string, opts options, stdout, stderr io.Writer) int 
 	}
 	switch {
 	case kind != "" && !security.Kind(kind).Valid():
-		return refuseUsage(stderr, fmt.Sprintf("security list: invalid --kind %q", kind), securityVerbUsage("list"))
+		return securityRefuseUsage(stderr, fmt.Sprintf("security list: invalid --kind %q", kind), securityVerbUsage("list"))
 	case severity != "" && !security.Severity(severity).Valid():
-		return refuseUsage(stderr, fmt.Sprintf("security list: invalid --severity %q", severity), securityVerbUsage("list"))
+		return securityRefuseUsage(stderr, fmt.Sprintf("security list: invalid --severity %q", severity), securityVerbUsage("list"))
 	case status != "" && !security.Status(status).Valid():
-		return refuseUsage(stderr, fmt.Sprintf("security list: invalid --status %q", status), securityVerbUsage("list"))
+		return securityRefuseUsage(stderr, fmt.Sprintf("security list: invalid --status %q", status), securityVerbUsage("list"))
 	}
 	e, code := f.open("list", opts, stdout, stderr)
 	if e == nil {
@@ -782,7 +795,7 @@ func runSecurityShow(argv []string, opts options, stdout, stderr io.Writer) int 
 	}
 	id := strings.TrimSpace(f.fs.Arg(0))
 	if id == "" {
-		return refuseUsage(stderr, "security show takes exactly one FINDING_ID", securityVerbUsage("show"))
+		return securityRefuseUsage(stderr, "security show takes exactly one FINDING_ID", securityVerbUsage("show"))
 	}
 	e, code := f.open("show", opts, stdout, stderr)
 	if e == nil {
@@ -894,10 +907,10 @@ func runSecurityRecord(argv []string, opts options, stdout, stderr io.Writer) in
 	}
 	usage := securityVerbUsage("record")
 	if err := security.ValidateSource(source); err != nil {
-		return refuseUsage(stderr, "security record: --source must name an ingest source (lowercase letters, digits, . _ -)", usage)
+		return securityRefuseUsage(stderr, "security record: --source must name an ingest source (lowercase letters, digits, . _ -)", usage)
 	}
 	if security.IsReservedPollSource(source) {
-		return refuseUsage(stderr, fmt.Sprintf("security record: source %q is reserved for server-side GitHub alert polling", source), usage)
+		return securityRefuseUsage(stderr, fmt.Sprintf("security record: source %q is reserved for server-side GitHub alert polling", source), usage)
 	}
 	if format == "" {
 		format = security.SourceGeneric
@@ -906,7 +919,7 @@ func runSecurityRecord(argv []string, opts options, stdout, stderr io.Writer) in
 		}
 	}
 	if !nativeSecurityFormats[format] {
-		return refuseUsage(stderr, fmt.Sprintf("security record: unknown --format %q", format), usage)
+		return securityRefuseUsage(stderr, fmt.Sprintf("security record: unknown --format %q", format), usage)
 	}
 	e, code := f.open("record", opts, stdout, stderr)
 	if e == nil {
@@ -1124,7 +1137,7 @@ func runSecurityRotate(argv []string, opts options, stdout, stderr io.Writer) in
 		return code
 	}
 	if !list && strings.TrimSpace(rule) == "" {
-		return refuseUsage(stderr, "security rotate: --rule is required", securityVerbUsage("rotate"))
+		return securityRefuseUsage(stderr, "security rotate: --rule is required", securityVerbUsage("rotate"))
 	}
 	e, code := f.open("rotate", opts, stdout, stderr)
 	if e == nil {
@@ -1149,7 +1162,7 @@ func runSecurityRotate(argv []string, opts options, stdout, stderr io.Writer) in
 				doc := e.doc()
 				doc.Rotation = &d
 				doc.Message = security.ScrubText(err.Error(), security.MaxFieldBytes)
-				scrubbedPrintf(stderr, "%s: security rotate: %v\n", config.Program, err)
+				securityPrintf(stderr, "%s: security rotate: %v\n", config.Program, err)
 				emitTo(stdout, stderr, doc, "", e.asJSON)
 				return exitHubRefused
 			}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -230,5 +231,34 @@ func TestSecurityHubRefusalExitsNonZeroWithTheHubReason(t *testing.T) {
 	}
 	if doc := decodeJSON[securityDocument](t, out); doc.Command != "rotate" || !strings.Contains(doc.Message, "cooling down") {
 		t.Errorf("json refusal = %+v", doc)
+	}
+}
+
+func TestSecurityHubRefusalRedactsSecretsFromStderr(t *testing.T) {
+	const token = "ghp_HUBLEAKZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+	body := `{"error":"rotation_failed","message":"vault said token=` + token + `","rotation":{"rotationId":"r1","ruleName":"kv-app","status":"failed"}}`
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"rotation attempt", body},
+		{"plain refusal", `{"error":"rotation_failed","message":"vault said token=` + token + `"}`},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s json=%v", tc.name, asJSON), func(t *testing.T) {
+				startActionHub(t, 409, tc.body)
+				args := []string{"security", "rotate", "--rule", "kv-app", "--hub-repo", "acme/app"}
+				if asJSON {
+					args = append(args, "--json")
+				}
+				code, out, errOut := runCapture(t, args...)
+				if code != exitHubRefused || !strings.Contains(errOut, "rotation_failed") {
+					t.Fatalf("rotate = %d stderr %q", code, errOut)
+				}
+				if strings.Contains(errOut, token) || strings.Contains(out, token) {
+					t.Errorf("raw token leaked: stdout %q stderr %q", out, errOut)
+				}
+			})
+		}
 	}
 }
