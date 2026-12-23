@@ -5,7 +5,8 @@ package itest_test
 // Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy, UI
 // API projection, server-hosted supervisor flows, two-phase epic closeout,
 // release-train gate and branch sync, the epic acceptance gate, escaped-defect
-// ingest, soak rollback and circuit breakers (IT-HUB-01..13, IT-HUB-15). Every
+// ingest, soak rollback and circuit breakers (IT-HUB-01..04, 06, 09..13, 15,
+// 20). Every
 // scenario runs the compiled lotan-server over a real SQLite hub store and
 // compiled lotan loops, stubbing only the external edges: the shared Dolt
 // tracker the hub dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc,
@@ -61,9 +62,30 @@ import (
 const hubRepoName = "org/app"
 
 // hubWait bounds one observable hub transition (a registration, a lease, a
-// relayed reply). A -race build of lotan, lotan-server and the shims is
-// several times slower than a plain one.
-const hubWait = 10 * time.Second
+// relayed reply). Scaled by raceScale under -race to match itest.Budget's
+// RaceHeadroom, preventing spurious 10s timeouts during -race flake passes.
+var hubWait = raceScale(10 * time.Second)
+
+// waitQuestionJournaled waits for a running `lotan ask` process to append want
+// to run's journal.jsonl on disk, failing fast if ask exits early. Reading the
+// journal directly avoids spawning repeated `lotan --json status` subprocesses
+// under -race contention.
+func waitQuestionJournaled(t testing.TB, e *Env, ask *Proc, run, want string) {
+	t.Helper()
+	pattern := filepath.Join(e.Home, ".lotan", "repos", "*", "state", "runs", run, "journal.jsonl")
+	WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+		if ask.Exited() {
+			t.Fatalf("lotan ask exited before journaling its question:\n%s", ask.Output())
+		}
+		matches, _ := filepath.Glob(pattern)
+		for _, p := range matches {
+			if b, err := os.ReadFile(p); err == nil && strings.Contains(string(b), want) {
+				return true
+			}
+		}
+		return false
+	})
+}
 
 // hubCall sends one HTTP request to s with token as the bearer (none when
 // empty) and body (nil for none; a proto.Message is sent as protojson) and
@@ -889,12 +911,18 @@ func jsonObjects(v any, key string) []map[string]any {
 	return out
 }
 
-// TestITHubProjectsWorkerQuestionsAndRelaysAnswers: a question a run asks
+// TestITHub04QuestionsDigestsBench: a question a run asks
 // with `lotan ask` reaches the hub in the conductor's pushed RepoState,
 // GET /api/v1/clients/{id}/state projects it for the Hub UI, and POST
 // /api/v1/clients/{id}/answers relays the answer into the run's journal —
-// the waiting ask returns it — once: a second answer is refused 409.
-func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
+// the waiting ask returns it — once: a second answer is refused 409. On the
+// same conductor, GET /api/v1/clients/{id}/pane-digests and the
+// HubService.PaneDigest RPC return the lowercase SHA-256 of the run's pane
+// screen — never the screen text or a secret planted in it — and an
+// unauthenticated PaneDigest call is refused; the same relay serves the
+// client's stored benchmark runs read-only, and an unauthenticated read is
+// refused.
+func TestITHub04QuestionsDigestsBench(t *testing.T) {
 	t.Parallel()
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-04",
@@ -902,6 +930,9 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/web/spec.md#Answering a question from the console",
 			"openspec/specs/lotan/web/spec.md#Answer refusals",
+			"openspec/specs/lotan/web/spec.md#Hub `PaneDigest` gRPC RPC and HTTP relay returning SHA-256 screen hashes only",
+			"openspec/specs/lotan/worker/spec.md#Conductor-side local multiplexer screen hashing for `PaneDigest`",
+			"openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI",
 		},
 		RegressionBead: "lotan-ld52",
 	})
@@ -909,13 +940,10 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 	s := e.StartServer()
 	const question = "Ship app-1 behind the flag?"
 	var ask *Proc
-	_, client := startHubConductor(t, e, s, func(string) {
+	pane, client := startHubConductor(t, e, s, func(string) {
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
-		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
-			res := e.Lotan(t.Context(), "--json", "status")
-			return strings.Contains(res.Stdout, question)
-		})
+		waitQuestionJournaled(t, e, ask, hubRun, question)
 	})
 	statePath := "/api/v1/clients/" + client.GetClientId() + "/state"
 	answersPath := "/api/v1/clients/" + client.GetClientId() + "/answers"
@@ -967,31 +995,8 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 	if pendingFlag() {
 		t.Errorf("GET %s still flags %s's question pending after it was answered", digestsPath, hubRun)
 	}
-}
 
-// TestITHubPaneDigestRelaysScreenHashesOnly: GET
-// /api/v1/clients/{id}/pane-digests and the HubService.PaneDigest RPC relay
-// over the conductor's Connect stream and return the lowercase SHA-256 of the
-// run's pane screen — never the screen text or a secret planted in it — and
-// an unauthenticated PaneDigest call is refused. The same relay serves the
-// client's stored benchmark runs read-only, and an unauthenticated read is
-// refused.
-func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
-	t.Parallel()
-	itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-05",
-		Boundary: "hub",
-		SpecRefs: []string{
-			"openspec/specs/lotan/web/spec.md#Hub `PaneDigest` gRPC RPC and HTTP relay returning SHA-256 screen hashes only",
-			"openspec/specs/lotan/worker/spec.md#Conductor-side local multiplexer screen hashing for `PaneDigest`",
-			"openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI",
-		},
-		RegressionBead: "lotan-9fmf",
-	})
-	e := NewEnv(t)
-	s := e.StartServer()
-	pane, client := startHubConductor(t, e, s, nil)
-
+	// ---- pane-digest screen hashing (SHA-256 only, no screen text) -------------
 	const sentinel = "itest-secret-output-line s.itest-vault-token"
 	screen := "$ deploy --token " + sentinel + "\nok"
 	UpdateShimState(e, "hc", func(st *HcState) {
@@ -1011,19 +1016,18 @@ func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 		}
 	}
 
-	path := "/api/v1/clients/" + client.GetClientId() + "/pane-digests"
-	code, body := hubCall(t, s, http.MethodGet, path, s.Token, nil)
+	code, body := hubCall(t, s, http.MethodGet, digestsPath, s.Token, nil)
 	if code != http.StatusOK {
-		t.Fatalf("GET %s = %d %s", path, code, body)
+		t.Fatalf("GET %s = %d %s", digestsPath, code, body)
 	}
 	if bytes.Contains(body, []byte("itest-secret")) || bytes.Contains(body, []byte("deploy --token")) {
-		t.Fatalf("GET %s leaks the pane's screen text: %s", path, body)
+		t.Fatalf("GET %s leaks the pane's screen text: %s", digestsPath, body)
 	}
 	var res hubpb.PaneDigestResponse
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &res); err != nil {
-		t.Fatalf("GET %s: %v", path, err)
+		t.Fatalf("GET %s: %v", digestsPath, err)
 	}
-	check("GET "+path, &res)
+	check("GET "+digestsPath, &res)
 
 	req := &hubpb.PaneDigestRequest{ClientId: client.GetClientId(), RunIds: []string{hubRun}}
 	var rpc *hubpb.PaneDigestResponse
@@ -1323,7 +1327,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	}
 }
 
-// ---- IT-HUB-07 --------------------------------------------------------------
+// ---- IT-HUB-11 (forge) ------------------------------------------------------
 
 const (
 	forgeAppID          = 4242
@@ -1863,19 +1867,7 @@ func closeoutAuditOutcomes(t testing.TB, s *Server) []string {
 // conflicting closeout aborts cleanly with a failed merge-conflict audit row
 // without pushing, and the release train refuses a capability merge until its
 // window opens.
-func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
-	t.Parallel()
-	// itaudit:drift-reviewed=pr-506
-	itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-07",
-		Boundary: "hub",
-		SpecRefs: []string{
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-enforced approvals, holds, and untrusted-repo isolation",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees",
-		},
-		Invariant: "wiring:server-forge-pure-go-http",
-	})
+func runITHub11ServerForgeIsPureGoHTTP(t *testing.T) {
 	e := NewEnv(t)
 	// Poisoned: the hub must never run gh.
 	e.InstallShim("gh", &GhState{})
@@ -2378,18 +2370,29 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 // call for a BEHIND PR, persisting a DIRTY PR's conflict and waking once per
 // (head, base) pair, and clearing it once the PR is mergeable again; and
 // returns silently to patch-only when a new .0 release is tagged upstream.
-func TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies(t *testing.T) {
+func TestITHub11ForgeAndReleaseTrain(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-x98c4
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-11",
 		Boundary: "hub",
 		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-enforced approvals, holds, and untrusted-repo isolation",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests",
 		},
 		Invariant: "wiring:server-release-train-branch-sync-and-dependency-prs",
 	})
+	t.Run("forge", func(t *testing.T) {
+		runITHub11ServerForgeIsPureGoHTTP(t)
+	})
+	t.Run("train", func(t *testing.T) {
+		runITHub11ReleaseTrainBranchSync(t)
+	})
+}
+
+func runITHub11ReleaseTrainBranchSync(t *testing.T) {
 	e := NewEnv(t)
 	// Poisoned: the hub must never run gh.
 	e.InstallShim("gh", &GhState{})
@@ -2726,7 +2729,7 @@ func hubGetJSON(t testing.TB, s *Server, path string, out any) {
 	}
 }
 
-// ---- IT-HUB-08 --------------------------------------------------------------
+// ---- IT-HUB-09 (alerts) -----------------------------------------------------
 
 // hubSupervisorStream is a thin supervisor's SupervisorConnect stream: it
 // acks every command and keeps the wakes it received.
@@ -2969,18 +2972,7 @@ func hubFlowStateKeys(t testing.TB, s *Server, flowName string) []string {
 // connected supervisor is woken for a new alert and for a recurring one on an
 // open bead, a resolution comments on that bead, and the flow's cursor and
 // episode state survive a process restart without repeating a wake.
-func TestITHubAlertsFlowWebhookFeedAndRestart(t *testing.T) {
-	t.Parallel()
-	itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-08",
-		Boundary: "hub",
-		SpecRefs: []string{
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Authenticated alert push webhook and recurring-noise re-wake",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Symlink-friendly file and environment secret sourcing for alert feeds and webhooks",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
-		},
-		Invariant: "resilience:alert-flow-state-survives-restart",
-	})
+func runITHub09AlertsFlowWebhookFeedAndRestart(t *testing.T) {
 	e := NewEnv(t)
 	// bd 1.2's shared-Dolt tracker: an open bead already covers "Disk pressure".
 	const noisyBead = "app-noisy1"
@@ -3196,12 +3188,14 @@ func refuseServe(ctx context.Context, e *Env, name, supervisorConfig string) Res
 // only pre-merge child is blocked on a person is reported wedged by the drain
 // API and wakes the supervisor once as epic-wedged, while its post-merge
 // deploy child, not yet integrated, never gets a deploy card.
-func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
+func TestITHub09FlowsAndAlerts(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-09",
 		Boundary: "hub",
 		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Authenticated alert push webhook and recurring-noise re-wake",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Symlink-friendly file and environment secret sourcing for alert feeds and webhooks",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Safe coexistence of server-hosted flows over shared hub backends",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `unblock` flow emits `epic-wedged` wakes for Hub-managed and standalone epic drains",
@@ -3210,6 +3204,15 @@ func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 		},
 		Invariant: "concurrency:server-flows-share-hub-backends",
 	})
+	t.Run("alerts", func(t *testing.T) {
+		runITHub09AlertsFlowWebhookFeedAndRestart(t)
+	})
+	t.Run("coexist", func(t *testing.T) {
+		runITHub09ServerFlowsFailClosedAndCoexist(t, ctx)
+	})
+}
+
+func runITHub09ServerFlowsFailClosedAndCoexist(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	e.InstallShim("gh", &GhState{}) // poisoned: the hub must never run gh
 
@@ -4579,9 +4582,7 @@ func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	pane, client := startHubConductor(t, e, s, func(string) {
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
-		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
-			return strings.Contains(e.Lotan(ctx, "--json", "status").Stdout, "still valid")
-		})
+		waitQuestionJournaled(t, e, ask, hubRun, "still valid")
 	})
 	cid := client.GetClientId()
 

@@ -77,7 +77,17 @@ var passthroughEnv = []string{"PATH", "TMPDIR", "LANG", "LC_ALL", "TZ", "USER", 
 // SIGKILL.
 const procStopGrace = 5 * time.Second
 
-// serverReadyTimeout bounds lotan-server's start (a -race build is slower).
+// raceScale multiplies d by itest.RaceHeadroom when the test binary was built
+// with -race, matching itest.Budget so inner WaitFor deadlines do not trip
+// prematurely while the scenario still has race headroom left.
+func raceScale(d time.Duration) time.Duration {
+	if itest.RaceEnabled() {
+		return d * itest.RaceHeadroom
+	}
+	return d
+}
+
+// serverReadyTimeout bounds lotan-server's start (scaled by raceScale under -race).
 const serverReadyTimeout = 10 * time.Second
 
 // Env is one scenario's hermetic world: a private 0700 HOME, a clean
@@ -418,7 +428,7 @@ func (e *Env) StartServer(extra ...string) *Server {
 		"--workspace-dir", filepath.Join(dir, "workspaces"),
 	}, extra...)
 	s.Proc = e.Start("lotan-server", dir, argv...)
-	WaitFor(e.t, serverReadyTimeout, "lotan-server to listen", func() bool {
+	WaitFor(e.t, raceScale(serverReadyTimeout), "lotan-server to listen", func() bool {
 		if m := listeningRE.FindStringSubmatch(s.Output()); m != nil {
 			s.Addr = m[1]
 			return true
@@ -429,7 +439,7 @@ func (e *Env) StartServer(extra ...string) *Server {
 		return false
 	})
 	s.URL = "http://" + s.Addr
-	WaitFor(e.t, serverReadyTimeout, "lotan-server /healthz", func() bool {
+	WaitFor(e.t, raceScale(serverReadyTimeout), "lotan-server /healthz", func() bool {
 		if s.Exited() {
 			e.t.Fatalf("lotan-server exited before ready: %v\n%s", s.err, s.Output())
 		}
