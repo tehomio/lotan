@@ -2650,6 +2650,80 @@ func TestQualificationDoesNotMovePromotingPlanPastApprovedHead(t *testing.T) {
 	if code != http.StatusConflict || resp["error"] != releasetrain.ReasonReleasePromoteApprovalRequired {
 		t.Fatalf("merge at sha2 with sha1-pinned PromoteApprovalID = %d %v, want 409 %s", code, resp, releasetrain.ReasonReleasePromoteApprovalRequired)
 	}
+
+	// 8. Admin direct-promote after a rejected release-promote card must allow
+	// merging the explicitly promoted head while still refusing unapproved heads.
+	t.Run("admin direct-promote after rejected promote card allows merge at promoted head", func(t *testing.T) {
+		st2 := NewNotifyStore(openTestStore(t))
+		seedRepo(t, st2)
+		forge2 := &fakePullRequests{
+			open: []supervisorforge.PRSummary{
+				{Number: 200, Title: "chore(main): release 0.22.1", HeadRef: "release-please--branches--main", HeadSHA: sha1, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+			},
+		}
+		_, base2 := startServer(t, Options{
+			AuthToken:              testToken,
+			Store:                  st2,
+			PullRequests:           forge2,
+			ReleasePipelineEnabled: enableReleasePipeline,
+		})
+		sup2 := mint(t, st2, "sup-direct-promote", RoleSupervisor, actionRepo)
+
+		code, created := apiJSON(t, http.MethodPost, base2+actionRepoURL+"/release-plans", sup2,
+			`{"planId":"plan-solo-reject","title":"feat(hub)!: breaking proto change","changedFiles":["proto/hub.proto"],"targetVersion":"0.22.1","items":["PR#200"]}`)
+		if code != http.StatusCreated {
+			t.Fatalf("POST /release-plans = %d %v, want 201", code, created)
+		}
+		planApprID, _ := created["planApprovalId"].(string)
+		code, resp := apiJSON(t, http.MethodPost, base2+"/api/v1/approvals/"+planApprID+"/decide", testToken, `{"decision":"approve"}`)
+		if code != http.StatusOK {
+			t.Fatalf("approve plan card = %d %v, want 200", code, resp)
+		}
+
+		code, resp = apiJSON(t, http.MethodPost, base2+actionRepoURL+"/release-qualifications", sup2,
+			fmt.Sprintf(`{"planId":"plan-solo-reject","headSha":%q,"rcTag":"v0.22.1-rc.1","cycle":1,"status":"passed"}`, sha1))
+		if code != http.StatusCreated {
+			t.Fatalf("POST qualification sha1 = %d %v, want 201", code, resp)
+		}
+		p, err := st2.GetReleasePlan(ctx, "plan-solo-reject")
+		if err != nil || p.PromoteApprovalID == "" {
+			t.Fatalf("plan after sha1 qual = %+v (%v), want PromoteApprovalID", p, err)
+		}
+
+		// Reject the release-promote card and move plan to needs_human (as supervisor does).
+		code, resp = apiJSON(t, http.MethodPost, base2+"/api/v1/approvals/"+p.PromoteApprovalID+"/decide", testToken, `{"decision":"reject","note":"hold"}`)
+		if code != http.StatusOK || resp["status"] != hubstore.ApprovalRejected {
+			t.Fatalf("reject promote card = %d %v, want 200 rejected", code, resp)
+		}
+		p.State = hubstore.ReleasePlanNeedsHuman
+		if err := st2.UpdateReleasePlanIfState(ctx, p, hubstore.ReleasePlanAwaitingPromotionApproval); err != nil {
+			t.Fatal(err)
+		}
+
+		// Admin directly promotes sha1 -> plan enters promoting and clears stale rejected card reference.
+		code, resp = apiJSON(t, http.MethodPost, base2+actionRepoURL+"/release-plans/plan-solo-reject/promote", testToken, fmt.Sprintf(`{"headSha":%q}`, sha1))
+		if code != http.StatusOK || resp["state"] != hubstore.ReleasePlanPromoting {
+			t.Fatalf("admin promote sha1 = %d %v, want 200 promoting", code, resp)
+		}
+
+		// Merging the directly promoted sha1 must succeed.
+		code, resp = apiJSON(t, http.MethodPost, base2+actionRepoURL+"/prs/200/merge", sup2, fmt.Sprintf(`{"headSha":%q}`, sha1))
+		if code != http.StatusOK || resp["merged"] != true {
+			t.Fatalf("merge at directly promoted sha1 = %d %v, want 200 merged=true", code, resp)
+		}
+
+		// Unapproved sha2 with a passed qualification must still be refused.
+		code, resp = apiJSON(t, http.MethodPost, base2+actionRepoURL+"/release-qualifications", sup2,
+			fmt.Sprintf(`{"planId":"plan-solo-reject","headSha":%q,"rcTag":"v0.22.1-rc.2","cycle":2,"status":"passed"}`, sha2))
+		if code != http.StatusCreated {
+			t.Fatalf("POST qualification sha2 = %d %v, want 201", code, resp)
+		}
+		forge2.open[0].HeadSHA = sha2
+		code, resp = apiJSON(t, http.MethodPost, base2+actionRepoURL+"/prs/200/merge", sup2, fmt.Sprintf(`{"headSha":%q}`, sha2))
+		if code != http.StatusConflict || resp["error"] != releasetrain.ReasonReleasePromoteApprovalRequired {
+			t.Fatalf("merge at unapproved sha2 after direct promote = %d %v, want 409 %s", code, resp, releasetrain.ReasonReleasePromoteApprovalRequired)
+		}
+	})
 }
 
 func TestNonApprovalPromotingPlanFollowsUpdatedQualificationHead(t *testing.T) {

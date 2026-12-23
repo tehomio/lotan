@@ -970,7 +970,14 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 	prevApprID := plan.PromoteApprovalID
 	plan.State = hubstore.ReleasePlanPromoting
 	plan.RCHeadSHA = headSHA
-	if prevApprID != "" && prevApprID != expectedApprID {
+	keepPromoteCard := false
+	if prevApprID != "" && prevApprID == expectedApprID {
+		if card, aerr := st.GetApproval(r.Context(), prevApprID); aerr == nil &&
+			(card.Status == hubstore.ApprovalPending || card.Status == hubstore.ApprovalApproved) {
+			keepPromoteCard = true
+		}
+	}
+	if !keepPromoteCard {
 		plan.PromoteApprovalID = ""
 	}
 	plan.UpdatedAt = now
@@ -984,7 +991,7 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 	}
 	var resolvedApproval bool
 	if prevApprID != "" {
-		if prevApprID == expectedApprID {
+		if keepPromoteCard {
 			if rerr := st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
 				ApprovalID: prevApprID,
 				Status:     hubstore.ApprovalApproved,
@@ -993,9 +1000,16 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 				Now:        now,
 			}); rerr == nil {
 				resolvedApproval = true
+			} else if errors.Is(rerr, hubstore.ErrApprovalNotPending) {
+				if card, gerr := st.GetApproval(r.Context(), prevApprID); gerr != nil || card.Status != hubstore.ApprovalApproved {
+					plan.PromoteApprovalID = ""
+					_ = st.UpdateReleasePlanIfState(r.Context(), plan, hubstore.ReleasePlanPromoting)
+				}
 			}
-		} else if werr := st.WithdrawApproval(r.Context(), prevApprID, actor(r), "plan promoted directly at "+shortSHA(headSHA), now); werr == nil {
-			resolvedApproval = true
+		} else if prevApprID != expectedApprID {
+			if werr := st.WithdrawApproval(r.Context(), prevApprID, actor(r), "plan promoted directly at "+shortSHA(headSHA), now); werr == nil {
+				resolvedApproval = true
+			}
 		}
 	}
 	ev.Detail = map[string]any{"headSha": headSHA, "qualId": qual.QualID, "qualStatus": qual.Status}
