@@ -52,6 +52,7 @@ workflow-mechanic = "author"
 excludeTools = "edit, bg_run_pi_attested"
 
 [persona.pi.architecture-documenter]
+tools = "read, bash, edit, write, grep, find, ls, mcp:miro/canvas_get_canvas_composer_skill, mcp:miro/canvas_search, mcp:miro/canvas_read_as_svg, mcp:miro/canvas_update_from_svg, mcp:miro/canvas_create_from_svg"
 
 [persona.pi.build-orchestrator]
 
