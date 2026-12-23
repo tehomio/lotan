@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { DeployAuthPanel } from "../components/DeployAuthPanel";
 import { isLive, isSupervisorLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Ago, Button, buttonClass, cx, LoadError, useLoad } from "../ui";
@@ -518,6 +519,7 @@ function SharedRepoPanel({
                 </Pill>
               ))}
           </h3>
+
           <p className="m-0 mt-0.5 text-xs break-all text-muted">
             Dolt {repo.doltHost}:{repo.doltPort}/{repo.doltDatabase}
             {repo.configOverride ? " · pinned by repos config" : ""}
@@ -525,6 +527,9 @@ function SharedRepoPanel({
         </div>
       </header>
       <div className="flex flex-col gap-5 p-4">
+        {repo.deployAuth && (
+          <DeployAuthPanel hubRepoId={repo.hubRepoId} status={repo.deployAuth} variant="card" onChanged={reload} />
+        )}
         <div>
           <h4 className={SUBHEAD}>Shared drains</h4>
           <SharedDrainList hubRepoId={repo.hubRepoId} drains={drains} onChanged={reload} variant="card" />
@@ -563,12 +568,13 @@ interface Shared {
 }
 
 /**
- * Hub-managed repositories with their shared drains and leases; refreshed on
- * drains and leases events and on a reconnect. The Overview loads it once for
+ * Hub-managed repositories with their shared drains, leases and deploy
+ * authorization; refreshed on drains, leases, deploy-auth and release-train
+ * (its deploy hold) events and on a reconnect. The Overview loads it once for
  * the shared-repository panels and the worker cards' drain counts.
  */
 function useSharedRepos() {
-  const { sharedVersion, reconnectVersion } = useHub();
+  const { sharedVersion, deployAuthVersion, reconnectVersion } = useHub();
   const [shared, setShared] = useState<Shared | null>(null);
   // Overlapping loads (a burst of drains/leases events): a newer one aborts the older.
   const { error, loading, reload } = useLoad(
@@ -582,7 +588,7 @@ function useSharedRepos() {
   );
   useEffect(() => {
     void reload();
-  }, [reload, sharedVersion, reconnectVersion]);
+  }, [reload, sharedVersion, deployAuthVersion, reconnectVersion]);
   return { shared, error, loading, reload };
 }
 

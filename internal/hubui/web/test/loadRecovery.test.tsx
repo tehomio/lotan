@@ -99,7 +99,7 @@ describe("ReleaseTrainPanel", () => {
     expect(await screen.findByText("Patch-only (default)")).toBeTruthy();
   });
 
-  it("aborts its in-flight loads (release train, release PRs and shared drains) when it unmounts", async () => {
+  it("aborts its in-flight loads (release train, deploy authorization, release PRs and shared drains) when it unmounts", async () => {
     const signals: AbortSignal[] = [];
     vi.stubGlobal(
       "fetch",
@@ -113,7 +113,7 @@ describe("ReleaseTrainPanel", () => {
         <RepoPage clientId="c1" tab="" />
       </HubContext.Provider>,
     );
-    await waitFor(() => expect(signals).toHaveLength(3));
+    await waitFor(() => expect(signals).toHaveLength(4));
 
     view.unmount();
     expect(signals.every((s) => s.aborted)).toBe(true);

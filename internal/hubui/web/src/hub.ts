@@ -34,6 +34,12 @@ export interface HubState {
   /** Bumped on every release-prs event, to re-fetch the tracked Release Please pull requests. */
   releasePRsVersion: number;
   /**
+   * Bumped on every deploy-auth event (a grant or revocation) and every
+   * release-train event (its deploy hold gates the grant), to re-fetch the
+   * blanket deploy authorization.
+   */
+  deployAuthVersion: number;
+  /**
    * Bumped per hub repository on every defects event (a defect, deploy soak
    * or retro changed), to re-fetch that repository's Defects tab.
    */
@@ -59,7 +65,8 @@ export type HubEvent =
   | { type: "release-train"; data: { hubRepoId: string } }
   | { type: "approvals"; data: { hubRepoId: string } }
   | { type: "defects"; data: { hubRepoId: string } }
-  | { type: "release-prs"; data: { hubRepoId: string } };
+  | { type: "release-prs"; data: { hubRepoId: string } }
+  | { type: "deploy-auth"; data: { hubRepoId: string } };
 
 export const initialHubState: HubState = {
   connected: false,
@@ -73,6 +80,7 @@ export const initialHubState: HubState = {
   approvalsVersion: 0,
   defectsVersion: {},
   releasePRsVersion: 0,
+  deployAuthVersion: 0,
   reconnectVersion: 0,
 };
 
@@ -147,7 +155,9 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
     case "leases":
       return { ...s, sharedVersion: s.sharedVersion + 1 };
     case "release-train":
-      return { ...s, releaseTrainVersion: s.releaseTrainVersion + 1 };
+      return { ...s, releaseTrainVersion: s.releaseTrainVersion + 1, deployAuthVersion: s.deployAuthVersion + 1 };
+    case "deploy-auth":
+      return { ...s, deployAuthVersion: s.deployAuthVersion + 1 };
     case "approvals":
       return { ...s, approvalsVersion: s.approvalsVersion + 1 };
     case "defects": {
@@ -170,7 +180,7 @@ export const isLive = (c: ClientInfo | undefined) => c?.status === "CLIENT_STATU
 
 export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_LIVE";
 
-const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "defects", "release-prs"] as const;
+const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "defects", "release-prs", "deploy-auth"] as const;
 
 /** How long to wait before reopening a stream the browser gave up on, by attempt. */
 export const STREAM_REOPEN_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
