@@ -794,6 +794,7 @@ var repoManifest = Manifest{
 		"guardrails":            TrustLocalOnly,
 		"multiplexer":           TrustLocalOnly,
 		"notifications":         TrustLocalOnly,
+		"release_pipeline":      TrustLocalOnly,
 		"poll_interval_seconds": TrustCommittable,
 		"prompts":               TrustMixed,
 		"reap":                  TrustMixed,
