@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -82,6 +83,11 @@ var ErrReleasePlanExists = errors.New("hubstore: release plan already exists")
 // ErrReleasePlanConflict is returned by UpdateReleasePlanIfState when the
 // stored plan's current state does not match expectedState.
 var ErrReleasePlanConflict = errors.New("hubstore: release plan state conflict")
+
+// ErrReleaseQualConflict is returned by UpsertReleaseQualification and
+// UpsertReleaseQualificationAdmin when a supplied qual_id collides with an
+// existing qualification row.
+var ErrReleaseQualConflict = errors.New("hubstore: release qualification conflict")
 
 // ReleasePlan mirrors a row in hub_release_plans.
 type ReleasePlan struct {
@@ -575,6 +581,7 @@ func (s *sqlStore) upsertReleaseQualification(ctx context.Context, q ReleaseQual
 	case !validReleaseQualStatuses[q.Status]:
 		return ReleaseQualification{}, fmt.Errorf("hubstore: invalid release qualification status %q", q.Status)
 	}
+	suppliedQualID := q.QualID
 	if q.QualID == "" {
 		q.QualID = newID()
 	}
@@ -638,10 +645,15 @@ ON CONFLICT (hub_repo_id, head_sha, component, cycle) DO UPDATE SET
   waiver_reason = excluded.waiver_reason,
   completed_at = excluded.completed_at,
   updated_at = excluded.updated_at`
+	var where []string
 	if !allowOverwriteWaived {
-		query += `
-WHERE hub_release_qualifications.status <> 'waived'
-  AND hub_release_qualifications.waived_by = ''`
+		where = append(where, "hub_release_qualifications.status <> 'waived'", "hub_release_qualifications.waived_by = ''")
+	}
+	if suppliedQualID != "" {
+		where = append(where, "hub_release_qualifications.qual_id = excluded.qual_id")
+	}
+	if len(where) > 0 {
+		query += "\nWHERE " + strings.Join(where, "\n  AND ")
 	}
 	_, err := s.exec(ctx, query,
 		q.QualID, q.HubRepoID, q.PlanID, q.HeadSHA, q.RCTag, q.Component, q.Cycle, q.Status,
@@ -650,15 +662,25 @@ WHERE hub_release_qualifications.status <> 'waived'
 		q.WaivedBy, q.WaiverRole, q.WaiverReason, formatTime(q.StartedAt), optFormatTime(q.CompletedAt), formatTime(q.UpdatedAt),
 	)
 	if err != nil {
+		if s.d.isUnique(err) {
+			return ReleaseQualification{}, ErrReleaseQualConflict
+		}
 		if s.d.isForeignKey(err) {
 			return ReleaseQualification{}, ErrNotFound
 		}
 		return ReleaseQualification{}, err
 	}
-	return scanReleaseQualification(s.queryRow(ctx,
+	saved, err := scanReleaseQualification(s.queryRow(ctx,
 		`SELECT `+releaseQualCols+` FROM hub_release_qualifications WHERE hub_repo_id = ? AND head_sha = ? AND component = ? AND cycle = ?`,
 		q.HubRepoID, q.HeadSHA, q.Component, q.Cycle,
 	))
+	if err != nil {
+		return ReleaseQualification{}, err
+	}
+	if suppliedQualID != "" && saved.QualID != suppliedQualID {
+		return ReleaseQualification{}, ErrReleaseQualConflict
+	}
+	return saved, nil
 }
 
 func (s *sqlStore) GetReleaseQualification(ctx context.Context, qualID string) (ReleaseQualification, error) {

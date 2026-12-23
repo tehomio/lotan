@@ -368,7 +368,7 @@ func releaseUsage(w io.Writer) {
                              [--base REF] [--rc-endpoint-url URL] [--rc-probe-token T | --rc-probe-token-file P]
                              [--readiness-out P] [--approve-model-run] [--max-cost-usd F] [--post] [--json]
        %[1]s release status [--hub-repo R] [--json]
-       %[1]s release promote --hub-repo R --plan ID [--note TEXT] [--json]
+       %[1]s release promote --hub-repo R --plan ID [--head-sha SHA] [--note TEXT] [--json]
        %[1]s release waive --hub-repo R --qual ID --head-sha SHA --reason TEXT [--json]
        %[1]s release golden validate|scaffold|run|graduate [...]
 `, config.Program)
