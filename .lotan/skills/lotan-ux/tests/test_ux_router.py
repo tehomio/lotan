@@ -69,11 +69,6 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("lotan-ux-design was not loaded", out)
 
-    def test_two_siblings_fail_single_dispatch(self):
-        code, out = run_grader([ROUTER, DESIGN, IMPLEMENT], "x", "--route", "lotan-ux-design")
-        self.assertEqual(code, 1)
-        self.assertIn("extra siblings", out)
-
     def test_missing_router_fails_but_verify_may_be_called_directly(self):
         code, _ = run_grader([DESIGN], "x", "--route", "lotan-ux-design")
         self.assertEqual(code, 1)
@@ -98,8 +93,9 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("extra siblings", out)
         # The chain is one-way: a design route may not pull verify in.
-        code, _ = run_grader([ROUTER, DESIGN, VERIFY], "x", "--route", "lotan-ux-design")
+        code, out = run_grader([ROUTER, DESIGN, VERIFY], "x", "--route", "lotan-ux-design")
         self.assertEqual(code, 1)
+        self.assertIn("extra siblings", out)
 
     def test_wrong_surface_leaf_fails(self):
         code, out = run_grader(

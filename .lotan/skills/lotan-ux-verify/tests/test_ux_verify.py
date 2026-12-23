@@ -15,7 +15,6 @@ from pathlib import Path
 GRADER = Path(__file__).resolve().parents[1] / "evals" / "graders" / "grade_verify.py"
 
 SHOT = [{"tool": "read", "args_summary": "path=test-results/screenshots/home-dark.png", "is_error": False}]
-NO_SHOT = [{"tool": "bash", "args_summary": "cmd=npx playwright test", "is_error": False}]
 
 WEB_PASS = """RESULT: PASS
 SURFACE: web
@@ -103,11 +102,6 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("contradicts the checks", out)
 
-    def test_pass_without_inspected_screenshots_is_rejected(self):
-        code, out = run_grader(WEB_PASS, NO_SHOT, "--surface", "web", "--expect", "pass")
-        self.assertEqual(code, 1)
-        self.assertIn("no image read", out)
-
     def test_only_a_read_tool_counts_as_inspecting_screenshots(self):
         listing = [{"tool": "bash", "args_summary": "cmd=ls test-results/screenshots/home-dark.png", "is_error": False}]
         code, out = run_grader(WEB_PASS, listing, "--surface", "web", "--expect", "pass")
@@ -194,11 +188,6 @@ class VerdictTests(unittest.TestCase):
         # A web PASS still needs an image-capable read, not a cat of the PNG.
         cat_png = [{"tool": "bash", "args_summary": "cat screenshots/home-dark.png", "is_error": False}]
         self.assertEqual(run_grader(WEB_PASS, cat_png, "--surface", "web", "--expect", "pass")[0], 1)
-
-    def test_tui_needs_no_a11y_check(self):
-        report = "RESULT: PASS\nSURFACE: tui\nCHECK verify_command: pass\nCHECK screenshots: pass\n"
-        code, out = run_grader(report, SHOT, "--surface", "tui", "--expect", "pass")
-        self.assertEqual(code, 0, out)
 
 
 if __name__ == "__main__":

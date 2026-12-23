@@ -114,12 +114,15 @@ a change to the suite itself merges, run the full corpus
 other trials show, and its affected skills score `run-more`. Never edit,
 delete or re-score records to get around it. Instead:
 
-1. Read why each trial is invalid. Each record under
-   `<plan>/skills/<skill>/records/` that has `"status": "invalid"` carries an
-   `invalid_reason` and an `error`:
-   `jq -r 'select(.status == "invalid") | [.case, .invalid_reason, .error] | @tsv' <plan>/skills/*/records/*.json`.
+1. Read why each trial is invalid. Score counts every record under
+   `<plan>/skills/<skill>/records/` whose `status` is not `ok` (`invalid`
+   or `timeout`) as invalid; each carries an `invalid_reason` and an `error`:
+   `jq -r 'select(.status != "ok") | [.case, .status, .invalid_reason, .error] | @tsv' <plan>/skills/*/records/*.json`.
+   If every record is `ok`, a rubric judgment failed instead:
+   `jq -r 'select(.status != "ok") | [.trial, .status, .error] | @tsv' <plan>/skills/*/judgments/*.json`.
 2. **Transient failure** (`truncated:error` from a provider API error, a
-   `runner-error` from a cancelled or killed run, or a one-off timeout):
+   `runner-error` or `cancelled` from a cancelled or killed run, or a
+   one-off timeout):
    prepare a fresh suite with the same selection (`--affected` and the same
    ref), then run and score it again. The gate needs one passing report for
    the current head. A `--filter <skill>` run of only the incomplete skills is
