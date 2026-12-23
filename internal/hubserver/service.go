@@ -31,6 +31,11 @@ const dispatchSendTimeout = 2 * time.Second
 // sendBuffer is the per-connection buffer of hub-to-client messages.
 const sendBuffer = 256
 
+// DefaultDeployAuthRefresh is how often a hub-dispatched worker's Connect
+// stream is re-sent its repository's DeployAuthState, so the worker's mirror
+// stays fresh (observed_at) between grant, revoke and deploy_hold changes.
+const DefaultDeployAuthRefresh = 30 * time.Second
+
 // ServiceOptions configures a Service.
 type ServiceOptions struct {
 	// HeartbeatInterval is announced to clients; zero means StaleAfter/3.
@@ -56,6 +61,12 @@ type ServiceOptions struct {
 	// OnSupervisorConnect, when set, is called in its own goroutine after a
 	// supervisor attaches.
 	OnSupervisorConnect func(ctx context.Context)
+	// DeployAuthState evaluates a hub repository's deploy authorization for
+	// the push to its dispatched workers; nil pushes nothing.
+	DeployAuthState func(ctx context.Context, hubRepoID string) (*hubpb.DeployAuthState, error)
+	// DeployAuthRefresh is the period of the DeployAuthState re-push to a
+	// connected dispatched worker; zero means DefaultDeployAuthRefresh.
+	DeployAuthRefresh time.Duration
 }
 
 // Service implements hubpb.HubServiceServer over a Registry and relays hub
@@ -83,6 +94,9 @@ func NewService(reg *Registry, serverVersion string, opts ServiceOptions) *Servi
 	}
 	if opts.RelayTimeout <= 0 {
 		opts.RelayTimeout = DefaultRelayTimeout
+	}
+	if opts.DeployAuthRefresh <= 0 {
+		opts.DeployAuthRefresh = DefaultDeployAuthRefresh
 	}
 	log := opts.Log
 	if log == nil {
@@ -209,8 +223,10 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 // attachDispatch attaches a hub-dispatched worker's stream to the
 // dispatcher and starts the goroutine that feeds it the worker's lease
 // messages in order, off the receive loop so a dispatch tick never delays
-// heartbeats. It returns that goroutine's queue and the func detaching the
-// stream; the queue is nil for a client the hub does not dispatch to.
+// heartbeats. It sends the worker its repository's DeployAuthState at once,
+// again after every LeaseRenew and every DeployAuthRefresh. It returns that
+// goroutine's queue and the func detaching the stream; the queue is nil for a
+// client the hub does not dispatch to.
 func (s *Service) attachDispatch(ctx context.Context, c *conn) (chan<- *hubpb.ConnectRequest, func()) {
 	d := s.opts.Dispatch
 	if d == nil {
@@ -228,12 +244,20 @@ func (s *Service) attachDispatch(ctx context.Context, c *conn) (chan<- *hubpb.Co
 			return c.send(sctx, msg)
 		},
 	})
+	s.pushDeployAuth(ctx, hubRepoID, c)
 	q := make(chan *hubpb.ConnectRequest, sendBuffer)
 	go func() {
+		refresh := time.NewTicker(s.opts.DeployAuthRefresh)
+		defer refresh.Stop()
 		for {
 			select {
 			case msg := <-q:
 				s.dispatchMessage(ctx, c, msg)
+				if msg.GetLeaseRenew() != nil {
+					s.pushDeployAuth(ctx, hubRepoID, c)
+				}
+			case <-refresh.C:
+				s.pushDeployAuth(ctx, hubRepoID, c)
 			case <-c.gone:
 				return
 			case <-ctx.Done():
@@ -242,6 +266,70 @@ func (s *Service) attachDispatch(ctx context.Context, c *conn) (chan<- *hubpb.Co
 		}
 	}()
 	return q, detach
+}
+
+// deployAuthMessage evaluates hubRepoID's DeployAuthState as a Connect
+// message; nil when the hub has no evaluator or the evaluation failed.
+func (s *Service) deployAuthMessage(ctx context.Context, hubRepoID string) *hubpb.ConnectResponse {
+	if s.opts.DeployAuthState == nil {
+		return nil
+	}
+	st, err := s.opts.DeployAuthState(ctx, hubRepoID)
+	if err != nil || st == nil {
+		if err != nil {
+			s.log.Warn("deploy auth state unavailable for worker push", "hub_repo", hubRepoID, "err", err)
+		}
+		return nil
+	}
+	return &hubpb.ConnectResponse{Body: &hubpb.ConnectResponse_DeployAuthState{DeployAuthState: st}}
+}
+
+// pushDeployAuth sends hubRepoID's current DeployAuthState to the given
+// connections, bounded by dispatchSendTimeout each.
+func (s *Service) pushDeployAuth(ctx context.Context, hubRepoID string, conns ...*conn) {
+	if len(conns) == 0 {
+		return
+	}
+	msg := s.deployAuthMessage(ctx, hubRepoID)
+	if msg == nil {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, c := range conns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sctx, cancel := context.WithTimeout(ctx, dispatchSendTimeout)
+			defer cancel()
+			if err := c.send(sctx, msg); err != nil {
+				s.log.Debug("deploy auth push dropped", "client", c.clientID, "err", err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// BroadcastDeployAuth pushes hubRepoID's current DeployAuthState to every
+// connected worker the hub dispatches that repository to. It returns how
+// many connections were targeted.
+func (s *Service) BroadcastDeployAuth(ctx context.Context, hubRepoID string) int {
+	if hubRepoID == "" {
+		return 0
+	}
+	s.mu.Lock()
+	all := make([]*conn, 0, len(s.conns))
+	for _, c := range s.conns {
+		all = append(all, c)
+	}
+	s.mu.Unlock()
+	var targets []*conn
+	for _, c := range all {
+		if id, _, _, err := s.reg.Dispatched(c.clientID); err == nil && id == hubRepoID {
+			targets = append(targets, c)
+		}
+	}
+	s.pushDeployAuth(ctx, hubRepoID, targets...)
+	return len(targets)
 }
 
 // dispatchMessage hands one worker lease message to the dispatcher.
