@@ -40,14 +40,18 @@ func TestRetiredTopTierPersonaPerLayer(t *testing.T) {
 			if len(lines) != tc.warnings {
 				t.Fatalf("warnings = %q", warnings.String())
 			}
+			layout, err := ResolveLayout(repo)
+			if err != nil {
+				t.Fatalf("ResolveLayout(%s): %v", repo, err)
+			}
 			for i, line := range lines {
 				path := NeutralConfigRelPath
 				if i == 1 {
-					path = homeLayerPath(t, repo)
+					path = layout.LocalConfigPath
 				}
 				fullPath := path
 				if !filepath.IsAbs(fullPath) {
-					fullPath = filepath.Join(repo, fullPath)
+					fullPath = filepath.Join(layout.RepoRoot, fullPath)
 				}
 				withoutPath := strings.ReplaceAll(line, fullPath, "")
 				if !strings.Contains(line, fullPath) || !strings.Contains(line, "frontier_persona") || !strings.Contains(line, "ignored") || strings.Contains(withoutPath, "secret_BAD") || strings.Contains(withoutPath, "987654") {

@@ -278,7 +278,11 @@ func TestUsageRetiredKeysInCommittedLayerWarn(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("want one line, got %q", buf.String())
 	}
-	configPath := filepath.Join(cfg.RepoRoot, NeutralConfigRelPath)
+	layout, err := ResolveLayout(cfg.RepoRoot)
+	if err != nil {
+		t.Fatalf("ResolveLayout(%s): %v", cfg.RepoRoot, err)
+	}
+	configPath := filepath.Join(layout.RepoRoot, NeutralConfigRelPath)
 	for _, want := range []string{configPath, "usage.endpoint", NeutralConfigRelPath} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("warning %q lacks %q", lines[0], want)
