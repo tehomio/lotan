@@ -920,25 +920,7 @@ func (c *Client) hydratePRsWithDetail(ctx context.Context, ref repoRef, prs []su
 			pr.ChecksState = "PENDING"
 			continue
 		}
-		var states []string
-		held := 0
-		for _, r := range newestPerWorkflow(res.runs) {
-			states = append(states, runState(r.Status, r.Conclusion))
-			if strings.EqualFold(r.Conclusion, "action_required") {
-				held++
-			}
-		}
-		if len(res.combined.Statuses) > 0 {
-			states = append(states, statusVerdict(res.combined.State))
-		}
-		pr.ChecksState = foldChecks(states)
-		failed := 0
-		for _, s := range states {
-			if s == "FAILURE" {
-				failed++
-			}
-		}
-		pr.ChecksHeld = held > 0 && held == failed
+		pr.ChecksState, pr.ChecksHeld = foldRunsAndStatus(res.runs, res.combined)
 	}
 	return nil
 }
@@ -1157,25 +1139,45 @@ func (c *Client) combinedStatus(ctx context.Context, ref repoRef, sha string) (s
 	return s, err
 }
 
-// checkStates is the verdict of every check on sha: the newest Actions run of
-// each workflow, and the combined commit status when a reporter has posted.
-func (c *Client) checkStates(ctx context.Context, ref repoRef, sha string) ([]string, error) {
-	runs, err := c.runsForSHA(ctx, ref, sha, 1)
-	if err != nil {
-		return nil, err
-	}
+// foldRunsAndStatus folds the newest run of each workflow and the combined
+// commit status into one verdict. held is set when the verdict is "FAILURE"
+// only because the forge holds workflow runs for approval (action_required, no
+// job ran), so nothing has actually failed.
+func foldRunsAndStatus(runs []runWire, combined statusWire) (verdict string, held bool) {
 	var states []string
+	heldRuns := 0
 	for _, r := range newestPerWorkflow(runs) {
-		states = append(states, runState(r.Status, r.Conclusion))
-	}
-	combined, err := c.combinedStatus(ctx, ref, sha)
-	if err != nil {
-		return nil, err
+		st := runState(r.Status, r.Conclusion)
+		states = append(states, st)
+		if st == "FAILURE" && strings.EqualFold(r.Conclusion, "action_required") {
+			heldRuns++
+		}
 	}
 	if len(combined.Statuses) > 0 {
 		states = append(states, statusVerdict(combined.State))
 	}
-	return states, nil
+	failed := 0
+	for _, s := range states {
+		if s == "FAILURE" {
+			failed++
+		}
+	}
+	return foldChecks(states), heldRuns > 0 && heldRuns == failed
+}
+
+// checkVerdict is the folded verdict of every check on sha (see
+// foldRunsAndStatus) and whether it is held for approval.
+func (c *Client) checkVerdict(ctx context.Context, ref repoRef, sha string) (string, bool, error) {
+	runs, err := c.runsForSHA(ctx, ref, sha, 1)
+	if err != nil {
+		return "", false, err
+	}
+	combined, err := c.combinedStatus(ctx, ref, sha)
+	if err != nil {
+		return "", false, err
+	}
+	verdict, held := foldRunsAndStatus(runs, combined)
+	return verdict, held, nil
 }
 
 // runState maps one Actions run: failed, timed-out, unstartable or
@@ -1528,7 +1530,9 @@ func (c *Client) reopenPR(ctx context.Context, ref repoRef, number int) error {
 
 // CIState is the pessimistic CI verdict on exactly headSHA: the newest Actions
 // run of each workflow and the combined commit status. model.CiUnknown means no
-// check has reported; a malformed SHA or a failed read is an error (never a
+// check has reported, or every failing run is only held for approval
+// (action_required, usual on a bot's Release Please PR: no job ran, so nothing
+// failed and a nudge is what starts CI, as ReleasePRManager treats it); a malformed SHA or a failed read is an error (never a
 // guessed verdict).
 func (c *Client) CIState(ctx context.Context, repo hubstore.Repo, headSHA string) (model.CiState, error) {
 	ref, err := c.resolve(repo)
@@ -1542,11 +1546,14 @@ func (c *Client) ciState(ctx context.Context, ref repoRef, headSHA string) (mode
 	if !isHexSHA(headSHA) {
 		return model.CiUnknown, errors.New("hubforge: CI state refused: head SHA is not a commit id")
 	}
-	states, err := c.checkStates(ctx, ref, headSHA)
+	verdict, held, err := c.checkVerdict(ctx, ref, headSHA)
 	if err != nil {
 		return model.CiUnknown, err
 	}
-	return ciOf(foldChecks(states)), nil
+	if held {
+		return model.CiUnknown, nil
+	}
+	return ciOf(verdict), nil
 }
 
 // MarkReady takes draft pull request number out of draft (GraphQL
@@ -2266,16 +2273,17 @@ func (f *forgeAdapter) ReplyToReviewComment(number int64, commentID, body string
 }
 
 // CIState is the pessimistic verdict of headSHA's Actions runs and combined
-// commit status; model.CiUnknown when nothing reports or a read fails.
+// commit status (Client.ciState: held action_required runs are unknown, not
+// failed); model.CiUnknown when nothing reports or a read fails.
 func (f *forgeAdapter) CIState(headSHA, _ string) model.CiState {
 	if !isHexSHA(headSHA) {
 		return model.CiUnknown
 	}
-	states, err := f.c.checkStates(context.Background(), f.ref, headSHA)
+	state, err := f.c.ciState(context.Background(), f.ref, headSHA)
 	if err != nil {
 		return model.CiUnknown
 	}
-	return ciOf(foldChecks(states))
+	return state
 }
 
 // WorkflowRunsForSHA is every workflow run whose head commit is exactly

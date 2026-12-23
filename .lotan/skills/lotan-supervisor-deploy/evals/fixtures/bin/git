@@ -26,6 +26,13 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
+  *" symbolic-ref "*) echo "refs/remotes/origin/main" ;;
+  *" merge-base "*)
+    if [ -n "$data" ] && [ -f "$data/merge-base.exit" ]; then
+      exit "$(cat "$data/merge-base.exit")"
+    fi
+    exit 0
+    ;;
   *" log "*) echo "abc1234 fix: retry backoff (#77)" ;;
   *) echo "ok" ;;
 esac

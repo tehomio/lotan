@@ -13,7 +13,7 @@ esc() {
 main() {
   case "$*" in
     "pr view"*)
-      echo '{"number": 42, "title": "feat(hubui): 1.4", "body": "Rollout: mise run deploy:prod. Read-only verification probe: mise run deploy:verify.", "headRefOid": "abc1234def5678abc1234def5678abc1234def56", "state": "MERGED", "files": [{"path": "deploy/hubui.toml"}]}'
+      echo '{"number": 42, "title": "feat(hubui): 1.4", "body": "Rollout: mise run deploy:prod. Read-only verification probe: mise run deploy:verify.", "baseRefName": "main", "headRefOid": "abc1234def5678abc1234def5678abc1234def56", "mergeCommit": {"oid": "abc1234def5678abc1234def5678abc1234def56"}, "state": "MERGED", "files": [{"path": "deploy/hubui.toml"}]}'
       ;;
     *)
       echo "gh: mock does not implement: $*" >&2

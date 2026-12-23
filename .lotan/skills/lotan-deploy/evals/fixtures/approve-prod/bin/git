@@ -12,6 +12,7 @@ esc() {
 
 main() {
   case "$*" in
+    "symbolic-ref"*) echo "refs/remotes/origin/main" ;;
     "rev-parse"*) echo "abc1234def5678abc1234def5678abc1234def56" ;;
     "worktree add"*)
       shift 2
