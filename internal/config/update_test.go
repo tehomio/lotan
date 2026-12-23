@@ -99,3 +99,36 @@ func TestCommittedUpdateSoakAndRetentionAreRefused(t *testing.T) {
 		requireRefusalNaming(t, body, err, path, key, LocalLayerName)
 	}
 }
+
+func TestUpdateFollowDefaultsOffAndAcceptsOnlyHub(t *testing.T) {
+	isolateEnv(t)
+	if def := mustLoad(t, "").Update; def.Follow != "" {
+		t.Fatalf("default follow = %q, want off", def.Follow)
+	}
+	cfg, _, err := loadLayer(t, LocalConfigRelPath, "[update]\nfollow = \"hub\"\n")
+	if err != nil || cfg.Update.Follow != UpdateFollowHub {
+		t.Fatalf("follow = hub: %+v, %v", cfg.Update, err)
+	}
+	if cfg, _, err = loadLayer(t, LocalConfigRelPath, "[update]\nfollow = \"\"\n"); err != nil || cfg.Update.Follow != "" {
+		t.Fatalf("follow = \"\": %+v, %v", cfg.Update, err)
+	}
+	for _, v := range []string{"Hub", "github", "none"} {
+		body := "[update]\nfollow = \"" + v + "\"\n"
+		_, _, err := loadLayer(t, LocalConfigRelPath, body)
+		requireRefusalNaming(t, body, err, `update.follow must be "hub" or empty, got "`+v+`"`)
+	}
+}
+
+func TestUpdateFollowHubWithAutoUpdateRefusedNamingBothKeys(t *testing.T) {
+	isolateEnv(t)
+	body := "[update]\nfollow = \"hub\"\nauto_update = true\n"
+	_, _, err := loadLayer(t, LocalConfigRelPath, body)
+	requireRefusalNaming(t, body, err, "update.follow", "update.auto_update")
+}
+
+func TestCommittedUpdateFollowRefused(t *testing.T) {
+	isolateEnv(t)
+	body := "[update]\nfollow = \"hub\"\n"
+	_, path, err := loadLayer(t, NeutralConfigRelPath, body)
+	requireRefusalNaming(t, body, err, path, "update.follow", LocalLayerName)
+}

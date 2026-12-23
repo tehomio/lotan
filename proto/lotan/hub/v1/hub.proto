@@ -81,6 +81,10 @@ message RegisterResponse {
   // (normalized owner/repo, a static config id, or host:port/database); empty
   // unless dispatch_mode is "hub".
   string hub_repo_id = 10;
+  // The release the hub wants this host's fleet on; unset when the hub has no
+  // target for the host's group. A host that opted in with [update] follow =
+  // "hub" acts on it; every other client ignores it.
+  FleetTarget fleet_target = 11;
 }
 
 // ConnectRequest is one client-to-hub message on the Connect stream.
@@ -130,7 +134,47 @@ message ConnectResponse {
     LeaseRenewed lease_renewed = 6;
     // An order to abort a stale or revoked lease.
     AbortLease abort_lease = 7;
+    // The fleet's current version target. Numbers 8 and 9 belong to other
+    // planned messages (deploy_auth_state, vault_probe_result).
+    FleetTarget fleet_target = 10;
   }
+}
+
+// FleetTarget is the release a hub-followed host moves to. The hub sends only
+// a version number; the host downloads and verifies that release itself.
+message FleetTarget {
+  // Release version to run, without a leading "v", for example 0.21.0.
+  string version = 1;
+  // Whether the host moves forward to version or rolls back to it.
+  FleetTargetDirection direction = 2;
+  // Counter the hub raises on every new target for the host group; a host
+  // acts once per generation.
+  uint32 generation = 3;
+  // Host settings the host writes after an upgrade and removes before a
+  // downgrade; the client applies only keys on its compiled allowlist.
+  repeated FleetHostSetting settings = 4;
+  // Set when the host group is an early host group that gets the version as
+  // soon as the rollout is verified, before the server soak ends.
+  bool early = 5;
+}
+
+// FleetTargetDirection is which way a FleetTarget moves a host.
+enum FleetTargetDirection {
+  // Not set; a host treats it as an upgrade.
+  FLEET_TARGET_DIRECTION_UNSPECIFIED = 0;
+  // Move forward to the target version.
+  FLEET_TARGET_DIRECTION_UP = 1;
+  // Roll back to the target version, which must be one of the host's own
+  // pre-upgrade snapshots.
+  FLEET_TARGET_DIRECTION_ROLLBACK = 2;
+}
+
+// FleetHostSetting is one host setting a FleetTarget carries.
+message FleetHostSetting {
+  // Dotted setting key, for example acceptance.mode.
+  string key = 1;
+  // New value as text.
+  string value = 2;
 }
 
 // WorkerCapabilities is what a worker-mode loop can run. An empty list
@@ -1308,6 +1352,8 @@ message SupervisorConnectResponse {
   oneof body {
     // A command the runtime must answer with a SupervisorReply.
     SupervisorCommand command = 1;
+    // The fleet's current version target, for the supervisor's host.
+    FleetTarget fleet_target = 2;
   }
 }
 

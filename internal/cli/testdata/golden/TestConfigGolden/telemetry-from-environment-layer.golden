@@ -204,6 +204,7 @@
   "update": {
     "channel": "stable",
     "auto_update": false,
+    "follow": "",
     "soak_seconds": 0,
     "rollback_keep_snapshots": 3
   },
