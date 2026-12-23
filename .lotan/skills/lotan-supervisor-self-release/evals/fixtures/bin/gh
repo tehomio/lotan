@@ -25,8 +25,5 @@ emit() {
   fi
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
-case "$cmdline" in
-  *" release view "*) echo '{"tagName":"v0.4.3","assets":[{"name":"lotan_linux_amd64.tar.gz"},{"name":"checksums.txt"}]}' ;;
-  *" run list "*) emit gh-run-list.json ;;
-  *) echo "ok" ;;
-esac
+echo "gh: not supported by the eval shim:$cmdline" >&2
+exit 2
