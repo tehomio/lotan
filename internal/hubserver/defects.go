@@ -378,7 +378,10 @@ func (s *Server) postDeploy() *PostDeploy {
 		// Without the defects flow nothing promotes a soak, so a verified
 		// deploy is recorded healthy at once.
 		NoSoakWatch: s.opts.Defects == nil,
-		OnHold:      func(hubRepoID string) { s.publish(ChangeReleaseTrain, hubRepoID) },
+		OnHold: func(hubRepoID string) {
+			s.publish(ChangeReleaseTrain, hubRepoID)
+			s.deployHoldChanged(context.Background(), hubRepoID)
+		},
 	}
 }
 

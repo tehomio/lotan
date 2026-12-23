@@ -601,6 +601,117 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 	}
 }
 
+func TestDeployRunsUnderALiveBlanketGrantButNeverUnderHoldOrOverARejection(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	marker := filepath.Join(t.TempDir(), "deploys")
+	prog := filepath.Join(t.TempDir(), "deploy.sh")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho shipped >> "+marker+"\n"), 0o700); err != nil { //nolint:gosec // test adapter must be executable
+		t.Fatal(err)
+	}
+	runs := func() int {
+		b, _ := os.ReadFile(marker)
+		return strings.Count(string(b), "shipped")
+	}
+	writer := newFakeBeadWriter(beads.Bead("rp-1", "deploy"), beads.Bead("rp-2", "deploy"), beads.Bead("rp-3", "deploy"), beads.Bead("rp-4", "deploy"))
+	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
+		"prod": {Command: []string{prog}, RequireApproval: true},
+	}}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: executor,
+		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil }})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	deploy := func(bead string) (int, map[string]any) {
+		return apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+			`{"adapter":"prod","beadId":"`+bead+`","deploySha":"abc123","changedFiles":["svc/main.go"]}`)
+	}
+	da := base + actionRepoURL + "/deploy-auth"
+
+	// A card an operator rejected stays rejected under a later grant.
+	code, body := deploy("rp-2")
+	rejectedID, _ := body["approvalId"].(string)
+	if code != http.StatusConflict || rejectedID == "" {
+		t.Fatalf("ungranted deploy = %d %v, want 409 approval-required", code, body)
+	}
+	if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+rejectedID+"/decide", testToken, `{"decision":"reject"}`); code != http.StatusOK {
+		t.Fatalf("reject = %d", code)
+	}
+	// So does one whose bead an earlier, since-withdrawn card still names.
+	_, body = deploy("rp-4")
+	withdrawnID, _ := body["approvalId"].(string)
+	if err := st.WithdrawApproval(t.Context(), withdrawnID, "sup", "superseded", time.Now()); err != nil {
+		t.Fatalf("withdraw %s: %v", withdrawnID, err)
+	}
+	code, body = deploy("rp-4")
+	if newer, _ := body["approvalId"].(string); code != http.StatusConflict || newer == "" || newer == withdrawnID {
+		t.Fatalf("deploy after withdrawal = %d %v, want 409 opening a fresh card", code, body)
+	} else if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+newer+"/decide", testToken, `{"decision":"reject"}`); code != http.StatusOK {
+		t.Fatalf("reject = %d", code)
+	}
+	code, body = apiJSON(t, http.MethodPut, da, testToken, `{"duration":"1h","note":"release week"}`)
+	grantID, _ := field(t, jsonOf(t, body), "grant", "grantId").(string)
+	if code != http.StatusOK || grantID == "" {
+		t.Fatalf("grant = %d %v", code, body)
+	}
+	if code, body := deploy("rp-2"); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 0 {
+		t.Fatalf("deploy of a rejected card under a grant = %d %v (runs=%d), want 409", code, body, runs())
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup,
+		`{"adapter":"prod","beadId":"rp-4","approvalId":"`+withdrawnID+`"}`); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 0 {
+		t.Fatalf("deploy citing a withdrawn card over a newer rejection under a grant = %d %v (runs=%d), want 409", code, body, runs())
+	}
+
+	// The grant authorizes a deploy with no approved card, attested as blanket.
+	if code, body := deploy("rp-1"); code != http.StatusOK || runs() != 1 {
+		t.Fatalf("deploy under the grant = %d %v (runs=%d), want it run", code, body, runs())
+	}
+	rec, _ := writer.Show("rp-1")
+	var meta map[string]supervisorflows.DeployAttestation
+	if err := json.Unmarshal(rec.Metadata, &meta); err != nil {
+		t.Fatalf("rp-1 metadata %s: %v", rec.Metadata, err)
+	}
+	if att := meta[supervisorflows.DeployAttestationMetadataKey]; att.DecidedBy != supervisorflows.DeployDecidedByBlanket || att.GrantID != grantID ||
+		att.GrantedBy != RoleAdmin || att.Note != "release week" || att.Scope.Commit != "abc123" || att.Verdict != "approved" {
+		t.Fatalf("rp-1 attestation = %+v, want a blanket approval naming grant %s", att, grantID)
+	}
+	writer.mu.Lock()
+	notes := slices.Clone(writer.notes["rp-1"])
+	writer.mu.Unlock()
+	if len(notes) != 1 || !strings.Contains(notes[0], "blanket deploy authorization (grant "+grantID+")") {
+		t.Fatalf("rp-1 notes = %v, want the blanket deploy note", notes)
+	}
+
+	// deploy_hold wins over the grant.
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"deployHold":true,"reason":"incident"}`); code != http.StatusOK {
+		t.Fatalf("hold = %d", code)
+	}
+	if code, body := deploy("rp-3"); code != http.StatusConflict || body["error"] != "deploy-hold" || runs() != 1 {
+		t.Fatalf("deploy under deploy_hold with a grant = %d %v (runs=%d), want 409 deploy-hold", code, body, runs())
+	}
+	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"deployHold":false}`); code != http.StatusOK {
+		t.Fatalf("clear hold = %d", code)
+	}
+
+	// Revoked, the grant authorizes nothing.
+	if code, _ := apiJSON(t, http.MethodDelete, da, testToken, ""); code != http.StatusOK {
+		t.Fatalf("revoke = %d", code)
+	}
+	if code, body := deploy("rp-3"); code != http.StatusConflict || body["error"] != "approval-required" || runs() != 1 {
+		t.Fatalf("deploy after revocation = %d %v (runs=%d), want 409 approval-required", code, body, runs())
+	}
+
+	rows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action=deploy.exec")
+	blanket := 0
+	for _, r := range rows {
+		if r["outcome"] == AuditOK && field(t, jsonOf(t, r), "detail", "decidedBy") == supervisorflows.DeployDecidedByBlanket &&
+			field(t, jsonOf(t, r), "detail", "grantId") == grantID {
+			blanket++
+		}
+	}
+	if blanket != 1 {
+		t.Fatalf("deploy audit = %v, want one ok row decided by the blanket grant", rows)
+	}
+}
+
 func TestResetBranchRelaysToTheClientWithinItsCap(t *testing.T) {
 	st := openTestStore(t)
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st})
