@@ -400,8 +400,8 @@ function SecretLeakBanner({
   openSecretLeaks: number;
   leaks: SecurityFinding[];
 }) {
-  if (openSecretLeaks <= 0) return null;
   const headingId = useId();
+  if (openSecretLeaks <= 0) return null;
   return (
     <section
       role="alert"
@@ -945,7 +945,7 @@ export function Security({ hubRepoId }: { hubRepoId: string }) {
             placeholder="source (e.g. dependabot, gitleaks)"
             value={sourceFilter}
             onChange={(e) => setSourceFilter(e.target.value)}
-            className={cx(FIELD, "min-w-[12rem] flex-1")}
+            className={cx(FIELD, "min-w-[min(14rem,100%)] flex-1")}
           />
         </div>
 
@@ -1230,7 +1230,7 @@ export function Security({ hubRepoId }: { hubRepoId: string }) {
                           )}
                         </td>
                         <td className={cx(TD, LABELLED, "text-xs whitespace-nowrap text-muted")} data-label="Started">
-                          <span>
+                          <span className="max-md:text-right">
                             <Ago iso={r.startedAt} />
                             {r.completedAt && (
                               <span className="block text-[0.6875rem] text-subtle">

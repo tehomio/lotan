@@ -280,12 +280,16 @@ describe("Security tab", () => {
     expect(within(leakDialog).getByText("config/deploy.env:14")).toBeTruthy();
   });
 
-  it("refreshes automatically on SSE security events (securityVersion)", async () => {
+  it("refreshes automatically on SSE security events (securityVersion) and toggles the P0 banner cleanly", async () => {
     let currentTitle = "Initial CVE finding";
+    let openSecretLeaks = 0;
     const fetchMock = vi.fn(async (url: string) => {
-      if (url === "/api/v1/repos/org%2Fapp/security/summary") return json(summary({ openSecretLeaks: 0, openTotal: 1 }));
+      if (url === "/api/v1/repos/org%2Fapp/security/summary") {
+        return json(summary({ openSecretLeaks, openTotal: 1 + openSecretLeaks }));
+      }
       if (url === "/api/v1/repos/org%2Fapp/security/findings") {
-        return json({ hubRepoId: "org/app", findings: [finding({ title: currentTitle })] });
+        const list = openSecretLeaks > 0 ? [secretFinding(), finding({ title: currentTitle })] : [finding({ title: currentTitle })];
+        return json({ hubRepoId: "org/app", findings: list });
       }
       if (url === "/api/v1/repos/org%2Fapp/security/rotations") return json({ hubRepoId: "org/app", rotations: [] });
       return json({ error: "not-found", message: "no" }, 404);
@@ -294,10 +298,17 @@ describe("Security tab", () => {
 
     const view = renderSecurity("org/app", { securityVersion: 0 });
     expect(await screen.findByText("Initial CVE finding")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
 
     currentTitle = "Updated CVE finding after SSE";
+    openSecretLeaks = 1;
     view.rerenderHub({ securityVersion: 1 });
     expect(await screen.findByText("Updated CVE finding after SSE")).toBeTruthy();
+    expect(await screen.findByRole("alert")).toBeTruthy();
+
+    openSecretLeaks = 0;
+    view.rerenderHub({ securityVersion: 2 });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
   it("renders standalone, 501 unsupported, empty, and retryable error states", async () => {
