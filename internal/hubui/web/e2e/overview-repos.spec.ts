@@ -740,6 +740,52 @@ test.describe("repository", () => {
     await snap(page, testInfo, "overview-shared-drains-completed-expanded");
   });
 
+  test("a shared drain whose epic is blocked shows a waiting pill and its blockers, not a wedged callout", async ({ page, hub }, testInfo) => {
+    fleet(hub);
+    const waiting: HubDrainEntry = {
+      ...sharedDrains()[0],
+      beadId: "atlas-e5",
+      rank: 3,
+      allowed: [],
+      setAt: before(600),
+      progress: drainView({
+        id: "atlas-e5",
+        title: "Tile server v3 cutover",
+        total: 4,
+        closed: 0,
+        workable: 0,
+        waitingOn: [
+          { id: "atlas-e1", title: "Tile cache rewrite", status: "in_progress", priority: 1 },
+          { id: "ops-12", status: "open", priority: 2 },
+        ],
+      }),
+    };
+    hub.on("GET", `${HUB_REPO_PATH}/drains`, { json: { hubRepoId: HUB_REPO, drains: [...sharedDrains(), waiting] } });
+    await page.goto("/repos/w01/drains");
+
+    const panel = page.getByRole("region", { name: /^Shared drains/ });
+    const row = panel.getByRole("listitem").filter({ hasText: "Tile server v3 cutover" });
+    await expect(row.getByText("waiting", { exact: true })).toBeVisible();
+    await expect(row.getByText("wedged", { exact: true })).toHaveCount(0);
+    await expect(row.getByText("Waiting on", { exact: true })).toBeVisible();
+    const blockers = row.getByRole("list", { name: "Blockers of atlas-e5" }).getByRole("listitem");
+    await expect(blockers).toHaveText(["Tile cache rewrite (atlas-e1),", "ops-12"]);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-worker-drains-waiting");
+    await snap(page, testInfo, "repo-worker-drains-waiting");
+
+    // Overview card: the same row inside the shared repository article.
+    await page.goto("/");
+    const shared = page.getByRole("article", { name: new RegExp(HUB_REPO) });
+    const card = shared.getByRole("listitem").filter({ hasText: "Tile server v3 cutover" });
+    await expect(card.getByText("waiting", { exact: true })).toBeVisible();
+    await expect(card.getByRole("list", { name: "Blockers of atlas-e5" })).toContainText("Tile cache rewrite (atlas-e1)");
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "overview-shared-drains-waiting");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap(page, testInfo, "overview-shared-drains-waiting");
+  });
+
   test("Backlog lists epics, searches and drains a bead in one click", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     await page.goto("/repos/c01/backlog");
