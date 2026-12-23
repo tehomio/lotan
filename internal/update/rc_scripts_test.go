@@ -63,10 +63,15 @@ func TestReleasePruneVersionSelectionWithRCTags(t *testing.T) {
 		Remove []pruneEntry `json:"remove"`
 	}
 
+	workDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workDir, "mise.toml"), nil, 0o644); err != nil {
+		t.Fatalf("write empty mise.toml: %v", err)
+	}
+
 	runPrune := func(kind string) prunePlan {
 		t.Helper()
 		cmd := exec.Command("python3", script, "--line", "shachar", "--kind", kind, "--keep", "1", "--dry-run")
-		cmd.Dir = root
+		cmd.Dir = workDir
 		cmd.Env = append(os.Environ(),
 			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"CI_REPO=tehomio/lotan",
@@ -124,6 +129,8 @@ func TestLotanRCTagNextVersionIgnoresRCTags(t *testing.T) {
 			cmd := exec.Command("git", args...)
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(),
+				"GIT_CONFIG_GLOBAL="+os.DevNull,
+				"GIT_CONFIG_NOSYSTEM=1",
 				"GIT_AUTHOR_NAME=Test",
 				"GIT_AUTHOR_EMAIL=test@example.com",
 				"GIT_COMMITTER_NAME=Test",
@@ -169,6 +176,12 @@ exit 1
 		cmd.Dir = work
 		cmd.Env = append(os.Environ(),
 			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
 			"CI_REPO=tehomio/lotan",
 			"GH_TOKEN=test-token",
 			"RC_HEAD_SHA="+headSHA,
@@ -198,16 +211,17 @@ exit 1
 
 	t.Run("ignores_higher_rc_and_nightly_tags", func(t *testing.T) {
 		runCase(t, []string{
+			"refs/tags/v9.9.9-rc.5.ccccccc " + otherSHA,
 			"refs/tags/v0.19.0 " + otherSHA,
 			"refs/tags/v0.19.1-rc.1.aaaaaaa " + otherSHA,
 			"refs/tags/v0.19.1-rc.2.bbbbbbb " + otherSHA,
-			"refs/tags/v9.9.9-rc.1.ccccccc " + otherSHA,
 			"refs/tags/v8.0.0-nightly.20261223000000.ddddddd " + otherSHA,
 		}, "v0.19.1-rc.3")
 	})
 
 	t.Run("no_stable_tags_ignores_rc_tags", func(t *testing.T) {
 		runCase(t, []string{
+			"refs/tags/v9.9.9-rc.5.ccccccc " + otherSHA,
 			"refs/tags/v1.0.0-rc.1.aaaaaaa " + otherSHA,
 			"refs/tags/v2.5.0-rc.4.bbbbbbb " + otherSHA,
 		}, "v0.0.1-rc.1")
