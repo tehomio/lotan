@@ -21,3 +21,18 @@ func fakePiSpending(t *testing.T, answer string) string {
 	writeFiles(t, filepath.Dir(path), map[string]string{"pi": "#!/bin/sh\nprintf '%s\\n' '" + string(event) + "'\n"})
 	return path
 }
+
+// fakeModelPi answers DONE as provider acme, model m, so its suite results
+// are reuse candidates.
+func fakeModelPi(t *testing.T) string {
+	t.Helper()
+	event, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{
+		"role": "assistant", "stopReason": "stop", "provider": "acme", "model": "m",
+		"content": []any{map[string]any{"type": "text", "text": "DONE"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "pi")
+	writeFiles(t, filepath.Dir(path), map[string]string{"pi": "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '0.0.0-test'; exit 0; fi\nprintf '%s\\n' '" + string(event) + "'\n"})
+	return path
+}

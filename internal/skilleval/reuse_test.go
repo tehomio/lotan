@@ -11,20 +11,6 @@ import (
 	"testing"
 )
 
-// modelRunner answers like passing and reports provider acme, model m, so
-// its results are reuse candidates; failOn makes those skills' with_skill
-// trials fail.
-func modelRunner(version string, out func(TrialSpec) TrialOutput) *fakeRunner {
-	if out == nil {
-		out = passing(0)
-	}
-	return &fakeRunner{version: version, out: func(s TrialSpec) TrialOutput {
-		o := out(s)
-		o.Usage.Provider, o.Usage.Model = "acme", "m"
-		return o
-	}}
-}
-
 // reuseRun is the run identity every reuse test starts from.
 func reuseRun(r Runner) RunOptions {
 	return RunOptions{ApproveModelRun: true, Runner: r, Model: "acme/m", RunnerVersion: "v1.2.3", Credentials: "none"}
@@ -88,6 +74,7 @@ func editFile(t *testing.T, path, old, new string) {
 
 func skillSrc(root, name string) string { return filepath.Join(root, ".lotan", "skills", name+".md") }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSuiteReusesUnchangedPassingSkills(t *testing.T) {
 	root := gitCorpus(t)
 	base := passingBase(t, root, "base", SuiteOptions{})
@@ -145,6 +132,7 @@ func TestSuiteReusesUnchangedPassingSkills(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSuiteReuseKeyRerunsWhatChanged(t *testing.T) {
 	advertised := []string{"author", "router", "solo"}
 	for _, tc := range []struct {
@@ -201,6 +189,7 @@ func TestSuiteReuseKeyRerunsWhatChanged(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSuiteReuseRequiresTheSameRun(t *testing.T) {
 	root := corpusRoot(t)
 	base := passingBase(t, root, "base", SuiteOptions{})
@@ -244,6 +233,7 @@ func TestSuiteReuseRequiresTheSameRun(t *testing.T) {
 
 // An unknown identity never matches, not even an identical unknown one: a
 // suite run on it stages no candidate and runs every trial.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSuiteReuseRefusesAnUnknownIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -280,6 +270,7 @@ func TestSuiteReuseRefusesAnUnknownIdentity(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestScoreSuiteFailsOnReuseIdentityMismatch(t *testing.T) {
 	root := gitCorpus(t)
 	base := named(t, "base", SuiteOptions{Root: root, NoReuse: true})
@@ -314,6 +305,7 @@ func TestScoreSuiteFailsOnReuseIdentityMismatch(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSuiteReuseRefusesTamperedEvidence(t *testing.T) {
 	root := corpusRoot(t)
 	tamper := func(t *testing.T, dir string) {
@@ -345,6 +337,7 @@ func TestSuiteReuseRefusesTamperedEvidence(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSuiteNeverReusesAFailedSkill(t *testing.T) {
 	failSolo := func(s TrialSpec) TrialOutput {
 		if s.Skill != nil && s.Skill.Name == "solo" && strings.Contains(s.Prompt, "c2") {
@@ -408,6 +401,7 @@ func TestSuiteNeverReusesAFailedSkill(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSuiteNoReuseRunsEverything(t *testing.T) {
 	root := corpusRoot(t)
 	t.Chdir(t.TempDir()) // default sources: ./.lotan/eval-runs/*/

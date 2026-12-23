@@ -383,21 +383,10 @@ func TestSkillEvalCorpusMode(t *testing.T) {
 	}
 }
 
-// fakeModelPi answers DONE as provider acme, model m, so its suite results
-// are reuse candidates.
-func fakeModelPi(t *testing.T) string {
-	t.Helper()
-	event, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{
-		"role": "assistant", "stopReason": "stop", "provider": "acme", "model": "m",
-		"content": []any{map[string]any{"type": "text", "text": "DONE"}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "pi")
-	writeFiles(t, filepath.Dir(path), map[string]string{"pi": "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '0.0.0-test'; exit 0; fi\nprintf '%s\\n' '" + string(event) + "'\n"})
-	return path
-}
-
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestSkillEvalCorpusReuseAndEmptyAffected(t *testing.T) {
 	t.Cleanup(func(old func(string, map[string]string, string, bool) skilleval.Runner, v string) func() {
 		return func() { newTrialRunner, version = old, v }

@@ -333,6 +333,9 @@ func TestRunMaxCostUSDStopsUnstartedTrialsAndFailsClosed(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
 func TestPrepareSuiteAffectedEmptyIsNoOp(t *testing.T) {
 	root := corpusRoot(t)
 	gitT(t, root, "init", "-q")
@@ -378,6 +381,9 @@ func TestPrepareSuiteAffectedEmptyIsNoOp(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
 func TestPrepareSuiteAffectedExcludesContentIdenticalToMain(t *testing.T) {
 	root := corpusRoot(t)
 	gitT(t, root, "init", "-q", "-b", "main")

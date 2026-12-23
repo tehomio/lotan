@@ -72,3 +72,17 @@ func (p *preflightCounter) Preflight(context.Context, []string) error {
 	p.preflights++
 	return nil
 }
+
+// modelRunner answers like passing and reports provider acme, model m, so
+// its results are reuse candidates; failOn makes those skills' with_skill
+// trials fail.
+func modelRunner(version string, out func(TrialSpec) TrialOutput) *fakeRunner {
+	if out == nil {
+		out = passing(0)
+	}
+	return &fakeRunner{version: version, out: func(s TrialSpec) TrialOutput {
+		o := out(s)
+		o.Usage.Provider, o.Usage.Model = "acme", "m"
+		return o
+	}}
+}
