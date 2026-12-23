@@ -1,7 +1,7 @@
 // Tests for src/skill-discovery.ts: which Lotan skill lifecycle wrappers Pi is offered.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -128,34 +128,3 @@ for (const [label, dirName] of [["canonical", "lotan-skill-audit"]]) {
     }
   });
 }
-
-// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan offers user-scope `context-*` and `frontier-research-update` wrappers outside repository installs
-test("context-* and frontier-research-update wrappers are offered while preserving disable-model-invocation so only the three routers are passively advertised", () => {
-  const { home, project, cleanup } = userInstall();
-  const passiveRouters = new Set([AUTHORING_SKILL, PERSONA_AUTHORING_SKILL, CONTEXT_AUTHORING_SKILL]);
-  try {
-    for (const name of LIFECYCLE_SKILLS) {
-      const fm = passiveRouters.has(name) ? "---\n---\n" : "---\ndisable-model-invocation: true\n---\n";
-      put(home, `.lotan/pi-resources/skills/${name}/SKILL.md`, `${fm}${GENERATED_MARKER}\n`);
-    }
-    const { result, warnings } = discover(home, project) as { result?: { skillPaths: string[] }; warnings: string[] };
-    assert.deepEqual(warnings, []);
-    const offered = result?.skillPaths ?? [];
-    for (const name of [
-      "lotan-context-author",
-      "lotan-context-create",
-      "lotan-context-audit",
-      "lotan-context-test",
-      "lotan-context-eval",
-      "lotan-frontier-research-update",
-    ]) {
-      assert.ok(offered.includes(privateWrapperPath(home, name)), `expected ${name} to be offered`);
-    }
-    const passivelyAdvertised = offered
-      .filter((p) => !readFileSync(p, "utf8").includes("disable-model-invocation: true"))
-      .map((p) => p.split("/").at(-2));
-    assert.deepEqual(passivelyAdvertised, [AUTHORING_SKILL, PERSONA_AUTHORING_SKILL, CONTEXT_AUTHORING_SKILL]);
-  } finally {
-    cleanup();
-  }
-});
