@@ -54,11 +54,15 @@ afterEach(() => {
 });
 
 describe("AuthGate", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Browser session cookie, auto-start, machine-ID salt, and dashboard UI branding
   it("shows on a 401 and signs in through POST /api/v1/auth/session", async () => {
     const fetchMock = stubHub();
     render(<App />);
 
     const input = await screen.findByLabelText(/Hub token/);
+    expect(screen.getByRole("heading", { name: "Sign in to the lotan hub" })).toBeTruthy();
+    expect(screen.getByText("~/.lotan/server.token")).toBeTruthy();
     fireEvent.change(input, { target: { value: "wrong-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByText("The hub did not accept that token.")).toBeTruthy();
@@ -68,10 +72,12 @@ describe("AuthGate", () => {
 
     await waitFor(() => expect(screen.queryByLabelText(/Hub token/)).toBeNull());
     expect(screen.getByRole("link", { name: "Overview" })).toBeTruthy();
+    expect(screen.getAllByText("lotan hub").length).toBeGreaterThan(0);
     const posts = sessionPosts(fetchMock);
     expect(posts.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ token: "wrong-token" }, { token: TOKEN }]);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
   it("consumes a #token= fragment once and clears it from the address bar", async () => {
     const fetchMock = stubHub();
     window.history.replaceState(null, "", `/terminals?x=1#token=${TOKEN}`);
@@ -103,6 +109,7 @@ describe("AuthGate", () => {
 });
 
 describe("Sign out", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("ends the session and returns to the sign-in screen", async () => {
     const fetchMock = stubHub({ signedIn: true });
     render(<App />);

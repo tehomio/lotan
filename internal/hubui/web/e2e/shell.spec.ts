@@ -52,12 +52,14 @@ async function expectNoHorizontalScroll(page: Page) {
 }
 
 test.describe("sign in", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Browser session cookie, auto-start, machine-ID salt, and dashboard UI branding
   test("rejects a wrong token, keeps a token across a network error and signs in", async ({ page, hub }, testInfo) => {
     fleet(hub);
     hub.requireAuth().allowConsole(/401 \(Unauthorized\)/).allowConsole(/503 \(Service Unavailable\)/);
     await page.goto("/");
 
     await expect(page.getByRole("heading", { name: "Sign in to the lotan hub" })).toBeVisible();
+    await expect(page.getByText("~/.lotan/server.token")).toBeVisible();
     await expectAccessible(page, testInfo, "auth-gate");
     await snap(page, testInfo, "auth-gate");
 
@@ -88,6 +90,7 @@ test.describe("sign in", () => {
 });
 
 test.describe("workspace shell", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Deterministic Playwright and WCAG 2.2 AA verification suite (`mise run hubui:verify`)
   test("overview renders in the shell with live status and accessible landmarks", async ({ page, hub }, testInfo) => {
     fleet(hub);
     await page.goto("/");
@@ -111,6 +114,7 @@ test.describe("workspace shell", () => {
     await expect(page.locator("#main-content")).toBeFocused();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI workspace navigation, theme toggle, and command palette
   test("the repository switcher scales to a dozen repos, filters and navigates", async ({ page, hub }, testInfo) => {
     fleet(hub);
     await page.goto("/");
@@ -143,6 +147,7 @@ test.describe("workspace shell", () => {
     await snap(page, testInfo, "repo");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI workspace navigation, theme toggle, and command palette
   test("the desktop sidebar collapses to a rail and remembers it", async ({ page, hub }, testInfo) => {
     test.skip(isMobile(testInfo), "the rail is desktop-only; mobile uses the drawer");
     fleet(hub);
@@ -163,6 +168,7 @@ test.describe("workspace shell", () => {
     await expect(sidebar.getByRole("region", { name: "Repositories" }).getByRole("link")).toHaveCount(12);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI workspace navigation, theme toggle, and command palette
   test("the theme toggle switches immediately and persists across reloads", async ({ page, hub }, testInfo) => {
     fleet(hub);
     await page.goto("/");
@@ -188,6 +194,7 @@ test.describe("workspace shell", () => {
     await expect(html).toHaveAttribute("data-theme", initial);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI workspace navigation, theme toggle, and command palette
   test("the command palette opens with Ctrl/Cmd+K or / and jumps anywhere by keyboard", async ({ page, hub }, testInfo) => {
     fleet(hub);
     await page.goto("/");
@@ -233,6 +240,7 @@ test.describe("route sweep", () => {
     ["tokens", "/tokens", "Tokens"],
     ["repo-questions", "/repos/c01/questions", "tehomio/tevel"],
   ] as const) {
+    // @spec-ref: openspec/specs/lotan/web/spec.md#Deterministic Playwright and WCAG 2.2 AA verification suite (`mise run hubui:verify`)
     test(`${name} renders accessibly inside the shell`, async ({ page, hub }, testInfo) => {
       fleet(hub);
       await page.goto(path);
