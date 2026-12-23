@@ -19,6 +19,7 @@ import (
 	"github.com/tehomio/lotan/internal/scheduler"
 	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
@@ -654,6 +655,132 @@ func TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts(t *testing.T) {
 			}
 			if rc.Prompts.Harness != h {
 				t.Errorf("Prompts.Harness = %q, want %q", rc.Prompts.Harness, h)
+			}
+		})
+	}
+}
+
+func TestReconcileStartupAlertMCPServersDedupAndOrphanResolve(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	store := supervisorrun.NewStore(home)
+	esc := supervisorrun.NewEscalationStore(store, nil)
+	discard := func(string, ...any) {}
+
+	broken := config.DefaultSupervisor()
+	broken.Runtime.Harness = config.SupervisorHarnessAgy
+	broken.Alerts.Enabled = true
+	broken.Alerts.Sources = map[string]config.AlertSource{
+		"zaphon-alerts": {Enabled: true, Provider: "discord", Transport: "mcp", Server: "zaphon"},
+	}
+
+	// Repeated startup reconciliations and an LLM-side Record for the same
+	// source+reason all deduplicate into 1 open alert-source-unavailable escalation.
+	reconcileStartupAlertMCPServers(ctx, store, broken, discard)
+	reconcileStartupAlertMCPServers(ctx, store, broken, discard)
+	llmRec, created, err := esc.Record(ctx, supervisorrun.EscalationFields{
+		Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+		Target: "zaphon-alerts|mcp-server-missing", Summary: "LLM recorded missing server",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created {
+		t.Fatalf("LLM Record created duplicate escalation %+v; want in-place dedup with startup record", llmRec)
+	}
+	recs, err := esc.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].Repo != "" || recs[0].Kind != supervisorflows.AlertsWakeSourceDown || recs[0].Target != "zaphon-alerts|mcp-server-missing" || recs[0].ID != llmRec.ID {
+		t.Fatalf("open escalations = %+v, want single empty-Repo alert-source-unavailable zaphon-alerts|mcp-server-missing", recs)
+	}
+
+	// Under a non-agy harness (pi), startup cannot verify MCP server config, so
+	// an open alert-source-unavailable escalation for an enabled mcp source must stay
+	// open (no flapping); a legacy pre-upgrade 3-segment alert-source-unavailable
+	// key is pruned while current 4-segment alert-source-unavailable keys stay open.
+	if _, err := store.Update(func(s *supervisorrun.RuntimeState) {
+		s.Escalations = append(s.Escalations,
+			supervisorrun.EscalationRecord{
+				ID: "esc-legacy", DedupKey: "alerts|alert-source-unavailable|norepo",
+				Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+				Target: "norepo", Summary: "legacy pre-upgrade source down",
+			},
+			supervisorrun.EscalationRecord{
+				ID: "esc-current", DedupKey: "alerts|alert-source-unavailable|norepo|poll-failed",
+				Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+				Target: "norepo|poll-failed", Summary: "current source down",
+			},
+		)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	piCfg := broken
+	piCfg.Runtime.Harness = config.SupervisorHarnessPi
+	reconcileStartupAlertMCPServers(ctx, store, piCfg, discard)
+	recs, err = esc.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hasMCP, hasLegacy, hasCurrent bool
+	for _, r := range recs {
+		switch {
+		case r.Kind == supervisorflows.AlertsWakeSourceDown && r.Target == "zaphon-alerts|mcp-server-missing":
+			hasMCP = true
+		case r.ID == "esc-legacy":
+			hasLegacy = true
+		case r.ID == "esc-current":
+			hasCurrent = true
+		}
+	}
+	if !hasMCP || hasLegacy || !hasCurrent {
+		t.Fatalf("after pi startup reconcile: mcp=%v legacy=%v current=%v (recs=%+v), want mcp=true legacy=false current=true",
+			hasMCP, hasLegacy, hasCurrent, recs)
+	}
+
+	// Configuring the server under agy, disabling alerts, or disabling/renaming
+	// the source must each resolve the mcp-server-missing escalation.
+	cases := []struct {
+		name string
+		edit func(*config.Supervisor)
+	}{
+		{"server-configured", func(s *config.Supervisor) {
+			s.Runtime.MCPServers = []config.SupervisorMCPServer{{Name: "zaphon", Type: "stdio", Command: "mcp-zaphon"}}
+		}},
+		{"alerts-disabled", func(s *config.Supervisor) { s.Alerts.Enabled = false }},
+		{"source-disabled", func(s *config.Supervisor) {
+			src := s.Alerts.Sources["zaphon-alerts"]
+			src.Enabled = false
+			s.Alerts.Sources["zaphon-alerts"] = src
+		}},
+		{"source-renamed", func(s *config.Supervisor) {
+			delete(s.Alerts.Sources, "zaphon-alerts")
+			s.Alerts.Sources["discord-alerts"] = config.AlertSource{Enabled: true, Provider: "discord", Transport: "mcp", Server: "zaphon"}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			subHome := t.TempDir()
+			t.Setenv("HOME", subHome)
+			st := supervisorrun.NewStore(subHome)
+			es := supervisorrun.NewEscalationStore(st, nil)
+			reconcileStartupAlertMCPServers(ctx, st, broken, discard)
+			next := broken
+			next.Alerts.Sources = map[string]config.AlertSource{
+				"zaphon-alerts": broken.Alerts.Sources["zaphon-alerts"],
+			}
+			tc.edit(&next)
+			reconcileStartupAlertMCPServers(ctx, st, next, discard)
+			got, err := es.List(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range got {
+				if r.Target == "zaphon-alerts|mcp-server-missing" {
+					t.Fatalf("%s left orphaned escalation %+v", tc.name, r)
+				}
 			}
 		})
 	}

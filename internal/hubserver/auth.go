@@ -243,24 +243,31 @@ const HeaderLotanActor = "X-Lotan-Actor"
 
 var declaredActorPattern = regexp.MustCompile(`^[a-z]+/[A-Za-z0-9._-]{1,64}$`)
 
-// IsReservedActorName reports whether name is reserved for a built-in hub
-// credential, hub-initiated actor, or unauthenticated call and therefore
-// refused for minted or configured tokens. Matching is on the NFKC-normalised
-// name with format and control runes stripped, trimmed and case-folded, so
-// look-alikes such as "dashboard"+U+200B or full-width letters are reserved too.
-func IsReservedActorName(name string) bool {
-	n := strings.TrimSpace(strings.Map(func(r rune) rune {
-		if isInvisibleRune(r) {
+// isInvisibleOrControlRune reports whether r is a control character, a Unicode
+// Default_Ignorable_Code_Point (covering Cf, Other_Default_Ignorable_Code_Point,
+// and Variation_Selector), or U+2800 (Braille Pattern Blank).
+func isInvisibleOrControlRune(r rune) bool {
+	return unicode.IsControl(r) ||
+		unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
+		r == '\u2800'
+}
+
+// hasInvisibleRunes reports whether name contains a control, format, or other
+// invisible rune (zero-width, bidi override, variation selector, etc.), which
+// can make an actor name visually impersonate another.
+func hasInvisibleRunes(name string) bool {
+	return strings.ContainsFunc(name, isInvisibleOrControlRune)
+}
+
+// canonicalActorName returns the form of name used for reserved-name matching:
+// NFKC-normalised, with invisible, control, and whitespace runes removed.
+func canonicalActorName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if isInvisibleOrControlRune(r) || unicode.IsSpace(r) {
 			return -1
 		}
 		return r
-	}, norm.NFKC.String(name)))
-	for _, reserved := range reservedActorNames {
-		if strings.EqualFold(n, reserved) {
-			return true
-		}
-	}
-	return false
+	}, norm.NFKC.String(name))
 }
 
 var reservedActorNames = []string{
@@ -268,15 +275,21 @@ var reservedActorNames = []string{
 	ActorHubServer, ActorHubSupervisor, ActorHubCloseout, ActorHubServerReconcile,
 }
 
-// hasInvisibleRunes reports whether name contains a format or control rune
-// (zero-width, bidi override, etc.), which can make an actor name
-// visually impersonate another.
-func hasInvisibleRunes(name string) bool {
-	return strings.IndexFunc(name, isInvisibleRune) >= 0
-}
-
-func isInvisibleRune(r rune) bool {
-	return unicode.In(r, unicode.Cf, unicode.Cc)
+// IsReservedActorName reports whether name is reserved for a built-in hub
+// credential, hub-initiated actor, or unauthenticated call and therefore
+// refused for minted or configured tokens. Matching is on the NFKC-normalised
+// name with invisible (format, control, default-ignorable, variation-selector,
+// U+2800) and whitespace runes removed, case-folded, so look-alikes such as
+// "dashboard"+U+200B, "lotan-server"+U+FE0F or full-width letters are reserved
+// too.
+func IsReservedActorName(name string) bool {
+	n := canonicalActorName(name)
+	for _, reserved := range reservedActorNames {
+		if strings.EqualFold(n, reserved) {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidDeclaredActor reports whether v matches the X-Lotan-Actor hint format

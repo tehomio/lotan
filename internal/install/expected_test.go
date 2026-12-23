@@ -212,7 +212,7 @@ func TestExpectedEntriesSupersetOfNonHarnessPayloadSortedNoDuplicates(t *testing
 func TestExpectedEntriesRenderedAdaptersMatchRepo(t *testing.T) {
 	repoRoot := testutil.RepoRoot(t)
 	base, _ := payload.Entries()
-	all, err := ExpectedEntries(Target{Scope: ScopeRepo, Root: "/repo"})
+	all, err := ExpectedEntries(Target{Scope: ScopeRepo, Root: repoRoot})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1607,6 +1607,146 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 	p.terminate()
 }
 
+func TestITSup15AlertSourceUnavailableEscalationAndRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:             "IT-SUP-15",
+		Boundary:       "supervisor",
+		Invariant:      "resilience:alert-source-unavailable-escalation-and-recovery",
+		RegressionBead: "lotan-nkxcs",
+	})
+	w := newSupWorld(t, ctx, nil, nil)
+	outsideDir := t.TempDir()
+	const supID = "sup-alerts-unavail"
+
+	listEscalations := func() []supervisorrun.EscalationRecord {
+		t.Helper()
+		res := w.lotan(outsideDir, "supervisor", "escalation", "list", "--json")
+		if res.Code != 0 {
+			t.Fatalf("supervisor escalation list: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+		}
+		var doc struct {
+			Escalations []supervisorrun.EscalationRecord `json:"escalations"`
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+			t.Fatalf("parse escalation list %q: %v", res.Stdout, err)
+		}
+		return doc.Escalations
+	}
+
+	// ---- Phase 1: missing MCP server + no target_repo/channel_repos ----
+	brokenCfg := `[supervisor.runtime]
+harness = "agy"
+
+[supervisor.alerts]
+enabled = true
+poll_interval_seconds = 60
+
+[supervisor.alerts.sources.zaphon-alerts]
+enabled = true
+provider = "discord"
+transport = "mcp"
+server = "zaphon"
+channel_patterns = ["alerts*"]
+`
+	w.userConfig(brokenCfg)
+
+	p := w.startSupervisor(supID, outsideDir)
+	WaitFor(t, supFlowTimeout, "startup mcp-server-missing and flow no-target-repo escalations", func() bool {
+		recs := listEscalations()
+		var hasMCP, hasRepo bool
+		for _, r := range recs {
+			if r.Flow == "alerts" && r.Kind == "alert-source-unavailable" && r.Target == "zaphon-alerts|mcp-server-missing" {
+				hasMCP = true
+			}
+			if r.Flow == "alerts" && r.Kind == "alert-source-unavailable" && r.Target == "zaphon-alerts|no-target-repo" {
+				hasRepo = true
+			}
+		}
+		return hasMCP && hasRepo
+	})
+	if recs := listEscalations(); len(recs) != 2 {
+		t.Fatalf("after first run: escalations = %+v, want exactly 2 (one per source+reason)", recs)
+	}
+	// Running the skill's LLM escalation record command for either
+	// source+reason must deduplicate in place with the startup/flow escalation.
+	for _, tc := range []struct {
+		target  string
+		summary string
+	}{
+		{"zaphon-alerts|mcp-server-missing", "LLM observed missing MCP server zaphon"},
+		{"zaphon-alerts|no-target-repo", "LLM observed missing target repo for zaphon-alerts"},
+	} {
+		res := w.lotan(outsideDir, "supervisor", "escalation", "record",
+			"--flow", "alerts",
+			"--kind", "alert-source-unavailable",
+			"--target", tc.target,
+			"--summary", tc.summary,
+			"--json")
+		if res.Code != 0 {
+			t.Fatalf("LLM escalation record (%s): exit %d\n%s%s", tc.target, res.Code, res.Stdout, res.Stderr)
+		}
+		var d struct {
+			Created bool `json:"created"`
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &d); err != nil {
+			t.Fatalf("parse LLM escalation record %q: %v", res.Stdout, err)
+		}
+		if d.Created {
+			t.Fatalf("LLM escalation record (%s) created a duplicate instead of merging: %s", tc.target, res.Stdout)
+		}
+	}
+	if recs := listEscalations(); len(recs) != 2 {
+		t.Fatalf("after LLM records: escalations = %+v, want still exactly 2", recs)
+	}
+	stBeforeRestart, err := w.loadState()
+	if err != nil {
+		t.Fatalf("load state before restart: %v", err)
+	}
+	runsBeforeRestart := stBeforeRestart.Flows["alerts"].Runs
+	p.terminate()
+
+	// Restarting with the same broken config must keep exactly 1 open
+	// escalation per source+reason (zero duplicates).
+	p = w.startSupervisor(supID, outsideDir)
+	w.waitState(supFlowTimeout, "alerts flow tick after restart", func(s supervisorrun.RuntimeState) bool {
+		return s.Flows["alerts"].Runs > runsBeforeRestart
+	})
+	if recs := listEscalations(); len(recs) != 2 {
+		t.Fatalf("after restart with broken config: escalations = %+v, want still exactly 2", recs)
+	}
+	p.terminate()
+
+	// ---- Phase 2: recovery auto-resolves both escalations ----
+	fixedCfg := fmt.Sprintf(`[supervisor.runtime]
+harness = "agy"
+
+[[supervisor.runtime.mcp_servers]]
+name = "zaphon"
+type = "stdio"
+command = "mcp-zaphon"
+
+[supervisor.alerts]
+enabled = true
+poll_interval_seconds = 60
+
+[supervisor.alerts.sources.zaphon-alerts]
+enabled = true
+provider = "discord"
+transport = "mcp"
+server = "zaphon"
+channel_patterns = ["alerts*"]
+target_repo = %q
+`, w.Repo)
+	w.userConfig(fixedCfg)
+
+	p = w.startSupervisor(supID, outsideDir)
+	WaitFor(t, supFlowTimeout, "both alert-source-unavailable escalations to auto-resolve on recovery", func() bool {
+		return len(listEscalations()) == 0
+	})
+	p.terminate()
+}
+
 // ---- IT-SUP-11 --------------------------------------------------------------
 
 // TestITSup11ReleasePipelineCLIGoldenSuiteAndConfig exercises the release

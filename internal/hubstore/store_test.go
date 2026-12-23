@@ -1773,10 +1773,25 @@ func testReleasePipeline(t *testing.T, s Store) {
 	}
 
 	// Second upsert for the same (hub_repo_id, head_sha, component, cycle) with a
-	// different QualID updates in place while preserving the original QualID & StartedAt.
+	// colliding different QualID fails with ErrReleaseQualConflict without overwriting.
 	doneAt := t0.Add(5 * time.Minute)
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID:    "q-dup-collides",
+		HubRepoID: "o/r",
+		PlanID:    "plan-1",
+		HeadSHA:   "sha-old",
+		Component: "lotan",
+		Cycle:     1,
+		Status:    ReleaseQualFailed,
+		StartedAt: t0.Add(time.Hour),
+		UpdatedAt: doneAt,
+	}); !errors.Is(err, ErrReleaseQualConflict) {
+		t.Fatalf("UpsertReleaseQualification(colliding qualId) err = %v, want ErrReleaseQualConflict", err)
+	}
+
+	// Second upsert for the same (hub_repo_id, head_sha, component, cycle) with an
+	// empty QualID updates in place while preserving the original QualID & StartedAt.
 	q1Updated, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
-		QualID:            "q-dup-ignored",
 		HubRepoID:         "o/r",
 		PlanID:            "plan-1",
 		HeadSHA:           "sha-old",

@@ -106,7 +106,7 @@ The shipped ladder SHALL tier every persona, using effort overrides where needed
 
 ### Requirement: Rendered persona adapters carry the default provider binding
 
-The Go adapter renderer SHALL write, for every persona, the `model` and `thinking` frontmatter values of its binding for the ladder's `default_provider` (model as `<default_provider>/<model>`), placed where they stand today, and SHALL keep every other frontmatter key in the key order of `adapter.toml`; a `model` or `effort` key in the persona's `adapter.toml` table, present or absent, never changes the output. The renderer SHALL apply the ladder's refusals and SHALL fail the render on a refused ladder.
+The Go adapter renderer SHALL write, for every persona, the `model` and `thinking` frontmatter values of its binding for the ladder's `default_provider` (model as `<default_provider>/<model>`), placed where they stand today, and SHALL keep every other frontmatter key in the key order of `adapter.toml`; a `model` or `effort` key in the persona's `adapter.toml` table, present or absent, never changes the output. As a conditional exception, the renderer SHALL omit a `tools` key whose value contains any `mcp:miro` or `mcp:miro/*` selector whenever the resolved lifecycle does not set `[architecture.miro] enabled = true`. The renderer SHALL apply the ladder's refusals and SHALL fail the render on a refused ladder.
 
 #### Scenario: A rebound tier changes the rendered frontmatter
 - **WHEN** the ladder binds tier capable on anthropic to model claude-x at effort low and architect is assigned capable
@@ -119,6 +119,10 @@ The Go adapter renderer SHALL write, for every persona, the `model` and `thinkin
 #### Scenario: Installed adapters honour the repo override
 - **WHEN** `.agents/tiers.toml` reassigns `architect` to another tier and the repository scope's expected assets are computed for install or verify
 - **THEN** the expected `.pi/agents/architect.md` carries that tier's binding, so an install writes it and `lotan verify` reports the installed adapter unmodified
+
+#### Scenario: Miro MCP tools allowlist is omitted unless lifecycle enables Miro
+- **WHEN** a persona's `[persona.pi.<name>]` table declares a `tools` value containing `mcp:miro` or `mcp:miro/*` selectors and the resolved lifecycle does not set `[architecture.miro] enabled = true`
+- **THEN** the rendered persona adapter omits the `tools` frontmatter key, while keeping it when `[architecture.miro] enabled = true` and keeping non-Miro `tools` values unconditionally
 
 ### Requirement: Every persona of the persona set has a tier
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.20.1](https://github.com/tehomio/lotan/compare/v0.20.0...v0.20.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **disk:** keep in-use Go build-cache entries during trims ([#711](https://github.com/tehomio/lotan/issues/711)) ([c7d066c](https://github.com/tehomio/lotan/commit/c7d066c8df90ab9f8ceb7000d68326f6dc2abcf2))
+* **drainstatus:** apply blocks on the drained epic to drain progress (lotan-si3oh) ([#717](https://github.com/tehomio/lotan/issues/717)) ([007f1bc](https://github.com/tehomio/lotan/commit/007f1bcfa40324079d4fea5a56e5276f7ba18f24))
+* **hub:** clone hub mirrors in the background with their own timeout ([#714](https://github.com/tehomio/lotan/issues/714)) ([7c529e5](https://github.com/tehomio/lotan/commit/7c529e5ca8b9f267f371032f22f6cf8e77e0c65d))
+* **hub:** enforce admin token repo scope on approval decide and list ([#716](https://github.com/tehomio/lotan/issues/716)) ([aa9b1d5](https://github.com/tehomio/lotan/commit/aa9b1d5f123f4d5f9cce357c364d007fca670f7b))
+* **skills:** make the six failing skills pass their evals ([#713](https://github.com/tehomio/lotan/issues/713)) ([817a5a0](https://github.com/tehomio/lotan/commit/817a5a06a279759a013bb4a7cf217a0d13fd413e))
+* **supervisor:** escalate once when an alert source is unusable ([#720](https://github.com/tehomio/lotan/issues/720)) ([45cf34a](https://github.com/tehomio/lotan/commit/45cf34ae0de1ee3dec201306305be5886668d272))
+
 ## [0.20.0](https://github.com/tehomio/lotan/compare/v0.19.0...v0.20.0) (2026-12-23)
 
 

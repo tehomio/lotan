@@ -145,6 +145,19 @@ var (
 		hubstore.ReleaseQualWaived,
 		hubstore.ReleaseQualSuperseded,
 	}
+	releaseLayerCheckStatuses = []string{
+		hubstore.ReleaseCheckPending,
+		hubstore.ReleaseCheckRunning,
+		hubstore.ReleaseCheckPassed,
+		hubstore.ReleaseCheckFailed,
+		hubstore.ReleaseCheckSkipped,
+	}
+	releaseGoldenCheckStatuses = []string{
+		hubstore.ReleaseCheckPending,
+		hubstore.ReleaseCheckPassed,
+		hubstore.ReleaseCheckFailed,
+		hubstore.ReleaseCheckSkipped,
+	}
 	releasePromoRings = []string{
 		hubstore.ReleaseRing0RC,
 		hubstore.ReleaseRing0Staging,
@@ -1287,6 +1300,27 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown qualification status %q", status))
 		return
 	}
+	layer1Status := strings.TrimSpace(body.Layer1Status)
+	layer2Status := strings.TrimSpace(body.Layer2Status)
+	stagingStatus := strings.TrimSpace(body.StagingStatus)
+	goldenTierAStatus := strings.TrimSpace(body.GoldenTierAStatus)
+	goldenTierBStatus := strings.TrimSpace(body.GoldenTierBStatus)
+	for _, check := range []struct {
+		field   string
+		value   string
+		allowed []string
+	}{
+		{"layer1Status", layer1Status, releaseLayerCheckStatuses},
+		{"layer2Status", layer2Status, releaseLayerCheckStatuses},
+		{"stagingStatus", stagingStatus, releaseLayerCheckStatuses},
+		{"goldenTierAStatus", goldenTierAStatus, releaseGoldenCheckStatuses},
+		{"goldenTierBStatus", goldenTierBStatus, releaseGoldenCheckStatuses},
+	} {
+		if check.value != "" && !slices.Contains(check.allowed, check.value) {
+			writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown %s %q", check.field, check.value))
+			return
+		}
+	}
 	if body.Layer1DurationMS < 0 || body.Layer1DurationMS > maxReleaseLayer1DurationMS {
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("layer1DurationMs must be in 0..%d (20m cap)", maxReleaseLayer1DurationMS))
 		return
@@ -1386,13 +1420,13 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		Component:         component,
 		Cycle:             cycle,
 		Status:            status,
-		Layer1Status:      strings.TrimSpace(body.Layer1Status),
+		Layer1Status:      layer1Status,
 		Layer1DurationMS:  body.Layer1DurationMS,
-		Layer2Status:      strings.TrimSpace(body.Layer2Status),
+		Layer2Status:      layer2Status,
 		Layer2DurationMS:  body.Layer2DurationMS,
-		StagingStatus:     strings.TrimSpace(body.StagingStatus),
-		GoldenTierAStatus: strings.TrimSpace(body.GoldenTierAStatus),
-		GoldenTierBStatus: strings.TrimSpace(body.GoldenTierBStatus),
+		StagingStatus:     stagingStatus,
+		GoldenTierAStatus: goldenTierAStatus,
+		GoldenTierBStatus: goldenTierBStatus,
 		GoldenCostUSD:     body.GoldenCostUSD,
 		AttestationJSON:   attJSON,
 		FiledBeadsJSON:    mustJSON(orEmpty(body.FiledBeads), "[]"),
@@ -1410,11 +1444,11 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		saved, err = st.UpsertReleaseQualification(r.Context(), qual)
 	}
 	if err != nil {
-		if isUniqueConstraintError(err) {
+		if errors.Is(err, hubstore.ErrReleaseQualConflict) || isUniqueConstraintError(err) {
 			s.fail(w, r, ev, http.StatusConflict, "qualification-conflict", "qualification could not be recorded")
 			return
 		}
-		s.fail(w, r, ev, http.StatusBadRequest, "bad-request", "invalid release qualification")
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	if !isAdmin(r) && (saved.Status == hubstore.ReleaseQualWaived || saved.WaivedBy != "") {
@@ -1452,7 +1486,14 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 	s.succeed(w, r, ev, http.StatusCreated, newReleaseQualificationView(saved))
 }
 
+func releaseStagingSatisfied(plan hubstore.ReleasePlan, qual hubstore.ReleaseQualification) bool {
+	return !plan.RequiresStaging || qual.Status == hubstore.ReleaseQualWaived || qual.StagingStatus == hubstore.ReleaseCheckPassed
+}
+
 func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store, hubRepoID string, plan hubstore.ReleasePlan, saved hubstore.ReleaseQualification, now time.Time) bool {
+	if saved.Component != plan.Component {
+		return false
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		if !releasePlanQualifiable(plan.State) {
 			return false
@@ -1473,10 +1514,17 @@ func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store
 		switch saved.Status {
 		case hubstore.ReleaseQualPassed:
 			event = releaseplan.EventQualificationPassed
+			owner, oerr := releaseAdminOwner(ctx, st, hubRepoID)
+			if oerr == nil && owner == nil && strings.HasPrefix(next.WaitingReason, waitingReleaseOwnerPrefix) {
+				next.WaitingReason = ""
+			}
 			if next.RequiresPromoteApproval {
-				if next.State == hubstore.ReleasePlanActive || next.State == hubstore.ReleasePlanQualifying || next.State == hubstore.ReleasePlanNeedsHuman {
+				apprID := releaseplan.PromoteApprovalID(hubRepoID, next.PlanID, saved.HeadSHA)
+				reopenForNewHead := next.State == hubstore.ReleasePlanAwaitingPromotionApproval &&
+					(planHeadChanged(plan, next) || next.PromoteApprovalID != apprID)
+				if next.State == hubstore.ReleasePlanActive || next.State == hubstore.ReleasePlanQualifying ||
+					next.State == hubstore.ReleasePlanNeedsHuman || reopenForNewHead {
 					next.State = hubstore.ReleasePlanAwaitingPromotionApproval
-					apprID := releaseplan.PromoteApprovalID(hubRepoID, next.PlanID, saved.HeadSHA)
 					next.PromoteApprovalID = apprID
 					details := releaseplan.PromoteApprovalDetails{
 						Repo:          hubRepoID,
@@ -1497,11 +1545,23 @@ func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store
 						CreatedAt:   now,
 					}
 				}
+				if oerr == nil && owner != nil {
+					next.WaitingReason = waitingReleaseOwnerReason(owner.OwnerName)
+				}
 			} else if next.State == hubstore.ReleasePlanActive || next.State == hubstore.ReleasePlanQualifying {
-				ownedByAdmin, oerr := releaseOwnedByAdmin(ctx, st, hubRepoID)
-				if oerr != nil {
+				if !releaseStagingSatisfied(next, saved) {
+					if next.State == hubstore.ReleasePlanActive {
+						next.State = hubstore.ReleasePlanQualifying
+						event = releaseplan.EventQualificationRunning
+					}
+					if oerr == nil && owner != nil {
+						next.WaitingReason = waitingReleaseOwnerReason(owner.OwnerName)
+					}
+				} else if oerr != nil {
 					s.log.Warn("release owner check failed during qualification record; suppressing auto-advance", "repo", hubRepoID, "plan", next.PlanID, "err", oerr)
-				} else if !ownedByAdmin {
+				} else if owner != nil {
+					next.WaitingReason = waitingReleaseOwnerReason(owner.OwnerName)
+				} else {
 					next.State = hubstore.ReleasePlanPromoting
 					event = releaseplan.EventAutoPromote
 				}
@@ -1533,11 +1593,9 @@ func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store
 		err := st.UpdateReleasePlanIfState(ctx, next, expectedState)
 		if err == nil {
 			if promoteApproval != nil {
-				_, perr := st.PutApproval(ctx, *promoteApproval)
-				if perr == nil {
+				if _, perr := st.PutApproval(ctx, *promoteApproval); perr == nil {
 					return true
-				}
-				if !errors.Is(perr, hubstore.ErrApprovalExists) {
+				} else if !errors.Is(perr, hubstore.ErrApprovalExists) {
 					s.log.Warn("failed to open release-promote approval card", "plan", next.PlanID, "err", perr)
 				}
 			}

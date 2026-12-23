@@ -277,15 +277,24 @@ func (s *Server) wakeReleasePlanFrozen(ctx context.Context, repo hubstore.Repo, 
 	}
 }
 
-func releaseOwnedByAdmin(ctx context.Context, st hubstore.Store, hubRepoID string) (bool, error) {
+const waitingReleaseOwnerPrefix = "waiting: release owned by "
+
+func waitingReleaseOwnerReason(ownerName string) string {
+	return waitingReleaseOwnerPrefix + ownerName
+}
+
+func releaseAdminOwner(ctx context.Context, st hubstore.Store, hubRepoID string) (*hubstore.ReleaseOwner, error) {
 	owner, err := st.GetReleaseOwner(ctx, hubRepoID)
 	if errors.Is(err, hubstore.ErrNotFound) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return owner.OwnerRole == RoleAdmin, nil
+	if owner.OwnerRole != RoleAdmin {
+		return nil, nil
+	}
+	return &owner, nil
 }
 
 // ownerCheckResult describes how an action relates to the repository's current

@@ -2924,6 +2924,10 @@ func (s *Server) decideRenovateMergeApproval(w http.ResponseWriter, r *http.Requ
 		ReleaseHold:   rt.ReleaseHold,
 		HumanOverride: true,
 	}
+	if err := s.applyReleasePipelineGates(r.Context(), st, repo, &req); err != nil {
+		s.failInternal(w, r, mergeEv, err)
+		return
+	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		s.gateRefusal(w, r, mergeEv, err)
 		return
@@ -3187,6 +3191,10 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		Mode:          releasetrain.Mode(rt.Mode),
 		ReleaseHold:   rt.ReleaseHold,
 		HumanOverride: true,
+	}
+	if err := s.applyReleasePipelineGates(r.Context(), st, repo, &req); err != nil {
+		s.failInternal(w, r, mergeEv, err)
+		return
 	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
 		s.gateRefusal(w, r, mergeEv, err)
