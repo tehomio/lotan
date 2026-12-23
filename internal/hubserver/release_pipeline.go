@@ -122,6 +122,14 @@ var (
 	}
 )
 
+// releasePlanFrozenOrTerminal reports whether a release plan is frozen or in a
+// terminal state that qualification recording must never transition out of.
+func releasePlanFrozenOrTerminal(state string) bool {
+	return state == hubstore.ReleasePlanFrozen ||
+		state == hubstore.ReleasePlanReleased ||
+		state == hubstore.ReleasePlanCancelled
+}
+
 // ---- views ----
 
 type releasePlanView struct {
@@ -1200,67 +1208,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 
 	var openedPromoteApproval bool
 	if linkedPlan != nil {
-		linkedPlan.RCHeadSHA = saved.HeadSHA
-		if saved.RCTag != "" {
-			linkedPlan.RCTag = saved.RCTag
-		}
-		if saved.Cycle > linkedPlan.RCCyclesUsed {
-			linkedPlan.RCCyclesUsed = saved.Cycle
-		}
-		linkedPlan.UpdatedAt = now
-		switch saved.Status {
-		case hubstore.ReleaseQualPassed:
-			if linkedPlan.RequiresPromoteApproval {
-				if linkedPlan.State == hubstore.ReleasePlanActive || linkedPlan.State == hubstore.ReleasePlanQualifying || linkedPlan.State == hubstore.ReleasePlanNeedsHuman {
-					linkedPlan.State = hubstore.ReleasePlanAwaitingPromotionApproval
-					apprID := releaseplan.PromoteApprovalID(repo.HubRepoID, linkedPlan.PlanID, saved.HeadSHA)
-					linkedPlan.PromoteApprovalID = apprID
-					details := releaseplan.PromoteApprovalDetails{
-						Repo:          repo.HubRepoID,
-						PlanID:        linkedPlan.PlanID,
-						HeadSHA:       saved.HeadSHA,
-						TrainKind:     linkedPlan.TrainKind,
-						RCTag:         saved.RCTag,
-						Component:     linkedPlan.Component,
-						TargetVersion: linkedPlan.TargetVersion,
-					}
-					_, perr := st.PutApproval(r.Context(), hubstore.Approval{
-						ApprovalID:  apprID,
-						HubRepoID:   repo.HubRepoID,
-						Kind:        releaseplan.PromoteKind,
-						TargetRef:   linkedPlan.PlanID,
-						Summary:     fmt.Sprintf("Promote %s release plan %s at %s", linkedPlan.TrainKind, linkedPlan.PlanID, shortSHA(saved.HeadSHA)),
-						DetailsJSON: mustJSON(details, "{}"),
-						CreatedAt:   now,
-					})
-					if perr == nil {
-						openedPromoteApproval = true
-					} else if !errors.Is(perr, hubstore.ErrApprovalExists) {
-						s.log.Warn("failed to open release-promote approval card", "plan", linkedPlan.PlanID, "err", perr)
-					}
-				}
-			} else if linkedPlan.State == hubstore.ReleasePlanActive || linkedPlan.State == hubstore.ReleasePlanQualifying {
-				ownedByAdmin, oerr := releaseOwnedByAdmin(r.Context(), st, repo.HubRepoID)
-				if oerr != nil {
-					s.log.Warn("release owner check failed during qualification record; suppressing auto-advance", "repo", repo.HubRepoID, "plan", linkedPlan.PlanID, "err", oerr)
-				} else if !ownedByAdmin {
-					linkedPlan.State = hubstore.ReleasePlanPromoting
-				}
-			}
-		case hubstore.ReleaseQualFailed:
-			if saved.Cycle >= linkedPlan.MaxRCCycles {
-				linkedPlan.State = hubstore.ReleasePlanNeedsHuman
-			} else if linkedPlan.State == hubstore.ReleasePlanQualifying {
-				linkedPlan.State = hubstore.ReleasePlanActive
-			}
-		case hubstore.ReleaseQualQueued, hubstore.ReleaseQualRunning:
-			if linkedPlan.State == hubstore.ReleasePlanActive {
-				linkedPlan.State = hubstore.ReleasePlanQualifying
-			}
-		}
-		if err := st.UpdateReleasePlan(r.Context(), *linkedPlan); err != nil {
-			s.log.Warn("failed to update linked release plan after qualification", "plan", linkedPlan.PlanID, "err", err)
-		}
+		openedPromoteApproval = s.applyQualificationToPlan(r.Context(), st, repo.HubRepoID, *linkedPlan, saved, now)
 	}
 
 	ev.Target = saved.QualID
@@ -1269,6 +1217,104 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		s.publish(ChangeApprovals, repo.HubRepoID)
 	}
 	s.succeed(w, r, ev, http.StatusCreated, newReleaseQualificationView(saved))
+}
+
+func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store, hubRepoID string, plan hubstore.ReleasePlan, saved hubstore.ReleaseQualification, now time.Time) bool {
+	for attempt := 0; attempt < 2; attempt++ {
+		if releasePlanFrozenOrTerminal(plan.State) {
+			return false
+		}
+		expectedState := plan.State
+		next := plan
+		next.RCHeadSHA = saved.HeadSHA
+		if saved.RCTag != "" {
+			next.RCTag = saved.RCTag
+		}
+		if saved.Cycle > next.RCCyclesUsed {
+			next.RCCyclesUsed = saved.Cycle
+		}
+		next.UpdatedAt = now
+
+		var promoteApproval *hubstore.Approval
+		switch saved.Status {
+		case hubstore.ReleaseQualPassed:
+			if next.RequiresPromoteApproval {
+				if next.State == hubstore.ReleasePlanActive || next.State == hubstore.ReleasePlanQualifying || next.State == hubstore.ReleasePlanNeedsHuman {
+					next.State = hubstore.ReleasePlanAwaitingPromotionApproval
+					apprID := releaseplan.PromoteApprovalID(hubRepoID, next.PlanID, saved.HeadSHA)
+					next.PromoteApprovalID = apprID
+					details := releaseplan.PromoteApprovalDetails{
+						Repo:          hubRepoID,
+						PlanID:        next.PlanID,
+						HeadSHA:       saved.HeadSHA,
+						TrainKind:     next.TrainKind,
+						RCTag:         saved.RCTag,
+						Component:     next.Component,
+						TargetVersion: next.TargetVersion,
+					}
+					promoteApproval = &hubstore.Approval{
+						ApprovalID:  apprID,
+						HubRepoID:   hubRepoID,
+						Kind:        releaseplan.PromoteKind,
+						TargetRef:   next.PlanID,
+						Summary:     fmt.Sprintf("Promote %s release plan %s at %s", next.TrainKind, next.PlanID, shortSHA(saved.HeadSHA)),
+						DetailsJSON: mustJSON(details, "{}"),
+						CreatedAt:   now,
+					}
+				}
+			} else if next.State == hubstore.ReleasePlanActive || next.State == hubstore.ReleasePlanQualifying {
+				ownedByAdmin, oerr := releaseOwnedByAdmin(ctx, st, hubRepoID)
+				if oerr != nil {
+					s.log.Warn("release owner check failed during qualification record; suppressing auto-advance", "repo", hubRepoID, "plan", next.PlanID, "err", oerr)
+				} else if !ownedByAdmin {
+					next.State = hubstore.ReleasePlanPromoting
+				}
+			}
+		case hubstore.ReleaseQualFailed:
+			if saved.Cycle >= next.MaxRCCycles {
+				next.State = hubstore.ReleasePlanNeedsHuman
+			} else if next.State == hubstore.ReleasePlanQualifying {
+				next.State = hubstore.ReleasePlanActive
+			}
+		case hubstore.ReleaseQualQueued, hubstore.ReleaseQualRunning:
+			if next.State == hubstore.ReleasePlanActive {
+				next.State = hubstore.ReleasePlanQualifying
+			}
+		}
+
+		err := st.UpdateReleasePlanIfState(ctx, next, expectedState)
+		if err == nil {
+			if promoteApproval != nil {
+				_, perr := st.PutApproval(ctx, *promoteApproval)
+				if perr == nil {
+					return true
+				}
+				if !errors.Is(perr, hubstore.ErrApprovalExists) {
+					s.log.Warn("failed to open release-promote approval card", "plan", next.PlanID, "err", perr)
+				}
+			}
+			return false
+		}
+		if !errors.Is(err, hubstore.ErrReleasePlanConflict) {
+			s.log.Warn("failed to update linked release plan after qualification", "plan", next.PlanID, "err", err)
+			return false
+		}
+		if attempt == 0 {
+			refreshed, gerr := st.GetReleasePlan(ctx, plan.PlanID)
+			if gerr != nil {
+				s.log.Warn("failed to reload linked release plan after state conflict", "plan", plan.PlanID, "err", gerr)
+				return false
+			}
+			if releasePlanFrozenOrTerminal(refreshed.State) {
+				s.log.Info("skipping linked release plan update after qualification; plan transitioned to frozen or terminal", "plan", plan.PlanID, "from", expectedState, "state", refreshed.State)
+				return false
+			}
+			plan = refreshed
+			continue
+		}
+		s.log.Warn("skipping linked release plan update after qualification due to concurrent state conflict", "plan", plan.PlanID, "expectedState", expectedState)
+	}
+	return false
 }
 
 type releaseQualWaiveRequest struct {
