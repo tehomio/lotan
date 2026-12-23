@@ -241,6 +241,40 @@ func TestHubDrainListCarriesPostMergeWedgedAndCloseout(t *testing.T) {
 	}
 }
 
+func TestHubDrainListShowsABlockedEpicAsWaitingNotWedged(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/repo", RepoName: "org/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := beads.NewFake()
+	tracker.Records["E"] = beads.Bead("E", "blocked epic", beads.WithField("issue_type", "epic"), beads.WithBlockedBy("X"))
+	tracker.Records["X"] = beads.Bead("X", "Release pipeline", beads.WithPriority(1))
+	tracker.ChildrenByParent["E"] = []beads.Record{beads.Bead("c1", "child", beads.WithPriority(1))}
+	_, base := startServer(t, Options{AllowUnauthenticated: true, Store: st, Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil }})
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: "org/repo", BeadID: "E", Kind: "epic", SetBy: "test"}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := fetch(t, base+"/api/v1/repos/"+url.PathEscape("org/repo")+"/drains")
+	if code != http.StatusOK {
+		t.Fatalf("GET drains = %d %s, want 200", code, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "workable"); got != float64(0) {
+		t.Errorf("progress.workable = %v, want 0: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "waitingOn", 0, "id"); got != "X" {
+		t.Errorf("progress.waitingOn[0].id = %v, want X: %s", got, body)
+	}
+	if got := field(t, body, "drains", 0, "progress", "waitingOn", 0, "title"); got != "Release pipeline" {
+		t.Errorf("progress.waitingOn[0].title = %v, want Release pipeline: %s", got, body)
+	}
+	// The hub emits unpopulated fields, so a waiting drain reads wedged == false.
+	if got := field(t, body, "drains", 0, "progress", "wedged"); got != false {
+		t.Errorf("progress.wedged = %v, want false: %s", got, body)
+	}
+}
+
 func TestHubDrainListIsInDispatchOrder(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))

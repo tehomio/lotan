@@ -163,6 +163,53 @@ func TestHubDrainsStatusPrintsIndentedDetailsAndScrubsOutput(t *testing.T) {
 	}
 }
 
+func TestHubDrainsStatusShowsWhatAWaitingDrainWaitsOn(t *testing.T) {
+	srv := testHubDrainsServer(t, &hubpb.HubDrainList{
+		HubRepoId: "acme/app",
+		Drains: []*hubpb.HubDrainEntry{{
+			BeadId: "ep-1",
+			Kind:   "epic",
+			Progress: &hubpb.DrainView{
+				Id: "ep-1", Kind: "epic", Priority: 1, Total: 4,
+				WaitingOn: []*hubpb.DrainBlocker{
+					{Id: "ep-9", Status: "open", Priority: 1, Title: "Release pipeline"},
+					{Id: "ep-10", Status: "in_progress", Priority: 2},
+				},
+			},
+		}},
+	})
+	var stdout, stderr bytes.Buffer
+	h := &hubDrains{base: srv.URL, repoID: "acme/app", client: srv.Client(), stdout: &stdout, stderr: &stderr}
+
+	if code := h.list("", true); code != exitOK {
+		t.Fatalf("list(status=true) exit = %d, stderr = %q", code, stderr.String())
+	}
+	want := strings.Join([]string{
+		"ep-1 [epic] P1 0/4 closed, 0 workable, 0 blocked, 0 need a person",
+		`  waiting on: ep-9 "Release pipeline" (open, P1), ep-10 (in_progress, P2)`,
+	}, "\n") + "\n"
+	if stdout.String() != want {
+		t.Fatalf("drain status output mismatch:\ngot:\n%s\nwant:\n%s", stdout.String(), want)
+	}
+
+	stdout.Reset()
+	h.asJSON = true
+	if code := h.list("", false); code != exitOK {
+		t.Fatalf("list(--json) exit = %d, stderr = %q", code, stderr.String())
+	}
+	var got hubpb.HubDrainList
+	if err := protojson.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal --json: %v\n%s", err, stdout.String())
+	}
+	waiting := got.GetDrains()[0].GetProgress().GetWaitingOn()
+	if len(waiting) != 2 || waiting[0].GetId() != "ep-9" || waiting[0].GetTitle() != "Release pipeline" {
+		t.Errorf("progress.waitingOn = %v, want ep-9 titled Release pipeline then ep-10", waiting)
+	}
+	if !strings.Contains(stdout.String(), `"waitingOn"`) {
+		t.Errorf("--json lacks progress.waitingOn:\n%s", stdout.String())
+	}
+}
+
 func TestHubDrainsSendsDeclaredActorHeader(t *testing.T) {
 	stateDir := t.TempDir()
 	if err := hubclient.SaveHubRepoID(stateDir, "acme/app"); err != nil {
