@@ -64,9 +64,30 @@ default-branch `HEAD` solely as `origin_commit` with `legacy-unattributed`—it
 never attributes `caused-by` or `correlated` from `HEAD`, because default-branch
 `HEAD` is not proven to be the running deploy—leaving the escape retro to
 confirm the epic. When the origin lookup itself fails (for example, the tracker
-or mirror is unreachable), the flow does not apply `legacy-unattributed`; it
-still files the bead and leaves attribution unset for a later pass. Attribution
-never stops a defect bead from being filed.
+or mirror is unreachable, or the soak list cannot be read), the flow does not
+apply `legacy-unattributed` or the `HEAD` fallback; it still files the bead
+without `metadata.defect_origin` and leaves attribution unset. Each later tick
+retries the attribution of filed, unresolved defects whose attribution is still
+unset. When a later pass attributes a defect whose bead is already filed, it
+updates that bead the way filing would have: the `caused-by` edge for a
+`correlated` origin, `metadata.defect_origin`, and the `legacy-unattributed`
+label only for the legacy fallback. If the bead cannot be updated, the defect
+row stays unattributed and the next tick retries both, so the bead and the
+escape retro see the same origin. A defect a breaker held back (for
+example, by the open-defects cap) is retried the same way when it fires again or
+its bead is finally filed. That later pass uses only the context the defect
+first fired in: its first firing event's `soak_id`, `deploy_sha`,
+`release_version` and stack frames, and for an event naming neither a soak nor a
+deploy commit, the deploy running at its first sighting (the newest soak
+started by then). A soak named by that `soak_id` or `deploy_sha` supplies its
+deploy bead whenever the soak started. A later deploy (including the one
+shipping its fix), a later event's `deploy_sha`, and default-branch `HEAD`
+never supply the origin: when that first context cannot be established (its
+first event row has been pruned, its named soak is no longer listed, or the
+deploy running then has since been rolled back and the event carries no
+release or stack frames), the attribution stays unset. Once its bead is filed,
+a later pass ignores stack frames: a file's latest commit may by then be the fix
+itself. Attribution never stops a defect bead from being filed.
 
 The escape retro (`lotan defect retro`) confirms or corrects the origin. Its
 `origin_epic`, `origin_bead`, `origin_commit` and `origin_confidence` are written
