@@ -45,6 +45,9 @@ type releaseFlags struct {
 }
 
 func runReleaseSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
+	if len(argv) > 0 && argv[0] == releaseOwnerSubcommand {
+		return runReleaseOwner(argv[1:], opts, stdout, stderr)
+	}
 	values, code, ok := parseReleaseFlags(argv, stdout, stderr)
 	if !ok {
 		return code
@@ -327,6 +330,15 @@ func archiveLifecycleRun(cfg config.Config, st *store.Store, runID string, summa
 
 func releaseUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s release owner [--hub-repo R] [--json]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s release owner take [--hub-repo R] [--pr N]... [--epic ID]... [--note T] [--expected-generation N] [--json]\n", config.Program); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "       %s release owner return [--hub-repo R] [--json]\n", config.Program); err != nil {
 		return
 	}
 }

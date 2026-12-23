@@ -1,14 +1,134 @@
 package cli
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
 // hubAdminTokenEnv names the file holding lotan-server's admin token.
 const hubAdminTokenEnv = "LOTAN_HUB_ADMIN_TOKEN_FILE"
+
+// Values reported in `lotan supervisor status --json` hub_credential.
+const (
+	hubCredentialSupervisor    = "supervisor"
+	hubCredentialAdminFallback = "admin-fallback"
+
+	supervisorAdminFallbackWarning = "warning: supervisor is using the hub admin token; configure [server] supervisor_token_file or $" + config.SupervisorTokenFileEnv
+)
+
+var (
+	adminFallbackWarnMu sync.Mutex
+	adminFallbackWarned bool
+	adminFallbackStderr io.Writer = os.Stderr
+)
+
+// isSupervisorRuntime reports whether this process is running inside the
+// managed supervisor harness (LOTAN_SUPERVISOR_RUNTIME=1).
+func isSupervisorRuntime() bool {
+	return os.Getenv(supervisorrun.EnvSupervisorRuntime) == "1"
+}
+
+// supervisorHubCredential reports which hub credential the supervisor runtime
+// will use based on local configuration: "supervisor" when a supervisor token
+// file is configured, else "admin-fallback".
+func supervisorHubCredential(server config.Server) string {
+	if server.ResolvedSupervisorTokenFile() != "" {
+		return hubCredentialSupervisor
+	}
+	return hubCredentialAdminFallback
+}
+
+// supervisorDeclaredActor returns the X-Lotan-Actor hint value for the
+// supervisor runtime ("supervisor/<id>"), or "" outside the runtime.
+func supervisorDeclaredActor(inRuntime bool, id string) string {
+	if !inRuntime {
+		return ""
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = strings.TrimSpace(os.Getenv(supervisor.EnvSupervisorID))
+	}
+	if id == "" {
+		id = defaultSupervisorID()
+	}
+	return "supervisor/" + id
+}
+
+// warnSupervisorAdminFallback writes a one-line-per-process warning to w (or
+// os.Stderr when w is nil) when the supervisor runtime falls back to an admin
+// token.
+func warnSupervisorAdminFallback(w io.Writer) {
+	adminFallbackWarnMu.Lock()
+	if adminFallbackWarned {
+		adminFallbackWarnMu.Unlock()
+		return
+	}
+	adminFallbackWarned = true
+	if w == nil {
+		w = adminFallbackStderr
+	}
+	adminFallbackWarnMu.Unlock()
+	if w != nil {
+		_, _ = fmt.Fprintf(w, "%s: %s\n", config.Program, supervisorAdminFallbackWarning)
+	}
+}
+
+// supervisorHubTokenFile returns the token file path for a supervisor path:
+// when inRuntime is true and a supervisor token file is configured, that path
+// wins; otherwise the admin order applies.
+func supervisorHubTokenFile(server config.Server, inRuntime bool) string {
+	if inRuntime {
+		if sup := server.ResolvedSupervisorTokenFile(); sup != "" {
+			return sup
+		}
+	}
+	return hubAdminTokenFile(server, "")
+}
+
+// resolveSupervisorHubToken reads the bearer token for a supervisor command.
+// Inside the supervisor runtime (lotan supervisor run, or any supervisor verb
+// with LOTAN_SUPERVISOR_RUNTIME=1), a configured supervisor token file is read
+// strictly with no fallback so an unreadable or unsafe file never quietly
+// restores admin power; when none is configured it falls back to the admin
+// order and warns once per process. Outside the runtime it uses the admin
+// order unchanged.
+func resolveSupervisorHubToken(server config.Server, inRuntime bool, stderr io.Writer) (string, error) {
+	if inRuntime {
+		if sup := server.ResolvedSupervisorTokenFile(); sup != "" {
+			return hubserver.ReadToken(sup)
+		}
+		warnSupervisorAdminFallback(stderr)
+	}
+	return readHubToken(hubAdminTokenFile(server, ""))
+}
+
+// resolveSupervisorLazyHubToken returns a lazy bearer-token provider for
+// long-lived supervisor hub clients. When inRuntime is true and a supervisor
+// token file is configured, the file is validated eagerly so an unreadable or
+// unsafe file fails the command immediately with no fallback and no request
+// sent. When none is configured in runtime mode, it warns once per process
+// (straight to stderr even when logf is nil) and falls back to the admin order.
+func resolveSupervisorLazyHubToken(server config.Server, inRuntime bool, logf func(string, ...any), stderr io.Writer) (func() string, error) {
+	if inRuntime {
+		if sup := server.ResolvedSupervisorTokenFile(); sup != "" {
+			tok, err := hubserver.ReadToken(sup)
+			if err != nil {
+				return nil, err
+			}
+			return func() string { return tok }, nil
+		}
+		warnSupervisorAdminFallback(stderr)
+	}
+	return lazyHubToken(hubAdminTokenFile(server, ""), warnWith(logf)), nil
+}
 
 // hubAdminTokenFile is the file holding lotan-server's admin token for a
 // supervisor or admin command: flag when non-empty, else
