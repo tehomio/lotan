@@ -1015,6 +1015,13 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 			"openspec/specs/lotan/payload/spec.md#Skill `evals/` and `tests/` directories are excluded from the bundled payload and install verification",
 			"openspec/specs/lotan/payload/spec.md#Workflow adapter rendering forwards source frontmatter",
 			"openspec/specs/lotan/payload/spec.md#Canonical `.lotan/` asset root and `lotan-*` skills, workflows, and formulas",
+			"openspec/specs/lotan/cli/spec.md#`update` and the release watch reconcile the user core and every registered consumer render",
+			"openspec/specs/lotan/cli/spec.md#`lotan config --paths` reports the resolved asset roots",
+			"openspec/specs/lotan/configuration/spec.md#User-level files are keyed by owner/repo",
+			"openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots",
+			"openspec/specs/lotan/payload/spec.md#Installed core references are absolute outside the source repository",
+			"openspec/specs/lotan/payload/spec.md#User-level overlays with opt-in `append` and `override` modes",
+			"openspec/specs/lotan/payload/spec.md#The payload and user renders carry the `context-*` suite and `frontier-research-update`",
 		},
 	})
 	e := NewEnv(t)
