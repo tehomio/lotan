@@ -353,12 +353,14 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubcloseout` runs the `CheckMerge` release-train gate before every
   hub merge, and for an `epic/<id>` integration pull request whose epic carries
   an OpenSpec change under acceptance mode `required` it also applies the
-  `internal/acceptance` merge gate. Before calling `CheckMerge`,
+  `internal/acceptance` merge gate. For a pipeline-enabled repository
+  (`Options.ReleasePipelineEnabled`),
   `POST /api/v1/repos/{repoId}/prs/{number}/merge` populates
-  `releasetrain.ActivePlanGate` and `releasetrain.ReadinessGate` from
-  `hub_release_plans` and `hub_release_qualifications`; a nil gate applies no
-  check. Every supervisor merge names the reviewed head SHA, and
-  the forge refuses a moved head.
+  `releasetrain.ActivePlanGate` from `hub_release_plans` and, when
+  `Options.ReleasePipelineRequireAttestation` holds, `releasetrain.ReadinessGate`
+  from `hub_release_qualifications` before calling `CheckMerge`. A nil gate
+  applies no check, so opted-out repositories are unaffected. Every supervisor
+  merge names the reviewed head SHA, and the forge refuses a moved head.
 - **Epic acceptance waiver.** Only an admin token may call
   `POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive`
   (`internal/hubserver/acceptance_waive.go`). It writes a waiver pinned to one
@@ -621,17 +623,30 @@ unavailable instead of running the agent unsandboxed.
   `defect-rollback-failed`. The halt lives in `hub_flow_state` and lifts only
   on an explicit operator resume (`POST /api/v1/repos/{repoId}/defects/resume`
   on the hub).
+- **Release pipeline opt-in.** Repositories without `[release_pipeline]`
+  enabled (`Options.ReleasePipelineEnabled` nil or false) are unaffected on
+  merges, Release Please PRs, approvals, and deploys. Write calls to the
+  release-plan, qualification, and promotion routes (and approving
+  `release-plan-approve` or deciding `release-promote` cards) answer
+  `409 release-pipeline-disabled` and audit `denied`. Read routes stay open.
+  `Options.ReleasePipelineRequireAttestation` gates Release Please merges
+  separately for opted-in repositories.
 - **Release attestation hold.** For a repository whose release pipeline
   policy requires attestation, `ReleasePRManager` asks the `AttestationGate`
   (`ReleasePipelineManager.CheckReleasePR`) before it merges or raises a merge
-  card. It first supersedes the component's qualifications pinned to any other
-  head. The PR stays `held` until the latest qualification of its exact head SHA
-  passed (with Ring 0b staging when the plan requires it) or holds an admin
-  waiver, its plan is not `frozen` or `cancelled`, and, for a solo plan or a
-  major bump, the `release-promote` card for that head is approved (an admin's
-  direct promotion of a promote-approval plan at that head counts as the
-  approval). A gate read error also holds the row. The same
-  `ReleaseReadiness` gate rides the merge request into `hubcloseout.CheckMerge`.
+  card. It first supersedes non-waived qualifications of that component pinned
+  to any other head; waived rows are never superseded. The PR stays `held` until
+  the latest qualification of its exact head SHA passed (with Ring 0b staging
+  when the plan requires it) or holds an admin waiver, its plan is not `frozen`
+  or `cancelled`, and, for a solo plan or a major bump, the `release-promote`
+  card for that head is approved (an admin's direct promotion of a
+  promote-approval plan at that head counts as the approval). A gate read error
+  also holds the row. The same `ReleaseReadiness` gate rides the merge request
+  into `hubcloseout.CheckMerge`. Recording a qualification
+  (`POST /api/v1/repos/{repoId}/release-qualifications`) requires a full 40- or
+  64-hex commit SHA, refuses client-supplied `waived` or `superseded` statuses,
+  and answers `403 qualification-waived` if a non-admin tries to modify a waived
+  row.
 - **RC qualification workflow.** `.github/workflows/rc_qualify.yml` guards every
   job to `refs/heads/main`, so `.github/workflows/release.yml` (`workflow_call`)
   never widens its `lotan-release` Vault OIDC role to pull-request branches.
@@ -660,15 +675,19 @@ unavailable instead of running the agent unsandboxed.
 - **Release soak freeze.** Failed soaks are never gated on release ownership.
   `HandleSoakFailure` fails closed first: it sets `release_hold` and
   `patch-only` and freezes queued plans (`FreezeQueuedReleasePlans`) before
-  anything else. It then rolls the release back once through
-  `hubserver.PostDeploy`, files and drains a repro-first fix bead linked by
-  `caused-by` to the originating epic, audits `release_promo.soak_failed`, and
-  raises `release-soak-freeze`. A missing soak, missing rollbacker, or
-  unverified rollback records `rollback_failed` (filing the fix bead at P0) and
-  keeps every hold for a person. The handler is idempotent and resumes an
-  interrupted run. `HandleSoakHealthy` refuses a Ring 1 promotion already
-  `rolled_back`, `rollback_failed`, or `frozen`, so a late healthy report
-  cannot open Ring 2.
+  anything else. Automatic rollback runs through `hubserver.PostDeploy` only for
+  the current Ring 1 promotion of that component while it is `soaking` or
+  `deploying` and its own linked deploy soak (`SoakID`) is still running
+  (`soaking` or `verifying`). It never falls back to another soak ID. An empty
+  `SoakID`, unreadable or cross-repo soak, missing rollbacker, or unverified
+  rollback records `rollback_failed` (filing the fix bead at P0) and keeps every
+  hold for a person. Any other Ring 1 promotion records `frozen` without
+  changing what is deployed. In all cases the handler files and drains a
+  repro-first fix bead linked by `caused-by` to the originating epic, audits
+  `release_promo.soak_failed`, and wakes `release-soak-freeze`. The handler is
+  idempotent and resumes an interrupted run. `HandleSoakHealthy` refuses a Ring 1
+  promotion already `rolled_back`, `rollback_failed`, or `frozen`, so a late
+  healthy report cannot open Ring 2.
 - `internal/reload` never re-execs into a binary or configuration that would
   not start.
 - A worker that reports or renews an expired, reassigned, or unknown lease
@@ -709,10 +728,11 @@ unavailable instead of running the agent unsandboxed.
 - The PR merge and closeout routes answer `409` and act on nothing when the
   head moved or the release-train gate refuses.
 - `hubcloseout.CheckMerge` refuses with a stable `MergeBlockedError` reason
-  when given a release plan or readiness gate.
-  `POST /api/v1/repos/{repoId}/prs/{number}/merge` loads `ActivePlanGate` and
-  `ReadinessGate` from `hub_release_plans` and `hub_release_qualifications`
-  before calling `CheckMerge`. An active (not cancelled or released) plan
+  when given a release plan or readiness gate. For a pipeline-enabled
+  repository, `POST /api/v1/repos/{repoId}/prs/{number}/merge` loads
+  `ActivePlanGate` from `hub_release_plans` and, when
+  `Options.ReleasePipelineRequireAttestation` holds, `ReadinessGate` from
+  `hub_release_qualifications` before calling `CheckMerge`. An active (not cancelled or released) plan
   refuses every non-Release-Please PR on a migration collision
   (`migration-version-collision`), and, outside the plan's own PRs and epics,
   refuses a capability or unclassifiable change while the train is solo or an
@@ -942,9 +962,9 @@ unavailable instead of running the agent unsandboxed.
   the others; its errors are joined. While an admin owns the release, the
   manager suppresses automatic forward steps and records `waitingReason` on the
   plan instead of failing or waking. It clears `waitingReason` when ownership
-  returns, the plan advances, or the plan freezes. A plan transition re-reads
-  the row and skips the write when another writer moved it, so the next tick
-  sees the new state. A plan that requires staging without a staging adapter or
+  returns, the plan advances, or the plan freezes. A plan transition writes
+  conditionally with `UpdateReleasePlanIfState` and skips on
+  `ErrReleasePlanConflict`, so the next tick sees the new state. A plan that requires staging without a staging adapter or
   deploy runner wakes `release-staging-blocked`, and an RC failure with no bug
   bead filed wakes `rc-qualification-failed`. A head move withdraws the plan's
   pending `release-promote` cards for the old head.
@@ -1021,6 +1041,11 @@ unavailable instead of running the agent unsandboxed.
   updates `hub_flow_state` in one transaction with an optional
   `expectedGeneration` check (`ErrReleaseOwnerConflict`) and compare-and-swap on
   `state_json`.
+- **Release plans.** `ReleasePipelineStore` exposes only conditional plan writes
+  (`UpdateReleasePlanIfState`), never an unconditional overwrite. A stale state
+  returns `ErrReleasePlanConflict`. Manual plan freeze retries up to five times
+  on conflict so a freeze wins over concurrent transitions.
+  `SupersedeOldQualifications` never supersedes a waived qualification row.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
@@ -1090,9 +1115,11 @@ unavailable instead of running the agent unsandboxed.
   When `[release_pipeline]` or any `[repos."<id>".release_pipeline]` is
   enabled, `internal/hubcmd` wires `ReleasePipelineManager` into
   `Options.ReleasePipeline` and into `ReleasePRManager.Attestation`. It also
-  wires `hubserver.Options.ReleasePipelineEnabled` for merge readiness checks
-  and `hubserver.Options.OnReleaseSoakFailure` to `Host.HandleSoakFailure`.
-  Without an enabled pipeline policy, `ReleasePipelineManager` stays off.
+  wires `hubserver.Options.ReleasePipelineEnabled` for repository opt-in,
+  `hubserver.Options.ReleasePipelineRequireAttestation` for the Release Please
+  merge attestation gate, and `hubserver.Options.OnReleaseSoakFailure` to
+  `Host.HandleSoakFailure`. Without an enabled pipeline policy,
+  `ReleasePipelineManager` stays off.
   Every flow except `vault` defaults to off, and the server refuses an unknown
   flow name.
 - The branch syncer never touches drafts, Release Please pull requests, or
