@@ -700,6 +700,10 @@ func TestReleaseQualifyLayerAllValidatesLayer2BeforeLayer1(t *testing.T) {
 			name: "bad base ref",
 			args: []string{"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "LOTAN_TEST_L2_KEY", "--base", "no-such-ref-xyz"},
 		},
+		{
+			name: "unpriced model under cost cap",
+			args: []string{"--model", "anthropic/no-such-model-zz", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+		},
 	}
 	for _, tc := range earlyCases {
 		argv := append([]string{"--repo", dir, "release", "qualify",

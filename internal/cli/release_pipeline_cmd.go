@@ -530,6 +530,9 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 		if err != nil {
 			return admissionError(stderr, err)
 		}
+		if err := releaseqa.ValidateCostCap(l2Prices, qaBinding.Model, effMaxCost); err != nil {
+			return admissionError(stderr, err)
+		}
 		if _, err := releaseqa.ValidateBaseRef(l2Cfg.RepoRoot, baseRef, headSHA); err != nil {
 			return admissionError(stderr, err)
 		}

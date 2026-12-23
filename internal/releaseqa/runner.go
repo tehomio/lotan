@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
@@ -51,7 +52,10 @@ const (
 	maxSpecFixtureBytes   = 32 << 10
 )
 
-var stableSemverTagRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+var (
+	stableSemverTagRe  = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	outsideForbiddenRe = regexp.MustCompile(`must-*fix|blocker|severity|findings`)
+)
 
 // Finding is one structured finding emitted by qa-breaker.
 type Finding struct {
@@ -155,8 +159,8 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	if timeout < 0 || timeout > MaxTimeout {
 		return Report{}, evalcore.Refusef("layer 2 qa-breaker timeout %v must be within (0, %v]", timeout, MaxTimeout)
 	}
-	if opts.MaxCostUSD < 0 || math.IsNaN(opts.MaxCostUSD) || math.IsInf(opts.MaxCostUSD, 0) {
-		return Report{}, evalcore.Refusef("--max-cost-usd must be a finite amount >= 0")
+	if err := ValidateCostCap(opts.Prices, opts.Model, opts.MaxCostUSD); err != nil {
+		return Report{}, err
 	}
 
 	repoRoot, err := filepath.Abs(opts.RepoRoot)
@@ -412,8 +416,8 @@ func extractFindingsYAML(text string) (string, error) {
 	var fenceLen int
 	var fenceLang string
 	var fenceBuf []string
-	var verdictBlocks []fencedBlock
-	unfencedVerdicts := 0
+	var blocks []fencedBlock
+	var outside []string
 
 	for _, line := range lines {
 		trim := strings.TrimSpace(line)
@@ -426,18 +430,15 @@ func extractFindingsYAML(text string) (string, error) {
 				fenceBuf = fenceBuf[:0]
 				continue
 			}
-			lower := strings.ToLower(trim)
-			if strings.HasPrefix(lower, "findings:") || strings.Contains(lower, `"findings"`) {
-				unfencedVerdicts++
-			}
+			outside = append(outside, line)
 			continue
 		}
 		if isClosingFence(trim, fenceChar, fenceLen) {
 			inFence = false
-			body := strings.Join(fenceBuf, "\n")
-			if isVerdictBlock(body) {
-				verdictBlocks = append(verdictBlocks, fencedBlock{lang: fenceLang, body: body})
-			}
+			blocks = append(blocks, fencedBlock{
+				lang: fenceLang,
+				body: strings.Join(fenceBuf, "\n"),
+			})
 			continue
 		}
 		fenceBuf = append(fenceBuf, line)
@@ -446,20 +447,39 @@ func extractFindingsYAML(text string) (string, error) {
 		return "", errors.New("qa-breaker emitted an unclosed code block")
 	}
 
-	total := len(verdictBlocks) + unfencedVerdicts
-	switch {
-	case total == 0:
+	switch len(blocks) {
+	case 0:
 		return "", errors.New("qa-breaker output did not match contract ('No findings.' or fenced YAML findings block)")
-	case total > 1:
-		return "", errors.New("qa-breaker emitted multiple findings blocks (ambiguous verdict)")
-	case len(verdictBlocks) == 0:
-		return "", errors.New("qa-breaker findings must be in a fenced yaml block")
+	case 1:
+	default:
+		return "", errors.New("qa-breaker emitted multiple fenced blocks (ambiguous verdict)")
 	}
-	vb := verdictBlocks[0]
+
+	vb := blocks[0]
 	if vb.lang != "" && vb.lang != "yaml" && vb.lang != "yml" {
 		return "", fmt.Errorf("qa-breaker verdict block must use a yaml fence, got %q", vb.lang)
 	}
+
+	outsideText := strings.Join(outside, "\n")
+	if strings.Contains(outsideText, "<!--") || outsideForbiddenRe.MatchString(normalizeOutsideText(outsideText)) {
+		return "", errors.New("qa-breaker emitted verdict or finding markers outside the single YAML block")
+	}
 	return vb.body, nil
+}
+
+func normalizeOutsideText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case unicode.Is(unicode.Cf, r):
+		case unicode.IsSpace(r), unicode.Is(unicode.Dash, r), r == '_':
+			b.WriteByte('-')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func parseOpeningFence(trimmed string) (byte, int, string, bool) {
@@ -500,51 +520,6 @@ func isClosingFence(trimmed string, ch byte, minLen int) bool {
 	return true
 }
 
-func isVerdictBlock(block string) bool {
-	lower := strings.ToLower(block)
-	if strings.Contains(lower, "findings") || strings.Contains(lower, "severity") {
-		return true
-	}
-	return blockHasFindingsKey(block)
-}
-
-func blockHasFindingsKey(block string) bool {
-	dec := yaml.NewDecoder(strings.NewReader(block))
-	for {
-		var node yaml.Node
-		err := dec.Decode(&node)
-		if err != nil {
-			return false
-		}
-		if nodeHasKey(&node, "findings") {
-			return true
-		}
-	}
-}
-
-func nodeHasKey(n *yaml.Node, target string) bool {
-	if n == nil {
-		return false
-	}
-	if n.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			if strings.EqualFold(strings.TrimSpace(n.Content[i].Value), target) {
-				return true
-			}
-			if nodeHasKey(n.Content[i+1], target) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, child := range n.Content {
-		if nodeHasKey(child, target) {
-			return true
-		}
-	}
-	return false
-}
-
 func decodeStrictFindingsYAML(yamlDoc string) ([]Finding, error) {
 	nodeDec := yaml.NewDecoder(strings.NewReader(yamlDoc))
 	var doc yaml.Node
@@ -565,6 +540,33 @@ func decodeStrictFindingsYAML(yamlDoc string) ([]Finding, error) {
 	if len(root.Content) != 2 || root.Content[0].Kind != yaml.ScalarNode || root.Content[0].Value != "findings" {
 		return nil, errors.New("qa-breaker findings YAML must contain 'findings' as its only top-level key")
 	}
+	val := root.Content[1]
+	if val.Kind == yaml.AliasNode {
+		val = val.Alias
+	}
+	if val == nil {
+		return nil, errors.New("qa-breaker findings value is invalid")
+	}
+	switch val.Kind {
+	case yaml.ScalarNode:
+		if val.Tag != "!!null" {
+			return nil, errors.New("qa-breaker findings must be a list or null")
+		}
+	case yaml.SequenceNode:
+		if val.Tag == "!!null" {
+			return nil, errors.New("qa-breaker findings must not tag a sequence as null")
+		}
+		for _, item := range val.Content {
+			if item.Kind == yaml.AliasNode {
+				item = item.Alias
+			}
+			if item == nil || item.Kind != yaml.MappingNode || len(item.Content) == 0 || item.Tag == "!!null" {
+				return nil, errors.New("qa-breaker findings entries must be non-empty mappings")
+			}
+		}
+	default:
+		return nil, errors.New("qa-breaker findings must be a list or null")
+	}
 
 	var parsed struct {
 		Findings []Finding `yaml:"findings"`
@@ -573,6 +575,9 @@ func decodeStrictFindingsYAML(yamlDoc string) ([]Finding, error) {
 	strictDec.KnownFields(true)
 	if err := strictDec.Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("qa-breaker findings YAML invalid: %w", err)
+	}
+	if val.Kind == yaml.SequenceNode && len(parsed.Findings) != len(val.Content) {
+		return nil, errors.New("qa-breaker findings list contained malformed entries")
 	}
 	return parsed.Findings, nil
 }
@@ -618,6 +623,46 @@ func ValidateEndpointURL(raw string) (string, error) {
 		return "", evalcore.Refusef("invalid --rc-endpoint-url %q: must be an http:// or https:// URL", raw)
 	}
 	return trimmed, nil
+}
+
+// ValidateCostCap checks at admission time that when maxCostUSD > 0, model
+// has an entry in prices so the USD spend cap can be enforced before starting
+// any model call.
+func ValidateCostCap(prices *pricing.PriceTable, model string, maxCostUSD float64) error {
+	if maxCostUSD < 0 || math.IsNaN(maxCostUSD) || math.IsInf(maxCostUSD, 0) {
+		return evalcore.Refusef("--max-cost-usd must be a finite amount >= 0")
+	}
+	if maxCostUSD == 0 {
+		return nil
+	}
+	if !modelHasPrice(prices, model) {
+		return evalcore.Refusef("qa-breaker cost cap $%.4f cannot be enforced: model %q is unpriced", maxCostUSD, model)
+	}
+	return nil
+}
+
+func modelHasPrice(prices *pricing.PriceTable, model string) bool {
+	if prices == nil || strings.TrimSpace(model) == "" {
+		return false
+	}
+	provider, bare, hasSlash := strings.Cut(model, "/")
+	if !hasSlash {
+		return false
+	}
+	zero := int64(0)
+	counts := pricing.TokenCounts{
+		Input:      &zero,
+		Output:     &zero,
+		CacheRead:  &zero,
+		CacheWrite: &zero,
+		Reasoning:  &zero,
+	}
+	for _, c := range [][2]string{{provider, model}, {provider, bare}} {
+		if _, ok := prices.Cost(c[0], c[1], counts); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateBaseRef validates that explicit (or the default base ref when empty)

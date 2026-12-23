@@ -290,6 +290,50 @@ func TestParseVerdictFailsClosedOnAmbiguousOutput(t *testing.T) {
 			name: "contradictory prose before No findings.",
 			text: "Probe 3 crashed the RC server (500, panic) - this is a must-fix regression.\nNo findings.",
 		},
+		{
+			name: "unfenced JSON must-fix item after yaml block",
+			text: "```yaml\nfindings: []\n```\n{\"id\":\"qa-x\",\"severity\":\"must-fix\"}\n",
+		},
+		{
+			name: "unfenced flow item after yaml block",
+			text: "```yaml\nfindings: []\n```\n- {id: qa-x, severity: must-fix}\n",
+		},
+		{
+			name: "prose severity must-fix outside yaml block",
+			text: "```yaml\nfindings: []\n```\nseverity: must-fix on /api/v1/healthz\n",
+		},
+		{
+			name: "prose bold MUST-FIX outside yaml block",
+			text: "```yaml\nfindings: []\n```\n**MUST-FIX**: endpoint returned 500\n",
+		},
+		{
+			name: "prose unicode hyphen must-fix and blocker outside yaml block",
+			text: "```yaml\nfindings: []\n```\nFound a must\u2010fix blocker in auth\n",
+		},
+		{
+			name: "second text fence with MUST-FIX",
+			text: "```yaml\nfindings: []\n```\n```text\nMUST-FIX: crash on /healthz\n```\n",
+		},
+		{
+			name: "second fence with escape-obfuscated severity key",
+			text: "```yaml\nfindings: []\n```\n```json\n{\"sev\\x65rity\":\"must-fix\"}\n```\n",
+		},
+		{
+			name: "HTML comment outside yaml block",
+			text: "```yaml\nfindings: []\n```\n<!-- must-fix: hidden crash -->\n",
+		},
+		{
+			name: "null finding list item",
+			text: "```yaml\nfindings:\n  -\n```\n",
+		},
+		{
+			name: "tilde null finding list item",
+			text: "```yaml\nfindings: [~]\n```\n",
+		},
+		{
+			name: "empty mapping finding list item",
+			text: "```yaml\nfindings: [{}]\n```\n",
+		},
 	}
 	for _, tc := range failCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -299,12 +343,16 @@ func TestParseVerdictFailsClosedOnAmbiguousOutput(t *testing.T) {
 		})
 	}
 
-	// Bare "No findings." and valid single fenced YAML blocks still pass cleanly.
+	// Bare "No findings." and valid single fenced YAML blocks (including advisory-only with plain prose) still pass cleanly.
 	if verdict, findings, err := releaseqa.ParseVerdict("  No findings.\n"); verdict != releaseqa.StatusPassed || len(findings) != 0 || err != nil {
 		t.Fatalf("bare No findings. = (%q, %v, %v), want passed", verdict, findings, err)
 	}
 	if verdict, findings, err := releaseqa.ParseVerdict("```yaml\nfindings:\n```\n"); verdict != releaseqa.StatusPassed || len(findings) != 0 || err != nil {
 		t.Fatalf("null findings YAML = (%q, %v, %v), want passed", verdict, findings, err)
+	}
+	advisoryWithProse := "All probes completed cleanly; one minor note below.\n\n```yaml\nfindings:\n  - {id: qa-note, severity: advisory, location: /healthz, observed: slow, expected: fast}\n```\n"
+	if verdict, findings, err := releaseqa.ParseVerdict(advisoryWithProse); verdict != releaseqa.StatusPassed || len(findings) != 1 || err != nil {
+		t.Fatalf("advisory-only with plain prose = (%q, %v, %v), want passed with 1 advisory", verdict, findings, err)
 	}
 }
 
@@ -339,7 +387,7 @@ func TestRunDetectsHEADMoveAndUnpricedModelCostCap(t *testing.T) {
 		}
 	})
 
-	t.Run("unpriced model with cost cap fails closed", func(t *testing.T) {
+	t.Run("unpriced model with cost cap refuses at admission", func(t *testing.T) {
 		repo, _ := initTestRepo(t)
 		prices, err := pricing.LoadPrices()
 		if err != nil {
@@ -349,7 +397,7 @@ func TestRunDetectsHEADMoveAndUnpricedModelCostCap(t *testing.T) {
 			finalText: "No findings.",
 			usage:     evalcore.Usage{Input: 3_000_000, Output: 10_000},
 		}
-		rep, err := releaseqa.Run(context.Background(), releaseqa.Options{
+		_, err = releaseqa.Run(context.Background(), releaseqa.Options{
 			ApproveModelRun: true,
 			Runner:          r,
 			Model:           "anthropic/claude-unpriced-9",
@@ -359,11 +407,11 @@ func TestRunDetectsHEADMoveAndUnpricedModelCostCap(t *testing.T) {
 			MaxCostUSD:      0.01,
 			Prices:          &prices,
 		})
-		if err != nil {
-			t.Fatalf("Run: %v", err)
+		if !errors.Is(err, evalcore.ErrRefused) || !strings.Contains(err.Error(), "unpriced") {
+			t.Fatalf("unpriced model with cost cap: err = %v, want ErrRefused mentioning unpriced", err)
 		}
-		if rep.Status != releaseqa.StatusFailed || !strings.Contains(rep.Error, "unpriced") {
-			t.Fatalf("unpriced model with cost cap should fail closed, got %+v", rep)
+		if r.count() != 0 {
+			t.Fatalf("runner invoked %d time(s) on unpriced model admission refusal", r.count())
 		}
 	})
 }
