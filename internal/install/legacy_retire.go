@@ -3,6 +3,8 @@ package install
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -230,12 +233,31 @@ func LegacyUserCore(home string) ([]string, error) {
 	return out, err
 }
 
+// releasedLegacyDigestsText lists the SHA-256 digests of the legacy home-root
+// core files the published releases shipped (see the file's header).
+//
+//go:embed legacy_payload_sha256.txt
+var releasedLegacyDigestsText string
+
+// releasedLegacyDigests is the parsed releasedLegacyDigestsText.
+var releasedLegacyDigests = sync.OnceValue(func() map[string]bool {
+	set := map[string]bool{}
+	for _, line := range strings.Split(releasedLegacyDigestsText, "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			set[line] = true
+		}
+	}
+	return set
+})
+
 // RetireLegacyUserCore removes every legacy home-root user core file (see
-// LegacyUserCore) whose bytes equal the payload entry at its path (payload
-// carries the raw, unrewritten bytes the home-root install wrote) or that
-// carries the generated marker, then the directories it emptied. Every other
-// file, and every symlink, is kept and reported. Nothing outside the legacy
-// directories is touched.
+// LegacyUserCore) whose bytes equal a recorded payload — the payload entry at
+// its path (payload carries the raw, unrewritten bytes the home-root install
+// wrote) or a file a published release shipped (legacy_payload_sha256.txt),
+// so an upgrade from an older release retires that release's unedited copies
+// — or that carries the generated marker, then the directories it emptied.
+// Every other file, and every symlink, is kept and reported. Nothing outside
+// the legacy directories is touched.
 func RetireLegacyUserCore(home string, payloadEntries []archive.Entry) (LegacyCoreReport, error) {
 	byPath := make(map[string][]byte, len(payloadEntries))
 	for _, e := range payloadEntries {
@@ -280,8 +302,8 @@ func RetireLegacyUserCore(home string, payloadEntries []archive.Entry) (LegacyCo
 }
 
 // legacyCopy reports whether the regular file p equals want (when the payload
-// carries its path) or carries the generated marker. It is read without
-// following a symlink.
+// carries its path) or a file a published release shipped, or carries the
+// generated marker. It is read without following a symlink.
 func legacyCopy(p string, want []byte) (bool, error) {
 	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if unjudged(err) {
@@ -303,7 +325,11 @@ func legacyCopy(p string, want []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return (want != nil && bytes.Equal(b, want)) || adapters.HasGeneratedMarker(b), nil
+	if (want != nil && bytes.Equal(b, want)) || adapters.HasGeneratedMarker(b) {
+		return true, nil
+	}
+	sum := sha256.Sum256(b)
+	return releasedLegacyDigests()[hex.EncodeToString(sum[:])], nil
 }
 
 // walkLegacyUserCore calls fn for every non-directory entry of the legacy
