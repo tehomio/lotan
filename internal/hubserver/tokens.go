@@ -95,6 +95,9 @@ func MintToken(ctx context.Context, st hubstore.Store, name, role string, repos 
 	if IsReservedActorName(name) {
 		return "", hubstore.Token{}, fmt.Errorf("%w: token name %q is reserved", ErrInvalidToken, name)
 	}
+	if strings.ContainsFunc(name, isInvisibleOrControlRune) {
+		return "", hubstore.Token{}, fmt.Errorf("%w: token name must not contain control or invisible characters", ErrInvalidToken)
+	}
 	if role == hubstore.RoleAdmin && len(repos) == 0 {
 		repos = []string{repoAny}
 	}
@@ -179,6 +182,9 @@ func LoadAuthConfig(path string, getenv func(string) string) ([]hubstore.ConfigT
 		}
 		if IsReservedActorName(w.Name) {
 			return nil, fmt.Errorf("%s: name %q is reserved", label, w.Name)
+		}
+		if strings.ContainsFunc(w.Name, isInvisibleOrControlRune) {
+			return nil, fmt.Errorf("%s: name must not contain control or invisible characters", label)
 		}
 		label = fmt.Sprintf("auth config %s: worker %q", path, w.Name)
 		if names[w.Name] {

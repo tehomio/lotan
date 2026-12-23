@@ -930,6 +930,19 @@ func (c *CLI) AddLabel(beadID, label string) error {
 	return err
 }
 
+// AddDep makes issueID depend on dependsOnID with edge type depType
+// (`bd dep add --type=<type> -- <issue> <depends-on>`): "blocks",
+// "parent-child" or the non-blocking "caused-by".
+func (c *CLI) AddDep(issueID, dependsOnID, depType string) error {
+	switch depType {
+	case "blocks", "parent-child", CausedByDependency:
+	default:
+		return errs.Beadsf("add dep: unsupported dependency type %q", depType)
+	}
+	_, err := c.text(beadArgv("dep", []string{"add", "--type=" + depType}, issueID, dependsOnID))
+	return err
+}
+
 // RemoveLabel removes label from beadID (`bd label remove -- <id> <label>`).
 // "remove" is bd's own sub-subcommand literal, ahead of "--"; id and label are
 // positionals after it (same reasoning as Note).

@@ -2,22 +2,28 @@ package supervisorflows
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubstore"
 )
 
 // FakeDefectBeads is an in-memory DefectBeads for tests: filed beads get
-// sequential ids and Close marks one closed.
+// sequential ids (fix-1, fix-2, ...), Close marks one closed, and
+// AnnotateDefectOrigin updates the filed spec in place through the real
+// AnnotateDefectOrigin, so Specs shows the bead as the tracker would.
 type FakeDefectBeads struct {
 	mu     sync.Mutex
 	Filed  []DefectBeadSpec
 	closed map[string]bool
 	// FileErr fails every FileDefectBead.
 	FileErr error
+	// AnnotateErr fails every AnnotateDefectOrigin.
+	AnnotateErr error
 }
 
 // FileDefectBead implements DefectBeads.
@@ -38,6 +44,78 @@ func (f *FakeDefectBeads) DefectBeadClosed(_ context.Context, _ DefectsTarget, i
 	return f.closed[id], nil
 }
 
+// AnnotateDefectOrigin implements DefectBeads.
+func (f *FakeDefectBeads) AnnotateDefectOrigin(_ context.Context, _ DefectsTarget, id string, o defects.Origin) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.AnnotateErr != nil {
+		return f.AnnotateErr
+	}
+	return AnnotateDefectOrigin(fakeSpecWriter{f}, id, o)
+}
+
+// spec returns the filed spec of bead id; the caller holds f.mu.
+func (f *FakeDefectBeads) spec(id string) (*DefectBeadSpec, error) {
+	var n int
+	if _, err := fmt.Sscanf(id, "fix-%d", &n); err != nil || n < 1 || n > len(f.Filed) {
+		return nil, fmt.Errorf("%s: %w", id, beads.ErrNotFound)
+	}
+	return &f.Filed[n-1], nil
+}
+
+// fakeSpecWriter is the DefectOriginBeadWriter over FakeDefectBeads' specs.
+type fakeSpecWriter struct{ f *FakeDefectBeads }
+
+func (w fakeSpecWriter) Show(id string) (beads.Record, error) {
+	s, err := w.f.spec(id)
+	if err != nil {
+		return beads.Record{}, err
+	}
+	rec := beads.Record{ID: id, Labels: slices.Clone(s.Labels), Metadata: slices.Clone(s.Metadata)}
+	for _, target := range s.CausedBy {
+		rec.Dependencies = append(rec.Dependencies, beads.Dependency{IssueID: id, DependsOnID: target, Type: beads.CausedByDependency})
+	}
+	return rec, nil
+}
+
+func (w fakeSpecWriter) AddDep(id, target, depType string) error {
+	s, err := w.f.spec(id)
+	if err != nil {
+		return err
+	}
+	if depType != beads.CausedByDependency {
+		return fmt.Errorf("fake defect beads: unsupported dependency type %q", depType)
+	}
+	if !slices.Contains(s.CausedBy, target) {
+		s.CausedBy = append(s.CausedBy, target)
+	}
+	return nil
+}
+
+func (w fakeSpecWriter) SetMetadata(id string, meta json.RawMessage) error {
+	s, err := w.f.spec(id)
+	if err == nil {
+		s.Metadata = slices.Clone(meta)
+	}
+	return err
+}
+
+func (w fakeSpecWriter) AddLabel(id, label string) error {
+	s, err := w.f.spec(id)
+	if err == nil && !slices.Contains(s.Labels, label) {
+		s.Labels = append(s.Labels, label)
+	}
+	return err
+}
+
+func (w fakeSpecWriter) RemoveLabel(id, label string) error {
+	s, err := w.f.spec(id)
+	if err == nil {
+		s.Labels = slices.DeleteFunc(s.Labels, func(l string) bool { return l == label })
+	}
+	return err
+}
+
 // Close marks bead id closed, as a merged fix does.
 func (f *FakeDefectBeads) Close(id string) {
 	f.mu.Lock()
@@ -52,7 +130,12 @@ func (f *FakeDefectBeads) Close(id string) {
 func (f *FakeDefectBeads) Specs() []DefectBeadSpec {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.Filed)
+	out := slices.Clone(f.Filed)
+	for i := range out {
+		out[i].Labels, out[i].CausedBy = slices.Clone(out[i].Labels), slices.Clone(out[i].CausedBy)
+		out[i].Metadata = slices.Clone(out[i].Metadata)
+	}
+	return out
 }
 
 // FakeDefectsRollback is a scripted DefectsRollback that records each call.
@@ -95,7 +178,7 @@ func (f *FakeDefectsReverts) RevertEvents(_ context.Context, _ DefectsTarget, si
 
 // FakeDefectsOrigins is a scripted DefectsOrigins: a query's deploy bead is
 // looked up in ByBead, then its commit in BySHA, then release in ByRelease,
-// then stack frames in ByFrame, then Head; Err fails every call.
+// then stack frames in ByFrame, then Head (unless NoHeadFallback); Err fails every call.
 type FakeDefectsOrigins struct {
 	mu        sync.Mutex
 	ByBead    map[string]DeployOrigin
@@ -134,7 +217,7 @@ func (f *FakeDefectsOrigins) DeployOrigin(_ context.Context, _ DefectsTarget, q 
 			}
 		}
 	}
-	if q.DeploySHA == "" {
+	if q.DeploySHA == "" && !q.NoHeadFallback {
 		return f.Head, nil
 	}
 	return DeployOrigin{}, nil
