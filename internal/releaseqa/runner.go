@@ -18,8 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/tehomio/lotan/internal/evalcore"
 	"github.com/tehomio/lotan/internal/pricing"
 	"github.com/tehomio/lotan/internal/releaseplan"
@@ -57,13 +55,13 @@ var (
 
 // Finding is one structured finding emitted by qa-breaker.
 type Finding struct {
-	ID        string `yaml:"id" json:"id"`
-	Severity  string `yaml:"severity" json:"severity"`
-	Location  string `yaml:"location" json:"location,omitempty"`
-	Invariant string `yaml:"invariant" json:"invariant,omitempty"`
-	Repro     string `yaml:"repro" json:"repro,omitempty"`
-	Observed  string `yaml:"observed" json:"observed,omitempty"`
-	Expected  string `yaml:"expected" json:"expected,omitempty"`
+	ID        string `json:"id"`
+	Severity  string `json:"severity"`
+	Location  string `json:"location,omitempty"`
+	Invariant string `json:"invariant,omitempty"`
+	Repro     string `json:"repro,omitempty"`
+	Observed  string `json:"observed,omitempty"`
+	Expected  string `json:"expected,omitempty"`
 }
 
 // Report is the lotan.release.qa.run/v1 document returned by Run.
@@ -357,14 +355,14 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 // allowlist:
 //   - Bare "No findings." (case-insensitive, optional trailing period) ->
 //     StatusPassed, empty findings.
-//   - Exactly one fenced YAML verdict block (empty, "yaml", or "yml" info
-//     string with no extra tokens, and only whitespace outside the fence)
-//     decoding strictly as a single YAML document with "findings" as its only
-//     top-level key and no comments, anchors, aliases, merge keys, or explicit
-//     tags -> StatusFailed if any finding has severity "must-fix" (or an
-//     unknown/empty severity), StatusPassed if empty/null or all findings are
-//     "advisory".
-//   - Any other, ambiguous, multi-document, or unparseable output fails closed.
+//   - Exactly one fenced JSON verdict block (exact lowercase "json" or empty
+//     info string with no extra tokens, and only whitespace outside the fence)
+//     containing a single JSON object {"findings":[...]} with no trailing data
+//     and no duplicate keys at any level. Each finding must be a non-null JSON
+//     object with only known string fields and exact lowercase severity
+//     "must-fix" or "advisory" -> StatusFailed if any finding has severity
+//     "must-fix", StatusPassed if empty or all findings are "advisory".
+//   - Any other, ambiguous, or unparseable output fails closed.
 func ParseVerdict(text string) (string, []Finding, error) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -374,11 +372,11 @@ func ParseVerdict(text string) (string, []Finding, error) {
 		return StatusPassed, []Finding{}, nil
 	}
 
-	yamlDoc, err := extractFindingsYAML(trimmed)
+	jsonDoc, err := extractFindingsJSON(trimmed)
 	if err != nil {
 		return StatusFailed, nil, err
 	}
-	findings, err := decodeStrictFindingsYAML(yamlDoc)
+	findings, err := decodeStrictFindingsJSON(jsonDoc)
 	if err != nil {
 		return StatusFailed, nil, err
 	}
@@ -387,9 +385,7 @@ func ParseVerdict(text string) (string, []Finding, error) {
 	}
 	mustFix := 0
 	for i := range findings {
-		sev := strings.ToLower(strings.TrimSpace(findings[i].Severity))
-		findings[i].Severity = sev
-		switch sev {
+		switch findings[i].Severity {
 		case SeverityMustFix:
 			mustFix++
 		case SeverityAdvisory:
@@ -412,7 +408,7 @@ type fencedBlock struct {
 	body string
 }
 
-func extractFindingsYAML(text string) (string, error) {
+func extractFindingsJSON(text string) (string, error) {
 	lines := strings.Split(text, "\n")
 	inFence := false
 	var fenceChar byte
@@ -452,19 +448,19 @@ func extractFindingsYAML(text string) (string, error) {
 
 	switch len(blocks) {
 	case 0:
-		return "", errors.New("qa-breaker output did not match contract ('No findings.' or fenced YAML findings block)")
+		return "", errors.New("qa-breaker output did not match contract ('No findings.' or fenced JSON findings block)")
 	case 1:
 	default:
 		return "", errors.New("qa-breaker emitted multiple fenced blocks (ambiguous verdict)")
 	}
 
 	vb := blocks[0]
-	if vb.lang != "" && vb.lang != "yaml" && vb.lang != "yml" {
-		return "", fmt.Errorf("qa-breaker verdict block must use a plain yaml fence, got %q", vb.lang)
+	if vb.lang != "" && vb.lang != "json" {
+		return "", fmt.Errorf("qa-breaker verdict block must use a plain json fence, got %q", vb.lang)
 	}
 
 	if strings.TrimSpace(strings.Join(outside, "\n")) != "" {
-		return "", errors.New("qa-breaker emitted non-whitespace content outside the single YAML block")
+		return "", errors.New("qa-breaker emitted non-whitespace content outside the single JSON block")
 	}
 	return vb.body, nil
 }
@@ -488,7 +484,7 @@ func parseOpeningFence(trimmed string) (byte, int, string, bool) {
 	if ch == '`' && strings.ContainsRune(info, '`') {
 		return 0, 0, "", false
 	}
-	return ch, n, strings.ToLower(info), true
+	return ch, n, info, true
 }
 
 func isClosingFence(trimmed string, ch byte, minLen int) bool {
@@ -503,100 +499,149 @@ func isClosingFence(trimmed string, ch byte, minLen int) bool {
 	return true
 }
 
-func decodeStrictFindingsYAML(yamlDoc string) ([]Finding, error) {
-	nodeDec := yaml.NewDecoder(strings.NewReader(yamlDoc))
-	var doc yaml.Node
-	if err := nodeDec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("qa-breaker findings YAML invalid: %w", err)
-	}
-	var extra yaml.Node
-	if err := nodeDec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, errors.New("qa-breaker findings YAML contains multiple documents")
-	}
-	if extra.HeadComment != "" || extra.LineComment != "" || extra.FootComment != "" {
-		return nil, errors.New("qa-breaker findings YAML must not contain comments")
-	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
-		return nil, errors.New("qa-breaker findings YAML must be a single mapping document")
-	}
-	if err := validateFindingsAST(&doc); err != nil {
+var allowedFindingKeys = map[string]struct{}{
+	"id":        {},
+	"severity":  {},
+	"location":  {},
+	"invariant": {},
+	"repro":     {},
+	"observed":  {},
+	"expected":  {},
+}
+
+func decodeStrictFindingsJSON(jsonDoc string) ([]Finding, error) {
+	if err := rejectDuplicateJSONKeys(jsonDoc); err != nil {
 		return nil, err
 	}
-	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return nil, errors.New("qa-breaker findings YAML must be a mapping with top-level 'findings' key")
+
+	var root map[string]json.RawMessage
+	rootDec := json.NewDecoder(strings.NewReader(jsonDoc))
+	if err := rootDec.Decode(&root); err != nil {
+		return nil, fmt.Errorf("qa-breaker findings JSON invalid: %w", err)
 	}
-	if len(root.Content) != 2 || root.Content[0].Kind != yaml.ScalarNode || root.Content[0].Value != "findings" {
-		return nil, errors.New("qa-breaker findings YAML must contain 'findings' as its only top-level key")
+	if rootDec.More() {
+		return nil, errors.New("qa-breaker findings JSON contains trailing data")
 	}
-	val := root.Content[1]
-	if val == nil {
-		return nil, errors.New("qa-breaker findings value is invalid")
+	var trailing any
+	if err := rootDec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, errors.New("qa-breaker findings JSON contains trailing data")
 	}
-	switch val.Kind {
-	case yaml.ScalarNode:
-		if val.Tag != "!!null" {
-			return nil, errors.New("qa-breaker findings must be a list or null")
+	if root == nil {
+		return nil, errors.New("qa-breaker findings JSON must be an object")
+	}
+	rawFindings, ok := root["findings"]
+	if !ok || len(root) != 1 {
+		return nil, errors.New("qa-breaker findings JSON must contain 'findings' as its only top-level key")
+	}
+
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(rawFindings, &rawItems); err != nil {
+		return nil, fmt.Errorf("qa-breaker findings must be a JSON array: %w", err)
+	}
+	if rawItems == nil {
+		return nil, errors.New("qa-breaker findings must be a JSON array, not null")
+	}
+	for _, rawItem := range rawItems {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(rawItem, &obj); err != nil || obj == nil {
+			return nil, errors.New("qa-breaker findings entries must be non-null JSON objects")
 		}
-	case yaml.SequenceNode:
-		for _, item := range val.Content {
-			if item == nil || item.Kind != yaml.MappingNode || len(item.Content) == 0 {
-				return nil, errors.New("qa-breaker findings entries must be non-empty mappings")
+		if len(obj) == 0 {
+			return nil, errors.New("qa-breaker findings entries must be non-empty JSON objects")
+		}
+		for k, v := range obj {
+			if _, known := allowedFindingKeys[k]; !known {
+				return nil, fmt.Errorf("qa-breaker findings entry contains unknown key %q", k)
+			}
+			tv := bytes.TrimSpace(v)
+			if len(tv) == 0 || tv[0] != '"' {
+				return nil, fmt.Errorf("qa-breaker findings field %q must be a JSON string", k)
 			}
 		}
-	default:
-		return nil, errors.New("qa-breaker findings must be a list or null")
 	}
 
 	var parsed struct {
-		Findings []Finding `yaml:"findings"`
+		Findings []Finding `json:"findings"`
 	}
-	strictDec := yaml.NewDecoder(strings.NewReader(yamlDoc))
-	strictDec.KnownFields(true)
+	strictDec := json.NewDecoder(strings.NewReader(jsonDoc))
+	strictDec.DisallowUnknownFields()
 	if err := strictDec.Decode(&parsed); err != nil {
-		return nil, fmt.Errorf("qa-breaker findings YAML invalid: %w", err)
+		return nil, fmt.Errorf("qa-breaker findings JSON invalid: %w", err)
 	}
-	if val.Kind == yaml.SequenceNode && len(parsed.Findings) != len(val.Content) {
+	if strictDec.More() {
+		return nil, errors.New("qa-breaker findings JSON contains trailing data")
+	}
+	if err := strictDec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, errors.New("qa-breaker findings JSON contains trailing data")
+	}
+	if len(parsed.Findings) != len(rawItems) {
 		return nil, errors.New("qa-breaker findings list contained malformed entries")
 	}
 	return parsed.Findings, nil
 }
 
-func validateFindingsAST(n *yaml.Node) error {
-	if n == nil {
+func rejectDuplicateJSONKeys(body string) error {
+	dec := json.NewDecoder(strings.NewReader(body))
+	if err := checkJSONValue(dec); err != nil {
+		return err
+	}
+	if tok, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return fmt.Errorf("qa-breaker findings JSON contains trailing data: %w", err)
+		}
+		return fmt.Errorf("qa-breaker findings JSON contains trailing data (%v)", tok)
+	}
+	return nil
+}
+
+func checkJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("qa-breaker findings JSON invalid: %w", err)
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
 		return nil
 	}
-	if n.HeadComment != "" || n.LineComment != "" || n.FootComment != "" {
-		return errors.New("qa-breaker findings YAML must not contain comments")
-	}
-	if n.Anchor != "" {
-		return errors.New("qa-breaker findings YAML must not use anchors")
-	}
-	if n.Kind == yaml.AliasNode || n.Alias != nil {
-		return errors.New("qa-breaker findings YAML must not use aliases")
-	}
-	if n.Style&yaml.TaggedStyle != 0 {
-		return fmt.Errorf("qa-breaker findings YAML must not use explicit tags (%s)", n.Tag)
-	}
-	if n.Kind == yaml.MappingNode {
-		seen := make(map[string]bool, len(n.Content)/2)
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			k := n.Content[i]
-			if k.Kind != yaml.ScalarNode {
-				return errors.New("qa-breaker findings YAML mapping keys must be scalars")
+	switch delim {
+	case '{':
+		seen := make(map[string]bool)
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return fmt.Errorf("qa-breaker findings JSON invalid: %w", err)
 			}
-			if k.Tag == "!!merge" || k.Value == "<<" {
-				return errors.New("qa-breaker findings YAML must not use merge keys")
+			key, ok := keyTok.(string)
+			if !ok {
+				return errors.New("qa-breaker findings JSON object key must be a string")
 			}
-			if seen[k.Value] {
-				return fmt.Errorf("qa-breaker findings YAML contains duplicate key %q", k.Value)
+			if seen[key] {
+				return fmt.Errorf("qa-breaker findings JSON contains duplicate key %q", key)
 			}
-			seen[k.Value] = true
+			seen[key] = true
+			if err := checkJSONValue(dec); err != nil {
+				return err
+			}
 		}
-	}
-	for _, child := range n.Content {
-		if err := validateFindingsAST(child); err != nil {
-			return err
+		endTok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("qa-breaker findings JSON invalid: %w", err)
+		}
+		if endTok != json.Delim('}') {
+			return errors.New("qa-breaker findings JSON expected closing '}'")
+		}
+	case '[':
+		for dec.More() {
+			if err := checkJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("qa-breaker findings JSON invalid: %w", err)
+		}
+		if endTok != json.Delim(']') {
+			return errors.New("qa-breaker findings JSON expected closing ']'")
 		}
 	}
 	return nil
@@ -606,11 +651,15 @@ func maskReport(rep *Report, secret string) {
 	if secret == "" {
 		return
 	}
-	escaped := url.QueryEscape(secret)
+	queryEscaped := url.QueryEscape(secret)
+	pathEscaped := url.PathEscape(secret)
 	redact := func(s string) string {
 		s = strings.ReplaceAll(s, secret, "***")
-		if escaped != "" && escaped != secret {
-			s = strings.ReplaceAll(s, escaped, "***")
+		if queryEscaped != "" && queryEscaped != secret {
+			s = strings.ReplaceAll(s, queryEscaped, "***")
+		}
+		if pathEscaped != "" && pathEscaped != secret && pathEscaped != queryEscaped {
+			s = strings.ReplaceAll(s, pathEscaped, "***")
 		}
 		return s
 	}
@@ -647,7 +696,7 @@ func ValidateEndpointURL(raw string) (string, error) {
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", evalcore.Refusef("invalid --rc-endpoint-url %q: must be an http:// or https:// URL", raw)
+		return "", evalcore.Refusef("invalid --rc-endpoint-url: must be an http:// or https:// URL")
 	}
 	if u.User != nil {
 		return "", evalcore.Refusef("invalid --rc-endpoint-url: must not contain embedded userinfo credentials")
@@ -897,10 +946,10 @@ func buildIsolatedPrompt(
 	b.WriteString("\nConstraints:\n")
 	b.WriteString("- Probe the live booted RC endpoint strictly for regressions and contract violations introduced by the diff in `rc.diff`.\n")
 	b.WriteString("- Keep all ephemeral probe files strictly under the ephemeral probe scratch directory; never modify the repository.\n")
-	b.WriteString("- Strict final-message output contract (machine-parsed fail-closed): your final message MUST be ONLY either:\n")
+	b.WriteString("- Strict final-message output contract (overrides the qa-breaker persona's default YAML `<output-contract>`; machine-parsed fail-closed — emit JSON, not YAML): your final message MUST be ONLY either:\n")
 	b.WriteString("  1. Literally `No findings.` with no surrounding prose or other text when all probes pass with no findings; OR\n")
-	b.WriteString("  2. Exactly one ```yaml fenced block (plain `yaml` info string, no extra tokens) and NOTHING else outside the fence (whitespace only).\n")
-	b.WriteString("     The block must be a single YAML document with `findings` as its only top-level key, mapping to a list of non-null objects with known fields (`id`, `severity` of `must-fix` or `advisory`, `location`, `invariant`, `repro`, `observed`, `expected`), with no YAML comments, anchors, aliases, merge keys (`<<`), or explicit tags. Put all explanatory detail inside the finding fields, never outside the fence.\n")
+	b.WriteString("  2. Exactly one ```json fenced block (exact lowercase `json` info string, or empty info string, with no extra tokens) and NOTHING else outside the fence (whitespace only).\n")
+	b.WriteString("     The block must contain a single JSON object `{\"findings\":[...]}` with no trailing data and no duplicate keys at any level. Each item in `findings` must be a non-null JSON object with only known string fields (`id`, `severity` of exact lowercase `must-fix` or `advisory`, `location`, `invariant`, `repro`, `observed`, `expected`). Put all explanatory detail inside the finding fields, never outside the fence.\n")
 	return b.String()
 }
 

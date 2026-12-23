@@ -608,7 +608,7 @@ func TestReleaseQualifyLayer2RequiresQABreakerAndFoldsTierB(t *testing.T) {
 	}
 
 	// 3. Failing qa-breaker (must-fix) fails Layer2 and Verdict even when Tier B is skipped.
-	fakeQA.finalText = "```yaml\nfindings:\n  - {id: qa-rc-bug, severity: must-fix, location: /healthz, invariant: 200, repro: curl, observed: 500, expected: 200}\n```"
+	fakeQA.finalText = "```json\n{\"findings\":[{\"id\":\"qa-rc-bug\",\"severity\":\"must-fix\",\"location\":\"/healthz\",\"invariant\":\"200\",\"repro\":\"curl\",\"observed\":\"500\",\"expected\":\"200\"}]}\n```"
 	code, out, _ = runCapture(t, "--repo", dir, "release", "qualify",
 		"--layer", "2", "--approve-model-run",
 		"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "TEST_RC_LLM_KEY",
@@ -627,7 +627,18 @@ func TestReleaseQualifyLayer2RequiresQABreakerAndFoldsTierB(t *testing.T) {
 		t.Fatalf("unexpected layer 2 fail doc: qa=%+v readiness=%+v", qdoc.QA, qdoc.Readiness)
 	}
 
-	// 4. deriveLayer2Status never passes without qa-breaker pass, and fails if Tier B fails.
+	// 4. Standalone `release golden run --tier agentic` exits 0 with status=skipped on empty Tier B selection.
+	code, out, errs = runCapture(t, "--repo", dir, "release", "golden", "run",
+		"--tier", "agentic", "--approve-model-run",
+		"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "TEST_RC_LLM_KEY", "--json")
+	if code != exitOK || errs != "" {
+		t.Fatalf("standalone golden tier B skipped: code=%d err=%q out=%s", code, errs, out)
+	}
+	if gdoc := decode(t, out); gdoc["status"] != "skipped" {
+		t.Fatalf("standalone golden tier B status = %v, want skipped (doc=%v)", gdoc["status"], gdoc)
+	}
+
+	// 5. deriveLayer2Status never passes without qa-breaker pass, and fails if Tier B fails.
 	if got := deriveLayer2Status("", releaseplan.StatusPassed); got != releaseplan.StatusFailed {
 		t.Fatalf("empty qaStatus with passed Tier B = %q, want failed", got)
 	}

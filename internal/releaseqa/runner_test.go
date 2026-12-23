@@ -170,7 +170,7 @@ func TestRunRefusesInvalidAdmissionAndEnforcesIsolationAndReadOnly(t *testing.T)
 	})
 
 	t.Run("fails closed on must-fix finding and unparseable output", func(t *testing.T) {
-		mustFixOut := "```yaml\nfindings:\n  - {id: qa-broken-auth, severity: must-fix, location: /api/v1/healthz, invariant: auth, repro: curl, observed: 500, expected: 200}\n```"
+		mustFixOut := "```json\n{\"findings\":[{\"id\":\"qa-broken-auth\",\"severity\":\"must-fix\",\"location\":\"/api/v1/healthz\",\"invariant\":\"auth\",\"repro\":\"curl\",\"observed\":\"500\",\"expected\":\"200\"}]}\n```"
 		r := &fakeRunner{finalText: mustFixOut}
 		rep, err := releaseqa.Run(context.Background(), releaseqa.Options{
 			ApproveModelRun: true,
@@ -206,17 +206,18 @@ func TestRunRefusesInvalidAdmissionAndEnforcesIsolationAndReadOnly(t *testing.T)
 
 func TestRunMasksProbeTokenInFindingsAndErrors(t *testing.T) {
 	repo, _ := initTestRepo(t)
-	const secret = "rc-probe-secret-9f8e7d6c"
+	const secret = "rc-probe secret 9f8e7d6c"
 
-	// Token in finding repro/observed must be masked out of JSON report and passed in spec.Secrets.
+	// Token in finding repro/observed and endpoint URL (raw, query-escaped, path-escaped)
+	// must be masked out of JSON report and passed in spec.Secrets.
 	rFinding := &fakeRunner{
-		finalText: "```yaml\nfindings:\n  - {id: qa-tok, severity: must-fix, location: /healthz, invariant: no-leak, repro: 'curl -H \"Authorization: Bearer " + secret + "\" http://127.0.0.1:18080', observed: 'echoed " + secret + "', expected: 200}\n```",
+		finalText: "```json\n{\"findings\":[{\"id\":\"qa-tok\",\"severity\":\"must-fix\",\"location\":\"/healthz\",\"invariant\":\"no-leak\",\"repro\":\"curl -H 'Authorization: Bearer " + secret + "' http://127.0.0.1:18080\",\"observed\":\"echoed " + secret + "\",\"expected\":\"200\"}]}\n```",
 	}
 	rep, err := releaseqa.Run(context.Background(), releaseqa.Options{
 		ApproveModelRun: true,
 		Runner:          rFinding,
 		RepoRoot:        repo,
-		RCEndpointURL:   "http://127.0.0.1:18080?token=" + secret,
+		RCEndpointURL:   "http://127.0.0.1:18080/rc-probe%20secret%209f8e7d6c?token=rc-probe+secret+9f8e7d6c",
 		RCProbeToken:    secret,
 	})
 	if err != nil {
@@ -229,8 +230,13 @@ func TestRunMasksProbeTokenInFindingsAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal report: %v", err)
 	}
-	if strings.Contains(string(raw), secret) {
+	if strings.Contains(string(raw), secret) || strings.Contains(string(raw), "9f8e7d6c") {
 		t.Fatalf("probe token leaked into findings JSON report: %s", raw)
+	}
+
+	// Invalid --rc-endpoint-url admission error must not echo the raw URL or embedded token.
+	if _, err := releaseqa.ValidateEndpointURL("http:///x?t=TOK_LEAK"); !errors.Is(err, evalcore.ErrRefused) || strings.Contains(err.Error(), "TOK_LEAK") {
+		t.Fatalf("ValidateEndpointURL invalid URL: err = %v, want ErrRefused without raw URL", err)
 	}
 
 	// Token echoed in trial error / stderr tail must also be masked.
@@ -255,116 +261,165 @@ func TestRunMasksProbeTokenInFindingsAndErrors(t *testing.T) {
 
 func TestParseVerdictFailsClosedOnAmbiguousOutput(t *testing.T) {
 	failCases := []struct {
-		name string
-		text string
+		name    string
+		text    string
+		wantErr bool
 	}{
 		{
-			name: "multiple fenced yaml blocks",
-			text: "Example:\n```yaml\nfindings: []\n```\nActual:\n```yaml\nfindings:\n  - {id: qa-crash, severity: must-fix, location: /api, invariant: 200, repro: curl, observed: 500, expected: 200}\n```\n",
+			name:    "prose outside single json block",
+			text:    "All probes completed cleanly; one minor note below.\n\n```json\n{\"findings\":[{\"id\":\"qa-note\",\"severity\":\"advisory\",\"location\":\"/healthz\"}]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "multi-document yaml in single fence",
-			text: "```yaml\nfindings: []\n---\nfindings:\n  - {id: qa-bug, severity: must-fix}\n```\n",
+			name:    "contradictory prose before No findings.",
+			text:    "Probe 3 crashed the RC server (500, panic) - this is a must-fix regression.\nNo findings.",
+			wantErr: true,
 		},
 		{
-			name: "nested findings under unknown top-level key",
-			text: "```yaml\nreport:\n  findings:\n    - {id: qa-bug, severity: must-fix}\n```\n",
+			name:    "fullwidth prose outside json block",
+			text:    "\uff2d\uff35\uff33\uff34\uff0d\uff26\uff29\uff38: auth bypass on /api\n\n```json\n{\"findings\":[]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "yaml empty findings plus json must-fix block",
-			text: "```yaml\nfindings: []\n```\n```json\n{\"findings\":[{\"id\":\"qa-bug\",\"severity\":\"must-fix\"}]}\n```\n",
+			name:    "two fenced json blocks",
+			text:    "```json\n{\"findings\":[]}\n```\n```json\n{\"findings\":[{\"id\":\"qa-crash\",\"severity\":\"must-fix\",\"location\":\"/api\",\"invariant\":\"200\",\"repro\":\"curl\",\"observed\":\"500\",\"expected\":\"200\"}]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "unknown top-level key alongside findings",
-			text: "```yaml\nfindings: []\nsummary: all good\n```\n",
+			name:    "yaml info string rejected",
+			text:    "```yaml\nfindings: []\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "json-only verdict fence",
-			text: "```json\n{\"findings\": []}\n```\n",
+			name:    "uppercase JSON info string rejected",
+			text:    "```JSON\n{\"findings\":[]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "unfenced findings without yaml fence",
-			text: "findings: []\n",
+			name:    "opening fence info string with extra tokens",
+			text:    "```json severity=must-fix blocker\n{\"findings\":[]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "contradictory prose before No findings.",
-			text: "Probe 3 crashed the RC server (500, panic) - this is a must-fix regression.\nNo findings.",
+			name:    "unfenced json object",
+			text:    "{\"findings\":[]}\n",
+			wantErr: true,
 		},
 		{
-			name: "plain prose outside single yaml block",
-			text: "All probes completed cleanly; one minor note below.\n\n```yaml\nfindings:\n  - {id: qa-note, severity: advisory, location: /healthz}\n```\n",
+			name:    "trailing json object after verdict",
+			text:    "```json\n{\"findings\":[]}\n{\"findings\":[{\"id\":\"qa-bug\",\"severity\":\"must-fix\"}]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "fullwidth prose outside yaml block",
-			text: "\uff2d\uff35\uff33\uff34\uff0d\uff26\uff29\uff38: auth bypass on /api\n\n```yaml\nfindings: []\n```\n",
+			name:    "trailing junk after json verdict",
+			text:    "```json\n{\"findings\":[]} // must-fix\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "opening fence info string with extra tokens",
-			text: "```yaml severity=must-fix blocker\nfindings: []\n```\n",
+			name:    "duplicate top-level key",
+			text:    "```json\n{\"findings\":[{\"id\":\"qa-bug\",\"severity\":\"must-fix\"}],\"findings\":[]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "tilde opening fence info string with extra tokens",
-			text: "~~~yml must-fix: /api/auth\nfindings: []\n~~~\n",
+			name:    "duplicate key in finding object",
+			text:    "```json\n{\"findings\":[{\"id\":\"qa-m\",\"severity\":\"must-fix\",\"severity\":\"advisory\"}]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "yaml comment inside verdict block",
-			text: "```yaml\nfindings: []\n# - {id: qa-x, severity: must-fix, location: /api/auth}\n```\n",
+			name:    "case-variant duplicate key in finding object",
+			text:    "```json\n{\"findings\":[{\"id\":\"qa-m\",\"severity\":\"must-fix\",\"SEVERITY\":\"advisory\"}]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "inline yaml comment on finding entry",
-			text: "```yaml\nfindings:\n  - {id: qa-note, severity: advisory} # severity: must-fix really\n```\n",
+			name:    "unknown top-level key alongside findings",
+			text:    "```json\n{\"findings\":[],\"summary\":\"all good\"}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "yaml merge key overriding severity",
-			text: "```yaml\nfindings:\n  - {<<: {severity: must-fix}, id: qa-m, severity: advisory}\n```\n",
+			name:    "nested findings under unknown top-level key",
+			text:    "```json\n{\"report\":{\"findings\":[{\"id\":\"qa-bug\",\"severity\":\"must-fix\"}]}}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "yaml anchor and alias",
-			text: "```yaml\nfindings:\n  - &f {id: qa-note, severity: advisory}\n  - *f\n```\n",
+			name:    "unknown key inside finding object",
+			text:    "```json\n{\"findings\":[{\"id\":\"qa-a\",\"severity\":\"advisory\",\"extra\":\"must-fix\"}]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "explicit yaml tag on findings",
-			text: "```yaml\nfindings: !!null []\n```\n",
+			name:    "null findings array",
+			text:    "```json\n{\"findings\":null}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "duplicate key in finding mapping",
-			text: "```yaml\nfindings:\n  - {id: qa-m, severity: must-fix, severity: advisory}\n```\n",
+			name:    "null finding entry",
+			text:    "```json\n{\"findings\":[null]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "unknown severity value",
-			text: "```yaml\nfindings:\n  - {id: qa-m, severity: critical}\n```\n",
+			name:    "empty object finding entry",
+			text:    "```json\n{\"findings\":[{}]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "null finding list item",
-			text: "```yaml\nfindings:\n  -\n```\n",
+			name:    "non-string field value in finding",
+			text:    "```json\n{\"findings\":[{\"id\":\"qa-a\",\"severity\":\"advisory\",\"observed\":500}]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "tilde null finding list item",
-			text: "```yaml\nfindings: [~]\n```\n",
+			name:    "null field value in finding",
+			text:    "```json\n{\"findings\":[{\"id\":\"qa-a\",\"severity\":\"advisory\",\"observed\":null}]}\n```\n",
+			wantErr: true,
 		},
 		{
-			name: "empty mapping finding list item",
-			text: "```yaml\nfindings: [{}]\n```\n",
+			name:    "wrong severity case",
+			text:    "```json\n{\"findings\":[{\"id\":\"qa-m\",\"severity\":\"ADVISORY\"}]}\n```\n",
+			wantErr: true,
+		},
+		{
+			name:    "severity with trailing whitespace",
+			text:    "```json\n{\"findings\":[{\"id\":\"qa-m\",\"severity\":\"advisory\u00a0\"}]}\n```\n",
+			wantErr: true,
+		},
+		{
+			name:    "unknown severity value",
+			text:    "```json\n{\"findings\":[{\"id\":\"qa-m\",\"severity\":\"critical\"}]}\n```\n",
+			wantErr: true,
+		},
+		{
+			name:    "must-fix finding fails verdict",
+			text:    "```json\n{\"findings\":[{\"id\":\"qa-m\",\"severity\":\"must-fix\",\"location\":\"/healthz\",\"observed\":\"500\",\"expected\":\"200\"}]}\n```\n",
+			wantErr: false,
 		},
 	}
 	for _, tc := range failCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if verdict, _, err := releaseqa.ParseVerdict(tc.text); verdict != releaseqa.StatusFailed || err == nil {
-				t.Fatalf("ParseVerdict = (%q, err=%v), want failed with error", verdict, err)
+			verdict, _, err := releaseqa.ParseVerdict(tc.text)
+			if verdict != releaseqa.StatusFailed {
+				t.Fatalf("ParseVerdict = (%q, err=%v), want failed", verdict, err)
+			}
+			if tc.wantErr && err == nil {
+				t.Fatalf("ParseVerdict = (%q, err=nil), want non-nil error", verdict)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("ParseVerdict = (%q, err=%v), want nil error for valid must-fix", verdict, err)
 			}
 		})
 	}
 
-	// Bare "No findings." and valid single fenced YAML blocks (whitespace-only outside) still pass cleanly.
+	// Bare "No findings.", empty findings list, and valid single advisory-only JSON blocks pass cleanly.
 	if verdict, findings, err := releaseqa.ParseVerdict("  No findings.\n"); verdict != releaseqa.StatusPassed || len(findings) != 0 || err != nil {
 		t.Fatalf("bare No findings. = (%q, %v, %v), want passed", verdict, findings, err)
 	}
-	if verdict, findings, err := releaseqa.ParseVerdict("```yaml\nfindings:\n```\n"); verdict != releaseqa.StatusPassed || len(findings) != 0 || err != nil {
-		t.Fatalf("null findings YAML = (%q, %v, %v), want passed", verdict, findings, err)
+	if verdict, findings, err := releaseqa.ParseVerdict("```json\n{\"findings\": []}\n```\n"); verdict != releaseqa.StatusPassed || len(findings) != 0 || err != nil {
+		t.Fatalf("empty findings JSON = (%q, %v, %v), want passed", verdict, findings, err)
 	}
-	advisoryOnly := "\n```yaml\nfindings:\n  - {id: qa-note, severity: advisory, location: /healthz, observed: slow, expected: fast}\n```\n"
+	advisoryOnly := "\n```json\n{\"findings\":[{\"id\":\"qa-note\",\"severity\":\"advisory\",\"location\":\"/healthz\",\"observed\":\"slow\",\"expected\":\"fast\"}]}\n```\n"
 	if verdict, findings, err := releaseqa.ParseVerdict(advisoryOnly); verdict != releaseqa.StatusPassed || len(findings) != 1 || err != nil {
 		t.Fatalf("single advisory-only block = (%q, %v, %v), want passed with 1 advisory", verdict, findings, err)
+	}
+	advisoryPlainFence := "```\n{\"findings\":[{\"id\":\"qa-note\",\"severity\":\"advisory\"}]}\n```\n"
+	if verdict, findings, err := releaseqa.ParseVerdict(advisoryPlainFence); verdict != releaseqa.StatusPassed || len(findings) != 1 || err != nil {
+		t.Fatalf("empty-info-string advisory-only block = (%q, %v, %v), want passed with 1 advisory", verdict, findings, err)
 	}
 }
 
