@@ -57,6 +57,8 @@ Top-level `[release_pipeline]` (`golden_model`, `golden_tier`, `golden_max_cost_
 
 ## 4. Two-Layer RC Qualification & `.github/workflows/rc_qualify.yml`
 
+Push-triggered runs of `.github/workflows/rc_qualify.yml` on `main` are gated behind the repository variable `LOTAN_RC_QUALIFY_ON_PUSH == 'true'`: when unset (or any other value), `rc_tag` and every downstream job (`rc_release`, `rc_sandbox_layer1`, `rc_agentic_layer2`, `rc_attest`, `rc_prune`) are skipped cleanly so the run never tags, builds, attests, prunes, or fails. `workflow_dispatch` on `refs/heads/main` always runs regardless of `LOTAN_RC_QUALIFY_ON_PUSH`. Activation sequence: apply the `tehomio/tevel` Vault change adding `rc_qualify.yml@refs/heads/main` to `lotan_release_callers`, verify with one `workflow_dispatch` run, then set `LOTAN_RC_QUALIFY_ON_PUSH=true`.
+
 1. **RC Tag & Build (`rc_tag` -> `rc_release`):** `.config/mise/scripts/lotan-rc-tag.sh` cuts `v<next>-rc.<N>.<sha7>` strictly at `refs/heads/main` tip (respecting `RELEASE_HOLD`), then invokes `.github/workflows/release.yml` via `workflow_call`, preserving `release.yml`'s Vault OIDC `lotan-release` and separated build/publish pod boundary. Older RC GitHub Releases are pruned by `release_prune.py --line shachar --kind rc --keep 5` (never deleting git tags).
 2. **Layer 1 Deterministic RC Sandbox (`rc_sandbox_layer1`, `ubuntu-latest`, `<= 20m`):** `.config/mise/scripts/lotan-rc-sandbox.sh` runs:
    - `v(N-1) -> RC` Postgres forward migration in the real distroless `lotan-server` container + concurrent startup race check (`lotan-71za`);

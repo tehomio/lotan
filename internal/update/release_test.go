@@ -220,6 +220,32 @@ func TestNewestIn(t *testing.T) {
 	run("with stable reversed", rev(with), "0.4.1", "0.4.1")
 }
 
+func TestNewestInIgnoresRCReleases(t *testing.T) {
+	const nightly = "v0.19.1-nightly.20261223010203.abc1234"
+	rcOnly := []Release{
+		{Tag: "v0.19.1-rc.1.deadbee", Prerelease: true},
+		{Tag: "v0.20.0-rc.2.cafebab", Prerelease: true},
+		{Tag: "v9.0.0-rc.1.1234567", Prerelease: false},
+	}
+	for _, ch := range []Channel{ChannelStable, ChannelNightly, ""} {
+		if got, ok := NewestIn(rcOnly, ch); ok {
+			t.Errorf("NewestIn(rcOnly, %q) = %v, true; want none", ch, got)
+		}
+	}
+
+	mixed := append([]Release{
+		{Tag: "v0.19.0"},
+		{Tag: nightly, Prerelease: true},
+	}, rcOnly...)
+	if got, ok := NewestIn(mixed, ChannelStable); !ok || got.String() != "0.19.0" {
+		t.Errorf("NewestIn(mixed, stable) = %v, %v; want 0.19.0", got, ok)
+	}
+	wantNightly := strings.TrimPrefix(nightly, TagPrefix)
+	if got, ok := NewestIn(mixed, ChannelNightly); !ok || got.String() != wantNightly {
+		t.Errorf("NewestIn(mixed, nightly) = %v, %v; want %s", got, ok, wantNightly)
+	}
+}
+
 func lotanRelease(t *testing.T, version string) ResolvedRelease {
 	t.Helper()
 	v, err := ParseVersion(version)
