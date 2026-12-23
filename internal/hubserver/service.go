@@ -153,19 +153,18 @@ func (s *Service) Connect(stream grpc.BidiStreamingServer[hubpb.ConnectRequest, 
 	if hello == nil {
 		return status.Error(codes.InvalidArgument, "first Connect message must be hello")
 	}
+	// A scoped token is checked before the session lookup, so it cannot
+	// probe client ids outside its scope (NotFound vs Aborted): an unknown
+	// client and a foreign one answer the same PermissionDenied.
+	if err := authorizeClient(stream.Context(), s.reg, hello.GetClientId()); err != nil {
+		return err
+	}
 	done, err := s.reg.Session(hello.GetClientId(), hello.GetSessionId())
 	switch {
 	case errors.Is(err, ErrSupersededSession):
 		return status.Error(codes.Aborted, err.Error())
 	case err != nil:
 		return status.Error(codes.NotFound, err.Error())
-	}
-	repoName, err := s.reg.RepoName(hello.GetClientId())
-	if err != nil {
-		return status.Error(codes.NotFound, err.Error())
-	}
-	if err := authorizeRepo(stream.Context(), repoName); err != nil {
-		return err
 	}
 	c := newConn(hello.GetClientId(), hello.GetSessionId())
 	s.attach(c)

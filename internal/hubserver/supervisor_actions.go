@@ -2755,13 +2755,14 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Repo = a.HubRepoID
 	// One repository-scope check for every card kind, before any
-	// kind-specific path can act on the card or its plan.
+	// kind-specific path can act on the card or its plan. A card the caller
+	// may not see answers exactly like an unknown id (no existence oracle).
 	switch allowed, aerr := principalAllowsHubRepo(r, st, a.HubRepoID); {
 	case aerr != nil:
 		s.failInternal(w, r, ev, aerr)
 		return
 	case !allowed:
-		s.deny(w, r, ev, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for repository %q", a.HubRepoID))
+		s.deny(w, r, ev, http.StatusNotFound, "approval-not-found", "no such approval: "+id)
 		return
 	}
 	if a.Kind == approvalKindRenovateMerge && status == hubstore.ApprovalApproved {

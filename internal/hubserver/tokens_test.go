@@ -108,6 +108,19 @@ func TestWorkerTokenIsRestrictedToItsRepositories(t *testing.T) {
 	if err := connectErr(t, hub, scoped, regB); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("Connect to another repo's session = %v, want PermissionDenied", err)
 	}
+	// A foreign client answers like an unknown one whatever its session, so
+	// a scoped token learns nothing about clients outside its repositories.
+	unknown := status.Convert(connectErr(t, hub, scoped, &hubpb.RegisterResponse{ClientId: "nobody", SessionId: "nothing"}))
+	for name, r := range map[string]*hubpb.RegisterResponse{
+		"live session":  regB,
+		"wrong session": {ClientId: regB.GetClientId(), SessionId: "nothing"},
+	} {
+		got := status.Convert(connectErr(t, hub, scoped, r))
+		if got.Code() != codes.PermissionDenied || got.Code() != unknown.Code() ||
+			strings.ReplaceAll(got.Message(), regB.GetClientId(), "nobody") != unknown.Message() {
+			t.Fatalf("Connect to a foreign client's %s = %v, want the unknown-client answer %v", name, got.Err(), unknown.Err())
+		}
+	}
 
 	// Workers never reach supervisor streams.
 	sc, err := hub.SupervisorConnect(withBearer(scoped))

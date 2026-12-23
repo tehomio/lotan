@@ -1163,7 +1163,9 @@ before.
 - **Default deny.** Every `/api/v1/` route is classified by method and path. A
   `/repos/{repoId}/...`, `/clients/{clientId}/...` or `/leases/{leaseId}/...`
   route needs the repository (of the client or lease) in scope; an unknown
-  repository, client or lease is the same `403`. A path without a rule,
+  repository, client or lease is the same `403`, naming only the id asked
+  for. `POST /api/v1/approvals/{id}/decide` answers a card of another
+  repository exactly like an unknown id (`404` `approval-not-found`). A path without a rule,
   including an unknown one, is `403` (an all-repo token still gets `404`).
   Every refusal is audited as a denied `api.request`.
 - **Lists are filtered.** `GET /api/v1/clients`, `repos`, `leases`,
@@ -1188,9 +1190,10 @@ before.
   admin forgets it or after `DefaultSupervisorForgetAfter` (30 minutes).
 - **Token administration** (`GET|POST /api/v1/tokens`,
   `DELETE /api/v1/tokens/{tokenId}`) needs an all-repo admin token.
-- **gRPC.** `PaneDigest`, and a `SupervisorConnect` hello that binds a client
-  session, need the client's repository in scope; an unknown client is the
-  same `PermissionDenied`.
+- **gRPC.** `PaneDigest`, a worker `Connect` hello, and a `SupervisorConnect`
+  hello that binds a client session, need the client's repository in scope,
+  checked before the session; an unknown client is the same
+  `PermissionDenied`.
 - **Push webhooks.** A scoped admin may post to
   `/api/v1/alerts/webhook/{source}` and `/api/v1/defects/ingest/{source}` only
   for a source whose repositories it covers, as a supervisor token may.

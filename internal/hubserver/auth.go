@@ -1082,6 +1082,8 @@ func (s *Server) scopedAdminAdmitted(w http.ResponseWriter, r *http.Request, p P
 				writeError(w, http.StatusServiceUnavailable, "unavailable", "no hub store is configured")
 				return false
 			}
+			// A foreign lease answers exactly like an unknown one: the
+			// refusal names the lease id, never its repository.
 			l, err := s.opts.Store.GetLease(r.Context(), seg[3])
 			switch {
 			case errors.Is(err, hubstore.ErrLeaseNotFound):
@@ -1090,7 +1092,16 @@ func (s *Server) scopedAdminAdmitted(w http.ResponseWriter, r *http.Request, p P
 				writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
 				return false
 			}
-			return s.supervisorRepoAllowed(w, r, p, l.HubRepoID)
+			auditRepo = l.HubRepoID
+			repo, err := s.opts.Store.GetRepo(r.Context(), l.HubRepoID)
+			switch {
+			case err != nil && !errors.Is(err, hubstore.ErrNotFound):
+				writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
+				return false
+			case err == nil && p.AllowsRepo(repo.RepoName):
+				return true
+			}
+			return deny(fmt.Sprintf("token is not authorized for lease %q", seg[3]))
 		}
 	case "supervisors":
 		switch {

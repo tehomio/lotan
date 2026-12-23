@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -592,8 +593,19 @@ func TestLeaseRoutesFollowTokenScope(t *testing.T) {
 	if got := leaseRepos(h.all); !slices.Equal(got, []string{actionRepo, ownRepo}) {
 		t.Fatalf("all-repo admin leases = %v, want both", got)
 	}
-	if code, body := apiJSON(t, http.MethodPost, h.base+"/api/v1/leases/"+ids[0]+"/abort", h.scoped, `{"reason":"x"}`); code != http.StatusForbidden {
-		t.Fatalf("scoped abort of a foreign lease = %d %v, want 403", code, body)
+	// A foreign lease answers exactly like an unknown one: no repository in
+	// the refusal, so it is no existence oracle.
+	abort := func(id string) (int, map[string]any) {
+		code, body := apiJSON(t, http.MethodPost, h.base+"/api/v1/leases/"+id+"/abort", h.scoped, `{"reason":"x"}`)
+		if msg, _ := body["message"].(string); msg != "" {
+			body["message"] = strings.ReplaceAll(msg, id, "<id>")
+		}
+		return code, body
+	}
+	foreignCode, foreignBody := abort(ids[0])
+	unknownCode, unknownBody := abort("L-unknown")
+	if foreignCode != http.StatusForbidden || foreignCode != unknownCode || !maps.Equal(foreignBody, unknownBody) {
+		t.Fatalf("scoped abort of a foreign lease = %d %v, want the unknown-lease answer %d %v", foreignCode, foreignBody, unknownCode, unknownBody)
 	}
 
 	st := openTestStore(t)
