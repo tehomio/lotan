@@ -114,7 +114,7 @@ jobs:
     needs:
       - rc_tag
       - rc_release
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_release.result == 'success' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -193,7 +193,7 @@ jobs:
       - rc_tag
       - rc_release
       - rc_sandbox_layer1
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_release.result == 'success' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
     runs-on: lotan-trusted
     container:
       image: registry.infra.internal.tehom.io/ci-mise:latest
