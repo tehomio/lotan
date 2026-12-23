@@ -66,8 +66,10 @@ Across every Lotan surface — server merge readiness, held-PR monitoring, Relea
   }
   ```
 - **Edge case — clearing resolved conflicts on `BEHIND`:** Previously `clearResolved` only ran when `pr.Mergeable == "MERGEABLE" && pr.MergeStateStatus == "CLEAN"`. Now any eligible non-conflicting PR with `Mergeable == "MERGEABLE"` (including `CLEAN` and `BEHIND`) calls `clearResolved`, so a PR whose conflict was resolved onto a non-HEAD base does not stay stuck displaying `syncStatus: "conflict"` in the Hub UI.
-- **Behavior change in `act()` (`branch_sync.go:336-383`):** Since `needAction` contains only conflicting PRs, `act()` resolves `baseSHA` (skipping `BranchHeadSHA` completely when no eligible PR is conflicting) and calls `r.conflict(ctx, pr, prev, baseSHA, pair, "", false)`. It **never** calls `b.Forge.UpdateBranch(...)`.
+- **Behavior change in `act()` (`branch_sync.go:336-383`):** Since `needAction` contains only conflicting PRs, `act()` resolves `baseSHA` (skipping `BranchHeadSHA` completely when no eligible PR is conflicting) and calls `r.conflict(ctx, pr, prev, baseSHA, pair, "")`. It **never** calls `b.Forge.UpdateBranch(...)`.
   - `BranchSyncForge` retains `ListOpenPRs` and `BranchHeadSHA` (removing `UpdateBranch` from `BranchSyncForge` makes it structurally impossible for `BranchSyncer` to call `UpdateBranch`; `*hubforge.PullRequestsAdapter` continues to satisfy it automatically).
+  - **Lint hygiene (`golangci-lint` `unused`):** Remove now-unused unexported helpers/fields/imports in `branch_sync.go`: `maxUpdates()`, `cooldown()`, `actor()`, `syncRun.updates`, `syncRun.audit()`, `import "encoding/json"`, and the redundant `fromCall` parameter in `conflict()`, while keeping exported struct fields and constants (`MaxUpdatesPerRepo`, `Cooldown`, `Actor`, `DefaultBranchSyncMaxUpdatesPerRepo`, `DefaultBranchSyncCooldown`, `AuditActionPRSync`) backwards-compatible.
+  - **Test fixture (`branch_sync_test.go:283-305`):** Update `TestHostRunFiresShortSyncIntervalPromptly` to use a `CONFLICTING`/`DIRTY` PR fixture instead of `behindPR(...)` so `OnChange` still fires and the test does not hang.
   - Manual `POST /api/v1/repos/{repoId}/prs/{number}/update-branch` (`internal/hubserver/supervisor_actions.go:1795-1864`) still calls `PullRequests.UpdateBranch` directly and writes `hub_pr_sync_state`.
 
 ### 3. Conflict-Only Release Please Manager (`internal/hubsupervisor/release_prs.go`)
@@ -75,9 +77,9 @@ Across every Lotan surface — server merge readiness, held-PR monitoring, Relea
 - **Anchor:** `internal/hubsupervisor/release_prs.go:774-876`.
 - **Behavior change in `handle()` (`release_prs.go:774-783`):**
   - Keep `if mergeable == "CONFLICTING" || status == "DIRTY" { return r.conflict(ctx, pr, &next, "") }`.
-  - **Remove** `if status == "BEHIND" { return r.behind(ctx, pr, &next) }`, along with the now-unused `behind()` method, `r.syncs`, and `maxReleasePRSyncsPerRepo`.
+  - **Remove** `if status == "BEHIND" { return r.behind(ctx, pr, &next) }`, along with the now-unused unexported `behind()`, `syncCooldown()`, `r.syncs`, and `maxReleasePRSyncsPerRepo` (so `golangci-lint`'s `unused` check passes).
   - Remove `UpdateBranch` from `ReleasePRForge` (`*hubforge.PullRequestsAdapter` still satisfies it).
-- **Backwards compatibility:** Keep `ReleasePRManager.SyncCooldown`, `DefaultReleasePRSyncCooldown`, `[release_prs] sync_cooldown` (`internal/hubcmd/supervisor_config.go:448, 1639`), and `hubstore.ReleasePRSyncing` (`internal/hubstore/supervisor_state.go:68, 689`, `internal/hubserver/supervisor_actions.go:2520`) so existing supervisor configs do not fail startup with exit `2` and pre-upgrade `syncing` DB rows remain readable/filterable and naturally transition on the next tick to `awaiting_ci` / `awaiting_approval` / `merging` / `held`.
+- **Backwards compatibility:** Keep exported `ReleasePRManager.SyncCooldown`, `DefaultReleasePRSyncCooldown`, `AuditActionReleasePRSync`, `[release_prs] sync_cooldown` (`internal/hubcmd/supervisor_config.go:448, 1639`), and `hubstore.ReleasePRSyncing` (`internal/hubstore/supervisor_state.go:68, 689`, `internal/hubserver/supervisor_actions.go:2520`) so existing supervisor configs do not fail startup with exit `2` and pre-upgrade `syncing` DB rows remain readable/filterable and naturally transition on the next tick to `awaiting_ci` / `awaiting_approval` / `merging` / `held`.
 - **Flow for a `BEHIND` Release Please PR:**
   1. `CONFLICTING`/`DIRTY` check does not match.
   2. If `CIState == "unknown"` (and `!AllowNoChecks` or `ChecksHeld`) past `NudgeAfter`: performs the durable once-per-`head_sha` close/reopen nudge.
@@ -152,10 +154,11 @@ Across every Lotan surface — server merge readiness, held-PR monitoring, Relea
 
 ### 6. Build Formulas & Agent Assets (`.beads/formulas/`, `.lotan/`)
 
-- **`.beads/formulas/lotan-build.formula.toml:252`** & **`.beads/formulas/lotan-build-direct.formula.toml:210`** (bump formula `version` in both):
+- **`.beads/formulas/lotan-build.formula.toml:252`** & **`.beads/formulas/lotan-build-direct.formula.toml:195, 210`** (bump formula `version` in both):
+  - Update the `merge` step title in `lotan-build-direct.formula.toml:195` from `"(merge-only sync when conflicting or behind)"` to `"(merge-only sync on conflicts)"`.
   - In `merged-pr`: when `mergeable` is `MERGEABLE` and `mergeStateStatus` is not `DIRTY` (including `CLEAN` and `BEHIND`), skip syncing and squash-merge directly. Only when `mergeable` is `CONFLICTING` or `mergeStateStatus` is `DIRTY` run `lotan worktrees sync --worktree {{run_worktree}} --base "origin/${LOTAN_PR_BASE_BRANCH:-main}" --strategy merge`, resolve conflicts, run `review_carry_forward.py`, push normally, and wait for green CI.
 - **`.lotan/workflows/lotan-build.md:127`**: update the `Merge-only sync` bullet so `merged-pr` merges directly whenever GitHub reports the PR `MERGEABLE` (including `BEHIND`) and only merge-syncs on `CONFLICTING`/`DIRTY`.
-- **`.lotan/personas/release-mechanic.md:51`**: update `CONFLICTING`, `DIRTY` or `BEHIND` → `CONFLICTING` or `DIRTY`.
+- **`.lotan/personas/release-mechanic.md:51, 55`**: update `CONFLICTING`, `DIRTY` or `BEHIND` → `CONFLICTING` or `DIRTY` (line `51`), and `"is clean (no sync)"` → `"is mergeable (clean or behind, no sync)"` (line `55`).
 - **Mandatory Build gates per `AGENTS.md`:** Editing `.lotan/workflows/lotan-build.md` requires running `mise run go:adapters:render`, `mise run go:adapters:check`, `mise run go:personas:lint`, `mise run go:skills:lint`, AND the full `lotan skill eval` suite (`prepare --affected origin/main`, `run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 10`, `score --plan <dir> --json`), attaching the score report to the PR/bead.
 
 ### 7. Hub Web UI (`internal/hubui/web/` — `ux-designer`)
@@ -184,25 +187,27 @@ Unit tests cover all package-level readiness, flow, and UI decision permutations
 
 ## IT Impact
 
-**`update`** (4 existing Tier-1 scenarios in `internal/itest/seam_hub_test.go`; zero new IT slots added, keeping Tier-1 count unchanged):
+**`update`** (4 existing Tier-1 scenarios in `internal/itest/seam_hub_test.go`, updated incrementally in the owning packages that change each behavior so every PR targeting `epic/*` passes `go-integration` standalone; zero new IT slots added, keeping Tier-1 count unchanged):
 
-1. **`IT-HUB-07` (`TestITHubServerForgeIsPureGoHTTP`, `internal/itest/seam_hub_test.go:1540`):**
+1. **`IT-HUB-11` (`TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies`, `internal/itest/seam_hub_test.go:2022`):**
+   - **Wave 1 (`releasetrain-merge-readiness`):** Update step 3 (`seam_hub_test.go:2166-2177`) so admin `override` refuses a `DIRTY` state with `409 pr-conflicting` and **succeeds** on PR `#1` while `State: "behind"` and `CI: "success"` (leaving the repo in `patch-only`), without disturbing PRs `#2`–`#8` or step 4.
+   - **Wave 3 (`hubsupervisor-watchers-and-spec-sync`):** Bind `"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests"` in `SpecRefs`; update step 4 (`seam_hub_test.go:2201-2258`) so `BranchSyncer` makes **zero** `PUT .../update-branch` calls for `BEHIND` PRs, persists `status = "conflict"` in `hub_pr_sync_state` (visible in `GET /prs` and `GET /release-train`) and wakes once for a listed `DIRTY` held PR `#3`, and clears the conflict once `#3` becomes `MERGEABLE`/`BEHIND`; keep manual `POST /prs/{n}/update-branch` checks (`202`, `409 merge-conflict`, `409 head-moved`).
+2. **`IT-HUB-07` (`TestITHubServerForgeIsPureGoHTTP`, `internal/itest/seam_hub_test.go:1540`) — Wave 2 (`hubcloseout-conflict-only-merge`):**
    - Bind `"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees"` in `SpecRefs` (alongside existing `Release-train capability gate and PR classification`).
    - Verify clean behind PR `#1` (`feature/widget`) archives its OpenSpec change Go-natively and pushes **without** merging `main-moved.txt` into `feature/widget` (and `mainSHA` is NOT an ancestor of `feature/widget`).
    - Verify a conflicting PR (`State: "dirty"` with a real conflicting edit on `main`) aborts cleanly, records a failed `pr.closeout.run` audit row (`reason: "merge-conflict"`), and does not push.
-2. **`IT-HUB-09` (`TestITHubServerFlowsFailClosedAndCoexist`, `internal/itest/seam_hub_test.go:2816`):**
+3. **`IT-HUB-09` (`TestITHubServerFlowsFailClosedAndCoexist`, `internal/itest/seam_hub_test.go:2816`) — Wave 2 (`hubcloseout-conflict-only-merge`):**
    - Update the PR `#1` closeout assertion (`seam_hub_test.go:3168-3173`) so clean behind `feature/widget` archives the OpenSpec change **without** merging `main-moved.txt`.
-3. **`IT-HUB-11` (`TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies`, `internal/itest/seam_hub_test.go:2022`):**
-   - Bind `"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests"` in `SpecRefs` (alongside existing `Release-train capability gate and PR classification`).
-   - Verify admin `override` merge **succeeds** on a green `MERGEABLE`/`BEHIND` held PR (while leaving the repo in `patch-only`), and refuses a `DIRTY`/`CONFLICTING` PR with `409 pr-conflicting`.
-   - Verify `BranchSyncer` makes **zero** `PUT .../update-branch` calls for `BEHIND` PRs, persists `status = "conflict"` in `hub_pr_sync_state` (visible in `GET /prs` and `GET /release-train`) and wakes once for a listed `DIRTY` held PR `#3`, and clears the conflict once `#3` becomes `MERGEABLE`/`BEHIND`.
-   - Keep manual `POST /prs/{n}/update-branch` checks (`202`, `409 merge-conflict`, `409 head-moved`).
-4. **`IT-HUB-12` (`TestITHubReleasePleasePRLifecycle`, `internal/itest/seam_hub_test.go:3217`):**
+4. **`IT-HUB-12` (`TestITHubReleasePleasePRLifecycle`, `internal/itest/seam_hub_test.go:3217`) — Wave 3 (`hubsupervisor-watchers-and-spec-sync`):**
    - Verify `BEHIND` Release Please PR `#11` receives **zero** `UpdateBranch` calls, transitions cleanly without `syncing`, and auto-merges directly once CI turns green (preserving sequential merge with `#12`, durable nudge across restart, and `#13` major approval card).
 
 ---
 
-## `[spec_tests]` Traceability Plan
+## `[spec_tests]` & Canonical Spec Sync Plan
+
+`hubsupervisor-watchers-and-spec-sync` (Wave 3) syncs all three `MODIFIED` delta specs verbatim into canonical `openspec/specs/lotan/{supervisor-server-actions,worker,web}/spec.md` in the same PR that updates `IT-HUB-11` & `IT-HUB-12` in `internal/itest/seam_hub_test.go` and adds the three waivers in `.agents/spec-waivers.toml`. Because both the canonical spec updates and `internal/itest/seam_hub_test.go` land in the same PR, `internal/openspecarchive/archive.go` passes delta-sync verification before archive AND `lotan spec check --diff-base origin/epic/<id>` / `lotan spec check --diff-base origin/main` / `mise run go:it:audit` all pass `RuleSpecDrift` and coverage checks cleanly.
+
+*Note on OpenSpec scenario titles:* `openspec validate` enforces that every canonical `#### Scenario:` heading inside a `## MODIFIED Requirements` block remains present verbatim (renaming a scenario title causes a hard validation error). The delta specs therefore preserve existing canonical scenario titles while updating their `- **WHEN**`/`- **THEN**` clauses to the conflict-only contract.
 
 All 7 modified canonical requirements are covered or explicitly waived for `lotan spec check --diff-base origin/main` and `mise run go:it:audit`:
 
