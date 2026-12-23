@@ -589,3 +589,178 @@ func TestValidateWithRuntimeRequiresAServerForgeForReleasePlease(t *testing.T) {
 		})
 	}
 }
+
+func TestParseSupervisorConfigReleasePipeline(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		cfg, err := ParseSupervisorConfig("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ReleasePipeline.Enabled {
+			t.Fatal("ReleasePipeline.Enabled = true, want false")
+		}
+		if pol := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/app"}); pol.Enabled {
+			t.Fatalf("ReleasePipelinePolicy = %+v, want disabled", pol)
+		}
+
+		enabledCfg, err := ParseSupervisorConfig("[release_pipeline]\nenabled = true\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol := enabledCfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/app"})
+		if !pol.Enabled || !pol.RequireAttestationForReleasePR || pol.MaxRCCycles != 2 {
+			t.Fatalf("ReleasePipelinePolicy = %+v, want Enabled=true RequireAttestationForReleasePR=true MaxRCCycles=2", pol)
+		}
+	})
+
+	t.Run("valid top-level and per-repo policy", func(t *testing.T) {
+		doc := `
+[deploy.adapters.stage-dev]
+command = ["/usr/bin/true"]
+
+[deploy.adapters.prod-soak]
+command = ["/usr/bin/true"]
+
+[release_pipeline]
+enabled = true
+poll_interval = "90s"
+require_attestation_for_release_pr = true
+deterministic_cap = "18m"
+agentic_cap = "12m"
+max_rc_cycles = 1
+
+[repos."Org/App".release_pipeline]
+archetype = "versioned-artifact"
+rc_qualify_workflow = "rc_qualify.yml"
+staging_adapter = "stage-dev"
+prod_soak_adapter = "prod-soak"
+freeze_on_soak_failure = false
+auto_file_fix_bead = false
+
+[repos."org/off".release_pipeline]
+enabled = false
+`
+		cfg, err := ParseSupervisorConfig(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.ReleasePipeline.Enabled || cfg.ReleasePipeline.PollInterval != 90*time.Second ||
+			cfg.ReleasePipeline.DeterministicCap != 18*time.Minute ||
+			cfg.ReleasePipeline.AgenticCap != 12*time.Minute ||
+			cfg.ReleasePipeline.MaxRCCycles != 1 {
+			t.Fatalf("ReleasePipeline = %+v", cfg.ReleasePipeline)
+		}
+		want := hubsupervisor.ReleasePipelineRepoPolicy{
+			Enabled:                        true,
+			RequireAttestationForReleasePR: true,
+			MaxRCCycles:                    1,
+			StagingAdapter:                 "stage-dev",
+			ProdSoakAdapter:                "prod-soak",
+			FreezeOnSoakFailure:            false,
+			AutoFileFixBead:                false,
+		}
+		for _, repo := range []hubstore.Repo{{HubRepoID: "org/app"}, {HubRepoID: "hub-1", RepoName: "Org/App"}} {
+			if got := cfg.ReleasePipelinePolicy(repo); got != want {
+				t.Fatalf("ReleasePipelinePolicy(%+v) = %+v, want %+v", repo, got, want)
+			}
+		}
+		if got := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/off"}); got.Enabled {
+			t.Fatalf("disabled repo policy = %+v, want disabled", got)
+		}
+		other := cfg.ReleasePipelinePolicy(hubstore.Repo{HubRepoID: "org/other"})
+		if !other.Enabled || !other.RequireAttestationForReleasePR || other.MaxRCCycles != 1 || !other.FreezeOnSoakFailure || !other.AutoFileFixBead {
+			t.Fatalf("inherited repo policy = %+v", other)
+		}
+	})
+
+	t.Run("refuses cap ceilings, invalid values and unknown adapters", func(t *testing.T) {
+		cases := map[string]struct {
+			doc     string
+			wantErr string
+		}{
+			"poll_interval below 30s": {
+				"[release_pipeline]\npoll_interval = \"10s\"\n",
+				"poll_interval",
+			},
+			"poll_interval above 1h": {
+				"[release_pipeline]\npoll_interval = \"2h\"\n",
+				"poll_interval",
+			},
+			"deterministic_cap above 20m": {
+				"[release_pipeline]\ndeterministic_cap = \"21m\"\n",
+				"deterministic_cap",
+			},
+			"agentic_cap above 15m": {
+				"[release_pipeline]\nagentic_cap = \"25m\"\n",
+				"agentic_cap",
+			},
+			"max_rc_cycles above 2": {
+				"[release_pipeline]\nmax_rc_cycles = 3\n",
+				"max_rc_cycles",
+			},
+			"max_rc_cycles zero": {
+				"[release_pipeline]\nmax_rc_cycles = 0\n",
+				"max_rc_cycles",
+			},
+			"per-repo max_rc_cycles above 2": {
+				"[repos.\"org/app\".release_pipeline]\nmax_rc_cycles = 3\n",
+				"max_rc_cycles",
+			},
+			"invalid archetype": {
+				"[repos.\"org/app\".release_pipeline]\narchetype = \"invalid\"\n",
+				"archetype",
+			},
+			"unsafe rc_qualify_workflow": {
+				"[repos.\"org/app\".release_pipeline]\nrc_qualify_workflow = \"../evil.yml\"\n",
+				"rc_qualify_workflow",
+			},
+			"unknown staging_adapter": {
+				"[repos.\"org/app\".release_pipeline]\nstaging_adapter = \"missing\"\n",
+				"staging_adapter",
+			},
+			"unknown prod_soak_adapter": {
+				"[repos.\"org/app\".release_pipeline]\nprod_soak_adapter = \"missing\"\n",
+				"prod_soak_adapter",
+			},
+		}
+		for name, tc := range cases {
+			t.Run(name, func(t *testing.T) {
+				_, err := ParseSupervisorConfig(tc.doc)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ParseSupervisorConfig = %v, want error containing %q", err, tc.wantErr)
+				}
+			})
+		}
+	})
+}
+
+func TestValidateWithRuntimeRequiresAServerForgeForReleasePipeline(t *testing.T) {
+	for name, c := range map[string]struct {
+		doc      string
+		hasForge bool
+		wantErr  string
+	}{
+		"top-level enabled without forge": {"[release_pipeline]\nenabled = true\n", false, "release_pipeline"},
+		"top-level enabled with forge":    {"[release_pipeline]\nenabled = true\n", true, ""},
+		"top-level disabled without forge": {
+			"[release_pipeline]\nenabled = false\n[repos.\"org/app\".release_pipeline]\narchetype = \"versioned-artifact\"\n",
+			false,
+			"",
+		},
+		"per-repo enabled without forge": {"[repos.\"org/app\".release_pipeline]\nenabled = true\n", false, "repos.org/app.release_pipeline"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := ParseSupervisorConfig(c.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = cfg.ValidateWithRuntime(c.hasForge)
+			switch {
+			case c.wantErr == "" && err != nil:
+				t.Fatalf("ValidateWithRuntime = %v, want nil", err)
+			case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "forge")):
+				t.Fatalf("ValidateWithRuntime = %v, want a forge error naming %q", err, c.wantErr)
+			}
+		})
+	}
+}

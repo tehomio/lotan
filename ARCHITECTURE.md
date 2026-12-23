@@ -238,7 +238,10 @@ which journals the agent's lifetime and forwards signals.
   trusted release policy (`mode = "release-please"`, `release_pr_merge`,
   `allow_no_checks`, `merge_method`, `workflow_name`, `timeout_minutes`, and
   component allow/deny or merge overrides). `[release_prs]` sets the manager's
-  `poll_interval`, `nudge_after`, and `sync_cooldown` cadence. `[dependencies]` sets
+  `poll_interval`, `nudge_after`, and `sync_cooldown` cadence.
+  `[release_pipeline]` and `[repos."<id>".release_pipeline]` set the release
+  pipeline policy: enablement, archetype, `rc_qualify_workflow`, staging and
+  prod-soak adapters, attestation gate, and RC cycle cap. `[dependencies]` sets
   the `authors` and `labels` that mark a dependency-update pull request
   (default `renovate[bot]` and `dependabot[bot]`). `[repos.<name>.acceptance]`
   sets a repository's epic acceptance `mode` (`required`, the default, or
@@ -613,13 +616,13 @@ unavailable instead of running the agent unsandboxed.
 - `lotan-server serve` refuses to start, with exit 2 and before it opens the
   hub store, on an invalid `--supervisor-config`. Refusals include an unknown
   key or flow name, a Vault setting that fails validation, and an alert source
-  with `transport = "command"`. They also include an enabled flow without its
-  backend: `alerts` without an enabled source or webhook, and `closeout`,
-  `renovate`, or a `[repos."<id>".release]` `mode = "release-please"` policy
-  without a server forge (`SupervisorConfig.ValidateWithRuntime`).
-  Defect webhooks without `[flows.defects]`, an out-of-range `[defects]`
-  policy, and an adapter soak window without a rollback command are refused
-  too.
+  with `transport = "command"`. They also include `alerts` without an enabled
+  source or webhook. `SupervisorConfig.ValidateWithRuntime` refuses `closeout`,
+  `renovate`, a `release-please` policy, or an enabled `[release_pipeline]`
+  (global or per-repository) without a server forge. It also refuses defect
+  webhooks without `[flows.defects]`, out-of-range `[defects]` or
+  `[release_pipeline]` bounds, undeclared pipeline adapters, and soak windows
+  without a rollback command.
 - `lotan-server serve` refuses to start when both a `[forge]` table and
   `--forge-*` settings configure the server forge, or when `hubforge.New`
   rejects a mixed or incomplete credential mode.
@@ -979,9 +982,12 @@ unavailable instead of running the agent unsandboxed.
   `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
   the release-train watcher, the branch syncer, the stale reconciler, and (when a server forge and at
   least one `release-please`-mode repository are configured) `ReleasePRManager`.
-  `ReleasePipelineManager` runs only when `Options.ReleasePipeline` is set and
-  acts only on repositories whose policy enables it; `internal/hubcmd` does not
-  set it yet, so the pipeline is off on a running hub.
+  When `[release_pipeline]` or any `[repos."<id>".release_pipeline]` is
+  enabled, `internal/hubcmd` wires `ReleasePipelineManager` into
+  `Options.ReleasePipeline` and into `ReleasePRManager.Attestation`. It also
+  wires `hubserver.Options.ReleasePipelineEnabled` for merge readiness checks
+  and `hubserver.Options.OnReleaseSoakFailure` to `Host.HandleSoakFailure`.
+  Without an enabled pipeline policy, `ReleasePipelineManager` stays off.
   Every flow except `vault` defaults to off, and the server refuses an unknown
   flow name.
 - The branch syncer never touches drafts, Release Please pull requests, or

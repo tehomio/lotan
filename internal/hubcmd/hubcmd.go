@@ -361,6 +361,19 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	)
 	if supCfg != nil {
 		srvOpts.Deployer = supCfg.deployer()
+		if supCfg.releasePipelineActive() {
+			srvOpts.ReleasePipelineEnabled = func(repo hubstore.Repo) bool {
+				pol := supCfg.ReleasePipelinePolicy(repo)
+				return pol.Enabled && pol.RequireAttestationForReleasePR
+			}
+		}
+		srvOpts.OnReleaseSoakFailure = func(ctx context.Context, repo hubstore.Repo, promo hubstore.ReleasePromotion, reason string) (hubserver.ReleaseSoakFailureResult, error) {
+			if host == nil || !supCfg.ReleasePipelinePolicy(repo).Enabled {
+				return hubserver.ReleaseSoakFailureResult{}, nil
+			}
+			out, err := host.HandleSoakFailure(ctx, repo.HubRepoID, promo.PromoID, reason)
+			return hubserver.ReleaseSoakFailureResult{Status: out.Status, FixBeadID: out.FixBeadID}, err
+		}
 		if supCfg.DefectsFlow {
 			srvOpts.Defects = hubsupervisor.NewDefectsBackend(func() *hubsupervisor.Host { return host })
 		}
