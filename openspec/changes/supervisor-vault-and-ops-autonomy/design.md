@@ -62,9 +62,9 @@ type Config struct {
   - **Automatic re-login on `403` / expiry / max-TTL:**
     - Helper `c.doWithServerToken(ctx, method, path, body)` retries **at most once** when `authMethod != AuthMethodToken` and Vault responds `403` (or `400` mentioning `"not renewable"` / `"max ttl"` during `Renew`): it invalidates the cached token (only if it matches the token that failed, preventing thundering-herd invalidation), calls `login(ctx)`, and replays the request.
     - `Renew(ctx)`: if `lookup-self` or `renew-self` returns `403`, `renewable == false`, or `max ttl`, automatically performs `relogin(ctx)`. Only when `consecutiveLoginFails >= maxReauthFailures` (default `3`) does `Renew` return `ErrReauth` to wake the supervisor; earlier transient login failures return a normal transient error.
-- **Hub-mode `supervisorrun` local Vault renewer (`internal/cli/supervisor_run_cmd.go:173`):**
-  - Add `[supervisor.vault] local_renew_in_hub_mode = false` (default `false`).
-  - When `[server] enabled = true` (thin/hub mode), `supervisorrun` skips wiring `HTTPVaultRenewer` unless `sup.Vault.LocalRenewInHubMode == true`, so `lotan-server` is the sole owner of Vault liveness and workstations never hold or renew `~/.vault-token`. Standalone mode (`[server] enabled = false`) is unchanged.
+- **Hub-mode `supervisorrun` local Vault renewer (`internal/config/supervisor_plugins.go:148-163`, `internal/cli/supervisor_run_cmd.go:173,253`):**
+  - Add `[supervisor.vault] local_renew_in_hub_mode = false` (default `false`) on `SupervisorVault`.
+  - When `[server] enabled = true` (thin/hub mode), `supervisorrun` keeps local `HTTPVaultRenewer` disabled by default (preserving `if !thin` while allowing explicit opt-in via `thin && sup.Vault.LocalRenewInHubMode`, and updating `validateSupervisorStartup` to validate Vault config when that opt-in is enabled). Standalone mode (`[server] enabled = false`) is unchanged.
 
 ### 2.2 Shared `internal/huboidc` & CI-Brokered `github_workflow` Deploy Adapter
 
@@ -129,8 +129,8 @@ When `cfg.NeverBlanket == true`, the error detail explicitly cites `"never_blank
 ## 3. Pillar 2: Fail-Loud Supervisor Health & MCP/Wake Diagnostics
 
 ### 3.1 Fail-Closed MCP Alert Config Validation
-- In `internal/hubcmd/supervisor_config.go:1277`: change `raw.Transport == "http"` to `(raw.Transport == "http" || raw.Transport == "mcp")`, rejecting any enabled `mcp` alert source missing both `target_repo` and `channel_repos` with exit `2`.
-- In `internal/config/supervisor.go` (`validateAlertSource`): apply the identical rule to local `[supervisor.alerts.sources.<name>]` when `enabled = true && transport = "mcp"`.
+- In `internal/hubcmd/supervisor_config.go:1277`: change `raw.Transport == "http"` to `(raw.Transport == "http" || raw.Transport == "mcp")`, rejecting any enabled multi-repo `--supervisor-config` `mcp` alert source missing both `target_repo` and `channel_repos` with exit `2`.
+- In local config (`internal/config/supervisor.go` `validateAlertSource`): do **NOT** reject omitted `target_repo`/`channel_repos` (canonical `cli/spec.md` and `IT-SUP-05` intentionally allow repo-less `~/.lotan/config.toml` alert sources that inherit `--repo`). Instead, enforce non-empty `target_repo || channel_repos` in `validateSupervisorStartup` (`internal/cli/supervisor_run_cmd.go`) ONLY when running standalone without a repository (`repoRoot == ""`).
 
 ### 3.2 Host-Side Periodic MCP Health Probe (`internal/supervisorrun/mcp_health.go`)
 - Runs in `supervisorrun` on a bounded cadence (default `5m`, configurable `[supervisor.runtime] mcp_health_interval_seconds`, `30..3600`, `0` disables) whenever any configured MCP server is bound in the active supervisor harness config or alert sources.
@@ -155,7 +155,7 @@ When `cfg.NeverBlanket == true`, the error detail explicitly cites `"never_blank
     - `"degraded"`: wake queued while runtime is degraded (e.g., MCP probe failing or context trim pending).
   - `hub_bridge.go` populates `SupervisorAck{Outcome, Reason}` (scrubbed & capped at 256 bytes).
 - **Hub side (`internal/hubserver/supervisor_relay.go`, `internal/hubsupervisor/wake_health.go`):**
-  - `SendSupervisorWake` tracks pending wake request IDs on `supConn` (asynchronously with a `10s` ack timeout so the flow tick never blocks) and updates atomic per-supervisor counters projected into `SupervisorInfo`:
+  - `SendSupervisorWake` tracks pending wake request IDs on `supConn` (asynchronously with a `10s` ack timeout so the flow tick never blocks) and updates atomic per-supervisor counters projected into `SupervisorInfo` in `internal/hubserver/registry.go`:
     - `wakes_delivered` (field `20`), `wakes_skipped` (field `21`), `wakes_dropped` (field `22`).
   - `WakeHealthTracker` (`internal/hubsupervisor/wake_health.go`, persisted in `hub_flow_state` under `flow_name = "wake-health"`):
     - Counts consecutive `skipped`/`degraded`/dropped outcomes per `(flow, target)`. When consecutive skips reach `wake_skip_escalation_threshold` (default `3`, configurable `1..20`), emits a `needs_decision` escalation `kind = "supervisor-wake-skipped"` (and records `audit` + SSE `supervisors`) and resets on the next `"ok"` ack.
@@ -173,7 +173,7 @@ When `cfg.NeverBlanket == true`, the error detail explicitly cites `"never_blank
 - **Semantics when `hold_closeout == true`:**
   1. **Implementation continues:** `hubdispatch` continues leasing pre-merge child implementation beads onto `epic/<id>` normally so epics can be built early while parked.
   2. **Acceptance, eval nudges & closeout suppressed:** `hubdispatch/acceptance.go` skips dispatching `workflow = "acceptance"` for held drains; `hubcloseout/runner.go` skips opening/merging integration PRs, eval nudges, and epic closure for held drains (`DrainCloseout` stays untouched or shows held status in `DrainView.hold_closeout`/`hold_reason`).
-  3. **Admin-owned control:** `PUT /api/v1/repos/{repoId}/drains/{beadId}/hold` is strictly `RoleAdmin` (`humanOnlyRoute` in `internal/hubserver/auth.go`), accepting `{holdCloseout: bool, reason: string}` (max 256 bytes), auditing `drain.hold` / `drain.unhold`, and waking `hubdispatch` on release. `POST /api/v1/repos/{repoId}/drains` accepts `hold_closeout` + `hold_reason` (setting `held_by = actor(r)`).
+  3. **Admin-owned control:** `PUT /api/v1/repos/{repoId}/drains/{beadId}/hold` is strictly `RoleAdmin` (`humanOnlyRoute` in `internal/hubserver/auth.go`), accepting `{holdCloseout: bool, reason: string}` (max 256 bytes), auditing `drain.hold` / `drain.unhold`, and waking `hubdispatch` on release. `POST /api/v1/repos/{repoId}/drains` accepts `hold_closeout` + `hold_reason` (setting `held_by = actor(r)`), and **requires `RoleAdmin` whenever `hold_closeout == true`** (refusing `RoleSupervisor` with `403` and a `denied` audit row, matching `override: true` on PR merge).
 - **Operator-removal suppression memory (`hub_flow_state` `flow_name = "unblock-suppress"`, `state_key = hub_repo_id`):**
   - When a `RoleAdmin` calls `DELETE /api/v1/repos/{repoId}/drains/{beadId}` (`handleHubDrainRemove`), the hub audits `drain.remove` and records `{bead_id: {removed_by, removed_at}}` in `unblock-suppress`.
   - When a `RoleAdmin` explicitly re-adds `bead_id` via `POST /api/v1/repos/{repoId}/drains`, that entry is cleared from `unblock-suppress`.
@@ -189,8 +189,8 @@ When `cfg.NeverBlanket == true`, the error detail explicitly cites `"never_blank
   - `post-merge-chore` (e.g., Miro architecture sync, non-critical follow-up docs) is a **non-blocking post-merge chore**:
     - Excluded from pre-merge work (still withheld until `epic/<id>` merges to `main`, never dispatched onto `epic/<id>`).
     - Excluded from blocking parent epic closure once `epic/<id> -> main` merges and `[release]`/OpenSpec archive pass!
-    - When `hubcloseout` (and standalone closeout) finishes integration merge and only `post-merge-chore` children remain unfinished:
-      1. For each remaining `post-merge-chore` child `C`, detach `C` from epic containment (clear parent or record `discovered-from` edge to `E`, preserving its `post-merge-chore` label and adding a merge-SHA handoff note so workers/supervisors can still run it targeting `main`).
+    - When `hubcloseout` (`internal/hubcloseout/runner.go`) or standalone closeout (`internal/scheduler/{epicclose,epiccloseout}.go`) finishes integration merge and only `post-merge-chore` children remain unfinished:
+      1. For each remaining `post-merge-chore` child `C`, call `DetachChildToDiscoveredFrom(childID, parentID)` — implemented in `internal/beads/beads.go` (`bd dep remove <child> <parent> && bd dep add <child> <parent> --type discovered-from`) and `internal/doltbeads/client.go` (adding `depDiscoveredFrom = "discovered-from"` to `AddDep` and atomically dropping the `parent-child` row + inserting `discovered-from` in one SQL transaction) — preserving `C`'s `post-merge-chore` label and adding a merge-SHA handoff note so workers/supervisors can still run it targeting `main`.
       2. Close parent epic `E` immediately with integration facts and remove `E` from active drains — natively unblocking any downstream epic in Dolt `bd ready` that carried `blocks -> E`.
 
 ---
@@ -212,7 +212,7 @@ When `cfg.NeverBlanket == true`, the error detail explicitly cites `"never_blank
   ```
 - Every new migration lives in its own file `internal/hubstore/migration_<YYYYMMDDNN>_<slug>.go` calling `init() { registerMigration(migration{version: 2026122401, ...}) }`.
 - `YYYYMMDDNN` fits signed 32-bit `INTEGER` (`int4` max `2,147,483,647`, valid through year `2147`).
-- **Update `lotan-xc5p6`'s AST migration detector (`internal/releasepipeline/migrations_check.go`):**
+- **Update `lotan-xc5p6`'s AST migration detector (`internal/releaseplan/migrations_check.go`):**
   - Scan every non-test `internal/hubstore/migration*.go` file (`migrations.go` + `migration_*.go`).
   - Extract every integer `version: <N>` literal inside `migration{...}` composite literals.
   - Accept legacy sequential versions (`1..99999999`) AND `YYYYMMDDNN` versions (`2000010100..2147483647`).
@@ -243,6 +243,7 @@ CREATE INDEX idx_hub_locks_owner ON hub_locks (owner_kind, owner_id);
 - `ReleaseLock(ctx, lockKey, ownerKind, ownerID string) error`
 - `ReleaseLocksByOwner(ctx, ownerKind, ownerID string) error`
 - `ListLocks(ctx, hubRepoID string, now time.Time) ([]Lock, error)` (filters `expires_at > now`)
+- `DeleteRepo` (`internal/hubstore/store.go:509-515`) explicitly executes `DELETE FROM hub_locks WHERE hub_repo_id = ?` alongside other non-FK repo tables.
 
 ---
 
@@ -256,14 +257,14 @@ CREATE INDEX idx_hub_locks_owner ON hub_locks (owner_kind, owner_id);
 - Add CLI verb `lotan service refresh [TARGET ... | --all] [--json]` (`internal/cli/service_cmd.go`), capturing live `PATH` and multiplexer variables (`CaptureEnv`) and re-rendering every targeted installed unit (default `--all` refreshes all installed units).
 - Hook `lotan update` (`internal/cli/update_cmd.go`) after a successful binary swap (and during `--assets-only` when units exist): run non-fatal best-effort `service refresh --all` over installed units, recording any refresh warnings in `updateDocument` without aborting or rolling back the swap.
 
-### 6.2 Operational Tuning Allowlist in Fleet Host Settings (`internal/lifecycleconfig/host_setting.go`)
-- Extend `lotan-cxpa7`'s compiled host-setting allowlist so entries may target either:
+### 6.2 Operational Tuning Allowlist in Fleet Host Settings (`internal/lifecycleconfig/host_setting.go`, `internal/update/hub_follow.go`, `internal/hubserver/fleet_target.go`)
+- Extend `lotan-cxpa7`'s compiled host-setting allowlist (and hub-side target validation in `internal/hubserver/fleet_target.go` + host-side application in `internal/update/hub_follow.go`) so entries may target either:
   - Per-repo `lifecycle.toml` keys (existing `cxpa7`: `acceptance.mode`), OR
   - Host-level `~/.lotan/config.toml` non-secret operational tuning keys (`scope: "host-config"`), starting with:
     - `disk.gocache_max_gib`: float64 in `[0.5, 500.0]` (matching `internal/config/disk.go:48`).
 - **Strict security invariants:**
   - Allowlist is compiled into the binary; unknown keys or any key under `server`, `vault`, `forge`, `worker.env`, `worker.command`, `supervisor.alerts`, or `sandbox` are unconditionally refused.
-  - Written via `fspath.WriteFileAt` atomic temp-rename with mode `0600`, preserving all existing tables and comments/keys safely (read-modify-write TOML preserving unrelated sections) and re-validating with `config.Load` before atomic rename. If validation fails, the original `~/.lotan/config.toml` is untouched.
+  - Written via `fspath.WriteFileAt` atomic temp-rename with mode `0600`, preserving all existing tables and comments/keys safely (read-modify-write TOML preserving unrelated sections) and re-validating standalone via a new `config.ValidateUserGlobalConfig(path)` (`internal/config/user_global.go`, which does NOT require a git repository layout unlike repo-scoped `config.Load`) before atomic rename. If validation fails, the original `~/.lotan/config.toml` is untouched.
 
 ### 6.3 Distributed `lock:<key>` Mutual Exclusion (`hubdispatch` + `hubdeploy`)
 - **Bead label syntax:** `lock:<key>` (case-insensitive prefix `lock:`, normalized lowercase `<key>` matching `^[a-z0-9][a-z0-9._:-]{0,63}$`, e.g., `lock:tf-homelab`). Multiple `lock:` labels on one bead are sorted lexicographically before acquisition to eliminate deadlocks.
@@ -309,7 +310,7 @@ All additive, zero 64-bit integer types:
 1. **Vault K8s SA JWT & AppRole secret non-persistence:** Projected SA JWTs and AppRole secret IDs are read directly from mounted files into memory, sent only over `netutil` TLS (no redirects, no `VAULT_SKIP_VERIFY`), and never written to disk, SQLite/Postgres, `hub_action_audit`, or `slog` output.
 2. **GitHub OIDC claim forgery / replay:** Every `/deploy-jobs/{jobId}/claim` verifies RS256 JWKS signature, exact `iss`, `aud`, `exp`, `nbf`, `event_name == "workflow_dispatch"`, `repository`, `ref`, `workflow_ref`, and constant-time SHA-256 `nonce`. Claim transitions `dispatched -> running` atomically (`409` on replay) and binds `run_id` for `/result`. Hub bearer tokens are rejected on `AuthOIDC` routes; OIDC tokens are rejected on all hub routes.
 3. **High-blast Terraform root escalation (`never_blanket` floor):** Even when an operator grants `lotan-q1xvd` blanket deploy auth on `tehomio/tevel`, any adapter marked `never_blanket = true` (e.g., `vault/prod`, `database`, `github`) or bead carrying `never_unattended` MUST require per-run `RoleAdmin` approval. Blanket grants can NEVER silently authorize Vault/DB/GitHub root mutations.
-4. **Fleet host config tampering:** `host_setting.go` restricts `~/.lotan/config.toml` writes to a compiled non-secret numeric/enum allowlist (`disk.gocache_max_gib`), range-checked, re-validated via `config.Load`, and written atomically `0600`. A compromised hub cannot inject commands, env vars, tokens, or sandbox weakenings into worker hosts.
+4. **Fleet host config tampering:** `host_setting.go` restricts `~/.lotan/config.toml` writes to a compiled non-secret numeric/enum allowlist (`disk.gocache_max_gib`), range-checked, re-validated via `config.ValidateUserGlobalConfig`, and written atomically `0600`. A compromised hub cannot inject commands, env vars, tokens, or sandbox weakenings into worker hosts.
 5. **Supervisor un-parking an operator-held drain:** `PUT .../drains/{beadId}/hold` is `humanOnlyRoute`, and `UnblockFlow` honors `unblock-suppress`; a supervisor cannot override an operator's decision to hold or remove a drain.
 
 ### Blast Radius, Safe Rollout (Expand-Then-Contract) & Rollback
@@ -325,7 +326,7 @@ All additive, zero 64-bit integer types:
 1. `lotan-cxpa7` (`supervisor-release-control`) lands first with `AuthOIDC`, `hubforge.DispatchWorkflow`, `release_claims.go`, and `host_setting.go`.
 2. `hubstore` queries on `hub_drains` continue to use explicit column lists (`drainCols` in `internal/hubstore/store.go:555`), never `SELECT *`, preserving Postgres downgrade compatibility.
 3. Vault in `tevel` has the `kubernetes` auth mount reachable from `lotan-server`'s pod network and `jwt-github` OIDC mount reachable from GitHub Actions runners.
-4. `post-merge-chore` detachment is supported cleanly by `doltbeads` / `beads.Client` (`Update` / `AddDependency` with `discovered-from`).
+4. `post-merge-chore` detachment is implemented explicitly via `DetachChildToDiscoveredFrom` on both `internal/beads` (`bd dep remove` + `bd dep add --type discovered-from`) and `internal/doltbeads` (adding `depDiscoveredFrom = "discovered-from"` and atomic `parent-child` -> `discovered-from` transition).
 
 ---
 
@@ -334,7 +335,7 @@ All additive, zero 64-bit integer types:
 | Case | Handling (Fail-Closed) |
 | --- | --- |
 | Vault K8s SA token rotates or expires mid-flight | `serverToken(ctx)` re-reads `K8sJWTFile` on every login and retries once on `403`/max-TTL before returning transient error; escalates `ErrReauth` only after `max_reauth_failures` (default `3`) consecutive login failures. |
-| Enabled `alerts` source (`transport = "mcp"`) lacks `target_repo` and `channel_repos` | Startup exits `2` naming the source key (both `lotan-server` and local `config.Load`). |
+| Enabled `alerts` source (`transport = "mcp"`) in `--supervisor-config` (or standalone user-scope startup with `repoRoot == ""`) lacks `target_repo` and `channel_repos` | Startup exits `2` naming the source key (repo-scoped local `~/.lotan/config.toml` continues inheriting `--repo`). |
 | Host MCP server hangs or dies | Periodic `supervisorrun` probe times out (`10s`), opens `supervisor-mcp-unhealthy` after 2 consecutive failures, and returns `SupervisorAck{outcome: "skipped", reason: "mcp-server-unhealthy:<srv>"}` for MCP alert wakes; hub escalates after `N=3` skips. |
 | CI deploy workflow never starts or crashes after claiming | Unclaimed job expires at `claim_deadline` (`15m`), voiding nonce and releasing `hub_locks`; claimed job whose `LockTTL` expires checks GitHub run state, marks `failed`, releases lock, and wakes supervisor. |
 | Duplicate or forged OIDC claim | `401` on bad signature/issuer/audience/workflow_ref/nonce; `409` on second claim; zero target released; `denied` audit row recorded. |
@@ -350,7 +351,7 @@ Per `docs/testing.md`, all tests assert observable behavior through public contr
 - **Unit tests (`mise run go:test:race`):**
   - `internal/hubvault/`: `kubernetes` & `approle` login, SA JWT re-read, in-memory cache hit, `403`/max-TTL single re-login retry, `max_reauth_failures` escalation threshold, zero token leak.
   - `internal/huboidc/`: RS256 JWKS verification, claim mismatches (`iss`/`aud`/`ref`/`workflow_ref`/`event_name`), constant-time nonce validation & single-use replay rejection.
-  - `internal/hubstore/` & `internal/releasepipeline/`: `YYYYMMDDNN` migration registration, ascending sort, duplicate panic, AST detector scanning `migration*.go` (legacy + timestamped + collisions), `SetDrainHold`, `AcquireLock`/`RenewLock`/`ReleaseLock`/expiry race.
+  - `internal/hubstore/` & `internal/releaseplan/`: `YYYYMMDDNN` migration registration, ascending sort, duplicate panic, AST detector scanning `migration*.go` (legacy + timestamped + collisions), `SetDrainHold`, `AcquireLock`/`RenewLock`/`ReleaseLock`/expiry race.
   - `internal/hubdeploy/`: `github_workflow` validation, `NeverBlanket` floor precedence against active blanket auth, `LockKey` acquire/release/conflict.
   - `internal/supervisorrun/` & `internal/hubsupervisor/`: hub-mode Vault renewer disabled by default, MCP health probe fail/recover, structured `SupervisorAck`, consecutive-skip `N=3` + watermark-staleness escalation, `unblock-suppress` memory + `nextDrainRank`.
   - `internal/selection/` & `internal/hubcloseout/`: `post-merge-chore` vs blocking `post-merge` classification, parent epic closure detaching chores, `hold_closeout` suppression.
@@ -389,7 +390,7 @@ Before archive, new/updated assertions bind via existing `IT-*` scenarios (and `
 | `supervisor-server-actions`: `Structured wake outcomes, consecutive-skip escalation, and host MCP health probes` | `IT-SUP-14`, `IT-HUB-08` |
 | `supervisor-server-actions`: `Operator drain hold state and removal suppression memory` | `IT-HUB-13` |
 | `supervisor-server-actions`: `Distributed hub lock serialization across leases and deploys` | `IT-HUB-02`, `IT-LIVE-04` |
-| `supervisor-server-actions`: `Timestamped hubstore migration registration without sequence collisions` | `IT-LIVE-04` + unit `@spec-ref:` in `internal/hubstore/migrations_test.go` & `internal/releasepipeline/migrations_check_test.go` |
+| `supervisor-server-actions`: `Timestamped hubstore migration registration without sequence collisions` | `IT-LIVE-04` + unit `@spec-ref:` in `internal/hubstore/migrations_test.go` & `internal/releaseplan/releaseplan_test.go` |
 | `admission`: `Post-merge epic children...` (MODIFIED), `Two-phase epic closeout...` (MODIFIED) | `IT-HUB-10`, `IT-HUB-13`, `IT-COND-07` |
 | `cli`: `Pure-Go Vault HTTP token renewal in lotan supervisor run` (MODIFIED) | `IT-SUP-05` |
 | `cli`: `lotan service refresh and post-update service.env refresh` | `IT-HUB-03` + unit `@spec-ref:` in `internal/cli/service_cmd_test.go` & `update_cmd_test.go` |

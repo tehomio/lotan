@@ -39,7 +39,7 @@
 
 ### Requirement: Operator drain hold state and removal suppression memory
 
-`hub_drains` SHALL persist `hold_closeout`, `hold_reason`, and `held_by`. `PUT /api/v1/repos/{repoId}/drains/{beadId}/hold` SHALL be strictly `RoleAdmin`-only (`403` for `RoleSupervisor` and `RoleWorker`), allowing operators to park or release a drain. `POST /api/v1/repos/{repoId}/drains` SHALL accept `hold_closeout` and `hold_reason`. When a `RoleAdmin` deletes a drain via `DELETE /api/v1/repos/{repoId}/drains/{beadId}`, `lotan-server` SHALL record operator-removal suppression memory in `hub_flow_state` (`unblock-suppress`) until the bead closes or a `RoleAdmin` explicitly re-drains it. `HubActionRelay.admitHubDrain` SHALL refuse operator-suppressed or held drains and SHALL always append new drains using `nextDrainRank`, never rank `0`.
+`hub_drains` SHALL persist `hold_closeout`, `hold_reason`, and `held_by`. `PUT /api/v1/repos/{repoId}/drains/{beadId}/hold` SHALL be strictly `RoleAdmin`-only (`403` for `RoleSupervisor` and `RoleWorker`), allowing operators to park or release a drain. `POST /api/v1/repos/{repoId}/drains` SHALL accept `hold_closeout` and `hold_reason`, requiring `RoleAdmin` whenever `hold_closeout = true` (`403` for `RoleSupervisor`). When a `RoleAdmin` deletes a drain via `DELETE /api/v1/repos/{repoId}/drains/{beadId}`, `lotan-server` SHALL record operator-removal suppression memory in `hub_flow_state` (`unblock-suppress`) until the bead closes or a `RoleAdmin` explicitly re-drains it. `HubActionRelay.admitHubDrain` SHALL refuse operator-suppressed or held drains and SHALL always append new drains using `nextDrainRank`, never rank `0`.
 
 #### Scenario: Supervisor cannot un-hold or re-admit an operator-removed epic drain
 

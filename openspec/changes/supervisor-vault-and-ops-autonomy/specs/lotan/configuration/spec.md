@@ -45,7 +45,7 @@ The client's compiled fleet host-setting allowlist SHALL admit non-secret operat
 
 ### Requirement: Pluggable alert source validation
 
-Each `[supervisor.alerts.sources.<name>]` (and server `--supervisor-config` `[alerts.sources.<name>]`) SHALL validate `<name>`, `provider` (`discord`|`datadog`|`slack`|`custom`), `transport` (`mcp`|`command`|`http`), transport fields (`server`, `command`, or safe `endpoint`), `credential_env`, `channel_patterns`, `exclude_channels`, `target_repo`, `channel_repos`, and optional drain/epic overrides. Every enabled alert source using `transport = "http"` or `transport = "mcp"` SHALL require at least one of `target_repo` or `channel_repos`. Unknown keys or invalid values SHALL fail load naming the key without echoing endpoints.
+Each `[supervisor.alerts.sources.<name>]` (and server `--supervisor-config` `[alerts.sources.<name>]`) SHALL validate `<name>`, `provider` (`discord`|`datadog`|`slack`|`custom`), `transport` (`mcp`|`command`|`http`), transport fields (`server`, `command`, or safe `endpoint`), `credential_env`, `channel_patterns`, `exclude_channels`, `target_repo`, `channel_repos`, and optional drain/epic overrides. Every enabled `--supervisor-config` alert source using `transport = "http"` or `transport = "mcp"` (and every enabled standalone user-scope source started without a repository) SHALL require at least one of `target_repo` or `channel_repos`; repo-scoped local configs MAY omit both to inherit `--repo`. Unknown keys or invalid values SHALL fail load naming the key without echoing endpoints.
 
 #### Scenario: Unknown key inside a named alert source is refused
 
@@ -57,7 +57,7 @@ Each `[supervisor.alerts.sources.<name>]` (and server `--supervisor-config` `[al
 - **WHEN** a local layer sets `transport = "mcp"` without `server`, or `transport = "http"` with `endpoint = "http://user:secret@alerts.example/hook"`, or `provider = "discord"` without `channel_patterns`
 - **THEN** `config.Load` fails naming the offending key and never prints `secret`
 
-#### Scenario: Enabled MCP alert source without repository routing fails closed
+#### Scenario: Enabled multi-repo MCP alert source without repository routing fails closed
 
-- **WHEN** `--supervisor-config` or a local config layer defines an enabled alert source with `transport = "mcp"` and neither `target_repo` nor `channel_repos`
-- **THEN** configuration validation fails closed naming the source key before starting alert polling
+- **WHEN** `--supervisor-config` defines an enabled alert source with `transport = "mcp"` and neither `target_repo` nor `channel_repos`
+- **THEN** `lotan-server` startup exits with code `2` naming the source key before starting alert polling
