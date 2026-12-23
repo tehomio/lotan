@@ -193,6 +193,11 @@ type Server struct {
 	// (in-flight re-check, ResolveApproval, row -> merging) across repos; it is
 	// never held across forge I/O.
 	releaseMergeMu sync.Mutex
+	// releaseSoakMu guards releaseSoakLocks, which serializes soak-result
+	// check-and-write operations per repository so concurrent healthy/failed
+	// verdicts cannot interleave stale writes.
+	releaseSoakMu    sync.Mutex
+	releaseSoakLocks map[string]*sync.Mutex
 }
 
 // New builds a Server with an empty registry.

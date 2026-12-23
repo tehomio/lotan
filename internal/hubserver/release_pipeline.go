@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tehomio/lotan/internal/hubcloseout"
@@ -1391,6 +1392,21 @@ type releasePromoSoakResultRequest struct {
 	Reason string `json:"reason"`
 }
 
+func (s *Server) lockReleaseSoak(hubRepoID string) func() {
+	s.releaseSoakMu.Lock()
+	if s.releaseSoakLocks == nil {
+		s.releaseSoakLocks = make(map[string]*sync.Mutex)
+	}
+	mu := s.releaseSoakLocks[hubRepoID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.releaseSoakLocks[hubRepoID] = mu
+	}
+	s.releaseSoakMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
 // handleReleasePromotionSoakResult serves POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result:
 // reports Ring 1 soak healthy (opening Ring 2 and releasing the plan) or
 // failed (engaging release_hold + patch-only, freezing queued plans, invoking
@@ -1422,6 +1438,9 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 	}
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: promoID, Reason: reason}
 
+	unlock := s.lockReleaseSoak(repo.HubRepoID)
+	defer unlock()
+
 	promo, err := st.GetReleasePromotion(r.Context(), promoID)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && promo.HubRepoID != repo.HubRepoID):
@@ -1440,19 +1459,24 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 			return
 		}
 		if promo.Status == hubstore.ReleasePromoHealthy {
+			var ring2View *releasePromotionView
+			ring2ID := promo.PromoID + "-ring2"
+			switch ring2, rerr := st.GetReleasePromotion(r.Context(), ring2ID); {
+			case rerr == nil && ring2.HubRepoID != repo.HubRepoID:
+				s.deny(w, r, ev, http.StatusConflict, "release-promotion-conflict",
+					fmt.Sprintf("ring2 promotion id %s belongs to another repository", ring2ID))
+				return
+			case rerr == nil:
+				v := newReleasePromotionView(ring2)
+				ring2View = &v
+			case !errors.Is(rerr, hubstore.ErrNotFound):
+				s.fail(w, r, ev, http.StatusInternalServerError, "internal", rerr.Error())
+				return
+			}
 			own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
 				return true, nil
 			})
 			if !ok {
-				return
-			}
-			var ring2View *releasePromotionView
-			switch ring2, rerr := st.GetReleasePromotion(r.Context(), promo.PromoID+"-ring2"); {
-			case rerr == nil && ring2.HubRepoID == repo.HubRepoID:
-				v := newReleasePromotionView(ring2)
-				ring2View = &v
-			case rerr != nil && !errors.Is(rerr, hubstore.ErrNotFound):
-				s.fail(w, r, ev, http.StatusInternalServerError, "internal", rerr.Error())
 				return
 			}
 			ev.Detail = map[string]any{"result": "healthy", "ring": promo.Ring, "releaseTag": promo.ReleaseTag, "idempotent": true}
@@ -1501,6 +1525,19 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 				linkedPlan = &plan
 			}
 		}
+		ring2ID := promo.PromoID + "-ring2"
+		var existingRing2 *hubstore.ReleasePromotion
+		switch r2, rerr := st.GetReleasePromotion(r.Context(), ring2ID); {
+		case rerr == nil && r2.HubRepoID != repo.HubRepoID:
+			s.deny(w, r, ev, http.StatusConflict, "release-promotion-conflict",
+				fmt.Sprintf("ring2 promotion id %s belongs to another repository", ring2ID))
+			return
+		case rerr == nil:
+			existingRing2 = &r2
+		case !errors.Is(rerr, hubstore.ErrNotFound):
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", rerr.Error())
+			return
+		}
 		own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
 			return true, nil
 		})
@@ -1516,12 +1553,10 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 			return
 		}
 		var ring2View *releasePromotionView
-		ring2ID := saved.PromoID + "-ring2"
-		switch existingRing2, rerr := st.GetReleasePromotion(r.Context(), ring2ID); {
-		case rerr == nil && existingRing2.HubRepoID == repo.HubRepoID:
-			v := newReleasePromotionView(existingRing2)
+		if existingRing2 != nil {
+			v := newReleasePromotionView(*existingRing2)
 			ring2View = &v
-		case errors.Is(rerr, hubstore.ErrNotFound):
+		} else {
 			ring2, uerr := st.UpsertReleasePromotion(r.Context(), hubstore.ReleasePromotion{
 				PromoID:    ring2ID,
 				HubRepoID:  repo.HubRepoID,
@@ -1541,9 +1576,6 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 			}
 			v := newReleasePromotionView(ring2)
 			ring2View = &v
-		case rerr != nil:
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", rerr.Error())
-			return
 		}
 		if linkedPlan != nil && linkedPlan.State != hubstore.ReleasePlanReleased {
 			linkedPlan.State = hubstore.ReleasePlanReleased
