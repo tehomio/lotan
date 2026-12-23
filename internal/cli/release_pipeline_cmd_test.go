@@ -122,6 +122,15 @@ func TestReleasePipelineHubVerbs(t *testing.T) {
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/release-qualifications"):
 			_, _ = w.Write([]byte(`[]`))
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/release-qualifications"):
+			var req struct {
+				HeadSHA     string          `json:"headSha"`
+				Attestation json.RawMessage `json:"attestation"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.HeadSHA == "" || len(req.Attestation) == 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"bad-request","message":"headSha and attestation required"}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"qual_id":"q1","status":"passed"}`))
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/release-qualifications/q1/waive"):
 			_, _ = w.Write([]byte(`{"qual_id":"q1","status":"waived"}`))

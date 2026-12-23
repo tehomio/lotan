@@ -566,7 +566,14 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 		raw, err := client.call(postCtx, serverAction{
 			method: "POST",
 			path:   releaseHubPath(repoID, "release-qualifications"),
-			body:   readiness,
+			body: map[string]any{
+				"planId":      readiness.PlanID,
+				"headSha":     readiness.HeadSHA,
+				"rcTag":       readiness.RCTag,
+				"component":   readiness.Component,
+				"cycle":       readiness.Cycle,
+				"attestation": readiness,
+			},
 		})
 		if err != nil {
 			return releaseHubFailure(err, f.json(opts), stdout, stderr)
