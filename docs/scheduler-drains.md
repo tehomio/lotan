@@ -20,15 +20,18 @@ mode = "drains"
 ```
 
 Any configuration layer may set the key, under the ordinary layer precedence:
-the committed `.agents/lotan.toml` (or legacy `.agents/scheduler.toml`), the
-home-local layer, the file named by `$LOTAN_CONFIG` (legacy
+`~/.lotan/overlay/config.toml`, `~/.lotan/config.toml`, the optional committed
+`.agents/lotan.toml` (or legacy `.agents/scheduler.toml`),
+`~/.lotan/overlay/repos/<key>/config.toml`, the machine-local
+`~/.lotan/repos/<hash>/config.toml`, the file named by `$LOTAN_CONFIG` (legacy
 `$TEVEL_SCHEDULER_CONFIG`) and the `--config` file. The value is trimmed and
 matched case-insensitively; a value the loader does not recognise is a
-configuration error naming `[selection] mode`. Tevel sets it in the committed
-`.agents/scheduler.toml`. `lotan config --paths` prints, as JSON, the
-repository root and key, the home-local config path, the state-directory and
-usage-file paths and whether a configuration migration is pending; it reads no config
-value.
+configuration error naming `[selection] mode`. `lotan config --paths` prints, as
+JSON, the repository root, `repo_key`, `owner_repo_key`, resolved `scope`,
+`core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`,
+`repo_layer_dir`, the machine-local config path, the state-directory and
+usage-file paths and whether a configuration migration is pending; it reads no
+config value.
 
 In drains mode the repository has exactly one fleet. It owns every run on the
 board and stamps no domain. The keys that used to configure several fleets are

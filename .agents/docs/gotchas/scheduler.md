@@ -3,8 +3,9 @@
 ## The repo-local install scope of this repository is the committed source tree
 
 `tehomio/lotan` is the source repository from which `lotan`'s embedded
-`payload.tar.gz` archive is built (`internal/install/scope.go` detects it via
-`PayloadSourceMarker = "internal/payload/gen/main.go"`). Do not run
+`payload.tar.gz` archive is built (`config.IsLotanSource` detects it via
+a regular `internal/payload/gen/main.go` plus a `github.com` `tehomio/lotan`
+`origin` or `upstream` remote). Do not run
 `lotan init` to overwrite tracked `.lotan/` or `.beads/formulas/` assets in
 this repository; edit the canonical sources directly and regenerate adapters
 with `mise run go:adapters:render`.
@@ -18,8 +19,9 @@ Add a new key to the allowlist only when a merged line setting it cannot run
 host commands, redirect a credential or endpoint, or weaken a local cap. Test
 fixtures that set a local-only key write it to the home-local layer
 (`writeHomeLayer` / `loadLocal` in `internal/config`, `writeTempRepoLocal` in
-`internal/cli`). Under `[repo] mode = "stealth"` (set only by a local layer)
-the committed policy is never opened at all.
+`internal/cli`). Committed `.agents/lotan.toml` is an optional allowlisted
+override; `[repo] mode` is retired (warned and ignored), and committed
+`.agents/overlay/` is never read.
 
 ## The tracker identity is user-level: isolate HOME in every commit test
 

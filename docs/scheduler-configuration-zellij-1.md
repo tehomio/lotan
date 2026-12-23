@@ -9,47 +9,67 @@ Reaping is covered canonically under [Safety resources: Reaping](scheduler-safet
 
 ## Configuration
 
-Layered, lowest precedence first:
+Layered, lowest precedence first (only `config.toml` has machine-local layers,
+because only it carries machine paths such as worker commands and token files):
 
 1. built-in defaults;
-2. `.agents/lotan.toml` (legacy [`.agents/scheduler.toml`](../.agents/scheduler.toml)) — committed policy. The legacy name
+2. `~/.lotan/overlay/config.toml` — portable user-global layer (private `0600`,
+   regular file, never a symlink; backed up in dotfiles);
+3. `~/.lotan/config.toml` — machine-local user-global layer (private `0600`,
+   regular file, never a symlink);
+4. `.agents/lotan.toml` (legacy [`.agents/scheduler.toml`](../.agents/scheduler.toml)) — optional committed policy. The legacy name
    `.agents/scheduler.toml` is still read (with a one-time stderr warning)
    while `.agents/lotan.toml` is absent; a checkout holding both is refused
    as ambiguous (`config.ResolvePolicyPath`). It is judged by a default-deny allowlist (`committableKeys` in
    `internal/config/enterprise.go`): a key not on it, including every key a future
    release adds, is refused before decode with exit `2`. The migration path for
    operators is in [Migrating a committed configuration](scheduler-enterprise.md#migrating-a-committed-configuration);
-3. the home-local layer `~/.lotan/repos/<repo key>/config.toml` (the
-   `local_config` path `lotan config --paths` prints) — private to the
-   key is the SHA-256 of the canonical Git common directory, so every linked
+5. `~/.lotan/overlay/repos/<key>/config.toml` — portable per-repository user
+   layer, keyed by `<owner>/<repo>` (from `origin` on `github.com`, or
+   `<host>/<owner>/<repo>` with port stripped on other hosts; lowercased; falls
+   back to the 64-hex `repo_key` when `origin` is absent, local, unparseable or
+   unsafe). Same private-file rule (`0600`, regular, non-symlink);
+6. `~/.lotan/repos/<hash>/config.toml` (the `local_config` path `lotan config
+   --paths` prints) — machine-local per-repository layer. `<hash>` is `repo_key`,
+   the SHA-256 of the canonical Git common directory, so every linked
    worktree and subdirectory of one clone shares one layer while an independent
    clone of the same remote gets another; a directory that is not a Git work
-   tree uses `~/.lotan/dirs/<key>/` instead. The file must be a private
-   regular file owned by you. It is the automatic local layer: lotan
+   tree uses `~/.lotan/dirs/<hash>/` instead. The file must be a private
+   regular file owned by you. It is the automatic machine-local layer: lotan
    never reads `<repo>/.scheduler/config.toml` any more, and refuses to start
    while legacy per-checkout state (`.scheduler/` or its config) exists, until
    `lotan init --migrate-state` moves it (see
    [Installing and checking the asset suite](scheduler.md#installing-and-checking-the-asset-suite));
-4. `$LOTAN_CONFIG` (legacy `$TEVEL_SCHEDULER_CONFIG`);
-5. a `--config PATH` file, which must exist;
-6. `$LOTAN_WORKER_CMD` (legacy `$TEVEL_SCHEDULER_WORKER_CMD`), which overrides
+7. `$LOTAN_CONFIG` (legacy `$TEVEL_SCHEDULER_CONFIG`);
+8. a `--config PATH` file, which must exist;
+9. `$LOTAN_WORKER_CMD` (legacy `$TEVEL_SCHEDULER_WORKER_CMD`), which overrides
    `[worker] command` only.
 
 Each `LOTAN_*` variable wins over its legacy `TEVEL_SCHEDULER_*` spelling when
 both are set; the legacy name alone still works.
 
+`lifecycle.toml`, `tiers.toml`, `agy-tiers.toml` and `blast-radius.toml` have
+no machine-local layer; they resolve in four layers: core
+(`~/.lotan/user-assets/.lotan/adapters/` in consumer/user scope, or the
+checkout in `tehomio/lotan`), `~/.lotan/overlay/<file>`, optional committed
+`.agents/<file>`, and `~/.lotan/overlay/repos/<key>/<file>`. Overlays resolve
+in two user layers only: `~/.lotan/overlay/` then
+`~/.lotan/overlay/repos/<key>/` (committed `.agents/overlay/` is never read).
+
 **Private root.** Every `~/.lotan/...` path on this page lives under
 `~/.lotan`, which is refused if it is a symlink (`fspath.ActivePrivateRoot`).
-The core asset directory of a checkout (or of a stealth `user-assets` root) is
-`.lotan/`.
+The core asset directory of `tehomio/lotan` (source scope) or of the user core
+root (`~/.lotan/user-assets/`) is `.lotan/`.
 
 The tracked policy (`.agents/lotan.toml` or `.agents/scheduler.toml`) is
-unchanged by the home layout.
+optional and unchanged by the home layout.
 The state directory follows its own precedence, highest first: `--state-dir`,
 `$LOTAN_STATE_DIR`, the `state_dir` key
 of the layers, then
 `default_state_dir` (`~/.lotan/repos/<repo key>/state`). `lotan config
---paths` prints `repo_root`, `repo_key`, `local_config`, `default_state_dir`,
+--paths` prints `repo_root`, `repo_key`, `owner_repo_key`, `scope`,
+`core_root`, `formulas_dir`, `rendered_root`, `user_layer_dir`,
+`repo_layer_dir`, `local_config`, `default_state_dir`,
 `effective_state_dir`, `usage_snapshot`, `usage_writer` and `pending_migration`
 (paths only, never configuration values). The usage snapshot, its lease and
 the usage-writer record `~/.lotan/usage-writer` (written by the lease holder,
@@ -131,7 +151,10 @@ The child's environment is layered, later winning: scrubbed ambient,
 `TEVEL_SCHEDULER_*`, `LOTAN_GIT_{MERGE_STRATEGY,COMMIT_SIGNING,SIGNOFF,CO_AUTHORED_BY}`
 (from `[git]`) and `LOTAN_EXTERNAL_REF`, `[worker.env]`, the provider binding's
 harness variables (`harnessEnv`, which therefore wins over a colliding `[worker.env]`
-key), the stealth variables in stealth mode, telemetry, then the
+key), the consumer asset-root variables (`LOTAN_ASSETS_ROOT`,
+`LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR`, `LOTAN_OPENSPEC_ROOT`, and
+`BEADS_DIR` when the tracker is externalized) in consumer scope, telemetry,
+then the
 immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
 `LOTAN_SPAWN_BUDGET_SECONDS` and `LOTAN_PR_BASE_BRANCH`. When
 `[git] commit_signing` is `off` or `human-handoff` the worker also gets
@@ -363,7 +386,7 @@ it matches the local `lotan-server` port. A committed
 `allow_credential_paths` is refused, and an invalid value is
 refused naming the key and never echoing the value (a proxy URL may carry
 `user:password@`). `shachar config` prints `proxy` with any userinfo replaced by
-`redacted@`. Stealth setup and the sandbox checks are described in
+`redacted@`. Consumer onboarding and the sandbox checks are described in
 [scheduler-enterprise.md](./scheduler-enterprise.md#os-sandboxing).
 
 The sandbox never degrades silently: a missing `sandbox-exec`/`bwrap`/template
