@@ -11,6 +11,7 @@ const tmp = (): string => mkdtempSync(join(tmpdir(), "usage-test-"));
 const spawn: SpawnKey = { workflow: "w", step: "s", arm: "" };
 const tok = (input: number, output: number): TokenUsage => ({ input, output, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Token semantics (R4)
 test("normalizeUsage: provider-shaped pi-ai usages for the same usage are identical", () => {
   // pi-ai reports input as non-cached tokens for every provider.
   const anthropic = { input: 100, output: 20, cacheRead: 300, cacheWrite: 40, totalTokens: 460, cost: { total: 1 } };
@@ -204,6 +205,7 @@ test("sinkDir builds the stateDir or tmpdir layout and returns null on failure",
   assert.equal(sinkDir(join(file, "sub"), dir, 1), null);
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker usage summary fields (R6)
 test("usage file has exactly the R6 key set and omits undefined optionals", () => {
   const r = new RollUp();
   r.addChat(tok(1, 2), { provider: "p", requestModel: "rm", responseModel: "sm", effort: "low" });

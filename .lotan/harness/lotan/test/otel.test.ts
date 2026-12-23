@@ -211,6 +211,7 @@ test("mergeConfiguredAttributes: ADD only where the base has no key, then set re
   assert.deepEqual(base, { "service.name": "lotan", a: "1" }, "the base is not mutated");
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension applies configured resource attributes
 test("configured attributes reach traces, metrics and logs identically, after the metric resource drops session ids", async () => {
   const mem = createMemoryExporters();
   const providers = createProviders({
