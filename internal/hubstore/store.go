@@ -133,6 +133,15 @@ type Drain struct {
 	CloseoutFails int
 }
 
+// NextDrainRank is one past the highest rank in existing.
+func NextDrainRank(existing []Drain) int {
+	rank := 0
+	for _, e := range existing {
+		rank = max(rank, e.Rank+1)
+	}
+	return rank
+}
+
 // Lease is a hub_leases row.
 type Lease struct {
 	LeaseID         string

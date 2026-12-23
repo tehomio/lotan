@@ -322,7 +322,7 @@ func (s *Server) handleHubDrainAdd(w http.ResponseWriter, r *http.Request) {
 		p := int(body.GetMaxPriority())
 		d.MaxPriority = &p
 	}
-	d.Rank = nextDrainRank(existing)
+	d.Rank = hubstore.NextDrainRank(existing)
 	ev.Detail = map[string]any{"kind": kind, "rank": d.Rank}
 	if err := st.PutDrain(r.Context(), d); err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
