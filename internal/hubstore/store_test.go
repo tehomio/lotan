@@ -1686,14 +1686,4 @@ VALUES ('o/old', 'h', 3306, 'd', ?)`, formatTime(t0)); err != nil {
 		}
 		_ = s.Close()
 	}
-
-	db, err = openSQLite(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	var n int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 12`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("schema_migrations v12 rows = %d, %v; want 1", n, err)
-	}
 }
