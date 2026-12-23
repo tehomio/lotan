@@ -233,7 +233,10 @@ type ReleasePipelineStore interface {
 	// SupersedeOldQualifications marks non-waived qualifications for
 	// (hub_repo_id, component) whose head_sha differs case-insensitively from
 	// activeHeadSHA as superseded and returns the count updated. Waived rows
-	// (status = 'waived' or waived_by <> '') are never superseded.
+	// (status = 'waived' or waived_by <> '') are never superseded, nor are
+	// rows of a head a promoting or soaking plan of the repository is pinned
+	// to: that head was approved for promotion and a later recording never
+	// invalidates it.
 	SupersedeOldQualifications(ctx context.Context, hubRepoID, component, activeHeadSHA string, now time.Time) (int, error)
 	// SupersedeOldQualificationsBefore is like SupersedeOldQualifications,
 	// except when observedAt is non-zero it only supersedes rows whose
@@ -730,7 +733,13 @@ func (s *sqlStore) SupersedeOldQualificationsBefore(ctx context.Context, hubRepo
 	}
 	q := `UPDATE hub_release_qualifications
 SET status = 'superseded', updated_at = ?
-WHERE hub_repo_id = ? AND component = ? AND LOWER(head_sha) <> LOWER(?) AND status NOT IN ('superseded', 'waived') AND waived_by = ''`
+WHERE hub_repo_id = ? AND component = ? AND LOWER(head_sha) <> LOWER(?) AND status NOT IN ('superseded', 'waived') AND waived_by = ''
+  AND NOT EXISTS (
+    SELECT 1 FROM hub_release_plans p
+    WHERE p.hub_repo_id = hub_release_qualifications.hub_repo_id
+      AND p.state IN ('promoting', 'soaking')
+      AND p.rc_head_sha <> ''
+      AND LOWER(p.rc_head_sha) = LOWER(hub_release_qualifications.head_sha))`
 	args := []any{formatTime(now), hubRepoID, component, activeHeadSHA}
 	if !observedAt.IsZero() {
 		q += ` AND started_at <= ?`

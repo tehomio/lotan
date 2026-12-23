@@ -2610,7 +2610,7 @@ func (s *Server) handleApprovalList(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := st.ListApprovals(r.Context(), f)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		s.writeInternal(w, err)
 		return
 	}
 	out := struct {
@@ -2682,8 +2682,12 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.decideReleasePlanApproval(w, r, st, a, status, body.Note, ev)
 		return
 	}
-	if a.Kind == releaseplan.PromoteKind && status == hubstore.ApprovalApproved {
-		s.decideReleasePromoteApproval(w, r, st, a, body.Note, ev)
+	if a.Kind == releaseplan.PromoteKind {
+		if status == hubstore.ApprovalApproved {
+			s.decideReleasePromoteApproval(w, r, st, a, body.Note, ev)
+		} else {
+			s.decideReleasePromoteReject(w, r, st, a, body.Note, ev)
+		}
 		return
 	}
 	var own ownerCheckResult
@@ -2705,7 +2709,7 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, r, ev, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", id, a.Status))
 		return
 	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	if a.Kind == approvalKindReleaseTrain && status == hubstore.ApprovalApproved {
@@ -2716,7 +2720,7 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		}
 		unlock()
 		if err != nil {
-			s.fail(w, r, ev, http.StatusInternalServerError, "internal", "approved, but the capability window did not open: "+err.Error())
+			s.failInternal(w, r, ev, fmt.Errorf("approved, but the capability window did not open: %w", err))
 			return
 		}
 	}

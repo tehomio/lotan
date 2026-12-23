@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releaseplan"
@@ -92,11 +93,55 @@ func IsCurrentRing1(ctx context.Context, st Ring1Reader, promo hubstore.ReleaseP
 				return false, perr
 			case plan.HubRepoID == promo.HubRepoID && !planReachedPromotion(plan.State):
 				continue
+			case plan.HubRepoID == promo.HubRepoID && plan.State == hubstore.ReleasePlanFrozen && p.Status == hubstore.ReleasePromoPending:
+				// Frozen (by a failed soak's bulk freeze) before its Ring 1
+				// promotion ever left pending: it never rolled out.
+				continue
 			}
 		}
 		return false, nil
 	}
 	return true, nil
+}
+
+// PlanFreezer is the store subset FreezeQueuedPlans writes through.
+type PlanFreezer interface {
+	ListReleasePlans(ctx context.Context, f hubstore.ReleasePlanFilter) ([]hubstore.ReleasePlan, error)
+	UpdateReleasePlanIfState(ctx context.Context, p hubstore.ReleasePlan, expectedState string) error
+}
+
+// FreezeQueuedPlans freezes a repository's queued plans after a failed soak,
+// deciding each plan's move against the table (soak_failed) and writing it
+// only if the plan is still in the state the decision read. It returns how
+// many plans it froze. A plan that moved concurrently is skipped.
+func FreezeQueuedPlans(ctx context.Context, st PlanFreezer, hubRepoID, reason string, actor releaseplan.Actor, now time.Time) (int, error) {
+	plans, err := st.ListReleasePlans(ctx, hubstore.ReleasePlanFilter{
+		HubRepoID: hubRepoID, States: releaseplan.FreezeOnSoakFailureStates(),
+	})
+	if err != nil {
+		return 0, err
+	}
+	frozen := 0
+	for _, p := range plans {
+		if p.HubRepoID != hubRepoID {
+			continue
+		}
+		if _, cerr := releaseplan.CheckPlan(releaseplan.Request{
+			From: p.State, Event: releaseplan.EventSoakFailed, To: hubstore.ReleasePlanFrozen, Actor: actor,
+		}); cerr != nil {
+			continue
+		}
+		expected := p.State
+		p.State, p.FreezeReason, p.WaitingReason, p.UpdatedAt = hubstore.ReleasePlanFrozen, reason, "", now
+		switch uerr := st.UpdateReleasePlanIfState(ctx, p, expected); {
+		case uerr == nil:
+			frozen++
+		case errors.Is(uerr, hubstore.ErrReleasePlanConflict):
+		default:
+			return frozen, uerr
+		}
+	}
+	return frozen, nil
 }
 
 // planReachedPromotion reports whether a plan in state may have rolled a

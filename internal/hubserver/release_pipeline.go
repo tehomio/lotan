@@ -2034,7 +2034,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		s.failInternal(w, r, ev, err)
 		return
 	}
-	frozenCount, err := st.FreezeQueuedReleasePlans(r.Context(), repo.HubRepoID, holdReason, now)
+	frozenCount, err := FreezeQueuedPlans(r.Context(), st, repo.HubRepoID, holdReason, routeActor(r), now)
 	if err != nil {
 		s.failInternal(w, r, ev, err)
 		return
@@ -2249,6 +2249,13 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 		s.failInternal(w, r, decideEv, err)
 		return
 	}
+	// A card for a head the plan no longer carries is stale whatever state the
+	// plan is in: it answers head-mismatch before any state refusal.
+	if planHead := strings.TrimSpace(plan.RCHeadSHA); planHead != "" && !strings.EqualFold(strings.TrimSpace(details.HeadSHA), planHead) {
+		s.deny(w, r, decideEv, http.StatusConflict, releaseplan.CodeHeadMismatch,
+			fmt.Sprintf("approved head %s is not the plan's head %s", details.HeadSHA, plan.RCHeadSHA))
+		return
+	}
 	if plan.State != hubstore.ReleasePlanAwaitingPromotionApproval {
 		s.deny(w, r, decideEv, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s is in state %s", plan.PlanID, plan.State))
 		return
@@ -2333,6 +2340,38 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 	out := newApprovalView(a)
 	out.Warnings = own.warnings
 	s.succeed(w, r, decideEv, http.StatusOK, out)
+}
+
+// decideReleasePromoteReject executes a human rejection of a release-promote
+// card. It only resolves the card: the plan's move to needs_human is the
+// table's reject_promote transition, which the release-pipeline manager
+// applies (as the hub acting on the person's decision) to the plan whose head
+// is the card's head, so a stale card moves no plan. A storage failure
+// answers 500 "internal error" without the storage text.
+func (s *Server) decideReleasePromoteReject(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, note string, decideEv AuditEvent) {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return
+	}
+	unlock := s.lockReleaseState(a.HubRepoID)
+	defer unlock()
+	if err := st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+		ApprovalID: a.ApprovalID, Status: hubstore.ApprovalRejected, DecidedBy: actor(r), Note: note, Now: s.auth.now(),
+	}); err != nil {
+		if errors.Is(err, hubstore.ErrApprovalNotPending) {
+			s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
+			return
+		}
+		s.failInternal(w, r, decideEv, err)
+		return
+	}
+	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
+		a = decided
+	}
+	s.publish(ChangeApprovals, a.HubRepoID)
+	unlock()
+	s.approvalDecided(r.Context(), a)
+	s.succeed(w, r, decideEv, http.StatusOK, newApprovalView(a))
 }
 
 // ---- handlePRMerge plan and readiness gate wiring ----

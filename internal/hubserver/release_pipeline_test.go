@@ -3150,8 +3150,19 @@ type failingReadStore struct {
 	err error
 }
 
-func (f failingReadStore) GetApproval(context.Context, string) (hubstore.Approval, error) {
+func (f failingReadStore) GetApproval(ctx context.Context, id string) (hubstore.Approval, error) {
+	if id == "appr-promote" {
+		return f.Store.GetApproval(ctx, id)
+	}
 	return hubstore.Approval{}, f.err
+}
+
+func (f failingReadStore) ResolveApproval(context.Context, hubstore.ApprovalDecision) error {
+	return f.err
+}
+
+func (f failingReadStore) ListApprovals(context.Context, hubstore.ApprovalFilter) ([]hubstore.Approval, error) {
+	return nil, f.err
 }
 
 func (f failingReadStore) GetReleaseTrain(context.Context, string) (hubstore.ReleaseTrain, error) {
@@ -3166,11 +3177,19 @@ func TestApprovalDecideAndReleaseTrainNeverEchoStorageErrors(t *testing.T) {
 	const secret = "sqlite: database disk image is malformed at /var/lib/hub.sqlite"
 	inner := NewNotifyStore(openTestStore(t))
 	seedRepo(t, inner)
+	if _, err := inner.PutApproval(context.Background(), hubstore.Approval{
+		ApprovalID: "appr-promote", HubRepoID: actionRepo, Kind: releaseplan.PromoteKind, TargetRef: "plan-x",
+		Summary: "promote plan-x", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_, base := startServer(t, Options{AuthToken: testToken, Store: failingReadStore{Store: inner, err: errors.New(secret)},
 		ReleasePipelineEnabled: enableReleasePipeline})
 
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodPost, "/api/v1/approvals/appr-1/decide", `{"decision":"approve"}`},
+		{http.MethodPost, "/api/v1/approvals/appr-promote/decide", `{"decision":"reject"}`},
+		{http.MethodGet, "/api/v1/approvals", ""},
 		{http.MethodGet, actionRepoURL + "/release-train", ""},
 		{http.MethodPost, actionRepoURL + "/release-train/holds", `{"releaseHold":true,"reason":"incident"}`},
 	} {
@@ -3237,5 +3256,55 @@ func TestStalePromoteCardForSupersededHeadAnswersHeadMismatch(t *testing.T) {
 	}
 	if p, _ := st.GetReleasePlan(ctx, "plan-stale-card"); p.State != plan.State || p.RCHeadSHA != sha2 {
 		t.Fatalf("plan after refused stale card = %s@%s, want %s@%s", p.State, p.RCHeadSHA, plan.State, sha2)
+	}
+}
+
+// A qualification recorded for a newer head never invalidates the head a
+// promoting plan was approved at: the Release Please PR still merges at the
+// approved card's head.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+func TestLaterQualificationKeepsApprovedPromotingHeadMergeable(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	sha1, sha2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	forge := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 200, Title: "chore(main): release 0.22.1", HeadRef: "release-please--branches--main", HeadSHA: sha1,
+			Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+	}}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
+	sup := mint(t, st, "sup-approved-head", RoleSupervisor, actionRepo)
+
+	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup,
+		`{"planId":"p5","title":"feat(hub)!: breaking proto change","changedFiles":["proto/hub.proto"],"items":["PR#200"]}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST plan = %d %v, want 201", code, created)
+	}
+	planApprID, _ := created["planApprovalId"].(string)
+	if code, _ = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+planApprID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK {
+		t.Fatalf("approve plan card = %d, want 200", code)
+	}
+	postQual := func(sha string, cycle int) {
+		t.Helper()
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+			fmt.Sprintf(`{"planId":"p5","headSha":%q,"cycle":%d,"status":"passed"}`, sha, cycle))
+		if code != http.StatusCreated {
+			t.Fatalf("POST qual %s = %d %v, want 201", sha, code, body)
+		}
+	}
+	postQual(sha1, 1)
+	plan, err := st.GetReleasePlan(ctx, "p5")
+	if err != nil || plan.PromoteApprovalID == "" {
+		t.Fatalf("plan after SHA1 qual = %+v, %v; want a promote card", plan, err)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+plan.PromoteApprovalID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK {
+		t.Fatalf("approve promote card = %d %v, want 200", code, body)
+	}
+	postQual(sha2, 2)
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/200/merge", sup, fmt.Sprintf(`{"headSha":%q}`, sha1))
+	if code != http.StatusOK || body["merged"] != true {
+		t.Fatalf("merge at approved SHA1 = %d %v, want 200 merged", code, body)
 	}
 }

@@ -1126,14 +1126,20 @@ func (r *plRun) soakHealthy(p hubstore.ReleasePlan, promo hubstore.ReleasePromot
 		r.recordWaitingOnOwner(p, p, releaseplan.EventRecordWaiting)
 		return
 	}
+	// Only the current Ring 1 promotion opens Ring 2 and releases its plan,
+	// including one already recorded healthy: a superseded promotion never
+	// rolls an old tag out to the fleet.
+	current, cerr := r.isCurrentRing1(promo)
+	if cerr != nil {
+		r.fail("checking current Ring 1 promotion: %w", cerr)
+		return
+	}
+	if promo.Status == hubstore.ReleasePromoHealthy && !current {
+		return
+	}
 	if promo.Status != hubstore.ReleasePromoHealthy {
 		done := r.now
 		promo.Status, promo.CompletedAt = hubstore.ReleasePromoHealthy, &done
-		current, cerr := r.isCurrentRing1(promo)
-		if cerr != nil {
-			r.fail("checking current Ring 1 promotion: %w", cerr)
-			return
-		}
 		if _, ok := r.putPromo(promo, promoFacts{current: current}, releaseplan.EventPromoHealthy); !ok {
 			return
 		}
@@ -1265,10 +1271,23 @@ func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakF
 	reason = supervisorflows.Scrub(cmp.Or(strings.TrimSpace(reason), "soak failed"), 512)
 	holdReason := fmt.Sprintf("soak failure on %s: %s", promo.ReleaseTag, reason)
 
+	// 0. Decide whether this is the current Ring 1 promotion before anything
+	// is frozen: the bulk freeze below moves other plans, which must not
+	// change the answer.
+	eligibleStatus := promo.Status == hubstore.ReleasePromoSoaking || promo.Status == hubstore.ReleasePromoDeploying
+	current := false
+	if !alreadyFailed && eligibleStatus {
+		var cerr error
+		current, cerr = r.isCurrentRing1(promo)
+		if cerr != nil {
+			r.fail("checking current Ring 1 promotion: %w", cerr)
+		}
+	}
+
 	// 1. Fail closed first: hold the train and freeze the queued plans.
 	if r.pol.FreezeOnSoakFailure {
 		r.holdTrain(holdReason)
-		n, err := r.m.Store.FreezeQueuedReleasePlans(r.ctx, r.repo.HubRepoID, holdReason, r.now)
+		n, err := hubserver.FreezeQueuedPlans(r.ctx, r.m.Store, r.repo.HubRepoID, holdReason, releaseplan.ActorHub, r.now)
 		if err != nil {
 			r.fail("freezing queued plans: %w", err)
 		}
@@ -1288,15 +1307,6 @@ func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakF
 		rollbackExecuted bool
 	)
 	if !alreadyFailed {
-		eligibleStatus := promo.Status == hubstore.ReleasePromoSoaking || promo.Status == hubstore.ReleasePromoDeploying
-		current := false
-		if eligibleStatus {
-			var cerr error
-			current, cerr = r.isCurrentRing1(promo)
-			if cerr != nil {
-				r.fail("checking current Ring 1 promotion: %w", cerr)
-			}
-		}
 		switch {
 		case !eligibleStatus || !current:
 			promo.Status = hubstore.ReleasePromoFrozen
