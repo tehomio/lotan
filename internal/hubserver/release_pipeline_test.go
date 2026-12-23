@@ -2542,6 +2542,238 @@ func TestReleasePipelineOptInWithoutAttestationGate(t *testing.T) {
 	}
 }
 
+func TestReleaseQualificationOnlyTransitionsQualifiablePlans(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	now := time.Date(2026, 6, 1, 22, 0, 0, 0, time.UTC)
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: actionRepo, Mode: hubstore.ModeAcceptingCapabilities,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	shaCap := strings.Repeat("a", 40)
+	shaQual := strings.Repeat("b", 40)
+	forge := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{Number: 100, Title: "feat(other): unrelated capability", HeadRef: "feat/other", HeadSHA: shaCap, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+		},
+	}
+	_, base := startServer(t, Options{
+		AuthToken:              testToken,
+		Store:                  st,
+		PullRequests:           forge,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
+	})
+	sup := mint(t, st, "sup-qual-guard", RoleSupervisor, actionRepo)
+
+	// 1. Create a solo plan (starts in awaiting_plan_approval with a pending release-plan-approve card).
+	code, planResp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, `{
+		"planId": "plan-solo-unapproved",
+		"title": "feat(store): schema migration",
+		"changedFiles": ["internal/hubstore/migrations.go"],
+		"items": ["#101"]
+	}`)
+	if code != http.StatusCreated || planResp["state"] != hubstore.ReleasePlanAwaitingPlanApproval || planResp["trainKind"] != releaseplan.TrainSolo {
+		t.Fatalf("POST solo plan = %d %v, want 201 solo/awaiting_plan_approval", code, planResp)
+	}
+	planApprID, _ := planResp["planApprovalId"].(string)
+	if planApprID == "" {
+		t.Fatalf("expected non-empty planApprovalId, got %v", planResp)
+	}
+
+	// Posting failed at cycle=maxRcCycles then passed must record both qualifications (201)
+	// without transitioning the unapproved plan or opening a promote card.
+	for _, status := range []string{hubstore.ReleaseQualFailed, hubstore.ReleaseQualPassed} {
+		code, qResp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup, fmt.Sprintf(
+			`{"planId":"plan-solo-unapproved","headSha":%q,"cycle":2,"status":%q}`, shaQual, status))
+		if code != http.StatusCreated || qResp["status"] != status {
+			t.Fatalf("POST %s qual on awaiting_plan_approval = %d %v, want 201 %s", status, code, qResp, status)
+		}
+	}
+
+	code, gotPlan := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-plans/plan-solo-unapproved", sup, "")
+	if code != http.StatusOK || gotPlan["state"] != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("GET plan-solo-unapproved after quals = %d %v, want 200 awaiting_plan_approval", code, gotPlan)
+	}
+	if gotPlan["promoteApprovalId"] != nil && gotPlan["promoteApprovalId"] != "" {
+		t.Fatalf("unexpected promoteApprovalId on unapproved plan: %v", gotPlan["promoteApprovalId"])
+	}
+	if gotPlan["rcHeadSha"] != nil && gotPlan["rcHeadSha"] != "" {
+		t.Fatalf("unexpected rcHeadSha mutation on unapproved plan: %v", gotPlan["rcHeadSha"])
+	}
+	if cycles, _ := gotPlan["rcCyclesUsed"].(float64); cycles != 0 {
+		t.Fatalf("unexpected rcCyclesUsed=%v on unapproved plan, want 0", cycles)
+	}
+	promoteApprID := releaseplan.PromoteApprovalID(actionRepo, "plan-solo-unapproved", shaQual)
+	if _, err := st.GetApproval(ctx, promoteApprID); !errors.Is(err, hubstore.ErrApprovalNotFound) {
+		t.Fatalf("GetApproval(%s) err = %v, want ErrApprovalNotFound", promoteApprID, err)
+	}
+	if appr, err := st.GetApproval(ctx, planApprID); err != nil || appr.Status != hubstore.ApprovalPending {
+		t.Fatalf("plan approval card = %+v, err=%v; want pending", appr, err)
+	}
+
+	// Unapproved plan must not become an active merge gate blocking unrelated PR #100.
+	code, mergeResp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/100/merge", sup, fmt.Sprintf(`{"headSha":%q}`, shaCap))
+	if code != http.StatusOK || mergeResp["merged"] != true {
+		t.Fatalf("merge unrelated PR #100 with unapproved solo plan = %d %v, want 200 merged", code, mergeResp)
+	}
+
+	// 2. Plans already in promoting or soaking must not be pulled back to needs_human by failed records.
+	for _, tc := range []struct {
+		planID string
+		state  string
+	}{
+		{planID: "plan-promoting-qual", state: hubstore.ReleasePlanPromoting},
+		{planID: "plan-soaking-qual", state: hubstore.ReleasePlanSoaking},
+	} {
+		if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+			PlanID: tc.planID, HubRepoID: actionRepo,
+			Archetype:   hubstore.ReleaseArchetypeVersionedArtifact,
+			TrainKind:   hubstore.ReleaseTrainKindBatchable,
+			State:       tc.state,
+			MaxRCCycles: 2, CreatedBy: "aaron", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		code, qResp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup, fmt.Sprintf(
+			`{"planId":%q,"headSha":%q,"cycle":2,"status":"failed"}`, tc.planID, shaQual))
+		if code != http.StatusCreated || qResp["status"] != hubstore.ReleaseQualFailed {
+			t.Fatalf("POST failed qual on %s plan = %d %v, want 201 failed", tc.state, code, qResp)
+		}
+		code, pResp := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-plans/"+tc.planID, sup, "")
+		if code != http.StatusOK || pResp["state"] != tc.state {
+			t.Fatalf("GET %s after failed qual = %d %v, want 200 %s", tc.planID, code, pResp, tc.state)
+		}
+		if cycles, _ := pResp["rcCyclesUsed"].(float64); cycles != 0 {
+			t.Fatalf("unexpected rcCyclesUsed=%v on %s plan, want 0", cycles, tc.state)
+		}
+	}
+}
+
+func TestReleaseSoakHealthyRejectsNonReleasablePlanStates(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	now := time.Date(2026, 6, 1, 22, 30, 0, 0, time.UTC)
+	_, base := startServer(t, Options{
+		AuthToken:              testToken,
+		Store:                  st,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
+	})
+	sup := mint(t, st, "sup-soak-guard", RoleSupervisor, actionRepo)
+	sha := strings.Repeat("c", 40)
+
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-awaiting-soak", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindSolo,
+		State:     hubstore.ReleasePlanAwaitingPlanApproval,
+		CreatedBy: "sup-soak-guard", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-awaiting-plan", HubRepoID: actionRepo, PlanID: "plan-awaiting-soak",
+		ReleaseTag: "v1.2.0", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-awaiting-plan/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusConflict || body["error"] != "invalid-plan-state" {
+		t.Fatalf("healthy soak on awaiting_plan_approval plan = %d %v, want 409 invalid-plan-state", code, body)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-awaiting-soak"); err != nil || pl.State != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("plan-awaiting-soak mutated: %+v, err=%v", pl, err)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-awaiting-plan"); err != nil || p.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("promo-awaiting-plan mutated: %+v, err=%v", p, err)
+	}
+	if _, err := st.GetReleasePromotion(ctx, "promo-awaiting-plan-ring2"); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("unexpected ring2 promotion created: err=%v, want ErrNotFound", err)
+	}
+}
+
+func TestReleaseSoakHealthyRetryAfterPlanAlreadyReleased(t *testing.T) {
+	ctx := context.Background()
+	baseStore := openTestStore(t)
+	wrapped := &failFirstPromoUpsertStore{
+		Store:    baseStore,
+		targetID: "promo-soak-retry",
+		err:      errors.New("injected promotion upsert failure"),
+	}
+	st := NewNotifyStore(wrapped)
+	seedRepo(t, st)
+	now := time.Date(2026, 6, 1, 22, 45, 0, 0, time.UTC)
+	_, base := startServer(t, Options{
+		AuthToken:              testToken,
+		Store:                  st,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
+	})
+	sup := mint(t, st, "sup-soak-retry", RoleSupervisor, actionRepo)
+	sha := strings.Repeat("d", 40)
+
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-soak-retry", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State:     hubstore.ReleasePlanSoaking,
+		CreatedBy: "sup-soak-retry", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-soak-retry", HubRepoID: actionRepo, PlanID: "plan-soak-retry",
+		ReleaseTag: "v1.3.0", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First call transitions the plan to released, then fails on UpsertReleasePromotion.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-soak-retry/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("first healthy soak = %d %v, want 500", code, body)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-soak-retry"); err != nil || pl.State != hubstore.ReleasePlanReleased {
+		t.Fatalf("plan after failed first call = %+v, err=%v; want released", pl, err)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-soak-retry"); err != nil || p.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("promo after failed first call = %+v, err=%v; want soaking", p, err)
+	}
+
+	// Retry must accept the already-released plan, mark promotion healthy, and create Ring 2.
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-soak-retry/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusOK {
+		t.Fatalf("retry healthy soak = %d %v, want 200", code, body)
+	}
+	promoView, _ := body["promotion"].(map[string]any)
+	ring2View, _ := body["ring2"].(map[string]any)
+	if promoView["status"] != hubstore.ReleasePromoHealthy {
+		t.Fatalf("retry response promotion = %v, want status healthy", promoView)
+	}
+	if ring2View["promoId"] != "promo-soak-retry-ring2" || ring2View["status"] != hubstore.ReleasePromoPending {
+		t.Fatalf("retry response ring2 = %v, want promo-soak-retry-ring2 pending", ring2View)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-soak-retry"); err != nil || p.Status != hubstore.ReleasePromoHealthy {
+		t.Fatalf("stored promo after retry = %+v, err=%v; want healthy", p, err)
+	}
+	if r2, err := st.GetReleasePromotion(ctx, "promo-soak-retry-ring2"); err != nil || r2.Ring != hubstore.ReleaseRing2Fleet || r2.Status != hubstore.ReleasePromoPending {
+		t.Fatalf("stored ring2 after retry = %+v, err=%v; want ring2_fleet pending", r2, err)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-soak-retry"); err != nil || pl.State != hubstore.ReleasePlanReleased {
+		t.Fatalf("stored plan after retry = %+v, err=%v; want released", pl, err)
+	}
+}
+
 func TestReleaseQualificationQualIDValidationAndConflict(t *testing.T) {
 	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
