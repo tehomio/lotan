@@ -1154,20 +1154,6 @@ func TestCloseoutSourceEnumeratesAcceptanceStagesWithTheirGate(t *testing.T) {
 	}
 }
 
-// staticWakeFlow emits one preset WakeException on Tick, letting tests drive
-// DeployRunner directly with a specific wake (including stale wake facts).
-type staticWakeFlow struct {
-	name string
-	wake supervisorflows.WakeException
-}
-
-func (f staticWakeFlow) Name() string                             { return f.name }
-func (f staticWakeFlow) Enabled(config.Supervisor) bool           { return true }
-func (f staticWakeFlow) Interval(config.Supervisor) time.Duration { return time.Minute }
-func (f staticWakeFlow) Tick(context.Context, supervisorflows.Env) ([]supervisorflows.WakeException, error) {
-	return []supervisorflows.WakeException{f.wake}, nil
-}
-
 func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
 	t.Run("executes dangerous deploy under live blanket grant and records attestation and audit", func(t *testing.T) {
 		ctx := context.Background()
@@ -1395,7 +1381,7 @@ func TestDeployRunnerBlanketAuthExecutesDangerousAndFailsClosed(t *testing.T) {
 				}
 				h := newHost(t, hubsupervisor.Options{
 					Config:   config.DefaultSupervisor(),
-					Flows:    []supervisorflows.Flow{staticWakeFlow{name: supervisorflows.DeployFlowName, wake: staleWake}},
+					Flows:    []supervisorflows.Flow{fakeWakeFlow{name: supervisorflows.DeployFlowName, wake: staleWake}},
 					Counters: &hubsupervisor.Counters{Store: st, Now: func() time.Time { return runNow }},
 					Sink:     sink,
 					Deploy: &hubsupervisor.DeployRunner{
