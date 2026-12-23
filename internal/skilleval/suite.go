@@ -487,11 +487,17 @@ func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSu
 		}
 		units = append(units, &runUnit{name: e.Name, dir: dir, plan: plan, mapping: mapping})
 	}
-	if err := checkRecords(units, opts.JudgeOnly); err != nil {
+	if err := verifyRecords(units, opts.JudgeOnly); err != nil {
+		return SuiteRunSummary{}, err
+	}
+	if err := preflightUnits(ctx, units, opts); err != nil {
 		return SuiteRunSummary{}, err
 	}
 	prices, err := loadPrices(opts)
 	if err != nil {
+		return SuiteRunSummary{}, err
+	}
+	if err := createRecords(units, opts.JudgeOnly); err != nil {
 		return SuiteRunSummary{}, err
 	}
 	b := &budget{max: opts.MaxCostUSD, prices: prices}

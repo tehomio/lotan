@@ -812,11 +812,11 @@ Configuration environment overrides SHALL use `LOTAN_CONFIG`, `LOTAN_WORKER_CMD`
 - **THEN** it returns defaults when absent, loads and validates `[supervisor.renovate]` when private (`0600`, regular, owner-owned, non-symlink), and refuses symlinked or group/world-readable files without decoding their bytes
 
 ### Requirement: Unified local-only built-in supervisor plugin tables
-`config.Load` SHALL accept strictly local-only `[supervisor.<name>]` tables for all seven built-in supervisor plugins (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, `host_hygiene`), all excluded from `committableKeys` (refused before decode in committed `.agents/lotan.toml`) and defaulting to `enabled = false`. `config.BuiltinSupervisorPlugins()` SHALL expose the descriptor table for all seven built-ins, and `lotan config` JSON SHALL render them under `supervisor`.
+`config.Load` SHALL accept strictly local-only `[supervisor.<name>]` tables for all nine built-in supervisor plugins (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, `host_hygiene`, `unblock`, `defects`), all excluded from `committableKeys` (refused before decode in committed `.agents/lotan.toml`) and defaulting to `enabled = false`. `config.BuiltinSupervisorPlugins()` SHALL expose the descriptor table for all nine built-ins, and `lotan config` JSON SHALL render them under `supervisor`.
 
-#### Scenario: All seven built-in plugins default to disabled with documented defaults
+#### Scenario: All nine built-in plugins default to disabled with documented defaults
 - **WHEN** no local layer defines `[supervisor]`
-- **THEN** `config.Load` resolves `enabled = false` for `alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, and `host_hygiene`, with `closeout` (`max_rebase_rounds = 3`, `max_fix_rounds = 3`, `auto_close_research_epics = true`, `release_please_wait_minutes = 5`), `deploy` (`require_approval = true`, `persona = "release-mechanic"`), `self_release` (`source_repo = ""`, `tag_prefix = "v"`, `require_approval = false`), `vault` (`renew_interval_minutes = 10`, `escalate_interactive_auth = true`), `host_hygiene` (`tmp_dir = "/tmp"`, `prune_percent = 70`, `alert_percent = 80`, `min_age_minutes = 120`), and `plugins = {}`
+- **THEN** `config.Load` resolves `enabled = false` for `alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, `host_hygiene`, `unblock`, and `defects`, with `closeout` (`max_rebase_rounds = 3`, `max_fix_rounds = 3`, `auto_close_research_epics = true`, `release_please_wait_minutes = 5`), `deploy` (`require_approval = true`, `persona = "release-mechanic"`), `self_release` (`source_repo = ""`, `tag_prefix = "v"`, `require_approval = false`), `vault` (`renew_interval_minutes = 10`, `escalate_interactive_auth = true`), `host_hygiene` (`tmp_dir = "/tmp"`, `prune_percent = 70`, `alert_percent = 80`, `min_age_minutes = 120`), and `plugins = {}`
 
 #### Scenario: Committed repo config cannot enable or configure any built-in supervisor plugin
 - **WHEN** `.agents/lotan.toml` sets any key under `[supervisor.closeout]`, `[supervisor.deploy]`, `[supervisor.self_release]`, `[supervisor.vault]`, or `[supervisor.host_hygiene]` (table, dotted key, or inline table)
@@ -842,7 +842,7 @@ Configuration environment overrides SHALL use `LOTAN_CONFIG`, `LOTAN_WORKER_CMD`
 - **THEN** `config.Load` fails naming the offending dotted key
 
 ### Requirement: Unified standalone user-global supervisor loader
-`config.LoadSupervisor(home)` SHALL load and validate the full `[supervisor]` table (all seven built-in plugins and `plugins`) from `~/.lotan/config.toml` outside any repository, enforcing the private user-global file check (`0600`, regular, owner-owned, single-link, non-symlink), returning `DefaultSupervisor()` when absent, and rejecting unknown keys under `supervisor.*`.
+`config.LoadSupervisor(home)` SHALL load and validate the full `[supervisor]` table (all nine built-in plugins and `plugins`) from `~/.lotan/config.toml` outside any repository, enforcing the private user-global file check (`0600`, regular, owner-owned, single-link, non-symlink), returning `DefaultSupervisor()` when absent, and rejecting unknown keys under `supervisor.*`.
 
 #### Scenario: Standalone loader enforces private file checks and validates the full `[supervisor]` table
 - **WHEN** `config.LoadSupervisor(home)` reads `~/.lotan/config.toml`
@@ -1216,3 +1216,27 @@ Default `command`, `model`, `interactive_prompt_model`, and `PromptCommand()` SH
 
 - **WHEN** `lotan-server serve` is started with `--supervisor-config` setting `max_fix_beads_per_24h = -1`
 - **THEN** `lotan-server` refuses to start and exits with code `2`
+
+### Requirement: Committable data-only lifecycle [qa] verification contract
+
+`lifecycleconfig` SHALL resolve an optional `[qa]` table (`enabled`, `paths`, `probe_command`, `setup_command`, `preview_url`, `max_probes`, `timeout_seconds`, `guidance`) across `Core -> Global -> Repo -> HomeLocal`, rejecting unknown keys, path traversal, or `enabled = true` without valid `paths`. Configured commands SHALL be pure data executed strictly inside worker OS sandboxes and MUST NEVER run in `lifecycleconfig` or on `lotan-server`.
+
+#### Scenario: Valid [qa] policy resolves across layers without executing commands
+- **WHEN** `.agents/lifecycle.toml` sets `[qa] enabled = true`, `paths = ["internal/"]`, and `probe_command = "go test ./..."`
+- **THEN** `lifecycleconfig.ResolveLayered` resolves the effective `[qa]` policy with `repo` source attribution and executes no command
+
+#### Scenario: Invalid [qa] paths or enabled without paths fails closed
+- **WHEN** a lifecycle layer sets `[qa] enabled = true` with `paths = []` or `paths = ["../escape"]`
+- **THEN** lifecycle resolution refuses the file with an error naming the invalid `qa.*` key
+
+### Requirement: Local-only [supervisor.defects] and [update] rollback/soak policy
+
+`[supervisor.defects]` (plugin #9, default disabled, caps, storm/recurrence windows, `drain_mode`) and `[update]` `soak_seconds` and `rollback_keep_snapshots` SHALL remain local-only and fail closed (exit `2`) if declared in committed `.agents/lotan.toml`. `--supervisor-config` SHALL add opt-in `[flows.defects]`, `[defects]`, `[defects.webhooks.<name>]`, and `[deploy.adapters.<name>]` verify/rollback/soak keys, failing exit `2` on invalid combinations.
+
+#### Scenario: Committed [supervisor.defects] or [update] rollback key is refused
+- **WHEN** committed `.agents/lotan.toml` defines `[supervisor.defects] enabled = true` or `[update] soak_seconds = 60`
+- **THEN** `lotan` refuses the configuration before decode and exits `2` naming the key
+
+#### Scenario: Server supervisor config refuses shell rollback command or soak without rollback
+- **WHEN** `--supervisor-config` defines `[deploy.adapters.prod]` with `rollback_command = ["/bin/sh", "-c", "..."]` or `soak_window = "10m"` without `rollback_command`
+- **THEN** `lotan-server serve` refuses startup and exits `2`

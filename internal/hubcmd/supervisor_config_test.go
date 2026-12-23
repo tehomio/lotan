@@ -65,6 +65,14 @@ func TestParseSupervisorConfigRefusesInvalidDocuments(t *testing.T) {
 		"release component bad merge value":   "[repos.\"org/app\".release.components.release_pr_merge]\nzaphon = \"yes\"\n",
 		"release component empty allow name":  "[repos.\"org/app\".release.components]\nallow = [\"\"]\n",
 		"release component empty deny name":   "[repos.\"org/app\".release.components]\ndeny = [\" \"]\n",
+		"defects webhooks without flow":       "[defects.webhooks.sentry]\nmapper = \"sentry\"\nsecret_env = \"S\"\ntarget_repo = \"org/app\"\n",
+		"defects webhook secret xor both":     "[flows.defects]\nenabled = true\n[defects.webhooks.sentry]\nmapper = \"sentry\"\nsecret_env = \"S\"\nsecret_file = \"/tmp/s\"\ntarget_repo = \"org/app\"\n",
+		"defects webhook secret xor neither":  "[flows.defects]\nenabled = true\n[defects.webhooks.sentry]\nmapper = \"sentry\"\ntarget_repo = \"org/app\"\n",
+		"defects webhook unknown mapper":      "[flows.defects]\nenabled = true\n[defects.webhooks.sentry]\nmapper = \"datadog\"\nsecret_env = \"S\"\ntarget_repo = \"org/app\"\n",
+		"defects webhook without target":      "[flows.defects]\nenabled = true\n[defects.webhooks.sentry]\nmapper = \"sentry\"\nsecret_env = \"S\"\n",
+		"defects knob out of range":           "[flows.defects]\nenabled = true\n[defects]\nstorm_threshold = 2\n",
+		"defects unknown key":                 "[flows.defects]\nenabled = true\n[defects]\ninbound_revert_poll = true\n",
+		"adapter zero soak threshold":         "[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nrollback_command = [\"/usr/bin/undo\"]\nsoak_error_threshold = 0\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSupervisorConfig(doc); err == nil {
@@ -421,6 +429,63 @@ func TestRepoAcceptanceOverridesDefaultToRequiredWithTwoRounds(t *testing.T) {
 	}
 	if got := cfg.neverUnattended(hubstore.Repo{HubRepoID: "org/lib"}); !slices.Contains(got, "security-review") || !slices.Contains(got, "secrets") {
 		t.Errorf("never_unattended = %v, want the repo's and the top-level tokens", got)
+	}
+}
+
+func TestParseSupervisorConfigReadsDefectsFlowWebhooksAndAdapterRollout(t *testing.T) {
+	cfg, err := ParseSupervisorConfig(`
+[flows.defects]
+enabled = true
+
+[defects]
+storm_threshold = 12
+max_open_defects_per_repo = 7
+drain_mode = "ask"
+
+[defects.webhooks.sentry-prod]
+mapper = "sentry"
+secret_file = "/run/secrets/sentry/token"
+target_repo = "org/app"
+
+[defects.webhooks.otel]
+enabled = false
+mapper = "otel"
+secret_env = "OTEL_SECRET"
+target_repo = "org/app"
+drain_mode = "bead-only"
+
+[deploy.adapters.prod]
+command = ["/usr/bin/deploy"]
+verify_command = ["/usr/bin/smoke", "--prod"]
+verify_timeout = "90s"
+rollback_command = ["/usr/bin/undo"]
+soak_window = "10m"
+soak_error_threshold = 3
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.DefectsFlow || !cfg.Supervisor.Defects.Enabled || cfg.Supervisor.Defects.StormThreshold != 12 ||
+		cfg.Supervisor.Defects.MaxOpenDefectsPerRepo != 7 || cfg.Supervisor.Defects.DrainMode != "ask" {
+		t.Fatalf("defects policy = %+v flow=%v, want enabled with the [defects] knobs", cfg.Supervisor.Defects, cfg.DefectsFlow)
+	}
+	wh := cfg.DefectWebhooks["sentry-prod"]
+	if !wh.Enabled || wh.Mapper != "sentry" || wh.SecretFile != "/run/secrets/sentry/token" || wh.TargetRepo != "org/app" {
+		t.Fatalf("webhook sentry-prod = %+v", wh)
+	}
+	if off := cfg.DefectWebhooks["otel"]; off.Enabled || off.DrainMode != "bead-only" {
+		t.Fatalf("webhook otel = %+v, want disabled with its own drain mode", off)
+	}
+	ad := cfg.Adapters["prod"]
+	if !slices.Equal(ad.VerifyCommand, []string{"/usr/bin/smoke", "--prod"}) || ad.VerifyTimeout != 90*time.Second ||
+		!slices.Equal(ad.RollbackCommand, []string{"/usr/bin/undo"}) || ad.SoakWindow != 10*time.Minute || ad.SoakErrorThreshold != 3 {
+		t.Fatalf("adapter prod = %+v, want the verify, rollback and soak settings", ad)
+	}
+
+	// An adapter that leaves soak_error_threshold unset takes the default 1.
+	cfg, err = ParseSupervisorConfig("[deploy.adapters.prod]\ncommand = [\"/usr/bin/deploy\"]\nrollback_command = [\"/usr/bin/undo\"]\nsoak_window = \"1m\"\n")
+	if err != nil || cfg.Adapters["prod"].WithDefaults().SoakErrorThreshold != 1 {
+		t.Fatalf("unset soak_error_threshold = %+v, %v; want the default 1", cfg.Adapters["prod"], err)
 	}
 }
 

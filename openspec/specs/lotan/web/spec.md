@@ -338,3 +338,12 @@ The repository SHALL provide a `@playwright/test` and `@axe-core/playwright` sui
 
 - **WHEN** a supervisor reports 0 `"needs_decision"`, 1 `"parked"`, and 2 `"triaging"` escalations
 - **THEN** the Hub UI shows 0 operator attention items in `Overview` and `Supervisors` badges and renders the 2 items inside the collapsed secondary Triaging section with their deadlines and extended indicator
+
+### Requirement: Read-only Defects, Soak, and Retro repository view in Hub Web UI
+
+The Hub Web UI SHALL add a read-only `Defects` tab (`/repos/:client/defects`) on `RepoPage` subscribed to SSE `defects` (`ChangeDefects`), displaying active deploy soak windows, rollback/breaker states, deduplicated defects with `caused-by` epic provenance, and escape retro/sibling/guardrail reports. It SHALL expose no mutation controls, render explicit standalone/`501`, empty, and retryable error states, and pass Playwright/axe-core WCAG 2.2 AA checks.
+
+#### Scenario: Defects tab updates live on SSE defects events and degrades cleanly on standalone clients
+- **WHEN** the Hub UI opens `/repos/:client/defects` for a hub-managed repository and receives a `defects` SSE event
+- **THEN** it re-fetches defects and soak state read-only with zero mutation buttons and displays active soaks, circuit-breaker badges, `caused-by` epic attribution, and retro reports
+- **AND** on a standalone client or `501` backend it renders an explicit inline state without breaking other tabs

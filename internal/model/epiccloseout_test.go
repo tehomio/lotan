@@ -124,6 +124,7 @@ func TestOnlyFailedOrHumanGatedCloseoutsAlert(t *testing.T) {
 		want bool
 	}{
 		"pr-open":                {d{"stage": "pr-open"}, false},
+		"acceptance-queued":      {d{"stage": "acceptance-queued", "acceptance_status": "pending", "acceptance_head_sha": "abc123"}, false},
 		"acceptance-running":     {d{"stage": "acceptance-running", "acceptance_status": "running", "acceptance_head_sha": "abc123", "acceptance_round": 1}, false},
 		"acceptance-remediating": {d{"stage": "acceptance-remediating", "acceptance_status": "remediating", "acceptance_round": 1}, false},
 		"acceptance-escalated":   {d{"stage": "acceptance-escalated", "acceptance_status": "escalated", "acceptance_head_sha": "abc123", "acceptance_round": 2}, true},

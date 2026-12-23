@@ -192,6 +192,10 @@ reason = "skill-eval: supervisor skill instructions; verifier: mise run go:skill
 spec_ref = "openspec/specs/lotan/supervisor-server-actions/spec.md#Read-only diagnostic subagent alert triage and durable escalation recording"
 reason = "skill-eval: lotan-supervisor and lotan-supervisor-alerts skill instructions; verifier: lotan skill eval (.lotan/skills/lotan-supervisor/evals, .lotan/skills/lotan-supervisor-alerts/evals) and mise run go:skills:lint"
 
+[[waiver]]
+spec_ref = "openspec/specs/lotan/testing/spec.md#Anti-over-mocking real-seam rule and bounded QA regression graduation"
+reason = "skill-eval: a review rule for the sdet, test-verifier and qa-breaker agents; verifier: mise run go:personas:lint and lotan skill eval (.lotan/skills/lotan-qa-verify/evals, .lotan/workflows/lotan-build/evals); a Go test over their prose would be a fake prose test"
+
 # ---- meta-or-one-time-migration -------------------------------------------
 
 [[waiver]]

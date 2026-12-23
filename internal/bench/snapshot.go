@@ -20,7 +20,7 @@ import (
 
 const (
 	// MaxSnapshotBytes is the largest snapshot WriteSnapshot emits.
-	MaxSnapshotBytes = 32 << 10
+	MaxSnapshotBytes = 64 << 10
 	// maxSnapshotReadBytes is the largest snapshot ReadSnapshot accepts.
 	maxSnapshotReadBytes = 1 << 20
 
@@ -37,6 +37,7 @@ type Snapshot struct {
 	GitSHA         string          `json:"git_sha"`
 	CreatedAt      string          `json:"created_at"`
 	Harness        string          `json:"harness"`
+	HarnessVersion string          `json:"harness_version,omitempty"`
 	Model          string          `json:"model"`
 	Tier           string          `json:"tier"`
 	Matrix         string          `json:"matrix"`
@@ -61,6 +62,13 @@ type SnapshotArm struct {
 	MeanWallMS        float64    `json:"mean_wall_ms"`
 	MeanCacheHitRatio float64    `json:"mean_cache_hit_ratio"`
 	ParetoOptimal     bool       `json:"pareto_optimal"`
+	// The fields below are additive and optional: a snapshot written before
+	// they existed omits them.
+	MedianTokens       *float64 `json:"median_tokens,omitempty"`
+	MedianUSD          *float64 `json:"median_usd,omitempty"`
+	CostPerPassUSD     *float64 `json:"cost_per_pass_usd,omitempty"`
+	EfficiencyPassRate *float64 `json:"efficiency_pass_rate,omitempty"`
+	CacheKnown         *bool    `json:"cache_known,omitempty"`
 }
 
 // SnapshotTask is one task's per-arm results.
@@ -76,6 +84,10 @@ type SnapshotTaskArm struct {
 	PassPowK   float64  `json:"pass_pow_k"`
 	MeanTokens float64  `json:"mean_tokens"`
 	MeanUSD    *float64 `json:"mean_usd"`
+	// MedianTokens and MedianUSD are the cell's valid-trial medians; MedianUSD
+	// is omitted unless every valid trial is priced.
+	MedianTokens *float64 `json:"median_tokens,omitempty"`
+	MedianUSD    *float64 `json:"median_usd,omitempty"`
 }
 
 // SnapshotVerdict is the run's candidate-versus-baseline decision.
@@ -108,6 +120,7 @@ func NewSnapshot(run Run, snapshotID string) (Snapshot, error) {
 		GitSHA:         run.GitSHA,
 		CreatedAt:      run.CreatedAt.UTC().Format(snapshotTimeLayout),
 		Harness:        run.Harness,
+		HarnessVersion: run.HarnessVersion,
 		Model:          run.Model,
 		Tier:           run.Tier,
 		Matrix:         run.MatrixName,
@@ -127,14 +140,32 @@ func NewSnapshot(run Run, snapshotID string) (Snapshot, error) {
 		if a.USDKnown {
 			arm.MeanUSD = round6p(&a.MeanUSD)
 		}
+		if a.MedianKnown {
+			v := round6(a.MedianTokens)
+			arm.MedianTokens = &v
+			if a.USDKnown {
+				arm.MedianUSD = round6p(&a.MedianUSD)
+			}
+		}
+		if a.CostPerPassKnown {
+			arm.CostPerPassUSD = round6p(&a.CostPerPassUSD)
+		}
+		if a.EfficiencyKnown {
+			arm.EfficiencyPassRate = round6p(&a.EfficiencyPassRate)
+		}
+		// Rows stored before cache_known existed default it to false, so a
+		// positive hit ratio also proves telemetry.
+		cacheKnown := a.CacheKnown || a.MeanCacheHitRatio > 0
+		arm.CacheKnown = &cacheKnown
 		s.Arms = append(s.Arms, arm)
 	}
 	slices.SortFunc(s.Arms, func(a, b SnapshotArm) int { return strings.Compare(a.Arm, b.Arm) })
 
 	type cell struct {
-		n, passed, tokens int64
-		usd               float64
-		priced            int64
+		n, passed, tokens  int64
+		usd                float64
+		priced             int64
+		tokenVals, usdVals []float64
 	}
 	cells := map[string]map[string]*cell{}
 	for _, t := range run.Trials {
@@ -153,12 +184,14 @@ func NewSnapshot(run Run, snapshotID string) (Snapshot, error) {
 		}
 		c.n++
 		c.tokens += t.TotalTokens
+		c.tokenVals = append(c.tokenVals, float64(t.TotalTokens))
 		if t.Passed {
 			c.passed++
 		}
 		if t.USDCost != nil {
 			c.priced++
 			c.usd += *t.USDCost
+			c.usdVals = append(c.usdVals, *t.USDCost)
 		}
 	}
 	for taskID, byArm := range cells {
@@ -170,9 +203,13 @@ func NewSnapshot(run Run, snapshotID string) (Snapshot, error) {
 				PassPowK:   round6(evalcore.PassPowK(int(c.n), int(c.passed), run.Repeats)),
 				MeanTokens: round6(float64(c.tokens) / float64(c.n)),
 			}
+			mt := round6(median(c.tokenVals))
+			ta.MedianTokens = &mt
 			if c.priced == c.n { // a mean over partly unpriced trials would understate cost
 				m := round6(c.usd / float64(c.n))
 				ta.MeanUSD = &m
+				mu := round6(median(c.usdVals))
+				ta.MedianUSD = &mu
 			}
 			task.Arms = append(task.Arms, ta)
 		}
@@ -207,7 +244,7 @@ func (s Snapshot) validate() error {
 	if _, err := time.Parse(snapshotTimeLayout, s.CreatedAt); err != nil {
 		return bad("created_at %q is not %s", s.CreatedAt, snapshotTimeLayout)
 	}
-	strs := []string{s.DatasetID, s.DatasetVersion, s.GitSHA, s.Harness, s.Model, s.Tier, s.Matrix,
+	strs := []string{s.DatasetID, s.DatasetVersion, s.GitSHA, s.Harness, s.HarnessVersion, s.Model, s.Tier, s.Matrix,
 		s.Verdict.Verdict, s.Verdict.Reason}
 	arms := map[string]bool{}
 	for _, a := range s.Arms {

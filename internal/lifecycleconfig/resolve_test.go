@@ -45,6 +45,20 @@ func defaultUX() UX {
 	}
 }
 
+// defaultQA is the inactive QA contract when no layer declares [qa].
+func defaultQA() QA {
+	return QA{
+		Enabled:        Point[bool]{false, Core},
+		Paths:          Point[[]string]{[]string{}, Core},
+		SetupCommand:   Point[*string]{nil, Core},
+		ProbeCommand:   Point[*string]{nil, Core},
+		PreviewURL:     Point[*string]{nil, Core},
+		MaxProbes:      Point[int]{6, Core},
+		TimeoutSeconds: Point[int]{300, Core},
+		Guidance:       Point[*string]{nil, Core},
+	}
+}
+
 func emptyHooks() Hooks { return Hooks{[]Hook{}, []Hook{}, []Hook{}, []Hook{}} }
 
 // defaultRelease is the release policy when no layer declares [release].
@@ -101,6 +115,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Acceptance:   defaultAcceptance(),
 		SpecTests:    defaultSpecTests(),
 		UX:           defaultUX(),
+		QA:           defaultQA(),
 	}
 
 	overlayExpected := Effective{
@@ -148,6 +163,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Acceptance:   defaultAcceptance(),
 		SpecTests:    defaultSpecTests(),
 		UX:           defaultUX(),
+		QA:           defaultQA(),
 	}
 
 	labeledExpected := overlayExpected
@@ -190,6 +206,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Acceptance:    defaultAcceptance(),
 		SpecTests:     defaultSpecTests(),
 		UX:            defaultUX(),
+		QA:            defaultQA(),
 	}
 
 	emptyTablesExpected := coreExpected

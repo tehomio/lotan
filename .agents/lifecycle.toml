@@ -40,3 +40,16 @@ run_command = "mise run go:test:it"
 coverage_mode = "all"
 require_every_spec = true
 waiver_file = ".agents/spec-waivers.toml"
+
+[qa]
+enabled = true
+paths = [
+  "internal/cli/",
+  "internal/hubserver/",
+  "internal/supervisorflows/",
+  "internal/defects/",
+  "internal/update/",
+]
+max_probes = 6
+timeout_seconds = 300
+guidance = "Probe real compiled CLI, Hub HTTP/SSE, and supervisor flow contracts in ephemeral $TMPDIR sandboxes; leave git status clean."

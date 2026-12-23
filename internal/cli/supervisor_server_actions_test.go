@@ -62,14 +62,14 @@ func TestSupervisorServerActionsSendTheHubRequestAndPrintItsReply(t *testing.T) 
 	}{
 		{
 			name: "bead create", wantMethod: "POST", wantURI: "/api/v1/repos/hub%2F1/beads",
-			args:     []string{"bead", "create", "--hub-repo", "hub/1", "--title", "Fix it", "--priority", "1", "--label", "a", "--label", "b", "--parent", "p-1", "--blocked-by", "x-1", "--target-host", "box", "--target-tag", "gpu", "--drain", "--description", "why"},
-			wantBody: `{"title":"Fix it","description":"why","priority":1,"labels":["a","b"],"parent":"p-1","blockedBy":["x-1"],"targetHost":"box","targetTags":["gpu"],"drain":true}`,
+			args:     []string{"bead", "create", "--hub-repo", "hub/1", "--title", "Fix it", "--priority", "1", "--label", "a", "--label", "b", "--parent", "p-1", "--blocked-by", "x-1", "--caused-by", "e-1", "--caused-by", "e-2", "--metadata", `{"defect_origin":{"origin_epic":"e-1"}}`, "--target-host", "box", "--target-tag", "gpu", "--drain", "--description", "why"},
+			wantBody: `{"title":"Fix it","description":"why","priority":1,"labels":["a","b"],"parent":"p-1","blockedBy":["x-1"],"causedBy":["e-1","e-2"],"metadata":{"defect_origin":{"origin_epic":"e-1"}},"targetHost":"box","targetTags":["gpu"],"drain":true}`,
 			reply:    `{"bead":{"id":"b-7","title":"Fix it","status":"open"},"drain":{"beadId":"b-7"}}`, wantText: "created b-7: Fix it (drained)",
 		},
 		{
 			name: "bead update", wantMethod: "PATCH", wantURI: "/api/v1/repos/r1/beads/b-7",
-			args:     []string{"bead", "update", "--hub-repo", "r1", "--add-label", "l", "--remove-label", "m", "--note", "n", "--block", "waiting", "--dep", "d-1", "--dep", "d-2:parent-child", "b-7"},
-			wantBody: `{"addLabels":["l"],"removeLabels":["m"],"note":"n","block":"waiting","deps":[{"dependsOn":"d-1","type":"blocks"},{"dependsOn":"d-2","type":"parent-child"}]}`,
+			args:     []string{"bead", "update", "--hub-repo", "r1", "--add-label", "l", "--remove-label", "m", "--note", "n", "--block", "waiting", "--dep", "d-1", "--dep", "d-2:parent-child", "--dep", "d-3:caused-by", "--caused-by", "e-1", "--metadata", `{"k":"v"}`, "b-7"},
+			wantBody: `{"addLabels":["l"],"removeLabels":["m"],"note":"n","block":"waiting","deps":[{"dependsOn":"d-1","type":"blocks"},{"dependsOn":"d-2","type":"parent-child"},{"dependsOn":"d-3","type":"caused-by"}],"causedBy":["e-1"],"metadata":{"k":"v"}}`,
 			reply:    `{"id":"b-7","title":"t","status":"blocked"}`, wantText: "updated b-7 (blocked)",
 		},
 		{
@@ -335,29 +335,30 @@ func TestSupervisorServerActionsRefuseMalformedCommandsBeforeCallingTheHub(t *te
 	for _, args := range [][]string{
 		{"bead"},
 		{"bead", "frobnicate"},
-		{"bead", "create", "--title", "t"},                                       // no --hub-repo
-		{"bead", "create", "--hub-repo", "r1"},                                   // no title
-		{"bead", "update", "--hub-repo", "r1", "b-1"},                            // nothing to update
-		{"bead", "close", "--hub-repo", "r1", "b-1"},                             // no reason
-		{"bead", "unblock", "--hub-repo", "r1", "b-1"},                           // no reason
-		{"bead", "unblock", "--hub-repo", "r1", "--reason", "go"},                // no bead
-		{"pr", "merge", "--hub-repo", "r1", "--head-sha", "abc", "not-a-number"}, // bad PR number
-		{"pr", "merge", "--hub-repo", "r1", "12"},                                // no head sha
-		{"pr", "list", "--hub-repo", "r1", "--held", "--deps"},                   // mutually exclusive filters
-		{"release-train", "hold", "--hub-repo", "r1"},                            // no hold chosen
-		{"branch", "reset", "--client", "c", "--branch", "b"},                    // no reason
-		{"deploy", "run", "--hub-repo", "r1"},                                    // no adapter
-		{"audit", "extra"},                                                       // stray positional
-		{"audit", "--bogus"},                                                     // unknown flag
-		{"bead", "list"},                                                         // no --hub-repo
-		{"bead", "list", "--hub-repo", "r1", "--limit", "501"},                   // limit out of range
-		{"bead", "show", "--hub-repo", "r1"},                                     // no bead
-		{"fleet", "extra"},                                                       // stray positional
-		{"drains"},                                                               // no --hub-repo
-		{"run", "pane", "--client", "c"},                                         // no run id
-		{"run", "pane", "--lines", "5", "run-1"},                                 // no client
-		{"run", "pane", "--client", "c", "--lines", "501", "run-1"},              // lines out of range
-		{"run", "logs", "--client", "c", "--limit", "0", "run-1"},                // limit out of range
+		{"bead", "create", "--title", "t"},            // no --hub-repo
+		{"bead", "create", "--hub-repo", "r1"},        // no title
+		{"bead", "update", "--hub-repo", "r1", "b-1"}, // nothing to update
+		{"bead", "close", "--hub-repo", "r1", "b-1"},  // no reason
+		{"bead", "create", "--hub-repo", "r1", "--title", "t", "--metadata", "[1]"}, // metadata is not an object
+		{"bead", "unblock", "--hub-repo", "r1", "b-1"},                              // no reason
+		{"bead", "unblock", "--hub-repo", "r1", "--reason", "go"},                   // no bead
+		{"pr", "merge", "--hub-repo", "r1", "--head-sha", "abc", "not-a-number"},    // bad PR number
+		{"pr", "merge", "--hub-repo", "r1", "12"},                                   // no head sha
+		{"pr", "list", "--hub-repo", "r1", "--held", "--deps"},                      // mutually exclusive filters
+		{"release-train", "hold", "--hub-repo", "r1"},                               // no hold chosen
+		{"branch", "reset", "--client", "c", "--branch", "b"},                       // no reason
+		{"deploy", "run", "--hub-repo", "r1"},                                       // no adapter
+		{"audit", "extra"},                                                          // stray positional
+		{"audit", "--bogus"},                                                        // unknown flag
+		{"bead", "list"},                                                            // no --hub-repo
+		{"bead", "list", "--hub-repo", "r1", "--limit", "501"},                      // limit out of range
+		{"bead", "show", "--hub-repo", "r1"},                                        // no bead
+		{"fleet", "extra"},                                                          // stray positional
+		{"drains"},                                                                  // no --hub-repo
+		{"run", "pane", "--client", "c"},                                            // no run id
+		{"run", "pane", "--lines", "5", "run-1"},                                    // no client
+		{"run", "pane", "--client", "c", "--lines", "501", "run-1"},                 // lines out of range
+		{"run", "logs", "--client", "c", "--limit", "0", "run-1"},                   // limit out of range
 		{"drain"},               // no subcommand
 		{"drain", "add", "b-1"}, // neither --hub-repo nor --client
 		{"drain", "add", "--hub-repo", "r", "--client", "c", "b-1"},       // both

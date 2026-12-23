@@ -34,6 +34,7 @@
 
 ### 1.5 Native Non-Blocking `caused-by` & Composition with In-Flight Epics
 - **Verified Gap:** `internal/doltbeads/client.go:983` currently accepts only `"blocks"` and `"parent-child"` in `AddDep`, while `sqlRecomputeBlocked` (`internal/doltbeads/queries.go:24,30`) and `beads.BlockingEdges` (`internal/beads/beads.go:205`) ALREADY treat only `"blocks"` as blocking. Similarly, `CreateBeadRequest` (`internal/doltbeads/client.go:863`) and `hubserver.BeadWriter` (`internal/hubserver/supervisor_actions.go:70-80`, where `decodeJSON` enforces `DisallowUnknownFields`) do not yet carry `Metadata`. Adding `depCausedBy = "caused-by"` to `AddDep`, plus `CausedBy []string` and optional `Metadata json.RawMessage` to `CreateBeadRequest` (written atomically in `Create`'s single Dolt transaction via `sqlSetMetadata`) and `hubserver` `beadCreateRequest`/`beadUpdateRequest`/`BeadWriter.SetMetadata`, enables atomic non-blocking `caused-by` edges and `metadata.defect_origin` persistence with zero Dolt schema migration.
+- **Approved deferral (Aaron, 2026-12-22):** the mandatory `qa-verify` step on epic acceptance is not part of this change. `lotan-o8zh4` adds it.
 - **Composition:** Composes cleanly without hard-blocking on `lotan-64ns` (`epic-acceptance-and-scope-integrity`, which can invoke `lotan-qa-verify` once merged) or `lotan-6yid` (`devops-velocity-self-healing`, disjoint migration tables, HTTP routes, CLI commands, UI tab, and IT IDs).
 
 ## 2. Data Models & Wire Contracts

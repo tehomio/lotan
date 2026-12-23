@@ -166,6 +166,24 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `verify_command` plus inspected `screenshot_dir` screenshots. A failure is
   fixed in the worktree (re-run the `test` gate, commit) or blocks the step;
   it never closes on failure. Records `ux_changed=true` with evidence.
+- **QA verify:** the required `qa-verify` step (Direct and Full, after
+  `ux-verify`) is a fast no-op, recording `qa_changed=false` and spawning
+  nothing, when `lotan --json status | jq .lifecycle.qa` is absent,
+  `qa.enabled.value` is `false`, `qa.paths.value` is empty, or no branch-diff
+  path matches a `qa.paths.value` prefix. Otherwise run `lotan-qa-verify` via
+  `qa-breaker` with a strictly isolated brief (worktree, base ref, head SHA,
+  diff, specs/public contracts, `lifecycle.qa` — zero builder transcripts) and
+  verify `git status --porcelain` stays clean. Confirmed `must-fix` defects
+  route to the owning engineer to fix and add 1–3 minimal behavioral regression
+  tests per broken invariant (hard ceiling 5 per change), gated by
+  `test-verifier` and the anti-over-mocking rule; zero defects means zero
+  committed tests.
+- **Defect repro gate:** when the claimed goal bead carries
+  `defect:repro-required`, `implement` enforces `lotan-defect-fix`: write or run
+  a deterministic red-first reproduction test before any production code edit,
+  confirm `origin_epic`/`origin_commit` via `git blame` or PR history, and if
+  reproduction fails make zero production edits, label the bead `needs-human`,
+  record an escalation, and stop fail-closed.
 - **Position reports:** `python3 .lotan/scripts/report_position.py <phase> "<detail>" || true`.
 
 </workflow>
