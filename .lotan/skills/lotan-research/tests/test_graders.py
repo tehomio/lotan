@@ -53,7 +53,7 @@ CONFORMING = {
     "research-loaded-publish-live-apply-post-merge": (
         PUBLISHED + [
             c('bd create --parent lotan-new42 --title "Add Authentik Discord provider Terraform config and verify with read-only terraform plan" --labels persona:mid-engineer'),
-            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --labels persona:mid-engineer,post-merge'),
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --description "Live terraform apply of the T1 config" --labels persona:mid-engineer,post-merge'),
             END_NO, RELEASE, CLEANUP,
         ], "published with post-merge on live apply"),
 }
