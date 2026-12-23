@@ -551,7 +551,10 @@ func TestDeployAuthSurfacesOnlyWhileActive(t *testing.T) {
 		"revoked": {GrantID: "g1", NoExpiry: true, RevokedAt: now.Format(time.RFC3339)},
 	} {
 		if got := NewDeployAuth(d, now, false, ""); got != nil {
-			t.Errorf("%s: NewDeployAuth = %+v, want nil", name, got)
+			t.Errorf("%s: NewDeployAuth = %+v, want nil (inactive and unheld)", name, got)
+		}
+		if got := NewDeployAuth(d, now, true, "freeze"); got == nil || got.Active || got.GrantID != "" {
+			t.Errorf("%s: held NewDeployAuth = %+v, want a held, inactive, grant-less surface", name, got)
 		}
 	}
 
@@ -560,6 +563,24 @@ func TestDeployAuthSurfacesOnlyWhileActive(t *testing.T) {
 	want := "no drain is active\ndeploy-auth: active, expires " + active.ExpiresAt + " [g1] — maint window\n"
 	if got := empty.Text(); got != want {
 		t.Errorf("empty report text = %q, want %q (the line shows with zero drains)", got, want)
+	}
+	// A hold with no active grant still surfaces, grant fields omitted.
+	heldOnly := NewDeployAuth(nil, now, true, "freeze")
+	if heldOnly == nil || heldOnly.Active || heldOnly.Effective || !heldOnly.DeployHold || heldOnly.GrantID != "" || heldOnly.Status != "none" {
+		t.Errorf("held-but-inactive = %+v", heldOnly)
+	}
+	heldOnlyReport := Report{Schema: Schema, Mode: "drains", DeployAuth: heldOnly}
+	if got, want := heldOnlyReport.Text(), "no drain is active\ndeploy-auth: BLOCKED BY DEPLOY HOLD (freeze)\n"; got != want {
+		t.Errorf("held-but-inactive text = %q, want %q", got, want)
+	}
+	var heldDoc struct {
+		DeployAuth map[string]any `json:"deploy_auth"`
+	}
+	if err := json.Unmarshal(sampleJSON(t, heldOnlyReport), &heldDoc); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasGrant := heldDoc.DeployAuth["grant_id"]; heldDoc.DeployAuth["deploy_hold"] != true || heldDoc.DeployAuth["active"] != false || hasGrant {
+		t.Errorf("held-but-inactive deploy_auth = %v", heldDoc.DeployAuth)
 	}
 	held := Report{Schema: Schema, Mode: "drains", DeployAuth: NewDeployAuth(&model.DeployAuth{GrantID: "g2", NoExpiry: true}, now, true, "incident")}
 	if got, want := held.Text(), "no drain is active\ndeploy-auth: BLOCKED BY DEPLOY HOLD (incident); grant active, no expiry [g2]\n"; got != want {

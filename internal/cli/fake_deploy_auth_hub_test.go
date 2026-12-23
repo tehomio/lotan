@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,13 +60,13 @@ func (h *fakeDeployAuthHub) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.reqs = append(h.reqs, fakeHubRequest{r.Method, r.URL.Path, string(body)})
+	h.reqs = append(h.reqs, fakeHubRequest{r.Method, r.URL.EscapedPath(), string(body)})
 	w.Header().Set("Content-Type", "application/json")
 	var doc []byte
 	switch {
-	case r.URL.Path == "/api/v1/repos/"+fakeDeployAuthHubRepoID+"/drains" && r.Method == http.MethodGet:
+	case r.URL.EscapedPath() == "/api/v1/repos/"+url.PathEscape(fakeDeployAuthHubRepoID)+"/drains" && r.Method == http.MethodGet:
 		doc, _ = protojson.Marshal(h.drains)
-	case r.URL.Path == "/api/v1/repos/"+fakeDeployAuthHubRepoID+"/deploy-auth":
+	case r.URL.EscapedPath() == "/api/v1/repos/"+url.PathEscape(fakeDeployAuthHubRepoID)+"/deploy-auth":
 		if r.Method != http.MethodGet && h.denyMutations != 0 {
 			w.WriteHeader(h.denyMutations)
 			_, _ = io.WriteString(w, `{"error":"forbidden","message":"admin only"}`)

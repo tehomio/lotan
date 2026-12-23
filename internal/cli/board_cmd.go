@@ -180,7 +180,7 @@ type statusPayload struct {
 	Drains []statusDrain `json:"drains"`
 	// Pauses lists every operator pause on admission; always a list.
 	Pauses []pausePayload `json:"pauses"`
-	// DeployAuth is the active blanket deploy authorization; nil (omitted) when none is active.
+	// DeployAuth is the blanket deploy authorization; nil (omitted) when inactive and unheld.
 	DeployAuth *drainstatus.DeployAuth `json:"deploy_auth,omitempty"`
 	// Tiers is the tier binding table; nil (omitted) when the checkout defines no persona.
 	Tiers *tiersPayload `json:"tiers,omitempty"`
@@ -747,7 +747,7 @@ func boardDrainLines(entries []model.Focus, closeouts map[string]model.EpicClose
 }
 
 // boardDeployAuthLines is the one deploy-auth line of an active blanket
-// deploy authorization; none otherwise.
+// deploy authorization or a deploy hold; none when inactive and unheld.
 func boardDeployAuthLines(board model.Board) []string {
 	auth := drainstatus.NewDeployAuth(board.DeployAuth, deployAuthNow(), false, "")
 	if auth == nil {

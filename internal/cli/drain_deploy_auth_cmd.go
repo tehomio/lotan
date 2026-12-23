@@ -335,6 +335,9 @@ func deployAuthText(doc deployAuthDocument) string {
 			fmt.Fprintf(&b, "  note: %s\n", g.Note)
 		}
 	}
+	if doc.DeployHold {
+		fmt.Fprintf(&b, "  deploy hold: %s\n", renderOr(doc.HoldReason, "no reason given"))
+	}
 	if doc.RevokedAt != "" {
 		fmt.Fprintf(&b, "  revoked by %s at %s", renderOr(doc.RevokedBy, "unknown"), doc.RevokedAt)
 		if doc.RevokeNote != "" {

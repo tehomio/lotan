@@ -128,11 +128,11 @@ func NewCloseout(c model.EpicCloseout) Closeout {
 }
 
 // DeployAuth is the surfaced part of a repository's blanket deploy
-// authorization: an active grant, held or not. The standalone `drain status`
+// authorization: an active grant, or a deploy hold with or without one. The standalone `drain status`
 // and `status` JSON carry it as deploy_auth; hub mode surfaces the hub's own
 // HubDeployAuthStatus.
 type DeployAuth struct {
-	GrantID    string `json:"grant_id"`
+	GrantID    string `json:"grant_id,omitempty"`
 	GrantedBy  string `json:"granted_by,omitempty"`
 	GrantedAt  string `json:"granted_at,omitempty"`
 	ExpiresAt  string `json:"expires_at,omitempty"`
@@ -147,17 +147,22 @@ type DeployAuth struct {
 
 // NewDeployAuth maps a folded grant onto its surfaced form as of now, with
 // the repository's deploy hold (always false in standalone mode). It returns
-// nil unless the grant is active (a held repository with no active grant has
-// nothing to authorize, so there is nothing to surface either).
+// nil when the grant is inactive and the repository is not held; a hold with
+// no active grant is still surfaced (without grant fields).
 func NewDeployAuth(d *model.DeployAuth, now time.Time, hold bool, holdReason string) *DeployAuth {
-	if !d.ActiveAt(now) {
+	active := d.ActiveAt(now)
+	if !active && !hold {
 		return nil
 	}
-	return &DeployAuth{
-		GrantID: d.GrantID, GrantedBy: d.GrantedBy, GrantedAt: d.GrantedAt, ExpiresAt: d.ExpiresAt,
-		NoExpiry: d.NoExpiry, Note: d.Note, Active: true, Effective: !hold, Status: d.StatusAt(now),
+	out := &DeployAuth{
+		Active: active, Effective: active && !hold, Status: d.StatusAt(now),
 		DeployHold: hold, HoldReason: holdReason,
 	}
+	if active {
+		out.GrantID, out.GrantedBy, out.GrantedAt, out.ExpiresAt = d.GrantID, d.GrantedBy, d.GrantedAt, d.ExpiresAt
+		out.NoExpiry, out.Note = d.NoExpiry, d.Note
+	}
+	return out
 }
 
 // Blocker is an unfinished blocker from outside a drain's scope.

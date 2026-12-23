@@ -307,7 +307,7 @@ func TestDeployAuthHubModeGrantExtendRevokeInspect(t *testing.T) {
 		{method: http.MethodPut, noExpiry: true},
 	} {
 		var got hubpb.HubDeployAuthGrantRequest
-		if reqs[i].method != want.method || reqs[i].uri != "/api/v1/repos/acme/app/deploy-auth" {
+		if reqs[i].method != want.method || reqs[i].uri != "/api/v1/repos/acme%2Fapp/deploy-auth" {
 			t.Fatalf("request %d = %+v", i, reqs[i])
 		}
 		if reqs[i].body != "" {
@@ -343,7 +343,7 @@ func TestDeployAuthHubModeRefusalsReachNoHubAndDeniedMutationFails(t *testing.T)
 	hub.denyMutations = http.StatusForbidden
 	code, _, errOut := runCapture(t, "--repo", hub.root, "drain", "deploy-auth", "--for", "1h")
 	if code != exitError || !strings.Contains(errOut, "403") {
-		t.Fatalf("a hub 403 = %d stderr=%q, want exit 1 naming it", code, errOut)
+		t.Fatalf("a hub 403 = %d stderr=%q, want exit 2 (exitError) naming it", code, errOut)
 	}
 }
 
@@ -434,6 +434,10 @@ func TestHubDrainStatusSurfacesDeployAuthEvenWithNoDrains(t *testing.T) {
 	active.DeployHold, active.HoldReason, active.Effective = true, "freeze", false
 	if text := mustRun(t, "--repo", hub.root, "drain", "status"); !strings.Contains(text, "deploy-auth: BLOCKED BY DEPLOY HOLD (freeze); grant active, expires 2030-01-02T07:04:05Z [g7]") {
 		t.Fatalf("held text = %q", text)
+	}
+	hub.drains = &hubpb.HubDrainList{HubRepoId: "acme/app", DeployAuth: &hubpb.HubDeployAuthStatus{HubRepoId: "acme/app", Status: "none", DeployHold: true, HoldReason: "freeze"}}
+	if text := mustRun(t, "--repo", hub.root, "drain", "status"); !strings.Contains(text, "deploy-auth: BLOCKED BY DEPLOY HOLD (freeze)") || strings.Contains(text, "grant active") {
+		t.Fatalf("held-without-grant text = %q", text)
 	}
 	hub.drains = &hubpb.HubDrainList{HubRepoId: "acme/app", DeployAuth: &hubpb.HubDeployAuthStatus{HubRepoId: "acme/app", Status: "none"}}
 	if text := mustRun(t, "--repo", hub.root, "drain", "status"); strings.Contains(text, "deploy-auth") {

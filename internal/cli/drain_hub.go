@@ -217,13 +217,13 @@ func (h *hubDrains) deployAuth(method string, body proto.Message) (*hubpb.HubDep
 }
 
 // hubDeployAuthLine is the `drain status` summary line of the hub's deploy
-// authorization, "" unless a grant is active (held or not).
+// authorization, "" unless a grant is active or the repository is deploy-held.
 func hubDeployAuthLine(s *hubpb.HubDeployAuthStatus) string {
-	if !s.GetActive() {
+	if !s.GetActive() && !s.GetDeployHold() {
 		return ""
 	}
 	g := s.GetGrant()
-	return drainstatus.LineFor(true, s.GetDeployHold(), s.GetHoldReason(), g.GetGrantId(), g.GetExpiresAt(), g.GetNoExpiry(), g.GetNote()) + "\n"
+	return drainstatus.LineFor(s.GetActive(), s.GetDeployHold(), s.GetHoldReason(), g.GetGrantId(), g.GetExpiresAt(), g.GetNoExpiry(), g.GetNote()) + "\n"
 }
 
 // add is `drain add`. lotan-server answers 201 with the admitted
