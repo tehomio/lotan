@@ -1283,6 +1283,9 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Target = soak.SoakID
 	detail := map[string]any{"adapter": soak.Adapter, "deploySha": soak.DeploySHA, "previousSha": soak.PreviousSHA}
+	if body.PreviousSHA != "" {
+		detail["callerPreviousSha"] = body.PreviousSHA
+	}
 	ev.Detail = detail
 	// A manual rollback changes what is deployed, so it is a release action
 	// like deploy: refused for a supervisor token while an admin owns the

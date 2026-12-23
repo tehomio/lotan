@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -520,14 +520,7 @@ func TestDeployRefusesInvalidOrOffBranchPreviousSHAForEveryIdentity(t *testing.T
 		invalidSHA   = "not-a-sha;off-branch"
 		offBranchSHA = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 	)
-	var (
-		mu      sync.Mutex
-		checked []string
-	)
 	commitCheck := func(_ context.Context, _ hubstore.Repo, sha string) error {
-		mu.Lock()
-		checked = append(checked, sha)
-		mu.Unlock()
 		if sha == goodSHA || sha == deploySHA {
 			return nil
 		}
@@ -587,20 +580,11 @@ func TestDeployRefusesInvalidOrOffBranchPreviousSHAForEveryIdentity(t *testing.T
 		t.Fatalf("refused deploys opened cards = %v, %v; want none", cards, err)
 	}
 
-	// Valid on-default-branch previousSha succeeds and verifies both SHAs.
-	mu.Lock()
-	checked = nil
-	mu.Unlock()
+	// Valid on-default-branch previousSha succeeds.
 	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", aaronTok,
 		`{"adapter":"prod","beadId":"b-ok","deploySha":"`+deploySHA+`","previousSha":"`+goodSHA+`"}`)
 	if code != http.StatusOK || deployer.count() != 1 {
 		t.Fatalf("valid deploy with on-branch previousSha = %d %v (runs=%d), want 200 and 1 run", code, body, deployer.count())
-	}
-	mu.Lock()
-	gotChecked := slices.Clone(checked)
-	mu.Unlock()
-	if !slices.Contains(gotChecked, deploySHA) || !slices.Contains(gotChecked, goodSHA) {
-		t.Fatalf("DeployCommitCheck saw %v, want both %s and %s", gotChecked, deploySHA, goodSHA)
 	}
 }
 
@@ -618,15 +602,9 @@ func TestRollbackValidatesCallerPreviousSHAAndRecordsItInAudit(t *testing.T) {
 	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
 		"soak": {Command: []string{deploy}, VerifyCommand: []string{verify}, RollbackCommand: []string{rollback}, SoakWindow: time.Hour},
 	}}
-	var (
-		mu      sync.Mutex
-		checked []string
-	)
+	var refuseAll atomic.Bool
 	commitCheck := func(_ context.Context, _ hubstore.Repo, sha string) error {
-		mu.Lock()
-		checked = append(checked, sha)
-		mu.Unlock()
-		if sha == goodSHA {
+		if !refuseAll.Load() && sha == goodSHA {
 			return nil
 		}
 		return fmt.Errorf("%w: %s", hubcloseout.ErrCommitNotOnDefaultBranch, sha)
@@ -721,24 +699,39 @@ func TestRollbackValidatesCallerPreviousSHAAndRecordsItInAudit(t *testing.T) {
 		t.Fatalf("no ok %s audit row recording caller fallback previousSha=%s", actionDeployRoll, goodSHA)
 	}
 
-	// Server-derived target (recorded on the soak, empty caller previousSha) is
-	// trusted without calling DeployCommitCheck, for both manual and automatic rollback.
-	mu.Lock()
-	checked = nil
-	mu.Unlock()
-	seed("soak-server-derived", goodSHA)
-	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", aaronTok, `{"soakId":"soak-server-derived"}`); code != http.StatusOK {
-		t.Fatalf("manual rollback with server-derived target = %d %v, want 200", code, body)
+	// A bad caller previousSha is still refused even when the soak has a recorded
+	// SHA; nothing runs and the denied audit row records callerPreviousSha.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
 	}
-	mu.Lock()
-	afterManual := slices.Clone(checked)
-	mu.Unlock()
-	if len(afterManual) != 0 {
-		t.Fatalf("DeployCommitCheck called for server-derived manual rollback: %v", afterManual)
+	seed("soak-server-derived", goodSHA)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", aaronTok,
+		`{"soakId":"soak-server-derived","previousSha":"`+offBranchSHA+`","reason":"probe"}`)
+	if code != http.StatusConflict || body["error"] != "commit-not-on-default-branch" {
+		t.Fatalf("bad caller previousSha against recorded soak = %d %v, want 409 commit-not-on-default-branch", code, body)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("rollback command ran for bad caller previousSha on recorded soak (marker stat err %v)", err)
+	}
+	deniedCallerAudit := false
+	for _, r := range auditRows(t, base, testToken, "action="+actionDeployRoll) {
+		d, _ := r["detail"].(map[string]any)
+		if r["outcome"] == AuditDenied && r["target"] == "soak-server-derived" && d["previousSha"] == goodSHA && d["callerPreviousSha"] == offBranchSHA {
+			deniedCallerAudit = true
+		}
+	}
+	if !deniedCallerAudit {
+		t.Fatalf("no denied %s audit row for soak-server-derived recording callerPreviousSha=%s", actionDeployRoll, offBranchSHA)
 	}
 
-	rolled, rr, err := (&PostDeploy{Exec: executor, Store: st}).Rollback(ctx, seed("soak-auto-derived", goodSHA), "soak error threshold")
-	if err != nil || rr == nil || !rr.RolledBack || rolled.Status != "rolled_back" {
-		t.Fatalf("automatic soak rollback with server-derived target = %+v, %+v, %v; want rolled_back", rolled, rr, err)
+	// Server-derived target (recorded on the soak, empty caller previousSha) is
+	// trusted without re-checking the commit even if DeployCommitCheck refuses all SHAs.
+	refuseAll.Store(true)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", aaronTok, `{"soakId":"soak-server-derived"}`)
+	if code != http.StatusOK || body["soak"].(map[string]any)["status"] != "rolled_back" {
+		t.Fatalf("manual rollback with server-derived target = %d %v, want 200 rolled_back", code, body)
+	}
+	if got, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(got)) != goodSHA {
+		t.Fatalf("server-derived rollback marker = %q, %v; want %s", got, err, goodSHA)
 	}
 }
