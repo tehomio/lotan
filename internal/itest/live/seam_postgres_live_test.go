@@ -389,7 +389,7 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 	}
 	replaced := authCall(b, http.MethodPut, map[string]any{"noExpiry": true})
 	if replaced.Grant == nil || !replaced.Grant.NoExpiry || replaced.Grant.GrantID == granted.Grant.GrantID {
-		t.Errorf("replica b's re-grant = %+v, want a new no-expiry grant replacing %s", replaced, granted.Grant.GrantID)
+		t.Fatalf("replica b's re-grant = %+v, want a new no-expiry grant replacing %s", replaced, granted.Grant.GrantID)
 	}
 	if view := authCall(b, http.MethodDelete, map[string]any{"note": "done"}); view.Status != "revoked" || view.Active {
 		t.Errorf("DELETE deploy-auth on replica b = %+v, want revoked", view)

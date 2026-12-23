@@ -409,45 +409,38 @@ allow_credential_paths = ["~/.aws"]
 	const run = "app-live-1"
 	report := filepath.Join(e.Repo, "probe.json")
 	hubReady, hubGo := filepath.Join(e.Repo, "hub-ready"), filepath.Join(e.Repo, "hub-go")
-	finished := make(chan Result, 1)
-	go func() {
-		finished <- e.Run(ctx, e.Repo, bins.Lotan, "worker", "--run", run, "--",
-			bins.Agent, agentArg, "probe", "--out", report, "--home", e.Home,
-			"--git-dir", filepath.Join(e.Repo, ".git"), "--upstream", upstreamAddr,
-			"--hub-state", hubState, "--hub-ready", hubReady, "--hub-go", hubGo)
-	}()
+	// The worker runs as a background process started on the test goroutine
+	// (Start validates the launch and stops the process group at cleanup), so
+	// no harness failure is ever raised off it.
+	proc := e.Start("lotan worker "+run, e.Repo, bins.Lotan, "worker", "--run", run, "--",
+		bins.Agent, agentArg, "probe", "--out", report, "--home", e.Home,
+		"--git-dir", filepath.Join(e.Repo, ".git"), "--upstream", upstreamAddr,
+		"--hub-state", hubState, "--hub-ready", hubReady, "--hub-go", hubGo)
 	// The agent has read the mirror and probed its writes. While it keeps
 	// re-reading, the host (as the hub client does on every push) replaces the
 	// mirror atomically over and over, then releases it.
-	var early *Result
 	WaitFor(t, liveIsolatedWait, "the sandboxed agent to read the hub-state mirror", func() bool {
 		if _, err := os.Stat(hubReady); err == nil {
 			return true
 		}
-		select {
-		case r := <-finished:
-			early = &r
-			return true
-		default:
-			return false
+		if proc.Exited() {
+			t.Fatalf("lotan worker under %s exited before the agent read the hub-state mirror: %v\noutput: %s", backend, proc.err, proc.Output())
 		}
+		return false
 	})
-	if early != nil {
-		t.Fatalf("lotan worker under %s exited before the agent read the hub-state mirror: exit %d\nstdout: %s\nstderr: %s", backend, early.Code, early.Stdout, early.Stderr)
-	}
 	const rewrites = 200
 	for i := 1; i <= rewrites; i++ {
 		saveMirror(fmt.Sprintf("grant-%d", i))
 	}
 	writeFile(t, hubGo, "go\n", 0o600)
-	res := <-finished
-	if res.Code != 0 {
-		t.Fatalf("lotan worker under %s: exit %d\nstdout: %s\nstderr: %s\njournal:\n%s",
-			backend, res.Code, res.Stdout, res.Stderr, runJournal(t, e, run))
+	WaitFor(t, liveIsolatedWait, "the sandboxed worker to finish", proc.Exited)
+	if code := proc.cmd.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("lotan worker under %s: exit %d\noutput: %s\njournal:\n%s",
+			backend, code, proc.Output(), runJournal(t, e, run))
 	}
 	b, err := os.ReadFile(report)
 	if err != nil {
-		t.Fatalf("the sandboxed agent wrote no report (%v)\nstdout: %s\nstderr: %s", err, res.Stdout, res.Stderr)
+		t.Fatalf("the sandboxed agent wrote no report (%v)\noutput: %s", err, proc.Output())
 	}
 	var got probeReport
 	if err := json.Unmarshal(b, &got); err != nil {

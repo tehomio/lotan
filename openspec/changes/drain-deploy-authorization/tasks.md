@@ -331,7 +331,6 @@ packages:
       - supervisor-deploy-auth-adapters
       - deploy-skill-blanket-auth
     files:
-      - internal/itest/seam_trust_test.go
       - internal/itest/seam_hub_test.go
       - internal/itest/seam_supervisor_test.go
       - internal/itest/live/seam_postgres_live_test.go
