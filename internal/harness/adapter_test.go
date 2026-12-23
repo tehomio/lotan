@@ -13,6 +13,33 @@ import (
 
 var stealthRoots = assetroots.Roots{Stealth: true, CoreRoot: "/home/u/.lotan/user-assets", RenderedRoot: "/home/u/.lotan/repos/k/rendered"}
 
+// renderedRoots is a consumer's roots over a rendered root holding the given
+// rendered paths (directories; a name ending in SKILL.md is a file).
+func renderedRoots(t *testing.T, paths ...string) assetroots.Roots {
+	t.Helper()
+	rendered := t.TempDir()
+	for _, p := range paths {
+		writeOrMkdir(t, filepath.Join(rendered, filepath.FromSlash(p)))
+	}
+	return assetroots.Roots{Stealth: true, CoreRoot: t.TempDir(), RenderedRoot: rendered}
+}
+
+func writeOrMkdir(t *testing.T, p string) {
+	t.Helper()
+	if filepath.Base(p) != "SKILL.md" {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("---\nname: x\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func adapter(t *testing.T, kind string) harness.Adapter {
 	t.Helper()
 	a, err := harness.For(kind)
@@ -28,14 +55,50 @@ func TestHarnessForRefusesAnUnknownHarness(t *testing.T) {
 	}
 }
 
-// TestHarnessPiStealthMountsTheRenderedSkills: a stealth Pi launch points Pi
-// at <rendered>/.agents/skills and passes no --settings (Pi has no such flag).
-func TestHarnessPiStealthMountsTheRenderedSkills(t *testing.T) {
-	lc := harness.LaunchContext{Fields: map[string]string{"bead": "b-1"}, Roots: stealthRoots}
+// TestHarnessPiPassesOneSkillPerRenderedSkill: a consumer Pi launch passes
+// one --skill per rendered skill, skipping each name the worktree commits
+// itself (no duplicate-skill warning; the committed copy wins), and nothing
+// when the rendered root is missing. Pi gets no --settings (it has no such
+// flag).
+func TestHarnessPiPassesOneSkillPerRenderedSkill(t *testing.T) {
+	roots := renderedRoots(t, ".agents/skills/lotan-build/SKILL.md", ".agents/skills/lotan-drain/SKILL.md",
+		".agents/skills/lotan-research/SKILL.md", ".agents/skills/not-a-skill")
+	worktree := t.TempDir()
+	writeOrMkdir(t, filepath.Join(worktree, ".agents", "skills", "lotan-drain", "SKILL.md"))
+	lc := harness.LaunchContext{Fields: map[string]string{"bead": "b-1", "worktree": worktree}, Roots: roots}
 	argv, _, err := adapter(t, "pi").BuildLaunch([]string{"pi", "{bead}"}, lc)
-	want := []string{"pi", "--skill", stealthRoots.RenderedRoot + "/.agents/skills", "b-1"}
+	skills := filepath.Join(roots.RenderedRoot, ".agents", "skills")
+	want := []string{"pi", "--skill", filepath.Join(skills, "lotan-build"), "--skill", filepath.Join(skills, "lotan-research"), "b-1"}
 	if err != nil || !reflect.DeepEqual(argv, want) {
-		t.Fatalf("stealth launch = %v, %v; want %v", argv, err, want)
+		t.Fatalf("consumer launch = %v, %v; want %v", argv, err, want)
+	}
+
+	lc.Roots = stealthRoots // its rendered root does not exist
+	if argv, _, err := adapter(t, "pi").BuildLaunch([]string{"pi", "{bead}"}, lc); err != nil || !reflect.DeepEqual(argv, []string{"pi", "b-1"}) {
+		t.Fatalf("launch without a rendered root = %v, %v; want no --skill", argv, err)
+	}
+}
+
+// TestHarnessRenderedDirFlagsNeedTheDir: Claude's --add-dir and Codex's
+// CODEX_HOME name the rendered .claude / .codex only when that directory
+// exists.
+func TestHarnessRenderedDirFlagsNeedTheDir(t *testing.T) {
+	lc := harness.LaunchContext{Fields: map[string]string{"bead": "b"}, Roots: stealthRoots}
+	if argv, _, err := adapter(t, "claude").BuildLaunch([]string{"claude", "-p", "{bead}"}, lc); err != nil || !reflect.DeepEqual(argv, []string{"claude", "-p", "b"}) {
+		t.Errorf("claude without a rendered .claude = %v, %v; want no --add-dir", argv, err)
+	}
+	if _, env, err := adapter(t, "codex").BuildLaunch([]string{"codex", "{bead}"}, lc); err != nil || env["CODEX_HOME"] != "" {
+		t.Errorf("codex without a rendered .codex env = %v, %v; want no CODEX_HOME", env, err)
+	}
+
+	lc.Roots = renderedRoots(t, ".claude", ".codex")
+	argv, _, err := adapter(t, "claude").BuildLaunch([]string{"claude", "-p", "{bead}"}, lc)
+	if want := []string{"claude", "--add-dir", filepath.Join(lc.Roots.RenderedRoot, ".claude"), "-p", "b"}; err != nil || !reflect.DeepEqual(argv, want) {
+		t.Errorf("claude argv = %v, %v; want %v", argv, err, want)
+	}
+	_, env, err := adapter(t, "codex").BuildLaunch([]string{"codex", "{bead}"}, lc)
+	if want := filepath.Join(lc.Roots.RenderedRoot, ".codex"); err != nil || env["CODEX_HOME"] != want {
+		t.Errorf("codex env = %v, %v; want CODEX_HOME %s", env, err, want)
 	}
 }
 
@@ -90,14 +153,6 @@ func TestHarnessPiAndCodexProviderEnv(t *testing.T) {
 	}
 }
 
-func TestHarnessClaudeStealthAddsRenderedDir(t *testing.T) {
-	argv, _, err := adapter(t, "claude").BuildLaunch([]string{"claude", "-p", "{bead}"}, harness.LaunchContext{Fields: map[string]string{"bead": "b"}, Roots: stealthRoots})
-	want := []string{"claude", "--add-dir", stealthRoots.RenderedRoot + "/.claude", "-p", "b"}
-	if err != nil || !reflect.DeepEqual(argv, want) {
-		t.Fatalf("argv = %v, %v; want %v", argv, err, want)
-	}
-}
-
 func TestHarnessCodexPassesModelAndAzureEnv(t *testing.T) {
 	pc := tiers.ProviderConfig{Backend: "azure-openai", BaseURL: "https://x.openai.azure.com", Deployment: "d", APIVersion: "2025-01-01", APIKeyEnv: "AZ_KEY"}
 	lc := harness.LaunchContext{
@@ -108,7 +163,7 @@ func TestHarnessCodexPassesModelAndAzureEnv(t *testing.T) {
 	wantArgv := []string{"codex", "-c", "model=gpt-x", "-c", "model_reasoning_effort=high", "exec", "b"}
 	wantEnv := map[string]string{
 		"OPENAI_BASE_URL": "https://x.openai.azure.com", "OPENAI_API_VERSION": "2025-01-01", "AZURE_OPENAI_DEPLOYMENT": "d",
-		"OPENAI_API_KEY": "secret", "AZURE_OPENAI_API_KEY": "secret", "CODEX_HOME": stealthRoots.RenderedRoot + "/.codex",
+		"OPENAI_API_KEY": "secret", "AZURE_OPENAI_API_KEY": "secret",
 	}
 	if err != nil || !reflect.DeepEqual(argv, wantArgv) || !reflect.DeepEqual(env, wantEnv) {
 		t.Fatalf("launch = %v %v %v", argv, env, err)

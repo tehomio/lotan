@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -197,12 +198,14 @@ func TestReadTrackerIdentityFallsBackToThePrimaryCheckoutMetadata(t *testing.T) 
 	}
 }
 
-// A tracker kept under ~/.lotan (the externalized tracker) is always local, whatever the user
-// layers say and with no metadata to read.
+// A tracker kept under ~/.lotan (the externalized tracker `lotan init` created for a checkout
+// without .beads/) is always local, whatever the user layers say and with no metadata to read.
 func TestReadTrackerIdentityExternalizedTrackerIsLocal(t *testing.T) {
 	repo := newRepo(t)
 	userTrackerLayer(t, repo, "user", serverShape)
-	writePrivateConfig(t, mustLayout(t, repo).LocalConfigPath, "[repo]\nmode = \"stealth\"\n")
+	if err := os.MkdirAll(filepath.Join(mustLayout(t, repo).RepoDir, TrackerDirName, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	got, err := ReadTrackerIdentity(repo)
 	if err != nil || got != (TrackerIdentity{Shape: "local"}) {
 		t.Fatalf("ReadTrackerIdentity = (%+v, %v), want local", got, err)

@@ -398,8 +398,8 @@ func TestFleetSeamsBindSchedulerToEnvHerdrSession(t *testing.T) {
 }
 
 // TestFleetSchedulerCarriesTheAssetRoots: buildScheduler hands the scheduler
-// the resolved asset roots — the rendered/core directories under the home in
-// stealth mode, the checkout itself for a committed repository.
+// the resolved asset roots — the rendered/core directories under the home for
+// a consumer repository, whatever its [repo] mode.
 func TestFleetSchedulerCarriesTheAssetRoots(t *testing.T) {
 	repo, home := verifyEnv(t)
 	cfg := config.DefaultConfig(repo)
@@ -421,12 +421,14 @@ func TestFleetSchedulerCarriesTheAssetRoots(t *testing.T) {
 		t.Errorf("RenderedRoot = %q, want %q under %q", built.Roots.RenderedRoot, want, home)
 	}
 
+	// Outside the Lotan source checkout the [repo] mode never moves the roots
+	// back into the checkout.
 	cfg.Repo.Mode = config.RepoModeCommitted
 	committed, err := buildScheduler(cfg, zellij.Adapt(zellij.NewFake()), "", st, false, "", nil, nil)
 	if err != nil {
 		t.Fatalf("buildScheduler(committed): %v", err)
 	}
-	if committed.Roots == nil || committed.Roots.Stealth || committed.Roots.RenderedRoot != repo {
-		t.Errorf("committed Roots = %+v, want the checkout %q", committed.Roots, repo)
+	if committed.Roots == nil || !committed.Roots.Stealth || committed.Roots.RenderedRoot != built.Roots.RenderedRoot {
+		t.Errorf("committed-mode Roots = %+v, want the consumer roots %+v", committed.Roots, built.Roots)
 	}
 }

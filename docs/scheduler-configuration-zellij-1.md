@@ -173,7 +173,7 @@ while legacy readers remain, its legacy name with the same value:
 `LOTAN_RUN`/`TEVEL_SCHEDULER_RUN`, `LOTAN_JOURNAL`, `LOTAN_STATE_DIR`,
 `LOTAN_REPO`, `LOTAN_SPAWN`, `LOTAN_USAGE_FILE` beside their
 `TEVEL_SCHEDULER_*` names, and `LOTAN_SPAWN_BUDGET_SECONDS`,
-`LOTAN_PR_BASE_BRANCH`, `LOTAN_EXTERNAL_REF`, `LOTAN_GIT_*`, `LOTAN_STEALTH`,
+`LOTAN_PR_BASE_BRANCH`, `LOTAN_EXTERNAL_REF`, `LOTAN_GIT_*`,
 `LOTAN_*_ROOT` and the rest beside their `LOTAN_*` names. A layer that sets
 both spellings exports its `LOTAN_*` value. The scrubbed baseline keeps both
 `LOTAN_CA_BUNDLE` and `LOTAN_CA_BUNDLE`.
@@ -293,7 +293,11 @@ Writes are confined to the run's worktree, the Git common dir, the run's state
 directory, the temp dir (`/tmp` and `TMPDIR`) and `extra_rw_paths`; everything
 else is read-only. The private app roots `~/.shachar` and `~/.lotan` are denied
 by default: the agent sees only an empty `0700` tree holding its own run
-directory, the stealth asset roots and the usage snapshot. Credential and
+directory, the usage snapshot and, read-only and each only when it exists, the
+user core (`~/.lotan/user-assets`), the repository's rendered root, its own user
+layer (`~/.lotan/overlay/repos/<key>`) and the user layer's `skills/`,
+`workflows/`, `personas/` and `scripts/`. The user layer's config files, other
+repositories' layers and every server token stay hidden. Credential and
 history locations are masked on both backends (hidden by `--tmpfs` under
 `bwrap`, denied by the Seatbelt profile), including `~/.ssh`, `~/.aws`,
 `~/.gnupg`, `~/.kube`, `~/.config/gcloud`, `~/.azure`, `~/.vault-token`,
@@ -303,7 +307,7 @@ and `$XDG_CONFIG_HOME`, and the auth of other agent harnesses. Only the active
 harness keeps its own auth. Symlinks are resolved before masking.
 `extra_ro_paths` and `extra_rw_paths` accept a leading `~/`; tracker or asset
 directories outside the worktree that the agent must write belong in
-`extra_rw_paths`. A stealth repository's externalized tracker and OpenSpec roots
+`extra_rw_paths`. A consumer repository's externalized tracker and OpenSpec roots
 are writable automatically, so they do not need an entry. Paths inside a private
 app root are ignored there; the private-root allowlist is fixed.
 
@@ -639,7 +643,9 @@ Go-only (`lotan`). Holds the repository's tracker shape, host and port and the s
   linked worktree without its own copy still resolves it. A server shape with
   neither file, or without the key, is `identity-invalid`, naming the file. Lotan
   only reads that file; it never writes mode, host or port to it.
-- **A tracker kept under `~/.lotan`** (the externalized tracker) is always `local`.
+- **A tracker kept under `~/.lotan`** (the externalized `~/.lotan/repos/<hash>/tracker`
+  `lotan init` creates for a checkout without `.beads/`; the same tracker-dir rule as
+  the scheduler's asset roots) is always `local`.
 
 The committed `.agents/lotan.toml` `shape`, `server_host` and `server_port`, and
 `server_database` in any layer, are **retired**: the configuration still loads, one

@@ -16,7 +16,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -26,7 +25,6 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/forge"
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubforge"
@@ -422,12 +420,13 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 // bare full mirrors, the server's pure-Go GitHub forge (forgeClient; nil
 // means none is configured),
 // and the trusted release policy of sup, then the built-in and user-global
-// release policy (the hub holds no checkout, so a repository's own files are
-// never read), and sup's epic acceptance policy.
+// release policy (~/.lotan/overlay/lifecycle.toml; the hub holds no checkout,
+// so a repository's own files are never read), and sup's epic acceptance
+// policy.
 func closeoutRunner(st hubstore.Store, pub hubcloseout.Publisher, trackers hubdispatch.TrackerFunc, mirrors *hubcloseout.Mirrors, forgeClient *hubforge.Client, sup SupervisorConfig, interval time.Duration, log *slog.Logger) *hubcloseout.Runner {
 	globalDir := ""
 	if home, err := os.UserHomeDir(); err == nil {
-		globalDir = filepath.Join(home, fspath.AppDirName)
+		globalDir = config.UserLayout(home).UserLayerDir
 	}
 	return hubcloseout.New(hubcloseout.Options{
 		Store:   st,

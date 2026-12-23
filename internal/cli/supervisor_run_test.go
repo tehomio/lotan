@@ -536,9 +536,11 @@ func TestSupervisorHarnessDispatchesOnRuntimeHarness(t *testing.T) {
 	}
 }
 
-// TestSupervisorSkillAppendNamesTheResolvedSkill: the agy session is told to
-// follow the repo skill, else the user install, else the stealth user init's,
-// else the user install's path even before it exists.
+// TestSupervisorSkillAppendNamesTheResolvedSkill: an agy supervisor session
+// follows the skill below the core root: the user core
+// (~/.lotan/user-assets) for a consumer — never the consumer checkout's own
+// copy — else the legacy home-root install, else the user core's path even
+// before it exists.
 func TestSupervisorSkillAppendNamesTheResolvedSkill(t *testing.T) {
 	write := func(t *testing.T, path string) {
 		t.Helper()
@@ -549,32 +551,35 @@ func TestSupervisorSkillAppendNamesTheResolvedSkill(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	userCore := func(home string) string { return filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel) }
 	for _, tc := range []struct {
 		name  string
 		files func(home, repo string) []string
 		want  func(home, repo string) string
 	}{
-		{"none present falls back to the user install",
+		{"none present falls back to the user core",
 			func(string, string) []string { return nil },
+			func(home, _ string) string { return userCore(home) }},
+		{"legacy home-root install",
+			func(home, _ string) []string { return []string{filepath.Join(home, supervisorSkillRel)} },
 			func(home, _ string) string { return filepath.Join(home, supervisorSkillRel) }},
-		{"stealth user init",
+		{"user core beats the legacy install",
 			func(home, _ string) []string {
-				return []string{filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel)}
+				return []string{filepath.Join(home, supervisorSkillRel), userCore(home)}
 			},
-			func(home, _ string) string { return filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel) }},
-		{"user install beats stealth",
-			func(home, _ string) []string {
-				return []string{filepath.Join(home, supervisorSkillRel), filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel)}
-			},
-			func(home, _ string) string { return filepath.Join(home, supervisorSkillRel) }},
-		{"repo beats user",
+			func(home, _ string) string { return userCore(home) }},
+		{"a consumer checkout's copy is never read",
 			func(home, repo string) []string {
-				return []string{filepath.Join(repo, supervisorSkillRel), filepath.Join(home, supervisorSkillRel)}
+				return []string{filepath.Join(repo, supervisorSkillRel), userCore(home)}
 			},
-			func(_, repo string) string { return filepath.Join(repo, supervisorSkillRel) }},
+			func(home, _ string) string { return userCore(home) }},
+		{"a consumer checkout's lone copy is not a fallback",
+			func(_, repo string) []string { return []string{filepath.Join(repo, supervisorSkillRel)} },
+			func(home, _ string) string { return userCore(home) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home, repo := t.TempDir(), t.TempDir()
+			home := adapterHome(t)
+			repo := t.TempDir()
 			for _, f := range tc.files(home, repo) {
 				write(t, f)
 			}

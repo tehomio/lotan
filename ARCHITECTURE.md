@@ -65,6 +65,20 @@ which journals the agent's lifetime and forwards signals.
   `internal/store` replays journals to rebuild the board on every call.
 - **Home layout.** Per-repository state lives under `~/.lotan/repos/<repo key>/`.
   Registries and user-wide configuration live under `~/.lotan/`.
+- **Asset roots.** `internal/assetroots` resolves where one repository's agent
+  assets live, and the worker, harness adapters, sandbox, scheduler, and
+  supervisor adapters all read that one answer. The Lotan source checkout
+  (`config.IsLotanSource`) keeps every root in the checkout. Every other
+  repository is a consumer. Its core payload is `~/.lotan/user-assets`, its
+  formulas are `~/.beads/formulas`, and its rendered adapters are
+  `~/.lotan/repos/<repo key>/rendered`. Its user layers are `~/.lotan/overlay`
+  and `~/.lotan/overlay/repos/<key>`, and OpenSpec stays in the checkout.
+  `config.TrackerDir` is the single tracker-location rule: the checkout,
+  unless the checkout has no `.beads/` and the externalized
+  `~/.lotan/repos/<repo key>/tracker` exists. Tier ladders and lifecycle
+  policies (acceptance, release) load through the layered config
+  (`config.LifecycleOptions`, `Roots.TierLoadOptions`), never from one file.
+  Resolution only stats paths and never creates them.
 - **Tracker.** `bd` owns bead state. The scheduler keeps no second queue.
   An epic's acceptance state is a versioned JSON document stored in the epic
   bead's `acceptance_json` metadata key (`internal/acceptance`).
@@ -204,7 +218,12 @@ which journals the agent's lifetime and forwards signals.
   the branch syncer on these defaults.
 - **Agent sandbox.** `internal/sandbox` optionally wraps the agent in macOS
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
-  private `~/.lotan` roots and masks credential locations. On Linux, network
+  private `~/.lotan` roots and masks credential locations. Inside that denied
+  root it re-exposes, read-only and only when they exist, a consumer's core
+  and rendered asset roots, its own per-repository user layer, and the
+  `skills`, `workflows`, `personas`, and `scripts` directories of
+  `~/.lotan/overlay`. User configuration files, tokens, and other repositories'
+  layers stay masked. On Linux, network
   `isolated` runs bubblewrap inside rootless `pasta` (passt), which gives each
   agent its own network namespace. Only the `allow_host_ports` loopback ports
   and a loopback user-level `[tracker] server_port` are bridged in, never the local
@@ -366,7 +385,8 @@ answer "where does X live?".
 | `internal/worktrees`, `internal/worktreesweep` | Per-run worktrees; reaping of leftovers with a hidden-ref save |
 | `internal/multiplexer` | The backend-neutral pane contract; a leaf package |
 | `internal/zellij`, `internal/herdr`, `internal/herdrcore`, `internal/tmux`, `internal/headless` | One multiplexer adapter each; `headless` runs detached subprocesses |
-| `internal/harness`, `internal/sandbox` | Harness command templating and environment; OS sandbox wrappers |
+| `internal/harness`, `internal/sandbox` | Harness command templating and environment, including a consumer's rendered skills and adapter directories; OS sandbox wrappers |
+| `internal/assetroots` | The read-only resolution of a repository's core, rendered, formula, tracker, OpenSpec, and user-layer roots, and the worker environment that names them |
 
 ### Scheduler
 
@@ -736,8 +756,8 @@ unavailable instead of running the agent unsandboxed.
   the two stores. If the drain write fails, the bead remains and the request
   fails with an error that names it.
 - **Tracker commits.** `internal/tracker` makes tracker state durable at commit
-  points and never pushes. `config.ReadTrackerIdentity` reads the tracker
-  shape, `server_host`, and `server_port` only from the user configuration
+  points and never pushes. `config.ReadTrackerIdentity` locates the tracker
+  through `config.TrackerDir` and reads the tracker shape, `server_host`, and `server_port` only from the user configuration
   layers (default `local`) and the Dolt database from bd's `.beads/metadata.json`.
   Committed `[tracker]` identity keys and `server_database` in any layer are
   warned about and ignored, so a repository cannot redirect its own tracker.

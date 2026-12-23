@@ -91,17 +91,19 @@ func (pm paneModel) journalAttachmentInto(data map[string]any, fresh bool) {
 }
 
 // assetRoots is where this repository's assets live: Roots when the
-// scheduler was given them, else the committed checkout.
+// scheduler was given them, else assetroots.Resolve over no home layout (an
+// unresolvable layout), which keeps every root in the checkout.
 func (s *Scheduler) assetRoots() assetroots.Roots {
 	if s.Roots != nil {
 		return *s.Roots
 	}
-	return assetroots.Committed(s.Config.RepoRoot, config.Layout{})
+	return assetroots.Resolve(s.Config, config.Layout{})
 }
 
-// harnessSettingsPath is the activated persona-profile settings file that
-// profile activation writes in the primary checkout — or, in stealth mode,
-// under the rendered root — never the backup-account mirror. Its defaultModel
+// harnessSettingsPath is the activated persona-profile settings file under
+// the rendered root: the source checkout's own, or a consumer repository's
+// rendered settings (never its committed .pi/settings.json) — never the
+// backup-account mirror. Its defaultModel
 // is never consulted.
 func (s *Scheduler) harnessSettingsPath() string {
 	return filepath.Join(s.assetRoots().RenderedRoot, ".pi", "settings.json")

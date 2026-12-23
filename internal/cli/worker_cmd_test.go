@@ -1179,6 +1179,14 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		t.Fatalf("could not write %s: %v", configFile, err)
 	}
 	t.Setenv(hubAdminTokenEnv, " /run/env-admin.token ")
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// `lotan init` externalized this consumer's tracker.
+	if err := os.MkdirAll(filepath.Join(layout.RepoDir, config.TrackerDirName, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	captured := stubRunWorker(t, 0)
 	argv := []string{
 		"--repo", repo, "--state-dir", state, "--config", configFile,
@@ -1187,10 +1195,6 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(argv, &stdout, &stderr); code != exitOK {
 		t.Fatalf("run(%v) = %d\nstderr: %s", argv, code, stderr.String())
-	}
-	layout, err := config.ResolveLayout(repo)
-	if err != nil {
-		t.Fatal(err)
 	}
 	spec := captured.SandboxSpec
 	repoHome := layout.RepoDir
@@ -1205,7 +1209,9 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		"AssetsRoot":      {spec.AssetsRoot, config.UserAssetsDir(layout.HomeDir)},
 		"RenderedRoot":    {spec.RenderedRoot, filepath.Join(repoHome, config.RenderedDirName)},
 		"TrackerDir":      {spec.TrackerDir, filepath.Join(repoHome, config.TrackerDirName)},
-		"OpenSpecRoot":    {spec.OpenSpecRoot, filepath.Join(repoHome, config.OpenSpecDirName)},
+		"OpenSpecRoot":    {spec.OpenSpecRoot, filepath.Join(layout.RepoRoot, config.OpenSpecDirName)},
+		"UserLayerDir":    {spec.UserLayerDir, layout.UserLayerDir},
+		"RepoLayerDir":    {spec.RepoLayerDir, layout.RepoLayerDir},
 	}
 	for name, c := range checks {
 		if c[0] != c[1] {

@@ -91,12 +91,19 @@ type Spec struct {
 	// RepoDir is the repository root, available to command templates as
 	// {repo}. It is not writable by itself.
 	RepoDir string
-	// AssetsRoot and RenderedRoot are the stealth-mode asset locations,
-	// re-exposed READ-ONLY inside the private app root. An agent that must
-	// write there lists them in ExtraRW (outside a private app root only).
+	// AssetsRoot and RenderedRoot are a consumer repository's core and
+	// rendered asset locations, re-exposed READ-ONLY inside the private app
+	// root when they exist. An agent that must write there lists them in
+	// ExtraRW (outside a private app root only).
 	AssetsRoot, RenderedRoot string
-	// TrackerDir and OpenSpecRoot are the stealth-mode tracker and OpenSpec
-	// roots when externalized out of the repository. Read-write.
+	// UserLayerDir is the user-global layer (~/.lotan/overlay): only its
+	// userLayerAssetDirs are re-exposed READ-ONLY, each when it exists, never
+	// its config files or its repos/ tree. RepoLayerDir is this repository's
+	// own user layer (~/.lotan/overlay/repos/<key>), re-exposed READ-ONLY
+	// when it exists; every other repository's layer stays masked.
+	UserLayerDir, RepoLayerDir string
+	// TrackerDir and OpenSpecRoot are a consumer repository's tracker and
+	// OpenSpec roots when externalized out of the repository. Read-write.
 	TrackerDir, OpenSpecRoot string
 	// HomeDir is the user's home, whose credential directories are hidden.
 	// Required by the sandbox-exec and bwrap backends: without it the
@@ -536,9 +543,10 @@ func buildPathSet(spec Spec, exe string) (pathSet, error) {
 	if ps.ro, err = readonlyPaths(spec); err != nil {
 		return ps, err
 	}
-	if ps.privateRO, err = cleanAbs([]string{spec.AssetsRoot, spec.RenderedRoot}); err != nil {
+	if ps.privateRO, err = cleanAbs(assetRO(spec)); err != nil {
 		return ps, err
 	}
+	ps.privateRO = slices.DeleteFunc(ps.privateRO, func(p string) bool { return !exists(p) })
 	for _, root := range privateRoots(spec.HomeDir) {
 		ps.privateFiles = append(ps.privateFiles, filepath.Join(root, "usage.json"))
 	}
@@ -549,6 +557,23 @@ func buildPathSet(spec Spec, exe string) (pathSet, error) {
 		return ps, err
 	}
 	return ps, nil
+}
+
+// userLayerAssetDirs are the user-global layer's asset directories a sandbox
+// re-exposes read-only (Spec.UserLayerDir).
+var userLayerAssetDirs = []string{"skills", "workflows", "personas", "scripts"}
+
+// assetRO is the read-only asset allowlist: the core and rendered roots, the
+// repository's user layer and the user layer's asset directories. buildPathSet
+// keeps only those that exist; a missing one has nothing to expose.
+func assetRO(spec Spec) []string {
+	out := []string{spec.AssetsRoot, spec.RenderedRoot, spec.RepoLayerDir}
+	if spec.UserLayerDir != "" {
+		for _, dir := range userLayerAssetDirs {
+			out = append(out, filepath.Join(spec.UserLayerDir, dir))
+		}
+	}
+	return out
 }
 
 // stealthRW is the externalized stealth tracker and OpenSpec roots: never

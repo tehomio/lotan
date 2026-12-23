@@ -299,8 +299,9 @@ func workerHubLeaseID(records []events.Event) string {
 // workerSandboxSpec is the host half of the worker's sandbox: everything only
 // this layer can resolve — the home, the Git common dir, the scheduler run
 // dir, the ambient XDG_CONFIG_HOME, the active harness, the [worker.sandbox]
-// proxy and credential opt-ins, the [server] address and token file, and, in
-// stealth mode, the asset, rendered, externalized tracker and OpenSpec roots.
+// proxy and credential opt-ins, the [server] address and token file, the user
+// layer dirs and, in a consumer repository, the asset, rendered, externalized
+// tracker and OpenSpec roots.
 // Run fills the worktree (its working directory), the run's state dir, the
 // network and the extra paths.
 //
@@ -338,7 +339,12 @@ func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
 	}
 	spec.HomeDir = layout.HomeDir
 	spec.GitCommonDir = layout.GitCommonDir
-	if roots := assetroots.Resolve(cfg, layout); roots.Stealth {
+	roots := assetroots.Resolve(cfg, layout)
+	// The user layers are read in every scope; the sandbox re-exposes the
+	// repository's own and the user layer's asset directories read-only.
+	spec.UserLayerDir = roots.UserLayerDir
+	spec.RepoLayerDir = roots.RepoLayerDir
+	if roots.Stealth {
 		spec.AssetsRoot = roots.CoreRoot
 		spec.RenderedRoot = roots.RenderedRoot
 		spec.OpenSpecRoot = roots.OpenSpecRoot
@@ -359,11 +365,11 @@ func isLoopbackTrackerHost(host string) bool {
 
 // workerExtraEnv is [worker] env, then the harness environment
 // (workerHarnessEnv, so a provider binding is never clobbered by a local env
-// key), then in stealth mode where the agent finds its assets and tracker
-// (assetroots.Roots.WorkerEnv: BEADS_DIR, SHACHAR_STEALTH=1,
-// SHACHAR_ASSETS_ROOT, SHACHAR_RENDERED_ROOT, ...), each layer winning over a
-// key of the same name below it. A committed repository with no provider
-// binding gets cfg.Worker.Env unchanged.
+// key), then in a consumer repository where the agent finds its assets and
+// tracker (assetroots.Roots.WorkerEnv: LOTAN_ASSETS_ROOT, LOTAN_RENDERED_ROOT,
+// LOTAN_TRACKER_DIR, LOTAN_OPENSPEC_ROOT and an externalized BEADS_DIR), each
+// layer winning over a key of the same name below it. The source checkout
+// with no provider binding gets cfg.Worker.Env unchanged.
 func workerExtraEnv(cfg config.Config, records []events.Event) map[string]string {
 	roots, err := assetroots.Load(cfg)
 	stealth := roots.WorkerEnv()
