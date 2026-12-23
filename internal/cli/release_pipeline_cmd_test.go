@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/tehomio/lotan/internal/evalcore"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releasegolden"
 	"github.com/tehomio/lotan/internal/releaseplan"
 )
@@ -121,17 +125,6 @@ func TestReleasePipelineHubVerbs(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":"forbidden","message":"admin role required"}`))
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/release-qualifications"):
 			_, _ = w.Write([]byte(`[]`))
-		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/release-qualifications"):
-			var req struct {
-				HeadSHA     string          `json:"headSha"`
-				Attestation json.RawMessage `json:"attestation"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.HeadSHA == "" || len(req.Attestation) == 0 {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"error":"bad-request","message":"headSha and attestation required"}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"qual_id":"q1","status":"passed"}`))
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/release-qualifications/q1/waive"):
 			_, _ = w.Write([]byte(`{"qual_id":"q1","status":"waived"}`))
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/release-promotions"):
@@ -194,16 +187,58 @@ func TestReleasePipelineHubVerbs(t *testing.T) {
 		t.Fatalf("waive missing reason: code=%d err=%q", code, errs)
 	}
 
-	// qualify --layer 1 --post
+	// qualify --layer 2 without --approve-model-run refuses exit 2
+	if code, _, errs := runCapture(t, "release", "qualify", "--layer", "2"); code != exitUsage || !strings.Contains(errs, "--approve-model-run") {
+		t.Fatalf("qualify layer 2 refusal: code=%d err=%q", code, errs)
+	}
+}
+
+func TestReleaseQualifyPostRoundTripsRealHubServer(t *testing.T) {
+	isolateReleaseTestEnv(t)
+	ctx := context.Background()
+	st, err := hubstore.Open(ctx, hubstore.Config{
+		Driver: hubstore.DriverSQLite,
+		DSN:    filepath.Join(t.TempDir(), "hub.sqlite"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	const repoID = "tehomio/lotan"
+	if err := st.UpsertRepo(ctx, hubstore.Repo{
+		HubRepoID:     repoID,
+		RepoName:      repoID,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := hubserver.New(hubserver.Options{Store: st, AuthToken: supervisorTestToken})
+	ts := httptest.NewServer(hub.Handler())
+	t.Cleanup(ts.Close)
+	writeHubConfig(t, strings.TrimPrefix(ts.URL, "http://"), true)
+
+	repoDir := initReleaseTestGitRepo(t)
+	headCmd := exec.Command("git", "-C", repoDir, "rev-parse", "HEAD")
+	headBytes, err := headCmd.Output()
+	if err != nil {
+		t.Fatalf("git rev-parse HEAD: %v", err)
+	}
+	wantHeadSHA := strings.TrimSpace(string(headBytes))
+
 	dsDir := filepath.Join(t.TempDir(), "release-regression")
-	if code, _, errs := runCapture(t, "release", "golden", "scaffold",
+	if code, _, errs := runCapture(t, "--repo", repoDir, "release", "golden", "scaffold",
 		"--dataset", dsDir, "--bead", "lotan-q1", "--escaped", "v0.14.7",
 		"--tier", "deterministic", "--title", "qualify smoke"); code != exitOK {
 		t.Fatalf("scaffold: code=%d err=%q", code, errs)
 	}
-	code, out, errs = runCapture(t, "release", "qualify", "--layer", "1", "--dataset", dsDir, "--post", "--hub-repo", "tehomio/lotan", "--json")
+
+	const wantComponent = "cli"
+	code, out, errs := runCapture(t, "--repo", repoDir, "release", "qualify",
+		"--layer", "1", "--dataset", dsDir, "--post",
+		"--hub-repo", repoID, "--component", wantComponent, "--json")
 	if code != exitOK {
-		t.Fatalf("qualify: code=%d err=%q out=%s", code, errs, out)
+		t.Fatalf("qualify --post: code=%d err=%q out=%s", code, errs, out)
 	}
 	var qdoc releaseQualifyDoc
 	if err := json.Unmarshal([]byte(out), &qdoc); err != nil {
@@ -214,9 +249,41 @@ func TestReleasePipelineHubVerbs(t *testing.T) {
 		t.Fatalf("unexpected qualify doc: %+v", qdoc)
 	}
 
-	// qualify --layer 2 without --approve-model-run refuses exit 2
-	if code, _, errs := runCapture(t, "release", "qualify", "--layer", "2"); code != exitUsage || !strings.Contains(errs, "--approve-model-run") {
-		t.Fatalf("qualify layer 2 refusal: code=%d err=%q", code, errs)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		ts.URL+"/api/v1/repos/"+url.PathEscape(repoID)+"/release-qualifications?head_sha="+url.QueryEscape(wantHeadSHA), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+supervisorTestToken)
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("GET /release-qualifications: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /release-qualifications status = %d, want 200", resp.StatusCode)
+	}
+	var listed struct {
+		Qualifications []struct {
+			HeadSHA     string          `json:"headSha"`
+			Component   string          `json:"component"`
+			Status      string          `json:"status"`
+			Attestation json.RawMessage `json:"attestation"`
+		} `json:"qualifications"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listed); err != nil {
+		t.Fatalf("decode GET /release-qualifications: %v", err)
+	}
+	if len(listed.Qualifications) != 1 {
+		t.Fatalf("GET /release-qualifications returned %d rows, want 1", len(listed.Qualifications))
+	}
+	got := listed.Qualifications[0]
+	if got.HeadSHA != wantHeadSHA || got.Component != wantComponent || got.Status != hubstore.ReleaseQualPassed {
+		t.Fatalf("stored qualification = %+v, want headSha=%s component=%s status=%s", got, wantHeadSHA, wantComponent, hubstore.ReleaseQualPassed)
+	}
+	att, err := releaseplan.ParseReadiness(got.Attestation)
+	if err != nil || att.HeadSHA != wantHeadSHA || att.Component != wantComponent || att.Verdict != releaseplan.StatusPassed {
+		t.Fatalf("stored attestation = %+v (err=%v), want headSha=%s component=%s verdict=%s", att, err, wantHeadSHA, wantComponent, releaseplan.StatusPassed)
 	}
 }
 
