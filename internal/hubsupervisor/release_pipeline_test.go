@@ -538,3 +538,350 @@ func TestReleasePipelineRefusedStagingDoesNotBurnACycle(t *testing.T) {
 		t.Fatalf("beads %d, deploy runs %d; want none", n, rig.runner.count())
 	}
 }
+
+func setReleaseOwner(t *testing.T, st hubstore.Store, name string) {
+	t.Helper()
+	if _, err := st.SetReleaseOwner(context.Background(), hubstore.ReleaseOwnerUpdate{
+		HubRepoID: repoID, OwnerRole: hubserver.RoleAdmin, OwnerName: name, Now: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertAuditActorsNonEmpty(t *testing.T, st hubstore.Store, wantMin int) {
+	t.Helper()
+	entries, err := st.ListAudit(context.Background(), hubstore.AuditFilter{HubRepoID: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) < wantMin {
+		t.Fatalf("audit entries = %d, want >= %d", len(entries), wantMin)
+	}
+	for _, e := range entries {
+		if strings.TrimSpace(e.ActorName) == "" {
+			t.Fatalf("audit entry %+v has empty ActorName", e)
+		}
+		if e.ActorRole == "system" && e.ActorName != hubsupervisor.DefaultActor {
+			t.Fatalf("system audit entry %q has ActorName %q, want %q", e.Action, e.ActorName, hubsupervisor.DefaultActor)
+		}
+	}
+}
+
+func TestReleasePipelineDraftPatchStaysDraftWithWaitingReasonWhileOwned(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	var changes int
+	rig.m.OnChange = func(string) { changes++ }
+	setReleaseOwner(t, rig.st, "aaron")
+
+	// Draft patch plan (auto-admissible) stays draft with waiting reason while owned.
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-patch", TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanDraft})
+	// Draft batchable plan still opens its approval card and applies human decisions.
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-batch", TrainKind: hubstore.ReleaseTrainKindBatchable, RequiresPlanApproval: true, State: hubstore.ReleasePlanDraft})
+
+	pipelineTick(t, rig.m)
+	pPatch := getPlan(t, rig.st, "plan-patch")
+	wantWait := hubsupervisor.WaitingReleaseOwnerPrefix + "aaron"
+	if pPatch.State != hubstore.ReleasePlanDraft || pPatch.FreezeReason != wantWait {
+		t.Fatalf("draft patch while owned = (%s, %q), want (draft, %q)", pPatch.State, pPatch.FreezeReason, wantWait)
+	}
+	pBatch := getPlan(t, rig.st, "plan-batch")
+	if pBatch.State != hubstore.ReleasePlanAwaitingPlanApproval || pBatch.PlanApprovalID == "" {
+		t.Fatalf("batch plan while owned = (%s, card=%q), want awaiting_plan_approval with card", pBatch.State, pBatch.PlanApprovalID)
+	}
+
+	// Second tick while still owned is idempotent (no redundant writes/SSE).
+	beforeChanges := changes
+	pipelineTick(t, rig.m)
+	if changes != beforeChanges {
+		t.Fatalf("OnChange fired %d extra times on idempotent owned tick, want 0", changes-beforeChanges)
+	}
+
+	// Human approval decision still applies while owned.
+	if err := rig.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: pBatch.PlanApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: "aaron", Now: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	card, err := rig.st.GetApproval(ctx, pBatch.PlanApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rig.m.ApprovalDecided(ctx, card); err != nil {
+		t.Fatalf("ApprovalDecided: %v", err)
+	}
+	if got := getPlan(t, rig.st, "plan-batch"); got.State != hubstore.ReleasePlanActive {
+		t.Fatalf("human-approved batch plan while owned = %s, want active", got.State)
+	}
+
+	// Return ownership: next tick auto-admits the patch plan and clears the waiting reason.
+	if err := rig.st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	pipelineTick(t, rig.m)
+	pPatch = getPlan(t, rig.st, "plan-patch")
+	if pPatch.State != hubstore.ReleasePlanActive || pPatch.FreezeReason != "" {
+		t.Fatalf("draft patch after return = (%s, %q), want (active, \"\")", pPatch.State, pPatch.FreezeReason)
+	}
+	assertAuditActorsNonEmpty(t, rig.st, 2)
+}
+
+func TestReleasePipelineRing0bStagingSkippedWhileOwnedAndRunsOnReturn(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	setReleaseOwner(t, rig.st, "aaron")
+
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanActive, RequiresStaging: true})
+	q := putQual(t, rig.st, hubstore.ReleaseQualification{
+		PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+		Layer1Status: hubstore.ReleaseCheckPassed, StagingStatus: hubstore.ReleaseCheckPending,
+	})
+
+	// While owned: no Ring 0b staging deploy runs and plan shows waiting reason.
+	pipelineTick(t, rig.m)
+	if rig.runner.count() != 0 {
+		t.Fatalf("deploy runs while owned = %d, want 0", rig.runner.count())
+	}
+	wantWait := hubsupervisor.WaitingReleaseOwnerPrefix + "aaron"
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanQualifying || p.RCHeadSHA != shaA || p.FreezeReason != wantWait {
+		t.Fatalf("plan while owned = (%s, head=%s, reason=%q), want (qualifying, %s, %q)", p.State, p.RCHeadSHA, p.FreezeReason, shaA, wantWait)
+	}
+	if promos, err := rig.st.ListReleasePromotions(ctx, hubstore.ReleasePromotionFilter{PlanID: "plan-1", Ring: hubstore.ReleaseRing0Staging}); err != nil || len(promos) != 0 {
+		t.Fatalf("staging promos while owned = %+v, %v; want none", promos, err)
+	}
+
+	// Return ownership: next tick deploys to Ring 0b, marks staging passed, clears waiting reason, and promotes.
+	if err := rig.st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	pipelineTick(t, rig.m)
+	if rig.runner.count() != 1 || rig.runner.runs[0][0] != "/usr/bin/stage" {
+		t.Fatalf("deploy runs after return = %v, want /usr/bin/stage once", rig.runner.runs)
+	}
+	if got, err := rig.st.GetReleaseQualification(ctx, q.QualID); err != nil || got.StagingStatus != hubstore.ReleaseCheckPassed {
+		t.Fatalf("qualification after return = %q, %v; want staging passed", got.StagingStatus, err)
+	}
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanPromoting || p.FreezeReason != "" {
+		t.Fatalf("plan after return = (%s, %q), want (promoting, \"\")", p.State, p.FreezeReason)
+	}
+	assertAuditActorsNonEmpty(t, rig.st, 2)
+}
+
+func TestReleasePipelineQualifiedAutoAdvanceSkippedWhileOwnedAndResumesOnSameHead(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	setReleaseOwner(t, rig.st, "aaron")
+
+	// plan-same keeps its qualified head across return; plan-stale gets superseded before return.
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-same", Component: "c1", State: hubstore.ReleasePlanActive})
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-stale", Component: "c2", State: hubstore.ReleasePlanActive})
+	putQual(t, rig.st, hubstore.ReleaseQualification{
+		PlanID: "plan-same", Component: "c1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+		Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+	})
+	putQual(t, rig.st, hubstore.ReleaseQualification{
+		PlanID: "plan-stale", Component: "c2", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+		Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+	})
+
+	// While owned: neither auto-advances to promoting; both record waiting reason.
+	pipelineTick(t, rig.m)
+	wantWait := hubsupervisor.WaitingReleaseOwnerPrefix + "aaron"
+	for _, id := range []string{"plan-same", "plan-stale"} {
+		p := getPlan(t, rig.st, id)
+		if p.State != hubstore.ReleasePlanQualifying || p.RCHeadSHA != shaA || p.FreezeReason != wantWait {
+			t.Fatalf("%s while owned = (%s, head=%s, reason=%q), want (qualifying, %s, %q)", id, p.State, p.RCHeadSHA, p.FreezeReason, shaA, wantWait)
+		}
+	}
+
+	// Head moves on c2 so plan-stale's shaA qualification is superseded before return.
+	if _, err := rig.st.SupersedeOldQualifications(ctx, repoID, "c2", shaB, rpStart.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Return ownership: plan-same advances to promoting with same-head evidence (no re-qualification);
+	// plan-stale does NOT advance because its head is stale, and its waiting reason clears.
+	if err := rig.st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	pipelineTick(t, rig.m)
+	if p := getPlan(t, rig.st, "plan-same"); p.State != hubstore.ReleasePlanPromoting || p.FreezeReason != "" {
+		t.Fatalf("plan-same after return = (%s, %q), want (promoting, \"\")", p.State, p.FreezeReason)
+	}
+	if p := getPlan(t, rig.st, "plan-stale"); p.State != hubstore.ReleasePlanQualifying || p.FreezeReason != "" {
+		t.Fatalf("plan-stale after return = (%s, %q), want (qualifying, \"\")", p.State, p.FreezeReason)
+	}
+}
+
+func TestReleasePipelineHealthySoakRing2PromotionSkippedWhileOwnedAndPromotesOnReturn(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	setReleaseOwner(t, rig.st, "aaron")
+
+	// Plan in soaking with healthy lgw5 deploy soak.
+	if err := rig.st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+		SoakID: "soak-ok", HubRepoID: repoID, Adapter: "prod", DeploySHA: shaB, PreviousSHA: shaA,
+		Status: "healthy", StartedAt: rpStart, SoakEndsAt: rpStart.Add(15 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-soak", State: hubstore.ReleasePlanSoaking})
+	for _, pr := range []hubstore.ReleasePromotion{
+		{PromoID: "promo-r1", Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, SoakID: "soak-ok"},
+		{PromoID: "promo-r2", Ring: hubstore.ReleaseRing2Fleet, Status: hubstore.ReleasePromoPending},
+	} {
+		pr.HubRepoID, pr.PlanID, pr.ReleaseTag, pr.CommitSHA, pr.StartedAt = repoID, "plan-soak", "v0.19.0", shaB, rpStart
+		if _, err := rig.st.UpsertReleasePromotion(ctx, pr); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Plan in promoting with released PR: promoting() bookkeeping still runs while owned.
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-promo", State: hubstore.ReleasePlanPromoting, RCHeadSHA: shaA, TargetVersion: "0.20.0"})
+	if err := rig.st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+		HubRepoID: repoID, PRNumber: 9, HeadSHA: shaA, MergeSHA: shaB, Version: "0.20.0",
+		State: hubstore.ReleasePRReleased, UpdatedAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Failed RC on another plan still files its repro-first fix bead (fileRCBead is not owner-gated).
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-rcfail", State: hubstore.ReleasePlanActive})
+	putQual(t, rig.st, hubstore.ReleaseQualification{
+		PlanID: "plan-rcfail", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualFailed, Layer1Status: hubstore.ReleaseCheckFailed,
+	})
+
+	// While owned: Ring 2 promotion is skipped with waiting reason; promoting() and fileRCBead() still run.
+	pipelineTick(t, rig.m)
+	wantWait := hubsupervisor.WaitingReleaseOwnerPrefix + "aaron"
+	if p := getPlan(t, rig.st, "plan-soak"); p.State != hubstore.ReleasePlanSoaking || p.FreezeReason != wantWait {
+		t.Fatalf("soaking plan while owned = (%s, %q), want (soaking, %q)", p.State, p.FreezeReason, wantWait)
+	}
+	if r2, err := rig.st.GetReleasePromotion(ctx, "promo-r2"); err != nil || r2.Status != hubstore.ReleasePromoPending {
+		t.Fatalf("ring 2 while owned = %q, %v; want pending", r2.Status, err)
+	}
+	if p := getPlan(t, rig.st, "plan-promo"); p.State != hubstore.ReleasePlanSoaking {
+		t.Fatalf("promoting() bookkeeping while owned = %s, want soaking", p.State)
+	}
+	if len(openBeads(t, rig.tracker)) != 1 {
+		t.Fatalf("RC failure beads while owned = %d, want 1 (fileRCBead not gated)", len(openBeads(t, rig.tracker)))
+	}
+
+	// Return ownership: next tick opens Ring 2, releases plan-soak, and clears the waiting reason.
+	if err := rig.st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	pipelineTick(t, rig.m)
+	if p := getPlan(t, rig.st, "plan-soak"); p.State != hubstore.ReleasePlanReleased || p.FreezeReason != "" {
+		t.Fatalf("soaking plan after return = (%s, %q), want (released, \"\")", p.State, p.FreezeReason)
+	}
+	if r2, err := rig.st.GetReleasePromotion(ctx, "promo-r2"); err != nil || r2.Status != hubstore.ReleasePromoDeploying {
+		t.Fatalf("ring 2 after return = %q, %v; want deploying", r2.Status, err)
+	}
+	assertAuditActorsNonEmpty(t, rig.st, 2)
+}
+
+func TestReleasePipelineFailedSoakStillRollsBackAndFreezesWhileOwned(t *testing.T) {
+	t.Run("HandleSoakFailure while owned", func(t *testing.T) {
+		ctx := context.Background()
+		rig := newPipeline(t, pipelinePolicy())
+		setReleaseOwner(t, rig.st, "aaron")
+		if err := rig.st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+			SoakID: "soak-1", HubRepoID: repoID, Adapter: "prod", DeploySHA: shaB, PreviousSHA: shaA,
+			Status: "soaking", StartedAt: rpStart, SoakEndsAt: rpStart.Add(15 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanSoaking})
+		putPlan(t, rig.st, hubstore.ReleasePlan{
+			PlanID: "plan-2", State: hubstore.ReleasePlanDraft,
+			FreezeReason: hubsupervisor.WaitingReleaseOwnerPrefix + "aaron",
+		})
+		if _, err := rig.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+			PromoID: "promo-1", HubRepoID: repoID, PlanID: "plan-1", ReleaseTag: "v0.19.0", CommitSHA: shaB,
+			Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, SoakID: "soak-1", OriginEpic: epicID,
+			StartedAt: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		out, wakes, err := rig.m.HandleSoakFailure(ctx, repoID, "promo-1", "5xx spike")
+		if err != nil {
+			t.Fatalf("HandleSoakFailure while owned: %v", err)
+		}
+		if out.Status != hubstore.ReleasePromoRolledBack || out.FrozenPlans != 2 || out.FixBeadID == "" || !out.Drained {
+			t.Fatalf("outcome = %+v, want rolled_back, 2 frozen plans, drained fix bead", out)
+		}
+		if rig.runner.count() != 1 || rig.runner.runs[0][0] != "/usr/bin/rollback" {
+			t.Fatalf("rollback runs = %v, want /usr/bin/rollback once", rig.runner.runs)
+		}
+		if rt, err := rig.st.GetReleaseTrain(ctx, repoID); err != nil || !rt.ReleaseHold || rt.Mode != hubstore.ModePatchOnly {
+			t.Fatalf("release train = %+v, %v; want release_hold + patch-only", rt, err)
+		}
+		for _, id := range []string{"plan-1", "plan-2"} {
+			if p := getPlan(t, rig.st, id); p.State != hubstore.ReleasePlanFrozen {
+				t.Fatalf("%s = %s, want frozen", id, p.State)
+			}
+		}
+		if !slices.Contains(wakeKinds(wakes), hubsupervisor.WakeReleaseSoakFreeze) {
+			t.Fatalf("wakes = %v, want %s", wakeKinds(wakes), hubsupervisor.WakeReleaseSoakFreeze)
+		}
+		assertAuditActorsNonEmpty(t, rig.st, 1)
+	})
+
+	t.Run("Tick soaking rolled_back while owned", func(t *testing.T) {
+		ctx := context.Background()
+		rig := newPipeline(t, pipelinePolicy())
+		setReleaseOwner(t, rig.st, "aaron")
+		if err := rig.st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+			SoakID: "soak-rb", HubRepoID: repoID, Adapter: "prod", DeploySHA: shaB, PreviousSHA: shaA,
+			Status: "rolled_back", RollbackReason: "error budget breached",
+			StartedAt: rpStart, SoakEndsAt: rpStart.Add(15 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanSoaking})
+		if _, err := rig.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+			PromoID: "promo-rb", HubRepoID: repoID, PlanID: "plan-1", ReleaseTag: "v0.19.1", CommitSHA: shaB,
+			Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking, SoakID: "soak-rb", OriginEpic: epicID,
+			StartedAt: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		wakes := pipelineTick(t, rig.m)
+		if !slices.Contains(wakeKinds(wakes), hubsupervisor.WakeReleaseSoakFreeze) {
+			t.Fatalf("wakes = %v, want %s", wakeKinds(wakes), hubsupervisor.WakeReleaseSoakFreeze)
+		}
+		if rt, err := rig.st.GetReleaseTrain(ctx, repoID); err != nil || !rt.ReleaseHold || rt.Mode != hubstore.ModePatchOnly {
+			t.Fatalf("release train = %+v, %v; want release_hold + patch-only", rt, err)
+		}
+		if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanFrozen {
+			t.Fatalf("plan-1 = %s, want frozen", p.State)
+		}
+		if len(openBeads(t, rig.tracker)) != 1 {
+			t.Fatalf("soak fix beads = %d, want 1", len(openBeads(t, rig.tracker)))
+		}
+		assertAuditActorsNonEmpty(t, rig.st, 1)
+	})
+}
+
+func TestReleasePipelineFailsClosedOnCorruptReleaseOwnerRecord(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	if err := rig.st.PutFlowState(ctx, hubstore.FlowState{
+		FlowName: hubstore.ReleaseOwnerFlowName, StateKey: repoID, SchemaVersion: 1,
+		StateJSON: "{corrupt", UpdatedAt: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-draft", TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanDraft})
+
+	_, err := rig.m.Tick(ctx)
+	if err == nil || !strings.Contains(err.Error(), "reading release owner") {
+		t.Fatalf("Tick error = %v, want reading release owner error", err)
+	}
+	if p := getPlan(t, rig.st, "plan-draft"); p.State != hubstore.ReleasePlanDraft {
+		t.Fatalf("plan-draft = %s on corrupt owner record, want draft (fail closed)", p.State)
+	}
+}

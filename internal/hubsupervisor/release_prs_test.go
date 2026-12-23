@@ -746,3 +746,36 @@ func TestReleasePRsRespectReleaseOwner(t *testing.T) {
 	}
 	wantState(t, st, 5, hubstore.ReleasePRVerifyingRelease)
 }
+
+func TestReleasePRsAttestedPRHeldWhileOwnedAndMergesOnReturn(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	setReleaseOwner(t, rig.st, "aaron")
+
+	pr := rpPR(1, "0.1.1")
+	putQual(t, rig.st, hubstore.ReleaseQualification{
+		HeadSHA: rpSHA(1), Component: "c1", Cycle: 1, Status: hubstore.ReleaseQualPassed,
+		Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+	})
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{pr}}
+	c := &clock{t: rpStart}
+	m := newReleaseManager(rig.st, f, c, autoPolicy())
+	m.Attestation = rig.m
+
+	// Attested PR stays held while an admin owns the release.
+	tick(t, m)
+	row := wantState(t, rig.st, 1, hubstore.ReleasePRHeld)
+	if row.LastError != "release owned by aaron" || f.count("merge 1") != 0 {
+		t.Fatalf("row = %q, calls = %v; want held by release owner and unmerged", row.LastError, f.calls)
+	}
+
+	// Returning ownership merges the already-attested PR on the next pass.
+	if err := rig.st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, m)
+	if f.count("merge 1") != 1 {
+		t.Fatalf("calls = %v, want attested PR #1 merged once ownership returns", f.calls)
+	}
+	wantState(t, rig.st, 1, hubstore.ReleasePRVerifyingRelease)
+}
