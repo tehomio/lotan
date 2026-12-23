@@ -821,7 +821,7 @@ func TestComposeCarriesTheSupervisorSkillFingerprint(t *testing.T) {
 		t.Fatalf("no skill files: fingerprint = %q, want empty", got)
 	}
 
-	skill := filepath.Join(f.cfg.RepoRoot, ".lotan", "skills", "lotan-supervisor.md")
+	skill := filepath.Join(prompts.CoreRoot(f.cfg), ".lotan", "skills", "lotan-supervisor.md")
 	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
 		t.Fatal(err)
 	}

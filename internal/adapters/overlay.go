@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/overlay"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
@@ -28,47 +29,9 @@ func IsOverlayRefusal(err error) bool {
 }
 
 // RenderRepo returns the core adapters and the outputs of the repository
-// overlay for root (RenderRepoLayered with the repository layer alone).
+// overlay for root (using overlay.Load, kept for authoring lints such as
+// adaptercheck). Runtime renders use RenderRepoLayered.
 func RenderRepo(root string, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
-	return RenderRepoLayered(RepoOptions{Root: root}, entries, override)
-}
-
-// RepoOptions names the overlay layers of one repository render. A blank
-// GlobalDir (the user's ~/.lotan), Root (the checkout's .agents/overlay/,
-// blank for an explicit stealth render) or RepoHomeDir (~/.lotan/repos/<key>)
-// skips its layer.
-//
-// A non-blank CoreRoot renders for stealth mode (RenderStealth): the core
-// payload lives under CoreRoot rather than in the checkout, so every core
-// pointer stub names its source by the absolute CoreRoot/.lotan/... path.
-type RepoOptions struct {
-	Root        string
-	GlobalDir   string
-	RepoHomeDir string
-	CoreRoot    string
-}
-
-// RenderStealth is RenderRepoLayered for a stealth repository whose core
-// payload is installed under opts.CoreRoot (required): unmodified core
-// pointer stubs name absolute CoreRoot/.lotan/... sources, global and
-// home-local add overlays already name their absolute source files, and
-// append/override adapters carry their composed bodies inline. The outputs are
-// meant for the repository's rendered root, never the checkout.
-func RenderStealth(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
-	if opts.CoreRoot == "" || !filepath.IsAbs(opts.CoreRoot) {
-		return nil, fmt.Errorf("adapters: stealth render needs an absolute core root, got %q", opts.CoreRoot)
-	}
-	return RenderRepoLayered(opts, entries, override)
-}
-
-// RenderRepoLayered returns the core adapters and the outputs of the layered
-// overlay (overlay.Layers). The inputs include all core payload paths, so the
-// overlay destination index reserves both the payload's paths and every
-// resolved core adapter target. An add asset renders a pointer stub to its
-// source; append and override assets rewrite their target's adapter with the
-// composed body inlined (see composeBodies). No destination is written here.
-func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
-	root := opts.Root
 	r, sources, err := newRenderer(entries, override)
 	if err != nil {
 		return nil, err
@@ -76,19 +39,11 @@ func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byt
 	if err := r.addCore(sources); err != nil {
 		return nil, err
 	}
-	index := overlay.CoreIndex{Destinations: make([]string, 0, len(entries)+len(r.out))}
-	for _, e := range entries {
-		index.Destinations = append(index.Destinations, e.Path)
-	}
-	for _, e := range r.out {
-		index.Destinations = append(index.Destinations, e.Path)
-	}
-	assets, err := overlay.LoadLayered(overlay.Layers(opts.GlobalDir, root, opts.RepoHomeDir), index)
+	index := coreIndex(entries, r.out)
+	assets, err := overlay.Load(root, index)
 	var rootErr *os.PathError
 	if root != "" && errors.As(err, &rootErr) && rootErr.Path == filepath.Clean(root) && errors.Is(err, os.ErrNotExist) {
-		// A nonexistent target has no repo inputs; the install itself still
-		// requires the root to exist.
-		return r.absolutePointers(opts.CoreRoot), nil
+		return r.sortedOutput(), nil
 	}
 	if err != nil {
 		return nil, err
@@ -98,7 +53,95 @@ func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byt
 			return nil, err
 		}
 	}
+	return r.sortedOutput(), nil
+}
+
+// RepoOptions names the user overlay layers of one repository render. A blank
+// GlobalDir (~/.lotan/overlay) or RepoHomeDir (~/.lotan/overlay/repos/<key>)
+// skips its layer. Root only says whether a checkout render is requested; the
+// committed .agents/overlay/ layer is never read.
+//
+// A non-blank CoreRoot renders for stealth/consumer mode (RenderStealth): the
+// core payload lives under CoreRoot rather than in the checkout, so every core
+// pointer stub names its source by the absolute CoreRoot/.lotan/... path.
+type RepoOptions struct {
+	Root        string
+	GlobalDir   string
+	RepoHomeDir string
+	CoreRoot    string
+}
+
+// RenderStealth is RenderRepoLayered for a repository whose core payload is
+// installed under opts.CoreRoot (required): unmodified core pointer stubs name
+// absolute CoreRoot/.lotan/... sources, global and repo-user add overlays
+// already name their absolute source files, and append/override adapters carry
+// their composed bodies inline. The outputs are meant for the repository's
+// rendered root, never the checkout.
+func RenderStealth(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
+	if opts.CoreRoot == "" || !filepath.IsAbs(opts.CoreRoot) {
+		return nil, fmt.Errorf("adapters: stealth render needs an absolute core root, got %q", opts.CoreRoot)
+	}
+	return RenderRepoLayered(opts, entries, override)
+}
+
+// RenderRepoLayered returns the core adapters and the outputs of the two user
+// overlay layers (overlay.UserLayers). The inputs include all core payload
+// paths, so the overlay destination index reserves both the payload's paths
+// and every resolved core adapter target. An add asset renders a pointer stub
+// to its source; append and override assets rewrite their target's adapter
+// with the composed body inlined (see composeBodies). No destination is
+// written here.
+func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
+	r, sources, err := newRenderer(entries, override)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.addCore(sources); err != nil {
+		return nil, err
+	}
+	index := coreIndex(entries, r.out)
+	assets, err := overlay.LoadLayered(overlay.UserLayers(normalizeOverlayDir(opts.GlobalDir, true), normalizeOverlayDir(opts.RepoHomeDir, false)), index)
+	if err != nil {
+		return nil, err
+	}
+	if len(assets.Assets) != 0 {
+		if err := r.addOverlay(override, assets); err != nil {
+			return nil, err
+		}
+	}
 	return r.absolutePointers(opts.CoreRoot), nil
+}
+
+func coreIndex(entries, rendered []archive.Entry) overlay.CoreIndex {
+	index := overlay.CoreIndex{Destinations: make([]string, 0, len(entries)+len(rendered))}
+	for _, e := range entries {
+		index.Destinations = append(index.Destinations, e.Path)
+	}
+	for _, e := range rendered {
+		index.Destinations = append(index.Destinations, e.Path)
+	}
+	return index
+}
+
+// normalizeOverlayDir maps legacy private-root paths (~/.lotan and
+// ~/.lotan/{repos,dirs}/<hash>) passed by callers not yet migrated to the
+// overlay layer directories onto their overlay subdirectories.
+func normalizeOverlayDir(dir string, global bool) string {
+	if dir == "" {
+		return ""
+	}
+	clean := filepath.Clean(dir)
+	if global && filepath.Base(clean) == fspath.AppDirName {
+		return filepath.Join(clean, "overlay")
+	}
+	if !global {
+		parent := filepath.Dir(clean)
+		if (filepath.Base(parent) == "repos" || filepath.Base(parent) == "dirs") &&
+			filepath.Base(filepath.Dir(parent)) == fspath.AppDirName {
+			return filepath.Join(clean, "overlay")
+		}
+	}
+	return clean
 }
 
 // corePointer matches a repository-relative core source on a pointer line: a

@@ -14,5 +14,5 @@ lifecycle:
   ux [repo]: {"surface":{"value":"web","source":"repo"},"paths":{"value":["internal/hubui/"],"source":"repo"},"guidance":{"value":null,"source":"core"},"preview_command":{"value":null,"source":"core"},"preview_url":{"value":null,"source":"core"},"verify_command":{"value":"mise run hubui:verify","source":"repo"},"screenshot_dir":{"value":null,"source":"core"}}
   package_owners:
     junior-engineer [core]: {"persona":"junior-engineer","engineer_tier":"junior","paths":[],"source":"core"}
-    local [repo]: {"persona":"local","engineer_tier":"none","paths":["tools/"],"source":"repo"}
+    local [home-local]: {"persona":"local","engineer_tier":"none","paths":["tools/"],"source":"home-local"}
     ux-designer [repo]: {"persona":"ux-designer","engineer_tier":"none","paths":["internal/hubui/"],"source":"repo"}

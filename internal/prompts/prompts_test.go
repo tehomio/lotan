@@ -30,10 +30,16 @@ func write(t *testing.T, repoRoot, relative, text string) string {
 	return full
 }
 
-// baseConfig returns a DefaultConfig fixture rooted at a fresh temp
-// directory.
+// baseConfig isolates HOME to a fresh temp directory and returns a
+// DefaultConfig fixture rooted at a fresh temp directory.
 func baseConfig(t *testing.T) config.Config {
 	t.Helper()
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv(config.ConfigPathEnv, "")
 	return config.DefaultConfig(t.TempDir())
 }
 
@@ -166,8 +172,9 @@ func TestResolveChangingTheWorkerCommandMovesTheWorkerPrompt(t *testing.T) {
 // Prompts.Worker — and must move nothing else Resolve reports.
 func TestPromptsFingerprintCoversResearchCommand(t *testing.T) {
 	cfg := baseConfig(t)
-	write(t, cfg.RepoRoot, ".lotan/workflows/build.md", "do the thing")
-	write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "runbook")
+	core := CoreRoot(cfg)
+	write(t, core, ".lotan/workflows/build.md", "do the thing")
+	write(t, core, ".lotan/skills/scheduler.md", "runbook")
 	cfg.Prompts.Worker = []string{".lotan/workflows/build.md"}
 	cfg.Prompts.Supervisor = []string{".lotan/skills/scheduler.md"}
 	cfg.Worker.Command = []string{"agent", "/build {bead}"}
@@ -199,7 +206,7 @@ func TestPromptsFingerprintCoversResearchCommand(t *testing.T) {
 	// and before the injected sentences, in that order.
 	cfg.Worker.ResearchCommand = []string{"agent", "/research {bead}"}
 	extras := append(append(slices.Clone(cfg.Worker.Command), cfg.Worker.ResearchCommand...), config.InjectedPrompts()...)
-	if want := Digest(Expand(cfg.RepoRoot, cfg.Prompts.Worker), extras); Resolve(cfg).Worker != want {
+	if want := Digest(Expand(core, cfg.Prompts.Worker), extras); Resolve(cfg).Worker != want {
 		t.Fatalf("Resolve(cfg).Worker = %q, want Digest over command, research_command, injected = %q", Resolve(cfg).Worker, want)
 	}
 }
@@ -252,8 +259,9 @@ func TestResolveChangingTheSkillCommandMovesTheSupervisorPrompt(t *testing.T) {
 
 func TestResolveTheTwoAudiencesDoNotShareAFingerprint(t *testing.T) {
 	cfg := baseConfig(t)
-	write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "runbook")
-	doc := write(t, cfg.RepoRoot, ".lotan/workflows/build.md", "workflow")
+	core := CoreRoot(cfg)
+	write(t, core, ".lotan/skills/scheduler.md", "runbook")
+	doc := write(t, core, ".lotan/workflows/build.md", "workflow")
 	cfg.Prompts.Supervisor = []string{".lotan/skills/scheduler.md"}
 	cfg.Prompts.Worker = []string{".lotan/workflows/build.md"}
 	before := Resolve(cfg)
@@ -274,7 +282,7 @@ func TestResolveTheTwoAudiencesDoNotShareAFingerprint(t *testing.T) {
 
 func TestResolveReportsTheFilesItActuallyCovered(t *testing.T) {
 	cfg := baseConfig(t)
-	write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "runbook")
+	write(t, CoreRoot(cfg), ".lotan/skills/scheduler.md", "runbook")
 	cfg.Prompts.Supervisor = []string{".lotan/skills/scheduler.md"}
 	cfg.Prompts.Worker = []string{}
 
@@ -731,76 +739,6 @@ func TestReadRegularFileReadsASizeZeroRegularFileThatHasContent(t *testing.T) {
 	}
 }
 
-func TestDefaultPromptRelocation(t *testing.T) {
-	home := t.TempDir()
-	if err := os.Chmod(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	t.Setenv(config.ConfigPathEnv, "")
-	t.Setenv(config.WorkerCmdEnv, "")
-	root := t.TempDir()
-	cfg, err := config.Load(root, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const skill = ".lotan/skills/lotan-woodpecker-logs.md"
-	const moved = ".agents/overlay/skills/lotan-woodpecker-logs.md"
-	cfg.Prompts.Supervisor = append(cfg.Prompts.Supervisor, skill)
-	scheduler := write(t, root, ".lotan/skills/lotan-scheduler.md", "synthetic scheduler body")
-	core := write(t, root, skill, "relocated bytes")
-	before := Resolve(cfg)
-	if before.Supervisor != Digest(Expand(root, cfg.Prompts.Supervisor), []string{cfg.Compact.SkillCommand}) {
-		t.Fatal("default digest differs from legacy digest")
-	}
-	if !slices.Contains(before.SupervisorPaths, scheduler) || !slices.Contains(before.SupervisorPaths, core) {
-		t.Fatalf("core paths: %v", before.SupervisorPaths)
-	}
-	checkDefaultOverlayMove(t, cfg, core, moved, before)
-	checkDefaultIneligible(t, cfg, scheduler)
-}
-
-func checkDefaultOverlayMove(t *testing.T, cfg config.Config, core, moved string, before Prompts) {
-	t.Helper()
-	root := cfg.RepoRoot
-	overlayPath := write(t, root, moved, "different overlay")
-	both := Resolve(cfg)
-	if both.Supervisor != before.Supervisor || slices.Contains(both.SupervisorPaths, overlayPath) {
-		t.Fatalf("core must win: %+v", both)
-	}
-	write(t, root, moved, "relocated bytes")
-	if err := os.Remove(core); err != nil {
-		t.Fatal(err)
-	}
-	after := Resolve(cfg)
-	if after.Supervisor != before.Supervisor || !slices.Contains(after.SupervisorPaths, overlayPath) {
-		t.Fatalf("move changed fingerprint or path: before=%+v after=%+v", before, after)
-	}
-	write(t, root, moved, "changed")
-	if Resolve(cfg).Supervisor == before.Supervisor {
-		t.Fatal("overlay bytes not hashed")
-	}
-	if err := os.Remove(overlayPath); err != nil {
-		t.Fatal(err)
-	}
-	missing := Resolve(cfg)
-	if slices.Contains(missing.SupervisorPaths, core) || missing.Supervisor == before.Supervisor {
-		t.Fatalf("missing skill: %+v", missing)
-	}
-}
-
-func checkDefaultIneligible(t *testing.T, cfg config.Config, scheduler string) {
-	t.Helper()
-	// A core-only skill is never selected from the overlay.
-	if err := os.Remove(scheduler); err != nil {
-		t.Fatal(err)
-	}
-	write(t, cfg.RepoRoot, ".agents/overlay/skills/lotan-scheduler.md", "not core")
-	if len(Resolve(cfg).SupervisorPaths) != 0 {
-		t.Fatal("ineligible scheduler fell back")
-	}
-}
-
 func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 	for _, list := range []string{`[".lotan/skills/lotan-scheduler.md", ".lotan/skills/shachar-epic-drain.md"]`, `[]`, `[".lotan/skills/lotan-woodpecker-logs.md"]`} {
 		t.Run(list, func(t *testing.T) {
@@ -822,8 +760,6 @@ func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 			if list == `[]` && (len(cfg.Prompts.Supervisor) != 0 || Resolve(cfg).Supervisor != "") {
 				t.Fatal("explicit empty list must turn the supervisor fingerprint off")
 			}
-			// Inject a relocated entry to distinguish provenance even for [] and an
-			// explicit list equal to the defaults.
 			cfg.Prompts.Supervisor = append(cfg.Prompts.Supervisor, ".lotan/skills/lotan-woodpecker-logs.md")
 			if got := Resolve(cfg); len(got.SupervisorPaths) != 0 {
 				t.Fatalf("explicit paths fell back: %v", got.SupervisorPaths)
@@ -832,52 +768,58 @@ func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 	}
 }
 
-// TestResolveStealthReadsTheCoreSuiteFromTheUserAssets: a stealth checkout
-// carries no .lotan/, so the core suite a prompt names is the one under
-// ~/.lotan/user-assets, and editing it moves the fingerprint; other
-// patterns still match in the checkout.
-func TestResolveStealthReadsTheCoreSuiteFromTheUserAssets(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+// TestResolveConsumerReadsCoreFromUserAssetsAndFormulasFromHome: in a consumer
+// repository, .lotan/ patterns resolve under ~/.lotan/user-assets,
+// .beads/formulas/ patterns resolve under ~/.beads/formulas, and other patterns
+// still match in the checkout. Editing the installed research skill or formula
+// moves the worker fingerprint; editing checkout decoys does not.
+func TestResolveConsumerReadsCoreFromUserAssetsAndFormulasFromHome(t *testing.T) {
 	cfg := baseConfig(t)
-	cfg.Repo.Mode = config.RepoModeStealth
+	home := os.Getenv("HOME")
 	core := filepath.Join(home, ".lotan", config.UserAssetsDirName)
-	body := write(t, core, ".lotan/workflows/build.md", "do the thing")
+	formulas := filepath.Join(home, ".beads", "formulas")
+	research := write(t, core, ".lotan/skills/lotan-research.md", "research v1")
+	formula := write(t, formulas, "lotan-research.formula.toml", "formula = 'v1'\n")
+	drain := write(t, core, ".lotan/skills/lotan-drain.md", "drain v1")
 	local := write(t, cfg.RepoRoot, "AGENTS.md", "house rules")
-	cfg.Prompts.Worker = []string{".lotan/workflows/build.md", "AGENTS.md"}
+	// Checkout decoys in a consumer repository are ignored.
+	write(t, cfg.RepoRoot, ".lotan/skills/lotan-research.md", "decoy")
+	write(t, cfg.RepoRoot, ".beads/formulas/lotan-research.formula.toml", "decoy")
+
+	cfg.Prompts.Worker = append(slices.Clone(cfg.Prompts.Worker), "AGENTS.md")
 
 	before := Resolve(cfg)
-	want := []string{local, body}
+	want := []string{local, formula, research}
 	slices.Sort(want)
 	if !slices.Equal(before.WorkerPaths, want) {
 		t.Fatalf("WorkerPaths = %v, want %v", before.WorkerPaths, want)
 	}
-	if err := os.WriteFile(body, []byte("do another thing"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if after := Resolve(cfg).Worker; after == before.Worker {
-		t.Fatal("editing the stealth core workflow did not move the worker prompt")
-	}
-}
 
-func TestDefaultPromptsCoverResearchAndDrain(t *testing.T) {
-	cfg := baseConfig(t)
-	research := write(t, cfg.RepoRoot, ".lotan/skills/lotan-research.md", "research v1")
-	drain := write(t, cfg.RepoRoot, ".lotan/skills/lotan-drain.md", "drain v1")
-
-	before := Resolve(cfg)
+	write(t, cfg.RepoRoot, ".lotan/skills/lotan-research.md", "decoy edited")
+	write(t, cfg.RepoRoot, ".beads/formulas/lotan-research.formula.toml", "decoy edited")
+	if Resolve(cfg).Worker != before.Worker {
+		t.Fatal("editing checkout decoys moved the consumer worker fingerprint")
+	}
 
 	if err := os.WriteFile(research, []byte("research v2"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if after := Resolve(cfg); after.Worker == before.Worker {
-		t.Fatal("editing .lotan/skills/lotan-research.md did not move the worker fingerprint")
+	afterSkill := Resolve(cfg)
+	if afterSkill.Worker == before.Worker {
+		t.Fatal("editing ~/.lotan/user-assets/.lotan/skills/lotan-research.md did not move the worker fingerprint")
+	}
+
+	if err := os.WriteFile(formula, []byte("formula = 'v2'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if afterFormula := Resolve(cfg); afterFormula.Worker == afterSkill.Worker {
+		t.Fatal("editing ~/.beads/formulas/lotan-research.formula.toml did not move the worker fingerprint")
 	}
 
 	if err := os.WriteFile(drain, []byte("drain v2"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if after := Resolve(cfg); after.Supervisor == before.Supervisor {
-		t.Fatal("editing .lotan/skills/lotan-drain.md did not move the supervisor fingerprint")
+	if afterDrain := Resolve(cfg); afterDrain.Supervisor == before.Supervisor {
+		t.Fatal("editing ~/.lotan/user-assets/.lotan/skills/lotan-drain.md did not move the supervisor fingerprint")
 	}
 }

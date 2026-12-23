@@ -64,12 +64,12 @@ func TestResolveUXBindsUXDesignerOwner(t *testing.T) {
 }
 
 func TestResolveUXRefusesDuplicateUXDesignerOverlayOwner(t *testing.T) {
-	root := buildFixture(t, "", ".agents/lifecycle.toml", "[ux]\nsurface = \"web\"\npaths = [\"web/\"]\n")
-	writeFixture(t, root, ".agents/overlay/overlay.toml",
+	opts := layeredFixture(t, "", "[ux]\nsurface = \"web\"\npaths = [\"web/\"]\n", "")
+	writeFixture(t, opts.RepoHomeDir, "overlay.toml",
 		"[personas.ux-designer]\npackage_owner = true\ntier = \"domain\"\nowns = [\"other/\"]\n")
 
-	if _, err := Resolve(root, nil); err == nil || !strings.Contains(err.Error(), "duplicate ux-designer package owner") {
-		t.Fatalf("Resolve() error = %v, want duplicate ux-designer owner refusal", err)
+	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "duplicate ux-designer package owner") {
+		t.Fatalf("ResolveLayered() error = %v, want duplicate ux-designer owner refusal", err)
 	}
 }
 

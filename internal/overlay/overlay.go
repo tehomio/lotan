@@ -173,17 +173,20 @@ func discover(tree fs.FS, spec LayerSpec) (result Overlay, hasManifest bool, err
 			return err
 		}
 		source := spec.display(rel)
-		if entry.Type()&fs.ModeSymlink != 0 {
-			return &LoadError{InvalidPath, source, "symlinks are not allowed"}
-		}
 		dir, file, nested := strings.Cut(rel, "/")
 		if spec.isUserLayer() && !nested {
 			if dir == "repos" && entry.IsDir() {
 				return fs.SkipDir
 			}
-			if userLayerReservedFiles[rel] && entry.Type().IsRegular() {
+			if userLayerReservedFiles[rel] {
+				if entry.IsDir() {
+					return fs.SkipDir
+				}
 				return nil
 			}
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return &LoadError{InvalidPath, source, "symlinks are not allowed"}
 		}
 		if dir == "deploy" {
 			if !nested {

@@ -20,20 +20,20 @@ const schedulerLeaf = ".lotan/skills/lotan-scheduler/references/guide.md"
 const researchLeaf = ".lotan/skills/lotan-research/references/guide.md"
 
 func TestCoreReferenceDefaults(t *testing.T) {
-	cfg := config.DefaultConfig(t.TempDir())
-	root := cfg.RepoRoot
-	write(t, root, schedulerBody, "scheduler")
-	write(t, root, researchBody, "research")
-	write(t, root, schedulerLeaf, "one")
-	write(t, root, researchLeaf, "one")
-	write(t, root, ".lotan/workflows/lotan-build.md", "worker")
+	cfg := baseConfig(t)
+	core := CoreRoot(cfg)
+	write(t, core, schedulerBody, "scheduler")
+	write(t, core, researchBody, "research")
+	write(t, core, schedulerLeaf, "one")
+	write(t, core, researchLeaf, "one")
+	write(t, core, ".lotan/workflows/lotan-build.md", "worker")
 	before := Resolve(cfg)
-	write(t, root, schedulerLeaf, "two")
+	write(t, core, schedulerLeaf, "two")
 	after := Resolve(cfg)
 	if !after.SupervisorChangedFrom(before.Supervisor) || after.Worker != before.Worker {
 		t.Fatalf("scheduler leaf: before=%+v after=%+v", before, after)
 	}
-	write(t, root, researchLeaf, "two")
+	write(t, core, researchLeaf, "two")
 	last := Resolve(cfg)
 	if last.Supervisor != after.Supervisor || last.Worker == after.Worker {
 		t.Fatalf("research leaf: after=%+v last=%+v", after, last)
@@ -50,40 +50,44 @@ func TestCoreReferencesExplicit(t *testing.T) {
 	t.Setenv(config.WorkerCmdEnv, "")
 	root := t.TempDir()
 	write(t, root, ".agents/lotan.toml", "[prompts]\nsupervisor = [\""+schedulerBody+"\", \""+schedulerLeaf+"\", \"other.md\"]\nworker = [\".lotan/skills/lotan-resear*.md\", \"worker.md\"]\n")
-	for _, p := range []string{schedulerBody, researchBody, schedulerLeaf, researchLeaf, "other.md", "worker.md"} {
-		write(t, root, p, "one")
-	}
 	cfg, err := config.Load(root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	core := CoreRoot(cfg)
+	for _, p := range []string{schedulerBody, researchBody, schedulerLeaf, researchLeaf} {
+		write(t, core, p, "one")
+	}
+	for _, p := range []string{"other.md", "worker.md"} {
+		write(t, root, p, "one")
+	}
 	a := Resolve(cfg)
-	write(t, root, schedulerLeaf, "two")
+	write(t, core, schedulerLeaf, "two")
 	b := Resolve(cfg)
 	if a.Supervisor == b.Supervisor || a.Worker != b.Worker {
 		t.Fatalf("scheduler edit: %+v %+v", a, b)
 	}
-	if countPath(b.SupervisorPaths, filepath.Join(root, schedulerLeaf)) != 1 || !slices.Contains(b.WorkerPaths, filepath.Join(root, researchLeaf)) {
+	if countPath(b.SupervisorPaths, filepath.Join(core, schedulerLeaf)) != 1 || !slices.Contains(b.WorkerPaths, filepath.Join(core, researchLeaf)) {
 		t.Fatal("paths missing or duplicated")
 	}
-	write(t, root, researchLeaf, "two")
+	write(t, core, researchLeaf, "two")
 	c := Resolve(cfg)
 	if b.Supervisor != c.Supervisor || b.Worker == c.Worker {
 		t.Fatalf("research edit: %+v %+v", b, c)
 	}
-	t.Logf("fixture scheduler %s: %s -> %s; research %s: %s -> %s", filepath.Join(root, schedulerLeaf), a.Supervisor, b.Supervisor, filepath.Join(root, researchLeaf), b.Worker, c.Worker)
-	write(t, root, researchLeaf, "two")
+	t.Logf("fixture scheduler %s: %s -> %s; research %s: %s -> %s", filepath.Join(core, schedulerLeaf), a.Supervisor, b.Supervisor, filepath.Join(core, researchLeaf), b.Worker, c.Worker)
+	write(t, core, researchLeaf, "two")
 	if Resolve(cfg).Worker != c.Worker {
 		t.Fatal("same bytes changed digest")
 	}
-	if err := os.Remove(filepath.Join(root, researchLeaf)); err != nil {
+	if err := os.Remove(filepath.Join(core, researchLeaf)); err != nil {
 		t.Fatal(err)
 	}
 	d := Resolve(cfg)
 	if d.Worker == c.Worker || d.Supervisor != c.Supervisor {
 		t.Fatal("removal")
 	}
-	write(t, root, researchLeaf, "two")
+	write(t, core, researchLeaf, "two")
 	e := Resolve(cfg)
 	if e.Worker != c.Worker || e.Supervisor != c.Supervisor {
 		t.Fatal("addition")
@@ -153,7 +157,7 @@ func TestCoreReferenceDigestRefusesReplacements(t *testing.T) {
 			root, outside := t.TempDir(), t.TempDir()
 			write(t, root, schedulerBody, "body")
 			leaf := write(t, root, schedulerLeaf, "original")
-			paths, reads := resolvePaths(root, root, []string{schedulerBody}, false)
+			paths, reads := resolvePaths(root, root, filepath.Join(root, ".beads", "formulas"), []string{schedulerBody}, false)
 			paths, leaves := withCoreReferences(root, paths, reads)
 			if leaves[leaf] != schedulerLeaf {
 				t.Fatal("leaf not discovered")
@@ -190,7 +194,7 @@ func TestCoreReferenceDigestReadLimit(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, schedulerBody, "body")
 	leaf := write(t, root, schedulerLeaf, "original")
-	paths, reads := resolvePaths(root, root, []string{schedulerBody}, false)
+	paths, reads := resolvePaths(root, root, filepath.Join(root, ".beads", "formulas"), []string{schedulerBody}, false)
 	paths, leaves := withCoreReferences(root, paths, reads)
 	if leaves[leaf] != schedulerLeaf {
 		t.Fatal("leaf not discovered")
@@ -211,6 +215,34 @@ func TestCoreReferenceDigestReadLimit(t *testing.T) {
 	}
 	if digest(paths, nil, reads, root, leaves) == got {
 		t.Fatal("at-limit content treated as unreadable")
+	}
+}
+
+func TestCoreReferencesFollowAbsolutePathsBelowCoreRoot(t *testing.T) {
+	cfg := baseConfig(t)
+	home := os.Getenv("HOME")
+	core := CoreRoot(cfg)
+	formulas := filepath.Join(home, ".beads", "formulas")
+	persona := write(t, core, ".lotan/personas/mid-engineer.md", "persona v1")
+	outside := write(t, t.TempDir(), "escape.md", "outside v1")
+	if err := os.Symlink(outside, filepath.Join(core, ".lotan/personas/link.md")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, formulas, "lotan-research.formula.toml",
+		"Read "+filepath.ToSlash(persona)+" and "+filepath.ToSlash(filepath.Join(core, ".lotan/personas/link.md"))+".\n")
+
+	before := Resolve(cfg)
+	if !slices.Contains(before.WorkerPaths, persona) {
+		t.Fatalf("WorkerPaths = %v, want absolute core reference %s", before.WorkerPaths, persona)
+	}
+	write(t, core, ".lotan/personas/mid-engineer.md", "persona v2")
+	after := Resolve(cfg)
+	if after.Worker == before.Worker {
+		t.Fatal("editing an absolute core reference below CoreRoot did not move the worker fingerprint")
+	}
+	write(t, filepath.Dir(outside), "escape.md", "outside v2")
+	if Resolve(cfg).Worker != after.Worker {
+		t.Fatal("editing a symlinked target outside CoreRoot moved the worker fingerprint")
 	}
 }
 

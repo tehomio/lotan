@@ -22,12 +22,14 @@ type LoadOptions struct {
 	// CoreRoot holds AdapterPath and DefaultPath, under its core directory:
 	// .lotan/.
 	CoreRoot string
-	// GlobalDir is the user's private root (~/.lotan), holding the trusted tiers.toml.
+	// GlobalDir is the user-global overlay directory (~/.lotan/overlay), holding
+	// the trusted tiers.toml and global overlay.
 	GlobalDir string
-	// RepoRoot holds the committed OverridePath and the repository overlay.
+	// RepoRoot holds the committed OverridePath (.agents/tiers.toml).
 	RepoRoot string
-	// RepoHomeDir is <private root>/repos/<key>, holding the trusted home-local
-	// tiers.toml.
+	// RepoHomeDir is the per-repository user overlay directory
+	// (~/.lotan/overlay/repos/<key>), holding the trusted tiers.toml and
+	// per-repository overlay.
 	RepoHomeDir string
 }
 
@@ -43,24 +45,29 @@ type layerInput struct {
 }
 
 // Load reads whichever of AdapterPath, DefaultPath and OverridePath exist under
-// the checkout root and returns the validated ladder (see Parse). A missing file
-// is absent; any other read error is returned. A non-empty persona set requires
-// the default layer. It reads no home directory; see LoadLayered.
+// the checkout root, plus any repository overlay loaded via overlay.Load (kept
+// for authoring lints such as personalint), and returns the validated ladder
+// (see Parse). A missing file is absent; any other read error is returned. A
+// non-empty persona set requires the default layer. It reads no home
+// directory; see LoadLayered.
 func Load(root string) (*Ladder, error) {
-	return LoadLayered(LoadOptions{CoreRoot: root, RepoRoot: root})
+	return loadWithOverlays(LoadOptions{CoreRoot: root, RepoRoot: root}, true)
 }
 
 // LoadLayered merges, key by key, the core DefaultPath, the user-global
 // GlobalDir/tiers.toml, the committed OverridePath and the home-local
-// RepoHomeDir/tiers.toml, in that order, and adds the personas of the layered
-// overlay. Each present layer is schema-checked on its own before the merged
-// ladder is checked (see Parse); a committed layer may not declare any
-// [providers.<name>] table. OverridePath is committed, and so is DefaultPath
-// whenever CoreRoot is the checkout itself. The two home tiers.toml files are
-// opened with fspath.OpenPrivateRegular: a symlink, hardlink, foreign owner or
-// mode other than 0600 is refused. A blank RepoRoot (stealth) skips the
-// checkout's layers but still loads the home overlays.
+// RepoHomeDir/tiers.toml, in that order, and adds the personas of the two user
+// overlay layers (overlay.UserLayers). Each present layer is schema-checked on
+// its own before the merged ladder is checked (see Parse); a committed layer
+// may not declare any [providers.<name>] table. OverridePath is committed, and
+// so is DefaultPath whenever CoreRoot is the checkout itself. The two home
+// tiers.toml files are opened with fspath.OpenPrivateRegular: a symlink,
+// hardlink, foreign owner or mode other than 0600 is refused.
 func LoadLayered(opts LoadOptions) (*Ladder, error) {
+	return loadWithOverlays(opts, false)
+}
+
+func loadWithOverlays(opts LoadOptions, repoOverlay bool) (*Ladder, error) {
 	if opts.CoreRoot == "" {
 		opts.CoreRoot = opts.RepoRoot
 	}
@@ -116,14 +123,20 @@ func LoadLayered(opts LoadOptions) (*Ladder, error) {
 		}
 		layers = append(layers, layerInput{display, data, in.committed})
 	}
-	assets, err := overlay.LoadLayered(overlay.Layers(opts.GlobalDir, opts.RepoRoot, opts.RepoHomeDir), overlay.CoreIndex{})
-	var rootErr *os.PathError
-	var l *Ladder
-	if opts.RepoRoot != "" && errors.As(err, &rootErr) && rootErr.Path == filepath.Clean(opts.RepoRoot) && errors.Is(err, fs.ErrNotExist) {
-		l, err = parseLayers(adapter, layers, overlay.Overlay{})
-	} else if err == nil {
-		l, err = parseLayers(adapter, layers, assets)
+	var assets overlay.Overlay
+	if repoOverlay {
+		assets, err = overlay.Load(opts.RepoRoot, overlay.CoreIndex{})
+		var rootErr *os.PathError
+		if opts.RepoRoot != "" && errors.As(err, &rootErr) && rootErr.Path == filepath.Clean(opts.RepoRoot) && errors.Is(err, fs.ErrNotExist) {
+			assets, err = overlay.Overlay{}, nil
+		}
+	} else {
+		assets, err = overlay.LoadLayered(overlay.UserLayers(normalizeOverlayDir(opts.GlobalDir, true), normalizeOverlayDir(opts.RepoHomeDir, false)), overlay.CoreIndex{})
 	}
+	if err != nil {
+		return nil, err
+	}
+	l, err := parseLayers(adapter, layers, assets)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +154,27 @@ func LoadLayered(opts LoadOptions) (*Ladder, error) {
 	}
 	l.agy = state
 	return l, nil
+}
+
+// normalizeOverlayDir maps legacy private-root paths (~/.lotan and
+// ~/.lotan/{repos,dirs}/<hash>) passed by callers not yet migrated to the
+// overlay layer directories onto their overlay subdirectories.
+func normalizeOverlayDir(dir string, global bool) string {
+	if dir == "" {
+		return ""
+	}
+	clean := filepath.Clean(dir)
+	if global && filepath.Base(clean) == fspath.AppDirName {
+		return filepath.Join(clean, "overlay")
+	}
+	if !global {
+		parent := filepath.Dir(clean)
+		if (filepath.Base(parent) == "repos" || filepath.Base(parent) == "dirs") &&
+			filepath.Base(filepath.Dir(parent)) == fspath.AppDirName {
+			return filepath.Join(clean, "overlay")
+		}
+	}
+	return clean
 }
 
 // readPrivate reads a home-scoped tiers.toml through fspath.OpenPrivateRegular.
@@ -213,7 +247,10 @@ func parseLayers(adapterTOML []byte, layers []layerInput, assets overlay.Overlay
 }
 
 func (l *Ladder) addOverlayPersona(asset overlay.Asset) error {
-	manifest := overlay.RootPath + "/overlay.toml"
+	manifest := "overlay.toml"
+	if asset.Layer.Root != "" {
+		manifest = filepath.Join(asset.Layer.Root, "overlay.toml")
+	}
 	if _, exists := l.personas[asset.Name]; exists {
 		return layerErr(manifest, "persona %q shadows a core persona", asset.Name)
 	}
