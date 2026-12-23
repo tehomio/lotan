@@ -158,6 +158,7 @@ function renderVelocity(state: HubState = hubState()) {
 }
 
 describe("Velocity tab", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Velocity tab on Hub Web UI RepoPage
   it("shows SLO KPIs, trends with change points and a table fallback, regressions and flakes", async () => {
     const fetchMock = stubDevOps(healthy());
     renderVelocity();
@@ -209,6 +210,7 @@ describe("Velocity tab", () => {
     await waitFor(() => expect(summaries()).toBe(2));
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Velocity tab on Hub Web UI RepoPage
   it("shows 501 unsupported as an informational state, not an error", async () => {
     stubDevOps(() => json({ error: "unsupported", message: "no DevOps store is configured" }, 501));
     renderVelocity();

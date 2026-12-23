@@ -155,6 +155,7 @@ function busyRepo(hub: HubMock): string[] {
 }
 
 test.describe("velocity", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Velocity tab on Hub Web UI RepoPage
   test("shows SLO KPIs, trends with change points, regressions and flakes, read-only", async ({ page, hub }, testInfo) => {
     workerLoop(hub);
     const sent = busyRepo(hub);
@@ -206,6 +207,7 @@ test.describe("velocity", () => {
     await expect.poll(() => sent.filter((s) => s.startsWith("summary")).length).toBe(1);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Velocity tab on Hub Web UI RepoPage
   test("a hub without a DevOps store shows an informational state and the other tabs keep working", async ({ page, hub }, testInfo) => {
     workerLoop(hub);
     hub.allowConsole(/501 \(Not Implemented\)/);
