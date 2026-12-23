@@ -1339,6 +1339,36 @@ func TestCloseoutCIStateFoldsRunsAndStatusPessimistically(t *testing.T) {
 			status: map[string]any{"state": "success", "statuses": []any{map[string]string{"context": "x", "state": "success"}}},
 			want:   model.CiSuccess,
 		},
+		"held run (action_required, no jobs) is unknown, not failure": {
+			runs: []map[string]any{{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"}},
+			want: model.CiUnknown,
+		},
+		"held run beside a green run is unknown": {
+			runs: []map[string]any{
+				{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"},
+				{"id": 2, "workflow_id": 8, "head_sha": sha40, "status": "completed", "conclusion": "success"},
+			},
+			want: model.CiUnknown,
+		},
+		"held run beside a real failure is failure": {
+			runs: []map[string]any{
+				{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"},
+				{"id": 2, "workflow_id": 8, "head_sha": sha40, "status": "completed", "conclusion": "failure"},
+			},
+			want: model.CiFailure,
+		},
+		"held run beside a failing status is failure": {
+			runs:   []map[string]any{{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"}},
+			status: map[string]any{"state": "failure", "statuses": []any{map[string]string{"context": "x", "state": "failure"}}},
+			want:   model.CiFailure,
+		},
+		"held run superseded by a green rerun is success": {
+			runs: []map[string]any{
+				{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"},
+				{"id": 2, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "success"},
+			},
+			want: model.CiSuccess,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newFakeGitHub(t)
