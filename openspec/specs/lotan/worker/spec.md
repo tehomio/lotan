@@ -999,7 +999,7 @@ Build `merged-pr` (`.beads/formulas/lotan-build*.formula.toml`) and epic closeou
 - **WHEN** a PR has green CI and GitHub reports `mergeable == "MERGEABLE"` with `mergeStateStatus == "CLEAN"` or `mergeStateStatus == "BEHIND"` even though `main` has newer commits
 - **THEN** Build `merged-pr` and epic closeout squash-merge directly without syncing or force-pushing
 
-#### Scenario: Conflicting or `BEHIND` PR syncs with `merge` and escalates merge conflicts
+#### Scenario: Conflicting PR syncs with `merge` and escalates merge conflicts
 
 - **WHEN** GitHub reports `CONFLICTING` or `DIRTY` on an epic closeout PR (never on `BEHIND` alone)
 - **THEN** epic closeout runs `git merge --no-edit <base>` (aborting via `git merge --abort` and emitting `merge-conflict` on conflict) and pushes with a normal fast-forward push on clean merge

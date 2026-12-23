@@ -121,8 +121,8 @@ type Options struct {
 	// epic merge gate of POST /prs/{number}/merge; nil applies the defaults
 	// (mode "required", max_remediation_rounds 2).
 	AcceptanceResolver AcceptanceResolverFunc
-	// Closeout starts the deterministic archive, rebase and merge pass for
-	// one pull request.
+	// Closeout starts the deterministic archive, conflict-only merge, and push
+	// pass for one pull request.
 	Closeout CloseoutTrigger
 	// Deployer runs trusted server-config deploy adapters
 	// (*hubdeploy.Executor).
