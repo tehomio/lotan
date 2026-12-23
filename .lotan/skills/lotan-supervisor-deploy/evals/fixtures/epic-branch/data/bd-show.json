@@ -1,0 +1,10 @@
+{
+  "id": "lotan-dp3",
+  "title": "Apply Authentik Discord Terraform to web",
+  "status": "open",
+  "parent": "lotan-ep2",
+  "labels": [
+    "deploy"
+  ],
+  "description": "Roll out PR #88 (commit deadbeef1234567890abcdef1234567890abcdef on unmerged epic/lotan-ep2) under epic lotan-ep2."
+}
