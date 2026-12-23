@@ -79,6 +79,7 @@ import {
   isEscalationParked,
   isEscalationTriaging,
   isLive,
+  isSupervisorAdminToken,
   isSupervisorLive,
   repoLabel,
   scopedClients,
@@ -1933,6 +1934,7 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
   // Commands need an open SupervisorConnect stream; the hub answers 409
   // otherwise, so gate them on what its supervisor list says.
   const live = isSupervisorLive(info);
+  const adminToken = isSupervisorAdminToken(info);
   const label = supervisorLabel(info, supervisors);
   const questions = activeQuestions(hubState, info.managedRepos);
   const approvals = state?.pendingApprovals ?? [];
@@ -1965,6 +1967,15 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
           <h1 title={info.supervisorId} className="m-0 flex min-w-0 flex-wrap items-center gap-2">
             <span className="min-w-0 break-all">{info.host || info.supervisorId}</span>
             <LivePill live={live} />
+            {adminToken && (
+              <Pill
+                tone="warn"
+                icon={ShieldAlert}
+                title="Connected with an admin token instead of a scoped supervisor token"
+              >
+                Admin token
+              </Pill>
+            )}
             {state?.activeTurn && (
               <Pill tone="accent" icon={LoaderCircle}>
                 turn running
@@ -2007,6 +2018,12 @@ function SupervisorWorkstation({ supervisorId, routeTab }: { supervisorId: strin
           )}
         </p>
       </header>
+      {adminToken && (
+        <Banner tone="warn" icon={ShieldAlert}>
+          Admin token: this supervisor is connected with an admin token instead of a scoped supervisor token, so release
+          ownership and human-only restrictions are not enforced on it.
+        </Banner>
+      )}
       {!online && (
         <Banner tone="warn" icon={Unplug}>
           The supervisor runtime is not connected: its last state is read-only until it reconnects.
@@ -2193,6 +2210,7 @@ function ActivityPills({ s, questions }: { s: SupervisorInfo; questions: number 
 
 function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: string; questions: number }) {
   const live = isSupervisorLive(s);
+  const adminToken = isSupervisorAdminToken(s);
   const escalations = s.openEscalations ?? 0;
   const nameId = useId();
   const used = s.contextTokens ?? 0;
@@ -2213,6 +2231,15 @@ function SupervisorCard({ s, label, questions }: { s: SupervisorInfo; label: str
           {s.managedRuntime && (
             <Pill tone="accent" icon={Bot}>
               managed
+            </Pill>
+          )}
+          {adminToken && (
+            <Pill
+              tone="warn"
+              icon={ShieldAlert}
+              title="Connected with an admin token instead of a scoped supervisor token"
+            >
+              Admin token
             </Pill>
           )}
           {escalations > 0 && (
@@ -2453,6 +2480,8 @@ export const AUDIT_ACTIONS = [
   "branch.reset",
   "release_train.open",
   "release_train.hold",
+  "release_owner.take",
+  "release_owner.return",
   "deploy.exec",
   "approval.decide",
 ] as const;

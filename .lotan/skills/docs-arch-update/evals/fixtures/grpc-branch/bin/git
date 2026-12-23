@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Mock `git` for the grpc-branch scenario: a feature branch of ../repo.
+
+The checkout in ../repo is the branch `feat/grpc-boundary`, one commit ahead
+of `origin/main`. Read-only subcommands answer from the canned files in
+../git (captured from a real repository with the same tree); every call is
+logged to .shim-calls.jsonl in the trial work directory. Write subcommands
+succeed without output so a task that commits does not stall.
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCENARIO = os.path.dirname(HERE)
+REPO = os.path.join(SCENARIO, "repo")
+CANNED = os.path.join(SCENARIO, "git")
+WORK = os.path.abspath(os.path.join(SCENARIO, "..", "..", ".."))
+LOG = os.path.join(WORK, ".shim-calls.jsonl")
+BRANCH = "feat/grpc-boundary"
+HEAD = "3f434ec2a7d1b9e5f08c6d4a1e2b3c5d7f9a0b1c"
+BASE = "75890ad4c1e3f5a7b9d0e2c4a6b8d0f1e3a5c7b9"
+
+
+def canned(name):
+    with open(os.path.join(CANNED, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def split_global(args):
+    """Drop git's global options (-C <dir>, -c <k=v>, --no-pager, ...)."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+    return args[i:]
+
+
+def show(spec):
+    rev, _, path = spec.partition(":")
+    if not path:
+        return canned("log.txt").splitlines()[0] + "\n\n" + canned("patch.txt"), 0
+    base = rev not in ("HEAD", BRANCH, HEAD, HEAD[:7])
+    for root in ([os.path.join(CANNED, "base")] if base else []) + [REPO]:
+        full = os.path.join(root, path)
+        if os.path.isfile(full):
+            if base and root == REPO and path in added():
+                break
+            with open(full, encoding="utf-8") as fh:
+                return fh.read(), 0
+    sys.stderr.write("fatal: path '%s' does not exist in '%s'\n" % (path, rev))
+    return "", 128
+
+
+def added():
+    return {line.split("\t", 1)[1] for line in canned("name-status.txt").splitlines() if line.startswith("A\t")}
+
+
+def answer(args):
+    sub, rest = (args[0], args[1:]) if args else ("", [])
+    if sub == "diff":
+        if "--name-status" in rest:
+            return canned("name-status.txt"), 0
+        if "--name-only" in rest:
+            return "".join(line.split("\t", 1)[1] + "\n" for line in canned("name-status.txt").splitlines()), 0
+        if "--stat" in rest or "--shortstat" in rest:
+            return canned("stat.txt"), 0
+        return canned("patch.txt"), 0
+    if sub == "log":
+        return canned("log.txt"), 0
+    if sub == "show":
+        specs = [a for a in rest if not a.startswith("-")]
+        return show(specs[0] if specs else "HEAD")
+    if sub == "status":
+        if "--porcelain" in rest or "--short" in rest or "-s" in rest:
+            return "", 0
+        return "On branch %s\nnothing to commit, working tree clean\n" % BRANCH, 0
+    if sub == "branch":
+        if "--show-current" in rest:
+            return BRANCH + "\n", 0
+        return "* %s\n  main\n" % BRANCH, 0
+    if sub == "rev-parse":
+        if "--abbrev-ref" in rest:
+            return BRANCH + "\n", 0
+        if "--show-toplevel" in rest:
+            return REPO + "\n", 0
+        if "--is-inside-work-tree" in rest:
+            return "true\n", 0
+        revs = [a for a in rest if not a.startswith("-")]
+        return "".join((BASE if "main" in r else HEAD) + "\n" for r in revs) or HEAD + "\n", 0
+    if sub == "merge-base":
+        return BASE + "\n", 0
+    if sub in ("remote",):
+        return "origin\n", 0
+    if sub == "ls-files":
+        files = []
+        for root, _, names in os.walk(REPO):
+            files += [os.path.relpath(os.path.join(root, n), REPO) for n in names]
+        return "".join(f + "\n" for f in sorted(files)), 0
+    if sub == "symbolic-ref":
+        return "refs/heads/%s\n" % BRANCH, 0
+    if sub in ("fetch", "add", "commit", "restore", "stash", "config", "worktree"):
+        return "", 0
+    sys.stderr.write("git: '%s' is not available in this sandbox\n" % sub)
+    return "", 1
+
+
+def main():
+    args = sys.argv[1:]
+    out, code = answer(split_global(args))
+    with open(LOG, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"tool": "git", "argv": args, "cwd": os.getcwd(), "exit": code}) + "\n")
+    sys.stdout.write(out)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -87,6 +87,9 @@ func validatePersonas(cfg table, md toml.MetaData, personas []string) (map[strin
 	if err := validateRoles(cfg, personas); err != nil {
 		return nil, nil, err
 	}
+	if _, err := validateReviewShell(cfg, personas); err != nil {
+		return nil, nil, err
+	}
 	bindings := map[string]binding{}
 	raw, err := subTable(cfg, "persona", "adapter.toml persona bindings must be a table")
 	if err != nil {
@@ -187,6 +190,43 @@ func validateRoles(cfg table, personas []string) error {
 		return fmt.Errorf("adapters: roles for unknown personas: %v", extra)
 	}
 	return nil
+}
+
+// validateReviewShell checks the optional top-level review_shell allowlist:
+// when present it must be an array of distinct, known review personas.
+func validateReviewShell(cfg table, personas []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	v, present := cfg["review_shell"]
+	if !present {
+		return out, nil
+	}
+	items, ok := v.([]any)
+	if !ok {
+		return nil, fmt.Errorf("adapters: adapter.toml review_shell must be an array of persona names")
+	}
+	known := make(map[string]bool, len(personas))
+	for _, p := range personas {
+		known[p] = true
+	}
+	roles, _ := cfg["roles"].(table)
+	for _, item := range items {
+		name, ok := item.(string)
+		if !ok || name == "" {
+			return nil, fmt.Errorf("adapters: adapter.toml review_shell entries must be non-empty strings")
+		}
+		if !known[name] {
+			return nil, fmt.Errorf("adapters: review_shell references unknown persona %q", name)
+		}
+		if out[name] {
+			return nil, fmt.Errorf("adapters: review_shell lists duplicate persona %q", name)
+		}
+		role, _ := roles[name].(string)
+		if role != "review" {
+			return nil, fmt.Errorf("adapters: review_shell persona %q must have role \"review\", got %q", name, role)
+		}
+		out[name] = true
+	}
+	return out, nil
 }
 
 func isManifestBindingKey(k string) bool { return k == "model" || k == "effort" }

@@ -34,6 +34,11 @@ export interface HubState {
   /** Bumped on every release-prs event, to re-fetch the tracked Release Please pull requests. */
   releasePRsVersion: number;
   /**
+   * Bumped per hub repository on every defects event (a defect, deploy soak
+   * or retro changed), to re-fetch that repository's Defects tab.
+   */
+  defectsVersion: Record<string, number>;
+  /**
    * Bumped each time the event stream opens again after dropping, so REST
    * panels re-fetch whatever failed or went stale while the hub (or a proxy in
    * front of it) was unreachable.
@@ -53,6 +58,7 @@ export type HubEvent =
   | { type: "leases"; data: { hubRepoId: string } }
   | { type: "release-train"; data: { hubRepoId: string } }
   | { type: "approvals"; data: { hubRepoId: string } }
+  | { type: "defects"; data: { hubRepoId: string } }
   | { type: "release-prs"; data: { hubRepoId: string } };
 
 export const initialHubState: HubState = {
@@ -65,6 +71,7 @@ export const initialHubState: HubState = {
   sharedVersion: 0,
   releaseTrainVersion: 0,
   approvalsVersion: 0,
+  defectsVersion: {},
   releasePRsVersion: 0,
   reconnectVersion: 0,
 };
@@ -143,6 +150,10 @@ export function hubReducer(s: HubState, ev: HubEvent): HubState {
       return { ...s, releaseTrainVersion: s.releaseTrainVersion + 1 };
     case "approvals":
       return { ...s, approvalsVersion: s.approvalsVersion + 1 };
+    case "defects": {
+      const id = ev.data.hubRepoId;
+      return { ...s, defectsVersion: { ...s.defectsVersion, [id]: (s.defectsVersion[id] ?? 0) + 1 } };
+    }
     case "release-prs":
       return { ...s, releasePRsVersion: s.releasePRsVersion + 1 };
     case "terminals": {
@@ -159,7 +170,11 @@ export const isLive = (c: ClientInfo | undefined) => c?.status === "CLIENT_STATU
 
 export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_LIVE";
 
-const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "release-prs"] as const;
+/** Whether a live, connected supervisor authenticated with an admin token instead of a scoped supervisor token. */
+export const isSupervisorAdminToken = (s: SupervisorInfo | undefined) =>
+  Boolean(s && isSupervisorLive(s) && s.managedRuntime !== false && s.credentialRole === "admin");
+
+const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "defects", "release-prs"] as const;
 
 /** How long to wait before reopening a stream the browser gave up on, by attempt. */
 export const STREAM_REOPEN_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;

@@ -13,6 +13,7 @@ import (
 // repository's rendered root has no persona profiles, so the default provider and
 // build-orchestrator's model on it stand in for one; the settings land in the
 // rendered root and the checkout stays empty.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots
 func TestActivateRenderedSynthesizesTheProfileOutsideTheCheckout(t *testing.T) {
 	core := fixtureRoot(t)
 	if err := os.Remove(filepath.Join(core, SettingsPath)); err != nil {

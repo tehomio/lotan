@@ -196,6 +196,7 @@ func TestDefaultsApplyWithNoConfigAtAll(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Configuration environment variables and runtime defaults
 func TestTheWorkerCommandEnvVarWinsOverEveryFile(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, LocalConfigRelPath, "[worker]\ncommand = [\"from-file\"]\n")
@@ -225,6 +226,7 @@ func TestAnUnterminatedQuoteInTheWorkerCommandEnvVarNamesTheVariable(t *testing.
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Configuration environment variables and runtime defaults
 func TestTheConfigPathEnvVarLayersAboveTheFilesAndBelowAnExplicitOne(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, NeutralConfigRelPath, "[zellij]\ntitle_max_length = 1\n")
@@ -667,6 +669,7 @@ func TestRefreshPathsRefusal(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[refresh] main_sync_timeout_seconds` configures the LLM `main-sync` pane timeout
 func TestRefreshMainSyncTimeoutSeconds(t *testing.T) {
 	if got := mustLoad(t, "").Refresh.MainSyncTimeoutSeconds; got != 600 {
 		t.Errorf("default main_sync_timeout_seconds = %v, want 600", got)
@@ -709,6 +712,7 @@ func TestWorktreeRefAndBranchTemplateRefusals(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local `[worker] env` keys must not contradict `[worker.env_policy] deny`
 func TestWorkerEnvDeniedByEnvPolicyIsRefused(t *testing.T) {
 	message := mustRefuseLocal(t, "[worker.env_policy]\ndeny = [\"AWS_*\"]\n[worker.env]\nAWS_SECRET_ACCESS_KEY = \"supersecret\"\n",
 		"worker.env.AWS_SECRET_ACCESS_KEY")
@@ -769,6 +773,8 @@ func TestPromptPatterns(t *testing.T) {
 // TestFleetsAreRetiredWhateverTheyHold: every [[fleets]] input, including the
 // ones that used to be refused, loads, warns once for the table and leaves
 // Fleets nil.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired selection and fleet keys are warned about and ignored
 func TestFleetsAreRetiredWhateverTheyHold(t *testing.T) {
 	for _, body := range []string{
 		"[[fleets]]\ndomain = \"rust\"\ntab = \"Rust\"\n\n[[fleets]]\ndomain = \"infra\"\ntab = \"Infra\"\n",
@@ -797,6 +803,8 @@ func TestFleetsAreRetiredWhateverTheyHold(t *testing.T) {
 // TestRetiredKeysOfTheWrongTypeNeverFailTheLoad: a retired key is accepted
 // whatever TOML type it holds, warned once and cleared; the type refusal of a
 // key that is not retired stands beside it.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired selection and fleet keys are warned about and ignored
 func TestRetiredKeysOfTheWrongTypeNeverFailTheLoad(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"fleets = \"rust\"\n", "fleets"},
@@ -828,6 +836,8 @@ func TestRetiredKeysOfTheWrongTypeNeverFailTheLoad(t *testing.T) {
 // TestSelectionDomainIsRetiredWhateverItHolds: a selection.domain no fleet
 // could be registered under used to be refused; it now loads, warns and is
 // cleared.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired selection and fleet keys are warned about and ignored
 func TestSelectionDomainIsRetiredWhateverItHolds(t *testing.T) {
 	for _, body := range []string{
 		"[selection]\ndomain = \"infra\\u001c\"\n",
@@ -953,6 +963,7 @@ func TestTrackerCommitInterval(t *testing.T) {
 	mustRefuse(t, "[tracker]\nbogus = 1\n", "bogus")
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
 func TestUserGlobalLayerSitsBelowTheCommittedAndHomeLayers(t *testing.T) {
 	repo := newRepo(t)
 	writeUserGlobal(t, "poll_interval_seconds = 11\n[worker.env_policy]\nallow = [\"CORP_*\"]\n"+
@@ -970,6 +981,7 @@ func TestUserGlobalLayerSitsBelowTheCommittedAndHomeLayers(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state
 func TestUnsafeUserGlobalLayerIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -1003,6 +1015,7 @@ func TestUnsafeUserGlobalLayerIsRefused(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Telemetry source is local-only
 func TestCommittedTelemetryCannotLiftAUserGlobalOptOut(t *testing.T) {
 	for _, tc := range []struct {
 		name, home string
@@ -1062,6 +1075,8 @@ func TestResolveTelemetryPolicyNamesOnlyAPrivateRepoOTLPFile(t *testing.T) {
 
 // The LOTAN_* config-path and worker-command variables apply; the pre-Lotan TEVEL_SCHEDULER_*
 // spellings are ignored.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Configuration environment variables and runtime defaults
 func TestLotanEnvVarsApplyAndLegacySpellingsAreIgnored(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 1\n")
@@ -1094,6 +1109,8 @@ func TestLotanEnvVarsApplyAndLegacySpellingsAreIgnored(t *testing.T) {
 }
 
 // The committed policy is .agents/lotan.toml; a legacy .agents/scheduler.toml is never read.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Committed policy file is `.agents/lotan.toml`
 func TestCommittedPolicyIsLotanTomlOnly(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, ".agents/scheduler.toml", "poll_interval_seconds = 6\n")

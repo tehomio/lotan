@@ -599,12 +599,12 @@ func tiersVerifyRepo(t *testing.T) (repo string, personas int) {
 }
 
 // stubPi puts a pi shell script printing stdout on PATH and returns the marker
-// file the stub creates each time it runs. The real pi is never reached.
+// file the stub appends a line to each time it runs (see piRuns). The real pi is never reached.
 func stubPi(t *testing.T, stdout string) (marker string) {
 	t.Helper()
 	dir := t.TempDir()
 	marker = filepath.Join(t.TempDir(), "ran")
-	script := fmt.Sprintf("#!/bin/sh\ntouch '%s'\ncat <<'CATALOG'\n%sCATALOG\n", marker, stdout)
+	script := fmt.Sprintf("#!/bin/sh\necho ran >> '%s'\ncat <<'CATALOG'\n%sCATALOG\n", marker, stdout)
 	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -612,13 +612,41 @@ func stubPi(t *testing.T, stdout string) (marker string) {
 	return marker
 }
 
+// tiersTwoProviderLadder is tiersVerifyRepo's ladder with every tier bound on
+// openai as well as anthropic (a persona's tier must bind every ladder
+// provider, so a provider outside [usage] auth_keys is a ladder provider the
+// fleet does not use).
+func tiersTwoProviderLadder() string {
+	var ladder strings.Builder
+	ladder.WriteString("default_provider = \"anthropic\"\n[tiers.frontier.anthropic]\nmodel = \"m-top\"\neffort = \"high\"\n[tiers.frontier.openai]\nmodel = \"o-top\"\neffort = \"high\"\n[tiers.balanced.anthropic]\nmodel = \"m-low\"\neffort = \"high\"\n[tiers.balanced.openai]\nmodel = \"o-low\"\neffort = \"high\"\n")
+	for i, name := range statusTiersPersonas {
+		tier := "balanced"
+		if i == 0 {
+			tier = "frontier"
+		}
+		fmt.Fprintf(&ladder, "[personas.%s]\ntier = %q\n", name, tier)
+	}
+	return ladder.String()
+}
+
 const tiersStubHeader = "provider  model  context  max-out  thinking  images\n"
+
+// piRuns is how many times the stub pi behind marker has run.
+func piRuns(marker string) int {
+	raw, err := os.ReadFile(marker)
+	if err != nil {
+		return 0
+	}
+	return strings.Count(string(raw), "\n")
+}
 
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify and status print the tier binding table
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify consults the harness catalog only for providers in use
 func TestVerifyChecksTheTierBindingsAgainstTheHarnessCatalog(t *testing.T) {
 	// assetExit is the exit status the asset report alone yields: tiers never move it.
 	assetExit := func(p verifyPayload) int {
@@ -630,10 +658,13 @@ func TestVerifyChecksTheTierBindingsAgainstTheHarnessCatalog(t *testing.T) {
 
 	t.Run("verified table", func(t *testing.T) {
 		repo, n := tiersVerifyRepo(t)
-		stubPi(t, tiersStubHeader+"anthropic  m-top  1M  128K  yes  yes\nanthropic  m-low  1M  128K  yes  yes\n")
+		marker := stubPi(t, tiersStubHeader+"anthropic  m-top  1M  128K  yes  yes\nanthropic  m-low  1M  128K  yes  yes\n")
 		code, out, errs := runCapture(t, "--repo", repo, "verify")
 		if errs != "" {
 			t.Fatalf("stderr = %q", errs)
+		}
+		if got := piRuns(marker); got != 1 {
+			t.Errorf("pi ran %d times for one verify with a provider in use, want exactly 1", got)
 		}
 		for _, want := range []string{
 			"tiers: top tier frontier",
@@ -691,6 +722,29 @@ func TestVerifyChecksTheTierBindingsAgainstTheHarnessCatalog(t *testing.T) {
 		}
 		if !strings.Contains(out, fmt.Sprintf("tiers: 0 verified, %d unverified, 0 clamped, 0 refused", n)) {
 			t.Errorf("no unverified summary:\n%s", out)
+		}
+		_, p := runVerifyJSON(t, repo, false)
+		if code != assetExit(p) {
+			t.Errorf("code = %d, want the asset report's %d", code, assetExit(p))
+		}
+	})
+
+	t.Run("a ladder provider outside auth_keys is not checked while one in use is", func(t *testing.T) {
+		repo, n := tiersVerifyRepo(t)
+		// Every tier also binds openai, which auth_keys does not name. The
+		// catalog lacks its models: were it consulted for openai those bindings
+		// would be refused.
+		writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", tiersTwoProviderLadder())
+		marker := stubPi(t, tiersStubHeader+"anthropic  m-top  1M  128K  yes  yes\nanthropic  m-low  1M  128K  yes  yes\n")
+		code, out, _ := runCapture(t, "--repo", repo, "verify")
+		if got := piRuns(marker); got != 1 {
+			t.Errorf("pi ran %d times, want exactly 1", got)
+		}
+		if strings.Contains(out, "refused:") || !strings.Contains(out, fmt.Sprintf("tiers: %d verified, 0 unverified, 0 clamped, 0 refused", n)) {
+			t.Errorf("a binding outside the providers in use was checked:\n%s", out)
+		}
+		if !strings.Contains(out, "openai: o-top / high [not-in-use]") {
+			t.Errorf("openai bindings are not marked not-in-use:\n%s", out)
 		}
 		_, p := runVerifyJSON(t, repo, false)
 		if code != assetExit(p) {

@@ -71,7 +71,7 @@ Tier-1 execution SHALL stay `<=60s` wall-clock on PR CI with a `<=15s` per-scena
 
 ### Requirement: CI and nightly workflows gate PRs on Tier-1 race runs and audit
 
-`.github/workflows/ci.yml` SHALL run `go:it:audit` (with `-diff-base` on PRs) and `lotan spec check` (with `--diff-base` on PRs) inside `go-lint` and run `mise run go:test:it` (`-race`) in a dedicated parallel `go-integration` job required by the `ci` aggregator. `.github/workflows/nightly_tests.yml` SHALL run `mise run go:test:it:flake` (`-count=3 -race`) and Tier-2 `nightly_go_it_live`.
+`.github/workflows/ci.yml` SHALL run `go:it:audit` (with `-diff-base` on PRs) and `lotan spec check` (with `--diff-base` on PRs) inside `go-lint` and run `mise run go:test:it` (`-race`) in a dedicated parallel `go-integration` job required by the `ci` aggregator, failing when the measured suite wall-clock exceeds `75s` (the `60s` budget plus a `15s` runner-jitter margin). `.github/workflows/nightly_tests.yml` SHALL run `mise run go:test:it:flake` (`-count=3 -race`) and Tier-2 `nightly_go_it_live`.
 
 #### Scenario: PR CI gates on integration audit, bidirectional spec check, and race-enabled Tier-1 execution
 - **WHEN** a pull request runs `.github/workflows/ci.yml`
@@ -88,7 +88,19 @@ Tier-1 execution SHALL stay `<=60s` wall-clock on PR CI with a `<=15s` per-scena
 
 ### Requirement: Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor
 
-`internal/spectrace` and `lotan spec check` SHALL recognize universal source-comment annotations (`@spec-ref: <spec>#<Title>`, `@spec-waiver: <spec>#<Title> | <reason>`, `@spec-drift-reviewed: <id>`) in any language alongside Go `itest.Register` `SpecRefs` and optional structured TOML waivers (`waiver_file`). They SHALL enforce Test -> Spec resolution and drift (failing on dangling refs, referenced `REMOVED` requirements, or `MODIFIED` requirements without a changed test file or drift-review note) AND Spec -> Test coverage: failing on uncovered `ADDED`/`MODIFIED` requirements in `coverage_mode = "diff"`, failing on any uncovered requirement in `coverage_mode = "all"`, and failing on any 0%-covered unwaived spec file when `require_every_spec = true`. In `coverage_mode = "diff"`, coverage and drift SHALL inspect only canonical `spec_glob` files and ignore unarchived planning deltas under `openspec/changes/*/specs/` until they are synced or archived. `tehomio/lotan` SHALL enable `[spec_tests]` in `.agents/lifecycle.toml` with `coverage_mode = "diff"` and `require_every_spec = true`.
+`internal/spectrace` and `lotan spec check` SHALL recognize universal source-comment annotations (`@spec-ref: <spec>#<Title>`, `@spec-waiver: <spec>#<Title> | <reason>`, `@spec-drift-reviewed: <id>`) in any language alongside Go `itest.Register` `SpecRefs` and optional structured TOML waivers (`waiver_file`). They SHALL enforce Test -> Spec resolution and drift (failing on dangling refs, referenced `REMOVED` requirements, or `MODIFIED` requirements without a changed test file or drift-review note) AND Spec -> Test coverage: failing on uncovered `ADDED`/`MODIFIED` requirements in `coverage_mode = "diff"`, failing on any uncovered requirement in `coverage_mode = "all"`, and failing on any 0%-covered unwaived spec file when `require_every_spec = true`. In both coverage modes, coverage and drift SHALL inspect only canonical `spec_glob` files and SHALL NOT count unarchived planning deltas under `openspec/changes/*/specs/` (which describe work not built yet) until they are synced or archived; such deltas stay indexed so a `@spec-ref:` to them resolves. `tehomio/lotan` SHALL enable `[spec_tests]` in `.agents/lifecycle.toml` with `coverage_mode = "all"`, `require_every_spec = true`, `run_command = "mise run go:test:it"`, and multi-boundary `test_globs` covering all CI-gated behavioral suites (`internal/**/*_test.go`, `.lotan/harness/lotan/test/*.test.ts`, `internal/hubui/web/test/*.test.ts`, `internal/hubui/web/test/*.test.tsx`, `internal/hubui/web/e2e/*.spec.ts`). Entries in `.agents/spec-waivers.toml` SHALL be restricted to five allowlisted non-unit/non-IT categories (`external-repo:`, `ci-workflow:`, `repro-or-container:`, `skill-eval:`, `meta-or-one-time-migration:`), each citing its concrete verifier; waiving live Go, TypeScript, or Hub UI runtime behavior SHALL be prohibited.
+
+#### Scenario: Full-repo `coverage_mode = "all"` enforces 100% requirement coverage across multi-boundary suites
+
+- **WHEN** `lotan spec check --all --require-every-spec --json` runs on `tehomio/lotan` with `[spec_tests] coverage_mode = "all"` and multi-boundary `test_globs`
+- **THEN** every `### Requirement:` across `openspec/specs/lotan/*/spec.md` resolves either to >=1 genuine behavioral Go/TypeScript/Playwright test (`@spec-ref:` or `itest.Register` `SpecRefs`) or to an allowlisted entry in `.agents/spec-waivers.toml`, and `lotan spec check` exits `0`
+- **AND** adding an uncovered `### Requirement:` or introducing a dangling `@spec-ref:` fails closed with exit `1`
+
+#### Scenario: Unarchived planning deltas are not counted in either coverage mode
+
+- **WHEN** an unarchived change under `openspec/changes/<change>/specs/` ADDs a requirement that no test binds yet
+- **THEN** `lotan spec check` in `coverage_mode = "diff"` and in `coverage_mode = "all"` (or `--all`) neither counts nor reports that requirement, and exits `0`
+- **AND** once the requirement is synced into the canonical `spec_glob` files it is counted, and an unbound one fails closed with exit `1`
 
 #### Scenario: Language-agnostic `@spec-ref:` and `@spec-waiver:` satisfy bidirectional check
 
@@ -99,3 +111,19 @@ Tier-1 execution SHALL stay `<=60s` wall-clock on PR CI with a `<=15s` per-scena
 
 - **WHEN** `require_every_spec = true` is enabled and a spec file matched by `spec_glob` has zero linked tests and at least one unwaived requirement
 - **THEN** `lotan spec check` reports an `uncovered-spec-file` finding naming that spec file and exits `1`
+
+### Requirement: Anti-over-mocking real-seam rule and bounded QA regression graduation
+
+`docs/testing.md`, `sdet`, and `test-verifier` SHALL reject tests that stub or mock the exact seam they claim to prove when a hermetic real boundary exists. `qa-breaker` exploratory probes SHALL stay ephemeral with zero committed tests unless a real defect is found; graduated regression tests SHALL be capped at 1–3 minimal behavioral tests per broken invariant (hard ceiling 5 per change), all gated by `test-verifier`.
+
+#### Scenario: Over-mocked test or regression test bloat is rejected at review
+- **WHEN** a branch adds a test stubbing the exact seam under test despite a hermetic real boundary, or commits more than 5 graduated QA regression tests in one change
+- **THEN** `test-verifier` emits a blocking `must-fix` finding citing the anti-over-mocking rule or graduated regression ceiling
+
+### Requirement: Closed-loop QA, defect ingest, and rollback integration journeys
+
+Tier-1 integration tests SHALL add `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07` (51 total, under the hard ceiling of 60, zero `time.Sleep`) covering defect ingest/PII redaction, soak/auto-rollback, the soak-rollback, storm and cap breakers (`internal/supervisorflows` unit tests cover the oscillation breaker), host self-rollback, `caused-by` attribution, and `qa-breaker` harness isolation. Tier-2 `IT-LIVE-04` SHALL verify migration v7 defect tables and `DeleteRepo` cleanup on real Postgres.
+
+#### Scenario: Tier-1 suite and audit stay within budget with full manifest coverage
+- **WHEN** `mise run go:test:it` and `mise run go:it:audit` execute after adding `IT-HUB-15`, `IT-SUP-09`, and `IT-ISO-07`
+- **THEN** all 51 Tier-1 scenarios pass with `-race` and zero `time.Sleep`, and `itaudit` verifies every new plugin, CLI command, and Hub route manifest binding

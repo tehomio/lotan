@@ -13,6 +13,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/doltbeads"
 	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -27,6 +28,11 @@ type fakeBeadWriter struct {
 	records map[string]beads.Record
 	order   []string
 	notes   map[string][]string
+	// metadata, deps and created record what the bead routes wrote, for
+	// assertions: the latest metadata per bead, each (issue, depends-on, type)
+	// edge and each create request.
+	deps    []string
+	created []doltbeads.CreateBeadRequest
 }
 
 func newFakeBeadWriter(existing ...beads.Record) *fakeBeadWriter {
@@ -55,7 +61,7 @@ func (f *fakeBeadWriter) Show(id string) (beads.Record, error) {
 func (f *fakeBeadWriter) Create(req doltbeads.CreateBeadRequest) (beads.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, id := range append(slices.Clone(req.Blockers), req.Parent) {
+	for _, id := range append(append(slices.Clone(req.Blockers), req.CausedBy...), req.Parent) {
 		if id == "" {
 			continue
 		}
@@ -63,6 +69,7 @@ func (f *fakeBeadWriter) Create(req doltbeads.CreateBeadRequest) (beads.Record, 
 			return beads.Record{}, err
 		}
 	}
+	f.created = append(f.created, req)
 	f.next++
 	rec := beads.Bead(fmt.Sprintf("rp-%d", f.next), req.Title)
 	rec.Labels = slices.Clone(req.Labels)
@@ -75,13 +82,16 @@ func (f *fakeBeadWriter) Create(req doltbeads.CreateBeadRequest) (beads.Record, 
 	return rec, nil
 }
 
-func (f *fakeBeadWriter) AddDep(issueID, dependsOnID, _ string) error {
+func (f *fakeBeadWriter) AddDep(issueID, dependsOnID, depType string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, err := f.get(dependsOnID); err != nil {
 		return err
 	}
 	_, err := f.get(issueID)
+	if err == nil {
+		f.deps = append(f.deps, issueID+"->"+dependsOnID+":"+depType)
+	}
 	return err
 }
 
@@ -348,4 +358,23 @@ func (f readingBeadWriter) Comments(id string) ([]doltbeads.Comment, error) {
 		return nil, err
 	}
 	return f.comments[id], nil
+}
+
+// fakeDeployer records every deploy execution without spawning a subprocess.
+type fakeDeployer struct {
+	mu    sync.Mutex
+	calls []hubdeploy.Request
+}
+
+func (f *fakeDeployer) Execute(_ context.Context, req hubdeploy.Request) (hubdeploy.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, req)
+	return hubdeploy.Result{Adapter: req.Adapter, ExitCode: 0}, nil
+}
+
+func (f *fakeDeployer) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
 }

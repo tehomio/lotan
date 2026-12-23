@@ -128,6 +128,7 @@ test("findOnPath: skips empty entries, directories and non-executables", () => {
   rmSync(b, { recursive: true });
 });
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan harness extension private paths and CLI lookups
 test("lotanVersion: fake runner contract (argv, budget, validation)", async () => {
   const dir = stubDir({ lotan: "#!/bin/sh\n" });
   const calls: Call[] = [];

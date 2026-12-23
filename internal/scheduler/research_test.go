@@ -142,6 +142,7 @@ func argvTail(argv []string, n int) []string { return argv[max(0, len(argv)-n):]
 
 // -- dispatch order ----------------------------------------------------------
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Research requests are admitted first
 func TestTickDispatchesAPendingResearchRequestFirst(t *testing.T) {
 	w := researchDrainsWorld(t)
 	w.ready(drainBead("tevel-a1", "one"), drainBead("tevel-b2", "two"))
@@ -207,6 +208,7 @@ func TestTickDispatchesAPendingResearchRequestFirst(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Research requests are admitted first
 func TestTickResearchDispatchIgnoresNeedsSpecAndDrain(t *testing.T) {
 	w := researchDrainsWorld(t)
 	// An active drain on an epic the research bead is not under: selection
@@ -238,6 +240,7 @@ func TestTickResearchDispatchIgnoresNeedsSpecAndDrain(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Research requests stay bounded
 func TestTickResearchDispatchConsumesTheSpawnBudget(t *testing.T) {
 	ready := func(w *world) {
 		w.ready(drainBead("tevel-a1", "one"), drainBead("tevel-b2", "two"))
@@ -279,6 +282,7 @@ func TestTickResearchDispatchConsumesTheSpawnBudget(t *testing.T) {
 
 // -- withdrawal --------------------------------------------------------------
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Research requests are re-checked at dispatch
 func TestTickWithdrawsAnIneligibleResearchRequest(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -343,6 +347,7 @@ func TestTickWithdrawsAnIneligibleResearchRequest(t *testing.T) {
 
 // -- holds -------------------------------------------------------------------
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Research command unset
 func TestTickResearchCommandUnsetKeepsTheRequest(t *testing.T) {
 	w := researchDrainsWorld(t, worldConfig(func(c *config.Config) { c.Worker.ResearchCommand = nil }))
 	w.requestResearch("tevel-r2", "second", worldDomain)
@@ -404,6 +409,7 @@ func TestTickReportsUnsetResearchCommandEvenWhenAdmissionIsBlocked(t *testing.T)
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Research requests stay bounded
 func TestTickResearchRequestHeldByThrottleBudget(t *testing.T) {
 	w := researchDrainsWorld(t)
 	zero := 0
@@ -422,6 +428,7 @@ func TestTickResearchRequestHeldByThrottleBudget(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Research requests stay bounded
 func TestTickResearchRequestHeldByNeverUnattendedAndGuardrails(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -455,6 +462,7 @@ func TestTickResearchRequestHeldByNeverUnattendedAndGuardrails(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Research requests stay bounded
 func TestTickResearchRequestStaysPendingOnFailedStart(t *testing.T) {
 	w := researchDrainsWorld(t)
 	w.Beads.ClaimError = errs.Beadsf("bd is down")
@@ -498,6 +506,7 @@ func TestTickResearchDispatchIgnoresParkingLabelsAndDrain(t *testing.T) {
 
 // -- revive, handoff and argv --------------------------------------------------
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Research pane relaunch and questions
 func TestReviveResearchRunKeepsResearchCommand(t *testing.T) {
 	w := researchDrainsWorld(t)
 	w.tick()
@@ -550,6 +559,7 @@ func handOffAndOfferAgain(t *testing.T, w *world, runID string, ready beads.Reco
 	return led
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Research pane relaunch and questions
 func TestThrottleHandoffOfResearchRunIsNotResumed(t *testing.T) {
 	t.Run("research", func(t *testing.T) {
 		w := newDrainsWorld(t, worldHeadless(), withResearchCommand())
@@ -593,6 +603,8 @@ func TestThrottleHandoffOfResearchRunIsNotResumed(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Research pane launch
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Build runs are unchanged
 func TestResearchArgvExpandsPlaceholdersAndGrant(t *testing.T) {
 	s, _, _ := newTestScheduler(t)
 	s.Config.Worker.Command = []string{"pi", "{grants}"}

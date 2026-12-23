@@ -25,6 +25,7 @@ engineer_tier = "junior"
 paths = []
 `
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#status surfaces resolved lifecycle UX policy and `ux-designer` ownership
 func TestStatusPrintsEffectiveLifecycleAndSources(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
 	writeStatusTiersFile(t, config.UserLayout(os.Getenv("HOME")).UserCoreRoot, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
@@ -42,6 +43,10 @@ test_globs = ["internal/**/*_test.go"]
 surface = "web"
 paths = ["internal/hubui/"]
 verify_command = "mise run hubui:verify"
+[qa]
+enabled = true
+paths = ["internal/cli/"]
+probe_command = "mise run test:affected"
 `)
 	layout, err := config.ResolveLayout(root)
 	if err != nil {
@@ -72,6 +77,10 @@ owns = ["tools/"]
 	e := doc.Lifecycle
 	if e.Handoff.Value != "branch" || e.Handoff.Source != "repo" || len(e.PackageOwners) != 3 || e.PackageOwners[1].Persona != "local" || e.PackageOwners[1].Source != "home-local" {
 		t.Fatalf("unexpected effective lifecycle: %+v", e)
+	}
+	if qa := e.QA; !qa.Enabled.Value || qa.Enabled.Source != "repo" || len(qa.Paths.Value) != 1 ||
+		qa.Paths.Value[0] != "internal/cli/" || qa.ProbeCommand.Value == nil || *qa.ProbeCommand.Value != "mise run test:affected" {
+		t.Fatalf("unexpected lifecycle qa %+v", qa)
 	}
 	if ux := e.UX; ux.Surface.Value == nil || *ux.Surface.Value != "web" || ux.Surface.Source != "repo" ||
 		len(ux.Paths.Value) != 1 || ux.Paths.Value[0] != "internal/hubui/" ||

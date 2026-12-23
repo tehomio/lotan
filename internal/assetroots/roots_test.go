@@ -72,6 +72,7 @@ func repoWith(t *testing.T, origin string, marker, core bool) (config.Config, co
 // one committing .lotan/, or forging the source marker without the Lotan
 // remote — is a consumer on the user core, its rendered root under the
 // private root and its OpenSpec root in the checkout.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots
 func TestRootsByScope(t *testing.T) {
 	t.Run("source", func(t *testing.T) {
 		cfg, layout := repoWith(t, "https://github.com/tehomio/lotan.git", true, true)

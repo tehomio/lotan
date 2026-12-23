@@ -48,6 +48,7 @@ func setVerifySandboxHost(t *testing.T, h sandbox.Host) {
 // TestVerifyWarnsOnUnsandboxedConsumerWithoutFailing: consumer mode with no
 // sandbox backend verifies clean (exit 0) but carries a warning, in JSON and
 // text.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Sandbox posture verification and unsandboxed consumer warnings
 func TestVerifyWarnsOnUnsandboxedConsumerWithoutFailing(t *testing.T) {
 	repo := consumerSandboxRepo(t) // no bwrap: init leaves backend unset
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
@@ -63,6 +64,7 @@ func TestVerifyWarnsOnUnsandboxedConsumerWithoutFailing(t *testing.T) {
 
 // TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide: a backend the host
 // cannot provide is a fatal finding; a provisioned one is silent.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Sandbox posture verification and unsandboxed consumer warnings
 func TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide(t *testing.T) {
 	repo := consumerSandboxRepo(t, "bwrap") // init writes backend = "auto"
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
@@ -84,6 +86,7 @@ func TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide(t *testing.T) {
 // TestVerifyStaysSilentOutsideConsumerWithoutASandbox: outside any repository
 // (user scope) and in the source repository without a configured sandbox,
 // verify reports no sandbox warning or finding.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Sandbox posture verification and unsandboxed consumer warnings
 func TestVerifyStaysSilentOutsideConsumerWithoutASandbox(t *testing.T) {
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
 	outside, _ := verifyEnv(t)

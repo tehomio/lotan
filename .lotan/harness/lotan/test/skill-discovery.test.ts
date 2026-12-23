@@ -79,6 +79,7 @@ async function discover(
   return await handler!({ type: "resources_discover", cwd, reason: "startup" }, {});
 }
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan offers the rendered skill suite outside the source repository
 test("source scope from lookup offers nothing", async () => {
   const f = makeFixture();
   try {

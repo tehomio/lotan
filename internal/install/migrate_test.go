@@ -57,6 +57,7 @@ func commitAgents(t *testing.T, repo string) {
 // The migration copies the old user files forward without overwriting,
 // snapshots the overlay once, is idempotent, never deletes a source, and seeds
 // a committed setting only when no user layer sets it.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#One-time user-layout migration
 func TestMigrateUserLayoutCopiesForwardOnce(t *testing.T) {
 	home := consumerHome(t)
 	repo := gitRepo(t, "https://github.com/acme/widget.git")

@@ -132,6 +132,7 @@ func foldRich(t *testing.T, claim map[string]any) *testJournal {
 	return j
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Envelope spans are always closed (R2)
 func TestFoldClosesEveryEnvelopeSpanWhenThePaneWasKilled(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)
@@ -196,6 +197,7 @@ func TestFoldClosesEveryEnvelopeSpanWhenThePaneWasKilled(t *testing.T) {
 
 // A report belongs to the worker span of the spawn it was made in: the newest
 // spawn that started before it and had not closed.
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Step span parenting (R2)
 func TestFoldStepParentIsTheSpawnItWasReportedIn(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)
@@ -224,6 +226,7 @@ func TestFoldStepParentIsTheSpawnItWasReportedIn(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Wait envelope spans (R2)
 func TestFoldEmitsLabelledWaitSpans(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)
@@ -264,6 +267,7 @@ func TestFoldEmitsLabelledWaitSpans(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Stage envelope spans (R2)
 func TestFoldEmitsStageSpansAsMilestonesLand(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)
@@ -326,6 +330,7 @@ func TestFoldEmitsStageSpansAsMilestonesLand(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Session trace per work session (R1)
 func TestFoldWithoutATraceIdEmitsNothing(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.add(events.RunClaimed, map[string]any{"bead": foldRun}) // no trace_id
@@ -340,6 +345,7 @@ func TestFoldWithoutATraceIdEmitsNothing(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker envelope span (R2)
 func TestWorkerSpanIdMatchesTheWrapperDerivation(t *testing.T) {
 	rec := telemetrytest.Install(t) // mutates telemetry.Current: never parallel
 	j := foldRich(t, nil)
@@ -385,6 +391,7 @@ func TestWorkerSpanCarriesHarnessIdentity(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#No fleet domain attribute
 func TestEnvelopeSpansAndAggregatePointsOmitRetiredDomain(t *testing.T) {
 	j := foldRich(t, map[string]any{"domain": "agentic"})
 	j.add(events.RunAttributed, map[string]any{"domain": "other"})
@@ -405,6 +412,7 @@ func TestEnvelopeSpansAndAggregatePointsOmitRetiredDomain(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Epic on every span (R1)
 func TestEveryEnvelopeSpanCarriesEpics(t *testing.T) {
 	check := func(t *testing.T, e Emission, epic, root string, present bool) {
 		t.Helper()
@@ -578,6 +586,7 @@ func foldBoundSub(step, persona string) map[string]any {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Typed journal derivations are bounded (R11)
 func TestFoldBoundPersonaSafeToken(t *testing.T) {
 	e := foldBoundSession(t, func(j *testJournal) {
 		j.phase("build.verify", "step=tevel-mol-s1 mol=tevel-mol-m1")

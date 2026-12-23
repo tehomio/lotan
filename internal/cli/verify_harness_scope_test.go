@@ -52,6 +52,7 @@ func repoVerifyWithoutHarness(t *testing.T, repo string) {
 	assertNoHarnessAssets(t, p)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify judges harness assets at their destination
 func TestVerifyRepoScopeWithDeletedHarnessBundleExitsZero(t *testing.T) {
 	repo, _ := initBare(t)
 	makeSourceRepo(t, repo)
@@ -76,6 +77,7 @@ func TestVerifyRepoScopeWithUnresolvableHarnessDirExitsZero(t *testing.T) {
 	repoVerifyWithoutHarness(t, repo)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify judges harness assets at their destination
 func TestVerifyUserScopeWithDeletedHarnessBundleFails(t *testing.T) {
 	repo, dest := harnessSetup(t)
 	if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
@@ -176,6 +178,7 @@ func snapshotTouches(names []string) []string {
 	return hits
 }
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension
 func TestVerifyUserScopeReportsLegacyTelemetryWithoutReadingUsageSnapshot(t *testing.T) {
 	const sentinel = "usage-snapshot-sentinel-7f3a"
 	cases := map[string]struct {

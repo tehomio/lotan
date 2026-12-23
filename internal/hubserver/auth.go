@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -220,6 +221,41 @@ const (
 	RoleWebhook = "webhook"
 )
 
+// Reserved actor names for built-in credentials and unauthenticated calls;
+// token creation refuses them.
+const (
+	ActorAdminTokenFile  = "admin-token-file"
+	ActorDashboard       = "dashboard"
+	ActorInsecureNoAuth  = "insecure-no-auth"
+	ActorUnauthenticated = "unauthenticated"
+)
+
+// HeaderLotanActor is the optional hint header sent by the supervisor runtime
+// (e.g. "supervisor/<id>"). Valid values are recorded in audit detail as
+// declaredActor and never affect authorization.
+const HeaderLotanActor = "X-Lotan-Actor"
+
+var declaredActorPattern = regexp.MustCompile(`^[a-z]+/[A-Za-z0-9._-]{1,64}$`)
+
+// IsReservedActorName reports whether name is reserved for a built-in hub
+// credential or unauthenticated call and therefore refused for minted or
+// configured tokens.
+func IsReservedActorName(name string) bool {
+	return strings.EqualFold(name, ActorAdminTokenFile) ||
+		strings.EqualFold(name, ActorDashboard) ||
+		strings.EqualFold(name, ActorInsecureNoAuth) ||
+		strings.EqualFold(name, ActorUnauthenticated)
+}
+
+// parseDeclaredActor returns v when it matches the X-Lotan-Actor format, or ""
+// otherwise.
+func parseDeclaredActor(v string) string {
+	if declaredActorPattern.MatchString(v) {
+		return v
+	}
+	return ""
+}
+
 // repoAny is the wildcard repository scope.
 const repoAny = "*"
 
@@ -229,10 +265,12 @@ type Principal struct {
 	// Repos are the "owner/repo" names the principal may register for, or
 	// ["*"].
 	Repos []string
-	// TokenID and Name identify a hub_tokens credential; both are empty for
-	// the --token-file, its session cookie and --insecure-no-auth.
+	// TokenID identifies a hub_tokens credential; empty for the --token-file,
+	// its session cookie and --insecure-no-auth.
 	TokenID string
-	Name    string
+	// Name is the actor's non-empty name: a hub_tokens name, or one of the
+	// reserved built-in names (admin-token-file, dashboard, insecure-no-auth).
+	Name string
 
 	// viaFile marks the admin --token-file (or its session cookie).
 	viaFile bool
@@ -254,10 +292,28 @@ func (p Principal) AllowsRepo(name string) bool {
 
 type principalKey struct{}
 
-// PrincipalFrom returns the Principal the gRPC interceptors attached to ctx.
+type declaredActorKey struct{}
+
+// PrincipalFrom returns the Principal the gRPC interceptors or HTTP auth
+// middleware attached to ctx.
 func PrincipalFrom(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(principalKey{}).(Principal)
 	return p, ok
+}
+
+// DeclaredActorFrom returns the validated X-Lotan-Actor hint attached to ctx,
+// or "" when absent or invalid.
+func DeclaredActorFrom(ctx context.Context) string {
+	v, _ := ctx.Value(declaredActorKey{}).(string)
+	return v
+}
+
+func withRequestActor(r *http.Request, p Principal) *http.Request {
+	ctx := context.WithValue(r.Context(), principalKey{}, p)
+	if declared := parseDeclaredActor(r.Header.Get(HeaderLotanActor)); declared != "" {
+		ctx = context.WithValue(ctx, declaredActorKey{}, declared)
+	}
+	return r.WithContext(ctx)
 }
 
 // tokenTouchEvery bounds how often a credential's last_used_at is rewritten.
@@ -329,7 +385,7 @@ func (a *authenticator) byBearer(ctx context.Context, tok string) (Principal, er
 		return Principal{}, ErrUnauthenticated
 	}
 	if a.tokenOK(tok) {
-		return Principal{Role: RoleAdmin, Repos: []string{repoAny}, viaFile: true}, nil
+		return Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorAdminTokenFile, viaFile: true}, nil
 	}
 	if a.store == nil {
 		return Principal{}, ErrUnauthenticated
@@ -362,7 +418,7 @@ func (a *authenticator) byBearer(ctx context.Context, tok string) (Principal, er
 // cookie. A worker token is returned as such; requireAuth refuses it.
 func (a *authenticator) httpPrincipal(r *http.Request) (Principal, error) {
 	if a.disabled {
-		return Principal{Role: RoleAdmin, Repos: []string{repoAny}}, nil
+		return Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorInsecureNoAuth}, nil
 	}
 	firstErr := ErrUnauthenticated
 	if tok, ok := bearer(r.Header.Get("Authorization")); ok {
@@ -382,7 +438,7 @@ func (a *authenticator) httpPrincipal(r *http.Request) (Principal, error) {
 			}
 		}
 		if ok {
-			return Principal{Role: RoleAdmin, Repos: []string{repoAny}, viaFile: true}, nil
+			return Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorDashboard, viaFile: true}, nil
 		}
 	}
 	return Principal{}, firstErr
@@ -396,7 +452,7 @@ func (a *authenticator) workerAccess(p Principal) (Principal, error) {
 	case p.Role == RoleAdmin && p.viaFile && a.strict:
 		return Principal{}, errStrictWorkerAuth
 	case p.Role == RoleAdmin && p.viaFile:
-		return Principal{Role: RoleLegacy, Repos: []string{repoAny}, viaFile: true}, nil
+		return Principal{Role: RoleLegacy, Repos: []string{repoAny}, Name: p.Name, viaFile: true}, nil
 	}
 	return p, nil
 }
@@ -408,7 +464,7 @@ func (a *authenticator) workerAccess(p Principal) (Principal, error) {
 func (a *authenticator) grpcPrincipal(ctx context.Context, fullMethod string) (Principal, error) {
 	var p Principal
 	if a.disabled {
-		p = Principal{Role: RoleAdmin, Repos: []string{repoAny}}
+		p = Principal{Role: RoleAdmin, Repos: []string{repoAny}, Name: ActorInsecureNoAuth}
 	} else {
 		md, _ := metadata.FromIncomingContext(ctx)
 		err := ErrUnauthenticated
@@ -514,6 +570,17 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 					return
 				}
 			}
+			if s.opts.DefectWebhooks != nil {
+				if source, ok := defectWebhookSource(r); ok {
+					var admitted bool
+					r, admitted = s.authenticateDefectWebhook(w, r, source)
+					if !admitted {
+						return
+					}
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
 			p, err := s.auth.httpPrincipal(r)
 			switch {
 			case errors.Is(err, errStore):
@@ -530,14 +597,14 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 					if len(seg) >= 4 && seg[2] == "repos" {
 						hubRepoID = seg[3]
 					}
-					s.auditDenied(r.WithContext(context.WithValue(r.Context(), principalKey{}, p)), hubRepoID, errForbiddenWorker.Error())
+					s.auditDenied(withRequestActor(r, p), hubRepoID, errForbiddenWorker.Error())
 				}
 				writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
 				return
 			}
 			// Attach the principal first so a supervisor denial is audited
 			// against it.
-			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+			r = withRequestActor(r, p)
 			if p.Role == RoleSupervisor && !s.supervisorAdmitted(w, r, p) {
 				return
 			}
@@ -559,56 +626,102 @@ func alertWebhookSource(r *http.Request) (string, bool) {
 	return seg[4], true
 }
 
+// defectWebhookSource reports whether r targets POST /api/v1/defects/ingest/{source}
+// with a canonical path and returns the unescaped {source} segment.
+func defectWebhookSource(r *http.Request) (string, bool) {
+	if r.Method != http.MethodPost {
+		return "", false
+	}
+	seg, ok := apiSegments(r)
+	if !ok || len(seg) != 5 || seg[0] != "api" || seg[1] != "v1" || seg[2] != "defects" || seg[3] != "ingest" {
+		return "", false
+	}
+	return seg[4], true
+}
+
 // authenticateAlertWebhook applies scoped authentication for
-// POST /api/v1/alerts/webhook/{source}. Regular hub credentials are resolved
-// first (RoleAdmin allowed, RoleSupervisor allowed when AllowsSupervisor
-// passes, RoleWorker refused 403). If no regular principal matched and a
-// Bearer token is present, AlertWebhooks.Authenticate is checked strictly for
-// this route and source. Webhook secrets are never consulted by httpPrincipal
-// or grpcPrincipal.
+// POST /api/v1/alerts/webhook/{source}; see authenticateWebhookRoute.
 func (s *Server) authenticateAlertWebhook(w http.ResponseWriter, r *http.Request, source string) (*http.Request, bool) {
+	return s.authenticateWebhookRoute(w, r, source, webhookRoute{
+		label: "alert webhook", handler: s.opts.AlertWebhooks, audit: s.auditAlertWebhook,
+	})
+}
+
+// authenticateDefectWebhook applies scoped authentication for
+// POST /api/v1/defects/ingest/{source}; see authenticateWebhookRoute.
+func (s *Server) authenticateDefectWebhook(w http.ResponseWriter, r *http.Request, source string) (*http.Request, bool) {
+	return s.authenticateWebhookRoute(w, r, source, webhookRoute{
+		label: "defect webhook", handler: s.opts.DefectWebhooks, audit: s.auditDefectIngest,
+	})
+}
+
+// webhookAuthenticator is what a push-webhook route checks credentials with.
+type webhookAuthenticator interface {
+	// Authenticate reports whether token is source's webhook secret.
+	Authenticate(ctx context.Context, source, token string) (bool, error)
+	// AllowsSupervisor reports whether a supervisor scoped by allowsRepo may
+	// post to source.
+	AllowsSupervisor(ctx context.Context, source string, allowsRepo func(string) bool) (bool, error)
+}
+
+// webhookRoute is one push-webhook route's authentication wiring.
+type webhookRoute struct {
+	// label names the route in messages ("alert webhook").
+	label   string
+	handler webhookAuthenticator
+	audit   func(r *http.Request, source, outcome, reason string, detail any)
+}
+
+// authenticateWebhookRoute applies scoped authentication for one push
+// webhook route. Regular hub credentials are resolved first (RoleAdmin
+// allowed, RoleSupervisor allowed when AllowsSupervisor passes, RoleWorker
+// refused 403). If no regular principal matched and a Bearer token is
+// present, the route's handler Authenticate is checked strictly for this
+// route and source. Webhook secrets are never consulted by httpPrincipal or
+// grpcPrincipal.
+func (s *Server) authenticateWebhookRoute(w http.ResponseWriter, r *http.Request, source string, wr webhookRoute) (*http.Request, bool) {
 	p, err := s.auth.httpPrincipal(r)
 	switch {
 	case errors.Is(err, errStore):
 		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 		return r, false
 	case err == nil:
-		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+		r = withRequestActor(r, p)
 		switch p.Role {
 		case RoleAdmin:
 			return r, true
 		case RoleWorker:
-			s.auditAlertWebhook(r, source, AuditDenied, errForbiddenWorker.Error(), nil)
+			wr.audit(r, source, AuditDenied, errForbiddenWorker.Error(), nil)
 			writeError(w, http.StatusForbidden, "forbidden", errForbiddenWorker.Error())
 			return r, false
 		case RoleSupervisor:
-			allowed, aerr := s.opts.AlertWebhooks.AllowsSupervisor(r.Context(), source, p.AllowsRepo)
+			allowed, aerr := wr.handler.AllowsSupervisor(r.Context(), source, p.AllowsRepo)
 			if aerr != nil {
-				s.log.Warn("alert webhook supervisor authorization failed", "source", source, "err", aerr)
-				s.auditAlertWebhook(r, source, AuditFailed, "supervisor authorization error", nil)
-				writeError(w, http.StatusServiceUnavailable, "unavailable", "alert webhook authorization unavailable")
+				s.log.Warn(wr.label+" supervisor authorization failed", "source", source, "err", aerr)
+				wr.audit(r, source, AuditFailed, "supervisor authorization error", nil)
+				writeError(w, http.StatusServiceUnavailable, "unavailable", wr.label+" authorization unavailable")
 				return r, false
 			}
 			if !allowed {
-				msg := fmt.Sprintf("supervisor token is not authorized for alert webhook %q", source)
-				s.auditAlertWebhook(r, source, AuditDenied, msg, nil)
+				msg := fmt.Sprintf("supervisor token is not authorized for %s %q", wr.label, source)
+				wr.audit(r, source, AuditDenied, msg, nil)
 				writeError(w, http.StatusForbidden, "forbidden", msg)
 				return r, false
 			}
 			return r, true
 		default:
-			s.auditAlertWebhook(r, source, AuditDenied, errForbiddenSupervisor.Error(), nil)
+			wr.audit(r, source, AuditDenied, errForbiddenSupervisor.Error(), nil)
 			writeError(w, http.StatusForbidden, "forbidden", errForbiddenSupervisor.Error())
 			return r, false
 		}
 	}
 
 	if tok, ok := bearer(r.Header.Get("Authorization")); ok && tok != "" {
-		matched, aerr := s.opts.AlertWebhooks.Authenticate(r.Context(), source, tok)
+		matched, aerr := wr.handler.Authenticate(r.Context(), source, tok)
 		if aerr != nil {
-			s.log.Warn("alert webhook authentication failed", "source", source, "err", aerr)
-			s.auditAlertWebhook(r, source, AuditFailed, "webhook authentication error", nil)
-			writeError(w, http.StatusServiceUnavailable, "unavailable", "alert webhook authentication unavailable")
+			s.log.Warn(wr.label+" authentication failed", "source", source, "err", aerr)
+			wr.audit(r, source, AuditFailed, "webhook authentication error", nil)
+			writeError(w, http.StatusServiceUnavailable, "unavailable", wr.label+" authentication unavailable")
 			return r, false
 		}
 		if matched {
@@ -617,7 +730,7 @@ func (s *Server) authenticateAlertWebhook(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	s.auditAlertWebhook(r, source, AuditDenied, ErrUnauthenticated.Error(), nil)
+	wr.audit(r, source, AuditDenied, ErrUnauthenticated.Error(), nil)
 	writeError(w, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
 	return r, false
 }
@@ -681,7 +794,8 @@ func apiSegments(r *http.Request) ([]string, bool) {
 
 // humanOnlyRoute reports whether the method and path segments (api v1 <area>
 // ...) are reserved for a human admin: token admin, client forget, approval
-// decisions, release-train open/holds and epic acceptance waivers.
+// decisions, release-train open/holds, release-owner take/return,
+// defects/resume and epic acceptance waivers.
 func humanOnlyRoute(method string, seg []string) bool {
 	if len(seg) < 3 || seg[0] != "api" || seg[1] != "v1" {
 		return false
@@ -694,8 +808,17 @@ func humanOnlyRoute(method string, seg []string) bool {
 	case "approvals":
 		return len(seg) >= 5 && seg[4] == "decide"
 	case "repos":
-		return (len(seg) >= 6 && seg[4] == "release-train" && (seg[5] == "open" || seg[5] == "holds")) ||
-			(len(seg) >= 7 && seg[4] == "epics" && seg[6] == "acceptance")
+		if len(seg) >= 6 && seg[4] == "release-train" && (seg[5] == "open" || seg[5] == "holds") {
+			return true
+		}
+		if len(seg) >= 7 && seg[4] == "epics" && seg[6] == "acceptance" {
+			return true
+		}
+		if len(seg) == 5 && seg[4] == "release-owner" && method != http.MethodGet {
+			return true
+		}
+		// A storm pause or failed-rollback halt is lifted only by a person.
+		return method == http.MethodPost && len(seg) == 6 && seg[4] == "defects" && seg[5] == "resume"
 	}
 	return false
 }
@@ -715,7 +838,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "deploy":
+			case "drains", "beads", "prs", "release-train", "deploy", "release-owner", "defects", "soaks", "rollback":
 				return true, seg[3], "", ""
 			}
 		}

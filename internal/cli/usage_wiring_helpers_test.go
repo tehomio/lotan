@@ -55,6 +55,12 @@ func TestMain(m *testing.M) {
 	// internal/install's and internal/fspath's, whose tests keep real fsync.
 	// Set before runAsCLIChild so a re-executed CLI child skips them too.
 	install.SkipFsyncForTests()
+	// Scrub an ambient LOTAN_QA_PROBE so `go test ./internal/cli` can run
+	// inside a QA probe without tripping the mutating-command guard, unless
+	// this process is the explicit QA probe CLI helper subprocess.
+	if os.Getenv("QA_PROBE_CLI_HELPER") != "1" {
+		_ = os.Unsetenv(envQAProbe)
+	}
 	if code, ok := runAsCLIChild(); ok {
 		os.Exit(code)
 	}

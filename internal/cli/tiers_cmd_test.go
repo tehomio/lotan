@@ -112,6 +112,7 @@ func tiersResolve(t *testing.T, argv ...string) (int, tiersResolvePayload, strin
 	return code, p, out, errs
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder
 func TestTiersResolvePiBindingTextAndJSON(t *testing.T) {
 	tiersHome(t)
 	core := tiersCore(t)
@@ -224,6 +225,7 @@ func mustRead(t *testing.T, root, rel string) string {
 	return string(data)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder
 func TestTiersResolveLinkedWorktreeWithoutLotan(t *testing.T) {
 	home := tiersHome(t)
 	core := tiersCore(t)
@@ -257,6 +259,7 @@ func TestTiersResolveLinkedWorktreeWithoutLotan(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder
 func TestTiersResolveConsumerLayersUserOverlayOverCore(t *testing.T) {
 	home := tiersHome(t)
 	core := tiersCore(t)
@@ -293,6 +296,7 @@ func TestTiersResolveOutsideRepoFallsBackToUserScope(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` resolves the detected scope's ladder
 func TestTiersResolveUsageErrors(t *testing.T) {
 	tiersHome(t)
 	for name, argv := range map[string][]string{

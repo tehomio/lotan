@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -97,7 +99,7 @@ type BeadWriter interface {
 	Reopen(beadID, reason string) error
 	Close(beadID, reason string) error
 	// SetMetadata replaces beadID's metadata with a JSON object (the epic
-	// acceptance waiver).
+	// acceptance waiver and the bead update route).
 	SetMetadata(beadID string, metadata json.RawMessage) error
 }
 
@@ -141,8 +143,8 @@ type OpenPRSummaryLister interface {
 // defaultReleaseTrainPRTimeout bounds the forge lookup of GET /release-train.
 const defaultReleaseTrainPRTimeout = 10 * time.Second
 
-// CloseoutTrigger starts the deterministic archive, rebase and merge/release
-// pass for one pull request (the server-hosted closeout flow).
+// CloseoutTrigger starts the deterministic archive, conflict-only merge, and
+// push pass for one pull request (the server-hosted closeout flow).
 type CloseoutTrigger interface {
 	TriggerCloseout(ctx context.Context, repo hubstore.Repo, pr supervisorforge.PRSummary) error
 }
@@ -649,6 +651,7 @@ type approvalView struct {
 	DecisionNote string          `json:"decisionNote"`
 	CreatedAt    string          `json:"createdAt"`
 	ResolvedAt   string          `json:"resolvedAt,omitempty"`
+	Warnings     []string        `json:"warnings,omitempty"`
 }
 
 func rawJSON(s string) json.RawMessage {
@@ -703,6 +706,12 @@ type beadCreateRequest struct {
 	Parent string `json:"parent"`
 	// BlockedBy are existing beads that block the new one.
 	BlockedBy []string `json:"blockedBy"`
+	// CausedBy are existing beads or epics that caused the new one: a
+	// non-blocking caused-by edge.
+	CausedBy []string `json:"causedBy"`
+	// Metadata, when set, is a JSON object stored on the new bead (for
+	// example metadata.defect_origin).
+	Metadata json.RawMessage `json:"metadata"`
 	// TargetHost pins the bead to the worker host of that name (host:<h>).
 	TargetHost string `json:"targetHost"`
 	// TargetTags require workers carrying each tag (worker-tag:<t>).
@@ -723,17 +732,9 @@ type beadCreateRequest struct {
 }
 
 type beadCreateResponse struct {
-	Bead  beadView   `json:"bead"`
-	Drain *drainView `json:"drain"`
-}
-
-// nextDrainRank is one past the highest rank in existing.
-func nextDrainRank(existing []hubstore.Drain) int {
-	rank := 0
-	for _, e := range existing {
-		rank = max(rank, e.Rank+1)
-	}
-	return rank
+	Bead     beadView   `json:"bead"`
+	Drain    *drainView `json:"drain"`
+	Warnings []string   `json:"warnings,omitempty"`
 }
 
 // dedupLabelPrefix marks a fix bead's dedup key.
@@ -819,6 +820,14 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "fixesBead is not a valid bead id")
 		return
 	}
+	if err := checkBeadLinks(body.CausedBy, body.Metadata); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
+	if err := checkNewBeadMetadata(body.Metadata); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
 	labels := slices.Clone(body.Labels)
 	for _, l := range labels {
 		if strings.TrimSpace(l) == "" || strings.ContainsAny(l, "\n\r\x00") {
@@ -852,6 +861,16 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		"title": title, "targetHost": body.TargetHost, "targetTags": body.TargetTags, "drain": body.Drain,
 		"dedupKey": body.DedupKey, "fixesBead": body.FixesBead, "override": body.Override,
 	}}
+	var own ownerCheckResult
+	if body.FixesBead != "" {
+		var ok bool
+		own, ok = s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+			return ownerCoversFixesBead(owner, bw, body.FixesBead)
+		})
+		if !ok {
+			return
+		}
+	}
 	if body.Drain {
 		if why := s.guardrailViolation(repo, labels); why != "" {
 			s.deny(w, r, ev, http.StatusConflict, "guardrail-blocked", "an auto-drained bead "+why)
@@ -888,6 +907,7 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 	rec, err := bw.Create(doltbeads.CreateBeadRequest{
 		Title: title, Description: description, IssueType: body.IssueType, Priority: body.Priority,
 		Labels: labels, Parent: strings.TrimSpace(body.Parent), Blockers: body.BlockedBy,
+		CausedBy: body.CausedBy, Metadata: body.Metadata,
 	})
 	if err != nil {
 		status, code := trackerStatus(err)
@@ -901,7 +921,7 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 			DedupKey: body.DedupKey, LinkedBeadID: rec.ID, FixesBeadID: body.FixesBead,
 		})
 	}
-	out := beadCreateResponse{Bead: newBeadView(rec)}
+	out := beadCreateResponse{Bead: newBeadView(rec), Warnings: own.warnings}
 	if body.Drain {
 		existing, err := st.ListDrains(r.Context(), repo.HubRepoID)
 		if err != nil {
@@ -913,7 +933,7 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 			kind = string(drains.KindEpic)
 		}
 		d := hubstore.Drain{
-			HubRepoID: repo.HubRepoID, BeadID: rec.ID, Kind: kind, Rank: nextDrainRank(existing),
+			HubRepoID: repo.HubRepoID, BeadID: rec.ID, Kind: kind, Rank: hubstore.NextDrainRank(existing),
 			Note: redact.Secrets(strings.TrimSpace(body.DrainNote)), SetBy: actor(r), SetAt: s.auth.now(),
 		}
 		if err := st.PutDrain(r.Context(), d); err != nil {
@@ -926,7 +946,83 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 			SetAt: formatTime(d.SetAt),
 		}
 	}
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.succeed(w, r, ev, http.StatusCreated, out)
+}
+
+// maxBeadMetadataBytes bounds a bead's metadata document.
+const maxBeadMetadataBytes = 16 * 1024
+
+// checkBeadLinks validates the caused-by targets and metadata of a bead
+// request: each target must be a bead id and the metadata one JSON object.
+func checkBeadLinks(causedBy []string, metadata json.RawMessage) error {
+	for _, id := range causedBy {
+		if !beads.ValidID(id) {
+			return fmt.Errorf("causedBy %q is not a bead id", id)
+		}
+	}
+	if len(bytes.TrimSpace(metadata)) == 0 {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	switch {
+	case len(metadata) > maxBeadMetadataBytes:
+		return fmt.Errorf("metadata over %d bytes", maxBeadMetadataBytes)
+	case json.Unmarshal(metadata, &obj) != nil || obj == nil:
+		return errors.New("metadata must be a JSON object")
+	}
+	return nil
+}
+
+// openspecChangeKey is the epic metadata key that puts an epic under the
+// acceptance gate.
+const openspecChangeKey = "openspec_change"
+
+// checkNewBeadMetadata refuses gate records in a new bead's metadata: only the
+// acceptance gate and the deploy approval write them.
+func checkNewBeadMetadata(metadata json.RawMessage) error {
+	if len(bytes.TrimSpace(metadata)) == 0 {
+		return nil
+	}
+	_, err := protectBeadMetadata(nil, metadata)
+	return err
+}
+
+// protectBeadMetadata returns the document to store when requested replaces
+// existing. A gate record (the acceptance verdict, the deploy approval) and an
+// epic's OpenSpec change can be neither set, altered nor dropped this way,
+// or a supervisor token could pass or switch off a gate that needs a human:
+// an omitted key keeps its stored value and a differing one is an error. An
+// OpenSpec change may be added where there is none, which only adds the gate.
+func protectBeadMetadata(existing, requested json.RawMessage) (json.RawMessage, error) {
+	have, want := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(existing)) > 0 {
+		if err := json.Unmarshal(existing, &have); err != nil {
+			return nil, errors.New("the bead's stored metadata is not a JSON object")
+		}
+	}
+	if err := json.Unmarshal(requested, &want); err != nil || want == nil {
+		return nil, errors.New("metadata must be a JSON object")
+	}
+	for _, key := range []string{acceptance.MetadataKey, supervisorflows.DeployAttestationMetadataKey, openspecChangeKey} {
+		stored, isStored := have[key]
+		value, isRequested := want[key]
+		switch {
+		case !isRequested && isStored:
+			want[key] = stored
+		case isRequested && !isStored && key != openspecChangeKey,
+			isRequested && isStored && !equalJSON(stored, value):
+			return nil, fmt.Errorf("metadata key %q is owned by a gate and cannot be changed here", key)
+		}
+	}
+	return json.Marshal(want)
+}
+
+// equalJSON reports whether a and b are the same JSON value.
+func equalJSON(a, b json.RawMessage) bool {
+	var x, y any
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
 // readRepo resolves {repoId} for a read route and checks the principal's
@@ -1099,8 +1195,8 @@ func (s *Server) handleBeadShow(w http.ResponseWriter, r *http.Request) {
 type depEdit struct {
 	// DependsOn is the bead the edited bead depends on.
 	DependsOn string `json:"dependsOn"`
-	// Type is "blocks" (DependsOn blocks it) or "parent-child" (DependsOn is
-	// its parent).
+	// Type is "blocks" (DependsOn blocks it), "parent-child" (DependsOn is
+	// its parent) or "caused-by" (DependsOn caused it; never blocks).
 	Type string `json:"type"`
 }
 
@@ -1119,6 +1215,11 @@ type beadUpdateRequest struct {
 	// Release, when set, returns the bead to open with this reason.
 	Release *string   `json:"release"`
 	Deps    []depEdit `json:"deps"`
+	// CausedBy adds a non-blocking caused-by edge to each bead or epic.
+	CausedBy []string `json:"causedBy"`
+	// Metadata, when set, replaces the bead's metadata with a JSON object,
+	// except for the keys protectBeadMetadata keeps.
+	Metadata json.RawMessage `json:"metadata"`
 }
 
 // handleBeadUpdate serves PATCH /api/v1/repos/{repoId}/beads/{beadId}. The
@@ -1135,7 +1236,8 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("beadId")
 	switch {
-	case len(body.AddLabels)+len(body.RemoveLabels)+len(body.Deps) == 0 && body.Note == "" && body.Block == nil && body.Release == nil:
+	case len(body.AddLabels)+len(body.RemoveLabels)+len(body.Deps)+len(body.CausedBy) == 0 && len(bytes.TrimSpace(body.Metadata)) == 0 &&
+		body.Note == "" && body.Block == nil && body.Release == nil:
 		writeError(w, http.StatusBadRequest, "bad-request", "nothing to update")
 		return
 	case body.Block != nil && body.Release != nil:
@@ -1143,6 +1245,10 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	case len(body.Note) > maxNoteBytes:
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("note over %d bytes", maxNoteBytes))
+		return
+	}
+	if err := checkBeadLinks(body.CausedBy, body.Metadata); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
 		return
 	}
 	for _, l := range append(slices.Clone(body.AddLabels), body.RemoveLabels...) {
@@ -1166,6 +1272,23 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 	var steps []updateStep
 	for _, d := range body.Deps {
 		steps = append(steps, updateStep{"dep " + d.Type + " " + d.DependsOn, func() error { return bw.AddDep(id, d.DependsOn, d.Type) }})
+	}
+	for _, c := range body.CausedBy {
+		steps = append(steps, updateStep{"dep caused-by " + c, func() error { return bw.AddDep(id, c, "caused-by") }})
+	}
+	if len(bytes.TrimSpace(body.Metadata)) > 0 {
+		rec, err := bw.Show(id)
+		if err != nil {
+			status, code := trackerStatus(err)
+			s.fail(w, r, ev, status, code, fmt.Sprintf("read %s: %v", id, err))
+			return
+		}
+		metadata, err := protectBeadMetadata(rec.Metadata, body.Metadata)
+		if err != nil {
+			s.deny(w, r, ev, http.StatusConflict, "metadata-protected", err.Error())
+			return
+		}
+		steps = append(steps, updateStep{"metadata", func() error { return bw.SetMetadata(id, metadata) }})
 	}
 	for _, l := range body.AddLabels {
 		steps = append(steps, updateStep{"+label " + l, func() error { return bw.AddLabel(id, l) }})
@@ -1673,6 +1796,12 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+		return ownerCoversPR(owner, pr), nil
+	})
+	if !ok {
+		return
+	}
 	if !strings.EqualFold(pr.HeadSHA, body.HeadSHA) {
 		s.deny(w, r, ev, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the reviewed %s", pr.Number, pr.HeadSHA, body.HeadSHA))
 		return
@@ -1736,9 +1865,15 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
-	s.succeed(w, r, ev, http.StatusOK, map[string]any{
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	resp := map[string]any{
 		"merged": true, "number": pr.Number, "headSha": body.HeadSHA, "method": method, "classification": class, "override": body.Override,
-	})
+	}
+	if len(own.warnings) > 0 {
+		resp["warnings"] = own.warnings
+	}
+	s.succeed(w, r, ev, http.StatusOK, resp)
 }
 
 type prCloseoutRequest struct {
@@ -1747,10 +1882,10 @@ type prCloseoutRequest struct {
 }
 
 // handlePRCloseout serves POST /api/v1/repos/{repoId}/prs/{number}/closeout:
-// it starts the deterministic archive, merge-base and push pass without
-// merging the PR, including held PRs in patch-only mode.
+// it starts the deterministic archive, conflict-only base merge, and push pass
+// without merging the PR, including held PRs in patch-only mode.
 func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
-	_, repo, ok := s.actionRepo(w, r, actionPRCloseout)
+	st, repo, ok := s.actionRepo(w, r, actionPRCloseout)
 	if !ok {
 		return
 	}
@@ -1771,6 +1906,12 @@ func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+		return ownerCoversPR(owner, pr), nil
+	})
+	if !ok {
+		return
+	}
 	if body.HeadSHA != "" && !strings.EqualFold(pr.HeadSHA, body.HeadSHA) {
 		s.deny(w, r, ev, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the reviewed %s", pr.Number, pr.HeadSHA, body.HeadSHA))
 		return
@@ -1780,7 +1921,13 @@ func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Detail = map[string]any{"headSha": pr.HeadSHA}
-	s.succeed(w, r, ev, http.StatusAccepted, map[string]any{"accepted": true, "number": pr.Number, "headSha": pr.HeadSHA})
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	resp := map[string]any{"accepted": true, "number": pr.Number, "headSha": pr.HeadSHA}
+	if len(own.warnings) > 0 {
+		resp["warnings"] = own.warnings
+	}
+	s.succeed(w, r, ev, http.StatusAccepted, resp)
 }
 
 type prUpdateBranchRequest struct {
@@ -1807,6 +1954,12 @@ func (s *Server) handlePRUpdateBranch(w http.ResponseWriter, r *http.Request) {
 	}
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionPRUpdateBranch, Target: "#" + r.PathValue("number")}
 	pr, ok := s.openPR(w, r, prs, repo, ev)
+	if !ok {
+		return
+	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+		return ownerCoversPR(owner, pr), nil
+	})
 	if !ok {
 		return
 	}
@@ -1859,7 +2012,13 @@ func (s *Server) handlePRUpdateBranch(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("persist pr synced state failed", "repo", repo.HubRepoID, "pr", pr.Number, "err", uerr)
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
-	s.succeed(w, r, ev, http.StatusAccepted, map[string]any{"updated": true, "number": pr.Number, "headSha": pr.HeadSHA})
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	resp := map[string]any{"updated": true, "number": pr.Number, "headSha": pr.HeadSHA}
+	if len(own.warnings) > 0 {
+		resp["warnings"] = own.warnings
+	}
+	s.succeed(w, r, ev, http.StatusAccepted, resp)
 }
 
 // ---- release train ----
@@ -2058,6 +2217,12 @@ type deployRequest struct {
 	// ApprovalID names the approval card explicitly; otherwise the newest
 	// deploy card of the target is used.
 	ApprovalID string `json:"approvalId"`
+	// DeploySHA is the commit the deploy ships and PreviousSHA the one it
+	// replaces; the adapter's verify_command, soak window and
+	// rollback_command act on them. An unset PreviousSHA falls back to the
+	// last healthy soak's commit.
+	DeploySHA   string `json:"deploySha"`
+	PreviousSHA string `json:"previousSha"`
 }
 
 type deployResponse struct {
@@ -2072,6 +2237,10 @@ type deployResponse struct {
 	BlastPaths  []string `json:"blastMatches"`
 	ApprovalID  string   `json:"approvalId,omitempty"`
 	BlastReason string   `json:"blastCallout,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
+	// PostDeploy is the adapter's post-deploy verification and soak, set when
+	// the adapter declares a verify_command or a soak_window.
+	PostDeploy *postDeployView `json:"postDeploy,omitempty"`
 }
 
 func newDeployResponse(res hubdeploy.Result, approvalID string) deployResponse {
@@ -2122,6 +2291,55 @@ func approvalAdapter(a hubstore.Approval) string {
 	return d.Adapter
 }
 
+// approvalCommit is the commit SHA recorded on a deploy approval card, or ""
+// when none is recorded.
+func approvalCommit(a hubstore.Approval) string {
+	var d struct {
+		Commit string `json:"commit"`
+	}
+	if a.DetailsJSON == "" || json.Unmarshal([]byte(a.DetailsJSON), &d) != nil {
+		return ""
+	}
+	return strings.TrimSpace(d.Commit)
+}
+
+// commitSHAsMatch reports whether two commit SHAs match by case-insensitive
+// prefix (so a short SHA matches its full SHA in either direction).
+func commitSHAsMatch(a, b string) bool {
+	a, b = strings.ToLower(strings.TrimSpace(a)), strings.ToLower(strings.TrimSpace(b))
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	return a != "" && strings.HasPrefix(b, a)
+}
+
+func isCommitNotOnDefaultBranch(err error) bool {
+	return errors.Is(err, hubcloseout.ErrCommitNotOnDefaultBranch) || errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch)
+}
+
+// checkCallerPreviousSHA validates a caller-supplied previousSha rollback
+// target for hex commit syntax and default-branch ancestry, refusing and
+// auditing denied for every identity. Server-derived targets bypass this.
+func (s *Server) checkCallerPreviousSHA(w http.ResponseWriter, r *http.Request, repo hubstore.Repo, ev AuditEvent, sha string) bool {
+	if !hubcloseout.IsValidCommitSHA(sha) {
+		s.deny(w, r, ev, http.StatusBadRequest, "bad-request", "previousSha must be a 7-40 hex commit SHA")
+		return false
+	}
+	if s.opts.DeployCommitCheck == nil {
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable", "no deploy commit verifier is configured on this hub")
+		return false
+	}
+	if err := s.opts.DeployCommitCheck(r.Context(), repo, sha); err != nil {
+		if isCommitNotOnDefaultBranch(err) {
+			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", err.Error())
+			return false
+		}
+		s.fail(w, r, ev, http.StatusBadGateway, "git-error", err.Error())
+		return false
+	}
+	return true
+}
+
 // deployApprovalMatches reports whether approval a governs a deploy of
 // adapter for target in hubRepoID.
 func deployApprovalMatches(a hubstore.Approval, hubRepoID, target, adapter string) bool {
@@ -2147,18 +2365,36 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Adapter, body.BeadID = strings.TrimSpace(body.Adapter), strings.TrimSpace(body.BeadID)
+	body.DeploySHA, body.PreviousSHA = strings.TrimSpace(body.DeploySHA), strings.TrimSpace(body.PreviousSHA)
 	if body.Adapter == "" {
 		writeError(w, http.StatusBadRequest, "bad-request", "adapter is required")
+		return
+	}
+	if body.DeploySHA != "" && !hubcloseout.IsValidCommitSHA(body.DeploySHA) {
+		writeError(w, http.StatusBadRequest, "bad-request", "deploySha must be a 7-40 hex commit SHA")
 		return
 	}
 	if s.opts.Deployer == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "no deploy executor is configured on this hub")
 		return
 	}
+	if s.opts.DeployCommitCheck == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "no deploy commit verifier is configured on this hub")
+		return
+	}
 	target := cmp.Or(body.BeadID, body.Adapter)
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDeploy, Target: target}
 	detail := map[string]any{"adapter": body.Adapter, "bead": body.BeadID}
+	if body.PreviousSHA != "" {
+		detail["previousSha"] = body.PreviousSHA
+	}
 	ev.Detail = detail
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
@@ -2177,6 +2413,40 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("approval %s is not a deploy approval of adapter %s for %s in %s", approval.ApprovalID, body.Adapter, target, repo.HubRepoID))
 		return
 	}
+	cardCommit := ""
+	if found {
+		cardCommit = approvalCommit(approval)
+	}
+	if body.DeploySHA != "" && cardCommit != "" && !commitSHAsMatch(body.DeploySHA, cardCommit) {
+		s.deny(w, r, ev, http.StatusConflict, "approval-mismatch",
+			fmt.Sprintf("approval %s is for commit %s, not %s", approval.ApprovalID, cardCommit, body.DeploySHA))
+		return
+	}
+	commit := cmp.Or(body.DeploySHA, cardCommit)
+	if commit != "" {
+		detail["commit"] = commit
+	}
+	if !rt.DeployHold {
+		if commit == "" {
+			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", "deploy requires a commit SHA on the default branch")
+			return
+		}
+		if !hubcloseout.IsValidCommitSHA(commit) {
+			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", fmt.Sprintf("invalid commit SHA %q", commit))
+			return
+		}
+		if err := s.opts.DeployCommitCheck(r.Context(), repo, commit); err != nil {
+			if isCommitNotOnDefaultBranch(err) {
+				s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", err.Error())
+				return
+			}
+			s.fail(w, r, ev, http.StatusBadGateway, "git-error", err.Error())
+			return
+		}
+	}
+	if body.PreviousSHA != "" && !s.checkCallerPreviousSHA(w, r, repo, ev, body.PreviousSHA) {
+		return
+	}
 	state := hubdeploy.ApprovalNone
 	if found {
 		state = hubdeploy.ApprovalState(approval.Status)
@@ -2184,7 +2454,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.opts.Deployer.Execute(r.Context(), hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
-		DeployHold: rt.DeployHold, Approval: state,
+		DeployHold: rt.DeployHold, Approval: state, DeploySHA: commit, PreviousDeploySHA: body.PreviousSHA,
 	})
 	var failed *hubdeploy.FailedError
 	switch {
@@ -2195,11 +2465,14 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		}
 		s.deny(w, r, ev, http.StatusConflict, "deploy-hold", msg)
 		return
+	case isCommitNotOnDefaultBranch(err):
+		s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", err.Error())
+		return
 	case errors.Is(err, hubdeploy.ErrUnknownAdapter):
 		s.deny(w, r, ev, http.StatusNotFound, "unknown-adapter", err.Error())
 		return
 	case errors.Is(err, hubdeploy.ErrApprovalRequired):
-		s.deployNeedsApproval(w, r, st, repo, ev, body, target, approval, found, res, err)
+		s.deployNeedsApproval(w, r, st, repo, ev, body, commit, target, approval, found, res, err)
 		return
 	case errors.As(err, &failed):
 		detail["exitCode"], detail["timedOut"] = failed.Result.ExitCode, failed.Result.TimedOut
@@ -2216,6 +2489,45 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail["exitCode"], detail["dangerous"] = res.ExitCode, res.BlastRadius.Dangerous
+	out := newDeployResponse(res, approval.ApprovalID)
+	out.Warnings = own.warnings
+	applyOwnerConflictDetail(&ev, own)
+	if pd := s.postDeploy(); pd != nil {
+		post, perr := pd.Run(r.Context(), PostDeployRequest{
+			Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID,
+			DeploySHA: commit, PreviousSHA: body.PreviousSHA,
+		})
+		out.PostDeploy = newPostDeployView(post)
+		if post.Configured {
+			detail["soakId"], detail["soakStatus"] = post.Soak.SoakID, post.Soak.Status
+			s.publish(ChangeDefects, repo.HubRepoID)
+		}
+		if post.VerifyFailed && s.opts.Defects != nil {
+			dctx, dcancel := context.WithTimeout(context.WithoutCancel(r.Context()), regressionTimeout)
+			if derr := s.opts.Defects.DeployRegression(dctx, repo.HubRepoID, post.Soak, post.Reason); derr != nil {
+				s.log.Warn("defects flow was not told of the failed deploy", "soak", post.Soak.SoakID, "err", derr)
+			}
+			dcancel()
+		}
+		switch {
+		case perr != nil:
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", "post-deploy: "+perr.Error())
+			return
+		case post.VerifyFailed:
+			code, msg := "deploy-rolled-back", "the deploy was rolled back after its smoke check failed; holds are set"
+			if post.RollbackFailed {
+				code, msg = "rollback-failed", "the smoke check failed and the rollback did not leave a verified runtime; holds are set"
+			}
+			ev.Outcome, ev.Reason = AuditFailed, post.Reason
+			s.auditBestEffort(r, ev)
+			writeJSON(w, http.StatusBadGateway, struct {
+				Error   string `json:"error"`
+				Message string `json:"message"`
+				deployResponse
+			}{code, msg, out})
+			return
+		}
+	}
 	if body.BeadID != "" {
 		if bw, berr := s.beadWriter(repo); berr == nil {
 			if nerr := bw.Note(body.BeadID, fmt.Sprintf("lotan-server deployed adapter %s (%s)", body.Adapter, res.Duration.Round(time.Second))); nerr != nil {
@@ -2223,17 +2535,18 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.succeed(w, r, ev, http.StatusOK, newDeployResponse(res, approval.ApprovalID))
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
 // deployNeedsApproval answers a deploy refused for want of approval: 409,
 // opening a pending card when the target has none yet.
 func (s *Server) deployNeedsApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, repo hubstore.Repo, ev AuditEvent,
-	body deployRequest, target string, approval hubstore.Approval, found bool, res hubdeploy.Result, cause error,
+	body deployRequest, commit, target string, approval hubstore.Approval, found bool, res hubdeploy.Result, cause error,
 ) {
 	if !found {
 		details, _ := json.Marshal(map[string]any{
-			"adapter": body.Adapter, "bead": body.BeadID, "changedFiles": body.ChangedFiles,
+			"adapter": body.Adapter, "bead": body.BeadID, "commit": commit, "changedFiles": body.ChangedFiles,
 			"dangerous": res.BlastRadius.Dangerous, "callout": res.BlastRadius.Callout,
 		})
 		created, err := st.PutApproval(r.Context(), hubstore.Approval{
@@ -2346,6 +2659,19 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.decideReleasePRMergeApproval(w, r, st, a, body.Note, ev)
 		return
 	}
+	var own ownerCheckResult
+	if a.Kind == approvalKindDeploy && status == hubstore.ApprovalApproved {
+		if !s.checkDeployApprovalCommit(w, r, st, a, ev) {
+			return
+		}
+		var ok bool
+		own, ok = s.checkReleaseOwner(w, r, st, hubstore.Repo{HubRepoID: a.HubRepoID}, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+			return true, nil
+		})
+		if !ok {
+			return
+		}
+	}
 	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{ApprovalID: id, Status: status, DecidedBy: actor(r), Note: body.Note, Now: s.auth.now()})
 	switch {
 	case errors.Is(err, hubstore.ErrApprovalNotPending):
@@ -2368,9 +2694,54 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	if decided, err := st.GetApproval(r.Context(), id); err == nil {
 		a = decided
 	}
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, a.HubRepoID, own)
 	s.publish(ChangeApprovals, a.HubRepoID)
 	s.approvalDecided(r.Context(), a)
-	s.succeed(w, r, ev, http.StatusOK, newApprovalView(a))
+	out := newApprovalView(a)
+	out.Warnings = own.warnings
+	s.succeed(w, r, ev, http.StatusOK, out)
+}
+
+// checkDeployApprovalCommit enforces the default-branch commit guard before
+// approving a deploy card. Any refusal leaves the card pending and writes the
+// HTTP response + audit entry, returning false.
+func (s *Server) checkDeployApprovalCommit(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, ev AuditEvent) bool {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, ev, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return false
+	}
+	if s.opts.DeployCommitCheck == nil {
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable", "no deploy commit verifier is configured on this hub")
+		return false
+	}
+	commit := approvalCommit(a)
+	if commit == "" {
+		s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", "deploy approval card names no commit SHA")
+		return false
+	}
+	if !hubcloseout.IsValidCommitSHA(commit) {
+		s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", fmt.Sprintf("deploy approval card has invalid commit SHA %q", commit))
+		return false
+	}
+	repo, err := st.GetRepo(r.Context(), a.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		s.fail(w, r, ev, http.StatusNotFound, "repo-not-found", "no such repository: "+a.HubRepoID)
+		return false
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return false
+	}
+	if err := s.opts.DeployCommitCheck(r.Context(), repo, commit); err != nil {
+		if isCommitNotOnDefaultBranch(err) {
+			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", err.Error())
+			return false
+		}
+		s.fail(w, r, ev, http.StatusBadGateway, "git-error", err.Error())
+		return false
+	}
+	return true
 }
 
 // decideRenovateMergeApproval executes an operator approval of a renovate-merge
@@ -2678,6 +3049,12 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &decideEv, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 	// Fast-fail before the forge round trip; re-checked under releaseMergeMu
 	// right before the approval is resolved.
 	if blocker, err := releaseInFlight(r.Context(), st, repo.HubRepoID, details.PRNumber); err != nil {
@@ -2791,11 +3168,13 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 	if decided, gerr := st.GetApproval(dctx, a.ApprovalID); gerr == nil {
 		a = decided
 	}
+	applyOwnerConflictDetail(&decideEv, own)
 	decideEv.Outcome = AuditOK
 	s.auditBestEffort(dr, decideEv)
 	s.publish(ChangeApprovals, a.HubRepoID)
 
 	mergeEv.Detail = mergeDetail(map[string]any{"classification": class, "mode": rt.Mode})
+	applyOwnerConflictDetail(&mergeEv, own)
 	mergeErr := s.opts.PullRequests.MergePR(r.Context(), repo, req)
 	// The forge call may outlive dctx's budget, so post-merge writes get a
 	// fresh bounded context rather than stranding the row in merging.
@@ -2823,10 +3202,13 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		row.MergedAt = &now
 		row.LastError = ""
 	})
+	s.touchOwnerIfNeeded(mctx, st, repo.HubRepoID, own)
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.publish(ChangeReleasePRs, repo.HubRepoID)
 	s.approvalDecided(mctx, a)
-	s.succeed(w, mr, mergeEv, http.StatusOK, newApprovalView(a))
+	out := newApprovalView(a)
+	out.Warnings = own.warnings
+	s.succeed(w, mr, mergeEv, http.StatusOK, out)
 }
 
 // releaseClaimRefusal is a refusal found while claiming the release slot.

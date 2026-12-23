@@ -170,6 +170,9 @@ type apiModeWorld struct {
 	schedulers []*scheduler.Scheduler
 	reports    []scheduler.TickReport
 	notices    []string
+	// emitted is every document the conductor handed Emit, rendered as the
+	// CLI's emitter prints it (text or --json, as the command asked).
+	emitted bytes.Buffer
 }
 
 // apiModeNewWorld builds a world whose config file carries usage (the
@@ -262,7 +265,11 @@ func (w *apiModeWorld) stub(t *testing.T) {
 				w.mu.Unlock()
 				return ""
 			},
-			Emit:  func(any, string, bool) {},
+			Emit: func(payload any, text string, asJSON bool) {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				emitTo(&w.emitted, io.Discard, payload, text, asJSON)
+			},
 			Sleep: func(float64) {},
 			Clock: func() float64 { return 0 },
 			Notify: func(m string) {
@@ -438,6 +445,7 @@ var apiModePaths = []struct {
 
 // Scope item 3: in API mode neither tick path builds the usage wiring or
 // attempts any of its work, while host pressure still sizes the fleet.
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#API billing mode builds no subscription usage machinery
 func TestAPIModeTickPathsRunNoUsageMachinery(t *testing.T) {
 	for _, path := range apiModePaths {
 		t.Run(path.name, func(t *testing.T) {
@@ -666,6 +674,7 @@ func (w *apiModeWorld) requireSubscriptionReadsBack(t *testing.T, seeded throttl
 // Scope item 4: an API-mode tick leaves a recorded halt, hardening and
 // pending handoff exactly as they were, closes no pane, and a later
 // subscription wiring reads them back unchanged.
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#API billing mode builds no subscription usage machinery
 func TestAPIModeLeavesRecordedUsageStateAlone(t *testing.T) {
 	counts := apiModeCountUsage(t)
 	stderr := apiModeCaptureStderr(t)

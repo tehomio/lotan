@@ -160,7 +160,7 @@ test("review calls route to the available non-self provider with the lowest used
   try {
     let snapshot: ReturnType<typeof makeSnapshot> | typeof SNAPSHOT_ABSENT = makeSnapshot({ anthropic: 20, "openai-codex": 65, "google-ai-ultra": 30 });
     const pi = makePi();
-    registerReviewerRouting(pi.api, { read: async () => snapshot, readFallback: async () => UNLATCHED, now: () => NOW });
+    registerReviewerRouting(pi.api, { env: {}, read: async () => snapshot, readFallback: async () => UNLATCHED, now: () => NOW });
     await pi.emit("session_start", {}, { cwd: ws });
 
     // An anthropic account-slot pane never picks anthropic, however healthy; gemini beats codex.
@@ -208,7 +208,7 @@ test("review calls fall back to the pane's own provider when every other provide
   try {
     let snapshot: ReturnType<typeof makeSnapshot> | typeof SNAPSHOT_ABSENT | null = makeSnapshot({ "google-ai-ultra": 90 });
     const pi = makePi();
-    registerReviewerRouting(pi.api, { read: async () => snapshot, readFallback: async () => UNLATCHED, now: () => NOW });
+    registerReviewerRouting(pi.api, { env: {}, read: async () => snapshot, readFallback: async () => UNLATCHED, now: () => NOW });
     await pi.emit("session_start", {}, { cwd: ws });
 
     assert.equal(
@@ -396,6 +396,7 @@ test("session_start registers a lotan-agy external-cli agent for each delegable 
   }
 });
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Blocking single-call `lotan-agy-*` invocations use `tasks` array for `pi-subagents` 0.91
 test("a latched google-ai-ultra pane delegates builders to agy and keeps reviews on native Claude", async () => {
   const ws = makeWorkspace();
   const journal = writeJournal([{ event: "run.spawned", data: { provider: "google-ai-ultra", agy_fallback: true, spawn: "s1" } }]);
@@ -490,6 +491,8 @@ function latchedGeminiPane(home: string, env: Record<string, string> = {}) {
   return { journal, deps, cleanup: () => rmSync(dirname(journal), { recursive: true, force: true }) };
 }
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Fail-closed `agy` agent discovery across plugin, user, and workspace paths
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Canonical and user-overlay persona delegation parity
 test("a consumer worktree without .lotan delegates every canonical builder via user-scope launch.mjs and Gemini agents", async () => {
   const ws = makeWorkspace({ settings: false, personas: [] });
   const home = mkdtempSync(join(tmpdir(), "lotan-routing-home-"));
@@ -516,6 +519,7 @@ test("a consumer worktree without .lotan delegates every canonical builder via u
   }
 });
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Fail-closed `agy` agent discovery across plugin, user, and workspace paths
 test("agy agents register only when agy can load them from the workspace, failing closed to Pi/Claude", async () => {
   const ws = makeWorkspace({ settings: false, personas: [] });
   const outside = mkdtempSync(join(tmpdir(), "lotan-routing-outside-"));
@@ -561,6 +565,7 @@ test("agy agents register only when agy can load them from the workspace, failin
   }
 });
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Canonical and user-overlay persona delegation parity
 test("overlay persona registers once as lotan-ovl-<name>, disposes on repeat session_start and session_shutdown, and rewrites single/tasks/chain calls", async () => {
   const home = mkdtempSync(join(tmpdir(), "lotan-routing-home-"));
   const rendered = mkdtempSync(join(tmpdir(), "lotan-routing-rendered-"));

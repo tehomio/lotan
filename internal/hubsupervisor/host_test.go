@@ -2,6 +2,7 @@ package hubsupervisor_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -602,4 +603,153 @@ func TestHostRunFiresShortReleasePRsIntervalPromptly(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestHostRaisesOneReleaseOwnerIdleEscalationAfter12Hours(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	c := &clock{t: rpStart}
+	if _, err := st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{
+		HubRepoID: repoID, OwnerRole: "admin", OwnerName: "aaron",
+		PRs: []int{510}, Epics: []string{"lotan-lgw5"}, Note: "0.17.0 by hand", Now: c.t,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sink := &fakeSink{}
+	h := newHost(t, hubsupervisor.Options{
+		Sink:          sink,
+		ReleaseOwners: st,
+		Now:           c.now,
+	})
+
+	// Before 12 hours: no escalation.
+	c.t = rpStart.Add(11*time.Hour + 59*time.Minute)
+	if err := h.CheckReleaseOwners(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if wakes := sink.got(); len(wakes) != 0 {
+		t.Fatalf("wakes before 12h = %v, want none", wakes)
+	}
+
+	// At 12 hours: one release-owner-idle escalation.
+	c.t = rpStart.Add(12 * time.Hour)
+	if err := h.CheckReleaseOwners(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wakes := sink.got()
+	if len(wakes) != 1 || wakes[0].GetFlow() != hubsupervisor.ReleaseOwnerFlowName || wakes[0].GetKind() != hubsupervisor.WakeReleaseOwnerIdle || wakes[0].GetHubRepoId() != repoID {
+		t.Fatalf("wakes at 12h = %v, want one release-owner-idle wake for %s", wakes, repoID)
+	}
+	var exc supervisorflows.WakeException
+	if err := json.Unmarshal([]byte(wakes[0].GetDetailsJson()), &exc); err != nil {
+		t.Fatalf("unmarshal details: %v", err)
+	}
+	if exc.Severity != supervisorflows.WakeEscalate || exc.Facts["owner_name"] != "aaron" {
+		t.Fatalf("wake exception = %+v, want escalate for aaron", exc)
+	}
+
+	// Subsequent ticks during the same idle episode do not repeat the wake.
+	c.t = rpStart.Add(13 * time.Hour)
+	if err := h.CheckReleaseOwners(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if wakes := sink.got(); len(wakes) != 1 {
+		t.Fatalf("wakes on repeat idle tick = %d, want still 1", len(wakes))
+	}
+
+	// An owner action resets the 12-hour idle timer.
+	if err := st.TouchReleaseOwner(ctx, repoID, c.t); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(11 * time.Hour)
+	if err := h.CheckReleaseOwners(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if wakes := sink.got(); len(wakes) != 1 {
+		t.Fatalf("wakes 11h after touch = %d, want still 1", len(wakes))
+	}
+
+	c.t = c.t.Add(time.Hour)
+	if err := h.CheckReleaseOwners(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if wakes := sink.got(); len(wakes) != 2 {
+		t.Fatalf("wakes 12h after touch = %d, want 2", len(wakes))
+	}
+
+	// Returning ownership clears the idle state.
+	if err := st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(time.Hour)
+	if err := h.CheckReleaseOwners(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if wakes := sink.got(); len(wakes) != 2 {
+		t.Fatalf("wakes after return = %d, want still 2", len(wakes))
+	}
+}
+
+func TestDeployRunnerRefusesCommitNotOnDefaultBranch(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	const epicSHA = "2222222222222222222222222222222222222222"
+	cfg := config.DefaultSupervisor()
+	cfg.Deploy.Enabled, cfg.Deploy.RequireApproval = true, false
+	approvals := &hubsupervisor.Approvals{Store: st}
+	runner := &fakeRunner{}
+	sink := &fakeSink{}
+
+	var verifiedRepo, verifiedCommit string
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.DeployFlow{
+			Source: &supervisorflows.FakeDeploySource{
+				Commit: epicSHA,
+				List: []supervisorflows.DeployBead{
+					{ClientID: "c1", Repo: repoID, Bead: "d-epic", Unblocked: true, Files: []string{"cmd/x.go"}},
+				},
+			},
+			Approvals: approvals,
+		}},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Sink:     sink,
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"k8s": {Command: []string{"/usr/bin/deploy"}}},
+				Runner:   runner,
+				VerifyCommit: func(_ context.Context, hubRepoID, commit string) error {
+					verifiedRepo, verifiedCommit = hubRepoID, commit
+					return hubdeploy.ErrCommitNotOnDefaultBranch
+				},
+			},
+			Approvals: approvals,
+			Trains:    st,
+			Audit:     st,
+			Adapter:   func(string, string) string { return "k8s" },
+		},
+	})
+
+	if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if verifiedRepo != repoID || verifiedCommit != epicSHA {
+		t.Fatalf("VerifyCommit received (%q, %q), want (%q, %q)", verifiedRepo, verifiedCommit, repoID, epicSHA)
+	}
+	if runner.count() != 0 {
+		t.Fatalf("deploy ran %d time(s) for non-default-branch commit", runner.count())
+	}
+	failed := 0
+	for _, w := range sink.got() {
+		if w.GetKind() == hubsupervisor.WakeDeployFailed {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("wakes = %v, want 1 %s", sink.got(), hubsupervisor.WakeDeployFailed)
+	}
+	rows, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+	if err != nil || len(rows) != 1 || rows[0].Outcome != hubstore.AuditDenied {
+		t.Fatalf("audit rows = %+v, %v; want 1 denied row", rows, err)
+	}
 }

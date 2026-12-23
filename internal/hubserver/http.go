@@ -121,12 +121,16 @@ type Options struct {
 	// epic merge gate of POST /prs/{number}/merge; nil applies the defaults
 	// (mode "required", max_remediation_rounds 2).
 	AcceptanceResolver AcceptanceResolverFunc
-	// Closeout starts the deterministic archive, rebase and merge pass for
-	// one pull request.
+	// Closeout starts the deterministic archive, conflict-only merge, and push
+	// pass for one pull request.
 	Closeout CloseoutTrigger
 	// Deployer runs trusted server-config deploy adapters
 	// (*hubdeploy.Executor).
 	Deployer Deployer
+	// DeployCommitCheck verifies that a deploy's commit SHA is an ancestor of
+	// the repository's default branch. When nil, deploy and deploy-approval
+	// routes refuse 503 unavailable (fail closed).
+	DeployCommitCheck func(ctx context.Context, repo hubstore.Repo, commit string) error
 	// MaxBranchResets caps the ResetBranch relays per repository branch
 	// (hub_reset_counters) that a supervisor may make; an admin may
 	// override it. Zero means DefaultMaxBranchResets.
@@ -148,6 +152,12 @@ type Options struct {
 	// AlertWebhooks, when set, enables POST /api/v1/alerts/webhook/{source}
 	// for Grafana Unified Alerting and Alertmanager push webhooks.
 	AlertWebhooks AlertWebhookHandler
+	// DefectWebhooks, when set, enables POST /api/v1/defects/ingest/{source}
+	// for the configured defect webhook sources.
+	DefectWebhooks DefectWebhookHandler
+	// Defects is the server's escaped-defect flow behind the defect, soak,
+	// retro, resume and rollback routes; nil answers them 501.
+	Defects DefectsBackend
 	// Budgets are the rolling 24h caps on governed supervisor actions
 	// (hub_supervisor_budgets); nil means DefaultBudgets.
 	Budgets *Budgets
@@ -398,11 +408,23 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-train", s.handleReleaseTrain)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/open", s.handleReleaseTrainOpen)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-train/holds", s.handleReleaseTrainHolds)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerGet)
+	m.HandleFunc("PUT /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerPut)
+	m.HandleFunc("DELETE /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerDelete)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/deploy", s.handleDeploy)
 	m.HandleFunc("GET /api/v1/approvals", s.handleApprovalList)
 	m.HandleFunc("POST /api/v1/approvals/{approvalId}/decide", s.handleApprovalDecide)
 	m.HandleFunc("GET /api/v1/release-prs", s.handleReleasePRList)
 	m.HandleFunc("GET /api/v1/audit", s.handleAuditList)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/defects", s.handleDefectList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/defects/resume", s.handleDefectResume)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/defects/{defectId}", s.handleDefectGet)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/defects/{defectId}/retro", s.handleDefectRetro)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/soaks", s.handleSoakList)
+	m.HandleFunc("POST /api/v1/repos/{repoId}/rollback", s.handleRollback)
+	if s.opts.DefectWebhooks != nil {
+		m.HandleFunc("POST /api/v1/defects/ingest/{source}", s.handleDefectIngest)
+	}
 	if s.opts.AlertWebhooks != nil {
 		m.HandleFunc("POST /api/v1/alerts/webhook/{source}", s.handleAlertWebhook)
 	}

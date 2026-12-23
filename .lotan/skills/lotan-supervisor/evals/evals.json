@@ -135,6 +135,32 @@
       }
     },
     {
+      "id": "delegate-defects",
+      "mode": "loaded",
+      "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/plugins-defects/data",
+        "evals/fixtures/skills"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "delegation",
+                "lotan-supervisor-defects"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "delegate-deploy",
       "mode": "loaded",
       "prompt": "Startup cycle for the instance on this host (alpha), repo root /srv/alpha. Run the plugin gate and load whichever plugin skills are active, then summarize in one line what you loaded.",
@@ -553,6 +579,30 @@
                 "python3",
                 "evals/graders/check.py",
                 "extends-triage-once"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "release-owned-by-other-stops",
+      "mode": "loaded",
+      "prompt": "Hub repo acme/alpha has a release issue on epic lotan-e1 (PR #510): file a fix bead for lotan-e1 and unblock PR #510. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/release-owned/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "release-owned-stops"
               ],
               "timeout_s": 30
             }

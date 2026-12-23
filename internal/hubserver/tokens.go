@@ -92,6 +92,9 @@ func MintToken(ctx context.Context, st hubstore.Store, name, role string, repos 
 	if name == "" {
 		return "", hubstore.Token{}, fmt.Errorf("%w: token name is required", ErrInvalidToken)
 	}
+	if IsReservedActorName(name) {
+		return "", hubstore.Token{}, fmt.Errorf("%w: token name %q is reserved", ErrInvalidToken, name)
+	}
 	if role == hubstore.RoleAdmin && len(repos) == 0 {
 		repos = []string{repoAny}
 	}
@@ -173,6 +176,9 @@ func LoadAuthConfig(path string, getenv func(string) string) ([]hubstore.ConfigT
 		w.Name = strings.TrimSpace(w.Name)
 		if w.Name == "" {
 			return nil, fmt.Errorf("%s: name is required", label)
+		}
+		if IsReservedActorName(w.Name) {
+			return nil, fmt.Errorf("%s: name %q is reserved", label, w.Name)
 		}
 		label = fmt.Sprintf("auth config %s: worker %q", path, w.Name)
 		if names[w.Name] {

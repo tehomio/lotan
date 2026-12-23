@@ -56,6 +56,7 @@ func TestLoadOverlayPersonaTiers(t *testing.T) {
 // .agents/overlay/ is never read (even when RepoRoot is set and .agents/overlay
 // holds a persona or malformed TOML), while both user overlay layers add
 // personas.
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#The tier ladder composes core, user and committed layers
 func TestLoadLayeredUsesUserOverlaysAndIgnoresCommittedOverlay(t *testing.T) {
 	core, repo := t.TempDir(), t.TempDir()
 	privateRoot, _ := privateHome(t)

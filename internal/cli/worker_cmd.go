@@ -330,6 +330,7 @@ func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
 	spec.ServerAddress = cfg.Server.Address
 	spec.ServerTokenFile = cfg.Server.TokenFile
 	spec.ServerAdminTokenFiles = hubAdminTokenFiles(cfg.Server)
+	spec.ServerSupervisorTokenFiles = supervisorTokenFiles(cfg.Server)
 	if cfg.StateDir != "" {
 		spec.SchedulerRunDir = filepath.Join(cfg.StateDir, "runs", config.SchedulerRunID)
 	}

@@ -109,6 +109,7 @@ func TestTickDrainClosesFinishedSubEpicsThenEpic(t *testing.T) {
 
 // TestTickDrainHeldOnlyByNoAutoEnds pins that a drain whose only unfinished
 // bead is a no-auto sub-epic closes nothing and ends naming the held epics.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Each drain ends and fails on its own
 func TestTickDrainHeldOnlyByNoAutoEnds(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
@@ -129,6 +130,7 @@ func TestTickDrainHeldOnlyByNoAutoEnds(t *testing.T) {
 
 // TestTickDrainHeldOnlyByNeedsHumanEnds pins that a needs-human sub-epic is
 // held, never closed, and a drain held only by it ends naming it.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Each drain ends and fails on its own
 func TestTickDrainHeldOnlyByNeedsHumanEnds(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
@@ -144,6 +146,7 @@ func TestTickDrainHeldOnlyByNeedsHumanEnds(t *testing.T) {
 
 // TestTickDrainHeldOnlyByActiveOpenSpecChangeEnds pins that a sub-epic whose
 // OpenSpec change is still active holds the drain, which ends naming it.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Each drain ends and fails on its own
 func TestTickDrainHeldOnlyByActiveOpenSpecChangeEnds(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
@@ -178,6 +181,8 @@ func TestTickDrainOnHeldCapabilityEpicEnds(t *testing.T) {
 // TestTickDrainFailedCloseKeepsDrainThenParks pins that a failing close of
 // the drain epic keeps the drain active for two ticks, reporting each
 // failure, and the third consecutive failure ends it and parks the epic.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A failing epic close is retried and then parked
+// @spec-ref: openspec/specs/lotan/admission/spec.md#The third consecutive close failure parks the epic
 func TestTickDrainFailedCloseKeepsDrainThenParks(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{ecEpic("tevel-e")}, nil)
@@ -216,6 +221,7 @@ func TestTickDrainFailedCloseKeepsDrainThenParks(t *testing.T) {
 // TestTickCeilingDrainClosesSubEpicKeepsEpic pins that a ceiling drain closes
 // a finished sub-epic, keeps its epic while above-ceiling work remains, and
 // ends with the existing ceiling reason.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A ceiling drain keeps its epic open while work above the ceiling remains
 func TestTickCeilingDrainClosesSubEpicKeepsEpic(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{ecEpic("tevel-e")}, map[string][]beads.Record{
@@ -237,6 +243,7 @@ func TestTickCeilingDrainClosesSubEpicKeepsEpic(t *testing.T) {
 
 // TestTickBacklogClosesAdmittedFinishedEpic pins that with no drain an
 // admitted childless epic is closed in one tick, with no focus_epic.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#The backlog closes the finished epics this fleet admits
 func TestTickBacklogClosesAdmittedFinishedEpic(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{backlogEpic("tevel-a")}, nil)
@@ -260,6 +267,7 @@ func TestTickBacklogClosesAdmittedFinishedEpic(t *testing.T) {
 
 // TestTickPausedFleetStillClosesFinishedEpics pins that a paused tick still
 // closes a finished admitted epic: closing one admits no work.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Epic closes run on every tick
 func TestTickPausedFleetStillClosesFinishedEpics(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{backlogEpic("tevel-a")}, nil)
@@ -275,6 +283,7 @@ func TestTickPausedFleetStillClosesFinishedEpics(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#An epic whose OpenSpec change is still active is never closed
 func TestTickBacklogCapabilityEpicTerminalGate(t *testing.T) {
 	for _, tc := range []struct {
 		name, gate   string // gate is raw JSON; empty means absent
@@ -336,6 +345,7 @@ func TestTickBacklogCapabilityEpicTerminalGate(t *testing.T) {
 // TestTickBacklogFailedCloseParksAfterThree pins the backlog's failure bound:
 // a sub-epic beneath an admitted epic that fails to close three ticks running
 // is parked, and once parked neither it nor its admitted parent is closed.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#The third consecutive close failure parks the epic
 func TestTickBacklogFailedCloseParksAfterThree(t *testing.T) {
 	w := newWorld(t)
 	ecTree(w, []beads.Record{backlogEpic("tevel-a")}, map[string][]beads.Record{

@@ -135,6 +135,7 @@ describe("Release PRs panel", () => {
     for (const text of ["Awaiting CI", "minor", "CI pending", "Behind main", "component web", "version 1.4.0"]) {
       expect(rows[0].textContent).toContain(text);
     }
+    expect(open.getByText("Behind main").className).toContain("bg-neutral-tint");
 
     // An unsafe URL is never a link; the error is spelled out.
     expect(within(rows[1]).queryByRole("link")).toBeNull();

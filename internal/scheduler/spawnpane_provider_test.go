@@ -144,6 +144,7 @@ func TestPaneProviderDispatchUsesRedistributedCap(t *testing.T) {
 
 // With every other provider halted cross_family is false, while provider
 // selection still follows headroom (codex here) with no settings swap.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Same-family fallback is applied per pane worktree
 func TestPaneProviderSpawnFalseCrossFamilyWhenOthersHalted(t *testing.T) {
 	w := providerWorld(t, paneProviderSettings)
 	seedWorktree(t, w, "tevel-c1")

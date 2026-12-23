@@ -972,3 +972,24 @@ func TestSandboxIsolatedFailsClosedOnSeatbeltAndMissingPasta(t *testing.T) {
 		t.Errorf("bwrap.Wrap(isolated) without pasta = %v, want errs.ErrConfig", err)
 	}
 }
+
+func TestSandboxMasksSupervisorTokenFiles(t *testing.T) {
+	outside := t.TempDir()
+	sup := filepath.Join(outside, "supervisor.token")
+	if err := os.WriteFile(sup, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{
+		WorktreeDir: t.TempDir(), HomeDir: fakeHome(t), ServerSupervisorTokenFiles: []string{sup},
+		ExtraRO: []string{outside},
+	}
+	ms := bwrapMounts(t, bwrapWrap(t, fakeHost("linux"), spec).Argv)
+	bind := slices.IndexFunc(ms, func(m mount) bool { return m.dest == outside })
+	if last, m := lastMount(ms, sup); bind < 0 || last < bind || m.op != "--ro-bind" || m.src != "/dev/null" {
+		t.Errorf("supervisor token %s must be masked after the bind that holds it: %v", sup, ms)
+	}
+	_, profile := seatbeltWrap(t, Host{TempDir: t.TempDir()}, spec)
+	if !strings.Contains(profile, "(literal "+sbString(real(t, sup))+")") {
+		t.Errorf("seatbelt profile does not deny the supervisor token %s:\n%s", sup, profile)
+	}
+}

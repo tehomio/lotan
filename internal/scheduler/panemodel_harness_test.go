@@ -60,6 +60,7 @@ func harnessWorld(t *testing.T, kind string, command []string, ladder string) *w
 // TestPaneModelHarnessResolvesFromTheLadder: a Claude pane has no Pi settings
 // file; {model} and {effort} are the ladder's provider-local ids for the
 // orchestrator persona and run.spawned records them.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Build pane model comes from the orchestrator persona
 func TestPaneModelHarnessResolvesFromTheLadder(t *testing.T) {
 	w := harnessWorld(t, config.WorkerHarnessClaude, []string{"claude", "--model", "{model}", "--effort", "{effort}", "/build {bead}"}, harnessLadder("deep"))
 	w.tickOne()
@@ -216,6 +217,7 @@ func bedrockLadder() string {
 // TestPaneModelHarnessStartsOnTheLadderDefaultProvider: a Claude pane on a
 // ladder that binds only bedrock starts there — run.spawned carries provider
 // bedrock with the bedrock model and effort, and the argv carries that model.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Multi-harness worker execution
 func TestPaneModelHarnessStartsOnTheLadderDefaultProvider(t *testing.T) {
 	w := harnessWorld(t, config.WorkerHarnessClaude, []string{"claude", "--model", "{model}", "--effort", "{effort}", "/build {bead}"}, bedrockLadder())
 	w.tickOne()

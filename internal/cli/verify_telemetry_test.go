@@ -38,6 +38,7 @@ func verifyTelemetryEnv(t *testing.T) (repo, pi, otlp string) {
 }
 
 // The subtests are ordered: each builds on the state the previous one left.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify reports telemetry status informationally
 func TestVerifyReportsHarnessBundleMissingAndTelemetryStatus(t *testing.T) {
 	repo, pi, otlp := verifyTelemetryEnv(t)
 
@@ -132,6 +133,7 @@ func TestVerifyReportsHarnessBundleMissingAndTelemetryStatus(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify reports telemetry status informationally
 func TestVerifyTelemetryNoConfigPath(t *testing.T) {
 	verifyEnv(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -211,6 +213,7 @@ func verifyTelemetryJSONExit(t *testing.T, wantCode int, global ...string) (stri
 // TestVerifyTelemetryDisabledMarker: a marker file is reported as disabled,
 // distinct from configured and from not configured, and no file value other
 // than an endpoint host is printed.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify reports telemetry status informationally
 func TestVerifyTelemetryDisabledMarker(t *testing.T) {
 	repo, _, otlp := verifyTelemetryEnv(t)
 	content := "LOTAN_TELEMETRY_DISABLED=true\nLOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=team=attr-SENTINEL\nLOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES=4242\n"

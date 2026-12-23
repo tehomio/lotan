@@ -30,6 +30,7 @@ func spawnPayload(extra d) d {
 	return payload
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Tier on run.spawned
 func TestSpawnedTierFoldsIntoRunState(t *testing.T) {
 	state := Replay("tevel-a1", tierJournal(spawnPayload(d{events.RunSpawnedTierKey: "capable"})))
 	if state.Tier != "capable" {
@@ -37,6 +38,7 @@ func TestSpawnedTierFoldsIntoRunState(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Tier on run.spawned
 func TestSpawnedWithoutTierLeavesTierEmptyAndChangesNothingElse(t *testing.T) {
 	without := Replay("tevel-a1", tierJournal(spawnPayload(nil)))
 	if without.Tier != "" {
@@ -49,6 +51,7 @@ func TestSpawnedWithoutTierLeavesTierEmptyAndChangesNothingElse(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Tier on run.spawned
 func TestReviveWithoutTierKeepsTheSpawnedTier(t *testing.T) {
 	state := Replay("tevel-a1", tierJournal(
 		spawnPayload(d{events.RunSpawnedTierKey: "frontier"}),
@@ -80,6 +83,8 @@ func TestNonStringTierIsIgnored(t *testing.T) {
 
 // A released run can be spawned again under the same run id; a persona with no
 // tier then must not inherit the previous spawn's.
+//
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Tier on run.spawned
 func TestRespawnWithoutTierDoesNotInheritThePreviousTier(t *testing.T) {
 	state := Replay("tevel-a1", tierJournal(
 		spawnPayload(d{events.RunSpawnedTierKey: "frontier"}),

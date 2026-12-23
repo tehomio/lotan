@@ -8,6 +8,7 @@ import (
 	"testing"
 )
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Unified local-only built-in supervisor plugin tables
 func TestSupervisorPluginDefaults(t *testing.T) {
 	sup := mustLoad(t, "").Supervisor
 	if sup.Closeout != (SupervisorCloseout{MaxRebaseRounds: 3, MaxFixRounds: 3, AutoCloseResearchEpics: true, ReleasePleaseWaitMins: 5}) ||
@@ -21,8 +22,8 @@ func TestSupervisorPluginDefaults(t *testing.T) {
 		t.Fatalf("Plugins = %#v, want empty non-nil map", sup.Plugins)
 	}
 	builtins := BuiltinSupervisorPlugins()
-	if len(builtins) != 8 {
-		t.Fatalf("built-ins = %d, want 8", len(builtins))
+	if len(builtins) != 9 {
+		t.Fatalf("built-ins = %d, want 9", len(builtins))
 	}
 	for _, d := range builtins {
 		if d.Enabled(sup) || d.Active(sup) {
@@ -31,12 +32,13 @@ func TestSupervisorPluginDefaults(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Unified local-only built-in supervisor plugin tables
 func TestBuiltinSupervisorPluginRegistry(t *testing.T) {
 	var names []string
 	for _, d := range BuiltinSupervisorPlugins() {
 		names = append(names, d.Name)
 	}
-	want := []string{"alerts", "closeout", "deploy", "host_hygiene", "renovate", "self_release", "unblock", "vault"}
+	want := []string{"alerts", "closeout", "defects", "deploy", "host_hygiene", "renovate", "self_release", "unblock", "vault"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("names = %v, want %v", names, want)
 	}
@@ -67,6 +69,7 @@ func TestBuiltinSupervisorPluginRegistry(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Unified local-only built-in supervisor plugin tables
 func TestSupervisorBuiltinPluginPerRepoOverridePreservesGlobalFields(t *testing.T) {
 	repo := newRepo(t)
 	writeUserGlobal(t, "[supervisor.closeout]\nenabled = true\nmax_fix_rounds = 7\n"+
@@ -93,6 +96,7 @@ func TestSupervisorBuiltinPluginPerRepoOverridePreservesGlobalFields(t *testing.
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only custom supervisor plugins (`[supervisor.plugins.<name>]`)
 func TestSupervisorCustomPluginsMergeByNameAndConfigKey(t *testing.T) {
 	repo := newRepo(t)
 	writeUserGlobal(t, "[supervisor.plugins.backups]\nenabled = false\nskill = \"~/skills/backups.md\"\n"+
@@ -121,6 +125,8 @@ func TestSupervisorCustomPluginsMergeByNameAndConfigKey(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only custom supervisor plugins (`[supervisor.plugins.<name>]`)
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only optional deterministic `command` check hook on `[supervisor.plugins.<name>]`
 func TestSupervisorPluginInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 	for _, tc := range []struct{ body, key string }{
 		{"[supervisor.closeout]\nmax_rebase_rounds = 0\n", "supervisor.closeout.max_rebase_rounds"},
@@ -175,6 +181,7 @@ func TestSupervisorPluginInvalidValuesAreRefusedNamingTheKey(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Unified standalone user-global supervisor loader
 func TestLoadSupervisor(t *testing.T) {
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)
@@ -212,6 +219,7 @@ func TestLoadSupervisor(t *testing.T) {
 	requireRefusalNaming(t, "group-readable", err, path)
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Unified standalone user-global supervisor loader
 func TestLoadSupervisorRefusesASymlinkedFile(t *testing.T) {
 	home := privateTempHome(t)
 	t.Setenv("HOME", home)
@@ -235,6 +243,7 @@ func TestLoadSupervisorAlertsToleratesSiblingPluginTables(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only optional deterministic `command` check hook on `[supervisor.plugins.<name>]`
 func TestSupervisorVaultAndCustomPluginNewKeysLoadAndMerge(t *testing.T) {
 	repo := newRepo(t)
 	writeUserGlobal(t, "[supervisor.vault]\naddress = \"https://vault.example:8200\"\ntoken_file = \"~/.vault-token-ops\"\n"+
@@ -351,10 +360,12 @@ func TestSupervisorDeprecatedRuntimeAddressIsValidatedAsVaultAddress(t *testing.
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[supervisor.runtime]` is strictly local-only configuration
 func TestSupervisorCommittedLayerStillRefusesDeprecatedRuntimeKeys(t *testing.T) {
 	mustRefuse(t, "[supervisor.runtime]\nvault_renew_enabled = true\n", "supervisor")
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only custom supervisor plugins (`[supervisor.plugins.<name>]`)
 func TestValidateCustomPluginSkills(t *testing.T) {
 	repo := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(repo, "skills"), 0o755); err != nil {

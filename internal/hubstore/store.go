@@ -65,6 +65,9 @@ var (
 	ErrTokenExists = errors.New("hubstore: token name or hash already exists")
 	// ErrTokenNotFound is returned when no (active) token matches.
 	ErrTokenNotFound = errors.New("hubstore: token not found")
+	// ErrReleaseOwnerConflict is returned by SetReleaseOwner when
+	// expectedGeneration does not match the current stored generation.
+	ErrReleaseOwnerConflict = errors.New("hubstore: release owner generation mismatch")
 )
 
 // Config selects and locates the backing database.
@@ -130,6 +133,15 @@ type Drain struct {
 	CloseoutFails int
 }
 
+// NextDrainRank is one past the highest rank in existing.
+func NextDrainRank(existing []Drain) int {
+	rank := 0
+	for _, e := range existing {
+		rank = max(rank, e.Rank+1)
+	}
+	return rank
+}
+
 // Lease is a hub_leases row.
 type Lease struct {
 	LeaseID         string
@@ -146,6 +158,11 @@ type Lease struct {
 	ExpiresAt       time.Time
 	UpdatedAt       time.Time
 	ReleaseReason   string
+	// ReportOutcome and ReportDetail hold the worker's LeaseReport saved when
+	// the lease entered completing; empty until then. The hub re-applies a
+	// completing lease's saved report until the tracker accepts it.
+	ReportOutcome string
+	ReportDetail  string
 }
 
 // NewLease is the input to CreateLease. The lease starts pending_ack; its
@@ -174,6 +191,15 @@ type LeaseTransition struct {
 	Now     time.Time
 	// ExpiresAt, when non-nil, also refreshes expires_at (pending_ack -> active).
 	ExpiresAt *time.Time
+	// Report, when non-nil, also saves the worker's report in the same
+	// fenced write (active -> completing).
+	Report *LeaseReport
+}
+
+// LeaseReport is a worker's lease outcome saved on a completing lease.
+type LeaseReport struct {
+	Outcome string
+	Detail  string
 }
 
 // LeaseFilter narrows ListLeases. Zero fields match everything.
@@ -254,7 +280,8 @@ type Store interface {
 	// check (ErrLeaseNotFound / ErrLeaseFenced).
 	RenewLease(ctx context.Context, leaseID string, fencing uint32, expiresAt, now time.Time) error
 	// ExpiredLeases returns pending_ack/active leases with expires_at < now,
-	// oldest first.
+	// oldest first. A completing lease never expires: it keeps its bead and
+	// holds a saved report the hub has yet to apply.
 	ExpiredLeases(ctx context.Context, now time.Time) ([]Lease, error)
 	// DeleteLease removes a pending_ack lease (rollback after a failed Dolt
 	// claim). ErrLeaseNotFound when it does not exist or is no longer pending_ack.
@@ -276,6 +303,26 @@ type Store interface {
 	SyncConfigTokens(ctx context.Context, tokens []ConfigToken, now time.Time) error
 
 	SupervisorStateStore
+	DefectStore
+
+	// GetReleaseOwner returns the repository's release owner record from
+	// hub_flow_state (flow_name = "release-owner"). ErrNotFound means no admin
+	// owns the release (the supervisor owns it by default). A corrupt or
+	// unreadable record returns a non-ErrNotFound error.
+	GetReleaseOwner(ctx context.Context, hubRepoID string) (ReleaseOwner, error)
+	// SetReleaseOwner writes or updates the repository's release owner record
+	// atomically with an optional expected-generation check. When
+	// ExpectedGeneration is non-nil and does not match the stored generation (0
+	// when absent), it returns ErrReleaseOwnerConflict without modifying the
+	// record.
+	SetReleaseOwner(ctx context.Context, u ReleaseOwnerUpdate) (ReleaseOwner, error)
+	// TouchReleaseOwner updates lastActiveAt on an existing release owner
+	// record without changing generation or takenAt. It is a no-op when no
+	// record exists.
+	TouchReleaseOwner(ctx context.Context, hubRepoID string, now time.Time) error
+	// DeleteReleaseOwner removes the repository's release owner record,
+	// returning ownership to the supervisor. Idempotent.
+	DeleteReleaseOwner(ctx context.Context, hubRepoID string) error
 
 	Close() error
 }
@@ -490,6 +537,11 @@ func (s *sqlStore) DeleteRepo(ctx context.Context, id string) error {
 	if affected(res) == 0 {
 		return ErrNotFound
 	}
+	for _, tbl := range []string{"hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks"} {
+		if _, err := s.exec(ctx, `DELETE FROM `+tbl+` WHERE hub_repo_id = ?`, id); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -617,7 +669,7 @@ func (s *sqlStore) SetDrainCloseout(ctx context.Context, hubRepoID, beadID strin
 // ---- leases ----
 
 const leaseCols = `lease_id, hub_repo_id, bead_id, worker_client_id, worker_session_id, fencing_token, state, workflow,
-  target_branch, drain_epic, claimed_at, expires_at, updated_at, release_reason`
+  target_branch, drain_epic, claimed_at, expires_at, updated_at, release_reason, report_outcome, report_detail`
 
 func scanLease(sc scanner) (Lease, error) {
 	var (
@@ -627,7 +679,8 @@ func scanLease(sc scanner) (Lease, error) {
 		claimed, expires, updated string
 	)
 	if err := sc.Scan(&l.LeaseID, &l.HubRepoID, &l.BeadID, &l.WorkerClientID, &l.WorkerSessionID, &fencing, &state,
-		&l.Workflow, &l.TargetBranch, &l.DrainEpic, &claimed, &expires, &updated, &l.ReleaseReason); err != nil {
+		&l.Workflow, &l.TargetBranch, &l.DrainEpic, &claimed, &expires, &updated, &l.ReleaseReason,
+		&l.ReportOutcome, &l.ReportDetail); err != nil {
 		return Lease{}, err
 	}
 	l.FencingToken = uint32(fencing)
@@ -652,7 +705,7 @@ func (s *sqlStore) CreateLease(ctx context.Context, n NewLease) (Lease, error) {
 	}
 	var fencing int64
 	err := s.queryRow(ctx, `INSERT INTO hub_leases (`+leaseCols+`)
-SELECT ?, ?, ?, ?, ?, COALESCE(MAX(fencing_token), 0) + 1, 'pending_ack', ?, ?, ?, ?, ?, ?, ''
+SELECT ?, ?, ?, ?, ?, COALESCE(MAX(fencing_token), 0) + 1, 'pending_ack', ?, ?, ?, ?, ?, ?, '', '', ''
 FROM hub_leases WHERE hub_repo_id = ? AND bead_id = ?
 RETURNING fencing_token`,
 		n.LeaseID, n.HubRepoID, n.BeadID, n.WorkerClientID, n.WorkerSessionID,
@@ -758,6 +811,10 @@ func (s *sqlStore) TransitionLease(ctx context.Context, t LeaseTransition) error
 	if t.ExpiresAt != nil {
 		q += `, expires_at = ?`
 		args = append(args, formatTime(*t.ExpiresAt))
+	}
+	if t.Report != nil {
+		q += `, report_outcome = ?, report_detail = ?`
+		args = append(args, t.Report.Outcome, t.Report.Detail)
 	}
 	q += ` WHERE lease_id = ? AND fencing_token = ? AND state IN ` + placeholders(len(t.From))
 	args = append(args, t.LeaseID, int64(t.Fencing))

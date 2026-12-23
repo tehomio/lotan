@@ -1168,8 +1168,9 @@ func TestITTrust05PATForge(t *testing.T) {
 		cfgPath := filepath.Join(e.Home, ".lotan", "trust.toml")
 		writeFile(t, cfgPath, "[supervisor.renovate]\nenabled = true\n", 0o600)
 		e.Setenv("LOTAN_CONFIG", cfgPath)
+		e.Setenv("LOTAN_SUPERVISOR_FLOW_POLL_INTERVAL", "200ms")
 
-		// Flows are polled every supervisorrun.FlowPollInterval (10s).
+		// Flows default to supervisorrun.FlowPollInterval (10s), overridden above to 200ms for Tier-1 speed.
 		sup := e.Start("lotan supervisor run", e.Repo, bins.Lotan, "supervisor", "run", "--id", "sup")
 		WaitFor(t, 20*time.Second, "the Renovate flow to merge PR #5", func() bool {
 			var gh GhState

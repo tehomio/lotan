@@ -218,6 +218,7 @@ func TestLoadRefusesSymlinks(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Adapter and overlay markers use the `lotan` name
 func TestHasOverlaySourceMarker(t *testing.T) {
 	for _, tt := range []struct {
 		text string
@@ -276,6 +277,7 @@ func layerFile(t *testing.T, root, name, content string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-level overlays with opt-in `append` and `override` modes
 func TestLoadLayeredComposesLayersInOrder(t *testing.T) {
 	global, repoUser := t.TempDir(), t.TempDir()
 	layerFile(t, global, "overlay.toml", "[skills.corp]\ndescription = 'Corp'\n[personas.reviewer]\nmode = 'append'\nexclude_tools = 'edit, write'\n")

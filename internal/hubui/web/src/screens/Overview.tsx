@@ -8,6 +8,7 @@ import {
   CircleAlert,
   MessageCircleQuestion,
   Server,
+  ShieldAlert,
   SquareTerminal,
   Trash2,
   TriangleAlert,
@@ -16,7 +17,7 @@ import {
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { isLive, isSupervisorLive, repoLabel, useHub } from "../hub";
+import { isLive, isSupervisorAdminToken, isSupervisorLive, repoLabel, useHub } from "../hub";
 import { Link, pathOf } from "../router";
 import { Ago, Button, buttonClass, cx, LoadError, useLoad } from "../ui";
 import { activeHubDrains, Pill, SharedDrainForms, SharedDrainList, type Tone } from "./SharedDrains";
@@ -216,6 +217,12 @@ function SupervisorCard({
             {supervisor.host || supervisor.supervisorId}
           </Link>
           <LivePill live={live} />
+          {isSupervisorAdminToken(supervisor) && (
+            <Pill tone="warn" title="Connected with an admin token instead of a scoped supervisor token">
+              <ShieldAlert aria-hidden="true" className="size-3" />
+              Admin token
+            </Pill>
+          )}
           {escalations > 0 && <Pill tone="warn">{escalations} needs decision</Pill>}
           {approvals > 0 && <Pill tone="warn">{approvals} pending</Pill>}
         </div>

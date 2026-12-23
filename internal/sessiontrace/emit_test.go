@@ -37,6 +37,7 @@ func emitFindMetric(t *testing.T, rec *telemetrytest.Recorder, name string) metr
 	return metricdata.Metrics{}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Previous-session link (R1)
 func TestEmitSpanIdsAndParents(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	tid := emitTrace(t)
@@ -112,6 +113,7 @@ func TestEmitSpanIdsAndParents(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Scheduler aggregate metrics (R5)
 func TestEmitMetricKinds(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	tid := emitTrace(t)

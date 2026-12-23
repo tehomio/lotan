@@ -117,6 +117,7 @@ connection reads.
 | `[server] auto_start` | `false` | `true`, to start a missing hub |
 | `[server] address` / `token_file` | `127.0.0.1:7420` / `~/.lotan/server.token` | unchanged |
 | `[server] admin_token_file` | unset: supervisor and admin commands read `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else this, else `token_file` | the hub's admin token file when `token_file` holds a per-worker token (strict worker auth); worker loops never read it (local-only) |
+| `[server] supervisor_token_file` | unset: the supervisor's hub token is this file, overridden by `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` (a path, not a secret); same file rules as `admin_token_file` (non-empty path, no control characters) | a `0600` file holding the supervisor's named token; local-only (a committed `.agents/lotan.toml` setting it is refused with exit code 2); unreadable inside a worker sandbox, like the admin token files |
 | `[server] mode` / `worker_tags` / `lease_renew_interval` | `standalone` / none / hub-announced | `worker` only on a loop that executes hub-dispatched leases (local-only; refused in the committed `.agents/lotan.toml`) |
 | `lotan-server serve` listen and auth | loopback, bearer token (`0600`, created when absent) | `--listen :7420 --insecure-no-auth` (the server logs a startup warning) |
 | `[update] auto_update` | `false`: no hourly GitHub swap | `true` |
@@ -615,7 +616,9 @@ allow_credential_paths = []                # masked credentials to re-expose rea
 - `proxy` and `allow_credential_paths` are local-only. A committed
   `.agents/scheduler.toml` that sets either is refused. `allow_credential_paths`
   re-exposes a masked credential read-only, and it refuses `~`, the Shachar or
-  Lotan home directories, `server.token` and a custom `token_file`.
+  Lotan home directories, `server.token`, a custom `token_file` and the hub admin and
+  supervisor token files (`[server] admin_token_file` and `supervisor_token_file`, or their
+  `$LOTAN_HUB_ADMIN_TOKEN_FILE` and `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` values).
 - `.git` metadata (hooks, config, info, modules, `config.worktree`, and a linked
   worktree's `.git` file) is read-only inside the sandbox. Under `bwrap`, a
   protected path that does not exist yet is not created on the host, so it is
@@ -663,7 +666,7 @@ without the URL, and never fails `ask` or a tick.
 
 ## Supervisor plugins
 
-The supervisor's optional workflows are plugins. Eight built-in plugins each own a
+The supervisor's optional workflows are plugins. Nine built-in plugins each own a
 local-only `[supervisor.<name>]` table, and any number of custom plugins live under
 `[supervisor.plugins.<name>]`. Every plugin defaults to `enabled = false`, so an
 unconfigured repository runs none of them. Plugins are agent-executed: lotan runs no
@@ -676,6 +679,7 @@ plugin itself, and a supervisor loads a plugin's skill only when
 | `[supervisor.renovate]` | `renovate` | `lotan-supervisor-renovate.md` | [Supervisor Renovate watch](#supervisor-renovate-watch) |
 | `[supervisor.closeout]` | `closeout` | `lotan-supervisor-closeout.md` | below |
 | `[supervisor.deploy]` | `deploy` | `lotan-supervisor-deploy.md` | below |
+| `[supervisor.defects]` | `defects` | `lotan-supervisor-defects.md` | [Supervisor defects flow](#supervisor-defects-flow) |
 | `[supervisor.self_release]` | `self-release` | `lotan-supervisor-self-release.md` | below |
 | `[supervisor.unblock]` | `unblock` | `lotan-supervisor-unblock.md` | below |
 | `[supervisor.vault]` | `vault` | `lotan-supervisor-vault.md` | below |
@@ -723,6 +727,21 @@ tmp_dir = "/tmp"
 prune_percent = 70                # 1..99
 alert_percent = 80                # 1..99, at least prune_percent
 min_age_minutes = 120             # 1..10080
+
+[supervisor.defects]
+enabled = false
+poll_interval = "1m"              # 15s..1h
+retention_days = 90               # 7..365
+drain_mode = "auto"               # auto | ask | bead-only
+# max_drain_priority = 1          # 0..4; unset = every priority auto-drains
+max_open_defects_per_repo = 5     # 1..20
+max_daily_auto_prs_per_repo = 3   # 1..10
+storm_window = "5m"               # 1m..1h
+storm_threshold = 10              # 3..100 distinct fingerprints
+storm_cooldown = "30m"            # 5m..24h
+max_fix_attempts = 2              # 1..5
+recurrence_window = "168h"        # 1h..720h
+inbound_revert_poll = true
 ```
 
 Validation refuses, naming the dotted key and never the value, any value outside the
@@ -732,8 +751,8 @@ carries control characters or uses `~user`; a `tmp_dir` that is neither absolute
 skill path with `~user` or control characters; a `tag_prefix` that is not a valid git
 ref prefix; and any unknown key under `[supervisor.<name>]`.
 
-**Deterministic flows.** `lotan supervisor run` also runs six Go flows (`closeout`,
-`renovate`, `unblock`, `self_release`, `alerts`, `deploy`) for the plugins that are
+**Deterministic flows.** `lotan supervisor run` also runs seven Go flows (`closeout`,
+`renovate`, `unblock`, `self_release`, `alerts`, `deploy`, `defects`) for the plugins that are
 enabled: periodic ones on their cadence, and only an exception that needs judgment
 wakes the model with a `lotan.supervisor.wake/v1` envelope. Flow settings are read once
 when `supervisor run` starts. `self_release` has no cadence: `lotan supervisor
@@ -759,6 +778,60 @@ decoded.
 field keeps its global value. Outside a repository, `lotan supervisor <verb>` reads
 the user-global file alone.
 
+### Supervisor defects flow
+
+`[supervisor.defects]` (plugin `defects`, schema `lotan.supervisor.defects/v1`) runs
+the deterministic escaped-defect flow. `lotan supervisor defects [--json]` prints its
+effective settings and, inside a repository, the standalone store path
+`~/.lotan/repos/<key>/defects.sqlite` (read-only: nothing is created). Under
+`lotan supervisor run` the flow opens that store, with the same migration v7 tables
+`lotan-server` uses, the first time an enabled repository ticks.
+
+Every event is a sanitized `lotan.defect.event/v1` (secret and PII redaction and
+control scrubbing happen at ingest). The flow records it, deduplicates it by
+fingerprint and files one forward-fix bead per defect: type `bug`, priority from the
+severity (`p0` → `0`), labels `defect`, `defect:repro-required` and
+`defect-fp:<fp>`, the `lotan.defect.evidence/v1` bundle inside
+`<untrusted-flow-data>` delimiters as its description, and `metadata.defect_id`.
+When the defect's deploy maps to an epic (its soak's deploy bead, an approval
+attestation naming the commit, or the merge commit's bead ids, each confirmed with
+`bd`), the bead also carries a non-blocking `caused-by` edge to that epic and
+`metadata.defect_origin`. A deploy that maps to none falls back to `origin_commit`
+plus the `legacy-unattributed` label (see
+[Originating-epic attribution](./scheduler-defects-qa.md#originating-epic-attribution)). `drain_mode = "auto"` admits the bead to a drain, `"ask"`
+wakes the model to ask the operator, `"bead-only"` only files it; a defect less urgent
+than `max_drain_priority` is filed bead-only.
+
+Four breakers gate every drain:
+
+- **Soak collapse and rollback.** An event inside an active `soaking` deploy window
+  (matching its `deploy_sha` when it names one) collapses onto that deploy's single
+  regression defect and counts against the soak's error threshold. At the threshold
+  the flow rolls the runtime back to the soak's `previous_sha` through the trusted
+  rollback capability (`lotan-server` wires it; standalone mode has none and wakes
+  `defect-soak-breach` instead). A successful rollback wakes `defect-soak-rolled-back`;
+  a failed one marks the soak `rollback_failed`, halts every autonomous action for the
+  repository and wakes `defect-rollback-failed`. Lotan never reverts commits on `main`.
+- **Storm pause.** `storm_threshold` distinct fingerprints within `storm_window`
+  pause new drains, wake `defect-storm-paused` once, and resume after `storm_cooldown`
+  or an operator resume. Held defects drain, most urgent first, once the pause lifts.
+- **Caps.** At `max_open_defects_per_repo` remediating defects or
+  `max_daily_auto_prs_per_repo` automatic drains today (UTC), new drains wait and the
+  flow keeps reporting `defect-cap-reached` while one waits.
+- **Oscillation.** A fingerprint that fires again within `recurrence_window` after its
+  fix deployed, or that reached `max_fix_attempts`, is marked `oscillating`, wakes
+  `defect-oscillation` (needs a human) and is never drained again autonomously. A
+  recurrence outside the window reopens the defect.
+
+Each tick also prunes events and resolved defects older than `retention_days`,
+promotes a soak past its window to `healthy`, moves a defect whose bead closed to
+`fixed`, onto the deploy that ships the fix (`soaking`), and to `resolved` once that
+deploy is healthy (immediately when the repository has no deploy soaks), waking
+`defect-retro-due` for the read-only escape retro. With `inbound_revert_poll` the tick
+reads revert commits that reached the checkout's `HEAD` since the previous tick (the
+first tick only records where to start) as `git-revert` defects whose origin commit is
+the reverted one.
+
 ### Custom plugins
 
 `[supervisor.plugins.<name>]` defines an operator plugin whose workflow lives in a
@@ -776,8 +849,9 @@ config = { bucket = "prod" }          # freeform table, read by the skill
 ```
 
 - **Name:** `^[a-z0-9][a-z0-9._-]{0,63}$`. It may not collide with a built-in name or
-  verb (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `self-release`,
-  `vault`, `host_hygiene`, `host-hygiene`), nor with `plugins` or `heartbeat`.
+  verb (`alerts`, `renovate`, `closeout`, `deploy`, `defects`, `self_release`,
+  `self-release`, `vault`, `host_hygiene`, `host-hygiene`), nor with `plugins` or
+  `heartbeat`.
 - **Skill:** `~` expands to the home directory; a relative path resolves against the
   repository root. The path must not carry control characters or `~user`, and it must
   be a regular file. Enabled skills are fingerprinted, so editing one soft-refreshes

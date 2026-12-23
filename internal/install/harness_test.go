@@ -106,6 +106,8 @@ func TestSplitAndPathMapHarnessEntries(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset roots belong to the user scope
 func TestResolveHarnessDirHonoursTheOverrideForTheUserScopeOnly(t *testing.T) {
 	home := harnessEnv(t)
 	repo, user := resolveScope(t, false), resolveScope(t, true)
@@ -128,6 +130,8 @@ func TestResolveHarnessDirHonoursTheOverrideForTheUserScopeOnly(t *testing.T) {
 
 // destination: the user scope writes the harness entry at its destination,
 // never under the scope root, creating the directories 0700.
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset roots belong to the user scope
 func TestInstallWritesHarnessEntryAtItsDestination(t *testing.T) {
 	for _, user := range []bool{true} {
 		t.Run("user", func(t *testing.T) {
@@ -154,6 +158,8 @@ func TestInstallWritesHarnessEntryAtItsDestination(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset roots belong to the user scope
 func TestInstallHonoursAnAbsolutePiDirAndIgnoresARelativeOne(t *testing.T) {
 	home := harnessEnv(t)
 	abs := filepath.Join(t.TempDir(), "custom", "agent")
@@ -177,6 +183,8 @@ func TestInstallHonoursAnAbsolutePiDirAndIgnoresARelativeOne(t *testing.T) {
 }
 
 // judgements: matches, missing after deletion, modified after an edit.
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset roots belong to the user scope
 func TestVerifyJudgesHarnessEntryAtItsDestination(t *testing.T) {
 	harnessEnv(t)
 	tg := resolveScope(t, true)
@@ -203,6 +211,7 @@ func TestVerifyJudgesHarnessEntryAtItsDestination(t *testing.T) {
 
 // confinement: only the root's own destination directory is judged; the rest
 // of the harness user directory is never reported.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness roots are judged only in their own directory
 func TestVerifyConfinesHarnessUnexpectedToTheRootDirectory(t *testing.T) {
 	home := harnessEnv(t)
 	tg := resolveScope(t, true)
@@ -226,6 +235,7 @@ func TestVerifyConfinesHarnessUnexpectedToTheRootDirectory(t *testing.T) {
 
 // An unreadable sibling of the root proves verify never walks outside it
 // (skipped as root, where permission bits deny nothing).
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness roots are judged only in their own directory
 func TestVerifyNeverReadsOutsideTheHarnessRoot(t *testing.T) {
 	home := harnessEnv(t)
 	tg := resolveScope(t, true)
@@ -245,6 +255,8 @@ func TestVerifyNeverReadsOutsideTheHarnessRoot(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#An unresolved harness directory still fails the user scope
 func TestVerifyReportsAnUnresolvedHarnessEntryMissing(t *testing.T) {
 	harnessEnv(t)
 	tg := Target{Scope: ScopeUser, Root: t.TempDir()}
@@ -255,6 +267,8 @@ func TestVerifyReportsAnUnresolvedHarnessEntryMissing(t *testing.T) {
 
 // not-installed: a never-installed scope holding only the harness entry is not
 // an install, and verify still reads it as never installed.
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness assets never make a scope installed
 func TestReconcileHarnessEntryAloneIsNotAnInstall(t *testing.T) {
 	home := harnessEnv(t)
 	tg := resolveScope(t, true)
@@ -278,6 +292,8 @@ func TestReconcileHarnessEntryAloneIsNotAnInstall(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness assets never make a scope installed
 func TestHarnessAssetAloneLeavesNeverInstalledUserScopeUninstalled(t *testing.T) {
 	harnessEnv(t)
 	tg := resolveScope(t, true)
@@ -292,6 +308,8 @@ func TestHarnessAssetAloneLeavesNeverInstalledUserScopeUninstalled(t *testing.T)
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness assets never make a scope installed
 func TestNeverInstalledIgnoresOnlyHarnessAssets(t *testing.T) {
 	for name, c := range map[string]struct {
 		assets []Asset
@@ -313,6 +331,7 @@ func TestNeverInstalledIgnoresOnlyHarnessAssets(t *testing.T) {
 
 // symlink: a symlinked harness extension directory is refused and nothing is
 // written through it.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset writes follow the asset write rules
 func TestInstallRefusesSymlinkedHarnessDirectory(t *testing.T) {
 	for _, link := range []string{"extensions", "extensions/lotan"} {
 		t.Run(link, func(t *testing.T) {
@@ -342,6 +361,7 @@ func TestInstallRefusesSymlinkedHarnessDirectory(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset writes follow the asset write rules
 func TestOpenHarnessRootRefusesASymlinkComponent(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -359,6 +379,8 @@ func TestOpenHarnessRootRefusesASymlinkComponent(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#An unresolved harness directory still fails the user scope
 func TestReconcileRefusesHarnessEntryOnUnresolvedTarget(t *testing.T) {
 	harnessEnv(t)
 	root := t.TempDir()
@@ -373,6 +395,8 @@ func TestReconcileRefusesHarnessEntryOnUnresolvedTarget(t *testing.T) {
 
 // refresh: an installed scope's modified, then deleted, harness entry is
 // restored at its destination.
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness assets never make a scope installed
 func TestReconcileRefreshesHarnessEntry(t *testing.T) {
 	harnessEnv(t)
 	tg := resolveScope(t, true)
@@ -436,6 +460,7 @@ func TestInPayloadRootsExcludesHarnessPaths(t *testing.T) {
 
 // A user-scope install whose home directory is missing refuses the harness
 // entry rather than creating the home directory on the way to ~/.pi/agent.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset writes follow the asset write rules
 func TestInstallNeverCreatesAMissingHomeForTheHarnessDir(t *testing.T) {
 	harnessEnv(t)
 	home := filepath.Join(t.TempDir(), "missing-home")
@@ -451,6 +476,7 @@ func TestInstallNeverCreatesAMissingHomeForTheHarnessDir(t *testing.T) {
 
 // When the harness directory is the scope root itself, harness directories
 // are still created 0700.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset writes follow the asset write rules
 func TestHarnessDirsAre0700EvenWhenTheHarnessDirIsTheScopeRoot(t *testing.T) {
 	harnessEnv(t)
 	repo, err := filepath.EvalSymlinks(t.TempDir())
@@ -473,6 +499,8 @@ func TestHarnessDirsAre0700EvenWhenTheHarnessDirIsTheScopeRoot(t *testing.T) {
 // exist relative to the cwd. Mutations: dropping the dest == "" guard in judgeEntry makes
 // the entry Match via the cwd; dropping its Detail makes it plain missing; dropping the
 // guard in unexpectedUnder lists the stray.
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#An unresolved harness directory still fails the user scope
 func TestVerifyUnresolvedHarnessIsMissingAndNotWalked(t *testing.T) {
 	harnessEnv(t)
 	tg := Target{Scope: ScopeUser, Root: t.TempDir()}
@@ -527,6 +555,7 @@ func TestPlaceCarriesRootRelPrefixAndMode(t *testing.T) {
 }
 
 // A symlinked leaf is refused and its target left alone.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Harness asset writes follow the asset write rules
 func TestInstallRefusesASymlinkedHarnessLeaf(t *testing.T) {
 	harnessEnv(t)
 	tg := resolveScope(t, true)
@@ -623,6 +652,8 @@ func TestInstallRefusesAPiAgentSymlinkedAfterResolve(t *testing.T) {
 	}
 }
 
+// @spec-drift-reviewed: lotan-3yyzy.18
+// @spec-ref: openspec/specs/lotan/payload/spec.md#An unresolved harness directory still fails the user scope
 func TestInstallRefusalNamesWhyTheHarnessDirIsUnresolved(t *testing.T) {
 	refusal := func(t *testing.T, r ReconcileReport) string {
 		t.Helper()

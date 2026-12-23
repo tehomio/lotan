@@ -15,7 +15,9 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/multiplexer"
 	"github.com/tehomio/lotan/internal/scheduler"
+	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/supervisor"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 )
@@ -420,6 +422,7 @@ func TestSupervisorRunnerConfigWiresPromptPanes(t *testing.T) {
 // repository, no bd, gh or git on PATH, no Vault token, deterministic plugins
 // enabled in the config), `supervisor run` still starts, takes a SupervisorWake
 // from the hub as a structured prompt for the LLM, and runs no local flow.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Thin laptop supervisor cutover and server-backed CLI
 func TestThinSupervisorWakes(t *testing.T) {
 	isolateSupervisorMux(t)
 	hub := hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: supervisorTestToken})
@@ -516,6 +519,45 @@ func TestThinSupervisorWakes(t *testing.T) {
 	}
 }
 
+// TestManagedSupervisorIgnoresCompact: a repository with [compact] enabled, a
+// one-token threshold and a token probe still runs a managed `lotan supervisor
+// run` on its own context policy. Context telemetry far past the [compact]
+// threshold lands in the runner's state, yet no compactor is built, the token
+// probe never runs and no reset line reaches the session.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#`[compact]` remains scoped to legacy single-repo scheduler panes
+func TestManagedSupervisorIgnoresCompact(t *testing.T) {
+	probed := filepath.Join(t.TempDir(), "probed")
+	probe := filepath.Join(t.TempDir(), "tokens.sh")
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\ntouch '"+probed+"'\necho 999999\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prevCompactor := compactorFor
+	t.Cleanup(func() { compactorFor = prevCompactor })
+	compactorFor = func(config.Config, multiplexer.Client, *store.Store, string, string, map[string]string) (compactResetter, error) {
+		t.Error("a managed supervisor built a [compact] compactor")
+		return nil, os.ErrInvalid
+	}
+	const resetLine = "/compact-reset-sentinel"
+	f := startSupervisorLayered(t, "sup-compact", "",
+		"[compact]\nenabled = true\non_bead_closed = true\ntoken_threshold = 1\nreset_line = \""+resetLine+"\"\ntokens_command = [\""+probe+"\"]\n")
+
+	f.harness.events <- supervisorrun.DriverEvent{Kind: supervisorrun.EventAgentEnd}
+	f.harness.events <- supervisorrun.DriverEvent{Kind: supervisorrun.EventContextStats,
+		Context: &supervisorrun.ContextMeter{EstimatedTokens: 500000, TrimHighTokens: 900000}}
+	state := supervisorrun.NewStore(f.home)
+	waitSupervisor(t, "the context telemetry in the runtime state", func() bool {
+		s, err := state.Load()
+		return err == nil && s.Context.EstimatedTokens == 500000
+	})
+
+	if _, err := os.Stat(probed); err == nil {
+		t.Error("the [compact] tokens_command ran under a managed supervisor")
+	}
+	if f.harness.sawContaining(resetLine) {
+		t.Errorf("the [compact] reset line reached the managed session: %q", f.harness.seen)
+	}
+}
+
 // TestSupervisorHarnessDispatchesOnRuntimeHarness: [supervisor.runtime]
 // harness picks the driver; "agy" gets the ACP driver, "pi" the RPC driver.
 func TestSupervisorHarnessDispatchesOnRuntimeHarness(t *testing.T) {
@@ -596,6 +638,7 @@ func TestSupervisorSkillAppendNamesTheResolvedSkill(t *testing.T) {
 
 // TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts: the prompt panes
 // learn the runtime harness so they pick its question tool.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Harness-aware interactive prompt panes and legacy start hint
 func TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts(t *testing.T) {
 	for _, h := range []string{config.SupervisorHarnessAgy, config.SupervisorHarnessPi} {
 		t.Run(h, func(t *testing.T) {

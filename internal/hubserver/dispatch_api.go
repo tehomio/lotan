@@ -116,10 +116,16 @@ func (s *Server) handleHubRepoList(w http.ResponseWriter, r *http.Request) {
 
 var progressJSON = protojson.UnmarshalOptions{DiscardUnknown: true}
 
-// drainEntries converts repo's stored drains, attaching live progress read
-// from the tracker when it is reachable.
+// drainEntries converts repo's stored drains (all of them, in rank order)
+// into entries in dispatch order, attaching live progress read from the
+// tracker when it is reachable. Dispatch order is drainstatus.Measure's: the
+// drain bead's own priority read fresh, ties in rank order, as the
+// dispatcher tiers drains. When the tracker cannot be measured the entries
+// keep rank order. Each entry's Rank is its 0-based place in that order, so
+// a measured entry's Progress.Rank (1-based) is always Rank+1.
 func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hubpb.HubDrainEntry {
 	progress := map[string]*hubpb.DrainView{}
+	order := make([]string, 0, len(stored))
 	if len(stored) > 0 {
 		if tr, err := s.openTracker(repo); err == nil {
 			entries := make([]drains.Entry, 0, len(stored))
@@ -128,6 +134,7 @@ func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hu
 			}
 			if report, err := drainstatus.Measure(entries, "hub", tr); err == nil {
 				for _, e := range report.Entries {
+					order = append(order, e.ID)
 					var v hubpb.DrainView
 					if b, err := json.Marshal(e); err == nil && progressJSON.Unmarshal(b, &v) == nil {
 						progress[e.ID] = &v
@@ -138,10 +145,22 @@ func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hu
 			}
 		}
 	}
-	out := make([]*hubpb.HubDrainEntry, 0, len(stored))
+	byID := make(map[string]hubstore.Drain, len(stored))
 	for _, d := range stored {
+		if _, measured := progress[d.BeadID]; !measured {
+			order = append(order, d.BeadID)
+		}
+		byID[d.BeadID] = d
+	}
+	out := make([]*hubpb.HubDrainEntry, 0, len(stored))
+	for _, id := range order {
+		d, ok := byID[id]
+		if !ok {
+			continue
+		}
+		delete(byID, id)
 		e := &hubpb.HubDrainEntry{
-			HubRepoId: d.HubRepoID, BeadId: d.BeadID, Kind: d.Kind, Rank: int32(min(max(d.Rank, 0), 1<<30)), //nolint:gosec // clamped
+			HubRepoId: d.HubRepoID, BeadId: d.BeadID, Kind: d.Kind, Rank: int32(min(len(out), 1<<30)), //nolint:gosec // clamped
 			MaxPriority: optInt32(d.MaxPriority), Note: d.Note, SetBy: d.SetBy, SetAt: formatTime(d.SetAt),
 			Allowed: slices.Clone(d.Allowed), CloseoutFails: int32(min(max(d.CloseoutFails, 0), 1<<30)), //nolint:gosec // clamped
 			Progress: progress[d.BeadID],
@@ -155,6 +174,17 @@ func (s *Server) drainEntries(repo hubstore.Repo, stored []hubstore.Drain) []*hu
 		out = append(out, e)
 	}
 	return out
+}
+
+// drainEntry is beadID's entry among all of repo's drains (drainEntries), so
+// its Rank is its place in the dispatch order.
+func (s *Server) drainEntry(repo hubstore.Repo, all []hubstore.Drain, beadID string) *hubpb.HubDrainEntry {
+	for _, e := range s.drainEntries(repo, all) {
+		if e.GetBeadId() == beadID {
+			return e
+		}
+	}
+	return &hubpb.HubDrainEntry{HubRepoId: repo.HubRepoID, BeadId: beadID}
 }
 
 func optInt32(p *int) *int32 {
@@ -292,15 +322,14 @@ func (s *Server) handleHubDrainAdd(w http.ResponseWriter, r *http.Request) {
 		p := int(body.GetMaxPriority())
 		d.MaxPriority = &p
 	}
-	d.Rank = nextDrainRank(existing)
+	d.Rank = hubstore.NextDrainRank(existing)
 	ev.Detail = map[string]any{"kind": kind, "rank": d.Rank}
 	if err := st.PutDrain(r.Context(), d); err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
 	s.wakeDispatch()
-	added := s.drainEntries(repo, []hubstore.Drain{d})
-	s.succeed(w, r, ev, http.StatusCreated, protoJSON(added[0]))
+	s.succeed(w, r, ev, http.StatusCreated, protoJSON(s.drainEntry(repo, append(existing, d), d.BeadID)))
 }
 
 // protoJSON is m as protojson, for succeed's JSON body.
@@ -427,8 +456,7 @@ func (s *Server) handleHubDrainAllow(w http.ResponseWriter, r *http.Request) {
 	}
 	s.wakeDispatch()
 	owner.Allowed = allowed
-	entries := s.drainEntries(repo, []hubstore.Drain{*owner})
-	writeProto(w, http.StatusOK, entries[0])
+	writeProto(w, http.StatusOK, s.drainEntry(repo, existing, owner.BeadID))
 }
 
 func leaseInfo(l hubstore.Lease) *hubpb.LeaseInfo {

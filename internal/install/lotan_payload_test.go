@@ -74,6 +74,7 @@ func lotanRoots(t *testing.T) {
 
 // Only the lotan spelling of the overlay source marker manages a materialized
 // formula; the pre-rename shachar spelling does not.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Adapter and overlay markers use the `lotan` name
 func TestIsOverlayFormulaAcceptsOnlyTheLotanMarker(t *testing.T) {
 	const p = ".beads/formulas/extra.formula.toml"
 	const source = ".agents/overlay/formulas/extra.formula.toml\nformula = 'extra'\n"

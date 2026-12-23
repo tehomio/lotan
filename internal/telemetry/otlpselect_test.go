@@ -133,6 +133,7 @@ func TestExportPlanTodaysFile(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Per-signal routing (R13)
 func TestExportPlanFilePerSignalEndpoints(t *testing.T) {
 	for _, sig := range []string{"traces", "metrics", "logs"} {
 		key := "OTEL_EXPORTER_OTLP_" + strings.ToUpper(sig) + "_ENDPOINT"
@@ -215,6 +216,7 @@ func TestExportPlanNothingToExport(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Export protocol (R13)
 func TestExportPlanProtocol(t *testing.T) {
 	const endpoint = "https://gw.example:4317"
 	for _, c := range []struct{ value, want string }{
@@ -375,6 +377,7 @@ func fileSettings(key, value, protocol string) OTLPSettings {
 // TestExportPlanCleartextVectors checks that the plan's cleartext verdict on
 // a file holding headers agrees with every endpoint case of the shared
 // user-config vectors, for every endpoint key and under both protocols.
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Cleartext endpoints are loopback only (R13)
 func TestExportPlanCleartextVectors(t *testing.T) {
 	data, err := os.ReadFile("testdata/user-config-vectors.json")
 	if err != nil {

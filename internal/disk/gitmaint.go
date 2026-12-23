@@ -96,6 +96,10 @@ func RunGitMaintenance(ctx context.Context, opts GitMaintOptions) (CategoryRepor
 	}
 
 	if _, _, err := runner.Run(ctx, "", nil, "git", "-C", opts.RepoRoot, "maintenance", "run", "--auto"); err != nil {
+		if ctx.Err() != nil {
+			rep.Error = ctx.Err().Error()
+			return rep, ctx.Err()
+		}
 		if _, _, gcErr := runner.Run(ctx, "", nil, "git", "-C", opts.RepoRoot, "gc", "--auto", "--cruft"); gcErr != nil {
 			combined := fmt.Errorf("disk: git maintenance failed (%w) and gc --auto --cruft fallback failed (%w)", err, gcErr)
 			rep.Error = combined.Error()

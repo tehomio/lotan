@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery configuration
 func TestUsageDiscoverAccountsDefaultsTrue(t *testing.T) {
 	cfg, err := loadUsage(t, "")
 	if err != nil {
@@ -18,6 +19,7 @@ func TestUsageDiscoverAccountsDefaultsTrue(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery configuration
 func TestUsageDiscoverAccountsMayBeSetInTheCommittedLayer(t *testing.T) {
 	cfg, err := loadUsageLayer(t, NeutralConfigRelPath, "[usage]\ndiscover_accounts = false\n")
 	if err != nil {
@@ -28,6 +30,7 @@ func TestUsageDiscoverAccountsMayBeSetInTheCommittedLayer(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery configuration
 func TestUsageAuthKeyPoolIsRefused(t *testing.T) {
 	for _, key := range []string{"pool", " pool "} {
 		t.Run(key, func(t *testing.T) {

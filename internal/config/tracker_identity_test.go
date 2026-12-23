@@ -39,6 +39,7 @@ func trackerMetadata(t *testing.T, dir, body string) {
 
 // A merged identity is judged by resolveTrackerIdentity alone: the local default, the server
 // shape and every refusal.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Tracker identity comes from user-level layers and bd metadata
 func TestResolveTrackerIdentity(t *testing.T) {
 	str := func(s string) *string { return &s }
 	num := func(n int64) *int64 { return &n }

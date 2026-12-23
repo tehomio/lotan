@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,6 +111,23 @@ type CloseoutEpic struct {
 	// it, and the Release Train view shows it as held instead.
 	TrainMode   string
 	ReleaseHold bool
+	// ReleaseOwnerHeld is true when an admin currently owns the repository's
+	// release. While set, closeout skips merging any Release Please PR and
+	// any PR listed in ReleaseOwnerPRs; branch sync, archiving, CI nudges,
+	// tracking and approval wakes continue.
+	ReleaseOwnerHeld bool
+	// ReleaseOwnerPRs are the PR numbers explicitly listed in the
+	// repository's release owner record.
+	ReleaseOwnerPRs []int
+}
+
+// mergeBlockedByOwner reports whether pr must not be merged by closeout while
+// an admin holds the repository's release ownership.
+func (e CloseoutEpic) mergeBlockedByOwner(pr *supervisorforge.PRSummary) bool {
+	if !e.ReleaseOwnerHeld || pr == nil {
+		return false
+	}
+	return slices.Contains(e.ReleaseOwnerPRs, pr.Number) || releasetrain.IsReleasePleasePR(pr.HeadRef, pr.Labels)
 }
 
 // heldByTrain reports whether the release train intentionally holds pr: a
@@ -203,8 +221,8 @@ func (e *CloseoutListError) Unwrap() error { return e.Err }
 
 // CloseoutSource lists the epics to close out and closes finished ones.
 type CloseoutSource interface {
-	// Epics lists drained epics in pr-open, acceptance-running,
-	// acceptance-remediating, acceptance-escalated, awaiting-release-pr,
+	// Epics lists drained epics in pr-open, acceptance-queued,
+	// acceptance-running, acceptance-remediating, acceptance-escalated, awaiting-release-pr,
 	// awaiting-release or release-failed, and finished research epics. A
 	// *CloseoutListError names the repositories it could not read.
 	Epics(ctx context.Context) ([]CloseoutEpic, error)
@@ -428,7 +446,7 @@ func (r *closeoutRun) step(ctx context.Context) ([]WakeException, error) {
 		// Only the PR the scheduler named, and only while it waits on a
 		// release PR; awaiting-release has none to act on.
 		return r.release(ctx)
-	case r.e.Stage == model.CloseoutPROpen, r.e.Stage == model.CloseoutAcceptanceRunning,
+	case r.e.Stage == model.CloseoutPROpen, r.e.Stage == model.CloseoutAcceptanceQueued, r.e.Stage == model.CloseoutAcceptanceRunning,
 		r.e.Stage == model.CloseoutAcceptanceRemediating, r.e.Stage == model.CloseoutAcceptanceEscalated:
 		// The integration PR is archived and synced while acceptance runs, so
 		// it judges the head that will merge; drivePR holds the merge itself.
@@ -569,7 +587,7 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 		return nil, nil
 	}
 
-	if pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "BEHIND" || pr.MergeStateStatus == "DIRTY" {
+	if prConflicting(pr) {
 		return r.syncBranch(ctx, pr)
 	}
 
@@ -591,7 +609,7 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 		}
 		return nil, nil
 	}
-	if pr.Draft || pr.MergeStateStatus != "CLEAN" {
+	if !prReadyBranchState(pr) {
 		return nil, nil
 	}
 	if !r.e.acceptanceSatisfied(pr.HeadSHA) {
@@ -599,7 +617,32 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 		// been waived at this exact head: wait for it.
 		return nil, nil
 	}
+	if r.e.mergeBlockedByOwner(pr) {
+		return nil, nil
+	}
 	return nil, forge.MergePR(ctx, r.e.Repo, pr.Number, pr.HeadSHA, supervisorforge.MergeSquash)
+}
+
+// prConflicting reports whether GitHub says the PR cannot merge cleanly into
+// its base. It is the only state that triggers a branch sync: a branch that is
+// merely BEHIND its base is merge-ready and is never proactively updated.
+func prConflicting(pr *supervisorforge.PRSummary) bool {
+	return strings.EqualFold(strings.TrimSpace(pr.Mergeable), "CONFLICTING") ||
+		strings.EqualFold(strings.TrimSpace(pr.MergeStateStatus), "DIRTY")
+}
+
+// prReadyBranchState reports whether the PR's branch state allows a direct
+// squash-merge: not a draft, MERGEABLE, and CLEAN or BEHIND. BLOCKED, UNSTABLE,
+// UNKNOWN, DIRTY and CONFLICTING stay fail-closed.
+func prReadyBranchState(pr *supervisorforge.PRSummary) bool {
+	if pr.Draft || !strings.EqualFold(strings.TrimSpace(pr.Mergeable), "MERGEABLE") {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(pr.MergeStateStatus)) {
+	case "CLEAN", "BEHIND":
+		return true
+	}
+	return false
 }
 
 // syncBranch runs one capped round merging the base into the PR's branch and
@@ -739,7 +782,10 @@ func (r *closeoutRun) mergeReleasePR(ctx context.Context, rp *supervisorforge.PR
 			strings.Join([]string{CloseoutFlowName, WakeReleasePRApproval, r.e.Repo, target, rp.HeadSHA}, "|"),
 			map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL, "major_release": major}), nil
 	}
-	if rp.Draft || rp.MergeStateStatus != "CLEAN" {
+	if !prReadyBranchState(rp) {
+		return nil, nil
+	}
+	if r.e.mergeBlockedByOwner(rp) {
 		return nil, nil
 	}
 	return nil, r.env.Forge.MergePR(ctx, r.e.Repo, rp.Number, rp.HeadSHA, supervisorforge.MergeSquash)

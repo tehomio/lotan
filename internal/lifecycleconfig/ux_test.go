@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle UX table fields and layering
 func TestResolveUXLayerPrecedenceAndClearing(t *testing.T) {
 	opts := layeredFixture(t,
 		"[ux]\nverify_command = \"global verify\"\npreview_command = \"global preview\"\n",
@@ -31,6 +32,7 @@ func TestResolveUXLayerPrecedenceAndClearing(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle UX table fields and layering
 func TestResolveUXEmptyPathsClearLowerLayersAndUnbindOwner(t *testing.T) {
 	opts := layeredFixture(t, "", "[ux]\nsurface = \"web\"\npaths = [\"web/\"]\n", "[ux]\npaths = []\n")
 
@@ -48,6 +50,7 @@ func TestResolveUXEmptyPathsClearLowerLayersAndUnbindOwner(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle UX `package_owners` binding and clash refusal
 func TestResolveUXBindsUXDesignerOwner(t *testing.T) {
 	root := buildFixture(t, "overlay", ".agents/lifecycle.toml", "[ux]\nsurface = \"web\"\npaths = [\"internal/hubui/\"]\n")
 
@@ -63,6 +66,7 @@ func TestResolveUXBindsUXDesignerOwner(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle UX `package_owners` binding and clash refusal
 func TestResolveUXRefusesDuplicateUXDesignerOverlayOwner(t *testing.T) {
 	opts := layeredFixture(t, "", "[ux]\nsurface = \"web\"\npaths = [\"web/\"]\n", "")
 	writeFixture(t, opts.RepoHomeDir, "overlay.toml",
@@ -88,6 +92,7 @@ func TestResolveUXStealthSkipsOnlyTheOverlay(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle UX table validation
 func TestResolveUXRefusals(t *testing.T) {
 	for _, tc := range []struct{ name, repo, want string }{
 		{"paths without surface", "[ux]\npaths = [\"web/\"]\n", "ux.surface"},
@@ -116,6 +121,7 @@ func TestResolveUXRefusals(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle UX table validation
 func TestResolveUXAcceptsNonWebSurfaceWithVerifyCommandAndWebWithout(t *testing.T) {
 	for _, repo := range []string{
 		"[ux]\nsurface = \"native\"\npaths = [\"crates/ui/\"]\nverify_command = \"cargo test\"\nscreenshot_dir = \"target/shots\"\n",

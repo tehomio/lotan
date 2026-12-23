@@ -45,6 +45,20 @@ func defaultUX() UX {
 	}
 }
 
+// defaultQA is the inactive QA contract when no layer declares [qa].
+func defaultQA() QA {
+	return QA{
+		Enabled:        Point[bool]{false, Core},
+		Paths:          Point[[]string]{[]string{}, Core},
+		SetupCommand:   Point[*string]{nil, Core},
+		ProbeCommand:   Point[*string]{nil, Core},
+		PreviewURL:     Point[*string]{nil, Core},
+		MaxProbes:      Point[int]{6, Core},
+		TimeoutSeconds: Point[int]{300, Core},
+		Guidance:       Point[*string]{nil, Core},
+	}
+}
+
 func emptyHooks() Hooks { return Hooks{[]Hook{}, []Hook{}, []Hook{}, []Hook{}} }
 
 // defaultRelease is the release policy when no layer declares [release].
@@ -101,6 +115,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Acceptance:   defaultAcceptance(),
 		SpecTests:    defaultSpecTests(),
 		UX:           defaultUX(),
+		QA:           defaultQA(),
 	}
 
 	overlayExpected := Effective{
@@ -147,6 +162,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Acceptance:   defaultAcceptance(),
 		SpecTests:    defaultSpecTests(),
 		UX:           defaultUX(),
+		QA:           defaultQA(),
 	}
 
 	labeledExpected := overlayExpected
@@ -189,6 +205,7 @@ func TestResolveValidConfigurations(t *testing.T) {
 		Acceptance:    defaultAcceptance(),
 		SpecTests:     defaultSpecTests(),
 		UX:            defaultUX(),
+		QA:            defaultQA(),
 	}
 
 	emptyTablesExpected := coreExpected
@@ -303,6 +320,8 @@ func releaseFixture(t *testing.T, repo string) string {
 	return buildFixture(t, "", ".agents/lifecycle.toml", repo)
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-epic release label narrowing
 func TestResolveReleasePolicy(t *testing.T) {
 	const releasePlease = "[release]\nmode = 'release-please'\ntimeout_minutes = 10\n"
 	for _, tc := range []struct {
@@ -356,6 +375,8 @@ func TestResolveReleasePolicy(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-epic release label narrowing
 func TestResolveReleaseRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, repo string
@@ -388,6 +409,7 @@ func TestResolveReleaseRefusals(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
 func TestResolveReleaseWithoutCoreFallsBackToDefaults(t *testing.T) {
 	root := t.TempDir()
 	got, err := ResolveRelease(root, []string{"release:human"})

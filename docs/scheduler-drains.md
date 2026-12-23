@@ -106,6 +106,15 @@ If A's remaining beads were all held for consent, the next tick would give every
 free slot to B and C instead of idling: C first, because it then holds fewer
 runs than B.
 
+A member bead's own priority orders it only within its drain; it never lifts
+the drain past another one. A P0 bead under a P2 epic waits while a P1 drain
+has workable beads. There is no command that moves a drain: to reorder
+drains, change the drain bead's own priority with
+`bd update <drain> --priority N`; the next tick uses it. The Hub's dispatcher
+uses the same ordering for hub drains, and it leases a finished epic's pending
+acceptance run before any drained bead (see
+[Hub bead dispatch](./scheduler-web.md#hub-bead-dispatch-worker-mode)).
+
 ## Epic drains and one-bead drains
 
 An **epic drain** works the unfinished beads beneath an epic, at any depth. It
@@ -228,7 +237,11 @@ Release confirmation by mode:
   `awaiting-release` (one release pull request can cover several epics); an
   open one keeps it waiting (with its CI and merge policy, `auto` or
   `human`); no release pull request at all means the epic released nothing,
-  and it closes. In `awaiting-release` the newest release-please run on the
+  and it closes. Workflow runs GitHub only holds for approval
+  (`action_required` with no jobs, usual on the bot's Release Please PR) are
+  not a red CI: the PR's CI is unknown, it waits and gets the single
+  close-and-reopen nudge instead of `release-failed`; a real failing run still
+  is. In `awaiting-release` the newest release-please run on the
   release merge commit decides: `success` confirms and records the tag
   pointing at that commit, any other conclusion is `release-failed`, and a
   later successful re-run recovers it.
@@ -247,6 +260,15 @@ the tick report carries the closeout on the drain's `focuses[]` entry as
 `closeout`. A closeout waiting on a person (`release-failed`, or a Release
 Please pull request awaiting a `human` merge) is listed for the home-pane
 alert, even on a paused tick or one with no free slot.
+
+When the lifecycle requires acceptance, an OpenSpec epic with `epic/<id>`
+ahead of the base ref is also held until its acceptance passes (or is waived)
+at the branch tip. Its closeout reads `acceptance-queued` (status `pending`)
+while the audit is due but no acceptance run is live at that tip: a paused
+tick, no free slot, a held claim, a missing `acceptance_command` or a run
+still on an older head all leave it queued. It reads `acceptance-running` only
+once an acceptance run is live at the tip; a run that fails to start puts
+`acceptance_json` back to `pending`.
 
 An epic whose OpenSpec change is still active on the base ref is not held by
 the OpenSpec guard while its closeout is in flight or `epic/<id>` is ahead of
@@ -535,14 +557,16 @@ approval card and no deploy run, until its epic's closeout reaches
 #### Worker-mode `lotan drain status`
 
 In a hub-worker repository `lotan drain status` reads the Hub's
-`GET /api/v1/repos/{repoId}/drains` and prints one summary line per drain,
-followed by the same two-space indented detail lines when present:
+`GET /api/v1/repos/{repoId}/drains` and prints one summary line per drain in
+dispatch order (see [Ordering](#ordering)), each with its drain bead's priority
+`P<n>` as the standalone report shows it, followed by the same two-space
+indented detail lines when present:
 
 ```text
-app-5 [epic] 1/3 closed, 1 workable, 0 blocked, 0 need a person
+app-5 [epic] P1 1/3 closed, 1 workable, 0 blocked, 0 need a person
   closeout: post-merge (PR #100 <url>)
   post-merge: app-5.2, app-5.3
-app-7 [epic] 11/15 closed, 0 workable, 1 blocked, 3 need a person
+app-7 [epic] P2 11/15 closed, 0 workable, 1 blocked, 3 need a person
   blocked: app-7.15
   needs-human: app-7.12, app-7.14, app-7.15
   wedged: 0 workable, 0 in_progress; remaining beads held (blocked: app-7.15; needs-human: app-7.12, app-7.14, app-7.15)

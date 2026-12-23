@@ -199,6 +199,7 @@ func (f *fixture) connected(base string) string {
 	return id
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Requesting Research from the console
 func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 	f := newFixture(t)
 	addr := startHub(t)
@@ -287,6 +288,7 @@ func TestClientPushesStateAndAnswersHubRequests(t *testing.T) {
 // TestClientRelaysSupervisorActions drives ClearExhausted, DrainAdd and
 // KillPane end to end through a real hub: each applies once and each guardrail
 // refusal writes nothing.
+// @spec-ref: openspec/specs/lotan/web/spec.md#Authenticated Hub gRPC relay for remote-host supervisor actions
 func TestClientRelaysSupervisorActions(t *testing.T) {
 	f := newFixture(t)
 	// The governed action routes audit and budget in the hub store.
@@ -802,6 +804,7 @@ func TestRepoNameFromGitRemote(t *testing.T) {
 // TestComposeCarriesTheSupervisorSkillFingerprint: the composed state names the
 // supervisor skill surface's digest as prompts.Resolve computes it, and is empty
 // when there are no skill files.
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub `RepoState` and SSE stream propagate `supervisor_skill_fingerprint`
 func TestComposeCarriesTheSupervisorSkillFingerprint(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -878,6 +881,7 @@ func TestComposeOmitsLocalDrainsInWorkerMode(t *testing.T) {
 // session's dispatcher against a real repository: a clean branch is reset to
 // the base ref and answers its head; the default branch, a dirty worktree and
 // an unknown ref are refused and move nothing.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Remote `ResetBranch` relay with server-side reset counters
 func TestSessionRelaysResetBranch(t *testing.T) {
 	repo := t.TempDir()
 	git := func(dir string, args ...string) string {
@@ -990,6 +994,7 @@ const pemKey = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-
 // TestSessionRelaysPaneTail: PaneTail answers the scrubbed tail of the pane an
 // active run owns, bounded by lines and 32 KiB, and refuses what it cannot
 // serve with the code the hub maps to an HTTP status.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Bounded worker pane-tail and run-events telemetry relay
 func TestSessionRelaysPaneTail(t *testing.T) {
 	f := newFixture(t)
 	f.record("run-2", events.RunClaimed, map[string]any{"bead": "t-2", "title": "t-2", "domain": "alpha"}, events.ActorScheduler)
@@ -1073,6 +1078,7 @@ func TestSessionRelaysPaneTail(t *testing.T) {
 // TestSessionRelaysRunEvents: RunEvents answers the scrubbed tail of a run's
 // journal, oldest first, bounded by limit and 64 KiB, and a run with no
 // journal is NOT_FOUND.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Bounded worker pane-tail and run-events telemetry relay
 func TestSessionRelaysRunEvents(t *testing.T) {
 	f := newFixture(t)
 	f.record("run-1", events.RunRecord, map[string]any{

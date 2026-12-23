@@ -67,12 +67,12 @@ A refusal SHALL name the file, the persona or tier, and the provider. Model ids 
 
 ### Requirement: The shipped default ladder defines four tiers
 
-The shipped default ladder SHALL define four tiers bound on `anthropic` and `openai-codex`: frontier (claude-fable-5-2, gpt-6.2-astra), capable (claude-opus-5-5, gpt-6.2-sol), balanced (claude-sonnet-5-5, gpt-6.1-terra) and efficient (claude-haiku-5-5, gpt-6-luna), with `default_provider = "anthropic"`.
+The shipped default ladder SHALL define four tiers bound on `anthropic` and `google-ai-ultra`: frontier (claude-fable-5-2, gemini-4-neon), capable (claude-opus-5-5, gemini-4-neon), balanced (claude-sonnet-5-5, gemini-4-neon) and efficient (claude-haiku-5-5, gemini-4-hydrogen), with `default_provider = "anthropic"`.
 
 #### Scenario: The shipped tiers
 
 - **WHEN** the shipped `.lotan/adapters/tiers.toml` is read with no repo override
-- **THEN** it defines exactly `frontier`, `capable`, `balanced` and `efficient`, each bound on `anthropic` and `openai-codex`, and `default_provider` is `anthropic`
+- **THEN** it defines exactly `frontier`, `capable`, `balanced` and `efficient`, each bound on `anthropic` and `google-ai-ultra`, and `default_provider` is `anthropic`
 
 ### Requirement: The shipped default ladder reproduces the existing bindings
 The shipped ladder SHALL tier every persona, using effort overrides where needed, and SHALL contain no repository-specific identifier. It SHALL ship default bindings for both `anthropic` (reproducing existing `anthropic` bindings) and `google-ai-ultra` (`frontier`: `gemini-4-neon`/`xhigh`, `capable`: `gemini-4-neon`/`high`, `balanced`: `gemini-4-neon`/`medium`, `efficient`: `gemini-4-hydrogen`/`low`). `build-orchestrator` SHALL be `capable` with `medium` effort.
@@ -185,3 +185,11 @@ User layers SHALL open via `fspath.OpenPrivateRegular`, failing closed when inse
 
 - **WHEN** `CoreRoot` is `~/.lotan/user-assets` and a linked worktree carries `.agents/agy-tiers.toml` rebinding `[tiers.balanced.gemini]`
 - **THEN** the resolved `agy` binding for a `balanced` persona is the worktree's
+
+### Requirement: qa-breaker capable tier binding and minimum tier floor
+
+The default tier ladder (`.lotan/adapters/tiers.toml`) and Agy ladder (`.lotan/adapters/agy-tiers.toml`) SHALL bind `qa-breaker` to the `capable` tier. `adapters.ValidatePersonaFloors` SHALL enforce a minimum `capable` tier floor for `qa-breaker` across provider and Agy family bindings so adversarial QA cannot silently downgrade to a lower tier.
+
+#### Scenario: Rebinding qa-breaker below capable tier is refused
+- **WHEN** a repository `.agents/tiers.toml` or `.agents/agy-tiers.toml` binds `qa-breaker` to `efficient` or `balanced`
+- **THEN** `adapters.ValidatePersonaFloors` and `lotan persona lint` fail closed naming `qa-breaker` and the `capable` minimum tier floor

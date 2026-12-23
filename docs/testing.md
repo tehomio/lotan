@@ -40,7 +40,19 @@ Do not write tests that merely:
 - assert that static JSON, YAML, TOML, or configuration files contain specific
   values;
 - assert private implementation details when an observable contract can be
-  tested instead.
+  tested instead;
+- stub or mock the exact seam the test claims to prove when a hermetic real
+  boundary exists (anti-over-mocking / real-seam rule: mock or shim only
+  external boundaries that cannot run hermetically in the test tier).
+
+### Bounded QA regression graduation
+
+Exploratory probes executed by `qa-breaker` remain ephemeral in `$TMPDIR` with
+zero committed tests when no defect is found. When `qa-breaker` confirms a
+`must-fix` defect, the owning engineer fixes it and adds **1–3 minimal
+behavioral regression tests per broken invariant (hard ceiling 5 per change)**,
+all subject to the admission criteria above, the anti-over-mocking rule, and
+`test-verifier` approval.
 
 ## Integration testing policy
 
@@ -60,8 +72,9 @@ unit tests (admission criterion 5).
 
 - **Tier 1** is hermetic: a private `HOME`, a real Git repo plus bare `origin`, a
   real SQLite `hubstore`, binaries compiled once in `TestMain`, and external
-  tools (`bd`, `gh`, `hc`, `pi`, `agy`) replaced by typed re-exec shims. It never
-  needs the network or a host dependency.
+  tools (`bd`, `gh`, `hc`, `pi`, `agy`) replaced by typed shims (in-process
+  Unix-socket shims for short-lived CLIs and re-exec shims for interactive
+  harnesses). It never needs the network or a host dependency.
 - **Tier 2** drives real external services (`bd`/Dolt, `tmux`/`herdr-core`,
   `bwrap`/Seatbelt, Postgres via `LOTAN_TEST_POSTGRES_DSN`). A missing
   capability is a clean `t.Skipf` locally and a failure when
@@ -116,7 +129,12 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
 ### Budgets
 
 - **Runtime:** Tier 1 stays within a **60s** wall-clock budget on PR CI
-  (`go:test:it` runs `-race`). Each scenario has a **15s** ceiling enforced by
+  (`go:test:it` runs `-race`; CI prebuilds the `-race` `lotan` and
+  `lotan-server` binaries plus the non-race `shimclient` via
+  `LOTAN_ITEST_BIN`/`LOTAN_SERVER_ITEST_BIN`/`LOTAN_ITEST_SHIM_BIN` in the
+  compile step so the budget measures suite execution, not linking). The CI
+  step warns above **60s** and fails above **75s** (the 60s budget plus a **15s**
+  runner-jitter margin). Each scenario has a **15s** ceiling enforced by
   `Register` (doubled under `-race`; a `live` scenario may ask for up to 5
   minutes). Scenarios run in parallel on isolated `Env`s; a scenario's
   subtests run sequentially (no `t.Parallel()` inside `t.Run`), because the
@@ -173,12 +191,24 @@ table, which this repository enables in `.agents/lifecycle.toml`:
 [spec_tests]
 enabled = true
 spec_glob = "openspec/specs/lotan/*/spec.md"
-test_globs = ["internal/itest/**/*_test.go"]
+test_globs = [
+  "internal/**/*_test.go",
+  ".lotan/harness/lotan/test/*.test.ts",
+  "internal/hubui/web/test/*.test.ts",
+  "internal/hubui/web/test/*.test.tsx",
+  "internal/hubui/web/e2e/*.spec.ts",
+]
 run_command = "mise run go:test:it"
-coverage_mode = "diff"
+coverage_mode = "all"
 require_every_spec = true
 waiver_file = ".agents/spec-waivers.toml"
 ```
+
+The five `test_globs` cover every CI-gated behavioral suite: Go unit and
+integration tests, the Lotan harness `node:test` suites, and the Hub UI Vitest
+and Playwright specs, so a requirement binds at whichever boundary verifies it
+most cheaply. `coverage_mode = "all"` holds every canonical requirement to a
+binding or a waiver, not just the ones a branch touches.
 
 `test_globs` is required when `enabled` is true; `run_command` is a single line
 that `lotan` never runs itself (a Build or Epic Acceptance gate runs it); the
@@ -204,11 +234,32 @@ A requirement is the `### Requirement: <Title>` heading of a spec under
   `MODIFIED` requirement was reviewed against the new text without editing it
   (the same role as `// itaudit:drift-reviewed=` for Go).
 
-Waivers that are not about one test (a requirement verified in another
-repository, or enforced by CI itself and the `lotan skill eval` gate rather than
-by Go code) go in the `waiver_file`, one `[[waiver]]` per requirement with an exact
-`spec_ref` and a non-empty `reason`. Do not write a Go journey over workflow YAML
-or skill prose to avoid a waiver: that is a prohibited prose test.
+Bind truthfully: put `@spec-ref:` (or a `SpecRefs` entry) above a test that
+genuinely exercises the requirement's behavior at its lowest-cost boundary, the
+way this file asks for any test. A test that only shares a word with the
+requirement, or asserts checked-in prose or config, is not a binding; write the
+missing behavioral test instead. A test may bind several requirements, and a
+requirement may name several tests.
+
+### Waivers
+
+Waivers that are not about one test go in the `waiver_file`, one `[[waiver]]`
+per requirement with an exact `spec_ref` and a non-empty `reason`. A waiver is
+allowed only when no Go, TypeScript or Hub UI test could verify the
+requirement. Its `reason` starts with one of five categories and names the
+concrete verifier that checks the requirement instead:
+
+| Category | Use it for | Example verifier |
+| --- | --- | --- |
+| `external-repo:` | behavior verified in another repository or upstream project | the tehomio/tevel Grafana stack; an upstream extension release |
+| `ci-workflow:` | a rule a CI workflow or CI-run mise task enforces itself | `.github/workflows/ci.yml`; `mise run go:adapters:check` |
+| `repro-or-container:` | reproducible-build and container-image contracts | `mise run go:repro`; the `server-image` CI job |
+| `skill-eval:` | skill, workflow, persona or formula prose | `lotan skill eval`; `mise run go:skills:lint` |
+| `meta-or-one-time-migration:` | governance, release-process or one-time migration rules with no runtime surface | PR review; the attended rollout checklist |
+
+Live Go, TypeScript or Hub UI runtime behavior is never waived, even when its
+test is hard to write. Do not write a Go journey over workflow YAML or skill
+prose to avoid a waiver either: that is a prohibited prose test.
 
 ### `lotan spec check`
 
@@ -232,18 +283,21 @@ check as skipped and exits `0`. Otherwise it checks both directions:
   "all"`, or `--all`). With `require_every_spec` (or `--require-every-spec`) a
   spec file with no binding at all and an unwaived requirement is an
   `uncovered-spec-file`.
-- **Planning deltas:** the diff-scoped coverage and drift rules see only canonical
-  spec files under `spec_glob`. An unarchived delta under
-  `openspec/changes/<change>/specs/` is ignored there, so a planning-only PR that
-  lands a prospective change exits `0` before any test exists (the same boundary
-  `go:it:audit` draws); a spec file declared only by such a delta is not an
-  `uncovered-spec-file` per diff either. Active deltas are still indexed, so a
-  `@spec-ref` to one resolves rather than dangling, and `--all` still demands
-  coverage of them. The rules bind when the change archives into `openspec/specs/`.
+- **Planning deltas:** both coverage modes, and the drift rules, see only
+  canonical spec files under `spec_glob`. An unarchived delta under
+  `openspec/changes/<change>/specs/` describes work not built yet, so it is not
+  counted: a planning-only PR that lands a prospective change exits `0` before
+  any test exists (the same boundary `go:it:audit` draws), `--all` neither
+  reports its requirements nor drops the canonical ones it REMOVES, and a spec
+  file declared only by such a delta is not an `uncovered-spec-file`. Active
+  deltas are still indexed, so a `@spec-ref` to one resolves rather than
+  dangling. The rules bind when the change syncs or archives into
+  `openspec/specs/`, which is when the change's epic must bind or waive them.
 
 Exit `0` is clean or skipped, `1` findings, `2` an invalid flag, configuration or
 git error. CI runs it in `go-lint` with `--diff-base origin/<base>` on pull
-requests, next to `go:it:audit`. Requirements that predate the table are held to
-the per-spec floor (every capability spec has at least one bound journey, or is
-fully waived), not one by one; a requirement a change adds or modifies must be
-bound or waived in that change.
+requests (drift is diff-scoped) and without one on `main`, next to
+`go:it:audit`. With `coverage_mode = "all"` every canonical requirement must be
+bound or waived on every run, so a change that adds or modifies a requirement
+binds or waives it in the same change, and
+`lotan spec check --all --require-every-spec --json` exits `0` with no findings.

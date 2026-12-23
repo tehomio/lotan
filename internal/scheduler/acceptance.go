@@ -66,6 +66,9 @@ type acceptanceRequest struct {
 	baseRef      string
 	targetBranch string
 	maxRounds    int
+	// closeout is the acceptance-queued closeout just journalled for the
+	// epic; a successful dispatch journals it again as acceptance-running.
+	closeout model.EpicCloseout
 }
 
 // isAcceptanceRun reports whether run executes the epic acceptance workflow.
@@ -360,23 +363,32 @@ func (s *Scheduler) checkStandaloneAcceptance(
 			next.Detail = "remediation beads in progress"
 		}
 	default:
-		next.Stage = model.CloseoutAcceptanceRunning
-		next.AcceptanceStatus = string(acceptance.StatusRunning)
 		if st != nil {
 			next.AcceptanceRound = st.RoundsUsed
 		}
-		next.Detail = fmt.Sprintf("awaiting acceptance audit for %s", tip[:min(12, len(tip))])
+		run, hasRun := full.Runs[rec.ID]
+		live := hasRun && run.Active()
+		// acceptance-running only when a live acceptance run is pinned to this
+		// tip; anything else (paused, no free slot, held, no
+		// acceptance_command, a run still on an older head) is queued.
+		if live && run.Workflow == events.WorkflowAcceptance &&
+			st != nil && st.Status == acceptance.StatusRunning && strings.EqualFold(st.HeadSHA, tip) {
+			setAcceptanceRunning(&next, tip)
+		} else {
+			next.Stage = model.CloseoutAcceptanceQueued
+			next.AcceptanceStatus = string(acceptance.StatusPending)
+			next.Detail = fmt.Sprintf("acceptance audit queued for %s", tip[:min(12, len(tip))])
+		}
 		// Queue standalone acceptance dispatch if not already running on board.
-		if st.NeedsRun(tip) {
-			if run, running := full.Runs[rec.ID]; !running || !run.Active() {
-				s.enqueueAcceptance(acceptanceRequest{
-					rec:          rec,
-					headSHA:      tip,
-					baseRef:      remote + "/" + head,
-					targetBranch: head,
-					maxRounds:    policy.MaxRemediationRounds.Value,
-				})
-			}
+		if st.NeedsRun(tip) && !live {
+			s.enqueueAcceptance(acceptanceRequest{
+				rec:          rec,
+				headSHA:      tip,
+				baseRef:      remote + "/" + head,
+				targetBranch: head,
+				maxRounds:    policy.MaxRemediationRounds.Value,
+				closeout:     next,
+			})
 		}
 	}
 
@@ -385,6 +397,14 @@ func (s *Scheduler) checkStandaloneAcceptance(
 	}
 	sink.Hold(EpicCloseoutKind, string(next.Stage)+": "+next.Detail)
 	return true, true, nil
+}
+
+// setAcceptanceRunning marks c as having a live acceptance run at tip.
+func setAcceptanceRunning(c *model.EpicCloseout, tip string) {
+	c.Stage = model.CloseoutAcceptanceRunning
+	c.AcceptanceStatus = string(acceptance.StatusRunning)
+	c.AcceptanceHeadSHA = tip
+	c.Detail = fmt.Sprintf("awaiting acceptance audit for %s", tip[:min(12, len(tip))])
 }
 
 func (s *Scheduler) enqueueAcceptance(req acceptanceRequest) {
@@ -473,6 +493,7 @@ func (s *Scheduler) dispatchAcceptance(
 			continue
 		}
 		if cerr := s.Beads.Claim(req.rec.ID); cerr != nil && !s.settleClaim(candidate, cerr, report) {
+			s.resetAcceptanceRunning(req.rec.ID, req.headSHA, report)
 			continue
 		}
 		extra := map[string]any{
@@ -481,6 +502,9 @@ func (s *Scheduler) dispatchAcceptance(
 		ok, err := s.launchClaimed(candidate, "", extra, func() (string, string, error) {
 			return req.baseRef, req.targetBranch, nil
 		}, p, fleet.Owns, nil, report)
+		if err != nil || !ok {
+			s.resetAcceptanceRunning(req.rec.ID, req.headSHA, report)
+		}
 		if err != nil {
 			return started, free, err
 		}
@@ -489,9 +513,43 @@ func (s *Scheduler) dispatchAcceptance(
 			started++
 			taken[req.rec.ID] = struct{}{}
 			report.Add(AcceptanceDispatchedKind, req.rec.ID, fmt.Sprintf("acceptance audit at %s", req.headSHA[:min(12, len(req.headSHA))]))
+			// The run is live at req.headSHA now: journal acceptance-running
+			// in place of the acceptance-queued closeout this tick wrote.
+			if req.closeout.Epic != "" {
+				running := req.closeout
+				setAcceptanceRunning(&running, req.headSHA)
+				if _, jerr := s.Store.Record(config.SchedulerRunID, events.EpicCloseoutUpdated, closeout.Data(running), events.ActorScheduler); jerr != nil {
+					report.Errors = append(report.Errors, fmt.Sprintf("%s: cannot journal acceptance-running closeout: %v", req.rec.ID, jerr))
+				}
+			}
 		}
 	}
 	return started, free, nil
+}
+
+// resetAcceptanceRunning turns the running state dispatchAcceptance stamped at
+// headSHA back to pending when the run never launched, so the epic is not left
+// looking busy (mirrors hubdispatch's resetAcceptanceLocked). Failures are
+// reported: NeedsRun re-dispatches a running state with no live run anyway.
+func (s *Scheduler) resetAcceptanceRunning(epicID, headSHA string, report *TickReport) {
+	rec, err := s.Beads.Show(epicID)
+	if err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("%s: cannot read epic to reset acceptance state: %v", epicID, err))
+		return
+	}
+	st, err := acceptance.ReadState(rec)
+	if err != nil || st == nil || st.Status != acceptance.StatusRunning || !strings.EqualFold(st.HeadSHA, headSHA) {
+		return
+	}
+	st.Status = acceptance.StatusPending
+	st.UpdatedAt = s.Clock().UTC().Format("2006-01-02T15:04:05Z")
+	merged, err := acceptance.MergeMetadata(rec.Metadata, *st)
+	if err == nil {
+		err = s.Beads.SetMetadata(epicID, merged)
+	}
+	if err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("%s: cannot reset acceptance state to pending: %v", epicID, err))
+	}
 }
 
 // completeAcceptance evaluates the captured acceptance report for a standalone

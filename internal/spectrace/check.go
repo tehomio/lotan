@@ -295,15 +295,14 @@ func (c *checker) diffOp(key string) string {
 // coverage applies Spec -> Test and fills the report's counters.
 func (c *checker) coverage() {
 	r := c.report
-	// In diff mode only canonical requirements are in play, with or without a
-	// diff base: an unarchived planning delta neither adds to nor (via REMOVED)
-	// subtracts from them until it is synced. A full-tree audit counts the
-	// deltas, minus the requirements an active delta REMOVES. universe is a
-	// presence set: excluded requirements are absent, not false.
-	diffOnly := c.o.CoverageMode != CoverageAll
+	// Only canonical requirements are in play, in either coverage mode and
+	// with or without a diff base: an unarchived planning delta describes work
+	// not built yet, so it neither adds to nor (via REMOVED) subtracts from
+	// them until it is synced into the canonical specs. universe is a presence
+	// set: excluded requirements are absent, not false.
 	universe := map[string]bool{}
 	for key, req := range c.idx.reqs {
-		if diffOnly && req.Source == req.SpecFile || !diffOnly && !c.idx.deltaRemoved[key] {
+		if req.Source == req.SpecFile {
 			universe[key] = true
 		}
 	}
@@ -339,7 +338,7 @@ func (c *checker) coverage() {
 	}
 
 	for _, file := range slices.Sorted(maps.Keys(c.idx.specFiles)) {
-		if diffOnly && !c.idx.canonical[file] {
+		if !c.idx.canonical[file] {
 			continue // a delta-only capability is not a spec file until synced
 		}
 		var keys []string

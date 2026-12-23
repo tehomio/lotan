@@ -205,7 +205,9 @@
   },
   "update": {
     "channel": "stable",
-    "auto_update": false
+    "auto_update": false,
+    "soak_seconds": 0,
+    "rollback_keep_snapshots": 3
   },
   "telemetry": {
     "otlp_endpoint": "",
@@ -346,6 +348,21 @@
       "prune_percent": 70,
       "alert_percent": 80,
       "min_age_minutes": 120
+    },
+    "defects": {
+      "enabled": false,
+      "poll_interval": "1m",
+      "retention_days": 90,
+      "drain_mode": "auto",
+      "max_drain_priority": null,
+      "max_open_defects_per_repo": 5,
+      "max_daily_auto_prs_per_repo": 3,
+      "storm_window": "5m",
+      "storm_threshold": 10,
+      "storm_cooldown": "30m",
+      "max_fix_attempts": 2,
+      "recurrence_window": "168h",
+      "inbound_revert_poll": true
     },
     "plugins": {}
   },

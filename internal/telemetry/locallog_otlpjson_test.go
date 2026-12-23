@@ -230,6 +230,7 @@ func localLogOnlyLine(t *testing.T, dir, name string) []byte {
 	return bytes.TrimSuffix(b, []byte("\n"))
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Local telemetry log format (R13)
 func TestLocalLogSpanExporterWritesOneRequestPerLine(t *testing.T) {
 	buf := localLogStderr(t)
 	hits := localLogNoNetwork(t)
@@ -336,6 +337,7 @@ func TestLocalLogLogExporterWritesOneRequestPerLine(t *testing.T) {
 	_ = lp.Shutdown(ctx)
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Local telemetry log failures are contained (R13)
 func TestLocalLogExporterFailureIsReportedOnceAndNeverFailsTheExport(t *testing.T) {
 	buf := localLogStderr(t)
 	dir := filepath.Join(t.TempDir(), "telemetry")

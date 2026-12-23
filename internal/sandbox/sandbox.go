@@ -145,6 +145,11 @@ type Spec struct {
 	// admin_token_file, $LOTAN_HUB_ADMIN_TOKEN_FILE): never readable inside
 	// the sandbox, like ServerTokenFile. Empty entries are ignored.
 	ServerAdminTokenFiles []string
+	// ServerSupervisorTokenFiles are the supervisor's hub token files
+	// ([server] supervisor_token_file, $LOTAN_HUB_SUPERVISOR_TOKEN_FILE):
+	// never readable inside the sandbox, like ServerAdminTokenFiles. Empty
+	// entries are ignored.
+	ServerSupervisorTokenFiles []string
 }
 
 // WrapResult is a wrapped agent invocation.
@@ -392,7 +397,7 @@ func privateRoots(home string) []string {
 
 // serverTokenPaths are the token files nothing may unmask: both private
 // roots' server.token, the configured [server] token_file and the hub admin
-// token files.
+// token files, the supervisor token files.
 func serverTokenPaths(home, tokenFile string, adminTokenFiles []string) []string {
 	out := make([]string, 0, 3+len(adminTokenFiles))
 	for _, root := range privateRoots(home) {
@@ -414,7 +419,8 @@ func serverTokenPaths(home, tokenFile string, adminTokenFiles []string) []string
 
 // specTokenPaths are spec's server token paths (see serverTokenPaths).
 func specTokenPaths(spec Spec) []string {
-	return serverTokenPaths(spec.HomeDir, spec.ServerTokenFile, spec.ServerAdminTokenFiles)
+	hub := append(slices.Clone(spec.ServerAdminTokenFiles), spec.ServerSupervisorTokenFiles...)
+	return serverTokenPaths(spec.HomeDir, spec.ServerTokenFile, hub)
 }
 
 // ResolveSafeCargoTargetDir validates and resolves a candidate CARGO_TARGET_DIR

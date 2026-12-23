@@ -12,6 +12,9 @@ import type {
   BenchRunDetail,
   ClearExhaustedResult,
   ClientList,
+  DefectDetail,
+  DefectList,
+  DeploySoakList,
   DrainAddResult,
   HubDrainEntry,
   HubDrainList,
@@ -24,6 +27,8 @@ import type {
   MintTokenResponse,
   PRMergeResult,
   PRUpdateBranchResult,
+  ReleaseOwnerPutRequest,
+  ReleaseOwnerView,
   ReleasePRFilter,
   ReleasePRList,
   ReleaseTrainHoldsRequest,
@@ -34,6 +39,7 @@ import type {
   SupervisorControlAction,
   Terminal,
   TerminalList,
+  TokenRole,
 } from "./types";
 
 export class ApiError extends Error {
@@ -192,8 +198,16 @@ export const api = {
     get<BenchList>(`${client(id)}/benchmarks?limit=${limit}`, signal),
   benchmarkRun: (id: string, runId: string, kind: "run" | "snapshot", signal?: AbortSignal) =>
     get<BenchRunDetail>(`${client(id)}/benchmarks/runs/${encodeURIComponent(runId)}?${new URLSearchParams({ kind })}`, signal),
-  benchmarkCompare: (id: string, base: string, head: string, signal?: AbortSignal) =>
-    get<BenchCompareResult>(`${client(id)}/benchmarks/compare?${new URLSearchParams({ base, head })}`, signal),
+  /**
+   * Compares head with base. allowVersionMismatch opts in to comparing runs of
+   * different dataset versions (the client refuses them otherwise); the query
+   * parameter is sent only when set, so older hubs see the same request.
+   */
+  benchmarkCompare: (id: string, base: string, head: string, allowVersionMismatch = false, signal?: AbortSignal) =>
+    get<BenchCompareResult>(
+      `${client(id)}/benchmarks/compare?${new URLSearchParams({ base, head, ...(allowVersionMismatch && { allow_version_mismatch: "true" }) })}`,
+      signal,
+    ),
   answer: (id: string, run: string, questionId: string, text: string) =>
     call<void>("POST", `${client(id)}/answers`, { run, questionId, text }),
   research: (id: string, bead: string) => call<void>("POST", `${client(id)}/research`, { bead }),
@@ -238,11 +252,20 @@ export const api = {
   abortLease: (leaseId: string, reason = "") =>
     call<LeaseInfo>("POST", `/api/v1/leases/${encodeURIComponent(leaseId)}/abort`, { reason }),
   tokens: (signal?: AbortSignal) => get<HubTokenList>("/api/v1/tokens", signal),
-  mintToken: (name: string, repos: string[], role: "worker" | "admin" = "worker") =>
+  mintToken: (name: string, repos: string[], role: TokenRole = "worker") =>
     call<MintTokenResponse>("POST", "/api/v1/tokens", { name, repos, role }),
   revokeToken: (tokenId: string) => call<void>("DELETE", `/api/v1/tokens/${encodeURIComponent(tokenId)}`),
   releaseTrain: (hubRepoId: string, signal?: AbortSignal) =>
     get<ReleaseTrainView>(`${hubRepo(hubRepoId)}/release-train`, signal),
+  /** Current release owner for a repository (no record means supervisor). */
+  releaseOwner: (hubRepoId: string, signal?: AbortSignal) =>
+    get<ReleaseOwnerView>(`${hubRepo(hubRepoId)}/release-owner`, signal),
+  /** Human only: takes over release ownership as the calling admin (409 owner-changed on stale generation). */
+  takeReleaseOwner: (hubRepoId: string, req: ReleaseOwnerPutRequest = {}) =>
+    call<ReleaseOwnerView>("PUT", `${hubRepo(hubRepoId)}/release-owner`, req),
+  /** Human only: returns release ownership to the supervisor. */
+  returnReleaseOwner: (hubRepoId: string) =>
+    call<ReleaseOwnerView>("DELETE", `${hubRepo(hubRepoId)}/release-owner`),
   /** Human only: opens the capability window and approves its pending prompt. */
   openReleaseTrain: (hubRepoId: string, note = "") =>
     call<ReleaseTrainView>("POST", `${hubRepo(hubRepoId)}/release-train/open`, { note }),
@@ -263,6 +286,15 @@ export const api = {
   /** Merges the base branch into the pull request's branch (409 merge-conflict when it cannot). */
   updatePRBranch: (hubRepoId: string, number: number, headSha = "") =>
     call<PRUpdateBranchResult>("POST", `${hubRepo(hubRepoId)}/prs/${number}/update-branch`, withOptional({}, { headSha })),
+  /** Deduplicated escaped defects and the breaker state, newest first (501 without the defects flow). */
+  defects: (hubRepoId: string, limit = 100, signal?: AbortSignal) =>
+    get<DefectList>(`${hubRepo(hubRepoId)}/defects?${new URLSearchParams({ limit: String(limit) })}`, signal),
+  /** One defect with its recent events and escape retros. */
+  defect: (hubRepoId: string, defectId: string, signal?: AbortSignal) =>
+    get<DefectDetail>(`${hubRepo(hubRepoId)}/defects/${encodeURIComponent(defectId)}`, signal),
+  /** Post-deploy verify and soak windows, newest first (501 without the defects flow). */
+  soaks: (hubRepoId: string, limit = 20, signal?: AbortSignal) =>
+    get<DeploySoakList>(`${hubRepo(hubRepoId)}/soaks?${new URLSearchParams({ limit: String(limit) })}`, signal),
   approvals: (f: ApprovalFilter = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (f.hubRepoId) params.set("hub_repo_id", f.hubRepoId);

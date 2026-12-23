@@ -174,6 +174,7 @@ func (h *hub) merge() string {
 	return git(h.t, h.work, "rev-parse", "HEAD")
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Server-side epic closeout for hub-managed repositories
 func TestEpicCloseoutIntegrationPRReleaseGateAndRestarts(t *testing.T) {
 	h := newHub(t)
 
@@ -249,11 +250,27 @@ func TestOpenSpecEpicStaysOpenUntilAcceptanceIsSatisfiedAtTheBranchTip(t *testin
 	}
 	tip := git(t, h.work, "rev-parse", branch)
 
-	// Pass 1: the integration PR opens; no acceptance has run at the tip.
+	// Pass 1: the integration PR opens; no acceptance run is leased at the
+	// tip yet, so the run is queued, not running.
 	h.tick()
 	c := h.drain().Closeout
-	if c == nil || c.Stage != model.CloseoutAcceptanceRunning || c.PRNumber != 1 || c.AcceptanceHeadSHA != tip {
-		t.Fatalf("closeout = %+v, want acceptance-running for PR #1 at %s", c, tip)
+	if c == nil || c.Stage != model.CloseoutAcceptanceQueued || c.PRNumber != 1 || c.AcceptanceHeadSHA != tip {
+		t.Fatalf("closeout = %+v, want acceptance-queued for PR #1 at %s", c, tip)
+	}
+
+	// The dispatcher leases the run (acceptance_json running at the tip):
+	// the run is live.
+	h.setAcceptance(`{"schema_version":1,"status":"running","head_sha":"` + tip + `","max_rounds":2}`)
+	h.tick()
+	if c = h.drain().Closeout; c == nil || c.Stage != model.CloseoutAcceptanceRunning || c.AcceptanceStatus != "running" {
+		t.Fatalf("closeout = %+v, want acceptance-running while the run is leased", c)
+	}
+
+	// The lease drops (acceptance_json back to pending): queued again.
+	h.setAcceptance(`{"schema_version":1,"status":"pending","head_sha":"` + tip + `","max_rounds":2}`)
+	h.tick()
+	if c = h.drain().Closeout; c == nil || c.Stage != model.CloseoutAcceptanceQueued || c.AcceptanceStatus != "pending" {
+		t.Fatalf("closeout = %+v, want acceptance-queued once the run's lease dropped", c)
 	}
 
 	// An escalated verdict is projected with its reason and round.
@@ -267,6 +284,18 @@ func TestOpenSpecEpicStaysOpenUntilAcceptanceIsSatisfiedAtTheBranchTip(t *testin
 		c.AcceptanceRound != 2 || !strings.Contains(c.Detail, "round cap") {
 		t.Fatalf("closeout = %+v, want acceptance-escalated round 2 with its reason", c)
 	}
+
+	// That escalation belongs to an older head: at this tip the run is
+	// queued afresh, pending, with no stale head, status or reason.
+	const oldHead = "0123456789abcdef0123456789abcdef01234567"
+	h.setAcceptance(`{"schema_version":1,"status":"escalated","head_sha":"` + oldHead + `","rounds_used":2,"max_rounds":2,"escalation_reason":"remediation round cap exhausted (2/2)"}`)
+	h.tick()
+	if c = h.drain().Closeout; c == nil || c.Stage != model.CloseoutAcceptanceQueued || c.AcceptanceStatus != "pending" ||
+		c.AcceptanceHeadSHA != tip || c.Detail != "" {
+		t.Fatalf("closeout = %+v, want acceptance-queued pending at %s with no stale detail", c, tip)
+	}
+	h.setAcceptance(`{"schema_version":1,"status":"escalated","head_sha":"` + tip + `","rounds_used":2,"max_rounds":2,"escalation_reason":"remediation round cap exhausted (2/2)"}`)
+	h.tick()
 
 	// The PR merges around the gate: the finished epic still stays open.
 	sha := h.merge()

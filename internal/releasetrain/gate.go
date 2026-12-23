@@ -281,9 +281,9 @@ func AllowsHumanOverride(releaseHold bool) (bool, string) {
 }
 
 // CheckMergeReadiness reports whether a pull request is mergeable right now:
-// not a draft, CI "SUCCESS", "MERGEABLE", and not BEHIND, DIRTY, or BLOCKED.
+// not a draft, CI "SUCCESS", "MERGEABLE", and not DIRTY or BLOCKED.
 // When not ready, code is a stable refusal code ("pr-draft", "ci-failing",
-// "ci-pending", "ci-unknown", "pr-conflicting", "pr-behind",
+// "ci-pending", "ci-unknown", "pr-conflicting",
 // "pr-mergeability-unknown", "pr-blocked") and reason a short explanation.
 // Inputs compare case-insensitively; anything unrecognized fails closed.
 func CheckMergeReadiness(draft bool, checksState, mergeable, mergeStateStatus string) (ready bool, code, reason string) {
@@ -293,7 +293,7 @@ func CheckMergeReadiness(draft bool, checksState, mergeable, mergeStateStatus st
 // CheckMergeReadinessWithOptions is CheckMergeReadiness with an allowNoChecks
 // option for repositories whose Release Please PRs legitimately report no
 // checks. When allowNoChecks is true, an empty or "UNKNOWN" checksState is
-// acceptable; FAILURE, PENDING, drafts, conflicts, BEHIND, non-MERGEABLE and
+// acceptable; FAILURE, PENDING, drafts, conflicts, non-MERGEABLE and
 // BLOCKED still fail closed, and any other unrecognized check state still
 // reports "ci-unknown".
 func CheckMergeReadinessWithOptions(draft bool, checksState, mergeable, mergeStateStatus string, allowNoChecks bool) (ready bool, code, reason string) {
@@ -311,8 +311,6 @@ func CheckMergeReadinessWithOptions(draft bool, checksState, mergeable, mergeSta
 		return false, "ci-unknown", "check state is unknown"
 	case merge == "CONFLICTING" || status == "DIRTY":
 		return false, "pr-conflicting", "pull request has merge conflicts"
-	case status == "BEHIND":
-		return false, "pr-behind", "branch is behind its base"
 	case merge != "MERGEABLE":
 		return false, "pr-mergeability-unknown", "mergeability is unknown"
 	case status == "BLOCKED":

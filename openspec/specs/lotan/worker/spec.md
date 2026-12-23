@@ -511,58 +511,6 @@ At every Build pane and scheduler-dispatched Research pane spawn, revive and res
 - **WHEN** a pane spawns on `google-ai-ultra` and every other configured provider is halted or undiscovered
 - **THEN** `cross_family` is `false`
 
-### Requirement: The settings swap is undone around refresh and at pane end
-
-The scheduler SHALL restore the committed `.pi/settings.json` before refreshing a run worktree whenever `.pi` is included in `[refresh] paths`, and when that restore found the swap applied, re-apply the swap after the refresh whether it succeeded or failed; the worker wrapper SHALL restore `.pi/settings.json` when the agent exits. Under default `[refresh] paths` (which exclude `.pi`), targeted skill sync does not touch `.pi/settings.json`. A missing `.pi/settings.same-family.json` SHALL mean no swap and SHALL never fail a spawn. Interactive sessions and Research runs started outside a scheduler pane SHALL never be swapped. No third-party harness patch and no environment variable SHALL select the reviewer family.
-
-#### Scenario: Refresh survives a settings change on main
-
-- **WHEN** a swapped run worktree is refreshed onto a commit that changes `.pi/settings.json` (when `.pi` is in `[refresh] paths`)
-- **THEN** the refresh succeeds and the swap is re-applied afterwards
-
-#### Scenario: No variant yet
-
-- **WHEN** `.pi/settings.same-family.json` does not exist and a Build pane spawns with `cross_family` false
-- **THEN** the pane starts with the committed settings and no error
-
-#### Scenario: Default targeted skill sync leaves swapped `.pi/settings.json` untouched
-
-- **WHEN** a swapped run worktree receives a Phase 13 targeted skill sync under default `[refresh] paths`
-- **THEN** the sync commit updates only watched paths and `.pi/settings.json` remains intact
-
-### Requirement: A scheduler pane can mirror its swap into another worktree
-
-The scheduler SHALL swap only a pane's own run worktree; any other worktree SHALL change only through `lotan mirror-settings --worktree <path>`. Run from a scheduler pane, `lotan mirror-settings` SHALL read the family from the run's latest `run.spawned` or `run.revived` record and apply the same-family swap when it is false, or restore the committed file when it is true or absent. Outside a scheduler pane it SHALL change nothing and print `not-scheduled`. It SHALL refuse the primary checkout, the pane's own run worktree and any path that is not a linked worktree of the repository. It SHALL never decide a family or append to the journal.
-
-#### Scenario: Mirror into a worktree of a same-family pane
-
-- **WHEN** a pane whose `run.spawned` carries `cross_family` false runs `lotan mirror-settings --worktree <path>` on another linked worktree
-- **THEN** that worktree's `.pi/settings.json` equals `.pi/settings.same-family.json`, it is skip-worktree, `git status` is clean, and the command prints `applied`
-
-#### Scenario: Mirror follows a revive
-
-- **WHEN** the run's latest `run.revived` carries `cross_family` true and the pane mirrors into a worktree it mirrored earlier under `cross_family` false
-- **THEN** the committed `.pi/settings.json` is restored, skip-worktree is cleared, and the command prints `restored`
-
-#### Scenario: Mirror outside a scheduler pane changes nothing
-
-- **WHEN** `lotan mirror-settings` runs with `LOTAN_RUN` unset
-- **THEN** it runs no git command, changes no file, prints `not-scheduled` and exits 0
-
-#### Scenario: Mirror refuses the primary checkout
-
-- **WHEN** `--worktree` resolves to the repository's primary checkout
-- **THEN** it exits 2 and changes nothing
-
-### Requirement: The throttle off applies no swap
-
-With the usage throttle off, `cross_family` SHALL be true and no swap SHALL be applied, so the committed settings decide the pane's reviewers.
-
-#### Scenario: Throttle off keeps the committed settings
-
-- **WHEN** the usage throttle is off and a Build pane spawns
-- **THEN** the pane starts on anthropic in subscription billing mode, and in API billing mode on the provider that `API-mode Build pane provider` chooses; in both, its worktree keeps the committed `.pi/settings.json`, and no swap is applied
-
 ### Requirement: Workflow claim labels the hc terminal
 
 When `bead_tracker.py claim --workflow <workflow>` runs inside an hc terminal (`HC_TERMINAL_ID` is set), it SHALL set that terminal's `task` label to `<workflow>: <bead>`. The label is display-only and best-effort: a failure to set it SHALL NOT change the claim's result or exit status. The claim's JSON result SHALL report the outcome of the hc label next to `pane_label` and `pane_label_detail`.
@@ -1044,14 +992,16 @@ For the primary checkout (`[refresh] include_repo_root = true`), Phase 13 SHALL 
 
 ### Requirement: Build `merged-pr` and epic closeout squash-merge directly when mergeable and use merge-only sync when required
 
-Build `merged-pr` (`.beads/formulas/lotan-build*.formula.toml`) and epic closeout (`internal/supervisorflows/closeout.go`) SHALL NOT require rebasing onto `origin/main` or force-pushing (`--force-with-lease`). When GitHub reports the PR mergeable and not `BEHIND`, they SHALL squash-merge directly. Only when GitHub reports `CONFLICTING`, `DIRTY`, or `BEHIND` SHALL they sync via `git merge` (never `git rebase`) and push normally.
+Build `merged-pr` (`.beads/formulas/lotan-build*.formula.toml`) and epic closeout (`internal/supervisorflows/closeout.go`) SHALL NOT require rebasing onto `origin/main` or force-pushing (`--force-with-lease`). When GitHub reports the PR `MERGEABLE` and not `DIRTY` (including `CLEAN` and `BEHIND`), they SHALL squash-merge directly without syncing. Only when GitHub reports `CONFLICTING` or `DIRTY` SHALL they sync via `git merge` (never `git rebase`) and push normally.
 
 #### Scenario: Mergeable PR behind `main` without up-to-date branch protection squash-merges directly
-- **WHEN** a PR has green CI and GitHub reports `mergeable == "MERGEABLE"` and `mergeStateStatus == "CLEAN"` even though `main` has newer commits
+
+- **WHEN** a PR has green CI and GitHub reports `mergeable == "MERGEABLE"` with `mergeStateStatus == "CLEAN"` or `mergeStateStatus == "BEHIND"` even though `main` has newer commits
 - **THEN** Build `merged-pr` and epic closeout squash-merge directly without syncing or force-pushing
 
-#### Scenario: Conflicting or `BEHIND` PR syncs with `merge` and escalates merge conflicts
-- **WHEN** GitHub reports `CONFLICTING`, `DIRTY`, or `BEHIND` on an epic closeout PR
+#### Scenario: Conflicting PR syncs with `merge` and escalates merge conflicts
+
+- **WHEN** GitHub reports `CONFLICTING` or `DIRTY` on an epic closeout PR (never on `BEHIND` alone)
 - **THEN** epic closeout runs `git merge --no-edit <base>` (aborting via `git merge --abort` and emitting `merge-conflict` on conflict) and pushes with a normal fast-forward push on clean merge
 
 ### Requirement: Recursive stripping of gitignored worktree build artifacts
