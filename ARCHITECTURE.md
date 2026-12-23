@@ -207,7 +207,7 @@ which journals the agent's lifetime and forwards signals.
   private `~/.lotan` roots and masks credential locations. On Linux, network
   `isolated` runs bubblewrap inside rootless `pasta` (passt), which gives each
   agent its own network namespace. Only the `allow_host_ports` loopback ports
-  and a loopback `[tracker] server_port` are bridged in, never the local
+  and a loopback user-level `[tracker] server_port` are bridged in, never the local
   `lotan-server` port, and a loopback host resolver is reached through a
   forwarded DNS address. `lotan init --stealth` sets `isolated` by default
   when both bubblewrap and `pasta` are present. `lotan worker` starts
@@ -736,7 +736,14 @@ unavailable instead of running the agent unsandboxed.
   the two stores. If the drain write fails, the bead remains and the request
   fails with an error that names it.
 - **Tracker commits.** `internal/tracker` makes tracker state durable at commit
-  points and never pushes.
+  points and never pushes. `config.ReadTrackerIdentity` reads the tracker
+  shape, `server_host`, and `server_port` only from the user configuration
+  layers (default `local`) and the Dolt database from bd's `.beads/metadata.json`.
+  Committed `[tracker]` identity keys and `server_database` in any layer are
+  warned about and ignored, so a repository cannot redirect its own tracker.
+  An invalid identity fails closed as `identity-invalid` before any `bd`
+  command runs. Without a usable `lotan`, `.lotan/scripts/bead_tracker.py`
+  fails closed as `identity-unavailable` and probes nothing.
 
 ## 5. Architectural invariants and non-goals
 

@@ -1237,8 +1237,8 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 // adds its port as the auto-forwarded tracker port.
 func TestWorkerSandboxSpecForwardsHostPortsAndLoopbackTracker(t *testing.T) {
 	server := func(host string, port int64) config.Tracker {
-		shape, db := config.TrackerShapeServer, "beads"
-		return config.Tracker{Shape: &shape, ServerHost: &host, ServerPort: &port, ServerDatabase: &db}
+		shape := config.TrackerShapeServer
+		return config.Tracker{Shape: &shape, ServerHost: &host, ServerPort: &port}
 	}
 	local := config.TrackerShapeLocal
 	for _, tc := range []struct {

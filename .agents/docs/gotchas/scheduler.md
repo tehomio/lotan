@@ -21,6 +21,19 @@ fixtures that set a local-only key write it to the home-local layer
 `internal/cli`). Under `[repo] mode = "stealth"` (set only by a local layer)
 the committed policy is never opened at all.
 
+## The tracker identity is user-level: isolate HOME in every commit test
+
+`config.ReadTrackerIdentity` (and so `tracker.CommitConfigured`, `lotan
+tracker commit` and the scheduler's interval commit) reads the shape, host and
+port only from the user layers (`~/.lotan/overlay/config.toml` first) and the
+database from `.beads/metadata.json`, falling back to the primary checkout's
+untracked copy. A committed `[tracker]` identity is warned about and ignored.
+A test that reaches a commit without its own private `HOME` therefore reads the
+developer's real `~/.lotan/overlay/config.toml` (often a server shape) and
+fails only on that machine; set `HOME` to a fresh 0755 temp dir and write the
+fixture identity there (`userTrackerLayer` in `internal/config`, `cfgRepo` in
+`internal/tracker`).
+
 ## Telemetry names are lotan-spelled constants
 
 `internal/telemetry` (`attrs.go`, metric constants) and the Lotan extension

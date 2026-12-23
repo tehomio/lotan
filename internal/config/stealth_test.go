@@ -41,9 +41,9 @@ func TestExplicitStealthIgnoresEveryCommittedLayer(t *testing.T) {
 				t.Errorf("LifecycleOptions = %+v, %v; want no checkout layer and a home core", opts, err)
 			}
 			if where == "home-local" {
-				id, ok, err := ReadTrackerIdentity(repo)
-				if err != nil || !ok || id.Shape != TrackerShapeLocal {
-					t.Errorf("ReadTrackerIdentity = %+v, %v, %v; want the home-local identity", id, ok, err)
+				id, err := ReadTrackerIdentity(repo)
+				if err != nil || id.Shape != TrackerShapeLocal {
+					t.Errorf("ReadTrackerIdentity = %+v, %v; want the home-local identity", id, err)
 				}
 			}
 		})

@@ -16,29 +16,24 @@ const (
 	reasonIdentityInvalid = "identity-invalid"
 )
 
-// commitAbsent is what CommitConfigured hands an ABSENT identity to; Commit
-// decides what that means. A var so tests can observe the delegation.
-var commitAbsent = Commit
-
 // CommitConfigured makes req's tracker state durable the way the repository's
-// tracker identity says: the committed one (.agents/lotan.toml, [tracker])
-// or, when none is committed, the machine-private home-local layer's
-// (config.ReadTrackerIdentity); runner
-// nil means process.Default and an empty req.Repo means the working directory.
+// tracker identity says (config.ReadTrackerIdentity: the shape, server_host and
+// server_port from the user configuration layers such as
+// ~/.lotan/overlay/config.toml, local by default, and the server shape's
+// database from dolt_database in .beads/metadata.json); runner nil means
+// process.Default and an empty req.Repo means the working directory.
 //
-// A server-shape identity (server_host, server_port, server_database) commits
-// only when bd reports server mode and names that very server and database,
-// running: one `bd dolt commit`, gated on dolt_status, with a transport-class
-// error re-read through the same gate. The hosts localhost, 127.0.0.1 and ::1
-// are one machine and match each other; every other host matches only by
-// identical text. A local-shape identity commits only when bd reports embedded
-// mode: a best-effort `bd dolt commit`, durable even when that commit fails.
-// A probe that contradicts the committed shape is shape-mismatch (or
-// server-mismatch when the server differs) and commits nothing. Nothing is
-// ever pushed, pulled or replicated.
+// A server-shape identity commits only when bd reports server mode and names
+// that very host, port and database, running: one `bd dolt commit`, gated on
+// dolt_status, with a transport-class error re-read through the same gate. The
+// hosts localhost, 127.0.0.1 and ::1 are one machine and match each other;
+// every other host matches only by identical text. A local-shape identity
+// commits only when bd reports embedded mode: a best-effort `bd dolt commit`,
+// durable even when that commit fails. A probe that contradicts the shape is
+// shape-mismatch (or server-mismatch when the server or database differs) and
+// commits nothing. Nothing is ever pushed, pulled or replicated.
 //
 // An INVALID or unreadable identity is identity-invalid with no command run.
-// An ABSENT identity goes to Commit unchanged.
 func CommitConfigured(runner process.Runner, req Request) Result {
 	if runner == nil {
 		runner = process.Default
@@ -48,15 +43,12 @@ func CommitConfigured(runner process.Runner, req Request) Result {
 			req.Repo = wd
 		}
 	}
-	id, present, err := config.ReadTrackerIdentity(req.Repo)
+	id, err := config.ReadTrackerIdentity(req.Repo)
 	if err != nil {
 		c := newConfiguredCommitter(runner, req)
-		c.note(fmt.Sprintf("the tracker identity for %s (committed in %s, or home-local) is unreadable or invalid: %v. Nothing committed.",
-			req.Repo, config.CommittedPolicyPath(req.Repo), err))
+		c.note(fmt.Sprintf("the tracker identity for %s (shape, server_host and server_port from the user layers such as %s; the database from dolt_database in %s) is unreadable or invalid: %v. Nothing committed.",
+			req.Repo, config.UserTrackerConfigHint, config.TrackerMetadataRelPath, err))
 		return c.fail(reasonIdentityInvalid)
-	}
-	if !present {
-		return commitAbsent(runner, req)
 	}
 	return commitIdentity(runner, req, id)
 }
@@ -65,7 +57,7 @@ func newConfiguredCommitter(runner process.Runner, req Request) *committer {
 	return &committer{runner: runner, req: req, res: Result{Point: req.Point, Attempts: []string{}}}
 }
 
-// commitIdentity commits for a PRESENT identity.
+// commitIdentity commits for a resolved identity.
 func commitIdentity(runner process.Runner, req Request, id config.TrackerIdentity) Result {
 	c := newConfiguredCommitter(runner, req)
 	if id.Shape != config.TrackerShapeServer && id.Shape != config.TrackerShapeLocal {
@@ -83,8 +75,8 @@ func commitIdentity(runner process.Runner, req Request, id config.TrackerIdentit
 		case ModeServer:
 			return c.configuredServer(status, id)
 		case ModeEmbedded:
-			c.note(fmt.Sprintf("the configured tracker identity is the server shape (%s:%d, database %s) but bd reports embedded mode on this machine; point bd at the configured server. Nothing committed.",
-				id.ServerHost, id.ServerPort, id.ServerDatabase))
+			c.note(fmt.Sprintf("the tracker identity is the server shape (%s:%d, database %s; set in %s or a per-repository user layer) but bd reports embedded mode on this machine; point bd at that server, or set [tracker] shape = %q there. Nothing committed.",
+				id.ServerHost, id.ServerPort, id.ServerDatabase, config.UserTrackerConfigHint, config.TrackerShapeLocal))
 			return c.fail(reasonShapeMismatch)
 		}
 		return c.fail(reasonProbeFailed)
@@ -93,7 +85,8 @@ func commitIdentity(runner process.Runner, req Request, id config.TrackerIdentit
 	case ModeEmbedded:
 		return c.localCommit()
 	case ModeServer:
-		c.note("the configured tracker identity is the local shape but bd reports server mode on this machine. Nothing committed.")
+		c.note(fmt.Sprintf("the tracker identity is the local shape but bd reports server mode on this machine; set [tracker] shape = %q with server_host and server_port in %s (or a per-repository user layer). Nothing committed.",
+			config.TrackerShapeServer, config.UserTrackerConfigHint))
 		return c.fail(reasonShapeMismatch)
 	}
 	return c.fail(reasonProbeFailed)
@@ -116,8 +109,8 @@ func (c *committer) probeStatus() (status map[string]any, ok bool) {
 // server already holds the writes, so at most one `bd dolt commit` is needed.
 func (c *committer) configuredServer(status map[string]any, id config.TrackerIdentity) Result {
 	if !matchesServer(status, id) {
-		c.note(fmt.Sprintf("bd reports server mode but not the configured tracker server %s:%d, database %s, running; check BEADS_DOLT_SERVER_HOST/PORT. Nothing committed.",
-			id.ServerHost, id.ServerPort, id.ServerDatabase))
+		c.note(fmt.Sprintf("bd reports server mode but not the configured tracker server %s:%d, database %s (dolt_database in %s), running; check BEADS_DOLT_SERVER_HOST/PORT and --database. Nothing committed.",
+			id.ServerHost, id.ServerPort, id.ServerDatabase, config.TrackerMetadataRelPath))
 		return c.fail(reasonServerMismatch)
 	}
 	if dirty, known := c.dirty(); known && !dirty {
