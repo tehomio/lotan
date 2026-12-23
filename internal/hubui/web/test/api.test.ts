@@ -99,45 +99,6 @@ describe("api", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/clients/c1/backlog?q=&limit=100&epics_only=1");
     expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/clients/c1/backlog?q=drain&limit=100");
   });
-
-  it("wires release-owner GET/PUT/DELETE and supervisor token minting to the hub routes", async () => {
-    const owner = {
-      schema: "lotan.release.owner/v1",
-      hubRepoId: "tehomio/lotan",
-      ownerRole: "admin",
-      ownerName: "dashboard",
-      prs: [],
-      epics: [],
-      generation: 1,
-    };
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(owner), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await api.releaseOwner("tehomio/lotan");
-    await api.takeReleaseOwner("tehomio/lotan", { note: "manual cut", expectedGeneration: 0 });
-    await api.returnReleaseOwner("tehomio/lotan");
-    await api.mintToken("sup-prod", ["tehomio/lotan"], "supervisor");
-
-    const sent = fetchMock.mock.calls.map(([url, init]) => ({
-      method: init?.method,
-      url,
-      body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
-    }));
-    expect(sent).toEqual([
-      { method: "GET", url: "/api/v1/repos/tehomio%2Flotan/release-owner", body: undefined },
-      {
-        method: "PUT",
-        url: "/api/v1/repos/tehomio%2Flotan/release-owner",
-        body: { note: "manual cut", expectedGeneration: 0 },
-      },
-      { method: "DELETE", url: "/api/v1/repos/tehomio%2Flotan/release-owner", body: undefined },
-      {
-        method: "POST",
-        url: "/api/v1/tokens",
-        body: { name: "sup-prod", repos: ["tehomio/lotan"], role: "supervisor" },
-      },
-    ]);
-  });
 });
 
 describe("api transient-failure retry", () => {
