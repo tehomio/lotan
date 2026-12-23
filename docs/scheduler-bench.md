@@ -20,10 +20,11 @@ model call.
 | `internal/evalcore/` | The shared engine: `AssignMatrixTrials`, `PiRunner`, `RunParallel`, the blinded `Judge`, Wilson and pass@k / pass^k statistics |
 | `internal/pricing/` | The versioned USD-per-million-token table (`prices.toml`) |
 | `.agents/benchmarks/golden/` | Lotan's own dataset: `bench.toml`, `tasks/`, `fixtures/`, `snapshots/` |
+| `.agents/benchmarks/release-regression/` | Bug-bead regression dataset (`kind = "release-regression"`): one `tasks/<bead>.toml` with a `[regression]` table per escape, and for Tier A tasks a `fixtures/<bead>/replay.sh`. Each Tier A replay exits 0 only while its bug stays fixed; they run against every release candidate |
 | `internal/hubserver/bench.go`, `internal/hubclient/bench.go`, `internal/hubui/web/src/screens/Benchmarks.tsx` | The read-only Hub view, see [Reading results in the Hub](#reading-results-in-the-hub) |
 
 The mise task `mise run go:bench:validate` runs `lotan bench validate` over
-the golden dataset and is a CI gate. It depends on `go:generate`.
+the golden and the release-regression datasets and is a CI gate. It depends on `go:generate`.
 
 ## Commands
 

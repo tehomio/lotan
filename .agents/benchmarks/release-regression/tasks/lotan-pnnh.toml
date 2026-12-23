@@ -1,0 +1,25 @@
+id = "lotan-pnnh"
+title = "Approving in the Hub no longer spawns an escalation, and stale escalations and approvals are superseded"
+surface = "cross-surface"
+tier = "micro"
+prompt = """
+Deterministic replay of lotan-pnnh (escaped in v0.14.7): an approval-decided wake must close the escalations about the decided card and open none, the stale reconciler must clear escalations and pending approvals nothing needs a human for any more, and a PR the release train intentionally holds must not page the operator. Runs the regression tests that pin the fix in the release candidate's source."""
+timeout_s = 180
+
+[fixture]
+dir = "fixtures/lotan-pnnh"
+
+[regression]
+bead_id = "lotan-pnnh"
+escaped_version = "v0.14.7"
+regression_tier = "deterministic"
+status = "active"
+graduated_test = ""
+components = ["supervisorrun", "hubserver", "hubsupervisor", "supervisorflows"]
+risk_weight = 7
+created_at = "2026-12-23T00:00:00Z"
+replay_command = ["fixtures/lotan-pnnh/replay.sh"]
+
+# The replay exits 0 only when the escape stays fixed and prints the sentinel last.
+[expect.outcome]
+contains = ["replay ok: lotan-pnnh"]
