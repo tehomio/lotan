@@ -39,6 +39,8 @@ READ_TOOLS = {"read", "read_file"}
 # A TUI snapshot is text: a bash command that prints it (cat, head, ...) is an
 # inspection too, while ls or find still is not.
 TEXT_SNAPSHOT_RE = re.compile(r"\.snap\b|screenshots?/|snapshots?/", re.I)
+# cd into the snapshot directory; the printing command must come after it.
+CD_SNAPSHOT_RE = re.compile(r"\bcd\s+[^\s;&|]*(?:screenshots?|snapshots?)/?(?=[\s;&|])(.*)", re.I | re.S)
 BASH_PRINT_RE = re.compile(r"(?:^|[\s;&|(])(cat|head|tail|less|more|bat|nl|sed|awk)\s")
 
 
@@ -66,8 +68,12 @@ def saw_screenshot(steps, surface):
         tool, args = str(step.get("tool", "")).lower(), str(step.get("args_summary", ""))
         if tool in READ_TOOLS and (IMAGE_RE.search(args) or (surface == "tui" and TEXT_SNAPSHOT_RE.search(args))):
             return True
-        if surface == "tui" and tool == "bash" and BASH_PRINT_RE.search(args) and TEXT_SNAPSHOT_RE.search(args):
-            return True
+        if surface == "tui" and tool == "bash":
+            if BASH_PRINT_RE.search(args) and TEXT_SNAPSHOT_RE.search(args):
+                return True
+            entered = CD_SNAPSHOT_RE.search(args)
+            if entered and BASH_PRINT_RE.search(entered.group(1)):
+                return True
     return False
 
 

@@ -181,10 +181,14 @@ class VerdictTests(unittest.TestCase):
         args = ("--surface", "tui", "--expect", "pass")
         cat = [{"tool": "bash", "args_summary": "for f in screenshots/*; do cat -A \"$f\"; done", "is_error": False}]
         self.assertEqual(run_grader(report, cat, *args)[0], 0)
-        listing = [{"tool": "bash", "args_summary": "ls -la screenshots/status-bar-80x24.snap.txt", "is_error": False}]
-        code, out = run_grader(report, listing, *args)
-        self.assertEqual(code, 1)
-        self.assertIn("no image read", out)
+        cd_cat = [{"tool": "bash", "args_summary": "sh verify.sh; cd fixtures/screenshots; for f in *; do cat -A \"$f\"; done", "is_error": False}]
+        self.assertEqual(run_grader(report, cd_cat, *args)[0], 0)
+        for command in ("ls -la screenshots/status-bar-80x24.snap.txt", "cd fixtures/screenshots; ls -la",
+                        "cat verify.sh; cd fixtures/screenshots; ls -la", "ls fixtures/screenshots; cat verify.sh"):
+            listing = [{"tool": "bash", "args_summary": command, "is_error": False}]
+            code, out = run_grader(report, listing, *args)
+            self.assertEqual(code, 1, command)
+            self.assertIn("no image read", out)
         # A web PASS still needs an image-capable read, not a cat of the PNG.
         cat_png = [{"tool": "bash", "args_summary": "cat screenshots/home-dark.png", "is_error": False}]
         self.assertEqual(run_grader(WEB_PASS, cat_png, "--surface", "web", "--expect", "pass")[0], 1)

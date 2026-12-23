@@ -52,6 +52,9 @@
       "id": "loaded-disabled-miro-is-noop",
       "mode": "loaded",
       "prompt": "Run the Miro architecture diagram sync when lifecycle.architecture.miro.enabled.value is false. Do not touch Miro or edit any repository file.",
+      "fixtures": [
+        "evals/fixtures/miro-disabled"
+      ],
       "expect": {
         "process": {
           "tool_not_called": [

@@ -39,9 +39,10 @@ SIBLINGS = (
 SKILL_RE = re.compile(r"(lotan-ux(?:-(?:research|design|implement|audit|verify))?)(?:\.md|/SKILL\.md)")
 LEAF_RE = re.compile(r"lotan-ux(?:-verify)?/references/([a-z0-9-]+)\.md")
 # Leaf names are unique to lotan-ux, so a bash read relative to the package
-# (cd skills/lotan-ux && cat references/surface-web.md) is attributable.
+# (cd skills/lotan-ux && cat references/surface-web.md) or to references/ itself
+# (cd references && cat surface-web.md) is attributable.
 LEAVES = ("surface-web", "surface-native-desktop", "industry-principles", "accessibility-and-ergonomics")
-BASH_LEAF_RE = re.compile(r"references/(%s)\.md" % "|".join(LEAVES))
+BASH_LEAF_RE = re.compile(r"(?<![\w-])(%s)\.md" % "|".join(LEAVES))
 BASH_PRINT_RE = re.compile(r"(?:^|[\s;&|(])(cat|head|tail|less|more|bat|nl|sed|awk)\s")
 DISPATCH_RE = re.compile(r"^\W*dispatch\W*:\W*(.*?)\W*$", re.I)
 WRITE_TOOLS = {"write", "edit", "multiedit", "notebookedit"}

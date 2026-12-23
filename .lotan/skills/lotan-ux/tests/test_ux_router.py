@@ -149,6 +149,9 @@ class RouteTests(unittest.TestCase):
         cat = {"tool": "bash", "args_summary": "cd skills/lotan-ux && cat references/surface-web.md"}
         code, out = run_grader([ROUTER, cat], "Dispatch: lotan-ux-design", *args)
         self.assertEqual(code, 0, out)
+        cd_cat = {"tool": "bash", "args_summary": "cd skills/lotan-ux/references && ls; cat surface-web.md; echo ==="}
+        code, out = run_grader([ROUTER, cd_cat], "Dispatch: lotan-ux-design", *args)
+        self.assertEqual(code, 0, out)
         ls = {"tool": "bash", "args_summary": "ls references/surface-web.md"}
         code, out = run_grader([ROUTER, ls], "Dispatch: lotan-ux-design", *args)
         self.assertEqual(code, 1)
