@@ -1,11 +1,9 @@
 package config
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -291,29 +289,23 @@ func launcherTrackerIdentity(layout Layout) (keys trackerIdentityKeys, ok bool, 
 	return keys, true, nil
 }
 
-// parseTrackerIdentityEnv decodes an EnvTrackerIdentity value: one JSON object with a shape
-// and, for the server shape alone, server_host and server_port, judged by
-// resolveTrackerIdentity. An unknown key, trailing data, a missing shape or server keys on the
-// local shape are refused. Messages never echo the value; resolveTrackerIdentity's messages name at
-// most the shape or port it refuses.
+// parseTrackerIdentityEnv decodes an EnvTrackerIdentity value, accepting only the exact bytes
+// TrackerIdentityEnvValue renders for a valid identity: {"shape":"local"} or
+// {"shape":"server","server_host":<host>,"server_port":<port>}. The canonical round trip refuses
+// what encoding/json alone would accept (key case variants, duplicate keys, null values,
+// whitespace), along with unknown keys, trailing data, a missing shape, server keys on the local
+// shape and any identity resolveTrackerIdentity refuses. The message never echoes any part of the
+// value.
 func parseTrackerIdentityEnv(value string) (trackerIdentityKeys, error) {
-	dec := json.NewDecoder(bytes.NewReader([]byte(value)))
-	dec.DisallowUnknownFields()
+	refused := fmt.Errorf(`not exactly {"shape":%q} or {"shape":%q,"server_host":<host>,"server_port":<port>}`,
+		TrackerShapeLocal, TrackerShapeServer)
 	var keys trackerIdentityKeys
-	if err := dec.Decode(&keys); err != nil {
-		return trackerIdentityKeys{}, fmt.Errorf("not a JSON object of shape, server_host and server_port")
+	if err := json.Unmarshal([]byte(value), &keys); err != nil || keys.Shape == nil {
+		return trackerIdentityKeys{}, refused
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return trackerIdentityKeys{}, fmt.Errorf("trailing data after the JSON object")
-	}
-	switch {
-	case keys.Shape == nil:
-		return trackerIdentityKeys{}, fmt.Errorf("no shape")
-	case *keys.Shape == TrackerShapeLocal && (keys.ServerHost != nil || keys.ServerPort != nil):
-		return trackerIdentityKeys{}, fmt.Errorf("server_host or server_port with shape %q", TrackerShapeLocal)
-	}
-	if _, err := resolveTrackerIdentity(keys); err != nil {
-		return trackerIdentityKeys{}, err
+	id, err := resolveTrackerIdentity(keys)
+	if err != nil || TrackerIdentityEnvValue(id) != value {
+		return trackerIdentityKeys{}, refused
 	}
 	return keys, nil
 }

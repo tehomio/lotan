@@ -400,7 +400,10 @@ func TestLauncherTrackerIdentityIsHonouredOnlyInTheLaunchersPane(t *testing.T) {
 		`{"server_host":"zzleak","server_port":3307}`,
 		`{"shape":"local","token":"zzleak"}`,
 		`{"shape":"local"} {"shape":"zzleak"}`,
-		`{"shape":"remote"}`,
+		`{"shape":"zzleak"}`,
+		`{"Shape":"server","Server_Host":"zzleak","SERVER_PORT":7}`,
+		`{"shape":"local","server_host":null,"server_port":null}`,
+		`{"shape":"local","shape":"server","server_host":"zzleak","server_port":9}`,
 	} {
 		t.Run("refuses "+value, func(t *testing.T) {
 			repo := setup(t, "r1", "self", value)
