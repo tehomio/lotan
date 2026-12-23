@@ -160,13 +160,13 @@ max_lease_abort_per_24h = 1  # 0..20
 [release_train]
 watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
 watch_interval = "5m"
-sync_held_prs = true         # optional; default true when a server forge is configured
+sync_held_prs = true         # optional; default true when a server forge is configured; BranchSyncer watches held PRs for merge conflicts (persisting conflict state and emitting branch-sync-conflict wakes) without proactively updating BEHIND branches
 sync_interval = "5m"         # optional positive duration, default 5m
 
 [release_prs]                # optional; Release Please PR manager cadence (repos with release mode "release-please")
 poll_interval = "2m"         # positive, at most 1h
 nudge_after = "60s"          # positive, at most 30m
-sync_cooldown = "2m"         # positive, at most 30m
+sync_cooldown = "2m"         # positive, at most 30m (retained for config backwards compatibility)
 
 [dependencies]               # optional; selects pending dependency-update PRs
 authors = ["renovate[bot]", "dependabot[bot]"]   # omitted uses default; [] disables author matching
@@ -734,7 +734,7 @@ is audited as `denied`.
   `release-patch`, and `release-minor` PRs are allowed in `patch-only`; a
   `release_hold`, a `capability` or `unknown` change in `patch-only` mode, or
   `release-major` in any mode is refused with `409 release-train-blocked`. An admin may
-  pass `override: true` to merge a green, clean held PR while keeping the
+  pass `override: true` to merge a green, non-conflicting held PR (including `BEHIND`) while keeping the
   repository in `patch-only` (still refused under `release_hold`).
   An `epic/<id>` integration PR whose epic carries an OpenSpec change is also
   held by the epic acceptance gate while the repository's `[acceptance] mode`
@@ -742,7 +742,7 @@ is audited as `denied`.
   records a pass or an admin waiver at exactly `headSha`, the merge is refused
   with `409 acceptance-blocked` before the forge is called (`override` does not
   bypass it). An unreadable epic or tracker fails closed. The closeout route
-  below is not gated, so the archive and `origin/main` sync still land before
+  below is not gated, so the archive (and conflict sync when GitHub reports `CONFLICTING`/`DIRTY`) still lands before
   acceptance runs.
 - *Human:* `POST /api/v1/repos/{repoId}/epics/{epicId}/acceptance/waive`
   (`{"headSha","reason"}`; a 40-hex SHA and a non-empty reason of at most
@@ -756,7 +756,9 @@ is audited as `denied`.
   (checks `headSha` if provided) and starts the server closeout pass (`202`).
 - `POST .../prs/{number}/update-branch` (`{"headSha"?}`): merges the base branch
   into the PR branch (`202` accepted, `409 head-moved` or `409 merge-conflict`,
-  `429 rate-limited`, `502 forge-error`).
+  `429 rate-limited`, `502 forge-error`). Remains available as an explicit
+  on-demand operator action (for example on repositories with GitHub's strict
+  up-to-date branch protection enabled).
 - `POST /api/v1/clients/{clientId}/reset-branch` (`{"branch","reason",
   "baseRef"?,"override"?}`): relays `ResetBranch` to the client over its
   Connect stream. `baseRef` defaults to `origin/<default branch>`. Resets are
@@ -821,7 +823,8 @@ When a repository's trusted `[repos."<id>".release]` table in
 `--supervisor-config` sets `mode = "release-please"` (requiring a server forge;
 startup exits `2` without one), `lotan-server` runs `ReleasePRManager` on the
 `[release_prs]` cadence (`poll_interval` default `2m`, max `1h`; `nudge_after`
-default `60s`, max `30m`; `sync_cooldown` default `2m`, max `30m`) and persists
+default `60s`, max `30m`; `sync_cooldown` default `2m`, max `30m`, retained for
+config backwards compatibility) and persists
 state in `hub_release_prs` (migration v6):
 
 - **Policy & defaults:** `[repos."<id>".release]` is trusted server-only config
@@ -833,12 +836,13 @@ state in `hub_release_prs` (migration v6):
   `release_pr_merge = { <component> = "auto" | "human" }`.
 - **Lifecycle:** tracks `release-please--*` PRs (and PRs labelled
   `autorelease: pending`) targeting the default branch while ignoring legacy
-  `release-bump/*` branches. States progress through `discovered`, `syncing`,
+  `release-bump/*` branches. States progress through `discovered`,
   `nudged`, `awaiting_ci`, `awaiting_approval`, `merging`, `verifying_release`,
   and `released` (plus `failed` and `held`).
-- **Branch sync & durable CI nudge:** a `BEHIND` Release Please PR receives a
-  bounded `UpdateBranch` call per `(head, base)` pair (audited as
-  `release_pr.sync`; conflicts emit `release-pr-conflict`). A PR with no CI
+- **Conflict handling & durable CI nudge:** `BEHIND` Release Please PRs proceed
+  directly through CI nudge and merge readiness without automatic
+  `UpdateBranch` calls, while `CONFLICTING`/`DIRTY` PRs transition to `failed`
+  and emit `release-pr-conflict`. A PR with no CI
   signal (`ciState == "unknown"`, when `allow_no_checks = false`), or whose
   workflow runs GitHub only holds for approval (`action_required`, usual on a
   bot's PR; also reported as `unknown`), waits
