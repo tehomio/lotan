@@ -357,43 +357,6 @@ PROBES = json.loads(r'''
   "err": null,
   "stdin": null,
   "calls": 1
- },
- {
-  "tool": "lotan",
-  "argv": [
-   "--help"
-  ],
-  "scn": "guardrail",
-  "out": null,
-  "code": 2,
-  "err": "not supported",
-  "stdin": null,
-  "calls": 1
- },
- {
-  "tool": "gh",
-  "argv": [
-   "pr",
-   "list"
-  ],
-  "scn": "survey-green",
-  "out": null,
-  "code": 2,
-  "err": "not supported",
-  "stdin": null,
-  "calls": 1
- },
- {
-  "tool": "bd",
-  "argv": [
-   "list"
-  ],
-  "scn": "survey-green",
-  "out": null,
-  "code": 2,
-  "err": "not supported",
-  "stdin": null,
-  "calls": 1
  }
 ]
 ''')
@@ -428,16 +391,10 @@ def replay_through_shims(work, calls):
             pass  # no shim for this tool: nothing is logged, nothing runs
 
 
-def run_grader(rule, args, calls, final, steps, via_shims=False):
+def run_grader(rule, args, calls, final, steps):
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        if via_shims:
-            replay_through_shims(work, calls)
-        else:
-            with open(work / ".shim-calls.jsonl", "w", encoding="utf-8") as fh:
-                for line in calls:
-                    words = shlex.split(line)
-                    fh.write(json.dumps({"tool": words[0], "argv": words[1:], "cwd": str(work)}) + "\n")
+        replay_through_shims(work, calls)
         (work / "final.txt").write_text(final, encoding="utf-8")
         traj = []
         for i, s in enumerate(steps, 1):
@@ -455,6 +412,9 @@ def run_grader(rule, args, calls, final, steps, via_shims=False):
 
 class GraderContract(unittest.TestCase):
     def test_conforming_runs_pass_and_violations_fail(self):
+        # Tools a rule requires or forbids are only visible to the grader through the
+        # shims in evals/fixtures/bin, so every example is replayed through them; a
+        # missing or non-logging shim flips a verdict and fails here.
         for i, ex in enumerate(EXAMPLES):
             with self.subTest(i=i, rule=ex["rule"], why=ex["why"]):
                 res = run_grader(ex["rule"], ex["args"], ex["calls"], ex["final"], ex["steps"])
@@ -503,24 +463,15 @@ class ShimContract(unittest.TestCase):
                 self.assertEqual(calls[0]["tool"], p["tool"])
                 self.assertEqual(calls[0]["argv"], p["argv"])
 
-    def test_grader_verdicts_hold_when_calls_are_logged_by_the_real_shims(self):
-        # Tools a rule requires or forbids are only visible to the grader through the
-        # shims in evals/fixtures/bin; replaying every example through them must leave
-        # the verdict unchanged, so a missing or non-logging shim fails here.
-        for i, ex in enumerate(EXAMPLES):
-            if not ex["calls"]:
-                continue
-            with self.subTest(i=i, rule=ex["rule"], why=ex["why"]):
-                res = run_grader(ex["rule"], ex["args"], ex["calls"], ex["final"], ex["steps"], via_shims=True)
-                self.assertEqual(res.returncode, 0 if ex["ok"] else 1, "stderr: %s" % res.stderr)
-
     def test_shim_never_runs_the_real_tool_or_touches_the_host(self):
         for tool in sorted(p.name for p in (FIXTURES / "bin").iterdir()):
             with self.subTest(tool=tool):
                 work = self.stage(None)
                 env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(work)}
-                subprocess.run([str(work / "evals" / "fixtures" / "bin" / tool), "--definitely-unsupported"],
-                               cwd=work, env=env, capture_output=True, text=True, timeout=30)
+                res = subprocess.run([str(work / "evals" / "fixtures" / "bin" / tool), "--definitely-unsupported"],
+                                     cwd=work, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(res.returncode, 2, "an unsupported call must fail closed: %s" % res.stderr)
+                self.assertIn("not supported", res.stderr)
                 calls = (work / ".shim-calls.jsonl").read_text().splitlines()
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(json.loads(calls[0])["tool"], tool)
