@@ -113,7 +113,8 @@ which journals the agent's lifetime and forwards signals.
 - **Fleet version target.** `RegisterResponse`, the `Connect` stream and the
   `SupervisorConnect` stream can carry a `FleetTarget`: a release version
   only, plus direction (up or rollback), a per-host-group generation, an
-  allowlisted list of host settings, and an early-group flag. The host
+  allowlisted list of per-repo host settings (key, value, repo and minimum
+  client version), and an early-group flag. The host
   downloads and verifies the release itself. Only a host with
   `[update] follow = "hub"` acts on it, and config validation refuses that
   key together with `auto_update = true`, so each host has one update

@@ -150,8 +150,9 @@ message FleetTarget {
   // Counter the hub raises on every new target for the host group; a host
   // acts once per generation.
   uint32 generation = 3;
-  // Host settings the host writes after an upgrade and removes before a
-  // downgrade; the client applies only keys on its compiled allowlist.
+  // Per-repo host settings the host writes after an upgrade and removes
+  // before a downgrade; the client applies only keys on its compiled
+  // allowlist.
   repeated FleetHostSetting settings = 4;
   // Set when the host group is an early host group that gets the version as
   // soon as the rollout is verified, before the server soak ends.
@@ -169,12 +170,21 @@ enum FleetTargetDirection {
   FLEET_TARGET_DIRECTION_ROLLBACK = 2;
 }
 
-// FleetHostSetting is one host setting a FleetTarget carries.
+// FleetHostSetting is one per-repo host setting a FleetTarget carries. The
+// host writes it to that repo's lifecycle.toml only while its own binary
+// supports it (at or above min_version).
 message FleetHostSetting {
   // Dotted setting key, for example acceptance.mode.
   string key = 1;
   // New value as text.
   string value = 2;
+  // Canonical owner/repo id the setting applies to, for example
+  // tehomio/zaphon.
+  string repo = 3;
+  // Lowest client version that accepts the setting, without a leading "v".
+  // The host writes the setting after upgrading to it and removes it before
+  // a downgrade below it.
+  string min_version = 4;
 }
 
 // WorkerCapabilities is what a worker-mode loop can run. An empty list
