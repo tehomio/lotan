@@ -284,6 +284,18 @@ func TestOpenSpecEpicStaysOpenUntilAcceptanceIsSatisfiedAtTheBranchTip(t *testin
 		t.Fatalf("closeout = %+v, want acceptance-escalated round 2 with its reason", c)
 	}
 
+	// That escalation belongs to an older head: at this tip the run is
+	// queued afresh, pending, with no stale head, status or reason.
+	const oldHead = "0123456789abcdef0123456789abcdef01234567"
+	h.setAcceptance(`{"schema_version":1,"status":"escalated","head_sha":"` + oldHead + `","rounds_used":2,"max_rounds":2,"escalation_reason":"remediation round cap exhausted (2/2)"}`)
+	h.tick()
+	if c = h.drain().Closeout; c == nil || c.Stage != model.CloseoutAcceptanceQueued || c.AcceptanceStatus != "pending" ||
+		c.AcceptanceHeadSHA != tip || c.Detail != "" {
+		t.Fatalf("closeout = %+v, want acceptance-queued pending at %s with no stale detail", c, tip)
+	}
+	h.setAcceptance(`{"schema_version":1,"status":"escalated","head_sha":"` + tip + `","rounds_used":2,"max_rounds":2,"escalation_reason":"remediation round cap exhausted (2/2)"}`)
+	h.tick()
+
 	// The PR merges around the gate: the finished epic still stays open.
 	sha := h.merge()
 	merged := model.NewPullRequest(1)

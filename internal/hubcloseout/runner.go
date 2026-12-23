@@ -793,7 +793,13 @@ func (v *acceptanceView) project(next *model.EpicCloseout) {
 		return
 	}
 	next.Stage = stage
-	if stage == model.CloseoutAcceptanceEscalated {
+	if stage == model.CloseoutAcceptanceQueued && v.tip != "" {
+		// Queued at this tip: an older head's status no longer applies.
+		next.AcceptanceStatus, next.AcceptanceHeadSHA = string(acceptance.StatusPending), v.tip
+	}
+	if stage != model.CloseoutAcceptanceEscalated {
+		next.Detail = "" // drop a stale escalation reason
+	} else {
 		switch {
 		case v.corrupt != nil:
 			next.Detail = "corrupt acceptance_json: " + v.corrupt.Error()

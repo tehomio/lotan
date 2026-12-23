@@ -253,6 +253,15 @@ the tick report carries the closeout on the drain's `focuses[]` entry as
 Please pull request awaiting a `human` merge) is listed for the home-pane
 alert, even on a paused tick or one with no free slot.
 
+When the lifecycle requires acceptance, an OpenSpec epic with `epic/<id>`
+ahead of the base ref is also held until its acceptance passes (or is waived)
+at the branch tip. Its closeout reads `acceptance-queued` (status `pending`)
+while the audit is due but no acceptance run is live at that tip: a paused
+tick, no free slot, a held claim, a missing `acceptance_command` or a run
+still on an older head all leave it queued. It reads `acceptance-running` only
+once an acceptance run is live at the tip; a run that fails to start puts
+`acceptance_json` back to `pending`.
+
 An epic whose OpenSpec change is still active on the base ref is not held by
 the OpenSpec guard while its closeout is in flight or `epic/<id>` is ahead of
 the base ref: the change is archived on the integration branch and lands
