@@ -152,18 +152,35 @@ func TestDetectMigrationVersionsOnRealHubstore(t *testing.T) {
 		t.Fatal(err)
 	}
 	versions, err := DetectMigrationVersions(raw)
-	// Reserved migration numbers for parallel in-flight epics produce an
-	// intentional gap until earlier epics land on main; duplicates and parse
-	// failures remain errors.
-	if err != nil && !errors.Is(err, ErrMigrationSequence) {
-		t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
-	}
 	if len(versions) == 0 || versions[0] != 1 {
 		t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
 	}
+	// lotan-cxpa7.2 reserved schema versions 10, 11, and 12 for parallel
+	// in-flight epics before landing v13. Tolerate only missing versions within
+	// {10, 11, 12} so any other gap fails and the check tightens naturally to
+	// err == nil once those reserved migrations land.
+	reserved := map[int]bool{10: true, 11: true, 12: true}
+	var missing []int
 	for i := 1; i < len(versions); i++ {
 		if versions[i] <= versions[i-1] {
-			t.Fatalf("DetectMigrationVersions(hubstore) has duplicate or unsorted version: %v", versions)
+			t.Fatalf("DetectMigrationVersions(hubstore) has duplicate or unsorted version: %v (err=%v)", versions, err)
+		}
+		for v := versions[i-1] + 1; v < versions[i]; v++ {
+			missing = append(missing, v)
+		}
+	}
+	if len(missing) == 0 {
+		if err != nil {
+			t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
+		}
+		return
+	}
+	if !errors.Is(err, ErrMigrationSequence) {
+		t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
+	}
+	for _, v := range missing {
+		if !reserved[v] {
+			t.Fatalf("DetectMigrationVersions(hubstore) has unreserved gap %v (versions=%v, err=%v)", missing, versions, err)
 		}
 	}
 }

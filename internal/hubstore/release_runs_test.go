@@ -412,16 +412,16 @@ func testReleaseTrainHoldRunID(t *testing.T, s Store) {
 }
 
 // TestMigrateV9ToV13PreservesDataAndSupportsDowngrade verifies:
-//   - LatestSchemaVersion is 13 (tolerating the v10-v12 reserved gap);
+//   - LatestSchemaVersion is at least 13 (tolerating the v10-v12 reserved gap);
 //   - upgrading a v9-seeded store via MigrateTo preserves existing
 //     hub_release_train and hub_release_plans rows;
 //   - v13 tables and hold_run_id work across reopen; and
 //   - pre-v13 release-train queries (old-new-old downgrade) continue to work
-//     against the v13 schema.
+//     against the v13 schema without clearing hold_run_id.
 func TestMigrateV9ToV13PreservesDataAndSupportsDowngrade(t *testing.T) {
 	ctx := context.Background()
-	if got := LatestSchemaVersion(); got != 13 {
-		t.Fatalf("LatestSchemaVersion() = %d, want 13", got)
+	if got := LatestSchemaVersion(); got < 13 {
+		t.Fatalf("LatestSchemaVersion() = %d, want >= 13", got)
 	}
 
 	path := filepath.Join(t.TempDir(), "hub.sqlite")
@@ -528,5 +528,22 @@ ON CONFLICT (hub_repo_id) DO UPDATE SET
   prompt_approval_id = excluded.prompt_approval_id, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
 		formatTime(t0.Add(time.Hour))); err != nil {
 		t.Fatalf("pre-v13 UPSERT on v13 schema: %v", err)
+	}
+	if err := oldDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen with v13 store and verify the old-binary upsert updated the
+	// pre-v13 columns without clearing hold_run_id.
+	s, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Open after pre-v13 UPSERT: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if got, err := s.GetReleaseTrainHoldRunID(ctx, "o/v9"); err != nil || got != "run-v13" {
+		t.Fatalf("hold_run_id after pre-v13 UPSERT = %q, %v; want run-v13", got, err)
+	}
+	if gotTrain, err := s.GetReleaseTrain(ctx, "o/v9"); err != nil || gotTrain.UpdatedBy != "old-hub" {
+		t.Fatalf("GetReleaseTrain after pre-v13 UPSERT = %+v, %v; want UpdatedBy=old-hub", gotTrain, err)
 	}
 }
