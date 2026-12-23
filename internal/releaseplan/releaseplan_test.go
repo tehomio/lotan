@@ -1,0 +1,294 @@
+package releaseplan
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tehomio/lotan/internal/releasetrain"
+)
+
+func TestScoreCandidateTrainKinds(t *testing.T) {
+	tests := []struct {
+		name         string
+		in           Candidate
+		wantKind     string
+		wantScore    int
+		wantTriggers []string
+		wantPlan     bool
+		wantPromote  bool
+		wantStaging  bool
+	}{
+		{
+			name:      "plain fix is an auto-admitted patch",
+			in:        Candidate{Title: "fix(cli): typo", ChangedFiles: []string{"internal/cli/x.go"}, DiffLines: 10},
+			wantKind:  TrainPatch,
+			wantScore: 0,
+		},
+		{
+			name:     "capability feature is batchable",
+			in:       Candidate{Title: "feat(cli): add flag", ChangedFiles: []string{"internal/cli/x.go"}},
+			wantKind: TrainBatchable, wantPlan: true,
+		},
+		{
+			name:     "unclassifiable title never auto-releases",
+			in:       Candidate{Title: "update stuff", ChangedFiles: []string{"README.md"}},
+			wantKind: TrainBatchable, wantPlan: true,
+		},
+		{
+			name:         "migration forces solo and staging",
+			in:           Candidate{Title: "feat(hubstore): v7", ChangedFiles: []string{"internal/hubstore/migrations.go"}},
+			wantKind:     TrainSolo,
+			wantScore:    50,
+			wantTriggers: []string{TriggerMigration},
+			wantPlan:     true, wantPromote: true, wantStaging: true,
+		},
+		{
+			name:         "even a fix touching vault is solo",
+			in:           Candidate{Title: "fix: rotate", ChangedFiles: []string{"internal/hubvault/x.go"}},
+			wantKind:     TrainSolo,
+			wantScore:    40,
+			wantTriggers: []string{TriggerSecurity},
+			wantPlan:     true, wantPromote: true, wantStaging: true,
+		},
+		{
+			name:         "configured solo token matches a path segment only",
+			in:           Candidate{Title: "fix: x", ChangedFiles: []string{"pkg/billing/ledger.go", "pkg/author/a.go"}, RiskPaths: RiskPaths{SoloTokens: []string{"billing"}}},
+			wantKind:     TrainSolo,
+			wantScore:    40,
+			wantTriggers: []string{TriggerSecurity},
+			wantPlan:     true, wantPromote: true, wantStaging: true,
+		},
+		{
+			name:         "breaking marker is solo",
+			in:           Candidate{Title: "feat(api)!: drop v1", ChangedFiles: []string{"internal/cli/x.go"}},
+			wantKind:     TrainSolo,
+			wantScore:    50,
+			wantTriggers: []string{TriggerBreaking},
+			wantPlan:     true, wantPromote: true, wantStaging: true,
+		},
+		{
+			name:         "companion epic couples repos",
+			in:           Candidate{Title: "feat: x", CompanionEpic: "zaphon-uejm"},
+			wantKind:     TrainSolo,
+			wantScore:    35,
+			wantTriggers: []string{TriggerCrossRepo},
+			wantPlan:     true, wantPromote: true, wantStaging: true,
+		},
+		{
+			name:         "accumulated score alone reaches solo",
+			in:           Candidate{Title: "feat: big", DiffLines: 3000, PriorEscapes: 5, ChangedFiles: []string{"internal/hubui/web/a.tsx"}},
+			wantKind:     TrainSolo,
+			wantScore:    25 + 30 + 15,
+			wantTriggers: []string{TriggerScore},
+			wantPlan:     true, wantPromote: true, wantStaging: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScoreCandidate(tc.in)
+			if got.TrainKind != tc.wantKind || got.Score != tc.wantScore {
+				t.Fatalf("kind/score = %s/%d, want %s/%d (%v)", got.TrainKind, got.Score, tc.wantKind, tc.wantScore, got.Reasons)
+			}
+			if len(tc.wantTriggers) > 0 && !reflect.DeepEqual(got.SoloTriggers, tc.wantTriggers) {
+				t.Fatalf("SoloTriggers = %v, want %v", got.SoloTriggers, tc.wantTriggers)
+			}
+			if len(tc.wantTriggers) == 0 && len(got.SoloTriggers) != 0 {
+				t.Fatalf("SoloTriggers = %v, want none", got.SoloTriggers)
+			}
+			if got.RequiresPlanApproval != tc.wantPlan || got.RequiresPromoteApproval != tc.wantPromote || got.RequiresStaging != tc.wantStaging {
+				t.Fatalf("approvals plan/promote/staging = %v/%v/%v, want %v/%v/%v", got.RequiresPlanApproval,
+					got.RequiresPromoteApproval, got.RequiresStaging, tc.wantPlan, tc.wantPromote, tc.wantStaging)
+			}
+			if again := ScoreCandidate(tc.in); !reflect.DeepEqual(got, again) {
+				t.Fatalf("ScoreCandidate is not deterministic: %+v vs %+v", got, again)
+			}
+		})
+	}
+}
+
+const migrationsSrc = `package hubstore
+
+var migrations = []migration{
+	{version: 1, statements: []string{"a"}},
+	{
+		version: 2,
+	},
+	{version: %s},
+}
+`
+
+func src(last string) []byte { return []byte(strings.Replace(migrationsSrc, "%s", last, 1)) }
+
+func TestDetectMigrationVersions(t *testing.T) {
+	got, err := DetectMigrationVersions(src("3"))
+	if err != nil || !reflect.DeepEqual(got, []int{1, 2, 3}) {
+		t.Fatalf("DetectMigrationVersions = %v, %v", got, err)
+	}
+	if _, err := DetectMigrationVersions(src("2")); !errors.Is(err, ErrMigrationSequence) {
+		t.Fatalf("duplicate version err = %v, want ErrMigrationSequence", err)
+	}
+	if got, err := DetectMigrationVersions(src("5")); !errors.Is(err, ErrMigrationSequence) || !reflect.DeepEqual(got, []int{1, 2, 5}) {
+		t.Fatalf("jump = %v, %v, want sorted versions and ErrMigrationSequence", got, err)
+	}
+	if _, err := DetectMigrationVersions([]byte("package hubstore\nvar other = 1\n")); err == nil {
+		t.Fatalf("missing migrations literal succeeded")
+	}
+}
+
+func TestDetectMigrationVersionsOnRealHubstore(t *testing.T) {
+	raw, err := os.ReadFile("../hubstore/migrations.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := DetectMigrationVersions(raw)
+	if err != nil || len(versions) == 0 || versions[0] != 1 {
+		t.Fatalf("DetectMigrationVersions(hubstore) = %v, %v", versions, err)
+	}
+}
+
+func TestCheckMigrationCollisions(t *testing.T) {
+	main := []int{1, 2, 3, 4}
+	tests := []struct {
+		name       string
+		candidates []MigrationCandidate
+		want       []string // "ref:version" per collision
+	}{
+		{"sequenced candidates land cleanly", []MigrationCandidate{{Ref: "#519", Versions: []int{1, 2, 3, 4, 5}}, {Ref: "lgw5", Versions: []int{1, 2, 3, 4, 6}}}, nil},
+		{"no migrations", []MigrationCandidate{{Ref: "a", Versions: []int{1, 2, 3, 4}}}, nil},
+		{"two candidates claim the same version", []MigrationCandidate{{Ref: "#519", Versions: []int{1, 2, 3, 4, 5}}, {Ref: "lgw5", Versions: []int{1, 2, 3, 4, 5}}}, []string{"lgw5:5"}},
+		{"candidate rewrites a version main already has", []MigrationCandidate{{Ref: "old", BaseVersions: []int{1, 2, 3}, Versions: []int{1, 2, 3, 4}}}, []string{"old:4"}},
+		{"candidate skips an integer", []MigrationCandidate{{Ref: "far", Versions: []int{1, 2, 3, 4, 7}}}, []string{"far:7"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, c := range CheckMigrationCollisions(main, tc.candidates) {
+				if c.Code != ReasonMigrationVersionCollision {
+					t.Fatalf("Code = %q", c.Code)
+				}
+				got = append(got, fmt.Sprintf("%s:%d", c.Ref, c.Version))
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("collisions = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	order := MigrationRebaseOrder(main, []MigrationCandidate{
+		{Ref: "#519", Versions: []int{1, 2, 3, 4, 5}}, {Ref: "noop", Versions: main}, {Ref: "lgw5", Versions: []int{1, 2, 3, 4, 5}},
+	})
+	want := []MigrationAssignment{{Ref: "#519", Versions: []int{5}}, {Ref: "lgw5", Versions: []int{6}}}
+	if !reflect.DeepEqual(order, want) {
+		t.Fatalf("MigrationRebaseOrder = %v, want %v", order, want)
+	}
+}
+
+func TestScoreCandidateMigrationCollisionIsHardBlock(t *testing.T) {
+	in := Candidate{
+		Title:                 "feat(hubstore): new table",
+		ChangedFiles:          []string{"internal/hubstore/migrations.go"},
+		MainMigrationVersions: []int{1, 2},
+	}
+	clean := in
+	clean.MigrationsContent = src("3")
+	if got := ScoreCandidate(clean); got.CollisionBlocked || got.TrainKind != TrainSolo || !reflect.DeepEqual(got.MigrationVersions, []int{3}) {
+		t.Fatalf("clean profile = %+v, want solo adding version 3 without collision", got)
+	}
+	// A migrations.go that repeats a version cannot be sequenced: fail closed.
+	dup := in
+	dup.MigrationsContent = src("2")
+	if got := ScoreCandidate(dup); !got.CollisionBlocked || got.Score != 150 || !slices.Contains(got.SoloTriggers, TriggerCollision) {
+		t.Fatalf("duplicate-version profile = %+v, want collision-blocked score 150", got)
+	}
+}
+
+func TestAttestationSatisfiedPinsHeadSHA(t *testing.T) {
+	const sha, other = "ABCDEF0123456789abcdef0123456789abcdef01", "0000000000000000000000000000000000000000"
+	tests := []struct {
+		name string
+		q    Qualification
+		head string
+		want bool
+	}{
+		{"passed at head", Qualification{HeadSHA: strings.ToLower(sha), Status: StatusPassed}, sha, true},
+		{"passed at other head", Qualification{HeadSHA: sha, Status: StatusPassed}, other, false},
+		{"empty head never satisfied", Qualification{Status: StatusPassed}, "", false},
+		{"failed", Qualification{HeadSHA: sha, Status: StatusFailed}, sha, false},
+		{"superseded", Qualification{HeadSHA: sha, Status: StatusSuperseded}, sha, false},
+		{"admin waiver with reason", Qualification{HeadSHA: sha, Status: StatusWaived, WaiverRole: "admin", WaiverReason: "verified by hand"}, sha, true},
+		{"admin waiver without reason", Qualification{HeadSHA: sha, Status: StatusWaived, WaiverRole: "admin", WaiverReason: "  "}, sha, false},
+		{"supervisor waiver", Qualification{HeadSHA: sha, Status: StatusWaived, WaiverRole: "supervisor", WaiverReason: "x"}, sha, false},
+	}
+	for _, tc := range tests {
+		if got := AttestationSatisfied(tc.q, tc.head); got != tc.want {
+			t.Errorf("%s: AttestationSatisfied = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestNewReadinessGateOpensOnlyForSatisfiedAttestation(t *testing.T) {
+	const sha = "1111111111111111111111111111111111111111"
+	pass := &Qualification{HeadSHA: sha, Status: StatusPassed}
+	badWaiver := &Qualification{HeadSHA: sha, Status: StatusWaived, WaiverRole: "supervisor", WaiverReason: "x"}
+	rp := releasetrain.ClassReleaseMinor
+	if ok, _ := releasetrain.CheckReadiness(NewReadinessGate(pass, sha, false, false), rp, sha); !ok {
+		t.Fatalf("passed attestation did not open the gate")
+	}
+	for name, g := range map[string]*releasetrain.ReadinessGate{
+		"no qualification":  NewReadinessGate(nil, sha, false, false),
+		"unauthorized wave": NewReadinessGate(badWaiver, sha, false, false),
+		"sha moved":         NewReadinessGate(pass, "2222222222222222222222222222222222222222", false, false),
+	} {
+		if ok, reason := releasetrain.CheckReadiness(g, rp, sha); ok || reason != releasetrain.ReasonRCQualificationRequired {
+			t.Errorf("%s: CheckReadiness = %v, %q, want rc-qualification-required", name, ok, reason)
+		}
+	}
+}
+
+func TestParseReadiness(t *testing.T) {
+	good := `{"schema":"lotan.release.readiness/v1","head_sha":"abc","rc_tag":"v1.0.0-rc.1.abc","cycle":1,"layer1":"passed","layer2":"passed","golden_tier_a":"passed","golden_tier_b":"skipped","verdict":"passed"}`
+	r, err := ParseReadiness([]byte(good))
+	if err != nil || r.HeadSHA != "abc" || r.Verdict != StatusPassed {
+		t.Fatalf("ParseReadiness = %+v, %v", r, err)
+	}
+	for name, bad := range map[string]string{
+		"wrong schema":  strings.Replace(good, "readiness/v1", "readiness/v2", 1),
+		"no head":       strings.Replace(good, `"head_sha":"abc"`, `"head_sha":" "`, 1),
+		"bad verdict":   strings.Replace(good, `"verdict":"passed"`, `"verdict":"maybe"`, 1),
+		"unknown field": strings.Replace(good, `"cycle":1`, `"cycle":1,"extra":true`, 1),
+		"zero cycle":    strings.Replace(good, `"cycle":1`, `"cycle":0`, 1),
+	} {
+		if _, err := ParseReadiness([]byte(bad)); err == nil {
+			t.Errorf("%s: ParseReadiness succeeded, want refusal", name)
+		}
+	}
+}
+
+func TestApprovalContracts(t *testing.T) {
+	a := PlanApprovalID("Repo-1", "plan-1")
+	if !strings.HasPrefix(a, "relplan-") || len(a) != len("relplan-")+16 || a != PlanApprovalID(" repo-1 ", "plan-1") {
+		t.Fatalf("PlanApprovalID = %q, want deterministic relplan-<16 hex>", a)
+	}
+	p1, p2 := PromoteApprovalID("repo-1", "plan-1", "sha1"), PromoteApprovalID("repo-1", "plan-1", "sha2")
+	if !strings.HasPrefix(p1, "relprom-") || p1 == p2 {
+		t.Fatalf("PromoteApprovalID = %q/%q, want head-pinned relprom-* ids", p1, p2)
+	}
+	if d, err := ParsePlanApprovalDetails(`{"repo":"r","plan_id":"p","train_kind":"Solo","risk_score":90}`); err != nil || d.TrainKind != TrainSolo {
+		t.Fatalf("ParsePlanApprovalDetails = %+v, %v", d, err)
+	}
+	for _, bad := range []string{``, `[]`, `{"repo":"r","plan_id":"p","train_kind":"patch"}`, `{"plan_id":"p","train_kind":"solo"}`} {
+		if _, err := ParsePlanApprovalDetails(bad); err == nil {
+			t.Errorf("ParsePlanApprovalDetails(%q) succeeded, want refusal", bad)
+		}
+	}
+	if d, err := ParsePromoteApprovalDetails(`{"repo":"r","plan_id":"p","head_sha":" abc "}`); err != nil || d.HeadSHA != "abc" {
+		t.Fatalf("ParsePromoteApprovalDetails = %+v, %v", d, err)
+	}
+	if _, err := ParsePromoteApprovalDetails(`{"repo":"r","plan_id":"p"}`); err == nil {
+		t.Errorf("ParsePromoteApprovalDetails without head_sha succeeded, want refusal")
+	}
+}
