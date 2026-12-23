@@ -40,6 +40,8 @@ func doReq(t *testing.T, c *http.Client, method, url, body string, hdr map[strin
 	return resp
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
+// @spec-ref: openspec/specs/lotan/web/spec.md#Browser session cookie, auto-start, machine-ID salt, and dashboard UI branding
 func TestHubAuthGuardsHTTPAPIAndSessionCookie(t *testing.T) {
 	_, base := startServer(t, Options{AuthToken: testToken})
 	c := http.DefaultClient
@@ -74,6 +76,9 @@ func TestHubAuthGuardsHTTPAPIAndSessionCookie(t *testing.T) {
 	if r := doReq(t, c, http.MethodGet, base+"/api/v1/clients", "", map[string]string{"Cookie": cookie.Name + "=" + cookie.Value}); r.StatusCode != http.StatusOK {
 		t.Fatalf("cookie = %d, want 200", r.StatusCode)
 	}
+	if r := doReq(t, c, http.MethodGet, base+"/api/v1/clients", "", map[string]string{"Cookie": "shachar_session=" + cookie.Value}); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("legacy shachar_session cookie = %d, want 401", r.StatusCode)
+	}
 	r = doReq(t, c, http.MethodDelete, base+"/api/v1/auth/session", "", nil)
 	expired := map[string]bool{}
 	for _, ck := range r.Cookies() {
@@ -84,6 +89,7 @@ func TestHubAuthGuardsHTTPAPIAndSessionCookie(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
 func TestHubSessionCookieIsSecureOverTLS(t *testing.T) {
 	ts := httptest.NewTLSServer(New(Options{AuthToken: testToken}).Handler())
 	defer ts.Close()
@@ -93,6 +99,7 @@ func TestHubSessionCookieIsSecureOverTLS(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan-server` loopback default, bearer authentication, and legacy opt-in
 func TestHubGRPCRequiresBearerMetadata(t *testing.T) {
 	_, base := startServer(t, Options{ServerVersion: "dev", AuthToken: testToken})
 	hub := dial(t, base)
@@ -171,6 +178,7 @@ func noTerminalOpened(t *testing.T, fc *fakeClient) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#WebSocket `Origin` guard before terminal attach
 func TestHubTerminalAttachRefusesForeignOriginsBeforeOpening(t *testing.T) {
 	for _, insecureHub := range []bool{false, true} {
 		opts := Options{AllowUnauthenticated: insecureHub}
@@ -215,6 +223,7 @@ func TestHubTerminalAttachRefusesForeignOriginsBeforeOpening(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#WebSocket `Origin` guard before terminal attach
 func TestHubTerminalAttachAcceptsAnAllowedOrigin(t *testing.T) {
 	base, attach, fc := attachHub(t, Options{AllowUnauthenticated: true, AllowedOrigins: []string{"http://LOCALHOST:5173"}})
 	cfg, err := websocket.NewConfig("ws"+strings.TrimPrefix(attach, "http"), "http://localhost:5173")

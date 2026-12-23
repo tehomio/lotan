@@ -2,6 +2,7 @@ package hubversion
 
 import "testing"
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Leading-`v` normalization in hub version admission
 func TestCompareOrdersReleaseVersions(t *testing.T) {
 	cases := []struct {
 		a, b string
@@ -39,11 +40,13 @@ func TestCompareRejectsNonReleaseVersions(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Leading-`v` normalization in hub version admission
 func TestAdmits(t *testing.T) {
 	cases := []struct {
 		minimum, client string
 		want            bool
 	}{
+		{"0.8.0", "v0.8.0", true},
 		{"1.2.0", "1.1.9", false},
 		{"1.2.0", "1.2.0-nightly.20260101120000.abc1234", false},
 		{"1.2.0", "1.2.0", true},

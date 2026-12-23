@@ -343,6 +343,7 @@ func TestVaultReauthWakesSupervisor(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Thin laptop supervisor cutover and server-backed CLI
 func TestEmitWakeBuffersUntilSupervisorReplay(t *testing.T) {
 	sink := &attachableSink{}
 	h := newHost(t, hubsupervisor.Options{Sink: sink})

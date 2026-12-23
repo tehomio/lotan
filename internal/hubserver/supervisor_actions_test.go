@@ -79,6 +79,7 @@ func hasAudit(rows []map[string]any, action, outcome, role, target string) bool 
 	return false
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Host-targeted dispatch and atomic create-target-drain
 func TestBeadCreateTargetsAHostAndDrainsForDispatch(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -233,6 +234,7 @@ func TestPRMergeIsHeldInPatchOnlyUntilAnAdminOpensTheWindow(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
 func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -336,6 +338,7 @@ func TestReleaseTrainDefaultsToPatchOnlyHydratesHeldAndDepsAndBoundsTheLookup(t 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees
 func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -409,6 +412,7 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
 func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -601,6 +605,7 @@ func TestDeployIsRefusedOnHoldOrWithoutApprovalAndRunsOnceApproved(t *testing.T)
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Remote `ResetBranch` relay with server-side reset counters
 func TestResetBranchRelaysToTheClientWithinItsCap(t *testing.T) {
 	st := openTestStore(t)
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st})
@@ -907,6 +912,7 @@ func governedClient(t *testing.T, srv *Server, base string) string {
 	return fc.id()
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
 func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -954,6 +960,8 @@ func TestClearExhaustedAndKillPaneSpendRollingBudgets(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Open fix-bead deduplication and server-side drain guardrails
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Rolling 24h supervisor budgets and audited remediation verbs
 func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -1023,6 +1031,7 @@ func TestBeadCreateDedupFixBudgetAndAutoDrainGuardrails(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Scoped `RoleSupervisor` discovery and read-only bead inspection
 func TestBeadListAndShowReturnScrubbedRecordsAndOrderedComments(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
