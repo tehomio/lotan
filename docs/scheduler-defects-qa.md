@@ -64,9 +64,12 @@ default-branch `HEAD` solely as `origin_commit` with `legacy-unattributed`—it
 never attributes `caused-by` or `correlated` from `HEAD`, because default-branch
 `HEAD` is not proven to be the running deploy—leaving the escape retro to
 confirm the epic. When the origin lookup itself fails (for example, the tracker
-or mirror is unreachable), the flow does not apply `legacy-unattributed`; it
-still files the bead and leaves attribution unset for a later pass. Attribution
-never stops a defect bead from being filed.
+or mirror is unreachable, or the soak list cannot be read), the flow does not
+apply `legacy-unattributed` or the `HEAD` fallback; it still files the bead
+without `metadata.defect_origin` and leaves attribution unset. Each later tick
+retries the attribution of filed, unresolved defects whose attribution is still
+unset, so the escape retro sees the origin. Attribution never stops a defect
+bead from being filed.
 
 The escape retro (`lotan defect retro`) confirms or corrects the origin. Its
 `origin_epic`, `origin_bead`, `origin_commit` and `origin_confidence` are written

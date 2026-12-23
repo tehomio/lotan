@@ -572,3 +572,68 @@ func TestDefectsAttributeTheirBeadToTheDeployedEpicOrFallBackToTheCommit(t *test
 		})
 	}
 }
+
+// flakySoakStore fails ListDeploySoaks while err is set.
+type flakySoakStore struct {
+	DefectsStore
+	err error
+}
+
+func (s *flakySoakStore) ListDeploySoaks(ctx context.Context, repo string, limit int) ([]hubstore.DeploySoak, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.DefectsStore.ListDeploySoaks(ctx, repo, limit)
+}
+
+func TestDefectsUnreadableSoakListLeavesAttributionForALaterPass(t *testing.T) {
+	const (
+		epic    = "app-epic1"
+		shaDep  = "aaaaaaa1111111111111111111111111111111aa"
+		headSHA = "1234567890abcdef1234567890abcdef12345678"
+	)
+	cases := []struct {
+		name      string
+		deploySHA string
+	}{
+		{name: "defect naming no deploy skips the HEAD fallback"},
+		{name: "defect naming its deploy commit skips the commit fallback", deploySHA: shaDep},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newDfHarness(t, nil)
+			store := &flakySoakStore{DefectsStore: h.store, err: errors.New("soak table unreadable")}
+			h.flow.Store = store
+			h.flow.Origins = &FakeDefectsOrigins{
+				ByBead: map[string]DeployOrigin{"app-dep1": {Epic: epic, Via: OriginViaDeployBead}},
+				Head:   DeployOrigin{Commit: headSHA},
+			}
+			h.soak(hubstore.DeploySoak{
+				SoakID: "s-run", DeploySHA: shaDep, DeployBeadID: "app-dep1", Status: string(defects.SoakHealthy),
+				StartedAt: testNow.Add(-2 * time.Hour), SoakEndsAt: testNow.Add(-time.Hour),
+			})
+
+			res := h.ingest(h.event("checkout 500", "HTTP500", "p1", c.deploySHA))
+			specs := h.beads.Specs()
+			if res.BeadID == "" || len(specs) != 1 {
+				t.Fatalf("result %+v with %d beads, want the forward-fix bead filed", res, len(specs))
+			}
+			if origin := defectOrigin(t, specs[0]); origin != nil || len(specs[0].CausedBy) != 0 ||
+				slices.Contains(specs[0].Labels, defects.LabelLegacyUnattributed) {
+				t.Fatalf("bead origin %+v, caused-by %v, labels %v; want no attribution while the soak list is unreadable",
+					origin, specs[0].CausedBy, specs[0].Labels)
+			}
+			if d := h.defect(res.Fingerprint); d.OriginEpic != "" || d.OriginCommit != "" || d.OriginConfidence != "" {
+				t.Fatalf("stored origin %q/%q/%q, want it unset", d.OriginEpic, d.OriginCommit, d.OriginConfidence)
+			}
+
+			store.err = nil
+			h.tick()
+			d := h.defect(res.Fingerprint)
+			if d.OriginEpic != epic || d.OriginCommit != shaDep || d.OriginConfidence != string(defects.ConfidenceCorrelated) {
+				t.Errorf("stored origin after a later pass %q/%q/%q, want %q/%q/%q",
+					d.OriginEpic, d.OriginCommit, d.OriginConfidence, epic, shaDep, defects.ConfidenceCorrelated)
+			}
+		})
+	}
+}

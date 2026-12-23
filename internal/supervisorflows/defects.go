@@ -880,8 +880,10 @@ func OriginCausedBy(o defects.Origin) []string {
 // legacy-unattributed fallback (never epic/bead attribution). An epic or
 // bead the tracker confirms makes the origin "correlated"; a resolved commit
 // that maps to none falls back to origin_commit plus legacy-unattributed. A
-// failed lookup is logged and leaves attribution unset for a later pass rather
-// than applying legacy-unattributed, and never stops the defect being filed.
+// failed lookup (the soak list included) is logged and leaves attribution
+// unset for a later pass (reattribute) rather than applying
+// legacy-unattributed or the HEAD fallback, and never stops the defect being
+// filed.
 func (r *defectsRun) attribute(ctx context.Context, d *hubstore.Defect, ev *defects.Event) {
 	if d.OriginEpic != "" || d.OriginBead != "" || d.OriginConfidence != "" {
 		return
@@ -895,6 +897,12 @@ func (r *defectsRun) attribute(ctx context.Context, d *hubstore.Defect, ev *defe
 	soaks, soakErr := r.store.ListDeploySoaks(ctx, r.t.RepoID, defectsSoakScan)
 	if soakErr != nil {
 		logf(r.env, "defects: %s: reading soaks for %s: %v", r.t.RepoID, d.DefectID, soakErr)
+		if commit == "" && d.SoakID == "" {
+			// A defect naming no deploy correlates against the running
+			// deploy first; without the soak list any answer (release,
+			// stack, or the HEAD fallback) may name the wrong origin.
+			return
+		}
 	}
 	if commit != "" || d.SoakID != "" {
 		for _, s := range soaks {
@@ -935,9 +943,10 @@ func (r *defectsRun) attribute(ctx context.Context, d *hubstore.Defect, ev *defe
 		d.OriginEpic, d.OriginBead = origin.Epic, origin.Bead
 		d.OriginCommit = cmp.Or(d.OriginCommit, resolvedCommit)
 		d.OriginConfidence = string(defects.ConfidenceCorrelated)
-	case lookupErr != nil || (soakErr != nil && resolvedCommit == ""):
-		// Do not label legacy-unattributed when the origin lookup errored:
-		// keep filing the bead and leave attribution for a later pass.
+	case lookupErr != nil || soakErr != nil:
+		// Do not label legacy-unattributed when the origin lookup errored
+		// (the soak list included): keep filing the bead and leave
+		// attribution for a later pass.
 	case resolvedCommit != "":
 		d.OriginCommit = cmp.Or(d.OriginCommit, resolvedCommit)
 		d.OriginConfidence = string(defects.ConfidenceLegacy)
@@ -1032,7 +1041,9 @@ func (r *defectsRun) advanceFixes(ctx context.Context, soaks []hubstore.DeploySo
 			return fmt.Errorf("listing %s defects: %w", status, err)
 		}
 		for _, d := range list {
+			attributed := r.reattribute(ctx, &d)
 			changed, err := r.advance(ctx, &d, soaks)
+			changed = changed || attributed
 			if err != nil {
 				errs = append(errs, fmt.Errorf("defect %s: %w", d.DefectID, err))
 			} else if changed {
@@ -1116,6 +1127,17 @@ func (r *defectsRun) advance(ctx context.Context, d *hubstore.Defect, soaks []hu
 		}
 	}
 	return false, nil
+}
+
+// reattribute retries the attribution a failed lookup left unset on a
+// defect whose bead is already filed, so the escape retro sees its origin.
+// It reports whether the attribution changed.
+func (r *defectsRun) reattribute(ctx context.Context, d *hubstore.Defect) bool {
+	if d.OriginEpic != "" || d.OriginBead != "" || d.OriginConfidence != "" {
+		return false
+	}
+	r.attribute(ctx, d, r.latestEvent(ctx, d.DefectID))
+	return d.OriginConfidence != ""
 }
 
 // markFixed records now as when defect id's fix became eligible to ship: a
