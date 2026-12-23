@@ -2541,3 +2541,113 @@ func TestReleasePipelineOptInWithoutAttestationGate(t *testing.T) {
 		t.Fatalf("POST /freeze with attestation disabled = %d %v, want 200 frozen", code, resp)
 	}
 }
+
+// TestQualificationDoesNotMovePromotingPlanPastApprovedHead verifies that
+// recording a new qualification for a moved PR head does not rewrite a
+// promoting/soaking plan's RCHeadSHA and does not bypass the SHA-pinned
+// release-promote approval gate on PR merge.
+func TestQualificationDoesNotMovePromotingPlanPastApprovedHead(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	sha1 := strings.Repeat("1", 40)
+	sha2 := strings.Repeat("2", 40)
+	forge := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{Number: 200, Title: "chore(main): release 0.22.1", HeadRef: "release-please--branches--main", HeadSHA: sha2, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+		},
+	}
+	_, base := startServer(t, Options{
+		AuthToken:              testToken,
+		Store:                  st,
+		PullRequests:           forge,
+		ReleasePipelineEnabled: enableReleasePipeline,
+	})
+	sup := mint(t, st, "sup-promote-pin", RoleSupervisor, actionRepo)
+
+	// 1. Create a solo plan and approve the release-plan-approve card.
+	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup,
+		`{"planId":"plan-solo-pin","title":"feat(hub)!: breaking proto change","changedFiles":["proto/hub.proto"],"targetVersion":"0.22.1","items":["PR#200"]}`)
+	if code != http.StatusCreated || created["trainKind"] != hubstore.ReleaseTrainKindSolo {
+		t.Fatalf("POST /release-plans = %d %v, want 201 solo", code, created)
+	}
+	planApprID, _ := created["planApprovalId"].(string)
+	if planApprID == "" {
+		t.Fatalf("solo plan missing planApprovalId: %v", created)
+	}
+	code, resp := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+planApprID+"/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusOK {
+		t.Fatalf("approve plan card = %d %v, want 200", code, resp)
+	}
+
+	// 2. Record passed qualification at sha1 -> opens release-promote card for sha1.
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-solo-pin","headSha":%q,"rcTag":"v0.22.1-rc.1","cycle":1,"status":"passed"}`, sha1))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qualification sha1 = %d %v, want 201", code, resp)
+	}
+	plan, err := st.GetReleasePlan(ctx, "plan-solo-pin")
+	if err != nil || plan.State != hubstore.ReleasePlanAwaitingPromotionApproval || plan.PromoteApprovalID == "" {
+		t.Fatalf("plan after sha1 qual = %+v (%v), want awaiting_promotion_approval with PromoteApprovalID", plan, err)
+	}
+
+	// 3. Admin approves release-promote at sha1 -> plan enters promoting pinned to sha1.
+	code, resp = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+plan.PromoteApprovalID+"/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusOK {
+		t.Fatalf("approve promote card sha1 = %d %v, want 200", code, resp)
+	}
+
+	// 4. PR head moves to sha2 and supervisor POSTs passed qualification for sha2.
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-solo-pin","headSha":%q,"rcTag":"v0.22.1-rc.2","cycle":2,"status":"passed"}`, sha2))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qualification sha2 = %d %v, want 201", code, resp)
+	}
+	plan, err = st.GetReleasePlan(ctx, "plan-solo-pin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.State != hubstore.ReleasePlanPromoting || plan.RCHeadSHA != sha1 {
+		t.Fatalf("promoting plan after sha2 qual = (state=%s, rcHeadSha=%s), want (promoting, %s)", plan.State, plan.RCHeadSHA, sha1)
+	}
+
+	// 5. Merge at sha2 MUST be refused with 409 release-promote-approval-required.
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/200/merge", sup, fmt.Sprintf(`{"headSha":%q}`, sha2))
+	if code != http.StatusConflict || resp["error"] != releasetrain.ReasonReleasePromoteApprovalRequired {
+		t.Fatalf("merge at unapproved sha2 (promoting) = %d %v, want 409 %s", code, resp, releasetrain.ReasonReleasePromoteApprovalRequired)
+	}
+
+	// 6. Same invariant when the plan is soaking: qualification at sha2 must not
+	// rewrite RCHeadSHA, and merge at sha2 must still be refused.
+	plan.State = hubstore.ReleasePlanSoaking
+	if err := st.UpdateReleasePlanIfState(ctx, plan, hubstore.ReleasePlanPromoting); err != nil {
+		t.Fatal(err)
+	}
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-solo-pin","headSha":%q,"rcTag":"v0.22.1-rc.2","cycle":2,"status":"passed"}`, sha2))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qualification sha2 while soaking = %d %v, want 201", code, resp)
+	}
+	plan, err = st.GetReleasePlan(ctx, "plan-solo-pin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.RCHeadSHA != sha1 {
+		t.Fatalf("soaking plan RCHeadSHA after sha2 qual = %s, want %s", plan.RCHeadSHA, sha1)
+	}
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/200/merge", sup, fmt.Sprintf(`{"headSha":%q}`, sha2))
+	if code != http.StatusConflict || resp["error"] != releasetrain.ReasonReleasePromoteApprovalRequired {
+		t.Fatalf("merge at unapproved sha2 (soaking) = %d %v, want 409 %s", code, resp, releasetrain.ReasonReleasePromoteApprovalRequired)
+	}
+
+	// 7. Defense in depth: even if RCHeadSHA matched sha2 while PromoteApprovalID
+	// points to sha1's approved card, merge at sha2 must still be refused.
+	plan.RCHeadSHA = sha2
+	if err := st.UpdateReleasePlanIfState(ctx, plan, hubstore.ReleasePlanSoaking); err != nil {
+		t.Fatal(err)
+	}
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/200/merge", sup, fmt.Sprintf(`{"headSha":%q}`, sha2))
+	if code != http.StatusConflict || resp["error"] != releasetrain.ReasonReleasePromoteApprovalRequired {
+		t.Fatalf("merge at sha2 with sha1-pinned PromoteApprovalID = %d %v, want 409 %s", code, resp, releasetrain.ReasonReleasePromoteApprovalRequired)
+	}
+}

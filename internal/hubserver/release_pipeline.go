@@ -188,6 +188,16 @@ func releasePlanFrozenOrTerminal(state string) bool {
 		state == hubstore.ReleasePlanCancelled
 }
 
+// releasePlanLockedForQualification reports whether a release plan's RC head
+// and state must not be rewritten by a qualification record: frozen/terminal
+// plans, and promoting/soaking plans whose RC head is already pinned to a
+// promotion approval.
+func releasePlanLockedForQualification(state string) bool {
+	return releasePlanFrozenOrTerminal(state) ||
+		state == hubstore.ReleasePlanPromoting ||
+		state == hubstore.ReleasePlanSoaking
+}
+
 // ---- views ----
 
 type releasePlanView struct {
@@ -956,8 +966,13 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 
 	now := s.auth.now()
 	expectedState := plan.State
+	expectedApprID := releaseplan.PromoteApprovalID(repo.HubRepoID, plan.PlanID, headSHA)
+	prevApprID := plan.PromoteApprovalID
 	plan.State = hubstore.ReleasePlanPromoting
 	plan.RCHeadSHA = headSHA
+	if prevApprID != "" && prevApprID != expectedApprID {
+		plan.PromoteApprovalID = ""
+	}
 	plan.UpdatedAt = now
 	if err := st.UpdateReleasePlanIfState(r.Context(), plan, expectedState); err != nil {
 		if errors.Is(err, hubstore.ErrReleasePlanConflict) {
@@ -968,14 +983,18 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var resolvedApproval bool
-	if plan.PromoteApprovalID != "" {
-		if rerr := st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
-			ApprovalID: plan.PromoteApprovalID,
-			Status:     hubstore.ApprovalApproved,
-			DecidedBy:  actor(r),
-			Note:       redact.Secrets(body.Note),
-			Now:        now,
-		}); rerr == nil {
+	if prevApprID != "" {
+		if prevApprID == expectedApprID {
+			if rerr := st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+				ApprovalID: prevApprID,
+				Status:     hubstore.ApprovalApproved,
+				DecidedBy:  actor(r),
+				Note:       redact.Secrets(body.Note),
+				Now:        now,
+			}); rerr == nil {
+				resolvedApproval = true
+			}
+		} else if werr := st.WithdrawApproval(r.Context(), prevApprID, actor(r), "plan promoted directly at "+shortSHA(headSHA), now); werr == nil {
 			resolvedApproval = true
 		}
 	}
@@ -1381,7 +1400,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 
 func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store, hubRepoID string, plan hubstore.ReleasePlan, saved hubstore.ReleaseQualification, now time.Time) bool {
 	for attempt := 0; attempt < 2; attempt++ {
-		if releasePlanFrozenOrTerminal(plan.State) {
+		if releasePlanLockedForQualification(plan.State) {
 			return false
 		}
 		expectedState := plan.State
@@ -1465,8 +1484,8 @@ func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store
 				s.log.Warn("failed to reload linked release plan after state conflict", "plan", plan.PlanID, "err", gerr)
 				return false
 			}
-			if releasePlanFrozenOrTerminal(refreshed.State) {
-				s.log.Info("skipping linked release plan update after qualification; plan transitioned to frozen or terminal", "plan", plan.PlanID, "from", expectedState, "state", refreshed.State)
+			if releasePlanLockedForQualification(refreshed.State) {
+				s.log.Info("skipping linked release plan update after qualification; plan is locked for qualification updates", "plan", plan.PlanID, "from", expectedState, "state", refreshed.State)
 				return false
 			}
 			plan = refreshed
@@ -2219,20 +2238,25 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 	if activePlan != nil {
 		component = activePlan.Component
 		promotionRequired = activePlan.RequiresPromoteApproval
-		if activePlan.State == hubstore.ReleasePlanPromoting || activePlan.State == hubstore.ReleasePlanSoaking || activePlan.State == hubstore.ReleasePlanReleased {
-			if activePlan.RCHeadSHA == "" || strings.EqualFold(activePlan.RCHeadSHA, headSHA) {
-				promotionApproved = true
+		if headSHA != "" {
+			apprIDs := []string{releaseplan.PromoteApprovalID(repo.HubRepoID, activePlan.PlanID, headSHA)}
+			if activePlan.PromoteApprovalID != "" && activePlan.PromoteApprovalID != apprIDs[0] {
+				apprIDs = append(apprIDs, activePlan.PromoteApprovalID)
 			}
-		}
-		if !promotionApproved {
-			apprID := activePlan.PromoteApprovalID
-			if apprID == "" {
-				apprID = releaseplan.PromoteApprovalID(repo.HubRepoID, activePlan.PlanID, headSHA)
-			}
-			if a, aerr := st.GetApproval(ctx, apprID); aerr == nil && a.Status == hubstore.ApprovalApproved {
-				if d, derr := releaseplan.ParsePromoteApprovalDetails(a.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, headSHA) {
-					promotionApproved = true
+			for _, apprID := range apprIDs {
+				if a, aerr := st.GetApproval(ctx, apprID); aerr == nil && a.Status == hubstore.ApprovalApproved {
+					if d, derr := releaseplan.ParsePromoteApprovalDetails(a.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, headSHA) {
+						promotionApproved = true
+						break
+					}
 				}
+			}
+			// Direct admin promotion (POST /release-plans/{id}/promote) without a
+			// promote-approval card pins approval to activePlan.RCHeadSHA.
+			if !promotionApproved && activePlan.PromoteApprovalID == "" &&
+				(activePlan.State == hubstore.ReleasePlanPromoting || activePlan.State == hubstore.ReleasePlanSoaking || activePlan.State == hubstore.ReleasePlanReleased) &&
+				strings.EqualFold(activePlan.RCHeadSHA, headSHA) {
+				promotionApproved = true
 			}
 		}
 	}

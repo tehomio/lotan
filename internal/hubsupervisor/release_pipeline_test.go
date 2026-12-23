@@ -493,6 +493,65 @@ func TestReleasePipelineAttestationGateFollowsPlanState(t *testing.T) {
 	}
 }
 
+func TestCheckReleasePRKeysPromotionApprovalToApprovedCardHead(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: repoID}
+	cardSHA1ID := releaseplan.PromoteApprovalID(repoID, "plan-1", shaA)
+	cardDetails, err := json.Marshal(releaseplan.PromoteApprovalDetails{
+		Repo: repoID, PlanID: "plan-1", HeadSHA: shaA, TrainKind: hubstore.ReleaseTrainKindSolo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, rcHead := range []string{shaA, shaB} {
+		for _, class := range []releasetrain.Classification{releasetrain.ClassReleasePatch, releasetrain.ClassReleaseMajor} {
+			name := "rcHead=" + rcHead[:7] + "/class=" + class.String()
+			t.Run(name, func(t *testing.T) {
+				rig := newPipeline(t, pipelinePolicy())
+				putPlan(t, rig.st, hubstore.ReleasePlan{
+					PlanID:                  "plan-1",
+					State:                   hubstore.ReleasePlanPromoting,
+					TrainKind:               hubstore.ReleaseTrainKindSolo,
+					RequiresPromoteApproval: true,
+					PromoteApprovalID:       cardSHA1ID,
+					RCHeadSHA:               rcHead,
+				})
+				if _, err := rig.st.PutApproval(ctx, hubstore.Approval{
+					ApprovalID:  cardSHA1ID,
+					HubRepoID:   repoID,
+					Kind:        releaseplan.PromoteKind,
+					TargetRef:   "plan-1",
+					Summary:     "promote shaA",
+					DetailsJSON: string(cardDetails),
+					CreatedAt:   rpStart,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := rig.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+					ApprovalID: cardSHA1ID, Status: hubstore.ApprovalApproved, DecidedBy: "admin", Now: rpStart,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				putQual(t, rig.st, hubstore.ReleaseQualification{
+					QualID: "q-shaB", PlanID: "plan-1", HeadSHA: shaB, Cycle: 2, Status: hubstore.ReleaseQualPassed,
+					Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+					StartedAt: rpStart.Add(time.Minute), UpdatedAt: rpStart.Add(time.Minute),
+				})
+
+				v, err := rig.m.CheckReleasePR(ctx, repo, "", shaB, class, rpStart.Add(2*time.Minute))
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantReason := "awaiting release-promote approval for " + shaB[:7]
+				if v.Satisfied || v.Reason != wantReason {
+					t.Fatalf("CheckReleasePR(shaB, %s) = %+v, want Satisfied=false Reason=%q", class, v, wantReason)
+				}
+			})
+		}
+	}
+}
+
 func TestReleasePipelineCheckReleasePRStaleObservationDoesNotSupersedeNewerQualification(t *testing.T) {
 	ctx := context.Background()
 	repo := hubstore.Repo{HubRepoID: repoID}

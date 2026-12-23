@@ -1604,16 +1604,24 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 		satisfied.Status = hubstore.ReleaseQualRunning // staging still owed: not an attestation yet
 	}
 	promotionRequired := plan != nil && plan.RequiresPromoteApproval
-	// An admin's direct promotion (POST /release-plans/{id}/promote) of a
-	// promote-approval plan at this exact head approves it as the card does.
-	approved := promotionRequired && plan.State == hubstore.ReleasePlanPromoting && strings.EqualFold(plan.RCHeadSHA, head)
-	if plan != nil && !approved && (promotionRequired || class == releasetrain.ClassReleaseMajor) {
+	approved := false
+	if plan != nil && (promotionRequired || class == releasetrain.ClassReleaseMajor) {
 		card, err := m.Store.GetApproval(ctx, releaseplan.PromoteApprovalID(repo.HubRepoID, plan.PlanID, head))
 		switch {
 		case err == nil:
-			approved = card.Status == hubstore.ApprovalApproved
+			if card.Status == hubstore.ApprovalApproved {
+				if d, derr := releaseplan.ParsePromoteApprovalDetails(card.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, head) {
+					approved = true
+				}
+			}
 		case !errors.Is(err, hubstore.ErrApprovalNotFound):
 			return hold, fmt.Errorf("reading the promote approval: %w", err)
+		}
+		// An admin's direct promotion (POST /release-plans/{id}/promote) of a
+		// promote-approval plan without a card pins approval to plan.RCHeadSHA.
+		if !approved && promotionRequired && plan.PromoteApprovalID == "" &&
+			plan.State == hubstore.ReleasePlanPromoting && strings.EqualFold(plan.RCHeadSHA, head) {
+			approved = true
 		}
 	}
 	gate := releaseplan.NewReadinessGate(new(qualOf(satisfied)), head, promotionRequired, approved)
