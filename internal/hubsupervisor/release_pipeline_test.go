@@ -582,8 +582,8 @@ func TestReleasePipelineDraftPatchStaysDraftWithWaitingReasonWhileOwned(t *testi
 	pipelineTick(t, rig.m)
 	pPatch := getPlan(t, rig.st, "plan-patch")
 	wantWait := hubsupervisor.WaitingReleaseOwnerPrefix + "aaron"
-	if pPatch.State != hubstore.ReleasePlanDraft || pPatch.FreezeReason != wantWait {
-		t.Fatalf("draft patch while owned = (%s, %q), want (draft, %q)", pPatch.State, pPatch.FreezeReason, wantWait)
+	if pPatch.State != hubstore.ReleasePlanDraft || pPatch.WaitingReason != wantWait || pPatch.FreezeReason != "" {
+		t.Fatalf("draft patch while owned = (%s, waiting=%q, freeze=%q), want (draft, %q, \"\")", pPatch.State, pPatch.WaitingReason, pPatch.FreezeReason, wantWait)
 	}
 	pBatch := getPlan(t, rig.st, "plan-batch")
 	if pBatch.State != hubstore.ReleasePlanAwaitingPlanApproval || pBatch.PlanApprovalID == "" {
@@ -620,8 +620,8 @@ func TestReleasePipelineDraftPatchStaysDraftWithWaitingReasonWhileOwned(t *testi
 	}
 	pipelineTick(t, rig.m)
 	pPatch = getPlan(t, rig.st, "plan-patch")
-	if pPatch.State != hubstore.ReleasePlanActive || pPatch.FreezeReason != "" {
-		t.Fatalf("draft patch after return = (%s, %q), want (active, \"\")", pPatch.State, pPatch.FreezeReason)
+	if pPatch.State != hubstore.ReleasePlanActive || pPatch.WaitingReason != "" || pPatch.FreezeReason != "" {
+		t.Fatalf("draft patch after return = (%s, waiting=%q, freeze=%q), want (active, \"\", \"\")", pPatch.State, pPatch.WaitingReason, pPatch.FreezeReason)
 	}
 	assertAuditActorsNonEmpty(t, rig.st, 2)
 }
@@ -643,8 +643,8 @@ func TestReleasePipelineRing0bStagingSkippedWhileOwnedAndRunsOnReturn(t *testing
 		t.Fatalf("deploy runs while owned = %d, want 0", rig.runner.count())
 	}
 	wantWait := hubsupervisor.WaitingReleaseOwnerPrefix + "aaron"
-	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanQualifying || p.RCHeadSHA != shaA || p.FreezeReason != wantWait {
-		t.Fatalf("plan while owned = (%s, head=%s, reason=%q), want (qualifying, %s, %q)", p.State, p.RCHeadSHA, p.FreezeReason, shaA, wantWait)
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanQualifying || p.RCHeadSHA != shaA || p.WaitingReason != wantWait || p.FreezeReason != "" {
+		t.Fatalf("plan while owned = (%s, head=%s, waiting=%q, freeze=%q), want (qualifying, %s, %q, \"\")", p.State, p.RCHeadSHA, p.WaitingReason, p.FreezeReason, shaA, wantWait)
 	}
 	if promos, err := rig.st.ListReleasePromotions(ctx, hubstore.ReleasePromotionFilter{PlanID: "plan-1", Ring: hubstore.ReleaseRing0Staging}); err != nil || len(promos) != 0 {
 		t.Fatalf("staging promos while owned = %+v, %v; want none", promos, err)
@@ -661,8 +661,8 @@ func TestReleasePipelineRing0bStagingSkippedWhileOwnedAndRunsOnReturn(t *testing
 	if got, err := rig.st.GetReleaseQualification(ctx, q.QualID); err != nil || got.StagingStatus != hubstore.ReleaseCheckPassed {
 		t.Fatalf("qualification after return = %q, %v; want staging passed", got.StagingStatus, err)
 	}
-	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanPromoting || p.FreezeReason != "" {
-		t.Fatalf("plan after return = (%s, %q), want (promoting, \"\")", p.State, p.FreezeReason)
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanPromoting || p.WaitingReason != "" || p.FreezeReason != "" {
+		t.Fatalf("plan after return = (%s, waiting=%q, freeze=%q), want (promoting, \"\", \"\")", p.State, p.WaitingReason, p.FreezeReason)
 	}
 	assertAuditActorsNonEmpty(t, rig.st, 2)
 }
@@ -689,8 +689,8 @@ func TestReleasePipelineQualifiedAutoAdvanceSkippedWhileOwnedAndResumesOnSameHea
 	wantWait := hubsupervisor.WaitingReleaseOwnerPrefix + "aaron"
 	for _, id := range []string{"plan-same", "plan-stale"} {
 		p := getPlan(t, rig.st, id)
-		if p.State != hubstore.ReleasePlanQualifying || p.RCHeadSHA != shaA || p.FreezeReason != wantWait {
-			t.Fatalf("%s while owned = (%s, head=%s, reason=%q), want (qualifying, %s, %q)", id, p.State, p.RCHeadSHA, p.FreezeReason, shaA, wantWait)
+		if p.State != hubstore.ReleasePlanQualifying || p.RCHeadSHA != shaA || p.WaitingReason != wantWait || p.FreezeReason != "" {
+			t.Fatalf("%s while owned = (%s, head=%s, waiting=%q, freeze=%q), want (qualifying, %s, %q, \"\")", id, p.State, p.RCHeadSHA, p.WaitingReason, p.FreezeReason, shaA, wantWait)
 		}
 	}
 
@@ -705,11 +705,11 @@ func TestReleasePipelineQualifiedAutoAdvanceSkippedWhileOwnedAndResumesOnSameHea
 		t.Fatal(err)
 	}
 	pipelineTick(t, rig.m)
-	if p := getPlan(t, rig.st, "plan-same"); p.State != hubstore.ReleasePlanPromoting || p.FreezeReason != "" {
-		t.Fatalf("plan-same after return = (%s, %q), want (promoting, \"\")", p.State, p.FreezeReason)
+	if p := getPlan(t, rig.st, "plan-same"); p.State != hubstore.ReleasePlanPromoting || p.WaitingReason != "" || p.FreezeReason != "" {
+		t.Fatalf("plan-same after return = (%s, waiting=%q, freeze=%q), want (promoting, \"\", \"\")", p.State, p.WaitingReason, p.FreezeReason)
 	}
-	if p := getPlan(t, rig.st, "plan-stale"); p.State != hubstore.ReleasePlanQualifying || p.FreezeReason != "" {
-		t.Fatalf("plan-stale after return = (%s, %q), want (qualifying, \"\")", p.State, p.FreezeReason)
+	if p := getPlan(t, rig.st, "plan-stale"); p.State != hubstore.ReleasePlanQualifying || p.WaitingReason != "" || p.FreezeReason != "" {
+		t.Fatalf("plan-stale after return = (%s, waiting=%q, freeze=%q), want (qualifying, \"\", \"\")", p.State, p.WaitingReason, p.FreezeReason)
 	}
 }
 
@@ -754,8 +754,8 @@ func TestReleasePipelineHealthySoakRing2PromotionSkippedWhileOwnedAndPromotesOnR
 	// While owned: Ring 2 promotion is skipped with waiting reason; promoting() and fileRCBead() still run.
 	pipelineTick(t, rig.m)
 	wantWait := hubsupervisor.WaitingReleaseOwnerPrefix + "aaron"
-	if p := getPlan(t, rig.st, "plan-soak"); p.State != hubstore.ReleasePlanSoaking || p.FreezeReason != wantWait {
-		t.Fatalf("soaking plan while owned = (%s, %q), want (soaking, %q)", p.State, p.FreezeReason, wantWait)
+	if p := getPlan(t, rig.st, "plan-soak"); p.State != hubstore.ReleasePlanSoaking || p.WaitingReason != wantWait || p.FreezeReason != "" {
+		t.Fatalf("soaking plan while owned = (%s, waiting=%q, freeze=%q), want (soaking, %q, \"\")", p.State, p.WaitingReason, p.FreezeReason, wantWait)
 	}
 	if r2, err := rig.st.GetReleasePromotion(ctx, "promo-r2"); err != nil || r2.Status != hubstore.ReleasePromoPending {
 		t.Fatalf("ring 2 while owned = %q, %v; want pending", r2.Status, err)
@@ -772,8 +772,8 @@ func TestReleasePipelineHealthySoakRing2PromotionSkippedWhileOwnedAndPromotesOnR
 		t.Fatal(err)
 	}
 	pipelineTick(t, rig.m)
-	if p := getPlan(t, rig.st, "plan-soak"); p.State != hubstore.ReleasePlanReleased || p.FreezeReason != "" {
-		t.Fatalf("soaking plan after return = (%s, %q), want (released, \"\")", p.State, p.FreezeReason)
+	if p := getPlan(t, rig.st, "plan-soak"); p.State != hubstore.ReleasePlanReleased || p.WaitingReason != "" || p.FreezeReason != "" {
+		t.Fatalf("soaking plan after return = (%s, waiting=%q, freeze=%q), want (released, \"\", \"\")", p.State, p.WaitingReason, p.FreezeReason)
 	}
 	if r2, err := rig.st.GetReleasePromotion(ctx, "promo-r2"); err != nil || r2.Status != hubstore.ReleasePromoDeploying {
 		t.Fatalf("ring 2 after return = %q, %v; want deploying", r2.Status, err)
@@ -795,7 +795,7 @@ func TestReleasePipelineFailedSoakStillRollsBackAndFreezesWhileOwned(t *testing.
 		putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanSoaking})
 		putPlan(t, rig.st, hubstore.ReleasePlan{
 			PlanID: "plan-2", State: hubstore.ReleasePlanDraft,
-			FreezeReason: hubsupervisor.WaitingReleaseOwnerPrefix + "aaron",
+			WaitingReason: hubsupervisor.WaitingReleaseOwnerPrefix + "aaron",
 		})
 		if _, err := rig.st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
 			PromoID: "promo-1", HubRepoID: repoID, PlanID: "plan-1", ReleaseTag: "v0.19.0", CommitSHA: shaB,

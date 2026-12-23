@@ -418,6 +418,7 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
   rc_cycles_used            INTEGER NOT NULL DEFAULT 0,
   max_rc_cycles             INTEGER NOT NULL DEFAULT 2,
   freeze_reason             TEXT NOT NULL DEFAULT '',
+  waiting_reason            TEXT NOT NULL DEFAULT '',
   created_by                TEXT NOT NULL DEFAULT '',
   created_at                TEXT NOT NULL,
   updated_at                TEXT NOT NULL

@@ -1683,9 +1683,13 @@ func testReleasePipeline(t *testing.T, s Store) {
 	p1.RCTag = "v0.20.0-rc.1.abcdef1"
 	p1.RCHeadSHA = "abcdef1234567890"
 	p1.RCCyclesUsed = 1
+	p1.WaitingReason = "waiting: release owned by aaron"
 	p1.UpdatedAt = t0.Add(time.Minute)
 	if err := s.UpdateReleasePlan(ctx, p1); err != nil {
 		t.Fatalf("UpdateReleasePlan: %v", err)
+	}
+	if got, err := s.GetReleasePlan(ctx, "plan-1"); err != nil || got.WaitingReason != p1.WaitingReason || got.FreezeReason != "" {
+		t.Fatalf("GetReleasePlan after waiting update = (%+v, %v), want waiting_reason=%q freeze_reason=\"\"", got, err, p1.WaitingReason)
 	}
 	if err := s.UpdateReleasePlan(ctx, ReleasePlan{
 		PlanID: "missing", Archetype: ReleaseArchetypeVersionedArtifact,

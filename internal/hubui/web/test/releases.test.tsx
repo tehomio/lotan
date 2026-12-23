@@ -347,6 +347,21 @@ describe("Releases tab", () => {
     act(() => listeners.get("release-pipeline")?.(new MessageEvent("release-pipeline", { data: JSON.stringify({ hubRepoId: "org/app" }) })));
     expect(result.current.releasePipelineVersion).toEqual({ "org/app": 2 });
   });
+
+  it("renders waitingReason as a non-danger status banner on a non-frozen plan", async () => {
+    stubHub({
+      plans: [plan({ state: "qualifying", waitingReason: "waiting: release owned by aaron" })],
+      quals: [qual({ status: "running" })],
+      promos: [],
+    });
+    renderReleases();
+    const msg = await screen.findByText("waiting: release owned by aaron");
+    const banner = msg.closest('[role="status"]');
+    expect(banner).not.toBeNull();
+    expect(banner!.className).toContain("bg-neutral-tint");
+    expect(banner!.className).not.toContain("bg-danger-tint");
+    expect(screen.queryByText("This plan is frozen")).toBeNull();
+  });
 });
 
 describe("release approval cards", () => {

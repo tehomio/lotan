@@ -58,9 +58,9 @@ const (
 	AuditActionReleasePromoSoak      = "release_promo.soak"
 	AuditActionReleasePromoSoakFail  = "release_promo.soak_failed"
 
-	// WaitingReleaseOwnerPrefix starts a non-frozen plan's FreezeReason when
-	// the manager skips an automatic forward step because an admin owns the
-	// release. It is cleared once ownership returns or the plan advances.
+	// WaitingReleaseOwnerPrefix starts a plan's WaitingReason when the manager
+	// skips an automatic forward step because an admin owns the release. It is
+	// cleared once ownership returns or the plan advances.
 	WaitingReleaseOwnerPrefix = "waiting: release owned by "
 
 	// Labels of the beads the manager files.
@@ -320,9 +320,9 @@ func (r *plRun) reconcile(ctx context.Context) {
 	slices.SortStableFunc(plans, func(a, b hubstore.ReleasePlan) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	for _, p := range plans {
 		r.plan(p)
-		if r.owner == nil && isWaitingOwnerReason(p.FreezeReason) && !r.planUpdated[p.PlanID] {
+		if r.owner == nil && isWaitingOwnerReason(p.WaitingReason) && !r.planUpdated[p.PlanID] {
 			next := p
-			next.FreezeReason = ""
+			next.WaitingReason = ""
 			r.transition(p, next, "release ownership returned")
 		}
 	}
@@ -366,8 +366,8 @@ func (r *plRun) transition(from, next hubstore.ReleasePlan, why string) bool {
 	if live.State != from.State || !live.UpdatedAt.Equal(from.UpdatedAt) {
 		return false // another writer moved it; the next tick sees the new state
 	}
-	if isWaitingOwnerReason(next.FreezeReason) && (r.owner == nil || why != waitingOwnerReason(r.owner.OwnerName)) {
-		next.FreezeReason = ""
+	if isWaitingOwnerReason(next.WaitingReason) && (r.owner == nil || why != waitingOwnerReason(r.owner.OwnerName)) {
+		next.WaitingReason = ""
 	}
 	next.UpdatedAt = r.now
 	if err := r.m.Store.UpdateReleasePlan(r.ctx, next); err != nil {
@@ -394,8 +394,8 @@ func (r *plRun) recordWaitingOnOwner(from, next hubstore.ReleasePlan) {
 		return
 	}
 	want := waitingOwnerReason(r.owner.OwnerName)
-	next.FreezeReason = want
-	if from.State == next.State && from.FreezeReason == next.FreezeReason &&
+	next.WaitingReason = want
+	if from.State == next.State && from.WaitingReason == next.WaitingReason &&
 		from.RCHeadSHA == next.RCHeadSHA && from.RCTag == next.RCTag {
 		return
 	}

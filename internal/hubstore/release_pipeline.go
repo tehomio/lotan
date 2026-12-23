@@ -103,6 +103,7 @@ type ReleasePlan struct {
 	RCCyclesUsed            int
 	MaxRCCycles             int // defaults to 2 when <= 0
 	FreezeReason            string
+	WaitingReason           string
 	CreatedBy               string
 	CreatedAt               time.Time
 	UpdatedAt               time.Time
@@ -301,7 +302,7 @@ const releasePlanCols = `plan_id, hub_repo_id, archetype, component, train_kind,
 risk_score, risk_reasons_json, items_json, migration_versions_json, collision_error,
 requires_plan_approval, requires_promote_approval, requires_staging,
 plan_approval_id, promote_approval_id, rc_tag, rc_head_sha, rc_cycles_used, max_rc_cycles,
-freeze_reason, created_by, created_at, updated_at`
+freeze_reason, waiting_reason, created_by, created_at, updated_at`
 
 func scanReleasePlan(sc scanner) (ReleasePlan, error) {
 	var (
@@ -314,7 +315,7 @@ func scanReleasePlan(sc scanner) (ReleasePlan, error) {
 		&p.RiskScore, &p.RiskReasonsJSON, &p.ItemsJSON, &p.MigrationVersionsJSON, &p.CollisionError,
 		&reqPlan, &reqPromote, &reqStaging,
 		&p.PlanApprovalID, &p.PromoteApprovalID, &p.RCTag, &p.RCHeadSHA, &p.RCCyclesUsed, &p.MaxRCCycles,
-		&p.FreezeReason, &p.CreatedBy, &createdAt, &updatedAt,
+		&p.FreezeReason, &p.WaitingReason, &p.CreatedBy, &createdAt, &updatedAt,
 	); err != nil {
 		return ReleasePlan{}, err
 	}
@@ -367,12 +368,12 @@ func (s *sqlStore) PutReleasePlan(ctx context.Context, p ReleasePlan) (ReleasePl
 	p.CreatedAt = p.CreatedAt.UTC()
 	p.UpdatedAt = p.UpdatedAt.UTC()
 	_, err := s.exec(ctx, `INSERT INTO hub_release_plans (`+releasePlanCols+`)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.PlanID, p.HubRepoID, p.Archetype, p.Component, p.TrainKind, p.State, p.TargetVersion,
 		p.RiskScore, p.RiskReasonsJSON, p.ItemsJSON, p.MigrationVersionsJSON, p.CollisionError,
 		boolInt(p.RequiresPlanApproval), boolInt(p.RequiresPromoteApproval), boolInt(p.RequiresStaging),
 		p.PlanApprovalID, p.PromoteApprovalID, p.RCTag, p.RCHeadSHA, p.RCCyclesUsed, p.MaxRCCycles,
-		p.FreezeReason, p.CreatedBy, formatTime(p.CreatedAt), formatTime(p.UpdatedAt),
+		p.FreezeReason, p.WaitingReason, p.CreatedBy, formatTime(p.CreatedAt), formatTime(p.UpdatedAt),
 	)
 	switch {
 	case s.d.isUnique(err):
@@ -442,13 +443,13 @@ func (s *sqlStore) UpdateReleasePlan(ctx context.Context, p ReleasePlan) error {
   risk_score = ?, risk_reasons_json = ?, items_json = ?, migration_versions_json = ?, collision_error = ?,
   requires_plan_approval = ?, requires_promote_approval = ?, requires_staging = ?,
   plan_approval_id = ?, promote_approval_id = ?, rc_tag = ?, rc_head_sha = ?,
-  rc_cycles_used = ?, max_rc_cycles = ?, freeze_reason = ?, updated_at = ?
+  rc_cycles_used = ?, max_rc_cycles = ?, freeze_reason = ?, waiting_reason = ?, updated_at = ?
 WHERE plan_id = ?`,
 		p.Archetype, p.Component, p.TrainKind, p.State, p.TargetVersion,
 		p.RiskScore, p.RiskReasonsJSON, p.ItemsJSON, p.MigrationVersionsJSON, p.CollisionError,
 		boolInt(p.RequiresPlanApproval), boolInt(p.RequiresPromoteApproval), boolInt(p.RequiresStaging),
 		p.PlanApprovalID, p.PromoteApprovalID, p.RCTag, p.RCHeadSHA,
-		p.RCCyclesUsed, p.MaxRCCycles, p.FreezeReason, formatTime(p.UpdatedAt),
+		p.RCCyclesUsed, p.MaxRCCycles, p.FreezeReason, p.WaitingReason, formatTime(p.UpdatedAt),
 		p.PlanID,
 	)
 	if err != nil {
