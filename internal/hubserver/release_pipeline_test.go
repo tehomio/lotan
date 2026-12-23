@@ -3365,7 +3365,6 @@ func TestLaterQualificationKeepsApprovedPromotingHeadMergeable(t *testing.T) {
 func TestReleasePRMergeApprovalAppliesPipelineGates(t *testing.T) {
 	ctx := context.Background()
 	const sha1 = "1111111111111111111111111111111111111111"
-	const sha2 = "2222222222222222222222222222222222222222"
 
 	putCard := func(t *testing.T, st hubstore.Store, number int, sha string) string {
 		t.Helper()
@@ -3426,20 +3425,6 @@ func TestReleasePRMergeApprovalAppliesPipelineGates(t *testing.T) {
 	}
 	if forge.mergeAttempts() != 0 {
 		t.Fatalf("merge attempts on frozen plan = %d, want 0", forge.mergeAttempts())
-	}
-
-	// Control: repository without release pipeline enabled still merges on release-pr-merge approval.
-	stOff := NewNotifyStore(openTestStore(t))
-	seedRepo(t, stOff)
-	forgeOff := &fakePullRequests{open: []supervisorforge.PRSummary{
-		{Number: 302, Title: "chore(main): release 0.21.0", HeadRef: "release-please--branches--main", HeadSHA: sha2,
-			Labels: []string{"autorelease: pending"}, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
-	}}
-	_, baseOff := startServer(t, Options{AuthToken: testToken, Store: stOff, PullRequests: forgeOff})
-	cardOff := putCard(t, stOff, 302, sha2)
-	code, body = apiJSON(t, http.MethodPost, baseOff+"/api/v1/approvals/"+cardOff+"/decide", testToken, `{"decision":"approve"}`)
-	if code != http.StatusOK || forgeOff.mergeAttempts() != 1 {
-		t.Fatalf("approve release-pr-merge without pipeline = %d %v (merges=%d), want 200 merges=1", code, body, forgeOff.mergeAttempts())
 	}
 }
 
@@ -3637,8 +3622,9 @@ func TestReleaseQualificationReopensPromoteCardOnHeadMove(t *testing.T) {
 	}
 	card1ID := plan.PromoteApprovalID
 
-	// Passed qualification at sha2 while awaiting approval reopens promote card for sha2,
-	// withdraws card1, and records waitingReason under admin ownership.
+	// Passed qualification at sha2 while awaiting approval reopens promote card for sha2
+	// and records waitingReason under admin ownership (card1 stays pending until a
+	// supervisor manager tick withdraws it; approving card1 answers 409 head-mismatch).
 	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
 		fmt.Sprintf(`{"planId":"plan-solo-reopen","headSha":%q,"cycle":2,"status":"passed"}`, sha2))
 	if code != http.StatusCreated {

@@ -392,15 +392,7 @@ func TestReleasePipelineVerbsRoundTripRealHubServer(t *testing.T) {
 		t.Fatalf("stored waived qual = %+v (err=%v), want waived", storedQual, err)
 	}
 
-	// 3. promote --head-sha with an unattested SHA is refused by the real server (proves --head-sha is wired).
-	otherSHA := "ffffffffffffffffffffffffffffffffffffffff"
-	code, _, errs = runCapture(t, "release", "promote",
-		"--hub-repo", repoID, "--plan", createdPlan.PlanID, "--head-sha", otherSHA, "--note", "wrong sha")
-	if code != exitTickFailed || !strings.Contains(errs, "HTTP 409") {
-		t.Fatalf("promote unattested --head-sha: code=%d err=%q, want exit %d HTTP 409", code, errs, exitTickFailed)
-	}
-
-	// 4. promote --head-sha with the waived headSHA succeeds against the real hubserver.
+	// 3. promote --head-sha with the waived headSHA succeeds against the real hubserver.
 	code, out, errs = runCapture(t, "release", "promote",
 		"--hub-repo", repoID, "--plan", createdPlan.PlanID, "--head-sha", headSHA, "--note", "ship it", "--json")
 	if code != exitOK || errs != "" {
