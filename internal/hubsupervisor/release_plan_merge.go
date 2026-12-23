@@ -240,6 +240,9 @@ func (f *ReleaseFixBeads) Conflict(ctx context.Context, repo hubstore.Repo, plan
 	if plan == nil || strings.TrimSpace(plan.PlanID) == "" {
 		return ConflictOutcome{}, errors.New("release fix beads: a release plan is required")
 	}
+	if !plan.ApprovalValid() {
+		return ConflictOutcome{}, errors.New("release fix beads: the plan's approval does not stand")
+	}
 	seq, err := f.ConflictTries(ctx, repo.HubRepoID, plan.PlanID, pr.Number)
 	if err != nil {
 		return ConflictOutcome{}, fmt.Errorf("release fix beads: reading conflict beads: %w", err)
@@ -254,7 +257,10 @@ func (f *ReleaseFixBeads) Conflict(ctx context.Context, repo hubstore.Repo, plan
 			return ConflictOutcome{}, fmt.Errorf("release fix beads: %w", err)
 		}
 		if open != "" {
-			return ConflictOutcome{Try: max(tries, 1), BeadID: open}, nil
+			// Draining is idempotent: re-drain in case an earlier drain failed.
+			out := ConflictOutcome{Try: max(tries, 1), BeadID: open}
+			out.Drained, err = f.drain(ctx, repo, open, fmt.Sprintf("release plan %s: conflict of PR #%d (try %d)", plan.PlanID, pr.Number, out.Try))
+			return out, err
 		}
 	}
 	if tries >= MaxReleaseConflictTries {
@@ -283,17 +289,22 @@ This is conflict try %d of %d; after that the release run asks a person. A merge
 	if err != nil {
 		return ConflictOutcome{}, fmt.Errorf("release fix beads: filing conflict try %d: %w", try, err)
 	}
+	// Drain before counting: a failed drain leaves the counters where they
+	// were, so the next tick files the same bead again (idempotent on its
+	// fingerprint) and retries the drain.
+	out := ConflictOutcome{Try: try, BeadID: id, Filed: true}
+	if out.Drained, err = f.drain(ctx, repo, id, fmt.Sprintf("release plan %s: conflict of PR #%d (try %d)", plan.PlanID, pr.Number, try)); err != nil {
+		return out, err
+	}
 	// The bead count goes first: it names the bead to wait on, so a crash
 	// before the try count costs at most one extra try, never a second bead.
 	if _, err := f.Counters.IncrementCounter(ctx, conflictCounterKey(repo.HubRepoID, plan.PlanID, pr.Number), f.now()); err != nil {
-		return ConflictOutcome{}, fmt.Errorf("release fix beads: counting conflict bead %d: %w", next, err)
+		return out, fmt.Errorf("release fix beads: counting conflict bead %d: %w", next, err)
 	}
 	if _, err := f.Counters.IncrementCounter(ctx, conflictFailedKey(repo.HubRepoID, plan.PlanID, pr.Number), f.now()); err != nil {
-		return ConflictOutcome{}, fmt.Errorf("release fix beads: counting conflict try %d: %w", try, err)
+		return out, fmt.Errorf("release fix beads: counting conflict try %d: %w", try, err)
 	}
-	out := ConflictOutcome{Try: try, BeadID: id, Filed: true}
-	out.Drained, err = f.drain(ctx, repo, id, fmt.Sprintf("release plan %s: conflict of PR #%d (try %d)", plan.PlanID, pr.Number, try))
-	return out, err
+	return out, nil
 }
 
 // ReviewFailed files and drains the fix bead of a failing combined-change
@@ -310,7 +321,16 @@ func (f *ReleaseFixBeads) ReviewFailed(ctx context.Context, repo hubstore.Repo, 
 		return "", errors.New("release fix beads: a review verdict is pinned to a head")
 	}
 	key := ReleaseReviewDedupKey(plan.PlanID, pr.Number, headSHA)
+	if !plan.ApprovalValid() {
+		return "", errors.New("release fix beads: the plan's approval does not stand")
+	}
+	reason := fmt.Sprintf("release plan %s: combined-change review of PR #%d failed", plan.PlanID, pr.Number)
 	if open, err := f.Beads.UnfinishedWithLabel(ctx, repo.HubRepoID, dedupLabel(key)); err != nil || open != "" {
+		if err != nil {
+			return "", err
+		}
+		// Draining is idempotent: re-drain in case an earlier drain failed.
+		_, err = f.drain(ctx, repo, open, reason)
 		return open, err
 	}
 	finding = supervisorflows.Scrub(strings.TrimSpace(finding), 2000)
@@ -334,7 +354,7 @@ Fix it on %s so the combined result is safe, with a test that fails before the f
 	if err != nil {
 		return "", fmt.Errorf("release fix beads: filing the review fix bead: %w", err)
 	}
-	_, err = f.drain(ctx, repo, id, fmt.Sprintf("release plan %s: combined-change review of PR #%d failed", plan.PlanID, pr.Number))
+	_, err = f.drain(ctx, repo, id, reason)
 	return id, err
 }
 

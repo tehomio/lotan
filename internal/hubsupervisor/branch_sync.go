@@ -326,8 +326,12 @@ func (r *syncRun) base(ctx context.Context, pr supervisorforge.PRSummary) (strin
 	return sha, nil
 }
 
-// planned reports whether plan names pr as an item or one of its run's fixes.
+// planned reports whether plan, whose approval still stands, names pr as an
+// item or one of its run's fixes.
 func planned(plan *releasetrain.PlanAuthorization, pr supervisorforge.PRSummary) bool {
+	if !plan.ApprovalValid() {
+		return false
+	}
 	switch plan.RoleOf(pr.Number, pr.HeadRef, pr.Labels) {
 	case releasetrain.PlanRoleItem, releasetrain.PlanRoleFix:
 		return true

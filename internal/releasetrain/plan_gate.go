@@ -301,30 +301,52 @@ func (a *PlanAuthorization) RunIDFor(role PlanRole) string {
 	return strings.TrimSpace(a.RunID)
 }
 
-// Review returns the strictest combined-change review recorded for pull
-// request pr: a required review whose verdict failed wins over any other
-// required one, which wins over one that is not required.
-func (a *PlanAuthorization) Review(pr int) (CombinedReview, bool) {
+// ApprovalValid reports whether a's plan approval still stands: approved,
+// with an approved digest that matches the plan's current contents. Only
+// then do the plan's pull requests get prepared, unheld and conflict beads.
+func (a *PlanAuthorization) ApprovalValid() bool {
+	if a == nil || !a.Approved {
+		return false
+	}
+	d := strings.TrimSpace(a.ApprovedDigest)
+	return d != "" && d == strings.TrimSpace(a.CurrentDigest)
+}
+
+// CheckReview applies the combined-change review rule to pull request pr at
+// head: when any review recorded for pr is required, the merge needs a
+// passing verdict at exactly head and no failing verdict at head. Reviews
+// of older heads neither block nor count. The reason is
+// combined-change-review-failed or combined-change-review-required.
+func (a *PlanAuthorization) CheckReview(pr int, head string) (bool, string) {
 	if a == nil || pr <= 0 {
-		return CombinedReview{}, false
+		return true, ""
 	}
-	rank := func(r CombinedReview) int {
-		switch {
-		case r.Required && r.Verdict == ReviewFail:
-			return 3
-		case r.Required:
-			return 2
-		}
-		return 1
-	}
-	var best CombinedReview
-	found := false
+	head = strings.TrimSpace(head)
+	required, passed, failed := false, false, false
 	for _, r := range a.Reviews {
-		if r.PR == pr && (!found || rank(r) > rank(best)) {
-			best, found = r, true
+		if r.PR != pr {
+			continue
+		}
+		required = required || r.Required
+		if head == "" || !strings.EqualFold(strings.TrimSpace(r.HeadSHA), head) {
+			continue
+		}
+		switch r.Verdict {
+		case ReviewPass:
+			passed = true
+		case ReviewFail:
+			failed = true
 		}
 	}
-	return best, found
+	switch {
+	case !required:
+		return true, ""
+	case failed:
+		return false, ReasonCombinedReviewFailed
+	case !passed:
+		return false, ReasonCombinedReviewRequired
+	}
+	return true, ""
 }
 
 // CheckPlanAuthorization applies a's merge rules to pr. role is how a covers
@@ -350,14 +372,8 @@ func CheckPlanAuthorization(a *PlanAuthorization, pr PlanPR) (role PlanRole, ok 
 	case !strings.EqualFold(strings.TrimSpace(pr.ChecksState), checksGreen) || head == "":
 		return role, false, ReasonPlanChecksNotGreen
 	}
-	if rv, found := a.Review(pr.Number); found && rv.Required {
-		atHead := strings.EqualFold(strings.TrimSpace(rv.HeadSHA), head)
-		switch {
-		case atHead && rv.Verdict == ReviewFail:
-			return role, false, ReasonCombinedReviewFailed
-		case !atHead || rv.Verdict != ReviewPass:
-			return role, false, ReasonCombinedReviewRequired
-		}
+	if ok, why := a.CheckReview(pr.Number, head); !ok {
+		return role, false, why
 	}
 	return role, true, ""
 }

@@ -3,13 +3,13 @@ package hubsupervisor_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
-	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -158,8 +158,8 @@ func TestBranchSyncFilesConflictBeadsForPlannedPRsThenEscalates(t *testing.T) {
 		if len(open) != 1 || !slices.Contains(open[0].Labels, dedup) || open[0].Parent != "r1-e1" {
 			t.Fatalf("try %d: open conflict beads = %+v, want one %s on epic r1-e1", try, open, dedup)
 		}
-		if calls := relay.Calls(); len(calls) != try || calls[try-1] != "drain hub:"+repoID+" "+open[0].ID {
-			t.Fatalf("try %d: relay calls = %v, want the bead drained once", try, calls)
+		if calls := relay.Calls(); len(drainedBeads(relay)) != try || calls[len(calls)-1] != "drain hub:"+repoID+" "+open[0].ID {
+			t.Fatalf("try %d: relay calls = %v, want this try's bead drained", try, calls)
 		}
 		if err := tracker.Close(open[0].ID, "worker could not resolve it"); err != nil {
 			t.Fatal(err)
@@ -200,8 +200,8 @@ func TestReleaseReviewFailureFilesOneFixBeadPerHead(t *testing.T) {
 		t.Fatalf("ReviewFailed = %q, %v; want a fix bead", first, err)
 	}
 	again, err := fixes.ReviewFailed(ctx, repo, approvedPlan(), pr, shaA, finding)
-	if err != nil || again != first || len(relay.Calls()) != 1 {
-		t.Fatalf("repeat ReviewFailed = %q, %v (relay %v); want the same bead, drained once", again, err, relay.Calls())
+	if err != nil || again != first || !slices.Equal(drainedBeads(relay), []string{first}) {
+		t.Fatalf("repeat ReviewFailed = %q, %v (relay %v); want the same bead, the only one drained", again, err, relay.Calls())
 	}
 	rec, err := tracker.Show(first)
 	if err != nil || !strings.Contains(rec.Description, finding) || rec.Parent != "r1-e1" {
@@ -209,11 +209,10 @@ func TestReleaseReviewFailureFilesOneFixBeadPerHead(t *testing.T) {
 	}
 }
 
-// The run's own major release PR passes its run's hold to a card, and the
-// card's merge (CheckMerge with a human override) passes the same hold, so
-// the card can be approved.
+// The run's own major release PR passes its run's hold and raises its
+// release-pr-merge card instead of merging on the plan's authority.
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release Please merge approval cards and fail-closed server execution
-func TestReleasePRsRunsMajorReleaseCardCanMergeThroughItsOwnHold(t *testing.T) {
+func TestReleasePRsRunsMajorReleasePRRaisesItsCardThroughItsOwnHold(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
 	major := rpPR(1, "1.0.0")
@@ -229,18 +228,6 @@ func TestReleasePRsRunsMajorReleaseCardCanMergeThroughItsOwnHold(t *testing.T) {
 	tick(t, m)
 	if cards := pendingCards(t, st); len(cards) != 1 || cards[0].TargetRef != "#1" || f.count("merge 1") != 0 {
 		t.Fatalf("cards = %+v, calls = %v; want the major release's card and no merge", cards, f.calls)
-	}
-	runID, err := st.GetReleaseTrainHoldRunID(ctx, repoID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = hubcloseout.CheckMerge(hubcloseout.MergeRequest{
-		Number: major.Number, HeadSHA: major.HeadSHA, Title: major.Title, HeadRef: major.HeadRef,
-		Mode: releasetrain.ModePatchOnly, ReleaseHold: true, HoldRunID: runID, HoldSetByHub: true,
-		Plan: plan, ChecksState: "SUCCESS", HumanOverride: true,
-	})
-	if err != nil {
-		t.Fatalf("approving the card's merge = %v, want it to pass its own run's hold", err)
 	}
 }
 
@@ -287,7 +274,109 @@ func TestBranchSyncResolvedConflictsDoNotCountTowardEscalation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if calls := relay.Calls(); len(calls) != hubsupervisor.MaxReleaseConflictTries+1 {
+	if calls := relay.Calls(); len(drainedBeads(relay)) != hubsupervisor.MaxReleaseConflictTries+1 {
 		t.Fatalf("relay calls = %v, want every conflict's bead drained", calls)
+	}
+}
+
+// drainedBeads lists, in order and once each, the beads relay drained.
+func drainedBeads(relay *supervisorflows.FakeRelay) []string {
+	var out []string
+	for _, c := range relay.Calls() {
+		f := strings.Fields(c)
+		if len(f) == 3 && f[0] == "drain" && !slices.Contains(out, f[2]) {
+			out = append(out, f[2])
+		}
+	}
+	return out
+}
+
+// newConflictSyncer is a branch syncer over st with plan and real conflict
+// fix beads in tracker, drained through relay.
+func newConflictSyncer(st hubstore.Store, f *fakeSyncForge, plan *releasetrain.PlanAuthorization, tracker *fakeDoltTracker, relay *supervisorflows.FakeRelay) *hubsupervisor.BranchSyncer {
+	c := &clock{t: time.Unix(1_700_000_000, 0)}
+	s := newSyncer(st, f, c)
+	s.Plans = &fakePlanSource{plan: plan}
+	s.Fixes = &hubsupervisor.ReleaseFixBeads{
+		Beads: &hubsupervisor.HubDefectsAdapter{
+			Repos:    st,
+			Trackers: func(hubstore.Repo) (hubsupervisor.DefectBeadTracker, error) { return tracker, nil },
+		},
+		Relay: relay, Counters: st, Now: c.now,
+	}
+	return s
+}
+
+// A plan whose approval no longer stands gets no conflict bead: its
+// capability PR is held like any other and its conflict wakes a person.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+func TestBranchSyncFilesNoConflictBeadOnceTheApprovalNoLongerStands(t *testing.T) {
+	st := newStore(t)
+	tracker, relay := newFakeDoltTracker("r1"), &supervisorflows.FakeRelay{}
+	plan := approvedPlan()
+	plan.Epics, plan.CurrentDigest = []string{"r1-e1"}, "sha256:bb"
+	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{conflictingPR(1, "feat: widget", "alice", "epic/r1-e1")}}
+	s := newConflictSyncer(st, f, plan, tracker, relay)
+
+	wakes, err := s.Tick(context.Background())
+	if err != nil || len(wakes) != 1 || wakes[0].Kind != hubsupervisor.WakeBranchSyncConflict {
+		t.Fatalf("Tick = %+v, %v; want the ordinary held-PR conflict wake", wakes, err)
+	}
+	if open, _ := tracker.Unfinished(); len(open) != 0 || len(relay.Calls()) != 0 {
+		t.Fatalf("beads = %+v, relay = %v; want no conflict bead without a standing approval", open, relay.Calls())
+	}
+}
+
+// A drain that fails is retried on the next tick for the same bead; the
+// try is counted only once it drained.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+func TestBranchSyncRetriesAFailedConflictBeadDrain(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	tracker := newFakeDoltTracker("r1")
+	relay := &supervisorflows.FakeRelay{Err: map[string]error{"drain": errors.New("relay unavailable")}}
+	plan := approvedPlan()
+	plan.Epics = []string{"r1-e1"}
+	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{conflictingPR(1, "feat: widget", "alice", "epic/r1-e1")}}
+	s := newConflictSyncer(st, f, plan, tracker, relay)
+
+	if _, err := s.Tick(ctx); err == nil {
+		t.Fatal("Tick hid the failed drain")
+	}
+	relay.Err = nil
+	if _, err := s.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	open, _ := tracker.Unfinished()
+	if len(open) != 1 || !slices.Equal(drainedBeads(relay), []string{open[0].ID}) {
+		t.Fatalf("beads = %+v, relay = %v; want the one bead drained on the retry", open, relay.Calls())
+	}
+	if n, err := s.Fixes.ConflictTries(ctx, repoID, "plan-1", 1); err != nil || n != 1 {
+		t.Fatalf("ConflictTries = %d, %v; want the try counted once", n, err)
+	}
+}
+
+// A release-pr-merge card raised before the run reached its release step is
+// withdrawn when the plan merges the PR.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release Please merge approval cards and fail-closed server execution
+func TestReleasePRsPlanMergeWithdrawsAnEarlierCard(t *testing.T) {
+	st := newStore(t)
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{rpPR(2, "0.2.0")}}
+	pol := autoPolicy()
+	pol.ReleasePRMerge = "human"
+	plan := approvedPlan()
+	plan.Component = "c2"
+	plans := &fakePlanSource{plan: plan}
+	m := newReleaseManager(st, f, &clock{t: rpStart}, pol)
+	m.Plans = plans
+
+	tick(t, m)
+	if cards := pendingCards(t, st); len(cards) != 1 {
+		t.Fatalf("cards = %+v, want the human-policy card before the release step", cards)
+	}
+	plans.set(func(p *releasetrain.PlanAuthorization) { p.ReleaseStep = true })
+	tick(t, m)
+	if f.count("merge 2") != 1 || len(pendingCards(t, st)) != 0 {
+		t.Fatalf("calls = %v, cards = %+v; want merged on the plan's authority and the card withdrawn", f.calls, pendingCards(t, st))
 	}
 }

@@ -130,6 +130,9 @@ func TestCheckPlanAuthorization(t *testing.T) {
 		{"a failing review refuses a fix PR too", plan(func(a *PlanAuthorization) {
 			a.Reviews = []CombinedReview{{PR: 600, Required: true, HeadSHA: head, Verdict: ReviewFail}}
 		}), with(feat, func(p *PlanPR) { p.Number, p.Class = 600, ClassPatchSafe }), PlanRoleFix, ReasonCombinedReviewFailed},
+		{"a review of an older head does not block a pass at the head", plan(func(a *PlanAuthorization) {
+			a.Reviews = []CombinedReview{{PR: 510, Required: true, HeadSHA: moved, Verdict: ReviewFail}, {PR: 510, Required: true, HeadSHA: head, Verdict: ReviewPass}}
+		}), feat, PlanRoleItem, ""},
 		{"the strictest of several reviews wins", plan(func(a *PlanAuthorization) {
 			a.Reviews = []CombinedReview{{PR: 510}, {PR: 510, Required: true, HeadSHA: head, Verdict: ReviewFail}}
 		}), feat, PlanRoleItem, ReasonCombinedReviewFailed},

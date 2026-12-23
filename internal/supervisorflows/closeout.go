@@ -168,7 +168,7 @@ func (r *closeoutRun) heldByTrain(ctx context.Context, pr *supervisorforge.PRSum
 	if ok, _ := releasetrain.CheckHold(r.e.hold(), r.e.ReleasePlan.RunIDFor(role)); !ok {
 		return true, nil
 	}
-	if role != releasetrain.PlanRoleNone || r.e.TrainMode != string(releasetrain.ModePatchOnly) || pr == nil {
+	if (role != releasetrain.PlanRoleNone && r.e.ReleasePlan.ApprovalValid()) || r.e.TrainMode != string(releasetrain.ModePatchOnly) || pr == nil {
 		return false, nil
 	}
 	files, err := r.prFiles(ctx, pr.Number)
@@ -712,7 +712,7 @@ func (r *closeoutRun) syncBranch(ctx context.Context, pr *supervisorforge.PRSumm
 		return nil, err
 	}
 	if res.Conflict {
-		if r.e.planRole(pr) != releasetrain.PlanRoleNone {
+		if r.e.planRole(pr) != releasetrain.PlanRoleNone && r.e.ReleasePlan.ApprovalValid() {
 			// The release run files and drains a conflict fix bead for a
 			// planned PR (hubsupervisor's branch syncer); no wake here.
 			return nil, nil

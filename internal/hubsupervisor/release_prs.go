@@ -1052,6 +1052,9 @@ func (r *prRun) merge(ctx context.Context, pr supervisorforge.PRSummary, next *h
 	case err == nil:
 		at := r.now
 		next.State, next.MergedAt, next.MergeSHA, next.ApprovalID = hubstore.ReleasePRVerifyingRelease, &at, "", ""
+		// A card raised before the plan took the PR over must not outlive
+		// the merge: verifying_release rows are never reconciled.
+		r.withdraw(ctx, pr.Number, "")
 		r.trainChanged = true
 		detail := map[string]any{"head_sha": pr.HeadSHA}
 		if r.plan.RoleOf(pr.Number, pr.HeadRef, pr.Labels) == releasetrain.PlanRoleRelease {
