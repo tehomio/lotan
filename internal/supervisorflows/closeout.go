@@ -569,7 +569,7 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 		return nil, nil
 	}
 
-	if pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "BEHIND" || pr.MergeStateStatus == "DIRTY" {
+	if prConflicting(pr) {
 		return r.syncBranch(ctx, pr)
 	}
 
@@ -591,7 +591,7 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 		}
 		return nil, nil
 	}
-	if pr.Draft || pr.MergeStateStatus != "CLEAN" {
+	if !prReadyBranchState(pr) {
 		return nil, nil
 	}
 	if !r.e.acceptanceSatisfied(pr.HeadSHA) {
@@ -600,6 +600,28 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 		return nil, nil
 	}
 	return nil, forge.MergePR(ctx, r.e.Repo, pr.Number, pr.HeadSHA, supervisorforge.MergeSquash)
+}
+
+// prConflicting reports whether GitHub says the PR cannot merge cleanly into
+// its base. It is the only state that triggers a branch sync: a branch that is
+// merely BEHIND its base is merge-ready and is never proactively updated.
+func prConflicting(pr *supervisorforge.PRSummary) bool {
+	return strings.EqualFold(strings.TrimSpace(pr.Mergeable), "CONFLICTING") ||
+		strings.EqualFold(strings.TrimSpace(pr.MergeStateStatus), "DIRTY")
+}
+
+// prReadyBranchState reports whether the PR's branch state allows a direct
+// squash-merge: not a draft, MERGEABLE, and CLEAN or BEHIND. BLOCKED, UNSTABLE,
+// UNKNOWN, DIRTY and CONFLICTING stay fail-closed.
+func prReadyBranchState(pr *supervisorforge.PRSummary) bool {
+	if pr.Draft || !strings.EqualFold(strings.TrimSpace(pr.Mergeable), "MERGEABLE") {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(pr.MergeStateStatus)) {
+	case "CLEAN", "BEHIND":
+		return true
+	}
+	return false
 }
 
 // syncBranch runs one capped round merging the base into the PR's branch and
@@ -739,7 +761,7 @@ func (r *closeoutRun) mergeReleasePR(ctx context.Context, rp *supervisorforge.PR
 			strings.Join([]string{CloseoutFlowName, WakeReleasePRApproval, r.e.Repo, target, rp.HeadSHA}, "|"),
 			map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL, "major_release": major}), nil
 	}
-	if rp.Draft || rp.MergeStateStatus != "CLEAN" {
+	if !prReadyBranchState(rp) {
 		return nil, nil
 	}
 	return nil, r.env.Forge.MergePR(ctx, r.e.Repo, rp.Number, rp.HeadSHA, supervisorforge.MergeSquash)
