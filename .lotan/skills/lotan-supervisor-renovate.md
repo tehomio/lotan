@@ -64,6 +64,13 @@ act when `active` is false or the command fails.
 
 Act once per `dedup_key`; a repeat wake for the same SHA means escalate.
 
+**Escalate** means a durable hub record, never prose only: with a seeded
+`[escalation <id>]`, `lotan supervisor escalation update --diagnosis "<red
+check or guardrail reason>" --recommendation "<next step>" --escalate <id>`;
+otherwise `lotan supervisor escalation record --kind <wake kind> --flow renovate
+--repo R --target "#N" --summary "<one line>" --diagnosis "<red check, path or
+label>" --recommendation "<next step>" --json`. Then stop.
+
 </workflow>
 
 <outputs>
