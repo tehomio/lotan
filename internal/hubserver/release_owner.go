@@ -325,7 +325,8 @@ func (s *Server) checkReleaseOwner(
 	}
 	if err != nil {
 		if !isAdmin(r) {
-			s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable: "+err.Error())
+			s.log.Warn("release owner record unreadable", "repo", repo.HubRepoID, "err", err)
+			s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable")
 			return ownerCheckResult{}, false
 		}
 		s.log.Warn("release owner record unreadable; admin action proceeding with warning", "repo", repo.HubRepoID, "err", err)
@@ -339,7 +340,8 @@ func (s *Server) checkReleaseOwner(
 	}
 	matched, err := applies(owner)
 	if err != nil {
-		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", err.Error())
+		s.log.Warn("release owner scope check failed", "repo", repo.HubRepoID, "err", err)
+		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner scope could not be checked")
 		return ownerCheckResult{}, false
 	}
 	if !matched {
