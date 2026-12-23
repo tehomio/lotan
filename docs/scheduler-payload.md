@@ -36,15 +36,15 @@ A Pi persona's rendered model and thinking come from its tier binding for
 payload asset. Which entries each scope expects is stated once, under
 [Per-scope expected set](#per-scope-expected-set).
 
-Excluded: overlay content. `.agents/overlay` is under no root, so nothing beneath
-it is bundled. A file under `.beads/formulas` is also left out when it is a
-materialised overlay formula: untracked by git and exactly the first line
-`# lotan-overlay-source: <overlay path>` followed by the bytes of the overlay
-source it names (`.agents/overlay/formulas/<name>.formula.toml`). A tracked path
-is always bundled whatever its first line says, and so is a marked file that
-differs from its source. `archive.Collect` gathers the entry set. Also excluded: the rendered harness adapter trees, such as
-`.agents/skills/*`, `.agents/agy-agents/*`, and the rendered persona adapters (harness layer, derived — rendered at install
-time into the repo-local scope (see [Per-scope expected set](#per-scope-expected-set)) and never archived);
+Excluded: overlay content. Overlays live only in the user layers
+`~/.lotan/overlay/` and `~/.lotan/overlay/repos/<key>/`, under no payload root,
+so nothing beneath them is bundled (committed `.agents/overlay/` is never read
+at runtime). `archive.Collect` gathers the entry set. Also excluded: the
+rendered harness adapter trees, such as `.agents/skills/*`,
+`.agents/agy-agents/*`, and the rendered persona adapters (harness layer,
+derived — rendered at install time into the checkout in `tehomio/lotan` or into
+the user/repository rendered root in consumer/user scope; see
+[Per-scope expected set](#per-scope-expected-set) and never archived);
 `.agents/docs/**` (this repository's own fleet knowledge, not the product);
 and nothing else: a bare-named formula under `.beads/formulas` is refused by `Build`/`Read`, because only `lotan-`/`mol-lotan-` names are core formulas.
 Widening is a one-line change to `Roots`. Tool caches (`__pycache__`, `.venv`,
@@ -59,31 +59,35 @@ them as `unexpected`. Sibling directories such as `references/` are still bundle
 ## Overlays and asset roots
 
 Assets resolve through `internal/assetroots` (`assetroots.Resolve` over
-`config.ResolveLayout`), which chooses one of two layouts per repository.
+`config.ResolveLayout`), which detects one scope per invocation:
 
-- **Source** (the Lotan source checkout, `config.IsLotanSource`): every root is
-  the checkout: the core payload in `.lotan/` and `.beads/formulas/`, the
-  rendered adapters and `.pi/settings.json` in the checkout, and the tracker in
-  `.beads/`.
-- **Consumer** (every other repository, whatever it commits, a forged source
-  marker included): `~/.lotan/user-assets/` holds the core payload,
-  `~/.beads/formulas/` the formulas, `~/.lotan/repos/<hash>/rendered/` the
-  rendered adapters and `.pi/settings.json`, and `<checkout>/openspec/` is
-  where `LOTAN_OPENSPEC_ROOT` points. The tracker is the checkout's `.beads/`,
-  or `~/.lotan/repos/<hash>/tracker/` when the checkout has no `.beads/` and
-  that externalized workspace exists (`config.TrackerDir`). Rendered core
-  pointers name absolute `user-assets/.lotan/...` paths.
+| Scope | Detected when | Core root | Formulas | Rendered root | Tracker |
+| --- | --- | --- | --- | --- | --- |
+| `source` | `config.IsLotanSource(layout)` (regular `internal/payload/gen/main.go` plus `github.com` `tehomio/lotan` `origin` or `upstream` remote) | the checkout | the checkout `.beads/formulas/` | the checkout | the checkout `.beads/` |
+| `consumer` | any other Git repository (forged source markers included) | `~/.lotan/user-assets` | `~/.beads/formulas` | `~/.lotan/repos/<hash>/rendered` | `<checkout>/.beads/` when present, else `~/.lotan/repos/<hash>/tracker` once `init` created it |
+| `user` | outside any repository | `~/.lotan/user-assets` | `~/.beads/formulas` | `~/.lotan/user-assets/rendered` | none |
 
-In both, the user layers are `~/.lotan/overlay/` (`UserLayerDir`) and
-`~/.lotan/overlay/repos/<key>/` (`RepoLayerDir`).
+In consumer and user scopes, OpenSpec stays at `<checkout>/openspec/` (for
+consumers) and rendered core pointers name absolute
+`~/.lotan/user-assets/.lotan/...` paths.
 
-Overlays are never payload. The three layers, `~/.lotan/overlay/`,
-`.agents/overlay/` and `~/.lotan/repos/<key>/overlay/`, compose at render time
-into the adapters (see [Overlay layers and modes](./agent-tooling.md#overlay-layers-and-modes)).
-Tier ladders have the matching four layers, `~/.lotan/tiers.toml` and
-`~/.lotan/repos/<key>/tiers.toml` included (see
-[Tier ladder layers and enterprise providers](./agent-tooling.md#tier-ladder-layers-and-enterprise-providers)).
-The stealth setup itself is in [Enterprise and workstation setup](./scheduler-enterprise.md#stealth-solo-ic-setup).
+In every scope, the user layers are `~/.lotan/overlay/` (`UserLayerDir`) and
+`~/.lotan/overlay/repos/<key>/` (`RepoLayerDir`, consumer and source), where
+`<key>` is the lowercase `owner/repo` key parsed from `origin` (`<owner>/<repo>`
+on `github.com`, `<host>/<owner>/<repo>` with port stripped on other hosts),
+falling back to the 64-hex `repo_key` path hash when `origin` is absent, local,
+unparseable or unsafe. Runtime state stays under `~/.lotan/repos/<hash>/`.
+
+Overlays are never payload and are user-level only. The two user layers,
+`~/.lotan/overlay/` and `~/.lotan/overlay/repos/<key>/`, compose at render time
+into the user and consumer renders (see
+[Overlay layers and modes](./agent-tooling.md#overlay-layers-and-modes)); a
+committed `.agents/overlay/` is never read. Tier ladders, lifecycle policies and
+blast-radius rules resolve across four layers: core, `~/.lotan/overlay/<file>`,
+optional committed `.agents/<file>`, and `~/.lotan/overlay/repos/<key>/<file>`
+(see [Tier ladder layers and enterprise providers](./agent-tooling.md#tier-ladder-layers-and-enterprise-providers)).
+Consumer onboarding is in
+[Enterprise and workstation setup](./scheduler-enterprise.md#consumer-zero-commit-onboarding).
 
 ## Determinism contract
 
@@ -218,18 +222,14 @@ is decided here.
 
 ## Install scopes and verify
 
-The asset suite is installed into one of two scopes: **repo-local** (under the
-discovered repository root, the default) or **user** (under the home directory,
-selected with `--user`). Scope resolution lives in exactly one place:
-`internal/install.Resolve`, reached from the command layer only through
-`internal/cli`'s `resolveInstallTargets` (and the `--user` flag only through
-`addScopeFlag`). `verify`, `update` and `init` all use it, so that `verify` looks exactly where things
-are installed. `TestInstallResolveHasOneCallSite` (`internal/cli/install_scope_test.go`)
-pins the single call site with a source-text scan of the non-test `.go` files of
-`internal/cli` only (no other package is checked): it fails if one of them other than
-`install_scope.go` calls `install.Resolve(`, or if one registering the `--user` flag
-(`addScopeFlag`) does not call `resolveInstallTargets`, and it requires `init_cmd.go`,
-`update_cmd.go` and `verify_cmd.go` to be among the files registering the flag.
+Each invocation resolves one install scope from the working directory (or
+`--repo`) through `config.ResolveLayout` and `install.ResolveTarget`:
+**`source`** (only `tehomio/lotan`), **`consumer`** (any other Git
+repository), or **`user`** (outside any Git repository). `init`, `verify`,
+`activate`, and `tiers resolve` all share this detected-scope resolver; `update`
+and the release watch always target the user scope (`~/.lotan/user-assets`) and
+re-render registered consumers. The removed `--user` and `--stealth` flags are
+hidden and exit `2` naming the plain command before any read or write.
 
 ### The Lotan bundle and the earlier telemetry bundle
 
@@ -240,10 +240,10 @@ exact approved bytes, never by a banner) first moves that directory, once, into
 a private transaction directory under `<Pi agent dir>/shachar-retired/`, outside
 Pi's discovery, and only then enables Lotan, so Pi never loads two copies. The
 moved copy stays there for rollback. An unknown or modified copy, a symlink or a
-path that is not a plain directory is refused, `verify --user` reports the
-legacy path as modified with a reason, and an unresolved conflict does not
-advance the recorded release (the reconcile record described under
-[Layout](#layout)).
+path that is not a plain directory is refused, `lotan verify` (in user or
+consumer scope) reports the legacy path as modified with a reason, and an
+unresolved conflict does not advance the recorded release (the reconcile record
+described under [Layout](#layout)).
 A repeat reconcile writes nothing. Stop old loops and restart Pi sessions at the
 cutover; the attended rollout and rollback steps are in
 [`docs/agent-tooling.md`](./agent-tooling.md#harness-telemetry-adapter), not
@@ -252,32 +252,34 @@ repeated here.
 ### Layout
 
 Every entry path in the payload is a `/`-separated relative path. An entry under
-a harness prefix (today only `.lotan/harness/pi/`) is installed into that
-harness's user-level directory, with the prefix replaced by it: the directory
-and the environment variable that overrides it are named in
+a harness prefix (`.lotan/harness/pi/` or `.lotan/harness/gemini/`) is installed
+into that harness's user-level directory, with the prefix replaced by it: the
+directory and the environment variable that overrides it are named in
 [`docs/agent-tooling.md`](./agent-tooling.md#harness-telemetry-adapter), the one
-page that names the harness. Harness entries belong to the user scope only: the
-repo-local scope neither installs nor judges them, and only `init --user`,
-`verify --user`, and the user-scope reconcile of `update` and the release watch
-touch them. A missing harness user-level
-directory (and the directories down to the root's own) is created with mode
-0700, while the scope root itself is still never created; harness writes follow
-no symlink in any existing component and go through a temporary file and a
-rename, like every other asset write. Unexpected files are judged only inside a
-harness root's own destination directory, and nothing else under the harness
-user-level directory is read. Harness assets never count toward whether a scope
-is installed (so their presence never makes a never-installed scope look
-installed), and `update` and the release watch refresh them only when they
-reconcile the user scope. Every other entry is
-installed by joining it verbatim onto the scope root:
+page that names the harness. Harness entries belong to the user/consumer install
+only: `tehomio/lotan`'s source scope neither installs nor judges them, while
+consumer/user `init`, `verify`, `update` and the release watch manage them. A
+missing harness user-level directory (and the directories down to the root's
+own) is created with mode `0700`; harness writes follow no symlink in any
+existing component and go through a temporary file and a rename, like every
+other asset write. Unexpected files are judged only inside a harness root's own
+destination directory, and nothing else under the harness user-level directory
+is read. Harness assets never count toward whether a scope is installed (so
+their presence never makes a never-installed scope look installed), and `update`
+and the release watch refresh them when reconciling the user core. Every other
+entry lands by scope:
 
-- **Repo-local scope:** `<repo>/.lotan/...` and `<repo>/.beads/formulas/...`
-  (the repo root is `--repo`, else `$TEVEL_SCHEDULER_REPO`, else the git toplevel of the working directory, else the working directory)
-- **User scope:** `~/.lotan/...` and `~/.beads/formulas/...`
+- **Source scope (`tehomio/lotan`):** `<repo>/.lotan/...` and
+  `<repo>/.beads/formulas/...` (never reconciled by `update`).
+- **Consumer and user scopes:** core under `~/.lotan/user-assets/.lotan/...`,
+  formulas under `~/.beads/formulas/...`, user-wide render under
+  `~/.lotan/user-assets/rendered/`, and per-repository render under
+  `~/.lotan/repos/<hash>/rendered/` (consumer scope).
 
-Outside both scopes, a release build's `update` and a running loop's release
-watch keep a per-scope **reconcile record** — which release last reconciled that
-scope — in `$XDG_STATE_HOME/shachar/reconciled/` (else `~/.local/state/shachar/reconciled/`): `<scope>-<hash>.json` plus a `.lock`. It is
+Outside the payload roots, a release build's `update` and a running loop's
+release watch keep a **reconcile record** — which release last reconciled the
+user scope — in `$XDG_STATE_HOME/lotan/reconciled/` (else
+`~/.local/state/lotan/reconciled/`): `<scope>-<hash>.json` plus a `.lock`. It is
 not part of the payload, never under a payload root (so `verify` never reports
 it), and never inside a repository checkout. A loop start reconciles a scope only
 when its record is absent or older than the loop's release. Each `.lock` is waited on for at most 10 seconds (`update.RecordLockWait`), and the bound is per lock: a loop start reconciling both scopes can wait that long on each in turn. A reconcile that cannot take its lock in that time fails and records nothing. There is one record per
@@ -304,7 +306,13 @@ recorded, with the user scope. Record files an earlier release wrote with a
 
 ### User scope and shadowing
 
-When verifying the user scope (`verify --user`), `verify` prints an informational `note:` line for every payload formula that also exists in the repo-local scope, because `bd` loads the repo-local copy first — a green user-scope verify does not mean the formula the system will run is the user's copy. These shadow notes do not affect the exit code; a repo-local copy does not count as drift in the user scope.
+When verifying in consumer or user scope, `verify` prints an informational
+`note:` line for every payload formula that also exists in the checkout's
+`.beads/formulas/`, because `bd` loads the checkout copy before
+`~/.beads/formulas/` — a green user-core verify does not mean the formula `bd`
+runs is the absolute user copy. In consumer repositories, `init`, `update` and
+the release watch retire untracked checkout `.beads/formulas/lotan-*` and
+`mol-lotan-*` files once no run is live, and `verify` reports tracked leftovers.
 
 ### Never-installed scope
 
@@ -394,40 +402,49 @@ reconcile all share it:
 
 ### User-scope persona agents
 
-`init --user` (and `update --user`) renders every canonical persona with its
-body inlined, so a worktree or home directory without `.lotan/` still has a
+Plain `lotan init` (and `lotan update`) in user or consumer scope renders every
+canonical persona with its body inlined and its `.lotan/` references rewritten
+to absolute paths, so a worktree or home directory without `.lotan/` still has a
 working agent: `~/.gemini/config/plugins/lotan/agents/agy-<name>.md` for
 Antigravity (`agy --agent agy-<name>`; review personas keep read-only tools) and
 `$PI_CODING_AGENT_DIR/agents/lotan/<name>.md` for Pi (default
-`~/.pi/agent/agents/lotan/`; a project `.agents/agents/<name>.md` overrides it).
-Both sit under the harness roots owned by the user scope: `verify --user`
-audits those directories only, so a sibling user-owned
-`$PI_CODING_AGENT_DIR/agents/*.md` is never judged or touched. `lotan activate
---user` then merges only `subagents.agentOverrides`,
-`subagents.agentOverridesByProvider` and `subagents.reviewerBindings` from the
-tier ladder into `$PI_CODING_AGENT_DIR/settings.json`, keeping every other key
+`~/.pi/agent/agents/lotan/`; a leftover committed project
+`.agents/agents/<name>.md` shadows it until removed). Per-repository overlay
+personas also install into `~/.gemini/config/plugins/lotan/agents/` as
+`agy-ovl-<h8>-<name>.md` (and are registered by the Lotan Pi extension as
+session-scoped runtime agents `lotan-ovl-<name>` with `subagent` call rewrite).
+Both sit under the harness roots owned by the user scope: `lotan verify` audits
+those directories only, so a sibling user-owned `$PI_CODING_AGENT_DIR/agents/*.md`
+is never judged or touched. Plain `lotan activate` outside a repository (and in
+a consumer repository, alongside re-rendering
+`~/.lotan/repos/<hash>/rendered/.pi/settings.json`) merges only
+`subagents.agentOverrides`, `subagents.agentOverridesByProvider` and
+`subagents.reviewerBindings` from the tier ladder into
+`$PI_CODING_AGENT_DIR/settings.json`, keeping every other key
 (`defaultProvider`, `defaultModel`, `packages`, other `subagents` keys) and
 writing no `subagents.modelScope`; a symlinked, non-regular or malformed
 settings file is refused and left alone.
 
 ### Dual-tier agy agent placement
 
-Antigravity agents therefore exist in two tiers. The repo scope renders the
-tracked `.agents/agy-agents/agy-<name>.md` and points
-`.agents/agents.json` at that directory (git worktrees carry both), composing
-`append` and `override` persona overlays into them. The user scope supplies the
-inlined plugin agents above, which cover a worktree, stealth checkout or home
-directory with no `.lotan/` or `.agents/agy-agents/`. Pi registers
-`lotan-agy-<persona>` only for a persona with a discoverable
-`agy-<persona>.md` in either tier.
+Antigravity agents exist in two tiers. In `tehomio/lotan` (source scope),
+`mise run go:adapters:render` renders the tracked
+`.agents/agy-agents/agy-<name>.md` and points `.agents/agents.json` at that
+directory. Everywhere else (consumer and user scopes), the user install supplies
+the inlined plugin agents above (`agy-<name>.md` for core personas, plus
+`agy-ovl-<h8>-<name>.md` for registered consumer overlay personas), which cover
+any consumer worktree or home directory with no `.lotan/` or
+`.agents/agy-agents/`. Pi registers `lotan-agy-<persona>` only for a persona
+with a discoverable `agy-<persona>.md` (or matching `agy-ovl-<h8>-<persona>.md`
+in that repository's session).
 
-**Migration from `.lotan/agy-agents/`.** Repo-scope agy agents moved from the
+**Migration from `.lotan/agy-agents/`.** Source-scope agy agents moved from the
 gitignored `.lotan/agy-agents/agy-<name>.md` to the tracked
 `.agents/agy-agents/agy-<name>.md`. `verify` reports a marker-bearing leftover
-in the old directory as `unexpected`; `init` and `update` retire it (listed as
-`retired`) once the replacement matches, never touching an unmarked file or a
-symlink. A git-tracked old file is left in place by the primary checkout's
-local reconcile; the asset PR that `update` opens removes it.
+in the old directory as `unexpected`; `init` retires it (listed as `retired`)
+once the replacement matches, never touching an unmarked file or a symlink.
+Consumer checkouts no longer commit generated agy agents at all (`verify`
+reports leftover committed `.agents/agy-agents/` files).
 
 **Retired `shachar-skill-authoring`.** The earlier router and its companions
 are no longer in the payload. In a repository, `update` reaps nothing; delete

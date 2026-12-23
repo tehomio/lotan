@@ -63,20 +63,28 @@ which journals the agent's lifetime and forwards signals.
 - **Journals.** Each run has an append-only JSONL journal. The scheduler and
   the worker both write it. The journal is the only scheduler state.
   `internal/store` replays journals to rebuild the board on every call.
-- **Home layout.** Per-repository state lives under `~/.lotan/repos/<repo key>/`.
-  Registries and user-wide configuration live under `~/.lotan/`.
+- **Home layout.** Per-repository runtime state and machine-local config live
+  under `~/.lotan/repos/<repo key>/` (64-hex SHA-256 of the Git common dir).
+  Portable user-level configuration, lifecycle, tier, blast-radius and overlay
+  files live under `~/.lotan/overlay/` and `~/.lotan/overlay/repos/<key>/`
+  (keyed by lowercase `owner/repo` from `origin`, `<host>/<owner>/<repo>` for
+  non-GitHub hosts, or the path-hash fallback), designed for dotfiles backup.
+  Machine-local user config and registries live under `~/.lotan/`.
 - **Asset roots.** `internal/assetroots` resolves where one repository's agent
   assets live, and the worker, harness adapters, sandbox, scheduler, and
   supervisor adapters all read that one answer. The Lotan source checkout
   (`config.IsLotanSource`) keeps every root in the checkout. Every other
-  repository is a consumer. Its core payload is `~/.lotan/user-assets`, its
+  repository is a consumer. Its core payload is `~/.lotan/user-assets` (with
+  repo-relative `.lotan/` references rewritten to absolute paths), its
   formulas are `~/.beads/formulas`, and its rendered adapters are
-  `~/.lotan/repos/<repo key>/rendered`. Its user layers are `~/.lotan/overlay`
-  and `~/.lotan/overlay/repos/<key>`, and OpenSpec stays in the checkout.
-  `config.TrackerDir` is the single tracker-location rule: the checkout,
-  unless the checkout has no `.beads/` and the externalized
-  `~/.lotan/repos/<repo key>/tracker` exists. Tier ladders and lifecycle
-  policies (acceptance, release) load through the layered config
+  `~/.lotan/repos/<repo key>/rendered`. Outside any repository (user scope),
+  rendered adapters live at `~/.lotan/user-assets/rendered`. Overlays compose
+  only the two user layers (`~/.lotan/overlay` and
+  `~/.lotan/overlay/repos/<key>`); committed `.agents/overlay/` is never read.
+  OpenSpec stays in the checkout. `config.TrackerDir` is the single
+  tracker-location rule: the checkout, unless the checkout has no `.beads/` and
+  the externalized `~/.lotan/repos/<repo key>/tracker` exists. Tier ladders and
+  lifecycle policies (acceptance, release) load through the layered config
   (`config.LifecycleOptions`, `Roots.TierLoadOptions`), never from one file.
   Resolution only stats paths and never creates them.
 - **Tracker.** `bd` owns bead state. The scheduler keeps no second queue.
@@ -350,8 +358,11 @@ does not compile.
   registered consumer (`~/.lotan/repos.json`), and in a consumer repository
   `install.RetireCheckoutInstall` removes the untracked files an older
   in-checkout install left under `.lotan/`, `.beads/formulas`, and
-  `.agents/`. The release watch runs both steps through
-  `update.Request.AfterReconcile`.
+  `.agents/` once no run is live. Before the first write,
+  `install.MigrateUserLayout` runs an idempotent one-time copy-forward
+  migration and seed (snapshotting `~/.lotan/overlay` to
+  `~/.lotan/migrations/user-scope-default-install/overlay.orig/` for rollback).
+  The release watch runs these steps through `update.Request.AfterReconcile`.
 - **Hub dashboard.** `internal/hubui` embeds the built React single-page app
   from `internal/hubui/web` (`dist/`). The hub serves it. `--ui-dir` serves a
   bundle from disk instead.

@@ -627,18 +627,26 @@ is refused on load naming the key, and `lotan verify` reports it. The cross-fiel
 rules apply to the effective values: `paths` without `surface` is refused, and
 `native`, `tui` or `hybrid` with `paths` but no `verify_command` is refused.
 
-**Where it is set.** The core declaration `.lotan/adapters/lifecycle.toml` sets
-no `[ux]` by default, then the user's `~/.lotan/lifecycle.toml`, the repository's
-`.agents/lifecycle.toml`, and the home-local `~/.lotan/repos/<key>/lifecycle.toml`.
-Unlike `release.command`, every `[ux]` field may come from a committed layer.
+**Where it is set.** The core declaration `.lotan/adapters/lifecycle.toml`
+(under `~/.lotan/user-assets/` in consumer/user scope, or the checkout in
+`tehomio/lotan`) sets no `[ux]` by default, then the user-global
+`~/.lotan/overlay/lifecycle.toml`, the optional committed
+`.agents/lifecycle.toml`, and the per-repository user layer
+`~/.lotan/overlay/repos/<key>/lifecycle.toml`. Unlike `release.command` and
+`deploy_adapter`, every `[ux]` field may come from a committed layer. Placing
+`[ux]` (or any other lifecycle table) in a `config.toml` or `.agents/lotan.toml`
+layer emits one warning per layer naming the table and `lifecycle.toml` and is
+reported by `lotan verify` (exit `1`), though it still loads so older checkouts
+keep running until migrated.
 
 **Routing to `ux-designer`.** A non-empty effective `ux.paths` appends a
 `ux-designer` entry to `package_owners` (engineer tier `none`, owning exactly
-those prefixes, with the layer that set `paths` as its source). Stealth mode
-(no repository root) skips only the `.agents/overlay/overlay.toml` read and still
-binds `ux.paths`. A repository overlay that also registers `ux-designer` is
-refused as a duplicate. `lotan status` lists the owner under `package_owners`
-as `ux-designer [<source>]`.
+those prefixes, with the layer that set `paths` as its source). Committed
+`.agents/overlay/` is never read; user-level overlay personas under
+`~/.lotan/overlay/` and `~/.lotan/overlay/repos/<key>/` still compose, and a
+user overlay that also registers `ux-designer` is refused as a duplicate.
+`lotan status` lists the owner under `package_owners` as
+`ux-designer [<source>]`.
 
 **The `ux-verify` gate.** The `ux-verify` step runs in the `lotan-build-direct`
 formula after `implement` and in `lotan-build` after `packages-barrier`
