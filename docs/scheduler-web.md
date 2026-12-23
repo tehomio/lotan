@@ -830,6 +830,32 @@ is audited as `denied`.
   "patchOnly"?:true,"reason"?}`). When a new `.0` tag is published,
   `ReleaseTrainWatcher` returns the repository to `patch-only` silently (writing
   an audit row and emitting a `release-train` SSE event, with no approval card).
+- Release pipeline (`release-pipeline` SSE event):
+  - `GET /api/v1/repos/{repoId}/release-plans?state=&component=`, `POST .../release-plans`
+    (computes deterministic risk score and `migrations.go` AST collision checks;
+    auto-admits `patch` plans into `active`, opens `release-plan-approve` cards
+    for `batchable`/`solo` plans), `GET .../release-plans/{planId}` (includes
+    linked qualifications), `POST .../release-plans/{planId}/freeze`, and
+    *human* `POST .../release-plans/{planId}/promote` (verifies exact `head_sha`
+    passing/waived attestation; `409 rc-qualification-required` otherwise).
+  - `GET /api/v1/repos/{repoId}/release-qualifications?head_sha=&plan_id=&status=`,
+    `POST .../release-qualifications` (records `lotan.release.readiness/v1`
+    attestation, enforces `<=20m` Layer 1, `<=15m` Layer 2, and `<=max_rc_cycles`
+    caps, supersedes older SHAs), and *human*
+    `POST .../release-qualifications/{qualId}/waive` (audited `RoleAdmin` waiver
+    pinned to `head_sha` with non-empty `reason` `<=1024B`).
+  - `GET /api/v1/repos/{repoId}/release-promotions?ring=&status=` and
+    `POST .../release-promotions/{promoId}/soak-result` (`healthy` opens
+    `ring2_fleet` and releases the plan; `failed` engages `release_hold`,
+    `patch-only`, freezes queued plans, and emits `release-pipeline` and
+    `release-train` SSE events).
+  - `POST /api/v1/repos/{repoId}/prs/{number}/merge` enforces active plan and
+    readiness gates (`409 release-plan-blocked`, `migration-version-collision`,
+    `rc-qualification-required`, `release-promote-approval-required`), while
+    preserving `release-train-blocked` for existing release-train holds.
+  - Approving `release-plan-approve` or `release-promote` cards via
+    `POST /api/v1/approvals/{approvalId}/decide` runs fail-closed pre-checks
+    before resolving the card (any `409` leaves the card `pending`).
 - `POST /api/v1/repos/{repoId}/deploy` (`{"adapter","beadId"?,
   "deploySha"?,"changedFiles"?,"approvalId"?}`): runs a trusted adapter from
   the server's own config. A set `deploy_hold` is `409 deploy-hold`. Otherwise

@@ -1,0 +1,1787 @@
+package hubserver
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/releaseplan"
+	"github.com/tehomio/lotan/internal/releasetrain"
+)
+
+// Audit action names for release-pipeline endpoints.
+const (
+	actionReleasePlanCreate      = "release_plan.create"
+	actionReleasePlanPromote     = "release_plan.promote"
+	actionReleasePlanFreeze      = "release_plan.freeze"
+	actionReleaseQualRecord      = "release_qual.record"
+	actionReleaseQualWaive       = "release_qual.waive"
+	actionReleasePromoSoak       = "release_promo.soak"
+	actionReleasePromoSoakFailed = "release_promo.soak_failed"
+)
+
+// Hard ceilings enforced by the release-pipeline HTTP APIs.
+const (
+	maxReleaseLayer1DurationMS = int64(20 * time.Minute / time.Millisecond)
+	maxReleaseLayer2DurationMS = int64(15 * time.Minute / time.Millisecond)
+	maxReleaseRCCycles         = 2
+	maxReleaseReasonBytes      = 1024
+	batchSoloScoreThreshold    = 50
+	batchPatchScoreCeiling     = 20
+)
+
+// ReleaseSoakFailureResult is the outcome returned by an optional host-side
+// soak-failure callback (for example rollback adapter execution and caused-by
+// fix bead creation).
+type ReleaseSoakFailureResult struct {
+	// Status overrides the promotion's status on failure when non-empty
+	// (rolled_back, rollback_failed or frozen).
+	Status    string
+	FixBeadID string
+}
+
+// ReleaseSoakFailureFunc handles host-side rollback and fix-bead actions when
+// a Ring 1 promotion soak reports failed, without hubserver importing
+// hubsupervisor or hubforge.
+type ReleaseSoakFailureFunc func(ctx context.Context, repo hubstore.Repo, promo hubstore.ReleasePromotion, reason string) (ReleaseSoakFailureResult, error)
+
+var (
+	releasePlanStates = []string{
+		hubstore.ReleasePlanDraft,
+		hubstore.ReleasePlanAwaitingPlanApproval,
+		hubstore.ReleasePlanActive,
+		hubstore.ReleasePlanQualifying,
+		hubstore.ReleasePlanAwaitingPromotionApproval,
+		hubstore.ReleasePlanPromoting,
+		hubstore.ReleasePlanSoaking,
+		hubstore.ReleasePlanReleased,
+		hubstore.ReleasePlanFrozen,
+		hubstore.ReleasePlanNeedsHuman,
+		hubstore.ReleasePlanCancelled,
+	}
+	releasePlanArchetypes = []string{
+		hubstore.ReleaseArchetypeVersionedArtifact,
+		hubstore.ReleaseArchetypeStagedMonorepo,
+		hubstore.ReleaseArchetypeContinuousGitOps,
+	}
+	releaseQualStatuses = []string{
+		hubstore.ReleaseQualQueued,
+		hubstore.ReleaseQualRunning,
+		hubstore.ReleaseQualPassed,
+		hubstore.ReleaseQualFailed,
+		hubstore.ReleaseQualWaived,
+		hubstore.ReleaseQualSuperseded,
+	}
+	releasePromoRings = []string{
+		hubstore.ReleaseRing0RC,
+		hubstore.ReleaseRing0Staging,
+		hubstore.ReleaseRing1ProdSoak,
+		hubstore.ReleaseRing2Fleet,
+	}
+	releasePromoStatuses = []string{
+		hubstore.ReleasePromoPending,
+		hubstore.ReleasePromoDeploying,
+		hubstore.ReleasePromoSoaking,
+		hubstore.ReleasePromoHealthy,
+		hubstore.ReleasePromoRolledBack,
+		hubstore.ReleasePromoRollbackFailed,
+		hubstore.ReleasePromoFrozen,
+	}
+	// nonTerminalPlanStates are the release-plan states that may gate merges
+	// or claim migration versions.
+	nonTerminalPlanStates = []string{
+		hubstore.ReleasePlanDraft,
+		hubstore.ReleasePlanAwaitingPlanApproval,
+		hubstore.ReleasePlanActive,
+		hubstore.ReleasePlanQualifying,
+		hubstore.ReleasePlanAwaitingPromotionApproval,
+		hubstore.ReleasePlanPromoting,
+		hubstore.ReleasePlanSoaking,
+		hubstore.ReleasePlanFrozen,
+		hubstore.ReleasePlanNeedsHuman,
+	}
+	activeGatePlanStates = map[string]bool{
+		hubstore.ReleasePlanActive:                    true,
+		hubstore.ReleasePlanQualifying:                true,
+		hubstore.ReleasePlanAwaitingPromotionApproval: true,
+		hubstore.ReleasePlanPromoting:                 true,
+		hubstore.ReleasePlanSoaking:                   true,
+		hubstore.ReleasePlanFrozen:                    true,
+		hubstore.ReleasePlanNeedsHuman:                true,
+	}
+)
+
+// ---- views ----
+
+type releasePlanView struct {
+	PlanID                  string   `json:"planId"`
+	HubRepoID               string   `json:"hubRepoId"`
+	Archetype               string   `json:"archetype"`
+	Component               string   `json:"component"`
+	TrainKind               string   `json:"trainKind"`
+	State                   string   `json:"state"`
+	TargetVersion           string   `json:"targetVersion"`
+	RiskScore               int      `json:"riskScore"`
+	RiskReasons             []string `json:"riskReasons"`
+	Items                   []string `json:"items"`
+	MigrationVersions       []int    `json:"migrationVersions"`
+	CollisionError          string   `json:"collisionError,omitempty"`
+	RequiresPlanApproval    bool     `json:"requiresPlanApproval"`
+	RequiresPromoteApproval bool     `json:"requiresPromoteApproval"`
+	RequiresStaging         bool     `json:"requiresStaging"`
+	PlanApprovalID          string   `json:"planApprovalId,omitempty"`
+	PromoteApprovalID       string   `json:"promoteApprovalId,omitempty"`
+	RCTag                   string   `json:"rcTag,omitempty"`
+	RCHeadSHA               string   `json:"rcHeadSha,omitempty"`
+	RCCyclesUsed            int      `json:"rcCyclesUsed"`
+	MaxRCCycles             int      `json:"maxRcCycles"`
+	FreezeReason            string   `json:"freezeReason,omitempty"`
+	CreatedBy               string   `json:"createdBy"`
+	CreatedAt               string   `json:"createdAt"`
+	UpdatedAt               string   `json:"updatedAt"`
+}
+
+type releasePlanDetailView struct {
+	releasePlanView
+	Qualifications []releaseQualificationView `json:"qualifications"`
+}
+
+type releasePlanCreateResponse struct {
+	releasePlanView
+	Collisions  []releaseplan.MigrationCollision  `json:"collisions,omitempty"`
+	RebaseOrder []releaseplan.MigrationAssignment `json:"rebaseOrder,omitempty"`
+}
+
+type releaseQualificationView struct {
+	QualID            string          `json:"qualId"`
+	HubRepoID         string          `json:"hubRepoId"`
+	PlanID            string          `json:"planId,omitempty"`
+	HeadSHA           string          `json:"headSha"`
+	RCTag             string          `json:"rcTag,omitempty"`
+	Component         string          `json:"component"`
+	Cycle             int             `json:"cycle"`
+	Status            string          `json:"status"`
+	Layer1Status      string          `json:"layer1Status"`
+	Layer1DurationMS  int64           `json:"layer1DurationMs"`
+	Layer2Status      string          `json:"layer2Status"`
+	Layer2DurationMS  int64           `json:"layer2DurationMs"`
+	StagingStatus     string          `json:"stagingStatus"`
+	GoldenTierAStatus string          `json:"goldenTierAStatus"`
+	GoldenTierBStatus string          `json:"goldenTierBStatus"`
+	GoldenCostUSD     float64         `json:"goldenCostUsd"`
+	Attestation       json.RawMessage `json:"attestation"`
+	FiledBeads        []string        `json:"filedBeads"`
+	WaivedBy          string          `json:"waivedBy,omitempty"`
+	WaiverRole        string          `json:"waiverRole,omitempty"`
+	WaiverReason      string          `json:"waiverReason,omitempty"`
+	StartedAt         string          `json:"startedAt"`
+	CompletedAt       string          `json:"completedAt,omitempty"`
+	UpdatedAt         string          `json:"updatedAt"`
+}
+
+type releasePromotionView struct {
+	PromoID       string `json:"promoId"`
+	HubRepoID     string `json:"hubRepoId"`
+	PlanID        string `json:"planId,omitempty"`
+	ReleaseTag    string `json:"releaseTag"`
+	Component     string `json:"component"`
+	CommitSHA     string `json:"commitSha"`
+	Ring          string `json:"ring"`
+	Status        string `json:"status"`
+	SoakID        string `json:"soakId,omitempty"`
+	OriginEpic    string `json:"originEpic,omitempty"`
+	FixBeadID     string `json:"fixBeadId,omitempty"`
+	FailureReason string `json:"failureReason,omitempty"`
+	StartedAt     string `json:"startedAt"`
+	CompletedAt   string `json:"completedAt,omitempty"`
+	UpdatedAt     string `json:"updatedAt"`
+}
+
+func decodeStringSlice(raw string) []string {
+	var out []string
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
+func decodeIntSlice(raw string) []int {
+	var out []int
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	if out == nil {
+		return []int{}
+	}
+	return out
+}
+
+func mustJSON(v any, fallback string) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fallback
+	}
+	return string(b)
+}
+
+func newReleasePlanView(p hubstore.ReleasePlan) releasePlanView {
+	return releasePlanView{
+		PlanID:                  p.PlanID,
+		HubRepoID:               p.HubRepoID,
+		Archetype:               p.Archetype,
+		Component:               p.Component,
+		TrainKind:               p.TrainKind,
+		State:                   p.State,
+		TargetVersion:           p.TargetVersion,
+		RiskScore:               p.RiskScore,
+		RiskReasons:             decodeStringSlice(p.RiskReasonsJSON),
+		Items:                   decodeStringSlice(p.ItemsJSON),
+		MigrationVersions:       decodeIntSlice(p.MigrationVersionsJSON),
+		CollisionError:          p.CollisionError,
+		RequiresPlanApproval:    p.RequiresPlanApproval,
+		RequiresPromoteApproval: p.RequiresPromoteApproval,
+		RequiresStaging:         p.RequiresStaging,
+		PlanApprovalID:          p.PlanApprovalID,
+		PromoteApprovalID:       p.PromoteApprovalID,
+		RCTag:                   p.RCTag,
+		RCHeadSHA:               p.RCHeadSHA,
+		RCCyclesUsed:            p.RCCyclesUsed,
+		MaxRCCycles:             p.MaxRCCycles,
+		FreezeReason:            p.FreezeReason,
+		CreatedBy:               p.CreatedBy,
+		CreatedAt:               formatTime(p.CreatedAt),
+		UpdatedAt:               formatTime(p.UpdatedAt),
+	}
+}
+
+func newReleaseQualificationView(q hubstore.ReleaseQualification) releaseQualificationView {
+	v := releaseQualificationView{
+		QualID:            q.QualID,
+		HubRepoID:         q.HubRepoID,
+		PlanID:            q.PlanID,
+		HeadSHA:           q.HeadSHA,
+		RCTag:             q.RCTag,
+		Component:         q.Component,
+		Cycle:             q.Cycle,
+		Status:            q.Status,
+		Layer1Status:      q.Layer1Status,
+		Layer1DurationMS:  q.Layer1DurationMS,
+		Layer2Status:      q.Layer2Status,
+		Layer2DurationMS:  q.Layer2DurationMS,
+		StagingStatus:     q.StagingStatus,
+		GoldenTierAStatus: q.GoldenTierAStatus,
+		GoldenTierBStatus: q.GoldenTierBStatus,
+		GoldenCostUSD:     q.GoldenCostUSD,
+		Attestation:       rawJSON(q.AttestationJSON),
+		FiledBeads:        decodeStringSlice(q.FiledBeadsJSON),
+		WaivedBy:          q.WaivedBy,
+		WaiverRole:        q.WaiverRole,
+		WaiverReason:      q.WaiverReason,
+		StartedAt:         formatTime(q.StartedAt),
+		UpdatedAt:         formatTime(q.UpdatedAt),
+	}
+	if q.CompletedAt != nil {
+		v.CompletedAt = formatTime(*q.CompletedAt)
+	}
+	return v
+}
+
+func newReleasePromotionView(p hubstore.ReleasePromotion) releasePromotionView {
+	v := releasePromotionView{
+		PromoID:       p.PromoID,
+		HubRepoID:     p.HubRepoID,
+		PlanID:        p.PlanID,
+		ReleaseTag:    p.ReleaseTag,
+		Component:     p.Component,
+		CommitSHA:     p.CommitSHA,
+		Ring:          p.Ring,
+		Status:        p.Status,
+		SoakID:        p.SoakID,
+		OriginEpic:    p.OriginEpic,
+		FixBeadID:     p.FixBeadID,
+		FailureReason: p.FailureReason,
+		StartedAt:     formatTime(p.StartedAt),
+		UpdatedAt:     formatTime(p.UpdatedAt),
+	}
+	if p.CompletedAt != nil {
+		v.CompletedAt = formatTime(*p.CompletedAt)
+	}
+	return v
+}
+
+// ---- release plans ----
+
+// handleReleasePlanList serves GET /api/v1/repos/{repoId}/release-plans.
+func (s *Server) handleReleasePlanList(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, "release_plan.list")
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	limit, ok := boundedQueryInt(w, r, "limit", maxListLimit)
+	if !ok {
+		return
+	}
+	f := hubstore.ReleasePlanFilter{
+		HubRepoID: repo.HubRepoID,
+		Component: strings.TrimSpace(q.Get("component")),
+		Limit:     int(limit),
+	}
+	for _, raw := range q["state"] {
+		for _, state := range strings.Split(raw, ",") {
+			state = strings.TrimSpace(state)
+			if state == "" {
+				continue
+			}
+			if !slices.Contains(releasePlanStates, state) {
+				writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown release plan state %q", state))
+				return
+			}
+			f.States = append(f.States, state)
+		}
+	}
+	rows, err := st.ListReleasePlans(r.Context(), f)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	out := struct {
+		Plans []releasePlanView `json:"plans"`
+	}{Plans: make([]releasePlanView, 0, len(rows))}
+	for _, row := range rows {
+		out.Plans = append(out.Plans, newReleasePlanView(row))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type releasePlanRiskPathsRequest struct {
+	SoloPrefixes   []string `json:"soloPrefixes"`
+	SoloTokens     []string `json:"soloTokens"`
+	MigrationFiles []string `json:"migrationFiles"`
+	ProtoFiles     []string `json:"protoFiles"`
+}
+
+type releasePlanCandidateRequest struct {
+	Ref                   string                      `json:"ref"`
+	Title                 string                      `json:"title"`
+	HeadRef               string                      `json:"headRef"`
+	Labels                []string                    `json:"labels"`
+	BeadType              string                      `json:"beadType"`
+	BeadLabels            []string                    `json:"beadLabels"`
+	ChangedFiles          []string                    `json:"changedFiles"`
+	DiffLines             int                         `json:"diffLines"`
+	PriorEscapes          int                         `json:"priorEscapes"`
+	TargetRepos           []string                    `json:"targetRepos"`
+	CompanionRepo         string                      `json:"companionRepo"`
+	CompanionEpic         string                      `json:"companionEpic"`
+	MigrationsContent     string                      `json:"migrationsContent"`
+	MainMigrationVersions []int                       `json:"mainMigrationVersions"`
+	BaseMigrationVersions []int                       `json:"baseMigrationVersions"`
+	RiskPaths             releasePlanRiskPathsRequest `json:"riskPaths"`
+}
+
+type releasePlanCreateRequest struct {
+	PlanID        string                        `json:"planId"`
+	Archetype     string                        `json:"archetype"`
+	Component     string                        `json:"component"`
+	TargetVersion string                        `json:"targetVersion"`
+	MaxRCCycles   int                           `json:"maxRcCycles"`
+	Items         []string                      `json:"items"`
+	Candidates    []releasePlanCandidateRequest `json:"candidates"`
+
+	// Single-candidate convenience fields (used when Candidates is empty).
+	Title                 string                      `json:"title"`
+	HeadRef               string                      `json:"headRef"`
+	Labels                []string                    `json:"labels"`
+	BeadType              string                      `json:"beadType"`
+	BeadLabels            []string                    `json:"beadLabels"`
+	ChangedFiles          []string                    `json:"changedFiles"`
+	DiffLines             int                         `json:"diffLines"`
+	PriorEscapes          int                         `json:"priorEscapes"`
+	TargetRepos           []string                    `json:"targetRepos"`
+	CompanionRepo         string                      `json:"companionRepo"`
+	CompanionEpic         string                      `json:"companionEpic"`
+	MigrationsContent     string                      `json:"migrationsContent"`
+	MainMigrationVersions []int                       `json:"mainMigrationVersions"`
+	RiskPaths             releasePlanRiskPathsRequest `json:"riskPaths"`
+}
+
+func (c releasePlanCandidateRequest) toCandidate(fallbackMain []int, fallbackPaths releaseplan.RiskPaths) releaseplan.Candidate {
+	mainVers := c.MainMigrationVersions
+	if len(mainVers) == 0 {
+		mainVers = fallbackMain
+	}
+	rp := releaseplan.RiskPaths{
+		SoloPrefixes:   append(slices.Clone(fallbackPaths.SoloPrefixes), c.RiskPaths.SoloPrefixes...),
+		SoloTokens:     append(slices.Clone(fallbackPaths.SoloTokens), c.RiskPaths.SoloTokens...),
+		MigrationFiles: append(slices.Clone(fallbackPaths.MigrationFiles), c.RiskPaths.MigrationFiles...),
+		ProtoFiles:     append(slices.Clone(fallbackPaths.ProtoFiles), c.RiskPaths.ProtoFiles...),
+	}
+	return releaseplan.Candidate{
+		Title:                 c.Title,
+		HeadRef:               c.HeadRef,
+		Labels:                c.Labels,
+		BeadType:              c.BeadType,
+		BeadLabels:            c.BeadLabels,
+		ChangedFiles:          c.ChangedFiles,
+		DiffLines:             c.DiffLines,
+		PriorEscapes:          c.PriorEscapes,
+		TargetRepos:           c.TargetRepos,
+		CompanionRepo:         c.CompanionRepo,
+		CompanionEpic:         c.CompanionEpic,
+		MigrationsContent:     []byte(c.MigrationsContent),
+		MainMigrationVersions: mainVers,
+		RiskPaths:             rp,
+	}
+}
+
+func scorePlanRequest(body releasePlanCreateRequest) (releaseplan.RiskProfile, []releaseplan.MigrationCollision, []releaseplan.MigrationAssignment) {
+	topPaths := releaseplan.RiskPaths{
+		SoloPrefixes:   body.RiskPaths.SoloPrefixes,
+		SoloTokens:     body.RiskPaths.SoloTokens,
+		MigrationFiles: body.RiskPaths.MigrationFiles,
+		ProtoFiles:     body.RiskPaths.ProtoFiles,
+	}
+	if len(body.Candidates) == 0 {
+		c := releaseplan.Candidate{
+			Title:                 body.Title,
+			HeadRef:               body.HeadRef,
+			Labels:                body.Labels,
+			BeadType:              body.BeadType,
+			BeadLabels:            body.BeadLabels,
+			ChangedFiles:          body.ChangedFiles,
+			DiffLines:             body.DiffLines,
+			PriorEscapes:          body.PriorEscapes,
+			TargetRepos:           body.TargetRepos,
+			CompanionRepo:         body.CompanionRepo,
+			CompanionEpic:         body.CompanionEpic,
+			MigrationsContent:     []byte(body.MigrationsContent),
+			MainMigrationVersions: body.MainMigrationVersions,
+			RiskPaths:             topPaths,
+		}
+		profile := releaseplan.ScoreCandidate(c)
+		var collisions []releaseplan.MigrationCollision
+		var rebase []releaseplan.MigrationAssignment
+		if len(c.MigrationsContent) > 0 {
+			if vers, err := releaseplan.DetectMigrationVersions(c.MigrationsContent); err == nil {
+				mc := []releaseplan.MigrationCandidate{{Ref: cmp.Or(body.HeadRef, "candidate"), Versions: vers}}
+				collisions = releaseplan.CheckMigrationCollisions(body.MainMigrationVersions, mc)
+				if len(collisions) > 0 {
+					rebase = releaseplan.MigrationRebaseOrder(body.MainMigrationVersions, mc)
+				}
+			}
+		}
+		return profile, collisions, rebase
+	}
+
+	agg := releaseplan.RiskProfile{Reasons: []string{}, SoloTriggers: []string{}}
+	allPatch := true
+	seenVersions := map[int]bool{}
+	var migCandidates []releaseplan.MigrationCandidate
+	for i, candReq := range body.Candidates {
+		c := candReq.toCandidate(body.MainMigrationVersions, topPaths)
+		p := releaseplan.ScoreCandidate(c)
+		agg.Score += p.Score
+		agg.Reasons = append(agg.Reasons, p.Reasons...)
+		agg.SoloTriggers = append(agg.SoloTriggers, p.SoloTriggers...)
+		if p.RequiresStaging {
+			agg.RequiresStaging = true
+		}
+		if p.CollisionBlocked {
+			agg.CollisionBlocked = true
+		}
+		if p.TrainKind != releaseplan.TrainPatch {
+			allPatch = false
+		}
+		for _, v := range p.MigrationVersions {
+			if !seenVersions[v] {
+				seenVersions[v] = true
+				agg.MigrationVersions = append(agg.MigrationVersions, v)
+			}
+		}
+		if len(c.MigrationsContent) > 0 {
+			if vers, err := releaseplan.DetectMigrationVersions(c.MigrationsContent); err == nil {
+				ref := cmp.Or(strings.TrimSpace(candReq.Ref), strings.TrimSpace(candReq.HeadRef), fmt.Sprintf("candidate-%d", i+1))
+				migCandidates = append(migCandidates, releaseplan.MigrationCandidate{
+					Ref:          ref,
+					Versions:     vers,
+					BaseVersions: candReq.BaseMigrationVersions,
+				})
+			}
+		}
+	}
+	slices.Sort(agg.MigrationVersions)
+	var collisions []releaseplan.MigrationCollision
+	var rebase []releaseplan.MigrationAssignment
+	if len(migCandidates) > 0 {
+		collisions = releaseplan.CheckMigrationCollisions(body.MainMigrationVersions, migCandidates)
+		if len(collisions) > 0 {
+			agg.CollisionBlocked = true
+			rebase = releaseplan.MigrationRebaseOrder(body.MainMigrationVersions, migCandidates)
+			if !slices.Contains(agg.SoloTriggers, releaseplan.TriggerCollision) {
+				agg.SoloTriggers = append(agg.SoloTriggers, releaseplan.TriggerCollision)
+			}
+			for _, col := range collisions {
+				msg := releaseplan.ReasonMigrationVersionCollision + ": " + col.Detail
+				if !slices.Contains(agg.Reasons, msg) {
+					agg.Reasons = append(agg.Reasons, msg)
+				}
+			}
+		}
+	}
+	if len(agg.SoloTriggers) == 0 && agg.Score >= batchSoloScoreThreshold {
+		agg.SoloTriggers = append(agg.SoloTriggers, releaseplan.TriggerScore)
+	}
+	switch {
+	case len(agg.SoloTriggers) > 0:
+		agg.TrainKind = releaseplan.TrainSolo
+		agg.RequiresPlanApproval, agg.RequiresPromoteApproval = true, true
+		agg.RequiresStaging = true
+	case allPatch && agg.Score < batchPatchScoreCeiling:
+		agg.TrainKind = releaseplan.TrainPatch
+	default:
+		agg.TrainKind = releaseplan.TrainBatchable
+		agg.RequiresPlanApproval = true
+	}
+	return agg, collisions, rebase
+}
+
+// handleReleasePlanCreate serves POST /api/v1/repos/{repoId}/release-plans:
+// computes the deterministic risk profile and migration collision check,
+// persists the plan, and opens a release-plan-approve card for batchable/solo
+// plans.
+func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, actionReleasePlanCreate)
+	if !ok {
+		return
+	}
+	var body releasePlanCreateRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	archetype := cmp.Or(strings.TrimSpace(body.Archetype), hubstore.ReleaseArchetypeVersionedArtifact)
+	if !slices.Contains(releasePlanArchetypes, archetype) {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("archetype must be one of %s", strings.Join(releasePlanArchetypes, ", ")))
+		return
+	}
+	maxCycles := body.MaxRCCycles
+	if maxCycles == 0 {
+		maxCycles = maxReleaseRCCycles
+	}
+	if maxCycles < 1 || maxCycles > maxReleaseRCCycles {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("maxRcCycles must be in 1..%d", maxReleaseRCCycles))
+		return
+	}
+	profile, collisions, rebase := scorePlanRequest(body)
+
+	// Check for migration version collisions against existing non-terminal
+	// plans for this repository.
+	if len(profile.MigrationVersions) > 0 {
+		existing, err := st.ListReleasePlans(r.Context(), hubstore.ReleasePlanFilter{
+			HubRepoID: repo.HubRepoID,
+			States:    nonTerminalPlanStates,
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		for _, other := range existing {
+			otherVers := decodeIntSlice(other.MigrationVersionsJSON)
+			for _, v := range profile.MigrationVersions {
+				if slices.Contains(otherVers, v) {
+					detail := fmt.Sprintf("plan claims migration version %d already claimed by plan %s", v, other.PlanID)
+					collisions = append(collisions, releaseplan.MigrationCollision{
+						Code:     releaseplan.ReasonMigrationVersionCollision,
+						Ref:      cmp.Or(strings.TrimSpace(body.PlanID), "candidate"),
+						Version:  v,
+						Conflict: other.PlanID,
+						Detail:   detail,
+					})
+					profile.CollisionBlocked = true
+					profile.TrainKind = releaseplan.TrainSolo
+					profile.RequiresPlanApproval, profile.RequiresPromoteApproval, profile.RequiresStaging = true, true, true
+				}
+			}
+		}
+	}
+
+	var collisionErr string
+	if len(collisions) > 0 {
+		parts := make([]string, 0, len(collisions))
+		for _, c := range collisions {
+			parts = append(parts, c.Detail)
+		}
+		collisionErr = releaseplan.ReasonMigrationVersionCollision + ": " + strings.Join(parts, "; ")
+	} else if profile.CollisionBlocked {
+		collisionErr = releaseplan.ReasonMigrationVersionCollision + ": migration version sequence error"
+	}
+
+	items := slices.Clone(body.Items)
+	if len(items) == 0 {
+		for _, c := range body.Candidates {
+			if ref := cmp.Or(strings.TrimSpace(c.Ref), strings.TrimSpace(c.HeadRef)); ref != "" {
+				items = append(items, ref)
+			}
+		}
+		if len(items) == 0 && strings.TrimSpace(body.HeadRef) != "" {
+			items = append(items, strings.TrimSpace(body.HeadRef))
+		}
+	}
+
+	now := s.auth.now()
+	planID := strings.TrimSpace(body.PlanID)
+	if planID == "" {
+		planID = "plan-" + randomHex(8)
+	}
+	state := hubstore.ReleasePlanActive
+	if profile.RequiresPlanApproval || collisionErr != "" {
+		state = hubstore.ReleasePlanAwaitingPlanApproval
+	}
+
+	plan := hubstore.ReleasePlan{
+		PlanID:                  planID,
+		HubRepoID:               repo.HubRepoID,
+		Archetype:               archetype,
+		Component:               strings.TrimSpace(body.Component),
+		TrainKind:               profile.TrainKind,
+		State:                   state,
+		TargetVersion:           strings.TrimSpace(body.TargetVersion),
+		RiskScore:               profile.Score,
+		RiskReasonsJSON:         mustJSON(orEmpty(profile.Reasons), "[]"),
+		ItemsJSON:               mustJSON(orEmpty(items), "[]"),
+		MigrationVersionsJSON:   mustJSON(profile.MigrationVersions, "[]"),
+		CollisionError:          collisionErr,
+		RequiresPlanApproval:    profile.RequiresPlanApproval,
+		RequiresPromoteApproval: profile.RequiresPromoteApproval,
+		RequiresStaging:         profile.RequiresStaging,
+		MaxRCCycles:             maxCycles,
+		CreatedBy:               actor(r),
+		CreatedAt:               now,
+		UpdatedAt:               now,
+	}
+
+	ev := AuditEvent{
+		Repo:   repo.HubRepoID,
+		Action: actionReleasePlanCreate,
+		Target: planID,
+		Detail: map[string]any{
+			"trainKind":               plan.TrainKind,
+			"state":                   plan.State,
+			"riskScore":               plan.RiskScore,
+			"collisionBlocked":        collisionErr != "",
+			"requiresPlanApproval":    plan.RequiresPlanApproval,
+			"requiresPromoteApproval": plan.RequiresPromoteApproval,
+		},
+	}
+
+	if state == hubstore.ReleasePlanAwaitingPlanApproval {
+		plan.PlanApprovalID = releaseplan.PlanApprovalID(repo.HubRepoID, planID)
+	}
+
+	created, err := st.PutReleasePlan(r.Context(), plan)
+	switch {
+	case errors.Is(err, hubstore.ErrReleasePlanExists):
+		s.deny(w, r, ev, http.StatusConflict, "release-plan-exists", fmt.Sprintf("release plan %s already exists", planID))
+		return
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+
+	var openedApproval bool
+	if state == hubstore.ReleasePlanAwaitingPlanApproval {
+		details := releaseplan.PlanApprovalDetails{
+			Repo:          repo.HubRepoID,
+			PlanID:        planID,
+			TrainKind:     plan.TrainKind,
+			RiskScore:     plan.RiskScore,
+			RiskReasons:   profile.Reasons,
+			Component:     plan.Component,
+			TargetVersion: plan.TargetVersion,
+			Items:         items,
+		}
+		_, err := st.PutApproval(r.Context(), hubstore.Approval{
+			ApprovalID:  plan.PlanApprovalID,
+			HubRepoID:   repo.HubRepoID,
+			Kind:        releaseplan.PlanApproveKind,
+			TargetRef:   planID,
+			Summary:     fmt.Sprintf("Approve %s release plan %s (risk %d)", plan.TrainKind, planID, plan.RiskScore),
+			DetailsJSON: mustJSON(details, "{}"),
+			CreatedAt:   now,
+		})
+		if err != nil && !errors.Is(err, hubstore.ErrApprovalExists) {
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		openedApproval = err == nil
+	}
+
+	s.publish(ChangeReleasePipeline, repo.HubRepoID)
+	if openedApproval {
+		s.publish(ChangeApprovals, repo.HubRepoID)
+	}
+	s.succeed(w, r, ev, http.StatusCreated, releasePlanCreateResponse{
+		releasePlanView: newReleasePlanView(created),
+		Collisions:      collisions,
+		RebaseOrder:     rebase,
+	})
+}
+
+// handleReleasePlanGet serves GET /api/v1/repos/{repoId}/release-plans/{planId}.
+func (s *Server) handleReleasePlanGet(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, "release_plan.get")
+	if !ok {
+		return
+	}
+	planID := r.PathValue("planId")
+	plan, err := st.GetReleasePlan(r.Context(), planID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && plan.HubRepoID != repo.HubRepoID):
+		writeError(w, http.StatusNotFound, "release-plan-not-found", "no such release plan: "+planID)
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	quals, err := st.ListReleaseQualifications(r.Context(), hubstore.ReleaseQualificationFilter{
+		HubRepoID: repo.HubRepoID,
+		PlanID:    plan.PlanID,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	qViews := make([]releaseQualificationView, 0, len(quals))
+	for _, q := range quals {
+		qViews = append(qViews, newReleaseQualificationView(q))
+	}
+	writeJSON(w, http.StatusOK, releasePlanDetailView{
+		releasePlanView: newReleasePlanView(plan),
+		Qualifications:  qViews,
+	})
+}
+
+type releasePlanPromoteRequest struct {
+	HeadSHA string `json:"headSha"`
+	Note    string `json:"note"`
+}
+
+// handleReleasePlanPromote serves POST /api/v1/repos/{repoId}/release-plans/{planId}/promote
+// (human only): promotes a qualified plan after verifying exact head_sha
+// passing or admin-waived attestation.
+func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
+	st, repo, ok := s.actionRepo(w, r, actionReleasePlanPromote)
+	if !ok {
+		return
+	}
+	var body releasePlanPromoteRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if len(body.Note) > maxReleaseReasonBytes {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("note over %d bytes", maxReleaseReasonBytes))
+		return
+	}
+	planID := r.PathValue("planId")
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionReleasePlanPromote, Target: planID, Reason: redact.Secrets(body.Note)}
+	plan, err := st.GetReleasePlan(r.Context(), planID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && plan.HubRepoID != repo.HubRepoID):
+		s.fail(w, r, ev, http.StatusNotFound, "release-plan-not-found", "no such release plan: "+planID)
+		return
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	switch plan.State {
+	case hubstore.ReleasePlanActive, hubstore.ReleasePlanQualifying, hubstore.ReleasePlanAwaitingPromotionApproval, hubstore.ReleasePlanNeedsHuman:
+		// Plan has passed plan approval (or auto-admitted patch) and is eligible for promotion once attested.
+	default:
+		s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s cannot be promoted from state %s", planID, plan.State))
+		return
+	}
+	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if rt.ReleaseHold {
+		s.deny(w, r, ev, http.StatusConflict, "release-train-blocked", "release_hold is active for "+repo.HubRepoID)
+		return
+	}
+	if plan.CollisionError != "" {
+		s.deny(w, r, ev, http.StatusConflict, releasetrain.ReasonMigrationVersionCollision, plan.CollisionError)
+		return
+	}
+	headSHA := cmp.Or(strings.TrimSpace(body.HeadSHA), strings.TrimSpace(plan.RCHeadSHA))
+	if headSHA == "" {
+		s.deny(w, r, ev, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, "release plan has no RC head_sha to promote")
+		return
+	}
+	qual, err := st.LatestQualificationForSHA(r.Context(), repo.HubRepoID, headSHA, plan.Component)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		s.deny(w, r, ev, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("no RC qualification recorded for %s", headSHA))
+		return
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	case !releaseplan.AttestationSatisfied(storeQualToReleasePlan(qual), headSHA):
+		s.deny(w, r, ev, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("RC qualification for %s is %s, not satisfied", headSHA, qual.Status))
+		return
+	}
+
+	now := s.auth.now()
+	plan.State = hubstore.ReleasePlanPromoting
+	plan.RCHeadSHA = headSHA
+	plan.UpdatedAt = now
+	if err := st.UpdateReleasePlan(r.Context(), plan); err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	var resolvedApproval bool
+	if plan.PromoteApprovalID != "" {
+		if rerr := st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+			ApprovalID: plan.PromoteApprovalID,
+			Status:     hubstore.ApprovalApproved,
+			DecidedBy:  actor(r),
+			Note:       redact.Secrets(body.Note),
+			Now:        now,
+		}); rerr == nil {
+			resolvedApproval = true
+		}
+	}
+	ev.Detail = map[string]any{"headSha": headSHA, "qualId": qual.QualID, "qualStatus": qual.Status}
+	s.publish(ChangeReleasePipeline, repo.HubRepoID)
+	if resolvedApproval {
+		s.publish(ChangeApprovals, repo.HubRepoID)
+	}
+	s.succeed(w, r, ev, http.StatusOK, newReleasePlanView(plan))
+}
+
+type releasePlanFreezeRequest struct {
+	Reason string `json:"reason"`
+}
+
+// handleReleasePlanFreeze serves POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze.
+func (s *Server) handleReleasePlanFreeze(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, actionReleasePlanFreeze)
+	if !ok {
+		return
+	}
+	var body releasePlanFreezeRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	reason := redact.Secrets(strings.TrimSpace(body.Reason))
+	if len(reason) > maxReleaseReasonBytes {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxReleaseReasonBytes))
+		return
+	}
+	planID := r.PathValue("planId")
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionReleasePlanFreeze, Target: planID, Reason: reason}
+	plan, err := st.GetReleasePlan(r.Context(), planID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && plan.HubRepoID != repo.HubRepoID):
+		s.fail(w, r, ev, http.StatusNotFound, "release-plan-not-found", "no such release plan: "+planID)
+		return
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if plan.State == hubstore.ReleasePlanReleased || plan.State == hubstore.ReleasePlanCancelled {
+		s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s cannot be frozen from state %s", planID, plan.State))
+		return
+	}
+	plan.State = hubstore.ReleasePlanFrozen
+	plan.FreezeReason = reason
+	plan.UpdatedAt = s.auth.now()
+	if err := st.UpdateReleasePlan(r.Context(), plan); err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.publish(ChangeReleasePipeline, repo.HubRepoID)
+	s.succeed(w, r, ev, http.StatusOK, newReleasePlanView(plan))
+}
+
+// ---- release qualifications ----
+
+// handleReleaseQualificationList serves GET /api/v1/repos/{repoId}/release-qualifications.
+func (s *Server) handleReleaseQualificationList(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, "release_qual.list")
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	limit, ok := boundedQueryInt(w, r, "limit", maxListLimit)
+	if !ok {
+		return
+	}
+	status := strings.TrimSpace(q.Get("status"))
+	if status != "" && !slices.Contains(releaseQualStatuses, status) {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown qualification status %q", status))
+		return
+	}
+	rows, err := st.ListReleaseQualifications(r.Context(), hubstore.ReleaseQualificationFilter{
+		HubRepoID: repo.HubRepoID,
+		PlanID:    strings.TrimSpace(q.Get("plan_id")),
+		HeadSHA:   strings.TrimSpace(q.Get("head_sha")),
+		Component: strings.TrimSpace(q.Get("component")),
+		Status:    status,
+		Limit:     int(limit),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	out := struct {
+		Qualifications []releaseQualificationView `json:"qualifications"`
+	}{Qualifications: make([]releaseQualificationView, 0, len(rows))}
+	for _, row := range rows {
+		out.Qualifications = append(out.Qualifications, newReleaseQualificationView(row))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type releaseQualRecordRequest struct {
+	QualID            string          `json:"qualId"`
+	PlanID            string          `json:"planId"`
+	HeadSHA           string          `json:"headSha"`
+	RCTag             string          `json:"rcTag"`
+	Component         string          `json:"component"`
+	Cycle             int             `json:"cycle"`
+	Status            string          `json:"status"`
+	Layer1Status      string          `json:"layer1Status"`
+	Layer1DurationMS  int64           `json:"layer1DurationMs"`
+	Layer2Status      string          `json:"layer2Status"`
+	Layer2DurationMS  int64           `json:"layer2DurationMs"`
+	StagingStatus     string          `json:"stagingStatus"`
+	GoldenTierAStatus string          `json:"goldenTierAStatus"`
+	GoldenTierBStatus string          `json:"goldenTierBStatus"`
+	GoldenCostUSD     float64         `json:"goldenCostUsd"`
+	Attestation       json.RawMessage `json:"attestation"`
+	FiledBeads        []string        `json:"filedBeads"`
+}
+
+// handleReleaseQualificationRecord serves POST /api/v1/repos/{repoId}/release-qualifications:
+// records or updates an RC qualification and lotan.release.readiness/v1
+// attestation, enforces layer duration and cycle caps, supersedes older SHAs,
+// and advances any linked release plan.
+func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, actionReleaseQualRecord)
+	if !ok {
+		return
+	}
+	var body releaseQualRecordRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+
+	attJSON := "{}"
+	if len(strings.TrimSpace(string(body.Attestation))) > 0 {
+		att, err := releaseplan.ParseReadiness(body.Attestation)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+			return
+		}
+		attJSON = strings.TrimSpace(string(body.Attestation))
+		body.HeadSHA = cmp.Or(strings.TrimSpace(body.HeadSHA), att.HeadSHA)
+		if !strings.EqualFold(body.HeadSHA, att.HeadSHA) {
+			writeError(w, http.StatusBadRequest, "bad-request", "headSha does not match attestation.head_sha")
+			return
+		}
+		body.RCTag = cmp.Or(strings.TrimSpace(body.RCTag), att.RCTag)
+		body.PlanID = cmp.Or(strings.TrimSpace(body.PlanID), att.PlanID)
+		body.Component = cmp.Or(strings.TrimSpace(body.Component), att.Component)
+		if body.Cycle == 0 {
+			body.Cycle = att.Cycle
+		}
+		body.Status = cmp.Or(strings.TrimSpace(body.Status), att.Verdict)
+		body.Layer1Status = cmp.Or(strings.TrimSpace(body.Layer1Status), att.Layer1)
+		if body.Layer1DurationMS == 0 {
+			body.Layer1DurationMS = att.Layer1DurationMS
+		}
+		body.Layer2Status = cmp.Or(strings.TrimSpace(body.Layer2Status), att.Layer2)
+		if body.Layer2DurationMS == 0 {
+			body.Layer2DurationMS = att.Layer2DurationMS
+		}
+		body.StagingStatus = cmp.Or(strings.TrimSpace(body.StagingStatus), att.Staging)
+		body.GoldenTierAStatus = cmp.Or(strings.TrimSpace(body.GoldenTierAStatus), att.GoldenTierA)
+		body.GoldenTierBStatus = cmp.Or(strings.TrimSpace(body.GoldenTierBStatus), att.GoldenTierB)
+		if body.GoldenCostUSD == 0 {
+			body.GoldenCostUSD = att.GoldenCostUSD
+		}
+	}
+
+	headSHA := strings.TrimSpace(body.HeadSHA)
+	if headSHA == "" {
+		writeError(w, http.StatusBadRequest, "bad-request", "headSha is required")
+		return
+	}
+	status := cmp.Or(strings.TrimSpace(body.Status), hubstore.ReleaseQualRunning)
+	if status == hubstore.ReleaseQualWaived {
+		writeError(w, http.StatusBadRequest, "bad-request", "waived status must be recorded via POST /release-qualifications/{qualId}/waive")
+		return
+	}
+	if !slices.Contains(releaseQualStatuses, status) {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown qualification status %q", status))
+		return
+	}
+	if body.Layer1DurationMS < 0 || body.Layer1DurationMS > maxReleaseLayer1DurationMS {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("layer1DurationMs must be in 0..%d (20m cap)", maxReleaseLayer1DurationMS))
+		return
+	}
+	if body.Layer2DurationMS < 0 || body.Layer2DurationMS > maxReleaseLayer2DurationMS {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("layer2DurationMs must be in 0..%d (15m cap)", maxReleaseLayer2DurationMS))
+		return
+	}
+	cycle := body.Cycle
+	if cycle == 0 {
+		cycle = 1
+	}
+	maxCycles := maxReleaseRCCycles
+	var linkedPlan *hubstore.ReleasePlan
+	if planID := strings.TrimSpace(body.PlanID); planID != "" {
+		p, err := st.GetReleasePlan(r.Context(), planID)
+		switch {
+		case errors.Is(err, hubstore.ErrNotFound) || (err == nil && p.HubRepoID != repo.HubRepoID):
+			writeError(w, http.StatusNotFound, "release-plan-not-found", "no such release plan: "+planID)
+			return
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		if p.MaxRCCycles > 0 && p.MaxRCCycles < maxCycles {
+			maxCycles = p.MaxRCCycles
+		}
+		linkedPlan = &p
+	}
+	if cycle < 1 || cycle > maxCycles {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("cycle must be in 1..%d", maxCycles))
+		return
+	}
+
+	now := s.auth.now()
+	var completedAt *time.Time
+	if status == hubstore.ReleaseQualPassed || status == hubstore.ReleaseQualFailed {
+		completedAt = &now
+	}
+	component := strings.TrimSpace(body.Component)
+	ev := AuditEvent{
+		Repo:   repo.HubRepoID,
+		Action: actionReleaseQualRecord,
+		Target: headSHA,
+		Detail: map[string]any{
+			"planId":    strings.TrimSpace(body.PlanID),
+			"rcTag":     strings.TrimSpace(body.RCTag),
+			"component": component,
+			"cycle":     cycle,
+			"status":    status,
+		},
+	}
+
+	if _, err := st.SupersedeOldQualifications(r.Context(), repo.HubRepoID, component, headSHA, now); err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	saved, err := st.UpsertReleaseQualification(r.Context(), hubstore.ReleaseQualification{
+		QualID:            strings.TrimSpace(body.QualID),
+		HubRepoID:         repo.HubRepoID,
+		PlanID:            strings.TrimSpace(body.PlanID),
+		HeadSHA:           headSHA,
+		RCTag:             strings.TrimSpace(body.RCTag),
+		Component:         component,
+		Cycle:             cycle,
+		Status:            status,
+		Layer1Status:      strings.TrimSpace(body.Layer1Status),
+		Layer1DurationMS:  body.Layer1DurationMS,
+		Layer2Status:      strings.TrimSpace(body.Layer2Status),
+		Layer2DurationMS:  body.Layer2DurationMS,
+		StagingStatus:     strings.TrimSpace(body.StagingStatus),
+		GoldenTierAStatus: strings.TrimSpace(body.GoldenTierAStatus),
+		GoldenTierBStatus: strings.TrimSpace(body.GoldenTierBStatus),
+		GoldenCostUSD:     body.GoldenCostUSD,
+		AttestationJSON:   attJSON,
+		FiledBeadsJSON:    mustJSON(orEmpty(body.FiledBeads), "[]"),
+		StartedAt:         now,
+		CompletedAt:       completedAt,
+		UpdatedAt:         now,
+	})
+	if err != nil {
+		s.fail(w, r, ev, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
+
+	var openedPromoteApproval bool
+	if linkedPlan != nil {
+		linkedPlan.RCHeadSHA = saved.HeadSHA
+		if saved.RCTag != "" {
+			linkedPlan.RCTag = saved.RCTag
+		}
+		if saved.Cycle > linkedPlan.RCCyclesUsed {
+			linkedPlan.RCCyclesUsed = saved.Cycle
+		}
+		linkedPlan.UpdatedAt = now
+		switch saved.Status {
+		case hubstore.ReleaseQualPassed:
+			if linkedPlan.RequiresPromoteApproval {
+				if linkedPlan.State == hubstore.ReleasePlanActive || linkedPlan.State == hubstore.ReleasePlanQualifying || linkedPlan.State == hubstore.ReleasePlanNeedsHuman {
+					linkedPlan.State = hubstore.ReleasePlanAwaitingPromotionApproval
+					apprID := releaseplan.PromoteApprovalID(repo.HubRepoID, linkedPlan.PlanID, saved.HeadSHA)
+					linkedPlan.PromoteApprovalID = apprID
+					details := releaseplan.PromoteApprovalDetails{
+						Repo:          repo.HubRepoID,
+						PlanID:        linkedPlan.PlanID,
+						HeadSHA:       saved.HeadSHA,
+						TrainKind:     linkedPlan.TrainKind,
+						RCTag:         saved.RCTag,
+						Component:     linkedPlan.Component,
+						TargetVersion: linkedPlan.TargetVersion,
+					}
+					_, perr := st.PutApproval(r.Context(), hubstore.Approval{
+						ApprovalID:  apprID,
+						HubRepoID:   repo.HubRepoID,
+						Kind:        releaseplan.PromoteKind,
+						TargetRef:   linkedPlan.PlanID,
+						Summary:     fmt.Sprintf("Promote %s release plan %s at %s", linkedPlan.TrainKind, linkedPlan.PlanID, shortSHA(saved.HeadSHA)),
+						DetailsJSON: mustJSON(details, "{}"),
+						CreatedAt:   now,
+					})
+					if perr == nil {
+						openedPromoteApproval = true
+					} else if !errors.Is(perr, hubstore.ErrApprovalExists) {
+						s.log.Warn("failed to open release-promote approval card", "plan", linkedPlan.PlanID, "err", perr)
+					}
+				}
+			} else if linkedPlan.State == hubstore.ReleasePlanActive || linkedPlan.State == hubstore.ReleasePlanQualifying {
+				linkedPlan.State = hubstore.ReleasePlanPromoting
+			}
+		case hubstore.ReleaseQualFailed:
+			if saved.Cycle >= linkedPlan.MaxRCCycles {
+				linkedPlan.State = hubstore.ReleasePlanNeedsHuman
+			} else if linkedPlan.State == hubstore.ReleasePlanQualifying {
+				linkedPlan.State = hubstore.ReleasePlanActive
+			}
+		case hubstore.ReleaseQualQueued, hubstore.ReleaseQualRunning:
+			if linkedPlan.State == hubstore.ReleasePlanActive {
+				linkedPlan.State = hubstore.ReleasePlanQualifying
+			}
+		}
+		if err := st.UpdateReleasePlan(r.Context(), *linkedPlan); err != nil {
+			s.log.Warn("failed to update linked release plan after qualification", "plan", linkedPlan.PlanID, "err", err)
+		}
+	}
+
+	ev.Target = saved.QualID
+	s.publish(ChangeReleasePipeline, repo.HubRepoID)
+	if openedPromoteApproval {
+		s.publish(ChangeApprovals, repo.HubRepoID)
+	}
+	s.succeed(w, r, ev, http.StatusCreated, newReleaseQualificationView(saved))
+}
+
+type releaseQualWaiveRequest struct {
+	HeadSHA string `json:"headSha"`
+	Reason  string `json:"reason"`
+}
+
+// handleReleaseQualificationWaive serves POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive
+// (human only): records an audited RoleAdmin waiver pinned to head_sha with a
+// non-empty reason (<= 1024B).
+func (s *Server) handleReleaseQualificationWaive(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
+	st, repo, ok := s.actionRepo(w, r, actionReleaseQualWaive)
+	if !ok {
+		return
+	}
+	var body releaseQualWaiveRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	reason := redact.Secrets(strings.TrimSpace(body.Reason))
+	switch {
+	case reason == "":
+		writeError(w, http.StatusBadRequest, "bad-request", "reason is required")
+		return
+	case len(reason) > maxReleaseReasonBytes:
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxReleaseReasonBytes))
+		return
+	}
+	qualID := r.PathValue("qualId")
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionReleaseQualWaive, Target: qualID, Reason: reason}
+	q, err := st.GetReleaseQualification(r.Context(), qualID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && q.HubRepoID != repo.HubRepoID):
+		s.fail(w, r, ev, http.StatusNotFound, "release-qualification-not-found", "no such release qualification: "+qualID)
+		return
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if reqSHA := strings.TrimSpace(body.HeadSHA); reqSHA != "" && !strings.EqualFold(reqSHA, q.HeadSHA) {
+		s.deny(w, r, ev, http.StatusConflict, "head-mismatch", fmt.Sprintf("qualification %s is pinned to %s, not %s", qualID, q.HeadSHA, reqSHA))
+		return
+	}
+	if q.Status == hubstore.ReleaseQualSuperseded {
+		s.deny(w, r, ev, http.StatusConflict, "qualification-superseded", fmt.Sprintf("qualification %s is superseded and cannot be waived", qualID))
+		return
+	}
+	now := s.auth.now()
+	q.Status = hubstore.ReleaseQualWaived
+	q.WaivedBy = actor(r)
+	q.WaiverRole = releaseplan.WaiverRoleAdmin
+	q.WaiverReason = reason
+	q.CompletedAt = &now
+	q.UpdatedAt = now
+	saved, err := st.UpsertReleaseQualification(r.Context(), q)
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	ev.Detail = map[string]any{"headSha": saved.HeadSHA, "waivedBy": saved.WaivedBy, "waiverRole": saved.WaiverRole}
+	s.publish(ChangeReleasePipeline, repo.HubRepoID)
+	s.succeed(w, r, ev, http.StatusOK, newReleaseQualificationView(saved))
+}
+
+// ---- release promotions ----
+
+// handleReleasePromotionList serves GET /api/v1/repos/{repoId}/release-promotions.
+func (s *Server) handleReleasePromotionList(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, "release_promo.list")
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	limit, ok := boundedQueryInt(w, r, "limit", maxListLimit)
+	if !ok {
+		return
+	}
+	ring := strings.TrimSpace(q.Get("ring"))
+	if ring != "" && !slices.Contains(releasePromoRings, ring) {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown promotion ring %q", ring))
+		return
+	}
+	status := strings.TrimSpace(q.Get("status"))
+	if status != "" && !slices.Contains(releasePromoStatuses, status) {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("unknown promotion status %q", status))
+		return
+	}
+	rows, err := st.ListReleasePromotions(r.Context(), hubstore.ReleasePromotionFilter{
+		HubRepoID:  repo.HubRepoID,
+		PlanID:     strings.TrimSpace(q.Get("plan_id")),
+		ReleaseTag: strings.TrimSpace(q.Get("release_tag")),
+		Component:  strings.TrimSpace(q.Get("component")),
+		Ring:       ring,
+		Status:     status,
+		Limit:      int(limit),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	out := struct {
+		Promotions []releasePromotionView `json:"promotions"`
+	}{Promotions: make([]releasePromotionView, 0, len(rows))}
+	for _, row := range rows {
+		out.Promotions = append(out.Promotions, newReleasePromotionView(row))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type releasePromoSoakResultRequest struct {
+	Result string `json:"result"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+// handleReleasePromotionSoakResult serves POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result:
+// reports Ring 1 soak healthy (opening Ring 2 and releasing the plan) or
+// failed (engaging release_hold + patch-only, freezing queued plans, invoking
+// any configured soak-failure callback, and publishing SSE).
+func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.actionRepo(w, r, actionReleasePromoSoak)
+	if !ok {
+		return
+	}
+	var body releasePromoSoakResultRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	verdict := strings.ToLower(strings.TrimSpace(cmp.Or(body.Result, body.Status)))
+	if verdict != "healthy" && verdict != "failed" {
+		writeError(w, http.StatusBadRequest, "bad-request", "result must be healthy or failed")
+		return
+	}
+	reason := redact.Secrets(strings.TrimSpace(body.Reason))
+	if len(reason) > maxReleaseReasonBytes {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("reason over %d bytes", maxReleaseReasonBytes))
+		return
+	}
+
+	promoID := r.PathValue("promoId")
+	action := actionReleasePromoSoak
+	if verdict == "failed" {
+		action = actionReleasePromoSoakFailed
+	}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: promoID, Reason: reason}
+
+	promo, err := st.GetReleasePromotion(r.Context(), promoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && promo.HubRepoID != repo.HubRepoID):
+		s.fail(w, r, ev, http.StatusNotFound, "release-promotion-not-found", "no such release promotion: "+promoID)
+		return
+	case err != nil:
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+
+	now := s.auth.now()
+	if verdict == "healthy" {
+		promo.Status = hubstore.ReleasePromoHealthy
+		promo.CompletedAt = &now
+		promo.UpdatedAt = now
+		saved, err := st.UpsertReleasePromotion(r.Context(), promo)
+		if err != nil {
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		var ring2View *releasePromotionView
+		if saved.Ring == hubstore.ReleaseRing1ProdSoak {
+			ring2, rerr := st.UpsertReleasePromotion(r.Context(), hubstore.ReleasePromotion{
+				PromoID:    saved.PromoID + "-ring2",
+				HubRepoID:  repo.HubRepoID,
+				PlanID:     saved.PlanID,
+				ReleaseTag: saved.ReleaseTag,
+				Component:  saved.Component,
+				CommitSHA:  saved.CommitSHA,
+				Ring:       hubstore.ReleaseRing2Fleet,
+				Status:     hubstore.ReleasePromoPending,
+				OriginEpic: saved.OriginEpic,
+				StartedAt:  now,
+				UpdatedAt:  now,
+			})
+			if rerr != nil {
+				s.fail(w, r, ev, http.StatusInternalServerError, "internal", rerr.Error())
+				return
+			}
+			v := newReleasePromotionView(ring2)
+			ring2View = &v
+			if saved.PlanID != "" {
+				if plan, perr := st.GetReleasePlan(r.Context(), saved.PlanID); perr == nil && plan.HubRepoID == repo.HubRepoID {
+					plan.State = hubstore.ReleasePlanReleased
+					plan.UpdatedAt = now
+					_ = st.UpdateReleasePlan(r.Context(), plan)
+				}
+			}
+		}
+		ev.Detail = map[string]any{"result": "healthy", "ring": saved.Ring, "releaseTag": saved.ReleaseTag}
+		s.publish(ChangeReleasePipeline, repo.HubRepoID)
+		s.succeed(w, r, ev, http.StatusOK, map[string]any{
+			"promotion": newReleasePromotionView(saved),
+			"ring2":     ring2View,
+		})
+		return
+	}
+
+	// Soak failed: engage release_hold + patch-only, freeze queued plans, and
+	// invoke any host-side rollback/fix-bead callback.
+	promo.Status = hubstore.ReleasePromoFrozen
+	promo.FailureReason = cmp.Or(reason, "soak failed")
+	promo.CompletedAt = &now
+	promo.UpdatedAt = now
+	if s.opts.OnReleaseSoakFailure != nil {
+		res, cbErr := s.opts.OnReleaseSoakFailure(r.Context(), repo, promo, promo.FailureReason)
+		if cbErr != nil {
+			s.log.Error("release soak failure callback failed", "repo", repo.HubRepoID, "promo", promo.PromoID, "err", cbErr)
+			promo.Status = hubstore.ReleasePromoRollbackFailed
+		} else {
+			if res.Status != "" && slices.Contains(releasePromoStatuses, res.Status) {
+				promo.Status = res.Status
+			}
+			if res.FixBeadID != "" {
+				promo.FixBeadID = res.FixBeadID
+			}
+		}
+	}
+	saved, err := st.UpsertReleasePromotion(r.Context(), promo)
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+
+	holdReason := fmt.Sprintf("soak failure on %s: %s", saved.ReleaseTag, saved.FailureReason)
+	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	rt.ReleaseHold = true
+	rt.Mode = hubstore.ModePatchOnly
+	rt.HoldReason = holdReason
+	rt.UpdatedBy = actor(r)
+	rt.UpdatedAt = now
+	if err := st.UpsertReleaseTrain(r.Context(), rt); err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	frozenCount, err := st.FreezeQueuedReleasePlans(r.Context(), repo.HubRepoID, holdReason, now)
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+
+	ev.Detail = map[string]any{
+		"result":      "failed",
+		"ring":        saved.Ring,
+		"releaseTag":  saved.ReleaseTag,
+		"status":      saved.Status,
+		"frozenPlans": frozenCount,
+		"fixBeadId":   saved.FixBeadID,
+	}
+	s.publish(ChangeReleasePipeline, repo.HubRepoID)
+	s.publish(ChangeReleaseTrain, repo.HubRepoID)
+	s.succeed(w, r, ev, http.StatusOK, map[string]any{
+		"promotion":   newReleasePromotionView(saved),
+		"frozenPlans": frozenCount,
+		"releaseHold": true,
+		"mode":        rt.Mode,
+		"holdReason":  holdReason,
+		"fixBeadId":   saved.FixBeadID,
+	})
+}
+
+// ---- approval decision pre-checks ----
+
+// decideReleasePlanApproval executes a human decision on a release-plan-approve
+// card. On approve, all pre-checks (payload integrity, zero collision, no
+// release_hold, valid plan state) run before ResolveApproval so any 409 leaves
+// the card pending. On success the plan becomes active and the capability
+// window opens if needed.
+func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, status, note string, decideEv AuditEvent) {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return
+	}
+	details, err := releaseplan.ParsePlanApprovalDetails(a.DetailsJSON)
+	if status == hubstore.ApprovalApproved {
+		if err != nil {
+			s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", err.Error())
+			return
+		}
+		if !strings.EqualFold(details.Repo, a.HubRepoID) {
+			s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch",
+				fmt.Sprintf("approval %s repo %q does not match card %q", a.ApprovalID, details.Repo, a.HubRepoID))
+			return
+		}
+		plan, perr := st.GetReleasePlan(r.Context(), details.PlanID)
+		switch {
+		case errors.Is(perr, hubstore.ErrNotFound) || (perr == nil && plan.HubRepoID != a.HubRepoID):
+			s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", "no such release plan: "+details.PlanID)
+			return
+		case perr != nil:
+			s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", perr.Error())
+			return
+		}
+		if plan.CollisionError != "" {
+			s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonMigrationVersionCollision, plan.CollisionError)
+			return
+		}
+		rt, rterr := releaseTrain(r.Context(), st, a.HubRepoID)
+		if rterr != nil {
+			s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", rterr.Error())
+			return
+		}
+		if rt.ReleaseHold {
+			s.deny(w, r, decideEv, http.StatusConflict, "release-train-blocked", "release_hold is active for "+a.HubRepoID)
+			return
+		}
+		if plan.State != hubstore.ReleasePlanAwaitingPlanApproval && plan.State != hubstore.ReleasePlanDraft {
+			s.deny(w, r, decideEv, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s is in state %s", plan.PlanID, plan.State))
+			return
+		}
+
+		now := s.auth.now()
+		err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+			ApprovalID: a.ApprovalID, Status: status, DecidedBy: actor(r), Note: note, Now: now,
+		})
+		switch {
+		case errors.Is(err, hubstore.ErrApprovalNotPending):
+			s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
+			return
+		case err != nil:
+			s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		plan.State = hubstore.ReleasePlanActive
+		plan.UpdatedAt = now
+		if uerr := st.UpdateReleasePlan(r.Context(), plan); uerr != nil {
+			s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", "approved, but release plan did not transition: "+uerr.Error())
+			return
+		}
+		if rt.Mode != hubstore.ModeAcceptingCapabilities {
+			if _, werr := s.openWindow(r.Context(), st, rt, actor(r), note); werr != nil {
+				s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", "approved, but capability window did not open: "+werr.Error())
+				return
+			}
+		}
+		if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
+			a = decided
+		}
+		s.publish(ChangeReleasePipeline, a.HubRepoID)
+		s.publish(ChangeApprovals, a.HubRepoID)
+		s.approvalDecided(r.Context(), a)
+		s.succeed(w, r, decideEv, http.StatusOK, newApprovalView(a))
+		return
+	}
+
+	// Rejecting a release-plan-approve card cancels the awaiting plan.
+	now := s.auth.now()
+	if rerr := st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+		ApprovalID: a.ApprovalID, Status: status, DecidedBy: actor(r), Note: note, Now: now,
+	}); rerr != nil {
+		if errors.Is(rerr, hubstore.ErrApprovalNotPending) {
+			s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
+			return
+		}
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", rerr.Error())
+		return
+	}
+	if err == nil && details.PlanID != "" {
+		if plan, perr := st.GetReleasePlan(r.Context(), details.PlanID); perr == nil && plan.HubRepoID == a.HubRepoID &&
+			(plan.State == hubstore.ReleasePlanAwaitingPlanApproval || plan.State == hubstore.ReleasePlanDraft) {
+			plan.State = hubstore.ReleasePlanCancelled
+			plan.UpdatedAt = now
+			_ = st.UpdateReleasePlan(r.Context(), plan)
+			s.publish(ChangeReleasePipeline, a.HubRepoID)
+		}
+	}
+	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
+		a = decided
+	}
+	s.publish(ChangeApprovals, a.HubRepoID)
+	s.approvalDecided(r.Context(), a)
+	s.succeed(w, r, decideEv, http.StatusOK, newApprovalView(a))
+}
+
+// decideReleasePromoteApproval executes a human approval of a release-promote
+// card. All pre-checks (payload integrity, valid plan state, no release_hold,
+// zero collision, exact head_sha AttestationSatisfied) run before
+// ResolveApproval so any 409 leaves the card pending.
+func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Request, st hubstore.Store, a hubstore.Approval, note string, decideEv AuditEvent) {
+	if a.Status != hubstore.ApprovalPending {
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already %s", a.ApprovalID, a.Status))
+		return
+	}
+	details, err := releaseplan.ParsePromoteApprovalDetails(a.DetailsJSON)
+	if err != nil {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", err.Error())
+		return
+	}
+	if !strings.EqualFold(details.Repo, a.HubRepoID) {
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch",
+			fmt.Sprintf("approval %s repo %q does not match card %q", a.ApprovalID, details.Repo, a.HubRepoID))
+		return
+	}
+	plan, err := st.GetReleasePlan(r.Context(), details.PlanID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && plan.HubRepoID != a.HubRepoID):
+		s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", "no such release plan: "+details.PlanID)
+		return
+	case err != nil:
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if plan.State != hubstore.ReleasePlanAwaitingPromotionApproval {
+		s.deny(w, r, decideEv, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s is in state %s", plan.PlanID, plan.State))
+		return
+	}
+	if plan.CollisionError != "" {
+		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonMigrationVersionCollision, plan.CollisionError)
+		return
+	}
+	rt, err := releaseTrain(r.Context(), st, a.HubRepoID)
+	if err != nil {
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if rt.ReleaseHold {
+		s.deny(w, r, decideEv, http.StatusConflict, "release-train-blocked", "release_hold is active for "+a.HubRepoID)
+		return
+	}
+	component := cmp.Or(details.Component, plan.Component)
+	qual, err := st.LatestQualificationForSHA(r.Context(), a.HubRepoID, details.HeadSHA, component)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("no RC qualification recorded for %s", details.HeadSHA))
+		return
+	case err != nil:
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	case !releaseplan.AttestationSatisfied(storeQualToReleasePlan(qual), details.HeadSHA):
+		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("RC qualification for %s is %s, not satisfied", details.HeadSHA, qual.Status))
+		return
+	}
+
+	now := s.auth.now()
+	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
+		ApprovalID: a.ApprovalID, Status: hubstore.ApprovalApproved, DecidedBy: actor(r), Note: note, Now: now,
+	})
+	switch {
+	case errors.Is(err, hubstore.ErrApprovalNotPending):
+		s.deny(w, r, decideEv, http.StatusConflict, "already-decided", fmt.Sprintf("approval %s is already decided", a.ApprovalID))
+		return
+	case err != nil:
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	plan.State = hubstore.ReleasePlanPromoting
+	plan.RCHeadSHA = details.HeadSHA
+	plan.PromoteApprovalID = a.ApprovalID
+	plan.UpdatedAt = now
+	if uerr := st.UpdateReleasePlan(r.Context(), plan); uerr != nil {
+		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", "approved, but release plan did not transition: "+uerr.Error())
+		return
+	}
+	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
+		a = decided
+	}
+	s.publish(ChangeReleasePipeline, a.HubRepoID)
+	s.publish(ChangeApprovals, a.HubRepoID)
+	s.approvalDecided(r.Context(), a)
+	s.succeed(w, r, decideEv, http.StatusOK, newApprovalView(a))
+}
+
+// ---- handlePRMerge plan and readiness gate wiring ----
+
+// applyReleasePipelineGates populates req.ActivePlan and req.ReleaseReadiness
+// from hub_release_plans and hub_release_qualifications before CheckMerge runs.
+func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Store, repo hubstore.Repo, req *hubcloseout.MergeRequest) error {
+	plans, err := st.ListReleasePlans(ctx, hubstore.ReleasePlanFilter{
+		HubRepoID: repo.HubRepoID,
+		States:    nonTerminalPlanStates,
+	})
+	if err != nil {
+		return fmt.Errorf("list release plans: %w", err)
+	}
+
+	var activePlan *hubstore.ReleasePlan
+	var collisionPlan *hubstore.ReleasePlan
+	for i := range plans {
+		p := &plans[i]
+		if p.CollisionError != "" && collisionPlan == nil {
+			collisionPlan = p
+		}
+		if !activeGatePlanStates[p.State] {
+			continue
+		}
+		if activePlan == nil || (activePlan.TrainKind != hubstore.ReleaseTrainKindSolo && p.TrainKind == hubstore.ReleaseTrainKindSolo) {
+			activePlan = p
+		}
+	}
+
+	if activePlan != nil {
+		allowedPRs, allowedEpics := parsePlanItems(activePlan.ItemsJSON)
+		req.ActivePlan = &releasetrain.ActivePlanGate{
+			PlanID:             activePlan.PlanID,
+			TrainKind:          activePlan.TrainKind,
+			State:              activePlan.State,
+			AllowedPRs:         allowedPRs,
+			AllowedEpics:       allowedEpics,
+			RCInFlight:         activePlan.State == hubstore.ReleasePlanQualifying || activePlan.State == hubstore.ReleasePlanAwaitingPromotionApproval || activePlan.State == hubstore.ReleasePlanPromoting,
+			MigrationCollision: activePlan.CollisionError != "" || collisionPlan != nil,
+		}
+	} else if collisionPlan != nil {
+		req.ActivePlan = &releasetrain.ActivePlanGate{
+			PlanID:             collisionPlan.PlanID,
+			TrainKind:          collisionPlan.TrainKind,
+			State:              collisionPlan.State,
+			MigrationCollision: true,
+		}
+	}
+
+	readinessRequired := activePlan != nil
+	if s.opts.ReleasePipelineEnabled != nil {
+		readinessRequired = s.opts.ReleasePipelineEnabled(repo)
+	}
+	if !readinessRequired {
+		return nil
+	}
+
+	component := ""
+	promotionRequired := false
+	promotionApproved := false
+	if activePlan != nil {
+		component = activePlan.Component
+		promotionRequired = activePlan.RequiresPromoteApproval
+		if activePlan.State == hubstore.ReleasePlanPromoting || activePlan.State == hubstore.ReleasePlanSoaking || activePlan.State == hubstore.ReleasePlanReleased {
+			if activePlan.RCHeadSHA == "" || strings.EqualFold(activePlan.RCHeadSHA, req.HeadSHA) {
+				promotionApproved = true
+			}
+		}
+		if !promotionApproved {
+			apprID := activePlan.PromoteApprovalID
+			if apprID == "" {
+				apprID = releaseplan.PromoteApprovalID(repo.HubRepoID, activePlan.PlanID, req.HeadSHA)
+			}
+			if a, aerr := st.GetApproval(ctx, apprID); aerr == nil && a.Status == hubstore.ApprovalApproved {
+				if d, derr := releaseplan.ParsePromoteApprovalDetails(a.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, req.HeadSHA) {
+					promotionApproved = true
+				}
+			}
+		}
+	}
+
+	var qual *releaseplan.Qualification
+	if q, qerr := st.LatestQualificationForSHA(ctx, repo.HubRepoID, req.HeadSHA, component); qerr == nil {
+		rq := storeQualToReleasePlan(q)
+		qual = &rq
+	} else if !errors.Is(qerr, hubstore.ErrNotFound) {
+		return fmt.Errorf("read release qualification: %w", qerr)
+	}
+	req.ReleaseReadiness = releaseplan.NewReadinessGate(qual, req.HeadSHA, promotionRequired, promotionApproved)
+	return nil
+}
+
+func storeQualToReleasePlan(q hubstore.ReleaseQualification) releaseplan.Qualification {
+	return releaseplan.Qualification{
+		HeadSHA:      q.HeadSHA,
+		Status:       q.Status,
+		WaiverRole:   q.WaiverRole,
+		WaiverReason: q.WaiverReason,
+	}
+}
+
+func parsePlanItems(raw string) (prs []int, epics []string) {
+	items := decodeStringSlice(raw)
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(item), "pr#"), "pr:"), "#")
+		if n, err := strconv.Atoi(trimmed); err == nil && n > 0 {
+			prs = append(prs, n)
+			continue
+		}
+		epics = append(epics, item)
+	}
+	return prs, epics
+}
