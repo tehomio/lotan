@@ -6,6 +6,7 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 )
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Two-tier disk space and inode guardrails with hysteresis
 func TestEvaluateSoftHardAndHysteresis(t *testing.T) {
 	cfg := config.DefaultDisk()
 	// 500 GiB disk: soft = min(30 GiB, 75 GiB) = 30 GiB; hard = min(15 GiB, 25 GiB) = 15 GiB; hyst = 2 GiB (clear >= 17 GiB).
@@ -57,6 +58,7 @@ func TestEvaluateSoftHardAndHysteresis(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Two-tier disk space and inode guardrails with hysteresis
 func TestEvaluateZeroInodeMountSkipsInodeFloors(t *testing.T) {
 	cfg := config.DefaultDisk()
 	mounts := []MountInfo{{
@@ -76,6 +78,7 @@ func TestEvaluateZeroInodeMountSkipsInodeFloors(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Two-tier disk space and inode guardrails with hysteresis
 func TestEvaluateInodeHardFloorAndHysteresis(t *testing.T) {
 	cfg := config.DefaultDisk()
 	mkInode := func(freeInodes uint64) []MountInfo {

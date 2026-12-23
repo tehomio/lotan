@@ -94,6 +94,7 @@ func TestWorktreeSweepNilSweeperLeavesTheTickUnchanged(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Loop worktree sweep reports every removal and keep
 func TestWorktreeSweepDisabledNeverApplies(t *testing.T) {
 	s, _, _, _ := newLifecycleScheduler(t, beads.NewFake())
 	fake := &fakeSweeper{report: worktreesweep.Report{Entries: []worktreesweep.Entry{{Path: "/p", Outcome: worktreesweep.OutcomeRemoved}}}}
@@ -110,6 +111,7 @@ func TestWorktreeSweepDisabledNeverApplies(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Loop worktree sweep reports every removal and keep
 func TestWorktreeSweepMapsEveryEntryToOneLine(t *testing.T) {
 	s, _, _, _ := newLifecycleScheduler(t, beads.NewFake())
 	fake := &fakeSweeper{report: worktreesweep.Report{Entries: []worktreesweep.Entry{
@@ -183,6 +185,7 @@ func TestWorktreeSweepMapsEveryEntryToOneLine(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Loop worktree sweep reports every removal and keep
 func TestWorktreeSweepAnApplyErrorIsOneReportErrorAndTheTickGoesOn(t *testing.T) {
 	s, _, st, clk := newLifecycleScheduler(t, beads.NewFake())
 	// A reapable run proves the phases after the sweep still ran.
@@ -413,6 +416,7 @@ func (f *strandedFixture) strandedTree(t *testing.T, slug, bead string, released
 // the two archive paths that keep a tree: a bead that is still open keeps
 // its tree through the tick's sweep, and once it closes the next sweep
 // removes it.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Loop worktree sweep reports every removal and keep
 func TestStrandedArchivedRunsAreSweptThroughTheLoop(t *testing.T) {
 	f := newStrandedFixture(t)
 	dead := f.strandedTree(t, "dead", "tevel-dead",

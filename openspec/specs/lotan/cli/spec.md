@@ -279,29 +279,6 @@ The tick report document SHALL carry `pauses` directly after `focuses`: a list, 
 - **WHEN** no pause is active
 - **THEN** `status --json` carries `"pauses": []`
 
-### Requirement: `web` runs the fleet console
-
-`lotan web [--listen ADDR]` SHALL run the console described by `lotan/web`. It SHALL bind `--listen` when given, else `[web] listen`, and SHALL print `listening on http://<bound address> (repo <root>, state <dir>)` once on stdout. On SIGINT or SIGTERM it SHALL shut down gracefully and exit 0. Its telemetry mode SHALL be long-lived.
-
-#### Scenario: Bound
-
-- **WHEN** `lotan web --listen 127.0.0.1:0` starts
-- **THEN** stdout names the bound address, and `/healthz` on that address answers `ok`
-
-#### Scenario: Signal
-
-- **WHEN** a running `lotan web` receives SIGTERM
-- **THEN** it stops listening and exits 0
-
-### Requirement: `web` arguments and failures
-
-`web` SHALL accept the global flags (`--repo`, `--config`, `--state-dir`), SHALL take no positional argument, and SHALL NOT need a multiplexer session or a domain. A usage error, a configuration error or a bind failure SHALL exit 2 with the reason on stderr and nothing listening.
-
-#### Scenario: Bad address
-
-- **WHEN** `lotan web --listen nonsense` is run
-- **THEN** it exits 2 with the reason on stderr and nothing listens
-
 ### Requirement: The tick report shows each drain's ceiling
 
 Each object of the tick report document's `focuses` list SHALL carry `max_priority` (integer, or null with no ceiling), `above_ceiling` (integer, 0 with no ceiling) and `pulled_in` (a list of `{id, title, priority, rank}` for the drain's blockers pulled in from outside its epic, `[]` when none). For a ceiling drain, `unfinished` SHALL count within-ceiling plus pulled-in beads.

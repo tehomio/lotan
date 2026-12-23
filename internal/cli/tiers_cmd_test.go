@@ -123,6 +123,7 @@ func tiersResolve(t *testing.T, argv ...string) (int, tiersResolvePayload, strin
 	return code, p, out, errs
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` CLI resolver
 func TestTiersResolvePiBindingTextAndJSON(t *testing.T) {
 	tiersHome(t)
 	core := tiersCore(t)
@@ -235,6 +236,7 @@ func mustRead(t *testing.T, root, rel string) string {
 	return string(data)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` CLI resolver
 func TestTiersResolveLinkedWorktreeWithoutLotan(t *testing.T) {
 	tiersHome(t)
 	primary := tiersPrimary(t)
@@ -261,6 +263,7 @@ func TestTiersResolveLinkedWorktreeWithoutLotan(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` CLI resolver
 func TestTiersResolveStealthIgnoresCheckoutAgents(t *testing.T) {
 	home := tiersHome(t)
 	primary := tiersPrimary(t)
@@ -328,6 +331,7 @@ func TestTiersResolveOutsideRepoFallsBackToUserScope(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Offline `lotan tiers resolve` CLI resolver
 func TestTiersResolveUsageErrors(t *testing.T) {
 	tiersHome(t)
 	core := tiersCore(t)

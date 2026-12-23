@@ -18,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry/telemetrytest"
 )
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Metrics carry no session identifiers (R5)
 func TestAggregateMetricsCarryNoBeadId(t *testing.T) {
 	j := foldRich(t, map[string]any{"epic": "tevel-e1", "epic_root": "tevel-r1"})
 	j.add(events.RunExhausted, nil) // an exhaustion point too (after the reap: ignored by the session)
@@ -47,6 +48,7 @@ func TestAggregateMetricsCarryNoBeadId(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Scheduler aggregate metrics (R5)
 func TestExhaustionStepFromAtOrCurrentPosition(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)
@@ -89,6 +91,7 @@ func TestExhaustionStepFromAtOrCurrentPosition(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Scheduler aggregate metrics (R5)
 func TestWaitAndStepDurationMetrics(t *testing.T) {
 	build := func(t *testing.T, tail string) (*testJournal, Emission) {
 		j := newTestJournal(t, foldRun)
@@ -191,6 +194,7 @@ func foldCollect(t *testing.T, rec *telemetrytest.Recorder) []foldCollected {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Scheduler metric attribute keys (R5)
 func TestSchedulerMetricAttributeKeysAreNamespaced(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -408,6 +412,8 @@ func TestFoldSubagentEntriesBoundary(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Direct-lane run summary and step stall metric
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Build run summary carries its lane
 func TestStallAndWallClockPoints(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)

@@ -36,6 +36,7 @@ type userVectors struct {
 	} `json:"attribute_cases"`
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration file format (R13)
 func TestUserConfigVectors(t *testing.T) {
 	data, err := os.ReadFile("testdata/user-config-vectors.json")
 	if err != nil {

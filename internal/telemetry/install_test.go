@@ -98,6 +98,7 @@ func isolate(t *testing.T) *syncBuffer {
 	return buf
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Telemetry is never fatal (R11)
 func TestDisabledWhenNoEndpoint(t *testing.T) {
 	buf := isolate(t)
 	p, err := Install(context.Background(), Options{Mode: ShortLived, Version: "1"})
@@ -601,6 +602,7 @@ func otlpMetricsResources(body []byte) ([]map[string]string, error) {
 // the metric SDK re-merges OTEL_RESOURCE_ATTRIBUTES into its resource, so
 // only the exporter wrapper Install puts under the periodic reader keeps the
 // session ids off the wire.
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Metrics carry no session identifiers (R5)
 func TestInstallStripsSessionIDsFromExportedMetrics(t *testing.T) {
 	isolate(t)
 	var (
@@ -688,6 +690,7 @@ func (s stuckProcessor) ForceFlush(context.Context) error              { <-s.rel
 
 // TestShutdownStopsWaitingAtTheBudget proves Shutdown returns at its budget
 // even when an SDK call ignores its context and never returns.
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Telemetry is never fatal (R11)
 func TestShutdownStopsWaitingAtTheBudget(t *testing.T) {
 	isolate(t)
 	stuck := stuckProcessor{release: make(chan struct{})}
@@ -738,6 +741,7 @@ func newConnCounter(t *testing.T) *connCounter {
 	return c
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Local telemetry log while disabled (R13)
 func TestInstallLocalLogNoNetwork(t *testing.T) {
 	for _, protocol := range []string{"http/protobuf", "grpc"} {
 		t.Run(protocol, func(t *testing.T) {

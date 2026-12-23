@@ -63,6 +63,7 @@ func TestAPIPaneProviderUnit(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#API-mode Build pane provider
 func TestAPIPaneBuildChoosesFirstKeyWhenRoutable(t *testing.T) {
 	s := apiPaneScheduler(t, paneProviderSettings, nil, apiPaneKeys)
 	pm := apiPaneBuild(t, s)

@@ -239,6 +239,7 @@ var grpcSignalCases = []grpcSignalCase{
 // testGRPCPolicy is a retry-off policy whose timeout bounds a test's wait.
 var testGRPCPolicy = exportPolicy{timeout: 5 * time.Second}
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Export protocol (R13)
 func TestOTLPGRPCExportsEachSignalWithEnvHeadersAsMetadata(t *testing.T) {
 	isolate(t)
 	c := &grpcCollector{}
@@ -389,6 +390,7 @@ func TestOTLPGRPCHTTPIsPlaintextEvenWithEnvTLS(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Export protocol (R13)
 func TestOTLPGRPCEndpointShape(t *testing.T) {
 	isolate(t)
 	rejected := []string{

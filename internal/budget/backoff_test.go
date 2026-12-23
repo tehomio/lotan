@@ -14,6 +14,7 @@ func testBackoff(t *testing.T) *Backoff {
 	return b
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#HTTP 429 exponential backoff in API billing mode
 func TestBackoffDoublesPerConsecutiveRateLimitUpToTheCeiling(t *testing.T) {
 	b := testBackoff(t)
 	var windows []time.Duration
@@ -32,6 +33,7 @@ func TestBackoffDoublesPerConsecutiveRateLimitUpToTheCeiling(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#HTTP 429 exponential backoff in API billing mode
 func TestBackoffHoldsUntilTheWindowClearsAndAnExitCountsOnce(t *testing.T) {
 	b := testBackoff(t)
 	if _, err := b.Observe("anthropic", "r/1", ExitRateLimited, noon); err != nil {
@@ -55,6 +57,7 @@ func TestBackoffHoldsUntilTheWindowClearsAndAnExitCountsOnce(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#HTTP 429 exponential backoff in API billing mode
 func TestBackoffCleanExitResetsTheCount(t *testing.T) {
 	b := testBackoff(t)
 	for i, key := range []string{"r/1", "r/2"} {
@@ -83,6 +86,7 @@ func TestBackoffJitterNeverExceedsTheWindow(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#HTTP 429 exponential backoff in API billing mode
 func TestBackoffClassifiesWorkerExits(t *testing.T) {
 	cases := []struct {
 		name string

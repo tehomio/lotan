@@ -81,6 +81,7 @@ func readOnlyGit(argv []string) bool {
 	return false
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Worktree sweep plan and apply share one classification
 func TestPlanWritesNothing(t *testing.T) {
 	f := newSweepFixture(t)
 

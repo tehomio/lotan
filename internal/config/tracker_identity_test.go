@@ -17,6 +17,7 @@ var wantServerIdentity = TrackerIdentity{Shape: TrackerShapeServer, ServerHost: 
 
 // A tracker identity is judged by resolveTrackerIdentity alone: ABSENT, local, server and every
 // refusal, in the order the grammar checks them.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Tracker identity keys
 func TestResolveTrackerIdentity(t *testing.T) {
 	str := func(s string) *string { return &s }
 	num := func(n int64) *int64 { return &n }
@@ -75,6 +76,7 @@ func TestResolveTrackerIdentity(t *testing.T) {
 }
 
 // The identity Load resolves from the committed layer, in every TOML spelling.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Tracker identity keys
 func TestLoadTrackerIdentityCommittedLayer(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -106,6 +108,7 @@ func TestLoadTrackerIdentityCommittedLayer(t *testing.T) {
 }
 
 // An invalid committed identity fails Load naming the key.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Tracker identity keys
 func TestLoadTrackerIdentityRefusals(t *testing.T) {
 	cases := []struct{ name, body, want string }{
 		{"host without shape", "[tracker]\nserver_host = \"h\"\n", "tracker.server_host"},
@@ -256,6 +259,7 @@ func TestLoadTrackerIdentityPositiveIdentification(t *testing.T) {
 }
 
 // ReadCommittedTracker reads the committed file alone and judges only [tracker].
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#The tracker identity is read from the committed file and the home-local layer alone
 func TestReadCommittedTracker(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -313,6 +317,7 @@ func TestReadCommittedTracker(t *testing.T) {
 
 // ReadCommittedTracker never reads the home-local layer, the environment-named file or any
 // other layer, even when they carry a different (or invalid) identity.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#The tracker identity is read from the committed file and the home-local layer alone
 func TestReadCommittedTrackerIgnoresOtherLayers(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, NeutralConfigRelPath, serverIdentity)
@@ -338,6 +343,7 @@ func TestReadCommittedTrackerIgnoresOtherLayers(t *testing.T) {
 // With no committed identity the home-local layer supplies it, for every worktree of the
 // repository; Load and ReadTrackerIdentity agree. The environment-named and explicit layers still
 // may not.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#The tracker identity is read from the committed file and the home-local layer alone
 func TestTrackerIdentityFromHomeLocalWhenNoneCommitted(t *testing.T) {
 	for name, committed := range map[string]string{
 		"no policy file":       "",
@@ -380,6 +386,7 @@ func TestTrackerIdentityFromHomeLocalWhenNoneCommitted(t *testing.T) {
 // A committed identity wins: a home-local identity naming the same one loads, a contradicting,
 // incomplete or invalid one is refused by Load and ReadTrackerIdentity alike, and a home-local
 // identity never completes or replaces an invalid committed one.
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#The tracker identity is read from the committed file and the home-local layer alone
 func TestTrackerIdentityCommittedWinsOverHomeLocal(t *testing.T) {
 	const local = "[tracker]\nshape = \"local\"\n"
 	cases := []struct {

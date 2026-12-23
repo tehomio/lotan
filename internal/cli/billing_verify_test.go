@@ -31,6 +31,7 @@ func billingLastLine(out string) string {
 	return lines[len(lines)-1]
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status, verify and tick state the billing mode
 func TestBillingVerifyPrintsTheModeLastAndKeepsTheExit(t *testing.T) {
 	repo := billingVerifyRepo(t, "[usage]\nmode = \"api\"\n")
 	code, out, errs := runCapture(t, "--repo", repo, "verify")
@@ -84,6 +85,7 @@ func TestBillingVerifyJSONHasNoBillingKey(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Status, verify and tick state the billing mode
 func TestBillingVerifyPrintsNoLineWhenTheConfigurationDoesNotLoad(t *testing.T) {
 	repo := billingVerifyRepo(t, "[usage\nmode = \"api\"\n")
 	code, out, _ := runCapture(t, "--repo", repo, "verify")

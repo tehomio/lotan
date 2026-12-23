@@ -155,6 +155,7 @@ func TestRenderReportListsStuckHandoffs(t *testing.T) {
 // TestRenderPausedLines pins the PAUSED lines: they follow the panes line
 // directly, carry the note, and end in exactly one trailer chosen by whether
 // any run still holds a pane. The pause names no fleet or domain: there is one.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#The tick report carries the fleet's pauses
 func TestRenderPausedLines(t *testing.T) {
 	t.Run("a pause with runs in flight", func(t *testing.T) {
 		report := scheduler.TickReport{Active: 2, Pauses: []map[string]any{{
@@ -194,6 +195,7 @@ func TestRenderPausedLines(t *testing.T) {
 // counting the parked runs, then one line per run naming its bead, its blockers
 // (or "(none named)") and the action a person must take, placed with the BLOCKED
 // and EXHAUSTED blocks.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Tick report lists human-gated parks
 func TestRenderReportListsHumanGatedParks(t *testing.T) {
 	report := scheduler.TickReport{
 		Blocked: []map[string]any{{"run": "b1", "blocked_by": []string{"x"}, "source": "worker"}},

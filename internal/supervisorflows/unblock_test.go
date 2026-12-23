@@ -218,6 +218,7 @@ func TestUnblockScreenSHA256IsNotHashedAgain(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Supervisor `unblock` flow emits `epic-wedged` escalation wakes
 func TestUnblockEmitsWedgedEpicWake(t *testing.T) {
 	h := newUbHarness(t, UnblockClient{
 		ClientID: "host1",

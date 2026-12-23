@@ -11,6 +11,8 @@ import (
 // TestStoreCarriesResearchRequests: the board carries the pending research
 // requests folded from the scheduler journal, in journal order, with the
 // settled ones gone, and ForDomain does not narrow them.
+//
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Pending research requests fold
 func TestStoreCarriesResearchRequests(t *testing.T) {
 	s, _ := newStore(t)
 	request := func(bead, domain string) events.Event {

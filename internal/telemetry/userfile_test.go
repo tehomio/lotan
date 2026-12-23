@@ -124,6 +124,7 @@ func TestRenderOTLPFileRefusesUnreadable(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration precedence (R13)
 func TestUserFilePrecedence(t *testing.T) {
 	env := map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://env", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://env/logs", "LOTAN_TELEMETRY_DISABLED": "true", "LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES": "ignored=value", "LOTAN_TELEMETRY_SIGNALS_OFF": "traces", "LOTAN_TELEMETRY_LOCAL_LOG_MAX_BYTES": "0"}
 	get := func(k string) string { return env[k] }

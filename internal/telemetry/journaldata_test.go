@@ -21,6 +21,7 @@ func journalDataByKey(kvs []attribute.KeyValue) map[string]attribute.Value {
 	return m
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Journal data allowlist (R11)
 func TestJournalDataAttrsExportsOnlyAllowlistedScalars(t *testing.T) {
 	if telemetry.JournalDataAttrs(nil) != nil || telemetry.JournalDataAttrs(map[string]any{}) != nil {
 		t.Error("nil/empty map should yield nil")
@@ -192,6 +193,7 @@ func TestJournalDataAttrsEdges(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Other journal data is exported only as a size (R11)
 func TestJournalDataAttrsBoundsNonAllowlistedKeys(t *testing.T) {
 	p := telemetry.JournalDataPrefix
 	other := p + "_other.bytes"

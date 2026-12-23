@@ -153,6 +153,7 @@ func adhJSON(t *testing.T, stdout string) (map[string]any, string) {
 // hand-counted values, and every file under the state directory is
 // byte-identical before and after ("Orchestration adherence is readable for a
 // run with no summary").
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Orchestration adherence is readable for a run with no summary
 func TestAdherenceFromJournalsCommand(t *testing.T) {
 	cases := []struct{ run, want string }{
 		{adhFleetRun, adhWantFleet},

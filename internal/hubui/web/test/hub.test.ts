@@ -153,6 +153,7 @@ describe("supervisorAttentionCount", () => {
     expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(0);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
   it("never counts triaging escalations", () => {
     const supervisors = [supervisor({ openEscalations: 1, triagingEscalations: 6 })];
     expect(supervisorAttentionCount({ clients: [], states: {}, supervisors })).toBe(1);
@@ -160,6 +161,7 @@ describe("supervisorAttentionCount", () => {
 });
 
 describe("escalation dispositions", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI excludes `triaging` escalations from operator attention badges
   it("needs a decision unless parked or triaging, failing open on empty, absent or unknown dispositions", () => {
     const needs = (disposition?: string) =>
       isEscalationNeedsDecision(escalation({ disposition: disposition as "needs_decision" | undefined }));

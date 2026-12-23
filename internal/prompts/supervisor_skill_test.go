@@ -32,6 +32,7 @@ func skillHome(t *testing.T) string {
 
 // TestSupervisorSkillMovesIndependently: every file of the skill surface moves
 // SupervisorSkill and never the compaction or worker fingerprints.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Independent supervisor-skill fingerprinting
 func TestSupervisorSkillMovesIndependently(t *testing.T) {
 	home := skillHome(t)
 	cfg := baseConfig(t)
@@ -81,6 +82,7 @@ func TestSupervisorSkillMovesIndependently(t *testing.T) {
 // TestSupervisorSkillAutoDiscoversPluginSkills: any lotan-supervisor-*.md, any
 // lotan-supervisor-*/references/*.md and their overlays move SupervisorSkill
 // without a code change, and never the compaction fingerprint.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Auto-fingerprinting of all supervisor plugin skills and overlays
 func TestSupervisorSkillAutoDiscoversPluginSkills(t *testing.T) {
 	home := skillHome(t)
 	cfg := baseConfig(t)
@@ -113,6 +115,7 @@ func TestSupervisorSkillAutoDiscoversPluginSkills(t *testing.T) {
 // TestSupervisorSkillCustomPlugins: an enabled custom plugin's skill file,
 // absolute, ~-relative or repo-relative, is fingerprinted; a disabled one's is
 // not.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Auto-fingerprinting of all supervisor plugin skills and overlays
 func TestSupervisorSkillCustomPlugins(t *testing.T) {
 	home := skillHome(t)
 	cfg := baseConfig(t)
@@ -249,6 +252,7 @@ func TestSupervisorSkillChangedFrom(t *testing.T) {
 // user's own assets, overlay and ~-relative plugin skills. A decoy .lotan/ and a
 // relative plugin skill in the CWD are never read, and any included file moves
 // the digest.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#User-scoped `SupervisorSkill` fingerprinting outside repository scope
 func TestSupervisorSkillOutsideRepoScope(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

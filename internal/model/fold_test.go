@@ -480,6 +480,7 @@ func replayOverTheRebaseGuardsPrefix(name string) RunState {
 // candidate events return early before their bodies proves nothing about them.
 // TestTheRebaseGuardsPayloadReachesEveryFoldedBranch below is what keeps that
 // property from rotting.
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Targeted worker sync journals `run.synced`
 func TestNoVocabularyEventRetractsAConflictedRebase(t *testing.T) {
 	for _, name := range events.KnownEvents() {
 		if !replayOverTheRebaseGuardsPrefix(name).RebaseConflicted {
@@ -1932,6 +1933,7 @@ func addDrain(epic string) events.Event {
 	return evt(events.FocusSet, d{"epic": epic, addMode: events.FocusSetModeAdd})
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Focus is a set of drains
 func TestFoldFocusSetAddsADrain(t *testing.T) {
 	state := Replay("_scheduler", []events.Event{
 		tsEvt(events.FocusSet, events.ActorHuman, foldTS, d{
@@ -1954,6 +1956,7 @@ func TestFoldFocusSetAddsADrain(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Clearing ends one drain or every drain
 func TestFoldFocusClearedNamedEndsOneDrain(t *testing.T) {
 	state := Replay("_scheduler", []events.Event{
 		addDrain("A"), addDrain("B"),
@@ -1974,6 +1977,7 @@ func TestFoldFocusClearedNamedEndsOneDrain(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Clearing ends one drain or every drain
 func TestFoldFocusClearedBareEndsEveryDrain(t *testing.T) {
 	for name, data := range map[string]d{"no epic key": {}, "empty epic": {"epic": ""}} {
 		t.Run(name, func(t *testing.T) {
@@ -1987,6 +1991,7 @@ func TestFoldFocusClearedBareEndsEveryDrain(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Allowances belong to one drain
 func TestFoldFocusBeadAllowedAttachesToItsEpic(t *testing.T) {
 	allow := func(bead, epic string) events.Event {
 		return evt(events.FocusBeadAllowed, d{"bead": bead, events.FocusAllowedEpicKey: epic})
@@ -2013,6 +2018,7 @@ func TestFoldFocusBeadAllowedAttachesToItsEpic(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Focus is a set of drains
 func TestFoldFocusSetWithoutModeReplaces(t *testing.T) {
 	state := Replay("_scheduler", []events.Event{
 		evt(events.FocusSet, d{"epic": "A"}),
@@ -2037,6 +2043,7 @@ func TestFoldFocusSetWithoutModeReplaces(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Allowances belong to one drain
 func TestFoldFocusBeadAllowedWithoutEpicNeedsExactlyOneDrain(t *testing.T) {
 	one := Replay("_scheduler", []events.Event{
 		evt(events.FocusSet, d{"epic": "A"}),

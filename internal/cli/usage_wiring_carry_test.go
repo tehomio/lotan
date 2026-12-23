@@ -53,6 +53,7 @@ func bothFresh(t *testing.T, f *readerFixture, at time.Time) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#The readability notice names the account's effect
 func TestEpisodeEffect(t *testing.T) {
 	for s, want := range map[accountState]string{
 		stateStale:  "its last reading counts as a lower bound",

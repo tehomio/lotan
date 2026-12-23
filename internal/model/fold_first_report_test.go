@@ -22,6 +22,7 @@ func spawnedWithWrapper(extra ...events.Event) []events.Event {
 	return append(base, extra...)
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Worker sandbox event
 func TestAwaitingFirstReportOnlyWrapperEventsKeepIt(t *testing.T) {
 	if !Replay("tevel-a1", spawnedWithWrapper()).AwaitingFirstReport {
 		t.Fatal("spawn + worker.started should be awaiting the first report")

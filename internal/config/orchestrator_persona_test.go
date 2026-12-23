@@ -17,6 +17,7 @@ func personaBody(value string) string {
 	return "[worker]\norchestrator_persona = \"" + value + "\"\n"
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker orchestrator persona key
 func TestOrchestratorPersonaDefault(t *testing.T) {
 	isolateEnv(t)
 	if got := DefaultWorker().OrchestratorPersona; got != "build-orchestrator" {
@@ -34,6 +35,7 @@ func TestOrchestratorPersonaDefault(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker orchestrator persona key
 func TestOrchestratorPersonaLayersMerge(t *testing.T) {
 	for _, tc := range []struct {
 		name, committed, local, explicit, want string
@@ -62,6 +64,7 @@ func TestOrchestratorPersonaLayersMerge(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker orchestrator persona key
 func TestOrchestratorPersonaInvalidRefusedNamingKeyAndLayer(t *testing.T) {
 	for _, tc := range []struct {
 		name, tomlValue, raw string
@@ -117,6 +120,7 @@ func TestOrchestratorPersonaInvalidNamesTheSettingLayer(t *testing.T) {
 	requireRefusalNaming(t, "explicit BAD", err, explicit)
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker orchestrator persona key
 func TestOrchestratorPersonaInvalidType(t *testing.T) {
 	body := "[worker]\norchestrator_persona = 3\n"
 	_, err := loadNeutral(t, body)
@@ -133,6 +137,8 @@ func TestOrchestratorPersonaInvalidCaseVariantIsUnknown(t *testing.T) {
 // of [worker] fallback_persona: any value loads, none of it reaches the
 // effective setting, and each defining file costs exactly one warning that
 // names the key and the file.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker fallback persona key is retired
 func TestRetiredFallbackPersonaWarnsOncePerFileAndIsIgnored(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"valid persona", "[worker]\nfallback_persona = \"senior-engineer\"\n"},
@@ -172,6 +178,7 @@ func TestRetiredFallbackPersonaWarnsOncePerFileAndIsIgnored(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker fallback persona key is retired
 func TestRetiredFallbackPersonaWarnsForEachDefiningFile(t *testing.T) {
 	isolateEnv(t)
 	buf := captureRetiredKeyWarnings(t)
@@ -198,6 +205,7 @@ func TestRetiredFallbackPersonaWarnsForEachDefiningFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker fallback persona key is retired
 func TestRetiredFallbackPersonaIsNotUnknownAndDoesNotMaskSiblings(t *testing.T) {
 	isolateEnv(t)
 	captureRetiredKeyWarnings(t)

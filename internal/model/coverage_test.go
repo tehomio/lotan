@@ -25,6 +25,8 @@ import (
 //     nothing is hidden by the record being ignorable.
 //   - WorkerStarted — the preamble's name-driven flag, which worker.limits
 //     legitimately sets.
+//
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Worker sandbox event
 func TestDeclaredNoOpsReallyFoldNothing(t *testing.T) {
 	if len(deliberateNoOps) == 0 {
 		t.Fatal("deliberateNoOps is empty: this test would pass vacuously")

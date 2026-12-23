@@ -58,6 +58,7 @@ func assertBundleMatchesPayload(t *testing.T, dest string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init installs harness assets only with --user
 func TestInitInstallsHarnessBundleAndNamesDestination(t *testing.T) {
 	t.Run("json", func(t *testing.T) {
 		repo, dest := harnessSetup(t)
@@ -128,6 +129,7 @@ func repoPiDir(t *testing.T) string {
 	return pi
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init installs harness assets only with --user
 func TestInitRepoScopeWritesNothingUnderPiDirAndNotesUserScopeOnce(t *testing.T) {
 	t.Run("json", func(t *testing.T) {
 		repo, _ := initBare(t)
@@ -198,6 +200,7 @@ func TestInitRepoScopeAlreadyInstalledNotesUserScopeOnce(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init installs harness assets only with --user
 func TestInitUserScopeOutputCarriesNoRepoScopeNote(t *testing.T) {
 	repo, dest := harnessSetup(t)
 	code, out, errs := runCapture(t, initArgv(repo, true, nil, "--yes")...)
