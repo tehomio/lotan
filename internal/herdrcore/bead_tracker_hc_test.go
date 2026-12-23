@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -126,7 +127,7 @@ for arg in "$@"; do
   first=0
 done
 printf '\n' >> "` + logPath + `"
-exit ` + string(rune('0'+exitCode)) + `
+exit ` + strconv.Itoa(exitCode) + `
 `
 	writeExecutableStub(t, s.binDir, name, body)
 }

@@ -451,7 +451,7 @@ func TestPaneProviderResearchPersonaSkipsOrchestratorFloor(t *testing.T) {
 
 // TestPaneProviderNilOrders: nil orders without direct seam stays anthropic,
 // fails closed on CrossFamily, and makes zero runner calls.
-// @spec-ref: openspec/specs/lotan/worker/spec.md#The throttle off applies no swap
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Same-family fallback is applied per pane worktree
 func TestPaneProviderNilOrders(t *testing.T) {
 	s := paneProviderScheduler(t, paneProviderSettings, nil)
 	runner := &process.RecordingRunner{}
