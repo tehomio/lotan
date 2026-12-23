@@ -1,0 +1,4 @@
+M	cmd/jobsd/main.go
+M	go.mod
+A	internal/grpcapi/server.go
+A	proto/jobs/v1/jobs.proto

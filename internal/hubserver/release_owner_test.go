@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/hubdeploy"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -295,6 +296,7 @@ func TestReleaseOwnerEnforcementSupervisorRefusalsAndAdminWarnings(t *testing.T)
 		clockMu.Unlock()
 	}
 
+	const goodSHA, offBranchSHA = "abc1234", "2222222222222222222222222222222222222222"
 	st := openTestStore(t)
 	seedRepo(t, st)
 	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
@@ -327,6 +329,14 @@ func TestReleaseOwnerEnforcementSupervisorRefusalsAndAdminWarnings(t *testing.T)
 		PullRequests: prs,
 		Closeout:     closeout,
 		Deployer:     deployer,
+		// Every deploy, an admin's included, needs a default-branch commit
+		// (#610); only goodSHA is on it.
+		DeployCommitCheck: func(_ context.Context, _ hubstore.Repo, commit string) error {
+			if commitSHAsMatch(commit, goodSHA) {
+				return nil
+			}
+			return hubdeploy.ErrCommitNotOnDefaultBranch
+		},
 	})
 
 	aaronTok := mint(t, st, "aaron", RoleAdmin)
@@ -419,7 +429,32 @@ func TestReleaseOwnerEnforcementSupervisorRefusalsAndAdminWarnings(t *testing.T)
 	if code != http.StatusCreated || !hasWarning(body, "release-owned-by:aaron") {
 		t.Fatalf("bob fix bead = %d %v", code, body)
 	}
-	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", bobTok, `{"adapter":"prod"}`)
+	// No admin, owner or not, deploys without a default-branch commit.
+	for _, admin := range []struct{ name, tok string }{{"aaron", aaronTok}, {"bob", bobTok}} {
+		for _, req := range []string{`{"adapter":"prod"}`, `{"adapter":"prod","deploySha":"` + offBranchSHA + `"}`} {
+			code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", admin.tok, req)
+			if code != http.StatusConflict || body["error"] != "commit-not-on-default-branch" {
+				t.Fatalf("%s deploy %s = %d %v, want 409 commit-not-on-default-branch", admin.name, req, code, body)
+			}
+		}
+	}
+	if n := deployer.count(); n != 0 {
+		t.Fatalf("deployer ran %d time(s) without a default-branch commit, want 0", n)
+	}
+	deployRows := auditRows(t, base, testToken, "action="+actionDeploy)
+	for _, name := range []string{"aaron", "bob"} {
+		denied := 0
+		for _, r := range deployRows {
+			if r["actorName"] == name && r["actorRole"] == RoleAdmin && r["outcome"] == AuditDenied {
+				denied++
+			}
+		}
+		if denied != 2 {
+			t.Fatalf("denied deploy audit rows by admin %s = %d, want 2: %v", name, denied, deployRows)
+		}
+	}
+
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", bobTok, `{"adapter":"prod","deploySha":"`+goodSHA+`"}`)
 	if code != http.StatusOK || !hasWarning(body, "release-owned-by:aaron") {
 		t.Fatalf("bob deploy = %d %v", code, body)
 	}
@@ -438,7 +473,7 @@ func TestReleaseOwnerEnforcementSupervisorRefusalsAndAdminWarnings(t *testing.T)
 
 	// Owner (aaron) acts with no warning and advances lastActiveAt.
 	advance(15 * time.Minute)
-	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", aaronTok, `{"adapter":"prod"}`)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", aaronTok, `{"adapter":"prod","deploySha":"`+goodSHA+`"}`)
 	if code != http.StatusOK || body["warnings"] != nil {
 		t.Fatalf("owner deploy = %d %v, want 200 with no warnings", code, body)
 	}
@@ -454,7 +489,7 @@ func TestReleaseOwnerEnforcementSupervisorRefusalsAndAdminWarnings(t *testing.T)
 	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", testToken, `{"prs":[510]}`); code != http.StatusOK {
 		t.Fatalf("admin-token-file take = %d %v", code, body)
 	}
-	code, body = apiJSONWithHeaders(t, http.MethodPost, base+actionRepoURL+"/deploy", `{"adapter":"prod"}`, map[string]string{
+	code, body = apiJSONWithHeaders(t, http.MethodPost, base+actionRepoURL+"/deploy", `{"adapter":"prod","deploySha":"`+goodSHA+`"}`, map[string]string{
 		"Authorization":  "Bearer " + testToken,
 		HeaderLotanActor: "supervisor/sup-fallback",
 	})
@@ -473,13 +508,14 @@ func TestReleaseOwnerUnreadableRecordFailureMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployer := &fakeDeployer{}
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: deployer})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Deployer: deployer, DeployCommitCheck: onDefaultBranch})
 	supTok := mint(t, st, "sup-1", RoleSupervisor, actionRepo)
 
-	if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", supTok, `{"adapter":"prod"}`); code != http.StatusServiceUnavailable {
-		t.Fatalf("supervisor deploy with corrupt owner = %d, want 503", code)
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", supTok, `{"adapter":"prod","deploySha":"abc1234"}`)
+	if msg, _ := body["message"].(string); code != http.StatusServiceUnavailable || !strings.Contains(msg, "release owner record is unreadable") {
+		t.Fatalf("supervisor deploy with corrupt owner = %d %v, want 503 naming the unreadable owner record", code, body)
 	}
-	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", testToken, `{"adapter":"prod"}`)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", testToken, `{"adapter":"prod","deploySha":"abc1234"}`)
 	if code != http.StatusOK || !hasWarning(body, "release-owner-unreadable") {
 		t.Fatalf("admin deploy with corrupt owner = %d %v, want 200 with release-owner-unreadable warning", code, body)
 	}

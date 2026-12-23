@@ -70,10 +70,10 @@ func isSupervisorServerAction(argv []string) bool {
 // supervisorServerActionUsage is the usage line of every action verb, after
 // "lotan supervisor ".
 var supervisorServerActionUsage = []string{
-	"bead create --hub-repo R --title T [--description D] [--type T] [--priority N] [--label L] [--parent ID] [--blocked-by ID] [--target-host H] [--target-tag T] [--drain [--drain-note N]] [--dedup-key K] [--fixes-bead ID] [--override] [--json]",
+	"bead create --hub-repo R --title T [--description D] [--type T] [--priority N] [--label L] [--parent ID] [--blocked-by ID] [--caused-by ID] [--metadata JSON] [--target-host H] [--target-tag T] [--drain [--drain-note N]] [--dedup-key K] [--fixes-bead ID] [--override] [--json]",
 	"bead list --hub-repo R [--status S] [--label L] [--type T] [--parent ID] [--query Q] [--limit N] [--json]",
 	"bead show --hub-repo R [--json] BEAD_ID",
-	"bead update --hub-repo R [--add-label L] [--remove-label L] [--note N] [--block REASON | --release REASON] [--dep ID[:blocks|parent-child]] [--json] BEAD_ID",
+	"bead update --hub-repo R [--add-label L] [--remove-label L] [--note N] [--block REASON | --release REASON] [--dep ID[:blocks|parent-child|caused-by]] [--caused-by ID] [--metadata JSON] [--json] BEAD_ID",
 	"bead close --hub-repo R --reason TEXT [--json] BEAD_ID",
 	"bead unblock --hub-repo R --reason TEXT [--approval ID] [--json] BEAD_ID",
 	"pr list --hub-repo R [--held | --deps] [--json]",
@@ -81,7 +81,7 @@ var supervisorServerActionUsage = []string{
 	"pr update-branch --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"pr closeout --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT [--json] EPIC_ID",
-	"deploy run --hub-repo R --adapter A [--bead ID] [--changed-file PATH] [--approval ID] [--json]",
+	"deploy run --hub-repo R --adapter A [--bead ID] [--deploy-sha SHA] [--changed-file PATH] [--approval ID] [--json]",
 	"release-train status|open|hold --hub-repo R [--note N | --deploy-hold[=false] --release-hold[=false] --patch-only --reason TEXT] [--json]",
 	"branch reset --client CLIENT_ID --branch B [--base-ref REF] --reason TEXT [--override] [--json]",
 	"audit [--hub-repo R] [--action A] [--since RFC3339] [--limit N] [--json]",
@@ -146,6 +146,8 @@ func (e *hubActionError) hint() string {
 		return fmt.Sprintf("bead %s is already open for this fix; depend on it (bead update --dep) instead of filing another", doc.ExistingBeadID)
 	case e.status == http.StatusConflict && e.code == "release-owned-by-other":
 		return "another actor owns the release for this repository; report to the operator and stop, do not retry"
+	case e.status == http.StatusConflict && e.code == "commit-not-on-default-branch":
+		return "deploys run only from commits already on the default branch; merge the branch first or defer to a post-merge bead"
 	}
 	return ""
 }
@@ -444,6 +446,19 @@ type beadDoc struct {
 	Status string `json:"status"`
 }
 
+// metadataArg validates a --metadata value: empty means none; anything else
+// must be one JSON object, which is sent as is.
+func metadataArg(v string) (json.RawMessage, error) {
+	if strings.TrimSpace(v) == "" {
+		return nil, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(v), &obj); err != nil || obj == nil {
+		return nil, errors.New("--metadata must be a JSON object")
+	}
+	return json.RawMessage(v), nil
+}
+
 func buildBeadCreate(fs *pflag.FlagSet) func() (serverAction, error) {
 	hubRepo := hubRepoFlag(fs)
 	title := fs.String("title", "", "bead title (required)")
@@ -453,6 +468,8 @@ func buildBeadCreate(fs *pflag.FlagSet) func() (serverAction, error) {
 	labels := fs.StringArray("label", nil, "label to add (repeatable)")
 	parent := fs.String("parent", "", "parent bead id")
 	blockedBy := fs.StringArray("blocked-by", nil, "bead that blocks this one (repeatable)")
+	causedBy := fs.StringArray("caused-by", nil, "bead or epic that caused this one, a non-blocking edge (repeatable)")
+	metadata := fs.String("metadata", "", "bead metadata as a JSON object")
 	targetHost := fs.String("target-host", "", "pin the bead to the worker host of that name")
 	targetTags := fs.StringArray("target-tag", nil, "worker tag the bead requires (repeatable)")
 	drain := fs.Bool("drain", false, "admit the new bead as a shared drain")
@@ -479,6 +496,12 @@ func buildBeadCreate(fs *pflag.FlagSet) func() (serverAction, error) {
 		set("labels", *labels, len(*labels) > 0)
 		set("parent", *parent, *parent != "")
 		set("blockedBy", *blockedBy, len(*blockedBy) > 0)
+		set("causedBy", *causedBy, len(*causedBy) > 0)
+		meta, err := metadataArg(*metadata)
+		if err != nil {
+			return serverAction{}, err
+		}
+		set("metadata", meta, meta != nil)
 		set("targetHost", *targetHost, *targetHost != "")
 		set("targetTags", *targetTags, len(*targetTags) > 0)
 		set("drain", *drain, *drain)
@@ -504,7 +527,9 @@ func buildBeadUpdate(fs *pflag.FlagSet) func() (serverAction, error) {
 	note := fs.String("note", "", "note to append")
 	block := fs.String("block", "", "block the bead with this reason")
 	release := fs.String("release", "", "return the bead to open with this reason")
-	deps := fs.StringArray("dep", nil, "dependency DEPENDS_ON[:blocks|parent-child] (repeatable)")
+	deps := fs.StringArray("dep", nil, "dependency DEPENDS_ON[:blocks|parent-child|caused-by] (repeatable)")
+	causedBy := fs.StringArray("caused-by", nil, "bead or epic that caused this one, a non-blocking edge (repeatable)")
+	metadata := fs.String("metadata", "", "replace the bead's metadata with a JSON object")
 	return func() (serverAction, error) {
 		id, err := oneArg(fs, "BEAD_ID")
 		if err != nil {
@@ -542,6 +567,16 @@ func buildBeadUpdate(fs *pflag.FlagSet) func() (serverAction, error) {
 				edits = append(edits, map[string]string{"dependsOn": on, "type": typ})
 			}
 			body["deps"] = edits
+		}
+		if len(*causedBy) > 0 {
+			body["causedBy"] = *causedBy
+		}
+		meta, err := metadataArg(*metadata)
+		if err != nil {
+			return serverAction{}, err
+		}
+		if meta != nil {
+			body["metadata"] = meta
 		}
 		if len(body) == 0 {
 			return serverAction{}, errors.New("nothing to update")
@@ -771,6 +806,7 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 	hubRepo := hubRepoFlag(fs)
 	adapter := fs.String("adapter", "", "trusted server deploy adapter (required)")
 	bead := fs.String("bead", "", "deploy bead id")
+	deploySHA := fs.String("deploy-sha", "", "commit SHA on the default branch to deploy")
 	files := fs.StringArray("changed-file", nil, "repo-relative path the deploy ships (repeatable)")
 	approval := fs.String("approval", "", "approval card id (default: the newest deploy card of the target)")
 	return func() (serverAction, error) {
@@ -783,6 +819,9 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 		body := map[string]any{"adapter": *adapter}
 		if *bead != "" {
 			body["beadId"] = *bead
+		}
+		if *deploySHA != "" {
+			body["deploySha"] = *deploySHA
 		}
 		if len(*files) > 0 {
 			body["changedFiles"] = *files

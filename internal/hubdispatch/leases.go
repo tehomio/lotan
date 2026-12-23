@@ -17,16 +17,20 @@ import (
 // liveStates are the non-terminal lease states: a bead in one has a lease.
 var liveStates = []hubstore.LeaseState{hubstore.LeasePendingAck, hubstore.LeaseActive, hubstore.LeaseCompleting}
 
-// sweepLocked releases pending_ack leases older than AckTimeout and expires
-// active leases past expires_at. Each bead is released in Dolt before its
+// sweepLocked applies the saved reports of completing leases, releases
+// pending_ack leases older than AckTimeout and expires active leases past
+// expires_at. Each bead is released in Dolt before its
 // lease leaves the live states, so a failed release leaves the lease for the
 // next sweep instead of stranding the bead in_progress. The lease's worker,
 // when attached, is told to abort it.
 func (d *Dispatcher) sweepLocked(ctx context.Context, now time.Time) error {
 	var errsOut []error
+	if err := d.applyReportsLocked(ctx, now); err != nil {
+		errsOut = append(errsOut, err)
+	}
 	pending, err := d.store.ListLeases(ctx, hubstore.LeaseFilter{States: []hubstore.LeaseState{hubstore.LeasePendingAck}})
 	if err != nil {
-		return err
+		return errors.Join(append(errsOut, err)...)
 	}
 	for _, l := range pending {
 		if now.Sub(l.ClaimedAt) < d.opts.AckTimeout {
@@ -105,7 +109,8 @@ var ErrLeaseNotLive = errors.New("hubdispatch: lease is not live")
 // Dolt with a [hub-lease-aborted] handoff note for re-dispatch, the lease
 // becomes aborted, and its worker (if attached) is ordered to kill the run.
 // It returns hubstore.ErrLeaseNotFound for an unknown lease and
-// ErrLeaseNotLive for one that already ended.
+// ErrLeaseNotLive for one that already ended. Aborting a completing lease
+// throws away its saved, not yet applied report.
 func (d *Dispatcher) AbortLease(ctx context.Context, leaseID, reason string) error {
 	defer d.flushVaultRevokes(ctx) // after the unlock below
 	d.mu.Lock()
@@ -160,6 +165,7 @@ func staleReason(l hubstore.Lease, err error, clientID string, fencing uint32) s
 // Capacity records a worker's free slots, hold reason and (when sent)
 // capabilities, and aborts every lease it reports holding that is no longer
 // its live lease: the reconnect of a worker whose leases expired meanwhile.
+// A completing lease is still live, so it is not aborted.
 func (d *Dispatcher) Capacity(ctx context.Context, clientID, sessionID string, c *hubpb.WorkerCapacity) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -237,9 +243,10 @@ func (d *Dispatcher) LeaseAck(ctx context.Context, clientID, sessionID string, a
 }
 
 // LeaseRenew extends each named active lease the worker holds by a full TTL
-// and answers LeaseRenewed for each. A lease the worker no longer holds (or
-// that is already past expires_at, which is expired on the spot) is answered
-// LeaseRenewed{valid:false} plus AbortLease.
+// and answers LeaseRenewed for each (a completing lease, whose report is
+// saved, is answered valid without an extension: it never expires). A lease
+// the worker no longer holds (or that is already past expires_at, which is
+// expired on the spot) is answered LeaseRenewed{valid:false} plus AbortLease.
 func (d *Dispatcher) LeaseRenew(ctx context.Context, clientID, sessionID string, r *hubpb.LeaseRenew) {
 	defer d.flushVaultRevokes(ctx) // after the unlock below
 	d.mu.Lock()
@@ -300,6 +307,12 @@ func (d *Dispatcher) renewedLocked(w *workerState, l hubstore.Lease, valid bool,
 // instead (acceptanceReportLocked). A report whose lease
 // or fencing token is not the worker's live lease is ignored: a fenced worker
 // never mutates Dolt.
+//
+// The report is saved on the lease (completing) before Dolt is touched, so a
+// tracker outage does not lose it: the worker never sends it again, and the
+// sweep re-applies a completing lease's saved report on every Tick, also
+// after a hub restart, until Dolt accepts it. The first saved report wins; a
+// repeated report for a completing lease only retries the saved one.
 func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string, r *hubpb.LeaseReport) {
 	defer d.flushVaultRevokes(ctx)    // after the unlock below
 	defer d.flushAcceptanceWakes(ctx) // after the unlock below
@@ -314,14 +327,58 @@ func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string
 		d.log.Info("hub dispatch: ignoring report", "lease", r.GetLeaseId(), "client", clientID, "reason", reason, "err", err)
 		return
 	}
-	outcome := strings.ToLower(strings.TrimSpace(r.GetOutcome()))
-	detail := strings.TrimSpace(r.GetReason())
+	if l.State != hubstore.LeaseCompleting {
+		outcome := strings.ToLower(strings.TrimSpace(r.GetOutcome()))
+		detail := strings.TrimSpace(r.GetReason())
+		if err := d.store.TransitionLease(ctx, hubstore.LeaseTransition{
+			LeaseID: l.LeaseID, Fencing: l.FencingToken,
+			From: []hubstore.LeaseState{hubstore.LeasePendingAck, hubstore.LeaseActive},
+			To:   hubstore.LeaseCompleting, Reason: "report pending: " + outcome, Now: now,
+			Report: &hubstore.LeaseReport{Outcome: outcome, Detail: detail},
+		}); err != nil {
+			d.log.Warn("hub dispatch: saving report", "lease", l.LeaseID, "outcome", outcome, "err", err)
+			return
+		}
+		l.State, l.ReportOutcome, l.ReportDetail = hubstore.LeaseCompleting, outcome, detail
+		// The run is over: its Vault token goes now (spec: revoke on
+		// LeaseReport); the revoke at release repeats harmlessly.
+		d.queueVaultRevokeLocked(l.LeaseID)
+	}
+	if err := d.applyReportLocked(ctx, l, now); err != nil {
+		d.log.Warn("hub dispatch: lease report pending; will retry", "lease", l.LeaseID, "outcome", l.ReportOutcome, "err", err)
+	}
+}
+
+// applyReportsLocked re-applies the saved report of every completing lease;
+// a lease whose report Dolt still refuses stays completing for the next
+// sweep.
+func (d *Dispatcher) applyReportsLocked(ctx context.Context, now time.Time) error {
+	completing, err := d.store.ListLeases(ctx, hubstore.LeaseFilter{States: []hubstore.LeaseState{hubstore.LeaseCompleting}})
+	if err != nil {
+		return err
+	}
+	var errsOut []error
+	for _, l := range completing {
+		if err := d.applyReportLocked(ctx, l, now); err != nil {
+			errsOut = append(errsOut, fmt.Errorf("lease %s: report pending: %w", l.LeaseID, err))
+		}
+	}
+	return errors.Join(errsOut...)
+}
+
+// applyReportLocked applies the saved report of the completing lease l to
+// Dolt and releases the lease (see LeaseReport). Every tracker write is safe
+// to repeat, so a retry after a partial apply (or a crash between the Dolt
+// write and the release) changes nothing twice. A tracker error is returned
+// and leaves the lease completing; a bead that no longer exists drops the
+// report and releases the lease.
+func (d *Dispatcher) applyReportLocked(ctx context.Context, l hubstore.Lease, now time.Time) error {
+	outcome, detail := l.ReportOutcome, l.ReportDetail
 	tr, err := d.trackerFor(ctx, l.HubRepoID)
 	if err != nil {
-		d.log.Warn("hub dispatch: report tracker", "lease", l.LeaseID, "err", err)
-		return
+		return err
 	}
-	who := fmt.Sprintf("lease %s on worker %s (fencing_token %d)", l.LeaseID, clientID, l.FencingToken)
+	who := fmt.Sprintf("lease %s on worker %s (fencing_token %d)", l.LeaseID, l.WorkerClientID, l.FencingToken)
 	switch {
 	case l.Workflow == events.WorkflowAcceptance:
 		// The report carries the acceptance manifest, not a close: the hub
@@ -346,23 +403,28 @@ func (d *Dispatcher) LeaseReport(ctx context.Context, clientID, sessionID string
 	default:
 		err = tr.Release(l.BeadID, fmt.Sprintf("%s %s ended %s: %s", NoteLeaseFailed, who, outcome, detail))
 	}
-	if err != nil {
-		d.log.Warn("hub dispatch: applying report", "lease", l.LeaseID, "outcome", outcome, "err", err)
-		return
+	beadGone := errors.Is(err, beads.ErrNotFound)
+	if err != nil && !beadGone {
+		return err
 	}
 	reason := outcome
-	if detail != "" {
+	switch {
+	case beadGone:
+		d.log.Warn("hub dispatch: bead of reported lease not found; report dropped", "lease", l.LeaseID, "bead", l.BeadID, "err", err)
+		reason += ": bead not found; report dropped"
+	case detail != "":
 		reason += ": " + detail
 	}
 	if err := d.store.TransitionLease(ctx, hubstore.LeaseTransition{
-		LeaseID: l.LeaseID, Fencing: l.FencingToken, From: liveStates, To: hubstore.LeaseReleased, Reason: reason, Now: now,
+		LeaseID: l.LeaseID, Fencing: l.FencingToken, From: []hubstore.LeaseState{hubstore.LeaseCompleting},
+		To: hubstore.LeaseReleased, Reason: reason, Now: now,
 	}); err != nil {
-		d.log.Warn("hub dispatch: closing reported lease", "lease", l.LeaseID, "err", err)
-		return
+		return fmt.Errorf("closing reported lease: %w", err)
 	}
-	if outcome == OutcomeCompleted && l.Workflow != events.WorkflowResearch {
+	if !beadGone && outcome == OutcomeCompleted && l.Workflow != events.WorkflowResearch {
 		d.removeClosedBeadDrainLocked(ctx, l.HubRepoID, l.BeadID)
 	}
 	d.queueVaultRevokeLocked(l.LeaseID)
 	d.Wake()
+	return nil
 }

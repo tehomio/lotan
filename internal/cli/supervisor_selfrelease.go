@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorrun"
 	"github.com/tehomio/lotan/internal/term"
+	"github.com/tehomio/lotan/internal/update"
 )
 
 const supervisorSelfReleaseRunSchema = "lotan.supervisor.self-release.run/v1"
@@ -268,16 +269,61 @@ type localReleaseHost struct {
 	// current is the config of the repository this supervisor runs in; the
 	// zero value (no RepoRoot) means it runs outside one.
 	current config.Config
+	// exeOverride lets tests point localReleaseHost at a temp binary.
+	exeOverride string
 }
 
 var _ supervisorflows.SelfReleaseHost = localReleaseHost{}
 
 func (h localReleaseHost) exe() (string, error) {
+	if h.exeOverride != "" {
+		return h.exeOverride, nil
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
 	return filepath.EvalSymlinks(exe)
+}
+
+func (h localReleaseHost) CaptureSnapshot(_ context.Context, currentVersion string) (string, error) {
+	exe, err := h.exe()
+	if err != nil {
+		return "", err
+	}
+	ver := strings.TrimSpace(currentVersion)
+	if ver == "" && h.run != nil {
+		if res, rerr := h.run.Run([]string{exe, "--version"}, process.Options{Timeout: reload.PreflightTimeout, NoCheck: true}); rerr == nil && res.ReturnCode == 0 {
+			ver = strings.TrimSpace(res.Stdout)
+		}
+	}
+	if ver == "" {
+		ver = version
+	}
+	m, err := update.CaptureSnapshot(update.SnapshotOptions{
+		Version: ver,
+		ExePath: exe,
+	})
+	if err != nil {
+		return "", err
+	}
+	return m.SnapshotID, nil
+}
+
+func (h localReleaseHost) Rollback(ctx context.Context, snapshotID, blockedVersion, reason string) error {
+	exe, err := h.exe()
+	if err != nil {
+		return err
+	}
+	_, err = update.Rollback(ctx, update.RollbackRequest{
+		SnapshotID:     snapshotID,
+		BlockedVersion: blockedVersion,
+		Reason:         reason,
+		Exe:            exe,
+		RepoRoot:       h.current.RepoRoot,
+		Runner:         h.run,
+	})
+	return err
 }
 
 func (h localReleaseHost) Install(_ context.Context, candidate, version string) error {

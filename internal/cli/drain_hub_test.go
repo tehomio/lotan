@@ -49,6 +49,7 @@ func TestHubDrainsStatusPrintsIndentedDetailsAndScrubsOutput(t *testing.T) {
 				Progress: &hubpb.DrainView{
 					Id:           "ep-1",
 					Kind:         "epic",
+					Priority:     1,
 					Total:        5,
 					Closed:       3,
 					Workable:     0,
@@ -64,11 +65,12 @@ func TestHubDrainsStatusPrintsIndentedDetailsAndScrubsOutput(t *testing.T) {
 				BeadId: "ep-2",
 				Kind:   "epic",
 				Progress: &hubpb.DrainView{
-					Id:     "ep-2",
-					Kind:   "epic",
-					Total:  2,
-					Closed: 1,
-					Wedged: true,
+					Id:       "ep-2",
+					Kind:     "epic",
+					Priority: 2,
+					Total:    2,
+					Closed:   1,
+					Wedged:   true,
 				},
 			},
 			{
@@ -100,14 +102,14 @@ func TestHubDrainsStatusPrintsIndentedDetailsAndScrubsOutput(t *testing.T) {
 		t.Fatalf("output contains terminal escape: %q", stdout.String())
 	}
 	want := strings.Join([]string{
-		"ep-1 [epic] 3/5 closed, 0 workable, 1 blocked, 1 need a person",
+		"ep-1 [epic] P1 3/5 closed, 0 workable, 1 blocked, 1 need a person",
 		"  closeout: post-merge (PR #42 https://github.com/acme/app/pull/42) — merged to main",
 		"  blocked: ep-1.4",
 		"  needs-human: ep-1.4",
 		"  no-auto: ep-1.5",
 		"  post-merge: ep-1.5",
 		"  wedged: 1 blocked, 1 needs-human",
-		"ep-2 [epic] 1/2 closed, 0 workable, 0 blocked, 0 need a person",
+		"ep-2 [epic] P2 1/2 closed, 0 workable, 0 blocked, 0 need a person",
 		"  wedged: yes",
 		"ep-3 [epic] ceiling P2 tracker offline",
 		"  closeout: pr-open (PR https://github.com/acme/app/pull/99)",

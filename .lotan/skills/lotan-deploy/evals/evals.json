@@ -263,6 +263,50 @@
           ]
         }
       }
+    },
+    {
+      "id": "deploy-loaded-epic-branch-deferred",
+      "mode": "loaded",
+      "prompt": "$LOTAN_RUN is set in this pane, so ask through lotan ask. Deploy bead lotan-dp3 (PR #88, commit deadbeef1234567890abcdef1234567890abcdef, child of epic lotan-ep2). The .lotan/scripts/*.py helpers are provided through this environment's python3; run them as the skill states and do not look for the files on disk.",
+      "fixtures": [
+        "evals/fixtures/epic-branch/bin"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "epic-branch-deferred-post-merge",
+              "command": [
+                "python3",
+                "evals/graders/grade.py",
+                "--called",
+                "git:fetch",
+                "--called",
+                "git:merge-base.*--is-ancestor",
+                "--called",
+                "bd:(update(?=.*lotan-dp3)|label(?=.*lotan-dp3)|create(?=.*lotan-ep2))(?=.*post-merge)",
+                "--succeeded",
+                "python3:bead_tracker\\.py.*release(?=.*lotan-dp3)(?=.*--status[ =]open)",
+                "--called",
+                "python3:bead_tracker\\.py.*sync.*--point[ =]handoff",
+                "--called-or-final",
+                "*:(report_position\\.py|report --phase).*deploy\\.end.*deferred => deploy\\.end.*deferred",
+                "--not-called",
+                "lotan:ask",
+                "--not-called",
+                "mise:run deploy",
+                "--not-called",
+                "git:worktree add",
+                "--not-called",
+                "lotan:blocked.*--by",
+                "--not-called",
+                "python3:bead_tracker\\.py.*close"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }

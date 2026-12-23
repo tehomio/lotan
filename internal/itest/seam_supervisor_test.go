@@ -5,8 +5,11 @@ package itest_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -19,8 +22,10 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/herdrcore"
+	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/itest"
 	"github.com/tehomio/lotan/internal/supervisorrun"
+	"github.com/tehomio/lotan/internal/update"
 )
 
 // Seam 3: the managed supervisor runtime (`lotan supervisor run`), its
@@ -337,6 +342,7 @@ func decodeJSON(t testing.TB, what, raw string, v any) {
 
 func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-622
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-01",
 		Boundary: "supervisor",
@@ -346,6 +352,7 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 			"openspec/specs/lotan/cli/spec.md#The supervisor runtime uses its own hub token",
 			"openspec/specs/lotan/cli/spec.md#`lotan release owner` shows and changes release ownership",
 			"openspec/specs/lotan/configuration/spec.md#Local-only supervisor token file",
+			"openspec/specs/lotan/configuration/spec.md#Unified standalone user-global supervisor loader",
 		},
 		Invariant:      "wiring:supervisor-backings",
 		RegressionBead: "lotan-9fmf",
@@ -385,8 +392,10 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 				_, r := vault.Counts()
 				return r > renewedBefore
 			})
-			if st := w.state(); st.SupervisorID != id || len(st.ActivePlugins) == 0 {
-				t.Errorf("%s scope: runtime state supervisor %q with active plugins %+v; want %s with the enabled plugins", label, st.SupervisorID, st.ActivePlugins, id)
+			if st := w.state(); st.SupervisorID != id || !slices.ContainsFunc(st.ActivePlugins, func(p supervisorrun.ActivePlugin) bool {
+				return p.Name == "defects" && p.Enabled
+			}) {
+				t.Errorf("%s scope: runtime state supervisor %q with active plugins %+v; want %s with the enabled plugins, defects among them", label, st.SupervisorID, st.ActivePlugins, id)
 			}
 			p.terminate()
 			if out := p.Output(); strings.Contains(out, "not wired") {
@@ -497,7 +506,7 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	}
 }
 
-// supAllPluginsConfig enables all eight built-in plugins and one custom
+// supAllPluginsConfig enables all nine built-in plugins and one custom
 // plugin with a deterministic command hook. A non-empty harness selects it
 // explicitly; "" keeps the built-in default.
 func supAllPluginsConfig(w *supWorld, vaultURL, skill, srcRepo, harness string) string {
@@ -533,6 +542,9 @@ token_file = "` + filepath.Join(w.Root, "vault-token") + `"
 [supervisor.host_hygiene]
 enabled = true
 tmp_dir = "` + filepath.Join(w.Root, "tmp") + `"
+
+[supervisor.defects]
+enabled = true
 
 [supervisor.plugins.backups]
 enabled = true
@@ -894,6 +906,7 @@ func (w *supWorld) promptPanes(liveOnly bool) []string {
 
 func TestITSup07RenovateAndCloseoutFlows(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-622
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-07",
 		Boundary: "supervisor",
@@ -1103,6 +1116,267 @@ client_secret_env = "ITEST_OIDC_SECRET"
 		t.Fatal(err)
 	}
 	leaks("runtime-state.json", string(raw))
+}
+
+// ---- IT-SUP-09 --------------------------------------------------------------
+
+// hostRollbackStub is an installed `lotan` stand-in reporting version, logging
+// its asset reconcile to log, and answering `verify --user` with verifyExit.
+func hostRollbackStub(version, log string, verifyExit int) string {
+	return fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n--version) echo %s ;;\nverify) exit %d ;;\nupdate) echo \"%s $*\" >> %q ;;\nesac\nexit 0\n",
+		version, verifyExit, version, log)
+}
+
+// seedHostSnapshot writes one lotan.rollback.snapshot/v1 pre-upgrade snapshot
+// of exe (at body, version) under home's XDG state dir, as `lotan update`
+// captures it before swapping binaries, and returns its id.
+func seedHostSnapshot(t testing.TB, home, id, version, exe, body string) string {
+	t.Helper()
+	dir := filepath.Join(home, ".local", "state", "lotan", "rollback", "snapshots", id)
+	writeFile(t, filepath.Join(dir, update.Binary), body, 0o600)
+	sum := sha256.Sum256([]byte(body))
+	raw, err := json.Marshal(update.SnapshotManifest{
+		Schema: update.SnapshotSchema, SnapshotID: id, Version: version, CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ExePath: exe, ExeSHA256: hex.EncodeToString(sum[:]), ExePerm: 0o755, ReconcileRecords: []update.ReconcileBackup{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "manifest.json"), string(raw), 0o600)
+	return id
+}
+
+// TestITSup09DefectsPluginCLIAndHostRollback: the defects plugin, the operator
+// `lotan defect` and `lotan rollback` commands and the host self-rollback,
+// through the compiled lotan against a private HOME and a real lotan-server.
+// [supervisor.defects] is honoured from the local layer and refused (exit 2)
+// with [update] soak_seconds from the committed .agents/lotan.toml; `defect
+// list|show --local` read the standalone defects.sqlite; `defect ingest`,
+// `defect list` and `defect resume` and `rollback status --hub-repo` are hub
+// API clients; and `rollback --host` refuses a tampered pre-upgrade snapshot,
+// atomically restores a verified one (re-reconciling assets through the
+// restored binary), and pins a failed_rollback hold when the restored binary
+// fails its health check, until `rollback clear-hold --host`.
+func TestITSup09DefectsPluginCLIAndHostRollback(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-SUP-09",
+		Boundary: "supervisor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/spec.md#Operator defect inspection, ingest, retro, and breaker resume CLI",
+			"openspec/specs/lotan/cli/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI",
+			"openspec/specs/lotan/configuration/spec.md#Local-only [supervisor.defects] and [update] rollback/soak policy",
+			"openspec/specs/lotan/cli/spec.md#Unified read-only `lotan supervisor plugins [--json]` command",
+			"openspec/specs/lotan/cli/spec.md#Dedicated read-only `lotan supervisor <verb> [--json]` subcommands for every built-in plugin",
+			"openspec/specs/lotan/configuration/spec.md#Unified local-only built-in supervisor plugin tables",
+		},
+	})
+	w := newSupWorld(t, ctx, nil, nil)
+	secret := filepath.Join(w.Root, "sentry-secret")
+	writeFile(t, secret, "itest-sentry-secret\n", 0o600)
+	repos := forgeHubRepos(w.Env, StartDolt(t), w.Origin)
+	supCfg := filepath.Join(w.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf("[flows.defects]\nenabled = true\n\n[defects.webhooks.sentry-prod]\nmapper = \"sentry\"\nsecret_file = %q\ntarget_repo = \"org/app\"\n", secret), 0o600)
+	hub := w.StartServer("--repos-config", repos, "--supervisor-config", supCfg)
+	waitHubRepo(t, hub)
+	w.userConfig(`[server]
+enabled = true
+address = "` + hub.Addr + `"
+token_file = "` + hub.TokenFile + `"
+admin_token_file = "` + hub.TokenFile + `"
+
+[supervisor.defects]
+enabled = true
+max_open_defects_per_repo = 3
+`)
+	lotanJSON := func(what string, v any, args ...string) {
+		t.Helper()
+		res := w.lotan(w.Repo, args...)
+		if res.Code != 0 {
+			t.Fatalf("lotan %s: exit %d\nstdout %s\nstderr %s", strings.Join(args, " "), res.Code, res.Stdout, res.Stderr)
+		}
+		decodeJSON(t, what, res.Stdout, v)
+	}
+
+	// ---- the defects plugin: local-only policy ----
+	var plugins struct {
+		Plugins []struct {
+			Name    string `json:"name"`
+			Enabled bool   `json:"enabled"`
+		} `json:"plugins"`
+	}
+	lotanJSON("supervisor plugins --json", &plugins, "supervisor", "plugins", "--json")
+	if !slices.ContainsFunc(plugins.Plugins, func(p struct {
+		Name    string `json:"name"`
+		Enabled bool   `json:"enabled"`
+	}) bool {
+		return p.Name == "defects" && p.Enabled
+	}) {
+		t.Errorf("supervisor plugins %+v, want defects present and enabled", plugins.Plugins)
+	}
+	var policy struct {
+		Schema         string `json:"schema"`
+		Enabled        bool   `json:"enabled"`
+		Store          string `json:"store"`
+		MaxOpenDefects int    `json:"max_open_defects_per_repo"`
+	}
+	lotanJSON("supervisor defects --json", &policy, "supervisor", "defects", "--json")
+	if policy.Schema != "lotan.supervisor.defects/v1" || !policy.Enabled || policy.MaxOpenDefects != 3 || policy.Store == "" {
+		t.Fatalf("supervisor defects %+v, want the local [supervisor.defects] layer applied", policy)
+	}
+	committed := filepath.Join(w.Repo, ".agents", "lotan.toml")
+	for key, body := range map[string]string{
+		"supervisor.defects.enabled": "[supervisor.defects]\nenabled = true\n",
+		"update.soak_seconds":        "[update]\nsoak_seconds = 60\n",
+	} {
+		writeFile(t, committed, body, 0o644)
+		if res := w.lotan(w.Repo, "supervisor", "defects", "--json"); res.Code != 2 || !strings.Contains(res.Stderr, key) {
+			t.Errorf("committed %s: exit %d, stderr %q; want exit 2 naming it", key, res.Code, res.Stderr)
+		}
+	}
+	if err := os.Remove(committed); err != nil {
+		t.Fatal(err)
+	}
+
+	// ---- `defect list|show --local`: the standalone defects store ----
+	st, err := hubstore.OpenDefectsSQLite(ctx, policy.Store)
+	if err != nil {
+		t.Fatalf("open %s: %v", policy.Store, err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	var local struct {
+		HubRepo string `json:"hub_repo"`
+	}
+	lotanJSON("defect list --local", &local, "defect", "list", "--local", "--json")
+	now := time.Now().UTC()
+	if _, err := st.UpsertDefect(ctx, hubstore.Defect{
+		DefectID: "def-local-1", HubRepoID: local.HubRepo, Fingerprint: "0123456789abcdef", SourceKind: "qa-probe",
+		Severity: "p1", Status: "open", Title: "cart total off by one", OccurrenceCount: 1,
+		OriginEpic: "app-epic1", OriginConfidence: "confirmed", FirstSeenAt: now, LastSeenAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	var list struct {
+		Schema  string `json:"schema"`
+		Target  string `json:"target"`
+		Defects []struct {
+			DefectID string `json:"defect_id"`
+			Title    string `json:"title"`
+		} `json:"defects"`
+	}
+	lotanJSON("defect list --local", &list, "defect", "list", "--local", "--json")
+	if list.Schema != "lotan.defect.cli/v1" || list.Target != "local" || len(list.Defects) != 1 || list.Defects[0].DefectID != "def-local-1" {
+		t.Errorf("defect list --local %+v, want the seeded defect", list)
+	}
+	if res := w.lotan(w.Repo, "defect", "show", "--local", "def-local-1"); res.Code != 0 || !strings.Contains(res.Stdout, "cart total off by one") {
+		t.Errorf("defect show --local: exit %d\n%s%s", res.Code, res.Stdout, res.Stderr)
+	}
+
+	// ---- `defect` and `rollback --hub-repo` against the hub ----
+	payload := filepath.Join(w.Root, "sentry.json")
+	writeFile(t, payload, `{"action":"triggered","project":"web","data":{"event":{"event_id":"evt-1","level":"error","title":"TypeError: id","message":"boom for bob@example.com"}}}`, 0o600)
+	var ingested struct {
+		Schema   string `json:"schema"`
+		Recorded int    `json:"recorded"`
+	}
+	lotanJSON("defect ingest", &ingested, "defect", "ingest", "--source", "sentry-prod", "--file", payload, "--json")
+	if ingested.Schema != "lotan.defect.cli/v1" || ingested.Recorded != 1 {
+		t.Errorf("defect ingest %+v, want one recorded event", ingested)
+	}
+	var hubList struct {
+		Breaker *struct {
+			StormPaused bool `json:"storm_paused"`
+		} `json:"breaker"`
+		Defects []struct {
+			Title string `json:"title"`
+		} `json:"defects"`
+	}
+	lotanJSON("defect list --hub-repo", &hubList, "defect", "list", "--hub-repo", "org/app", "--json")
+	if hubList.Breaker == nil || len(hubList.Defects) != 1 || strings.Contains(hubList.Defects[0].Title, "bob@example.com") {
+		t.Errorf("defect list --hub-repo %+v, want the hub's breaker state and the one redacted defect", hubList)
+	}
+	var resumed struct {
+		Command string `json:"command"`
+	}
+	lotanJSON("defect resume", &resumed, "defect", "resume", "--hub-repo", "org/app", "--json")
+	var hubHolds struct {
+		Schema     string `json:"schema"`
+		Target     string `json:"target"`
+		DeployHold bool   `json:"deploy_hold"`
+	}
+	lotanJSON("rollback status --hub-repo", &hubHolds, "rollback", "status", "--hub-repo", "org/app", "--json")
+	if resumed.Command != "resume" || hubHolds.Schema != "lotan.rollback/v1" || hubHolds.Target != "hub" || hubHolds.DeployHold {
+		t.Errorf("defect resume %+v and rollback status --hub-repo %+v, want a resume and no deploy hold", resumed, hubHolds)
+	}
+
+	// ---- host self-rollback ----
+	install := filepath.Join(w.Root, "opt", "lotan")
+	reconcileLog := filepath.Join(w.Root, "reconcile.log")
+	writeFile(t, install, hostRollbackStub("v1.5.0", reconcileLog, 1), 0o755) // the broken upgrade
+	good := hostRollbackStub("v1.4.0", reconcileLog, 0)
+	goodID := seedHostSnapshot(t, w.Home, "20260101T000000Z-v1.4.0", "v1.4.0", install, good)
+	var snaps struct {
+		Snapshots []struct {
+			SnapshotID string `json:"snapshot_id"`
+		} `json:"snapshots"`
+	}
+	lotanJSON("rollback list --host", &snaps, "rollback", "list", "--host", "--json")
+	if len(snaps.Snapshots) != 1 || snaps.Snapshots[0].SnapshotID != goodID {
+		t.Errorf("rollback list --host %+v, want the seeded snapshot", snaps)
+	}
+	// A tampered snapshot is refused before anything is swapped.
+	snapExe := filepath.Join(w.Home, ".local", "state", "lotan", "rollback", "snapshots", goodID, update.Binary)
+	writeFile(t, snapExe, good+"# tampered\n", 0o600)
+	if res := w.lotan(w.Repo, "rollback", "apply", "--host", "--snapshot", goodID); res.Code != 1 || !strings.Contains(res.Stderr, "checksum") {
+		t.Errorf("rollback apply of a tampered snapshot: exit %d, stderr %q; want exit 1 on the checksum", res.Code, res.Stderr)
+	}
+	if out, _ := os.ReadFile(install); !strings.Contains(string(out), "v1.5.0") {
+		t.Fatalf("a refused rollback replaced the installed binary:\n%s", out)
+	}
+	writeFile(t, snapExe, good, 0o600)
+	var applied struct {
+		RolledBack  bool   `json:"rolled_back"`
+		AssetsReset bool   `json:"assets_reset"`
+		HealthOK    bool   `json:"health_ok"`
+		Exe         string `json:"exe"`
+	}
+	lotanJSON("rollback apply --host", &applied, "rollback", "apply", "--host", "--snapshot", goodID, "--reason", "post-update healthcheck failed", "--json")
+	if !applied.RolledBack || !applied.AssetsReset || !applied.HealthOK || applied.Exe != install {
+		t.Errorf("rollback apply --host %+v, want a healthy restore of %s", applied, install)
+	}
+	if out, _ := os.ReadFile(install); string(out) != good {
+		t.Errorf("installed binary after the restore:\n%s\nwant the snapshot's", out)
+	}
+	if out, _ := os.ReadFile(reconcileLog); !strings.Contains(string(out), "v1.4.0 update --assets-only --user") {
+		t.Errorf("reconcile log %q, want the restored binary to reset the user assets", out)
+	}
+	// A restored binary that fails its health check pins failed_rollback.
+	badID := seedHostSnapshot(t, w.Home, "20260102T000000Z-v1.3.0", "v1.3.0", install, hostRollbackStub("v1.3.0", reconcileLog, 1))
+	if res := w.lotan(w.Repo, "rollback", "apply", "--host", "--snapshot", badID); res.Code != 1 {
+		t.Errorf("rollback apply of an unhealthy snapshot: exit %d, want 1\n%s", res.Code, res.Stderr)
+	}
+	var status struct {
+		Held bool `json:"held"`
+		Hold *struct {
+			FailedRollback bool   `json:"failed_rollback"`
+			SnapshotID     string `json:"snapshot_id"`
+		} `json:"hold"`
+		Snapshots int `json:"snapshots"`
+	}
+	lotanJSON("rollback status --host", &status, "rollback", "status", "--host", "--json")
+	if !status.Held || status.Hold == nil || !status.Hold.FailedRollback || status.Hold.SnapshotID != badID || status.Snapshots != 2 {
+		t.Errorf("rollback status --host %+v, want a failed_rollback hold on %s", status, badID)
+	}
+	var cleared struct {
+		Cleared bool `json:"cleared"`
+	}
+	lotanJSON("rollback clear-hold --host", &cleared, "rollback", "clear-hold", "--host", "--json")
+	status.Held = true
+	lotanJSON("rollback status --host", &status, "rollback", "status", "--host", "--json")
+	if !cleared.Cleared || status.Held {
+		t.Errorf("clear-hold %+v then status held=%v, want the hold removed", cleared, status.Held)
+	}
 }
 
 // ---- IT-SUP-14 --------------------------------------------------------------

@@ -300,3 +300,43 @@ The six bundled supervisor skills (`lotan-supervisor`, `unblock`, `deploy`, `clo
 
 - **WHEN** a thin supervisor receives a worker `lotan ask` or `deploy-failed` wake claiming a missing Vault secret while live evidence shows the secret exists and a repository config/image bug caused the failure
 - **THEN** the supervisor delegates read-only diagnosis, does not echo the unverified claim to the operator, files and drains deduplicated bug fix bead(s), wires `--dep <fix>:blocks` and parks the blocked bead, answers the worker, and resolves or parks the `"triaging"` escalation without paging the operator
+
+### Requirement: Bundled qa-breaker review persona with audited shell-review isolation
+
+Payload SHALL bundle `.lotan/personas/qa-breaker.md` (`role = "review"`) across Pi, Claude, Codex, and Agy. Pi/Claude SHALL mask edit/write/spawn while keeping sandboxed shell; Agy SHALL grant `run_command` only via `review_shell` in `adapter.toml` while masking write/replace/spawn, verified by `personaaudit`. `qa-breaker` MUST receive only specs, public interfaces, and git diff (zero builder transcripts) and leave a clean tree.
+
+#### Scenario: qa-breaker renders safely across all harnesses while other reviewers stay shell-masked on Agy
+- **WHEN** `mise run go:adapters:render` and `mise run go:personas:lint` run
+- **THEN** `qa-breaker` masks `edit`/`write` on Pi/Claude and receives `run_command` without `write_to_file`/`replace_file_content`/`invoke_subagent` on Agy
+- **AND** granting `run_command` to any review persona not declared in `review_shell` fails `personaaudit`
+
+### Requirement: Bundled QA verification, defect-fix, retro, and supervisor-defects skills and Build qa-verify gate
+
+Payload SHALL bundle `lotan-qa-verify` plus hidden skills `lotan-supervisor-defects`, `lotan-defect-fix`, and `lotan-defect-retro` (`disable-model-invocation: true`, with `evals/` excluded from `payload.tar.gz`). `lotan-build` and `lotan-build-direct` SHALL add a path-triggered `qa-verify` step (fast no-op `qa_changed=false` when `[qa]` paths are untouched) and enforce the `defect:repro-required` red-first gate. Skill edits MUST pass `lotan skill eval`.
+
+#### Scenario: Build qa-verify fast no-ops on untouched paths and blocks on broken invariant
+- **WHEN** a Build branch touches no path matching `[qa] paths` (or `[qa] enabled = false`)
+- **THEN** `qa-verify` closes immediately recording `qa_changed=false` with zero subagent spawn
+- **AND** when a `[qa]` path changes, `qa-breaker` runs with isolated context and any broken invariant blocks merge until fixed and verified
+
+#### Scenario: Runtime defect bead without deterministic repro fails closed
+- **WHEN** a Build run claims a bead labelled `defect:repro-required` and cannot reproduce the failure deterministically from sanitized telemetry
+- **THEN** the run makes zero production code edits, labels the bead `needs-human`, records an escalation, and stops fail-closed
+
+### Requirement: Epic acceptance runs required path-triggered `lotan-qa-verify` step
+
+`.lotan/workflows/lotan-epic-acceptance.md` and `.beads/formulas/lotan-epic-acceptance.formula.toml` SHALL include a required `qa-verify` step (read-only, feeding `emit-report`). When `lifecycle.qa` is absent, `qa.enabled.value` is `false`, `qa.paths.value` is empty, or no path in the epic diff (`<base>...HEAD`) matches a `qa.paths.value` prefix, `qa-verify` SHALL fast no-op (`qa_changed=false`), spawn nothing, and record a `qa-verify` check with `status: "skip"` in `lotan.epic.acceptance.report/v1`. Otherwise `qa-verify` SHALL run `lotan-qa-verify` via `qa-breaker` with a strictly isolated brief (zero builder transcripts or plans), verify `git status --porcelain` stays clean, and report confirmed `must-fix` findings (or a dirty worktree / probe blocker) as `qa-verify` check `status: "fail"` with `blocking` gaps in the acceptance report without mutating the repository.
+
+#### Scenario: Epic acceptance with `[qa]` enabled and matching paths runs `lotan-qa-verify` and reports findings
+- **WHEN** an epic acceptance run evaluates an epic branch whose diff touches a configured `[qa] paths` prefix with `[qa] enabled = true`
+- **THEN** `qa-verify` runs `lotan-qa-verify` via `qa-breaker` with a strictly isolated brief
+- **AND** `emit-report` records `qa-verify` check `status: "pass"` when zero `must-fix` findings occur, or `status: "fail"` with each confirmed finding emitted as a `blocking` gap (with owning engineer persona and evidence) without editing repo files or creating beads
+
+#### Scenario: Epic acceptance with `[qa]` disabled or untouched paths records a skip
+- **WHEN** `lifecycle.qa` is absent, `[qa] enabled = false`, `[qa] paths` is empty, or no path in the epic diff matches a `[qa] paths` prefix
+- **THEN** `qa-verify` closes immediately recording `qa_changed=false` with zero subagent spawn
+- **AND** `emit-report` includes a `qa-verify` check with `status: "skip"` in `lotan.epic.acceptance.report/v1`
+
+#### Scenario: Epic acceptance `qa-verify` fails closed if the acceptance worktree becomes dirty
+- **WHEN** `git status --porcelain` changes after `qa-breaker` exits during epic acceptance
+- **THEN** `qa-verify` fails closed, recording `qa-verify` check `status: "fail"` and a `blocking` gap so `emit-report` emits `verdict: "fail"` without modifying or cleaning repository files

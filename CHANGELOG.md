@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.17.1](https://github.com/tehomio/lotan/compare/v0.17.0...v0.17.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **closeout:** treat held action_required runs as pending, not CI failure ([#634](https://github.com/tehomio/lotan/issues/634)) ([511bcb3](https://github.com/tehomio/lotan/commit/511bcb318b98130cbdd837ac9a61da022354a9f6))
+* deploys run only from the default branch or CI ([#610](https://github.com/tehomio/lotan/issues/610)) ([4a415c7](https://github.com/tehomio/lotan/commit/4a415c7a3f60d564594fca1ebad5fca77747e91a))
+* **disk:** bound uv cache prune lock wait and tick reclaim time ([#632](https://github.com/tehomio/lotan/issues/632)) ([d8e8c98](https://github.com/tehomio/lotan/commit/d8e8c981319907e05a36f3213d3f399bf7bf4c82))
+* **hub:** apply lease reports that arrive during a tracker outage ([#629](https://github.com/tehomio/lotan/issues/629)) ([8e2b226](https://github.com/tehomio/lotan/commit/8e2b2269b16de2691291061d4183d3645a997d1e))
+* **hub:** lease epic acceptance before beads and show queued runs ([#633](https://github.com/tehomio/lotan/issues/633)) ([38f6828](https://github.com/tehomio/lotan/commit/38f6828a7d7b98cb5ea1f7e2a362fa3d7c65d644))
+* **skills:** make UX, deploy and docs-arch evals pass for a correct agent ([#611](https://github.com/tehomio/lotan/issues/611)) ([b7d839d](https://github.com/tehomio/lotan/commit/b7d839deca30772a0e1ae96b91f88e333872f086))
+
+## [0.17.0](https://github.com/tehomio/lotan/compare/v0.16.1...v0.17.0) (2026-12-23)
+
+
+### Features
+
+* **lgw5:** [epic] Closed-Loop QA Breaker & Automated Escaped-Defect Remediation (closed-loop-qa-escaped-defects) ([#510](https://github.com/tehomio/lotan/issues/510)) ([d9c828d](https://github.com/tehomio/lotan/commit/d9c828d972a3c25b51f28033751b5777be8a9440))
+* **te9ze:** Benchmark Scoring Validity, Runner Isolation & Golden Dataset Hardening ([#591](https://github.com/tehomio/lotan/issues/591)) ([14fc887](https://github.com/tehomio/lotan/commit/14fc88725c749a7eac612e6c6d86fea5c73302e9))
+
+
+### Bug Fixes
+
+* **itest:** fit Tier-1 integration suite in its 60s CI budget (lotan-0nbiy) ([#588](https://github.com/tehomio/lotan/issues/588)) ([c38addd](https://github.com/tehomio/lotan/commit/c38addd5117c3e0429dc5ad7a78ba298c95f80cc))
+
 ## [0.16.1](https://github.com/tehomio/lotan/compare/v0.16.0...v0.16.1) (2026-12-22)
 
 

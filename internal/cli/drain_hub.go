@@ -322,8 +322,8 @@ func (h *hubDrains) list(only string, status bool) int {
 		line := fmt.Sprintf("%s [%s] ceiling %s %s", d.GetBeadId(), d.GetKind(), ceiling, d.GetNote())
 		p := d.GetProgress()
 		if status && p != nil {
-			line = fmt.Sprintf("%s [%s] %d/%d closed, %d workable, %d blocked, %d need a person",
-				d.GetBeadId(), d.GetKind(), p.GetClosed(), p.GetTotal(), p.GetWorkable(), len(p.GetBlocked()), len(p.GetNeedsHuman()))
+			line = fmt.Sprintf("%s [%s] P%d %d/%d closed, %d workable, %d blocked, %d need a person",
+				d.GetBeadId(), d.GetKind(), p.GetPriority(), p.GetClosed(), p.GetTotal(), p.GetWorkable(), len(p.GetBlocked()), len(p.GetNeedsHuman()))
 		}
 		lines = append(lines, strings.TrimRight(line, " "))
 		if !status {
