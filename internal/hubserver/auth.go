@@ -755,6 +755,12 @@ func humanOnlyRoute(method string, seg []string) bool {
 		if len(seg) >= 6 && seg[4] == "release-train" && (seg[5] == "open" || seg[5] == "holds") {
 			return true
 		}
+		if len(seg) >= 7 && seg[4] == "release-plans" && seg[6] == "promote" {
+			return true
+		}
+		if len(seg) >= 7 && seg[4] == "release-qualifications" && seg[6] == "waive" {
+			return true
+		}
 		if len(seg) >= 7 && seg[4] == "epics" && seg[6] == "acceptance" {
 			return true
 		}
@@ -779,7 +785,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "deploy", "defects", "soaks", "rollback":
+			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "deploy", "defects", "soaks", "rollback":
 				return true, seg[3], "", ""
 			}
 		}

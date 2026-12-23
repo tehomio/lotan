@@ -27,6 +27,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
@@ -1734,12 +1735,22 @@ func (s *Server) mergeRequest(repo hubstore.Repo, pr supervisorforge.PRSummary, 
 	return req, nil
 }
 
-// gateRefusal writes the 409 for a release-train refusal of a merge.
+// gateRefusal writes the 409 for a release-train or release-pipeline refusal
+// of a merge. Plan and readiness gate reasons emit their specific 409 codes;
+// existing release-train reasons continue to emit "release-train-blocked".
 func (s *Server) gateRefusal(w http.ResponseWriter, r *http.Request, ev AuditEvent, err error) {
 	var blocked *hubcloseout.MergeBlockedError
 	reason := "blocked"
+	code := "release-train-blocked"
 	if errors.As(err, &blocked) {
 		reason = blocked.Reason
+		switch blocked.Reason {
+		case releasetrain.ReasonReleasePlanBlocked,
+			releasetrain.ReasonMigrationVersionCollision,
+			releasetrain.ReasonRCQualificationRequired,
+			releasetrain.ReasonReleasePromoteApprovalRequired:
+			code = blocked.Reason
+		}
 		detail := map[string]any{"reason": blocked.Reason, "classification": blocked.Class.String()}
 		if prev, ok := ev.Detail.(map[string]any); ok {
 			for k, v := range prev {
@@ -1751,7 +1762,7 @@ func (s *Server) gateRefusal(w http.ResponseWriter, r *http.Request, ev AuditEve
 		ev.Detail = detail
 	}
 	ev.Reason = reason
-	s.deny(w, r, ev, http.StatusConflict, "release-train-blocked", err.Error())
+	s.deny(w, r, ev, http.StatusConflict, code, err.Error())
 }
 
 // handlePRMerge serves POST /api/v1/repos/{repoId}/prs/{number}/merge: a
@@ -1815,6 +1826,10 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.fail(w, r, ev, gerr.Status, gerr.Code, gerr.Error())
+		return
+	}
+	if err := s.applyReleasePipelineGates(r.Context(), st, repo, &req); err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
@@ -2509,6 +2524,14 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.Kind == approvalKindReleasePRMerge && status == hubstore.ApprovalApproved {
 		s.decideReleasePRMergeApproval(w, r, st, a, body.Note, ev)
+		return
+	}
+	if a.Kind == releaseplan.PlanApproveKind {
+		s.decideReleasePlanApproval(w, r, st, a, status, body.Note, ev)
+		return
+	}
+	if a.Kind == releaseplan.PromoteKind && status == hubstore.ApprovalApproved {
+		s.decideReleasePromoteApproval(w, r, st, a, body.Note, ev)
 		return
 	}
 	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{ApprovalID: id, Status: status, DecidedBy: actor(r), Note: body.Note, Now: s.auth.now()})
