@@ -120,7 +120,7 @@ Persona: workflow-mechanic
 python3 .lotan/scripts/report_position.py build.packages-barrier "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
 ```
 
-1. Drive independent ready package arms up to `{{concurrency}}` in parallel by working `bd ready --mol <root-id>`.
+1. Drive independent ready package arms up to `{{concurrency}}` in parallel by working `bd ready --mol <root-id>`. If `{{goal_bead}}` carries `defect:repro-required`, enforce `lotan-defect-fix` (red-first deterministic repro before any production edit + `git blame`/PR `origin_epic` confirmation; if unreproducible, zero production edits, label `needs-human`, escalate, and stop fail-closed).
 2. Confirm every bonded package arm has merged cleanly into the run branch via `package_merge.py` and cleaned up its package worktree.
 3. Verify `{{run_worktree}}` is clean and passes the lifecycle `test` gate on the composed branch. If a real fork requires human input while `$LOTAN_RUN` is set, MUST ask via `lotan ask --question "..." --option "..." --timeout 3600` (max once; never plain text; hook `ask` prompts are exempt).
 """
@@ -147,11 +147,32 @@ python3 .lotan/scripts/report_position.py build.ux-verify "step=<step-id> mol=<r
 acceptance = "Untouched or unconfigured UX closed with ux_changed=false and no spawn; otherwise lotan-ux-verify passed every check required for the surface, fixes committed, and ux_changed=true recorded with evidence."
 
 [[steps]]
+id = "qa-verify"
+title = "Run context-isolated adversarial QA probes when the diff touches [qa] paths"
+phase = "implement"
+type = "task"
+needs = ["ux-verify"]
+description = """
+Persona: qa-breaker
+
+```sh
+python3 .lotan/scripts/report_position.py build.qa-verify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. Fast no-op: read `lotan --json status | jq .lifecycle.qa` and `git diff --name-status origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD` in `{{run_worktree}}`. If `lifecycle.qa` is null or absent, `qa.enabled.value` is `false`, `qa.paths.value` is empty, or no changed path starts with a `qa.paths.value` prefix, record `qa_changed=false` in this step's notes, close, and spawn nothing.
+2. Otherwise snapshot `git status --porcelain`, build a strictly isolated QA brief (worktree path, base ref, head SHA, `git diff origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD`, relevant OpenSpec requirements/invariants & public contracts, and `lifecycle.qa` — zero builder transcripts or plans), and spawn `qa-breaker` per `lotan-qa-verify` (ephemeral `$TMPDIR` probes, bounded by `max_probes` and `timeout_seconds`).
+3. Verify `git status --porcelain` is unchanged after `qa-breaker` exits; any dirty repo file fails closed.
+4. On any `must-fix` finding, route to the owning engineer to fix in `{{run_worktree}}`, add 1–3 minimal behavioral regression tests per broken invariant (hard ceiling 5 per change, gated by `test-verifier` and the anti-over-mocking rule), re-run the lifecycle `test` gate, commit, and re-verify. Zero confirmed defects means zero committed tests. Never close on failure.
+5. Record `qa_changed=true` with probes run, clean-tree status, and verdict in this step's notes.
+"""
+acceptance = "Untouched or disabled [qa] closed with qa_changed=false and no spawn; otherwise qa-breaker ran with isolated context, left a clean tree, and passed with zero unfixed must-fix findings."
+
+[[steps]]
 id = "docs-archive"
 title = "Consolidate cross-domain docs and archive OpenSpec if applicable"
 phase = "implement"
 type = "task"
-needs = ["ux-verify"]
+needs = ["qa-verify"]
 description = """
 Persona: technical-writer | architecture-documenter | workflow-mechanic
 

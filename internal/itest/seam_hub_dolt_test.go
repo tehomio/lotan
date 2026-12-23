@@ -27,11 +27,12 @@ import (
 // a drift in doltbeads' SQL fails a scenario instead of passing silently.
 //
 // It models the bd 1.2.x schema only as far as doltbeads reads it: issues
-// with status, priority, type, assignee, description, notes, labels and the
-// ephemeral flag, parent-child and blocks edges, comments, and the
-// issue_prefix config row Create mints ids from. It answers the filtered
-// List query, the ordered comment read and Create's inserts. Every write and
-// Dolt commit message is kept for the scenario to inspect.
+// with status, priority, type, assignee, description, notes, metadata,
+// labels and the ephemeral flag, parent-child, blocks and caused-by edges,
+// comments, and the issue_prefix config row Create mints ids from. It
+// answers the filtered List query, the ordered comment read and Create's
+// inserts. Every write and Dolt commit message is kept for the scenario to
+// inspect.
 type DoltServer struct {
 	// Addr is 127.0.0.1:<port>; Port is the port alone.
 	Addr string
@@ -68,9 +69,11 @@ type DoltIssue struct {
 	Labels                []string
 	// Ephemeral marks a wisp, which List never returns.
 	Ephemeral bool
-	// Parent is the parent-child target; Blockers are "blocks" targets.
+	// Parent is the parent-child target; Blockers are "blocks" targets;
+	// CausedBy are the non-blocking "caused-by" targets.
 	Parent   string
 	Blockers []string
+	CausedBy []string
 
 	created time.Time
 	closed  time.Time
@@ -115,6 +118,7 @@ func (d *DoltServer) Put(is DoltIssue) {
 	cp := is
 	cp.Labels = slices.Clone(is.Labels)
 	cp.Blockers = slices.Clone(is.Blockers)
+	cp.CausedBy = slices.Clone(is.CausedBy)
 	d.byID[is.ID] = &cp
 }
 
@@ -129,7 +133,25 @@ func (d *DoltServer) Issue(id string) (DoltIssue, bool) {
 	cp := *is
 	cp.Labels = slices.Clone(is.Labels)
 	cp.Blockers = slices.Clone(is.Blockers)
+	cp.CausedBy = slices.Clone(is.CausedBy)
 	return cp, true
+}
+
+// Issues returns a copy of every issue, in creation order.
+func (d *DoltServer) Issues() []DoltIssue {
+	d.mu.Lock()
+	ids := make([]string, 0, len(d.byID))
+	for _, is := range d.sortedLocked(func(*DoltIssue) bool { return true }) {
+		ids = append(ids, is.ID)
+	}
+	d.mu.Unlock()
+	out := make([]DoltIssue, 0, len(ids))
+	for _, id := range ids {
+		if is, ok := d.Issue(id); ok {
+			out = append(out, is)
+		}
+	}
+	return out
 }
 
 // Commits returns the Dolt commit messages so far.
@@ -547,6 +569,9 @@ func (d *DoltServer) query(m *myConn, raw string) error {
 			for _, b := range is.Blockers {
 				edge(b, "blocks")
 			}
+			for _, c := range is.CausedBy {
+				edge(c, "caused-by")
+			}
 		}
 		return m.rows(strCols("issue_id", "depends_on_issue_id", "type", "status"), rows)
 	case strings.HasPrefix(q, "SELECT COUNT(DISTINCT i.id) FROM issues i"):
@@ -873,6 +898,11 @@ func (d *DoltServer) insertDependencyLocked(m *myConn, lits []string) error {
 			return m.ok(0)
 		}
 		is.Blockers = append(is.Blockers, target)
+	case "caused-by":
+		if slices.Contains(is.CausedBy, target) {
+			return m.ok(0)
+		}
+		is.CausedBy = append(is.CausedBy, target)
 	default:
 		return m.fail(1105, "itest dolt double: unsupported dependency type "+lits[2])
 	}

@@ -51,6 +51,8 @@ tier = "balanced"
 tier = "capable"
 [personas.principal-architect]
 tier = "frontier"
+[personas.qa-breaker]
+tier = "capable"
 [personas.release-mechanic]
 tier = "efficient"
 [personas.review-senior-engineer]

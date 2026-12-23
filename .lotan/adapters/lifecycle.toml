@@ -62,6 +62,15 @@ path = "ARCHITECTURE.md"
 [architecture.miro]
 enabled = false
 
+# Data-only adversarial QA probe contract, executed only inside worker sandboxes.
+# enabled = true requires non-empty repository-relative paths; commands are never
+# run by lotan-server.
+[qa]
+enabled = false
+paths = []
+max_probes = 6
+timeout_seconds = 300
+
 [security_trigger]
 tokens = []
 prefixes = []
