@@ -567,6 +567,7 @@ func assertAuditActorsNonEmpty(t *testing.T, st hubstore.Store, wantMin int) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePipelineDraftPatchStaysDraftWithWaitingReasonWhileOwned(t *testing.T) {
 	ctx := context.Background()
 	rig := newPipeline(t, pipelinePolicy())
@@ -626,6 +627,7 @@ func TestReleasePipelineDraftPatchStaysDraftWithWaitingReasonWhileOwned(t *testi
 	assertAuditActorsNonEmpty(t, rig.st, 2)
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePipelineRing0bStagingSkippedWhileOwnedAndRunsOnReturn(t *testing.T) {
 	ctx := context.Background()
 	rig := newPipeline(t, pipelinePolicy())
@@ -667,6 +669,7 @@ func TestReleasePipelineRing0bStagingSkippedWhileOwnedAndRunsOnReturn(t *testing
 	assertAuditActorsNonEmpty(t, rig.st, 2)
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePipelineQualifiedAutoAdvanceSkippedWhileOwnedAndResumesOnSameHead(t *testing.T) {
 	ctx := context.Background()
 	rig := newPipeline(t, pipelinePolicy())
@@ -713,6 +716,7 @@ func TestReleasePipelineQualifiedAutoAdvanceSkippedWhileOwnedAndResumesOnSameHea
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePipelineHealthySoakRing2PromotionSkippedWhileOwnedAndPromotesOnReturn(t *testing.T) {
 	ctx := context.Background()
 	rig := newPipeline(t, pipelinePolicy())
@@ -781,6 +785,7 @@ func TestReleasePipelineHealthySoakRing2PromotionSkippedWhileOwnedAndPromotesOnR
 	assertAuditActorsNonEmpty(t, rig.st, 2)
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePipelineHandleSoakHealthyRespectsReleaseOwner(t *testing.T) {
 	ctx := context.Background()
 	rig := newPipeline(t, pipelinePolicy())
@@ -844,6 +849,7 @@ func TestReleasePipelineHandleSoakHealthyRespectsReleaseOwner(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePipelineFailedSoakStillRollsBackAndFreezesWhileOwned(t *testing.T) {
 	t.Run("HandleSoakFailure while owned", func(t *testing.T) {
 		ctx := context.Background()
@@ -929,6 +935,7 @@ func TestReleasePipelineFailedSoakStillRollsBackAndFreezesWhileOwned(t *testing.
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePipelineFailsClosedOnCorruptReleaseOwnerRecord(t *testing.T) {
 	ctx := context.Background()
 	rig := newPipeline(t, pipelinePolicy())

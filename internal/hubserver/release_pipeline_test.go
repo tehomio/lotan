@@ -33,6 +33,7 @@ var migrations = []migration{
 }
 `
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate
 func TestReleasePlanCreateScoringCollisionsAndRBAC(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -160,6 +161,7 @@ func TestReleasePlanCreateScoringCollisionsAndRBAC(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pre-release RC qualification gate before stable Release Please merge
 func TestReleaseQualificationCapsSupersedeAndAdminWaive(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -275,6 +277,7 @@ func TestReleaseQualificationCapsSupersedeAndAdminWaive(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Risk-tiered release approval cards and human-only promotion or waiver
 func TestReleaseApprovalDecidePreChecksFailClosed(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -494,6 +497,7 @@ func TestPRMergeReleasePlanAndReadinessGates(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure
 func TestReleasePromotionSoakResultAndSSE(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -773,6 +777,7 @@ func TestReleasePlanCreateConflictLeavesNoOrphanApprovalCard(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePipelineGatedActionsEnforceReleaseOwner(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -1096,6 +1101,7 @@ func TestReleasePipelineGatedActionsEnforceReleaseOwner(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePlanFreezeAllowedForSupervisorWithOwnerAuditAndWake(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -1221,6 +1227,7 @@ func TestReleasePlanFreezeAllowedForSupervisorWithOwnerAuditAndWake(t *testing.T
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleaseQualificationRecordedUngatedButSuppressesAutoAdvanceWhileOwned(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -1316,6 +1323,7 @@ func TestReleaseQualificationRecordedUngatedButSuppressesAutoAdvanceWhileOwned(t
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleasePromotionFailedSoakNeverGatedByReleaseOwner(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))

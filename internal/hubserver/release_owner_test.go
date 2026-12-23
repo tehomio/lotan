@@ -41,6 +41,7 @@ func apiJSONWithHeaders(t *testing.T, method, rawURL, body string, hdr map[strin
 	return resp.StatusCode, out
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
 func TestActorNamesReservedAndDeclaredActor(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -186,6 +187,7 @@ func TestSupervisorInfoCredentialRole(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One recorded release owner per repository
 func TestReleaseOwnerRoutesAuthGenerationsAndWake(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)
@@ -286,6 +288,7 @@ func TestReleaseOwnerRoutesAuthGenerationsAndWake(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleaseOwnerEnforcementSupervisorRefusalsAndAdminWarnings(t *testing.T) {
 	ctx := context.Background()
 	var clockMu sync.Mutex
@@ -531,6 +534,7 @@ func TestReleaseOwnerUnreadableRecordFailureMode(t *testing.T) {
 // a supervisor is refused and a non-owner admin is warned; with the supervisor
 // as owner nothing changes, and the hub's own rollback of a failed soak runs
 // whoever owns the release.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestManualRollbackRespectsTheReleaseOwnerButSoakRollbackDoesNot(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
@@ -636,6 +640,7 @@ func TestManualRollbackRespectsTheReleaseOwnerButSoakRollbackDoesNot(t *testing.
 // TestReleaseCardApprovalsRespectReleaseOwner covers release-owner warnings,
 // audit conflict details, and owner LastActiveAt refresh on POST
 // /api/v1/approvals/{id}/decide for release-pr-merge and deploy cards.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
 func TestReleaseCardApprovalsRespectReleaseOwner(t *testing.T) {
 	ctx := context.Background()
 	var clockMu sync.Mutex
@@ -837,6 +842,7 @@ func hasWarning(body map[string]any, want string) bool {
 	return slices.Contains(strs, want)
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
 func TestHubAuditActorNeverEmptyAndUsesReservedHubName(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
