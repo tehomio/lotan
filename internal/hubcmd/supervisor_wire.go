@@ -678,6 +678,50 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		}
 		o.BranchSyncInterval = c.SyncInterval
 	}
+	var pipelineMgr *hubsupervisor.ReleasePipelineManager
+	if c.releasePipelineActive() {
+		var beadsFiler hubsupervisor.ReleaseBeadFiler
+		if defectsAdapt != nil {
+			beadsFiler = defectsAdapt
+		} else if deps.Trackers != nil {
+			beadsFiler = &hubsupervisor.HubDefectsAdapter{
+				Repos:    deps.Store,
+				Trackers: defectBeadTrackerOpener(deps.Trackers),
+			}
+		}
+		stagingDeploy := deployRunner
+		if stagingDeploy == nil {
+			if exec := c.deployExecutor(); exec != nil {
+				stagingDeploy = &hubsupervisor.DeployRunner{
+					Executor: exec,
+					Trains:   deps.Store,
+					Audit:    deps.Store,
+				}
+			}
+		}
+		pipelineMgr = &hubsupervisor.ReleasePipelineManager{
+			Store:  deps.Store,
+			Policy: c.ReleasePipelinePolicy,
+			Beads:  beadsFiler,
+			Deploy: stagingDeploy,
+			Relay:  relay,
+			OnChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleasePipeline, hubRepoID)
+			},
+			OnApprovalsChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+			},
+			OnReleaseTrainChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
+			},
+			Log: deps.Log,
+		}
+		if postDeployRun != nil {
+			pipelineMgr.Rollback = postDeployRun
+		}
+		o.ReleasePipeline = pipelineMgr
+		o.ReleasePipelineInterval = c.ReleasePipeline.PollInterval
+	}
 	if deps.Forge != nil && c.releasePleaseRepo() != "" {
 		o.ReleasePRs = &hubsupervisor.ReleasePRManager{
 			Store:  deps.Store,
@@ -695,6 +739,9 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			NudgeAfter:   c.ReleasePRNudgeAfter,
 			SyncCooldown: c.ReleasePRSyncCooldown,
 			Log:          deps.Log,
+		}
+		if pipelineMgr != nil {
+			o.ReleasePRs.Attestation = pipelineMgr
 		}
 		o.ReleasePRsInterval = c.ReleasePRsInterval
 	}

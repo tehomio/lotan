@@ -169,6 +169,11 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   merge_method ("squash" default), timeout_minutes (45, 1..240);
 #                                   [..release.components] allow, deny, release_pr_merge = { component = "auto"|"human" }
 #                                   mode = "release-please" needs a server forge (startup exits 2 without one)
+# [repos."owner/repo".release_pipeline]
+#                                   enabled, archetype ("versioned-artifact" | "staged-monorepo" | "continuous-gitops"),
+#                                   rc_qualify_workflow, staging_adapter, prod_soak_adapter (must name declared [deploy.adapters.*]),
+#                                   freeze_on_soak_failure (true), auto_file_fix_bead (true),
+#                                   require_attestation_for_release_pr, max_rc_cycles (1..2)
 
 [release_train]
 watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
@@ -180,6 +185,14 @@ sync_interval = "5m"         # optional positive duration, default 5m
 poll_interval = "2m"         # positive, at most 1h
 nudge_after = "60s"          # positive, at most 30m
 sync_cooldown = "2m"         # positive, at most 30m
+
+[release_pipeline]           # optional; release pipeline manager & RC attestation gate (enabled = true needs a server forge, exit 2 without one)
+enabled = false
+poll_interval = "2m"         # 30s..1h
+require_attestation_for_release_pr = true
+deterministic_cap = "20m"    # positive, at most 20m
+agentic_cap = "15m"          # positive, at most 15m
+max_rc_cycles = 2            # 1..2
 
 [dependencies]               # optional; selects pending dependency-update PRs
 authors = ["renovate[bot]", "dependabot[bot]"]   # omitted uses default; [] disables author matching
