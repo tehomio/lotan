@@ -278,8 +278,7 @@ function releaseTrain(over: Partial<ReleaseTrainView> = {}): ReleaseTrainView {
         isDependency: true,
         depBumpKind: "patch",
         mergeStateStatus: "BEHIND",
-        readyToMerge: false,
-        notReadyReason: "branch is behind its base",
+        readyToMerge: true,
         syncStatus: undefined,
         lastSyncedAt: undefined,
       }),
@@ -915,6 +914,7 @@ test.describe("repository", () => {
     await expect(rows.nth(2).getByRole("button", { name: "Merge #63" })).toBeDisabled();
     await expect(rows.nth(3)).toContainText("patch");
     await expect(rows.nth(3)).toContainText("Behind main");
+    await expect(rows.nth(3).getByRole("button", { name: "Merge #64" })).toBeEnabled();
     expect(await page.evaluate(() => window.scrollY), "landing does not scroll the page").toBe(0);
     await expectNoHorizontalScroll(page);
     await expectAccessible(page, testInfo, "repo-dependencies");

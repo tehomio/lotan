@@ -254,7 +254,17 @@ describe("ReleaseTrainPanel", () => {
         heldPrs: [
           pr({ mergeStateStatus: "BEHIND", syncStatus: "synced", lastSyncedAt: "2026-01-01T00:00:00Z" }),
           majorRelease,
-          pr({ number: 8, title: "feat: sneaky", url: "javascript:alert(1)", mergeable: "CONFLICTING", syncStatus: "conflict", syncError: "merge conflict in go.mod" }),
+          pr({
+            number: 8,
+            title: "feat: sneaky",
+            url: "javascript:alert(1)",
+            mergeable: "CONFLICTING",
+            mergeStateStatus: "DIRTY",
+            readyToMerge: false,
+            notReadyReason: "pull request has merge conflicts",
+            syncStatus: "conflict",
+            syncError: "merge conflict in go.mod",
+          }),
         ],
       }),
     );
@@ -269,7 +279,10 @@ describe("ReleaseTrainPanel", () => {
     );
     expect(within(rows[0]).getByText("Capability — held in patch-only")).toBeTruthy();
     expect(within(rows[0]).getByText("CI passing")).toBeTruthy();
-    expect(within(rows[0]).getByText("Behind main")).toBeTruthy();
+    const behindBadge = within(rows[0]).getByText("Behind main");
+    expect(behindBadge.className).toContain("bg-neutral-tint");
+    expect(behindBadge.className).not.toContain("bg-warn-tint");
+    expect((within(rows[0]).getByRole("button", { name: "Merge #7" }) as HTMLButtonElement).disabled).toBe(false);
 
     expect(within(rows[1]).getByText("Major release — human merge required")).toBeTruthy();
     expect(within(rows[1]).getByText("CI pending")).toBeTruthy();
@@ -281,7 +294,9 @@ describe("ReleaseTrainPanel", () => {
 
     expect(within(rows[2]).queryByRole("link")).toBeNull();
     expect(within(rows[2]).getByText("feat: sneaky")).toBeTruthy();
-    expect(within(rows[2]).getByText("Merge conflict")).toBeTruthy();
+    const conflictBadge = within(rows[2]).getByText("Merge conflict");
+    expect(conflictBadge.className).toContain("bg-danger-tint");
+    expect((within(rows[2]).getByRole("button", { name: "Merge #8" }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(rows[2]).getByText("merge conflict in go.mod")).toBeTruthy();
   });
 
@@ -362,7 +377,7 @@ describe("Dependencies tab", () => {
           dep(),
           dep({ number: 22, title: "chore(deps): bump vite", author: "dependabot[bot]", depBumpKind: "minor", draft: true, readyToMerge: false, notReadyReason: "pull request is a draft" }),
           dep({ number: 23, title: "chore(deps): pin digests", depBumpKind: "digest" }),
-          dep({ number: 24, title: "fix(deps): update lodash", depBumpKind: "patch", mergeStateStatus: "BEHIND", readyToMerge: false, notReadyReason: "branch is behind its base" }),
+          dep({ number: 24, title: "fix(deps): update lodash", depBumpKind: "patch", mergeStateStatus: "BEHIND", readyToMerge: true }),
         ],
       }),
     );
@@ -381,7 +396,10 @@ describe("Dependencies tab", () => {
     expect(within(rows[0]).getByText(/renovate\/react-20\.x/)).toBeTruthy();
     expect(within(rows[1]).getByText("Draft")).toBeTruthy();
     expect(within(rows[1]).getByText("Merge unavailable: pull request is a draft.")).toBeTruthy();
-    expect(within(rows[3]).getByText("Behind main")).toBeTruthy();
+    const depBehind = within(rows[3]).getByText("Behind main");
+    expect(depBehind.className).toContain("bg-neutral-tint");
+    expect(depBehind.className).not.toContain("bg-warn-tint");
+    expect((within(rows[3]).getByRole("button", { name: "Merge #24" }) as HTMLButtonElement).disabled).toBe(false);
     expect((within(rows[0]).getByRole("button", { name: "Merge #21" }) as HTMLButtonElement).disabled).toBe(false);
 
     expect(screen.getByRole("link", { name: /^Dependencies\s*4\s*pending dependency updates$/ })).toBeTruthy();
