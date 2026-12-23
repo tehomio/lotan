@@ -139,13 +139,21 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
 - **Single fork:** ask at most one real fork question per run:
   `lotan ask --timeout 3600`. Hook `ask` prompts are exempt from this cap.
 - **Rollout handoff:** only under `merged-pr` with lifecycle `deploy_adapter`
-  set; if a rollout is needed (or `security_trigger` paths are touched), run
-  `blast_radius.py` and hand off to `lotan-deploy` (1 human approval).
-- **Post-merge follow-ups:** a step needing `epic/<id>` merged to `main` first
-  (default-branch workflow, `@refs/heads/main` OIDC, Flux/Argo `main` sync) is
-  deferred to a follow-up child labelled `post-merge`; the current bead then closes.
-  `lotan blocked --reason` is only for a run that must itself stay open waiting with
-  no `blocks` edge; never `--by <parent-epic>`.
+  set **and** when the PR merged into the default branch (`git fetch origin`
+  and `git merge-base --is-ancestor <merge-sha> origin/<default branch>`, never
+  an `epic/<id>` or feature branch; approval never overrides). If merged into an
+  epic/feature branch and live rollout is needed, refuse rollout handoff, defer
+  to a `post-merge` child of the epic (`bd create --parent <epic> --labels
+  post-merge`), and close the current bead. Read-only plans and probes from a
+  branch stay allowed. Otherwise, if a rollout is needed (or `security_trigger`
+  paths are touched), run `blast_radius.py` and hand off to `lotan-deploy` (1
+  human approval).
+- **Post-merge follow-ups:** any live apply/deploy/rollout or step needing
+  `epic/<id>` merged to `main` first (default-branch workflow,
+  `@refs/heads/main` OIDC, Flux/Argo `main` sync) is deferred to a follow-up
+  child labelled `post-merge`; the current bead then closes. `lotan blocked
+  --reason` is only for a run that must itself stay open waiting with no
+  `blocks` edge; never `--by <parent-epic>`.
 - **Architecture document:** `architecture-documenter` owns
   `lifecycle.architecture.path.value` (default `ARCHITECTURE.md`; policy in
   `lotan --json status | jq .lifecycle.architecture`). Before the PR (Direct

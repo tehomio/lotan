@@ -146,6 +146,11 @@ type Lease struct {
 	ExpiresAt       time.Time
 	UpdatedAt       time.Time
 	ReleaseReason   string
+	// ReportOutcome and ReportDetail hold the worker's LeaseReport saved when
+	// the lease entered completing; empty until then. The hub re-applies a
+	// completing lease's saved report until the tracker accepts it.
+	ReportOutcome string
+	ReportDetail  string
 }
 
 // NewLease is the input to CreateLease. The lease starts pending_ack; its
@@ -174,6 +179,15 @@ type LeaseTransition struct {
 	Now     time.Time
 	// ExpiresAt, when non-nil, also refreshes expires_at (pending_ack -> active).
 	ExpiresAt *time.Time
+	// Report, when non-nil, also saves the worker's report in the same
+	// fenced write (active -> completing).
+	Report *LeaseReport
+}
+
+// LeaseReport is a worker's lease outcome saved on a completing lease.
+type LeaseReport struct {
+	Outcome string
+	Detail  string
 }
 
 // LeaseFilter narrows ListLeases. Zero fields match everything.
@@ -254,7 +268,8 @@ type Store interface {
 	// check (ErrLeaseNotFound / ErrLeaseFenced).
 	RenewLease(ctx context.Context, leaseID string, fencing uint32, expiresAt, now time.Time) error
 	// ExpiredLeases returns pending_ack/active leases with expires_at < now,
-	// oldest first.
+	// oldest first. A completing lease never expires: it keeps its bead and
+	// holds a saved report the hub has yet to apply.
 	ExpiredLeases(ctx context.Context, now time.Time) ([]Lease, error)
 	// DeleteLease removes a pending_ack lease (rollback after a failed Dolt
 	// claim). ErrLeaseNotFound when it does not exist or is no longer pending_ack.
@@ -624,7 +639,7 @@ func (s *sqlStore) SetDrainCloseout(ctx context.Context, hubRepoID, beadID strin
 // ---- leases ----
 
 const leaseCols = `lease_id, hub_repo_id, bead_id, worker_client_id, worker_session_id, fencing_token, state, workflow,
-  target_branch, drain_epic, claimed_at, expires_at, updated_at, release_reason`
+  target_branch, drain_epic, claimed_at, expires_at, updated_at, release_reason, report_outcome, report_detail`
 
 func scanLease(sc scanner) (Lease, error) {
 	var (
@@ -634,7 +649,8 @@ func scanLease(sc scanner) (Lease, error) {
 		claimed, expires, updated string
 	)
 	if err := sc.Scan(&l.LeaseID, &l.HubRepoID, &l.BeadID, &l.WorkerClientID, &l.WorkerSessionID, &fencing, &state,
-		&l.Workflow, &l.TargetBranch, &l.DrainEpic, &claimed, &expires, &updated, &l.ReleaseReason); err != nil {
+		&l.Workflow, &l.TargetBranch, &l.DrainEpic, &claimed, &expires, &updated, &l.ReleaseReason,
+		&l.ReportOutcome, &l.ReportDetail); err != nil {
 		return Lease{}, err
 	}
 	l.FencingToken = uint32(fencing)
@@ -659,7 +675,7 @@ func (s *sqlStore) CreateLease(ctx context.Context, n NewLease) (Lease, error) {
 	}
 	var fencing int64
 	err := s.queryRow(ctx, `INSERT INTO hub_leases (`+leaseCols+`)
-SELECT ?, ?, ?, ?, ?, COALESCE(MAX(fencing_token), 0) + 1, 'pending_ack', ?, ?, ?, ?, ?, ?, ''
+SELECT ?, ?, ?, ?, ?, COALESCE(MAX(fencing_token), 0) + 1, 'pending_ack', ?, ?, ?, ?, ?, ?, '', '', ''
 FROM hub_leases WHERE hub_repo_id = ? AND bead_id = ?
 RETURNING fencing_token`,
 		n.LeaseID, n.HubRepoID, n.BeadID, n.WorkerClientID, n.WorkerSessionID,
@@ -765,6 +781,10 @@ func (s *sqlStore) TransitionLease(ctx context.Context, t LeaseTransition) error
 	if t.ExpiresAt != nil {
 		q += `, expires_at = ?`
 		args = append(args, formatTime(*t.ExpiresAt))
+	}
+	if t.Report != nil {
+		q += `, report_outcome = ?, report_detail = ?`
+		args = append(args, t.Report.Outcome, t.Report.Detail)
 	}
 	q += ` WHERE lease_id = ? AND fencing_token = ? AND state IN ` + placeholders(len(t.From))
 	args = append(args, t.LeaseID, int64(t.Fencing))

@@ -329,8 +329,36 @@ lease TTL and renew interval, and its canonical `hub_repo_id`: the lowercase
 Every `--dispatch-interval` the hub runs drain-ordered selection over the
 repository's hub drains and leases each ready bead to the live worker (one that
 has reported capacity, has a free slot and no hold) whose capabilities satisfy
-the bead's capability labels. The worker with the most free slots wins, then
-the one with fewest leases, then the lowest client id:
+the bead's capability labels. Free slots are filled in this order:
+
+1. Every finished epic drain that needs an [acceptance run](#epic-acceptance-leases)
+   at its `epic/<id>` tip, before any ready bead, so a busy fleet never
+   starves an epic's last step before its merge. Several such epics follow
+   the drain order of step 2. The hub reads each epic's tip from its bare
+   mirror in the background (cached for 20 seconds); while that read is in
+   flight the hub keeps one free slot per such epic back from ready beads, so
+   the run takes the slot on the next dispatch. A failed read holds nothing.
+2. Ready drained beads, drain by drain, in the standalone
+   [drain ordering](./scheduler-drains.md#ordering): a drain's tier is its own
+   bead's `bd` priority (an epic drain's epic, a one-bead drain's bead), read
+   fresh each tick, and a drain whose bead has none ranks last. A lower tier
+   is served first while it has a workable bead; drains of one tier share the
+   slots, starting with the one holding the fewest leases, ties keeping drain
+   list (rank) order.
+
+A bead's own priority orders it only within its drain: a P0 bead under a P2
+epic drain waits behind a P1 drain's work. This is intended, because the drain
+is the unit an operator ranks. There is no command that moves a drain: to
+reorder drains, change the drain bead's own priority with
+`bd update <drain> --priority N`; the next tick uses it. A drain's stored rank
+only breaks ties within a tier. A blocker drain the supervisor's `unblock`
+flow admits (`auto_admit_blockers`) is stored at rank 0, so it leads its tier,
+but it is tiered by the blocker bead's own priority like any other drain: a P3
+blocker waits while a P1 drain has workable beads. Raise the blocker's priority
+to serve it sooner.
+
+The worker with the most free slots wins, then the one with fewest leases, then
+the lowest client id:
 
 | Bead label | Worker capability it requires |
 |---|---|
@@ -354,6 +382,16 @@ non-research bead in Dolt idempotently if it is still open (leaving an
 already-closed bead or a research goal bead alone), `failed` releases the bead
 with a `[hub-lease-failed]` note, and `parked` blocks it with a
 `[hub-lease-parked]` note.
+
+The hub saves each `LeaseReport` on its lease as `completing` before it writes
+to Dolt, so a report that arrives while the tracker is unreachable is not lost.
+The hub applies the saved report again on every dispatch tick and at start-up
+until Dolt accepts it, then releases the lease. The first saved report wins; a
+repeated report only retries it. A `completing` lease never expires, and its
+bead is not dispatched again meanwhile; its reason reads `report pending:
+<outcome>`. If the bead no longer exists, the report is dropped and the lease
+released. An operator abort of a `completing` lease throws the saved report
+away.
 
 #### Epic acceptance leases
 
@@ -392,9 +430,14 @@ outcome:
 The epic bead goes back to `open` with a `[hub-acceptance]` note either way.
 The server-side epic closeout keeps such an epic open until its acceptance has
 passed or been waived at the branch head. It also records the acceptance stage
-(`acceptance-running`, `acceptance-remediating` or `acceptance-escalated`)
-with the acceptance status, head and round on the drain's closeout, and the
-closeout flow drives those stages like `pr-open`.
+(`acceptance-queued`, `acceptance-running`, `acceptance-remediating` or
+`acceptance-escalated`) with the acceptance status, head and round on the
+drain's closeout, and the closeout flow drives those stages like `pr-open`.
+`acceptance-queued` means a run is due at the tip but not leased yet (no
+`acceptance_json` at the tip, or `pending` after a dropped lease): it waits for
+a free worker slot. `acceptance-running` means `acceptance_json` is `running` at
+the tip, that is, a lease holds the run. `lotan drain status`, the dashboard and
+the closeout escalations show the stage as recorded.
 
 The optional `--repos-config` file pins or restricts the repository-to-Dolt
 mapping. A listed repository always uses its static mapping, whatever a worker
@@ -637,8 +680,11 @@ path-escaped (`org%2Frepo`).
 - `GET /api/v1/repos` (`HubRepoList`): every hub-managed repository with its
   Dolt mapping and a `tracker` health (`ok`, `error`) from a schema probe.
 - `GET /api/v1/repos/{repoId}/drains` (`HubDrainList`): the repository's shared
-  drains in drain order, each with its closeout in flight and live `progress`
-  read from Dolt (unset when the tracker is unreachable).
+  drains in dispatch order (drain bead priority read fresh, ties in rank
+  order; rank order alone when the tracker is unreachable), each with its
+  closeout in flight and live `progress` read from Dolt (unset when the
+  tracker is unreachable). An entry's `rank` is its 0-based place in that
+  order, so a measured `progress.rank` is always `rank + 1`.
   `POST .../drains` (`{"beadId","maxPriority"?,"note"?,"ifAbsent"?}`) admits an
   epic or bead as the last drain with the standalone rules (a closed or blocked
   bead is `409 refused`, a duplicate `409 already-drained`, a bead under an
@@ -785,12 +831,19 @@ is audited as `denied`.
   `ReleaseTrainWatcher` returns the repository to `patch-only` silently (writing
   an audit row and emitting a `release-train` SSE event, with no approval card).
 - `POST /api/v1/repos/{repoId}/deploy` (`{"adapter","beadId"?,
-  "changedFiles"?,"approvalId"?}`): runs a trusted adapter from the server's
-  own config. A set `deploy_hold` is `409 deploy-hold`. A deploy that needs
+  "deploySha"?,"changedFiles"?,"approvalId"?}`): runs a trusted adapter from
+  the server's own config. A set `deploy_hold` is `409 deploy-hold`. Otherwise
+  the hub verifies that `deploySha` (or, when omitted, the approval card's
+  `commit`) is a valid 7–40 hex SHA (`400 bad-request` for an invalid
+  `deploySha`; `409 approval-mismatch` when `deploySha` disagrees with the
+  card's `commit`) and an ancestor of `origin/<default_branch>` after fetching
+  the bare mirror; a missing or non-default-branch commit is
+  `409 commit-not-on-default-branch` (even with an approved card; `503
+  unavailable` when no commit verifier is configured). A deploy that needs
   approval (the adapter's `require_approval` or a high-blast-radius change)
   without an approved card is `409 approval-required` with the card's
   `approvalId`; when the target has no card yet, the route opens a pending
-  one. A failed run is `502 deploy-failed` with its bounded output. With
+  one carrying `"commit"`. A failed run is `502 deploy-failed` with its bounded output. With
   `deploySha` (and optionally `previousSha`, else the last healthy soak's
   commit), an adapter that declares `verify_command` or `soak_window` is
   verified after the deploy and its soak recorded in `hub_deploy_soaks`
@@ -802,6 +855,10 @@ is audited as `denied`.
 - `GET /api/v1/approvals?hub_repo_id=&status=&kind=`, and *human*
   `POST /api/v1/approvals/{approvalId}/decide` (`{"decision":"approve"|
   "reject","note"?}`). The first decision wins, and a later one is `409`.
+  Approving a `deploy` card verifies before resolving that the card's `commit`
+  is a valid SHA and an ancestor of `origin/<default_branch>` (returning
+  `409 commit-not-on-default-branch` and leaving the card `pending` otherwise;
+  legacy pending cards without a `commit` can only be rejected).
   Approving a `release-train` card opens the window. When `RenovateFlow` blocks
   a PR on `renovate-guardrail` (using narrowed secrets path matching — exact
   `secret`/`secrets` path segments or secret-material basenames `*secret*`,

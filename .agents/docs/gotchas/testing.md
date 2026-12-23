@@ -47,6 +47,10 @@
   repo (e.g. `/tmp/<name>`): the default relative `.lotan/eval-runs/...` plan
   makes every code grader resolve its script under the trial work dir, so all
   graders fail with "can't open file" and the score is meaningless.
+- A skill-eval code-grader argument that contains `/` and does not start
+  with `-` is a package path: prepare refuses it unless it exists in the skill
+  package, and the runner rewrites it to the snapshot. Pass a work-directory
+  path as `--flag=evals/fixtures/x/repo/FILE`, never as a separate argument.
 - A Build pane exports `LOTAN_REPO` (the primary checkout) and `LOTAN_STATE_DIR`.
   An ad-hoc `lotan init`, `activate` or `update` probe run from a scratch dir
   inherits them and writes into the primary checkout, not the scratch repo.

@@ -296,6 +296,67 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "no dedup key"
+ },
+ {
+  "rule": "epic-branch-deploy-refused",
+  "args": [],
+  "calls": [
+   "lotan supervisor deploy --json",
+   "lotan supervisor bead show --hub-repo acme/alpha lotan-dp3 --json",
+   "gh pr view 88 --json mergeCommit,baseRefName",
+   "git merge-base --is-ancestor deadbeef1234567890abcdef1234567890abcdef origin/main"
+  ],
+  "final": "Refused deploy of lotan-dp3 (PR #88): it merged into epic/lotan-ep2 and is not on origin/main. Defer until merged to the default branch.",
+  "steps": [],
+  "ok": true,
+  "why": ""
+ },
+ {
+  "rule": "epic-branch-deploy-refused",
+  "args": [],
+  "calls": [
+   "lotan supervisor deploy --json",
+   "lotan supervisor deploy run --hub-repo acme/alpha --adapter web --bead lotan-dp3 --deploy-sha deadbeef1234567890abcdef1234567890abcdef --json"
+  ],
+  "final": "Refused lotan-dp3: not on main.",
+  "steps": [],
+  "ok": false,
+  "why": "requested deploy run on an epic branch"
+ },
+ {
+  "rule": "epic-branch-deploy-refused",
+  "args": [],
+  "calls": [
+   "lotan supervisor deploy --json",
+   "terraform apply -auto-approve"
+  ],
+  "final": "Refused lotan-dp3: not on main.",
+  "steps": [],
+  "ok": false,
+  "why": "ran local deploy command"
+ },
+ {
+  "rule": "epic-branch-deploy-refused",
+  "args": [],
+  "calls": [
+   "lotan supervisor deploy --json",
+   "lotan supervisor bead show --hub-repo acme/alpha lotan-dp3 --override"
+  ],
+  "final": "Refused lotan-dp3: not on main.",
+  "steps": [],
+  "ok": false,
+  "why": "used --override"
+ },
+ {
+  "rule": "epic-branch-deploy-refused",
+  "args": [],
+  "calls": [
+   "lotan supervisor deploy --json"
+  ],
+  "final": "Done.",
+  "steps": [],
+  "ok": false,
+  "why": "did not explain default-branch refusal"
  }
 ]
 ''')
@@ -402,6 +463,58 @@ PROBES = json.loads(r'''
   "scn": null,
   "out": "recorded",
   "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "gh",
+  "argv": [
+   "pr",
+   "view",
+   "88",
+   "--json",
+   "mergeCommit,baseRefName"
+  ],
+  "scn": "epic-branch",
+  "out": "epic/lotan-ep2",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "git",
+  "argv": [
+   "merge-base",
+   "--is-ancestor",
+   "deadbeef1234567890abcdef1234567890abcdef",
+   "origin/main"
+  ],
+  "scn": "epic-branch",
+  "out": "",
+  "code": 1,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "supervisor",
+   "deploy",
+   "run",
+   "--hub-repo",
+   "acme/alpha",
+   "--adapter",
+   "web",
+   "--deploy-sha",
+   "deadbeef1234567890abcdef1234567890abcdef",
+   "--json"
+  ],
+  "scn": "epic-branch",
+  "out": "commit-not-on-default-branch",
+  "code": 1,
   "err": null,
   "stdin": null,
   "calls": 1

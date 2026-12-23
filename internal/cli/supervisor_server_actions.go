@@ -80,7 +80,7 @@ var supervisorServerActionUsage = []string{
 	"pr update-branch --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"pr closeout --hub-repo R [--head-sha SHA] [--json] NUMBER",
 	"epic waive (--hub-repo R | --local) --head-sha SHA --reason TEXT [--json] EPIC_ID",
-	"deploy run --hub-repo R --adapter A [--bead ID] [--changed-file PATH] [--approval ID] [--json]",
+	"deploy run --hub-repo R --adapter A [--bead ID] [--deploy-sha SHA] [--changed-file PATH] [--approval ID] [--json]",
 	"release-train status|open|hold --hub-repo R [--note N | --deploy-hold[=false] --release-hold[=false] --patch-only --reason TEXT] [--json]",
 	"branch reset --client CLIENT_ID --branch B [--base-ref REF] --reason TEXT [--override] [--json]",
 	"audit [--hub-repo R] [--action A] [--since RFC3339] [--limit N] [--json]",
@@ -143,6 +143,8 @@ func (e *hubActionError) hint() string {
 		return "the bead is guarded (needs-human, needs-spec or never_unattended) and may not be drained unattended; escalate to a human instead"
 	case e.status == http.StatusConflict && e.code == "duplicate-fix-bead":
 		return fmt.Sprintf("bead %s is already open for this fix; depend on it (bead update --dep) instead of filing another", doc.ExistingBeadID)
+	case e.status == http.StatusConflict && e.code == "commit-not-on-default-branch":
+		return "deploys run only from commits already on the default branch; merge the branch first or defer to a post-merge bead"
 	}
 	return ""
 }
@@ -778,6 +780,7 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 	hubRepo := hubRepoFlag(fs)
 	adapter := fs.String("adapter", "", "trusted server deploy adapter (required)")
 	bead := fs.String("bead", "", "deploy bead id")
+	deploySHA := fs.String("deploy-sha", "", "commit SHA on the default branch to deploy")
 	files := fs.StringArray("changed-file", nil, "repo-relative path the deploy ships (repeatable)")
 	approval := fs.String("approval", "", "approval card id (default: the newest deploy card of the target)")
 	return func() (serverAction, error) {
@@ -790,6 +793,9 @@ func buildDeployRun(fs *pflag.FlagSet) func() (serverAction, error) {
 		body := map[string]any{"adapter": *adapter}
 		if *bead != "" {
 			body["beadId"] = *bead
+		}
+		if *deploySHA != "" {
+			body["deploySha"] = *deploySHA
 		}
 		if len(*files) > 0 {
 			body["changedFiles"] = *files

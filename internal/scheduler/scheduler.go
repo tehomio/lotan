@@ -362,6 +362,11 @@ type Scheduler struct {
 	// reclaims disk and never holds admission for it (and so does `[disk]
 	// enabled` false).
 	Disk DiskHygiene
+	// diskReclaimTimeout bounds a single tick's Disk.CheckAndReclaim call;
+	// zero uses defaultDiskReclaimTimeout (well below the hub's lease ack
+	// timeout). Tests override it to verify deadline enforcement without
+	// waiting.
+	diskReclaimTimeout time.Duration
 	// diskHold is the disk hold reason phase 10.6 last decided, or "" for
 	// none; the admission gate (memoryGate) reads it. Kept across ticks so a
 	// pass that could not probe leaves the previous verdict standing.
