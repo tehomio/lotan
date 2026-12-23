@@ -113,17 +113,37 @@ type Sources struct {
 	Probes    ProbeReader
 }
 
+// baselineSignals lists the signals recorded during pre-rollout baseline
+// capture and required for post-rollout comparison.
+var baselineSignals = []SignalKind{
+	SignalServerLog,
+	SignalWorkersSupervisors,
+	SignalStuckWork,
+	SignalAlerts,
+}
+
+func requiresBaseline(sig SignalKind) bool {
+	return slices.Contains(baselineSignals, sig)
+}
+
 // Baseline is the pre-rollout measurement recorded over the 60-minute baseline
 // window before rollout (design §8) and stored in hub_release_runs.baseline_json.
 type Baseline struct {
-	StartedAt          time.Time        `json:"startedAt"`
-	CompletedAt        time.Time        `json:"completedAt"`
-	WindowMinutes      int              `json:"windowMinutes"`
-	Samples            int              `json:"samples"`
-	LogWarnErrorPerMin float64          `json:"logWarnErrorPerMin"`
-	LiveClients        []string         `json:"liveClients,omitempty"`
-	StuckWork          StuckWorkReading `json:"stuckWork"`
-	ActiveAlertIDs     []string         `json:"activeAlertIds,omitempty"`
+	StartedAt          time.Time          `json:"startedAt"`
+	CompletedAt        time.Time          `json:"completedAt"`
+	WindowMinutes      int                `json:"windowMinutes"`
+	Samples            int                `json:"samples"`
+	Readings           map[SignalKind]int `json:"readings,omitempty"`
+	LogWarnErrorPerMin float64            `json:"logWarnErrorPerMin"`
+	LiveClients        []string           `json:"liveClients,omitempty"`
+	StuckWork          StuckWorkReading   `json:"stuckWork"`
+	ActiveAlertIDs     []string           `json:"activeAlertIds,omitempty"`
+}
+
+// HasReading reports whether the baseline recorded at least one readable sample
+// for sig.
+func (b Baseline) HasReading(sig SignalKind) bool {
+	return b.Readings[sig] > 0
 }
 
 // Sample holds one minute's readings and per-signal read errors.
@@ -255,8 +275,8 @@ type BaselineAccumulator struct {
 	window      time.Duration
 	lastAt      time.Time
 	samples     int
+	readings    map[SignalKind]int
 	logRateSum  float64
-	logRateN    int
 	liveClients []string
 	stuckMax    StuckWorkReading
 	alertIDs    map[string]struct{}
@@ -271,6 +291,7 @@ func NewBaselineAccumulator(startedAt time.Time, window time.Duration) *Baseline
 	return &BaselineAccumulator{
 		startedAt: startedAt.UTC(),
 		window:    window,
+		readings:  make(map[SignalKind]int),
 		alertIDs:  make(map[string]struct{}),
 	}
 }
@@ -283,12 +304,7 @@ func (a *BaselineAccumulator) Complete(now time.Time) bool {
 // Sample reads one baseline sample from sources at now and records it.
 // Per-signal errors are tolerated during accumulation and returned in the map.
 func (a *BaselineAccumulator) Sample(ctx context.Context, sources Sources, now time.Time) map[SignalKind]error {
-	sample := ReadSample(ctx, sources, DefaultSampleInterval, []SignalKind{
-		SignalServerLog,
-		SignalWorkersSupervisors,
-		SignalStuckWork,
-		SignalAlerts,
-	})
+	sample := ReadSample(ctx, sources, DefaultSampleInterval, baselineSignals)
 	a.Record(sample, now)
 	return sample.Errors
 }
@@ -299,16 +315,18 @@ func (a *BaselineAccumulator) Record(s Sample, now time.Time) {
 	a.lastAt = now.UTC()
 	if s.Errors[SignalServerLog] == nil {
 		a.logRateSum += s.LogRate
-		a.logRateN++
+		a.readings[SignalServerLog]++
 	}
 	if s.Errors[SignalWorkersSupervisors] == nil {
 		a.liveClients = uniqueSortedStrings(s.Clients.Live)
+		a.readings[SignalWorkersSupervisors]++
 	}
 	if s.Errors[SignalStuckWork] == nil {
 		a.stuckMax.Stalled = max(a.stuckMax.Stalled, s.StuckWork.Stalled)
 		a.stuckMax.Exhausted = max(a.stuckMax.Exhausted, s.StuckWork.Exhausted)
 		a.stuckMax.Overdue = max(a.stuckMax.Overdue, s.StuckWork.Overdue)
 		a.stuckMax.OverdueAcceptance = max(a.stuckMax.OverdueAcceptance, s.StuckWork.OverdueAcceptance)
+		a.readings[SignalStuckWork]++
 	}
 	if s.Errors[SignalAlerts] == nil {
 		for _, al := range s.Alerts {
@@ -316,6 +334,7 @@ func (a *BaselineAccumulator) Record(s Sample, now time.Time) {
 				a.alertIDs[id] = struct{}{}
 			}
 		}
+		a.readings[SignalAlerts]++
 	}
 }
 
@@ -328,8 +347,12 @@ func (a *BaselineAccumulator) Finalize(completedAt time.Time) Baseline {
 		completedAt = a.startedAt.Add(a.window)
 	}
 	avgRate := 0.0
-	if a.logRateN > 0 {
-		avgRate = a.logRateSum / float64(a.logRateN)
+	if n := a.readings[SignalServerLog]; n > 0 {
+		avgRate = a.logRateSum / float64(n)
+	}
+	readings := make(map[SignalKind]int, len(baselineSignals))
+	for _, sig := range baselineSignals {
+		readings[sig] = a.readings[sig]
 	}
 	alerts := make([]string, 0, len(a.alertIDs))
 	for id := range a.alertIDs {
@@ -341,6 +364,7 @@ func (a *BaselineAccumulator) Finalize(completedAt time.Time) Baseline {
 		CompletedAt:        completedAt.UTC(),
 		WindowMinutes:      int(a.window / time.Minute),
 		Samples:            a.samples,
+		Readings:           readings,
 		LogWarnErrorPerMin: avgRate,
 		LiveClients:        slices.Clone(a.liveClients),
 		StuckWork:          a.stuckMax,
@@ -356,12 +380,7 @@ func CaptureBaseline(ctx context.Context, sources Sources, now time.Time, window
 		window = DefaultBaselineWindow
 	}
 	now = now.UTC()
-	sample := ReadSample(ctx, sources, window, []SignalKind{
-		SignalServerLog,
-		SignalWorkersSupervisors,
-		SignalStuckWork,
-		SignalAlerts,
-	})
+	sample := ReadSample(ctx, sources, window, baselineSignals)
 	acc := NewBaselineAccumulator(now.Add(-window), window)
 	acc.Record(sample, now)
 	return acc.Finalize(now), sample.Errors

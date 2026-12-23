@@ -16,10 +16,16 @@ func baseTime() time.Time {
 
 func standardBaseline(t0 time.Time) releasesoak.Baseline {
 	return releasesoak.Baseline{
-		StartedAt:          t0.Add(-60 * time.Minute),
-		CompletedAt:        t0,
-		WindowMinutes:      60,
-		Samples:            60,
+		StartedAt:     t0.Add(-60 * time.Minute),
+		CompletedAt:   t0,
+		WindowMinutes: 60,
+		Samples:       60,
+		Readings: map[releasesoak.SignalKind]int{
+			releasesoak.SignalServerLog:          60,
+			releasesoak.SignalWorkersSupervisors: 60,
+			releasesoak.SignalStuckWork:          60,
+			releasesoak.SignalAlerts:             60,
+		},
 		LogWarnErrorPerMin: 0.5,
 		LiveClients:        []string{"supervisor-1", "worker-1"},
 		StuckWork:          releasesoak.StuckWorkReading{Stalled: 1},
@@ -166,17 +172,21 @@ func TestServiceHealthTwoConsecutiveFailures(t *testing.T) {
 	now = t0.Add(1 * time.Minute)
 	src.health = releasesoak.HealthReading{Healthy: true}
 	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
-	if dec.Outcome != releasesoak.OutcomeSoaking || state.ConsecutiveHealthFailures != 0 {
-		t.Fatalf("recovery did not reset consecutive failures: outcome=%s count=%d", dec.Outcome, state.ConsecutiveHealthFailures)
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("recovery outcome = %s, want soaking", dec.Outcome)
 	}
 
-	// Two consecutive failures fail the soak.
+	// First failure after recovery is still soaking with a borderline wake.
 	now = t0.Add(2 * time.Minute)
 	src.health = releasesoak.HealthReading{Healthy: false, Detail: "timeout"}
-	state, _ = eval.Evaluate(ctx, state, baseline, src.Sources())
-
-	now = t0.Add(3 * time.Minute)
 	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking || !hasWake(dec.Wakes, releasesoak.WakeBorderline) {
+		t.Fatalf("1st failure after recovery: outcome=%s wakes=%+v, want soaking+borderline", dec.Outcome, dec.Wakes)
+	}
+
+	// Second consecutive failure fails the soak.
+	now = t0.Add(3 * time.Minute)
+	_, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
 	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalServiceHealth {
 		t.Fatalf("2nd consecutive failure: outcome=%s signal=%s, want failed/service_health", dec.Outcome, dec.FailedSignal)
 	}
@@ -187,14 +197,26 @@ func TestRestartsAfterVerifiedRolloutFail(t *testing.T) {
 
 	ctx := context.Background()
 	t0 := baseTime()
-	now := t0.Add(5 * time.Minute)
+	now := t0.Add(60 * time.Minute)
 	src := newHealthyFakeSources(t0)
 	baseline := standardBaseline(t0)
 	state := releasesoak.NewState(t0, 60, src.proc)
 	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
 
+	// An empty process reading (no error, empty BootID, zero StartedAt) is
+	// missing data, never OK, so it blocks healthy completion.
+	src.proc = releasesoak.ProcessReading{}
+	missingState, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("empty process reading at soak end: outcome=%s, want soaking", dec.Outcome)
+	}
+	if ss := missingState.Signals[releasesoak.SignalRestarts]; ss == nil || ss.Status != releasesoak.StatusMissing {
+		t.Fatalf("empty process reading signal state = %+v, want StatusMissing", ss)
+	}
+
+	now = t0.Add(5 * time.Minute)
 	src.proc = releasesoak.ProcessReading{BootID: "boot-2", StartedAt: now}
-	_, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	_, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
 	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalRestarts {
 		t.Fatalf("restart: outcome=%s signal=%s, want failed/restarts", dec.Outcome, dec.FailedSignal)
 	}
@@ -420,6 +442,61 @@ func TestMissingDataNeverPassesExtendsAtTenMinutesAndEscalatesAtTwiceLength(t *t
 	}
 	if dec.Outcome != releasesoak.OutcomeEscalate {
 		t.Fatalf("t=120m with missing data: outcome=%s, want escalate", dec.Outcome)
+	}
+}
+
+func TestUnreadBaselineSignalNeverPassesExtendsAndEscalates(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	src := newHealthyFakeSources(t0)
+	src.clientsErr = errors.New("clients endpoint unavailable during baseline")
+
+	baseline, errs := releasesoak.CaptureBaseline(ctx, src.Sources(), t0, releasesoak.DefaultBaselineWindow)
+	if errs[releasesoak.SignalWorkersSupervisors] == nil {
+		t.Fatalf("expected clients error during baseline capture")
+	}
+
+	raw, err := releasesoak.MarshalBaseline(baseline)
+	if err != nil {
+		t.Fatalf("MarshalBaseline: %v", err)
+	}
+	baseline, err = releasesoak.UnmarshalBaseline(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalBaseline: %v", err)
+	}
+
+	// Clients are readable during the soak, but baseline had zero reads.
+	src.clientsErr = nil
+	now := t0
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	var dec releasesoak.Decision
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("t=0 outcome=%s, want soaking", dec.Outcome)
+	}
+
+	// At t=10m, unread baseline signal triggers the 10-minute missing-data extension.
+	now = t0.Add(10 * time.Minute)
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking || !state.EndAt.Equal(t0.Add(70*time.Minute)) {
+		t.Fatalf("t=10m expected extension to 70m: outcome=%s endAt=%s", dec.Outcome, state.EndAt)
+	}
+
+	// Stepping through the planned end and up to 2x planned length never passes,
+	// then escalates at 120m.
+	for m := 20; m <= 120; m += 10 {
+		now = t0.Add(time.Duration(m) * time.Minute)
+		state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+		if m < 120 && dec.Outcome != releasesoak.OutcomeSoaking {
+			t.Fatalf("t=%dm outcome=%s, want soaking before 2x cap", m, dec.Outcome)
+		}
+	}
+	if dec.Outcome != releasesoak.OutcomeEscalate {
+		t.Fatalf("t=120m with unread baseline signal: outcome=%s, want escalate", dec.Outcome)
 	}
 }
 

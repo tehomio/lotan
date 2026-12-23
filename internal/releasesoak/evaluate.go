@@ -103,16 +103,29 @@ func (e *Evaluator) EvaluateSample(state State, baseline Baseline, sample Sample
 		ss.BorderlineWoken = false
 	}
 
+	recordMissing := func(sig SignalKind, detail string) {
+		ss := next.signalState(sig)
+		ss.Status = StatusMissing
+		ss.Detail = detail
+		if ss.UnreadableSince == nil {
+			t := now
+			ss.UnreadableSince = &t
+		}
+	}
+
 	// 1. Evaluate each enabled signal.
 	for _, sig := range cfg.EnabledSignals {
 		ss := next.signalState(sig)
 		if err := sample.Errors[sig]; err != nil {
-			ss.Status = StatusMissing
-			ss.Detail = err.Error()
-			if ss.UnreadableSince == nil {
-				t := now
-				ss.UnreadableSince = &t
-			}
+			recordMissing(sig, err.Error())
+			continue
+		}
+		if requiresBaseline(sig) && !baseline.HasReading(sig) {
+			recordMissing(sig, "baseline had no readable samples for "+string(sig))
+			continue
+		}
+		if sig == SignalRestarts && strings.TrimSpace(sample.Process.BootID) == "" && sample.Process.StartedAt.IsZero() {
+			recordMissing(sig, "process reading missing boot ID and start time")
 			continue
 		}
 		t := now

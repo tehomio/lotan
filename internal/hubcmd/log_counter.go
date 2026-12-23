@@ -161,11 +161,14 @@ type logCounterHandler struct {
 }
 
 func (h *logCounterHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	return h.next.Enabled(ctx, level)
+	return level >= slog.LevelWarn || h.next.Enabled(ctx, level)
 }
 
 func (h *logCounterHandler) Handle(ctx context.Context, r slog.Record) error {
 	h.counter.record(r.Level)
+	if !h.next.Enabled(ctx, r.Level) {
+		return nil
+	}
 	return h.next.Handle(ctx, r)
 }
 

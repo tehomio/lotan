@@ -46,6 +46,14 @@ func TestLogCounterCountsWarnAndErrorAcrossDerivedHandlers(t *testing.T) {
 	if buf.Len() == 0 {
 		t.Fatalf("wrapped handler did not forward log output")
 	}
+
+	// A wrapped ERROR-level handler still counts WARN lines without forwarding them.
+	var errOnlyBuf bytes.Buffer
+	errOnlyLogger := slog.New(counter.Wrap(slog.NewTextHandler(&errOnlyBuf, &slog.HandlerOptions{Level: slog.LevelError})))
+	errOnlyLogger.Warn("warn filtered by next")
+	if got := counter.Totals(); got.Warn != 3 || errOnlyBuf.Len() != 0 {
+		t.Fatalf("ERROR-level wrapped handler: totals=%+v errOnlyBuf=%q, want Warn=3 and empty output", got, errOnlyBuf.String())
+	}
 }
 
 func TestLogCounterWindowAndRetentionPruning(t *testing.T) {
