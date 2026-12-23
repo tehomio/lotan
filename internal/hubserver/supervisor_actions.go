@@ -2316,6 +2316,29 @@ func isCommitNotOnDefaultBranch(err error) bool {
 	return errors.Is(err, hubcloseout.ErrCommitNotOnDefaultBranch) || errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch)
 }
 
+// checkCallerPreviousSHA validates a caller-supplied previousSha rollback
+// target for hex commit syntax and default-branch ancestry, refusing and
+// auditing denied for every identity. Server-derived targets bypass this.
+func (s *Server) checkCallerPreviousSHA(w http.ResponseWriter, r *http.Request, repo hubstore.Repo, ev AuditEvent, sha string) bool {
+	if !hubcloseout.IsValidCommitSHA(sha) {
+		s.deny(w, r, ev, http.StatusBadRequest, "bad-request", "previousSha must be a 7-40 hex commit SHA")
+		return false
+	}
+	if s.opts.DeployCommitCheck == nil {
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable", "no deploy commit verifier is configured on this hub")
+		return false
+	}
+	if err := s.opts.DeployCommitCheck(r.Context(), repo, sha); err != nil {
+		if isCommitNotOnDefaultBranch(err) {
+			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", err.Error())
+			return false
+		}
+		s.fail(w, r, ev, http.StatusBadGateway, "git-error", err.Error())
+		return false
+	}
+	return true
+}
+
 // deployApprovalMatches reports whether approval a governs a deploy of
 // adapter for target in hubRepoID.
 func deployApprovalMatches(a hubstore.Approval, hubRepoID, target, adapter string) bool {
@@ -2361,6 +2384,9 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	target := cmp.Or(body.BeadID, body.Adapter)
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDeploy, Target: target}
 	detail := map[string]any{"adapter": body.Adapter, "bead": body.BeadID}
+	if body.PreviousSHA != "" {
+		detail["previousSha"] = body.PreviousSHA
+	}
 	ev.Detail = detail
 	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
 		return true, nil
@@ -2416,6 +2442,9 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, ev, http.StatusBadGateway, "git-error", err.Error())
 			return
 		}
+	}
+	if body.PreviousSHA != "" && !s.checkCallerPreviousSHA(w, r, repo, ev, body.PreviousSHA) {
+		return
 	}
 	state := hubdeploy.ApprovalNone
 	if found {
