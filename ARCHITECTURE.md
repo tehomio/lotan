@@ -94,9 +94,13 @@ which journals the agent's lifetime and forwards signals.
   foreign key, and repository deletion removes them explicitly. The
   hub-hosted `defects` flow writes them in the hub store.
   `OpenDefectsSQLite` opens the same schema as a standalone local SQLite
-  file, which the local supervisor's `defects` flow uses per repository. The
-  hub keeps registered clients and their last pushed state in
-  memory only.
+  file, which the local supervisor's `defects` flow uses per repository.
+  Release pipeline state (`ReleasePipelineStore` on `Store`) covers release
+  plans (`hub_release_plans`), release-candidate qualifications
+  (`hub_release_qualifications`), and ringed promotions
+  (`hub_release_promotions`). Each table references `hub_repos` with
+  `ON DELETE CASCADE`. The hub keeps registered clients and their last pushed
+  state in memory only.
 
 ### Protocols
 
@@ -811,8 +815,11 @@ unavailable instead of running the agent unsandboxed.
   numbered and forward-only, with shared DDL plus per-dialect statements in one
   transaction. A decided approval never reopens: the first decision wins. Both
   `renovate-merge` and `release-pr-merge` card IDs derive from repo, PR number,
-  and head SHA, so a rejected card never reappears for the same head. The hub
-  assumes one active writer per store.
+  and head SHA, so a rejected card never reappears for the same head.
+  `hub_release_qualifications` enforces one row per
+  `(hub_repo_id, head_sha, component, cycle)`, so
+  `UpsertReleaseQualification` is idempotent and preserves `qual_id` and
+  `started_at`. The hub assumes one active writer per store.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.

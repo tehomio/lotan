@@ -37,7 +37,7 @@ func postgresBackend(dsn string) backend {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
+		for _, tbl := range []string{"hub_release_promotions", "hub_release_qualifications", "hub_release_plans", "hub_defect_retros", "hub_defect_events", "hub_defects", "hub_deploy_soaks", "hub_release_prs", "hub_supervisor_budgets", "hub_pr_sync_state", "hub_flow_state", "hub_vault_leases", "hub_reset_counters", "hub_release_train", "hub_action_audit", "hub_approvals", "hub_tokens", "hub_leases", "hub_drains", "hub_repos", "schema_migrations"} {
 			if _, err := db.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
 				t.Fatal(err)
 			}
@@ -86,6 +86,7 @@ func runContract(t *testing.T, open backend) {
 		"defect store":                           testDefectStore,
 		"supervisor budgets rolling window":      testSupervisorBudgets,
 		"release pr crud filter cascade":         testReleasePRs,
+		"release pipeline store":                 testReleasePipeline,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}
@@ -1526,5 +1527,296 @@ VALUES ('o/old', 'h', 1, 'd', ?)`, formatTime(t0)); err != nil {
 	}
 	if n, err := s.CountSupervisorBudgetSince(ctx, "o/old", BudgetActionLeaseAbort, "L1", t0); err != nil || n != 1 {
 		t.Fatalf("count after upgrade = %d, %v", n, err)
+	}
+}
+
+func testReleasePipeline(t *testing.T, s Store) {
+	ctx := context.Background()
+	mustRepo(t, s, "o/r")
+	mustRepo(t, s, "o/other")
+
+	// ---- ReleasePlans: Put, Get, Update, List, FreezeQueued ----
+	if _, err := s.GetReleasePlan(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleasePlan(missing) = %v, want ErrNotFound", err)
+	}
+	if _, err := s.PutReleasePlan(ctx, ReleasePlan{
+		HubRepoID: "ghost/repo", Archetype: ReleaseArchetypeVersionedArtifact,
+		TrainKind: ReleaseTrainKindPatch, State: ReleasePlanDraft, CreatedAt: t0,
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("PutReleasePlan(ghost repo) = %v, want ErrNotFound", err)
+	}
+
+	p1, err := s.PutReleasePlan(ctx, ReleasePlan{
+		PlanID:                  "plan-1",
+		HubRepoID:               "o/r",
+		Archetype:               ReleaseArchetypeVersionedArtifact,
+		Component:               "lotan",
+		TrainKind:               ReleaseTrainKindSolo,
+		State:                   ReleasePlanAwaitingPlanApproval,
+		TargetVersion:           "v0.20.0",
+		RiskScore:               65,
+		RiskReasonsJSON:         `["db-migration"]`,
+		ItemsJSON:               `[{"pr":101}]`,
+		MigrationVersionsJSON:   `[9]`,
+		RequiresPlanApproval:    true,
+		RequiresPromoteApproval: true,
+		RequiresStaging:         true,
+		PlanApprovalID:          "relplan-abc",
+		CreatedBy:               "supervisor",
+		CreatedAt:               t0,
+		UpdatedAt:               t0,
+	})
+	if err != nil {
+		t.Fatalf("PutReleasePlan(plan-1): %v", err)
+	}
+	if p1.MaxRCCycles != 2 {
+		t.Fatalf("default MaxRCCycles = %d, want 2", p1.MaxRCCycles)
+	}
+	if _, err := s.PutReleasePlan(ctx, p1); !errors.Is(err, ErrReleasePlanExists) {
+		t.Fatalf("duplicate PutReleasePlan = %v, want ErrReleasePlanExists", err)
+	}
+	gotPlan, err := s.GetReleasePlan(ctx, "plan-1")
+	if err != nil || !reflect.DeepEqual(gotPlan, p1) {
+		t.Fatalf("GetReleasePlan = (%+v, %v), want %+v", gotPlan, err, p1)
+	}
+
+	p1.State = ReleasePlanQualifying
+	p1.RCTag = "v0.20.0-rc.1.abcdef1"
+	p1.RCHeadSHA = "abcdef1234567890"
+	p1.RCCyclesUsed = 1
+	p1.UpdatedAt = t0.Add(time.Minute)
+	if err := s.UpdateReleasePlan(ctx, p1); err != nil {
+		t.Fatalf("UpdateReleasePlan: %v", err)
+	}
+	if err := s.UpdateReleasePlan(ctx, ReleasePlan{
+		PlanID: "missing", Archetype: ReleaseArchetypeVersionedArtifact,
+		TrainKind: ReleaseTrainKindPatch, State: ReleasePlanActive, UpdatedAt: t0,
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateReleasePlan(missing) = %v, want ErrNotFound", err)
+	}
+
+	// Seed additional plans across states and repos to verify List and FreezeQueued.
+	for _, pl := range []ReleasePlan{
+		{PlanID: "plan-active", HubRepoID: "o/r", Archetype: ReleaseArchetypeVersionedArtifact, Component: "lotan", TrainKind: ReleaseTrainKindBatchable, State: ReleasePlanActive, CreatedAt: t0, UpdatedAt: t0.Add(2 * time.Minute)},
+		{PlanID: "plan-released", HubRepoID: "o/r", Archetype: ReleaseArchetypeVersionedArtifact, Component: "lotan", TrainKind: ReleaseTrainKindPatch, State: ReleasePlanReleased, CreatedAt: t0, UpdatedAt: t0.Add(3 * time.Minute)},
+		{PlanID: "plan-human", HubRepoID: "o/r", Archetype: ReleaseArchetypeVersionedArtifact, Component: "lotan", TrainKind: ReleaseTrainKindSolo, State: ReleasePlanNeedsHuman, CreatedAt: t0, UpdatedAt: t0.Add(4 * time.Minute)},
+		{PlanID: "plan-other", HubRepoID: "o/other", Archetype: ReleaseArchetypeContinuousGitOps, Component: "infra", TrainKind: ReleaseTrainKindPatch, State: ReleasePlanActive, CreatedAt: t0, UpdatedAt: t0.Add(5 * time.Minute)},
+	} {
+		if _, err := s.PutReleasePlan(ctx, pl); err != nil {
+			t.Fatalf("PutReleasePlan(%s): %v", pl.PlanID, err)
+		}
+	}
+
+	listed, err := s.ListReleasePlans(ctx, ReleasePlanFilter{
+		HubRepoID: "o/r",
+		States:    []string{ReleasePlanActive, ReleasePlanQualifying},
+	})
+	if err != nil || len(listed) != 2 || listed[0].PlanID != "plan-active" || listed[1].PlanID != "plan-1" {
+		t.Fatalf("ListReleasePlans = (%+v, %v), want [plan-active, plan-1]", listed, err)
+	}
+
+	frozenN, err := s.FreezeQueuedReleasePlans(ctx, "o/r", "soak failure", t0.Add(10*time.Minute))
+	if err != nil || frozenN != 2 {
+		t.Fatalf("FreezeQueuedReleasePlans = (%d, %v), want 2", frozenN, err)
+	}
+	if p, err := s.GetReleasePlan(ctx, "plan-1"); err != nil || p.State != ReleasePlanFrozen || p.FreezeReason != "soak failure" {
+		t.Fatalf("plan-1 after freeze = (%+v, %v)", p, err)
+	}
+	if p, err := s.GetReleasePlan(ctx, "plan-released"); err != nil || p.State != ReleasePlanReleased {
+		t.Fatalf("released plan mutated by freeze: %+v, %v", p, err)
+	}
+	if p, err := s.GetReleasePlan(ctx, "plan-human"); err != nil || p.State != ReleasePlanNeedsHuman {
+		t.Fatalf("needs_human plan mutated by freeze: %+v, %v", p, err)
+	}
+	if p, err := s.GetReleasePlan(ctx, "plan-other"); err != nil || p.State != ReleasePlanActive {
+		t.Fatalf("other repo plan mutated by freeze: %+v, %v", p, err)
+	}
+
+	// ---- ReleaseQualifications: idempotent upsert, latest-for-SHA, supersede ----
+	if _, err := s.GetReleaseQualification(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleaseQualification(missing) = %v, want ErrNotFound", err)
+	}
+	if _, err := s.LatestQualificationForSHA(ctx, "o/r", "sha-none", "lotan"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("LatestQualificationForSHA(missing) = %v, want ErrNotFound", err)
+	}
+
+	q1, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID:            "q-1",
+		HubRepoID:         "o/r",
+		PlanID:            "plan-1",
+		HeadSHA:           "sha-old",
+		RCTag:             "v0.20.0-rc.1.shaold",
+		Component:         "lotan",
+		Cycle:             1,
+		Status:            ReleaseQualRunning,
+		Layer1Status:      ReleaseCheckRunning,
+		GoldenTierAStatus: ReleaseCheckPending,
+		StartedAt:         t0,
+		UpdatedAt:         t0,
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-1): %v", err)
+	}
+
+	// Second upsert for the same (hub_repo_id, head_sha, component, cycle) with a
+	// different QualID updates in place while preserving the original QualID & StartedAt.
+	doneAt := t0.Add(5 * time.Minute)
+	q1Updated, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID:            "q-dup-ignored",
+		HubRepoID:         "o/r",
+		PlanID:            "plan-1",
+		HeadSHA:           "sha-old",
+		RCTag:             "v0.20.0-rc.1.shaold",
+		Component:         "lotan",
+		Cycle:             1,
+		Status:            ReleaseQualFailed,
+		Layer1Status:      ReleaseCheckPassed,
+		Layer1DurationMS:  42000,
+		Layer2Status:      ReleaseCheckFailed,
+		Layer2DurationMS:  18000,
+		GoldenTierAStatus: ReleaseCheckPassed,
+		GoldenTierBStatus: ReleaseCheckFailed,
+		GoldenCostUSD:     1.25,
+		AttestationJSON:   `{"verdict":"fail"}`,
+		FiledBeadsJSON:    `["lotan-bug1"]`,
+		StartedAt:         t0.Add(time.Hour),
+		CompletedAt:       &doneAt,
+		UpdatedAt:         doneAt,
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseQualification(idempotent): %v", err)
+	}
+	if q1Updated.QualID != q1.QualID || !q1Updated.StartedAt.Equal(t0) || q1Updated.Status != ReleaseQualFailed ||
+		q1Updated.Layer1DurationMS != 42000 || q1Updated.GoldenCostUSD != 1.25 || q1Updated.CompletedAt == nil || !q1Updated.CompletedAt.Equal(doneAt) {
+		t.Fatalf("idempotent upsert mismatch: %+v", q1Updated)
+	}
+
+	// Cycle 2 on the same SHA becomes the latest for that SHA.
+	q2, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-2", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-old",
+		Component: "lotan", Cycle: 2, Status: ReleaseQualPassed,
+		Layer1Status: ReleaseCheckPassed, Layer2Status: ReleaseCheckPassed,
+		GoldenTierAStatus: ReleaseCheckPassed, GoldenTierBStatus: ReleaseCheckPassed,
+		StartedAt: doneAt, UpdatedAt: doneAt.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-2): %v", err)
+	}
+	latest, err := s.LatestQualificationForSHA(ctx, "o/r", "sha-old", "lotan")
+	if err != nil || latest.QualID != q2.QualID || latest.Cycle != 2 {
+		t.Fatalf("LatestQualificationForSHA = (%+v, %v), want q-2 cycle 2", latest, err)
+	}
+
+	// New SHA qualification + another component row.
+	qNew, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-new", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-new",
+		Component: "lotan", Cycle: 1, Status: ReleaseQualQueued,
+		StartedAt: doneAt.Add(2 * time.Minute), UpdatedAt: doneAt.Add(2 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-new): %v", err)
+	}
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-other-comp", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-old",
+		Component: "other-comp", Cycle: 1, Status: ReleaseQualPassed,
+		StartedAt: t0, UpdatedAt: t0,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification(other-comp): %v", err)
+	}
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-other-repo", HubRepoID: "o/other", HeadSHA: "sha-old",
+		Component: "lotan", Cycle: 1, Status: ReleaseQualPassed,
+		StartedAt: t0, UpdatedAt: t0,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification(other-repo): %v", err)
+	}
+
+	supersededN, err := s.SupersedeOldQualifications(ctx, "o/r", "lotan", "sha-new", t0.Add(20*time.Minute))
+	if err != nil || supersededN != 2 {
+		t.Fatalf("SupersedeOldQualifications = (%d, %v), want 2", supersededN, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, q2.QualID); err != nil || g.Status != ReleaseQualSuperseded {
+		t.Fatalf("q-2 after supersede = (%+v, %v), want superseded", g, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, qNew.QualID); err != nil || g.Status != ReleaseQualQueued {
+		t.Fatalf("q-new mutated by supersede = (%+v, %v)", g, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-other-comp"); err != nil || g.Status != ReleaseQualPassed {
+		t.Fatalf("other component mutated by supersede = (%+v, %v)", g, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-other-repo"); err != nil || g.Status != ReleaseQualPassed {
+		t.Fatalf("other repo mutated by supersede = (%+v, %v)", g, err)
+	}
+
+	quals, err := s.ListReleaseQualifications(ctx, ReleaseQualificationFilter{HubRepoID: "o/r", Status: ReleaseQualSuperseded})
+	if err != nil || len(quals) != 2 {
+		t.Fatalf("ListReleaseQualifications(superseded) = (%+v, %v), want 2", quals, err)
+	}
+
+	// ---- ReleasePromotions: Upsert, Get, List ----
+	if _, err := s.GetReleasePromotion(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetReleasePromotion(missing) = %v, want ErrNotFound", err)
+	}
+	pr1, err := s.UpsertReleasePromotion(ctx, ReleasePromotion{
+		PromoID:    "promo-1",
+		HubRepoID:  "o/r",
+		PlanID:     "plan-1",
+		ReleaseTag: "v0.20.0",
+		Component:  "lotan",
+		CommitSHA:  "sha-new",
+		Ring:       ReleaseRing1ProdSoak,
+		Status:     ReleasePromoSoaking,
+		SoakID:     "soak-1",
+		OriginEpic: "lotan-xc5p6",
+		StartedAt:  t0,
+		UpdatedAt:  t0,
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleasePromotion(promo-1): %v", err)
+	}
+	pr1.Status = ReleasePromoRolledBack
+	pr1.FixBeadID = "lotan-fix1"
+	pr1.FailureReason = "5xx spike"
+	pr1.CompletedAt = &doneAt
+	pr1.UpdatedAt = doneAt
+	pr1Upd, err := s.UpsertReleasePromotion(ctx, pr1)
+	if err != nil || pr1Upd.Status != ReleasePromoRolledBack || pr1Upd.FixBeadID != "lotan-fix1" || !pr1Upd.StartedAt.Equal(t0) {
+		t.Fatalf("UpsertReleasePromotion update = (%+v, %v)", pr1Upd, err)
+	}
+	if _, err := s.UpsertReleasePromotion(ctx, ReleasePromotion{
+		PromoID: "promo-other", HubRepoID: "o/other", ReleaseTag: "v1.0.0", CommitSHA: "sha-x",
+		Ring: ReleaseRing2Fleet, Status: ReleasePromoHealthy, StartedAt: t0, UpdatedAt: t0,
+	}); err != nil {
+		t.Fatalf("UpsertReleasePromotion(other): %v", err)
+	}
+	promos, err := s.ListReleasePromotions(ctx, ReleasePromotionFilter{
+		HubRepoID: "o/r", Ring: ReleaseRing1ProdSoak, Status: ReleasePromoRolledBack,
+	})
+	if err != nil || len(promos) != 1 || promos[0].PromoID != "promo-1" {
+		t.Fatalf("ListReleasePromotions = (%+v, %v), want [promo-1]", promos, err)
+	}
+
+	// ---- Cascade on DeleteRepo ----
+	if err := s.DeleteRepo(ctx, "o/r"); err != nil {
+		t.Fatalf("DeleteRepo(o/r): %v", err)
+	}
+	if _, err := s.GetReleasePlan(ctx, "plan-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("plan survived DeleteRepo: %v", err)
+	}
+	if _, err := s.GetReleaseQualification(ctx, qNew.QualID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("qualification survived DeleteRepo: %v", err)
+	}
+	if _, err := s.GetReleasePromotion(ctx, "promo-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("promotion survived DeleteRepo: %v", err)
+	}
+	// Unrelated repo rows survive.
+	if _, err := s.GetReleasePlan(ctx, "plan-other"); err != nil {
+		t.Fatalf("other repo plan deleted: %v", err)
+	}
+	if _, err := s.GetReleaseQualification(ctx, "q-other-repo"); err != nil {
+		t.Fatalf("other repo qualification deleted: %v", err)
+	}
+	if _, err := s.GetReleasePromotion(ctx, "promo-other"); err != nil {
+		t.Fatalf("other repo promotion deleted: %v", err)
 	}
 }
