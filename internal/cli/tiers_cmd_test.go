@@ -53,7 +53,6 @@ func tiersHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("LOTAN_STEALTH", "")
 	t.Setenv("LOTAN_ASSETS_ROOT", "")
 	t.Setenv("GIT_AUTHOR_NAME", "t")
 	t.Setenv("GIT_AUTHOR_EMAIL", "t@example.test")
@@ -228,7 +227,7 @@ func mustRead(t *testing.T, root, rel string) string {
 func TestTiersResolveLinkedWorktreeWithoutLotan(t *testing.T) {
 	home := tiersHome(t)
 	core := tiersCore(t)
-	userCore := config.UserAssetsDir(home)
+	userCore := config.UserLayout(home).UserCoreRoot
 	for _, rel := range []string{".lotan/adapters/adapter.toml", ".lotan/adapters/tiers.toml", ".lotan/adapters/agy-tiers.toml"} {
 		tiersWrite(t, userCore, rel, mustRead(t, core, rel), 0o644)
 	}
@@ -261,7 +260,7 @@ func TestTiersResolveLinkedWorktreeWithoutLotan(t *testing.T) {
 func TestTiersResolveConsumerLayersUserOverlayOverCore(t *testing.T) {
 	home := tiersHome(t)
 	core := tiersCore(t)
-	userCore := config.UserAssetsDir(home)
+	userCore := config.UserLayout(home).UserCoreRoot
 	for _, rel := range []string{".lotan/adapters/adapter.toml", ".lotan/adapters/tiers.toml", ".lotan/adapters/agy-tiers.toml"} {
 		tiersWrite(t, userCore, rel, mustRead(t, core, rel), 0o644)
 	}
@@ -281,7 +280,7 @@ func TestTiersResolveConsumerLayersUserOverlayOverCore(t *testing.T) {
 
 func TestTiersResolveOutsideRepoFallsBackToUserScope(t *testing.T) {
 	home := tiersHome(t)
-	userCore := config.UserAssetsDir(home)
+	userCore := config.UserLayout(home).UserCoreRoot
 	core := tiersCore(t)
 	for _, rel := range []string{".lotan/adapters/adapter.toml", ".lotan/adapters/tiers.toml", ".lotan/adapters/agy-tiers.toml"} {
 		tiersWrite(t, userCore, rel, mustRead(t, core, rel), 0o644)

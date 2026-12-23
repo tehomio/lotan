@@ -127,13 +127,13 @@ func TestRenderAgyPointerWorktreeFallback(t *testing.T) {
 		t.Fatalf("research skill pointer carries a persona fallback: %s", r)
 	}
 	core := t.TempDir()
-	stealth, err := RenderStealth(RepoOptions{CoreRoot: core}, entries, nil)
+	rendered, err := RenderRepoLayered(RepoOptions{CoreRoot: core}, entries, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range stealth {
+	for _, e := range rendered {
 		if e.Path == ".agents/agy-agents/agy-alpha.md" && !strings.Contains(string(e.Content), "Read `"+core+"/.lotan/personas/alpha.md` now") {
-			t.Fatalf("stealth pointer is not the bare absolute path: %s", e.Content)
+			t.Fatalf("consumer pointer is not the bare absolute path: %s", e.Content)
 		}
 	}
 }

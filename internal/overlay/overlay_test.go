@@ -58,7 +58,7 @@ description = "Guide helper"
 		{Kind: overlay.Skill, Name: "guide", Source: "skills/guide.md", Destination: ".agents/skills/guide/SKILL.md", Metadata: overlay.Metadata{Description: "Guide"}},
 		{Kind: overlay.Workflow, Name: "review", Source: "workflows/review.md", Destination: ".agents/skills/review/SKILL.md", Metadata: overlay.Metadata{Description: "Review"}},
 	}
-	layer := overlay.Layers("", repo, "")[0]
+	layer := overlay.LayerSpec{Name: overlay.LayerRepo, Root: filepath.Join(repo, filepath.FromSlash(overlay.RootPath))}
 	for i, asset := range want {
 		assetFile(t, repo, asset.Source, "opaque asset content")
 		want[i].Source = overlay.RootPath + "/" + asset.Source
@@ -277,18 +277,16 @@ func layerFile(t *testing.T, root, name, content string) {
 }
 
 func TestLoadLayeredComposesLayersInOrder(t *testing.T) {
-	global, repo, home := t.TempDir(), t.TempDir(), t.TempDir()
-	layerFile(t, global, "overlay/overlay.toml", "[skills.corp]\ndescription = 'Corp'\n[personas.reviewer]\nmode = 'append'\nexclude_tools = 'edit, write'\n")
-	layerFile(t, global, "overlay/skills/corp.md", "corp")
-	layerFile(t, global, "overlay/personas/reviewer.md", "global addendum")
-	assetFile(t, repo, "overlay.toml", "[skills.corp]\nmode = 'append'\n")
-	assetFile(t, repo, "skills/corp.md", "repo addendum")
-	layerFile(t, home, "overlay/overlay.toml", "[skills.corp]\nmode = 'override'\n[personas.reviewer]\nmode = 'append'\n")
-	layerFile(t, home, "overlay/skills/corp.md", "home replacement")
-	layerFile(t, home, "overlay/personas/reviewer.md", "home addendum")
+	global, repoUser := t.TempDir(), t.TempDir()
+	layerFile(t, global, "overlay.toml", "[skills.corp]\ndescription = 'Corp'\n[personas.reviewer]\nmode = 'append'\nexclude_tools = 'edit, write'\n")
+	layerFile(t, global, "skills/corp.md", "corp")
+	layerFile(t, global, "personas/reviewer.md", "global addendum")
+	layerFile(t, repoUser, "overlay.toml", "[skills.corp]\nmode = 'override'\n[personas.reviewer]\nmode = 'append'\n")
+	layerFile(t, repoUser, "skills/corp.md", "repo-user replacement")
+	layerFile(t, repoUser, "personas/reviewer.md", "repo-user addendum")
 
 	core := overlay.CoreIndex{Destinations: []string{".agents/agents/reviewer.md"}}
-	got, err := overlay.LoadLayered(overlay.Layers(global, repo, home), core)
+	got, err := overlay.LoadLayered(overlay.UserLayers(global, repoUser), core)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,13 +300,12 @@ func TestLoadLayeredComposesLayersInOrder(t *testing.T) {
 	}
 	want := []string{
 		"global:reviewer:append:global addendum", "global:corp:add:corp",
-		"repo:corp:append:repo addendum",
-		"home-local:reviewer:append:home addendum", "home-local:corp:override:home replacement",
+		"repo-user:reviewer:append:repo-user addendum", "repo-user:corp:override:repo-user replacement",
 	}
 	if !reflect.DeepEqual(trail, want) {
 		t.Fatalf("layered assets = %q, want %q", trail, want)
 	}
-	if got.Assets[0].Source != filepath.ToSlash(filepath.Join(global, "overlay/personas/reviewer.md")) {
+	if got.Assets[0].Source != filepath.ToSlash(filepath.Join(global, "personas/reviewer.md")) {
 		t.Fatalf("layer provenance = %+v", got.Assets)
 	}
 }
@@ -316,8 +313,8 @@ func TestLoadLayeredComposesLayersInOrder(t *testing.T) {
 func TestLoadLayeredRefusesInvalidComposition(t *testing.T) {
 	core := overlay.CoreIndex{Destinations: []string{".agents/agents/reviewer.md", ".lotan/scripts/tool.py"}}
 	for _, tt := range []struct {
-		name, global, repo string
-		code               overlay.ErrorCode
+		name, global, repoUser string
+		code                   overlay.ErrorCode
 	}{
 		{"add shadows an earlier layer", "[skills.corp]\n", "[skills.corp]\n", overlay.Shadowing},
 		{"append without target", "", "[skills.corp]\nmode = 'append'\n", overlay.MissingTarget},
@@ -328,8 +325,8 @@ func TestLoadLayeredRefusesInvalidComposition(t *testing.T) {
 		{"append re-registers persona", "", "[personas.reviewer]\nmode = 'append'\ntier = 'capable'\n", overlay.InvalidManifest},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			global, repo := t.TempDir(), t.TempDir()
-			for root, manifest := range map[string]string{filepath.Join(global, "overlay"): tt.global, filepath.Join(repo, overlay.RootPath): tt.repo} {
+			global, repoUser := t.TempDir(), t.TempDir()
+			for root, manifest := range map[string]string{global: tt.global, repoUser: tt.repoUser} {
 				if manifest == "" {
 					continue
 				}
@@ -341,7 +338,7 @@ func TestLoadLayeredRefusesInvalidComposition(t *testing.T) {
 					}
 				}
 			}
-			_, err := overlay.LoadLayered(overlay.Layers(global, repo, ""), core)
+			_, err := overlay.LoadLayered(overlay.UserLayers(global, repoUser), core)
 			var refusal *overlay.LoadError
 			if !errors.As(err, &refusal) || refusal.Code != tt.code {
 				t.Fatalf("LoadLayered error = %v, want %s", err, tt.code)

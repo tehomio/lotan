@@ -334,7 +334,7 @@ func TestCheckRendered(t *testing.T) {
 		t.Fatal(err)
 	}
 	roots := assetroots.Roots{
-		Stealth: true, RepoRoot: t.TempDir(), CoreRoot: core,
+		Scope: assetroots.ScopeConsumer, RepoRoot: t.TempDir(), CoreRoot: core,
 		RenderedRoot: filepath.Join(t.TempDir(), "rendered"),
 	}
 	multi := []string{"anthropic", "openai-codex"}

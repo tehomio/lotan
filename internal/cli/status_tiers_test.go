@@ -60,7 +60,7 @@ func statusTiersRepo(t *testing.T, withTiers bool) (string, []string) {
 	manifest := syntheticAdapterManifest(statusTiersPersonas...)
 	writeStatusTiersFile(t, root, ".lotan/adapters/adapter.toml", manifest)
 	writeStatusTiersFile(t, root, ".lotan/adapters/tiers.toml", statusTiersLadder)
-	userCore := config.UserAssetsDir(home)
+	userCore := config.UserLayout(home).UserCoreRoot
 	writeStatusTiersFile(t, userCore, ".lotan/adapters/adapter.toml", manifest)
 	writeStatusTiersFile(t, userCore, ".lotan/adapters/tiers.toml", statusTiersLadder)
 	return root, append([]string(nil), statusTiersPersonas...)

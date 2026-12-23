@@ -11,7 +11,7 @@ import (
 	"github.com/tehomio/lotan/internal/tiers"
 )
 
-var stealthRoots = assetroots.Roots{Stealth: true, CoreRoot: "/home/u/.lotan/user-assets", RenderedRoot: "/home/u/.lotan/repos/k/rendered"}
+var stealthRoots = assetroots.Roots{Scope: assetroots.ScopeConsumer, CoreRoot: "/home/u/.lotan/user-assets", RenderedRoot: "/home/u/.lotan/repos/k/rendered"}
 
 // renderedRoots is a consumer's roots over a rendered root holding the given
 // rendered paths (directories; a name ending in SKILL.md is a file).
@@ -21,7 +21,7 @@ func renderedRoots(t *testing.T, paths ...string) assetroots.Roots {
 	for _, p := range paths {
 		writeOrMkdir(t, filepath.Join(rendered, filepath.FromSlash(p)))
 	}
-	return assetroots.Roots{Stealth: true, CoreRoot: t.TempDir(), RenderedRoot: rendered}
+	return assetroots.Roots{Scope: assetroots.ScopeConsumer, CoreRoot: t.TempDir(), RenderedRoot: rendered}
 }
 
 func writeOrMkdir(t *testing.T, p string) {

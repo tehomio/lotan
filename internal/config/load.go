@@ -140,10 +140,6 @@ func (l Layout) layers(explicit string) ([]configLayer, error) {
 // A layer that exists but is unreadable or invalid is an error, never a
 // silent fall back to defaults: a typo'd config that degrades quietly is how
 // a fleet ends up running policy nobody wrote.
-//
-// When the trusted local layers resolve [repo] mode = "stealth" (localRepoMode),
-// the committed policy is never opened: a checkout run in stealth mode cannot
-// reach the configuration at all.
 func Load(repoRoot, explicit string) (Config, error) {
 	return LoadWithOptions(repoRoot, explicit, LoadOptions{})
 }
@@ -161,12 +157,6 @@ type LoadOptions struct {
 
 // LoadWithOptions is Load with opts; see LoadOptions.
 func LoadWithOptions(repoRoot, explicit string, opts LoadOptions) (Config, error) {
-	return load(repoRoot, explicit, false, opts)
-}
-
-// load is LoadWithOptions; forceStealth drops the committed policy whatever the local
-// layers say (LoadStealth).
-func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Config, error) {
 	layout, worktrees, err := resolveLayout(repoRoot)
 	if err != nil {
 		return Config{}, err
@@ -176,11 +166,6 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 	}
 	layers, err := layout.layers(explicit)
 	if err != nil {
-		return Config{}, err
-	}
-	// The committed policy is dropped BEFORE policyLayerPath, so a stealth load
-	// has no policy path and never compares against the file on disk.
-	if layers, _, err = stealthLayersWith(layout, layers, forceStealth, opts.TolerateUnreadableHome); err != nil {
 		return Config{}, err
 	}
 	cfg := DefaultConfig(repoRoot)
@@ -295,9 +280,6 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 	reconcileSupervisorPlugins(&cfg.Supervisor, supervisorSeen)
 	reconcileSupervisorRuntime(&cfg.Supervisor.Runtime, supervisorSeen)
 
-	if forceStealth {
-		cfg.Repo.Mode = RepoModeStealth
-	}
 	cfg, err = validate(cfg, unknown, repoRoot, orchestratorPersonaLayer, researchPersonaLayer, usageLayers)
 	if err != nil {
 		return Config{}, err
@@ -305,7 +287,7 @@ func load(repoRoot, explicit string, forceStealth bool, opts LoadOptions) (Confi
 	if opts.TolerateUnreadableHome {
 		return cfg, nil
 	}
-	if err = validateTierRefs(cfg, tierLoadOptions(layout, repoRoot, cfg.Repo.Mode), usageLayers.authKeys); err != nil {
+	if err = validateTierRefs(cfg, tierLoadOptions(layout, repoRoot), usageLayers.authKeys); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -362,6 +344,7 @@ func processConfigLayer(cfg *Config, layer configLayer, read layerRead, policyIn
 	// retired: warned about, skipped by the refusals below and kept out of cfg.
 	identityLayer := isTrackerIdentityLayer(layer.kind, committed)
 	maps.Copy(retired, warnRetiredTrackerKeys(md, path, identityLayer))
+	maps.Copy(retired, warnRetiredRepoTable(md, path))
 	warnMisplacedLifecycleTables(md, path, committed)
 	// [[fleets]] and [fleet] are retired tables: nothing under them is an
 	// unknown key. Their own warning is normalizeDrains's, below.
@@ -646,6 +629,21 @@ func warnMisplacedLifecycleTables(md toml.MetaData, path string, committed bool)
 	_, _ = fmt.Fprintf(retiredKeyWarnings,
 		"%s: warning: %s: lifecycle tables %s belong in %s, not a config layer; move them there (ignored here)\n",
 		Program, path, strings.Join(found, ", "), target)
+}
+
+// warnRetiredRepoTable writes one warning line per layer to retiredKeyWarnings
+// when the config layer defines the retired [repo] table, and returns "repo" as
+// consumed so unknownKeys and refuseCommittedNonAllowlisted skip [repo] and any
+// key below it. Never a load error.
+func warnRetiredRepoTable(md toml.MetaData, path string) map[string]bool {
+	if !md.IsDefined("repo") {
+		return map[string]bool{}
+	}
+	// Diagnostics are best-effort; the load outcome is reported separately.
+	_, _ = fmt.Fprintf(retiredKeyWarnings,
+		"%s: warning: %s: [repo] is retired and ignored (install scope is detected automatically); remove it\n",
+		Program, path)
+	return map[string]bool{"repo": true}
 }
 
 // localOnlyUsageKeys are the [usage] keys that decide WHERE the subscription
@@ -1053,7 +1051,6 @@ func validateEnterprise(cfg Config, refuseUnknown func(string) error) (Config, e
 		section string
 		check   func() error
 	}{
-		{"repo", func() error { return validateRepoConfig(cfg.Repo) }},
 		{"git", func() error { return validateGitPolicy(cfg.Git) }},
 		{"forge", func() error { return validateForge(cfg.Forge) }},
 		{"notifications", func() error { return validateNotifications(cfg.Notifications) }},

@@ -320,7 +320,7 @@ func (r *benchRunFlags) bind(repo string, required bool) (*bench.ModelBinding, e
 	}
 	var ladder *tierladder.Ladder
 	if r.tier != "" {
-		opts, err := config.TierLoadOptions(repo, "")
+		opts, err := config.TierLoadOptions(repo)
 		if err != nil {
 			return nil, err
 		}

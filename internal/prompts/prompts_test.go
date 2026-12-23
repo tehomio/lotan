@@ -776,7 +776,7 @@ func TestExplicitPromptListsHaveNoOverlayFallback(t *testing.T) {
 func TestResolveConsumerReadsCoreFromUserAssetsAndFormulasFromHome(t *testing.T) {
 	cfg := baseConfig(t)
 	home := os.Getenv("HOME")
-	core := filepath.Join(home, ".lotan", config.UserAssetsDirName)
+	core := config.UserLayout(home).UserCoreRoot
 	formulas := filepath.Join(home, ".beads", "formulas")
 	research := write(t, core, ".lotan/skills/lotan-research.md", "research v1")
 	formula := write(t, formulas, "lotan-research.formula.toml", "formula = 'v1'\n")

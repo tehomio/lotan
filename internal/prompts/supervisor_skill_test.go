@@ -211,7 +211,7 @@ func TestSupervisorSkillIgnoresTheCheckout(t *testing.T) {
 	cfg := baseConfig(t)
 	home := os.Getenv("HOME")
 	checkout := cfg.RepoRoot
-	core := filepath.Join(home, ".lotan", config.UserAssetsDirName)
+	core := config.UserLayout(home).UserCoreRoot
 	write(t, checkout, skillBody, "checkout")
 	write(t, checkout, ".agents/overlay/"+overlayAlert, "checkout overlay")
 	write(t, core, skillBody, "one")

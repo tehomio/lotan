@@ -20,7 +20,7 @@ func TestActivateRenderedSynthesizesTheProfileOutsideTheCheckout(t *testing.T) {
 	}
 	repo := t.TempDir()
 	roots := assetroots.Roots{
-		Stealth: true, RepoRoot: repo, CoreRoot: core,
+		Scope: assetroots.ScopeConsumer, RepoRoot: repo, CoreRoot: core,
 		RenderedRoot: filepath.Join(t.TempDir(), "rendered"),
 	}
 	res, err := ActivateRendered(roots)

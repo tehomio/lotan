@@ -83,15 +83,6 @@ func DefaultSandbox() Sandbox {
 	}
 }
 
-// RepoConfig is [repo]: whether Shachar's assets live in the checkout
-// ("committed"), outside it ("stealth"), or are detected ("auto", default).
-type RepoConfig struct {
-	Mode string `toml:"mode"`
-}
-
-// DefaultRepoConfig returns the built-in [repo] defaults.
-func DefaultRepoConfig() RepoConfig { return RepoConfig{Mode: "auto"} }
-
 // GitPolicy is [git]: the corporate git hygiene workers follow.
 type GitPolicy struct {
 	MergeStrategy   string `toml:"merge_strategy"`
@@ -382,10 +373,6 @@ func validateSandboxProxy(raw string) error {
 		}
 	}
 	return nil
-}
-
-func validateRepoConfig(section RepoConfig) error {
-	return oneOf("repo.mode", section.Mode, "auto", "stealth", "committed")
 }
 
 func validateGitPolicy(section GitPolicy) error {

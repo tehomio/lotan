@@ -1206,7 +1206,7 @@ func TestWorkerCommandBuildsTheFullSandboxSpec(t *testing.T) {
 		"ServerAddress":   {spec.ServerAddress, "hub.example:9000"},
 		"ServerTokenFile": {spec.ServerTokenFile, "/etc/hub.token"},
 		"SchedulerRunDir": {spec.SchedulerRunDir, filepath.Join(state, "runs", config.SchedulerRunID)},
-		"AssetsRoot":      {spec.AssetsRoot, config.UserAssetsDir(layout.HomeDir)},
+		"AssetsRoot":      {spec.AssetsRoot, config.UserLayout(layout.HomeDir).UserCoreRoot},
 		"RenderedRoot":    {spec.RenderedRoot, filepath.Join(repoHome, config.RenderedDirName)},
 		"TrackerDir":      {spec.TrackerDir, filepath.Join(repoHome, config.TrackerDirName)},
 		"OpenSpecRoot":    {spec.OpenSpecRoot, filepath.Join(layout.RepoRoot, config.OpenSpecDirName)},

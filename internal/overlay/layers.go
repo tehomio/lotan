@@ -13,10 +13,9 @@ import (
 
 // Layer names, in evaluation order.
 const (
-	LayerGlobal    = "global"
-	LayerRepo      = "repo"
-	LayerHomeLocal = "home-local"
-	LayerRepoUser  = "repo-user"
+	LayerGlobal   = "global"
+	LayerRepo     = "repo"
+	LayerRepoUser = "repo-user"
 )
 
 // Composition modes an overlay.toml entry may declare.
@@ -26,7 +25,7 @@ const (
 	ModeOverride = "override"
 )
 
-// overlayDirName is the overlay directory under ~/.lotan and
+// overlayDirName is the legacy overlay directory under ~/.lotan and
 // ~/.lotan/repos/<key>.
 const overlayDirName = "overlay"
 
@@ -34,24 +33,6 @@ const overlayDirName = "overlay"
 type LayerSpec struct {
 	Name string
 	Root string
-}
-
-// Layers returns the overlay stack in evaluation order: globalDir/overlay
-// (globalDir is the user's ~/.lotan), repoRoot/.agents/overlay, then
-// repoHomeDir/overlay (repoHomeDir is ~/.lotan/repos/<key>). A blank
-// directory skips its layer.
-func Layers(globalDir, repoRoot, repoHomeDir string) []LayerSpec {
-	var out []LayerSpec
-	if globalDir != "" {
-		out = append(out, LayerSpec{LayerGlobal, filepath.Join(globalDir, overlayDirName)})
-	}
-	if repoRoot != "" {
-		out = append(out, LayerSpec{LayerRepo, filepath.Join(repoRoot, filepath.FromSlash(RootPath))})
-	}
-	if repoHomeDir != "" {
-		out = append(out, LayerSpec{LayerHomeLocal, filepath.Join(repoHomeDir, overlayDirName)})
-	}
-	return out
 }
 
 // UserLayers returns the two user-scoped overlay layers in evaluation order:

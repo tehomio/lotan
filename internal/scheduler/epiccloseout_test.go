@@ -523,26 +523,6 @@ func TestCommandReleaseFromTheRepositoryNeverRuns(t *testing.T) {
 	}
 }
 
-func TestStealthCloseoutNeverReadsTheCheckoutLifecycle(t *testing.T) {
-	// Under the trusted local [repo] mode = "stealth" the closeout must not
-	// read .agents/lifecycle.toml from the (untrusted) checkout: the malformed
-	// file below would fail the release resolution if it were read.
-	w := coWorld(t, "[release\n", "0\n", []string{"tevel-e"})
-	w.S.Config.Repo.Mode = config.RepoModeStealth
-	coLocalRelease(t, w, "")
-	layout, err := config.ResolveLayout(w.S.Config.RepoRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	coWritePrivate(t, layout.LocalConfigPath, "[repo]\nmode = \"stealth\"\n")
-	coMerge(w, "tevel-e", "", "m1")
-	coPass(t, w, "tevel-e")
-	coAssertClosed(t, w, "tevel-e")
-	if calls := w.Runner.CallsMatching("sh"); len(calls) != 0 {
-		t.Fatalf("a release probe ran in stealth: %q", calls)
-	}
-}
-
 func TestBacklogPassHoldsAnEpicBehindItsIntegrationBranch(t *testing.T) {
 	w := coWorld(t, "", "2\n", nil)
 	ecTree(w, []beads.Record{backlogEpic("tevel-e")}, nil)

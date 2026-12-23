@@ -703,7 +703,7 @@ func TestUpdateAssetsOnlyMigratesLegacyHostAndFillsUserCore(t *testing.T) {
 	if code != exitOK || !d.Installed || !d.OK || len(d.Written) == 0 {
 		t.Fatalf("code=%d stderr=%q doc=%+v", code, errs, d)
 	}
-	if _, err := os.Stat(filepath.Join(config.UserAssetsDir(home), ".lotan", "workflows", "lotan-build.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(config.UserLayout(home).UserCoreRoot, ".lotan", "workflows", "lotan-build.md")); err != nil {
 		t.Fatalf("user-assets not filled: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".lotan", "overlay", "tiers.toml")); err != nil {

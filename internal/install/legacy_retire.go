@@ -419,7 +419,7 @@ const checkoutGitTimeout = 30 * time.Second
 // (roots that are not consumer roots) is never examined.
 func RetireCheckoutInstall(roots assetroots.Roots, live bool) (CheckoutRetireReport, error) {
 	var rep CheckoutRetireReport
-	if !roots.Stealth || roots.RepoRoot == "" {
+	if roots.Scope != assetroots.ScopeConsumer || roots.RepoRoot == "" {
 		return rep, nil
 	}
 	primary, err := primaryCheckout(roots.RepoRoot)

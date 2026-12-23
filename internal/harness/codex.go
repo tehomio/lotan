@@ -20,7 +20,7 @@ func (codexAdapter) BuildLaunch(tmpl []string, lc LaunchContext) ([]string, map[
 	if lc.Effort != "" {
 		flags = append(flags, "-c", "model_reasoning_effort="+lc.Effort)
 	}
-	if dir := stealthDir(lc, ".codex"); dir != "" {
+	if dir := renderedDir(lc, ".codex"); dir != "" {
 		if env == nil {
 			env = map[string]string{}
 		}

@@ -60,27 +60,14 @@ func RenderRepo(root string, entries []archive.Entry, override []byte) ([]archiv
 // skips its layer. Root only says whether a checkout render is requested; the
 // committed .agents/overlay/ layer is never read.
 //
-// A non-blank CoreRoot renders for stealth/consumer mode (RenderStealth): the
-// core payload lives under CoreRoot rather than in the checkout, so every core
-// pointer stub names its source by the absolute CoreRoot/.lotan/... path.
+// A non-blank CoreRoot renders for consumer mode: the core payload lives under
+// CoreRoot rather than in the checkout, so every core pointer stub names its
+// source by the absolute CoreRoot/.lotan/... path.
 type RepoOptions struct {
 	Root        string
 	GlobalDir   string
 	RepoHomeDir string
 	CoreRoot    string
-}
-
-// RenderStealth is RenderRepoLayered for a repository whose core payload is
-// installed under opts.CoreRoot (required): unmodified core pointer stubs name
-// absolute CoreRoot/.lotan/... sources, global and repo-user add overlays
-// already name their absolute source files, and append/override adapters carry
-// their composed bodies inline. The outputs are meant for the repository's
-// rendered root, never the checkout.
-func RenderStealth(opts RepoOptions, entries []archive.Entry, override []byte) ([]archive.Entry, error) {
-	if opts.CoreRoot == "" || !filepath.IsAbs(opts.CoreRoot) {
-		return nil, fmt.Errorf("adapters: stealth render needs an absolute core root, got %q", opts.CoreRoot)
-	}
-	return RenderRepoLayered(opts, entries, override)
 }
 
 // RenderRepoLayered returns the core adapters and the outputs of the two user

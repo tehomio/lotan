@@ -425,7 +425,7 @@ func (s *Scheduler) chooseProvider(runID string, b paneBinding, persona string, 
 
 // paneBinding is the active harness binding as orchestratorBinding read it
 // for one pane: either Pi's settings bytes (raw) or, for a non-Pi
-// harness and for a stealth Pi checkout with no activated settings, the tier
+// harness and for a consumer Pi checkout with no activated settings, the tier
 // ladder (ladder) — with its path, the orchestrator persona
 // (the role's persona) every resolution step reads, the role the refusals
 // and the floor read, and which placeholder ({model}, or {effort} when

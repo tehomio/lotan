@@ -27,7 +27,7 @@ paths = []
 
 func TestStatusPrintsEffectiveLifecycleAndSources(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
-	writeStatusTiersFile(t, config.UserAssetsDir(os.Getenv("HOME")), ".lotan/adapters/lifecycle.toml", testLifecycleCore)
+	writeStatusTiersFile(t, config.UserLayout(os.Getenv("HOME")).UserCoreRoot, ".lotan/adapters/lifecycle.toml", testLifecycleCore)
 	writeStatusTiersFile(t, root, ".agents/lifecycle.toml", `prepare = "prepare repo"
 [quality_gates]
 test = "check repo"
@@ -127,10 +127,10 @@ func TestVerifyRejectsInvalidLifecycleAndOwnerRegistration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, string(coreBytes))
+				writeStatusTiersFile(t, config.UserLayout(home).UserCoreRoot, lifecycleCorePath, string(coreBytes))
 			} else {
 				writeStatusTiersFile(t, repo, lifecycleCorePath, tc.core)
-				writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, tc.core)
+				writeStatusTiersFile(t, config.UserLayout(home).UserCoreRoot, lifecycleCorePath, tc.core)
 			}
 			if tc.repo != "" {
 				writeStatusTiersFile(t, repo, lifecycleRepoPath, tc.repo)
@@ -163,7 +163,7 @@ func TestVerifyReportsIndependentOverlayAndLifecycleRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	ensurePrivateOverlayDir(t, layout.HomeDir, layout.RepoLayerDir)
-	writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, testLifecycleCore)
+	writeStatusTiersFile(t, config.UserLayout(home).UserCoreRoot, lifecycleCorePath, testLifecycleCore)
 	writeStatusTiersFile(t, repo, lifecycleRepoPath, "[handoff]\ndefault = 'bogus'\n")
 	writeStatusTiersFile(t, layout.RepoLayerDir, "overlay.toml", "[personas.local]\nrole = 'review'\ntier = 'never-defined'\n")
 	writeStatusTiersFile(t, layout.RepoLayerDir, "personas/local.md", "local")
@@ -200,7 +200,7 @@ func TestVerifyOperationalErrorsAreNotFindings(t *testing.T) {
 			repo, home := verifyEnv(t)
 			makeSourceRepo(t, repo)
 			writeStatusTiersFile(t, repo, lifecycleCorePath, testLifecycleCore)
-			writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, testLifecycleCore)
+			writeStatusTiersFile(t, config.UserLayout(home).UserCoreRoot, lifecycleCorePath, testLifecycleCore)
 			if tc.directory != "" {
 				if err := os.MkdirAll(filepath.Join(repo, tc.directory), 0o700); err != nil {
 					t.Fatal(err)

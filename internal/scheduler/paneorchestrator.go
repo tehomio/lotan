@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 
 	"github.com/tehomio/lotan/internal/adapters"
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/tiers"
@@ -109,7 +110,7 @@ func (s *Scheduler) orchestratorBinding(role paneRole, usesModel bool) (paneBind
 		}
 		// A consumer not yet rendered falls back to the ladder; its committed
 		// .pi/settings.json is never read.
-		if !s.assetRoots().Stealth || !errors.Is(err, fs.ErrNotExist) {
+		if s.assetRoots().Scope != assetroots.ScopeConsumer || !errors.Is(err, fs.ErrNotExist) {
 			return paneBinding{}, b.orchestratorRefusal("the binding could not be read: %v", err)
 		}
 	}

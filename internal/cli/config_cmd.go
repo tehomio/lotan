@@ -209,7 +209,6 @@ type configDocument struct {
 	Update              configUpdateDocument         `json:"update"`
 	Telemetry           configTelemetryDocument      `json:"telemetry"`
 	Server              configServerDocument         `json:"server"`
-	Repo                configRepoDocument           `json:"repo"`
 	Git                 configGitDocument            `json:"git"`
 	Forge               configForgeDocument          `json:"forge"`
 	Notifications       configNotificationsDocument  `json:"notifications"`
@@ -241,10 +240,6 @@ type configServerDocument struct {
 	Mode               string   `json:"mode"`
 	WorkerTags         []string `json:"worker_tags"`
 	LeaseRenewInterval string   `json:"lease_renew_interval"`
-}
-
-type configRepoDocument struct {
-	Mode string `json:"mode"`
 }
 
 type configGitDocument struct {
@@ -919,8 +914,7 @@ func newConfigDocument(cfg config.Config) configDocument {
 			WorkerTags:         nonNilStrings(cfg.Server.WorkerTags),
 			LeaseRenewInterval: cfg.Server.LeaseRenewInterval,
 		},
-		Repo: configRepoDocument(cfg.Repo),
-		Git:  configGitDocument(cfg.Git),
+		Git: configGitDocument(cfg.Git),
 		Forge: configForgeDocument{
 			Type:     cfg.Forge.Type,
 			Host:     cfg.Forge.Host,

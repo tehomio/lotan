@@ -119,11 +119,11 @@ func build(tmpl []string, fields map[string]string, flags []string, env map[stri
 	return argv, env, nil
 }
 
-// stealthDir is the path of rel under the rendered root of a consumer launch
+// renderedDir is the path of rel under the rendered root of a consumer launch
 // when it exists; "" for the source checkout or a rendered path that is
 // missing (a consumer not yet rendered launches as it would without one).
-func stealthDir(lc LaunchContext, rel string) string {
-	if !lc.Roots.Stealth || lc.Roots.RenderedRoot == "" {
+func renderedDir(lc LaunchContext, rel string) string {
+	if lc.Roots.Scope != assetroots.ScopeConsumer || lc.Roots.RenderedRoot == "" {
 		return ""
 	}
 	p := filepath.Join(lc.Roots.RenderedRoot, filepath.FromSlash(rel))
@@ -139,7 +139,7 @@ func stealthDir(lc LaunchContext, rel string) string {
 // (<worktree>/.agents/skills/<name>/SKILL.md): Pi keeps the first skill of a
 // name, so offering a duplicate would only warn, and the committed copy wins.
 func renderedSkills(lc LaunchContext) []string {
-	dir := stealthDir(lc, ".agents/skills")
+	dir := renderedDir(lc, ".agents/skills")
 	if dir == "" {
 		return nil
 	}

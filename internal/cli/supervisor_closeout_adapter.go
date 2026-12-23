@@ -374,7 +374,7 @@ func (t *gitCloseoutTree) archiveScript() (string, error) {
 		return "", err
 	}
 	candidates := []string{roots.CoreRoot}
-	if !roots.Stealth {
+	if roots.Scope == assetroots.ScopeSource {
 		candidates = append(candidates, t.dir)
 	}
 	for _, root := range candidates {

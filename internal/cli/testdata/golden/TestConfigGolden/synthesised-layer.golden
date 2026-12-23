@@ -237,9 +237,6 @@
     "worker_tags": [],
     "lease_renew_interval": ""
   },
-  "repo": {
-    "mode": "auto"
-  },
   "git": {
     "merge_strategy": "squash",
     "commit_signing": "auto",

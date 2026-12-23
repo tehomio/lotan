@@ -99,7 +99,7 @@ type RepoRenderReport struct {
 // written.
 func InstallRepoRender(roots assetroots.Roots, o RepoRenderOptions) (RepoRenderReport, error) {
 	var rep RepoRenderReport
-	if !roots.Stealth || roots.RepoHomeDir == "" || !filepath.IsAbs(roots.RenderedRoot) {
+	if roots.Scope != assetroots.ScopeConsumer || roots.RepoHomeDir == "" || !filepath.IsAbs(roots.RenderedRoot) {
 		return rep, fmt.Errorf("repository render needs consumer roots with a rendered root under the private root, got %q", roots.RenderedRoot)
 	}
 	if err := CheckCoreRoot(roots.CoreRoot); err != nil {
