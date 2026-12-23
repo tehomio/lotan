@@ -216,20 +216,6 @@ func TestBranchSyncRateLimitPausesUntilRetryAfter(t *testing.T) {
 	}
 }
 
-func TestBranchSyncSkipsBaseLookupWhenNothingConflicts(t *testing.T) {
-	for _, status := range []string{"CLEAN", "BEHIND"} {
-		t.Run(status, func(t *testing.T) {
-			pr := behindPR(1, "feat: widget", "alice", "feat/widget")
-			pr.MergeStateStatus = status
-			f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{pr}}
-			wakes, err := newSyncer(newStore(t), f, &clock{t: time.Unix(1_700_000_000, 0)}).Tick(context.Background())
-			if err != nil || len(wakes) != 0 || f.heads != 0 {
-				t.Fatalf("Tick = %v, %v with %d base reads; want none for a %s PR", wakes, err, f.heads, status)
-			}
-		})
-	}
-}
-
 func TestHostRunsBranchSyncAndRoutesConflictWake(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)

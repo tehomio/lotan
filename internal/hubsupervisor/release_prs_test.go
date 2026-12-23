@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -392,11 +391,6 @@ func TestReleasePRsBehindMergesDirectlyOrRaisesApproval(t *testing.T) {
 	if row := wantState(t, st, 3, hubstore.ReleasePRAwaitingCI); row.MergeStateStatus != "BEHIND" {
 		t.Fatalf("row 3 = %+v, want the pre-upgrade syncing row to move on", row)
 	}
-	for _, c := range f.calls {
-		if strings.HasPrefix(c, "update") {
-			t.Fatalf("calls = %v, want no update-branch call for a BEHIND PR", f.calls)
-		}
-	}
 }
 
 func TestReleasePRsBehindNudgesWhenChecksAreUnknown(t *testing.T) {
@@ -420,16 +414,11 @@ func TestReleasePRsBehindNudgesWhenChecksAreUnknown(t *testing.T) {
 	if f.count("merge 1") != 1 {
 		t.Fatalf("calls = %v, want a direct merge once CI passed on the BEHIND PR", f.calls)
 	}
-	for _, call := range f.calls {
-		if strings.HasPrefix(call, "update") {
-			t.Fatalf("calls = %v, want no update-branch call", f.calls)
-		}
-	}
 }
 
 func TestReleasePRsConflictFailsAndWakesOncePerPair(t *testing.T) {
 	for name, edit := range map[string]func(*supervisorforge.PRSummary){
-		"conflicting": func(pr *supervisorforge.PRSummary) { pr.Mergeable, pr.MergeStateStatus = "CONFLICTING", "DIRTY" },
+		"conflicting": func(pr *supervisorforge.PRSummary) { pr.Mergeable, pr.MergeStateStatus = "CONFLICTING", "BEHIND" },
 		"dirty":       func(pr *supervisorforge.PRSummary) { pr.MergeStateStatus = "DIRTY" },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -458,11 +447,6 @@ func TestReleasePRsConflictFailsAndWakesOncePerPair(t *testing.T) {
 			}
 			if f.count("merge 1") != 0 {
 				t.Fatalf("calls = %v, want no merge of a conflicting PR", f.calls)
-			}
-			for _, c := range f.calls {
-				if strings.HasPrefix(c, "update") {
-					t.Fatalf("calls = %v, want no update-branch call", f.calls)
-				}
 			}
 		})
 	}

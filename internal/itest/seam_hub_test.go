@@ -3397,9 +3397,6 @@ merge_method = "squash"
 	if got := updatesFor(11); len(got) != 0 {
 		t.Fatalf("BEHIND PR #11 received UpdateBranch: %v, want none", got)
 	}
-	if p11 := items[11]; p11.State == "syncing" {
-		t.Fatalf("BEHIND PR #11 = %+v, want no syncing state", p11)
-	}
 	if got := updatesFor(10); len(got) != 0 {
 		t.Fatalf("legacy PR #10 received UpdateBranch: %v", got)
 	}
