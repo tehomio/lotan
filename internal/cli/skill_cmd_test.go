@@ -461,15 +461,15 @@ func TestSkillEvalCorpusReuseAndEmptyAffected(t *testing.T) {
 		t.Fatalf("empty score: code=%d doc=%v", code, doc)
 	}
 
-	// A stamped build with an explicit --model reuses the unchanged skill; the edited one runs.
+	// A stamped build without --model reuses the unchanged skill via its resolved default model; the edited one runs.
 	version = "v9.9.9-test"
 	_, _, base := prepare("base", "--all", "--no-reuse")
-	if code, doc := run(base, "--approve-model-run", "--model", "fake/model"); code != exitOK || doc["trials"] != float64(4) {
+	if code, doc := run(base, "--approve-model-run"); code != exitOK || doc["trials"] != float64(4) {
 		t.Fatalf("base run: code=%d doc=%v", code, doc)
 	}
 	writeFiles(t, root, map[string]string{".lotan/skills/demo-step.md": "---\nname: demo-step\ndescription: A demo step.\ndisable-model-invocation: true\n---\n" + skillBody + "\nRevised.\n"})
 	_, _, next := prepare("next", "--all", "--reuse-from", base)
-	if code, doc := run(next, "--approve-model-run", "--model", "fake/model"); code != exitOK || doc["trials"] != float64(2) || len(doc["reused"].([]any)) != 1 {
+	if code, doc := run(next, "--approve-model-run"); code != exitOK || doc["trials"] != float64(2) || len(doc["reused"].([]any)) != 1 {
 		t.Fatalf("reusing run: code=%d doc=%v; want demo-step alone run", code, doc)
 	}
 	code, out, _ = runCapture(t, "skill", "eval", "score", "--json", "--plan", next)
@@ -502,11 +502,11 @@ func TestSkillEvalCorpusReuseAndEmptyAffected(t *testing.T) {
 	// Not even from a suite the same dev build ran.
 	version = "dev"
 	_, _, dev := prepare("dev", "--all", "--no-reuse")
-	if code, doc := run(dev, "--approve-model-run", "--model", "fake/model"); code != exitOK || doc["trials"] != float64(4) {
+	if code, doc := run(dev, "--approve-model-run"); code != exitOK || doc["trials"] != float64(4) {
 		t.Fatalf("dev-build base run: code=%d doc=%v", code, doc)
 	}
 	_, _, dev2 := prepare("dev2", "--all", "--reuse-from", dev)
-	if code, doc := run(dev2, "--approve-model-run", "--model", "fake/model"); code != exitOK || doc["trials"] != float64(4) || len(doc["reused"].([]any)) != 0 {
+	if code, doc := run(dev2, "--approve-model-run"); code != exitOK || doc["trials"] != float64(4) || len(doc["reused"].([]any)) != 0 {
 		t.Fatalf("dev-build reusing run: code=%d doc=%v; want everything run", code, doc)
 	}
 }

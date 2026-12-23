@@ -194,18 +194,21 @@ func TestSuiteReuseRequiresTheSameRun(t *testing.T) {
 	root := corpusRoot(t)
 	base := passingBase(t, root, "base", SuiteOptions{})
 	for _, tc := range []struct {
-		name    string
-		version string
-		tweak   func(*RunOptions)
-		reuse   bool
+		name         string
+		version      string
+		defaultModel string
+		tweak        func(*RunOptions)
+		reuse        bool
 	}{
-		{"same run reuses everything", "1.0", func(*RunOptions) {}, true},
-		{"another model", "1.0", func(o *RunOptions) { o.Model = "acme/other" }, false},
-		{"another judge model", "1.0", func(o *RunOptions) { o.JudgeModel = "acme/judge" }, false},
-		{"another runner version", "1.0", func(o *RunOptions) { o.RunnerVersion = "v1.2.4" }, false},
-		{"another harness version", "2.0", func(*RunOptions) {}, false},
-		{"another credential source", "1.0", func(o *RunOptions) { o.Credentials = "key-env:K" }, false},
-		{"no sandbox", "1.0", func(o *RunOptions) { o.UnsafeNoSandbox = true }, false},
+		{"same run reuses everything", "1.0", "", func(*RunOptions) {}, true},
+		{"resolved default model without --model", "1.0", "acme/m", func(o *RunOptions) { o.Model = "" }, true},
+		{"changed default model without --model", "1.0", "acme/other", func(o *RunOptions) { o.Model = "" }, false},
+		{"another model", "1.0", "", func(o *RunOptions) { o.Model = "acme/other" }, false},
+		{"another judge model", "1.0", "", func(o *RunOptions) { o.JudgeModel = "acme/judge" }, false},
+		{"another runner version", "1.0", "", func(o *RunOptions) { o.RunnerVersion = "v1.2.4" }, false},
+		{"another harness version", "2.0", "", func(*RunOptions) {}, false},
+		{"another credential source", "1.0", "", func(o *RunOptions) { o.Credentials = "key-env:K" }, false},
+		{"no sandbox", "1.0", "", func(o *RunOptions) { o.UnsafeNoSandbox = true }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			next := named(t, "next", SuiteOptions{Root: root, ReuseFrom: []string{base.Dir}})
@@ -215,6 +218,7 @@ func TestSuiteReuseRequiresTheSameRun(t *testing.T) {
 				}
 			}
 			r := modelRunner(tc.version, nil)
+			r.defaultModel = tc.defaultModel
 			ro := reuseRun(r)
 			tc.tweak(&ro)
 			sum, rep := runScore(t, next.Dir, ro)
@@ -242,7 +246,7 @@ func TestSuiteReuseRefusesAnUnknownIdentity(t *testing.T) {
 	}{
 		{"an unknown runner version (dev build)", "1.0", func(o *RunOptions) { o.RunnerVersion = "" }},
 		{"an unknown harness version", "", func(*RunOptions) {}},
-		{"no explicit --model", "1.0", func(o *RunOptions) { o.Model = "" }},
+		{"an unresolved default model", "1.0", func(o *RunOptions) { o.Model = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := corpusRoot(t)

@@ -12,9 +12,10 @@ import (
 // it saw in flight at once. It reports version as its harness version
 // (empty: unknown).
 type fakeRunner struct {
-	hold    time.Duration
-	out     func(TrialSpec) TrialOutput
-	version string
+	hold         time.Duration
+	out          func(TrialSpec) TrialOutput
+	version      string
+	defaultModel string
 
 	mu          sync.Mutex
 	calls       []TrialSpec
@@ -44,6 +45,8 @@ func (f *fakeRunner) ran() int {
 func (f *fakeRunner) Name() string { return "fake" }
 
 func (f *fakeRunner) HarnessVersion() string { return f.version }
+
+func (f *fakeRunner) DefaultModel(context.Context) string { return f.defaultModel }
 
 // ranSkills are the distinct skills the runner's skill-bearing trials
 // loaded, sorted.

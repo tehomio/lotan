@@ -32,7 +32,12 @@ func fakeModelPi(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	state, err := json.Marshal(map[string]any{"type": "response", "command": "get_state", "success": true,
+		"data": map[string]any{"model": map[string]any{"provider": "acme", "id": "m"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(t.TempDir(), "pi")
-	writeFiles(t, filepath.Dir(path), map[string]string{"pi": "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '0.0.0-test'; exit 0; fi\nprintf '%s\\n' '" + string(event) + "'\n"})
+	writeFiles(t, filepath.Dir(path), map[string]string{"pi": "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '0.0.0-test'; exit 0; fi\nif [ \"$1\" = \"--mode\" ] && [ \"$2\" = \"rpc\" ]; then printf '%s\\n' '" + string(state) + "'; exit 0; fi\nprintf '%s\\n' '" + string(event) + "'\n"})
 	return path
 }

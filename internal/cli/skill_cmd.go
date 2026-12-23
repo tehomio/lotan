@@ -272,10 +272,10 @@ run and score pass it with no model call. Corpus prepare stages, per skill,
 the newest earlier passing result (0 invalid, 0 missing; from --reuse-from
 suites, default every .lotan/eval-runs/*/ suite) whose skill package,
 sandbox inputs, cases, trial count and catalog descriptions are identical;
-eval run reuses it only when an explicit --model is passed and the model,
-judge model, harness and runner versions, sandbox mode, timeout and credential
-source also match, and runs every other skill in full. --no-reuse forces a
-full run.
+eval run reuses it only when the model (explicit --model or the harness's
+resolved default model), judge model, harness and runner versions, sandbox
+mode, timeout and credential source also match, and runs every other skill in
+full. --no-reuse forces a full run.
 eval run --parallel runs up to 8 trials at once; --max-cost-usd
 stops starting trials and judgments once spend reaches the cap, or at the
 first call it cannot price, and exits 1 with unstarted trials missing.

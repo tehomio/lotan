@@ -99,16 +99,16 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   and `0` missing trials and identical inputs is reused: its package (body,
   frontmatter, references, evals, fixtures, graders), the sandbox `inputs/`
   (including `bin/` shims), the case and rubric digests, the trial counts, the
-  catalog descriptions and visibility, and at `run` time the same model, judge
-  model, harness and eval-runner version, sandbox mode, timeout, Pi flags and
-  credential source. A failed, invalid, partial or budget-stopped result is
-  never reused, and a failed skill reruns all of its cases, never only the
-  failing case. Any doubt (a missing or unparsable record or manifest, a
-  digest mismatch, an unknown harness or runner version such as a dirty dev
-  build, an omitted `--model`, mixed models) means the skill runs again. Pass
-  an explicit `--model <provider>/<model>` to `eval run` for reuse to happen;
-  runs without `--model` never stage or reuse candidates. `--no-reuse` forces
-  a full run. Reused skills run no trial and spend nothing against the cap.
+  catalog descriptions and visibility, and at `run` time the same model
+  (explicit `--model`, or when omitted the harness's resolved default model
+  probed at preflight), judge model, harness and eval-runner version, sandbox
+  mode, timeout, Pi flags and credential source. A failed, invalid, partial or
+  budget-stopped result is never reused, and a failed skill reruns all of its
+  cases, never only the failing case. Any doubt (a missing or unparsable record
+  or manifest, a digest mismatch, an unknown harness or runner version such as
+  a dirty dev build, an unresolvable default model, mixed models) means the
+  skill runs again. `--no-reuse` forces a full run. Reused skills run no trial
+  and spend nothing against the cap.
 - `run` refuses without `--approve-model-run` (exit `2`). `--parallel N`
   (`1..8`, default `1`) bounds concurrent trials. `--max-cost-usd F` fails
   closed: spend is priced from Pi usage and `internal/pricing`, an unpriced

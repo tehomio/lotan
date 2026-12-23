@@ -621,7 +621,7 @@ func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSu
 	if err := preflightUnits(ctx, units, opts); err != nil {
 		return SuiteRunSummary{}, err
 	}
-	id := runIdentity(opts)
+	id := runIdentity(ctx, opts)
 	reused := map[string]bool{}
 	sum := empty
 	sum.Skills = len(suite.Skills)
@@ -688,7 +688,12 @@ func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSu
 // runEmptySuite records the no-op run of an empty --affected suite: no
 // preflight, price table, trial or model call. A rerun rewrites it.
 func runEmptySuite(suiteDir string, suite *SuitePlan, opts RunOptions) error {
-	id := runIdentity(opts)
+	id := RunIdentity{Model: opts.Model, JudgeModel: opts.JudgeModel, Runner: opts.RunnerVersion,
+		UnsafeNoSandbox: opts.UnsafeNoSandbox, TimeoutMS: opts.Timeout.Milliseconds(),
+		PiFlags: evalcore.DigestJSON(PiFlags), Credentials: opts.Credentials}
+	if id.JudgeModel == "" {
+		id.JudgeModel = id.Model
+	}
 	id.Harness = "" // not probed: nothing can be reused from an empty run
 	man := SuiteRunManifest{Schema: SuiteRunManifestSchema, Suite: filepath.Base(suiteDir), Commit: suite.Commit,
 		Identity: id, Decisions: []RunDecision{}, CompletedAt: time.Now().UTC().Format(time.RFC3339Nano)}
@@ -821,11 +826,36 @@ func scoreReused(suiteDir string, suite *SuitePlan, e SuiteSkillEntry, run *Suit
 		return SuiteSkillScore{}, err
 	}
 	s := suiteSkillScore(e.Name, sr, Evidence{Source: DecisionReused, Suite: m.Suite, Commit: m.SuiteCommit, CompletedAt: m.CompletedAt})
-	match := m.Identity.known() && m.Identity == run.Identity
+	match := m.Identity.known() && m.Identity == run.Identity && sameFreshModel(suiteDir, suite, run, dir)
 	if !match {
 		s.Passed, s.Reason = false, ReasonReuseIdentityMismatch
 	}
 	return s, nil
+}
+
+// sameFreshModel reports whether every fresh trial of this suite reported the
+// same observed provider/model as the reused evidence. A suite with no fresh
+// trials relies on the run identity match (both known and equal).
+func sameFreshModel(suiteDir string, suite *SuitePlan, run *SuiteRunManifest, reusedDir string) bool {
+	want, _, ok := candidateModels(reusedDir)
+	if !ok {
+		return false
+	}
+	for _, e := range suite.Skills {
+		if d, _ := run.decision(e.Name); d.Decision != DecisionRun {
+			continue
+		}
+		trial, _, err := observedModels(filepath.Join(suiteDir, filepath.FromSlash(e.Dir)))
+		if err != nil {
+			return false
+		}
+		for m := range trial {
+			if m != want {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // failingCases are the case IDs of with_skill trials that did not pass.

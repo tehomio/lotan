@@ -53,12 +53,11 @@ exemption. Elsewhere the operator approves spending model time.
    --approve-model-run --parallel 4 --max-cost-usd 25`, then `lotan skill eval
    score --plan <dir> --json`. The reference is always `origin/main`; content
    identical to it is never re-evaluated, and an empty selection is a passing
-   no-op. Reuse is the default when an explicit `--model` is passed: only a
-   skill that passed with 0 invalid, 0 missing and identical inputs (package,
-   sandbox, catalog, trial count, explicit `--model`, harness and runner
-   versions) is reused; runs without `--model` never reuse, a failed skill
-   reruns all of its cases, any doubt reruns, and `--no-reuse` forces a full
-   run. `score`
+   no-op. Reuse is the default: only a skill that passed with 0 invalid, 0
+   missing and identical inputs (package, sandbox, catalog, trial count,
+   explicit or resolved default model, harness and runner versions) is reused;
+   a failed skill reruns all of its cases, any doubt reruns, and `--no-reuse`
+   forces a full run. `score`
    re-checks reused evidence with the same tamper checks and marks each skill
    `run` or `reused` with its source suite and commit; never hand-assemble a
    report. It passes only with `passed: true`, 0 invalid and 0 missing; attach

@@ -1,6 +1,7 @@
 package skilleval
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -74,13 +75,20 @@ func (id RunIdentity) known() bool {
 }
 
 // runIdentity is this run's identity, read after preflight (which records
-// the harness version).
-func runIdentity(opts RunOptions) RunIdentity {
+// the harness version). When opts.Model is empty, it resolves the harness's
+// effective default model offline if supported.
+func runIdentity(ctx context.Context, opts RunOptions) RunIdentity {
+	model := opts.Model
+	if model == "" {
+		if dr, ok := opts.Runner.(evalcore.DefaultModelHarnessRunner); ok {
+			model = dr.DefaultModel(ctx)
+		}
+	}
 	judge := opts.JudgeModel
 	if judge == "" {
-		judge = opts.Model
+		judge = model
 	}
-	id := RunIdentity{Model: opts.Model, JudgeModel: judge, Runner: opts.RunnerVersion, UnsafeNoSandbox: opts.UnsafeNoSandbox,
+	id := RunIdentity{Model: model, JudgeModel: judge, Runner: opts.RunnerVersion, UnsafeNoSandbox: opts.UnsafeNoSandbox,
 		TimeoutMS: opts.Timeout.Milliseconds(), PiFlags: evalcore.DigestJSON(PiFlags), Credentials: opts.Credentials}
 	if vr, ok := opts.Runner.(evalcore.VersionedHarnessRunner); ok && vr.HarnessVersion() != "" {
 		id.Harness = vr.Name() + " " + vr.HarnessVersion()
