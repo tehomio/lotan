@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -625,6 +626,225 @@ func TestManualRollbackRespectsTheReleaseOwnerButSoakRollbackDoesNot(t *testing.
 	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", supTok, `{"soakId":"soak-free"}`)
 	if code != http.StatusOK || body["soak"].(map[string]any)["status"] != "rolled_back" || body["warnings"] != nil {
 		t.Fatalf("supervisor rollback with the supervisor owning = %d %v, want 200 rolled_back and no warnings", code, body)
+	}
+}
+
+// TestReleaseCardApprovalsRespectReleaseOwner covers release-owner warnings,
+// audit conflict details, and owner LastActiveAt refresh on POST
+// /api/v1/approvals/{id}/decide for release-pr-merge and deploy cards.
+func TestReleaseCardApprovalsRespectReleaseOwner(t *testing.T) {
+	ctx := context.Background()
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	st := openTestStore(t)
+	seedRepo(t, st)
+	prs := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{Number: 101, Title: "chore(main): release 2.0.0", HeadRef: "release-please--branches--main", HeadSHA: "sha101", Labels: []string{"autorelease: pending"}, ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+			{Number: 102, Title: "chore(main): release 3.0.0", HeadRef: "release-please--branches--main", HeadSHA: "sha102", Labels: []string{"autorelease: pending"}, ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+			{Number: 103, Title: "chore(main): release 4.0.0", HeadRef: "release-please--branches--main", HeadSHA: "sha103", Labels: []string{"autorelease: pending"}, ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+			{Number: 104, Title: "chore(main): release 5.0.0", HeadRef: "release-please--branches--main", HeadSHA: "sha104", Labels: []string{"autorelease: pending"}, ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+			{Number: 105, Title: "chore(main): release 6.0.0", HeadRef: "release-please--branches--main", HeadSHA: "sha105", Labels: []string{"autorelease: pending"}, ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		},
+	}
+	_, base := startServer(t, Options{
+		AuthToken:         testToken,
+		Store:             st,
+		Now:               getNow,
+		PullRequests:      prs,
+		DeployCommitCheck: onDefaultBranch,
+	})
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	bobTok := mint(t, st, "bob", RoleAdmin)
+	supTok := mint(t, st, "sup-1", RoleSupervisor, actionRepo)
+
+	putReleaseCard := func(number int, sha string) string {
+		t.Helper()
+		id := supervisorflows.ReleasePRApprovalID(actionRepo, number, sha)
+		raw, err := json.Marshal(supervisorflows.ReleasePRApprovalDetails{
+			Repo: actionRepo, PRNumber: number, HeadSHA: sha, MergeMethod: "squash",
+			Version: "2.0.0", BumpKind: "major", Gate: "major-release",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID: id, HubRepoID: actionRepo, Kind: supervisorflows.ReleasePRMergeApprovalKind,
+			TargetRef: "#" + strconv.Itoa(number), Summary: "Merge release PR", DetailsJSON: string(raw), CreatedAt: getNow(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	putDeployCard := func(target string) string {
+		t.Helper()
+		a, err := st.PutApproval(ctx, hubstore.Approval{
+			HubRepoID: actionRepo, Kind: approvalKindDeploy, TargetRef: target, Summary: "Deploy prod",
+			DetailsJSON: `{"adapter":"prod","commit":"abc1234"}`, CreatedAt: getNow(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ApprovalID
+	}
+	hasConflictAudit := func(action, target, actorName, wantOwner string) bool {
+		t.Helper()
+		for _, r := range auditRows(t, base, testToken, "action="+url.QueryEscape(action)) {
+			if r["target"] == target && r["actorName"] == actorName && r["outcome"] == AuditOK {
+				d, _ := r["detail"].(map[string]any)
+				if d["ownerConflict"] == true && d["ownerName"] == wantOwner {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	hasAnyConflictAudit := func(action, target string) bool {
+		t.Helper()
+		for _, r := range auditRows(t, base, testToken, "action="+url.QueryEscape(action)) {
+			if r["target"] == target {
+				d, _ := r["detail"].(map[string]any)
+				if d["ownerConflict"] != nil {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// Aaron takes ownership of the release.
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"note":"rolling release"}`); code != http.StatusOK {
+		t.Fatalf("take = %d %v", code, body)
+	}
+
+	// Supervisor tokens stay refused on /approvals/{id}/decide.
+	rpCard101 := putReleaseCard(101, "sha101")
+	depCard1 := putDeployCard("b-dep-1")
+	for _, id := range []string{rpCard101, depCard1} {
+		if code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+id+"/decide", supTok, `{"decision":"approve"}`); code != http.StatusForbidden {
+			t.Fatalf("supervisor decide %s = %d, want 403", id, code)
+		}
+	}
+
+	// Non-owner admin (bob) approving a release-pr-merge card: 200, PR merges,
+	// warning release-owned-by:aaron, and both approval.decide and pr.merge
+	// audit rows carry ownerConflict: true and ownerName: aaron.
+	code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+rpCard101+"/decide", bobTok, `{"decision":"approve","note":"ship"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob approve release-pr-merge = %d %v, want 200 approved with release-owned-by:aaron", code, body)
+	}
+	if got := prs.mergeAttempts(); got != 1 {
+		t.Fatalf("merge attempts after bob approve = %d, want 1", got)
+	}
+	if !hasConflictAudit(actionApprovalDecide, rpCard101, "bob", "aaron") {
+		t.Fatalf("missing ownerConflict=true approval.decide audit row for bob on %s", rpCard101)
+	}
+	if !hasConflictAudit(actionPRMerge, "#101", "bob", "aaron") {
+		t.Fatalf("missing ownerConflict=true pr.merge audit row for bob on #101")
+	}
+
+	// Owner token declared as supervisor/<id> via X-Lotan-Actor is also warned
+	// and audited with ownerConflict: true.
+	rpCard102 := putReleaseCard(102, "sha102")
+	code, body = apiJSONWithHeaders(t, http.MethodPost, base+"/api/v1/approvals/"+rpCard102+"/decide", `{"decision":"approve"}`, map[string]string{
+		"Authorization":  "Bearer " + aaronTok,
+		HeaderLotanActor: "supervisor/sup-fallback",
+	})
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("declared-supervisor approve release-pr-merge = %d %v, want 200 approved with release-owned-by:aaron", code, body)
+	}
+	if got := prs.mergeAttempts(); got != 2 {
+		t.Fatalf("merge attempts after declared-supervisor approve = %d, want 2", got)
+	}
+	if !hasConflictAudit(actionApprovalDecide, rpCard102, "aaron", "aaron") || !hasConflictAudit(actionPRMerge, "#102", "aaron", "aaron") {
+		t.Fatalf("missing ownerConflict=true audit rows for declared supervisor on %s/#102", rpCard102)
+	}
+
+	// Owner (aaron) approving a release-pr-merge card: no warning, PR merges,
+	// and LastActiveAt moves.
+	advance(10 * time.Minute)
+	rpCard103 := putReleaseCard(103, "sha103")
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+rpCard103+"/decide", aaronTok, `{"decision":"approve"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || body["warnings"] != nil {
+		t.Fatalf("owner approve release-pr-merge = %d %v, want 200 approved with no warnings", code, body)
+	}
+	if got := prs.mergeAttempts(); got != 3 {
+		t.Fatalf("merge attempts after owner approve = %d, want 3", got)
+	}
+	if rec, err := st.GetReleaseOwner(ctx, actionRepo); err != nil || !rec.LastActiveAt.Equal(getNow()) {
+		t.Fatalf("owner lastActiveAt after release-pr-merge approve = %+v, %v; want %v", rec, err, getNow())
+	}
+
+	// Non-owner admin (bob) approving a deploy card: 200, warning, audit ownerConflict true.
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+depCard1+"/decide", bobTok, `{"decision":"approve"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob approve deploy = %d %v, want 200 approved with release-owned-by:aaron", code, body)
+	}
+	if !hasConflictAudit(actionApprovalDecide, depCard1, "bob", "aaron") {
+		t.Fatalf("missing ownerConflict=true approval.decide audit row for bob on deploy card %s", depCard1)
+	}
+
+	// Owner (aaron) approving a deploy card: no warning, LastActiveAt moves.
+	advance(15 * time.Minute)
+	depCard2 := putDeployCard("b-dep-2")
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+depCard2+"/decide", aaronTok, `{"decision":"approve"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || body["warnings"] != nil {
+		t.Fatalf("owner approve deploy = %d %v, want 200 approved with no warnings", code, body)
+	}
+	if rec, err := st.GetReleaseOwner(ctx, actionRepo); err != nil || !rec.LastActiveAt.Equal(getNow()) {
+		t.Fatalf("owner lastActiveAt after deploy approve = %+v, %v; want %v", rec, err, getNow())
+	}
+
+	// Reject decisions by a non-owner admin: no warning, no ownerConflict, no merge.
+	rpCard104 := putReleaseCard(104, "sha104")
+	depCard3 := putDeployCard("b-dep-3")
+	for _, id := range []string{rpCard104, depCard3} {
+		code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+id+"/decide", bobTok, `{"decision":"reject","note":"hold"}`)
+		if code != http.StatusOK || body["status"] != hubstore.ApprovalRejected || body["warnings"] != nil {
+			t.Fatalf("bob reject %s = %d %v, want 200 rejected with no warnings", id, code, body)
+		}
+		if hasAnyConflictAudit(actionApprovalDecide, id) {
+			t.Fatalf("reject %s should not record ownerConflict in audit", id)
+		}
+	}
+	if got := prs.mergeAttempts(); got != 3 {
+		t.Fatalf("merge attempts after reject = %d, want 3", got)
+	}
+
+	// Without an admin owner, approving release-pr-merge and deploy cards
+	// produces no warning and no ownerConflict.
+	if code, body := apiJSON(t, http.MethodDelete, base+actionRepoURL+"/release-owner", aaronTok, ""); code != http.StatusOK {
+		t.Fatalf("return = %d %v", code, body)
+	}
+	rpCard105 := putReleaseCard(105, "sha105")
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+rpCard105+"/decide", bobTok, `{"decision":"approve"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || body["warnings"] != nil {
+		t.Fatalf("bob approve release-pr-merge without admin owner = %d %v, want 200 with no warnings", code, body)
+	}
+	if got := prs.mergeAttempts(); got != 4 {
+		t.Fatalf("merge attempts without admin owner = %d, want 4", got)
+	}
+	if hasAnyConflictAudit(actionApprovalDecide, rpCard105) || hasAnyConflictAudit(actionPRMerge, "#105") {
+		t.Fatalf("release-pr-merge without admin owner should not record ownerConflict")
+	}
+	depCard4 := putDeployCard("b-dep-4")
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+depCard4+"/decide", bobTok, `{"decision":"approve"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || body["warnings"] != nil {
+		t.Fatalf("bob approve deploy without admin owner = %d %v, want 200 with no warnings", code, body)
+	}
+	if hasAnyConflictAudit(actionApprovalDecide, depCard4) {
+		t.Fatalf("deploy approve without admin owner should not record ownerConflict")
 	}
 }
 
