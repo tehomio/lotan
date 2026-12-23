@@ -36,7 +36,7 @@ func RenderRepo(root string, entries []archive.Entry, override []byte) ([]archiv
 	if err != nil {
 		return nil, err
 	}
-	r.miroEnabled = resolveMiroEnabled(opts)
+	r.miroEnabled = resolveMiroEnabled(RepoOptions{Root: root})
 	if err := r.addCore(sources); err != nil {
 		return nil, err
 	}
