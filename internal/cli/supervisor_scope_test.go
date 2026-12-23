@@ -20,8 +20,11 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/repos"
+	"github.com/tehomio/lotan/internal/supervisor"
 	"github.com/tehomio/lotan/internal/supervisorflows"
+	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
 // fakeHub serves the hub JSON routes the supervisor reads: the client list
@@ -376,6 +379,86 @@ func TestCompositeRelayHubRelayCarriesBearerToken(t *testing.T) {
 	}
 }
 
+func TestCompositeRelayHubRelayActorHeader(t *testing.T) {
+	var mu sync.Mutex
+	var gotActors []string
+	var gotPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotActors = append(gotActors, r.Header.Get(hubserver.HeaderLotanActor))
+		gotPaths = append(gotPaths, r.URL.Path)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(hubTestToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(hubURLEnv, srv.URL)
+	t.Setenv(config.SupervisorTokenFileEnv, "")
+	t.Setenv(hubAdminTokenEnv, "")
+	serverCfg := config.Server{Enabled: true, Address: "127.0.0.1:1", TokenFile: tokenFile}
+
+	t.Run("outside supervisor runtime sends no X-Lotan-Actor", func(t *testing.T) {
+		t.Setenv(supervisorrun.EnvSupervisorRuntime, "")
+		t.Setenv(supervisor.EnvSupervisorID, "sup-relay-1")
+		mu.Lock()
+		gotActors, gotPaths = nil, nil
+		mu.Unlock()
+
+		c, err := newCompositeRelay(serverCfg, staticTargets{}, func(string, ...any) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.ClearExhausted(context.Background(), "c-1", "r-1", "retry"); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		actors, paths := slices.Clone(gotActors), slices.Clone(gotPaths)
+		mu.Unlock()
+		if !slices.Equal(actors, []string{""}) || !slices.Equal(paths, []string{"/api/v1/clients/c-1/clear-exhausted"}) {
+			t.Fatalf("outside runtime: actors=%q paths=%q, want [\"\"] on clear-exhausted", actors, paths)
+		}
+	})
+
+	t.Run("inside supervisor runtime sends X-Lotan-Actor on every relay action", func(t *testing.T) {
+		t.Setenv(supervisorrun.EnvSupervisorRuntime, "1")
+		t.Setenv(supervisor.EnvSupervisorID, "sup-relay-1")
+		resetAdminFallbackWarnForTest(t)
+		mu.Lock()
+		gotActors, gotPaths = nil, nil
+		mu.Unlock()
+
+		c, err := newCompositeRelay(serverCfg, staticTargets{}, func(string, ...any) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.ClearExhausted(context.Background(), "c-1", "r-1", "retry"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.DrainAdd(context.Background(), "c-1", "bd-1", "drain"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.KillPane(context.Background(), "c-1", "r-1", "%1", "stuck"); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		actors, paths := slices.Clone(gotActors), slices.Clone(gotPaths)
+		mu.Unlock()
+		wantActors := []string{"supervisor/sup-relay-1", "supervisor/sup-relay-1", "supervisor/sup-relay-1"}
+		wantPaths := []string{
+			"/api/v1/clients/c-1/clear-exhausted",
+			"/api/v1/clients/c-1/drain-add",
+			"/api/v1/clients/c-1/kill-pane",
+		}
+		if !slices.Equal(actors, wantActors) || !slices.Equal(paths, wantPaths) {
+			t.Fatalf("inside runtime: actors=%q paths=%q, want actors=%q paths=%q", actors, paths, wantActors, wantPaths)
+		}
+	})
+}
+
 func TestCompositeRelayRoutesMultipleHublessLocalsByKeyOrRoot(t *testing.T) {
 	ctx := context.Background()
 	var local []string
@@ -479,7 +562,7 @@ func TestHubAPIClientPrefersTheHubAdminToken(t *testing.T) {
 			t.Setenv(hubURLEnv, hub.srv.URL)
 			t.Setenv(hubAdminTokenEnv, tc.env)
 			server := config.Server{Enabled: true, Address: "127.0.0.1:1", TokenFile: workerFile, AdminTokenFile: tc.adminFile}
-			c, err := newHubAPIClient(server, func(string, ...any) {})
+			c, err := newHubAPIClient(server, func(string, ...any) {}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -501,7 +584,7 @@ func TestHubAPIClientReadsClientsWithConfiguredToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(hubURLEnv, hub.srv.URL)
-	c, err := newHubAPIClient(config.Server{Enabled: true, Address: "127.0.0.1:1", TokenFile: tokenFile}, func(string, ...any) {})
+	c, err := newHubAPIClient(config.Server{Enabled: true, Address: "127.0.0.1:1", TokenFile: tokenFile}, func(string, ...any) {}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +595,7 @@ func TestHubAPIClientReadsClientsWithConfiguredToken(t *testing.T) {
 	if len(hub.tokens) != 1 || hub.tokens[0] != "Bearer "+hubTestToken {
 		t.Errorf("hub saw %q, want the configured bearer token", hub.tokens)
 	}
-	if off, err := newHubAPIClient(config.Server{}, nil); err != nil || off != nil {
+	if off, err := newHubAPIClient(config.Server{}, nil, nil); err != nil || off != nil {
 		t.Errorf("[server] disabled: client = %v, err = %v, want nil", off, err)
 	}
 }

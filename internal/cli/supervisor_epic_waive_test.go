@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,7 +54,7 @@ func TestSupervisorEpicWaiveHubMode(t *testing.T) {
 
 	prev := newSupervisorActionClient
 	t.Cleanup(func() { newSupervisorActionClient = prev })
-	newSupervisorActionClient = func() (*hubAPIClient, error) {
+	newSupervisorActionClient = func(io.Writer) (*hubAPIClient, error) {
 		return &hubAPIClient{
 			base:  srv.URL,
 			token: func() string { return "admin-secret" },

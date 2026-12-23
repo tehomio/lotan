@@ -1336,6 +1336,43 @@ describe("Supervisors", () => {
     expect(deletes()[0][0]).toBe("/api/v1/supervisors/sup-2");
     expect(confirm).not.toHaveBeenCalled();
   });
+
+  it("shows an Admin token text warning only while a supervisor is connected with an admin token", () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.startsWith("/api/v1/approvals")) return Response.json({ approvals: [] });
+      if (url.startsWith("/api/v1/audit")) return Response.json({ entries: [] });
+      return new Response(null, { status: 404 });
+    }));
+    render(
+      <HubContext.Provider
+        value={hubWith({
+          supervisors: [
+            supervisor({ supervisorId: "sup-admin", host: "admin-box", managedRuntime: true, credentialRole: "admin" }),
+            supervisor({ supervisorId: "sup-scoped", host: "scoped-box", managedRuntime: true, credentialRole: "supervisor" }),
+            supervisor({ supervisorId: "sup-offline", host: "offline-box", managedRuntime: false, credentialRole: "admin" }),
+            supervisor({ supervisorId: "sup-stale", host: "stale-box", status: "SUPERVISOR_STATUS_STALE", credentialRole: "admin" }),
+          ],
+        })}
+      >
+        <Supervisors />
+      </HubContext.Provider>,
+    );
+
+    const adminCard = screen.getByRole("article", { name: "admin-box" });
+    expect(within(adminCard).getByText("Admin token")).toBeTruthy();
+    expect(within(screen.getByRole("article", { name: "scoped-box" })).queryByText("Admin token")).toBeNull();
+    expect(within(screen.getByRole("article", { name: "offline-box" })).queryByText("Admin token")).toBeNull();
+    expect(within(screen.getByRole("article", { name: "stale-box" })).queryByText("Admin token")).toBeNull();
+
+    cleanup();
+    renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: true, credentialRole: "admin" })] }));
+    expect(screen.getByText("Admin token")).toBeTruthy();
+    expect(screen.getByText(/connected with an admin token instead of a scoped supervisor token/i)).toBeTruthy();
+
+    cleanup();
+    renderScreen(hubWith({ supervisors: [supervisor({ managedRuntime: true, credentialRole: "supervisor" })] }));
+    expect(screen.queryByText("Admin token")).toBeNull();
+  });
 });
 
 describe("MarkdownMessage", () => {

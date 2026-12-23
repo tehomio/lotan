@@ -86,11 +86,12 @@ which journals the agent's lifetime and forwards signals.
   (`hub_reset_counters`), Vault token accessors per lease (`hub_vault_leases`),
   a rolling-window budget and dedup ledger of governed supervisor mutations
   per hub repository or standalone client (`hub_supervisor_budgets`, removed
-  with its repository), and versioned JSON state documents for hosted supervisor flows keyed by flow
-  name and state key (`hub_flow_state`). Defect state covers post-deploy
-  soaks (`hub_deploy_soaks`), defects deduplicated by fingerprint
-  (`hub_defects`), their ingested events (`hub_defect_events`), and retros
-  (`hub_defect_retros`). These rows are keyed by repository ID without a
+  with its repository), and versioned JSON state documents keyed by flow name
+  and state key (`hub_flow_state`), covering hosted supervisor flows and
+  per-repository release-owner records (`flow_name = "release-owner"`). Defect
+  state covers post-deploy soaks (`hub_deploy_soaks`), defects deduplicated by
+  fingerprint (`hub_defects`), their ingested events (`hub_defect_events`), and
+  retros (`hub_defect_retros`). These rows are keyed by repository ID without a
   foreign key, and repository deletion removes them explicitly. The
   hub-hosted `defects` flow writes them in the hub store.
   `OpenDefectsSQLite` opens the same schema as a standalone local SQLite
@@ -115,9 +116,11 @@ which journals the agent's lifetime and forwards signals.
   create (optionally targeted by `host:` and worker-tag labels, drained, and
   deduplicated by a `dedup:<key>` label), bead update, close, and unblock (the
   governed unpark of a parked bead), pull-request list, merge, closeout,
-  and update-branch, release-train read, open, and holds, tracked Release
-  Please PR list (`GET /api/v1/release-prs`, refreshed by `ChangeReleasePRs`
-  `release-prs` SSE events), deploy, approvals list and decide (approving a
+  and update-branch, release-train read, open, and holds, release-owner read,
+  take, and return (`GET`/`PUT`/`DELETE /api/v1/repos/{repoId}/release-owner`),
+  tracked Release Please PR list (`GET /api/v1/release-prs`, refreshed by
+  `ChangeReleasePRs` `release-prs` SSE events), deploy, approvals list and
+  decide (approving a
   `renovate-merge` or `release-pr-merge` card makes the hub merge that PR
   itself), the audit log, lease abort, defect and soak reads, defect retros,
   runtime rollback (`internal/hubserver/defects.go`), and
@@ -128,7 +131,9 @@ which journals the agent's lifetime and forwards signals.
   worker's state push that adds an unanswered `lotan ask` question makes the
   hub push a `question`/`worker-question` wake
   (`Service.SendSupervisorWakeForRepo`) only to supervisors whose token
-  covers that client's repository.
+  covers that client's repository. Taking or returning release ownership pushes
+  an actionable `release-owner`/`release-owner-changed` wake to permitted
+  supervisors.
 - **Alert source to hub.** Grafana Unified Alerting and Alertmanager push
   JSON to `POST /api/v1/alerts/webhook/{source}`
   (`internal/hubserver/alerts_webhook.go`). The hub registers that route only
@@ -173,7 +178,16 @@ which journals the agent's lifetime and forwards signals.
 - **Hub credentials.** `internal/hubserver` authenticates gRPC and HTTP
   callers with a bearer token from a private token file or with per-worker
   tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
-  `admin`, or `supervisor` role. For Vault it stores token accessors, never
+  `admin`, or `supervisor` role. Built-in credentials and unauthenticated calls
+  use reserved actor names (`admin-token-file`, `dashboard`,
+  `insecure-no-auth`, `unauthenticated`), which `MintToken` and
+  `LoadAuthConfig` refuse for tokens. `internal/hubserver` records audit rows
+  without a `Principal` using actor name `unauthenticated` and an empty role.
+  The optional `X-Lotan-Actor` header adds a
+  validated `declaredActor` hint to `hub_action_audit` detail and never grants
+  authorization. `SupervisorInfo.credential_role` (`proto/lotan/hub/v1/http.proto`)
+  exposes each connected supervisor's authenticated role. For Vault it stores
+  token accessors, never
   token values. A minted lease token travels once, inside the worker's
   `DispatchLease`, and the hub never logs or persists it. The worker's
   `internal/scheduler` stages it as a mode-0600 `vault-token-*` file, unique
@@ -188,9 +202,9 @@ which journals the agent's lifetime and forwards signals.
   use only gRPC `SupervisorConnect` and an allowlist of HTTP routes, limited
   to the token's repositories; the repository and client lists are filtered
   to them. Token administration, client forget, approval decisions,
-  release-train open and holds, defect resume, and epic acceptance waivers
-  are human-only (admin); a supervisor or worker token gets `403`, audited as
-  `denied`. Each
+  release-train open and holds, release-owner take and return, defect resume,
+  and epic acceptance waivers are human-only (admin); a supervisor or worker
+  token gets `403`, audited as `denied`. Each
   supervisor action re-checks the repository scope in its handler, and a
   supervisor may reset a branch only `MaxBranchResets` times (default 1)
   before an admin must override. Rolling 24-hour budgets in
@@ -290,8 +304,11 @@ which journals the agent's lifetime and forwards signals.
   server's `env_from` and `headers_from` from the supervisor's environment at
   harness start. The config names only the variables, never the values. The
   resolved values reach the harness only inside `session/new`, and the runner
-  redacts them from the harness stderr it logs. Every escalation text field
-  passes through `internal/redact` before the store writes it.
+  redacts them from the harness stderr it logs. `internal/supervisorrun` strips
+  `VAULT_*` and `LOTAN_*` token and secret variables from the harness
+  environment. It keeps `LOTAN_HUB_SUPERVISOR_TOKEN_FILE`, a path rather than a
+  secret, so harness-invoked verbs retain the supervisor token. Every escalation
+  text field passes through `internal/redact` before the store writes it.
 - **Untrusted text.** Pull-request review feedback and worker-controlled text
   are untrusted. `internal/term` scrubs terminal control characters, and
   `internal/scheduler` sanitizes review feedback before an agent sees it.
@@ -337,10 +354,27 @@ which journals the agent's lifetime and forwards signals.
 - **Supervisor role.** A `RoleSupervisor` token (`internal/hubstore`, checked in
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
-  holds, approval decisions, defect resume, epic acceptance waivers, client
-  forget and token administration need the admin role. The
-  thin supervisor LLM runs `lotan supervisor` subcommands only. It runs no local
-  `gh`, `bd`, `vault` or `ssh`, and it holds no Vault token.
+  holds, release-owner take and return, approval decisions, defect resume,
+  epic acceptance waivers, client forget and token administration need the
+  admin role. Inside the supervisor
+  runtime (`lotan supervisor run` or `LOTAN_SUPERVISOR_RUNTIME=1`),
+  `internal/cli` selects `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE`, then `[server]
+  supervisor_token_file`. Those runtime HTTP calls, including
+  `supervisorflows.HubRelay` and hub drain calls, send `X-Lotan-Actor:
+  supervisor/<id>` as a declared-actor hint. Outside that runtime, CLI commands
+  use the admin token order. The thin supervisor LLM runs `lotan supervisor`
+  subcommands only. It runs no local `gh`, `bd`, `vault` or `ssh`, and it holds
+  no Vault token.
+- **Release ownership.** The supervisor owns a repository's release by default.
+  An admin takes ownership with `lotan release owner take` (`PUT
+  /api/v1/repos/{repoId}/release-owner`, `internal/hubserver/release_owner.go`)
+  and returns it with `return` (`DELETE`). While an admin owns a release, the
+  hub blocks supervisor tokens on covered mutations. Covered mutations include
+  any deploy and fix-bead creation targeting a listed epic or its descendants.
+  They also include PR merge, closeout, and update-branch for listed PRs or
+  Release Please PRs. Another admin, or a supervisor runtime on an admin token
+  with `X-Lotan-Actor: supervisor/...`, receives a conflict warning and audit
+  marker instead.
 - **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
   non-renewable token per lease. `internal/hubdispatch` revokes it when the lease
   ends. No supervisor action or flow returns a Vault token to a caller.
@@ -566,6 +600,11 @@ unavailable instead of running the agent unsandboxed.
   wrong directory, symlink, foreign owner, or not `0600`. It leaves that file
   in place. It unlinks a verified file before validating content. A corrupt,
   oversized, or foreign-supervisor file is consumed, then refused.
+- Inside the supervisor runtime (`lotan supervisor run` or
+  `LOTAN_SUPERVISOR_RUNTIME=1`), a configured supervisor token file
+  (`$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` or `[server] supervisor_token_file`) fails
+  closed when unreadable or unsafe. `internal/cli` never falls back to an admin
+  token when a supervisor token file is set.
 - Whenever `LOTAN_QA_PROBE` is set, `internal/cli` (`probe_guard.go`) refuses
   mutating `lotan` subcommands with exit 2 before reading config, state, or
   telemetry.
@@ -592,6 +631,12 @@ unavailable instead of running the agent unsandboxed.
   rejects a mixed or incomplete credential mode.
 - The PR merge and closeout routes answer `409` and act on nothing when the
   head moved or the release-train gate refuses.
+- A supervisor token calling a release-owned guarded route answers
+  `409 release-owned-by-other`, audits `denied`, and acts on nothing. An
+  unreadable release-owner record answers `503` to a supervisor and proceeds
+  with a `release-owner-unreadable` warning for an admin. `PUT
+  /api/v1/repos/{repoId}/release-owner` answers `409 owner-changed` when
+  `expectedGeneration` does not match the stored generation.
 - Approving a `renovate-merge` card (admin-only
   `POST /api/v1/approvals/{approvalId}/decide`) runs every pre-check before it records
   the decision: a pinned payload that `ParseRenovateApprovalDetails` accepts
@@ -727,6 +772,9 @@ unavailable instead of running the agent unsandboxed.
   without the caller's environment. The stale-file sweep in
   `lotan supervisor start` reports refused entries as warnings and leaves them
   in place.
+- **Supervisor hub credential fallback.** When no supervisor token file is
+  configured inside the supervisor runtime, `internal/cli` falls back to the
+  admin token order. It prints one warning per process to stderr.
 - **Worktree sweep.** `internal/worktreesweep` failures become report errors
   and never fail the tick.
 - **Disk hygiene.** A disk pass that cannot measure becomes a report error and
@@ -798,7 +846,9 @@ unavailable instead of running the agent unsandboxed.
   the open escalations about the decided card, its target or its bead. A
   worker-question wake is pushed off the client's receive loop; an
   undelivered one is logged at debug level and left to the supervisor's
-  question polling.
+  question polling. A `release-owner-changed` wake is best effort and logs
+  delivery errors at debug level. Refreshing `lastActiveAt`
+  (`TouchReleaseOwner`) after an owner's own action is also best effort.
 - **Supervisor triage.** `internal/supervisorrun` opens the escalation for a
   judgeable server wake (`JudgeableWakeKinds`) as `triaging`, hidden from the
   operator while the LLM verifies it. Its default deadline is a queue backstop (600 s)
@@ -844,6 +894,10 @@ unavailable instead of running the agent unsandboxed.
   `renovate-merge` and `release-pr-merge` card IDs derive from repo, PR number,
   and head SHA, so a rejected card never reappears for the same head. The hub
   assumes one active writer per store.
+- **Release ownership.** `SetReleaseOwner` (`internal/hubstore/release_owner.go`)
+  updates `hub_flow_state` in one transaction with an optional
+  `expectedGeneration` check (`ErrReleaseOwnerConflict`) and compare-and-swap on
+  `state_json`.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
@@ -929,6 +983,11 @@ unavailable instead of running the agent unsandboxed.
 - A server deploy runs only an adapter from the server's own
   `--supervisor-config`.
 - A `RoleSupervisor` token never reaches an admin-only route.
+- When a supervisor token file is configured, the supervisor runtime never falls
+  back to an admin token.
+- A supervisor token never runs a guarded mutation covered by an admin's release
+  ownership.
+- `X-Lotan-Actor` is an audit hint only and never grants authorization.
 - A supervisor unparks a gated bead (deploy or `never_unattended`) only with
   an approved decision targeting that bead; the unblock flow only surfaces
   `park-resolved` wakes and never unparks a bead.

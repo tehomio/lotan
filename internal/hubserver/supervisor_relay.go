@@ -196,7 +196,7 @@ func (s *Service) attachSupervisor(c *supConn) {
 	s.mu.Lock()
 	old := s.sups[c.id]
 	s.sups[c.id] = c
-	s.reg.ConnectSupervisor(c.id, c.host)
+	s.reg.ConnectSupervisor(c.id, c.host, c.principal.Role)
 	s.mu.Unlock()
 	if old != nil {
 		old.shutdown()
@@ -210,7 +210,7 @@ func (s *Service) reconnectIfCurrent(c *supConn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sups[c.id] == c {
-		s.reg.ConnectSupervisor(c.id, c.host)
+		s.reg.ConnectSupervisor(c.id, c.host, c.principal.Role)
 	}
 }
 

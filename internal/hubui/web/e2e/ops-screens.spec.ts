@@ -19,6 +19,7 @@ import type {
   DeploySoakView,
   HubTokenInfo,
   TerminalList,
+  TokenRole,
 } from "../src/types";
 
 /** Requests the page sent to the mocked hub, by "METHOD path". */
@@ -499,6 +500,7 @@ function tokens(hub: HubMock): Sent {
   let list: HubTokenInfo[] = [
     tokenInfo({ tokenId: "t1", name: "ci-mac", repos: ["tehomio/tevel", "tehomio/lotan"], lastUsedAt: before(40) }),
     tokenInfo({ tokenId: "t2", name: "ops-admin", role: "admin", repos: ["*"], lastUsedAt: before(3_600) }),
+    tokenInfo({ tokenId: "t5", name: "sup-prod", role: "supervisor", repos: ["tehomio/lotan"], lastUsedAt: before(120) }),
     tokenInfo({ tokenId: "t3", name: "k3s-worker", source: "config", repos: ["tehomio/shachar"] }),
     tokenInfo({ tokenId: "t4", name: "old-laptop", revokedAt: before(86_400 * 3), lastUsedAt: before(86_400 * 4) }),
   ];
@@ -506,7 +508,7 @@ function tokens(hub: HubMock): Sent {
     .on("GET", "/api/v1/tokens", () => ({ json: { tokens: list } }))
     .on("POST", "/api/v1/tokens", (req) => {
       record(sent, req);
-      const body = req.body as { name: string; repos: string[]; role: "worker" | "admin" };
+      const body = req.body as { name: string; repos: string[]; role: TokenRole };
       const minted = tokenInfo({ tokenId: "t9", name: body.name, repos: body.repos, role: body.role, createdAt: before(1) });
       list = [...list, minted];
       return { status: 201, json: { ...minted, token: SECRET } };

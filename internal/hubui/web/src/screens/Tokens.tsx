@@ -1,13 +1,13 @@
-// Worker and admin bearer tokens: list, mint (the secret is shown once) and
-// revoke (after a confirmation dialog). Admin-only, like every /api/ call;
-// the list never carries a secret.
-import { Ban, Check, CircleCheck, Copy, KeyRound, Plus, ShieldAlert, User } from "lucide-react";
+// Worker, supervisor and admin bearer tokens: list, mint (the secret is shown
+// once) and revoke (after a confirmation dialog). Admin-only, like every /api/
+// call; the list never carries a secret.
+import { Ban, Bot, Check, CircleCheck, Copy, KeyRound, Plus, ShieldAlert, User } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, errorText } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useHub } from "../hub";
 import { Ago, Button, cx, ErrorText, modKey, Skeleton, useAction } from "../ui";
-import type { HubTokenInfo, MintTokenResponse } from "../types";
+import type { HubTokenInfo, MintTokenResponse, TokenRole } from "../types";
 
 /** Splits "a/b, c/d" (or "*") into trimmed repository names. */
 export const parseRepos = (text: string): string[] =>
@@ -16,17 +16,15 @@ export const parseRepos = (text: string): string[] =>
     .map((r) => r.trim())
     .filter(Boolean);
 
-type Role = "worker" | "admin";
-
 /** Field problems the hub would refuse a mint for (internal/hubserver/tokens.go). */
-export function validateMint(name: string, reposText: string, role: Role): { name?: string; repos?: string } {
+export function validateMint(name: string, reposText: string, role: TokenRole): { name?: string; repos?: string } {
   const out: { name?: string; repos?: string } = {};
   if (!name.trim()) out.name = "Enter a name for the token.";
   const repos = parseRepos(reposText);
   const bad = repos.find((r) => r !== "*" && !/^[^/\s*]+\/[^/\s*]+$/.test(r));
   if (bad) out.repos = `"${bad}" is not owner/repo or *.`;
   else if (repos.includes("*") && repos.length > 1) out.repos = `"*" cannot be combined with other repositories.`;
-  else if (role === "worker" && repos.length === 0) out.repos = "A worker token needs at least one repository, or * for all.";
+  else if (role !== "admin" && repos.length === 0) out.repos = `A ${role} token needs at least one repository, or * for all.`;
   return out;
 }
 
@@ -36,6 +34,7 @@ const PILL =
 const TONES = {
   ok: "border-ok/35 bg-ok-tint text-ok",
   warn: "border-warn/35 bg-warn-tint text-warn",
+  accent: "border-accent/35 bg-accent-tint text-accent",
   neutral: "border-line bg-neutral-tint text-muted",
 };
 
@@ -83,7 +82,7 @@ function Secret({ minted, onDismiss }: { minted: MintTokenResponse; onDismiss: (
         Copy the secret for {minted.name} now
       </h2>
       <p className="m-0 mt-1 text-[0.8125rem]">
-        This is the only time the hub shows it: only a hash is stored. Give it to the worker as its bearer token.
+        This is the only time the hub shows it: only a hash is stored. Give it to the {minted.role} as its bearer token.
       </p>
       <label htmlFor={secretId} className="sr-only">
         Token secret
@@ -125,7 +124,7 @@ function Secret({ minted, onDismiss }: { minted: MintTokenResponse; onDismiss: (
 function MintForm({ onMinted }: { onMinted: (t: MintTokenResponse) => void }) {
   const [name, setName] = useState("");
   const [repos, setRepos] = useState("");
-  const [role, setRole] = useState<Role>("worker");
+  const [role, setRole] = useState<TokenRole>("worker");
   const [tried, setTried] = useState(false);
   const { busy, error, run } = useAction();
   const ids = { name: useId(), repos: useId(), role: useId(), nameErr: useId(), reposHint: useId(), reposErr: useId() };
@@ -194,7 +193,9 @@ function MintForm({ onMinted }: { onMinted: (t: MintTokenResponse) => void }) {
           <p id={ids.reposHint} className="m-0 mt-1 text-xs text-muted">
             {role === "admin"
               ? "An admin token can call this API; with no repositories it covers all (*)."
-              : "Comma- or space-separated; * allows every repository."}
+              : role === "supervisor"
+                ? "A supervisor token covers its listed repositories (or *) and cannot call human-only routes."
+                : "Comma- or space-separated; * allows every repository."}
           </p>
         </div>
         <div className="min-w-0">
@@ -204,10 +205,11 @@ function MintForm({ onMinted }: { onMinted: (t: MintTokenResponse) => void }) {
           <select
             id={ids.role}
             value={role}
-            onChange={(e) => setRole(e.target.value as Role)}
+            onChange={(e) => setRole(e.target.value as TokenRole)}
             className={cx(FIELD, "border-line-strong")}
           >
             <option value="worker">worker</option>
+            <option value="supervisor">supervisor</option>
             <option value="admin">admin</option>
           </select>
         </div>
@@ -246,6 +248,10 @@ function TokenRow({ token, onRevoke }: { token: HubTokenInfo; onRevoke: () => Pr
         {token.role === "admin" ? (
           <Pill tone="warn" icon={ShieldAlert}>
             admin
+          </Pill>
+        ) : token.role === "supervisor" ? (
+          <Pill tone="accent" icon={Bot}>
+            supervisor
           </Pill>
         ) : (
           <Pill tone="neutral" icon={User}>
@@ -358,8 +364,8 @@ export function Tokens() {
           Tokens
         </h1>
         <p className={cx(MUTED, "mt-1")}>
-          Per-worker bearer tokens for <code className="font-mono">lotan loop</code> worker mode. A worker token is limited
-          to its repositories and cannot call this API.
+          Bearer tokens for worker loops, managed supervisors and admins. Worker and supervisor tokens are limited to
+          their repositories and cannot call human-only routes.
         </p>
       </header>
       <div aria-live="polite">{minted && (

@@ -1217,6 +1217,15 @@ Default `command`, `model`, `interactive_prompt_model`, and `PromptCommand()` SH
 - **WHEN** `lotan-server serve` is started with `--supervisor-config` setting `max_fix_beads_per_24h = -1`
 - **THEN** `lotan-server` refuses to start and exits with code `2`
 
+### Requirement: Local-only supervisor token file
+
+`[server] supervisor_token_file` SHALL name the file with the supervisor's hub token, overridden by `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE`. It SHALL be local-only, SHALL follow the file rules of `admin_token_file`, and SHALL be unreadable inside a worker sandbox.
+
+#### Scenario: A committed supervisor token path is refused
+
+- **WHEN** a repository commits `[server] supervisor_token_file` in `.agents/lotan.toml`
+- **THEN** configuration loading refuses it with exit code `2`
+
 ### Requirement: Committable data-only lifecycle [qa] verification contract
 
 `lifecycleconfig` SHALL resolve an optional `[qa]` table (`enabled`, `paths`, `probe_command`, `setup_command`, `preview_url`, `max_probes`, `timeout_seconds`, `guidance`) across `Core -> Global -> Repo -> HomeLocal`, rejecting unknown keys, path traversal, or `enabled = true` without valid `paths`. Configured commands SHALL be pure data executed strictly inside worker OS sandboxes and MUST NEVER run in `lifecycleconfig` or on `lotan-server`.

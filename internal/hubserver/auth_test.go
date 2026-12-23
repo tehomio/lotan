@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubpb"
 )
 
@@ -356,21 +357,73 @@ func TestHubTokenFileRefusesUnsafeFiles(t *testing.T) {
 }
 
 func TestWebhookSecretNeverAuthenticatesOtherRoutesOrGRPC(t *testing.T) {
+	const defectSecret = "wh-secret-sentry-fedcba9876543210fedcba9876543210"
+	alertRoute, defectRoute := "/api/v1/alerts/webhook/grafana", "/api/v1/defects/ingest/sentry-prod"
+	st := openTestStore(t)
+	seedRepo(t, st)
 	wh := newFakeAlertWebhookHandler(map[string]string{"grafana": webhookGrafanaSecret}, nil)
+	dw := newFakeDefectWebhooks(st)
+	dw.add("sentry-prod", defectSecret, defects.SourceSentry, actionRepo)
 	_, base := startServer(t, Options{
-		ServerVersion: "dev",
-		AuthToken:     testToken,
-		AlertWebhooks: wh,
+		ServerVersion:  "dev",
+		AuthToken:      testToken,
+		Store:          st,
+		AlertWebhooks:  wh,
+		DefectWebhooks: dw,
 	})
-
-	if r := doReq(t, http.DefaultClient, http.MethodGet, base+"/api/v1/alerts/webhook/grafana", "", map[string]string{
-		"Authorization": "Bearer " + webhookGrafanaSecret,
-	}); r.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("GET /api/v1/alerts/webhook/grafana with webhook secret = %d, want 401", r.StatusCode)
+	post := func(secret, path, body string) int {
+		t.Helper()
+		r := doReq(t, http.DefaultClient, http.MethodPost, base+path, body, map[string]string{
+			"Authorization": "Bearer " + secret, "Content-Type": "application/json",
+		})
+		defer func() { _ = r.Body.Close() }()
+		return r.StatusCode
+	}
+	ingestsOK := func() int {
+		ok := 0
+		for _, r := range auditRows(t, base, testToken, "action=defect.ingest") {
+			if r["outcome"] == AuditOK {
+				ok++
+			}
+		}
+		return ok
 	}
 
-	ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+webhookGrafanaSecret))
-	if _, err := dial(t, base).Register(ctx, registerRequest("tevel")); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("gRPC Register with webhook secret = %v, want Unauthenticated", err)
+	if r := doReq(t, http.DefaultClient, http.MethodGet, base+alertRoute, "", map[string]string{
+		"Authorization": "Bearer " + webhookGrafanaSecret,
+	}); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET %s with webhook secret = %d, want 401", alertRoute, r.StatusCode)
+	}
+
+	// Each secret opens only its own route and source.
+	if code := post(webhookGrafanaSecret, alertRoute, sampleGrafanaFiring); code != http.StatusOK {
+		t.Fatalf("alert secret on its route = %d, want 200", code)
+	}
+	if code := post(defectSecret, defectRoute, sentryDelivery); code != http.StatusOK {
+		t.Fatalf("defect secret on its route = %d, want 200", code)
+	}
+	alertsBefore, ingestsBefore := len(wh.recorded()), ingestsOK()
+	for _, c := range []struct{ name, secret, path, body string }{
+		{"alert secret", webhookGrafanaSecret, defectRoute, sentryDelivery},
+		{"alert secret", webhookGrafanaSecret, "/api/v1/defects/ingest/grafana", sentryDelivery},
+		{"defect secret", defectSecret, alertRoute, sampleGrafanaFiring},
+		{"defect secret", defectSecret, "/api/v1/alerts/webhook/sentry-prod", sampleGrafanaFiring},
+	} {
+		if code := post(c.secret, c.path, c.body); code != http.StatusUnauthorized {
+			t.Fatalf("%s on POST %s = %d, want 401", c.name, c.path, code)
+		}
+	}
+	if got := len(wh.recorded()); got != alertsBefore {
+		t.Fatalf("alert deliveries = %d after cross-route posts, want %d", got, alertsBefore)
+	}
+	if got := ingestsOK(); got != ingestsBefore {
+		t.Fatalf("defect.ingest ok rows = %d after cross-route posts, want %d", got, ingestsBefore)
+	}
+
+	for _, secret := range []string{webhookGrafanaSecret, defectSecret} {
+		ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+secret))
+		if _, err := dial(t, base).Register(ctx, registerRequest("tevel")); status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("gRPC Register with webhook secret %.12s... = %v, want Unauthenticated", secret, err)
+		}
 	}
 }

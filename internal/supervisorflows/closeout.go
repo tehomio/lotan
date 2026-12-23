@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,6 +111,23 @@ type CloseoutEpic struct {
 	// it, and the Release Train view shows it as held instead.
 	TrainMode   string
 	ReleaseHold bool
+	// ReleaseOwnerHeld is true when an admin currently owns the repository's
+	// release. While set, closeout skips merging any Release Please PR and
+	// any PR listed in ReleaseOwnerPRs; branch sync, archiving, CI nudges,
+	// tracking and approval wakes continue.
+	ReleaseOwnerHeld bool
+	// ReleaseOwnerPRs are the PR numbers explicitly listed in the
+	// repository's release owner record.
+	ReleaseOwnerPRs []int
+}
+
+// mergeBlockedByOwner reports whether pr must not be merged by closeout while
+// an admin holds the repository's release ownership.
+func (e CloseoutEpic) mergeBlockedByOwner(pr *supervisorforge.PRSummary) bool {
+	if !e.ReleaseOwnerHeld || pr == nil {
+		return false
+	}
+	return slices.Contains(e.ReleaseOwnerPRs, pr.Number) || releasetrain.IsReleasePleasePR(pr.HeadRef, pr.Labels)
 }
 
 // heldByTrain reports whether the release train intentionally holds pr: a
@@ -599,6 +617,9 @@ func (r *closeoutRun) drivePR(ctx context.Context, pr *supervisorforge.PRSummary
 		// been waived at this exact head: wait for it.
 		return nil, nil
 	}
+	if r.e.mergeBlockedByOwner(pr) {
+		return nil, nil
+	}
 	return nil, forge.MergePR(ctx, r.e.Repo, pr.Number, pr.HeadSHA, supervisorforge.MergeSquash)
 }
 
@@ -762,6 +783,9 @@ func (r *closeoutRun) mergeReleasePR(ctx context.Context, rp *supervisorforge.PR
 			map[string]any{"pr": rp.Number, "head_sha": rp.HeadSHA, "url": rp.URL, "major_release": major}), nil
 	}
 	if !prReadyBranchState(rp) {
+		return nil, nil
+	}
+	if r.e.mergeBlockedByOwner(rp) {
 		return nil, nil
 	}
 	return nil, r.env.Forge.MergePR(ctx, r.e.Repo, rp.Number, rp.HeadSHA, supervisorforge.MergeSquash)

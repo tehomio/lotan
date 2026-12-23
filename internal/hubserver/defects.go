@@ -1282,13 +1282,31 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Target = soak.SoakID
-	ev.Detail = map[string]any{"adapter": soak.Adapter, "deploySha": soak.DeploySHA, "previousSha": soak.PreviousSHA}
+	detail := map[string]any{"adapter": soak.Adapter, "deploySha": soak.DeploySHA, "previousSha": soak.PreviousSHA}
+	if body.PreviousSHA != "" {
+		detail["callerPreviousSha"] = body.PreviousSHA
+	}
+	ev.Detail = detail
+	// A manual rollback changes what is deployed, so it is a release action
+	// like deploy: refused for a supervisor token while an admin owns the
+	// release, a warning for a non-owner admin. The hub's own rollback of a
+	// failed soak (PostDeploy.Rollback) is not gated.
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 	if soak.Status == string(defects.SoakRolledBack) {
 		s.deny(w, r, ev, http.StatusConflict, "already-rolled-back", "soak "+soak.SoakID+" is already rolled back")
 		return
 	}
-	if soak.PreviousSHA == "" {
+	if soak.PreviousSHA == "" && body.PreviousSHA != "" {
 		soak.PreviousSHA = body.PreviousSHA
+		detail["previousSha"] = soak.PreviousSHA
+	}
+	if body.PreviousSHA != "" && !s.checkCallerPreviousSHA(w, r, repo, ev, body.PreviousSHA) {
+		return
 	}
 	// Refuse what the executor would refuse before any state changes: a
 	// refused rollback ran nothing, so it must not flip a healthy soak to
@@ -1321,7 +1339,8 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	if derr := backend.DeployRegression(dctx, repo.HubRepoID, rolled, reason); derr != nil {
 		s.log.Warn("defects flow was not told of the rollback", "soak", rolled.SoakID, "err", derr)
 	}
-	out := soakRollbackBody{Soak: newSoakView(rolled), Rollback: newDeployResponse(rr.Rollback, "")}
+	out := soakRollbackBody{Soak: newSoakView(rolled), Rollback: newDeployResponse(rr.Rollback, ""), Warnings: own.warnings}
+	applyOwnerConflictDetail(&ev, own)
 	if rr.Verify != nil {
 		v := newDeployResponse(*rr.Verify, "")
 		out.Verify = &v
@@ -1336,6 +1355,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		}{"rollback-failed", "the rollback did not leave a verified runtime; holds stay set", out})
 		return
 	}
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
@@ -1344,6 +1364,7 @@ type soakRollbackBody struct {
 	Soak     soakView        `json:"soak"`
 	Rollback deployResponse  `json:"rollback"`
 	Verify   *deployResponse `json:"verify,omitempty"`
+	Warnings []string        `json:"warnings,omitempty"`
 }
 
 // rollbackTarget finds the soak to roll back.

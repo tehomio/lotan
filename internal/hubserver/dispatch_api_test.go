@@ -91,7 +91,7 @@ func TestSharedDrainsAndLeasesAreManagedThroughTheAdminAPI(t *testing.T) {
 
 	// A drain is admitted once, announced on the event stream and listed.
 	if code, body := send(t, http.MethodPost, repoURL+"/drains", `{"beadId":"b1","note":"go"}`); code != http.StatusCreated ||
-		field(t, body, "kind") != "bead" || field(t, body, "setBy") != "admin" {
+		field(t, body, "kind") != "bead" || field(t, body, "setBy") != ActorInsecureNoAuth {
 		t.Fatalf("POST drain = %d %s, want 201 bead drain", code, body)
 	}
 	awaitEvent(t, events, "drains", "org/repo")

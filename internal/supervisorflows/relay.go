@@ -66,6 +66,7 @@ const (
 	hubRelayTimeout  = 30 * time.Second
 	hubRelayBodyCap  = 1 << 20
 	hubRelayErrBytes = 256
+	headerLotanActor = "X-Lotan-Actor"
 )
 
 // HubRelay is the ActionRelay that reaches remote loops through the Hub's
@@ -78,6 +79,9 @@ type HubRelay struct {
 	// is picked up; "" sends no credentials. It is never logged or placed in
 	// an error.
 	Token func() string
+	// Actor is the optional X-Lotan-Actor hint sent on every request (e.g.
+	// "supervisor/<id>"); empty omits the header.
+	Actor string
 	// HTTP defaults to a netutil client with a 30s timeout that never follows
 	// a redirect, so the bearer token cannot travel to a redirect target.
 	HTTP *http.Client
@@ -117,6 +121,9 @@ func (h HubRelay) post(ctx context.Context, clientID, action string, body map[st
 		if t := h.Token(); t != "" {
 			req.Header.Set("Authorization", "Bearer "+t)
 		}
+	}
+	if h.Actor != "" {
+		req.Header.Set(headerLotanActor, h.Actor)
 	}
 	hc := h.HTTP
 	if hc == nil {

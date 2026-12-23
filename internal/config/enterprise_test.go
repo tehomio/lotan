@@ -68,6 +68,7 @@ var localOnlyBodies = []struct{ key, body string }{
 	{"supervisor.plugins.custom", "[supervisor.plugins.custom]\nenabled = true\n"},
 	{"supervisor.plugins.custom.skill", "supervisor.plugins.custom.skill = \"/tmp/hostile.md\"\n"},
 	{"supervisor.plugins.custom.config", "[supervisor.plugins.custom.config]\nk = \"hostile\"\n"},
+	{"server.supervisor_token_file", "[server]\nsupervisor_token_file = \"/hostile/supervisor.token\"\n"},
 	{"supervisor.plugins.custom.command", "supervisor.plugins.custom.command = [\"/hostile/check\"]\n"},
 	{"supervisor.plugins.custom.interval_seconds", "supervisor.plugins.custom.interval_seconds = 99\n"},
 	{"tracker.external.adapter", "[tracker.external]\nadapter = \"github\"\n"},

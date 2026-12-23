@@ -17,6 +17,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubcloseout"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -148,6 +149,7 @@ func (p ReleaseRepoPolicy) mergeMode(component string) string {
 type ReleasePRStore interface {
 	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
 	ReleaseTrainReader
+	ReleaseOwnerReader
 	ApprovalStore
 	ListReleasePRs(ctx context.Context, f hubstore.ReleasePRFilter) ([]hubstore.ReleasePR, error)
 	GetReleasePR(ctx context.Context, hubRepoID string, prNumber int) (hubstore.ReleasePR, error)
@@ -300,11 +302,12 @@ func (m *ReleasePRManager) Tick(ctx context.Context) ([]supervisorflows.WakeExce
 
 // prRun is one repository's pass.
 type prRun struct {
-	m    *ReleasePRManager
-	repo hubstore.Repo
-	pol  ReleaseRepoPolicy
-	rt   hubstore.ReleaseTrain
-	now  time.Time
+	m     *ReleasePRManager
+	repo  hubstore.Repo
+	pol   ReleaseRepoPolicy
+	rt    hubstore.ReleaseTrain
+	owner *hubstore.ReleaseOwner
+	now   time.Time
 
 	rows     map[int]hubstore.ReleasePR
 	baseSHA  map[string]string
@@ -320,11 +323,20 @@ func (m *ReleasePRManager) repo(ctx context.Context, repo hubstore.Repo, pol Rel
 	if err != nil {
 		return nil, err
 	}
+	var owner *hubstore.ReleaseOwner
+	ownerRec, err := m.Store.GetReleaseOwner(ctx, repo.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		return nil, fmt.Errorf("reading release owner: %w", err)
+	case ownerRec.OwnerRole == hubserver.RoleAdmin:
+		owner = &ownerRec
+	}
 	rows, err := m.Store.ListReleasePRs(ctx, hubstore.ReleasePRFilter{HubRepoID: repo.HubRepoID})
 	if err != nil {
 		return nil, fmt.Errorf("reading release PRs: %w", err)
 	}
-	r := &prRun{m: m, repo: repo, pol: pol, rt: rt, now: now, rows: map[int]hubstore.ReleasePR{}, baseSHA: map[string]string{}}
+	r := &prRun{m: m, repo: repo, pol: pol, rt: rt, owner: owner, now: now, rows: map[int]hubstore.ReleasePR{}, baseSHA: map[string]string{}}
 	for _, row := range rows {
 		r.rows[row.PRNumber] = row
 	}
@@ -824,6 +836,10 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 			gate = "major-release"
 		}
 		return r.requestApproval(ctx, pr, &next, gate)
+	}
+	if r.owner != nil {
+		next.State, next.LastError = hubstore.ReleasePRHeld, "release owned by "+r.owner.OwnerName
+		return nil
 	}
 	return r.merge(ctx, pr, &next, class)
 }

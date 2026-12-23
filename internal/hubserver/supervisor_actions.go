@@ -651,6 +651,7 @@ type approvalView struct {
 	DecisionNote string          `json:"decisionNote"`
 	CreatedAt    string          `json:"createdAt"`
 	ResolvedAt   string          `json:"resolvedAt,omitempty"`
+	Warnings     []string        `json:"warnings,omitempty"`
 }
 
 func rawJSON(s string) json.RawMessage {
@@ -731,8 +732,9 @@ type beadCreateRequest struct {
 }
 
 type beadCreateResponse struct {
-	Bead  beadView   `json:"bead"`
-	Drain *drainView `json:"drain"`
+	Bead     beadView   `json:"bead"`
+	Drain    *drainView `json:"drain"`
+	Warnings []string   `json:"warnings,omitempty"`
 }
 
 // dedupLabelPrefix marks a fix bead's dedup key.
@@ -859,6 +861,16 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		"title": title, "targetHost": body.TargetHost, "targetTags": body.TargetTags, "drain": body.Drain,
 		"dedupKey": body.DedupKey, "fixesBead": body.FixesBead, "override": body.Override,
 	}}
+	var own ownerCheckResult
+	if body.FixesBead != "" {
+		var ok bool
+		own, ok = s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+			return ownerCoversFixesBead(owner, bw, body.FixesBead)
+		})
+		if !ok {
+			return
+		}
+	}
 	if body.Drain {
 		if why := s.guardrailViolation(repo, labels); why != "" {
 			s.deny(w, r, ev, http.StatusConflict, "guardrail-blocked", "an auto-drained bead "+why)
@@ -909,7 +921,7 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 			DedupKey: body.DedupKey, LinkedBeadID: rec.ID, FixesBeadID: body.FixesBead,
 		})
 	}
-	out := beadCreateResponse{Bead: newBeadView(rec)}
+	out := beadCreateResponse{Bead: newBeadView(rec), Warnings: own.warnings}
 	if body.Drain {
 		existing, err := st.ListDrains(r.Context(), repo.HubRepoID)
 		if err != nil {
@@ -934,6 +946,8 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 			SetAt: formatTime(d.SetAt),
 		}
 	}
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.succeed(w, r, ev, http.StatusCreated, out)
 }
 
@@ -1782,6 +1796,12 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+		return ownerCoversPR(owner, pr), nil
+	})
+	if !ok {
+		return
+	}
 	if !strings.EqualFold(pr.HeadSHA, body.HeadSHA) {
 		s.deny(w, r, ev, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the reviewed %s", pr.Number, pr.HeadSHA, body.HeadSHA))
 		return
@@ -1845,9 +1865,15 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
-	s.succeed(w, r, ev, http.StatusOK, map[string]any{
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	resp := map[string]any{
 		"merged": true, "number": pr.Number, "headSha": body.HeadSHA, "method": method, "classification": class, "override": body.Override,
-	})
+	}
+	if len(own.warnings) > 0 {
+		resp["warnings"] = own.warnings
+	}
+	s.succeed(w, r, ev, http.StatusOK, resp)
 }
 
 type prCloseoutRequest struct {
@@ -1859,7 +1885,7 @@ type prCloseoutRequest struct {
 // it starts the deterministic archive, conflict-only base merge, and push pass
 // without merging the PR, including held PRs in patch-only mode.
 func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
-	_, repo, ok := s.actionRepo(w, r, actionPRCloseout)
+	st, repo, ok := s.actionRepo(w, r, actionPRCloseout)
 	if !ok {
 		return
 	}
@@ -1880,6 +1906,12 @@ func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+		return ownerCoversPR(owner, pr), nil
+	})
+	if !ok {
+		return
+	}
 	if body.HeadSHA != "" && !strings.EqualFold(pr.HeadSHA, body.HeadSHA) {
 		s.deny(w, r, ev, http.StatusConflict, "head-moved", fmt.Sprintf("#%d head is %s, not the reviewed %s", pr.Number, pr.HeadSHA, body.HeadSHA))
 		return
@@ -1889,7 +1921,13 @@ func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Detail = map[string]any{"headSha": pr.HeadSHA}
-	s.succeed(w, r, ev, http.StatusAccepted, map[string]any{"accepted": true, "number": pr.Number, "headSha": pr.HeadSHA})
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	resp := map[string]any{"accepted": true, "number": pr.Number, "headSha": pr.HeadSHA}
+	if len(own.warnings) > 0 {
+		resp["warnings"] = own.warnings
+	}
+	s.succeed(w, r, ev, http.StatusAccepted, resp)
 }
 
 type prUpdateBranchRequest struct {
@@ -1916,6 +1954,12 @@ func (s *Server) handlePRUpdateBranch(w http.ResponseWriter, r *http.Request) {
 	}
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionPRUpdateBranch, Target: "#" + r.PathValue("number")}
 	pr, ok := s.openPR(w, r, prs, repo, ev)
+	if !ok {
+		return
+	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(owner hubstore.ReleaseOwner) (bool, error) {
+		return ownerCoversPR(owner, pr), nil
+	})
 	if !ok {
 		return
 	}
@@ -1968,7 +2012,13 @@ func (s *Server) handlePRUpdateBranch(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("persist pr synced state failed", "repo", repo.HubRepoID, "pr", pr.Number, "err", uerr)
 	}
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
-	s.succeed(w, r, ev, http.StatusAccepted, map[string]any{"updated": true, "number": pr.Number, "headSha": pr.HeadSHA})
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+	resp := map[string]any{"updated": true, "number": pr.Number, "headSha": pr.HeadSHA}
+	if len(own.warnings) > 0 {
+		resp["warnings"] = own.warnings
+	}
+	s.succeed(w, r, ev, http.StatusAccepted, resp)
 }
 
 // ---- release train ----
@@ -2187,6 +2237,7 @@ type deployResponse struct {
 	BlastPaths  []string `json:"blastMatches"`
 	ApprovalID  string   `json:"approvalId,omitempty"`
 	BlastReason string   `json:"blastCallout,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
 	// PostDeploy is the adapter's post-deploy verification and soak, set when
 	// the adapter declares a verify_command or a soak_window.
 	PostDeploy *postDeployView `json:"postDeploy,omitempty"`
@@ -2266,6 +2317,29 @@ func isCommitNotOnDefaultBranch(err error) bool {
 	return errors.Is(err, hubcloseout.ErrCommitNotOnDefaultBranch) || errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch)
 }
 
+// checkCallerPreviousSHA validates a caller-supplied previousSha rollback
+// target for hex commit syntax and default-branch ancestry, refusing and
+// auditing denied for every identity. Server-derived targets bypass this.
+func (s *Server) checkCallerPreviousSHA(w http.ResponseWriter, r *http.Request, repo hubstore.Repo, ev AuditEvent, sha string) bool {
+	if !hubcloseout.IsValidCommitSHA(sha) {
+		s.deny(w, r, ev, http.StatusBadRequest, "bad-request", "previousSha must be a 7-40 hex commit SHA")
+		return false
+	}
+	if s.opts.DeployCommitCheck == nil {
+		s.fail(w, r, ev, http.StatusServiceUnavailable, "unavailable", "no deploy commit verifier is configured on this hub")
+		return false
+	}
+	if err := s.opts.DeployCommitCheck(r.Context(), repo, sha); err != nil {
+		if isCommitNotOnDefaultBranch(err) {
+			s.deny(w, r, ev, http.StatusConflict, "commit-not-on-default-branch", err.Error())
+			return false
+		}
+		s.fail(w, r, ev, http.StatusBadGateway, "git-error", err.Error())
+		return false
+	}
+	return true
+}
+
 // deployApprovalMatches reports whether approval a governs a deploy of
 // adapter for target in hubRepoID.
 func deployApprovalMatches(a hubstore.Approval, hubRepoID, target, adapter string) bool {
@@ -2311,7 +2385,16 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	target := cmp.Or(body.BeadID, body.Adapter)
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDeploy, Target: target}
 	detail := map[string]any{"adapter": body.Adapter, "bead": body.BeadID}
+	if body.PreviousSHA != "" {
+		detail["previousSha"] = body.PreviousSHA
+	}
 	ev.Detail = detail
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
@@ -2361,6 +2444,9 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.PreviousSHA != "" && !s.checkCallerPreviousSHA(w, r, repo, ev, body.PreviousSHA) {
+		return
+	}
 	state := hubdeploy.ApprovalNone
 	if found {
 		state = hubdeploy.ApprovalState(approval.Status)
@@ -2404,6 +2490,8 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	detail["exitCode"], detail["dangerous"] = res.ExitCode, res.BlastRadius.Dangerous
 	out := newDeployResponse(res, approval.ApprovalID)
+	out.Warnings = own.warnings
+	applyOwnerConflictDetail(&ev, own)
 	if pd := s.postDeploy(); pd != nil {
 		post, perr := pd.Run(r.Context(), PostDeployRequest{
 			Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID,
@@ -2447,6 +2535,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
@@ -2570,8 +2659,16 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.decideReleasePRMergeApproval(w, r, st, a, body.Note, ev)
 		return
 	}
+	var own ownerCheckResult
 	if a.Kind == approvalKindDeploy && status == hubstore.ApprovalApproved {
 		if !s.checkDeployApprovalCommit(w, r, st, a, ev) {
+			return
+		}
+		var ok bool
+		own, ok = s.checkReleaseOwner(w, r, st, hubstore.Repo{HubRepoID: a.HubRepoID}, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+			return true, nil
+		})
+		if !ok {
 			return
 		}
 	}
@@ -2597,9 +2694,13 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	if decided, err := st.GetApproval(r.Context(), id); err == nil {
 		a = decided
 	}
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, a.HubRepoID, own)
 	s.publish(ChangeApprovals, a.HubRepoID)
 	s.approvalDecided(r.Context(), a)
-	s.succeed(w, r, ev, http.StatusOK, newApprovalView(a))
+	out := newApprovalView(a)
+	out.Warnings = own.warnings
+	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
 // checkDeployApprovalCommit enforces the default-branch commit guard before
@@ -2948,6 +3049,12 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &decideEv, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 	// Fast-fail before the forge round trip; re-checked under releaseMergeMu
 	// right before the approval is resolved.
 	if blocker, err := releaseInFlight(r.Context(), st, repo.HubRepoID, details.PRNumber); err != nil {
@@ -3061,11 +3168,13 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 	if decided, gerr := st.GetApproval(dctx, a.ApprovalID); gerr == nil {
 		a = decided
 	}
+	applyOwnerConflictDetail(&decideEv, own)
 	decideEv.Outcome = AuditOK
 	s.auditBestEffort(dr, decideEv)
 	s.publish(ChangeApprovals, a.HubRepoID)
 
 	mergeEv.Detail = mergeDetail(map[string]any{"classification": class, "mode": rt.Mode})
+	applyOwnerConflictDetail(&mergeEv, own)
 	mergeErr := s.opts.PullRequests.MergePR(r.Context(), repo, req)
 	// The forge call may outlive dctx's budget, so post-merge writes get a
 	// fresh bounded context rather than stranding the row in merging.
@@ -3093,10 +3202,13 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		row.MergedAt = &now
 		row.LastError = ""
 	})
+	s.touchOwnerIfNeeded(mctx, st, repo.HubRepoID, own)
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.publish(ChangeReleasePRs, repo.HubRepoID)
 	s.approvalDecided(mctx, a)
-	s.succeed(w, mr, mergeEv, http.StatusOK, newApprovalView(a))
+	out := newApprovalView(a)
+	out.Warnings = own.warnings
+	s.succeed(w, mr, mergeEv, http.StatusOK, out)
 }
 
 // releaseClaimRefusal is a refusal found while claiming the release slot.

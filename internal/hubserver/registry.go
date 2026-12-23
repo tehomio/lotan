@@ -147,6 +147,9 @@ type supervisor struct {
 	// runtime is the latest state the managed runtime pushed; nil before the
 	// first push. It outlives the stream so a reconnect starts from it.
 	runtime *hubpb.SupervisorRuntimeState
+	// credentialRole is the authenticated Principal.Role of the supervisor's
+	// SupervisorConnect stream (e.g. "supervisor" or "admin").
+	credentialRole string
 }
 
 // Registry is the hub's in-memory client and supervisor registry. All methods
@@ -475,6 +478,7 @@ func (r *Registry) supervisorInfoLocked(sv *supervisor, now time.Time) *hubpb.Su
 		RegisteredAt:     formatTime(sv.registeredAt),
 		LastSeen:         formatTime(sv.lastSeen),
 		ManagedRuntime:   sv.managed,
+		CredentialRole:   sv.credentialRole,
 	}
 	if sv.managed && sv.runtime != nil {
 		info.ContextTokens = sv.runtime.GetContext().GetEstimatedTokens()
@@ -542,9 +546,10 @@ type SupervisorUpdate struct {
 const supervisorUpdateBuffer = 256
 
 // ConnectSupervisor upserts the supervisor as a managed runtime holding a
-// SupervisorConnect stream, refreshes its liveness, and publishes
-// ChangeSupervisors. An empty host keeps the known one.
-func (r *Registry) ConnectSupervisor(id, host string) *hubpb.SupervisorInfo {
+// SupervisorConnect stream, refreshes its liveness, records its authenticated
+// credential role, and publishes ChangeSupervisors. An empty host keeps the
+// known one.
+func (r *Registry) ConnectSupervisor(id, host, credentialRole string) *hubpb.SupervisorInfo {
 	now := r.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -555,6 +560,9 @@ func (r *Registry) ConnectSupervisor(id, host string) *hubpb.SupervisorInfo {
 	}
 	if host != "" {
 		sv.host = host
+	}
+	if credentialRole != "" {
+		sv.credentialRole = credentialRole
 	}
 	sv.managed = true
 	sv.lastSeen = now

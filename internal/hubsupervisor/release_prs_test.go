@@ -633,3 +633,78 @@ func TestReleasePRsFailedReopenRetryWakes(t *testing.T) {
 		t.Fatalf("wakes = %+v, want one release-pr-failed", wakes)
 	}
 }
+
+func TestReleasePRsRespectReleaseOwner(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if _, err := st.SetReleaseOwner(ctx, hubstore.ReleaseOwnerUpdate{
+		HubRepoID: repoID, OwnerRole: "admin", OwnerName: "aaron", Now: rpStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := rpPR(1, "0.1.1")
+	conflicted := rpPR(2, "0.2.1")
+	conflicted.MergeStateStatus = "DIRTY"
+	noCI := rpPR(3, "0.3.1")
+	noCI.ChecksState = ""
+	major := rpPR(4, "2.0.0")
+
+	f := &fakeReleaseForge{
+		open: []supervisorforge.PRSummary{ready, conflicted, noCI, major},
+		got:  map[int]fakeGotPR{},
+		runs: map[string][]github.WorkflowRun{},
+	}
+	c := &clock{t: rpStart}
+	m := newReleaseManager(st, f, c, autoPolicy())
+
+	// Tick 1: ready auto-merge PR #1 is held (not merged); conflicting PR #2
+	// still fails with its conflict wake; major PR #4 still raises its
+	// approval card.
+	wakes := tick(t, m)
+	if f.count("merge 1") != 0 {
+		t.Fatalf("calls = %v, want PR #1 not merged while admin owns release", f.calls)
+	}
+	row1 := wantState(t, st, 1, hubstore.ReleasePRHeld)
+	if row1.LastError != "release owned by aaron" {
+		t.Fatalf("PR #1 last_error = %q, want owner reason", row1.LastError)
+	}
+	wantState(t, st, 2, hubstore.ReleasePRFailed)
+	if !slices.ContainsFunc(wakes, func(w supervisorflows.WakeException) bool { return w.Kind == hubsupervisor.WakeReleasePRConflict }) {
+		t.Fatalf("wakes = %+v, want a conflict wake for PR #2 while admin owns release", wakes)
+	}
+	wantState(t, st, 4, hubstore.ReleasePRAwaitingApproval)
+	if cards := pendingCards(t, st); len(cards) != 1 {
+		t.Fatalf("pending cards = %+v, want approval card for major PR #4", cards)
+	}
+
+	// Tick 2 (after nudge window): PR #3 with no CI still gets nudged.
+	c.t = c.t.Add(2 * time.Minute)
+	tick(t, m)
+	if f.count("close 3") != 1 || f.count("reopen 3") != 1 {
+		t.Fatalf("calls = %v, want CI nudge on PR #3 while admin owns release", f.calls)
+	}
+	if f.count("merge 1") != 0 {
+		t.Fatalf("calls = %v, want PR #1 still not merged", f.calls)
+	}
+
+	// Out-of-band merge by the admin is still reconciled into verifying_release.
+	f.open = []supervisorforge.PRSummary{conflicted, noCI, major}
+	f.got[1] = fakeGotPR{sha: rpSHA(100), merged: true}
+	tick(t, m)
+	wantState(t, st, 1, hubstore.ReleasePRVerifyingRelease)
+
+	// Returning ownership lets ready auto-merge PRs merge again.
+	f.runs[rpSHA(100)] = []github.WorkflowRun{{DatabaseID: 10, WorkflowName: "release-please", Status: "completed", Conclusion: "success", CreatedAt: c.t}}
+	ready5 := rpPR(5, "0.5.1")
+	f.open = []supervisorforge.PRSummary{ready5}
+	if err := st.DeleteReleaseOwner(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, m)
+	wantState(t, st, 1, hubstore.ReleasePRReleased)
+	if f.count("merge 5") != 1 {
+		t.Fatalf("calls = %v, want PR #5 merged once ownership returns to supervisor", f.calls)
+	}
+	wantState(t, st, 5, hubstore.ReleasePRVerifyingRelease)
+}

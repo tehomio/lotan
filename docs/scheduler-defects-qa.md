@@ -181,7 +181,10 @@ when the soak recorded none), re-runs `verify_command`, sets `deploy_hold` and
 `--adapter A` the CLI picks that adapter's newest soak that is not already
 `rolled_back`; `--soak-id` names one outright (the two are mutually exclusive); with
 neither, the hub picks the repository's newest soak. A failed rollback exits `1`
-and leaves the holds set.
+and leaves the holds set. While an admin owns the release (`lotan release owner`), a
+supervisor token is refused `409 release-owned-by-other` and nothing runs; a
+non-owner admin's rollback proceeds with a `release-owned-by:<name>` warning.
+The hub's own rollback of a failed soak is not gated by the owner.
 
 `clear-hold` lifts both holds through the release-train holds route (human only)
 once the forward fix is deployed. It does not resume a paused defect flow: use

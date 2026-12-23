@@ -716,3 +716,80 @@ func TestCloseoutFlowStopsCleanlyAndBacksOffOnRateLimit(t *testing.T) {
 		t.Fatalf("calls after resume = %v (unobserved %q), want repoA=2 repoB=1, all observed", cf.listCalls, unobserved)
 	}
 }
+
+func TestCloseoutSkipsOwnedPRMergeAndContinuesSyncAndTracking(t *testing.T) {
+	t.Run("listed integration PR syncs but skips merge while unlisted PR merges", func(t *testing.T) {
+		eOwned := epicPR(gateMergedPR)
+		eOwned.PRNumber = 7
+		eOwned.Change = ""
+		eOwned.ReleaseOwnerHeld = true
+		eOwned.ReleaseOwnerPRs = []int{7}
+
+		eOther := CloseoutEpic{
+			Epic: "e2", Stage: model.CloseoutPROpen, Branch: "epic/e2", PRNumber: 8,
+			TerminalGate: gateMergedPR, ReleaseOwnerHeld: true, ReleaseOwnerPRs: []int{7},
+		}
+		h := newCoHarness(eOwned)
+		h.src.List = []CloseoutEpic{eOwned, eOther}
+		h.forge.PRs = []supervisorforge.PRSummary{
+			{Number: 7, HeadRef: "epic/e1", BaseRef: "main", HeadSHA: coHead, Title: "feat: owned", Mergeable: "CONFLICTING", MergeStateStatus: "DIRTY"},
+			{Number: 8, HeadRef: "epic/e2", BaseRef: "main", HeadSHA: coHead, Title: "feat: other", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		}
+		h.forge.Files[7] = []string{"internal/x.go"}
+		h.forge.Files[8] = []string{"internal/y.go"}
+		h.gh.CI[coHead] = model.CiSuccess
+
+		// Tick 1: owned PR conflicts -> branch sync still runs; unlisted PR #8 merges.
+		wantKinds(t, h.tick(t))
+		if !slices.Contains(h.git.Calls, "push epic/e1") {
+			t.Fatalf("git calls = %v, want branch sync push for owned PR #7", h.git.Calls)
+		}
+		if len(h.forge.Merges) != 1 || h.forge.Merges[0].Number != 8 {
+			t.Fatalf("merges = %+v, want only unlisted PR #8 merged", h.forge.Merges)
+		}
+
+		// Tick 2: owned PR is now CLEAN and green -> merge is skipped.
+		h.forge.PRs[0].Mergeable, h.forge.PRs[0].MergeStateStatus = "MERGEABLE", "CLEAN"
+		h.forge.Merges = nil
+		wantKinds(t, h.tick(t))
+		if len(h.forge.Merges) != 0 {
+			t.Fatalf("merges = %+v, want owned PR #7 not merged while admin owns release", h.forge.Merges)
+		}
+	})
+
+	t.Run("release-please PR nudges and raises approval wake but skips auto merge", func(t *testing.T) {
+		e := CloseoutEpic{
+			Epic: "e1", Stage: model.CloseoutAwaitingReleasePR, ReleaseMode: "release-please",
+			ReleasePRMerge: "auto", ReleasePRNumber: 20, ReleaseOwnerHeld: true,
+		}
+		rp := supervisorforge.PRSummary{
+			Number: 20, HeadRef: "release-please--branches--main", BaseRef: "main", HeadSHA: coHead,
+			Title: "chore(main): release 1.2.3", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+			URL: "https://example.test/pull/20",
+		}
+		h := newCoHarness(e)
+		h.forge.PRs = []supervisorforge.PRSummary{rp}
+		h.gh.CI[coHead] = model.CiUnknown
+
+		// First seen, then after nudge threshold: CI nudge still fires.
+		wantKinds(t, h.tick(t))
+		h.now = h.now.Add(2 * time.Minute)
+		wantKinds(t, h.tick(t))
+		if len(h.forge.Closed) != 1 || len(h.forge.Reopened) != 1 {
+			t.Fatalf("closed=%v reopened=%v, want one CI nudge while admin owns release", h.forge.Closed, h.forge.Reopened)
+		}
+
+		// The fake removes a closed PR; put it back as GitHub would reopen it.
+		h.forge.PRs = []supervisorforge.PRSummary{rp}
+		// CI turns green: auto merge is skipped while admin owns the release.
+		h.gh.CI[coHead] = model.CiSuccess
+		wantKinds(t, h.tick(t))
+		if len(h.forge.Merges) != 0 {
+			t.Fatalf("merges = %+v, want Release Please PR #20 not merged while admin owns release", h.forge.Merges)
+		}
+
+		// Human merge policy still raises its approval wake.
+		h.src.List[0].ReleasePRMerge = "human"
+		wantKinds(t, h.tick(t), WakeReleasePRApproval)
+	})
+}

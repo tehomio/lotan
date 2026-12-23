@@ -393,6 +393,34 @@ test.describe("supervisors list", () => {
     await hub.emit(page, "supervisors", { supervisors: hub.supervisors.filter((s) => s.supervisorId !== "sup-2") });
     await expect(page.getByRole("article", { name: "old-laptop" })).toHaveCount(0);
   });
+
+  test("warns with Admin token while a supervisor is connected with an admin token, and clears live on reconnect", async ({ page, hub }, testInfo) => {
+    workstation(hub);
+    hub.supervisors[0] = { ...hub.supervisors[0], credentialRole: "admin" };
+    hub.supervisors[1] = { ...hub.supervisors[1], credentialRole: "supervisor" };
+    hub.supervisors[2] = { ...hub.supervisors[2], credentialRole: "admin" }; // stale: must not warn
+
+    await page.goto("/supervisors");
+    const adminCard = page.getByRole("article", { name: "control-01" });
+    await expect(adminCard.getByText("Admin token")).toBeVisible();
+    await expect(page.getByRole("article", { name: "ci-runner" }).getByText("Admin token")).toHaveCount(0);
+    await expect(page.getByRole("article", { name: "old-laptop" }).getByText("Admin token")).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisors-admin-token");
+    await snap(page, testInfo, "supervisors-admin-token");
+
+    await page.goto("/supervisors/sup-1");
+    await expect(page.getByRole("heading", { level: 1 }).getByText("Admin token")).toBeVisible();
+    await expect(page.getByText(/connected with an admin token instead of a scoped supervisor token/i)).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "supervisor-workstation-admin-token");
+    await snap(page, testInfo, "supervisor-workstation-admin-token");
+
+    // Reconnecting with a scoped supervisor token clears the warning live without reload.
+    hub.supervisors[0] = { ...hub.supervisors[0], credentialRole: "supervisor" };
+    await hub.emit(page, "supervisors", { supervisors: hub.supervisors });
+    await expect(page.getByText("Admin token")).toHaveCount(0);
+  });
 });
 
 test.describe("release pull requests", () => {
