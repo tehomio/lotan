@@ -503,7 +503,7 @@ Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classi
 
 ### Requirement: Deterministic release-plan risk scoring and migration collision gate
 
-`lotan-server` SHALL compute a deterministic risk profile for candidate pull requests and epics, classifying each release plan as `patch`, `batchable`, or `solo` in `hub_release_plans` (migration v7). It SHALL parse `internal/hubstore/migrations.go` via Go AST to detect duplicate or non-contiguous migration versions and SHALL refuse colliding or incompatible capability merges with HTTP `409` while a `solo` plan or active RC is in flight, honoring `RoleAdmin` overrides.
+`lotan-server` SHALL compute a deterministic risk profile for candidate pull requests and epics, classifying each release plan as `patch`, `batchable`, or `solo` in `hub_release_plans` (migration v9). It SHALL parse `internal/hubstore/migrations.go` via Go AST to detect duplicate or non-contiguous migration versions and SHALL refuse colliding or incompatible capability merges with HTTP `409` while a `solo` plan or active RC is in flight, honoring `RoleAdmin` overrides.
 
 #### Scenario: Migration version collision and solo train block incompatible capability merges
 
@@ -542,7 +542,7 @@ When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `Release
 
 ### Requirement: Every audited action names its actor
 
-Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file`, actions made with the dashboard session as `dashboard`, and actions on a server without authentication as `insecure-no-auth`; token creation SHALL refuse these names. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
+Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file`, actions made with the dashboard session as `dashboard`, actions on a server without authentication as `insecure-no-auth`, and hub-initiated work under a reserved hub actor name (`lotan-server`, `hubsupervisor`, `hubcloseout`, or `lotan-server:reconcile`) — never empty and never `unauthenticated`; token creation SHALL refuse all reserved names. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
 
 #### Scenario: The supervisor and a person are told apart
 
@@ -553,6 +553,11 @@ Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made w
 
 - **WHEN** the supervisor runtime acts with the admin token file
 - **THEN** the row has `actorName` `admin-token-file` and `detail.declaredActor` `supervisor/<id>`
+
+#### Scenario: Hub-initiated audit rows use a reserved actor name
+
+- **WHEN** the hub initiates a background action such as a post-deploy rollout hold or appends an audit row with no caller principal
+- **THEN** the recorded `hub_action_audit` row carries a reserved hub actor name (such as `lotan-server` with role `system`), never an empty string and never `unauthenticated`, and `POST /api/v1/tokens` refuses those reserved names
 
 ### Requirement: One recorded release owner per repository
 
@@ -570,7 +575,7 @@ Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made w
 
 ### Requirement: Release actions respect the recorded owner
 
-While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's release actions with `409 release-owned-by-other`: merge, closeout and update-branch of listed and Release Please pull requests, fix beads for listed epics, and deploys and manual rollbacks of that repository. Hub flows SHALL NOT merge those pull requests. The hub's own rollback of a failed soak SHALL NOT be gated by the owner. An admin who is not the owner SHALL be warned in the reply and the audit row, not refused.
+Principle: while an admin owns the release, only the owner moves it forward; stopping it and recording facts stay possible. While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's forward-moving release actions with `409 release-owned-by-other`: merge, closeout and update-branch of listed and Release Please pull requests, fix beads for listed epics, deploys and manual rollbacks of that repository, `POST /api/v1/repos/{repoId}/release-plans`, and `POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result` with `result = "healthy"`. Hub flows and `ReleasePipelineManager` SHALL NOT merge those pull requests or execute automatic admit, staging deploy, promote, or Ring 2 fleet promotion steps while owned, and SHALL record the waiting reason (`waitingReason`) in the plan status. Manual freeze (`POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze`), recording qualification evidence (`POST /api/v1/repos/{repoId}/release-qualifications`, with automatic advance suppressed), recording a failed soak result (`result = "failed"`), hub-initiated rollback and auto-freeze after a failed soak, and all read routes SHALL NOT be refused for a supervisor. An admin who is not the owner SHALL be warned in the reply (`warnings: ["release-owned-by:<owner>"]`) and the audit row (`ownerConflict: true`), not refused.
 
 #### Scenario: The supervisor is refused while a person owns the release
 
@@ -586,3 +591,47 @@ While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's
 
 - **WHEN** another admin merges a listed pull request while `aaron` owns the release
 - **THEN** the merge proceeds under the normal gates, the reply carries `release-owned-by:aaron` and the audit row has `ownerConflict` true
+
+#### Scenario: Plan create is gated while an admin owns the release
+
+- **WHEN** `aaron` owns the release and a `RoleSupervisor` token or a non-owner admin calls `POST /api/v1/repos/{repoId}/release-plans`
+- **THEN** the supervisor token is refused with `409 release-owned-by-other` and an `AuditDenied` row, while the non-owner admin succeeds with `warnings` containing `release-owned-by:aaron` and an audit row with `ownerConflict: true`
+
+#### Scenario: Manager writes a draft plan without auto-admitting while owned
+
+- **WHEN** `aaron` owns the release and `ReleasePipelineManager` processes a patch candidate that would otherwise auto-admit
+- **THEN** the plan stays in `draft` without auto-admitting or activating and sets `waitingReason` naming `aaron`
+
+#### Scenario: Manual freeze is allowed for a supervisor while undoing a freeze is gated
+
+- **WHEN** `aaron` owns the release and a `RoleSupervisor` token or a non-owner admin calls `POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze`
+- **THEN** the supervisor is not refused: the plan transitions to `frozen`, the audit row records `ownerName: "aaron"`, and the hub emits a `release-plan-frozen` wake on flow `release-owner`; a non-owner admin is warned with `release-owned-by:aaron` and `ownerConflict: true`
+- **AND** undoing a freeze moves the release forward and is therefore gated by release ownership (no unfreeze route exists on `release-plans` today)
+
+#### Scenario: Auto-freeze and rollback after a failed soak are ungated
+
+- **WHEN** `aaron` owns the release and Ring 1 soak reports `result = "failed"` via `POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result` or `ReleasePipelineManager.HandleSoakFailure`
+- **THEN** the hub does not refuse the call, runs rollback, engages `release_hold` and `patch-only`, and auto-freezes queued plans
+
+#### Scenario: Qualifications are recorded ungated while auto-advance is suppressed until owner promotes or returns
+
+- **WHEN** `aaron` owns the release and a caller posts a passing attestation to `POST /api/v1/repos/{repoId}/release-qualifications`
+- **THEN** the qualification row is recorded (`201 Created`) without refusal, but automatic advance of the plan to `promoting` is suppressed while owned
+- **AND** the owner may still advance the plan by an explicit promote, and after ownership returns to the supervisor, `ReleasePipelineManager` resumes on its next pass using the recorded evidence that is still valid for the same `head_sha`
+
+#### Scenario: Promote, waive, healthy soak-result, and release approval cards obey the release owner
+
+- **WHEN** `aaron` owns the release and callers invoke `/release-plans/{planId}/promote`, `/release-qualifications/{qualId}/waive`, `/release-promotions/{promoId}/soak-result` (`result = "healthy"`), or `POST /api/v1/approvals/{approvalId}/decide` (`decision = "approved"` on `release-plan-approve` or `release-promote`)
+- **THEN** `/promote` and `/waive` remain `humanOnlyRoute` (`403` for supervisor) and warn a non-owner admin with `release-owned-by:aaron` and `ownerConflict: true`
+- **AND** healthy `soak-result` refuses a `RoleSupervisor` token with `409 release-owned-by-other` and warns a non-owner admin
+- **AND** approving `release-plan-approve` or `release-promote` warns a non-owner admin and refreshes owner activity when the owner approves
+
+#### Scenario: Automatic manager merge, deploy, and promote steps are skipped while owned
+
+- **WHEN** `aaron` owns the release and `ReleasePipelineManager` runs a reconciliation pass or `HandleSoakHealthy`
+- **THEN** every automatic staging deploy, auto-advance to `promoting`, and Ring 2 fleet promotion step is skipped while owned, `waitingReason` is recorded in the plan status, and `waitingReason` is cleared when ownership returns
+
+#### Scenario: Reads are never gated by release ownership
+
+- **WHEN** `aaron` owns the release and a `RoleSupervisor` token or non-owner admin calls `GET` on `/release-owner`, `/release-plans`, `/release-plans/{planId}`, `/release-qualifications`, or `/release-promotions`
+- **THEN** the hub answers `200 OK` without refusal or owner-conflict warning
