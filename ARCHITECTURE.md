@@ -560,17 +560,22 @@ unavailable instead of running the agent unsandboxed.
   card. It first supersedes the component's qualifications pinned to any other
   head. The PR stays `held` until the latest qualification of its exact head SHA
   passed (with Ring 0b staging when the plan requires it) or holds an admin
-  waiver, and, for a solo plan or a major bump, the `release-promote` card for
-  that head is approved. A gate read error also holds the row. The same
+  waiver, its plan is not `frozen` or `cancelled`, and, for a solo plan or a
+  major bump, the `release-promote` card for that head is approved (an admin's
+  direct promotion of a promote-approval plan at that head counts as the
+  approval). A gate read error also holds the row. The same
   `ReleaseReadiness` gate rides the merge request into `hubcloseout.CheckMerge`.
-- **RC cycle cap.** `ReleasePipelineManager` counts each failed RC
-  qualification once, files and drains a repro-first bug bead, and returns the
-  plan to `active` for a fix. After at most `MaxRCCyclesCeiling` (2) cycles, or
+- **RC cycle cap.** `ReleasePipelineManager` follows a plan's most recently
+  started qualification, so a fix commit's RC replaces an older head's at any
+  cycle number. It counts each failed RC qualification once, files and drains
+  a repro-first bug bead, and returns the plan to `active` for a fix. After at most `MaxRCCyclesCeiling` (2) cycles, or
   fewer by policy or plan, the plan goes `needs_human` and wakes
   `rc-qualification-exhausted`; automated cycles stop until a person fixes the
   head or an admin waives the RC. A failed Ring 0b staging deploy fails the
   qualification. Staging still refuses on `deploy_hold` or a missing approval,
-  and only a person's `release-plan-approve` decision counts as one.
+  and only a person's `release-plan-approve` decision counts as one; a refused
+  staging deploy leaves the qualification open and wakes
+  `release-staging-blocked` instead of using a cycle.
 - **Release soak freeze.** `HandleSoakFailure` fails closed first: it sets
   `release_hold` and `patch-only` and freezes the repository's queued plans
   (`FreezeQueuedReleasePlans`) before anything else. It then rolls the release
@@ -580,6 +585,8 @@ unavailable instead of running the agent unsandboxed.
   and raises the urgent `release-soak-freeze` wake. A missing soak, rollbacker
   or unverified rollback records `rollback_failed` and keeps every hold for a
   person. The handler is idempotent and resumes an interrupted run.
+  `HandleSoakHealthy` refuses a Ring 1 promotion already `rolled_back`,
+  `rollback_failed` or `frozen`, so a late healthy report cannot open Ring 2.
 - `internal/reload` never re-execs into a binary or configuration that would
   not start.
 - A worker that reports or renews an expired, reassigned, or unknown lease

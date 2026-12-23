@@ -14,6 +14,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releaseplan"
+	"github.com/tehomio/lotan/internal/releasetrain"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -384,5 +385,156 @@ func TestReleasePipelineSoakFailureRollsBackFreezesTrainAndDrainsFixBead(t *test
 	again, err := h.HandleSoakFailure(ctx, repoID, "promo-1", "error rate 12%")
 	if err != nil || !again.AlreadyHandled || rig.runner.count() != 1 || len(openBeads(t, rig.tracker)) != 1 {
 		t.Fatalf("repeat = %+v, %v (runs %d); want it already handled, no second rollback or bead", again, err, rig.runner.count())
+	}
+}
+
+func TestReleasePipelineFixCommitRCAfterExhaustedCyclesRequalifies(t *testing.T) {
+	rig := newPipeline(t, pipelinePolicy())
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanActive})
+	putQual(t, rig.st, hubstore.ReleaseQualification{
+		PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualFailed, StartedAt: rpStart.Add(-3 * time.Minute),
+	})
+	pipelineTick(t, rig.m)
+	putQual(t, rig.st, hubstore.ReleaseQualification{
+		PlanID: "plan-1", HeadSHA: shaA, Cycle: 2, Status: hubstore.ReleaseQualFailed, StartedAt: rpStart.Add(-2 * time.Minute),
+	})
+	pipelineTick(t, rig.m)
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanNeedsHuman {
+		t.Fatalf("plan = %s, want needs_human after both cycles failed", p.State)
+	}
+
+	// A person's fix commit gets a fresh RC (cycle 1 of its own head): the
+	// plan qualifies it rather than staying behind the old head's cycle 2.
+	putQual(t, rig.st, hubstore.ReleaseQualification{
+		PlanID: "plan-1", HeadSHA: shaB, Status: hubstore.ReleaseQualQueued, StartedAt: rpStart.Add(-time.Minute),
+	})
+	pipelineTick(t, rig.m)
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanQualifying || p.RCHeadSHA != shaB {
+		t.Fatalf("plan = %s head %s, want qualifying %s", p.State, p.RCHeadSHA, shaB)
+	}
+}
+
+func TestReleasePipelineNewHeadFailureAtDefaultCycleIsCounted(t *testing.T) {
+	rig := newPipeline(t, pipelinePolicy())
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanActive})
+	putQual(t, rig.st, hubstore.ReleaseQualification{
+		PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualFailed, StartedAt: rpStart.Add(-2 * time.Minute),
+	})
+	pipelineTick(t, rig.m)
+	fix := putQual(t, rig.st, hubstore.ReleaseQualification{
+		PlanID: "plan-1", HeadSHA: shaB, Status: hubstore.ReleaseQualQueued, StartedAt: rpStart.Add(-time.Minute),
+	})
+	pipelineTick(t, rig.m)
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanQualifying || p.RCHeadSHA != shaB {
+		t.Fatalf("plan = %s head %s, want qualifying %s", p.State, p.RCHeadSHA, shaB)
+	}
+
+	fix.Status = hubstore.ReleaseQualFailed
+	putQual(t, rig.st, fix)
+	if kinds := wakeKinds(pipelineTick(t, rig.m)); !slices.Equal(kinds, []string{hubsupervisor.WakeRCQualificationExhausted}) {
+		t.Fatalf("wakes = %v, want one %s", kinds, hubsupervisor.WakeRCQualificationExhausted)
+	}
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanNeedsHuman || p.RCCyclesUsed != 2 {
+		t.Fatalf("plan = %s used=%d, want needs_human, 2", p.State, p.RCCyclesUsed)
+	}
+	if n := len(openBeads(t, rig.tracker)); n != 2 {
+		t.Fatalf("beads = %d, want one per failed RC", n)
+	}
+}
+
+func TestReleasePipelineAttestationGateFollowsPlanState(t *testing.T) {
+	cases := []struct {
+		name          string
+		plan          hubstore.ReleasePlan
+		class         releasetrain.Classification
+		wantSatisfied bool
+	}{
+		{
+			name:  "frozen plan holds a passed head",
+			plan:  hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanFrozen, RCHeadSHA: shaA},
+			class: releasetrain.ClassReleaseMinor,
+		},
+		{
+			name:  "cancelled plan holds a passed head",
+			plan:  hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanCancelled, RCHeadSHA: shaA},
+			class: releasetrain.ClassReleaseMinor,
+		},
+		{
+			name: "admin-promoted solo plan releases its head without a card",
+			plan: hubstore.ReleasePlan{
+				PlanID: "plan-1", State: hubstore.ReleasePlanPromoting, RCHeadSHA: shaA,
+				TrainKind: hubstore.ReleaseTrainKindSolo, RequiresPromoteApproval: true,
+			},
+			class:         releasetrain.ClassReleaseMajor,
+			wantSatisfied: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			rig := newPipeline(t, pipelinePolicy())
+			putPlan(t, rig.st, tc.plan)
+			putQual(t, rig.st, hubstore.ReleaseQualification{
+				PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+				Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+			})
+			v, err := rig.m.CheckReleasePR(ctx, hubstore.Repo{HubRepoID: repoID}, "", shaA, tc.class)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Satisfied != tc.wantSatisfied || v.Readiness == nil || !v.Readiness.Required {
+				t.Fatalf("verdict = %+v, want satisfied=%v with a required readiness gate", v, tc.wantSatisfied)
+			}
+		})
+	}
+}
+
+func TestReleasePipelineLateHealthySoakCannotReleaseRolledBackPromotion(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanFrozen})
+	for _, p := range []hubstore.ReleasePromotion{
+		{PromoID: "promo-1", Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoRolledBack},
+		{PromoID: "promo-2", Ring: hubstore.ReleaseRing2Fleet, Status: hubstore.ReleasePromoPending},
+	} {
+		p.HubRepoID, p.PlanID, p.ReleaseTag, p.CommitSHA, p.StartedAt = repoID, "plan-1", "v0.19.0", shaB, rpStart
+		if _, err := rig.st.UpsertReleasePromotion(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := rig.m.HandleSoakHealthy(ctx, repoID, "promo-1"); err == nil {
+		t.Fatal("HandleSoakHealthy on a rolled-back promotion succeeded, want an error")
+	}
+	for id, want := range map[string]string{"promo-1": hubstore.ReleasePromoRolledBack, "promo-2": hubstore.ReleasePromoPending} {
+		got, err := rig.st.GetReleasePromotion(ctx, id)
+		if err != nil || got.Status != want {
+			t.Fatalf("%s = %q, %v; want %s unchanged", id, got.Status, err, want)
+		}
+	}
+}
+
+func TestReleasePipelineRefusedStagingDoesNotBurnACycle(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	if err := rig.st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: repoID, DeployHold: true, UpdatedAt: rpStart}); err != nil {
+		t.Fatal(err)
+	}
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanQualifying, RequiresStaging: true})
+	q := putQual(t, rig.st, hubstore.ReleaseQualification{
+		PlanID: "plan-1", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualRunning, Layer1Status: hubstore.ReleaseCheckPassed,
+	})
+
+	if kinds := wakeKinds(pipelineTick(t, rig.m)); !slices.Equal(kinds, []string{hubsupervisor.WakeReleaseStagingBlocked}) {
+		t.Fatalf("wakes = %v, want one %s", kinds, hubsupervisor.WakeReleaseStagingBlocked)
+	}
+	if got, err := rig.st.GetReleaseQualification(ctx, q.QualID); err != nil || got.Status != hubstore.ReleaseQualRunning {
+		t.Fatalf("qualification = %q, %v; want it still running", got.Status, err)
+	}
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanQualifying || p.RCCyclesUsed != 0 {
+		t.Fatalf("plan = %s used=%d, want qualifying with no cycle used", p.State, p.RCCyclesUsed)
+	}
+	if n := len(openBeads(t, rig.tracker)); n != 0 || rig.runner.count() != 0 {
+		t.Fatalf("beads %d, deploy runs %d; want none", n, rig.runner.count())
 	}
 }

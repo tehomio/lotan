@@ -490,8 +490,9 @@ func (r *plRun) applyPlanDecision(p hubstore.ReleasePlan, card hubstore.Approval
 
 // ---- RC qualification ----
 
-// latestQual is the plan's current qualification: the highest cycle not
-// superseded, newest first among equals.
+// latestQual is the plan's current qualification: the most recently started
+// one not superseded (a fix commit's RC supersedes an older head's even at a
+// lower cycle), then the highest cycle, then the most recently updated.
 func (r *plRun) latestQual(p hubstore.ReleasePlan) (hubstore.ReleaseQualification, bool) {
 	quals, err := r.m.Store.ListReleaseQualifications(r.ctx, hubstore.ReleaseQualificationFilter{HubRepoID: p.HubRepoID, PlanID: p.PlanID})
 	if err != nil {
@@ -504,11 +505,22 @@ func (r *plRun) latestQual(p hubstore.ReleasePlan) (hubstore.ReleaseQualificatio
 		if q.Status == hubstore.ReleaseQualSuperseded {
 			continue
 		}
-		if !found || q.Cycle > best.Cycle {
+		if !found || newerQual(q, best) {
 			best, found = q, true
 		}
 	}
 	return best, found
+}
+
+// newerQual reports whether a is a newer qualification than b.
+func newerQual(a, b hubstore.ReleaseQualification) bool {
+	if c := a.StartedAt.Compare(b.StartedAt); c != 0 {
+		return c > 0
+	}
+	if a.Cycle != b.Cycle {
+		return a.Cycle > b.Cycle
+	}
+	return a.UpdatedAt.After(b.UpdatedAt)
 }
 
 func (r *plRun) qualify(p hubstore.ReleasePlan) {
@@ -557,7 +569,8 @@ func (r *plRun) stagingDue(p hubstore.ReleasePlan, q hubstore.ReleaseQualificati
 
 // stage deploys q's RC through the Ring 0b staging adapter and records the
 // outcome on the qualification and a ring0_staging promotion row. A failed
-// staging deploy fails the qualification.
+// staging deploy fails the qualification; a deploy the executor refused
+// (deploy_hold, missing approval) leaves it open and wakes a person.
 func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) hubstore.ReleaseQualification {
 	if r.pol.StagingAdapter == "" || r.m.Deploy == nil {
 		why := "no staging adapter is configured"
@@ -579,6 +592,17 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) h
 		Adapter: r.pol.StagingAdapter, HubRepoID: p.HubRepoID, PlanID: p.PlanID, RCTag: q.RCTag, HeadSHA: q.HeadSHA,
 		Approved: r.planApprovedByPerson(p),
 	})
+	if errors.Is(err, hubdeploy.ErrDeployHold) || errors.Is(err, hubdeploy.ErrApprovalRequired) {
+		// The executor refused before running anything: staging did not
+		// fail, so the qualification stays open and a person is woken.
+		why := scrubError(err)
+		promo.Status, promo.FailureReason = hubstore.ReleasePromoPending, why
+		r.putPromo(promo)
+		r.wake(WakeReleaseStagingBlocked, supervisorflows.WakeEscalate, p.PlanID,
+			fmt.Sprintf("Release plan %s requires Ring 0b staging of %s but the deploy was refused: %s", p.PlanID, shortSHA(q.HeadSHA), why), q.HeadSHA,
+			map[string]any{"plan_id": p.PlanID, "head_sha": q.HeadSHA, "rc_tag": q.RCTag, "reason": why})
+		return q
+	}
 	done := r.now
 	promo.CompletedAt = &done
 	if err == nil && res.OK() {
@@ -715,7 +739,11 @@ func qualOf(q hubstore.ReleaseQualification) releaseplan.Qualification {
 // bug bead, then returns the plan to active for the fix, or, when the cycle
 // was the last allowed one, escalates it needs_human.
 func (r *plRun) rcFailed(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualification) {
-	if strings.EqualFold(q.HeadSHA, p.RCHeadSHA) && p.RCCyclesUsed >= q.Cycle {
+	// A counted failure leaves the plan active or needs_human on q's head; a
+	// plan still qualifying (or awaiting promotion) on that head has not
+	// counted it, whatever q's cycle number says.
+	stillQualifying := p.State == hubstore.ReleasePlanQualifying || p.State == hubstore.ReleasePlanAwaitingPromotionApproval
+	if strings.EqualFold(q.HeadSHA, p.RCHeadSHA) && p.RCCyclesUsed >= q.Cycle && !stillQualifying {
 		return // this failure is already counted
 	}
 	maxCycles := r.pol.maxCycles(p.MaxRCCycles)
@@ -1015,11 +1043,16 @@ func (m *ReleasePipelineManager) HandleSoakFailure(ctx context.Context, hubRepoI
 }
 
 // HandleSoakHealthy records a healthy Ring 1 soak of promoID: Ring 2 opens
-// and the plan is released.
+// and the plan is released. A promotion already rolled back, rollback_failed
+// or frozen is refused unchanged: a late healthy report cannot undo a failure.
 func (m *ReleasePipelineManager) HandleSoakHealthy(ctx context.Context, hubRepoID, promoID string) ([]supervisorflows.WakeException, error) {
 	r, promo, err := m.soakRun(ctx, hubRepoID, promoID)
 	if err != nil {
 		return nil, err
+	}
+	switch promo.Status {
+	case hubstore.ReleasePromoRolledBack, hubstore.ReleasePromoRollbackFailed, hubstore.ReleasePromoFrozen:
+		return nil, fmt.Errorf("release pipeline: promotion %q is %s; a healthy soak report cannot release it", promoID, promo.Status)
 	}
 	p, err := m.Store.GetReleasePlan(ctx, promo.PlanID)
 	if err != nil {
@@ -1273,8 +1306,14 @@ func (m *ReleasePipelineManager) ApprovalDecided(ctx context.Context, a hubstore
 		if err != nil {
 			return false, nil, err
 		}
-		if p.State != hubstore.ReleasePlanAwaitingPromotionApproval || !strings.EqualFold(p.RCHeadSHA, d.HeadSHA) ||
-			card.ApprovalID != releaseplan.PromoteApprovalID(repo.HubRepoID, p.PlanID, d.HeadSHA) {
+		if !strings.EqualFold(p.RCHeadSHA, d.HeadSHA) || card.ApprovalID != releaseplan.PromoteApprovalID(repo.HubRepoID, p.PlanID, d.HeadSHA) {
+			return false, nil, nil
+		}
+		if p.State == hubstore.ReleasePlanPromoting && p.PromoteApprovalID == card.ApprovalID {
+			// A tick already applied this approval: it still took effect.
+			return card.Status == hubstore.ApprovalApproved, nil, nil
+		}
+		if p.State != hubstore.ReleasePlanAwaitingPromotionApproval {
 			return false, nil, nil
 		}
 		q, ok := r.latestQual(p)
@@ -1327,8 +1366,10 @@ var _ AttestationGate = (*ReleasePipelineManager)(nil)
 // the component pinned to any other head are superseded first (the head
 // moved, so they vouch for nothing), and the PR is satisfied only when the
 // latest qualification of exactly headSHA passed (with Ring 0b staging when
-// its plan requires it) or holds an admin waiver, and, for a solo plan or a
-// major release, its release-promote card for that head is approved.
+// its plan requires it) or holds an admin waiver, its plan is not frozen or
+// cancelled, and, for a solo plan or a major release, its release-promote
+// card for that head is approved (or an admin promoted the promote-approval
+// plan at that head directly).
 func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubstore.Repo, component, headSHA string, class releasetrain.Classification) (AttestationVerdict, error) {
 	pol := m.policy(repo)
 	if !pol.Enabled || !pol.RequireAttestationForReleasePR {
@@ -1363,13 +1404,19 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 			return hold, fmt.Errorf("reading plan %s: %w", q.PlanID, err)
 		}
 	}
+	if plan != nil && (plan.State == hubstore.ReleasePlanFrozen || plan.State == hubstore.ReleasePlanCancelled) {
+		hold.Reason = "release plan " + plan.PlanID + " is " + plan.State
+		return hold, nil
+	}
 	satisfied := q
 	if plan != nil && !stagingSatisfied(*plan, q) {
 		satisfied.Status = hubstore.ReleaseQualRunning // staging still owed: not an attestation yet
 	}
 	promotionRequired := plan != nil && plan.RequiresPromoteApproval
-	approved := false
-	if plan != nil && (promotionRequired || class == releasetrain.ClassReleaseMajor) {
+	// An admin's direct promotion (POST /release-plans/{id}/promote) of a
+	// promote-approval plan at this exact head approves it as the card does.
+	approved := promotionRequired && plan.State == hubstore.ReleasePlanPromoting && strings.EqualFold(plan.RCHeadSHA, head)
+	if plan != nil && !approved && (promotionRequired || class == releasetrain.ClassReleaseMajor) {
 		card, err := m.Store.GetApproval(ctx, releaseplan.PromoteApprovalID(repo.HubRepoID, plan.PlanID, head))
 		switch {
 		case err == nil:
