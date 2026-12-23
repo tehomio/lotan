@@ -331,10 +331,15 @@ func TestSandboxReexposesTheUserLayersReadOnly(t *testing.T) {
 		filepath.Join(overlay, "repos/acme/app/lifecycle.toml"), filepath.Join(overlay, "repos/acme/app/deploy"),
 	}
 	repoConfig := filepath.Join(overlay, "repos/acme/app/config.toml")
+	// A symlinked entry in the repository layer never exposes its target.
+	symlinked := filepath.Join(overlay, "repos/acme/app/linked")
+	if err := os.Symlink(filepath.Join(overlay, "repos/acme/other"), symlinked); err != nil {
+		t.Fatal(err)
+	}
 	hidden := []string{
 		overlay, filepath.Join(overlay, "config.toml"), filepath.Join(overlay, "workflows"), filepath.Join(overlay, "scripts"),
 		filepath.Join(overlay, "repos"), filepath.Join(overlay, "repos/acme/other"), filepath.Join(c, "server.token"),
-		filepath.Join(c, "config.toml"), repoConfig,
+		filepath.Join(c, "config.toml"), repoConfig, symlinked,
 	}
 	token := filepath.Join(overlay, "repos/acme/app/hub.token")
 

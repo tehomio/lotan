@@ -840,7 +840,7 @@ func piShim(s *shimIO) int {
 	code := runLocked(s, func(st *PiState) int {
 		call := s.call()
 		call.Env = map[string]string{}
-		for _, k := range []string{"LOTAN_ASSETS_ROOT", "LOTAN_RENDERED_ROOT"} {
+		for _, k := range []string{"LOTAN_ASSETS_ROOT", "LOTAN_RENDERED_ROOT", "LOTAN_TRACKER_IDENTITY"} {
 			if v := os.Getenv(k); v != "" {
 				call.Env[k] = v
 			}

@@ -582,14 +582,18 @@ const layerConfigName = "config.toml"
 // missing one has nothing to expose. The repository layer is listed entry by
 // entry, not bound whole, so its config.toml stays inside the masked root: absent
 // under bwrap (where a /dev/null mask would make the pane's config loader refuse
-// a non-regular layer) and denied under Seatbelt. An entry the host adds after
+// a non-regular layer) and denied under Seatbelt. A symlinked entry is never
+// exposed. An entry the host adds after
 // the spawn is not exposed until the next one.
 func assetRO(spec Spec) []string {
 	out := []string{spec.AssetsRoot, spec.RenderedRoot}
 	if spec.RepoLayerDir != "" {
 		entries, _ := os.ReadDir(spec.RepoLayerDir)
 		for _, e := range entries {
-			if e.Name() != layerConfigName {
+			// A symlinked entry would expose its target (the backends bind and
+			// allow the resolved path), such as ~/.lotan/config.toml or another
+			// repository's layer; user layers forbid symlinks, so it is skipped.
+			if e.Name() != layerConfigName && e.Type()&fs.ModeSymlink == 0 {
 				out = append(out, filepath.Join(spec.RepoLayerDir, e.Name()))
 			}
 		}
