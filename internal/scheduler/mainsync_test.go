@@ -286,6 +286,7 @@ func TestMainSyncDisabledByTimeoutOnlyAdvises(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
 func TestMainSyncCircuitBreakerCapsConsecutiveFailuresAcrossAdvancingBase(t *testing.T) {
 	w, git, pair := mainSyncWorld(t, nil)
 	failLatest := func() {
@@ -333,15 +334,20 @@ func TestMainSyncCircuitBreakerCapsConsecutiveFailuresAcrossAdvancingBase(t *tes
 	}
 	git.merged = true
 	w.tick()
-	board, err := w.Store.LoadBoard()
-	if err != nil {
-		t.Fatalf("LoadBoard: %v", err)
+	git.merged = false
+	pair[0] = "head3"
+	pair[1] = "base6"
+	w.advanceBoth(301 * time.Second)
+	report = w.tick()
+	if n := len(mainSyncSpawns(w)); n != 5 {
+		t.Fatalf("main-sync spawns = %d, want 5 after completion and new SHA pair", n)
 	}
-	if board.MainSync == nil || board.MainSync.ConsecutiveFailures != 0 {
-		t.Errorf("MainSync = %+v, want ConsecutiveFailures reset to 0 after completion", board.MainSync)
+	if hasError(report, "circuit breaker open") {
+		t.Errorf("errors = %v, want no circuit breaker alert after completion", report.Errors)
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
 func TestMainSyncCircuitBreakerRateLimitsSpawnsWithinWindow(t *testing.T) {
 	w, _, pair := mainSyncWorld(t, nil)
 	failLatest := func() {

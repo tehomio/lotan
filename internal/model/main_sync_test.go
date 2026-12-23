@@ -64,4 +64,22 @@ func TestMainSyncFold(t *testing.T) {
 			t.Errorf("MainSync = %+v, want active p2 with backoff H/B and 1 failure retained", got)
 		}
 	})
+
+	t.Run("consecutive failures accumulate on the same HEAD and reset when HEAD changes", func(t *testing.T) {
+		got := mainSyncFold(t,
+			evt(events.MainSyncFailed, d{"head_sha": "H1", "base_sha": "B1", "outcome": "failed"}),
+			evt(events.MainSyncFailed, d{"head_sha": "H1", "base_sha": "B2", "outcome": "timeout"}),
+		)
+		if got == nil || got.BackedOffHead != "H1" || got.ConsecutiveFailures != 2 {
+			t.Fatalf("MainSync = %+v, want BackedOffHead H1 and 2 consecutive failures", got)
+		}
+		got = mainSyncFold(t,
+			evt(events.MainSyncFailed, d{"head_sha": "H1", "base_sha": "B1", "outcome": "failed"}),
+			evt(events.MainSyncFailed, d{"head_sha": "H1", "base_sha": "B2", "outcome": "timeout"}),
+			evt(events.MainSyncFailed, d{"head_sha": "H2", "base_sha": "B3", "outcome": "failed"}),
+		)
+		if got == nil || got.BackedOffHead != "H2" || got.ConsecutiveFailures != 1 {
+			t.Errorf("MainSync = %+v, want BackedOffHead H2 and ConsecutiveFailures reset to 1", got)
+		}
+	})
 }

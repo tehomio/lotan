@@ -504,10 +504,10 @@ func TestRealPrimaryNeedsMainSyncAndIsLeftAsItWas(t *testing.T) {
 			realCommit(t, origin, ".lotan/skills/scheduler.md", "upstream edit\n")
 			Fetch(cfg, nil)
 			write(t, cfg.RepoRoot, ".lotan/skills/scheduler.md", "a human's edit\n")
-		}, "tracked dirty files blocking merge"},
+		}, "dirty files overlap incoming changes"},
 		{"overlapping untracked file outside the runtime noise", func(t *testing.T, cfg config.Config, origin string) {
 			write(t, cfg.RepoRoot, "rust/crates/other.rs", "a human's untracked file\n")
-		}, "tracked dirty files blocking merge"},
+		}, "dirty files overlap incoming changes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requireGit(t)
@@ -531,6 +531,7 @@ func TestRealPrimaryNeedsMainSyncAndIsLeftAsItWas(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Phase 13 keeps local `main` up to date and spawns a bounded `main-sync` pane only on conflicts or blocking dirty files
 func TestRealPrimaryDisjointDirtyFilesDoNotTriggerMainSync(t *testing.T) {
 	t.Run("fast-forwards cleanly while preserving disjoint staged, unstaged, and untracked files", func(t *testing.T) {
 		requireGit(t)

@@ -937,18 +937,24 @@ func foldMainSyncCompleted(state RunState, _ events.Event, _ map[string]any, _ *
 	return state
 }
 
-// foldMainSyncFailed clears the active pane, increments consecutive failures,
-// and records the (head, base) pair as backed off, so the scheduler does not
-// respawn a pane for the same pair after a restart. outcome is "failed" or
-// "timeout"; a record carrying neither is read as "failed", since a failure
-// with no stated kind is still a failure.
+// foldMainSyncFailed clears the active pane, increments consecutive failures
+// for the same HEAD (resetting to 1 when HEAD changed), and records the
+// (head, base) pair as backed off, so the scheduler does not respawn a pane
+// for the same pair after a restart. outcome is "failed" or "timeout"; a
+// record carrying neither is read as "failed", since a failure with no stated
+// kind is still a failure.
 func foldMainSyncFailed(state RunState, _ events.Event, data map[string]any, _ *foldState) RunState {
 	next := mainSyncCopy(state)
 	next.Active = false
 	next.PaneID = ""
-	next.BackedOffHead = stringField(data, "head_sha", "")
+	headSHA := stringField(data, "head_sha", "")
+	if next.BackedOffHead != headSHA {
+		next.ConsecutiveFailures = 1
+	} else {
+		next.ConsecutiveFailures++
+	}
+	next.BackedOffHead = headSHA
 	next.BackedOffBase = stringField(data, "base_sha", "")
-	next.ConsecutiveFailures++
 	next.LastOutcome = stringField(data, "outcome", "failed")
 	next.LastReason = stringField(data, "reason", "")
 	state.MainSync = &next

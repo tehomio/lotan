@@ -131,7 +131,7 @@ func mergePrimary(t Target, r process.Runner, base, expected string) Outcome {
 			return Outcome{Target: t, Action: Failed, Detail: "could not compare against " + base, Commits: behind}
 		}
 		if anyOverlap(dirty, incoming) {
-			return needs("tracked dirty files blocking merge")
+			return needs("dirty files overlap incoming changes")
 		}
 	}
 

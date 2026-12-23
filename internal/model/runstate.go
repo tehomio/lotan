@@ -36,7 +36,7 @@ type MainSyncState struct {
 	BackedOffBase       string // BaseSHA of the last failed/timed-out attempt
 	LastOutcome         string // "completed", "failed", or "timeout"
 	LastReason          string
-	ConsecutiveFailures int      // consecutive main_sync.failed events since last completion
+	ConsecutiveFailures int      // consecutive main_sync.failed events on BackedOffHead since last completion
 	RecentSpawns        []string // RFC3339 timestamps of recent main_sync.started events
 }
 
