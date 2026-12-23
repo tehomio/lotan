@@ -488,3 +488,48 @@ func TestApplyLotanBinaryAndRefusedCrossing(t *testing.T) {
 		t.Errorf("exe = %q", b)
 	}
 }
+
+// A pinned version installs exactly that release, not the newest one, and a
+// version that was never published installs nothing.
+func TestApplyPinnedVersion(t *testing.T) {
+	pinLinux(t)
+	exe := newExe(t)
+	cand := script("1.3.0", "")
+	s := &scriptRunner{releases: releasesJSON("1.3.0", "1.4.0"), asset: cand}
+	res, err := Apply(Request{Current: "1.2.0", Exe: exe, Runner: s, Version: "1.3.0", SkipSnapshot: true})
+	if err != nil || !res.Swapped || res.To != "1.3.0" {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if s.count("release download v1.3.0 ") != 1 || s.count("v1.4.0") != 0 {
+		t.Errorf("calls = %v", s.calls)
+	}
+
+	exe = newExe(t)
+	s = &scriptRunner{releases: releasesJSON("1.3.0")}
+	_, err = Apply(Request{Current: "1.2.0", Exe: exe, Runner: s, Version: "1.5.0"})
+	if err == nil || !strings.Contains(err.Error(), "not a published release") {
+		t.Fatalf("err = %v", err)
+	}
+	assertUnchanged(t, exe)
+}
+
+// A pinned version stays subject to hold.json: the version a rollback blocked
+// is refused, a higher one is not.
+func TestApplyPinnedVersionHonoursTheHold(t *testing.T) {
+	pinLinux(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if err := WriteHold(RollbackHold{BlockedVersion: "1.3.0"}); err != nil {
+		t.Fatal(err)
+	}
+	exe := newExe(t)
+	s := &scriptRunner{releases: releasesJSON("1.3.0", "1.3.1"), asset: script("1.3.1", "")}
+	_, err := Apply(Request{Current: "1.2.0", Exe: exe, Runner: s, Version: "1.3.0"})
+	if !errors.Is(err, ErrRollbackHold) {
+		t.Fatalf("err = %v, want the rollback hold", err)
+	}
+	assertUnchanged(t, exe)
+	res, err := Apply(Request{Current: "1.2.0", Exe: exe, Runner: s, Version: "1.3.1", SkipSnapshot: true})
+	if err != nil || !res.Swapped || res.To != "1.3.1" {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+}

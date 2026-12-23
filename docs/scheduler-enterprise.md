@@ -122,6 +122,33 @@ override a user-global `false`.
   accepts only `"hub"` (empty is off), and cannot be combined with
   `auto_update = true`: loading fails naming both keys, because a host has one
   update source.
+  A following host needs the reload watch (`[reload] enabled`, no
+  `--no-reload`) and a release build; `supervisor run` reads `follow` from
+  the user-global `~/.lotan/config.toml`. Every following loop and the
+  supervisor on a host share `~/.lotan/fleet-target.json` (the target and the
+  generation the host finished), a lock beside it and one marker per process
+  under `~/.lotan/fleet-loops/`. A host acts once per `generation`:
+  - **Up:** every loop stops taking leases (a hub worker advertises no free
+    slot, with the update as its hold reason) and marks itself drained once it
+    holds none. When all are drained, the one process holding the lock installs
+    exactly the target version (`lotan update`'s download, checksum and
+    `--version` checks, its snapshot, and `hold.json`) and updates the user
+    assets. Each loop restarts onto the new binary at its next service
+    boundary. When every loop runs it, the host settings are written to
+    `~/.lotan/repos/<key>/lifecycle.toml` (mode `0600`, other keys kept,
+    comments dropped) of the loops of that repository, and only then do the
+    loops take leases again. The supervisor restarts itself last, after it
+    sees every loop on the target; with no loop on the host it installs the
+    target itself.
+  - **Down (rollback):** every loop drains, the settings the restored version
+    does not accept are removed, and the host rolls back to its newest
+    snapshot of the target version with the version it leaves as the blocked
+    version in `hold.json`. A failed rollback stops the host: its loops stay
+    drained and it reports an escalation.
+  - **Refused:** a setting that is not on the client's list (today
+    `acceptance.mode`), an older version that is not a rollback, or a
+    rollback to a version the host has no snapshot of changes nothing and is
+    reported in the loop's output.
 - Legacy per-checkout state (`.scheduler/`) makes the scheduler refuse to start
   until `lotan init --migrate-state` moves it. It previews the paths and
   counts, and acts only after a typed confirmation on a terminal, with every loop

@@ -1,0 +1,176 @@
+package update
+
+import (
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
+
+	"strings"
+	"testing"
+)
+
+// Order up: no loop updates until every loop on the host finished its work;
+// one updater installs the pinned version once; the host setting is written
+// only after every loop restarted onto the new binary, and only then do the
+// loops take work again; the supervisor restarts last, once.
+func TestFollowOrderUp(t *testing.T) {
+	h := newFakeHost(t)
+	home := h.repoHome("k1")
+	drainA, drainB := &fakeDrain{}, &fakeDrain{busy: true}
+	a := h.follower(101, FollowLoop, "1.2.0", "o/r", home, drainA)
+	b := h.follower(102, FollowLoop, "1.2.0", "o/r", home, drainB)
+	sup := h.follower(103, FollowSupervisor, "1.2.0", "", "", nil)
+
+	target := FleetTarget{Version: "1.3.0", Generation: 7, Settings: []HostSetting{
+		{Key: "acceptance.mode", Value: "off", Repo: "o/r", MinVersion: "1.3.0"},
+	}}
+	if err := a.Offer(target); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	for range 3 {
+		a.Step()
+		b.Step()
+		if sup.Step() {
+			t.Fatal("the supervisor restarted before its loops")
+		}
+	}
+	if drainA.reason == "" || drainB.reason == "" {
+		t.Fatalf("loops not draining: %q %q", drainA.reason, drainB.reason)
+	}
+	if len(h.applied) != 0 {
+		t.Fatalf("updated while loop b still had work: %+v", h.applied)
+	}
+
+	drainB.busy = false
+	for range 2 {
+		a.Step()
+		b.Step()
+	}
+	if len(h.applied) != 1 || h.applied[0].Version != "1.3.0" {
+		t.Fatalf("applied = %+v, want one pinned 1.3.0 update", h.applied)
+	}
+
+	// Loop a restarts onto 1.3.0; b has not yet.
+	a = h.follower(101, FollowLoop, "1.3.0", "o/r", home, drainA)
+	a.Step()
+	b.Step()
+	if got := lifecycle(t, home); got != "" {
+		t.Fatalf("setting written before every loop ran the new binary:\n%s", got)
+	}
+	if drainA.reason == "" {
+		t.Fatal("loop a took work before the host settled")
+	}
+	if sup.Step() {
+		t.Fatal("the supervisor restarted before every loop ran the target")
+	}
+
+	b = h.follower(102, FollowLoop, "1.3.0", "o/r", home, drainB)
+	b.Step()
+	a.Step()
+	if got := lifecycle(t, home); !strings.Contains(got, `mode = "off"`) {
+		t.Fatalf("setting not written after the upgrade:\n%s", got)
+	}
+	if drainA.reason != "" || drainB.reason != "" {
+		t.Fatalf("loops still drained after settling: %q %q", drainA.reason, drainB.reason)
+	}
+	if len(h.applied) != 1 {
+		t.Fatalf("updated %d times, want once", len(h.applied))
+	}
+	if !sup.Step() {
+		t.Fatal("the supervisor did not restart once every loop ran the target")
+	}
+	// A restart that did not land on the target is not repeated.
+	sup = h.follower(103, FollowSupervisor, "1.2.0", "", "", nil)
+	if sup.Step() {
+		t.Fatal("the supervisor restarted twice for one generation")
+	}
+}
+
+// Order down: the setting the old version refuses is removed before the
+// rollback, which restores the target's snapshot and holds the version left.
+func TestFollowOrderDownRemovesSettingsFirst(t *testing.T) {
+	h := newFakeHost(t)
+	home := h.repoHome("k1")
+	h.snaps = []SnapshotManifest{{SnapshotID: "snap-120", Version: "1.2.0"}}
+	a := h.follower(101, FollowLoop, "1.3.0", "o/r", home, &fakeDrain{})
+	a.Step() // the loop's marker names its repository
+	if err := lifecycleconfig.WriteHostSetting(home, "acceptance.mode", "off"); err != nil {
+		t.Fatal(err)
+	}
+	var atRollback string
+	h.onRollback = func() { atRollback = lifecycle(t, home) }
+
+	if err := a.Offer(FleetTarget{Version: "1.2.0", Rollback: true, Generation: 8, Settings: []HostSetting{
+		{Key: "acceptance.mode", Value: "off", Repo: "o/r", MinVersion: "1.3.0"},
+	}}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	for range 2 {
+		a.Step()
+	}
+	if len(h.rolled) != 1 {
+		t.Fatalf("rollbacks = %+v, want one", h.rolled)
+	}
+	rb := h.rolled[0]
+	if rb.SnapshotID != "snap-120" || rb.BlockedVersion != "1.3.0" {
+		t.Errorf("rollback = %+v, want snap-120 blocking 1.3.0", rb)
+	}
+	if strings.Contains(atRollback, "acceptance") {
+		t.Errorf("setting still present when the old binary was restored:\n%s", atRollback)
+	}
+	if st := h.state(); st.Applied != 8 {
+		t.Errorf("state = %+v, want generation 8 applied", st)
+	}
+}
+
+// A failed rollback stops the host: its loops stay drained and it escalates.
+func TestFollowFailedRollbackStopsTheHost(t *testing.T) {
+	h := newFakeHost(t)
+	h.snaps = []SnapshotManifest{{SnapshotID: "snap-120", Version: "1.2.0"}}
+	h.rbFailed = true
+	drain := &fakeDrain{}
+	a := h.follower(101, FollowLoop, "1.3.0", "o/r", h.repoHome("k1"), drain)
+	if err := a.Offer(FleetTarget{Version: "1.2.0", Rollback: true, Generation: 3}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	for range 3 {
+		a.Step()
+	}
+	if !strings.Contains(drain.reason, "host stopped") || !h.noted("ESCALATE") {
+		t.Fatalf("drain = %q, notes = %v", drain.reason, h.notes)
+	}
+}
+
+// A target with a setting off the list, an older version that is not a
+// rollback, or a rollback to a version the host has no snapshot of is
+// refused: nothing is drained, installed or written.
+func TestFollowRefusesUnknownSettingAndVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target FleetTarget
+		want   string
+	}{
+		{"unlisted setting", FleetTarget{Version: "1.3.0", Generation: 1,
+			Settings: []HostSetting{{Key: "release.command", Value: "x", Repo: "o/r"}}}, "not on the list"},
+		{"older without rollback", FleetTarget{Version: "1.1.0", Generation: 1}, "not a rollback"},
+		{"rollback without snapshot", FleetTarget{Version: "1.1.0", Rollback: true, Generation: 1}, "not one of this host's rollback snapshots"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHost(t)
+			home := h.repoHome("k1")
+			drain := &fakeDrain{}
+			a := h.follower(101, FollowLoop, "1.2.0", "o/r", home, drain)
+			err := a.Offer(tc.target)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("offer = %v, want %q", err, tc.want)
+			}
+			for range 3 {
+				a.Step()
+			}
+			if drain.reason != "" || len(h.applied) != 0 || len(h.rolled) != 0 || lifecycle(t, home) != "" {
+				t.Fatalf("refused target acted: drain %q applied %v rolled %v", drain.reason, h.applied, h.rolled)
+			}
+			if !h.noted("refused") {
+				t.Errorf("refusal not reported: %v", h.notes)
+			}
+		})
+	}
+}

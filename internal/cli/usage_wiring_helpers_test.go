@@ -66,10 +66,12 @@ func TestMain(m *testing.M) {
 	}
 	usageWiringFor = func(config.Config, *conductor.AgyUsage, func(string)) *usageWiring { return nil }
 	// No test reaches a real hub or launches shachar-server unless it asks to.
-	hubClientFor = func(config.Config, *scheduler.HubWorker, func(string)) func() { return func() {} }
+	hubClientFor = func(config.Config, *scheduler.HubWorker, *fleetFollow, func(string)) func() { return func() {} }
 	// Nor does any test see the hub role in the conductor's seams unless it
 	// asks to: the usage-seam assertions are about the usage wiring alone.
-	hubRoleFor = func(*conductor.Seams, config.Config, *scheduler.HubWorker, func(string)) func() { return func() {} }
+	hubRoleFor = func(*conductor.Seams, config.Config, *scheduler.HubWorker, *fleetFollow, func(string)) func() {
+		return func() {}
+	}
 	state, err := os.MkdirTemp("", "shachar-cmd-state-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
