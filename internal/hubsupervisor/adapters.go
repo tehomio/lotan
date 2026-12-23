@@ -130,6 +130,11 @@ type ReleaseTrainReader interface {
 	GetReleaseTrain(ctx context.Context, hubRepoID string) (hubstore.ReleaseTrain, error)
 }
 
+// DeployAuthReader reads a repo's hub_deploy_auth row.
+type DeployAuthReader interface {
+	GetDeployAuth(ctx context.Context, hubRepoID string) (hubstore.DeployAuth, error)
+}
+
 // releaseTrain is hubRepoID's release-train row; a repo without one is in the
 // default patch-only mode.
 func releaseTrain(ctx context.Context, r ReleaseTrainReader, hubRepoID string) (hubstore.ReleaseTrain, error) {
@@ -908,13 +913,16 @@ type DeployBeads interface {
 // deploy-exec wake of the deploy flow. The executor itself refuses while
 // deploy_hold is set and, when the adapter requires approval or the files are
 // high-blast-radius, unless a person approved the card in hub_approvals (a
-// card the flow auto-approved is no person's approval). The runner itself
-// refuses a card whose details cannot be read, and a card the flow's
-// blast-radius check marked dangerous that no person approved.
+// card the flow auto-approved is no person's approval) or a live repo-level
+// blanket deploy authorization grant is active. The runner itself refuses a
+// card whose details cannot be read, a card the flow's blast-radius check
+// marked dangerous without an operator approval or live blanket grant, and a
+// blanket-settled card whose grant was revoked or expired before execution.
 type DeployRunner struct {
-	Executor  DeployExecutor
-	Approvals *Approvals
-	Trains    ReleaseTrainReader
+	Executor   DeployExecutor
+	Approvals  *Approvals
+	Trains     ReleaseTrainReader
+	DeployAuth DeployAuthReader
 	// Audit records each execution in hub_action_audit; nil records nothing.
 	Audit interface {
 		AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
@@ -975,24 +983,54 @@ func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException)
 	if !ok {
 		return true, fail("the approval card's details cannot be read")
 	}
-	if details.Dangerous && state != hubdeploy.ApprovalApproved {
-		// The flow auto-approves a dangerous blast radius when
-		// require_approval is false; only a person may approve one.
-		err := fmt.Errorf("%w: the card's blast radius is dangerous and no person approved it", hubdeploy.ErrApprovalRequired)
-		d.audit(ctx, repo, bead, adapter, cardID, hubdeploy.Result{}, err)
-		return true, fail(err.Error())
-	}
 	rt, err := releaseTrain(ctx, d.Trains, repo)
 	if err != nil {
 		return true, fail("reading the release train: " + err.Error())
+	}
+	var (
+		blanketActive  bool
+		blanketGrantID string
+	)
+	if d.DeployAuth != nil {
+		auth, err := d.DeployAuth.GetDeployAuth(ctx, repo)
+		if err != nil && !errors.Is(err, hubstore.ErrNotFound) {
+			return true, fail("reading deploy authorization: " + err.Error())
+		}
+		if err == nil && auth.ActiveAt(d.now()) {
+			blanketActive = true
+			blanketGrantID = auth.GrantID
+		}
+	}
+	if !rt.DeployHold && state != hubdeploy.ApprovalApproved && !blanketActive {
+		switch {
+		case details.Dangerous:
+			// The flow auto-approves a dangerous blast radius when
+			// require_approval is false; only a person or an active blanket
+			// grant may approve one.
+			err := fmt.Errorf("%w: the card's blast radius is dangerous and no person or active blanket grant approved it", hubdeploy.ErrApprovalRequired)
+			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
+			return true, fail(err.Error())
+		case isBlanketSettled(card, e.Facts):
+			err := fmt.Errorf("%w: blanket deploy authorization is no longer active", hubdeploy.ErrApprovalRequired)
+			d.audit(ctx, repo, bead, adapter, cardID, "", "", hubdeploy.Result{}, err)
+			return true, fail(err.Error())
+		}
+	}
+	useBlanket := !rt.DeployHold && state != hubdeploy.ApprovalApproved && blanketActive
+	decidedBy, grantID := "", ""
+	if useBlanket {
+		decidedBy = supervisorflows.DeployDecidedByBlanket
+		grantID = blanketGrantID
 	}
 	// details.Files is capped; the blast matches cover every file.
 	changed := append(slices.Clone(details.Files), details.Matches...)
 	res, err := d.Executor.Execute(ctx, hubdeploy.Request{
 		Adapter: adapter, HubRepoID: repo, Bead: bead, ChangedFiles: changed,
-		DeployHold: rt.DeployHold, Approval: state, DeploySHA: details.Commit,
+		DeployHold: rt.DeployHold, Approval: state,
+		BlanketAuth: useBlanket, BlanketGrantID: grantID,
+		DeploySHA: details.Commit,
 	})
-	d.audit(ctx, repo, bead, adapter, cardID, res, err)
+	d.audit(ctx, repo, bead, adapter, cardID, decidedBy, grantID, res, err)
 	if err != nil {
 		return true, fail(err.Error())
 	}
@@ -1052,7 +1090,19 @@ func (d *DeployRunner) auditPostDeploy(ctx context.Context, repo, bead, adapter 
 	})
 }
 
-func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID string, res hubdeploy.Result, err error) {
+func isBlanketSettled(card supervisorflows.DeployCard, facts map[string]any) bool {
+	if strings.HasPrefix(card.Note, "approved under blanket deploy authorization") {
+		return true
+	}
+	if att, ok := facts["approval_attestation"].(map[string]any); ok {
+		if by, _ := att["decided_by"].(string); by == supervisorflows.DeployDecidedByBlanket {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID, decidedBy, grantID string, res hubdeploy.Result, err error) {
 	if d.Audit == nil {
 		return
 	}
@@ -1063,10 +1113,17 @@ func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID st
 	case err != nil:
 		outcome, reason = hubstore.AuditFailed, err.Error()
 	}
-	detail, _ := json.Marshal(map[string]any{
+	detailMap := map[string]any{
 		"adapter": adapter, "bead": bead, "approvalId": cardID, "exitCode": res.ExitCode,
 		"dangerous": res.BlastRadius.Dangerous, "timedOut": res.TimedOut,
-	})
+	}
+	if decidedBy != "" {
+		detailMap["decidedBy"] = decidedBy
+	}
+	if grantID != "" {
+		detailMap["grantId"] = grantID
+	}
+	detail, _ := json.Marshal(detailMap)
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer cancel()
 	_, _ = d.Audit.AppendAudit(actx, hubstore.AuditEntry{

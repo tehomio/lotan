@@ -577,6 +577,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				Executor:   exec,
 				Approvals:  approvals,
 				Trains:     deps.Store,
+				DeployAuth: deps.Store,
 				Audit:      deps.Store,
 				Adapter:    c.deployAdapterForRepo(deps.Store),
 				PostDeploy: postDeployRun,
