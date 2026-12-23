@@ -117,9 +117,11 @@ override a user-global `false`.
   sends in the fleet target (`RegisterResponse`, `ConnectResponse` and
   `SupervisorConnectResponse`); the host downloads and verifies that release
   itself. It is local-only like every other `[update]` key (a committed
-  `.agents/scheduler.toml` setting it exits `2`), accepts only `"hub"` (empty is
-  off), and cannot be combined with `auto_update = true`: loading fails naming
-  both keys, because a host has one update source.
+  `.agents/lotan.toml` setting it exits `2`; a legacy `.agents/scheduler.toml`
+  is not read, so its `[update]` is ignored and the value is not applied),
+  accepts only `"hub"` (empty is off), and cannot be combined with
+  `auto_update = true`: loading fails naming both keys, because a host has one
+  update source.
 - Legacy per-checkout state (`.scheduler/`) makes the scheduler refuse to start
   until `lotan init --migrate-state` moves it. It previews the paths and
   counts, and acts only after a typed confirmation on a terminal, with every loop
