@@ -400,8 +400,13 @@ func TestTrimCachesBoundsStalledUVAndEmergencyCommands(t *testing.T) {
 		runner := &fakeCmdRunner{
 			available: map[string]bool{"uv": true},
 			runFn: func(ctx context.Context, _ string, _ []string, _ string, _ ...string) ([]byte, []byte, error) {
-				<-ctx.Done()
-				return nil, nil, ctx.Err()
+				select {
+				case <-ctx.Done():
+					return nil, nil, ctx.Err()
+				case <-time.After(5 * time.Second):
+					t.Error("stalled uv cache prune did not receive context cancellation within 5s")
+					return nil, nil, errors.New("timed out waiting for ctx.Done")
+				}
 			},
 		}
 		cfg := config.DefaultDisk()
@@ -441,8 +446,13 @@ func TestTrimCachesBoundsStalledUVAndEmergencyCommands(t *testing.T) {
 				deadlines[name] = ok
 				if name == "go" {
 					// Simulate a stalled go clean -cache; later commands must still run.
-					<-ctx.Done()
-					return nil, nil, ctx.Err()
+					select {
+					case <-ctx.Done():
+						return nil, nil, ctx.Err()
+					case <-time.After(5 * time.Second):
+						t.Error("stalled go clean did not receive context cancellation within 5s")
+						return nil, nil, errors.New("timed out waiting for ctx.Done")
+					}
 				}
 				if name == "uv" {
 					if v, ok := envLookup(env, "UV_LOCK_TIMEOUT"); ok && v != "" {
@@ -474,4 +484,64 @@ func TestTrimCachesBoundsStalledUVAndEmergencyCommands(t *testing.T) {
 			t.Error("emergency uv cache clean missing UV_LOCK_TIMEOUT")
 		}
 	})
+}
+
+func TestDefaultCmdRunnerCancelsWithCatchableSIGTERM(t *testing.T) {
+	dir := t.TempDir()
+	readyPath := filepath.Join(dir, "ready")
+	markerPath := filepath.Join(dir, "caught-term")
+
+	// Install a TERM trap, signal readiness, then wait on a background sleep so
+	// POSIX sh interrupts `wait` immediately upon receiving SIGTERM.
+	script := `trap 'kill "$pid" 2>/dev/null; printf caught > "$2"; exit 0' TERM
+printf ready > "$1"
+sleep 30 >/dev/null 2>&1 &
+pid=$!
+wait "$pid"`
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := DefaultCmdRunner().Run(ctx, "", nil, "sh", "-c", script, "_", readyPath, markerPath)
+		done <- err
+	}()
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	readyDeadline := time.After(5 * time.Second)
+waitReady:
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("command exited before signaling readiness: %v", err)
+		case <-readyDeadline:
+			cancel()
+			t.Fatal("timed out waiting for shell trap script to signal readiness")
+		case <-ticker.C:
+			if _, err := os.Stat(readyPath); err == nil {
+				break waitReady
+			}
+		}
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("DefaultCmdRunner.Run returned unexpected error after cancel: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("DefaultCmdRunner.Run did not return after context cancellation")
+	}
+
+	got, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatalf("TERM trap marker %s not written (process likely received SIGKILL instead of SIGTERM): %v", markerPath, err)
+	}
+	if string(got) != "caught" {
+		t.Errorf("TERM trap marker = %q, want %q", string(got), "caught")
+	}
 }

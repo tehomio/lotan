@@ -257,43 +257,6 @@ func TestDiskReclaimRunsBeforeTheHoldIsDecided(t *testing.T) {
 	}
 }
 
-type fakeUVLockRunner struct {
-	sawLockBusy    bool
-	sawLockTimeout bool
-}
-
-func (f *fakeUVLockRunner) LookPath(file string) (string, error) {
-	if file == "uv" {
-		return "/usr/bin/uv", nil
-	}
-	return "", errors.New("not found")
-}
-
-func (f *fakeUVLockRunner) Run(_ context.Context, _ string, env []string, name string, args ...string) ([]byte, []byte, error) {
-	if name != "uv" || len(args) != 2 || args[0] != "cache" || args[1] != "prune" {
-		return nil, nil, errors.New("unexpected command")
-	}
-	var cacheDir string
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "UV_CACHE_DIR="); ok {
-			cacheDir = v
-		}
-		if v, ok := strings.CutPrefix(kv, "UV_LOCK_TIMEOUT="); ok && v != "" {
-			f.sawLockTimeout = true
-		}
-	}
-	lf, err := os.OpenFile(filepath.Join(cacheDir, ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { _ = lf.Close() }()
-	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
-		f.sawLockBusy = true
-		return nil, []byte("error: Timeout when waiting for lock"), errors.New("exit status 2")
-	}
-	return nil, nil, nil
-}
-
 func TestTickWithHeldUVLockReclaimsAndAcknowledgesHubLease(t *testing.T) {
 	w, hw, _ := newWorkerWorld(t)
 	home, tmp := t.TempDir(), t.TempDir()
@@ -331,7 +294,7 @@ func TestTickWithHeldUVLockReclaimsAndAcknowledgesHubLease(t *testing.T) {
 	cfg.UVCacheMaxGiB = 1000.0 / float64(gib)
 	w.S.Config.Disk = cfg
 
-	runner := &fakeUVLockRunner{}
+	runner := &fakeUVLockRunner{t: t}
 	w.S.Disk = disk.NewManager(disk.ManagerConfig{
 		Disk:           cfg,
 		RepoRoot:       w.S.Config.RepoRoot,
@@ -347,10 +310,15 @@ func TestTickWithHeldUVLockReclaimsAndAcknowledgesHubLease(t *testing.T) {
 	})
 
 	hw.Lease(lease("lease-1", "tevel-h1"))
+	start := time.Now()
 	w.tick()
+	elapsed := time.Since(start)
 
-	if !runner.sawLockBusy || !runner.sawLockTimeout {
-		t.Fatalf("fake uv state: sawLockBusy=%v sawLockTimeout=%v, want both true", runner.sawLockBusy, runner.sawLockTimeout)
+	if elapsed >= 5*time.Second {
+		t.Fatalf("tick took %v with held uv lock, want well under 5s", elapsed)
+	}
+	if !runner.sawLockBusy {
+		t.Fatal("fake uv did not observe held shared lock on .lock")
 	}
 	if _, err := os.Stat(oldPkg); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("aged uv cache entry %s should be evicted even when uv lock is held", oldPkg)
@@ -361,19 +329,9 @@ func TestTickWithHeldUVLockReclaimsAndAcknowledgesHubLease(t *testing.T) {
 	}
 }
 
-type blockingDiskHygiene struct {
-	sawDeadline bool
-}
-
-func (b *blockingDiskHygiene) CheckAndReclaim(ctx context.Context) (disk.ReclaimResult, error) {
-	_, b.sawDeadline = ctx.Deadline()
-	<-ctx.Done()
-	return disk.ReclaimResult{}, ctx.Err()
-}
-
 func TestDiskReclaimTimeoutCannotBlockHubLeaseAcknowledgement(t *testing.T) {
 	w, hw, _ := newWorkerWorld(t)
-	blocker := &blockingDiskHygiene{}
+	blocker := &blockingDiskHygiene{t: t}
 	w.S.Disk = blocker
 	w.S.diskReclaimTimeout = 30 * time.Millisecond
 	hw.Lease(lease("lease-1", "tevel-h1"))

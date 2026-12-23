@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tehomio/lotan/internal/config"
@@ -91,6 +92,9 @@ func DefaultCmdRunner() CmdRunner { return execCmdRunner{} }
 
 func (execCmdRunner) Run(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Cancel = func() error {
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
 	cmd.WaitDelay = execWaitDelay
 	if dir != "" {
 		cmd.Dir = dir
