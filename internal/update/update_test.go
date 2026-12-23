@@ -490,3 +490,25 @@ func TestApplyLotanBinaryAndRefusedCrossing(t *testing.T) {
 		t.Errorf("exe = %q", b)
 	}
 }
+
+// TestApplyUserScopeReconcileIgnoresTheCallerRepository pins that the
+// post-swap `update --assets-only` child of a user-scope update (no RepoRoot)
+// runs outside the caller's working directory and without repository
+// selectors, so it can never resolve the caller's checkout.
+func TestApplyUserScopeReconcileIgnoresTheCallerRepository(t *testing.T) {
+	pinLinux(t)
+	exe := newExe(t)
+	consumer := t.TempDir()
+	t.Chdir(consumer)
+	t.Setenv("LOTAN_REPO", consumer)
+	cand := "#!/bin/sh\ncase \"$*\" in *--assets-only*) pwd; echo \"repo=$LOTAN_REPO\";; esac\necho 1.3.0\n"
+	s := &scriptRunner{releases: releasesJSON("1.3.0"), asset: cand}
+	res, err := Apply(Request{Current: "1.2.0", Exe: exe, Targets: []install.Target{{Scope: install.ScopeUser, Root: "/h"}}, Runner: s})
+	if err != nil || !res.Swapped || len(res.Assets) != 1 || !res.AssetsOK() {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	lines := strings.Split(strings.TrimSpace(res.Assets[0].Stdout), "\n")
+	if len(lines) < 2 || lines[0] == consumer || lines[1] != "repo=" {
+		t.Errorf("child ran in %q with %q; want an isolated cwd and no LOTAN_REPO (caller repo %q)", lines[0], lines[1:], consumer)
+	}
+}

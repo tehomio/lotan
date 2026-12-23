@@ -155,8 +155,10 @@ nothing committed. Run this inside the repository, once per checkout:
 lotan init --yes
 ```
 
-The `--stealth` and `--user` flags were removed and exit `2` naming the plain
-command. `[repo] mode` is retired (warned about once and ignored).
+The `--stealth` flag was removed and exits `2` naming the plain command, as does
+`--user` on `activate` and `tiers resolve`. On `init`, `update` and `verify` the hidden
+`--user` is a deprecated alias for the user scope (older releases still send it): it works
+anywhere, never reads the repository for scope, assets, registration, migration guards or configuration, and prints one deprecation line. Only the process-wide telemetry export policy still honours the repository's `[telemetry] enabled = false` opt-out, read-only; `init --user`'s `telemetry` report covers the user layers alone, not that policy. `[repo] mode` is retired (warned about once and ignored).
 
 `lotan init --yes` writes nothing in the checkout (`HEAD`, `git ls-files`,
 `git status --porcelain` and `.gitignore` stay untouched). Under `~/.lotan/` and

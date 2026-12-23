@@ -326,6 +326,20 @@ func TestVerifyNeverInstalledNoteNeedsAllMissingAndNoStray(t *testing.T) {
 	wantCounts(t, p.Counts, 0, 0, n, 1)
 }
 
+// TestVerifyFailureNamesTheCauseOnStderr: a failing verify (here --user, as an older release's
+// health probe runs it) adds one stderr line with the refusal and counts, so a caller that
+// reports only stderr does not show just the deprecation line.
+func TestVerifyFailureNamesTheCauseOnStderr(t *testing.T) {
+	repo, _ := verifyEnv(t)
+	code, _, errs := runCapture(t, "--repo", repo, "verify", "--user")
+	if code != exitDrift || !strings.Contains(errs, "verify failed:") || !strings.Contains(errs, "missing") {
+		t.Fatalf("exit %d stderr %q, want drift with a verify failed summary", code, errs)
+	}
+	if lines := strings.Count(errs, "verify failed:"); lines != 1 || deprecationLines(errs) != 1 {
+		t.Fatalf("stderr %q, want one summary and one deprecation line", errs)
+	}
+}
+
 // TestVerifyUserScopeEmptyWithPopulatedRepo: an empty user scope is all missing
 // even when a source repository is populated.
 func TestVerifyUserScopeEmptyWithPopulatedRepo(t *testing.T) {

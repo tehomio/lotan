@@ -105,15 +105,25 @@ type configLayer struct {
 // per-repo layer (<RepoDir>/config.toml), then the environment-named and
 // explicit files when given.
 func (l Layout) layers(explicit string) ([]configLayer, error) {
+	return l.layersFor(explicit, false)
+}
+
+// layersFor is layers; userOnly omits the committed-policy and per-repository layers, which a
+// user layout has no path for (their joins would otherwise resolve against the working directory).
+func (l Layout) layersFor(explicit string, userOnly bool) ([]configLayer, error) {
 	if err := requireExpandableConfigEnv(); err != nil {
 		return nil, err
 	}
 	layers := []configLayer{
 		{layerUserGlobal, filepath.Join(l.UserLayerDir, homeConfigName)},
 		{layerUserGlobal, l.UserConfigPath},
-		{layerPolicy, filepath.Join(l.RepoRoot, NeutralConfigRelPath)},
-		{layerHome, filepath.Join(l.RepoLayerDir, homeConfigName)},
-		{layerHome, l.LocalConfigPath},
+	}
+	if !userOnly {
+		layers = append(layers,
+			configLayer{layerPolicy, filepath.Join(l.RepoRoot, NeutralConfigRelPath)},
+			configLayer{layerHome, filepath.Join(l.RepoLayerDir, homeConfigName)},
+			configLayer{layerHome, l.LocalConfigPath},
+		)
 	}
 	if env := os.Getenv(ConfigPathEnv); env != "" {
 		expanded, _ := fspath.ExpandUser(env)
@@ -168,6 +178,28 @@ func LoadWithOptions(repoRoot, explicit string, opts LoadOptions) (Config, error
 	if err != nil {
 		return Config{}, err
 	}
+	return loadLayers(layout, layers, repoRoot, opts, false)
+}
+
+// LoadUser resolves the configuration from the user-global layers only: the shareable and
+// machine-local user config files under home's private root, then $LOTAN_CONFIG and explicit.
+// It never discovers, resolves or reads a repository: no committed policy, no per-repository
+// layer, no legacy-state guard and no tier-reference validation, which needs a repository's
+// tier layers. Relative state_dir values resolve against home. It reads, never creates. It is
+// what a command running in the user scope regardless of its working directory reads.
+func LoadUser(home, explicit string, opts LoadOptions) (Config, error) {
+	layout := UserLayout(home)
+	layers, err := layout.layersFor(explicit, true)
+	if err != nil {
+		return Config{}, err
+	}
+	return loadLayers(layout, layers, home, opts, true)
+}
+
+// loadLayers decodes layers over the defaults and validates the result. userOnly skips the
+// tier-reference validation, which reads layers of a repository.
+func loadLayers(layout Layout, layers []configLayer, repoRoot string, opts LoadOptions, userOnly bool) (Config, error) {
+	var err error
 	cfg := DefaultConfig(repoRoot)
 	cfg.StateDir = layout.DefaultStateDir
 	var unknown []unknownKey
@@ -284,7 +316,7 @@ func LoadWithOptions(repoRoot, explicit string, opts LoadOptions) (Config, error
 	if err != nil {
 		return Config{}, err
 	}
-	if opts.TolerateUnreadableHome {
+	if opts.TolerateUnreadableHome || userOnly {
 		return cfg, nil
 	}
 	if err = validateTierRefs(cfg, tierLoadOptions(layout, repoRoot), usageLayers.authKeys); err != nil {

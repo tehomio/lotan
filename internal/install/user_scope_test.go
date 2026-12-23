@@ -223,6 +223,40 @@ func TestUserInstallRetiresTheLegacyHomeRootCore(t *testing.T) {
 	}
 }
 
+// A legacy home-root file holding an older release's unedited payload copy is
+// retired even though the current payload changed that file: an upgrade from
+// v0.19.0 must leave no legacy-user-core finding for the health probe's
+// verify (lotan-3yyzy.19).
+// @spec-ref: openspec/specs/lotan/payload/spec.md#User-scope core, formula and rendered roots
+func TestUserInstallRetiresAnOlderReleaseLegacyCopy(t *testing.T) {
+	home := consumerHome(t)
+	old, err := os.ReadFile(filepath.Join("testdata", "legacy-v0.19.0-lotan-persona-author.md.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := payload.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rel = ".lotan/skills/lotan-persona-author.md"
+	if i := slices.IndexFunc(es, func(e archive.Entry) bool { return e.Path == rel }); i >= 0 && bytes.Equal(es[i].Content, old) {
+		t.Fatalf("the fixture equals the current payload's %s; it no longer exercises an older release's copy", rel)
+	}
+	legacy := filepath.Join(home, filepath.FromSlash(rel))
+	writeFile(t, legacy, string(old), 0o644)
+	edited := filepath.Join(home, ".lotan", "skills", "lotan-video.md")
+	writeFile(t, edited, string(old)+"\nmine\n", 0o644)
+
+	target := installUserCore(t, config.UserLayout(home))
+	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
+		t.Errorf("the v0.19.0 copy survived the retirement: %v", err)
+	}
+	rep := verifyUser(t, target)
+	if !slices.Equal(rep.LegacyUserCore, []string{edited}) {
+		t.Fatalf("verify legacy user core = %v, want only the edited %s", rep.LegacyUserCore, edited)
+	}
+}
+
 // A global overlay's append adapter inlines the core body and its formula
 // lands in ~/.beads/formulas, both naming core files by absolute path, and
 // verify judges them clean.
