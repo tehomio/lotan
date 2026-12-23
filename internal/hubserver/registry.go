@@ -58,6 +58,9 @@ const (
 	// ChangeReleasePRs: a tracked Release Please PR of HubRepoID changed
 	// state.
 	ChangeReleasePRs ChangeKind = "release-prs"
+	// ChangeReleasePipeline: a release plan, RC qualification or ringed
+	// promotion of HubRepoID changed (SSE event "release-pipeline").
+	ChangeReleasePipeline ChangeKind = "release-pipeline"
 	// ChangeResync: the subscriber fell behind and lost changes; it should
 	// re-read everything.
 	ChangeResync ChangeKind = "resync"
@@ -68,13 +71,14 @@ type Change struct {
 	Kind     ChangeKind
 	ClientID string
 	// HubRepoID is the repository of a ChangeDrains, ChangeLeases,
-	// ChangeReleaseTrain, ChangeApprovals or ChangeDefects.
+	// ChangeReleaseTrain, ChangeApprovals, ChangeDefects, ChangeReleasePRs or
+	// ChangeReleasePipeline.
 	HubRepoID string
 }
 
 // PublishHubChange publishes a repository-scoped change (ChangeDrains,
-// ChangeLeases, ChangeReleaseTrain, ChangeApprovals, ChangeDefects or
-// ChangeReleasePRs) for hubRepoID.
+// ChangeLeases, ChangeReleaseTrain, ChangeApprovals, ChangeDefects,
+// ChangeReleasePRs or ChangeReleasePipeline) for hubRepoID.
 func (r *Registry) PublishHubChange(kind ChangeKind, hubRepoID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -175,6 +175,11 @@ max_lease_abort_per_24h = 1  # 0..20
 #                                   merge_method ("squash" default), timeout_minutes (45, 1..240);
 #                                   [..release.components] allow, deny, release_pr_merge = { component = "auto"|"human" }
 #                                   mode = "release-please" needs a server forge (startup exits 2 without one)
+# [repos."owner/repo".release_pipeline]
+#                                   enabled, archetype ("versioned-artifact" | "staged-monorepo" | "continuous-gitops"),
+#                                   rc_qualify_workflow, staging_adapter, prod_soak_adapter (must name declared [deploy.adapters.*]),
+#                                   freeze_on_soak_failure (true), auto_file_fix_bead (true),
+#                                   require_attestation_for_release_pr, max_rc_cycles (1..2)
 
 [release_train]
 watch = true                 # watch each repo's mirror for a new .0 tag and enter patch-only
@@ -186,6 +191,14 @@ sync_interval = "5m"         # optional positive duration, default 5m
 poll_interval = "2m"         # positive, at most 1h
 nudge_after = "60s"          # positive, at most 30m
 sync_cooldown = "2m"         # positive, at most 30m (retained for config backwards compatibility)
+
+[release_pipeline]           # optional; release pipeline manager & RC attestation gate (enabled = true needs a server forge, exit 2 without one)
+enabled = false
+poll_interval = "2m"         # 30s..1h
+require_attestation_for_release_pr = true
+deterministic_cap = "20m"    # positive, at most 20m
+agentic_cap = "15m"          # positive, at most 15m
+max_rc_cycles = 2            # 1..2
 
 [dependencies]               # optional; selects pending dependency-update PRs
 authors = ["renovate[bot]", "dependabot[bot]"]   # omitted uses default; [] disables author matching
@@ -846,6 +859,55 @@ is audited as `denied`.
   "patchOnly"?:true,"reason"?}`). When a new `.0` tag is published,
   `ReleaseTrainWatcher` returns the repository to `patch-only` silently (writing
   an audit row and emitting a `release-train` SSE event, with no approval card).
+- Release pipeline (`release-pipeline` SSE event; active only for repositories
+  with `[release_pipeline]` enabled — when disabled, merges, Release Please PRs,
+  approval cards and deploys are unaffected, writing calls to plan,
+  qualification and promotion routes return `409 release-pipeline-disabled` with
+  an audit row, and read routes stay available):
+  - `GET /api/v1/repos/{repoId}/release-plans?state=&component=`, `POST .../release-plans`
+    (validates `planId` against over-long ids, control characters, NUL and path
+    separators; computes deterministic risk score and `migrations.go` AST collision checks;
+    auto-admits `patch` plans into `active`, opens `release-plan-approve` cards
+    for `batchable`/`solo` plans; gated by release ownership), `GET .../release-plans/{planId}`
+    (includes linked qualifications and `waitingReason` when paused for a release
+    owner), `POST .../release-plans/{planId}/freeze` (allowed for a supervisor even
+    while an admin owns the release; audits `ownerName`, emits a
+    `release-owner`/`release-plan-frozen` wake, and warns a non-owner admin; no
+    unfreeze route exists), and *human* `POST .../release-plans/{planId}/promote`
+    (verifies exact `head_sha` passing/waived attestation; `409 rc-qualification-required`
+    otherwise; warns a non-owner admin).
+  - `GET /api/v1/repos/{repoId}/release-qualifications?head_sha=&plan_id=&status=`,
+    `POST .../release-qualifications` (requires a full-length 40- or 64-char hex
+    `headSha` normalized to lowercase, rejects abbreviated SHAs and client-set
+    `waived` or `superseded` with `400`, preserves admin waivers against
+    supervisor overwrites with `403 qualification-waived` and never supersedes
+    waived rows when another SHA is recorded, records
+    `lotan.release.readiness/v1` attestation ungated, enforces `<=20m` Layer 1,
+    `<=15m` Layer 2, and `<=max_rc_cycles` caps, supersedes older non-waived
+    SHAs, and suppresses automatic advance to `promoting` while an admin owns
+    the release), and *human* `POST .../release-qualifications/{qualId}/waive`
+    (audited `RoleAdmin` waiver pinned to `head_sha` with non-empty `reason`
+    `<=1024B`; warns a non-owner admin).
+  - `GET /api/v1/repos/{repoId}/release-promotions?ring=&status=` and
+    `POST .../release-promotions/{promoId}/soak-result` (`healthy` is accepted
+    only for `ring1_prod_soak` promotions in `soaking` or `deploying` state
+    without an active `release_hold` or frozen/cancelled/`needs_human` plan —
+    returning `409` otherwise — opens `ring2_fleet`, releases the plan, is
+    idempotent on an already-`healthy` promotion without overwriting an
+    existing Ring 2 row, and is gated by release ownership; `failed` is never
+    gated, runs automatic rollback only when the promotion is the current Ring 1
+    promotion in `soaking`/`deploying` with its own linked deploy soak still
+    running — never falling back to another soak — and otherwise records/audits
+    the failure, engages `release_hold` and `patch-only`, freezes queued plans,
+    and wakes a person without changing what is deployed, staying idempotent on
+    repeats).
+  - `POST /api/v1/repos/{repoId}/prs/{number}/merge` enforces active plan and
+    readiness gates (`409 release-plan-blocked`, `migration-version-collision`,
+    `rc-qualification-required`, `release-promote-approval-required`), while
+    preserving `release-train-blocked` for existing release-train holds.
+  - Approving `release-plan-approve` or `release-promote` cards via
+    `POST /api/v1/approvals/{approvalId}/decide` runs fail-closed pre-checks
+    before resolving the card (any `409` leaves the card `pending`).
 - `GET /api/v1/repos/{repoId}/release-owner`, *Human* `PUT .../release-owner`
   (`{"prs"?,"epics"?,"note"?,"expectedGeneration"?}`; `409 owner-changed` on a
   stale generation) and *Human* `DELETE .../release-owner`: at most one recorded
@@ -853,17 +915,24 @@ is audited as `denied`.
   `hub_flow_state` under `flow_name = "release-owner"`); no record means the
   supervisor owns the release. Changes are audited (`release_owner.take`,
   `release_owner.return`), publish a `release-train` SSE event and wake
-  connected supervisors (`release-owner-changed`). While an admin owns the
-  release, a `supervisor` token is refused `409 release-owned-by-other` (naming
-  the owner, audited `denied`) on merge, closeout and update-branch of listed
-  and Release Please PRs, `bead create` with `fixesBead` equal to a listed epic
-  or one of its children (`503` if the parent lookup fails), and `deploy` and
-  manual `rollback` for that repository (the hub's own rollback of a failed
-  soak is not gated); `closeout` and `ReleasePRManager` skip merges of those PRs
-  while conflict handling, CI nudges, tracking and approval cards continue. A
-  non-owner admin proceeds with `warnings: ["release-owned-by:<name>"]` in the
-  reply and `detail.ownerConflict: true` in the audit row (including when
-  approving `release-pr-merge` or `deploy` cards via
+  connected supervisors (`release-owner-changed`). Principle: while an admin owns
+  the release, only the owner moves it forward; stopping it and recording facts
+  stay possible. A `supervisor` token is refused `409 release-owned-by-other`
+  (naming the owner, audited `denied`) on merge, closeout and update-branch of
+  listed and Release Please PRs, `bead create` with `fixesBead` equal to a listed
+  epic or one of its children (`503` if the parent lookup fails), `deploy` and
+  manual `rollback`, `POST .../release-plans`, and `POST .../soak-result` with
+  `result = "healthy"`. Manual `/freeze`, recording `/release-qualifications`
+  (with auto-advance suppressed), failed `soak-result`, hub-initiated rollback and
+  auto-freeze after a failed soak, and all `GET` reads stay ungated. `closeout`,
+  `ReleasePRManager`, and `ReleasePipelineManager` skip automatic merge, admit,
+  staging deploy, promote, and Ring 2 fleet promotion steps while owned (recording
+  `waitingReason` on the plan and clearing it on return) while conflict handling,
+  CI nudges, tracking and approval cards continue. A non-owner admin proceeds with
+  `warnings: ["release-owned-by:<name>"]` in the reply and `detail.ownerConflict:
+  true` in the audit row (including on `/release-plans`, `/freeze`, `/promote`,
+  `/waive`, healthy `/soak-result`, and approving `release-pr-merge`, `deploy`,
+  `release-plan-approve`, or `release-promote` cards via
   `POST /api/v1/approvals/{approvalId}/decide`, where an owner approval also
   refreshes `lastActiveAt`). Ownership does not
   expire; after 12 hours without an owner action the hub raises one
@@ -974,6 +1043,17 @@ state in `hub_release_prs` (migration v6):
   repo, PR number, `head_sha`, `merge_method`, component, version, and bump
   kind; deciding `approve` via `POST /api/v1/approvals/{approvalId}/decide` runs
   the fail-closed pre-checks above and executes the merge server-side.
+- **RC attestation gate (agentic release pipeline, opt-in):** when the trusted
+  release pipeline is enabled for a repository with attestation required,
+  `ReleasePRManager` consults `hubsupervisor.AttestationGate` before merging or
+  raising a merge card: a ready PR stays `held` with `last_error = "awaiting RC
+  qualification for <sha7>"` until its exact `head_sha` holds a `passed` (with
+  Ring 0b staging when its plan requires it) or admin-`waived` qualification,
+  and, for a solo plan or a major bump, an approved `release-promote` card for
+  that head (`"awaiting release-promote approval for <sha7>"`). A head move
+  supersedes the component's older qualifications. The merge request carries
+  the same `ReleaseReadiness` gate to `hubcloseout.CheckMerge`. Without the
+  pipeline the manager behaves as above.
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).
@@ -1229,13 +1309,16 @@ action disabled.
   `localStorage` under `lotan.hubui.theme`, and an inline script in
   `index.html` applies it before first paint. Terminals re-theme live without reattaching.
 - **Confirmations.** Destructive and irreversible actions share one
-  `ConfirmDialog`: an accessible alert dialog with an explicit verb. Only Abort
+  `ConfirmDialog`: an accessible alert dialog with an explicit verb. Abort
   lease, Clear exhausted and Kill pane show an optional reason field (256 bytes
-  at most); the hub audit-logs all three reasons, with secrets redacted. The dashboard does
+  at most); the release pipeline's Promote (a note), Freeze and Report soak
+  failure show an optional one and Waive a required one (1024 bytes at most).
+  The hub audit-logs every reason, with secrets redacted. The dashboard does
   not use `window.confirm()`. The dialog guards Forget client, Abort
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
   Recycle session, Self-release, Take over release ownership, Return release
-  ownership to supervisor, Kill and Remove terminal, and Revoke token.
+  ownership to supervisor, Kill and Remove terminal, Revoke token, and the
+  Releases tab's Promote, Freeze, Waive, Mark healthy and Report failure.
 - **Overview** (`/`): a KPI strip, the **Supervisor** section (each supervisor's
   liveness, host, status text, last-seen age, and an Attach link when its
   terminal is on a live client), the **Shared repositories** section (one panel
@@ -1257,7 +1340,14 @@ action disabled.
   **Active release PRs** panel lists tracked Release Please PRs across
   repositories (`GET /api/v1/release-prs`, live-updated on `release-prs` SSE;
   hidden when none are tracked). Pending `release-pr-merge` approval cards show
-  the pinned PR, component, version, bump kind, and head SHA.
+  the pinned PR, component, version, bump kind, and head SHA; a
+  `release-plan-approve` card shows the plan, its train kind (`patch`,
+  `batchable`, `solo`), risk score and reasons, target version and admitted
+  items; a `release-promote` card shows the plan and the exact head SHA and RC
+  tag it promotes. Both link to the repository's Releases tab when a loop on
+  it is registered. The action audit log's filter offers the `release_plan.*`,
+  `release_qual.*` and `release_promo.*` actions and re-fetches on
+  `release-pipeline` events.
 - **Supervisor workstation** (`/supervisors/{id}`): two columns from 1024 px. The
   primary column holds the chat and wake stream, which follows
   `GET /api/v1/supervisors/{id}/events`, keeps its place while you read
@@ -1303,7 +1393,7 @@ action disabled.
   **Return to supervisor** (both behind a confirmation dialog) updated live on
   `release-train` SSE events, and held PRs with `Update branch` and admin `Merge` override), a **Release
   PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
-  + `release-prs` SSE, hidden when none are tracked), and seven tabs:
+  + `release-prs` SSE, hidden when none are tracked), and eight tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -1358,6 +1448,31 @@ action disabled.
     no resume, retro or rollback controls (`lotan defect`, `lotan rollback`).
     A standalone loop, a hub without `[flows.defects]` (`501`), an empty
     repository and a failed load (with Retry) each show their own state.
+  - *Releases* (`/repos/{client}/releases`): the agentic release pipeline of
+    the hub repository. A banner when the release train is frozen (release
+    hold, with its reason). The **release plan** card (the newest plan still
+    in flight; *All release plans* switches to another): train kind and state,
+    the risk score against the solo threshold with its reasons, a migration
+    version collision as a blocking banner, a frozen plan's reason, exhausted
+    RC cycles, the plan-approval, promotion-approval and Ring 0b staging gates,
+    claimed migration versions, the RC cycle count and the admitted items, with
+    **Promote** (enabled once the plan's RC head has a passing or admin-waived
+    attestation) and **Freeze**. The **RC qualification & attestation** panel:
+    status and whether it attests the plan's head, RC tag, head and cycle
+    `N/max`, Layer 1 and Layer 2 elapsed against their `20m` and `15m` caps,
+    Ring 0b staging, Golden Tier A and B with cost, filed beads, any waiver,
+    earlier qualifications, and **Waive**. The **promotion rings** tracker:
+    Ring 0 (RC sandbox), Ring 0b (staging, or not required), Ring 1
+    (production soak) and Ring 2 (fleet rollout), each with its release tag,
+    commit, failure reason and fix bead; a soaking Ring 1 offers **Mark
+    healthy** and **Report failure** (which freezes the train). It reads
+    `GET .../release-plans`, `.../release-qualifications` and
+    `.../release-promotions`, re-fetched on the repository's
+    `release-pipeline` events and on a reconnect. Promote and Waive are
+    admin-only on the hub; a refusal (`403`, or a `409` such as
+    `rc-qualification-required`) stays in the dialog. A standalone loop, a hub
+    without the pipeline (`404`), a repository with no plans and a failed load
+    (with Retry) each show their own state.
 
 ### Building and developing the dashboard
 
@@ -1377,10 +1492,23 @@ output is committed**.
   Playwright with `@axe-core/playwright` in Chromium against WCAG 2.2 AA. The
   tests run `vite preview` on `dist/` and mock every hub REST and SSE call
   (`e2e/fixtures.ts`), so no `lotan-server` runs. Each spec (`shell`,
-  `overview-repos`, `supervisors`, `ops-screens`) runs at desktop (1440 px) and
+  `overview-repos`, `supervisors`, `ops-screens`, `releases`) runs at desktop (1440 px) and
   mobile (390 px) widths in dark and light themes, and fails on a console or
   page error. Screenshots land in `internal/hubui/web/test-results/screenshots`
   and the HTML report in `playwright-report/`; both are gitignored.
+- `mise run hubui:verify:live` (`npm run verify:live`,
+  `playwright.live.config.ts`) runs the unmocked suite in `e2e-live/` against
+  a running `lotan-server` at `HUBUI_LIVE_BASE_URL`, signing in with
+  `HUBUI_LIVE_TOKEN` through `POST /api/v1/auth/session`. Nothing is
+  intercepted and the browser's own `EventSource` follows the event stream. It
+  checks the HttpOnly session cookie, live `release-pipeline`, `approvals` and
+  `release-train` events, dotted SPA routes and WCAG 2.2 AA in the same four
+  projects, and fails on any console or page error. The event journey writes
+  to the hub: it creates a throwaway batchable release plan, rejects its card
+  at once and re-asserts the deploy hold unchanged. `HUBUI_LIVE_READONLY=1`
+  skips that journey. Without both variables every test skips, unless
+  `HUBUI_LIVE_STRICT=1` makes that a failure. The RC sandbox runs it against
+  the RC's container. Screenshots land in `test-results/live/screenshots`.
 - `mise run hubui:verify:setup` installs Chromium with its OS packages
   (`npx playwright install --with-deps chromium`; it may need sudo). Run it once
   on a fresh Linux host and in CI, where it is part of the `web-and-harness`

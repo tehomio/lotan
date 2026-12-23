@@ -221,13 +221,17 @@ const (
 	RoleWebhook = "webhook"
 )
 
-// Reserved actor names for built-in credentials and unauthenticated calls;
-// token creation refuses them.
+// Reserved actor names for built-in credentials, hub-initiated work, and
+// unauthenticated calls; token creation refuses them.
 const (
-	ActorAdminTokenFile  = "admin-token-file"
-	ActorDashboard       = "dashboard"
-	ActorInsecureNoAuth  = "insecure-no-auth"
-	ActorUnauthenticated = "unauthenticated"
+	ActorAdminTokenFile     = "admin-token-file"
+	ActorDashboard          = "dashboard"
+	ActorInsecureNoAuth     = "insecure-no-auth"
+	ActorUnauthenticated    = "unauthenticated"
+	ActorHubServer          = hubstore.DefaultHubActor
+	ActorHubSupervisor      = "hubsupervisor"
+	ActorHubCloseout        = "hubcloseout"
+	ActorHubServerReconcile = "lotan-server:reconcile"
 )
 
 // HeaderLotanActor is the optional hint header sent by the supervisor runtime
@@ -238,13 +242,17 @@ const HeaderLotanActor = "X-Lotan-Actor"
 var declaredActorPattern = regexp.MustCompile(`^[a-z]+/[A-Za-z0-9._-]{1,64}$`)
 
 // IsReservedActorName reports whether name is reserved for a built-in hub
-// credential or unauthenticated call and therefore refused for minted or
-// configured tokens.
+// credential, hub-initiated actor, or unauthenticated call and therefore
+// refused for minted or configured tokens.
 func IsReservedActorName(name string) bool {
 	return strings.EqualFold(name, ActorAdminTokenFile) ||
 		strings.EqualFold(name, ActorDashboard) ||
 		strings.EqualFold(name, ActorInsecureNoAuth) ||
-		strings.EqualFold(name, ActorUnauthenticated)
+		strings.EqualFold(name, ActorUnauthenticated) ||
+		strings.EqualFold(name, ActorHubServer) ||
+		strings.EqualFold(name, ActorHubSupervisor) ||
+		strings.EqualFold(name, ActorHubCloseout) ||
+		strings.EqualFold(name, ActorHubServerReconcile)
 }
 
 // parseDeclaredActor returns v when it matches the X-Lotan-Actor format, or ""
@@ -811,6 +819,12 @@ func humanOnlyRoute(method string, seg []string) bool {
 		if len(seg) >= 6 && seg[4] == "release-train" && (seg[5] == "open" || seg[5] == "holds") {
 			return true
 		}
+		if len(seg) >= 7 && seg[4] == "release-plans" && seg[6] == "promote" {
+			return true
+		}
+		if len(seg) >= 7 && seg[4] == "release-qualifications" && seg[6] == "waive" {
+			return true
+		}
 		if len(seg) >= 7 && seg[4] == "epics" && seg[6] == "acceptance" {
 			return true
 		}
@@ -838,7 +852,7 @@ func supervisorRoute(seg []string) (ok bool, hubRepoID, clientID, leaseID string
 		}
 		if len(seg) >= 5 {
 			switch seg[4] {
-			case "drains", "beads", "prs", "release-train", "deploy", "release-owner", "defects", "soaks", "rollback":
+			case "drains", "beads", "prs", "release-train", "release-plans", "release-qualifications", "release-promotions", "release-owner", "deploy", "defects", "soaks", "rollback":
 				return true, seg[3], "", ""
 			}
 		}

@@ -1606,3 +1606,242 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 	})
 	p.terminate()
 }
+
+// ---- IT-SUP-11 --------------------------------------------------------------
+
+// TestITSup11ReleasePipelineCLIGoldenSuiteAndConfig exercises the release
+// pipeline CLI, two-tier Golden Bug-Bead Regression Suite, and configuration
+// trust boundaries through the compiled lotan binary:
+//  1. legacy `lotan release --run <id>` teardown coexists with `lotan release
+//     plan|golden`;
+//  2. committable data-only `[release.pipeline]` in `.agents/lifecycle.toml`
+//     resolves cleanly in `lotan release plan --local --json`, while an
+//     out-of-range cap (`deterministic_timeout_minutes = 30`) fails closed;
+//  3. local-only `[release_pipeline]` in committed `.agents/lotan.toml` is
+//     refused with exit 2;
+//  4. `lotan release golden scaffold|validate|run|graduate` validates
+//     `.agents/benchmarks/release-regression/`, executes Tier A deterministic
+//     replays offline with zero model calls against the compiled RC binary
+//     (passing and failing closed), graduates a task (and `lotan bench
+//     validate` rejects graduated tasks missing `graduated_test`), and
+//     refuses `--tier agentic` with exit 2 without `--approve-model-run`.
+func TestITSup11ReleasePipelineCLIGoldenSuiteAndConfig(t *testing.T) {
+	t.Parallel()
+	ctx := itest.Register(t, itest.Scenario{
+		ID:       "IT-SUP-11",
+		Boundary: "supervisor",
+		SpecRefs: []string{
+			"openspec/specs/lotan/cli/spec.md#Release pipeline CLI subcommands preserving legacy run teardown",
+			"openspec/specs/lotan/cli/spec.md#Two-tier Golden Bug-Bead Regression CLI execution and cost gating",
+			"openspec/specs/lotan/configuration/spec.md#Committable data-only `[release.pipeline]` lifecycle table",
+			"openspec/specs/lotan/bench/spec.md#Golden Bug-Bead Regression metadata, auto-scaffolding, and graduation atop `internal/bench`",
+		},
+	})
+	p := 1
+	w := newSupWorld(t, ctx, &BdState{
+		Actor: "itest",
+		Beads: []BdBead{{
+			Record:   beads.Record{ID: "app-rel-1", Title: "Legacy release run", Status: beads.StatusInProgress, IssueType: "task", Priority: &p},
+			Assignee: "itest",
+		}},
+	}, nil)
+
+	// 1. Legacy `lotan release --run` teardown coexists with release pipeline sub-verbs.
+	var cfgDoc struct {
+		StateDir string `json:"state_dir"`
+	}
+	res := w.lotan(w.Repo, "--json", "config")
+	if res.Code != 0 {
+		t.Fatalf("lotan config --json: exit %d\nstderr: %s", res.Code, res.Stderr)
+	}
+	decodeJSON(t, "lotan config --json", res.Stdout, &cfgDoc)
+	writeFile(t, filepath.Join(cfgDoc.StateDir, "runs", "app-rel-1", "journal.jsonl"),
+		`{"seq":1,"ts":"2026-12-22T00:00:00Z","run":"app-rel-1","event":"run.claimed","actor":"scheduler","data":{"bead":"app-rel-1","branch":"main"}}`+"\n", 0o600)
+	if res := w.lotan(w.Repo, "release", "--run", "app-rel-1", "--keep-bead", "--reason", "legacy teardown"); res.Code != 0 ||
+		!strings.Contains(res.Stdout, "released app-rel-1: legacy teardown") {
+		t.Fatalf("legacy lotan release --run: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+
+	// 2. Committable data-only [release.pipeline] lifecycle table: valid layering + fail-closed validation.
+	lifecyclePath := filepath.Join(w.Repo, ".agents", "lifecycle.toml")
+	validLifecycle := `[release.pipeline]
+archetype = "versioned-artifact"
+deterministic_timeout_minutes = 20
+agentic_timeout_minutes = 15
+max_rc_cycles = 2
+staging_required_for = ["solo", "migration", "ui"]
+golden_dataset_dir = ".agents/benchmarks/release-regression"
+tier_a_timeout_minutes = 5
+tier_b_max_tasks = 6
+tier_b_max_cost_usd = 5.0
+
+[release.pipeline.risk_paths]
+solo_prefixes = ["internal/hubstore/migrations.go", "proto/"]
+solo_tokens = ["auth", "vault"]
+migration_files = ["internal/hubstore/migrations.go"]
+proto_files = ["proto/lotan/hub/v1/hub.proto"]
+`
+	writeFile(t, lifecyclePath, validLifecycle, 0o644)
+
+	// Make a feature commit touching migrations.go so `lotan release plan --local --json` scores solo.
+	w.Git("checkout", "--quiet", "-b", "feat/mig")
+	writeFile(t, filepath.Join(w.Repo, "internal", "hubstore", "migrations.go"), "package hubstore\nvar migrations = []migration{{version: 1}, {version: 2}}\n", 0o644)
+	w.Git("add", ".")
+	w.Git("commit", "--quiet", "-m", "feat: add migration v2")
+
+	var planDoc struct {
+		Schema string `json:"schema"`
+		Mode   string `json:"mode"`
+		Risk   *struct {
+			TrainKind string `json:"train_kind"`
+			Score     int    `json:"score"`
+		} `json:"risk"`
+	}
+	res = w.lotan(w.Repo, "release", "plan", "--local", "--base", "origin/main", "--json")
+	if res.Code != 0 {
+		t.Fatalf("lotan release plan --local --json: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	decodeJSON(t, "lotan release plan --local --json", res.Stdout, &planDoc)
+	if planDoc.Schema != "lotan.release.plan/v1" || planDoc.Mode != "local" || planDoc.Risk == nil || planDoc.Risk.TrainKind != "solo" {
+		t.Fatalf("release plan --local = %+v, want lotan.release.plan/v1 local solo", planDoc)
+	}
+
+	// An out-of-bounds [release.pipeline] cap fails validation closed naming the key.
+	writeFile(t, lifecyclePath, "[release.pipeline]\ndeterministic_timeout_minutes = 30\n", 0o644)
+	if bad := w.lotan(w.Repo, "release", "plan", "--local", "--base", "origin/main", "--json"); bad.Code == 0 || !strings.Contains(bad.Stderr, "deterministic_timeout_minutes") {
+		t.Errorf("invalid [release.pipeline] (deterministic_timeout_minutes): exit %d, stderr %q; want non-zero naming deterministic_timeout_minutes", bad.Code, bad.Stderr)
+	}
+	writeFile(t, lifecyclePath, validLifecycle, 0o644)
+
+	// 3. Local-only [release_pipeline] in committed .agents/lotan.toml is refused exit 2.
+	committedCfg := filepath.Join(w.Repo, ".agents", "lotan.toml")
+	writeFile(t, committedCfg, "[release_pipeline]\ngolden_max_cost_usd = 4.0\n", 0o644)
+	if bad := w.lotan(w.Repo, "--json", "config"); bad.Code != 2 || !strings.Contains(bad.Stderr, "release_pipeline") {
+		t.Errorf("committed [release_pipeline]: exit %d, stderr %q; want exit 2 naming release_pipeline", bad.Code, bad.Stderr)
+	}
+	if err := os.Remove(committedCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Golden Bug-Bead Regression Suite: scaffold, validate, Tier A run (pass + fail), graduate, Tier B gate.
+	datasetDir := filepath.Join(w.Repo, ".agents", "benchmarks", "release-regression")
+	writeFile(t, filepath.Join(datasetDir, "bench.toml"), `schema_version = 1
+dataset_id = "itest-release-regression"
+dataset_version = "2026.12.1"
+kind = "release-regression"
+default_repeats = 1
+default_judge_model = "anthropic/claude-sonnet-5-6"
+
+[guardrails]
+max_usd_delta_pct = 25.0
+max_token_tax_pct = 30.0
+min_cache_hit_ratio = 0.25
+min_pass_pow_k_delta = 0.0
+max_sign_test_p = 0.10
+`, 0o644)
+
+	var scaffoldDoc struct {
+		Schema   string `json:"schema"`
+		TaskID   string `json:"task_id"`
+		TaskFile string `json:"task_file"`
+	}
+	res = w.lotan(w.Repo, "release", "golden", "scaffold",
+		"--bead", "app-bug1",
+		"--escaped", "v0.18.0",
+		"--tier", "deterministic",
+		"--title", "verify RC binary version check",
+		"--components", "cli",
+		"--risk", "7",
+		"--json")
+	if res.Code != 0 {
+		t.Fatalf("lotan release golden scaffold: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	decodeJSON(t, "release golden scaffold", res.Stdout, &scaffoldDoc)
+	if scaffoldDoc.Schema != "lotan.release.golden.scaffold/v1" || scaffoldDoc.TaskID != "app-bug1" {
+		t.Fatalf("scaffold doc = %+v, want app-bug1", scaffoldDoc)
+	}
+
+	var valDoc struct {
+		Schema      string `json:"schema"`
+		Valid       bool   `json:"valid"`
+		ActiveTierA int    `json:"active_tier_a"`
+		Graduated   int    `json:"graduated"`
+	}
+	res = w.lotan(w.Repo, "release", "golden", "validate", "--json")
+	if res.Code != 0 {
+		t.Fatalf("lotan release golden validate: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	decodeJSON(t, "release golden validate", res.Stdout, &valDoc)
+	if valDoc.Schema != "lotan.release.golden.validate/v1" || !valDoc.Valid || valDoc.ActiveTierA != 1 || valDoc.Graduated != 0 {
+		t.Fatalf("validate doc = %+v, want valid with 1 active Tier A task", valDoc)
+	}
+
+	// Replace the starter replay.sh with a real check against $LOTAN_RC_BIN --version, then verify pass and fail-closed.
+	replayPath := filepath.Join(datasetDir, "fixtures", "app-bug1", "replay.sh")
+	writeFile(t, replayPath, "#!/bin/sh\nset -eu\n\"$LOTAN_RC_BIN\" --version >/dev/null\n", 0o755)
+	var runDoc struct {
+		Schema     string  `json:"schema"`
+		Tier       string  `json:"tier"`
+		Status     string  `json:"status"`
+		TasksTotal int     `json:"tasks_total"`
+		Passed     int     `json:"passed"`
+		CostUSD    float64 `json:"cost_usd"`
+	}
+	res = w.lotan(w.Repo, "release", "golden", "run", "--tier", "deterministic",
+		"--rc-bin", bins.Lotan, "--rc-server-bin", bins.Server, "--json")
+	if res.Code != 0 {
+		t.Fatalf("golden Tier A pass run: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	decodeJSON(t, "golden Tier A pass", res.Stdout, &runDoc)
+	if runDoc.Schema != "lotan.release.golden.run/v1" || runDoc.Tier != "deterministic" ||
+		runDoc.Status != "passed" || runDoc.TasksTotal != 1 || runDoc.Passed != 1 || runDoc.CostUSD != 0 {
+		t.Fatalf("golden Tier A pass doc = %+v, want passed 1/1 cost 0", runDoc)
+	}
+
+	// Failing replay must fail closed with non-zero exit.
+	writeFile(t, replayPath, "#!/bin/sh\nexit 1\n", 0o755)
+	if bad := w.lotan(w.Repo, "release", "golden", "run", "--tier", "deterministic",
+		"--rc-bin", bins.Lotan, "--rc-server-bin", bins.Server, "--json"); bad.Code == 0 || !strings.Contains(bad.Stdout, `"failed"`) {
+		t.Fatalf("golden Tier A fail run: exit %d\nstdout: %s\nstderr: %s\nwant non-zero with status failed", bad.Code, bad.Stdout, bad.Stderr)
+	}
+
+	// Graduate the task -> active Tier A drops to 0, graduated becomes 1.
+	var gradDoc struct {
+		Schema        string `json:"schema"`
+		Status        string `json:"status"`
+		GraduatedTest string `json:"graduated_test"`
+	}
+	res = w.lotan(w.Repo, "release", "golden", "graduate", "--task", "app-bug1", "--test", "internal/itest.IT-SUP-11", "--json")
+	if res.Code != 0 {
+		t.Fatalf("lotan release golden graduate: exit %d\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	decodeJSON(t, "release golden graduate", res.Stdout, &gradDoc)
+	if gradDoc.Schema != "lotan.release.golden.graduate/v1" || gradDoc.Status != "graduated" || gradDoc.GraduatedTest != "internal/itest.IT-SUP-11" {
+		t.Fatalf("graduate doc = %+v", gradDoc)
+	}
+	res = w.lotan(w.Repo, "release", "golden", "validate", "--json")
+	if res.Code != 0 {
+		t.Fatalf("validate after graduate: exit %d\n%s\n%s", res.Code, res.Stdout, res.Stderr)
+	}
+	decodeJSON(t, "validate after graduate", res.Stdout, &valDoc)
+	if !valDoc.Valid || valDoc.ActiveTierA != 0 || valDoc.Graduated != 1 {
+		t.Fatalf("validate after graduate = %+v, want active_tier_a=0 graduated=1", valDoc)
+	}
+
+	// Tier B without --approve-model-run MUST exit 2 before starting any trial.
+	if bad := w.lotan(w.Repo, "release", "golden", "run", "--tier", "agentic"); bad.Code != 2 || !strings.Contains(bad.Stderr, "--approve-model-run") {
+		t.Fatalf("golden Tier B without approval: exit %d, stderr %q; want exit 2 naming --approve-model-run", bad.Code, bad.Stderr)
+	}
+
+	// Clearing graduated_test on a graduated task must fail `lotan bench validate`.
+	taskPath := filepath.Join(datasetDir, scaffoldDoc.TaskFile)
+	taskRaw, err := os.ReadFile(taskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := strings.Replace(string(taskRaw), `graduated_test = "internal/itest.IT-SUP-11"`, `graduated_test = ""`, 1)
+	writeFile(t, taskPath, broken, 0o644)
+	if bad := w.lotan(w.Repo, "bench", "validate", datasetDir); bad.Code == 0 || !strings.Contains(bad.Stdout+bad.Stderr, "graduated_test") {
+		t.Fatalf("lotan bench validate accepted graduated task with empty graduated_test (exit %d):\nstdout: %s\nstderr: %s", bad.Code, bad.Stdout, bad.Stderr)
+	}
+}

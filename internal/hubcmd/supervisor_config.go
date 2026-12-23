@@ -61,6 +61,15 @@ const (
 	maxReleasePRSyncCooldown     = 30 * time.Minute
 	minReleaseTimeoutMinutes     = 1
 	maxReleaseTimeoutMinutes     = 240
+
+	// [release_pipeline] defaults and bounds.
+	DefaultReleasePipelineInterval     = hubsupervisor.DefaultReleasePipelineInterval
+	minReleasePipelineInterval         = 30 * time.Second
+	maxReleasePipelineInterval         = time.Hour
+	maxReleasePipelineDeterministicCap = 20 * time.Minute
+	maxReleasePipelineAgenticCap       = 15 * time.Minute
+	minReleasePipelineRCCycles         = 1
+	maxReleasePipelineRCCycles         = hubsupervisor.MaxRCCyclesCeiling
 )
 
 // Names of the flows lotan-server can host from --supervisor-config.
@@ -121,6 +130,32 @@ type RepoOverride struct {
 	// Release is the trusted [repos."<id>".release] policy; the zero value
 	// (Mode "") when the repository configures none.
 	Release hubsupervisor.ReleaseRepoPolicy
+	// ReleasePipeline is the trusted [repos."<id>".release_pipeline] override.
+	ReleasePipeline RepoReleasePipelineOverride
+}
+
+// ReleasePipelineConfig is the trusted server-side [release_pipeline] table.
+type ReleasePipelineConfig struct {
+	Enabled                        bool
+	PollInterval                   time.Duration
+	RequireAttestationForReleasePR bool
+	DeterministicCap               time.Duration
+	AgenticCap                     time.Duration
+	MaxRCCycles                    int
+}
+
+// RepoReleasePipelineOverride holds per-repository release pipeline overrides
+// under [repos."<id>".release_pipeline].
+type RepoReleasePipelineOverride struct {
+	Enabled                        *bool
+	Archetype                      string
+	RCQualifyWorkflow              string
+	StagingAdapter                 string
+	ProdSoakAdapter                string
+	FreezeOnSoakFailure            *bool
+	AutoFileFixBead                *bool
+	RequireAttestationForReleasePR *bool
+	MaxRCCycles                    *int
 }
 
 // RepoAcceptanceOverride holds per-repository epic acceptance gate overrides
@@ -195,6 +230,8 @@ type SupervisorConfig struct {
 	ReleasePRsInterval    time.Duration
 	ReleasePRNudgeAfter   time.Duration
 	ReleasePRSyncCooldown time.Duration
+	// ReleasePipeline is the trusted [release_pipeline] configuration.
+	ReleasePipeline ReleasePipelineConfig
 	// Dependencies selects pending dependency-update pull requests for the
 	// release-train API and branch syncer exclusion.
 	Dependencies releasetrain.DepMatcher
@@ -221,6 +258,13 @@ func DefaultSupervisorConfig() SupervisorConfig {
 		ReleasePRsInterval:    DefaultReleasePRsInterval,
 		ReleasePRNudgeAfter:   DefaultReleasePRNudgeAfter,
 		ReleasePRSyncCooldown: DefaultReleasePRSyncCooldown,
+		ReleasePipeline: ReleasePipelineConfig{
+			PollInterval:                   DefaultReleasePipelineInterval,
+			RequireAttestationForReleasePR: true,
+			DeterministicCap:               maxReleasePipelineDeterministicCap,
+			AgenticCap:                     maxReleasePipelineAgenticCap,
+			MaxRCCycles:                    maxReleasePipelineRCCycles,
+		},
 	}
 }
 
@@ -238,8 +282,74 @@ func (c SupervisorConfig) ValidateWithRuntime(hasForge bool) error {
 		if id := c.releasePleaseRepo(); id != "" {
 			return fmt.Errorf("repos.%s.release: mode %q requires a server forge ([forge] or --forge-*)", id, hubsupervisor.ReleaseModeReleasePlease)
 		}
+		if c.ReleasePipeline.Enabled {
+			return errors.New("release_pipeline: enabled requires a server forge ([forge] or --forge-*)")
+		}
+		if id := c.releasePipelineEnabledRepo(); id != "" {
+			return fmt.Errorf("repos.%s.release_pipeline: enabled requires a server forge ([forge] or --forge-*)", id)
+		}
 	}
 	return nil
+}
+
+// releasePipelineEnabledRepo is the (lowest sorting) configured repository key
+// whose [repos."<id>".release_pipeline] explicitly sets enabled = true, or ""
+// when none does.
+func (c SupervisorConfig) releasePipelineEnabledRepo() string {
+	var ids []string
+	for id, ov := range c.Repos {
+		if ov.ReleasePipeline.Enabled != nil && *ov.ReleasePipeline.Enabled {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	sort.Strings(ids)
+	return ids[0]
+}
+
+// releasePipelineActive reports whether [release_pipeline] is enabled globally
+// or for at least one configured repository.
+func (c SupervisorConfig) releasePipelineActive() bool {
+	return c.ReleasePipeline.Enabled || c.releasePipelineEnabledRepo() != ""
+}
+
+// ReleasePipelinePolicy is repo's trusted release pipeline policy from
+// [release_pipeline] and [repos."<id>".release_pipeline], matched by hub
+// repository id or repository name; the zero value (disabled) when off.
+func (c SupervisorConfig) ReleasePipelinePolicy(repo hubstore.Repo) hubsupervisor.ReleasePipelineRepoPolicy {
+	ov, hasOv := c.repoOverride(repo)
+	enabled := c.ReleasePipeline.Enabled
+	if hasOv && ov.ReleasePipeline.Enabled != nil {
+		enabled = *ov.ReleasePipeline.Enabled
+	}
+	if !enabled {
+		return hubsupervisor.ReleasePipelineRepoPolicy{}
+	}
+	pol := hubsupervisor.DefaultReleasePipelineRepoPolicy()
+	pol.RequireAttestationForReleasePR = c.ReleasePipeline.RequireAttestationForReleasePR
+	if c.ReleasePipeline.MaxRCCycles > 0 {
+		pol.MaxRCCycles = c.ReleasePipeline.MaxRCCycles
+	}
+	if hasOv {
+		rp := ov.ReleasePipeline
+		if rp.RequireAttestationForReleasePR != nil {
+			pol.RequireAttestationForReleasePR = *rp.RequireAttestationForReleasePR
+		}
+		if rp.MaxRCCycles != nil {
+			pol.MaxRCCycles = *rp.MaxRCCycles
+		}
+		pol.StagingAdapter = rp.StagingAdapter
+		pol.ProdSoakAdapter = rp.ProdSoakAdapter
+		if rp.FreezeOnSoakFailure != nil {
+			pol.FreezeOnSoakFailure = *rp.FreezeOnSoakFailure
+		}
+		if rp.AutoFileFixBead != nil {
+			pol.AutoFileFixBead = *rp.AutoFileFixBead
+		}
+	}
+	return pol
 }
 
 // releasePleaseRepo is the (lowest sorting) configured repository key whose
@@ -274,21 +384,22 @@ func (c SupervisorConfig) ReleasePolicy(repo hubstore.Repo) hubsupervisor.Releas
 }
 
 type supervisorConfigFile struct {
-	Vault        *vaultTable          `toml:"vault"`
-	Forge        *forgeTable          `toml:"forge"`
-	Guardrails   *guardrailsTable     `toml:"guardrails"`
-	Flows        map[string]flowTable `toml:"flows"`
-	Alerts       *alertsTable         `toml:"alerts"`
-	Unblock      *unblockTable        `toml:"unblock"`
-	Closeout     *closeoutTable       `toml:"closeout"`
-	Renovate     *renovateTable       `toml:"renovate"`
-	Deploy       deployTable          `toml:"deploy"`
-	Defects      *defectsTable        `toml:"defects"`
-	Repos        map[string]repoTable `toml:"repos"`
-	ReleaseTrain releaseTrainTable    `toml:"release_train"`
-	ReleasePRs   *releasePRsTable     `toml:"release_prs"`
-	Dependencies dependenciesTable    `toml:"dependencies"`
-	Supervisor   *supervisorTable     `toml:"supervisor"`
+	Vault           *vaultTable           `toml:"vault"`
+	Forge           *forgeTable           `toml:"forge"`
+	Guardrails      *guardrailsTable      `toml:"guardrails"`
+	Flows           map[string]flowTable  `toml:"flows"`
+	Alerts          *alertsTable          `toml:"alerts"`
+	Unblock         *unblockTable         `toml:"unblock"`
+	Closeout        *closeoutTable        `toml:"closeout"`
+	Renovate        *renovateTable        `toml:"renovate"`
+	Deploy          deployTable           `toml:"deploy"`
+	Defects         *defectsTable         `toml:"defects"`
+	Repos           map[string]repoTable  `toml:"repos"`
+	ReleaseTrain    releaseTrainTable     `toml:"release_train"`
+	ReleasePRs      *releasePRsTable      `toml:"release_prs"`
+	ReleasePipeline *releasePipelineTable `toml:"release_pipeline"`
+	Dependencies    dependenciesTable     `toml:"dependencies"`
+	Supervisor      *supervisorTable      `toml:"supervisor"`
 }
 
 // supervisorTable is the [supervisor] table: only [supervisor.budgets]
@@ -471,12 +582,13 @@ type defectWebhookTable struct {
 }
 
 type repoTable struct {
-	Guardrails *guardrailsTable     `toml:"guardrails"`
-	Closeout   *repoCloseoutTable   `toml:"closeout"`
-	Renovate   *repoRenovateTable   `toml:"renovate"`
-	Deploy     *repoDeployTable     `toml:"deploy"`
-	Acceptance *repoAcceptanceTable `toml:"acceptance"`
-	Release    *repoReleaseTable    `toml:"release"`
+	Guardrails      *guardrailsTable          `toml:"guardrails"`
+	Closeout        *repoCloseoutTable        `toml:"closeout"`
+	Renovate        *repoRenovateTable        `toml:"renovate"`
+	Deploy          *repoDeployTable          `toml:"deploy"`
+	Acceptance      *repoAcceptanceTable      `toml:"acceptance"`
+	Release         *repoReleaseTable         `toml:"release"`
+	ReleasePipeline *repoReleasePipelineTable `toml:"release_pipeline"`
 }
 
 type repoAcceptanceTable struct {
@@ -489,6 +601,29 @@ type releasePRsTable struct {
 	PollInterval string `toml:"poll_interval"`
 	NudgeAfter   string `toml:"nudge_after"`
 	SyncCooldown string `toml:"sync_cooldown"`
+}
+
+// releasePipelineTable is the [release_pipeline] table.
+type releasePipelineTable struct {
+	Enabled                        *bool  `toml:"enabled"`
+	PollInterval                   string `toml:"poll_interval"`
+	RequireAttestationForReleasePR *bool  `toml:"require_attestation_for_release_pr"`
+	DeterministicCap               string `toml:"deterministic_cap"`
+	AgenticCap                     string `toml:"agentic_cap"`
+	MaxRCCycles                    *int   `toml:"max_rc_cycles"`
+}
+
+// repoReleasePipelineTable is the [repos."<id>".release_pipeline] table.
+type repoReleasePipelineTable struct {
+	Enabled                        *bool  `toml:"enabled"`
+	Archetype                      string `toml:"archetype"`
+	RCQualifyWorkflow              string `toml:"rc_qualify_workflow"`
+	StagingAdapter                 string `toml:"staging_adapter"`
+	ProdSoakAdapter                string `toml:"prod_soak_adapter"`
+	FreezeOnSoakFailure            *bool  `toml:"freeze_on_soak_failure"`
+	AutoFileFixBead                *bool  `toml:"auto_file_fix_bead"`
+	RequireAttestationForReleasePR *bool  `toml:"require_attestation_for_release_pr"`
+	MaxRCCycles                    *int   `toml:"max_rc_cycles"`
 }
 
 // repoReleaseTable is the [repos."<id>".release] table.
@@ -657,6 +792,11 @@ func ParseSupervisorConfig(doc string) (SupervisorConfig, error) {
 	}
 	if raw.ReleasePRs != nil {
 		if err := cfg.applyReleasePRs(*raw.ReleasePRs); err != nil {
+			return SupervisorConfig{}, err
+		}
+	}
+	if raw.ReleasePipeline != nil {
+		if err := cfg.applyReleasePipeline(*raw.ReleasePipeline); err != nil {
 			return SupervisorConfig{}, err
 		}
 	}
@@ -1781,6 +1921,13 @@ func (c *SupervisorConfig) applyRepos(raw map[string]repoTable) error {
 			}
 			ov.Release = rel
 		}
+		if rt.ReleasePipeline != nil {
+			rp, err := parseRepoReleasePipeline(prefix+".release_pipeline", *rt.ReleasePipeline, c.Adapters)
+			if err != nil {
+				return err
+			}
+			ov.ReleasePipeline = rp
+		}
 		out[norm] = ov
 	}
 	c.Repos = out
@@ -1940,6 +2087,87 @@ func checkComponentName(key, name string) error {
 		return fmt.Errorf("%s entries must be non-empty component names without control characters", key)
 	}
 	return nil
+}
+
+func (c *SupervisorConfig) applyReleasePipeline(t releasePipelineTable) error {
+	if t.Enabled != nil {
+		c.ReleasePipeline.Enabled = *t.Enabled
+	}
+	if t.PollInterval != "" {
+		d, err := parsePositiveDuration("release_pipeline.poll_interval", t.PollInterval)
+		if err != nil {
+			return err
+		}
+		if d < minReleasePipelineInterval || d > maxReleasePipelineInterval {
+			return fmt.Errorf("release_pipeline.poll_interval must be between %s and %s", minReleasePipelineInterval, maxReleasePipelineInterval)
+		}
+		c.ReleasePipeline.PollInterval = d
+	}
+	if t.RequireAttestationForReleasePR != nil {
+		c.ReleasePipeline.RequireAttestationForReleasePR = *t.RequireAttestationForReleasePR
+	}
+	if t.DeterministicCap != "" {
+		d, err := parsePositiveDuration("release_pipeline.deterministic_cap", t.DeterministicCap)
+		if err != nil {
+			return err
+		}
+		if d > maxReleasePipelineDeterministicCap {
+			return fmt.Errorf("release_pipeline.deterministic_cap must be at most %s", maxReleasePipelineDeterministicCap)
+		}
+		c.ReleasePipeline.DeterministicCap = d
+	}
+	if t.AgenticCap != "" {
+		d, err := parsePositiveDuration("release_pipeline.agentic_cap", t.AgenticCap)
+		if err != nil {
+			return err
+		}
+		if d > maxReleasePipelineAgenticCap {
+			return fmt.Errorf("release_pipeline.agentic_cap must be at most %s", maxReleasePipelineAgenticCap)
+		}
+		c.ReleasePipeline.AgenticCap = d
+	}
+	if t.MaxRCCycles != nil {
+		v := *t.MaxRCCycles
+		if v < minReleasePipelineRCCycles || v > maxReleasePipelineRCCycles {
+			return fmt.Errorf("release_pipeline.max_rc_cycles must be an integer from %d to %d, not %d", minReleasePipelineRCCycles, maxReleasePipelineRCCycles, v)
+		}
+		c.ReleasePipeline.MaxRCCycles = v
+	}
+	return nil
+}
+
+func parseRepoReleasePipeline(prefix string, t repoReleasePipelineTable, adapters map[string]hubdeploy.DeployAdapterConfig) (RepoReleasePipelineOverride, error) {
+	if t.Archetype != "" && !slices.Contains([]string{
+		hubstore.ReleaseArchetypeVersionedArtifact,
+		hubstore.ReleaseArchetypeStagedMonorepo,
+		hubstore.ReleaseArchetypeContinuousGitOps,
+	}, t.Archetype) {
+		return RepoReleasePipelineOverride{}, fmt.Errorf(`%s.archetype must be %q, %q or %q`,
+			prefix, hubstore.ReleaseArchetypeVersionedArtifact, hubstore.ReleaseArchetypeStagedMonorepo, hubstore.ReleaseArchetypeContinuousGitOps)
+	}
+	if t.RCQualifyWorkflow != "" {
+		if strings.TrimSpace(t.RCQualifyWorkflow) != t.RCQualifyWorkflow || hasControl(t.RCQualifyWorkflow) ||
+			strings.ContainsAny(t.RCQualifyWorkflow, `/\`) || strings.Contains(t.RCQualifyWorkflow, "..") {
+			return RepoReleasePipelineOverride{}, fmt.Errorf("%s.rc_qualify_workflow must be a workflow filename without path separators or control characters", prefix)
+		}
+	}
+	if t.StagingAdapter != "" {
+		if _, ok := adapters[t.StagingAdapter]; !ok {
+			return RepoReleasePipelineOverride{}, fmt.Errorf("%s.staging_adapter %q is not declared in [deploy.adapters]", prefix, t.StagingAdapter)
+		}
+	}
+	if t.ProdSoakAdapter != "" {
+		if _, ok := adapters[t.ProdSoakAdapter]; !ok {
+			return RepoReleasePipelineOverride{}, fmt.Errorf("%s.prod_soak_adapter %q is not declared in [deploy.adapters]", prefix, t.ProdSoakAdapter)
+		}
+	}
+	if t.MaxRCCycles != nil {
+		v := *t.MaxRCCycles
+		if v < minReleasePipelineRCCycles || v > maxReleasePipelineRCCycles {
+			return RepoReleasePipelineOverride{}, fmt.Errorf("%s.max_rc_cycles must be an integer from %d to %d, not %d", prefix, minReleasePipelineRCCycles, maxReleasePipelineRCCycles, v)
+		}
+	}
+	return RepoReleasePipelineOverride(t), nil
 }
 
 func hasControl(s string) bool {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/tehomio/lotan/internal/github"
 	"github.com/tehomio/lotan/internal/hubcloseout"
@@ -46,6 +48,36 @@ func (s failingReleaseStore) UpsertReleasePR(ctx context.Context, pr hubstore.Re
 		return errors.New("disk full")
 	}
 	return s.Store.UpsertReleasePR(ctx, pr)
+}
+
+type freezeBetweenReadAndWriteStore struct {
+	hubstore.Store
+	mu       sync.Mutex
+	planID   string
+	frozen   bool
+	freezeAt time.Time
+}
+
+func (f *freezeBetweenReadAndWriteStore) UpdateReleasePlanIfState(ctx context.Context, p hubstore.ReleasePlan, expectedState string) error {
+	f.mu.Lock()
+	shouldFreeze := !f.frozen && p.PlanID == f.planID && p.State != hubstore.ReleasePlanFrozen
+	if shouldFreeze {
+		f.frozen = true
+	}
+	f.mu.Unlock()
+	if shouldFreeze {
+		// Simulate another writer freezing the plan between transition()'s
+		// GetReleasePlan read and its UpdateReleasePlanIfState write.
+		cur, err := f.GetReleasePlan(ctx, p.PlanID)
+		if err == nil {
+			prev := cur.State
+			cur.State = hubstore.ReleasePlanFrozen
+			cur.FreezeReason = "emergency freeze"
+			cur.UpdatedAt = f.freezeAt
+			_ = f.Store.UpdateReleasePlanIfState(ctx, cur, prev)
+		}
+	}
+	return f.Store.UpdateReleasePlanIfState(ctx, p, expectedState)
 }
 
 type fakeGotPR struct {

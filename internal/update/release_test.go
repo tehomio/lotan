@@ -184,7 +184,7 @@ func TestNewestIn(t *testing.T) {
 		{Tag: "v0.4.0"},
 		{Tag: n1, Prerelease: true},
 		{Tag: n2, Prerelease: true},
-		{Tag: "v0.5.0-rc.1", Prerelease: true},
+		{Tag: "v0.5.0-rc.1.aaaaaaa", Prerelease: true},
 		{Tag: "v0.6.0-nightly.20261011031500.aaaaaaa", Draft: true, Prerelease: true},
 		{Tag: "v0.7.0-nightly.20261012031500.bbbbbbb"},
 		{Tag: "hostdns-abc1234"},
