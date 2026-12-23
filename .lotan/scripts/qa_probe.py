@@ -5,9 +5,10 @@ Usage:
     python3 .lotan/scripts/qa_probe.py [--cwd DIR] [--scratch-dir DIR] [--keep] [--] <command> [args...]
 
 Isolation enforced for every probe:
-- Strips every inherited LOTAN_*, BEADS_*, DOLT_*, SHACHAR_*, and
-  TEVEL_SCHEDULER_* environment variable so the probe cannot reach the parent
-  run, its hub lease, its journal, or the live beads/dolt tracker.
+- Strips every inherited LOTAN_*, BEADS_*, DOLT_*, SHACHAR_*, TEVEL_SCHEDULER_*,
+  HERDR_*, HC_*, ZELLIJ*, and TMUX* environment variable so the probe cannot
+  reach the parent run, its hub lease, its journal, the live beads/dolt
+  tracker, or the host multiplexer.
 - Allocates a fresh scratch root under ${TMPDIR:-/tmp}/lotan-qa-XXXXXX (removed
   on exit unless --keep or --scratch-dir is given) with dedicated HOME,
   XDG_*_HOME, XDG_RUNTIME_DIR, TMPDIR, GOCACHE, GOBIN, and LOTAN_STATE_DIR
@@ -23,11 +24,22 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 
-STRIP_PREFIXES = ("LOTAN_", "BEADS_", "DOLT_", "SHACHAR_", "TEVEL_SCHEDULER_")
+STRIP_PREFIXES = (
+    "LOTAN_",
+    "BEADS_",
+    "DOLT_",
+    "SHACHAR_",
+    "TEVEL_SCHEDULER_",
+    "HERDR_",
+    "HC_",
+    "ZELLIJ",
+    "TMUX",
+)
 
 
 def usage(stream) -> None:
@@ -149,6 +161,29 @@ def build_probe_env(base_env: dict[str, str], scratch_root: Path) -> dict[str, s
     return env
 
 
+class _Terminated(BaseException):
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _terminate_group(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        proc.wait()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     cwd, scratch_dir, keep, cmd, early_exit = parse_args(args)
@@ -163,20 +198,34 @@ def main(argv: list[str] | None = None) -> int:
         scratch_root = Path(tempfile.mkdtemp(prefix="lotan-qa-")).resolve()
         created_scratch = True
 
+    def _on_sigterm(signum: int, _frame: object) -> None:
+        raise _Terminated(signum)
+
+    prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+    proc: subprocess.Popen[bytes] | None = None
     try:
         env = build_probe_env(dict(os.environ), scratch_root)
         try:
-            proc = subprocess.run(cmd, env=env, cwd=cwd, check=False)
+            proc = subprocess.Popen(cmd, env=env, cwd=cwd, start_new_session=True)
         except FileNotFoundError:
             print(f"qa_probe: command not found: {cmd[0]}", file=sys.stderr)
             return 127
         except OSError as exc:
             print(f"qa_probe: failed to execute {cmd[0]}: {exc}", file=sys.stderr)
             return 126
-        if proc.returncode < 0:
-            return 128 + (-proc.returncode)
-        return proc.returncode
+        try:
+            returncode = proc.wait()
+        except _Terminated as exc:
+            return 128 + exc.signum
+        except KeyboardInterrupt:
+            return 128 + signal.SIGINT
+        if returncode < 0:
+            return 128 + (-returncode)
+        return returncode
     finally:
+        if proc is not None:
+            _terminate_group(proc)
+        signal.signal(signal.SIGTERM, prev_sigterm)
         if created_scratch and not keep:
             shutil.rmtree(scratch_root, ignore_errors=True)
 

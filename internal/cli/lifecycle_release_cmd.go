@@ -90,9 +90,13 @@ func executeRelease(values releaseFlags, opts options, cfg config.Config, stdout
 		return lifecycleError(stderr, err.Error())
 	}
 	if values.run == "" && workerProcessAlive(run) && !isOwnTerminalStep(run) {
+		who := "worker"
+		if run.WorkerPID != nil {
+			who = fmt.Sprintf("worker pid %d", *run.WorkerPID)
+		}
 		return lifecycleError(stderr, fmt.Sprintf(
-			"refusing to release live run %s without --run: worker pid %d is still alive and the run is not at its terminal step (pass --run %s to force)",
-			runID, *run.WorkerPID, runID,
+			"refusing to release live run %s without --run: %s is still alive and the run is not at its terminal step (pass --run %s to force)",
+			runID, who, runID,
 		))
 	}
 	reason := values.reason
@@ -342,12 +346,19 @@ func releaseUsage(w io.Writer) {
 	}
 }
 
-// workerProcessAlive reports whether run has a recorded wrapper pid whose
-// agent has not yet reported an exit and whose OS process still exists.
-// Checked via lifecycleOpenProcess so tests can stub liveness deterministically.
+// workerProcessAlive reports whether run's wrapper is still alive: the worker
+// has not yet reported an exit (WorkerExited), and either the caller presents
+// the run's per-spawn token ($LOTAN_SPAWN) or the recorded wrapper pid exists
+// in the caller's pid namespace. The spawn-token branch covers callers inside
+// a pid-namespaced sandbox (--unshare-pid, --die-with-parent), where the host
+// WorkerPID returns ESRCH but a matching spawn token proves the caller is a
+// live descendant of the wrapper.
 func workerProcessAlive(run model.RunState) bool {
-	if run.ExitCode != nil {
+	if run.WorkerExited() {
 		return false
+	}
+	if run.SpawnEnv && run.SpawnToken != "" && worker.DefaultSpawnToken() == run.SpawnToken {
+		return true
 	}
 	if run.WorkerPID == nil || *run.WorkerPID <= 1 || *run.WorkerPID > math.MaxInt32 {
 		return false

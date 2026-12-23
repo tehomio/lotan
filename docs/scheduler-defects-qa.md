@@ -252,18 +252,23 @@ which enforces three layers of isolation so a probe can never reach the live
 scheduler, drop a hub lease, or wipe the host's shared Go build cache:
 
 1. **Scrubbed scratch environment:** `qa_probe.py` strips every inherited
-   `LOTAN_*`, `BEADS_*`, `DOLT_*`, `SHACHAR_*`, and `TEVEL_SCHEDULER_*`
-   variable, creates a temporary `$TMPDIR/lotan-qa-XXXXXX` root with dedicated
-   `HOME`, `XDG_*_HOME`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LOTAN_STATE_DIR`,
-   `GOCACHE`, and `GOBIN` directories (removed on exit), sets
-   `GOTELEMETRY=off`, and exports `LOTAN_QA_PROBE=1`.
+   `LOTAN_*`, `BEADS_*`, `DOLT_*`, `SHACHAR_*`, `TEVEL_SCHEDULER_*`,
+   `HERDR_*`, `HC_*`, `ZELLIJ*`, and `TMUX*` variable, creates a temporary
+   `$TMPDIR/lotan-qa-XXXXXX` root with dedicated `HOME`, `XDG_*_HOME`,
+   `XDG_RUNTIME_DIR`, `TMPDIR`, `LOTAN_STATE_DIR`, `GOCACHE`, and `GOBIN`
+   directories (removed on exit, including on `SIGTERM`), sets
+   `GOTELEMETRY=off`, and exports `LOTAN_QA_PROBE=1`. `GOMODCACHE` stays shared
+   with the host so offline probes do not re-download modules; probes must never
+   run `go clean -modcache`.
 2. **Probe mutating-verb guard:** whenever `$LOTAN_QA_PROBE` is set, `lotan`
    refuses mutating subcommands (`release`, `blocked`, `ask`, `drain`, `disk`,
    `update`, and other state-mutating verbs) fail-closed with exit code `2`
    before opening any config, store, or telemetry pipeline.
 3. **Live-agent `lotan release` guard:** `lotan release` without `--run` refuses
-   to release a run whose recorded worker process (`WorkerPID`, with no
-   `ExitCode`) is still alive unless the run is at its own terminal step
-   (terminal lifecycle or `<workflow>.end` phase, with a matching `$LOTAN_SPAWN`
-   token when the run carries one). Operators releasing a live run explicitly
-   pass `--run <id>`.
+   to release a run whose worker has not exited (`!WorkerExited()`) and is still
+   alive—either because its recorded `WorkerPID` exists or because the caller
+   presents the run's matching `$LOTAN_SPAWN` token (covering pid-namespaced
+   sandboxes where host `WorkerPID` returns `ESRCH`)—unless the run is at its
+   own terminal step (terminal lifecycle or `<workflow>.end` phase, with a
+   matching `$LOTAN_SPAWN` token when the run carries one). Operators releasing
+   a live run explicitly pass `--run <id>`.

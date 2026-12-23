@@ -25,6 +25,8 @@ probes against real built behavior.
   Never reach the live scheduler, live beads tracker, or shared Go build cache,
   and never invoke mutating `lotan` verbs (`release`, `blocked`, `ask`, `drain`,
   `update`, etc.) or `go clean -cache` against the host environment.
+  `GOMODCACHE` stays shared with the host so offline probes do not re-download
+  modules; never run `go clean -modcache`.
 - **Bounded budget.** Honor `[qa] max_probes` and `[qa] timeout_seconds`; stop when the
   budget is reached or changed invariants are exercised.
 - **No committed tests.** Return findings only. On confirmed `must-fix` defects, the

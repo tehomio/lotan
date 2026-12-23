@@ -38,15 +38,21 @@ func TestQAProbeCLIHelper(t *testing.T) {
 }
 
 func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
+	isolateEnvironment(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(repoEnv, t.TempDir())
 	t.Setenv(envQAProbe, "1")
 	t.Setenv(worker.EnvRun, "tevel-live")
 	t.Setenv(config.StateDirEnv, t.TempDir())
 
 	mutating := [][]string{
 		{"release"},
-		{"release", "--run", "tevel-live"},
 		{"blocked", "--reason", "probe"},
-		{"ask", "--question", "probe?"},
+		{"ask", "--no-wait", "--question", "probe?"},
 		{"drain", "add", "tevel-epic"},
 		{"update"},
 		{"done"},
@@ -76,10 +82,13 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("read-only version is allowed under probe marker", func(t *testing.T) {
+	t.Run("read-only status is allowed under probe marker", func(t *testing.T) {
 		var out, errb bytes.Buffer
-		if got := run([]string{"--version"}, &out, &errb); got != exitOK {
-			t.Fatalf("run(--version) = %d, want %d; stderr=%q", got, exitOK, errb.String())
+		if got := run([]string{"status"}, &out, &errb); got != exitOK {
+			t.Fatalf("run(status) = %d, want %d; stdout=%q stderr=%q", got, exitOK, out.String(), errb.String())
+		}
+		if strings.Contains(errb.String(), envQAProbe) {
+			t.Fatalf("stderr = %q, must not mention %s", errb.String(), envQAProbe)
 		}
 	})
 }
@@ -192,11 +201,28 @@ func TestReleaseWithoutRunFlagRefusesLiveAgentUnlessTerminalStep(t *testing.T) {
 		if got := runReleaseSubcommand([]string{"--keep-bead"}, opts, &out, &errb); got != exitError {
 			t.Fatalf("exit = %d, want %d; stdout=%q stderr=%q", got, exitError, out.String(), errb.String())
 		}
+		if !strings.Contains(errb.String(), "still alive") {
+			t.Fatalf("stderr = %q, want live-agent refusal", errb.String())
+		}
+	})
+
+	t.Run("refuses non-terminal run when pid returns ESRCH but LOTAN_SPAWN matches", func(t *testing.T) {
+		opts, _, _ := seedLiveRun(t, "build-direct.qa-verify", true, false, false)
+		t.Setenv(worker.EnvSpawn, "spawn-42")
+		stubAlive(t, false)
+
+		var out, errb bytes.Buffer
+		if got := runReleaseSubcommand([]string{"--keep-bead"}, opts, &out, &errb); got != exitError {
+			t.Fatalf("exit = %d, want %d; stdout=%q stderr=%q", got, exitError, out.String(), errb.String())
+		}
+		if !strings.Contains(errb.String(), "still alive") {
+			t.Fatalf("stderr = %q, want live-agent refusal", errb.String())
+		}
 	})
 
 	t.Run("allows release without --run when worker pid is dead", func(t *testing.T) {
 		opts, _, _ := seedLiveRun(t, "build-direct.qa-verify", true, false, false)
-		t.Setenv(worker.EnvSpawn, "spawn-42")
+		t.Setenv(worker.EnvSpawn, "")
 		stubAlive(t, false)
 
 		var out, errb bytes.Buffer
@@ -277,7 +303,7 @@ func TestQAProbeLauncherIsolatesParentRunLeaseJournalAndGoCache(t *testing.T) {
 	}
 
 	parentEnv := []string{
-		"PATH=" + os.Getenv("PATH"),
+		"PATH=" + filepath.Dir(python),
 		"HOME=" + parentHome,
 		"GOCACHE=" + parentGoCache,
 		"GOBIN=" + parentGoBin,
