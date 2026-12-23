@@ -202,9 +202,14 @@ func (s *Service) handleSupervisor(c *supConn, msg *hubpb.SupervisorConnectReque
 // a concurrent detach of the previous stream cannot interleave with it. A
 // principal that does not cover the existing record's credential scope is
 // refused with errSupervisorNotCovered before the swap, so the live stream
-// is kept.
+// is kept; so is one that does not cover the live stream's principal, even
+// after the record was forgotten under it.
 func (s *Service) attachSupervisor(c *supConn) error {
 	s.mu.Lock()
+	if old := s.sups[c.id]; old != nil && !scopeCovered(c.principal, old.principal.Repos) {
+		s.mu.Unlock()
+		return errSupervisorNotCovered
+	}
 	if _, ok := s.reg.ConnectSupervisorAs(c.id, c.host, c.principal.Role, c.principal.Repos, scopeAdmit(c.principal)); !ok {
 		s.mu.Unlock()
 		return errSupervisorNotCovered

@@ -322,16 +322,19 @@ func TestScopedTokensCannotReachAnUncoveredSupervisor(t *testing.T) {
 	}
 
 	// Forgetting S1 under its live all-repo stream does not let a scoped
-	// heartbeat recreate it with the scoped token's scope, nor a scoped
-	// delete remove it; the stream's next state re-registers it.
+	// heartbeat recreate it with the scoped token's scope, a scoped
+	// SupervisorConnect replace the stream, nor a scoped delete remove it;
+	// the stream's next state re-registers it.
 	forget, _ := apiJSON(t, http.MethodDelete, h.base+sv+"S1", h.all, "")
 	hb, _ := apiJSON(t, http.MethodPost, h.base+sv+"heartbeat", h.scoped, `{"supervisorId":"S1"}`)
+	connErr := supervisorConnectErr(t, h.hub(t, h.scopedSup), supHello("S1"))
 	del, _ := apiJSON(t, http.MethodDelete, h.base+sv+"S1", h.scoped, "")
 	s1.pushState(runtimeState(10))
 	waitFor(t, func() bool { return slices.Contains(h.supervisorIDs(t, h.all), "S1") })
-	if ids := h.supervisorIDs(t, h.scoped); forget != http.StatusNoContent || hb != http.StatusForbidden || del != http.StatusForbidden || slices.Contains(ids, "S1") {
-		t.Fatalf("forget = %d; scoped heartbeat = %d, delete = %d, want 403; scoped list = %v, want no S1", forget, hb, del, ids)
+	if ids := h.supervisorIDs(t, h.scoped); forget != http.StatusNoContent || hb != http.StatusForbidden || status.Code(connErr) != codes.PermissionDenied || del != http.StatusForbidden || slices.Contains(ids, "S1") {
+		t.Fatalf("forget = %d; scoped heartbeat = %d, delete = %d, want 403; scoped connect = %v, want PermissionDenied; scoped list = %v, want no S1", forget, hb, del, connErr, ids)
 	}
+	nothingOn(t, s1.ended, "the all-repo S1 stream")
 }
 
 // TestSupervisorEventsEndWhenScopeWidens: a scoped admin's supervisor event
