@@ -82,9 +82,31 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   narrows `--all` or `--affected`; `--all` with `--affected`, or `--skill`
   with any corpus selector, exits `2`. `--affected` expands to edited skills, the parent
   routers of edited hidden skills, and every advertised skill when a
-  frontmatter description or adapter template changes. It writes
+  frontmatter description or adapter template changes. Content identical to
+  `origin/main` is never re-evaluated, whatever the PR's base branch: when
+  `origin/main` resolves to a commit other than the `--affected` ref, only
+  skills also affected relative to `origin/main` are kept (the rest are listed
+  in `excluded_identical_to_main`); when `origin/main` does not resolve, the
+  selection stays unnarrowed. An `--affected` selection that resolves to no
+  skill is a passing no-op (`skills: []`; `run` makes no model call, `score`
+  passes with `skills: 0`); every other empty selection exits `2`. It writes
   `suite.json` (`lotan.skill.eval.suite/v1`) with a frozen `plan_sha256` per
   child plan.
+- **Reuse is the default** in corpus mode. `prepare` stages, per skill, the
+  newest earlier passing result with an identical reuse key from
+  `.lotan/eval-runs/*/` (or repeatable `--reuse-from <suite-dir>`), and always
+  stages the fresh child plan too. Only a skill that passed with `0` invalid
+  and `0` missing trials and identical inputs is reused: its package (body,
+  frontmatter, references, evals, fixtures, graders), the sandbox `inputs/`
+  (including `bin/` shims), the case and rubric digests, the trial counts, the
+  catalog descriptions and visibility, and at `run` time the same model, judge
+  model, harness and eval-runner version, sandbox mode, timeout, Pi flags and
+  credential source. A failed, invalid, partial or budget-stopped result is
+  never reused, and a failed skill reruns all of its cases, never only the
+  failing case. Any doubt (a missing or unparsable record or manifest, a
+  digest mismatch, an unknown harness or runner version such as a dirty dev
+  build, mixed models) means the skill runs again. `--no-reuse` forces a full
+  run. Reused skills run no trial and spend nothing against the cap.
 - `run` refuses without `--approve-model-run` (exit `2`). `--parallel N`
   (`1..8`, default `1`) bounds concurrent trials. `--max-cost-usd F` fails
   closed: spend is priced from Pi usage and `internal/pricing`, an unpriced
@@ -92,7 +114,12 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   (`budget_exceeded: true`, exit `1`; unstarted trials score as `missing`).
 - `score` verifies every `plan_sha256` (tamper exits `2`) and passes (exit `0`,
   `passed: true`) only with zero invalid and missing trials, `with_skill` pass
-  rate `1.0` for every skill, and no `reject` verdict.
+  rate `1.0` for every skill, and no `reject` verdict. It re-checks reused
+  evidence with the same tamper checks as fresh trials (plus its record,
+  judgment and snapshot digests and reuse key; tamper exits `2`) and marks
+  each result `evidence.source` `run` or `reused` with the source suite and
+  commit (`run_skills`, `reused_skills`). A reused skill counts only through
+  `score`; never hand-assemble a report.
 - A trial the runner could not finish is `invalid`, never a pass, and is
   never retried; a run cannot be resumed. See *Invalid trials* below.
 - Fixture `bin/` (or `*/bin/`) directories are prepended to the trial `PATH`
@@ -103,12 +130,15 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
 under `.lotan/skills/` or `.lotan/workflows/` carries standing approval to run
 `prepare --affected origin/main`, `run --approve-model-run --parallel 4
 --max-cost-usd 25` and `score --json`; the score must pass before merge, with
-no lint-only exemption, and the report is attached to the PR or bead. Without
+no lint-only exemption, and the report is attached to the PR or bead. The
+reference is always `origin/main`, never the PR's base or run branch, and
+unchanged passing skills are reused automatically. Without
 credentials or budget, stop and block rather than skip. The Build review gate
 blocks a skill-touching diff that lacks a passing blast-radius score. Before
-a change to the suite itself merges, run the full corpus
-(`prepare --all`, `--max-cost-usd 30`); it must score `passed: true` with
-`failed_skills`, `invalid` and `missing` all `0`.
+a change to the suite itself (`internal/skilleval/`) merges, run the full
+corpus without reuse (`prepare --all --no-reuse`, `--max-cost-usd 30`); it
+must score `passed: true` with `failed_skills`, `invalid` and `missing` all
+`0`. A suite change is never certified by reused evidence.
 
 **Invalid trials.** A score with `invalid > 0` has not passed, whatever the
 other trials show, and its affected skills score `run-more`. Never edit,
@@ -123,11 +153,13 @@ delete or re-score records to get around it. Instead:
 2. **Transient failure** (`truncated:error` from a provider API error, a
    `runner-error` or `cancelled` from a cancelled or killed run, or a
    one-off timeout):
-   prepare a fresh suite with the same selection (`--affected` and the same
-   ref), then run and score it again. The gate needs one passing report for
+   prepare a fresh suite with the same selection (`--affected origin/main`),
+   then run and score it again. Skills that already passed are reused when
+   their inputs and run identity are unchanged; the incomplete skill reruns
+   all of its cases. The gate needs one passing report for
    the current head. A `--filter <skill>` run of only the incomplete skills is
    useful for diagnosis, but it does not replace that report. If the fresh
-   run would take total spend past the standing `--max-cost-usd 10`, ask the
+   run would take total spend past the standing `--max-cost-usd 25`, ask the
    operator before you start it (`lotan ask` in a pane).
 3. **Repeatable failure** (the same case is invalid again, or the reason is
    `no-final-text`, `output-cap` or `nonzero-exit`): treat it as a case
