@@ -136,6 +136,7 @@ function renderDefects(state = hubState()) {
 }
 
 describe("Defects tab", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Defects, Soak, and Retro repository view in Hub Web UI
   it("shows soaks, breaker banners and attributed deduplicated defects with no mutation controls", async () => {
     const fetchMock = stubHub(
       defectRoutes(
@@ -176,6 +177,7 @@ describe("Defects tab", () => {
     expect(fetchMock.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Defects, Soak, and Retro repository view in Hub Web UI
   it("expands a defect's drawer with its retro, sibling findings and guardrail proposals", async () => {
     const d = defect();
     stubHub({ ...defectRoutes(() => list(), () => []), [`${REPO}/defects/def-1`]: () => json(detail(d)) });
@@ -198,6 +200,7 @@ describe("Defects tab", () => {
     expect(screen.getByText("No post-deploy soak windows recorded yet.")).toBeTruthy();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Defects, Soak, and Retro repository view in Hub Web UI
   it("re-fetches on its repository's defects events only", async () => {
     let defects = [defect()];
     const fetchMock = stubHub(defectRoutes(() => list({ defects }), () => []));
@@ -215,6 +218,7 @@ describe("Defects tab", () => {
     expect(gets(fetchMock, `${REPO}/soaks`)).toBe(2);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Defects, Soak, and Retro repository view in Hub Web UI
   it("explains a hub without the defects flow (501) and an empty repository", async () => {
     stubHub({
       [`${REPO}/defects?limit=100`]: () => json({ error: "not-implemented", message: "the defects flow is not enabled on this hub" }, 501),
@@ -232,6 +236,7 @@ describe("Defects tab", () => {
     expect(await screen.findByText("No escaped defects recorded for org/app.")).toBeTruthy();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Defects, Soak, and Retro repository view in Hub Web UI
   it("asks nothing of the hub for a standalone client", () => {
     const fetchMock = stubHub({});
     renderDefects(hubState({}, ""));
@@ -240,6 +245,7 @@ describe("Defects tab", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Read-only Defects, Soak, and Retro repository view in Hub Web UI
   it("shows a failed load with Retry, which recovers", async () => {
     let fail = true;
     // A 500 is not retried by the API client, so the failure surfaces at once.

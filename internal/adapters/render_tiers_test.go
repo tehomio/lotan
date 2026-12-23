@@ -45,6 +45,7 @@ func withTiers(t *testing.T, tiers string, extra map[string]*string) map[string]
 	return over
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Rendered persona adapters carry the default provider binding
 func TestRenderTieredPersonaTakesDefaultProviderBinding(t *testing.T) {
 	out := renderMap(t, fixture(withTiers(t, tiersTOML, nil)))
 	got := out[".agents/agents/alpha.md"]
@@ -67,6 +68,7 @@ model = "cheap-model"
 effort = "low"
 `
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Rendered persona adapters carry the default provider binding
 func TestRenderRefusesIncompleteLadder(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -107,6 +109,7 @@ func TestOutputPatternsWithOverrideCompletesLadder(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Rendered persona adapters carry the default provider binding
 func TestRenderWithOverrideReassignsTier(t *testing.T) {
 	out, err := RenderWithOverride(fixture(withTiers(t, tiersTOML, nil)), []byte(tiersOverride))
 	if err != nil {

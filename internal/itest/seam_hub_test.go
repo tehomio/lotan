@@ -5,13 +5,15 @@ package itest_test
 // Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy, UI
 // API projection, server-hosted supervisor flows, two-phase epic closeout,
 // release-train gate and branch sync, the epic acceptance gate, escaped-defect
-// ingest, soak rollback and circuit breakers (IT-HUB-01..13, IT-HUB-15). Every
+// ingest, soak rollback and circuit breakers (IT-HUB-01..04, 06, 09..13, 15,
+// 20). Every
 // scenario runs the compiled lotan-server over a real SQLite hub store and
 // compiled lotan loops, stubbing only the external edges: the shared Dolt
 // tracker the hub dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc,
 // GitHub and the worker's agent.
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -60,14 +62,41 @@ import (
 const hubRepoName = "org/app"
 
 // hubWait bounds one observable hub transition (a registration, a lease, a
-// relayed reply). A -race build of lotan, lotan-server and the shims is
-// several times slower than a plain one.
-const hubWait = 10 * time.Second
+// relayed reply). Scaled by raceScale under -race to match itest.Budget's
+// RaceHeadroom, preventing spurious 10s timeouts during -race flake passes.
+var hubWait = raceScale(10 * time.Second)
+
+// waitQuestionJournaled waits for a running `lotan ask` process to append want
+// to run's journal.jsonl on disk, failing fast if ask exits early. Reading the
+// journal directly avoids spawning repeated `lotan --json status` subprocesses
+// under -race contention.
+func waitQuestionJournaled(t testing.TB, e *Env, ask *Proc, run, want string) {
+	t.Helper()
+	pattern := filepath.Join(e.Home, ".lotan", "repos", "*", "state", "runs", run, "journal.jsonl")
+	WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+		if ask.Exited() {
+			t.Fatalf("lotan ask exited before journaling its question:\n%s", ask.Output())
+		}
+		matches, _ := filepath.Glob(pattern)
+		for _, p := range matches {
+			if b, err := os.ReadFile(p); err == nil && strings.Contains(string(b), want) {
+				return true
+			}
+		}
+		return false
+	})
+}
 
 // hubCall sends one HTTP request to s with token as the bearer (none when
 // empty) and body (nil for none; a proto.Message is sent as protojson) and
 // returns the status and response body.
 func hubCall(t testing.TB, s *Server, method, path, token string, body any) (int, []byte) {
+	t.Helper()
+	return hubCallHeaders(t, s, method, path, token, nil, body)
+}
+
+// hubCallHeaders is hubCall with extra request headers.
+func hubCallHeaders(t testing.TB, s *Server, method, path, token string, headers map[string]string, body any) (int, []byte) {
 	t.Helper()
 	var reader io.Reader
 	switch b := body.(type) {
@@ -94,6 +123,9 @@ func hubCall(t testing.TB, s *Server, method, path, token string, body any) (int
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := (&http.Client{Timeout: hubWait}).Do(req)
 	if err != nil {
@@ -301,7 +333,13 @@ func grpcCall(t testing.TB, s *Server, token string, fn func(context.Context, hu
 // --strict-worker-auth a minted worker token registers and connects a real
 // worker-mode loop over gRPC yet is refused 403 on every admin HTTP route,
 // while the admin token passes those routes and is refused as a worker
-// credential.
+// credential. It also verifies the cross-process release-owner lifecycle
+// across the hub and Dolt: admin takes ownership (pushing a live release-train
+// SSE event to dashboard subscribers), supervisor fix-bead creation under the
+// owned epic is refused 409 release-owned-by-other without creating a bead,
+// non-owner admin proceeds with a warning, returning ownership restores
+// supervisor fix-bead creation, and every audited action names its actor
+// (including admin-token-file + X-Lotan-Actor).
 func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 	t.Parallel()
 	itest.Register(t, itest.Scenario{
@@ -309,13 +347,20 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 		Boundary: "hub",
 		SpecRefs: []string{
 			"openspec/specs/lotan/web/spec.md#Persistent hub store and per-worker credential RBAC",
+			"openspec/specs/lotan/web/spec.md#The dashboard shows the release owner and the supervisor's credential",
 			"openspec/specs/lotan/configuration/spec.md#Local-only `[server]` worker-mode configuration",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#One recorded release owner per repository",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner",
 		},
 		RegressionBead: "lotan-sf8w",
 	})
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
-	dolt := StartDolt(t)
+	dolt := StartDolt(t,
+		DoltIssue{ID: "app-e1", Title: "release epic", IssueType: "epic"},
+		DoltIssue{ID: "app-e1.1", Title: "release child", Parent: "app-e1"},
+	)
 	s := e.StartServer("--strict-worker-auth")
 
 	workerToken := mintWorkerToken(t, s, "w1", hubRepoName)
@@ -376,6 +421,202 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 	}
 	if err := register(workerToken, hubRepoName); err != nil {
 		t.Errorf("Register with the worker token for its repository: %v, want success", err)
+	}
+
+	supToken := mintToken(t, s, "sup-itest", "supervisor", hubRepoName)
+	aaronToken := mintToken(t, s, "aaron", "admin", "*")
+	otherAdminToken := mintToken(t, s, "other-admin", "admin", "*")
+	ownerPath := hubRepoPath + "/release-owner"
+
+	// Default release owner is the supervisor; aaron takes over.
+	type ownerView struct {
+		Schema     string   `json:"schema"`
+		OwnerRole  string   `json:"ownerRole"`
+		OwnerName  string   `json:"ownerName"`
+		Epics      []string `json:"epics"`
+		PRs        []int    `json:"prs"`
+		Generation int64    `json:"generation"`
+	}
+	readOwner := func(token string) ownerView {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodGet, ownerPath, token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s, want 200", ownerPath, code, body)
+		}
+		var v ownerView
+		if err := json.Unmarshal(body, &v); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		return v
+	}
+	if v := readOwner(supToken); v.OwnerRole != "supervisor" || v.OwnerName != "supervisor" || v.Generation != 0 {
+		t.Errorf("default release owner = %+v, want supervisor gen 0", v)
+	}
+
+	// Subscribe to the dashboard's SSE event stream before the take so we can
+	// verify ownership changes are pushed live without a reload.
+	sseCtx, sseCancel := context.WithCancel(t.Context())
+	sseReq, err := http.NewRequestWithContext(sseCtx, http.MethodGet, s.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sseReq.Header.Set("Authorization", "Bearer "+s.Token)
+	sseResp, err := (&http.Client{}).Do(sseReq)
+	if err != nil {
+		sseCancel()
+		t.Fatalf("GET /api/v1/events: %v", err)
+	}
+	if sseResp.StatusCode != http.StatusOK {
+		_ = sseResp.Body.Close()
+		sseCancel()
+		t.Fatalf("GET /api/v1/events = %d, want 200", sseResp.StatusCode)
+	}
+	releaseTrainEvents := make(chan string, 16)
+	sseDone := make(chan struct{})
+	go func() {
+		defer close(sseDone)
+		sc := bufio.NewScanner(sseResp.Body)
+		var event string
+		for sc.Scan() {
+			line := sc.Text()
+			switch {
+			case strings.HasPrefix(line, "event: "):
+				event = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				if event == "release-train" {
+					select {
+					case releaseTrainEvents <- strings.TrimPrefix(line, "data: "):
+					case <-sseCtx.Done():
+						return
+					}
+				}
+			case line == "":
+				event = ""
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		sseCancel()
+		_ = sseResp.Body.Close()
+		<-sseDone
+	})
+
+	code, body = hubCall(t, s, http.MethodPut, ownerPath, aaronToken, map[string]any{
+		"epics": []string{"app-e1"}, "prs": []int{510}, "note": "hand release",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PUT %s as aaron = %d %s, want 200", ownerPath, code, body)
+	}
+	var taken ownerView
+	if err := json.Unmarshal(body, &taken); err != nil || taken.OwnerRole != "admin" || taken.OwnerName != "aaron" || taken.Generation != 1 || !slices.Equal(taken.Epics, []string{"app-e1"}) || !slices.Equal(taken.PRs, []int{510}) {
+		t.Fatalf("PUT %s reply = %s (%v), want aaron gen 1 with app-e1 and PR 510", ownerPath, body, err)
+	}
+	waitTimer := time.NewTimer(hubWait)
+	defer waitTimer.Stop()
+	select {
+	case data := <-releaseTrainEvents:
+		var ev struct {
+			HubRepoID string `json:"hubRepoId"`
+		}
+		if err := json.Unmarshal([]byte(data), &ev); err != nil || ev.HubRepoID != hubRepoName {
+			t.Errorf("release-train SSE data = %q (%v), want hubRepoId %q", data, err, hubRepoName)
+		}
+	case <-waitTimer.C:
+		t.Fatalf("timed out waiting for release-train SSE event after PUT %s", ownerPath)
+	}
+	if v := readOwner(supToken); v.OwnerName != "aaron" || v.Generation != 1 {
+		t.Errorf("GET %s after take = %+v, want aaron gen 1", ownerPath, v)
+	}
+
+	// While aaron owns the release, the supervisor token is refused 409
+	// release-owned-by-other on a fix bead for app-e1's child (real Dolt parent
+	// lookup) and creates no bead, while another admin proceeds with a
+	// release-owned-by:aaron warning.
+	beadsPath := hubRepoPath + "/beads"
+	createdBefore := len(dolt.Created())
+	code, body = hubCall(t, s, http.MethodPost, beadsPath, supToken, map[string]any{
+		"title": "sup fix", "fixesBead": "app-e1.1",
+	})
+	if code != http.StatusConflict || !bytes.Contains(body, []byte("release-owned-by-other")) || !bytes.Contains(body, []byte("aaron")) {
+		t.Errorf("POST %s as supervisor while aaron owns release = %d %s, want 409 release-owned-by-other naming aaron", beadsPath, code, body)
+	}
+	if got := dolt.Created(); len(got) != createdBefore {
+		t.Errorf("refused supervisor POST %s created beads %v in Dolt; want none", beadsPath, got[createdBefore:])
+	}
+	code, body = hubCall(t, s, http.MethodPost, beadsPath, otherAdminToken, map[string]any{
+		"title": "other admin fix", "fixesBead": "app-e1.1",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("POST %s as non-owner admin = %d %s, want 201", beadsPath, code, body)
+	}
+	var created struct {
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || !slices.Contains(created.Warnings, "release-owned-by:aaron") {
+		t.Errorf("non-owner admin POST %s warnings = %q (%v), want release-owned-by:aaron", beadsPath, created.Warnings, err)
+	}
+
+	// Admin token file with X-Lotan-Actor records actorName "admin-token-file"
+	// and detail.declaredActor.
+	if code, body := hubCallHeaders(t, s, http.MethodPost, beadsPath, s.Token, map[string]string{"X-Lotan-Actor": "supervisor/sup-fallback"}, map[string]any{
+		"title": "fallback fix",
+	}); code != http.StatusCreated {
+		t.Fatalf("POST %s with admin-token-file + X-Lotan-Actor = %d %s, want 201", beadsPath, code, body)
+	}
+
+	// Return release ownership to the supervisor; supervisor fix bead now succeeds.
+	if code, body := hubCall(t, s, http.MethodDelete, ownerPath, aaronToken, nil); code != http.StatusOK {
+		t.Fatalf("DELETE %s = %d %s, want 200", ownerPath, code, body)
+	}
+	if v := readOwner(supToken); v.OwnerRole != "supervisor" {
+		t.Errorf("GET %s after return = %+v, want supervisor", ownerPath, v)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, beadsPath, supToken, map[string]any{
+		"title": "sup fix after return", "fixesBead": "app-e1.1",
+	}); code != http.StatusCreated {
+		t.Errorf("POST %s as supervisor after return = %d %s, want 201", beadsPath, code, body)
+	}
+
+	// Verify audited actions name their actors with the expected roles and detail.
+	code, body = hubCall(t, s, http.MethodGet, "/api/v1/audit?hub_repo_id="+url.QueryEscape(hubRepoName)+"&limit=50", s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit = %d %s, want 200", code, body)
+	}
+	var auditDoc struct {
+		Entries []struct {
+			ActorRole string         `json:"actorRole"`
+			ActorName string         `json:"actorName"`
+			Action    string         `json:"action"`
+			Outcome   string         `json:"outcome"`
+			Detail    map[string]any `json:"detail"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(body, &auditDoc); err != nil {
+		t.Fatalf("decode audit: %v", err)
+	}
+	var sawAaronTake, sawSupDenied, sawOtherAdminConflict, sawFallbackDeclared, sawAaronReturn, sawSupOK bool
+	for _, row := range auditDoc.Entries {
+		if row.ActorName == "" {
+			t.Errorf("audit row %s/%s has empty actorName", row.Action, row.Outcome)
+		}
+		switch {
+		case row.Action == "release_owner.take" && row.Outcome == "ok" && row.ActorName == "aaron" && row.ActorRole == "admin":
+			sawAaronTake = true
+		case row.Action == "bead.create" && row.Outcome == "denied" && row.ActorName == "sup-itest" && row.ActorRole == "supervisor":
+			sawSupDenied = true
+		case row.Action == "bead.create" && row.Outcome == "ok" && row.ActorName == "other-admin" && row.ActorRole == "admin" && row.Detail["ownerConflict"] == true:
+			sawOtherAdminConflict = true
+		case row.Action == "bead.create" && row.Outcome == "ok" && row.ActorName == "admin-token-file" && row.ActorRole == "admin" && row.Detail["declaredActor"] == "supervisor/sup-fallback":
+			sawFallbackDeclared = true
+		case row.Action == "release_owner.return" && row.Outcome == "ok" && row.ActorName == "aaron" && row.ActorRole == "admin":
+			sawAaronReturn = true
+		case row.Action == "bead.create" && row.Outcome == "ok" && row.ActorName == "sup-itest" && row.ActorRole == "supervisor":
+			sawSupOK = true
+		}
+	}
+	if !sawAaronTake || !sawSupDenied || !sawOtherAdminConflict || !sawFallbackDeclared || !sawAaronReturn || !sawSupOK {
+		t.Errorf("audit rows missing expected actor entries: aaronTake=%v supDenied=%v otherAdminConflict=%v fallbackDeclared=%v aaronReturn=%v supOK=%v\nentries=%+v",
+			sawAaronTake, sawSupDenied, sawOtherAdminConflict, sawFallbackDeclared, sawAaronReturn, sawSupOK, auditDoc.Entries)
 	}
 }
 
@@ -670,12 +911,18 @@ func jsonObjects(v any, key string) []map[string]any {
 	return out
 }
 
-// TestITHubProjectsWorkerQuestionsAndRelaysAnswers: a question a run asks
+// TestITHub04QuestionsDigestsBench: a question a run asks
 // with `lotan ask` reaches the hub in the conductor's pushed RepoState,
 // GET /api/v1/clients/{id}/state projects it for the Hub UI, and POST
 // /api/v1/clients/{id}/answers relays the answer into the run's journal —
-// the waiting ask returns it — once: a second answer is refused 409.
-func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
+// the waiting ask returns it — once: a second answer is refused 409. On the
+// same conductor, GET /api/v1/clients/{id}/pane-digests and the
+// HubService.PaneDigest RPC return the lowercase SHA-256 of the run's pane
+// screen — never the screen text or a secret planted in it — and an
+// unauthenticated PaneDigest call is refused; the same relay serves the
+// client's stored benchmark runs read-only, and an unauthenticated read is
+// refused.
+func TestITHub04QuestionsDigestsBench(t *testing.T) {
 	t.Parallel()
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-04",
@@ -683,6 +930,9 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/web/spec.md#Answering a question from the console",
 			"openspec/specs/lotan/web/spec.md#Answer refusals",
+			"openspec/specs/lotan/web/spec.md#Hub `PaneDigest` gRPC RPC and HTTP relay returning SHA-256 screen hashes only",
+			"openspec/specs/lotan/worker/spec.md#Conductor-side local multiplexer screen hashing for `PaneDigest`",
+			"openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI",
 		},
 		RegressionBead: "lotan-ld52",
 	})
@@ -690,13 +940,10 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 	s := e.StartServer()
 	const question = "Ship app-1 behind the flag?"
 	var ask *Proc
-	_, client := startHubConductor(t, e, s, func(string) {
+	pane, client := startHubConductor(t, e, s, func(string) {
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
-		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
-			res := e.Lotan(t.Context(), "--json", "status")
-			return strings.Contains(res.Stdout, question)
-		})
+		waitQuestionJournaled(t, e, ask, hubRun, question)
 	})
 	statePath := "/api/v1/clients/" + client.GetClientId() + "/state"
 	answersPath := "/api/v1/clients/" + client.GetClientId() + "/answers"
@@ -748,31 +995,8 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 	if pendingFlag() {
 		t.Errorf("GET %s still flags %s's question pending after it was answered", digestsPath, hubRun)
 	}
-}
 
-// TestITHubPaneDigestRelaysScreenHashesOnly: GET
-// /api/v1/clients/{id}/pane-digests and the HubService.PaneDigest RPC relay
-// over the conductor's Connect stream and return the lowercase SHA-256 of the
-// run's pane screen — never the screen text or a secret planted in it — and
-// an unauthenticated PaneDigest call is refused. The same relay serves the
-// client's stored benchmark runs read-only, and an unauthenticated read is
-// refused.
-func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
-	t.Parallel()
-	itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-05",
-		Boundary: "hub",
-		SpecRefs: []string{
-			"openspec/specs/lotan/web/spec.md#Hub `PaneDigest` gRPC RPC and HTTP relay returning SHA-256 screen hashes only",
-			"openspec/specs/lotan/worker/spec.md#Conductor-side local multiplexer screen hashing for `PaneDigest`",
-			"openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI",
-		},
-		RegressionBead: "lotan-9fmf",
-	})
-	e := NewEnv(t)
-	s := e.StartServer()
-	pane, client := startHubConductor(t, e, s, nil)
-
+	// ---- pane-digest screen hashing (SHA-256 only, no screen text) -------------
 	const sentinel = "itest-secret-output-line s.itest-vault-token"
 	screen := "$ deploy --token " + sentinel + "\nok"
 	UpdateShimState(e, "hc", func(st *HcState) {
@@ -792,19 +1016,18 @@ func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 		}
 	}
 
-	path := "/api/v1/clients/" + client.GetClientId() + "/pane-digests"
-	code, body := hubCall(t, s, http.MethodGet, path, s.Token, nil)
+	code, body := hubCall(t, s, http.MethodGet, digestsPath, s.Token, nil)
 	if code != http.StatusOK {
-		t.Fatalf("GET %s = %d %s", path, code, body)
+		t.Fatalf("GET %s = %d %s", digestsPath, code, body)
 	}
 	if bytes.Contains(body, []byte("itest-secret")) || bytes.Contains(body, []byte("deploy --token")) {
-		t.Fatalf("GET %s leaks the pane's screen text: %s", path, body)
+		t.Fatalf("GET %s leaks the pane's screen text: %s", digestsPath, body)
 	}
 	var res hubpb.PaneDigestResponse
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &res); err != nil {
-		t.Fatalf("GET %s: %v", path, err)
+		t.Fatalf("GET %s: %v", digestsPath, err)
 	}
-	check("GET "+path, &res)
+	check("GET "+digestsPath, &res)
 
 	req := &hubpb.PaneDigestRequest{ClientId: client.GetClientId(), RunIds: []string{hubRun}}
 	var rpc *hubpb.PaneDigestResponse
@@ -1104,7 +1327,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	}
 }
 
-// ---- IT-HUB-07 --------------------------------------------------------------
+// ---- IT-HUB-11 (forge) ------------------------------------------------------
 
 const (
 	forgeAppID          = 4242
@@ -1637,23 +1860,14 @@ func closeoutAuditOutcomes(t testing.TB, s *Server) []string {
 }
 
 // TestITHubServerForgeIsPureGoHTTP: a lotan-server with a [forge] GitHub App
-// lists pull requests, closes one out and merges another over REST alone: no
-// mirror clone for a listing, no gh ever executed, the closeout archives the
-// OpenSpec change and merges main into the PR branch in the upstream
-// repository without running the branch's .lotan/scripts/openspec_archive.py,
-// and the release train refuses a capability merge until its window opens.
-func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
-	t.Parallel()
-	// itaudit:drift-reviewed=pr-506
-	itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-07",
-		Boundary: "hub",
-		SpecRefs: []string{
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-enforced approvals, holds, and untrusted-repo isolation",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
-		},
-		Invariant: "wiring:server-forge-pure-go-http",
-	})
+// lists pull requests, closes them out and merges another over REST alone: no
+// mirror clone for a listing, no gh ever executed, a clean behind closeout
+// archives the OpenSpec change without merging main into the PR branch and
+// without running the branch's .lotan/scripts/openspec_archive.py, a
+// conflicting closeout aborts cleanly with a failed merge-conflict audit row
+// without pushing, and the release train refuses a capability merge until its
+// window opens.
+func runITHub11ServerForgeIsPureGoHTTP(t *testing.T) {
 	e := NewEnv(t)
 	// Poisoned: the hub must never run gh.
 	e.InstallShim("gh", &GhState{})
@@ -1681,6 +1895,13 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	e.Git("push", "--quiet", "origin", "feature/capability")
 	capabilitySHA := e.Git("rev-parse", "HEAD")
 	e.Git("checkout", "--quiet", "main")
+	e.Git("checkout", "--quiet", "-b", "feature/conflict")
+	writeFile(t, filepath.Join(e.Repo, "main-moved.txt"), "branch conflict\n", 0o644)
+	e.Git("add", ".")
+	e.Git("commit", "--quiet", "-m", "fix: conflicting change")
+	e.Git("push", "--quiet", "origin", "feature/conflict")
+	conflictSHA := e.Git("rev-parse", "HEAD")
+	e.Git("checkout", "--quiet", "main")
 	writeFile(t, filepath.Join(e.Repo, "main-moved.txt"), "main moved\n", 0o644)
 	e.Git("add", ".")
 	e.Git("commit", "--quiet", "-m", "chore: main moves on")
@@ -1689,8 +1910,9 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 
 	keyPath, pub := writeForgeKey(t, e.Root)
 	gh := newFakeGitHub(t, pub, []forgePR{
-		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA},
+		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA, State: "behind"},
 		{Number: 2, Title: "feat: a new capability", Ref: "feature/capability", SHA: capabilitySHA},
+		{Number: 3, Title: "fix: conflict", Ref: "feature/conflict", SHA: conflictSHA, State: "dirty"},
 	})
 	supCfg := filepath.Join(e.Root, "supervisor.toml")
 	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
@@ -1711,9 +1933,10 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 			ChecksState    string `json:"checksState"`
 		} `json:"prs"`
 	}
-	if err := json.Unmarshal(body, &listed); err != nil || len(listed.PRs) != 2 ||
-		listed.PRs[0].Number != 1 || listed.PRs[1].Number != 2 || listed.PRs[1].Classification != "capability" || listed.PRs[1].ChecksState != "SUCCESS" {
-		t.Fatalf("GET /prs = %s (%v), want PRs #1 and #2 (capability, green)", body, err)
+	if err := json.Unmarshal(body, &listed); err != nil || len(listed.PRs) != 3 ||
+		listed.PRs[0].Number != 1 || listed.PRs[1].Number != 2 || listed.PRs[1].Classification != "capability" || listed.PRs[1].ChecksState != "SUCCESS" ||
+		listed.PRs[2].Number != 3 {
+		t.Fatalf("GET /prs = %s (%v), want PRs #1, #2 (capability, green), and #3", body, err)
 	}
 	if _, mints, _ := gh.snapshot(); mints != 1 {
 		t.Errorf("the fake GitHub minted %d installation tokens, want 1 (App JWT verified)", mints)
@@ -1740,7 +1963,7 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	}
 
 	// 2. Closeout (in the patch-only default): async 202, then the archive
-	// and the main merge land on the upstream PR branch.
+	// lands on the clean behind PR branch without merging main.
 	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/1/closeout", s.Token, map[string]string{"headSha": widgetSHA})
 	if code != http.StatusAccepted {
 		t.Fatalf("POST /prs/1/closeout = %d %s, want 202", code, body)
@@ -1752,10 +1975,12 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	upstream := func(args ...string) string { return e.Git(append([]string{"--git-dir", e.Origin}, args...)...) }
 	tree := upstream("ls-tree", "-r", "--name-only", "feature/widget")
 	if strings.Contains(tree, "openspec/changes/widget/") || !strings.Contains(tree, "-widget/proposal.md") ||
-		!strings.Contains(tree, "main-moved.txt") || !strings.Contains(tree, "widget.txt") {
-		t.Errorf("upstream feature/widget tree after closeout:\n%s\nwant the change archived, main merged and the feature kept", tree)
+		strings.Contains(tree, "main-moved.txt") || !strings.Contains(tree, "widget.txt") {
+		t.Errorf("upstream feature/widget tree after closeout:\n%s\nwant the change archived without merging main and the feature kept", tree)
 	}
-	upstream("merge-base", "--is-ancestor", mainSHA, "feature/widget")
+	if res := e.Run(t.Context(), e.Repo, "git", "--git-dir", e.Origin, "merge-base", "--is-ancestor", mainSHA, "feature/widget"); res.Code == 0 {
+		t.Errorf("main (%s) was merged into clean behind feature/widget", mainSHA)
+	}
 	if got := upstream("rev-parse", "main"); got != mainSHA {
 		t.Errorf("upstream main moved to %s, want it untouched at %s", got, mainSHA)
 	}
@@ -1772,6 +1997,21 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	WaitFor(t, hubWait, "the held capability PR's pr.closeout.run audit row", func() bool { return len(closeoutAuditOutcomes(t, s)) > 1 })
 	if got := closeoutAuditOutcomes(t, s); len(got) != 2 || got[0] != "ok:" || got[1] != "ok:" {
 		t.Fatalf("pr.closeout.run audit outcomes %v, want two ok", got)
+	}
+
+	// A conflicting PR (State: "dirty") runs wt.Merge, aborts cleanly without
+	// pushing, and records a failed pr.closeout.run audit row with reason
+	// "merge-conflict".
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/3/closeout", s.Token, map[string]string{"headSha": conflictSHA})
+	if code != http.StatusAccepted {
+		t.Fatalf("POST /prs/3/closeout (conflicting PR) = %d %s, want 202", code, body)
+	}
+	WaitFor(t, hubWait, "the conflicting PR's pr.closeout.run audit row", func() bool { return len(closeoutAuditOutcomes(t, s)) > 2 })
+	if got := closeoutAuditOutcomes(t, s); len(got) != 3 || !slices.Contains(got, "failed:merge-conflict") {
+		t.Fatalf("pr.closeout.run audit outcomes %v, want failed:merge-conflict", got)
+	}
+	if got := upstream("rev-parse", "feature/conflict"); got != conflictSHA {
+		t.Errorf("conflicting feature/conflict moved to %s, want it untouched at %s", got, conflictSHA)
 	}
 	if _, _, merges := gh.snapshot(); len(merges) != 0 {
 		t.Fatalf("a closeout merged a pull request on GitHub: %v", merges)
@@ -2125,26 +2365,34 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 // feat: and major Release Please PRs from the Renovate/Dependabot ones; merges
 // Patch and Minor Release Please PRs but never a Major one; lets a human admin
 // (never a supervisor) merge one green, clean, held PR directly without
-// leaving patch-only; keeps held feat: PRs up to date with
-// PUT /pulls/{n}/update-branch (never a Release Please or dependency PR),
-// backing off a conflicting (head, base) pair; and returns silently to
-// patch-only when a new .0 release is tagged upstream.
-func TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies(t *testing.T) {
+// leaving patch-only; watches held feat: PRs for merge conflicts only (never a
+// Release Please or dependency PR), making no PUT /pulls/{n}/update-branch
+// call for a BEHIND PR, persisting a DIRTY PR's conflict and waking once per
+// (head, base) pair, and clearing it once the PR is mergeable again; and
+// returns silently to patch-only when a new .0 release is tagged upstream.
+func TestITHub11ForgeAndReleaseTrain(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=pr-506
+	// itaudit:drift-reviewed=lotan-x98c4
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-11",
 		Boundary: "hub",
-		// The change release-train-capability-gate also ADDs the requirements
-		// "Server-side continuous branch sync for held pull requests" and
-		// "Configurable pending dependency-update pull request view" to this
-		// spec; bind them here once its archive lands them in the canonical
-		// spec (itaudit resolves SpecRefs against openspec/specs only).
 		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-enforced approvals, holds, and untrusted-repo isolation",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests",
 		},
 		Invariant: "wiring:server-release-train-branch-sync-and-dependency-prs",
 	})
+	t.Run("forge", func(t *testing.T) {
+		runITHub11ServerForgeIsPureGoHTTP(t)
+	})
+	t.Run("train", func(t *testing.T) {
+		runITHub11ReleaseTrainBranchSync(t)
+	})
+}
+
+func runITHub11ReleaseTrainBranchSync(t *testing.T) {
 	e := NewEnv(t)
 	// Poisoned: the hub must never run gh.
 	e.InstallShim("gh", &GhState{})
@@ -2156,7 +2404,7 @@ func TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies(t *testing.T) 
 	gh := newFakeGitHub(t, pub, []forgePR{
 		{Number: 1, Title: "feat: direct merge candidate", Ref: "feature/direct", SHA: sha(1), CI: "pending"},
 		{Number: 2, Title: "feat: kept current", Ref: "feature/current", SHA: sha(2), State: "behind"},
-		{Number: 3, Title: "feat: conflicts with main", Ref: "feature/conflict", SHA: sha(3), State: "behind", UpdateConflict: true},
+		{Number: 3, Title: "feat: conflicts with main", Ref: "feature/conflict", SHA: sha(3), State: "dirty", UpdateConflict: true},
 		{Number: 4, Title: "chore(main): release 1.0.0", Ref: rpRef, SHA: sha(4), State: "behind", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
 		{Number: 5, Title: "chore(main): release 0.14.1", Ref: rpRef + "--components--a", SHA: sha(5), State: "behind", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
 		{Number: 6, Title: "chore(main): release 0.14.0", Ref: rpRef + "--components--b", SHA: sha(6), Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
@@ -2182,6 +2430,7 @@ authors = ["renovate[bot]", "dependabot[bot]"]
 `, forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
 	s := e.StartServer("--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg)
 	waitHubRepo(t, s)
+	wakeSup := connectHubSupervisor(t, s, "it-hub-11")
 
 	train := func() gateTrain {
 		t.Helper()
@@ -2291,15 +2540,17 @@ authors = ["renovate[bot]", "dependabot[bot]"]
 	}
 	wantMerged("5", "6")
 
-	// 3. A human admin's direct merge (override) needs green CI, a clean
-	// branch and no release hold, and leaves the repository in patch-only.
+	// 3. A human admin's direct merge (override) needs green CI, a
+	// non-conflicting branch (BEHIND is allowed) and no release hold, and
+	// leaves the repository in patch-only.
 	if code, body := merge(s.Token, 1, true); code != http.StatusConflict || gateError(body) != "ci-pending" {
 		t.Fatalf("override merge while CI is pending = %d %s, want 409 ci-pending", code, body)
 	}
-	if code, body := merge(s.Token, 3, true); code != http.StatusConflict || gateError(body) != "pr-behind" {
-		t.Fatalf("override merge of a behind branch = %d %s, want 409 pr-behind", code, body)
+	gh.edit(t, 1, func(p *forgePR) { p.CI = "success"; p.State = "dirty" })
+	if code, body := merge(s.Token, 1, true); code != http.StatusConflict || gateError(body) != "pr-conflicting" {
+		t.Fatalf("override merge of a conflicting branch = %d %s, want 409 pr-conflicting", code, body)
 	}
-	gh.edit(t, 1, func(p *forgePR) { p.CI = "success" })
+	gh.edit(t, 1, func(p *forgePR) { p.State = "behind"; p.UpdateConflict = true })
 	if code, body := post(s.Token, "/release-train/holds", map[string]any{"releaseHold": true, "reason": "freeze"}); code != http.StatusOK {
 		t.Fatalf("POST release-train/holds = %d %s, want 200", code, body)
 	}
@@ -2311,7 +2562,7 @@ authors = ["renovate[bot]", "dependabot[bot]"]
 	}
 	wantMerged("5", "6")
 	if code, body := merge(s.Token, 1, true); code != http.StatusOK || !strings.Contains(string(body), `"override":true`) {
-		t.Fatalf("override merge of a green, clean held PR = %d %s, want 200", code, body)
+		t.Fatalf("override merge of a green, behind held PR = %d %s, want 200", code, body)
 	}
 	wantMerged("5", "6", "1")
 	if rt = train(); rt.Mode != "patch-only" {
@@ -2327,9 +2578,10 @@ authors = ["renovate[bot]", "dependabot[bot]"]
 		t.Errorf("%d ok pr.merge audit rows record the override of #1, want 1", overridden)
 	}
 
-	// 4. The continuous BranchSyncer keeps the behind held feat: PRs current
-	// with PUT update-branch pinned to their head, and never touches the
-	// Release Please, Renovate or Dependabot PRs.
+	// 4. The continuous BranchSyncer only watches held PRs for conflicts: it
+	// never PUTs update-branch (not for the BEHIND #2, nor for the Release
+	// Please #4/#5 or dependency #7 PRs), records the DIRTY #3 as a conflict
+	// and wakes the supervisor once for its (head, base) pair.
 	updatedOf := func(n int) []string {
 		var heads []string
 		for _, u := range gh.updateCalls() {
@@ -2339,59 +2591,79 @@ authors = ["renovate[bot]", "dependabot[bot]"]
 		}
 		return heads
 	}
-	WaitFor(t, hubWait, "the branch syncer to update #2 and try #3", func() bool {
-		return len(updatedOf(2)) > 0 && len(updatedOf(3)) > 0
-	})
-	if got := updatedOf(2); !slices.Equal(got, []string{sha(2)}) {
-		t.Fatalf("update-branch of #2 expected heads %v, want one PUT pinned to %s", got, sha(2))
+	// Only #3 counts: a tick may also see #1 in its short DIRTY phase above
+	// and rightly wake for it.
+	conflictWakes := func() (n int) {
+		for _, w := range wakeSup.snapshot() {
+			if w.GetFlow() == "branch-sync" && w.GetKind() == "branch-sync-conflict" && w.GetTarget() == "#3" {
+				n++
+			}
+		}
+		return n
 	}
-	WaitFor(t, hubWait, "the update of #2 and the conflict of #3 to show in GET /prs", func() bool {
-		p2, _ := gateFind(prs(""), 2)
+	WaitFor(t, hubWait, "the branch syncer to record the conflict of #3 in GET /prs", func() bool {
 		p3, _ := gateFind(prs(""), 3)
-		return p2.SyncStatus == "synced" && p3.SyncStatus == "conflict"
+		return p3.SyncStatus == "conflict"
 	})
-	list := prs("")
-	if p2, _ := gateFind(list, 2); p2.HeadSHA == sha(2) || p2.MergeStateStatus != "CLEAN" || !p2.ReadyToMerge {
-		t.Errorf("PR #2 after its branch update = %+v, want a new head, clean and ready", p2)
+	wake := wakeSup.waitWake(t, "branch-sync", "branch-sync-conflict", "head_sha", sha(3))
+	if facts := wakeFacts(t, wake); facts["number"] != float64(3) || facts["base_sha"] == "" {
+		t.Errorf("branch-sync-conflict wake facts = %v, want PR #3 with its base sha", facts)
 	}
-	if p3, _ := gateFind(list, 3); p3.SyncError == "" || p3.MergeStateStatus != "BEHIND" {
-		t.Errorf("PR #3 after the conflict = %+v, want the sync error shown on a still-behind branch", p3)
+	list := prs("")
+	if p3, _ := gateFind(list, 3); p3.SyncError == "" || p3.MergeStateStatus != "DIRTY" || p3.ReadyToMerge {
+		t.Errorf("PR #3 after the conflict = %+v, want the sync error shown on a dirty, not-ready branch", p3)
+	}
+	if p2, _ := gateFind(list, 2); p2.SyncStatus != "" || p2.HeadSHA != sha(2) || p2.MergeStateStatus != "BEHIND" || !p2.ReadyToMerge {
+		t.Errorf("PR #2 = %+v, want an untouched BEHIND head that is ready to merge", p2)
 	}
 	rt = train()
 	if p3, _ := gateFind(rt.HeldPRs, 3); p3.SyncStatus != "conflict" || p3.SyncError == "" {
 		t.Errorf("GET /release-train PR #3 = %+v, want syncStatus conflict", p3)
 	}
-	if p2, _ := gateFind(rt.HeldPRs, 2); p2.SyncStatus != "synced" {
-		t.Errorf("GET /release-train PR #2 = %+v, want syncStatus synced", p2)
-	}
-	// The conflicting (head, base) pair is backed off: further ticks list the
-	// open PRs again but never PUT #3 again.
+	// Further ticks list the open PRs again but never PUT update-branch and
+	// never wake again for the unchanged (head, base) pair.
 	const listCall = "GET /repos/org/app/pulls"
 	ticks := gh.count(listCall)
 	WaitFor(t, hubWait, "three more branch-sync ticks", func() bool { return gh.count(listCall) >= ticks+3 })
-	if got := updatedOf(3); !slices.Equal(got, []string{sha(3)}) {
-		t.Errorf("update-branch of conflicting #3 expected heads %v, want exactly one PUT at (%s, base)", got, sha(3))
+	if got := gh.updateCalls(); len(got) != 0 {
+		t.Errorf("the branch syncer called update-branch: %v, want none (BEHIND PRs are mergeable, DIRTY #3 is only recorded)", got)
 	}
-	for _, n := range []int{4, 5, 6, 7, 8} {
-		if got := updatedOf(n); len(got) != 0 {
-			t.Errorf("the branch syncer called update-branch on PR #%d (Release Please, dependency or merged): %v", n, got)
-		}
+	if n := conflictWakes(); n != 1 {
+		t.Errorf("%d branch-sync-conflict wakes after several ticks, want exactly one for #3's (head, base) pair", n)
 	}
 
-	// Manual update-branch: 409 merge-conflict for #3, 409 head-moved for a
-	// stale head, 202 pinned to the current head of #2.
+	// Manual update-branch is unchanged: 409 merge-conflict for #3, 409
+	// head-moved for a stale head, 202 pinned to the current head of #2.
 	if code, body := post(s.Token, "/prs/3/update-branch", map[string]string{"headSha": gh.headOf(t, 3)}); code != http.StatusConflict || gateError(body) != "merge-conflict" {
 		t.Errorf("POST /prs/3/update-branch = %d %s, want 409 merge-conflict", code, body)
 	}
-	if code, body := post(s.Token, "/prs/2/update-branch", map[string]string{"headSha": sha(2)}); code != http.StatusConflict || gateError(body) != "head-moved" {
+	if code, body := post(s.Token, "/prs/2/update-branch", map[string]string{"headSha": sha(99)}); code != http.StatusConflict || gateError(body) != "head-moved" {
 		t.Errorf("POST /prs/2/update-branch with a stale head = %d %s, want 409 head-moved", code, body)
 	}
-	head2 := gh.headOf(t, 2)
-	if code, body := post(s.Token, "/prs/2/update-branch", map[string]string{"headSha": head2}); code != http.StatusAccepted || !strings.Contains(string(body), `"updated":true`) {
+	if code, body := post(s.Token, "/prs/2/update-branch", map[string]string{"headSha": sha(2)}); code != http.StatusAccepted || !strings.Contains(string(body), `"updated":true`) {
 		t.Errorf("POST /prs/2/update-branch = %d %s, want 202 updated", code, body)
 	}
-	if got := updatedOf(2); !slices.Equal(got, []string{sha(2), head2}) {
-		t.Errorf("update-branch of #2 expected heads %v, want the sync's %s then the manual call's %s", got, sha(2), head2)
+	if got := updatedOf(2); !slices.Equal(got, []string{sha(2)}) {
+		t.Errorf("update-branch of #2 expected heads %v, want only the manual call's %s", got, sha(2))
+	}
+	if p2, _ := gateFind(prs(""), 2); p2.SyncStatus != "synced" || p2.HeadSHA == sha(2) {
+		t.Errorf("PR #2 after the manual update = %+v, want a new head and syncStatus synced", p2)
+	}
+
+	// The conflict resolves (#3 is now only BEHIND, hence MERGEABLE): the
+	// syncer clears the stored conflict without updating the branch.
+	gh.edit(t, 3, func(p *forgePR) { p.State = "behind" })
+	WaitFor(t, hubWait, "the branch syncer to clear the resolved conflict of #3", func() bool {
+		p3, _ := gateFind(prs(""), 3)
+		return p3.SyncStatus == "synced" && p3.MergeStateStatus == "BEHIND"
+	})
+	if got := updatedOf(3); !slices.Equal(got, []string{sha(3)}) {
+		t.Errorf("update-branch of #3 expected heads %v, want only the manual call's %s", got, sha(3))
+	}
+	for _, n := range []int{4, 5, 6, 7, 8} {
+		if got := updatedOf(n); len(got) != 0 {
+			t.Errorf("update-branch was called on PR #%d (Release Please, dependency or merged): %v", n, got)
+		}
 	}
 
 	// 2 (cont.). The Major Release Please PR is refused even once the window
@@ -2457,7 +2729,7 @@ func hubGetJSON(t testing.TB, s *Server, path string, out any) {
 	}
 }
 
-// ---- IT-HUB-08 --------------------------------------------------------------
+// ---- IT-HUB-09 (alerts) -----------------------------------------------------
 
 // hubSupervisorStream is a thin supervisor's SupervisorConnect stream: it
 // acks every command and keeps the wakes it received.
@@ -2700,18 +2972,7 @@ func hubFlowStateKeys(t testing.TB, s *Server, flowName string) []string {
 // connected supervisor is woken for a new alert and for a recurring one on an
 // open bead, a resolution comments on that bead, and the flow's cursor and
 // episode state survive a process restart without repeating a wake.
-func TestITHubAlertsFlowWebhookFeedAndRestart(t *testing.T) {
-	t.Parallel()
-	itest.Register(t, itest.Scenario{
-		ID:       "IT-HUB-08",
-		Boundary: "hub",
-		SpecRefs: []string{
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Authenticated alert push webhook and recurring-noise re-wake",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Symlink-friendly file and environment secret sourcing for alert feeds and webhooks",
-			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
-		},
-		Invariant: "resilience:alert-flow-state-survives-restart",
-	})
+func runITHub09AlertsFlowWebhookFeedAndRestart(t *testing.T) {
 	e := NewEnv(t)
 	// bd 1.2's shared-Dolt tracker: an open bead already covers "Disk pressure".
 	const noisyBead = "app-noisy1"
@@ -2927,12 +3188,14 @@ func refuseServe(ctx context.Context, e *Env, name, supervisorConfig string) Res
 // only pre-merge child is blocked on a person is reported wedged by the drain
 // API and wakes the supervisor once as epic-wedged, while its post-merge
 // deploy child, not yet integrated, never gets a deploy card.
-func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
+func TestITHub09FlowsAndAlerts(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-09",
 		Boundary: "hub",
 		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Authenticated alert push webhook and recurring-noise re-wake",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Symlink-friendly file and environment secret sourcing for alert feeds and webhooks",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Safe coexistence of server-hosted flows over shared hub backends",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-hosted `unblock` flow emits `epic-wedged` wakes for Hub-managed and standalone epic drains",
@@ -2941,6 +3204,15 @@ func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 		},
 		Invariant: "concurrency:server-flows-share-hub-backends",
 	})
+	t.Run("alerts", func(t *testing.T) {
+		runITHub09AlertsFlowWebhookFeedAndRestart(t)
+	})
+	t.Run("coexist", func(t *testing.T) {
+		runITHub09ServerFlowsFailClosedAndCoexist(t, ctx)
+	})
+}
+
+func runITHub09ServerFlowsFailClosedAndCoexist(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	e.InstallShim("gh", &GhState{}) // poisoned: the hub must never run gh
 
@@ -2997,7 +3269,7 @@ func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 		majorSHA = "5555555555555555555555555555555555555555"
 	)
 	gh := newFakeGitHub(t, pub, []forgePR{
-		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA},
+		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA, State: "behind"},
 		{Number: 2, Title: "chore(deps): update module foo from 1.2.3 to 1.2.4", Ref: "renovate/foo", SHA: patchSHA, Author: "renovate[bot]",
 			Files: []string{"infra/instances/infra/vault-secrets-operator/values.yaml"}},
 		{Number: 3, Title: "feat(deps): add bar support from 2.1.0 to 2.2.0", Ref: "renovate/bar", SHA: capSHA, Author: "renovate[bot]"},
@@ -3268,10 +3540,12 @@ target_repo = %q
 		t.Errorf("pr.closeout.run audit outcomes %v, want one ok", got)
 	}
 	tree := e.Git("--git-dir", e.Origin, "ls-tree", "-r", "--name-only", "feature/widget")
-	if strings.Contains(tree, "openspec/changes/widget/") || !strings.Contains(tree, "-widget/proposal.md") || !strings.Contains(tree, "main-moved.txt") {
-		t.Errorf("upstream feature/widget tree after the closeout:\n%s\nwant the change archived and main merged", tree)
+	if strings.Contains(tree, "openspec/changes/widget/") || !strings.Contains(tree, "-widget/proposal.md") || strings.Contains(tree, "main-moved.txt") {
+		t.Errorf("upstream feature/widget tree after the closeout:\n%s\nwant the change archived without merging main", tree)
 	}
-	e.Git("--git-dir", e.Origin, "merge-base", "--is-ancestor", mainSHA, "feature/widget")
+	if res := e.Run(ctx, e.Repo, "git", "--git-dir", e.Origin, "merge-base", "--is-ancestor", mainSHA, "feature/widget"); res.Code == 0 {
+		t.Errorf("main (%s) was merged into clean behind feature/widget", mainSHA)
+	}
 
 	// Nothing failed, nothing ran gh, and the hub still serves.
 	if code, body := hubCall(t, s, http.MethodGet, "/api/v1/repos", s.Token, nil); code != http.StatusOK || !strings.Contains(string(body), hubRepoName) {
@@ -3864,10 +4138,12 @@ type approvalItem struct {
 // over a loopback fake GitHub, SQLite hubstore, and poisoned gh shim:
 //  1. ignores legacy release-bump/* PRs while listing release-please--* PRs on
 //     GET /api/v1/release-prs;
-//  2. updates a BEHIND Release Please PR via UpdateBranch and performs exactly
-//     one durable close/reopen nudge for a PR whose runs GitHub holds for
-//     approval, which persists across a lotan-server restart;
-//  3. merges two ready component PRs one at a time, holding the second until
+//  2. never updates a BEHIND Release Please PR's branch (zero UpdateBranch
+//     calls, no syncing state) and performs exactly one durable close/reopen
+//     nudge for a PR whose runs GitHub holds for approval, which persists
+//     across a lotan-server restart;
+//  3. merges two ready component PRs (one of them BEHIND) directly, one at a
+//     time, holding the second until
 //     the first's post-merge release workflow succeeds (-> released);
 //  4. opens a release-pr-merge approval card for a major (1.0.0) PR, returns
 //     409 (leaving the card pending) under release_hold (head-moved is covered
@@ -3875,6 +4151,7 @@ type approvalItem struct {
 //     approval.decide + pr.merge.
 func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-x98c4
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-12",
 		Boundary: "hub",
@@ -3911,7 +4188,7 @@ timeout = "10s"
 [release_prs]
 poll_interval = "100ms"
 nudge_after = "80ms"
-sync_cooldown = "50ms"
+sync_cooldown = "50ms" # accepted for compatibility; no longer used
 
 [repos.%q.release]
 mode = "release-please"
@@ -3969,16 +4246,16 @@ merge_method = "squash"
 		return out
 	}
 
-	// 1 & 2. Wait for discovery, BEHIND UpdateBranch on #11, close/reopen nudge
-	// on #12 (runs held for approval), and approval card creation on major #13.
+	// 1 & 2. Wait for discovery, #11 (BEHIND) waiting for CI with no
+	// UpdateBranch, close/reopen nudge on #12 (runs held for approval), and
+	// approval card creation on major #13.
 	var items map[int]releasePRItem
-	WaitFor(t, hubWait, "release PRs #11 (updated), #12 (nudged), and #13 (awaiting_approval)", func() bool {
+	WaitFor(t, hubWait, "release PRs #11 (awaiting_ci), #12 (nudged), and #13 (awaiting_approval)", func() bool {
 		items = listReleasePRs(s)
 		p11, ok11 := items[11]
 		p12, ok12 := items[12]
 		p13, ok13 := items[13]
 		return ok11 && ok12 && ok13 &&
-			len(updatesFor(11)) == 1 &&
 			p11.State == "awaiting_ci" &&
 			slices.Equal(patchesFor(12), []string{"closed", "open"}) &&
 			p12.State == "awaiting_ci" &&
@@ -3987,8 +4264,8 @@ merge_method = "squash"
 	if _, legacyTracked := items[10]; legacyTracked {
 		t.Fatalf("legacy release-bump/* PR #10 appeared in GET /api/v1/release-prs: %+v", items[10])
 	}
-	if got := updatesFor(11); !slices.Equal(got, []string{sha(11)}) {
-		t.Fatalf("UpdateBranch expected_head_sha for #11 = %v, want [%s]", got, sha(11))
+	if got := updatesFor(11); len(got) != 0 {
+		t.Fatalf("BEHIND PR #11 received UpdateBranch: %v, want none", got)
 	}
 	if got := updatesFor(10); len(got) != 0 {
 		t.Fatalf("legacy PR #10 received UpdateBranch: %v", got)
@@ -4127,6 +4404,11 @@ merge_method = "squash"
 	}
 	if got := mergedNumbers(); !slices.Equal(got, []string{strconv.Itoa(firstNum), strconv.Itoa(secondNum), "13"}) {
 		t.Fatalf("merged PRs = %v, want [%d %d 13]", got, firstNum, secondNum)
+	}
+	// The BEHIND #11 merged directly once its CI turned green: the manager
+	// never updated any Release Please branch.
+	if got := gh.updateCalls(); len(got) != 0 {
+		t.Fatalf("UpdateBranch calls = %v, want none for the BEHIND PR #11 or any other release PR", got)
 	}
 	hasOKAudit := func(action, target string) bool {
 		for _, row := range gateAudit(t, s, action) {
@@ -4300,9 +4582,7 @@ func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	pane, client := startHubConductor(t, e, s, func(string) {
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
-		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
-			return strings.Contains(e.Lotan(ctx, "--json", "status").Stdout, "still valid")
-		})
+		waitQuestionJournaled(t, e, ask, hubRun, "still valid")
 	})
 	cid := client.GetClientId()
 

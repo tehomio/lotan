@@ -7,6 +7,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 )
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Drain entries are focus events
 func TestDrainEntryFold(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind string

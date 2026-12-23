@@ -15,6 +15,8 @@ import (
 // journal: the neutral TabID travels as a decimal string, but run.spawned
 // still journals tab_id as an integer, and the scheduler's own note spells the
 // id the same way.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#The zellij layout is unchanged (R2)
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Journal tab_id (R8)
 func TestZellijSpawnJournalsIntegerTabID(t *testing.T) {
 	w := newWorld(t)
 	w.ready([]beads.Record{agenticBead("tevel-a1", "one")}...)

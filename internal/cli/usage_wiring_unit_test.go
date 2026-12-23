@@ -25,6 +25,7 @@ import (
 // unitT0 is the pinned instant of the reader unit tests.
 var unitT0 = time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#API billing mode builds no subscription usage machinery
 func TestAPIModeBuildsNoWiringAndLeavesSeamsAlone(t *testing.T) {
 	cfg := wiringConfig(t, 900)
 	cfg.Usage.Mode = config.UsageModeAPI

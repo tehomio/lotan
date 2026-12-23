@@ -31,6 +31,7 @@ func (g *gitMaintFakeRunner) Run(_ context.Context, _ string, _ []string, name s
 	return nil, nil, nil
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Secondary state hygiene for Git maintenance, archives, benchmark DB, temp dirs, and hub mirrors
 func TestRunGitMaintenanceRespectsIntervalAndNeverPrunesNow(t *testing.T) {
 	commonDir := filepath.Join(t.TempDir(), ".git")
 	if err := os.MkdirAll(filepath.Join(commonDir, "objects"), 0o700); err != nil {
@@ -98,6 +99,7 @@ func TestRunGitMaintenanceRespectsIntervalAndNeverPrunesNow(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Secondary state hygiene for Git maintenance, archives, benchmark DB, temp dirs, and hub mirrors
 func TestRunGitMaintenanceFallsBackToGCCruftAndSkipsWhenLocked(t *testing.T) {
 	commonDir := filepath.Join(t.TempDir(), ".git")
 	if err := os.MkdirAll(commonDir, 0o700); err != nil {

@@ -31,6 +31,8 @@ const forbiddenPATField = "statuscheckrollup"
 // field list, a query, a struct tag) or an identifier. Comments explaining
 // why the field is avoided are not code and are ignored, as are tests (which
 // assert its absence) and Markdown prose.
+//
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestNoStatusCheckRollupInModuleGoCode(t *testing.T) {
 	violations, scanned, err := scanForStatusCheckRollup(os.DirFS(patModuleRoot))
 	if err != nil {

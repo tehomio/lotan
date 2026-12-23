@@ -49,6 +49,7 @@ func TestSeconds(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#A parked worker's exit ends its session (R1)
 func TestParked(t *testing.T) {
 	tests := []struct {
 		name string
@@ -199,6 +200,7 @@ func TestNewSessionViewReleasedByOption(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Typed journal derivations are bounded (R11)
 func TestNewSessionViewValidReleaseKind(t *testing.T) {
 	j := newTestJournal(t, "bead-1")
 	j.claim(nil)

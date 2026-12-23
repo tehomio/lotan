@@ -29,6 +29,7 @@ func mkdir(t *testing.T, p string) {
 // gives a worker no extra environment; explicit stealth moves every root under
 // the private root and exports them; auto without .lotan/ is
 // stealth but keeps bd in the checkout until the externalized tracker exists.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Zero-commit stealth asset and tracker resolution
 func TestStealthModeResolution(t *testing.T) {
 	t.Run("auto with .lotan is committed", func(t *testing.T) {
 		cfg, layout := layoutFor(t)

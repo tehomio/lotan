@@ -9,6 +9,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 )
 
+// @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
 func TestBenchRoutesRelayToClient(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)
@@ -90,6 +91,7 @@ func TestBenchRoutesRelayToClient(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
 func TestBenchRoutesAnswer501FromOlderClients(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)

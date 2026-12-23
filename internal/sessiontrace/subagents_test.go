@@ -161,6 +161,7 @@ func TestSubagentCounterPerProviders(t *testing.T) {
 }
 
 // The exported counter omits the retired domain and still seeds at zero.
+// @spec-ref: openspec/specs/lotan/observability/spec.md#No fleet domain attribute
 func TestEmittedSubagentPointsOmitRetiredDomain(t *testing.T) {
 	rec := telemetrytest.Install(t)
 	j := foldRich(t, map[string]any{"domain": "alpha"})

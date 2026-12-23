@@ -69,9 +69,10 @@ type PRCloseoutOptions struct {
 
 // PRCloseoutWorker runs the server-side PR closeout asynchronously: for one
 // pull request it archives the PR's active OpenSpec change, merges the default
-// branch into the head branch (never a rebase) and fast-forward pushes the
-// result, all in a detached, hookless worktree of the repo's mirror. It never
-// merges the PR. It structurally satisfies hubserver.CloseoutTrigger.
+// branch into the head branch (never a rebase) only when GitHub reports merge
+// conflicts, and fast-forward pushes the result if HEAD moved, all in a
+// detached, hookless worktree of the repo's mirror. It never merges the PR. It
+// structurally satisfies hubserver.CloseoutTrigger.
 type PRCloseoutWorker struct {
 	o PRCloseoutOptions
 
@@ -218,21 +219,23 @@ func (w *PRCloseoutWorker) closeout(ctx context.Context, repo hubstore.Repo, pr 
 		}
 		res.ArchivedChange = change
 	}
-	if ancestor, err := isAncestor(wt, base); err != nil {
-		return err
-	} else if !ancestor {
-		m, err := wt.Merge(ctx, base)
-		if err != nil {
+	if isConflictingPR(pr) {
+		if ancestor, err := isAncestor(wt, base); err != nil {
 			return err
-		}
-		if m.Conflict {
-			return &closeoutFailure{
-				kind: supervisorflows.WakeMergeConflict, severity: supervisorflows.WakeActionable,
-				summary: fmt.Sprintf("merging %s into PR #%d conflicts", base, pr.Number),
-				facts:   map[string]any{"files": m.Files},
+		} else if !ancestor {
+			m, err := wt.Merge(ctx, base)
+			if err != nil {
+				return err
 			}
+			if m.Conflict {
+				return &closeoutFailure{
+					kind: supervisorflows.WakeMergeConflict, severity: supervisorflows.WakeActionable,
+					summary: fmt.Sprintf("merging %s into PR #%d conflicts", base, pr.Number),
+					facts:   map[string]any{"files": m.Files},
+				}
+			}
+			res.MergedBase = true
 		}
-		res.MergedBase = true
 	}
 	if res.NewHead, err = wt.Head(); err != nil {
 		return err
@@ -328,6 +331,14 @@ func (w *PRCloseoutWorker) epicChange(repo hubstore.Repo, epicID string) (string
 		return "", false
 	}
 	return closeout.OpenSpecChangeOf(rec)
+}
+
+// isConflictingPR reports whether GitHub says the PR cannot merge cleanly into
+// its base. Base-branch merging runs only on conflicting PRs; clean behind PRs
+// skip merging origin/<default>.
+func isConflictingPR(pr supervisorforge.PRSummary) bool {
+	return strings.EqualFold(strings.TrimSpace(pr.Mergeable), "CONFLICTING") ||
+		strings.EqualFold(strings.TrimSpace(pr.MergeStateStatus), "DIRTY")
 }
 
 // isAncestor is whether base is already an ancestor of the worktree's HEAD.

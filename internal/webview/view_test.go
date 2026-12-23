@@ -44,6 +44,8 @@ func TestComposeDrainModeGolden(t *testing.T) {
 	golden(t, Compose(in))
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Per-fleet sections
+// @spec-ref: openspec/specs/lotan/web/spec.md#Questions outside every fleet
 func TestComposeAttentionQuestionsRequestsGolden(t *testing.T) {
 	f := newFixture(t)
 	f.addAttention()
@@ -88,6 +90,7 @@ func TestComposeAttentionQuestionsRequestsGolden(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Tracker failure and hostile text
 func TestComposeTrackerUnavailableGolden(t *testing.T) {
 	f := newFixture(t)
 	f.addDrain()
@@ -120,6 +123,7 @@ func TestComposePreservesEpicCloseoutOnDrains(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Requesting Research from the console
 func TestComposeResearchEligible(t *testing.T) {
 	f := newFixture(t)
 	f.registration = reg("alpha", nil)
@@ -154,6 +158,7 @@ func TestComposeIsPureAcrossCalls(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Per-fleet sections
 func TestComposeEmptyBoardMarshalsEmptyArrays(t *testing.T) {
 	b, err := json.Marshal(Compose(Inputs{Mode: config.SelectionModeDrains}))
 	if err != nil {

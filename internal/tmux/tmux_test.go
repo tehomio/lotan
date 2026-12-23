@@ -72,6 +72,7 @@ func TestTmuxSnapshotReadsEscapedSeparators(t *testing.T) {
 // TestTmuxSnapshotIgnoresLegacyShacharOptions: a pane marked only with the
 // pre-Lotan @shachar_fresh / @shachar_title options is not a fresh root and
 // carries no title of its own: tmux is never asked for those options.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Multiplexer labels, worktree sweep namespaces, and OS runtime wrappers
 func TestTmuxSnapshotIgnoresLegacyShacharOptions(t *testing.T) {
 	r := &process.RecordingRunner{}
 	r.Register([]string{Bin, "list-panes", "-a"}, row("%2", "@2", "fleet-slaves-1", "1", "0", "$1", "main", "", "", "tail"), 0)

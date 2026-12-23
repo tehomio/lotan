@@ -6,6 +6,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 )
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Additive run data keys
 func TestExternalRefFoldsFromTheClaim(t *testing.T) {
 	claim := func(data d) RunState {
 		data["bead"] = "tevel-a1"

@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder keys
 func TestLoadLayeredRefusesProvidersInCommittedLayer(t *testing.T) {
 	for _, key := range []string{
 		`backend = "openai"`,

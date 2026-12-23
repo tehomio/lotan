@@ -49,7 +49,7 @@ from trusted server configuration.
 
 ### Requirement: Release-train capability gate and PR classification
 
-New repos SHALL default to `patch-only`, preserving existing `accepting-capabilities` rows on upgrade. On a newer `.0` tag, `ReleaseTrainWatcher` SHALL silently return a repo to `patch-only` (recording `last_major_tag`, audit, and SSE) without approval cards or wakes. Patch/Minor Release Please PRs SHALL auto-merge unless `release_hold` is set; Major (`X.0.0`) PRs SHALL always require human merge. Admin `override` merges SHALL require green CI, clean mergeability, matching `headSha`, and no `release_hold`.
+New repos SHALL default to `patch-only`, preserving existing `accepting-capabilities` rows on upgrade. On a newer `.0` tag, `ReleaseTrainWatcher` SHALL silently return a repo to `patch-only` (recording `last_major_tag`, audit, and SSE) without approval cards or wakes. Patch/Minor Release Please PRs SHALL auto-merge unless `release_hold` is set; Major (`X.0.0`) PRs SHALL require human merge. Admin `override` merges SHALL require green CI, `MERGEABLE` (not `DIRTY`/`BLOCKED`; `BEHIND` allowed), matching `headSha`, and no `release_hold`.
 
 #### Scenario: Capability PR is held during `patch-only` window
 
@@ -81,8 +81,8 @@ New repos SHALL default to `patch-only`, preserving existing `accepting-capabili
 #### Scenario: Human direct merge override lands one held PR while keeping `patch-only`
 
 - **WHEN** an admin (`RoleAdmin`) posts `POST /api/v1/repos/{repoId}/prs/{number}/merge` with `override: true` and matching `headSha` for a held `feat:` PR or Major Release Please PR
-- **THEN** `lotan-server` refuses with HTTP `409` while CI is pending/failing, the PR is a draft, the branch is behind/conflicting, or `release_hold` is active
-- **AND** when CI is `SUCCESS`, the branch is `MERGEABLE`/`CLEAN`, and `release_hold` is false, it merges the PR, records `override: true` in audit, and leaves the repository in `patch-only`
+- **THEN** `lotan-server` refuses with HTTP `409` while CI is pending/failing, the PR is a draft, the branch is conflicting (`CONFLICTING`/`DIRTY`) or `BLOCKED`, or `release_hold` is active
+- **AND** when CI is `SUCCESS`, the branch is `MERGEABLE` (`CLEAN` or `BEHIND`), and `release_hold` is false, it merges the PR, records `override: true` in audit, and leaves the repository in `patch-only`
 - **AND** a `RoleSupervisor` sending `override: true` is refused with HTTP `403` and a `denied` audit row
 
 ### Requirement: Host-targeted dispatch and atomic create-target-drain
@@ -159,21 +159,21 @@ SHALL be exposed as server-backed `lotan supervisor` CLI subcommands.
 
 ### Requirement: Server-side async PR closeout worker over detached mirror worktrees
 
-When forge access is configured, `POST /api/v1/repos/{repoId}/prs/{number}/closeout` SHALL enqueue a per-`(repo, PR)` deduped worker over a hookless mirror worktree, including held PRs in `patch-only` mode. It SHALL verify `pr.HeadSHA`, archive active PR OpenSpec changes Go-natively, merge `origin/<default>` without rebasing, and fast-forward push `pr.HeadRef` without merging. Outcomes SHALL be audited, with wakes on conflict or refusal.
+When forge access is configured, `POST /api/v1/repos/{repoId}/prs/{number}/closeout` SHALL enqueue a per-`(repo, PR)` deduped worker over a hookless mirror worktree, including held PRs in `patch-only`. It SHALL verify `pr.HeadSHA`, archive active PR OpenSpec changes Go-natively, merge `origin/<default>` (no rebase) ONLY when GitHub reports `CONFLICTING`/`DIRTY` and `!isAncestor`, and fast-forward push `pr.HeadRef` if commits were created without merging the PR. Outcomes SHALL be audited, with wakes on conflict or refusal.
 
 #### Scenario: PR closeout archives active change, merges default branch, and pushes without merging the PR
 
 - **WHEN** an authorized caller posts `POST /api/v1/repos/{repoId}/prs/{number}/closeout` for an open PR carrying a synced active OpenSpec change behind `origin/main`
-- **THEN** `lotan-server` answers `202 Accepted`, archives the change Go-native with hooks disabled, merges `origin/main`, fast-forward pushes to the PR head branch, records an `ok` `pr.closeout.run` audit row, and leaves the PR open for explicit merge
+- **THEN** `lotan-server` answers `202 Accepted`, archives the change Go-natively with hooks disabled, skips merging `origin/main` when non-conflicting (merging `origin/main` only when GitHub reports `CONFLICTING` or `DIRTY`), fast-forward pushes any new commits to the PR head branch, records an `ok` `pr.closeout.run` audit row, and leaves the PR open for explicit merge
 
 #### Scenario: PR closeout prepares a held capability PR in `patch-only` mode without merging
 
-- **WHEN** a repository is in `patch-only` mode and an authorized caller posts `POST /api/v1/repos/{repoId}/prs/{number}/closeout` for an open `feat:` PR carrying a synced active OpenSpec change behind `origin/main`
-- **THEN** `lotan-server` answers `202 Accepted`, archives the change Go-natively with hooks disabled, merges `origin/main`, fast-forward pushes to the PR head branch, records an `ok` `pr.closeout.run` audit row, and leaves the PR open and held
+- **WHEN** a repository is in `patch-only` mode and an authorized caller posts `POST /api/v1/repos/{repoId}/prs/{number}/closeout` for an open non-conflicting `feat:` PR carrying a synced active OpenSpec change behind `origin/main`
+- **THEN** `lotan-server` answers `202 Accepted`, archives the change Go-natively with hooks disabled, skips merging `origin/main`, fast-forward pushes the archive commit to the PR head branch, records an `ok` `pr.closeout.run` audit row, and leaves the PR open and held
 
 #### Scenario: Merge conflict or archive refusal aborts cleanly and wakes supervisors
 
-- **WHEN** the async PR closeout worker encounters an unsynced delta spec or a merge conflict against `origin/main`
+- **WHEN** the async PR closeout worker encounters an unsynced delta spec or a `CONFLICTING`/`DIRTY` PR whose merge against `origin/main` conflicts
 - **THEN** it aborts without pushing, records a `failed` `pr.closeout.run` audit row, and emits a `SupervisorWake` delivered live or replayed when a supervisor reconnects
 
 ### Requirement: Mirror HTTPS remote normalization and shell-free ephemeral git auth
@@ -375,17 +375,17 @@ After each confirmed escaped-defect fix deploys, `DefectsFlow` SHALL trigger a b
 
 ### Requirement: Server-side continuous branch sync for held pull requests
 
-When forge access is active (unless `[release_train] sync_held_prs = false`), `lotan-server` SHALL keep non-draft held/human-gated PRs synced via `PUT /pulls/{n}/update-branch` with `expected_head_sha` (merge commit, never rebase), excluding Renovate/Dependabot and Release Please PRs. Conflicts SHALL persist in `hub_pr_sync_state` per `(headSha, baseSha)` and emit one `branch-sync-conflict` wake. `POST /api/v1/repos/{repoId}/prs/{number}/update-branch` SHALL trigger sync on demand.
+When forge access is active (unless `[release_train] sync_held_prs = false`), `lotan-server` SHALL watch non-draft held/human-gated PRs for merge conflicts (`CONFLICTING`/`DIRTY`), excluding Renovate/Dependabot and Release Please PRs, without calling `PUT /pulls/{n}/update-branch` on `BEHIND` PRs. Conflicts SHALL persist in `hub_pr_sync_state` per `(headSha, baseSha)`, emit one `branch-sync-conflict` wake, and clear once `MERGEABLE` (`CLEAN` or `BEHIND`). `POST /api/v1/repos/{repoId}/prs/{number}/update-branch` SHALL trigger sync on demand.
 
-#### Scenario: Background sync updates behind held capability PR and skips bot and Release Please PRs
+#### Scenario: Background sync leaves behind held capability PRs untouched and skips bot and Release Please PRs
 
-- **WHEN** a repo in `patch-only` has behind non-draft PRs for a `feat:` change, a `renovate[bot]` update, and a `release-please--branches--main` PR
-- **THEN** `BranchSyncer` calls `PUT .../update-branch` with `expected_head_sha` only for the `feat:` PR, persists `synced` state, audits `pr.sync`, and never calls `update-branch` for the Renovate or Release Please PRs
+- **WHEN** a repo in `patch-only` has `BEHIND` non-conflicting non-draft PRs for a `feat:` change, a `renovate[bot]` update, and a `release-please--branches--main` PR
+- **THEN** `BranchSyncer` makes zero `PUT .../update-branch` calls for any of them and clears any stale persisted conflict on the now-`MERGEABLE` `feat:` PR
 
 #### Scenario: Conflicting held PR enters persisted per-pair backoff and wakes once
 
-- **WHEN** a held `feat:` PR conflicts with base at `(headSha, baseSha)`
-- **THEN** `BranchSyncer` persists `status = "conflict"` in `hub_pr_sync_state`, emits one `branch-sync-conflict` `SupervisorWake`, surfaces conflict status in `GET /prs` and `GET /release-train`, and skips further `PUT .../update-branch` attempts until either `headSha` or `baseSha` changes
+- **WHEN** a held `feat:` PR is reported `CONFLICTING` or `DIRTY` against base at `(headSha, baseSha)`
+- **THEN** `BranchSyncer` persists `status = "conflict"` in `hub_pr_sync_state`, emits one `branch-sync-conflict` `SupervisorWake`, surfaces conflict status in `GET /prs` and `GET /release-train`, makes zero `PUT .../update-branch` calls, and skips further conflict wakes until either `headSha` or `baseSha` changes
 
 #### Scenario: Manual update-branch endpoint triggers on-demand sync or reports conflict
 
@@ -466,13 +466,13 @@ When a worker `RepoState` adds a new unanswered `lotan ask` question, `lotan-ser
 
 ### Requirement: Server-side Release Please PR lifecycle manager
 
-`lotan-server` SHALL run a background Release Please lifecycle manager for repositories configured with `mode = "release-please"` in trusted `--supervisor-config`, backed by the relational `hub_release_prs` table (migration v6, SQLite and Postgres). It SHALL match only open PRs targeting the repository's default branch whose head ref starts with `release-please--` or that carry the `autorelease: pending` label, ignoring legacy `release-bump/*` PRs. It SHALL call `UpdateBranch` when a matched PR is `BEHIND` (bounded per `(head, base)`), perform at most one close/reopen CI nudge per `head_sha` when `CIState == CiUnknown` after the grace window (persisted before calling the forge so restarts never duplicate nudges; workflow runs that GitHub only holds for approval as `action_required` SHALL count as `CiUnknown`, never as passing), enforce one-at-a-time merge serialization per repository while verifying the post-merge release workflow, and auto-merge green `release-patch` and `release-minor` PRs when effective `release_pr_merge = "auto"` and `release_hold` is false (requiring green CI by default, with explicit opt-in `allow_no_checks = true`). It SHALL expose `GET /api/v1/release-prs` (filterable by `repo` and `state`) and publish `ChangeReleasePRs` (`release-prs`) SSE events, rendered in both the per-repo and fleet-wide Hub UI surfaces.
+`lotan-server` SHALL run a background Release Please lifecycle manager for repositories configured with `mode = "release-please"` in trusted `--supervisor-config`, backed by the relational `hub_release_prs` table (migration v6, SQLite and Postgres). It SHALL match only open PRs targeting the repository's default branch whose head ref starts with `release-please--` or that carry the `autorelease: pending` label, ignoring legacy `release-bump/*` PRs. It SHALL NOT call `UpdateBranch` on `BEHIND` PRs; it SHALL detect `CONFLICTING`/`DIRTY` PRs (marking them `failed` and emitting one `release-pr-conflict` wake per `(head, base)` pair), perform at most one close/reopen CI nudge per `head_sha` when `CIState == CiUnknown` after the grace window (persisted before calling the forge so restarts never duplicate nudges; workflow runs that GitHub only holds for approval as `action_required` SHALL count as `CiUnknown`, never as passing), enforce one-at-a-time merge serialization per repository while verifying the post-merge release workflow, and auto-merge green `MERGEABLE` (`CLEAN` or `BEHIND`) `release-patch` and `release-minor` PRs when effective `release_pr_merge = "auto"` and `release_hold` is false (requiring green CI by default, with explicit opt-in `allow_no_checks = true`). It SHALL expose `GET /api/v1/release-prs` (filterable by `repo` and `state`) and publish `ChangeReleasePRs` (`release-prs`) SSE events, rendered in both the per-repo and fleet-wide Hub UI surfaces.
 
-#### Scenario: Behind and no-CI Release Please PR is synced, nudged once across restarts, and auto-merged
+#### Scenario: Behind and no-CI Release Please PR skips branch sync, is nudged once across restarts, and auto-merges
 
-- **WHEN** a repository with `mode = "release-please"`, `release_pr_merge = "auto"`, and `allow_no_checks = false` has an open `release-please--branches--main` patch PR that is `BEHIND` with `CIState == CiUnknown`, alongside a legacy `release-bump/pkg/0.1.0` PR
-- **THEN** `lotan-server` ignores `release-bump/pkg/0.1.0`, calls `UpdateBranch` pinned to `head_sha` for the Release Please PR, and after the grace window persists `nudge_sha` and performs exactly one close/reopen nudge without duplicating it across a server restart
-- **AND** once CI turns green and mergeable, `lotan-server` merges the PR, transitions `hub_release_prs` through `verifying_release` to `released` when the configured release workflow succeeds, and publishes `release-prs` SSE updates
+- **WHEN** a repository with `mode = "release-please"`, `release_pr_merge = "auto"`, and `allow_no_checks = false` has an open `release-please--branches--main` patch PR that is `MERGEABLE` and `BEHIND` with `CIState == CiUnknown`, alongside a legacy `release-bump/pkg/0.1.0` PR
+- **THEN** `lotan-server` ignores `release-bump/pkg/0.1.0`, makes zero `UpdateBranch` calls for the Release Please PR, and after the grace window persists `nudge_sha` and performs exactly one close/reopen nudge without duplicating it across a server restart
+- **AND** once CI turns green while still `MERGEABLE` and `BEHIND`, `lotan-server` merges the PR directly, transitions `hub_release_prs` through `verifying_release` to `released` when the configured release workflow succeeds, and publishes `release-prs` SSE updates
 
 #### Scenario: Multi-component monorepo serializes Release Please merges one at a time
 
@@ -500,3 +500,50 @@ Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classi
 - **WHEN** `lotan-server serve` starts with `[repos."owner/repo".release] mode = "release-please"` and no `[forge]` or `--forge-*` configuration
 - **THEN** `lotan-server` refuses to start and exits with code `2`
 - **AND** during epic closeout in a multi-component monorepo where an epic modifies only `rust/crates/zaphon/**` (mapped to `asherah/zaphon` in `release-please-config.json`), `closeout.Gate` matches the `release-please--branches--main--components--asherah/zaphon` PR and ignores unrelated open component PRs
+
+### Requirement: Every audited action names its actor
+
+Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file`, actions made with the dashboard session as `dashboard`, and actions on a server without authentication as `insecure-no-auth`; token creation SHALL refuse these names. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
+
+#### Scenario: The supervisor and a person are told apart
+
+- **WHEN** a supervisor with the token `sup-arinn-desktop` creates a bead and a person with the admin token `aaron` merges a pull request
+- **THEN** the two audit rows carry those names with roles `supervisor` and `admin`
+
+#### Scenario: A supervisor on the admin token file is still visible
+
+- **WHEN** the supervisor runtime acts with the admin token file
+- **THEN** the row has `actorName` `admin-token-file` and `detail.declaredActor` `supervisor/<id>`
+
+### Requirement: One recorded release owner per repository
+
+`lotan-server` SHALL keep at most one release owner record per repository, with the supervisor as owner when none exists. Only `RoleAdmin` SHALL take or return ownership. Every change SHALL be audited and SHALL wake the connected supervisor.
+
+#### Scenario: Taking over and returning
+
+- **WHEN** `aaron` takes over the release and later returns it
+- **THEN** `GET /api/v1/repos/{repoId}/release-owner` shows `aaron` and then the supervisor, and the supervisor receives a `release-owner-changed` wake each time
+
+#### Scenario: A supervisor token cannot change the owner
+
+- **WHEN** a `RoleSupervisor` token calls `PUT` or `DELETE` on the owner route
+- **THEN** the hub answers `403` and audits the refusal as `denied`
+
+### Requirement: Release actions respect the recorded owner
+
+While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's release actions with `409 release-owned-by-other`: merge, closeout and update-branch of listed and Release Please pull requests, fix beads for listed epics, and deploys and manual rollbacks of that repository. Hub flows SHALL NOT merge those pull requests. The hub's own rollback of a failed soak SHALL NOT be gated by the owner. An admin who is not the owner SHALL be warned in the reply and the audit row, not refused.
+
+#### Scenario: The supervisor is refused while a person owns the release
+
+- **WHEN** `aaron` owns the release with epic `lotan-lgw5` and the supervisor files a fix bead for that epic
+- **THEN** the hub answers `409 release-owned-by-other` naming `aaron`, creates no bead and audits the refusal as `denied`
+
+#### Scenario: A manual rollback is a release action
+
+- **WHEN** `aaron` owns the release and the supervisor calls `POST /api/v1/repos/{repoId}/rollback`
+- **THEN** the hub answers `409 release-owned-by-other`, runs no rollback command, sets no holds and audits the refusal as `denied`, while a failed soak is still rolled back by the hub
+
+#### Scenario: A second admin is warned, not refused
+
+- **WHEN** another admin merges a listed pull request while `aaron` owns the release
+- **THEN** the merge proceeds under the normal gates, the reply carries `release-owned-by:aaron` and the audit row has `ownerConflict` true

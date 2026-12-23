@@ -762,7 +762,7 @@ func callHubAction(label string, act serverAction, asJSON bool, stdout, stderr i
 		scrubbedPrintf(stderr, "%s: %s: %s\n", config.Program, label, fmt.Sprintf(format, args...))
 		return nil, exitHubRefused, false
 	}
-	hub, err := newSupervisorActionClient()
+	hub, err := newSupervisorActionClient(stderr)
 	if err != nil {
 		return fail("%v", err)
 	}

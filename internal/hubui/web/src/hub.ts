@@ -170,6 +170,10 @@ export const isLive = (c: ClientInfo | undefined) => c?.status === "CLIENT_STATU
 
 export const isSupervisorLive = (s: SupervisorInfo | undefined) => s?.status === "SUPERVISOR_STATUS_LIVE";
 
+/** Whether a live, connected supervisor authenticated with an admin token instead of a scoped supervisor token. */
+export const isSupervisorAdminToken = (s: SupervisorInfo | undefined) =>
+  Boolean(s && isSupervisorLive(s) && s.managedRuntime !== false && s.credentialRole === "admin");
+
 const STREAM_EVENTS = ["hub", "clients", "supervisors", "state", "terminals", "drains", "leases", "release-train", "approvals", "defects", "release-prs"] as const;
 
 /** How long to wait before reopening a stream the browser gave up on, by attempt. */

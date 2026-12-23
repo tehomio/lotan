@@ -117,6 +117,7 @@ func TestPaneEffortWithoutModelPlaceholder(t *testing.T) {
 // TestPaneEffortCommandWithoutPlaceholder: without {effort} the thinking
 // level is never consulted — an orchestrator persona without one still
 // spawns — and run.spawned has no effort key.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Effort is optional and follows revive
 func TestPaneEffortCommandWithoutPlaceholder(t *testing.T) {
 	t.Run("model only", func(t *testing.T) {
 		w := paneEffortWorld(t, paneModelSettings, paneModelCommand)
@@ -200,6 +201,7 @@ func TestPaneEffortEmptyEffortGuard(t *testing.T) {
 // TestPaneEffortRevive: a revive re-resolves the effort from the
 // orchestrator persona's current binding whatever the bead's current label
 // says, and run.revived gains no keys.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Effort is optional and follows revive
 func TestPaneEffortRevive(t *testing.T) {
 	cases := []struct {
 		name, reviveLabel, settings string

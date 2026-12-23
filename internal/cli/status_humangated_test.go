@@ -56,6 +56,7 @@ func statusJSON(t *testing.T, board model.Board) ([]byte, map[string]json.RawMes
 	return raw, m
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Tick report lists human-gated parks
 func TestStatusHumanGatedListsThePendingPark(t *testing.T) {
 	raw, m := statusJSON(t, boardOf(gatedRun()))
 	var got []map[string]any
@@ -76,6 +77,7 @@ func TestStatusHumanGatedListsThePendingPark(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Tick report lists human-gated parks
 func TestStatusHumanGatedIsAnEmptyListWhenNothingIsPending(t *testing.T) {
 	alerted := gatedRun()
 	alerted.HumanAlertedAt = alerted.ParkedAt

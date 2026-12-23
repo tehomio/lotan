@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	"github.com/tehomio/lotan/internal/hubpb"
@@ -79,6 +81,7 @@ func field(t *testing.T, body string, path ...any) any {
 	return v
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan.hub.v1` gRPC service
 func TestRegisterAdmitsByVersion(t *testing.T) {
 	_, base := startServer(t, Options{AllowUnauthenticated: true, ServerVersion: "1.4.0", MinVersion: "1.2.0"})
 	hub := dial(t, base)
@@ -104,6 +107,20 @@ func TestRegisterAdmitsByVersion(t *testing.T) {
 	// The same port still answers plain HTTP.
 	if code, _, body := get(t, base+"/healthz"); code != http.StatusOK || body != "ok\n" {
 		t.Fatalf("/healthz = %d %q", code, body)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/web/spec.md#`lotan.hub.v1` gRPC service
+func TestLegacyShacharGRPCServiceIsUnimplemented(t *testing.T) {
+	_, base := startServer(t, Options{AllowUnauthenticated: true})
+	cc, err := grpc.NewClient(strings.TrimPrefix(base, "http://"), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cc.Close() }()
+	err = cc.Invoke(context.Background(), "/shachar.hub.v1.HubService/Register", registerRequest("tevel"), &hubpb.RegisterResponse{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("/shachar.hub.v1.HubService/Register = %v, want Unimplemented", err)
 	}
 }
 
@@ -189,6 +206,7 @@ func TestRelayedRoutesRoundTrip(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Authenticated Hub gRPC relay for remote-host supervisor actions
 func TestSupervisorActionRoutesRelay(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true, Store: openTestStore(t), RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)
@@ -260,6 +278,7 @@ func TestGovernedClientRoutesFailClosedWithoutAStore(t *testing.T) {
 // TestPaneTailAndRunEventsRelayScrubbedTelemetry: the read-only telemetry
 // routes relay PaneTail and RunEvents with their bounds, return secret-free
 // text, and answer 501 from a client that predates them.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Bounded worker pane-tail and run-events telemetry relay
 func TestPaneTailAndRunEventsRelayScrubbedTelemetry(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)
@@ -319,6 +338,7 @@ func TestPaneTailAndRunEventsRelayScrubbedTelemetry(t *testing.T) {
 // TestPaneDigestRelayMapsFailures: an older client that answers PaneDigest
 // UNSUPPORTED is UNIMPLEMENTED over gRPC and 501 over HTTP, relay failures map
 // to their gRPC codes.
+// @spec-ref: openspec/specs/lotan/web/spec.md#Graceful `PaneDigest` downgrade for older conductors
 func TestPaneDigestRelayMapsFailures(t *testing.T) {
 	srv, base := startServer(t, Options{AllowUnauthenticated: true, RelayTimeout: 300 * time.Millisecond})
 	hub := dial(t, base)

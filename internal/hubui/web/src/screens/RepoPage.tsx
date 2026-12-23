@@ -5,9 +5,10 @@
 // the Dependencies tab and its badge; a worker-mode client's one GET /drains
 // (the hub's shared drains) feeds the Closed & drains tab and its badge. The
 // read-only Defects tab loads its own data only while open.
-import { ExternalLink, Network, TriangleAlert } from "lucide-react";
+import { Bot, ExternalLink, Network, TriangleAlert, User } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { isLive, repoLabel, useHub } from "../hub";
 import { Link, navigate, pathOf } from "../router";
 import { Ago, Button, cx, ErrorText, LoadError, useAction, useLoad } from "../ui";
@@ -22,6 +23,7 @@ import { Dependencies, Pill, PRRow, safePRUrl, type Tone } from "./Dependencies"
 import { Questions } from "./Questions";
 import type {
   ClientInfo,
+  ReleaseOwnerView,
   ReleasePRState,
   ReleasePRView,
   ReleaseTrainHoldsRequest,
@@ -62,6 +64,206 @@ export function useReleaseTrain(hubRepoId: string) {
 }
 
 /**
+ * The repository's current release owner (GET /release-owner), re-fetched on
+ * release-train events and reconnects. A hub that predates the endpoint
+ * answers 404, which leaves the owner row hidden.
+ */
+export function useReleaseOwner(hubRepoId: string) {
+  const { releaseTrainVersion, reconnectVersion } = useHub();
+  const [owner, setOwner] = useState<ReleaseOwnerView | null>(null);
+  const { error, loading, reload } = useLoad(
+    useCallback(
+      async (signal: AbortSignal) => {
+        if (!hubRepoId) return;
+        try {
+          setOwner(await api.releaseOwner(hubRepoId, signal));
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            setOwner(null);
+            return;
+          }
+          throw err;
+        }
+      },
+      [hubRepoId],
+    ),
+  );
+  useEffect(() => {
+    if (hubRepoId) void reload();
+  }, [hubRepoId, reload, releaseTrainVersion, reconnectVersion]);
+  return { owner, setOwner, error, loading, reload };
+}
+
+/**
+ * Release ownership line inside ReleaseTrainPanel: names the current owner
+ * (supervisor by default, or the admin who took over and since when) and
+ * offers Take over and Return to supervisor behind confirmation dialogs.
+ */
+function ReleaseOwnerRow({
+  hubRepoId,
+  owner,
+  loadError,
+  loading,
+  connected,
+  onRetry,
+  onRefresh,
+  onChange,
+}: {
+  hubRepoId: string;
+  owner: ReleaseOwnerView | null;
+  loadError: string;
+  loading: boolean;
+  connected: boolean;
+  onRetry?: () => void;
+  onRefresh?: () => Promise<void> | void;
+  onChange?: (next: ReleaseOwnerView) => void;
+}) {
+  if (!owner && !loadError) return null;
+  const adminOwned = owner?.ownerRole === "admin";
+  const showTakeOver = Boolean(owner && (!adminOwned || owner.ownerName !== "dashboard"));
+  return (
+    <div
+      className={cx(
+        "mt-3 rounded-md border bg-inset px-3 py-2.5",
+        adminOwned ? "border-warn/45" : "border-line",
+      )}
+    >
+      {owner && (
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 flex-1">
+            <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+              <span className="font-medium text-fg">Release owner</span>
+              {adminOwned ? (
+                <>
+                  <Pill tone="warn">
+                    <User aria-hidden="true" className="size-3" />
+                    {owner.ownerName}
+                  </Pill>
+                  {owner.takenAt && (
+                    <span>
+                      since <Ago iso={owner.takenAt} />
+                    </span>
+                  )}
+                  {owner.note && <span className="min-w-0 break-words text-fg">· {owner.note}</span>}
+                </>
+              ) : (
+                <>
+                  <Pill tone="neutral">
+                    <Bot aria-hidden="true" className="size-3" />
+                    Supervisor
+                  </Pill>
+                  <span>Automated release merges and deploys are active.</span>
+                </>
+              )}
+            </p>
+            {adminOwned && (owner.prs.length > 0 || owner.epics.length > 0) && (
+              <p className="m-0 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted">
+                {owner.prs.length > 0 && (
+                  <span>
+                    PRs <span className="font-mono text-fg">{owner.prs.map((n) => `#${n}`).join(", ")}</span>
+                  </span>
+                )}
+                {owner.epics.length > 0 && (
+                  <span>
+                    Epics <span className="font-mono text-fg">{owner.epics.join(", ")}</span>
+                  </span>
+                )}
+              </p>
+            )}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {showTakeOver && (
+              <ConfirmDialog
+                tone="primary"
+                trigger={
+                  <Button size="sm" variant="secondary" disabled={!connected}>
+                    Take over
+                  </Button>
+                }
+                title={`Take over release ownership for ${hubRepoId}?`}
+                description={
+                  adminOwned ? (
+                    <>
+                      Transfer release ownership for <span className="font-mono text-fg">{hubRepoId}</span> from{" "}
+                      <strong className="text-fg">{owner.ownerName}</strong> to{" "}
+                      <span className="font-mono text-fg">dashboard</span>. While an admin owns the release, the
+                      supervisor is refused Release Please merges, deploys and covered PR or epic actions until
+                      ownership is returned.
+                    </>
+                  ) : (
+                    <>
+                      The dashboard session (<span className="font-mono text-fg">dashboard</span>) will own releases for{" "}
+                      <span className="font-mono text-fg">{hubRepoId}</span>. While an admin owns the release, the
+                      supervisor is refused Release Please merges, deploys and covered PR or epic actions until
+                      ownership is returned.
+                    </>
+                  )
+                }
+                reasonLabel="Note"
+                confirmLabel="Take over"
+                onConfirm={async (note) => {
+                  try {
+                    const next = await api.takeReleaseOwner(hubRepoId, {
+                      ...(note ? { note } : {}),
+                      expectedGeneration: owner.generation,
+                    });
+                    onChange?.(next);
+                    await onRefresh?.();
+                  } catch (err) {
+                    if (err instanceof ApiError && err.status === 409 && err.code === "owner-changed") {
+                      void onRefresh?.();
+                    }
+                    throw err;
+                  }
+                }}
+              />
+            )}
+            {adminOwned && (
+              <ConfirmDialog
+                tone="primary"
+                trigger={
+                  <Button size="sm" variant="secondary" disabled={!connected}>
+                    Return to supervisor
+                  </Button>
+                }
+                title={`Return release ownership for ${hubRepoId} to supervisor?`}
+                description={
+                  <>
+                    The supervisor will own releases for <span className="font-mono text-fg">{hubRepoId}</span> again
+                    and resume automated Release Please merges, deploys and closeout work.
+                    {owner.ownerName !== "dashboard" && (
+                      <>
+                        {" "}
+                        Currently owned by <strong className="text-fg">{owner.ownerName}</strong>.
+                      </>
+                    )}
+                  </>
+                }
+                confirmLabel="Return to supervisor"
+                onConfirm={async () => {
+                  const next = await api.returnReleaseOwner(hubRepoId);
+                  onChange?.(next);
+                  await onRefresh?.();
+                }}
+              />
+            )}
+          </div>
+        </div>
+      )}
+      {loadError && onRetry && (
+        <LoadError
+          error={`Release owner: ${loadError}`}
+          what="release owner"
+          onRetry={onRetry}
+          busy={loading}
+          className={owner ? "mt-2" : undefined}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
  * The release train of a hub-managed repository: patch-only by default (only
  * patch-safe changes and patch/minor releases merge) or capability mode, the
  * separate emergency deploy and release holds, and the held pull requests a
@@ -78,6 +280,12 @@ export function ReleaseTrainPanel({
   onRetry,
   onRefresh,
   onChange,
+  owner = null,
+  ownerError = "",
+  ownerLoading = false,
+  onOwnerRetry,
+  onOwnerRefresh,
+  onOwnerChange,
 }: {
   hubRepoId: string;
   train: ReleaseTrainView | null;
@@ -87,6 +295,12 @@ export function ReleaseTrainPanel({
   onRefresh: () => Promise<void> | void;
   /** Applies a mutation's reply (mode and holds) before the refresh lands. */
   onChange: (next: ReleaseTrainView) => void;
+  owner?: ReleaseOwnerView | null;
+  ownerError?: string;
+  ownerLoading?: boolean;
+  onOwnerRetry?: () => void;
+  onOwnerRefresh?: () => Promise<void> | void;
+  onOwnerChange?: (next: ReleaseOwnerView) => void;
 }) {
   const { connected } = useHub();
   const [reason, setReason] = useState("");
@@ -198,6 +412,16 @@ export function ReleaseTrainPanel({
         <p className="m-0 mt-2 text-xs break-words text-muted">Pull requests unavailable: {train.prsError}</p>
       )}
       <LoadError error={loadError} what="release train" onRetry={onRetry} busy={loading} className="mt-2" />
+      <ReleaseOwnerRow
+        hubRepoId={hubRepoId}
+        owner={owner}
+        loadError={ownerError}
+        loading={ownerLoading}
+        connected={connected}
+        onRetry={onOwnerRetry}
+        onRefresh={onOwnerRefresh}
+        onChange={onOwnerChange}
+      />
       {held.length > 0 && (
         <div className="-mx-4 mt-3 -mb-4 border-t border-warn/45">
           <h3 id={heldId} className="m-0 flex items-center gap-2 px-4 pt-3 text-[0.8125rem] font-semibold">
@@ -307,7 +531,7 @@ function releaseMergeBadge(pr: ReleasePRView): { tone: Tone; text: string } {
   const mergeable = norm(pr.mergeable);
   const status = norm(pr.mergeStateStatus);
   if (mergeable === "CONFLICTING" || status === "DIRTY") return { tone: "danger", text: "Merge conflict" };
-  if (status === "BEHIND") return { tone: "warn", text: `Behind ${pr.baseRef || "base"}` };
+  if (status === "BEHIND") return { tone: "neutral", text: `Behind ${pr.baseRef || "base"}` };
   if (status === "BLOCKED") return { tone: "warn", text: "Blocked by branch protection" };
   if (mergeable !== "MERGEABLE") return { tone: "neutral", text: "Mergeability unknown" };
   return { tone: "ok", text: "Mergeable" };
@@ -573,6 +797,7 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
   const navRef = useRef<HTMLElement>(null);
   const hubRepoId = client.hubRepoId ?? "";
   const rt = useReleaseTrain(hubRepoId);
+  const ro = useReleaseOwner(hubRepoId);
   const releasePRs = useReleasePRs(hubRepoId);
   const standalone = client.mode !== "worker";
   // A worker-mode client's drains are the hub's shared drains for its repository.
@@ -596,7 +821,10 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
     if (item.left < strip.left) nav.scrollLeft -= strip.left - item.left;
     else if (item.right > strip.right) nav.scrollLeft += item.right - strip.right;
   }, [clientId, tab, depCount, sharedCount]);
-  const retryTrain = () => void rt.reload();
+  const retryTrain = () => {
+    void rt.reload();
+    void ro.reload();
+  };
   const live = isLive(client);
   const state = states[clientId];
   const label = repoLabel(client, clients);
@@ -651,6 +879,12 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
           onRetry={retryTrain}
           onRefresh={rt.reload}
           onChange={rt.setTrain}
+          owner={ro.owner}
+          ownerError={ro.error}
+          ownerLoading={ro.loading}
+          onOwnerRetry={() => void ro.reload()}
+          onOwnerRefresh={ro.reload}
+          onOwnerChange={ro.setOwner}
         />
       )}
       {hubRepoId && (

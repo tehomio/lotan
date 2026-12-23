@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,8 +69,8 @@ func supervisorFlowConfig(opts options, home string) (config.Config, error) {
 // the supervisor's durable runtime state under home, and the repositories the
 // flows span are resolved from cfg (its repository inside one, else every
 // registered repository).
-func newSupervisorFlowKit(cfg config.Config, home string, server config.Server, logf func(string, ...any)) (supervisorFlowKit, error) {
-	hub, err := newHubAPIClient(server, logf)
+func newSupervisorFlowKit(cfg config.Config, home string, server config.Server, logf func(string, ...any), stderr io.Writer) (supervisorFlowKit, error) {
+	hub, err := newHubAPIClient(server, logf, stderr)
 	if err != nil {
 		return supervisorFlowKit{}, err
 	}

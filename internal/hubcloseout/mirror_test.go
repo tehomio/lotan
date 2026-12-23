@@ -22,6 +22,7 @@ import (
 	"github.com/tehomio/lotan/internal/process"
 )
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Mirror HTTPS remote normalization and shell-free ephemeral git auth
 func TestNormalizeMirrorRemoteURL(t *testing.T) {
 	for name, tc := range map[string]struct {
 		repo hubstore.Repo
@@ -193,6 +194,7 @@ func TestMirrorGitEnvIsolationAndTLSSettings(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Mirror HTTPS remote normalization and shell-free ephemeral git auth
 func TestMirrorTokenInjectionIsEnvOnlyAndSkipsAmbientTokens(t *testing.T) {
 	clearGitAmbient(t)
 	t.Setenv("GH_TOKEN", "ambient-gh")
@@ -262,6 +264,7 @@ func TestMirrorTokenInjectionIsEnvOnlyAndSkipsAmbientTokens(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Mirror HTTPS remote normalization and shell-free ephemeral git auth
 func TestMirrorErrorsAreScrubbedAndStayCommandFailed(t *testing.T) {
 	clearGitAmbient(t)
 	const tok = "s3cr3t-token-value"
@@ -371,6 +374,7 @@ func gitBackendHandler(t *testing.T, root string) http.Handler {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Mirror HTTPS remote normalization and shell-free ephemeral git auth
 func TestMirrorAuthenticatesOverHTTPOnlyToItsOrigin(t *testing.T) {
 	clearGitAmbient(t)
 	t.Setenv("GH_TOKEN", "ambient-must-not-be-used")

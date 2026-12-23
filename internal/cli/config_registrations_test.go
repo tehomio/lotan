@@ -33,6 +33,7 @@ func configRegistrationsRun(t *testing.T, repo, state string) (string, configReg
 	return stdout.String(), doc
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#config lists registrations
 func TestConfigListsRegistrationsWithTheirCutoff(t *testing.T) {
 	isolateEnvironment(t)
 	repo := writeTempRepo(t, minimalSchedulerTOML)

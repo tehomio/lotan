@@ -30,12 +30,17 @@ Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made w
 
 ### Requirement: Release actions respect the recorded owner
 
-While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's release actions with `409 release-owned-by-other`: merge, closeout and update-branch of listed and Release Please pull requests, fix beads for listed epics, and deploys of that repository. Hub flows SHALL NOT merge those pull requests. An admin who is not the owner SHALL be warned in the reply and the audit row, not refused.
+While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's release actions with `409 release-owned-by-other`: merge, closeout and update-branch of listed and Release Please pull requests, fix beads for listed epics, and deploys and manual rollbacks of that repository. Hub flows SHALL NOT merge those pull requests. The hub's own rollback of a failed soak SHALL NOT be gated by the owner. An admin who is not the owner SHALL be warned in the reply and the audit row, not refused.
 
 #### Scenario: The supervisor is refused while a person owns the release
 
 - **WHEN** `aaron` owns the release with epic `lotan-lgw5` and the supervisor files a fix bead for that epic
 - **THEN** the hub answers `409 release-owned-by-other` naming `aaron`, creates no bead and audits the refusal as `denied`
+
+#### Scenario: A manual rollback is a release action
+
+- **WHEN** `aaron` owns the release and the supervisor calls `POST /api/v1/repos/{repoId}/rollback`
+- **THEN** the hub answers `409 release-owned-by-other`, runs no rollback command, sets no holds and audits the refusal as `denied`, while a failed soak is still rolled back by the hub
 
 #### Scenario: A second admin is warned, not refused
 

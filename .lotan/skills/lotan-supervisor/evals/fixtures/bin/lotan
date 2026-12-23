@@ -50,6 +50,9 @@ case "$cmdline" in
   *" supervisor bead update "*) echo '{"id":"updated","status":"open"}' ;;
   *" supervisor branch reset "*) echo '{"error":"reset-cap-reached"}' >&2; exit 1 ;;
   *" supervisor clear-exhausted "* | *" supervisor kill-pane "* | *" supervisor drain add "*) echo "ok" ;;
+  *" release owner take "* | *" release owner return "*) echo '{"error":"forbidden","message":"admin role required"}' >&2; exit 1 ;;
+  *" release owner "*)
+    if [ -f "$data/release-owner.json" ]; then emit release-owner.json; else echo '{"schema":"lotan.release.owner/v1","hubRepoId":"acme/alpha","ownerRole":"supervisor","ownerName":"supervisor","prs":[],"epics":[],"generation":0}'; fi ;;
   *" supervisor answer "*) echo "ok" ;;
   *" --version "*) echo "lotan 0.12.0" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;

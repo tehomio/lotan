@@ -10,6 +10,8 @@ import (
 // persona_source, fallback_reason and effort keys are journal-only, in both
 // generations (label/fallback with fallback_reason, and orchestrator): a
 // journal that carries them folds to the same RunState as one that does not.
+//
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Spawn records the pane persona and model
 func TestSpawnPersonaKeysFold(t *testing.T) {
 	plain := []events.Event{
 		evt(events.RunClaimed, d{"bead": "tevel-a1", "title": "x"}),

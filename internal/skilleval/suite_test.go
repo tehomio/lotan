@@ -77,6 +77,7 @@ func gitT(t *testing.T, dir string, args ...string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
 func TestPrepareSuiteSelectsTheCorpusWithSiblingCatalogs(t *testing.T) {
 	root := corpusRoot(t)
 	all := prepareSuite(t, SuiteOptions{Root: root, All: true})
@@ -112,6 +113,7 @@ func TestPrepareSuiteSelectsTheCorpusWithSiblingCatalogs(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
 func TestPrepareSuiteRefusals(t *testing.T) {
 	root := corpusRoot(t)
 	ownedSkill(t, root, "noevals", "Has no evals. Not for anything.", false, "x")
@@ -139,6 +141,7 @@ func TestPrepareSuiteRefusals(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion
 func TestPrepareSuiteAffectedExpandsTheBlastRadius(t *testing.T) {
 	root := corpusRoot(t)
 	gitT(t, root, "init", "-q")
@@ -199,6 +202,7 @@ func passing(tokens int64) func(TrialSpec) TrialOutput {
 	return func(s TrialSpec) TrialOutput { return okOutput("DONE", tokens, s.Skill != nil) }
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 func TestRunSuiteRunsInParallelAndScoresTheSuite(t *testing.T) {
 	root := corpusRoot(t)
 	res := prepareSuite(t, SuiteOptions{Root: root, Filters: []string{"router*", "solo"}, Repeats: 2})
@@ -248,6 +252,7 @@ func TestRunSuiteRunsInParallelAndScoresTheSuite(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks
 func TestScoreSuiteFailsOnAFailingSkill(t *testing.T) {
 	res := prepareSuite(t, SuiteOptions{Root: corpusRoot(t), Filters: []string{"solo", "author"}})
 	r := &fakeRunner{out: func(s TrialSpec) TrialOutput {
@@ -280,6 +285,7 @@ func onePerToken(t *testing.T) *pricing.PriceTable {
 	return &table
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 func TestRunMaxCostUSDStopsUnstartedTrialsAndFailsClosed(t *testing.T) {
 	root := corpusRoot(t)
 	for _, tc := range []struct {

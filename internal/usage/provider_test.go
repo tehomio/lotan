@@ -323,6 +323,7 @@ func TestPollSamplesBothFamiliesWithTheProvenRequestsAndOnlyForSelectedMembers(t
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Credentials stay read-only
 func TestPollNeverWritesOrRefreshesTheAuthStore(t *testing.T) {
 	clock := &fakeClock{t: t0}
 	net := newFakeNet()
@@ -344,6 +345,7 @@ func TestPollNeverWritesOrRefreshesTheAuthStore(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Credentials stay read-only
 func TestPollUnusableCredentialsSendNothingAndAreUnavailable(t *testing.T) {
 	clock := &fakeClock{t: t0}
 	good := t0.Add(time.Hour)
@@ -377,6 +379,7 @@ func TestPollUnusableCredentialsSendNothingAndAreUnavailable(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Subscription accounts come from effective stock rotations
 func TestPollBaseLoginOnlyRotationsWithNoCredentialAreUnavailableAndSendNothing(t *testing.T) {
 	clock := &fakeClock{t: t0}
 	base := rots([]string{"anthropic"}, []string{"openai-codex"})
@@ -452,6 +455,7 @@ func TestPollBaseLoginOnlyRotationsWithNoCredentialAreUnavailableAndSendNothing(
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Credentials stay read-only
 func TestPollRefusesAmbiguousAndUnsafeAuthStores(t *testing.T) {
 	clock := &fakeClock{t: t0}
 	exp := t0.Add(time.Hour)
@@ -568,6 +572,7 @@ func TestPollRereadsTheStoreToSeeAStockKeeperRefresh(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Readings identify their windows by length
 func TestClaudeWindowNormalization(t *testing.T) {
 	good5, good7 := cWin("40", t0.Add(time.Hour)), cWin("12.5", t0.Add(24*time.Hour))
 	ok := map[string]string{
@@ -626,6 +631,7 @@ func TestClaudeUsesObservedPlusLengthForAMissingReset(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Readings identify their windows by length
 func TestCodexWindowNormalization(t *testing.T) {
 	five, seven := xWin("40", 18000, t0.Add(time.Hour)), xWin("12", 604800, t0.Add(24*time.Hour))
 	okBodies := map[string]string{
@@ -737,6 +743,7 @@ func TestPollRequestsAreSequentialPerFamilyAndRespectTheTransportBounds(t *testi
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#One designated writer samples subscriptions and publishes usage snapshot v1
 func TestPollPerFamilyCooldownOnRetryAfter(t *testing.T) {
 	exp := t0.Add(72 * time.Hour)
 	setup := func(t *testing.T) (*Sampler, *fakeNet, *fakeClock, string) {
@@ -877,6 +884,7 @@ func TestPollFailureBackoffDoublesToTheCapAndResetsOnSuccess(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#One designated writer samples subscriptions and publishes usage snapshot v1
 func TestPollFailureKindsNeverBecomeFreshReadings(t *testing.T) {
 	big := `{"five_hour":{"utilization":1},"pad":"` + strings.Repeat("x", maxResponseBytes) + `"}`
 	cases := map[string]reply{
@@ -936,6 +944,8 @@ func TestPollRejectedCredentialOnlyAffectsThatMember(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery follows login and logout
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Each polled account is in exactly one state each poll
 func TestPollCarriesOnlyTheExactSameMembersLastValidSampleAsStale(t *testing.T) {
 	clock := &fakeClock{t: t0}
 	net := newFakeNet()
@@ -1005,6 +1015,7 @@ func TestPollCarriesOnlyTheExactSameMembersLastValidSampleAsStale(t *testing.T) 
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#An unusable or unmatched snapshot yields no fresh readings
 func TestPollCarryIgnoresAPreviousSnapshotItCannotTrust(t *testing.T) {
 	clock := &fakeClock{t: t0}
 	net := newFakeNet()
@@ -1024,6 +1035,7 @@ func TestPollCarryIgnoresAPreviousSnapshotItCannotTrust(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Account discovery follows login and logout
 func TestPollMembershipLifecycleOverFakeClockPasses(t *testing.T) {
 	clock := &fakeClock{t: t0}
 	net := newFakeNet()
