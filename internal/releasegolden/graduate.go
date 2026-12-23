@@ -18,7 +18,7 @@ type GraduateOptions struct {
 	// TaskID is the task ID to graduate (tasks/<TaskID>.toml).
 	TaskID string
 	// GraduatedTest is the permanent unit or integration test symbol covering
-	// this regression (e.g. "internal/hubsupervisor.TestFoo" or "IT-HUB-17").
+	// this regression (e.g. "internal/hubsupervisor.TestFoo" or "IT-HUB-12").
 	GraduatedTest string
 	// RepoRoot, when non-empty, is passed to bench.Validate.
 	RepoRoot string
