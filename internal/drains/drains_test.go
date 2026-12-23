@@ -15,6 +15,7 @@ import (
 	"github.com/tehomio/lotan/internal/store"
 )
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Drains are disjoint
 func TestAdmissionAndRemoval(t *testing.T) {
 	cfg := config.Config{StateDir: t.TempDir()}
 	st := store.New(cfg, nil)

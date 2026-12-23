@@ -77,6 +77,7 @@ func gateData(t *testing.T, e events.Event) map[string]any {
 	return g
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Human-gated park classification and wording
 func TestHumanGatedParkNeedsSpecBlockerWording(t *testing.T) {
 	w := gateWorld(t, gateBlocker, "needs-spec")
 
@@ -198,6 +199,7 @@ func TestHumanGatedParkMixedBlockers(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#One comment on a human-gated blocker
 func TestHumanGatedParkPostsOneBlockerCommentForTwoRuns(t *testing.T) {
 	w := twoRunWorld(t, gateBlocker)
 

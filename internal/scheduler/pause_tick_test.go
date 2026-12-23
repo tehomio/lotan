@@ -57,6 +57,7 @@ func assertPausedScope(t *testing.T, report TickReport, scope string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause closes admission for a fleet
 func TestTickPausedSpawnsNothing(t *testing.T) {
 	w := newWorld(t, worldHeadless(), worldConfig(func(c *config.Config) { c.Zellij.MaxPanes = 2 }))
 	counting := &readyCounting{Client: w.S.Beads}
@@ -107,6 +108,7 @@ func TestTickNilContextHonoursGlobalPause(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause closes admission for a fleet
 func TestTickPausedWithholdsResumeFirst(t *testing.T) {
 	w := newWorld(t, worldHeadless())
 	led := &fakeHandoffs{}
@@ -124,6 +126,7 @@ func TestTickPausedWithholdsResumeFirst(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause closes admission for a fleet
 func TestTickPauseClearedResumesSpawningNextTick(t *testing.T) {
 	w := newWorld(t, worldHeadless())
 	w.ready([]beads.Record{infraBead("tevel-a")}...)
@@ -142,6 +145,7 @@ func TestTickPauseClearedResumesSpawningNextTick(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause closes admission for a fleet
 func TestTickPausedStillRevivesALostRun(t *testing.T) {
 	t.Run("revived while paused", func(t *testing.T) {
 		w, _, pane := throttledWorld(t)
@@ -175,6 +179,7 @@ func TestTickPausedStillRevivesALostRun(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause closes admission for a fleet
 func TestTickPausedStillReaps(t *testing.T) {
 	w := newHeadlessWorld(t)
 	paneID := headlessSpawn(t, w, headlessBead)
@@ -203,6 +208,7 @@ func focusClearedEvents(w *world) []events.Event {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause freezes drains without ending them
 func TestTickPausedFreezesDrains(t *testing.T) {
 	w := newWorld(t)
 	w.Beads.ReadyBeads = drainsEpic(w, "tevel-ea", 3)
@@ -222,6 +228,7 @@ func TestTickPausedFreezesDrains(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause freezes drains without ending them
 func TestTickPausedStillEndsADrainedDrain(t *testing.T) {
 	w := newWorld(t)
 	drainsEpic(w, "tevel-ea", 1)
@@ -274,5 +281,47 @@ func TestTickReportDocumentPausesList(t *testing.T) {
 	}
 	if setAt, _ := entry["set_at"].(string); setAt == "" {
 		t.Errorf("entry set_at = %v, want the journal stamp", entry["set_at"])
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Pauses fold from the scheduler journal
+func TestPausesFoldFromSchedulerJournal(t *testing.T) {
+	w := newWorld(t)
+	pauseSet(w, "", "first")
+	pauseSet(w, "", "second")
+	pauseSet(w, "Infra", "domain-note")
+
+	board, err := w.Store.LoadBoard()
+	if err != nil {
+		t.Fatalf("LoadBoard: %v", err)
+	}
+	if len(board.Pauses) != 2 {
+		t.Fatalf("pauses = %+v, want 2 (global + infra)", board.Pauses)
+	}
+	if board.Pauses[0].Note != "first" {
+		t.Errorf("repeated global pause overwrote first record: %+v", board.Pauses[0])
+	}
+	if len(board.PausesFor("infra")) != 2 {
+		t.Errorf("infra should be paused by global + case-insensitive domain pause: %+v", board.PausesFor("infra"))
+	}
+
+	// Named clear drops only infra's pause; global pause still holds infra.
+	pauseCleared(w, "infra")
+	board, err = w.Store.LoadBoard()
+	if err != nil {
+		t.Fatalf("LoadBoard after named clear: %v", err)
+	}
+	if len(board.Pauses) != 1 || len(board.PausesFor("infra")) != 1 {
+		t.Fatalf("after named clear: pauses = %+v, want global pause still active", board.Pauses)
+	}
+
+	// Bare clear ends every pause.
+	pauseCleared(w, "")
+	board, err = w.Store.LoadBoard()
+	if err != nil {
+		t.Fatalf("LoadBoard after bare clear: %v", err)
+	}
+	if len(board.Pauses) != 0 || len(board.PausesFor("infra")) != 0 {
+		t.Fatalf("after bare clear: pauses = %+v, want none", board.Pauses)
 	}
 }

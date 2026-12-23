@@ -12,6 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/errs"
 )
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Per-runner Linux network namespace isolation via `pasta`
 func TestSandboxBwrapIsolatedArgv(t *testing.T) {
 	home := fakeHome(t, ".ssh/")
 	host := fakeHost("linux", "bwrap", "pasta")
@@ -53,6 +54,7 @@ func TestSandboxBwrapIsolatedArgv(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Per-runner Linux network namespace isolation via `pasta`
 func TestSandboxBwrapIsolatedPortForwarding(t *testing.T) {
 	home := fakeHome(t)
 	host := fakeHost("linux", "bwrap", "pasta")
@@ -148,6 +150,7 @@ func TestSandboxBwrapIsolatedPortForwarding(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Per-runner Linux network namespace isolation via `pasta`
 func TestSandboxBwrapIsolatedLoopbackDNSForwarding(t *testing.T) {
 	home := fakeHome(t)
 
