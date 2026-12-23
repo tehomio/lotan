@@ -355,6 +355,16 @@ already-closed bead or a research goal bead alone), `failed` releases the bead
 with a `[hub-lease-failed]` note, and `parked` blocks it with a
 `[hub-lease-parked]` note.
 
+The hub saves each `LeaseReport` on its lease as `completing` before it writes
+to Dolt, so a report that arrives while the tracker is unreachable is not lost.
+The hub applies the saved report again on every dispatch tick and at start-up
+until Dolt accepts it, then releases the lease. The first saved report wins; a
+repeated report only retries it. A `completing` lease never expires, and its
+bead is not dispatched again meanwhile; its reason reads `report pending:
+<outcome>`. If the bead no longer exists, the report is dropped and the lease
+released. An operator abort of a `completing` lease throws the saved report
+away.
+
 #### Epic acceptance leases
 
 An epic drain whose epic carries an OpenSpec change runs the epic acceptance
