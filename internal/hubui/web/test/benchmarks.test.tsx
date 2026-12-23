@@ -124,6 +124,7 @@ function renderTab() {
 }
 
 describe("Benchmarks tab", () => {
+  // @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
   it("lists baselines and runs, then shows the arm table and Pareto chart for the newest snapshot", async () => {
     mockHub();
     renderTab();
@@ -154,6 +155,7 @@ describe("Benchmarks tab", () => {
     ]);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("inspects a point by focus or hover, in sync with the arm table, and moves between points by keyboard", async () => {
     mockHub({
       arms: [
@@ -213,6 +215,7 @@ describe("Benchmarks tab", () => {
     );
   });
 
+  // @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
   it("compares two picked entries and shows the verdict, regressions and improvements — read-only", async () => {
     const fetchMock = mockHub();
     renderTab();
@@ -239,12 +242,29 @@ describe("Benchmarks tab", () => {
     expect(calls.some(([u]) => u === "/api/v1/clients/c1/benchmarks/compare?base=snap-1&head=run-1")).toBe(true);
     expect(calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
   });
+
+  // Covers the non-fatal degradation half of the older-client 501 behavior
+  // (the UI shows the server's error text inline; no client-authored upgrade
+  // hint exists yet).
+  // @spec-ref: openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI
+  it("degrades inline on HTTP 501 from an older client", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ error: "unsupported", message: "unsupported request" }), { status: 501 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderTab();
+
+    expect((await screen.findByRole("alert")).textContent).toBe("unsupported: unsupported request");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("tehomio/tevel");
+    expect(screen.getByRole("navigation", { name: "Repository sections" })).toBeTruthy();
+  });
 });
 
 describe("placeLabels", () => {
   const intersects = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Supervisor workstation, inline findings, live timestamps, and Pareto chart
   it("keeps crowded labels apart, off every point and inside the plot", () => {
     const bounds = { x: 50, y: 0, w: 550, h: 280 };
     const points: LabelRequest[] = [
