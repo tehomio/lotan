@@ -643,13 +643,22 @@ unavailable instead of running the agent unsandboxed.
   policy requires attestation, `ReleasePRManager` asks the `AttestationGate`
   (`ReleasePipelineManager.CheckReleasePR`) before it merges or raises a merge
   card. It first supersedes non-waived qualifications of that component pinned
-  to any other head; waived rows are never superseded. The PR stays `held` until
-  the latest qualification of its exact head SHA passed (with Ring 0b staging
-  when the plan requires it) or holds an admin waiver, its plan is not `frozen`
-  or `cancelled`, and, for a solo plan or a major bump, the `release-promote`
+  to any other head; waived rows and rows of a head a `promoting` or `soaking`
+  plan is pinned to are never superseded. The PR stays `held` until the
+  effective qualification of its exact head SHA (an admin waiver of that head
+  when one exists, else the latest row) passed (with Ring 0b staging when the
+  plan requires it) or holds an admin waiver, no governing plan is `frozen` or
+  `cancelled`, and, for a solo plan or a major bump, the `release-promote`
   card for that head is approved (an admin's direct promotion of a
-  promote-approval plan at that head counts as the approval). A gate read error
-  also holds the row. The same `ReleaseReadiness` gate rides the merge request
+  promote-approval plan at that head counts as the approval). Both merge gates
+  (this one and the hub's `POST /api/v1/repos/{repoId}/prs/{number}/merge` route) consider only the plans
+  of the PR's component and component-less plans
+  (`hubserver.ComponentReleasePlans`), and resolve first the `promoting` or
+  `soaking` plan whose approved promote card names the head
+  (`hubserver.ApprovedReleasePlanForHead`), so a newer plan never displaces the
+  head a person approved. A `frozen` or `cancelled` plan, whether the one the
+  qualification names or the component's active plan, holds the head
+  (`hubserver.ReleasePlanHeld`). A gate read error also holds the row. The same `ReleaseReadiness` gate rides the merge request
   into `hubcloseout.CheckMerge`. Recording a qualification
   (`POST /api/v1/repos/{repoId}/release-qualifications`) requires a full 40- or
   64-hex commit SHA, refuses client-supplied `waived` or `superseded` statuses,
@@ -689,14 +698,19 @@ unavailable instead of running the agent unsandboxed.
   `release-staging-blocked` instead of using a cycle.
 - **Release soak freeze.** Failed soaks are never gated on release ownership.
   `HandleSoakFailure` fails closed first: it sets `release_hold` and
-  `patch-only` and freezes queued plans (`FreezeQueuedReleasePlans`) before
-  anything else. Automatic rollback runs through `hubserver.PostDeploy` only for
+  `patch-only` and freezes queued plans (`hubserver.FreezeQueuedPlans`, each
+  move checked against the transition table and written conditionally) before
+  anything else. The current Ring 1 promotion has one definition for the hub
+  routes and the manager (`hubserver.IsCurrentRing1`): no other Ring 1
+  promotion of the same repository and component, of any plan, started later
+  and could have rolled out. Automatic rollback runs through `hubserver.PostDeploy` only for
   the current Ring 1 promotion of that component while it is `soaking` or
   `deploying` and its own linked deploy soak (`SoakID`) is still running
   (`soaking` or `verifying`). It never falls back to another soak ID. An empty
   `SoakID`, unreadable or cross-repo soak, missing rollbacker, or unverified
   rollback records `rollback_failed` (filing the fix bead at P0) and keeps every
-  hold for a person. Any other Ring 1 promotion records `frozen` without
+  hold for a person; so does a due rollback reported through
+  `POST /soak-result` when no `Options.OnReleaseSoakFailure` handler is wired. Any other Ring 1 promotion records `frozen` without
   changing what is deployed. `rollback_failed` means a rollback was due and the
   runtime was not restored; when no rollback was due (a late or repeated report
   on a healthy, superseded or finished promotion) the promotion is never
@@ -804,7 +818,11 @@ unavailable instead of running the agent unsandboxed.
   checks `releaseplan.ParsePromoteApprovalDetails`, the repository and plan
   match, `awaiting_promotion_approval` state, zero collisions, no
   `release_hold`, and `releaseplan.AttestationSatisfied` for the exact
-  `headSha`. Approval moves the plan to `promoting`.
+  `headSha`; a card for a head the plan no longer carries answers
+  `head-mismatch` before any state refusal. Approval moves the plan to
+  `promoting`. Rejection only resolves the card; `ReleasePipelineManager`
+  then moves the plan whose head is the card's head to `needs_human`, so a
+  stale card moves no plan.
 - Deploy runs (`POST /api/v1/repos/{repoId}/deploy`) and `deploy` approval
   decisions (`POST /api/v1/approvals/{approvalId}/decide`) fail closed on
   default-branch ancestry through `Options.DeployCommitCheck`
@@ -1084,7 +1102,10 @@ unavailable instead of running the agent unsandboxed.
   (`UpdateReleasePlanIfState`), never an unconditional overwrite. A stale state
   returns `ErrReleasePlanConflict`. Manual plan freeze retries up to five times
   on conflict so a freeze wins over concurrent transitions.
-  `SupersedeOldQualifications` never supersedes a waived qualification row.
+  `SupersedeOldQualifications` never supersedes a waived qualification row or
+  a row of the head a `promoting` or `soaking` plan is pinned to.
+  `LatestQualificationForSHA` returns an admin waiver of the head ahead of any
+  later non-admin row.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
