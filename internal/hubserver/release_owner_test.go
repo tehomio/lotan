@@ -1010,3 +1010,42 @@ func TestNonOwnerAdminForgeFailedMergeRowKeepsDetailAndOwnerConflict(t *testing.
 	}
 	t.Fatalf("no failed %s row by bob", actionPRMerge)
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+func TestNonOwnerAdminAcceptanceBlockedMergeRowKeepsOwnerConflict(t *testing.T) {
+	const head = "1111111111111111111111111111111111111111"
+	st := openTestStore(t)
+	seedRepo(t, st)
+	epic := beads.Bead("e1", "Epic one")
+	epic.IssueType = "epic"
+	epic.Metadata = json.RawMessage(`{"openspec_change":"chg","terminal_gate":"merged-pr"}`)
+	writer := newFakeBeadWriter(epic)
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 9, Title: "fix: epic one", HeadRef: "epic/e1", BaseRef: "main", HeadSHA: head},
+	}}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: prs,
+		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+	})
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	bobTok := mint(t, st, "bob", RoleAdmin)
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"prs":[9]}`); code != http.StatusOK {
+		t.Fatalf("take = %d %v", code, body)
+	}
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/9/merge", bobTok, `{"headSha":"`+head+`"}`)
+	if code != http.StatusConflict || body["error"] != "acceptance-blocked" {
+		t.Fatalf("merge without acceptance = %d %v, want 409 acceptance-blocked", code, body)
+	}
+	for _, row := range auditRows(t, base, testToken, "action="+actionPRMerge) {
+		if row["actorName"] != "bob" || row["outcome"] != AuditDenied {
+			continue
+		}
+		d, _ := row["detail"].(map[string]any)
+		if d["ownerConflict"] != true || d["ownerName"] != "aaron" || d["reason"] == nil || d["headSha"] == nil {
+			t.Fatalf("denied pr.merge detail = %v, want ownerConflict, ownerName, reason and headSha", d)
+		}
+		return
+	}
+	t.Fatalf("no denied %s row by bob", actionPRMerge)
+}
