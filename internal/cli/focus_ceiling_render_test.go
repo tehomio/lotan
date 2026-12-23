@@ -31,7 +31,6 @@ func ceilingDrain() map[string]any {
 // report shape and the JSON-decoded one, which the tick JSON passes through
 // unchanged.
 // @spec-ref: openspec/specs/lotan/cli/spec.md#The text reports show each drain's ceiling
-// @spec-ref: openspec/specs/lotan/cli/spec.md#The tick report shows each drain's ceiling
 func TestFocusCeilingRenderTickBlock(t *testing.T) {
 	want := []string{
 		"drains:",

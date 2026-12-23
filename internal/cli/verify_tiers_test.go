@@ -143,7 +143,6 @@ func TestCheckTiersCatalogProbeFailureLeavesEveryBindingUnverified(t *testing.T)
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#verify consults the harness catalog only for providers in use
 func TestCheckTiersCatalogNotInUseIsNeverChecked(t *testing.T) {
 	p := &tiersPayload{Personas: []tiersPersonaPayload{
 		tiersPersona("a", "top", tiersBinding("openai", "absent-model", "high")),
@@ -212,7 +211,6 @@ func TestCheckTiersCatalogLeavesAnErroredOrAbsentPayloadToTheCaller(t *testing.T
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/cli/spec.md#verify consults the harness catalog only for providers in use
 func TestTiersInUse(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

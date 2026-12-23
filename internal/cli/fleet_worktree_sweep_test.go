@@ -11,7 +11,6 @@ import (
 
 // buildScheduler wires the production worktree sweep into the scheduler, so
 // the tick can reach it; the scheduler gates on [worktree] sweep_enabled.
-// @spec-ref: openspec/specs/lotan/cli/spec.md#Loop worktree sweep reports every removal and keep
 func TestFleetSchedulerWiresWorktreeSweep(t *testing.T) {
 	cfg := config.DefaultConfig(t.TempDir())
 	st := store.New(cfg, nil)

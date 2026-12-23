@@ -319,24 +319,33 @@ func TestConfigRendersSandboxIsolatedNetworkAndAllowHostPorts(t *testing.T) {
 
 // @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan config --json` projects `refresh.main_sync_timeout_seconds`
 func TestConfigProjectsTheEffectiveMainSyncTimeout(t *testing.T) {
-	cfg := config.DefaultConfig(t.TempDir())
-	var doc struct {
-		Refresh struct {
-			MainSyncTimeoutSeconds *float64 `json:"main_sync_timeout_seconds"`
-		} `json:"refresh"`
-	}
-	for _, want := range []float64{cfg.Refresh.MainSyncTimeoutSeconds, 42.5} {
-		cfg.Refresh.MainSyncTimeoutSeconds = want
-		raw, err := json.Marshal(newConfigDocument(cfg))
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc.Refresh.MainSyncTimeoutSeconds = nil
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			t.Fatal(err)
-		}
-		if got := doc.Refresh.MainSyncTimeoutSeconds; got == nil || *got != want {
-			t.Errorf("config --json refresh.main_sync_timeout_seconds = %v, want the effective %v", got, want)
-		}
+	for _, tc := range []struct {
+		name, toml string
+		want       float64
+	}{
+		{"omitted prints the 600s default", "poll_interval_seconds = 30\n", 600},
+		{"layer override", "[refresh]\nmain_sync_timeout_seconds = 42.5\n", 42.5},
+		{"zero disables the bound", "[refresh]\nmain_sync_timeout_seconds = 0\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateEnvironment(t)
+			t.Setenv("HOME", fitHome(t))
+			target := writeTempRepo(t, tc.toml)
+			var out, errb bytes.Buffer
+			if code := run([]string{"--repo", target, "--json", "config"}, &out, &errb); code != exitOK {
+				t.Fatalf("`config` exited %d, stderr %q", code, errb.String())
+			}
+			var doc struct {
+				Refresh struct {
+					MainSyncTimeoutSeconds *float64 `json:"main_sync_timeout_seconds"`
+				} `json:"refresh"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+				t.Fatalf("decode %q: %v", out.String(), err)
+			}
+			if got := doc.Refresh.MainSyncTimeoutSeconds; got == nil || *got != tc.want {
+				t.Errorf("config --json refresh.main_sync_timeout_seconds = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
