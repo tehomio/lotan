@@ -190,12 +190,14 @@ func releasePlanFrozenOrTerminal(state string) bool {
 
 // releasePlanLockedForQualification reports whether a release plan's RC head
 // and state must not be rewritten by a qualification record: frozen/terminal
-// plans, and promoting/soaking plans whose RC head is already pinned to a
-// promotion approval.
-func releasePlanLockedForQualification(state string) bool {
-	return releasePlanFrozenOrTerminal(state) ||
-		state == hubstore.ReleasePlanPromoting ||
-		state == hubstore.ReleasePlanSoaking
+// plans, soaking plans (already released into Ring 1), and promoting plans
+// whose RC head is pinned to a promote approval.
+func releasePlanLockedForQualification(plan hubstore.ReleasePlan) bool {
+	if releasePlanFrozenOrTerminal(plan.State) || plan.State == hubstore.ReleasePlanSoaking {
+		return true
+	}
+	return plan.State == hubstore.ReleasePlanPromoting &&
+		(plan.RequiresPromoteApproval || plan.PromoteApprovalID != "")
 }
 
 // ---- views ----
@@ -1400,7 +1402,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 
 func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store, hubRepoID string, plan hubstore.ReleasePlan, saved hubstore.ReleaseQualification, now time.Time) bool {
 	for attempt := 0; attempt < 2; attempt++ {
-		if releasePlanLockedForQualification(plan.State) {
+		if releasePlanLockedForQualification(plan) {
 			return false
 		}
 		expectedState := plan.State
@@ -1484,7 +1486,7 @@ func (s *Server) applyQualificationToPlan(ctx context.Context, st hubstore.Store
 				s.log.Warn("failed to reload linked release plan after state conflict", "plan", plan.PlanID, "err", gerr)
 				return false
 			}
-			if releasePlanLockedForQualification(refreshed.State) {
+			if releasePlanLockedForQualification(refreshed) {
 				s.log.Info("skipping linked release plan update after qualification; plan is locked for qualification updates", "plan", plan.PlanID, "from", expectedState, "state", refreshed.State)
 				return false
 			}
@@ -2253,7 +2255,7 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 			}
 			// Direct admin promotion (POST /release-plans/{id}/promote) without a
 			// promote-approval card pins approval to activePlan.RCHeadSHA.
-			if !promotionApproved && activePlan.PromoteApprovalID == "" &&
+			if !promotionApproved && promotionRequired && activePlan.PromoteApprovalID == "" &&
 				(activePlan.State == hubstore.ReleasePlanPromoting || activePlan.State == hubstore.ReleasePlanSoaking || activePlan.State == hubstore.ReleasePlanReleased) &&
 				strings.EqualFold(activePlan.RCHeadSHA, headSHA) {
 				promotionApproved = true

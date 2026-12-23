@@ -2651,3 +2651,74 @@ func TestQualificationDoesNotMovePromotingPlanPastApprovedHead(t *testing.T) {
 		t.Fatalf("merge at sha2 with sha1-pinned PromoteApprovalID = %d %v, want 409 %s", code, resp, releasetrain.ReasonReleasePromoteApprovalRequired)
 	}
 }
+
+func TestNonApprovalPromotingPlanFollowsUpdatedQualificationHead(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	sha1 := strings.Repeat("1", 40)
+	sha2 := strings.Repeat("2", 40)
+	sha3 := strings.Repeat("3", 40)
+	forge := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{Number: 200, Title: "chore(main): release 0.22.1", HeadRef: "release-please--branches--main", HeadSHA: sha2, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+		},
+	}
+	_, base := startServer(t, Options{
+		AuthToken:              testToken,
+		Store:                  st,
+		PullRequests:           forge,
+		ReleasePipelineEnabled: enableReleasePipeline,
+	})
+	sup := mint(t, st, "sup-patch-follow", RoleSupervisor, actionRepo)
+
+	// 1. Create a patch plan (no promote approval required).
+	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup,
+		`{"planId":"plan-patch-follow","title":"fix(hub): small bug fix","targetVersion":"0.22.1","items":["PR#200"]}`)
+	if code != http.StatusCreated || created["requiresPromoteApproval"] != false {
+		t.Fatalf("POST /release-plans = %d %v, want 201 with requiresPromoteApproval=false", code, created)
+	}
+
+	// 2. Passed qualification at sha1 auto-advances the patch plan to promoting at sha1.
+	code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-patch-follow","headSha":%q,"rcTag":"v0.22.1-rc.1","cycle":1,"status":"passed"}`, sha1))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qualification sha1 = %d %v, want 201", code, resp)
+	}
+	plan, err := st.GetReleasePlan(ctx, "plan-patch-follow")
+	if err != nil || plan.State != hubstore.ReleasePlanPromoting || plan.RCHeadSHA != sha1 {
+		t.Fatalf("plan after sha1 qual = %+v (%v), want promoting at %s", plan, err, sha1)
+	}
+
+	// 3. Passed qualification at sha2 updates RCHeadSHA to sha2 so promoting() does not wedge.
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-patch-follow","headSha":%q,"rcTag":"v0.22.1-rc.2","cycle":2,"status":"passed"}`, sha2))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qualification sha2 = %d %v, want 201", code, resp)
+	}
+	plan, err = st.GetReleasePlan(ctx, "plan-patch-follow")
+	if err != nil || plan.State != hubstore.ReleasePlanPromoting || plan.RCHeadSHA != sha2 {
+		t.Fatalf("plan after sha2 qual = (state=%s, rcHeadSha=%s, err=%v), want (promoting, %s)", plan.State, plan.RCHeadSHA, err, sha2)
+	}
+
+	// 4. Merging the release PR at sha2 succeeds.
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/200/merge", sup, fmt.Sprintf(`{"headSha":%q}`, sha2))
+	if code != http.StatusOK || resp["merged"] != true {
+		t.Fatalf("merge at sha2 = %d %v, want 200 merged=true", code, resp)
+	}
+
+	// 5. Once the plan is soaking, subsequent qualifications must not rewrite RCHeadSHA.
+	plan.State = hubstore.ReleasePlanSoaking
+	if err := st.UpdateReleasePlanIfState(ctx, plan, hubstore.ReleasePlanPromoting); err != nil {
+		t.Fatal(err)
+	}
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"planId":"plan-patch-follow","headSha":%q,"rcTag":"v0.22.1-rc.3","cycle":2,"status":"passed"}`, sha3))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qualification sha3 while soaking = %d %v, want 201", code, resp)
+	}
+	plan, err = st.GetReleasePlan(ctx, "plan-patch-follow")
+	if err != nil || plan.State != hubstore.ReleasePlanSoaking || plan.RCHeadSHA != sha2 {
+		t.Fatalf("soaking plan after sha3 qual = (state=%s, rcHeadSha=%s, err=%v), want (soaking, %s)", plan.State, plan.RCHeadSHA, err, sha2)
+	}
+}

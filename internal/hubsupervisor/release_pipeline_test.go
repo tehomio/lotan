@@ -552,6 +552,141 @@ func TestCheckReleasePRKeysPromotionApprovalToApprovedCardHead(t *testing.T) {
 	}
 }
 
+func TestCheckReleasePRResolvesActiveGatingPlanOverQualificationPlanID(t *testing.T) {
+	ctx := context.Background()
+	repo := hubstore.Repo{HubRepoID: repoID}
+	cardSHA1ID := releaseplan.PromoteApprovalID(repoID, "plan-solo", shaA)
+	cardDetails, err := json.Marshal(releaseplan.PromoteApprovalDetails{
+		Repo: repoID, PlanID: "plan-solo", HeadSHA: shaA, TrainKind: hubstore.ReleaseTrainKindSolo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name           string
+		qualPlanID     string
+		extraPatchPlan bool
+	}{
+		{name: "planless qualification", qualPlanID: ""},
+		{name: "qualification naming different patch plan", qualPlanID: "plan-patch", extraPatchPlan: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newPipeline(t, pipelinePolicy())
+			putPlan(t, rig.st, hubstore.ReleasePlan{
+				PlanID:                  "plan-solo",
+				State:                   hubstore.ReleasePlanPromoting,
+				TrainKind:               hubstore.ReleaseTrainKindSolo,
+				RequiresPromoteApproval: true,
+				PromoteApprovalID:       cardSHA1ID,
+				RCHeadSHA:               shaA,
+			})
+			if tc.extraPatchPlan {
+				putPlan(t, rig.st, hubstore.ReleasePlan{
+					PlanID:                  "plan-patch",
+					State:                   hubstore.ReleasePlanActive,
+					TrainKind:               hubstore.ReleaseTrainKindPatch,
+					RequiresPromoteApproval: false,
+				})
+			}
+			if _, err := rig.st.PutApproval(ctx, hubstore.Approval{
+				ApprovalID:  cardSHA1ID,
+				HubRepoID:   repoID,
+				Kind:        releaseplan.PromoteKind,
+				TargetRef:   "plan-solo",
+				Summary:     "promote shaA",
+				DetailsJSON: string(cardDetails),
+				CreatedAt:   rpStart,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+				ApprovalID: cardSHA1ID, Status: hubstore.ApprovalApproved, DecidedBy: "admin", Now: rpStart,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			putQual(t, rig.st, hubstore.ReleaseQualification{
+				QualID: "q-shaB", PlanID: tc.qualPlanID, HeadSHA: shaB, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+				Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+				StartedAt: rpStart.Add(time.Minute), UpdatedAt: rpStart.Add(time.Minute),
+			})
+
+			v, err := rig.m.CheckReleasePR(ctx, repo, "", shaB, releasetrain.ClassReleasePatch, rpStart.Add(2*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantReason := "awaiting release-promote approval for " + shaB[:7]
+			if v.Satisfied || v.Reason != wantReason {
+				t.Fatalf("CheckReleasePR(shaB, release-patch) = %+v, want Satisfied=false Reason=%q", v, wantReason)
+			}
+		})
+	}
+}
+
+func TestNonApprovalPromotingPlanAdvancesToSoakingOnUpdatedQualifiedHead(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("non-approval plan follows released latest qualified head", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		putPlan(t, rig.st, hubstore.ReleasePlan{
+			PlanID:                  "plan-patch",
+			State:                   hubstore.ReleasePlanPromoting,
+			TrainKind:               hubstore.ReleaseTrainKindPatch,
+			RequiresPromoteApproval: false,
+			RCHeadSHA:               shaA,
+			TargetVersion:           "0.22.1",
+		})
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-shaB", PlanID: "plan-patch", HeadSHA: shaB, Cycle: 2, Status: hubstore.ReleaseQualPassed,
+			Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+			StartedAt: rpStart.Add(time.Minute), UpdatedAt: rpStart.Add(time.Minute),
+		})
+		if err := rig.st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+			HubRepoID: repoID, PRNumber: 200, State: hubstore.ReleasePRReleased,
+			HeadSHA: shaB, MergeSHA: shaB, Version: "0.22.1", BumpKind: hubstore.ReleasePRBumpPatch,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		pipelineTick(t, rig.m)
+		p := getPlan(t, rig.st, "plan-patch")
+		if p.State != hubstore.ReleasePlanSoaking || p.RCHeadSHA != shaB {
+			t.Fatalf("plan after tick = (state=%s, rcHeadSha=%s), want (soaking, %s)", p.State, p.RCHeadSHA, shaB)
+		}
+	})
+
+	t.Run("promote-approval plan stays promoting on unapproved released head", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		putPlan(t, rig.st, hubstore.ReleasePlan{
+			PlanID:                  "plan-solo",
+			State:                   hubstore.ReleasePlanPromoting,
+			TrainKind:               hubstore.ReleaseTrainKindSolo,
+			RequiresPromoteApproval: true,
+			PromoteApprovalID:       releaseplan.PromoteApprovalID(repoID, "plan-solo", shaA),
+			RCHeadSHA:               shaA,
+			TargetVersion:           "0.22.1",
+		})
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-shaB", PlanID: "plan-solo", HeadSHA: shaB, Cycle: 2, Status: hubstore.ReleaseQualPassed,
+			Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+			StartedAt: rpStart.Add(time.Minute), UpdatedAt: rpStart.Add(time.Minute),
+		})
+		if err := rig.st.UpsertReleasePR(ctx, hubstore.ReleasePR{
+			HubRepoID: repoID, PRNumber: 200, State: hubstore.ReleasePRReleased,
+			HeadSHA: shaB, MergeSHA: shaB, Version: "0.22.1", BumpKind: hubstore.ReleasePRBumpMajor,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		pipelineTick(t, rig.m)
+		p := getPlan(t, rig.st, "plan-solo")
+		if p.State != hubstore.ReleasePlanPromoting || p.RCHeadSHA != shaA {
+			t.Fatalf("solo plan after tick = (state=%s, rcHeadSha=%s), want (promoting, %s)", p.State, p.RCHeadSHA, shaA)
+		}
+	})
+}
+
 func TestReleasePipelineCheckReleasePRStaleObservationDoesNotSupersedeNewerQualification(t *testing.T) {
 	ctx := context.Background()
 	repo := hubstore.Repo{HubRepoID: repoID}

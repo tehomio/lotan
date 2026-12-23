@@ -989,6 +989,14 @@ func (r *plRun) promoting(p hubstore.ReleasePlan) {
 	i := slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool {
 		return strings.EqualFold(row.HeadSHA, p.RCHeadSHA) && (p.Component == "" || row.Component == p.Component)
 	})
+	if i < 0 && !p.RequiresPromoteApproval && p.PromoteApprovalID == "" {
+		if q, ok := r.latestQual(p); ok && q.HeadSHA != "" && !strings.EqualFold(q.HeadSHA, p.RCHeadSHA) &&
+			releaseplan.AttestationSatisfied(qualOf(q), q.HeadSHA) && stagingSatisfied(p, q) {
+			i = slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool {
+				return strings.EqualFold(row.HeadSHA, q.HeadSHA) && (p.Component == "" || row.Component == p.Component)
+			})
+		}
+	}
 	if i < 0 {
 		return
 	}
@@ -1017,6 +1025,7 @@ func (r *plRun) promoting(p hubstore.ReleasePlan) {
 		Ring: hubstore.ReleaseRing2Fleet, Status: hubstore.ReleasePromoPending,
 	})
 	next := p
+	next.RCHeadSHA = row.HeadSHA
 	next.State = hubstore.ReleasePlanSoaking
 	r.transition(p, next, "released "+tag+"; Ring 1 soak open")
 }
@@ -1585,8 +1594,11 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 	if errors.Is(qErr, hubstore.ErrNotFound) {
 		return hold, nil
 	}
-	var plan *hubstore.ReleasePlan
-	if q.PlanID != "" {
+	plan, err := m.activeGatePlan(ctx, repo.HubRepoID, component)
+	if err != nil {
+		return hold, fmt.Errorf("listing release plans: %w", err)
+	}
+	if plan == nil && q.PlanID != "" {
 		p, err := m.Store.GetReleasePlan(ctx, q.PlanID)
 		switch {
 		case err == nil:
@@ -1634,6 +1646,39 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 	}
 	hold.Readiness = gate
 	return hold, nil
+}
+
+// activeGatePlanStates mirrors hubserver's activeGatePlanStates: the plan
+// states that actively gate release PR merges for a repository/component.
+var activeGatePlanStates = []string{
+	hubstore.ReleasePlanActive,
+	hubstore.ReleasePlanQualifying,
+	hubstore.ReleasePlanAwaitingPromotionApproval,
+	hubstore.ReleasePlanPromoting,
+	hubstore.ReleasePlanSoaking,
+	hubstore.ReleasePlanFrozen,
+	hubstore.ReleasePlanNeedsHuman,
+}
+
+func (m *ReleasePipelineManager) activeGatePlan(ctx context.Context, hubRepoID, component string) (*hubstore.ReleasePlan, error) {
+	plans, err := m.Store.ListReleasePlans(ctx, hubstore.ReleasePlanFilter{
+		HubRepoID: hubRepoID,
+		States:    activeGatePlanStates,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var active *hubstore.ReleasePlan
+	for i := range plans {
+		p := &plans[i]
+		if p.Component != "" && p.Component != component {
+			continue
+		}
+		if active == nil || (active.TrainKind != hubstore.ReleaseTrainKindSolo && p.TrainKind == hubstore.ReleaseTrainKindSolo) {
+			active = p
+		}
+	}
+	return active, nil
 }
 
 func shortSHA7(sha string) string {
