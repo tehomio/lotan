@@ -49,6 +49,33 @@ func (s *Server) releasePipelineEnabled(repo hubstore.Repo) bool {
 	return s.opts.ReleasePipelineEnabled != nil && s.opts.ReleasePipelineEnabled(repo)
 }
 
+func (s *Server) releasePipelineRequireAttestation(repo hubstore.Repo) bool {
+	if !s.releasePipelineEnabled(repo) {
+		return false
+	}
+	if s.opts.ReleasePipelineRequireAttestation == nil {
+		return true
+	}
+	return s.opts.ReleasePipelineRequireAttestation(repo)
+}
+
+// normalizeFullCommitSHA trims and lowercases a full-length ASCII hex commit
+// SHA (40-char SHA-1 or 64-char SHA-256). Abbreviated SHAs are rejected so
+// case or prefix aliases cannot bypass waiver guards or split qualification rows.
+func normalizeFullCommitSHA(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) != 40 && len(s) != 64 {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return "", false
+		}
+	}
+	return s, true
+}
+
 func (s *Server) requireReleasePipelineEnabled(w http.ResponseWriter, r *http.Request, repo hubstore.Repo, ev AuditEvent) bool {
 	if s.releasePipelineEnabled(repo) {
 		return true
@@ -902,7 +929,7 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 		s.deny(w, r, ev, http.StatusConflict, releasetrain.ReasonMigrationVersionCollision, plan.CollisionError)
 		return
 	}
-	headSHA := cmp.Or(strings.TrimSpace(body.HeadSHA), strings.TrimSpace(plan.RCHeadSHA))
+	headSHA := strings.ToLower(cmp.Or(strings.TrimSpace(body.HeadSHA), strings.TrimSpace(plan.RCHeadSHA)))
 	if headSHA == "" {
 		s.deny(w, r, ev, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, "release plan has no RC head_sha to promote")
 		return
@@ -1093,7 +1120,7 @@ func (s *Server) handleReleaseQualificationList(w http.ResponseWriter, r *http.R
 	rows, err := st.ListReleaseQualifications(r.Context(), hubstore.ReleaseQualificationFilter{
 		HubRepoID: repo.HubRepoID,
 		PlanID:    strings.TrimSpace(q.Get("plan_id")),
-		HeadSHA:   strings.TrimSpace(q.Get("head_sha")),
+		HeadSHA:   strings.ToLower(strings.TrimSpace(q.Get("head_sha"))),
 		Component: strings.TrimSpace(q.Get("component")),
 		Status:    status,
 		Limit:     int(limit),
@@ -1184,13 +1211,14 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		}
 	}
 
-	headSHA := strings.TrimSpace(body.HeadSHA)
-	if headSHA == "" {
+	rawHeadSHA := strings.TrimSpace(body.HeadSHA)
+	if rawHeadSHA == "" {
 		writeError(w, http.StatusBadRequest, "bad-request", "headSha is required")
 		return
 	}
-	if !hubcloseout.IsValidCommitSHA(headSHA) {
-		writeError(w, http.StatusBadRequest, "bad-request", "headSha must be a 7-40 character hex commit SHA")
+	headSHA, ok := normalizeFullCommitSHA(rawHeadSHA)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "bad-request", "headSha must be a 40- or 64-character hex commit SHA")
 		return
 	}
 	status := cmp.Or(strings.TrimSpace(body.Status), hubstore.ReleaseQualRunning)
@@ -2057,16 +2085,17 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 		return
 	}
 	component := cmp.Or(details.Component, plan.Component)
-	qual, err := st.LatestQualificationForSHA(r.Context(), a.HubRepoID, details.HeadSHA, component)
+	headSHA := strings.ToLower(strings.TrimSpace(details.HeadSHA))
+	qual, err := st.LatestQualificationForSHA(r.Context(), a.HubRepoID, headSHA, component)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound):
-		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("no RC qualification recorded for %s", details.HeadSHA))
+		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("no RC qualification recorded for %s", headSHA))
 		return
 	case err != nil:
 		s.fail(w, r, decideEv, http.StatusInternalServerError, "internal", err.Error())
 		return
-	case !releaseplan.AttestationSatisfied(storeQualToReleasePlan(qual), details.HeadSHA):
-		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("RC qualification for %s is %s, not satisfied", details.HeadSHA, qual.Status))
+	case !releaseplan.AttestationSatisfied(storeQualToReleasePlan(qual), headSHA):
+		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("RC qualification for %s is %s, not satisfied", headSHA, qual.Status))
 		return
 	}
 	own, ok := s.checkReleaseOwner(w, r, st, hubstore.Repo{HubRepoID: a.HubRepoID}, &decideEv, func(hubstore.ReleaseOwner) (bool, error) {
@@ -2090,7 +2119,7 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 	}
 	expectedState := plan.State
 	plan.State = hubstore.ReleasePlanPromoting
-	plan.RCHeadSHA = details.HeadSHA
+	plan.RCHeadSHA = headSHA
 	plan.PromoteApprovalID = a.ApprovalID
 	plan.UpdatedAt = now
 	if uerr := st.UpdateReleasePlanIfState(r.Context(), plan, expectedState); uerr != nil {
@@ -2166,6 +2195,11 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 		}
 	}
 
+	if !s.releasePipelineRequireAttestation(repo) {
+		return nil
+	}
+
+	headSHA := strings.ToLower(strings.TrimSpace(req.HeadSHA))
 	component := ""
 	promotionRequired := false
 	promotionApproved := false
@@ -2173,17 +2207,17 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 		component = activePlan.Component
 		promotionRequired = activePlan.RequiresPromoteApproval
 		if activePlan.State == hubstore.ReleasePlanPromoting || activePlan.State == hubstore.ReleasePlanSoaking || activePlan.State == hubstore.ReleasePlanReleased {
-			if activePlan.RCHeadSHA == "" || strings.EqualFold(activePlan.RCHeadSHA, req.HeadSHA) {
+			if activePlan.RCHeadSHA == "" || strings.EqualFold(activePlan.RCHeadSHA, headSHA) {
 				promotionApproved = true
 			}
 		}
 		if !promotionApproved {
 			apprID := activePlan.PromoteApprovalID
 			if apprID == "" {
-				apprID = releaseplan.PromoteApprovalID(repo.HubRepoID, activePlan.PlanID, req.HeadSHA)
+				apprID = releaseplan.PromoteApprovalID(repo.HubRepoID, activePlan.PlanID, headSHA)
 			}
 			if a, aerr := st.GetApproval(ctx, apprID); aerr == nil && a.Status == hubstore.ApprovalApproved {
-				if d, derr := releaseplan.ParsePromoteApprovalDetails(a.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, req.HeadSHA) {
+				if d, derr := releaseplan.ParsePromoteApprovalDetails(a.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, headSHA) {
 					promotionApproved = true
 				}
 			}
@@ -2191,13 +2225,13 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 	}
 
 	var qual *releaseplan.Qualification
-	if q, qerr := st.LatestQualificationForSHA(ctx, repo.HubRepoID, req.HeadSHA, component); qerr == nil {
+	if q, qerr := st.LatestQualificationForSHA(ctx, repo.HubRepoID, headSHA, component); qerr == nil {
 		rq := storeQualToReleasePlan(q)
 		qual = &rq
 	} else if !errors.Is(qerr, hubstore.ErrNotFound) {
 		return fmt.Errorf("read release qualification: %w", qerr)
 	}
-	req.ReleaseReadiness = releaseplan.NewReadinessGate(qual, req.HeadSHA, promotionRequired, promotionApproved)
+	req.ReleaseReadiness = releaseplan.NewReadinessGate(qual, headSHA, promotionRequired, promotionApproved)
 	return nil
 }
 

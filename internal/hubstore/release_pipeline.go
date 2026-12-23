@@ -220,8 +220,10 @@ type ReleasePipelineStore interface {
 	LatestQualificationForSHA(ctx context.Context, hubRepoID, headSHA, component string) (ReleaseQualification, error)
 	// ListReleaseQualifications returns matching qualifications newest first.
 	ListReleaseQualifications(ctx context.Context, f ReleaseQualificationFilter) ([]ReleaseQualification, error)
-	// SupersedeOldQualifications marks qualifications for (hub_repo_id, component)
-	// whose head_sha differs from activeHeadSHA as superseded and returns the count updated.
+	// SupersedeOldQualifications marks non-waived qualifications for
+	// (hub_repo_id, component) whose head_sha differs case-insensitively from
+	// activeHeadSHA as superseded and returns the count updated. Waived rows
+	// (status = 'waived' or waived_by <> '') are never superseded.
 	SupersedeOldQualifications(ctx context.Context, hubRepoID, component, activeHeadSHA string, now time.Time) (int, error)
 
 	// UpsertReleasePromotion inserts or updates a promotion row keyed by promo_id.
@@ -694,7 +696,7 @@ func (s *sqlStore) SupersedeOldQualifications(ctx context.Context, hubRepoID, co
 	}
 	res, err := s.exec(ctx, `UPDATE hub_release_qualifications
 SET status = 'superseded', updated_at = ?
-WHERE hub_repo_id = ? AND component = ? AND head_sha <> ? AND status <> 'superseded'`,
+WHERE hub_repo_id = ? AND component = ? AND LOWER(head_sha) <> LOWER(?) AND status NOT IN ('superseded', 'waived') AND waived_by = ''`,
 		formatTime(now), hubRepoID, component, activeHeadSHA,
 	)
 	if err != nil {

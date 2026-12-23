@@ -877,13 +877,15 @@ is audited as `denied`.
     (verifies exact `head_sha` passing/waived attestation; `409 rc-qualification-required`
     otherwise; warns a non-owner admin).
   - `GET /api/v1/repos/{repoId}/release-qualifications?head_sha=&plan_id=&status=`,
-    `POST .../release-qualifications` (requires a 7–40 char hex `headSha`,
-    rejects client-set `waived` or `superseded` with `400`, preserves admin
-    waivers against supervisor overwrites with `403 qualification-waived`,
-    records `lotan.release.readiness/v1` attestation ungated, enforces `<=20m`
-    Layer 1, `<=15m` Layer 2, and `<=max_rc_cycles` caps, supersedes older SHAs,
-    and suppresses automatic advance to `promoting` while an admin owns the
-    release), and *human* `POST .../release-qualifications/{qualId}/waive`
+    `POST .../release-qualifications` (requires a full-length 40- or 64-char hex
+    `headSha` normalized to lowercase, rejects abbreviated SHAs and client-set
+    `waived` or `superseded` with `400`, preserves admin waivers against
+    supervisor overwrites with `403 qualification-waived` and never supersedes
+    waived rows when another SHA is recorded, records
+    `lotan.release.readiness/v1` attestation ungated, enforces `<=20m` Layer 1,
+    `<=15m` Layer 2, and `<=max_rc_cycles` caps, supersedes older non-waived
+    SHAs, and suppresses automatic advance to `promoting` while an admin owns
+    the release), and *human* `POST .../release-qualifications/{qualId}/waive`
     (audited `RoleAdmin` waiver pinned to `head_sha` with non-empty `reason`
     `<=1024B`; warns a non-owner admin).
   - `GET /api/v1/repos/{repoId}/release-promotions?ring=&status=` and

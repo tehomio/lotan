@@ -1844,9 +1844,21 @@ func testReleasePipeline(t *testing.T, s Store) {
 		t.Fatalf("UpsertReleaseQualification(other-repo): %v", err)
 	}
 
-	supersededN, err := s.SupersedeOldQualifications(ctx, "o/r", "lotan", "sha-new", t0.Add(20*time.Minute))
+	if _, err := s.UpsertReleaseQualification(ctx, ReleaseQualification{
+		QualID: "q-waived", HubRepoID: "o/r", PlanID: "plan-1", HeadSHA: "sha-waived",
+		Component: "lotan", Cycle: 1, Status: ReleaseQualWaived,
+		WaivedBy: "alice", WaiverRole: "admin", WaiverReason: "verified",
+		StartedAt: t0, UpdatedAt: t0,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseQualification(q-waived): %v", err)
+	}
+
+	supersededN, err := s.SupersedeOldQualifications(ctx, "o/r", "lotan", "SHA-NEW", t0.Add(20*time.Minute))
 	if err != nil || supersededN != 2 {
 		t.Fatalf("SupersedeOldQualifications = (%d, %v), want 2", supersededN, err)
+	}
+	if g, err := s.GetReleaseQualification(ctx, "q-waived"); err != nil || g.Status != ReleaseQualWaived {
+		t.Fatalf("waived qualification mutated by supersede = (%+v, %v), want waived", g, err)
 	}
 	if g, err := s.GetReleaseQualification(ctx, q2.QualID); err != nil || g.Status != ReleaseQualSuperseded {
 		t.Fatalf("q-2 after supersede = (%+v, %v), want superseded", g, err)

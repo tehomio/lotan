@@ -188,14 +188,15 @@ func TestReleaseQualificationCapsSupersedeAndAdminWaive(t *testing.T) {
 	}
 
 	// Cap violations and waived-via-record are rejected 400.
+	validSHA := strings.Repeat("a", 40)
 	for _, tc := range []struct {
 		name string
 		body string
 	}{
-		{"layer1-over-20m", `{"headSha":"aaaa1111","status":"passed","layer1DurationMs":1200001}`},
-		{"layer2-over-15m", `{"headSha":"aaaa1111","status":"passed","layer2DurationMs":900001}`},
-		{"cycle-over-max", `{"planId":"plan-solo","headSha":"aaaa1111","status":"passed","cycle":3}`},
-		{"waived-via-record", `{"headSha":"aaaa1111","status":"waived"}`},
+		{"layer1-over-20m", fmt.Sprintf(`{"headSha":%q,"status":"passed","layer1DurationMs":1200001}`, validSHA)},
+		{"layer2-over-15m", fmt.Sprintf(`{"headSha":%q,"status":"passed","layer2DurationMs":900001}`, validSHA)},
+		{"cycle-over-max", fmt.Sprintf(`{"planId":"plan-solo","headSha":%q,"status":"passed","cycle":3}`, validSHA)},
+		{"waived-via-record", fmt.Sprintf(`{"headSha":%q,"status":"waived"}`, validSHA)},
 	} {
 		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup, tc.body)
 		if code != http.StatusBadRequest {
@@ -2374,9 +2375,11 @@ func TestReleasePipelineInputValidation(t *testing.T) {
 	}{
 		{"non-hex", "not-a-sha"},
 		{"too-short", "abc123"},
+		{"abbreviated-7", "aaaa111"},
+		{"abbreviated-8", "aaaa1111"},
 		{"too-long", strings.Repeat("a", 41)},
 		{"injection", "aaaa1111;drop"},
-		{"non-hex-letters", "gggggggg"},
+		{"non-hex-letters", strings.Repeat("g", 40)},
 	}
 	for _, tc := range badSHAs {
 		payload := jsonOf(t, map[string]any{"headSha": tc.sha, "status": "passed"})
@@ -2443,5 +2446,126 @@ func TestReleasePlanFreezeWinsConcurrentStateChange(t *testing.T) {
 	}
 	if got.State != hubstore.ReleasePlanFrozen || got.FreezeReason != "incident" {
 		t.Fatalf("plan after freeze retry = (%s, %q), want (frozen, incident)", got.State, got.FreezeReason)
+	}
+}
+
+// TestReleaseQualificationWaiverResistsCaseAliasShortSHAAndOtherSHA verifies
+// that uppercase SHA aliases, abbreviated SHA prefixes, and recording another
+// SHA cannot supersede or overwrite an admin waiver, and the waived Release
+// Please PR merge still succeeds.
+func TestReleaseQualificationWaiverResistsCaseAliasShortSHAAndOtherSHA(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	shaB := strings.Repeat("b", 40)
+	shaC := strings.Repeat("c", 40)
+	sha256 := strings.Repeat("D", 64)
+	forge := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{Number: 200, Title: "chore(main): release 0.20.0", HeadRef: "release-please--branches--main", HeadSHA: shaB, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+		},
+	}
+	_, base := startServer(t, Options{
+		AuthToken:              testToken,
+		Store:                  st,
+		PullRequests:           forge,
+		ReleasePipelineEnabled: enableReleasePipeline,
+	})
+	sup := mint(t, st, "sup-waiver-alias", RoleSupervisor, actionRepo)
+
+	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"headSha":%q,"status":"failed"}`, shaB))
+	if code != http.StatusCreated {
+		t.Fatalf("POST /release-qualifications = %d %v, want 201", code, created)
+	}
+	qualID, _ := created["qualId"].(string)
+
+	code, waived := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications/"+qualID+"/waive", testToken,
+		fmt.Sprintf(`{"headSha":%q,"reason":"verified flake"}`, shaB))
+	if code != http.StatusOK || waived["status"] != hubstore.ReleaseQualWaived {
+		t.Fatalf("admin POST /waive = %d %v, want 200 waived", code, waived)
+	}
+
+	// Uppercase alias of the same SHA must be refused 403 qualification-waived.
+	code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"headSha":%q,"status":"running"}`, strings.ToUpper(shaB)))
+	if code != http.StatusForbidden || resp["error"] != "qualification-waived" {
+		t.Fatalf("supervisor uppercase alias POST = %d %v, want 403 qualification-waived", code, resp)
+	}
+
+	// Abbreviated 7-char prefix must be refused 400.
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"headSha":%q,"status":"running"}`, shaB[:7]))
+	if code != http.StatusBadRequest {
+		t.Fatalf("supervisor short SHA POST = %d %v, want 400", code, resp)
+	}
+
+	// Recording a different full SHA must succeed without superseding the waived row.
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"headSha":%q,"status":"running"}`, shaC))
+	if code != http.StatusCreated {
+		t.Fatalf("supervisor other SHA POST = %d %v, want 201", code, resp)
+	}
+
+	// 64-char SHA-256 hex is accepted and normalized to lowercase.
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+		fmt.Sprintf(`{"headSha":%q,"status":"running"}`, sha256))
+	if code != http.StatusCreated || resp["headSha"] != strings.ToLower(sha256) {
+		t.Fatalf("supervisor 64-char SHA POST = %d %v, want 201 lowercase", code, resp)
+	}
+
+	// The waived row for shaB is still intact and PR #200 at shaB still merges.
+	got, err := st.GetReleaseQualification(ctx, qualID)
+	if err != nil || got.Status != hubstore.ReleaseQualWaived || got.WaivedBy == "" {
+		t.Fatalf("waived qualification after aliases/other SHA = %+v, %v; want waived", got, err)
+	}
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/200/merge", sup,
+		fmt.Sprintf(`{"headSha":%q}`, shaB))
+	if code != http.StatusOK {
+		t.Fatalf("POST /prs/200/merge at waived head = %d %v, want 200", code, resp)
+	}
+}
+
+// TestReleasePipelineOptInWithoutAttestationGate verifies that an opted-in
+// repository with ReleasePipelineRequireAttestation=false still accepts write
+// routes (e.g. freeze) and skips only the Release Please PR attestation gate.
+func TestReleasePipelineOptInWithoutAttestationGate(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	now := time.Date(2026, 6, 1, 21, 0, 0, 0, time.UTC)
+	shaRP := strings.Repeat("e", 40)
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-no-att", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: releaseplan.TrainBatchable,
+		State:     hubstore.ReleasePlanActive,
+		CreatedBy: "admin", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	forge := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{Number: 201, Title: "chore(main): release 0.21.0", HeadRef: "release-please--branches--main", HeadSHA: shaRP, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+		},
+	}
+	_, base := startServer(t, Options{
+		AuthToken:                         testToken,
+		Store:                             st,
+		PullRequests:                      forge,
+		ReleasePipelineEnabled:            enableReleasePipeline,
+		ReleasePipelineRequireAttestation: func(hubstore.Repo) bool { return false },
+	})
+	sup := mint(t, st, "sup-no-att", RoleSupervisor, actionRepo)
+
+	code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/201/merge", sup,
+		fmt.Sprintf(`{"headSha":%q}`, shaRP))
+	if code != http.StatusOK {
+		t.Fatalf("POST /prs/201/merge without attestation gate = %d %v, want 200", code, resp)
+	}
+	code, resp = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-no-att/freeze", testToken,
+		`{"reason":"operator pause"}`)
+	if code != http.StatusOK || resp["state"] != hubstore.ReleasePlanFrozen {
+		t.Fatalf("POST /freeze with attestation disabled = %d %v, want 200 frozen", code, resp)
 	}
 }

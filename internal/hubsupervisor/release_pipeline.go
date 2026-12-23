@@ -1545,7 +1545,7 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 	if !pol.Enabled || !pol.RequireAttestationForReleasePR {
 		return AttestationVerdict{Satisfied: true}, nil
 	}
-	head := strings.TrimSpace(headSHA)
+	head := strings.ToLower(strings.TrimSpace(headSHA))
 	hold := AttestationVerdict{Reason: "awaiting RC qualification for " + shortSHA7(head), Readiness: &releasetrain.ReadinessGate{Required: true}}
 	if head == "" {
 		return hold, nil

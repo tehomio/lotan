@@ -1354,3 +1354,78 @@ auto_file_fix_bead = false
 		t.Fatalf("audit entries = %+v, want %s row for target promo-1", auditResp.Entries, hubsupervisor.AuditActionReleasePromoSoakFail)
 	}
 }
+
+// TestServeReleasePipelineOptInDecoupledFromAttestation verifies that an
+// opted-in repository with require_attestation_for_release_pr = false accepts
+// release-pipeline write routes (such as admin freeze) while a non-opted-in
+// repository on the same server still gets 409 release-pipeline-disabled.
+func TestServeReleasePipelineOptInDecoupledFromAttestation(t *testing.T) {
+	privateHome(t)
+	clearForgeEnv(t)
+	dbPath := filepath.Join(t.TempDir(), "hub.sqlite")
+	st, err := hubstore.Open(context.Background(), hubstore.Config{Driver: hubstore.DriverSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, id := range []string{"org/app", "org/off"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-optin", HubRepoID: "org/app", Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanActive,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-off", HubRepoID: "org/off", Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanActive,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const headSHA = "1111111111111111111111111111111111111111"
+	fakeGH := newFakeGitHub(t, "release-please--branches--main", headSHA)
+	tok := writeFile(t, filepath.Join(t.TempDir(), "forge-tok"), "ghs_"+strings.Repeat("f", 30)+"\n")
+	cfgPath := writeSupervisorConfig(t, fmt.Sprintf(`
+[forge]
+token_file = %q
+api_url = %q
+
+[release_pipeline]
+enabled = false
+
+[repos."org/app".release_pipeline]
+enabled = true
+require_attestation_for_release_pr = false
+`, tok, fakeGH.srv.URL))
+
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := api(t, http.MethodPost,
+		"http://"+addr+"/api/v1/repos/org%2Fapp/release-plans/plan-optin/freeze",
+		admin, `{"reason":"manual freeze"}`)
+	if code != http.StatusOK || !strings.Contains(body, `"frozen"`) {
+		t.Fatalf("POST freeze on opted-in repo (require_attestation_for_release_pr=false) = %d (%s), want 200 frozen", code, body)
+	}
+
+	code, body = api(t, http.MethodPost,
+		"http://"+addr+"/api/v1/repos/org%2Foff/release-plans/plan-off/freeze",
+		admin, `{"reason":"should refuse"}`)
+	if code != http.StatusConflict || !strings.Contains(body, "release-pipeline-disabled") {
+		t.Fatalf("POST freeze on non-opted-in repo = %d (%s), want 409 release-pipeline-disabled", code, body)
+	}
+}

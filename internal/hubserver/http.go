@@ -149,6 +149,11 @@ type Options struct {
 	// writing calls to the release-plan, qualification and promotion routes
 	// are refused with 409; read routes remain available.
 	ReleasePipelineEnabled func(repo hubstore.Repo) bool
+	// ReleasePipelineRequireAttestation reports whether repo requires a
+	// head_sha-pinned RC qualification attestation before merging a Release
+	// Please PR when ReleasePipelineEnabled is true. When nil, defaults to
+	// true for opted-in repositories.
+	ReleasePipelineRequireAttestation func(repo hubstore.Repo) bool
 	// OnReleaseSoakFailure, when set, is called when a Ring 1 promotion soak
 	// reports failed so the host can run the trusted rollback adapter, file a
 	// caused-by fix bead, and emit supervisor wakes without hubserver importing
