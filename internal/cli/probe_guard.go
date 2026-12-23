@@ -7,10 +7,7 @@
 
 package cli
 
-import (
-	"os"
-	"strings"
-)
+import "os"
 
 // envQAProbe is exported by .lotan/scripts/qa_probe.py to mark a process tree
 // as an adversarial QA probe.
@@ -49,6 +46,9 @@ var probeRefusedCommands = map[string]bool{
 	compactSubcommand:     true,
 	workerSubcommand:      true,
 	worktreesSubcommand:   true,
+	diskSubcommand:        true,
+	fallbackSubcommand:    true,
+	baselineSubcommand:    true,
 	initSubcommand:        true,
 	activateSubcommand:    true,
 	importSubcommand:      true,
@@ -59,7 +59,7 @@ var probeRefusedCommands = map[string]bool{
 }
 
 func probeGuardRefuses(command string) bool {
-	if strings.TrimSpace(os.Getenv(envQAProbe)) == "" {
+	if _, ok := os.LookupEnv(envQAProbe); !ok {
 		return false
 	}
 	return probeRefusedCommands[command]

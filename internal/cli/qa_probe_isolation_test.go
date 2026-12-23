@@ -52,6 +52,8 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 		{"done"},
 		{"exhausted", "--reason", "probe"},
 		{"archive", "--run", "tevel-live"},
+		{"disk", "gc", "--apply"},
+		{"fallback", "on"},
 	}
 	for _, argv := range mutating {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
@@ -65,6 +67,14 @@ func TestProbeGuardRefusesMutatingCommands(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("whitespace LOTAN_QA_PROBE still refuses", func(t *testing.T) {
+		t.Setenv(envQAProbe, "   ")
+		var out, errb bytes.Buffer
+		if got := run([]string{"baseline", "build"}, &out, &errb); got != exitError {
+			t.Fatalf("run(baseline build) = %d, want %d; stdout=%q stderr=%q", got, exitError, out.String(), errb.String())
+		}
+	})
 
 	t.Run("read-only version is allowed under probe marker", func(t *testing.T) {
 		var out, errb bytes.Buffer
@@ -258,6 +268,9 @@ func TestQAProbeLauncherIsolatesParentRunLeaseJournalAndGoCache(t *testing.T) {
 
 	parentHome := t.TempDir()
 	parentGoCache := t.TempDir()
+	parentGoBin := t.TempDir()
+	parentXDGData := t.TempDir()
+	parentXDGRuntime := t.TempDir()
 	sentinelPath := filepath.Join(parentGoCache, "sentinel.a")
 	if err := os.WriteFile(sentinelPath, []byte("keep-host-cache"), 0o600); err != nil {
 		t.Fatalf("write parent GOCACHE sentinel: %v", err)
@@ -267,6 +280,9 @@ func TestQAProbeLauncherIsolatesParentRunLeaseJournalAndGoCache(t *testing.T) {
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + parentHome,
 		"GOCACHE=" + parentGoCache,
+		"GOBIN=" + parentGoBin,
+		"XDG_DATA_HOME=" + parentXDGData,
+		"XDG_RUNTIME_DIR=" + parentXDGRuntime,
 		"LOTAN_RUN=" + runID,
 		"LOTAN_HUB_LEASE=" + leaseID,
 		"LOTAN_STATE_DIR=" + parentState,
@@ -275,11 +291,13 @@ func TestQAProbeLauncherIsolatesParentRunLeaseJournalAndGoCache(t *testing.T) {
 		"LOTAN_SPAWN=spawn-parent-1",
 		"BEADS_ACTOR=lotan-hub",
 		"BEADS_DIR=" + filepath.Join(parentHome, ".beads"),
+		"DOLT_ROOT_PATH=" + filepath.Join(parentHome, ".dolt"),
 		"QA_PROBE_CLI_HELPER=1",
 	}
 
-	// 1. Verify the launcher scrubs LOTAN_* and BEADS_*, isolates HOME/state/GOCACHE,
-	//    sets LOTAN_QA_PROBE=1, and wiping probe GOCACHE leaves parent GOCACHE intact.
+	// 1. Verify the launcher scrubs LOTAN_*, BEADS_*, and DOLT_*, isolates
+	//    HOME/XDG/state/GOCACHE/GOBIN, disables GOTELEMETRY, sets LOTAN_QA_PROBE=1,
+	//    and wiping probe GOCACHE leaves parent GOCACHE intact.
 	inspectCode := `import json, os, shutil
 gocache = os.environ["GOCACHE"]
 with open(os.path.join(gocache, "probe.a"), "w") as f:
@@ -289,9 +307,14 @@ print(json.dumps({
     "home": os.environ.get("HOME", ""),
     "state": os.environ.get("LOTAN_STATE_DIR", ""),
     "gocache": gocache,
+    "gobin": os.environ.get("GOBIN", ""),
+    "gotelemetry": os.environ.get("GOTELEMETRY", ""),
+    "xdg_data": os.environ.get("XDG_DATA_HOME", ""),
+    "xdg_runtime": os.environ.get("XDG_RUNTIME_DIR", ""),
     "probe_marker": os.environ.get("LOTAN_QA_PROBE", ""),
     "lotan_keys": sorted(k for k in os.environ if k.startswith("LOTAN_")),
     "beads_keys": sorted(k for k in os.environ if k.startswith("BEADS_")),
+    "dolt_keys": sorted(k for k in os.environ if k.startswith("DOLT_")),
 }))`
 	cmd := exec.Command(python, script, "--", python, "-c", inspectCode)
 	cmd.Env = parentEnv
@@ -303,9 +326,14 @@ print(json.dumps({
 		Home        string   `json:"home"`
 		State       string   `json:"state"`
 		GoCache     string   `json:"gocache"`
+		GoBin       string   `json:"gobin"`
+		GoTelemetry string   `json:"gotelemetry"`
+		XDGData     string   `json:"xdg_data"`
+		XDGRuntime  string   `json:"xdg_runtime"`
 		ProbeMarker string   `json:"probe_marker"`
 		LotanKeys   []string `json:"lotan_keys"`
 		BeadsKeys   []string `json:"beads_keys"`
+		DoltKeys    []string `json:"dolt_keys"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(out), &inspected); err != nil {
 		t.Fatalf("unmarshal inspection JSON %q: %v", out, err)
@@ -319,11 +347,26 @@ print(json.dumps({
 	if inspected.GoCache == "" || inspected.GoCache == parentGoCache {
 		t.Fatalf("probe GOCACHE = %q, want scratch dir distinct from %q", inspected.GoCache, parentGoCache)
 	}
+	if inspected.GoBin == "" || inspected.GoBin == parentGoBin {
+		t.Fatalf("probe GOBIN = %q, want scratch dir distinct from %q", inspected.GoBin, parentGoBin)
+	}
+	if inspected.GoTelemetry != "off" {
+		t.Fatalf("probe GOTELEMETRY = %q, want off", inspected.GoTelemetry)
+	}
+	if inspected.XDGData == "" || inspected.XDGData == parentXDGData {
+		t.Fatalf("probe XDG_DATA_HOME = %q, want scratch dir distinct from %q", inspected.XDGData, parentXDGData)
+	}
+	if inspected.XDGRuntime == "" || inspected.XDGRuntime == parentXDGRuntime {
+		t.Fatalf("probe XDG_RUNTIME_DIR = %q, want scratch dir distinct from %q", inspected.XDGRuntime, parentXDGRuntime)
+	}
 	if inspected.ProbeMarker != "1" {
 		t.Fatalf("probe LOTAN_QA_PROBE = %q, want 1", inspected.ProbeMarker)
 	}
 	if len(inspected.BeadsKeys) != 0 {
 		t.Fatalf("probe inherited BEADS_* keys: %v", inspected.BeadsKeys)
+	}
+	if len(inspected.DoltKeys) != 0 {
+		t.Fatalf("probe inherited DOLT_* keys: %v", inspected.DoltKeys)
 	}
 	for _, k := range inspected.LotanKeys {
 		if k != envQAProbe && k != config.StateDirEnv {

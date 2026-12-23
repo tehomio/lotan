@@ -5,13 +5,14 @@ Usage:
     python3 .lotan/scripts/qa_probe.py [--cwd DIR] [--scratch-dir DIR] [--keep] [--] <command> [args...]
 
 Isolation enforced for every probe:
-- Strips every inherited LOTAN_*, BEADS_*, SHACHAR_*, and TEVEL_SCHEDULER_*
-  environment variable so the probe cannot reach the parent run, its hub lease,
-  its journal, or the live beads tracker.
+- Strips every inherited LOTAN_*, BEADS_*, DOLT_*, SHACHAR_*, and
+  TEVEL_SCHEDULER_* environment variable so the probe cannot reach the parent
+  run, its hub lease, its journal, or the live beads/dolt tracker.
 - Allocates a fresh scratch root under ${TMPDIR:-/tmp}/lotan-qa-XXXXXX (removed
   on exit unless --keep or --scratch-dir is given) with dedicated HOME,
-  XDG_*_HOME, TMPDIR, GOCACHE, and LOTAN_STATE_DIR subdirectories so a probe
-  cannot touch the host's ~/.lotan state or wipe the shared Go build cache.
+  XDG_*_HOME, XDG_RUNTIME_DIR, TMPDIR, GOCACHE, GOBIN, and LOTAN_STATE_DIR
+  subdirectories, plus GOTELEMETRY=off, so a probe cannot touch the host's
+  ~/.lotan state, shadow host binaries, or wipe the shared Go build cache.
 - Exports LOTAN_QA_PROBE=1 so mutating `lotan` subcommands refuse fail-closed
   even if the probe passes explicit --state-dir or --run flags.
 - Exports QA_SCRATCH=<scratch-root> for ephemeral probe fixtures.
@@ -26,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 
-STRIP_PREFIXES = ("LOTAN_", "BEADS_", "SHACHAR_", "TEVEL_SCHEDULER_")
+STRIP_PREFIXES = ("LOTAN_", "BEADS_", "DOLT_", "SHACHAR_", "TEVEL_SCHEDULER_")
 
 
 def usage(stream) -> None:
@@ -92,13 +93,27 @@ def parse_args(argv: list[str]) -> tuple[str | None, str | None, bool, list[str]
 def build_probe_env(base_env: dict[str, str], scratch_root: Path) -> dict[str, str]:
     home = scratch_root / "home"
     xdg_config = home / ".config"
+    xdg_data = home / ".local" / "share"
     xdg_state = home / ".local" / "state"
     xdg_cache = home / ".cache"
+    xdg_runtime = scratch_root / "run"
     state_dir = scratch_root / "state"
     gocache = scratch_root / "gocache"
+    gobin = scratch_root / "bin"
     tmp_dir = scratch_root / "tmp"
 
-    for directory in (home, xdg_config, xdg_state, xdg_cache, state_dir, gocache, tmp_dir):
+    for directory in (
+        home,
+        xdg_config,
+        xdg_data,
+        xdg_state,
+        xdg_cache,
+        xdg_runtime,
+        state_dir,
+        gocache,
+        gobin,
+        tmp_dir,
+    ):
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     env = {
@@ -107,9 +122,10 @@ def build_probe_env(base_env: dict[str, str], scratch_root: Path) -> dict[str, s
         if not key.startswith(STRIP_PREFIXES)
     }
 
-    # Preserve read-only access to the host's Go module cache when GOMODCACHE
-    # and GOPATH were unset, so changing HOME does not force offline probes to
-    # re-download modules while GOCACHE stays strictly isolated in scratch.
+    # Preserve access to the host's shared (writable) Go module cache when
+    # GOMODCACHE and GOPATH were unset, so changing HOME does not force offline
+    # probes to re-download modules while GOCACHE and GOBIN stay isolated in
+    # scratch.
     if "GOMODCACHE" not in env and "GOPATH" not in env:
         orig_home = base_env.get("HOME")
         if orig_home:
@@ -119,10 +135,14 @@ def build_probe_env(base_env: dict[str, str], scratch_root: Path) -> dict[str, s
 
     env["HOME"] = str(home)
     env["XDG_CONFIG_HOME"] = str(xdg_config)
+    env["XDG_DATA_HOME"] = str(xdg_data)
     env["XDG_STATE_HOME"] = str(xdg_state)
     env["XDG_CACHE_HOME"] = str(xdg_cache)
+    env["XDG_RUNTIME_DIR"] = str(xdg_runtime)
     env["TMPDIR"] = str(tmp_dir)
     env["GOCACHE"] = str(gocache)
+    env["GOBIN"] = str(gobin)
+    env["GOTELEMETRY"] = "off"
     env["LOTAN_STATE_DIR"] = str(state_dir)
     env["LOTAN_QA_PROBE"] = "1"
     env["QA_SCRATCH"] = str(scratch_root)
