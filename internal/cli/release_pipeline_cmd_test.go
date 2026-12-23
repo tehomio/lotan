@@ -94,8 +94,8 @@ func TestReleasePlanLocalRiskAndMigrationCollision(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatalf("decode collision plan: %v\n%s", err, out)
 	}
-	if doc.Risk == nil || doc.Risk.TrainKind != releaseplan.TrainSolo || !doc.Risk.CollisionBlocked {
-		t.Fatalf("expected solo + collision_blocked, got risk=%+v", doc.Risk)
+	if doc.Risk == nil || doc.Risk.TrainKind != releaseplan.TrainSolo || !doc.Risk.CollisionBlocked || len(doc.Collisions) == 0 {
+		t.Fatalf("expected solo + collision_blocked + collision diagnostics, got risk=%+v collisions=%+v", doc.Risk, doc.Collisions)
 	}
 
 	// Flag conflict refused with exit 2.

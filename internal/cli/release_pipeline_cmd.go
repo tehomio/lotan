@@ -238,6 +238,7 @@ func buildLocalReleasePlan(repoRoot, base, component, title string, pipeline lif
 
 	migFile := "internal/hubstore/migrations.go"
 	var mainVersions []int
+	var mergeBaseVersions []int
 	var headMigrations []byte
 	var collisions []releaseplan.MigrationCollision
 	if baseMig, ok := runGit("-C", repoRoot, "show", base+":"+migFile); ok && strings.TrimSpace(baseMig) != "" {
@@ -245,11 +246,24 @@ func buildLocalReleasePlan(repoRoot, base, component, title string, pipeline lif
 			mainVersions = mv
 		}
 	}
+	if mb, ok := runGit("-C", repoRoot, "merge-base", base, "HEAD"); ok && strings.TrimSpace(mb) != "" {
+		if mbMig, ok := runGit("-C", repoRoot, "show", strings.TrimSpace(mb)+":"+migFile); ok && strings.TrimSpace(mbMig) != "" {
+			if mbv, err := releaseplan.DetectMigrationVersions([]byte(mbMig)); err == nil {
+				mergeBaseVersions = mbv
+			}
+		}
+	}
 	if raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(migFile))); err == nil {
 		headMigrations = raw
 		if hv, err := releaseplan.DetectMigrationVersions(raw); err == nil {
 			collisions = releaseplan.CheckMigrationCollisions(mainVersions, []releaseplan.MigrationCandidate{
-				{Ref: "HEAD", Versions: hv},
+				{Ref: "HEAD", Versions: hv, BaseVersions: mergeBaseVersions},
+			})
+		} else {
+			collisions = append(collisions, releaseplan.MigrationCollision{
+				Code:   releaseplan.ReasonMigrationVersionCollision,
+				Ref:    "HEAD",
+				Detail: err.Error(),
 			})
 		}
 	}
@@ -494,9 +508,11 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 				return code
 			}
 			doc.TierB = &rep
-			readiness.GoldenTierB = rep.Status
 			readiness.GoldenCostUSD = rep.CostUSD
-			if rep.Status != releasegolden.RunStatusPassed {
+			if rep.Status == releasegolden.RunStatusPassed {
+				readiness.GoldenTierB = releaseplan.StatusPassed
+			} else {
+				readiness.GoldenTierB = releaseplan.StatusFailed
 				readiness.Layer2 = releaseplan.StatusFailed
 				readiness.Verdict = releaseplan.StatusFailed
 			}

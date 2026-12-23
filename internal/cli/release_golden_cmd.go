@@ -313,13 +313,22 @@ func runReleaseGoldenRun(argv []string, opts options, stdout, stderr io.Writer) 
 		if d == nil {
 			return benchInvalid(dir, issues, stderr)
 		}
+		pipeline := resolveReleasePipelineConfig(cfg.RepoRoot)
 		effModel := model
 		if effModel == "" && modelTier == "" {
 			effModel = cfg.ReleasePipeline.GoldenModel
 		}
+		effMaxTasks := maxTasks
+		if !f.fs.Changed("max-tasks") && pipeline.TierBMaxTasks.Value > 0 {
+			effMaxTasks = pipeline.TierBMaxTasks.Value
+		}
 		effMaxCost := maxCostUSD
-		if effMaxCost == 0 && cfg.ReleasePipeline.GoldenMaxCostUSD > 0 {
-			effMaxCost = cfg.ReleasePipeline.GoldenMaxCostUSD
+		if effMaxCost == 0 {
+			if cfg.ReleasePipeline.GoldenMaxCostUSD > 0 {
+				effMaxCost = cfg.ReleasePipeline.GoldenMaxCostUSD
+			} else if pipeline.TierBMaxCostUSD.Value > 0 {
+				effMaxCost = pipeline.TierBMaxCostUSD.Value
+			}
 		}
 		gitSHA, _ := runGit("-C", cfg.RepoRoot, "rev-parse", "HEAD")
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -333,7 +342,7 @@ func runReleaseGoldenRun(argv []string, opts options, stdout, stderr io.Writer) 
 			pi:              pi,
 			keyEnv:          key,
 			changedFiles:    changedFiles,
-			maxTasks:        maxTasks,
+			maxTasks:        effMaxTasks,
 			maxCostUSD:      effMaxCost,
 			repeats:         repeats,
 			parallel:        parallel,
@@ -371,6 +380,12 @@ func runReleaseGoldenTierA(
 	d, issues := benchValidated(dir, repoRoot)
 	if d == nil {
 		return benchInvalid(dir, issues, stderr)
+	}
+	if timeout == 0 {
+		pipeline := resolveReleasePipelineConfig(repoRoot)
+		if pipeline.TierATimeoutMinutes.Value > 0 {
+			timeout = time.Duration(pipeline.TierATimeoutMinutes.Value) * time.Minute
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
