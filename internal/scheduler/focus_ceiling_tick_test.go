@@ -206,6 +206,7 @@ func TestFocusCeilingTickLeavesBlockerUnderAnotherDrainToThatDrain(t *testing.T)
 // ceiling drain with only above-ceiling beads left is ended, with the
 // ceiling wording and count in the focus-cleared action, and the integer
 // above_ceiling key in the journaled focus.cleared data.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A ceiling drain ends when its within-ceiling work is done
 func TestFocusCeilingTickRetiresDrainWhenNoWithinCeilingWorkIsLeft(t *testing.T) {
 	w := newWorld(t)
 	ceilingEpic(w, "tevel-e1")
@@ -280,6 +281,7 @@ func TestFocusCeilingTickReportsCeilingKeysInFocusesPayload(t *testing.T) {
 // TestFocusCeilingTickCeilinglessDrainKeepsTodaysPayloadWithNullKeys pins
 // that a drain without a ceiling keeps today's members, unfinished count and
 // retirement reason, with the three new keys at null, 0 and [].
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A drain without a ceiling is unchanged
 func TestFocusCeilingTickCeilinglessDrainKeepsTodaysPayloadWithNullKeys(t *testing.T) {
 	w := newWorld(t)
 	ceilingEpic(w, "tevel-e1")

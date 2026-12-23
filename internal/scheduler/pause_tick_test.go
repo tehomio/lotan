@@ -57,6 +57,7 @@ func assertPausedScope(t *testing.T, report TickReport, scope string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause closes admission for a fleet
 func TestTickPausedSpawnsNothing(t *testing.T) {
 	w := newWorld(t, worldHeadless(), worldConfig(func(c *config.Config) { c.Zellij.MaxPanes = 2 }))
 	counting := &readyCounting{Client: w.S.Beads}
@@ -107,6 +108,7 @@ func TestTickNilContextHonoursGlobalPause(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause closes admission for a fleet
 func TestTickPausedWithholdsResumeFirst(t *testing.T) {
 	w := newWorld(t, worldHeadless())
 	led := &fakeHandoffs{}
@@ -124,6 +126,7 @@ func TestTickPausedWithholdsResumeFirst(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause closes admission for a fleet
 func TestTickPauseClearedResumesSpawningNextTick(t *testing.T) {
 	w := newWorld(t, worldHeadless())
 	w.ready([]beads.Record{infraBead("tevel-a")}...)
@@ -142,6 +145,7 @@ func TestTickPauseClearedResumesSpawningNextTick(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause closes admission for a fleet
 func TestTickPausedStillRevivesALostRun(t *testing.T) {
 	t.Run("revived while paused", func(t *testing.T) {
 		w, _, pane := throttledWorld(t)
@@ -175,6 +179,7 @@ func TestTickPausedStillRevivesALostRun(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause closes admission for a fleet
 func TestTickPausedStillReaps(t *testing.T) {
 	w := newHeadlessWorld(t)
 	paneID := headlessSpawn(t, w, headlessBead)
@@ -203,6 +208,7 @@ func focusClearedEvents(w *world) []events.Event {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause freezes drains without ending them
 func TestTickPausedFreezesDrains(t *testing.T) {
 	w := newWorld(t)
 	w.Beads.ReadyBeads = drainsEpic(w, "tevel-ea", 3)
@@ -222,6 +228,7 @@ func TestTickPausedFreezesDrains(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A pause freezes drains without ending them
 func TestTickPausedStillEndsADrainedDrain(t *testing.T) {
 	w := newWorld(t)
 	drainsEpic(w, "tevel-ea", 1)

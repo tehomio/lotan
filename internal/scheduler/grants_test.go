@@ -39,6 +39,7 @@ func TestGrantsMergedPRNamesANonSquashStrategy(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Dynamic gate-aware `{grants}` and gate-aware reaping
 func TestGrantsGatesShortOfAMergeForbidIt(t *testing.T) {
 	forbidsMerge := regexp.MustCompile(`NEVER [^;,]*\bmerge`)
 	for _, gate := range []string{"ready-pr", "draft-pr", "commit"} {
