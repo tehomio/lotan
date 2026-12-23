@@ -158,16 +158,6 @@ func harnessNoteLines(dests []harnessDestination, verb string) []string {
 	return lines
 }
 
-// repoHarnessInitNote is init's one line at the repo scope, which installs no harness asset.
-func repoHarnessInitNote() string {
-	return fmt.Sprintf("note: harness assets are installed by the user scope only; run `%s %s --user` to install them", config.Program, initSubcommand)
-}
-
-// repoHarnessVerifyNote is verify's one line at the repo scope, which judges no harness asset.
-func repoHarnessVerifyNote() string {
-	return fmt.Sprintf("note: harness assets are installed by the user scope only; `%s %s --user` judges them", config.Program, verifySubcommand)
-}
-
 // runInitTelemetry configures the user OTLP file from the [telemetry] table.
 // It never fails the caller and never prints error text: only reason tokens.
 //

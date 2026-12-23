@@ -3,7 +3,6 @@ package install
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -177,51 +176,5 @@ func TestResolveUserResolvesSymlinkedHome(t *testing.T) {
 	}
 	if got.Harness.Home != want || got.Root != filepath.Join(want, ".lotan", "user-assets") {
 		t.Fatalf("Root = %q, want resolved %q (not link %q)", got.Root, want, link)
-	}
-}
-
-func TestIsPayloadSourceNeedsTheGeneratorFileAndTheLotanRemote(t *testing.T) {
-	marker := filepath.FromSlash(PayloadSourceMarker)
-	repo := func(origin string, withMarker bool) string {
-		root := t.TempDir()
-		gitRun(t, root, "init", "-q")
-		if origin != "" {
-			gitRun(t, root, "remote", "add", "origin", origin)
-		}
-		if withMarker {
-			if err := os.MkdirAll(filepath.Join(root, filepath.Dir(marker)), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(root, marker), []byte("package main\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return root
-	}
-	for _, c := range []struct {
-		name string
-		root string
-		want bool
-	}{
-		{"source repository", repo("https://github.com/tehomio/lotan.git", true), true},
-		{"forged marker", repo("https://github.com/someone/else.git", true), false},
-		{"marker without a remote", repo("", true), false},
-		{"remote without the marker", repo("git@github.com:tehomio/lotan.git", false), false},
-		{"missing root", filepath.Join(t.TempDir(), "absent"), false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := IsPayloadSource(c.root); got != c.want {
-				t.Fatalf("IsPayloadSource(%q) = %v, want %v", c.root, got, c.want)
-			}
-		})
-	}
-}
-
-func gitRun(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 }

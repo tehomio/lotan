@@ -298,7 +298,7 @@ func TestInitTelemetryCommittedTableRefused(t *testing.T) {
 // amended init refuses on the pending legacy state before any asset, release record, Vault call
 // or telemetry write, in either scope, and never echoes the foreign table.
 func TestInitTelemetryUnconfirmedLocalTableRefused(t *testing.T) {
-	for _, scope := range [][]string{{"--user", "--yes"}, {"--yes"}} {
+	for _, scope := range [][]string{{"--yes"}} {
 		t.Run(strings.Join(scope, " "), func(t *testing.T) {
 			repo, otlp, _ := telEnv(t) // a plain temp dir: not a git work tree
 			log := fakeVault(t, "ok", telSentinel)

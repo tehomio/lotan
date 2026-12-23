@@ -1,16 +1,26 @@
 package cli
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/tehomio/lotan/internal/activation"
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
-	"github.com/tehomio/lotan/internal/payload/archive"
+	"github.com/tehomio/lotan/internal/overlay"
+	"github.com/tehomio/lotan/internal/payload"
 	"github.com/tehomio/lotan/internal/sandbox"
 	"github.com/tehomio/lotan/internal/term"
 )
@@ -21,9 +31,9 @@ const verifySubcommand = "verify"
 // seam; the zero value means the real host.
 var verifySandboxHost sandbox.Host
 
-// stealthUnsandboxedDetail is the warning verify and the conductor give a
-// stealth repository whose workers run without a sandbox.
-const stealthUnsandboxedDetail = `stealth mode is running with [worker.sandbox] backend = "none"; set backend = "auto" to confine workers`
+// consumerUnsandboxedDetail is the warning verify and the conductor give a
+// consumer repository whose workers run without a sandbox.
+const consumerUnsandboxedDetail = `consumer repository is running with [worker.sandbox] backend = "none"; set backend = "auto" to confine workers`
 
 // exitDrift is verify's "completed, and the install differs from the payload" status.
 const exitDrift = 1
@@ -62,44 +72,35 @@ type verifyPayload struct {
 }
 
 // runVerifySubcommand compares the installed asset suite with the embedded
-// payload. It is read-only: exit 0 clean, exitDrift on any other state,
-// exitError on a usage or I/O failure.
+// payload according to the detected scope. It is read-only: exit 0 clean,
+// exitDrift on any finding or asset drift, exitError on a usage or I/O failure.
 func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
 	fs := newSubcommandFlags(verifySubcommand)
-	user := addScopeFlag(fs)
+	removed := addRemovedScopeFlags(fs)
 	if code, ok := parseNoPositional(fs, argv, verifyUsage, stdout, stderr); !ok {
 		return code
 	}
-	// An I/O error names a filesystem-derived path, untrusted exactly as the
-	// report's paths are (see renderVerify), so it is scrubbed too.
+	if code, ok := removed.check(verifySubcommand, stderr); !ok {
+		return code
+	}
 	fail := func(err error) int {
 		if _, err := fmt.Fprintf(stderr, "%s: %s\n", config.Program, term.ScrubTerminalText(err.Error())); err != nil {
 			return exitUsage
 		}
 		return exitError
 	}
-	target, repoTarget, err := resolveInstallTargets(opts, *user)
+	rs, err := resolveDetectedScope(opts)
 	if err != nil {
 		return fail(err)
 	}
-	// Resolved once, side-effect free (never buildConfig: verify is read-only),
-	// and shared by the stealth scope, the telemetry line and the billing line
-	// so a layer's retired-key warnings are written once per invocation.
-	cfg, cfgErr := resolveConfig(opts)
-	// A repository configured [repo] mode = "stealth" keeps its install under
-	// ~/.lotan/user-assets: that is the scope verify checks.
-	stealth := !*user && cfgErr == nil && cfg.Repo.Mode == config.RepoModeStealth
-	var stealthRoots assetroots.Roots
-	if stealth {
-		roots, err := assetroots.Load(cfg)
-		if err != nil {
-			return fail(err)
-		}
-		if target, err = install.StealthTarget(roots); err != nil {
-			return fail(err)
-		}
-		stealthRoots = roots
+	target := rs.target
+
+	var cfg config.Config
+	var cfgErr error
+	if rs.inRepo {
+		cfg, cfgErr = resolveConfig(opts)
 	}
+
 	entries, err := install.ExpectedEntries(target)
 	overlayRefused := adapters.IsOverlayRefusal(err)
 	var findings []verifyFinding
@@ -109,55 +110,111 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	case err != nil:
 		return fail(err)
 	}
-	if target.Scope == install.ScopeRepo {
-		finding, err := verifyLifecycle(target.Root, overlayRefused)
-		if err != nil {
-			return fail(err)
-		}
-		if finding != nil {
-			findings = append(findings, *finding)
-		}
-	}
-	if !overlayRefused && (target.Scope == install.ScopeRepo || stealth) && cfgErr == nil && piHarness(cfg) {
-		if finding := verifyPiSettings(target.Root, stealth, stealthRoots, cfg.Usage.AuthKeys); finding != nil {
-			findings = append(findings, *finding)
-		}
-	}
+
+	// Misplaced lifecycle tables in any config layer are a finding (exit 1) in all scopes.
+	findings = append(findings, verifyMisplacedLifecycleTables(rs, opts)...)
+
 	var warnings []verifyFinding
-	if !*user && cfgErr == nil {
-		sandboxFinding, sandboxWarning := verifySandbox(cfg, stealth)
-		if sandboxFinding != nil {
-			findings = append(findings, *sandboxFinding)
-		}
-		if sandboxWarning != nil {
-			warnings = append(warnings, *sandboxWarning)
-		}
-	}
-	// The expected asset set is unknown when the overlay is refused. Do not
-	// manufacture missing/unexpected results from a partial expectation.
-	report := install.Report{Target: target}
-	if !overlayRefused {
-		report, err = install.Verify(target, entries)
-		if err != nil {
-			return fail(err)
-		}
-	}
-	shadowed, err := userShadows(target, repoTarget, entries)
-	if err != nil {
-		return fail(err)
-	}
-	tel := runVerifyTelemetry(cfg, cfgErr)
-	// The tier check is the repository scope's only (stealth included): the
-	// user scope holds the payload alone and runs nothing new.
 	var tp *tiersPayload
 	var tc tiersCheck
-	if (target.Scope == install.ScopeRepo || stealth) && !overlayRefused {
-		tp, tc = runVerifyTiers(cfg, cfgErr)
+
+	switch rs.scope {
+	case scopeConsumer:
+		if cfgErr != nil {
+			findings = append(findings, verifyFinding{Check: "config", Detail: cfgErr.Error()})
+		}
+		effectiveCfg := cfg
+		if cfgErr != nil {
+			effectiveCfg = config.DefaultConfig(rs.layout.RepoRoot)
+		}
+		roots := assetroots.Resolve(effectiveCfg, rs.layout)
+		if !overlayRefused {
+			if ovlFinding := verifyConsumerOverlay(roots); ovlFinding != nil {
+				overlayRefused = true
+				findings = append(findings, *ovlFinding)
+			}
+		}
+		if info, statErr := os.Stat(roots.RenderedRoot); statErr != nil || !info.IsDir() {
+			findings = append(findings, verifyFinding{
+				Check:  "rendered",
+				Detail: fmt.Sprintf("rendered root %s is missing; run `%s init --yes`", roots.RenderedRoot, config.Program),
+			})
+		}
+		if finding, lerr := verifyLifecycle(rs.layout.RepoRoot, overlayRefused); lerr != nil {
+			return fail(lerr)
+		} else if finding != nil {
+			findings = append(findings, *finding)
+		}
+		if !overlayRefused && cfgErr == nil && piHarness(cfg) {
+			if finding := verifyPiSettings(rs.layout.RepoRoot, true, roots, cfg.Usage.AuthKeys); finding != nil {
+				findings = append(findings, *finding)
+			}
+		}
+		if cfgErr == nil {
+			sandboxFinding, sandboxWarning := verifySandbox(cfg, true)
+			if sandboxFinding != nil {
+				findings = append(findings, *sandboxFinding)
+			}
+			if sandboxWarning != nil {
+				warnings = append(warnings, *sandboxWarning)
+			}
+		}
+		leftovers, lerr := verifyCommittedLeftovers(rs.layout.RepoRoot)
+		if lerr != nil {
+			return fail(lerr)
+		}
+		findings = append(findings, leftovers...)
+		findings = append(findings, verifyLegacyLayers(rs.layout, true)...)
+		if !overlayRefused {
+			tp, tc = runVerifyTiers(cfg, cfgErr)
+		}
+
+	case scopeSource:
+		if finding, lerr := verifyLifecycle(rs.layout.RepoRoot, overlayRefused); lerr != nil {
+			return fail(lerr)
+		} else if finding != nil {
+			findings = append(findings, *finding)
+		}
+		if !overlayRefused && cfgErr == nil && piHarness(cfg) {
+			if finding := verifyPiSettings(rs.layout.RepoRoot, false, assetroots.Roots{}, cfg.Usage.AuthKeys); finding != nil {
+				findings = append(findings, *finding)
+			}
+		}
+		if cfgErr == nil {
+			sandboxFinding, _ := verifySandbox(cfg, false)
+			if sandboxFinding != nil {
+				findings = append(findings, *sandboxFinding)
+			}
+		}
+		if !overlayRefused {
+			tp, tc = runVerifyTiers(cfg, cfgErr)
+		}
+
+	case scopeUser:
+		findings = append(findings, verifyLegacyLayers(rs.layout, false)...)
 	}
-	doc := newVerifyPayload(report, shadowed, target, tel, tp, tc, findings)
+
+	report := install.Report{Target: target}
+	if !overlayRefused || rs.scope == scopeConsumer {
+		// In consumer scope, a repo-layer overlay refusal does not prevent
+		// verifying the user core itself (entries came from the user target).
+		if entries != nil {
+			report, err = install.Verify(target, entries)
+			if err != nil {
+				return fail(err)
+			}
+			for _, p := range report.LegacyUserCore {
+				findings = append(findings, verifyFinding{Check: install.DetailLegacyUserCore, Detail: p})
+			}
+		}
+	}
+
+	tel := runVerifyTelemetry(cfg, cfgErr)
+	doc := newVerifyPayload(report, nil, target, tel, tp, tc, findings)
+	doc.Scope = string(rs.scope)
 	doc.Warnings = warnings
-	text := renderVerify(report, shadowed, repoTarget, target, tel, tp, tc, findings, warnings)
-	if cfgErr == nil {
+	text := renderVerify(report, rs.scope, target, tel, tp, tc, findings, warnings)
+	if rs.inRepo && cfgErr == nil {
 		text += "\n" + billingLine(cfg.Usage)
 	}
 	emitTo(stdout, stderr, doc, text, opts.json)
@@ -167,17 +224,245 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	return exitDrift
 }
 
-// verifySandbox checks the worker sandbox posture of the repo or stealth scope.
+// verifyConsumerOverlay checks the repository's user overlay layers and refuses
+// per-repository overlay formulas or invalid overlays.
+func verifyConsumerOverlay(roots assetroots.Roots) *verifyFinding {
+	es, err := payload.Entries()
+	if err != nil {
+		return &verifyFinding{Check: "overlay", Detail: err.Error()}
+	}
+	// Check per-repository overlay formulas explicitly (bd has no per-repo formula path outside the checkout).
+	if roots.RepoLayerDir != "" {
+		res, err := overlay.LoadLayered(overlay.UserLayers("", roots.RepoLayerDir), overlay.CoreIndex{})
+		if err != nil {
+			return &verifyFinding{Check: "overlay", Detail: err.Error()}
+		}
+		for _, a := range res.Assets {
+			if a.Kind == overlay.Formula {
+				return &verifyFinding{
+					Check:  "overlay",
+					Detail: fmt.Sprintf("per-repository overlay formula %q is not supported; move shared formulas to %s", a.Source, roots.UserLayerDir),
+				}
+			}
+		}
+	}
+	_, err = adapters.RenderStealth(adapters.RepoOptions{
+		GlobalDir: roots.UserLayerDir, RepoHomeDir: roots.RepoLayerDir, CoreRoot: roots.CoreRoot,
+	}, es, nil)
+	if err != nil {
+		return &verifyFinding{Check: "overlay", Detail: err.Error()}
+	}
+	return nil
+}
+
+// verifyCommittedLeftovers inspects tracked files (git ls-files) in a consumer
+// repository for leftover committed Lotan assets:
+//   - tracked .lotan/**
+//   - tracked .agents/{agents,agy-agents,skills}/** carrying GeneratedMarker
+//   - tracked .beads/formulas/lotan-* or mol-lotan-*
+//   - tracked .agents/overlay/**
+//   - tracked .pi/settings.json carrying Lotan subagents keys
+func verifyCommittedLeftovers(repoRoot string) ([]verifyFinding, error) {
+	tracked, err := gitTrackedFiles(repoRoot, ".lotan", ".agents", ".beads/formulas", ".pi/settings.json")
+	if err != nil {
+		return nil, err
+	}
+	var findings []verifyFinding
+	for _, rel := range tracked {
+		switch {
+		case rel == ".lotan" || strings.HasPrefix(rel, ".lotan/"):
+			findings = append(findings, verifyFinding{
+				Check:  "committed-lotan",
+				Detail: rel + ": tracked Lotan core file in a consumer repository; remove it from Git",
+			})
+		case rel == ".agents/overlay" || strings.HasPrefix(rel, ".agents/overlay/"):
+			findings = append(findings, verifyFinding{
+				Check:  "committed-overlay",
+				Detail: rel + ": committed .agents/overlay/ is no longer read; move overlays to ~/.lotan/overlay",
+			})
+		case strings.HasPrefix(rel, ".beads/formulas/"):
+			base := filepath.Base(rel)
+			if strings.HasPrefix(base, "lotan-") || strings.HasPrefix(base, "mol-lotan-") {
+				findings = append(findings, verifyFinding{
+					Check:  "committed-formula",
+					Detail: rel + ": tracked Lotan formula in a consumer repository; remove it from Git",
+				})
+			}
+		case strings.HasPrefix(rel, ".agents/agents/") || strings.HasPrefix(rel, ".agents/agy-agents/") || strings.HasPrefix(rel, ".agents/skills/"):
+			data, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(rel)))
+			if err == nil && (adapters.HasGeneratedMarker(data) || adapters.IsGeneratedManifest(data)) {
+				findings = append(findings, verifyFinding{
+					Check:  "committed-generated-adapter",
+					Detail: rel + ": tracked generated Lotan wrapper in a consumer repository; remove it from Git",
+				})
+			}
+		case rel == ".pi/settings.json":
+			if hasLotanPiSettingsKeys(filepath.Join(repoRoot, filepath.FromSlash(rel))) {
+				findings = append(findings, verifyFinding{
+					Check:  "committed-pi-settings",
+					Detail: ".pi/settings.json: contains Lotan subagents keys (agentOverrides/agentOverridesByProvider/reviewerBindings); remove them from the committed file",
+				})
+			}
+		}
+	}
+	return findings, nil
+}
+
+// gitTrackedFiles runs `git ls-files -z -- <paths...>` in repoRoot.
+func gitTrackedFiles(repoRoot string, paths ...string) ([]string, error) {
+	args := append([]string{"ls-files", "-z", "--"}, paths...)
+	cmd := exec.Command("git", args...)
+	cmd.Dir = repoRoot
+	cmd.Env = []string{"LC_ALL=C", "GIT_OPTIONAL_LOCKS=0"}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "LC_ALL=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git ls-files in %s: %w", repoRoot, err)
+	}
+	var files []string
+	for name := range strings.SplitSeq(string(out), "\x00") {
+		if name != "" {
+			files = append(files, name)
+		}
+	}
+	slices.Sort(files)
+	return files, nil
+}
+
+// hasLotanPiSettingsKeys reports whether a .pi/settings.json file defines any
+// of the Lotan-managed subagents keys.
+func hasLotanPiSettingsKeys(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var doc map[string]any
+	if json.Unmarshal(data, &doc) != nil {
+		return false
+	}
+	sub, ok := doc["subagents"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, k := range []string{"agentOverrides", "agentOverridesByProvider", "reviewerBindings"} {
+		if _, present := sub[k]; present {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyMisplacedLifecycleTables checks every existing configuration layer of
+// the resolved scope for lifecycle-owned top-level tables (e.g. [ux], [review]).
+func verifyMisplacedLifecycleTables(rs resolvedScope, opts options) []verifyFinding {
+	type layerCandidate struct {
+		path      string
+		committed bool
+	}
+	var candidates []layerCandidate
+	if rs.layout.UserLayerDir != "" {
+		candidates = append(candidates, layerCandidate{path: filepath.Join(rs.layout.UserLayerDir, "config.toml")})
+	}
+	if rs.layout.UserConfigPath != "" {
+		candidates = append(candidates, layerCandidate{path: rs.layout.UserConfigPath})
+	}
+	if rs.inRepo {
+		candidates = append(candidates, layerCandidate{
+			path:      filepath.Join(rs.layout.RepoRoot, ".agents", "lotan.toml"),
+			committed: true,
+		})
+		if rs.layout.RepoLayerDir != "" {
+			candidates = append(candidates, layerCandidate{path: filepath.Join(rs.layout.RepoLayerDir, "config.toml")})
+		}
+		if rs.layout.LocalConfigPath != "" {
+			candidates = append(candidates, layerCandidate{path: rs.layout.LocalConfigPath})
+		}
+	}
+	if envCfg := os.Getenv("LOTAN_CONFIG"); envCfg != "" {
+		candidates = append(candidates, layerCandidate{path: envCfg})
+	}
+	if opts.config != "" {
+		if exp, ok := expandUser(opts.config); ok {
+			candidates = append(candidates, layerCandidate{path: exp})
+		}
+	}
+	var findings []verifyFinding
+	seen := map[string]bool{}
+	for _, c := range candidates {
+		if c.path == "" || seen[c.path] {
+			continue
+		}
+		seen[c.path] = true
+		info, err := os.Lstat(c.path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		var raw map[string]any
+		md, err := toml.DecodeFile(c.path, &raw)
+		if err != nil {
+			continue
+		}
+		target := "lifecycle.toml"
+		if c.committed {
+			target = ".agents/lifecycle.toml"
+		}
+		for _, tbl := range config.MisplacedLifecycleTables(md) {
+			findings = append(findings, verifyFinding{
+				Check:  "misplaced-table",
+				Detail: fmt.Sprintf("%s: [%s] belongs in %s", c.path, tbl, target),
+			})
+		}
+	}
+	return findings
+}
+
+// verifyLegacyLayers reports unmigrated legacy layer files whose destination
+// under ~/.lotan/overlay/ does not yet exist.
+func verifyLegacyLayers(layout config.Layout, inRepo bool) []verifyFinding {
+	layerFiles := []string{"lifecycle.toml", "tiers.toml", "agy-tiers.toml", "blast-radius.toml"}
+	var findings []verifyFinding
+	checkPair := func(oldPath, newPath string) {
+		if oldPath == "" || newPath == "" {
+			return
+		}
+		if _, err := os.Lstat(oldPath); err != nil {
+			return
+		}
+		if _, err := os.Lstat(newPath); errors.Is(err, fs.ErrNotExist) {
+			findings = append(findings, verifyFinding{
+				Check:  "legacy-layer",
+				Detail: fmt.Sprintf("%s has not been migrated to %s; run `%s init --yes` or `%s update --assets-only`", oldPath, newPath, config.Program, config.Program),
+			})
+		}
+	}
+	if layout.PrivateRoot != "" && layout.UserLayerDir != "" {
+		for _, f := range layerFiles {
+			checkPair(filepath.Join(layout.PrivateRoot, f), filepath.Join(layout.UserLayerDir, f))
+		}
+	}
+	if inRepo && layout.RepoDir != "" && layout.RepoLayerDir != "" {
+		for _, f := range layerFiles {
+			checkPair(filepath.Join(layout.RepoDir, f), filepath.Join(layout.RepoLayerDir, f))
+		}
+		checkPair(filepath.Join(layout.RepoDir, "overlay", "overlay.toml"), filepath.Join(layout.RepoLayerDir, "overlay.toml"))
+	}
+	return findings
+}
+
+// verifySandbox checks the worker sandbox posture of a consumer or source repository.
 // A configured non-none backend the host cannot provide is a finding (exit 1);
-// stealth mode running unsandboxed is only a warning. Committed and
-// uninitialized repositories with backend "none" report nothing.
-func verifySandbox(cfg config.Config, stealth bool) (*verifyFinding, *verifyFinding) {
+// a consumer repository running unsandboxed is a warning (ok: true, exit 0).
+func verifySandbox(cfg config.Config, consumer bool) (*verifyFinding, *verifyFinding) {
 	sb := cfg.Worker.Sandbox
 	if sb.Backend == "" || sb.Backend == "none" {
-		if !stealth {
+		if !consumer {
 			return nil, nil
 		}
-		return nil, &verifyFinding{Check: "sandbox", Detail: stealthUnsandboxedDetail}
+		return nil, &verifyFinding{Check: "sandbox", Detail: consumerUnsandboxedDetail}
 	}
 	home := ""
 	if layout, err := config.ResolveLayout(cfg.RepoRoot); err == nil {
@@ -195,18 +480,15 @@ func piHarness(cfg config.Config) bool {
 }
 
 // verifyPiSettings compares .pi/settings.json with what activating the repo's
-// persona profile would write and checks that every auth_keys provider is
-// routable. It returns nil when the settings are current (or the checkout has
-// no persona profile) and a "pi-settings" finding naming the drift and its
-// remediation otherwise; a check that cannot run is itself a finding. It is
-// read-only.
-func verifyPiSettings(root string, stealth bool, roots assetroots.Roots, authKeys []string) *verifyFinding {
+// persona profile or rendered settings would write and checks that every
+// auth_keys provider is routable.
+func verifyPiSettings(root string, consumer bool, roots assetroots.Roots, authKeys []string) *verifyFinding {
 	var (
 		report activation.DriftReport
 		err    error
 	)
-	if stealth {
-		report, err = activation.CheckStealth(roots, authKeys)
+	if consumer {
+		report, err = activation.CheckRendered(roots, authKeys)
 	} else {
 		report, err = activation.Check(root, authKeys)
 	}
@@ -229,25 +511,6 @@ func verifyPiSettings(root string, stealth bool, roots assetroots.Roots, authKey
 	return &verifyFinding{Check: "pi-settings", Detail: fmt.Sprintf("%s is stale: it %s; run `%s`", activation.SettingsPath, strings.Join(problems, " and "), report.Remediation)}
 }
 
-// userShadows lists payload formulas shadowed by the repo-local scope; it
-// is empty unless target is the user scope.
-func userShadows(target, repo install.Target, entries []archive.Entry) ([]string, error) {
-	if target.Scope != install.ScopeUser {
-		return nil, nil
-	}
-	return install.Shadowed(target, repo, entries)
-}
-
-// shadowNoteLines renders one note per payload formula the repo-local scope
-// shadows (see userShadows); verify and init --user print them.
-func shadowNoteLines(shadowed []string, repo install.Target) []string {
-	var lines []string
-	for _, p := range shadowed {
-		lines = append(lines, fmt.Sprintf("note: %s is shadowed by the repo-local copy at %s, which is what bd loads", p, term.ScrubName(repo.Path(p))))
-	}
-	return lines
-}
-
 func newVerifyPayload(report install.Report, shadowed []string, target install.Target, tel verifyTelemetry, tp *tiersPayload, tc tiersCheck, findings []verifyFinding) verifyPayload {
 	c := report.Counts()
 	assets := make([]verifyAsset, 0, len(report.Assets))
@@ -263,9 +526,9 @@ func newVerifyPayload(report install.Report, shadowed []string, target install.T
 	}
 }
 
-func renderVerify(report install.Report, shadowed []string, repoTarget, harnessTarget install.Target, tel verifyTelemetry, tp *tiersPayload, tc tiersCheck, findings, warnings []verifyFinding) string {
+func renderVerify(report install.Report, scope detectedScope, harnessTarget install.Target, tel verifyTelemetry, tp *tiersPayload, tc tiersCheck, findings, warnings []verifyFinding) string {
 	target := report.Target
-	lines := []string{fmt.Sprintf("scope: %s (%s)", target.Scope, term.ScrubName(target.Root))}
+	lines := []string{fmt.Sprintf("scope: %s (%s)", scope, term.ScrubName(target.Root))}
 	for _, a := range report.Assets {
 		line := fmt.Sprintf("%-10s  %s", a.State, term.ScrubName(a.Path))
 		if a.Detail != "" {
@@ -273,11 +536,7 @@ func renderVerify(report install.Report, shadowed []string, repoTarget, harnessT
 		}
 		lines = append(lines, line)
 	}
-	lines = append(lines, shadowNoteLines(shadowed, repoTarget)...)
 	lines = append(lines, harnessNoteLines(harnessDestinations(harnessTarget), "are checked at")...)
-	if target.Scope == install.ScopeRepo {
-		lines = append(lines, repoHarnessVerifyNote())
-	}
 	for _, finding := range findings {
 		lines = append(lines, fmt.Sprintf("refused [%s]: %s", finding.Check, term.ScrubName(finding.Detail)))
 	}
@@ -296,24 +555,14 @@ func renderVerify(report install.Report, shadowed []string, repoTarget, harnessT
 	lines = append(lines, tel.line())
 	lines = append(lines, renderTiersReport(tp)...)
 	lines = append(lines, tc.lines...)
-	// Every path above is filesystem-derived (the root, a stray file name, a
-	// shadowing repo path) and so untrusted: a committed file name carrying an
-	// escape sequence must not reach the operator's terminal live. Asset names
-	// and root paths (the scope root, the shadowing repo path; the repo root is
-	// found by walking up from the working directory, so a clone directory's
-	// name is attacker-influencable) go through term.ScrubName, which also
-	// strips newline, tab and bidi controls so a name cannot forge or reorder a
-	// report line; the joined document is then scrubbed once,
-	// as renderBoard does. JSON stays exact: the
-	// encoder escapes control characters itself.
 	return term.ScrubTerminalText(strings.Join(lines, "\n"))
 }
 
 func verifyUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s [options] verify [--user]\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "usage: %s [options] verify\n\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprint(w, "Check the installed agent-asset suite against the payload embedded in this binary, including, in the repo scope, the harness adapters rendered from it (the user scope holds the payload only). Harness assets install to the harness's user directory in the user scope only, so only verify --user judges them; the repo scope prints one note pointing at --user instead. Read-only: nothing on disk is changed. It also reports, informationally, whether the user telemetry configuration file is present and accepted or carries the disabled marker (telemetry: disabled), and, with --json, the credential source kind the configuration names (vault, env, file or none; never a credential); that never changes the exit status. In the repository scope verify also prints the tier binding table and checks every tiered binding of a provider in use against pi --list-models, refusing a model id the catalog does not list for a logged-in provider (exit 1), reporting a provider without a login unverified and an effort a model cannot use clamped. With the Pi harness, the repository and stealth scopes also compare .pi/settings.json with what activating the persona profile would write and check that every [usage] auth_keys provider routes build-orchestrator, refusing stale settings with the activate or init command that repairs them (pi-settings, exit 1).\n\n"); err != nil {
+	if _, err := fmt.Fprint(w, "Check the installed agent-asset suite against the payload embedded in this binary according to the detected scope (consumer repository, tehomio/lotan source checkout, or user scope outside a repository). Read-only: nothing on disk is changed.\n\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "  matches     present and byte-identical to the payload"); err != nil {
@@ -328,13 +577,10 @@ func verifyUsage(w io.Writer) {
 	if _, err := fmt.Fprintln(w, "  unexpected  installed under a payload root but not in the payload, or a generated adapter no longer rendered"); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(w, "\nExit status: 0 when every asset matches and no tier binding is refused, 1 on any other state, 2 on a usage or I/O error."); err != nil {
+	if _, err := fmt.Fprintln(w, "\nExit status: 0 when every asset matches and no finding is refused, 1 on any other state, 2 on a usage or I/O error."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "Global options go BEFORE it, e.g. `%s --repo /path --json verify --user`.\n\n", config.Program); err != nil {
-		return
-	}
-	if _, err := fmt.Fprintf(w, "options:\n  --user\n    \t%s\n", scopeFlagUsage); err != nil {
+	if _, err := fmt.Fprintf(w, "Global options go BEFORE it, e.g. `%s --repo /path --json verify`.\n", config.Program); err != nil {
 		return
 	}
 }

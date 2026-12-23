@@ -32,7 +32,7 @@
 //     what was uploaded, not provenance. Anyone with the release credential
 //     can ship a binary.
 //   - After the swap the NEW binary reconciles the assets, run as a child
-//     (`lotan --repo R [--json] update --assets-only [--user]`), because
+//     (`lotan --repo R [--json] update --assets-only`), because
 //     the new payload lives in the new binary, not this one. A child failure
 //     does not fail Apply; it is reported per target in Result.Assets.
 //   - A running loop does not restart panes: ReleaseWatch calls Apply and the
@@ -77,6 +77,12 @@ type Request struct {
 	JSON     bool             // child prints its JSON document
 	Runner   process.Runner   // nil = process.Default
 	Channel  Channel          // which releases to follow; "" = ChannelStable
+	// BeforeReconcile and AfterReconcile are optional hooks run by the
+	// release watch's start-of-image reconcile (migration before user-core
+	// reconcile; registered consumer renders and checkout retirement after).
+	// A failure warns and never stops the loop.
+	BeforeReconcile func() error
+	AfterReconcile  func() error
 }
 
 // AssetRun is one child reconcile. ExitCode is -1 when the child could not
@@ -124,18 +130,18 @@ const ExitRefused = 1
 // executable is the seam for locating the running binary.
 var executable = reload.Executable
 
-// AssetsArgv is the child command that reconciles one scope's assets.
+// AssetsArgv is the child command that reconciles the user scope's assets.
 // The argv and the child's exit statuses (see ExitRefused) are a stable
 // cross-version contract a release must never renumber or drop.
-func AssetsArgv(exe, repoRoot string, t install.Target, asJSON bool) []string {
-	argv := []string{exe, "--repo", repoRoot}
+func AssetsArgv(exe, repoRoot string, _ install.Target, asJSON bool) []string {
+	argv := []string{exe}
+	if repoRoot != "" {
+		argv = append(argv, "--repo", repoRoot)
+	}
 	if asJSON {
 		argv = append(argv, "--json")
 	}
 	argv = append(argv, "update", "--assets-only")
-	if t.Scope == install.ScopeUser {
-		argv = append(argv, "--user")
-	}
 	return argv
 }
 

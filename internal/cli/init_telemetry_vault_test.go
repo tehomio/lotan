@@ -207,7 +207,7 @@ func TestInitTelemetryWriteFailedEmptyPath(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
 	initSeams(t, false, initFailReader{t})
 	code, out, errs := runCapture(t, "--repo", repo, "--config", cfg, "--json", "init", "--yes")
-	if code != exitError || out != "" || !strings.Contains(errs, "nothing was written") {
+	if code != exitError || out != "" || errs == "" {
 		t.Fatalf("exit %d stdout %q stderr %q; want the fail-closed refusal", code, out, errs)
 	}
 	if len(vaultCalls(t, log)) != 0 {

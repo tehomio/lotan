@@ -1,39 +1,225 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
 	"github.com/spf13/pflag"
 
+	"github.com/tehomio/lotan/internal/assetroots"
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/harness"
 	"github.com/tehomio/lotan/internal/install"
+	"github.com/tehomio/lotan/internal/repos"
+	"github.com/tehomio/lotan/internal/store"
 )
 
-// scopeFlagUsage is the one help string for the --user toggle that init,
-// update and verify share: addScopeFlag registers it and each command's
-// usage prints it, so they cannot drift. It names no verb, because init and
-// update write the scope while verify only checks it.
-const scopeFlagUsage = "act on the user-level install (~/.lotan + ~/.beads/formulas) instead of the repo-local one (<repo>/.lotan + <repo>/.beads/formulas)"
+// detectedScope is the one install scope a command invocation resolves to.
+type detectedScope string
 
-// addScopeFlag registers the --user scope toggle shared by init, update and verify.
-func addScopeFlag(fs *pflag.FlagSet) *bool {
-	return fs.Bool("user", false, scopeFlagUsage)
+const (
+	scopeSource   detectedScope = "source"
+	scopeConsumer detectedScope = "consumer"
+	scopeUser     detectedScope = "user"
+)
+
+// resolvedScope holds the detected scope, its config.Layout and its install.Target.
+type resolvedScope struct {
+	scope  detectedScope
+	layout config.Layout
+	target install.Target
+	inRepo bool
 }
 
-// resolveInstallTargets is the ONE place the cmd layer turns options + --user
-// into install Targets. init, verify and update call it.
-// It discovers the
-// repository once and resolves both scopes from that one discovery: target is
-// the scope --user selects, repo is always the repo-local scope (equal to
-// target without --user). verify uses repo for its shadow notes, which name
-// the repo-local formulas bd loads ahead of a user-scope install.
-func resolveInstallTargets(opts options, user bool) (target, repo install.Target, err error) {
-	root, err := discoverRepo(opts.repo)
-	if err != nil {
-		return install.Target{}, install.Target{}, err
+// removedScopeFlags holds the hidden --user and --stealth flags registered on
+// init, update, verify, activate and tiers resolve so that passing either exits
+// 2 naming the plain command before any read or write.
+type removedScopeFlags struct {
+	user    *bool
+	stealth *bool
+}
+
+// addRemovedScopeFlags registers hidden --user and --stealth flags on fs.
+func addRemovedScopeFlags(fs *pflag.FlagSet) removedScopeFlags {
+	u := fs.Bool("user", false, "")
+	s := fs.Bool("stealth", false, "")
+	_ = fs.MarkHidden("user")
+	_ = fs.MarkHidden("stealth")
+	return removedScopeFlags{user: u, stealth: s}
+}
+
+// check returns (exitUsage, false) when --user or --stealth was passed,
+// printing the standard migration message to stderr before any read or write.
+func (f removedScopeFlags) check(cmd string, stderr io.Writer) (int, bool) {
+	if (f.user != nil && *f.user) || (f.stealth != nil && *f.stealth) {
+		_, _ = fmt.Fprintf(stderr, "%s: --user/--stealth were removed; run %s %s\n", config.Program, config.Program, cmd)
+		return exitUsage, false
 	}
-	var resolved [2]install.Target
-	for i, u := range [2]bool{user, false} {
-		if resolved[i], err = install.Resolve(u, root); err != nil {
-			return install.Target{}, install.Target{}, err
+	return 0, true
+}
+
+// scopeForLayout maps a resolved Layout onto one of the three scopes.
+func scopeForLayout(layout config.Layout) detectedScope {
+	switch {
+	case config.IsLotanSource(layout):
+		return scopeSource
+	case layout.GitCommonDir != "":
+		return scopeConsumer
+	default:
+		return scopeUser
+	}
+}
+
+// resolveDetectedScope resolves the invocation's scope, Layout and install.Target
+// without writing anything. Outside any Git repository (when --repo is not set
+// and cwd is not in a repository), it returns scopeUser with config.UserLayout.
+func resolveDetectedScope(opts options) (resolvedScope, error) {
+	root, inRepo, err := detectRepoRoot(opts)
+	if err != nil {
+		return resolvedScope{}, err
+	}
+	if !inRepo {
+		home, err := registryHome()
+		if err != nil {
+			return resolvedScope{}, err
+		}
+		layout := config.UserLayout(home)
+		target, err := install.ResolveTarget(layout)
+		if err != nil {
+			return resolvedScope{}, err
+		}
+		return resolvedScope{scope: scopeUser, layout: layout, target: target}, nil
+	}
+	layout, err := config.ResolveLayout(root)
+	if err != nil {
+		return resolvedScope{}, err
+	}
+	scope := scopeForLayout(layout)
+	if scope == scopeUser {
+		// --repo or $LOTAN_REPO pointed at a non-Git directory: outside any repository.
+		ul := config.UserLayout(layout.HomeDir)
+		target, err := install.ResolveTarget(ul)
+		if err != nil {
+			return resolvedScope{}, err
+		}
+		return resolvedScope{scope: scopeUser, layout: ul, target: target}, nil
+	}
+	target, err := install.ResolveTarget(layout)
+	if err != nil {
+		return resolvedScope{}, err
+	}
+	return resolvedScope{scope: scope, layout: layout, target: target, inRepo: true}, nil
+}
+
+// detectRepoRoot finds the repository root if the invocation is inside a Git
+// repository (or --repo / $LOTAN_REPO was given). When neither --repo nor
+// $LOTAN_REPO is set and cwd is outside any Git repository, it returns ("", false, nil).
+func detectRepoRoot(opts options) (string, bool, error) {
+	if opts.repo != "" {
+		root, err := resolveRepoTarget(opts.repo, "--repo")
+		return root, err == nil, err
+	}
+	if env := os.Getenv(repoEnv); env != "" {
+		root, err := fspath.ResolvePrefix(env)
+		return root, err == nil, err
+	}
+	lastGitFailure = nil
+	out, ok := runGit("rev-parse", "--show-toplevel")
+	if ok && strings.TrimSpace(out) != "" {
+		root, err := fspath.ResolvePrefix(strings.TrimSuffix(out, "\n"))
+		return root, err == nil, err
+	}
+	if !ok && lastGitFailure != nil {
+		return "", false, fmt.Errorf("cannot determine the repository root (%w); pass --repo to choose it", lastGitFailure)
+	}
+	return "", false, nil
+}
+
+// resolveUserTarget returns the user-scope install.Target for layout's home,
+// even when layout itself is the Lotan source checkout.
+func resolveUserTarget(layout config.Layout) (install.Target, error) {
+	home := layout.HomeDir
+	if home == "" {
+		var err error
+		if home, err = registryHome(); err != nil {
+			return install.Target{}, err
 		}
 	}
-	return resolved[0], resolved[1], nil
+	return install.ResolveTarget(config.UserLayout(home))
+}
+
+// hasLiveRun reports whether the repository configured by cfg currently has any
+// active run. It fails closed: if StateDir is empty or the runs directory or
+// board cannot be read, it returns true so checkout files are never deleted
+// underneath an unknown or unreadable state directory.
+func hasLiveRun(cfg config.Config) bool {
+	if cfg.StateDir == "" {
+		return true
+	}
+	info, err := os.Stat(cfg.RunsDir())
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	if !info.IsDir() {
+		return true
+	}
+	board, err := store.New(cfg, nil).LoadBoard()
+	if err != nil {
+		return true
+	}
+	for _, run := range board.Runs {
+		if run.Active() {
+			return true
+		}
+	}
+	return false
+}
+
+// rerenderRegisteredConsumers re-renders every registered consumer repository
+// under home whose RenderedRoot already exists. Repositories that are gone,
+// moved, or the Lotan source checkout are skipped.
+func rerenderRegisteredConsumers(home string) error {
+	if home == "" {
+		return nil
+	}
+	registered, err := repos.List(home)
+	if errors.Is(err, fspath.ErrUnsafePrivatePath) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("list registered repositories: %w", err)
+	}
+	var errs []error
+	for _, reg := range registered {
+		if reg.Root == "" {
+			continue
+		}
+		layout, err := config.ResolveLayout(reg.Root)
+		if err != nil || layout.RepoKey != reg.Key || config.IsLotanSource(layout) || layout.RepoDir == "" {
+			continue
+		}
+		renderedDir := filepath.Join(layout.RepoDir, config.RenderedDirName)
+		if info, err := os.Stat(renderedDir); err != nil || !info.IsDir() {
+			continue
+		}
+		cfg, cfgErr := config.Load(layout.RepoRoot, "")
+		if cfgErr != nil {
+			cfg = config.DefaultConfig(layout.RepoRoot)
+		}
+		var harnesses []string
+		if h, err := harness.For(cfg.Worker.Harness); err == nil {
+			harnesses = []string{string(h.Kind())}
+		}
+		roots := assetroots.Resolve(cfg, layout)
+		if _, err := install.InstallRepoRender(roots, install.RepoRenderOptions{Harnesses: harnesses}); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", reg.Root, err))
+		}
+	}
+	return errors.Join(errs...)
 }

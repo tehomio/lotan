@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/term"
@@ -28,22 +29,16 @@ type updateRefusal struct {
 }
 
 type updateAssetsDocument struct {
-	Scope      string          `json:"scope"`
-	Root       string          `json:"root"`
-	Installed  bool            `json:"installed"`
-	OK         bool            `json:"ok"`
-	Removed    []string        `json:"removed,omitempty"`
-	Written    []string        `json:"written"`
-	Refused    []updateRefusal `json:"refused"`
-	Unexpected []string        `json:"unexpected"`
-	// The repo scope of a git checkout is published, not written in place
-	// (update.PublishRepoAssets): the pull request, its branch, whether
-	// auto-squash-merge was requested, the fallback taken and any warning.
-	PRURL     string `json:"pr_url,omitempty"`
-	PRBranch  string `json:"pr_branch,omitempty"`
-	AutoMerge bool   `json:"auto_merge,omitempty"`
-	Fallback  string `json:"fallback,omitempty"`
-	Warning   string `json:"warning,omitempty"`
+	Scope            string          `json:"scope"`
+	Root             string          `json:"root"`
+	Installed        bool            `json:"installed"`
+	OK               bool            `json:"ok"`
+	Removed          []string        `json:"removed,omitempty"`
+	Written          []string        `json:"written"`
+	Refused          []updateRefusal `json:"refused"`
+	Unexpected       []string        `json:"unexpected"`
+	CheckoutRetired  []string        `json:"checkout_retired,omitempty"`
+	CheckoutDeferred []string        `json:"checkout_deferred,omitempty"`
 }
 
 type updateDocument struct {
@@ -63,15 +58,20 @@ type updateDocument struct {
 }
 
 // runUpdateSubcommand swaps in the newest release on the chosen channel (--channel,
-// else the [update] channel, else stable) and has the new
-// binary reconcile the installed assets; --assets-only is the child contract
-// that reconcile step runs (and a standalone way to refresh assets).
+// else the [update] channel, else stable) and has the new binary reconcile the
+// user-scope assets; --assets-only is the child contract that reconcile step
+// runs (and a standalone way to refresh assets). In every scope (source,
+// consumer, or outside a repo), update targets the user scope only and never
+// reconciles any repository checkout.
 func runUpdateSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
 	fs := newSubcommandFlags(updateSubcommand)
-	user := addScopeFlag(fs)
+	removed := addRemovedScopeFlags(fs)
 	assetsOnly := fs.Bool("assets-only", false, updateAssetsOnlyUsage)
 	channelFlag := fs.String("channel", "", updateChannelUsage)
 	if code, ok := parseNoPositional(fs, argv, updateUsage, stdout, stderr); !ok {
+		return code
+	}
+	if code, ok := removed.check(updateSubcommand, stderr); !ok {
 		return code
 	}
 	if *assetsOnly && fs.Changed("channel") {
@@ -81,12 +81,16 @@ func runUpdateSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		return exitUsage
 	}
 	fail := func(err error) int { return updateFail(stderr, err) }
-	target, repoTarget, err := resolveInstallTargets(opts, *user)
+	rs, err := resolveDetectedScope(opts)
+	if err != nil {
+		return fail(err)
+	}
+	userTarget, err := resolveUserTarget(rs.layout)
 	if err != nil {
 		return fail(err)
 	}
 	if *assetsOnly {
-		code, err := updateAssetsOnly(target, opts.json, stdout, stderr)
+		code, err := updateAssetsOnly(rs, userTarget, opts, stdout, stderr)
 		if err != nil {
 			return fail(err)
 		}
@@ -103,14 +107,18 @@ func runUpdateSubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	if !ok {
 		return code
 	}
-	return updateApplyAndEmit(ch, opts, repoTarget.Root, target, stdout, stderr)
+	return updateApplyAndEmit(ch, opts, rs, userTarget, stdout, stderr)
 }
 
 // updateApplyAndEmit swaps in the newest release on ch and prints the outcome.
-func updateApplyAndEmit(ch update.Channel, opts options, repoRoot string, target install.Target, stdout, stderr io.Writer) int {
+func updateApplyAndEmit(ch update.Channel, opts options, rs resolvedScope, userTarget install.Target, stdout, stderr io.Writer) int {
 	fail := func(err error) int { return updateFail(stderr, err) }
+	repoRoot := ""
+	if rs.inRepo {
+		repoRoot = rs.layout.RepoRoot
+	}
 	res, err := applyUpdate(update.Request{Current: version, RepoRoot: repoRoot,
-		Targets: []install.Target{target}, JSON: opts.json, Channel: ch})
+		Targets: []install.Target{userTarget}, JSON: opts.json, Channel: ch})
 	if err != nil {
 		return fail(err)
 	}
@@ -120,7 +128,7 @@ func updateApplyAndEmit(ch update.Channel, opts options, repoRoot string, target
 				return exitUsage
 			}
 		}
-		code, err := updateEmitCurrent(res, ch, target, opts.json, stdout, stderr)
+		code, err := updateEmitCurrent(res, ch, rs, userTarget, opts, stdout, stderr)
 		if err != nil {
 			return fail(err)
 		}
@@ -129,20 +137,18 @@ func updateApplyAndEmit(ch update.Channel, opts options, repoRoot string, target
 	return updateEmitSwapped(res, ch, opts.json, stdout, stderr)
 }
 
-// updateAssetsOnly reconciles target from this binary and prints the result.
-func updateAssetsOnly(target install.Target, asJSON bool, stdout, stderr io.Writer) (int, error) {
-	doc, text, code, err := updateReconcileAssets(target)
+// updateAssetsOnly reconciles the user scope from this binary and prints the result.
+func updateAssetsOnly(rs resolvedScope, userTarget install.Target, opts options, stdout, stderr io.Writer) (int, error) {
+	doc, text, code, err := updateReconcileAssets(rs, userTarget, opts)
 	if err != nil {
 		return 0, err
 	}
-	emitTo(stdout, stderr, doc, term.ScrubTerminalText(text), asJSON)
+	emitTo(stdout, stderr, doc, term.ScrubTerminalText(text), opts.json)
 	return code, nil
 }
 
 // resolveUpdateChannel resolves the update channel; on failure it has printed
-// the error and returns the usage exit code with ok false (only a bad
-// --channel value fails: a configuration that cannot load falls back to
-// stable with a warning, see updateChannel).
+// the error and returns the usage exit code with ok false.
 func resolveUpdateChannel(opts options, flagVal string, changed bool, stderr io.Writer) (update.Channel, int, bool) {
 	ch, err := updateChannel(opts, flagVal, changed, stderr)
 	if err != nil {
@@ -153,8 +159,7 @@ func resolveUpdateChannel(opts options, flagVal string, changed bool, stderr io.
 }
 
 // updateFail prints err as an update failure and returns the runtime-error
-// exit status. The error names filesystem-derived paths, so its text is
-// scrubbed as verify's is.
+// exit status.
 func updateFail(stderr io.Writer, err error) int {
 	if _, err := fmt.Fprintf(stderr, "%s: %s: %s\n", config.Program, updateSubcommand, term.ScrubTerminalText(err.Error())); err != nil {
 		return exitUsage
@@ -162,10 +167,10 @@ func updateFail(stderr io.Writer, err error) int {
 	return exitError
 }
 
-// updateEmitCurrent reconciles target from this binary after an update found
-// nothing newer, and prints the combined document.
-func updateEmitCurrent(res update.Result, ch update.Channel, target install.Target, asJSON bool, stdout, stderr io.Writer) (int, error) {
-	doc, text, code, err := updateReconcileAssets(target)
+// updateEmitCurrent reconciles the user scope from this binary after an update
+// found nothing newer, and prints the combined document.
+func updateEmitCurrent(res update.Result, ch update.Channel, rs resolvedScope, userTarget install.Target, opts options, stdout, stderr io.Writer) (int, error) {
+	doc, text, code, err := updateReconcileAssets(rs, userTarget, opts)
 	if err != nil {
 		return 0, err
 	}
@@ -179,7 +184,7 @@ func updateEmitCurrent(res update.Result, ch update.Channel, target install.Targ
 		noun = "stable or nightly"
 	}
 	text = fmt.Sprintf("shachar %s is current: no newer %s release is published\n", res.From, noun) + text
-	emitTo(stdout, stderr, out, term.ScrubTerminalText(text), asJSON)
+	emitTo(stdout, stderr, out, term.ScrubTerminalText(text), opts.json)
 	return code, nil
 }
 
@@ -215,40 +220,63 @@ func updateEmitSwapped(res update.Result, ch update.Channel, asJSON bool, stdout
 	return exitDrift
 }
 
-// updateReconcileAssets reconciles target from this binary's payload and,
-// for a release build, records this version as the one that last reconciled
-// it (so a loop start of the same release leaves it alone). The repo scope is
-// published through a pull request (update.PublishRepoAssets), which falls
-// back to the in-place reconcile outside a git checkout; the user scope is
-// always reconciled in place.
-func updateReconcileAssets(target install.Target) (updateAssetsDocument, string, int, error) {
-	var pub update.PublishResult
-	if target.Scope == install.ScopeRepo {
-		var err error
-		if pub, err = update.PublishRepoAssets(update.PublishRequest{Target: target, Version: version}); err != nil {
-			return updateAssetsDocument{}, "", 0, err
-		}
-	} else {
-		entries, err := install.ExpectedEntries(target)
-		if err != nil {
-			return updateAssetsDocument{}, "", 0, err
-		}
-		if pub.Reconcile, err = update.ReconcileRecorded(target, version, entries); err != nil {
+// updateReconcileAssets runs the 4-step user-scope reconcile pipeline:
+//  1. MigrateUserLayout for the current repository (global part outside one).
+//  2. ReconcileRecorded on the user target (fresh install when ~/.lotan/user-assets
+//     is empty on a host with legacy core, user record or registered repos).
+//  3. Re-render every registered consumer whose RenderedRoot exists.
+//  4. RetireCheckoutInstall for the current consumer repository (live = any live run).
+func updateReconcileAssets(rs resolvedScope, userTarget install.Target, opts options) (updateAssetsDocument, string, int, error) {
+	if _, err := install.MigrateUserLayout(rs.layout); err != nil {
+		return updateAssetsDocument{}, "", 0, err
+	}
+	entries, err := install.ExpectedEntries(userTarget)
+	if err != nil {
+		return updateAssetsDocument{}, "", 0, err
+	}
+	rep, err := update.ReconcileRecorded(userTarget, version, entries)
+	if err != nil {
+		return updateAssetsDocument{}, "", 0, err
+	}
+	if rep.Installed && rep.OK() {
+		if err := rerenderRegisteredConsumers(rs.layout.HomeDir); err != nil {
 			return updateAssetsDocument{}, "", 0, err
 		}
 	}
-	rep := pub.Reconcile
+	var retireRep install.CheckoutRetireReport
+	if rs.scope == scopeConsumer {
+		cfg, cfgErr := resolveConfig(opts)
+		live := true
+		if cfgErr != nil {
+			// Config could not be loaded (e.g. unknown key or unsafe private dir),
+			// so effective state_dir is unknown: fail closed and defer checkout
+			// retirement rather than probing DefaultConfig's legacy checkout path.
+			cfg = config.DefaultConfig(rs.layout.RepoRoot)
+			cfg.StateDir = rs.layout.DefaultStateDir
+		} else {
+			live = hasLiveRun(cfg)
+		}
+		roots := assetroots.Resolve(cfg, rs.layout)
+		if retireRep, err = install.RetireCheckoutInstall(roots, live); err != nil {
+			return updateAssetsDocument{}, "", 0, err
+		}
+	}
 	refused, body := renderReconcileReport(rep)
 	doc := updateAssetsDocument{
-		Scope: string(target.Scope), Root: target.Root, Installed: rep.Installed, OK: rep.OK(),
+		Scope: string(userTarget.Scope), Root: userTarget.Root, Installed: rep.Installed, OK: rep.OK(),
 		Removed: rep.Removed, Written: append([]string{}, rep.Written...), Refused: refused,
-		Unexpected: append([]string{}, rep.Unexpected...),
-		PRURL:      pub.PRURL, PRBranch: pub.Branch, AutoMerge: pub.AutoMerge, Fallback: pub.Fallback, Warning: pub.Warning,
+		Unexpected:      append([]string{}, rep.Unexpected...),
+		CheckoutRetired: retireRep.Removed, CheckoutDeferred: retireRep.Pending,
 	}
-	lines := append([]string{fmt.Sprintf("scope: %s (%s)", target.Scope, term.ScrubName(target.Root))}, body...)
-	lines = append(lines, publishLines(pub)...)
+	lines := append([]string{fmt.Sprintf("scope: %s (%s)", userTarget.Scope, term.ScrubName(userTarget.Root))}, body...)
 	if !rep.Installed {
-		lines = append(lines, fmt.Sprintf("note: nothing from this binary's payload is installed under %s; update keeps an existing install current and wrote nothing (installing is `init`'s job)", term.ScrubName(target.Root)))
+		lines = append(lines, fmt.Sprintf("note: nothing from this binary's payload is installed under %s; update keeps an existing install current and wrote nothing (installing is `init`'s job)", term.ScrubName(userTarget.Root)))
+	}
+	for _, p := range retireRep.Removed {
+		lines = append(lines, "retired checkout: "+term.ScrubName(p))
+	}
+	for _, p := range retireRep.Pending {
+		lines = append(lines, "deferred checkout retirement (run live): "+term.ScrubName(p))
 	}
 	lines = append(lines, reconcileSummary(rep))
 	code := exitOK
@@ -258,35 +286,10 @@ func updateReconcileAssets(target install.Target) (updateAssetsDocument, string,
 	return doc, strings.Join(lines, "\n"), code, nil
 }
 
-// publishLines describes a repo-scope publish: the pull request, or the
-// branch kept locally, and any warning. Empty for an in-place reconcile.
-func publishLines(pub update.PublishResult) []string {
-	var lines []string
-	switch {
-	case pub.PRURL != "":
-		merge := "auto-merge requested"
-		if !pub.AutoMerge {
-			merge = "auto-merge not enabled"
-		}
-		lines = append(lines, fmt.Sprintf("published: %s (branch %s, %s); the checkout was not modified", pub.PRURL, pub.Branch, merge))
-	case pub.Fallback == update.FallbackLocalBranch && pub.Branch != "":
-		lines = append(lines, fmt.Sprintf("not published: kept on local branch %s; the checkout was not modified", pub.Branch))
-	case pub.Fallback == update.FallbackLocalBranch || pub.Fallback == update.FallbackNotPublished:
-		lines = append(lines, "not published; the checkout was not modified")
-	}
-	if pub.Warning != "" {
-		lines = append(lines, "warning: "+pub.Warning)
-	}
-	return lines
-}
-
 // updateChannel resolves the release channel: the flag when set, else the
 // [update] channel of the loaded configuration. A configuration that cannot
 // load (or names an unknown channel) falls back to stable with a warning on
-// stderr rather than failing: update is the repair path for an older binary
-// that does not know a key the configuration now carries, so it must not
-// depend on that configuration loading. Stable is the safe fallback because
-// it can never pull a nightly the fleet did not opt into.
+// stderr rather than failing.
 func updateChannel(opts options, flag string, set bool, stderr io.Writer) (update.Channel, error) {
 	if set {
 		ch, err := update.ParseChannel(flag)
@@ -310,19 +313,19 @@ func updateChannel(opts options, flag string, set bool, stderr io.Writer) (updat
 }
 
 func updateUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s [options] update [--user] [--assets-only] [--channel stable|nightly]\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "usage: %s [options] update [--assets-only] [--channel stable|nightly]\n\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "Fetch the newest release of v<version> on tehomio/lotan on the chosen channel (stable: stable releases only, prereleases ignored; nightly: stable releases plus the nightly prereleases; never a downgrade), verify its checksum, and atomically swap the running binary; the new binary then reconciles the installed agent assets. Dev builds refuse. Running loops re-exec onto the new binary at their next service boundary.\n\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "Fetch the newest release of v<version> on tehomio/lotan on the chosen channel (stable: stable releases only, prereleases ignored; nightly: stable releases plus the nightly prereleases; never a downgrade), verify its checksum, and atomically swap the running binary; the new binary then reconciles the user-scope agent assets and registered consumer renders. Dev builds refuse. Running loops re-exec onto the new binary at their next service boundary.\n\n"); err != nil {
 		return
 	}
 	if _, err := fmt.Fprintln(w, "Exit status: 0 swapped or current and assets reconciled, 1 an asset was refused or the new binary's reconcile failed, 2 a usage, network or I/O error."); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "Global options go BEFORE it, e.g. `%s --repo /path --json update --user`.\n\n", config.Program); err != nil {
+	if _, err := fmt.Fprintf(w, "Global options go BEFORE it, e.g. `%s --repo /path --json update`.\n\n", config.Program); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintf(w, "options:\n  --user\n    \t%s\n  --assets-only\n    \t%s\n  --channel\n    \t%s\n", scopeFlagUsage, updateAssetsOnlyUsage, updateChannelUsage); err != nil {
+	if _, err := fmt.Fprintf(w, "options:\n  --assets-only\n    \t%s\n  --channel\n    \t%s\n", updateAssetsOnlyUsage, updateChannelUsage); err != nil {
 		return
 	}
 }

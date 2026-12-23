@@ -228,8 +228,10 @@ which journals the agent's lifetime and forwards signals.
   agent its own network namespace. Only the `allow_host_ports` loopback ports
   and a loopback user-level `[tracker] server_port` are bridged in, never the local
   `lotan-server` port, and a loopback host resolver is reached through a
-  forwarded DNS address. `lotan init --stealth` sets `isolated` by default
-  when both bubblewrap and `pasta` are present. `lotan worker` starts
+  forwarded DNS address. `lotan init` in a consumer repository
+  (`install.InstallRepoRender`) sets `isolated` by default in that
+  repository's private `config.toml` when both bubblewrap and `pasta` are
+  present. `lotan worker` starts
   that wrapper in its own process group and signals the whole group, so no
   agent outlives its pane.
 - **Eval credentials.** `skill`, `persona`, and `context eval run` without
@@ -263,10 +265,7 @@ which journals the agent's lifetime and forwards signals.
   (`NO MERGE BY DESIGN`). `internal/forge` and `internal/github` have no merge
   method. `internal/supervisorforge/boundary_test.go` keeps the merge-capable
   `internal/supervisorforge` out of the scheduler's import graph. The pane that
-  wrote a change lands it. The one scheduler-side exception is
-  `internal/update`, which requests auto-squash-merge only on its own
-  asset-update pull request; the forge's branch rules decide when it lands.
-  With `[server] enabled = true` the supervisor is thin, and `lotan-server`
+  wrote a change lands it. With `[server] enabled = true` the supervisor is thin, and `lotan-server`
   holds the deterministic merge and deploy backends. With `[server] enabled =
   false`, `lotan supervisor run` runs every deterministic flow locally and
   merges through `internal/supervisorforge`. The local supervisor implements
@@ -339,21 +338,20 @@ does not compile.
   the agent-asset suite: `.lotan/` personas, skills, workflows, schemas,
   scripts, adapter inputs, and `.beads/formulas`. The `lotan` commands `init`,
   `verify`, and `update` install and check it. `internal/adapters` renders the
-  harness adapters from it. In a Git checkout, `lotan update` and the loop's
-  release watch never write the repo scope's tracked assets in place.
-  `internal/update` reconciles them in a temporary detached worktree at the
-  base ref, pushes branch `lotan/update-assets-<version>`, opens or reuses a
-  pull request with `gh`, and requests auto-squash-merge. Local copies are
-  never committed and are refreshed in place in the primary checkout
-  (`install.ReconcileLocal`): materialized overlay formulas, untracked by
-  contract, and every payload path the checkout gitignores and does not track.
-  A base ref that gitignores the payload roots (`.lotan/`, the core formulas)
-  but tracks the rendered `.agents/` adapters holds a split install: its
-  tracked half is published through the pull request
-  (`install.ReconcileInstalled`) and its ignored half is reconciled in place.
-  The user scope, and a root outside Git or whose base ref holds no install,
-  are reconciled in place — the latter only while the checkout tracks none of
-  the payload's files; otherwise nothing is modified or recorded.
+  harness adapters from it. `internal/cli` resolves `init`, `verify`,
+  `activate`, and `tiers resolve` by the detected scope: the Lotan source
+  checkout (`config.IsLotanSource`), a consumer repository, or outside any
+  repository (the user scope). The removed `--user` and `--stealth` flags
+  are hidden and exit 2 before any read or write. `lotan update`,
+  `update --assets-only`, and the loop's release watch target only the user
+  scope (`~/.lotan/user-assets`, through `update.ReconcileUser`). They never
+  write a repository checkout's tracked files, run no `git push`, and open no
+  pull request. After the user scope is reconciled they re-render every
+  registered consumer (`~/.lotan/repos.json`), and in a consumer repository
+  `install.RetireCheckoutInstall` removes the untracked files an older
+  in-checkout install left under `.lotan/`, `.beads/formulas`, and
+  `.agents/`. The release watch runs both steps through
+  `update.Request.AfterReconcile`.
 - **Hub dashboard.** `internal/hubui` embeds the built React single-page app
   from `internal/hubui/web` (`dist/`). The hub serves it. `--ui-dir` serves a
   bundle from disk instead.
@@ -471,6 +469,12 @@ unavailable instead of running the agent unsandboxed.
 
 ### Fail closed
 
+- Checkout retirement (`install.RetireCheckoutInstall`) removes only files
+  `git ls-files --others` reports, and never touches the Lotan source
+  checkout. While a run of the repository is live it removes nothing and
+  reports the files as deferred. The liveness check (`hasLiveRun` in
+  `internal/cli`) fails closed: an empty state directory, an unreadable runs
+  directory or board, or a configuration that does not load counts as live.
 - A requested sandbox that cannot be provided is an error. Network
   `isolated` is refused on macOS Seatbelt, which has no per-process network
   namespace, and on Linux when `pasta` is missing.
@@ -707,13 +711,12 @@ unavailable instead of running the agent unsandboxed.
   flow during a rate-limit backoff).
 - **Failing ticks.** `internal/health` records one failure and one recovery
   event per episode, so a persistent failure does not grow the journal.
-- **Asset-update publishing.** When `internal/update` is offline, has no
-  remote, lacks an authenticated `gh`, or fails to push or open the pull
-  request, it keeps the commit on the local branch, warns, and leaves the
-  primary checkout clean. It does not advance the release record, so the
-  release watch retries at its next check and a later `lotan update`
-  publishes again. If auto-merge cannot be enabled, the update warns and
-  leaves the pull request open for review.
+- **Release-watch start reconcile.** When a release build's loop starts,
+  `internal/update` reconciles the user scope if its record is behind that
+  release. A failed user-layout migration (`BeforeReconcile`), user-scope
+  reconcile, consumer re-render, or checkout retirement (`AfterReconcile`)
+  prints a warning and never stops the loop. An explicit `lotan update`
+  returns the same failures as an error.
 
 ### Durability and concurrency
 
@@ -776,8 +779,6 @@ unavailable instead of running the agent unsandboxed.
 - The scheduler never merges a pull request, and it opens only the epic
   integration pull request. `internal/scheduler` never imports
   `internal/supervisorforge`, directly or transitively (`NO MERGE BY DESIGN`).
-  The only automatic merge request is `internal/update` asking
-  auto-squash-merge on its own asset-update pull request.
 - Every hub merge passes the release-train gate in `internal/hubcloseout` and
   names the reviewed head SHA; repositories default to `patch-only`,
   `ReleaseTrainWatcher` returns a repo to `patch-only` silently on a `.0` tag

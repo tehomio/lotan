@@ -361,13 +361,15 @@ func TestApplyChildFailureIsNotAnError(t *testing.T) {
 }
 
 func TestAssetsArgv(t *testing.T) {
-	repo := install.Target{Scope: install.ScopeRepo, Root: "/r"}
 	user := install.Target{Scope: install.ScopeUser, Root: "/h"}
-	if got := AssetsArgv("x", "R", repo, false); !reflect.DeepEqual(got, []string{"x", "--repo", "R", "update", "--assets-only"}) {
-		t.Errorf("repo = %v", got)
+	if got := AssetsArgv("x", "R", user, false); !reflect.DeepEqual(got, []string{"x", "--repo", "R", "update", "--assets-only"}) {
+		t.Errorf("plain = %v", got)
 	}
-	if got := AssetsArgv("x", "R", user, true); !reflect.DeepEqual(got, []string{"x", "--repo", "R", "--json", "update", "--assets-only", "--user"}) {
-		t.Errorf("user = %v", got)
+	if got := AssetsArgv("x", "R", user, true); !reflect.DeepEqual(got, []string{"x", "--repo", "R", "--json", "update", "--assets-only"}) {
+		t.Errorf("json = %v", got)
+	}
+	if got := AssetsArgv("x", "", user, false); !reflect.DeepEqual(got, []string{"x", "update", "--assets-only"}) {
+		t.Errorf("no repo = %v", got)
 	}
 }
 

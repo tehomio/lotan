@@ -151,9 +151,11 @@ type SelfReleaseHost interface {
 	// Install atomically swaps the checksum-verified candidate over the
 	// installed lotan, after probing that it reports version.
 	Install(ctx context.Context, candidate, version string) error
-	// InitUser runs `lotan init --user --yes` with the new binary.
+	// InitUser runs `lotan init --yes` outside any repository (user scope)
+	// with the new binary.
 	InitUser(ctx context.Context) error
-	// Verify runs `lotan verify` for the repo, or `lotan verify --user`.
+	// Verify runs `lotan verify` for the repo, or outside any repository (user
+	// scope) when user is true.
 	Verify(ctx context.Context, repo string, user bool) error
 	// Conductors lists the local conductors and their waiting runs.
 	Conductors(ctx context.Context) ([]SelfReleaseConductor, error)
@@ -468,13 +470,13 @@ func (f *SelfReleaseFlow) install(ctx context.Context, env Env, src, tag, versio
 		return fmt.Errorf("installing: %w", err)
 	}
 	if err := f.Host.InitUser(ctx); err != nil {
-		return fmt.Errorf("lotan init --user --yes: %w", err)
+		return fmt.Errorf("lotan init --yes (user scope): %w", err)
 	}
 	if err := f.Host.Verify(ctx, src, false); err != nil {
 		return fmt.Errorf("lotan verify: %w", err)
 	}
 	if err := f.Host.Verify(ctx, src, true); err != nil {
-		return fmt.Errorf("lotan verify --user: %w", err)
+		return fmt.Errorf("lotan verify (user scope): %w", err)
 	}
 	return nil
 }

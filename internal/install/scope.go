@@ -272,7 +272,7 @@ func resolveHome() (string, error) {
 	return fspath.ResolvePrefix(home)
 }
 
-// Resolve maps the --user toggle to an install Target. repoRoot is the
+// Resolve maps a user/repo scope boolean to an install Target. repoRoot is the
 // already-discovered repository root. user=false yields {ScopeRepo, repoRoot}
 // with a zero Harness (a repo scope never places a harness entry); user=true
 // yields the user Target of the symlink-resolved home directory (see
@@ -337,23 +337,6 @@ func CheckCoreRoot(coreRoot string) error {
 		return fmt.Errorf("user scope: the core root %q needs shell quoting (only letters, digits and ._/@+- are allowed); move the home directory or set HOME to a plain path, nothing was written", coreRoot)
 	}
 	return nil
-}
-
-// PayloadSourceMarker is the repo-relative path of the payload generator. Its
-// presence marks a repository root as the shachar source repository, the one
-// whose committed .lotan/ and .beads/formulas/ trees the payload is built
-// from, so its repo-local scope is a source tree rather than an install.
-const PayloadSourceMarker = "internal/payload/gen/main.go"
-
-// IsPayloadSource reports whether root is the Lotan source repository
-// (config.IsLotanSource of its resolved layout: the payload generator at
-// PayloadSourceMarker and a tehomio/lotan origin or upstream remote). A layout
-// that cannot be resolved reads as false, so an unreadable root is treated as
-// an ordinary consumer repository. cli-scope-commands replaces its callers
-// with config.IsLotanSource.
-func IsPayloadSource(root string) bool {
-	layout, err := config.ResolveLayout(root)
-	return err == nil && config.IsLotanSource(layout)
 }
 
 // registeredAgyOverlay renders, for every repository registered in
