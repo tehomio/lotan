@@ -695,7 +695,7 @@ func wrapSandbox(opts Options, argv, env []string) (sandbox.WrapResult, sandbox.
 		dirs = append(dirs, spec.OpenSpecRoot)
 	}
 	for _, dir := range dirs {
-		if err := ensurePrivateHostDir(dir); err != nil {
+		if err := ensurePrivateHostDir(dir, dir == spec.HubStateDir); err != nil {
 			return bare, nil, err
 		}
 	}
@@ -716,15 +716,17 @@ func withinDir(p, root string) bool {
 }
 
 // ensurePrivateHostDir creates dir 0700: through fspath's verified walk under
-// ~/.shachar, plainly anywhere else (a custom --state-dir, ~/.lotan).
-func ensurePrivateHostDir(dir string) error {
+// ~/.shachar, plainly anywhere else (a custom --state-dir, ~/.lotan). When
+// tightenMode is true, an existing directory outside private roots is also
+// chmodded to 0700.
+func ensurePrivateHostDir(dir string, tightenMode bool) error {
 	if dir == "" {
 		return nil
 	}
 	err := fspath.EnsurePrivateDir(dir)
 	if errors.Is(err, fspath.ErrOutsidePrivateRoot) {
 		err = os.MkdirAll(dir, 0o700)
-		if err == nil {
+		if err == nil && tightenMode {
 			err = os.Chmod(dir, 0o700)
 		}
 	}
