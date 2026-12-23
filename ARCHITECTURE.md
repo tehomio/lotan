@@ -264,6 +264,15 @@ which journals the agent's lifetime and forwards signals.
   sit beside the scratch, not in it, and host code touching the scratch after
   Pi ran never follows a symlink out of it (the agent may plant any).
   `PiRunner.UnsafeNoSandbox` is the only opt-out.
+- **QA probe isolation.** `.lotan/scripts/qa_probe.py` runs each adversarial QA
+  probe in a scrubbed scratch environment. It strips inherited `LOTAN_*`,
+  `BEADS_*`, `DOLT_*`, `SHACHAR_*`, and `TEVEL_SCHEDULER_*` variables so the
+  probe cannot reach the parent run or tracker. It points `HOME`, `XDG_*`,
+  `TMPDIR`, `GOCACHE`, `GOBIN`, and `LOTAN_STATE_DIR` into a fresh scratch
+  directory and exports `GOTELEMETRY=off` and `LOTAN_QA_PROBE=1`. `internal/cli`
+  enforces the boundary by refusing mutating `lotan` subcommands whenever
+  `LOTAN_QA_PROBE` is set. See
+  [the QA isolation reference](./docs/scheduler-defects-qa.md#qa-probe-isolation).
 - **Supervisor launch environment.** A multiplexer daemon does not pass the
   caller's environment to a new pane. `lotan supervisor start` therefore writes
   a filtered copy to a `0600` launch-env file. That file lives under
@@ -554,6 +563,13 @@ unavailable instead of running the agent unsandboxed.
   wrong directory, symlink, foreign owner, or not `0600`. It leaves that file
   in place. It unlinks a verified file before validating content. A corrupt,
   oversized, or foreign-supervisor file is consumed, then refused.
+- Whenever `LOTAN_QA_PROBE` is set, `internal/cli` (`probe_guard.go`) refuses
+  mutating `lotan` subcommands with exit 2 before reading config, state, or
+  telemetry.
+- `lotan release` without `--run` refuses, with exit 2, a live run whose
+  `WorkerPID` is active unless the run is at its own terminal step. When the
+  run carries a `LOTAN_SPAWN` token, the caller must present it; an operator
+  passes `--run` to force release.
 - `internal/hubserver` refuses a repository-scoped supervisor request whose
   repository, client, or lease it cannot resolve, and any non-canonical path
   (empty, dot, trailing or double-slash segments). An escaped slash stays inside
