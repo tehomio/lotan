@@ -86,7 +86,9 @@ which journals the agent's lifetime and forwards signals.
   (`hub_reset_counters`), Vault token accessors per lease (`hub_vault_leases`),
   a rolling-window budget and dedup ledger of governed supervisor mutations
   per hub repository or standalone client (`hub_supervisor_budgets`, removed
-  with its repository), and versioned JSON state documents for hosted supervisor flows keyed by flow
+  with its repository), one blanket deploy grant per repository with its
+  expiry and revocation (`hub_deploy_auth`, removed with its repository),
+  and versioned JSON state documents for hosted supervisor flows keyed by flow
   name and state key (`hub_flow_state`). Defect state covers post-deploy
   soaks (`hub_deploy_soaks`), defects deduplicated by fingerprint
   (`hub_defects`), their ingested events (`hub_defect_events`), and retros
@@ -102,7 +104,9 @@ which journals the agent's lifetime and forwards signals.
 
 - **Conductor to hub.** One gRPC `HubService` (`proto/lotan/hub/v1/hub.proto`).
   The conductor dials the hub, registers, and holds a bidirectional `Connect`
-  stream. The hub never dials the conductor. A completed acceptance lease
+  stream. The hub never dials the conductor. The stream's
+  `ConnectResponse` defines a `DeployAuthState` message for a repository's
+  deploy grant and hold. A completed acceptance lease
   returns its report in `LeaseReport.Reason` as
   `acceptance-report-v1:<compact JSON>` (`internal/acceptance`).
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
