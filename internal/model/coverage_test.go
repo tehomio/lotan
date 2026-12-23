@@ -4,10 +4,41 @@ package model
 import (
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/events"
 )
+
+// TestKnownEventsFoldPartition verifies that foldHandlers and deliberateNoOps
+// partition events.KnownEvents() exactly, every foldHandlers key is a known
+// event, and every deliberateNoOps entry has a non-empty reason.
+func TestKnownEventsFoldPartition(t *testing.T) {
+	known := make(map[string]bool)
+	for _, name := range events.KnownEvents() {
+		known[name] = true
+		_, inHandlers := foldHandlers[name]
+		_, inNoOps := deliberateNoOps[name]
+		if inHandlers == inNoOps {
+			t.Errorf("event %q: inHandlers=%v, inNoOps=%v (must be in exactly one)", name, inHandlers, inNoOps)
+		}
+	}
+
+	for name := range foldHandlers {
+		if !known[name] {
+			t.Errorf("foldHandlers key %q is not in events.KnownEvents()", name)
+		}
+	}
+
+	for name, reason := range deliberateNoOps {
+		if !known[name] {
+			t.Errorf("deliberateNoOps key %q is not in events.KnownEvents()", name)
+		}
+		if strings.TrimSpace(reason) == "" {
+			t.Errorf("deliberateNoOps[%q] has empty reason", name)
+		}
+	}
+}
 
 // TestDeclaredNoOpsReallyFoldNothing is what stops deliberateNoOps being a way to
 // silence the coverage test above. It DIFFERENCES TWO REPLAYS per declared no-op, so an
@@ -127,6 +158,10 @@ var widePayload = d{
 	"release_pr_url": "https://example/pull/13", "release_pr_merge_sha": "rp-sha",
 	"release_run_id": "100", "release_run_url": "https://example/runs/100", "release_tag": "v9.9.9",
 	"detail": "a detail", "updated_at": "2026-07-28T13:00:00Z", "channel": "home_pane",
+	// The deploy_auth keys, read by foldDeployAuthGranted/Revoked.
+	events.DeployAuthGrantIDKey: "grant-1", events.DeployAuthGrantedByKey: "alice",
+	events.DeployAuthExpiresAtKey: "2026-07-28T14:00:00Z", events.DeployAuthNoExpiryKey: false,
+	events.DeployAuthRevokedByKey: "bob",
 }
 
 // runStateDiff names the RunState fields on which two states disagree. A field
