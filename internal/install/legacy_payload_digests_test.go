@@ -3,6 +3,7 @@ package install
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,9 +28,8 @@ type semverTag struct {
 	major, minor, patch int
 }
 
-func newestStableReleaseTag(tags []string) (string, bool) {
-	var best semverTag
-	found := false
+func stableReleaseTags(tags []string) []string {
+	var parsed []semverTag
 	for _, raw := range tags {
 		t := strings.TrimSpace(raw)
 		m := stableReleaseTagRE.FindStringSubmatch(t)
@@ -41,16 +42,22 @@ func newestStableReleaseTag(tags []string) (string, bool) {
 		if err1 != nil || err2 != nil || err3 != nil {
 			continue
 		}
-		cand := semverTag{name: t, major: maj, minor: min, patch: pat}
-		if !found ||
-			cand.major > best.major ||
-			(cand.major == best.major && cand.minor > best.minor) ||
-			(cand.major == best.major && cand.minor == best.minor && cand.patch > best.patch) {
-			best = cand
-			found = true
-		}
+		parsed = append(parsed, semverTag{name: t, major: maj, minor: min, patch: pat})
 	}
-	return best.name, found
+	slices.SortFunc(parsed, func(a, b semverTag) int {
+		if c := cmp.Compare(a.major, b.major); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.minor, b.minor); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.patch, b.patch)
+	})
+	out := make([]string, len(parsed))
+	for i, p := range parsed {
+		out[i] = p.name
+	}
+	return out
 }
 
 type missingLegacyDigest struct {
@@ -136,7 +143,7 @@ func missingReleaseDigests(repoRoot, tag string, digests map[string]bool) ([]mis
 	return missing, nil
 }
 
-func repoRootAndNewestTag(t *testing.T) (repoRoot, newestTag string, ok bool) {
+func repoRootAndStableTags(t *testing.T) (repoRoot string, tags []string, ok bool) {
 	t.Helper()
 	inCI := os.Getenv("CI") != "" || os.Getenv("GITHUB_ACTIONS") != ""
 	rootOut, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
@@ -145,7 +152,7 @@ func repoRootAndNewestTag(t *testing.T) (repoRoot, newestTag string, ok bool) {
 			t.Fatalf("git rev-parse --show-toplevel failed in CI: %v", err)
 		}
 		t.Skipf("not in a git checkout: %v", err)
-		return "", "", false
+		return "", nil, false
 	}
 	repoRoot = strings.TrimSpace(string(rootOut))
 	tagsOut, err := exec.Command("git", "-C", repoRoot, "tag", "-l", "v*").Output()
@@ -154,33 +161,47 @@ func repoRootAndNewestTag(t *testing.T) (repoRoot, newestTag string, ok bool) {
 			t.Fatalf("git tag -l v* failed in CI: %v", err)
 		}
 		t.Skipf("git tag -l v* failed: %v", err)
-		return "", "", false
+		return "", nil, false
 	}
-	newestTag, found := newestStableReleaseTag(strings.Split(string(tagsOut), "\n"))
-	if !found {
+	tags = stableReleaseTags(strings.Split(string(tagsOut), "\n"))
+	if len(tags) == 0 {
 		if inCI {
 			t.Fatalf("no stable v* git tags found in CI checkout; fetch tags (fetch-depth: 0 and fetch-tags: true) so legacy_payload_sha256.txt coverage is verified")
 		}
 		t.Skip("no stable v* git tags present in checkout; run `git fetch --tags origin` to check legacy_payload_sha256.txt")
-		return "", "", false
+		return "", nil, false
 	}
-	return repoRoot, newestTag, true
+	return repoRoot, tags, true
 }
 
-func TestLegacyPayloadDigestsCoverNewestRelease(t *testing.T) {
-	repoRoot, newestTag, ok := repoRootAndNewestTag(t)
+func TestLegacyPayloadDigestsCoverAllStableReleases(t *testing.T) {
+	repoRoot, tags, ok := repoRootAndStableTags(t)
 	if !ok {
 		return
 	}
-	missing, err := missingReleaseDigests(repoRoot, newestTag, releasedLegacyDigests())
-	if err != nil {
-		t.Fatalf("check %s against legacy_payload_sha256.txt: %v", newestTag, err)
+	digests := releasedLegacyDigests()
+	type tagMissing struct {
+		tag     string
+		missing []missingLegacyDigest
 	}
-	if len(missing) > 0 {
+	var gaps []tagMissing
+	for _, tag := range tags {
+		missing, err := missingReleaseDigests(repoRoot, tag, digests)
+		if err != nil {
+			t.Fatalf("check %s against legacy_payload_sha256.txt: %v", tag, err)
+		}
+		if len(missing) > 0 {
+			gaps = append(gaps, tagMissing{tag: tag, missing: missing})
+		}
+	}
+	if len(gaps) > 0 {
 		var b strings.Builder
-		fmt.Fprintf(&b, "internal/install/legacy_payload_sha256.txt is missing %d core file digest(s) from newest stable release %s:\n", len(missing), newestTag)
-		for _, m := range missing {
-			fmt.Fprintf(&b, "  %s  %s\n", m.sha256, m.path)
+		fmt.Fprintf(&b, "internal/install/legacy_payload_sha256.txt is missing core file digest(s) from %d stable release(s):\n", len(gaps))
+		for _, g := range gaps {
+			fmt.Fprintf(&b, "%s (%d missing):\n", g.tag, len(g.missing))
+			for _, m := range g.missing {
+				fmt.Fprintf(&b, "  %s  %s\n", m.sha256, m.path)
+			}
 		}
 		b.WriteString("Regenerate internal/install/legacy_payload_sha256.txt using the command in its header after `git fetch --tags origin`.")
 		t.Fatal(b.String())
@@ -188,10 +209,11 @@ func TestLegacyPayloadDigestsCoverNewestRelease(t *testing.T) {
 }
 
 func TestMissingReleaseDigestsDetectsMissingRelease(t *testing.T) {
-	repoRoot, newestTag, ok := repoRootAndNewestTag(t)
+	repoRoot, tags, ok := repoRootAndStableTags(t)
 	if !ok {
 		return
 	}
+	newestTag := tags[len(tags)-1]
 	missing, err := missingReleaseDigests(repoRoot, newestTag, map[string]bool{})
 	if err != nil {
 		t.Fatalf("missingReleaseDigests(%s, empty): %v", newestTag, err)

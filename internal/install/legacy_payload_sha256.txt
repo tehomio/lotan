@@ -4,7 +4,7 @@
 # A legacy file with one of these digests is a release's unedited payload copy
 # and is retired even when the current payload changed it (see
 # RetireLegacyUserCore). Regenerate this list whenever a new stable v* release
-# ships (checked automatically by TestLegacyPayloadDigestsCoverNewestRelease),
+# ships (checked automatically by TestLegacyPayloadDigestsCoverAllStableReleases),
 # from a clone with every tag (`git fetch --tags origin`):
 #   for t in $(git tag -l 'v*' | grep -v -- -); do git ls-tree -r "$t" -- .lotan; done |
 #     awk -F'\t' '$2 ~ /^\.lotan\/(adapters\/[^\/]+\.toml|(adapters\/templates|personas|schemas|scripts|skills|workflows)\/)/ && $2 !~ /^\.lotan\/(skills|workflows)\/[^\/]+\/(evals|tests)\// {split($1, m, " "); print m[3]}' |
