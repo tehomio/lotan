@@ -37,6 +37,6 @@ test_globs = [
   "internal/hubui/web/e2e/*.spec.ts",
 ]
 run_command = "mise run go:test:it"
-coverage_mode = "diff"
+coverage_mode = "all"
 require_every_spec = true
 waiver_file = ".agents/spec-waivers.toml"

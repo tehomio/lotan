@@ -337,10 +337,12 @@ func TestCheckAgainstADiffBase(t *testing.T) {
 	}
 }
 
-// Per diff, an unarchived planning delta neither makes a new capability an
-// uncovered spec file nor un-waives an existing one; a full-tree audit still
-// demands coverage of the new capability.
-func TestCheckRequireEverySpecIgnoresPlanningDeltasPerDiff(t *testing.T) {
+// An unarchived planning delta describes work not built yet: in either
+// coverage mode, with or without a diff base, it neither makes a new capability
+// an uncovered spec file, nor adds an uncovered requirement, nor (via REMOVED)
+// un-waives or drops an existing one. Only the canonical specs are counted.
+// @spec-ref: openspec/specs/lotan/testing/spec.md#Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor
+func TestCheckCoverageIgnoresUnarchivedPlanningDeltas(t *testing.T) {
 	const dashSpec = "openspec/specs/app/dashboard/spec.md"
 	const dashDelta = "openspec/changes/next/specs/app/dashboard/spec.md"
 	newDelta := "openspec/changes/next/specs/app/mfa/spec.md"
@@ -357,27 +359,26 @@ func TestCheckRequireEverySpecIgnoresPlanningDeltasPerDiff(t *testing.T) {
 	diff := spectrace.Options{DiffBase: "main", RequireEverySpec: true, WaiverFile: waivers}
 	noBase := diff
 	noBase.DiffBase = ""
-	// Diff mode, with or without a diff base, counts canonical requirements
-	// and spec files only: neither delta capability nor requirement shows.
-	for _, o := range []spectrace.Options{diff, noBase} {
-		r := check(t, dir, o)
-		wantFindings(t, r, nil)
-		if r.RequirementsTotal != 8 || r.RequirementsCovered != 6 || r.RequirementsWaived != 2 ||
-			r.SpecsTotal != 3 || r.SpecsCovered != 2 || r.SpecsWaived != 1 {
-			t.Fatalf("diff-mode counters = %+v", r)
-		}
-	}
-	// A full-tree audit counts the deltas, minus the requirement one REMOVES.
-	all := diff
+	all := noBase
 	all.CoverageMode = spectrace.CoverageAll
-	r := check(t, dir, all)
-	wantFindings(t, r, []string{
-		"uncovered-requirement openspec/specs/app/mfa/spec.md#MFA enrollment", "uncovered-spec-file openspec/specs/app/mfa/spec.md",
-		"uncovered-requirement openspec/specs/app/dashboard/spec.md#Alert panel", "uncovered-spec-file openspec/specs/app/dashboard/spec.md"})
-	if r.RequirementsTotal != 9 || r.RequirementsCovered != 6 || r.RequirementsWaived != 1 ||
-		r.SpecsTotal != 4 || r.SpecsCovered != 2 || r.SpecsWaived != 0 {
-		t.Fatalf("all-mode counters = %+v", r)
+	allDiff := diff
+	allDiff.CoverageMode = spectrace.CoverageAll
+	for name, o := range map[string]spectrace.Options{"diff": diff, "diff without a base": noBase, "all": all, "all with a base": allDiff} {
+		t.Run(name, func(t *testing.T) {
+			r := check(t, dir, o)
+			wantFindings(t, r, nil)
+			if r.RequirementsTotal != 8 || r.RequirementsCovered != 6 || r.RequirementsWaived != 2 ||
+				r.SpecsTotal != 3 || r.SpecsCovered != 2 || r.SpecsWaived != 1 {
+				t.Fatalf("counters = %+v", r)
+			}
+		})
 	}
+	// Synced into the canonical spec, the same requirement is counted and,
+	// unlinked, fails the full-tree audit.
+	writeRepo(t, dir, map[string]string{dashSpec: "# dashboard\n\n### Requirement: Fleet panel\nx\n\n### Requirement: Alert panel\nx\n"})
+	git("add", "-A")
+	git("commit", "-q", "-m", "sync")
+	wantFindings(t, check(t, dir, all), []string{"uncovered-requirement " + dashSpec + "#Alert panel", "uncovered-spec-file " + dashSpec})
 }
 
 func TestCheckRefusesWhatItCannotCheck(t *testing.T) {

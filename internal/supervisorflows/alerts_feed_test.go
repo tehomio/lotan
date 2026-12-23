@@ -39,6 +39,7 @@ func TestMain(m *testing.M) {
 
 const feedBody = `{"schema":"lotan.supervisor.alerts.feed/v1","cursor":"c2","channels":[{"id":"ch-1","name":"alerts-prod"}],"messages":[{"id":"msg-991","channel_id":"ch-1","title":"lag","state":"firing"}]}`
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Generic HTTP/JSON alerts feed contract for `transport = "http"` and `"command"`
 func TestHTTPFeedSendsBearerFromEnvAndSinceCursor(t *testing.T) {
 	t.Setenv("ALERTS_TOKEN", "s3cret-token")
 	var gotAuth, gotSince, gotAccept string
@@ -70,6 +71,7 @@ func TestHTTPFeedSendsBearerFromEnvAndSinceCursor(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Generic HTTP/JSON alerts feed contract for `transport = "http"` and `"command"`
 func TestHTTPFeedRejectsSchemaMismatchAndOversizeBody(t *testing.T) {
 	cases := map[string]string{
 		"schema": `{"schema":"other/v1","cursor":"x"}`,
@@ -91,6 +93,7 @@ func TestHTTPFeedRejectsSchemaMismatchAndOversizeBody(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Generic HTTP/JSON alerts feed contract for `transport = "http"` and `"command"`
 func TestHTTPFeedErrorNeverCarriesToken(t *testing.T) {
 	const token = "tok-must-not-leak"
 	t.Setenv("ALERTS_TOKEN", token)
@@ -119,6 +122,7 @@ func TestHTTPFeedErrorNeverCarriesToken(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Generic HTTP/JSON alerts feed contract for `transport = "http"` and `"command"`
 func TestCommandFeedGetsSinceEnvAndParsesStdout(t *testing.T) {
 	t.Setenv(helperEnv, "feed")
 	feed, err := PollAlertsFeed(context.Background(), config.AlertSource{

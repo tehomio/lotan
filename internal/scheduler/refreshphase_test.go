@@ -12,6 +12,7 @@ import (
 // commit on a run's branch is recorded against the run (run.synced) and the
 // live pane is told which agent files it now carries — and which pending
 // ones were left alone because the agent touched them itself.
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Targeted worker sync journals `run.synced`
 func TestRefreshPhaseAWorkerSyncIsJournalledAndThePaneTold(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

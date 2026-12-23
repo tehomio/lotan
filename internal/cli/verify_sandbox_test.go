@@ -47,6 +47,7 @@ func setVerifySandboxHost(t *testing.T, h sandbox.Host) {
 // TestVerifyWarnsOnUnsandboxedStealthWithoutFailing: stealth mode with no
 // sandbox backend verifies clean (exit 0) but carries a warning, in JSON and
 // text.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Sandbox posture verification and stealth startup warnings
 func TestVerifyWarnsOnUnsandboxedStealthWithoutFailing(t *testing.T) {
 	repo := stealthSandboxRepo(t) // no bwrap: init leaves backend unset
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
@@ -62,6 +63,7 @@ func TestVerifyWarnsOnUnsandboxedStealthWithoutFailing(t *testing.T) {
 
 // TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide: a backend the host
 // cannot provide is a fatal finding; a provisioned one is silent.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Sandbox posture verification and stealth startup warnings
 func TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide(t *testing.T) {
 	repo := stealthSandboxRepo(t, "bwrap") // init writes backend = "auto"
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
@@ -83,6 +85,7 @@ func TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide(t *testing.T) {
 // TestVerifyStaysSilentOutsideStealthWithoutASandbox: an uninitialized repo
 // (repo.mode "auto") reports nothing about the sandbox, and neither does the
 // --user scope even when the repo configures a backend the host lacks.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Sandbox posture verification and stealth startup warnings
 func TestVerifyStaysSilentOutsideStealthWithoutASandbox(t *testing.T) {
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
 	uninit, _ := verifyEnv(t)

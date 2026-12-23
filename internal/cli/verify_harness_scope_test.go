@@ -179,6 +179,7 @@ func snapshotTouches(names []string) []string {
 	return hits
 }
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension
 func TestVerifyUserScopeReportsLegacyTelemetryWithoutReadingUsageSnapshot(t *testing.T) {
 	const sentinel = "usage-snapshot-sentinel-7f3a"
 	cases := map[string]struct {

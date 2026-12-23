@@ -149,27 +149,6 @@ The committed `.agents/lotan.toml` SHALL document the `[multiplexer]` table in c
 - **WHEN** a binary built before this change loads the committed `.agents/lotan.toml`
 - **THEN** it loads without an unknown-section refusal
 
-### Requirement: Console table
-
-`[web]` SHALL accept:
-
-- `listen`: `host:port` with a numeric port 1–65535, default `"0.0.0.0:7420"`;
-- `refresh_seconds`: 1–3600, default 30;
-- `closed_window_days`: an integer 1–365, default 7;
-- `hosts`: a list of non-empty strings without control characters, default empty.
-
-A value out of range SHALL fail the load, naming the key and not the value. `lotan config` SHALL print the resolved table. The committed repository layer SHALL carry the table only commented out.
-
-#### Scenario: Defaults
-
-- **WHEN** no layer sets `[web]`
-- **THEN** `lotan config` prints `listen = 0.0.0.0:7420`, `refresh_seconds = 30`, `closed_window_days = 7` and an empty `hosts`
-
-#### Scenario: Refusal
-
-- **WHEN** a layer sets `refresh_seconds = 0`
-- **THEN** the load fails naming `web.refresh_seconds`
-
 ### Requirement: Research command key
 `[worker]` SHALL accept `research_command`, an argv list, default empty. Like `command`, it is a harness binding set in the local layer and not in the committed one, and SHALL accept `{model}` and `{effort}` placeholders resolved from `[worker] research_persona` for the Research pane's chosen provider. `lotan config` SHALL print it, and the worker prompt fingerprint SHALL cover it.
 
