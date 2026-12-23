@@ -242,8 +242,13 @@ const HeaderLotanActor = "X-Lotan-Actor"
 
 var declaredActorPattern = regexp.MustCompile(`^[a-z]+/[A-Za-z0-9._-]{1,64}$`)
 
+// isInvisibleOrControlRune reports whether r is a control character, a Unicode
+// Default_Ignorable_Code_Point (covering Cf, Other_Default_Ignorable_Code_Point,
+// and Variation_Selector), or U+2800 (Braille Pattern Blank).
 func isInvisibleOrControlRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	return unicode.IsControl(r) ||
+		unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
+		r == '\u2800'
 }
 
 func stripInvisibleForActorMatch(name string) string {

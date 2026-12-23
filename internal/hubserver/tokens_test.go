@@ -547,6 +547,15 @@ func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 		"\ufeffadmin-token-file",
 		"hubsupervisor\u200d",
 		"worker\u200b",
+		"lotan-server\ufe0f",
+		"lotan-server\U000e0100",
+		"lotan-server\u034f",
+		"lotan-server\u180b",
+		"lotan-server\u3164",
+		"lotan-server\uffa0",
+		"lotan-server\u115f",
+		"lotan-server\u2800",
+		"worker\ufe0f",
 	} {
 		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken,
 			`{"name":`+strconv.Quote(name)+`,"role":"supervisor","repos":["*"]}`)
@@ -558,14 +567,20 @@ func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 		}
 	}
 
-	cfg := writeAuthConfig(t, `
+	for _, name := range []string{
+		"lotan-server\u200b",
+		"lotan-server\ufe0f",
+		"lotan-server\u2800",
+	} {
+		cfg := writeAuthConfig(t, `
 [[workers]]
-name = "lotan-server`+"\u200b"+`"
+name = `+strconv.Quote(name)+`
 role = "supervisor"
 repos = ["org/repo-a"]
 token_hash = "`+hubstore.HashToken("raw-secret-0123456789abcdef0123456789abcdef")+`"
 `)
-	if _, err := LoadAuthConfig(cfg, nil); err == nil {
-		t.Fatal("LoadAuthConfig accepted reserved actor name with invisible character")
+		if _, err := LoadAuthConfig(cfg, nil); err == nil {
+			t.Fatalf("LoadAuthConfig accepted reserved actor name %q with invisible character", name)
+		}
 	}
 }
