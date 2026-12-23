@@ -1641,3 +1641,39 @@ func TestReleasePipelineLateFailedSoakDoesNotRollBackFinishedOrSupersededRelease
 		}
 	})
 }
+
+// The manager's healthy step refuses a Ring 1 promotion superseded by a newer
+// rolled-out Ring 1 promotion of another plan: neither the promotion nor its
+// plan moves and no Ring 2 opens for the older tag.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+func TestReleasePipelineHealthySoakOfPromotionSupersededByAnotherPlanIsSkipped(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-old", State: hubstore.ReleasePlanSoaking})
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-new", State: hubstore.ReleasePlanSoaking})
+	for _, p := range []hubstore.ReleasePromotion{
+		{PromoID: "promo-old", PlanID: "plan-old", Ring: hubstore.ReleaseRing1ProdSoak, CommitSHA: shaA, StartedAt: rpStart.Add(-10 * time.Minute)},
+		{PromoID: "promo-old-r2", PlanID: "plan-old", Ring: hubstore.ReleaseRing2Fleet, CommitSHA: shaA, StartedAt: rpStart.Add(-10 * time.Minute)},
+		{PromoID: "promo-new", PlanID: "plan-new", Ring: hubstore.ReleaseRing1ProdSoak, CommitSHA: shaB, StartedAt: rpStart},
+	} {
+		p.HubRepoID, p.ReleaseTag, p.UpdatedAt = repoID, "v0.19.0", p.StartedAt
+		p.Status = hubstore.ReleasePromoSoaking
+		if p.Ring == hubstore.ReleaseRing2Fleet {
+			p.Status = hubstore.ReleasePromoPending
+		}
+		if _, err := rig.st.UpsertReleasePromotion(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, _ = rig.m.HandleSoakHealthy(ctx, repoID, "promo-old")
+	for id, want := range map[string]string{"promo-old": hubstore.ReleasePromoSoaking, "promo-old-r2": hubstore.ReleasePromoPending} {
+		if got, err := rig.st.GetReleasePromotion(ctx, id); err != nil || got.Status != want {
+			t.Fatalf("%s = %q, %v; want %s unchanged", id, got.Status, err, want)
+		}
+	}
+	if pl := getPlan(t, rig.st, "plan-old"); pl.State != hubstore.ReleasePlanSoaking {
+		t.Fatalf("plan-old = %s, want soaking", pl.State)
+	}
+}

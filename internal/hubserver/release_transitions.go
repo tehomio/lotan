@@ -59,12 +59,20 @@ func planHeadChanged(from, next hubstore.ReleasePlan) bool {
 	return !strings.EqualFold(strings.TrimSpace(from.RCHeadSHA), strings.TrimSpace(next.RCHeadSHA))
 }
 
-// isCurrentRing1 reports whether promo is the newest Ring 1 promotion of its
-// repository and component (of its plan too when samePlan is set).
-func isCurrentRing1(ctx context.Context, st hubstore.Store, promo hubstore.ReleasePromotion, samePlan bool) (bool, error) {
-	if samePlan && promo.PlanID == "" {
-		return true, nil // a promotion of no plan has no newer sibling of its plan
-	}
+// Ring1Reader is the store subset IsCurrentRing1 reads.
+type Ring1Reader interface {
+	ListReleasePromotions(ctx context.Context, f hubstore.ReleasePromotionFilter) ([]hubstore.ReleasePromotion, error)
+	GetReleasePlan(ctx context.Context, planID string) (hubstore.ReleasePlan, error)
+}
+
+// IsCurrentRing1 reports whether promo is the current Ring 1 promotion of its
+// repository and component: no other Ring 1 promotion of the same repository
+// and component started strictly later, ignoring a promotion whose linked
+// release plan has not reached promotion (it cannot have rolled out). It is
+// the single definition both the healthy and the rollback paths use, in the
+// hub routes and in the release-pipeline manager. A promotion's plan does not
+// matter: a superseded promotion of any plan, or of no plan, is not current.
+func IsCurrentRing1(ctx context.Context, st Ring1Reader, promo hubstore.ReleasePromotion) (bool, error) {
 	rows, err := st.ListReleasePromotions(ctx, hubstore.ReleasePromotionFilter{
 		HubRepoID: promo.HubRepoID,
 		Ring:      hubstore.ReleaseRing1ProdSoak,
@@ -72,19 +80,34 @@ func isCurrentRing1(ctx context.Context, st hubstore.Store, promo hubstore.Relea
 	if err != nil {
 		return false, err
 	}
-	var newest *hubstore.ReleasePromotion
-	for i := range rows {
-		p := &rows[i]
-		if p.Component != promo.Component || (samePlan && p.PlanID != promo.PlanID) {
+	for _, p := range rows {
+		if p.PromoID == promo.PromoID || p.Component != promo.Component || !p.StartedAt.After(promo.StartedAt) {
 			continue
 		}
-		if newest == nil || p.StartedAt.After(newest.StartedAt) ||
-			(p.StartedAt.Equal(newest.StartedAt) && (p.UpdatedAt.After(newest.UpdatedAt) ||
-				(p.UpdatedAt.Equal(newest.UpdatedAt) && p.PromoID > newest.PromoID))) {
-			newest = p
+		if p.PlanID != "" {
+			plan, perr := st.GetReleasePlan(ctx, p.PlanID)
+			switch {
+			case errors.Is(perr, hubstore.ErrNotFound):
+			case perr != nil:
+				return false, perr
+			case plan.HubRepoID == promo.HubRepoID && !planReachedPromotion(plan.State):
+				continue
+			}
 		}
+		return false, nil
 	}
-	return newest != nil && newest.PromoID == promo.PromoID, nil
+	return true, nil
+}
+
+// planReachedPromotion reports whether a plan in state may have rolled a
+// Ring 1 promotion out.
+func planReachedPromotion(state string) bool {
+	switch state {
+	case hubstore.ReleasePlanDraft, hubstore.ReleasePlanAwaitingPlanApproval, hubstore.ReleasePlanActive,
+		hubstore.ReleasePlanQualifying, hubstore.ReleasePlanAwaitingPromotionApproval:
+		return false
+	}
+	return true
 }
 
 func releasePlanTransitionAllowed(req releaseplan.Request) bool {

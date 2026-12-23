@@ -1809,7 +1809,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 				fmt.Sprintf("release promotion %s cannot be marked healthy from status %s", promo.PromoID, promo.Status))
 			return
 		}
-		current, cerr := isCurrentRing1(r.Context(), st, promo, true)
+		current, cerr := IsCurrentRing1(r.Context(), st, promo)
 		if cerr != nil {
 			s.failInternal(w, r, ev, cerr)
 			return
@@ -1950,7 +1950,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 		promo.Status == hubstore.ReleasePromoRollbackFailed ||
 		(promo.Status == hubstore.ReleasePromoFrozen && promo.FailureReason != "")
 	failReason := cmp.Or(reason, "soak failed")
-	current, cerr := isCurrentRing1(r.Context(), st, promo, false)
+	current, cerr := IsCurrentRing1(r.Context(), st, promo)
 	if cerr != nil {
 		s.failInternal(w, r, ev, cerr)
 		return
@@ -2266,6 +2266,15 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 		s.deny(w, r, decideEv, http.StatusConflict, "release-train-blocked", "release_hold is active for "+a.HubRepoID)
 		return
 	}
+	// The card is valid for exactly the head on it: a plan whose RC head moved
+	// since needs a new qualification and a new approval. This check runs
+	// before the qualification lookup so a stale card answers head-mismatch.
+	if !s.checkPlanRoute(w, r, decideEv, releaseplan.Request{
+		From: plan.State, Event: releaseplan.EventApprovePromote, To: hubstore.ReleasePlanPromoting, Actor: releaseplan.ActorAdmin,
+		ApprovalRequired: true, CardHeadSHA: details.HeadSHA, PlanHeadSHA: plan.RCHeadSHA,
+	}) {
+		return
+	}
 	component := cmp.Or(details.Component, plan.Component)
 	headSHA := strings.ToLower(strings.TrimSpace(details.HeadSHA))
 	qual, err := st.LatestQualificationForSHA(r.Context(), a.HubRepoID, headSHA, component)
@@ -2278,14 +2287,6 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 		return
 	case !releaseplan.AttestationSatisfied(storeQualToReleasePlan(qual), headSHA):
 		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("RC qualification for %s is %s, not satisfied", headSHA, qual.Status))
-		return
-	}
-	// The card is valid for exactly the head on it: a plan whose RC head moved
-	// since needs a new qualification and a new approval.
-	if !s.checkPlanRoute(w, r, decideEv, releaseplan.Request{
-		From: plan.State, Event: releaseplan.EventApprovePromote, To: hubstore.ReleasePlanPromoting, Actor: releaseplan.ActorAdmin,
-		ApprovalRequired: true, CardHeadSHA: details.HeadSHA, PlanHeadSHA: plan.RCHeadSHA,
-	}) {
 		return
 	}
 	own, ok := s.checkReleaseOwner(w, r, st, hubstore.Repo{HubRepoID: a.HubRepoID}, &decideEv, func(hubstore.ReleaseOwner) (bool, error) {

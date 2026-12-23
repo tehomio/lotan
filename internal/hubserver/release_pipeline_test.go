@@ -3089,3 +3089,153 @@ func TestReleaseQualificationQualIDValidationAndConflict(t *testing.T) {
 		t.Fatalf("cross-repo qualId conflict leaked raw DB error: %v", resp)
 	}
 }
+
+// A Ring 1 promotion superseded by a newer rolled-out Ring 1 promotion of the
+// same repository and component cannot be marked healthy, whatever plan it
+// belongs to (or none), and nothing is written.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+func TestReleaseSoakHealthyRefusesSupersededRing1Promotion(t *testing.T) {
+	for _, oldPlan := range []string{"plan-old", ""} {
+		t.Run("old plan "+oldPlan, func(t *testing.T) {
+			ctx := context.Background()
+			st := NewNotifyStore(openTestStore(t))
+			seedRepo(t, st)
+			_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
+			sup := mint(t, st, "sup-superseded", RoleSupervisor, actionRepo)
+			t0 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+			for _, id := range []string{"plan-old", "plan-new"} {
+				if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+					PlanID: id, HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+					TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanSoaking,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, p := range []hubstore.ReleasePromotion{
+				{PromoID: "promo-old", PlanID: oldPlan, ReleaseTag: "v0.19.0", CommitSHA: strings.Repeat("a", 40), StartedAt: t0},
+				{PromoID: "promo-new", PlanID: "plan-new", ReleaseTag: "v0.20.0", CommitSHA: strings.Repeat("b", 40), StartedAt: t0.Add(10 * time.Minute)},
+			} {
+				p.HubRepoID, p.Ring, p.Status, p.UpdatedAt = actionRepo, hubstore.ReleaseRing1ProdSoak, hubstore.ReleasePromoSoaking, p.StartedAt
+				if _, err := st.UpsertReleasePromotion(ctx, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-old/soak-result", sup, `{"result":"healthy"}`)
+			if code != http.StatusConflict || body["error"] != releaseplan.CodeNotCurrent {
+				t.Fatalf("healthy on superseded promo = %d %v, want 409 %s", code, body, releaseplan.CodeNotCurrent)
+			}
+			if p, err := st.GetReleasePromotion(ctx, "promo-old"); err != nil || p.Status != hubstore.ReleasePromoSoaking {
+				t.Fatalf("promo-old = %+v, %v; want soaking", p, err)
+			}
+			if _, err := st.GetReleasePromotion(ctx, "promo-old-ring2"); !errors.Is(err, hubstore.ErrNotFound) {
+				t.Fatalf("ring2 for superseded promo: err = %v, want not found", err)
+			}
+			if p, err := st.GetReleasePlan(ctx, "plan-old"); err != nil || p.State != hubstore.ReleasePlanSoaking {
+				t.Fatalf("plan-old = %+v, %v; want soaking", p, err)
+			}
+
+			// The newest promotion is current and is released.
+			code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-new/soak-result", sup, `{"result":"healthy"}`)
+			if code != http.StatusOK {
+				t.Fatalf("healthy on current promo = %d %v, want 200", code, body)
+			}
+		})
+	}
+}
+
+type failingReadStore struct {
+	hubstore.Store
+	err error
+}
+
+func (f failingReadStore) GetApproval(context.Context, string) (hubstore.Approval, error) {
+	return hubstore.Approval{}, f.err
+}
+
+func (f failingReadStore) GetReleaseTrain(context.Context, string) (hubstore.ReleaseTrain, error) {
+	return hubstore.ReleaseTrain{}, f.err
+}
+
+// Storage failures behind approval decisions and the release-train routes
+// answer 500 "internal error" without the database text.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+func TestApprovalDecideAndReleaseTrainNeverEchoStorageErrors(t *testing.T) {
+	const secret = "sqlite: database disk image is malformed at /var/lib/hub.sqlite"
+	inner := NewNotifyStore(openTestStore(t))
+	seedRepo(t, inner)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: failingReadStore{Store: inner, err: errors.New(secret)},
+		ReleasePipelineEnabled: enableReleasePipeline})
+
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/v1/approvals/appr-1/decide", `{"decision":"approve"}`},
+		{http.MethodGet, actionRepoURL + "/release-train", ""},
+		{http.MethodPost, actionRepoURL + "/release-train/holds", `{"releaseHold":true,"reason":"incident"}`},
+	} {
+		code, body := apiJSON(t, c.method, base+c.path, testToken, c.body)
+		if code != http.StatusInternalServerError || body["message"] != "internal error" {
+			t.Fatalf("%s %s = %d %v, want 500 internal error", c.method, c.path, code, body)
+		}
+		if raw, _ := json.Marshal(body); strings.Contains(string(raw), "sqlite") {
+			t.Fatalf("%s %s leaked storage text: %s", c.method, c.path, raw)
+		}
+	}
+}
+
+// A release-promote card for a head the plan has moved past answers
+// head-mismatch, even though that head's qualification was superseded.
+//
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#One transition table for release plans and promotions
+func TestStalePromoteCardForSupersededHeadAnswersHeadMismatch(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
+	sup := mint(t, st, "sup-stale-card", RoleSupervisor, actionRepo)
+
+	code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, `{
+		"planId": "plan-stale-card",
+		"title": "feat(auth): rotate keys",
+		"changedFiles": ["internal/hubserver/auth.go"],
+		"items": ["#50"]
+	}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST plan = %d %v, want 201", code, created)
+	}
+	planApprID, _ := created["planApprovalId"].(string)
+	if code, _ = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+planApprID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK {
+		t.Fatalf("approve plan card = %d, want 200", code)
+	}
+	sha1, sha2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	postQual := func(sha string) {
+		t.Helper()
+		code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
+			fmt.Sprintf(`{"planId":"plan-stale-card","headSha":%q,"status":"passed"}`, sha))
+		if code != http.StatusCreated {
+			t.Fatalf("POST qual %s = %d %v, want 201", sha, code, body)
+		}
+	}
+	postQual(sha1)
+	plan, err := st.GetReleasePlan(ctx, "plan-stale-card")
+	if err != nil || plan.PromoteApprovalID == "" {
+		t.Fatalf("plan after SHA1 qual = %+v, %v; want a promote card", plan, err)
+	}
+	staleCard := plan.PromoteApprovalID
+	postQual(sha2)
+	if plan, err = st.GetReleasePlan(ctx, "plan-stale-card"); err != nil || plan.RCHeadSHA != sha2 {
+		t.Fatalf("plan after SHA2 qual = %+v, %v; want rcHeadSha %s", plan, err, sha2)
+	}
+
+	code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+staleCard+"/decide", testToken, `{"decision":"approve"}`)
+	if code != http.StatusConflict || body["error"] != releaseplan.CodeHeadMismatch {
+		t.Fatalf("approve stale SHA1 card = %d %v, want 409 %s", code, body, releaseplan.CodeHeadMismatch)
+	}
+	if a, _ := st.GetApproval(ctx, staleCard); a.Status != hubstore.ApprovalPending {
+		t.Fatalf("stale card status = %s, want pending", a.Status)
+	}
+	if p, _ := st.GetReleasePlan(ctx, "plan-stale-card"); p.State != plan.State || p.RCHeadSHA != sha2 {
+		t.Fatalf("plan after refused stale card = %s@%s, want %s@%s", p.State, p.RCHeadSHA, plan.State, sha2)
+	}
+}

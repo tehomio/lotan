@@ -1129,7 +1129,7 @@ func (r *plRun) soakHealthy(p hubstore.ReleasePlan, promo hubstore.ReleasePromot
 	if promo.Status != hubstore.ReleasePromoHealthy {
 		done := r.now
 		promo.Status, promo.CompletedAt = hubstore.ReleasePromoHealthy, &done
-		current, cerr := r.isCurrentRing1OfPlan(promo)
+		current, cerr := r.isCurrentRing1(promo)
 		if cerr != nil {
 			r.fail("checking current Ring 1 promotion: %w", cerr)
 			return
@@ -1247,40 +1247,10 @@ func (m *ReleasePipelineManager) soakRun(ctx context.Context, hubRepoID, promoID
 	return r, promo, nil
 }
 
-// isCurrentRing1OfPlan reports whether promo is the newest Ring 1 promotion
-// of its plan (a promotion of no plan has no newer sibling).
-func (r *plRun) isCurrentRing1OfPlan(promo hubstore.ReleasePromotion) (bool, error) {
-	if promo.PlanID == "" {
-		return true, nil
-	}
-	return r.newestRing1(promo, true)
-}
-
+// isCurrentRing1 reports whether promo is the current Ring 1 promotion of its
+// repository and component (see hubserver.IsCurrentRing1).
 func (r *plRun) isCurrentRing1(promo hubstore.ReleasePromotion) (bool, error) {
-	return r.newestRing1(promo, false)
-}
-
-func (r *plRun) newestRing1(promo hubstore.ReleasePromotion, samePlan bool) (bool, error) {
-	rows, err := r.m.Store.ListReleasePromotions(r.ctx, hubstore.ReleasePromotionFilter{
-		HubRepoID: r.repo.HubRepoID,
-		Ring:      hubstore.ReleaseRing1ProdSoak,
-	})
-	if err != nil {
-		return false, err
-	}
-	var newest *hubstore.ReleasePromotion
-	for i := range rows {
-		p := &rows[i]
-		if p.Component != promo.Component || (samePlan && p.PlanID != promo.PlanID) {
-			continue
-		}
-		if newest == nil || p.StartedAt.After(newest.StartedAt) ||
-			(p.StartedAt.Equal(newest.StartedAt) && (p.UpdatedAt.After(newest.UpdatedAt) ||
-				(p.UpdatedAt.Equal(newest.UpdatedAt) && p.PromoID > newest.PromoID))) {
-			newest = p
-		}
-	}
-	return newest != nil && newest.PromoID == promo.PromoID, nil
+	return hubserver.IsCurrentRing1(r.ctx, r.m.Store, promo)
 }
 
 func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakFailureOutcome {
