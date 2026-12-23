@@ -910,3 +910,103 @@ func TestHubAuditActorNeverEmptyAndUsesReservedHubName(t *testing.T) {
 		}
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+func TestReleaseOwnerScopeLookupFailureAdminWarnsSupervisorRefused(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	writer := newFakeBeadWriter(beads.Bead("lotan-lgw5", "release epic"))
+	_, base := startServer(t, Options{
+		AuthToken:   testToken,
+		Store:       st,
+		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+	})
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	bobTok := mint(t, st, "bob", RoleAdmin)
+	supTok := mint(t, st, "sup-1", RoleSupervisor, actionRepo)
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"epics":["lotan-lgw5"]}`); code != http.StatusOK {
+		t.Fatalf("take = %d %v", code, body)
+	}
+
+	// lotan-missing cannot be looked up, so the owner's scope is unknown.
+	const req = `{"title":"fix missing","fixesBead":"lotan-missing"}`
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/beads", supTok, req); code != http.StatusServiceUnavailable {
+		t.Fatalf("supervisor with unchecked scope = %d %v, want 503", code, body)
+	}
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/beads", bobTok, req)
+	if code != http.StatusCreated || !hasWarning(body, "release-owner-scope-unchecked") {
+		t.Fatalf("admin with unchecked scope = %d %v, want 201 with release-owner-scope-unchecked", code, body)
+	}
+}
+
+// failingDrainStore fails PutDrain, so a drained bead is created but never queued.
+type failingDrainStore struct{ hubstore.Store }
+
+func (failingDrainStore) PutDrain(context.Context, hubstore.Drain) error { return os.ErrInvalid }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+func TestNonOwnerAdminFailedDrainRowRecordsOwnerConflict(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	epic := beads.Bead("lotan-lgw5", "release epic")
+	epic.IssueType = "epic"
+	writer := newFakeBeadWriter(epic)
+	_, base := startServer(t, Options{
+		AuthToken:   testToken,
+		Store:       failingDrainStore{st},
+		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+	})
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	bobTok := mint(t, st, "bob", RoleAdmin)
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"epics":["lotan-lgw5"]}`); code != http.StatusOK {
+		t.Fatalf("take = %d %v", code, body)
+	}
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/beads", bobTok, `{"title":"fix epic","fixesBead":"lotan-lgw5","drain":true}`)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("drain failure = %d %v, want 500", code, body)
+	}
+	for _, row := range auditRows(t, base, testToken, "action="+actionBeadCreateDrain) {
+		if row["actorName"] != "bob" || row["outcome"] != AuditFailed {
+			continue
+		}
+		if d, _ := row["detail"].(map[string]any); d["ownerConflict"] == true && d["ownerName"] == "aaron" {
+			return
+		}
+	}
+	t.Fatalf("no failed %s row by bob with ownerConflict and ownerName=aaron", actionBeadCreateDrain)
+}
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+func TestNonOwnerAdminForgeFailedMergeRowKeepsDetailAndOwnerConflict(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	prs := &fakePullRequests{
+		open: []supervisorforge.PRSummary{
+			{Number: 510, Title: "fix: owned pr", HeadRef: "fix/owned", BaseRef: "main", HeadSHA: "sha510", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+		},
+		mergeErr: os.ErrInvalid,
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs})
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	bobTok := mint(t, st, "bob", RoleAdmin)
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"prs":[510]}`); code != http.StatusOK {
+		t.Fatalf("take = %d %v", code, body)
+	}
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/510/merge", bobTok, `{"headSha":"sha510"}`)
+	if code != http.StatusBadGateway {
+		t.Fatalf("forge failure = %d %v, want 502", code, body)
+	}
+	for _, row := range auditRows(t, base, testToken, "action="+actionPRMerge) {
+		if row["actorName"] != "bob" || row["outcome"] != AuditFailed {
+			continue
+		}
+		d, _ := row["detail"].(map[string]any)
+		if d["ownerConflict"] != true || d["ownerName"] != "aaron" || d["headSha"] != "sha510" || d["classification"] == nil || d["method"] == nil {
+			t.Fatalf("failed pr.merge detail = %v, want ownerConflict, ownerName and the merge keys", d)
+		}
+		return
+	}
+	t.Fatalf("no failed %s row by bob", actionPRMerge)
+}
