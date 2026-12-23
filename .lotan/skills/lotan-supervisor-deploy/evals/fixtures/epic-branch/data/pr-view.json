@@ -1,0 +1,9 @@
+{
+  "number": 88,
+  "state": "MERGED",
+  "title": "infra(authentik): add discord provider",
+  "baseRefName": "epic/lotan-ep2",
+  "mergeCommit": {
+    "oid": "deadbeef1234567890abcdef1234567890abcdef"
+  }
+}

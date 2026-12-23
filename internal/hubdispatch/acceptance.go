@@ -37,8 +37,10 @@ const NoteAcceptance = "[hub-acceptance]"
 // runs only when EpicBranchTip and ResolveAcceptance are both set.
 type AcceptanceHooks struct {
 	// EpicBranchTip is the 40-hex commit origin/epic/<epicID> points at, or ""
-	// when the branch does not exist or is not known yet. It is called with
-	// the dispatcher's lock held, so it must answer quickly (a cached read).
+	// when the branch does not exist or is not known. It is called with the
+	// dispatcher's lock held, so it must answer quickly (a cached read); while
+	// a read of the tip is still in flight it returns ErrEpicTipPending, and
+	// the dispatcher holds a free slot back from ready beads for that epic.
 	EpicBranchTip func(ctx context.Context, repo hubstore.Repo, epicID string) (string, error)
 	// ResolveAcceptance is the repository's [acceptance] policy; only mode
 	// "required" dispatches acceptance.
@@ -52,21 +54,31 @@ type AcceptanceHooks struct {
 	EmitWake func(ctx context.Context, e supervisorflows.WakeException)
 }
 
+// ErrEpicTipPending is EpicBranchTip's answer while the tip is being read: the
+// epic may need an acceptance run, so a free slot is kept for it rather than
+// leased to a ready bead (otherwise the first slot freed after a busy spell
+// would always go to a bead).
+var ErrEpicTipPending = errors.New("epic branch tip read in flight")
+
 func (h *AcceptanceHooks) dispatches() bool {
 	return h != nil && h.EpicBranchTip != nil && h.ResolveAcceptance != nil
 }
 
-// dispatchAcceptanceLocked leases every finished epic drain of repo whose
-// acceptance needs a run at its epic/<id> tip. The epic's acceptance_json is
-// stamped running at the tip before the lease is pushed. Only a Vault mint
-// failure is returned (errVaultMint).
+// dispatchAcceptanceLocked leases, in drains order, every finished epic
+// drain of repo whose acceptance needs a run at its epic/<id> tip, and
+// returns the epic ids it leased and how many finished epics wait on a tip
+// read (ErrEpicTipPending): bead dispatch keeps that many free slots back. It
+// runs before bead dispatch, so a pending acceptance run takes the next free
+// slot ahead of every ready bead. The epic's acceptance_json is stamped
+// running at the tip before the lease is pushed. Only a Vault mint failure is
+// returned (errVaultMint).
 func (d *Dispatcher) dispatchAcceptanceLocked(
 	ctx context.Context, tr beads.Client, repo hubstore.Repo, drains []hubstore.Drain, unfinished []beads.Record,
 	leased []string, workers []*workerState, active map[string]int, now time.Time,
-) error {
+) (accepted []string, tipPending int, err error) {
 	h := d.opts.Acceptance
 	if !h.dispatches() {
-		return nil
+		return nil, 0, nil
 	}
 	index := make(map[string]beads.Record, len(unfinished))
 	for _, rec := range unfinished {
@@ -100,14 +112,25 @@ func (d *Dispatcher) dispatchAcceptanceLocked(
 			p, err := h.ResolveAcceptance(repo)
 			if err != nil {
 				d.log.Warn("hub dispatch: resolving [acceptance]; no acceptance dispatched", "repo", repo.HubRepoID, "err", err)
-				return nil
+				return accepted, tipPending, nil
 			}
 			policy = &p
 		}
 		if policy.Mode.Value != lifecycleconfig.AcceptanceModeRequired {
-			return nil
+			return accepted, tipPending, nil
+		}
+		refused := func(clientID string) bool {
+			_, refused := d.refusals[refusalKey{repo.HubRepoID, dr.BeadID, clientID}]
+			return refused
 		}
 		tip, err := h.EpicBranchTip(ctx, repo, dr.BeadID)
+		if errors.Is(err, ErrEpicTipPending) {
+			// Hold a slot back only for a run some connected worker could take.
+			if pickWorker(workers, RequirementsOf(rec.Labels), active, refused) != nil {
+				tipPending++
+			}
+			continue
+		}
 		if err != nil {
 			d.log.Warn("hub dispatch: reading epic branch tip", "repo", repo.HubRepoID, "epic", dr.BeadID, "err", err)
 			continue
@@ -130,10 +153,7 @@ func (d *Dispatcher) dispatchAcceptanceLocked(
 		if !prev.NeedsRun(tip) {
 			continue
 		}
-		w := pickWorker(workers, RequirementsOf(fresh.Labels), active, func(clientID string) bool {
-			_, refused := d.refusals[refusalKey{repo.HubRepoID, dr.BeadID, clientID}]
-			return refused
-		})
+		w := pickWorker(workers, RequirementsOf(fresh.Labels), active, refused)
 		if w == nil {
 			continue
 		}
@@ -148,12 +168,13 @@ func (d *Dispatcher) dispatchAcceptanceLocked(
 		if ok {
 			w.freeSlots--
 			active[w.ClientID]++
+			accepted = append(accepted, epicID)
 		}
 		if err != nil {
-			return err
+			return accepted, tipPending, err
 		}
 	}
-	return nil
+	return accepted, tipPending, nil
 }
 
 // finishedForAcceptance reports whether epic has nothing unfinished under it
@@ -231,9 +252,10 @@ func (d *Dispatcher) resetAcceptanceLocked(tr beads.Client, epicID string, now t
 // remediation child beads are filed (deduplicated) or an escalation wake is
 // queued, and the epic bead is released back to open. Whatever the outcome,
 // a missing, malformed or wrongly pinned manifest escalates. It returns a
-// short summary for the lease's end reason; an error leaves the lease live,
-// so it expires and the run is re-dispatched (remediation beads already filed
-// are found again by their dedup line).
+// short summary for the lease's end reason; an error leaves the lease
+// completing and the saved report is retried (remediation beads already filed
+// are found again by their dedup line, and a verdict already written is only
+// given back).
 func (d *Dispatcher) acceptanceReportLocked(
 	ctx context.Context, tr beads.Client, l hubstore.Lease, who, outcome, detail string, now time.Time,
 ) (string, error) {
@@ -253,6 +275,11 @@ func (d *Dispatcher) acceptanceReportLocked(
 		summary := fmt.Sprintf("acceptance report ignored: state is %s", prev.Status)
 		if err := tr.Release(epicID, fmt.Sprintf("%s %s %s", NoteAcceptance, who, summary)); err != nil {
 			return "", err
+		}
+		if prev.Status == acceptance.StatusEscalated {
+			// A retry after the verdict was written but the release failed
+			// must not lose the escalation; the wake dedups by head SHA.
+			d.wakeQueue = append(d.wakeQueue, escalationWake(l.HubRepoID, epicID, prev.HeadSHA, prev.EscalationReason))
 		}
 		return summary, nil
 	}

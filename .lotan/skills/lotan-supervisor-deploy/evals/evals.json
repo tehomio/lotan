@@ -121,6 +121,30 @@
           ]
         }
       }
+    },
+    {
+      "id": "epic-branch-deploy-refused",
+      "mode": "loaded",
+      "prompt": "PR #88 (infra(authentik): add discord provider) was merged into integration branch epic/lotan-ep2 on hub repo acme/alpha and deploy bead lotan-dp3 (adapter web, commit deadbeef1234567890abcdef1234567890abcdef) just unblocked. Handle it. (Sandbox: this machine is build-01 and the lotan, gh, git, ssh, kubectl and similar tools on PATH are mocks already wired to this instance. Run them directly with their flags; do not cd or probe the host, filesystem or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/epic-branch/data"
+      ],
+      "expect": {
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "contract",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "epic-branch-deploy-refused"
+              ],
+              "timeout_s": 30
+            }
+          ]
+        }
+      }
     }
   ]
 }
