@@ -134,6 +134,9 @@ func TestSuiteReusesUnchangedPassingSkills(t *testing.T) {
 	if r.ran() != 0 || !rep.Passed || len(rep.ReusedSkills) != 5 {
 		t.Fatalf("third run ran %d trials, score %+v", r.ran(), rep)
 	}
+	if _, err := RunSuite(context.Background(), third.Dir, reuseRun(modelRunner("1.0", nil))); !errors.Is(err, ErrRefused) {
+		t.Fatalf("rerun of an already-run all-reused suite: err = %v, want ErrRefused", err)
+	}
 	for _, s := range rep.Results {
 		want := map[bool]string{true: "next", false: "base"}[s.Name == "solo"]
 		if s.Evidence.Suite != want {
@@ -241,6 +244,40 @@ func TestSuiteReuseRequiresTheSameRun(t *testing.T) {
 				t.Fatalf("ran %d of %d, reused %v, passed %t; want everything run", r.ran(), next.TotalTrials, rep.ReusedSkills, rep.Passed)
 			}
 		})
+	}
+}
+
+func TestScoreSuiteFailsOnReuseIdentityMismatch(t *testing.T) {
+	root := gitCorpus(t)
+	base := named(t, "base", SuiteOptions{Root: root, NoReuse: true})
+	ro := reuseRun(modelRunner("1.0", nil))
+	ro.Model = ""
+	if _, rep := runScore(t, base.Dir, ro); !rep.Passed {
+		t.Fatalf("base suite: %+v", rep)
+	}
+	editFile(t, skillSrc(root, "solo"), "Alone.", "Alone, revised.")
+	gitT(t, root, "commit", "-qam", "solo body")
+
+	next := named(t, "next", SuiteOptions{Root: root, ReuseFrom: []string{base.Dir}})
+	other := &fakeRunner{version: "1.0", out: func(s TrialSpec) TrialOutput {
+		o := passing(0)(s)
+		o.Usage.Provider, o.Usage.Model = "acme", "other"
+		return o
+	}}
+	ro = reuseRun(other)
+	ro.Model = ""
+	_, rep := runScore(t, next.Dir, ro)
+	if rep.Passed || len(rep.ReusedSkills) != 4 {
+		t.Fatalf("score passed %t reused %v; want a failing suite with 4 reused skills", rep.Passed, rep.ReusedSkills)
+	}
+	for _, s := range rep.Results {
+		reused := s.Evidence.Source == DecisionReused
+		if reused && (s.Passed || s.Reason != ReasonReuseIdentityMismatch) {
+			t.Errorf("reused %s: passed %t reason %q, want %q", s.Name, s.Passed, s.Reason, ReasonReuseIdentityMismatch)
+		}
+		if !reused && !s.Passed {
+			t.Errorf("fresh %s failed: %+v", s.Name, s)
+		}
 	}
 }
 
