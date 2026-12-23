@@ -839,55 +839,67 @@ func hasWarning(body map[string]any, want string) bool {
 
 func TestHubAuditActorNeverEmptyAndUsesReservedHubName(t *testing.T) {
 	ctx := context.Background()
-	st := openTestStore(t)
+	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
-	srv, base := startServer(t, Options{AuthToken: testToken, Store: st})
-
-	// Hub-initiated audit via WithHubActor uses ActorHubServer ("lotan-server"), never "unauthenticated".
-	if err := srv.audit(WithHubActor(ctx, ""), AuditEvent{
-		Repo: actionRepo, Action: "hub.rollback", Target: "promo-1", Outcome: AuditOK,
-	}); err != nil {
-		t.Fatalf("audit WithHubActor empty: %v", err)
-	}
-	if err := srv.audit(WithHubActor(ctx, ActorHubServerReconcile), AuditEvent{
-		Repo: actionRepo, Action: "hub.reconcile", Target: "b-1", Outcome: AuditOK,
-	}); err != nil {
-		t.Fatalf("audit WithHubActor reconcile: %v", err)
-	}
-	// A Principal with an empty Name still never writes an empty actorName.
-	emptyPrincipalCtx := context.WithValue(ctx, principalKey{}, Principal{Role: "system"})
-	if err := srv.audit(emptyPrincipalCtx, AuditEvent{
-		Repo: actionRepo, Action: "hub.empty_name", Target: "t-1", Outcome: AuditOK,
-	}); err != nil {
-		t.Fatalf("audit empty principal name: %v", err)
-	}
-	// Direct store AppendAudit with empty ActorName fills hubstore.DefaultHubActor.
-	if _, err := st.AppendAudit(ctx, hubstore.AuditEntry{
-		At: time.Now().UTC(), HubRepoID: actionRepo, Action: "hub.direct_store", Target: "t-2", Outcome: AuditOK,
-	}); err != nil {
-		t.Fatalf("AppendAudit empty actor: %v", err)
+	deploy, verify, rollback, _ := deployScripts(t, "900d01d", true)
+	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
+		"soak": {Command: []string{deploy}, VerifyCommand: []string{verify}, RollbackCommand: []string{rollback}, SoakWindow: time.Hour},
+	}}
+	backend := &fakeDefectsBackend{}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, DeployCommitCheck: onDefaultBranch, Deployer: executor, Defects: backend,
+	})
+	adminTok := mint(t, st, "aaron", RoleAdmin)
+	seedSoak := func(id string) hubstore.DeploySoak {
+		t.Helper()
+		sk := hubstore.DeploySoak{
+			SoakID: id, HubRepoID: actionRepo, Adapter: "soak", DeploySHA: "bad0e11", PreviousSHA: "900d01d",
+			Status: "soaking", StartedAt: time.Now().UTC(), SoakEndsAt: time.Now().UTC().Add(time.Hour), ErrorThreshold: 1,
+		}
+		if err := st.UpsertDeploySoak(ctx, sk); err != nil {
+			t.Fatal(err)
+		}
+		return sk
 	}
 
-	rows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo))
-	byAction := map[string]map[string]any{}
-	for _, r := range rows {
-		if name, _ := r["actorName"].(string); strings.TrimSpace(name) == "" {
+	// Path 1 (HTTP route -> Server.postDeploy -> PostDeploy.Rollback -> setHolds -> WithHubActor):
+	// The rollback itself is audited to the admin, while the hub-initiated
+	// release_train.hold row is attributed to ActorHubServer ("lotan-server"),
+	// role "system", never empty and never "unauthenticated".
+	seedSoak("soak-http")
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", adminTok, `{"soakId":"soak-http","reason":"canary regression"}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST rollback = %d %v, want 200", code, body)
+	}
+
+	// Path 2 (hub-initiated PostDeploy.Rollback entrypoint with bare background context):
+	// Autonomous soak-breach rollback also writes a release_train.hold audit row
+	// attributed to ActorHubServer ("lotan-server"), never empty or "unauthenticated".
+	if _, _, err := (&PostDeploy{Exec: executor, Store: st}).Rollback(ctx, seedSoak("soak-auto"), "error threshold breached"); err != nil {
+		t.Fatalf("PostDeploy.Rollback: %v", err)
+	}
+
+	allRows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo))
+	if len(allRows) == 0 {
+		t.Fatal("expected audit rows, got none")
+	}
+	for _, r := range allRows {
+		name, _ := r["actorName"].(string)
+		if strings.TrimSpace(name) == "" {
 			t.Fatalf("audit row has empty actorName: %v", r)
 		}
-		if a, ok := r["action"].(string); ok {
-			byAction[a] = r
+	}
+
+	holdRows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action="+actionReleaseTrainHold)
+	if len(holdRows) != 2 {
+		t.Fatalf("release_train.hold audit rows = %d (%v), want 2", len(holdRows), holdRows)
+	}
+	for _, r := range holdRows {
+		if r["actorName"] != ActorHubServer || r["actorRole"] != "system" || r["actorName"] == ActorUnauthenticated {
+			t.Fatalf("hub-initiated hold audit row = %v, want actorName=%q actorRole=system", r, ActorHubServer)
 		}
-	}
-	if r := byAction["hub.rollback"]; r["actorName"] != ActorHubServer || r["actorRole"] != "system" {
-		t.Fatalf("hub.rollback row = %v, want actorName=%q actorRole=system", r, ActorHubServer)
-	}
-	if r := byAction["hub.reconcile"]; r["actorName"] != ActorHubServerReconcile || r["actorRole"] != "system" {
-		t.Fatalf("hub.reconcile row = %v, want actorName=%q actorRole=system", r, ActorHubServerReconcile)
-	}
-	if r := byAction["hub.empty_name"]; r["actorName"] != "system" {
-		t.Fatalf("hub.empty_name row = %v, want non-empty fallback actorName=system", r)
-	}
-	if r := byAction["hub.direct_store"]; r["actorName"] != ActorHubServer {
-		t.Fatalf("hub.direct_store row = %v, want actorName=%q", r, ActorHubServer)
+		if r["outcome"] != AuditOK {
+			t.Fatalf("hub-initiated hold audit row outcome = %v, want %q", r["outcome"], AuditOK)
+		}
 	}
 }

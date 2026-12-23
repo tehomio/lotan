@@ -42,13 +42,16 @@ var errNoAuditStore = errors.New("no hub store is configured for the action audi
 
 // WithHubActor attaches a hub-initiated system principal to ctx so server-side
 // audit rows are attributed to a reserved hub actor name rather than
-// ActorUnauthenticated. An empty name defaults to ActorHubServer.
+// ActorUnauthenticated. An empty name defaults to ActorHubServer. Any
+// request-scoped declared actor hint is cleared so hub-initiated rows do not
+// inherit a caller's X-Lotan-Actor header.
 func WithHubActor(ctx context.Context, name string) context.Context {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = ActorHubServer
 	}
-	return context.WithValue(ctx, principalKey{}, Principal{Role: "system", Name: name})
+	ctx = context.WithValue(ctx, principalKey{}, Principal{Role: "system", Name: name})
+	return context.WithValue(ctx, declaredActorKey{}, "")
 }
 
 // audit appends ev to hub_action_audit, attributed to the Principal on ctx

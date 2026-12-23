@@ -1290,6 +1290,30 @@ func TestReleaseQualificationRecordedUngatedButSuppressesAutoAdvanceWhileOwned(t
 	if p, err := st.GetReleasePlan(ctx, "plan-patch-unowned"); err != nil || p.State != hubstore.ReleasePlanPromoting {
 		t.Fatalf("unowned plan state after passed qual = %+v, %v; want promoting", p, err)
 	}
+
+	// If the release-owner record cannot be read, qualification evidence is still
+	// recorded, but auto-advance stays suppressed (fail closed).
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", supTok, `{
+		"planId": "plan-patch-corrupt-owner",
+		"title": "fix(cli): patch under corrupt owner",
+		"changedFiles": ["internal/cli/help.go"]
+	}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST patch plan for corrupt owner = %d", code)
+	}
+	if err := st.PutFlowState(ctx, hubstore.FlowState{
+		FlowName: hubstore.ReleaseOwnerFlowName, StateKey: actionRepo, StateJSON: "{corrupt", UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed corrupt release owner: %v", err)
+	}
+	sha3 := "3333333333333333333333333333333333333333"
+	if code, qBody = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+		`{"planId":"plan-patch-corrupt-owner","headSha":%q,"status":"passed"}`, sha3)); code != http.StatusCreated || qBody["status"] != hubstore.ReleaseQualPassed {
+		t.Fatalf("POST qual with corrupt owner = %d %v, want 201 passed", code, qBody)
+	}
+	if p, err := st.GetReleasePlan(ctx, "plan-patch-corrupt-owner"); err != nil || p.State != hubstore.ReleasePlanActive || p.RCHeadSHA != sha3 {
+		t.Fatalf("plan state with corrupt owner = %+v, %v; want active (fail-closed) with headSha=%q", p, err, sha3)
+	}
 }
 
 func TestReleasePromotionFailedSoakNeverGatedByReleaseOwner(t *testing.T) {
