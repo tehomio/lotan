@@ -3,6 +3,7 @@ package bench_test
 import (
 	"context"
 	"errors"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -379,4 +380,100 @@ func TestExecuteWiresVersionBlockedPathsJudgeModelAndPillarPass(t *testing.T) {
 			t.Errorf("invalid trial %s: status=%s error=%q, want invalid with boom-stderr", tr.TrialID, tr.Status, tr.Error)
 		}
 	}
+}
+
+func TestExecuteTaskFilterAndFailClosedMaxCostUSD(t *testing.T) {
+	repo, _, d := benchFixture(t)
+	twoArm := bench.Matrix{Name: "pair", Arms: []bench.Arm{
+		{Name: bench.ArmBare},
+		{Name: bench.ArmFullBaseline, Context: true, Skills: true, Persona: true},
+	}}
+
+	t.Run("TaskFilter runs only selected tasks and refuses unknown IDs", func(t *testing.T) {
+		h := &fakeHarness{}
+		opts := execOpts(repo, h)
+		opts.Repeats = 1
+		opts.TaskFilter = []string{"ctx-01"}
+		run, err := bench.Execute(context.Background(), d, twoArm, opts)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if len(run.Trials) != 2 {
+			t.Fatalf("trials = %d, want 2 (1 task * 2 arms * 1 repeat)", len(run.Trials))
+		}
+		for _, tr := range run.Trials {
+			if tr.TaskID != "ctx-01" {
+				t.Errorf("unexpected task %q in filtered run", tr.TaskID)
+			}
+		}
+
+		opts.TaskFilter = []string{"nonexistent-task"}
+		if _, err := bench.Execute(context.Background(), d, twoArm, opts); !errors.Is(err, evalcore.ErrRefused) {
+			t.Fatalf("unknown TaskFilter err = %v, want ErrRefused", err)
+		}
+	})
+
+	t.Run("MaxCostUSD refuses invalid caps", func(t *testing.T) {
+		for _, bad := range []float64{-1, math.NaN(), math.Inf(1)} {
+			h := &fakeHarness{}
+			opts := execOpts(repo, h)
+			opts.MaxCostUSD = bad
+			if _, err := bench.Execute(context.Background(), d, twoArm, opts); !errors.Is(err, evalcore.ErrRefused) {
+				t.Errorf("MaxCostUSD=%v err = %v, want ErrRefused", bad, err)
+			}
+		}
+	})
+
+	t.Run("MaxCostUSD halts unstarted trials when cap is reached", func(t *testing.T) {
+		h := &fakeHarness{}
+		opts := execOpts(repo, h)
+		opts.Repeats = 2
+		opts.Parallel = 1
+		opts.TaskFilter = []string{"ctx-01", "repo-01"} // 2 tasks * 2 arms * 2 repeats = 8 trials
+		// Each fakeHarness trial has Input=100+len, Output=50 at $1/M in, $2/M out -> ~$0.0002.
+		// Setting MaxCostUSD very small guarantees the first completed trial trips the cap.
+		opts.MaxCostUSD = 0.00001
+		run, err := bench.Execute(context.Background(), d, twoArm, opts)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if run.Status != bench.RunBudgetExceeded {
+			t.Fatalf("status = %q, want %q", run.Status, bench.RunBudgetExceeded)
+		}
+		if h.count() >= 8 {
+			t.Fatalf("started %d trials, expected unstarted trials to be halted", h.count())
+		}
+		var missing int
+		for _, tr := range run.Trials {
+			if tr.Status == evalcore.StatusMissing {
+				missing++
+			}
+		}
+		if missing == 0 {
+			t.Fatal("expected missing trials after budget halt")
+		}
+	})
+
+	t.Run("MaxCostUSD fails closed on unpriced model", func(t *testing.T) {
+		h := &fakeHarness{}
+		opts := execOpts(repo, h)
+		opts.Repeats = 1
+		opts.Parallel = 1
+		opts.TaskFilter = []string{"ctx-01", "repo-01"} // 4 trials
+		opts.Prices = &pricing.PriceTable{Version: "empty", Currency: "USD"}
+		opts.MaxCostUSD = 10.0
+		run, err := bench.Execute(context.Background(), d, twoArm, opts)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if run.Status != bench.RunBudgetExceeded {
+			t.Fatalf("status = %q, want %q", run.Status, bench.RunBudgetExceeded)
+		}
+		if h.count() != 1 {
+			t.Fatalf("started %d trials, want 1 (fail closed on first unpriced trial)", h.count())
+		}
+		if !strings.Contains(run.VerdictReason, "no price for model") {
+			t.Errorf("verdict reason = %q, want unpriced-model explanation", run.VerdictReason)
+		}
+	})
 }

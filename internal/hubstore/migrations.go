@@ -386,16 +386,133 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 			`ALTER TABLE hub_leases ADD COLUMN report_detail TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		version: 9,
+		// Agentic release pipeline: release plans, RC qualifications, and
+		// ringed promotions.
+		statements: []string{
+			`CREATE TABLE hub_release_plans (
+  plan_id                   TEXT PRIMARY KEY,
+  hub_repo_id               TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  archetype                 TEXT NOT NULL CHECK (archetype IN ('versioned-artifact','staged-monorepo','continuous-gitops')),
+  component                 TEXT NOT NULL DEFAULT '',
+  train_kind                TEXT NOT NULL CHECK (train_kind IN ('patch','batchable','solo')),
+  state                     TEXT NOT NULL CHECK (state IN (
+                              'draft','awaiting_plan_approval','active','qualifying',
+                              'awaiting_promotion_approval','promoting','soaking',
+                              'released','frozen','needs_human','cancelled'
+                            )),
+  target_version            TEXT NOT NULL DEFAULT '',
+  risk_score                INTEGER NOT NULL DEFAULT 0,
+  risk_reasons_json         TEXT NOT NULL DEFAULT '[]',
+  items_json                TEXT NOT NULL DEFAULT '[]',
+  migration_versions_json   TEXT NOT NULL DEFAULT '[]',
+  collision_error           TEXT NOT NULL DEFAULT '',
+  requires_plan_approval    INTEGER NOT NULL DEFAULT 0,
+  requires_promote_approval INTEGER NOT NULL DEFAULT 0,
+  requires_staging          INTEGER NOT NULL DEFAULT 0,
+  plan_approval_id          TEXT NOT NULL DEFAULT '',
+  promote_approval_id       TEXT NOT NULL DEFAULT '',
+  rc_tag                    TEXT NOT NULL DEFAULT '',
+  rc_head_sha               TEXT NOT NULL DEFAULT '',
+  rc_cycles_used            INTEGER NOT NULL DEFAULT 0,
+  max_rc_cycles             INTEGER NOT NULL DEFAULT 2,
+  freeze_reason             TEXT NOT NULL DEFAULT '',
+  waiting_reason            TEXT NOT NULL DEFAULT '',
+  created_by                TEXT NOT NULL DEFAULT '',
+  created_at                TEXT NOT NULL,
+  updated_at                TEXT NOT NULL
+)`,
+			`CREATE INDEX idx_hub_release_plans_repo_state ON hub_release_plans (hub_repo_id, state, updated_at DESC)`,
+			`CREATE TABLE hub_release_qualifications (
+  qual_id                   TEXT PRIMARY KEY,
+  hub_repo_id               TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  plan_id                   TEXT NOT NULL DEFAULT '',
+  head_sha                  TEXT NOT NULL,
+  rc_tag                    TEXT NOT NULL DEFAULT '',
+  component                 TEXT NOT NULL DEFAULT '',
+  cycle                     INTEGER NOT NULL DEFAULT 1,
+  status                    TEXT NOT NULL CHECK (status IN ('queued','running','passed','failed','waived','superseded')),
+  layer1_status             TEXT NOT NULL DEFAULT 'pending' CHECK (layer1_status IN ('pending','running','passed','failed','skipped')),
+  layer1_duration_ms        INTEGER NOT NULL DEFAULT 0,
+  layer2_status             TEXT NOT NULL DEFAULT 'pending' CHECK (layer2_status IN ('pending','running','passed','failed','skipped')),
+  layer2_duration_ms        INTEGER NOT NULL DEFAULT 0,
+  staging_status            TEXT NOT NULL DEFAULT 'skipped' CHECK (staging_status IN ('pending','running','passed','failed','skipped')),
+  golden_tier_a_status      TEXT NOT NULL DEFAULT 'pending' CHECK (golden_tier_a_status IN ('pending','passed','failed','skipped')),
+  golden_tier_b_status      TEXT NOT NULL DEFAULT 'skipped' CHECK (golden_tier_b_status IN ('pending','passed','failed','skipped')),
+  golden_cost_usd           DOUBLE PRECISION NOT NULL DEFAULT 0,
+  attestation_json          TEXT NOT NULL DEFAULT '{}',
+  filed_beads_json          TEXT NOT NULL DEFAULT '[]',
+  waived_by                 TEXT NOT NULL DEFAULT '',
+  waiver_role               TEXT NOT NULL DEFAULT '',
+  waiver_reason             TEXT NOT NULL DEFAULT '',
+  started_at                TEXT NOT NULL,
+  completed_at              TEXT,
+  updated_at                TEXT NOT NULL,
+  UNIQUE (hub_repo_id, head_sha, component, cycle)
+)`,
+			`CREATE INDEX idx_hub_release_qual_repo_sha ON hub_release_qualifications (hub_repo_id, head_sha, updated_at DESC)`,
+			`CREATE INDEX idx_hub_release_qual_plan ON hub_release_qualifications (plan_id, cycle DESC)`,
+			`CREATE TABLE hub_release_promotions (
+  promo_id                  TEXT PRIMARY KEY,
+  hub_repo_id               TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  plan_id                   TEXT NOT NULL DEFAULT '',
+  release_tag               TEXT NOT NULL,
+  component                 TEXT NOT NULL DEFAULT '',
+  commit_sha                TEXT NOT NULL,
+  ring                      TEXT NOT NULL CHECK (ring IN ('ring0_rc','ring0_staging','ring1_prod_soak','ring2_fleet')),
+  status                    TEXT NOT NULL CHECK (status IN ('pending','deploying','soaking','healthy','rolled_back','rollback_failed','frozen')),
+  soak_id                   TEXT NOT NULL DEFAULT '',
+  origin_epic               TEXT NOT NULL DEFAULT '',
+  fix_bead_id               TEXT NOT NULL DEFAULT '',
+  failure_reason            TEXT NOT NULL DEFAULT '',
+  started_at                TEXT NOT NULL,
+  completed_at              TEXT,
+  updated_at                TEXT NOT NULL
+)`,
+			`CREATE INDEX idx_hub_release_promo_repo_ring ON hub_release_promotions (hub_repo_id, ring, status, updated_at DESC)`,
+		},
+	},
+}
+
+// LatestSchemaVersion returns the highest migration version defined by hubstore.
+func LatestSchemaVersion() int {
+	maxVer := 0
+	for _, m := range migrations {
+		if m.version > maxVer {
+			maxVer = m.version
+		}
+	}
+	return maxVer
+}
+
+// MigrateTo applies pending migrations up to and including maxVersion on the
+// configured database. It is used by forward-upgrade tests to seed a schema at
+// v(N-1) before starting an RC server.
+func MigrateTo(ctx context.Context, cfg Config, maxVersion int) error {
+	db, d, err := openDB(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	return migrateUpTo(ctx, db, d, maxVersion, time.Now())
 }
 
 // migrate applies every migration not yet recorded in schema_migrations, each
 // in its own transaction. It is idempotent: a fully migrated store is a no-op.
 func migrate(ctx context.Context, db *sql.DB, d dialect, now time.Time) error {
+	return migrateUpTo(ctx, db, d, LatestSchemaVersion(), now)
+}
+
+func migrateUpTo(ctx context.Context, db *sql.DB, d dialect, maxVersion int, now time.Time) error {
 	if _, err := db.ExecContext(ctx,
 		`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return fmt.Errorf("hubstore: create schema_migrations: %w", err)
 	}
 	for _, m := range migrations {
+		if m.version > maxVersion {
+			continue
+		}
 		if err := applyMigration(ctx, db, d, m, now); err != nil {
 			return fmt.Errorf("hubstore: migration v%d: %w", m.version, err)
 		}

@@ -1069,3 +1069,255 @@ export interface DeploySoakList {
   hubRepoId: string;
   soaks: DeploySoakView[];
 }
+
+// The agentic release pipeline (GET/POST /api/v1/repos/{repoId}/release-plans,
+// release-qualifications and release-promotions; internal/hubserver/release_pipeline.go).
+
+/** Where a release plan is in hub_release_plans' state machine. */
+export type ReleasePlanState =
+  | "draft"
+  | "awaiting_plan_approval"
+  | "active"
+  | "qualifying"
+  | "awaiting_promotion_approval"
+  | "promoting"
+  | "soaking"
+  | "released"
+  | "frozen"
+  | "needs_human"
+  | "cancelled";
+
+/** The deterministic risk class: patch is auto-admitted, batchable and solo need a person. */
+export type ReleaseTrainKind = "patch" | "batchable" | "solo";
+
+export type ReleaseArchetype = "versioned-artifact" | "staged-monorepo" | "continuous-gitops";
+
+/** One release plan: its risk profile, migration collision state and RC progress. */
+export interface ReleasePlanView {
+  planId: string;
+  hubRepoId: string;
+  archetype: ReleaseArchetype | (string & {});
+  component: string;
+  trainKind: ReleaseTrainKind | (string & {});
+  state: ReleasePlanState | (string & {});
+  targetVersion: string;
+  riskScore: number;
+  riskReasons: string[];
+  /** Pull requests (#N, pr:N) and epics the plan admits. */
+  items: string[];
+  migrationVersions: number[];
+  /** Non-empty when a migration version collides: the plan is blocked. */
+  collisionError?: string;
+  requiresPlanApproval: boolean;
+  requiresPromoteApproval: boolean;
+  requiresStaging: boolean;
+  planApprovalId?: string;
+  promoteApprovalId?: string;
+  rcTag?: string;
+  rcHeadSha?: string;
+  rcCyclesUsed: number;
+  maxRcCycles: number;
+  freezeReason?: string;
+  waitingReason?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReleasePlanList {
+  plans: ReleasePlanView[];
+}
+
+/** GET .../release-plans/{planId}: the plan with its qualifications. */
+export interface ReleasePlanDetail extends ReleasePlanView {
+  qualifications: ReleaseQualificationView[];
+}
+
+/** GET .../release-plans filters (state is sent comma-joined). */
+export interface ReleasePlanFilter {
+  states?: readonly ReleasePlanState[];
+  component?: string;
+  limit?: number;
+}
+
+export interface ReleasePlanRiskPaths {
+  soloPrefixes?: string[];
+  soloTokens?: string[];
+  migrationFiles?: string[];
+  protoFiles?: string[];
+}
+
+/** One candidate pull request or epic the hub scores into a plan. */
+export interface ReleasePlanCandidate {
+  ref?: string;
+  title?: string;
+  headRef?: string;
+  labels?: string[];
+  beadType?: string;
+  beadLabels?: string[];
+  changedFiles?: string[];
+  diffLines?: number;
+  priorEscapes?: number;
+  targetRepos?: string[];
+  companionRepo?: string;
+  companionEpic?: string;
+  migrationsContent?: string;
+  mainMigrationVersions?: number[];
+  baseMigrationVersions?: number[];
+  riskPaths?: ReleasePlanRiskPaths;
+}
+
+/** The body of POST .../release-plans: candidates, or one candidate's fields inline. */
+export interface ReleasePlanCreateRequest extends Omit<ReleasePlanCandidate, "ref" | "baseMigrationVersions"> {
+  planId?: string;
+  archetype?: ReleaseArchetype;
+  component?: string;
+  targetVersion?: string;
+  maxRcCycles?: number;
+  items?: string[];
+  candidates?: ReleasePlanCandidate[];
+}
+
+export interface ReleaseMigrationCollision {
+  code: string;
+  ref: string;
+  version: number;
+  /** The other candidate or plan claiming version, or "main". */
+  conflict?: string;
+  detail: string;
+}
+
+export interface ReleaseMigrationAssignment {
+  ref: string;
+  versions: number[];
+}
+
+/** The reply (201) of POST .../release-plans. */
+export interface ReleasePlanCreateResult extends ReleasePlanView {
+  collisions?: ReleaseMigrationCollision[];
+  rebaseOrder?: ReleaseMigrationAssignment[];
+}
+
+export type ReleaseQualStatus = "queued" | "running" | "passed" | "failed" | "waived" | "superseded";
+
+/** One RC qualification and its lotan.release.readiness/v1 attestation, pinned to headSha. */
+export interface ReleaseQualificationView {
+  qualId: string;
+  hubRepoId: string;
+  planId?: string;
+  headSha: string;
+  rcTag?: string;
+  component: string;
+  cycle: number;
+  status: ReleaseQualStatus | (string & {});
+  layer1Status: string;
+  layer1DurationMs: number;
+  layer2Status: string;
+  layer2DurationMs: number;
+  /**
+   * Ring 0b staging (lotan-server-staging) status. The hub stores "skipped" when
+   * unset, so on a plan that requires staging "skipped" (or empty) still means
+   * pending; only on a plan without staging does it mean not required.
+   */
+  stagingStatus: string;
+  goldenTierAStatus: string;
+  goldenTierBStatus: string;
+  goldenCostUsd: number;
+  attestation: unknown;
+  filedBeads: string[];
+  waivedBy?: string;
+  waiverRole?: string;
+  waiverReason?: string;
+  startedAt: string;
+  completedAt?: string;
+  updatedAt: string;
+}
+
+export interface ReleaseQualificationList {
+  qualifications: ReleaseQualificationView[];
+}
+
+/** GET .../release-qualifications filters. */
+export interface ReleaseQualificationFilter {
+  planId?: string;
+  headSha?: string;
+  component?: string;
+  status?: ReleaseQualStatus;
+  limit?: number;
+}
+
+/** The body of POST .../release-qualifications (waived is refused: use waive). */
+export interface ReleaseQualificationRecordRequest {
+  qualId?: string;
+  planId?: string;
+  headSha?: string;
+  rcTag?: string;
+  component?: string;
+  cycle?: number;
+  status?: Exclude<ReleaseQualStatus, "waived">;
+  layer1Status?: string;
+  layer1DurationMs?: number;
+  layer2Status?: string;
+  layer2DurationMs?: number;
+  stagingStatus?: string;
+  goldenTierAStatus?: string;
+  goldenTierBStatus?: string;
+  goldenCostUsd?: number;
+  attestation?: unknown;
+  filedBeads?: string[];
+}
+
+export type ReleaseRing = "ring0_rc" | "ring0_staging" | "ring1_prod_soak" | "ring2_fleet";
+
+export type ReleasePromoStatus = "pending" | "deploying" | "soaking" | "healthy" | "rolled_back" | "rollback_failed" | "frozen";
+
+/** One ring of a stable release's promotion. */
+export interface ReleasePromotionView {
+  promoId: string;
+  hubRepoId: string;
+  planId?: string;
+  releaseTag: string;
+  component: string;
+  commitSha: string;
+  ring: ReleaseRing | (string & {});
+  status: ReleasePromoStatus | (string & {});
+  soakId?: string;
+  originEpic?: string;
+  /** The repro-first caused-by fix bead a failed soak filed. */
+  fixBeadId?: string;
+  failureReason?: string;
+  startedAt: string;
+  completedAt?: string;
+  updatedAt: string;
+}
+
+export interface ReleasePromotionList {
+  promotions: ReleasePromotionView[];
+}
+
+/** GET .../release-promotions filters. */
+export interface ReleasePromotionFilter {
+  planId?: string;
+  releaseTag?: string;
+  component?: string;
+  ring?: ReleaseRing;
+  status?: ReleasePromoStatus;
+  limit?: number;
+}
+
+export type ReleaseSoakVerdict = "healthy" | "failed";
+
+/**
+ * The reply of POST .../release-promotions/{promoId}/soak-result: healthy
+ * answers the promotion and the Ring 2 row it opened; failed answers the
+ * frozen train (release hold, patch-only) and the plans it froze.
+ */
+export interface ReleaseSoakResult {
+  promotion: ReleasePromotionView;
+  ring2?: ReleasePromotionView | null;
+  frozenPlans?: number;
+  releaseHold?: boolean;
+  mode?: string;
+  holdReason?: string;
+  fixBeadId?: string;
+}
