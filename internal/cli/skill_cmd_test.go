@@ -508,10 +508,15 @@ func TestSkillEvalCorpusReuseAndEmptyAffected(t *testing.T) {
 	}
 
 	// An unstamped dev build (no clean vcs revision) reuses nothing.
+	// Not even from a suite the same dev build ran.
 	version = "dev"
-	_, _, dev := prepare("dev", "--all", "--reuse-from", base)
-	if code, doc := run(dev, "--approve-model-run"); code != exitOK || doc["trials"] != float64(4) || len(doc["reused"].([]any)) != 0 {
-		t.Fatalf("dev-build run: code=%d doc=%v; want everything run", code, doc)
+	_, _, dev := prepare("dev", "--all", "--no-reuse")
+	if code, doc := run(dev, "--approve-model-run"); code != exitOK || doc["trials"] != float64(4) {
+		t.Fatalf("dev-build base run: code=%d doc=%v", code, doc)
+	}
+	_, _, dev2 := prepare("dev2", "--all", "--reuse-from", dev)
+	if code, doc := run(dev2, "--approve-model-run"); code != exitOK || doc["trials"] != float64(4) || len(doc["reused"].([]any)) != 0 {
+		t.Fatalf("dev-build reusing run: code=%d doc=%v; want everything run", code, doc)
 	}
 }
 

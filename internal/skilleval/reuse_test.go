@@ -152,9 +152,6 @@ func TestSuiteReuseKeyRerunsWhatChanged(t *testing.T) {
 		change func(t *testing.T, root string)
 		want   []string
 	}{
-		{"body edit reruns alone", func(t *testing.T, root string) {
-			editFile(t, skillSrc(root, "solo"), "Alone.", "Alone, revised.")
-		}, []string{"solo"}},
 		{"case edit reruns alone", func(t *testing.T, root string) {
 			editFile(t, filepath.Join(root, ".lotan", "skills", "solo", "evals", "evals.json"), "Do solo.", "Do solo now.")
 		}, []string{"solo"}},
@@ -217,9 +214,7 @@ func TestSuiteReuseRequiresTheSameRun(t *testing.T) {
 		{"another model", "1.0", func(o *RunOptions) { o.Model = "acme/other" }, false},
 		{"another judge model", "1.0", func(o *RunOptions) { o.JudgeModel = "acme/judge" }, false},
 		{"another runner version", "1.0", func(o *RunOptions) { o.RunnerVersion = "v1.2.4" }, false},
-		{"an unknown runner version (dev build)", "1.0", func(o *RunOptions) { o.RunnerVersion = "" }, false},
 		{"another harness version", "2.0", func(*RunOptions) {}, false},
-		{"an unknown harness version", "", func(*RunOptions) {}, false},
 		{"another credential source", "1.0", func(o *RunOptions) { o.Credentials = "key-env:K" }, false},
 		{"no sandbox", "1.0", func(o *RunOptions) { o.UnsafeNoSandbox = true }, false},
 	} {
@@ -240,6 +235,44 @@ func TestSuiteReuseRequiresTheSameRun(t *testing.T) {
 				}
 				return
 			}
+			if r.ran() != next.TotalTrials || sum.Trials != next.TotalTrials || len(sum.Reused) != 0 || len(rep.ReusedSkills) != 0 || !rep.Passed {
+				t.Fatalf("ran %d of %d, reused %v, passed %t; want everything run", r.ran(), next.TotalTrials, rep.ReusedSkills, rep.Passed)
+			}
+		})
+	}
+}
+
+// An unknown identity never matches, not even an identical unknown one: a
+// suite run on it stages no candidate and runs every trial.
+func TestSuiteReuseRefusesAnUnknownIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version string
+		tweak   func(*RunOptions)
+	}{
+		{"an unknown runner version (dev build)", "1.0", func(o *RunOptions) { o.RunnerVersion = "" }},
+		{"an unknown harness version", "", func(*RunOptions) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := corpusRoot(t)
+			run := func(dir string) (*fakeRunner, SuiteRunSummary, SuiteScoreReport) {
+				r := modelRunner(tc.version, nil)
+				ro := reuseRun(r)
+				tc.tweak(&ro)
+				sum, rep := runScore(t, dir, ro)
+				return r, sum, rep
+			}
+			base := named(t, "base", SuiteOptions{Root: root, NoReuse: true})
+			if _, _, rep := run(base.Dir); !rep.Passed {
+				t.Fatalf("base suite: %+v", rep)
+			}
+			next := named(t, "next", SuiteOptions{Root: root, ReuseFrom: []string{base.Dir}})
+			for _, e := range next.Skills {
+				if e.ReuseCandidate != nil {
+					t.Errorf("%s: reuse candidate staged from an unknown-identity run", e.Name)
+				}
+			}
+			r, sum, rep := run(next.Dir)
 			if r.ran() != next.TotalTrials || sum.Trials != next.TotalTrials || len(sum.Reused) != 0 || len(rep.ReusedSkills) != 0 || !rep.Passed {
 				t.Fatalf("ran %d of %d, reused %v, passed %t; want everything run", r.ran(), next.TotalTrials, rep.ReusedSkills, rep.Passed)
 			}

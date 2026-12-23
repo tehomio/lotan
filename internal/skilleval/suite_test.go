@@ -327,17 +327,6 @@ func TestRunMaxCostUSDStopsUnstartedTrialsAndFailsClosed(t *testing.T) {
 	}
 }
 
-// preflightCounter is a fakeRunner that also counts preflight calls.
-type preflightCounter struct {
-	*fakeRunner
-	preflights int
-}
-
-func (p *preflightCounter) Preflight(context.Context, []string) error {
-	p.preflights++
-	return nil
-}
-
 func TestPrepareSuiteAffectedEmptyIsNoOp(t *testing.T) {
 	root := corpusRoot(t)
 	gitT(t, root, "init", "-q")

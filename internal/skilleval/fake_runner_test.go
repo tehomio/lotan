@@ -61,3 +61,14 @@ func (f *fakeRunner) ranSkills() []string {
 	sort.Strings(out)
 	return out
 }
+
+// preflightCounter is a fakeRunner that also counts preflight calls.
+type preflightCounter struct {
+	*fakeRunner
+	preflights int
+}
+
+func (p *preflightCounter) Preflight(context.Context, []string) error {
+	p.preflights++
+	return nil
+}
