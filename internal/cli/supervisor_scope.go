@@ -96,7 +96,7 @@ func newHubAPIClientFor(server config.Server, inRuntime bool, supervisorID strin
 	return &hubAPIClient{
 		base:  base,
 		token: tok,
-		actor: supervisorDeclaredActor(inRuntime, supervisorID),
+		actor: supervisorDeclaredActor(stderr, inRuntime, supervisorID),
 		http:  netutil.NewHTTPClient(supervisorHubQueryTimeout, true),
 	}, nil
 }
@@ -590,7 +590,7 @@ func newCompositeRelay(server config.Server, targets targetResolver, logf func(s
 	c.Hub = supervisorflows.HubRelay{
 		BaseURL: base,
 		Token:   tok,
-		Actor:   supervisorDeclaredActor(inRuntime, ""),
+		Actor:   supervisorDeclaredActor(os.Stderr, inRuntime, ""),
 		HTTP:    netutil.NewHTTPClient(30*time.Second, true),
 	}
 	return c, nil

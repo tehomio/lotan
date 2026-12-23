@@ -12,6 +12,7 @@ import (
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/doltbeads"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
@@ -160,6 +161,9 @@ type ServerRenovateTargets struct {
 	Config     config.SupervisorRenovate
 	Guardrails config.Guardrails
 	Override   func(repo hubstore.Repo) *RenovateRepoOverride
+	// Owners reads each repository's release owner record so the flow does not
+	// merge owner-held pull requests. Nil means no repository is held.
+	Owners ReleaseOwnerReader
 }
 
 // Targets lists all hub repositories as RenovateTargets.
@@ -209,15 +213,35 @@ func (t *ServerRenovateTargets) Targets(ctx context.Context) ([]supervisorflows.
 				}
 			}
 		}
-		out = append(out, supervisorflows.RenovateTarget{
+		target := supervisorflows.RenovateTarget{
 			RepoRoot:   repo.HubRepoID,
 			Renovate:   cfg,
 			Guardrails: guard,
 			Forge:      t.Forge,
 			ClientID:   hubClientPrefix + repo.HubRepoID,
-		})
+		}
+		t.applyReleaseOwner(ctx, repo.HubRepoID, &target)
+		out = append(out, target)
 	}
 	return out, nil
+}
+
+// applyReleaseOwner records the repository's release owner state on target:
+// an admin owner holds its listed and Release Please PRs, and an unreadable
+// record holds every merge.
+func (t *ServerRenovateTargets) applyReleaseOwner(ctx context.Context, hubRepoID string, target *supervisorflows.RenovateTarget) {
+	if t.Owners == nil {
+		return
+	}
+	owner, err := t.Owners.GetReleaseOwner(ctx, hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+	case err != nil:
+		target.ReleaseOwnerHoldAll = true
+	case owner.OwnerRole == hubserver.RoleAdmin:
+		target.ReleaseOwnerHeld = true
+		target.ReleaseOwnerPRs = slices.Clone(owner.PRs)
+	}
 }
 
 // HubRenovateApprovals implements supervisorflows.RenovateApprovals over

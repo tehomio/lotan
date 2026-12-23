@@ -16,7 +16,10 @@ go 1.26.0
 // elsewhere.
 require github.com/BurntSushi/toml v1.6.0
 
-require golang.org/x/sys v0.51.0
+require (
+	golang.org/x/sys v0.51.0
+	golang.org/x/text v0.45.0
+)
 
 require (
 	github.com/go-sql-driver/mysql v1.11.0
@@ -63,7 +66,6 @@ require (
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
 	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/text v0.45.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // indirect
 	google.golang.org/grpc/cmd/protoc-gen-go-grpc v1.6.2 // indirect
