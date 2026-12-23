@@ -78,6 +78,7 @@ func hasDirectPhase(records []events.Event) bool {
 }
 
 // at-1
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Orchestration adherence score components
 func TestScore_FleetLaneFullRun(t *testing.T) {
 	run := fleetRun()
 	sched := []events.Event{poured(runID, "tevel-mol-1")}
@@ -128,6 +129,7 @@ func TestScore_FleetLaneWithoutDeclarationIsNotPoured(t *testing.T) {
 }
 
 // at-2
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Orchestration adherence score components
 func TestSigns_DirectLaneReportsPositionsWithoutDeclaring(t *testing.T) {
 	run := directRun("build-direct.claim", "build-direct.implement", "build-direct.finish")
 
@@ -288,6 +290,7 @@ func deepCopy(t *testing.T, in []events.Event) []events.Event {
 }
 
 // at-6 and at-7
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Orchestration adherence score reads the review gate and the final verb
 func TestScore_FinalVerb(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -328,6 +331,7 @@ func TestScore_FinalVerb(t *testing.T) {
 }
 
 // at-8
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Orchestration adherence score reads the review gate and the final verb
 func TestScore_ReviewGateRan(t *testing.T) {
 	fleetNoGate := []events.Event{}
 	for _, r := range fleetRun() {
@@ -381,6 +385,7 @@ func TestIsBuildPosition(t *testing.T) {
 // Position reports count only worker.phase records whose phase is a Build
 // position; a Build-looking phase on another event, or a non-string phase,
 // is not one.
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Orchestration adherence score components
 func TestScore_PositionReportsCountsOnlyBuildPhases(t *testing.T) {
 	run := []events.Event{
 		phase("build.claim"),
@@ -396,6 +401,7 @@ func TestScore_PositionReportsCountsOnlyBuildPhases(t *testing.T) {
 
 // personas_spawned sums subagent_calls over worker.usage records only, read
 // exactly as telemetry.ParseWorkerUsage reads it.
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Orchestration adherence score components
 func TestScore_PersonasSpawnedMatchesTelemetryParse(t *testing.T) {
 	values := []any{
 		json.Number("3"), json.Number("4.0"), json.Number("2.5"), json.Number("-1"),

@@ -131,6 +131,9 @@ func TestRenderUserGeminiSupervisorSkills(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan offers user-scope `context-*` and `frontier-research-update` wrappers outside repository installs
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Five extracted hidden built-in supervisor plugin skills
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Bundled hidden secondary skill `lotan-supervisor-alerts`
 func TestSkillWrapperForwardsDisableModelInvocation(t *testing.T) {
 	src := "---\nname: lotan-skill-author\ndescription: Route authoring.\ndisable-model-invocation: true\n---\n\n# Router\n"
 	got := renderMap(t, fixture(routerFixture(s(src))))

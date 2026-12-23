@@ -146,6 +146,7 @@ func assertPristineFrom(t *testing.T, root, head, status string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Repo-scoped `lotan update` publishes asset updates via temporary worktree PR
 func TestPublishRepoAssetsOpensAndReusesPRWithoutTouchingCheckout(t *testing.T) {
 	tg, remote, rel, want := publishRepo(t, true)
 	gh := fakeGH(t)
@@ -196,6 +197,7 @@ func TestPublishRepoAssetsAutoMergeRefusedKeepsPROpen(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Repo-scoped `lotan update` publishes asset updates via temporary worktree PR
 func TestPublishRepoAssetsNoOpWhenAssetsMatch(t *testing.T) {
 	tg, remote, _, _ := publishRepo(t, false)
 	gh := fakeGH(t)
@@ -257,6 +259,7 @@ func TestPublishRepoAssetsKeepsLocalBranchWhenUnpublishable(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Repo-scoped `lotan update` publishes asset updates via temporary worktree PR
 func TestPublishRepoAssetsReconcilesNonGitRootInPlace(t *testing.T) {
 	isolateHome(t)
 	isolateState(t)

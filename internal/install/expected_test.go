@@ -14,6 +14,7 @@ import (
 
 // @spec-ref: openspec/specs/lotan/payload/spec.md#The payload and user scope carry the `context-*` suite and `frontier-research-update`
 // @spec-ref: openspec/specs/lotan/payload/spec.md#The payload carries the default tier ladder
+// @spec-ref: openspec/specs/lotan/cli/spec.md#User-scope `lotan init`, `update`, and `verify` publish inlined `agy` and Pi persona agents
 func TestExpectedEntriesIsScopeAware(t *testing.T) {
 	base, err := payload.Entries()
 	if err != nil {
