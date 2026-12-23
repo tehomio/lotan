@@ -356,16 +356,20 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
+			defer func() {
+				h.release(name)
+				h.wakeIfRearmed(func() bool { return h.last[name].IsZero() })
+			}()
 			h.logRun(name, h.run(ctx, name, supervisorflows.TriggerPeriodic))
-			h.release(name)
-			h.wakeIfRearmed(func() bool { return h.last[name].IsZero() })
 		})
 	}
 	if watch {
 		wg.Go(func() {
+			defer func() {
+				h.release(ReleaseTrainFlowName)
+				h.wakeIfRearmed(func() bool { return h.watchedAt.IsZero() })
+			}()
 			h.logRun(ReleaseTrainFlowName, h.watchReleases(ctx))
-			h.release(ReleaseTrainFlowName)
-			h.wakeIfRearmed(func() bool { return h.watchedAt.IsZero() })
 		})
 	}
 	if syncDue {

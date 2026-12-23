@@ -256,6 +256,8 @@ func TestCloseoutTickSkipsARepoWhoseMirrorIsStillCloning(t *testing.T) {
 	}
 	run := newCloneRunner()
 	run.real = true
+	// The slow clone fails once released, so it never reaches the network.
+	run.setFail(slow.GitRemoteURL, errors.New("clone cancelled by the test"))
 	gate := run.gate(slow.GitRemoteURL)
 	m := &Mirrors{Dir: h.mirrors, Runner: run}
 	t.Cleanup(m.waitClones)
@@ -285,7 +287,11 @@ func TestCloseoutTickSkipsARepoWhoseMirrorIsStillCloning(t *testing.T) {
 	case <-time.After(acquireTimeout):
 		t.Fatal("the tick waited on the slow repo's first clone")
 	}
-	<-gate.started
+	select {
+	case <-gate.started:
+	case <-time.After(acquireTimeout):
+		t.Fatal("the slow repo's first clone was never started")
+	}
 	if len(h.forge.Created) != 1 || h.forge.Created[0].Head != branch {
 		t.Fatalf("created PRs = %+v, want the ready repo's integration PR", h.forge.Created)
 	}

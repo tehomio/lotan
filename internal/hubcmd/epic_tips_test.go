@@ -1,11 +1,15 @@
 package hubcmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubstore"
 )
@@ -73,5 +77,26 @@ func TestFailedEpicTipReadWakesTheDispatcherAndAnswersUnknown(t *testing.T) {
 		if sha, err := tips.Tip(t.Context(), repo, "e-1"); err != nil || sha != "" {
 			t.Fatalf("Tip after a failed read = %q, %v; want \"\" (not known) without holding a slot", sha, err)
 		}
+	}
+}
+
+func TestEpicTipReadOfAnUnclonedMirrorWarnsNothing(t *testing.T) {
+	var buf bytes.Buffer
+	notReady := fmt.Errorf("%w: the mirror of org/repo is still being cloned", hubcloseout.ErrMirrorNotReady)
+	tips, gate, woke, _ := newTestEpicTips(t, notReady, errors.New("mirror broken"))
+	tips.log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	repo := hubstore.Repo{HubRepoID: "org/repo"}
+
+	_, _ = tips.Tip(t.Context(), repo, "e-1")
+	gate <- struct{}{}
+	<-woke
+	if buf.Len() != 0 {
+		t.Fatalf("a read of a mirror still being cloned warned: %s", buf.String())
+	}
+	_, _ = tips.Tip(t.Context(), repo, "e-2")
+	gate <- struct{}{}
+	<-woke
+	if !bytes.Contains(buf.Bytes(), []byte("mirror broken")) {
+		t.Fatalf("a real read failure did not warn: %q", buf.String())
 	}
 }

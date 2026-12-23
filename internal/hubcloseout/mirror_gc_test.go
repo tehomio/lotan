@@ -329,3 +329,42 @@ func TestMaintainOrphanMirrorEvictionAndNilRepoSetFailSafe(t *testing.T) {
 		t.Errorf("orphanFresh mirror (< 24h) was evicted prematurely: %v", err)
 	}
 }
+
+// TestMaintainEvictsAStaleFirstCloneOnlyWhenNoCloneIsInFlight: a side
+// directory a stopped server left mid-clone is reclaimed once aged; one a
+// clone is still writing, or a fresh one, is kept.
+func TestMaintainEvictsAStaleFirstCloneOnlyWhenNoCloneIsInFlight(t *testing.T) {
+	m := &Mirrors{Dir: t.TempDir()}
+	now := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	side := func(id string, age time.Duration) string {
+		t.Helper()
+		p := m.Path(id) + cloneSuffix
+		if err := os.MkdirAll(filepath.Join(p, "objects"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "objects", "pack"), []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stale := side("org/stale", 2*time.Hour)
+	inflight := side("org/inflight", 2*time.Hour)
+	fresh := side("org/fresh", time.Minute)
+	m.clones = map[string]*cloneState{filepath.Base(m.Path("org/inflight")): {attempt: &cloneAttempt{done: make(chan struct{})}}}
+
+	res, err := m.Maintain(context.Background(), nil, MirrorGCOptions{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("Maintain: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) || res.ReclaimedBytes <= 0 {
+		t.Errorf("stale side directory kept (%v), reclaimed %d", err, res.ReclaimedBytes)
+	}
+	for _, kept := range []string{inflight, fresh} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s removed: %v", kept, err)
+		}
+	}
+}

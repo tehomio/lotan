@@ -777,14 +777,21 @@ func (t *epicTips) Tip(_ context.Context, repo hubstore.Repo, epicID string) (st
 }
 
 func (t *epicTips) refresh(key string, repo hubstore.Repo, epicID string) {
-	ctx, cancel := context.WithTimeout(t.ctx, epicTipTimeout)
+	// Never wait out a mirror's first clone: the read fails at once with
+	// hubcloseout.ErrMirrorNotReady and answers "" until the next refresh.
+	ctx, cancel := context.WithTimeout(hubcloseout.NoCloneWait(t.ctx), epicTipTimeout)
 	defer cancel()
 	sha, err := t.read(ctx, repo, epicID)
 	t.mu.Lock()
 	e := t.entries[key]
 	e.refreshing, e.served = false, false
 	if err != nil {
-		if t.log != nil && ctx.Err() == nil {
+		switch {
+		case t.log == nil || ctx.Err() != nil:
+		case hubcloseout.OnlyMirrorNotReady(err):
+			// The mirror logs its own first-clone failures once per episode.
+			t.log.Debug("hub acceptance: epic branch tip unknown until the mirror is cloned", "repo", repo.HubRepoID, "epic", epicID, "err", err)
+		default:
 			t.log.Warn("hub acceptance: reading epic branch tip", "repo", repo.HubRepoID, "epic", epicID, "err", err)
 		}
 		sha = ""
