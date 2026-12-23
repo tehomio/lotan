@@ -1178,13 +1178,14 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	qualID := strings.TrimSpace(body.QualID)
 	if body.QualID != "" {
-		if err := validateReleaseID("qualId", body.QualID); err != nil {
-			writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		if qualID == "" {
+			writeError(w, http.StatusBadRequest, "bad-request", "qualId must not be blank")
 			return
 		}
-		if strings.TrimSpace(body.QualID) == "" {
-			writeError(w, http.StatusBadRequest, "bad-request", "qualId must not be blank")
+		if err := validateReleaseID("qualId", qualID); err != nil {
+			writeError(w, http.StatusBadRequest, "bad-request", err.Error())
 			return
 		}
 	}
@@ -1306,7 +1307,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 
 	// Preserve human waivers: a waived qualification row may only be modified by an admin.
 	if !isAdmin(r) {
-		if qualID := strings.TrimSpace(body.QualID); qualID != "" {
+		if qualID != "" {
 			if existing, gerr := st.GetReleaseQualification(r.Context(), qualID); gerr == nil && existing.HubRepoID == repo.HubRepoID &&
 				(existing.Status == hubstore.ReleaseQualWaived || existing.WaivedBy != "") {
 				s.deny(w, r, ev, http.StatusForbidden, "qualification-waived", "waived qualification can only be changed by an admin")
@@ -1339,7 +1340,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		return
 	}
 	qual := hubstore.ReleaseQualification{
-		QualID:            strings.TrimSpace(body.QualID),
+		QualID:            qualID,
 		HubRepoID:         repo.HubRepoID,
 		PlanID:            strings.TrimSpace(body.PlanID),
 		HeadSHA:           headSHA,
@@ -1371,7 +1372,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		saved, err = st.UpsertReleaseQualification(r.Context(), qual)
 	}
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		if isUniqueConstraintError(err) {
 			s.fail(w, r, ev, http.StatusConflict, "qualification-conflict", "qualification could not be recorded")
 			return
 		}
@@ -2290,4 +2291,14 @@ func parsePlanItems(raw string) (prs []int, epics []string) {
 		epics = append(epics, item)
 	}
 	return prs, epics
+}
+
+func isUniqueConstraintError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "UNIQUE constraint failed") ||
+		strings.Contains(msg, "duplicate key value violates unique constraint") ||
+		strings.Contains(msg, "SQLSTATE 23505")
 }

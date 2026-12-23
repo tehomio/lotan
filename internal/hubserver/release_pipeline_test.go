@@ -2562,6 +2562,7 @@ func TestReleaseQualificationQualIDValidationAndConflict(t *testing.T) {
 		id   string
 	}{
 		{"dotdot", ".."},
+		{"padded-dotdot", " .. "},
 		{"slash", "a/b"},
 		{"nul-and-dotdot", "../x\u0000y"},
 		{"over-long", strings.Repeat("a", 5000)},
