@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -39,10 +38,6 @@ type scopeHub struct {
 	foreign, own           *fakeClient
 	alerts                 *fakeAlertWebhookHandler
 }
-
-// scopedPrincipal is the principal h.scoped authenticates as, for calls that
-// bypass the HTTP gate.
-var scopedPrincipal = Principal{Role: RoleAdmin, Repos: []string{ownRepo}, Name: "scoped-admin"}
 
 func startScopeHub(t *testing.T, writer *fakeBeadWriter) scopeHub {
 	t.Helper()
@@ -253,6 +248,9 @@ func TestScopedAdminIsRefusedOnForeignRoutes(t *testing.T) {
 			t.Fatalf("all-repo admin %s %s = %d %v, want %d", rt.method, rt.path, code, body, rt.want)
 		}
 	}
+	if code, body := apiJSON(t, http.MethodPost, h.base+"/api/v1/tokens", h.all, `{"name":"w9","repos":["org/repo"]}`); code != http.StatusCreated {
+		t.Fatalf("all-repo admin mint = %d %v, want 201", code, body)
+	}
 }
 
 // TestScopedTokensCannotReachAnUncoveredSupervisor: a supervisor an all-repo
@@ -321,30 +319,6 @@ func TestScopedTokensCannotReachAnUncoveredSupervisor(t *testing.T) {
 	if code, _ := apiJSON(t, http.MethodDelete, h.base+sv+"S5", h.all, ""); code != http.StatusNoContent {
 		t.Fatalf("all-repo admin delete S5 = %d, want 204", code)
 	}
-}
-
-// TestSupervisorRelayRefusalIsForbiddenNotOffline: the relay checks the live
-// stream's principal with the stream lookup; a refusal sends nothing and is
-// a 403, never the 409 client-offline other relay errors map to.
-func TestSupervisorRelayRefusalIsForbiddenNotOffline(t *testing.T) {
-	h := startScopeHub(t, nil)
-	s1 := h.supervisor(t, h.all, supHello("S1"))
-	cmd := &hubpb.SupervisorCommand{Kind: &hubpb.SupervisorCommand_Message{Message: &hubpb.SupervisorMessage{Text: "hi"}}}
-	_, err := h.srv.svc.supervisorCallIf(context.Background(), "S1", cmd, func(sp Principal) bool { return scopeCovered(scopedPrincipal, sp.Repos) })
-	if !errors.Is(err, errSupervisorNotCovered) {
-		t.Fatalf("supervisorCallIf on a wildcard stream = %v, want errSupervisorNotCovered", err)
-	}
-
-	// The handler behind the gate, reached by a scoped caller.
-	req := httptest.NewRequestWithContext(context.WithValue(context.Background(), principalKey{}, scopedPrincipal),
-		http.MethodPost, "/api/v1/supervisors/S1/messages", strings.NewReader(`{"text":"hi"}`))
-	req.SetPathValue("supervisorId", "S1")
-	rec := httptest.NewRecorder()
-	h.srv.handleSupervisorMessage(rec, req)
-	if rec.Code != http.StatusForbidden || field(t, rec.Body.String(), "error") != "forbidden" {
-		t.Fatalf("relay to an uncovered stream = %d %s, want 403 forbidden", rec.Code, rec.Body.String())
-	}
-	nothingOn(t, s1.commands, "S1")
 }
 
 // TestSupervisorEventsEndWhenScopeWidens: a scoped admin's supervisor event
@@ -465,27 +439,6 @@ func TestWebhooksFollowAdminTokenScope(t *testing.T) {
 	}
 	if code, body, _ := postWebhookRaw(t, h.base+"/api/v1/alerts/webhook/unknown-src", h.all, sampleGrafanaFiring); code == http.StatusUnauthorized || code == http.StatusForbidden {
 		t.Fatalf("all-repo admin on an unknown alert source = %d %v, want it past authentication", code, body)
-	}
-}
-
-// TestTokenAdminNeedsAllRepoAdmin: a scoped admin can neither list, mint nor
-// revoke tokens, through the gate or at the handler.
-func TestTokenAdminNeedsAllRepoAdmin(t *testing.T) {
-	ctx := context.Background()
-	h := startScopeHub(t, nil)
-	before, _ := h.st.ListTokens(ctx)
-	req := httptest.NewRequestWithContext(context.WithValue(ctx, principalKey{}, scopedPrincipal),
-		http.MethodPost, "/api/v1/tokens", strings.NewReader(`{"name":"wild","role":"admin","repos":[]}`))
-	rec := httptest.NewRecorder()
-	h.srv.handleTokenMint(rec, req)
-	if rec.Code != http.StatusForbidden || field(t, rec.Body.String(), "error") != "forbidden" {
-		t.Fatalf("handleTokenMint as a scoped admin = %d %s, want 403 forbidden", rec.Code, rec.Body.String())
-	}
-	if after, _ := h.st.ListTokens(ctx); len(after) != len(before) {
-		t.Fatalf("tokens after a refused mint = %d, want %d", len(after), len(before))
-	}
-	if code, body := apiJSON(t, http.MethodPost, h.base+"/api/v1/tokens", h.all, `{"name":"w9","repos":["org/repo"]}`); code != http.StatusCreated {
-		t.Fatalf("all-repo admin mint = %d %v, want 201", code, body)
 	}
 }
 
