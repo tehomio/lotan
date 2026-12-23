@@ -735,15 +735,6 @@ type beadCreateResponse struct {
 	Drain *drainView `json:"drain"`
 }
 
-// nextDrainRank is one past the highest rank in existing.
-func nextDrainRank(existing []hubstore.Drain) int {
-	rank := 0
-	for _, e := range existing {
-		rank = max(rank, e.Rank+1)
-	}
-	return rank
-}
-
 // dedupLabelPrefix marks a fix bead's dedup key.
 const dedupLabelPrefix = "dedup:"
 
@@ -930,7 +921,7 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 			kind = string(drains.KindEpic)
 		}
 		d := hubstore.Drain{
-			HubRepoID: repo.HubRepoID, BeadID: rec.ID, Kind: kind, Rank: nextDrainRank(existing),
+			HubRepoID: repo.HubRepoID, BeadID: rec.ID, Kind: kind, Rank: hubstore.NextDrainRank(existing),
 			Note: redact.Secrets(strings.TrimSpace(body.DrainNote)), SetBy: actor(r), SetAt: s.auth.now(),
 		}
 		if err := st.PutDrain(r.Context(), d); err != nil {

@@ -294,3 +294,62 @@ func TestServerUnblockSourceUnreadablePRsMarkRepoUnobserved(t *testing.T) {
 		t.Fatalf("parked = %+v, want one PR of unknown state", parked)
 	}
 }
+
+// TestHubActionRelayAppendsAutoAdmittedBlockerAfterExistingDrains pins that
+// auto-admitting a blocker via HubActionRelay.DrainAdd assigns NextDrainRank
+// rather than defaulting to rank 0 ahead of operator-ordered drains.
+func TestHubActionRelayAppendsAutoAdmittedBlockerAfterExistingDrains(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: repoID, RepoName: "tehomio/tevel", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, d := range []hubstore.Drain{
+		{HubRepoID: repoID, BeadID: "tevel-epic", Kind: string(drains.KindEpic), Rank: 1, SetBy: "operator", SetAt: now},
+		{HubRepoID: repoID, BeadID: "tevel-task", Kind: string(drains.KindBead), Rank: 4, SetBy: "operator", SetAt: now},
+	} {
+		if err := st.PutDrain(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tracker := newFakeDoltTracker("tevel",
+		beads.Record{ID: "tevel-blocker-1", Title: "First upstream blocker"},
+		beads.Record{ID: "tevel-blocker-2", Title: "Second upstream blocker"},
+	)
+	relay := &hubsupervisor.HubActionRelay{
+		Store:    st,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return tracker, nil },
+		Now:      func() time.Time { return now },
+	}
+
+	if err := relay.DrainAdd(ctx, "hub:"+repoID, "tevel-blocker-1", "auto-admit blocker 1"); err != nil {
+		t.Fatalf("DrainAdd blocker-1: %v", err)
+	}
+	if err := relay.DrainAdd(ctx, "hub:"+repoID, "tevel-blocker-2", "auto-admit blocker 2"); err != nil {
+		t.Fatalf("DrainAdd blocker-2: %v", err)
+	}
+
+	got, err := st.ListDrains(ctx, repoID)
+	if err != nil {
+		t.Fatalf("ListDrains: %v", err)
+	}
+	type orderEntry struct {
+		bead string
+		rank int
+	}
+	var gotOrder []orderEntry
+	for _, d := range got {
+		gotOrder = append(gotOrder, orderEntry{bead: d.BeadID, rank: d.Rank})
+	}
+	wantOrder := []orderEntry{
+		{bead: "tevel-epic", rank: 1},
+		{bead: "tevel-task", rank: 4},
+		{bead: "tevel-blocker-1", rank: 5},
+		{bead: "tevel-blocker-2", rank: 6},
+	}
+	if !reflect.DeepEqual(gotOrder, wantOrder) {
+		t.Fatalf("drain order = %+v, want %+v", gotOrder, wantOrder)
+	}
+}
