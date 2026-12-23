@@ -663,6 +663,11 @@ type GhState struct {
 	Statuses map[string]GhCombinedStatus `json:"statuses"`
 	PRs      []map[string]any            `json:"prs"`
 	Calls    []ShimCall                  `json:"calls"`
+	// ActionsRuns are the raw workflow_runs objects `gh api --include
+	// repos/{owner}/{repo}/actions/runs` returns (newest first), and
+	// ActionsJobs the jobs of each run by decimal run id.
+	ActionsRuns []map[string]any            `json:"actions_runs,omitempty"`
+	ActionsJobs map[string][]map[string]any `json:"actions_jobs,omitempty"`
 }
 
 // patForbiddenField is what a fine-grained PAT cannot read (checks:read).
@@ -698,6 +703,9 @@ func ghShim(s *shimIO) int {
 			}
 			return s.fail("no pull requests found for %q", pos[0])
 		}
+		if s.args[0] == "api" && slices.Contains(s.args, "--include") {
+			return st.actionsAPI(s)
+		}
 		if s.args[0] == "api" {
 			sha, ok := commitStatusSHA(s.args[1])
 			if !ok {
@@ -711,6 +719,28 @@ func ghShim(s *shimIO) int {
 		}
 		return s.unsupported()
 	})
+}
+
+// actionsAPI answers `gh api --include` for the Actions run list and the jobs
+// of one run attempt: a status line, headers, a blank line and the JSON body.
+func (st *GhState) actionsAPI(s *shimIO) int {
+	path := s.args[len(s.args)-1]
+	var body any
+	switch {
+	case strings.HasPrefix(path, "repos/{owner}/{repo}/actions/runs?"):
+		body = map[string]any{"workflow_runs": st.ActionsRuns}
+	case strings.HasPrefix(path, "repos/{owner}/{repo}/actions/runs/") && strings.Contains(path, "/attempts/"):
+		id, _, _ := strings.Cut(strings.TrimPrefix(path, "repos/{owner}/{repo}/actions/runs/"), "/")
+		body = map[string]any{"jobs": st.ActionsJobs[id]}
+	default:
+		return s.unsupported()
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return s.fail("encode: %v", err)
+	}
+	_, _ = fmt.Fprintf(s.stdout, "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nX-RateLimit-Remaining: 4000\r\n\r\n%s\n", raw)
+	return 0
 }
 
 // commitStatusSHA matches repos/{owner}/{repo}/commits/<sha>/status.
