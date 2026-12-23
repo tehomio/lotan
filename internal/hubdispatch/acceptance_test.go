@@ -3,6 +3,7 @@ package hubdispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +32,7 @@ type accHarness struct {
 	wakes []supervisorflows.WakeException
 }
 
-func newAccHarness(t *testing.T, never []string, metadata string) *accHarness {
+func newAccHarness(t *testing.T, never []string, metadata string, tweaks ...func(*Options)) *accHarness {
 	t.Helper()
 	a := &accHarness{}
 	a.harness = newHarnessWith(t, DefaultReposConfig(), func(o *Options) {
@@ -54,6 +55,9 @@ func newAccHarness(t *testing.T, never []string, metadata string) *accHarness {
 				defer a.mu.Unlock()
 				a.wakes = append(a.wakes, e)
 			},
+		}
+		for _, tweak := range tweaks {
+			tweak(o)
 		}
 	})
 	epic := beads.Bead(accEpic, "Epic", beads.WithField("issue_type", "epic"), beads.WithField("notes", "openspec=my-change"))
@@ -280,4 +284,100 @@ func TestRefusedAcceptanceLeaseResetsToPendingAndRedispatches(t *testing.T) {
 	if st := a.state(); st == nil || st.Status != acceptance.StatusRunning {
 		t.Fatalf("acceptance_json after re-dispatch = %+v, want running", st)
 	}
+}
+
+func TestAcceptanceReportDuringTrackerOutageIsAppliedOnceTheTrackerIsBack(t *testing.T) {
+	pass := acceptance.Report{
+		Schema: acceptance.ReportSchemaV1, EpicID: accEpic, HeadSHA: accTip, Verdict: acceptance.VerdictPass, Summary: "all good",
+	}
+
+	t.Run("pass while the epic cannot be read", func(t *testing.T) {
+		a := newAccHarness(t, nil, "")
+		l, sess := a.dispatch("w")
+		writes := len(a.tracker.MetadataWrites[accEpic])
+		a.tracker.ShowErrors = map[string]error{accEpic: errUnreachable}
+
+		a.report("w", sess, l, leaseReason(t, pass))
+		if err := a.d.Tick(a.ctx); !errors.Is(err, beads.ErrUnreachable) {
+			t.Fatalf("Tick during outage = %v, want the pending report's tracker error", err)
+		}
+		if st := a.lease(l.GetLeaseId()).State; st != hubstore.LeaseCompleting {
+			t.Fatalf("lease during outage = %s, want completing", st)
+		}
+		if n := len(a.tracker.MetadataWrites[accEpic]); n != writes {
+			t.Fatalf("acceptance writes during outage = %d, want %d", n, writes)
+		}
+
+		clear(a.tracker.ShowErrors)
+		a.tick()
+		a.tick()
+
+		if st := a.state(); st == nil || st.Status != acceptance.StatusPassed || st.HeadSHA != accTip {
+			t.Fatalf("acceptance_json = %+v, want passed at %s", st, accTip)
+		}
+		if n := len(a.tracker.MetadataWrites[accEpic]); n != writes+1 {
+			t.Fatalf("acceptance writes = %d, want one more than %d", n, writes)
+		}
+		if st := a.lease(l.GetLeaseId()).State; st != hubstore.LeaseReleased {
+			t.Fatalf("lease = %s, want released", st)
+		}
+		if got, _ := a.tracker.StatusOf(accEpic); got != beads.StatusOpen {
+			t.Fatalf("epic status = %s, want open", got)
+		}
+		if got := a.leases("w"); len(got) != 0 {
+			t.Fatalf("leases after pass = %v, want none", got)
+		}
+	})
+
+	t.Run("remediation whose verdict write fails files its children once", func(t *testing.T) {
+		a := newAccHarness(t, nil, "")
+		l, sess := a.dispatch("w")
+		a.tracker.MetadataErr[accEpic] = errUnreachable
+
+		a.report("w", sess, l, leaseReason(t, failReport(gap("gap-1", "missing-requirement"))))
+		if err := a.d.Tick(a.ctx); !errors.Is(err, beads.ErrUnreachable) {
+			t.Fatalf("Tick during outage = %v, want the pending report's tracker error", err)
+		}
+		if st := a.lease(l.GetLeaseId()).State; st != hubstore.LeaseCompleting {
+			t.Fatalf("lease during outage = %s, want completing", st)
+		}
+
+		delete(a.tracker.MetadataErr, accEpic)
+		a.tick()
+
+		if len(a.tracker.Created) != 1 {
+			t.Fatalf("created = %+v, want the remediation filed once", a.tracker.Created)
+		}
+		if st := a.state(); st == nil || st.Status != acceptance.StatusRemediating || len(st.RemediationBeads) != 1 {
+			t.Fatalf("acceptance_json = %+v, want remediating with one bead", st)
+		}
+		if st := a.lease(l.GetLeaseId()).State; st != hubstore.LeaseReleased {
+			t.Fatalf("lease = %s, want released", st)
+		}
+	})
+
+	t.Run("escalation whose epic release fails still wakes", func(t *testing.T) {
+		fails := map[string]error{}
+		a := newAccHarness(t, nil, "", withOutage(fails))
+		l, sess := a.dispatch("w")
+		fails["Release"] = errUnreachable
+
+		a.report("w", sess, l, "worker finished")
+		if st := a.lease(l.GetLeaseId()).State; st != hubstore.LeaseCompleting {
+			t.Fatalf("lease during outage = %s, want completing", st)
+		}
+
+		clear(fails)
+		a.tick()
+
+		if st := a.state(); st == nil || st.Status != acceptance.StatusEscalated {
+			t.Fatalf("acceptance_json = %+v, want escalated", st)
+		}
+		if len(a.wakes) != 1 || a.wakes[0].Kind != supervisorflows.WakeAcceptanceEscalated {
+			t.Fatalf("wakes = %+v, want one %s", a.wakes, supervisorflows.WakeAcceptanceEscalated)
+		}
+		if st := a.lease(l.GetLeaseId()).State; st != hubstore.LeaseReleased {
+			t.Fatalf("lease = %s, want released", st)
+		}
+	})
 }
