@@ -48,6 +48,7 @@ func commandHandlers(opts options, stdout, stderr io.Writer) map[string]commandH
 		contextSubcommand:    standard(runContextSubcommand),
 		standardsSubcommand:  standard(runStandardsSubcommand),
 		supervisorSubcommand: standard(runSupervisorSubcommand),
+		securitySubcommand:   standard(runSecuritySubcommand),
 		benchSubcommand:      standard(runBenchSubcommand),
 		importSubcommand:     standard(runImportSubcommand),
 		fallbackSubcommand:   standard(runFallbackSubcommand),
