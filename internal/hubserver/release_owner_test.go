@@ -289,6 +289,7 @@ func TestReleaseOwnerRoutesAuthGenerationsAndWake(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+// @spec-drift-reviewed: lotan-xc5p6.20
 func TestReleaseOwnerEnforcementSupervisorRefusalsAndAdminWarnings(t *testing.T) {
 	ctx := context.Background()
 	var clockMu sync.Mutex
