@@ -1088,6 +1088,7 @@ func validateEnterprise(cfg Config, refuseUnknown func(string) error) (Config, e
 		{"notifications", func() error { return validateNotifications(cfg.Notifications) }},
 		{"supervisor", func() error { return validateSupervisor(cfg.Supervisor) }},
 		{"disk", func() error { return validateDisk(cfg.Disk) }},
+		{"release_pipeline", func() error { return validateReleasePipeline(cfg.ReleasePipeline) }},
 	} {
 		if err = refuseUnknown(step.section); err != nil {
 			return Config{}, err

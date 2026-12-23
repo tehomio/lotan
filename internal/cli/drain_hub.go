@@ -341,6 +341,13 @@ func (h *hubDrains) list(only string, status bool) int {
 		if p == nil {
 			continue
 		}
+		if len(p.GetWaitingOn()) > 0 {
+			waiting := make([]string, len(p.GetWaitingOn()))
+			for i, w := range p.GetWaitingOn() {
+				waiting[i] = drainstatus.Blocker{ID: w.GetId(), Status: w.GetStatus(), Priority: int(w.GetPriority()), Title: w.GetTitle()}.Waiting()
+			}
+			lines = append(lines, "  waiting on: "+strings.Join(waiting, ", "))
+		}
 		for _, detail := range []struct {
 			label string
 			ids   []string

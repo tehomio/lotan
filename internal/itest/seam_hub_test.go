@@ -5,8 +5,8 @@ package itest_test
 // Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy, UI
 // API projection, server-hosted supervisor flows, two-phase epic closeout,
 // release-train gate and branch sync, the epic acceptance gate, escaped-defect
-// ingest, soak rollback and circuit breakers (IT-HUB-01..04, 06, 09..13, 15,
-// 20). Every
+// ingest, soak rollback and circuit breakers, and the agentic release pipeline
+// (IT-HUB-01..04, 06, 09..13, 15, 17, 20). Every
 // scenario runs the compiled lotan-server over a real SQLite hub store and
 // compiled lotan loops, stubbing only the external edges: the shared Dolt
 // tracker the hub dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc,
@@ -344,6 +344,7 @@ func grpcCall(t testing.TB, s *Server, token string, fn func(context.Context, hu
 // (including admin-token-file + X-Lotan-Actor).
 func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-xc5p6.20
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-01",
 		Boundary: "hub",
@@ -4150,24 +4151,44 @@ type approvalItem struct {
 //  4. opens a release-pr-merge approval card for a major (1.0.0) PR, returns
 //     409 (leaving the card pending) under release_hold (head-moved is covered
 //     by the hubserver unit test), then returns 200 when clean and audits
-//     approval.decide + pr.merge.
+//     approval.decide + pr.merge;
+//  5. exercises the release-pipeline control plane:
+//     refuses invalid [release_pipeline] startup configs with exit 2; scores a
+//     migrations.go candidate as solo, detects a duplicate migration collision,
+//     approves release-plan-approve, and refuses an incompatible capability PR
+//     merge with 409 release-plan-blocked; holds a green Release Please PR at
+//     SHA1 until an exact-head ReleaseReadiness attestation passes, refuses
+//     RoleSupervisor 403 on /promote and /waive, supersedes SHA1 on SHA2, opens
+//     the gate via RoleAdmin /waive + /promote, and merges at SHA2; freezes a
+//     queued plan via /freeze and reports Ring 1 soak failure via /soak-result,
+//     invoking rollback, release_hold + patch-only, freezing queued plans,
+//     creating a caused-by defect:repro-required fix bead, and emitting SSE.
 func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=lotan-x98c4
-	itest.Register(t, itest.Scenario{
+	// itaudit:drift-reviewed=lotan-xc5p6.20
+	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-12",
 		Boundary: "hub",
 		SpecRefs: []string{
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side Release Please PR lifecycle manager",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release Please merge approval cards and fail-closed server execution",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Trusted per-repo release policy and multi-component epic closeout",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Pre-release RC qualification gate before stable Release Please merge",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Risk-tiered release approval cards and human-only promotion or waiver",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
+			"openspec/specs/lotan/configuration/spec.md#Local-only `[release_pipeline]` config and trusted server `--supervisor-config` bounds",
 		},
 		Invariant: "wiring:server-release-please-pr-lifecycle",
 	})
 	e := NewEnv(t)
 	// Poisoned: the hub must never run gh.
 	e.InstallShim("gh", &GhState{})
-	dolt := StartDolt(t)
+	const originEpic = "app-epic17"
+	dolt := StartDolt(t,
+		DoltIssue{ID: originEpic, Title: "Ship v0.19.0 release pipeline", IssueType: "epic", Priority: 1},
+	)
 
 	keyPath, pub := writeForgeKey(t, e.Root)
 	sha := func(n int) string { return fmt.Sprintf("%040x", 0xbeef0000+n) }
@@ -4427,10 +4448,412 @@ merge_method = "squash"
 		t.Errorf("audit missing ok pr.merge for #13: %+v", gateAudit(t, s, "pr.merge"))
 	}
 
-	// No unhandled REST calls and no gh invocations.
+	// No unhandled REST calls from the Release Please phase.
 	if calls, _, _ := gh.snapshot(); slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "unhandled") }) {
 		t.Errorf("the hub made REST calls the fake does not serve: %v", calls)
 	}
+	s.Stop()
+
+	// 5. Release-pipeline control plane, reusing the
+	// same env, forge key, Dolt, and repos config.
+	if res := refuseServe(ctx, e, "rp-no-forge", "[release_pipeline]\nenabled = true\n"); res.Code != 2 {
+		t.Fatalf("release_pipeline enabled without forge: exit %d\nstderr: %s\nwant exit 2", res.Code, res.Stderr)
+	}
+	if res := refuseServe(ctx, e, "rp-bad-cap", fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\n\n[release_pipeline]\nenabled = true\nagentic_cap = \"25m\"\n",
+		forgeAppID, forgeInstallationID, keyPath)); res.Code != 2 {
+		t.Fatalf("release_pipeline agentic_cap 25m: exit %d\nstderr: %s\nwant exit 2", res.Code, res.Stderr)
+	}
+
+	sha1 := fmt.Sprintf("%040x", 0x17000001)
+	sha2 := fmt.Sprintf("%040x", 0x17000002)
+	capSHA := fmt.Sprintf("%040x", 0x17000003)
+	ghRP := newFakeGitHub(t, pub, []forgePR{
+		{Number: 2, Title: "feat: unrelated capability", Ref: "feature/unrelated", SHA: capSHA, CI: "success", State: "clean"},
+		{Number: 11, Title: "chore(main): release 0.19.0", Ref: "release-please--branches--main", SHA: sha1, CI: "success", State: "clean", Author: "github-actions[bot]", Labels: []string{"autorelease: pending"}},
+	})
+
+	rollbackLog := filepath.Join(e.Root, "rollback.log")
+	deployScript := filepath.Join(e.Root, "deploy.sh")
+	rollbackScript := filepath.Join(e.Root, "rollback.sh")
+	writeFile(t, deployScript, "#!/bin/sh\nexit 0\n", 0o700)
+	writeFile(t, rollbackScript, fmt.Sprintf("#!/bin/sh\nprintf 'rolled-back %%s\\n' \"$LOTAN_FAILED_DEPLOY_SHA\" >> %q\nexit 0\n", rollbackLog), 0o700)
+
+	supCfgRP := filepath.Join(e.Root, "supervisor-rp.toml")
+	writeFile(t, supCfgRP, fmt.Sprintf(`[forge]
+app_id = %d
+installation_id = %d
+private_key_file = %q
+api_url = %q
+timeout = "10s"
+
+[release_prs]
+poll_interval = "100ms"
+nudge_after = "80ms"
+sync_cooldown = "50ms"
+
+[release_pipeline]
+enabled = true
+require_attestation_for_release_pr = true
+
+[deploy]
+default_adapter = "prod-soak"
+
+[deploy.adapters.prod-soak]
+command = [%q]
+timeout = "30s"
+rollback_command = [%q]
+soak_window = "10m"
+
+[repos.%q.release]
+mode = "release-please"
+workflow_name = "release-please"
+release_pr_merge = "auto"
+allow_no_checks = true
+merge_method = "squash"
+
+[repos.%[7]q.release_pipeline]
+archetype = "versioned-artifact"
+prod_soak_adapter = "prod-soak"
+freeze_on_soak_failure = true
+auto_file_fix_bead = true
+`, forgeAppID, forgeInstallationID, keyPath, ghRP.URL, deployScript, rollbackScript, hubRepoName), 0o600)
+
+	rpDBPath := filepath.Join(e.Root, "hub", "hub-rp.sqlite")
+	rpDBDSN := "file:" + filepath.ToSlash(rpDBPath) + "?_pragma=synchronous(OFF)"
+	sRP := e.StartServer("--db-dsn", rpDBDSN, "--repos-config", reposCfg, "--supervisor-config", supCfgRP)
+	waitHubRepo(t, sRP)
+	hasSSE := watchHubSSE(t, sRP)
+
+	code, body = hubCall(t, sRP, http.MethodPost, "/api/v1/tokens", sRP.Token, map[string]any{
+		"name": "sup-rp", "role": "supervisor", "repos": []string{hubRepoName},
+	})
+	if code != http.StatusOK && code != http.StatusCreated {
+		t.Fatalf("mint supervisor token = %d %s", code, body)
+	}
+	var minted struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &minted); err != nil || minted.Token == "" {
+		t.Fatalf("decode supervisor token %s (%v)", body, err)
+	}
+	supToken := minted.Token
+
+	const migV10 = `package hubstore
+var migrations = []migration{
+	{version: 1}, {version: 2}, {version: 3}, {version: 4}, {version: 5},
+	{version: 6}, {version: 7}, {version: 8}, {version: 9}, {version: 10},
+}
+`
+	var planA struct {
+		PlanID         string `json:"planId"`
+		TrainKind      string `json:"trainKind"`
+		State          string `json:"state"`
+		PlanApprovalID string `json:"planApprovalId"`
+		CollisionError string `json:"collisionError"`
+	}
+	code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-plans", sRP.Token, map[string]any{
+		"planId":                "plan-solo-17",
+		"archetype":             "versioned-artifact",
+		"targetVersion":         "0.19.0",
+		"title":                 "feat: add migration v10",
+		"items":                 []string{originEpic},
+		"changedFiles":          []string{"internal/hubstore/migrations.go"},
+		"migrationsContent":     migV10,
+		"mainMigrationVersions": []int{1, 2, 3, 4, 5, 6, 7, 8, 9},
+	})
+	if code != http.StatusCreated || json.Unmarshal(body, &planA) != nil ||
+		planA.TrainKind != "solo" || planA.State != "awaiting_plan_approval" || planA.PlanApprovalID == "" || planA.CollisionError != "" {
+		t.Fatalf("POST /release-plans (solo migration) = %d %s; want 201 solo awaiting_plan_approval with planApprovalId", code, body)
+	}
+
+	var planCollide struct {
+		PlanID         string `json:"planId"`
+		TrainKind      string `json:"trainKind"`
+		PlanApprovalID string `json:"planApprovalId"`
+		CollisionError string `json:"collisionError"`
+	}
+	code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-plans", sRP.Token, map[string]any{
+		"planId":                "plan-collide-17",
+		"archetype":             "versioned-artifact",
+		"title":                 "feat: colliding migration v10",
+		"changedFiles":          []string{"internal/hubstore/migrations.go"},
+		"migrationsContent":     migV10,
+		"mainMigrationVersions": []int{1, 2, 3, 4, 5, 6, 7, 8, 9},
+	})
+	if code != http.StatusCreated || json.Unmarshal(body, &planCollide) != nil ||
+		planCollide.TrainKind != "solo" || !strings.Contains(planCollide.CollisionError, "migration-version-collision") {
+		t.Fatalf("POST /release-plans (collision) = %d %s; want 201 solo with migration-version-collision", code, body)
+	}
+
+	var planList struct {
+		Plans []struct {
+			PlanID string `json:"planId"`
+		} `json:"plans"`
+	}
+	hubGetJSON(t, sRP, hubRepoPath+"/release-plans", &planList)
+	if len(planList.Plans) != 2 {
+		t.Fatalf("GET /release-plans = %+v, want 2 plans", planList.Plans)
+	}
+	var planDetail struct {
+		PlanID string `json:"planId"`
+		State  string `json:"state"`
+	}
+	hubGetJSON(t, sRP, hubRepoPath+"/release-plans/"+planA.PlanID, &planDetail)
+	if planDetail.PlanID != planA.PlanID {
+		t.Fatalf("GET /release-plans/%s = %+v", planA.PlanID, planDetail)
+	}
+
+	if code, body = hubCall(t, sRP, http.MethodPost, "/api/v1/approvals/"+url.PathEscape(planCollide.PlanApprovalID)+"/decide", sRP.Token, map[string]string{
+		"decision": "rejected", "note": "duplicate migration v10",
+	}); code != http.StatusOK {
+		t.Fatalf("reject colliding plan approval = %d %s, want 200", code, body)
+	}
+	if code, body = hubCall(t, sRP, http.MethodPost, "/api/v1/approvals/"+url.PathEscape(planA.PlanApprovalID)+"/decide", sRP.Token, map[string]string{
+		"decision": "approved", "note": "admit solo plan",
+	}); code != http.StatusOK {
+		t.Fatalf("approve release-plan-approve = %d %s, want 200", code, body)
+	}
+
+	if code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/prs/2/merge", sRP.Token, map[string]string{
+		"headSha": capSHA,
+	}); code != http.StatusConflict || gateError(body) != "release-plan-blocked" {
+		t.Fatalf("merge incompatible capability PR #2 = %d %s, want 409 release-plan-blocked", code, body)
+	}
+	if !slices.ContainsFunc(gateAudit(t, sRP, "pr.merge"), func(r gateAuditRow) bool {
+		return r.Outcome == "denied" && r.Target == "#2"
+	}) {
+		t.Errorf("expected denied pr.merge audit row for #2, got %+v", gateAudit(t, sRP, "pr.merge"))
+	}
+
+	var freezeTarget struct {
+		PlanID string `json:"planId"`
+	}
+	code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-plans", sRP.Token, map[string]any{
+		"planId":        "plan-freeze-17",
+		"archetype":     "versioned-artifact",
+		"targetVersion": "0.19.2",
+		"title":         "fix: freeze target",
+		"changedFiles":  []string{"README.md"},
+	})
+	if code != http.StatusCreated || json.Unmarshal(body, &freezeTarget) != nil {
+		t.Fatalf("POST /release-plans (freeze target) = %d %s, want 201", code, body)
+	}
+	if code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-plans/"+freezeTarget.PlanID+"/freeze", supToken, map[string]string{
+		"reason": "manual freeze check",
+	}); code != http.StatusOK || !strings.Contains(string(body), `"frozen"`) {
+		t.Fatalf("POST /release-plans/%s/freeze = %d %s, want 200 frozen", freezeTarget.PlanID, code, body)
+	}
+
+	WaitFor(t, hubWait, "ReleasePRManager to hold unattested PR #11", func() bool {
+		p, ok := listReleasePRs(sRP)[11]
+		return ok && p.State == "held" && strings.Contains(p.LastError, "awaiting RC qualification")
+	})
+
+	attSHA1 := map[string]any{
+		"schema":        "lotan.release.readiness/v1",
+		"head_sha":      sha1,
+		"rc_tag":        "v0.19.0-rc.1." + sha1[:7],
+		"plan_id":       planA.PlanID,
+		"cycle":         1,
+		"verdict":       "passed",
+		"layer1":        "passed",
+		"layer2":        "skipped",
+		"golden_tier_a": "passed",
+	}
+	var qual1 struct {
+		QualID string `json:"qualId"`
+		Status string `json:"status"`
+	}
+	code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-qualifications", supToken, map[string]any{
+		"planId":            planA.PlanID,
+		"headSha":           sha1,
+		"rcTag":             "v0.19.0-rc.1." + sha1[:7],
+		"cycle":             1,
+		"status":            "passed",
+		"layer1Status":      "passed",
+		"layer1DurationMs":  12000,
+		"layer2Status":      "skipped",
+		"goldenTierAStatus": "passed",
+		"attestation":       attSHA1,
+	})
+	if code != http.StatusCreated || json.Unmarshal(body, &qual1) != nil || qual1.Status != "passed" {
+		t.Fatalf("POST /release-qualifications (SHA1) = %d %s, want 201 passed", code, body)
+	}
+
+	if code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-plans/"+planA.PlanID+"/promote", supToken, map[string]string{
+		"headSha": sha1, "note": "sup try",
+	}); code != http.StatusForbidden {
+		t.Fatalf("supervisor POST /promote = %d %s, want 403", code, body)
+	}
+	if code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-qualifications/"+qual1.QualID+"/waive", supToken, map[string]string{
+		"headSha": sha1, "reason": "sup try",
+	}); code != http.StatusForbidden {
+		t.Fatalf("supervisor POST /waive = %d %s, want 403", code, body)
+	}
+	deniedAuth := gateAudit(t, sRP, "api.request")
+	for _, needle := range []string{"/promote", "/waive"} {
+		if !slices.ContainsFunc(deniedAuth, func(r gateAuditRow) bool {
+			return r.Outcome == "denied" && r.ActorRole == "supervisor" && strings.Contains(r.Target, needle)
+		}) {
+			t.Errorf("expected denied api.request audit row for supervisor %s, got %+v", needle, deniedAuth)
+		}
+	}
+
+	ghRP.edit(t, 11, func(p *forgePR) { p.SHA = sha2 })
+	var qual2 struct {
+		QualID string `json:"qualId"`
+		Status string `json:"status"`
+	}
+	code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-qualifications", supToken, map[string]any{
+		"planId":            planA.PlanID,
+		"headSha":           sha2,
+		"rcTag":             "v0.19.0-rc.2." + sha2[:7],
+		"cycle":             1,
+		"status":            "failed",
+		"layer1Status":      "failed",
+		"layer1DurationMs":  5000,
+		"layer2Status":      "skipped",
+		"goldenTierAStatus": "failed",
+	})
+	if code != http.StatusCreated || json.Unmarshal(body, &qual2) != nil || qual2.Status != "failed" {
+		t.Fatalf("POST /release-qualifications (SHA2 failed) = %d %s, want 201 failed", code, body)
+	}
+	var qualList struct {
+		Qualifications []struct {
+			QualID  string `json:"qualId"`
+			HeadSHA string `json:"headSha"`
+			Status  string `json:"status"`
+		} `json:"qualifications"`
+	}
+	hubGetJSON(t, sRP, hubRepoPath+"/release-qualifications", &qualList)
+	if !slices.ContainsFunc(qualList.Qualifications, func(q struct {
+		QualID  string `json:"qualId"`
+		HeadSHA string `json:"headSha"`
+		Status  string `json:"status"`
+	}) bool {
+		return q.QualID == qual1.QualID && q.Status == "superseded"
+	}) {
+		t.Fatalf("GET /release-qualifications = %+v, want %s marked superseded", qualList.Qualifications, qual1.QualID)
+	}
+
+	if code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-qualifications/"+qual2.QualID+"/waive", sRP.Token, map[string]string{
+		"headSha": sha2, "reason": "verified transient flake in staging",
+	}); code != http.StatusOK || !strings.Contains(string(body), `"waived"`) {
+		t.Fatalf("admin POST /waive = %d %s, want 200 waived", code, body)
+	}
+	if code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-plans/"+planA.PlanID+"/promote", sRP.Token, map[string]string{
+		"headSha": sha2, "note": "ship v0.19.0",
+	}); code != http.StatusOK || !strings.Contains(string(body), `"promoting"`) {
+		t.Fatalf("admin POST /promote = %d %s, want 200 promoting", code, body)
+	}
+	WaitFor(t, hubWait, "ReleasePRManager to merge attested PR #11 at SHA2", func() bool {
+		_, _, merges := ghRP.snapshot()
+		return slices.ContainsFunc(merges, func(m map[string]string) bool {
+			return m["number"] == "11" && m["sha"] == sha2
+		})
+	})
+
+	var queuedPlan struct {
+		PlanID string `json:"planId"`
+	}
+	code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-plans", sRP.Token, map[string]any{
+		"planId":        "plan-queued-17",
+		"archetype":     "versioned-artifact",
+		"targetVersion": "0.19.1",
+		"title":         "fix: small patch",
+		"changedFiles":  []string{"README.md"},
+	})
+	if code != http.StatusCreated || json.Unmarshal(body, &queuedPlan) != nil {
+		t.Fatalf("POST /release-plans (queued patch) = %d %s, want 201", code, body)
+	}
+
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: hubstore.DriverSQLite, DSN: rpDBPath})
+	if err != nil {
+		t.Fatalf("open hubstore %s: %v", rpDBPath, err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	now := time.Now().UTC()
+	const (
+		soakID  = "soak-ring1-17"
+		promoID = "promo-ring1-17"
+	)
+	if err := st.UpsertDeploySoak(ctx, hubstore.DeploySoak{
+		SoakID:         soakID,
+		HubRepoID:      hubRepoName,
+		Adapter:        "prod-soak",
+		DeploySHA:      sha2,
+		PreviousSHA:    sha1,
+		Status:         "soaking",
+		ErrorThreshold: 1,
+		StartedAt:      now,
+		SoakEndsAt:     now.Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatalf("seed deploy soak: %v", err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID:    promoID,
+		HubRepoID:  hubRepoName,
+		PlanID:     planA.PlanID,
+		ReleaseTag: "v0.19.0",
+		CommitSHA:  sha2,
+		Ring:       hubstore.ReleaseRing1ProdSoak,
+		Status:     hubstore.ReleasePromoSoaking,
+		SoakID:     soakID,
+		OriginEpic: originEpic,
+		StartedAt:  now,
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatalf("seed Ring 1 promotion: %v", err)
+	}
+
+	var soakResp struct {
+		Promotion struct {
+			Status    string `json:"status"`
+			FixBeadID string `json:"fixBeadId"`
+		} `json:"promotion"`
+		ReleaseHold bool   `json:"releaseHold"`
+		Mode        string `json:"mode"`
+		FixBeadID   string `json:"fixBeadId"`
+	}
+	code, body = hubCall(t, sRP, http.MethodPost, hubRepoPath+"/release-promotions/"+promoID+"/soak-result", supToken, map[string]string{
+		"result": "failed",
+		"reason": "5xx spike after v0.19.0 rollout",
+	})
+	if code != http.StatusOK || json.Unmarshal(body, &soakResp) != nil ||
+		soakResp.Promotion.Status != "rolled_back" || !soakResp.ReleaseHold || soakResp.Mode != "patch-only" ||
+		soakResp.FixBeadID == "" {
+		t.Fatalf("POST /release-promotions/%s/soak-result = %d %s, want 200 rolled_back + releaseHold + patch-only + fixBeadId", promoID, code, body)
+	}
+	if raw, err := os.ReadFile(rollbackLog); err != nil || !strings.Contains(string(raw), sha2) {
+		t.Errorf("rollback adapter log = %q (%v), want rollback recorded for %s", string(raw), err, sha2)
+	}
+
+	var frozenDetail struct {
+		State string `json:"state"`
+	}
+	hubGetJSON(t, sRP, hubRepoPath+"/release-plans/"+queuedPlan.PlanID, &frozenDetail)
+	if frozenDetail.State != "frozen" {
+		t.Errorf("queued plan %s state = %q, want frozen", queuedPlan.PlanID, frozenDetail.State)
+	}
+	var promoList struct {
+		Promotions []struct {
+			PromoID   string `json:"promoId"`
+			Status    string `json:"status"`
+			FixBeadID string `json:"fixBeadId"`
+		} `json:"promotions"`
+	}
+	hubGetJSON(t, sRP, hubRepoPath+"/release-promotions?ring=ring1_prod_soak", &promoList)
+	if len(promoList.Promotions) != 1 || promoList.Promotions[0].PromoID != promoID || promoList.Promotions[0].FixBeadID != soakResp.FixBeadID {
+		t.Errorf("GET /release-promotions = %+v, want %s with fixBeadId %s", promoList.Promotions, promoID, soakResp.FixBeadID)
+	}
+	fixIssue, ok := dolt.Issue(soakResp.FixBeadID)
+	if !ok || fixIssue.IssueType != "bug" || !slices.Contains(fixIssue.Labels, "defect:repro-required") || !slices.Contains(fixIssue.CausedBy, originEpic) {
+		t.Errorf("fix bead %s in Dolt = (%+v, %v), want bug with defect:repro-required label and caused-by %s", soakResp.FixBeadID, fixIssue, ok, originEpic)
+	}
+	WaitFor(t, hubWait, "release-pipeline and release-train SSE events", func() bool {
+		return hasSSE("release-pipeline") && hasSSE("release-train")
+	})
+
 	var shim GhState
 	e.ReadShimState("gh", &shim)
 	if len(shim.Calls) != 0 {
@@ -5245,4 +5668,56 @@ func doltIDs(children []DoltIssue) []string {
 		ids[i] = c.ID
 	}
 	return ids
+}
+
+// ---- SSE helper -------------------------------------------------------------
+
+// watchHubSSE subscribes to GET /api/v1/events and records every event name it
+// sees until t ends.
+func watchHubSSE(t testing.TB, s *Server) func(event string) bool {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL+"/api/v1/events", nil)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.Token)
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /api/v1/events: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		cancel()
+		_ = resp.Body.Close()
+		t.Fatalf("GET /api/v1/events = %d, want 200", resp.StatusCode)
+	}
+	var (
+		mu     sync.Mutex
+		events = map[string]int{}
+		done   = make(chan struct{})
+	)
+	go func() {
+		defer close(done)
+		defer func() { _ = resp.Body.Close() }()
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			if name, ok := strings.CutPrefix(line, "event:"); ok {
+				mu.Lock()
+				events[strings.TrimSpace(name)]++
+				mu.Unlock()
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return func(event string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return events[event] > 0
+	}
 }

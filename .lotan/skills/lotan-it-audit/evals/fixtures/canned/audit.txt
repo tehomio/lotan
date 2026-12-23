@@ -1,0 +1,4 @@
+ERROR spec-ref internal/itest/journey_drain_test.go:15 SpecRefs anchor "Resume picks the oldest parked bead" not found in openspec/specs/lotan/drain/spec.md [IT-DRN-01]
+ERROR no-sleep internal/itest/journey_lease_test.go:34 time.Sleep in a scenario; wait on an observable condition instead [IT-LSE-02]
+WARN quarantine internal/itest/journey_lease_test.go:39 quarantined behind lotan-q7 until 2026-12-24 (flaky: reclaim races the lease sweeper) [IT-LSE-03]
+itaudit: 3 findings, 5 Tier-1 scenarios (target 25-45), 0 live; exit 1

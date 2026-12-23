@@ -1,7 +1,8 @@
 // One repository (client): a compact header with its metadata, the stale
 // banner (with Forget), the release-train panel, the Release Please pull
 // requests the hub tracks, and the route-backed section tabs with count
-// badges. A hub-managed repository's one GET /release-train feeds the panel,
+// badges, Releases among them (the release pipeline's plan, RC qualification
+// and promotion rings). A hub-managed repository's one GET /release-train feeds the panel,
 // the Dependencies tab and its badge; a worker-mode client's one GET /drains
 // (the hub's shared drains) feeds the Closed & drains tab and its badge. The
 // read-only Defects tab loads its own data only while open.
@@ -21,6 +22,7 @@ import { ClosedDrains } from "./ClosedDrains";
 import { Defects } from "./Defects";
 import { Dependencies, Pill, PRRow, safePRUrl, type Tone } from "./Dependencies";
 import { Questions } from "./Questions";
+import { Releases } from "./Releases";
 import type {
   ClientInfo,
   ReleaseOwnerView,
@@ -39,6 +41,7 @@ export const REPO_TABS = [
   ["benchmarks", "Benchmarks"],
   ["dependencies", "Dependencies"],
   ["defects", "Defects"],
+  ["releases", "Releases"],
 ] as const;
 
 export type RepoTab = (typeof REPO_TABS)[number][0];
@@ -953,6 +956,7 @@ function RepoView({ client, clientId, tab }: { client: ClientInfo; clientId: str
         />
       )}
       {tab === "defects" && <Defects hubRepoId={hubRepoId} />}
+      {tab === "releases" && <Releases key={hubRepoId} hubRepoId={hubRepoId} train={rt.train} />}
     </>
   );
 }

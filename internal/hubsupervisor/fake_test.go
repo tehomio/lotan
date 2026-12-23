@@ -13,6 +13,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/doltbeads"
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubforge"
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
@@ -92,28 +93,51 @@ func (t fakeTags) LatestReleaseTag(_ context.Context, repo hubstore.Repo) (strin
 	return t[repo.HubRepoID], nil
 }
 
+// cloningTags answers ErrMirrorNotReady, as a mirror still being cloned
+// does, until ready is set, then tag. Every call is sent on calls with
+// whether the mirror was ready.
+type cloningTags struct {
+	tag   string
+	ready atomic.Bool
+	calls chan bool
+}
+
+func (t *cloningTags) LatestReleaseTag(context.Context, hubstore.Repo) (string, error) {
+	ready := t.ready.Load()
+	t.calls <- ready
+	if !ready {
+		return "", fmt.Errorf("%w: still cloning", hubcloseout.ErrMirrorNotReady)
+	}
+	return t.tag, nil
+}
+
 // fakeRenewer fails every renewal with err.
 type fakeRenewer struct{ err error }
 
 func (r fakeRenewer) Renew(context.Context) error { return r.err }
 
-// fakeRunner records every deploy command and exits zero.
+// fakeRunner records every deploy command and exits zero unless hook overrides it.
 type fakeRunner struct {
 	mu    sync.Mutex
 	runs  [][]string
 	onRun chan struct{}
+	hook  func(argv []string) (process.CommandResult, error)
 }
 
 func (r *fakeRunner) Run(argv []string, _ process.Options) (process.CommandResult, error) {
 	r.mu.Lock()
 	r.runs = append(r.runs, argv)
 	ch := r.onRun
+	hook := r.hook
 	r.mu.Unlock()
 	if ch != nil {
 		select {
 		case ch <- struct{}{}:
 		default:
 		}
+	}
+	if hook != nil {
+		return hook(argv)
 	}
 	return process.CommandResult{Argv: argv}, nil
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -40,8 +41,28 @@ const (
 	// AlertsWakeMCPPoll: a transport "mcp" source is due; Go does not speak
 	// MCP, so the LLM polls it on the flow's cadence.
 	AlertsWakeMCPPoll = "alerts-mcp-poll"
-	// AlertsWakeSourceDown: a source failed several polls in a row.
+	// AlertsWakeSourceDown: a source failed several polls in a row, has a stale
+	// MCP watermark, has no resolvable target repository, or is reported
+	// unavailable by the startup MCP check or supervisor LLM. Flow, startup
+	// check, and LLM share this kind so they deduplicate into one open
+	// escalation per source+reason.
 	AlertsWakeSourceDown = "alert-source-unavailable"
+	// AlertsHubDedupPrefix prefixes alert-source-unavailable DedupKeys emitted
+	// by a hub-hosted AlertsFlow (StateStore != nil), so hub-side level pruning
+	// resolves only escalations the hub's own AlertsFlow emitted and never
+	// closes escalations emitted by a local supervisor's AlertsFlow or CLI. The
+	// "alerts@hub|" origin marker sits outside the local "alerts|..." key
+	// grammar, so no local source name (including "hub") can collide with it.
+	AlertsHubDedupPrefix = AlertsFlowName + "@hub|" + AlertsWakeSourceDown + "|"
+)
+
+// Standard reasons carried in Target "<source>|<reason>" and Facts["reason"]
+// for unavailable or unroutable alert sources.
+const (
+	AlertsReasonPollFailed       = "poll-failed"
+	AlertsReasonStaleWatermark   = "stale-watermark"
+	AlertsReasonNoTargetRepo     = "no-target-repo"
+	AlertsReasonMCPServerMissing = "mcp-server-missing"
 )
 
 const (
@@ -66,6 +87,8 @@ const (
 	alertBeadLabelPrefix = "alert-fp:"
 	// alertsFieldBytes caps untrusted text stored in state or a comment.
 	alertsFieldBytes = 256
+	// alertsMaxUnroutableChannels caps tracked unroutable channel names per source.
+	alertsMaxUnroutableChannels = 32
 )
 
 // AlertBead is one open bead as the flow reads it for dedup.
@@ -112,7 +135,7 @@ type AlertsIngestResult struct {
 	// Received is the number of messages supplied to IngestMessages.
 	Received int
 	// Processed is the number of messages newly handled without error,
-	// including filtered ones (excluded channels or unmapped repos).
+	// including excluded channels and dropped unroutable-channel alerts.
 	Processed int
 	// Wakes are the WakeExceptions emitted for this batch.
 	Wakes []WakeException
@@ -142,6 +165,11 @@ type AlertsFlow struct {
 	// GuardrailsForRepo, when non-nil, returns per-repository guardrails whose
 	// NeverUnattended tokens apply alongside env.Guardrails.NeverUnattended.
 	GuardrailsForRepo func(repo string) config.Guardrails
+	// WebhookSource, when non-nil, returns the current AlertSource routing
+	// config for a push webhook name (and false when disabled or removed).
+	// Tick uses it to reconcile stored webhook:* unroutable-channel state and
+	// keep no-target-repo level wakes emitted until routing is fixed.
+	WebhookSource func(name string) (config.AlertSource, bool)
 
 	mu       sync.Mutex
 	localMu  sync.Mutex
@@ -159,6 +187,13 @@ func (a *AlertsFlow) Enabled(cfg config.Supervisor) bool { return cfg.Alerts.Ena
 func (a *AlertsFlow) Interval(cfg config.Supervisor) time.Duration {
 	return time.Duration(cfg.Alerts.PollIntervalSeconds) * time.Second
 }
+
+// LevelKinds implements LevelFlow: alert-source-unavailable is re-emitted on
+// every tick while the source remains unavailable, so the runner or hub closes
+// its escalation automatically once the source recovers.
+func (*AlertsFlow) LevelKinds() []string { return []string{AlertsWakeSourceDown} }
+
+var _ LevelFlow = (*AlertsFlow)(nil)
 
 // Tick implements Flow. It polls every enabled source once and returns only
 // the exceptions that need the LLM; a quiet tick returns nil, nil.
@@ -193,13 +228,28 @@ func (a *AlertsFlow) tickStore(ctx context.Context, env Env, now time.Time) ([]W
 		}
 	}
 
-	// Prune only disabled poll:* keys; webhook:* state is never pruned by Tick.
+	// Reconcile stored webhook:* unroutable-channel state so hub level pruning
+	// never closes an open webhook no-target-repo escalation while routing is
+	// still missing, and prune disabled poll:* keys (webhook:* state is never
+	// pruned by Tick).
 	keys, err := a.StateStore.ListSources(ctx)
 	if err != nil {
 		logf(env, "alerts: listing stored sources: %v", err)
+		env.unobserved("")
 		errs = append(errs, fmt.Errorf("listing stored sources: %w", err))
 	} else {
+		slices.Sort(keys)
 		for _, k := range keys {
+			if strings.HasPrefix(k, alertsWebhookKeyPrefix) {
+				w, werr := a.tickStoreWebhook(ctx, env, k, now)
+				wakes = append(wakes, w...)
+				if werr != nil {
+					logf(env, "alerts: webhook %s: %v", k, werr)
+					env.unobserved("")
+					errs = append(errs, fmt.Errorf("webhook %s: %w", k, werr))
+				}
+				continue
+			}
 			if !strings.HasPrefix(k, alertsPollKeyPrefix) {
 				continue
 			}
@@ -228,6 +278,7 @@ func (a *AlertsFlow) tickStoreSource(ctx context.Context, env Env, name, stateKe
 
 	ss, err := loadAlertSourceState(ctx, a.StateStore, stateKey, env)
 	if err != nil {
+		env.unobserved("")
 		return nil, err
 	}
 	before, _ := json.Marshal(ss)
@@ -237,9 +288,7 @@ func (a *AlertsFlow) tickStoreSource(ctx context.Context, env Env, name, stateKe
 		pollErr error
 	)
 	if src.Transport == "mcp" {
-		if w, ok := a.mcpWake(env, name, src, ss, now); ok {
-			wakes = append(wakes, w)
-		}
+		wakes = a.tickMCPSource(env, name, src, ss, now)
 	} else {
 		wakes, pollErr = a.pollSource(ctx, env, a.Home, name, src, ss, now)
 	}
@@ -247,10 +296,53 @@ func (a *AlertsFlow) tickStoreSource(ctx context.Context, env Env, name, stateKe
 	after, _ := json.Marshal(ss)
 	if string(before) != string(after) {
 		if err := saveAlertSourceState(ctx, a.StateStore, stateKey, ss, now); err != nil {
+			env.unobserved("")
 			return nil, err
 		}
 	}
 	return wakes, pollErr
+}
+
+func (a *AlertsFlow) tickStoreWebhook(ctx context.Context, env Env, stateKey string, now time.Time) ([]WakeException, error) {
+	name := strings.TrimPrefix(stateKey, alertsWebhookKeyPrefix)
+	unlock := a.lockKey(stateKey)
+	defer unlock()
+
+	ss, err := loadAlertSourceState(ctx, a.StateStore, stateKey, env)
+	if err != nil {
+		return nil, err
+	}
+	if !ss.hasUnroutable() {
+		return nil, nil
+	}
+	src, ok := a.lookupWebhookSource(env, name)
+	before, _ := json.Marshal(ss)
+	if !ok {
+		ss.UnroutableChannels = nil
+		ss.UnroutableOverflow = 0
+	} else {
+		ss.reconcileUnroutableChannels(src, env.RepoRoot)
+	}
+	after, _ := json.Marshal(ss)
+	if string(before) != string(after) {
+		if err := saveAlertSourceState(ctx, a.StateStore, stateKey, ss, now); err != nil {
+			return nil, err
+		}
+	}
+	if !ss.hasUnroutable() {
+		return nil, nil
+	}
+	return []WakeException{a.unroutableChannelsWake(env.RepoRoot, name, src, ss)}, nil
+}
+
+func (a *AlertsFlow) lookupWebhookSource(env Env, name string) (config.AlertSource, bool) {
+	if a.WebhookSource != nil {
+		return a.WebhookSource(name)
+	}
+	if s, ok := env.Config.Alerts.Sources[name]; ok && s.Enabled {
+		return s, true
+	}
+	return config.AlertSource{}, false
 }
 
 func (a *AlertsFlow) tickLocal(ctx context.Context, env Env, now time.Time) ([]WakeException, error) {
@@ -285,9 +377,7 @@ func (a *AlertsFlow) tickLocal(ctx context.Context, env Env, now time.Time) ([]W
 		src := cfg.Sources[name]
 		ss := st.source(name)
 		if src.Transport == "mcp" {
-			if w, ok := a.mcpWake(env, name, src, ss, now); ok {
-				wakes = append(wakes, w)
-			}
+			wakes = append(wakes, a.tickMCPSource(env, name, src, ss, now)...)
 			continue
 		}
 		w, err := a.pollSource(ctx, env, home, name, src, ss, now)
@@ -298,14 +388,35 @@ func (a *AlertsFlow) tickLocal(ctx context.Context, env Env, now time.Time) ([]W
 		}
 	}
 	// A poll source configured out of existence takes its watermark with it;
-	// webhook:* keys are never pruned by Tick.
+	// webhook:* keys are never pruned by Tick, and any stored unroutable
+	// webhook channels keep their no-target-repo escalation open until fixed.
+	var webhookKeys []string
 	for key := range st.Sources {
 		if strings.HasPrefix(key, alertsWebhookKeyPrefix) {
+			webhookKeys = append(webhookKeys, key)
 			continue
 		}
 		name := strings.TrimPrefix(key, alertsPollKeyPrefix)
 		if s, ok := cfg.Sources[name]; !ok || !s.Enabled {
 			delete(st.Sources, key)
+		}
+	}
+	slices.Sort(webhookKeys)
+	for _, key := range webhookKeys {
+		ss := st.Sources[key]
+		if ss == nil || !ss.hasUnroutable() {
+			continue
+		}
+		name := strings.TrimPrefix(key, alertsWebhookKeyPrefix)
+		src, ok := a.lookupWebhookSource(env, name)
+		if !ok {
+			ss.UnroutableChannels = nil
+			ss.UnroutableOverflow = 0
+			continue
+		}
+		ss.reconcileUnroutableChannels(src, env.RepoRoot)
+		if ss.hasUnroutable() {
+			wakes = append(wakes, a.unroutableChannelsWake(env.RepoRoot, name, src, ss))
 		}
 	}
 
@@ -449,17 +560,162 @@ func (a *AlertsFlow) feedClient(home string) *AlertsFeedClient {
 	return a.FeedClient
 }
 
-// mcpWake emits the scheduled alerts-mcp-poll wake when the source's cadence
-// has elapsed. The wake's dedup key carries the poll time so the registry
-// never suppresses a due poll.
-func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) (WakeException, bool) {
-	interval := time.Duration(env.Config.Alerts.PollIntervalSeconds) * time.Second
-	if last, ok := parseTime(ss.LastPolledAt); ok && now.Sub(last) < interval-interval/10 {
-		return WakeException{}, false
+// sourceHasNoTargetRepo reports whether src has no target_repo, no non-empty
+// channel_repos entry, and no supervisor RepoRoot fallback.
+func sourceHasNoTargetRepo(src config.AlertSource, repoRoot string) bool {
+	if strings.TrimSpace(src.TargetRepo) != "" || strings.TrimSpace(repoRoot) != "" {
+		return false
 	}
+	for _, repo := range src.ChannelRepos {
+		if strings.TrimSpace(repo) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *AlertsFlow) sourceUnavailableWake(repo, name, reason, summary string, facts map[string]any) WakeException {
+	if facts == nil {
+		facts = map[string]any{}
+	}
+	facts["source"] = name
+	facts["reason"] = reason
+	dedupKey := strings.Join([]string{AlertsFlowName, AlertsWakeSourceDown, name, reason}, "|")
+	if a.StateStore != nil {
+		dedupKey = AlertsHubDedupPrefix + name + "|" + reason
+	}
+	return WakeException{
+		Kind:     AlertsWakeSourceDown,
+		Severity: WakeEscalate,
+		Repo:     repo,
+		Target:   name + "|" + reason,
+		Summary:  summary,
+		Facts:    facts,
+		DedupKey: dedupKey,
+	}
+}
+
+// mcpWatermarkSignature returns a canonical digest of the supervisor-owned MCP
+// watermark fields (channels, last_acked_at, cursor), or "" when no watermark
+// has been recorded yet.
+func mcpWatermarkSignature(ss *alertsSourceState) string {
+	payload := map[string]any{}
+	if ss.Cursor != "" {
+		payload["cursor"] = ss.Cursor
+	}
+	for _, key := range []string{"channels", "last_acked_at"} {
+		raw, ok := ss.Extra[key]
+		if !ok || len(raw) == 0 {
+			continue
+		}
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil || v == nil {
+			continue
+		}
+		switch tv := v.(type) {
+		case string:
+			if strings.TrimSpace(tv) == "" {
+				continue
+			}
+		case map[string]any:
+			if len(tv) == 0 {
+				continue
+			}
+		}
+		payload[key] = v
+	}
+	if len(payload) == 0 {
+		return ""
+	}
+	canonical, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:8])
+}
+
+// tickMCPSource checks target-repo routability, tracks whether the supervisor
+// advanced the MCP source's watermark since the last alerts-mcp-poll wake on
+// the local path (StateStore == nil, where alerts-state.json is shared as the
+// ack channel), and emits the scheduled alerts-mcp-poll wake plus any
+// alert-source-unavailable level wake when the source has no target repo or
+// its watermark stays stale for alertsSourceDownAfter poll intervals.
+func (a *AlertsFlow) tickMCPSource(env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) []WakeException {
+	if sourceHasNoTargetRepo(src, env.RepoRoot) {
+		ss.MCPWakePending = false
+		ss.MCPUnackedPolls = 0
+		ss.LastAckWatermark = mcpWatermarkSignature(ss)
+		return []WakeException{a.sourceUnavailableWake(
+			env.RepoRoot, name, AlertsReasonNoTargetRepo,
+			fmt.Sprintf("Alert source %s has no target_repo or channel_repos configured", name),
+			map[string]any{"transport": src.Transport, "server": src.Server},
+		)}
+	}
+
+	// Hub-hosted AlertsFlow (StateStore != nil) has no supervisor-to-hub ack
+	// channel writing hub_flow_state, so stale-watermark tracking applies only
+	// to local alerts-state.json mode. When the agy startup check already knows
+	// this source's MCP server is missing from [supervisor.runtime.mcp_servers],
+	// suppress stale-watermark so one root cause does not open two escalations.
+	mcpMissing := mcpServerMissingForAgy(env.Config, src)
+	trackStale := a.StateStore == nil && !mcpMissing
+	if mcpMissing {
+		ss.MCPWakePending = false
+		ss.MCPUnackedPolls = 0
+	}
+	curWM := ""
+	if trackStale {
+		curWM = mcpWatermarkSignature(ss)
+		if curWM != "" && curWM != ss.LastAckWatermark {
+			ss.MCPWakePending = false
+			ss.MCPUnackedPolls = 0
+			ss.LastAckWatermark = curWM
+		}
+	}
+
+	var wakes []WakeException
+	interval := time.Duration(env.Config.Alerts.PollIntervalSeconds) * time.Second
+	last, hasLast := parseTime(ss.LastPolledAt)
+	if !hasLast || now.Sub(last) >= interval-interval/10 {
+		if trackStale {
+			if !hasLast {
+				ss.LastAckWatermark = curWM
+				ss.MCPUnackedPolls = 0
+			} else if ss.MCPWakePending {
+				ss.MCPUnackedPolls++
+			}
+		}
+		wakes = append(wakes, a.buildMCPWake(env, name, src, ss, now, trackStale))
+	}
+
+	if trackStale && ss.MCPUnackedPolls >= alertsSourceDownAfter {
+		wakes = append(wakes, a.sourceUnavailableWake(
+			env.RepoRoot, name, AlertsReasonStaleWatermark,
+			fmt.Sprintf("Alert source %s watermark has not advanced for %d poll intervals", name, ss.MCPUnackedPolls),
+			map[string]any{
+				"transport":      src.Transport,
+				"server":         src.Server,
+				"unacked_polls":  ss.MCPUnackedPolls,
+				"last_polled_at": ss.LastPolledAt,
+			},
+		))
+	}
+	return wakes
+}
+
+// buildMCPWake builds the scheduled alerts-mcp-poll wake and, when trackStale
+// is true, marks a poll wake pending until the supervisor advances the
+// source's watermark. The wake's dedup key carries the poll time so the
+// registry never suppresses a due poll.
+func (a *AlertsFlow) buildMCPWake(env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time, trackStale bool) WakeException {
 	ss.LastPolledAt = now.Format(time.RFC3339)
+	if trackStale {
+		ss.MCPWakePending = true
+	}
 	mode, maxPrio := effectiveDrain(env.Config.Alerts, src)
-	neverUnattended := a.neverUnattendedForRepo(env, targetRepo(src, "", env.RepoRoot))
+	repo := targetRepo(src, "", env.RepoRoot)
+	neverUnattended := a.neverUnattendedForRepo(env, repo)
 	facts := map[string]any{
 		"source":                name,
 		"provider":              src.Provider,
@@ -470,6 +726,17 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 		"never_unattended":      neverUnattended,
 		"state_lock":            alertsLockName,
 	}
+	if a.StateStore == nil {
+		if home, err := a.localHome(); err == nil {
+			facts["state_file"] = config.SupervisorAlertsStatePath(home)
+		}
+	}
+	if src.TargetRepo != "" {
+		facts["target_repo"] = src.TargetRepo
+	}
+	if len(src.ChannelRepos) > 0 {
+		facts["channel_repos"] = maps.Clone(src.ChannelRepos)
+	}
 	if maxPrio != nil {
 		facts["max_drain_priority"] = *maxPrio
 	}
@@ -479,17 +746,27 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 	return WakeException{
 		Kind:     AlertsWakeMCPPoll,
 		Severity: WakeActionable,
-		Repo:     env.RepoRoot,
+		Repo:     repo,
 		Target:   name,
 		Summary:  "Alert source " + name + " uses the mcp transport; poll it per the alerts skill",
 		Facts:    facts,
 		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeMCPPoll, name, ss.LastPolledAt}, "|"),
-	}, true
+	}
 }
 
 // pollSource polls one http or command source and applies every message in
-// it. It advances the watermark only when every message was handled.
+// it. It advances the watermark when all messages were applied without error.
 func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) ([]WakeException, error) {
+	if sourceHasNoTargetRepo(src, env.RepoRoot) {
+		ss.Failures = 0
+		ss.UnroutableChannels = nil
+		ss.UnroutableOverflow = 0
+		return []WakeException{a.sourceUnavailableWake(
+			env.RepoRoot, name, AlertsReasonNoTargetRepo,
+			fmt.Sprintf("Alert source %s has no target_repo or channel_repos configured", name),
+			map[string]any{"transport": src.Transport},
+		)}, nil
+	}
 	poll := a.Poll
 	if poll == nil {
 		client := a.feedClient(home)
@@ -505,18 +782,19 @@ func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string,
 	feed, err := poll(ctx, src, since)
 	if err != nil {
 		ss.Failures++
-		if ss.Failures == alertsSourceDownAfter {
-			return []WakeException{{
-				Kind:     AlertsWakeSourceDown,
-				Severity: WakeEscalate,
-				Repo:     env.RepoRoot,
-				Target:   name,
-				Summary:  fmt.Sprintf("Alert source %s failed %d polls in a row", name, ss.Failures),
-				Facts:    map[string]any{"source": name, "transport": src.Transport, "error": Scrub(err.Error(), alertsFieldBytes)},
-				DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeSourceDown, name}, "|"),
-			}}, err
+		var wakes []WakeException
+		if ss.Failures >= alertsSourceDownAfter {
+			wakes = append(wakes, a.sourceUnavailableWake(
+				env.RepoRoot, name, AlertsReasonPollFailed,
+				fmt.Sprintf("Alert source %s failed %d polls in a row", name, ss.Failures),
+				map[string]any{"transport": src.Transport, "error": Scrub(err.Error(), alertsFieldBytes), "failures": ss.Failures},
+			))
 		}
-		return nil, err
+		ss.reconcileUnroutableChannels(src, env.RepoRoot)
+		if ss.hasUnroutable() {
+			wakes = append(wakes, a.unroutableChannelsWake(env.RepoRoot, name, src, ss))
+		}
+		return wakes, err
 	}
 	ss.Failures = 0
 	ss.LastPolledAt = now.Format(time.RFC3339)
@@ -543,11 +821,75 @@ func (a *AlertsFlow) applyMessages(ctx context.Context, env Env, name string, sr
 			processed++
 		}
 	}
+	ss.reconcileUnroutableChannels(src, env.RepoRoot)
+	if ss.hasUnroutable() {
+		run.wakes = append(run.wakes, a.unroutableChannelsWake(env.RepoRoot, name, src, ss))
+	}
 	return AlertsIngestResult{
 		Received:  len(feed.Messages),
 		Processed: processed,
 		Wakes:     run.wakes,
 	}, errors.Join(errs...)
+}
+
+func (a *AlertsFlow) unroutableChannelsWake(repo, name string, src config.AlertSource, ss *alertsSourceState) WakeException {
+	keys := make([]string, 0, len(ss.UnroutableChannels))
+	for ch := range ss.UnroutableChannels {
+		keys = append(keys, ch)
+	}
+	slices.Sort(keys)
+
+	totalDropped := ss.UnroutableOverflow
+	display := make([]string, 0, len(keys))
+	details := make([]map[string]any, 0, len(keys))
+	for _, ch := range keys {
+		entry := ss.UnroutableChannels[ch]
+		if entry == nil {
+			continue
+		}
+		disp := ch
+		if disp == "" {
+			disp = "(unnamed)"
+		}
+		display = append(display, disp)
+		totalDropped += entry.Dropped
+		d := map[string]any{
+			"channel": disp,
+			"dropped": entry.Dropped,
+		}
+		if entry.LastAlertName != "" {
+			d["last_alert_name"] = entry.LastAlertName
+		}
+		if entry.LastAlertID != "" {
+			d["last_alert_id"] = entry.LastAlertID
+		}
+		details = append(details, d)
+	}
+
+	var summary string
+	switch {
+	case len(display) == 1 && ss.UnroutableOverflow == 0:
+		summary = fmt.Sprintf("Alert source %s: %d alert(s) dropped in channel %s: no target repo", name, totalDropped, display[0])
+	case len(display) > 1 && ss.UnroutableOverflow == 0:
+		summary = fmt.Sprintf("Alert source %s: %d alert(s) dropped in channels %s: no target repo", name, totalDropped, strings.Join(display, ", "))
+	case len(display) > 0 && ss.UnroutableOverflow > 0:
+		summary = fmt.Sprintf("Alert source %s: %d alert(s) dropped in channels %s (+%d overflow alert(s) in unlisted channels): no target repo", name, totalDropped, strings.Join(display, ", "), ss.UnroutableOverflow)
+	default:
+		summary = fmt.Sprintf("Alert source %s: %d overflow alert(s) dropped in unlisted channels: no target repo", name, ss.UnroutableOverflow)
+	}
+
+	facts := map[string]any{
+		"transport":     src.Transport,
+		"channels":      display,
+		"dropped_count": totalDropped,
+	}
+	if len(details) > 0 {
+		facts["unroutable_channels"] = details
+	}
+	if ss.UnroutableOverflow > 0 {
+		facts["overflow_dropped"] = ss.UnroutableOverflow
+	}
+	return a.sourceUnavailableWake(repo, name, AlertsReasonNoTargetRepo, summary, facts)
 }
 
 func (a *AlertsFlow) neverUnattendedForRepo(env Env, repo string) []string {
@@ -614,7 +956,8 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 	}
 	repo := targetRepo(r.src, channel, r.env.RepoRoot)
 	if repo == "" {
-		logf(r.env, "alerts: source %s: no target repo for channel %q; skipping", r.name, channel)
+		logf(r.env, "alerts: source %s: no target repo for channel %q; dropping alert and escalating", r.name, channel)
+		r.ss.recordUnroutable(channel, m.Title, id, r.now)
 		r.ss.markProcessed(id, r.now)
 		return true, nil
 	}
@@ -982,6 +1325,23 @@ type alertsSourceState struct {
 	LastPolledAt string `json:"last_polled_at,omitempty"`
 	// Failures counts consecutive failed polls.
 	Failures int `json:"failures,omitempty"`
+	// MCPWakePending is true after alerts-mcp-poll is emitted until the
+	// supervisor advances the source's watermark.
+	MCPWakePending bool `json:"mcp_wake_pending,omitempty"`
+	// MCPUnackedPolls counts consecutive alerts-mcp-poll intervals elapsed
+	// without the supervisor advancing the source's watermark.
+	MCPUnackedPolls int `json:"mcp_unacked_polls,omitempty"`
+	// LastAckWatermark is the last observed digest of supervisor-owned MCP
+	// watermark state (channels / last_acked_at / cursor).
+	LastAckWatermark string `json:"last_ack_watermark,omitempty"`
+	// UnroutableChannels records wanted channels whose alerts were dropped
+	// because no channel_repos entry, target_repo, or repo fallback matched,
+	// keyed by scrubbed channel name (capped at alertsMaxUnroutableChannels).
+	UnroutableChannels map[string]*unroutableChannelState `json:"unroutable_channels,omitempty"`
+	// UnroutableOverflow counts alerts dropped on additional unroutable
+	// channels beyond alertsMaxUnroutableChannels so the escalation stays open
+	// and reports the overflow until a catch-all route or exclude covers them.
+	UnroutableOverflow int `json:"unroutable_overflow,omitempty"`
 	// Processed maps a handled message id to when, so a poll whose watermark
 	// did not advance never repeats a comment or a wake.
 	Processed map[string]string `json:"processed,omitempty"`
@@ -1011,7 +1371,8 @@ func (ss alertsSourceState) MarshalJSON() ([]byte, error) {
 }
 
 func (ss *alertsSourceState) UnmarshalJSON(data []byte) error {
-	extra, err := unmarshalWithExtra(data, (*alertsSourceStateFields)(ss), "cursor", "last_polled_at", "failures", "processed", "alerts")
+	extra, err := unmarshalWithExtra(data, (*alertsSourceStateFields)(ss),
+		"cursor", "last_polled_at", "failures", "mcp_wake_pending", "mcp_unacked_polls", "last_ack_watermark", "unroutable_channels", "unroutable_overflow", "processed", "alerts")
 	ss.Extra = extra
 	return err
 }
@@ -1052,6 +1413,13 @@ func unmarshalWithExtra(data []byte, v any, known ...string) (map[string]json.Ra
 		return nil, nil
 	}
 	return all, nil
+}
+
+type unroutableChannelState struct {
+	Dropped       int    `json:"dropped"`
+	LastAlertName string `json:"last_alert_name,omitempty"`
+	LastAlertID   string `json:"last_alert_id,omitempty"`
+	LastSeen      string `json:"last_seen,omitempty"`
 }
 
 type alertState struct {
@@ -1104,6 +1472,97 @@ func (ss *alertsSourceState) markProcessed(id string, now time.Time) {
 		ss.Processed = map[string]string{}
 	}
 	ss.Processed[id] = now.Format(time.RFC3339)
+}
+
+func (ss *alertsSourceState) recordUnroutable(channel, alertName, alertID string, now time.Time) {
+	ch := Scrub(channel, alertsFieldBytes)
+	name := Scrub(alertName, alertsFieldBytes)
+	id := Scrub(alertID, alertsFieldBytes)
+	ts := now.Format(time.RFC3339)
+	if ss.UnroutableChannels == nil {
+		ss.UnroutableChannels = map[string]*unroutableChannelState{}
+	}
+	if entry, ok := ss.UnroutableChannels[ch]; ok {
+		entry.Dropped++
+		if name != "" {
+			entry.LastAlertName = name
+		}
+		if id != "" {
+			entry.LastAlertID = id
+		}
+		entry.LastSeen = ts
+		return
+	}
+	if len(ss.UnroutableChannels) >= alertsMaxUnroutableChannels {
+		ss.UnroutableOverflow++
+		return
+	}
+	ss.UnroutableChannels[ch] = &unroutableChannelState{
+		Dropped:       1,
+		LastAlertName: name,
+		LastAlertID:   id,
+		LastSeen:      ts,
+	}
+}
+
+func (ss *alertsSourceState) hasUnroutable() bool {
+	return len(ss.UnroutableChannels) > 0 || ss.UnroutableOverflow > 0
+}
+
+// reconcileUnroutableChannels removes tracked channels that are now excluded or
+// routed under src and repoRoot, and clears overflow once config routes or
+// excludes every wanted channel.
+func (ss *alertsSourceState) reconcileUnroutableChannels(src config.AlertSource, repoRoot string) {
+	for ch := range ss.UnroutableChannels {
+		if !channelWanted(src, ch) || targetRepo(src, ch, repoRoot) != "" {
+			delete(ss.UnroutableChannels, ch)
+		}
+	}
+	if len(ss.UnroutableChannels) == 0 {
+		ss.UnroutableChannels = nil
+	}
+	if ss.UnroutableOverflow > 0 && allWantedChannelsCovered(src, repoRoot) {
+		ss.UnroutableOverflow = 0
+	}
+}
+
+// allWantedChannelsCovered reports whether every channel accepted by
+// channelWanted(src, ch) is guaranteed to have a target repo or be excluded.
+func allWantedChannelsCovered(src config.AlertSource, repoRoot string) bool {
+	if strings.TrimSpace(src.TargetRepo) != "" || strings.TrimSpace(repoRoot) != "" ||
+		strings.TrimSpace(src.ChannelRepos["*"]) != "" || slices.Contains(src.ExcludeChannels, "*") {
+		return true
+	}
+	if len(src.ChannelPatterns) == 0 {
+		return false
+	}
+	for _, p := range src.ChannelPatterns {
+		if globAny(src.ExcludeChannels, p) {
+			continue
+		}
+		if strings.TrimSpace(src.ChannelRepos[p]) == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// mcpServerMissingForAgy reports whether sup runs under the agy harness and
+// src.Server is absent from [supervisor.runtime.mcp_servers].
+func mcpServerMissingForAgy(sup config.Supervisor, src config.AlertSource) bool {
+	if sup.Runtime.Harness != config.SupervisorHarnessAgy {
+		return false
+	}
+	server := strings.TrimSpace(src.Server)
+	if server == "" {
+		return false
+	}
+	for _, s := range sup.Runtime.MCPServers {
+		if strings.TrimSpace(s.Name) == server {
+			return false
+		}
+	}
+	return true
 }
 
 // prune drops handled-message ids and silent alerts older than lookback.

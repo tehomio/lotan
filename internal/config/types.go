@@ -1145,6 +1145,9 @@ type Config struct {
 	// Disk is the local-only workstation disk hygiene and pressure hold
 	// configuration ([disk]); see disk.go.
 	Disk Disk `toml:"disk"`
+	// ReleasePipeline holds local-only CLI defaults for the agentic release
+	// pipeline ([release_pipeline]); see release_pipeline.go.
+	ReleasePipeline ReleasePipeline `toml:"release_pipeline"`
 
 	// retired and retiredWarned are load bookkeeping for the drains mode's
 	// retired-key warnings (see selection_mode.go); they are never decoded or
@@ -1313,6 +1316,7 @@ func DefaultConfig(repoRoot string) Config {
 		Notifications:       DefaultNotifications(),
 		Supervisor:          DefaultSupervisor(),
 		Disk:                DefaultDisk(),
+		ReleasePipeline:     DefaultReleasePipeline(),
 	}
 }
 

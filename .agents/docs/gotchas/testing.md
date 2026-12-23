@@ -83,3 +83,10 @@
   with the pass-through `fakeSandbox` in `internal/evalcore/fakesandbox_test.go`.
   `bwrap` cannot mount onto a symlink (`/etc/resolv.conf` under
   systemd-resolved), so the policy binds such `/etc` targets at their own path.
+- A missing `hubcloseout.Mirrors` mirror is cloned in the background. A
+  closeout `Runner.Tick` or a supervisor `Host` periodic run (both under
+  `hubcloseout.NoCloneWait`) skips the repository with `ErrMirrorNotReady`
+  until the clone is done, so a test that expects the first tick to act warms
+  the mirror first with a waiting `Mirrors.With` (see `warmMirrors` in
+  `internal/hubcloseout/runner_test.go`). A git fake must create the clone
+  target (`argv[len-1]`), because the mirror is renamed into place from it.

@@ -964,6 +964,37 @@ fields merge field by field across local layers; `scopes` and `audience` are opt
 A committed layer that declares `[...oidc]` is refused before decode (exit `2`). The
 token cache is `~/.lotan/supervisor/oidc-tokens.json` (`0600`).
 
+**Unavailable and unroutable sources.** `AlertsFlow` raises one deduplicated
+`alert-source-unavailable` (`LevelFlow`) escalation per source and reason when an
+HTTP/command source fails three consecutive polls (`poll-failed`), an enabled
+source has neither `target_repo` nor `channel_repos` (and no supervisor repo
+fallback, `no-target-repo`), a polled or webhook message arrives in a wanted
+channel that matches no `channel_repos` pattern with no `target_repo` or repo
+fallback (`no-target-repo`; the message is marked processed so the poll cursor
+advances normally and routable channels are never stalled, while the dropped
+count, channel, and any overflow beyond 32 channels are persisted and reported
+in the escalation until routing or channel exclusion clears them, even across
+empty polls, transient poll errors, and hub ticks), or — in local
+`alerts-state.json` mode,
+where the supervisor shares the state file as an acknowledgement channel — an
+`mcp` source's watermark (`last_acked_at` / `channels`) does not advance for
+three consecutive poll intervals (`stale-watermark`, suppressed while startup
+under `agy` already detects `mcp-server-missing`), and auto-resolves the
+escalation when the condition clears. At `lotan supervisor run` startup under
+the `agy` harness, any enabled `mcp` source whose `server` is absent from
+`[[supervisor.runtime.mcp_servers]]` logs a warning and records one deduplicated
+`alerts` / `alert-source-unavailable` escalation (`--target
+"<source>|mcp-server-missing"`), sharing the same kind as `AlertsFlow` and the
+supervisor LLM so all three paths maintain a single open escalation per
+source+reason. Startup
+auto-resolves `<source>|mcp-server-missing` only when the server is now
+configured under `agy` (or alerts or the source is disabled, removed, or no
+longer `mcp`), never closing an open escalation for an enabled `mcp` source
+under another harness such as `pi`. When the supervisor LLM detects a missing
+MCP server, auth failure, or unroutable source during an `alerts-mcp-poll` wake,
+it records an `alerts` / `alert-source-unavailable` escalation instead of
+skipping silently and resolves it once the source polls cleanly again.
+
 ## Supervisor Renovate watch
 
 `[supervisor.renovate]` (local-only) lets the interactive supervisor watch

@@ -92,6 +92,7 @@ var (
 			"workflows":        nonEmptyList(nonEmptyString),
 			"command":          nonEmptyString,
 			"timeout_minutes":  intRange(1, 240),
+			"pipeline":         releasePipelineRule,
 		}),
 		"deploy_adapter":   oneOf(deployDir, legacyDeployDir),
 		"security_trigger": object(securityFields),

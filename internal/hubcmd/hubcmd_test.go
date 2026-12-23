@@ -3,7 +3,9 @@ package hubcmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -746,6 +748,10 @@ func TestServeRefusesFlowsMissingRequiredBackendsBeforeOpeningStore(t *testing.T
 			supervisor: "[flows.renovate]\nenabled = true\n",
 			wantInErr:  "flows.renovate",
 		},
+		"release_pipeline without forge": {
+			supervisor: "[release_pipeline]\nenabled = true\n",
+			wantInErr:  "release_pipeline",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			privateHome(t)
@@ -1161,4 +1167,265 @@ func TestSupervisorHostRunsTheReleasePRManagerForReleasePleaseRepos(t *testing.T
 			t.Fatalf("hub_release_prs = %+v, want none", rows)
 		}
 	})
+}
+
+func TestSupervisorHostWiresReleasePipelineAttestationGateAndSoakFreeze(t *testing.T) {
+	ctx := context.Background()
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: DBDriverSQLite, DSN: filepath.Join(t.TempDir(), "hub.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+
+	const headSHA = "1111111111111111111111111111111111111111"
+	fakeGH := newFakeGitHub(t, "release-please--branches--main", headSHA)
+	tok := writeFile(t, filepath.Join(t.TempDir(), "forge-tok"), "ghs_"+strings.Repeat("e", 30)+"\n")
+	doc := fmt.Sprintf(`
+[forge]
+token_file = %q
+api_url = %q
+
+[release_pipeline]
+enabled = true
+require_attestation_for_release_pr = true
+
+[repos."org/app".release]
+mode = "release-please"
+release_pr_merge = "auto"
+allow_no_checks = true
+
+[repos."org/app".release_pipeline]
+archetype = "versioned-artifact"
+freeze_on_soak_failure = true
+auto_file_fix_bead = false
+`, tok, fakeGH.srv.URL)
+	sup, err := ParseSupervisorConfig(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := hubserver.New(hubserver.Options{Store: st, AuthToken: "admin-tok"})
+	host, err := supervisorHost(sup, supervisorHostDeps{
+		Forge: sup.Forge, Store: st, Server: srv, Changes: srv.Registry(),
+		Mirrors: &hubcloseout.Mirrors{Dir: t.TempDir()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. AttestationGate wired into ReleasePRManager holds unattested Release Please PR.
+	if err := host.SyncReleasePRs(ctx); err != nil {
+		t.Fatalf("SyncReleasePRs = %v", err)
+	}
+	rows, err := st.ListReleasePRs(ctx, hubstore.ReleasePRFilter{HubRepoID: "org/app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].State != hubstore.ReleasePRHeld || !strings.Contains(rows[0].LastError, "awaiting RC qualification") {
+		t.Fatalf("hub_release_prs = %+v, want PR #7 held awaiting RC qualification", rows)
+	}
+
+	// 2. ReleasePipelineManager advances a draft patch plan to active.
+	now := time.Now().UTC()
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-patch-1", HubRepoID: "org/app", Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanDraft,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.SyncReleasePipeline(ctx); err != nil {
+		t.Fatalf("SyncReleasePipeline = %v", err)
+	}
+	plan, err := st.GetReleasePlan(ctx, "plan-patch-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.State != hubstore.ReleasePlanActive {
+		t.Fatalf("plan.State = %q, want %q", plan.State, hubstore.ReleasePlanActive)
+	}
+}
+
+func TestServeWiresReleasePipelineSoakFailureFreezeCallback(t *testing.T) {
+	clearForgeEnv(t)
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "hub.sqlite")
+	st, err := hubstore.Open(ctx, hubstore.Config{Driver: DBDriverSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	const headSHA = "1111111111111111111111111111111111111111"
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/app", RepoName: "org/app", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-queued-1", HubRepoID: "org/app", Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanActive,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-1", HubRepoID: "org/app", PlanID: "plan-queued-1",
+		ReleaseTag: "v0.19.0", CommitSHA: headSHA, Ring: hubstore.ReleaseRing1ProdSoak,
+		Status: hubstore.ReleasePromoSoaking, StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeGH := newFakeGitHub(t, "release-please--branches--main", headSHA)
+	tok := writeFile(t, filepath.Join(t.TempDir(), "forge-tok"), "ghs_"+strings.Repeat("f", 30)+"\n")
+	cfgPath := writeFile(t, filepath.Join(t.TempDir(), "supervisor.toml"), fmt.Sprintf(`
+[forge]
+token_file = %q
+api_url = %q
+
+[release_pipeline]
+enabled = true
+
+[repos."org/app".release_pipeline]
+archetype = "versioned-artifact"
+freeze_on_soak_failure = true
+auto_file_fix_bead = false
+`, tok, fakeGH.srv.URL))
+
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := api(t, http.MethodPost,
+		"http://"+addr+"/api/v1/repos/org%2Fapp/release-promotions/promo-1/soak-result",
+		admin, `{"result":"failed","reason":"error budget breached"}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST soak-result = %d (%s), want 200", code, body)
+	}
+	var payload struct {
+		Promotion struct {
+			Status string `json:"status"`
+		} `json:"promotion"`
+		ReleaseHold bool   `json:"releaseHold"`
+		Mode        string `json:"mode"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Promotion.Status != hubstore.ReleasePromoRollbackFailed || !payload.ReleaseHold || payload.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("soak-result payload = %+v, want status=rollback_failed releaseHold=true mode=patch-only", payload)
+	}
+	if logs := stderr.String(); strings.Contains(logs, "release soak failure callback failed") {
+		t.Fatalf("soak failure callback returned an error instead of executing ReleasePipelineManager.soakFailed: %s", logs)
+	}
+
+	// Assert an outcome only ReleasePipelineManager.soakFailed produces:
+	// the AuditActionReleasePromoSoakFail audit row for promo-1.
+	auditCode, auditBody := api(t, http.MethodGet,
+		"http://"+addr+"/api/v1/audit?hub_repo_id=org%2Fapp&action="+hubsupervisor.AuditActionReleasePromoSoakFail,
+		admin, "")
+	if auditCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit = %d (%s), want 200", auditCode, auditBody)
+	}
+	var auditResp struct {
+		Entries []struct {
+			Action string `json:"action"`
+			Target string `json:"target"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(auditBody), &auditResp); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, entry := range auditResp.Entries {
+		if entry.Action == hubsupervisor.AuditActionReleasePromoSoakFail && entry.Target == "promo-1" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("audit entries = %+v, want %s row for target promo-1", auditResp.Entries, hubsupervisor.AuditActionReleasePromoSoakFail)
+	}
+}
+
+// TestServeReleasePipelineOptInDecoupledFromAttestation verifies that an
+// opted-in repository with require_attestation_for_release_pr = false accepts
+// release-pipeline write routes (such as admin freeze) while a non-opted-in
+// repository on the same server still gets 409 release-pipeline-disabled.
+func TestServeReleasePipelineOptInDecoupledFromAttestation(t *testing.T) {
+	privateHome(t)
+	clearForgeEnv(t)
+	dbPath := filepath.Join(t.TempDir(), "hub.sqlite")
+	st, err := hubstore.Open(context.Background(), hubstore.Config{Driver: hubstore.DriverSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, id := range []string{"org/app", "org/off"} {
+		if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: id, RepoName: id, DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-optin", HubRepoID: "org/app", Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanActive,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-off", HubRepoID: "org/off", Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanActive,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const headSHA = "1111111111111111111111111111111111111111"
+	fakeGH := newFakeGitHub(t, "release-please--branches--main", headSHA)
+	tok := writeFile(t, filepath.Join(t.TempDir(), "forge-tok"), "ghs_"+strings.Repeat("f", 30)+"\n")
+	cfgPath := writeSupervisorConfig(t, fmt.Sprintf(`
+[forge]
+token_file = %q
+api_url = %q
+
+[release_pipeline]
+enabled = false
+
+[repos."org/app".release_pipeline]
+enabled = true
+require_attestation_for_release_pr = false
+`, tok, fakeGH.srv.URL))
+
+	var stderr lockedBuffer
+	addr := startServe(t, &stderr, "--db-dsn", dbPath, "--supervisor-config", cfgPath)
+	admin, err := hubserver.ReadToken(config.DefaultServerTokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := api(t, http.MethodPost,
+		"http://"+addr+"/api/v1/repos/org%2Fapp/release-plans/plan-optin/freeze",
+		admin, `{"reason":"manual freeze"}`)
+	if code != http.StatusOK || !strings.Contains(body, `"frozen"`) {
+		t.Fatalf("POST freeze on opted-in repo (require_attestation_for_release_pr=false) = %d (%s), want 200 frozen", code, body)
+	}
+
+	code, body = api(t, http.MethodPost,
+		"http://"+addr+"/api/v1/repos/org%2Foff/release-plans/plan-off/freeze",
+		admin, `{"reason":"should refuse"}`)
+	if code != http.StatusConflict || !strings.Contains(body, "release-pipeline-disabled") {
+		t.Fatalf("POST freeze on non-opted-in repo = %d (%s), want 409 release-pipeline-disabled", code, body)
+	}
 }

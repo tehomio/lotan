@@ -1232,7 +1232,7 @@ func thrSeedShardCache(t testing.TB, root string, n, size int) []string {
 	for i := range n {
 		p := filepath.Join(root, fmt.Sprintf("%02x", i), fmt.Sprintf("entry-%02d-d", i))
 		writeFile(t, p, strings.Repeat("x", size), 0o600)
-		at := now.Add(-time.Duration(n-i) * time.Minute)
+		at := now.Add(-48*time.Hour - time.Duration(n-i)*time.Minute)
 		if err := os.Chtimes(p, at, at); err != nil {
 			t.Fatal(err)
 		}

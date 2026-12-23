@@ -25,8 +25,5 @@ emit() {
   fi
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
-case "$cmdline" in
-  *" create "*) echo '{"id":"lotan-new1"}' ;;
-  *" list "*) if [ -f "$data/bd-list.json" ]; then emit bd-list.json; else echo "[]"; fi ;;
-  *) echo "ok" ;;
-esac
+echo "bd: not supported by the eval shim:$cmdline" >&2
+exit 2

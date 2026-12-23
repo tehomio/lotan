@@ -473,12 +473,16 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		flows = append(flows, &hubsupervisor.VaultFlow{Renewer: c.Vault})
 	}
 	if c.AlertsFlow {
-		flows = append(flows, &supervisorflows.AlertsFlow{
+		af := &supervisorflows.AlertsFlow{
 			StateStore:        &hubsupervisor.HubAlertsStateStore{Store: deps.Store},
 			Beads:             &hubsupervisor.DoltAlertBeads{Repos: deps.Store, Trackers: deps.Trackers},
 			FeedClient:        &supervisorflows.AlertsFeedClient{Home: ""},
 			GuardrailsForRepo: c.guardrailsForRepoRef(deps.Store),
-		})
+		}
+		if deps.Webhooks != nil {
+			af.WebhookSource = deps.Webhooks.Source
+		}
+		flows = append(flows, af)
 	}
 	if c.UnblockFlow {
 		src := &hubsupervisor.ServerUnblockSource{
@@ -550,6 +554,9 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			// deploy is recorded healthy at once.
 			NoSoakWatch: !c.DefectsFlow,
 			OnHold:      func(hubRepoID string) { deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID) },
+			// Lock must stay nil: this PostDeploy runs inside OnReleaseSoakFailure
+			// while the per-repo release-state lock is already held (Go mutexes are
+			// non-reentrant; setting Lock here would deadlock).
 		}
 	}
 	if c.DefectsFlow {
@@ -678,6 +685,50 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		}
 		o.BranchSyncInterval = c.SyncInterval
 	}
+	var pipelineMgr *hubsupervisor.ReleasePipelineManager
+	if c.releasePipelineActive() {
+		var beadsFiler hubsupervisor.ReleaseBeadFiler
+		if defectsAdapt != nil {
+			beadsFiler = defectsAdapt
+		} else if deps.Trackers != nil {
+			beadsFiler = &hubsupervisor.HubDefectsAdapter{
+				Repos:    deps.Store,
+				Trackers: defectBeadTrackerOpener(deps.Trackers),
+			}
+		}
+		stagingDeploy := deployRunner
+		if stagingDeploy == nil {
+			if exec := c.deployExecutor(); exec != nil {
+				stagingDeploy = &hubsupervisor.DeployRunner{
+					Executor: exec,
+					Trains:   deps.Store,
+					Audit:    deps.Store,
+				}
+			}
+		}
+		pipelineMgr = &hubsupervisor.ReleasePipelineManager{
+			Store:  deps.Store,
+			Policy: c.ReleasePipelinePolicy,
+			Beads:  beadsFiler,
+			Deploy: stagingDeploy,
+			Relay:  relay,
+			OnChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleasePipeline, hubRepoID)
+			},
+			OnApprovalsChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeApprovals, hubRepoID)
+			},
+			OnReleaseTrainChange: func(hubRepoID string) {
+				deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID)
+			},
+			Log: deps.Log,
+		}
+		if postDeployRun != nil {
+			pipelineMgr.Rollback = postDeployRun
+		}
+		o.ReleasePipeline = pipelineMgr
+		o.ReleasePipelineInterval = c.ReleasePipeline.PollInterval
+	}
 	if deps.Forge != nil && c.releasePleaseRepo() != "" {
 		o.ReleasePRs = &hubsupervisor.ReleasePRManager{
 			Store:  deps.Store,
@@ -695,6 +746,9 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			NudgeAfter:   c.ReleasePRNudgeAfter,
 			SyncCooldown: c.ReleasePRSyncCooldown,
 			Log:          deps.Log,
+		}
+		if pipelineMgr != nil {
+			o.ReleasePRs.Attestation = pipelineMgr
 		}
 		o.ReleasePRsInterval = c.ReleasePRsInterval
 	}
@@ -720,6 +774,9 @@ const epicTipTimeout = time.Minute
 // than at the next interval tick, and a slow tick can never find the result
 // already expired and hold again. A failed refresh answers "" (not known)
 // until epicTipTTL passes, so a broken mirror does not keep a slot held back.
+// A read never waits out a mirror's first clone, so mirrorReady drops the
+// repository's cached answers when that clone completes: the next Tip reads
+// the cloned mirror instead of serving "" for the rest of the TTL.
 type epicTips struct {
 	ctx     context.Context
 	read    func(ctx context.Context, repo hubstore.Repo, epicID string) (string, error)
@@ -737,6 +794,9 @@ type epicTip struct {
 	refreshing bool
 	// served is false from a refresh until the next Tip call returns it.
 	served bool
+	// stale is set by mirrorReady during a refresh: its result may predate
+	// the clone, so it is not cached.
+	stale bool
 }
 
 // newEpicTips reads tips from mirrors; onReady may be nil.
@@ -770,28 +830,62 @@ func (t *epicTips) Tip(_ context.Context, repo hubstore.Repo, epicID string) (st
 		return e.sha, nil
 	}
 	if !e.refreshing {
-		e.refreshing = true
+		e.refreshing, e.stale = true, false
 		go t.refresh(key, repo, epicID)
 	}
 	return "", hubdispatch.ErrEpicTipPending
 }
 
 func (t *epicTips) refresh(key string, repo hubstore.Repo, epicID string) {
-	ctx, cancel := context.WithTimeout(t.ctx, epicTipTimeout)
+	// Never wait out a mirror's first clone: the read fails at once with
+	// hubcloseout.ErrMirrorNotReady and answers "" until the next refresh.
+	ctx, cancel := context.WithTimeout(hubcloseout.NoCloneWait(t.ctx), epicTipTimeout)
 	defer cancel()
 	sha, err := t.read(ctx, repo, epicID)
 	t.mu.Lock()
 	e := t.entries[key]
 	e.refreshing, e.served = false, false
 	if err != nil {
-		if t.log != nil && ctx.Err() == nil {
+		switch {
+		case t.log == nil || ctx.Err() != nil:
+		case hubcloseout.OnlyMirrorNotReady(err):
+			// The mirror logs its own first-clone failures once per episode.
+			t.log.Debug("hub acceptance: epic branch tip unknown until the mirror is cloned", "repo", repo.HubRepoID, "epic", epicID, "err", err)
+		default:
 			t.log.Warn("hub acceptance: reading epic branch tip", "repo", repo.HubRepoID, "epic", epicID, "err", err)
 		}
 		sha = ""
 	}
 	e.sha, e.at = sha, t.now()
+	if e.stale {
+		e.sha, e.at, e.stale = "", time.Time{}, false
+	}
 	t.mu.Unlock()
 	if t.onReady != nil && t.ctx.Err() == nil {
+		t.onReady()
+	}
+}
+
+// mirrorReady is told that hubRepoID's mirror finished its first clone: every
+// tip cached or being read for it is dropped, and the dispatcher is woken to
+// read them again from the cloned mirror.
+func (t *epicTips) mirrorReady(hubRepoID string) {
+	prefix := hubRepoID + "\x00"
+	dropped := false
+	t.mu.Lock()
+	for key, e := range t.entries {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		dropped = true
+		if e.refreshing {
+			e.stale = true
+			continue
+		}
+		e.sha, e.at = "", time.Time{}
+	}
+	t.mu.Unlock()
+	if dropped && t.onReady != nil && t.ctx.Err() == nil {
 		t.onReady()
 	}
 }

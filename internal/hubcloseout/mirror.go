@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -47,6 +48,132 @@ var tokenEnv = map[string]bool{"GH_TOKEN": true, "GITHUB_TOKEN": true}
 var proxyEnv = []string{
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
 	"http_proxy", "https_proxy", "no_proxy",
+}
+
+// DefaultCloneTimeout bounds a mirror's first `git clone --bare`. It is far
+// longer than process.DefaultTimeout, the bound of every other mirror git
+// call (refresh, fetch, ls-remote): a full clone of a large repository on a
+// CPU-limited pod spends minutes in index-pack, and an attempt cut short
+// starts over from nothing.
+const DefaultCloneTimeout = 30 * time.Minute
+
+// cloneBackoffBase and cloneBackoffCap shape the per-mirror backoff after a
+// failed first clone: base, doubled per consecutive failure, capped.
+const (
+	cloneBackoffBase = time.Minute
+	cloneBackoffCap  = 30 * time.Minute
+)
+
+// cloneSuffix names the directory a first clone is written to before it is
+// renamed into place, so a half-written mirror never sits at the mirror
+// path. Maintain never evicts it as a mirror; it reclaims one only once it
+// is stale and no clone of that mirror is in flight (a stopped server's).
+const cloneSuffix = ".clone"
+
+// ErrMirrorNotReady means a repository's mirror has no completed first clone
+// yet: the clone is still running (and the session was told not to wait, see
+// NoCloneWait), the attempt the session waited for failed, or the last
+// attempt failed and the mirror is backing off.
+// It is transient; the next tick may find the mirror ready.
+var ErrMirrorNotReady = errors.New("hubcloseout: mirror is not ready")
+
+type noCloneWaitKey struct{}
+
+// NoCloneWait returns ctx marked so that a mirror session under it never
+// waits for a first clone: the clone starts (or keeps running) in the
+// background and the session fails at once with ErrMirrorNotReady. Periodic
+// loops that walk every repository use it, so one slow clone never delays
+// the repositories after it. Without the mark a session waits for the clone
+// until ctx ends.
+func NoCloneWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noCloneWaitKey{}, true)
+}
+
+// WaitForClone returns ctx with any NoCloneWait mark lifted, so a session
+// under it waits for a first clone again. An action that must not fail on a
+// cloning mirror once it is committed to run (a deploy execution started
+// from a periodic run) uses it.
+func WaitForClone(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noCloneWaitKey{}, false)
+}
+
+func waitsForClone(ctx context.Context) bool {
+	no, _ := ctx.Value(noCloneWaitKey{}).(bool)
+	return !no
+}
+
+// OnlyMirrorNotReady reports whether err is non-nil and every error it joins
+// is (or wraps) ErrMirrorNotReady, so a caller can quiet a tick that only
+// skipped repositories whose mirror is still being cloned. The mirror logs
+// the clone failure itself, once per failure episode.
+func OnlyMirrorNotReady(err error) bool {
+	if err == nil {
+		return false
+	}
+	if err == ErrMirrorNotReady { //nolint:errorlint // the leaf itself
+		return true
+	}
+	if _, ok := err.(*cloneFailedError); ok { //nolint:errorlint // the leaf itself
+		return true
+	}
+	switch u := err.(type) { //nolint:errorlint // walks the tree by hand
+	case interface{ Unwrap() []error }:
+		errs := u.Unwrap()
+		if len(errs) == 0 {
+			return false
+		}
+		for _, e := range errs {
+			if !OnlyMirrorNotReady(e) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return OnlyMirrorNotReady(u.Unwrap())
+	}
+	return false
+}
+
+// cloneFailedError is what a session that waited for a first clone gets
+// when that clone failed: ErrMirrorNotReady (it is as transient as the
+// backoff that follows) that still unwraps to the clone's own error.
+type cloneFailedError struct {
+	hubRepoID string
+	err       error
+}
+
+func (e *cloneFailedError) Error() string {
+	return fmt.Sprintf("%v: the first clone of %s failed: %v", ErrMirrorNotReady, e.hubRepoID, e.err)
+}
+
+func (e *cloneFailedError) Is(target error) bool { return target == ErrMirrorNotReady } //nolint:errorlint // the sentinel itself
+
+func (e *cloneFailedError) Unwrap() error { return e.err }
+
+// cloneAttempt is one background first clone of a mirror; err is set before
+// done closes.
+type cloneAttempt struct {
+	done chan struct{}
+	err  error
+}
+
+// cloneState is one mirror's first-clone bookkeeping: the attempt in flight
+// (at most one: single-flight across every flow) and the failure episode's
+// count, next allowed attempt and last error.
+type cloneState struct {
+	attempt *cloneAttempt
+	fails   int
+	retryAt time.Time
+	lastErr error
+}
+
+// cloneBackoff is the wait after the fails-th consecutive failed clone.
+func cloneBackoff(fails int) time.Duration {
+	d := cloneBackoffBase
+	for i := 1; i < fails && d < cloneBackoffCap; i++ {
+		d *= 2
+	}
+	return min(d, cloneBackoffCap)
 }
 
 // defaultForgeHost is the host a repo with no git_remote_url is mirrored from.
@@ -209,6 +336,14 @@ func authOrigin(remote string) string {
 // mirror left by an older version is replaced on its next sync. Every use of one repo's mirror is
 // serialised by a per-repo mutex (With), so a refresh never races a gate's
 // own fetch.
+//
+// A missing mirror's first clone runs in the background under
+// DefaultCloneTimeout, at most one per mirror whichever flow asked, into a
+// side directory renamed into place when complete; it holds no mirror mutex,
+// so no other repository (and no maintenance pass) waits on it. A failed
+// first clone backs off per mirror (exponentially, capped, reset by a
+// success) and is logged once per failure episode, with one log when it
+// recovers.
 type Mirrors struct {
 	// Dir is the workspace directory (--workspace-dir).
 	Dir string
@@ -230,10 +365,22 @@ type Mirrors struct {
 	// git trusts; either replaces the ambient SSL_CERT_FILE / SSL_CERT_DIR.
 	CACert string
 	CAPath string
+	// Log receives the first-clone episode logs; nil is slog.Default().
+	Log *slog.Logger
+	// OnReady, when set, is called with the hub_repo_id of every mirror whose
+	// first clone completed, so a periodic pass that skipped it (NoCloneWait)
+	// can run again at once.
+	OnReady func(hubRepoID string)
+
+	// now is the clock of the clone backoff; nil is time.Now.
+	now func() time.Time
 
 	mu              sync.Mutex
 	locks           map[string]*sync.Mutex
 	activeWorktrees map[string]struct{}
+	clones          map[string]*cloneState
+	// cloning counts the background first clones still running.
+	cloning sync.WaitGroup
 }
 
 // mirrorDirName is the bare mirror directory basename for hubRepoID.
@@ -310,6 +457,12 @@ func (m *Mirrors) With(repo hubstore.Repo, fn func(path string, runner process.R
 // runs git non-interactively, all under the repo's mutex. When TokenFunc is
 // set it is called once for the session; the token reaches git only through
 // the environment and never appears in an error the Runner returns.
+//
+// A missing mirror is cloned first (see Mirrors): the session waits for the
+// clone until ctx ends, or, under NoCloneWait, fails at once with
+// ErrMirrorNotReady while the clone runs on. A clone the session waited for
+// that fails, and a mirror backing off after a failed clone, also yield
+// ErrMirrorNotReady (with the clone's error in the message).
 func (m *Mirrors) WithContext(ctx context.Context, repo hubstore.Repo, fn func(path string, runner process.Runner) error) error {
 	path, runner, unlock, err := m.session(ctx, repo)
 	if err != nil {
@@ -343,17 +496,181 @@ func (m *Mirrors) session(ctx context.Context, repo hubstore.Repo) (path string,
 			gr.setToken(origin, strings.TrimSpace(tok))
 		}
 	}
-	unlock = m.lock(repo.HubRepoID)
+	name := mirrorDirName(repo.HubRepoID)
 	path = m.Path(repo.HubRepoID)
-	if err := m.sync(gr, repo, remote, path); err != nil {
+	attempt := m.inflightClone(name)
+	if attempt == nil {
+		unlock = m.lockMirror(name)
+		ready, err := m.ready(gr, path)
+		if err != nil {
+			unlock()
+			return "", nil, nil, err
+		}
+		if ready {
+			if err := m.refresh(gr, repo, remote, path); err != nil {
+				unlock()
+				return "", nil, nil, err
+			}
+			return path, gr, unlock, nil
+		}
+		unlock()
+		if attempt, err = m.beginClone(gr, repo, remote, path); err != nil {
+			return "", nil, nil, err
+		}
+	}
+	if !waitsForClone(ctx) {
+		return "", nil, nil, fmt.Errorf("%w: the mirror of %s is still being cloned", ErrMirrorNotReady, repo.HubRepoID)
+	}
+	select {
+	case <-attempt.done:
+	case <-ctx.Done():
+		return "", nil, nil, fmt.Errorf("waiting for the first clone of %s: %w", repo.HubRepoID, ctx.Err())
+	}
+	if attempt.err != nil {
+		// Transient like the backoff that follows it: every caller sees a
+		// failed first clone as a mirror that is not ready yet.
+		return "", nil, nil, &cloneFailedError{hubRepoID: repo.HubRepoID, err: attempt.err}
+	}
+	unlock = m.lockMirror(name)
+	if err := m.refresh(gr, repo, remote, path); err != nil {
 		unlock()
 		return "", nil, nil, err
 	}
 	return path, gr, unlock, nil
 }
 
-func (m *Mirrors) lock(id string) func() {
-	return m.lockMirror(mirrorDirName(id))
+func (m *Mirrors) log() *slog.Logger {
+	if m.Log != nil {
+		return m.Log
+	}
+	return slog.Default()
+}
+
+func (m *Mirrors) clock() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+// inflightClone is mirrorName's first clone in flight, or nil.
+func (m *Mirrors) inflightClone(mirrorName string) *cloneAttempt {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if st := m.clones[mirrorName]; st != nil {
+		return st.attempt
+	}
+	return nil
+}
+
+// beginClone joins the first clone of repo's mirror in flight, or starts one
+// in the background, unless the mirror is backing off after a failed one
+// (ErrMirrorNotReady). A mirror completed meanwhile yields a finished
+// attempt.
+func (m *Mirrors) beginClone(runner process.Runner, repo hubstore.Repo, remote, path string) (*cloneAttempt, error) {
+	name := filepath.Base(path)
+	m.mu.Lock()
+	if m.clones == nil {
+		m.clones = map[string]*cloneState{}
+	}
+	st := m.clones[name]
+	if st == nil {
+		st = &cloneState{}
+		m.clones[name] = st
+	}
+	if st.attempt != nil {
+		defer m.mu.Unlock()
+		return st.attempt, nil
+	}
+	if _, err := os.Stat(path); err == nil {
+		m.mu.Unlock()
+		done := make(chan struct{})
+		close(done)
+		return &cloneAttempt{done: done}, nil
+	}
+	if st.fails > 0 && m.clock().Before(st.retryAt) {
+		defer m.mu.Unlock()
+		return nil, fmt.Errorf("%w: the first clone of %s failed %d time(s); next attempt after %s: %v",
+			ErrMirrorNotReady, repo.HubRepoID, st.fails, st.retryAt.UTC().Format(time.RFC3339), st.lastErr)
+	}
+	a := &cloneAttempt{done: make(chan struct{})}
+	st.attempt = a
+	first := st.fails == 0
+	m.mu.Unlock()
+	if first {
+		m.log().Info("hub mirror: cloning", "repo", repo.HubRepoID, "timeout", DefaultCloneTimeout)
+	}
+	m.cloning.Go(func() { m.clone(a, runner, repo, remote, path) })
+	return a, nil
+}
+
+// waitClones blocks until every background first clone has ended. A server
+// shutting down does not wait for one; a test whose temp dir holds the
+// mirrors does.
+func (m *Mirrors) waitClones() { m.cloning.Wait() }
+
+// clone runs one first-clone attempt and records its outcome: a failure
+// extends the mirror's backoff (logged when it opens a failure episode), a
+// success ends the episode (logged when there was one).
+func (m *Mirrors) clone(a *cloneAttempt, runner process.Runner, repo hubstore.Repo, remote, path string) {
+	err := m.cloneInto(runner, repo, remote, path)
+	name := filepath.Base(path)
+	m.mu.Lock()
+	st := m.clones[name]
+	st.attempt = nil
+	fails := st.fails
+	var wait time.Duration
+	if err == nil {
+		st.fails, st.retryAt, st.lastErr = 0, time.Time{}, nil
+	} else {
+		st.fails++
+		wait = cloneBackoff(st.fails)
+		st.retryAt, st.lastErr = m.clock().Add(wait), err
+	}
+	a.err = err
+	m.mu.Unlock()
+	defer func() {
+		close(a.done)
+		if err == nil && m.OnReady != nil {
+			m.OnReady(repo.HubRepoID)
+		}
+	}()
+	switch {
+	case err == nil && fails > 0:
+		m.log().Info("hub mirror: first clone recovered", "repo", repo.HubRepoID, "failed_attempts", fails)
+	case err != nil && fails == 0:
+		m.log().Warn("hub mirror: first clone failed; backing off", "repo", repo.HubRepoID, "retry_in", wait, "err", err)
+	case err != nil:
+		m.log().Debug("hub mirror: first clone failed again", "repo", repo.HubRepoID, "attempt", fails+1, "retry_in", wait, "err", err)
+	}
+}
+
+// cloneInto clones remote into path's side directory under
+// DefaultCloneTimeout and renames it into place under the mirror's mutex.
+// A failed attempt leaves nothing behind: git cannot resume a clone.
+func (m *Mirrors) cloneInto(runner process.Runner, repo hubstore.Repo, remote, path string) error {
+	tmp := path + cloneSuffix
+	if err := os.MkdirAll(m.Dir, 0o750); err != nil {
+		return fmt.Errorf("cannot mirror %s: %w", repo.HubRepoID, err)
+	}
+	if err := os.RemoveAll(tmp); err != nil {
+		return fmt.Errorf("cannot mirror %s: %w", repo.HubRepoID, err)
+	}
+	if _, err := runner.Run([]string{"git", "clone", "--bare", "--", remote, tmp}, process.Options{Timeout: DefaultCloneTimeout}); err != nil {
+		_ = os.RemoveAll(tmp)
+		return fmt.Errorf("cannot mirror %s: %w", repo.HubRepoID, err)
+	}
+	unlock := m.lockMirror(filepath.Base(path))
+	defer unlock()
+	if _, err := os.Stat(path); err == nil {
+		_ = os.RemoveAll(tmp)
+		return nil
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.RemoveAll(tmp)
+		return fmt.Errorf("cannot mirror %s: %w", repo.HubRepoID, err)
+	}
+	return nil
 }
 
 func (m *Mirrors) lockMirror(mirrorName string) func() {
@@ -396,38 +713,37 @@ func (m *Mirrors) isActiveWorktree(path string) bool {
 	return ok
 }
 
-func (m *Mirrors) sync(runner process.Runner, repo hubstore.Repo, remote, path string) error {
-	git := func(args ...string) error {
-		_, err := runner.Run(append([]string{"git"}, args...), process.Options{})
-		return err
-	}
-	_, statErr := os.Stat(path)
-	if statErr == nil && m.isPartialClone(runner, path) {
-		// A blobless mirror (cloned before closeout mirrors were full) makes
-		// git lazily fetch blobs from the promisor remote mid-merge, which
-		// fails without fresh forge auth. Replace it with a full clone.
+// ready reports whether the mirror at path is a complete full clone. A
+// partial (blobless) mirror left by an older version is removed and reported
+// missing, so it is re-cloned in full: a blobless mirror makes git lazily
+// fetch blobs from the promisor remote mid-merge, which fails without fresh
+// forge auth. The caller holds the mirror's mutex.
+func (m *Mirrors) ready(runner process.Runner, path string) (bool, error) {
+	_, err := os.Stat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	case m.isPartialClone(runner, path):
 		if err := os.RemoveAll(path); err != nil {
-			return err
+			return false, err
 		}
-		statErr = os.ErrNotExist
+		return false, nil
 	}
-	if errors.Is(statErr, os.ErrNotExist) {
-		if err := os.MkdirAll(m.Dir, 0o750); err != nil {
-			return err
-		}
-		if err := git("clone", "--bare", "--", remote, path); err != nil {
-			_ = os.RemoveAll(path)
-			return fmt.Errorf("cannot mirror %s: %w", repo.HubRepoID, err)
-		}
-	} else if statErr != nil {
-		return statErr
-	}
+	return true, nil
+}
+
+// refresh points the cloned mirror at remote and fetches it, every git call
+// under the ordinary process.DefaultTimeout. The caller holds the mirror's
+// mutex.
+func (m *Mirrors) refresh(runner process.Runner, repo hubstore.Repo, remote, path string) error {
 	for _, args := range [][]string{
 		{"-C", path, "remote", "set-url", mirrorRemote, remote},
 		{"-C", path, "config", "remote." + mirrorRemote + ".fetch", mirrorFetchRefspec},
 		{"-C", path, "fetch", "--prune", "--quiet", mirrorRemote},
 	} {
-		if err := git(args...); err != nil {
+		if _, err := runner.Run(append([]string{"git"}, args...), process.Options{}); err != nil {
 			return fmt.Errorf("cannot refresh the mirror of %s: %w", repo.HubRepoID, err)
 		}
 	}

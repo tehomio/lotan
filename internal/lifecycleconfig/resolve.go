@@ -90,6 +90,7 @@ type Release struct {
 	Workflows      Point[[]string] `json:"workflows,omitempty"`
 	Command        Point[*string]  `json:"command,omitempty"`
 	TimeoutMinutes Point[int]      `json:"timeout_minutes"`
+	Pipeline       ReleasePipeline `json:"pipeline"`
 }
 
 // Effective is the resolved lifecycle, with the same JSON shape as the

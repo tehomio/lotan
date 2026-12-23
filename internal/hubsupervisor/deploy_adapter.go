@@ -422,6 +422,10 @@ func (s *ServerDeploySource) HeadCommit(ctx context.Context, d supervisorflows.D
 		}
 		return nil
 	})
+	if hubcloseout.OnlyMirrorNotReady(err) {
+		// Transient: the flow publishes no card and retries once cloned.
+		return "", &supervisorflows.NotReadyError{Err: err}
+	}
 	return commit, err
 }
 

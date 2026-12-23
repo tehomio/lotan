@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -152,6 +154,43 @@ func TestDotZeroReleaseReturnsToPatchOnlySilently(t *testing.T) {
 	}
 	if changes != 1 {
 		t.Fatalf("OnChange called %d times, want once (a repeat tick changes nothing)", changes)
+	}
+}
+
+// TestMirrorReadyRerunsAWatcherThatSkippedACloningMirror: a periodic
+// watcher run that met a mirror still being cloned runs again as soon as the
+// mirror is ready, not a watch interval later.
+func TestMirrorReadyRerunsAWatcherThatSkippedACloningMirror(t *testing.T) {
+	st := newStore(t)
+	setMode(t, st, hubstore.ModeAcceptingCapabilities)
+	tags := &cloningTags{tag: "v1.4.0", calls: make(chan bool, 8)}
+	h := newHost(t, hubsupervisor.Options{
+		Sink:          &fakeSink{},
+		Watcher:       &hubsupervisor.ReleaseTrainWatcher{Store: st, Tags: tags},
+		WatchInterval: time.Hour,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); h.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-stopped })
+	next := func() bool {
+		t.Helper()
+		select {
+		case ready := <-tags.calls:
+			return ready
+		case <-time.After(10 * time.Second):
+			t.Fatal("the watcher did not run")
+			return false
+		}
+	}
+
+	if next() {
+		t.Fatal("first watcher run saw a ready mirror")
+	}
+	tags.ready.Store(true)
+	h.MirrorReady()
+	if !next() {
+		t.Fatal("re-run watcher saw the mirror still cloning")
 	}
 }
 
@@ -563,6 +602,58 @@ func TestIngestAlertWebhookNormalizesAndRoutes(t *testing.T) {
 	}
 }
 
+func TestHostRunsAlertsMCPPollCarriesTargetRepoAndChannelRepos(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	sink := &attachableSink{}
+
+	cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+	cfg.Alerts.Enabled = true
+	cfg.Alerts.Sources["discord"] = config.AlertSource{
+		Enabled:         true,
+		Provider:        "discord",
+		Transport:       "mcp",
+		Server:          "zaphon",
+		ChannelPatterns: config.StringList{"alerts-*"},
+		TargetRepo:      "tehomio/tevel",
+		ChannelRepos:    map[string]string{"alerts-infra*": "tehomio/infra"},
+	}
+
+	af := &supervisorflows.AlertsFlow{
+		StateStore: &hubsupervisor.HubAlertsStateStore{Store: st},
+	}
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows:  []supervisorflows.Flow{af},
+		Sink:   sink,
+		Now:    func() time.Time { return now },
+	})
+
+	if err := h.RunFlow(ctx, supervisorflows.AlertsFlowName); err != nil {
+		t.Fatalf("RunFlow(alerts) = %v", err)
+	}
+	undelivered := h.Undelivered()
+	if len(undelivered) != 1 {
+		t.Fatalf("undelivered = %v, want 1 alerts-mcp-poll wake", undelivered)
+	}
+	w := undelivered[0]
+	if w.GetKind() != supervisorflows.AlertsWakeMCPPoll || w.GetHubRepoId() != "tehomio/tevel" {
+		t.Fatalf("wake = kind=%q hub_repo_id=%q, want alerts-mcp-poll / tehomio/tevel", w.GetKind(), w.GetHubRepoId())
+	}
+	var exc supervisorflows.WakeException
+	if err := json.Unmarshal([]byte(w.GetDetailsJson()), &exc); err != nil {
+		t.Fatalf("unmarshal details_json: %v", err)
+	}
+	if exc.Repo != "tehomio/tevel" || exc.Facts["target_repo"] != "tehomio/tevel" {
+		t.Fatalf("exc repo=%q facts=%+v, want tehomio/tevel", exc.Repo, exc.Facts)
+	}
+	wantChannels := map[string]any{"alerts-infra*": "tehomio/infra"}
+	if got := exc.Facts["channel_repos"]; !reflect.DeepEqual(got, wantChannels) {
+		t.Fatalf("facts.channel_repos = %#v, want %#v", got, wantChannels)
+	}
+}
+
 func TestHostRunsReleasePRsAndRoutesFailureWake(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -603,6 +694,47 @@ func TestHostRunFiresShortReleasePRsIntervalPromptly(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestHostAppliesReleasePlanApprovalOnlyWhenPipelineEnabled(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, hubsupervisor.ReleasePipelineRepoPolicy{})
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanDraft, TrainKind: hubstore.ReleaseTrainKindBatchable, RequiresPlanApproval: true})
+	h := newHost(t, hubsupervisor.Options{ReleasePipeline: rig.m})
+
+	// Not configured for the repo: the pipeline is a no-op.
+	if err := h.SyncReleasePipeline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cardID := releaseplan.PlanApprovalID(repoID, "plan-1")
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanDraft {
+		t.Fatalf("disabled pipeline moved the plan to %s", p.State)
+	}
+	if _, err := rig.st.GetApproval(ctx, cardID); !errors.Is(err, hubstore.ErrApprovalNotFound) {
+		t.Fatalf("disabled pipeline opened a card: %v", err)
+	}
+
+	// Enabled: the batchable plan asks for approval, and the approval
+	// activates it.
+	pol := pipelinePolicy()
+	rig.m.Policy = func(hubstore.Repo) hubsupervisor.ReleasePipelineRepoPolicy { return pol }
+	if err := h.SyncReleasePipeline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	card, err := rig.st.GetApproval(ctx, cardID)
+	if err != nil || card.Kind != releaseplan.PlanApproveKind || card.Status != hubstore.ApprovalPending {
+		t.Fatalf("plan card = %+v, %v; want a pending release-plan-approve card", card, err)
+	}
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("plan = %s, want awaiting_plan_approval", p.State)
+	}
+	if err := rig.st.ResolveApproval(ctx, hubstore.ApprovalDecision{ApprovalID: cardID, Status: hubstore.ApprovalApproved, DecidedBy: "alice", Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	h.ApprovalDecided(ctx, card)
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanActive {
+		t.Fatalf("plan after approval = %s, want active", p.State)
+	}
 }
 
 func TestHostRaisesOneReleaseOwnerIdleEscalationAfter12Hours(t *testing.T) {

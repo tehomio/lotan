@@ -638,8 +638,13 @@ soft or hard shortfall and otherwise every `hygiene_interval_minutes`.
 Ambient caches are bounded to a 75% low watermark once one passes its cap (or
 holds entries older than `cache_max_age_days`): `GOCACHE` (`$GOCACHE` or
 `~/.cache/go-build`) loses its oldest-modified files inside the `00/`..`ff/`
-shard directories and never `trim.txt`, `testexpire.txt`, locks or symlinks;
-`golangci-lint`, `uv` and `npm` are trimmed the same way (`uv cache prune`
+shard directories and never `trim.txt`, `testexpire.txt`, locks or symlinks.
+Scheduled trims never evict `GOCACHE` or `golangci-lint` shard entries modified
+within the last 24 hours, even when the cache is over its cap: Go only refreshes
+a cache entry's mtime about once per hour, so an entry read by a running compile
+or link can appear over an hour old; the 24-hour floor keeps every active build
+entry intact. `uv` and `npm` are trimmed the same way with a 1-hour active-entry
+floor (`uv cache prune`
 runs first with a short `UV_LOCK_TIMEOUT` and a hard per-command deadline, and
 is skipped when another process holds the `uv` cache lock so the age and size
 trim still runs). Emergency toolchain cleans (`go clean -cache`, `uv cache
@@ -668,7 +673,7 @@ defaults are:
 | `hard_min_free_gib` / `_percent` / `_inode_percent` | `15` / `5` / `5` | Must not exceed the matching soft floor |
 | `recovery_hysteresis_gib` / `_inode_percent` | `2` / `1` | Margin above the hard floor before a hold clears |
 | `cache_max_age_days` | `14` | `0` turns age eviction off |
-| `gocache_max_gib`, `golangci_lint_cache_max_gib`, `uv_cache_max_gib`, `npm_cache_max_gib` | `10`, `2`, `5`, `2` | `0` turns a cap off |
+| `gocache_max_gib`, `golangci_lint_cache_max_gib`, `uv_cache_max_gib`, `npm_cache_max_gib` | `10`, `2`, `5`, `2` | `0` turns a cap off; on hosts with many concurrent Go slots (e.g. 6–8+), raise `gocache_max_gib` to ~3–4 GiB per busy slot (`20`–`30` GiB) so the active 24-hour working set fits under the cap |
 | `archive_max_days`, `archive_max_gib` | `30`, `2` | Archive retention; an archive whose `summary.json` names a worktree still on disk is kept |
 | `bench_max_runs`, `bench_max_days`, `bench_max_gib` | `50`, `30`, `1` | `bench.sqlite` pruning; `running` benchmarks are never deleted and `VACUUM` waits for space |
 | `git_maintenance_enabled`, `git_maintenance_interval_hours` | `true`, `24` | Serialized `git maintenance run --auto` (never `--prune=now`) |

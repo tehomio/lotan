@@ -1,0 +1,20 @@
+{
+  "schema": "lotan.supervisor.plugins/v1",
+  "scope": "repo",
+  "repo_root": "/srv/alpha",
+  "plugins": [
+    {
+      "name": "renovate",
+      "kind": "builtin",
+      "cli_verb": "renovate",
+      "enabled": true,
+      "active": false,
+      "skill": ".lotan/skills/lotan-supervisor-renovate.md",
+      "config": {
+        "auto_merge_majors": false,
+        "merge_method": "squash",
+        "max_fix_attempts": 2
+      }
+    }
+  ]
+}
