@@ -232,11 +232,13 @@ which journals the agent's lifetime and forwards signals.
   dependency-update matcher come only from the operator's own
   `--supervisor-config` TOML (`internal/hubcmd`), never from a repository.
   `[release_train]` sets `watch`, `watch_interval`, `sync_held_prs` (default
-  on), and `sync_interval`. `[repos."<id>".release]` sets a repository's
+  on; turns on the conflict watch over held PRs), and `sync_interval`. `[repos."<id>".release]` sets a repository's
   trusted release policy (`mode = "release-please"`, `release_pr_merge`,
   `allow_no_checks`, `merge_method`, `workflow_name`, `timeout_minutes`, and
   component allow/deny or merge overrides). `[release_prs]` sets the manager's
-  `poll_interval`, `nudge_after`, and `sync_cooldown` cadence. `[dependencies]` sets
+  `poll_interval` and `nudge_after` cadence; its `sync_cooldown` is still
+  accepted for compatibility but unused, since the manager no longer updates
+  branches. `[dependencies]` sets
   the `authors` and `labels` that mark a dependency-update pull request
   (default `renovate[bot]` and `dependabot[bot]`). `[repos.<name>.acceptance]`
   sets a repository's epic acceptance `mode` (`required`, the default, or
@@ -399,9 +401,10 @@ which journals the agent's lifetime and forwards signals.
 - **Async PR closeout.** `POST /api/v1/repos/{repoId}/prs/{number}/closeout`
   answers `202` and runs `hubcloseout.PRCloseoutWorker` in the background,
   deduplicated per `(repo, PR)`. It archives an active OpenSpec change
-  Go-natively, merges `origin/<default>` without rebasing, and fast-forward
-  pushes the PR head branch. It never merges the PR, and it emits a supervisor
-  wake on refusal or conflict. Shutdown drains the worker.
+  Go-natively. It merges `origin/<default>` without rebasing only when GitHub
+  reports the PR `CONFLICTING` or `DIRTY`. It fast-forward pushes the PR head
+  branch only when `HEAD` moved. It never merges the PR, and it emits a
+  supervisor wake on refusal or conflict. Shutdown drains the worker.
 
 ### Embedded assets
 
@@ -486,7 +489,7 @@ answer "where does X live?".
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker. Its runner keeps a drain epic under the acceptance gate open until acceptance passed or was waived at the `epic/<id>` head, and records the `acceptance-queued` (due, no run leased yet), `acceptance-running`, `acceptance-remediating` or `acceptance-escalated` stage with the acceptance status, head and round on the drain's closeout |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy` and `defects` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (continuous branch sync for held PRs), `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting) and, when configured, `ReleasePRManager` (the `release-prs` slot: drives Release Please PRs of `release-please`-mode repos through `hub_release_prs`, syncing `BEHIND` branches with `UpdateBranch`, running at most one close/reopen CI nudge per head SHA, raising `release-pr-merge` approval cards for major or human-policy merges, merging one PR per repo at a time, and verifying the post-merge release workflow on the merge commit) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` and `DefectWebhookRegistry` (webhook secrets and scope), `HubDefectsAdapter` (wires `DefectsFlow` to every hub repository, its Dolt tracker, the `hubcloseout` bare mirrors for origin correlation, and `PostDeploy`), `DeployRunner` (runs a deploy once its approval is decided, then `PostDeploy`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy` and `defects` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (a read-only conflict watch over held PRs that never updates a branch), `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting) and, when configured, `ReleasePRManager` (the `release-prs` slot: drives Release Please PRs of `release-please`-mode repos through `hub_release_prs`, letting a `BEHIND` branch proceed without an update, failing a `CONFLICTING` or `DIRTY` one, running at most one close/reopen CI nudge per head SHA, raising `release-pr-merge` approval cards for major or human-policy merges, merging one PR per repo at a time, and verifying the post-merge release workflow on the merge commit) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` and `DefectWebhookRegistry` (webhook secrets and scope), `HubDefectsAdapter` (wires `DefectsFlow` to every hub repository, its Dolt tracker, the `hubcloseout` bare mirrors for origin correlation, and `PostDeploy`), `DeployRunner` (runs a deploy once its approval is decided, then `PostDeploy`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`) and the `DepMatcher` for dependency-update PRs |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, and runs argv without a shell under a scrubbed environment. A deploy (`Execute`) refuses on `deploy_hold`, a commit outside the default branch (`VerifyCommit`), or missing approval. An adapter may also declare a verify command (`ExecuteVerify`, a read-only post-deploy check), a rollback command and a soak window. `ExecuteRollback` is the emergency path: it ignores `deploy_hold` and approval, restores the previous deploy SHA, then re-runs verify. A rollback that does not verify comes back as `FailedRollback` for the caller to escalate |
 | `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; `DefectsFlow` in `internal/supervisorflows` consumes it |
@@ -666,10 +669,10 @@ unavailable instead of running the agent unsandboxed.
   acceptance-blocked` before it calls the forge unless the epic's acceptance
   passed or was waived at exactly the PR head; an admin `override` does not
   bypass it. An epic, policy or `acceptance_json` the hub cannot read also
-  refuses the merge. The closeout route is not gated, so the archive and
-  base sync land before acceptance runs. The closeout flow keeps driving the
-  archive and sync through the acceptance stages, waits without merging while
-  acceptance is unsatisfied, and raises a tracked
+  refuses the merge. The closeout route is not gated, so the archive and any
+  conflict-triggered base merge land before acceptance runs. The closeout flow
+  keeps driving the archive and conflict sync through the acceptance stages,
+  waits without merging while acceptance is unsatisfied, and raises a tracked
   `epic-acceptance-escalated` wake while acceptance is escalated.
 - Epic acceptance fails closed on the hub. An acceptance worker never writes
   `acceptance_json`; `internal/hubdispatch` evaluates its report whatever the
@@ -784,15 +787,17 @@ unavailable instead of running the agent unsandboxed.
   so a Vault outage never stalls worker streams. A failed revocation is logged,
   and the sweep on each tick retries every accessor whose lease has ended. The token TTL bounds any token the hub
   never recorded.
-- **Branch sync.** `BranchSyncer` in `internal/hubsupervisor` pins each
-  update-branch call to the PR head. A failing repository does not stop the
-  others. A merge conflict is recorded in `hub_pr_sync_state` for its (head,
-  base) pair, wakes once (`branch-sync-conflict`), and is not retried until
-  either SHA moves. A forge rate limit (`supervisorforge.RateLimitError`) ends
-  the tick and pauses the syncer until the forge's retry time. Any other forge
-  error is recorded as `failed` with a scrubbed message and audited, and the
-  next tick retries after a cooldown. The manual update-branch route maps the
-  same cases to `409`, `429` with `Retry-After`, and `502`.
+- **Branch sync.** `BranchSyncer` in `internal/hubsupervisor` only watches
+  held PRs for conflicts and never calls update-branch: a `BEHIND` branch
+  without a conflict is left alone, since GitHub squash-merges it directly. A
+  `CONFLICTING` or `DIRTY` PR is recorded in `hub_pr_sync_state` for its
+  (head, base) pair and wakes `branch-sync-conflict` once per pair; once the PR
+  is `MERGEABLE` again (`CLEAN` or `BEHIND`) the record is cleared. A failing
+  repository does not stop the others. A forge rate limit
+  (`supervisorforge.RateLimitError`) ends the tick and pauses the syncer until
+  the forge's retry time. The manual update-branch route still calls the forge
+  and maps a conflict, a rate limit, and any other forge error to `409`, `429`
+  with `Retry-After`, and `502`.
 - **Defects flow.** On the local supervisor, a repository whose
   `defects.sqlite` cannot be opened is skipped for that tick while the others
   run. On the hub, a failure to hand a failed deploy or a rollback to the flow
@@ -804,9 +809,9 @@ unavailable instead of running the agent unsandboxed.
   guesses and never blocks filing: a failed or ambiguous lookup is logged and
   a deployed defect falls back to `origin_commit` plus `legacy-unattributed`; a
   failed retro origin backfill is logged while the retro still lands.
-- **Release PRs.** `ReleasePRManager` in `internal/hubsupervisor` caps
-  `UpdateBranch` calls per repository per tick with a per-(head, base) cooldown,
-  and persists `nudge_sha` in `hub_release_prs` before closing a PR for its
+- **Release PRs.** `ReleasePRManager` in `internal/hubsupervisor` never
+  updates a branch: a `BEHIND` Release Please PR goes straight on to the CI
+  nudge and merge. It persists `nudge_sha` in `hub_release_prs` before closing a PR for its
   single CI nudge so restarts never loop (a failed reopen retries once, then
   marks `failed`). It records a `merging` row durably before it calls merge,
   and never merges when that write fails. Each merge passes the release-train
@@ -958,7 +963,7 @@ unavailable instead of running the agent unsandboxed.
   Every flow except `vault` defaults to off, and the server refuses an unknown
   flow name.
 - The branch syncer never touches drafts, Release Please pull requests, or
-  dependency-update pull requests, and it never merges.
+  dependency-update pull requests, and it never merges or updates a branch.
 - Per-repository release policy (`[repos."<id>".release]`) comes only from
   `--supervisor-config`; `ReleasePRManager` merges at most one Release Please
   PR per repository at a time, never auto-merges a major bump, and ignores

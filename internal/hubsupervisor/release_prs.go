@@ -42,8 +42,8 @@ const (
 	// DefaultReleasePRNudgeAfter is how long a PR with no CI signal waits
 	// before its one close/reopen nudge.
 	DefaultReleasePRNudgeAfter = 60 * time.Second
-	// DefaultReleasePRSyncCooldown is the least time between update-branch
-	// calls for one PR at one (head, base) pair.
+	// DefaultReleasePRSyncCooldown is retained for config compatibility; the
+	// manager no longer calls update-branch.
 	DefaultReleasePRSyncCooldown = 2 * time.Minute
 	// DefaultReleaseWorkflowName is the release workflow verified after a merge.
 	DefaultReleaseWorkflowName = "release-please"
@@ -64,8 +64,6 @@ const (
 	AuditActionReleasePRReleased = "release_pr.released"
 	AuditActionReleasePRFailed   = "release_pr.failed"
 
-	// maxReleasePRSyncsPerRepo caps update-branch calls per repo per tick.
-	maxReleasePRSyncsPerRepo = 3
 	// releasePRMergingStale is how long a row may sit in merging before the
 	// manager assumes the merge call died and treats it as retryable.
 	releasePRMergingStale = 5 * time.Minute
@@ -171,7 +169,6 @@ type ReleasePRForge interface {
 	// it was merged.
 	GetPR(ctx context.Context, repo hubstore.Repo, number int) (supervisorforge.PRSummary, string, bool, error)
 	BranchHeadSHA(ctx context.Context, repo hubstore.Repo, branch string) (string, error)
-	UpdateBranch(ctx context.Context, repo hubstore.Repo, number int, expectedHeadSHA string) error
 	ClosePR(ctx context.Context, repo hubstore.Repo, number int, comment string) error
 	ReopenPR(ctx context.Context, repo hubstore.Repo, number int) error
 	MergePR(ctx context.Context, repo hubstore.Repo, req hubcloseout.MergeRequest) error
@@ -184,8 +181,10 @@ type ReleasePRForge interface {
 //	discovered -> syncing -> nudged -> awaiting_ci -> awaiting_approval |
 //	merging -> verifying_release -> released
 //
-// plus failed and held. A BEHIND branch gets one update-branch call per
-// (head, base) pair; a PR with no CI signal gets one durable close/reopen
+// plus failed and held (a syncing row from before the manager stopped
+// updating branches moves on at its next tick). A BEHIND branch is left alone
+// and merges directly once green; a CONFLICTING or DIRTY one fails with one
+// wake per (head, base) pair. A PR with no CI signal gets one durable close/reopen
 // nudge per head SHA; a major bump or a human policy raises a deterministic
 // release-pr-merge approval card; anything else merges unattended, one PR per
 // repository at a time, and is verified through the release workflow's run on
@@ -205,8 +204,8 @@ type ReleasePRManager struct {
 	// NudgeAfter is how long a PR without CI signal waits before its nudge;
 	// <= 0 is DefaultReleasePRNudgeAfter.
 	NudgeAfter time.Duration
-	// SyncCooldown is the least gap between update-branch calls at one
-	// (head, base) pair; <= 0 is DefaultReleasePRSyncCooldown.
+	// SyncCooldown is retained so existing configs keep loading; the manager
+	// no longer calls update-branch and reads it not.
 	SyncCooldown time.Duration
 	// Actor is the audit and approval actor name; "" is DefaultActor.
 	Actor string
@@ -229,13 +228,6 @@ func (m *ReleasePRManager) nudgeAfter() time.Duration {
 		return m.NudgeAfter
 	}
 	return DefaultReleasePRNudgeAfter
-}
-
-func (m *ReleasePRManager) syncCooldown() time.Duration {
-	if m.SyncCooldown > 0 {
-		return m.SyncCooldown
-	}
-	return DefaultReleasePRSyncCooldown
 }
 
 func (m *ReleasePRManager) actor() string {
@@ -319,7 +311,6 @@ type prRun struct {
 
 	rows     map[int]hubstore.ReleasePR
 	baseSHA  map[string]string
-	syncs    int
 	inflight bool // a row of the repo is merging or verifying_release
 
 	changed, approvalsChanged, trainChanged bool
@@ -811,12 +802,9 @@ func (r *prRun) handle(ctx context.Context, pr supervisorforge.PRSummary) error 
 	status := strings.ToUpper(strings.TrimSpace(pr.MergeStateStatus))
 	mergeable := strings.ToUpper(strings.TrimSpace(pr.Mergeable))
 
-	// Branch freshness.
+	// Branch conflicts: a BEHIND branch is mergeable and needs no update.
 	if mergeable == "CONFLICTING" || status == "DIRTY" {
 		return r.conflict(ctx, pr, &next, "")
-	}
-	if status == "BEHIND" {
-		return r.behind(ctx, pr, &next)
 	}
 
 	// CI.
@@ -872,49 +860,6 @@ func (r *prRun) conflict(ctx context.Context, pr supervisorforge.PRSummary, next
 	next.State, next.LastError = hubstore.ReleasePRFailed, msg
 	if announce && r.put(ctx, *next) {
 		r.wake(WakeReleasePRConflict, *next, fmt.Sprintf("Release PR #%d (%s) conflicts with %s; resolve it by hand", pr.Number, pr.HeadRef, pr.BaseRef), pair)
-	}
-	return nil
-}
-
-// behind updates a BEHIND branch, bounded per (head, base) pair.
-func (r *prRun) behind(ctx context.Context, pr supervisorforge.PRSummary, next *hubstore.ReleasePR) error {
-	baseSHA, err := r.base(ctx, pr)
-	if err != nil {
-		return err
-	}
-	pair := pr.HeadSHA + ":" + baseSHA
-	if next.SyncPair != pair {
-		next.SyncPair, next.SyncAttempts, next.LastSyncAt = pair, 0, nil
-	} else if next.State == hubstore.ReleasePRFailed {
-		return nil // a conflict at this pair waits until a SHA moves
-	} else if next.SyncAttempts >= 1 || (next.LastSyncAt != nil && r.now.Sub(*next.LastSyncAt) < r.m.syncCooldown()) {
-		next.State = hubstore.ReleasePRSyncing
-		return nil
-	}
-	next.State = hubstore.ReleasePRSyncing
-	if r.syncs >= maxReleasePRSyncsPerRepo {
-		return nil
-	}
-	r.syncs++
-	err = r.m.Forge.UpdateBranch(ctx, r.repo, pr.Number, pr.HeadSHA)
-	at := r.now
-	switch {
-	case err == nil:
-		next.SyncAttempts, next.LastSyncAt, next.LastError = next.SyncAttempts+1, &at, ""
-		r.audit(ctx, AuditActionReleasePRSync, pr.Number, hubstore.AuditOK, "branch updated", map[string]any{"pair": pair})
-	case errors.Is(err, supervisorforge.ErrUpdateBranchConflict):
-		next.SyncAttempts, next.LastSyncAt = next.SyncAttempts+1, &at
-		r.audit(ctx, AuditActionReleasePRSync, pr.Number, hubstore.AuditFailed, "merge-conflict", map[string]any{"pair": pair})
-		return r.conflict(ctx, pr, next, "merge conflict updating branch from "+pr.BaseRef)
-	case errors.Is(err, supervisorforge.ErrUpdateBranchHeadMismatch):
-		// The head moved under the call; the next tick reads the new one.
-		r.syncs--
-	case rateLimit(err) != nil:
-		return r.m.forgeError(err, r.now)
-	default:
-		msg := scrubError(err)
-		next.SyncAttempts, next.LastSyncAt, next.LastError = next.SyncAttempts+1, &at, msg
-		r.audit(ctx, AuditActionReleasePRSync, pr.Number, hubstore.AuditFailed, msg, map[string]any{"pair": pair})
 	}
 	return nil
 }

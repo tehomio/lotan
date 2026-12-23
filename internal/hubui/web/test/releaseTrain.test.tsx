@@ -258,7 +258,17 @@ describe("ReleaseTrainPanel", () => {
         heldPrs: [
           pr({ mergeStateStatus: "BEHIND", syncStatus: "synced", lastSyncedAt: "2026-01-01T00:00:00Z" }),
           majorRelease,
-          pr({ number: 8, title: "feat: sneaky", url: "javascript:alert(1)", mergeable: "CONFLICTING", syncStatus: "conflict", syncError: "merge conflict in go.mod" }),
+          pr({
+            number: 8,
+            title: "feat: sneaky",
+            url: "javascript:alert(1)",
+            mergeable: "CONFLICTING",
+            mergeStateStatus: "DIRTY",
+            readyToMerge: false,
+            notReadyReason: "pull request has merge conflicts",
+            syncStatus: "conflict",
+            syncError: "merge conflict in go.mod",
+          }),
         ],
       }),
     );
@@ -525,7 +535,7 @@ describe("Dependencies tab", () => {
           dep(),
           dep({ number: 22, title: "chore(deps): bump vite", author: "dependabot[bot]", depBumpKind: "minor", draft: true, readyToMerge: false, notReadyReason: "pull request is a draft" }),
           dep({ number: 23, title: "chore(deps): pin digests", depBumpKind: "digest" }),
-          dep({ number: 24, title: "fix(deps): update lodash", depBumpKind: "patch", mergeStateStatus: "BEHIND", readyToMerge: false, notReadyReason: "branch is behind its base" }),
+          dep({ number: 24, title: "fix(deps): update lodash", depBumpKind: "patch", mergeStateStatus: "BEHIND", readyToMerge: true }),
         ],
       }),
     );
@@ -544,7 +554,7 @@ describe("Dependencies tab", () => {
     expect(within(rows[0]).getByText(/renovate\/react-20\.x/)).toBeTruthy();
     expect(within(rows[1]).getByText("Draft")).toBeTruthy();
     expect(within(rows[1]).getByText("Merge unavailable: pull request is a draft.")).toBeTruthy();
-    expect(within(rows[3]).getByText("Behind main")).toBeTruthy();
+    expect(within(rows[3]).getByText("Behind main").className).toContain("bg-neutral-tint");
     expect((within(rows[0]).getByRole("button", { name: "Merge #21" }) as HTMLButtonElement).disabled).toBe(false);
 
     expect(screen.getByRole("link", { name: /^Dependencies\s*4\s*pending dependency updates$/ })).toBeTruthy();
