@@ -105,10 +105,11 @@ runs than B.
 
 A member bead's own priority orders it only within its drain; it never lifts
 the drain past another one. A P0 bead under a P2 epic waits while a P1 drain
-has workable beads. To move a drain ahead, raise its own bead's priority
-(`bd update <id> --priority N`). The Hub's dispatcher uses the same ordering
-for hub drains, and it leases a finished epic's pending acceptance run before
-any drained bead (see
+has workable beads. There is no command that moves a drain: to reorder
+drains, change the drain bead's own priority with
+`bd update <drain> --priority N`; the next tick uses it. The Hub's dispatcher
+uses the same ordering for hub drains, and it leases a finished epic's pending
+acceptance run before any drained bead (see
 [Hub bead dispatch](./scheduler-web.md#hub-bead-dispatch-worker-mode)).
 
 ## Epic drains and one-bead drains
@@ -549,14 +550,16 @@ approval card and no deploy run, until its epic's closeout reaches
 #### Worker-mode `lotan drain status`
 
 In a hub-worker repository `lotan drain status` reads the Hub's
-`GET /api/v1/repos/{repoId}/drains` and prints one summary line per drain,
-followed by the same two-space indented detail lines when present:
+`GET /api/v1/repos/{repoId}/drains` and prints one summary line per drain in
+dispatch order (see [Ordering](#ordering)), each with its drain bead's priority
+`P<n>` as the standalone report shows it, followed by the same two-space
+indented detail lines when present:
 
 ```text
-app-5 [epic] 1/3 closed, 1 workable, 0 blocked, 0 need a person
+app-5 [epic] P1 1/3 closed, 1 workable, 0 blocked, 0 need a person
   closeout: post-merge (PR #100 <url>)
   post-merge: app-5.2, app-5.3
-app-7 [epic] 11/15 closed, 0 workable, 1 blocked, 3 need a person
+app-7 [epic] P2 11/15 closed, 0 workable, 1 blocked, 3 need a person
   blocked: app-7.15
   needs-human: app-7.12, app-7.14, app-7.15
   wedged: 0 workable, 0 in_progress; remaining beads held (blocked: app-7.15; needs-human: app-7.12, app-7.14, app-7.15)

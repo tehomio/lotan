@@ -332,8 +332,14 @@ the bead's capability labels. Free slots are filled in this order:
 
 A bead's own priority orders it only within its drain: a P0 bead under a P2
 epic drain waits behind a P1 drain's work. This is intended, because the drain
-is the unit an operator ranks. To move a drain ahead, raise its bead's priority
-(`bd update <id> --priority N`); the next tick uses it.
+is the unit an operator ranks. There is no command that moves a drain: to
+reorder drains, change the drain bead's own priority with
+`bd update <drain> --priority N`; the next tick uses it. A drain's stored rank
+only breaks ties within a tier. A blocker drain the supervisor's `unblock`
+flow admits (`auto_admit_blockers`) is stored at rank 0, so it leads its tier,
+but it is tiered by the blocker bead's own priority like any other drain: a P3
+blocker waits while a P1 drain has workable beads. Raise the blocker's priority
+to serve it sooner.
 
 The worker with the most free slots wins, then the one with fewest leases, then
 the lowest client id:
@@ -648,8 +654,11 @@ path-escaped (`org%2Frepo`).
 - `GET /api/v1/repos` (`HubRepoList`): every hub-managed repository with its
   Dolt mapping and a `tracker` health (`ok`, `error`) from a schema probe.
 - `GET /api/v1/repos/{repoId}/drains` (`HubDrainList`): the repository's shared
-  drains in drain order, each with its closeout in flight and live `progress`
-  read from Dolt (unset when the tracker is unreachable).
+  drains in dispatch order (drain bead priority read fresh, ties in rank
+  order; rank order alone when the tracker is unreachable), each with its
+  closeout in flight and live `progress` read from Dolt (unset when the
+  tracker is unreachable). An entry's `rank` is its 0-based place in that
+  order, so a measured `progress.rank` is always `rank + 1`.
   `POST .../drains` (`{"beadId","maxPriority"?,"note"?,"ifAbsent"?}`) admits an
   epic or bead as the last drain with the standalone rules (a closed or blocked
   bead is `409 refused`, a duplicate `409 already-drained`, a bead under an

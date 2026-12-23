@@ -455,7 +455,7 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 		{argv: []string{"list"}, stdout: "app-7 [epic] ceiling P2 ship it", want: []string{"app-7"}},
 		// One summary line, then the indented detail lines the hub's progress
 		// carries.
-		{argv: []string{"status", "app-7"}, stdout: "app-7 [epic] 0/2 closed, 2 workable, 0 blocked, 0 need a person\n  no-auto: app-9\n", want: []string{"app-7"}},
+		{argv: []string{"status", "app-7"}, stdout: "app-7 [epic] P0 0/2 closed, 2 workable, 0 blocked, 0 need a person\n  no-auto: app-9\n", want: []string{"app-7"}},
 		{argv: []string{"allow", "app-9", "--note", "ok"}, stdout: "allowed app-9", want: []string{"app-7+allow:app-9"}},
 		{argv: []string{"remove", "app-7", "--note", "done"}, stdout: "removed hub drain app-7", stderr: "--note is not recorded", want: []string{}},
 		{argv: []string{"add", "app-8"}, stdout: "added hub drain app-8", want: []string{"app-8"}},
@@ -1955,7 +1955,7 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 	res := e.Lotan(ctx, "drain", "status", epic, "--hub-token-file", s.TokenFile)
 	lines := strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n")
 	wantCloseout := fmt.Sprintf("  closeout: post-merge (PR #%d", prs[0].Number)
-	if res.Code != 0 || len(lines) < 3 || !strings.HasPrefix(lines[0], epic+" [epic] 1/3 closed, ") ||
+	if res.Code != 0 || len(lines) < 3 || !strings.HasPrefix(lines[0], epic+" [epic] P1 1/3 closed, ") ||
 		!strings.HasPrefix(lines[1], wantCloseout) || !slices.Contains(lines, "  post-merge: "+strings.Join(wantPostMerge, ", ")) ||
 		strings.Contains(res.Stdout, "wedged:") {
 		t.Fatalf("worker-mode lotan drain status %s: exit %d\nstdout: %s\nstderr: %s\nwant the summary line, %q... and the post-merge line, no wedged line",
