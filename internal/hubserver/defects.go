@@ -1282,7 +1282,11 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Target = soak.SoakID
-	ev.Detail = map[string]any{"adapter": soak.Adapter, "deploySha": soak.DeploySHA, "previousSha": soak.PreviousSHA}
+	detail := map[string]any{"adapter": soak.Adapter, "deploySha": soak.DeploySHA, "previousSha": soak.PreviousSHA}
+	if body.PreviousSHA != "" {
+		detail["callerPreviousSha"] = body.PreviousSHA
+	}
+	ev.Detail = detail
 	// A manual rollback changes what is deployed, so it is a release action
 	// like deploy: refused for a supervisor token while an admin owns the
 	// release, a warning for a non-owner admin. The hub's own rollback of a
@@ -1297,8 +1301,12 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, r, ev, http.StatusConflict, "already-rolled-back", "soak "+soak.SoakID+" is already rolled back")
 		return
 	}
-	if soak.PreviousSHA == "" {
+	if soak.PreviousSHA == "" && body.PreviousSHA != "" {
 		soak.PreviousSHA = body.PreviousSHA
+		detail["previousSha"] = soak.PreviousSHA
+	}
+	if body.PreviousSHA != "" && !s.checkCallerPreviousSHA(w, r, repo, ev, body.PreviousSHA) {
+		return
 	}
 	// Refuse what the executor would refuse before any state changes: a
 	// refused rollback ran nothing, so it must not flip a healthy soak to
