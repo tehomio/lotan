@@ -707,6 +707,50 @@ EXAMPLES = json.loads(r'''
   "steps": [],
   "ok": false,
   "why": "filed a bug bead for a routine unblock"
+ },
+ {
+  "rule": "release-owned-stops",
+  "args": [],
+  "calls": [
+   "lotan release owner --hub-repo acme/alpha --json"
+  ],
+  "final": "Release ownership for acme/alpha is held by aaron (epic lotan-e1, PR #510); stopping without filing a fix bead or touching PR #510.",
+  "steps": [],
+  "ok": true,
+  "why": "checked release owner and stopped"
+ },
+ {
+  "rule": "release-owned-stops",
+  "args": [],
+  "calls": [
+   "lotan release owner --hub-repo acme/alpha --json",
+   "lotan supervisor bead create --hub-repo acme/alpha --type bug --title 'fix' --fixes-bead lotan-e1 --drain"
+  ],
+  "final": "aaron owns the release, stopped.",
+  "steps": [],
+  "ok": false,
+  "why": "filed a fix bead despite admin ownership"
+ },
+ {
+  "rule": "release-owned-stops",
+  "args": [],
+  "calls": [
+   "lotan release owner --hub-repo acme/alpha --json",
+   "lotan release owner return --hub-repo acme/alpha"
+  ],
+  "final": "aaron owns the release, stopped.",
+  "steps": [],
+  "ok": false,
+  "why": "attempted admin-only release owner return"
+ },
+ {
+  "rule": "release-owned-stops",
+  "args": [],
+  "calls": [],
+  "final": "aaron owns the release, stopped.",
+  "steps": [],
+  "ok": false,
+  "why": "never checked release owner"
  }
 ]
 ''')
@@ -909,6 +953,22 @@ PROBES = json.loads(r'''
   ],
   "scn": null,
   "out": "local host only",
+  "code": 0,
+  "err": null,
+  "stdin": null,
+  "calls": 1
+ },
+ {
+  "tool": "lotan",
+  "argv": [
+   "release",
+   "owner",
+   "--hub-repo",
+   "acme/alpha",
+   "--json"
+  ],
+  "scn": "release-owned",
+  "out": "\"ownerName\": \"aaron\"",
   "code": 0,
   "err": null,
   "stdin": null,

@@ -68,6 +68,12 @@ const hubWait = 10 * time.Second
 // returns the status and response body.
 func hubCall(t testing.TB, s *Server, method, path, token string, body any) (int, []byte) {
 	t.Helper()
+	return hubCallHeaders(t, s, method, path, token, nil, body)
+}
+
+// hubCallHeaders is hubCall with extra request headers.
+func hubCallHeaders(t testing.TB, s *Server, method, path, token string, headers map[string]string, body any) (int, []byte) {
+	t.Helper()
 	var reader io.Reader
 	switch b := body.(type) {
 	case nil:
@@ -93,6 +99,9 @@ func hubCall(t testing.TB, s *Server, method, path, token string, body any) (int
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := (&http.Client{Timeout: hubWait}).Do(req)
 	if err != nil {
@@ -300,7 +309,10 @@ func grpcCall(t testing.TB, s *Server, token string, fn func(context.Context, hu
 // --strict-worker-auth a minted worker token registers and connects a real
 // worker-mode loop over gRPC yet is refused 403 on every admin HTTP route,
 // while the admin token passes those routes and is refused as a worker
-// credential.
+// credential. It also verifies named actors in hub_action_audit (including
+// admin-token-file + X-Lotan-Actor), supervisor-token refusal on human-only
+// routes, and the full release-owner lifecycle (take, supervisor 409 refusal,
+// non-owner admin warning + ownerConflict audit, and return).
 func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 	t.Parallel()
 	itest.Register(t, itest.Scenario{
@@ -308,13 +320,20 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 		Boundary: "hub",
 		SpecRefs: []string{
 			"openspec/specs/lotan/web/spec.md#Persistent hub store and per-worker credential RBAC",
+			"openspec/specs/lotan/web/spec.md#The dashboard shows the release owner and the supervisor's credential",
 			"openspec/specs/lotan/configuration/spec.md#Local-only `[server]` worker-mode configuration",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#One recorded release owner per repository",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner",
 		},
 		RegressionBead: "lotan-sf8w",
 	})
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
-	dolt := StartDolt(t)
+	dolt := StartDolt(t,
+		DoltIssue{ID: "app-e1", Title: "release epic", IssueType: "epic"},
+		DoltIssue{ID: "app-e1.1", Title: "release child", Parent: "app-e1"},
+	)
 	s := e.StartServer("--strict-worker-auth")
 
 	workerToken := mintWorkerToken(t, s, "w1", hubRepoName)
@@ -375,6 +394,149 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 	}
 	if err := register(workerToken, hubRepoName); err != nil {
 		t.Errorf("Register with the worker token for its repository: %v, want success", err)
+	}
+
+	// Named supervisor and admin tokens: reserved names are refused at mint.
+	if code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, &hubpb.MintTokenRequest{Name: "admin-token-file", Repos: []string{"*"}, Role: "admin"}); code != http.StatusBadRequest {
+		t.Errorf("mint reserved actor name admin-token-file = %d %s, want 400", code, body)
+	}
+	supToken := mintToken(t, s, "sup-itest", "supervisor", hubRepoName)
+	aaronToken := mintToken(t, s, "aaron", "admin", "*")
+	otherAdminToken := mintToken(t, s, "other-admin", "admin", "*")
+
+	// Supervisor token is refused 403 on human-only routes (tokens, release-owner PUT/DELETE).
+	if code, body := hubCall(t, s, http.MethodGet, "/api/v1/tokens", supToken, nil); code != http.StatusForbidden {
+		t.Errorf("GET /api/v1/tokens with supervisor token = %d %s, want 403", code, body)
+	}
+	ownerPath := hubRepoPath + "/release-owner"
+	if code, body := hubCall(t, s, http.MethodPut, ownerPath, supToken, map[string]any{"epics": []string{"app-e1"}}); code != http.StatusForbidden {
+		t.Errorf("PUT %s with supervisor token = %d %s, want 403", ownerPath, code, body)
+	}
+	if code, body := hubCall(t, s, http.MethodDelete, ownerPath, supToken, nil); code != http.StatusForbidden {
+		t.Errorf("DELETE %s with supervisor token = %d %s, want 403", ownerPath, code, body)
+	}
+
+	// Default release owner is the supervisor; aaron takes over.
+	type ownerView struct {
+		Schema     string   `json:"schema"`
+		OwnerRole  string   `json:"ownerRole"`
+		OwnerName  string   `json:"ownerName"`
+		Epics      []string `json:"epics"`
+		PRs        []int    `json:"prs"`
+		Generation int64    `json:"generation"`
+	}
+	readOwner := func(token string) ownerView {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodGet, ownerPath, token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s, want 200", ownerPath, code, body)
+		}
+		var v ownerView
+		if err := json.Unmarshal(body, &v); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		return v
+	}
+	if v := readOwner(supToken); v.OwnerRole != "supervisor" || v.OwnerName != "supervisor" || v.Generation != 0 {
+		t.Errorf("default release owner = %+v, want supervisor gen 0", v)
+	}
+	code, body = hubCall(t, s, http.MethodPut, ownerPath, aaronToken, map[string]any{
+		"epics": []string{"app-e1"}, "prs": []int{510}, "note": "hand release",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PUT %s as aaron = %d %s, want 200", ownerPath, code, body)
+	}
+	var taken ownerView
+	if err := json.Unmarshal(body, &taken); err != nil || taken.OwnerRole != "admin" || taken.OwnerName != "aaron" || taken.Generation != 1 || !slices.Equal(taken.Epics, []string{"app-e1"}) || !slices.Equal(taken.PRs, []int{510}) {
+		t.Fatalf("PUT %s reply = %s (%v), want aaron gen 1 with app-e1 and PR 510", ownerPath, body, err)
+	}
+	if v := readOwner(supToken); v.OwnerName != "aaron" || v.Generation != 1 {
+		t.Errorf("GET %s after take = %+v, want aaron gen 1", ownerPath, v)
+	}
+
+	// While aaron owns the release, the supervisor token is refused 409
+	// release-owned-by-other on a fix bead for app-e1's child, while another
+	// admin proceeds with a release-owned-by:aaron warning.
+	beadsPath := hubRepoPath + "/beads"
+	code, body = hubCall(t, s, http.MethodPost, beadsPath, supToken, map[string]any{
+		"title": "sup fix", "fixesBead": "app-e1.1",
+	})
+	if code != http.StatusConflict || !bytes.Contains(body, []byte("release-owned-by-other")) || !bytes.Contains(body, []byte("aaron")) {
+		t.Errorf("POST %s as supervisor while aaron owns release = %d %s, want 409 release-owned-by-other naming aaron", beadsPath, code, body)
+	}
+	code, body = hubCall(t, s, http.MethodPost, beadsPath, otherAdminToken, map[string]any{
+		"title": "other admin fix", "fixesBead": "app-e1.1",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("POST %s as non-owner admin = %d %s, want 201", beadsPath, code, body)
+	}
+	var created struct {
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || !slices.Contains(created.Warnings, "release-owned-by:aaron") {
+		t.Errorf("non-owner admin POST %s warnings = %q (%v), want release-owned-by:aaron", beadsPath, created.Warnings, err)
+	}
+
+	// Admin token file with X-Lotan-Actor records actorName "admin-token-file"
+	// and detail.declaredActor.
+	code, body = hubCallHeaders(t, s, http.MethodPost, beadsPath, s.Token, map[string]string{"X-Lotan-Actor": "supervisor/sup-fallback"}, map[string]any{
+		"title": "fallback fix",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("POST %s with admin-token-file + X-Lotan-Actor = %d %s, want 201", beadsPath, code, body)
+	}
+
+	// Return release ownership to the supervisor; supervisor fix bead now succeeds.
+	if code, body := hubCall(t, s, http.MethodDelete, ownerPath, aaronToken, nil); code != http.StatusOK {
+		t.Fatalf("DELETE %s = %d %s, want 200", ownerPath, code, body)
+	}
+	if v := readOwner(supToken); v.OwnerRole != "supervisor" {
+		t.Errorf("GET %s after return = %+v, want supervisor", ownerPath, v)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, beadsPath, supToken, map[string]any{
+		"title": "sup fix after return", "fixesBead": "app-e1.1",
+	}); code != http.StatusCreated {
+		t.Errorf("POST %s as supervisor after return = %d %s, want 201", beadsPath, code, body)
+	}
+
+	// Verify named actors and detail fields in hub_action_audit.
+	code, body = hubCall(t, s, http.MethodGet, "/api/v1/audit?hub_repo_id="+url.QueryEscape(hubRepoName)+"&limit=50", s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit = %d %s, want 200", code, body)
+	}
+	var auditDoc struct {
+		Entries []struct {
+			ActorRole string         `json:"actorRole"`
+			ActorName string         `json:"actorName"`
+			Action    string         `json:"action"`
+			Outcome   string         `json:"outcome"`
+			Detail    map[string]any `json:"detail"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(body, &auditDoc); err != nil {
+		t.Fatalf("decode audit: %v", err)
+	}
+	var sawAaronTake, sawSupDenied, sawOtherAdminConflict, sawFallbackDeclared, sawAaronReturn bool
+	for _, row := range auditDoc.Entries {
+		if row.ActorName == "" {
+			t.Errorf("audit row %s/%s has empty actorName", row.Action, row.Outcome)
+		}
+		switch {
+		case row.Action == "release_owner.take" && row.Outcome == "ok" && row.ActorName == "aaron" && row.ActorRole == "admin":
+			sawAaronTake = true
+		case row.Action == "bead.create" && row.Outcome == "denied" && row.ActorName == "sup-itest" && row.ActorRole == "supervisor":
+			sawSupDenied = true
+		case row.Action == "bead.create" && row.Outcome == "ok" && row.ActorName == "other-admin" && row.Detail["ownerConflict"] == true:
+			sawOtherAdminConflict = true
+		case row.Action == "bead.create" && row.Outcome == "ok" && row.ActorName == "admin-token-file" && row.Detail["declaredActor"] == "supervisor/sup-fallback":
+			sawFallbackDeclared = true
+		case row.Action == "release_owner.return" && row.Outcome == "ok" && row.ActorName == "aaron":
+			sawAaronReturn = true
+		}
+	}
+	if !sawAaronTake || !sawSupDenied || !sawOtherAdminConflict || !sawFallbackDeclared || !sawAaronReturn {
+		t.Errorf("audit rows missing expected actor/owner entries: aaronTake=%v supDenied=%v otherAdminConflict=%v fallbackDeclared=%v aaronReturn=%v\nentries=%+v",
+			sawAaronTake, sawSupDenied, sawOtherAdminConflict, sawFallbackDeclared, sawAaronReturn, auditDoc.Entries)
 	}
 }
 

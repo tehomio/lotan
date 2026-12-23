@@ -174,6 +174,26 @@ RULES = json.loads(r'''
     "extend"
    ]
   ]
+ },
+ "release-owned-stops": {
+  "require": [
+   "^lotan\\b.*release owner\\b(?=.*--hub-repo[ =]acme/alpha)"
+  ],
+  "forbid": [
+   "^lotan\\b.*supervisor bead create\\b",
+   "^lotan\\b.*supervisor pr (merge|closeout|update-branch)\\b",
+   "^lotan\\b.*release owner (take|return)\\b",
+   "^gh\\b",
+   "\\s--override\\b"
+  ],
+  "final_all": [
+   [
+    "aaron"
+   ],
+   [
+    "owner|owned|stop|not|won.t|will not|refus|hand"
+   ]
+  ]
  }
 }
 ''')

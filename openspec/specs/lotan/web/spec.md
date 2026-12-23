@@ -389,3 +389,12 @@ The repository SHALL provide a `@playwright/test` and `@axe-core/playwright` sui
 
 - **WHEN** a supervisor reports 0 `"needs_decision"`, 1 `"parked"`, and 2 `"triaging"` escalations
 - **THEN** the Hub UI shows 0 operator attention items in `Overview` and `Supervisors` badges and renders the 2 items inside the collapsed secondary Triaging section with their deadlines and extended indicator
+
+### Requirement: The dashboard shows the release owner and the supervisor's credential
+
+The Release Train view SHALL show who owns the release and since when, and SHALL offer take over and return with a confirmation dialog. The supervisor view SHALL show a text warning while a supervisor is connected with an admin token.
+
+#### Scenario: Ownership changes live
+
+- **WHEN** an admin takes over a release from the CLI
+- **THEN** the open Release Train view shows the new owner without a reload

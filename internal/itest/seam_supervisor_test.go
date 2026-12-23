@@ -342,6 +342,9 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#Complete production backings in `lotan supervisor run`",
 			"openspec/specs/lotan/cli/spec.md#Fail-fast startup invariant for static defects with non-fatal transient outages",
+			"openspec/specs/lotan/cli/spec.md#The supervisor runtime uses its own hub token",
+			"openspec/specs/lotan/cli/spec.md#`lotan release owner` shows and changes release ownership",
+			"openspec/specs/lotan/configuration/spec.md#Local-only supervisor token file",
 		},
 		Invariant:      "wiring:supervisor-backings",
 		RegressionBead: "lotan-9fmf",
@@ -421,6 +424,98 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	}
 	if l, r := vault.Counts(); l != lookups || r != renewals {
 		t.Errorf("the refused starts dialed Vault (%d lookups, %d renewals); want none", l-lookups, r-renewals)
+	}
+
+	// Hub credential selection: the supervisor runtime prefers
+	// [server] supervisor_token_file, warns on admin fallback, and fails fast
+	// on an unreadable/unsafe supervisor token file with no fallback.
+	dolt := StartDolt(t, DoltIssue{ID: "app-e1", Title: "release epic", IssueType: "epic"})
+	hub := w.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(w.Env, dolt))
+	mintSup := w.Run(ctx, w.Root, bins.Server, "token", "mint", "--role", "supervisor", "--name", "sup-itest-1", "--repos", hubRepoName, "--db-dsn", hub.DBPath)
+	if mintSup.Code != 0 || strings.TrimSpace(mintSup.Stdout) == "" {
+		t.Fatalf("lotan-server token mint --role supervisor: exit %d\n%s\n%s", mintSup.Code, mintSup.Stdout, mintSup.Stderr)
+	}
+	supTokenFile := filepath.Join(w.Root, "sup-token")
+	writeFile(t, supTokenFile, strings.TrimSpace(mintSup.Stdout)+"\n", 0o600)
+
+	// 1. Configured supervisor_token_file wins over admin_token_file.
+	w.userConfig("[server]\nenabled = true\naddress = \"" + hub.Addr + "\"\nadmin_token_file = \"" + hub.TokenFile + "\"\nsupervisor_token_file = \"" + supTokenFile + "\"\n")
+	if res := w.lotan(w.Repo, "supervisor", "status", "--json"); res.Code != 0 || !strings.Contains(res.Stdout, `"hub_credential": "supervisor"`) {
+		t.Errorf("supervisor status --json with supervisor_token_file: exit %d stdout %s stderr %s; want hub_credential=supervisor", res.Code, res.Stdout, res.Stderr)
+	}
+	pSup := w.startSupervisor("sup-own", w.Repo)
+	WaitFor(t, supStepTimeout, "sup-own to register on hub with credentialRole=supervisor", func() bool {
+		code, body := hubRequest(t, hub, http.MethodGet, "/api/v1/supervisors", "")
+		return code == http.StatusOK && strings.Contains(body, `"supervisorId":"sup-own"`) && strings.Contains(body, `"credentialRole":"supervisor"`)
+	})
+	pSup.terminate()
+	if strings.Contains(pSup.Output(), "using the hub admin token") {
+		t.Errorf("sup-own emitted an admin-fallback warning despite supervisor_token_file:\n%s", pSup.Output())
+	}
+
+	// 2. Without supervisor_token_file, the supervisor falls back to the admin
+	// token, warns once to stderr, and reports hub_credential=admin-fallback.
+	w.userConfig("[server]\nenabled = true\naddress = \"" + hub.Addr + "\"\nadmin_token_file = \"" + hub.TokenFile + "\"\n")
+	if res := w.lotan(w.Repo, "supervisor", "status", "--json"); res.Code != 0 || !strings.Contains(res.Stdout, `"hub_credential": "admin-fallback"`) {
+		t.Errorf("supervisor status --json without supervisor_token_file: exit %d stdout %s stderr %s; want hub_credential=admin-fallback", res.Code, res.Stdout, res.Stderr)
+	}
+	pFb := w.startSupervisor("sup-fb", w.Repo)
+	WaitFor(t, supStepTimeout, "sup-fb to register on hub with credentialRole=admin", func() bool {
+		code, body := hubRequest(t, hub, http.MethodGet, "/api/v1/supervisors", "")
+		return code == http.StatusOK && strings.Contains(body, `"supervisorId":"sup-fb"`) && strings.Contains(body, `"credentialRole":"admin"`)
+	})
+	pFb.terminate()
+	if !strings.Contains(pFb.Output(), "using the hub admin token") {
+		t.Errorf("sup-fb did not emit the admin-fallback warning:\n%s", pFb.Output())
+	}
+
+	// 3. An unsafe (0644) supervisor_token_file fails fast with no fallback.
+	badSupToken := filepath.Join(w.Root, "sup-token-world-readable")
+	writeFile(t, badSupToken, strings.TrimSpace(mintSup.Stdout)+"\n", 0o644)
+	w.userConfig("[server]\nenabled = true\naddress = \"" + hub.Addr + "\"\nadmin_token_file = \"" + hub.TokenFile + "\"\nsupervisor_token_file = \"" + badSupToken + "\"\n")
+	agyBeforeBad := w.harnessStarts("agy")
+	if res := w.lotan(w.Repo, "supervisor", "run", "--id", "sup-bad-tok"); res.Code == 0 || !strings.Contains(res.Stderr, badSupToken) {
+		t.Errorf("supervisor run with 0644 supervisor_token_file: exit %d stderr %q; want non-zero naming %q", res.Code, res.Stderr, badSupToken)
+	}
+	if got := w.harnessStarts("agy") - agyBeforeBad; got != 0 {
+		t.Errorf("agy was started %d times with an unsafe supervisor_token_file; want none", got)
+	}
+
+	// 4. `lotan release owner` shows, takes, and returns release ownership.
+	w.userConfig("[server]\nenabled = true\naddress = \"" + hub.Addr + "\"\nadmin_token_file = \"" + hub.TokenFile + "\"\n")
+	type ownerDoc struct {
+		Schema     string   `json:"schema"`
+		OwnerRole  string   `json:"ownerRole"`
+		OwnerName  string   `json:"ownerName"`
+		Epics      []string `json:"epics"`
+		PRs        []int    `json:"prs"`
+		Generation int64    `json:"generation"`
+	}
+	res := w.lotan(w.Repo, "release", "owner", "--hub-repo", hubRepoName, "--json")
+	var doc ownerDoc
+	decodeJSON(t, "release owner --json", res.Stdout, &doc)
+	if res.Code != 0 || doc.Schema != "lotan.release.owner/v1" || doc.OwnerRole != "supervisor" {
+		t.Errorf("release owner --json: exit %d %+v stderr %s; want supervisor", res.Code, doc, res.Stderr)
+	}
+	res = w.lotan(w.Repo, "release", "owner", "take", "--hub-repo", hubRepoName, "--epic", "app-e1", "--pr", "510", "--note", "manual", "--json")
+	doc = ownerDoc{}
+	decodeJSON(t, "release owner take --json", res.Stdout, &doc)
+	if res.Code != 0 || doc.OwnerRole != "admin" || doc.Generation != 1 || !slices.Equal(doc.Epics, []string{"app-e1"}) || !slices.Equal(doc.PRs, []int{510}) {
+		t.Errorf("release owner take --json: exit %d %+v stderr %s; want admin gen 1 with app-e1 and PR 510", res.Code, doc, res.Stderr)
+	}
+	res = w.lotan(w.Repo, "release", "owner", "return", "--hub-repo", hubRepoName, "--json")
+	doc = ownerDoc{}
+	decodeJSON(t, "release owner return --json", res.Stdout, &doc)
+	if res.Code != 0 || doc.OwnerRole != "supervisor" {
+		t.Errorf("release owner return --json: exit %d %+v stderr %s; want supervisor", res.Code, doc, res.Stderr)
+	}
+
+	// 5. Committed [server] supervisor_token_file in .agents/lotan.toml is refused with exit 2.
+	committedCfg := filepath.Join(w.Repo, ".agents", "lotan.toml")
+	writeFile(t, committedCfg, "[server]\nsupervisor_token_file = \"/tmp/tok\"\n", 0o644)
+	t.Cleanup(func() { _ = os.Remove(committedCfg) })
+	if res := w.lotan(w.Repo, "supervisor", "status"); res.Code != 2 || !strings.Contains(res.Stderr, "supervisor_token_file") {
+		t.Errorf("committed supervisor_token_file: exit %d stderr %q; want exit 2 naming supervisor_token_file", res.Code, res.Stderr)
 	}
 }
 
