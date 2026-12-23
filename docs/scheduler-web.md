@@ -84,8 +84,14 @@ resolves the `[release]` policy from the built-in defaults and the user's
 starting a server. `token mint --role` is `worker` (default), `supervisor` or
 `admin`; a supervisor token (also `role = "supervisor"` in `--auth-config`) may
 open `SupervisorConnect` and call the repo-scoped supervisor HTTP routes for its
-`--repos` only, and is refused `403` on token admin, client forget and other
-human-only endpoints.
+`--repos` only, and is refused `403` on token admin, client forget, release-owner
+changes and other human-only endpoints. Token creation refuses the reserved
+audit actor names `admin-token-file`, `dashboard` and `insecure-no-auth`, which
+`hub_action_audit` uses for the admin `--token-file`, the browser session cookie
+and `--insecure-no-auth` respectively so every audit row carries a non-empty
+`actorName`. A valid `X-Lotan-Actor: <role>/<id>` header (sent as
+`supervisor/<id>` by the supervisor runtime) is recorded in
+`detail.declaredActor` and never affects authorization.
 
 #### `--supervisor-config`
 
@@ -511,10 +517,17 @@ admin token: `--hub-token-file PATH`, else `$LOTAN_HUB_ADMIN_TOKEN_FILE`, else
 `[server] admin_token_file` (local-only, `~/` expanded), else `[server]
 token_file`. A per-worker token gets HTTP 403, and the command says to pass
 the admin token instead. `drain start|stop|restart|logs` are unchanged.
-`lotan supervisor` (`run`, `heartbeat`, its hub queries, relays and offline
-report) resolves the same chain without the flag, so under
-`--strict-worker-auth` a supervisor on a worker host authenticates as admin
-while the worker loop keeps sending `[server] token_file`.
+Inside the supervisor runtime (`lotan supervisor run`, and any `lotan supervisor`
+verb with `LOTAN_SUPERVISOR_RUNTIME=1`), the CLI prefers
+`$LOTAN_HUB_SUPERVISOR_TOKEN_FILE`, else `[server] supervisor_token_file`
+(local-only, `0600` file rules, hidden inside worker sandboxes); a configured
+but unreadable supervisor token file fails immediately with no fallback. When no
+supervisor token is configured it falls back to the admin chain above, writes a
+one-line stderr warning once per process, and reports
+`hub_credential: "admin-fallback"` in `lotan supervisor status --json`
+(`"supervisor"` when configured). Outside the supervisor runtime, `lotan
+supervisor`, `lotan drain` and `lotan release owner` use the admin chain
+unchanged, while the worker loop keeps sending `[server] token_file`.
 
 ### Running the hub in k3s
 
@@ -771,6 +784,25 @@ is audited as `denied`.
   "patchOnly"?:true,"reason"?}`). When a new `.0` tag is published,
   `ReleaseTrainWatcher` returns the repository to `patch-only` silently (writing
   an audit row and emitting a `release-train` SSE event, with no approval card).
+- `GET /api/v1/repos/{repoId}/release-owner`, *Human* `PUT .../release-owner`
+  (`{"prs"?,"epics"?,"note"?,"expectedGeneration"?}`; `409 owner-changed` on a
+  stale generation) and *Human* `DELETE .../release-owner`: at most one recorded
+  release owner per repository (`lotan.release.owner/v1`, stored in
+  `hub_flow_state` under `flow_name = "release-owner"`); no record means the
+  supervisor owns the release. Changes are audited (`release_owner.take`,
+  `release_owner.return`), publish a `release-train` SSE event and wake
+  connected supervisors (`release-owner-changed`). While an admin owns the
+  release, a `supervisor` token is refused `409 release-owned-by-other` (naming
+  the owner, audited `denied`) on merge, closeout and update-branch of listed
+  and Release Please PRs, `bead create` with `fixesBead` equal to a listed epic
+  or one of its children (`503` if the parent lookup fails), and `deploy` for
+  that repository; `closeout` and `ReleasePRManager` skip merges of those PRs
+  while branch sync, CI nudges, tracking and approval cards continue. A
+  non-owner admin proceeds with `warnings: ["release-owned-by:<name>"]` in the
+  reply and `detail.ownerConflict: true` in the audit row. Ownership does not
+  expire; after 12 hours without an owner action the hub raises one
+  `release-owner-idle` escalation. The CLI wraps these routes in `lotan release
+  owner [take|return]`.
 - `POST /api/v1/repos/{repoId}/deploy` (`{"adapter","beadId"?,
   "changedFiles"?,"approvalId"?}`): runs a trusted adapter from the server's
   own config. A set `deploy_hold` is `409 deploy-hold`. A deploy that needs
@@ -973,8 +1005,9 @@ an error is `{"error":code,"message":text}`. Request bodies are capped at 1 MiB
   `SupervisorRuntimeState`, `SupervisorEvent` and `SupervisorReply` messages
   and the hub sends `SupervisorCommand`s (message, approval, control,
   escalation). A newer stream for the same supervisor replaces the old one (`ABORTED`). While the
-  stream is open the supervisor's `SupervisorInfo` has `managedRuntime: true`
-  with `contextTokens`, `contextHighTokens`, `pendingApprovals`,
+  stream is open the supervisor's `SupervisorInfo` has `managedRuntime: true`,
+  `credentialRole` (`"supervisor"` or `"admin"`, so the dashboard can flag a
+  supervisor connected with an admin token), `contextTokens`, `contextHighTokens`, `pendingApprovals`,
   `openEscalations` (active `needs_decision` or legacy empty-disposition
   escalations only), `parkedEscalations` (deferred escalations with
   `disposition: "parked"`), `triagingEscalations` (escalations still being
@@ -1082,7 +1115,8 @@ action disabled.
   at most); the hub audit-logs all three reasons, with secrets redacted. The dashboard does
   not use `window.confirm()`. The dialog guards Forget client, Abort
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
-  Recycle session, Self-release, Kill and Remove terminal, and Revoke token.
+  Recycle session, Self-release, Take over release ownership, Return release
+  ownership to supervisor, Kill and Remove terminal, and Revoke token.
 - **Overview** (`/`): a KPI strip, the **Supervisor** section (each supervisor's
   liveness, host, status text, last-seen age, and an Attach link when its
   terminal is on a live client), the **Shared repositories** section (one panel
@@ -1094,7 +1128,8 @@ action disabled.
   worker-mode loop's active drains count its hub repository's shared drains).
   A stale client offers Forget (`DELETE /api/v1/clients/{id}`).
 - **Supervisors** (`/supervisors`): one card per registered supervisor (live or
-  stale, host, status text and, for a managed runtime, its context tokens,
+  stale, host, status text, a text warning while connected with an admin token
+  per `credentialRole`, and, for a managed runtime, its context tokens,
   pending approvals, active `needs_decision` escalation count from
   `openEscalations`, quiet neutral parked and triaging counts from
   `parkedEscalations` and `triagingEscalations` when non-zero, and in-flight
@@ -1140,12 +1175,14 @@ action disabled.
   Attach, Kill and Remove (after a confirmation), and a start form (machine,
   working directory, name). Attach (`/terminals/{client}/{machine}/{terminal}`)
   is an xterm.js view over the attach WebSocket.
-- **Tokens** (`/tokens`): lists worker and admin tokens (never a secret), mints
+- **Tokens** (`/tokens`): lists worker, supervisor and admin tokens (never a secret), mints
   one from a name, repositories (`owner/repo` list or `*`) and role, showing the
   raw secret once with a Copy button, and revokes one after a confirmation.
 - **Repository** (`/repos/{client}`), with `ReleaseTrainPanel` (showing
   `patch-only` / `accepting-capabilities` mode, holds, `Enter capability mode`,
-  and held PRs with `Update branch` and admin `Merge` override), a **Release
+  the current release owner and since when with **Take over** as `dashboard` and
+  **Return to supervisor** (both behind a confirmation dialog) updated live on
+  `release-train` SSE events, and held PRs with `Update branch` and admin `Merge` override), a **Release
   PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
   + `release-prs` SSE, hidden when none are tracked), and six tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
