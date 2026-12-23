@@ -350,9 +350,13 @@ func (s *Server) checkReleaseOwner(
 	}
 	matched, err := applies(owner)
 	if err != nil {
-		s.log.Warn("release owner scope check failed", "repo", repo.HubRepoID, "err", err)
-		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner scope could not be checked")
-		return ownerCheckResult{}, false
+		if !isAdmin(r) {
+			s.log.Warn("release owner scope check failed", "repo", repo.HubRepoID, "err", err)
+			s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner scope could not be checked")
+			return ownerCheckResult{}, false
+		}
+		s.log.Warn("release owner scope check failed; admin action proceeding with warning", "repo", repo.HubRepoID, "err", err)
+		return ownerCheckResult{warnings: []string{"release-owner-scope-unchecked"}}, true
 	}
 	if !matched {
 		return ownerCheckResult{}, true
@@ -371,11 +375,13 @@ func (s *Server) checkReleaseOwner(
 		s.deny(w, r, *ev, http.StatusConflict, codeReleaseOwnedByOther, msg)
 		return ownerCheckResult{}, false
 	}
-	return ownerCheckResult{
+	res := ownerCheckResult{
 		warnings:  []string{"release-owned-by:" + owner.OwnerName},
 		conflict:  true,
 		ownerName: owner.OwnerName,
-	}, true
+	}
+	applyOwnerConflictDetail(ev, res)
+	return res, true
 }
 
 func applyOwnerConflictDetail(ev *AuditEvent, res ownerCheckResult) {

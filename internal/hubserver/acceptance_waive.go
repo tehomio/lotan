@@ -100,7 +100,16 @@ func (s *Server) acceptanceRefusal(w http.ResponseWriter, r *http.Request, ev Au
 	var blocked *acceptance.BlockedError
 	if errors.As(err, &blocked) {
 		reason = blocked.Reason
-		ev.Detail = map[string]any{"reason": blocked.Reason, "headSha": blocked.HeadSHA}
+		detail := map[string]any{"reason": blocked.Reason, "headSha": blocked.HeadSHA}
+		// Keep what the handler already recorded, such as ownerConflict.
+		if prev, ok := ev.Detail.(map[string]any); ok {
+			for k, v := range prev {
+				if _, exists := detail[k]; !exists {
+					detail[k] = v
+				}
+			}
+		}
+		ev.Detail = detail
 	}
 	ev.Reason = reason
 	s.deny(w, r, ev, http.StatusConflict, codeAcceptanceBlocked, err.Error())

@@ -456,6 +456,51 @@ func TestITHubStrictAuthSeparatesWorkerAndAdminTokens(t *testing.T) {
 		t.Errorf("default release owner = %+v, want supervisor gen 0", v)
 	}
 
+	// Release ownership is human-only: the supervisor token is refused 403 on
+	// PUT and DELETE before any owner write, leaves the record the supervisor's
+	// at generation 0, and each refusal is audited as a denied api.request
+	// naming sup-itest as a supervisor.
+	for _, m := range []struct {
+		method string
+		body   any
+	}{
+		{http.MethodPut, map[string]any{"epics": []string{"app-e1"}, "prs": []int{510}, "note": "supervisor take"}},
+		{http.MethodDelete, nil},
+	} {
+		if code, body := hubCall(t, s, m.method, ownerPath, supToken, m.body); code != http.StatusForbidden {
+			t.Errorf("%s %s as supervisor = %d %s, want 403", m.method, ownerPath, code, body)
+		}
+	}
+	if v := readOwner(supToken); v.OwnerRole != "supervisor" || v.OwnerName != "supervisor" || v.Generation != 0 {
+		t.Errorf("release owner after refused supervisor PUT/DELETE = %+v, want supervisor gen 0", v)
+	}
+	code, body = hubCall(t, s, http.MethodGet, "/api/v1/audit?action=api.request&limit=500", s.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit?action=api.request = %d %s, want 200", code, body)
+	}
+	var deniedDoc struct {
+		Entries []struct {
+			ActorRole string `json:"actorRole"`
+			ActorName string `json:"actorName"`
+			Outcome   string `json:"outcome"`
+			Target    string `json:"target"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(body, &deniedDoc); err != nil {
+		t.Fatalf("decode audit: %v", err)
+	}
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		found := false
+		for _, row := range deniedDoc.Entries {
+			if row.Outcome == "denied" && row.Target == method+" "+ownerPath && row.ActorName == "sup-itest" && row.ActorRole == "supervisor" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no denied api.request audit row for %s %s by sup-itest/supervisor; entries=%+v", method, ownerPath, deniedDoc.Entries)
+		}
+	}
+
 	// Subscribe to the dashboard's SSE event stream before the take so we can
 	// verify ownership changes are pushed live without a reload.
 	sseCtx, sseCancel := context.WithCancel(t.Context())

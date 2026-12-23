@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/net/websocket"
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/unicode/norm"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -251,39 +252,56 @@ func isInvisibleOrControlRune(r rune) bool {
 		r == '\u2800'
 }
 
-func stripInvisibleForActorMatch(name string) string {
-	var b strings.Builder
-	b.Grow(len(name))
-	for _, r := range name {
+// hasInvisibleRunes reports whether name contains a control, format, or other
+// invisible rune (zero-width, bidi override, variation selector, etc.), which
+// can make an actor name visually impersonate another.
+func hasInvisibleRunes(name string) bool {
+	return strings.ContainsFunc(name, isInvisibleOrControlRune)
+}
+
+// canonicalActorName returns the form of name used for reserved-name matching:
+// NFKC-normalised, with invisible, control, and whitespace runes removed.
+func canonicalActorName(name string) string {
+	return strings.Map(func(r rune) rune {
 		if isInvisibleOrControlRune(r) || unicode.IsSpace(r) {
-			continue
+			return -1
 		}
-		b.WriteRune(r)
-	}
-	return b.String()
+		return r
+	}, norm.NFKC.String(name))
+}
+
+var reservedActorNames = []string{
+	ActorAdminTokenFile, ActorDashboard, ActorInsecureNoAuth, ActorUnauthenticated,
+	ActorHubServer, ActorHubSupervisor, ActorHubCloseout, ActorHubServerReconcile,
 }
 
 // IsReservedActorName reports whether name is reserved for a built-in hub
 // credential, hub-initiated actor, or unauthenticated call and therefore
-// refused for minted or configured tokens. Invisible format, control, and
-// whitespace characters are stripped before comparison so look-alike names
-// (such as "lotan-server\u200b") cannot impersonate a reserved hub actor.
+// refused for minted or configured tokens. Matching is on the NFKC-normalised
+// name with invisible (format, control, default-ignorable, variation-selector,
+// U+2800) and whitespace runes removed, case-folded, so look-alikes such as
+// "dashboard"+U+200B, "lotan-server"+U+FE0F or full-width letters are reserved
+// too.
 func IsReservedActorName(name string) bool {
-	norm := stripInvisibleForActorMatch(name)
-	return strings.EqualFold(norm, ActorAdminTokenFile) ||
-		strings.EqualFold(norm, ActorDashboard) ||
-		strings.EqualFold(norm, ActorInsecureNoAuth) ||
-		strings.EqualFold(norm, ActorUnauthenticated) ||
-		strings.EqualFold(norm, ActorHubServer) ||
-		strings.EqualFold(norm, ActorHubSupervisor) ||
-		strings.EqualFold(norm, ActorHubCloseout) ||
-		strings.EqualFold(norm, ActorHubServerReconcile)
+	n := canonicalActorName(name)
+	for _, reserved := range reservedActorNames {
+		if strings.EqualFold(n, reserved) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidDeclaredActor reports whether v matches the X-Lotan-Actor hint format
+// ("<kind>/<id>", id of 1-64 characters from [A-Za-z0-9._-]).
+func ValidDeclaredActor(v string) bool {
+	return declaredActorPattern.MatchString(v)
 }
 
 // parseDeclaredActor returns v when it matches the X-Lotan-Actor format, or ""
 // otherwise.
 func parseDeclaredActor(v string) string {
-	if declaredActorPattern.MatchString(v) {
+	if ValidDeclaredActor(v) {
 		return v
 	}
 	return ""
