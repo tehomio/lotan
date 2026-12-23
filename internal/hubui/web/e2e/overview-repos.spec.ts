@@ -11,6 +11,7 @@ import {
   expect,
   expectAccessible,
   question,
+  releaseOwner,
   releasePR,
   repoState,
   run,
@@ -835,6 +836,89 @@ test.describe("repository", () => {
     await expect(dialog).toBeHidden();
     expect(sent[`POST ${HUB_REPO_PATH}/prs/51/merge`]).toEqual([{ headSha: "5a1b2c3d4e5f60718293a4b5c6d7e8f901234567", override: true }]);
     await expect(panel.getByRole("list", { name: /Held for a person/ }).getByRole("listitem")).toHaveCount(1);
+  });
+
+  test("release owner shows who owns the release, confirms take over and return, and updates live on SSE", async ({ page, hub }, testInfo) => {
+    const sent = fleet(hub);
+    let owner = releaseOwner({ hubRepoId: HUB_REPO });
+    hub
+      .on("GET", `${HUB_REPO_PATH}/release-owner`, () => ({ json: owner }))
+      .on("PUT", `${HUB_REPO_PATH}/release-owner`, (req) => {
+        record(sent, req);
+        const body = req.body as { note?: string; expectedGeneration?: number };
+        owner = releaseOwner({
+          hubRepoId: HUB_REPO,
+          ownerRole: "admin",
+          ownerName: "dashboard",
+          note: body.note,
+          takenAt: before(1),
+          lastActiveAt: before(1),
+          generation: (body.expectedGeneration ?? 0) + 1,
+        });
+        return { json: owner };
+      })
+      .on("DELETE", `${HUB_REPO_PATH}/release-owner`, (req) => {
+        record(sent, req);
+        owner = releaseOwner({ hubRepoId: HUB_REPO });
+        return { json: owner };
+      });
+    await page.goto("/repos/w01");
+
+    const panel = page.getByRole("region", { name: /Release train/ });
+    await expect(panel.getByText("Release owner")).toBeVisible();
+    await expect(panel.getByText("Supervisor", { exact: true })).toBeVisible();
+    const takeOver = panel.getByRole("button", { name: "Take over" });
+    await expect(takeOver).toBeEnabled();
+
+    await takeOver.click();
+    const takeDialog = page.getByRole("alertdialog", { name: `Take over release ownership for ${HUB_REPO}?` });
+    await expect(takeDialog).toBeVisible();
+    await expectAccessible(page, testInfo, "repo-release-owner-takeover-dialog");
+    await snapViewport(page, testInfo, "repo-release-owner-takeover-dialog");
+    await page.keyboard.press("Escape");
+    await expect(takeDialog).toBeHidden();
+    await expect(takeOver).toBeFocused();
+    expect(sent[`PUT ${HUB_REPO_PATH}/release-owner`]).toBeUndefined();
+
+    await takeOver.click();
+    await takeDialog.getByLabel(/^Note/).fill("0.17.0 by hand");
+    await takeDialog.getByRole("button", { name: "Take over" }).click();
+    await expect(takeDialog).toBeHidden();
+    expect(sent[`PUT ${HUB_REPO_PATH}/release-owner`]).toEqual([{ note: "0.17.0 by hand", expectedGeneration: 0 }]);
+    await expect(panel.getByText("dashboard", { exact: true })).toBeVisible();
+    await expect(panel.getByText(/since/)).toBeVisible();
+    await expect(panel.getByText(/0\.17\.0 by hand/)).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page, testInfo, "repo-release-owner-admin");
+    await snap(page, testInfo, "repo-release-owner-admin");
+
+    // Ownership changes live when an admin takes over from the CLI (hub emits release-train SSE).
+    owner = releaseOwner({
+      hubRepoId: HUB_REPO,
+      ownerRole: "admin",
+      ownerName: "aaron",
+      prs: [510],
+      epics: ["lotan-lgw5"],
+      note: "cutting from CLI",
+      takenAt: before(120),
+      lastActiveAt: before(30),
+      generation: 2,
+    });
+    await hub.emit(page, "release-train", { hubRepoId: HUB_REPO });
+    await expect(panel.getByText("aaron", { exact: true })).toBeVisible();
+    await expect(panel.getByText("#510")).toBeVisible();
+    await expect(panel.getByText("lotan-lgw5")).toBeVisible();
+    await expect(panel.getByText(/cutting from CLI/)).toBeVisible();
+
+    const returnBtn = panel.getByRole("button", { name: "Return to supervisor" });
+    await returnBtn.click();
+    const returnDialog = page.getByRole("alertdialog", { name: `Return release ownership for ${HUB_REPO} to supervisor?` });
+    await expect(returnDialog).toContainText("aaron");
+    await expectAccessible(page, testInfo, "repo-release-owner-return-dialog");
+    await returnDialog.getByRole("button", { name: "Return to supervisor" }).click();
+    await expect(returnDialog).toBeHidden();
+    expect(sent[`DELETE ${HUB_REPO_PATH}/release-owner`]).toHaveLength(1);
+    await expect(panel.getByText("Supervisor", { exact: true })).toBeVisible();
   });
 
   test("Release PRs lists the tracked Release Please pull requests below the release train and follows release-prs events", async ({ page, hub }, testInfo) => {
