@@ -145,8 +145,9 @@ type ReleaseFixBeads struct {
 	// Relay drains each filed bead into the repository's scheduler; nil
 	// only files it.
 	Relay supervisorflows.ActionRelay
-	// Counters count the conflict tries of each planned pull request.
-	Counters CounterStore
+	// Counters count the conflict beads of each planned pull request and
+	// its failed tries since its last conflict was resolved.
+	Counters ReleaseConflictCounters
 	Now      func() time.Time
 }
 
@@ -157,10 +158,20 @@ func (f *ReleaseFixBeads) now() time.Time {
 	return time.Now()
 }
 
-// ReleaseConflictDedupKey is the dedup key of a planned pull request's
-// conflict fix bead for one try.
-func ReleaseConflictDedupKey(planID string, pr, try int) string {
-	return fmt.Sprintf("release:%s:%d:conflict:%d", strings.TrimSpace(planID), pr, try)
+// ReleaseConflictCounters is the counter store of the conflict tries;
+// hubstore.Store implements it.
+type ReleaseConflictCounters interface {
+	CounterStore
+	ResetCounter(ctx context.Context, scopeKey string, now time.Time) error
+}
+
+var _ ReleaseConflictCounters = hubstore.Store(nil)
+
+// ReleaseConflictDedupKey is the dedup key of a planned pull request's seq-th
+// conflict fix bead (1-based, counting every conflict of the pull request,
+// so each bead's key is unique).
+func ReleaseConflictDedupKey(planID string, pr, seq int) string {
+	return fmt.Sprintf("release:%s:%d:conflict:%d", strings.TrimSpace(planID), pr, seq)
 }
 
 // ReleaseReviewDedupKey is the dedup key of the fix bead of a failing
@@ -173,7 +184,23 @@ func conflictCounterKey(hubRepoID, planID string, pr int) string {
 	return "release-conflict:" + hubRepoID + ":" + strings.TrimSpace(planID) + ":" + strconv.Itoa(pr)
 }
 
-// ConflictTries is how many conflict fix beads were filed for planned pull
+// conflictFailedKey counts the tries since the pull request's last conflict
+// was resolved; ConflictResolved resets it.
+func conflictFailedKey(hubRepoID, planID string, pr int) string {
+	return "release-conflict-tries:" + hubRepoID + ":" + strings.TrimSpace(planID) + ":" + strconv.Itoa(pr)
+}
+
+// ConflictResolved records that planned pull request pr takes its base
+// again: the tries spent on that conflict no longer count toward an
+// escalation, and a later conflict starts at try 1 with a new bead.
+func (f *ReleaseFixBeads) ConflictResolved(ctx context.Context, hubRepoID, planID string, pr int) error {
+	if f == nil || f.Counters == nil {
+		return errors.New("release fix beads: counters are required")
+	}
+	return f.Counters.ResetCounter(ctx, conflictFailedKey(hubRepoID, planID, pr), f.now())
+}
+
+// ConflictTries is how many conflict fix beads were ever filed for planned pull
 // request pr of plan planID. A positive count means a merge of the base
 // into the branch had conflicts, which requires a combined-change review
 // (releasetrain.CombinedChange.SyncConflicted).
@@ -199,10 +226,11 @@ type ConflictOutcome struct {
 }
 
 // Conflict handles a planned pull request of plan that cannot take its
-// base. While the current try's fix bead is unfinished it waits; otherwise
-// it files and drains the next try's bead, on the epic branch when the head
-// is an epic integration branch, or reports Escalate once
-// MaxReleaseConflictTries beads did not resolve it. A bead is filed before
+// base. While the latest fix bead is unfinished it waits; otherwise it files
+// and drains the next try's bead, on the epic branch when the head is an
+// epic integration branch, or reports Escalate once MaxReleaseConflictTries
+// beads in a row did not resolve this conflict. Tries spent on an earlier
+// conflict that was resolved (ConflictResolved) do not count. A bead is filed before
 // the try is counted, and filing is idempotent on its fingerprint, so a
 // crash between the two never files a try twice.
 func (f *ReleaseFixBeads) Conflict(ctx context.Context, repo hubstore.Repo, plan *releasetrain.PlanAuthorization, pr supervisorforge.PRSummary, baseSHA string) (ConflictOutcome, error) {
@@ -212,27 +240,31 @@ func (f *ReleaseFixBeads) Conflict(ctx context.Context, repo hubstore.Repo, plan
 	if plan == nil || strings.TrimSpace(plan.PlanID) == "" {
 		return ConflictOutcome{}, errors.New("release fix beads: a release plan is required")
 	}
-	tries, err := f.ConflictTries(ctx, repo.HubRepoID, plan.PlanID, pr.Number)
+	seq, err := f.ConflictTries(ctx, repo.HubRepoID, plan.PlanID, pr.Number)
+	if err != nil {
+		return ConflictOutcome{}, fmt.Errorf("release fix beads: reading conflict beads: %w", err)
+	}
+	tries, err := f.Counters.GetCounter(ctx, conflictFailedKey(repo.HubRepoID, plan.PlanID, pr.Number))
 	if err != nil {
 		return ConflictOutcome{}, fmt.Errorf("release fix beads: reading conflict tries: %w", err)
 	}
-	if tries > 0 {
-		open, err := f.Beads.UnfinishedWithLabel(ctx, repo.HubRepoID, dedupLabel(ReleaseConflictDedupKey(plan.PlanID, pr.Number, tries)))
+	if seq > 0 {
+		open, err := f.Beads.UnfinishedWithLabel(ctx, repo.HubRepoID, dedupLabel(ReleaseConflictDedupKey(plan.PlanID, pr.Number, seq)))
 		if err != nil {
 			return ConflictOutcome{}, fmt.Errorf("release fix beads: %w", err)
 		}
 		if open != "" {
-			return ConflictOutcome{Try: tries, BeadID: open}, nil
+			return ConflictOutcome{Try: max(tries, 1), BeadID: open}, nil
 		}
 	}
 	if tries >= MaxReleaseConflictTries {
 		return ConflictOutcome{Try: tries, Escalate: true}, nil
 	}
-	try := tries + 1
-	key := ReleaseConflictDedupKey(plan.PlanID, pr.Number, try)
+	try, next := tries+1, seq+1
+	key := ReleaseConflictDedupKey(plan.PlanID, pr.Number, next)
 	meta, _ := json.Marshal(map[string]any{"release_conflict": map[string]any{
 		"plan_id": plan.PlanID, "run_id": plan.RunID, "pr": pr.Number, "head_ref": pr.HeadRef,
-		"head_sha": pr.HeadSHA, "base_ref": pr.BaseRef, "base_sha": baseSHA, "try": try,
+		"head_sha": pr.HeadSHA, "base_ref": pr.BaseRef, "base_sha": baseSHA, "try": try, "seq": next,
 	}})
 	desc := fmt.Sprintf(`Pull request #%d (%s) is planned in release plan %s and conflicts with %s (base %s).
 
@@ -244,14 +276,19 @@ This is conflict try %d of %d; after that the release run asks a person. A merge
 		Title:       supervisorflows.Scrub(fmt.Sprintf("Resolve merge conflict of planned PR #%d with %s (try %d of %d)", pr.Number, pr.BaseRef, try, MaxReleaseConflictTries), 200),
 		Description: desc, Type: "task", Priority: 1,
 		Labels: []string{labelReleaseConflict, dedupLabel(key),
-			defects.FingerprintLabel(releaseFingerprint("release-conflict", repo.HubRepoID, plan.PlanID, strconv.Itoa(pr.Number), strconv.Itoa(try)))},
+			defects.FingerprintLabel(releaseFingerprint("release-conflict", repo.HubRepoID, plan.PlanID, strconv.Itoa(pr.Number), strconv.Itoa(next)))},
 		Parent: epicOf(pr.HeadRef), Metadata: meta,
 	}
 	id, err := f.Beads.FileDefectBead(ctx, fixTarget(repo), spec)
 	if err != nil {
 		return ConflictOutcome{}, fmt.Errorf("release fix beads: filing conflict try %d: %w", try, err)
 	}
+	// The bead count goes first: it names the bead to wait on, so a crash
+	// before the try count costs at most one extra try, never a second bead.
 	if _, err := f.Counters.IncrementCounter(ctx, conflictCounterKey(repo.HubRepoID, plan.PlanID, pr.Number), f.now()); err != nil {
+		return ConflictOutcome{}, fmt.Errorf("release fix beads: counting conflict bead %d: %w", next, err)
+	}
+	if _, err := f.Counters.IncrementCounter(ctx, conflictFailedKey(repo.HubRepoID, plan.PlanID, pr.Number), f.now()); err != nil {
 		return ConflictOutcome{}, fmt.Errorf("release fix beads: counting conflict try %d: %w", try, err)
 	}
 	out := ConflictOutcome{Try: try, BeadID: id, Filed: true}

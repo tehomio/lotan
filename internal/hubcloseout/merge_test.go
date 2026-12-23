@@ -170,6 +170,17 @@ func TestCheckMergePlanAuthorityAndRunHold(t *testing.T) {
 			runHold(r)
 			r.Number, r.Title, r.HoldRunID = 600, "fix: soak regression", "run-2"
 		}), "release_hold"},
+		{"the run's major release PR passes its own hold only with a human", with(planned, func(r *MergeRequest) {
+			runHold(r)
+			r.Number, r.Title, r.HeadRef, r.HumanOverride = 3, "chore(main): release 1.0.0", rpRef, true
+		}), ""},
+		{"without a human the run's major release PR still needs its card", with(planned, func(r *MergeRequest) {
+			runHold(r)
+			r.Number, r.Title, r.HeadRef = 3, "chore(main): release 1.0.0", rpRef
+		}), "major_release_requires_human"},
+		{"a migration collision refuses a planned PR", with(planned, func(r *MergeRequest) {
+			r.ActivePlan = &releasetrain.ActivePlanGate{TrainKind: "solo", State: "active", MigrationCollision: true}
+		}), "migration-version-collision"},
 		{"a person's hold refuses the run's fix PR", with(planned, func(r *MergeRequest) {
 			runHold(r)
 			r.Number, r.Title, r.HoldSetByHub = 600, "fix: soak regression", false

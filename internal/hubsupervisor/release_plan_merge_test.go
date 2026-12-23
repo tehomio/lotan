@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/releasetrain"
@@ -205,5 +206,88 @@ func TestReleaseReviewFailureFilesOneFixBeadPerHead(t *testing.T) {
 	rec, err := tracker.Show(first)
 	if err != nil || !strings.Contains(rec.Description, finding) || rec.Parent != "r1-e1" {
 		t.Fatalf("fix bead = %+v, %v; want the finding on epic r1-e1", rec, err)
+	}
+}
+
+// The run's own major release PR passes its run's hold to a card, and the
+// card's merge (CheckMerge with a human override) passes the same hold, so
+// the card can be approved.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release Please merge approval cards and fail-closed server execution
+func TestReleasePRsRunsMajorReleaseCardCanMergeThroughItsOwnHold(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	major := rpPR(1, "1.0.0")
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{major}}
+	plan := approvedPlan()
+	plan.ReleaseStep, plan.Component = true, "c1"
+	m := newReleaseManager(st, f, &clock{t: rpStart}, autoPolicy())
+	m.Plans = &fakePlanSource{plan: plan}
+	if err := hubsupervisor.SetRunHold(ctx, st, repoID, "run-1", "soak failed", rpStart); err != nil {
+		t.Fatal(err)
+	}
+
+	tick(t, m)
+	if cards := pendingCards(t, st); len(cards) != 1 || cards[0].TargetRef != "#1" || f.count("merge 1") != 0 {
+		t.Fatalf("cards = %+v, calls = %v; want the major release's card and no merge", cards, f.calls)
+	}
+	runID, err := st.GetReleaseTrainHoldRunID(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = hubcloseout.CheckMerge(hubcloseout.MergeRequest{
+		Number: major.Number, HeadSHA: major.HeadSHA, Title: major.Title, HeadRef: major.HeadRef,
+		Mode: releasetrain.ModePatchOnly, ReleaseHold: true, HoldRunID: runID, HoldSetByHub: true,
+		Plan: plan, ChecksState: "SUCCESS", HumanOverride: true,
+	})
+	if err != nil {
+		t.Fatalf("approving the card's merge = %v, want it to pass its own run's hold", err)
+	}
+}
+
+// A conflict that its bead resolved does not count toward the escalation: a
+// new conflict starts at try 1 with a fresh, uniquely labelled bead.
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
+func TestBranchSyncResolvedConflictsDoNotCountTowardEscalation(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	tracker := newFakeDoltTracker("r1")
+	relay := &supervisorflows.FakeRelay{}
+	c := &clock{t: time.Unix(1_700_000_000, 0)}
+	plan := approvedPlan()
+	plan.Epics = []string{"r1-e1"}
+	f := &fakeSyncForge{base: shaB}
+	s := newSyncer(st, f, c)
+	s.Plans = &fakePlanSource{plan: plan}
+	s.Fixes = &hubsupervisor.ReleaseFixBeads{
+		Beads: &hubsupervisor.HubDefectsAdapter{
+			Repos:    st,
+			Trackers: func(hubstore.Repo) (hubsupervisor.DefectBeadTracker, error) { return tracker, nil },
+		},
+		Relay: relay, Counters: st, Now: c.now,
+	}
+	conflicting := conflictingPR(1, "feat: widget", "alice", "epic/r1-e1")
+	resolved := behindPR(1, "feat: widget", "alice", "epic/r1-e1")
+
+	for n := 1; n <= hubsupervisor.MaxReleaseConflictTries+1; n++ {
+		f.prs = []supervisorforge.PRSummary{conflicting}
+		wakes, err := s.Tick(ctx)
+		if err != nil || len(wakes) != 0 {
+			t.Fatalf("conflict %d: Tick = %+v, %v; want a fix bead, no escalation", n, wakes, err)
+		}
+		open, _ := tracker.Unfinished()
+		dedup := "dedup:" + hubsupervisor.ReleaseConflictDedupKey("plan-1", 1, n)
+		if len(open) != 1 || !slices.Contains(open[0].Labels, dedup) || !strings.Contains(open[0].Title, "try 1 of") {
+			t.Fatalf("conflict %d: open beads = %+v, want try 1 labelled %s", n, open, dedup)
+		}
+		if err := tracker.Close(open[0].ID, "resolved"); err != nil {
+			t.Fatal(err)
+		}
+		f.prs = []supervisorforge.PRSummary{resolved}
+		if _, err := s.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls := relay.Calls(); len(calls) != hubsupervisor.MaxReleaseConflictTries+1 {
+		t.Fatalf("relay calls = %v, want every conflict's bead drained", calls)
 	}
 }

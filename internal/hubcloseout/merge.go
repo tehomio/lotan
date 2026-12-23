@@ -123,11 +123,10 @@ func CheckMerge(req MergeRequest) error {
 		Class: class, ChecksState: req.ChecksState,
 	})
 	hold := releasetrain.Hold{Active: req.ReleaseHold, RunID: req.HoldRunID, SetByHub: req.HoldSetByHub}
-	runID := ""
-	if planOK {
-		runID = req.Plan.RunIDFor(role)
-	}
-	if ok, reason := releasetrain.CheckHold(hold, runID); !ok {
+	// The hold admits the run's own fix and release PRs whatever the plan
+	// says of them now: the plan (or, for a major release, the human
+	// approval) decides the merge itself below.
+	if ok, reason := releasetrain.CheckHold(hold, req.Plan.RunIDFor(role)); !ok {
 		return &MergeBlockedError{Reason: reason, Class: class}
 	}
 	switch {
@@ -135,6 +134,9 @@ func CheckMerge(req MergeRequest) error {
 	case role != releasetrain.PlanRoleNone:
 		if !planOK {
 			return &MergeBlockedError{Reason: planReason, Class: class}
+		}
+		if ok, reason := releasetrain.CheckMigrationCollision(req.ActivePlan); !ok {
+			return &MergeBlockedError{Reason: reason, Class: class}
 		}
 	default:
 		if ok, reason := releasetrain.AllowsMerge(req.Mode, false, class); !ok {

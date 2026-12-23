@@ -127,6 +127,12 @@ func TestCheckPlanAuthorization(t *testing.T) {
 		{"a failing review at the head refuses", plan(func(a *PlanAuthorization) {
 			a.Reviews = []CombinedReview{{PR: 510, Required: true, HeadSHA: head, Verdict: ReviewFail}}
 		}), feat, PlanRoleItem, ReasonCombinedReviewFailed},
+		{"a failing review refuses a fix PR too", plan(func(a *PlanAuthorization) {
+			a.Reviews = []CombinedReview{{PR: 600, Required: true, HeadSHA: head, Verdict: ReviewFail}}
+		}), with(feat, func(p *PlanPR) { p.Number, p.Class = 600, ClassPatchSafe }), PlanRoleFix, ReasonCombinedReviewFailed},
+		{"the strictest of several reviews wins", plan(func(a *PlanAuthorization) {
+			a.Reviews = []CombinedReview{{PR: 510}, {PR: 510, Required: true, HeadSHA: head, Verdict: ReviewFail}}
+		}), feat, PlanRoleItem, ReasonCombinedReviewFailed},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

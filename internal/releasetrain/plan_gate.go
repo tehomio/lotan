@@ -94,6 +94,20 @@ func CheckActivePlan(g *ActivePlanGate, c Classification, prNumber int, headRef 
 	return true, ""
 }
 
+// CheckMigrationCollision refuses every merge while g, a plan that still
+// gates, has an unresolved migration version collision; a plan's own
+// authorization never bypasses it.
+func CheckMigrationCollision(g *ActivePlanGate) (bool, string) {
+	if g == nil || !g.MigrationCollision {
+		return true, ""
+	}
+	switch strings.ToLower(strings.TrimSpace(g.State)) {
+	case planStateCancelled, planStateReleased:
+		return true, ""
+	}
+	return false, ReasonMigrationVersionCollision
+}
+
 func planAllows(g *ActivePlanGate, prNumber int, headRef string) bool {
 	for _, n := range g.AllowedPRs {
 		if prNumber > 0 && n == prNumber {
@@ -287,17 +301,30 @@ func (a *PlanAuthorization) RunIDFor(role PlanRole) string {
 	return strings.TrimSpace(a.RunID)
 }
 
-// Review returns the combined-change review recorded for pull request pr.
+// Review returns the strictest combined-change review recorded for pull
+// request pr: a required review whose verdict failed wins over any other
+// required one, which wins over one that is not required.
 func (a *PlanAuthorization) Review(pr int) (CombinedReview, bool) {
 	if a == nil || pr <= 0 {
 		return CombinedReview{}, false
 	}
+	rank := func(r CombinedReview) int {
+		switch {
+		case r.Required && r.Verdict == ReviewFail:
+			return 3
+		case r.Required:
+			return 2
+		}
+		return 1
+	}
+	var best CombinedReview
+	found := false
 	for _, r := range a.Reviews {
-		if r.PR == pr {
-			return r, true
+		if r.PR == pr && (!found || rank(r) > rank(best)) {
+			best, found = r, true
 		}
 	}
-	return CombinedReview{}, false
+	return best, found
 }
 
 // CheckPlanAuthorization applies a's merge rules to pr. role is how a covers
@@ -323,15 +350,13 @@ func CheckPlanAuthorization(a *PlanAuthorization, pr PlanPR) (role PlanRole, ok 
 	case !strings.EqualFold(strings.TrimSpace(pr.ChecksState), checksGreen) || head == "":
 		return role, false, ReasonPlanChecksNotGreen
 	}
-	if role == PlanRoleItem {
-		if rv, found := a.Review(pr.Number); found && rv.Required {
-			atHead := strings.EqualFold(strings.TrimSpace(rv.HeadSHA), head)
-			switch {
-			case atHead && rv.Verdict == ReviewFail:
-				return role, false, ReasonCombinedReviewFailed
-			case !atHead || rv.Verdict != ReviewPass:
-				return role, false, ReasonCombinedReviewRequired
-			}
+	if rv, found := a.Review(pr.Number); found && rv.Required {
+		atHead := strings.EqualFold(strings.TrimSpace(rv.HeadSHA), head)
+		switch {
+		case atHead && rv.Verdict == ReviewFail:
+			return role, false, ReasonCombinedReviewFailed
+		case !atHead || rv.Verdict != ReviewPass:
+			return role, false, ReasonCombinedReviewRequired
 		}
 	}
 	return role, true, ""

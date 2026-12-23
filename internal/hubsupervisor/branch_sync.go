@@ -275,6 +275,13 @@ func (r *syncRun) clearResolved(ctx context.Context, pr supervisorforge.PRSummar
 	if !ok || (prev.Status == hubstore.PRSyncSynced && prev.HeadSHA == pr.HeadSHA) {
 		return
 	}
+	if prev.Status == hubstore.PRSyncConflict && r.b.Fixes != nil && planned(r.plan, pr) {
+		// The conflict is resolved: its tries no longer count.
+		if err := r.b.Fixes.ConflictResolved(ctx, r.repo.HubRepoID, r.plan.PlanID, pr.Number); err != nil {
+			r.errs = append(r.errs, fmt.Errorf("#%d: %w", pr.Number, err))
+			return
+		}
+	}
 	baseSHA := pr.BaseSHA
 	if baseSHA == "" {
 		baseSHA = prev.BaseSHA
