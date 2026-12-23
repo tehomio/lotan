@@ -166,7 +166,7 @@ func TestExecuteVerifyCommitRefusesEmptyAndNonDefaultBranch(t *testing.T) {
 
 	ex := executor(DeployAdapterConfig{Command: []string{prog}, RequireApproval: true}, nil)
 	ex.VerifyCommit = func(_ context.Context, _, commit string) error {
-		if commit != mainSHA {
+		if commit == epicSHA {
 			return ErrCommitNotOnDefaultBranch
 		}
 		return nil
