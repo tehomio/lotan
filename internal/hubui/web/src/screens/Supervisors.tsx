@@ -1,6 +1,8 @@
 // Managed supervisors: a card list at /supervisors (Delete on stale ones),
 // server-held approvals (a release-pr-merge card names the pull request,
-// version and head it merges), the fleet's active Release Please pull
+// version and head it merges; a release-plan-approve card the plan's risk
+// class, score and reasons; a release-promote card the plan and the exact
+// head it promotes), the fleet's active Release Please pull
 // requests and the audit log, and, per supervisor, a two-column
 // workstation at /supervisors/:id following the hub's per-supervisor
 // server-sent events. The primary column defaults to live active drains
@@ -2339,8 +2341,207 @@ function ReleasePRApprovalFacts({ d }: { d: ReleasePRApprovalDetails }) {
   );
 }
 
+/** The pinned payload of a release-plan-approve card (releaseplan.PlanApprovalDetails). */
+interface ReleasePlanApprovalDetails {
+  repo: string;
+  planId: string;
+  trainKind: string;
+  riskScore: number;
+  riskReasons: string[];
+  component: string;
+  targetVersion: string;
+  items: string[];
+}
+
+/** The pinned payload of a release-promote card (releaseplan.PromoteApprovalDetails). */
+interface ReleasePromoteApprovalDetails {
+  repo: string;
+  planId: string;
+  headSha: string;
+  trainKind: string;
+  rcTag: string;
+  component: string;
+  targetVersion: string;
+}
+
+const detailsObject = (details: unknown): Record<string, unknown> | null =>
+  typeof details === "object" && details !== null && !Array.isArray(details) ? (details as Record<string, unknown>) : null;
+
+const strField = (d: Record<string, unknown>, k: string) => (typeof d[k] === "string" ? (d[k] as string) : "");
+
+const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/** A release-plan-approve card's details, or null unless they name a plan. */
+function releasePlanApprovalDetails(details: unknown): ReleasePlanApprovalDetails | null {
+  const d = detailsObject(details);
+  if (!d || !strField(d, "plan_id")) return null;
+  return {
+    repo: strField(d, "repo"),
+    planId: strField(d, "plan_id"),
+    trainKind: strField(d, "train_kind"),
+    riskScore: typeof d.risk_score === "number" ? d.risk_score : 0,
+    riskReasons: strList(d.risk_reasons),
+    component: strField(d, "component"),
+    targetVersion: strField(d, "target_version"),
+    items: strList(d.items),
+  };
+}
+
+/** A release-promote card's details, or null unless they name a plan and its pinned head. */
+function releasePromoteApprovalDetails(details: unknown): ReleasePromoteApprovalDetails | null {
+  const d = detailsObject(details);
+  if (!d || !strField(d, "plan_id") || !strField(d, "head_sha")) return null;
+  return {
+    repo: strField(d, "repo"),
+    planId: strField(d, "plan_id"),
+    headSha: strField(d, "head_sha"),
+    trainKind: strField(d, "train_kind"),
+    rcTag: strField(d, "rc_tag"),
+    component: strField(d, "component"),
+    targetVersion: strField(d, "target_version"),
+  };
+}
+
+const TRAIN_KIND_TONES: Record<string, Tone> = { patch: "ok", batchable: "warn", solo: "danger" };
+
+function TrainKindPill({ kind }: { kind: string }) {
+  return (
+    <Pill tone={TRAIN_KIND_TONES[kind] ?? "neutral"}>
+      <span className="sr-only">Train: </span>
+      {kind || "unscored"}
+    </Pill>
+  );
+}
+
+/** A link to the Releases tab of a registered client on hubRepoId, when there is one. */
+function ReleasesLink({ hubRepoId }: { hubRepoId: string }) {
+  const { clients } = useHub();
+  const c = clients.find((x) => x.hubRepoId === hubRepoId && isLive(x)) ?? clients.find((x) => x.hubRepoId === hubRepoId);
+  if (!c) return null;
+  return (
+    <Link to={pathOf("repos", c.clientId, "releases")} className="text-xs underline">
+      Open in Releases <span className="sr-only">for {hubRepoId}</span>
+    </Link>
+  );
+}
+
+const FACTS = "m-0 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted";
+const FACT_ROW = "flex min-w-0 gap-1.5";
+
+/** What approving a release-plan-approve card admits: the plan, its risk class, score and reasons. */
+function ReleasePlanApprovalFacts({ d, hubRepoId }: { d: ReleasePlanApprovalDetails; hubRepoId: string }) {
+  return (
+    <>
+      <dl className={FACTS}>
+        <div className={FACT_ROW}>
+          <dt>Plan</dt>
+          <dd className="m-0 min-w-0 font-mono break-all text-fg">{d.planId}</dd>
+        </div>
+        <div className={cx(FACT_ROW, "items-center")}>
+          <dt>Train</dt>
+          <dd className="m-0">
+            <TrainKindPill kind={d.trainKind} />
+          </dd>
+        </div>
+        <div className={FACT_ROW}>
+          <dt>Risk</dt>
+          <dd className="m-0 font-semibold text-fg tabular-nums">{d.riskScore}</dd>
+        </div>
+        {d.component && (
+          <div className={FACT_ROW}>
+            <dt>Component</dt>
+            <dd className="m-0 min-w-0 font-mono break-all text-fg">{d.component}</dd>
+          </div>
+        )}
+        {d.targetVersion && (
+          <div className={FACT_ROW}>
+            <dt>Target</dt>
+            <dd className="m-0 font-mono text-fg">{d.targetVersion}</dd>
+          </div>
+        )}
+        {d.items.length > 0 && (
+          <div className={FACT_ROW}>
+            <dt>Items</dt>
+            <dd className="m-0 min-w-0 font-mono break-all text-fg">{d.items.join(", ")}</dd>
+          </div>
+        )}
+      </dl>
+      {d.riskReasons.length > 0 && (
+        <ul aria-label={`Risk reasons for ${d.planId}`} className="m-0 mb-2 flex list-disc flex-col gap-0.5 pl-5 text-xs break-words text-fg">
+          {d.riskReasons.map((r) => (
+            <li key={r}>{r}</li>
+          ))}
+        </ul>
+      )}
+      <p className={cx("m-0 mb-2 flex flex-wrap items-center gap-x-3 text-xs", d.trainKind === "solo" ? "font-medium text-danger" : "text-muted")}>
+        <span>
+          {d.trainKind === "solo"
+            ? "A solo release: approving admits it alone, opens the capability window, and it still needs promotion approval."
+            : "Approving admits the plan and opens the capability window; the hub refuses while a migration collides or the release hold is set."}
+        </span>
+        <ReleasesLink hubRepoId={hubRepoId} />
+      </p>
+    </>
+  );
+}
+
+/** What approving a release-promote card promotes: the plan at exactly one attested head. */
+function ReleasePromoteApprovalFacts({ d, hubRepoId }: { d: ReleasePromoteApprovalDetails; hubRepoId: string }) {
+  return (
+    <>
+      <dl className={FACTS}>
+        <div className={FACT_ROW}>
+          <dt>Plan</dt>
+          <dd className="m-0 min-w-0 font-mono break-all text-fg">{d.planId}</dd>
+        </div>
+        {d.trainKind && (
+          <div className={cx(FACT_ROW, "items-center")}>
+            <dt>Train</dt>
+            <dd className="m-0">
+              <TrainKindPill kind={d.trainKind} />
+            </dd>
+          </div>
+        )}
+        <div className={FACT_ROW}>
+          <dt>Head</dt>
+          <dd className="m-0 font-mono text-fg" title={d.headSha}>
+            {d.headSha.slice(0, 7)}
+          </dd>
+        </div>
+        {d.rcTag && (
+          <div className={FACT_ROW}>
+            <dt>RC</dt>
+            <dd className="m-0 font-mono break-all text-fg">{d.rcTag}</dd>
+          </div>
+        )}
+        {d.component && (
+          <div className={FACT_ROW}>
+            <dt>Component</dt>
+            <dd className="m-0 min-w-0 font-mono break-all text-fg">{d.component}</dd>
+          </div>
+        )}
+        {d.targetVersion && (
+          <div className={FACT_ROW}>
+            <dt>Target</dt>
+            <dd className="m-0 font-mono text-fg">{d.targetVersion}</dd>
+          </div>
+        )}
+      </dl>
+      <p className="m-0 mb-2 flex flex-wrap items-center gap-x-3 text-xs font-medium text-danger">
+        <span>
+          Approving promotes {d.headSha.slice(0, 7)} to a stable release. The hub first verifies a passing or admin-waived RC
+          attestation for exactly this head.
+        </span>
+        <ReleasesLink hubRepoId={hubRepoId} />
+      </p>
+    </>
+  );
+}
+
 function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval; onDecided: () => void }) {
   const releasePR = approval.kind === "release-pr-merge" ? releasePRApprovalDetails(approval.details) : null;
+  const releasePlan = approval.kind === "release-plan-approve" ? releasePlanApprovalDetails(approval.details) : null;
+  const releasePromote = approval.kind === "release-promote" ? releasePromoteApprovalDetails(approval.details) : null;
   const [note, setNote] = useState("");
   const { busy, error, run } = useAction();
   const decide = (decision: "approve" | "reject") =>
@@ -2364,6 +2565,8 @@ function ServerApprovalCard({ approval, onDecided }: { approval: ServerApproval;
       </div>
       <p className="m-0 mb-2 text-sm text-fg">{approval.summary}</p>
       {releasePR && <ReleasePRApprovalFacts d={releasePR} />}
+      {releasePlan && <ReleasePlanApprovalFacts d={releasePlan} hubRepoId={approval.hubRepoId} />}
+      {releasePromote && <ReleasePromoteApprovalFacts d={releasePromote} hubRepoId={approval.hubRepoId} />}
       <div className="flex flex-wrap items-center gap-2">
         <input
           aria-label={`Note for ${approval.approvalId}`}
@@ -2455,6 +2658,13 @@ export const AUDIT_ACTIONS = [
   "release_train.hold",
   "deploy.exec",
   "approval.decide",
+  "release_plan.create",
+  "release_plan.promote",
+  "release_plan.freeze",
+  "release_qual.record",
+  "release_qual.waive",
+  "release_promo.soak",
+  "release_promo.soak_failed",
 ] as const;
 
 function auditOutcomeTone(outcome: string): string {
@@ -2465,7 +2675,9 @@ function auditOutcomeTone(outcome: string): string {
 
 /** The action audit log (GET /api/v1/audit), newest first, filterable by repository and action. */
 export function AuditLog() {
-  const { approvalsVersion, releaseTrainVersion, sharedVersion, reconnectVersion } = useHub();
+  const { approvalsVersion, releaseTrainVersion, releasePipelineVersion, sharedVersion, reconnectVersion } = useHub();
+  // Any repository's release-pipeline change may add audited release_* actions.
+  const pipelineVersion = Object.values(releasePipelineVersion).reduce((a, b) => a + b, 0);
   const [repo, setRepo] = useState("");
   const [action, setAction] = useState("");
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
@@ -2481,7 +2693,7 @@ export function AuditLog() {
   );
   useEffect(() => {
     void reload();
-  }, [reload, approvalsVersion, releaseTrainVersion, sharedVersion, reconnectVersion]);
+  }, [reload, approvalsVersion, releaseTrainVersion, pipelineVersion, sharedVersion, reconnectVersion]);
   return (
     <Panel title="Action audit log" icon={ClipboardList} count={entries?.length} className="mt-4">
       <div className="mb-3 flex flex-wrap items-center gap-2">
