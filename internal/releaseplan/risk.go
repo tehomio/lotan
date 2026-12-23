@@ -117,7 +117,7 @@ var (
 	}
 	stagingPrefixes = []string{
 		"internal/hubstore/migrations.go", "internal/hubserver/", "internal/hubui/",
-		"internal/hubcmd/", "internal/hubvault/", "Dockerfile",
+		"internal/hubcmd/", "internal/hubvault/",
 	}
 	breakingTitle = regexp.MustCompile(`^[A-Za-z]+(\([^()\s]+\))?!:`)
 )
@@ -207,11 +207,21 @@ func ScoreCandidate(c Candidate) RiskProfile {
 		p.RequiresPlanApproval = true
 	}
 	p.RequiresStaging = p.TrainKind == TrainSolo ||
-		firstMatch(files, func(f string) bool { return hasAnyPrefix(f, stagingPrefixes) }) != ""
+		firstMatch(files, isStagingSurface) != ""
 	if len(p.Reasons) == 0 {
 		p.Reasons = append(p.Reasons, "no risk signals (+0)")
 	}
 	return p
+}
+
+// isStagingSurface reports whether f forces a staging soak: a hub surface
+// prefix, or a Dockerfile anywhere in the tree (Dockerfile, Dockerfile.*).
+func isStagingSurface(f string) bool {
+	if hasAnyPrefix(f, stagingPrefixes) {
+		return true
+	}
+	base := path.Base(f)
+	return base == "Dockerfile" || strings.HasPrefix(base, "Dockerfile.")
 }
 
 func isSecuritySurface(f string, rp RiskPaths) bool {

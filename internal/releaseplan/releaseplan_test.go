@@ -30,6 +30,12 @@ func TestScoreCandidateTrainKinds(t *testing.T) {
 			wantScore: 0,
 		},
 		{
+			name:        "nested Dockerfile change requires staging",
+			in:          Candidate{Title: "fix(server): base image", ChangedFiles: []string{"cmd/lotan-server/Dockerfile"}},
+			wantKind:    TrainPatch,
+			wantStaging: true,
+		},
+		{
 			name:     "capability feature is batchable",
 			in:       Candidate{Title: "feat(cli): add flag", ChangedFiles: []string{"internal/cli/x.go"}},
 			wantKind: TrainBatchable, wantPlan: true,

@@ -131,7 +131,7 @@ func CheckMigrationCollisions(mainVersions []int, candidates []MigrationCandidat
 		maxMain = max(maxMain, v)
 	}
 	added := make([][]int, len(candidates))
-	claimed := map[int]string{}
+	claimed := map[int]bool{}
 	for i, c := range candidates {
 		base := c.BaseVersions
 		if base == nil {
@@ -140,7 +140,7 @@ func CheckMigrationCollisions(mainVersions []int, candidates []MigrationCandidat
 		added[i] = addedVersions(c.Versions, base)
 		for _, v := range added[i] {
 			if v > maxMain {
-				claimed[v] = c.Ref
+				claimed[v] = true
 			}
 		}
 	}
@@ -154,12 +154,12 @@ func CheckMigrationCollisions(mainVersions []int, candidates []MigrationCandidat
 			switch {
 			case v <= maxMain:
 				collide("main", fmt.Sprintf("%s adds version %d but main already reaches version %d", c.Ref, v, maxMain))
-			case owner[v] != "":
+			case hasOwner(owner, v):
 				collide(owner[v], fmt.Sprintf("%s and %s both add version %d", c.Ref, owner[v], v))
 			default:
 				owner[v] = c.Ref
 				for gap := maxMain + 1; gap < v; gap++ {
-					if claimed[gap] == "" {
+					if !claimed[gap] {
 						collide("", fmt.Sprintf("%s adds version %d but nothing adds version %d", c.Ref, v, gap))
 						break
 					}
@@ -168,6 +168,11 @@ func CheckMigrationCollisions(mainVersions []int, candidates []MigrationCandidat
 		}
 	}
 	return out
+}
+
+func hasOwner(owner map[int]string, v int) bool {
+	_, ok := owner[v]
+	return ok
 }
 
 // MigrationAssignment is the versions a candidate must renumber to.
