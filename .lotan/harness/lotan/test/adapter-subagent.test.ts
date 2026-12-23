@@ -354,6 +354,7 @@ test("harness + epics-version-bead (subagent): epics, bead, run and lotan versio
   assert.deepEqual(inv.map((p) => [p.attributes[A.AGENT_DEPTH], p.value]), [[1, 1], [1, 1]]);
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Invoke-agent spans (R3)
 test("invoke_agent carries the R3 attributes: models, provider, effort, own usage, totals, depth and counts", async () => {
   const r = await spawnTwo();
   const s = byName(r.mem.spans(), "invoke_agent ").find((x) => x.attributes[A.GENAI_USAGE_INPUT] === 200)!;
@@ -372,6 +373,7 @@ test("invoke_agent carries the R3 attributes: models, provider, effort, own usag
   assert.equal(s.startTime[0], Math.floor(T0 / 1000), "the invoke_agent span starts at session start");
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Degraded in-process subagents (R3)
 test("degraded span for an in-process child: one invoke_agent with lotan.agent.degraded=true and no children", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv();
@@ -396,6 +398,9 @@ test("degraded span for an in-process child: one invoke_agent with lotan.agent.d
   assert.equal(usage.subagent_calls, 1);
 });
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Stock pi-subagents behaviours relied on
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan harness extension telemetry identity and subagent bindings
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension
 test("no degraded span for background launches; a line appended later reaches the roll-up by shutdown", async () => {
   const mem = createMemoryExporters();
   const { env } = schedulerEnv();
@@ -416,6 +421,7 @@ test("no degraded span for background launches; a line appended later reaches th
   assert.equal(usage.subagent_calls, 1);
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Invoke-agent spans (R3)
 test("rollup-equality: two children with one grandchild each; totals equal the sum of every agent's own tokens", async () => {
   const mem = createMemoryExporters();
   const { env, journal } = schedulerEnv();

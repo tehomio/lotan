@@ -12,6 +12,7 @@ import (
 
 func usageI(n int64) *int64 { return &n }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker usage summary fields (R6)
 func TestParseWorkerUsageToleratesMissingKeys(t *testing.T) {
 	if _, ok := telemetry.ParseWorkerUsage(nil); ok {
 		t.Error("nil data ok")

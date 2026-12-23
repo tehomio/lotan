@@ -115,6 +115,7 @@ async function withEnv(set: Record<string, string>, fn: () => Promise<void>): Pr
   }
 }
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension
 test("the default export registers usage status, the agy fallback latch, reviewer routing, skill discovery and supervisor context even without a telemetry endpoint", async () => {
   const { api, events } = fakeApi();
   await withEnv({ OTEL_SDK_DISABLED: "true" }, () => entry(api));
@@ -134,6 +135,7 @@ test("the default export loads the real adapter: an endpoint registers all eight
   ]);
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration is read once and never propagated (R13)
 test("the default export reads the user OTLP config file: a file-only endpoint registers, process.env untouched", async () => {
   const xdg = mkdtempSync(join(tmpdir(), "index-xdg-"));
   mkdirSync(join(xdg, "lotan"), { mode: 0o700 });
@@ -217,6 +219,8 @@ function userFile(content: string): string {
 
 const TP = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness adapter installation (R3)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension exports over gRPC from its bundle
 test("the generated bundle alone, given a user file selecting grpc, delivers a span to a loopback collector", async () => {
   const register = await bundleOnly();
   const rx = await grpcCollector();

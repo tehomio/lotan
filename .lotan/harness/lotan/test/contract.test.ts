@@ -23,6 +23,7 @@ test("span_ids: deriveSpanId matches fixture", () => {
   }
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Position report detail (R9)
 test("details: parseDetail matches fixture", () => {
   for (const entry of vectors.details) {
     const parsed = parseDetail(entry.detail);
@@ -124,6 +125,7 @@ test("PHASE_GRAMMAR rejects invalid phases", () => {
   assert.strictEqual(PHASE_GRAMMAR.test("build..intake"), false, "empty part");
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Workflow keys (R9)
 test("splitPhase splits valid phases", () => {
   const result = splitPhase("build.intake");
   assert.notStrictEqual(result, null);

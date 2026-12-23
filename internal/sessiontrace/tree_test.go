@@ -70,6 +70,7 @@ func treeStepAt(t *testing.T, tr *tree, r int) int {
 	return -1
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Workflow keys (R9)
 func TestTreeSplitPhase(t *testing.T) {
 	cases := []struct {
 		phase, wf, step string
@@ -95,6 +96,8 @@ func TestTreeSplitPhase(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Position detail tokens (R2)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Position report detail (R9)
 func TestDetailParsingMatchesContractVectors(t *testing.T) {
 	raw, err := os.ReadFile("../telemetry/testdata/contract-vectors.json")
 	if err != nil {
@@ -236,6 +239,9 @@ var treeNestReports = []treeR{
 	{"build.merge", "step=tevel-mol-s4 mol=tevel-mol-b1 parent="},                    // 9
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Workflow envelope spans (R2)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Workflow span parenting (R2)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Nested invocations name their parent step (R9)
 func TestWorkflowSpansNestUnderTheInvokingStep(t *testing.T) {
 	tr := treeBuildClosed(treeNestReports...)
 
@@ -319,6 +325,8 @@ func TestWorkflowSpansNestUnderTheInvokingStep(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Step span parenting (R2)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Workflow envelope spans (R2)
 func TestStepWithoutMolKeepsTheWorkerParentAndNoWorkflowSpan(t *testing.T) {
 	tr := treeBuildClosed(
 		treeR{"build.intake", "step=tevel-mol-s1 domain=agentic bead=tevel-x1"},
@@ -402,6 +410,8 @@ func TestParentResolutionPrefersTheLatestStepThenAMolecule(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Workflow end report closes the workflow (R2)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Terminal steps report the workflow end (R9)
 func TestEndReportClosesTheWorkflow(t *testing.T) {
 	reports := treeReportsFor(
 		treeR{"build.review-gate", "step=tevel-mol-s1 mol=tevel-mol-b1"},                           // 0
@@ -445,6 +455,7 @@ func TestEndReportClosesTheWorkflow(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Early exits report the workflow end (R9)
 func TestMolLessEndReportSetsTopAndClosesNothing(t *testing.T) {
 	pre := treeBuildClosed(
 		treeR{"build.intake", "step=tevel-mol-s1"},

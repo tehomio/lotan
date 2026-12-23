@@ -96,6 +96,7 @@ func current(s FocusState) (epic string, since time.Time, ok bool) {
 	return open[0].Epic, open[0].Since, true
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Focus span for an epic drain (R2)
 func TestFocusSpanFromSetToCleared(t *testing.T) {
 	t.Run("drained", func(t *testing.T) {
 		j := newTestJournal(t, config.SchedulerRunID)
@@ -442,6 +443,7 @@ func TestFoldFocusLegacyReplaceStillClosesAsReplaced(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Focus span for an epic drain (R2)
 func TestFoldFocusTwoDrainsCloseIndependently(t *testing.T) {
 	t.Run("named then bare clear", func(t *testing.T) {
 		j := newTestJournal(t, config.SchedulerRunID)

@@ -72,6 +72,7 @@ func TestDrainEpicOpenerOnly(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Live per-active-run gauges (R5)
 func TestDrainEpicLiveJournalToGauges(t *testing.T) {
 	for _, want := range []string{"tevel-e1", ""} {
 		t.Run("drain_"+want, func(t *testing.T) {
