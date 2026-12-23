@@ -504,7 +504,7 @@ drain 3. tevel-ccc [epic] P2 ceiling none — Quiet epic
   0/3 closed, 3 workable
 ```
 
-The `blocked`, `needs-human`, `no-auto`, `post-merge`, `pulled in above ceiling`,
+The `waiting on`, `blocked`, `needs-human`, `no-auto`, `post-merge`, `pulled in above ceiling`,
 `blocked from outside`, `wedged` and `note` lines appear only when non-empty; `, done` ends
 the second line once every bead in scope is closed (never while a closeout is
 in flight: see [Closing a finished epic](#closing-a-finished-epic)). A closeout
@@ -514,6 +514,22 @@ line lists the drain's unfinished post-merge set (see
 [Post-merge children](#post-merge-children)); like any closeout, the stage
 `post-merge` keeps `, done` off. With an empty list the report is the
 single line `no drain is active`.
+
+Workable counts follow `bd ready`: a bead is not workable while any ancestor
+epic up to and including the drained epic has an unfinished `blocks` blocker,
+however deep it sits. When the drained epic itself is blocked, nothing in it is
+workable and the report adds a `waiting on:` line naming each unfinished blocker
+with its title, status and priority, for example
+`waiting on: lotan-1k5ri "Release pipeline" (open, P1), lotan-xc5p6 (in_progress, P1)`
+(`lotan drain status` prints the same line for hub drains; the JSON carries
+`waiting_on`, and the hub's `progress.waitingOn`, with the same fields). A
+blocked sub-epic inside the tree gates only its own descendants, and its
+blockers stay in `blocked from outside`. Ancestors above the drained bead, and
+the parent of a one-bead drain, are not considered.
+
+A drain that is waiting on its own epic's blockers is **not wedged**: it resumes
+by itself once they close, and the supervisor's `unblock` flow already reports
+those blockers, so `wedged` stays off while `waiting on` is set.
 
 A **wedged** epic drain is one that cannot move by itself: it is not done, no
 bead in scope is workable (a post-merge bead still withheld does not count),

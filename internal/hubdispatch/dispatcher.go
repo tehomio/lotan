@@ -353,6 +353,18 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 	if err != nil {
 		return err
 	}
+	// Defence in depth: bd ready already withholds a child of a blocked epic
+	// (blocks on the epic, at any depth through parent-child), but the
+	// dispatcher must not depend on the tracker version for that rule. The
+	// guard reads only the unfinished listing already held this tick, so it
+	// costs no tracker call. An edge counts only while its blocker is still
+	// unfinished (BlockingEdges), so a closed blocker lifts the gate.
+	edges := beads.BlockingEdges(unfinished)
+	gated := selection.GatedByAncestor(unfinished, func(id string) bool { return len(edges[id]) > 0 })
+	ready = slices.DeleteFunc(ready, func(r beads.Record) bool {
+		_, g := gated[r.ID]
+		return g
+	})
 	live, err := d.store.ListLeases(ctx, hubstore.LeaseFilter{HubRepoID: hubRepoID, States: liveStates})
 	if err != nil {
 		return err
