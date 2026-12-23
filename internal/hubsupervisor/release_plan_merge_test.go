@@ -200,8 +200,8 @@ func TestReleaseReviewFailureFilesOneFixBeadPerHead(t *testing.T) {
 		t.Fatalf("ReviewFailed = %q, %v; want a fix bead", first, err)
 	}
 	again, err := fixes.ReviewFailed(ctx, repo, approvedPlan(), pr, shaA, finding)
-	if err != nil || again != first || !slices.Equal(drainedBeads(relay), []string{first}) {
-		t.Fatalf("repeat ReviewFailed = %q, %v (relay %v); want the same bead, the only one drained", again, err, relay.Calls())
+	if err != nil || again != first || !slices.Equal(relay.Calls(), []string{"drain hub:" + repoID + " " + first}) {
+		t.Fatalf("repeat ReviewFailed = %q, %v (relay %v); want the same bead, drained exactly once", again, err, relay.Calls())
 	}
 	rec, err := tracker.Show(first)
 	if err != nil || !strings.Contains(rec.Description, finding) || rec.Parent != "r1-e1" {
@@ -328,7 +328,8 @@ func TestBranchSyncFilesNoConflictBeadOnceTheApprovalNoLongerStands(t *testing.T
 }
 
 // A drain that fails is retried on the next tick for the same bead; the
-// try is counted only once it drained.
+// try is counted only once it drained, and a drained bead that is still
+// open is never drained again.
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Planned pull requests get conflicts resolved and combined changes reviewed
 func TestBranchSyncRetriesAFailedConflictBeadDrain(t *testing.T) {
 	ctx := context.Background()
@@ -339,20 +340,40 @@ func TestBranchSyncRetriesAFailedConflictBeadDrain(t *testing.T) {
 	plan.Epics = []string{"r1-e1"}
 	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{conflictingPR(1, "feat: widget", "alice", "epic/r1-e1")}}
 	s := newConflictSyncer(st, f, plan, tracker, relay)
+	tries := func() int {
+		t.Helper()
+		n, err := s.Fixes.ConflictTries(ctx, repoID, "plan-1", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 
 	if _, err := s.Tick(ctx); err == nil {
 		t.Fatal("Tick hid the failed drain")
 	}
+	if n := tries(); n != 0 {
+		t.Fatalf("ConflictTries after a failed drain = %d, want 0", n)
+	}
+
 	relay.Err = nil
 	if _, err := s.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
 	open, _ := tracker.Unfinished()
-	if len(open) != 1 || !slices.Equal(drainedBeads(relay), []string{open[0].ID}) {
-		t.Fatalf("beads = %+v, relay = %v; want the one bead drained on the retry", open, relay.Calls())
+	if len(open) != 1 {
+		t.Fatalf("open beads = %+v, want the one bead", open)
 	}
-	if n, err := s.Fixes.ConflictTries(ctx, repoID, "plan-1", 1); err != nil || n != 1 {
-		t.Fatalf("ConflictTries = %d, %v; want the try counted once", n, err)
+	want := "drain hub:" + repoID + " " + open[0].ID
+	if n := tries(); n != 1 || !slices.Equal(relay.Calls(), []string{want, want}) {
+		t.Fatalf("ConflictTries = %d, relay = %v; want 1 and exactly [%s %s]", n, relay.Calls(), want, want)
+	}
+
+	if _, err := s.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls := relay.Calls(); len(calls) != 2 {
+		t.Fatalf("relay = %v; a drained bead that is still open was drained again", calls)
 	}
 }
 

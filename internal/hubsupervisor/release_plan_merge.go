@@ -257,10 +257,9 @@ func (f *ReleaseFixBeads) Conflict(ctx context.Context, repo hubstore.Repo, plan
 			return ConflictOutcome{}, fmt.Errorf("release fix beads: %w", err)
 		}
 		if open != "" {
-			// Draining is idempotent: re-drain in case an earlier drain failed.
-			out := ConflictOutcome{Try: max(tries, 1), BeadID: open}
-			out.Drained, err = f.drain(ctx, repo, open, fmt.Sprintf("release plan %s: conflict of PR #%d (try %d)", plan.PlanID, pr.Number, out.Try))
-			return out, err
+			// The counted bead drained before it was counted: never drain
+			// it again (a drain re-ranks it and undoes a manual removal).
+			return ConflictOutcome{Try: max(tries, 1), BeadID: open}, nil
 		}
 	}
 	if tries >= MaxReleaseConflictTries {
@@ -329,9 +328,8 @@ func (f *ReleaseFixBeads) ReviewFailed(ctx context.Context, repo hubstore.Repo, 
 		if err != nil {
 			return "", err
 		}
-		// Draining is idempotent: re-drain in case an earlier drain failed.
-		_, err = f.drain(ctx, repo, open, reason)
-		return open, err
+		// Retry only a drain that never succeeded.
+		return open, f.drainOnce(ctx, repo, open, reason)
 	}
 	finding = supervisorflows.Scrub(strings.TrimSpace(finding), 2000)
 	meta, _ := json.Marshal(map[string]any{"release_combined_review": map[string]any{
@@ -354,8 +352,37 @@ Fix it on %s so the combined result is safe, with a test that fails before the f
 	if err != nil {
 		return "", fmt.Errorf("release fix beads: filing the review fix bead: %w", err)
 	}
-	_, err = f.drain(ctx, repo, id, reason)
-	return id, err
+	return id, f.drainOnce(ctx, repo, id, reason)
+}
+
+func reviewDrainedKey(hubRepoID, beadID string) string {
+	return "release-review-drained:" + hubRepoID + ":" + beadID
+}
+
+// drainOnce drains bead id unless an earlier call already drained it, and
+// records the drain only once it succeeded, so a failed drain is retried
+// and a drained bead is never drained again (which would re-rank it and
+// undo a manual removal).
+func (f *ReleaseFixBeads) drainOnce(ctx context.Context, repo hubstore.Repo, id, reason string) error {
+	if f.Counters == nil {
+		return errors.New("release fix beads: counters are required")
+	}
+	key := reviewDrainedKey(repo.HubRepoID, id)
+	done, err := f.Counters.GetCounter(ctx, key)
+	if err != nil {
+		return fmt.Errorf("release fix beads: reading the drain of %s: %w", id, err)
+	}
+	if done > 0 {
+		return nil
+	}
+	drained, err := f.drain(ctx, repo, id, reason)
+	if err != nil || !drained {
+		return err
+	}
+	if _, err := f.Counters.IncrementCounter(ctx, key, f.now()); err != nil {
+		return fmt.Errorf("release fix beads: recording the drain of %s: %w", id, err)
+	}
+	return nil
 }
 
 func (f *ReleaseFixBeads) drain(ctx context.Context, repo hubstore.Repo, id, reason string) (bool, error) {

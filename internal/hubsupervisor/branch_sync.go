@@ -275,7 +275,9 @@ func (r *syncRun) clearResolved(ctx context.Context, pr supervisorforge.PRSummar
 	if !ok || (prev.Status == hubstore.PRSyncSynced && prev.HeadSHA == pr.HeadSHA) {
 		return
 	}
-	if prev.Status == hubstore.PRSyncConflict && r.b.Fixes != nil && planned(r.plan, pr) {
+	if prev.Status == hubstore.PRSyncConflict && r.b.Fixes != nil && r.plan != nil && plannedRole(r.plan, pr) {
+		// Reset even while the approval is briefly invalid: tries belong to
+		// the conflict, not to the approval.
 		// The conflict is resolved: its tries no longer count.
 		if err := r.b.Fixes.ConflictResolved(ctx, r.repo.HubRepoID, r.plan.PlanID, pr.Number); err != nil {
 			r.errs = append(r.errs, fmt.Errorf("#%d: %w", pr.Number, err))
@@ -329,9 +331,12 @@ func (r *syncRun) base(ctx context.Context, pr supervisorforge.PRSummary) (strin
 // planned reports whether plan, whose approval still stands, names pr as an
 // item or one of its run's fixes.
 func planned(plan *releasetrain.PlanAuthorization, pr supervisorforge.PRSummary) bool {
-	if !plan.ApprovalValid() {
-		return false
-	}
+	return plan.ApprovalValid() && plannedRole(plan, pr)
+}
+
+// plannedRole reports whether plan names pr as an item or one of its run's
+// fixes, whether or not its approval still stands.
+func plannedRole(plan *releasetrain.PlanAuthorization, pr supervisorforge.PRSummary) bool {
 	switch plan.RoleOf(pr.Number, pr.HeadRef, pr.Labels) {
 	case releasetrain.PlanRoleItem, releasetrain.PlanRoleFix:
 		return true
