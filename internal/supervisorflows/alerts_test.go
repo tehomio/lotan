@@ -953,6 +953,92 @@ func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {
 	if len(recovered.Wakes) != 1 || recovered.Wakes[0].Kind != AlertsWakeMCPPoll {
 		t.Fatalf("recovered wakes = %+v, want alerts-mcp-poll", recovered.Wakes)
 	}
+
+	// Unroutable channel on a polled source with channel_repos (no target_repo):
+	// leaves the message unprocessed, holds the cursor, raises one level-triggered
+	// no-target-repo escalation, and retries + auto-resolves once routing is fixed.
+	t.Run("unroutable-channel", func(t *testing.T) {
+		ch := newAlertsHarness(t)
+		ch.source(func(s *config.AlertSource) {
+			s.Transport = "http"
+			s.TargetRepo = ""
+			s.ChannelPatterns = nil
+			s.ChannelRepos = map[string]string{"prod-*": "/repos/prod"}
+		})
+		msg := AlertsFeedMessage{
+			ID:          "m-staging-1",
+			ChannelID:   "c-staging",
+			ChannelName: "staging-alerts",
+			Title:       "StagingDown",
+			Severity:    "critical",
+			State:       "firing",
+			Timestamp:   ch.now.Format(time.RFC3339),
+		}
+		var sawSince []string
+		feed := AlertsFeed{Cursor: "cur-1", Messages: []AlertsFeedMessage{msg}}
+		ch.flow.Poll = func(_ context.Context, _ config.AlertSource, since string) (AlertsFeed, error) {
+			sawSince = append(sawSince, since)
+			return feed, nil
+		}
+		chReg, err := NewRegistry(ch.flow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCh := func() FlowReport {
+			t.Helper()
+			rep, err := chReg.RunReport(context.Background(), AlertsFlowName, Env{
+				Config: ch.cfg, Now: ch.now, Trigger: TriggerPeriodic, RepoRoot: "",
+				Guardrails: config.DefaultGuardrails(),
+			})
+			if err != nil {
+				t.Fatalf("RunReport() = %v", err)
+			}
+			return rep
+		}
+
+		// Tick 1: unroutable message escalates once and is not dropped.
+		r1 := runCh()
+		if len(r1.Wakes) != 1 || r1.Wakes[0].Kind != AlertsWakeSourceDown || r1.Wakes[0].Target != "prod|no-target-repo" || !r1.Emitted[wantKey] {
+			t.Fatalf("tick 1 = %+v (emitted=%v), want single no-target-repo escalation", r1.Wakes, r1.Emitted)
+		}
+
+		// Tick 2 (even with an empty feed): level key stays emitted with 0 new
+		// wakes, and the cursor was NOT advanced past cur-1.
+		feed = AlertsFeed{Cursor: "cur-2"}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r2 := runCh()
+		if len(r2.Wakes) != 0 || !r2.Emitted[wantKey] {
+			t.Fatalf("tick 2 = %+v (emitted=%v), want 0 new wakes and level key kept", r2.Wakes, r2.Emitted)
+		}
+		if len(sawSince) < 2 || sawSince[1] == "cur-1" {
+			t.Fatalf("tick 2 since = %v, want cursor held (not cur-1)", sawSince)
+		}
+
+		// Recovery: adding staging-* routing retries m-staging-1, emits new-alert,
+		// advances cursor, and clears the no-target-repo level key.
+		ch.source(func(s *config.AlertSource) {
+			s.ChannelRepos = map[string]string{
+				"prod-*":    "/repos/prod",
+				"staging-*": "/repos/staging",
+			}
+		})
+		feed = AlertsFeed{Cursor: "cur-3", Messages: []AlertsFeedMessage{msg}}
+		ch.now = ch.now.Add(10 * time.Minute)
+		r3 := runCh()
+		if r3.Emitted[wantKey] {
+			t.Fatalf("recovery tick still emitted %q", wantKey)
+		}
+		if len(r3.Wakes) != 1 || r3.Wakes[0].Kind != AlertsWakeNewAlert || r3.Wakes[0].Repo != "/repos/staging" {
+			t.Fatalf("recovery wakes = %+v, want single new-alert for /repos/staging", r3.Wakes)
+		}
+		// Next poll uses the advanced cursor cur-3.
+		feed = AlertsFeed{Cursor: "cur-3"}
+		ch.now = ch.now.Add(10 * time.Minute)
+		_ = runCh()
+		if sawSince[len(sawSince)-1] != "cur-3" {
+			t.Fatalf("post-recovery since = %q, want cur-3", sawSince[len(sawSince)-1])
+		}
+	})
 }
 
 func TestAlertsMCPPollServerHostedTargetRepoOnly(t *testing.T) {

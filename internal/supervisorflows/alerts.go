@@ -44,16 +44,13 @@ const (
 	// AlertsWakeSourceDown: a source failed several polls in a row, has a stale
 	// MCP watermark, or has no resolvable target repository.
 	AlertsWakeSourceDown = "alert-source-unavailable"
-	// AlertsKindSourceUnavailable is the escalation kind recorded directly by
-	// the supervisor LLM via `lotan supervisor escalation record`, distinct
-	// from AlertsWakeSourceDown (a LevelKind owned by AlertsFlow.Tick) so
-	// hub-side LevelFlow pruning never closes it.
+	// AlertsKindSourceUnavailable is the escalation kind shared by the
+	// supervisor LLM (`lotan supervisor escalation record`) and the `lotan
+	// supervisor run` startup MCP-server check so both paths deduplicate into
+	// one open escalation per source+reason. It is distinct from
+	// AlertsWakeSourceDown (a LevelKind owned by AlertsFlow.Tick) so hub-side
+	// LevelFlow pruning never closes it.
 	AlertsKindSourceUnavailable = "source-unavailable"
-	// AlertsKindStartupSourceUnavailable is the escalation kind recorded and
-	// auto-resolved by the `lotan supervisor run` startup MCP-server check,
-	// distinct from AlertsKindSourceUnavailable so startup reconciliation
-	// never closes an escalation the supervisor LLM recorded itself.
-	AlertsKindStartupSourceUnavailable = "startup-source-unavailable"
 	// AlertsHubDedupPrefix prefixes alert-source-unavailable DedupKeys emitted
 	// by a hub-hosted AlertsFlow (StateStore != nil), so hub-side level pruning
 	// resolves only escalations the hub's own AlertsFlow emitted and never
@@ -94,6 +91,8 @@ const (
 	alertBeadLabelPrefix = "alert-fp:"
 	// alertsFieldBytes caps untrusted text stored in state or a comment.
 	alertsFieldBytes = 256
+	// alertsMaxUnroutableChannels caps tracked unroutable channel names per source.
+	alertsMaxUnroutableChannels = 32
 )
 
 // AlertBead is one open bead as the flow reads it for dedup.
@@ -140,7 +139,8 @@ type AlertsIngestResult struct {
 	// Received is the number of messages supplied to IngestMessages.
 	Received int
 	// Processed is the number of messages newly handled without error,
-	// including filtered ones (excluded channels or unmapped repos).
+	// including excluded channels. Messages in wanted channels with no target
+	// repo remain unprocessed so they are retried once routing is fixed.
 	Processed int
 	// Wakes are the WakeExceptions emitted for this batch.
 	Wakes []WakeException
@@ -381,7 +381,7 @@ func (a *AlertsFlow) IngestMessages(ctx context.Context, env Env, sourceName, st
 			return AlertsIngestResult{Received: len(msgs)}, err
 		}
 		before, _ := json.Marshal(ss)
-		res, applyErr := a.applyMessages(ctx, env, sourceName, src, ss, now, AlertsFeed{Messages: msgs})
+		res, _, applyErr := a.applyMessages(ctx, env, sourceName, src, ss, now, AlertsFeed{Messages: msgs})
 		ss.prune(now, lookback)
 		after, _ := json.Marshal(ss)
 		if string(before) != string(after) {
@@ -412,7 +412,7 @@ func (a *AlertsFlow) IngestMessages(ctx context.Context, env Env, sourceName, st
 	}
 	before, _ := json.Marshal(st)
 	ss := st.source(stateKey)
-	res, applyErr := a.applyMessages(ctx, env, sourceName, src, ss, now, AlertsFeed{Messages: msgs})
+	res, _, applyErr := a.applyMessages(ctx, env, sourceName, src, ss, now, AlertsFeed{Messages: msgs})
 	ss.prune(now, lookback)
 	after, _ := json.Marshal(st)
 	if string(before) != string(after) {
@@ -667,6 +667,7 @@ func (a *AlertsFlow) buildMCPWake(env Env, name string, src config.AlertSource, 
 func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) ([]WakeException, error) {
 	if sourceHasNoTargetRepo(src, env.RepoRoot) {
 		ss.Failures = 0
+		ss.UnroutableChannels = nil
 		return []WakeException{a.sourceUnavailableWake(
 			env.RepoRoot, name, AlertsReasonNoTargetRepo,
 			fmt.Sprintf("Alert source %s has no target_repo or channel_repos configured", name),
@@ -700,15 +701,18 @@ func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string,
 	ss.Failures = 0
 	ss.LastPolledAt = now.Format(time.RFC3339)
 
-	res, applyErr := a.applyMessages(ctx, env, name, src, ss, now, feed)
-	if applyErr == nil && feed.Cursor != "" {
+	res, hasUnroutable, applyErr := a.applyMessages(ctx, env, name, src, ss, now, feed)
+	// Advance the poll cursor only when every message in the batch was handled;
+	// leaving it held when a wanted channel had no target repo lets the
+	// unprocessed message be retried once routing is fixed.
+	if applyErr == nil && !hasUnroutable && feed.Cursor != "" {
 		ss.Cursor = feed.Cursor
 	}
 	ss.prune(now, lookback)
 	return res.Wakes, applyErr
 }
 
-func (a *AlertsFlow) applyMessages(ctx context.Context, env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time, feed AlertsFeed) (AlertsIngestResult, error) {
+func (a *AlertsFlow) applyMessages(ctx context.Context, env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time, feed AlertsFeed) (AlertsIngestResult, bool, error) {
 	run := &alertsRun{flow: a, env: env, name: name, src: src, ss: ss, now: now, feed: feed, beads: map[string][]AlertBead{}}
 	var errs []error
 	processed := 0
@@ -722,11 +726,27 @@ func (a *AlertsFlow) applyMessages(ctx context.Context, env Env, name string, sr
 			processed++
 		}
 	}
+	ss.reconcileUnroutableChannels(src, env.RepoRoot)
+	if len(ss.UnroutableChannels) > 0 {
+		display := make([]string, len(ss.UnroutableChannels))
+		for i, ch := range ss.UnroutableChannels {
+			if ch == "" {
+				display[i] = "(unnamed)"
+			} else {
+				display[i] = ch
+			}
+		}
+		run.wakes = append(run.wakes, a.sourceUnavailableWake(
+			env.RepoRoot, name, AlertsReasonNoTargetRepo,
+			fmt.Sprintf("Alert source %s has no target_repo for channel(s): %s", name, strings.Join(display, ", ")),
+			map[string]any{"transport": src.Transport, "channels": slices.Clone(display)},
+		))
+	}
 	return AlertsIngestResult{
 		Received:  len(feed.Messages),
 		Processed: processed,
 		Wakes:     run.wakes,
-	}, errors.Join(errs...)
+	}, run.unroutable, errors.Join(errs...)
 }
 
 func (a *AlertsFlow) neverUnattendedForRepo(env Env, repo string) []string {
@@ -762,15 +782,16 @@ func unionTokens(a, b []string) []string {
 
 // alertsRun is one source's poll being applied.
 type alertsRun struct {
-	flow  *AlertsFlow
-	env   Env
-	name  string
-	src   config.AlertSource
-	ss    *alertsSourceState
-	now   time.Time
-	feed  AlertsFeed
-	beads map[string][]AlertBead // open beads by target repo, fetched once
-	wakes []WakeException
+	flow       *AlertsFlow
+	env        Env
+	name       string
+	src        config.AlertSource
+	ss         *alertsSourceState
+	now        time.Time
+	feed       AlertsFeed
+	beads      map[string][]AlertBead // open beads by target repo, fetched once
+	wakes      []WakeException
+	unroutable bool // at least one message had no resolvable target repo
 }
 
 // apply handles one message: filter, route, dedup against open beads, then
@@ -793,9 +814,10 @@ func (r *alertsRun) apply(ctx context.Context, m AlertsFeedMessage) (bool, error
 	}
 	repo := targetRepo(r.src, channel, r.env.RepoRoot)
 	if repo == "" {
-		logf(r.env, "alerts: source %s: no target repo for channel %q; skipping", r.name, channel)
-		r.ss.markProcessed(id, r.now)
-		return true, nil
+		logf(r.env, "alerts: source %s: no target repo for channel %q; leaving unprocessed and escalating", r.name, channel)
+		r.unroutable = true
+		r.ss.addUnroutableChannel(Scrub(channel, alertsFieldBytes))
+		return false, nil
 	}
 
 	var bead *AlertBead
@@ -1170,6 +1192,10 @@ type alertsSourceState struct {
 	// LastAckWatermark is the last observed digest of supervisor-owned MCP
 	// watermark state (channels / last_acked_at / cursor).
 	LastAckWatermark string `json:"last_ack_watermark,omitempty"`
+	// UnroutableChannels records wanted channels that had no matching
+	// channel_repos entry or target_repo, keeping the no-target-repo escalation
+	// level-triggered across ticks until routing is fixed or the channel is excluded.
+	UnroutableChannels []string `json:"unroutable_channels,omitempty"`
 	// Processed maps a handled message id to when, so a poll whose watermark
 	// did not advance never repeats a comment or a wake.
 	Processed map[string]string `json:"processed,omitempty"`
@@ -1200,7 +1226,7 @@ func (ss alertsSourceState) MarshalJSON() ([]byte, error) {
 
 func (ss *alertsSourceState) UnmarshalJSON(data []byte) error {
 	extra, err := unmarshalWithExtra(data, (*alertsSourceStateFields)(ss),
-		"cursor", "last_polled_at", "failures", "mcp_wake_pending", "mcp_unacked_polls", "last_ack_watermark", "processed", "alerts")
+		"cursor", "last_polled_at", "failures", "mcp_wake_pending", "mcp_unacked_polls", "last_ack_watermark", "unroutable_channels", "processed", "alerts")
 	ss.Extra = extra
 	return err
 }
@@ -1293,6 +1319,35 @@ func (ss *alertsSourceState) markProcessed(id string, now time.Time) {
 		ss.Processed = map[string]string{}
 	}
 	ss.Processed[id] = now.Format(time.RFC3339)
+}
+
+func (ss *alertsSourceState) addUnroutableChannel(ch string) {
+	if slices.Contains(ss.UnroutableChannels, ch) || len(ss.UnroutableChannels) >= alertsMaxUnroutableChannels {
+		return
+	}
+	ss.UnroutableChannels = append(ss.UnroutableChannels, ch)
+}
+
+// reconcileUnroutableChannels keeps only tracked channels that are still wanted
+// by src and still have no target repository, sorted and deduplicated.
+func (ss *alertsSourceState) reconcileUnroutableChannels(src config.AlertSource, repoRoot string) {
+	if len(ss.UnroutableChannels) == 0 {
+		return
+	}
+	var kept []string
+	for _, ch := range ss.UnroutableChannels {
+		if channelWanted(src, ch) && targetRepo(src, ch, repoRoot) == "" {
+			if !slices.Contains(kept, ch) {
+				kept = append(kept, ch)
+			}
+		}
+	}
+	slices.Sort(kept)
+	if len(kept) == 0 {
+		ss.UnroutableChannels = nil
+		return
+	}
+	ss.UnroutableChannels = kept
 }
 
 // prune drops handled-message ids and silent alerts older than lookback.

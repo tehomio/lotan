@@ -264,17 +264,20 @@ func validateSupervisorStartup(rc supervisorrun.RunnerConfig, cfg config.Config,
 // [supervisor.runtime.mcp_servers] when running under the agy ACP harness.
 // A missing MCP server logs a warning and records one deduplicated escalation
 // (alerts / source-unavailable / <source>|mcp-server-missing) with empty Repo
-// so dedup is independent of the working repository root. Any previously open
-// startup mcp-server-missing escalation whose source is no longer a missing
-// enabled agy mcp source (server configured, harness changed, alerts disabled,
-// or source disabled/renamed) is resolved automatically.
+// so it deduplicates in place with the supervisor LLM's own record path and is
+// independent of the working repository root. An open mcp-server-missing
+// escalation is resolved automatically only when alerts are disabled, the
+// source is no longer an enabled mcp source, or the agy startup check passes
+// because the server is now configured in [supervisor.runtime.mcp_servers];
+// under non-agy harnesses (such as pi), startup never resolves an open
+// mcp-server-missing escalation for an enabled mcp source.
 func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.Store, sup config.Supervisor, logf func(string, ...any)) {
 	if store == nil {
 		return
 	}
+	configured := make(map[string]bool, len(sup.Runtime.MCPServers))
 	missing := map[string]config.AlertSource{}
 	if sup.Alerts.Enabled && sup.Runtime.Harness == config.SupervisorHarnessAgy {
-		configured := make(map[string]bool, len(sup.Runtime.MCPServers))
 		for _, s := range sup.Runtime.MCPServers {
 			if name := strings.TrimSpace(s.Name); name != "" {
 				configured[name] = true
@@ -300,7 +303,7 @@ func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.S
 			logf("alerts: mcp source %q requires MCP server %q, which is not configured in [supervisor.runtime.mcp_servers]", name, src.Server)
 			if _, _, err := esc.Record(ctx, supervisorrun.EscalationFields{
 				Flow:           supervisorflows.AlertsFlowName,
-				Kind:           supervisorflows.AlertsKindStartupSourceUnavailable,
+				Kind:           supervisorflows.AlertsKindSourceUnavailable,
 				Target:         target,
 				Summary:        fmt.Sprintf("Alert source %s requires MCP server %s, which is absent from supervisor.runtime.mcp_servers", name, src.Server),
 				Diagnosis:      fmt.Sprintf("Enabled mcp alert source %q references server %q, but no [[supervisor.runtime.mcp_servers]] entry with that name is configured for the agy harness.", name, src.Server),
@@ -337,11 +340,19 @@ func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.S
 			}
 			continue
 		}
-		if rec.Kind != supervisorflows.AlertsKindStartupSourceUnavailable || !strings.HasSuffix(rec.Target, suffix) {
+		if rec.Kind != supervisorflows.AlertsKindSourceUnavailable || !strings.HasSuffix(rec.Target, suffix) {
 			continue
 		}
 		srcName := strings.TrimSuffix(rec.Target, suffix)
-		if _, stillMissing := missing[srcName]; stillMissing {
+		shouldResolve := false
+		if !sup.Alerts.Enabled {
+			shouldResolve = true
+		} else if src, ok := sup.Alerts.Sources[srcName]; !ok || !src.Enabled || src.Transport != "mcp" {
+			shouldResolve = true
+		} else if sup.Runtime.Harness == config.SupervisorHarnessAgy && strings.TrimSpace(src.Server) != "" && configured[src.Server] {
+			shouldResolve = true
+		}
+		if !shouldResolve {
 			continue
 		}
 		if _, err := esc.Resolve(ctx, rec.ID); err != nil {
