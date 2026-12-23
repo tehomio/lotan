@@ -1118,6 +1118,7 @@ export interface ReleasePlanView {
   rcCyclesUsed: number;
   maxRcCycles: number;
   freezeReason?: string;
+  waitingReason?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;

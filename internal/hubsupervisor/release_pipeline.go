@@ -58,6 +58,11 @@ const (
 	AuditActionReleasePromoSoak      = "release_promo.soak"
 	AuditActionReleasePromoSoakFail  = "release_promo.soak_failed"
 
+	// WaitingReleaseOwnerPrefix starts a plan's WaitingReason when the manager
+	// skips an automatic forward step because an admin owns the release. It is
+	// cleared once ownership returns or the plan advances.
+	WaitingReleaseOwnerPrefix = "waiting: release owned by "
+
 	// Labels of the beads the manager files.
 	labelRCRegression   = "rc-regression"
 	labelSoakRegression = "soak-regression"
@@ -119,6 +124,7 @@ func (p ReleasePipelineRepoPolicy) maxCycles(planMax int) int {
 type ReleasePipelineStore interface {
 	RepoStore
 	ReleaseTrainReader
+	ReleaseOwnerReader
 	UpsertReleaseTrain(ctx context.Context, rt hubstore.ReleaseTrain) error
 	ApprovalStore
 	hubstore.ReleasePipelineStore
@@ -199,10 +205,18 @@ func (m *ReleasePipelineManager) now() time.Time {
 }
 
 func (m *ReleasePipelineManager) actor() string {
-	if m.Actor != "" {
-		return m.Actor
+	if a := strings.TrimSpace(m.Actor); a != "" {
+		return a
 	}
 	return DefaultActor
+}
+
+func waitingOwnerReason(ownerName string) string {
+	return WaitingReleaseOwnerPrefix + ownerName
+}
+
+func isWaitingOwnerReason(reason string) bool {
+	return strings.HasPrefix(reason, WaitingReleaseOwnerPrefix)
 }
 
 // policy is repo's policy; the zero (disabled) policy without a Policy func.
@@ -252,12 +266,15 @@ func (m *ReleasePipelineManager) Tick(ctx context.Context) ([]supervisorflows.Wa
 type plRun struct {
 	m   *ReleasePipelineManager
 	ctx context.Context
-	// repo and pol are the repository and its policy.
-	repo hubstore.Repo
-	pol  ReleasePipelineRepoPolicy
-	now  time.Time
+	// repo, pol and owner are the repository, its policy, and any active admin
+	// release owner (nil when the supervisor owns the release).
+	repo  hubstore.Repo
+	pol   ReleasePipelineRepoPolicy
+	owner *hubstore.ReleaseOwner
+	now   time.Time
 
 	changed, approvalsChanged, trainChanged bool
+	planUpdated                             map[string]bool
 	wakes                                   []supervisorflows.WakeException
 	errs                                    []error
 }
@@ -283,8 +300,25 @@ func (r *plRun) fail(format string, args ...any) {
 	r.errs = append(r.errs, fmt.Errorf(format, args...))
 }
 
+func (r *plRun) loadOwner() error {
+	ownerRec, err := r.m.Store.GetReleaseOwner(r.ctx, r.repo.HubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		return nil
+	case err != nil:
+		return fmt.Errorf("reading release owner: %w", err)
+	case ownerRec.OwnerRole == hubserver.RoleAdmin:
+		r.owner = &ownerRec
+	}
+	return nil
+}
+
 func (r *plRun) reconcile(ctx context.Context) {
 	r.ctx = ctx
+	if err := r.loadOwner(); err != nil {
+		r.errs = append(r.errs, err)
+		return
+	}
 	plans, err := r.m.Store.ListReleasePlans(ctx, hubstore.ReleasePlanFilter{HubRepoID: r.repo.HubRepoID, States: livePlanStates})
 	if err != nil {
 		r.fail("listing release plans: %w", err)
@@ -294,6 +328,11 @@ func (r *plRun) reconcile(ctx context.Context) {
 	slices.SortStableFunc(plans, func(a, b hubstore.ReleasePlan) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	for _, p := range plans {
 		r.plan(p)
+		if r.owner == nil && isWaitingOwnerReason(p.WaitingReason) && !r.planUpdated[p.PlanID] {
+			next := p
+			next.WaitingReason = ""
+			r.transition(p, next, "release ownership returned")
+		}
 	}
 }
 
@@ -335,17 +374,40 @@ func (r *plRun) transition(from, next hubstore.ReleasePlan, why string) bool {
 	if live.State != from.State || !live.UpdatedAt.Equal(from.UpdatedAt) {
 		return false // another writer moved it; the next tick sees the new state
 	}
+	if isWaitingOwnerReason(next.WaitingReason) && (r.owner == nil || why != waitingOwnerReason(r.owner.OwnerName)) {
+		next.WaitingReason = ""
+	}
 	next.UpdatedAt = r.now
 	if err := r.m.Store.UpdateReleasePlan(r.ctx, next); err != nil {
 		r.fail("plan %s: recording %s: %w", from.PlanID, next.State, err)
 		return false
 	}
 	r.changed = true
+	if r.planUpdated == nil {
+		r.planUpdated = map[string]bool{}
+	}
+	r.planUpdated[from.PlanID] = true
 	if from.State != next.State {
 		r.audit(AuditActionReleasePlanTransition, next.PlanID, hubstore.AuditOK, why,
 			map[string]any{"from": from.State, "to": next.State, "head_sha": next.RCHeadSHA, "rc_cycles_used": next.RCCyclesUsed})
 	}
 	return true
+}
+
+// recordWaitingOnOwner persists the owner-wait reason on next (keeping any
+// non-advancing field updates such as RCHeadSHA) without emitting redundant
+// writes when already recorded.
+func (r *plRun) recordWaitingOnOwner(from, next hubstore.ReleasePlan) {
+	if r.owner == nil {
+		return
+	}
+	want := waitingOwnerReason(r.owner.OwnerName)
+	next.WaitingReason = want
+	if from.State == next.State && from.WaitingReason == next.WaitingReason &&
+		from.RCHeadSHA == next.RCHeadSHA && from.RCTag == next.RCTag {
+		return
+	}
+	r.transition(from, next, want)
 }
 
 func (r *plRun) audit(action, target, outcome, reason string, detail map[string]any) {
@@ -415,10 +477,15 @@ func (r *plRun) planBlocked(p hubstore.ReleasePlan) string {
 }
 
 // admit auto-admits a patch plan and opens the release-plan-approve card of
-// any other.
+// any other. While an admin owns the release, a draft patch plan is not
+// auto-admitted; it stays a draft with the waiting reason recorded.
 func (r *plRun) admit(p hubstore.ReleasePlan) {
 	if p.RequiresPlanApproval || p.TrainKind != hubstore.ReleaseTrainKindPatch {
 		r.openPlanCard(p)
+		return
+	}
+	if r.owner != nil {
+		r.recordWaitingOnOwner(p, p)
 		return
 	}
 	if r.planBlocked(p) != "" {
@@ -532,12 +599,22 @@ func (r *plRun) qualify(p hubstore.ReleasePlan) {
 	if !strings.EqualFold(q.HeadSHA, p.RCHeadSHA) {
 		next.RCHeadSHA, next.RCTag = q.HeadSHA, q.RCTag
 	}
+	stagingSkippedForOwner := false
 	if r.stagingDue(p, q) {
-		q = r.stage(p, q)
+		if r.owner != nil {
+			stagingSkippedForOwner = true
+		} else {
+			q = r.stage(p, q)
+		}
 	}
 	switch q.Status {
 	case hubstore.ReleaseQualQueued, hubstore.ReleaseQualRunning:
-		if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
+		if stagingSkippedForOwner {
+			if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
+				next.State = hubstore.ReleasePlanQualifying
+			}
+			r.recordWaitingOnOwner(p, next)
+		} else if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
 			next.State = hubstore.ReleasePlanQualifying
 			r.transition(p, next, "RC "+shortSHA(q.HeadSHA)+" cycle "+fmt.Sprint(q.Cycle)+" qualifying")
 		}
@@ -643,6 +720,13 @@ func (r *plRun) planApprovedByPerson(p hubstore.ReleasePlan) bool {
 // any other plan starts promoting.
 func (r *plRun) qualified(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualification) {
 	if !releaseplan.AttestationSatisfied(qualOf(q), q.HeadSHA) || !stagingSatisfied(p, q) {
+		if r.owner != nil && r.stagingDue(p, q) {
+			if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
+				next.State = hubstore.ReleasePlanQualifying
+			}
+			r.recordWaitingOnOwner(p, next)
+			return
+		}
 		if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
 			next.State = hubstore.ReleasePlanQualifying
 			r.transition(p, next, "RC "+shortSHA(q.HeadSHA)+" awaiting staging")
@@ -650,6 +734,13 @@ func (r *plRun) qualified(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualif
 		return
 	}
 	if !p.RequiresPromoteApproval {
+		if r.owner != nil {
+			if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
+				next.State = hubstore.ReleasePlanQualifying
+			}
+			r.recordWaitingOnOwner(p, next)
+			return
+		}
 		next.State = hubstore.ReleasePlanPromoting
 		r.transition(p, next, "RC "+shortSHA(q.HeadSHA)+" qualified")
 		return
@@ -978,7 +1069,13 @@ func (r *plRun) soaking(p hubstore.ReleasePlan) {
 }
 
 // soakHealthy records Ring 1 healthy, opens Ring 2 and releases the plan.
+// While an admin owns the release, hub-initiated Ring 2 promotion is skipped
+// and the plan records the waiting reason.
 func (r *plRun) soakHealthy(p hubstore.ReleasePlan, promo hubstore.ReleasePromotion) {
+	if r.owner != nil {
+		r.recordWaitingOnOwner(p, p)
+		return
+	}
 	if promo.Status != hubstore.ReleasePromoHealthy {
 		done := r.now
 		promo.Status, promo.CompletedAt = hubstore.ReleasePromoHealthy, &done
@@ -1043,8 +1140,10 @@ func (m *ReleasePipelineManager) HandleSoakFailure(ctx context.Context, hubRepoI
 }
 
 // HandleSoakHealthy records a healthy Ring 1 soak of promoID: Ring 2 opens
-// and the plan is released. A promotion already rolled back, rollback_failed
-// or frozen is refused unchanged: a late healthy report cannot undo a failure.
+// and the plan is released. While an admin owns the release, Ring 2 promotion
+// is skipped and the plan records the waiting reason. A promotion already
+// rolled back, rollback_failed or frozen is refused unchanged: a late healthy
+// report cannot undo a failure.
 func (m *ReleasePipelineManager) HandleSoakHealthy(ctx context.Context, hubRepoID, promoID string) ([]supervisorflows.WakeException, error) {
 	r, promo, err := m.soakRun(ctx, hubRepoID, promoID)
 	if err != nil {
@@ -1053,6 +1152,9 @@ func (m *ReleasePipelineManager) HandleSoakHealthy(ctx context.Context, hubRepoI
 	switch promo.Status {
 	case hubstore.ReleasePromoRolledBack, hubstore.ReleasePromoRollbackFailed, hubstore.ReleasePromoFrozen:
 		return nil, fmt.Errorf("release pipeline: promotion %q is %s; a healthy soak report cannot release it", promoID, promo.Status)
+	}
+	if err := r.loadOwner(); err != nil {
+		return nil, fmt.Errorf("release pipeline: %w", err)
 	}
 	p, err := m.Store.GetReleasePlan(ctx, promo.PlanID)
 	if err != nil {

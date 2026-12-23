@@ -490,6 +490,11 @@ function PlanCard({ hubRepoId, plan, qual, onChanged }: { hubRepoId: string; pla
             {plan.freezeReason || "No reason recorded."}
           </Banner>
         )}
+        {plan.waitingReason && (
+          <Banner tone="neutral" icon={Info} title="Automatic progression paused">
+            {plan.waitingReason}
+          </Banner>
+        )}
         {plan.state === "needs_human" && (
           <Banner tone="danger" icon={TriangleAlert} title={`RC cycles exhausted (${plan.rcCyclesUsed}/${plan.maxRcCycles})`}>
             The last RC failed on its final cycle. A person decides: land a fix and re-qualify, or waive the qualification.

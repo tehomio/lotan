@@ -146,6 +146,7 @@ type releasePlanView struct {
 	RCCyclesUsed            int      `json:"rcCyclesUsed"`
 	MaxRCCycles             int      `json:"maxRcCycles"`
 	FreezeReason            string   `json:"freezeReason,omitempty"`
+	WaitingReason           string   `json:"waitingReason,omitempty"`
 	CreatedBy               string   `json:"createdBy"`
 	CreatedAt               string   `json:"createdAt"`
 	UpdatedAt               string   `json:"updatedAt"`
@@ -263,6 +264,7 @@ func newReleasePlanView(p hubstore.ReleasePlan) releasePlanView {
 		RCCyclesUsed:            p.RCCyclesUsed,
 		MaxRCCycles:             p.MaxRCCycles,
 		FreezeReason:            p.FreezeReason,
+		WaitingReason:           p.WaitingReason,
 		CreatedBy:               p.CreatedBy,
 		CreatedAt:               formatTime(p.CreatedAt),
 		UpdatedAt:               formatTime(p.UpdatedAt),
