@@ -4,7 +4,7 @@ import { HubContext, initialHubState } from "../src/hub";
 import { RepoPage, type RepoTab } from "../src/screens/RepoPage";
 import { Supervisors } from "../src/screens/Supervisors";
 import { client, repoState } from "./fixtures";
-import type { AuditEntry, ReleaseTrainPR, ReleaseTrainView, ServerApproval } from "../src/types";
+import type { AuditEntry, ReleaseOwnerView, ReleaseTrainPR, ReleaseTrainView, ServerApproval } from "../src/types";
 
 afterEach(() => {
   cleanup();
@@ -350,6 +350,161 @@ describe("ReleaseTrainPanel", () => {
     fireEvent.click(update);
     expect(await screen.findByText("merge-conflict: update branch: merge conflict")).toBeTruthy();
     expect(screen.queryByText("Branch update requested.")).toBeNull();
+  });
+});
+
+describe("ReleaseTrainPanel release ownership", () => {
+  const releaseOwner = (over: Partial<ReleaseOwnerView> = {}): ReleaseOwnerView => ({
+    schema: "lotan.release.owner/v1",
+    hubRepoId: "org/app",
+    ownerRole: "supervisor",
+    ownerName: "supervisor",
+    prs: [],
+    epics: [],
+    generation: 0,
+    ...over,
+  });
+
+  it("takes over and returns release ownership through confirmation dialogs, sending expectedGeneration and note", async () => {
+    let owner = releaseOwner();
+    const fetchMock = stubHub(() => train(), {
+      "/api/v1/repos/org%2Fapp/release-owner": (init, method) => {
+        if (method === "GET") return json(owner);
+        if (method === "PUT") {
+          const req = body(init) as { note?: string; expectedGeneration?: number };
+          owner = releaseOwner({
+            ownerRole: "admin",
+            ownerName: "dashboard",
+            note: req.note,
+            takenAt: "2026-01-01T12:00:00Z",
+            lastActiveAt: "2026-01-01T12:00:00Z",
+            generation: (req.expectedGeneration ?? 0) + 1,
+          });
+          return json(owner);
+        }
+        if (method === "DELETE") {
+          owner = releaseOwner();
+          return json(owner);
+        }
+        return undefined;
+      },
+    });
+    renderRepo();
+
+    expect(await screen.findByText("Supervisor")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Return to supervisor" })).toBeNull();
+
+    // Cancelling Take over sends nothing.
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    let dialog = await screen.findByRole("alertdialog", { name: "Take over release ownership for org/app?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls(fetchMock, "/release-owner", "PUT")).toHaveLength(0);
+
+    // Confirming Take over sends PUT with note and expectedGeneration.
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    dialog = await screen.findByRole("alertdialog", { name: "Take over release ownership for org/app?" });
+    fireEvent.change(within(dialog).getByLabelText(/Note/), { target: { value: "0.17.0 by hand" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Take over" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+    expect(calls(fetchMock, "/release-owner", "PUT").map(([, init]) => body(init))).toEqual([
+      { note: "0.17.0 by hand", expectedGeneration: 0 },
+    ]);
+    expect(await screen.findByText("dashboard")).toBeTruthy();
+    expect(screen.getByText(/0\.17\.0 by hand/)).toBeTruthy();
+    expect(screen.getByText(/since/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+
+    // Return to supervisor asks for confirmation before DELETE.
+    fireEvent.click(screen.getByRole("button", { name: "Return to supervisor" }));
+    dialog = await screen.findByRole("alertdialog", { name: "Return release ownership for org/app to supervisor?" });
+    expect(calls(fetchMock, "/release-owner", "DELETE")).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Return to supervisor" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+    expect(calls(fetchMock, "/release-owner", "DELETE")).toHaveLength(1);
+    expect(await screen.findByText("Supervisor")).toBeTruthy();
+  });
+
+  it("shows another admin's PRs/epics, surfaces 409 owner-changed while refreshing, and updates live on release-train SSE", async () => {
+    let owner = releaseOwner();
+    let conflict = false;
+    stubHub(() => train(), {
+      "/api/v1/repos/org%2Fapp/release-owner": (_init, method) => {
+        if (method === "GET") return json(owner);
+        if (method === "PUT" && conflict) {
+          return json({ error: "owner-changed", message: "release owner changed concurrently; re-read and retry" }, 409);
+        }
+        return undefined;
+      },
+    });
+    const state = {
+      ...initialHubState,
+      connected: true,
+      hub: { serverVersion: "dev", minVersion: "0.0.0", staleAfter: "30s" },
+      clients: [client({ repoName: "org/app", hubRepoId: "org/app", mode: "worker" })],
+      states: { c1: repoState() },
+    };
+    const { rerender } = render(
+      <HubContext.Provider value={state}>
+        <RepoPage clientId="c1" tab="" />
+      </HubContext.Provider>,
+    );
+
+    expect(await screen.findByText("Supervisor")).toBeTruthy();
+
+    // CLI admin takes over -> hub emits release-train SSE -> releaseTrainVersion bumps -> updates live without reload.
+    owner = releaseOwner({
+      ownerRole: "admin",
+      ownerName: "aaron",
+      prs: [510],
+      epics: ["lotan-lgw5"],
+      note: "cutting release",
+      takenAt: "2026-01-01T12:00:00Z",
+      generation: 3,
+    });
+    rerender(
+      <HubContext.Provider value={{ ...state, releaseTrainVersion: 1 }}>
+        <RepoPage clientId="c1" tab="" />
+      </HubContext.Provider>,
+    );
+
+    expect(await screen.findByText("aaron")).toBeTruthy();
+    expect(screen.getByText("#510")).toBeTruthy();
+    expect(screen.getByText("lotan-lgw5")).toBeTruthy();
+    expect(screen.getByText(/cutting release/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Return to supervisor" })).toBeTruthy();
+
+    // Stale generation returns 409 owner-changed: dialog stays open with the error and triggers refresh.
+    conflict = true;
+    owner = releaseOwner({ ownerRole: "admin", ownerName: "bob", takenAt: "2026-01-01T12:05:00Z", generation: 4 });
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Take over" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("owner-changed");
+    await waitFor(() => expect(within(dialog).getByText("bob")).toBeTruthy());
+  });
+
+  it("keeps owner controls clickable when a worker is stale, disables them when disconnected, and retries a failed load", async () => {
+    let fail = true;
+    const owner = releaseOwner();
+    stubHub(() => train(), {
+      "/api/v1/repos/org%2Fapp/release-owner": () =>
+        fail ? json({ error: "unavailable", message: "corrupt record" }, 500) : json(owner),
+    });
+
+    renderRepo({ clientStatus: "CLIENT_STATUS_STALE", connected: true });
+    expect((await screen.findByRole("alert")).textContent).toContain("Release owner: unavailable: corrupt record");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading release owner" }));
+    const takeOver = (await screen.findByRole("button", { name: "Take over" })) as HTMLButtonElement;
+    expect(takeOver.disabled).toBe(false);
+
+    cleanup();
+    renderRepo({ clientStatus: "CLIENT_STATUS_LIVE", connected: false });
+    expect(((await screen.findByRole("button", { name: "Take over" })) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

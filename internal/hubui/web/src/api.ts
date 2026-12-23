@@ -24,6 +24,8 @@ import type {
   MintTokenResponse,
   PRMergeResult,
   PRUpdateBranchResult,
+  ReleaseOwnerPutRequest,
+  ReleaseOwnerView,
   ReleasePRFilter,
   ReleasePRList,
   ReleaseTrainHoldsRequest,
@@ -34,6 +36,7 @@ import type {
   SupervisorControlAction,
   Terminal,
   TerminalList,
+  TokenRole,
 } from "./types";
 
 export class ApiError extends Error {
@@ -238,11 +241,20 @@ export const api = {
   abortLease: (leaseId: string, reason = "") =>
     call<LeaseInfo>("POST", `/api/v1/leases/${encodeURIComponent(leaseId)}/abort`, { reason }),
   tokens: (signal?: AbortSignal) => get<HubTokenList>("/api/v1/tokens", signal),
-  mintToken: (name: string, repos: string[], role: "worker" | "admin" = "worker") =>
+  mintToken: (name: string, repos: string[], role: TokenRole = "worker") =>
     call<MintTokenResponse>("POST", "/api/v1/tokens", { name, repos, role }),
   revokeToken: (tokenId: string) => call<void>("DELETE", `/api/v1/tokens/${encodeURIComponent(tokenId)}`),
   releaseTrain: (hubRepoId: string, signal?: AbortSignal) =>
     get<ReleaseTrainView>(`${hubRepo(hubRepoId)}/release-train`, signal),
+  /** Current release owner for a repository (no record means supervisor). */
+  releaseOwner: (hubRepoId: string, signal?: AbortSignal) =>
+    get<ReleaseOwnerView>(`${hubRepo(hubRepoId)}/release-owner`, signal),
+  /** Human only: takes over release ownership as the calling admin (409 owner-changed on stale generation). */
+  takeReleaseOwner: (hubRepoId: string, req: ReleaseOwnerPutRequest = {}) =>
+    call<ReleaseOwnerView>("PUT", `${hubRepo(hubRepoId)}/release-owner`, req),
+  /** Human only: returns release ownership to the supervisor. */
+  returnReleaseOwner: (hubRepoId: string) =>
+    call<ReleaseOwnerView>("DELETE", `${hubRepo(hubRepoId)}/release-owner`),
   /** Human only: opens the capability window and approves its pending prompt. */
   openReleaseTrain: (hubRepoId: string, note = "") =>
     call<ReleaseTrainView>("POST", `${hubRepo(hubRepoId)}/release-train/open`, { note }),

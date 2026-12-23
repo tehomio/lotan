@@ -36,7 +36,7 @@ function mockHub(initial: HubTokenInfo[]) {
     if (url === "/api/v1/tokens" && method === "GET") return json({ tokens: list });
     if (url === "/api/v1/tokens" && method === "POST") {
       const body = JSON.parse(String(init?.body)) as { name: string; repos: string[]; role: string };
-      const minted = token({ tokenId: "new", name: body.name, repos: body.repos });
+      const minted = token({ tokenId: "new", name: body.name, repos: body.repos, role: body.role as HubTokenInfo["role"] });
       list = [...list, minted];
       return json({ ...minted, token: "s3cret-raw-token" }, 201);
     }
@@ -175,5 +175,30 @@ describe("Tokens", () => {
 
     expect(await screen.findByText("token-exists: name taken")).toBeTruthy();
     expect(secret()).toBeNull();
+  });
+
+  it("lists and mints supervisor tokens and requires a repository scope for them", async () => {
+    const fetchMock = mockHub([
+      token({ tokenId: "s1", name: "sup-existing", role: "supervisor", repos: ["org/app"] }),
+    ]);
+    render(<Tokens />);
+
+    const existingRow = (await screen.findByRole("rowheader", { name: /sup-existing/ })).closest("tr")!;
+    expect(within(existingRow).getByText("supervisor")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/Name/), { target: { value: "sup-new" } });
+    fireEvent.change(screen.getByLabelText("Role"), { target: { value: "supervisor" } });
+    fireEvent.click(screen.getByRole("button", { name: "Mint token" }));
+    expect(screen.getByText("A supervisor token needs at least one repository, or * for all.")).toBeTruthy();
+    expect(sent(fetchMock, "POST")).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText(/Repositories/), { target: { value: "org/app" } });
+    fireEvent.click(screen.getByRole("button", { name: "Mint token" }));
+    await waitFor(() => expect(secret()?.value).toBe("s3cret-raw-token"));
+    expect(JSON.parse(String(sent(fetchMock, "POST")[0][1]?.body))).toEqual({
+      name: "sup-new",
+      repos: ["org/app"],
+      role: "supervisor",
+    });
   });
 });

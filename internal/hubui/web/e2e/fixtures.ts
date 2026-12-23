@@ -22,6 +22,7 @@ import type {
   ClientInfo,
   HubInfo,
   QuestionView,
+  ReleaseOwnerView,
   ReleasePRView,
   RepoState,
   RunView,
@@ -154,6 +155,20 @@ export function releasePR(over: Partial<ReleasePRView> = {}): ReleasePRView {
     lastError: "",
     firstSeenAt: before(1_800),
     updatedAt: before(120),
+    ...over,
+  };
+}
+
+/** Current release owner for a repository (defaults to supervisor). */
+export function releaseOwner(over: Partial<ReleaseOwnerView> = {}): ReleaseOwnerView {
+  return {
+    schema: "lotan.release.owner/v1",
+    hubRepoId: "tehomio/atlas",
+    ownerRole: "supervisor",
+    ownerName: "supervisor",
+    prs: [],
+    epics: [],
+    generation: 0,
     ...over,
   };
 }
@@ -350,6 +365,8 @@ export class HubMock {
         forgeConfigured: true,
       });
     }
+    const ro = /^\/api\/v1\/repos\/([^/]+)\/release-owner$/.exec(req.path);
+    if (ro) return json(200, releaseOwner({ hubRepoId: decodeURIComponent(ro[1]) }));
     switch (req.path) {
       case "/api/v1/hub":
         return json(200, this.hub);
