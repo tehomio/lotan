@@ -74,14 +74,30 @@ func TestReleaseOwnerGetTakeAndReturn(t *testing.T) {
 		if a != "Bearer "+adminTok {
 			t.Fatalf("got auth %q, want admin token", a)
 		}
-		var sent releaseOwnerPutBody
+		var sent map[string]any
 		if err := json.Unmarshal([]byte(b), &sent); err != nil {
 			t.Fatalf("invalid sent JSON %q: %v", b, err)
 		}
-		if len(sent.PRs) != 1 || sent.PRs[0] != 510 || len(sent.Epics) != 1 || sent.Epics[0] != "lotan-lgw5" || sent.Note != "0.17.0" || sent.ExpectedGeneration == nil || *sent.ExpectedGeneration != 0 {
-			t.Fatalf("unexpected PUT body: %+v", sent)
+		if prs, ok := sent["prs"].([]any); !ok || len(prs) != 1 || prs[0] != float64(510) {
+			t.Fatalf("unexpected PUT prs: %v (raw=%s)", sent["prs"], b)
 		}
-		var doc releaseOwnerDocument
+		if epics, ok := sent["epics"].([]any); !ok || len(epics) != 1 || epics[0] != "lotan-lgw5" {
+			t.Fatalf("unexpected PUT epics: %v (raw=%s)", sent["epics"], b)
+		}
+		if sent["note"] != "0.17.0" {
+			t.Fatalf("unexpected PUT note: %v (raw=%s)", sent["note"], b)
+		}
+		if gen, ok := sent["expectedGeneration"].(float64); !ok || gen != 0 {
+			t.Fatalf("unexpected PUT expectedGeneration: %v (raw=%s)", sent["expectedGeneration"], b)
+		}
+		if len(sent) != 4 {
+			t.Fatalf("unexpected extra fields in PUT body: %v", sent)
+		}
+		var doc struct {
+			Schema     string `json:"schema"`
+			OwnerName  string `json:"ownerName"`
+			Generation int64  `json:"generation"`
+		}
 		if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
 			t.Fatalf("unmarshal stdout %q: %v", stdout.String(), err)
 		}

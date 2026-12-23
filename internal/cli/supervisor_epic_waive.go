@@ -103,7 +103,7 @@ func runSupervisorEpicWaiveHub(hubRepo, epicID, headSHA, reason string, asJSON b
 		scrubbedPrintf(stderr, "%s: supervisor epic waive: %s\n", config.Program, fmt.Sprintf(format, args...))
 		return exitHubRefused
 	}
-	hub, err := newSupervisorActionClient()
+	hub, err := newSupervisorActionClient(stderr)
 	if err != nil {
 		return fail("%v", err)
 	}

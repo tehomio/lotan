@@ -479,7 +479,7 @@ func TestHubAPIClientPrefersTheHubAdminToken(t *testing.T) {
 			t.Setenv(hubURLEnv, hub.srv.URL)
 			t.Setenv(hubAdminTokenEnv, tc.env)
 			server := config.Server{Enabled: true, Address: "127.0.0.1:1", TokenFile: workerFile, AdminTokenFile: tc.adminFile}
-			c, err := newHubAPIClient(server, func(string, ...any) {})
+			c, err := newHubAPIClient(server, func(string, ...any) {}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -501,7 +501,7 @@ func TestHubAPIClientReadsClientsWithConfiguredToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(hubURLEnv, hub.srv.URL)
-	c, err := newHubAPIClient(config.Server{Enabled: true, Address: "127.0.0.1:1", TokenFile: tokenFile}, func(string, ...any) {})
+	c, err := newHubAPIClient(config.Server{Enabled: true, Address: "127.0.0.1:1", TokenFile: tokenFile}, func(string, ...any) {}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +512,7 @@ func TestHubAPIClientReadsClientsWithConfiguredToken(t *testing.T) {
 	if len(hub.tokens) != 1 || hub.tokens[0] != "Bearer "+hubTestToken {
 		t.Errorf("hub saw %q, want the configured bearer token", hub.tokens)
 	}
-	if off, err := newHubAPIClient(config.Server{}, nil); err != nil || off != nil {
+	if off, err := newHubAPIClient(config.Server{}, nil, nil); err != nil || off != nil {
 		t.Errorf("[server] disabled: client = %v, err = %v, want nil", off, err)
 	}
 }

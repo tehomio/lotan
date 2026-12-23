@@ -17,20 +17,15 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
-func resetAdminFallbackWarnForTest(t *testing.T, w *bytes.Buffer) {
+func resetAdminFallbackWarnForTest(t *testing.T) {
 	t.Helper()
 	adminFallbackWarnMu.Lock()
 	prevWarned := adminFallbackWarned
-	prevStderr := adminFallbackStderr
 	adminFallbackWarned = false
-	if w != nil {
-		adminFallbackStderr = w
-	}
 	adminFallbackWarnMu.Unlock()
 	t.Cleanup(func() {
 		adminFallbackWarnMu.Lock()
 		adminFallbackWarned = prevWarned
-		adminFallbackStderr = prevStderr
 		adminFallbackWarnMu.Unlock()
 	})
 }
@@ -95,8 +90,7 @@ func TestSupervisorTokenSelectionByCaller(t *testing.T) {
 		supFile := writeTestTokenFile(t, home, "sup.token", supTok, 0o600)
 		writeUserServerConfig(t, home, fmt.Sprintf("[server]\nenabled = true\naddress = %q\nadmin_token_file = %q\nsupervisor_token_file = %q\n", addr, adminFile, supFile))
 
-		var fallbackBuf bytes.Buffer
-		resetAdminFallbackWarnForTest(t, &fallbackBuf)
+		resetAdminFallbackWarnForTest(t)
 
 		var stdout, stderr bytes.Buffer
 		code := run([]string{"supervisor", "repos"}, &stdout, &stderr)
@@ -112,8 +106,8 @@ func TestSupervisorTokenSelectionByCaller(t *testing.T) {
 		if actor != "" {
 			t.Fatalf("shell invocation must not send X-Lotan-Actor, got %q", actor)
 		}
-		if fallbackBuf.Len() != 0 || strings.Contains(stderr.String(), "warning:") {
-			t.Fatalf("shell invocation must not emit admin-fallback warning; stderr=%q fallback=%q", stderr.String(), fallbackBuf.String())
+		if strings.Contains(stderr.String(), "warning:") {
+			t.Fatalf("shell invocation must not emit admin-fallback warning; stderr=%q", stderr.String())
 		}
 	})
 
@@ -130,8 +124,7 @@ func TestSupervisorTokenSelectionByCaller(t *testing.T) {
 		t.Setenv(config.SupervisorTokenFileEnv, envSupFile)
 		writeUserServerConfig(t, home, fmt.Sprintf("[server]\nenabled = true\naddress = %q\nadmin_token_file = %q\nsupervisor_token_file = %q\n", addr, adminFile, supFile))
 
-		var fallbackBuf bytes.Buffer
-		resetAdminFallbackWarnForTest(t, &fallbackBuf)
+		resetAdminFallbackWarnForTest(t)
 
 		var stdout, stderr bytes.Buffer
 		code := run([]string{"supervisor", "repos"}, &stdout, &stderr)
@@ -147,8 +140,8 @@ func TestSupervisorTokenSelectionByCaller(t *testing.T) {
 		if actor != "supervisor/sup-box" {
 			t.Fatalf("got X-Lotan-Actor %q, want supervisor/sup-box", actor)
 		}
-		if fallbackBuf.Len() != 0 {
-			t.Fatalf("unexpected fallback warning: %q", fallbackBuf.String())
+		if strings.Contains(stderr.String(), "warning:") {
+			t.Fatalf("unexpected fallback warning: %q", stderr.String())
 		}
 	})
 
@@ -163,14 +156,15 @@ func TestSupervisorTokenSelectionByCaller(t *testing.T) {
 		adminFile := writeTestTokenFile(t, home, "admin.token", adminTok, 0o600)
 		writeUserServerConfig(t, home, fmt.Sprintf("[server]\nenabled = true\naddress = %q\nadmin_token_file = %q\n", addr, adminFile))
 
-		var fallbackBuf bytes.Buffer
-		resetAdminFallbackWarnForTest(t, &fallbackBuf)
+		resetAdminFallbackWarnForTest(t)
 
-		for range 2 {
-			var stdout, stderr bytes.Buffer
-			if code := run([]string{"supervisor", "repos"}, &stdout, &stderr); code != exitOK {
-				t.Fatalf("exit=%d stderr=%s", code, stderr.String())
-			}
+		var stderr1, stderr2 bytes.Buffer
+		var stdout1, stdout2 bytes.Buffer
+		if code := run([]string{"supervisor", "repos"}, &stdout1, &stderr1); code != exitOK {
+			t.Fatalf("first exit=%d stderr=%s", code, stderr1.String())
+		}
+		if code := run([]string{"supervisor", "repos"}, &stdout2, &stderr2); code != exitOK {
+			t.Fatalf("second exit=%d stderr=%s", code, stderr2.String())
 		}
 		mu.Lock()
 		auth, actor := gotAuth, gotActor
@@ -181,9 +175,12 @@ func TestSupervisorTokenSelectionByCaller(t *testing.T) {
 		if actor != "supervisor/sup-fallback" {
 			t.Fatalf("got X-Lotan-Actor %q, want supervisor/sup-fallback", actor)
 		}
-		lines := strings.Split(strings.TrimSpace(fallbackBuf.String()), "\n")
+		lines := strings.Split(strings.TrimSpace(stderr1.String()), "\n")
 		if len(lines) != 1 || !strings.Contains(lines[0], "admin token") {
-			t.Fatalf("want exactly 1 fallback warning line, got %q", fallbackBuf.String())
+			t.Fatalf("want exactly 1 fallback warning line on first stderr, got %q", stderr1.String())
+		}
+		if stderr2.Len() != 0 {
+			t.Fatalf("want no fallback warning on second stderr (once per process), got %q", stderr2.String())
 		}
 	})
 

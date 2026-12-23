@@ -200,7 +200,7 @@ func (h *hubAPIClient) call(ctx context.Context, a serverAction) ([]byte, error)
 // newSupervisorActionClient is the hub client the action verbs use, built from
 // the user-global [server] table and its admin token. A package var so tests
 // need no further seam than HOME.
-var newSupervisorActionClient = func() (*hubAPIClient, error) {
+var newSupervisorActionClient = func(stderr io.Writer) (*hubAPIClient, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -220,7 +220,7 @@ var newSupervisorActionClient = func() (*hubAPIClient, error) {
 	// the request unauthenticated. Inside the supervisor runtime, a configured
 	// supervisor token wins with no fallback; outside it, the admin order runs.
 	inRuntime := isSupervisorRuntime()
-	token, err := resolveSupervisorHubToken(server, inRuntime, nil)
+	token, err := resolveSupervisorHubToken(server, inRuntime, stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +326,7 @@ func runSupervisorServerAction(verb string, argv []string, opts options, stdout,
 		}
 		return code
 	}
-	hub, err := newSupervisorActionClient()
+	hub, err := newSupervisorActionClient(stderr)
 	if err != nil {
 		return fail("%v", err)
 	}

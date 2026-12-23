@@ -74,8 +74,8 @@ type hubAPIClient struct {
 
 // newHubAPIClient returns the client for server, or nil when [server] is not
 // enabled. The bearer token is read lazily and never logged.
-func newHubAPIClient(server config.Server, logf func(string, ...any)) (*hubAPIClient, error) {
-	return newHubAPIClientFor(server, isSupervisorRuntime(), "", logf, nil)
+func newHubAPIClient(server config.Server, logf func(string, ...any), stderr io.Writer) (*hubAPIClient, error) {
+	return newHubAPIClientFor(server, isSupervisorRuntime(), "", logf, stderr)
 }
 
 // newHubAPIClientFor is newHubAPIClient with an explicit runtime flag,

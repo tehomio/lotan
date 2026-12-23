@@ -27,7 +27,6 @@ const (
 var (
 	adminFallbackWarnMu sync.Mutex
 	adminFallbackWarned bool
-	adminFallbackStderr io.Writer = os.Stderr
 )
 
 // isSupervisorRuntime reports whether this process is running inside the
@@ -72,13 +71,11 @@ func warnSupervisorAdminFallback(w io.Writer) {
 		return
 	}
 	adminFallbackWarned = true
-	if w == nil {
-		w = adminFallbackStderr
-	}
 	adminFallbackWarnMu.Unlock()
-	if w != nil {
-		_, _ = fmt.Fprintf(w, "%s: %s\n", config.Program, supervisorAdminFallbackWarning)
+	if w == nil {
+		w = os.Stderr
 	}
+	_, _ = fmt.Fprintf(w, "%s: %s\n", config.Program, supervisorAdminFallbackWarning)
 }
 
 // supervisorHubTokenFile returns the token file path for a supervisor path:
