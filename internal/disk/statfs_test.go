@@ -33,6 +33,7 @@ func TestStatFSProbesExistingAndNonExistentAncestor(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Two-tier disk space and inode guardrails with hysteresis
 func TestProbePathsDeduplicatesByDeviceAndMergesRoles(t *testing.T) {
 	fake := func(path string) (MountInfo, error) {
 		switch path {

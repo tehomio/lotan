@@ -34,6 +34,7 @@ func appendUsage(t *testing.T, dir string, e events.Event) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Active API spend guardrails and user-overridable pricing
 func TestBudgetRunSpendPricesJournaledAndLiveUsage(t *testing.T) {
 	tracker := Tracker{Prices: testPrices()}
 	records := []events.Event{
@@ -50,6 +51,7 @@ func TestBudgetRunSpendPricesJournaledAndLiveUsage(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Active API spend guardrails and user-overridable pricing
 func TestBudgetDailySpendCountsOnlyTodayAcrossRunsAndArchives(t *testing.T) {
 	root := t.TempDir()
 	runs, archive := filepath.Join(root, "runs"), filepath.Join(root, "archive")
@@ -67,6 +69,7 @@ func TestBudgetDailySpendCountsOnlyTodayAcrossRunsAndArchives(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Active API spend guardrails and user-overridable pricing
 func TestBudgetJudgeWarnsAtRatioAndExceedsAboveCap(t *testing.T) {
 	tracker := Tracker{Caps: config.APIBudget{MaxUSDPerRun: 5, MaxTokensPerDay: 1000, WarnRatio: 0.8}}
 	known := func(usd float64, tokens int64) Spend { return Spend{USD: usd, USDKnown: true, Tokens: tokens} }
@@ -96,6 +99,7 @@ func TestBudgetJudgeWarnsAtRatioAndExceedsAboveCap(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Active API spend guardrails and user-overridable pricing
 func TestBudgetAdmissionHoldsWhenADailyCapIsMet(t *testing.T) {
 	tracker := Tracker{Caps: config.APIBudget{MaxUSDPerDay: 20, MaxTokensPerDay: 100}}
 	if _, held := tracker.Admission(Spend{USD: 19.99, Tokens: 99}); held {

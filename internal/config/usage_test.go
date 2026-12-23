@@ -167,6 +167,7 @@ func nonEmptyLines(s string) []string {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired usage probe keys are warned about and ignored
 func TestUsageRetiredKeysWarnAndAreIgnored(t *testing.T) {
 	cases := []struct{ key, line string }{
 		{"endpoint", `endpoint = "https://SECRETVAL.example/x"`},
@@ -230,6 +231,7 @@ func TestUsageRetiredKeysWarnAndAreIgnored(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired usage probe keys are warned about and ignored
 func TestUsageRetiredKeysInvalidValuesStillLoad(t *testing.T) {
 	for name, body := range map[string]string{
 		"all three": "[usage]\nendpoint = \"ftp://x\"\ntimeout_seconds = 0\nhalted_poll_seconds = -1\n",
@@ -246,6 +248,7 @@ func TestUsageRetiredKeysInvalidValuesStillLoad(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired usage probe keys are warned about and ignored
 func TestUsagePollSecondsKeepsFloor(t *testing.T) {
 	for body, want := range map[string]string{
 		"poll_seconds = 29.9": "usage.poll_seconds must be at least 30 seconds",
@@ -262,6 +265,7 @@ func TestUsagePollSecondsKeepsFloor(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Retired usage probe keys are warned about and ignored
 func TestUsageRetiredKeysInCommittedLayerWarn(t *testing.T) {
 	buf := captureRetiredKeyWarnings(t)
 	_, err := loadUsageLayer(t, NeutralConfigRelPath, "[usage]\nendpoint = \"https://SECRETVAL.example/x\"\n")
@@ -293,6 +297,7 @@ func TestUsageRetiredKeyCaseVariantIsStillUnknown(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage agy_fallback key
 func TestUsageAgyFallbackDefaultsToAuto(t *testing.T) {
 	cfg, err := loadUsage(t, "")
 	if err != nil {
@@ -303,6 +308,7 @@ func TestUsageAgyFallbackDefaultsToAuto(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage agy_fallback key
 func TestUsageAgyFallbackLocalOverridesCommitted(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, NeutralConfigRelPath, "[usage]\nagy_fallback = \"off\"\n")
@@ -323,6 +329,7 @@ func TestUsageAgyFallbackLocalOverridesCommitted(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Usage agy_fallback key
 func TestUsageAgyFallbackRefusalNamesLayer(t *testing.T) {
 	repo := newRepo(t)
 	write(t, repo, NeutralConfigRelPath, "[usage]\nagy_fallback = \"sometimes\"\n")

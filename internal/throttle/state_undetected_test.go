@@ -21,6 +21,8 @@ func countEv(recs []events.Event, ev string) int {
 }
 
 // 1: a never-detected fleet journals usage.undetected on first observation.
+//
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#No readable account keeps the fail-safe contract
 func TestFreshUndetectedJournalsOnce(t *testing.T) {
 	s := newSim(t, 6)
 	dec, recs := s.step(undetected)
@@ -39,6 +41,8 @@ func TestFreshUndetectedJournalsOnce(t *testing.T) {
 
 // 2: a long outage does not grow the ledger per rotation (through the
 // Controller and a real ledger file).
+//
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#No readable account keeps the fail-safe contract
 func TestUndetectedNotRepeatedAcrossRotations(t *testing.T) {
 	path := ledgerPath(t.TempDir())
 	clock := func() time.Time { return t0 }
@@ -85,6 +89,8 @@ func TestUndetectedEpisodeResetsOnDetection(t *testing.T) {
 }
 
 // 5: the halt-hold branch journals once per episode with halt_holds.
+//
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#No readable account keeps the fail-safe contract
 func TestHaltHoldUndetectedJournalsOncePerEpisode(t *testing.T) {
 	s := newSim(t, 6)
 	s.step(detected(97, t0.Add(4*time.Hour)))
@@ -125,6 +131,7 @@ func TestHaltHoldFromUnrecordedStateJournalsOnce(t *testing.T) {
 	wantNames(t, recs)
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#No readable account keeps the fail-safe contract
 func TestUndetectedHoldsEveryThrottledLevel(t *testing.T) {
 	for _, c := range []struct {
 		pct   float64
@@ -589,6 +596,8 @@ func TestNominalResetDriftDoesNotReJournalHalt(t *testing.T) {
 // lasts, across a restart, and never journals a throttle level. An unanswered
 // or rate-limited probe says nothing about the usage rate, and with nothing
 // detected there is no level or reset to bound a conservative width by.
+//
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#No readable account keeps the fail-safe contract
 func TestNeverDetectedRunsAtFullWidth(t *testing.T) {
 	s := newSim(t, 6)
 	// 5-minute steps: 120 of them span ten hours, past any nominal halt.

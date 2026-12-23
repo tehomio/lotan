@@ -34,6 +34,8 @@ func TestScopedViewsKeepIndependentLevels(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Throttle ledger records may name their provider
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Hardening and the forced handoff act per provider
 func TestLegacyRecordFoldsIntoPrimaryOnly(t *testing.T) {
 	u, a, c := newScoped(t)
 	if err := u.Append(lvl("90%", 91)); err != nil {

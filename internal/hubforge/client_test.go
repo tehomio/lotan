@@ -661,6 +661,7 @@ func updateBranchErr(t *testing.T, status int, header map[string]string, message
 	return newTestClient(t, g).PullRequests().UpdateBranch(context.Background(), repoLotan, 7, sha40)
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestUpdateBranchAcceptedSendsExpectedHead(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("PUT /repos/tehomio/lotan/pulls/7/update-branch", http.StatusAccepted, map[string]string{"message": "Updating pull request branch."})
@@ -673,6 +674,7 @@ func TestUpdateBranchAcceptedSendsExpectedHead(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestUpdateBranchMapsFailuresToTypedErrors(t *testing.T) {
 	var apiErr *APIError
 	err := updateBranchErr(t, 422, nil, "merge conflict between base and head")
@@ -733,6 +735,7 @@ func TestUpdateBranchRefusesBadInputsWithoutHTTP(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestBranchHeadSHA(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.json("GET /repos/tehomio/lotan/git/ref/heads/release/v1.2", 200, map[string]any{"object": map[string]string{"sha": sha40}})
@@ -1315,6 +1318,7 @@ func TestForgeListReviewFeedbackAndReply(t *testing.T) {
 
 // ---- closeout: CIState, MarkReady, CreatePR ----
 
+// @spec-ref: openspec/specs/lotan/forge/spec.md#Pure-Go server GitHub forge preserves scheduler isolation and PAT-safe CI reads
 func TestCloseoutCIStateFoldsRunsAndStatusPessimistically(t *testing.T) {
 	for name, tc := range map[string]struct {
 		runs   []map[string]any
