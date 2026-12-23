@@ -249,8 +249,13 @@ CRLF or a lone CR in a template are normalised to LF before rendering.
 (`.agents/tiers.toml`) applied over the default ladder; a persona with a tier
 gets the ladder's default-provider model and effort in its frontmatter. Every
 persona in the persona set must have a tier; `adapter.toml` carries no
-per-persona model or effort (its `[persona.pi.<name>]` tables carry
-`excludeTools` only), so there is no legacy binding for an untiered persona.
+per-persona model or effort (its `[persona.pi.<name>]` tables carry only
+frontmatter metadata such as `excludeTools` and `tools`), so there is no legacy
+binding for an untiered persona. A `tools` value containing `mcp:miro` /
+`mcp:miro/*` selectors is emitted only by `RenderRepo`, `RenderRepoLayered`, and
+`RenderStealth` when the resolved lifecycle enables `[architecture.miro]`,
+keeping Miro-disabled repos free of strict MCP allowlists that would fail child
+launch without a Miro server.
 `RenderRepo` renders the repository overlay; `RenderRepoLayered` also composes
 the global and home-local overlay layers, inlining `append` and `override`
 bodies into the target adapter (see

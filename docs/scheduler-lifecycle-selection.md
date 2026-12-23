@@ -587,6 +587,19 @@ violation is refused on load naming the key, and `lotan verify` reports it. A
 home-local layer can set `enabled = false` to turn the sync off on one
 workstation without changing committed config.
 
+When `[architecture.miro]` resolves to `enabled = true`, the Pi adapter renderer
+(`internal/adapters`: `RenderRepo`, `RenderRepoLayered`, `RenderStealth`) emits
+the Miro direct-MCP `tools` allowlist declared for `architecture-documenter`
+(its normal Pi builtins plus the five `mcp:miro/canvas_*` selectors). When
+`enabled` is `false` — including pure `Render`, user-scope renders, and repos
+without Miro configured — the renderer omits that `tools` key so Pi does not
+enforce a strict allowlist against a missing or disconnected Miro server. Under
+Pi's built-in MCP (`~/.pi/agent/mcp.json`, without `pi-mcp-adapter`), foreground
+direct subagent children connect configured `mcp.json` servers themselves;
+`async: true` is only required for servers registered by ambient extensions, so
+`architecture-documenter` runs under Lotan's foreground-only worker dispatch
+contract (`GrantsSentence`) without background delegation.
+
 ## The `[ux]` table
 
 The optional `[ux]` table declares the repository's user-interface surface, the
