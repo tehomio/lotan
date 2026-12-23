@@ -550,6 +550,9 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			// deploy is recorded healthy at once.
 			NoSoakWatch: !c.DefectsFlow,
 			OnHold:      func(hubRepoID string) { deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID) },
+			// Lock must stay nil: this PostDeploy runs inside OnReleaseSoakFailure
+			// while the per-repo release-state lock is already held (Go mutexes are
+			// non-reentrant; setting Lock here would deadlock).
 		}
 	}
 	if c.DefectsFlow {

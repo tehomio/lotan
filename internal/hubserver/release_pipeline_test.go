@@ -1670,7 +1670,7 @@ func TestReleasePromotionSoakConcurrentFailedAndHealthySerialized(t *testing.T) 
 	select {
 	case res := <-healthyDone:
 		t.Fatalf("healthy completed before failed finished: code=%d body=%v err=%v", res.code, res.body, res.err)
-	default:
+	case <-time.After(300 * time.Millisecond):
 	}
 
 	releaseCB()
@@ -1775,13 +1775,15 @@ type blockingPlanStore struct {
 
 func (b *blockingPlanStore) GetReleasePlan(ctx context.Context, planID string) (hubstore.ReleasePlan, error) {
 	if planID == b.blockPlanID {
-		b.once.Do(func() {
+		first := false
+		b.once.Do(func() { first = true })
+		if first {
 			close(b.entered)
 			select {
 			case <-b.release:
 			case <-ctx.Done():
 			}
-		})
+		}
 	}
 	return b.Store.GetReleasePlan(ctx, planID)
 }
@@ -1879,7 +1881,7 @@ func TestReleasePlanFreezeAndSoakHealthySerialized(t *testing.T) {
 	select {
 	case res := <-healthyDone:
 		t.Fatalf("healthy completed while freeze held release-state lock: code=%d body=%v err=%v", res.code, res.body, res.err)
-	default:
+	case <-time.After(300 * time.Millisecond):
 	}
 
 	releaseFreeze()
