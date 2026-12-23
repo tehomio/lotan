@@ -11,9 +11,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tehomio/lotan/internal/archive"
@@ -28,6 +32,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry"
 	"github.com/tehomio/lotan/internal/term"
 	"github.com/tehomio/lotan/internal/terminate"
+	"github.com/tehomio/lotan/internal/worker"
 )
 
 const (
@@ -83,6 +88,12 @@ func executeRelease(values releaseFlags, opts options, cfg config.Config, stdout
 	run, err := st.LoadRun(runID)
 	if err != nil {
 		return lifecycleError(stderr, err.Error())
+	}
+	if values.run == "" && workerProcessAlive(run) && !isOwnTerminalStep(run) {
+		return lifecycleError(stderr, fmt.Sprintf(
+			"refusing to release live run %s without --run: worker pid %d is still alive and the run is not at its terminal step (pass --run %s to force)",
+			runID, *run.WorkerPID, runID,
+		))
 	}
 	reason := values.reason
 	if reason == "" {
@@ -329,6 +340,36 @@ func releaseUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]\n", config.Program); err != nil {
 		return
 	}
+}
+
+// workerProcessAlive reports whether run has a recorded wrapper pid whose
+// agent has not yet reported an exit and whose OS process still exists.
+// Checked via lifecycleOpenProcess so tests can stub liveness deterministically.
+func workerProcessAlive(run model.RunState) bool {
+	if run.ExitCode != nil {
+		return false
+	}
+	if run.WorkerPID == nil || *run.WorkerPID <= 1 || *run.WorkerPID > math.MaxInt32 {
+		return false
+	}
+	proc, err := lifecycleOpenProcess(int(*run.WorkerPID))
+	if err != nil {
+		return !errors.Is(err, syscall.ESRCH)
+	}
+	defer func() { _ = proc.Close() }()
+	err = proc.Signal(0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// isOwnTerminalStep reports whether the caller is executing inside run's own
+// terminal step: the run has either reached a terminal lifecycle (e.g. after
+// `lotan done`) or reported a `<workflow>.end` phase, and when the run carries
+// a per-spawn token ($LOTAN_SPAWN), the caller's environment presents it.
+func isOwnTerminalStep(run model.RunState) bool {
+	if run.SpawnEnv && worker.DefaultSpawnToken() != run.SpawnToken {
+		return false
+	}
+	return run.Finished() || run.Completed || strings.HasSuffix(run.Phase, ".end")
 }
 func archiveUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] archive [--run RUN]\n", config.Program); err != nil {

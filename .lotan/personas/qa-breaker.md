@@ -18,9 +18,13 @@ probes against real built behavior.
   SHA, `git diff origin/<base>...HEAD`, OpenSpec requirements/invariants, public
   contracts, and `[qa]` lifecycle config). Never read or request builder transcripts or
   implementation plans.
-- **Ephemeral probes only.** Write scratch scripts, fixtures, or outputs strictly inside
-  a temporary directory created via `mktemp -d "${TMPDIR:-/tmp}/lotan-qa-XXXXXX"` and
-  remove it before exiting.
+- **Isolated ephemeral probes only.** Launch every probe command through
+  `python3 .lotan/scripts/qa_probe.py -- <command> [args...]` so it runs with
+  parent `LOTAN_*` and `BEADS_*` variables stripped, a scratch `$TMPDIR` `HOME`,
+  `LOTAN_STATE_DIR`, and `GOCACHE` (cleaned up on exit), and `LOTAN_QA_PROBE=1`.
+  Never reach the live scheduler, live beads tracker, or shared Go build cache,
+  and never invoke mutating `lotan` verbs (`release`, `blocked`, `ask`, `drain`,
+  `update`, etc.) or `go clean -cache` against the host environment.
 - **Bounded budget.** Honor `[qa] max_probes` and `[qa] timeout_seconds`; stop when the
   budget is reached or changed invariants are exercised.
 - **No committed tests.** Return findings only. On confirmed `must-fix` defects, the
@@ -35,8 +39,10 @@ probes against real built behavior.
 1. **Ground on contracts:** inspect the branch diff, referenced spec requirements,
    public interfaces, and `[qa]` config (`setup_command`, `probe_command`, `preview_url`,
    `max_probes`, `timeout_seconds`, `guidance`).
-2. **Prepare scratch space:** create an ephemeral `$TMPDIR` probe directory and register
-   cleanup so no artifacts leak into the worktree. Run `[qa] setup_command` if declared.
+2. **Prepare scratch space:** run `[qa] setup_command` if declared, and launch
+   every probe command through `python3 .lotan/scripts/qa_probe.py -- <command> [args...]`
+   (which provides `$QA_SCRATCH`, scratch `HOME`/`LOTAN_STATE_DIR`/`GOCACHE`,
+   and automatic cleanup so no artifacts leak into the worktree or host state).
 3. **Probe real seams:** execute up to `max_probes` adversarial probes against real
    built binaries, endpoints, or CLI/API boundaries (boundary values, malformed or
    untrusted inputs, error handling, state transitions, idempotency, concurrency,
