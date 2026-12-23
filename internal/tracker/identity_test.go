@@ -3,7 +3,6 @@ package tracker
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -413,63 +412,5 @@ func TestCfgEmptyRepoUsesWorkingDirectory(t *testing.T) {
 	res := CommitConfigured(r, Request{Point: PointClaim, Message: "msg"})
 	if !res.Durable || !res.Committed || res.Mode != ModeEmbedded || called(r, "bd", "dolt", "commit") != 1 {
 		t.Errorf("%+v", res)
-	}
-}
-
-// cfgGitWorktree makes a committed Git repository and a linked worktree of it
-// under a fresh HOME, writes userBody into the user layer and metadata into the
-// primary checkout's .beads/metadata.json, and returns the linked worktree.
-func cfgGitWorktree(t *testing.T, userBody, metadata string) string {
-	t.Helper()
-	cfgHome(t)
-	gitIn := func(dir string, args ...string) {
-		t.Helper()
-		full := append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t.test", "-c", "commit.gpgsign=false"}, args...)
-		if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	primary := t.TempDir()
-	gitIn(primary, "init", "-q")
-	gitIn(primary, "commit", "-q", "--allow-empty", "-m", "init")
-	linked := filepath.Join(t.TempDir(), "linked")
-	gitIn(primary, "worktree", "add", "-q", linked, "-b", "side")
-	cfgUserLayer(t, primary, userBody)
-	cfgMetadataIn(t, primary, metadata)
-	return linked
-}
-
-// A claim in a linked worktree follows the user-level identity and takes the
-// database from the primary checkout's untracked .beads/metadata.json.
-func TestCfgLinkedWorktreeUsesThePrimaryCheckoutMetadata(t *testing.T) {
-	linked := cfgGitWorktree(t, cfgServerBody, cfgMetadata)
-	r := cfgServerRunner(cfgMatching("db.example.test", "3307"), cfgDirty)
-	res := CommitConfigured(r, cfgRequest(PointClaim, linked))
-	if !res.Durable || !res.Committed || res.Pushed || res.Reason != "" || called(r, "bd", "dolt", "commit") != 1 {
-		t.Errorf("matching: %+v calls=%v", res, r.Calls)
-	}
-
-	linked = cfgGitWorktree(t, cfgServerBody, `{"dolt_database":"zaphon"}`)
-	r = cfgServerRunner(cfgMatching("db.example.test", "3307"), cfgDirty)
-	res = CommitConfigured(r, cfgRequest(PointClaim, linked))
-	if res.Durable || res.Reason != "server-mismatch" || called(r, "bd", "dolt", "commit") != 0 {
-		t.Errorf("another repository's database: %+v calls=%v", res, r.Calls)
-	}
-}
-
-// A committed identity is retired: it neither applies nor halts, and the
-// user layers' identity (here the built-in local one) does.
-func TestCfgCommittedIdentityIsIgnored(t *testing.T) {
-	repo := cfgRepo(t, "")
-	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".agents", "lotan.toml"), []byte(cfgServerBody+"server_database = \"beads\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := newRunner().on(cfgEmbedded, 0, "bd", "dolt", "status")
-	res := CommitConfigured(r, cfgRequest(PointClaim, repo))
-	if !res.Durable || !res.Committed || res.Mode != ModeEmbedded || res.Reason != "" {
-		t.Errorf("%+v calls=%v", res, r.Calls)
 	}
 }

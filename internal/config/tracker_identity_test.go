@@ -92,7 +92,7 @@ func TestReadTrackerIdentityMatrix(t *testing.T) {
 		{name: "built-in default is local", want: TrackerIdentity{Shape: "local"}},
 		{name: "user default server with per-repo local", user: serverShape, repo: localShape, want: TrackerIdentity{Shape: "local"}},
 		{name: "per-repo server override", user: localShape, repo: serverShape, meta: meta, want: wantWidget},
-		{name: "per-repo host and port over a user server default", user: strings.Replace(serverShape, "localhost", "db.example.test", 1), repo: "[tracker]\nserver_host = \"localhost\"\n", meta: meta, want: wantWidget},
+		{name: "per-repo host over a user server default", user: strings.Replace(serverShape, "localhost", "db.example.test", 1), repo: "[tracker]\nserver_host = \"localhost\"\n", meta: meta, want: wantWidget},
 		{name: "metadata database used", user: serverShape, meta: meta, want: wantWidget},
 		{name: "missing metadata.json under server", user: serverShape, wantErr: []string{TrackerMetadataRelPath, "dolt_database"}},
 		{name: "metadata without dolt_database", user: serverShape, meta: `{"backend":"dolt"}`, wantErr: []string{TrackerMetadataRelPath, "dolt_database"}},

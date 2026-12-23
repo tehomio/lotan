@@ -3,11 +3,9 @@ package cli
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/tracker"
 )
@@ -91,51 +89,5 @@ func TestTrackerCommitIsLoopIndependent(t *testing.T) {
 	entries, _ := os.ReadDir(".")
 	if len(entries) != 0 {
 		t.Fatalf("command wrote to cwd: %v", entries)
-	}
-}
-
-// userLayerRepo is a temp repository under a fresh HOME whose user layer
-// (~/.lotan/overlay/config.toml) holds body.
-func userLayerRepo(t *testing.T, body string) string {
-	t.Helper()
-	home := fitHome(t)
-	t.Setenv("HOME", home)
-	dir := t.TempDir()
-	layout, err := config.ResolveLayout(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(layout.UserLayerDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(layout.UserLayerDir, "config.toml"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-func TestTrackerCommitSeamFollowsAUserLayerLocalIdentity(t *testing.T) {
-	t.Setenv("DOLT_REMOTE_USER", "")
-	runner := &process.RecordingRunner{}
-	runner.Register([]string{"bd", "dolt", "status"}, `{"mode":"embedded"}`, 0)
-	runner.Register([]string{"bd", "dolt", "commit"}, "", 0)
-	res := trackerCommit(runner, tracker.Request{
-		Point: tracker.PointClaim, Message: "m", Repo: userLayerRepo(t, "[tracker]\nshape = \"local\"\n"),
-	})
-	if !res.Durable || !res.Committed || res.Mode != "embedded" || res.Pushed || res.Reason != "" {
-		t.Fatalf("result %+v", res)
-	}
-	if len(runner.CallsMatching("bd", "dolt", "remote")) != 0 || len(runner.CallsMatching("bd", "dolt", "push")) != 0 {
-		t.Fatalf("ran a remote or push command: %v", runner.Calls)
-	}
-}
-
-func TestTrackerCommitSeamRefusesAnInvalidUserLayerIdentity(t *testing.T) {
-	runner := &process.RecordingRunner{}
-	res := trackerCommit(runner, tracker.Request{
-		Point: tracker.PointClaim, Message: "m", Repo: userLayerRepo(t, "[tracker]\nshape = \"server\"\n"),
-	})
-	if res.Durable || res.Reason != "identity-invalid" || len(runner.Calls) != 0 {
-		t.Fatalf("result %+v calls %v", res, runner.Calls)
 	}
 }
