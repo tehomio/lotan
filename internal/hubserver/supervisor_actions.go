@@ -651,6 +651,7 @@ type approvalView struct {
 	DecisionNote string          `json:"decisionNote"`
 	CreatedAt    string          `json:"createdAt"`
 	ResolvedAt   string          `json:"resolvedAt,omitempty"`
+	Warnings     []string        `json:"warnings,omitempty"`
 }
 
 func rawJSON(s string) json.RawMessage {
@@ -2629,8 +2630,16 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.decideReleasePRMergeApproval(w, r, st, a, body.Note, ev)
 		return
 	}
+	var own ownerCheckResult
 	if a.Kind == approvalKindDeploy && status == hubstore.ApprovalApproved {
 		if !s.checkDeployApprovalCommit(w, r, st, a, ev) {
+			return
+		}
+		var ok bool
+		own, ok = s.checkReleaseOwner(w, r, st, hubstore.Repo{HubRepoID: a.HubRepoID}, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+			return true, nil
+		})
+		if !ok {
 			return
 		}
 	}
@@ -2656,9 +2665,13 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	if decided, err := st.GetApproval(r.Context(), id); err == nil {
 		a = decided
 	}
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, a.HubRepoID, own)
 	s.publish(ChangeApprovals, a.HubRepoID)
 	s.approvalDecided(r.Context(), a)
-	s.succeed(w, r, ev, http.StatusOK, newApprovalView(a))
+	out := newApprovalView(a)
+	out.Warnings = own.warnings
+	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
 // checkDeployApprovalCommit enforces the default-branch commit guard before
@@ -3007,6 +3020,12 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		s.fail(w, r, mergeEv, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &decideEv, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 	// Fast-fail before the forge round trip; re-checked under releaseMergeMu
 	// right before the approval is resolved.
 	if blocker, err := releaseInFlight(r.Context(), st, repo.HubRepoID, details.PRNumber); err != nil {
@@ -3120,11 +3139,13 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 	if decided, gerr := st.GetApproval(dctx, a.ApprovalID); gerr == nil {
 		a = decided
 	}
+	applyOwnerConflictDetail(&decideEv, own)
 	decideEv.Outcome = AuditOK
 	s.auditBestEffort(dr, decideEv)
 	s.publish(ChangeApprovals, a.HubRepoID)
 
 	mergeEv.Detail = mergeDetail(map[string]any{"classification": class, "mode": rt.Mode})
+	applyOwnerConflictDetail(&mergeEv, own)
 	mergeErr := s.opts.PullRequests.MergePR(r.Context(), repo, req)
 	// The forge call may outlive dctx's budget, so post-merge writes get a
 	// fresh bounded context rather than stranding the row in merging.
@@ -3152,10 +3173,13 @@ func (s *Server) decideReleasePRMergeApproval(w http.ResponseWriter, r *http.Req
 		row.MergedAt = &now
 		row.LastError = ""
 	})
+	s.touchOwnerIfNeeded(mctx, st, repo.HubRepoID, own)
 	s.publish(ChangeReleaseTrain, repo.HubRepoID)
 	s.publish(ChangeReleasePRs, repo.HubRepoID)
 	s.approvalDecided(mctx, a)
-	s.succeed(w, mr, mergeEv, http.StatusOK, newApprovalView(a))
+	out := newApprovalView(a)
+	out.Warnings = own.warnings
+	s.succeed(w, mr, mergeEv, http.StatusOK, out)
 }
 
 // releaseClaimRefusal is a refusal found while claiming the release slot.

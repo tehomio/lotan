@@ -861,7 +861,10 @@ is audited as `denied`.
   soak is not gated); `closeout` and `ReleasePRManager` skip merges of those PRs
   while conflict handling, CI nudges, tracking and approval cards continue. A
   non-owner admin proceeds with `warnings: ["release-owned-by:<name>"]` in the
-  reply and `detail.ownerConflict: true` in the audit row. Ownership does not
+  reply and `detail.ownerConflict: true` in the audit row (including when
+  approving `release-pr-merge` or `deploy` cards via
+  `POST /api/v1/approvals/{approvalId}/decide`, where an owner approval also
+  refreshes `lastActiveAt`). Ownership does not
   expire; after 12 hours without an owner action the hub raises one
   `release-owner-idle` escalation. The CLI wraps these routes in `lotan release
   owner [take|return]`.
