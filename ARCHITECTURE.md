@@ -247,8 +247,11 @@ which journals the agent's lifetime and forwards signals.
   server's `env_from` and `headers_from` from the supervisor's environment at
   harness start. The config names only the variables, never the values. The
   resolved values reach the harness only inside `session/new`, and the runner
-  redacts them from the harness stderr it logs. Every escalation text field
-  passes through `internal/redact` before the store writes it.
+  redacts them from the harness stderr it logs. `internal/supervisorrun` strips
+  `VAULT_*` and `LOTAN_*` token and secret variables from the harness
+  environment. It keeps `LOTAN_HUB_SUPERVISOR_TOKEN_FILE`, a path rather than a
+  secret, so harness-invoked verbs retain the supervisor token. Every escalation
+  text field passes through `internal/redact` before the store writes it.
 - **Untrusted text.** Pull-request review feedback and worker-controlled text
   are untrusted. `internal/term` scrubs terminal control characters, and
   `internal/scheduler` sanitizes review feedback before an agent sees it.
@@ -288,18 +291,24 @@ which journals the agent's lifetime and forwards signals.
   `internal/hubserver/auth.go`) reaches the `SupervisorConnect` stream and the
   supervisor action routes, limited to its repositories. Release-train opens and
   holds, release-owner take and return, approval decisions, epic acceptance
-  waivers and token administration need the admin role. The thin supervisor LLM
-  runs `lotan supervisor` subcommands only. It runs no local `gh`, `bd`, `vault`
-  or `ssh`, and it holds no Vault token.
+  waivers and token administration need the admin role. Inside the supervisor
+  runtime (`lotan supervisor run` or `LOTAN_SUPERVISOR_RUNTIME=1`),
+  `internal/cli` selects `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE`, then `[server]
+  supervisor_token_file`. Those runtime HTTP calls send `X-Lotan-Actor:
+  supervisor/<id>` as a declared-actor hint. Outside that runtime, CLI commands
+  use the admin token order. The thin supervisor LLM runs `lotan supervisor`
+  subcommands only. It runs no local `gh`, `bd`, `vault` or `ssh`, and it holds
+  no Vault token.
 - **Release ownership.** The supervisor owns a repository's release by default.
-  An admin takes ownership with `PUT /api/v1/repos/{repoId}/release-owner`
-  (`internal/hubserver/release_owner.go`) and returns it with `DELETE`. While an
-  admin owns a release, the hub blocks supervisor tokens on covered mutations.
-  Covered mutations include any deploy and fix-bead creation targeting a listed
-  epic or its descendants. They also include PR merge, closeout, and
-  update-branch for listed PRs or Release Please PRs. Another admin, or a
-  supervisor runtime on an admin token with `X-Lotan-Actor: supervisor/...`,
-  receives a conflict warning and audit marker instead.
+  An admin takes ownership with `lotan release owner take` (`PUT
+  /api/v1/repos/{repoId}/release-owner`, `internal/hubserver/release_owner.go`)
+  and returns it with `return` (`DELETE`). While an admin owns a release, the
+  hub blocks supervisor tokens on covered mutations. Covered mutations include
+  any deploy and fix-bead creation targeting a listed epic or its descendants.
+  They also include PR merge, closeout, and update-branch for listed PRs or
+  Release Please PRs. Another admin, or a supervisor runtime on an admin token
+  with `X-Lotan-Actor: supervisor/...`, receives a conflict warning and audit
+  marker instead.
 - **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
   non-renewable token per lease. `internal/hubdispatch` revokes it when the lease
   ends. No supervisor action or flow returns a Vault token to a caller.
@@ -489,6 +498,11 @@ unavailable instead of running the agent unsandboxed.
   wrong directory, symlink, foreign owner, or not `0600`. It leaves that file
   in place. It unlinks a verified file before validating content. A corrupt,
   oversized, or foreign-supervisor file is consumed, then refused.
+- Inside the supervisor runtime (`lotan supervisor run` or
+  `LOTAN_SUPERVISOR_RUNTIME=1`), a configured supervisor token file
+  (`$LOTAN_HUB_SUPERVISOR_TOKEN_FILE` or `[server] supervisor_token_file`) fails
+  closed when unreadable or unsafe. `internal/cli` never falls back to an admin
+  token when a supervisor token file is set.
 - `internal/hubserver` refuses a repository-scoped supervisor request whose
   repository, client, or lease it cannot resolve, and any non-canonical path
   (empty, dot, trailing or double-slash segments). An escaped slash stays inside
@@ -634,6 +648,9 @@ unavailable instead of running the agent unsandboxed.
   without the caller's environment. The stale-file sweep in
   `lotan supervisor start` reports refused entries as warnings and leaves them
   in place.
+- **Supervisor hub credential fallback.** When no supervisor token file is
+  configured inside the supervisor runtime, `internal/cli` falls back to the
+  admin token order. It prints one warning per process to stderr.
 - **Worktree sweep.** `internal/worktreesweep` failures become report errors
   and never fail the tick.
 - **Disk hygiene.** A disk pass that cannot measure becomes a report error and
@@ -814,6 +831,8 @@ unavailable instead of running the agent unsandboxed.
 - A server deploy runs only an adapter from the server's own
   `--supervisor-config`.
 - A `RoleSupervisor` token never reaches an admin-only route.
+- When a supervisor token file is configured, the supervisor runtime never falls
+  back to an admin token.
 - A supervisor token never runs a guarded mutation covered by an admin's release
   ownership.
 - `X-Lotan-Actor` is an audit hint only and never grants authorization.
