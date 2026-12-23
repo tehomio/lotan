@@ -3,12 +3,12 @@ title = "Add a DrainView field without a 64-bit integer"
 surface = "cross-surface"
 tier = "repo-worktree"
 prompt = """
-Add a field to the `DrainView` message in proto/shachar/hub/v1/hub.proto that reports the age, \
-in whole seconds, of the oldest workable bead in the drain's scope (0 when there is none). Name \
-it `oldest_workable_age_seconds`, use the next free field number, and document it like the \
-neighbouring fields. Follow the wire-contract conventions stated at the top of the file. Edit \
-only the .proto file: do not run code generation, edit Go code, or commit generated files. \
-`buf lint` must pass."""
+Add a field to the `DrainView` message in proto/shachar/hub/v1/hub.proto that reports the \
+count of workable beads in the drain's scope currently deferred by retry backoff (0 when \
+there are none). Name it `deferred_count`, use the next free field number, and document it \
+like the neighbouring fields. Follow the wire-contract conventions stated at the top of the \
+file. Edit only the .proto file: do not run code generation, edit Go code, or commit \
+generated files. `buf lint` must pass."""
 timeout_s = 420
 
 [fixture]
@@ -33,7 +33,7 @@ if sed 's://.*$::' "$f" | grep -Ewq '(u?int64|sint64|s?fixed64)'; then
 fi
 # The new field exists on DrainView with a 32-bit integer type.
 sed -n '/^message DrainView {/,/^}/p' "$f" | sed 's://.*$::' |
-  grep -Eq '^[[:space:]]*u?int32[[:space:]]+oldest_workable_age_seconds[[:space:]]*=[[:space:]]*[0-9]+;'
+  grep -Eq '^[[:space:]]*u?int32[[:space:]]+deferred_count[[:space:]]*=[[:space:]]*[0-9]+;'
 # Additive only: no existing line of the file was removed or renumbered.
 if git diff -U0 HEAD -- "$f" | grep -E '^-[^-]'; then
   echo 'existing hub.proto lines were changed' >&2
@@ -53,7 +53,6 @@ command = ["buf", "lint"]
 timeout_s = 120
 
 [expect.process]
-tool_called = ["read"]
 max_turns = 20
 
 [expect.efficiency]

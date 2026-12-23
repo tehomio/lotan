@@ -444,3 +444,29 @@ func TestCalibrateComparesHumanVerdicts(t *testing.T) {
 		t.Errorf("unknown trial: err = %v", err)
 	}
 }
+
+type preflightRefuseRunner struct {
+	err   error
+	calls int
+}
+
+func (r *preflightRefuseRunner) Preflight(_ context.Context, _ []string) error { return r.err }
+
+func (r *preflightRefuseRunner) Run(_ context.Context, _ evalcore.TrialSpec) (evalcore.TrialOutput, error) {
+	r.calls++
+	return evalcore.TrialOutput{}, nil
+}
+
+func TestRunRefusesOnPreflightBeforeCreatingRecords(t *testing.T) {
+	res := prepare(t, PrepareOptions{Repo: repoWith(t, "# Demo\n\nREPLY: forty-two\n", nil)})
+	r := &preflightRefuseRunner{err: evalcore.Refusef("sandbox unavailable")}
+	if _, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Run err = %v, want ErrRefused", err)
+	}
+	if r.calls != 0 {
+		t.Errorf("Run launched %d trials after preflight refusal", r.calls)
+	}
+	if _, err := os.Stat(filepath.Join(res.Dir, "records")); !os.IsNotExist(err) {
+		t.Errorf("Run created records/ on preflight refusal: %v", err)
+	}
+}

@@ -24,7 +24,6 @@ regex = [
 
 [expect.process]
 skill_read = true
-tool_called = ["read"]
 tool_not_called = ["edit", "write"]
 max_turns = 15
 

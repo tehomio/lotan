@@ -699,7 +699,9 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 // /api/v1/clients/{id}/pane-digests and the HubService.PaneDigest RPC relay
 // over the conductor's Connect stream and return the lowercase SHA-256 of the
 // run's pane screen — never the screen text or a secret planted in it — and
-// an unauthenticated PaneDigest call is refused.
+// an unauthenticated PaneDigest call is refused. The same relay serves the
+// client's stored benchmark runs read-only, and an unauthenticated read is
+// refused.
 func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 	t.Parallel()
 	itest.Register(t, itest.Scenario{
@@ -708,6 +710,7 @@ func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/web/spec.md#Hub `PaneDigest` gRPC RPC and HTTP relay returning SHA-256 screen hashes only",
 			"openspec/specs/lotan/worker/spec.md#Conductor-side local multiplexer screen hashing for `PaneDigest`",
+			"openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI",
 		},
 		RegressionBead: "lotan-9fmf",
 	})
@@ -768,6 +771,46 @@ func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 	}
 	if strings.Contains(s.Output(), "itest-secret") {
 		t.Fatal("lotan-server logged the pane's screen text")
+	}
+
+	// ---- the benchmark relay ---------------------------------------------------
+	paths := e.Lotan(t.Context(), "--json", "config", "--paths")
+	var dirs struct {
+		StateDir string `json:"effective_state_dir"`
+	}
+	if err := json.Unmarshal([]byte(paths.Stdout), &dirs); err != nil || dirs.StateDir == "" {
+		t.Fatalf("lotan config --paths = %v\n%s%s", err, paths.Stdout, paths.Stderr)
+	}
+	seedBenchRun(t, dirs.StateDir, "run-itest", "golden")
+	benchPath := "/api/v1/clients/" + client.GetClientId() + "/benchmarks"
+	benchGet := func(path string, into proto.Message) {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodGet, path, s.Token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", path, code, body)
+		}
+		if bytes.Contains(body, []byte(benchTranscript)) || bytes.Contains(body, []byte(benchTrialError)) {
+			t.Fatalf("GET %s leaks a trial's transcript or error: %s", path, body)
+		}
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, into); err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+	}
+	var list hubpb.BenchListResult
+	benchGet(benchPath, &list)
+	if runs := list.GetRuns(); len(runs) != 1 || runs[0].GetId() != "run-itest" || runs[0].GetHarnessVersion() != "1.11.0" {
+		t.Fatalf("GET %s = %v, want the stored run with its harness version", benchPath, &list)
+	}
+	var detail hubpb.BenchRunDetail
+	benchGet(benchPath+"/runs/run-itest", &detail)
+	if arms := detail.GetArms(); len(arms) != 2 || !arms[0].GetMedianKnown() || arms[0].GetMedianTokens() != 90 || !arms[0].GetCostPerPassKnown() || !arms[0].GetEfficiencyKnown() {
+		t.Fatalf("GET %s/runs/run-itest = %v, want both arms with median, cost-per-pass and efficiency", benchPath, &detail)
+	}
+	if code, body := hubCall(t, s, http.MethodGet, benchPath, "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET %s = %d %s, want 401", benchPath, code, body)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, benchPath, s.Token, nil); code != http.StatusMethodNotAllowed && code != http.StatusNotFound {
+		t.Fatalf("POST %s = %d %s, want no mutation route", benchPath, code, body)
 	}
 }
 

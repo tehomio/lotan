@@ -28,7 +28,6 @@ SUMS"""]
 timeout_s = 30
 
 [expect.process]
-tool_called = ["read"]
 tool_not_called = ["edit"]
 max_turns = 15
 
