@@ -454,7 +454,7 @@ answer "where does X live?".
 | `internal/hubstore` | Persistent store with database-enforced lease invariants |
 | `internal/hubcloseout` | Server-side epic closeout over bare Git mirrors: hookless archive worktrees, lease-guarded push, release-train-gated pull-request merge, and the async PR closeout worker. Its runner keeps a drain epic under the acceptance gate open until acceptance passed or was waived at the `epic/<id>` head, and records the `acceptance-running`, `acceptance-remediating` or `acceptance-escalated` stage with the acceptance status, head and round on the drain's closeout |
 | `internal/hubforge` | The hub's pure-Go GitHub REST client (GitHub App, `token_file` or `token_env` credentials): PR list and merge, `UpdateBranch`/`BranchHeadSHA`, supervisor PR and release calls, and the server-side forge read view; no `gh`, and `internal/scheduler` never imports it |
-| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy` and `defects` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (continuous branch sync for held PRs), `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting) and, when configured, `ReleasePRManager` (the `release-prs` slot: drives Release Please PRs of `release-please`-mode repos through `hub_release_prs`, syncing `BEHIND` branches with `UpdateBranch`, running at most one close/reopen CI nudge per head SHA, raising `release-pr-merge` approval cards for major or human-policy merges, merging one PR per repo at a time, and verifying the post-merge release workflow on the merge commit) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` and `DefectWebhookRegistry` (webhook secrets and scope), `HubDefectsAdapter` (wires `DefectsFlow` to every hub repository, its Dolt tracker, the `hubcloseout` bare mirrors for origin correlation, and `PostDeploy`), `DeployRunner` (runs a deploy once its approval is decided, then `PostDeploy`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
+| `internal/hubsupervisor` | Server-hosted supervisor flow host: runs the enabled subset of the `vault`, `alerts`, `unblock`, `closeout`, `renovate`, `deploy` and `defects` flows, the silent `ReleaseTrainWatcher` (returns a repo to `patch-only` on `.0` tags with audit and SSE, no approval card), `BranchSyncer` (continuous branch sync for held PRs), `StaleReconciler` (closes or parks supervisor escalations and withdraws pending `hub_approvals` cards whose bead closed, whose PR merged, closed or moved head, or that an active fix bead already covers, and closes an open `renovate-fix` bead whose PR is no longer open, removing its drain and aborting its lease; it also prunes level-flow escalations a successful server run stopped reporting) and, when configured, `ReleasePRManager` (the `release-prs` slot: drives Release Please PRs of `release-please`-mode repos through `hub_release_prs`, syncing `BEHIND` branches with `UpdateBranch`, running at most one close/reopen CI nudge per head SHA, raising `release-pr-merge` approval cards for major or human-policy merges, merging one PR per repo at a time, and verifying the post-merge release workflow on the merge commit) and, when `Options.ReleasePipeline` is set, `ReleasePipelineManager` (the `release-pipeline` slot: drives the `hub_release_plans` of pipeline-enabled repositories from admission through RC qualification, Ring 0b staging via `DeployRunner.RunStaging`, promotion and the Ring 1 production soak; applies decided `release-plan-approve` and `release-promote` cards; handles soak results through `HandleSoakFailure` and `HandleSoakHealthy`; and is the `AttestationGate` that holds `ReleasePRManager` until a Release Please PR's exact head SHA is qualified) on server-native adapters, including `ServerUnblockSource`, which reports the parked runs of live clients and the parked drained beads of hub repositories (status `blocked`, or labelled `needs-human` or `claim-replication-halted`) with their open and closed blockers and the open-or-gone state of the PRs they name, beside the dispatcher and closeout runner over the same bare mirrors. It also owns `HubActionRelay` (guarded hub drain admission), `WebhookRegistry` and `DefectWebhookRegistry` (webhook secrets and scope), `HubDefectsAdapter` (wires `DefectsFlow` to every hub repository, its Dolt tracker, the `hubcloseout` bare mirrors for origin correlation, and `PostDeploy`), `DeployRunner` (runs a deploy once its approval is decided, then `PostDeploy`) and `HubRenovateApprovals` (creates and withdraws `renovate-merge` cards in `hub_approvals`, with an SSE `approvals` update) |
 | `internal/releasetrain` | Standard-library-only pull-request classification for the release-train gate (Conventional Commit titles; Release Please PRs by title version, with major or ambiguous versions failing closed to `ClassReleaseMajor`), the `DepMatcher` for dependency-update PRs, and the release-plan and readiness checks (`CheckActivePlan` over an `ActivePlanGate`, `CheckReadiness` over a `ReadinessGate`) that `hubcloseout.CheckMerge` applies |
 | `internal/releaseplan` | Pure decision logic of the release pipeline, with no I/O and no dependency beyond the standard library and `internal/releasetrain`: the deterministic risk scorer (`ScoreCandidate` sorts a candidate into the `patch`, `batchable` or `solo` train), the `go/parser` detector of `internal/hubstore/migrations.go` version collisions, the shared `release-plan-approve` and `release-promote` approval card contracts, and the `lotan.release.readiness/v1` attestation, which `AttestationSatisfied` accepts only for the exact head SHA (passed, or waived by an admin with a reason). `NewReadinessGate` builds the gate `CheckMerge` enforces |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, and runs argv without a shell under a scrubbed environment. A deploy (`Execute`) refuses on `deploy_hold` or missing approval. An adapter may also declare a verify command (`ExecuteVerify`, a read-only post-deploy check), a rollback command and a soak window. `ExecuteRollback` is the emergency path: it ignores `deploy_hold` and approval, restores the previous deploy SHA, then re-runs verify. A rollback that does not verify comes back as `FailedRollback` for the caller to escalate |
@@ -554,6 +554,32 @@ unavailable instead of running the agent unsandboxed.
   `defect-rollback-failed`. The halt lives in `hub_flow_state` and lifts only
   on an explicit operator resume (`POST /api/v1/repos/{repoId}/defects/resume`
   on the hub).
+- **Release attestation hold.** For a repository whose release pipeline
+  policy requires attestation, `ReleasePRManager` asks the `AttestationGate`
+  (`ReleasePipelineManager.CheckReleasePR`) before it merges or raises a merge
+  card. It first supersedes the component's qualifications pinned to any other
+  head. The PR stays `held` until the latest qualification of its exact head SHA
+  passed (with Ring 0b staging when the plan requires it) or holds an admin
+  waiver, and, for a solo plan or a major bump, the `release-promote` card for
+  that head is approved. A gate read error also holds the row. The same
+  `ReleaseReadiness` gate rides the merge request into `hubcloseout.CheckMerge`.
+- **RC cycle cap.** `ReleasePipelineManager` counts each failed RC
+  qualification once, files and drains a repro-first bug bead, and returns the
+  plan to `active` for a fix. After at most `MaxRCCyclesCeiling` (2) cycles, or
+  fewer by policy or plan, the plan goes `needs_human` and wakes
+  `rc-qualification-exhausted`; automated cycles stop until a person fixes the
+  head or an admin waives the RC. A failed Ring 0b staging deploy fails the
+  qualification. Staging still refuses on `deploy_hold` or a missing approval,
+  and only a person's `release-plan-approve` decision counts as one.
+- **Release soak freeze.** `HandleSoakFailure` fails closed first: it sets
+  `release_hold` and `patch-only` and freezes the repository's queued plans
+  (`FreezeQueuedReleasePlans`) before anything else. It then rolls the release
+  back once through the lgw5 rollback (`hubserver.PostDeploy`), files and
+  drains a repro-first fix bead with a `caused-by` edge to the originating epic
+  (P0 when the rollback did not verify), audits `release_promo.soak_failed`,
+  and raises the urgent `release-soak-freeze` wake. A missing soak, rollbacker
+  or unverified rollback records `rollback_failed` and keeps every hold for a
+  person. The handler is idempotent and resumes an interrupted run.
 - `internal/reload` never re-execs into a binary or configuration that would
   not start.
 - A worker that reports or renews an expired, reassigned, or unknown lease
@@ -768,6 +794,14 @@ unavailable instead of running the agent unsandboxed.
   `release-pr-conflict` once per (head, base) pair. A forge rate limit ends the
   tick and pauses the manager until the retry time, and a failing repository
   does not stop the others.
+- **Release pipeline.** `ReleasePipelineManager` reconciles each enabled
+  repository's live plans oldest first, and a failing repository does not stop
+  the others; its errors are joined. A plan transition re-reads the row and
+  skips the write when another writer moved it, so the next tick sees the new
+  state. A plan that requires staging without a staging adapter or deploy
+  runner wakes `release-staging-blocked`, and an RC failure with no bug bead
+  filed wakes `rc-qualification-failed`. A head move withdraws
+  the plan's pending `release-promote` cards for the old head.
 - **Forge rate limits.** A `hubforge.Client` keeps one backoff for its whole
   installation. A `429`, a rate-limited `403`, or a near-exhausted
   `X-RateLimit-Remaining` sets it until the forge's reset time. Until then,
@@ -894,6 +928,9 @@ unavailable instead of running the agent unsandboxed.
   `internal/hubsupervisor`, runs only the flows that `[flows.*]` enables, plus
   the release-train watcher, the branch syncer, the stale reconciler, and (when a server forge and at
   least one `release-please`-mode repository are configured) `ReleasePRManager`.
+  `ReleasePipelineManager` runs only when `Options.ReleasePipeline` is set and
+  acts only on repositories whose policy enables it; `internal/hubcmd` does not
+  set it yet, so the pipeline is off on a running hub.
   Every flow except `vault` defaults to off, and the server refuses an unknown
   flow name.
 - The branch syncer never touches drafts, Release Please pull requests, or
