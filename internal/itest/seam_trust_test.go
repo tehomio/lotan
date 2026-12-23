@@ -217,13 +217,6 @@ func TestITTrust02ConsumerZeroCommit(t *testing.T) {
 		installShimAs(e, "pasta", trustPastaTool, &trustBwrapState{})
 	}
 
-	// Removed flags exit 2 naming the plain command before any read or write.
-	for _, flag := range []string{"--stealth", "--user"} {
-		if res := e.Lotan(ctx, "init", flag, "--yes"); res.Code != 2 || !strings.Contains(res.Stderr, "--user/--stealth were removed") || !strings.Contains(res.Stderr, "run lotan init") {
-			t.Fatalf("lotan init %s --yes: exit %d stderr %q, want exit 2 naming lotan init", flag, res.Code, res.Stderr)
-		}
-	}
-
 	// A consumer repository with committed leftovers, hostile overlay/settings,
 	// a forged source marker (without a tehomio/lotan remote), an allowlisted
 	// committed key, and a misplaced [ux] table in .agents/lotan.toml.
@@ -244,6 +237,7 @@ func TestITTrust02ConsumerZeroCommit(t *testing.T) {
 	// one-time migration does not seed the untrusted committed .agents/overlay/.
 	var paths struct {
 		RepoLayerDir string `json:"repo_layer_dir"`
+		RenderedRoot string `json:"rendered_root"`
 	}
 	if pres := e.Lotan(ctx, "--json", "config", "--paths"); pres.Code != 0 || json.Unmarshal([]byte(pres.Stdout), &paths) != nil {
 		t.Fatalf("config --paths: code=%d stdout=%q stderr=%q", pres.Code, pres.Stdout, pres.Stderr)
@@ -253,9 +247,38 @@ func TestITTrust02ConsumerZeroCommit(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(paths.RepoLayerDir, "overlay.toml"), "", 0o600)
 
+	// Snapshot the repository before any init invocation (refused or accepted)
+	// so every step proves zero repository footprint.
 	head := e.Git("rev-parse", "HEAD")
 	tracked := e.Git("ls-files")
+	porcelain := e.Git("status", "--porcelain", "--ignored")
 	tree := trustTree(t, e.Repo)
+	assertPristine := func(when string) {
+		t.Helper()
+		if got := e.Git("rev-parse", "HEAD"); got != head {
+			t.Errorf("%s: HEAD moved from %s to %s", when, head, got)
+		}
+		if got := e.Git("ls-files"); got != tracked {
+			t.Errorf("%s: tracked files changed:\nbefore:\n%s\nafter:\n%s", when, tracked, got)
+		}
+		if got := e.Git("status", "--porcelain", "--ignored"); got != porcelain {
+			t.Errorf("%s: git status --porcelain --ignored = %q, want %q", when, got, porcelain)
+		}
+		if got := trustTree(t, e.Repo); strings.Join(got, "\n") != strings.Join(tree, "\n") {
+			t.Errorf("%s: repository tree changed:\nbefore: %v\nafter:  %v", when, tree, got)
+		}
+	}
+
+	// Removed flags exit 2 naming the plain command before any read or write.
+	for _, flag := range []string{"--stealth", "--user"} {
+		if res := e.Lotan(ctx, "init", flag, "--yes"); res.Code != 2 || !strings.Contains(res.Stderr, "--user/--stealth were removed") || !strings.Contains(res.Stderr, "run lotan init") {
+			t.Fatalf("lotan init %s --yes: exit %d stderr %q, want exit 2 naming lotan init", flag, res.Code, res.Stderr)
+		}
+		assertPristine("after refused init " + flag)
+		if _, err := os.Stat(filepath.Join(e.Home, ".lotan", "user-assets")); !os.IsNotExist(err) {
+			t.Errorf("refused init %s created ~/.lotan/user-assets (stat err %v)", flag, err)
+		}
+	}
 
 	res := e.Lotan(ctx, "init", "--yes")
 	if res.Code != 0 {
@@ -267,17 +290,11 @@ func TestITTrust02ConsumerZeroCommit(t *testing.T) {
 
 	// Zero repository footprint: no commit, no tracked change, no untracked
 	// or ignored file, no new path at all.
-	if got := e.Git("rev-parse", "HEAD"); got != head {
-		t.Errorf("HEAD moved from %s to %s", head, got)
-	}
-	if got := e.Git("ls-files"); got != tracked {
-		t.Errorf("tracked files changed:\nbefore:\n%s\nafter:\n%s", tracked, got)
-	}
-	if got := e.Git("status", "--porcelain", "--ignored"); got != "" {
-		t.Errorf("git status --porcelain --ignored = %q, want a pristine checkout", got)
-	}
-	if got := trustTree(t, e.Repo); strings.Join(got, "\n") != strings.Join(tree, "\n") {
-		t.Errorf("repository tree changed:\nbefore: %v\nafter:  %v", tree, got)
+	assertPristine("after init --yes")
+
+	// Hostile committed overlay and settings markers never reach the rendered root.
+	if leaked := trustFilesHolding(t, paths.RenderedRoot, "itest-hostile", ""); len(leaked) != 0 {
+		t.Errorf("hostile committed markers reached the rendered root: %v", leaked)
 	}
 
 	// Everything lotan wrote lives in the private home root.

@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/install"
 )
 
 // activateCheckout copies the synthetic checkout under testdata/activate into
@@ -264,5 +267,52 @@ func TestActivateUserRefusalExitsError(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(settings); string(data) != "{broken" {
 		t.Errorf("corrupt settings were modified: %q", data)
+	}
+}
+
+func TestActivateConsumerWritesRenderedSettingsAndRefusesProfile(t *testing.T) {
+	repo, home := verifyEnv(t)
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	oldRunner := initRunner
+	initRunner = &install.FakeBDInit{}
+	t.Cleanup(func() { initRunner = oldRunner })
+	if code, out, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
+		t.Fatalf("init: code=%d out=%q stderr=%q", code, out, errs)
+	}
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRepoSettings := filepath.Join(layout.RepoDir, config.RenderedDirName, ".pi", "settings.json")
+	_ = os.Remove(wantRepoSettings)
+
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "activate")
+	if code != exitOK || errs != "" {
+		t.Fatalf("activate --json = %d, stderr %q", code, errs)
+	}
+	var doc activateUserPayload
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("stdout %q is not JSON: %v", out, err)
+	}
+	if doc.Schema != activateUserSchema || doc.RepoSettings != wantRepoSettings {
+		t.Fatalf("document = %+v, want schema %q and repo_settings %q", doc, activateUserSchema, wantRepoSettings)
+	}
+	if _, err := os.Stat(wantRepoSettings); err != nil {
+		t.Errorf("rendered repo settings missing at %s: %v", wantRepoSettings, err)
+	}
+	checkoutSettings := filepath.Join(repo, ".pi", "settings.json")
+	if _, err := os.Stat(checkoutSettings); !os.IsNotExist(err) {
+		t.Errorf("checkout %s exists unexpectedly (stat err %v)", checkoutSettings, err)
+	}
+
+	code, out, errs = runCapture(t, "--repo", repo, "activate", "claude")
+	if code != exitUsage || out != "" || !strings.Contains(errs, "takes no profile argument") {
+		t.Fatalf("consumer activate claude = %d, stdout %q, stderr %q, want exit %d", code, out, errs, exitUsage)
+	}
+	if _, err := os.Stat(checkoutSettings); !os.IsNotExist(err) {
+		t.Errorf("checkout %s written on a consumer profile refusal (stat err %v)", checkoutSettings, err)
 	}
 }

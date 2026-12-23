@@ -294,9 +294,6 @@ func TestInitUsageAndArgv(t *testing.T) {
 			t.Errorf("init -h: code=%d missing %q", code, w)
 		}
 	}
-	if strings.Contains(out, "--user") || strings.Contains(out, "--stealth") {
-		t.Errorf("init -h should not list removed flags:\n%s", out)
-	}
 	for _, a := range [][]string{{"init", "extra"}, {"init", "--nope"}} {
 		if c, _, _ := runCapture(t, a...); c != exitUsage {
 			t.Errorf("%v = %d", a, c)

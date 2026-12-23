@@ -1,6 +1,7 @@
 package update
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -364,5 +365,50 @@ func TestReleaseWatchSwappedChildExit2HealsOnRestartedStartReconcile(t *testing.
 	}
 	if _, err := os.Stat(filepath.Join(tg.Root, ".lotan", "workflows", "lotan-build.md")); err != nil {
 		t.Fatalf("user core not installed by start reconcile: %v", err)
+	}
+}
+
+// Errors from BeforeReconcile and AfterReconcile warn without stopping the
+// target reconcile, recording the release, or running AfterReconcile.
+func TestReleaseWatchHookErrorsWarnWithoutStoppingReconcile(t *testing.T) {
+	isolateHome(t)
+	isolateState(t)
+	tg := install.Target{Scope: install.ScopeUser, Root: t.TempDir(), Harness: testHarness(t)}
+	installPayload(t, tg)
+	victim := tg.Path(".lotan/personas/architect.md")
+	want := readString(t, victim)
+	if err := os.WriteFile(victim, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var afterRan bool
+	var notes []string
+	w := NewReleaseWatch(nil, Request{
+		Current:         "1.2.0",
+		Targets:         []install.Target{tg},
+		BeforeReconcile: func() error { return errors.New("migrate boom") },
+		AfterReconcile: func() error {
+			afterRan = true
+			return errors.New("refresh boom")
+		},
+	}, func(m string) { notes = append(notes, m) })
+	w.apply = func(Request) (Result, error) { return Result{From: "1.2.0", To: "1.2.0"}, nil }
+	w.Poll()
+	if !afterRan {
+		t.Fatal("AfterReconcile did not run after BeforeReconcile error")
+	}
+	if got := readString(t, victim); got != want {
+		t.Fatalf("victim not reconciled after BeforeReconcile error: %q", got)
+	}
+	if got := recorded(t, tg); got != "1.2.0" {
+		t.Fatalf("recorded = %q, want 1.2.0", got)
+	}
+	joined := strings.Join(notes, "\n")
+	for _, wantMsg := range []string{
+		"release watch: user-layout migration failed: migrate boom",
+		"release watch: post-reconcile refresh failed: refresh boom",
+	} {
+		if !strings.Contains(joined, wantMsg) {
+			t.Errorf("notes missing %q:\n%s", wantMsg, joined)
+		}
 	}
 }

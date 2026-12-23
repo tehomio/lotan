@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/conductor"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/fleets"
@@ -155,27 +156,6 @@ func TestConductReleaseWatchNoReloadKeepsTypedNil(t *testing.T) {
 	}
 }
 
-func TestConductReleaseWatchUserRootEqualsRepoRootDedupes(t *testing.T) {
-	source, err := reload.New(config.DefaultConfig(t.TempDir()), "")
-	if err != nil || source == nil {
-		t.Fatalf("reload.New = %v, %v", source, err)
-	}
-	dir := t.TempDir()
-	repo := filepath.Join(dir, ".lotan", "user-assets") // the user core root
-	if err := os.MkdirAll(repo, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	got, _, _ := conductReleaseWatchServeAt(t, "1.2.0", source, dir, repo)
-	rw, ok := got.(*update.ReleaseWatch)
-	if !ok {
-		t.Fatalf("seamsFor got %T, want *update.ReleaseWatch", got)
-	}
-	targets := rw.Request().Targets
-	if len(targets) != 1 || targets[0].Scope != install.ScopeUser {
-		t.Fatalf("targets = %+v, want exactly the user scope", targets)
-	}
-}
-
 func TestConductReleaseWatchSourceRepoSkipsRepoScope(t *testing.T) {
 	source, err := reload.New(config.DefaultConfig(t.TempDir()), "")
 	if err != nil || source == nil {
@@ -196,6 +176,13 @@ func TestConductReleaseWatchSourceRepoSkipsRepoScope(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	formula := filepath.Join(repo, ".beads", "formulas", "lotan-build.formula.toml")
+	if err := os.MkdirAll(filepath.Dir(formula), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(formula, []byte("formula = \"lotan-build\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	_, _ = emitCapture(t)
 	got, home, _ := conductReleaseWatchServeAt(t, "1.2.0", source, t.TempDir(), repo)
 	rw, ok := got.(*update.ReleaseWatch)
@@ -207,17 +194,70 @@ func TestConductReleaseWatchSourceRepoSkipsRepoScope(t *testing.T) {
 	if req.RepoRoot != repo || !reflect.DeepEqual(req.Targets, want) {
 		t.Fatalf("request = %+v, want repo %q and only the user target %+v", req, repo, want)
 	}
+	if err := req.AfterReconcile(); err != nil {
+		t.Fatalf("AfterReconcile: %v", err)
+	}
+	if _, err := os.Stat(formula); err != nil {
+		t.Fatalf("source repo checkout formula removed by AfterReconcile: %v", err)
+	}
 }
 
-func TestConductReleaseWatchConsumerRepoHasNoSkipNotice(t *testing.T) {
+func TestConductReleaseWatchAfterReconcileRefreshesRenderAndRetiresCheckout(t *testing.T) {
 	source, err := reload.New(config.DefaultConfig(t.TempDir()), "")
 	if err != nil || source == nil {
 		t.Fatalf("reload.New = %v, %v", source, err)
 	}
-	_, diag := emitCapture(t)
-	conductReleaseWatchServe(t, "1.2.0", source)
-	if strings.Contains(diag.String(), "repo-local scope skipped") {
-		t.Fatalf("stderr = %q, want no skip notice for a consumer repository", diag.String())
+	repo, home := verifyEnv(t)
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	oldRunner := initRunner
+	initRunner = &install.FakeBDInit{}
+	t.Cleanup(func() { initRunner = oldRunner })
+	if code, out, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
+		t.Fatalf("init: code=%d out=%q stderr=%q", code, out, errs)
+	}
+	if code, out, errs := runCapture(t, "repo", "register", repo); code != exitOK {
+		t.Fatalf("repo register: code=%d out=%q stderr=%q", code, out, errs)
+	}
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderedAdapter := filepath.Join(layout.RepoDir, config.RenderedDirName, ".agents", "agents", "architect.md")
+	wantAdapter, err := os.ReadFile(renderedAdapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(renderedAdapter, []byte(adapters.GeneratedMarker+"\nstale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	formula := filepath.Join(repo, ".beads", "formulas", "lotan-build.formula.toml")
+	if err := os.MkdirAll(filepath.Dir(formula), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(formula, []byte("formula = \"lotan-build\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, _, _ := conductReleaseWatchServeAt(t, "1.2.0", source, home, repo)
+	rw, ok := got.(*update.ReleaseWatch)
+	if !ok {
+		t.Fatalf("seamsFor got %T, want *update.ReleaseWatch", got)
+	}
+	if err := rw.Request().AfterReconcile(); err != nil {
+		t.Fatalf("AfterReconcile: %v", err)
+	}
+	gotAdapter, err := os.ReadFile(renderedAdapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotAdapter) != string(wantAdapter) {
+		t.Errorf("rendered adapter not refreshed by AfterReconcile")
+	}
+	if _, err := os.Stat(formula); !os.IsNotExist(err) {
+		t.Errorf("untracked checkout formula still exists after AfterReconcile (stat err %v)", err)
 	}
 }
 

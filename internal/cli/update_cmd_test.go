@@ -271,7 +271,7 @@ func TestUpdateChildContract(t *testing.T) {
 func TestUpdateHelpAndExtras(t *testing.T) {
 	repo, _ := verifyEnv(t)
 	code, out, _ := runCapture(t, "--repo", repo, "update", "-h")
-	if code != exitOK || !strings.Contains(out, "--assets-only") || strings.Contains(out, "--user") {
+	if code != exitOK || !strings.Contains(out, "--assets-only") {
 		t.Fatalf("help %d %q", code, out)
 	}
 	if code, _, _ := runCapture(t, "--repo", repo, "update", "extra"); code != exitError {

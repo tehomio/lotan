@@ -20,9 +20,9 @@ func fakeSandboxHost(goos string, binaries ...string) sandbox.Host {
 	}}
 }
 
-// stealthSandboxRepo runs `init --yes` in a consumer git repo against a host
+// consumerSandboxRepo runs `init --yes` in a consumer git repo against a host
 // with the given sandbox binaries and returns the repo.
-func stealthSandboxRepo(t *testing.T, binaries ...string) string {
+func consumerSandboxRepo(t *testing.T, binaries ...string) string {
 	t.Helper()
 	repo, home := verifyEnv(t)
 	if err := os.Chmod(home, 0o700); err != nil {
@@ -45,11 +45,11 @@ func setVerifySandboxHost(t *testing.T, h sandbox.Host) {
 	t.Cleanup(func() { verifySandboxHost = old })
 }
 
-// TestVerifyWarnsOnUnsandboxedStealthWithoutFailing: stealth mode with no
+// TestVerifyWarnsOnUnsandboxedConsumerWithoutFailing: consumer mode with no
 // sandbox backend verifies clean (exit 0) but carries a warning, in JSON and
 // text.
-func TestVerifyWarnsOnUnsandboxedStealthWithoutFailing(t *testing.T) {
-	repo := stealthSandboxRepo(t) // no bwrap: init leaves backend unset
+func TestVerifyWarnsOnUnsandboxedConsumerWithoutFailing(t *testing.T) {
+	repo := consumerSandboxRepo(t) // no bwrap: init leaves backend unset
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
 	code, p := runVerifyJSON(t, repo, false)
 	if code != exitOK || !p.OK || len(p.Findings) != 0 || len(p.Warnings) != 1 || p.Warnings[0].Check != "sandbox" {
@@ -64,7 +64,7 @@ func TestVerifyWarnsOnUnsandboxedStealthWithoutFailing(t *testing.T) {
 // TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide: a backend the host
 // cannot provide is a fatal finding; a provisioned one is silent.
 func TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide(t *testing.T) {
-	repo := stealthSandboxRepo(t, "bwrap") // init writes backend = "auto"
+	repo := consumerSandboxRepo(t, "bwrap") // init writes backend = "auto"
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
 	code, p := runVerifyJSON(t, repo, false)
 	if code != exitDrift || p.OK || len(p.Findings) != 1 || p.Findings[0].Check != "sandbox" || len(p.Warnings) != 0 {
@@ -84,7 +84,7 @@ func TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide(t *testing.T) {
 // TestVerifyStaysSilentOutsideConsumerWithoutASandbox: outside any repository
 // (user scope) and in the source repository without a configured sandbox,
 // verify reports no sandbox warning or finding.
-func TestVerifyStaysSilentOutsideStealthWithoutASandbox(t *testing.T) {
+func TestVerifyStaysSilentOutsideConsumerWithoutASandbox(t *testing.T) {
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
 	outside, _ := verifyEnv(t)
 	source, _ := verifyEnv(t)
@@ -113,7 +113,7 @@ func slicesHasCheck(fs []verifyFinding, check string) bool {
 // the CLI-owned wiring. allow_host_ports = [7555] is refused only when
 // [server] address names that port.
 func TestVerifyPassesTheConfiguredServerAddressIntoSandboxValidation(t *testing.T) {
-	repo := stealthSandboxRepo(t, "bwrap", "pasta")
+	repo := consumerSandboxRepo(t, "bwrap", "pasta")
 	setVerifySandboxHost(t, fakeSandboxHost("linux", "bwrap", "pasta"))
 	const sandboxCfg = "[repo]\nmode = \"stealth\"\n[tracker]\nshape = \"local\"\n" +
 		"[worker.sandbox]\nbackend = \"auto\"\nnetwork = \"isolated\"\nallow_host_ports = [7555]\n"

@@ -464,7 +464,6 @@ func TestITThrAgyFallbackLatch(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=agy-fallback-worktree-resolution
 	// itaudit:drift-reviewed=user-scope-default-install
-	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-THR-02",
 		Boundary: "throttle",
