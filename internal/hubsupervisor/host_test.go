@@ -16,6 +16,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubsupervisor"
 	"github.com/tehomio/lotan/internal/hubvault"
 	"github.com/tehomio/lotan/internal/model"
+	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -602,6 +603,47 @@ func TestHostRunFiresShortReleasePRsIntervalPromptly(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestHostAppliesReleasePlanApprovalOnlyWhenPipelineEnabled(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, hubsupervisor.ReleasePipelineRepoPolicy{})
+	putPlan(t, rig.st, hubstore.ReleasePlan{PlanID: "plan-1", State: hubstore.ReleasePlanDraft, TrainKind: hubstore.ReleaseTrainKindBatchable, RequiresPlanApproval: true})
+	h := newHost(t, hubsupervisor.Options{ReleasePipeline: rig.m})
+
+	// Not configured for the repo: the pipeline is a no-op.
+	if err := h.SyncReleasePipeline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cardID := releaseplan.PlanApprovalID(repoID, "plan-1")
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanDraft {
+		t.Fatalf("disabled pipeline moved the plan to %s", p.State)
+	}
+	if _, err := rig.st.GetApproval(ctx, cardID); !errors.Is(err, hubstore.ErrApprovalNotFound) {
+		t.Fatalf("disabled pipeline opened a card: %v", err)
+	}
+
+	// Enabled: the batchable plan asks for approval, and the approval
+	// activates it.
+	pol := pipelinePolicy()
+	rig.m.Policy = func(hubstore.Repo) hubsupervisor.ReleasePipelineRepoPolicy { return pol }
+	if err := h.SyncReleasePipeline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	card, err := rig.st.GetApproval(ctx, cardID)
+	if err != nil || card.Kind != releaseplan.PlanApproveKind || card.Status != hubstore.ApprovalPending {
+		t.Fatalf("plan card = %+v, %v; want a pending release-plan-approve card", card, err)
+	}
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanAwaitingPlanApproval {
+		t.Fatalf("plan = %s, want awaiting_plan_approval", p.State)
+	}
+	if err := rig.st.ResolveApproval(ctx, hubstore.ApprovalDecision{ApprovalID: cardID, Status: hubstore.ApprovalApproved, DecidedBy: "alice", Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	h.ApprovalDecided(ctx, card)
+	if p := getPlan(t, rig.st, "plan-1"); p.State != hubstore.ReleasePlanActive {
+		t.Fatalf("plan after approval = %s, want active", p.State)
+	}
 }
 
 func TestDeployRunnerRefusesCommitNotOnDefaultBranch(t *testing.T) {

@@ -8,7 +8,12 @@
 // (DeployRunner). A ReleaseTrainWatcher moves a repository to patch-only when
 // it cuts a .0 release, a BranchSyncer keeps held pull requests current
 // with their base, and a ReleasePRManager drives Release Please PRs from
-// discovery through merge to a verified release.
+// discovery through merge to a verified release. A ReleasePipelineManager,
+// when configured, drives release plans through RC qualification, Ring 0b
+// staging and the Ring 1 production soak, gates the ReleasePRManager on a
+// head_sha-pinned attestation (AttestationGate), freezes the train on a soak
+// failure (HandleSoakFailure), and applies the release-plan-approve and
+// release-promote approval decisions.
 //
 // A flow's happy path stays on the server. Every exception a flow raises is
 // delivered to the connected thin supervisors as a SupervisorWake through a
@@ -30,6 +35,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
@@ -84,6 +90,11 @@ type Options struct {
 	// ReleasePRs, when set, runs every ReleasePRsInterval.
 	ReleasePRs         *ReleasePRManager
 	ReleasePRsInterval time.Duration
+	// ReleasePipeline, when set, runs every ReleasePipelineInterval and
+	// receives the release-plan-approve and release-promote decisions; nil
+	// (the default) leaves the release pipeline off.
+	ReleasePipeline         *ReleasePipelineManager
+	ReleasePipelineInterval time.Duration
 	// Deploy, when set, executes approved deploys instead of waking the LLM.
 	Deploy *DeployRunner
 	// Webhooks, when set, configures push alert webhooks ingested via
@@ -123,6 +134,8 @@ type Host struct {
 	syncedAt  time.Time
 	releaseAt time.Time
 	staleAt   time.Time
+	// pipelineAt is the release pipeline manager's last run.
+	pipelineAt time.Time
 }
 
 type pendingWake struct {
@@ -154,6 +167,9 @@ func New(o Options) (*Host, error) {
 	if o.StaleInterval <= 0 {
 		o.StaleInterval = DefaultStaleReconcileInterval
 	}
+	if o.ReleasePipelineInterval <= 0 {
+		o.ReleasePipelineInterval = DefaultReleasePipelineInterval
+	}
 	if o.Tick <= 0 {
 		// A short configured interval must fire promptly, not a Tick late.
 		o.Tick = DefaultTick
@@ -169,17 +185,21 @@ func New(o Options) (*Host, error) {
 		if o.Stale != nil {
 			o.Tick = min(o.Tick, o.StaleInterval)
 		}
+		if o.ReleasePipeline != nil {
+			o.Tick = min(o.Tick, o.ReleasePipelineInterval)
+		}
 		o.Tick = max(o.Tick, minTick)
 	}
 	sems := map[string]chan struct{}{
 		ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1), StaleReconcileName: make(chan struct{}, 1),
-		ReleasePRsFlowName: make(chan struct{}, 1),
+		ReleasePRsFlowName: make(chan struct{}, 1), ReleasePipelineFlowName: make(chan struct{}, 1),
 	}
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
 	}
-	// The syncer's and the release PR manager's first run waits one
-	// interval, so startup does not race the registration of repositories.
+	// The syncer's, the release PR manager's and the release pipeline's
+	// first run waits one interval, so startup does not race the
+	// registration of repositories.
 	return &Host{
 		o:               o,
 		reg:             reg,
@@ -188,6 +208,7 @@ func New(o Options) (*Host, error) {
 		last:            map[string]time.Time{},
 		syncedAt:        o.Now(),
 		releaseAt:       o.Now(),
+		pipelineAt:      o.Now(),
 	}, nil
 }
 
@@ -260,6 +281,10 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	if staleDue {
 		h.staleAt = now
 	}
+	pipelineDue := h.o.ReleasePipeline != nil && now.Sub(h.pipelineAt) >= h.o.ReleasePipelineInterval && h.tryAcquire(ReleasePipelineFlowName)
+	if pipelineDue {
+		h.pipelineAt = now
+	}
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
@@ -289,6 +314,12 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 		wg.Go(func() {
 			defer h.release(StaleReconcileName)
 			h.logRun(StaleReconcileName, h.reconcileStale(ctx))
+		})
+	}
+	if pipelineDue {
+		wg.Go(func() {
+			defer h.release(ReleasePipelineFlowName)
+			h.logRun(ReleasePipelineFlowName, h.syncReleasePipeline(ctx))
 		})
 	}
 }
@@ -326,10 +357,12 @@ func (h *Host) RunFlow(ctx context.Context, name string) error {
 
 // QueueApprovalDecided enqueues a decided approval for asynchronous execution
 // inside Host.Run without blocking the caller (e.g. an HTTP /decide handler).
-// Non-deploy approvals are ignored; if the buffer is full, the decision is
-// dropped with a warning and settled on the next periodic deploy tick.
+// Deploy approvals, and release-plan-approve and release-promote approvals
+// when the release pipeline is hosted, are queued; others are ignored. If the
+// buffer is full, the decision is dropped with a warning and settled on the
+// next periodic deploy or release pipeline tick.
 func (h *Host) QueueApprovalDecided(a hubstore.Approval) {
-	if a.Kind != supervisorflows.DeployCardKind {
+	if a.Kind != supervisorflows.DeployCardKind && !h.releaseApproval(a) {
 		return
 	}
 	select {
@@ -382,9 +415,16 @@ func (h *Host) IngestAlertWebhook(ctx context.Context, source string, msgs []sup
 
 // ApprovalDecided runs the flow waiting on a decided approval; it is the
 // Hub's ApprovalDecided hook. A deploy decision runs the deploy flow now
-// rather than on its next tick. It runs synchronously, the whole deploy
+// rather than on its next tick. A release-plan-approve or release-promote
+// decision is applied by the release pipeline manager; an approved promotion
+// then runs the release PR manager at once, so the Release Please PR of the
+// promoted head is no longer held. It runs synchronously, the whole deploy
 // included, so a caller on a request path should dispatch it asynchronously.
 func (h *Host) ApprovalDecided(ctx context.Context, a hubstore.Approval) {
+	if h.releaseApproval(a) {
+		h.logRun(ReleasePipelineFlowName, h.releaseApprovalDecided(ctx, a))
+		return
+	}
 	if a.Kind != supervisorflows.DeployCardKind {
 		return
 	}
@@ -481,6 +521,91 @@ func (h *Host) syncBranches(ctx context.Context) error {
 	}
 	h.route(ctx, wakes)
 	return err
+}
+
+// releaseApproval reports whether a is a release pipeline approval the hosted
+// manager handles.
+func (h *Host) releaseApproval(a hubstore.Approval) bool {
+	return h.o.ReleasePipeline != nil && (a.Kind == releaseplan.PlanApproveKind || a.Kind == releaseplan.PromoteKind)
+}
+
+func (h *Host) releaseApprovalDecided(ctx context.Context, a hubstore.Approval) error {
+	if err := h.acquire(ctx, ReleasePipelineFlowName); err != nil {
+		return err
+	}
+	promoted, wakes, err := h.o.ReleasePipeline.ApprovalDecided(ctx, a)
+	h.release(ReleasePipelineFlowName)
+	h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
+	if promoted {
+		err = errors.Join(err, h.SyncReleasePRs(ctx))
+	}
+	return err
+}
+
+// SyncReleasePipeline runs the release pipeline manager once and routes its
+// wakes. It waits, until ctx ends, for a manager run already in flight.
+func (h *Host) SyncReleasePipeline(ctx context.Context) error {
+	if h.o.ReleasePipeline == nil {
+		return nil
+	}
+	if err := h.acquire(ctx, ReleasePipelineFlowName); err != nil {
+		return err
+	}
+	defer h.release(ReleasePipelineFlowName)
+	return h.syncReleasePipeline(ctx)
+}
+
+func (h *Host) syncReleasePipeline(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	wakes, err := h.o.ReleasePipeline.Tick(ctx)
+	h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
+	return err
+}
+
+// errNoReleasePipeline is returned by the soak handlers when no release
+// pipeline is hosted.
+var errNoReleasePipeline = errors.New("hubsupervisor: the release pipeline is not hosted")
+
+// HandleSoakFailure handles a failed Ring 1 production soak (the Hub's
+// soak-result route): rollback via lgw5, release_hold and patch-only, the
+// queued plans frozen, a repro-first fix bead drained, and the urgent
+// release-soak-freeze wake routed. It waits for a manager run in flight.
+func (h *Host) HandleSoakFailure(ctx context.Context, hubRepoID, promoID, reason string) (SoakFailureOutcome, error) {
+	if h.o.ReleasePipeline == nil {
+		return SoakFailureOutcome{PromoID: promoID}, errNoReleasePipeline
+	}
+	if err := h.acquire(ctx, ReleasePipelineFlowName); err != nil {
+		return SoakFailureOutcome{PromoID: promoID}, err
+	}
+	out, wakes, err := h.o.ReleasePipeline.HandleSoakFailure(ctx, hubRepoID, promoID, reason)
+	h.release(ReleasePipelineFlowName)
+	h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
+	return out, err
+}
+
+// HandleSoakHealthy records a healthy Ring 1 soak: Ring 2 opens and the plan
+// is released. It waits for a manager run in flight.
+func (h *Host) HandleSoakHealthy(ctx context.Context, hubRepoID, promoID string) error {
+	if h.o.ReleasePipeline == nil {
+		return errNoReleasePipeline
+	}
+	if err := h.acquire(ctx, ReleasePipelineFlowName); err != nil {
+		return err
+	}
+	wakes, err := h.o.ReleasePipeline.HandleSoakHealthy(ctx, hubRepoID, promoID)
+	h.release(ReleasePipelineFlowName)
+	h.routeNormalized(ctx, ReleasePipelineFlowName, wakes)
+	return err
+}
+
+// routeNormalized normalizes wakes with flow and routes them.
+func (h *Host) routeNormalized(ctx context.Context, flow string, wakes []supervisorflows.WakeException) {
+	now := h.o.Now()
+	for i := range wakes {
+		wakes[i] = wakes[i].Normalize(flow, now)
+	}
+	h.route(ctx, wakes)
 }
 
 // SyncReleasePRs runs the release PR manager once and routes its wakes. It
