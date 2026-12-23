@@ -106,6 +106,19 @@ func TestWorkerTokenIsRestrictedToItsRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Re-registering another repository's client identity under an
+	// authorized repo name is refused and leaves its session and repository
+	// intact (the Connect checks below still see it in org/repo-b); the
+	// token's own client re-registers as before.
+	takeover := registerFor("org/repo-b")
+	takeover.RepoName = "org/repo-a"
+	if _, err := hub.Register(withBearer(scoped), takeover); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Register taking over another repo's client = %v, want PermissionDenied", err)
+	}
+	again, err := hub.Register(withBearer(scoped), registerFor("ORG/repo-a"))
+	if err != nil || again.GetClientId() != reg.GetClientId() || connectErr(t, hub, testToken, regB) != nil {
+		t.Fatalf("own re-register = %v, %v; the foreign session must survive the refused takeover", again, err)
+	}
 	if err := connectErr(t, hub, scoped, regB); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("Connect to another repo's session = %v, want PermissionDenied", err)
 	}

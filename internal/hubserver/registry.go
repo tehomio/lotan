@@ -243,12 +243,25 @@ func (r *Registry) Register(req *hubpb.RegisterRequest) (clientID, sessionID str
 // standalone client). Free slots and held leases reset until the client
 // reports capacity again.
 func (r *Registry) RegisterDispatched(req *hubpb.RegisterRequest, hubRepoID string) (clientID, sessionID string) {
+	clientID, sessionID, _ = r.RegisterDispatchedAs(req, hubRepoID, nil)
+	return clientID, sessionID
+}
+
+// RegisterDispatchedAs is RegisterDispatched for a caller limited by admit:
+// when the derived client already exists and admit (when set) refuses its
+// registered repository name, nothing changes (the existing session is not
+// superseded) and ok is false; clientID is still returned. admit runs under
+// the registry lock: it must be pure.
+func (r *Registry) RegisterDispatchedAs(req *hubpb.RegisterRequest, hubRepoID string, admit func(repoName string) bool) (clientID, sessionID string, ok bool) {
 	clientID = ClientID(req.GetMachineId(), req.GetHost(), req.GetRepoKey(), req.GetStateDir())
-	sessionID = randomHex(16)
-	now := r.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c := r.clients[clientID]
+	if c != nil && admit != nil && !admit(c.repoName) {
+		return clientID, "", false
+	}
+	sessionID = randomHex(16)
+	now := r.now()
 	if c == nil {
 		c = &client{id: clientID, registeredAt: now}
 		r.clients[clientID] = c
@@ -263,7 +276,7 @@ func (r *Registry) RegisterDispatched(req *hubpb.RegisterRequest, hubRepoID stri
 	c.lastSeen = now
 	c.live = true
 	r.publishLocked(Change{Kind: ChangeClients, ClientID: clientID})
-	return clientID, sessionID
+	return clientID, sessionID, true
 }
 
 // lookupLocked resolves the current session of clientID.

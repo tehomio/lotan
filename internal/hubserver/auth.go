@@ -1005,7 +1005,8 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 		return s.supervisorRepoAllowed(w, r, p, hubRepoID)
 	case leaseID != "":
 		// An item route is scoped by the lease's own repo, never by the
-		// caller-supplied ?hub_repo_id=.
+		// caller-supplied ?hub_repo_id=. A foreign lease answers exactly
+		// like an unknown one: the refusal names the lease id only.
 		if s.opts.Store == nil {
 			writeError(w, http.StatusServiceUnavailable, "unavailable", "no hub store is configured")
 			return false
@@ -1015,10 +1016,18 @@ func (s *Server) supervisorAdmitted(w http.ResponseWriter, r *http.Request, p Pr
 			writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
 			return false
 		}
-		if err != nil {
-			return deny(fmt.Sprintf("token is not authorized for lease %q", leaseID))
+		if err == nil {
+			auditRepo = l.HubRepoID
+			repo, err := s.opts.Store.GetRepo(r.Context(), l.HubRepoID)
+			switch {
+			case err != nil && !errors.Is(err, hubstore.ErrNotFound):
+				writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
+				return false
+			case err == nil && p.AllowsRepo(repo.RepoName):
+				return true
+			}
 		}
-		return s.supervisorRepoAllowed(w, r, p, l.HubRepoID)
+		return deny(fmt.Sprintf("token is not authorized for lease %q", leaseID))
 	case seg[2] == "release-prs":
 		// Named by ?repo=: an unauthorized repo is refused here; omitted, the
 		// handler narrows the rows to the token's repositories.

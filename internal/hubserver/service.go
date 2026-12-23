@@ -115,7 +115,19 @@ func (s *Service) Register(ctx context.Context, req *hubpb.RegisterRequest) (*hu
 		}
 		hubRepoID = id
 	}
-	clientID, sessionID := s.reg.RegisterDispatched(req, hubRepoID)
+	// A scoped token may only re-register a client already recorded under a
+	// repository it covers: the check runs under the registry lock, so a
+	// foreign client's session is never superseded or renamed into scope.
+	// The refusal names only the caller-derived client id.
+	var admit func(string) bool
+	if p, _ := PrincipalFrom(ctx); !p.AllowsRepo("") {
+		admit = p.AllowsRepo
+	}
+	clientID, sessionID, ok := s.reg.RegisterDispatchedAs(req, hubRepoID, admit)
+	if !ok {
+		s.log.Info("client refused", "repo", req.GetRepoName(), "host", req.GetHost(), "client", clientID)
+		return nil, status.Errorf(codes.PermissionDenied, "token is not authorized for the repository of client %q", clientID)
+	}
 	s.log.Info("client registered", "client", clientID, "repo", req.GetRepoKey(), "host", req.GetHost(),
 		"version", req.GetClientVersion(), "hub_repo", hubRepoID)
 	resp := &hubpb.RegisterResponse{

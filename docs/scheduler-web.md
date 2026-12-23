@@ -1193,7 +1193,9 @@ before.
 - **gRPC.** `PaneDigest`, a worker `Connect` hello, and a `SupervisorConnect`
   hello that binds a client session, need the client's repository in scope,
   checked before the session; an unknown client is the same
-  `PermissionDenied`.
+  `PermissionDenied`. A scoped (admin or worker) `Register` whose identity
+  derives an existing client of a repository outside its scope is that same
+  `PermissionDenied`, and the existing session and repository stay intact.
 - **Push webhooks.** A scoped admin may post to
   `/api/v1/alerts/webhook/{source}` and `/api/v1/defects/ingest/{source}` only
   for a source whose repositories it covers, as a supervisor token may.
