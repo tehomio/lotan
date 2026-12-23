@@ -630,6 +630,42 @@ beginning `lotan: <n> of <m> allowance(s) journaled before the failure; not
 journaled: <bead>, <bead> …`, and exits 2; run `lotan drain allow` again for
 the beads not journaled.
 
+### lotan drain deploy-auth
+
+```sh
+lotan drain deploy-auth [--json] [--hub-token-file PATH] \
+  [--for DURATION | --expires RFC3339 | --no-expiry | --revoke] \
+  [--note NOTE] [repo]
+```
+
+Inspects (no mutation flag), grants or replaces (`--for`, `--expires`, or
+`--no-expiry`), or revokes (`--revoke`) a repository's blanket deploy
+authorization. There is no default TTL: a grant requires exactly one lifetime
+flag, with `--no-expiry` as the explicit opt-in for an open-ended grant. A
+re-grant replaces the active grant, and `--note` is at most 256 bytes.
+`--note` alone is refused (exit 2): it needs a grant or revocation flag.
+
+`--json` outputs `lotan.drain.deploy-auth/v1` with `schema`, `source`,
+`repo_root`, `hub_repo_id` (when hub-backed), `active`, `effective`, `status`
+(`none`, `active`, `expired`, `revoked`, or `unavailable`), `deploy_hold`,
+`hold_reason`, `reason`, `evaluated_at`, `grant` (`grant_id`, `granted_by`,
+`granted_at`, `expires_at`, `no_expiry`, `note`), and revocation fields
+(`revoked_by`, `revoked_at`, `revoke_note`). `effective` (`active && !deploy_hold`)
+is the only field a deploy gate may act on.
+
+**Standalone vs hub trust boundaries:**
+
+- **Worker panes (`$LOTAN_RUN`):** Mutations exit 2 inside a worker pane. A
+  worker pane may inspect only: under `$LOTAN_HUB_LEASE` it reads the read-only
+  hub mirror (`<StateDir>/hub-state/deploy-auth.json`), otherwise the hub
+  (`GET /api/v1/repos/{repoId}/deploy-auth`), otherwise the standalone
+  `_scheduler` journal.
+- **Hub-worker repositories:** Mutations (`PUT` / `DELETE /api/v1/repos/{repoId}/deploy-auth`)
+  go to `lotan-server` using its admin token (`--hub-token-file` or configured
+  hub admin token), never to the local journal.
+- **Standalone repositories:** Mutations and inspections read and write the
+  local `_scheduler` journal directly.
+
 ## Detached drain daemons
 
 `lotan drain start|stop|restart|logs` run a drain conductor (`lotan serve`)
