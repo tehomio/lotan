@@ -50,7 +50,7 @@ const (
 	maxSiblingBeads = 5
 	// rolloutActor is the principal name server-side post-deploy holds and
 	// soak writes carry.
-	rolloutActor = "lotan-server"
+	rolloutActor = ActorHubServer
 )
 
 // DefectWebhookHandler authenticates and ingests the defect webhooks of

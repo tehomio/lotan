@@ -51,8 +51,12 @@ func TestActorNamesReservedAndDeclaredActor(t *testing.T) {
 		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
 	})
 
-	// POST /api/v1/tokens (via MintToken) and LoadAuthConfig refuse the reserved built-in actor names.
-	for _, reserved := range []string{ActorAdminTokenFile, ActorDashboard, ActorInsecureNoAuth, ActorUnauthenticated, "Dashboard", "Unauthenticated"} {
+	// POST /api/v1/tokens (via MintToken) and LoadAuthConfig refuse the reserved built-in and hub actor names.
+	for _, reserved := range []string{
+		ActorAdminTokenFile, ActorDashboard, ActorInsecureNoAuth, ActorUnauthenticated,
+		ActorHubServer, ActorHubSupervisor, ActorHubCloseout, ActorHubServerReconcile,
+		"Dashboard", "Unauthenticated", "Lotan-Server", "HubSupervisor",
+	} {
 		code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken, `{"name":"`+reserved+`","role":"admin"}`)
 		if code != http.StatusBadRequest {
 			t.Fatalf("POST /tokens %q = %d, want 400", reserved, code)
@@ -831,4 +835,59 @@ func hasWarning(body map[string]any, want string) bool {
 		}
 	}
 	return slices.Contains(strs, want)
+}
+
+func TestHubAuditActorNeverEmptyAndUsesReservedHubName(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	seedRepo(t, st)
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st})
+
+	// Hub-initiated audit via WithHubActor uses ActorHubServer ("lotan-server"), never "unauthenticated".
+	if err := srv.audit(WithHubActor(ctx, ""), AuditEvent{
+		Repo: actionRepo, Action: "hub.rollback", Target: "promo-1", Outcome: AuditOK,
+	}); err != nil {
+		t.Fatalf("audit WithHubActor empty: %v", err)
+	}
+	if err := srv.audit(WithHubActor(ctx, ActorHubServerReconcile), AuditEvent{
+		Repo: actionRepo, Action: "hub.reconcile", Target: "b-1", Outcome: AuditOK,
+	}); err != nil {
+		t.Fatalf("audit WithHubActor reconcile: %v", err)
+	}
+	// A Principal with an empty Name still never writes an empty actorName.
+	emptyPrincipalCtx := context.WithValue(ctx, principalKey{}, Principal{Role: "system"})
+	if err := srv.audit(emptyPrincipalCtx, AuditEvent{
+		Repo: actionRepo, Action: "hub.empty_name", Target: "t-1", Outcome: AuditOK,
+	}); err != nil {
+		t.Fatalf("audit empty principal name: %v", err)
+	}
+	// Direct store AppendAudit with empty ActorName fills hubstore.DefaultHubActor.
+	if _, err := st.AppendAudit(ctx, hubstore.AuditEntry{
+		At: time.Now().UTC(), HubRepoID: actionRepo, Action: "hub.direct_store", Target: "t-2", Outcome: AuditOK,
+	}); err != nil {
+		t.Fatalf("AppendAudit empty actor: %v", err)
+	}
+
+	rows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo))
+	byAction := map[string]map[string]any{}
+	for _, r := range rows {
+		if name, _ := r["actorName"].(string); strings.TrimSpace(name) == "" {
+			t.Fatalf("audit row has empty actorName: %v", r)
+		}
+		if a, ok := r["action"].(string); ok {
+			byAction[a] = r
+		}
+	}
+	if r := byAction["hub.rollback"]; r["actorName"] != ActorHubServer || r["actorRole"] != "system" {
+		t.Fatalf("hub.rollback row = %v, want actorName=%q actorRole=system", r, ActorHubServer)
+	}
+	if r := byAction["hub.reconcile"]; r["actorName"] != ActorHubServerReconcile || r["actorRole"] != "system" {
+		t.Fatalf("hub.reconcile row = %v, want actorName=%q actorRole=system", r, ActorHubServerReconcile)
+	}
+	if r := byAction["hub.empty_name"]; r["actorName"] != "system" {
+		t.Fatalf("hub.empty_name row = %v, want non-empty fallback actorName=system", r)
+	}
+	if r := byAction["hub.direct_store"]; r["actorName"] != ActorHubServer {
+		t.Fatalf("hub.direct_store row = %v, want actorName=%q", r, ActorHubServer)
+	}
 }

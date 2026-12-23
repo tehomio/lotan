@@ -1,10 +1,12 @@
 package hubserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/redact"
@@ -38,12 +40,25 @@ type AuditEvent struct {
 // errNoAuditStore reports that no store is configured to hold the audit trail.
 var errNoAuditStore = errors.New("no hub store is configured for the action audit")
 
+// WithHubActor attaches a hub-initiated system principal to ctx so server-side
+// audit rows are attributed to a reserved hub actor name rather than
+// ActorUnauthenticated. An empty name defaults to ActorHubServer.
+func WithHubActor(ctx context.Context, name string) context.Context {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = ActorHubServer
+	}
+	return context.WithValue(ctx, principalKey{}, Principal{Role: "system", Name: name})
+}
+
 // audit appends ev to hub_action_audit, attributed to the Principal on ctx
 // (an absent principal is recorded with an empty role and
-// ActorUnauthenticated). Denied and failed attempts are recorded like
-// successes. Reason and detail are secret-scrubbed (redact.Secrets) before
-// they are written. A returned error means the row is NOT durable; mutating
-// handlers must treat that as a failure rather than act unaudited.
+// ActorUnauthenticated; a principal with an empty name falls back to its role
+// or ActorHubServer so ActorName is never empty). Denied and failed attempts
+// are recorded like successes. Reason and detail are secret-scrubbed
+// (redact.Secrets) before they are written. A returned error means the row is
+// NOT durable; mutating handlers must treat that as a failure rather than act
+// unaudited.
 func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	if s.opts.Store == nil {
 		return errNoAuditStore
@@ -63,9 +78,11 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 		}
 	}
 	p, ok := PrincipalFrom(ctx)
-	actorName := p.Name
+	actorName := strings.TrimSpace(p.Name)
 	if !ok {
 		actorName = ActorUnauthenticated
+	} else if actorName == "" {
+		actorName = cmp.Or(strings.TrimSpace(p.Role), ActorHubServer)
 	}
 	_, err := s.opts.Store.AppendAudit(ctx, hubstore.AuditEntry{
 		At: s.auth.now(), ActorRole: p.Role, ActorName: actorName, ActorTokenID: p.TokenID,
