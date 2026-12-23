@@ -63,7 +63,7 @@ export function branchBadge(pr: ReleaseTrainPR): { tone: Tone; text: string } {
     return { tone: "danger", text: "Merge conflict" };
   }
   if (pr.syncStatus === "failed") return { tone: "danger", text: "Sync failed" };
-  if (status === "BEHIND") return { tone: "warn", text: `Behind ${pr.baseRef || "base"}` };
+  if (status === "BEHIND") return { tone: "neutral", text: `Behind ${pr.baseRef || "base"}` };
   if (status === "BLOCKED") return { tone: "warn", text: "Blocked by branch protection" };
   if (upper(pr.mergeable) !== "MERGEABLE") return { tone: "neutral", text: "Mergeability unknown" };
   return { tone: "ok", text: "Up to date" };

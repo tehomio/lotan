@@ -236,12 +236,12 @@ func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 	status := func(mergeable, state string) func(*supervisorforge.PRSummary) {
 		return func(p *supervisorforge.PRSummary) { p.Mergeable, p.MergeStateStatus = mergeable, state }
 	}
-	// Only a PR that is behind, dirty or conflicting is synced, by a merge
-	// and a plain push; a CLEAN one squash-merges directly.
+	// Only a dirty or conflicting PR is synced, by a merge and a plain push;
+	// a CLEAN or BEHIND one squash-merges directly.
 	for name, mut := range map[string]func(*supervisorforge.PRSummary){
-		"behind":      status("MERGEABLE", "BEHIND"),
-		"dirty":       status("MERGEABLE", "DIRTY"),
-		"conflicting": status("CONFLICTING", "DIRTY"),
+		"dirty":            status("MERGEABLE", "DIRTY"),
+		"conflicting":      status("CONFLICTING", "DIRTY"),
+		"conflicting only": status("conflicting", "BLOCKED"),
 	} {
 		h := newCoHarness(epicPR(gateMergedPR))
 		openPR(h, mut)
@@ -254,9 +254,19 @@ func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 		}
 	}
 
+	// A BEHIND (but MERGEABLE) PR is never synced; it squash-merges directly.
+	for _, state := range []string{"BEHIND", "behind"} {
+		h := newCoHarness(epicPR(gateMergedPR))
+		openPR(h, status("MERGEABLE", state))
+		wantKinds(t, h.tick(t))
+		if len(h.git.Calls) != 0 || len(h.forge.Merges) != 1 {
+			t.Fatalf("%s: calls = %v merges = %+v, want direct squash-merge and no sync", state, h.git.Calls, h.forge.Merges)
+		}
+	}
+
 	// A conflict wakes without pushing.
 	h := newCoHarness(epicPR(gateMergedPR))
-	openPR(h, status("MERGEABLE", "BEHIND"))
+	openPR(h, status("MERGEABLE", "DIRTY"))
 	h.git.Merge = MergeResult{Conflict: true, Files: []string{"a.go"}}
 	wantKinds(t, h.tick(t), WakeMergeConflict)
 	if slices.Contains(h.git.Calls, "push epic/e1") {
@@ -266,7 +276,7 @@ func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 	// After max_rebase_rounds merges no worktree is opened and the wake
 	// escalates.
 	h = newCoHarness(epicPR(gateMergedPR))
-	openPR(h, status("MERGEABLE", "BEHIND"))
+	openPR(h, status("MERGEABLE", "DIRTY"))
 	maxRounds := h.cfg.Closeout.MaxRebaseRounds
 	for range maxRounds {
 		wantKinds(t, h.tick(t))
@@ -425,6 +435,22 @@ func TestReleasePleasePRIsNudgedOnceThenMergedWhenGreen(t *testing.T) {
 	}
 }
 
+func TestReleasePleasePRMergeGateAcceptsCleanAndBehindOnly(t *testing.T) {
+	for state, wantMerge := range map[string]bool{
+		"CLEAN": true, "BEHIND": true, "behind": true,
+		"BLOCKED": false, "UNSTABLE": false, "UNKNOWN": false, "DIRTY": false, "": false,
+	} {
+		h := newCoHarness(releaseEpic("auto"))
+		openReleasePR(h)
+		h.forge.PRs[len(h.forge.PRs)-1].MergeStateStatus = state
+		h.gh.CI[coHead] = model.CiSuccess
+		wantKinds(t, h.tick(t))
+		if got := len(h.forge.Merges) == 1; got != wantMerge {
+			t.Fatalf("state %q: merges = %+v, want merged=%v", state, h.forge.Merges, wantMerge)
+		}
+	}
+}
+
 func TestReleasePRWaitsForAHumanWhenNotAutoAndWakesOnFailure(t *testing.T) {
 	h := newCoHarness(releaseEpic("human"))
 	openReleasePR(h)
@@ -528,12 +554,27 @@ func TestAcceptanceGateHoldsTheEpicMergeAfterArchiveAndSync(t *testing.T) {
 		t.Fatalf("calls = %v merges = %+v, want archive+push and no merge", h.git.Calls, h.forge.Merges)
 	}
 
-	// A behind branch is synced with origin/main before acceptance is judged.
+	// A dirty branch is synced with origin/main before acceptance is judged.
 	h = newCoHarness(accEpic(model.CloseoutAcceptanceRemediating, acceptance.StatusRemediating, coHead, ""))
-	openPR(h, func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "BEHIND" })
+	openPR(h, func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "DIRTY" })
 	wantKinds(t, h.tick(t))
 	if !slices.Equal(h.git.Calls, []string{"merge origin/main", "push epic/e1"}) || len(h.forge.Merges) != 0 {
 		t.Fatalf("calls = %v merges = %+v, want merge-sync and no merge", h.git.Calls, h.forge.Merges)
+	}
+
+	// A behind (but mergeable) branch is not synced: it just waits for
+	// acceptance, and merges once acceptance passed at the head.
+	h = newCoHarness(accEpic(model.CloseoutAcceptanceRemediating, acceptance.StatusRemediating, coHead, ""))
+	openPR(h, func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "BEHIND" })
+	wantKinds(t, h.tick(t))
+	if len(h.git.Calls) != 0 || len(h.forge.Merges) != 0 {
+		t.Fatalf("calls = %v merges = %+v, want no sync and no merge while remediating", h.git.Calls, h.forge.Merges)
+	}
+	h = newCoHarness(accEpic(model.CloseoutPROpen, acceptance.StatusPassed, coHead, ""))
+	openPR(h, func(p *supervisorforge.PRSummary) { p.MergeStateStatus = "BEHIND" })
+	wantKinds(t, h.tick(t))
+	if len(h.git.Calls) != 0 || len(h.forge.Merges) != 1 {
+		t.Fatalf("calls = %v merges = %+v, want direct merge without sync", h.git.Calls, h.forge.Merges)
 	}
 
 	// Green and clean never merges unless acceptance passed or was waived at

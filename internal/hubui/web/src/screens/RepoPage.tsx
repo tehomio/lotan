@@ -307,7 +307,7 @@ function releaseMergeBadge(pr: ReleasePRView): { tone: Tone; text: string } {
   const mergeable = norm(pr.mergeable);
   const status = norm(pr.mergeStateStatus);
   if (mergeable === "CONFLICTING" || status === "DIRTY") return { tone: "danger", text: "Merge conflict" };
-  if (status === "BEHIND") return { tone: "warn", text: `Behind ${pr.baseRef || "base"}` };
+  if (status === "BEHIND") return { tone: "neutral", text: `Behind ${pr.baseRef || "base"}` };
   if (status === "BLOCKED") return { tone: "warn", text: "Blocked by branch protection" };
   if (mergeable !== "MERGEABLE") return { tone: "neutral", text: "Mergeability unknown" };
   return { tone: "ok", text: "Mergeable" };

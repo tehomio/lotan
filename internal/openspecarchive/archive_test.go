@@ -60,6 +60,7 @@ func newRepo(t *testing.T, deltaReq string) string {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees
+// @spec-drift-reviewed: pr-sync-conflicts-only
 func TestArchiveSyncedMovesAndCommitsSkippingHooks(t *testing.T) {
 	requireGit(t)
 	hookSetups := map[string]func(t *testing.T, dir string){

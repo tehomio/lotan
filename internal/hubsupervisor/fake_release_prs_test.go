@@ -21,7 +21,6 @@ type fakeReleaseForge struct {
 	runs map[string][]github.WorkflowRun
 	// base is the base branch head.
 	base      string
-	updateErr map[int]error
 	mergeErr  error
 	listErr   error
 	closeErr  error
@@ -78,11 +77,6 @@ func (f *fakeReleaseForge) GetPR(_ context.Context, _ hubstore.Repo, number int)
 
 func (f *fakeReleaseForge) BranchHeadSHA(context.Context, hubstore.Repo, string) (string, error) {
 	return f.base, nil
-}
-
-func (f *fakeReleaseForge) UpdateBranch(_ context.Context, _ hubstore.Repo, number int, _ string) error {
-	f.calls = append(f.calls, fmt.Sprintf("update %d", number))
-	return f.updateErr[number]
 }
 
 func (f *fakeReleaseForge) ClosePR(_ context.Context, _ hubstore.Repo, number int, _ string) error {
