@@ -529,6 +529,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Config:     sup.Renovate,
 			Guardrails: c.Guardrails,
 			Override:   c.renovateOverride,
+			Owners:     deps.Store,
 		}
 		flows = append(flows, &supervisorflows.RenovateFlow{
 			StateStore: &hubsupervisor.HubRenovateStateStore{Store: deps.Store},

@@ -88,7 +88,8 @@ which journals the agent's lifetime and forwards signals.
   per hub repository or standalone client (`hub_supervisor_budgets`, removed
   with its repository), and versioned JSON state documents keyed by flow name
   and state key (`hub_flow_state`), covering hosted supervisor flows and
-  per-repository release-owner records (`flow_name = "release-owner"`). Defect
+  per-repository release-owner records (`flow_name = "release-owner"`) with
+  their highest issued generation (`release-owner-generation`). Defect
   state covers post-deploy soaks (`hub_deploy_soaks`), defects deduplicated by
   fingerprint (`hub_defects`), their ingested events (`hub_defect_events`), and
   retros (`hub_defect_retros`). These rows are keyed by repository ID without a
@@ -191,14 +192,20 @@ which journals the agent's lifetime and forwards signals.
   and unauthenticated calls use reserved actor names (`admin-token-file`,
   `dashboard`, `insecure-no-auth`, `unauthenticated`, `lotan-server`,
   `hubsupervisor`, `hubcloseout`, `lotan-server:reconcile`). `MintToken` and
-  `LoadAuthConfig` refuse those names for tokens. `internal/hubserver` records
+  `LoadAuthConfig` refuse those names for tokens. `IsReservedActorName` matches
+  them after NFKC normalization (`golang.org/x/text/unicode/norm`), removal of
+  invisible and whitespace runes, and case folding, so look-alikes match too.
+  Both also refuse token names containing control, format, default-ignorable or
+  variation-selector runes, or U+2800. `internal/hubserver` records
   audit rows without a `Principal` as `unauthenticated` with an empty role.
   Hub-initiated writes attach a reserved hub actor through `WithHubActor` (or
   `hubstore.DefaultHubActor`), so audit rows are never empty or
   `unauthenticated`.
   The optional `X-Lotan-Actor` header adds a
   validated `declaredActor` hint to `hub_action_audit` detail and never grants
-  authorization. `SupervisorInfo.credential_role` (`proto/lotan/hub/v1/http.proto`)
+  authorization. The `lotan` CLI never truncates the supervisor id in that
+  header. It warns once per process when `hubserver.ValidDeclaredActor` rejects
+  the id, so the hub drops the hint. `SupervisorInfo.credential_role` (`proto/lotan/hub/v1/http.proto`)
   exposes each connected supervisor's authenticated role. For Vault it stores
   token accessors, never
   token values. A minted lease token travels once, inside the worker's
@@ -406,7 +413,10 @@ which journals the agent's lifetime and forwards signals.
   rollbacks, fix-bead creation for listed epics, and listed or Release Please
   PR mutations. It also refuses supervisor tokens on release-plan creation and
   healthy soak reports. A non-owner admin receives a conflict warning and audit
-  marker on those routes and on admin-only release-pipeline mutations.
+  marker on those routes and on admin-only release-pipeline mutations. The
+  `ownerConflict` and `ownerName` audit detail appears on every outcome of a
+  non-owner admin action: success, denial (including acceptance-gate refusals), and failure.
+  `RenovateFlow` does not merge the owner's listed PRs or Release Please PRs.
   `ReleasePipelineManager` skips automatic admission, Ring 0b staging,
   promotion, and Ring 2 promotion, and records `waitingReason` on the plan.
   Manual plan freeze, qualification evidence recording (with auto-advance
@@ -536,7 +546,7 @@ answer "where does X live?".
 | `internal/releaseqa` | Layer 2 context-isolated, repo-read-only, diff-scoped `qa-breaker` RC QA (`Run`, `ParseVerdict`, `lotan.release.qa.run/v1`) over `internal/evalcore`: probes a booted RC `lotan-server` with an ephemeral token under a 15-minute ceiling and optional USD cap, and enforces a clean working tree and strict verdict allowlist |
 | `internal/hubdeploy` | Trusted deploy executor: runs only adapters from the server's own `--supervisor-config`, and runs argv without a shell under a scrubbed environment. A deploy (`Execute`) refuses on `deploy_hold`, a commit outside the default branch (`VerifyCommit`), or missing approval. An adapter may also declare a verify command (`ExecuteVerify`, a read-only post-deploy check), a rollback command and a soak window. `ExecuteRollback` is the emergency path: it ignores `deploy_hold` and approval, restores the previous deploy SHA, then re-runs verify. A rollback that does not verify comes back as `FailedRollback` for the caller to escalate |
 | `internal/defects` | Pure-Go escaped-defect core: the `lotan.defect.{event,origin,evidence,retro}/v1` schemas, redacting webhook normalization for ten vendor sources, fingerprints, deterministic circuit breakers (repro gate, repo caps, soak collapse, storm, recurrence, failed rollback), sanitized evidence, and Tier-2 guardrail eligibility; `DefectsFlow` in `internal/supervisorflows` consumes it |
-| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, defects, self_release) that run without an LLM wake. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, attributes each deployed defect to its originating epic through the `DefectsOrigins` port (`lotan.defect.origin/v1`: the soak's deploy bead, a deploy bead whose approval attestation names the commit, or the deployed merge commit's subject, each confirmed in the tracker and walked to an epic, else `legacy-unattributed`), files forward-fix beads with a non-blocking `caused-by` edge to that origin, and applies the `internal/defects` breakers before any drain. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals |
+| `internal/supervisorflows` | Deterministic supervisor flows (closeout, renovate, alerts, unblock, deploy, defects, self_release) that run without an LLM wake. `DefectsFlow` persists through the `hubstore` defect tables and `hub_flow_state`, attributes each deployed defect to its originating epic through the `DefectsOrigins` port (`lotan.defect.origin/v1`: the soak's deploy bead, a deploy bead whose approval attestation names the commit, or the deployed merge commit's subject, each confirmed in the tracker and walked to an epic, else `legacy-unattributed`), files forward-fix beads with a non-blocking `caused-by` edge to that origin, and applies the `internal/defects` breakers before any drain. `RenovateFlow` raises a `renovate-merge` approval card through its `RenovateApprovals` interface for a guardrail-blocked or green major PR, pinned to repo, PR number, head SHA, merge method and gate, and withdraws a pending card once its PR closes, merges, or moves to a new head. It never merges a `RenovateTarget`'s owner-held PRs (`ReleaseOwnerHeld`, `ReleaseOwnerPRs`, plus Release Please PRs) and merges nothing when `ReleaseOwnerHoldAll` is set. `UnblockFlow` raises an actionable `park-resolved` wake for a parked bead whose recorded prerequisites have all resolved; it never unparks the bead itself. `ParseReleasePRApprovalDetails` and `ReleasePRApprovalID` define the pinned payload and deterministic card ID for `release-pr-merge` approvals |
 | `internal/supervisorforge` | The supervisor's write boundary (head-SHA-pinned merge, pull-request edits, release reads), implemented by `gh` in the local supervisor and by `internal/hubforge` on the hub; the scheduler never imports it |
 | `internal/hubpb` | Generated protobuf code (gitignored) |
 | `internal/webview`, `internal/hubui` | The board view the client pushes; the embedded dashboard (including the per-repository and supervisor Release PRs panels and `release-pr-merge` approval cards, refreshed by `release-prs` and `approvals` SSE events) |
@@ -781,7 +791,12 @@ unavailable instead of running the agent unsandboxed.
   background managers. A supervisor token calling a release-owned guarded route
   answers `409 release-owned-by-other`, audits `denied`, and acts on nothing.
   An unreadable release-owner record answers `503` to a supervisor and proceeds
-  with a `release-owner-unreadable` warning for an admin. On qualification
+  with a `release-owner-unreadable` warning for an admin. A failed fix-bead
+  scope lookup (the parent walk toward a listed epic) follows the same split: `503`
+  to a supervisor, a `release-owner-scope-unchecked` warning for an admin.
+  `ServerRenovateTargets` reads the owner record through `ReleaseOwnerReader`;
+  when the record is unreadable, `RenovateFlow` merges no PR for that
+  repository. On qualification
   evidence recording, an unreadable owner record suppresses auto-advance to
   `promoting` while still storing the qualification. In `ReleasePipelineManager`,
   an unreadable owner record aborts the repository's reconcile pass or fails
@@ -1120,7 +1135,9 @@ unavailable instead of running the agent unsandboxed.
 - **Release ownership.** `SetReleaseOwner` (`internal/hubstore/release_owner.go`)
   updates `hub_flow_state` in one transaction with an optional
   `expectedGeneration` check (`ErrReleaseOwnerConflict`) and compare-and-swap on
-  `state_json`.
+  `state_json`. `SetReleaseOwner` and `DeleteReleaseOwner` keep the highest
+  generation issued in the `release-owner-generation` flow of `hub_flow_state`.
+  Generations therefore stay monotonic across deletion and corrupted-record repair.
 - **Release plans.** `ReleasePipelineStore` exposes only conditional plan writes
   (`UpdateReleasePlanIfState`), never an unconditional overwrite. A stale state
   returns `ErrReleasePlanConflict`. Manual plan freeze retries up to five times

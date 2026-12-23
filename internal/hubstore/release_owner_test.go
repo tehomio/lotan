@@ -112,6 +112,60 @@ func testReleaseOwnerGenerations(t *testing.T, st Store) {
 	}
 }
 
+func testReleaseOwnerGenerationMonotonic(t *testing.T, st Store) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	take := func(repo string, expected *int64) (ReleaseOwner, error) {
+		return st.SetReleaseOwner(ctx, ReleaseOwnerUpdate{
+			HubRepoID: repo, OwnerRole: RoleAdmin, OwnerName: "aaron", ExpectedGeneration: expected, Now: now,
+		})
+	}
+
+	// A generation is never reused after the owner record is deleted.
+	first, err := take("tehomio/mono", nil)
+	if err != nil || first.Generation != 1 {
+		t.Fatalf("first take = %+v, %v", first, err)
+	}
+	if err := st.DeleteReleaseOwner(ctx, "tehomio/mono"); err != nil {
+		t.Fatalf("DeleteReleaseOwner: %v", err)
+	}
+	second, err := take("tehomio/mono", nil)
+	if err != nil || second.Generation != 2 {
+		t.Fatalf("take after delete = %+v, %v", second, err)
+	}
+	stale := int64(1)
+	if _, err := take("tehomio/mono", &stale); !errors.Is(err, ErrReleaseOwnerConflict) {
+		t.Fatalf("stale expectedGeneration after delete = %v, want ErrReleaseOwnerConflict", err)
+	}
+
+	// Repairing a corrupt record keeps its readable generation as a floor.
+	if err := st.PutFlowState(ctx, FlowState{
+		FlowName: ReleaseOwnerFlowName, StateKey: "tehomio/mono",
+		StateJSON: `{"generation":7,"ownerRole":42}`, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("PutFlowState: %v", err)
+	}
+	repaired, err := take("tehomio/mono", nil)
+	if err != nil || repaired.Generation != 8 {
+		t.Fatalf("repair = %+v, %v; want generation 8", repaired, err)
+	}
+
+	// Deleting a corrupt record also records its readable generation.
+	if err := st.PutFlowState(ctx, FlowState{
+		FlowName: ReleaseOwnerFlowName, StateKey: "tehomio/mono",
+		StateJSON: `{"generation":20,"schema":"bogus"}`, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("PutFlowState: %v", err)
+	}
+	if err := st.DeleteReleaseOwner(ctx, "tehomio/mono"); err != nil {
+		t.Fatalf("DeleteReleaseOwner(corrupt): %v", err)
+	}
+	retaken, err := take("tehomio/mono", nil)
+	if err != nil || retaken.Generation != 21 {
+		t.Fatalf("take after corrupt delete = %+v, %v; want generation 21", retaken, err)
+	}
+}
+
 func testReleaseOwnerCorruptRecord(t *testing.T, st Store) {
 	ctx := context.Background()
 	start := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)

@@ -587,25 +587,33 @@ violation is refused on load naming the key, and `lotan verify` reports it. A
 home-local layer can set `enabled = false` to turn the sync off on one
 workstation without changing committed config.
 
+The Miro direct-MCP tools are granted to one persona only,
+`architecture-diagrammer`, which `deploy-close` spawns for `docs-arch-miro-sync`.
+`architecture-documenter`, which runs the pre-PR `docs-arch-update` step
+(Direct `arch-docs`, Full `docs-archive`) on every build, declares no `tools`
+allowlist and so keeps Pi's normal builtins and needs no MCP server: a Miro
+outage or expired login never stops it. Any `mcp:` entry turns Pi's `tools`
+into a strict allowlist that refuses the child launch when a selected server or
+tool is missing, so an unreachable or logged-out Miro server refuses only the
+`architecture-diagrammer` launch, which `deploy-close` records as a warning
+without changing the board or blocking closeout.
+
 When `[architecture.miro]` resolves to `enabled = true`, the Pi adapter renderer
 (`internal/adapters`: `RenderRepo`, `RenderRepoLayered`, `RenderStealth`) emits
-the Miro direct-MCP `tools` allowlist declared for `architecture-documenter`
-(its normal Pi builtins plus the five `mcp:miro/canvas_*` selectors). For a
+the `tools` allowlist declared for `architecture-diagrammer` (`read`, `bash`,
+`grep`, `find`, `ls` plus the five `mcp:miro/canvas_*` selectors). For a
 repo-scope install (`RenderRepo`), the grant follows the repository's
 `.agents/lifecycle.toml` so committed adapters stay machine-independent; a
 home-local override affects adapter rendering only in stealth or layered renders
-(`RenderStealth`, `RenderRepoLayered`). Consequently, a machine without a
-working Miro connection in a Miro-enabled repo cannot launch
-`architecture-documenter` until Miro is connected or the repository disables
-Miro. When `enabled` is `false` — including pure `Render`, user-scope renders,
-and repos without Miro configured — the renderer omits that `tools` key so Pi
-does not enforce a strict allowlist against a missing or disconnected Miro
-server. Under Pi's built-in MCP (`~/.pi/agent/mcp.json`, without
-`pi-mcp-adapter`), foreground direct subagent children connect configured
-`mcp.json` servers themselves; `async: true` is only required for servers
-registered by ambient extensions, so `architecture-documenter` runs under
-Lotan's foreground-only worker dispatch contract (`GrantsSentence`) without
-background delegation.
+(`RenderStealth`, `RenderRepoLayered`). When `enabled` is `false` — including
+pure `Render`, user-scope renders, and repos without Miro configured — the
+renderer omits that `tools` key so Pi does not enforce a strict allowlist
+against a missing or disconnected Miro server. Under Pi's built-in MCP
+(`~/.pi/agent/mcp.json`, without `pi-mcp-adapter`), foreground direct subagent
+children connect configured `mcp.json` servers themselves; `async: true` is only
+required for servers registered by ambient extensions, so
+`architecture-diagrammer` runs under Lotan's foreground-only worker dispatch
+contract (`GrantsSentence`) without background delegation.
 
 ## The `[ux]` table
 

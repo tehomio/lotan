@@ -562,6 +562,7 @@ func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
 func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 	st := openTestStore(t)
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
@@ -570,7 +571,6 @@ func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 		"lotan-server\u200b",
 		"\ufeffadmin-token-file",
 		"hubsupervisor\u200d",
-		"worker\u200b",
 		"lotan-server\ufe0f",
 		"lotan-server\U000e0100",
 		"lotan-server\u034f",
@@ -580,6 +580,8 @@ func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 		"lotan-server\u115f",
 		"lotan-server\u2800",
 		"worker\ufe0f",
+		"ｄａｓｈｂｏａｒｄ",
+		"worker\x1b",
 	} {
 		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken,
 			`{"name":`+strconv.Quote(name)+`,"role":"supervisor","repos":["*"]}`)
@@ -591,10 +593,20 @@ func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 		}
 	}
 
+	toks, err := st.ListTokens(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(toks) != 0 {
+		t.Fatalf("refused names stored %d tokens, want 0", len(toks))
+	}
+
 	for _, name := range []string{
 		"lotan-server\u200b",
 		"lotan-server\ufe0f",
 		"lotan-server\u2800",
+		"build\u200bbot",
+		"ｄａｓｈｂｏａｒｄ",
 	} {
 		cfg := writeAuthConfig(t, `
 [[workers]]
