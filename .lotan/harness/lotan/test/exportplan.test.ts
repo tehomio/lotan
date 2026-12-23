@@ -136,6 +136,7 @@ test("LOTAN_TELEMETRY_* keys in the environment are ignored", () => {
   assert.deepEqual(on(plan(env)), { traces: true, metrics: true, logs: true });
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension honours the disabled marker
 test("the disabled marker plans nothing whatever OTEL_* the environment holds", () => {
   const env = {
     OTEL_EXPORTER_OTLP_ENDPOINT: "https://env",
@@ -186,6 +187,7 @@ test("grpc: an endpoint path must be empty or /; user info, query and fragment a
   assert.equal(grpcEndpoint("https://h:4317/x"), undefined);
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension selects exporters like the Go processes
 test("the cleartext rule applies to each file endpoint carrying file headers, under both protocols", () => {
   // The reader already refuses such a file; settings built from raw values are refused here too.
   for (const key of ENDPOINT_KEYS) {

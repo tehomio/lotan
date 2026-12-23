@@ -106,6 +106,7 @@ test("an append past the segment limit rotates the active file to <signal>-<UTC 
   assert.equal(statSync(join(dir, rotated)).mode & 0o777, 0o600);
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension writes the local log while disabled
 test("the oldest rotated files are deleted so every *.jsonl stays within the cap", () => {
   const { log, dir, errors } = writer(400); // S = 50
   for (let i = 0; i < 40; i++) {

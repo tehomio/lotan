@@ -62,6 +62,7 @@ const res = (agent: string, exitCode = 0) => ({
   usage: { input: 11, output: 7, cacheRead: 3, cacheWrite: 2, cost: 0, turns: 1 }, toolCalls: [{}, {}],
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Subagent trace context carrier (R10)
 test("injection: binding names the tool span, depth+1, position, identity and sink; env untouched", () => {
   const { bridge, toolSpan, stateDir } = setup();
   const before = JSON.stringify(process.env);

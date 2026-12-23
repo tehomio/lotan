@@ -29,9 +29,15 @@ max_remediation_rounds = 2
 [spec_tests]
 enabled = true
 spec_glob = "openspec/specs/lotan/*/spec.md"
-test_globs = ["internal/itest/**/*_test.go"]
+test_globs = [
+  "internal/**/*_test.go",
+  ".lotan/harness/lotan/test/*.test.ts",
+  "internal/hubui/web/test/*.test.ts",
+  "internal/hubui/web/test/*.test.tsx",
+  "internal/hubui/web/e2e/*.spec.ts",
+]
 run_command = "mise run go:test:it"
-coverage_mode = "diff"
+coverage_mode = "all"
 require_every_spec = true
 waiver_file = ".agents/spec-waivers.toml"
 

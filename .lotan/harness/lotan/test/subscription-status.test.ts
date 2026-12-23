@@ -14,6 +14,7 @@ const fixtureBytes = readFileSync(new URL('../../../../internal/usage/testdata/s
 const snapshot = decodeSnapshot(fixtureBytes, 1760000600000)!;
 const session = makeSession;
 
+// @spec-ref: openspec/specs/lotan/harness/spec.md#Interactive Lotan usage status
 test('independent sessions resample selection and dispose their own status', async () => {
   const a = session(async () => snapshot), b = session(async () => snapshot);
   a.emit('session_start'); b.emit('session_start'); await tick();
