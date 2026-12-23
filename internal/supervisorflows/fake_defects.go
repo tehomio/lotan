@@ -95,7 +95,7 @@ func (f *FakeDefectsReverts) RevertEvents(_ context.Context, _ DefectsTarget, si
 
 // FakeDefectsOrigins is a scripted DefectsOrigins: a query's deploy bead is
 // looked up in ByBead, then its commit in BySHA, then release in ByRelease,
-// then stack frames in ByFrame, then Head; Err fails every call.
+// then stack frames in ByFrame, then Head (unless NoHeadFallback); Err fails every call.
 type FakeDefectsOrigins struct {
 	mu        sync.Mutex
 	ByBead    map[string]DeployOrigin
@@ -134,7 +134,7 @@ func (f *FakeDefectsOrigins) DeployOrigin(_ context.Context, _ DefectsTarget, q 
 			}
 		}
 	}
-	if q.DeploySHA == "" {
+	if q.DeploySHA == "" && !q.NoHeadFallback {
 		return f.Head, nil
 	}
 	return DeployOrigin{}, nil

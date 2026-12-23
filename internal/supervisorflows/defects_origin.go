@@ -46,6 +46,9 @@ type DeployOriginQuery struct {
 	// StackFrames are the event's top frame and stack trace lines, used to
 	// locate the commit that last touched the failing file.
 	StackFrames []string
+	// NoHeadFallback skips the default-branch HEAD fallback: a later
+	// attribution pass never takes current HEAD as the defect's origin.
+	NoHeadFallback bool
 }
 
 // DeployOrigin is the correlated origin of a deploy.
@@ -180,11 +183,11 @@ func stackFrameFilePath(frame string) string {
 // tags and stack-frame file history. When none of those yields a commit,
 // repository default-branch HEAD supplies only Commit for the
 // legacy-unattributed fallback (never epic/bead attribution, because HEAD is
-// not proven to be the running deploy). Each source must agree on one epic; a
-// source whose candidates disagree is ambiguous and yields nothing. The
-// returned error joins the lookups that failed; the origin is still the best
-// answer from the sources that answered, with Commit populated whenever a
-// valid commit was resolved.
+// not proven to be the running deploy), unless q.NoHeadFallback. Each source
+// must agree on one epic; a source whose candidates disagree is ambiguous and
+// yields nothing. The returned error joins the lookups that failed; the
+// origin is still the best answer from the sources that answered, with Commit
+// populated whenever a valid commit was resolved.
 func CorrelateDeployOrigin(src DeployOriginSources, q DeployOriginQuery) (DeployOrigin, error) {
 	c := &originCorrelator{src: src, seen: map[string]beads.Record{}}
 	if src.Show == nil {
@@ -261,7 +264,7 @@ func CorrelateDeployOrigin(src DeployOriginSources, q DeployOriginQuery) (Deploy
 			}
 		}
 	}
-	if resolvedCommit == "" && src.HeadCommit != nil {
+	if resolvedCommit == "" && !q.NoHeadFallback && src.HeadCommit != nil {
 		sha, err := src.HeadCommit()
 		if err != nil {
 			c.errs = append(c.errs, fmt.Errorf("reading repository HEAD: %w", err))
