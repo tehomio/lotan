@@ -80,7 +80,7 @@ type RepoRenderReport struct {
 // installed under Roots.CoreRoot (the user Target):
 //
 //  1. renders the core plus both user overlay layers (Roots.UserLayerDir,
-//     Roots.RepoLayerDir; adapters.RenderStealth, so nothing committed in the
+//     Roots.RepoLayerDir; renderConsumer, so nothing committed in the
 //     checkout is read) and the Harnesses' derived .claude/.codex adapters
 //     into Roots.RenderedRoot, pruning generated files a previous render left
 //     there. A per-repository overlay formula is refused: bd has no
@@ -109,9 +109,9 @@ func InstallRepoRender(roots assetroots.Roots, o RepoRenderOptions) (RepoRenderR
 	if err != nil {
 		return rep, err
 	}
-	rendered, err := adapters.RenderStealth(adapters.RepoOptions{
+	rendered, err := renderConsumer(adapters.RepoOptions{
 		GlobalDir: roots.UserLayerDir, RepoHomeDir: roots.RepoLayerDir, CoreRoot: roots.CoreRoot,
-	}, es, nil)
+	}, es)
 	if err != nil {
 		return rep, err
 	}

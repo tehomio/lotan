@@ -98,6 +98,11 @@ func TestMigrateUserLayoutCopiesForwardOnce(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(layout.RepoLayerDir, "personas", "committed.md")); !os.IsNotExist(err) {
 		t.Errorf("committed overlay seeded over a user overlay: %v", err)
 	}
+	// The deploy adapter is seeded on its own, so the deploy_adapter seed
+	// resolves to a directory.
+	if got := readString(t, filepath.Join(layout.RepoLayerDir, "deploy", "run.sh")); got != "#!/bin/sh\n" {
+		t.Errorf("seeded deploy/run.sh = %q, want the committed adapter", got)
+	}
 	if got := readString(t, filepath.Join(layout.RepoLayerDir, "lifecycle.toml")); got != "deploy_adapter = \"deploy\"\n" {
 		t.Errorf("repo lifecycle = %q, want the deploy seed", got)
 	}
@@ -149,8 +154,24 @@ func TestMigrateUserLayoutSeedsTheCommittedOverlayWhenEmpty(t *testing.T) {
 			seeds++
 		}
 	}
-	if seeds < 6 { // 3 overlay files, deploy_adapter, blast radius, 3 tracker keys
+	if seeds != 8 { // 3 overlay files, deploy_adapter, blast radius, 3 tracker keys
 		t.Errorf("report = %+v, want every seed reported", rep.Copied)
+	}
+}
+
+// A committed deploy_adapter without a committed deploy adapter directory is
+// not seeded: deploy_adapter = "deploy" would name a missing directory.
+func TestMigrateUserLayoutSkipsDeployAdapterWithoutADeployDir(t *testing.T) {
+	consumerHome(t)
+	repo := gitRepo(t, "https://github.com/acme/widget.git")
+	commitAgents(t, repo)
+	if err := os.RemoveAll(filepath.Join(repo, ".agents", "overlay", "deploy")); err != nil {
+		t.Fatal(err)
+	}
+	layout := layoutOf(t, repo)
+	migrate(t, layout)
+	if _, err := os.Stat(filepath.Join(layout.RepoLayerDir, "lifecycle.toml")); !os.IsNotExist(err) {
+		t.Errorf("deploy_adapter seeded without %s/deploy: %v", layout.RepoLayerDir, err)
 	}
 }
 

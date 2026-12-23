@@ -222,3 +222,33 @@ func TestUserInstallRetiresTheLegacyHomeRootCore(t *testing.T) {
 		t.Fatalf("verify legacy user core = %v (clean %v), want only %s", rep.LegacyUserCore, rep.Clean(), edited)
 	}
 }
+
+// A global overlay's append adapter inlines the core body and its formula
+// lands in ~/.beads/formulas, both naming core files by absolute path, and
+// verify judges them clean.
+func TestUserInstallRewritesGlobalOverlayRefs(t *testing.T) {
+	home := consumerHome(t)
+	layout := config.UserLayout(home)
+	writeFile(t, filepath.Join(layout.UserLayerDir, "overlay.toml"),
+		"[personas.build-orchestrator]\nmode = \"append\"\n[formulas.lotan-local]\ndescription = \"Local\"\n", 0o600)
+	writeFile(t, filepath.Join(layout.UserLayerDir, "personas", "build-orchestrator.md"), "Also run the checks.\n", 0o600)
+	writeFile(t, filepath.Join(layout.UserLayerDir, "formulas", "lotan-local.formula.toml"),
+		"formula = 'lotan-local'\n# follow .lotan/workflows/lotan-build.md\n", 0o600)
+	target := installUserCore(t, layout)
+	abs := filepath.Join(home, ".lotan", "user-assets", ".lotan", "workflows", "lotan-build.md")
+	for _, p := range []string{
+		filepath.Join(home, ".lotan", "user-assets", "rendered", ".agents", "agents", "build-orchestrator.md"),
+		filepath.Join(home, ".beads", "formulas", "lotan-local.formula.toml"),
+	} {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(data, []byte(abs)) || regexp.MustCompile("[`\\s]\\.lotan/workflows/lotan-build\\.md").Match(data) {
+			t.Errorf("%s keeps a repo-relative core ref or lacks %s:\n%s", p, abs, data)
+		}
+	}
+	if rep := verifyUser(t, target); !rep.Clean() {
+		t.Fatalf("verify after install is not clean: %+v", rep.Counts())
+	}
+}

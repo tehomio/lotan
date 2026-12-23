@@ -74,6 +74,11 @@ func TestRetireCheckoutInstallRemovesUntrackedLeftoversWhenIdle(t *testing.T) {
 		t.Errorf("the emptied wrapper directory stayed: %v", err)
 	}
 
+	// With nothing left to retire a live run defers nothing.
+	if rep, err := install.RetireCheckoutInstall(roots, true); err != nil || rep.Deferred || len(rep.Pending) != 0 {
+		t.Fatalf("live retirement of a clean checkout = %+v, %v; want nothing deferred", rep, err)
+	}
+
 	// The source checkout's roots are never examined.
 	if rep, err := install.RetireCheckoutInstall(assetroots.Roots{RepoRoot: repo, CoreRoot: repo}, false); err != nil || rep.Checkout != "" {
 		t.Fatalf("source roots = %+v, %v; want nothing examined", rep, err)

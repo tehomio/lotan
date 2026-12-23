@@ -173,7 +173,7 @@ func userEntries(t Target, es []archive.Entry) ([]archive.Entry, error) {
 // overlay layer, with absolute core pointers, below RenderedPrefix. A global
 // overlay formula keeps its .beads/formulas/ path, so it lands in FormulasDir.
 func renderUser(t Target, es []archive.Entry) ([]archive.Entry, error) {
-	rendered, err := adapters.RenderStealth(adapters.RepoOptions{GlobalDir: t.UserLayerDir, CoreRoot: t.Root}, es, nil)
+	rendered, err := renderConsumer(adapters.RepoOptions{GlobalDir: t.UserLayerDir, CoreRoot: t.Root}, es)
 	if err != nil {
 		return nil, fmt.Errorf("user render: %w", err)
 	}
@@ -186,6 +186,44 @@ func renderUser(t Target, es []archive.Entry) ([]archive.Entry, error) {
 		out = append(out, archive.Entry{Path: RenderedPrefix + e.Path, Content: e.Content})
 	}
 	return out, nil
+}
+
+// renderConsumer is adapters.RenderStealth over es with absolute core
+// references: the payload is rewritten (RewriteCoreRefs) under opts.CoreRoot
+// before rendering, so an append or override adapter inlines a body naming
+// absolute .lotan/ files, and each emitted overlay formula is rewritten
+// against the payload's files afterwards.
+func renderConsumer(opts adapters.RepoOptions, es []archive.Entry) ([]archive.Entry, error) {
+	coreRoot := filepath.ToSlash(filepath.Clean(opts.CoreRoot))
+	core, err := RewriteCoreRefs(es, coreRoot)
+	if err != nil {
+		return nil, err
+	}
+	rendered, err := adapters.RenderStealth(opts, core, nil)
+	if err != nil {
+		return nil, err
+	}
+	var formulas []int
+	for i, e := range rendered {
+		if strings.HasPrefix(e.Path, formulasPrefix) && overlayFormulaSource(e) != "" {
+			formulas = append(formulas, i)
+		}
+	}
+	if len(formulas) == 0 {
+		return rendered, nil
+	}
+	combined := append(make([]archive.Entry, 0, len(es)+len(formulas)), es...)
+	for _, i := range formulas {
+		combined = append(combined, rendered[i])
+	}
+	rewritten, err := RewriteCoreRefs(combined, coreRoot)
+	if err != nil {
+		return nil, err
+	}
+	for k, i := range formulas {
+		rendered[i] = rewritten[len(es)+k]
+	}
+	return rendered, nil
 }
 
 // readTiersOverride returns the bytes of the repository's tier-ladder override

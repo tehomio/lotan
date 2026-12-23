@@ -270,7 +270,9 @@ func RetireLegacyUserCore(home string, payloadEntries []archive.Entry) (LegacyCo
 		return rep, err
 	}
 	for _, d := range append(slices.Clone(legacyUserCoreDirs), "adapters") {
-		pruneEmptyDirs(filepath.Join(root, filepath.FromSlash(d)))
+		if realDirBelow(root, d) {
+			pruneEmptyDirs(filepath.Join(root, filepath.FromSlash(d)))
+		}
 	}
 	sort.Strings(rep.Removed)
 	sort.Strings(rep.Kept)
@@ -331,10 +333,10 @@ func walkLegacyUserCore(home string, fn func(p string, d fs.DirEntry) error) err
 		}
 	}
 	for _, rel := range legacyUserCoreDirs {
-		dir := filepath.Join(root, filepath.FromSlash(rel))
-		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		if !realDirBelow(root, rel) {
 			continue
 		}
+		dir := filepath.Join(root, filepath.FromSlash(rel))
 		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -349,6 +351,20 @@ func walkLegacyUserCore(home string, fn func(p string, d fs.DirEntry) error) err
 		}
 	}
 	return nil
+}
+
+// realDirBelow reports whether every component of the "/"-separated rel
+// below root is a directory, not a symlink, so ~/.lotan/adapters as a symlink
+// keeps adapters/templates from being walked or pruned through it.
+func realDirBelow(root, rel string) bool {
+	dir := root
+	for _, part := range strings.Split(rel, "/") {
+		dir = filepath.Join(dir, part)
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 // pruneEmptyDirs removes dir and every directory below it that holds nothing,
@@ -377,8 +393,9 @@ type CheckoutRetireReport struct {
 	// Checkout is the primary checkout that was examined; "" when nothing was
 	// (the Lotan source checkout, or no Git checkout).
 	Checkout string
-	// Deferred is true when a run of the repository is live: nothing was
-	// removed and Pending lists what a later idle run removes.
+	// Deferred is true when a run of the repository is live and there is
+	// something to retire: nothing was removed and Pending lists what a later
+	// idle run removes.
 	Deferred bool
 	// Pending are the retirable files left in place because a run is live.
 	Pending []string
@@ -429,7 +446,7 @@ func RetireCheckoutInstall(roots assetroots.Roots, live bool) (CheckoutRetireRep
 	}
 	sort.Strings(candidates)
 	if live {
-		rep.Deferred = true
+		rep.Deferred = len(candidates) > 0
 		rep.Pending = candidates
 		return rep, nil
 	}

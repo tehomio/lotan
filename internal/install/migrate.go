@@ -160,6 +160,13 @@ func (m migration) repo(layout config.Layout) error {
 			return err
 		}
 	}
+	// The deploy adapter is seeded on its own: a repository layer that already
+	// had an overlay (so the committed one was skipped) still lacks deploy/.
+	if !exists(filepath.Join(layout.RepoLayerDir, "deploy")) {
+		if err := copyTreeSeed(filepath.Join(committed, "overlay", "deploy"), filepath.Join(layout.RepoLayerDir, "deploy"), m.rep); err != nil {
+			return err
+		}
+	}
 	if err := m.seedDeploy(layout); err != nil {
 		return err
 	}
@@ -231,13 +238,17 @@ func (m migration) seedTracker(layout config.Layout) error {
 }
 
 // seedDeploy sets deploy_adapter = "deploy" in RepoLayerDir/lifecycle.toml
-// when the committed .agents/lifecycle.toml sets deploy_adapter and no user
-// lifecycle layer does.
+// when the committed .agents/lifecycle.toml sets a non-empty deploy_adapter,
+// RepoLayerDir/deploy is a directory (deploy_adapter resolves there and fails
+// closed otherwise), and no user lifecycle layer sets it.
 func (m migration) seedDeploy(layout config.Layout) error {
 	committedFile := filepath.Join(layout.RepoRoot, ".agents", "lifecycle.toml")
-	_, md, ok, err := decodeTOML(committedFile)
-	if err != nil || !ok || !md.IsDefined("deploy_adapter") {
+	raw, _, ok, err := decodeTOML(committedFile)
+	if err != nil || !ok {
 		return err
+	}
+	if v, _ := raw["deploy_adapter"].(string); strings.TrimSpace(v) == "" || !isDir(filepath.Join(layout.RepoLayerDir, "deploy")) {
+		return nil
 	}
 	dst := filepath.Join(layout.RepoLayerDir, "lifecycle.toml")
 	set, err := anyDefines([]string{filepath.Join(layout.UserLayerDir, "lifecycle.toml"), dst}, "deploy_adapter")
