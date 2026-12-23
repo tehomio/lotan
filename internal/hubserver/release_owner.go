@@ -25,6 +25,7 @@ const (
 
 	WakeFlowReleaseOwner        = "release-owner"
 	WakeKindReleaseOwnerChanged = "release-owner-changed"
+	WakeKindReleasePlanFrozen   = "release-plan-frozen"
 
 	codeReleaseOwnedByOther = "release-owned-by-other"
 	codeOwnerChanged        = "owner-changed"
@@ -247,6 +248,43 @@ func (s *Server) wakeReleaseOwnerChanged(ctx context.Context, repo hubstore.Repo
 	if _, err := s.SendSupervisorWakeForRepo(wctx, repo.RepoName, wake); err != nil && !errors.Is(err, ErrSupervisorOffline) {
 		s.log.Debug("release owner wake not delivered", "repo", repo.HubRepoID, "err", err)
 	}
+}
+
+func (s *Server) wakeReleasePlanFrozen(ctx context.Context, repo hubstore.Repo, plan hubstore.ReleasePlan, owner hubstore.ReleaseOwner, frozenBy, reason string) {
+	details, _ := json.Marshal(map[string]any{
+		"severity":   string(supervisorflows.WakeActionable),
+		"planId":     plan.PlanID,
+		"ownerRole":  owner.OwnerRole,
+		"ownerName":  owner.OwnerName,
+		"frozenBy":   frozenBy,
+		"reason":     reason,
+		"generation": owner.Generation,
+	})
+	summary := fmt.Sprintf("release plan %s for %s frozen by %s while owned by %s", plan.PlanID, repo.HubRepoID, frozenBy, owner.OwnerName)
+	wake := &hubpb.SupervisorWake{
+		Flow:        WakeFlowReleaseOwner,
+		Kind:        WakeKindReleasePlanFrozen,
+		HubRepoId:   repo.HubRepoID,
+		Target:      plan.PlanID,
+		Summary:     summary,
+		DetailsJson: string(details),
+	}
+	wctx, cancel := context.WithTimeout(ctx, dispatchSendTimeout)
+	defer cancel()
+	if _, err := s.SendSupervisorWakeForRepo(wctx, repo.RepoName, wake); err != nil && !errors.Is(err, ErrSupervisorOffline) {
+		s.log.Debug("release plan frozen wake not delivered", "repo", repo.HubRepoID, "plan", plan.PlanID, "err", err)
+	}
+}
+
+func releaseOwnedByAdmin(ctx context.Context, st hubstore.Store, hubRepoID string) (bool, error) {
+	owner, err := st.GetReleaseOwner(ctx, hubRepoID)
+	if errors.Is(err, hubstore.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return owner.OwnerRole == RoleAdmin, nil
 }
 
 // ownerCheckResult describes how an action relates to the repository's current

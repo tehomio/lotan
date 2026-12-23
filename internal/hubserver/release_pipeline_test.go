@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/hubpb"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/releaseplan"
 	"github.com/tehomio/lotan/internal/releasetrain"
+	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
@@ -767,5 +770,606 @@ func TestReleasePlanCreateConflictLeavesNoOrphanApprovalCard(t *testing.T) {
 	apprID := releaseplan.PlanApprovalID(actionRepo, "plan-dup")
 	if a, err := st.GetApproval(ctx, apprID); err == nil {
 		t.Fatalf("expected no orphan approval card on create conflict, got %+v", a)
+	}
+}
+
+func TestReleasePipelineGatedActionsEnforceReleaseOwner(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	var clockMu sync.Mutex
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Now: getNow})
+
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	bobTok := mint(t, st, "bob", RoleAdmin)
+	supTok := mint(t, st, "sup-pipe", RoleSupervisor, actionRepo)
+
+	hasConflictAudit := func(action, target, actorName, wantOwner string) bool {
+		t.Helper()
+		for _, r := range auditRows(t, base, testToken, "action="+url.QueryEscape(action)) {
+			if r["target"] == target && r["actorName"] == actorName && r["outcome"] == AuditOK {
+				d, _ := r["detail"].(map[string]any)
+				if d["ownerConflict"] == true && d["ownerName"] == wantOwner {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	hasDeniedOwnerAudit := func(action, target, actorName, wantOwner string) bool {
+		t.Helper()
+		for _, r := range auditRows(t, base, testToken, "action="+url.QueryEscape(action)) {
+			if r["target"] == target && r["actorName"] == actorName && r["outcome"] == AuditDenied {
+				d, _ := r["detail"].(map[string]any)
+				if d["ownerName"] == wantOwner {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	hasAnyConflictAudit := func(action, target string) bool {
+		t.Helper()
+		for _, r := range auditRows(t, base, testToken, "action="+url.QueryEscape(action)) {
+			if r["target"] == target {
+				d, _ := r["detail"].(map[string]any)
+				if d["ownerConflict"] != nil {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// Aaron takes ownership of the release.
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"note":"manual cut"}`); code != http.StatusOK {
+		t.Fatalf("PUT release-owner = %d %v", code, body)
+	}
+
+	// 1. POST /release-plans: supervisor -> 409 release-owned-by-other (audited denied, no side effect);
+	// non-owner admin & supervisor-on-admin-token-file -> 201 + warning + ownerConflict audit;
+	// owner -> 201 + no warning + touches lastActiveAt.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", supTok, `{
+		"planId": "plan-sup-denied",
+		"title": "feat(cli): blocked",
+		"changedFiles": ["internal/cli/flags.go"]
+	}`)
+	if code != http.StatusConflict || body["error"] != codeReleaseOwnedByOther {
+		t.Fatalf("supervisor POST release-plans = %d %v, want 409 %s", code, body, codeReleaseOwnedByOther)
+	}
+	if _, err := st.GetReleasePlan(ctx, "plan-sup-denied"); err == nil {
+		t.Fatal("denied supervisor POST release-plans created a plan")
+	}
+	if _, err := st.GetApproval(ctx, releaseplan.PlanApprovalID(actionRepo, "plan-sup-denied")); err == nil {
+		t.Fatal("denied supervisor POST release-plans created an approval card")
+	}
+	if !hasDeniedOwnerAudit(actionReleasePlanCreate, "plan-sup-denied", "sup-pipe", "aaron") {
+		t.Fatal("missing denied release_plan.create audit row with ownerName=aaron")
+	}
+
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", bobTok, `{
+		"planId": "plan-bob",
+		"title": "feat(cli): bob plan",
+		"changedFiles": ["internal/cli/flags.go"]
+	}`)
+	if code != http.StatusCreated || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob POST release-plans = %d %v, want 201 with warning", code, body)
+	}
+	if !hasConflictAudit(actionReleasePlanCreate, "plan-bob", "bob", "aaron") {
+		t.Fatal("missing ownerConflict audit for bob POST release-plans")
+	}
+
+	code, body = apiJSONWithHeaders(t, http.MethodPost, base+actionRepoURL+"/release-plans", `{
+		"planId": "plan-sup-file",
+		"title": "fix(cli): typo",
+		"changedFiles": ["internal/cli/help.go"]
+	}`, map[string]string{
+		"Authorization":  "Bearer " + testToken,
+		HeaderLotanActor: "supervisor/sup-1",
+	})
+	if code != http.StatusCreated || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("admin-token-file supervisor POST release-plans = %d %v, want 201 with warning", code, body)
+	}
+	if !hasConflictAudit(actionReleasePlanCreate, "plan-sup-file", ActorAdminTokenFile, "aaron") {
+		t.Fatal("missing ownerConflict audit for admin-token-file POST release-plans")
+	}
+
+	advance(5 * time.Minute)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", aaronTok, `{
+		"planId": "plan-owner",
+		"title": "feat(auth): owner solo",
+		"changedFiles": ["internal/hubserver/auth.go"]
+	}`)
+	if code != http.StatusCreated || body["warnings"] != nil {
+		t.Fatalf("owner POST release-plans = %d %v, want 201 with no warnings", code, body)
+	}
+	if rec, err := st.GetReleaseOwner(ctx, actionRepo); err != nil || !rec.LastActiveAt.Equal(getNow()) {
+		t.Fatalf("owner lastActiveAt after plan create = %+v, %v; want %v", rec, err, getNow())
+	}
+
+	// 2. release-plan-approve approval decide: bob approve warned, owner approve clean + touches, bob reject unwarned.
+	bobPlanAppr := releaseplan.PlanApprovalID(actionRepo, "plan-bob")
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+bobPlanAppr+"/decide", bobTok, `{"decision":"approve"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob approve release-plan-approve = %d %v, want 200 with warning", code, body)
+	}
+	if !hasConflictAudit(actionApprovalDecide, bobPlanAppr, "bob", "aaron") {
+		t.Fatal("missing ownerConflict audit for bob approve release-plan-approve")
+	}
+
+	advance(5 * time.Minute)
+	ownerPlanAppr := releaseplan.PlanApprovalID(actionRepo, "plan-owner")
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+ownerPlanAppr+"/decide", aaronTok, `{"decision":"approve"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || body["warnings"] != nil {
+		t.Fatalf("owner approve release-plan-approve = %d %v, want 200 with no warnings", code, body)
+	}
+	if rec, err := st.GetReleaseOwner(ctx, actionRepo); err != nil || !rec.LastActiveAt.Equal(getNow()) {
+		t.Fatalf("owner lastActiveAt after plan approve = %+v, %v; want %v", rec, err, getNow())
+	}
+
+	// Rejecting a release-plan-approve card is not owner-gated.
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", aaronTok, `{
+		"planId": "plan-reject-me",
+		"title": "feat(cli): rejectable",
+		"changedFiles": ["internal/cli/flags.go"]
+	}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST rejectable plan = %d", code)
+	}
+	rejPlanAppr := releaseplan.PlanApprovalID(actionRepo, "plan-reject-me")
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+rejPlanAppr+"/decide", bobTok, `{"decision":"reject","note":"nope"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalRejected || body["warnings"] != nil {
+		t.Fatalf("bob reject release-plan-approve = %d %v, want 200 rejected with no warnings", code, body)
+	}
+	if hasAnyConflictAudit(actionApprovalDecide, rejPlanAppr) {
+		t.Fatal("reject release-plan-approve should not record ownerConflict")
+	}
+
+	// 3 & 4. POST /release-qualifications/{qualId}/waive and /release-plans/{planId}/promote (humanOnlyRoute):
+	// supervisor -> 403; bob -> 200 + warning + ownerConflict audit; owner -> 200 + no warning + touches.
+	shaA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	shaB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	code, q1 := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+		`{"qualId":"qual-bob","planId":"plan-bob","headSha":%q,"status":"failed"}`, shaA))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qual-bob = %d %v", code, q1)
+	}
+	if code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications/qual-bob/waive", supTok, `{"reason":"sup try"}`); code != http.StatusForbidden {
+		t.Fatalf("supervisor waive = %d, want 403", code)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications/qual-bob/waive", bobTok, `{"reason":"bob waive"}`)
+	if code != http.StatusOK || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob waive = %d %v, want 200 with warning", code, body)
+	}
+	if !hasConflictAudit(actionReleaseQualWaive, "qual-bob", "bob", "aaron") {
+		t.Fatal("missing ownerConflict audit for bob waive")
+	}
+
+	if code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-bob/promote", supTok, fmt.Sprintf(`{"headSha":%q}`, shaA)); code != http.StatusForbidden {
+		t.Fatalf("supervisor promote = %d, want 403", code)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-bob/promote", bobTok, fmt.Sprintf(`{"headSha":%q}`, shaA))
+	if code != http.StatusOK || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob promote = %d %v, want 200 with warning", code, body)
+	}
+	if !hasConflictAudit(actionReleasePlanPromote, "plan-bob", "bob", "aaron") {
+		t.Fatal("missing ownerConflict audit for bob promote")
+	}
+
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+		`{"qualId":"qual-owner","planId":"plan-owner","headSha":%q,"status":"failed"}`, shaB))
+	if code != http.StatusCreated {
+		t.Fatalf("POST qual-owner = %d", code)
+	}
+	advance(5 * time.Minute)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications/qual-owner/waive", aaronTok, `{"reason":"owner waive"}`)
+	if code != http.StatusOK || body["warnings"] != nil {
+		t.Fatalf("owner waive = %d %v, want 200 with no warnings", code, body)
+	}
+	if rec, err := st.GetReleaseOwner(ctx, actionRepo); err != nil || !rec.LastActiveAt.Equal(getNow()) {
+		t.Fatalf("owner lastActiveAt after waive = %+v, %v; want %v", rec, err, getNow())
+	}
+
+	advance(5 * time.Minute)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-owner/promote", aaronTok, fmt.Sprintf(`{"headSha":%q}`, shaB))
+	if code != http.StatusOK || body["warnings"] != nil {
+		t.Fatalf("owner promote = %d %v, want 200 with no warnings", code, body)
+	}
+	if rec, err := st.GetReleaseOwner(ctx, actionRepo); err != nil || !rec.LastActiveAt.Equal(getNow()) {
+		t.Fatalf("owner lastActiveAt after promote = %+v, %v; want %v", rec, err, getNow())
+	}
+
+	// 5. release-promote approval decide: bob approve warned, owner approve touches, bob reject unwarned.
+	seedPromoteCard := func(planID, sha string) string {
+		t.Helper()
+		_, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+			PlanID: planID, HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+			TrainKind: hubstore.ReleaseTrainKindSolo, State: hubstore.ReleasePlanActive,
+			RequiresPromoteApproval: true, MaxRCCycles: 2, CreatedBy: "aaron", CreatedAt: getNow(), UpdatedAt: getNow(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, b := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+			`{"planId":%q,"headSha":%q,"status":"passed"}`, planID, sha))
+		if c != http.StatusCreated {
+			t.Fatalf("seed qual %s = %d %v", planID, c, b)
+		}
+		return releaseplan.PromoteApprovalID(actionRepo, planID, sha)
+	}
+	promApprBob := seedPromoteCard("plan-prom-bob", "cccccccccccccccccccccccccccccccccccccccc")
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+promApprBob+"/decide", bobTok, `{"decision":"approve"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob approve release-promote = %d %v, want 200 with warning", code, body)
+	}
+	if !hasConflictAudit(actionApprovalDecide, promApprBob, "bob", "aaron") {
+		t.Fatal("missing ownerConflict audit for bob approve release-promote")
+	}
+
+	advance(5 * time.Minute)
+	promApprOwner := seedPromoteCard("plan-prom-owner", "dddddddddddddddddddddddddddddddddddddddd")
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+promApprOwner+"/decide", aaronTok, `{"decision":"approve"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalApproved || body["warnings"] != nil {
+		t.Fatalf("owner approve release-promote = %d %v, want 200 with no warnings", code, body)
+	}
+	if rec, err := st.GetReleaseOwner(ctx, actionRepo); err != nil || !rec.LastActiveAt.Equal(getNow()) {
+		t.Fatalf("owner lastActiveAt after promote approve = %+v, %v; want %v", rec, err, getNow())
+	}
+
+	promApprRej := seedPromoteCard("plan-prom-rej", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+promApprRej+"/decide", bobTok, `{"decision":"reject","note":"wait"}`)
+	if code != http.StatusOK || body["status"] != hubstore.ApprovalRejected || body["warnings"] != nil {
+		t.Fatalf("bob reject release-promote = %d %v, want 200 rejected with no warnings", code, body)
+	}
+	if hasAnyConflictAudit(actionApprovalDecide, promApprRej) {
+		t.Fatal("reject release-promote should not record ownerConflict")
+	}
+
+	// 6. POST /release-promotions/{promoId}/soak-result with result=healthy:
+	// supervisor -> 409 release-owned-by-other (no side effect); bob -> 200 + warning; owner -> 200 + touches.
+	seedPromo := func(id string) {
+		t.Helper()
+		if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+			PromoID: id, HubRepoID: actionRepo, ReleaseTag: "v1.0.0", CommitSHA: shaA,
+			Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+			StartedAt: getNow(), UpdatedAt: getNow(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedPromo("promo-sup")
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-sup/soak-result", supTok, `{"result":"healthy"}`)
+	if code != http.StatusConflict || body["error"] != codeReleaseOwnedByOther {
+		t.Fatalf("supervisor soak-result healthy = %d %v, want 409 %s", code, body, codeReleaseOwnedByOther)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-sup"); err != nil || p.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("promo-sup mutated on 409: %+v, %v", p, err)
+	}
+	if _, err := st.GetReleasePromotion(ctx, "promo-sup-ring2"); err == nil {
+		t.Fatal("denied supervisor soak-result healthy created ring2 promotion")
+	}
+	if !hasDeniedOwnerAudit(actionReleasePromoSoak, "promo-sup", "sup-pipe", "aaron") {
+		t.Fatal("missing denied release_promo.soak audit row with ownerName=aaron")
+	}
+
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-sup/soak-result", bobTok, `{"result":"healthy"}`)
+	if code != http.StatusOK || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob soak-result healthy = %d %v, want 200 with warning", code, body)
+	}
+	if !hasConflictAudit(actionReleasePromoSoak, "promo-sup", "bob", "aaron") {
+		t.Fatal("missing ownerConflict audit for bob soak-result healthy")
+	}
+
+	seedPromo("promo-owner")
+	advance(5 * time.Minute)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-owner/soak-result", aaronTok, `{"result":"healthy"}`)
+	if code != http.StatusOK || body["warnings"] != nil {
+		t.Fatalf("owner soak-result healthy = %d %v, want 200 with no warnings", code, body)
+	}
+	if rec, err := st.GetReleaseOwner(ctx, actionRepo); err != nil || !rec.LastActiveAt.Equal(getNow()) {
+		t.Fatalf("owner lastActiveAt after soak healthy = %+v, %v; want %v", rec, err, getNow())
+	}
+
+	// 7. All 4 GET routes remain ungated for supervisor and admins while owned.
+	for _, path := range []string{
+		actionRepoURL + "/release-plans",
+		actionRepoURL + "/release-plans/plan-owner",
+		actionRepoURL + "/release-qualifications",
+		actionRepoURL + "/release-promotions",
+	} {
+		for _, tok := range []string{supTok, bobTok, aaronTok} {
+			if code, body := apiJSON(t, http.MethodGet, base+path, tok, ""); code != http.StatusOK {
+				t.Fatalf("GET %s = %d %v, want 200", path, code, body)
+			}
+		}
+	}
+}
+
+func TestReleasePlanFreezeAllowedForSupervisorWithOwnerAuditAndWake(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	var clockMu sync.Mutex
+	now := time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, Now: getNow})
+
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	bobTok := mint(t, st, "bob", RoleAdmin)
+	supTok := mint(t, st, "sup-freeze", RoleSupervisor, actionRepo)
+
+	// Connect a fake supervisor stream to observe wakes.
+	hubSup, closeSup, err := dialAs(base, supTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeSup()
+	sup := newFakeSupervisor(t, srv, hubSup, &hubpb.SupervisorHello{SupervisorId: "sup-freeze-1", Host: "box"}, ackAll)
+
+	// Aaron takes ownership (drain the release-owner-changed wake).
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"note":"cutting"}`); code != http.StatusOK {
+		t.Fatalf("PUT release-owner = %d %v", code, body)
+	}
+	select {
+	case <-sup.commands:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out draining release-owner-changed wake")
+	}
+
+	seedActivePlan := func(id string) {
+		t.Helper()
+		if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+			PlanID: id, HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+			TrainKind: hubstore.ReleaseTrainKindPatch, State: hubstore.ReleasePlanActive,
+			MaxRCCycles: 2, CreatedBy: "aaron", CreatedAt: getNow(), UpdatedAt: getNow(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Supervisor freeze is NOT refused: 200, audited with ownerName=aaron, wakes owner's side.
+	seedActivePlan("plan-sup-freeze")
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-sup-freeze/freeze", supTok, `{"reason":"canary error spike"}`)
+	if code != http.StatusOK || body["state"] != hubstore.ReleasePlanFrozen || body["warnings"] != nil {
+		t.Fatalf("supervisor freeze = %d %v, want 200 frozen with no warnings", code, body)
+	}
+	select {
+	case cmd := <-sup.commands:
+		w := cmd.GetWake()
+		if w == nil || w.GetFlow() != WakeFlowReleaseOwner || w.GetKind() != WakeKindReleasePlanFrozen || w.GetTarget() != "plan-sup-freeze" {
+			t.Fatalf("freeze wake = %v, want flow=%s kind=%s target=plan-sup-freeze", w, WakeFlowReleaseOwner, WakeKindReleasePlanFrozen)
+		}
+		var details map[string]any
+		if err := json.Unmarshal([]byte(w.GetDetailsJson()), &details); err != nil {
+			t.Fatalf("freeze wake details json: %v", err)
+		}
+		if details["ownerName"] != "aaron" || details["frozenBy"] != "sup-freeze" || details["severity"] != string(supervisorflows.WakeActionable) {
+			t.Fatalf("freeze wake details = %v", details)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for release-plan-frozen wake on supervisor freeze")
+	}
+	foundSupAudit := false
+	for _, r := range auditRows(t, base, testToken, "action="+url.QueryEscape(actionReleasePlanFreeze)) {
+		if r["target"] == "plan-sup-freeze" && r["actorName"] == "sup-freeze" && r["outcome"] == AuditOK {
+			d, _ := r["detail"].(map[string]any)
+			if d["ownerName"] == "aaron" {
+				foundSupAudit = true
+			}
+		}
+	}
+	if !foundSupAudit {
+		t.Fatal("missing release_plan.freeze audit row with ownerName=aaron for supervisor")
+	}
+
+	// 2. Non-owner admin freeze: 200, warned, ownerConflict audit, wake delivered.
+	seedActivePlan("plan-bob-freeze")
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-bob-freeze/freeze", bobTok, `{"reason":"ops stop"}`)
+	if code != http.StatusOK || body["state"] != hubstore.ReleasePlanFrozen || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob freeze = %d %v, want 200 frozen with warning", code, body)
+	}
+	select {
+	case cmd := <-sup.commands:
+		if w := cmd.GetWake(); w == nil || w.GetKind() != WakeKindReleasePlanFrozen || w.GetTarget() != "plan-bob-freeze" {
+			t.Fatalf("bob freeze wake = %v", w)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for release-plan-frozen wake on bob freeze")
+	}
+	foundBobAudit := false
+	for _, r := range auditRows(t, base, testToken, "action="+url.QueryEscape(actionReleasePlanFreeze)) {
+		if r["target"] == "plan-bob-freeze" && r["actorName"] == "bob" && r["outcome"] == AuditOK {
+			d, _ := r["detail"].(map[string]any)
+			if d["ownerConflict"] == true && d["ownerName"] == "aaron" {
+				foundBobAudit = true
+			}
+		}
+	}
+	if !foundBobAudit {
+		t.Fatal("missing release_plan.freeze ownerConflict audit row for bob")
+	}
+
+	// 3. Owner admin freeze: 200, no warning, touches lastActiveAt, no wake.
+	seedActivePlan("plan-owner-freeze")
+	advance(10 * time.Minute)
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-owner-freeze/freeze", aaronTok, `{"reason":"owner pause"}`)
+	if code != http.StatusOK || body["state"] != hubstore.ReleasePlanFrozen || body["warnings"] != nil {
+		t.Fatalf("owner freeze = %d %v, want 200 frozen with no warnings", code, body)
+	}
+	if rec, err := st.GetReleaseOwner(ctx, actionRepo); err != nil || !rec.LastActiveAt.Equal(getNow()) {
+		t.Fatalf("owner lastActiveAt after freeze = %+v, %v; want %v", rec, err, getNow())
+	}
+}
+
+func TestReleaseQualificationRecordedUngatedButSuppressesAutoAdvanceWhileOwned(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	supTok := mint(t, st, "sup-qual", RoleSupervisor, actionRepo)
+
+	// Create an active patch plan (RequiresPromoteApproval == false) before taking ownership.
+	code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", supTok, `{
+		"planId": "plan-patch-owned",
+		"title": "fix(cli): small patch",
+		"changedFiles": ["internal/cli/help.go"]
+	}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST patch plan = %d", code)
+	}
+
+	// Aaron takes ownership.
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"note":"watching patch"}`); code != http.StatusOK {
+		t.Fatalf("PUT release-owner = %d %v", code, body)
+	}
+
+	// Supervisor records passing qualification: 201 Created, evidence saved,
+	// plan RCHeadSHA updated, but auto-advance to promoting is SUPPRESSED.
+	sha1 := "1111111111111111111111111111111111111111"
+	code, qBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+		`{"planId":"plan-patch-owned","headSha":%q,"status":"passed"}`, sha1))
+	if code != http.StatusCreated || qBody["status"] != hubstore.ReleaseQualPassed {
+		t.Fatalf("POST qual while owned = %d %v, want 201 passed", code, qBody)
+	}
+	p, err := st.GetReleasePlan(ctx, "plan-patch-owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.State != hubstore.ReleasePlanActive {
+		t.Fatalf("plan state after qual while owned = %s, want %s (auto-advance suppressed)", p.State, hubstore.ReleasePlanActive)
+	}
+	if p.RCHeadSHA != sha1 {
+		t.Fatalf("plan RCHeadSHA = %q, want %q", p.RCHeadSHA, sha1)
+	}
+
+	// Owner can explicitly promote using that already-recorded qualification.
+	code, promBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-patch-owned/promote", aaronTok, fmt.Sprintf(`{"headSha":%q}`, sha1))
+	if code != http.StatusOK || promBody["state"] != hubstore.ReleasePlanPromoting {
+		t.Fatalf("owner explicit promote = %d %v, want 200 promoting", code, promBody)
+	}
+
+	// Return ownership to supervisor: a new patch plan auto-advances to promoting on passed qual.
+	if code, body := apiJSON(t, http.MethodDelete, base+actionRepoURL+"/release-owner", aaronTok, ""); code != http.StatusOK {
+		t.Fatalf("DELETE release-owner = %d %v", code, body)
+	}
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", supTok, `{
+		"planId": "plan-patch-unowned",
+		"title": "fix(cli): another patch",
+		"changedFiles": ["internal/cli/help.go"]
+	}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST unowned patch plan = %d", code)
+	}
+	sha2 := "2222222222222222222222222222222222222222"
+	if code, qBody = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+		`{"planId":"plan-patch-unowned","headSha":%q,"status":"passed"}`, sha2)); code != http.StatusCreated {
+		t.Fatalf("POST qual unowned = %d %v", code, qBody)
+	}
+	if p, err := st.GetReleasePlan(ctx, "plan-patch-unowned"); err != nil || p.State != hubstore.ReleasePlanPromoting {
+		t.Fatalf("unowned plan state after passed qual = %+v, %v; want promoting", p, err)
+	}
+
+	// If the release-owner record cannot be read, qualification evidence is still
+	// recorded, but auto-advance stays suppressed (fail closed).
+	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", supTok, `{
+		"planId": "plan-patch-corrupt-owner",
+		"title": "fix(cli): patch under corrupt owner",
+		"changedFiles": ["internal/cli/help.go"]
+	}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST patch plan for corrupt owner = %d", code)
+	}
+	if err := st.PutFlowState(ctx, hubstore.FlowState{
+		FlowName: hubstore.ReleaseOwnerFlowName, StateKey: actionRepo, StateJSON: "{corrupt", UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed corrupt release owner: %v", err)
+	}
+	sha3 := "3333333333333333333333333333333333333333"
+	if code, qBody = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+		`{"planId":"plan-patch-corrupt-owner","headSha":%q,"status":"passed"}`, sha3)); code != http.StatusCreated || qBody["status"] != hubstore.ReleaseQualPassed {
+		t.Fatalf("POST qual with corrupt owner = %d %v, want 201 passed", code, qBody)
+	}
+	if p, err := st.GetReleasePlan(ctx, "plan-patch-corrupt-owner"); err != nil || p.State != hubstore.ReleasePlanActive || p.RCHeadSHA != sha3 {
+		t.Fatalf("plan state with corrupt owner = %+v, %v; want active (fail-closed) with headSha=%q", p, err, sha3)
+	}
+}
+
+func TestReleasePromotionFailedSoakNeverGatedByReleaseOwner(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	now := time.Date(2026, 6, 1, 16, 0, 0, 0, time.UTC)
+
+	var rollbackCalled bool
+	_, base := startServer(t, Options{
+		AuthToken: testToken,
+		Store:     st,
+		Now:       func() time.Time { return now },
+		OnReleaseSoakFailure: func(_ context.Context, _ hubstore.Repo, _ hubstore.ReleasePromotion, _ string) (ReleaseSoakFailureResult, error) {
+			rollbackCalled = true
+			return ReleaseSoakFailureResult{Status: hubstore.ReleasePromoRolledBack, FixBeadID: "lotan-fix99"}, nil
+		},
+	})
+
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	supTok := mint(t, st, "sup-soak-fail", RoleSupervisor, actionRepo)
+
+	// Aaron owns the release.
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"note":"prod deploy"}`); code != http.StatusOK {
+		t.Fatalf("PUT release-owner = %d %v", code, body)
+	}
+
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-fail-owned", HubRepoID: actionRepo, ReleaseTag: "v2.0.0",
+		CommitSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Ring:      hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-queued-fail", HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: hubstore.ReleaseTrainKindBatchable, State: hubstore.ReleasePlanAwaitingPlanApproval,
+		MaxRCCycles: 2, CreatedBy: "aaron", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Supervisor reports failed soak: MUST succeed (200), invoke OnReleaseSoakFailure rollback,
+	// engage release_hold + patch-only, and freeze queued plans despite admin ownership.
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-fail-owned/soak-result", supTok, `{"result":"failed","reason":"5xx spike"}`)
+	if code != http.StatusOK {
+		t.Fatalf("supervisor soak-result failed while owned = %d %v, want 200", code, body)
+	}
+	if !rollbackCalled {
+		t.Fatal("OnReleaseSoakFailure rollback was not invoked")
+	}
+	if body["releaseHold"] != true || body["mode"] != hubstore.ModePatchOnly || body["fixBeadId"] != "lotan-fix99" {
+		t.Fatalf("failed soak response = %v", body)
+	}
+	if p, err := st.GetReleasePlan(ctx, "plan-queued-fail"); err != nil || p.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("queued plan after failed soak = %+v, %v; want frozen", p, err)
 	}
 }

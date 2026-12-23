@@ -51,8 +51,12 @@ func TestActorNamesReservedAndDeclaredActor(t *testing.T) {
 		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
 	})
 
-	// POST /api/v1/tokens (via MintToken) and LoadAuthConfig refuse the reserved built-in actor names.
-	for _, reserved := range []string{ActorAdminTokenFile, ActorDashboard, ActorInsecureNoAuth, ActorUnauthenticated, "Dashboard", "Unauthenticated"} {
+	// POST /api/v1/tokens (via MintToken) and LoadAuthConfig refuse the reserved built-in and hub actor names.
+	for _, reserved := range []string{
+		ActorAdminTokenFile, ActorDashboard, ActorInsecureNoAuth, ActorUnauthenticated,
+		ActorHubServer, ActorHubSupervisor, ActorHubCloseout, ActorHubServerReconcile,
+		"Dashboard", "Unauthenticated", "Lotan-Server", "HubSupervisor",
+	} {
 		code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken, `{"name":"`+reserved+`","role":"admin"}`)
 		if code != http.StatusBadRequest {
 			t.Fatalf("POST /tokens %q = %d, want 400", reserved, code)
@@ -831,4 +835,71 @@ func hasWarning(body map[string]any, want string) bool {
 		}
 	}
 	return slices.Contains(strs, want)
+}
+
+func TestHubAuditActorNeverEmptyAndUsesReservedHubName(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	deploy, verify, rollback, _ := deployScripts(t, "900d01d", true)
+	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
+		"soak": {Command: []string{deploy}, VerifyCommand: []string{verify}, RollbackCommand: []string{rollback}, SoakWindow: time.Hour},
+	}}
+	backend := &fakeDefectsBackend{}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, DeployCommitCheck: onDefaultBranch, Deployer: executor, Defects: backend,
+	})
+	adminTok := mint(t, st, "aaron", RoleAdmin)
+	seedSoak := func(id string) hubstore.DeploySoak {
+		t.Helper()
+		sk := hubstore.DeploySoak{
+			SoakID: id, HubRepoID: actionRepo, Adapter: "soak", DeploySHA: "bad0e11", PreviousSHA: "900d01d",
+			Status: "soaking", StartedAt: time.Now().UTC(), SoakEndsAt: time.Now().UTC().Add(time.Hour), ErrorThreshold: 1,
+		}
+		if err := st.UpsertDeploySoak(ctx, sk); err != nil {
+			t.Fatal(err)
+		}
+		return sk
+	}
+
+	// Path 1 (HTTP route -> Server.postDeploy -> PostDeploy.Rollback -> setHolds -> WithHubActor):
+	// The rollback itself is audited to the admin, while the hub-initiated
+	// release_train.hold row is attributed to ActorHubServer ("lotan-server"),
+	// role "system", never empty and never "unauthenticated".
+	seedSoak("soak-http")
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", adminTok, `{"soakId":"soak-http","reason":"canary regression"}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST rollback = %d %v, want 200", code, body)
+	}
+
+	// Path 2 (hub-initiated PostDeploy.Rollback entrypoint with bare background context):
+	// Autonomous soak-breach rollback also writes a release_train.hold audit row
+	// attributed to ActorHubServer ("lotan-server"), never empty or "unauthenticated".
+	if _, _, err := (&PostDeploy{Exec: executor, Store: st}).Rollback(ctx, seedSoak("soak-auto"), "error threshold breached"); err != nil {
+		t.Fatalf("PostDeploy.Rollback: %v", err)
+	}
+
+	allRows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo))
+	if len(allRows) == 0 {
+		t.Fatal("expected audit rows, got none")
+	}
+	for _, r := range allRows {
+		name, _ := r["actorName"].(string)
+		if strings.TrimSpace(name) == "" {
+			t.Fatalf("audit row has empty actorName: %v", r)
+		}
+	}
+
+	holdRows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo)+"&action="+actionReleaseTrainHold)
+	if len(holdRows) != 2 {
+		t.Fatalf("release_train.hold audit rows = %d (%v), want 2", len(holdRows), holdRows)
+	}
+	for _, r := range holdRows {
+		if r["actorName"] != ActorHubServer || r["actorRole"] != "system" || r["actorName"] == ActorUnauthenticated {
+			t.Fatalf("hub-initiated hold audit row = %v, want actorName=%q actorRole=system", r, ActorHubServer)
+		}
+		if r["outcome"] != AuditOK {
+			t.Fatalf("hub-initiated hold audit row outcome = %v, want %q", r["outcome"], AuditOK)
+		}
+	}
 }

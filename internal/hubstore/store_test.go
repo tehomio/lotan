@@ -837,11 +837,19 @@ func testAudit(t *testing.T, s Store) {
 		}
 	}
 	got, _ := s.ListAudit(ctx, AuditFilter{Action: "deploy.exec"})
-	if len(got) != 1 || got[0].Reason != "hold" || got[0].Outcome != AuditDenied || got[0].DetailJSON != "{}" || !got[0].At.Equal(t0.Add(time.Second)) {
-		t.Fatalf("audit round trip = %+v", got)
+	if len(got) != 1 || got[0].Reason != "hold" || got[0].Outcome != AuditDenied || got[0].DetailJSON != "{}" || !got[0].At.Equal(t0.Add(time.Second)) || got[0].ActorName != DefaultHubActor {
+		t.Fatalf("audit round trip = %+v, want ActorName=%q", got, DefaultHubActor)
 	}
-	if e, _ := s.AppendAudit(ctx, AuditEntry{At: t0, Action: "x", Outcome: AuditOK}); e.AuditID == "" {
-		t.Fatal("audit id not generated")
+	explicit, _ := s.ListAudit(ctx, AuditFilter{HubRepoID: "o/r", Action: "pr.merge"})
+	if len(explicit) != 2 || explicit[1].ActorName != "sup" || explicit[0].ActorName != DefaultHubActor {
+		t.Fatalf("pr.merge audit actor names = %+v, want explicit \"sup\" preserved and empty defaulted to %q", explicit, DefaultHubActor)
+	}
+	if e, err := s.AppendAudit(ctx, AuditEntry{At: t0, Action: "x", ActorName: "   ", Outcome: AuditOK}); err != nil || e.AuditID == "" || e.ActorName != DefaultHubActor {
+		t.Fatalf("AppendAudit whitespace actor = %+v, %v; want generated id and ActorName=%q", e, err, DefaultHubActor)
+	}
+	wsRows, err := s.ListAudit(ctx, AuditFilter{Action: "x"})
+	if err != nil || len(wsRows) != 1 || wsRows[0].ActorName != DefaultHubActor {
+		t.Fatalf("ListAudit whitespace actor = %+v, %v; want ActorName=%q", wsRows, err, DefaultHubActor)
 	}
 }
 

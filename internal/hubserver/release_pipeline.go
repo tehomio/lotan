@@ -149,6 +149,7 @@ type releasePlanView struct {
 	CreatedBy               string   `json:"createdBy"`
 	CreatedAt               string   `json:"createdAt"`
 	UpdatedAt               string   `json:"updatedAt"`
+	Warnings                []string `json:"warnings,omitempty"`
 }
 
 type releasePlanDetailView struct {
@@ -187,6 +188,7 @@ type releaseQualificationView struct {
 	StartedAt         string          `json:"startedAt"`
 	CompletedAt       string          `json:"completedAt,omitempty"`
 	UpdatedAt         string          `json:"updatedAt"`
+	Warnings          []string        `json:"warnings,omitempty"`
 }
 
 type releasePromotionView struct {
@@ -687,6 +689,13 @@ func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request)
 		},
 	}
 
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
+
 	if state == hubstore.ReleasePlanAwaitingPlanApproval {
 		plan.PlanApprovalID = releaseplan.PlanApprovalID(repo.HubRepoID, planID)
 	}
@@ -729,12 +738,16 @@ func (s *Server) handleReleasePlanCreate(w http.ResponseWriter, r *http.Request)
 		openedApproval = err == nil
 	}
 
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.publish(ChangeReleasePipeline, repo.HubRepoID)
 	if openedApproval {
 		s.publish(ChangeApprovals, repo.HubRepoID)
 	}
+	view := newReleasePlanView(created)
+	view.Warnings = own.warnings
 	s.succeed(w, r, ev, http.StatusCreated, releasePlanCreateResponse{
-		releasePlanView: newReleasePlanView(created),
+		releasePlanView: view,
 		Collisions:      collisions,
 		RebaseOrder:     rebase,
 	})
@@ -847,6 +860,13 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
+
 	now := s.auth.now()
 	plan.State = hubstore.ReleasePlanPromoting
 	plan.RCHeadSHA = headSHA
@@ -868,11 +888,15 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 		}
 	}
 	ev.Detail = map[string]any{"headSha": headSHA, "qualId": qual.QualID, "qualStatus": qual.Status}
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.publish(ChangeReleasePipeline, repo.HubRepoID)
 	if resolvedApproval {
 		s.publish(ChangeApprovals, repo.HubRepoID)
 	}
-	s.succeed(w, r, ev, http.StatusOK, newReleasePlanView(plan))
+	out := newReleasePlanView(plan)
+	out.Warnings = own.warnings
+	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
 type releasePlanFreezeRequest struct {
@@ -909,6 +933,36 @@ func (s *Server) handleReleasePlanFreeze(w http.ResponseWriter, r *http.Request)
 		s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s cannot be frozen from state %s", planID, plan.State))
 		return
 	}
+	// Manual freeze stops a release and changes nothing deployed, so it is never
+	// refused for a supervisor even while an admin owns the release. Audit
+	// ownerName, wake the owner's side, and warn a non-owner admin as usual.
+	var (
+		own         ownerCheckResult
+		frozenOwner *hubstore.ReleaseOwner
+	)
+	if owner, oerr := st.GetReleaseOwner(r.Context(), repo.HubRepoID); oerr == nil {
+		if owner.OwnerRole == RoleAdmin {
+			if isReleaseOwner(r.Context(), owner) {
+				own = ownerCheckResult{isOwner: true}
+			} else {
+				frozenOwner = &owner
+				if isAdmin(r) {
+					own = ownerCheckResult{
+						warnings:  []string{"release-owned-by:" + owner.OwnerName},
+						conflict:  true,
+						ownerName: owner.OwnerName,
+					}
+				} else {
+					ev.Detail = map[string]any{"ownerName": owner.OwnerName}
+				}
+			}
+		}
+	} else if !errors.Is(oerr, hubstore.ErrNotFound) {
+		s.log.Warn("release owner record unreadable during plan freeze; proceeding", "repo", repo.HubRepoID, "err", oerr)
+		if isAdmin(r) {
+			own = ownerCheckResult{warnings: []string{"release-owner-unreadable"}}
+		}
+	}
 	plan.State = hubstore.ReleasePlanFrozen
 	plan.FreezeReason = reason
 	plan.UpdatedAt = s.auth.now()
@@ -916,8 +970,15 @@ func (s *Server) handleReleasePlanFreeze(w http.ResponseWriter, r *http.Request)
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.publish(ChangeReleasePipeline, repo.HubRepoID)
-	s.succeed(w, r, ev, http.StatusOK, newReleasePlanView(plan))
+	if frozenOwner != nil {
+		s.wakeReleasePlanFrozen(r.Context(), repo, plan, *frozenOwner, actor(r), reason)
+	}
+	out := newReleasePlanView(plan)
+	out.Warnings = own.warnings
+	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
 // ---- release qualifications ----
@@ -1170,7 +1231,12 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 					}
 				}
 			} else if linkedPlan.State == hubstore.ReleasePlanActive || linkedPlan.State == hubstore.ReleasePlanQualifying {
-				linkedPlan.State = hubstore.ReleasePlanPromoting
+				ownedByAdmin, oerr := releaseOwnedByAdmin(r.Context(), st, repo.HubRepoID)
+				if oerr != nil {
+					s.log.Warn("release owner check failed during qualification record; suppressing auto-advance", "repo", repo.HubRepoID, "plan", linkedPlan.PlanID, "err", oerr)
+				} else if !ownedByAdmin {
+					linkedPlan.State = hubstore.ReleasePlanPromoting
+				}
 			}
 		case hubstore.ReleaseQualFailed:
 			if saved.Cycle >= linkedPlan.MaxRCCycles {
@@ -1244,6 +1310,12 @@ func (s *Server) handleReleaseQualificationWaive(w http.ResponseWriter, r *http.
 		s.deny(w, r, ev, http.StatusConflict, "qualification-superseded", fmt.Sprintf("qualification %s is superseded and cannot be waived", qualID))
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 	now := s.auth.now()
 	q.Status = hubstore.ReleaseQualWaived
 	q.WaivedBy = actor(r)
@@ -1257,8 +1329,12 @@ func (s *Server) handleReleaseQualificationWaive(w http.ResponseWriter, r *http.
 		return
 	}
 	ev.Detail = map[string]any{"headSha": saved.HeadSHA, "waivedBy": saved.WaivedBy, "waiverRole": saved.WaiverRole}
+	applyOwnerConflictDetail(&ev, own)
+	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.publish(ChangeReleasePipeline, repo.HubRepoID)
-	s.succeed(w, r, ev, http.StatusOK, newReleaseQualificationView(saved))
+	out := newReleaseQualificationView(saved)
+	out.Warnings = own.warnings
+	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
 // ---- release promotions ----
@@ -1355,6 +1431,12 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 
 	now := s.auth.now()
 	if verdict == "healthy" {
+		own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+			return true, nil
+		})
+		if !ok {
+			return
+		}
 		promo.Status = hubstore.ReleasePromoHealthy
 		promo.CompletedAt = &now
 		promo.UpdatedAt = now
@@ -1393,11 +1475,17 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 			}
 		}
 		ev.Detail = map[string]any{"result": "healthy", "ring": saved.Ring, "releaseTag": saved.ReleaseTag}
+		applyOwnerConflictDetail(&ev, own)
+		s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 		s.publish(ChangeReleasePipeline, repo.HubRepoID)
-		s.succeed(w, r, ev, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"promotion": newReleasePromotionView(saved),
 			"ring2":     ring2View,
-		})
+		}
+		if len(own.warnings) > 0 {
+			resp["warnings"] = own.warnings
+		}
+		s.succeed(w, r, ev, http.StatusOK, resp)
 		return
 	}
 
@@ -1517,6 +1605,12 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 			s.deny(w, r, decideEv, http.StatusConflict, "invalid-plan-state", fmt.Sprintf("release plan %s is in state %s", plan.PlanID, plan.State))
 			return
 		}
+		own, ok := s.checkReleaseOwner(w, r, st, hubstore.Repo{HubRepoID: a.HubRepoID}, &decideEv, func(hubstore.ReleaseOwner) (bool, error) {
+			return true, nil
+		})
+		if !ok {
+			return
+		}
 
 		now := s.auth.now()
 		err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
@@ -1545,10 +1639,14 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 		if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
 			a = decided
 		}
+		applyOwnerConflictDetail(&decideEv, own)
+		s.touchOwnerIfNeeded(r.Context(), st, a.HubRepoID, own)
 		s.publish(ChangeReleasePipeline, a.HubRepoID)
 		s.publish(ChangeApprovals, a.HubRepoID)
 		s.approvalDecided(r.Context(), a)
-		s.succeed(w, r, decideEv, http.StatusOK, newApprovalView(a))
+		out := newApprovalView(a)
+		out.Warnings = own.warnings
+		s.succeed(w, r, decideEv, http.StatusOK, out)
 		return
 	}
 
@@ -1639,6 +1737,12 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 		s.deny(w, r, decideEv, http.StatusConflict, releasetrain.ReasonRCQualificationRequired, fmt.Sprintf("RC qualification for %s is %s, not satisfied", details.HeadSHA, qual.Status))
 		return
 	}
+	own, ok := s.checkReleaseOwner(w, r, st, hubstore.Repo{HubRepoID: a.HubRepoID}, &decideEv, func(hubstore.ReleaseOwner) (bool, error) {
+		return true, nil
+	})
+	if !ok {
+		return
+	}
 
 	now := s.auth.now()
 	err = st.ResolveApproval(r.Context(), hubstore.ApprovalDecision{
@@ -1663,10 +1767,14 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 	if decided, gerr := st.GetApproval(r.Context(), a.ApprovalID); gerr == nil {
 		a = decided
 	}
+	applyOwnerConflictDetail(&decideEv, own)
+	s.touchOwnerIfNeeded(r.Context(), st, a.HubRepoID, own)
 	s.publish(ChangeReleasePipeline, a.HubRepoID)
 	s.publish(ChangeApprovals, a.HubRepoID)
 	s.approvalDecided(r.Context(), a)
-	s.succeed(w, r, decideEv, http.StatusOK, newApprovalView(a))
+	out := newApprovalView(a)
+	out.Warnings = own.warnings
+	s.succeed(w, r, decideEv, http.StatusOK, out)
 }
 
 // ---- handlePRMerge plan and readiness gate wiring ----
