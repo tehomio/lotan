@@ -643,6 +643,7 @@ Inspects (no mutation flag), grants or replaces (`--for`, `--expires`, or
 authorization. There is no default TTL: a grant requires exactly one lifetime
 flag, with `--no-expiry` as the explicit opt-in for an open-ended grant. A
 re-grant replaces the active grant, and `--note` is at most 256 bytes.
+`--note` alone is refused (exit 2): it needs a grant or revocation flag.
 
 `--json` outputs `lotan.drain.deploy-auth/v1` with `schema`, `source`,
 `repo_root`, `hub_repo_id` (when hub-backed), `active`, `effective`, `status`
