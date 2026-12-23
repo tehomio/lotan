@@ -225,7 +225,11 @@ Release confirmation by mode:
   `awaiting-release` (one release pull request can cover several epics); an
   open one keeps it waiting (with its CI and merge policy, `auto` or
   `human`); no release pull request at all means the epic released nothing,
-  and it closes. In `awaiting-release` the newest release-please run on the
+  and it closes. Workflow runs GitHub only holds for approval
+  (`action_required` with no jobs, usual on the bot's Release Please PR) are
+  not a red CI: the PR's CI is unknown, it waits and gets the single
+  close-and-reopen nudge instead of `release-failed`; a real failing run still
+  is. In `awaiting-release` the newest release-please run on the
   release merge commit decides: `success` confirms and records the tag
   pointing at that commit, any other conclusion is `release-failed`, and a
   later successful re-run recovers it.
