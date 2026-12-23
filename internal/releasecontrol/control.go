@@ -154,6 +154,9 @@ type Options struct {
 	// Archetype is the repository type; it decides which step kinds an
 	// operator step may follow.
 	Archetype Archetype
+	// Fleet is set when the repository has a fleet update (the trusted
+	// config's fleet); only then may an operator step follow it.
+	Fleet bool
 	// OperatorTargets are the targets configured in --supervisor-config. An
 	// operator step naming anything else is refused; nil refuses every one.
 	OperatorTargets []string
@@ -294,7 +297,7 @@ func validateCompanions(cs []Companion) error {
 }
 
 func validateOperatorSteps(ops []OperatorStep, o Options) error {
-	afters := operatorAfters(o.Archetype)
+	afters := operatorAfters(o.Archetype, o.Fleet)
 	seen := map[string]bool{}
 	for i, op := range ops {
 		switch {

@@ -105,9 +105,9 @@ type RunTransition struct {
 	From, To RunState
 	Event    RunEvent
 	Actors   []releaseplan.Actor
-	// OwnerGated transitions start new work: while an admin other than the
-	// actor owns the release, the hub may not cause them, and a non-owner
-	// admin is warned.
+	// OwnerGated transitions start new work or are a person's action on the
+	// run (resume, cancel): while an admin other than the actor owns the
+	// release, the hub may not cause them, and a non-owner admin is warned.
 	OwnerGated bool
 }
 
@@ -159,10 +159,10 @@ var RunTransitions = func() []RunTransition {
 	// A person resumes a run that needs a human at its stored step, or into
 	// retrying to start the next attempt.
 	for _, to := range append(slices.Clone(stepStates), StateRetrying) {
-		out = append(out, RunTransition{From: StateNeedsHuman, Event: EventResume, To: to, Actors: adminOnly})
+		out = append(out, RunTransition{From: StateNeedsHuman, Event: EventResume, To: to, Actors: adminOnly, OwnerGated: true})
 	}
 	out = append(out, runMany(append(slices.Clone(stepStates), StateRollingBack, StateRetrying, StateNeedsHuman), EventCancel, StateCancelled,
-		RunTransition{Actors: adminOnly})...)
+		RunTransition{Actors: adminOnly, OwnerGated: true})...)
 	return out
 }()
 
@@ -254,7 +254,8 @@ const (
 	ActionLookup ActionKind = "lookup"
 	// ActionAwait waits for the in-flight step or a person's confirmation.
 	ActionAwait ActionKind = "await"
-	// ActionHold starts nothing: another admin owns the release.
+	// ActionHold starts nothing: another admin owns the release, or the run
+	// has no steps to act on.
 	ActionHold ActionKind = "hold"
 	// ActionHandleFailure hands the failed step to OnFailure.
 	ActionHandleFailure ActionKind = "handle_failure"
@@ -280,10 +281,18 @@ type Action struct {
 //   - a pending step starts, unless another admin owns the release (hold) or
 //     the outside state must be reread first (lookup);
 //   - a failed step goes to OnFailure;
-//   - a status this version does not know counts as in flight.
+//   - a status this version does not know counts as in flight;
+//   - a run whose steps are all done completes, unless another admin owns
+//     the release (hold); a run with no steps holds and never completes.
 func Next(v View) Action {
+	if len(v.Steps) == 0 {
+		return Action{Kind: ActionHold}
+	}
 	i := slices.IndexFunc(v.Steps, func(s Step) bool { return !s.Status.Done() })
 	if i < 0 {
+		if v.OwnedByOther {
+			return Action{Kind: ActionHold}
+		}
 		return Action{Kind: ActionComplete}
 	}
 	s := v.Steps[i]

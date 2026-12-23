@@ -100,15 +100,16 @@ func baseRows(a Archetype) ([]row, error) {
 
 // operatorAfters are the step kinds an operator step may follow for a
 // repository type: every kind of its table except prepare and promote, which
-// are not always present at a fixed point.
-func operatorAfters(a Archetype) []StepKind {
+// are not always present at a fixed point, and the fleet update unless the
+// repository has one.
+func operatorAfters(a Archetype, fleet bool) []StepKind {
 	rows, err := baseRows(a)
 	if err != nil {
 		return nil
 	}
 	var out []StepKind
 	for _, r := range rows {
-		if r.kind != StepPrepare && r.kind != StepPromote {
+		if r.kind != StepPrepare && r.kind != StepPromote && (r.kind != StepFleet || fleet) {
 			out = append(out, r.kind)
 		}
 	}
@@ -118,7 +119,8 @@ func operatorAfters(a Archetype) []StepKind {
 // Steps returns the ordered steps of one attempt for a repository type.
 // Every attempt, including a retry, runs the whole table: already merged
 // pull requests make the prepare and merge steps no-ops, and the run's fix
-// pull requests go through them.
+// pull requests go through them. An operator step that would not be placed,
+// such as one after a fleet update the run does not have, is refused.
 func Steps(a Archetype, o StepOptions) ([]StepSpec, error) {
 	rows, err := baseRows(a)
 	if err != nil {
@@ -127,13 +129,14 @@ func Steps(a Archetype, o StepOptions) ([]StepSpec, error) {
 	if o.Fleet && a != ArchetypeVersionedArtifact {
 		return nil, fmt.Errorf("a %s repository has no fleet update", a)
 	}
-	afters := operatorAfters(a)
+	afters := operatorAfters(a, o.Fleet)
 	for _, op := range o.OperatorSteps {
 		if !slices.Contains(afters, op.After) {
-			return nil, fmt.Errorf("operator target %q runs after %q, which a %s repository does not have", op.Target, op.After, a)
+			return nil, fmt.Errorf("operator target %q runs after %q, which this %s run does not have", op.Target, op.After, a)
 		}
 	}
 	var out []StepSpec
+	placed := 0
 	for _, r := range rows {
 		if (r.kind == StepPromote && !o.PromoteRequired) || (r.kind == StepFleet && !o.Fleet) {
 			continue
@@ -143,8 +146,12 @@ func Steps(a Archetype, o StepOptions) ([]StepSpec, error) {
 		for _, op := range o.OperatorSteps {
 			if op.After == r.kind {
 				out = append(out, StepSpec{Kind: StepOperator, Target: op.Target, State: state})
+				placed++
 			}
 		}
+	}
+	if placed != len(o.OperatorSteps) {
+		return nil, fmt.Errorf("placed %d of %d operator steps", placed, len(o.OperatorSteps))
 	}
 	for i := range out {
 		out[i].Seq = i + 1

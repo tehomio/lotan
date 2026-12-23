@@ -53,6 +53,9 @@ func TestPlanApprovalRefusesUndeclaredOrUntrustedContents(t *testing.T) {
 		{"operator step after a step the repository type lacks",
 			`{"items":[{"pr":1,"coupling":"none"}],"operatorSteps":[{"target":"tevel/tf/vault-prod","after":"deploy"}]}`,
 			releasecontrol.CodeInvalidControl, ""},
+		{"operator step after a fleet update the repository does not have",
+			`{"items":[{"pr":1,"coupling":"none"}],"operatorSteps":[{"target":"tevel/tf/vault-prod","after":"fleet"}]}`,
+			releasecontrol.CodeInvalidControl, ""},
 		{"host setting not on the client's list",
 			`{"items":[{"pr":1,"coupling":"none"}],"hostSettings":[{"repo":"a/b","key":"budget.max","value":"1","minVersion":"0.16.0"}]}`,
 			releasecontrol.CodeUnknownHostSetting, "budget.max"},
@@ -128,6 +131,8 @@ func TestDigestChangesWithWhatTheApprovalCovers(t *testing.T) {
 		{"a companion is added", func(in *releasecontrol.DigestInput) {
 			in.Control.Companions = []releasecontrol.Companion{{Repo: "tehomio/tevel", PR: 3598, Kind: "rollout"}}
 		}, true, "added companion tehomio/tevel#3598 (rollout)"},
+		{"a planned PR's epic changes", func(in *releasecontrol.DigestInput) { in.Control.Items[0].Epic = "lotan-x" },
+			true, "added item #510 (lotan-x)"},
 		{"the merge order changes", func(in *releasecontrol.DigestInput) {
 			in.Control.Items[0], in.Control.Items[1] = in.Control.Items[1], in.Control.Items[0]
 		}, true, "order"},
@@ -206,6 +211,10 @@ func TestStepTablePerRepositoryType(t *testing.T) {
 		releasecontrol.StepOptions{OperatorSteps: []releasecontrol.OperatorStep{{Target: "x", After: releasecontrol.StepRelease}}}); err == nil {
 		t.Error("tevel operator step after a release it does not have was accepted")
 	}
+	if _, err := releasecontrol.Steps(releasecontrol.ArchetypeVersionedArtifact,
+		releasecontrol.StepOptions{OperatorSteps: []releasecontrol.OperatorStep{{Target: "x", After: releasecontrol.StepFleet}}}); err == nil {
+		t.Error("operator step after a fleet update the run does not have was dropped instead of refused")
+	}
 }
 
 func lotanRun(t *testing.T, statuses ...releasecontrol.StepStatus) []releasecontrol.Step {
@@ -255,6 +264,10 @@ func TestNextNeverRepeatsAStepWithoutALookup(t *testing.T) {
 		{"a run with every step done completes",
 			releasecontrol.View{Steps: lotanRun(t, ok, ok, ok, ok, ok, ok, releasecontrol.StepSkipped, ok)},
 			releasecontrol.ActionComplete, nil},
+		{"a run another admin owns does not complete",
+			releasecontrol.View{Steps: lotanRun(t, ok, ok, ok, ok, ok, ok, ok, ok, ok), OwnedByOther: true},
+			releasecontrol.ActionHold, nil},
+		{"a run with no steps never completes", releasecontrol.View{}, releasecontrol.ActionHold, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -262,7 +275,7 @@ func TestNextNeverRepeatsAStepWithoutALookup(t *testing.T) {
 			if got.Kind != tt.want || !slices.Equal(got.Lookups, tt.lookups) {
 				t.Fatalf("Next = %s %v, want %s %v", got.Kind, got.Lookups, tt.want, tt.lookups)
 			}
-			if tt.want != releasecontrol.ActionComplete && got.Step.Kind == "" {
+			if tt.want != releasecontrol.ActionComplete && len(tt.v.Steps) > 0 && !tt.v.OwnedByOther && got.Step.Kind == "" {
 				t.Fatal("action names no step")
 			}
 		})
@@ -308,10 +321,22 @@ func TestRunStateMachine(t *testing.T) {
 		To: releasecontrol.StateRollingBack, Actor: hub, Owned: true}); err != nil {
 		t.Fatalf("recording a failure while owned: %v", err)
 	}
-	d, err := releasecontrol.CheckRun(releasecontrol.RunRequest{From: releasecontrol.StateNeedsHuman, Event: releasecontrol.EventResume,
-		To: releasecontrol.StateSoaking, Actor: admin, Owned: true})
-	if err != nil || d.WarnOwner {
-		t.Fatalf("resume by an admin = %+v, %v; want allowed (resume is not owner gated)", d, err)
+	// Resume and cancel obey the release owner: another admin may act, with a warning.
+	for _, tt := range []struct {
+		name    string
+		ev      releasecontrol.RunEvent
+		to      releasecontrol.RunState
+		isOwner bool
+	}{
+		{"another admin resumes", releasecontrol.EventResume, releasecontrol.StateSoaking, false},
+		{"the owner resumes", releasecontrol.EventResume, releasecontrol.StateSoaking, true},
+		{"another admin cancels", releasecontrol.EventCancel, releasecontrol.StateCancelled, false},
+	} {
+		d, err := releasecontrol.CheckRun(releasecontrol.RunRequest{From: releasecontrol.StateNeedsHuman, Event: tt.ev,
+			To: tt.to, Actor: admin, Owned: true, IsOwner: tt.isOwner})
+		if err != nil || d.WarnOwner == tt.isOwner {
+			t.Errorf("%s: %+v, %v; want allowed with WarnOwner %v", tt.name, d, err, !tt.isOwner)
+		}
 	}
 }
 
@@ -359,6 +384,9 @@ func TestFailureRollsBackRetriesOrStops(t *testing.T) {
 		{"a host that does not update escalates without a rollback",
 			releasecontrol.Failure{Step: releasecontrol.StepFleet, Attempt: 1, MaxAttempts: 3, RolloutMerged: true, Rollback: proven},
 			releasecontrol.StateNeedsHuman, []releasecontrol.StopCode{releasecontrol.StopFleetUpdate}},
+		{"a failed rollback asks and is never rolled back again",
+			releasecontrol.Failure{Step: releasecontrol.StepRollback, Attempt: 1, MaxAttempts: 3, RolloutMerged: true, Rollback: proven},
+			releasecontrol.StateNeedsHuman, []releasecontrol.StopCode{releasecontrol.StopRollbackFailed}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -367,6 +395,9 @@ func TestFailureRollsBackRetriesOrStops(t *testing.T) {
 				t.Fatalf("OnFailure = %s %v, want %s %v", got.State, stopCodes(got), tt.state, tt.stops)
 			}
 		})
+	}
+	if got := releasecontrol.OnFailure(releasecontrol.Failure{Step: releasecontrol.StepRollback, Attempt: 1, MaxAttempts: 3}); got.CountsAttempt {
+		t.Fatal("a failed rollback used an attempt")
 	}
 	if got := releasecontrol.AfterRollback(false); got.State != releasecontrol.StateNeedsHuman {
 		t.Fatalf("failed rollback = %s, want needs_human", got.State)

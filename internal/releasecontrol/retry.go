@@ -146,6 +146,8 @@ type Outcome struct {
 
 // OnFailure applies the failure rules of design §9 to a failed step:
 //
+//   - a failed rollback always stops for a human: it is never rolled back
+//     again or retried, and does not use an attempt;
 //   - a failed operator step, a failed fleet update or a hold set by a
 //     person stops for a human (an operator step may have partly applied and
 //     is never retried);
@@ -153,16 +155,22 @@ type Outcome struct {
 //   - a failure before the rollout goes to retrying, or stops when it used
 //     the last attempt.
 //
-// Every failure but a failed fleet update uses its attempt. Conflict tries,
+// Every failure but a failed fleet update or rollback uses its attempt. Conflict tries,
 // the one CI rerun and soak extensions are not failures and never get here.
 func OnFailure(f Failure) Outcome {
-	exhausted := f.Attempt >= f.MaxAttempts
-	if f.MaxAttempts < MinAttempts || f.MaxAttempts > MaxAttemptLimit {
-		exhausted = f.Attempt >= MaxAttemptLimit
+	limit := f.MaxAttempts
+	if limit < MinAttempts || limit > MaxAttemptLimit {
+		limit = MaxAttemptLimit
 	}
-	out := Outcome{CountsAttempt: f.Step != StepFleet}
+	exhausted := f.Attempt >= limit
+	out := Outcome{CountsAttempt: f.Step != StepFleet && f.Step != StepRollback}
 	if f.HumanHold {
 		out.Stops = append(out.Stops, stop(StopHumanHold, "a person set the freeze or release hold"))
+	}
+	if f.Step == StepRollback {
+		out.Stops = append(out.Stops, stop(StopRollbackFailed, "the rollback failed"))
+		out.State = StateNeedsHuman
+		return out
 	}
 	switch f.Step {
 	case StepOperator:
@@ -179,7 +187,7 @@ func OnFailure(f Failure) Outcome {
 		}
 	}
 	if len(out.Stops) == 0 && exhausted {
-		out.Stops = append(out.Stops, stop(StopAttemptsExhausted, "attempt %d of %d failed", f.Attempt, f.MaxAttempts))
+		out.Stops = append(out.Stops, stop(StopAttemptsExhausted, "attempt %d of %d failed", f.Attempt, limit))
 	}
 	if len(out.Stops) > 0 {
 		out.State = StateNeedsHuman

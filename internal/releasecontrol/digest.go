@@ -124,7 +124,7 @@ func Diff(approved, current DigestInput) []string {
 			add("#%d dropped migrations %v", pr, removed)
 		}
 	}
-	diffList(&out, "item", a.Control.Items, b.Control.Items, func(i Item) string { return i.Name() + " coupling " + orNone(i.Coupling) + minVersionNote(i) })
+	diffList(&out, "item", a.Control.Items, b.Control.Items, func(i Item) string { return itemLabel(i) + " coupling " + orNone(i.Coupling) + minVersionNote(i) })
 	diffList(&out, "companion", a.Control.Companions, b.Control.Companions, func(c Companion) string { return c.Repo + "#" + strconv.Itoa(c.PR) + " (" + c.Kind + ")" })
 	diffList(&out, "operator step", a.Control.OperatorSteps, b.Control.OperatorSteps, func(o OperatorStep) string { return o.Target + " after " + string(o.After) })
 	diffList(&out, "host setting", a.Control.HostSettings, b.Control.HostSettings, func(h HostSetting) string {
@@ -143,6 +143,14 @@ func Diff(approved, current DigestInput) []string {
 		add("the order of items or operator steps changed")
 	}
 	return out
+}
+
+// itemLabel names an item with its epic too, so a changed epic shows.
+func itemLabel(i Item) string {
+	if i.PR > 0 && i.Epic != "" {
+		return i.Name() + " (" + i.Epic + ")"
+	}
+	return i.Name()
 }
 
 func minVersionNote(i Item) string {
