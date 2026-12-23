@@ -856,8 +856,9 @@ is audited as `denied`.
   release, a `supervisor` token is refused `409 release-owned-by-other` (naming
   the owner, audited `denied`) on merge, closeout and update-branch of listed
   and Release Please PRs, `bead create` with `fixesBead` equal to a listed epic
-  or one of its children (`503` if the parent lookup fails), and `deploy` for
-  that repository; `closeout` and `ReleasePRManager` skip merges of those PRs
+  or one of its children (`503` if the parent lookup fails), and `deploy` and
+  manual `rollback` for that repository (the hub's own rollback of a failed
+  soak is not gated); `closeout` and `ReleasePRManager` skip merges of those PRs
   while conflict handling, CI nudges, tracking and approval cards continue. A
   non-owner admin proceeds with `warnings: ["release-owned-by:<name>"]` in the
   reply and `detail.ownerConflict: true` in the audit row. Ownership does not
@@ -997,7 +998,10 @@ state in `hub_release_prs` (migration v6):
   `metadata.defect_origin`, files deduplicated `caused-by` sibling beads
   within the open-defect cap and one `gate:ready-pr`, `guardrail:tier2` bead for
   a Tier-2 eligible escape), and `POST /rollback` (`{"soakId"?,"previousSha"?,
-  "reason"?}`: runs the soak's `rollback_command`, sets both holds). *Human:*
+  "reason"?}`: runs the soak's `rollback_command`, sets both holds; while an
+  admin owns the release a `supervisor` token gets `409
+  release-owned-by-other` and a non-owner admin a `release-owned-by:<name>`
+  warning). *Human:*
   `POST /defects/resume` clears a storm pause or failed-rollback halt. Changes
   publish the `defects` SSE event.
 - `POST /api/v1/repos/{repoId}/beads` and `PATCH .../beads/{beadId}` take

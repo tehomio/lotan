@@ -521,6 +521,113 @@ func TestReleaseOwnerUnreadableRecordFailureMode(t *testing.T) {
 	}
 }
 
+// TestManualRollbackRespectsTheReleaseOwnerButSoakRollbackDoesNot: a manual
+// POST /rollback changes what is deployed, so while an admin owns the release
+// a supervisor is refused and a non-owner admin is warned; with the supervisor
+// as owner nothing changes, and the hub's own rollback of a failed soak runs
+// whoever owns the release.
+func TestManualRollbackRespectsTheReleaseOwnerButSoakRollbackDoesNot(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	deploy, verify, rollback, marker := deployScripts(t, "900d01d", true)
+	executor := &hubdeploy.Executor{Adapters: map[string]hubdeploy.DeployAdapterConfig{
+		"soak": {Command: []string{deploy}, VerifyCommand: []string{verify}, RollbackCommand: []string{rollback}, SoakWindow: time.Hour},
+	}}
+	backend := &fakeDefectsBackend{}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, DeployCommitCheck: onDefaultBranch, Deployer: executor, Defects: backend})
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	bobTok := mint(t, st, "bob", RoleAdmin)
+	supTok := mint(t, st, "sup-1", RoleSupervisor, actionRepo)
+	seed := func(id string) hubstore.DeploySoak {
+		t.Helper()
+		sk := hubstore.DeploySoak{
+			SoakID: id, HubRepoID: actionRepo, Adapter: "soak", DeploySHA: "bad0e11", PreviousSHA: "900d01d", Status: "soaking",
+			StartedAt: time.Now(), SoakEndsAt: time.Now().Add(time.Hour), ErrorThreshold: 1,
+		}
+		if err := st.UpsertDeploySoak(ctx, sk); err != nil {
+			t.Fatal(err)
+		}
+		return sk
+	}
+	clearHolds := func() {
+		t.Helper()
+		if code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-train/holds", testToken, `{"deployHold":false,"releaseHold":false}`); code != http.StatusOK {
+			t.Fatalf("admin clear holds = %d, want 200", code)
+		}
+	}
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"note":"rolling 0.17 by hand"}`); code != http.StatusOK {
+		t.Fatalf("take = %d %v", code, body)
+	}
+
+	// The supervisor is refused before anything runs: no rollback command, no
+	// holds, no defects hand-off, the soak untouched, the refusal audited.
+	seed("soak-sup")
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", supTok, `{"soakId":"soak-sup"}`)
+	if msg, _ := body["message"].(string); code != http.StatusConflict || body["error"] != codeReleaseOwnedByOther || !strings.Contains(msg, "aaron") {
+		t.Fatalf("supervisor rollback = %d %v, want 409 %s naming aaron", code, body, codeReleaseOwnedByOther)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("rollback command ran for a refused supervisor rollback (marker stat err %v)", err)
+	}
+	if sk, err := st.GetDeploySoak(ctx, "soak-sup"); err != nil || sk.Status != "soaking" {
+		t.Fatalf("soak after a refused rollback = %+v, %v; want it still soaking", sk, err)
+	}
+	if rt, err := st.GetReleaseTrain(ctx, actionRepo); err == nil && (rt.DeployHold || rt.ReleaseHold) {
+		t.Fatalf("release train after a refused rollback = %+v, want no holds", rt)
+	}
+	if got := backend.regressed(); len(got) != 0 {
+		t.Fatalf("regressions after a refused rollback = %+v, want none", got)
+	}
+	denied := false
+	for _, r := range auditRows(t, base, testToken, "action="+actionDeployRoll) {
+		if d, _ := r["detail"].(map[string]any); r["outcome"] == AuditDenied && r["actorRole"] == RoleSupervisor && d["ownerName"] == "aaron" {
+			denied = true
+		}
+	}
+	if !denied {
+		t.Fatalf("no denied %s audit row from the supervisor naming aaron", actionDeployRoll)
+	}
+
+	// A non-owner admin is warned, not refused, and the audit row records the
+	// conflict.
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", bobTok, `{"soakId":"soak-sup"}`)
+	if code != http.StatusOK || body["soak"].(map[string]any)["status"] != "rolled_back" || !hasWarning(body, "release-owned-by:aaron") {
+		t.Fatalf("bob rollback = %d %v, want 200 rolled_back with release-owned-by:aaron", code, body)
+	}
+	conflict := false
+	for _, r := range auditRows(t, base, testToken, "action="+actionDeployRoll) {
+		if d, _ := r["detail"].(map[string]any); r["outcome"] == AuditOK && r["actorName"] == "bob" && d["ownerConflict"] == true {
+			conflict = true
+		}
+	}
+	if !conflict {
+		t.Fatalf("no ok %s audit row from bob with ownerConflict true", actionDeployRoll)
+	}
+	clearHolds()
+
+	// The hub's own rollback of a failed soak is not gated by the admin owner.
+	rolled, rr, err := (&PostDeploy{Exec: executor, Store: st}).Rollback(ctx, seed("soak-auto"), "error threshold breached")
+	if err != nil || rr == nil || !rr.RolledBack || rolled.Status != "rolled_back" {
+		t.Fatalf("automatic soak rollback while aaron owns = %+v, %+v, %v; want rolled_back", rolled, rr, err)
+	}
+	if rt, err := st.GetReleaseTrain(ctx, actionRepo); err != nil || !rt.DeployHold || !rt.ReleaseHold {
+		t.Fatalf("release train after the automatic rollback = %+v, %v; want both holds", rt, err)
+	}
+	clearHolds()
+
+	// With the release returned to the supervisor, its rollback runs as
+	// before, with no warning.
+	if code, body := apiJSON(t, http.MethodDelete, base+actionRepoURL+"/release-owner", aaronTok, ""); code != http.StatusOK {
+		t.Fatalf("return = %d %v", code, body)
+	}
+	seed("soak-free")
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/rollback", supTok, `{"soakId":"soak-free"}`)
+	if code != http.StatusOK || body["soak"].(map[string]any)["status"] != "rolled_back" || body["warnings"] != nil {
+		t.Fatalf("supervisor rollback with the supervisor owning = %d %v, want 200 rolled_back and no warnings", code, body)
+	}
+}
+
 func hasWarning(body map[string]any, want string) bool {
 	raw, _ := body["warnings"].([]any)
 	var strs []string
