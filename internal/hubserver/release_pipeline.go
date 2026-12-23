@@ -84,19 +84,23 @@ func (s *Server) requireReleasePipelineEnabled(w http.ResponseWriter, r *http.Re
 	return false
 }
 
-func validateReleasePlanID(id string) error {
+func validateReleaseID(field, id string) error {
 	if len(id) > maxReleasePlanIDBytes {
-		return fmt.Errorf("planId over %d bytes", maxReleasePlanIDBytes)
+		return fmt.Errorf("%s over %d bytes", field, maxReleasePlanIDBytes)
 	}
 	if id == "." || id == ".." {
-		return errors.New("planId must not be a dot path segment")
+		return fmt.Errorf("%s must not be a dot path segment", field)
 	}
 	for _, r := range id {
 		if r == 0 || unicode.IsControl(r) || r == '/' || r == '\\' {
-			return errors.New("planId must not contain control characters, NUL, or path separators")
+			return fmt.Errorf("%s must not contain control characters, NUL, or path separators", field)
 		}
 	}
 	return nil
+}
+
+func validateReleasePlanID(id string) error {
+	return validateReleaseID("planId", id)
 }
 
 // ReleaseSoakFailureResult is the outcome returned by an optional host-side
@@ -1174,6 +1178,16 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	if body.QualID != "" {
+		if err := validateReleaseID("qualId", body.QualID); err != nil {
+			writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+			return
+		}
+		if strings.TrimSpace(body.QualID) == "" {
+			writeError(w, http.StatusBadRequest, "bad-request", "qualId must not be blank")
+			return
+		}
+	}
 
 	attJSON := "{}"
 	if len(strings.TrimSpace(string(body.Attestation))) > 0 {
@@ -1357,7 +1371,11 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		saved, err = st.UpsertReleaseQualification(r.Context(), qual)
 	}
 	if err != nil {
-		s.fail(w, r, ev, http.StatusBadRequest, "bad-request", err.Error())
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			s.fail(w, r, ev, http.StatusConflict, "qualification-conflict", "qualification could not be recorded")
+			return
+		}
+		s.fail(w, r, ev, http.StatusBadRequest, "bad-request", "invalid release qualification")
 		return
 	}
 	if !isAdmin(r) && (saved.Status == hubstore.ReleaseQualWaived || saved.WaivedBy != "") {

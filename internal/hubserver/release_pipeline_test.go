@@ -2541,3 +2541,66 @@ func TestReleasePipelineOptInWithoutAttestationGate(t *testing.T) {
 		t.Fatalf("POST /freeze with attestation disabled = %d %v, want 200 frozen", code, resp)
 	}
 }
+
+func TestReleaseQualificationQualIDValidationAndConflict(t *testing.T) {
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	otherRepo := "tehomio/other-qual-repo"
+	if err := st.UpsertRepo(context.Background(), hubstore.Repo{
+		HubRepoID:     otherRepo,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatalf("UpsertRepo(other): %v", err)
+	}
+
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
+	sup1 := mint(t, st, "sup-qual-1", RoleSupervisor, actionRepo)
+	sha := strings.Repeat("a", 40)
+
+	badQualIDs := []struct {
+		name string
+		id   string
+	}{
+		{"dotdot", ".."},
+		{"slash", "a/b"},
+		{"nul-and-dotdot", "../x\u0000y"},
+		{"over-long", strings.Repeat("a", 5000)},
+		{"blank", "   "},
+	}
+	for _, tc := range badQualIDs {
+		payload := jsonOf(t, map[string]any{
+			"qualId":  tc.id,
+			"headSha": sha,
+			"status":  "passed",
+		})
+		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup1, payload)
+		if code != http.StatusBadRequest {
+			t.Fatalf("bad qualId %s (%q) = %d %v, want 400", tc.name, tc.id, code, resp)
+		}
+	}
+
+	// Cross-repo qualId conflict must not leak raw database error text.
+	const sharedQualID = "qual-shared-cross-repo"
+	code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup1, jsonOf(t, map[string]any{
+		"qualId":  sharedQualID,
+		"headSha": sha,
+		"status":  "passed",
+	}))
+	if code != http.StatusCreated {
+		t.Fatalf("seed qual = %d %v, want 201", code, resp)
+	}
+
+	otherURL := "/api/v1/repos/" + url.PathEscape(otherRepo) + "/release-qualifications"
+	code, resp = apiJSON(t, http.MethodPost, base+otherURL, testToken, jsonOf(t, map[string]any{
+		"qualId":  sharedQualID,
+		"headSha": sha,
+		"status":  "passed",
+	}))
+	if code != http.StatusConflict {
+		t.Fatalf("cross-repo qualId conflict = %d %v, want 409", code, resp)
+	}
+	msg := fmt.Sprint(resp["error"]) + " " + fmt.Sprint(resp["message"])
+	if strings.Contains(msg, "UNIQUE") || strings.Contains(msg, "hub_release_qualifications") {
+		t.Fatalf("cross-repo qualId conflict leaked raw DB error: %v", resp)
+	}
+}
