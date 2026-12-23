@@ -40,10 +40,11 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
     `state_lock`, optional `target_repo`, optional `channel_repos`, optional
     `max_drain_priority`, and optional `parent_epic`.
 - The hub repository `R`: for server-hosted wakes, resolve from the wake first
-  — matching `facts.channel_repos` glob for the alert's channel, else
-  `facts.target_repo`, else the wake's `repo`. Fall back to the local
-  `lotan supervisor alerts --json` document's `channel_repos` / `target_repo`
-  only when the wake omits them; skip with a note if none is set.
+  — the first `facts.channel_repos` glob in sorted (lexicographic) order that
+  matches the alert's channel, else `facts.target_repo`, else the wake's
+  `repo`. Fall back to the local `lotan supervisor alerts --json` document's
+  `channel_repos` / `target_repo` only when the wake omits them; skip with a
+  note if none is set.
 
 </inputs>
 

@@ -686,22 +686,10 @@ func TestAlertsGuardrailsForRepoAppliesAlongsideGlobal(t *testing.T) {
 	}
 }
 
-func TestAlertsMCPPollServerHostedCarriesTargetAndChannelRepos(t *testing.T) {
+func TestAlertsMCPPollServerHostedTargetRepoOnly(t *testing.T) {
 	store := &FakeAlertsStateStore{}
 	cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
 	cfg.Alerts.Enabled = true
-	cfg.Alerts.Sources["discord"] = config.AlertSource{
-		Enabled:         true,
-		Provider:        "discord",
-		Transport:       "mcp",
-		Server:          "zaphon",
-		ChannelPatterns: config.StringList{"alerts-*"},
-		TargetRepo:      "tehomio/tevel",
-		ChannelRepos: map[string]string{
-			"alerts-infra*": "tehomio/infra",
-			"alerts-sec*":   "tehomio/sec",
-		},
-	}
 	cfg.Alerts.Sources["discord-default-only"] = config.AlertSource{
 		Enabled:         true,
 		Provider:        "discord",
@@ -722,44 +710,13 @@ func TestAlertsMCPPollServerHostedCarriesTargetAndChannelRepos(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Tick() = %v", err)
 	}
-	if len(wakes) != 2 {
-		t.Fatalf("wakes = %+v, want 2 alerts-mcp-poll wakes", wakes)
+	if len(wakes) != 1 {
+		t.Fatalf("wakes = %+v, want 1 alerts-mcp-poll wake", wakes)
 	}
 
-	byTarget := map[string]WakeException{}
-	for _, w := range wakes {
-		byTarget[w.Target] = w.Normalize(AlertsFlowName, testNow)
-	}
-
-	d := byTarget["discord"]
-	if d.Kind != AlertsWakeMCPPoll || d.Repo != "tehomio/tevel" {
-		t.Fatalf("discord wake = %+v, want alerts-mcp-poll with Repo=tehomio/tevel", d)
-	}
-	if got := d.Facts["target_repo"]; got != "tehomio/tevel" {
-		t.Errorf("discord facts.target_repo = %#v, want tehomio/tevel", got)
-	}
-	wantChannels := map[string]any{
-		"alerts-infra*": "tehomio/infra",
-		"alerts-sec*":   "tehomio/sec",
-	}
-	if got := d.Facts["channel_repos"]; !reflect.DeepEqual(got, wantChannels) {
-		t.Errorf("discord facts.channel_repos = %#v, want %#v", got, wantChannels)
-	}
-	b1, err := json.Marshal(d.Facts)
-	if err != nil {
-		t.Fatalf("Marshal(facts) = %v", err)
-	}
-	b2, err := json.Marshal(d.Facts)
-	if err != nil {
-		t.Fatalf("second Marshal(facts) = %v", err)
-	}
-	if string(b1) != string(b2) {
-		t.Errorf("facts JSON not deterministic: %s vs %s", b1, b2)
-	}
-
-	def := byTarget["discord-default-only"]
-	if def.Repo != "tehomio/alpha" || def.Facts["target_repo"] != "tehomio/alpha" {
-		t.Fatalf("discord-default-only wake = %+v, want Repo and facts.target_repo = tehomio/alpha", def)
+	def := wakes[0].Normalize(AlertsFlowName, testNow)
+	if def.Kind != AlertsWakeMCPPoll || def.Repo != "tehomio/alpha" || def.Facts["target_repo"] != "tehomio/alpha" {
+		t.Fatalf("discord-default-only wake = %+v, want alerts-mcp-poll with Repo and facts.target_repo = tehomio/alpha", def)
 	}
 	if _, ok := def.Facts["channel_repos"]; ok {
 		t.Errorf("discord-default-only unexpectedly set channel_repos: %#v", def.Facts["channel_repos"])

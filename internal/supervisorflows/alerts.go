@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -471,15 +472,11 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 		"never_unattended":      neverUnattended,
 		"state_lock":            alertsLockName,
 	}
-	if repo != "" {
-		facts["target_repo"] = repo
+	if src.TargetRepo != "" {
+		facts["target_repo"] = src.TargetRepo
 	}
 	if len(src.ChannelRepos) > 0 {
-		channelRepos := make(map[string]string, len(src.ChannelRepos))
-		for k, v := range src.ChannelRepos {
-			channelRepos[k] = v
-		}
-		facts["channel_repos"] = channelRepos
+		facts["channel_repos"] = maps.Clone(src.ChannelRepos)
 	}
 	if maxPrio != nil {
 		facts["max_drain_priority"] = *maxPrio
