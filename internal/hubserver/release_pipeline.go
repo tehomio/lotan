@@ -2430,12 +2430,32 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 	}
 
 	headSHA := strings.ToLower(strings.TrimSpace(req.HeadSHA))
-	component := ""
+	component, resolved, err := releasePRComponent(ctx, st, repo.HubRepoID, req, plans)
+	if err != nil {
+		return err
+	}
+	// A PR of a known component is gated only by that component's plans
+	// (and component-less ones), exactly as CheckReleasePR gates it; a PR
+	// whose component cannot be resolved keeps the repo-wide plan set.
+	gatePlans := plans
+	gatePlan := activePlan
+	if resolved {
+		gatePlans, gatePlan = ComponentReleasePlans(plans, component), nil
+		for i := range gatePlans {
+			p := &gatePlans[i]
+			if !activeGatePlanStates[p.State] {
+				continue
+			}
+			if gatePlan == nil || (gatePlan.TrainKind != hubstore.ReleaseTrainKindSolo && p.TrainKind == hubstore.ReleaseTrainKindSolo) {
+				gatePlan = p
+			}
+		}
+	}
+	componentActive := gatePlan
 	promotionRequired := false
 	promotionApproved := false
-	gatePlan := activePlan
 	if headSHA != "" {
-		approvedPlan, aerr := ApprovedReleasePlanForHead(ctx, st, repo.HubRepoID, plans, headSHA)
+		approvedPlan, aerr := ApprovedReleasePlanForHead(ctx, st, repo.HubRepoID, gatePlans, headSHA)
 		if aerr != nil {
 			return aerr
 		}
@@ -2444,7 +2464,9 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 		}
 	}
 	if gatePlan != nil {
-		component = gatePlan.Component
+		if !resolved {
+			component = gatePlan.Component
+		}
 		promotionRequired = gatePlan.RequiresPromoteApproval
 		if headSHA != "" && !promotionApproved {
 			ok, aerr := ReleasePromoteApproved(ctx, st, repo.HubRepoID, *gatePlan, headSHA)
@@ -2459,11 +2481,75 @@ func (s *Server) applyReleasePipelineGates(ctx context.Context, st hubstore.Stor
 	if q, qerr := st.LatestQualificationForSHA(ctx, repo.HubRepoID, headSHA, component); qerr == nil {
 		rq := storeQualToReleasePlan(q)
 		qual = &rq
+		// A frozen or cancelled plan holds the head, whichever card approved
+		// it: the plan the qualification names or the component's active
+		// gate plan (the same hold CheckReleasePR answers).
+		var namedPlan *hubstore.ReleasePlan
+		if q.PlanID != "" {
+			switch p, perr := st.GetReleasePlan(ctx, q.PlanID); {
+			case perr == nil:
+				namedPlan = &p
+			case !errors.Is(perr, hubstore.ErrNotFound):
+				return fmt.Errorf("read release plan: %w", perr)
+			}
+		}
+		if ReleasePlanHeld(namedPlan) || ReleasePlanHeld(componentActive) {
+			qual = nil
+		}
 	} else if !errors.Is(qerr, hubstore.ErrNotFound) {
 		return fmt.Errorf("read release qualification: %w", qerr)
 	}
 	req.ReleaseReadiness = releaseplan.NewReadinessGate(qual, headSHA, promotionRequired, promotionApproved)
 	return nil
+}
+
+// ReleasePlanHeld reports whether p is a frozen or cancelled plan, which
+// holds every release PR head it governs at both merge gates (the hub's
+// POST /prs/{n}/merge route and CheckReleasePR), approved card or not.
+func ReleasePlanHeld(p *hubstore.ReleasePlan) bool {
+	return p != nil && (p.State == hubstore.ReleasePlanFrozen || p.State == hubstore.ReleasePlanCancelled)
+}
+
+// ComponentReleasePlans returns the plans that gate a release PR of
+// component: the component's own plans and the component-less ones. Both
+// merge gates narrow the plan set this way before resolving a plan.
+func ComponentReleasePlans(plans []hubstore.ReleasePlan, component string) []hubstore.ReleasePlan {
+	out := make([]hubstore.ReleasePlan, 0, len(plans))
+	for _, p := range plans {
+		if p.Component == "" || p.Component == component {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// releasePRComponent resolves the component of the PR being merged: the
+// component its Release Please head ref names (as the release-pipeline
+// manager derives it), else its hub_release_prs row's, else the one
+// component whose plans list the PR. resolved is false when none (or more
+// than one plan component) names it.
+func releasePRComponent(ctx context.Context, st hubstore.Store, hubRepoID string, req *hubcloseout.MergeRequest, plans []hubstore.ReleasePlan) (component string, resolved bool, err error) {
+	if c := releasetrain.ReleasePleaseComponent(req.HeadRef); c != "" {
+		return c, true, nil
+	}
+	switch row, rerr := st.GetReleasePR(ctx, hubRepoID, req.Number); {
+	case rerr == nil && row.Component != "":
+		return row.Component, true, nil
+	case rerr != nil && !errors.Is(rerr, hubstore.ErrNotFound):
+		return "", false, fmt.Errorf("read release PR: %w", rerr)
+	}
+	for _, p := range plans {
+		if p.Component == "" || p.Component == component {
+			continue
+		}
+		if prs, _ := parsePlanItems(p.ItemsJSON); slices.Contains(prs, req.Number) {
+			if component != "" {
+				return "", false, nil
+			}
+			component = p.Component
+		}
+	}
+	return component, component != "", nil
 }
 
 // ApprovalReader reads one approval card by id; the release merge gates need

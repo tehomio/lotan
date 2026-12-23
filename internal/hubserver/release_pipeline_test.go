@@ -2,6 +2,7 @@ package hubserver
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -3272,6 +3273,13 @@ func TestLaterQualificationKeepsApprovedPromotingHeadMergeable(t *testing.T) {
 		// laterPlan is the plan the SHA2 qualification is recorded for; a
 		// plan other than p5 is created and its plan card approved first.
 		laterPlan string
+		// laterHead is the head of that qualification (SHA2 when empty).
+		laterHead string
+		// components of p5 and laterPlan, and the PR's Release Please head
+		// ref (no component when empty).
+		firstComponent, laterComponent, headRef string
+		// freezeFirst freezes p5 (an admin, through the route) before the merge.
+		freezeFirst bool
 		// mergeHead and the wanted answer of POST /prs/200/merge.
 		mergeHead string
 		wantCode  int
@@ -3281,6 +3289,11 @@ func TestLaterQualificationKeepsApprovedPromotingHeadMergeable(t *testing.T) {
 		{name: "newer plan awaits its own promote card", laterPlan: "p6", mergeHead: sha1, wantCode: http.StatusOK},
 		{name: "newer plan's unapproved head stays refused", laterPlan: "p6", mergeHead: sha2,
 			wantCode: http.StatusConflict, wantError: releasetrain.ReasonReleasePromoteApprovalRequired},
+		{name: "frozen approved plan holds its head", laterPlan: "p6", freezeFirst: true, mergeHead: sha1,
+			wantCode: http.StatusConflict, wantError: releasetrain.ReasonRCQualificationRequired},
+		{name: "another component's approved card never merges this component's PR", laterPlan: "pb", laterHead: sha1,
+			firstComponent: "a", laterComponent: "b", headRef: "release-please--branches--main--components--b", mergeHead: sha1,
+			wantCode: http.StatusConflict, wantError: releasetrain.ReasonReleasePromoteApprovalRequired},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3288,16 +3301,16 @@ func TestLaterQualificationKeepsApprovedPromotingHeadMergeable(t *testing.T) {
 			st := NewNotifyStore(openTestStore(t))
 			seedRepo(t, st)
 			forge := &fakePullRequests{open: []supervisorforge.PRSummary{
-				{Number: 200, Title: "chore(main): release 0.22.1", HeadRef: "release-please--branches--main", HeadSHA: tc.mergeHead,
+				{Number: 200, Title: "chore(main): release 0.22.1", HeadRef: cmp.Or(tc.headRef, "release-please--branches--main"), HeadSHA: tc.mergeHead,
 					Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
 			}}
 			_, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: forge, ReleasePipelineEnabled: enableReleasePipeline})
 			sup := mint(t, st, "sup-approved-head", RoleSupervisor, actionRepo)
 
-			postPlan := func(planID string) {
+			postPlan := func(planID, component string) {
 				t.Helper()
 				code, created := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup,
-					fmt.Sprintf(`{"planId":%q,"title":"feat(hub)!: breaking proto change","changedFiles":["proto/hub.proto"],"items":["PR#200"]}`, planID))
+					fmt.Sprintf(`{"planId":%q,"component":%q,"title":"feat(hub)!: breaking proto change","changedFiles":["proto/hub.proto"],"items":["PR#200"]}`, planID, component))
 				if code != http.StatusCreated {
 					t.Fatalf("POST plan %s = %d %v, want 201", planID, code, created)
 				}
@@ -3306,17 +3319,21 @@ func TestLaterQualificationKeepsApprovedPromotingHeadMergeable(t *testing.T) {
 					t.Fatalf("approve plan %s card = %d, want 200", planID, code)
 				}
 			}
-			postQual := func(planID, sha string, cycle int) {
+			postQual := func(planID, component, sha string, cycle int) {
 				t.Helper()
 				code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup,
-					fmt.Sprintf(`{"planId":%q,"headSha":%q,"cycle":%d,"status":"passed"}`, planID, sha, cycle))
+					fmt.Sprintf(`{"planId":%q,"component":%q,"headSha":%q,"cycle":%d,"status":"passed"}`, planID, component, sha, cycle))
 				if code != http.StatusCreated {
 					t.Fatalf("POST qual %s@%s = %d %v, want 201", planID, sha, code, body)
 				}
 			}
-			postPlan("p5")
-			postQual("p5", sha1, 1)
-			plan, err := st.GetReleasePlan(ctx, "p5")
+			firstPlan := "p5"
+			if tc.firstComponent != "" {
+				firstPlan = "pa"
+			}
+			postPlan(firstPlan, tc.firstComponent)
+			postQual(firstPlan, tc.firstComponent, sha1, 1)
+			plan, err := st.GetReleasePlan(ctx, firstPlan)
 			if err != nil || plan.PromoteApprovalID == "" {
 				t.Fatalf("plan after SHA1 qual = %+v, %v; want a promote card", plan, err)
 			}
@@ -3325,10 +3342,15 @@ func TestLaterQualificationKeepsApprovedPromotingHeadMergeable(t *testing.T) {
 			}
 			cycle := 2
 			if tc.laterPlan != "p5" {
-				postPlan(tc.laterPlan)
+				postPlan(tc.laterPlan, tc.laterComponent)
 				cycle = 1
 			}
-			postQual(tc.laterPlan, sha2, cycle)
+			postQual(tc.laterPlan, tc.laterComponent, cmp.Or(tc.laterHead, sha2), cycle)
+			if tc.freezeFirst {
+				if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/p5/freeze", testToken, `{"reason":"qa"}`); code != http.StatusOK {
+					t.Fatalf("freeze p5 = %d %v, want 200", code, body)
+				}
+			}
 
 			code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/200/merge", sup, fmt.Sprintf(`{"headSha":%q}`, tc.mergeHead))
 			if code != tc.wantCode || (tc.wantCode == http.StatusOK && body["merged"] != true) ||

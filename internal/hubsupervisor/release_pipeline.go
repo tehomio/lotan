@@ -1627,7 +1627,7 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 			return hold, fmt.Errorf("reading plan %s: %w", q.PlanID, err)
 		}
 	}
-	if namedPlan != nil && (namedPlan.State == hubstore.ReleasePlanFrozen || namedPlan.State == hubstore.ReleasePlanCancelled) {
+	if hubserver.ReleasePlanHeld(namedPlan) {
 		hold.Reason = "release plan " + namedPlan.PlanID + " is " + namedPlan.State
 		return hold, nil
 	}
@@ -1635,7 +1635,7 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 	if err != nil {
 		return hold, fmt.Errorf("listing release plans: %w", err)
 	}
-	if activePlan != nil && (activePlan.State == hubstore.ReleasePlanFrozen || activePlan.State == hubstore.ReleasePlanCancelled) {
+	if hubserver.ReleasePlanHeld(activePlan) {
 		hold.Reason = "release plan " + activePlan.PlanID + " is " + activePlan.State
 		return hold, nil
 	}
@@ -1703,12 +1703,7 @@ func (m *ReleasePipelineManager) activeGatePlan(ctx context.Context, hubRepoID, 
 	if err != nil {
 		return nil, nil, err
 	}
-	plans := make([]hubstore.ReleasePlan, 0, len(all))
-	for _, p := range all {
-		if p.Component == "" || p.Component == component {
-			plans = append(plans, p)
-		}
-	}
+	plans := hubserver.ComponentReleasePlans(all, component)
 	var active *hubstore.ReleasePlan
 	for i := range plans {
 		p := &plans[i]
