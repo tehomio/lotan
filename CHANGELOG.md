@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.19.0](https://github.com/tehomio/lotan/compare/v0.18.0...v0.19.0) (2026-12-23)
+
+
+### Features
+
+* **1k5ri:** [epic] Supervisor identity and release ownership (supervisor-identity-and-release-ownership) ([#631](https://github.com/tehomio/lotan/issues/631)) ([9f9db61](https://github.com/tehomio/lotan/commit/9f9db613c5b6a7cfd8cf2656202a988fa65d3a81))
+
+
+### Bug Fixes
+
+* **hubsupervisor:** append auto-admitted blockers at nextDrainRank ([#677](https://github.com/tehomio/lotan/issues/677)) ([49082aa](https://github.com/tehomio/lotan/commit/49082aa914b34f17924c71f44aa586eb5393e5d4))
+* **hubsupervisor:** follow up pr-sync-conflicts-only advisory gaps ([#683](https://github.com/tehomio/lotan/issues/683)) ([4deadfa](https://github.com/tehomio/lotan/commit/4deadfa7616aea595f5021e41a411d289cc0ee02))
+* **refresh:** skip main-sync on disjoint dirty files and add circuit breaker ([#682](https://github.com/tehomio/lotan/issues/682)) ([727c99c](https://github.com/tehomio/lotan/commit/727c99c4101deda82b51a6cad29438635998e055))
+
 ## [0.18.0](https://github.com/tehomio/lotan/compare/v0.17.1...v0.18.0) (2026-12-23)
 
 
