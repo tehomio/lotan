@@ -52,7 +52,7 @@ func TestActorNamesReservedAndDeclaredActor(t *testing.T) {
 	})
 
 	// POST /api/v1/tokens (via MintToken) and LoadAuthConfig refuse the reserved built-in actor names.
-	for _, reserved := range []string{ActorAdminTokenFile, ActorDashboard, ActorInsecureNoAuth, "Dashboard"} {
+	for _, reserved := range []string{ActorAdminTokenFile, ActorDashboard, ActorInsecureNoAuth, ActorUnauthenticated, "Dashboard", "Unauthenticated"} {
 		code, _ := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken, `{"name":"`+reserved+`","role":"admin"}`)
 		if code != http.StatusBadRequest {
 			t.Fatalf("POST /tokens %q = %d, want 400", reserved, code)

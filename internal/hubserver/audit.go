@@ -39,11 +39,11 @@ type AuditEvent struct {
 var errNoAuditStore = errors.New("no hub store is configured for the action audit")
 
 // audit appends ev to hub_action_audit, attributed to the Principal on ctx
-// (an absent principal is recorded with an empty role). Denied and failed
-// attempts are recorded like successes. Reason and detail are secret-scrubbed
-// (redact.Secrets) before they are written. A returned error means the row is NOT
-// durable; mutating handlers must treat that as a failure rather than act
-// unaudited.
+// (an absent principal is recorded with an empty role and
+// ActorUnauthenticated). Denied and failed attempts are recorded like
+// successes. Reason and detail are secret-scrubbed (redact.Secrets) before
+// they are written. A returned error means the row is NOT durable; mutating
+// handlers must treat that as a failure rather than act unaudited.
 func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 	if s.opts.Store == nil {
 		return errNoAuditStore
@@ -62,9 +62,13 @@ func (s *Server) audit(ctx context.Context, ev AuditEvent) error {
 			detail = string(b)
 		}
 	}
-	p, _ := PrincipalFrom(ctx)
+	p, ok := PrincipalFrom(ctx)
+	actorName := p.Name
+	if !ok {
+		actorName = ActorUnauthenticated
+	}
 	_, err := s.opts.Store.AppendAudit(ctx, hubstore.AuditEntry{
-		At: s.auth.now(), ActorRole: p.Role, ActorName: p.Name, ActorTokenID: p.TokenID,
+		At: s.auth.now(), ActorRole: p.Role, ActorName: actorName, ActorTokenID: p.TokenID,
 		HubRepoID: ev.Repo, Action: ev.Action, Target: ev.Target,
 		Outcome: ev.Outcome, Reason: redact.Secrets(ev.Reason), DetailJSON: detail,
 	})
