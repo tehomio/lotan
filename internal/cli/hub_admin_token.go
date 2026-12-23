@@ -84,7 +84,7 @@ func warnInvalidDeclaredActor(w io.Writer, id string) {
 	if w == nil {
 		w = os.Stderr
 	}
-	_, _ = fmt.Fprintf(w, "%s: supervisor id %q is not a valid declared actor (1-64 characters of A-Z a-z 0-9 . _ -); the hub will not record declaredActor for it; set %s to a shorter id\n",
+	_, _ = fmt.Fprintf(w, "%s: supervisor id %q is not a valid declared actor (1-64 characters of A-Z a-z 0-9 . _ -); the hub will not record declaredActor for it; set %s to a valid id\n",
 		config.Program, id, supervisor.EnvSupervisorID)
 }
 

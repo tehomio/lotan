@@ -539,36 +539,6 @@ func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
-func TestMintTokenRefusesLookAlikeActorNames(t *testing.T) {
-	st := openTestStore(t)
-	ctx := context.Background()
-	for _, name := range []string{"unauthenticated", "dashboard\u200b", "ｄａｓｈｂｏａｒｄ", "worker\u202e", "worker\x1b"} {
-		if _, _, err := MintToken(ctx, st, name, RoleAdmin, nil, time.Now()); !errors.Is(err, ErrInvalidToken) {
-			t.Errorf("MintToken(%q) error = %v, want ErrInvalidToken", name, err)
-		}
-	}
-	toks, err := st.ListTokens(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(toks) != 0 {
-		t.Fatalf("refused names stored %d tokens, want 0", len(toks))
-	}
-}
-
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
-func TestLoadAuthConfigRefusesInvisibleWorkerName(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "auth.toml")
-	cfg := "[[workers]]\nname = \"build\\u200bbot\"\nrepos = [\"*\"]\ntoken_hash = \"" + strings.Repeat("a", 64) + "\"\n"
-	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadAuthConfig(path, nil); err == nil {
-		t.Fatal("LoadAuthConfig accepted a worker name containing a zero-width character")
-	}
-}
-
-// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
 func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 	st := openTestStore(t)
 	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
@@ -586,6 +556,8 @@ func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 		"lotan-server\u115f",
 		"lotan-server\u2800",
 		"worker\ufe0f",
+		"ｄａｓｈｂｏａｒｄ",
+		"worker\x1b",
 	} {
 		code, body := apiJSON(t, http.MethodPost, base+"/api/v1/tokens", testToken,
 			`{"name":`+strconv.Quote(name)+`,"role":"supervisor","repos":["*"]}`)
@@ -597,10 +569,20 @@ func TestMintTokenRejectsReservedActorWithInvisibleChars(t *testing.T) {
 		}
 	}
 
+	toks, err := st.ListTokens(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(toks) != 0 {
+		t.Fatalf("refused names stored %d tokens, want 0", len(toks))
+	}
+
 	for _, name := range []string{
 		"lotan-server\u200b",
 		"lotan-server\ufe0f",
 		"lotan-server\u2800",
+		"build\u200bbot",
+		"ｄａｓｈｂｏａｒｄ",
 	} {
 		cfg := writeAuthConfig(t, `
 [[workers]]
