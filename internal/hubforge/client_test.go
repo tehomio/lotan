@@ -1390,6 +1390,31 @@ func TestCloseoutCIStateFoldsRunsAndStatusPessimistically(t *testing.T) {
 	}
 }
 
+func TestForgeForCIStateTreatsHeldRunsAsUnknownNotFailure(t *testing.T) {
+	held := map[string]any{"id": 1, "workflow_id": 9, "head_sha": sha40, "status": "completed", "conclusion": "action_required"}
+	failed := map[string]any{"id": 2, "workflow_id": 8, "head_sha": sha40, "status": "completed", "conclusion": "failure"}
+	for name, tc := range map[string]struct {
+		runs []map[string]any
+		want model.CiState
+	}{
+		"held only is unknown":                 {runs: []map[string]any{held}, want: model.CiUnknown},
+		"held beside a real failure is failed": {runs: []map[string]any{held, failed}, want: model.CiFailure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.json("GET /repos/tehomio/lotan/actions/runs", http.StatusOK, map[string]any{"workflow_runs": tc.runs})
+			g.json("GET /repos/tehomio/lotan/commits/"+sha40+"/status", http.StatusOK, map[string]any{"state": "pending", "statuses": []any{}})
+			f, err := newTestClient(t, g).ForgeFor(repoLotan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := f.CIState(sha40, "feat"); got != tc.want {
+				t.Fatalf("ForgeFor CIState = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCloseoutCIStateRefusesMalformedSHAAndSurfacesReadErrors(t *testing.T) {
 	g := newFakeGitHub(t)
 	c := newTestClient(t, g)

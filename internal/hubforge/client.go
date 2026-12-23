@@ -1180,27 +1180,6 @@ func (c *Client) checkVerdict(ctx context.Context, ref repoRef, sha string) (str
 	return verdict, held, nil
 }
 
-// checkStates is the verdict of every check on sha: the newest Actions run of
-// each workflow, and the combined commit status when a reporter has posted.
-func (c *Client) checkStates(ctx context.Context, ref repoRef, sha string) ([]string, error) {
-	runs, err := c.runsForSHA(ctx, ref, sha, 1)
-	if err != nil {
-		return nil, err
-	}
-	var states []string
-	for _, r := range newestPerWorkflow(runs) {
-		states = append(states, runState(r.Status, r.Conclusion))
-	}
-	combined, err := c.combinedStatus(ctx, ref, sha)
-	if err != nil {
-		return nil, err
-	}
-	if len(combined.Statuses) > 0 {
-		states = append(states, statusVerdict(combined.State))
-	}
-	return states, nil
-}
-
 // runState maps one Actions run: failed, timed-out, unstartable or
 // approval-blocked is FAILURE; successful, skipped or neutral is SUCCESS;
 // anything unfinished, cancelled or unknown is PENDING (never red, never
@@ -2294,16 +2273,17 @@ func (f *forgeAdapter) ReplyToReviewComment(number int64, commentID, body string
 }
 
 // CIState is the pessimistic verdict of headSHA's Actions runs and combined
-// commit status; model.CiUnknown when nothing reports or a read fails.
+// commit status (Client.ciState: held action_required runs are unknown, not
+// failed); model.CiUnknown when nothing reports or a read fails.
 func (f *forgeAdapter) CIState(headSHA, _ string) model.CiState {
 	if !isHexSHA(headSHA) {
 		return model.CiUnknown
 	}
-	states, err := f.c.checkStates(context.Background(), f.ref, headSHA)
+	state, err := f.c.ciState(context.Background(), f.ref, headSHA)
 	if err != nil {
 		return model.CiUnknown
 	}
-	return ciOf(foldChecks(states))
+	return state
 }
 
 // WorkflowRunsForSHA is every workflow run whose head commit is exactly
