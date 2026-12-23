@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/drains"
@@ -539,4 +540,42 @@ func TestMeasureWedgedAndPostMergeEpicDrains(t *testing.T) {
 			t.Errorf("epic with in_progress child should not be wedged: %+v", report.Entries[0])
 		}
 	})
+}
+
+func TestDeployAuthSurfacesOnlyWhileActive(t *testing.T) {
+	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	active := &model.DeployAuth{GrantID: "g1", GrantedBy: "ops", ExpiresAt: now.Add(time.Hour).Format(time.RFC3339), Note: "maint window"}
+	for name, d := range map[string]*model.DeployAuth{
+		"none":    nil,
+		"expired": {GrantID: "g1", ExpiresAt: now.Add(-time.Second).Format(time.RFC3339)},
+		"revoked": {GrantID: "g1", NoExpiry: true, RevokedAt: now.Format(time.RFC3339)},
+	} {
+		if got := NewDeployAuth(d, now, false, ""); got != nil {
+			t.Errorf("%s: NewDeployAuth = %+v, want nil", name, got)
+		}
+	}
+
+	auth := NewDeployAuth(active, now, false, "")
+	empty := Report{Schema: Schema, Mode: "drains", Entries: []Entry{}, DeployAuth: auth}
+	want := "no drain is active\ndeploy-auth: active, expires " + active.ExpiresAt + " [g1] — maint window\n"
+	if got := empty.Text(); got != want {
+		t.Errorf("empty report text = %q, want %q (the line shows with zero drains)", got, want)
+	}
+	held := Report{Schema: Schema, Mode: "drains", DeployAuth: NewDeployAuth(&model.DeployAuth{GrantID: "g2", NoExpiry: true}, now, true, "incident")}
+	if got, want := held.Text(), "no drain is active\ndeploy-auth: BLOCKED BY DEPLOY HOLD (incident); grant active, no expiry [g2]\n"; got != want {
+		t.Errorf("held report text = %q, want %q", got, want)
+	}
+
+	var doc struct {
+		DeployAuth map[string]any `json:"deploy_auth"`
+	}
+	if err := json.Unmarshal(sampleJSON(t, empty), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.DeployAuth["grant_id"] != "g1" || doc.DeployAuth["active"] != true || doc.DeployAuth["effective"] != true || doc.DeployAuth["note"] != "maint window" {
+		t.Errorf("deploy_auth = %v", doc.DeployAuth)
+	}
+	if strings.Contains(string(sampleJSON(t, Report{Schema: Schema, Mode: "drains"})), "deploy_auth") {
+		t.Error("a report without an active grant must omit deploy_auth")
+	}
 }

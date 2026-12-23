@@ -200,6 +200,32 @@ func (h *hubDrains) emitJSON(m proto.Message) {
 	_, _ = fmt.Fprintf(h.stdout, "%s\n", data)
 }
 
+// deployAuthPath is the repository's deploy-auth API path.
+func (h *hubDrains) deployAuthPath() string {
+	return "/api/v1/repos/" + url.PathEscape(h.repoID) + "/deploy-auth"
+}
+
+// deployAuth is one call to the deploy-auth API (GET, PUT with a
+// HubDeployAuthGrantRequest or DELETE with a HubDeployAuthRevokeRequest); the
+// hub answers the repository's evaluated status for each.
+func (h *hubDrains) deployAuth(method string, body proto.Message) (*hubpb.HubDeployAuthStatus, error) {
+	var status hubpb.HubDeployAuthStatus
+	if _, _, err := h.call(method, h.deployAuthPath(), body, &status); err != nil {
+		return nil, err
+	}
+	return &status, nil
+}
+
+// hubDeployAuthLine is the `drain status` summary line of the hub's deploy
+// authorization, "" unless a grant is active (held or not).
+func hubDeployAuthLine(s *hubpb.HubDeployAuthStatus) string {
+	if !s.GetActive() {
+		return ""
+	}
+	g := s.GetGrant()
+	return drainstatus.LineFor(true, s.GetDeployHold(), s.GetHoldReason(), g.GetGrantId(), g.GetExpiresAt(), g.GetNoExpiry(), g.GetNote()) + "\n"
+}
+
 // add is `drain add`. lotan-server answers 201 with the admitted
 // HubDrainEntry, or — with if_absent, when the bead is already drained or
 // covered by an epic drain — 200 with the unchanged HubDrainList.
@@ -309,8 +335,13 @@ func (h *hubDrains) list(only string, status bool) int {
 		h.emitJSON(&list)
 		return exitOK
 	}
+	authLine := ""
+	if status {
+		authLine = hubDeployAuthLine(list.GetDeployAuth())
+	}
 	if len(list.GetDrains()) == 0 {
 		scrubbedPrintf(h.stdout, "no hub drain is active on %s\n", h.repoID)
+		_, _ = io.WriteString(h.stdout, term.ScrubTerminalText(authLine))
 		return exitOK
 	}
 	lines := make([]string, 0, len(list.GetDrains()))
@@ -355,6 +386,7 @@ func (h *hubDrains) list(only string, status bool) int {
 		}
 	}
 	_, _ = fmt.Fprintln(h.stdout, term.ScrubTerminalText(strings.Join(lines, "\n")))
+	_, _ = io.WriteString(h.stdout, term.ScrubTerminalText(authLine))
 	return exitOK
 }
 
