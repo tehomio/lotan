@@ -153,13 +153,13 @@ delete or re-score records to get around it. Instead:
 2. **Transient failure** (`truncated:error` from a provider API error, a
    `runner-error` or `cancelled` from a cancelled or killed run, or a
    one-off timeout):
-   prepare a fresh suite with the same selection (`--affected` and the same
-   ref), then run and score it again. Skills that already passed are reused when
+   prepare a fresh suite with the same selection (`--affected origin/main`),
+   then run and score it again. Skills that already passed are reused when
    their inputs and run identity are unchanged; the incomplete skill reruns
    all of its cases. The gate needs one passing report for
    the current head. A `--filter <skill>` run of only the incomplete skills is
    useful for diagnosis, but it does not replace that report. If the fresh
-   run would take total spend past the standing `--max-cost-usd 10`, ask the
+   run would take total spend past the standing `--max-cost-usd 25`, ask the
    operator before you start it (`lotan ask` in a pane).
 3. **Repeatable failure** (the same case is invalid again, or the reason is
    `no-final-text`, `output-cap` or `nonzero-exit`): treat it as a case
