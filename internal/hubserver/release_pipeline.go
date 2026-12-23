@@ -1434,6 +1434,73 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 
 	now := s.auth.now()
 	if verdict == "healthy" {
+		if promo.Ring != hubstore.ReleaseRing1ProdSoak {
+			s.deny(w, r, ev, http.StatusConflict, "release-promotion-conflict",
+				fmt.Sprintf("release promotion %s is on ring %s, not %s", promo.PromoID, promo.Ring, hubstore.ReleaseRing1ProdSoak))
+			return
+		}
+		if promo.Status == hubstore.ReleasePromoHealthy {
+			own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
+				return true, nil
+			})
+			if !ok {
+				return
+			}
+			var ring2View *releasePromotionView
+			switch ring2, rerr := st.GetReleasePromotion(r.Context(), promo.PromoID+"-ring2"); {
+			case rerr == nil && ring2.HubRepoID == repo.HubRepoID:
+				v := newReleasePromotionView(ring2)
+				ring2View = &v
+			case rerr != nil && !errors.Is(rerr, hubstore.ErrNotFound):
+				s.fail(w, r, ev, http.StatusInternalServerError, "internal", rerr.Error())
+				return
+			}
+			ev.Detail = map[string]any{"result": "healthy", "ring": promo.Ring, "releaseTag": promo.ReleaseTag, "idempotent": true}
+			applyOwnerConflictDetail(&ev, own)
+			s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
+			resp := map[string]any{
+				"promotion": newReleasePromotionView(promo),
+				"ring2":     ring2View,
+			}
+			if len(own.warnings) > 0 {
+				resp["warnings"] = own.warnings
+			}
+			s.succeed(w, r, ev, http.StatusOK, resp)
+			return
+		}
+		if promo.Status != hubstore.ReleasePromoSoaking && promo.Status != hubstore.ReleasePromoDeploying {
+			s.deny(w, r, ev, http.StatusConflict, "release-promotion-conflict",
+				fmt.Sprintf("release promotion %s cannot be marked healthy from status %s", promo.PromoID, promo.Status))
+			return
+		}
+		rt, rterr := releaseTrain(r.Context(), st, repo.HubRepoID)
+		if rterr != nil {
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", rterr.Error())
+			return
+		}
+		if rt.ReleaseHold {
+			s.deny(w, r, ev, http.StatusConflict, "release-train-blocked", "release_hold is active for "+repo.HubRepoID)
+			return
+		}
+		var linkedPlan *hubstore.ReleasePlan
+		if promo.PlanID != "" {
+			plan, perr := st.GetReleasePlan(r.Context(), promo.PlanID)
+			switch {
+			case errors.Is(perr, hubstore.ErrNotFound):
+				// Plan not found; proceed without mutating a plan.
+			case perr != nil:
+				s.fail(w, r, ev, http.StatusInternalServerError, "internal", perr.Error())
+				return
+			case plan.HubRepoID == repo.HubRepoID:
+				switch plan.State {
+				case hubstore.ReleasePlanFrozen, hubstore.ReleasePlanCancelled, hubstore.ReleasePlanNeedsHuman:
+					s.deny(w, r, ev, http.StatusConflict, "invalid-plan-state",
+						fmt.Sprintf("release plan %s is %s and cannot be released", plan.PlanID, plan.State))
+					return
+				}
+				linkedPlan = &plan
+			}
+		}
 		own, ok := s.checkReleaseOwner(w, r, st, repo, &ev, func(hubstore.ReleaseOwner) (bool, error) {
 			return true, nil
 		})
@@ -1449,9 +1516,14 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 			return
 		}
 		var ring2View *releasePromotionView
-		if saved.Ring == hubstore.ReleaseRing1ProdSoak {
-			ring2, rerr := st.UpsertReleasePromotion(r.Context(), hubstore.ReleasePromotion{
-				PromoID:    saved.PromoID + "-ring2",
+		ring2ID := saved.PromoID + "-ring2"
+		switch existingRing2, rerr := st.GetReleasePromotion(r.Context(), ring2ID); {
+		case rerr == nil && existingRing2.HubRepoID == repo.HubRepoID:
+			v := newReleasePromotionView(existingRing2)
+			ring2View = &v
+		case errors.Is(rerr, hubstore.ErrNotFound):
+			ring2, uerr := st.UpsertReleasePromotion(r.Context(), hubstore.ReleasePromotion{
+				PromoID:    ring2ID,
 				HubRepoID:  repo.HubRepoID,
 				PlanID:     saved.PlanID,
 				ReleaseTag: saved.ReleaseTag,
@@ -1463,18 +1535,22 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 				StartedAt:  now,
 				UpdatedAt:  now,
 			})
-			if rerr != nil {
-				s.fail(w, r, ev, http.StatusInternalServerError, "internal", rerr.Error())
+			if uerr != nil {
+				s.fail(w, r, ev, http.StatusInternalServerError, "internal", uerr.Error())
 				return
 			}
 			v := newReleasePromotionView(ring2)
 			ring2View = &v
-			if saved.PlanID != "" {
-				if plan, perr := st.GetReleasePlan(r.Context(), saved.PlanID); perr == nil && plan.HubRepoID == repo.HubRepoID {
-					plan.State = hubstore.ReleasePlanReleased
-					plan.UpdatedAt = now
-					_ = st.UpdateReleasePlan(r.Context(), plan)
-				}
+		case rerr != nil:
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", rerr.Error())
+			return
+		}
+		if linkedPlan != nil && linkedPlan.State != hubstore.ReleasePlanReleased {
+			linkedPlan.State = hubstore.ReleasePlanReleased
+			linkedPlan.UpdatedAt = now
+			if uerr := st.UpdateReleasePlan(r.Context(), *linkedPlan); uerr != nil {
+				s.fail(w, r, ev, http.StatusInternalServerError, "internal", uerr.Error())
+				return
 			}
 		}
 		ev.Detail = map[string]any{"result": "healthy", "ring": saved.Ring, "releaseTag": saved.ReleaseTag}

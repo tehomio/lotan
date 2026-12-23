@@ -880,11 +880,14 @@ is audited as `denied`.
     pinned to `head_sha` with non-empty `reason` `<=1024B`; warns a non-owner
     admin).
   - `GET /api/v1/repos/{repoId}/release-promotions?ring=&status=` and
-    `POST .../release-promotions/{promoId}/soak-result` (`healthy` opens
-    `ring2_fleet` and releases the plan, and is gated by release ownership;
-    `failed` is never gated, runs rollback, engages `release_hold` and
-    `patch-only`, freezes queued plans, and emits `release-pipeline` and
-    `release-train` SSE events).
+    `POST .../release-promotions/{promoId}/soak-result` (`healthy` is accepted
+    only for `ring1_prod_soak` promotions in `soaking` or `deploying` state
+    without an active `release_hold` or frozen/cancelled/`needs_human` plan —
+    returning `409` otherwise — opens `ring2_fleet`, releases the plan, is
+    idempotent on an already-`healthy` promotion without overwriting an
+    existing Ring 2 row, and is gated by release ownership; `failed` is never
+    gated, runs rollback, engages `release_hold` and `patch-only`, freezes
+    queued plans, and emits `release-pipeline` and `release-train` SSE events).
   - `POST /api/v1/repos/{repoId}/prs/{number}/merge` enforces active plan and
     readiness gates (`409 release-plan-blocked`, `migration-version-collision`,
     `rc-qualification-required`, `release-promote-approval-required`), while
