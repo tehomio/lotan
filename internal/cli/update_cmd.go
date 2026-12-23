@@ -258,7 +258,7 @@ func updateReconcileAssets(rs resolvedScope, userTarget install.Target, opts opt
 	doc := updateAssetsDocument{
 		Scope: string(userTarget.Scope), Root: userTarget.Root, Installed: rep.Installed, OK: rep.OK(),
 		Removed: rep.Removed, Written: append([]string{}, rep.Written...), Refused: refused,
-		Unexpected: append([]string{}, rep.Unexpected...),
+		Unexpected:      append([]string{}, rep.Unexpected...),
 		CheckoutRetired: retireRep.Removed, CheckoutDeferred: retireRep.Pending,
 	}
 	lines := append([]string{fmt.Sprintf("scope: %s (%s)", userTarget.Scope, term.ScrubName(userTarget.Root))}, body...)

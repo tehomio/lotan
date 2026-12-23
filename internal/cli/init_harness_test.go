@@ -8,15 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/tehomio/lotan/internal/config"
-)
-
-// initNote and verifyNote are the one line each command prints at the repo
-// scope, where no harness asset is installed or judged.
-var (
-	initNote   = "note: harness assets are installed by the user scope only; run `" + config.Program + " init --user` to install them"
-	verifyNote = "note: harness assets are installed by the user scope only; `" + config.Program + " verify --user` judges them"
 )
 
 const harnessRoot = ".lotan/harness/pi/extensions/lotan"

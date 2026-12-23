@@ -251,9 +251,9 @@ func TestHomeConfigPathsPrintsOnlyPathsAndTouchesNothing(t *testing.T) {
 	want := map[string]any{
 		"repo_root": layout.RepoRoot, "repo_key": layout.RepoKey, "owner_repo_key": layout.OwnerRepoKey,
 		"scope": "consumer", "core_root": layout.UserCoreRoot, "formulas_dir": layout.FormulasDir,
-		"rendered_root": filepath.Join(layout.RepoDir, config.RenderedDirName),
+		"rendered_root":  filepath.Join(layout.RepoDir, config.RenderedDirName),
 		"user_layer_dir": layout.UserLayerDir, "repo_layer_dir": layout.RepoLayerDir,
-		"local_config": layout.LocalConfigPath,
+		"local_config":      layout.LocalConfigPath,
 		"default_state_dir": layout.DefaultStateDir, "effective_state_dir": layout.DefaultStateDir,
 		"usage_snapshot": layout.UsageSnapshotPath, "usage_writer": layout.UsageWriterPath,
 		"pending_migration": false,

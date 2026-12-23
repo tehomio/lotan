@@ -83,16 +83,6 @@ func tiersCore(t *testing.T) string {
 	return core
 }
 
-// tiersPrimary is a git primary checkout carrying the core tree untracked, so a
-// linked worktree of it has no .lotan/.
-func tiersPrimary(t *testing.T) string {
-	t.Helper()
-	primary := tiersCore(t)
-	tiersGit(t, primary, "init", "-q", "-b", "main")
-	tiersGit(t, primary, "commit", "-q", "--allow-empty", "-m", "init")
-	return primary
-}
-
 func tiersGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()

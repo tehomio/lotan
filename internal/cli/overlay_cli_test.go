@@ -85,12 +85,12 @@ func TestOverlayRefusalsAgreeBeforeInstallWrites(t *testing.T) {
 		want  string
 	}{
 		{"cross-kind", map[string]string{
-			overlayManifest:       "[skills.coexist]\n[workflows.coexist]\n",
-			"skills/coexist.md":   "skill",
+			overlayManifest:        "[skills.coexist]\n[workflows.coexist]\n",
+			"skills/coexist.md":    "skill",
 			"workflows/coexist.md": "workflow",
 		}, `destination ".agents/skills/coexist/SKILL.md" already reserved`},
 		{"core shadow", map[string]string{
-			overlayManifest:           "[workflows.lotan-build]\n",
+			overlayManifest:            "[workflows.lotan-build]\n",
 			"workflows/lotan-build.md": "workflow",
 		}, `already reserved by "core"`},
 		{"unknown tier", map[string]string{

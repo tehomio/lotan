@@ -430,7 +430,7 @@ func runInitConsumer(rs resolvedScope, yes bool, opts options, stdout, stderr io
 		CoreRoot: roots.CoreRoot, RenderedRoot: roots.RenderedRoot, TrackerDir: renderRep.TrackerDir,
 		Written: append([]string{}, rep.Written...), Refused: refused,
 		Unexpected: append([]string{}, rep.Unexpected...), Shadowed: []string{},
-		Harness: harnessDestinations(rs.target),
+		Harness:  harnessDestinations(rs.target),
 		Rendered: len(renderRep.Rendered), Settings: renderRep.Settings, UserSettings: userAct.Settings,
 		TrackerInitialized: renderRep.TrackerInitialized, ConfigWritten: renderRep.ConfigWritten,
 		SandboxBackend: renderRep.SandboxBackend, SandboxNetwork: renderRep.SandboxNetwork, SandboxWarning: renderRep.SandboxWarning,
