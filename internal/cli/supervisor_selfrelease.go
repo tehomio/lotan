@@ -375,29 +375,6 @@ func (h localReleaseHost) lotan(dir string, args ...string) error {
 	return err
 }
 
-// userScopeEnvPassthrough is the explicit allowlist of inherited environment
-// variables forwarded to self-release user-scope child commands (`init --yes`
-// and `verify`). Using an allowlist rather than copying os.Environ keeps
-// repository/config selectors (LOTAN_REPO, LOTAN_CONFIG, LOTAN_STATE_DIR,
-// GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_INDEX_FILE, ...) and operator
-// secrets out of process.Options.Env (see internal/process/options_env_guard_test.go).
-var userScopeEnvPassthrough = []string{
-	"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
-	"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
-	"PI_CODING_AGENT_DIR",
-	"GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
-}
-
-func userScopeEnv() map[string]string {
-	env := make(map[string]string, len(userScopeEnvPassthrough))
-	for _, name := range userScopeEnvPassthrough {
-		if value, ok := os.LookupEnv(name); ok {
-			env[name] = value
-		}
-	}
-	return env
-}
-
 // lotanUser runs the installed binary outside any Git repository with a
 // scrubbed environment so scope detection resolves to the user scope (HOME)
 // rather than the supervisor's working directory or $LOTAN_REPO. It passes
@@ -419,7 +396,7 @@ func (h localReleaseHost) lotanUser(args ...string) error {
 	argv := append([]string{exe, "--json"}, args...)
 	res, err := h.run.Run(argv, process.Options{
 		Cwd:     dir,
-		Env:     userScopeEnv(),
+		Env:     update.UserScopeEnv(),
 		Timeout: 5 * time.Minute,
 	})
 	if err != nil {

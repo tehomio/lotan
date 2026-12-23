@@ -20,12 +20,40 @@ const (
 	defaultVerifyTimeout      = 2 * time.Minute
 )
 
+// userScopeEnvPassthrough is the explicit allowlist of inherited environment
+// variables forwarded to user-scope child commands (`init --yes`, `verify`,
+// and rollback `update --assets-only`). Using an allowlist rather than copying
+// os.Environ keeps repository/config selectors (LOTAN_REPO, LOTAN_CONFIG,
+// LOTAN_STATE_DIR, GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_INDEX_FILE, ...)
+// and operator secrets out of process.Options.Env (see
+// internal/process/options_env_guard_test.go).
+var userScopeEnvPassthrough = []string{
+	"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+	"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+	"PI_CODING_AGENT_DIR",
+	"GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+}
+
+// UserScopeEnv returns a scrubbed child environment containing only the
+// allowlisted host and user variables so user-scope child commands cannot
+// inherit repository selectors (LOTAN_REPO, LOTAN_CONFIG, GIT_DIR, ...).
+func UserScopeEnv() map[string]string {
+	env := make(map[string]string, len(userScopeEnvPassthrough))
+	for _, name := range userScopeEnvPassthrough {
+		if value, ok := os.LookupEnv(name); ok {
+			env[name] = value
+		}
+	}
+	return env
+}
+
 // HealthProbeOptions configures post-swap or post-rollback health and soak verification.
 type HealthProbeOptions struct {
 	Exe              string
 	ExpectedVersion  string
 	Runner           process.Runner // nil -> process.Default
 	VerifyUser       bool           // run user-scope `<exe> verify` outside any repo
+	LegacyUserFlag   bool           // pass `--user` to `<exe> verify` for pre-scope-unification binaries
 	ServerHealthURL  string         // optional http(s)://.../healthz; probed when non-empty
 	HTTPClient       *http.Client   // nil -> default 5s timeout client
 	SoakDuration     time.Duration  // 0 -> single immediate probe
@@ -90,8 +118,12 @@ func ProbeHealth(ctx context.Context, opts HealthProbeOptions) (HealthResult, er
 				return fmt.Errorf("verify (user scope): temp dir: %w", err)
 			}
 			defer func() { _ = os.RemoveAll(dir) }()
-			out, err := runner.Run([]string{opts.Exe, "verify"},
-				process.Options{Cwd: dir, Timeout: defaultVerifyTimeout, NoCheck: true})
+			verifyArgv := []string{opts.Exe, "verify"}
+			if opts.LegacyUserFlag {
+				verifyArgv = append(verifyArgv, "--user")
+			}
+			out, err := runner.Run(verifyArgv,
+				process.Options{Cwd: dir, Env: UserScopeEnv(), Timeout: defaultVerifyTimeout, NoCheck: true})
 			if err != nil {
 				return fmt.Errorf("verify (user scope): %w", err)
 			}

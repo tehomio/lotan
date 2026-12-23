@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -363,4 +364,197 @@ func TestApplyContextCancelDuringSoakRollsBackCleanly(t *testing.T) {
 	if hold.FailedRollback {
 		t.Fatalf("context cancellation must not trip failed_rollback hold: %+v", hold)
 	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI
+func TestProbeHealthScrubsRepoSelectingEnv(t *testing.T) {
+	exe := newExe(t)
+	home := t.TempDir()
+	stateHome := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	t.Setenv("LOTAN_REPO", "/tmp/consumer-repo")
+	t.Setenv("LOTAN_CONFIG", "/tmp/consumer-repo/.agents/lotan.toml")
+	t.Setenv("GIT_DIR", "/tmp/consumer-repo/.git")
+	t.Setenv("GIT_WORK_TREE", "/tmp/consumer-repo")
+
+	runner := &process.RecordingRunner{
+		Responses: []process.Response{
+			{Prefix: []string{exe, "--version"}, Result: process.CommandResult{Stdout: "1.3.0\n"}},
+			{Prefix: []string{exe, "verify"}, Result: process.CommandResult{Stdout: "scope: user\n"}},
+		},
+	}
+	res, err := ProbeHealth(context.Background(), HealthProbeOptions{
+		Exe:             exe,
+		ExpectedVersion: "1.3.0",
+		Runner:          runner,
+		VerifyUser:      true,
+	})
+	if err != nil || !res.Healthy || !res.VerifyUserOK {
+		t.Fatalf("ProbeHealth = %+v, err=%v; want healthy", res, err)
+	}
+
+	verifyOpts := runner.OptionsMatching(exe, "verify")
+	if len(verifyOpts) != 1 {
+		t.Fatalf("verify calls = %d, want 1", len(verifyOpts))
+	}
+	if verifyOpts[0].Cwd == "" {
+		t.Fatalf("verify Cwd is empty; want isolated non-repo temp dir")
+	}
+	env := verifyOpts[0].Env
+	if env == nil {
+		t.Fatalf("verify Env is nil; want scrubbed user-scope env")
+	}
+	for _, forbidden := range []string{"LOTAN_REPO", "LOTAN_CONFIG", "GIT_DIR", "GIT_WORK_TREE"} {
+		if _, present := env[forbidden]; present {
+			t.Errorf("verify child inherited repo-selecting env %s", forbidden)
+		}
+	}
+	if env["HOME"] != home || env["XDG_STATE_HOME"] != stateHome {
+		t.Errorf("verify child lost user env: HOME=%q XDG_STATE_HOME=%q", env["HOME"], env["XDG_STATE_HOME"])
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI
+func TestRollbackToLegacyBinaryUsesUserFlagAndIsolatedEnv(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("LOTAN_REPO", "/tmp/consumer-repo")
+	t.Setenv("LOTAN_CONFIG", "/tmp/consumer-repo/.agents/lotan.toml")
+	t.Setenv("GIT_DIR", "/tmp/consumer-repo/.git")
+	exe := newExe(t)
+
+	m, err := CaptureSnapshot(SnapshotOptions{Version: "0.19.0", ExePath: exe})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &process.RecordingRunner{
+		Responses: []process.Response{
+			{
+				Prefix: []string{exe, "update", "--help"},
+				Result: process.CommandResult{
+					Stdout: "usage: lotan [options] update [--user] [--assets-only]\n\noptions:\n  --user\n\tact on user install\n",
+				},
+			},
+			// RecordingRunner scans Responses in reverse, so broad fallbacks go first
+			// and the more specific legacy `--user` responses override them.
+			{
+				Prefix: []string{exe, "update", "--assets-only"},
+				Result: process.CommandResult{ReturnCode: 1, Stderr: "unexpected repo-scope reconcile without --user"},
+			},
+			{
+				Prefix: []string{exe, "update", "--assets-only", "--user"},
+				Result: process.CommandResult{Stdout: "scope: user (/home/test/.lotan)\nupdated 1 file\n"},
+			},
+			{Prefix: []string{exe, "--version"}, Result: process.CommandResult{Stdout: "0.19.0\n"}},
+			{
+				Prefix: []string{exe, "verify"},
+				Result: process.CommandResult{ReturnCode: 1, Stderr: "unexpected repo-scope verify without --user"},
+			},
+			{Prefix: []string{exe, "verify", "--user"}, Result: process.CommandResult{Stdout: "scope: user\n"}},
+		},
+	}
+
+	rbRes, err := Rollback(context.Background(), RollbackRequest{
+		SnapshotID:     m.SnapshotID,
+		BlockedVersion: "0.20.0",
+		Reason:         "post-update health check failed",
+		Exe:            exe,
+		RepoRoot:       "/tmp/consumer-repo",
+		Runner:         runner,
+	})
+	if err != nil || !rbRes.RolledBack || !rbRes.AssetsReset || !rbRes.HealthOK || rbRes.FailedRollback {
+		t.Fatalf("Rollback to legacy binary = %+v, err=%v; want healthy rollback", rbRes, err)
+	}
+
+	var sawReconcile, sawVerify bool
+	for i, call := range runner.Calls {
+		opts := runner.CallOptions[i]
+		switch {
+		case slices.Equal(call, []string{exe, "update", "--assets-only", "--user"}):
+			sawReconcile = true
+		case slices.Equal(call, []string{exe, "verify", "--user"}):
+			sawVerify = true
+		default:
+			continue
+		}
+		if opts.Cwd == "" || opts.Cwd == "/tmp/consumer-repo" {
+			t.Errorf("call %v Cwd = %q; want isolated non-repo temp dir", call, opts.Cwd)
+		}
+		if opts.Env == nil {
+			t.Errorf("call %v Env is nil; want scrubbed user-scope env", call)
+			continue
+		}
+		for _, forbidden := range []string{"LOTAN_REPO", "LOTAN_CONFIG", "GIT_DIR"} {
+			if _, present := opts.Env[forbidden]; present {
+				t.Errorf("call %v inherited repo-selecting env %s", call, forbidden)
+			}
+		}
+	}
+	if !sawReconcile || !sawVerify {
+		t.Fatalf("expected legacy --user reconcile and verify calls, got %v", runner.Calls)
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI
+func TestRollbackAssetsResetFalseWhenNothingResetOrWrongScope(t *testing.T) {
+	t.Run("not_installed_writes_nothing", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		exe := newExe(t)
+		m, err := CaptureSnapshot(SnapshotOptions{Version: "1.2.0", ExePath: exe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner := &process.RecordingRunner{
+			Responses: []process.Response{
+				{
+					Prefix: []string{exe, "update", "--assets-only"},
+					Result: process.CommandResult{
+						Stdout: "scope: user (/home/test/.lotan)\nnote: nothing from this binary's payload is installed under /home/test/.lotan; update keeps an existing install current and wrote nothing (installing is `init`'s job)\n",
+					},
+				},
+			},
+		}
+		rbRes, err := Rollback(context.Background(), RollbackRequest{
+			SnapshotID: m.SnapshotID,
+			Exe:        exe,
+			Runner:     runner,
+			SkipHealth: true,
+		})
+		if err != nil || !rbRes.RolledBack {
+			t.Fatalf("Rollback = %+v, err=%v; want rolled back", rbRes, err)
+		}
+		if rbRes.AssetsReset {
+			t.Fatalf("AssetsReset = true when reconcile wrote nothing; want false")
+		}
+	})
+
+	t.Run("repo_scope_refused", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		exe := newExe(t)
+		m, err := CaptureSnapshot(SnapshotOptions{Version: "0.19.0", ExePath: exe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner := &process.RecordingRunner{
+			Responses: []process.Response{
+				{
+					Prefix: []string{exe, "update", "--assets-only"},
+					Result: process.CommandResult{
+						Stdout: "scope: repo (/tmp/some-dir)\nnote: nothing from this binary's payload is installed under /tmp/some-dir; update keeps an existing install current and wrote nothing\n",
+					},
+				},
+			},
+		}
+		rbRes, err := Rollback(context.Background(), RollbackRequest{
+			SnapshotID:     m.SnapshotID,
+			BlockedVersion: "0.20.0",
+			Exe:            exe,
+			Runner:         runner,
+			SkipHealth:     true,
+		})
+		if err == nil || rbRes.AssetsReset || !rbRes.FailedRollback || !rbRes.HoldWritten {
+			t.Fatalf("Rollback on repo-scope reconcile = %+v, err=%v; want failed_rollback with AssetsReset=false", rbRes, err)
+		}
+	})
 }

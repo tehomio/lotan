@@ -2,6 +2,7 @@ package update
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"github.com/tehomio/lotan/internal/term"
 )
 
+const rollbackHelpTimeout = 15 * time.Second
+
 // RollbackRequest configures an atomic host rollback from a pre-upgrade snapshot.
 type RollbackRequest struct {
 	SnapshotID      string         // "" selects the newest available snapshot
@@ -21,11 +24,11 @@ type RollbackRequest struct {
 	Reason          string         // recorded in hold.json
 	DefectBead      string         // optional defect bead reference
 	Exe             string         // override restore path; "" uses manifest.ExePath
-	RepoRoot        string         // optional repo root for child reconcile argv
+	RepoRoot        string         // deprecated: rollback always resets user scope in an isolated non-repo dir
 	Runner          process.Runner // nil -> process.Default
 	SkipHold        bool           // skip writing hold.json on healthy rollback
 	SkipHealth      bool           // skip post-rollback ProbeHealth
-	SkipVerifyUser  bool           // skip `verify --user` during post-rollback ProbeHealth
+	SkipVerifyUser  bool           // skip user-scope verify during post-rollback ProbeHealth
 	ServerHealthURL string         // optional server /healthz URL during post-rollback ProbeHealth
 	Now             func() time.Time
 }
@@ -48,8 +51,10 @@ type RollbackResult struct {
 // Rollback atomically restores a pre-upgrade snapshot:
 //  1. Verifies SHA-256 checksums of all snapshot files against manifest.json.
 //  2. Stages and atomically renames lotan-server first (when captured), then exe last.
-//  3. Invokes restored `<exe> update --assets-only --user` so ReconcileRecorded
-//     (`recordAlways`) resets user assets and reconcile records to the restored version.
+//  3. Detects whether the restored binary expects the legacy `--user` flag
+//     and invokes `<exe> update --assets-only [--user]` in an isolated non-repo
+//     directory with a scrubbed environment so ReconcileRecorded (`recordAlways`)
+//     resets user assets and reconcile records to the restored version.
 //  4. Runs post-rollback ProbeHealth (unless SkipHealth).
 //  5. Writes hold.json pinning BlockedVersion (or failed_rollback=true if post-rollback
 //     asset reset or health check fails — Circuit Breaker D).
@@ -198,22 +203,44 @@ func Rollback(ctx context.Context, req RollbackRequest) (res RollbackResult, ret
 	res.RolledBack = true
 
 	// Reset user assets and reconcile records via the restored binary's
-	// `update --assets-only` (ReconcileRecorded -> recordAlways).
-	var postErr error
-	reconcileArgv := rollbackAssetsArgv(exeDst, req.RepoRoot)
-	out, runErr := runner.Run(reconcileArgv, process.Options{Timeout: 2 * time.Minute, NoCheck: true})
-	switch {
-	case runErr != nil:
-		postErr = fmt.Errorf("restore user assets (%s): %w", strings.Join(reconcileArgv, " "), runErr)
-	case out.ReturnCode != 0:
-		detail := strings.TrimSpace(out.Stderr)
-		if detail == "" {
-			detail = strings.TrimSpace(out.Stdout)
+	// `update --assets-only` (with `--user` for pre-scope-unification binaries)
+	// in an isolated non-repo directory with scrubbed env so a pre-epic binary
+	// can never resolve a repo scope or open a PR.
+	var (
+		postErr    error
+		legacyUser bool
+	)
+	workDir, dirErr := os.MkdirTemp("", "lotan-rollback-assets-*")
+	if dirErr != nil {
+		postErr = fmt.Errorf("restore user assets: temp dir: %w", dirErr)
+	} else {
+		defer func() { _ = os.RemoveAll(workDir) }()
+		legacyUser = probeLegacyUserFlag(runner, exeDst, workDir)
+		reconcileArgv := rollbackAssetsArgv(exeDst, legacyUser)
+		out, runErr := runner.Run(reconcileArgv, process.Options{
+			Cwd:     workDir,
+			Env:     UserScopeEnv(),
+			Timeout: 2 * time.Minute,
+			NoCheck: true,
+		})
+		switch {
+		case runErr != nil:
+			postErr = fmt.Errorf("restore user assets (%s): %w", strings.Join(reconcileArgv, " "), runErr)
+		case out.ReturnCode != 0:
+			detail := strings.TrimSpace(out.Stderr)
+			if detail == "" {
+				detail = strings.TrimSpace(out.Stdout)
+			}
+			detail = redact.SecretsAndPII(term.ScrubTerminalText(detail))
+			postErr = fmt.Errorf("restore user assets exited %d: %s", out.ReturnCode, detail)
+		default:
+			reset, chkErr := checkRollbackReconcileOutput(out.Stdout)
+			if chkErr != nil {
+				postErr = chkErr
+			} else {
+				res.AssetsReset = reset
+			}
 		}
-		detail = redact.SecretsAndPII(term.ScrubTerminalText(detail))
-		postErr = fmt.Errorf("restore user assets exited %d: %s", out.ReturnCode, detail)
-	default:
-		res.AssetsReset = true
 	}
 
 	// Post-rollback health check (unless skipped).
@@ -223,6 +250,7 @@ func Rollback(ctx context.Context, req RollbackRequest) (res RollbackResult, ret
 			ExpectedVersion: manifest.Version,
 			Runner:          runner,
 			VerifyUser:      !req.SkipVerifyUser,
+			LegacyUserFlag:  legacyUser,
 			ServerHealthURL: req.ServerHealthURL,
 			Now:             nowFn,
 		})
@@ -278,11 +306,80 @@ func Rollback(ctx context.Context, req RollbackRequest) (res RollbackResult, ret
 	return res, nil
 }
 
-func rollbackAssetsArgv(exe, repoRoot string) []string {
-	if repoRoot != "" {
-		return []string{exe, "--repo", repoRoot, "update", "--assets-only"}
+func rollbackAssetsArgv(exe string, legacyUser bool) []string {
+	if legacyUser {
+		return []string{exe, "update", "--assets-only", "--user"}
 	}
 	return []string{exe, "update", "--assets-only"}
+}
+
+// probeLegacyUserFlag detects whether the restored binary at exe uses the
+// pre-scope-unification CLI contract where `update` and `verify` require
+// `--user` to target the user scope. Probing `<exe> update --help` directly
+// tests the binary's actual flag surface without hardcoding release versions.
+func probeLegacyUserFlag(runner process.Runner, exe, cwd string) bool {
+	out, err := runner.Run([]string{exe, "update", "--help"}, process.Options{
+		Cwd:     cwd,
+		Env:     UserScopeEnv(),
+		Timeout: rollbackHelpTimeout,
+		NoCheck: true,
+	})
+	if err != nil || out.ReturnCode != 0 {
+		return false
+	}
+	return hasUserScopeFlag(out.Stdout + "\n" + out.Stderr)
+}
+
+func hasUserScopeFlag(help string) bool {
+	for _, line := range strings.Split(help, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "--user" ||
+			strings.HasPrefix(trimmed, "--user ") ||
+			strings.HasPrefix(trimmed, "--user\t") ||
+			strings.Contains(trimmed, "[--user]") {
+			return true
+		}
+	}
+	return false
+}
+
+// checkRollbackReconcileOutput verifies that a zero-exit `update --assets-only`
+// child actually reconciled the user scope rather than silently targeting repo
+// scope or writing nothing because nothing was installed.
+func checkRollbackReconcileOutput(stdout string) (bool, error) {
+	trimmed := strings.TrimSpace(stdout)
+	if trimmed == "" {
+		return true, nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var doc struct {
+			Scope     string `json:"scope"`
+			Installed *bool  `json:"installed"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &doc); err == nil {
+			if doc.Scope != "" && doc.Scope != "user" {
+				return false, fmt.Errorf("restore user assets resolved to scope %q, want %q", doc.Scope, "user")
+			}
+			if doc.Installed != nil && !*doc.Installed {
+				return false, nil
+			}
+			return true, nil
+		}
+	}
+	notInstalled := false
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "scope: ") && !strings.HasPrefix(line, "scope: user") {
+			return false, fmt.Errorf("restore user assets resolved to %q, want user scope", line)
+		}
+		if strings.Contains(line, "nothing from this binary's payload is installed") {
+			notInstalled = true
+		}
+	}
+	if notInstalled {
+		return false, nil
+	}
+	return true, nil
 }
 
 func verifySnapshotIntegrity(m SnapshotManifest, snapDir string) error {
