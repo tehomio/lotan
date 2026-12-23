@@ -99,6 +99,8 @@ func TestITLiveRCSandboxQualification(t *testing.T) {
 	reposPath := filepath.Join(e.Root, "repos.toml")
 	writeFile(t, reposPath, fmt.Sprintf("[[repos]]\nrepo_name = %q\ndolt_host = \"127.0.0.1\"\ndolt_port = %d\ndolt_database = \"app\"\n",
 		liveRepoName, doltPort), 0o600)
+	// dolt sql-server's only account is root, without a password.
+	e.Setenv("LOTAN_SERVER_DOLT_USER", "root")
 	srv := e.StartServer(filepath.Join(e.Root, "hub-rc"), dsn, "--repos-config", reposPath)
 	WaitFor(t, doltWait, "RC lotan-server to list "+liveRepoName, func() bool {
 		code, body := srv.Call(t, http.MethodGet, "/api/v1/repos", nil)
@@ -149,7 +151,7 @@ func TestITLiveRCSandboxQualification(t *testing.T) {
 	writeFile(t, tokenPath, srv.Token+"\n", 0o600)
 	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), fmt.Sprintf(
 		"[server]\nenabled = true\naddress = %q\nadmin_token_file = %q\n",
-		srv.URL, tokenPath,
+		srv.Addr, tokenPath,
 	), 0o600)
 
 	datasetDir := filepath.Join(e.Repo, ".agents", "benchmarks", "release-regression")
