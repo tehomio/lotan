@@ -139,6 +139,42 @@ func TestBranchSyncConflictWakesOncePerPair(t *testing.T) {
 	}
 }
 
+func TestBranchSyncConflictDoesNotRewakeAfterTransientClear(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	f := &fakeSyncForge{base: shaB, prs: []supervisorforge.PRSummary{conflictingPR(1, "feat: widget", "alice", "feat/widget")}}
+	s := newSyncer(st, f, &clock{t: time.Unix(1_700_000_000, 0)})
+
+	if wakes, err := s.Tick(ctx); err != nil || len(wakes) != 1 {
+		t.Fatalf("initial conflict Tick = %v, %v; want one wake", wakes, err)
+	}
+
+	// Transiently clears to MERGEABLE/BEHIND at the same (headSha, baseSha).
+	f.prs[0].Mergeable, f.prs[0].MergeStateStatus = "MERGEABLE", "BEHIND"
+	if wakes, err := s.Tick(ctx); err != nil || len(wakes) != 0 {
+		t.Fatalf("cleared Tick = %v, %v; want no wake", wakes, err)
+	}
+	if state, err := st.GetPRSyncState(ctx, repoID, 1); err != nil || state.Status != hubstore.PRSyncSynced {
+		t.Fatalf("cleared sync state = %+v, %v; want synced", state, err)
+	}
+
+	// Returns to CONFLICTING at the unchanged (headSha, baseSha): state reverts
+	// to conflict without emitting a duplicate wake.
+	f.prs[0].Mergeable, f.prs[0].MergeStateStatus = "CONFLICTING", "DIRTY"
+	if wakes, err := s.Tick(ctx); err != nil || len(wakes) != 0 {
+		t.Fatalf("re-conflict Tick at same pair = %v, %v; want no duplicate wake", wakes, err)
+	}
+	if state, err := st.GetPRSyncState(ctx, repoID, 1); err != nil || state.Status != hubstore.PRSyncConflict {
+		t.Fatalf("re-conflict sync state = %+v, %v; want conflict", state, err)
+	}
+
+	// Moving the base branch forms a new pair and wakes again.
+	f.base = "cccccccccccccccccccccccccccccccccccccccc"
+	if wakes, err := s.Tick(ctx); err != nil || len(wakes) != 1 {
+		t.Fatalf("Tick after base move = %v, %v; want a new wake", wakes, err)
+	}
+}
+
 func TestBranchSyncMatchesConflictStatusCaseInsensitively(t *testing.T) {
 	ctx := context.Background()
 	for name, edit := range map[string]func(*supervisorforge.PRSummary){

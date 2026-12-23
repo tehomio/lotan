@@ -143,8 +143,8 @@ type OpenPRSummaryLister interface {
 // defaultReleaseTrainPRTimeout bounds the forge lookup of GET /release-train.
 const defaultReleaseTrainPRTimeout = 10 * time.Second
 
-// CloseoutTrigger starts the deterministic archive, rebase and merge/release
-// pass for one pull request (the server-hosted closeout flow).
+// CloseoutTrigger starts the deterministic archive, conflict-only merge, and
+// push pass for one pull request (the server-hosted closeout flow).
 type CloseoutTrigger interface {
 	TriggerCloseout(ctx context.Context, repo hubstore.Repo, pr supervisorforge.PRSummary) error
 }
@@ -1882,8 +1882,8 @@ type prCloseoutRequest struct {
 }
 
 // handlePRCloseout serves POST /api/v1/repos/{repoId}/prs/{number}/closeout:
-// it starts the deterministic archive, merge-base and push pass without
-// merging the PR, including held PRs in patch-only mode.
+// it starts the deterministic archive, conflict-only base merge, and push pass
+// without merging the PR, including held PRs in patch-only mode.
 func (s *Server) handlePRCloseout(w http.ResponseWriter, r *http.Request) {
 	st, repo, ok := s.actionRepo(w, r, actionPRCloseout)
 	if !ok {

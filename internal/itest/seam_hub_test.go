@@ -2380,7 +2380,7 @@ func gateAudit(t testing.TB, s *Server, action string) []gateAuditRow {
 // returns silently to patch-only when a new .0 release is tagged upstream.
 func TestITHubReleaseTrainCapabilityGateBranchSyncAndDependencies(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=pr-506
+	// itaudit:drift-reviewed=lotan-x98c4
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-11",
 		Boundary: "hub",
@@ -4148,6 +4148,7 @@ type approvalItem struct {
 //     approval.decide + pr.merge.
 func TestITHubReleasePleasePRLifecycle(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=lotan-x98c4
 	itest.Register(t, itest.Scenario{
 		ID:       "IT-HUB-12",
 		Boundary: "hub",

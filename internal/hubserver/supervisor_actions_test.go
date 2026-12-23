@@ -425,6 +425,7 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 }
 
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
+// @spec-drift-reviewed: lotan-x98c4
 func TestPRUpdateBranchPersistsSyncStateAndMapsForgeErrors(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
