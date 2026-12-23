@@ -1385,3 +1385,93 @@ func TestReleasePromotionFailedSoakNeverGatedByReleaseOwner(t *testing.T) {
 		t.Fatalf("queued plan after failed soak = %+v, %v; want frozen", p, err)
 	}
 }
+
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Release actions respect the recorded owner
+func TestReleaseQualificationNeverTransitionsFrozenOrTerminalPlan(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	now := time.Date(2026, 6, 1, 17, 0, 0, 0, time.UTC)
+	_, base := startServer(t, Options{
+		AuthToken: testToken,
+		Store:     st,
+		Now:       func() time.Time { return now },
+	})
+
+	aaronTok := mint(t, st, "aaron", RoleAdmin)
+	supTok := mint(t, st, "sup-qual-freeze", RoleSupervisor, actionRepo)
+
+	// Create an active patch plan and record a passing attestation so it would be
+	// promotable if not frozen.
+	code, _ := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", supTok, `{
+		"planId": "pf",
+		"title": "fix(cli): patch to freeze",
+		"changedFiles": ["internal/cli/help.go"]
+	}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST patch plan pf = %d, want 201", code)
+	}
+
+	// Owner takes ownership and freezes pf.
+	if code, body := apiJSON(t, http.MethodPut, base+actionRepoURL+"/release-owner", aaronTok, `{"note":"holding release"}`); code != http.StatusOK {
+		t.Fatalf("PUT release-owner = %d %v", code, body)
+	}
+	sha1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+		`{"planId":"pf","headSha":%q,"cycle":1,"status":"passed"}`, sha1)); code != http.StatusCreated {
+		t.Fatalf("POST initial passed qual = %d %v, want 201", code, body)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/pf/freeze", aaronTok, `{"reason":"owner freeze"}`); code != http.StatusOK || body["state"] != hubstore.ReleasePlanFrozen {
+		t.Fatalf("POST freeze pf = %d %v, want 200 frozen", code, body)
+	}
+
+	// Supervisor posts cycle=2 failed qualification: evidence MUST be recorded (201)
+	// but pf MUST remain frozen (never transition frozen -> needs_human).
+	code, qBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+		`{"planId":"pf","headSha":%q,"cycle":2,"status":"failed"}`, sha1))
+	if code != http.StatusCreated || qBody["status"] != hubstore.ReleaseQualFailed {
+		t.Fatalf("POST failed qual on frozen plan = %d %v, want 201 failed", code, qBody)
+	}
+	code, planBody := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-plans/pf", aaronTok, "")
+	if code != http.StatusOK || planBody["state"] != hubstore.ReleasePlanFrozen {
+		t.Fatalf("GET pf after failed qual = %d %v, want 200 frozen", code, planBody)
+	}
+
+	// Releasing ownership and attempting promote must still be rejected because pf stayed frozen.
+	if code, body := apiJSON(t, http.MethodDelete, base+actionRepoURL+"/release-owner", aaronTok, ""); code != http.StatusOK {
+		t.Fatalf("DELETE release-owner = %d %v", code, body)
+	}
+	code, promBody := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/pf/promote", aaronTok, fmt.Sprintf(`{"headSha":%q}`, sha1))
+	if code != http.StatusConflict || promBody["error"] != "invalid-plan-state" {
+		t.Fatalf("POST promote on frozen pf = %d %v, want 409 invalid-plan-state", code, promBody)
+	}
+
+	// Terminal plans (released, cancelled) must also record qualification evidence
+	// without transitioning state.
+	for _, tc := range []struct {
+		planID string
+		state  string
+	}{
+		{planID: "plan-released-qual", state: hubstore.ReleasePlanReleased},
+		{planID: "plan-cancelled-qual", state: hubstore.ReleasePlanCancelled},
+	} {
+		if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+			PlanID: tc.planID, HubRepoID: actionRepo, Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+			TrainKind: hubstore.ReleaseTrainKindPatch, State: tc.state,
+			MaxRCCycles: 2, CreatedBy: "aaron", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, status := range []string{hubstore.ReleaseQualFailed, hubstore.ReleaseQualPassed, hubstore.ReleaseQualRunning} {
+			code, qResp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", supTok, fmt.Sprintf(
+				`{"planId":%q,"headSha":%q,"cycle":2,"status":%q}`, tc.planID, sha1, status))
+			if code != http.StatusCreated || qResp["status"] != status {
+				t.Fatalf("POST %s qual on %s plan = %d %v, want 201", status, tc.state, code, qResp)
+			}
+			code, pResp := apiJSON(t, http.MethodGet, base+actionRepoURL+"/release-plans/"+tc.planID, aaronTok, "")
+			if code != http.StatusOK || pResp["state"] != tc.state {
+				t.Fatalf("GET %s after %s qual = %d %v, want 200 %s", tc.planID, status, code, pResp, tc.state)
+			}
+		}
+	}
+}

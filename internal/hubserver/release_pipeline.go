@@ -121,6 +121,14 @@ var (
 	}
 )
 
+// releasePlanFrozenOrTerminal reports whether a release plan is frozen or in a
+// terminal state that qualification recording must never transition out of.
+func releasePlanFrozenOrTerminal(state string) bool {
+	return state == hubstore.ReleasePlanFrozen ||
+		state == hubstore.ReleasePlanReleased ||
+		state == hubstore.ReleasePlanCancelled
+}
+
 // ---- views ----
 
 type releasePlanView struct {
@@ -1193,7 +1201,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 	}
 
 	var openedPromoteApproval bool
-	if linkedPlan != nil {
+	if linkedPlan != nil && !releasePlanFrozenOrTerminal(linkedPlan.State) {
 		linkedPlan.RCHeadSHA = saved.HeadSHA
 		if saved.RCTag != "" {
 			linkedPlan.RCTag = saved.RCTag
