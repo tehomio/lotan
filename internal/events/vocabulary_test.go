@@ -94,3 +94,38 @@ func TestRetirementVocabulary(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployAuthVocabulary(t *testing.T) {
+	for _, name := range []string{DeployAuthGranted, DeployAuthRevoked} {
+		if !IsKnownEvent(name) || IsWorkerEvent(name) {
+			t.Fatalf("invalid event %s", name)
+		}
+	}
+	got := []string{
+		DeployAuthGranted,
+		DeployAuthRevoked,
+		DeployAuthGrantIDKey,
+		DeployAuthGrantedByKey,
+		DeployAuthExpiresAtKey,
+		DeployAuthNoExpiryKey,
+		DeployAuthNoteKey,
+		DeployAuthRevokedByKey,
+		DeployAuthReasonKey,
+	}
+	want := []string{
+		"deploy_auth.granted",
+		"deploy_auth.revoked",
+		"grant_id",
+		"granted_by",
+		"expires_at",
+		"no_expiry",
+		"note",
+		"revoked_by",
+		"reason",
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Errorf("wire key %d = %s, want %s", i, got[i], want[i])
+		}
+	}
+}

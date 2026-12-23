@@ -434,3 +434,52 @@ func (m MoleculeDeclaration) declares(runID string) bool {
 		Data:  map[string]any{"root": m.Root, "poured_by": m.PouredBy},
 	}, runID)
 }
+
+// DeployAuth holds the repo-level blanket deploy authorization folded from
+// deploy_auth.granted and deploy_auth.revoked events in the _scheduler journal.
+type DeployAuth struct {
+	GrantID    string
+	GrantedBy  string
+	GrantedAt  string
+	ExpiresAt  string
+	NoExpiry   bool
+	Note       string
+	RevokedAt  string
+	RevokedBy  string
+	RevokeNote string
+}
+
+// ActiveAt reports whether the authorization is active at now.
+// It fails closed on nil receiver, empty GrantID, non-empty RevokedAt, or
+// missing/unparseable ExpiresAt when NoExpiry is false.
+func (d *DeployAuth) ActiveAt(now time.Time) bool {
+	if d == nil || d.GrantID == "" || d.RevokedAt != "" {
+		return false
+	}
+	if d.NoExpiry {
+		return true
+	}
+	if d.ExpiresAt == "" {
+		return false
+	}
+	exp, err := time.Parse(time.RFC3339, d.ExpiresAt)
+	if err != nil {
+		return false
+	}
+	return now.Before(exp)
+}
+
+// StatusAt returns the authorization status at now:
+// "none", "revoked", "expired", or "active".
+func (d *DeployAuth) StatusAt(now time.Time) string {
+	if d == nil || d.GrantID == "" {
+		return "none"
+	}
+	if d.RevokedAt != "" {
+		return "revoked"
+	}
+	if d.ActiveAt(now) {
+		return "active"
+	}
+	return "expired"
+}
