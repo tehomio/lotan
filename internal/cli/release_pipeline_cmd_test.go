@@ -638,15 +638,37 @@ func TestReleaseQualifyLayer2RequiresQABreakerAndFoldsTierB(t *testing.T) {
 		t.Fatalf("standalone golden tier B status = %v, want skipped (doc=%v)", gdoc["status"], gdoc)
 	}
 
-	// 5. deriveLayer2Status never passes without qa-breaker pass, and fails if Tier B fails.
-	if got := deriveLayer2Status("", releaseplan.StatusPassed); got != releaseplan.StatusFailed {
-		t.Fatalf("empty qaStatus with passed Tier B = %q, want failed", got)
+	// 5. Passing qa-breaker + failing Tier B -> layer2=failed, golden_tier_b=failed, verdict=failed, exitTickFailed.
+	headCmd := exec.Command("git", "-C", dir, "rev-parse", "HEAD")
+	headBytes, err := headCmd.Output()
+	if err != nil {
+		t.Fatalf("git rev-parse HEAD: %v", err)
 	}
-	if got := deriveLayer2Status("skipped", releaseplan.StatusPassed); got != releaseplan.StatusFailed {
-		t.Fatalf("skipped qaStatus with passed Tier B = %q, want failed", got)
+	headSHA := strings.TrimSpace(string(headBytes))
+	code, _, errs = runCapture(t, "--repo", dir, "release", "golden", "scaffold",
+		"--dataset", dsDir, "--bead", "lotan-l2ag", "--commit", headSHA, "--escaped", "v0.14.0",
+		"--tier", "agentic", "--title", "agentic fail")
+	if code != exitOK {
+		t.Fatalf("scaffold tier B: code=%d err=%q", code, errs)
 	}
-	if got := deriveLayer2Status(releaseqa.StatusPassed, releaseplan.StatusFailed); got != releaseplan.StatusFailed {
-		t.Fatalf("passed qaStatus with failed Tier B = %q, want failed", got)
+	fakeQA.finalText = "No findings."
+	code, out, _ = runCapture(t, "--repo", dir, "release", "qualify",
+		"--layer", "2", "--approve-model-run",
+		"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "TEST_RC_LLM_KEY",
+		"--rc-endpoint-url", "http://127.0.0.1:18080",
+		"--rc-probe-token-file", tokenFile, "--json")
+	if code != exitTickFailed {
+		t.Fatalf("layer 2 tier B fail: code=%d want %d out=%s", code, exitTickFailed, out)
+	}
+	qdoc = releaseQualifyDoc{}
+	if err := json.Unmarshal([]byte(out), &qdoc); err != nil {
+		t.Fatalf("decode layer 2 tier B fail: %v\n%s", err, out)
+	}
+	if qdoc.QA == nil || qdoc.QA.Status != releaseqa.StatusPassed ||
+		qdoc.Readiness.GoldenTierB != releaseplan.StatusFailed ||
+		qdoc.Readiness.Layer2 != releaseplan.StatusFailed ||
+		qdoc.Readiness.Verdict != releaseplan.StatusFailed {
+		t.Fatalf("unexpected layer 2 tier B fail doc: qa=%+v readiness=%+v", qdoc.QA, qdoc.Readiness)
 	}
 }
 
@@ -692,28 +714,34 @@ func TestReleaseQualifyLayerAllValidatesLayer2BeforeLayer1(t *testing.T) {
 	// also refuse before Layer 1 executes.
 	t.Setenv("LOTAN_TEST_L2_KEY", "test-key")
 	earlyCases := []struct {
-		name string
-		args []string
+		name    string
+		args    []string
+		wantErr string
 	}{
 		{
-			name: "unset api-key-env",
-			args: []string{"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "LOTAN_UNSET_KEY_XYZ"},
+			name:    "unset api-key-env",
+			args:    []string{"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "LOTAN_UNSET_KEY_XYZ"},
+			wantErr: "LOTAN_UNSET_KEY_XYZ",
 		},
 		{
-			name: "bad model route",
-			args: []string{"--model", "not-a-route", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+			name:    "bad model route",
+			args:    []string{"--model", "not-a-route", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+			wantErr: "not-a-route",
 		},
 		{
-			name: "unknown model tier",
-			args: []string{"--model-tier", "bogus-tier", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+			name:    "unknown model tier",
+			args:    []string{"--model-tier", "bogus-tier", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+			wantErr: "bogus-tier",
 		},
 		{
-			name: "bad base ref",
-			args: []string{"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "LOTAN_TEST_L2_KEY", "--base", "no-such-ref-xyz"},
+			name:    "bad base ref",
+			args:    []string{"--model", "anthropic/claude-sonnet-5-5", "--api-key-env", "LOTAN_TEST_L2_KEY", "--base", "no-such-ref-xyz"},
+			wantErr: "no-such-ref-xyz",
 		},
 		{
-			name: "unpriced model under cost cap",
-			args: []string{"--model", "anthropic/no-such-model-zz", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+			name:    "unpriced model under cost cap",
+			args:    []string{"--model", "anthropic/no-such-model-zz", "--api-key-env", "LOTAN_TEST_L2_KEY"},
+			wantErr: "unpriced",
 		},
 	}
 	for _, tc := range earlyCases {
@@ -721,8 +749,8 @@ func TestReleaseQualifyLayerAllValidatesLayer2BeforeLayer1(t *testing.T) {
 			"--layer", "all", "--approve-model-run",
 			"--rc-endpoint-url", "http://127.0.0.1:18080", "--rc-probe-token", "tok", "--json"}, tc.args...)
 		code, _, errs = runCapture(t, argv...)
-		if code != exitError {
-			t.Fatalf("%s: code=%d err=%q, want exitError", tc.name, code, errs)
+		if code != exitError || !strings.Contains(errs, tc.wantErr) {
+			t.Fatalf("%s: code=%d err=%q, want exitError containing %q", tc.name, code, errs, tc.wantErr)
 		}
 		if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
 			t.Fatalf("%s: Layer 1 ran despite invalid Layer 2 admission (sentinel exists)", tc.name)

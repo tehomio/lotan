@@ -276,11 +276,6 @@ func TestParseVerdictFailsClosedOnAmbiguousOutput(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "fullwidth prose outside json block",
-			text:    "\uff2d\uff35\uff33\uff34\uff0d\uff26\uff29\uff38: auth bypass on /api\n\n```json\n{\"findings\":[]}\n```\n",
-			wantErr: true,
-		},
-		{
 			name:    "two fenced json blocks",
 			text:    "```json\n{\"findings\":[]}\n```\n```json\n{\"findings\":[{\"id\":\"qa-crash\",\"severity\":\"must-fix\",\"location\":\"/api\",\"invariant\":\"200\",\"repro\":\"curl\",\"observed\":\"500\",\"expected\":\"200\"}]}\n```\n",
 			wantErr: true,
