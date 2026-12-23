@@ -196,6 +196,10 @@ reason = "skill-eval: lotan-supervisor and lotan-supervisor-alerts skill instruc
 spec_ref = "openspec/specs/lotan/testing/spec.md#Anti-over-mocking real-seam rule and bounded QA regression graduation"
 reason = "skill-eval: a review rule for the sdet, test-verifier and qa-breaker agents; verifier: mise run go:personas:lint and lotan skill eval (.lotan/skills/lotan-qa-verify/evals, .lotan/workflows/lotan-build/evals); a Go test over their prose would be a fake prose test"
 
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Epic acceptance runs required path-triggered `lotan-qa-verify` step"
+reason = "skill-eval: lotan-epic-acceptance workflow and formula prose; verifier: lotan skill eval (.lotan/workflows/lotan-epic-acceptance/evals) and mise run go:skills:lint"
+
 # ---- meta-or-one-time-migration -------------------------------------------
 
 [[waiver]]
