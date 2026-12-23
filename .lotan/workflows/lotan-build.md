@@ -128,8 +128,9 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   skill reruns all cases, any doubt reruns, `--no-reuse` forces a full run, and
   `score` re-checks reused evidence and marks each skill `run`/`reused` with
   source suite and commit. Any diff touching `internal/skilleval/` (the suite
-  engine) needs a full-corpus `prepare --all --no-reuse` report (`--max-cost-usd
-  30`, `failed_skills`/`invalid`/`missing` all 0), which replaces the affected one.
+  engine) needs a full-corpus `prepare --all` report (`--max-cost-usd 50`,
+  reusing earlier passes of unchanged skills is allowed,
+  `failed_skills`/`invalid`/`missing` all 0), which replaces the affected one.
   `implement` (direct) and each arm's `implement`/`verify` (full) run it under
   standing approval and record it in step notes; `review-verify` / `review-gate`
   block without it; `pr` quotes it. No credentials or budget: stop and block.

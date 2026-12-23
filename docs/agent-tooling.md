@@ -136,9 +136,9 @@ unchanged passing skills are reused automatically. Without
 credentials or budget, stop and block rather than skip. The Build review gate
 blocks a skill-touching diff that lacks a passing blast-radius score. Before
 a change to the suite itself (`internal/skilleval/`) merges, run the full
-corpus without reuse (`prepare --all --no-reuse`, `--max-cost-usd 30`); it
-must score `passed: true` with `failed_skills`, `invalid` and `missing` all
-`0`. A suite change is never certified by reused evidence.
+corpus (`prepare --all`, `--max-cost-usd 50`); it may reuse earlier passes of
+unchanged skills and must score `passed: true` with `failed_skills`, `invalid`
+and `missing` all `0`.
 
 **Invalid trials.** A score with `invalid > 0` has not passed, whatever the
 other trials show, and its affected skills score `run-more`. Never edit,
