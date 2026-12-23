@@ -73,9 +73,10 @@ func TestCorrelateDeployOriginOnlyNamesAnEpicTheTrackerConfirms(t *testing.T) {
 		{name: "stack frame file history resolves to its epic", q: DeployOriginQuery{StackFrames: []string{"app/checkout.ts:42 in submit"}},
 			files: map[string]string{"app/checkout.ts": fileSHA}, subjects: map[string]string{fileSHA: "fix(ep1): guard checkout (lotan-ep1.3) (#482)"},
 			want: DeployOrigin{Epic: "lotan-ep1", Bead: "lotan-ep1.3", Commit: fileSHA, Via: OriginViaStackFrame}},
-		{name: "deployless fallback uses repository HEAD", q: DeployOriginQuery{},
+		{name: "deployless HEAD naming an epic is not correlated and falls back to commit only", q: DeployOriginQuery{},
 			head: headSHA, subjects: map[string]string{headSHA: "feat(ep2): latest (#483)"},
-			want: DeployOrigin{Epic: "lotan-ep2", Commit: headSHA, Via: OriginViaRepoHead}},
+			deploys:  []beads.Record{attested("lotan-dep9", "lotan-ep2", headSHA)},
+			wantNone: true, wantCommit: headSHA},
 		{name: "deployless pre-epic HEAD returns commit for legacy fallback", q: DeployOriginQuery{},
 			head: headSHA, subjects: map[string]string{headSHA: "initial commit"}, wantNone: true, wantCommit: headSHA},
 		{name: "two epics in one subject are ambiguous", q: DeployOriginQuery{DeploySHA: sha}, subject: "chore: lotan-ep1 and lotan-ep2 (#13)", wantNone: true, wantCommit: sha},
@@ -114,8 +115,8 @@ func TestCorrelateDeployOriginOnlyNamesAnEpicTheTrackerConfirms(t *testing.T) {
 				t.Fatalf("CorrelateDeployOrigin: %v", err)
 			}
 			if c.wantNone {
-				if got.Found() || got.Commit != c.wantCommit {
-					t.Fatalf("origin %+v, want no epic/bead with commit %q", got, c.wantCommit)
+				if got.Found() || got.Commit != c.wantCommit || got.Via != "" {
+					t.Fatalf("origin %+v, want no epic/bead/via with commit %q", got, c.wantCommit)
 				}
 				return
 			}

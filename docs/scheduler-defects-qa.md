@@ -45,8 +45,7 @@ order, and each must agree on a single epic:
    id prefix, or the `epic/<id>` branch of `Merge pull request #N from ...`;
 4. the event's `release_version` (an inline commit SHA or a git tag resolved in
    the repository) and its stack-frame file history (the latest commit touching
-   the failing file);
-5. when none of those yields a commit, the repository's default-branch `HEAD`.
+   the failing file).
 
 Each candidate is read back from the tracker and walked up its parents to an
 epic, so Lotan never guesses from text alone. Candidates that disagree, or that
@@ -58,10 +57,16 @@ originating bead when it has no epic) plus `metadata.defect_origin`.
 
 A resolved commit that maps to no epic falls back to `origin_commit` with
 `origin_confidence: "legacy-unattributed"` and the `legacy-unattributed` label,
-and the bead has no `caused-by` edge. When the origin lookup itself fails (for
-example, the tracker or mirror is unreachable), the flow does not apply
-`legacy-unattributed`; it still files the bead and leaves attribution unset for
-a later pass. Attribution never stops a defect bead from being filed.
+and the bead has no `caused-by` edge. When none of the sources above yields a
+commit (for example, a deployless event in a repository with no soak rows and no
+matching release or stack-frame history), the flow records the repository's
+default-branch `HEAD` solely as `origin_commit` with `legacy-unattributed`—it
+never attributes `caused-by` or `correlated` from `HEAD`, because default-branch
+`HEAD` is not proven to be the running deploy—leaving the escape retro to
+confirm the epic. When the origin lookup itself fails (for example, the tracker
+or mirror is unreachable), the flow does not apply `legacy-unattributed`; it
+still files the bead and leaves attribution unset for a later pass. Attribution
+never stops a defect bead from being filed.
 
 The escape retro (`lotan defect retro`) confirms or corrects the origin. Its
 `origin_epic`, `origin_bead`, `origin_commit` and `origin_confidence` are written

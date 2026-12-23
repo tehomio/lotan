@@ -302,7 +302,7 @@ Trusted `[deploy.adapters.<name>]` entries SHALL support `verify_command`, `roll
 
 ### Requirement: Mandatory originating-epic caused-by attribution on Dolt and defect beads
 
-`doltbeads` and `POST/PATCH /api/v1/repos/{repoId}/beads` SHALL support non-blocking `caused-by` dependency edges (never marking issues blocked). Every pre-merge QA or runtime defect bead SHALL link via `caused-by` and `metadata.defect_origin` (`origin_epic`, `origin_bead`, `origin_commit`, `origin_confidence`) to its originating epic, falling back to `origin_commit` plus `legacy-unattributed` only when code predates any epic. When a runtime defect event names no `deploy_sha` and matches no active soak, `DefectsFlow` SHALL correlate from the repository's currently running deploy (active soaking/verifying soak or latest healthy soak), `release_version` tags, stack-frame file history, or repository `HEAD` before applying the `legacy-unattributed` fallback; if the origin lookup errors, `DefectsFlow` SHALL still file the bead and leave attribution unset (never `legacy-unattributed` or defaulted to `correlated`) for a later pass.
+`doltbeads` and `POST/PATCH /api/v1/repos/{repoId}/beads` SHALL support non-blocking `caused-by` dependency edges (never marking issues blocked). Every pre-merge QA or runtime defect bead SHALL link via `caused-by` and `metadata.defect_origin` (`origin_epic`, `origin_bead`, `origin_commit`, `origin_confidence`) to its originating epic, falling back to `origin_commit` plus `legacy-unattributed` when code predates any epic or when a deployless runtime defect has no running soak, release, or stack provenance. When a runtime defect event names no `deploy_sha` and matches no active soak, `DefectsFlow` SHALL correlate an originating epic from the repository's currently running deploy (active soaking/verifying soak or latest healthy soak), `release_version` tags, or stack-frame file history; when none of those yields a commit, it SHALL anchor `origin_commit` to the repository's default-branch `HEAD` with `legacy-unattributed` (never attributing `caused-by` or `correlated` from `HEAD`) until the escape retro confirms the epic; if the origin lookup errors, `DefectsFlow` SHALL still file the bead and leave attribution unset (never `legacy-unattributed` or defaulted to `correlated`) for a later pass.
 
 #### Scenario: Defect bead links caused-by to originating epic without blocking work
 - **WHEN** a defect bead is created with `causedBy: ["lotan-epic1"]` and `metadata.defect_origin`
@@ -312,9 +312,10 @@ Trusted `[deploy.adapters.<name>]` entries SHALL support `verify_command`, `roll
 - **WHEN** provenance correlation traces a defect to a commit predating any epic
 - **THEN** `metadata.defect_origin` records the exact `origin_commit` with `origin_confidence: "legacy-unattributed"` and label `legacy-unattributed`
 
-#### Scenario: Deployless runtime defect correlates against running deploy, release, stack, or HEAD
+#### Scenario: Deployless runtime defect correlates against running deploy, release, or stack, falling back to default-branch HEAD as legacy-unattributed
 - **WHEN** a runtime defect event arrives with no `deploy_sha` and matches no active soak
-- **THEN** `DefectsFlow` correlates against the repository's currently running deploy (active or latest healthy soak), `release_version` tag, stack-frame file history, or repository `HEAD`, linking `caused-by` + `metadata.defect_origin` when an epic matches or `legacy-unattributed` on the resolved commit when pre-epic
+- **THEN** `DefectsFlow` correlates against the repository's currently running deploy (active or latest healthy soak), `release_version` tag, or stack-frame file history, linking `caused-by` + `metadata.defect_origin` when an epic matches or `legacy-unattributed` on the resolved commit when pre-epic
+- **AND** when none of those yields a commit, `DefectsFlow` falls back to the repository's default-branch `HEAD` commit solely as `origin_commit` with `legacy-unattributed` (never `caused-by` or `correlated` from `HEAD`) until the escape retro confirms the epic
 - **AND** if the origin lookup returns an error, `DefectsFlow` still files the bead without `legacy-unattributed` and with empty `origin_confidence` so a later pass can attribute it
 
 ### Requirement: Caused-by escape retro, sibling-defect sweep, and two-tier guardrail updater

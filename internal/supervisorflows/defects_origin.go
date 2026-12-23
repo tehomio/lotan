@@ -58,7 +58,7 @@ type DeployOrigin struct {
 	// release_version, stack frame history, or repository HEAD).
 	Commit string
 	// Via names the evidence: "deploy-bead", "deploy-attestation",
-	// "merge-commit", "release-version", "stack-frame", or "repo-head".
+	// "merge-commit", "release-version", or "stack-frame".
 	Via string
 }
 
@@ -72,7 +72,6 @@ const (
 	OriginViaMergeCommit    = "merge-commit"
 	OriginViaReleaseVersion = "release-version"
 	OriginViaStackFrame     = "stack-frame"
-	OriginViaRepoHead       = "repo-head"
 )
 
 // DeployOriginSources are the reads CorrelateDeployOrigin makes; a nil
@@ -178,11 +177,14 @@ func stackFrameFilePath(frame string) string {
 // CorrelateDeployOrigin correlates q from src: first the soak's deploy bead,
 // then a deploy bead whose approval attestation names q.DeploySHA, then the
 // bead ids the deployed commit's merge subject names, then release_version
-// tags, stack-frame file history, and finally repository HEAD when no commit
-// was supplied. Each source must agree on one epic; a source whose candidates
-// disagree is ambiguous and yields nothing. The returned error joins the
-// lookups that failed; the origin is still the best answer from the sources
-// that answered, with Commit populated whenever a valid commit was resolved.
+// tags and stack-frame file history. When none of those yields a commit,
+// repository default-branch HEAD supplies only Commit for the
+// legacy-unattributed fallback (never epic/bead attribution, because HEAD is
+// not proven to be the running deploy). Each source must agree on one epic; a
+// source whose candidates disagree is ambiguous and yields nothing. The
+// returned error joins the lookups that failed; the origin is still the best
+// answer from the sources that answered, with Commit populated whenever a
+// valid commit was resolved.
 func CorrelateDeployOrigin(src DeployOriginSources, q DeployOriginQuery) (DeployOrigin, error) {
 	c := &originCorrelator{src: src, seen: map[string]beads.Record{}}
 	if src.Show == nil {
@@ -263,8 +265,8 @@ func CorrelateDeployOrigin(src DeployOriginSources, q DeployOriginQuery) (Deploy
 		sha, err := src.HeadCommit()
 		if err != nil {
 			c.errs = append(c.errs, fmt.Errorf("reading repository HEAD: %w", err))
-		} else if o, ok := tryCommit(strings.TrimSpace(sha), OriginViaRepoHead); ok {
-			return o, c.err()
+		} else if s := strings.TrimSpace(sha); ValidDeploySHA(s) {
+			resolvedCommit = s
 		}
 	}
 	return DeployOrigin{Commit: resolvedCommit}, c.err()

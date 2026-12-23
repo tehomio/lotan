@@ -875,7 +875,9 @@ func OriginCausedBy(o defects.Origin) []string {
 // the deploy it fired against: the commit an inbound revert named or the
 // defect's deploy_sha, the soak it collapsed onto, the repository's currently
 // running deploy (active soaking/verifying soak or latest healthy soak), and
-// the event's release_version, stack frames, or repository HEAD. An epic or
+// the event's release_version or stack frames; when none yields a commit,
+// repository default-branch HEAD supplies only origin_commit for the
+// legacy-unattributed fallback (never epic/bead attribution). An epic or
 // bead the tracker confirms makes the origin "correlated"; a resolved commit
 // that maps to none falls back to origin_commit plus legacy-unattributed. A
 // failed lookup is logged and leaves attribution unset for a later pass rather

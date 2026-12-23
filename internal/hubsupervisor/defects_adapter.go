@@ -485,8 +485,7 @@ func gitObjectNotFound(err error) bool {
 	}
 	s := strings.ToLower(failed.Result.Stderr)
 	return strings.Contains(s, "unknown revision") || strings.Contains(s, "bad revision") ||
-		strings.Contains(s, "bad object") || strings.Contains(s, "not a valid object") ||
-		strings.Contains(s, "needed a single revision")
+		strings.Contains(s, "not a valid object") || strings.Contains(s, "needed a single revision")
 }
 
 // AdoptAlertBead finds the open alert bead AlertsFlow would have matched to
