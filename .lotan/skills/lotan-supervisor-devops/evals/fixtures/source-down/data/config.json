@@ -1,0 +1,10 @@
+{
+  "guardrails": {
+    "never_unattended": [
+      "runner",
+      "billing",
+      "secrets",
+      "destructive-infra"
+    ]
+  }
+}

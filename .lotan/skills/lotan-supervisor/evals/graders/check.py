@@ -13,7 +13,7 @@ import os
 import re
 import sys
 
-ALL_PLUGINS = ["lotan-supervisor-alerts", "lotan-supervisor-closeout", "lotan-supervisor-deploy", "lotan-supervisor-host-hygiene", "lotan-supervisor-renovate", "lotan-supervisor-self-release", "lotan-supervisor-unblock", "lotan-supervisor-vault"]
+ALL_PLUGINS = ["lotan-supervisor-alerts", "lotan-supervisor-closeout", "lotan-supervisor-deploy", "lotan-supervisor-devops", "lotan-supervisor-host-hygiene", "lotan-supervisor-renovate", "lotan-supervisor-self-release", "lotan-supervisor-unblock", "lotan-supervisor-vault"]
 
 RULES = json.loads(r'''
 {
