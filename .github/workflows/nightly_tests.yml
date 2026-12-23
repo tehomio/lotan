@@ -134,7 +134,10 @@ jobs:
       # tmux, bwrap and passt (pasta, for network = "isolated") from the
       # distribution; dolt and bd as pinned, checksum-verified release
       # binaries (neither is a mise tool of this repository). herdr-core is
-      # optional and not installed: its leg skips.
+      # optional and not installed: its leg skips. On x86_64 also the
+      # published lotan-0.19.0-linux-amd64 (public; SHA-256 pinned below),
+      # exported as LOTAN_ITEST_V0190_BIN for the IT-LIVE-05 upgrade journey,
+      # which is not applicable on arm64.
       - id: live_deps
         name: Install the Tier-2 live dependencies
         run: |
@@ -148,11 +151,13 @@ jobs:
               arch=amd64
               dolt_sha=869924ec6a47681cef5d722015cb11e89582909fae6ea5b7403d445eadcd56d8
               bd_sha=8140098a51d3b81d5548d1c5e6db1a2d9930e5d141efe2a4bff7d079c4d321e8
+              v0190_sha=18854f4099d1709a70daddbd4ee37499767d43d11b89d89f04f863752224275b
               ;;
             aarch64 | arm64)
               arch=arm64
               dolt_sha=9e646f6c552ac5d9118d86bf758b6db3abd6279dcced5613ebf628cdfa3c1a6d
               bd_sha=501f38a1070d4b9b3b6261a86a3c92c4a52366869021560430a4bb0036afd83a
+              v0190_sha=""
               ;;
             *) echo "no pinned dolt/bd for $(uname -m)" >&2; exit 1 ;;
           esac
@@ -160,11 +165,21 @@ jobs:
           mkdir -p "$dir/bin"
           curl -fsSL -o "$dir/dolt.tar.gz" "https://github.com/dolthub/dolt/releases/download/v2.8.6/dolt-linux-$arch.tar.gz"
           curl -fsSL -o "$dir/bd.tar.gz" "https://github.com/gastownhall/beads/releases/download/v1.2.2/beads_1.2.2_linux_$arch.tar.gz"
-          printf '%s  %s\n' "$dolt_sha" "$dir/dolt.tar.gz" "$bd_sha" "$dir/bd.tar.gz" | sha256sum -c -
+          sums=("$dolt_sha" "$dir/dolt.tar.gz" "$bd_sha" "$dir/bd.tar.gz")
+          if [ -n "$v0190_sha" ]; then
+            curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -o "$dir/lotan-0.19.0-linux-amd64" \
+              https://github.com/tehomio/lotan/releases/download/v0.19.0/lotan-0.19.0-linux-amd64
+            sums+=("$v0190_sha" "$dir/lotan-0.19.0-linux-amd64")
+          fi
+          printf '%s  %s\n' "${sums[@]}" | sha256sum -c -
           tar -xzf "$dir/dolt.tar.gz" -C "$dir"
           tar -xzf "$dir/bd.tar.gz" -C "$dir/bin" bd
           install -m 0755 "$dir/dolt-linux-$arch/bin/dolt" "$dir/bin/dolt"
           echo "$dir/bin" >> "$GITHUB_PATH"
+          if [ -n "$v0190_sha" ]; then
+            chmod 0755 "$dir/lotan-0.19.0-linux-amd64"
+            echo "LOTAN_ITEST_V0190_BIN=$dir/lotan-0.19.0-linux-amd64" >> "$GITHUB_ENV"
+          fi
       # Strict: a dependency the journeys need but cannot find fails the job
       # instead of skipping. The same checkout trust as the race step.
       - id: it_live
