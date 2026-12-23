@@ -476,10 +476,13 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 
 // LatestSchemaVersion returns the highest migration version defined by hubstore.
 func LatestSchemaVersion() int {
-	if len(migrations) == 0 {
-		return 0
+	maxVer := 0
+	for _, m := range migrations {
+		if m.version > maxVer {
+			maxVer = m.version
+		}
 	}
-	return migrations[len(migrations)-1].version
+	return maxVer
 }
 
 // MigrateTo applies pending migrations up to and including maxVersion on the
