@@ -1,3 +1,4 @@
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI surfaces and manages repo-level blanket deploy authorization
 // Repo-level blanket deploy authorization in the Hub UI: granting (presets,
 // custom lifetimes, a confirmed no-expiry), revoking, the deploy-hold callout,
 // the live countdown, and live reloads on deploy-auth and release-train events.

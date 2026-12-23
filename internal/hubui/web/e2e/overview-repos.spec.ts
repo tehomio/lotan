@@ -1026,6 +1026,7 @@ function deployAuthRoutes(hub: HubMock, sent: Sent, initial: HubDeployAuthStatus
   return { set, get: () => auth };
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub UI surfaces and manages repo-level blanket deploy authorization
 test.describe("deploy authorization", () => {
   test("a 4h grant from the repository page counts down, follows deploy-hold and deploy-auth events, and shows on the Overview", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
