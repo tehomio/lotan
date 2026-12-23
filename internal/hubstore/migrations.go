@@ -473,6 +473,59 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 			`CREATE INDEX idx_hub_release_promo_repo_ring ON hub_release_promotions (hub_repo_id, ring, status, updated_at DESC)`,
 		},
 	},
+	{
+		version: 13,
+		// Supervisor release control (design §3, §9, §12): release runs,
+		// ordered steps with instance row locks, and nullable
+		// hub_release_train.hold_run_id. Versions 10-12 are reserved for
+		// other in-flight epics.
+		statements: []string{
+			`CREATE TABLE hub_release_runs (
+  run_id          TEXT PRIMARY KEY,
+  plan_id         TEXT NOT NULL DEFAULT '',
+  hub_repo_id     TEXT NOT NULL REFERENCES hub_repos(hub_repo_id) ON DELETE CASCADE,
+  attempt         INTEGER NOT NULL DEFAULT 1,
+  state           TEXT NOT NULL CHECK (state IN (
+                    'preparing','merging','qualifying','awaiting_promotion',
+                    'releasing','rolling_out','soaking','updating_fleet',
+                    'released','rolling_back','fixing','retrying',
+                    'needs_human','cancelled'
+                  )),
+  control_json    TEXT NOT NULL DEFAULT '{}',
+  control_digest  TEXT NOT NULL DEFAULT '',
+  baseline_json   TEXT NOT NULL DEFAULT '{}',
+  soak_json       TEXT NOT NULL DEFAULT '{}',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+)`,
+			`CREATE INDEX idx_hub_release_runs_repo_state
+  ON hub_release_runs (hub_repo_id, state, updated_at DESC)`,
+			`CREATE INDEX idx_hub_release_runs_plan
+  ON hub_release_runs (plan_id, updated_at DESC)`,
+			`CREATE TABLE hub_release_steps (
+  step_id          TEXT PRIMARY KEY,
+  run_id           TEXT NOT NULL REFERENCES hub_release_runs(run_id) ON DELETE CASCADE,
+  attempt          INTEGER NOT NULL DEFAULT 1,
+  seq              INTEGER NOT NULL,
+  kind             TEXT NOT NULL,
+  target_repo      TEXT NOT NULL DEFAULT '',
+  status           TEXT NOT NULL CHECK (status IN (
+                     'pending','dispatched','running','waiting',
+                     'succeeded','failed','skipped','cancelled'
+                   )),
+  external_ref     TEXT NOT NULL DEFAULT '',
+  detail_json      TEXT NOT NULL DEFAULT '{}',
+  lock_holder      TEXT NOT NULL DEFAULT '',
+  lock_expires_at  TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL,
+  UNIQUE (run_id, attempt, seq)
+)`,
+			`CREATE INDEX idx_hub_release_steps_run_attempt
+  ON hub_release_steps (run_id, attempt, seq)`,
+			`ALTER TABLE hub_release_train ADD COLUMN hold_run_id TEXT`,
+		},
+	},
 }
 
 // LatestSchemaVersion returns the highest migration version defined by hubstore.

@@ -100,8 +100,15 @@ which journals the agent's lifetime and forwards signals.
   plans (`hub_release_plans`), release-candidate qualifications
   (`hub_release_qualifications`), and ringed promotions
   (`hub_release_promotions`). Each table references `hub_repos` with
-  `ON DELETE CASCADE`. The hub keeps registered clients and their last pushed
-  state in memory only.
+  `ON DELETE CASCADE`. Release run state (`ReleaseRunStore` on `Store`,
+  `internal/hubstore/release_runs.go`) covers release runs (`hub_release_runs`)
+  and ordered steps (`hub_release_steps`). Runs cascade from `hub_repos`, and
+  steps cascade from `hub_release_runs`; `ReleaseRunStore` also manages
+  nullable `hub_release_train.hold_run_id` for run-scoped hold exceptions. Each
+  step row holds a `lock_holder` instance ID and `lock_expires_at`
+  (`DefaultReleaseStepLockTTL`, two minutes) for adopt-after-restart and
+  two-server rolling updates. The hub keeps registered clients and their last
+  pushed state in memory only.
 
 ### Protocols
 
