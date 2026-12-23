@@ -638,3 +638,42 @@ func TestReleaseQualifyLayer2RequiresQABreakerAndFoldsTierB(t *testing.T) {
 		t.Fatalf("passed qaStatus with failed Tier B = %q, want failed", got)
 	}
 }
+
+func TestReleaseQualifyLayerAllValidatesLayer2BeforeLayer1(t *testing.T) {
+	isolateReleaseTestEnv(t)
+	dir := initReleaseTestGitRepo(t)
+	dsDir := filepath.Join(dir, ".agents", "benchmarks", "release-regression")
+	code, _, errs := runCapture(t, "--repo", dir, "release", "golden", "scaffold",
+		"--dataset", dsDir, "--bead", "lotan-l1guard", "--escaped", "v0.14.0",
+		"--tier", "deterministic", "--title", "sentinel replay")
+	if code != exitOK {
+		t.Fatalf("scaffold: code=%d err=%q", code, errs)
+	}
+	sentinel := filepath.Join(t.TempDir(), "tier-a-ran")
+	replayPath := filepath.Join(dsDir, "fixtures", "lotan-l1guard", "replay.sh")
+	if err := os.WriteFile(replayPath, []byte("#!/usr/bin/env bash\ntouch '"+sentinel+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing --rc-endpoint-url with --layer all must refuse before executing Layer 1.
+	code, _, errs = runCapture(t, "--repo", dir, "release", "qualify",
+		"--layer", "all", "--approve-model-run", "--rc-probe-token", "tok", "--json")
+	if code != exitError || !strings.Contains(errs, "--rc-endpoint-url") {
+		t.Fatalf("layer all missing endpoint: code=%d err=%q", code, errs)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("Layer 1 ran despite missing Layer 2 endpoint (sentinel exists)")
+	}
+
+	// --timeout over 15m cap must refuse before executing Layer 1.
+	code, _, errs = runCapture(t, "--repo", dir, "release", "qualify",
+		"--layer", "all", "--approve-model-run",
+		"--rc-endpoint-url", "http://127.0.0.1:18080", "--rc-probe-token", "tok",
+		"--timeout", "16m", "--json")
+	if code != exitError || !strings.Contains(errs, "--timeout") {
+		t.Fatalf("layer all over-cap timeout: code=%d err=%q", code, errs)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("Layer 1 ran despite over-cap --timeout (sentinel exists)")
+	}
+}

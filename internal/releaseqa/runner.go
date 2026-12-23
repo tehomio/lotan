@@ -139,7 +139,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	if strings.TrimSpace(opts.RepoRoot) == "" {
 		return Report{}, evalcore.Refusef("repository root is required")
 	}
-	endpoint, err := validateEndpointURL(opts.RCEndpointURL)
+	endpoint, err := ValidateEndpointURL(opts.RCEndpointURL)
 	if err != nil {
 		return Report{}, err
 	}
@@ -194,11 +194,15 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	}
 	specPaths, specsBody := collectAffectedSpecs(repoRoot, changedFiles, opts.AffectedSpecs)
 
-	// Record repository working tree state before running qa-breaker so we can
-	// verify read-only enforcement after exit.
+	// Record repository working tree state and HEAD before running qa-breaker
+	// so we can verify read-only enforcement after exit.
 	beforeStatus, err := gitStatusPorcelain(repoRoot)
 	if err != nil {
 		return Report{}, fmt.Errorf("releaseqa: pre-run git status: %w", err)
+	}
+	beforeHEAD, err := runGitCmd(repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		return Report{}, fmt.Errorf("releaseqa: pre-run git rev-parse HEAD: %w", err)
 	}
 
 	// Allocate isolated ephemeral probe directory strictly under
@@ -244,6 +248,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		AppendSystemPromptFile: personaPath,
 		// qa-breaker Pi isolation: mask edit/write while keeping bash for ephemeral probes.
 		ExcludeTools:     []string{"edit", "write"},
+		Secrets:          []string{token},
 		BlockedReadPaths: []string{repoRoot},
 		Fixtures: []evalcore.Fixture{
 			{Rel: "rc.diff", Src: diffPath},
@@ -264,6 +269,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	wallMS := nowFn().Sub(start).Milliseconds()
 
 	afterStatus, statusErr := gitStatusPorcelain(repoRoot)
+	afterHEAD, headErr := runGitCmd(repoRoot, "rev-parse", "HEAD")
 
 	rep := Report{
 		Schema:              ReportSchema,
@@ -279,25 +285,33 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		WallMS:              wallMS,
 	}
 
-	if opts.Prices != nil {
-		if cost, ok := trialCostUSD(opts.Prices, opts.Model, out.Usage); ok {
-			rep.CostUSD = cost
-		}
+	finalize := func(r Report) (Report, error) {
+		maskReport(&r, token)
+		return r, nil
 	}
 
-	// Enforce repository read-only invariant first (fail closed on any tree mutation).
+	cost, costKnown := trialCostUSD(opts.Prices, opts.Model, out.Usage)
+	if costKnown {
+		rep.CostUSD = cost
+	}
+
+	// Enforce repository read-only invariant first (fail closed on any tree or HEAD mutation).
 	if statusErr != nil {
 		rep.Error = fmt.Sprintf("post-run git status check failed: %v", statusErr)
-		return rep, nil
+		return finalize(rep)
 	}
-	if beforeStatus != afterStatus {
+	if headErr != nil {
+		rep.Error = fmt.Sprintf("post-run git rev-parse HEAD check failed: %v", headErr)
+		return finalize(rep)
+	}
+	if beforeStatus != afterStatus || strings.TrimSpace(beforeHEAD) != strings.TrimSpace(afterHEAD) {
 		rep.DirtyTree = true
-		rep.Error = "repository working tree changed during qa-breaker run (read-only contract violated)"
-		return rep, nil
+		rep.Error = "repository working tree or HEAD changed during qa-breaker run (read-only contract violated)"
+		return finalize(rep)
 	}
 	if runErr != nil {
 		rep.Error = fmt.Sprintf("qa-breaker execution failed: %v", runErr)
-		return rep, nil
+		return finalize(rep)
 	}
 	if out.Status != evalcore.StatusOK {
 		reason := out.InvalidReason
@@ -309,11 +323,17 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		} else {
 			rep.Error = fmt.Sprintf("qa-breaker trial did not succeed: %s", reason)
 		}
-		return rep, nil
+		return finalize(rep)
 	}
-	if opts.MaxCostUSD > 0 && rep.CostUSD > opts.MaxCostUSD {
-		rep.Error = fmt.Sprintf("qa-breaker cost $%.4f exceeded cap $%.4f", rep.CostUSD, opts.MaxCostUSD)
-		return rep, nil
+	if opts.MaxCostUSD > 0 {
+		if !costKnown {
+			rep.Error = fmt.Sprintf("qa-breaker cost cap $%.4f cannot be enforced: model %q is unpriced", opts.MaxCostUSD, opts.Model)
+			return finalize(rep)
+		}
+		if rep.CostUSD > opts.MaxCostUSD {
+			rep.Error = fmt.Sprintf("qa-breaker cost $%.4f exceeded cap $%.4f", rep.CostUSD, opts.MaxCostUSD)
+			return finalize(rep)
+		}
 	}
 
 	verdict, findings, parseErr := ParseVerdict(out.FinalText)
@@ -321,13 +341,13 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	if parseErr != nil {
 		rep.Status = StatusFailed
 		rep.Error = parseErr.Error()
-		return rep, nil
+		return finalize(rep)
 	}
 	rep.Status = verdict
 	if verdict != StatusPassed {
 		rep.Error = fmt.Sprintf("qa-breaker reported %d must-fix finding(s)", countMustFix(findings))
 	}
-	return rep, nil
+	return finalize(rep)
 }
 
 // ParseVerdict parses qa-breaker's output contract fail-closed.
@@ -345,9 +365,9 @@ func ParseVerdict(text string) (string, []Finding, error) {
 		return StatusPassed, []Finding{}, nil
 	}
 
-	yamlDoc, ok := extractFindingsYAML(trimmed)
-	if !ok {
-		return StatusFailed, nil, errors.New("qa-breaker output did not match contract ('No findings.' or YAML findings block)")
+	yamlDoc, err := extractFindingsYAML(trimmed)
+	if err != nil {
+		return StatusFailed, nil, err
 	}
 	var parsed struct {
 		Findings []Finding `yaml:"findings"`
@@ -377,29 +397,17 @@ func ParseVerdict(text string) (string, []Finding, error) {
 }
 
 func isCleanNoFindings(trimmed string) bool {
-	if strings.EqualFold(trimmed, "No findings.") || strings.EqualFold(trimmed, "No findings") {
-		return true
-	}
-	// Allow a brief prose preamble ending with a standalone "No findings." line
-	// only if there is no findings: block anywhere in the output.
-	if strings.Contains(trimmed, "findings:") {
-		return false
-	}
-	for _, line := range strings.Split(trimmed, "\n") {
-		l := strings.TrimSpace(line)
-		if strings.EqualFold(l, "No findings.") || strings.EqualFold(l, "No findings") {
-			return true
-		}
-	}
-	return false
+	return strings.EqualFold(trimmed, "No findings.") || strings.EqualFold(trimmed, "No findings")
 }
 
-func extractFindingsYAML(text string) (string, bool) {
-	// Prefer a fenced ```yaml ... ``` block containing findings:.
+func extractFindingsYAML(text string) (string, error) {
 	lines := strings.Split(text, "\n")
 	inFence := false
 	var fenceBuf []string
-	for _, line := range lines {
+	var fencedBlocks []string
+	var unfencedFindingsLines []int
+
+	for i, line := range lines {
 		trim := strings.TrimSpace(line)
 		if strings.HasPrefix(trim, "```") {
 			if !inFence {
@@ -409,20 +417,58 @@ func extractFindingsYAML(text string) (string, bool) {
 				inFence = false
 				block := strings.Join(fenceBuf, "\n")
 				if strings.Contains(block, "findings:") {
-					return block, true
+					fencedBlocks = append(fencedBlocks, block)
 				}
 			}
 			continue
 		}
 		if inFence {
 			fenceBuf = append(fenceBuf, line)
+		} else if strings.HasPrefix(trim, "findings:") {
+			unfencedFindingsLines = append(unfencedFindingsLines, i)
 		}
 	}
-	// Fall back to an unfenced findings: section.
-	if idx := strings.Index(text, "findings:"); idx >= 0 {
-		return text[idx:], true
+	if inFence && strings.Contains(strings.Join(fenceBuf, "\n"), "findings:") {
+		return "", errors.New("qa-breaker emitted an unclosed findings code block")
 	}
-	return "", false
+
+	switch len(fencedBlocks) {
+	case 0:
+		if len(unfencedFindingsLines) == 0 {
+			return "", errors.New("qa-breaker output did not match contract ('No findings.' or YAML findings block)")
+		}
+		if len(unfencedFindingsLines) > 1 {
+			return "", errors.New("qa-breaker emitted multiple findings blocks (ambiguous verdict)")
+		}
+		return strings.Join(lines[unfencedFindingsLines[0]:], "\n"), nil
+	case 1:
+		if len(unfencedFindingsLines) > 0 {
+			return "", errors.New("qa-breaker emitted multiple findings blocks (ambiguous verdict)")
+		}
+		return fencedBlocks[0], nil
+	default:
+		return "", errors.New("qa-breaker emitted multiple findings blocks (ambiguous verdict)")
+	}
+}
+
+func maskReport(rep *Report, secret string) {
+	if secret == "" {
+		return
+	}
+	redact := func(s string) string {
+		return strings.ReplaceAll(s, secret, "***")
+	}
+	rep.Error = redact(rep.Error)
+	for i := range rep.Findings {
+		f := &rep.Findings[i]
+		f.ID = redact(f.ID)
+		f.Severity = redact(f.Severity)
+		f.Location = redact(f.Location)
+		f.Invariant = redact(f.Invariant)
+		f.Repro = redact(f.Repro)
+		f.Observed = redact(f.Observed)
+		f.Expected = redact(f.Expected)
+	}
 }
 
 func countMustFix(findings []Finding) int {
@@ -435,7 +481,8 @@ func countMustFix(findings []Finding) int {
 	return n
 }
 
-func validateEndpointURL(raw string) (string, error) {
+// ValidateEndpointURL checks that raw is a non-empty http:// or https:// URL.
+func ValidateEndpointURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", evalcore.Refusef("booted RC endpoint URL (--rc-endpoint-url) is required for layer 2 qa-breaker QA")

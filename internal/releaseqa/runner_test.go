@@ -2,6 +2,7 @@ package releaseqa_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/evalcore"
+	"github.com/tehomio/lotan/internal/pricing"
 	"github.com/tehomio/lotan/internal/releaseqa"
 )
 
@@ -198,6 +200,134 @@ func TestRunRefusesInvalidAdmissionAndEnforcesIsolationAndReadOnly(t *testing.T)
 		}
 		if repBad.Status != releaseqa.StatusFailed {
 			t.Fatalf("unparseable output should fail closed, got %+v", repBad)
+		}
+	})
+}
+
+func TestRunMasksProbeTokenInFindingsAndErrors(t *testing.T) {
+	repo, _ := initTestRepo(t)
+	const secret = "rc-probe-secret-9f8e7d6c"
+
+	// Token in finding repro/observed must be masked out of JSON report and passed in spec.Secrets.
+	rFinding := &fakeRunner{
+		finalText: "```yaml\nfindings:\n  - {id: qa-tok, severity: must-fix, location: /healthz, invariant: no-leak, repro: 'curl -H \"Authorization: Bearer " + secret + "\" http://127.0.0.1:18080', observed: 'echoed " + secret + "', expected: 200}\n```",
+	}
+	rep, err := releaseqa.Run(context.Background(), releaseqa.Options{
+		ApproveModelRun: true,
+		Runner:          rFinding,
+		RepoRoot:        repo,
+		RCEndpointURL:   "http://127.0.0.1:18080",
+		RCProbeToken:    secret,
+	})
+	if err != nil {
+		t.Fatalf("Run finding: %v", err)
+	}
+	if !slices.Contains(rFinding.calls[0].Secrets, secret) {
+		t.Fatalf("TrialSpec.Secrets = %v, want probe token registered", rFinding.calls[0].Secrets)
+	}
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatalf("marshal report: %v", err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Fatalf("probe token leaked into findings JSON report: %s", raw)
+	}
+
+	// Token echoed in trial error / stderr tail must also be masked.
+	rErr := &fakeRunner{
+		status:  evalcore.StatusInvalid,
+		errText: "pi failed with prompt token " + secret + " on stderr",
+	}
+	repErr, err := releaseqa.Run(context.Background(), releaseqa.Options{
+		ApproveModelRun: true,
+		Runner:          rErr,
+		RepoRoot:        repo,
+		RCEndpointURL:   "http://127.0.0.1:18080",
+		RCProbeToken:    secret,
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if repErr.Status != releaseqa.StatusFailed || strings.Contains(repErr.Error, secret) {
+		t.Fatalf("probe token leaked into error report: %+v", repErr)
+	}
+}
+
+func TestParseVerdictFailsClosedOnAmbiguousOutput(t *testing.T) {
+	// Multiple fenced findings blocks (first empty, second must-fix) must fail closed.
+	multiBlock := "Example:\n```yaml\nfindings: []\n```\nActual:\n```yaml\nfindings:\n  - {id: qa-crash, severity: must-fix, location: /api, invariant: 200, repro: curl, observed: 500, expected: 200}\n```\n"
+	if verdict, _, err := releaseqa.ParseVerdict(multiBlock); verdict != releaseqa.StatusFailed || err == nil {
+		t.Fatalf("multi-block verdict = %q err=%v, want failed with error", verdict, err)
+	}
+
+	// Contradictory prose mentioning must-fix followed by a "No findings." line must fail closed.
+	contradictory := "Probe 3 crashed the RC server (500, panic) - this is a must-fix regression.\nNo findings."
+	if verdict, _, err := releaseqa.ParseVerdict(contradictory); verdict != releaseqa.StatusFailed || err == nil {
+		t.Fatalf("contradictory prose verdict = %q err=%v, want failed with error", verdict, err)
+	}
+
+	// Bare "No findings." still passes cleanly.
+	if verdict, findings, err := releaseqa.ParseVerdict("  No findings.\n"); verdict != releaseqa.StatusPassed || len(findings) != 0 || err != nil {
+		t.Fatalf("bare No findings. = (%q, %v, %v), want passed", verdict, findings, err)
+	}
+}
+
+func TestRunDetectsHEADMoveAndUnpricedModelCostCap(t *testing.T) {
+	t.Run("HEAD move during run violates read-only contract", func(t *testing.T) {
+		repo, _ := initTestRepo(t)
+		r := &fakeRunner{
+			finalText: "No findings.",
+			onRun: func(evalcore.TrialSpec) {
+				cmd := exec.Command("git", "-C", repo, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "sneaky")
+				cmd.Env = append(os.Environ(),
+					"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+					"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+				)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git commit --allow-empty: %v\n%s", err, out)
+				}
+			},
+		}
+		rep, err := releaseqa.Run(context.Background(), releaseqa.Options{
+			ApproveModelRun: true,
+			Runner:          r,
+			RepoRoot:        repo,
+			RCEndpointURL:   "http://127.0.0.1:18080",
+			RCProbeToken:    "ephemeral-tok",
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.Status != releaseqa.StatusFailed || !rep.DirtyTree {
+			t.Fatalf("HEAD move should fail closed with DirtyTree=true, got %+v", rep)
+		}
+	})
+
+	t.Run("unpriced model with cost cap fails closed", func(t *testing.T) {
+		repo, _ := initTestRepo(t)
+		prices, err := pricing.LoadPrices()
+		if err != nil {
+			t.Fatalf("LoadPrices: %v", err)
+		}
+		r := &fakeRunner{
+			finalText: "No findings.",
+			usage:     evalcore.Usage{Input: 3_000_000, Output: 10_000},
+		}
+		rep, err := releaseqa.Run(context.Background(), releaseqa.Options{
+			ApproveModelRun: true,
+			Runner:          r,
+			Model:           "anthropic/claude-unpriced-9",
+			RepoRoot:        repo,
+			RCEndpointURL:   "http://127.0.0.1:18080",
+			RCProbeToken:    "ephemeral-tok",
+			MaxCostUSD:      0.01,
+			Prices:          &prices,
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.Status != releaseqa.StatusFailed || !strings.Contains(rep.Error, "unpriced") {
+			t.Fatalf("unpriced model with cost cap should fail closed, got %+v", rep)
 		}
 	})
 }

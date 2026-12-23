@@ -14,6 +14,7 @@ type fakeRunner struct {
 	fixtureBody map[string]string
 	finalText   string
 	status      string
+	errText     string
 	usage       evalcore.Usage
 	runErr      error
 	onRun       func(spec evalcore.TrialSpec)
@@ -33,6 +34,7 @@ func (f *fakeRunner) Run(_ context.Context, spec evalcore.TrialSpec) (evalcore.T
 	onRun := f.onRun
 	finalText := f.finalText
 	status := f.status
+	errText := f.errText
 	usage := f.usage
 	runErr := f.runErr
 	f.mu.Unlock()
@@ -49,6 +51,7 @@ func (f *fakeRunner) Run(_ context.Context, spec evalcore.TrialSpec) (evalcore.T
 	return evalcore.TrialOutput{
 		Status:    status,
 		FinalText: finalText,
+		Error:     errText,
 		WallMS:    15,
 		Turns:     1,
 		Usage:     usage,

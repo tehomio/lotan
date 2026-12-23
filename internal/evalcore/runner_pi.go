@@ -154,7 +154,7 @@ func (r *PiRunner) Run(ctx context.Context, spec TrialSpec) (TrialOutput, error)
 	if err != nil {
 		return TrialOutput{}, err
 	}
-	mask := newMasker(r.keyValues(), login.secrets)
+	mask := newMasker(r.keyValues(), login.secrets, spec.Secrets)
 	args := piArgs(spec.Mount)
 	if s.skill != "" {
 		args = append(args, "--skill", s.skill)

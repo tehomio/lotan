@@ -317,6 +317,7 @@ jobs:
             --rc-endpoint-url "$rc_url" \
             --rc-probe-token-file "$rc_dir/token" \
             --readiness-out "$readiness_json" \
+            --timeout 12m \
             --max-tasks 8 \
             --max-cost-usd 5.0 \
             --api-key-env LOTAN_RC_LLM_API_KEY \
@@ -375,7 +376,7 @@ jobs:
           L1_STATUS: ${{ needs.rc_sandbox_layer1.outputs.status || 'failed' }}
           L1_DURATION_MS: ${{ needs.rc_sandbox_layer1.outputs.duration_ms || '0' }}
           TIER_A_STATUS: ${{ needs.rc_sandbox_layer1.outputs.golden_tier_a || 'failed' }}
-          L2_STATUS: ${{ needs.rc_agentic_layer2.outputs.status || 'skipped' }}
+          L2_STATUS: ${{ needs.rc_agentic_layer2.outputs.status || '' }}
           L2_JOB_RESULT: ${{ needs.rc_agentic_layer2.result }}
           L2_DURATION_MS: ${{ needs.rc_agentic_layer2.outputs.duration_ms || '0' }}
           TIER_B_STATUS: ${{ needs.rc_agentic_layer2.outputs.golden_tier_b || 'skipped' }}
@@ -388,9 +389,15 @@ jobs:
           python3 - "$att_file" <<'PY'
           import json, os, sys
           l1 = os.environ["L1_STATUS"]
-          l2 = os.environ["L2_STATUS"]
-          if os.environ.get("L2_JOB_RESULT") == "failure":
+          l2_result = os.environ.get("L2_JOB_RESULT", "")
+          l2 = os.environ.get("L2_STATUS", "")
+          tier_b = os.environ.get("TIER_B_STATUS", "skipped")
+          if l2_result not in ("success", "skipped"):
               l2 = "failed"
+              if tier_b == "skipped":
+                  tier_b = "failed"
+          elif not l2:
+              l2 = "skipped" if l2_result == "skipped" else "failed"
           verdict = "passed" if (l1 == "passed" and l2 in ("passed", "skipped")) else "failed"
           att = {
               "schema": "lotan.release.readiness/v1",
@@ -404,7 +411,7 @@ jobs:
               "layer2_duration_ms": int(os.environ.get("L2_DURATION_MS") or 0),
               "staging": "skipped",
               "golden_tier_a": os.environ["TIER_A_STATUS"],
-              "golden_tier_b": os.environ["TIER_B_STATUS"],
+              "golden_tier_b": tier_b,
               "golden_cost_usd": float(os.environ.get("GOLDEN_COST_USD") or 0.0),
               "verdict": verdict,
           }
@@ -430,8 +437,10 @@ jobs:
           else
             echo "::notice::LOTAN_HUB_URL or LOTAN_HUB_TOKEN is unset; skipping Hub attestation POST"
           fi
-          if [ "$L1_STATUS" != "passed" ] || { [ "$L2_STATUS" != "passed" ] && [ "$L2_STATUS" != "skipped" ]; }; then
-            echo "::error::RC qualification failed (layer1=$L1_STATUS, layer2=$L2_STATUS)"
+          verdict=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["attestation"]["verdict"])' "$att_file")
+          l2_final=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["attestation"]["layer2"])' "$att_file")
+          if [ "$verdict" != "passed" ]; then
+            echo "::error::RC qualification failed (layer1=$L1_STATUS, layer2=$l2_final)"
             exit 1
           fi
 

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/signal"
@@ -377,6 +378,7 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 		rcBin, rcServerBin, model, modelTier, provider    string
 		pi, keyEnv                                        string
 		cycle, maxTasks, parallel                         int
+		timeout                                           time.Duration
 		maxCostUSD                                        float64
 		approve, post, unsafeNoSandbox                    bool
 	)
@@ -395,6 +397,7 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 	f.fs.StringVar(&rcBin, "rc-bin", "", "path to RC lotan binary (exported as LOTAN_RC_BIN)")
 	f.fs.StringVar(&rcServerBin, "rc-server-bin", "", "path to RC lotan-server binary (exported as LOTAN_RC_SERVER_BIN)")
 	f.fs.BoolVar(&approve, "approve-model-run", false, "operator approves spending model calls (required for layer 2 or all)")
+	f.fs.DurationVar(&timeout, "timeout", 0, "wall-clock cap for Layer 2 qa-breaker QA + Tier B (<=15m; 0 uses configured default)")
 	f.fs.Float64Var(&maxCostUSD, "max-cost-usd", 0, "fail-closed USD spend cap for Layer 2 qa-breaker / Tier B")
 	f.fs.IntVar(&maxTasks, "max-tasks", 0, "maximum Tier B tasks to run (0 uses configured default)")
 	f.fs.StringVar(&model, "model", "", "<provider>/<model> route for Layer 2 qa-breaker / Tier B")
@@ -448,6 +451,39 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 	loadedDS, issues := benchValidated(dsDir, repoRoot)
 	if loadedDS == nil {
 		return benchInvalid(dsDir, issues, stderr)
+	}
+
+	var (
+		validatedEndpoint string
+		probeToken        string
+		agenticCap        time.Duration
+	)
+	if needsModel {
+		if timeout < 0 || timeout > releaseqa.MaxTimeout {
+			return admissionError(stderr, fmt.Errorf("release qualify: --timeout %v must be within (0, %v]", timeout, releaseqa.MaxTimeout))
+		}
+		if maxCostUSD < 0 || math.IsNaN(maxCostUSD) || math.IsInf(maxCostUSD, 0) {
+			return admissionError(stderr, errors.New("release qualify: --max-cost-usd must be a finite amount >= 0"))
+		}
+		validatedEndpoint, err = releaseqa.ValidateEndpointURL(rcEndpointURL)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		probeToken, err = resolveRCProbeToken(rcProbeToken, rcProbeTokenFile)
+		if err != nil {
+			return admissionError(stderr, err)
+		}
+		if probeToken == "" {
+			return admissionError(stderr, errors.New("release qualify: ephemeral RC probe token (--rc-probe-token or --rc-probe-token-file) is required for layer 2 qa-breaker QA"))
+		}
+		if timeout > 0 {
+			agenticCap = timeout
+		} else {
+			agenticCap = time.Duration(pipeline.AgenticTimeoutMinutes.Value) * time.Minute
+			if agenticCap <= 0 || agenticCap > releaseqa.MaxTimeout {
+				agenticCap = releaseqa.MaxTimeout
+			}
+		}
 	}
 
 	readiness := releaseplan.Readiness{
@@ -506,10 +542,6 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 
 	if needsModel {
 		l2Start := time.Now()
-		probeToken, err := resolveRCProbeToken(rcProbeToken, rcProbeTokenFile)
-		if err != nil {
-			return admissionError(stderr, err)
-		}
 		cfg, err := resolveConfig(opts)
 		if err != nil {
 			return admissionError(stderr, err)
@@ -536,10 +568,6 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 			}
 		}
 
-		agenticCap := time.Duration(pipeline.AgenticTimeoutMinutes.Value) * time.Minute
-		if agenticCap <= 0 || agenticCap > releaseqa.MaxTimeout {
-			agenticCap = releaseqa.MaxTimeout
-		}
 		l2Ctx, l2Cancel := context.WithTimeout(ctx, agenticCap)
 		defer l2Cancel()
 
@@ -560,7 +588,7 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 			RepoRoot:            cfg.RepoRoot,
 			BaseRef:             baseRef,
 			HeadSHA:             headSHA,
-			RCEndpointURL:       rcEndpointURL,
+			RCEndpointURL:       validatedEndpoint,
 			RCProbeToken:        probeToken,
 			ReadinessOutputPath: readinessOut,
 			Timeout:             agenticCap,
@@ -575,6 +603,8 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 
 		remainingCost := effMaxCost - qaRep.CostUSD
 		if effMaxCost > 0 && remainingCost <= 0 {
+			scrubbedPrintf(stderr, "%s: release qualify: layer 2 USD budget exhausted ($%.4f / $%.4f); marking Tier B failed\n",
+				config.Program, qaRep.CostUSD, effMaxCost)
 			readiness.GoldenTierB = releaseplan.StatusFailed
 		} else {
 			tierBMaxCost := remainingCost
