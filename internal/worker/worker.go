@@ -724,6 +724,9 @@ func ensurePrivateHostDir(dir string) error {
 	err := fspath.EnsurePrivateDir(dir)
 	if errors.Is(err, fspath.ErrOutsidePrivateRoot) {
 		err = os.MkdirAll(dir, 0o700)
+		if err == nil {
+			err = os.Chmod(dir, 0o700)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("preparing sandbox directory %s: %w", dir, err)

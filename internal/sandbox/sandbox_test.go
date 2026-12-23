@@ -984,3 +984,50 @@ func TestSandboxHubStateDirReadOnlyAndMasksTokens(t *testing.T) {
 		}
 	})
 }
+
+func TestSandboxHubStateDirStaysReadOnlyUnderRWAncestor(t *testing.T) {
+	home := fakeHome(t)
+	ancestor := t.TempDir()
+	hubState := filepath.Join(ancestor, "lotan/state/hub-state")
+	if err := os.MkdirAll(hubState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{
+		WorktreeDir: t.TempDir(),
+		HomeDir:     home,
+		ExtraRW:     []string{ancestor},
+		HubStateDir: hubState,
+	}
+
+	t.Run("bwrap emits HubStateDir --ro-bind after ExtraRW ancestor --bind", func(t *testing.T) {
+		ms := bwrapMounts(t, bwrapWrap(t, fakeHost("linux"), spec).Argv)
+		rwIdx := firstMount(ms, "--bind", ancestor)
+		if rwIdx < 0 {
+			t.Fatalf("ancestor %s not mounted --bind: %v", ancestor, ms)
+		}
+		roIdx, m := lastMount(ms, hubState)
+		if roIdx <= rwIdx || m.op != "--ro-bind" || m.src != hubState {
+			t.Fatalf("HubStateDir mount = (%d, %+v), want --ro-bind after ancestor --bind at %d: %v", roIdx, m, rwIdx, ms)
+		}
+		if i := firstMount(ms, "--bind", hubState); i >= 0 {
+			t.Errorf("HubStateDir must never be mounted --bind: %v", ms)
+		}
+	})
+
+	t.Run("seatbelt denies file-write* on HubStateDir after RW allow", func(t *testing.T) {
+		_, profile := seatbeltWrap(t, Host{TempDir: t.TempDir()}, spec)
+		q := func(kind, p string) string { return "(" + kind + " " + sbString(p) + ")" }
+		allowIdx, allowSec := sbSection(profile, "(allow file-write*\n", 0)
+		if allowIdx < 0 || !strings.Contains(allowSec, q("subpath", real(t, ancestor))) {
+			t.Fatalf("seatbelt profile missing RW allow for ancestor %s:\n%s", ancestor, profile)
+		}
+		denyIdx, denySec := sbSection(profile, "(deny file-write*\n", allowIdx+len("(allow file-write*\n"))
+		if denyIdx <= allowIdx || !strings.Contains(denySec, q("subpath", real(t, hubState))) {
+			t.Fatalf("seatbelt profile must deny file-write* on HubStateDir %s after RW allow:\n%s", hubState, profile)
+		}
+		tokenIdx, tokenSec := sbSection(profile, "(deny file-read* file-write*\n", denyIdx)
+		if tokenIdx <= denyIdx || !strings.Contains(tokenSec, "server.token") {
+			t.Errorf("seatbelt profile must keep server.token denied after HubStateDir rule:\n%s", profile)
+		}
+	})
+}

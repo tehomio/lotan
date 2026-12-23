@@ -513,6 +513,7 @@ type pathSet struct {
 	// app roots; usage and exe are matched as single files.
 	privateRW, privateRO []string
 	privateFiles         []string
+	hubStateDir          string
 	creds                []string
 	git                  gitProtection
 }
@@ -539,8 +540,15 @@ func buildPathSet(spec Spec, exe string) (pathSet, error) {
 	if ps.ro, err = readonlyPaths(spec); err != nil {
 		return ps, err
 	}
-	if ps.privateRO, err = cleanAbs([]string{spec.AssetsRoot, spec.RenderedRoot, spec.HubStateDir}); err != nil {
+	if ps.privateRO, err = cleanAbs([]string{spec.AssetsRoot, spec.RenderedRoot}); err != nil {
 		return ps, err
+	}
+	if spec.HubStateDir != "" {
+		hs, err := cleanAbs([]string{spec.HubStateDir})
+		if err != nil {
+			return ps, err
+		}
+		ps.hubStateDir = hs[0]
 	}
 	for _, root := range privateRoots(spec.HomeDir) {
 		ps.privateFiles = append(ps.privateFiles, filepath.Join(root, "usage.json"))
@@ -571,9 +579,6 @@ func readonlyPaths(spec Spec) ([]string, error) {
 	extra, err := expandAll(spec.ExtraRO, spec.HomeDir)
 	if err != nil {
 		return nil, err
-	}
-	if spec.HubStateDir != "" {
-		extra = append(extra, spec.HubStateDir)
 	}
 	return cleanAbs(extra)
 }
