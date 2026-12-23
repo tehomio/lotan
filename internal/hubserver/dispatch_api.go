@@ -476,7 +476,8 @@ var leaseStates = []hubstore.LeaseState{
 
 // handleLeaseList serves GET /api/v1/leases?hub_repo_id=&state=. state is a
 // comma-separated list (or repeated); unset means the live states
-// (pending_ack, active, completing) and "all" every state.
+// (pending_ack, active, completing) and "all" every state. Rows are limited to
+// the repositories the caller's token allows.
 func (s *Server) handleLeaseList(w http.ResponseWriter, r *http.Request) {
 	st := s.tokenStore(w)
 	if st == nil {
@@ -511,9 +512,12 @@ func (s *Server) handleLeaseList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	allowed := hubRepoScope(r, st)
 	out := &hubpb.LeaseList{Leases: make([]*hubpb.LeaseInfo, 0, len(leases))}
 	for _, l := range leases {
-		out.Leases = append(out.Leases, leaseInfo(l))
+		if allowed(l.HubRepoID) {
+			out.Leases = append(out.Leases, leaseInfo(l))
+		}
 	}
 	writeProto(w, http.StatusOK, out)
 }
