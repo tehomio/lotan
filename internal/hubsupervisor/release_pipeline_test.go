@@ -622,6 +622,93 @@ func TestCheckReleasePRResolvesActiveGatingPlanOverQualificationPlanID(t *testin
 			}
 		})
 	}
+
+	for _, state := range []string{hubstore.ReleasePlanCancelled, hubstore.ReleasePlanFrozen} {
+		for _, comp := range []string{"c1", ""} {
+			name := "named " + state + " plan holds despite newer active patch plan/component=" + comp
+			t.Run(name, func(t *testing.T) {
+				rig := newPipeline(t, pipelinePolicy())
+				putPlan(t, rig.st, hubstore.ReleasePlan{
+					PlanID:    "plan-x",
+					Component: comp,
+					State:     state,
+					TrainKind: hubstore.ReleaseTrainKindPatch,
+					UpdatedAt: rpStart,
+				})
+				putPlan(t, rig.st, hubstore.ReleasePlan{
+					PlanID:    "plan-y",
+					Component: comp,
+					State:     hubstore.ReleasePlanActive,
+					TrainKind: hubstore.ReleaseTrainKindPatch,
+					UpdatedAt: rpStart.Add(time.Minute),
+				})
+				putQual(t, rig.st, hubstore.ReleaseQualification{
+					QualID: "q-plan-x", PlanID: "plan-x", Component: comp, HeadSHA: shaB, Cycle: 1,
+					Status:       hubstore.ReleaseQualPassed,
+					Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+					StartedAt: rpStart.Add(time.Minute), UpdatedAt: rpStart.Add(time.Minute),
+				})
+
+				v, err := rig.m.CheckReleasePR(ctx, repo, comp, shaB, releasetrain.ClassReleasePatch, rpStart.Add(2*time.Minute))
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantReason := "release plan plan-x is " + state
+				if v.Satisfied || v.Reason != wantReason {
+					t.Fatalf("CheckReleasePR(%q, shaB) = %+v, want Satisfied=false Reason=%q", comp, v, wantReason)
+				}
+			})
+		}
+	}
+
+	t.Run("unrelated newer active solo plan does not block approved promoting solo head", func(t *testing.T) {
+		rig := newPipeline(t, pipelinePolicy())
+		putPlan(t, rig.st, hubstore.ReleasePlan{
+			PlanID:                  "plan-solo",
+			State:                   hubstore.ReleasePlanPromoting,
+			TrainKind:               hubstore.ReleaseTrainKindSolo,
+			RequiresPromoteApproval: true,
+			PromoteApprovalID:       cardSHA1ID,
+			RCHeadSHA:               shaA,
+			UpdatedAt:               rpStart,
+		})
+		putPlan(t, rig.st, hubstore.ReleasePlan{
+			PlanID:                  "plan-solo-new",
+			State:                   hubstore.ReleasePlanActive,
+			TrainKind:               hubstore.ReleaseTrainKindSolo,
+			RequiresPromoteApproval: true,
+			UpdatedAt:               rpStart.Add(time.Minute),
+		})
+		if _, err := rig.st.PutApproval(ctx, hubstore.Approval{
+			ApprovalID:  cardSHA1ID,
+			HubRepoID:   repoID,
+			Kind:        releaseplan.PromoteKind,
+			TargetRef:   "plan-solo",
+			Summary:     "promote shaA",
+			DetailsJSON: string(cardDetails),
+			CreatedAt:   rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+			ApprovalID: cardSHA1ID, Status: hubstore.ApprovalApproved, DecidedBy: "admin", Now: rpStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		putQual(t, rig.st, hubstore.ReleaseQualification{
+			QualID: "q-shaA", PlanID: "plan-solo", HeadSHA: shaA, Cycle: 1, Status: hubstore.ReleaseQualPassed,
+			Layer1Status: hubstore.ReleaseCheckPassed, Layer2Status: hubstore.ReleaseCheckPassed,
+			StartedAt: rpStart.Add(time.Minute), UpdatedAt: rpStart.Add(time.Minute),
+		})
+
+		v, err := rig.m.CheckReleasePR(ctx, repo, "", shaA, releasetrain.ClassReleasePatch, rpStart.Add(2*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !v.Satisfied {
+			t.Fatalf("CheckReleasePR(shaA) = %+v, want Satisfied=true", v)
+		}
+	})
 }
 
 func TestNonApprovalPromotingPlanAdvancesToSoakingOnUpdatedQualifiedHead(t *testing.T) {

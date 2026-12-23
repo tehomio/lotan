@@ -1594,22 +1594,36 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 	if errors.Is(qErr, hubstore.ErrNotFound) {
 		return hold, nil
 	}
-	plan, err := m.activeGatePlan(ctx, repo.HubRepoID, component)
-	if err != nil {
-		return hold, fmt.Errorf("listing release plans: %w", err)
-	}
-	if plan == nil && q.PlanID != "" {
+	var namedPlan *hubstore.ReleasePlan
+	if q.PlanID != "" {
 		p, err := m.Store.GetReleasePlan(ctx, q.PlanID)
 		switch {
 		case err == nil:
-			plan = &p
+			namedPlan = &p
 		case !errors.Is(err, hubstore.ErrNotFound):
 			return hold, fmt.Errorf("reading plan %s: %w", q.PlanID, err)
 		}
 	}
-	if plan != nil && (plan.State == hubstore.ReleasePlanFrozen || plan.State == hubstore.ReleasePlanCancelled) {
-		hold.Reason = "release plan " + plan.PlanID + " is " + plan.State
+	if namedPlan != nil && (namedPlan.State == hubstore.ReleasePlanFrozen || namedPlan.State == hubstore.ReleasePlanCancelled) {
+		hold.Reason = "release plan " + namedPlan.PlanID + " is " + namedPlan.State
 		return hold, nil
+	}
+	activePlan, err := m.activeGatePlan(ctx, repo.HubRepoID, component)
+	if err != nil {
+		return hold, fmt.Errorf("listing release plans: %w", err)
+	}
+	if activePlan != nil && (activePlan.State == hubstore.ReleasePlanFrozen || activePlan.State == hubstore.ReleasePlanCancelled) {
+		hold.Reason = "release plan " + activePlan.PlanID + " is " + activePlan.State
+		return hold, nil
+	}
+	plan := activePlan
+	if plan == nil {
+		plan = namedPlan
+	} else if namedPlan != nil && isActiveGatePlanForComponent(*namedPlan, repo.HubRepoID, component) &&
+		(!activePlan.RequiresPromoteApproval || namedPlan.RequiresPromoteApproval) &&
+		(!activePlan.RequiresStaging || namedPlan.RequiresStaging ||
+			namedPlan.State == hubstore.ReleasePlanPromoting || namedPlan.State == hubstore.ReleasePlanSoaking) {
+		plan = namedPlan
 	}
 	satisfied := q
 	if plan != nil && !stagingSatisfied(*plan, q) {
@@ -1679,6 +1693,16 @@ func (m *ReleasePipelineManager) activeGatePlan(ctx context.Context, hubRepoID, 
 		}
 	}
 	return active, nil
+}
+
+func isActiveGatePlanForComponent(p hubstore.ReleasePlan, hubRepoID, component string) bool {
+	if p.HubRepoID != hubRepoID {
+		return false
+	}
+	if p.Component != "" && p.Component != component {
+		return false
+	}
+	return slices.Contains(activeGatePlanStates, p.State)
 }
 
 func shortSHA7(sha string) string {
