@@ -644,23 +644,24 @@ func TestReleasePRsRespectReleaseOwner(t *testing.T) {
 	}
 
 	ready := rpPR(1, "0.1.1")
-	behind := rpPR(2, "0.2.1")
-	behind.MergeStateStatus = "BEHIND"
+	conflicted := rpPR(2, "0.2.1")
+	conflicted.MergeStateStatus = "DIRTY"
 	noCI := rpPR(3, "0.3.1")
 	noCI.ChecksState = ""
 	major := rpPR(4, "2.0.0")
 
 	f := &fakeReleaseForge{
-		open: []supervisorforge.PRSummary{ready, behind, noCI, major},
+		open: []supervisorforge.PRSummary{ready, conflicted, noCI, major},
 		got:  map[int]fakeGotPR{},
 		runs: map[string][]github.WorkflowRun{},
 	}
 	c := &clock{t: rpStart}
 	m := newReleaseManager(st, f, c, autoPolicy())
 
-	// Tick 1: ready auto-merge PR #1 is held (not merged); BEHIND PR #2 syncs;
-	// major PR #4 still raises its approval card.
-	tick(t, m)
+	// Tick 1: ready auto-merge PR #1 is held (not merged); conflicting PR #2
+	// still fails with its conflict wake; major PR #4 still raises its
+	// approval card.
+	wakes := tick(t, m)
 	if f.count("merge 1") != 0 {
 		t.Fatalf("calls = %v, want PR #1 not merged while admin owns release", f.calls)
 	}
@@ -668,8 +669,9 @@ func TestReleasePRsRespectReleaseOwner(t *testing.T) {
 	if row1.LastError != "release owned by aaron" {
 		t.Fatalf("PR #1 last_error = %q, want owner reason", row1.LastError)
 	}
-	if f.count("update 2") != 1 {
-		t.Fatalf("calls = %v, want branch sync on BEHIND PR #2 while admin owns release", f.calls)
+	wantState(t, st, 2, hubstore.ReleasePRFailed)
+	if !slices.ContainsFunc(wakes, func(w supervisorflows.WakeException) bool { return w.Kind == hubsupervisor.WakeReleasePRConflict }) {
+		t.Fatalf("wakes = %+v, want a conflict wake for PR #2 while admin owns release", wakes)
 	}
 	wantState(t, st, 4, hubstore.ReleasePRAwaitingApproval)
 	if cards := pendingCards(t, st); len(cards) != 1 {
@@ -687,7 +689,7 @@ func TestReleasePRsRespectReleaseOwner(t *testing.T) {
 	}
 
 	// Out-of-band merge by the admin is still reconciled into verifying_release.
-	f.open = []supervisorforge.PRSummary{behind, noCI, major}
+	f.open = []supervisorforge.PRSummary{conflicted, noCI, major}
 	f.got[1] = fakeGotPR{sha: rpSHA(100), merged: true}
 	tick(t, m)
 	wantState(t, st, 1, hubstore.ReleasePRVerifyingRelease)

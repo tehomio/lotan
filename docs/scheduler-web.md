@@ -858,7 +858,7 @@ is audited as `denied`.
   and Release Please PRs, `bead create` with `fixesBead` equal to a listed epic
   or one of its children (`503` if the parent lookup fails), and `deploy` for
   that repository; `closeout` and `ReleasePRManager` skip merges of those PRs
-  while branch sync, CI nudges, tracking and approval cards continue. A
+  while conflict handling, CI nudges, tracking and approval cards continue. A
   non-owner admin proceeds with `warnings: ["release-owned-by:<name>"]` in the
   reply and `detail.ownerConflict: true` in the audit row. Ownership does not
   expire; after 12 hours without an owner action the hub raises one

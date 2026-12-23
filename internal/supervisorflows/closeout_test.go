@@ -731,14 +731,14 @@ func TestCloseoutSkipsOwnedPRMergeAndContinuesSyncAndTracking(t *testing.T) {
 		h := newCoHarness(eOwned)
 		h.src.List = []CloseoutEpic{eOwned, eOther}
 		h.forge.PRs = []supervisorforge.PRSummary{
-			{Number: 7, HeadRef: "epic/e1", BaseRef: "main", HeadSHA: coHead, Title: "feat: owned", Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND"},
+			{Number: 7, HeadRef: "epic/e1", BaseRef: "main", HeadSHA: coHead, Title: "feat: owned", Mergeable: "CONFLICTING", MergeStateStatus: "DIRTY"},
 			{Number: 8, HeadRef: "epic/e2", BaseRef: "main", HeadSHA: coHead, Title: "feat: other", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
 		}
 		h.forge.Files[7] = []string{"internal/x.go"}
 		h.forge.Files[8] = []string{"internal/y.go"}
 		h.gh.CI[coHead] = model.CiSuccess
 
-		// Tick 1: owned PR is BEHIND -> branch sync still runs; unlisted PR #8 merges.
+		// Tick 1: owned PR conflicts -> branch sync still runs; unlisted PR #8 merges.
 		wantKinds(t, h.tick(t))
 		if !slices.Contains(h.git.Calls, "push epic/e1") {
 			t.Fatalf("git calls = %v, want branch sync push for owned PR #7", h.git.Calls)
@@ -748,7 +748,7 @@ func TestCloseoutSkipsOwnedPRMergeAndContinuesSyncAndTracking(t *testing.T) {
 		}
 
 		// Tick 2: owned PR is now CLEAN and green -> merge is skipped.
-		h.forge.PRs[0].MergeStateStatus = "CLEAN"
+		h.forge.PRs[0].Mergeable, h.forge.PRs[0].MergeStateStatus = "MERGEABLE", "CLEAN"
 		h.forge.Merges = nil
 		wantKinds(t, h.tick(t))
 		if len(h.forge.Merges) != 0 {
