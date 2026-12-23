@@ -25,6 +25,7 @@ const (
 
 	WakeFlowReleaseOwner        = "release-owner"
 	WakeKindReleaseOwnerChanged = "release-owner-changed"
+	WakeKindReleasePlanFrozen   = "release-plan-frozen"
 
 	codeReleaseOwnedByOther = "release-owned-by-other"
 	codeOwnerChanged        = "owner-changed"
@@ -109,7 +110,8 @@ func (s *Server) handleReleaseOwnerGet(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, hubstore.ErrNotFound):
 		writeJSON(w, http.StatusOK, defaultReleaseOwnerView(repo.HubRepoID))
 	case err != nil:
-		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+		s.log.Error("release owner read failed", "repo", repo.HubRepoID, "err", err)
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable")
 	default:
 		writeJSON(w, http.StatusOK, newReleaseOwnerView(repo.HubRepoID, rec))
 	}
@@ -182,7 +184,7 @@ func (s *Server) handleReleaseOwnerPut(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, r, ev, http.StatusConflict, codeOwnerChanged, "release owner changed concurrently; re-read and retry")
 		return
 	case err != nil:
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	ev.Detail = map[string]any{
@@ -210,7 +212,7 @@ func (s *Server) handleReleaseOwnerDelete(w http.ResponseWriter, r *http.Request
 		Target: repo.HubRepoID,
 	}
 	if err := st.DeleteReleaseOwner(r.Context(), repo.HubRepoID); err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err)
 		return
 	}
 	view := defaultReleaseOwnerView(repo.HubRepoID)
@@ -247,6 +249,43 @@ func (s *Server) wakeReleaseOwnerChanged(ctx context.Context, repo hubstore.Repo
 	if _, err := s.SendSupervisorWakeForRepo(wctx, repo.RepoName, wake); err != nil && !errors.Is(err, ErrSupervisorOffline) {
 		s.log.Debug("release owner wake not delivered", "repo", repo.HubRepoID, "err", err)
 	}
+}
+
+func (s *Server) wakeReleasePlanFrozen(ctx context.Context, repo hubstore.Repo, plan hubstore.ReleasePlan, owner hubstore.ReleaseOwner, frozenBy, reason string) {
+	details, _ := json.Marshal(map[string]any{
+		"severity":   string(supervisorflows.WakeActionable),
+		"planId":     plan.PlanID,
+		"ownerRole":  owner.OwnerRole,
+		"ownerName":  owner.OwnerName,
+		"frozenBy":   frozenBy,
+		"reason":     reason,
+		"generation": owner.Generation,
+	})
+	summary := fmt.Sprintf("release plan %s for %s frozen by %s while owned by %s", plan.PlanID, repo.HubRepoID, frozenBy, owner.OwnerName)
+	wake := &hubpb.SupervisorWake{
+		Flow:        WakeFlowReleaseOwner,
+		Kind:        WakeKindReleasePlanFrozen,
+		HubRepoId:   repo.HubRepoID,
+		Target:      plan.PlanID,
+		Summary:     summary,
+		DetailsJson: string(details),
+	}
+	wctx, cancel := context.WithTimeout(ctx, dispatchSendTimeout)
+	defer cancel()
+	if _, err := s.SendSupervisorWakeForRepo(wctx, repo.RepoName, wake); err != nil && !errors.Is(err, ErrSupervisorOffline) {
+		s.log.Debug("release plan frozen wake not delivered", "repo", repo.HubRepoID, "plan", plan.PlanID, "err", err)
+	}
+}
+
+func releaseOwnedByAdmin(ctx context.Context, st hubstore.Store, hubRepoID string) (bool, error) {
+	owner, err := st.GetReleaseOwner(ctx, hubRepoID)
+	if errors.Is(err, hubstore.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return owner.OwnerRole == RoleAdmin, nil
 }
 
 // ownerCheckResult describes how an action relates to the repository's current
@@ -287,7 +326,8 @@ func (s *Server) checkReleaseOwner(
 	}
 	if err != nil {
 		if !isAdmin(r) {
-			s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable: "+err.Error())
+			s.log.Warn("release owner record unreadable", "repo", repo.HubRepoID, "err", err)
+			s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner record is unreadable")
 			return ownerCheckResult{}, false
 		}
 		s.log.Warn("release owner record unreadable; admin action proceeding with warning", "repo", repo.HubRepoID, "err", err)
@@ -301,7 +341,8 @@ func (s *Server) checkReleaseOwner(
 	}
 	matched, err := applies(owner)
 	if err != nil {
-		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", err.Error())
+		s.log.Warn("release owner scope check failed", "repo", repo.HubRepoID, "err", err)
+		s.fail(w, r, *ev, http.StatusServiceUnavailable, "unavailable", "release owner scope could not be checked")
 		return ownerCheckResult{}, false
 	}
 	if !matched {

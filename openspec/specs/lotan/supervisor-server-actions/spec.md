@@ -501,9 +501,108 @@ Whenever effective `release_pr_merge = "human"` OR a Release Please PR is classi
 - **THEN** `lotan-server` refuses to start and exits with code `2`
 - **AND** during epic closeout in a multi-component monorepo where an epic modifies only `rust/crates/zaphon/**` (mapped to `asherah/zaphon` in `release-please-config.json`), `closeout.Gate` matches the `release-please--branches--main--components--asherah/zaphon` PR and ignores unrelated open component PRs
 
+### Requirement: Deterministic release-plan risk scoring and migration collision gate
+
+`lotan-server` SHALL compute a deterministic risk profile for candidate pull requests and epics, classifying each release plan as `patch`, `batchable`, or `solo` in `hub_release_plans` (migration v9). It SHALL parse `internal/hubstore/migrations.go` via Go AST to detect duplicate or non-contiguous migration versions and SHALL refuse colliding or incompatible capability merges with HTTP `409` while a `solo` plan or active RC is in flight, honoring `RoleAdmin` overrides.
+
+#### Scenario: Migration version collision and solo train block incompatible capability merges
+
+- **WHEN** a candidate capability PR adds a `hubstore` migration version that duplicates another open PR or while an active `solo` release plan is in flight
+- **THEN** `POST /api/v1/repos/{repoId}/release-plans` classifies the migration PR as `solo` and records `migration-version-collision`
+- **AND** `POST /api/v1/repos/{repoId}/prs/{number}/merge` refuses an incompatible capability PR with HTTP `409` (`release-plan-blocked` or `migration-version-collision`) and audits `AuditDenied`
+
+### Requirement: Pre-release RC qualification gate before stable Release Please merge
+
+When `[release_pipeline]` is enabled, `lotan-server` SHALL block `#519` `ReleasePRManager` and server PR merges from merging a stable Release Please PR unless `hub_release_qualifications` holds a `passed` or `RoleAdmin`-waived `ReleaseReadiness` attestation pinned to the exact lowercase full-length `head_sha` (40 or 64 hex characters; abbreviated SHAs SHALL be rejected with HTTP `400`). Moving `head_sha` SHALL supersede prior non-waived attestations and re-engage the gate while leaving waived rows untouched (pinned to their exact `head_sha`, never superseded or overwritten by non-admin callers). RC runs SHALL enforce `<=20m` Layer 1, `<=15m` Layer 2, and `<=2` fix-retest cycles before escalating `needs_human`.
+
+#### Scenario: Stable Release PR stays held until head_sha attestation passes and re-locks on SHA move
+
+- **WHEN** a repository with `[release_pipeline] enabled = true` has a green Release Please PR at `SHA1` with no `ReleaseReadiness` attestation
+- **THEN** `ReleasePRManager` holds the PR without merging and reports `rc-qualification-required`
+- **AND** after `POST /api/v1/repos/{repoId}/release-qualifications` records a passing attestation for `SHA1` (or `RoleAdmin` posts `/waive` with a reason), the gate opens for `SHA1`, while a new commit moving the PR to `SHA2` marks non-waived `SHA1` rows `superseded` and blocks merge again (existing admin waivers remain pinned to `SHA1` without being superseded and do not satisfy `SHA2`)
+
+### Requirement: Risk-tiered release approval cards and human-only promotion or waiver
+
+`lotan-server` SHALL auto-admit `patch` plans on RC pass, require `RoleAdmin` approval of `release-plan-approve` for `batchable` minor plans, and require both `release-plan-approve` and `release-promote` for `solo` or major plans. The `/release-plans/{planId}/promote` and `/release-qualifications/{qualId}/waive` routes SHALL be `humanOnlyRoute` endpoints refusing `RoleSupervisor` with HTTP `403` and recording `hub_action_audit` rows.
+
+#### Scenario: Supervisor token is refused on promote and waive while admin approval unblocks solo promotion
+
+- **WHEN** a `RoleSupervisor` token calls `POST /api/v1/repos/{repoId}/release-plans/{planId}/promote` or `POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive`
+- **THEN** `lotan-server` responds HTTP `403` and records an `AuditDenied` entry in `hub_action_audit`
+- **AND** when a `RoleAdmin` approves the `release-promote` card with a passing `head_sha` attestation, the plan transitions to `promoting` and emits a `release-pipeline` SSE event
+
+### Requirement: Ringed post-release promotion and automatic train freeze on soak failure
+
+`lotan-server` SHALL track rollout rings (`ring0_rc`, `ring0_staging`, `ring1_prod_soak`, `ring2_fleet`) in `hub_release_promotions`. When Ring 1 soak reports `failed` via `/release-promotions/{promoId}/soak-result`, `lotan-server` SHALL trigger rollback, engage `release_hold = true` and `mode = "patch-only"`, freeze queued `hub_release_plans`, file and drain a repro-first `bug` bead linked `caused-by` the originating epic, and emit `release-soak-freeze`.
+
+#### Scenario: Ring 1 production soak failure rolls back, freezes trains, and drains a caused-by fix bead
+
+- **WHEN** a released build in `ring1_prod_soak` reports `status = "failed"` while another release plan is queued
+- **THEN** `lotan-server` invokes the trusted rollback adapter, engages `release_hold = true` and `mode = "patch-only"`, transitions queued plans to `frozen`, creates a `defect:repro-required` bug bead linked `caused-by` the originating epic, and publishes `release-pipeline` and `release-train` SSE events
+
+### Requirement: One transition table for release plans and promotions
+
+Every state change of a release plan (`hub_release_plans.state`) and of a release promotion (`hub_release_promotions.status`) SHALL go through one transition table (`internal/releaseplan`): from state, event, to state, the actors that may cause it (`supervisor`, `admin`, `hub`), and whether the release owner gates it. Every route under `/api/v1/repos/{repoId}/release-plans`, `/release-qualifications` and `/release-promotions`, both release approval kinds, and every step of `ReleasePipelineManager` SHALL consult it. A route SHALL refuse a transition the table does not admit with HTTP `409` (`invalid-plan-state`, `release-promotion-conflict`, `head-mismatch`, `approval-required` or `release-promotion-not-current`) and change nothing; `ReleasePipelineManager` SHALL skip it and record the reason as a `release_pipeline.transition_skipped` audit row. The table SHALL hold these rules: only a person moves a plan past an approval it requires, and recording evidence never creates, replaces or skips plan or promote approval; a promote approval is valid for exactly the `head_sha` on its card, a `promoting` or `soaking` plan that requires promote approval never changes its `head_sha`, a new head needs a new qualification and a new approval, every merge gate (the hub merge route and `ReleasePipelineManager` alike) compares with the head on the approved card and governs a head by the `promoting` or `soaking` plan of the pull request's component (or of no component) whose card approved it, so a newer plan still qualifying or awaiting its own promote card never displaces it and another component's card never satisfies it, while a `frozen` or `cancelled` plan governing that head (the plan its qualification names, or the component's active plan) holds it whatever card approved it, and a qualification recorded for another head never supersedes the qualification of the head a `promoting` or `soaking` plan is pinned to; `frozen`, `cancelled` and `released` plans have no transition out (only an explicit human action touches them, and a freeze keeps them frozen); only the current Ring 1 promotion becomes `healthy` or triggers a rollback, where the current Ring 1 promotion is one that no other Ring 1 promotion of the same repository and component started strictly later than, ignoring a promotion whose linked plan has not reached promotion (`draft`, `awaiting_plan_approval`, `active`, `qualifying` or `awaiting_promotion_approval`, or `frozen` while that promotion is still `pending`), whatever plan (or no plan) the promotion belongs to; while an admin owns the release only the owner moves it forward, while stopping and recording facts stay possible; an admin waiver holds for its exact `head_sha` until an admin changes it, and a later non-admin row for the same `head_sha` is recorded without shadowing it. A rollback is due only for a failed soak of the current Ring 1 promotion while it is `deploying` or `soaking`; whether it is current SHALL be decided before the failed soak freezes the repository's queued plans, and that freeze SHALL move each plan through the table. `rolled_back` SHALL record a rollback that ran and restored the runtime; `rollback_failed` SHALL record a due rollback that did not restore the runtime, whether it ran and failed or could not run at all (no linked soak id, an unreadable or foreign soak record, no rollback runner, a soak-failure handler error before a rollback result is known), and SHALL wake a person. When no rollback is due (a late or repeated report on a healthy, superseded or finished promotion) the promotion SHALL become or stay `frozen`, or keep its earlier failure state, and SHALL NEVER become `rollback_failed`, also when the handler errors or answers a status the table does not admit for that case. No answer of these routes SHALL carry raw database error text.
+
+#### Scenario: A qualification record never moves a promoting plan past its approved head
+
+- **WHEN** a solo plan was promoted after its `release-promote` card for `SHA1` was approved and a caller posts a passing qualification for `SHA2` to `POST /api/v1/repos/{repoId}/release-qualifications`
+- **THEN** the qualification row is recorded (`201 Created`) but the plan stays `promoting` at `rcHeadSha = SHA1` with its `SHA1` card
+- **AND** a merge of the Release Please PR at `SHA2` is refused with `409 release-promote-approval-required`, while `SHA1` still merges
+- **AND** the same holds when the `SHA2` qualification belongs to a newer plan awaiting its own `release-promote` card: `SHA1` merges and `SHA2` is refused with `409 release-promote-approval-required`
+
+#### Scenario: Qualification records move only qualifiable plans
+
+- **WHEN** a qualification naming a plan is recorded while that plan is `draft`, `awaiting_plan_approval`, `promoting`, `soaking`, `released`, `frozen` or `cancelled`
+- **THEN** the qualification row is recorded and the plan's state, `rcHeadSha` and approval ids stay unchanged; only `active`, `qualifying`, `awaiting_promotion_approval` and `needs_human` plans follow RC evidence
+- **AND** `POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result` with `result = "healthy"` releases only a `promoting` or `soaking` plan (a retry on an already `released` plan answers `200` without a plan write) and refuses any other plan state with `409 invalid-plan-state`
+
+#### Scenario: qualId is validated like planId and storage errors are never echoed
+
+- **WHEN** a caller posts a qualification whose `qualId` is blank after trimming, over 128 bytes, a dot path segment, or contains a control character, NUL or path separator
+- **THEN** the hub answers `400 bad-request` and records nothing
+- **AND** a `qualId` that collides with a stored row answers `409 qualification-conflict` on every store backend, and any storage failure of these routes answers `500` with the message `internal error` without database error text
+
+#### Scenario: Promote approval is valid only for the head on its card
+
+- **WHEN** an admin approves a `release-promote` card whose `head_sha` is not the plan's current `rcHeadSha`, also when the qualification of the card's head was superseded since
+- **THEN** the hub answers `409 head-mismatch`, the card stays pending and the plan does not move
+
+#### Scenario: A superseded Ring 1 promotion of another plan is not current
+
+- **WHEN** a `healthy` soak result is reported for a soaking Ring 1 promotion (of a plan or of none) while a newer Ring 1 promotion of the same repository and component and of another plan is rolling out
+- **THEN** the route answers `409 release-promotion-not-current` and `ReleasePipelineManager` skips the step: the promotion and its plan do not move and no Ring 2 promotion opens for the older tag
+
+#### Scenario: An admin waiver holds until an admin changes it
+
+- **WHEN** an admin waived the qualification of `SHA1` and a supervisor later posts another qualification row for `SHA1` (a new `qualId`, a higher `cycle`, `status = "failed"`)
+- **THEN** the row is recorded (`201 Created`) but the waiver stays the effective qualification of `SHA1`: the plan does not move and the merge gate verdict for `SHA1` is unchanged
+- **AND** only an admin's change of the waived row ends the waiver
+
+#### Scenario: rollback_failed is recorded only when a due rollback did not restore the runtime
+
+- **WHEN** a failed soak is reported for a Ring 1 promotion that is `healthy`, superseded by a newer Ring 1 promotion, or already finished, and the soak-failure handler errors
+- **THEN** the promotion becomes or stays `frozen` (or keeps its earlier failure state), no rollback command runs, and the promotion is not recorded `rollback_failed`
+- **AND** for the current Ring 1 promotion while `deploying` or `soaking`, a handler error or a missing linked soak id records `rollback_failed` and wakes a person
+
+#### Scenario: A failed soak rolls back the live promotion although it freezes a newer unpromoted plan
+
+- **WHEN** a failed soak is reported for the soaking current Ring 1 promotion while another plan of the repository, not yet promoted, has a newer `pending` Ring 1 promotion
+- **THEN** the other plan is frozen, and the failed promotion's rollback runs: it becomes `rolled_back` or `rollback_failed`, never `frozen`
+
+#### Scenario: Promote card storage failures are never echoed
+
+- **WHEN** a storage failure occurs while a person rejects a `release-promote` card or lists approvals
+- **THEN** the hub answers `500` with the message `internal error` without database error text
+
+#### Scenario: Every state, event and actor is checked against the table
+
+- **WHEN** every plan state and promotion state is driven with every event by a supervisor, the release owner, another admin and the hub, owned and not owned
+- **THEN** each stored plan and promotion row, the merge gate verdict, and the number of deploy and rollback commands match the transition table, and a state or event without a table entry fails the check
+
 ### Requirement: Every audited action names its actor
 
-Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file`, actions made with the dashboard session as `dashboard`, and actions on a server without authentication as `insecure-no-auth`; token creation SHALL refuse these names. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
+Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made with the admin token file SHALL be recorded as `admin-token-file`, actions made with the dashboard session as `dashboard`, actions on a server without authentication as `insecure-no-auth`, and hub-initiated work under a reserved hub actor name (`lotan-server`, `hubsupervisor`, `hubcloseout`, or `lotan-server:reconcile`) — never empty and never `unauthenticated`; token creation SHALL refuse all reserved names. A valid `X-Lotan-Actor` header SHALL be recorded as `detail.declaredActor` and SHALL NOT affect authorization.
 
 #### Scenario: The supervisor and a person are told apart
 
@@ -514,6 +613,11 @@ Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made w
 
 - **WHEN** the supervisor runtime acts with the admin token file
 - **THEN** the row has `actorName` `admin-token-file` and `detail.declaredActor` `supervisor/<id>`
+
+#### Scenario: Hub-initiated audit rows use a reserved actor name
+
+- **WHEN** the hub initiates a background action such as a post-deploy rollout hold or appends an audit row with no caller principal
+- **THEN** the recorded `hub_action_audit` row carries a reserved hub actor name (such as `lotan-server` with role `system`), never an empty string and never `unauthenticated`, and `POST /api/v1/tokens` refuses those reserved names
 
 ### Requirement: One recorded release owner per repository
 
@@ -531,7 +635,7 @@ Every `hub_action_audit` row SHALL carry a non-empty `actorName`. Actions made w
 
 ### Requirement: Release actions respect the recorded owner
 
-While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's release actions with `409 release-owned-by-other`: merge, closeout and update-branch of listed and Release Please pull requests, fix beads for listed epics, and deploys and manual rollbacks of that repository. Hub flows SHALL NOT merge those pull requests. The hub's own rollback of a failed soak SHALL NOT be gated by the owner. An admin who is not the owner SHALL be warned in the reply and the audit row, not refused.
+Principle: while an admin owns the release, only the owner moves it forward; stopping it and recording facts stay possible. While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's forward-moving release actions with `409 release-owned-by-other`: merge, closeout and update-branch of listed and Release Please pull requests, fix beads for listed epics, deploys and manual rollbacks of that repository, `POST /api/v1/repos/{repoId}/release-plans`, and `POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result` with `result = "healthy"`. Hub flows and `ReleasePipelineManager` SHALL NOT merge those pull requests or execute automatic admit, staging deploy, promote, or Ring 2 fleet promotion steps while owned, and SHALL record the waiting reason (`waitingReason`) in the plan status. Manual freeze (`POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze`), recording qualification evidence (`POST /api/v1/repos/{repoId}/release-qualifications`, with automatic advance suppressed), recording a failed soak result (`result = "failed"`), hub-initiated rollback and auto-freeze after a failed soak, and all read routes SHALL NOT be refused for a supervisor. The hub's own rollback of a failed soak SHALL NOT be gated by the owner, and SHALL run ONLY when the promotion is the current Ring 1 promotion, its status is `soaking` or `deploying`, and its own linked deploy soak (`soakId`, with no fallback to another soak) is still running; an empty `soakId` SHALL NOT trigger an automatic rollback and SHALL escalate to a human. For any other promotion (such as an already-healthy, frozen, or superseded release), a `failed` soak report SHALL NOT change what is deployed: it SHALL record and audit the failure, set `release_hold`, freeze queued plans, and wake a person, leaving any rollback to `POST /rollback` with its owner check; repeated `failed` reports SHALL remain idempotent. An admin who is not the owner SHALL be warned in the reply (`warnings: ["release-owned-by:<owner>"]`) and the audit row (`ownerConflict: true`), not refused.
 
 #### Scenario: The supervisor is refused while a person owns the release
 
@@ -547,3 +651,47 @@ While an admin owns the release, the hub SHALL refuse a `RoleSupervisor` token's
 
 - **WHEN** another admin merges a listed pull request while `aaron` owns the release
 - **THEN** the merge proceeds under the normal gates, the reply carries `release-owned-by:aaron` and the audit row has `ownerConflict` true
+
+#### Scenario: Plan create is gated while an admin owns the release
+
+- **WHEN** `aaron` owns the release and a `RoleSupervisor` token or a non-owner admin calls `POST /api/v1/repos/{repoId}/release-plans`
+- **THEN** the supervisor token is refused with `409 release-owned-by-other` and an `AuditDenied` row, while the non-owner admin succeeds with `warnings` containing `release-owned-by:aaron` and an audit row with `ownerConflict: true`
+
+#### Scenario: Manager writes a draft plan without auto-admitting while owned
+
+- **WHEN** `aaron` owns the release and `ReleasePipelineManager` processes a patch candidate that would otherwise auto-admit
+- **THEN** the plan stays in `draft` without auto-admitting or activating and sets `waitingReason` naming `aaron`
+
+#### Scenario: Manual freeze is allowed for a supervisor while undoing a freeze is gated
+
+- **WHEN** `aaron` owns the release and a `RoleSupervisor` token or a non-owner admin calls `POST /api/v1/repos/{repoId}/release-plans/{planId}/freeze`
+- **THEN** the supervisor is not refused: the plan transitions to `frozen`, the audit row records `ownerName: "aaron"`, and the hub emits a `release-plan-frozen` wake on flow `release-owner`; a non-owner admin is warned with `release-owned-by:aaron` and `ownerConflict: true`
+- **AND** undoing a freeze moves the release forward and is therefore gated by release ownership (no unfreeze route exists on `release-plans` today)
+
+#### Scenario: Auto-freeze and rollback after a failed soak are ungated
+
+- **WHEN** `aaron` owns the release and Ring 1 soak reports `result = "failed"` via `POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result` or `ReleasePipelineManager.HandleSoakFailure`
+- **THEN** the hub does not refuse the call, runs rollback, engages `release_hold` and `patch-only`, and auto-freezes queued plans
+
+#### Scenario: Qualifications are recorded ungated while auto-advance is suppressed until owner promotes or returns
+
+- **WHEN** `aaron` owns the release and a caller posts a passing attestation to `POST /api/v1/repos/{repoId}/release-qualifications`
+- **THEN** the qualification row is recorded (`201 Created`) without refusal, but automatic advance of the plan to `promoting` is suppressed while owned
+- **AND** the owner may still advance the plan by an explicit promote, and after ownership returns to the supervisor, `ReleasePipelineManager` resumes on its next pass using the recorded evidence that is still valid for the same `head_sha`
+
+#### Scenario: Promote, waive, healthy soak-result, and release approval cards obey the release owner
+
+- **WHEN** `aaron` owns the release and callers invoke `/release-plans/{planId}/promote`, `/release-qualifications/{qualId}/waive`, `/release-promotions/{promoId}/soak-result` (`result = "healthy"`), or `POST /api/v1/approvals/{approvalId}/decide` (`decision = "approved"` on `release-plan-approve` or `release-promote`)
+- **THEN** `/promote` and `/waive` remain `humanOnlyRoute` (`403` for supervisor) and warn a non-owner admin with `release-owned-by:aaron` and `ownerConflict: true`
+- **AND** healthy `soak-result` refuses a `RoleSupervisor` token with `409 release-owned-by-other` and warns a non-owner admin
+- **AND** approving `release-plan-approve` or `release-promote` warns a non-owner admin and refreshes owner activity when the owner approves
+
+#### Scenario: Automatic manager merge, deploy, and promote steps are skipped while owned
+
+- **WHEN** `aaron` owns the release and `ReleasePipelineManager` runs a reconciliation pass or `HandleSoakHealthy`
+- **THEN** every automatic staging deploy, auto-advance to `promoting`, and Ring 2 fleet promotion step is skipped while owned, `waitingReason` is recorded in the plan status, and `waitingReason` is cleared when ownership returns
+
+#### Scenario: Reads are never gated by release ownership
+
+- **WHEN** `aaron` owns the release and a `RoleSupervisor` token or non-owner admin calls `GET` on `/release-owner`, `/release-plans`, `/release-plans/{planId}`, `/release-qualifications`, or `/release-promotions`
+- **THEN** the hub answers `200 OK` without refusal or owner-conflict warning

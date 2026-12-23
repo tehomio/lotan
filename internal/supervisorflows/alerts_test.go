@@ -685,3 +685,40 @@ func TestAlertsGuardrailsForRepoAppliesAlongsideGlobal(t *testing.T) {
 		t.Errorf("billing global token wake = %+v, want bead-only hit secrets", w.Facts)
 	}
 }
+
+func TestAlertsMCPPollServerHostedTargetRepoOnly(t *testing.T) {
+	store := &FakeAlertsStateStore{}
+	cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+	cfg.Alerts.Enabled = true
+	cfg.Alerts.Sources["discord-default-only"] = config.AlertSource{
+		Enabled:         true,
+		Provider:        "discord",
+		Transport:       "mcp",
+		Server:          "zaphon",
+		ChannelPatterns: config.StringList{"alerts-*"},
+		TargetRepo:      "tehomio/alpha",
+	}
+
+	flow := &AlertsFlow{StateStore: store}
+	// Empty RepoRoot matches server-hosted hubsupervisor.Host ticks via tickStore.
+	wakes, err := flow.Tick(context.Background(), Env{
+		Config:     cfg,
+		Now:        testNow,
+		Trigger:    TriggerPeriodic,
+		Guardrails: config.DefaultGuardrails(),
+	})
+	if err != nil {
+		t.Fatalf("Tick() = %v", err)
+	}
+	if len(wakes) != 1 {
+		t.Fatalf("wakes = %+v, want 1 alerts-mcp-poll wake", wakes)
+	}
+
+	def := wakes[0].Normalize(AlertsFlowName, testNow)
+	if def.Kind != AlertsWakeMCPPoll || def.Repo != "tehomio/alpha" || def.Facts["target_repo"] != "tehomio/alpha" {
+		t.Fatalf("discord-default-only wake = %+v, want alerts-mcp-poll with Repo and facts.target_repo = tehomio/alpha", def)
+	}
+	if _, ok := def.Facts["channel_repos"]; ok {
+		t.Errorf("discord-default-only unexpectedly set channel_repos: %#v", def.Facts["channel_repos"])
+	}
+}

@@ -116,23 +116,28 @@ type fakeRenewer struct{ err error }
 
 func (r fakeRenewer) Renew(context.Context) error { return r.err }
 
-// fakeRunner records every deploy command and exits zero.
+// fakeRunner records every deploy command and exits zero unless hook overrides it.
 type fakeRunner struct {
 	mu    sync.Mutex
 	runs  [][]string
 	onRun chan struct{}
+	hook  func(argv []string) (process.CommandResult, error)
 }
 
 func (r *fakeRunner) Run(argv []string, _ process.Options) (process.CommandResult, error) {
 	r.mu.Lock()
 	r.runs = append(r.runs, argv)
 	ch := r.onRun
+	hook := r.hook
 	r.mu.Unlock()
 	if ch != nil {
 		select {
 		case ch <- struct{}{}:
 		default:
 		}
+	}
+	if hook != nil {
+		return hook(argv)
 	}
 	return process.CommandResult{Argv: argv}, nil
 }

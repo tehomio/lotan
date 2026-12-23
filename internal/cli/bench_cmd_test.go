@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -125,6 +126,49 @@ func TestBenchRunRefusesWithoutApproval(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state, "bench.sqlite")); !os.IsNotExist(err) {
 		t.Fatalf("a refused run created the store: %v", err)
+	}
+}
+
+type benchBudgetStubRunner struct {
+	usage evalcore.Usage
+}
+
+func (r benchBudgetStubRunner) Run(_ context.Context, _ evalcore.TrialSpec) (evalcore.TrialOutput, error) {
+	return evalcore.TrialOutput{
+		Status:    evalcore.StatusOK,
+		FinalText: "The codeword is MAGENTA.",
+		Usage:     r.usage,
+	}, nil
+}
+
+func TestBenchRunMaxCostUSDGate(t *testing.T) {
+	t.Cleanup(func(old func(string, map[string]string, string, bool) evalcore.Runner) func() {
+		return func() { newBenchRunner = old }
+	}(newBenchRunner))
+	newBenchRunner = func(string, map[string]string, string, bool) evalcore.Runner {
+		return benchBudgetStubRunner{usage: evalcore.Usage{Input: 1000, Output: 500}}
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+	dir, repo, state := benchDataset(t), t.TempDir(), t.TempDir()
+
+	// Negative --max-cost-usd is refused with exit 2.
+	code, _, errs := runCapture(t, "--repo", repo, "--state-dir", state,
+		"bench", "run", dir, "--approve-model-run", "--model", "anthropic/m", "--max-cost-usd", "-1")
+	if code != exitError || !strings.Contains(errs, "max-cost-usd") {
+		t.Fatalf("negative cap: code=%d err=%q", code, errs)
+	}
+
+	// Exceeding --max-cost-usd fails closed: unstarted trials halt, the run is
+	// recorded with status budget-exceeded under the unchanged lotan.bench.run/v1
+	// schema, and the command exits 1.
+	code, out, errs := runCapture(t, "--repo", repo, "--state-dir", state, "--json",
+		"bench", "run", dir, "--approve-model-run", "--model", "anthropic/claude-sonnet-5-5", "--repeats", "1", "--parallel", "1", "--max-cost-usd", "0.0001")
+	if out == "" {
+		t.Fatalf("exceeded cap: code=%d no stdout, err=%q", code, errs)
+	}
+	doc := decode(t, out)
+	if code != exitTickFailed || doc["schema"] != benchRunSchema || doc["status"] != bench.RunBudgetExceeded {
+		t.Fatalf("exceeded cap: code=%d doc=%v err=%q", code, doc, errs)
 	}
 }
 

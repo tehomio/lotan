@@ -25,8 +25,12 @@ export interface ConfirmDialogProps {
   confirmLabel: string;
   /** "danger" (default) paints the confirm button as destructive. */
   tone?: "danger" | "primary";
-  /** When set, shows an optional reason field with this label. */
+  /** When set, shows a reason field with this label (optional unless reasonRequired). */
   reasonLabel?: string;
+  /** Requires a non-blank reason before confirming (the hub refuses a blank one). */
+  reasonRequired?: boolean;
+  /** The reason field's byte cap; defaults to MAX_REASON_BYTES. */
+  maxReasonBytes?: number;
   /** Runs on confirm; a thrown error keeps the dialog open and shows it. */
   onConfirm: (reason: string) => Promise<unknown> | unknown;
 }
@@ -40,6 +44,8 @@ export function ConfirmDialog({
   confirmLabel,
   tone = "danger",
   reasonLabel,
+  reasonRequired = false,
+  maxReasonBytes = MAX_REASON_BYTES,
   onConfirm,
 }: ConfirmDialogProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -48,7 +54,8 @@ export function ConfirmDialog({
   const { busy, error, run, clearError } = useAction();
   const reasonId = useId();
   const reasonHintId = useId();
-  const tooLong = utf8Length(reason) > MAX_REASON_BYTES;
+  const tooLong = utf8Length(reason) > maxReasonBytes;
+  const missing = reasonRequired && reason.trim() === "";
 
   const setOpen = (next: boolean) => {
     if (busy && !next) return;
@@ -65,7 +72,7 @@ export function ConfirmDialog({
     // The dialog portals out of the DOM but React bubbles through the tree:
     // never let this submit reach a form the trigger sits in.
     e.stopPropagation();
-    if (tooLong) return;
+    if (tooLong || missing) return;
     if (await run(async () => onConfirm(reason.trim()))) setOpen(false);
   };
 
@@ -95,7 +102,7 @@ export function ConfirmDialog({
             {reasonLabel && (
               <div className="mt-4">
                 <label htmlFor={reasonId} className="mb-1 block text-[0.8125rem] font-medium">
-                  {reasonLabel} <span className="font-normal text-muted">(optional)</span>
+                  {reasonLabel} <span className="font-normal text-muted">{reasonRequired ? "(required)" : "(optional)"}</span>
                 </label>
                 <textarea
                   id={reasonId}
@@ -104,13 +111,14 @@ export function ConfirmDialog({
                   rows={2}
                   disabled={busy}
                   aria-invalid={tooLong || undefined}
+                  aria-required={reasonRequired || undefined}
                   aria-describedby={reasonHintId}
                   className="block w-full resize-y rounded-md border border-line-strong bg-inset px-2.5 py-1.5 text-sm text-fg placeholder:text-subtle"
                 />
                 <p id={reasonHintId} className={tooLong ? "mt-1 text-xs text-danger" : "mt-1 text-xs text-muted"}>
                   {tooLong
-                    ? `Too long: at most ${MAX_REASON_BYTES} bytes.`
-                    : `Recorded with the action; up to ${MAX_REASON_BYTES} bytes.`}
+                    ? `Too long: at most ${maxReasonBytes} bytes.`
+                    : `Recorded with the action; up to ${maxReasonBytes} bytes.`}
                 </p>
               </div>
             )}
@@ -123,7 +131,7 @@ export function ConfirmDialog({
                   Cancel
                 </Button>
               </Dialog.Close>
-              <Button type="submit" variant={tone === "danger" ? "danger" : "primary"} disabled={busy || tooLong} aria-busy={busy || undefined}>
+              <Button type="submit" variant={tone === "danger" ? "danger" : "primary"} disabled={busy || tooLong || missing} aria-busy={busy || undefined}>
                 {busy && <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />}
                 {confirmLabel}
               </Button>
