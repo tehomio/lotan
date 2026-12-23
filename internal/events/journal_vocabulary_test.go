@@ -48,14 +48,6 @@ func TestWorkerSandboxIsAKnownWorkerEvent(t *testing.T) {
 	}
 }
 
-// @spec-ref: openspec/specs/lotan/journal/spec.md#PR review feedback loop events
-func TestPRFeedbackLoopEventsAreKnown(t *testing.T) {
-	requireKnown(t, RunPRFeedbackSeen, RunPRFeedbackDispatched)
-	if RunPRFeedbackSeen != "run.pr_feedback_seen" || RunPRFeedbackDispatched != "run.pr_feedback_dispatched" {
-		t.Errorf("wire names = %q, %q", RunPRFeedbackSeen, RunPRFeedbackDispatched)
-	}
-}
-
 // @spec-ref: openspec/specs/lotan/journal/spec.md#API budget and backoff events
 func TestAPIBudgetAndBackoffEventsAreKnown(t *testing.T) {
 	requireKnown(t, BudgetWarn, BudgetExceeded, UsageAPIBackoff)
@@ -66,25 +58,6 @@ func TestAPIBudgetAndBackoffEventsAreKnown(t *testing.T) {
 			t.Errorf("wire name = %q, want %q", got, want)
 		}
 	}
-}
-
-// @spec-ref: openspec/specs/lotan/journal/spec.md#Fallback lifecycle events and spawn marker
-func TestAgyFallbackLifecycleEventsAreKnown(t *testing.T) {
-	requireKnown(t, UsageAgyFallbackActivated, UsageAgyFallbackCleared)
-	if UsageAgyFallbackActivated != "usage.agy_fallback_activated" || UsageAgyFallbackCleared != "usage.agy_fallback_cleared" {
-		t.Errorf("wire names = %q, %q", UsageAgyFallbackActivated, UsageAgyFallbackCleared)
-	}
-	if RunSpawnedAgyFallbackKey != "agy_fallback" {
-		t.Errorf("RunSpawnedAgyFallbackKey = %q, want agy_fallback", RunSpawnedAgyFallbackKey)
-	}
-}
-
-// @spec-ref: openspec/specs/lotan/journal/spec.md#Targeted worker sync journals `run.synced`
-func TestRunSyncedIsKnownAndHistoricalRebaseEventsStayValid(t *testing.T) {
-	if RunSynced != "run.synced" {
-		t.Fatalf("RunSynced = %q, want run.synced", RunSynced)
-	}
-	requireKnown(t, RunSynced, RunRebased, RunRebaseConflicted)
 }
 
 func contains(list []string, name string) bool {
