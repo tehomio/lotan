@@ -6,8 +6,8 @@
 // merge (ServerForge), the Hub's Connect streams for loop actions
 // (ServiceRelay) and the trusted deploy executor for approved deploys
 // (DeployRunner). A ReleaseTrainWatcher moves a repository to patch-only when
-// it cuts a .0 release, a BranchSyncer keeps held pull requests current
-// with their base, and a ReleasePRManager drives Release Please PRs from
+// it cuts a .0 release, a BranchSyncer watches held pull requests for
+// merge conflicts without updating branches, and a ReleasePRManager drives Release Please PRs from
 // discovery through merge to a verified release.
 //
 // A flow's happy path stays on the server. Every exception a flow raises is

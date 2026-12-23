@@ -180,22 +180,24 @@ func TestPRCloseoutOutcomes(t *testing.T) {
 		check func(t *testing.T, e *prEnv, pr supervisorforge.PRSummary, d closeoutResult)
 	}{
 		{
-			name: "archives the PR's change, merges the default branch and pushes",
+			name: "clean behind PR with active change archives and pushes without merging base",
 			setup: func(e *prEnv) supervisorforge.PRSummary {
 				pr := e.branch("feat/x", 7, map[string]string{"openspec/changes/my-change/proposal.md": "p\n", "feature.txt": "f\n"})
+				pr.Mergeable = "MERGEABLE"
+				pr.MergeStateStatus = "BEHIND"
 				e.commit("main", "other.txt", "o\n")
 				return pr
 			},
 			check: func(t *testing.T, e *prEnv, pr supervisorforge.PRSummary, d closeoutResult) {
 				tree := e.tree(pr.HeadRef)
 				if strings.Contains(tree, "openspec/changes/my-change/") || !strings.Contains(tree, "-my-change/proposal.md") ||
-					!strings.Contains(tree, "feature.txt") || !strings.Contains(tree, "other.txt") {
+					!strings.Contains(tree, "feature.txt") || strings.Contains(tree, "other.txt") {
 					t.Errorf("unexpected tree:\n%s", tree)
 				}
-				if err := exec.Command("git", "-C", e.upstream, "merge-base", "--is-ancestor", "main", pr.HeadRef).Run(); err != nil {
-					t.Errorf("main was not merged into the head: %v", err)
+				if err := exec.Command("git", "-C", e.upstream, "merge-base", "--is-ancestor", "main", pr.HeadRef).Run(); err == nil {
+					t.Errorf("main was unexpectedly merged into clean behind head")
 				}
-				if d.ArchivedChange != "my-change" || !d.MergedBase || !d.Pushed || d.OldHead != pr.HeadSHA || d.NewHead != e.rev(pr.HeadRef) {
+				if d.ArchivedChange != "my-change" || d.MergedBase || !d.Pushed || d.OldHead != pr.HeadSHA || d.NewHead != e.rev(pr.HeadRef) {
 					t.Errorf("detail = %+v", d)
 				}
 			},
@@ -214,14 +216,34 @@ func TestPRCloseoutOutcomes(t *testing.T) {
 			},
 		},
 		{
-			name: "merge-sync only when no change is active",
+			name: "clean behind PR with no active change pushes nothing",
 			setup: func(e *prEnv) supervisorforge.PRSummary {
 				pr := e.branch("feat/x", 9, map[string]string{"feature.txt": "f\n"})
+				pr.Mergeable = "MERGEABLE"
+				pr.MergeStateStatus = "BEHIND"
 				e.commit("main", "other.txt", "o\n")
 				return pr
 			},
 			check: func(t *testing.T, e *prEnv, pr supervisorforge.PRSummary, d closeoutResult) {
-				if d.ArchivedChange != "" || !d.MergedBase || !d.Pushed || !strings.Contains(e.tree(pr.HeadRef), "other.txt") {
+				if d.ArchivedChange != "" || d.MergedBase || d.Pushed || e.rev(pr.HeadRef) != pr.HeadSHA || strings.Contains(e.tree(pr.HeadRef), "other.txt") {
+					t.Errorf("detail = %+v, tree:\n%s", d, e.tree(pr.HeadRef))
+				}
+			},
+		},
+		{
+			name: "stale DIRTY PR whose merge succeeds cleanly merges base and pushes",
+			setup: func(e *prEnv) supervisorforge.PRSummary {
+				pr := e.branch("feat/x", 16, map[string]string{"feature.txt": "f\n"})
+				pr.Mergeable = "MERGEABLE"
+				pr.MergeStateStatus = "dirty"
+				e.commit("main", "other.txt", "o\n")
+				return pr
+			},
+			check: func(t *testing.T, e *prEnv, pr supervisorforge.PRSummary, d closeoutResult) {
+				if err := exec.Command("git", "-C", e.upstream, "merge-base", "--is-ancestor", "main", pr.HeadRef).Run(); err != nil {
+					t.Errorf("main was not merged into stale DIRTY head: %v", err)
+				}
+				if d.ArchivedChange != "" || !d.MergedBase || !d.Pushed || d.NewHead != e.rev(pr.HeadRef) || !strings.Contains(e.tree(pr.HeadRef), "other.txt") {
 					t.Errorf("detail = %+v", d)
 				}
 			},
@@ -256,6 +278,8 @@ func TestPRCloseoutOutcomes(t *testing.T) {
 			name: "a merge conflict aborts without pushing",
 			setup: func(e *prEnv) supervisorforge.PRSummary {
 				pr := e.branch("feat/x", 13, map[string]string{"feature.txt": "mine\n"})
+				pr.Mergeable = "CONFLICTING"
+				pr.MergeStateStatus = "DIRTY"
 				e.commit("main", "feature.txt", "theirs\n")
 				return pr
 			},
