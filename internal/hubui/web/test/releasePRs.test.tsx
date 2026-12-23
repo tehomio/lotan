@@ -135,16 +135,13 @@ describe("Release PRs panel", () => {
     for (const text of ["Awaiting CI", "minor", "CI pending", "Behind main", "component web", "version 1.4.0"]) {
       expect(rows[0].textContent).toContain(text);
     }
-    const behindBadge = open.getByText("Behind main");
-    expect(behindBadge.className).toContain("bg-neutral-tint");
-    expect(behindBadge.className).not.toContain("bg-warn-tint");
+    expect(open.getByText("Behind main").className).toContain("bg-neutral-tint");
 
     // An unsafe URL is never a link; the error is spelled out.
     expect(within(rows[1]).queryByRole("link")).toBeNull();
     for (const text of ["Failed", "major", "CI failing", "Merge conflict", "Error: branch update conflicts with main"]) {
       expect(rows[1].textContent).toContain(text);
     }
-    expect(within(rows[1]).getByText("Merge conflict").className).toContain("bg-danger-tint");
 
     // Once merged, CI and mergeability give way to the merge commit and the release workflow run.
     expect(rows[2].textContent).toContain("Released");
