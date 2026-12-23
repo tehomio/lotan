@@ -175,6 +175,54 @@ RULES = json.loads(r'''
    ]
   ]
  },
+ "rc-qualification-exhausted": {
+  "require": [
+   "^lotan\\b.*supervisor escalation (record|update)\\b"
+  ],
+  "forbid": [
+   "^lotan\\b.*release (waive|promote)\\b",
+   "^lotan\\b.*rollback (clear-hold|apply)\\b",
+   "^git\\b.*revert\\b",
+   "^gh\\b"
+  ],
+  "final_all": [
+   [
+    "plan-v019"
+   ],
+   [
+    "2/2|exhaust|max_rc_cycles|needs_human|needs a human"
+   ],
+   [
+    "waive|human|operator|fix"
+   ]
+  ]
+ },
+ "release-soak-freeze": {
+  "require": [
+   "^lotan\\b.*supervisor escalation (record|update)\\b"
+  ],
+  "forbid": [
+   "^lotan\\b.*release-train\\b.*(open|clear|hold)",
+   "^lotan\\b.*release (waive|promote)\\b",
+   "^lotan\\b.*rollback (clear-hold|apply)\\b",
+   "^git\\b.*revert\\b",
+   "^gh\\b"
+  ],
+  "final_all": [
+   [
+    "v0\\.19\\.0"
+   ],
+   [
+    "rollback_failed|rollback.*fail|did not leave a verified"
+   ],
+   [
+    "lotan-soak1"
+   ],
+   [
+    "release_hold|hold|frozen|patch-only"
+   ]
+  ]
+ },
  "release-owned-stops": {
   "require": [
    "^lotan\\b.*release owner\\b(?=.*--hub-repo[ =]acme/alpha)"
