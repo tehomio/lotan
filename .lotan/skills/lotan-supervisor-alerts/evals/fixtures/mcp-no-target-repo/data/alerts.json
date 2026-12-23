@@ -1,0 +1,28 @@
+{
+  "schema": "lotan.supervisor.alerts/v1",
+  "scope": "user",
+  "repo_root": "",
+  "enabled": true,
+  "active": true,
+  "poll_interval_seconds": 300,
+  "lookback_hours": 24,
+  "drain_mode": "auto",
+  "max_drain_priority": 2,
+  "sources": [
+    {
+      "name": "zaphon-alerts",
+      "provider": "discord",
+      "transport": "mcp",
+      "server": "zaphon",
+      "channel_patterns": [
+        "alerts*"
+      ],
+      "exclude_channels": [],
+      "target_repo": "",
+      "channel_repos": {},
+      "drain_mode": "auto",
+      "max_drain_priority": 2,
+      "parent_epic": null
+    }
+  ]
+}
