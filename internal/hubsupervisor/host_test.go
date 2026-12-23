@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -560,6 +561,58 @@ func TestIngestAlertWebhookNormalizesAndRoutes(t *testing.T) {
 	sink.attach()
 	if n := h.Replay(ctx); n != 1 {
 		t.Fatalf("Replay = %d, want 1", n)
+	}
+}
+
+func TestHostRunsAlertsMCPPollCarriesTargetRepoAndChannelRepos(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	sink := &attachableSink{}
+
+	cfg := config.Supervisor{Alerts: config.DefaultSupervisorAlerts()}
+	cfg.Alerts.Enabled = true
+	cfg.Alerts.Sources["discord"] = config.AlertSource{
+		Enabled:         true,
+		Provider:        "discord",
+		Transport:       "mcp",
+		Server:          "zaphon",
+		ChannelPatterns: config.StringList{"alerts-*"},
+		TargetRepo:      "tehomio/tevel",
+		ChannelRepos:    map[string]string{"alerts-infra*": "tehomio/infra"},
+	}
+
+	af := &supervisorflows.AlertsFlow{
+		StateStore: &hubsupervisor.HubAlertsStateStore{Store: st},
+	}
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows:  []supervisorflows.Flow{af},
+		Sink:   sink,
+		Now:    func() time.Time { return now },
+	})
+
+	if err := h.RunFlow(ctx, supervisorflows.AlertsFlowName); err != nil {
+		t.Fatalf("RunFlow(alerts) = %v", err)
+	}
+	undelivered := h.Undelivered()
+	if len(undelivered) != 1 {
+		t.Fatalf("undelivered = %v, want 1 alerts-mcp-poll wake", undelivered)
+	}
+	w := undelivered[0]
+	if w.GetKind() != supervisorflows.AlertsWakeMCPPoll || w.GetHubRepoId() != "tehomio/tevel" {
+		t.Fatalf("wake = kind=%q hub_repo_id=%q, want alerts-mcp-poll / tehomio/tevel", w.GetKind(), w.GetHubRepoId())
+	}
+	var exc supervisorflows.WakeException
+	if err := json.Unmarshal([]byte(w.GetDetailsJson()), &exc); err != nil {
+		t.Fatalf("unmarshal details_json: %v", err)
+	}
+	if exc.Repo != "tehomio/tevel" || exc.Facts["target_repo"] != "tehomio/tevel" {
+		t.Fatalf("exc repo=%q facts=%+v, want tehomio/tevel", exc.Repo, exc.Facts)
+	}
+	wantChannels := map[string]any{"alerts-infra*": "tehomio/infra"}
+	if got := exc.Facts["channel_repos"]; !reflect.DeepEqual(got, wantChannels) {
+		t.Fatalf("facts.channel_repos = %#v, want %#v", got, wantChannels)
 	}
 }
 
