@@ -380,6 +380,8 @@ func stampFloat64Callback(opts []metric.MeasurementOption) metric.Float64Callbac
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#lotan version on every signal (R1)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Single-namespace metrics, attributes, and service identity
 func TestInstallStampsLotanVersion(t *testing.T) {
 	const version = "9.9.9-test"
 	opts := telemetry.Options{Mode: telemetry.ShortLived, Version: version}
@@ -451,6 +453,7 @@ func TestInstallStampsLotanVersion(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Metrics carry no session identifiers (R5)
 func TestMeterResourceCarriesNoSessionIds(t *testing.T) {
 	t.Setenv("OTEL_SERVICE_NAME", "")
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "lotan.bead.id=b-1,lotan.run.id=r-1,lotan.drain.epic=agentic")

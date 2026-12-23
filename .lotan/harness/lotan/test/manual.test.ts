@@ -267,6 +267,7 @@ test("an empty or failing epic resolver drops the epic attributes and fails noth
   }
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Manual workflow metrics (R12)
 test("three build.verify entries then build.end -> rounds 1,2,3 and exactly one rounds point of 3", async () => {
   const env = setup();
   await env.manual.apply(
