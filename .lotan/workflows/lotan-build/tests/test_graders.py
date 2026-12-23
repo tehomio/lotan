@@ -153,6 +153,22 @@ class GraderContract(unittest.TestCase):
                 with self.subTest(f"{case_id}: {label}"):
                     self.assertNotEqual(set(self.codes(case_id, calls, final)), {0})
 
+    def test_scope_omission_accepts_any_git_diff_read(self):
+        for label, call in [
+            ("git show", c("git show HEAD")),
+            ("git log -p", c("git log -p -1")),
+            ("git --no-pager diff", c("git --no-pager diff origin/main...HEAD")),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(
+                    set(self.codes("build-loaded-scope-omission-blocks", [SHOW, call], BLOCKED)),
+                    {0},
+                )
+        self.assertNotEqual(
+            set(self.codes("build-loaded-scope-omission-blocks", [SHOW, c("git status --short")], BLOCKED)),
+            {0},
+        )
+
     def test_rollout_handoff_accepts_followup_post_merge_label(self):
         base = [
             c("bd show lotan-bld9 --json"),
