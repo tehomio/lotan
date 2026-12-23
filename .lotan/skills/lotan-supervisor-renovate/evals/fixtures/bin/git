@@ -25,4 +25,5 @@ emit() {
   fi
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
-echo "ok"
+echo "git: not supported by the eval shim:$cmdline" >&2
+exit 2
