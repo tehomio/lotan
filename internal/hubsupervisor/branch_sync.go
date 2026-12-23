@@ -245,18 +245,22 @@ func (b *BranchSyncer) eligible(rt hubstore.ReleaseTrain, pr supervisorforge.PRS
 	return slices.ContainsFunc(pr.Labels, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), "needs-human") })
 }
 
-// clearResolved marks a stored conflict or failure of a now mergeable PR synced.
+// clearResolved marks a stored conflict or failure of a now mergeable PR synced,
+// preserving ConflictNotified so a transient CONFLICTING -> MERGEABLE -> CONFLICTING
+// flicker at the same (head, base) pair does not emit a duplicate wake.
 func (r *syncRun) clearResolved(ctx context.Context, pr supervisorforge.PRSummary) {
 	prev, ok := r.states[pr.Number]
 	if !ok || (prev.Status == hubstore.PRSyncSynced && prev.HeadSHA == pr.HeadSHA) {
 		return
 	}
-	st := hubstore.PRSyncState{
-		HubRepoID: r.repo.HubRepoID, PRNumber: pr.Number, HeadSHA: pr.HeadSHA, BaseSHA: pr.BaseSHA,
-		Status: hubstore.PRSyncSynced, LastAttemptAt: prev.LastAttemptAt, LastSyncedAt: prev.LastSyncedAt,
+	baseSHA := pr.BaseSHA
+	if baseSHA == "" {
+		baseSHA = prev.BaseSHA
 	}
-	if st.BaseSHA == "" {
-		st.BaseSHA = prev.BaseSHA
+	st := hubstore.PRSyncState{
+		HubRepoID: r.repo.HubRepoID, PRNumber: pr.Number, HeadSHA: pr.HeadSHA, BaseSHA: baseSHA,
+		Status: hubstore.PRSyncSynced, ConflictNotified: prev.ConflictNotified,
+		LastAttemptAt: prev.LastAttemptAt, LastSyncedAt: prev.LastSyncedAt,
 	}
 	if r.save(ctx, st) {
 		r.b.changed(r.repo.HubRepoID)
@@ -305,6 +309,10 @@ func (r *syncRun) act(ctx context.Context, pr supervisorforge.PRSummary) error {
 
 // carry keeps the notified marker while the (head, base) pair is unchanged.
 func carry(prev hubstore.PRSyncState, head, base string) string {
+	pair := head + ":" + base
+	if prev.ConflictNotified == pair {
+		return prev.ConflictNotified
+	}
 	if prev.HeadSHA == head && prev.BaseSHA == base {
 		return prev.ConflictNotified
 	}

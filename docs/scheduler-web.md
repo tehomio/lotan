@@ -244,9 +244,10 @@ forwarded to git).
 answers `202` (allowed in `patch-only`) and runs in the background
 over a detached, hookless mirror worktree, bounded to five minutes. The run
 refuses the default branch and a head that moved since the request, archives an
-active OpenSpec change Go-natively, merges `origin/<default>` without rebasing,
-and fast-forward pushes to the PR head branch. It never force-pushes and never
-merges the PR. Each run appends a `pr.closeout.run` audit row (`ok` or
+active OpenSpec change Go-natively, merges `origin/<default>` without rebasing
+only when GitHub reports the PR `CONFLICTING` or `DIRTY`, and fast-forward
+pushes to the PR head branch only when `HEAD` moved. It never force-pushes and
+never merges the PR. Each run appends a `pr.closeout.run` audit row (`ok` or
 `failed`). A refusal or a merge conflict emits a supervisor wake, delivered
 live or replayed when a supervisor reconnects, and aborts without a push. A
 second request for the same PR while a run is in flight is accepted and does

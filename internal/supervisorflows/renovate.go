@@ -414,8 +414,9 @@ func (r *RenovateFlow) handlePR(ctx context.Context, env Env, clientID string, p
 	if pr.ChecksState == "FAILURE" {
 		return r.handleRed(ctx, env, clientID, pr, ps)
 	}
+	state := strings.TrimSpace(pr.MergeStateStatus)
 	green := strings.EqualFold(strings.TrimSpace(pr.Mergeable), "MERGEABLE") &&
-		(pr.MergeStateStatus == "CLEAN" || pr.MergeStateStatus == "BEHIND") &&
+		(strings.EqualFold(state, "CLEAN") || strings.EqualFold(state, "BEHIND")) &&
 		(pr.ChecksState == "SUCCESS" || pr.ChecksState == "")
 	if !green {
 		return nil, nil
