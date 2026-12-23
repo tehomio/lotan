@@ -1047,7 +1047,7 @@ When a sandbox wrapper sets `WrapResult.ProcessGroup = true` (Linux `pasta` wrap
 
 ### Requirement: Consumer worker panes run on the user-level asset roots
 
-A consumer pane SHALL get `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR` and `LOTAN_OPENSPEC_ROOT`, and `BEADS_DIR` only for a tracker under `~/.lotan`. Every pane, consumer or source, SHALL get `LOTAN_TRACKER_IDENTITY`: the tracker shape, host and port the launcher resolved from the user layers (only those three values, empty when the identity is invalid), set after `[worker.env]` and the inherited environment so neither can supply it. No pane SHALL get `LOTAN_STEALTH`. Harness flags SHALL be passed only for rendered directories that exist. A sandbox SHALL re-expose the existing user roots read-only, while tokens and other repositories' layers stay masked. A source pane keeps the checkout roots.
+A consumer pane SHALL get `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR` and `LOTAN_OPENSPEC_ROOT`, and `BEADS_DIR` only for a tracker under `~/.lotan`. Every pane, consumer or source, SHALL get `LOTAN_TRACKER_IDENTITY`: the tracker shape, host and port the launcher resolved from the user layers (only those three values, empty when the identity is invalid), set after `[worker.env]` and the inherited environment so neither can supply it. No pane SHALL get `LOTAN_STEALTH`. Harness flags SHALL be passed only for rendered directories that exist. A sandbox SHALL re-expose the existing user roots read-only, while every `config.toml` (including the repository user layer's own), tokens and other repositories' layers stay masked. A source pane keeps the checkout roots.
 
 #### Scenario: A consumer pane finds its build workflow from a worktree
 
@@ -1072,7 +1072,7 @@ A consumer pane SHALL get `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT`, `LOTAN_TRA
 #### Scenario: The sandbox exposes the user roots read-only
 
 - **WHEN** a consumer pane runs under `bwrap` and writes to `$LOTAN_ASSETS_ROOT/.lotan/skills/x.md`
-- **THEN** the write fails, reading `$LOTAN_RENDERED_ROOT` and `~/.lotan/overlay/repos/<key>/deploy/` succeeds, and neither `~/.lotan/server.token` nor another repository's `~/.lotan/overlay/repos/<other>/` is readable
+- **THEN** the write fails, reading `$LOTAN_RENDERED_ROOT`, `~/.lotan/overlay/repos/<key>/lifecycle.toml` and `~/.lotan/overlay/repos/<key>/deploy/` succeeds, and neither `~/.lotan/server.token`, `~/.lotan/overlay/repos/<key>/config.toml` nor another repository's `~/.lotan/overlay/repos/<other>/` is readable
 
 #### Scenario: A sandboxed pane gets the tracker identity, not the config file
 

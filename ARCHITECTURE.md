@@ -277,12 +277,13 @@ which journals the agent's lifetime and forwards signals.
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
   private `~/.lotan` roots and masks credential locations. Inside that denied
   root it re-exposes, read-only and only when they exist, a consumer's core
-  and rendered asset roots, its own per-repository user layer, and the
-  `skills`, `workflows`, `personas`, and `scripts` directories of
-  `~/.lotan/overlay`. User configuration files, tokens, and other repositories'
-  layers stay masked. `config.toml` and `[worker.env]` secrets never cross
-  into the sandbox. Only the non-secret tracker shape, host, and port cross,
-  as `LOTAN_TRACKER_IDENTITY`, which `lotan worker` sets in every pane.
+  and rendered asset roots, the entries of its own per-repository user layer
+  except its `config.toml`, and the `skills`, `workflows`, `personas`, and
+  `scripts` directories of `~/.lotan/overlay`. User configuration files, tokens,
+  and other repositories' layers stay masked: no `config.toml` crosses into the
+  sandbox. `LOTAN_TRACKER_IDENTITY`, which `lotan worker` sets in every pane,
+  carries only the non-secret tracker shape, host, and port, never other
+  `config.toml` entries or secrets.
   On Linux, network
   `isolated` runs bubblewrap inside rootless `pasta` (passt), which gives each
   agent its own network namespace. Only the `allow_host_ports` loopback ports

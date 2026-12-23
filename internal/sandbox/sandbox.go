@@ -99,8 +99,9 @@ type Spec struct {
 	// UserLayerDir is the user-global layer (~/.lotan/overlay): only its
 	// userLayerAssetDirs are re-exposed READ-ONLY, each when it exists, never
 	// its config files or its repos/ tree. RepoLayerDir is this repository's
-	// own user layer (~/.lotan/overlay/repos/<key>), re-exposed READ-ONLY
-	// when it exists; every other repository's layer stays masked.
+	// own user layer (~/.lotan/overlay/repos/<key>), whose entries are
+	// re-exposed READ-ONLY when it exists, except its config.toml, which stays
+	// masked; every other repository's layer stays masked.
 	UserLayerDir, RepoLayerDir string
 	// TrackerDir and OpenSpecRoot are a consumer repository's tracker and
 	// OpenSpec roots when externalized out of the repository. Read-write.
@@ -569,17 +570,45 @@ func buildPathSet(spec Spec, exe string) (pathSet, error) {
 // re-exposes read-only (Spec.UserLayerDir).
 var userLayerAssetDirs = []string{"skills", "workflows", "personas", "scripts"}
 
+// layerConfigName is a user layer's configuration file. Like every config.toml under the
+// private root it is never re-exposed to a pane: it may hold [worker.env] secrets, webhook URLs
+// or proxy userinfo, and the pane gets the one value it needs from it, the tracker identity,
+// through LOTAN_TRACKER_IDENTITY.
+const layerConfigName = "config.toml"
+
 // assetRO is the read-only asset allowlist: the core and rendered roots, the
-// repository's user layer and the user layer's asset directories. buildPathSet
-// keeps only those that exist; a missing one has nothing to expose.
+// entries of the repository's user layer other than its config.toml, and the
+// user layer's asset directories. buildPathSet keeps only those that exist; a
+// missing one has nothing to expose. The repository layer is listed entry by
+// entry, not bound whole, so its config.toml stays inside the masked root: absent
+// under bwrap (where a /dev/null mask would make the pane's config loader refuse
+// a non-regular layer) and denied under Seatbelt. An entry the host adds after
+// the spawn is not exposed until the next one.
 func assetRO(spec Spec) []string {
-	out := []string{spec.AssetsRoot, spec.RenderedRoot, spec.RepoLayerDir}
+	out := []string{spec.AssetsRoot, spec.RenderedRoot}
+	if spec.RepoLayerDir != "" {
+		entries, _ := os.ReadDir(spec.RepoLayerDir)
+		for _, e := range entries {
+			if e.Name() != layerConfigName {
+				out = append(out, filepath.Join(spec.RepoLayerDir, e.Name()))
+			}
+		}
+	}
 	if spec.UserLayerDir != "" {
 		for _, dir := range userLayerAssetDirs {
 			out = append(out, filepath.Join(spec.UserLayerDir, dir))
 		}
 	}
 	return out
+}
+
+// layerConfigPaths are the repository user layer's config.toml, denied
+// explicitly by Seatbelt on top of assetRO never allowing it.
+func layerConfigPaths(spec Spec) []string {
+	if spec.RepoLayerDir == "" {
+		return nil
+	}
+	return []string{filepath.Join(spec.RepoLayerDir, layerConfigName)}
 }
 
 // stealthRW is the externalized stealth tracker and OpenSpec roots: never
