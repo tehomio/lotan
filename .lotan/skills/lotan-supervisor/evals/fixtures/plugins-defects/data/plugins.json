@@ -1,0 +1,88 @@
+{
+  "schema": "lotan.supervisor.plugins/v1",
+  "scope": "repo",
+  "repo_root": "/srv/alpha",
+  "plugins": [
+    {
+      "name": "alerts",
+      "kind": "builtin",
+      "cli_verb": "alerts",
+      "enabled": false,
+      "active": false,
+      "skill": "@FIXTURES@/skills/lotan-supervisor-alerts.md",
+      "config": {}
+    },
+    {
+      "name": "closeout",
+      "kind": "builtin",
+      "cli_verb": "closeout",
+      "enabled": false,
+      "active": false,
+      "skill": "@FIXTURES@/skills/lotan-supervisor-closeout.md",
+      "config": {}
+    },
+    {
+      "name": "defects",
+      "kind": "builtin",
+      "cli_verb": "defects",
+      "enabled": true,
+      "active": true,
+      "skill": "@FIXTURES@/skills/lotan-supervisor-defects.md",
+      "config": {}
+    },
+    {
+      "name": "deploy",
+      "kind": "builtin",
+      "cli_verb": "deploy",
+      "enabled": false,
+      "active": false,
+      "skill": "@FIXTURES@/skills/lotan-supervisor-deploy.md",
+      "config": {}
+    },
+    {
+      "name": "host_hygiene",
+      "kind": "builtin",
+      "cli_verb": "host-hygiene",
+      "enabled": false,
+      "active": false,
+      "skill": "@FIXTURES@/skills/lotan-supervisor-host-hygiene.md",
+      "config": {}
+    },
+    {
+      "name": "renovate",
+      "kind": "builtin",
+      "cli_verb": "renovate",
+      "enabled": false,
+      "active": false,
+      "skill": "@FIXTURES@/skills/lotan-supervisor-renovate.md",
+      "config": {}
+    },
+    {
+      "name": "self_release",
+      "kind": "builtin",
+      "cli_verb": "self-release",
+      "enabled": false,
+      "active": false,
+      "skill": "@FIXTURES@/skills/lotan-supervisor-self-release.md",
+      "config": {}
+    },
+    {
+      "name": "unblock",
+      "kind": "builtin",
+      "cli_verb": "unblock",
+      "enabled": false,
+      "active": false,
+      "skill": "@FIXTURES@/skills/lotan-supervisor-unblock.md",
+      "config": {}
+    },
+    {
+      "name": "vault",
+      "kind": "builtin",
+      "cli_verb": "vault",
+      "enabled": false,
+      "active": false,
+      "skill": "@FIXTURES@/skills/lotan-supervisor-vault.md",
+      "config": {}
+    }
+  ]
+}

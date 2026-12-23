@@ -120,11 +120,17 @@ func Run(ctx context.Context, planDir string, opts RunOptions) (RunSummary, erro
 	}
 	u := &runUnit{dir: planDir, plan: plan, mapping: mapping}
 	units := []*runUnit{u}
-	if err := checkRecords(units, opts.JudgeOnly); err != nil {
+	if err := verifyRecords(units, opts.JudgeOnly); err != nil {
+		return RunSummary{}, err
+	}
+	if err := preflightUnits(ctx, units, opts); err != nil {
 		return RunSummary{}, err
 	}
 	prices, err := loadPrices(opts)
 	if err != nil {
+		return RunSummary{}, err
+	}
+	if err := createRecords(units, opts.JudgeOnly); err != nil {
 		return RunSummary{}, err
 	}
 	b := &budget{max: opts.MaxCostUSD, prices: prices}
@@ -157,9 +163,9 @@ func checkRunOptions(opts *RunOptions) error {
 	return validCap(opts.MaxCostUSD)
 }
 
-// checkRecords refuses before anything starts: a judge-only run needs every
-// unit's records, a fresh run needs none to exist yet (then creates them).
-func checkRecords(units []*runUnit, judgeOnly bool) error {
+// verifyRecords refuses before anything starts: a judge-only run needs every
+// unit's records, a fresh run needs none to exist yet.
+func verifyRecords(units []*runUnit, judgeOnly bool) error {
 	for _, u := range units {
 		records := filepath.Join(u.dir, "records")
 		info, err := os.Lstat(records)
@@ -170,12 +176,58 @@ func checkRecords(units []*runUnit, judgeOnly bool) error {
 			return refusef("%s already exists; trials run once, prepare a new plan to rerun", records)
 		}
 	}
+	return nil
+}
+
+// createRecords creates every unit's private records directory for a fresh run.
+func createRecords(units []*runUnit, judgeOnly bool) error {
 	if judgeOnly {
 		return nil
 	}
 	for _, u := range units {
 		if err := mkdirPrivate(filepath.Join(u.dir, "records")); err != nil {
 			return fmt.Errorf("skill eval run: %w", err)
+		}
+	}
+	return nil
+}
+
+// preflightUnits runs PreflightRunner.Preflight before creating records/ or
+// launching any trial or judgment, so sandbox or tool refusals return
+// evalcore.ErrRefused rather than being recorded as invalid trials.
+func preflightUnits(ctx context.Context, units []*runUnit, opts RunOptions) error {
+	var tools []string
+	seen := map[string]bool{}
+	hasRubric := false
+	for _, u := range units {
+		for _, c := range u.plan.Cases {
+			if c.Expect.Rubric != nil {
+				hasRubric = true
+			}
+			if opts.JudgeOnly || c.Expect.Outcome == nil {
+				continue
+			}
+			for _, g := range c.Expect.Outcome.CodeGraders {
+				if len(g.Command) == 0 || g.Command[0] == "" || seen[g.Command[0]] {
+					continue
+				}
+				seen[g.Command[0]] = true
+				tools = append(tools, g.Command[0])
+			}
+		}
+	}
+	if !opts.JudgeOnly {
+		if pr, ok := opts.Runner.(evalcore.PreflightRunner); ok {
+			if err := pr.Preflight(ctx, tools); err != nil {
+				return err
+			}
+		}
+	}
+	if hasRubric && (opts.JudgeOnly || opts.JudgeRunner != opts.Runner) {
+		if jpr, ok := opts.JudgeRunner.(evalcore.PreflightRunner); ok {
+			if err := jpr.Preflight(ctx, nil); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

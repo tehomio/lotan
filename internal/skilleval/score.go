@@ -316,7 +316,7 @@ func aggregate(rep *ScoreReport, plan *Plan) {
 		}
 		a.Efficiency = EfficiencyStats{PassRate: evalcore.Rate(x.eff, a.Valid), MeanWallMS: x.wall / n, MeanTokens: x.tokens / n,
 			MeanInput: x.input / n, MeanCacheRead: x.cread / n, MeanCacheWrite: x.cwrite / n, MeanTurns: x.trn / n}
-		if d := x.input + x.cread; d > 0 {
+		if d := x.input + x.cread + x.cwrite; d > 0 {
 			v := x.cread / d
 			a.Efficiency.CacheHitRatio = &v
 		}

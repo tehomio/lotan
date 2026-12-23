@@ -197,3 +197,175 @@ func TestExecuteVerifyCommitRefusesEmptyAndNonDefaultBranch(t *testing.T) {
 		t.Fatalf("Execute(mainSHA) = %+v, %v; want ok", res, err)
 	}
 }
+
+func TestValidateVerifyRollbackAndSoak(t *testing.T) {
+	prog := script(t, "true")
+	base := func(mut func(*DeployAdapterConfig)) DeployAdapterConfig {
+		c := DeployAdapterConfig{Command: []string{prog}}
+		mut(&c)
+		return c
+	}
+	tests := []struct {
+		name    string
+		cfg     DeployAdapterConfig
+		wantErr bool
+	}{
+		{"zero-value extras stay valid", base(func(*DeployAdapterConfig) {}), false},
+		{"full config", base(func(c *DeployAdapterConfig) {
+			c.VerifyCommand, c.RollbackCommand = []string{prog}, []string{prog, "--fast"}
+			c.SoakWindow, c.SoakErrorThreshold = time.Hour, 100
+		}), false},
+		{"relative verify", base(func(c *DeployAdapterConfig) { c.VerifyCommand = []string{"verify.sh"} }), true},
+		{"shell rollback", base(func(c *DeployAdapterConfig) { c.RollbackCommand = []string{"/bin/bash", "-c", "x"} }), true},
+		{"empty rollback arg", base(func(c *DeployAdapterConfig) { c.RollbackCommand = []string{prog, ""} }), true},
+		{"negative verify timeout", base(func(c *DeployAdapterConfig) { c.VerifyTimeout = -1 }), true},
+		{"negative rollback timeout", base(func(c *DeployAdapterConfig) { c.RollbackTimeout = -1 }), true},
+		{"soak without rollback", base(func(c *DeployAdapterConfig) { c.SoakWindow = time.Minute }), true},
+		{"soak too short", base(func(c *DeployAdapterConfig) { c.RollbackCommand, c.SoakWindow = []string{prog}, 29*time.Second }), true},
+		{"soak too long", base(func(c *DeployAdapterConfig) { c.RollbackCommand, c.SoakWindow = []string{prog}, 25*time.Hour }), true},
+		{"negative threshold", base(func(c *DeployAdapterConfig) { c.SoakErrorThreshold = -1 }), true},
+		{"threshold over 100", base(func(c *DeployAdapterConfig) { c.SoakErrorThreshold = 101 }), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.cfg.Validate(); (err != nil) != tt.wantErr {
+				t.Fatalf("Validate = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+	got := DeployAdapterConfig{Command: []string{prog}}.WithDefaults()
+	if got.VerifyTimeout != 2*time.Minute || got.RollbackTimeout != 5*time.Minute || got.SoakErrorThreshold != 1 {
+		t.Errorf("WithDefaults = %+v, want 2m verify, 5m rollback, threshold 1", got)
+	}
+}
+
+func TestExecuteInjectsDeployContextAndAdapterEnvCannotSpoofIt(t *testing.T) {
+	prog := script(t, `echo "sha=$LOTAN_DEPLOY_SHA prev=$LOTAN_PREVIOUS_DEPLOY_SHA bead=$LOTAN_DEPLOY_BEAD repo=$LOTAN_HUB_REPO_ID target=$LOTAN_ROLLBACK_TARGET_SHA failed=${LOTAN_FAILED_DEPLOY_SHA-unset}"`)
+	cfg := DeployAdapterConfig{Command: []string{prog}, Env: map[string]string{
+		"LOTAN_DEPLOY_SHA": "spoofed", "LOTAN_ROLLBACK_TARGET_SHA": "spoofed", "LOTAN_FAILED_DEPLOY_SHA": "spoofed",
+		"LOTAN_PREVIOUS_DEPLOY_SHA": "spoofed", "LOTAN_DEPLOY_BEAD": "spoofed", "LOTAN_HUB_REPO_ID": "spoofed",
+	}}
+	res, err := executor(cfg, nil).Execute(context.Background(), Request{
+		Adapter: "k8s", HubRepoID: "org/repo", Bead: "lot-9", DeploySHA: "bbb", PreviousDeploySHA: "aaa",
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if want := "sha=bbb prev=aaa bead=lot-9 repo=org/repo target= failed=unset"; strings.TrimSpace(res.Stdout) != want {
+		t.Fatalf("stdout = %q, want %q", res.Stdout, want)
+	}
+	// A spoofed value whose request field is empty must be absent, not kept.
+	res, err = executor(cfg, nil).Execute(context.Background(), Request{Adapter: "k8s", DeploySHA: "bbb"})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if want := "sha=bbb prev= bead= repo= target= failed=unset"; strings.TrimSpace(res.Stdout) != want {
+		t.Fatalf("stdout with empty fields = %q, want %q", res.Stdout, want)
+	}
+}
+
+func TestExecuteVerify(t *testing.T) {
+	ok := script(t, `echo "verified $LOTAN_DEPLOY_SHA"`)
+	bad := script(t, `echo broken >&2; exit 4`)
+	req := Request{Adapter: "k8s", DeploySHA: "bbb", DeployHold: true}
+
+	res, err := executor(DeployAdapterConfig{Command: []string{ok}, VerifyCommand: []string{ok}}, nil).ExecuteVerify(context.Background(), req)
+	if err != nil || strings.TrimSpace(res.Stdout) != "verified bbb" {
+		t.Fatalf("ExecuteVerify = %+v, %v; want verified bbb even under deploy_hold", res, err)
+	}
+
+	res, err = executor(DeployAdapterConfig{Command: []string{ok}, VerifyCommand: []string{bad}}, nil).ExecuteVerify(context.Background(), req)
+	var failed *FailedError
+	if !errors.As(err, &failed) || failed.Phase != "verify" || res.ExitCode != 4 || !strings.Contains(res.Stderr, "broken") {
+		t.Fatalf("ExecuteVerify = %+v, %v; want a verify *FailedError with exit 4", res, err)
+	}
+
+	if _, err = executor(DeployAdapterConfig{Command: []string{ok}}, nil).ExecuteVerify(context.Background(), req); !errors.Is(err, ErrNoVerifyCommand) {
+		t.Fatalf("ExecuteVerify without verify_command err = %v, want ErrNoVerifyCommand", err)
+	}
+	if _, err = executor(DeployAdapterConfig{Command: []string{ok}}, nil).ExecuteVerify(context.Background(), Request{Adapter: "other"}); !errors.Is(err, ErrUnknownAdapter) {
+		t.Fatalf("ExecuteVerify unknown adapter err = %v, want ErrUnknownAdapter", err)
+	}
+}
+
+func TestExecuteRollbackRestoresTargetThenReverifiesUnderHoldWithVaultToken(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "restored")
+	rollback := script(t, `echo "$LOTAN_ROLLBACK_TARGET_SHA <- $LOTAN_FAILED_DEPLOY_SHA token=$VAULT_TOKEN"; touch `+state)
+	verify := script(t, `echo "verify sha=$LOTAN_DEPLOY_SHA prev=$LOTAN_PREVIOUS_DEPLOY_SHA"; test -f `+state)
+	vault := &FakeVault{Token: "s.rollback-secret"}
+	cfg := DeployAdapterConfig{
+		Command: []string{rollback}, RequireApproval: true, VaultPolicy: "lotan-deploy-homelab",
+		RollbackCommand: []string{rollback}, VerifyCommand: []string{verify},
+	}
+	// The emergency path ignores deploy_hold and approval.
+	res, err := executor(cfg, vault).ExecuteRollback(context.Background(), Request{
+		Adapter: "k8s", Bead: "lot-9", DeployHold: true, DeploySHA: "bbb", PreviousDeploySHA: "aaa",
+	})
+	if err != nil {
+		t.Fatalf("ExecuteRollback: %v", err)
+	}
+	if !res.RolledBack || !res.VerifyPassed || res.FailedRollback || res.Verify == nil {
+		t.Fatalf("result = %+v, want rolled back and verified", res)
+	}
+	if got := strings.TrimSpace(res.Rollback.Stdout); got != "aaa <- bbb token=[redacted]" {
+		t.Errorf("rollback stdout = %q", got)
+	}
+	// After the rollback the live commit is the restored target.
+	if got := strings.TrimSpace(res.Verify.Stdout); got != "verify sha=aaa prev=bbb" {
+		t.Errorf("post-rollback verify stdout = %q, want it to see the rollback target as LOTAN_DEPLOY_SHA", got)
+	}
+	if minted := vault.Minted(); len(minted) != 2 || minted[0].DisplayName != "lotan-rollback-k8s-lot-9" || minted[1].DisplayName != "lotan-verify-k8s-lot-9" {
+		t.Errorf("minted = %+v, want a rollback and a verify token", minted)
+	}
+	if got := vault.Revoked(); len(got) != 2 {
+		t.Errorf("revoked = %v, want both tokens revoked", got)
+	}
+}
+
+func TestExecuteRollbackReportsFailedRollbackAndRefusesWhenNotRunnable(t *testing.T) {
+	ok := script(t, "true")
+	bad := script(t, "exit 2")
+	req := Request{Adapter: "k8s", DeploySHA: "bbb", PreviousDeploySHA: "aaa"}
+
+	// No verify_command: a clean rollback is complete, but verification is not claimed.
+	res, err := executor(DeployAdapterConfig{Command: []string{ok}, RollbackCommand: []string{ok}}, nil).ExecuteRollback(context.Background(), req)
+	if err != nil || !res.RolledBack || res.FailedRollback || res.VerifyPassed || res.Verify != nil {
+		t.Fatalf("ExecuteRollback = %+v, %v; want rolled back, unverified, not failed", res, err)
+	}
+
+	for name, cfg := range map[string]DeployAdapterConfig{
+		"rollback command fails":     {Command: []string{ok}, RollbackCommand: []string{bad}, VerifyCommand: []string{ok}},
+		"post-rollback verify fails": {Command: []string{ok}, RollbackCommand: []string{ok}, VerifyCommand: []string{bad}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := executor(cfg, nil).ExecuteRollback(context.Background(), req)
+			if err != nil || !res.FailedRollback || res.VerifyPassed {
+				t.Fatalf("ExecuteRollback = %+v, %v; want FailedRollback without VerifyPassed", res, err)
+			}
+			if res.RolledBack == (name == "rollback command fails") {
+				t.Errorf("RolledBack = %v", res.RolledBack)
+			}
+		})
+	}
+
+	marker := filepath.Join(t.TempDir(), "ran")
+	touch := script(t, "touch "+marker)
+	for name, tt := range map[string]struct {
+		cfg  DeployAdapterConfig
+		req  Request
+		want error
+	}{
+		"no rollback_command": {DeployAdapterConfig{Command: []string{touch}}, req, ErrNoRollbackCommand},
+		"no target":           {DeployAdapterConfig{Command: []string{touch}, RollbackCommand: []string{touch}}, Request{Adapter: "k8s", DeploySHA: "bbb"}, ErrNoRollbackTarget},
+		"unknown adapter":     {DeployAdapterConfig{Command: []string{touch}, RollbackCommand: []string{touch}}, Request{Adapter: "other", PreviousDeploySHA: "aaa"}, ErrUnknownAdapter},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := executor(tt.cfg, nil).ExecuteRollback(context.Background(), tt.req); !errors.Is(err, tt.want) {
+				t.Fatalf("ExecuteRollback err = %v, want %v", err, tt.want)
+			}
+			if _, statErr := os.Stat(marker); statErr == nil {
+				t.Fatal("a command ran despite the refusal")
+			}
+		})
+	}
+}

@@ -41,6 +41,25 @@ const DefaultTimeout = 10 * time.Minute
 // Executor's MaxOutputBytes is unset.
 const DefaultMaxOutputBytes = 16 << 10
 
+// DefaultVerifyTimeout bounds an adapter whose VerifyTimeout is unset.
+const DefaultVerifyTimeout = 2 * time.Minute
+
+// DefaultRollbackTimeout bounds an adapter whose RollbackTimeout is unset.
+const DefaultRollbackTimeout = 5 * time.Minute
+
+// DefaultSoakErrorThreshold is the SoakErrorThreshold an unset (zero) value
+// stands for.
+const DefaultSoakErrorThreshold = 1
+
+// MinSoakWindow and MaxSoakWindow bound a non-zero SoakWindow.
+const (
+	MinSoakWindow = 30 * time.Second
+	MaxSoakWindow = 24 * time.Hour
+)
+
+// MaxSoakErrorThreshold is the largest accepted SoakErrorThreshold.
+const MaxSoakErrorThreshold = 100
+
 // tokenTTLMargin is how long past the adapter's timeout a minted Vault token
 // stays valid, so a command killed at its deadline never outlives its token.
 const tokenTTLMargin = time.Minute
@@ -82,35 +101,108 @@ type DeployAdapterConfig struct {
 	BlastPatterns []string
 	// Env is extra trusted environment for the command (KUBECONFIG, ...).
 	Env map[string]string
+	// VerifyCommand, when set, is the post-deploy smoke check: an absolute
+	// non-shell argv like Command. Exit zero means the deploy is healthy.
+	VerifyCommand []string
+	// VerifyTimeout kills the verify command; zero is DefaultVerifyTimeout.
+	VerifyTimeout time.Duration
+	// RollbackCommand, when set, restores LOTAN_ROLLBACK_TARGET_SHA after a
+	// failed verify or soak: an absolute non-shell argv like Command.
+	RollbackCommand []string
+	// RollbackTimeout kills the rollback command; zero is
+	// DefaultRollbackTimeout.
+	RollbackTimeout time.Duration
+	// SoakWindow is how long after a deploy correlated errors trigger a
+	// rollback: zero (no soak) or MinSoakWindow..MaxSoakWindow. A soak needs
+	// a RollbackCommand.
+	SoakWindow time.Duration
+	// SoakErrorThreshold is how many correlated errors inside the soak
+	// window trigger the rollback: 1..MaxSoakErrorThreshold, with zero
+	// (unset) standing for DefaultSoakErrorThreshold.
+	SoakErrorThreshold int
+}
+
+// WithDefaults returns c with every unset optional knob filled in
+// (VerifyTimeout, RollbackTimeout and SoakErrorThreshold; Timeout stays zero
+// because Execute resolves it against the caller's deadline). Validate works
+// on a value, so a caller that wants the effective settings applies this.
+func (c DeployAdapterConfig) WithDefaults() DeployAdapterConfig {
+	if c.VerifyTimeout == 0 {
+		c.VerifyTimeout = DefaultVerifyTimeout
+	}
+	if c.RollbackTimeout == 0 {
+		c.RollbackTimeout = DefaultRollbackTimeout
+	}
+	if c.SoakErrorThreshold == 0 {
+		c.SoakErrorThreshold = DefaultSoakErrorThreshold
+	}
+	return c
 }
 
 // Validate refuses an adapter that cannot be run safely: an empty argv, a
 // relative program (which would be looked up on PATH), an empty argument, a
 // shell as the program (a deploy script belongs in its own file, not a
-// string for `sh -c`) or a negative timeout.
+// string for `sh -c`) or a negative timeout. The same argv rules apply to
+// VerifyCommand and RollbackCommand when set. It also refuses a SoakWindow
+// outside 0 or MinSoakWindow..MaxSoakWindow, a SoakWindow without a
+// RollbackCommand, and a SoakErrorThreshold below zero or above
+// MaxSoakErrorThreshold (zero means unset; see WithDefaults).
 func (c DeployAdapterConfig) Validate() error {
 	if len(c.Command) == 0 {
 		return errors.New("command is empty")
 	}
-	for i, arg := range c.Command {
-		if arg == "" || strings.ContainsRune(arg, 0) {
-			return fmt.Errorf("command[%d] is empty or contains NUL", i)
+	if err := validateArgv("command", c.Command); err != nil {
+		return err
+	}
+	if len(c.VerifyCommand) > 0 {
+		if err := validateArgv("verify_command", c.VerifyCommand); err != nil {
+			return err
 		}
 	}
-	if !filepath.IsAbs(c.Command[0]) {
-		return fmt.Errorf("command[0] %q must be an absolute path", c.Command[0])
-	}
-	switch filepath.Base(c.Command[0]) {
-	case "sh", "bash", "dash", "zsh", "ash", "ksh", "fish", "csh", "tcsh":
-		return fmt.Errorf("command[0] %q is a shell; name the deploy program itself", c.Command[0])
+	if len(c.RollbackCommand) > 0 {
+		if err := validateArgv("rollback_command", c.RollbackCommand); err != nil {
+			return err
+		}
 	}
 	if c.Timeout < 0 {
 		return errors.New("timeout is negative")
+	}
+	if c.VerifyTimeout < 0 {
+		return errors.New("verify_timeout is negative")
+	}
+	if c.RollbackTimeout < 0 {
+		return errors.New("rollback_timeout is negative")
+	}
+	if c.SoakWindow != 0 && (c.SoakWindow < MinSoakWindow || c.SoakWindow > MaxSoakWindow) {
+		return fmt.Errorf("soak_window %s must be 0 or between %s and %s", c.SoakWindow, MinSoakWindow, MaxSoakWindow)
+	}
+	if c.SoakWindow > 0 && len(c.RollbackCommand) == 0 {
+		return errors.New("soak_window needs a rollback_command")
+	}
+	if c.SoakErrorThreshold < 0 || c.SoakErrorThreshold > MaxSoakErrorThreshold {
+		return fmt.Errorf("soak_error_threshold %d must be between 1 and %d (0 means the default)", c.SoakErrorThreshold, MaxSoakErrorThreshold)
 	}
 	for name := range c.Env {
 		if name == "" || strings.ContainsAny(name, "=\x00") {
 			return fmt.Errorf("env name %q is invalid", name)
 		}
+	}
+	return nil
+}
+
+// validateArgv applies the absolute, non-shell argv rules to one command.
+func validateArgv(field string, argv []string) error {
+	for i, arg := range argv {
+		if arg == "" || strings.ContainsRune(arg, 0) {
+			return fmt.Errorf("%s[%d] is empty or contains NUL", field, i)
+		}
+	}
+	if !filepath.IsAbs(argv[0]) {
+		return fmt.Errorf("%s[0] %q must be an absolute path", field, argv[0])
+	}
+	switch filepath.Base(argv[0]) {
+	case "sh", "bash", "dash", "zsh", "ash", "ksh", "fish", "csh", "tcsh":
+		return fmt.Errorf("%s[0] %q is a shell; name the program itself", field, argv[0])
 	}
 	return nil
 }
@@ -161,8 +253,13 @@ type Request struct {
 	DeployHold bool
 	// Approval is the state of the deploy's hub_approvals record.
 	Approval ApprovalState
-	// DeploySHA is the commit being deployed.
+	// DeploySHA is the commit being deployed (LOTAN_DEPLOY_SHA); for a
+	// rollback it is the failed deploy (also LOTAN_FAILED_DEPLOY_SHA).
 	DeploySHA string
+	// PreviousDeploySHA is the commit deployed before DeploySHA
+	// (LOTAN_PREVIOUS_DEPLOY_SHA); for a rollback it is the target to restore
+	// (also LOTAN_ROLLBACK_TARGET_SHA).
+	PreviousDeploySHA string
 }
 
 // Result is the outcome of a run that started.
@@ -187,14 +284,21 @@ func (r Result) OK() bool { return r.ExitCode == 0 && !r.TimedOut }
 // failed (non-zero exit, timeout).
 type FailedError struct {
 	Adapter string
-	Result  Result
+	// Phase names the failed command ("verify" or "rollback"); empty for the
+	// deploy command itself.
+	Phase  string
+	Result Result
 }
 
 func (e *FailedError) Error() string {
-	if e.Result.TimedOut {
-		return fmt.Sprintf("hubdeploy: adapter %s timed out", e.Adapter)
+	what := "adapter " + e.Adapter
+	if e.Phase != "" {
+		what += " " + e.Phase
 	}
-	return fmt.Sprintf("hubdeploy: adapter %s exited %d", e.Adapter, e.Result.ExitCode)
+	if e.Result.TimedOut {
+		return fmt.Sprintf("hubdeploy: %s timed out", what)
+	}
+	return fmt.Sprintf("hubdeploy: %s exited %d", what, e.Result.ExitCode)
 }
 
 // Executor runs trusted deploy adapters. The zero value of every optional
@@ -218,14 +322,8 @@ type Executor struct {
 // ErrApprovalRequired) before running anything. Once the adapter ran it
 // returns its Result; a failed run also returns a *FailedError.
 func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
-	cfg, ok := e.Adapters[req.Adapter]
-	if !ok {
-		return Result{}, fmt.Errorf("%w: %q", ErrUnknownAdapter, req.Adapter)
-	}
-	if err := cfg.Validate(); err != nil {
-		return Result{}, fmt.Errorf("hubdeploy: adapter %s: %w", req.Adapter, err)
-	}
-	if err := ctx.Err(); err != nil {
+	cfg, err := e.adapter(ctx, req)
+	if err != nil {
 		return Result{}, err
 	}
 	if req.DeployHold {
@@ -249,22 +347,51 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		return Result{BlastRadius: blast}, fmt.Errorf("%w (%s; approval is %q)", ErrApprovalRequired, why, req.Approval)
 	}
 
-	timeout := cfg.Timeout
+	return e.runCommand(ctx, req, cfg, command{
+		kind: "deploy", argv: cfg.Command, timeout: cfg.Timeout, defaultTimeout: DefaultTimeout,
+	}, blast)
+}
+
+// command is one argv of an adapter to run under the adapter's environment.
+type command struct {
+	// kind is "deploy", "verify" or "rollback"; it names the Vault token.
+	kind           string
+	argv           []string
+	timeout        time.Duration
+	defaultTimeout time.Duration
+	// env is added on top of the scrubbed environment.
+	env map[string]string
+}
+
+// runCommand runs c under the scrubbed environment, minting and revoking the
+// adapter's Vault token around it. A command that ran and failed returns its
+// Result with a *FailedError.
+func (e *Executor) runCommand(ctx context.Context, req Request, cfg DeployAdapterConfig, c command, blast supervisorflows.DeployBlastRadius) (Result, error) {
+	timeout := c.timeout
 	if timeout == 0 {
-		timeout = DefaultTimeout
+		timeout = c.defaultTimeout
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		if left := time.Until(dl); left < timeout {
 			timeout = max(left, time.Millisecond)
 		}
 	}
-	env := scrubbedEnv(cfg)
+	env := scrubbedEnv(cfg, req)
+	for k, v := range c.env {
+		if v != "" {
+			env[k] = v
+		}
+	}
+	phase := ""
+	if c.kind != "deploy" {
+		phase = c.kind
+	}
 	var secret string
 	if cfg.VaultPolicy != "" {
 		if e.Vault == nil {
 			return Result{}, fmt.Errorf("hubdeploy: adapter %s names vault_policy %q but no Vault is configured", req.Adapter, cfg.VaultPolicy)
 		}
-		tok, err := e.Vault.Mint(ctx, cfg.VaultPolicy, displayName(req), timeout+tokenTTLMargin)
+		tok, err := e.Vault.Mint(ctx, cfg.VaultPolicy, displayName(c.kind, req), timeout+tokenTTLMargin)
 		if err != nil {
 			return Result{BlastRadius: blast}, fmt.Errorf("hubdeploy: mint vault token for %s: %w", req.Adapter, err)
 		}
@@ -288,7 +415,7 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		runner = process.Default
 	}
 	start := time.Now()
-	cr, err := runner.Run(append([]string(nil), cfg.Command...), process.Options{Env: env, Timeout: timeout, NoCheck: true})
+	cr, err := runner.Run(append([]string(nil), c.argv...), process.Options{Env: env, Timeout: timeout, NoCheck: true})
 	if err != nil {
 		return Result{BlastRadius: blast}, fmt.Errorf("hubdeploy: run %s: %w", req.Adapter, scrub(err.Error(), secret))
 	}
@@ -304,21 +431,32 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		TimedOut: cr.TimedOutAfter > 0, Duration: time.Since(start),
 	}
 	if !res.OK() {
-		return res, &FailedError{Adapter: req.Adapter, Result: res}
+		return res, &FailedError{Adapter: req.Adapter, Phase: phase, Result: res}
 	}
 	return res, nil
 }
 
-func displayName(req Request) string {
-	name := "lotan-deploy-" + req.Adapter
+func displayName(kind string, req Request) string {
+	name := "lotan-" + kind + "-" + req.Adapter
 	if req.Bead != "" {
 		name += "-" + req.Bead
 	}
 	return name
 }
 
-// scrubbedEnv is the ambient allowlist plus the adapter's own env.
-func scrubbedEnv(cfg DeployAdapterConfig) map[string]string {
+// scrubbedEnv is the ambient allowlist, the adapter's own env and the deploy
+// context the executor vouches for (LOTAN_DEPLOY_SHA, LOTAN_PREVIOUS_DEPLOY_SHA,
+// LOTAN_DEPLOY_BEAD, LOTAN_HUB_REPO_ID; each only when known). Every
+// executor-vouched key (those and the rollback keys LOTAN_ROLLBACK_TARGET_SHA
+// and LOTAN_FAILED_DEPLOY_SHA) is first removed from the adapter's Env, so an
+// adapter cannot spoof one, even one the executor leaves unset.
+// vouchedEnv are the variables only the executor may set.
+var vouchedEnv = []string{
+	"LOTAN_DEPLOY_SHA", "LOTAN_PREVIOUS_DEPLOY_SHA", "LOTAN_DEPLOY_BEAD", "LOTAN_HUB_REPO_ID",
+	"LOTAN_ROLLBACK_TARGET_SHA", "LOTAN_FAILED_DEPLOY_SHA",
+}
+
+func scrubbedEnv(cfg DeployAdapterConfig, req Request) map[string]string {
 	env := map[string]string{}
 	for _, name := range ambientEnv {
 		if v, ok := os.LookupEnv(name); ok {
@@ -327,6 +465,19 @@ func scrubbedEnv(cfg DeployAdapterConfig) map[string]string {
 	}
 	for k, v := range cfg.Env {
 		env[k] = v
+	}
+	for _, k := range vouchedEnv {
+		delete(env, k)
+	}
+	for k, v := range map[string]string{
+		"LOTAN_DEPLOY_SHA":          req.DeploySHA,
+		"LOTAN_PREVIOUS_DEPLOY_SHA": req.PreviousDeploySHA,
+		"LOTAN_DEPLOY_BEAD":         req.Bead,
+		"LOTAN_HUB_REPO_ID":         req.HubRepoID,
+	} {
+		if v != "" {
+			env[k] = v
+		}
 	}
 	return env
 }

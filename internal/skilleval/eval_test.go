@@ -30,6 +30,10 @@ func TestMain(m *testing.M) {
 const fixture = "testdata/pi-1.7.0-session.jsonl"
 
 func fakePiMain() int {
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println("0.0.0-test")
+		return 0
+	}
 	mode := os.Getenv("SKILLEVAL_FAKE_MODE")
 	stream, err := os.ReadFile(os.Getenv("SKILLEVAL_FIXTURE"))
 	if err != nil {
@@ -353,7 +357,7 @@ func TestPiRunnerIsolatesScratchAndMasksSecrets(t *testing.T) {
 		`{"schema_version":1,"skill":"demo","evals":[{"id":"c","mode":"trigger","prompt":"Diagnose.","fixtures":["fixtures/input.txt"]}]}`)
 	res := prepare(t, PrepareOptions{Skill: skill})
 	const secret = "sk-test-0123456789abcdef"
-	runner := &PiRunner{Pi: fakePi(t, "env"), Keys: map[string]string{"FAKE_API_KEY": secret}}
+	runner := &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "env"), Keys: map[string]string{"FAKE_API_KEY": secret}}
 	if _, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: runner, Model: "prov/model-x"}); err != nil {
 		t.Fatal(err)
 	}
@@ -373,13 +377,14 @@ func TestPiRunnerIsolatesScratchAndMasksSecrets(t *testing.T) {
 	scratch := filepath.Dir(dump.Cwd)
 	allowed := map[string]bool{"PATH": true, "LANG": true, "PI_OFFLINE": true, "HOME": true, "TMPDIR": true,
 		"PI_CODING_AGENT_DIR": true, "XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true,
-		"XDG_STATE_HOME": true, "FAKE_API_KEY": true, "PWD": true, "OLDPWD": true, "SHLVL": true, "_": true}
+		"XDG_STATE_HOME": true, "FAKE_API_KEY": true, "PWD": true, "OLDPWD": true, "SHLVL": true, "_": true,
+		"GOCACHE": true, "GOPROXY": true, "GOSUMDB": true, "GOMODCACHE": true}
 	for _, kv := range dump.Env {
 		k, v, _ := strings.Cut(kv, "=")
 		if !allowed[k] {
 			t.Errorf("pi saw unexpected env %s", k)
 		}
-		if strings.HasSuffix(k, "HOME") || k == "TMPDIR" || k == "PI_CODING_AGENT_DIR" {
+		if strings.HasSuffix(k, "HOME") || k == "TMPDIR" || k == "PI_CODING_AGENT_DIR" || k == "GOCACHE" {
 			if !strings.HasPrefix(v, scratch+"/") {
 				t.Errorf("%s=%s is outside the scratch dir %s", k, v, scratch)
 			}
@@ -420,7 +425,7 @@ func TestPiRunnerCapturesTranscriptAndRunsCodeGraders(t *testing.T) {
 	  {"id":"checks-output","command":["sh","evals/check.sh"],"timeout_s":10},
 	  {"id":"always-fails","command":["sh","-c","exit 3"],"timeout_s":10}]}}}]}`)
 	res := prepare(t, PrepareOptions{Skill: skill})
-	sum, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: &PiRunner{Pi: fakePi(t, "replay")}})
+	sum, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, "replay")}})
 	if err != nil || sum.Trials != 2 || sum.Invalid != 0 {
 		t.Fatalf("Run = %+v, %v", sum, err)
 	}
@@ -437,7 +442,7 @@ func TestPiRunnerCapturesTranscriptAndRunsCodeGraders(t *testing.T) {
 	}
 	u := with.Usage
 	if u.Input != 1570 || u.Output != 155 || u.CacheRead != 4000 || u.CacheWrite != 1200 || u.TotalTokens != 6925 ||
-		u.CacheHitRatio == nil || math.Abs(*u.CacheHitRatio-4000.0/5570.0) > 1e-9 {
+		u.CacheHitRatio == nil || math.Abs(*u.CacheHitRatio-4000.0/6770.0) > 1e-9 {
 		t.Errorf("usage = %+v", u)
 	}
 	tools := []string{}
@@ -469,7 +474,7 @@ func TestPiRunnerMarksUnfinishedRunsInvalid(t *testing.T) {
 	for mode, reason := range map[string]string{"truncate": "truncated:length", "exit1": "nonzero-exit", "silent": "no-final-text"} {
 		t.Run(mode, func(t *testing.T) {
 			res := prepare(t, PrepareOptions{Skill: skill})
-			sum, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: &PiRunner{Pi: fakePi(t, mode)}})
+			sum, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: &PiRunner{UnsafeNoSandbox: true, Pi: fakePi(t, mode)}})
 			if err != nil || sum.Invalid != 2 {
 				t.Fatalf("Run = %+v, %v; want both trials invalid", sum, err)
 			}
@@ -782,5 +787,59 @@ func TestCalibrateReportsAgreementWithHumans(t *testing.T) {
 	write(t, path, string(b))
 	if _, err := Calibrate(res.Dir, path); !errors.Is(err, ErrRefused) {
 		t.Errorf("unknown trial: err = %v, want ErrRefused", err)
+	}
+}
+
+type preflightRefuseRunner struct {
+	err   error
+	tools []string
+	calls int
+}
+
+func (r *preflightRefuseRunner) Preflight(_ context.Context, tools []string) error {
+	r.tools = append([]string(nil), tools...)
+	return r.err
+}
+
+func (r *preflightRefuseRunner) Run(_ context.Context, _ TrialSpec) (TrialOutput, error) {
+	r.calls++
+	return TrialOutput{}, nil
+}
+
+func TestRunAndRunSuiteRefuseOnPreflightBeforeCreatingRecords(t *testing.T) {
+	evals := `{"schema_version":1,"skill":"demo","evals":[
+	  {"id":"c1","mode":"loaded","prompt":"Go.","expect":{"outcome":{"code_graders":[{"id":"g1","command":["go","test"],"timeout_s":30}]}}}
+	]}`
+	res := prepare(t, PrepareOptions{Skill: standalone(t, filepath.Join(t.TempDir(), "demo"), evals)})
+	r := &preflightRefuseRunner{err: refusef("sandbox unavailable")}
+	if _, err := Run(context.Background(), res.Dir, RunOptions{ApproveModelRun: true, Runner: r}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Run err = %v, want ErrRefused", err)
+	}
+	if r.calls != 0 {
+		t.Errorf("Run launched %d trials after preflight refusal", r.calls)
+	}
+	if _, err := os.Stat(filepath.Join(res.Dir, "records")); !os.IsNotExist(err) {
+		t.Errorf("Run created records/ on preflight refusal: %v", err)
+	}
+	if got := strings.Join(r.tools, ","); got != "go" {
+		t.Errorf("Preflight tools = %q, want go", got)
+	}
+
+	root := t.TempDir()
+	write(t, filepath.Join(root, ".lotan/skills/demo.md"), "---\nname: demo\ndescription: Demo skill.\ndisable-model-invocation: true\n---\n# Demo\n\nBody.\n")
+	write(t, filepath.Join(root, ".lotan/skills/demo/evals/evals.json"), evals)
+	suite, err := PrepareSuite(SuiteOptions{Root: root, All: true, Out: filepath.Join(t.TempDir(), "suite")})
+	if err != nil {
+		t.Fatalf("PrepareSuite: %v", err)
+	}
+	rs := &preflightRefuseRunner{err: refusef("sandbox unavailable")}
+	if _, err := RunSuite(context.Background(), suite.Dir, RunOptions{ApproveModelRun: true, Runner: rs}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("RunSuite err = %v, want ErrRefused", err)
+	}
+	if rs.calls != 0 {
+		t.Errorf("RunSuite launched %d trials after preflight refusal", rs.calls)
+	}
+	if _, err := os.Stat(filepath.Join(suite.Dir, "skills", "demo", "records")); !os.IsNotExist(err) {
+		t.Errorf("RunSuite created records/ on preflight refusal: %v", err)
 	}
 }

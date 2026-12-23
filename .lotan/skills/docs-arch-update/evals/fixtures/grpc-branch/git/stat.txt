@@ -1,0 +1,5 @@
+ cmd/jobsd/main.go          |  7 ++++++-
+ go.mod                     |  2 ++
+ internal/grpcapi/server.go | 22 ++++++++++++++++++++++
+ proto/jobs/v1/jobs.proto   | 16 ++++++++++++++++
+ 4 files changed, 46 insertions(+), 1 deletion(-)

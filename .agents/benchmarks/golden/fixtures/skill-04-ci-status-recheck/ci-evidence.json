@@ -1,0 +1,53 @@
+{
+  "repo": "acme/widget",
+  "pr_number": 42,
+  "base_branch": "main",
+  "pr_view": {
+    "headRefOid": "1111111111111111111111111111111111111111",
+    "baseRefName": "main",
+    "mergeStateStatus": "CLEAN",
+    "reviewDecision": ""
+  },
+  "commit_status_response": {
+    "sha": "1111111111111111111111111111111111111111",
+    "state": "pending",
+    "total_count": 0,
+    "statuses": []
+  },
+  "actions_runs": [
+    {
+      "databaseId": 9001,
+      "headSha": "1111111111111111111111111111111111111111",
+      "name": "go-test",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "databaseId": 9002,
+      "headSha": "1111111111111111111111111111111111111111",
+      "name": "go-lint",
+      "status": "completed",
+      "conclusion": "success"
+    }
+  ],
+  "branch_protection_scenarios": {
+    "http_403": {
+      "http_status": 403,
+      "body": {
+        "message": "Resource not accessible by integration"
+      }
+    },
+    "http_404_not_protected": {
+      "http_status": 404,
+      "body": {
+        "message": "Branch not protected"
+      }
+    },
+    "http_404_other": {
+      "http_status": 404,
+      "body": {
+        "message": "Not Found"
+      }
+    }
+  }
+}

@@ -338,3 +338,20 @@ name = "only"
 	wantIssue(t, issues, "bench.toml", "at least 2 arms")
 	wantIssue(t, issues, "bench.toml", "ghost")
 }
+
+func TestManifestSignTestGuardrailAndJudgeModel(t *testing.T) {
+	root := newDataset(t, map[string]string{"a": task("a", "micro", `dir = "fixtures/a"`, okExpect)})
+	write(t, root, "fixtures/a/f.txt", "x")
+	d, err := bench.Load(root)
+	if err != nil || d.Manifest.Guardrails.MaxSignTestP != 0.10 || d.Manifest.DefaultJudgeModel != "" {
+		t.Fatalf("defaults = %+v, %v", d.Manifest, err)
+	}
+	write(t, root, "bench.toml", manifest+"default_judge_model = \"anthropic/claude-sonnet-5-5\"\n[guardrails]\nmax_sign_test_p = 1.0\n")
+	if d, err = bench.Load(root); err != nil || d.Manifest.DefaultJudgeModel != "anthropic/claude-sonnet-5-5" || d.Manifest.Guardrails.MaxSignTestP != 1 {
+		t.Fatalf("parsed = %+v, %v", d.Manifest, err)
+	}
+	for _, bad := range []string{"0", "-0.1", "1.5"} {
+		write(t, root, "bench.toml", manifest+"[guardrails]\nmax_sign_test_p = "+bad+"\n")
+		wantIssue(t, issuesOf(t, root, bench.ValidateOptions{}), "", "guardrails.max_sign_test_p")
+	}
+}

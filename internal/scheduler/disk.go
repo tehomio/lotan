@@ -10,12 +10,25 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/disk"
 	"github.com/tehomio/lotan/internal/events"
 	"github.com/tehomio/lotan/internal/sessiontrace"
 )
+
+// defaultDiskReclaimTimeout bounds a single tick's disk hygiene pass well below
+// the hub's lease ack timeout (2m default), so no disk reclaim step can hold up
+// hub lease acknowledgement.
+const defaultDiskReclaimTimeout = 30 * time.Second
+
+func (s *Scheduler) effectiveDiskReclaimTimeout() time.Duration {
+	if s.diskReclaimTimeout > 0 {
+		return s.diskReclaimTimeout
+	}
+	return defaultDiskReclaimTimeout
+}
 
 // DiskHygiene is the disk hygiene pass as the tick sees it: probe the
 // monitored filesystems, reclaim (scheduled, soft or hard-floor emergency)
@@ -62,7 +75,9 @@ func (s *Scheduler) checkDisk(report *TickReport) {
 		s.diskHold = ""
 		return
 	}
-	res, err := s.Disk.CheckAndReclaim(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), s.effectiveDiskReclaimTimeout())
+	defer cancel()
+	res, err := s.Disk.CheckAndReclaim(ctx)
 	if err != nil && res.Tier == "" {
 		report.Errors = append(report.Errors, fmt.Sprintf("disk hygiene could not run: %v", err))
 		return

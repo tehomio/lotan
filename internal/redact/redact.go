@@ -1,6 +1,5 @@
-// Package redact blanks credentials out of free text before it is stored or
-// shown: URL userinfo, Bearer tokens, token/secret/password/api_key
-// assignments, PEM private-key blocks and well-known token prefixes.
+// Package redact blanks credentials and personally identifiable information (PII)
+// out of free text and decoded JSON values before they are stored or shown.
 package redact
 
 import "regexp"

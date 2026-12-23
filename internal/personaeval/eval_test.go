@@ -158,7 +158,7 @@ func run(t *testing.T, dir string, opts RunOptions) []invocation {
 	t.Helper()
 	pi, log := fakePi(t)
 	opts.ApproveModelRun = true
-	opts.Runner = &evalcore.PiRunner{Pi: pi}
+	opts.Runner = &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi}
 	sum, err := Run(context.Background(), dir, opts)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -329,7 +329,7 @@ func TestRunRefusesWithoutApprovalAndOnTierModelOverride(t *testing.T) {
 	persona := standalone(t, "", "Solo body.\n", evalsFor("solo"))
 	ablation := prepare(t, PrepareOptions{Persona: persona}).Dir
 	pi, log := fakePi(t)
-	runner := &evalcore.PiRunner{Pi: pi}
+	runner := &evalcore.PiRunner{UnsafeNoSandbox: true, Pi: pi}
 	if _, err := Run(context.Background(), ablation, RunOptions{Runner: runner}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("unapproved run: err = %v", err)
 	}
@@ -523,5 +523,35 @@ func TestCalibrateComparesHumanVerdicts(t *testing.T) {
 	write(t, filepath.Dir(path), map[string]string{"human.json": string(b)})
 	if _, err := Calibrate(dir, path); !errors.Is(err, ErrRefused) {
 		t.Errorf("unknown trial: err = %v", err)
+	}
+}
+
+type preflightRefuseRunner struct {
+	err   error
+	calls int
+}
+
+func (r *preflightRefuseRunner) Preflight(_ context.Context, _ []string) error { return r.err }
+
+func (r *preflightRefuseRunner) Run(_ context.Context, _ evalcore.TrialSpec) (evalcore.TrialOutput, error) {
+	r.calls++
+	return evalcore.TrialOutput{}, nil
+}
+
+func TestRunRefusesOnPreflightBeforeCreatingRecords(t *testing.T) {
+	evals := `{"schema_version":1,"persona":"solo","evals":[
+	  {"id":"sum","mode":"task","prompt":"Summarize.","expect":{"outcome":{"contains":["OK"]}}}
+	]}`
+	p := standalone(t, "", "Body.\n", evals)
+	dir := prepare(t, PrepareOptions{Persona: p}).Dir
+	r := &preflightRefuseRunner{err: evalcore.Refusef("sandbox unavailable")}
+	if _, err := Run(context.Background(), dir, RunOptions{ApproveModelRun: true, Runner: r}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Run err = %v, want ErrRefused", err)
+	}
+	if r.calls != 0 {
+		t.Errorf("Run launched %d trials after preflight refusal", r.calls)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "records")); !os.IsNotExist(err) {
+		t.Errorf("Run created records/ on preflight refusal: %v", err)
 	}
 }

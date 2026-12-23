@@ -71,6 +71,14 @@ type shimIO struct {
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
+	env    func(string) string
+}
+
+func (s *shimIO) getenv(k string) string {
+	if s.env != nil {
+		return s.env(k)
+	}
+	return os.Getenv(k)
 }
 
 func (s *shimIO) call() ShimCall { return ShimCall{Args: slices.Clone(s.args), Dir: s.cwd} }
@@ -162,11 +170,36 @@ func loadShimState(dir, tool string, v any) error {
 }
 
 func saveShimState(dir, tool string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return writeAtomic(shimStatePath(dir, tool), b, 0o600)
+	return writeAtomicData(shimStatePath(dir, tool), b, 0o600)
+}
+
+// writeAtomicData writes b to a temp file beside path and renames it into
+// place, so a concurrent reader sees the old file or the new one, never a torn
+// one. Unlike writeAtomic, it does not take syscall.ForkLock because data files
+// are never exec'd.
+func writeAtomicData(path string, b []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(b)
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // writeAtomic writes b to a temp file beside path and renames it into place,
@@ -232,8 +265,14 @@ func (e *Env) InstallShim(tool string, state any) {
 			e.t.Fatal(err)
 		}
 	}
-	script := "#!/bin/sh\n" + envShim + "=" + shellQuote(tool) + " " + envShimState + "=" + shellQuote(e.ShimDir) +
-		" exec " + shellQuote(bins.Self) + ` "$@"` + "\n"
+	var script string
+	if socketShims[tool] && bins.ShimClient != "" && bins.ShimSock != "" {
+		script = "#!/bin/sh\nexec " + shellQuote(bins.ShimClient) + " " +
+			shellQuote(bins.ShimSock) + " " + shellQuote(tool) + " " + shellQuote(e.ShimDir) + ` "$@"` + "\n"
+	} else {
+		script = "#!/bin/sh\n" + envShim + "=" + shellQuote(tool) + " " + envShimState + "=" + shellQuote(e.ShimDir) +
+			" exec " + shellQuote(bins.Self) + ` "$@"` + "\n"
+	}
 	if err := writeAtomic(filepath.Join(e.BinDir, tool), []byte(script), 0o755); err != nil {
 		e.t.Fatal(err)
 	}
@@ -427,6 +466,10 @@ func bdShim(s *shimIO) int {
 		}
 		flags, pos := splitArgv(s.args[1:], "status", "reason", "limit", "format", "closed-after", "title", "type", "priority", "actor", "assignee")
 		switch s.args[0] {
+		case "init":
+			// `lotan init --stealth` initializes its private tracker; the
+			// shim's state is the tracker, so there is nothing to create.
+			return 0
 		case "ready":
 			out := []BdBead{}
 			for _, b := range st.Beads {
@@ -459,7 +502,7 @@ func bdShim(s *shimIO) int {
 			if len(pos) == 0 {
 				return s.unsupported()
 			}
-			actor := cmp.Or(flags["actor"], os.Getenv("BEADS_ACTOR"), st.Actor)
+			actor := cmp.Or(flags["actor"], s.getenv("BEADS_ACTOR"), st.Actor)
 			for _, id := range pos {
 				b := st.find(id)
 				if b == nil {

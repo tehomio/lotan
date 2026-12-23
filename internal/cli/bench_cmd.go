@@ -52,8 +52,8 @@ const (
 // newBenchRunner builds the harness runner `bench run` drives. It is the one
 // place the subreaper is switched on: it changes process-wide state, so only
 // this entrypoint asks for it (a test swaps the factory for a runner without).
-var newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string) evalcore.Runner {
-	return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir, EnableSubreaper: true}
+var newBenchRunner = func(pi string, keys map[string]string, hostAgentDir string, unsafeNoSandbox bool) evalcore.Runner {
+	return &evalcore.PiRunner{Pi: pi, Keys: keys, HostAgentDir: hostAgentDir, EnableSubreaper: true, UnsafeNoSandbox: unsafeNoSandbox}
 }
 
 // runBenchSubcommand dispatches `bench <action>`. Every action but run reads
@@ -351,6 +351,7 @@ type benchGuardrails struct {
 	MaxTokenTaxPct   float64 `json:"max_token_tax_pct"`
 	MinCacheHitRatio float64 `json:"min_cache_hit_ratio"`
 	MinPassPowKDelta float64 `json:"min_pass_pow_k_delta"`
+	MaxSignTestP     float64 `json:"max_sign_test_p"`
 }
 
 type benchPlanDoc struct {
@@ -455,17 +456,18 @@ func runBenchRun(argv []string, opts options, stdout, stderr io.Writer) int {
 	var rf benchRunFlags
 	rf.register(f)
 	var (
-		approve                bool
-		judgeModel, pi, keyEnv string
-		parallel               int
-		timeout                time.Duration
+		approve, unsafeNoSandbox bool
+		judgeModel, pi, keyEnv   string
+		parallel                 int
+		timeout                  time.Duration
 	)
 	f.fs.BoolVar(&approve, "approve-model-run", false, "the operator approves spending model calls")
-	f.fs.StringVar(&judgeModel, "judge-model", "", "the model that judges rubric tasks (default: --model)")
+	f.fs.StringVar(&judgeModel, "judge-model", "", "the model that judges rubric tasks (default: dataset default_judge_model, else --model)")
 	f.fs.StringVar(&pi, "pi", "pi", "the pi executable")
 	f.fs.StringVar(&keyEnv, "api-key-env", "", "environment variable holding the provider API key (default: the provider's standard variable, or the local pi login when present)")
 	f.fs.IntVar(&parallel, "parallel", 4, "trials run at once (1-8)")
 	f.fs.DurationVar(&timeout, "timeout", 0, "per-trial timeout overriding each task's timeout_s")
+	f.fs.BoolVar(&unsafeNoSandbox, "unsafe-no-sandbox", false, "run trials and code graders without OS sandboxing")
 	if code, ok := benchParse(f, argv, 0, 1, stdout, stderr); !ok {
 		return code
 	}
@@ -511,14 +513,18 @@ func runBenchRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		}
 		keys = nil
 	}
+	prices, err := benchPrices(cfg.RepoRoot)
+	if err != nil {
+		return admissionError(stderr, err)
+	}
 	gitSHA, _ := runGit("-C", cfg.RepoRoot, "rev-parse", "HEAD")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	run, err := bench.Execute(ctx, d, m, bench.ExecOptions{
-		ApproveModelRun: approve, Runner: newBenchRunner(pi, keys, hostDir), Binding: *binding, JudgeModel: judgeModel,
+		ApproveModelRun: approve, Runner: newBenchRunner(pi, keys, hostDir, unsafeNoSandbox), Binding: *binding, JudgeModel: judgeModel,
 		RepoRoot: cfg.RepoRoot, Repeats: rf.repeats, Parallel: parallel, Timeout: timeout,
-		GitSHA: strings.TrimSpace(gitSHA), Progress: stderr,
+		Prices: prices, GitSHA: strings.TrimSpace(gitSHA), Progress: stderr,
 	})
 	if err != nil {
 		return admissionError(stderr, err)
@@ -543,6 +549,24 @@ func runBenchRun(argv []string, opts options, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	return benchVerdictExit(run.Verdict, run.Status)
+}
+
+// benchPrices loads the embedded price table overlaid with ~/.lotan/prices.toml
+// and the repository's prices.toml. A malformed override file returns an error
+// so typos are not silently ignored during explicit benchmark runs.
+func benchPrices(repoRoot string) (*pricing.PriceTable, error) {
+	var paths []string
+	if layout, err := config.ResolveLayout(repoRoot); err == nil {
+		paths = []string{
+			filepath.Join(filepath.Dir(layout.UserConfigPath), "prices.toml"),
+			filepath.Join(layout.RepoDir, "prices.toml"),
+		}
+	}
+	table, err := pricing.LoadPricesWithOverrides(paths...)
+	if err != nil {
+		return nil, err
+	}
+	return &table, nil
 }
 
 // benchVerdictExit is 0 for a complete run with a keep verdict and 1 for
@@ -697,6 +721,7 @@ func runBenchCompare(argv []string, opts options, stdout, stderr io.Writer) int 
 	f := newSkillFlags(benchCompareAction)
 	format := f.fs.String("format", bench.FormatTable, "text format: table or md")
 	dataset := f.fs.String("dataset", "", "dataset directory holding snapshots/ and the guardrails (default: "+benchDefaultDataset+")")
+	allowVersionMismatch := f.fs.Bool("allow-version-mismatch", false, "compare snapshots or runs of different dataset versions with a warning")
 	if code, ok := benchParse(f, argv, 2, 2, stdout, stderr); !ok {
 		return code
 	}
@@ -735,9 +760,15 @@ func runBenchCompare(argv []string, opts options, stdout, stderr io.Writer) int 
 	if d, err := bench.Load(dir); err == nil {
 		guardrails = d.Manifest.Guardrails
 	}
-	res, err := bench.Compare(snaps[0], snaps[1], guardrails)
+	res, err := bench.CompareWithOptions(snaps[0], snaps[1], bench.CompareOptions{
+		Guardrails:           guardrails,
+		AllowVersionMismatch: *allowVersionMismatch,
+	})
 	if err != nil {
 		return admissionError(stderr, err)
+	}
+	if res.Warning != "" {
+		scrubbedPrintf(stderr, "%s: bench compare: warning: %s\n", config.Program, res.Warning)
 	}
 	var text bytes.Buffer
 	if !f.json(opts) {
@@ -830,9 +861,10 @@ func benchUsage(w io.Writer) {
                         [--tier <t>] [--provider <p>] [--model <p/m>] [--repeats N] [--json]
        %[1]s bench run [<path>] --approve-model-run [--dataset <dir>] [--matrix <name|file.toml>] [--arms a,b]
                        [--candidate <dir>] [--tier <t>] [--provider <p>] [--model <p/m>] [--judge-model <m>]
-                       [--repeats N] [--parallel N] [--timeout <dur>] [--api-key-env <VAR>] [--pi <path>] [--json]
+                       [--repeats N] [--parallel N] [--timeout <dur>] [--api-key-env <VAR>] [--pi <path>]
+                       [--unsafe-no-sandbox] [--json]
        %[1]s bench report [<run-id>] [--run-id <id>] [--format table|md] [--dataset <dir>] [--json]
-       %[1]s bench compare <base> <head> [--format table|md] [--dataset <dir>] [--json]
+       %[1]s bench compare <base> <head> [--format table|md] [--dataset <dir>] [--allow-version-mismatch] [--json]
        %[1]s bench snapshot <run-id> [--out <dir>] [--name <id>] [--dataset <dir>] [--force] [--json]
 
 Scaffold, validate, plan, run, report, compare and snapshot an agentic benchmark

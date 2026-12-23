@@ -100,9 +100,15 @@ func Run(ctx context.Context, planDir string, opts RunOptions) (RunSummary, erro
 		if info, err := os.Lstat(records); err != nil || !info.IsDir() {
 			return sum, refusef("%s: --judge-only needs the records of a run", planDir)
 		}
+		if err := preflightPlan(ctx, plan, opts); err != nil {
+			return sum, err
+		}
 	} else {
 		if _, err := os.Lstat(records); err == nil {
 			return sum, refusef("%s already exists; trials run once, prepare a new plan to rerun", records)
+		}
+		if err := preflightPlan(ctx, plan, opts); err != nil {
+			return sum, err
 		}
 		if err := evalcore.MkdirPrivate(records); err != nil {
 			return sum, fmt.Errorf("persona eval run: %w", err)
@@ -112,6 +118,42 @@ func Run(ctx context.Context, planDir string, opts RunOptions) (RunSummary, erro
 		}
 	}
 	return sum, judgeAll(ctx, planDir, plan, roster, opts, &sum)
+}
+
+func preflightPlan(ctx context.Context, plan *Plan, opts RunOptions) error {
+	var tools []string
+	seen := map[string]bool{}
+	hasRubric := false
+	for _, c := range plan.Cases {
+		if c.Expect.Rubric != nil {
+			hasRubric = true
+		}
+		if opts.JudgeOnly || c.Expect.Outcome == nil {
+			continue
+		}
+		for _, g := range c.Expect.Outcome.CodeGraders {
+			if len(g.Command) == 0 || g.Command[0] == "" || seen[g.Command[0]] {
+				continue
+			}
+			seen[g.Command[0]] = true
+			tools = append(tools, g.Command[0])
+		}
+	}
+	if !opts.JudgeOnly {
+		if pr, ok := opts.Runner.(evalcore.PreflightRunner); ok {
+			if err := pr.Preflight(ctx, tools); err != nil {
+				return err
+			}
+		}
+	}
+	if hasRubric && (opts.JudgeOnly || opts.JudgeRunner != opts.Runner) {
+		if jpr, ok := opts.JudgeRunner.(evalcore.PreflightRunner); ok {
+			if err := jpr.Preflight(ctx, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // pinsDistinct reports a tier/model A/B: arms pinned to different models or

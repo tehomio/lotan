@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -356,5 +357,211 @@ func TestPruneDryRunOnReadOnlyStorePlansWithoutError(t *testing.T) {
 	}
 	if _, err := ro.Prune(ctx, bench.PruneOptions{MaxRuns: 1}); !errors.Is(err, bench.ErrReadOnly) {
 		t.Fatalf("real Prune on read-only store = %v, want ErrReadOnly", err)
+	}
+}
+
+// legacyDDL is the schema-v1 store as shipped before the additive columns.
+const legacyDDL = `
+CREATE TABLE bench_meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE bench_runs (
+	run_id TEXT PRIMARY KEY, dataset_id TEXT, dataset_version TEXT, matrix_name TEXT,
+	git_sha TEXT, harness TEXT, model TEXT, tier TEXT, repeats INTEGER, created_at TEXT,
+	status TEXT, verdict TEXT, verdict_reason TEXT, config_json TEXT);
+CREATE TABLE bench_arm_summaries (
+	run_id TEXT REFERENCES bench_runs(run_id) ON DELETE CASCADE, arm TEXT,
+	trials INTEGER, valid INTEGER, passed INTEGER, pass_rate REAL, wilson_lo REAL, wilson_hi REAL,
+	pass_at_k REAL, pass_pow_k REAL, mean_tokens REAL, mean_usd REAL, usd_known INTEGER,
+	mean_wall_ms REAL, mean_cache_hit_ratio REAL, pareto_optimal INTEGER,
+	PRIMARY KEY (run_id, arm));
+CREATE TABLE bench_trials (
+	run_id TEXT REFERENCES bench_runs(run_id) ON DELETE CASCADE, trial_id TEXT, task_id TEXT,
+	surface TEXT, arm TEXT, block_idx INTEGER, status TEXT, invalid_reason TEXT, passed INTEGER,
+	wall_ms INTEGER, turns INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+	cache_read_tokens INTEGER, cache_write_tokens INTEGER, total_tokens INTEGER,
+	cache_hit_ratio REAL, usd_cost REAL, final_text TEXT, trajectory_json TEXT, failures_json TEXT,
+	PRIMARY KEY (run_id, trial_id));
+CREATE TABLE bench_graders (
+	run_id TEXT, trial_id TEXT, grader_id TEXT, passed INTEGER, exit_code INTEGER,
+	timed_out INTEGER, output TEXT,
+	PRIMARY KEY (run_id, trial_id, grader_id),
+	FOREIGN KEY (run_id, trial_id) REFERENCES bench_trials(run_id, trial_id) ON DELETE CASCADE);
+CREATE TABLE bench_judgments (
+	run_id TEXT, trial_id TEXT, rubric_digest TEXT, status TEXT, score REAL, passed INTEGER,
+	criteria_json TEXT, error TEXT,
+	PRIMARY KEY (run_id, trial_id),
+	FOREIGN KEY (run_id, trial_id) REFERENCES bench_trials(run_id, trial_id) ON DELETE CASCADE);
+INSERT INTO bench_meta VALUES ('schema_version', '1');
+INSERT INTO bench_runs VALUES ('old-run', 'golden', '1', 'ablation-4', '', 'pi', 'm', 'balanced', 1,
+	'2025-01-02T03:04:05.000000000Z', 'complete', 'keep', 'r', '{}');
+INSERT INTO bench_arm_summaries VALUES ('old-run', 'bare', 1, 1, 1, 1, 0.2, 1, 1, 1, 100, 0.5, 1, 10, 0.4, 1);
+INSERT INTO bench_trials VALUES ('old-run', 't1', 'task', 'context', 'bare', 0, 'ok', '', 1, 10, 1,
+	1, 1, 0, 0, 100, 0.4, 0.5, 'text', '[]', '[]');
+`
+
+func legacyState(t *testing.T) string {
+	t.Helper()
+	state := t.TempDir()
+	db, err := sql.Open("sqlite", "file:"+bench.StorePath(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(legacyDDL); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestOpenReadOnlyReadsAnUnmigratedV1StoreWithDefaults(t *testing.T) {
+	ctx := context.Background()
+	state := legacyState(t)
+	ro, err := bench.OpenReadOnly(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ro.Close() }()
+	runs, err := ro.ListRuns(ctx)
+	if err != nil || len(runs) != 1 || runs[0].HarnessVersion != "" {
+		t.Fatalf("ListRuns = %+v, %v", runs, err)
+	}
+	run, err := ro.GetRun(ctx, "old-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, tr := run.Arms[0], run.Trials[0]
+	if a.MedianKnown || a.CostPerPassKnown || a.CacheKnown || a.EfficiencyKnown || a.MedianUSD != 0 || a.MeanUSD != 0.5 {
+		t.Errorf("legacy arm = %+v, want defaults for the new fields", a)
+	}
+	if tr.Error != "" || !tr.EfficiencyPassed {
+		t.Errorf("legacy trial = %+v, want error '' and efficiency_passed true", tr)
+	}
+	if _, err := ro.Prune(ctx, bench.PruneOptions{MaxRuns: 1, DryRun: true}); err != nil {
+		t.Errorf("dry-run prune of a legacy store: %v", err)
+	}
+	// The legacy row projects to a snapshot that infers cache telemetry from the ratio.
+	snap, err := bench.NewSnapshot(run, "old")
+	if err != nil || snap.Arms[0].CacheKnown == nil || !*snap.Arms[0].CacheKnown {
+		t.Errorf("legacy snapshot cache_known = %+v, %v; want true from the positive ratio", snap.Arms, err)
+	}
+}
+
+func TestOpenMigratesAdditivelyAndIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	state := legacyState(t)
+	for range 2 { // the second open finds every column present
+		s, err := bench.Open(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := s.GetRun(ctx, "old-run")
+		if err != nil || run.Arms[0].MeanUSD != 0.5 || !run.Trials[0].EfficiencyPassed {
+			t.Fatalf("legacy run after migration = %+v, %v", run, err)
+		}
+		_ = s.Close()
+	}
+	s, err := bench.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.SaveRun(ctx, fakeRun("new-run", time.Now())); err != nil {
+		t.Fatalf("SaveRun on a migrated store: %v", err)
+	}
+	db, err := sql.Open("sqlite", "file:"+bench.StorePath(state)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var v string
+	if err := db.QueryRow(`SELECT value FROM bench_meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != "1" {
+		t.Fatalf("schema_version = %q, %v; want 1", v, err)
+	}
+}
+
+func TestSaveRunRoundTripsTheAdditiveFields(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openStore(t)
+	run := fakeRun("run-add", time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC))
+	run.Trials[0].EfficiencyPassed, run.Trials[0].Error = false, "boom"
+	if err := s.SaveRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRun(ctx, "run-add")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.HarnessVersion != "1.2.3" {
+		t.Errorf("HarnessVersion = %q", got.HarnessVersion)
+	}
+	var full bench.ArmSummary
+	for _, a := range got.Arms {
+		if a.Arm == "full-baseline" {
+			full = a
+		}
+	}
+	if !full.MedianKnown || full.MedianUSD != 0.02 || !full.CostPerPassKnown || full.CostPerPassUSD != 0.02 ||
+		!full.CacheKnown || !full.EfficiencyKnown || full.EfficiencyPassRate != 1 {
+		t.Errorf("arm additive fields lost: %+v", full)
+	}
+	if got.Trials[0].Error != "boom" || got.Trials[0].EfficiencyPassed {
+		t.Errorf("trial additive fields lost: %+v", got.Trials[0])
+	}
+
+	for name, mutate := range map[string]func(*bench.ArmSummary){
+		"median_tokens": func(a *bench.ArmSummary) { a.MedianTokens = math.NaN() },
+		"median_usd":    func(a *bench.ArmSummary) { a.MedianUSD = math.Inf(1) },
+		"cost_per_pass": func(a *bench.ArmSummary) { a.CostPerPassUSD = math.NaN() },
+		"efficiency":    func(a *bench.ArmSummary) { a.EfficiencyPassRate = math.NaN() },
+	} {
+		bad := fakeRun("run-bad-"+name, time.Now())
+		mutate(&bad.Arms[0])
+		if err := s.SaveRun(ctx, bad); err == nil {
+			t.Errorf("SaveRun accepted a non-finite %s", name)
+		}
+	}
+}
+
+func TestOpenRefusesAFutureSchemaVersionWithoutMigrating(t *testing.T) {
+	state := legacyState(t)
+	path := bench.StorePath(state)
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE bench_meta SET value = '2' WHERE key = 'schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	if s, err := bench.Open(state); !errors.Is(err, bench.ErrSchemaVersion) {
+		if s != nil {
+			_ = s.Close()
+		}
+		t.Fatalf("Open of a v2 store = %v, want ErrSchemaVersion", err)
+	}
+
+	db, err = sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	rows, err := db.Query(`PRAGMA table_info(bench_trials)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			t.Fatal(err)
+		}
+		if name == "error" || name == "efficiency_passed" {
+			t.Errorf("column %q was added to a future-version store", name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 }

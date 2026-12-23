@@ -4,11 +4,12 @@ package itest_test
 
 // Seam 2: Hub <-> worker-mode strict-auth dispatch, leases, drain proxy, UI
 // API projection, server-hosted supervisor flows, two-phase epic closeout,
-// release-train gate and branch sync, and the epic acceptance gate
-// (IT-HUB-01..12). Every scenario runs the compiled lotan-server over a real
-// SQLite hub store and compiled lotan loops, stubbing only the external edges:
-// the shared Dolt tracker the hub dispatches from (DoltServer,
-// seam_hub_dolt_test.go), bd, hc, GitHub and the worker's agent.
+// release-train gate and branch sync, the epic acceptance gate, escaped-defect
+// ingest, soak rollback and circuit breakers (IT-HUB-01..13, IT-HUB-15). Every
+// scenario runs the compiled lotan-server over a real SQLite hub store and
+// compiled lotan loops, stubbing only the external edges: the shared Dolt
+// tracker the hub dispatches from (DoltServer, seam_hub_dolt_test.go), bd, hc,
+// GitHub and the worker's agent.
 
 import (
 	"bytes"
@@ -165,7 +166,7 @@ type hubLoop struct {
 	WorkerCommand []string
 	// MaxPanes is [zellij] max_panes; zero leaves the default.
 	MaxPanes int
-	// Interval is start's --interval; empty means one second.
+	// Interval is start's --interval; empty means 0.2s.
 	Interval string
 }
 
@@ -254,7 +255,7 @@ func killHeadlessPanes(e *Env) {
 // start starts `lotan loop` in the repository, ticking every Interval.
 func (h hubLoop) start(name string, extra ...string) *Proc {
 	h.e.t.Helper()
-	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", cmp.Or(h.Interval, "1")}, extra...)
+	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", cmp.Or(h.Interval, "0.2")}, extra...)
 	return h.e.Start(name, h.e.Repo, argv...)
 }
 
@@ -416,7 +417,10 @@ func hubDrainIDs(t testing.TB, s *Server) []string {
 // repository `lotan tick` refuses to select locally, while every `lotan
 // drain` verb is one admin-token call to the hub's shared drain API, which
 // keeps the drains in its SQLite store; a worker token is refused 403 with
-// an operator-facing hint.
+// an operator-facing hint. Drains are ordered by their drain bead's priority,
+// not their add order: a P0 drain added after a P2 drain is listed first by
+// the drain API and `lotan drain list|status`, and a one-slot worker is
+// leased its bead while the P2 drain waits.
 func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
@@ -425,21 +429,35 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#Worker-mode `lotan loop --hub-mode` and `lotan drain` hub proxy",
 			"openspec/specs/lotan/admission/spec.md#Explicit hub-worker mode without split-brain fallback",
+			"openspec/specs/lotan/admission/spec.md#Strict work-conserving drain priority",
 		},
 		RegressionBead: "lotan-tx9z",
 	})
+	const (
+		later  = "app-10" // a P2 drain, added first
+		urgent = "app-11" // a P0 drain, added after it
+	)
 	e := NewEnv(t)
-	e.InstallShim("bd", &BdState{Actor: "itest"})
+	p0 := 0
+	// The worker's own bd reads the bead the hub leases it.
+	e.InstallShim("bd", &BdState{Actor: "itest", Beads: []BdBead{{Record: beads.Record{
+		ID: urgent, Title: "urgent", Status: beads.StatusInProgress, IssueType: "task", Priority: &p0,
+	}, Assignee: "lotan-hub"}}})
 	dolt := StartDolt(t,
 		DoltIssue{ID: "app-7", Title: "ship", IssueType: "epic"},
 		DoltIssue{ID: "app-8", Title: "part", Parent: "app-7"},
 		DoltIssue{ID: "app-9", Title: "gated", Parent: "app-7", Labels: []string{"no-auto"}},
+		DoltIssue{ID: later, Title: "later", Priority: 2},
+		DoltIssue{ID: urgent, Title: "urgent", Priority: 0},
 	)
-	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt))
+	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt), "--dispatch-interval", "100ms")
 	workerToken := mintWorkerToken(t, s, "w1", hubRepoName)
 	workerTokenFile := filepath.Join(e.Root, "worker.token")
 	writeFile(t, workerTokenFile, workerToken+"\n", 0o600)
-	hubLoop{e: e, Address: s.Addr, TokenFile: workerTokenFile, AdminTokenFile: s.TokenFile, Worker: true, Dolt: dolt}.configure()
+	agentDir := filepath.Join(e.Root, "agent")
+	// One pane, so the worker takes exactly one lease once it starts.
+	hubLoop{e: e, Address: s.Addr, TokenFile: workerTokenFile, AdminTokenFile: s.TokenFile, Worker: true, Dolt: dolt, MaxPanes: 1,
+		WorkerCommand: []string{hubAgent(e, agentDir, urgent)}}.configure()
 
 	if res := e.Lotan(ctx, "tick"); res.Code != 2 || !strings.Contains(res.Stderr, "hub worker") {
 		t.Fatalf("lotan tick in a worker repository: exit %d stderr %q; want exit 2 naming hub worker mode", res.Code, res.Stderr)
@@ -455,7 +473,7 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 		{argv: []string{"list"}, stdout: "app-7 [epic] ceiling P2 ship it", want: []string{"app-7"}},
 		// One summary line, then the indented detail lines the hub's progress
 		// carries.
-		{argv: []string{"status", "app-7"}, stdout: "app-7 [epic] 0/2 closed, 2 workable, 0 blocked, 0 need a person\n  no-auto: app-9\n", want: []string{"app-7"}},
+		{argv: []string{"status", "app-7"}, stdout: "app-7 [epic] P0 0/2 closed, 2 workable, 0 blocked, 0 need a person\n  no-auto: app-9\n", want: []string{"app-7"}},
 		{argv: []string{"allow", "app-9", "--note", "ok"}, stdout: "allowed app-9", want: []string{"app-7+allow:app-9"}},
 		{argv: []string{"remove", "app-7", "--note", "done"}, stdout: "removed hub drain app-7", stderr: "--note is not recorded", want: []string{}},
 		{argv: []string{"add", "app-8"}, stdout: "added hub drain app-8", want: []string{"app-8"}},
@@ -501,6 +519,44 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 		t.Errorf("lotan --json drain add app-8 --if-absent: exit %d stdout %s (%v); want app-8 skipped with the hub's drain list", res.Code, res.Stdout, err)
 	}
 
+	// Drains are served by their drain bead's priority, not by when they were
+	// added: a P0 drain added after a P2 one is listed, reported and leased
+	// first.
+	for _, argv := range [][]string{{"remove", "app-8"}, {"add", later}, {"add", urgent}} {
+		if res := e.Lotan(ctx, append([]string{"drain"}, argv...)...); res.Code != 0 {
+			t.Fatalf("lotan drain %s: exit %d\nstderr: %s", strings.Join(argv, " "), res.Code, res.Stderr)
+		}
+	}
+	var ordered hubpb.HubDrainList
+	hubGet(t, s, hubRepoPath+"/drains", &ordered)
+	if d := ordered.GetDrains(); len(d) != 2 || d[0].GetBeadId() != urgent || d[0].GetRank() != 0 || d[0].GetProgress().GetRank() != 1 ||
+		d[1].GetBeadId() != later || d[1].GetRank() != 1 || d[1].GetProgress().GetRank() != 2 {
+		t.Fatalf("GET %s/drains = %v, want the P0 drain %s at rank 0 (progress.rank 1) ahead of the earlier-added P2 drain %s", hubRepoPath, d, urgent, later)
+	}
+	res = e.Lotan(ctx, "drain", "list")
+	if i, j := strings.Index(res.Stdout, urgent+" [bead]"), strings.Index(res.Stdout, later+" [bead]"); res.Code != 0 || i < 0 || j < i {
+		t.Errorf("lotan drain list: exit %d\nstdout: %s\nwant %s listed before %s", res.Code, res.Stdout, urgent, later)
+	}
+	res = e.Lotan(ctx, "drain", "status")
+	if i, j := strings.Index(res.Stdout, urgent+" [bead] P0"), strings.Index(res.Stdout, later+" [bead] P2"); res.Code != 0 || i < 0 || j < i {
+		t.Errorf("lotan drain status: exit %d\nstdout: %s\nwant %s (P0) reported before %s (P2)", res.Code, res.Stdout, urgent, later)
+	}
+	res = e.Lotan(ctx, "--json", "drain", "status")
+	ordered.Reset()
+	if err := (protojson.UnmarshalOptions{}).Unmarshal([]byte(res.Stdout), &ordered); err != nil || res.Code != 0 ||
+		len(ordered.GetDrains()) != 2 || ordered.GetDrains()[0].GetBeadId() != urgent || ordered.GetDrains()[0].GetProgress().GetRank() != 1 {
+		t.Errorf("lotan --json drain status: exit %d (%v)\nstdout: %s\nwant %s first with progress.rank 1", res.Code, err, res.Stdout, urgent)
+	}
+	// A one-slot worker gets the P0 drain's bead; the P2 drain waits for the
+	// slot the P0 run holds.
+	installLifecycle(e)
+	hubLoop{e: e}.start("lotan loop (worker)")
+	leaseWith(t, s, urgent, 1, "active", "")
+	WaitFor(t, hubWait, "the worker to spawn the leased pane", func() bool { return agentStarts(agentDir) == 1 })
+	if got := leasesOf(t, s, later); len(got) != 0 {
+		t.Errorf("leases of the P2 drain %s = %v while the one slot is busy, want none", later, got)
+	}
+
 	// The admin token comes from --hub-token-file, else
 	// $LOTAN_HUB_ADMIN_TOKEN_FILE, else [server] admin_token_file; a worker
 	// token is refused 403 with a hint naming all three.
@@ -514,9 +570,9 @@ func TestITHubWorkerModeDrainProxyAndTickRefusal(t *testing.T) {
 			t.Errorf("lotan drain list with a worker token: stderr %q, want it to mention %q", res.Stderr, want)
 		}
 	}
-	if res := e.Lotan(ctx, "drain", "list", "--hub-token-file", s.TokenFile); res.Code != 0 || !strings.Contains(res.Stdout, "app-8") {
-		t.Errorf("lotan drain list --hub-token-file <admin>: exit %d\nstdout: %s\nstderr: %s; want the flag to win and list app-8",
-			res.Code, res.Stdout, res.Stderr)
+	if res := e.Lotan(ctx, "drain", "list", "--hub-token-file", s.TokenFile); res.Code != 0 || !strings.Contains(res.Stdout, urgent) {
+		t.Errorf("lotan drain list --hub-token-file <admin>: exit %d\nstdout: %s\nstderr: %s; want the flag to win and list %s",
+			res.Code, res.Stdout, res.Stderr, urgent)
 	}
 }
 
@@ -637,7 +693,7 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 	_, client := startHubConductor(t, e, s, func(string) {
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
-		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
 			res := e.Lotan(t.Context(), "--json", "status")
 			return strings.Contains(res.Stdout, question)
 		})
@@ -698,7 +754,9 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 // /api/v1/clients/{id}/pane-digests and the HubService.PaneDigest RPC relay
 // over the conductor's Connect stream and return the lowercase SHA-256 of the
 // run's pane screen — never the screen text or a secret planted in it — and
-// an unauthenticated PaneDigest call is refused.
+// an unauthenticated PaneDigest call is refused. The same relay serves the
+// client's stored benchmark runs read-only, and an unauthenticated read is
+// refused.
 func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 	t.Parallel()
 	itest.Register(t, itest.Scenario{
@@ -707,6 +765,7 @@ func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/web/spec.md#Hub `PaneDigest` gRPC RPC and HTTP relay returning SHA-256 screen hashes only",
 			"openspec/specs/lotan/worker/spec.md#Conductor-side local multiplexer screen hashing for `PaneDigest`",
+			"openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI",
 		},
 		RegressionBead: "lotan-9fmf",
 	})
@@ -767,6 +826,46 @@ func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 	}
 	if strings.Contains(s.Output(), "itest-secret") {
 		t.Fatal("lotan-server logged the pane's screen text")
+	}
+
+	// ---- the benchmark relay ---------------------------------------------------
+	paths := e.Lotan(t.Context(), "--json", "config", "--paths")
+	var dirs struct {
+		StateDir string `json:"effective_state_dir"`
+	}
+	if err := json.Unmarshal([]byte(paths.Stdout), &dirs); err != nil || dirs.StateDir == "" {
+		t.Fatalf("lotan config --paths = %v\n%s%s", err, paths.Stdout, paths.Stderr)
+	}
+	seedBenchRun(t, dirs.StateDir, "run-itest", "golden")
+	benchPath := "/api/v1/clients/" + client.GetClientId() + "/benchmarks"
+	benchGet := func(path string, into proto.Message) {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodGet, path, s.Token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", path, code, body)
+		}
+		if bytes.Contains(body, []byte(benchTranscript)) || bytes.Contains(body, []byte(benchTrialError)) {
+			t.Fatalf("GET %s leaks a trial's transcript or error: %s", path, body)
+		}
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, into); err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+	}
+	var list hubpb.BenchListResult
+	benchGet(benchPath, &list)
+	if runs := list.GetRuns(); len(runs) != 1 || runs[0].GetId() != "run-itest" || runs[0].GetHarnessVersion() != "1.11.0" {
+		t.Fatalf("GET %s = %v, want the stored run with its harness version", benchPath, &list)
+	}
+	var detail hubpb.BenchRunDetail
+	benchGet(benchPath+"/runs/run-itest", &detail)
+	if arms := detail.GetArms(); len(arms) != 2 || !arms[0].GetMedianKnown() || arms[0].GetMedianTokens() != 90 || !arms[0].GetCostPerPassKnown() || !arms[0].GetEfficiencyKnown() {
+		t.Fatalf("GET %s/runs/run-itest = %v, want both arms with median, cost-per-pass and efficiency", benchPath, &detail)
+	}
+	if code, body := hubCall(t, s, http.MethodGet, benchPath, "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET %s = %d %s, want 401", benchPath, code, body)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, benchPath, s.Token, nil); code != http.StatusMethodNotAllowed && code != http.StatusNotFound {
+		t.Fatalf("POST %s = %d %s, want no mutation route", benchPath, code, body)
 	}
 }
 
@@ -933,7 +1032,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: []BdBead{{Record: beads.Record{
 		ID: hubRun, Title: "one", Status: beads.StatusInProgress, IssueType: "task", Priority: &p,
 	}, Assignee: "lotan-hub"}}})
-	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt), "--dispatch-interval", "200ms")
+	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt), "--dispatch-interval", "100ms")
 	tokenFile := filepath.Join(e.Root, "worker.token")
 	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
 	agentDir := filepath.Join(e.Root, "agent")
@@ -1827,7 +1926,7 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
 		forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
 	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg,
-		"--dispatch-interval", "200ms", "--closeout-interval", "200ms")
+		"--dispatch-interval", "100ms", "--closeout-interval", "100ms")
 	tokenFile := filepath.Join(e.Root, "worker.token")
 	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
 	agentDir := filepath.Join(e.Root, "agent")
@@ -1912,7 +2011,7 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 	res := e.Lotan(ctx, "drain", "status", epic, "--hub-token-file", s.TokenFile)
 	lines := strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n")
 	wantCloseout := fmt.Sprintf("  closeout: post-merge (PR #%d", prs[0].Number)
-	if res.Code != 0 || len(lines) < 3 || !strings.HasPrefix(lines[0], epic+" [epic] 1/3 closed, ") ||
+	if res.Code != 0 || len(lines) < 3 || !strings.HasPrefix(lines[0], epic+" [epic] P1 1/3 closed, ") ||
 		!strings.HasPrefix(lines[1], wantCloseout) || !slices.Contains(lines, "  post-merge: "+strings.Join(wantPostMerge, ", ")) ||
 		strings.Contains(res.Stdout, "wedged:") {
 		t.Fatalf("worker-mode lotan drain status %s: exit %d\nstdout: %s\nstderr: %s\nwant the summary line, %q... and the post-merge line, no wedged line",
@@ -2074,9 +2173,9 @@ timeout = "10s"
 
 [release_train]
 watch = true
-watch_interval = "300ms"
+watch_interval = "100ms"
 sync_held_prs = true
-sync_interval = "300ms"
+sync_interval = "100ms"
 
 [dependencies]
 authors = ["renovate[bot]", "dependabot[bot]"]
@@ -3190,6 +3289,552 @@ target_repo = %q
 	}
 }
 
+// ---- IT-HUB-15 --------------------------------------------------------------
+
+// waitKind waits for a wake of flow and kind and returns it.
+func (h *hubSupervisorStream) waitKind(t testing.TB, flow, kind string) *hubpb.SupervisorWake {
+	t.Helper()
+	var found *hubpb.SupervisorWake
+	WaitFor(t, hubWait, "a "+flow+"/"+kind+" wake", func() bool {
+		for _, w := range h.snapshot() {
+			if w.GetFlow() == flow && w.GetKind() == kind {
+				found = w
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// hubDefectRow is one defect of GET /api/v1/repos/{repoId}/defects.
+type hubDefectRow struct {
+	DefectID   string `json:"defectId"`
+	HubRepoID  string `json:"hubRepoId"`
+	SourceKind string `json:"sourceKind"`
+	Severity   string `json:"severity"`
+	Status     string `json:"status"`
+	Title      string `json:"title"`
+	BeadID     string `json:"beadId"`
+	SoakID     string `json:"soakId"`
+}
+
+// hubDefectOrigin is the origin of GET /api/v1/repos/{repoId}/defects/{defectId}.
+type hubDefectOrigin struct {
+	Epic       string `json:"epic"`
+	Bead       string `json:"bead"`
+	Commit     string `json:"commit"`
+	Confidence string `json:"confidence"`
+}
+
+func hubDefectOriginOf(t testing.TB, s *Server, defectID string) hubDefectOrigin {
+	t.Helper()
+	var out struct {
+		Defect struct {
+			Origin hubDefectOrigin `json:"origin"`
+		} `json:"defect"`
+	}
+	hubGetJSON(t, s, hubRepoPath+"/defects/"+defectID, &out)
+	return out.Defect.Origin
+}
+
+// hubDefects is the repository's defect list and breaker state.
+type hubDefects struct {
+	Status struct {
+		StormPaused bool `json:"stormPaused"`
+		Halted      bool `json:"halted"`
+	} `json:"status"`
+	Defects []hubDefectRow `json:"defects"`
+}
+
+func listHubDefects(t testing.TB, s *Server, token string) hubDefects {
+	t.Helper()
+	code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/defects", token, nil)
+	var out hubDefects
+	if code != http.StatusOK || json.Unmarshal(body, &out) != nil {
+		t.Fatalf("GET %s/defects = %d %s, want 200", hubRepoPath, code, body)
+	}
+	return out
+}
+
+// defectWhere is the one listed defect match accepts.
+func (d hubDefects) defectWhere(t testing.TB, desc string, match func(hubDefectRow) bool) hubDefectRow {
+	t.Helper()
+	var found []hubDefectRow
+	for _, row := range d.Defects {
+		if match(row) {
+			found = append(found, row)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("defects matching %s: %+v, want exactly one (all: %+v)", desc, found, d.Defects)
+	}
+	return found[0]
+}
+
+// hubSoakRows is GET /api/v1/repos/{repoId}/soaks, newest first.
+func hubSoakRows(t testing.TB, s *Server) []struct{ SoakID, DeploySHA, PreviousSHA, Status string } {
+	t.Helper()
+	var out struct {
+		Soaks []struct {
+			SoakID      string `json:"soakId"`
+			DeploySHA   string `json:"deploySha"`
+			PreviousSHA string `json:"previousSha"`
+			Status      string `json:"status"`
+		} `json:"soaks"`
+	}
+	hubGetJSON(t, s, hubRepoPath+"/soaks", &out)
+	rows := make([]struct{ SoakID, DeploySHA, PreviousSHA, Status string }, 0, len(out.Soaks))
+	for _, sk := range out.Soaks {
+		rows = append(rows, struct{ SoakID, DeploySHA, PreviousSHA, Status string }{sk.SoakID, sk.DeploySHA, sk.PreviousSHA, sk.Status})
+	}
+	return rows
+}
+
+// hubHolds is the repository's release-train deploy and release holds.
+func hubHolds(t testing.TB, s *Server) (deployHold, releaseHold bool) {
+	t.Helper()
+	var rt struct {
+		DeployHold  bool `json:"deployHold"`
+		ReleaseHold bool `json:"releaseHold"`
+	}
+	hubGetJSON(t, s, hubRepoPath+"/release-train", &rt)
+	return rt.DeployHold, rt.ReleaseHold
+}
+
+// sentryDefectPayload is a Sentry issue-alert webhook delivery of one event.
+// deploySHA, when set, is the event's deploy_sha tag.
+func sentryDefectPayload(eventID, errType, value, function, deploySHA string) map[string]any {
+	tags := [][]string{{"environment", "production"}}
+	if deploySHA != "" {
+		tags = append(tags, []string{"deploy_sha", deploySHA})
+	}
+	return map[string]any{
+		"action":  "triggered",
+		"project": "web",
+		"data": map[string]any{"event": map[string]any{
+			"event_id": eventID, "level": "fatal", "environment": "production", "tags": tags,
+			"message": "checkout failed for alice@example.com with Authorization: Bearer sk-live-0123456789abcdef0123456789",
+			"exception": map[string]any{"values": []any{map[string]any{
+				"type": errType, "value": value,
+				"stacktrace": map[string]any{"frames": []any{map[string]any{
+					"filename": "app/checkout.ts", "function": function, "lineno": 42, "in_app": true,
+				}}},
+			}}},
+		}},
+	}
+}
+
+// TestITHubDefectIngestSoakRollbackBreakersAndRetro: a lotan-server hosting
+// [flows.defects] beside [flows.alerts], with per-source defect webhook
+// secrets and a trusted deploy adapter declaring verify_command,
+// rollback_command and a soak window, over the Dolt double. A Sentry event
+// is admitted only on its own route with its own secret, redacted of secrets
+// and PII before it is stored or framed as <untrusted-flow-data> evidence on
+// a repro-first forward-fix bead; its escape retro links that bead caused-by
+// to the confirmed epic and backfills the defect's origin, and files a
+// caused-by sibling bead and a human-gated Tier-2 guardrail bead. A Grafana alert on the alert
+// webhook adopts the open alert bead instead of filing a duplicate. A
+// soak-correlated event collapses onto one deploy regression, rolls the
+// runtime back to the previous commit and sets deploy_hold and release_hold;
+// its forward-fix bead is linked caused-by to the epic of the deploy bead the
+// soak recorded, while a deploy mapping to no epic falls back to its commit
+// as legacy-unattributed.
+// Then the per-repo open-defect cap suppresses a drain, a fingerprint storm
+// pauses drains until a human admin (never a supervisor) resumes, and a
+// deploy whose smoke check and rollback both fail halts the repository until
+// an operator rollback and resume. main is never reverted.
+func TestITHubDefectIngestSoakRollbackBreakersAndRetro(t *testing.T) {
+	t.Parallel()
+	itest.Register(t, itest.Scenario{
+		ID:       "IT-HUB-15",
+		Boundary: "hub",
+		SpecRefs: []string{
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Canonical runtime defect ingestion with secret/PII redaction and taint framing",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Post-deploy smoke verification, soak window, and autonomous roll-forward runtime rollback",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Four deterministic defect circuit breakers and durable migration v7 store",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Mandatory originating-epic caused-by attribution on Dolt and defect beads",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Caused-by escape retro, sibling-defect sweep, and two-tier guardrail updater",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Authenticated defect, soak, retro, storm-resume, and runtime rollback HTTP APIs",
+		},
+	})
+	e := NewEnv(t)
+	const (
+		epic       = "app-epic1"
+		deployBead = "app-deploy1"
+		alertBead  = "app-noisy1"
+	)
+	dolt := StartDolt(t,
+		DoltIssue{ID: epic, Title: "Checkout revamp", IssueType: "epic"},
+		DoltIssue{ID: deployBead, Title: "Deploy the checkout revamp", IssueType: "task", Parent: epic, Labels: []string{"deploy"}},
+		DoltIssue{ID: alertBead, Title: "Disk pressure on db-1 (needs a bigger volume)", Labels: []string{"source:grafana"}},
+	)
+	// The hub deploys only commits that are on main.
+	commit := func(subject string) string {
+		e.Git("commit", "--quiet", "--allow-empty", "-m", subject)
+		return e.Git("rev-parse", "HEAD")
+	}
+	sha1, sha2, sha3 := commit("chore: first release"), commit("feat: cart totals"), commit("chore: third release")
+	e.Git("push", "--quiet", "origin", "main")
+	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
+
+	secrets := map[string]string{"sentry": "itest-sentry-secret", "otel": "itest-otel-secret", "revert": "itest-revert-secret", "grafana": "itest-grafana-secret"}
+	secretFile := func(name string) string {
+		path := filepath.Join(e.Root, "secrets", name)
+		writeFile(t, path, secrets[name]+"\n", 0o600)
+		return path
+	}
+	// The trusted adapter: the deploy always succeeds; the smoke check and the
+	// rollback log their commits and fail while their marker file exists.
+	deployLog := filepath.Join(e.Root, "deploy.log")
+	verifyFails, rollbackFails := filepath.Join(e.Root, "verify-fails"), filepath.Join(e.Root, "rollback-fails")
+	deployScript, verifyScript, rollbackScript := filepath.Join(e.Root, "deploy"), filepath.Join(e.Root, "verify"), filepath.Join(e.Root, "rollback")
+	writeFile(t, deployScript, "#!/bin/sh\nexit 0\n", 0o700)
+	writeFile(t, verifyScript, "#!/bin/sh\nprintf 'verify %s\\n' \"$LOTAN_DEPLOY_SHA\" >> \"$1\"\n[ -e \"$2\" ] && exit 1\nexit 0\n", 0o700)
+	writeFile(t, rollbackScript, "#!/bin/sh\nprintf 'rollback %s from %s\\n' \"$LOTAN_ROLLBACK_TARGET_SHA\" \"$LOTAN_FAILED_DEPLOY_SHA\" >> \"$1\"\n[ -e \"$2\" ] && exit 1\nexit 0\n", 0o700)
+	supCfg := filepath.Join(e.Root, "supervisor.toml")
+	writeFile(t, supCfg, fmt.Sprintf(`[flows.defects]
+enabled = true
+[flows.alerts]
+enabled = true
+
+[defects]
+drain_mode = "bead-only"
+max_open_defects_per_repo = 4
+storm_threshold = 5
+storm_window = "1h"
+storm_cooldown = "24h"
+
+[defects.webhooks.sentry-prod]
+mapper = "sentry"
+secret_file = %q
+target_repo = %[5]q
+
+[defects.webhooks.otel-prod]
+mapper = "otel"
+secret_file = %[2]q
+target_repo = %[5]q
+
+[defects.webhooks.reverts]
+mapper = "git-revert"
+secret_file = %[3]q
+target_repo = %[5]q
+
+[alerts.webhooks.grafana]
+secret_file = %[4]q
+target_repo = %[5]q
+
+[deploy]
+default_adapter = "web"
+
+[deploy.adapters.web]
+command = [%[6]q]
+timeout = "30s"
+verify_command = [%[7]q, %[9]q, %[10]q]
+rollback_command = [%[8]q, %[9]q, %[11]q]
+soak_window = "10m"
+`, secretFile("sentry"), secretFile("otel"), secretFile("revert"), secretFile("grafana"), hubRepoName,
+		deployScript, verifyScript, rollbackScript, deployLog, verifyFails, rollbackFails), 0o600)
+
+	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg)
+	waitHubRepo(t, s)
+	sup := connectHubSupervisor(t, s, "sup-defects")
+	workerToken := mintWorkerToken(t, s, "itest-worker", hubRepoName)
+	supToken := func() string {
+		code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, map[string]any{"name": "sup", "role": "supervisor", "repos": []string{hubRepoName}})
+		var minted struct {
+			Token string `json:"token"`
+		}
+		if (code != http.StatusOK && code != http.StatusCreated) || json.Unmarshal(body, &minted) != nil || minted.Token == "" {
+			t.Fatalf("mint supervisor token = %d %s", code, body)
+		}
+		return minted.Token
+	}()
+	type ingestReply struct {
+		Recorded   int `json:"recorded"`
+		Correlated int `json:"correlated"`
+		Defects    []struct {
+			DefectID string `json:"defectId"`
+			Status   string `json:"status"`
+			BeadID   string `json:"beadId"`
+		} `json:"defects"`
+	}
+	ingest := func(source, token string, payload any) ingestReply {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodPost, "/api/v1/defects/ingest/"+source, token, payload)
+		var out ingestReply
+		if code != http.StatusOK || json.Unmarshal(body, &out) != nil || out.Recorded != 1 {
+			t.Fatalf("POST defects/ingest/%s = %d %s, want 200 recording one event", source, code, body)
+		}
+		return out
+	}
+
+	// ---- per-source token isolation ----
+	const sentryHook = "/api/v1/defects/ingest/sentry-prod"
+	first := sentryDefectPayload("evt-checkout-1", "TypeError", "cannot read id of undefined", "submit", "")
+	for _, c := range []struct {
+		name, method, path, token string
+		want                      int
+	}{
+		{"no token", http.MethodPost, sentryHook, "", http.StatusUnauthorized},
+		{"a wrong token", http.MethodPost, sentryHook, "itest-nope", http.StatusUnauthorized},
+		{"another source's secret", http.MethodPost, sentryHook, secrets["otel"], http.StatusUnauthorized},
+		{"its secret on another source", http.MethodPost, "/api/v1/defects/ingest/otel-prod", secrets["sentry"], http.StatusUnauthorized},
+		{"its secret on another route", http.MethodGet, "/api/v1/repos", secrets["sentry"], http.StatusUnauthorized},
+		{"a worker token", http.MethodPost, sentryHook, workerToken, http.StatusForbidden},
+	} {
+		var body any
+		if c.method == http.MethodPost {
+			body = first
+		}
+		if code, out := hubCall(t, s, c.method, c.path, c.token, body); code != c.want {
+			t.Errorf("%s %s with %s = %d %s, want %d", c.method, c.path, c.name, code, out, c.want)
+		}
+	}
+
+	// ---- ingest: redaction, taint framing and a repro-first bead ----
+	got := ingest("sentry-prod", secrets["sentry"], first)
+	if len(got.Defects) != 1 || got.Defects[0].BeadID == "" || got.Defects[0].Status != "remediating" {
+		t.Fatalf("Sentry ingest defects %+v, want one remediating defect with a forward-fix bead", got.Defects)
+	}
+	checkout, checkoutBead := got.Defects[0].DefectID, got.Defects[0].BeadID
+	rows := hubAuditRows(t, s, "defect.ingest")
+	if !slices.Contains(rows, "ok:") || !slices.ContainsFunc(rows, func(r string) bool { return strings.HasPrefix(r, "denied:") }) {
+		t.Errorf("defect.ingest audit rows %v, want an ok row and the worker's denied row", rows)
+	}
+	code, body := hubCall(t, s, http.MethodGet, hubRepoPath+"/defects/"+checkout, s.Token, nil)
+	if code != http.StatusOK || !strings.Contains(string(body), "REDACTED") {
+		t.Fatalf("GET defects/%s = %d %s, want 200 with the stored event redacted", checkout, code, body)
+	}
+	bead, _ := dolt.Issue(checkoutBead)
+	for where, text := range map[string]string{"the stored defect": string(body), "the forward-fix bead": bead.Title + bead.Description} {
+		if strings.Contains(text, "alice@example.com") || strings.Contains(text, "sk-live-") {
+			t.Errorf("%s leaked a secret or PII:\n%s", where, text)
+		}
+	}
+	if !strings.Contains(bead.Description, "<untrusted-flow-data>") || bead.IssueType != "bug" ||
+		!slices.Contains(bead.Labels, "defect") || !slices.Contains(bead.Labels, "defect:repro-required") {
+		t.Errorf("forward-fix bead %s = %+v, want a repro-required defect bug framing its evidence as <untrusted-flow-data>", checkoutBead, bead)
+	}
+	// The event named no deploy and no soak exists yet: it correlates against
+	// repository HEAD (mainSHA, which predates any epic) and falls back to
+	// legacy-unattributed until the retro confirms the epic.
+	if len(bead.CausedBy) != 0 || !slices.Contains(bead.Labels, "legacy-unattributed") ||
+		!strings.Contains(bead.Metadata, `"origin_commit":"`+mainSHA+`"`) ||
+		!strings.Contains(bead.Metadata, `"origin_confidence":"legacy-unattributed"`) {
+		t.Errorf("forward-fix bead %s caused-by %v, labels %v, metadata %s; want legacy-unattributed on %s before the retro", checkoutBead, bead.CausedBy, bead.Labels, bead.Metadata, mainSHA)
+	}
+
+	// ---- escape retro: caused-by sibling bead and a human-gated Tier-2 bead ----
+	retro := map[string]any{
+		"schema": "lotan.defect.retro/v1", "defect_id": checkout, "hub_repo_id": hubRepoName,
+		"origin_epic": epic, "origin_confidence": "confirmed", "escape_stage": "over-mocked-test", "escape_class": "unchecked-id",
+		"root_cause_summary": "the checkout submit read an id the cart had not loaded",
+		"tier2_eligible":     true, "tier2_trigger_reason": "severity:p0",
+		"sibling_findings": []any{map[string]any{"file": "app/cart.ts", "line": 17, "symbol": "total", "summary": "the cart total reads the same unchecked id"}},
+		"guardrail_proposals": []any{
+			map[string]any{"tier": 1, "kind": "test", "target_path": "app/checkout.test.ts", "rationale": "pin the unloaded-cart submit"},
+			map[string]any{"tier": 2, "kind": "lint", "target_path": ".eslintrc.json", "rationale": "forbid unchecked optional id reads"},
+		},
+	}
+	var filed struct {
+		SiblingsFiled int      `json:"siblingsFiled"`
+		SiblingBeads  []string `json:"siblingBeads"`
+		Tier2Eligible bool     `json:"tier2Eligible"`
+		Tier2BeadID   string   `json:"tier2BeadId"`
+	}
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/defects/"+checkout+"/retro", supToken, retro)
+	if code != http.StatusOK || json.Unmarshal(body, &filed) != nil || filed.SiblingsFiled != 1 || len(filed.SiblingBeads) != 1 || !filed.Tier2Eligible || filed.Tier2BeadID == "" {
+		t.Fatalf("supervisor POST retro = %d %s, want one filed sibling and a Tier-2 guardrail bead", code, body)
+	}
+	sibling, _ := dolt.Issue(filed.SiblingBeads[0])
+	if !slices.Equal(sibling.CausedBy, []string{epic}) || !slices.Contains(sibling.Labels, "defect:repro-required") || !strings.Contains(sibling.Metadata, `"origin_epic":"`+epic+`"`) {
+		t.Errorf("sibling bead %+v, want caused-by %s with metadata.defect_origin naming it", sibling, epic)
+	}
+	guard, _ := dolt.Issue(filed.Tier2BeadID)
+	if !slices.Equal(guard.CausedBy, []string{epic}) || !slices.Contains(guard.Labels, "gate:ready-pr") || !slices.Contains(guard.Labels, "guardrail:tier2") || slices.Contains(guard.Labels, "merged-pr") {
+		t.Errorf("Tier-2 guardrail bead %+v, want caused-by %s, gate:ready-pr and guardrail:tier2, never merged-pr", guard, epic)
+	}
+	if is, _ := dolt.Issue(epic); is.Status != "open" {
+		t.Errorf("the caused-by epic is %s, want it untouched and open", is.Status)
+	}
+	primary, _ := dolt.Issue(checkoutBead)
+	if !slices.Equal(primary.CausedBy, []string{epic}) || slices.Contains(primary.Labels, "legacy-unattributed") ||
+		!strings.Contains(primary.Metadata, `"origin_epic":"`+epic+`"`) ||
+		!strings.Contains(primary.Metadata, `"origin_confidence":"confirmed"`) {
+		t.Errorf("primary defect bead %s caused-by %v, labels %v, metadata %s; want the retro to link it caused-by %s with a confirmed defect_origin and clear legacy-unattributed", checkoutBead, primary.CausedBy, primary.Labels, primary.Metadata, epic)
+	}
+	if o := hubDefectOriginOf(t, s, checkout); o.Epic != epic || o.Confidence != "confirmed" {
+		t.Errorf("defect %s origin %+v, want the retro's confirmed epic %s backfilled", checkout, o, epic)
+	}
+
+	// ---- Grafana through the alert webhook adopts the open alert bead ----
+	before := len(dolt.Issues())
+	if code, body := hubCall(t, s, http.MethodPost, "/api/v1/alerts/webhook/grafana", secrets["grafana"], grafanaPayload("firing", "fp-disk", "Disk pressure on db-1")); code != http.StatusOK {
+		t.Fatalf("POST alerts/webhook/grafana = %d %s, want 200", code, body)
+	}
+	disk := listHubDefects(t, s, s.Token).defectWhere(t, "the Grafana alert", func(d hubDefectRow) bool { return d.SourceKind == "alertmanager" })
+	if disk.BeadID != alertBead || len(dolt.Issues()) != before {
+		t.Errorf("Grafana defect bead %q with %d beads (was %d), want the open alert bead %s adopted and no new bead", disk.BeadID, len(dolt.Issues()), before, alertBead)
+	}
+	if is, _ := dolt.Issue(alertBead); !slices.ContainsFunc(is.Labels, func(l string) bool { return strings.HasPrefix(l, "defect-fp:") }) {
+		t.Errorf("alert bead labels %v, want its defect-fp: fingerprint label", is.Labels)
+	}
+
+	// ---- smoke + soak: a soak-correlated defect rolls the runtime back ----
+	type deployReply struct {
+		Error      string `json:"error"`
+		PostDeploy *struct {
+			SoakID string `json:"soakId"`
+			Status string `json:"status"`
+		} `json:"postDeploy"`
+	}
+	deploy := func(sha, bead string) (int, deployReply) {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/deploy", s.Token, map[string]any{"adapter": "web", "beadId": bead, "deploySha": sha, "previousSha": sha1})
+		var out deployReply
+		_ = json.Unmarshal(body, &out)
+		return code, out
+	}
+	code, dep := deploy(sha2, deployBead)
+	if code != http.StatusOK || dep.PostDeploy == nil || dep.PostDeploy.Status != "soaking" {
+		t.Fatalf("deploy %s = %d %+v (post-deploy %+v), want 200 with a verified deploy soaking", sha2, code, dep, dep.PostDeploy)
+	}
+	soakID := dep.PostDeploy.SoakID
+	regression := ingest("sentry-prod", secrets["sentry"], sentryDefectPayload("evt-cart-1", "RangeError", "cart index out of range", "render", sha2))
+	if regression.Correlated != 1 {
+		t.Errorf("soak-window event %+v, want it collapsed onto the deploy regression", regression)
+	}
+	sup.waitKind(t, "defects", "defect-soak-rolled-back")
+	soaks := hubSoakRows(t, s)
+	if len(soaks) != 1 || soaks[0].SoakID != soakID || soaks[0].Status != "rolled_back" || soaks[0].PreviousSHA != sha1 {
+		t.Errorf("soaks %+v, want %s rolled back to %s", soaks, soakID, sha1)
+	}
+	if dh, rh := hubHolds(t, s); !dh || !rh {
+		t.Errorf("holds after the soak rollback: deploy=%v release=%v, want both set", dh, rh)
+	}
+	if out, _ := os.ReadFile(deployLog); !strings.Contains(string(out), "rollback "+sha1+" from "+sha2) {
+		t.Errorf("deploy log %q, want rollback_command run toward %s from %s", out, sha1, sha2)
+	}
+	fix := listHubDefects(t, s, s.Token).defectWhere(t, "the deploy regression", func(d hubDefectRow) bool { return d.SoakID == soakID })
+	if fix.BeadID == "" || fix.Status != "remediating" || !strings.HasPrefix(fix.Title, "Deploy regression") {
+		t.Errorf("deploy regression defect %+v, want one remediating forward-fix bead", fix)
+	}
+	fixBead, _ := dolt.Issue(fix.BeadID)
+	if !slices.Equal(fixBead.CausedBy, []string{epic}) || !strings.Contains(fixBead.Metadata, `"origin_epic":"`+epic+`"`) ||
+		!strings.Contains(fixBead.Metadata, `"origin_commit":"`+sha2+`"`) || slices.Contains(fixBead.Labels, "legacy-unattributed") {
+		t.Errorf("deploy regression bead %+v, want caused-by %s (the deploy bead's epic) with defect_origin at %s", fixBead, epic, sha2)
+	}
+	if code, out := deploy(sha3, ""); code != http.StatusConflict || out.Error != "deploy-hold" {
+		t.Errorf("deploy under deploy_hold = %d %+v, want 409 deploy-hold", code, out)
+	}
+
+	// ---- breaker: the open-defect cap suppresses the next drain ----
+	otel := map[string]any{"resourceLogs": []any{map[string]any{
+		"resource": map[string]any{"attributes": []any{map[string]any{"key": "service.name", "value": map[string]any{"stringValue": "payments"}}}},
+		"scopeLogs": []any{map[string]any{"logRecords": []any{map[string]any{
+			"severityNumber": 17, "body": map[string]any{"stringValue": "payment worker crashed"},
+			"attributes": []any{map[string]any{"key": "exception.type", "value": map[string]any{"stringValue": "PanicError"}}},
+		}}}},
+	}}}
+	if capped := ingest("otel-prod", secrets["otel"], otel); capped.Defects[0].BeadID != "" {
+		t.Errorf("an OTel defect past the open-defect cap filed bead %s", capped.Defects[0].BeadID)
+	}
+	sup.waitKind(t, "defects", "defect-cap-reached")
+
+	// ---- breaker: a fingerprint storm pauses drains until a human resumes ----
+	ingest("reverts", secrets["revert"], map[string]any{
+		"repo": hubRepoName, "id": "4444444444444444444444444444444444444444",
+		"message": "Revert \"feat: cart totals\"\n\nThis reverts commit " + sha2 + ".",
+	})
+	sup.waitKind(t, "defects", "defect-storm-paused")
+	if st := listHubDefects(t, s, supToken).Status; !st.StormPaused {
+		t.Errorf("breaker state %+v after the storm, want storm_paused (read by the supervisor)", st)
+	}
+	resume := hubRepoPath + "/defects/resume"
+	if code, out := hubCall(t, s, http.MethodPost, resume, supToken, map[string]any{}); code != http.StatusForbidden {
+		t.Errorf("supervisor POST defects/resume = %d %s, want 403", code, out)
+	}
+	if code, out := hubCall(t, s, http.MethodPost, resume, s.Token, map[string]any{}); code != http.StatusOK {
+		t.Fatalf("admin POST defects/resume = %d %s, want 200", code, out)
+	}
+	if st := listHubDefects(t, s, s.Token).Status; st.StormPaused {
+		t.Errorf("breaker state %+v after the admin resume, want the storm cleared", st)
+	}
+	var resumes []string
+	for _, row := range gateAudit(t, s, "defect.resume") {
+		resumes = append(resumes, row.Outcome+":"+row.ActorRole)
+	}
+	if !slices.Equal(resumes, []string{"ok:admin"}) {
+		t.Errorf("defect.resume audit %v, want the admin's resume ok", resumes)
+	}
+	if !slices.ContainsFunc(gateAudit(t, s, "api.request"), func(row gateAuditRow) bool {
+		return row.Outcome == "denied" && row.ActorRole == "supervisor" && strings.HasSuffix(row.Target, "/defects/resume")
+	}) {
+		t.Errorf("no denied api.request audit row for the supervisor's resume")
+	}
+
+	// ---- breaker: a failed smoke check whose rollback also fails halts ----
+	if code, out := hubCall(t, s, http.MethodPost, hubRepoPath+"/release-train/holds", s.Token, map[string]any{"deployHold": false, "releaseHold": false, "reason": "forward fix shipped"}); code != http.StatusOK {
+		t.Fatalf("clearing the holds = %d %s", code, out)
+	}
+	writeFile(t, verifyFails, "x\n", 0o600)
+	writeFile(t, rollbackFails, "x\n", 0o600)
+	if code, out := deploy(sha3, ""); code != http.StatusBadGateway || out.Error != "rollback-failed" {
+		t.Fatalf("deploy %s with failing smoke and rollback = %d %+v, want 502 rollback-failed", sha3, code, out)
+	}
+	sup.waitKind(t, "defects", "defect-rollback-failed")
+	if st := listHubDefects(t, s, s.Token).Status; !st.Halted {
+		t.Errorf("breaker state %+v after the failed rollback, want halted", st)
+	}
+	if dh, rh := hubHolds(t, s); !dh || !rh {
+		t.Errorf("holds after the failed rollback: deploy=%v release=%v, want both kept", dh, rh)
+	}
+	// No deploy bead, attestation or merge commit maps sha3 to an epic.
+	unmapped := listHubDefects(t, s, s.Token).defectWhere(t, "the unmapped deploy regression", func(d hubDefectRow) bool {
+		return strings.HasPrefix(d.Title, "Deploy regression at "+sha3[:12])
+	})
+	if o := hubDefectOriginOf(t, s, unmapped.DefectID); o.Epic != "" || o.Commit != sha3 || o.Confidence != "legacy-unattributed" {
+		t.Errorf("unmapped deploy regression origin %+v, want the legacy-unattributed fallback on %s", o, sha3)
+	}
+
+	// ---- operator rollback, then resume ----
+	for _, f := range []string{verifyFails, rollbackFails} {
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, out := hubCall(t, s, http.MethodPost, hubRepoPath+"/rollback", s.Token, map[string]any{"soakId": soakID}); code != http.StatusConflict {
+		t.Errorf("POST rollback of the already rolled-back soak = %d %s, want 409", code, out)
+	}
+	var rolled struct {
+		Soak struct {
+			DeploySHA string `json:"deploySha"`
+			Status    string `json:"status"`
+		} `json:"soak"`
+	}
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/rollback", supToken, map[string]any{"reason": "retry after fixing the runtime"})
+	if code != http.StatusOK || json.Unmarshal(body, &rolled) != nil || rolled.Soak.DeploySHA != sha3 || rolled.Soak.Status != "rolled_back" {
+		t.Fatalf("supervisor POST rollback = %d %s, want 200 rolling %s back", code, body, sha3)
+	}
+	if code, out := hubCall(t, s, http.MethodPost, resume, s.Token, map[string]any{}); code != http.StatusOK {
+		t.Fatalf("admin POST defects/resume after the rollback = %d %s", code, out)
+	}
+	if st := listHubDefects(t, s, s.Token).Status; st.Halted || st.StormPaused {
+		t.Errorf("breaker state %+v after the operator resume, want neither halted nor paused", st)
+	}
+
+	// Lotan rolls forward: main was never reverted.
+	if got := e.Git("--git-dir", e.Origin, "rev-parse", "main"); got != mainSHA {
+		t.Errorf("upstream main moved from %s to %s; a rollback must never revert main", mainSHA, got)
+	}
+	for _, bad := range []string{"panic", "database is locked", "itest-sentry-secret", "alice@example.com"} {
+		if strings.Contains(s.Output(), bad) {
+			t.Errorf("lotan-server output contains %q:\n%s", bad, s.Output())
+		}
+	}
+}
+
 // ---- IT-HUB-12 --------------------------------------------------------------
 
 type releasePRItem struct {
@@ -3264,9 +3909,9 @@ api_url = %q
 timeout = "10s"
 
 [release_prs]
-poll_interval = "300ms"
-nudge_after = "250ms"
-sync_cooldown = "200ms"
+poll_interval = "100ms"
+nudge_after = "80ms"
+sync_cooldown = "50ms"
 
 [repos.%q.release]
 mode = "release-please"
@@ -3655,7 +4300,7 @@ func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	pane, client := startHubConductor(t, e, s, func(string) {
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
-		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
 			return strings.Contains(e.Lotan(ctx, "--json", "status").Stdout, "still valid")
 		})
 	})
@@ -3974,7 +4619,9 @@ func hubAcceptanceOf(t testing.TB, dolt *DoltServer, epic string) hubAcceptanceS
 // bead and wakes the supervisor; a pass lets the merge through at that head. A
 // supervisor token cannot waive (403, audited); an admin's waiver is pinned to
 // one head and merges only there, never at a moved head, and leaves the epic's
-// other metadata alone.
+// other metadata alone. An epic that finishes while every worker slot is busy
+// is reported acceptance-queued, and the next free slot runs it ahead of a
+// higher-priority ready bead drain (then acceptance-running).
 func TestITHubEpicAcceptanceDispatchRemediationEscalationAndMergeGate(t *testing.T) {
 	t.Parallel()
 	itest.Register(t, itest.Scenario{
@@ -3991,26 +4638,31 @@ func TestITHubEpicAcceptanceDispatchRemediationEscalationAndMergeGate(t *testing
 		fixable    = "app-6" // a remediable gap
 		contradict = "app-7" // a spec contradiction
 		passing    = "app-8" // a clean pass
+		queued     = "app-9" // finished while every slot is busy
+		competing  = "app-10"
 	)
 	epics := []string{fixable, contradict, passing}
+	finished := append(slices.Clone(epics), queued)
 	e := NewEnv(t)
 	var issues []DoltIssue
-	for _, id := range epics {
+	for _, id := range finished {
 		issues = append(issues,
 			DoltIssue{ID: id, Title: "Epic " + id, IssueType: "epic", Priority: 1, Metadata: `{"openspec_change":"change-` + id + `"}`},
 			DoltIssue{ID: id + ".1", Title: "Build " + id, Parent: id, Priority: 1, Status: "closed"})
 	}
+	// A ready P0 bead whose drain competes with the queued acceptance run.
+	issues = append(issues, DoltIssue{ID: competing, Title: "competing work", Priority: 0})
 	dolt := StartDolt(t, issues...)
 	p := 1
 	var mine []BdBead
-	for _, id := range epics {
+	for _, id := range finished {
 		mine = append(mine, BdBead{Record: beads.Record{ID: id, Title: id, Status: beads.StatusInProgress, IssueType: "epic", Priority: &p}, Assignee: "lotan-hub"})
 	}
 	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: mine})
 
 	// Each epic branch is one commit ahead of main, pushed to the shared origin.
 	tips := map[string]string{}
-	for _, id := range epics {
+	for _, id := range finished {
 		e.Git("checkout", "--quiet", "-b", "epic/"+id, "main")
 		writeFile(t, filepath.Join(e.Repo, "feature-"+id+".txt"), id+"\n", 0o644)
 		e.Git("add", "-A")
@@ -4021,7 +4673,7 @@ func TestITHubEpicAcceptanceDispatchRemediationEscalationAndMergeGate(t *testing
 	}
 	keyPath, pub := writeForgeKey(t, e.Root)
 	var prs []forgePR
-	for i, id := range epics {
+	for i, id := range finished {
 		prs = append(prs, forgePR{Number: 6 + i, Title: "fix: ship " + id, Ref: "epic/" + id, SHA: tips[id]})
 	}
 	gh := newFakeGitHub(t, pub, prs)
@@ -4029,7 +4681,7 @@ func TestITHubEpicAcceptanceDispatchRemediationEscalationAndMergeGate(t *testing
 	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
 		forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
 	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg,
-		"--dispatch-interval", "200ms", "--closeout-interval", "200ms")
+		"--dispatch-interval", "100ms", "--closeout-interval", "100ms")
 	sup := connectHubSupervisor(t, s, "itest-sup")
 
 	// The acceptance worker is the pane's agent: it records its workflow,
@@ -4060,7 +4712,8 @@ sed "s/HEADSHA/$LOTAN_ACCEPTANCE_HEAD_SHA/" "$dir/report-$LOTAN_ACCEPTANCE_HEAD_
 	}
 	tokenFile := filepath.Join(e.Root, "worker.token")
 	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
-	hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt,
+	// Three panes: the three acceptance runs fill the worker.
+	hubLoop{e: e, Address: s.Addr, TokenFile: tokenFile, Worker: true, Dolt: dolt, MaxPanes: 3,
 		WorkerCommand: []string{filepath.Join(agentDir, "pi")}}.configure()
 	installLifecycle(e)
 	hubLoop{e: e, Interval: "0.2"}.start("lotan loop (worker)")
@@ -4136,7 +4789,39 @@ sed "s/HEADSHA/$LOTAN_ACCEPTANCE_HEAD_SHA/" "$dir/report-$LOTAN_ACCEPTANCE_HEAD_
 		t.Fatalf("forge merges %v while acceptance runs, want none", got)
 	}
 
-	// 3. The reports decide.
+	// 3. A fourth epic finishes while every slot is busy, behind a P0 bead
+	// drain added before it. Its run is queued, not running; the next free
+	// slot goes to it, ahead of the ready bead.
+	for _, id := range []string{competing, queued} {
+		if code, body := hubCall(t, s, http.MethodPost, hubRepoPath+"/drains", s.Token, &hubpb.HubDrainAddRequest{BeadId: id}); code != http.StatusCreated {
+			t.Fatalf("POST %s/drains for %s = %d %s, want 201", hubRepoPath, id, code, body)
+		}
+	}
+	WaitFor(t, hubWait, "the drain API to report "+queued+" acceptance-queued", func() bool {
+		return hubDrainCloseout(t, s, queued).GetStage() == "acceptance-queued"
+	})
+	if got := append(leasesOf(t, s, queued), leasesOf(t, s, competing)...); len(got) != 0 {
+		t.Fatalf("leases %v while every slot is busy, want none", got)
+	}
+	writeFile(t, filepath.Join(agentDir, "finish-"+tips[passing]), "", 0o600)
+	l := leaseWith(t, s, queued, 1, "active", "")
+	if l.GetWorkflow() != "acceptance" || l.GetTargetBranch() != "epic/"+queued {
+		t.Fatalf("lease of %s = %v, want the acceptance workflow onto epic/%s", queued, l, queued)
+	}
+	WaitFor(t, hubWait, "the drain API to report "+queued+" acceptance-running", func() bool {
+		return hubDrainCloseout(t, s, queued).GetStage() == "acceptance-running"
+	})
+	WaitFor(t, hubWait, "the acceptance pane of "+queued+" to start", func() bool { return startCount() == len(finished) })
+	if got := leasesOf(t, s, competing); len(got) != 0 {
+		t.Fatalf("leases of the competing bead %s = %v, want none: the freed slot went to the acceptance run", competing, got)
+	}
+	// The queued run holds its pane to the end; the competing drain goes, so
+	// the slots the other runs free stay with this journey's beads.
+	if code, body := hubCall(t, s, http.MethodDelete, hubRepoPath+"/drains/"+competing, s.Token, nil); code/100 != 2 {
+		t.Fatalf("DELETE %s/drains/%s = %d %s, want 2xx", hubRepoPath, competing, code, body)
+	}
+
+	// 4. The reports decide.
 	for _, id := range epics {
 		writeFile(t, filepath.Join(agentDir, "finish-"+tips[id]), "", 0o600)
 	}
@@ -4177,7 +4862,7 @@ sed "s/HEADSHA/$LOTAN_ACCEPTANCE_HEAD_SHA/" "$dir/report-$LOTAN_ACCEPTANCE_HEAD_
 		}
 	}
 
-	// 4. The gate follows the verdict: refused for the remediating and the
+	// 5. The gate follows the verdict: refused for the remediating and the
 	// escalated epic, open for the passed one at exactly its head.
 	if code, body := merge(contradict, tips[contradict]); code != http.StatusConflict || gateError(body) != "acceptance-blocked" {
 		t.Fatalf("merge of the escalated epic = %d %s, want 409 acceptance-blocked", code, body)
@@ -4198,7 +4883,7 @@ sed "s/HEADSHA/$LOTAN_ACCEPTANCE_HEAD_SHA/" "$dir/report-$LOTAN_ACCEPTANCE_HEAD_
 		t.Fatalf("forge merges %v, want only the passed epic's PR", got)
 	}
 
-	// 5. Only an admin may waive; the waiver is pinned to one head.
+	// 6. Only an admin may waive; the waiver is pinned to one head.
 	supToken := func() string {
 		code, body := hubCall(t, s, http.MethodPost, "/api/v1/tokens", s.Token, map[string]any{"name": "sup", "role": "supervisor", "repos": []string{hubRepoName}})
 		var minted struct {
@@ -4253,7 +4938,7 @@ sed "s/HEADSHA/$LOTAN_ACCEPTANCE_HEAD_SHA/" "$dir/report-$LOTAN_ACCEPTANCE_HEAD_
 		t.Errorf("%d ok epic.acceptance.waive audit rows at %s, want 1", ok, tips[fixable])
 	}
 
-	// 6. The waiver holds for its head only: a PR head that moved on is stale.
+	// 7. The waiver holds for its head only: a PR head that moved on is stale.
 	moved := strings.Repeat("d", 40)
 	gh.edit(t, prOf(fixable), func(p *forgePR) { p.SHA = moved })
 	if code, body := merge(fixable, moved); code != http.StatusConflict || gateError(body) != "acceptance-blocked" {
