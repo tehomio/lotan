@@ -112,12 +112,10 @@ func TestWorkerTokenIsRestrictedToItsRepositories(t *testing.T) {
 	// token's own client re-registers as before.
 	takeover := registerFor("org/repo-b")
 	takeover.RepoName = "org/repo-a"
-	if _, err := hub.Register(withBearer(scoped), takeover); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("Register taking over another repo's client = %v, want PermissionDenied", err)
-	}
+	_, takeoverErr := hub.Register(withBearer(scoped), takeover)
 	again, err := hub.Register(withBearer(scoped), registerFor("ORG/repo-a"))
-	if err != nil || again.GetClientId() != reg.GetClientId() || connectErr(t, hub, testToken, regB) != nil {
-		t.Fatalf("own re-register = %v, %v; the foreign session must survive the refused takeover", again, err)
+	if status.Code(takeoverErr) != codes.PermissionDenied || err != nil || again.GetClientId() != reg.GetClientId() || connectErr(t, hub, testToken, regB) != nil {
+		t.Fatalf("takeover Register = %v (want PermissionDenied); own re-register = %v, %v; the foreign session must survive", takeoverErr, again, err)
 	}
 	if err := connectErr(t, hub, scoped, regB); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("Connect to another repo's session = %v, want PermissionDenied", err)

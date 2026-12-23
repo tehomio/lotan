@@ -238,6 +238,33 @@ func (s *Service) reconnectIfCurrent(c *supConn) {
 	c.shutdown()
 }
 
+// heartbeatSupervisorAs is Registry.HeartbeatSupervisorAs on behalf of p. A
+// repository-scoped p is also refused (ok false) while an open stream whose
+// principal p does not cover is attached to the id, so a heartbeat cannot
+// recreate a record forgotten under a live stream with p's narrower scope.
+// The stream check and the registry write share s.mu with attach and detach.
+func (s *Service) heartbeatSupervisorAs(hb *hubpb.SupervisorHeartbeat, p Principal) (*hubpb.SupervisorInfo, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.sups[hb.GetSupervisorId()]; c != nil && !scopeCovered(p, c.principal.Repos) {
+		return nil, false
+	}
+	return s.reg.HeartbeatSupervisorAs(hb, p.Repos, scopeAdmit(p))
+}
+
+// removeSupervisorAs is Registry.RemoveSupervisorIf with admit, refused with
+// errSupervisorNotCovered when admit is set and p does not cover the
+// principal of the supervisor's open stream; the stream check and the removal
+// share s.mu.
+func (s *Service) removeSupervisorAs(id string, p Principal, admit func(scope []string) bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.sups[id]; c != nil && admit != nil && !scopeCovered(p, c.principal.Repos) {
+		return errSupervisorNotCovered
+	}
+	return s.reg.RemoveSupervisorIf(id, admit)
+}
+
 // detachSupervisor drops c and, only if c is still the current stream, marks
 // the supervisor unmanaged. The check and the registry update share s.mu so a
 // newer stream's attach cannot have its managed flag cleared.

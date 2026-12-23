@@ -320,6 +320,18 @@ func TestScopedTokensCannotReachAnUncoveredSupervisor(t *testing.T) {
 	if code, _ := apiJSON(t, http.MethodDelete, h.base+sv+"S5", h.all, ""); code != http.StatusNoContent {
 		t.Fatalf("all-repo admin delete S5 = %d, want 204", code)
 	}
+
+	// Forgetting S1 under its live all-repo stream does not let a scoped
+	// heartbeat recreate it with the scoped token's scope, nor a scoped
+	// delete remove it; the stream's next state re-registers it.
+	forget, _ := apiJSON(t, http.MethodDelete, h.base+sv+"S1", h.all, "")
+	hb, _ := apiJSON(t, http.MethodPost, h.base+sv+"heartbeat", h.scoped, `{"supervisorId":"S1"}`)
+	del, _ := apiJSON(t, http.MethodDelete, h.base+sv+"S1", h.scoped, "")
+	s1.pushState(runtimeState(10))
+	waitFor(t, func() bool { return slices.Contains(h.supervisorIDs(t, h.all), "S1") })
+	if ids := h.supervisorIDs(t, h.scoped); forget != http.StatusNoContent || hb != http.StatusForbidden || del != http.StatusForbidden || slices.Contains(ids, "S1") {
+		t.Fatalf("forget = %d; scoped heartbeat = %d, delete = %d, want 403; scoped list = %v, want no S1", forget, hb, del, ids)
+	}
 }
 
 // TestSupervisorEventsEndWhenScopeWidens: a scoped admin's supervisor event

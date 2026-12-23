@@ -1184,7 +1184,10 @@ before.
   token (admin or supervisor) may create a new supervisor id, but reaches an
   existing one (relay, runtime, events, delete, heartbeat, `SupervisorConnect`)
   only when its repositories cover that scope; otherwise the call is `403` or
-  `PermissionDenied` and the live stream is kept. A supervisor events stream
+  `PermissionDenied` and the live stream is kept. While a `SupervisorConnect`
+  stream is open, a scoped heartbeat or delete of its id also needs to cover
+  the stream's token, even after the record was forgotten; the open stream
+  re-registers a forgotten record on its next message. A supervisor events stream
   ends once the scope widens past the caller. A scoped supervisor refused a
   reconnect after an all-repo credential used its id recovers once an all-repo
   admin forgets it or after `DefaultSupervisorForgetAfter` (30 minutes).

@@ -90,9 +90,10 @@ func (s *Server) handleSupervisorHeartbeat(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// A repository-scoped caller may create a new supervisor, but an existing
-	// one only when it covers the supervisor's credential scope; the check and
-	// the write are one registry step.
-	info, ok := s.reg.HeartbeatSupervisorAs(&body, p.Repos, scopeAdmit(p))
+	// one, or an id with an open stream, only when it covers the supervisor's
+	// credential scope and the stream's principal; the checks and the write
+	// are one step.
+	info, ok := s.svc.heartbeatSupervisorAs(&body, p)
 	if !ok {
 		s.denySupervisor(w, r, body.GetSupervisorId())
 		return
@@ -127,7 +128,8 @@ func (s *Server) handleSupervisors(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSupervisorDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("supervisorId")
-	err := s.reg.RemoveSupervisorIf(id, supervisorKeep(r))
+	p, _ := PrincipalFrom(r.Context())
+	err := s.svc.removeSupervisorAs(id, p, supervisorKeep(r))
 	switch {
 	case errors.Is(err, errSupervisorNotCovered):
 		s.denySupervisor(w, r, id)
