@@ -25,7 +25,7 @@ func initFullYes(t *testing.T, repo string, user bool) install.Target {
 func TestInitRefusalAfterPromptAccepted(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user=%v", user), func(t *testing.T) {
-			repo, _ := initBare(t)
+			repo, _ := initScopeEnv(t, user)
 			tg := targetFor(t, repo, user)
 			outside := t.TempDir()
 			link := tg.Path(".lotan")
@@ -66,7 +66,7 @@ func TestInitRefusalAfterPromptAccepted(t *testing.T) {
 }
 
 func TestInitRefusalOnlyPlanAsksNothing(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	tg := initFullYes(t, repo, false)
 	var path string
 	entries, err := install.ExpectedEntries(install.Target{Scope: install.ScopeRepo})
@@ -101,7 +101,7 @@ func TestInitRefusalOnlyPlanAsksNothing(t *testing.T) {
 func TestInitRefusalOnlyKeepsNewerRecord(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user=%v", user), func(t *testing.T) {
-			repo, _ := initBare(t)
+			repo, _ := initScopeEnv(t, user)
 			updateSetVersion(t, "2.0.0")
 			tg := initFullYes(t, repo, user)
 			entries, err := expectedFor(t, user)
@@ -174,7 +174,7 @@ func initRecords(t *testing.T) map[string]string {
 }
 
 func TestInitOverwriteOnlyPlanOmitsCreate(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	tg := initFullYes(t, repo, false)
 	entries, err := install.ExpectedEntries(install.Target{Scope: install.ScopeRepo})
 	if err != nil {
@@ -198,7 +198,7 @@ func TestInitOverwriteOnlyPlanOmitsCreate(t *testing.T) {
 }
 
 func TestInitUnexpectedOnlyJSONNoOp(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	tg := initFullYes(t, repo, false)
 	stray := ".lotan/skills/only-stray.md"
 	writeStray(t, tg, stray)
@@ -217,7 +217,7 @@ func TestInitUnexpectedOnlyJSONNoOp(t *testing.T) {
 }
 
 func TestInitPartialInstallShowsOverwriteThenRepairs(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 		t.Fatalf("init %d %s", c, e)
 	}
@@ -279,7 +279,7 @@ func TestInitPartialInstallShowsOverwriteThenRepairs(t *testing.T) {
 func TestInitRefusesSymlinkedPayloadDir(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user=%v", user), func(t *testing.T) {
-			repo, _ := initBare(t)
+			repo, _ := initScopeEnv(t, user)
 			tg := targetFor(t, repo, user)
 			outside := t.TempDir()
 			link := tg.Path(".lotan")

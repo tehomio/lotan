@@ -7,20 +7,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/config"
-	"github.com/tehomio/lotan/internal/update"
 )
 
 const (
-	lifecycleCorePath    = ".lotan/adapters/lifecycle.toml"
-	overlayManifest      = ".agents/overlay/overlay.toml"
-	overlayFormulaSrc    = ".agents/overlay/formulas/local-job.formula.toml"
-	overlayFormulaDst    = ".beads/formulas/local-job.formula.toml"
-	overlayFormulaHeader = "# lotan-overlay-source: " + overlayFormulaSrc + "\n"
+	lifecycleCorePath = ".lotan/adapters/lifecycle.toml"
+	overlayManifest   = "overlay.toml"
 )
 
 func overlayGit(t *testing.T, repo string, args ...string) {
@@ -31,85 +26,55 @@ func overlayGit(t *testing.T, repo string, args ...string) {
 	}
 }
 
-func TestOverlayInstallUpdateAndVerifyFormulaProvenance(t *testing.T) {
+func TestOverlayGlobalFormulaInstallsToHomeAndPerRepoFormulaRefused(t *testing.T) {
 	repo, home := verifyEnv(t)
 	overlayGit(t, repo, "init", "-q")
-	const workflowOnly = "[workflows.local-flow]\n"
-	writeStatusTiersFile(t, repo, overlayManifest, workflowOnly+"[formulas.local-job]\n")
-	writeStatusTiersFile(t, repo, ".agents/overlay/workflows/local-flow.md", "# Local workflow\n")
-	const first = "formula = 'first'\n"
-	const next = "formula = 'next'\n"
-	writeStatusTiersFile(t, repo, overlayFormulaSrc, first)
-	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
-		t.Fatalf("init %d: %s", c, e)
-	}
-	read := func(rel string) string {
-		t.Helper()
-		body, err := os.ReadFile(filepath.Join(repo, rel))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(body)
-	}
-	if got := read(overlayFormulaDst); got != overlayFormulaHeader+first {
-		t.Fatalf("installed formula = %q", got)
-	}
-	const workflowDst = ".agents/skills/local-flow/SKILL.md"
-	if got := read(workflowDst); !strings.Contains(got, "Read `.agents/overlay/workflows/local-flow.md`") {
-		t.Fatalf("workflow did not render as an adapter: %s", got)
-	}
-	if _, err := os.Lstat(filepath.Join(home, workflowDst)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("repo install wrote user-scope workflow: %v", err)
-	}
-	assertFormula := func(want string) {
-		t.Helper()
-		_, doc := runVerifyJSON(t, repo, false)
-		for _, a := range doc.Assets {
-			if a.Path == overlayFormulaDst {
-				if a.State != want {
-					t.Fatalf("verify formula = %+v, want %s", a, want)
-				}
-				return
-			}
-		}
-		t.Fatalf("verify did not judge %s", overlayFormulaDst)
-	}
-	assertFormula("matches")
-	overlayGit(t, repo, "add", "--", overlayFormulaDst)
-	assertFormula("unexpected") // Even its exact bytes cannot exempt a tracked path.
-	overlayGit(t, repo, "rm", "--cached", "--", overlayFormulaDst)
-	writeStatusTiersFile(t, repo, overlayFormulaSrc, next)
-	assertFormula("modified") // The marker alone does not exempt stale bytes.
-	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
-	if d := updateDecodeAssets(t, out); code != exitOK || !slices.Contains(d.Written, overlayFormulaDst) || read(overlayFormulaDst) != overlayFormulaHeader+next {
-		t.Fatalf("update %d stderr=%q doc=%+v", code, errs, d)
-	}
-	writeStatusTiersFile(t, repo, overlayFormulaDst, "not a managed copy\n")
-	code, out, errs = runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
-	if d := updateDecodeAssets(t, out); code != update.ExitRefused || len(d.Refused) != 1 || d.Refused[0].Path != overlayFormulaDst || read(overlayFormulaDst) != "not a managed copy\n" {
-		t.Fatalf("unmanaged conflict %d stderr=%q doc=%+v", code, errs, d)
-	}
-	writeStatusTiersFile(t, repo, overlayFormulaDst, overlayFormulaHeader+next)
-	writeStatusTiersFile(t, repo, overlayManifest, workflowOnly)
-	if err := os.Remove(filepath.Join(repo, overlayFormulaSrc)); err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, ".beads"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	overlayGit(t, repo, "add", "--", overlayFormulaDst)
-	assertFormula("unexpected")
-	code, out, errs = runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
-	if d := updateDecodeAssets(t, out); code != exitOK || len(d.Removed) != 0 || read(overlayFormulaDst) != overlayFormulaHeader+next {
-		t.Fatalf("tracked retired formula was not preserved: %d stderr=%q doc=%+v", code, errs, d)
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
 	}
-	overlayGit(t, repo, "rm", "--cached", "--", overlayFormulaDst)
-	code, out, errs = runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
-	if d := updateDecodeAssets(t, out); code != exitOK || !slices.Equal(d.Removed, []string{overlayFormulaDst}) {
-		t.Fatalf("removal %d stderr=%q doc=%+v", code, errs, d)
+	writePrivate := func(root, rel, content string) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := os.Lstat(filepath.Join(repo, overlayFormulaDst)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("retired formula still present: %v", err)
+	// Global overlay formula lands in ~/.beads/formulas.
+	writePrivate(layout.UserLayerDir, overlayManifest, "[formulas.global-job]\n")
+	writePrivate(layout.UserLayerDir, "formulas/global-job.formula.toml", "formula = 'global'\n")
+	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
+		t.Fatalf("init with global formula %d: %s", c, e)
 	}
-	if !strings.Contains(read(workflowDst), "local-flow") {
-		t.Fatal("live overlay workflow did not survive reconcile")
+	formulaDst := filepath.Join(home, ".beads", "formulas", "global-job.formula.toml")
+	if body, err := os.ReadFile(formulaDst); err != nil || !strings.Contains(string(body), "formula = 'global'") {
+		t.Fatalf("global formula at %s = %q (%v)", formulaDst, body, err)
+	}
+	// Per-repository overlay formula is refused by init and reported by verify.
+	writePrivate(layout.RepoLayerDir, overlayManifest, "[formulas.repo-job]\n")
+	writePrivate(layout.RepoLayerDir, "formulas/repo-job.formula.toml", "formula = 'repo'\n")
+	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c == exitOK || !strings.Contains(e, "per-repository overlay formula") {
+		t.Fatalf("init with per-repo formula = %d %q, want refusal", c, e)
+	}
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "verify")
+	var doc verifyPayload
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || code != exitDrift || errs != "" {
+		t.Fatalf("verify = %d stderr=%q err=%v out=%s", code, errs, err, out)
+	}
+	found := false
+	for _, f := range doc.Findings {
+		if f.Check == "overlay" && strings.Contains(f.Detail, "per-repository overlay formula") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("verify findings = %+v, want per-repository overlay formula refusal", doc.Findings)
 	}
 }
 
@@ -120,38 +85,39 @@ func TestOverlayRefusalsAgreeBeforeInstallWrites(t *testing.T) {
 		want  string
 	}{
 		{"cross-kind", map[string]string{
-			overlayManifest:                     "[skills.coexist]\n[workflows.coexist]\n",
-			".agents/overlay/skills/coexist.md": "skill", ".agents/overlay/workflows/coexist.md": "workflow",
+			overlayManifest:        "[skills.coexist]\n[workflows.coexist]\n",
+			"skills/coexist.md":    "skill",
+			"workflows/coexist.md": "workflow",
 		}, `destination ".agents/skills/coexist/SKILL.md" already reserved`},
 		{"core shadow", map[string]string{
-			overlayManifest: "[workflows.lotan-build]\n", ".agents/overlay/workflows/lotan-build.md": "workflow",
+			overlayManifest:            "[workflows.lotan-build]\n",
+			"workflows/lotan-build.md": "workflow",
 		}, `already reserved by "core"`},
 		{"unknown tier", map[string]string{
-			overlayManifest: "[personas.local]\nrole = 'review'\ntier = 'never-defined'\n", ".agents/overlay/personas/local.md": "persona",
+			overlayManifest:     "[personas.local]\nrole = 'review'\ntier = 'never-defined'\n",
+			"personas/local.md": "persona",
 		}, `persona "local" names unknown tier "never-defined"`},
 		{"no tier", map[string]string{
-			overlayManifest: "[personas.local]\nrole = 'review'\n", ".agents/overlay/personas/local.md": "persona",
+			overlayManifest:     "[personas.local]\nrole = 'review'\n",
+			"personas/local.md": "persona",
 		}, `persona "local" must name a tier`},
 		{"missing asset", map[string]string{
 			overlayManifest: "[skills.absent]\n",
 		}, `manifest entry has no asset file`},
-		{"invalid overlay parent", map[string]string{
-			".agents": "not a directory",
-		}, `".agents": must be a directory, not a symlink or file`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, home := verifyEnv(t)
+			userOverlay := config.UserLayout(home).UserLayerDir
 			for p, content := range tc.files {
-				writeStatusTiersFile(t, repo, p, content)
+				writeStatusTiersFile(t, userOverlay, p, content)
 			}
-			writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, testLifecycleCore)
 			ic, _, ie := runCapture(t, "--repo", repo, "init", "--yes")
 			detail := strings.TrimSuffix(strings.TrimPrefix(ie, "lotan: init: "), "\n")
 			if ic == exitOK || !strings.Contains(detail, tc.want) {
 				t.Fatalf("init = %d %q; want refusal %s", ic, ie, tc.want)
 			}
 			assertVerifyFindings(t, repo, verifyFinding{Check: "overlay", Detail: detail})
-			if _, err := os.Lstat(filepath.Join(repo, ".lotan/adapters/tiers.toml")); !errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Lstat(filepath.Join(config.UserAssetsDir(home), ".lotan/adapters/tiers.toml")); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("refusal wrote payload files: %v", err)
 			}
 		})

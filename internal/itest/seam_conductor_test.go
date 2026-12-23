@@ -514,6 +514,7 @@ func (w *condWorld) asWorker(run, dir string, args ...string) Result {
 
 func TestITCond01DrainToCloseout(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-COND-01",
 		Boundary: "conductor",
@@ -529,6 +530,8 @@ func TestITCond01DrainToCloseout(t *testing.T) {
 		repoFiles: map[string]string{".agents/lifecycle.toml": readFixture(t, condRepoLifecycleFixture)},
 		ghCreate:  true,
 	})
+	researchSkill := filepath.Join(w.Home, ".lotan", "user-assets", ".lotan", "skills", "lotan-research.md")
+	writeFile(t, researchSkill, "# lotan-research v1\n", 0o644)
 
 	// 1. Enrol the epic; one tick claims its child, creates the integration
 	// branch and a real worktree off it, and spawns the worker wrapper.
@@ -559,12 +562,27 @@ func TestITCond01DrainToCloseout(t *testing.T) {
 	if condStr(ready, "target_branch") != "epic/epic-1" || condStr(ready, "base_ref") != "origin/epic/epic-1" {
 		t.Fatalf("run.worktree_ready = %v, want an epic/epic-1 target", ready.Data)
 	}
-	// The worker wrapper started the (pi shim) agent in its pane.
+	// The worker wrapper started the (pi shim) agent in its pane with
+	// consumer asset roots in its environment.
 	WaitFor(t, condTickTimeout, "the worker wrapper to journal worker.started and run the agent", func() bool {
 		var pi PiState
 		w.ReadShimState("pi", &pi)
 		return condCount(w.journal(t, "task-1"), "worker.started") == 1 && len(pi.Calls) > 0
 	})
+	var pi PiState
+	w.ReadShimState("pi", &pi)
+	wantAssetsRoot := filepath.Join(w.Home, ".lotan", "user-assets")
+	if got := pi.Calls[0].Env["LOTAN_ASSETS_ROOT"]; got != wantAssetsRoot {
+		t.Errorf("spawned pane LOTAN_ASSETS_ROOT = %q, want %q", got, wantAssetsRoot)
+	}
+	if got := pi.Calls[0].Env["LOTAN_RENDERED_ROOT"]; got == "" || !strings.HasSuffix(got, "/rendered") {
+		t.Errorf("spawned pane LOTAN_RENDERED_ROOT = %q, want non-empty .../rendered", got)
+	}
+	spawned1, ok := condFind(w.journal(t, "task-1"), "run.spawned")
+	firstFP := condStr(spawned1, "prompt_fingerprint")
+	if !ok || firstFP == "" {
+		t.Fatalf("task-1 run.spawned prompt_fingerprint = %q (ok=%v), want non-empty", firstFP, ok)
+	}
 
 	// 2. The agent works: a commit on its branch, a pull request into the epic
 	// branch, then its position and PR reports.
@@ -672,6 +690,23 @@ func TestITCond01DrainToCloseout(t *testing.T) {
 	}
 	if got := w.remoteRef(t, "main"); got != mergeSHA {
 		t.Fatalf("origin/main = %s, want the merged integration tip %s", got, mergeSHA)
+	}
+
+	// 6. Editing the installed lotan-research.md in the user core moves the
+	// next spawn's prompt_fingerprint.
+	writeFile(t, researchSkill, "# lotan-research v2\n", 0o644)
+	UpdateShimState(w.Env, "bd", func(st *BdState) {
+		st.Beads = append(st.Beads, condBead("task-2", "Second task after prompt edit", "task", ""))
+	})
+	w.must(t, 0, "drain", "add", "task-2")
+	second := w.tick(t)
+	if !second.has("spawned", "task-2", "") {
+		t.Fatalf("tick for task-2 did not spawn: %s", second.kinds())
+	}
+	spawned2, ok := condFind(w.journal(t, "task-2"), "run.spawned")
+	secondFP := condStr(spawned2, "prompt_fingerprint")
+	if !ok || secondFP == "" || secondFP == firstFP {
+		t.Errorf("task-2 prompt_fingerprint = %q (ok=%v), want distinct from task-1's %q", secondFP, ok, firstFP)
 	}
 }
 

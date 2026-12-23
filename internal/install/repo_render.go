@@ -154,7 +154,7 @@ func InstallRepoRender(roots assetroots.Roots, o RepoRenderOptions) (RepoRenderR
 		}
 		tracked := roots
 		tracked.TrackerDir = rep.TrackerDir
-		if rep.TrackerInitialized, err = initTracker(StealthOptions{Roots: tracked, Runner: o.Runner}); err != nil {
+		if rep.TrackerInitialized, err = initTracker(tracked, o.Runner); err != nil {
 			return rep, err
 		}
 	}
@@ -246,8 +246,8 @@ func pruneRendered(root string, keep []string) ([]string, error) {
 
 // initTracker runs bd init in the tracker directory unless it already holds a
 // .beads/ workspace.
-func initTracker(o StealthOptions) (bool, error) {
-	dir := o.Roots.TrackerDir
+func initTracker(roots assetroots.Roots, runner process.Runner) (bool, error) {
+	dir := roots.TrackerDir
 	if info, err := os.Lstat(filepath.Join(dir, ".beads")); err == nil {
 		if !info.IsDir() {
 			return false, fmt.Errorf("%s: .beads is not a directory", dir)
@@ -256,12 +256,11 @@ func initTracker(o StealthOptions) (bool, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	runner := o.Runner
 	if runner == nil {
 		runner = process.Default
 	}
 	// bd -C refuses a directory without a workspace, so init runs in it.
-	argv := []string{"bd", "init", "--non-interactive", "--prefix", trackerPrefix(o.Roots.RepoRoot)}
+	argv := []string{"bd", "init", "--non-interactive", "--prefix", trackerPrefix(roots.RepoRoot)}
 	if _, err := runner.Run(argv, process.Options{Cwd: dir}); err != nil {
 		return false, fmt.Errorf("initialize the stealth tracker in %s: %w", dir, err)
 	}

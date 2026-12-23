@@ -116,6 +116,7 @@ func TestVerifyRejectsInvalidLifecycleAndOwnerRegistration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, home := verifyEnv(t)
+			makeSourceRepo(t, repo)
 			if tc.core == "" {
 				// Keep the installed asset set clean so the lifecycle finding is
 				// the only cause of drift.
@@ -128,6 +129,7 @@ func TestVerifyRejectsInvalidLifecycleAndOwnerRegistration(t *testing.T) {
 				}
 				writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, string(coreBytes))
 			} else {
+				writeStatusTiersFile(t, repo, lifecycleCorePath, tc.core)
 				writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, tc.core)
 			}
 			if tc.repo != "" {
@@ -152,14 +154,36 @@ func TestVerifyRejectsInvalidLifecycleAndOwnerRegistration(t *testing.T) {
 
 func TestVerifyReportsIndependentOverlayAndLifecycleRefusals(t *testing.T) {
 	repo, home := verifyEnv(t)
+	updateGit(t, repo, "init", "-q")
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(layout.RepoDir, config.RenderedDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ensurePrivateOverlayDir(t, layout.HomeDir, layout.RepoLayerDir)
 	writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, testLifecycleCore)
 	writeStatusTiersFile(t, repo, lifecycleRepoPath, "[handoff]\ndefault = 'bogus'\n")
-	writeStatusTiersFile(t, repo, overlayManifest, "[personas.local]\nrole = 'review'\ntier = 'never-defined'\n")
-	writeStatusTiersFile(t, repo, ".agents/overlay/personas/local.md", "local")
-	assertVerifyFindings(t, repo,
-		verifyFinding{Check: "overlay", Detail: `persona "local" names unknown tier "never-defined"`},
-		verifyFinding{Check: "lifecycle", Detail: lifecycleRepoPath},
-	)
+	writeStatusTiersFile(t, layout.RepoLayerDir, "overlay.toml", "[personas.local]\nrole = 'review'\ntier = 'never-defined'\n")
+	writeStatusTiersFile(t, layout.RepoLayerDir, "personas/local.md", "local")
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "verify")
+	var doc verifyPayload
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || code != exitDrift || errs != "" || doc.OK {
+		t.Fatalf("verify --json = %d stderr=%q decode=%v ok=%v findings=%+v", code, errs, err, doc.OK, doc.Findings)
+	}
+	var gotOverlay, gotLifecycle bool
+	for _, f := range doc.Findings {
+		if f.Check == "overlay" && strings.Contains(f.Detail, `persona "local" names unknown tier "never-defined"`) {
+			gotOverlay = true
+		}
+		if f.Check == "lifecycle" && strings.Contains(f.Detail, lifecycleRepoPath) {
+			gotLifecycle = true
+		}
+	}
+	if !gotOverlay || !gotLifecycle {
+		t.Fatalf("findings = %+v, want both overlay and lifecycle refusals", doc.Findings)
+	}
 }
 
 func TestVerifyOperationalErrorsAreNotFindings(t *testing.T) {
@@ -174,6 +198,8 @@ func TestVerifyOperationalErrorsAreNotFindings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, home := verifyEnv(t)
+			makeSourceRepo(t, repo)
+			writeStatusTiersFile(t, repo, lifecycleCorePath, testLifecycleCore)
 			writeStatusTiersFile(t, config.UserAssetsDir(home), lifecycleCorePath, testLifecycleCore)
 			if tc.directory != "" {
 				if err := os.MkdirAll(filepath.Join(repo, tc.directory), 0o700); err != nil {

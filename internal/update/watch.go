@@ -8,7 +8,6 @@ import (
 
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/payload/archive"
-	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/term"
 )
@@ -50,18 +49,16 @@ type ReleaseWatch struct {
 	apply     func(Request) (Result, error)
 	entries   func(install.Target) ([]archive.Entry, error)
 	reconcile func(install.Target, []archive.Entry) (install.ReconcileReport, error)
-	publish   func(PublishRequest) (PublishResult, error)
 	next      time.Time
 	last      string
-	pending   bool      // this process image has not reconciled its targets yet
-	retryAt   time.Time // a repo publish kept on a local branch is retried from here
+	pending   bool // this process image has not reconciled its targets yet
 }
 
 // NewReleaseWatch wraps source. notify may be nil.
 func NewReleaseWatch(source reload.Poller, req Request, notify func(string)) *ReleaseWatch {
 	return &ReleaseWatch{source: source, req: req, notify: notify,
 		interval: WatchInterval, now: time.Now, apply: Apply,
-		entries: install.ExpectedEntries, reconcile: install.Reconcile, publish: PublishRepoAssets, pending: true}
+		entries: install.ExpectedEntries, reconcile: ReconcileUser, pending: true}
 }
 
 // Request is the current update request (Current advances after a swap).
@@ -78,39 +75,30 @@ func (w *ReleaseWatch) Poll() reload.Decision {
 	if w.source != nil {
 		d = w.source.Poll()
 	}
-	if w.pending && !d.Restart && !now.Before(w.retryAt) {
+	if w.pending && !d.Restart {
 		w.pending = false
-		if w.reconcileOwn() {
-			// A repo publish was kept on a local branch and not recorded:
-			// retry it (the recorded targets skip) at the next check.
-			w.pending, w.retryAt = true, now.Add(w.interval)
-		}
+		w.reconcileOwn()
 	}
 	return d
 }
 
 // reconcileOwn brings every target that is behind this image's release up
 // to it, notifying only about a target where something was written or
-// refused, or that failed. A repo-scope target in a git checkout is
-// published (PublishRepoAssets) rather than reconciled in place; retry
-// reports a publish left on a local branch, which recorded nothing.
-func (w *ReleaseWatch) reconcileOwn() (retry bool) {
+// refused, or that failed. BeforeReconcile (migration) and AfterReconcile
+// (registered consumer renders and checkout retirement) warn on failure and
+// never stop the loop.
+func (w *ReleaseWatch) reconcileOwn() {
 	cur, err := ParseVersion(w.req.Current)
 	if err != nil {
-		return false // a dev build neither compares nor records
+		return // a dev build neither compares nor records
+	}
+	if w.req.BeforeReconcile != nil {
+		if err := w.req.BeforeReconcile(); err != nil {
+			w.emit(fmt.Sprintf("release watch: user-layout migration failed: %v", err))
+		}
 	}
 	entries := memoEntries(w.entries)
-	runner := w.req.Runner
-	if runner == nil {
-		runner = process.Default
-	}
 	for _, t := range w.req.Targets {
-		if t.Scope == install.ScopeRepo {
-			if _, git := gitCheckout(runner, t.Root); git {
-				retry = w.publishOwn(t, cur, runner) || retry
-				continue
-			}
-		}
 		rep, ran, err := reconcileIfBehind(t, cur, func() ([]archive.Entry, error) { return entries(t) }, w.reconcile)
 		if err != nil {
 			w.emit(fmt.Sprintf("release watch: reconciling installed agent assets in %s scope (%s) from lotan %s failed: %v",
@@ -121,51 +109,11 @@ func (w *ReleaseWatch) reconcileOwn() (retry bool) {
 			w.emit(reconcileNote(t, w.req.Current, rep))
 		}
 	}
-	return retry
-}
-
-// publishOwn publishes t's assets when t's record is behind cur, and reports
-// whether the publish was kept on a local branch or not published (so
-// nothing was recorded).
-func (w *ReleaseWatch) publishOwn(t install.Target, cur Version, runner process.Runner) bool {
-	fail := func(err error) {
-		w.emit(fmt.Sprintf("release watch: publishing installed agent assets in %s scope (%s) from lotan %s failed: %v",
-			t.Scope, t.Root, w.req.Current, err))
-	}
-	behind, err := recordBehind(t, cur)
-	if err != nil {
-		fail(err)
-		return false
-	}
-	if !behind {
-		return false
-	}
-	res, err := w.publish(PublishRequest{Target: t, Version: w.req.Current, Runner: runner})
-	if err != nil {
-		fail(err)
-		return false
-	}
-	rep := res.Reconcile
-	switch {
-	case res.PRURL != "":
-		msg := fmt.Sprintf("release watch: published agent asset update for %s scope (%s) from lotan %s as %s (branch %s",
-			t.Scope, t.Root, w.req.Current, res.PRURL, res.Branch)
-		if res.AutoMerge {
-			msg += ", auto-merge requested)"
-		} else {
-			msg += ")"
+	if w.req.AfterReconcile != nil {
+		if err := w.req.AfterReconcile(); err != nil {
+			w.emit(fmt.Sprintf("release watch: post-reconcile refresh failed: %v", err))
 		}
-		if res.Warning != "" {
-			msg += ": " + res.Warning
-		}
-		w.emit(msg)
-	case res.Fallback == FallbackLocalBranch || res.Fallback == FallbackNotPublished:
-		w.emit(fmt.Sprintf("release watch: agent asset update for %s scope (%s) from lotan %s not published: %s",
-			t.Scope, t.Root, w.req.Current, res.Warning))
-	case len(rep.Written) > 0 || len(rep.Removed) > 0 || len(rep.Refused) > 0:
-		w.emit(reconcileNote(t, w.req.Current, rep))
 	}
-	return !res.Published()
 }
 
 // memoEntries loads each target's entries at most once, and only when it

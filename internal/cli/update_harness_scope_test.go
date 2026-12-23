@@ -12,67 +12,6 @@ import (
 	"github.com/tehomio/lotan/internal/update"
 )
 
-func assertNoHarnessPaths(t *testing.T, d updateAssetsDocument) {
-	t.Helper()
-	for _, w := range d.Written {
-		if strings.HasPrefix(w, ".lotan/harness/") {
-			t.Errorf("written harness path %s", w)
-		}
-	}
-	for _, r := range d.Refused {
-		if strings.HasPrefix(r.Path, ".lotan/harness/") {
-			t.Errorf("refused harness path %s", r.Path)
-		}
-	}
-}
-
-func repoInstalledThenUpdate(t *testing.T, repo string, mutate func()) updateAssetsDocument {
-	t.Helper()
-	initSeams(t, false, initFailReader{t})
-	if code, _, errs := runCapture(t, initArgv(repo, false, nil, "--yes")...); code != exitOK {
-		t.Fatalf("init %d %q", code, errs)
-	}
-	mutate()
-	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
-	if code != exitOK {
-		t.Fatalf("update exit %d %q %q", code, out, errs)
-	}
-	d := updateDecodeAssets(t, out)
-	if d.Refused == nil || len(d.Refused) != 0 {
-		t.Fatalf("refused = %#v", d.Refused)
-	}
-	assertNoHarnessPaths(t, d)
-	return d
-}
-
-func TestUpdateAssetsOnlyRepoScopeIgnoresMissingHarnessDir(t *testing.T) {
-	repo, _ := initBare(t)
-	tmp := t.TempDir()
-	absent := filepath.Join(tmp, "absent")
-	repoInstalledThenUpdate(t, repo, func() { t.Setenv("PI_CODING_AGENT_DIR", absent) })
-	if _, err := os.Stat(absent); !os.IsNotExist(err) {
-		t.Fatalf("absent pi dir created: %v", err)
-	}
-}
-
-func TestUpdateAssetsOnlyRepoScopeIgnoresUnresolvableHome(t *testing.T) {
-	repo, _ := initBare(t)
-	tmp, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(tmp, "home-link")
-	if err := os.Symlink(filepath.Join(tmp, "nowhere"), link); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "cfg"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-	repoInstalledThenUpdate(t, repo, func() {
-		t.Setenv("HOME", link)
-		t.Setenv("PI_CODING_AGENT_DIR", "")
-	})
-}
-
 func harnessBundleEntry(t *testing.T) []byte {
 	t.Helper()
 	es, err := payload.Entries()
@@ -90,14 +29,14 @@ func harnessBundleEntry(t *testing.T) []byte {
 
 func TestUpdateAssetsOnlyUserScopeRestoresDeletedHarnessBundle(t *testing.T) {
 	repo, dest := harnessSetup(t)
-	if code, _, errs := runCapture(t, initArgv(repo, true, nil, "--yes")...); code != exitOK {
+	if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 		t.Fatalf("init %d %q", code, errs)
 	}
 	bundle := filepath.Join(dest, "index.js")
 	if err := os.Remove(bundle); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only", "--user")
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
 	if code != exitOK {
 		t.Fatalf("exit %d %q", code, errs)
 	}
@@ -117,11 +56,11 @@ func TestUpdateAssetsOnlyUserScopeRestoresDeletedHarnessBundle(t *testing.T) {
 
 func TestUpdateAssetsOnlyUserScopeRefusesHarnessBundleWhenDirUnresolvable(t *testing.T) {
 	repo, _ := harnessSetup(t)
-	if code, _, errs := runCapture(t, initArgv(repo, true, nil, "--yes")...); code != exitOK {
+	if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
 		t.Fatalf("init %d %q", code, errs)
 	}
 	danglingPi(t)
-	code, out, _ := runCapture(t, "--repo", repo, "--json", "update", "--assets-only", "--user")
+	code, out, _ := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
 	if code != update.ExitRefused {
 		t.Fatalf("exit %d", code)
 	}

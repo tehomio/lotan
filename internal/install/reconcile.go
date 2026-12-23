@@ -71,8 +71,6 @@ func Unwritable(a Asset) bool {
 	switch a.State {
 	case Modified:
 		return a.Detail == detailNotRegular || a.Detail == detailSymlinkInPath || a.Detail == legacyConflict || a.Detail == legacyPersonaBlocked
-	case Unexpected:
-		return a.Detail == trackedExpectedOverlayFormula
 	case Missing:
 		return a.Detail == detailNotDirInPath || a.Detail == detailHarnessUnresolved
 	}
@@ -107,19 +105,7 @@ func Unwritable(a Asset) bool {
 // renamed over the target, so a reader never sees a torn asset. The root
 // itself may be reached through a symlink: it is the resolved scope root.
 func Reconcile(t Target, entries []archive.Entry) (ReconcileReport, error) {
-	return reconcile(t, entries, false, false)
-}
-
-// ReconcileInstalled is Reconcile for a scope the caller knows already holds
-// an install even though none of its payload-root entries is present on disk:
-// a checkout at a base ref that tracks the rendered adapters while its payload
-// roots (.lotan/, the core formulas) are gitignored, so only the adapters made
-// it into the commit. It writes exactly what Reconcile would for an installed
-// scope (Missing and Modified entries, with the same ownership and symlink
-// refusals; unowned adapter files are never overwritten), and its report's
-// Installed is always true.
-func ReconcileInstalled(t Target, entries []archive.Entry) (ReconcileReport, error) {
-	return reconcile(t, entries, false, true)
+	return reconcile(t, entries, false)
 }
 
 // Install installs the payload into t: exactly Reconcile's writes and refusals
@@ -133,7 +119,7 @@ func ReconcileInstalled(t Target, entries []archive.Entry) (ReconcileReport, err
 // does not exist is an error), except the user core root of a user Target from
 // ResolveTarget, which it creates private (0700). The report's Installed is always true.
 func Install(t Target, entries []archive.Entry) (ReconcileReport, error) {
-	return reconcile(t, entries, true, false)
+	return reconcile(t, entries, true)
 }
 
 // ensureUserCoreRoot creates the user core root of a user Target that
@@ -158,10 +144,9 @@ func ensureUserCoreRoot(t Target) error {
 var reconcileHook = func(stage string) {}
 
 // reconcile writes the plan; fresh installs from nothing and overwrites
-// unmarked adapters (Install), assumeInstalled only skips the "already
-// installed" gate (ReconcileInstalled).
-func reconcile(t Target, entries []archive.Entry, fresh, assumeInstalled bool) (ReconcileReport, error) {
-	gated := !fresh && !assumeInstalled
+// unmarked adapters (Install).
+func reconcile(t Target, entries []archive.Entry, fresh bool) (ReconcileReport, error) {
+	gated := !fresh
 	if fresh {
 		if err := ensureUserCoreRoot(t); err != nil {
 			return ReconcileReport{}, err
@@ -317,12 +302,6 @@ func finishReconcile(t Target, entries []archive.Entry, byPath map[string]archiv
 			return ReconcileReport{}, err
 		}
 		rep.LegacyRetired = legacy.Removed
-	}
-	if !fresh {
-		if err := removeRetiredFormulas(t, before, &rep); err != nil {
-			return ReconcileReport{}, err
-		}
-		rep.Unexpected = slices.DeleteFunc(rep.Unexpected, func(p string) bool { return slices.Contains(rep.Removed, p) })
 	}
 	after, err := Verify(t, entries)
 	if err != nil {
@@ -487,10 +466,6 @@ func writeAssets(roots *rootFds, before Report, byPath map[string]archive.Entry,
 	t := roots.t
 	for _, a := range before.Assets {
 		e, ok := byPath[a.Path]
-		if ok && a.Detail == trackedExpectedOverlayFormula {
-			rep.Refused = append(rep.Refused, Refusal{Path: a.Path, Reason: a.Detail})
-			continue
-		}
 		if !ok || (a.State != Missing && a.State != Modified) {
 			continue
 		}

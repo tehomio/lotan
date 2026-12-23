@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/install"
 )
 
 // activateCheckout copies the synthetic checkout under testdata/activate into
@@ -36,6 +39,7 @@ func activateCheckout(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	makeSourceRepo(t, dst)
 	return dst
 }
 
@@ -168,9 +172,11 @@ func userActivateHome(t *testing.T) (home, settings string) {
 
 func TestActivateUserWritesThenReportsCurrent(t *testing.T) {
 	_, settings := userActivateHome(t)
-	code, out, errs := runCapture(t, "activate", "--user")
+	outside := t.TempDir()
+	t.Chdir(outside)
+	code, out, errs := runCapture(t, "activate")
 	if code != exitOK || errs != "" {
-		t.Fatalf("activate --user = %d, stderr %q", code, errs)
+		t.Fatalf("activate = %d, stderr %q", code, errs)
 	}
 	if want := "activated user settings: wrote " + settings + "\n"; out != want {
 		t.Errorf("stdout = %q, want %q", out, want)
@@ -183,9 +189,9 @@ func TestActivateUserWritesThenReportsCurrent(t *testing.T) {
 		t.Errorf("defaultProvider = %q, want it left unset", s.DefaultProvider)
 	}
 
-	code, out, errs = runCapture(t, "activate", "--user")
+	code, out, errs = runCapture(t, "activate")
 	if code != exitOK || errs != "" {
-		t.Fatalf("second activate --user = %d, stderr %q", code, errs)
+		t.Fatalf("second activate = %d, stderr %q", code, errs)
 	}
 	if want := "user settings already current: " + settings + "\n"; out != want {
 		t.Errorf("stdout = %q, want %q", out, want)
@@ -194,11 +200,12 @@ func TestActivateUserWritesThenReportsCurrent(t *testing.T) {
 
 func TestActivateUserJSONBeforeOrAfterActivate(t *testing.T) {
 	for _, argv := range [][]string{
-		{"--json", "activate", "--user"},
-		{"activate", "--user", "--json"},
+		{"--json", "activate"},
+		{"activate", "--json"},
 	} {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
 			_, settings := userActivateHome(t)
+			t.Chdir(t.TempDir())
 			code, out, errs := runCapture(t, argv...)
 			if code != exitOK || errs != "" {
 				t.Fatalf("%v = %d, stderr %q", argv, code, errs)
@@ -217,14 +224,16 @@ func TestActivateUserJSONBeforeOrAfterActivate(t *testing.T) {
 func TestActivateUserRefusesProfileAndRepoScopeRefusesJSON(t *testing.T) {
 	_, settings := userActivateHome(t)
 	root := activateCheckout(t)
+	outside := t.TempDir()
+	t.Chdir(outside)
 	for _, tc := range []struct {
 		name string
 		argv []string
 		want string
 	}{
-		{"user with profile", []string{"activate", "--user", "claude"}, "--user takes no profile"},
-		{"repo scope with json after", []string{"--repo", root, "activate", "--json", "claude"}, "--json applies to `activate --user` only"},
-		{"repo scope with global json", []string{"--json", "--repo", root, "activate", "claude"}, "--json applies to `activate --user` only"},
+		{"outside with profile", []string{"activate", "claude"}, "takes no profile argument"},
+		{"source scope with json after", []string{"--repo", root, "activate", "--json", "claude"}, "--json applies outside the source repository only"},
+		{"source scope with global json", []string{"--json", "--repo", root, "activate", "claude"}, "--json applies outside the source repository only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out, errs := runCapture(t, tc.argv...)
@@ -245,17 +254,65 @@ func TestActivateUserRefusesProfileAndRepoScopeRefusesJSON(t *testing.T) {
 
 func TestActivateUserRefusalExitsError(t *testing.T) {
 	_, settings := userActivateHome(t)
+	t.Chdir(t.TempDir())
 	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(settings, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := runCapture(t, "activate", "--user")
+	code, out, errs := runCapture(t, "activate")
 	if code != exitError || out != "" || !strings.Contains(errs, "settings.json") {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errs)
 	}
 	if data, _ := os.ReadFile(settings); string(data) != "{broken" {
 		t.Errorf("corrupt settings were modified: %q", data)
+	}
+}
+
+func TestActivateConsumerWritesRenderedSettingsAndRefusesProfile(t *testing.T) {
+	repo, home := verifyEnv(t)
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	oldRunner := initRunner
+	initRunner = &install.FakeBDInit{}
+	t.Cleanup(func() { initRunner = oldRunner })
+	if code, out, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
+		t.Fatalf("init: code=%d out=%q stderr=%q", code, out, errs)
+	}
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRepoSettings := filepath.Join(layout.RepoDir, config.RenderedDirName, ".pi", "settings.json")
+	_ = os.Remove(wantRepoSettings)
+
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "activate")
+	if code != exitOK || errs != "" {
+		t.Fatalf("activate --json = %d, stderr %q", code, errs)
+	}
+	var doc activateUserPayload
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("stdout %q is not JSON: %v", out, err)
+	}
+	if doc.Schema != activateUserSchema || doc.RepoSettings != wantRepoSettings {
+		t.Fatalf("document = %+v, want schema %q and repo_settings %q", doc, activateUserSchema, wantRepoSettings)
+	}
+	if _, err := os.Stat(wantRepoSettings); err != nil {
+		t.Errorf("rendered repo settings missing at %s: %v", wantRepoSettings, err)
+	}
+	checkoutSettings := filepath.Join(repo, ".pi", "settings.json")
+	if _, err := os.Stat(checkoutSettings); !os.IsNotExist(err) {
+		t.Errorf("checkout %s exists unexpectedly (stat err %v)", checkoutSettings, err)
+	}
+
+	code, out, errs = runCapture(t, "--repo", repo, "activate", "claude")
+	if code != exitUsage || out != "" || !strings.Contains(errs, "takes no profile argument") {
+		t.Fatalf("consumer activate claude = %d, stdout %q, stderr %q, want exit %d", code, out, errs, exitUsage)
+	}
+	if _, err := os.Stat(checkoutSettings); !os.IsNotExist(err) {
+		t.Errorf("checkout %s written on a consumer profile refusal (stat err %v)", checkoutSettings, err)
 	}
 }
