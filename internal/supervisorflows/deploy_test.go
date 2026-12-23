@@ -413,6 +413,29 @@ func TestDeployOperatorApprovalIsAttestedOnTheBeadAndHandedToTheWorker(t *testin
 	}
 }
 
+func TestDeployPublishesNoCommitlessCardWhileTheHeadIsNotReadyYet(t *testing.T) {
+	h := newDpHarness(t, DeployBead{Unblocked: true, Files: []string{"infra/prod"}})
+	h.cfg.Deploy.RequireApproval = false
+	h.src.Commit = "abc123"
+	notReady := errors.New("mirror is still being cloned")
+	h.src.HeadErr = &NotReadyError{Err: notReady}
+	var logged []string
+	ws, err := h.reg.Run(context.Background(), DeployFlowName, Env{
+		Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, Relay: h.relay, Counters: h.counters, Guardrails: h.guard,
+		Logf: func(f string, a ...any) { logged = append(logged, f) },
+	})
+	if !errors.Is(err, notReady) || len(ws) != 0 || len(h.cards.Cards) != 0 || len(logged) != 0 {
+		t.Fatalf("not-ready tick: wakes %+v, err %v, cards %+v, logs %q; want a quiet skip with no card", ws, err, h.cards.Cards, logged)
+	}
+
+	// Once the HEAD is readable the card carries it and the deploy goes ahead.
+	h.src.HeadErr = nil
+	ws = h.tick(t)
+	if _, card, _ := h.only(t); !strings.Contains(card.Details, "abc123") || len(ws) != 1 || ws[0].Kind != WakeDeployExec {
+		t.Fatalf("card %+v, wakes %+v; want a card at the HEAD and one deploy-exec", card, ws)
+	}
+}
+
 func TestDeployAutoApprovalIsNotAttestedAndAttestFailureStillDispatches(t *testing.T) {
 	h := newDpHarness(t, DeployBead{Unblocked: true})
 	h.cfg.Deploy.RequireApproval = false

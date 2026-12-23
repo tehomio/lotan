@@ -103,3 +103,22 @@ func TestCloseoutShowsInTextAndJSON(t *testing.T) {
 		t.Errorf("closeout = %v", c)
 	}
 }
+
+func TestTextShowsWhatAWaitingDrainWaitsOn(t *testing.T) {
+	r := Report{Schema: Schema, Mode: "drains", Entries: []Entry{{
+		ID: "E", Kind: "epic", Title: "Blocked", Status: "open", Priority: 1, Rank: 1, Total: 4,
+		WaitingOn: []Blocker{
+			{ID: "lotan-1k5ri", Status: "open", Priority: 1, Title: "Title A"},
+			{ID: "lotan-xc5p6", Status: "in_progress", Priority: 1},
+		},
+	}}}
+	want := "  0/4 closed, 0 workable\n" +
+		"  waiting on: lotan-1k5ri \"Title A\" (open, P1), lotan-xc5p6 (in_progress, P1)\n"
+	if got := r.Text(); !strings.Contains(got, want) {
+		t.Errorf("Text() = %q, want it to contain %q", got, want)
+	}
+	r.Entries[0].WaitingOn = nil
+	if got := r.Text(); strings.Contains(got, "waiting on") {
+		t.Errorf("Text() = %q, want no waiting line", got)
+	}
+}

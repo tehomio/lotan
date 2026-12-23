@@ -26,6 +26,13 @@ func (r Report) Text() string {
 			b.WriteString(", done")
 		}
 		b.WriteString("\n")
+		if len(e.WaitingOn) > 0 {
+			parts := make([]string, len(e.WaitingOn))
+			for i, w := range e.WaitingOn {
+				parts[i] = w.Waiting()
+			}
+			fmt.Fprintf(&b, "  waiting on: %s\n", strings.Join(parts, ", "))
+		}
 		if e.Closeout != nil {
 			b.WriteString("  " + e.Closeout.Line() + "\n")
 		}
@@ -60,6 +67,16 @@ func (r Report) Text() string {
 		}
 	}
 	return b.String()
+}
+
+// Waiting renders a blocker the drain waits on as `id "Title" (status, Pn)`, or
+// `id (status, Pn)` when it has no title.
+func (b Blocker) Waiting() string {
+	ref := b.ID
+	if b.Title != "" {
+		ref += fmt.Sprintf(" %q", b.Title)
+	}
+	return fmt.Sprintf("%s (%s, P%d)", ref, b.Status, b.Priority)
 }
 
 // Line renders the closeout as one `closeout: <stage> ...` line: the stage,

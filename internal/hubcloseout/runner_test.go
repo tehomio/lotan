@@ -137,7 +137,7 @@ func (h *hub) tick() {
 	h.open()
 	o := Options{
 		Store:   h.store,
-		Mirrors: &Mirrors{Dir: h.mirrors},
+		Mirrors: h.warmMirrors(),
 		Beads:   func(hubstore.Repo) (beads.Client, error) { return h.beads, nil },
 		Forge:   func(hubstore.Repo, string) (forge.Forge, error) { return h.forge, nil },
 		ReleaseResolver: func(hubstore.Repo, []string) (lifecycleconfig.Release, error) {
@@ -154,6 +154,19 @@ func (h *hub) tick() {
 	if err := r.Tick(context.Background()); err != nil {
 		h.t.Fatalf("Tick: %v", err)
 	}
+}
+
+// warmMirrors is a fresh mirrors manager over h's mirror directory whose
+// mirror of the repo has finished its first clone: a Tick never waits for
+// one, it skips the repo until the clone is done.
+func (h *hub) warmMirrors() *Mirrors {
+	h.t.Helper()
+	m := &Mirrors{Dir: h.mirrors}
+	repo := hubstore.Repo{HubRepoID: repoID, GitRemoteURL: h.upstream}
+	if err := m.With(repo, func(string, process.Runner) error { return nil }); err != nil {
+		h.t.Fatalf("warming the mirror: %v", err)
+	}
+	return m
 }
 
 func (h *hub) drain() hubstore.Drain {
@@ -799,7 +812,7 @@ func TestRunnerBacksOffOnForgeRateLimit(t *testing.T) {
 	forgeCalls := 0
 	r := New(Options{
 		Store:   h.store,
-		Mirrors: &Mirrors{Dir: h.mirrors},
+		Mirrors: h.warmMirrors(),
 		Beads:   func(hubstore.Repo) (beads.Client, error) { return h.beads, nil },
 		Forge: func(hubstore.Repo, string) (forge.Forge, error) {
 			forgeCalls++

@@ -261,6 +261,26 @@ describe("Closed & drains", () => {
     expect(drainsTab().textContent).toBe("Closed & drains1 active drains, attention needed");
   });
 
+  it("shows a standalone drain whose epic is blocked as waiting, naming its blockers, and never as wedged", () => {
+    const waiting = drain({
+      id: "tevel-epic6",
+      workable: 0,
+      waitingOn: [{ id: "tevel-epic1", title: "Release pipeline", status: "open", priority: 1 }],
+      // A stray wedged flag alongside waitingOn still reads as waiting only.
+      wedged: true,
+      wedgedReason: "stale",
+    });
+    renderRepo("CLIENT_STATUS_LIVE", "drains", drains([waiting]));
+
+    const row = screen.getByRole("progressbar", { name: "tevel-epic6 progress" }).closest("li")!;
+    expect(within(row).getByText("waiting")).toBeTruthy();
+    const blockers = within(row).getByRole("list", { name: "Blockers of tevel-epic6" });
+    expect(within(blockers).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Release pipeline (tevel-epic1)"]);
+    expect(within(row).queryByText("wedged")).toBeNull();
+    expect(within(row).queryByText("stale")).toBeNull();
+    expect(drainsTab().textContent).toBe("Closed & drains1 active drains");
+  });
+
   // @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI wires existing session, client, supervisor, and drain routes
   it("admits a bead to a live standalone client's drains", async () => {
     const fetchMock = stubFetch((url) => (url === "/api/v1/clients/c1/drain-add" ? json({ admitted: true }) : undefined));
@@ -361,6 +381,41 @@ describe("Closed & drains", () => {
       expect(ids("Blocked")).toBe("app-14");
       expect(ids("Needs human")).toBe("app-14");
       expect(drainsBadge().textContent).toBe("Closed & drains1 active drains, attention needed");
+    });
+
+    it("shows a drain whose epic is blocked as waiting, naming its blockers, and never as wedged", async () => {
+      const waitingOn = [
+        { id: "lotan-1k5ri", title: "Release pipeline", status: "open", priority: 1 },
+        // Hub protojson emits unpopulated fields: an untitled blocker arrives with title "".
+        { id: "lotan-xc5p6", title: "", status: "open", priority: 1 },
+      ];
+      const entries = [
+        // A stray wedged flag alongside waitingOn still reads as waiting only.
+        sharedEntry("app-9", {
+          progress: drain({ id: "app-9", total: 4, closed: 0, workable: 0, waitingOn, wedged: true, wedgedReason: "stale" }),
+        }),
+        sharedEntry("app-10", { rank: 1, progress: drain({ id: "app-10", total: 3, closed: 1, workable: 2, waitingOn: [] }) }),
+        sharedEntry("app-8", { rank: 2, progress: drain({ id: "app-8", total: 3, closed: 3, done: true, waitingOn }) }),
+      ];
+      stubFetch((url, method) =>
+        url === "/api/v1/repos/org%2Fapp/drains" && method === "GET" ? json({ hubRepoId: "org/app", drains: entries }) : undefined,
+      );
+      renderWorker(hubWith("CLIENT_STATUS_LIVE", stale, worker));
+
+      const blockers = within(await screen.findByRole("list", { name: "Blockers of app-9" })).getAllByRole("listitem");
+      expect(blockers.map((li) => li.textContent)).toEqual(["Release pipeline (lotan-1k5ri),", "lotan-xc5p6"]);
+      const row = (id: string) => screen.getByRole("progressbar", { name: `${id} progress` }).closest("li")!;
+      expect(within(row("app-9")).getByText("waiting")).toBeTruthy();
+      expect(within(row("app-9")).getByText("Waiting on")).toBeTruthy();
+      expect(within(row("app-9")).getByText("0 workable")).toBeTruthy();
+      expect(within(row("app-9")).queryByText("wedged")).toBeNull();
+      expect(screen.queryByText("stale")).toBeNull();
+      expect(within(row("app-10")).queryByText("waiting")).toBeNull();
+      expect(screen.queryByRole("list", { name: "Blockers of app-10" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Completed (1)" }));
+      expect(within(row("app-8")).queryByText("waiting")).toBeNull();
+      expect(screen.queryByRole("list", { name: "Blockers of app-8" })).toBeNull();
     });
 
     it("keeps reading a standalone client's own drain list without asking the hub", () => {

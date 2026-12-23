@@ -328,3 +328,28 @@ func TestDevOpsReadRoutesReportEmptyAndSeededHistory(t *testing.T) {
 		}
 	}
 }
+
+// TestDevOpsRoutesFollowAdminTokenRepoScope: an admin token scoped to
+// another repository is refused every DevOps route of this repository, like
+// the other repo-scoped routes; an admin token scoped to it is admitted.
+func TestDevOpsRoutesFollowAdminTokenRepoScope(t *testing.T) {
+	st := openTestStore(t)
+	seedRepo(t, st)
+	if err := st.UpsertRepo(context.Background(), hubstore.Repo{HubRepoID: "org/other", RepoName: "org/other"}); err != nil {
+		t.Fatal(err)
+	}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, DevOps: &fakeDevOpsIngester{}})
+	ownTok := mintRoleToken(t, base, "own", hubstore.RoleAdmin, []string{actionRepo})
+	otherTok := mintRoleToken(t, base, "other", hubstore.RoleAdmin, []string{"org/other"})
+
+	for tok, want := range map[string]int{ownTok: http.StatusOK, otherTok: http.StatusForbidden} {
+		for _, p := range []string{"summary", "series", "regressions"} {
+			if code, _ := apiJSON(t, http.MethodGet, base+"/api/v1/repos/org%2Frepo/devops/"+p, tok, ""); code != want {
+				t.Errorf("GET %s with admin scoped to own=%v: %d, want %d", p, tok == ownTok, code, want)
+			}
+		}
+		if c := first(postWebhookRaw(t, ingestURL(base, actionRepo), tok, devOpsReport)); c != want {
+			t.Errorf("ingest with admin scoped to own=%v: %d, want %d", tok == ownTok, c, want)
+		}
+	}
+}

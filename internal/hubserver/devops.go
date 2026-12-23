@@ -165,11 +165,11 @@ func (s *Server) handleDevOpsIngest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not-found", "repository not found")
 		return
 	case err != nil:
-		writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
+		s.devOpsStoreError(w, "get repo", err)
 		return
 	}
-	if p, ok := PrincipalFrom(r.Context()); !ok || !p.AllowsRepo(repo.RepoName) {
-		writeError(w, http.StatusForbidden, "forbidden", "token is not authorized for this repository")
+	if !allowsRepo(r, repo.RepoName) {
+		writeError(w, http.StatusForbidden, "forbidden", errDevOpsRepoScope)
 		return
 	}
 
@@ -212,8 +212,10 @@ func (s *Server) handleDevOpsIngest(w http.ResponseWriter, r *http.Request) {
 	}{hubRepoID, res})
 }
 
-// devOpsRepo resolves the {repoId} of a DevOps read. It writes the response
-// and returns false when the store is unwired (501) or the repo is unknown.
+// devOpsRepo resolves the {repoId} of a DevOps read and checks the caller's
+// repository scope (a repo-scoped admin or supervisor token reads only its
+// own repositories). It writes the response and returns false when the store
+// is unwired (501), the repo is unknown (404) or out of scope (403).
 func (s *Server) devOpsRepo(w http.ResponseWriter, r *http.Request) (hubstore.Repo, bool) {
 	if s.opts.Store == nil {
 		writeError(w, http.StatusNotImplemented, "unsupported", "no DevOps store is configured")
@@ -225,7 +227,11 @@ func (s *Server) devOpsRepo(w http.ResponseWriter, r *http.Request) (hubstore.Re
 		writeError(w, http.StatusNotFound, "not-found", "repository not found")
 		return repo, false
 	case err != nil:
-		writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
+		s.devOpsStoreError(w, "get repo", err)
+		return repo, false
+	}
+	if !allowsRepo(r, repo.RepoName) {
+		writeError(w, http.StatusForbidden, "forbidden", errDevOpsRepoScope)
 		return repo, false
 	}
 	return repo, true
@@ -452,9 +458,19 @@ func (s *Server) devOpsSLOs(ctx context.Context, hubRepoID string, now time.Time
 	return out
 }
 
+// errDevOpsStoreUnavailable is the 503 message for a failed DevOps store
+// read; the store error itself is only logged.
+const errDevOpsStoreUnavailable = "devops store unavailable"
+
+// errDevOpsRepoScope is the 403 message when the token's repository scope
+// does not cover the {repoId} of a DevOps route.
+const errDevOpsRepoScope = "token is not authorized for this repository"
+
+// devOpsStoreError logs a failed DevOps store read and answers 503 with a
+// neutral message (no store error text).
 func (s *Server) devOpsStoreError(w http.ResponseWriter, what string, err error) {
 	s.log.Warn("devops store read failed", "op", what, "err", err)
-	writeError(w, http.StatusServiceUnavailable, "unavailable", errStore.Error())
+	writeError(w, http.StatusServiceUnavailable, "unavailable", errDevOpsStoreUnavailable)
 }
 
 type devOpsPointView struct {

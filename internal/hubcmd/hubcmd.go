@@ -280,7 +280,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 	}
 	trackers := hubdispatch.DoltTrackers(os.Getenv(string(envDoltUser)), os.Getenv(string(envDoltPassword)), *doltTLS)
-	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir}
+	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir, Log: log}
 	mirrorsFor(mirrors, forgeClient, forgeCfg)
 	loops, stopLoops := context.WithCancel(ctx)
 	defer stopLoops()
@@ -289,9 +289,25 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	// assigned before srv.Serve and the loops start, ahead of any request or
 	// loop that runs them.
 	var (
-		srv  *hubserver.Server
-		host *hubsupervisor.Host
+		srv      *hubserver.Server
+		host     *hubsupervisor.Host
+		closer   *hubcloseout.Runner
+		epicTips *epicTips
 	)
+	// A first clone completed: the supervisor's periodic runs, the epic
+	// closeout and the acceptance tip reads skipped that repository while it
+	// cloned, so they run again now.
+	mirrors.OnReady = func(hubRepoID string) {
+		if host != nil {
+			host.MirrorReady()
+		}
+		if closer != nil {
+			closer.Wake()
+		}
+		if epicTips != nil {
+			epicTips.mirrorReady(hubRepoID)
+		}
+	}
 	effectiveSup := DefaultSupervisorConfig()
 	if supCfg != nil {
 		effectiveSup = *supCfg
@@ -307,7 +323,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	// The dispatcher does not exist yet; a finished tip read wakes it through
 	// wakeDispatch, which is set before its loop (the only tip reader) starts.
 	var wakeDispatch func()
-	epicTips := newEpicTips(loops, mirrors, func() { wakeDispatch() }, log)
+	epicTips = newEpicTips(loops, mirrors, func() { wakeDispatch() }, log)
 	dispatchOpts := hubdispatch.Options{
 		Store: store, Trackers: trackers, Repos: repos, LeaseTTL: cfg.LeaseTTL, AckTimeout: cfg.LeaseAckTimeout,
 		Interval: cfg.DispatchInterval, Log: log,
@@ -436,7 +452,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		srvOpts.Closeout = prCloseout
 	}
 	srv = hubserver.New(srvOpts)
-	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, effectiveSup, cfg.CloseoutInterval, log)
+	closer = closeoutRunner(store, srv, trackers, mirrors, forgeClient, effectiveSup, cfg.CloseoutInterval, log)
 	if supCfg != nil || forgeClient != nil {
 		if host, err = supervisorHost(effectiveSup, supervisorHostDeps{
 			Forge:          forgeClient,

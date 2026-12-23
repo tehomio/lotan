@@ -2594,9 +2594,49 @@ func (s *Server) deployNeedsApproval(w http.ResponseWriter, r *http.Request, st 
 
 // ---- approvals ----
 
+// principalAllowsHubRepo reports whether r's principal may act for the hub
+// repository hubRepoID, resolved to its owner/repo name. A wildcard scope
+// allows every id; otherwise an unknown repository is refused (fail closed,
+// no existence oracle).
+func principalAllowsHubRepo(r *http.Request, st hubstore.Store, hubRepoID string) (bool, error) {
+	p, ok := PrincipalFrom(r.Context())
+	if !ok {
+		return false, nil
+	}
+	if p.AllowsRepo("") {
+		return true, nil
+	}
+	repo, err := st.GetRepo(r.Context(), hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return p.AllowsRepo(repo.RepoName), nil
+}
+
+// hubRepoScope returns a filter for list routes keyed by hub_repo_id: it
+// reports whether r's principal may see rows of a hub repository, resolving
+// each repository once. A lookup error hides the rows (fail closed).
+func hubRepoScope(r *http.Request, st hubstore.Store) func(hubRepoID string) bool {
+	verdicts := map[string]bool{}
+	return func(hubRepoID string) bool {
+		ok, seen := verdicts[hubRepoID]
+		if !seen {
+			var err error
+			ok, err = principalAllowsHubRepo(r, st, hubRepoID)
+			ok = ok && err == nil
+			verdicts[hubRepoID] = ok
+		}
+		return ok
+	}
+}
+
 var approvalStatuses = []string{hubstore.ApprovalPending, hubstore.ApprovalApproved, hubstore.ApprovalRejected, hubstore.ApprovalWithdrawn}
 
-// handleApprovalList serves GET /api/v1/approvals?hub_repo_id=&status=&kind=.
+// handleApprovalList serves GET /api/v1/approvals?hub_repo_id=&status=&kind=,
+// filtered to the cards whose repository the caller's token allows.
 func (s *Server) handleApprovalList(w http.ResponseWriter, r *http.Request) {
 	st := s.tokenStore(w)
 	if st == nil {
@@ -2613,11 +2653,14 @@ func (s *Server) handleApprovalList(w http.ResponseWriter, r *http.Request) {
 		s.writeInternal(w, err)
 		return
 	}
+	allowed := hubRepoScope(r, st)
 	out := struct {
 		Approvals []approvalView `json:"approvals"`
 	}{Approvals: make([]approvalView, 0, len(list))}
 	for _, a := range list {
-		out.Approvals = append(out.Approvals, newApprovalView(a))
+		if allowed(a.HubRepoID) {
+			out.Approvals = append(out.Approvals, newApprovalView(a))
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -2629,7 +2672,9 @@ type approvalDecideRequest struct {
 }
 
 // handleApprovalDecide serves POST /api/v1/approvals/{approvalId}/decide
-// (human only). The first decision wins (409 afterwards). Approving a
+// (human only). The token's repository scope must cover the card's
+// repository (403 otherwise, for every kind). The first decision wins (409
+// afterwards). Approving a
 // release-train card opens the capability window. The decision wakes the
 // connected supervisors and the server flow waiting on it.
 func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
@@ -2670,6 +2715,16 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Repo = a.HubRepoID
+	// One repository-scope check for every card kind, before any
+	// kind-specific path can act on the card or its plan.
+	switch allowed, aerr := principalAllowsHubRepo(r, st, a.HubRepoID); {
+	case aerr != nil:
+		s.failInternal(w, r, ev, aerr)
+		return
+	case !allowed:
+		s.deny(w, r, ev, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for repository %q", a.HubRepoID))
+		return
+	}
 	if a.Kind == approvalKindRenovateMerge && status == hubstore.ApprovalApproved {
 		s.decideRenovateMergeApproval(w, r, st, a, body.Note, ev)
 		return
@@ -2996,22 +3051,12 @@ func (s *Server) handleReleasePRList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	p, _ := PrincipalFrom(r.Context())
-	allowed := map[string]bool{} // hubRepoID -> verdict, so each repo is resolved once
+	allowed := hubRepoScope(r, st)
 	out := struct {
 		ReleasePRs []releasePRView `json:"releasePrs"`
 	}{ReleasePRs: make([]releasePRView, 0, len(list))}
 	for _, row := range list {
-		ok, seen := allowed[row.HubRepoID]
-		if !seen {
-			ok = p.AllowsRepo("")
-			if !ok {
-				repo, gerr := st.GetRepo(r.Context(), row.HubRepoID)
-				ok = gerr == nil && p.AllowsRepo(repo.RepoName)
-			}
-			allowed[row.HubRepoID] = ok
-		}
-		if ok {
+		if allowed(row.HubRepoID) {
 			out.ReleasePRs = append(out.ReleasePRs, newReleasePRView(row))
 		}
 	}

@@ -1135,6 +1135,17 @@ unavailable instead of running the agent unsandboxed.
   the others. A source that fails several polls in a row raises a level wake
   (`devops-source-unavailable`) that repeats every tick until the source
   recovers.
+- **Hub mirror first clone.** `hubcloseout.Mirrors` runs a missing mirror's
+  first `git clone --bare` in the background under `DefaultCloneTimeout`
+  (30 minutes), at most one per mirror, into a side directory renamed into
+  place, holding no mirror mutex. A failed clone backs off per mirror
+  (exponential, capped) and is logged once per failure episode, plus one
+  recovery log. Periodic passes (the closeout runner `Tick` and the
+  `hubsupervisor.Host` periodic flows) mark their context `NoCloneWait`, so
+  a not-ready repository fails fast with `ErrMirrorNotReady` and is skipped
+  quietly while the others run; explicit triggers still wait for the clone.
+  When a clone completes, `Mirrors.OnReady` (wired in `internal/hubcmd`)
+  calls `Host.MirrorReady`, which makes every periodic flow due again.
 - **Supervisor budgets.** A governed action spends its budget unit only
   after it succeeds. A budget entry that cannot be recorded is logged and the
   action stands, so a store failure may under-count by one.

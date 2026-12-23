@@ -654,7 +654,8 @@ The pod runs with `readOnlyRootFilesystem: true`, `runAsNonRoot: true`,
 `runAsUser`/`runAsGroup`/`fsGroup` `65532`, `allowPrivilegeEscalation: false`
 and `capabilities.drop: ["ALL"]`. The hub writes only to two writable `emptyDir`
 mounts: `--workspace-dir=/var/lib/lotan/workspaces` (where the mirrors and
-worktrees live) and `/tmp`. `HOME` is unset or `/`; the server handles that and
+worktrees live; the mirror persistence decision below moves it to a PVC) and
+`/tmp`. `HOME` is unset or `/`; the server handles that and
 writes nothing to the image. Forge access needs TCP `443` egress to
 `api.github.com` and `github.com` (plus DNS). The `[forge]` table is added in a
 second rollout, after the first has proven the read-only pod runs without it;
@@ -670,8 +671,38 @@ address = "hub.example.com:7420"
 
 The dashboard is then `http://hub.example.com:7420/`. A non-loopback
 address never auto-starts a local hub, so the loop only dials the shared one.
-The hub's registry is in memory and the pod has no volume: a restart or an
-image upgrade empties it, and the loops re-register on their next reconnect.
+The hub's registry is in memory and the pod has no volume for it (the
+`--workspace-dir` PVC of the mirror persistence decision below holds only
+mirrors and worktrees): a restart or an image upgrade empties it, and the loops re-register on their next reconnect.
+
+**Mirror persistence (decision).** Give `--workspace-dir` a persistent volume
+(a single-writer `ReadWriteOnce` PVC, sized for every mirrored repository plus
+worktree headroom, a few GiB for the current repositories) instead of an
+`emptyDir`, and keep `/tmp` an `emptyDir`. With an `emptyDir` every restart
+re-clones every mirror in full: a 141 MiB pack spends minutes in `index-pack`
+under the pod's `500m` CPU limit, during which that repository's epic
+closeout and release-train flows skip it. On a persistent volume a restart
+only runs an incremental `git fetch` per mirror, and the hourly mirror
+maintenance still evicts mirrors of repositories that left the hub. Raising
+the CPU limit is the fallback when no PVC is available: it shortens every
+first clone but pays for it on each restart, so prefer the volume. Nothing
+else is configured: the first clone of a missing mirror runs in the
+background under its own 30-minute timeout (every other mirror git call keeps
+the ordinary 60-second one), at most one per mirror whichever flow asked, and
+in a side directory that is renamed into place only when complete. Periodic
+passes (epic closeout, supervisor flows, the acceptance epic-tip read) skip a
+repository whose mirror is still cloning rather than wait (a deploy card is
+not published until its commit can be read), so other repositories are not delayed, and
+the supervisor flows run again as soon as the clone completes (the closeout
+pass picks it up on its next `--closeout-interval`); an explicit request (an approval-triggered deploy, a merge, a deploy commit
+check) waits for it. A failed first clone is discarded, since git cannot
+resume a clone, so keeping partial clones across attempts is not viable; the
+mirror then backs off per repository (1 minute, doubling, capped at 30
+minutes, reset by a success) instead of retrying every tick, and logs one
+`hub mirror: first clone failed; backing off` warning per failure episode and
+one `hub mirror: first clone recovered` when it succeeds. A side directory
+left by a server stopped mid-clone is removed by mirror maintenance once it is
+an hour old and no clone of it is running.
 
 **Exposure, stated plainly.** Access is the bearer credential above, but the hub
 has no TLS, so the token and terminal bytes cross the network unencrypted and
@@ -1000,7 +1031,11 @@ is audited as `denied`.
   verify (holds stay set either way). Lotan never reverts `main`.
 - `GET /api/v1/approvals?hub_repo_id=&status=&kind=`, and *human*
   `POST /api/v1/approvals/{approvalId}/decide` (`{"decision":"approve"|
-  "reject","note"?}`). The first decision wins, and a later one is `409`.
+  "reject","note"?}`). Both follow the token's repository scope: the list
+  holds only cards of repositories the token covers, and deciding a card of
+  any kind whose repository the token does not cover is
+  `403 forbidden` (audited `denied`, card and plan unchanged). The first
+  decision wins, and a later one is `409`.
   Approving a `deploy` card verifies before resolving that the card's `commit`
   is a valid SHA and an ancestor of `origin/<default_branch>` (returning
   `409 commit-not-on-default-branch` and leaving the card `pending` otherwise;
@@ -1136,8 +1171,9 @@ state in `hub_release_prs` (migration v6):
   (`400`).
 - `POST /api/v1/repos/{repoId}/devops/ingest`: stores one
   `lotan.devops.report/v1` document (4 MiB body cap, `413`; invalid report
-  `400`). It accepts the admin token, a supervisor token scoped to the
-  repository, or that repository's constant-time ingest Bearer secret, which
+  `400`). It accepts an admin or supervisor token whose repository scope
+  covers the repository (otherwise `403`), or that repository's
+  constant-time ingest Bearer secret, which
   is valid on this route and repository only (worker tokens are `403`; any
   other secret, repository or route is `401` and an unknown repository is
   indistinguishable from a wrong secret). It records a `devops.ingest` audit
@@ -1145,7 +1181,9 @@ state in `hub_release_prs` (migration v6):
   `{"hubRepoId","runId","attempt","jobsStored","testsStored",
   "regressionsDetected","wakes"}`. `503` when no ingest backend is configured.
 - `GET /api/v1/repos/{repoId}/devops/{summary,series,regressions}`
-  (admin or repo-scoped supervisor only; an ingest secret is `401`). `summary`
+  (an admin or supervisor token whose repository scope covers the
+  repository, otherwise `403`; an ingest secret is `401`; a store failure is
+  `503` with a neutral message). `summary`
   and `series` take `window=7d|14d|30d`. `summary` reports run counts, wall,
   run (without queue wait) and queue p50/p90, cache hit ratio, flake waste,
   top flakes, open regressions and any SLO verdicts; `series` takes
