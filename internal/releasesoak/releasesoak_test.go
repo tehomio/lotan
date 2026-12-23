@@ -1,0 +1,470 @@
+package releasesoak_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/tehomio/lotan/internal/releasesoak"
+)
+
+func baseTime() time.Time {
+	return time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+}
+
+func standardBaseline(t0 time.Time) releasesoak.Baseline {
+	return releasesoak.Baseline{
+		StartedAt:          t0.Add(-60 * time.Minute),
+		CompletedAt:        t0,
+		WindowMinutes:      60,
+		Samples:            60,
+		LogWarnErrorPerMin: 0.5,
+		LiveClients:        []string{"supervisor-1", "worker-1"},
+		StuckWork:          releasesoak.StuckWorkReading{Stalled: 1},
+		ActiveAlertIDs:     []string{"existing-alert"},
+	}
+}
+
+func hasWake(wakes []releasesoak.Wake, trigger releasesoak.WakeTrigger) bool {
+	return slices.ContainsFunc(wakes, func(w releasesoak.Wake) bool {
+		return w.Kind == releasesoak.WakeKindSoakCheck && w.Trigger == trigger
+	})
+}
+
+func TestBaselineAccumulationAndRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	src := newHealthyFakeSources(t0)
+	src.logRate = 1.0
+	src.alerts = []releasesoak.AlertReading{{ID: "alert-old", Title: "pre-existing"}}
+
+	acc := releasesoak.NewBaselineAccumulator(t0, releasesoak.DefaultBaselineWindow)
+	if acc.Complete(t0.Add(59 * time.Minute)) {
+		t.Fatalf("baseline should not be complete at 59m")
+	}
+
+	// Sample at t=0 (rate 1.0, stuck 1) and t=60m (rate 3.0, stuck 2).
+	if errs := acc.Sample(ctx, src.Sources(), t0); len(errs) != 0 {
+		t.Fatalf("unexpected sample errors: %v", errs)
+	}
+	src.logRate = 3.0
+	src.stuck = releasesoak.StuckWorkReading{Stalled: 2}
+	if errs := acc.Sample(ctx, src.Sources(), t0.Add(60*time.Minute)); len(errs) != 0 {
+		t.Fatalf("unexpected sample errors: %v", errs)
+	}
+	if !acc.Complete(t0.Add(60 * time.Minute)) {
+		t.Fatalf("baseline should be complete at 60m")
+	}
+
+	b := acc.Finalize(t0.Add(60 * time.Minute))
+	if b.LogWarnErrorPerMin != 2.0 {
+		t.Fatalf("LogWarnErrorPerMin = %v, want 2.0", b.LogWarnErrorPerMin)
+	}
+	if b.StuckWork.Stalled != 2 || b.StuckWork.OverdueAcceptance != 0 {
+		t.Fatalf("StuckWork = %+v, want Stalled=2 OverdueAcceptance=0", b.StuckWork)
+	}
+	if !slices.Equal(b.ActiveAlertIDs, []string{"alert-old"}) {
+		t.Fatalf("ActiveAlertIDs = %v, want [alert-old]", b.ActiveAlertIDs)
+	}
+
+	raw, err := releasesoak.MarshalBaseline(b)
+	if err != nil {
+		t.Fatalf("MarshalBaseline: %v", err)
+	}
+	got, err := releasesoak.UnmarshalBaseline(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalBaseline: %v", err)
+	}
+	if got.LogWarnErrorPerMin != b.LogWarnErrorPerMin || !slices.Equal(got.LiveClients, b.LiveClients) {
+		t.Fatalf("baseline round-trip mismatch: got %+v, want %+v", got, b)
+	}
+}
+
+func TestHealthySoakEmitsMilestoneWakesAndSurvivesRestart(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0
+	src := newHealthyFakeSources(t0)
+	baseline := standardBaseline(t0)
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	// Minute 0: start wake.
+	state, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("t=0 outcome = %s, want soaking", dec.Outcome)
+	}
+	if !hasWake(dec.Wakes, releasesoak.WakeStart) {
+		t.Fatalf("t=0 expected start wake, got %+v", dec.Wakes)
+	}
+
+	// Simulate hub restart by round-tripping State through JSON.
+	raw, err := releasesoak.MarshalState(state)
+	if err != nil {
+		t.Fatalf("MarshalState: %v", err)
+	}
+	state, err = releasesoak.UnmarshalState(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalState: %v", err)
+	}
+
+	// Minute 30: halfway wake, no duplicate start wake.
+	now = t0.Add(30 * time.Minute)
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("t=30m outcome = %s, want soaking", dec.Outcome)
+	}
+	if hasWake(dec.Wakes, releasesoak.WakeStart) {
+		t.Fatalf("t=30m emitted duplicate start wake after restart")
+	}
+	if !hasWake(dec.Wakes, releasesoak.WakeHalfway) {
+		t.Fatalf("t=30m expected halfway wake, got %+v", dec.Wakes)
+	}
+
+	// Minute 60: healthy verdict + end wake.
+	now = t0.Add(60 * time.Minute)
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeHealthy {
+		t.Fatalf("t=60m outcome = %s (%s), want healthy", dec.Outcome, dec.Reason)
+	}
+	if !hasWake(dec.Wakes, releasesoak.WakeEnd) {
+		t.Fatalf("t=60m expected end wake, got %+v", dec.Wakes)
+	}
+	if state.Outcome != releasesoak.OutcomeHealthy {
+		t.Fatalf("state.Outcome = %s, want healthy", state.Outcome)
+	}
+}
+
+func TestServiceHealthTwoConsecutiveFailures(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0
+	src := newHealthyFakeSources(t0)
+	baseline := standardBaseline(t0)
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	// Single failure: borderline, not failed.
+	src.health = releasesoak.HealthReading{Healthy: false, Detail: "503"}
+	state, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("1st failure outcome = %s, want soaking", dec.Outcome)
+	}
+	if !hasWake(dec.Wakes, releasesoak.WakeBorderline) {
+		t.Fatalf("1st failure expected borderline wake, got %+v", dec.Wakes)
+	}
+
+	// Recovery resets consecutive count.
+	now = t0.Add(1 * time.Minute)
+	src.health = releasesoak.HealthReading{Healthy: true}
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking || state.ConsecutiveHealthFailures != 0 {
+		t.Fatalf("recovery did not reset consecutive failures: outcome=%s count=%d", dec.Outcome, state.ConsecutiveHealthFailures)
+	}
+
+	// Two consecutive failures fail the soak.
+	now = t0.Add(2 * time.Minute)
+	src.health = releasesoak.HealthReading{Healthy: false, Detail: "timeout"}
+	state, _ = eval.Evaluate(ctx, state, baseline, src.Sources())
+
+	now = t0.Add(3 * time.Minute)
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalServiceHealth {
+		t.Fatalf("2nd consecutive failure: outcome=%s signal=%s, want failed/service_health", dec.Outcome, dec.FailedSignal)
+	}
+}
+
+func TestRestartsAfterVerifiedRolloutFail(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0.Add(5 * time.Minute)
+	src := newHealthyFakeSources(t0)
+	baseline := standardBaseline(t0)
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	src.proc = releasesoak.ProcessReading{BootID: "boot-2", StartedAt: now}
+	_, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalRestarts {
+		t.Fatalf("restart: outcome=%s signal=%s, want failed/restarts", dec.Outcome, dec.FailedSignal)
+	}
+}
+
+func TestServerLogRateBorderlineAndFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0
+	src := newHealthyFakeSources(t0)
+	baseline := standardBaseline(t0) // baseline 0.5/min; default allowance 1.0 -> limit 1.5/min
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	// 1.3/min is above 0.5 + 0.75*1.0 = 1.25 -> borderline.
+	src.logRate = 1.3
+	state, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking || !hasWake(dec.Wakes, releasesoak.WakeBorderline) {
+		t.Fatalf("approaching log limit: outcome=%s wakes=%+v, want soaking+borderline", dec.Outcome, dec.Wakes)
+	}
+
+	// 1.6/min exceeds 1.5/min -> fail.
+	now = t0.Add(1 * time.Minute)
+	src.logRate = 1.6
+	_, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalServerLog {
+		t.Fatalf("log rate breach: outcome=%s signal=%s, want failed/server_log", dec.Outcome, dec.FailedSignal)
+	}
+}
+
+func TestWorkersAndSupervisorsGoneTenMinutesWithoutPlannedRestart(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0
+	src := newHealthyFakeSources(t0)
+	baseline := standardBaseline(t0)
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	// Planned restart does not fail even after 15 minutes.
+	src.clients = releasesoak.ClientsReading{
+		Live:           []string{"supervisor-1"},
+		PlannedRestart: []string{"worker-1"},
+	}
+	state, _ = eval.Evaluate(ctx, state, baseline, src.Sources())
+	now = t0.Add(15 * time.Minute)
+	state, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("planned restart should not fail: outcome=%s (%s)", dec.Outcome, dec.Reason)
+	}
+
+	// Unplanned disappearance: starts at t=16m, borderline at t=21m, fails at t=26m.
+	src.clients = releasesoak.ClientsReading{Live: []string{"supervisor-1"}}
+	now = t0.Add(16 * time.Minute)
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("t=16m outcome=%s, want soaking", dec.Outcome)
+	}
+
+	now = t0.Add(21 * time.Minute)
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking || !hasWake(dec.Wakes, releasesoak.WakeBorderline) {
+		t.Fatalf("t=21m expected borderline wake, got outcome=%s wakes=%+v", dec.Outcome, dec.Wakes)
+	}
+
+	now = t0.Add(26 * time.Minute)
+	_, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalWorkersSupervisors {
+		t.Fatalf("t=26m outcome=%s signal=%s, want failed/workers_supervisors", dec.Outcome, dec.FailedSignal)
+	}
+}
+
+func TestDrainsFailAtSoakEndWhenWorkableRepoMakesNoProgress(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0
+	src := newHealthyFakeSources(t0)
+	src.drains = []releasesoak.RepoDrainReading{
+		{Repo: "tehomio/lotan", WorkableBeads: 3, BeadsClosed: 0, LeasesCompleted: 0},
+	}
+	baseline := standardBaseline(t0)
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	state, _ = eval.Evaluate(ctx, state, baseline, src.Sources())
+
+	// At halfway, no progress yet triggers a borderline wake.
+	now = t0.Add(30 * time.Minute)
+	state, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking || !hasWake(dec.Wakes, releasesoak.WakeBorderline) {
+		t.Fatalf("halfway stalled drain: outcome=%s wakes=%+v, want soaking+borderline", dec.Outcome, dec.Wakes)
+	}
+
+	// At soak end, zero progress fails the soak.
+	now = t0.Add(60 * time.Minute)
+	_, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalDrains {
+		t.Fatalf("end stalled drain: outcome=%s signal=%s, want failed/drains", dec.Outcome, dec.FailedSignal)
+	}
+}
+
+func TestStuckWorkOverdueAcceptanceFailsEvenWhenServerHealthy(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0.Add(10 * time.Minute)
+	src := newHealthyFakeSources(t0)
+	src.logRate = 0
+	src.stuck = releasesoak.StuckWorkReading{Stalled: 1, OverdueAcceptance: 1}
+	baseline := standardBaseline(t0) // baseline OverdueAcceptance == 0
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	_, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalStuckWork {
+		t.Fatalf("overdue acceptance: outcome=%s signal=%s, want failed/stuck_work", dec.Outcome, dec.FailedSignal)
+	}
+}
+
+func TestAlertsAndProbesSignals(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0.Add(5 * time.Minute)
+	baseline := standardBaseline(t0)
+
+	// Pre-existing alert is ignored; new alert fails.
+	src := newHealthyFakeSources(t0)
+	src.alerts = []releasesoak.AlertReading{{ID: "existing-alert"}}
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	state, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("pre-existing alert should not fail: outcome=%s (%s)", dec.Outcome, dec.Reason)
+	}
+
+	src.alerts = append(src.alerts, releasesoak.AlertReading{ID: "new-defect", Title: "500 spike"})
+	_, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalAlerts {
+		t.Fatalf("new alert: outcome=%s signal=%s, want failed/alerts", dec.Outcome, dec.FailedSignal)
+	}
+
+	// Configured probe failure fails the soak.
+	probeSrc := newHealthyFakeSources(t0)
+	probeSrc.useProbes = true
+	probeSrc.probes = []releasesoak.ProbeReading{
+		{Name: "zaphon-smoke", OK: false, Detail: "HTTP 502"},
+	}
+	probeState := releasesoak.NewState(t0, 60, probeSrc.proc)
+	_, dec = eval.Evaluate(ctx, probeState, baseline, probeSrc.Sources())
+	if dec.Outcome != releasesoak.OutcomeFailed || dec.FailedSignal != releasesoak.SignalProbes {
+		t.Fatalf("failed probe: outcome=%s signal=%s, want failed/probes", dec.Outcome, dec.FailedSignal)
+	}
+}
+
+func TestMissingDataNeverPassesExtendsAtTenMinutesAndEscalatesAtTwiceLength(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := baseTime()
+	now := t0
+	src := newHealthyFakeSources(t0)
+	baseline := standardBaseline(t0)
+	state := releasesoak.NewState(t0, 60, src.proc)
+	eval := &releasesoak.Evaluator{Now: func() time.Time { return now }}
+
+	// Initial healthy sample.
+	state, _ = eval.Evaluate(ctx, state, baseline, src.Sources())
+
+	// Alerts reader becomes unreadable at t=5m (e.g. GitHub outage).
+	src.alertsErr = errors.New("github 503")
+	now = t0.Add(5 * time.Minute)
+	state, dec := eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking || !state.EndAt.Equal(t0.Add(60*time.Minute)) {
+		t.Fatalf("t=5m should not extend yet: outcome=%s endAt=%s", dec.Outcome, state.EndAt)
+	}
+
+	// At t=15m (10 minutes unreadable), EndAt extends by 10m to t=70m.
+	now = t0.Add(15 * time.Minute)
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("t=15m outcome=%s, want soaking", dec.Outcome)
+	}
+	if !state.EndAt.Equal(t0.Add(70 * time.Minute)) {
+		t.Fatalf("t=15m EndAt=%s, want %s", state.EndAt, t0.Add(70*time.Minute))
+	}
+
+	// Recovery at t=20m: EndAt remains extended (70m) and soak passes at t=70m.
+	src.alertsErr = nil
+	now = t0.Add(20 * time.Minute)
+	state, _ = eval.Evaluate(ctx, state, baseline, src.Sources())
+
+	now = t0.Add(60 * time.Minute)
+	state, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeSoaking {
+		t.Fatalf("t=60m should not pass before extended end: outcome=%s", dec.Outcome)
+	}
+
+	now = t0.Add(70 * time.Minute)
+	_, dec = eval.Evaluate(ctx, state, baseline, src.Sources())
+	if dec.Outcome != releasesoak.OutcomeHealthy {
+		t.Fatalf("t=70m after recovery: outcome=%s (%s), want healthy", dec.Outcome, dec.Reason)
+	}
+
+	// Separate run: unreadable continuously through 2x planned length (120m) escalates.
+	escState := releasesoak.NewState(t0, 60, src.proc)
+	src.alertsErr = errors.New("outage")
+	for m := 0; m <= 120; m += 10 {
+		now = t0.Add(time.Duration(m) * time.Minute)
+		escState, dec = eval.Evaluate(ctx, escState, baseline, src.Sources())
+		if m < 120 && dec.Outcome != releasesoak.OutcomeSoaking {
+			t.Fatalf("t=%dm outcome=%s, want soaking before 2x cap", m, dec.Outcome)
+		}
+	}
+	if dec.Outcome != releasesoak.OutcomeEscalate {
+		t.Fatalf("t=120m with missing data: outcome=%s, want escalate", dec.Outcome)
+	}
+}
+
+func TestSupervisorExtendAndFailRules(t *testing.T) {
+	t.Parallel()
+
+	t0 := baseTime()
+	state := releasesoak.NewState(t0, 60, releasesoak.ProcessReading{BootID: "b1"})
+
+	// Empty reason or non-positive duration refused.
+	if _, _, err := releasesoak.ApplyExtend(state, 15*time.Minute, "  ", "sup", t0); !errors.Is(err, releasesoak.ErrInvalidReason) {
+		t.Fatalf("empty extend reason err = %v, want ErrInvalidReason", err)
+	}
+	if _, _, err := releasesoak.ApplyExtend(state, -5*time.Minute, "shorten", "sup", t0); !errors.Is(err, releasesoak.ErrInvalidExtension) {
+		t.Fatalf("negative extend err = %v, want ErrInvalidExtension", err)
+	}
+
+	// Extend by 60m reaches the 2x cap (120m total).
+	var dec releasesoak.Decision
+	var err error
+	state, dec, err = releasesoak.ApplyExtend(state, 60*time.Minute, "watch traffic peak", "sup-1", t0.Add(10*time.Minute))
+	if err != nil {
+		t.Fatalf("valid extend: %v", err)
+	}
+	if dec.Outcome != releasesoak.OutcomeSoaking || !state.EndAt.Equal(t0.Add(120*time.Minute)) {
+		t.Fatalf("after 60m extend: outcome=%s endAt=%s", dec.Outcome, state.EndAt)
+	}
+
+	// Any further extension exceeds 2x planned length and is refused.
+	if _, _, err := releasesoak.ApplyExtend(state, time.Minute, "more time", "sup-1", t0.Add(15*time.Minute)); !errors.Is(err, releasesoak.ErrExtendCapReached) {
+		t.Fatalf("over-cap extend err = %v, want ErrExtendCapReached", err)
+	}
+
+	// Fail requires a reason; once failed, further actions are refused.
+	if _, _, err := releasesoak.ApplyFail(state, "", "sup-1", t0.Add(20*time.Minute)); !errors.Is(err, releasesoak.ErrInvalidReason) {
+		t.Fatalf("empty fail reason err = %v, want ErrInvalidReason", err)
+	}
+	state, dec, err = releasesoak.ApplyFail(state, "latency regression in dashboard", "sup-1", t0.Add(20*time.Minute))
+	if err != nil {
+		t.Fatalf("valid fail: %v", err)
+	}
+	if dec.Outcome != releasesoak.OutcomeFailed {
+		t.Fatalf("fail outcome = %s, want failed", dec.Outcome)
+	}
+	if _, _, err := releasesoak.ApplyFail(state, "again", "sup-1", t0.Add(21*time.Minute)); !errors.Is(err, releasesoak.ErrSoakFinished) {
+		t.Fatalf("second fail err = %v, want ErrSoakFinished", err)
+	}
+}
