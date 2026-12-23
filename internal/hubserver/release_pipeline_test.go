@@ -136,17 +136,24 @@ func TestReleasePlanCreateScoringCollisionsAndRBAC(t *testing.T) {
 	}
 
 	// Human-only routes (/promote and /waive) refuse RoleSupervisor with 403 + AuditDenied.
-	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-batch/promote", sup, `{}`)
+	promotePath := actionRepoURL + "/release-plans/plan-batch/promote"
+	code, _ = apiJSON(t, http.MethodPost, base+promotePath, sup, `{}`)
 	if code != http.StatusForbidden {
 		t.Fatalf("supervisor POST /promote = %d, want 403", code)
 	}
-	code, _ = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications/q1/waive", sup, `{"reason":"urgent"}`)
+	waivePath := actionRepoURL + "/release-qualifications/q1/waive"
+	code, _ = apiJSON(t, http.MethodPost, base+waivePath, sup, `{"reason":"urgent"}`)
 	if code != http.StatusForbidden {
 		t.Fatalf("supervisor POST /waive = %d, want 403", code)
 	}
 	rows := auditRows(t, base, testToken, "hub_repo_id="+url.QueryEscape(actionRepo))
-	if !hasAudit(rows, "api.request", AuditDenied, RoleSupervisor, "") {
-		t.Fatalf("expected AuditDenied for supervisor on human-only route, got %v", rows)
+	for _, wantTarget := range []string{
+		http.MethodPost + " " + promotePath,
+		http.MethodPost + " " + waivePath,
+	} {
+		if !hasAudit(rows, "api.request", AuditDenied, RoleSupervisor, wantTarget) {
+			t.Fatalf("expected AuditDenied for supervisor on %q, got %v", wantTarget, rows)
+		}
 	}
 }
 
