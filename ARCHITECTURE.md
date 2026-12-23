@@ -73,6 +73,11 @@ which journals the agent's lifetime and forwards signals.
   digests in `manifest.json`; the newest three are kept by default.
   `hold.json` (`0600`) is the anti-oscillation pin that records a version
   rolled back from, or a rollback that itself failed.
+- **Fleet follow state.** Every following loop and supervisor on a host
+  shares `~/.lotan/fleet-target.json` (the hub's target and the generation the
+  host applied, settled, refused or failed), an updater `flock` beside it, and
+  one marker per process under `~/.lotan/fleet-loops/`, written and scanned
+  under one markers lock. A host acts once per generation.
 - **Tracker.** `bd` owns bead state. The scheduler keeps no second queue.
   An epic's acceptance state is a versioned JSON document stored in the epic
   bead's `acceptance_json` metadata key (`internal/acceptance`).
@@ -125,7 +130,10 @@ which journals the agent's lifetime and forwards signals.
   downloads and verifies the release itself. Only a host with
   `[update] follow = "hub"` acts on it, and config validation refuses that
   key together with `auto_update = true`, so each host has one update
-  source. The hub does not send this message yet, and no client acts on it.
+  source. `internal/hubclient` receives the target from `Register` and
+  `Connect`, and `internal/supervisorrun` receives it from
+  `SupervisorConnect`; `internal/cli` offers it to `update.Follower`
+  (`internal/update/hub_follow.go`). The hub does not send this message yet.
 - **Browser to hub.** HTTP JSON, a server-sent event stream, and a WebSocket
   for terminal attach. The hub relays each browser action over the client's
   `Connect` stream.
@@ -562,7 +570,7 @@ answer "where does X live?".
 
 | Package | Owns |
 |---|---|
-| `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update with pre-upgrade snapshots, post-swap health and soak probes, and automatic rollback |
+| `internal/payload`, `internal/install`, `internal/update` | The embedded payload, its install scopes, and verified self-update with pre-upgrade snapshots, post-swap health and soak probes, and automatic rollback; hub fleet-target following |
 | `internal/adapters`, `internal/overlay`, `internal/tiers` | Harness adapter rendering, layered overlays, and the agent tier ladder |
 | `internal/telemetry`, `internal/journalotel`, `internal/sessiontrace` | OTLP providers, journal-to-log mirroring, and run spans |
 | `internal/skillaudit`, `internal/personaaudit`, `internal/contextaudit` and their `*lint`, `*test`, `*eval`, `*std` siblings | Offline audits of skills, personas, and context files |
@@ -634,6 +642,21 @@ unavailable instead of running the agent unsandboxed.
   and stays on its current version. `SelfReleaseFlow` in
   `internal/supervisorflows` snapshots before install and rolls back when
   `lotan init --user --yes` or `lotan verify` fails after it.
+- **Hub fleet follow.** `update.Follower` refuses a target, changing nothing,
+  when it names a host setting off the compiled list in
+  `internal/lifecycleconfig` (only `acceptance.mode`) or an older version
+  that is not a rollback onto one of the host's own snapshots. Order up: every
+  loop drains (`hubclient.Drain` advertises zero free slots), the one process
+  holding the updater lock calls `update.Apply` with the pinned version, each
+  loop restarts onto the new binary through its reload watch, the host
+  settings are written, and only then do loops take leases again; the
+  supervisor re-execs last. Order down: every loop drains, the settings are
+  removed, and `update.Rollback` restores the target version's snapshot. A
+  marker scan that cannot list the directory or read a live process's marker
+  blocks the update. A failed update leaves the host on its version and
+  resumes leases; a failed rollback keeps every loop drained and logs
+  `ESCALATE` for an operator. An unreadable `fleet-target.json` stops no work,
+  and the next offer replaces it.
 - **Post-deploy rollback.** The deploy route and `DeployRunner` both hand a
   successful hub deploy to `PostDeploy` in `internal/hubserver`. It acts only
   when the adapter declares a verify command or a soak window. When the verify
