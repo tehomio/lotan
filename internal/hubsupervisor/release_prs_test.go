@@ -571,3 +571,41 @@ func TestReleasePRsFailedReopenRetryWakes(t *testing.T) {
 		t.Fatalf("wakes = %+v, want one release-pr-failed", wakes)
 	}
 }
+
+func TestReleasePRHeldUntilItsExactHeadIsAttested(t *testing.T) {
+	ctx := context.Background()
+	rig := newPipeline(t, pipelinePolicy())
+	pr := rpPR(1, "0.1.1")
+	f := &fakeReleaseForge{open: []supervisorforge.PRSummary{pr}}
+	c := &clock{t: rpStart}
+	m := newReleaseManager(rig.st, f, c, autoPolicy())
+	m.Attestation = rig.m
+
+	// Green and mergeable, but no attestation: held, not merged.
+	tick(t, m)
+	row := wantState(t, rig.st, 1, hubstore.ReleasePRHeld)
+	if row.LastError != "awaiting RC qualification for "+rpSHA(1)[:7] || f.count("merge 1") != 0 {
+		t.Fatalf("row = %q, calls = %v; want held awaiting RC qualification and unmerged", row.LastError, f.calls)
+	}
+
+	// An attestation of the head lands, but the head moves first: the old
+	// attestation is superseded and the PR stays held.
+	old := putQual(t, rig.st, hubstore.ReleaseQualification{HeadSHA: rpSHA(1), Component: "c1", Cycle: 1, Status: hubstore.ReleaseQualPassed})
+	f.open[0].HeadSHA = rpSHA(2)
+	tick(t, m)
+	row = wantState(t, rig.st, 1, hubstore.ReleasePRHeld)
+	if row.LastError != "awaiting RC qualification for "+rpSHA(2)[:7] || f.count("merge 1") != 0 {
+		t.Fatalf("row = %q, calls = %v; want the moved head held", row.LastError, f.calls)
+	}
+	if q, err := rig.st.GetReleaseQualification(ctx, old.QualID); err != nil || q.Status != hubstore.ReleaseQualSuperseded {
+		t.Fatalf("old attestation = %q, %v; want superseded", q.Status, err)
+	}
+
+	// The exact new head passes: the PR merges.
+	putQual(t, rig.st, hubstore.ReleaseQualification{HeadSHA: rpSHA(2), Component: "c1", Cycle: 1, Status: hubstore.ReleaseQualPassed})
+	tick(t, m)
+	if f.count("merge 1") != 1 {
+		t.Fatalf("calls = %v, want PR 1 merged once attested", f.calls)
+	}
+	wantState(t, rig.st, 1, hubstore.ReleasePRVerifyingRelease)
+}

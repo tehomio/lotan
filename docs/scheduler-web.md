@@ -876,6 +876,17 @@ state in `hub_release_prs` (migration v6):
   repo, PR number, `head_sha`, `merge_method`, component, version, and bump
   kind; deciding `approve` via `POST /api/v1/approvals/{approvalId}/decide` runs
   the fail-closed pre-checks above and executes the merge server-side.
+- **RC attestation gate (agentic release pipeline, opt-in):** when the trusted
+  release pipeline is enabled for a repository with attestation required,
+  `ReleasePRManager` consults `hubsupervisor.AttestationGate` before merging or
+  raising a merge card: a ready PR stays `held` with `last_error = "awaiting RC
+  qualification for <sha7>"` until its exact `head_sha` holds a `passed` (with
+  Ring 0b staging when its plan requires it) or admin-`waived` qualification,
+  and, for a solo plan or a major bump, an approved `release-promote` card for
+  that head (`"awaiting release-promote approval for <sha7>"`). A head move
+  supersedes the component's older qualifications. The merge request carries
+  the same `ReleaseReadiness` gate to `hubcloseout.CheckMerge`. Without the
+  pipeline the manager behaves as above.
 - `GET /api/v1/audit?hub_repo_id=&action=&since=&limit=` lists audit rows,
   newest first. `since` is RFC 3339, and `limit` defaults to 100 (at most
   1000).
