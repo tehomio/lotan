@@ -1,3 +1,4 @@
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Releases tab, RC qualification view, and `release-pipeline` SSE
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { HubContext, initialHubState, useHubStream, type HubState } from "../src/hub";

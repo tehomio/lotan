@@ -5,6 +5,8 @@
 // dialogs; plus the enriched release-plan-approve and release-promote approval
 // cards and the release_* audit actions on /supervisors. Every hub call is
 // mocked (fixtures.ts). Runs in desktop/mobile x dark/light projects.
+//
+// @spec-ref: openspec/specs/lotan/web/spec.md#Hub Web UI Releases tab, RC qualification view, and `release-pipeline` SSE
 import type { Page, TestInfo } from "@playwright/test";
 import path from "node:path";
 import {
