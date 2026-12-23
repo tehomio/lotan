@@ -277,6 +277,7 @@ type Store interface {
 
 	SupervisorStateStore
 	DefectStore
+	ReleasePipelineStore
 
 	Close() error
 }
