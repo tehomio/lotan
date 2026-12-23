@@ -68,8 +68,13 @@ or mirror is unreachable, or the soak list cannot be read), the flow does not
 apply `legacy-unattributed` or the `HEAD` fallback; it still files the bead
 without `metadata.defect_origin` and leaves attribution unset. Each later tick
 retries the attribution of filed, unresolved defects whose attribution is still
-unset, so the escape retro sees the origin. Attribution never stops a defect
-bead from being filed.
+unset, so the escape retro sees the origin. That retry uses the deploy context
+the defect fired in, not the current one: the soak its events collapsed onto,
+else its deploy commit or the deploy running at its first sighting (the newest
+soak started by then). A deploy started later, including the one shipping its
+fix, never supplies the origin, and when that deploy has since been rolled
+back the attribution stays unset. Attribution never stops a defect bead from
+being filed.
 
 The escape retro (`lotan defect retro`) confirms or corrects the origin. Its
 `origin_epic`, `origin_bead`, `origin_commit` and `origin_confidence` are written

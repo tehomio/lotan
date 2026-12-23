@@ -666,3 +666,93 @@ func TestDefectsUnreadableSoakListLeavesAttributionForALaterPass(t *testing.T) {
 		})
 	}
 }
+
+// failingOrigins errors DeployOrigin while err is set.
+type failingOrigins struct {
+	DefectsOrigins
+	err error
+}
+
+func (o *failingOrigins) DeployOrigin(ctx context.Context, t DefectsTarget, q DeployOriginQuery) (DeployOrigin, error) {
+	if o.err != nil {
+		return DeployOrigin{}, o.err
+	}
+	return o.DefectsOrigins.DeployOrigin(ctx, t, q)
+}
+
+func TestDefectsLaterPassAttributesTheDeployTheDefectFiredAgainst(t *testing.T) {
+	const (
+		shaA = "aaaaaaa1111111111111111111111111111111aa"
+		shaB = "bbbbbbb2222222222222222222222222222222bb"
+	)
+	tracker := map[string]beads.Record{
+		"app-epica": {ID: "app-epica", IssueType: "epic"},
+		"app-epicb": {ID: "app-epicb", IssueType: "epic"},
+		"app-dep1":  {ID: "app-dep1", IssueType: "task", Parent: "app-epica"},
+		"app-fix9":  {ID: "app-fix9", IssueType: "task", Parent: "app-epicb"},
+	}
+	setup := func(t *testing.T) (*dfHarness, *flakySoakStore, *failingOrigins) {
+		h := newDfHarness(t, nil)
+		store := &flakySoakStore{DefectsStore: h.store}
+		origins := &failingOrigins{DefectsOrigins: correlatedOrigins{
+			Show: func(id string) (beads.Record, error) {
+				if r, ok := tracker[id]; ok {
+					return r, nil
+				}
+				return beads.Record{}, fmt.Errorf("%s: %w", id, beads.ErrNotFound)
+			},
+			CommitSubject: func(string) (string, error) { return "", nil },
+			HeadCommit:    func() (string, error) { return "", nil },
+			IDPrefix:      "app",
+		}}
+		h.flow.Store, h.flow.Origins = store, origins
+		h.soak(hubstore.DeploySoak{
+			SoakID: "s-a", DeploySHA: shaA, DeployBeadID: "app-dep1", Status: string(defects.SoakHealthy),
+			StartedAt: testNow.Add(-2 * time.Hour), SoakEndsAt: testNow.Add(-time.Hour),
+		})
+		return h, store, origins
+	}
+	laterSoak := func(h *dfHarness, id string) {
+		h.now = h.now.Add(time.Hour)
+		h.soak(hubstore.DeploySoak{
+			SoakID: id, DeploySHA: shaB, DeployBeadID: "app-fix9", Status: string(defects.SoakSoaking),
+			StartedAt: h.now, SoakEndsAt: h.now.Add(time.Hour),
+		})
+	}
+	wantEpicA := func(t *testing.T, d hubstore.Defect) {
+		t.Helper()
+		if d.OriginEpic != "app-epica" || d.OriginConfidence != string(defects.ConfidenceCorrelated) {
+			t.Errorf("origin %q/%q/%q after the later pass, want app-epica from the deploy running when it fired",
+				d.OriginEpic, d.OriginCommit, d.OriginConfidence)
+		}
+	}
+
+	t.Run("the fix deploy's soak never supplies the origin", func(t *testing.T) {
+		h, _, origins := setup(t)
+		origins.err = errors.New("tracker unreachable")
+		res := h.ingest(h.event("checkout 500", "HTTP500", "p1", shaA))
+		h.beads.Close(res.BeadID)
+		h.tick() // remediating -> fixed
+		laterSoak(h, "s-fix")
+		h.tick() // fixed -> soaking on s-fix
+		if d := h.defect(res.Fingerprint); d.Status != string(defects.DefectSoaking) || d.SoakID != "s-fix" || d.OriginConfidence != "" {
+			t.Fatalf("defect %s on %s with origin %q, want unattributed and soaking on s-fix", d.Status, d.SoakID, d.OriginConfidence)
+		}
+		origins.err = nil
+		h.tick()
+		wantEpicA(t, h.defect(res.Fingerprint))
+	})
+
+	t.Run("a deployless defect never takes a deploy started after it fired", func(t *testing.T) {
+		h, store, _ := setup(t)
+		store.err = errors.New("soak table unreadable")
+		res := h.ingest(h.event("checkout 500", "HTTP500", "p1", ""))
+		if d := h.defect(res.Fingerprint); res.BeadID == "" || d.OriginConfidence != "" {
+			t.Fatalf("result %+v, origin %q; want filed unattributed", res, d.OriginConfidence)
+		}
+		laterSoak(h, "s-b")
+		store.err = nil
+		h.tick()
+		wantEpicA(t, h.defect(res.Fingerprint))
+	})
+}

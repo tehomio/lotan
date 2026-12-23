@@ -888,6 +888,16 @@ func OriginCausedBy(o defects.Origin) []string {
 // release, a stack frame, or HEAD) may name the wrong origin, and an
 // attributed defect is never re-attributed.
 func (r *defectsRun) attribute(ctx context.Context, d *hubstore.Defect, ev *defects.Event) {
+	r.attributeAt(ctx, d, ev, d.SoakID, time.Time{})
+}
+
+// attributeAt is attribute against the deploy context the defect fired in:
+// soakID is the soak its events collapsed onto (none when they did not), and
+// a non-zero asOf (the later pass) restricts correlation without one to soaks
+// started by then, taking the newest of those as the running deploy, so a deploy started
+// afterwards (the fix's own included) never supplies the origin. When that
+// soak's status no longer shows it ran (a rollback), attribution stays unset.
+func (r *defectsRun) attributeAt(ctx context.Context, d *hubstore.Defect, ev *defects.Event, soakID string, asOf time.Time) {
 	if d.OriginEpic != "" || d.OriginBead != "" || d.OriginConfidence != "" {
 		return
 	}
@@ -902,9 +912,15 @@ func (r *defectsRun) attribute(ctx context.Context, d *hubstore.Defect, ev *defe
 		logf(r.env, "defects: %s: reading soaks for %s: %v", r.t.RepoID, d.DefectID, err)
 		return
 	}
-	if commit != "" || d.SoakID != "" {
-		for _, s := range soaks {
-			if (d.SoakID != "" && s.SoakID == d.SoakID) || (d.SoakID == "" && sameCommit(s.DeploySHA, commit)) {
+	candidates := soaks
+	running, hasRunning := runningDeploySoak(soaks)
+	if !asOf.IsZero() && soakID == "" {
+		candidates = soaksStartedBy(soaks, asOf)
+		running, hasRunning = runningDeploySoakAt(candidates)
+	}
+	if commit != "" || soakID != "" {
+		for _, s := range candidates {
+			if (soakID != "" && s.SoakID == soakID) || (soakID == "" && sameCommit(s.DeploySHA, commit)) {
 				q.DeployBeadID = s.DeployBeadID
 				if q.DeploySHA == "" {
 					q.DeploySHA = s.DeploySHA
@@ -912,7 +928,7 @@ func (r *defectsRun) attribute(ctx context.Context, d *hubstore.Defect, ev *defe
 				break
 			}
 		}
-	} else if running, ok := runningDeploySoak(soaks); ok {
+	} else if hasRunning {
 		q.DeployBeadID = running.DeployBeadID
 		q.DeploySHA = running.DeploySHA
 	}
@@ -963,6 +979,31 @@ func runningDeploySoak(soaks []hubstore.DeploySoak) (hubstore.DeploySoak, bool) 
 		if s.Status == string(defects.SoakHealthy) {
 			return s, true
 		}
+	}
+	return hubstore.DeploySoak{}, false
+}
+
+// soaksStartedBy keeps the newest-first soaks started at or before t.
+func soaksStartedBy(soaks []hubstore.DeploySoak, t time.Time) []hubstore.DeploySoak {
+	var out []hubstore.DeploySoak
+	for _, s := range soaks {
+		if !s.StartedAt.After(t) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// runningDeploySoakAt returns the deploy that was running when the newest of
+// newest-first soaks (all started by then) was current: that soak, unless it
+// was since rolled back, which leaves the running deploy unknown.
+func runningDeploySoakAt(soaks []hubstore.DeploySoak) (hubstore.DeploySoak, bool) {
+	if len(soaks) == 0 {
+		return hubstore.DeploySoak{}, false
+	}
+	switch defects.SoakStatus(soaks[0].Status) {
+	case defects.SoakSoaking, defects.SoakVerifying, defects.SoakHealthy:
+		return soaks[0], true
 	}
 	return hubstore.DeploySoak{}, false
 }
@@ -1130,12 +1171,25 @@ func (r *defectsRun) advance(ctx context.Context, d *hubstore.Defect, soaks []hu
 
 // reattribute retries the attribution a failed lookup left unset on a
 // defect whose bead is already filed, so the escape retro sees its origin.
-// It reports whether the attribution changed.
+// It correlates against the deploy context the defect fired in, never the
+// current one: the soak its events recorded (d.SoakID may since name the fix's
+// deploy) and the deploys started by its FirstSeenAt. Without a readable
+// event row that context is unknown and attribution stays unset. It reports
+// whether the attribution changed.
 func (r *defectsRun) reattribute(ctx context.Context, d *hubstore.Defect) bool {
-	if d.OriginEpic != "" || d.OriginBead != "" || d.OriginConfidence != "" {
+	if d.OriginEpic != "" || d.OriginBead != "" || d.OriginConfidence != "" || d.FirstSeenAt.IsZero() {
 		return false
 	}
-	r.attribute(ctx, d, r.latestEvent(ctx, d.DefectID))
+	rows, err := r.store.ListDefectEvents(ctx, d.DefectID, 1)
+	if err != nil || len(rows) == 0 {
+		return false
+	}
+	var ev *defects.Event
+	var parsed defects.Event
+	if json.Unmarshal([]byte(rows[0].PayloadJSON), &parsed) == nil {
+		ev = &parsed
+	}
+	r.attributeAt(ctx, d, ev, rows[0].SoakID, d.FirstSeenAt)
 	return d.OriginConfidence != ""
 }
 
