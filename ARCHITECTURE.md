@@ -178,9 +178,12 @@ which journals the agent's lifetime and forwards signals.
 - **Hub credentials.** `internal/hubserver` authenticates gRPC and HTTP
   callers with a bearer token from a private token file or with per-worker
   tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
-  `admin`, or `supervisor` role. Built-in credentials carry reserved actor names
-  (`admin-token-file`, `dashboard`, `insecure-no-auth`), which `MintToken` and
-  `LoadAuthConfig` refuse for tokens. The optional `X-Lotan-Actor` header adds a
+  `admin`, or `supervisor` role. Built-in credentials and unauthenticated calls
+  use reserved actor names (`admin-token-file`, `dashboard`,
+  `insecure-no-auth`, `unauthenticated`), which `MintToken` and
+  `LoadAuthConfig` refuse for tokens. `internal/hubserver` records audit rows
+  without a `Principal` using actor name `unauthenticated` and an empty role.
+  The optional `X-Lotan-Actor` header adds a
   validated `declaredActor` hint to `hub_action_audit` detail and never grants
   authorization. `SupervisorInfo.credential_role` (`proto/lotan/hub/v1/http.proto`)
   exposes each connected supervisor's authenticated role. For Vault it stores
@@ -356,7 +359,8 @@ which journals the agent's lifetime and forwards signals.
   admin role. Inside the supervisor
   runtime (`lotan supervisor run` or `LOTAN_SUPERVISOR_RUNTIME=1`),
   `internal/cli` selects `$LOTAN_HUB_SUPERVISOR_TOKEN_FILE`, then `[server]
-  supervisor_token_file`. Those runtime HTTP calls send `X-Lotan-Actor:
+  supervisor_token_file`. Those runtime HTTP calls, including
+  `supervisorflows.HubRelay` and hub drain calls, send `X-Lotan-Actor:
   supervisor/<id>` as a declared-actor hint. Outside that runtime, CLI commands
   use the admin token order. The thin supervisor LLM runs `lotan supervisor`
   subcommands only. It runs no local `gh`, `bd`, `vault` or `ssh`, and it holds
