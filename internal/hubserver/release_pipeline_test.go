@@ -22,6 +22,8 @@ import (
 	"github.com/tehomio/lotan/internal/supervisorforge"
 )
 
+func enableReleasePipeline(hubstore.Repo) bool { return true }
+
 const sampleMigrationsV9 = `package hubstore
 
 type migration struct {
@@ -43,7 +45,7 @@ func TestReleasePlanCreateScoringCollisionsAndRBAC(t *testing.T) {
 	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/other", RepoName: "org/other"}); err != nil {
 		t.Fatal(err)
 	}
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
 	sup := mint(t, st, "sup-repo", RoleSupervisor, actionRepo)
 	otherSup := mint(t, st, "sup-other", RoleSupervisor, "org/other")
 
@@ -168,7 +170,7 @@ func TestReleaseQualificationCapsSupersedeAndAdminWaive(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
 	sup := mint(t, st, "sup-rc", RoleSupervisor, actionRepo)
 
 	// Create a solo plan in active state to link qualifications to.
@@ -284,7 +286,7 @@ func TestReleaseApprovalDecidePreChecksFailClosed(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
 
 	// 1. release-plan-approve fails closed on collision and release_hold, leaving card pending.
 	planID := "plan-approve-test"
@@ -322,7 +324,7 @@ func TestReleaseApprovalDecidePreChecksFailClosed(t *testing.T) {
 	// Clear collision, set release_hold -> still 409 and card stays pending.
 	p, _ := st.GetReleasePlan(ctx, planID)
 	p.CollisionError = ""
-	if err := st.UpdateReleasePlan(ctx, p); err != nil {
+	if err := st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: actionRepo, Mode: hubstore.ModePatchOnly, ReleaseHold: true, HoldReason: "freeze"}); err != nil {
@@ -355,9 +357,10 @@ func TestReleaseApprovalDecidePreChecksFailClosed(t *testing.T) {
 	headSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	promID := releaseplan.PromoteApprovalID(actionRepo, planID, headSHA)
 	p, _ = st.GetReleasePlan(ctx, planID)
+	prevState := p.State
 	p.State = hubstore.ReleasePlanAwaitingPromotionApproval
 	p.PromoteApprovalID = promID
-	if err := st.UpdateReleasePlan(ctx, p); err != nil {
+	if err := st.UpdateReleasePlanIfState(ctx, p, prevState); err != nil {
 		t.Fatal(err)
 	}
 	promDetails, _ := json.Marshal(releaseplan.PromoteApprovalDetails{
@@ -448,7 +451,7 @@ func TestPRMergeReleasePlanAndReadinessGates(t *testing.T) {
 	// Collision on plan blocks with 409 migration-version-collision.
 	p, _ := st.GetReleasePlan(ctx, "plan-active-solo")
 	p.CollisionError = "migration-version-collision: v9"
-	if err := st.UpdateReleasePlan(ctx, p); err != nil {
+	if err := st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
 		t.Fatal(err)
 	}
 	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/101/merge", sup, fmt.Sprintf(`{"headSha":%q}`, shaCap))
@@ -456,7 +459,7 @@ func TestPRMergeReleasePlanAndReadinessGates(t *testing.T) {
 		t.Fatalf("merge under collision = %d %v, want 409 migration-version-collision", code, body)
 	}
 	p.CollisionError = ""
-	if err := st.UpdateReleasePlan(ctx, p); err != nil {
+	if err := st.UpdateReleasePlanIfState(ctx, p, p.State); err != nil {
 		t.Fatal(err)
 	}
 
@@ -512,8 +515,9 @@ func TestReleasePromotionSoakResultAndSSE(t *testing.T) {
 
 	var callbackCalled bool
 	_, base := startServer(t, Options{
-		AuthToken: testToken,
-		Store:     st,
+		AuthToken:              testToken,
+		Store:                  st,
+		ReleasePipelineEnabled: enableReleasePipeline,
 		OnReleaseSoakFailure: func(_ context.Context, _ hubstore.Repo, _ hubstore.ReleasePromotion, _ string) (ReleaseSoakFailureResult, error) {
 			callbackCalled = true
 			return ReleaseSoakFailureResult{Status: hubstore.ReleasePromoRolledBack, FixBeadID: "lotan-fix1"}, nil
@@ -632,7 +636,7 @@ func TestReleasePromoteApprovalRefusesNonAwaitingPlanStates(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
 	sup := mint(t, st, "sup-prom-state", RoleSupervisor, actionRepo)
 
 	// Create a solo plan, approve it, and record a passing qualification to open release-promote.
@@ -681,8 +685,9 @@ func TestReleasePromoteApprovalRefusesNonAwaitingPlanStates(t *testing.T) {
 
 	// Cancelled plan with pending promote card -> 409 invalid-plan-state, card stays pending.
 	p, _ := st.GetReleasePlan(ctx, "plan-solo-frozen")
+	prevState := p.State
 	p.State = hubstore.ReleasePlanCancelled
-	if err := st.UpdateReleasePlan(ctx, p); err != nil {
+	if err := st.UpdateReleasePlanIfState(ctx, p, prevState); err != nil {
 		t.Fatal(err)
 	}
 	code, body = apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+promID+"/decide", testToken, `{"decision":"approve"}`)
@@ -701,7 +706,7 @@ func TestReleasePlanPromoteRefusesUnapprovedPlanStates(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
 	sup := mint(t, st, "sup-prom-unapproved", RoleSupervisor, actionRepo)
 
 	// Batchable plan awaiting plan approval cannot be promoted even with a passing qualification.
@@ -736,8 +741,9 @@ func TestReleasePlanPromoteRefusesUnapprovedPlanStates(t *testing.T) {
 	// Draft and soaking plans are also refused with 409 invalid-plan-state.
 	for _, stVal := range []string{hubstore.ReleasePlanDraft, hubstore.ReleasePlanSoaking} {
 		p, _ := st.GetReleasePlan(ctx, "plan-unapproved")
+		prevState := p.State
 		p.State = stVal
-		if err := st.UpdateReleasePlan(ctx, p); err != nil {
+		if err := st.UpdateReleasePlanIfState(ctx, p, prevState); err != nil {
 			t.Fatal(err)
 		}
 		code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-unapproved/promote", testToken, fmt.Sprintf(`{"headSha":%q}`, sha1))
@@ -751,7 +757,7 @@ func TestReleasePlanCreateConflictLeavesNoOrphanApprovalCard(t *testing.T) {
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
 	sup := mint(t, st, "sup-dup", RoleSupervisor, actionRepo)
 
 	// Create a patch plan (no approval card).
@@ -796,7 +802,7 @@ func TestReleasePipelineGatedActionsEnforceReleaseOwner(t *testing.T) {
 		now = now.Add(d)
 		clockMu.Unlock()
 	}
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Now: getNow})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, Now: getNow, ReleasePipelineEnabled: enableReleasePipeline})
 
 	aaronTok := mint(t, st, "aaron", RoleAdmin)
 	bobTok := mint(t, st, "bob", RoleAdmin)
@@ -1120,7 +1126,7 @@ func TestReleasePlanFreezeAllowedForSupervisorWithOwnerAuditAndWake(t *testing.T
 		now = now.Add(d)
 		clockMu.Unlock()
 	}
-	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, Now: getNow})
+	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, Now: getNow, ReleasePipelineEnabled: enableReleasePipeline})
 
 	aaronTok := mint(t, st, "aaron", RoleAdmin)
 	bobTok := mint(t, st, "bob", RoleAdmin)
@@ -1238,7 +1244,7 @@ func TestReleaseQualificationRecordedUngatedButSuppressesAutoAdvanceWhileOwned(t
 	ctx := context.Background()
 	st := NewNotifyStore(openTestStore(t))
 	seedRepo(t, st)
-	_, base := startServer(t, Options{AuthToken: testToken, Store: st})
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
 
 	aaronTok := mint(t, st, "aaron", RoleAdmin)
 	supTok := mint(t, st, "sup-qual", RoleSupervisor, actionRepo)
@@ -1338,9 +1344,10 @@ func TestReleasePromotionFailedSoakNeverGatedByReleaseOwner(t *testing.T) {
 
 	var rollbackCalled bool
 	_, base := startServer(t, Options{
-		AuthToken: testToken,
-		Store:     st,
-		Now:       func() time.Time { return now },
+		AuthToken:              testToken,
+		Store:                  st,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
 		OnReleaseSoakFailure: func(_ context.Context, _ hubstore.Repo, _ hubstore.ReleasePromotion, _ string) (ReleaseSoakFailureResult, error) {
 			rollbackCalled = true
 			return ReleaseSoakFailureResult{Status: hubstore.ReleasePromoRolledBack, FixBeadID: "lotan-fix99"}, nil
@@ -1395,9 +1402,10 @@ func TestReleasePromotionSoakHealthyGuards(t *testing.T) {
 
 	now := time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC)
 	_, base := startServer(t, Options{
-		AuthToken: testToken,
-		Store:     st,
-		Now:       func() time.Time { return now },
+		AuthToken:              testToken,
+		Store:                  st,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
 		OnReleaseSoakFailure: func(_ context.Context, _ hubstore.Repo, _ hubstore.ReleasePromotion, _ string) (ReleaseSoakFailureResult, error) {
 			return ReleaseSoakFailureResult{Status: hubstore.ReleasePromoRolledBack}, nil
 		},
@@ -1583,9 +1591,10 @@ func TestReleasePromotionSoakConcurrentFailedAndHealthySerialized(t *testing.T) 
 	t.Cleanup(releaseCB)
 
 	_, base := startServer(t, Options{
-		AuthToken: testToken,
-		Store:     st,
-		Now:       func() time.Time { return now },
+		AuthToken:              testToken,
+		Store:                  st,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
 		OnReleaseSoakFailure: func(cbCtx context.Context, _ hubstore.Repo, _ hubstore.ReleasePromotion, _ string) (ReleaseSoakFailureResult, error) {
 			close(cbEntered)
 			select {
@@ -1718,9 +1727,10 @@ func TestReleasePromotionSoakHealthyForeignRing2Collision(t *testing.T) {
 
 	now := time.Date(2026, 5, 2, 14, 0, 0, 0, time.UTC)
 	_, base := startServer(t, Options{
-		AuthToken: testToken,
-		Store:     st,
-		Now:       func() time.Time { return now },
+		AuthToken:              testToken,
+		Store:                  st,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
 	})
 	sup := mint(t, st, "sup-ring2-collision", RoleSupervisor, actionRepo)
 	const sha = "1234567890abcdef1234567890abcdef12345678"
@@ -1805,9 +1815,10 @@ func TestReleasePlanFreezeAndSoakHealthySerialized(t *testing.T) {
 	t.Cleanup(releaseFreeze)
 
 	_, base := startServer(t, Options{
-		AuthToken: testToken,
-		Store:     bst,
-		Now:       func() time.Time { return now },
+		AuthToken:              testToken,
+		Store:                  bst,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
 	})
 	sup := mint(t, st, "sup-freeze-race", RoleSupervisor, actionRepo)
 	const sha = "1234567890abcdef1234567890abcdef12345678"
@@ -1923,9 +1934,10 @@ func TestReleaseQualificationNeverTransitionsFrozenOrTerminalPlan(t *testing.T) 
 	seedRepo(t, st)
 	now := time.Date(2026, 6, 1, 17, 0, 0, 0, time.UTC)
 	_, base := startServer(t, Options{
-		AuthToken: testToken,
-		Store:     st,
-		Now:       func() time.Time { return now },
+		AuthToken:              testToken,
+		Store:                  st,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
 	})
 
 	aaronTok := mint(t, st, "aaron", RoleAdmin)
@@ -2031,9 +2043,10 @@ func TestReleaseQualificationConcurrentFreezeDoesNotOverwritePlan(t *testing.T) 
 	seedRepo(t, raw)
 	now := time.Date(2026, 6, 1, 18, 0, 0, 0, time.UTC)
 	_, base := startServer(t, Options{
-		AuthToken: testToken,
-		Store:     hooked,
-		Now:       func() time.Time { return now },
+		AuthToken:              testToken,
+		Store:                  hooked,
+		Now:                    func() time.Time { return now },
+		ReleasePipelineEnabled: enableReleasePipeline,
 	})
 
 	aaronTok := mint(t, raw, "aaron", RoleAdmin)
@@ -2125,5 +2138,310 @@ func TestReleaseQualificationConcurrentFreezeDoesNotOverwritePlan(t *testing.T) 
 	apprID := releaseplan.PromoteApprovalID(actionRepo, "pf-race-pass", sha2)
 	if a, err := raw.GetApproval(ctx, apprID); !errors.Is(err, hubstore.ErrApprovalNotFound) {
 		t.Fatalf("expected no promote approval card after freeze race, got (%+v, %v)", a, err)
+	}
+}
+
+// TestReleasePipelineDisabledHasZeroEffect verifies that when [release_pipeline]
+// is not enabled (either ReleasePipelineEnabled == nil or returning false), an
+// active-looking plan has zero effect on PR merges, Release Please PR merges,
+// or deploys; writing calls to plan/qualification/promotion routes answer 409
+// with an audit row; and reads remain available.
+func TestReleasePipelineDisabledHasZeroEffect(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled func(hubstore.Repo) bool
+	}{
+		{name: "nil callback", enabled: nil},
+		{name: "disabled for repo", enabled: func(hubstore.Repo) bool { return false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := NewNotifyStore(openTestStore(t))
+			seedRepo(t, st)
+			now := time.Date(2026, 6, 1, 19, 0, 0, 0, time.UTC)
+
+			shaCap := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			shaRP := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			forge := &fakePullRequests{
+				open: []supervisorforge.PRSummary{
+					{Number: 100, Title: "feat(cli): unplanned capability", HeadRef: "feat/unplanned", HeadSHA: shaCap, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+					{Number: 200, Title: "chore(main): release 0.20.0", HeadRef: "release-please--branches--main", HeadSHA: shaRP, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ChecksState: "SUCCESS"},
+				},
+			}
+			deployer := &fakeDeployer{}
+			_, base := startServer(t, Options{
+				AuthToken:              testToken,
+				Store:                  st,
+				PullRequests:           forge,
+				Deployer:               deployer,
+				DeployCommitCheck:      onDefaultBranch,
+				ReleasePipelineEnabled: tc.enabled,
+				Now:                    func() time.Time { return now },
+			})
+			sup := mint(t, st, "sup-disabled", RoleSupervisor, actionRepo)
+			if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{HubRepoID: actionRepo, Mode: hubstore.ModeAcceptingCapabilities}); err != nil {
+				t.Fatal(err)
+			}
+
+			// Seed an active-looking solo plan with collision & promote approval, a qualification, and a promotion.
+			if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+				PlanID:                  "plan-disabled-active",
+				HubRepoID:               actionRepo,
+				Archetype:               hubstore.ReleaseArchetypeVersionedArtifact,
+				TrainKind:               releaseplan.TrainSolo,
+				State:                   hubstore.ReleasePlanActive,
+				ItemsJSON:               `["#999"]`,
+				CollisionError:          "migration-version-collision: v9",
+				RequiresPromoteApproval: true,
+				CreatedBy:               "admin",
+				CreatedAt:               now,
+				UpdatedAt:               now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.UpsertReleaseQualification(ctx, hubstore.ReleaseQualification{
+				QualID: "qual-disabled-1", HubRepoID: actionRepo, PlanID: "plan-disabled-active",
+				HeadSHA: shaRP, Cycle: 1, Status: hubstore.ReleaseQualFailed, StartedAt: now, UpdatedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+				PromoID: "promo-disabled-1", HubRepoID: actionRepo, PlanID: "plan-disabled-active",
+				ReleaseTag: "v0.20.0", CommitSHA: shaRP, Ring: hubstore.ReleaseRing1ProdSoak,
+				Status: hubstore.ReleasePromoSoaking, StartedAt: now, UpdatedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			// 1. Unplanned capability PR merges normally (not blocked by active solo plan or collision).
+			code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/100/merge", sup, fmt.Sprintf(`{"headSha":%q}`, shaCap))
+			if code != http.StatusOK {
+				t.Fatalf("merge PR #100 without opt-in = %d %v, want 200", code, body)
+			}
+			// 2. Release Please PR merges normally without readiness attestation or promote approval.
+			code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/200/merge", sup, fmt.Sprintf(`{"headSha":%q}`, shaRP))
+			if code != http.StatusOK {
+				t.Fatalf("merge Release Please PR #200 without opt-in = %d %v, want 200", code, body)
+			}
+			// 3. Deploy runs as on main.
+			code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","deploySha":"abc1234"}`)
+			if code != http.StatusOK {
+				t.Fatalf("POST /deploy without opt-in = %d %v, want 200", code, body)
+			}
+
+			// 4. All writing calls to plan, qualification, and promotion routes answer 409 + audit row.
+			writes := []struct {
+				name  string
+				path  string
+				token string
+				body  string
+			}{
+				{"create plan", actionRepoURL + "/release-plans", sup, `{"planId":"p-new","title":"fix: a"}`},
+				{"promote plan", actionRepoURL + "/release-plans/plan-disabled-active/promote", testToken, fmt.Sprintf(`{"headSha":%q}`, shaRP)},
+				{"freeze plan", actionRepoURL + "/release-plans/plan-disabled-active/freeze", sup, `{"reason":"stop"}`},
+				{"record qual", actionRepoURL + "/release-qualifications", sup, fmt.Sprintf(`{"headSha":%q,"status":"passed"}`, shaRP)},
+				{"waive qual", actionRepoURL + "/release-qualifications/qual-disabled-1/waive", testToken, `{"reason":"waive"}`},
+				{"soak result", actionRepoURL + "/release-promotions/promo-disabled-1/soak-result", sup, `{"result":"healthy"}`},
+			}
+			for _, w := range writes {
+				code, resp := apiJSON(t, http.MethodPost, base+w.path, w.token, w.body)
+				if code != http.StatusConflict || resp["error"] != codeReleasePipelineDisabled {
+					t.Fatalf("%s without opt-in = %d %v, want 409 %s", w.name, code, resp, codeReleasePipelineDisabled)
+				}
+			}
+			entries, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: actionRepo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			denied := 0
+			for _, e := range entries {
+				if e.Outcome == hubstore.AuditDenied {
+					denied++
+				}
+			}
+			if denied < len(writes) {
+				t.Fatalf("denied audit rows = %d, want at least %d", denied, len(writes))
+			}
+
+			// 5. Read routes stay available.
+			for _, path := range []string{
+				actionRepoURL + "/release-plans",
+				actionRepoURL + "/release-plans/plan-disabled-active",
+				actionRepoURL + "/release-qualifications",
+				actionRepoURL + "/release-promotions",
+			} {
+				code, resp := apiJSON(t, http.MethodGet, base+path, sup, "")
+				if code != http.StatusOK {
+					t.Fatalf("GET %s without opt-in = %d %v, want 200", path, code, resp)
+				}
+			}
+		})
+	}
+}
+
+// TestReleaseQualificationWaiverProtectedAndSupersededServerOnly verifies that
+// a supervisor cannot overwrite a waived qualification row, an admin can, and
+// neither supervisor nor admin may set status "superseded".
+func TestReleaseQualificationWaiverProtectedAndSupersededServerOnly(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
+	sup := mint(t, st, "sup-waive-keep", RoleSupervisor, actionRepo)
+	sha1 := "1111111111111111111111111111111111111111"
+
+	// Client-set status "superseded" is rejected with 400 for both supervisor and admin.
+	for _, tok := range []string{sup, testToken} {
+		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", tok, fmt.Sprintf(
+			`{"headSha":%q,"status":"superseded"}`, sha1))
+		if code != http.StatusBadRequest {
+			t.Fatalf("POST status=superseded = %d %v, want 400", code, resp)
+		}
+	}
+
+	// Supervisor records a failed qualification, then admin waives it.
+	code, q1 := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup, fmt.Sprintf(
+		`{"headSha":%q,"component":"lotan","cycle":1,"status":"failed"}`, sha1))
+	if code != http.StatusCreated {
+		t.Fatalf("POST failed qual = %d %v, want 201", code, q1)
+	}
+	qualID, _ := q1["qualId"].(string)
+	code, waived := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications/"+qualID+"/waive", testToken, fmt.Sprintf(
+		`{"headSha":%q,"reason":"verified flake"}`, sha1))
+	if code != http.StatusOK || waived["status"] != hubstore.ReleaseQualWaived {
+		t.Fatalf("POST waive = %d %v, want 200 waived", code, waived)
+	}
+	origWaivedBy, _ := waived["waivedBy"].(string)
+	if origWaivedBy == "" {
+		t.Fatalf("expected non-empty waivedBy, got %v", waived)
+	}
+
+	// Supervisor re-posting same sha/component/cycle must be refused and preserve waiver.
+	code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup, fmt.Sprintf(
+		`{"headSha":%q,"component":"lotan","cycle":1,"status":"failed"}`, sha1))
+	if code != http.StatusForbidden || resp["error"] != "qualification-waived" {
+		t.Fatalf("supervisor overwrite waived qual = %d %v, want 403 qualification-waived", code, resp)
+	}
+	stored, err := st.GetReleaseQualification(ctx, qualID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != hubstore.ReleaseQualWaived || stored.WaivedBy != origWaivedBy || stored.WaiverReason != "verified flake" {
+		t.Fatalf("waived row modified by supervisor: %+v", stored)
+	}
+
+	// Admin CAN update the waived row.
+	code, updated := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", testToken, fmt.Sprintf(
+		`{"headSha":%q,"component":"lotan","cycle":1,"status":"passed"}`, sha1))
+	if code != http.StatusCreated || updated["status"] != hubstore.ReleaseQualPassed {
+		t.Fatalf("admin update waived qual = %d %v, want 201 passed", code, updated)
+	}
+}
+
+// TestReleasePipelineInputValidation verifies 400 validation for planId on
+// POST /release-plans and headSha on POST /release-qualifications.
+func TestReleasePipelineInputValidation(t *testing.T) {
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	_, base := startServer(t, Options{AuthToken: testToken, Store: st, ReleasePipelineEnabled: enableReleasePipeline})
+	sup := mint(t, st, "sup-validate", RoleSupervisor, actionRepo)
+
+	badPlanIDs := []struct {
+		name string
+		id   string
+	}{
+		{"over-long", strings.Repeat("a", maxReleasePlanIDBytes+1)},
+		{"newline", "plan\n1"},
+		{"control-char", "plan\x1f1"},
+		{"del-char", "plan\x7f1"},
+		{"nul-byte", "plan\x001"},
+		{"slash", "plan/1"},
+		{"backslash", `plan\1`},
+		{"dotdot", ".."},
+		{"blank", "   "},
+	}
+	for _, tc := range badPlanIDs {
+		payload := jsonOf(t, map[string]any{"planId": tc.id, "title": "fix: test"})
+		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans", sup, payload)
+		if code != http.StatusBadRequest {
+			t.Fatalf("bad planId %s (%q) = %d %v, want 400", tc.name, tc.id, code, resp)
+		}
+	}
+
+	badSHAs := []struct {
+		name string
+		sha  string
+	}{
+		{"non-hex", "not-a-sha"},
+		{"too-short", "abc123"},
+		{"too-long", strings.Repeat("a", 41)},
+		{"injection", "aaaa1111;drop"},
+		{"non-hex-letters", "gggggggg"},
+	}
+	for _, tc := range badSHAs {
+		payload := jsonOf(t, map[string]any{"headSha": tc.sha, "status": "passed"})
+		code, resp := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-qualifications", sup, payload)
+		if code != http.StatusBadRequest {
+			t.Fatalf("bad headSha %s (%q) = %d %v, want 400", tc.name, tc.sha, code, resp)
+		}
+	}
+}
+
+type freezeRetryStore struct {
+	hubstore.Store
+	mu       sync.Mutex
+	bumped   bool
+	targetID string
+}
+
+func (f *freezeRetryStore) UpdateReleasePlanIfState(ctx context.Context, p hubstore.ReleasePlan, expectedState string) error {
+	f.mu.Lock()
+	shouldBump := !f.bumped && p.PlanID == f.targetID && p.State == hubstore.ReleasePlanFrozen
+	if shouldBump {
+		f.bumped = true
+	}
+	f.mu.Unlock()
+	if shouldBump {
+		// Simulate another process moving the plan from active -> qualifying just before freeze writes.
+		cur, err := f.GetReleasePlan(ctx, p.PlanID)
+		if err == nil {
+			prev := cur.State
+			cur.State = hubstore.ReleasePlanQualifying
+			_ = f.Store.UpdateReleasePlanIfState(ctx, cur, prev)
+		}
+	}
+	return f.Store.UpdateReleasePlanIfState(ctx, p, expectedState)
+}
+
+// TestReleasePlanFreezeWinsConcurrentStateChange verifies that POST /freeze
+// retries on ErrReleasePlanConflict and still freezes the plan.
+func TestReleasePlanFreezeWinsConcurrentStateChange(t *testing.T) {
+	ctx := context.Background()
+	raw := openTestStore(t)
+	seedRepo(t, raw)
+	now := time.Date(2026, 6, 1, 20, 0, 0, 0, time.UTC)
+	if _, err := raw.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-freeze-wins", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact,
+		TrainKind: releaseplan.TrainPatch,
+		State:     hubstore.ReleasePlanActive,
+		CreatedBy: "admin", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wrapped := &freezeRetryStore{Store: raw, targetID: "plan-freeze-wins"}
+	_, base := startServer(t, Options{AuthToken: testToken, Store: wrapped, Now: func() time.Time { return now }, ReleasePipelineEnabled: enableReleasePipeline})
+	sup := mint(t, raw, "sup-freeze-win", RoleSupervisor, actionRepo)
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-plans/plan-freeze-wins/freeze", sup, `{"reason":"incident"}`)
+	if code != http.StatusOK || body["state"] != hubstore.ReleasePlanFrozen {
+		t.Fatalf("POST /freeze with concurrent transition = %d %v, want 200 frozen", code, body)
+	}
+	got, err := raw.GetReleasePlan(ctx, "plan-freeze-wins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != hubstore.ReleasePlanFrozen || got.FreezeReason != "incident" {
+		t.Fatalf("plan after freeze retry = (%s, %q), want (frozen, incident)", got.State, got.FreezeReason)
 	}
 }

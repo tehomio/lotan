@@ -859,9 +859,14 @@ is audited as `denied`.
   "patchOnly"?:true,"reason"?}`). When a new `.0` tag is published,
   `ReleaseTrainWatcher` returns the repository to `patch-only` silently (writing
   an audit row and emitting a `release-train` SSE event, with no approval card).
-- Release pipeline (`release-pipeline` SSE event):
+- Release pipeline (`release-pipeline` SSE event; active only for repositories
+  with `[release_pipeline]` enabled — when disabled, merges, Release Please PRs,
+  approval cards and deploys are unaffected, writing calls to plan,
+  qualification and promotion routes return `409 release-pipeline-disabled` with
+  an audit row, and read routes stay available):
   - `GET /api/v1/repos/{repoId}/release-plans?state=&component=`, `POST .../release-plans`
-    (computes deterministic risk score and `migrations.go` AST collision checks;
+    (validates `planId` against over-long ids, control characters, NUL and path
+    separators; computes deterministic risk score and `migrations.go` AST collision checks;
     auto-admits `patch` plans into `active`, opens `release-plan-approve` cards
     for `batchable`/`solo` plans; gated by release ownership), `GET .../release-plans/{planId}`
     (includes linked qualifications and `waitingReason` when paused for a release
@@ -872,13 +877,15 @@ is audited as `denied`.
     (verifies exact `head_sha` passing/waived attestation; `409 rc-qualification-required`
     otherwise; warns a non-owner admin).
   - `GET /api/v1/repos/{repoId}/release-qualifications?head_sha=&plan_id=&status=`,
-    `POST .../release-qualifications` (records `lotan.release.readiness/v1`
-    attestation ungated, enforces `<=20m` Layer 1, `<=15m` Layer 2, and
-    `<=max_rc_cycles` caps, supersedes older SHAs, and suppresses automatic
-    advance to `promoting` while an admin owns the release), and *human*
-    `POST .../release-qualifications/{qualId}/waive` (audited `RoleAdmin` waiver
-    pinned to `head_sha` with non-empty `reason` `<=1024B`; warns a non-owner
-    admin).
+    `POST .../release-qualifications` (requires a 7–40 char hex `headSha`,
+    rejects client-set `waived` or `superseded` with `400`, preserves admin
+    waivers against supervisor overwrites with `403 qualification-waived`,
+    records `lotan.release.readiness/v1` attestation ungated, enforces `<=20m`
+    Layer 1, `<=15m` Layer 2, and `<=max_rc_cycles` caps, supersedes older SHAs,
+    and suppresses automatic advance to `promoting` while an admin owns the
+    release), and *human* `POST .../release-qualifications/{qualId}/waive`
+    (audited `RoleAdmin` waiver pinned to `head_sha` with non-empty `reason`
+    `<=1024B`; warns a non-owner admin).
   - `GET /api/v1/repos/{repoId}/release-promotions?ring=&status=` and
     `POST .../release-promotions/{promoId}/soak-result` (`healthy` is accepted
     only for `ring1_prod_soak` promotions in `soaking` or `deploying` state
@@ -886,8 +893,12 @@ is audited as `denied`.
     returning `409` otherwise — opens `ring2_fleet`, releases the plan, is
     idempotent on an already-`healthy` promotion without overwriting an
     existing Ring 2 row, and is gated by release ownership; `failed` is never
-    gated, runs rollback, engages `release_hold` and `patch-only`, freezes
-    queued plans, and emits `release-pipeline` and `release-train` SSE events).
+    gated, runs automatic rollback only when the promotion is the current Ring 1
+    promotion in `soaking`/`deploying` with its own linked deploy soak still
+    running — never falling back to another soak — and otherwise records/audits
+    the failure, engages `release_hold` and `patch-only`, freezes queued plans,
+    and wakes a person without changing what is deployed, staying idempotent on
+    repeats).
   - `POST /api/v1/repos/{repoId}/prs/{number}/merge` enforces active plan and
     readiness gates (`409 release-plan-blocked`, `migration-version-collision`,
     `rc-qualification-required`, `release-promote-approval-required`), while

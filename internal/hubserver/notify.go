@@ -140,21 +140,6 @@ func (n *NotifyStore) PutReleasePlan(ctx context.Context, p hubstore.ReleasePlan
 	return out, err
 }
 
-// UpdateReleasePlan implements hubstore.Store.
-func (n *NotifyStore) UpdateReleasePlan(ctx context.Context, p hubstore.ReleasePlan) error {
-	err := n.Store.UpdateReleasePlan(ctx, p)
-	if err == nil {
-		repoID := p.HubRepoID
-		if repoID == "" {
-			if row, gerr := n.GetReleasePlan(ctx, p.PlanID); gerr == nil {
-				repoID = row.HubRepoID
-			}
-		}
-		n.notify(ChangeReleasePipeline, repoID)
-	}
-	return err
-}
-
 // UpdateReleasePlanIfState implements hubstore.Store.
 func (n *NotifyStore) UpdateReleasePlanIfState(ctx context.Context, p hubstore.ReleasePlan, expectedState string) error {
 	err := n.Store.UpdateReleasePlanIfState(ctx, p, expectedState)

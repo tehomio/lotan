@@ -1688,23 +1688,24 @@ func testReleasePipeline(t *testing.T, s Store) {
 		t.Fatalf("GetReleasePlan = (%+v, %v), want %+v", gotPlan, err, p1)
 	}
 
+	prevState := p1.State
 	p1.State = ReleasePlanQualifying
 	p1.RCTag = "v0.20.0-rc.1.abcdef1"
 	p1.RCHeadSHA = "abcdef1234567890"
 	p1.RCCyclesUsed = 1
 	p1.WaitingReason = "waiting: release owned by aaron"
 	p1.UpdatedAt = t0.Add(time.Minute)
-	if err := s.UpdateReleasePlan(ctx, p1); err != nil {
-		t.Fatalf("UpdateReleasePlan: %v", err)
+	if err := s.UpdateReleasePlanIfState(ctx, p1, prevState); err != nil {
+		t.Fatalf("UpdateReleasePlanIfState: %v", err)
 	}
 	if got, err := s.GetReleasePlan(ctx, "plan-1"); err != nil || got.WaitingReason != p1.WaitingReason || got.FreezeReason != "" {
 		t.Fatalf("GetReleasePlan after waiting update = (%+v, %v), want waiting_reason=%q freeze_reason=\"\"", got, err, p1.WaitingReason)
 	}
-	if err := s.UpdateReleasePlan(ctx, ReleasePlan{
+	if err := s.UpdateReleasePlanIfState(ctx, ReleasePlan{
 		PlanID: "missing", Archetype: ReleaseArchetypeVersionedArtifact,
 		TrainKind: ReleaseTrainKindPatch, State: ReleasePlanActive, UpdatedAt: t0,
-	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("UpdateReleasePlan(missing) = %v, want ErrNotFound", err)
+	}, ReleasePlanActive); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateReleasePlanIfState(missing) = %v, want ErrNotFound", err)
 	}
 
 	// Seed additional plans across states and repos to verify List and FreezeQueued.

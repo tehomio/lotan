@@ -378,7 +378,10 @@ func (r *plRun) transition(from, next hubstore.ReleasePlan, why string) bool {
 		next.WaitingReason = ""
 	}
 	next.UpdatedAt = r.now
-	if err := r.m.Store.UpdateReleasePlan(r.ctx, next); err != nil {
+	if err := r.m.Store.UpdateReleasePlanIfState(r.ctx, next, from.State); err != nil {
+		if errors.Is(err, hubstore.ErrReleasePlanConflict) {
+			return false // another writer moved it; the next tick sees the new state
+		}
 		r.fail("plan %s: recording %s: %w", from.PlanID, next.State, err)
 		return false
 	}
@@ -1192,10 +1195,35 @@ func (m *ReleasePipelineManager) soakRun(ctx context.Context, hubRepoID, promoID
 	return r, promo, nil
 }
 
+func (r *plRun) isCurrentRing1(promo hubstore.ReleasePromotion) (bool, error) {
+	rows, err := r.m.Store.ListReleasePromotions(r.ctx, hubstore.ReleasePromotionFilter{
+		HubRepoID: r.repo.HubRepoID,
+		Ring:      hubstore.ReleaseRing1ProdSoak,
+	})
+	if err != nil {
+		return false, err
+	}
+	var newest *hubstore.ReleasePromotion
+	for i := range rows {
+		p := &rows[i]
+		if p.Component != promo.Component {
+			continue
+		}
+		if newest == nil || p.StartedAt.After(newest.StartedAt) ||
+			(p.StartedAt.Equal(newest.StartedAt) && (p.UpdatedAt.After(newest.UpdatedAt) ||
+				(p.UpdatedAt.Equal(newest.UpdatedAt) && p.PromoID > newest.PromoID))) {
+			newest = p
+		}
+	}
+	return newest != nil && newest.PromoID == promo.PromoID, nil
+}
+
 func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakFailureOutcome {
 	out := SoakFailureOutcome{PromoID: promo.PromoID, Status: promo.Status, FixBeadID: promo.FixBeadID}
-	terminal := promo.Status == hubstore.ReleasePromoRolledBack || promo.Status == hubstore.ReleasePromoRollbackFailed
-	if terminal && (promo.FixBeadID != "" || !r.pol.AutoFileFixBead) {
+	alreadyFailed := promo.Status == hubstore.ReleasePromoRolledBack ||
+		promo.Status == hubstore.ReleasePromoRollbackFailed ||
+		(promo.Status == hubstore.ReleasePromoFrozen && promo.FailureReason != "")
+	if alreadyFailed && (promo.FixBeadID != "" || !r.pol.AutoFileFixBead) {
 		out.AlreadyHandled = true
 		return out
 	}
@@ -1215,15 +1243,44 @@ func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakF
 		out.FrozenPlans = n
 	}
 
-	// 2. Roll back through lgw5, once.
-	if !terminal {
-		promo.Status = r.rollback(promo, reason)
+	// 2. Automatic rollback runs only for the current Ring 1 promotion while
+	// it is soaking or deploying and its own linked deploy soak is still
+	// running. Any other promotion records the failure without changing what
+	// is deployed.
+	var (
+		noSoakID         bool
+		rollbackSkipped  bool
+		rollbackExecuted bool
+	)
+	if !alreadyFailed {
+		eligibleStatus := promo.Status == hubstore.ReleasePromoSoaking || promo.Status == hubstore.ReleasePromoDeploying
+		current := false
+		if eligibleStatus {
+			var cerr error
+			current, cerr = r.isCurrentRing1(promo)
+			if cerr != nil {
+				r.fail("checking current Ring 1 promotion: %w", cerr)
+			}
+		}
+		switch {
+		case !eligibleStatus || !current:
+			promo.Status = hubstore.ReleasePromoFrozen
+			rollbackSkipped = true
+		case promo.SoakID == "":
+			promo.Status = hubstore.ReleasePromoRollbackFailed
+			noSoakID = true
+		default:
+			status, skipped, executed := r.rollback(promo, reason)
+			promo.Status = status
+			rollbackSkipped = skipped
+			rollbackExecuted = executed
+		}
 		done := r.now
 		promo.CompletedAt, promo.FailureReason = &done, reason
 		if p, ok := r.putPromo(promo); ok {
 			promo = p
 		}
-		if r.pol.FreezeOnSoakFailure {
+		if r.pol.FreezeOnSoakFailure && rollbackExecuted {
 			// lgw5's rollback rewrote the hold reason; restore the freeze's.
 			r.holdTrain(holdReason)
 		}
@@ -1248,7 +1305,12 @@ func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakF
 		"frozen_plans": out.FrozenPlans, "fix_bead": promo.FixBeadID, "origin_epic": promo.OriginEpic,
 	})
 	summary := fmt.Sprintf("Ring 1 soak of %s failed (%s): rolled back, release_hold and patch-only set, %d queued plan(s) frozen", promo.ReleaseTag, reason, out.FrozenPlans)
-	if promo.Status == hubstore.ReleasePromoRollbackFailed {
+	switch {
+	case noSoakID:
+		summary = fmt.Sprintf("Ring 1 soak of %s failed (%s) with no linked deploy soak id: no automatic rollback ran, holds stay set, %d queued plan(s) frozen; needs a human", promo.ReleaseTag, reason, out.FrozenPlans)
+	case rollbackSkipped || promo.Status == hubstore.ReleasePromoFrozen:
+		summary = fmt.Sprintf("Soak failure reported for non-active Ring 1 promotion %s (%s): no automatic rollback ran (nothing deployed changed); release_hold and patch-only set, %d queued plan(s) frozen; needs a human (use POST /rollback if a rollback is wanted)", promo.ReleaseTag, reason, out.FrozenPlans)
+	case promo.Status == hubstore.ReleasePromoRollbackFailed:
 		summary = fmt.Sprintf("Ring 1 soak of %s failed (%s) and the rollback did not leave a verified runtime; holds stay set, %d queued plan(s) frozen; needs a human", promo.ReleaseTag, reason, out.FrozenPlans)
 	}
 	if promo.FixBeadID != "" {
@@ -1279,40 +1341,46 @@ func (r *plRun) holdTrain(reason string) {
 	r.trainChanged = true
 }
 
-// rollback rolls promo's linked lgw5 deploy soak back and returns the
-// promotion's resulting status. A soak lgw5 already rolled back keeps its
-// outcome; no soak or no rollbacker is rollback_failed (nothing verified the
-// runtime), which keeps every hold for a person.
-func (r *plRun) rollback(promo hubstore.ReleasePromotion, reason string) string {
+// rollback rolls promo's own linked lgw5 deploy soak back when that soak is
+// still running (soaking or verifying) and returns the promotion's resulting
+// status, whether rollback was skipped because the soak is no longer running,
+// and whether the rollback runner was invoked. It never falls back to another
+// soak id.
+func (r *plRun) rollback(promo hubstore.ReleasePromotion, reason string) (status string, skipped bool, executed bool) {
 	soakID := promo.SoakID
 	if soakID == "" {
-		soakID = r.prodSoakID()
-	}
-	if soakID == "" {
-		return hubstore.ReleasePromoRollbackFailed
+		return hubstore.ReleasePromoRollbackFailed, false, false
 	}
 	soak, err := r.m.Store.GetDeploySoak(r.ctx, soakID)
 	if err != nil {
 		r.fail("reading soak %s: %w", soakID, err)
-		return hubstore.ReleasePromoRollbackFailed
+		return hubstore.ReleasePromoRollbackFailed, false, false
+	}
+	if soak.HubRepoID != r.repo.HubRepoID {
+		return hubstore.ReleasePromoRollbackFailed, false, false
 	}
 	switch soak.Status {
 	case string(defects.SoakRolledBack):
-		return hubstore.ReleasePromoRolledBack
+		return hubstore.ReleasePromoRolledBack, false, false
 	case string(defects.SoakRollbackFailed):
-		return hubstore.ReleasePromoRollbackFailed
+		return hubstore.ReleasePromoRollbackFailed, false, false
+	case string(defects.SoakSoaking), string(defects.SoakVerifying):
+		// Own deploy soak is still running; proceed with automatic rollback.
+	default:
+		// Soak already finished (e.g. healthy); do not change what is deployed.
+		return hubstore.ReleasePromoFrozen, true, false
 	}
 	if r.m.Rollback == nil {
-		return hubstore.ReleasePromoRollbackFailed
+		return hubstore.ReleasePromoRollbackFailed, false, false
 	}
 	rolled, rr, err := r.m.Rollback.Rollback(r.ctx, soak, "release soak failure: "+reason)
 	if err != nil {
 		r.fail("rolling back soak %s: %w", soakID, err)
 	}
 	if rr == nil || rr.FailedRollback || rolled.Status == string(defects.SoakRollbackFailed) || !rr.RolledBack {
-		return hubstore.ReleasePromoRollbackFailed
+		return hubstore.ReleasePromoRollbackFailed, false, true
 	}
-	return hubstore.ReleasePromoRolledBack
+	return hubstore.ReleasePromoRolledBack, false, true
 }
 
 // fileSoakBead files the P0 (rollback failed) or P1 repro-first fix bead of a

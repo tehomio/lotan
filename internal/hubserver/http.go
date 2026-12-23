@@ -144,9 +144,10 @@ type Options struct {
 	// means false for every repository.
 	ReleaseAllowNoChecks func(repo hubstore.Repo) bool
 	// ReleasePipelineEnabled reports whether repo has [release_pipeline]
-	// enabled (requiring a head_sha-pinned RC qualification before merging a
-	// stable Release Please PR). When nil, readiness gating still engages when
-	// an active release plan exists for the repository.
+	// enabled. When nil or returning false for repo, the release pipeline has
+	// no effect on merges, Release Please PRs, approvals or deploys, and
+	// writing calls to the release-plan, qualification and promotion routes
+	// are refused with 409; read routes remain available.
 	ReleasePipelineEnabled func(repo hubstore.Repo) bool
 	// OnReleaseSoakFailure, when set, is called when a Ring 1 promotion soak
 	// reports failed so the host can run the trusted rollback adapter, file a
