@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.16.1](https://github.com/tehomio/lotan/compare/v0.16.0...v0.16.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **scheduler:** end an acceptance run when its agent reports done (lotan-m9m0c) ([#584](https://github.com/tehomio/lotan/issues/584)) ([6ceb949](https://github.com/tehomio/lotan/commit/6ceb9493b0c3fc24bfe28d1110cbd07f92c676ed))
+* **spectrace:** ignore unarchived planning deltas in diff spec check ([#589](https://github.com/tehomio/lotan/issues/589)) ([842c9e3](https://github.com/tehomio/lotan/commit/842c9e35b108f9e586796ec4d4c96f3c5fe97488))
+
+## [0.16.0](https://github.com/tehomio/lotan/compare/v0.15.1...v0.16.0) (2026-12-22)
+
+
+### Features
+
+* **64ns:** [epic] Epic Acceptance Gate, Per-Bead Scope Integrity & Bidirectional Spec-to-Test Traceability (epic-acceptance-and-scope-integrity) ([#477](https://github.com/tehomio/lotan/issues/477)) ([b35d3ac](https://github.com/tehomio/lotan/commit/b35d3acf75c4566d74e86b6a4abbe41a9ab5c579))
+
 ## [0.15.1](https://github.com/tehomio/lotan/compare/v0.15.0...v0.15.1) (2026-12-22)
 
 

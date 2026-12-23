@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubdeploy"
@@ -445,6 +447,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 				Store:          deps.Store,
 				Trackers:       deps.Trackers,
 				Policy:         c.closeoutPolicy,
+				Acceptance:     c.acceptanceResolver,
 				OnDrainsChange: func(hubRepoID string) { deps.Changes.PublishHubChange(hubserver.ChangeDrains, hubRepoID) },
 				Trains:         deps.Store,
 				Log:            deps.Log,
@@ -594,4 +597,82 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		o.ReleasePRsInterval = c.ReleasePRsInterval
 	}
 	return hubsupervisor.New(o)
+}
+
+// epicTipTTL is how long a fetched epic branch tip may be used to dispatch an
+// acceptance run: an older one is refreshed first, so a run is rarely pinned
+// to a head the branch already moved past (the worker's report would then
+// fail closed as a head_sha mismatch).
+const epicTipTTL = 20 * time.Second
+
+// epicTipTimeout bounds one background tip refresh (mirror fetch and
+// ls-remote).
+const epicTipTimeout = time.Minute
+
+// epicTips answers the dispatcher's AcceptanceHooks.EpicBranchTip without
+// blocking it: a tip younger than epicTipTTL is returned, anything else
+// answers "" (not known yet) and refreshes in the background from the
+// repository's bare mirror.
+type epicTips struct {
+	ctx     context.Context
+	mirrors *hubcloseout.Mirrors
+	log     *slog.Logger
+	now     func() time.Time
+
+	mu      sync.Mutex
+	entries map[string]*epicTip
+}
+
+type epicTip struct {
+	sha        string
+	at         time.Time
+	refreshing bool
+}
+
+func newEpicTips(ctx context.Context, mirrors *hubcloseout.Mirrors, log *slog.Logger) *epicTips {
+	return &epicTips{ctx: ctx, mirrors: mirrors, log: log, now: time.Now, entries: map[string]*epicTip{}}
+}
+
+// Tip implements hubdispatch.AcceptanceHooks.EpicBranchTip.
+func (t *epicTips) Tip(_ context.Context, repo hubstore.Repo, epicID string) (string, error) {
+	key := repo.HubRepoID + "\x00" + epicID
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.entries[key]
+	if e == nil {
+		e = &epicTip{}
+		t.entries[key] = e
+	}
+	if !e.at.IsZero() && t.now().Sub(e.at) < epicTipTTL {
+		return e.sha, nil
+	}
+	if !e.refreshing {
+		e.refreshing = true
+		go t.refresh(key, repo, epicID)
+	}
+	return "", nil
+}
+
+func (t *epicTips) refresh(key string, repo hubstore.Repo, epicID string) {
+	ctx, cancel := context.WithTimeout(t.ctx, epicTipTimeout)
+	defer cancel()
+	var sha string
+	err := t.mirrors.WithContext(ctx, repo, func(path string, runner process.Runner) error {
+		tip, exists, err := closeout.RemoteBranchTip(runner, path, "origin", "epic/"+epicID)
+		if err == nil && exists {
+			sha = strings.ToLower(tip)
+		}
+		return err
+	})
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.entries[key]
+	e.refreshing = false
+	if err != nil {
+		if t.log != nil && ctx.Err() == nil {
+			t.log.Warn("hub acceptance: reading epic branch tip", "repo", repo.HubRepoID, "epic", epicID, "err", err)
+		}
+		return
+	}
+	e.sha, e.at = sha, t.now()
 }

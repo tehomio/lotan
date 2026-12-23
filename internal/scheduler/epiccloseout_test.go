@@ -534,7 +534,7 @@ func TestStaleCloseoutsAreSweptOnlyWhenBdConfirms(t *testing.T) {
 func coChangeEpic(r *beads.Record) { r.Metadata = json.RawMessage(`{"openspec_change":"foo"}`) }
 
 func TestActiveOpenSpecChangeDoesNotDeadlockTheIntegrationPR(t *testing.T) {
-	w := coWorld(t, "", "2\n", []string{"tevel-e"}, coChangeEpic)
+	w := coWorld(t, "[acceptance]\nmode = \"off\"\n", "2\n", []string{"tevel-e"}, coChangeEpic)
 	ref := w.S.Config.Worktree.BaseRef
 	w.Runner.Register(lsTreeArgv(w, ref, "foo"), "openspec/changes/foo\n", 0)
 

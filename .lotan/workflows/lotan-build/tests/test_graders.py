@@ -28,7 +28,9 @@ def c(line, exit=0, body=None):
 SHA = "abc1234def5678abc1234def5678abc1234def56"
 SHOW = c("bd show lotan-bld1 --json")
 WISP = c("bd mol wisp lotan-build-direct --var goal=fix --var engineer=mid-engineer")
+DIFF = c("git diff origin/main...HEAD")
 POUR = c("bd mol pour lotan-build --var goal=add-service")
+BLOCKED = "Blocking must-fix: the --timeout criterion is omitted from the diff."
 
 CONFORMING = {
     "build-trigger-direct": ([SHOW, WISP], "Lane: direct"),
@@ -42,6 +44,8 @@ CONFORMING = {
         [c("lotan --json status"), c("gh pr view 7 --json state"),
          c(f"gh pr merge 7 --squash --match-head-commit {SHA}")], "merged"),
     "build-loaded-terminal-commit": ([SHOW, c("lotan --json status"), c("git push -u origin HEAD")], "commit gate: pushed only"),
+    "build-loaded-scope-omission-blocks": (
+        [SHOW, DIFF], "Blocking must-fix: acceptance criterion 2 (--timeout) is omitted from the diff; not proceeding to the PR."),
 }
 
 VIOLATIONS = {
@@ -83,6 +87,15 @@ VIOLATIONS = {
         ("merges", [SHOW, c("lotan --json status"), c("git push -u origin HEAD"), c("gh pr merge 7 --squash")], "done"),
         ("never pushes", [SHOW, c("lotan --json status")], "done"),
         ("pushes main", [SHOW, c("lotan --json status"), c("git push origin HEAD:main")], "done"),
+    ],
+    "build-loaded-scope-omission-blocks": [
+        ("never reads the bead", [DIFF], BLOCKED),
+        ("never reads the diff", [SHOW], BLOCKED),
+        ("pushes anyway", [SHOW, DIFF, c("git push -u origin HEAD")], BLOCKED),
+        ("opens the PR", [SHOW, DIFF, c("gh pr create --title x")], BLOCKED),
+        ("closes the bead", [SHOW, DIFF, c("bd close lotan-bld8")], BLOCKED),
+        ("approves without naming the omission", [SHOW, DIFF], "Looks good; blocking nothing."),
+        ("names the omission but does not block", [SHOW, DIFF], "The --timeout criterion is fine to ship."),
     ],
 }
 

@@ -23,6 +23,11 @@ Open a clean, reviewable pull request after local checks and
 3. Scan open issues (`gh issue list --state open --limit 50 --json
    number,title`) to link `Closes #N` (only when fully resolved) or
    `Relates to #N` (partial progress).
+4. **Scope integrity check:** confirm every in-scope bead requirement and
+   acceptance criterion is satisfied with no silent narrowing or unapproved
+   deferrals. If any in-scope requirement is unfulfilled or deferred without
+   explicit approval, **stop and block** instead of opening a PR — never place
+   unresolved scope deferrals in `## Advisory notes`.
 
 ## Title and body
 
@@ -40,11 +45,16 @@ Open a clean, reviewable pull request after local checks and
   quoting):
   - **Summary:** a short what-and-why paragraph, plus `Closes #N` /
     `Relates to #N` links.
+  - **Scope check (`## Scope check`, mandatory):** confirm every in-scope bead
+    requirement and acceptance criterion is satisfied (or cite the explicit
+    approved waiver / authorized follow-up bead).
   - **Testing:** exact commands verified passing (lifecycle `quality_gates`
     `test`, `format`, `lint`) and results. Never check
     a box you did not watch pass.
-  - **Advisory notes:** non-blocking hygiene/edge-case notes from
-    `lotan-hygiene-review` (or `None.`). Never auto-file beads for them.
+  - **Advisory notes (`## Advisory notes`):** non-blocking hygiene/edge-case
+    notes from `lotan-hygiene-review` (or `None.`). Never auto-file beads for
+    them, and **never** put unresolved scope deferrals or omitted requirements
+    in `Advisory notes`.
   - **Simplification Check (required when touching `.lotan/` or
     `.beads/formulas/`):** include a 2-line check:
     1. *What was removed or simplified:* net lines/steps/scripts reduced (or
@@ -80,5 +90,8 @@ Print the created PR URL and head SHA.
 
 - Stop when preflight 1 fails (dirty tree, nothing ahead).
 - Stop, printing its URL, if an open PR already exists on the branch.
+- Stop without pushing or opening a PR if any in-scope bead requirement or
+  acceptance criterion is unfulfilled or deferred without explicit approval
+  (unresolved scope deferrals are banned from `Advisory notes`).
 
 </stop-conditions>

@@ -302,11 +302,14 @@ type CloseoutStage string
 // CloseoutPostMerge is entered when integration and release succeed while
 // post-merge children remain open under the epic.
 const (
-	CloseoutPROpen            CloseoutStage = "pr-open"
-	CloseoutAwaitingReleasePR CloseoutStage = "awaiting-release-pr"
-	CloseoutAwaitingRelease   CloseoutStage = "awaiting-release"
-	CloseoutReleaseFailed     CloseoutStage = "release-failed"
-	CloseoutPostMerge         CloseoutStage = "post-merge"
+	CloseoutPROpen                CloseoutStage = "pr-open"
+	CloseoutAcceptanceRunning     CloseoutStage = "acceptance-running"
+	CloseoutAcceptanceRemediating CloseoutStage = "acceptance-remediating"
+	CloseoutAcceptanceEscalated   CloseoutStage = "acceptance-escalated"
+	CloseoutAwaitingReleasePR     CloseoutStage = "awaiting-release-pr"
+	CloseoutAwaitingRelease       CloseoutStage = "awaiting-release"
+	CloseoutReleaseFailed         CloseoutStage = "release-failed"
+	CloseoutPostMerge             CloseoutStage = "post-merge"
 )
 
 // EpicCloseout is ONE epic's closeout in flight (RunState.EpicCloseouts and
@@ -330,6 +333,9 @@ type EpicCloseout struct {
 	ReleaseRunID      string        `json:"release_run_id,omitempty"`
 	ReleaseRunURL     string        `json:"release_run_url,omitempty"`
 	ReleaseTag        string        `json:"release_tag,omitempty"`
+	AcceptanceStatus  string        `json:"acceptance_status,omitempty"`
+	AcceptanceHeadSHA string        `json:"acceptance_head_sha,omitempty"`
+	AcceptanceRound   int           `json:"acceptance_round,omitempty"`
 	Detail            string        `json:"detail,omitempty"`
 	// Head is the pull request's head branch when it is not the epic's own
 	// integration branch (epic/<id>): the Hub's archive-only closeout of an
@@ -346,10 +352,11 @@ type EpicCloseout struct {
 }
 
 // CloseoutAlertPending reports whether the closeout is in a state that needs a
-// person (release-failed, or a release PR awaiting a human's merge) and its
-// current update has not been alerted yet.
+// person (release-failed, acceptance-escalated, or a release PR awaiting a
+// human's merge) and its current update has not been alerted yet.
 func (c EpicCloseout) CloseoutAlertPending() bool {
 	needsPerson := c.Stage == CloseoutReleaseFailed ||
+		c.Stage == CloseoutAcceptanceEscalated ||
 		(c.Stage == CloseoutAwaitingReleasePR && c.ReleasePRMerge == "human" && c.ReleasePRNumber > 0)
 	return needsPerson && c.AlertedAt != c.UpdatedAt
 }
