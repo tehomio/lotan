@@ -541,7 +541,7 @@ func TestSupervisorLeaseAbortIsScopedByTheLeasesRepo(t *testing.T) {
 func TestMintTokenRefusesLookAlikeActorNames(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
-	for _, name := range []string{"unauthenticated", "dashboard\u200b", "ｄａｓｈｂｏａｒｄ", "worker\u202e"} {
+	for _, name := range []string{"unauthenticated", "dashboard\u200b", "ｄａｓｈｂｏａｒｄ", "worker\u202e", "worker\x1b"} {
 		if _, _, err := MintToken(ctx, st, name, RoleAdmin, nil, time.Now()); !errors.Is(err, ErrInvalidToken) {
 			t.Errorf("MintToken(%q) error = %v, want ErrInvalidToken", name, err)
 		}
