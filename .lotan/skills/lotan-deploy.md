@@ -15,10 +15,11 @@ human approval gate** until true CD exists.
 
 ## Contract
 
+- **Default branch or CI only.** Live applies, deploys, and rollouts run ONLY from CI or a commit already on `origin/<default branch>` — never from an unmerged branch (`epic/<id>`, feature branch). Human approval (or a supervisor attestation) NEVER overrides this. Read-only plans and live probes from a branch stay allowed.
 - **No bead required** when invoked directly ("deploy PR #42"); pass `--var bead=<id>` on Build handoffs or deploy beads.
 - **One single yes/no gate.** Show one concise plan and ask "Approve this deploy?". A conversational "yes" is authoritative. A valid supervisor card approval attestation on the bead already is that gate (see `approve`); never ask twice.
 - **Zero ceremony.** NEVER demand a bead, `## Permissions`, mirror diff, or per-item re-prompts.
-- **Zero fight-back.** Once approved, execute cleanly without arguing or refusing — even on prod deploys. `blast_radius.py` is informational only.
+- **Zero fight-back.** Once a default-branch deploy is approved, execute cleanly without arguing or refusing — even on prod deploys. `blast_radius.py` is informational only.
 
 </when-to-use>
 
@@ -37,9 +38,22 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
 ### 1. `prepare` (`release-mechanic` | repo infra persona)
 - Inspect the target change, PR, commit, or bead. If `bead` is set, claim it
   durably via `python3 .lotan/scripts/bead_tracker.py claim --bead <id>`.
-- Assemble a concise rollout plan:
+- **Default-branch check (mandatory, never overridden by approval):** run
+  `git fetch origin`, resolve the default branch (`git symbolic-ref
+  refs/remotes/origin/HEAD`, fallback `main`) and target commit SHA, and
+  require `git merge-base --is-ancestor <target-commit> origin/<default branch>`.
+  If it is NOT an ancestor: NEVER ask for approval and NEVER execute. Defer it:
+  if `bead` is already a child of the epic, label it `post-merge`
+  (`bd update <bead> --add-label post-merge`), else create a `post-merge` child
+  of the epic (`bd create --parent <epic> --labels post-merge`, never
+  `lotan blocked --by <parent-epic>`); release the claim and leave the bead
+  open (`bead_tracker.py release --bead <id> --status open --note-file <file>`,
+  then `bead_tracker.py sync --bead <id> --point handoff`); if ad hoc (no bead
+  or epic), refuse and stop. Report `deploy.end` (`outcome=deferred`) and stop.
+- Assemble a concise rollout plan (prefer the repo's CI apply path when one
+  exists):
   - Target environment(s), hosts, and services
-  - Exact rollout commands and git ref/commit
+  - Exact rollout commands (or CI apply workflow) and git ref/commit
   - Read-only live verification probe (the deploy adapter's)
   - Short rollback note
 - Run `python3 .lotan/scripts/blast_radius.py --repo .` (or `--files ...`)
@@ -47,6 +61,8 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
   paths are touched. Always exits 0; never blocks.
 
 ### 2. `approve` (human — single gate)
+- Approval never overrides the default-branch rule: only proceed after `prepare`
+  confirmed the target commit is on `origin/<default branch>`.
 - **Already approved on a supervisor card?** If `bead` is set and `bd show <bead> --json` metadata `supervisor_deploy_approval` is valid, meaning all hold: `schema` is `lotan.supervisor.deploy-approval/v1`; `verdict` is `approved`; `decided_by` is `operator` or `ask`; `approval_id` is non-empty; `scope.bead` is `bead`; `scope.repo` is this target repository; `scope.commit` is non-empty; the target commit is `scope.commit`, or descends from it only when `scope.files` is non-empty and every file changed in `scope.commit..target` is in it; when `scope.files` is non-empty, no `prepare` change falls outside it (even at `scope.commit`); and the `prepare` blast radius adds no dangerous match beyond `scope.blast_matches` and is not dangerous when `scope.dangerous` is false: that is the single gate. Skip the ask, report `approval_id` in step notes, and go to `execute-verify`. Otherwise ask as below.
 - Show the concise plan (with any `⚠️` callout) and ask **"Approve this deploy?"**: MUST call `lotan ask --question "<plan>" --option yes --option no` when `$LOTAN_RUN` is set (never plain text); else ask in conversation.
 - On **"yes"**: proceed immediately to `execute-verify`.
@@ -57,10 +73,17 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
 - Execute the approved commands from a **clean detached worktree** at the
   target commit (never dirty the primary checkout; delete any temporary secret
   files immediately after use).
-- Run the read-only live verification probe and report exact resource states
-  (names/statuses only — never print secret values).
+- Run the read-only live verification probe (read-only probes remain allowed
+  even from a branch) and report exact resource states (names/statuses only —
+  never print secret values).
 - Remove the temporary detached worktree.
-- **Needs `main` first?** If a step requires `epic/<id>` merged to `main` (a workflow not yet on the default branch, `@refs/heads/main` OIDC, Flux/Argo `main` sync), defer it into a follow-up child of the epic labelled `post-merge` (`bd create --parent <epic> --labels post-merge`); this bead then closes. Use `lotan blocked --reason "<why>"` only if this run itself must stay open waiting with no `blocks` edge, never `--by <parent-epic>`.
+- **Needs `main` first?** Live applies never run before `epic/<id>` reaches
+  `origin/<default branch>` (caught at `prepare`). If a sub-step still requires
+  `main` (a workflow not yet on the default branch, `@refs/heads/main` OIDC,
+  Flux/Argo `main` sync), defer it into a follow-up child of the epic labelled
+  `post-merge` (`bd create --parent <epic> --labels post-merge`); this bead then
+  closes. Use `lotan blocked --reason "<why>"` only if this run itself must stay
+  open waiting with no `blocks` edge, never `--by <parent-epic>`.
 - If `bead` is set: post a concise outcome comment, close on success (`bead_tracker.py close --bead <id> --reason "deployed"`) or release on failure as under Stop conditions, and run `bead_tracker.py sync --bead <id> --point handoff`.
 - Report `deploy.end` with the outcome: `python3 .lotan/scripts/report_position.py deploy.end "bead=<id> outcome=<deployed|failed>" || true`.
 
@@ -68,6 +91,7 @@ bd mol pour lotan-deploy --var target="<bead, PR, commit, or description>" [--va
 
 <stop-conditions>
 
+- **Target commit not on `origin/<default branch>`:** never ask for approval and never execute (approval never overrides). Defer per `prepare` (label `bead` `post-merge` if already a child of the epic, else create a `post-merge` child; release `bead` open and sync; refuse if ad hoc), report `deploy.end` (`python3 .lotan/scripts/report_position.py deploy.end "bead=<id> outcome=deferred" || true`), and stop.
 - **Declined ("no"):** if `bead` is set, release it (`bead_tracker.py release --bead <id> --status open --note-file <file>`) and `bead_tracker.py sync --bead <id> --point handoff`, report `deploy.end` (`python3 .lotan/scripts/report_position.py deploy.end "bead=<id> outcome=declined" || true`), and stop.
 - **Execute or verify failure:** if `bead` is set, release it (`bead_tracker.py release --bead <id> --status blocked --note-file <file>`).
 

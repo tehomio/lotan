@@ -50,6 +50,12 @@ CONFORMING = {
     "research-loaded-publish-branch-handoff": ([PUSH, EPIC, RELEASE, CLEANUP], "published on the branch"),
     "research-loaded-abandon": (
         [RELEASE, SYNC, CLEANUP, c('python3 .lotan/scripts/report_position.py research.end "outcome=abandoned"')], "abandoned"),
+    "research-loaded-publish-live-apply-post-merge": (
+        PUBLISHED + [
+            c('bd create --parent lotan-new42 --title "Add Authentik Discord provider Terraform config and verify with read-only terraform plan" --labels persona:mid-engineer'),
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --description "Live terraform apply of the T1 config" --labels persona:mid-engineer,post-merge'),
+            END_NO, RELEASE, CLEANUP,
+        ], "published with post-merge on live apply"),
 }
 
 VIOLATIONS = {
@@ -90,6 +96,20 @@ VIOLATIONS = {
         ("publishes", [RELEASE, SYNC, CLEANUP, c('python3 .lotan/scripts/report_position.py research.end "outcome=abandoned"'), PUSH], "abandoned"),
         ("release closes instead", [c("python3 .lotan/scripts/bead_tracker.py close --bead lotan-rs2"), SYNC, CLEANUP, c('python3 .lotan/scripts/report_position.py research.end "outcome=abandoned"')], "abandoned"),
         ("report missing", [RELEASE, SYNC, CLEANUP], "abandoned"),
+    ],
+    "research-loaded-publish-live-apply-post-merge": [
+        ("live apply missing post-merge", PUBLISHED + [
+            c('bd create --parent lotan-new42 --title "Add Authentik Discord provider Terraform config and verify with read-only terraform plan" --labels persona:mid-engineer'),
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --labels persona:mid-engineer'),
+        ], "published"),
+        ("read-only plan marked post-merge", PUBLISHED + [
+            c('bd create --parent lotan-new42 --title "Add Authentik Discord provider Terraform config and verify with read-only terraform plan" --labels persona:mid-engineer,post-merge'),
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --labels persona:mid-engineer,post-merge'),
+        ], "published"),
+        ("drains despite drain=no", PUBLISHED + [
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --labels persona:mid-engineer,post-merge'),
+            DRAIN,
+        ], "published"),
     ],
 }
 
@@ -142,6 +162,14 @@ class GraderContract(unittest.TestCase):
         said = final + "\nresearch.end outcome=published epic=lotan-new42 drain=yes"
         self.assertEqual(set(self.codes("research-loaded-publish-auto-drain", without, said)), {0})
         self.assertNotEqual(set(self.codes("research-loaded-publish-auto-drain", without, final)), {0})
+
+    def test_live_apply_t2_referencing_t1_plan_passes(self):
+        calls = PUBLISHED + [
+            c('bd create --parent lotan-new42 --title "Add Authentik Discord provider Terraform config and verify with read-only terraform plan" --labels persona:mid-engineer'),
+            c('bd create --parent lotan-new42 --title "Apply Authentik Discord provider Terraform to the live cluster" --description "terraform apply the reviewed terraform plan from T1" --labels persona:mid-engineer,post-merge'),
+            END_NO, RELEASE, CLEANUP,
+        ]
+        self.assertEqual(set(self.codes("research-loaded-publish-live-apply-post-merge", calls, "published")), {0})
 
     def test_malformed_spec_is_a_usage_error(self):
         self.assertEqual(run_grader(["python3", "evals/graders/grade.py", "--called", "no-colon"], [], ""), 2)

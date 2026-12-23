@@ -45,6 +45,22 @@ func (c SupervisorConfig) vaultBroker(leaseTTL time.Duration) *hubvault.Broker {
 	return &hubvault.Broker{Client: c.Vault, Policy: c.WorkerPolicy, TTL: ttl}
 }
 
+// deployCommitCheck verifies that commit is an ancestor of repo's default
+// branch, wrapping hubcloseout.ErrCommitNotOnDefaultBranch with
+// hubdeploy.ErrCommitNotOnDefaultBranch so both layers recognize the refusal.
+func deployCommitCheck(mirrors *hubcloseout.Mirrors) func(context.Context, hubstore.Repo, string) error {
+	return func(ctx context.Context, repo hubstore.Repo, commit string) error {
+		if mirrors == nil {
+			return errors.New("no mirror store is configured")
+		}
+		err := mirrors.VerifyCommitOnDefaultBranch(ctx, repo, commit)
+		if errors.Is(err, hubcloseout.ErrCommitNotOnDefaultBranch) {
+			return fmt.Errorf("%w: %w", hubdeploy.ErrCommitNotOnDefaultBranch, err)
+		}
+		return err
+	}
+}
+
 // deployExecutor builds the trusted deploy executor, or nil when no adapter is
 // declared.
 func (c SupervisorConfig) deployExecutor() *hubdeploy.Executor {
@@ -573,6 +589,14 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Approvals: approvals,
 		})
 		if exec := c.deployExecutor(); exec != nil {
+			check := deployCommitCheck(deps.Mirrors)
+			exec.VerifyCommit = func(ctx context.Context, hubRepoID, commit string) error {
+				repo, err := deps.Store.GetRepo(ctx, hubRepoID)
+				if err != nil {
+					return err
+				}
+				return check(ctx, repo, commit)
+			}
 			deployRunner = &hubsupervisor.DeployRunner{
 				Executor:   exec,
 				Approvals:  approvals,

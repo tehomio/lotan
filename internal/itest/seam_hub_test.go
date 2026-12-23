@@ -3463,15 +3463,19 @@ func TestITHubDefectIngestSoakRollbackBreakersAndRetro(t *testing.T) {
 		epic       = "app-epic1"
 		deployBead = "app-deploy1"
 		alertBead  = "app-noisy1"
-		sha1       = "1111111111111111111111111111111111111111"
-		sha2       = "2222222222222222222222222222222222222222"
-		sha3       = "3333333333333333333333333333333333333333"
 	)
 	dolt := StartDolt(t,
 		DoltIssue{ID: epic, Title: "Checkout revamp", IssueType: "epic"},
 		DoltIssue{ID: deployBead, Title: "Deploy the checkout revamp", IssueType: "task", Parent: epic, Labels: []string{"deploy"}},
 		DoltIssue{ID: alertBead, Title: "Disk pressure on db-1 (needs a bigger volume)", Labels: []string{"source:grafana"}},
 	)
+	// The hub deploys only commits that are on main.
+	commit := func(subject string) string {
+		e.Git("commit", "--quiet", "--allow-empty", "-m", subject)
+		return e.Git("rev-parse", "HEAD")
+	}
+	sha1, sha2, sha3 := commit("chore: first release"), commit("feat: cart totals"), commit("chore: third release")
+	e.Git("push", "--quiet", "origin", "main")
 	mainSHA := e.Git("--git-dir", e.Origin, "rev-parse", "main")
 
 	secrets := map[string]string{"sentry": "itest-sentry-secret", "otel": "itest-otel-secret", "revert": "itest-revert-secret", "grafana": "itest-grafana-secret"}

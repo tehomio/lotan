@@ -831,12 +831,19 @@ is audited as `denied`.
   `ReleaseTrainWatcher` returns the repository to `patch-only` silently (writing
   an audit row and emitting a `release-train` SSE event, with no approval card).
 - `POST /api/v1/repos/{repoId}/deploy` (`{"adapter","beadId"?,
-  "changedFiles"?,"approvalId"?}`): runs a trusted adapter from the server's
-  own config. A set `deploy_hold` is `409 deploy-hold`. A deploy that needs
+  "deploySha"?,"changedFiles"?,"approvalId"?}`): runs a trusted adapter from
+  the server's own config. A set `deploy_hold` is `409 deploy-hold`. Otherwise
+  the hub verifies that `deploySha` (or, when omitted, the approval card's
+  `commit`) is a valid 7–40 hex SHA (`400 bad-request` for an invalid
+  `deploySha`; `409 approval-mismatch` when `deploySha` disagrees with the
+  card's `commit`) and an ancestor of `origin/<default_branch>` after fetching
+  the bare mirror; a missing or non-default-branch commit is
+  `409 commit-not-on-default-branch` (even with an approved card; `503
+  unavailable` when no commit verifier is configured). A deploy that needs
   approval (the adapter's `require_approval` or a high-blast-radius change)
   without an approved card is `409 approval-required` with the card's
   `approvalId`; when the target has no card yet, the route opens a pending
-  one. A failed run is `502 deploy-failed` with its bounded output. With
+  one carrying `"commit"`. A failed run is `502 deploy-failed` with its bounded output. With
   `deploySha` (and optionally `previousSha`, else the last healthy soak's
   commit), an adapter that declares `verify_command` or `soak_window` is
   verified after the deploy and its soak recorded in `hub_deploy_soaks`
@@ -848,6 +855,10 @@ is audited as `denied`.
 - `GET /api/v1/approvals?hub_repo_id=&status=&kind=`, and *human*
   `POST /api/v1/approvals/{approvalId}/decide` (`{"decision":"approve"|
   "reject","note"?}`). The first decision wins, and a later one is `409`.
+  Approving a `deploy` card verifies before resolving that the card's `commit`
+  is a valid SHA and an ancestor of `origin/<default_branch>` (returning
+  `409 commit-not-on-default-branch` and leaving the card `pending` otherwise;
+  legacy pending cards without a `commit` can only be rejected).
   Approving a `release-train` card opens the window. When `RenovateFlow` blocks
   a PR on `renovate-guardrail` (using narrowed secrets path matching — exact
   `secret`/`secrets` path segments or secret-material basenames `*secret*`,
