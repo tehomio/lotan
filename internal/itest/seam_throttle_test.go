@@ -1213,6 +1213,8 @@ func TestITThrDiskInspectAndReclaim(t *testing.T) {
 		Boundary: "throttle",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#Worktree sweep never touches owned or open work",
+			"openspec/specs/lotan/cli/spec.md#`lotan disk` and `lotan disk gc` include the `handoff_archive` category",
+			"openspec/specs/lotan/throttling/spec.md#Automatic TTL pruning of archived session handoffs",
 		},
 		Invariant: "wiring:disk-report-and-reclaim-cli",
 	})
