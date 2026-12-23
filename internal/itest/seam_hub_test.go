@@ -5479,8 +5479,8 @@ var migrations = []migration{
 		t.Errorf("GET /release-promotions = %+v, want %s with fixBeadId %s", promoList.Promotions, promoID, soakResp.FixBeadID)
 	}
 	fixIssue, ok := dolt.Issue(soakResp.FixBeadID)
-	if !ok || fixIssue.IssueType != "bug" || !slices.Contains(fixIssue.Labels, "defect:repro-required") {
-		t.Errorf("fix bead %s in Dolt = (%+v, %v), want bug with defect:repro-required label", soakResp.FixBeadID, fixIssue, ok)
+	if !ok || fixIssue.IssueType != "bug" || !slices.Contains(fixIssue.Labels, "defect:repro-required") || !slices.Contains(fixIssue.CausedBy, originEpic) {
+		t.Errorf("fix bead %s in Dolt = (%+v, %v), want bug with defect:repro-required label and caused-by %s", soakResp.FixBeadID, fixIssue, ok, originEpic)
 	}
 	WaitFor(t, hubWait, "release-pipeline and release-train SSE events", func() bool {
 		return hasSSE("release-pipeline") && hasSSE("release-train")

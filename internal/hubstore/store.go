@@ -344,22 +344,7 @@ func (d dialect) isForeignKey(err error) bool {
 
 // Open connects to the configured database and applies pending migrations.
 func Open(ctx context.Context, cfg Config) (Store, error) {
-	var (
-		db  *sql.DB
-		d   dialect
-		err error
-	)
-	driver := strings.ToLower(strings.TrimSpace(cfg.Driver))
-	dsn := strings.TrimSpace(cfg.DSN)
-	switch {
-	case driver == DriverPostgres, strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
-		d = dialect{postgres: true}
-		db, err = openPostgres(ctx, dsn)
-	case driver == "" || driver == DriverSQLite:
-		db, err = openSQLite(ctx, dsn)
-	default:
-		return nil, fmt.Errorf("hubstore: unsupported driver %q (want sqlite or postgres)", cfg.Driver)
-	}
+	db, d, err := openDB(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -368,6 +353,27 @@ func Open(ctx context.Context, cfg Config) (Store, error) {
 		return nil, err
 	}
 	return &sqlStore{db: db, d: d}, nil
+}
+
+func openDB(ctx context.Context, cfg Config) (*sql.DB, dialect, error) {
+	driver := strings.ToLower(strings.TrimSpace(cfg.Driver))
+	dsn := strings.TrimSpace(cfg.DSN)
+	switch {
+	case driver == DriverPostgres, strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
+		db, err := openPostgres(ctx, dsn)
+		if err != nil {
+			return nil, dialect{}, err
+		}
+		return db, dialect{postgres: true}, nil
+	case driver == "" || driver == DriverSQLite:
+		db, err := openSQLite(ctx, dsn)
+		if err != nil {
+			return nil, dialect{}, err
+		}
+		return db, dialect{}, nil
+	default:
+		return nil, dialect{}, fmt.Errorf("hubstore: unsupported driver %q (want sqlite or postgres)", cfg.Driver)
+	}
 }
 
 type sqlStore struct {

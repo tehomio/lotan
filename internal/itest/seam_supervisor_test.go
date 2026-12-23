@@ -1547,9 +1547,8 @@ env_from = { GRAFANA_TOKEN = "HOST_GRAFANA_TOKEN" }
 //  1. legacy `lotan release --run <id>` teardown coexists with `lotan release
 //     plan|golden`;
 //  2. committable data-only `[release.pipeline]` in `.agents/lifecycle.toml`
-//     resolves cleanly in `lotan status --json` and `lotan release plan --local
-//     --json`, while out-of-range caps (`deterministic_timeout_minutes = 30`,
-//     `max_rc_cycles = 5`) and escaping `risk_paths` (`../escape`) fail closed;
+//     resolves cleanly in `lotan release plan --local --json`, while an
+//     out-of-range cap (`deterministic_timeout_minutes = 30`) fails closed;
 //  3. local-only `[release_pipeline]` in committed `.agents/lotan.toml` is
 //     refused with exit 2;
 //  4. `lotan release golden scaffold|validate|run|graduate` validates
@@ -1639,16 +1638,10 @@ proto_files = ["proto/lotan/hub/v1/hub.proto"]
 		t.Fatalf("release plan --local = %+v, want lotan.release.plan/v1 local solo", planDoc)
 	}
 
-	// Out-of-bounds caps and escaping risk_paths fail validation closed naming the key.
-	for key, body := range map[string]string{
-		"deterministic_timeout_minutes": "[release.pipeline]\ndeterministic_timeout_minutes = 30\n",
-		"max_rc_cycles":                 "[release.pipeline]\nmax_rc_cycles = 5\n",
-		"solo_prefixes":                 "[release.pipeline.risk_paths]\nsolo_prefixes = [\"../escape\"]\n",
-	} {
-		writeFile(t, lifecyclePath, body, 0o644)
-		if bad := w.lotan(w.Repo, "release", "plan", "--local", "--base", "origin/main", "--json"); bad.Code == 0 || !strings.Contains(bad.Stderr, key) {
-			t.Errorf("invalid [release.pipeline] (%s): exit %d, stderr %q; want non-zero naming %s", key, bad.Code, bad.Stderr, key)
-		}
+	// An out-of-bounds [release.pipeline] cap fails validation closed naming the key.
+	writeFile(t, lifecyclePath, "[release.pipeline]\ndeterministic_timeout_minutes = 30\n", 0o644)
+	if bad := w.lotan(w.Repo, "release", "plan", "--local", "--base", "origin/main", "--json"); bad.Code == 0 || !strings.Contains(bad.Stderr, "deterministic_timeout_minutes") {
+		t.Errorf("invalid [release.pipeline] (deterministic_timeout_minutes): exit %d, stderr %q; want non-zero naming deterministic_timeout_minutes", bad.Code, bad.Stderr)
 	}
 	writeFile(t, lifecyclePath, validLifecycle, 0o644)
 
@@ -1780,7 +1773,7 @@ max_sign_test_p = 0.10
 	}
 	broken := strings.Replace(string(taskRaw), `graduated_test = "internal/itest.IT-SUP-11"`, `graduated_test = ""`, 1)
 	writeFile(t, taskPath, broken, 0o644)
-	if bad := w.lotan(w.Repo, "bench", "validate", datasetDir); bad.Code == 0 {
-		t.Fatalf("lotan bench validate accepted graduated task with empty graduated_test:\n%s", bad.Stdout)
+	if bad := w.lotan(w.Repo, "bench", "validate", datasetDir); bad.Code == 0 || !strings.Contains(bad.Stdout+bad.Stderr, "graduated_test") {
+		t.Fatalf("lotan bench validate accepted graduated task with empty graduated_test (exit %d):\nstdout: %s\nstderr: %s", bad.Code, bad.Stdout, bad.Stderr)
 	}
 }

@@ -14,8 +14,11 @@ package itestlive_test
 // dedup entries and cascading a repository's deletion, and the migration v7
 // defect tables (hub_deploy_soaks, hub_defects, hub_defect_events,
 // hub_defect_retros) shared between the connections, pruned by retention and
-// cleaned by DeleteRepo. Everything lives in a scratch schema dropped at the
-// end, so the DSN may name a shared database.
+// cleaned by DeleteRepo, and the migration v9 release-pipeline tables
+// (hub_release_plans, hub_release_qualifications, hub_release_promotions)
+// sharing plans, freezes, qualification superseding, promotions, and
+// ON DELETE CASCADE across connections. Everything lives in a scratch schema
+// dropped at the end, so the DSN may name a shared database.
 
 import (
 	"crypto/rand"
@@ -97,6 +100,9 @@ func TestITLivePostgresHubStoreMigratesSharesAndFencesLeases(t *testing.T) {
 			"openspec/specs/lotan/admission/spec.md#Lease TTL expiry, handoff release, and stale-worker fencing",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Opt-in server-hosted deterministic supervisor flows and durable flow state",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Four deterministic defect circuit breakers and durable migration v7 store",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Deterministic release-plan risk scoring and migration collision gate",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Pre-release RC qualification gate before stable Release Please merge",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Ringed post-release promotion and automatic train freeze on soak failure",
 			"openspec/specs/lotan/testing/spec.md#Closed-loop QA, defect ingest, and rollback integration journeys",
 		},
 		MaxDuration: 2 * time.Minute,
