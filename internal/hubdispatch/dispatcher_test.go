@@ -701,6 +701,76 @@ func TestDispatchServesTheHigherPriorityDrainFirstWhateverItsRank(t *testing.T) 
 	}
 }
 
+// TestNeverLeasesAChildOfABlockedEpic: the fake lists the gated child as
+// ready (as a tracker that did not apply parent blocks would), so only the
+// dispatcher's own guard can keep it from being leased.
+func TestNeverLeasesAChildOfABlockedEpic(t *testing.T) {
+	t.Run("child of an epic blocked by an open epic is not leased", func(t *testing.T) {
+		h := newHarness(t, DefaultReposConfig())
+		h.tracker.ChildrenByParent["root"] = []beads.Record{
+			beads.Bead("E", "blocked epic", beads.WithField("issue_type", "epic"), beads.WithBlockedBy("X")),
+			beads.Bead("X", "blocker epic", beads.WithField("issue_type", "epic")),
+		}
+		h.tracker.ChildrenByParent["E"] = []beads.Record{beads.Bead("c1", "child work")}
+		ready(h, beads.Bead("c1", "child work"))
+		h.repoWithDrains(hubstore.Drain{BeadID: "E", Kind: "epic"})
+		h.connect("w", 1, linux())
+
+		h.tick()
+
+		if got := h.leases("w"); len(got) != 0 {
+			t.Fatalf("leases = %v, want none: c1 is a child of blocked epic E", got)
+		}
+	})
+
+	t.Run("grandchild under a sub-epic blocked by a sibling is not leased", func(t *testing.T) {
+		h := newHarness(t, DefaultReposConfig())
+		h.tracker.ChildrenByParent["root"] = []beads.Record{
+			beads.Bead("E", "drain epic", beads.WithField("issue_type", "epic")),
+		}
+		h.tracker.ChildrenByParent["E"] = []beads.Record{
+			beads.Bead("S", "sub epic", beads.WithField("issue_type", "epic"), beads.WithBlockedBy("t")),
+			beads.Bead("t", "sibling blocker"),
+		}
+		h.tracker.ChildrenByParent["S"] = []beads.Record{beads.Bead("g", "grandchild work")}
+		ready(h, beads.Bead("t", "sibling blocker"), beads.Bead("g", "grandchild work"))
+		h.repoWithDrains(hubstore.Drain{BeadID: "E", Kind: "epic"})
+		h.connect("w", 2, linux())
+
+		h.tick()
+
+		got := h.leases("w")
+		if len(got) != 1 || got[0].GetBeadId() != "t" {
+			t.Fatalf("leases = %v, want only t; g sits under sub-epic S blocked by t", got)
+		}
+	})
+
+	t.Run("lease resumes once the blocker closes", func(t *testing.T) {
+		h := newHarness(t, DefaultReposConfig())
+		h.tracker.ChildrenByParent["root"] = []beads.Record{
+			beads.Bead("E", "blocked epic", beads.WithField("issue_type", "epic"), beads.WithBlockedBy("X")),
+			beads.Bead("X", "blocker epic", beads.WithField("issue_type", "epic")),
+		}
+		h.tracker.ChildrenByParent["E"] = []beads.Record{beads.Bead("c1", "child work")}
+		ready(h, beads.Bead("c1", "child work"))
+		h.repoWithDrains(hubstore.Drain{BeadID: "E", Kind: "epic"})
+		h.connect("w", 1, linux())
+
+		h.tick()
+		if got := h.leases("w"); len(got) != 0 {
+			t.Fatalf("leases before X closes = %v, want none", got)
+		}
+
+		h.tracker.Statuses["X"] = beads.StatusClosed
+		h.tick()
+
+		got := h.leases("w")
+		if len(got) != 1 || got[0].GetBeadId() != "c1" {
+			t.Fatalf("leases after X closes = %v, want c1", got)
+		}
+	})
+}
+
 func TestCeilingDrainNeverPullsInAHigherPriorityBeadDrainsBead(t *testing.T) {
 	h := newHarness(t, DefaultReposConfig())
 	x := beads.Bead("x", "outside blocker", beads.WithPriority(0))
