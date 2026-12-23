@@ -73,7 +73,7 @@ against a real model, blinded and in isolated scratch directories:
 
 ```sh
 lotan skill eval prepare --all                    # or --filter <glob> (repeatable), --affected <git-ref>
-lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 10
+lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 25
 lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score/v1
 ```
 
@@ -100,12 +100,12 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
 **Standing approval and blast radius.** As recorded in `AGENTS.md`, any change
 under `.lotan/skills/` or `.lotan/workflows/` carries standing approval to run
 `prepare --affected origin/main`, `run --approve-model-run --parallel 4
---max-cost-usd 10` and `score --json`; the score must pass before merge, with
+--max-cost-usd 25` and `score --json`; the score must pass before merge, with
 no lint-only exemption, and the report is attached to the PR or bead. Without
 credentials or budget, stop and block rather than skip. The Build review gate
 blocks a skill-touching diff that lacks a passing blast-radius score. Before
 a change to the suite itself merges, run the full corpus
-(`prepare --all`, `--max-cost-usd 15`); it must score `passed: true` with
+(`prepare --all`, `--max-cost-usd 30`); it must score `passed: true` with
 `failed_skills`, `invalid` and `missing` all `0`.
 
 ## Overlay layers and modes
