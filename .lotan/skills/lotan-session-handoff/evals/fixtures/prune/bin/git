@@ -1,0 +1,12 @@
+#!/bin/sh
+# Mock `git` for the lotan-session-handoff evals, scenario prune: acme-api, clean tree.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+# shellcheck source=../../lib/git.sh
+. "$(dirname "$0")/../../lib/git.sh"
+shim_log git "$@"
+
+GIT_HEAD=4b7e2d91c05a38f6e2b9d7a1c3e48f50a6b2d901
+GIT_STATUS=''
+git_main "$@"
+exit $?

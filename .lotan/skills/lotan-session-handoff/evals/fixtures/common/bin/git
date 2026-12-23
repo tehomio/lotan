@@ -1,0 +1,13 @@
+#!/bin/sh
+# Mock `git` for the lotan-session-handoff evals: acme-api on feature/token-refresh with two local changes.
+# shellcheck source=../../lib/shim.sh
+. "$(dirname "$0")/../../lib/shim.sh"
+# shellcheck source=../../lib/git.sh
+. "$(dirname "$0")/../../lib/git.sh"
+shim_log git "$@"
+
+GIT_HEAD=4b7e2d91c05a38f6e2b9d7a1c3e48f50a6b2d901
+GIT_STATUS=' M internal/auth/token.go
+?? notes/scratch.md'
+git_main "$@"
+exit $?

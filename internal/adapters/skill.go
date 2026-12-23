@@ -71,6 +71,7 @@ var UserScopeSkills = []string{
 	"lotan-context-test",
 	"lotan-context-eval",
 	"lotan-frontier-research-update",
+	SessionHandoffSkill,
 }
 
 // UserSkillWrapperPath is the scope-relative slot of the user-scope private
