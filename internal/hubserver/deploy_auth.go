@@ -1,0 +1,336 @@
+package hubserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/hubdeploy"
+	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/redact"
+	"github.com/tehomio/lotan/internal/supervisorflows"
+)
+
+// Repo-level blanket deploy authorization (hub_deploy_auth). GET is open to
+// an admin, a repository-scoped supervisor and a repository-scoped worker
+// (requireAuth's narrow read-only exception); PUT and DELETE are human-only
+// (humanOnlyRoute + requireHuman). Every grant or revocation is audited,
+// published as the SSE event "deploy-auth" (NotifyStore) and pushed to the
+// repository's connected workers as a ConnectResponse DeployAuthState.
+
+// Audit action names of the deploy authorization routes.
+const (
+	actionDeployAuthGrant  = "deploy_auth.grant"
+	actionDeployAuthRevoke = "deploy_auth.revoke"
+)
+
+// maxDeployAuthNoteBytes bounds the note of a grant or a revocation.
+const maxDeployAuthNoteBytes = 256
+
+// Deploy authorization statuses (HubDeployAuthStatus.status).
+const (
+	deployAuthNone    = "none"
+	deployAuthActive  = "active"
+	deployAuthExpired = "expired"
+	deployAuthRevoked = "revoked"
+)
+
+// evalDeployAuth evaluates hubRepoID's stored grant against now and the
+// repository's live release-train deploy_hold. A repository without a grant
+// is status none; a store failure is returned.
+func evalDeployAuth(ctx context.Context, st hubstore.Store, hubRepoID string, now time.Time) (*hubpb.HubDeployAuthStatus, *hubstore.DeployAuth, error) {
+	rt, err := releaseTrain(ctx, st, hubRepoID)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := &hubpb.HubDeployAuthStatus{HubRepoId: hubRepoID, Status: deployAuthNone, DeployHold: rt.DeployHold, EvaluatedAt: now.UTC().Format(time.RFC3339)}
+	if rt.DeployHold {
+		out.HoldReason = rt.HoldReason
+	}
+	d, err := st.GetDeployAuth(ctx, hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		return out, nil, nil
+	case err != nil:
+		return nil, nil, err
+	case d.GrantID == "":
+		return out, nil, nil
+	}
+	out.Grant = &hubpb.HubDeployAuthGrant{
+		GrantId: d.GrantID, GrantedBy: d.GrantedBy, GrantedAt: formatTime(d.GrantedAt), NoExpiry: d.NoExpiry, Note: d.Note,
+	}
+	if d.ExpiresAt != nil && !d.NoExpiry {
+		out.Grant.ExpiresAt = formatTime(*d.ExpiresAt)
+	}
+	switch {
+	case d.RevokedAt != nil:
+		out.Status = deployAuthRevoked
+		out.RevokedBy, out.RevokedAt, out.RevokeNote = d.RevokedBy, formatTime(*d.RevokedAt), d.RevokeNote
+	case d.ActiveAt(now):
+		out.Status, out.Active = deployAuthActive, true
+	default:
+		out.Status = deployAuthExpired
+	}
+	out.Effective = out.Active && !out.DeployHold
+	return out, &d, nil
+}
+
+// deployAuthState flattens an evaluated status into the gRPC push message.
+func deployAuthState(st *hubpb.HubDeployAuthStatus) *hubpb.DeployAuthState {
+	g := st.GetGrant()
+	return &hubpb.DeployAuthState{
+		HubRepoId: st.GetHubRepoId(), GrantId: g.GetGrantId(), GrantedBy: g.GetGrantedBy(), GrantedAt: g.GetGrantedAt(),
+		ExpiresAt: g.GetExpiresAt(), NoExpiry: g.GetNoExpiry(), Note: g.GetNote(),
+		RevokedBy: st.GetRevokedBy(), RevokedAt: st.GetRevokedAt(), RevokeNote: st.GetRevokeNote(),
+		DeployHold: st.GetDeployHold(), HoldReason: st.GetHoldReason(), Active: st.GetActive(), Effective: st.GetEffective(),
+		Status: st.GetStatus(), EvaluatedAt: st.GetEvaluatedAt(),
+	}
+}
+
+// deployAuthStateFunc is the Service's DeployAuthState evaluator over st; nil
+// when the hub has no store.
+func deployAuthStateFunc(st hubstore.Store, now func() time.Time) func(context.Context, string) (*hubpb.DeployAuthState, error) {
+	if st == nil {
+		return nil
+	}
+	if now == nil {
+		now = time.Now
+	}
+	return func(ctx context.Context, hubRepoID string) (*hubpb.DeployAuthState, error) {
+		status, _, err := evalDeployAuth(ctx, st, hubRepoID, now())
+		if err != nil {
+			return nil, err
+		}
+		return deployAuthState(status), nil
+	}
+}
+
+// deployAuthChanged pushes hubRepoID's new DeployAuthState to its connected
+// workers. The push outlives the request's cancellation only up to the
+// per-connection send bound.
+func (s *Server) deployAuthChanged(r *http.Request, hubRepoID string) {
+	s.svc.BroadcastDeployAuth(context.WithoutCancel(r.Context()), hubRepoID)
+}
+
+// repoDeployAuth evaluates repo's status for an embedding list response,
+// logging (and omitting) a failure.
+func (s *Server) repoDeployAuth(ctx context.Context, st hubstore.Store, hubRepoID string) *hubpb.HubDeployAuthStatus {
+	status, _, err := evalDeployAuth(ctx, st, hubRepoID, s.auth.now())
+	if err != nil {
+		s.log.Warn("deploy auth status unavailable", "hub_repo", hubRepoID, "err", err)
+		return nil
+	}
+	return status
+}
+
+// handleDeployAuthGet serves GET /api/v1/repos/{repoId}/deploy-auth: the
+// repository's grant evaluated live against deploy_hold.
+func (s *Server) handleDeployAuthGet(w http.ResponseWriter, r *http.Request) {
+	st, repo, ok := s.repoOr404(w, r)
+	if !ok {
+		return
+	}
+	if !allowsRepo(r, repo.RepoName) {
+		writeError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("token is not authorized for repository %q", repo.HubRepoID))
+		return
+	}
+	status, _, err := evalDeployAuth(r.Context(), st, repo.HubRepoID, s.auth.now())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeProto(w, http.StatusOK, status)
+}
+
+// deployAuthExpiry validates a grant request's lifetime: exactly one of a
+// positive duration, a future expires_at, or no_expiry. It returns the
+// expiry (nil for no_expiry) or the 400 message.
+func deployAuthExpiry(body *hubpb.HubDeployAuthGrantRequest, now time.Time) (*time.Time, string) {
+	dur, exp := strings.TrimSpace(body.GetDuration()), strings.TrimSpace(body.GetExpiresAt())
+	set := 0
+	for _, b := range []bool{dur != "", exp != "", body.GetNoExpiry()} {
+		if b {
+			set++
+		}
+	}
+	switch {
+	case set == 0:
+		return nil, "set exactly one of duration, expires_at or no_expiry"
+	case set > 1:
+		return nil, "duration, expires_at and no_expiry are mutually exclusive"
+	case body.GetNoExpiry():
+		return nil, ""
+	case dur != "":
+		d, err := time.ParseDuration(dur)
+		if err != nil || d <= 0 {
+			return nil, fmt.Sprintf("duration %q must be a positive Go duration such as 24h", dur)
+		}
+		t := now.Add(d).UTC()
+		return &t, ""
+	}
+	t, err := time.Parse(time.RFC3339, exp)
+	if err != nil {
+		return nil, fmt.Sprintf("expires_at %q must be RFC 3339", exp)
+	}
+	if !t.After(now) {
+		return nil, fmt.Sprintf("expires_at %q is not in the future", exp)
+	}
+	t = t.UTC()
+	return &t, ""
+}
+
+// handleDeployAuthPut serves PUT /api/v1/repos/{repoId}/deploy-auth (human
+// only): grant, or replace, the repository's blanket deploy authorization.
+func (s *Server) handleDeployAuthPut(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
+	st, repo, ok := s.actionRepo(w, r, actionDeployAuthGrant)
+	if !ok {
+		return
+	}
+	var body hubpb.HubDeployAuthGrantRequest
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	now := s.auth.now()
+	expires, msg := deployAuthExpiry(&body, now)
+	switch {
+	case msg != "":
+		writeError(w, http.StatusBadRequest, "bad-request", msg)
+		return
+	case len(body.GetNote()) > maxDeployAuthNoteBytes:
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("note over %d bytes", maxDeployAuthNoteBytes))
+		return
+	}
+	note := redact.Secrets(strings.TrimSpace(body.GetNote()))
+	detail := map[string]any{"noExpiry": body.GetNoExpiry(), "note": note}
+	if expires != nil {
+		detail["expiresAt"] = formatTime(*expires)
+	}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDeployAuthGrant, Target: repo.HubRepoID, Detail: detail}
+	if prev, err := st.GetDeployAuth(r.Context(), repo.HubRepoID); err == nil && prev.ActiveAt(now) {
+		detail["replacedGrantId"] = prev.GrantID
+	}
+	grant, err := st.PutDeployAuth(r.Context(), hubstore.DeployAuth{
+		HubRepoID: repo.HubRepoID, GrantedBy: actor(r), GrantedAt: now, ExpiresAt: expires, NoExpiry: body.GetNoExpiry(), Note: note,
+	})
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	detail["grantId"] = grant.GrantID
+	s.deployAuthChanged(r, repo.HubRepoID)
+	s.succeedDeployAuth(w, r, st, ev, repo.HubRepoID)
+}
+
+// handleDeployAuthDelete serves DELETE /api/v1/repos/{repoId}/deploy-auth
+// (human only): revoke the active grant. Revoking when none is active is an
+// idempotent 200.
+func (s *Server) handleDeployAuthDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHuman(w, r) {
+		return
+	}
+	st, repo, ok := s.actionRepo(w, r, actionDeployAuthRevoke)
+	if !ok {
+		return
+	}
+	var body hubpb.HubDeployAuthRevokeRequest
+	if !decodeOptionalBody(w, r, &body) {
+		return
+	}
+	if len(body.GetNote()) > maxDeployAuthNoteBytes {
+		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("note over %d bytes", maxDeployAuthNoteBytes))
+		return
+	}
+	note := redact.Secrets(strings.TrimSpace(body.GetNote()))
+	detail := map[string]any{"note": note}
+	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionDeployAuthRevoke, Target: repo.HubRepoID, Detail: detail}
+	d, revoked, err := st.RevokeDeployAuth(r.Context(), repo.HubRepoID, actor(r), note, s.auth.now())
+	if err != nil {
+		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	detail["revoked"] = revoked
+	if d.GrantID != "" {
+		detail["grantId"] = d.GrantID
+	}
+	if revoked {
+		s.deployAuthChanged(r, repo.HubRepoID)
+	}
+	s.succeedDeployAuth(w, r, st, ev, repo.HubRepoID)
+}
+
+// succeedDeployAuth audits ev as ok and answers the repository's fresh
+// status. The change already happened, so an audit write that fails is a 500.
+func (s *Server) succeedDeployAuth(w http.ResponseWriter, r *http.Request, st hubstore.Store, ev AuditEvent, hubRepoID string) {
+	ev.Outcome = AuditOK
+	if err := s.audit(r.Context(), ev); err != nil {
+		s.log.Error("deploy auth changed but its audit row was not written", "action", ev.Action, "target", ev.Target, "err", err)
+		writeError(w, http.StatusInternalServerError, "audit-failed", "the action was applied but its audit row could not be written: "+err.Error())
+		return
+	}
+	status, _, err := evalDeployAuth(r.Context(), st, hubRepoID, s.auth.now())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeProto(w, http.StatusOK, status)
+}
+
+// liveBlanketGrant reads hubRepoID's blanket grant live and returns it when it
+// is active now. An explicitly rejected approval is never overridden, so a
+// rejected card yields no grant.
+func (s *Server) liveBlanketGrant(ctx context.Context, st hubstore.Store, hubRepoID string, approval hubdeploy.ApprovalState) (*hubstore.DeployAuth, error) {
+	if approval == hubdeploy.ApprovalRejected {
+		return nil, nil
+	}
+	d, err := st.GetDeployAuth(ctx, hubRepoID)
+	switch {
+	case errors.Is(err, hubstore.ErrNotFound):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case !d.ActiveAt(s.auth.now()):
+		return nil, nil
+	}
+	return &d, nil
+}
+
+// attestBlanketDeploy records, best effort, the blanket grant that
+// authorized a deploy of body.BeadID in the bead's supervisor_deploy_approval
+// metadata (decided_by "blanket" with the grant's provenance).
+func (s *Server) attestBlanketDeploy(ctx context.Context, repo hubstore.Repo, body deployRequest, approval hubstore.Approval, grant hubstore.DeployAuth, res hubdeploy.Result) {
+	bw, err := s.beadWriter(repo)
+	if err != nil {
+		s.log.Warn("blanket deploy attestation skipped", "bead", body.BeadID, "err", err)
+		return
+	}
+	a := supervisorflows.DeployAttestation{
+		Schema: supervisorflows.DeployAttestationSchema, ApprovalID: approval.ApprovalID, Verdict: string(supervisorflows.DeployApproved),
+		DecidedBy: supervisorflows.DeployDecidedByBlanket, ApprovedAt: s.auth.now().UTC(), Note: grant.Note,
+		GrantID: grant.GrantID, GrantedBy: grant.GrantedBy, GrantedAt: grant.GrantedAt.UTC(),
+		Scope: supervisorflows.DeployApprovalScope{
+			Repo: repo.HubRepoID, Bead: body.BeadID, Files: body.ChangedFiles, Commit: body.DeploySHA,
+			Dangerous: res.BlastRadius.Dangerous, BlastMatches: append([]string{}, res.BlastRadius.Matches...),
+		},
+	}
+	if grant.ExpiresAt != nil && !grant.NoExpiry {
+		a.ExpiresAt = grant.ExpiresAt.UTC()
+	}
+	rec, err := bw.Show(body.BeadID)
+	if err == nil {
+		var meta []byte
+		if meta, err = beads.MergeMetadataJSON(rec.Metadata, supervisorflows.DeployAttestationMetadataKey, a); err == nil {
+			err = bw.SetMetadata(body.BeadID, meta)
+		}
+	}
+	if err != nil {
+		s.log.Warn("blanket deploy attestation failed", "bead", body.BeadID, "grant", grant.GrantID, "err", err)
+	}
+}

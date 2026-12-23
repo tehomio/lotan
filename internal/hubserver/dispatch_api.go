@@ -87,7 +87,8 @@ func (s *Server) trackerHealth(ctx context.Context, repo hubstore.Repo) *hubpb.T
 }
 
 // handleHubRepoList serves GET /api/v1/repos: the hub-managed repositories
-// keyed by hub_repo_id with the health of their Dolt trackers, filtered to
+// keyed by hub_repo_id with the health of their Dolt trackers and their
+// blanket deploy authorization status, filtered to
 // the repositories the caller's token allows.
 func (s *Server) handleHubRepoList(w http.ResponseWriter, r *http.Request) {
 	st := s.tokenStore(w)
@@ -109,6 +110,7 @@ func (s *Server) handleHubRepoList(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			out.Repos[i].Tracker = s.trackerHealth(r.Context(), repo)
 		}()
+		out.Repos[i].DeployAuth = s.repoDeployAuth(r.Context(), st, repo.HubRepoID)
 	}
 	wg.Wait()
 	writeProto(w, http.StatusOK, out)
@@ -176,7 +178,9 @@ func (s *Server) handleHubDrainList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	writeProto(w, http.StatusOK, &hubpb.HubDrainList{HubRepoId: repo.HubRepoID, Drains: s.drainEntries(repo, stored)})
+	writeProto(w, http.StatusOK, &hubpb.HubDrainList{
+		HubRepoId: repo.HubRepoID, Drains: s.drainEntries(repo, stored), DeployAuth: s.repoDeployAuth(r.Context(), st, repo.HubRepoID),
+	})
 }
 
 // trackerOr503 opens repo's tracker or writes the error response.
