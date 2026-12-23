@@ -33,13 +33,19 @@ type DefectsOrigins interface {
 	DeployOrigin(ctx context.Context, t DefectsTarget, q DeployOriginQuery) (DeployOrigin, error)
 }
 
-// DeployOriginQuery names the deploy a defect is correlated from.
+// DeployOriginQuery names the signals a defect is correlated from.
 type DeployOriginQuery struct {
 	// DeploySHA is the commit the runtime was running (or the commit an
 	// inbound revert named).
 	DeploySHA string
 	// DeployBeadID is the deploy bead the deploy's soak recorded, if any.
 	DeployBeadID string
+	// ReleaseVersion is the event's release/version tag (e.g. "v0.17.0" or
+	// "app@abc1234"), used when no deploy bead or commit names an epic.
+	ReleaseVersion string
+	// StackFrames are the event's top frame and stack trace lines, used to
+	// locate the commit that last touched the failing file.
+	StackFrames []string
 }
 
 // DeployOrigin is the correlated origin of a deploy.
@@ -48,8 +54,11 @@ type DeployOrigin struct {
 	// commit named, or the bead itself when it has no epic.
 	Epic string
 	Bead string
-	// Via names the evidence: "deploy-bead", "deploy-attestation" or
-	// "merge-commit".
+	// Commit is the commit SHA correlation resolved (from deploy_sha,
+	// release_version, stack frame history, or repository HEAD).
+	Commit string
+	// Via names the evidence: "deploy-bead", "deploy-attestation",
+	// "merge-commit", "release-version", or "stack-frame".
 	Via string
 }
 
@@ -58,9 +67,11 @@ func (o DeployOrigin) Found() bool { return o.Epic != "" || o.Bead != "" }
 
 // The evidence kinds of a DeployOrigin.
 const (
-	OriginViaDeployBead  = "deploy-bead"
-	OriginViaAttestation = "deploy-attestation"
-	OriginViaMergeCommit = "merge-commit"
+	OriginViaDeployBead     = "deploy-bead"
+	OriginViaAttestation    = "deploy-attestation"
+	OriginViaMergeCommit    = "merge-commit"
+	OriginViaReleaseVersion = "release-version"
+	OriginViaStackFrame     = "stack-frame"
 )
 
 // DeployOriginSources are the reads CorrelateDeployOrigin makes; a nil
@@ -72,33 +83,108 @@ type DeployOriginSources struct {
 	// attestation may name the deployed commit.
 	DeployBeads func() ([]beads.Record, error)
 	// CommitSubject is the first line of sha's commit message: the merge
-	// commit of the pull request that shipped it.
+	// commit of the pull request that shipped it. A commit absent from the
+	// repository returns ("", nil).
 	CommitSubject func(sha string) (string, error)
+	// ResolveRelease resolves a release/version tag to its commit SHA. An
+	// unknown tag returns ("", nil).
+	ResolveRelease func(release string) (string, error)
+	// FileCommit returns the latest commit SHA that modified a repo-relative
+	// file path from a stack frame. An unknown path returns ("", nil).
+	FileCommit func(path string) (string, error)
+	// HeadCommit returns the repository's default-branch HEAD commit SHA.
+	HeadCommit func() (string, error)
 	// IDPrefix is the tracker's bead id prefix ("lotan"), "" when unknown.
 	IDPrefix string
 }
 
 // Bounds of one correlation.
 const (
-	originMaxDepth      = 8
-	originMaxCandidates = 6
+	originMaxDepth       = 8
+	originMaxCandidates  = 6
+	originMaxStackFrames = 5
 )
 
 var (
-	shaShape      = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
-	commitScope   = regexp.MustCompile(`^[A-Za-z]+\(([A-Za-z0-9._-]{1,64})\)!?:`)
-	genericBeadID = regexp.MustCompile(`\b[a-z][a-z0-9]{1,15}-[a-z0-9]{3,}(?:\.[0-9]+)*\b`)
+	shaShape       = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
+	commitScope    = regexp.MustCompile(`^[A-Za-z]+\(([A-Za-z0-9._-]{1,64})\)!?:`)
+	genericBeadID  = regexp.MustCompile(`\b[a-z][a-z0-9]{1,15}-[a-z0-9]{3,}(?:\.[0-9]+)*\b`)
+	frameFileToken = regexp.MustCompile(`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,10})(?::\d+)?`)
 )
 
 // ValidDeploySHA reports whether sha has a commit-id shape (7..64 hex).
 func ValidDeploySHA(sha string) bool { return shaShape.MatchString(sha) }
 
+// ReleaseTagCandidates returns safe git ref/tag candidates for a release
+// string (such as "v0.17.0", "0.17.0", or "web@0.17.0").
+func ReleaseTagCandidates(release string) []string {
+	release = strings.TrimSpace(release)
+	if release == "" || strings.ContainsAny(release, " \t\r\n\x00") {
+		return nil
+	}
+	var out []string
+	add := func(ref string) {
+		if ref == "" || strings.HasPrefix(ref, "-") || strings.Contains(ref, "..") || strings.ContainsAny(ref, " \t\r\n\x00~^:?*[\\") {
+			return
+		}
+		if !slices.Contains(out, ref) {
+			out = append(out, ref)
+		}
+	}
+	addVersion := func(v string) {
+		if v == "" {
+			return
+		}
+		add("refs/tags/" + v)
+		if !strings.HasPrefix(v, "v") && !strings.HasPrefix(v, "V") {
+			add("refs/tags/v" + v)
+		}
+		add(v)
+	}
+	addVersion(release)
+	if _, after, ok := strings.Cut(release, "@"); ok && after != "" {
+		addVersion(after)
+	}
+	return out
+}
+
+func extractReleaseSHA(release string) string {
+	release = strings.TrimSpace(release)
+	if ValidDeploySHA(release) {
+		return release
+	}
+	if _, after, ok := strings.Cut(release, "@"); ok && ValidDeploySHA(after) {
+		return after
+	}
+	return ""
+}
+
+func stackFrameFilePath(frame string) string {
+	for _, m := range frameFileToken.FindAllStringSubmatchIndex(frame, -1) {
+		start, end := m[2], m[3]
+		if start >= 3 && frame[start-3:start] == "://" {
+			continue
+		}
+		p := strings.TrimPrefix(frame[start:end], "./")
+		if p == "" || strings.HasPrefix(p, "-") || strings.HasPrefix(p, "/") || strings.Contains(p, "..") {
+			continue
+		}
+		return p
+	}
+	return ""
+}
+
 // CorrelateDeployOrigin correlates q from src: first the soak's deploy bead,
 // then a deploy bead whose approval attestation names q.DeploySHA, then the
-// bead ids the deployed commit's merge subject names. Each source must agree
-// on one epic; a source whose candidates disagree is ambiguous and yields
-// nothing. The returned error joins the lookups that failed; the origin is
-// still the best answer from the sources that answered.
+// bead ids the deployed commit's merge subject names, then release_version
+// tags and stack-frame file history. When none of those yields a commit,
+// repository default-branch HEAD supplies only Commit for the
+// legacy-unattributed fallback (never epic/bead attribution, because HEAD is
+// not proven to be the running deploy). Each source must agree on one epic; a
+// source whose candidates disagree is ambiguous and yields nothing. The
+// returned error joins the lookups that failed; the origin is still the best
+// answer from the sources that answered, with Commit populated whenever a
+// valid commit was resolved.
 func CorrelateDeployOrigin(src DeployOriginSources, q DeployOriginQuery) (DeployOrigin, error) {
 	c := &originCorrelator{src: src, seen: map[string]beads.Record{}}
 	if src.Show == nil {
@@ -106,16 +192,84 @@ func CorrelateDeployOrigin(src DeployOriginSources, q DeployOriginQuery) (Deploy
 	}
 	if beads.ValidID(q.DeployBeadID) {
 		if epic, ok := c.epicOf(q.DeployBeadID); ok {
-			return DeployOrigin{Epic: epic, Via: OriginViaDeployBead}, c.err()
+			return DeployOrigin{Epic: epic, Commit: q.DeploySHA, Via: OriginViaDeployBead}, c.err()
 		}
 	}
-	if !ValidDeploySHA(q.DeploySHA) {
-		return DeployOrigin{}, c.err()
+	var (
+		resolvedCommit string
+		tried          []string
+	)
+	tryCommit := func(sha, fallbackVia string) (DeployOrigin, bool) {
+		if !ValidDeploySHA(sha) {
+			return DeployOrigin{}, false
+		}
+		if resolvedCommit == "" {
+			resolvedCommit = sha
+		}
+		if slices.ContainsFunc(tried, func(prev string) bool { return sameCommit(prev, sha) }) {
+			return DeployOrigin{}, false
+		}
+		tried = append(tried, sha)
+		if o := c.fromAttestations(sha); o.Found() {
+			o.Commit = sha
+			return o, true
+		}
+		if o := c.fromMergeCommit(sha, q.DeployBeadID); o.Found() {
+			o.Commit = sha
+			if fallbackVia != "" {
+				o.Via = fallbackVia
+			}
+			return o, true
+		}
+		return DeployOrigin{}, false
 	}
-	if o := c.fromAttestations(q.DeploySHA); o.Found() {
+	if o, ok := tryCommit(q.DeploySHA, ""); ok {
 		return o, c.err()
 	}
-	return c.fromMergeCommit(q), c.err()
+	if q.ReleaseVersion != "" {
+		relSHA := extractReleaseSHA(q.ReleaseVersion)
+		if relSHA == "" && src.ResolveRelease != nil {
+			sha, err := src.ResolveRelease(q.ReleaseVersion)
+			if err != nil {
+				c.errs = append(c.errs, fmt.Errorf("resolving release %s: %w", Scrub(q.ReleaseVersion, 64), err))
+			} else {
+				relSHA = strings.TrimSpace(sha)
+			}
+		}
+		if o, ok := tryCommit(relSHA, OriginViaReleaseVersion); ok {
+			return o, c.err()
+		}
+	}
+	if len(q.StackFrames) > 0 && src.FileCommit != nil {
+		var seenPaths []string
+		for _, frame := range q.StackFrames {
+			if len(seenPaths) >= originMaxStackFrames {
+				break
+			}
+			p := stackFrameFilePath(frame)
+			if p == "" || slices.Contains(seenPaths, p) {
+				continue
+			}
+			seenPaths = append(seenPaths, p)
+			sha, err := src.FileCommit(p)
+			if err != nil {
+				c.errs = append(c.errs, fmt.Errorf("reading history of %s: %w", Scrub(p, 64), err))
+				continue
+			}
+			if o, ok := tryCommit(strings.TrimSpace(sha), OriginViaStackFrame); ok {
+				return o, c.err()
+			}
+		}
+	}
+	if resolvedCommit == "" && src.HeadCommit != nil {
+		sha, err := src.HeadCommit()
+		if err != nil {
+			c.errs = append(c.errs, fmt.Errorf("reading repository HEAD: %w", err))
+		} else if s := strings.TrimSpace(sha); ValidDeploySHA(s) {
+			resolvedCommit = s
+		}
+	}
+	return DeployOrigin{Commit: resolvedCommit}, c.err()
 }
 
 type originCorrelator struct {
@@ -236,19 +390,19 @@ func sameCommit(a, b string) bool {
 // names ("feat(64ns): ... (#477)", "fix: ... (lotan-0nbiy) (#588)", "Merge
 // pull request #510 from o/epic/lotan-lgw5") and returns their one epic, or
 // the one bead when it has no epic.
-func (c *originCorrelator) fromMergeCommit(q DeployOriginQuery) DeployOrigin {
+func (c *originCorrelator) fromMergeCommit(sha, deployBeadID string) DeployOrigin {
 	if c.src.CommitSubject == nil {
 		return DeployOrigin{}
 	}
-	subject, err := c.src.CommitSubject(q.DeploySHA)
+	subject, err := c.src.CommitSubject(sha)
 	if err != nil {
-		c.errs = append(c.errs, fmt.Errorf("reading commit %s: %w", shortSHA(q.DeploySHA), err))
+		c.errs = append(c.errs, fmt.Errorf("reading commit %s: %w", shortSHA(sha), err))
 		return DeployOrigin{}
 	}
 	prefix := strings.TrimSuffix(strings.TrimSpace(c.src.IDPrefix), "-")
 	if prefix == "" {
-		if i := strings.LastIndex(q.DeployBeadID, "-"); i > 0 {
-			prefix = q.DeployBeadID[:i]
+		if i := strings.LastIndex(deployBeadID, "-"); i > 0 {
+			prefix = deployBeadID[:i]
 		}
 	}
 	var (

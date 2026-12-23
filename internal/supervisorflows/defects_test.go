@@ -459,6 +459,9 @@ func TestDefectsAttributeTheirBeadToTheDeployedEpicOrFallBackToTheCommit(t *test
 		shaNone  = "bbbbbbb2222222222222222222222222222222bb"
 		soakEpic = "ccccccc3333333333333333333333333333333cc"
 		soakNone = "ddddddd4444444444444444444444444444444dd"
+		relSHA   = "eeeeeee5555555555555555555555555555555ee"
+		stackSHA = "fffffff6666666666666666666666666666666ff"
+		headSHA  = "1234567890abcdef1234567890abcdef12345678"
 	)
 	mapped := DeployOrigin{Epic: epic, Via: OriginViaDeployBead}
 	healthy := func(id, sha, bead string) hubstore.DeploySoak {
@@ -477,46 +480,80 @@ func TestDefectsAttributeTheirBeadToTheDeployedEpicOrFallBackToTheCommit(t *test
 		name      string
 		soak      *hubstore.DeploySoak
 		deploySHA string
+		release   string
+		topFrame  string
+		kind      defects.SourceKind
+		head      DeployOrigin
 		err       error
-		// wantEpic is the caused-by epic; "" wants the fallback on wantCommit
-		// (or, when wantCommit is "", no origin at all).
+		// wantEpic is the caused-by epic; "" wants the legacy fallback on
+		// wantCommit (or, when wantCommit is "", no attribution at all).
 		wantEpic, wantCommit string
 		wantBeadQuery        string
 	}{
-		{name: "ingest maps the deploy bead to its epic", soak: new(healthy("s-old", shaEpic, "app-dep1")), deploySHA: shaEpic,
+		{name: "ingest with deploy_sha maps the deploy bead to its epic", soak: new(healthy("s-old", shaEpic, "app-dep1")), deploySHA: shaEpic,
 			wantEpic: epic, wantCommit: shaEpic, wantBeadQuery: "app-dep1"},
-		{name: "ingest falls back to the commit", deploySHA: shaNone, wantCommit: shaNone},
+		{name: "ingest with deploy_sha falls back to the commit", deploySHA: shaNone, wantCommit: shaNone},
 		{name: "soak regression maps the deploy bead to its epic", soak: new(soaking(soakEpic, "app-dep2")),
 			wantEpic: epic, wantCommit: soakEpic, wantBeadQuery: "app-dep2"},
 		{name: "soak regression falls back to the commit", soak: new(soaking(soakNone, "")), wantCommit: soakNone},
-		{name: "a failed correlation still files the fallback", deploySHA: shaEpic, err: errors.New("tracker down"), wantCommit: shaEpic},
-		{name: "a defect with no deploy commit stays unattributed"},
+		{name: "deployless event correlates against latest healthy soak epic", soak: new(healthy("s-run", shaEpic, "app-dep1")),
+			wantEpic: epic, wantCommit: shaEpic, wantBeadQuery: "app-dep1"},
+		{name: "deployless event falls back to latest healthy soak commit", soak: new(healthy("s-run-legacy", shaNone, "")),
+			wantCommit: shaNone},
+		{name: "event with release_version only maps to its epic", release: "v0.17.0",
+			wantEpic: epic, wantCommit: relSHA},
+		{name: "event with release_version only falls back to release commit", release: "v0.1.0",
+			wantCommit: shaNone},
+		{name: "event with stack frame only maps to its epic", topFrame: "app/checkout.ts:42 in submit",
+			wantEpic: epic, wantCommit: stackSHA},
+		{name: "git-revert preserves the reverted commit over a release commit", kind: defects.SourceGitRevert, deploySHA: shaNone, release: "v0.17.0",
+			wantEpic: epic, wantCommit: shaNone},
+		{name: "event with no deploy, soak, release or stack falls back to repo HEAD as legacy-unattributed",
+			head: DeployOrigin{Commit: headSHA}, wantCommit: headSHA},
+		{name: "a failed correlation still files the bead without legacy-unattributed", deploySHA: shaEpic, err: errors.New("tracker down")},
+		{name: "an unattributed defect with no commit leaves origin_confidence empty"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			h := newDfHarness(t, nil)
 			origins := &FakeDefectsOrigins{
-				ByBead: map[string]DeployOrigin{"app-dep1": mapped, "app-dep2": mapped},
-				Err:    c.err,
+				ByBead:    map[string]DeployOrigin{"app-dep1": mapped, "app-dep2": mapped},
+				BySHA:     map[string]DeployOrigin{shaEpic: {Epic: epic, Commit: shaEpic, Via: OriginViaMergeCommit}},
+				ByRelease: map[string]DeployOrigin{"v0.17.0": {Epic: epic, Commit: relSHA, Via: OriginViaReleaseVersion}, "v0.1.0": {Commit: shaNone}},
+				ByFrame:   map[string]DeployOrigin{"app/checkout.ts": {Epic: epic, Commit: stackSHA, Via: OriginViaStackFrame}},
+				Head:      c.head,
+				Err:       c.err,
 			}
 			h.flow.Origins = origins
 			if c.soak != nil {
 				h.soak(*c.soak)
 			}
-			res := h.ingest(h.event("checkout 500", "HTTP500", "p1", c.deploySHA))
+			ev := h.event("checkout 500", "HTTP500", "p1", c.deploySHA)
+			if c.kind != "" {
+				ev.SourceKind = c.kind
+			}
+			ev.ReleaseVersion = c.release
+			if c.topFrame != "" {
+				ev.TopFrame = c.topFrame
+				ev.StackTrace = []string{c.topFrame}
+			}
+			res := h.ingest(ev)
 			specs := h.beads.Specs()
 			if res.BeadID == "" || len(specs) != 1 {
 				t.Fatalf("result %+v with %d beads, want the forward-fix bead filed", res, len(specs))
 			}
 			spec, origin := specs[0], defectOrigin(t, specs[0])
 			legacy := slices.Contains(spec.Labels, defects.LabelLegacyUnattributed)
+			var wantConfidence string
 			switch {
 			case c.wantEpic != "":
+				wantConfidence = string(defects.ConfidenceCorrelated)
 				if !slices.Equal(spec.CausedBy, []string{c.wantEpic}) || legacy || origin == nil ||
 					origin.OriginEpic != c.wantEpic || origin.OriginCommit != c.wantCommit || origin.OriginConfidence != defects.ConfidenceCorrelated {
 					t.Fatalf("bead caused-by %v, labels %v, origin %+v; want caused-by %s correlated at %s", spec.CausedBy, spec.Labels, origin, c.wantEpic, c.wantCommit)
 				}
 			case c.wantCommit != "":
+				wantConfidence = string(defects.ConfidenceLegacy)
 				if len(spec.CausedBy) != 0 || !legacy || origin == nil || origin.OriginEpic != "" ||
 					origin.OriginCommit != c.wantCommit || origin.OriginConfidence != defects.ConfidenceLegacy {
 					t.Fatalf("bead caused-by %v, labels %v, origin %+v; want the legacy-unattributed fallback on %s", spec.CausedBy, spec.Labels, origin, c.wantCommit)
@@ -529,8 +566,8 @@ func TestDefectsAttributeTheirBeadToTheDeployedEpicOrFallBackToTheCommit(t *test
 			if c.wantBeadQuery != "" && !slices.ContainsFunc(origins.Queries, func(q DeployOriginQuery) bool { return q.DeployBeadID == c.wantBeadQuery }) {
 				t.Errorf("correlation queries %+v, want the soak's deploy bead %s", origins.Queries, c.wantBeadQuery)
 			}
-			if d := h.defect(res.Fingerprint); d.OriginEpic != c.wantEpic || d.OriginCommit != c.wantCommit {
-				t.Errorf("stored origin %s/%s, want %s/%s", d.OriginEpic, d.OriginCommit, c.wantEpic, c.wantCommit)
+			if d := h.defect(res.Fingerprint); d.OriginEpic != c.wantEpic || d.OriginCommit != c.wantCommit || d.OriginConfidence != wantConfidence {
+				t.Errorf("stored origin %q/%q/%q, want %q/%q/%q", d.OriginEpic, d.OriginCommit, d.OriginConfidence, c.wantEpic, c.wantCommit, wantConfidence)
 			}
 		})
 	}

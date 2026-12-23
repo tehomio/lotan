@@ -3557,9 +3557,13 @@ soak_window = "10m"
 		!slices.Contains(bead.Labels, "defect") || !slices.Contains(bead.Labels, "defect:repro-required") {
 		t.Errorf("forward-fix bead %s = %+v, want a repro-required defect bug framing its evidence as <untrusted-flow-data>", checkoutBead, bead)
 	}
-	// The event named no deploy: nothing to correlate until the retro.
-	if len(bead.CausedBy) != 0 || strings.Contains(bead.Metadata, "defect_origin") {
-		t.Errorf("forward-fix bead %s caused-by %v, metadata %s; want no attribution before the retro", checkoutBead, bead.CausedBy, bead.Metadata)
+	// The event named no deploy and no soak exists yet: it correlates against
+	// repository HEAD (mainSHA, which predates any epic) and falls back to
+	// legacy-unattributed until the retro confirms the epic.
+	if len(bead.CausedBy) != 0 || !slices.Contains(bead.Labels, "legacy-unattributed") ||
+		!strings.Contains(bead.Metadata, `"origin_commit":"`+mainSHA+`"`) ||
+		!strings.Contains(bead.Metadata, `"origin_confidence":"legacy-unattributed"`) {
+		t.Errorf("forward-fix bead %s caused-by %v, labels %v, metadata %s; want legacy-unattributed on %s before the retro", checkoutBead, bead.CausedBy, bead.Labels, bead.Metadata, mainSHA)
 	}
 
 	// ---- escape retro: caused-by sibling bead and a human-gated Tier-2 bead ----
@@ -3596,9 +3600,10 @@ soak_window = "10m"
 		t.Errorf("the caused-by epic is %s, want it untouched and open", is.Status)
 	}
 	primary, _ := dolt.Issue(checkoutBead)
-	if !slices.Equal(primary.CausedBy, []string{epic}) || !strings.Contains(primary.Metadata, `"origin_epic":"`+epic+`"`) ||
+	if !slices.Equal(primary.CausedBy, []string{epic}) || slices.Contains(primary.Labels, "legacy-unattributed") ||
+		!strings.Contains(primary.Metadata, `"origin_epic":"`+epic+`"`) ||
 		!strings.Contains(primary.Metadata, `"origin_confidence":"confirmed"`) {
-		t.Errorf("primary defect bead %s caused-by %v, metadata %s; want the retro to link it caused-by %s with a confirmed defect_origin", checkoutBead, primary.CausedBy, primary.Metadata, epic)
+		t.Errorf("primary defect bead %s caused-by %v, labels %v, metadata %s; want the retro to link it caused-by %s with a confirmed defect_origin and clear legacy-unattributed", checkoutBead, primary.CausedBy, primary.Labels, primary.Metadata, epic)
 	}
 	if o := hubDefectOriginOf(t, s, checkout); o.Epic != epic || o.Confidence != "confirmed" {
 		t.Errorf("defect %s origin %+v, want the retro's confirmed epic %s backfilled", checkout, o, epic)

@@ -305,10 +305,88 @@ func (b *bdDefectBeads) DeployOrigin(_ context.Context, t supervisorflows.Defect
 	if t.RepoRoot != "" {
 		src.CommitSubject = func(sha string) (string, error) {
 			res, err := runner.Run([]string{"git", "-C", t.RepoRoot, "log", "-1", "--format=%s", sha + "^{commit}", "--"}, process.Options{Timeout: defectOriginTimeout})
-			return strings.TrimSpace(res.Stdout), err
+			if err != nil {
+				if gitObjectNotFound(err) {
+					return "", nil
+				}
+				return "", err
+			}
+			return strings.TrimSpace(res.Stdout), nil
+		}
+		src.ResolveRelease = func(release string) (string, error) {
+			for _, ref := range supervisorflows.ReleaseTagCandidates(release) {
+				res, err := runner.Run([]string{"git", "-C", t.RepoRoot, "rev-parse", "--verify", "--quiet", ref + "^{commit}"}, process.Options{Timeout: defectOriginTimeout})
+				if err != nil {
+					if gitRevNotFound(err) {
+						continue
+					}
+					return "", err
+				}
+				if s := strings.TrimSpace(res.Stdout); supervisorflows.ValidDeploySHA(s) {
+					return s, nil
+				}
+			}
+			return "", nil
+		}
+		src.FileCommit = func(filePath string) (string, error) {
+			headRef, _, err := repoDefaultHeadRef(t.RepoRoot, runner)
+			if err != nil || headRef == "" {
+				return "", err
+			}
+			res, err := runner.Run([]string{"git", "-C", t.RepoRoot, "log", "-1", "--format=%H", headRef, "--", filePath}, process.Options{Timeout: defectOriginTimeout})
+			if err != nil {
+				if gitObjectNotFound(err) {
+					return "", nil
+				}
+				return "", err
+			}
+			return strings.TrimSpace(res.Stdout), nil
+		}
+		src.HeadCommit = func() (string, error) {
+			_, sha, err := repoDefaultHeadRef(t.RepoRoot, runner)
+			return sha, err
 		}
 	}
 	return supervisorflows.CorrelateDeployOrigin(src, q)
+}
+
+func repoDefaultHeadRef(repoRoot string, runner process.Runner) (string, string, error) {
+	refs := []string{
+		"refs/remotes/origin/HEAD",
+		"refs/remotes/origin/main",
+		"refs/remotes/origin/master",
+		"refs/heads/main",
+		"refs/heads/master",
+		"HEAD",
+	}
+	for _, ref := range refs {
+		res, err := runner.Run([]string{"git", "-C", repoRoot, "rev-parse", "--verify", "--quiet", ref + "^{commit}"}, process.Options{Timeout: defectOriginTimeout})
+		if err != nil {
+			if gitRevNotFound(err) {
+				continue
+			}
+			return "", "", err
+		}
+		if sha := strings.TrimSpace(res.Stdout); supervisorflows.ValidDeploySHA(sha) {
+			return ref, sha, nil
+		}
+	}
+	return "", "", nil
+}
+
+func gitRevNotFound(err error) bool {
+	var failed *process.CommandFailed
+	return errors.As(err, &failed) && failed.Result.ReturnCode == 1
+}
+
+func gitObjectNotFound(err error) bool {
+	var failed *process.CommandFailed
+	if !errors.As(err, &failed) || failed.Result.ReturnCode != 128 {
+		return false
+	}
+	s := strings.ToLower(failed.Result.Stderr)
+	return strings.Contains(s, "unknown revision") || strings.Contains(s, "bad revision") ||
+		strings.Contains(s, "not a valid object") || strings.Contains(s, "needed a single revision")
 }
 
 // FileDefectBead implements supervisorflows.DefectBeads. Every value rides in

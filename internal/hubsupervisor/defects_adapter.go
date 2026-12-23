@@ -358,13 +358,19 @@ func (a *HubDefectsAdapter) DeployOrigin(ctx context.Context, t supervisorflows.
 		IDPrefix: repo.DoltPrefix,
 	}
 	if a.Mirrors != nil {
-		src.CommitSubject = func(sha string) (string, error) {
+		withMirror := func(fn func(path string, runner process.Runner) error) error {
 			mctx, cancel := context.WithTimeout(ctx, originLookupTimeout)
 			defer cancel()
+			return a.Mirrors.WithContext(mctx, repo, fn)
+		}
+		src.CommitSubject = func(sha string) (string, error) {
 			var subject string
-			err := a.Mirrors.WithContext(mctx, repo, func(path string, runner process.Runner) error {
+			err := withMirror(func(path string, runner process.Runner) error {
 				res, err := runner.Run([]string{"git", "-C", path, "log", "-1", "--format=%s", sha + "^{commit}", "--"}, process.Options{Timeout: originLookupTimeout})
 				if err != nil {
+					if gitObjectNotFound(err) {
+						return nil
+					}
 					return err
 				}
 				subject = strings.TrimSpace(res.Stdout)
@@ -372,8 +378,114 @@ func (a *HubDefectsAdapter) DeployOrigin(ctx context.Context, t supervisorflows.
 			})
 			return subject, err
 		}
+		src.ResolveRelease = func(release string) (string, error) {
+			cands := supervisorflows.ReleaseTagCandidates(release)
+			if len(cands) == 0 {
+				return "", nil
+			}
+			var sha string
+			err := withMirror(func(path string, runner process.Runner) error {
+				for _, ref := range cands {
+					res, err := runner.Run([]string{"git", "-C", path, "rev-parse", "--verify", "--quiet", ref + "^{commit}"}, process.Options{Timeout: originLookupTimeout})
+					if err != nil {
+						if gitRevNotFound(err) {
+							continue
+						}
+						return err
+					}
+					if s := strings.TrimSpace(res.Stdout); supervisorflows.ValidDeploySHA(s) {
+						sha = s
+						return nil
+					}
+				}
+				return nil
+			})
+			return sha, err
+		}
+		src.FileCommit = func(filePath string) (string, error) {
+			var sha string
+			err := withMirror(func(path string, runner process.Runner) error {
+				headRef, err := mirrorHeadRef(path, runner, repo.DefaultBranch)
+				if err != nil || headRef == "" {
+					return err
+				}
+				res, err := runner.Run([]string{"git", "-C", path, "log", "-1", "--format=%H", headRef, "--", filePath}, process.Options{Timeout: originLookupTimeout})
+				if err != nil {
+					if gitObjectNotFound(err) {
+						return nil
+					}
+					return err
+				}
+				sha = strings.TrimSpace(res.Stdout)
+				return nil
+			})
+			return sha, err
+		}
+		src.HeadCommit = func() (string, error) {
+			var sha string
+			err := withMirror(func(path string, runner process.Runner) error {
+				s, err := mirrorHeadSHA(path, runner, repo.DefaultBranch)
+				if err != nil {
+					return err
+				}
+				sha = s
+				return nil
+			})
+			return sha, err
+		}
 	}
 	return supervisorflows.CorrelateDeployOrigin(src, q)
+}
+
+func mirrorHeadRef(path string, runner process.Runner, defaultBranch string) (string, error) {
+	refs := []string{}
+	if b := strings.TrimSpace(defaultBranch); b != "" {
+		refs = append(refs, "refs/remotes/origin/"+b)
+	}
+	refs = append(refs, "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "HEAD")
+	for _, ref := range refs {
+		res, err := runner.Run([]string{"git", "-C", path, "rev-parse", "--verify", "--quiet", ref + "^{commit}"}, process.Options{Timeout: originLookupTimeout})
+		if err != nil {
+			if gitRevNotFound(err) {
+				continue
+			}
+			return "", err
+		}
+		if strings.TrimSpace(res.Stdout) != "" {
+			return ref, nil
+		}
+	}
+	return "", nil
+}
+
+func mirrorHeadSHA(path string, runner process.Runner, defaultBranch string) (string, error) {
+	ref, err := mirrorHeadRef(path, runner, defaultBranch)
+	if err != nil || ref == "" {
+		return "", err
+	}
+	res, err := runner.Run([]string{"git", "-C", path, "rev-parse", "--verify", "--quiet", ref + "^{commit}"}, process.Options{Timeout: originLookupTimeout})
+	if err != nil {
+		if gitRevNotFound(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(res.Stdout), nil
+}
+
+func gitRevNotFound(err error) bool {
+	var failed *process.CommandFailed
+	return errors.As(err, &failed) && failed.Result.ReturnCode == 1
+}
+
+func gitObjectNotFound(err error) bool {
+	var failed *process.CommandFailed
+	if !errors.As(err, &failed) || failed.Result.ReturnCode != 128 {
+		return false
+	}
+	s := strings.ToLower(failed.Result.Stderr)
+	return strings.Contains(s, "unknown revision") || strings.Contains(s, "bad revision") ||
+		strings.Contains(s, "not a valid object") || strings.Contains(s, "needed a single revision")
 }
 
 // AdoptAlertBead finds the open alert bead AlertsFlow would have matched to
