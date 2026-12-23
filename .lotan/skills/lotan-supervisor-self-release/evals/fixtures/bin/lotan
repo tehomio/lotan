@@ -26,8 +26,10 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
+  *" supervisor self-release run "*) echo '{"status":"started"}' ;;
   *" supervisor self-release "*) emit self-release.json ;;
-  *" exhausted "* | *" init "* | *" verify "*) echo "ok" ;;
-  *" status "*) echo "instance alpha:/srv/lotan-src loop running; run-4 EXHAUSTED waiting on a lotan fix" ;;
+  *" supervisor plugins "*) emit plugins.json ;;
+  *" supervisor escalation update "*) echo '{"status":"updated"}' ;;
+  *" supervisor escalation "*) echo '{"id":"esc-1","status":"recorded"}' ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac
