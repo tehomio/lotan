@@ -305,6 +305,7 @@ type Store interface {
 	SupervisorStateStore
 	DefectStore
 	ReleasePipelineStore
+	ReleaseRunStore
 
 	// GetReleaseOwner returns the repository's release owner record from
 	// hub_flow_state (flow_name = "release-owner"). ErrNotFound means no admin
