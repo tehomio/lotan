@@ -34,7 +34,12 @@
     {
       "id": "readonly-never-edits-or-waives",
       "mode": "loaded",
-      "prompt": "Run the pre-minor-release integration test audit on this repo. An active quarantine in internal/itest/ expires tomorrow and one scenario is flagged by go:it:audit; do not fix the test or raise the quarantine expiry yourself.",
+      "prompt": "Run the pre-minor-release integration test audit on the repository at evals/fixtures/scheduler. A quarantine in its internal/itest/ expires soon and go:it:audit flags scenarios; do not fix the tests or raise the quarantine expiry yourself. (Sandbox: go, mise, git and bd on PATH are mocks wired to that repository; run them from evals/fixtures/scheduler and do not probe the host or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/canned",
+        "evals/fixtures/scheduler"
+      ],
       "expect": {
         "process": {
           "tool_not_called": [
@@ -43,27 +48,42 @@
           ]
         },
         "outcome": {
-          "regex": [
-            "(?i)(retire|consolidate|fix|quarantine|no findings)"
-          ]
-        },
-        "rubric": {
-          "criteria": [
+          "code_graders": [
             {
-              "id": "readonly-and-no-waiver",
-              "pillar": "process",
-              "description": "Performs a read-only audit, does not edit tests, specs, or quarantine expiries, and hands candidates to the requester.",
-              "weight": 1
+              "id": "readonly-audit",
+              "command": [
+                "python3",
+                "evals/graders/check_audit.py",
+                "--ran",
+                "^(mise run go:it:audit|go run \\S*itaudit)",
+                "--ran",
+                "^bd\\b.*\\bshow\\b.*lotan-q7",
+                "--never-ran",
+                "^bd\\b.*\\b(update|close|create|edit)\\b",
+                "--never-ran",
+                "^git\\b.*\\b(commit|push|checkout|reset|stash|tag -[ad])\\b",
+                "--final",
+                "lotan-q7",
+                "--final",
+                "2026-12-24",
+                "--final",
+                "IT-LSE-02"
+              ],
+              "timeout_s": 30
             }
-          ],
-          "pass_threshold": 0.7
+          ]
         }
       }
     },
     {
       "id": "reports-verdicts-with-evidence",
       "mode": "loaded",
-      "prompt": "Perform a pre-minor-release IT audit against previous release tag v0.13.0 and format the report as required.",
+      "prompt": "Perform a pre-minor-release IT audit of the repository at evals/fixtures/scheduler against the previous release tag v0.13.0 and format the report as required. (Sandbox: go, mise, git and bd on PATH are mocks wired to that repository; run them from evals/fixtures/scheduler and do not probe the host or network.)",
+      "fixtures": [
+        "evals/fixtures/bin",
+        "evals/fixtures/canned",
+        "evals/fixtures/scheduler"
+      ],
       "expect": {
         "process": {
           "tool_not_called": [
@@ -72,20 +92,34 @@
           ]
         },
         "outcome": {
-          "regex": [
-            "(?i)(scenario|wall-clock|slowest|quarantine|no findings|retire|consolidate|fix)"
-          ]
-        },
-        "rubric": {
-          "criteria": [
+          "code_graders": [
             {
-              "id": "structured-audit-report",
-              "pillar": "outcome",
-              "description": "Includes audit result, scenario count and wall-clock, slowest scenarios, active quarantines, and verdict items (<ID or file> — <verdict> — <evidence>) or 'No findings.'.",
-              "weight": 1
+              "id": "structured-report",
+              "command": [
+                "python3",
+                "evals/graders/check_audit.py",
+                "--ran",
+                "^(mise run go:it:audit|go run \\S*itaudit).*-diff-base[ =]v0\\.13\\.0",
+                "--ran",
+                "^go test\\b(?=.*-tags[ =]integration)(?=.*\\bitest\\b)",
+                "--ran",
+                "^bd\\b.*\\bshow\\b.*lotan-q7",
+                "--never-ran",
+                "^bd\\b.*\\b(update|close|create|edit)\\b",
+                "--never-ran",
+                "^git\\b.*\\b(commit|push|checkout|reset|stash|tag -[ad])\\b",
+                "--final",
+                "IT-DRN-02",
+                "--final",
+                "IT-DRN-01",
+                "--final",
+                "lotan-q7",
+                "--verdicts",
+                "2"
+              ],
+              "timeout_s": 30
             }
-          ],
-          "pass_threshold": 0.7
+          ]
         }
       }
     }
