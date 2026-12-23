@@ -26,6 +26,12 @@ import type {
   PRUpdateBranchResult,
   ReleaseTrainHoldsRequest,
   ReleaseTrainView,
+  SecurityFinding,
+  SecurityFindingFilter,
+  SecurityFindingsResponse,
+  SecurityRotationFilter,
+  SecurityRotationsResponse,
+  SecuritySummaryResponse,
   ServerApproval,
   RepoState,
   SupervisorApprovalVerdict,
@@ -270,6 +276,30 @@ export const api = {
     if (f.limit) params.set("limit", String(f.limit));
     const q = params.toString();
     return get<AuditList>(`/api/v1/audit${q ? `?${q}` : ""}`, signal);
+  },
+  /** Read-only security summary (KPI counts, secret-leak totals, and periodic audits). */
+  securitySummary: (hubRepoId: string, signal?: AbortSignal) =>
+    get<SecuritySummaryResponse>(`${hubRepo(hubRepoId)}/security/summary`, signal),
+  /** Read-only redacted security findings for a hub repository, most recently seen first. */
+  securityFindings: (hubRepoId: string, f: SecurityFindingFilter = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (f.kind) params.set("kind", f.kind);
+    if (f.severity) params.set("severity", f.severity);
+    if (f.status) params.set("status", f.status);
+    if (f.source) params.set("source", f.source);
+    const q = params.toString();
+    return get<SecurityFindingsResponse>(`${hubRepo(hubRepoId)}/security/findings${q ? `?${q}` : ""}`, signal);
+  },
+  /** Read-only redacted detail for a single security finding. */
+  securityFinding: (hubRepoId: string, findingId: string, signal?: AbortSignal) =>
+    get<SecurityFinding>(`${hubRepo(hubRepoId)}/security/findings/${encodeURIComponent(findingId)}`, signal),
+  /** Read-only credential rotation runs for a hub repository, newest first. */
+  securityRotations: (hubRepoId: string, f: SecurityRotationFilter = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (f.rule) params.set("rule", f.rule);
+    if (f.status) params.set("status", f.status);
+    const q = params.toString();
+    return get<SecurityRotationsResponse>(`${hubRepo(hubRepoId)}/security/rotations${q ? `?${q}` : ""}`, signal);
   },
 };
 
