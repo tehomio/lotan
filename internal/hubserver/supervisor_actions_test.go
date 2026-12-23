@@ -346,6 +346,9 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 		{Number: 3, Title: "feat: pending ci", HeadSHA: "ccc333", ChecksState: "PENDING", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
 		{Number: 4, Title: "feat: behind base", HeadSHA: "ddd444", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND"},
 		{Number: 5, Title: "chore(main): release 1.0.0", HeadRef: "release-please--branches--main", HeadSHA: "eee555", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"},
+		{Number: 6, Title: "feat: conflicting pr", HeadSHA: "fff666", ChecksState: "SUCCESS", Mergeable: "CONFLICTING", MergeStateStatus: "CLEAN"},
+		{Number: 7, Title: "feat: dirty pr", HeadSHA: "ggg777", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "DIRTY"},
+		{Number: 8, Title: "feat: blocked pr", HeadSHA: "hhh888", ChecksState: "SUCCESS", Mergeable: "MERGEABLE", MergeStateStatus: "BLOCKED"},
 	}}
 	closeout := &fakeCloseoutTrigger{}
 	srv, base := startServer(t, Options{AuthToken: testToken, Store: st, PullRequests: prs, Closeout: closeout})
@@ -373,11 +376,23 @@ func TestPRMergeOverrideAndCloseoutInPatchOnly(t *testing.T) {
 	}{
 		{"2", "bbb222", "pr-draft"},
 		{"3", "ccc333", "ci-pending"},
-		{"4", "ddd444", "pr-behind"},
+		{"6", "fff666", "pr-conflicting"},
+		{"7", "ggg777", "pr-conflicting"},
+		{"8", "hhh888", "pr-blocked"},
 	} {
 		if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/"+tc.num+"/merge", testToken, `{"headSha":"`+tc.sha+`","override":true}`); code != http.StatusConflict || body["error"] != tc.wantCode {
 			t.Fatalf("override merge #%s = %d %v, want 409 %s", tc.num, code, body, tc.wantCode)
 		}
+	}
+
+	// Admin override lands a green, MERGEABLE/BEHIND held PR while keeping
+	// the repo in patch-only.
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/4/merge", testToken, `{"headSha":"ddd444","override":true}`); code != http.StatusOK ||
+		body["merged"] != true || body["classification"] != "capability" || body["override"] != true {
+		t.Fatalf("admin override merge of behind held PR = %d %v, want 200", code, body)
+	}
+	if rt, err := releaseTrain(ctx, st, actionRepo); err != nil || rt.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("release train after behind override merge = %+v, %v; want patch-only unchanged", rt, err)
 	}
 
 	// Admin override lands a green, clean held PR while keeping repo in patch-only

@@ -2192,15 +2192,17 @@ authors = ["renovate[bot]", "dependabot[bot]"]
 	}
 	wantMerged("5", "6")
 
-	// 3. A human admin's direct merge (override) needs green CI, a clean
-	// branch and no release hold, and leaves the repository in patch-only.
+	// 3. A human admin's direct merge (override) needs green CI, a
+	// non-conflicting branch (BEHIND is allowed) and no release hold, and
+	// leaves the repository in patch-only.
 	if code, body := merge(s.Token, 1, true); code != http.StatusConflict || gateError(body) != "ci-pending" {
 		t.Fatalf("override merge while CI is pending = %d %s, want 409 ci-pending", code, body)
 	}
-	if code, body := merge(s.Token, 3, true); code != http.StatusConflict || gateError(body) != "pr-behind" {
-		t.Fatalf("override merge of a behind branch = %d %s, want 409 pr-behind", code, body)
+	gh.edit(t, 1, func(p *forgePR) { p.CI = "success"; p.State = "dirty" })
+	if code, body := merge(s.Token, 1, true); code != http.StatusConflict || gateError(body) != "pr-conflicting" {
+		t.Fatalf("override merge of a conflicting branch = %d %s, want 409 pr-conflicting", code, body)
 	}
-	gh.edit(t, 1, func(p *forgePR) { p.CI = "success" })
+	gh.edit(t, 1, func(p *forgePR) { p.State = "behind"; p.UpdateConflict = true })
 	if code, body := post(s.Token, "/release-train/holds", map[string]any{"releaseHold": true, "reason": "freeze"}); code != http.StatusOK {
 		t.Fatalf("POST release-train/holds = %d %s, want 200", code, body)
 	}
@@ -2212,7 +2214,7 @@ authors = ["renovate[bot]", "dependabot[bot]"]
 	}
 	wantMerged("5", "6")
 	if code, body := merge(s.Token, 1, true); code != http.StatusOK || !strings.Contains(string(body), `"override":true`) {
-		t.Fatalf("override merge of a green, clean held PR = %d %s, want 200", code, body)
+		t.Fatalf("override merge of a green, behind held PR = %d %s, want 200", code, body)
 	}
 	wantMerged("5", "6", "1")
 	if rt = train(); rt.Mode != "patch-only" {
