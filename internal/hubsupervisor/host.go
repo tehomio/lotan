@@ -188,6 +188,13 @@ func New(o Options) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
+	if o.Webhooks != nil {
+		if f, ok := reg.Get(supervisorflows.AlertsFlowName); ok {
+			if af, ok := f.(*supervisorflows.AlertsFlow); ok && af.WebhookSource == nil {
+				af.WebhookSource = o.Webhooks.Source
+			}
+		}
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
