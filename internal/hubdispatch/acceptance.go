@@ -231,9 +231,10 @@ func (d *Dispatcher) resetAcceptanceLocked(tr beads.Client, epicID string, now t
 // remediation child beads are filed (deduplicated) or an escalation wake is
 // queued, and the epic bead is released back to open. Whatever the outcome,
 // a missing, malformed or wrongly pinned manifest escalates. It returns a
-// short summary for the lease's end reason; an error leaves the lease live,
-// so it expires and the run is re-dispatched (remediation beads already filed
-// are found again by their dedup line).
+// short summary for the lease's end reason; an error leaves the lease
+// completing and the saved report is retried (remediation beads already filed
+// are found again by their dedup line, and a verdict already written is only
+// given back).
 func (d *Dispatcher) acceptanceReportLocked(
 	ctx context.Context, tr beads.Client, l hubstore.Lease, who, outcome, detail string, now time.Time,
 ) (string, error) {
@@ -253,6 +254,11 @@ func (d *Dispatcher) acceptanceReportLocked(
 		summary := fmt.Sprintf("acceptance report ignored: state is %s", prev.Status)
 		if err := tr.Release(epicID, fmt.Sprintf("%s %s %s", NoteAcceptance, who, summary)); err != nil {
 			return "", err
+		}
+		if prev.Status == acceptance.StatusEscalated {
+			// A retry after the verdict was written but the release failed
+			// must not lose the escalation; the wake dedups by head SHA.
+			d.wakeQueue = append(d.wakeQueue, escalationWake(l.HubRepoID, epicID, prev.HeadSHA, prev.EscalationReason))
 		}
 		return summary, nil
 	}
