@@ -230,3 +230,73 @@ func TestExpectedEntriesRenderedAdaptersMatchRepo(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderRepoArchitectureDocumenterMiroToolsGrant(t *testing.T) {
+	base, err := payload.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLifecycle := func(dir, body string) {
+		t.Helper()
+		p := filepath.Join(dir, ".agents", "lifecycle.toml")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	toolsLine := func(t *testing.T, root string) (string, bool) {
+		t.Helper()
+		rendered, err := adapters.RenderRepo(root, base, nil)
+		if err != nil {
+			t.Fatalf("RenderRepo(%s): %v", root, err)
+		}
+		for _, e := range rendered {
+			if e.Path != ".agents/agents/architecture-documenter.md" {
+				continue
+			}
+			for i, line := range strings.Split(string(e.Content), "\n") {
+				if i > 0 && line == "---" {
+					break
+				}
+				if strings.HasPrefix(line, "tools:") {
+					return line, true
+				}
+			}
+			return "", false
+		}
+		t.Fatal("rendered output missing .agents/agents/architecture-documenter.md")
+		return "", false
+	}
+
+	enabledRepo := t.TempDir()
+	writeLifecycle(enabledRepo, "[architecture.miro]\nenabled = true\nmode = \"per-repo\"\nboard_url = \"https://miro.com/app/board/x/\"\n")
+	line, ok := toolsLine(t, enabledRepo)
+	if !ok {
+		t.Fatal("Miro-enabled render omitted tools: frontmatter for architecture-documenter")
+	}
+	raw := strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "tools:")), `"`)
+	have := map[string]bool{}
+	for _, tok := range strings.Split(raw, ",") {
+		have[strings.TrimSpace(tok)] = true
+	}
+	for _, want := range []string{
+		"read", "bash", "edit", "write",
+		"mcp:miro/canvas_get_canvas_composer_skill",
+		"mcp:miro/canvas_search",
+		"mcp:miro/canvas_read_as_svg",
+		"mcp:miro/canvas_update_from_svg",
+		"mcp:miro/canvas_create_from_svg",
+	} {
+		if !have[want] {
+			t.Errorf("tools line %q missing %q", line, want)
+		}
+	}
+
+	disabledRepo := t.TempDir()
+	writeLifecycle(disabledRepo, "[architecture.miro]\nenabled = false\n")
+	if line, ok := toolsLine(t, disabledRepo); ok {
+		t.Fatalf("Miro-disabled render emitted tools line %q for architecture-documenter", line)
+	}
+}
