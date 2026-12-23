@@ -1949,9 +1949,14 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 	nextPromo.UpdatedAt = now
 	rollbackRan := false
 	if s.opts.OnReleaseSoakFailure != nil && promo.Ring == hubstore.ReleaseRing1ProdSoak {
-		// The hub's soak-failure handler runs any rollback and reports its
-		// outcome. rollback_failed is recorded only from that outcome (or the
-		// row the handler stored), never derived from a handler error.
+		// The hub's soak-failure handler runs any due rollback and reports
+		// its outcome. A rollback is due only for the current Ring 1
+		// promotion while it is deploying or soaking: then every outcome that
+		// does not report a restored runtime (a handler error, an outcome the
+		// table does not admit) is rollback_failed. When no rollback is due
+		// the promotion is never rollback_failed.
+		rollbackDue := !alreadyFailed && current &&
+			(fromStatus == hubstore.ReleasePromoSoaking || fromStatus == hubstore.ReleasePromoDeploying)
 		res, cbErr := s.opts.OnReleaseSoakFailure(r.Context(), repo, promo, failReason)
 		outcome := ""
 		if cbErr != nil {
@@ -1962,21 +1967,21 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 				nextPromo.FixBeadID = res.FixBeadID
 			}
 		}
-		if outcome == "" || !slices.Contains(releasePromoStatuses, outcome) {
+		if outcome == "" {
 			if after, gerr := st.GetReleasePromotion(r.Context(), promo.PromoID); gerr == nil && after.HubRepoID == repo.HubRepoID &&
 				after.Status != fromStatus {
 				outcome = after.Status
 				nextPromo.FixBeadID = cmp.Or(nextPromo.FixBeadID, after.FixBeadID)
 			}
 		}
-		switch outcome {
-		case hubstore.ReleasePromoRolledBack, hubstore.ReleasePromoRollbackFailed:
-			if !alreadyFailed {
+		if !alreadyFailed {
+			switch {
+			case outcome == hubstore.ReleasePromoRolledBack && rollbackDue:
 				nextPromo.Status, rollbackRan = outcome, true
-			}
-		case hubstore.ReleasePromoFrozen:
-			if !alreadyFailed {
+			case outcome == hubstore.ReleasePromoFrozen:
 				nextPromo.Status = outcome
+			case rollbackDue:
+				nextPromo.Status = hubstore.ReleasePromoRollbackFailed
 			}
 		}
 	}

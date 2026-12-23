@@ -331,7 +331,7 @@ func (r *plRun) reconcile(ctx context.Context) {
 		if r.owner == nil && isWaitingOwnerReason(p.WaitingReason) && !r.planUpdated[p.PlanID] {
 			next := p
 			next.WaitingReason = ""
-			r.transition(p, next, "release ownership returned")
+			r.transition(p, next, releaseplan.EventRecordWaiting, "release ownership returned")
 		}
 	}
 }
@@ -365,7 +365,10 @@ func (r *plRun) plan(p hubstore.ReleasePlan) {
 // transition moves plan p (read as from) to next.State and persists every
 // other change of next, unless the stored plan moved on since it was read
 // (the Hub's routes write plans too). It reports whether next is stored.
-func (r *plRun) transition(from, next hubstore.ReleasePlan, why string) bool {
+func (r *plRun) transition(from, next hubstore.ReleasePlan, event releaseplan.Event, why string) bool {
+	if event != "" && !r.allowPlan(from, next, event, nil) {
+		return false // the table refused it; the reason is recorded
+	}
 	live, err := r.m.Store.GetReleasePlan(r.ctx, from.PlanID)
 	if err != nil {
 		r.fail("plan %s: re-reading: %w", from.PlanID, err)
@@ -400,7 +403,7 @@ func (r *plRun) transition(from, next hubstore.ReleasePlan, why string) bool {
 // recordWaitingOnOwner persists the owner-wait reason on next (keeping any
 // non-advancing field updates such as RCHeadSHA) without emitting redundant
 // writes when already recorded.
-func (r *plRun) recordWaitingOnOwner(from, next hubstore.ReleasePlan) {
+func (r *plRun) recordWaitingOnOwner(from, next hubstore.ReleasePlan, event releaseplan.Event) {
 	if r.owner == nil {
 		return
 	}
@@ -410,7 +413,7 @@ func (r *plRun) recordWaitingOnOwner(from, next hubstore.ReleasePlan) {
 		from.RCHeadSHA == next.RCHeadSHA && from.RCTag == next.RCTag {
 		return
 	}
-	r.transition(from, next, want)
+	r.transition(from, next, event, want)
 }
 
 func (r *plRun) audit(action, target, outcome, reason string, detail map[string]any) {
@@ -452,7 +455,7 @@ func (r *plRun) putQual(q hubstore.ReleaseQualification) (hubstore.ReleaseQualif
 	return out, true
 }
 
-func (r *plRun) putPromo(p hubstore.ReleasePromotion) (hubstore.ReleasePromotion, bool) {
+func (r *plRun) writePromo(p hubstore.ReleasePromotion) (hubstore.ReleasePromotion, bool) {
 	p.UpdatedAt = r.now
 	if p.StartedAt.IsZero() {
 		p.StartedAt = r.now
@@ -497,7 +500,7 @@ func (r *plRun) admit(p hubstore.ReleasePlan) {
 		return
 	}
 	if r.owner != nil {
-		r.recordWaitingOnOwner(p, p)
+		r.recordWaitingOnOwner(p, p, releaseplan.EventRecordWaiting)
 		return
 	}
 	if r.planBlocked(p) != "" {
@@ -505,7 +508,7 @@ func (r *plRun) admit(p hubstore.ReleasePlan) {
 	}
 	next := p
 	next.State = hubstore.ReleasePlanActive
-	r.transition(p, next, "patch plan auto-admitted")
+	r.transition(p, next, releaseplan.EventAutoAdmit, "patch plan auto-admitted")
 }
 
 func (r *plRun) openPlanCard(p hubstore.ReleasePlan) {
@@ -543,7 +546,7 @@ func (r *plRun) openPlanCard(p hubstore.ReleasePlan) {
 	}
 	next := p
 	next.State, next.PlanApprovalID = hubstore.ReleasePlanAwaitingPlanApproval, id
-	r.transition(p, next, "plan approval requested")
+	r.transition(p, next, releaseplan.EventRequestPlanApproval, "plan approval requested")
 }
 
 // applyPlanDecision applies a decided release-plan-approve card: approved
@@ -559,11 +562,11 @@ func (r *plRun) applyPlanDecision(p hubstore.ReleasePlan, card hubstore.Approval
 		}
 		next := p
 		next.State, next.PlanApprovalID = hubstore.ReleasePlanActive, card.ApprovalID
-		r.transition(p, next, "release-plan-approve approved by "+card.DecidedBy)
+		r.transitionDecided(p, next, releaseplan.EventApprovePlan, card, "release-plan-approve approved by "+card.DecidedBy)
 	case hubstore.ApprovalRejected:
 		next := p
 		next.State = hubstore.ReleasePlanCancelled
-		r.transition(p, next, "release-plan-approve rejected by "+card.DecidedBy)
+		r.transitionDecided(p, next, releaseplan.EventRejectPlan, card, "release-plan-approve rejected by "+card.DecidedBy)
 	}
 }
 
@@ -629,10 +632,10 @@ func (r *plRun) qualify(p hubstore.ReleasePlan) {
 			if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
 				next.State = hubstore.ReleasePlanQualifying
 			}
-			r.recordWaitingOnOwner(p, next)
+			r.recordWaitingOnOwner(p, next, releaseplan.EventQualificationRunning)
 		} else if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
 			next.State = hubstore.ReleasePlanQualifying
-			r.transition(p, next, "RC "+shortSHA(q.HeadSHA)+" cycle "+fmt.Sprint(q.Cycle)+" qualifying")
+			r.transition(p, next, releaseplan.EventQualificationRunning, "RC "+shortSHA(q.HeadSHA)+" cycle "+fmt.Sprint(q.Cycle)+" qualifying")
 		}
 	case hubstore.ReleaseQualPassed, hubstore.ReleaseQualWaived:
 		r.qualified(p, next, q)
@@ -680,7 +683,7 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) (
 		PlanID: p.PlanID, ReleaseTag: cmp.Or(q.RCTag, p.RCTag, shortSHA(q.HeadSHA)), Component: p.Component,
 		CommitSHA: q.HeadSHA, Ring: hubstore.ReleaseRing0Staging, Status: hubstore.ReleasePromoDeploying,
 	}
-	promo, _ = r.putPromo(promo)
+	promo, _ = r.putPromo(promo, promoFacts{}, releaseplan.EventPromoOpen, releaseplan.EventPromoStaged)
 	res, err := r.m.Deploy.RunStaging(r.ctx, StagingRequest{
 		Adapter: r.pol.StagingAdapter, HubRepoID: p.HubRepoID, PlanID: p.PlanID, RCTag: q.RCTag, HeadSHA: q.HeadSHA,
 		Approved: r.planApprovedByPerson(p),
@@ -690,7 +693,7 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) (
 		// fail, so the qualification stays open and a person is woken.
 		why := scrubError(err)
 		promo.Status, promo.FailureReason = hubstore.ReleasePromoPending, why
-		r.putPromo(promo)
+		r.putPromo(promo, promoFacts{}, releaseplan.EventPromoStaged)
 		r.wake(WakeReleaseStagingBlocked, supervisorflows.WakeEscalate, p.PlanID,
 			fmt.Sprintf("Release plan %s requires Ring 0b staging of %s but the deploy was refused: %s", p.PlanID, shortSHA(q.HeadSHA), why), q.HeadSHA,
 			map[string]any{"plan_id": p.PlanID, "head_sha": q.HeadSHA, "rc_tag": q.RCTag, "reason": why})
@@ -716,7 +719,7 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) (
 		r.audit(AuditActionReleasePlanStaging, p.PlanID, hubstore.AuditFailed, why,
 			map[string]any{"adapter": r.pol.StagingAdapter, "head_sha": q.HeadSHA, "rc_tag": q.RCTag})
 	}
-	r.putPromo(promo)
+	r.putPromo(promo, promoFacts{}, releaseplan.EventPromoStaged)
 	return r.putQual(q)
 }
 
@@ -739,12 +742,12 @@ func (r *plRun) qualified(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualif
 			if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
 				next.State = hubstore.ReleasePlanQualifying
 			}
-			r.recordWaitingOnOwner(p, next)
+			r.recordWaitingOnOwner(p, next, releaseplan.EventQualificationRunning)
 			return
 		}
 		if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
 			next.State = hubstore.ReleasePlanQualifying
-			r.transition(p, next, "RC "+shortSHA(q.HeadSHA)+" awaiting staging")
+			r.transition(p, next, releaseplan.EventQualificationRunning, "RC "+shortSHA(q.HeadSHA)+" awaiting staging")
 		}
 		return
 	}
@@ -753,11 +756,11 @@ func (r *plRun) qualified(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualif
 			if p.State == hubstore.ReleasePlanActive || next.RCHeadSHA != p.RCHeadSHA {
 				next.State = hubstore.ReleasePlanQualifying
 			}
-			r.recordWaitingOnOwner(p, next)
+			r.recordWaitingOnOwner(p, next, releaseplan.EventQualificationRunning)
 			return
 		}
 		next.State = hubstore.ReleasePlanPromoting
-		r.transition(p, next, "RC "+shortSHA(q.HeadSHA)+" qualified")
+		r.transition(p, next, releaseplan.EventAutoPromote, "RC "+shortSHA(q.HeadSHA)+" qualified")
 		return
 	}
 	id := releaseplan.PromoteApprovalID(p.HubRepoID, p.PlanID, q.HeadSHA)
@@ -768,17 +771,24 @@ func (r *plRun) qualified(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualif
 	next.PromoteApprovalID = id
 	switch card.Status {
 	case hubstore.ApprovalApproved:
+		if p.State != hubstore.ReleasePlanAwaitingPromotionApproval || !strings.EqualFold(p.RCHeadSHA, q.HeadSHA) {
+			// The approved card is applied only to a plan awaiting it at
+			// exactly the card's head; record the awaiting state first.
+			next.State = hubstore.ReleasePlanAwaitingPromotionApproval
+			r.transition(p, next, releaseplan.EventQualificationPassed, "RC "+shortSHA(q.HeadSHA)+" qualified; promotion approval recorded")
+			return
+		}
 		next.State = hubstore.ReleasePlanPromoting
-		r.transition(p, next, "release-promote approved by "+card.DecidedBy)
+		r.transitionDecided(p, next, releaseplan.EventApprovePromote, card, "release-promote approved by "+card.DecidedBy)
 	case hubstore.ApprovalRejected:
 		next.State = hubstore.ReleasePlanNeedsHuman
 		if p.State != next.State || p.PromoteApprovalID != id {
-			r.transition(p, next, "release-promote rejected by "+card.DecidedBy)
+			r.transitionDecided(p, next, releaseplan.EventRejectPromote, card, "release-promote rejected by "+card.DecidedBy)
 		}
 	default:
 		next.State = hubstore.ReleasePlanAwaitingPromotionApproval
 		if p.State != next.State || p.PromoteApprovalID != id || p.RCHeadSHA != next.RCHeadSHA {
-			r.transition(p, next, "RC "+shortSHA(q.HeadSHA)+" qualified; promotion approval requested")
+			r.transition(p, next, releaseplan.EventQualificationPassed, "RC "+shortSHA(q.HeadSHA)+" qualified; promotion approval requested")
 		}
 	}
 }
@@ -861,12 +871,14 @@ func (r *plRun) rcFailed(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualifi
 		return
 	}
 	next.State = hubstore.ReleasePlanActive
+	event := releaseplan.EventQualificationFailed
 	why := fmt.Sprintf("RC %s failed cycle %d/%d", shortSHA(q.HeadSHA), next.RCCyclesUsed, maxCycles)
 	if exhausted {
 		next.State = hubstore.ReleasePlanNeedsHuman
+		event = releaseplan.EventQualificationExhausted
 		why += "; RC cycles exhausted"
 	}
-	if !r.transition(p, next, why) {
+	if !r.transition(p, next, event, why) {
 		return
 	}
 	r.audit(AuditActionReleaseQualFailed, q.QualID, hubstore.AuditFailed, why,
@@ -1016,18 +1028,18 @@ func (r *plRun) promoting(p hubstore.ReleasePlan) {
 		ring1.OriginEpic = epics[0]
 	}
 	ring1.SoakID = r.prodSoakID()
-	if _, ok := r.putPromo(ring1); !ok {
+	if _, ok := r.putPromo(ring1, promoFacts{}, releaseplan.EventPromoOpen, releaseplan.EventPromoRecord); !ok {
 		return
 	}
 	r.putPromo(hubstore.ReleasePromotion{
 		PromoID: releasePromoID(p.HubRepoID, p.PlanID, commit, hubstore.ReleaseRing2Fleet), HubRepoID: p.HubRepoID,
 		PlanID: p.PlanID, ReleaseTag: tag, Component: p.Component, CommitSHA: commit,
 		Ring: hubstore.ReleaseRing2Fleet, Status: hubstore.ReleasePromoPending,
-	})
+	}, promoFacts{}, releaseplan.EventPromoOpen, releaseplan.EventPromoRecord)
 	next := p
 	next.RCHeadSHA = row.HeadSHA
 	next.State = hubstore.ReleasePlanSoaking
-	r.transition(p, next, "released "+tag+"; Ring 1 soak open")
+	r.transition(p, next, releaseplan.EventReleased, "released "+tag+"; Ring 1 soak open")
 }
 
 // prodSoakID is the repository's active lgw5 deploy soak of the prod soak
@@ -1080,7 +1092,7 @@ func (r *plRun) soaking(p hubstore.ReleasePlan) {
 	if promo.SoakID == "" {
 		if id := r.prodSoakID(); id != "" {
 			promo.SoakID = id
-			promo, _ = r.putPromo(promo)
+			promo, _ = r.putPromo(promo, promoFacts{}, releaseplan.EventPromoRecord)
 		}
 		return
 	}
@@ -1102,13 +1114,18 @@ func (r *plRun) soaking(p hubstore.ReleasePlan) {
 // and the plan records the waiting reason.
 func (r *plRun) soakHealthy(p hubstore.ReleasePlan, promo hubstore.ReleasePromotion) {
 	if r.owner != nil {
-		r.recordWaitingOnOwner(p, p)
+		r.recordWaitingOnOwner(p, p, releaseplan.EventRecordWaiting)
 		return
 	}
 	if promo.Status != hubstore.ReleasePromoHealthy {
 		done := r.now
 		promo.Status, promo.CompletedAt = hubstore.ReleasePromoHealthy, &done
-		if _, ok := r.putPromo(promo); !ok {
+		current, cerr := r.isCurrentRing1OfPlan(promo)
+		if cerr != nil {
+			r.fail("checking current Ring 1 promotion: %w", cerr)
+			return
+		}
+		if _, ok := r.putPromo(promo, promoFacts{current: current}, releaseplan.EventPromoHealthy); !ok {
 			return
 		}
 		r.audit(AuditActionReleasePromoSoak, promo.PromoID, hubstore.AuditOK, "Ring 1 soak of "+promo.ReleaseTag+" healthy",
@@ -1123,14 +1140,14 @@ func (r *plRun) soakHealthy(p hubstore.ReleasePlan, promo hubstore.ReleasePromot
 	}
 	for _, ring2 := range rows {
 		ring2.Status = hubstore.ReleasePromoDeploying // open for the fleet rollout
-		r.putPromo(ring2)
+		r.putPromo(ring2, promoFacts{}, releaseplan.EventPromoFleet)
 	}
 	if p.State != hubstore.ReleasePlanSoaking {
 		return
 	}
 	next := p
 	next.State = hubstore.ReleasePlanReleased
-	r.transition(p, next, "Ring 1 soak of "+promo.ReleaseTag+" healthy; Ring 2 open")
+	r.transition(p, next, releaseplan.EventSoakHealthy, "Ring 1 soak of "+promo.ReleaseTag+" healthy; Ring 2 open")
 }
 
 // SoakFailureOutcome is what HandleSoakFailure did.
@@ -1221,7 +1238,20 @@ func (m *ReleasePipelineManager) soakRun(ctx context.Context, hubRepoID, promoID
 	return r, promo, nil
 }
 
+// isCurrentRing1OfPlan reports whether promo is the newest Ring 1 promotion
+// of its plan (a promotion of no plan has no newer sibling).
+func (r *plRun) isCurrentRing1OfPlan(promo hubstore.ReleasePromotion) (bool, error) {
+	if promo.PlanID == "" {
+		return true, nil
+	}
+	return r.newestRing1(promo, true)
+}
+
 func (r *plRun) isCurrentRing1(promo hubstore.ReleasePromotion) (bool, error) {
+	return r.newestRing1(promo, false)
+}
+
+func (r *plRun) newestRing1(promo hubstore.ReleasePromotion, samePlan bool) (bool, error) {
 	rows, err := r.m.Store.ListReleasePromotions(r.ctx, hubstore.ReleasePromotionFilter{
 		HubRepoID: r.repo.HubRepoID,
 		Ring:      hubstore.ReleaseRing1ProdSoak,
@@ -1232,7 +1262,7 @@ func (r *plRun) isCurrentRing1(promo hubstore.ReleasePromotion) (bool, error) {
 	var newest *hubstore.ReleasePromotion
 	for i := range rows {
 		p := &rows[i]
-		if p.Component != promo.Component {
+		if p.Component != promo.Component || (samePlan && p.PlanID != promo.PlanID) {
 			continue
 		}
 		if newest == nil || p.StartedAt.After(newest.StartedAt) ||
@@ -1303,7 +1333,8 @@ func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakF
 		}
 		done := r.now
 		promo.CompletedAt, promo.FailureReason = &done, reason
-		if p, ok := r.putPromo(promo); ok {
+		facts := promoFacts{current: current, rollbackRan: promo.Status == hubstore.ReleasePromoRolledBack}
+		if p, ok := r.putPromo(promo, facts, releaseplan.EventPromoSoakFailed); ok {
 			promo = p
 		}
 		if r.pol.FreezeOnSoakFailure && rollbackExecuted {
@@ -1317,7 +1348,7 @@ func (r *plRun) soakFailed(promo hubstore.ReleasePromotion, reason string) SoakF
 	if r.pol.AutoFileFixBead && promo.FixBeadID == "" {
 		if id := r.fileSoakBead(promo, reason); id != "" {
 			promo.FixBeadID = id
-			if p, ok := r.putPromo(promo); ok {
+			if p, ok := r.putPromo(promo, promoFacts{}, releaseplan.EventPromoRecord); ok {
 				promo = p
 			}
 			out.Drained = r.drain(id, "release pipeline: soak regression of "+promo.ReleaseTag)

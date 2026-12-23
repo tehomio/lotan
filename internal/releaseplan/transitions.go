@@ -163,8 +163,8 @@ type Transition struct {
 	// CurrentOnly promotion transitions apply only to the current Ring 1
 	// promotion.
 	CurrentOnly bool
-	// RollbackRan promotion transitions record a rollback outcome and need a
-	// rollback that really ran (or was due and impossible: no linked soak).
+	// RollbackRan promotion transitions record a restored runtime and need a
+	// rollback that really ran.
 	RollbackRan bool
 }
 
@@ -258,6 +258,17 @@ var PlanTransitions = slices.Concat(
 
 // PromoTransitions is the one table of allowed release promotion status
 // changes.
+//
+// A failed soak report on the current Ring 1 promotion while it is deploying
+// or soaking makes a rollback due. rolled_back records a rollback that ran
+// and restored the runtime; rollback_failed records a due rollback that did
+// not restore it, whether it ran and failed or could not run at all (no
+// linked soak id, an unreadable or foreign soak record, no rollback runner,
+// a handler error before a rollback result is known): a bad release may
+// still be live. When no rollback is due (a late or repeated report on a
+// healthy, superseded or finished promotion) the promotion becomes or stays
+// frozen, or keeps its earlier failure state; it never becomes
+// rollback_failed.
 var PromoTransitions = slices.Concat(
 	[]Transition{
 		{From: PromoNone, Event: EventPromoOpen, To: PromoDeploying, Actors: hubOnly},
@@ -273,8 +284,8 @@ var PromoTransitions = slices.Concat(
 		{From: PromoPending, Event: EventPromoFleet, To: PromoDeploying, Actors: hubOnly, OwnerGated: true},
 		{From: PromoSoaking, Event: EventPromoSoakFailed, To: PromoRolledBack, Actors: allActors, CurrentOnly: true, RollbackRan: true},
 		{From: PromoDeploying, Event: EventPromoSoakFailed, To: PromoRolledBack, Actors: allActors, CurrentOnly: true, RollbackRan: true},
-		{From: PromoSoaking, Event: EventPromoSoakFailed, To: PromoRollbackFailed, Actors: allActors, CurrentOnly: true, RollbackRan: true},
-		{From: PromoDeploying, Event: EventPromoSoakFailed, To: PromoRollbackFailed, Actors: allActors, CurrentOnly: true, RollbackRan: true},
+		{From: PromoSoaking, Event: EventPromoSoakFailed, To: PromoRollbackFailed, Actors: allActors, CurrentOnly: true},
+		{From: PromoDeploying, Event: EventPromoSoakFailed, To: PromoRollbackFailed, Actors: allActors, CurrentOnly: true},
 	},
 	many([]string{PromoPending, PromoDeploying, PromoSoaking, PromoHealthy, PromoFrozen}, EventPromoSoakFailed, PromoFrozen,
 		Transition{Actors: allActors}),
@@ -300,8 +311,8 @@ type Request struct {
 	CardHeadSHA, PlanHeadSHA string
 	// Current is set when the promotion is the current Ring 1 promotion.
 	Current bool
-	// RollbackRan is set when a rollback really ran for the promotion (or was
-	// due and could not run because no deploy soak is linked).
+	// RollbackRan is set when a rollback really ran for the promotion and
+	// restored the runtime.
 	RollbackRan bool
 	// HeadChanged is set when the write moves the plan's head_sha;
 	// PromoteApprovalRequired when the plan requires promote approval. A
@@ -373,7 +384,7 @@ func check(table []Transition, req Request, invalid, what string) (Decision, err
 	case req.HeadChanged && req.PromoteApprovalRequired && (req.From == PlanPromoting || req.From == PlanSoaking):
 		return refuse(CodeHeadMismatch, "a %s %s pinned to its approved head never changes head_sha", stateName(req.From), what)
 	case t.RollbackRan && !req.RollbackRan:
-		return refuse(CodeNoRollback, "%s records a rollback outcome but no rollback ran", req.Event)
+		return refuse(CodeNoRollback, "%s records a restored runtime but no rollback ran", req.Event)
 	}
 	d := Decision{Transition: t}
 	if t.OwnerGated && req.Owned && !req.IsOwner {
