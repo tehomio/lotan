@@ -321,7 +321,10 @@ the bead's capability labels. Free slots are filled in this order:
 1. Every finished epic drain that needs an [acceptance run](#epic-acceptance-leases)
    at its `epic/<id>` tip, before any ready bead, so a busy fleet never
    starves an epic's last step before its merge. Several such epics follow
-   the drain order of step 2.
+   the drain order of step 2. The hub reads each epic's tip from its bare
+   mirror in the background (cached for 20 seconds); while that read is in
+   flight the hub keeps one free slot per such epic back from ready beads, so
+   the run takes the slot on the next dispatch. A failed read holds nothing.
 2. Ready drained beads, drain by drain, in the standalone
    [drain ordering](./scheduler-drains.md#ordering): a drain's tier is its own
    bead's `bd` priority (an epic drain's epic, a one-bead drain's bead), read

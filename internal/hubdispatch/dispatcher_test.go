@@ -699,3 +699,26 @@ func TestDispatchServesTheHigherPriorityDrainFirstWhateverItsRank(t *testing.T) 
 		t.Fatalf("leases = %v, want new-1 from the P0 drain epic-new ahead of the earlier-ranked P2 drain", got)
 	}
 }
+
+func TestCeilingDrainNeverPullsInAHigherPriorityBeadDrainsBead(t *testing.T) {
+	two := 2
+	unfinished := []beads.Record{
+		beads.Bead("epic-c", "ceiling epic", beads.WithField("issue_type", "epic"), beads.WithPriority(2)),
+		beads.Bead("c-1", "ceiling work", beads.WithField("parent", "epic-c"), beads.WithPriority(1), beads.WithBlockedBy("x")),
+		beads.Bead("x", "outside blocker", beads.WithPriority(0)),
+	}
+	// The ceiling drain is ranked first but is P2; the bead drain on its
+	// outside blocker x is P0 and must keep x.
+	drains := []hubstore.Drain{
+		{BeadID: "epic-c", Kind: "epic", MaxPriority: &two},
+		{BeadID: "x"},
+	}
+	scopes, _ := drainScopes(drains, drainPriorities(drains, unfinished, nil), unfinished, nil)
+
+	if _, ok := scopes[0].Scope.Members["x"]; ok {
+		t.Fatalf("ceiling drain members = %v, want x left to its own bead drain", scopes[0].Scope.Members)
+	}
+	if _, ok := scopes[1].Scope.Members["x"]; !ok || scopes[1].Priority != 0 {
+		t.Fatalf("bead drain scope = %+v, want x served at P0", scopes[1])
+	}
+}

@@ -611,8 +611,9 @@ const epicTipTimeout = time.Minute
 
 // epicTips answers the dispatcher's AcceptanceHooks.EpicBranchTip without
 // blocking it: a tip younger than epicTipTTL is returned, anything else
-// answers "" (not known yet) and refreshes in the background from the
-// repository's bare mirror.
+// answers hubdispatch.ErrEpicTipPending while it refreshes in the background
+// from the repository's bare mirror. A failed refresh answers "" (not known)
+// until epicTipTTL passes, so a broken mirror does not keep a slot held back.
 type epicTips struct {
 	ctx     context.Context
 	mirrors *hubcloseout.Mirrors
@@ -650,7 +651,7 @@ func (t *epicTips) Tip(_ context.Context, repo hubstore.Repo, epicID string) (st
 		e.refreshing = true
 		go t.refresh(key, repo, epicID)
 	}
-	return "", nil
+	return "", hubdispatch.ErrEpicTipPending
 }
 
 func (t *epicTips) refresh(key string, repo hubstore.Repo, epicID string) {
@@ -672,6 +673,7 @@ func (t *epicTips) refresh(key string, repo hubstore.Repo, epicID string) {
 		if t.log != nil && ctx.Err() == nil {
 			t.log.Warn("hub acceptance: reading epic branch tip", "repo", repo.HubRepoID, "epic", epicID, "err", err)
 		}
+		e.sha, e.at = "", t.now()
 		return
 	}
 	e.sha, e.at = sha, t.now()

@@ -367,7 +367,7 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 	// A finished epic's acceptance run is leased before any bead: it is all
 	// that stands between the epic and its merge, so it must not wait for the
 	// ready beads to run out (they rarely do while the fleet is busy).
-	accepted, err := d.dispatchAcceptanceLocked(ctx, tr, repo, byPriority(drains, ranks), unfinished, leased, workers, active, now)
+	accepted, held, err := d.dispatchAcceptanceLocked(ctx, tr, repo, byPriority(drains, ranks), unfinished, leased, workers, active, now)
 	if err != nil {
 		return err
 	}
@@ -378,6 +378,9 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 		ProseBlockers: beads.ProseBlockers(ready, unfinished),
 	})
 	for _, c := range sel.Candidates {
+		if held > 0 && freeSlots(workers) <= held {
+			break // the rest wait for the acceptance runs whose tips are being read
+		}
 		req := RequirementsOf(c.Labels)
 		w := pickWorker(workers, req, active, func(clientID string) bool {
 			_, refused := d.refusals[refusalKey{hubRepoID, c.BeadID, clientID}]
@@ -412,6 +415,17 @@ func (d *Dispatcher) dispatchRepoLocked(ctx context.Context, hubRepoID string, n
 		}
 	}
 	return nil
+}
+
+// freeSlots is the free slots of workers that take leases now.
+func freeSlots(workers []*workerState) int {
+	n := 0
+	for _, w := range workers {
+		if w.available() {
+			n += w.freeSlots
+		}
+	}
+	return n
 }
 
 // noPriority is the tier of a drain whose bead reports no priority: last.
@@ -455,6 +469,12 @@ func byPriority(drains []hubstore.Drain, tiers map[string]int) []hubstore.Drain 
 // subtree (or, with max_priority, selection's ceiling plan over it), a bead
 // drain the bead alone. A bead under several drains belongs to the first in
 // rank order. It also returns which scope epics are epic drains.
+//
+// A ceiling drain never pulls in a bead another drain holds (its natural
+// subtree, or a bead drain's own bead), as the standalone scheduler's
+// ceilingContext: otherwise an earlier-ranked, lower-priority ceiling drain
+// could claim a higher-priority bead drain's bead and serve it at its own
+// tier.
 func drainScopes(drains []hubstore.Drain, tiers map[string]int, unfinished []beads.Record, leased []string) ([]selection.DrainScope, map[string]bool) {
 	children := beads.IndexChildren(unfinished)
 	subtrees := map[string][]beads.Record{}
@@ -464,6 +484,8 @@ func drainScopes(drains []hubstore.Drain, tiers map[string]int, unfinished []bea
 			sub := children.Subtree(dr.BeadID)
 			subtrees[dr.BeadID] = sub
 			natural[dr.BeadID] = memberSet(dr.BeadID, sub)
+		} else {
+			natural[dr.BeadID] = map[string]struct{}{dr.BeadID: {}}
 		}
 	}
 	var edges map[string][]string
