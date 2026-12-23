@@ -39,6 +39,7 @@ func apiJSONWithHeaders(t *testing.T, method, rawURL, body string, hdr map[strin
 	return resp.StatusCode, out
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Every audited action names its actor
 func TestActorNamesReservedAndDeclaredActor(t *testing.T) {
 	st := openTestStore(t)
 	seedRepo(t, st)

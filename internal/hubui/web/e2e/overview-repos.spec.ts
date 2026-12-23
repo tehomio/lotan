@@ -838,6 +838,7 @@ test.describe("repository", () => {
     await expect(panel.getByRole("list", { name: /Held for a person/ }).getByRole("listitem")).toHaveCount(1);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#The dashboard shows the release owner and the supervisor's credential
   test("release owner shows who owns the release, confirms take over and return, and updates live on SSE", async ({ page, hub }, testInfo) => {
     const sent = fleet(hub);
     let owner = releaseOwner({ hubRepoId: HUB_REPO });
