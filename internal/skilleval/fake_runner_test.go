@@ -2,16 +2,19 @@ package skilleval
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 )
 
 // fakeRunner is a concurrency-safe scripted Runner: it holds every trial for
 // hold, answers with out, and records the specs it ran and the most trials
-// it saw in flight at once.
+// it saw in flight at once. It reports version as its harness version
+// (empty: unknown).
 type fakeRunner struct {
-	hold time.Duration
-	out  func(TrialSpec) TrialOutput
+	hold    time.Duration
+	out     func(TrialSpec) TrialOutput
+	version string
 
 	mu          sync.Mutex
 	calls       []TrialSpec
@@ -36,4 +39,25 @@ func (f *fakeRunner) ran() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.calls)
+}
+
+func (f *fakeRunner) Name() string { return "fake" }
+
+func (f *fakeRunner) HarnessVersion() string { return f.version }
+
+// ranSkills are the distinct skills the runner's skill-bearing trials
+// loaded, sorted.
+func (f *fakeRunner) ranSkills() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	seen := map[string]bool{}
+	out := []string{}
+	for _, s := range f.calls {
+		if s.Skill != nil && !seen[s.Skill.Name] {
+			seen[s.Skill.Name] = true
+			out = append(out, s.Skill.Name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

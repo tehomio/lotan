@@ -1,0 +1,372 @@
+package skilleval
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// modelRunner answers like passing and reports provider acme, model m, so
+// its results are reuse candidates; failOn makes those skills' with_skill
+// trials fail.
+func modelRunner(version string, out func(TrialSpec) TrialOutput) *fakeRunner {
+	if out == nil {
+		out = passing(0)
+	}
+	return &fakeRunner{version: version, out: func(s TrialSpec) TrialOutput {
+		o := out(s)
+		o.Usage.Provider, o.Usage.Model = "acme", "m"
+		return o
+	}}
+}
+
+// reuseRun is the run identity every reuse test starts from.
+func reuseRun(r Runner) RunOptions {
+	return RunOptions{ApproveModelRun: true, Runner: r, Model: "acme/m", RunnerVersion: "v1.2.3", Credentials: "none"}
+}
+
+func gitCorpus(t *testing.T) string {
+	t.Helper()
+	root := corpusRoot(t)
+	gitT(t, root, "init", "-q", "-b", "main")
+	gitT(t, root, "add", "-A")
+	gitT(t, root, "commit", "-qm", "base")
+	return root
+}
+
+// named prepares an --all suite (unless opts selects otherwise) into a
+// fresh directory called name.
+func named(t *testing.T, name string, opts SuiteOptions) SuitePrepareResult {
+	t.Helper()
+	if !opts.All && opts.Affected == "" && len(opts.Filters) == 0 {
+		opts.All = true
+	}
+	opts.Out = filepath.Join(t.TempDir(), name)
+	return prepareSuite(t, opts)
+}
+
+func runScore(t *testing.T, dir string, ro RunOptions) (SuiteRunSummary, SuiteScoreReport) {
+	t.Helper()
+	sum, err := RunSuite(context.Background(), dir, ro)
+	if err != nil {
+		t.Fatalf("RunSuite: %v", err)
+	}
+	rep, err := ScoreSuite(dir)
+	if err != nil {
+		t.Fatalf("ScoreSuite: %v", err)
+	}
+	return sum, rep
+}
+
+// passingBase is a fully run, passing suite of root with no reuse.
+func passingBase(t *testing.T, root, name string, opts SuiteOptions) SuitePrepareResult {
+	t.Helper()
+	opts.Root, opts.NoReuse = root, true
+	res := named(t, name, opts)
+	if _, rep := runScore(t, res.Dir, reuseRun(modelRunner("1.0", nil))); !rep.Passed || len(rep.ReusedSkills) != 0 {
+		t.Fatalf("base suite: %+v", rep)
+	}
+	return res
+}
+
+func editFile(t *testing.T, path, old, new string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), old) {
+		t.Fatalf("%s lacks %q", path, old)
+	}
+	write(t, path, strings.Replace(string(b), old, new, 1))
+}
+
+func skillSrc(root, name string) string { return filepath.Join(root, ".lotan", "skills", name+".md") }
+
+func TestSuiteReusesUnchangedPassingSkills(t *testing.T) {
+	root := gitCorpus(t)
+	base := passingBase(t, root, "base", SuiteOptions{})
+	if base.Commit == "" {
+		t.Fatal("suite.json records no commit")
+	}
+	editFile(t, skillSrc(root, "solo"), "Alone.", "Alone, revised.")
+	gitT(t, root, "commit", "-qam", "solo body")
+
+	next := named(t, "next", SuiteOptions{Root: root, ReuseFrom: []string{base.Dir}})
+	r := modelRunner("1.0", nil)
+	sum, rep := runScore(t, next.Dir, reuseRun(r))
+	if got := r.ranSkills(); !slices.Equal(got, []string{"solo"}) || sum.Trials != 2 || len(sum.Reused) != 4 {
+		t.Fatalf("second run ran %v (%d trials, %d reused), want solo alone", got, sum.Trials, len(sum.Reused))
+	}
+	if !rep.Passed || !slices.Equal(rep.RunSkills, []string{"solo"}) ||
+		!slices.Equal(rep.ReusedSkills, []string{"author", "maker", "router", "router-child"}) {
+		t.Fatalf("score = passed %t run %v reused %v", rep.Passed, rep.RunSkills, rep.ReusedSkills)
+	}
+	for _, s := range rep.Results {
+		want := Evidence{Source: DecisionReused, Suite: "base", Commit: base.Commit}
+		if s.Name == "solo" {
+			want = Evidence{Source: DecisionRun, Suite: "next", Commit: next.Commit}
+		}
+		if s.Evidence.Source != want.Source || s.Evidence.Suite != want.Suite || s.Evidence.Commit != want.Commit || s.Evidence.CompletedAt == "" {
+			t.Errorf("%s evidence = %+v, want %+v", s.Name, s.Evidence, want)
+		}
+	}
+	var doc struct {
+		Results []struct {
+			Name     string `json:"name"`
+			Evidence struct{ Source, Suite, Commit string }
+		} `json:"results"`
+		ReusedSkills []string `json:"reused_skills"`
+	}
+	if b, err := json.Marshal(rep); err != nil || json.Unmarshal(b, &doc) != nil || len(doc.ReusedSkills) != 4 || doc.Results[0].Evidence.Source != DecisionReused {
+		t.Fatalf("score JSON lacks evidence: %+v, %v", doc, err)
+	}
+
+	// Reused evidence keeps its provenance when reused again.
+	third := named(t, "third", SuiteOptions{Root: root, ReuseFrom: []string{next.Dir}})
+	r = modelRunner("1.0", nil)
+	_, rep = runScore(t, third.Dir, reuseRun(r))
+	if r.ran() != 0 || !rep.Passed || len(rep.ReusedSkills) != 5 {
+		t.Fatalf("third run ran %d trials, score %+v", r.ran(), rep)
+	}
+	for _, s := range rep.Results {
+		want := map[bool]string{true: "next", false: "base"}[s.Name == "solo"]
+		if s.Evidence.Suite != want {
+			t.Errorf("%s reused from %q, want %q", s.Name, s.Evidence.Suite, want)
+		}
+	}
+}
+
+func TestSuiteReuseKeyRerunsWhatChanged(t *testing.T) {
+	advertised := []string{"author", "router", "solo"}
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, root string)
+		want   []string
+	}{
+		{"body edit reruns alone", func(t *testing.T, root string) {
+			editFile(t, skillSrc(root, "solo"), "Alone.", "Alone, revised.")
+		}, []string{"solo"}},
+		{"case edit reruns alone", func(t *testing.T, root string) {
+			editFile(t, filepath.Join(root, ".lotan", "skills", "solo", "evals", "evals.json"), "Do solo.", "Do solo now.")
+		}, []string{"solo"}},
+		{"frontmatter description reruns every advertised skill", func(t *testing.T, root string) {
+			editFile(t, skillSrc(root, "solo"), "Does solo work.", "Does lone work.")
+		}, advertised},
+		{"an added sibling reruns every advertised skill", func(t *testing.T, root string) {
+			ownedSkill(t, root, "extra", "Does extra work. Not for solo work.", false, "Extra.")
+		}, []string{"author", "extra", "router", "solo"}},
+		{"a sibling turned hidden reruns every advertised skill", func(t *testing.T, root string) {
+			editFile(t, skillSrc(root, "solo"), "description: Does solo work. Not for authoring.\n",
+				"description: Does solo work. Not for authoring.\ndisable-model-invocation: true\n")
+		}, advertised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := corpusRoot(t)
+			base := passingBase(t, root, "base", SuiteOptions{})
+			tc.change(t, root)
+			next := named(t, "next", SuiteOptions{Root: root, ReuseFrom: []string{base.Dir}})
+			r := modelRunner("1.0", nil)
+			if _, rep := runScore(t, next.Dir, reuseRun(r)); !rep.Passed || !slices.Equal(rep.RunSkills, tc.want) || !slices.Equal(r.ranSkills(), tc.want) {
+				t.Fatalf("ran %v, score run %v reused %v; want %v", r.ranSkills(), rep.RunSkills, rep.ReusedSkills, tc.want)
+			}
+		})
+	}
+
+	t.Run("an explicit catalog member's description reruns, its body does not", func(t *testing.T) {
+		root := corpusRoot(t)
+		catalog := t.TempDir()
+		helper := filepath.Join(catalog, "helper", "SKILL.md")
+		write(t, helper, "---\nname: helper\ndescription: Helps.\n---\nHelp.\n")
+		opts := SuiteOptions{Filters: []string{"solo"}, Catalog: catalog}
+		base := passingBase(t, root, "base", opts)
+		editFile(t, helper, "Help.", "Help more.")
+		opts.Root, opts.ReuseFrom = root, []string{base.Dir}
+		next := named(t, "body", opts)
+		r := modelRunner("1.0", nil)
+		if _, rep := runScore(t, next.Dir, reuseRun(r)); r.ran() != 0 || !slices.Equal(rep.ReusedSkills, []string{"solo"}) {
+			t.Fatalf("catalog body edit: ran %d, reused %v", r.ran(), rep.ReusedSkills)
+		}
+		editFile(t, helper, "Helps.", "Helps a lot.")
+		next = named(t, "desc", opts)
+		r = modelRunner("1.0", nil)
+		if _, rep := runScore(t, next.Dir, reuseRun(r)); !slices.Equal(r.ranSkills(), []string{"solo"}) || len(rep.ReusedSkills) != 0 {
+			t.Fatalf("catalog description edit: ran %v, reused %v", r.ranSkills(), rep.ReusedSkills)
+		}
+	})
+}
+
+func TestSuiteReuseRequiresTheSameRun(t *testing.T) {
+	root := corpusRoot(t)
+	base := passingBase(t, root, "base", SuiteOptions{})
+	for _, tc := range []struct {
+		name    string
+		version string
+		tweak   func(*RunOptions)
+		reuse   bool
+	}{
+		{"same run reuses everything", "1.0", func(*RunOptions) {}, true},
+		{"another model", "1.0", func(o *RunOptions) { o.Model = "acme/other" }, false},
+		{"another judge model", "1.0", func(o *RunOptions) { o.JudgeModel = "acme/judge" }, false},
+		{"another runner version", "1.0", func(o *RunOptions) { o.RunnerVersion = "v1.2.4" }, false},
+		{"an unknown runner version (dev build)", "1.0", func(o *RunOptions) { o.RunnerVersion = "" }, false},
+		{"another harness version", "2.0", func(*RunOptions) {}, false},
+		{"an unknown harness version", "", func(*RunOptions) {}, false},
+		{"another credential source", "1.0", func(o *RunOptions) { o.Credentials = "key-env:K" }, false},
+		{"no sandbox", "1.0", func(o *RunOptions) { o.UnsafeNoSandbox = true }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := named(t, "next", SuiteOptions{Root: root, ReuseFrom: []string{base.Dir}})
+			for _, e := range next.Skills {
+				if e.ReuseCandidate == nil {
+					t.Fatalf("%s: no reuse candidate staged", e.Name)
+				}
+			}
+			r := modelRunner(tc.version, nil)
+			ro := reuseRun(r)
+			tc.tweak(&ro)
+			sum, rep := runScore(t, next.Dir, ro)
+			if tc.reuse {
+				if r.ran() != 0 || len(rep.ReusedSkills) != 5 || !rep.Passed {
+					t.Fatalf("ran %d, reused %v, passed %t; want everything reused", r.ran(), rep.ReusedSkills, rep.Passed)
+				}
+				return
+			}
+			if r.ran() != next.TotalTrials || sum.Trials != next.TotalTrials || len(sum.Reused) != 0 || len(rep.ReusedSkills) != 0 || !rep.Passed {
+				t.Fatalf("ran %d of %d, reused %v, passed %t; want everything run", r.ran(), next.TotalTrials, rep.ReusedSkills, rep.Passed)
+			}
+		})
+	}
+}
+
+func TestSuiteReuseRefusesTamperedEvidence(t *testing.T) {
+	root := corpusRoot(t)
+	tamper := func(t *testing.T, dir string) {
+		t.Helper()
+		recs, _ := filepath.Glob(filepath.Join(dir, "records", "*.json"))
+		if len(recs) == 0 {
+			t.Fatalf("%s has no records", dir)
+		}
+		editFile(t, recs[0], `"final_text": "DONE"`, `"final_text": "DONE!"`)
+	}
+
+	base := passingBase(t, root, "base", SuiteOptions{})
+	tamper(t, filepath.Join(base.Dir, "skills", "solo"))
+	next := named(t, "next", SuiteOptions{Root: root, ReuseFrom: []string{base.Dir}})
+	for _, e := range next.Skills {
+		if (e.ReuseCandidate == nil) != (e.Name == "solo") {
+			t.Errorf("%s staged %+v; a record edited in the source is never a candidate", e.Name, e.ReuseCandidate)
+		}
+	}
+
+	clean := passingBase(t, root, "clean", SuiteOptions{})
+	next = named(t, "edited-after-run", SuiteOptions{Root: root, ReuseFrom: []string{clean.Dir}})
+	if _, rep := runScore(t, next.Dir, reuseRun(modelRunner("1.0", nil))); len(rep.ReusedSkills) != 5 {
+		t.Fatalf("reused %v, want everything", rep.ReusedSkills)
+	}
+	tamper(t, filepath.Join(next.Dir, "reused", "author"))
+	if _, err := ScoreSuite(next.Dir); !errors.Is(err, ErrRefused) {
+		t.Fatalf("score of a reused record edited after run: err = %v, want ErrRefused", err)
+	}
+}
+
+func TestSuiteNeverReusesAFailedSkill(t *testing.T) {
+	failSolo := func(s TrialSpec) TrialOutput {
+		if s.Skill != nil && s.Skill.Name == "solo" && strings.Contains(s.Prompt, "c2") {
+			return okOutput("nope", 0, true)
+		}
+		return passing(0)(s)
+	}
+	invalidSolo := func(s TrialSpec) TrialOutput {
+		if s.Skill != nil && s.Skill.Name == "solo" {
+			return TrialOutput{Status: StatusInvalid, InvalidReason: "nonzero-exit"}
+		}
+		return passing(0)(s)
+	}
+	for _, tc := range []struct {
+		name string
+		out  func(TrialSpec) TrialOutput
+		cap  float64
+	}{
+		{"a failing case", failSolo, 0},
+		{"an invalid trial", invalidSolo, 0},
+		{"a budget stop", passing(1), 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := corpusRoot(t)
+			write(t, filepath.Join(root, ".lotan", "skills", "solo", "evals", "evals.json"), `{"schema_version":1,"skill":"solo","evals":[
+	 {"id":"c1","mode":"loaded","prompt":"Do solo c1.","expect":{"outcome":{"contains":["DONE"]}}},
+	 {"id":"c2","mode":"loaded","prompt":"Do solo c2.","expect":{"outcome":{"contains":["DONE"]}}}]}`)
+			base := named(t, "base", SuiteOptions{Root: root, NoReuse: true})
+			ro := reuseRun(modelRunner("1.0", tc.out))
+			ro.MaxCostUSD, ro.Prices = tc.cap, onePerToken(t)
+			_, rep := runScore(t, base.Dir, ro)
+			failed := map[string]bool{}
+			for _, s := range rep.Results {
+				failed[s.Name] = !s.Passed
+			}
+			if rep.Passed || (tc.cap == 0 && !failed["solo"]) {
+				t.Fatalf("base suite passed %t, failed %v", rep.Passed, failed)
+			}
+
+			next := named(t, "next", SuiteOptions{Root: root, ReuseFrom: []string{base.Dir}})
+			r := modelRunner("1.0", nil)
+			_, rep = runScore(t, next.Dir, reuseRun(r))
+			if !rep.Passed {
+				t.Fatalf("rerun: %+v", rep)
+			}
+			perSkill := map[string]int{}
+			for _, s := range r.calls {
+				if s.Skill != nil {
+					perSkill[s.Skill.Name]++
+				}
+			}
+			for _, e := range next.Skills {
+				switch {
+				case failed[e.Name] && (e.ReuseCandidate != nil || perSkill[e.Name] != e.Trials/2):
+					t.Errorf("failed %s: staged %t, ran %d with_skill trials of %d; want every case rerun", e.Name, e.ReuseCandidate != nil, perSkill[e.Name], e.Trials/2)
+				case !failed[e.Name] && perSkill[e.Name] != 0:
+					t.Errorf("passing %s ran %d trials, want it reused", e.Name, perSkill[e.Name])
+				}
+			}
+		})
+	}
+}
+
+func TestSuiteNoReuseRunsEverything(t *testing.T) {
+	root := corpusRoot(t)
+	t.Chdir(t.TempDir()) // default sources: ./.lotan/eval-runs/*/
+	base, err := PrepareSuite(SuiteOptions{Root: root, All: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, rep := runScore(t, base.Dir, reuseRun(modelRunner("1.0", nil))); !rep.Passed {
+		t.Fatalf("base: %+v", rep)
+	}
+	auto, err := PrepareSuite(SuiteOptions{Root: root, All: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := PrepareSuite(SuiteOptions{Root: root, All: true, NoReuse: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range auto.Skills {
+		if e.ReuseCandidate == nil {
+			t.Errorf("default discovery staged nothing for %s", e.Name)
+		}
+	}
+	r := modelRunner("1.0", nil)
+	sum, rep := runScore(t, full.Dir, reuseRun(r))
+	if r.ran() != full.TotalTrials || len(sum.Reused) != 0 || !rep.Passed || len(rep.ReusedSkills) != 0 {
+		t.Fatalf("--no-reuse ran %d of %d trials, reused %v", r.ran(), full.TotalTrials, rep.ReusedSkills)
+	}
+	if _, err := os.Lstat(filepath.Join(full.Dir, "reused")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("--no-reuse staged reused/ evidence")
+	}
+}

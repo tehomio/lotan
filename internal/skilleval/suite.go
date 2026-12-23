@@ -2,7 +2,9 @@ package skilleval
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -60,16 +62,32 @@ type SuiteOptions struct {
 	// .lotan/eval-runs/suite-<ts>-<rand> under the working directory.
 	Out     string
 	Repeats int
+	// NoReuse forces a full run: no earlier result is staged for reuse.
+	NoReuse bool
+	// ReuseFrom are earlier suite directories to reuse passing results
+	// from; empty is every .lotan/eval-runs/*/ suite under the working
+	// directory.
+	ReuseFrom []string
 	// Now is the clock for the default suite name; nil is time.Now.
 	Now func() time.Time
 }
 
 // SuitePlan is suite.json: the frozen list of a suite's child plans.
 type SuitePlan struct {
-	Schema      string            `json:"schema"`
-	Mode        string            `json:"mode"`
-	Filter      []string          `json:"filter,omitempty"`
-	AffectedRef string            `json:"affected_ref,omitempty"`
+	Schema      string   `json:"schema"`
+	Mode        string   `json:"mode"`
+	Filter      []string `json:"filter,omitempty"`
+	AffectedRef string   `json:"affected_ref,omitempty"`
+	// MainRef and MainCommit name the origin/main an --affected selection
+	// was narrowed against; ExcludedIdenticalToMain are the skills it
+	// dropped because their content is identical to origin/main.
+	MainRef                 string   `json:"main_ref,omitempty"`
+	MainCommit              string   `json:"main_commit,omitempty"`
+	ExcludedIdenticalToMain []string `json:"excluded_identical_to_main,omitempty"`
+	// Commit is the source root's HEAD at prepare ("" outside git), Dirty
+	// whether its work tree had changes.
+	Commit      string            `json:"commit,omitempty"`
+	Dirty       bool              `json:"dirty,omitempty"`
 	Repeats     int               `json:"repeats"`
 	Skills      []SuiteSkillEntry `json:"skills"`
 	TotalCases  int               `json:"total_cases"`
@@ -86,6 +104,9 @@ type SuiteSkillEntry struct {
 	Cases      int    `json:"cases"`
 	Trials     int    `json:"trials"`
 	PlanSHA256 string `json:"plan_sha256"`
+	// ReuseCandidate is an earlier passing result staged under
+	// reused/<name>/ that run may use instead of running this plan.
+	ReuseCandidate *ReuseCandidate `json:"reuse_candidate,omitempty"`
 }
 
 // SuitePrepareResult describes a created suite.
@@ -131,17 +152,39 @@ func PrepareSuite(opts SuiteOptions) (SuitePrepareResult, error) {
 	if err != nil {
 		return SuitePrepareResult{}, err
 	}
-	selected, err := selectSkills(root, corpus, opts)
+	sel, err := selectSkills(root, corpus, opts)
 	if err != nil {
 		return SuitePrepareResult{}, err
 	}
+	selected := sel.skills
 	var shared []skillPackage
 	if opts.Catalog != "" {
 		if shared, err = collectCatalog(opts.Catalog, map[string]bool{}); err != nil {
 			return SuitePrepareResult{}, err
 		}
 	}
-	suite := SuitePlan{Schema: SuiteSchema, Mode: mode, Filter: opts.Filters, AffectedRef: opts.Affected, Repeats: opts.Repeats}
+	suite := SuitePlan{Schema: SuiteSchema, Mode: mode, Filter: opts.Filters, AffectedRef: opts.Affected, Repeats: opts.Repeats,
+		MainRef: sel.mainRef, MainCommit: sel.mainCommit, ExcludedIdenticalToMain: sel.excluded, Skills: []SuiteSkillEntry{}}
+	suite.Commit, suite.Dirty = headState(root)
+	var sources []reuseSource
+	if !opts.NoReuse {
+		dirs := opts.ReuseFrom
+		if len(dirs) == 0 {
+			dirs = defaultReuseSources()
+		}
+		for _, d := range opts.ReuseFrom {
+			if _, err := os.Lstat(filepath.Join(d, suiteFile)); err != nil {
+				return SuitePrepareResult{}, refusef("--reuse-from %s is not a suite directory", d)
+			}
+		}
+		abs := make([]string, 0, len(dirs))
+		for _, d := range dirs {
+			if a, err := filepath.Abs(d); err == nil {
+				abs = append(abs, a)
+			}
+		}
+		sources = loadReuseSources(abs)
+	}
 	plans := make([]staged, len(selected))
 	for i, s := range selected {
 		if err := validateSkillEvals(s); err != nil {
@@ -164,7 +207,7 @@ func PrepareSuite(opts SuiteOptions) (SuitePrepareResult, error) {
 	if err != nil {
 		return SuitePrepareResult{}, err
 	}
-	if err := writeSuite(out, &suite, plans); err != nil {
+	if err := writeSuite(out, &suite, plans, sources); err != nil {
 		_ = os.RemoveAll(out)
 		return SuitePrepareResult{}, fmt.Errorf("skill eval prepare: %w", err)
 	}
@@ -239,15 +282,44 @@ func discoverCorpus(root string) ([]corpusSkill, error) {
 	return out, nil
 }
 
+// selection is the resolved corpus selection and, for --affected, the
+// origin/main narrowing applied to it.
+type selection struct {
+	skills     []corpusSkill
+	mainRef    string
+	mainCommit string
+	excluded   []string
+}
+
 // selectSkills applies --all or --affected, then narrows by --filter (which
-// selects on its own when neither is set). It refuses an empty selection.
-func selectSkills(root string, corpus []corpusSkill, opts SuiteOptions) ([]corpusSkill, error) {
+// selects on its own when neither is set). It refuses an empty selection,
+// except an --affected one whose every --filter names a corpus skill: no
+// owned skill differing from the ref (or from origin/main) is a valid,
+// empty suite.
+func selectSkills(root string, corpus []corpusSkill, opts SuiteOptions) (selection, error) {
+	var sel selection
 	pick := map[string]bool{}
 	switch {
 	case opts.Affected != "":
+		for _, f := range opts.Filters {
+			matched := false
+			for _, s := range corpus {
+				matched = matched || matchesAny([]string{f}, s.name)
+			}
+			if !matched {
+				return sel, refusef("no owned skill matches the selection (--filter %q)", f)
+			}
+		}
 		names, err := affectedSkills(root, opts.Affected, corpus)
 		if err != nil {
-			return nil, err
+			return sel, err
+		}
+		commit, excluded, err := mainExclusion(root, opts.Affected, corpus, names)
+		if err != nil {
+			return sel, err
+		}
+		if commit != "" {
+			sel.mainRef, sel.mainCommit, sel.excluded = MainRef, commit, excluded
 		}
 		pick = names
 	default:
@@ -255,16 +327,15 @@ func selectSkills(root string, corpus []corpusSkill, opts SuiteOptions) ([]corpu
 			pick[s.name] = true
 		}
 	}
-	var out []corpusSkill
 	for _, s := range corpus {
 		if pick[s.name] && matchesAny(opts.Filters, s.name) {
-			out = append(out, s)
+			sel.skills = append(sel.skills, s)
 		}
 	}
-	if len(out) == 0 {
-		return nil, refusef("no owned skill matches the selection")
+	if len(sel.skills) == 0 && opts.Affected == "" {
+		return sel, refusef("no owned skill matches the selection")
 	}
-	return out, nil
+	return sel, nil
 }
 
 // matchesAny reports whether name matches one of globs; no globs match all.
@@ -346,10 +417,14 @@ func suiteCatalog(s corpusSkill, corpus []corpusSkill, shared []skillPackage, ex
 	return out
 }
 
-// writeSuite writes every child plan, then suite.json with their digests.
-func writeSuite(out string, suite *SuitePlan, plans []staged) error {
-	for _, d := range []string{out, filepath.Join(out, suiteSkills)} {
-		if err := mkdirPrivate(d); err != nil {
+// writeSuite writes every child plan, stages reuse candidates from
+// sources, then writes suite.json with their digests.
+func writeSuite(out string, suite *SuitePlan, plans []staged, sources []reuseSource) error {
+	if err := mkdirPrivate(out); err != nil {
+		return err
+	}
+	if len(suite.Skills) > 0 {
+		if err := mkdirPrivate(filepath.Join(out, suiteSkills)); err != nil {
 			return err
 		}
 	}
@@ -364,6 +439,9 @@ func writeSuite(out string, suite *SuitePlan, plans []staged) error {
 			return err
 		}
 		e.PlanSHA256 = sum
+	}
+	if err := stageReuse(out, suite, sources); err != nil {
+		return err
 	}
 	return writePrivateJSON(filepath.Join(out, suiteFile), suite)
 }
@@ -403,7 +481,8 @@ func loadSuite(dir string) (*SuitePlan, error) {
 	if err := readJSON(filepath.Join(dir, suiteFile), maxPlanBytes, &s); err != nil {
 		return nil, refusef("%s: %v", dir, err)
 	}
-	if s.Schema != SuiteSchema || len(s.Skills) == 0 || len(s.Skills) > maxSuiteSize {
+	emptyOK := s.Mode == SuiteModeAffected && s.TotalCases == 0 && s.TotalTrials == 0
+	if s.Schema != SuiteSchema || (len(s.Skills) == 0 && !emptyOK) || len(s.Skills) > maxSuiteSize {
 		return nil, refusef("%s: not a %s suite", dir, SuiteSchema)
 	}
 	seen := map[string]bool{}
@@ -419,29 +498,41 @@ func loadSuite(dir string) (*SuitePlan, error) {
 		if sum != e.PlanSHA256 {
 			return nil, refusef("%s: skill %s plan.json does not match its frozen plan_sha256", dir, e.Name)
 		}
+		if c := e.ReuseCandidate; c != nil && c.Dir != suiteReused+"/"+e.Name {
+			return nil, refusef("%s: malformed reuse candidate of skill %q", dir, e.Name)
+		}
 	}
 	return &s, nil
 }
 
 // SuiteRunSummary is RunSuite's result (schema lotan.skill.eval.suite.run/v1).
 type SuiteRunSummary struct {
-	Schema         string          `json:"schema"`
-	Skills         int             `json:"skills"`
-	Trials         int             `json:"trials"`
-	Invalid        int             `json:"invalid"`
-	Judged         int             `json:"judged"`
-	JudgeInvalid   int             `json:"judge_invalid"`
-	CostUSD        float64         `json:"cost_usd"`
-	MaxCostUSD     float64         `json:"max_cost_usd"`
-	BudgetExceeded bool            `json:"budget_exceeded"`
-	BudgetReason   string          `json:"budget_reason,omitempty"`
-	PerSkill       []SuiteSkillRun `json:"per_skill"`
+	Schema         string            `json:"schema"`
+	Skills         int               `json:"skills"`
+	Trials         int               `json:"trials"`
+	Invalid        int               `json:"invalid"`
+	Judged         int               `json:"judged"`
+	JudgeInvalid   int               `json:"judge_invalid"`
+	CostUSD        float64           `json:"cost_usd"`
+	MaxCostUSD     float64           `json:"max_cost_usd"`
+	BudgetExceeded bool              `json:"budget_exceeded"`
+	BudgetReason   string            `json:"budget_reason,omitempty"`
+	PerSkill       []SuiteSkillRun   `json:"per_skill"`
+	Reused         []SuiteSkillReuse `json:"reused"`
 }
 
 // SuiteSkillRun is one child plan's share of a suite run.
 type SuiteSkillRun struct {
 	Name string `json:"name"`
 	RunSummary
+}
+
+// SuiteSkillReuse is a suite skill that reused an earlier passing result
+// instead of running, with that result's source suite and commit.
+type SuiteSkillReuse struct {
+	Name         string `json:"name"`
+	SourceSuite  string `json:"source_suite"`
+	SourceCommit string `json:"source_commit"`
 }
 
 // Failed reports whether the suite run is not a clean, complete one.
@@ -452,21 +543,38 @@ func (s SuiteRunSummary) Failed() bool {
 // Text renders the summary for a terminal.
 func (s SuiteRunSummary) Text() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d skills: %d trials, %d invalid, %d judged, %d judge invalid, $%.4f spent", s.Skills, s.Trials, s.Invalid, s.Judged, s.JudgeInvalid, s.CostUSD)
+	fmt.Fprintf(&b, "%d skills (%d reused): %d trials, %d invalid, %d judged, %d judge invalid, $%.4f spent", s.Skills, len(s.Reused), s.Trials, s.Invalid, s.Judged, s.JudgeInvalid, s.CostUSD)
 	if s.MaxCostUSD > 0 {
 		fmt.Fprintf(&b, " of $%.4f", s.MaxCostUSD)
 	}
 	b.WriteByte('\n')
+	for _, r := range s.Reused {
+		fmt.Fprintf(&b, "  reused %s from %s@%s\n", r.Name, r.SourceSuite, shortCommit(r.SourceCommit))
+	}
 	if s.BudgetExceeded {
 		fmt.Fprintf(&b, "budget exceeded: %s; unstarted trials are missing\n", s.BudgetReason)
 	}
 	return b.String()
 }
 
+func shortCommit(c string) string {
+	if len(c) > 12 {
+		return c[:12]
+	}
+	if c == "" {
+		return "-"
+	}
+	return c
+}
+
 // RunSuite runs every child plan of a suite once: all their trials share one
 // RunParallel pool and one cost cap, then each child's rubric cases are
-// judged. It refuses (ErrRefused) without approval, on a tampered suite or
-// child plan and when any child has already run, before anything starts.
+// judged. A child whose staged reuse candidate re-verifies and was produced
+// under this run's identity is reused instead: it runs no trial and spends
+// nothing. Every other child runs all of its cases. It refuses (ErrRefused)
+// without approval, on a tampered suite or child plan and when the suite
+// has already run, before anything starts. An empty --affected suite is a
+// no-op that calls no model.
 func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSummary, error) {
 	if err := RequireApproval(opts.ApproveModelRun); err != nil {
 		return SuiteRunSummary{}, err
@@ -478,8 +586,24 @@ func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSu
 	if err != nil {
 		return SuiteRunSummary{}, err
 	}
+	empty := SuiteRunSummary{Schema: SuiteRunSchema, MaxCostUSD: opts.MaxCostUSD, PerSkill: []SuiteSkillRun{}, Reused: []SuiteSkillReuse{}}
+	if len(suite.Skills) == 0 {
+		return empty, runEmptySuite(suiteDir, suite, opts)
+	}
+	prior, err := readSuiteRun(suiteDir)
+	switch {
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return SuiteRunSummary{}, err
+	case prior != nil && !opts.JudgeOnly:
+		return SuiteRunSummary{}, refusef("%s has already run; prepare a new suite to rerun", suiteDir)
+	}
 	units := make([]*runUnit, 0, len(suite.Skills))
+	entries := map[string]SuiteSkillEntry{}
 	for _, e := range suite.Skills {
+		entries[e.Name] = e
+		if d, ok := prior.decision(e.Name); opts.JudgeOnly && ok && d.Decision == DecisionReused {
+			continue // judge-only leaves reused evidence alone
+		}
 		dir := filepath.Join(suiteDir, filepath.FromSlash(e.Dir))
 		plan, mapping, err := loadForRun(dir)
 		if err != nil {
@@ -493,25 +617,85 @@ func RunSuite(ctx context.Context, suiteDir string, opts RunOptions) (SuiteRunSu
 	if err := preflightUnits(ctx, units, opts); err != nil {
 		return SuiteRunSummary{}, err
 	}
+	id := runIdentity(opts)
+	reused := map[string]bool{}
+	sum := empty
+	sum.Skills = len(suite.Skills)
+	if !opts.JudgeOnly {
+		for _, u := range units {
+			if e := entries[u.name]; reusable(suiteDir, e, id) {
+				reused[u.name] = true
+				sum.Reused = append(sum.Reused, SuiteSkillReuse{Name: u.name, SourceSuite: e.ReuseCandidate.SourceSuite,
+					SourceCommit: e.ReuseCandidate.SourceCommit})
+			}
+		}
+	}
+	run := units[:0:0]
+	for _, u := range units {
+		if !reused[u.name] {
+			run = append(run, u)
+		}
+	}
 	prices, err := loadPrices(opts)
 	if err != nil {
 		return SuiteRunSummary{}, err
 	}
-	if err := createRecords(units, opts.JudgeOnly); err != nil {
+	if err := createRecords(run, opts.JudgeOnly); err != nil {
 		return SuiteRunSummary{}, err
 	}
 	b := &budget{max: opts.MaxCostUSD, prices: prices}
-	err = execute(ctx, units, opts, b)
-	sum := SuiteRunSummary{Schema: SuiteRunSchema, Skills: len(units), CostUSD: b.spent, MaxCostUSD: opts.MaxCostUSD,
-		BudgetExceeded: b.exceeded, BudgetReason: b.reason, PerSkill: []SuiteSkillRun{}}
-	for _, u := range units {
+	err = execute(ctx, run, opts, b)
+	sum.CostUSD, sum.BudgetExceeded, sum.BudgetReason = b.spent, b.exceeded, b.reason
+	for _, u := range run {
 		sum.Trials += u.sum.Trials
 		sum.Invalid += u.sum.Invalid
 		sum.Judged += u.sum.Judged
 		sum.JudgeInvalid += u.sum.JudgeInvalid
 		sum.PerSkill = append(sum.PerSkill, SuiteSkillRun{Name: u.name, RunSummary: u.sum})
 	}
-	return sum, err
+	if opts.JudgeOnly {
+		// New judgments no longer match any earlier run manifest, so those
+		// children are never reuse candidates again.
+		return sum, err
+	}
+	completed := time.Now().UTC().Format(time.RFC3339Nano)
+	man := SuiteRunManifest{Schema: SuiteRunManifestSchema, Suite: filepath.Base(suiteDir), Commit: suite.Commit,
+		Identity: id, Decisions: []RunDecision{}, CompletedAt: completed}
+	var errs []error
+	for _, e := range suite.Skills {
+		d := RunDecision{Name: e.Name, Decision: DecisionRun}
+		if reused[e.Name] {
+			d = RunDecision{Name: e.Name, Decision: DecisionReused, SourceSuite: e.ReuseCandidate.SourceSuite,
+				SourceCommit: e.ReuseCandidate.SourceCommit}
+		}
+		man.Decisions = append(man.Decisions, d)
+	}
+	for _, u := range run {
+		if werr := writeRunManifest(u, suiteDir, suite, id, completed); werr != nil {
+			errs = append(errs, fmt.Errorf("skill eval run: %w", werr))
+		}
+	}
+	if werr := writePrivateJSON(filepath.Join(suiteDir, runManifestFile), man); werr != nil {
+		errs = append(errs, fmt.Errorf("skill eval run: %w", werr))
+	}
+	return sum, errors.Join(append([]error{err}, errs...)...)
+}
+
+// runEmptySuite records the no-op run of an empty --affected suite: no
+// preflight, price table, trial or model call. A rerun rewrites it.
+func runEmptySuite(suiteDir string, suite *SuitePlan, opts RunOptions) error {
+	id := runIdentity(opts)
+	id.Harness = "" // not probed: nothing can be reused from an empty run
+	man := SuiteRunManifest{Schema: SuiteRunManifestSchema, Suite: filepath.Base(suiteDir), Commit: suite.Commit,
+		Identity: id, Decisions: []RunDecision{}, CompletedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	p := filepath.Join(suiteDir, runManifestFile)
+	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("skill eval run: %w", err)
+	}
+	if err := writePrivateJSON(p, man); err != nil {
+		return fmt.Errorf("skill eval run: %w", err)
+	}
+	return nil
 }
 
 // SuiteScoreReport is ScoreSuite's result (schema
@@ -525,6 +709,8 @@ type SuiteScoreReport struct {
 	Trials       int               `json:"trials"`
 	Invalid      int               `json:"invalid"`
 	Missing      int               `json:"missing"`
+	RunSkills    []string          `json:"run_skills"`
+	ReusedSkills []string          `json:"reused_skills"`
 	Results      []SuiteSkillScore `json:"results"`
 }
 
@@ -541,43 +727,129 @@ type SuiteSkillScore struct {
 	Missing           int         `json:"missing"`
 	WithSkillPassRate float64     `json:"with_skill_pass_rate"`
 	FailingCases      []string    `json:"failing_cases"`
+	Evidence          Evidence    `json:"evidence"`
 	Score             ScoreReport `json:"score"`
 }
 
+// Evidence is where a suite skill's scored trials come from: this suite's
+// own run, or an earlier suite's passing result it reused.
+type Evidence struct {
+	// Source is DecisionRun or DecisionReused.
+	Source string `json:"source"`
+	// Suite is the producing suite directory's name, Commit its source
+	// root's HEAD at prepare.
+	Suite       string `json:"suite"`
+	Commit      string `json:"commit"`
+	CompletedAt string `json:"completed_at,omitempty"`
+}
+
 // ScoreSuite verifies the suite's frozen child digests, scores every child
-// blind with Score and aggregates them. A tampered suite, child plan, record
-// or judgment is refused (ErrRefused).
+// blind with Score and aggregates them. A reused skill is scored from its
+// copied evidence after the same tamper checks as fresh trials plus its run
+// manifest's digests; a producing run that differs from this suite's run
+// fails the skill (reason reuse-identity-mismatch). A tampered suite, child
+// plan, record, judgment or reused evidence is refused (ErrRefused).
 func ScoreSuite(suiteDir string) (SuiteScoreReport, error) {
 	suite, err := loadSuite(suiteDir)
 	if err != nil {
 		return SuiteScoreReport{}, err
 	}
-	rep := SuiteScoreReport{Schema: SuiteScoreSchema, Skills: len(suite.Skills), Results: []SuiteSkillScore{}}
+	run, err := readSuiteRun(suiteDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return SuiteScoreReport{}, err
+	}
+	rep := SuiteScoreReport{Schema: SuiteScoreSchema, Skills: len(suite.Skills), Results: []SuiteSkillScore{},
+		RunSkills: []string{}, ReusedSkills: []string{}}
+	own := Evidence{Source: DecisionRun, Suite: filepath.Base(suiteDir), Commit: suite.Commit}
+	if run != nil {
+		own.CompletedAt = run.CompletedAt
+	}
 	for _, e := range suite.Skills {
-		sr, err := Score(filepath.Join(suiteDir, filepath.FromSlash(e.Dir)))
-		if err != nil {
-			return SuiteScoreReport{}, err
+		var s SuiteSkillScore
+		if d, ok := run.decision(e.Name); ok && d.Decision == DecisionReused {
+			if s, err = scoreReused(suiteDir, suite, e, run); err != nil {
+				return SuiteScoreReport{}, err
+			}
+			rep.ReusedSkills = append(rep.ReusedSkills, e.Name)
+		} else {
+			sr, err := Score(filepath.Join(suiteDir, filepath.FromSlash(e.Dir)))
+			if err != nil {
+				return SuiteScoreReport{}, err
+			}
+			s = suiteSkillScore(e.Name, sr, own)
+			rep.RunSkills = append(rep.RunSkills, e.Name)
 		}
-		s := SuiteSkillScore{Name: e.Name, Verdict: sr.Verdict, Reason: sr.Reason, Trials: sr.Trials,
-			Invalid: sr.Invalid, Missing: sr.Missing, FailingCases: failingCases(sr), Score: sr}
-		if a := sr.Arms[ArmWithSkill]; a != nil {
-			s.WithSkillPassRate = a.PassRate
-		}
-		s.Passed = sr.Invalid == 0 && sr.Missing == 0 && sr.Arms[ArmWithSkill] != nil &&
-			s.WithSkillPassRate == 1.0 && sr.Verdict != VerdictReject
 		if s.Passed {
 			rep.PassedSkills++
 		} else {
 			rep.FailedSkills++
 		}
-		rep.Trials += sr.Trials
-		rep.Invalid += sr.Invalid
-		rep.Missing += sr.Missing
+		rep.Trials += s.Trials
+		rep.Invalid += s.Invalid
+		rep.Missing += s.Missing
 		rep.Results = append(rep.Results, s)
 	}
 	sort.Slice(rep.Results, func(i, j int) bool { return rep.Results[i].Name < rep.Results[j].Name })
+	sort.Strings(rep.RunSkills)
+	sort.Strings(rep.ReusedSkills)
 	rep.Passed = rep.FailedSkills == 0
 	return rep, nil
+}
+
+func suiteSkillScore(name string, sr ScoreReport, ev Evidence) SuiteSkillScore {
+	s := SuiteSkillScore{Name: name, Verdict: sr.Verdict, Reason: sr.Reason, Trials: sr.Trials,
+		Invalid: sr.Invalid, Missing: sr.Missing, FailingCases: failingCases(sr), Evidence: ev, Score: sr}
+	if a := sr.Arms[ArmWithSkill]; a != nil {
+		s.WithSkillPassRate = a.PassRate
+	}
+	s.Passed = skillPasses(sr)
+	return s
+}
+
+// scoreReused re-verifies and scores a reused skill's copied evidence.
+func scoreReused(suiteDir string, suite *SuitePlan, e SuiteSkillEntry, run *SuiteRunManifest) (SuiteSkillScore, error) {
+	dir, m, err := verifyReusedCopy(suiteDir, e)
+	if err != nil {
+		return SuiteSkillScore{}, err
+	}
+	sr, err := Score(dir)
+	if err != nil {
+		return SuiteSkillScore{}, err
+	}
+	s := suiteSkillScore(e.Name, sr, Evidence{Source: DecisionReused, Suite: m.Suite, Commit: m.SuiteCommit, CompletedAt: m.CompletedAt})
+	match := m.Identity.known() && m.Identity == run.Identity
+	if match && run.Identity.Model == "" {
+		match = sameFreshModel(suiteDir, suite, run, dir)
+	}
+	if !match {
+		s.Passed, s.Reason = false, ReasonReuseIdentityMismatch
+	}
+	return s, nil
+}
+
+// sameFreshModel reports, for a run without --model, whether every fresh
+// trial of this suite reported the model the reused evidence ran on. A
+// suite that ran no fresh trial has nothing to compare.
+func sameFreshModel(suiteDir string, suite *SuitePlan, run *SuiteRunManifest, reusedDir string) bool {
+	want, _, ok := candidateModels(reusedDir)
+	if !ok {
+		return false
+	}
+	for _, e := range suite.Skills {
+		if d, _ := run.decision(e.Name); d.Decision != DecisionRun {
+			continue
+		}
+		trial, _, err := observedModels(filepath.Join(suiteDir, filepath.FromSlash(e.Dir)))
+		if err != nil {
+			return false
+		}
+		for m := range trial {
+			if m != want {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // failingCases are the case IDs of with_skill trials that did not pass.
@@ -605,6 +877,12 @@ func (r SuiteScoreReport) Text() string {
 			state = "FAIL"
 		}
 		fmt.Fprintf(&b, "  %-4s %-40s with_skill pass %.2f  verdict %s", state, s.Name, s.WithSkillPassRate, s.Verdict)
+		if s.Evidence.Source == DecisionReused {
+			fmt.Fprintf(&b, "  reused %s@%s", s.Evidence.Suite, shortCommit(s.Evidence.Commit))
+		}
+		if s.Reason == ReasonReuseIdentityMismatch {
+			b.WriteString("  " + ReasonReuseIdentityMismatch)
+		}
 		if s.Invalid+s.Missing > 0 {
 			fmt.Fprintf(&b, "  %d invalid, %d missing", s.Invalid, s.Missing)
 		}

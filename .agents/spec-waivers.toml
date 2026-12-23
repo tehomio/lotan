@@ -111,3 +111,19 @@ reason = "browser-ui: Playwright with axe-core (internal/hubui/web/e2e/ops-scree
 [[waiver]]
 spec_ref = "openspec/specs/lotan/payload/spec.md#Epic acceptance runs required path-triggered `lotan-qa-verify` step"
 reason = "workflow-definition: the lotan skill/workflow eval gate (`lotan skill eval`, mise run go:skills:lint) verifies the lotan-epic-acceptance workflow and formula per docs/testing.md; a Go IT over workflow prose would be a fake prose test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/cli/spec.md#`lotan skill eval prepare` supports corpus selection and blast-radius expansion"
+reason = "go-unit: verified by internal/skilleval suite_test.go/reuse_test.go (fake runner, temp git repos with refs/remotes/origin/main) and internal/cli/skill_cmd_test.go; the model path is covered by the skill eval gate; no scheduler seam. Reuse needs a stamped or clean-VCS runner version, which the unstamped itest binary built from a possibly dirty checkout cannot provide deterministically"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims"
+reason = "go-unit: verified by internal/skilleval suite_test.go/reuse_test.go (fake runner) and internal/cli/skill_cmd_test.go; the model path is covered by the skill eval gate; no scheduler seam. Reuse needs a stamped or clean-VCS runner version, which the unstamped itest binary built from a possibly dirty checkout cannot provide deterministically"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/cli/spec.md#`lotan skill eval score` aggregates suite verdicts and enforces tamper checks"
+reason = "go-unit: verified by internal/skilleval suite_test.go/reuse_test.go (fake runner) and internal/cli/skill_cmd_test.go; the model path is covered by the skill eval gate; no scheduler seam. Reuse needs a stamped or clean-VCS runner version, which the unstamped itest binary built from a possibly dirty checkout cannot provide deterministically"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results"
+reason = "go-unit: verified by internal/skilleval reuse_test.go (fake runner) and internal/cli/skill_cmd_test.go; the model path is covered by the skill eval gate; no scheduler seam. Reuse needs a stamped or clean-VCS runner version, which the unstamped itest binary built from a possibly dirty checkout cannot provide deterministically"
