@@ -15,8 +15,11 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/doltbeads"
+	"github.com/tehomio/lotan/internal/hubcloseout"
 	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/hubstore"
+	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 )
 
@@ -171,10 +174,14 @@ type HubDefectsAdapter struct {
 	Webhooks *DefectWebhookRegistry
 	// PostDeploy runs soak-breach rollbacks; nil leaves them to a human.
 	PostDeploy *hubserver.PostDeploy
+	// Mirrors reads a deployed commit's merge subject for origin
+	// correlation; nil skips that source.
+	Mirrors *hubcloseout.Mirrors
 }
 
 var (
 	_ supervisorflows.DefectBeads     = (*HubDefectsAdapter)(nil)
+	_ supervisorflows.DefectsOrigins  = (*HubDefectsAdapter)(nil)
 	_ supervisorflows.DefectsRollback = (*hubDefectsRollback)(nil)
 )
 
@@ -312,6 +319,61 @@ func (a *HubDefectsAdapter) DefectBeadClosed(ctx context.Context, t supervisorfl
 		return false, fmt.Errorf("defect beads: %w", err)
 	}
 	return status == "closed", nil
+}
+
+// defectOriginTracker is the optional tracker read surface origin
+// correlation uses; *doltbeads.Client implements it.
+type defectOriginTracker interface {
+	Show(beadID string) (beads.Record, error)
+	List(filter doltbeads.ListFilter) ([]beads.Record, error)
+}
+
+var _ defectOriginTracker = (*doltbeads.Client)(nil)
+
+// originLookupTimeout bounds reading a deployed commit's merge subject.
+const originLookupTimeout = 20 * time.Second
+
+// originDeployBeadScan bounds the deploy beads read for approval
+// attestations naming a deployed commit.
+const originDeployBeadScan = 500
+
+// DeployOrigin implements supervisorflows.DefectsOrigins over the
+// repository's Dolt tracker and git mirror: the soak's deploy bead, a deploy
+// bead whose approval attestation names the commit, and the deployed merge
+// commit's subject, each confirmed in the tracker and walked to its epic.
+func (a *HubDefectsAdapter) DeployOrigin(ctx context.Context, t supervisorflows.DefectsTarget, q supervisorflows.DeployOriginQuery) (supervisorflows.DeployOrigin, error) {
+	cli, repo, err := a.tracker(ctx, t.RepoID)
+	if err != nil {
+		return supervisorflows.DeployOrigin{}, err
+	}
+	tr, ok := cli.(defectOriginTracker)
+	if !ok {
+		return supervisorflows.DeployOrigin{}, nil
+	}
+	src := supervisorflows.DeployOriginSources{
+		Show: tr.Show,
+		DeployBeads: func() ([]beads.Record, error) {
+			return tr.List(doltbeads.ListFilter{Statuses: []string{"all"}, Label: selection.DeployLabel, Limit: originDeployBeadScan})
+		},
+		IDPrefix: repo.DoltPrefix,
+	}
+	if a.Mirrors != nil {
+		src.CommitSubject = func(sha string) (string, error) {
+			mctx, cancel := context.WithTimeout(ctx, originLookupTimeout)
+			defer cancel()
+			var subject string
+			err := a.Mirrors.WithContext(mctx, repo, func(path string, runner process.Runner) error {
+				res, err := runner.Run([]string{"git", "-C", path, "log", "-1", "--format=%s", sha + "^{commit}", "--"}, process.Options{Timeout: originLookupTimeout})
+				if err != nil {
+					return err
+				}
+				subject = strings.TrimSpace(res.Stdout)
+				return nil
+			})
+			return subject, err
+		}
+	}
+	return supervisorflows.CorrelateDeployOrigin(src, q)
 }
 
 // AdoptAlertBead finds the open alert bead AlertsFlow would have matched to

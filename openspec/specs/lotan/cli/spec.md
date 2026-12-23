@@ -959,11 +959,11 @@ Every CLI JSON document schema SHALL use the `lotan.*/v1` prefix (`lotan.drain.s
 - **THEN** the command prints the config error to stderr and exits with code `2`
 
 ### Requirement: Unified read-only `lotan supervisor plugins [--json]` command
-`lotan supervisor` SHALL accept `plugins [--json]` (and `lotan --json supervisor plugins`). It SHALL be read-only, resolve layered repo config inside a git repo or with `--repo`/`--config` (else `config.LoadSupervisor(home)` with `scope: "user"`), and emit `"lotan.supervisor.plugins/v1"` JSON or scrubbed text listing all seven built-in plugins alphabetically followed by custom plugins alphabetically.
+`lotan supervisor` SHALL accept `plugins [--json]` (and `lotan --json supervisor plugins`). It SHALL be read-only, resolve layered repo config inside a git repo or with `--repo`/`--config` (else `config.LoadSupervisor(home)` with `scope: "user"`), and emit `"lotan.supervisor.plugins/v1"` JSON or scrubbed text listing all nine built-in plugins alphabetically followed by custom plugins alphabetically.
 
 #### Scenario: Unified JSON output surfaces built-in and custom plugins with effective state
 - **WHEN** `lotan --repo <root> supervisor plugins --json` runs with `[supervisor.closeout] enabled = true` and an enabled custom plugin `[supervisor.plugins.backups]` with `skill = "~/skills/backups.md"`
-- **THEN** stdout is valid JSON with `schema: "lotan.supervisor.plugins/v1"`, `scope: "repo"`, `repo_root: <root>`, all seven built-in plugins sorted by `name` (with `closeout` having `enabled: true, active: true, kind: "builtin", cli_verb: "closeout"` and the other six having `enabled: false, active: false`), followed by `backups` (`kind: "custom", enabled: true, active: true`, expanded `skill` path, and `config`), and exit code `0`
+- **THEN** stdout is valid JSON with `schema: "lotan.supervisor.plugins/v1"`, `scope: "repo"`, `repo_root: <root>`, all nine built-in plugins sorted by `name` (with `closeout` having `enabled: true, active: true, kind: "builtin", cli_verb: "closeout"` and the other eight having `enabled: false, active: false`), followed by `backups` (`kind: "custom", enabled: true, active: true`, expanded `skill` path, and `config`), and exit code `0`
 
 #### Scenario: Outside-git invocation falls back to user-global scope
 - **WHEN** `lotan supervisor plugins --json` runs outside any git repository without `--repo` or `--config`
@@ -974,7 +974,7 @@ Every CLI JSON document schema SHALL use the `lotan.*/v1` prefix (`lotan.drain.s
 - **THEN** the command prints the config error to stderr and exits with code `2`
 
 ### Requirement: Dedicated read-only `lotan supervisor <verb> [--json]` subcommands for every built-in plugin
-`lotan supervisor` SHALL provide read-only subcommands for all seven built-in plugins (`alerts`, `renovate`, `closeout`, `deploy`, `self-release`, `vault`, `host-hygiene`), each emitting `"lotan.supervisor.<verb>/v1"` JSON or compact text, resolving repo vs user scope without creating files, and exiting `2` on invalid or committed-layer config.
+`lotan supervisor` SHALL provide read-only subcommands for all nine built-in plugins (`alerts`, `renovate`, `closeout`, `deploy`, `self-release`, `vault`, `host-hygiene`, `unblock`, `defects`), each emitting `"lotan.supervisor.<verb>/v1"` JSON or compact text, resolving repo vs user scope without creating files, and exiting `2` on invalid or committed-layer config.
 
 #### Scenario: Each new built-in plugin subcommand emits its versioned JSON schema
 - **WHEN** `lotan --repo <root> supervisor <verb> --json` runs for each of `closeout`, `deploy`, `self-release`, `vault`, and `host-hygiene`
@@ -1157,10 +1157,10 @@ The CLI SHALL provide a read-only `lotan supervisor unblock [--json]` subcommand
 - **THEN** text output prints the 1-line progress summary (`<id> [<kind>] <closed>/<total> closed, <workable> workable, <blocked> blocked, <needs-human> need a person`) followed by two-space indented `closeout:` (via `drainstatus.Closeout.Line()`, even when `progress` is nil), `blocked:`, `needs-human:`, `no-auto:`, `post-merge:`, and `wedged:` lines as present, and `--json` emits `HubDrainList` protojson with `progress.postMerge`, `progress.wedged`, `progress.wedgedReason`, and `closeout`
 
 ### Requirement: Complete production backings in `lotan supervisor run`
-`lotan supervisor run` SHALL wire production adapters for all eight built-in supervisor plugins (`closeout`, `unblock`, `deploy`, `self_release`, `alerts` with OIDC and beads, `renovate` with fix beads and multi-repo `ClientID`, `vault`, and `host_hygiene`), `StatusCollector`, durable approvals, `LivePluginRegistry` in repo and user scopes, and `CustomPluginFlow` for custom `command` hooks.
+`lotan supervisor run` SHALL wire production adapters for all nine built-in supervisor plugins (`closeout`, `unblock`, `deploy`, `self_release`, `alerts` with OIDC and beads, `renovate` with fix beads and multi-repo `ClientID`, `vault`, `host_hygiene`, and `defects` with its standalone defect store, defect beads and inbound revert poll), `StatusCollector`, durable approvals, `LivePluginRegistry` in repo and user scopes, and `CustomPluginFlow` for custom `command` hooks.
 
 #### Scenario: Every enabled built-in plugin runs with wired production adapters
-- **WHEN** all eight built-in supervisor plugins and `status_interval_sec` are enabled in `lotan supervisor run`
+- **WHEN** all nine built-in supervisor plugins and `status_interval_sec` are enabled in `lotan supervisor run`
 - **THEN** `ValidateRunnerWiring` passes in both repository and user scopes with non-nil production backings for every plugin, `StatusCollector`, and `LivePluginRegistry`
 
 ### Requirement: Fail-fast startup invariant for static defects with non-fatal transient outages

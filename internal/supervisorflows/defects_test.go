@@ -433,3 +433,105 @@ func TestDefectsStaleFiringEventDoesNotReopenAFixedDefect(t *testing.T) {
 		t.Fatalf("stale repeat = %+v with %d beads, want the defect left resolved", res, len(h.beads.Specs()))
 	}
 }
+
+// defectOrigin decodes a filed spec's metadata.defect_origin, nil when absent.
+func defectOrigin(t *testing.T, spec DefectBeadSpec) *defects.Origin {
+	t.Helper()
+	var meta map[string]json.RawMessage
+	if err := json.Unmarshal(spec.Metadata, &meta); err != nil {
+		t.Fatalf("metadata %s: %v", spec.Metadata, err)
+	}
+	raw, ok := meta[defects.OriginMetadataKey]
+	if !ok {
+		return nil
+	}
+	var o defects.Origin
+	if err := json.Unmarshal(raw, &o); err != nil {
+		t.Fatalf("defect_origin %s: %v", raw, err)
+	}
+	return &o
+}
+
+func TestDefectsAttributeTheirBeadToTheDeployedEpicOrFallBackToTheCommit(t *testing.T) {
+	const (
+		epic     = "app-epic1"
+		shaEpic  = "aaaaaaa1111111111111111111111111111111aa"
+		shaNone  = "bbbbbbb2222222222222222222222222222222bb"
+		soakEpic = "ccccccc3333333333333333333333333333333cc"
+		soakNone = "ddddddd4444444444444444444444444444444dd"
+	)
+	mapped := DeployOrigin{Epic: epic, Via: OriginViaDeployBead}
+	healthy := func(id, sha, bead string) hubstore.DeploySoak {
+		return hubstore.DeploySoak{
+			SoakID: id, DeploySHA: sha, DeployBeadID: bead, Status: string(defects.SoakHealthy),
+			StartedAt: testNow.Add(-2 * time.Hour), SoakEndsAt: testNow.Add(-time.Hour),
+		}
+	}
+	soaking := func(sha, bead string) hubstore.DeploySoak {
+		return hubstore.DeploySoak{
+			SoakID: "s-live", DeploySHA: sha, DeployBeadID: bead, PreviousSHA: "0011223344", Status: string(defects.SoakSoaking),
+			ErrorThreshold: 1, StartedAt: testNow.Add(-time.Minute), SoakEndsAt: testNow.Add(10 * time.Minute),
+		}
+	}
+	cases := []struct {
+		name      string
+		soak      *hubstore.DeploySoak
+		deploySHA string
+		err       error
+		// wantEpic is the caused-by epic; "" wants the fallback on wantCommit
+		// (or, when wantCommit is "", no origin at all).
+		wantEpic, wantCommit string
+		wantBeadQuery        string
+	}{
+		{name: "ingest maps the deploy bead to its epic", soak: new(healthy("s-old", shaEpic, "app-dep1")), deploySHA: shaEpic,
+			wantEpic: epic, wantCommit: shaEpic, wantBeadQuery: "app-dep1"},
+		{name: "ingest falls back to the commit", deploySHA: shaNone, wantCommit: shaNone},
+		{name: "soak regression maps the deploy bead to its epic", soak: new(soaking(soakEpic, "app-dep2")),
+			wantEpic: epic, wantCommit: soakEpic, wantBeadQuery: "app-dep2"},
+		{name: "soak regression falls back to the commit", soak: new(soaking(soakNone, "")), wantCommit: soakNone},
+		{name: "a failed correlation still files the fallback", deploySHA: shaEpic, err: errors.New("tracker down"), wantCommit: shaEpic},
+		{name: "a defect with no deploy commit stays unattributed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newDfHarness(t, nil)
+			origins := &FakeDefectsOrigins{
+				ByBead: map[string]DeployOrigin{"app-dep1": mapped, "app-dep2": mapped},
+				Err:    c.err,
+			}
+			h.flow.Origins = origins
+			if c.soak != nil {
+				h.soak(*c.soak)
+			}
+			res := h.ingest(h.event("checkout 500", "HTTP500", "p1", c.deploySHA))
+			specs := h.beads.Specs()
+			if res.BeadID == "" || len(specs) != 1 {
+				t.Fatalf("result %+v with %d beads, want the forward-fix bead filed", res, len(specs))
+			}
+			spec, origin := specs[0], defectOrigin(t, specs[0])
+			legacy := slices.Contains(spec.Labels, defects.LabelLegacyUnattributed)
+			switch {
+			case c.wantEpic != "":
+				if !slices.Equal(spec.CausedBy, []string{c.wantEpic}) || legacy || origin == nil ||
+					origin.OriginEpic != c.wantEpic || origin.OriginCommit != c.wantCommit || origin.OriginConfidence != defects.ConfidenceCorrelated {
+					t.Fatalf("bead caused-by %v, labels %v, origin %+v; want caused-by %s correlated at %s", spec.CausedBy, spec.Labels, origin, c.wantEpic, c.wantCommit)
+				}
+			case c.wantCommit != "":
+				if len(spec.CausedBy) != 0 || !legacy || origin == nil || origin.OriginEpic != "" ||
+					origin.OriginCommit != c.wantCommit || origin.OriginConfidence != defects.ConfidenceLegacy {
+					t.Fatalf("bead caused-by %v, labels %v, origin %+v; want the legacy-unattributed fallback on %s", spec.CausedBy, spec.Labels, origin, c.wantCommit)
+				}
+			default:
+				if len(spec.CausedBy) != 0 || legacy || origin != nil {
+					t.Fatalf("bead caused-by %v, labels %v, origin %+v; want no attribution", spec.CausedBy, spec.Labels, origin)
+				}
+			}
+			if c.wantBeadQuery != "" && !slices.ContainsFunc(origins.Queries, func(q DeployOriginQuery) bool { return q.DeployBeadID == c.wantBeadQuery }) {
+				t.Errorf("correlation queries %+v, want the soak's deploy bead %s", origins.Queries, c.wantBeadQuery)
+			}
+			if d := h.defect(res.Fingerprint); d.OriginEpic != c.wantEpic || d.OriginCommit != c.wantCommit {
+				t.Errorf("stored origin %s/%s, want %s/%s", d.OriginEpic, d.OriginCommit, c.wantEpic, c.wantCommit)
+			}
+		})
+	}
+}

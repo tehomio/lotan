@@ -342,12 +342,14 @@ func decodeJSON(t testing.TB, what, raw string, v any) {
 
 func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-622
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-01",
 		Boundary: "supervisor",
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#Complete production backings in `lotan supervisor run`",
 			"openspec/specs/lotan/cli/spec.md#Fail-fast startup invariant for static defects with non-fatal transient outages",
+			"openspec/specs/lotan/configuration/spec.md#Unified standalone user-global supervisor loader",
 		},
 		Invariant:      "wiring:supervisor-backings",
 		RegressionBead: "lotan-9fmf",
@@ -387,8 +389,10 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 				_, r := vault.Counts()
 				return r > renewedBefore
 			})
-			if st := w.state(); st.SupervisorID != id || len(st.ActivePlugins) == 0 {
-				t.Errorf("%s scope: runtime state supervisor %q with active plugins %+v; want %s with the enabled plugins", label, st.SupervisorID, st.ActivePlugins, id)
+			if st := w.state(); st.SupervisorID != id || !slices.ContainsFunc(st.ActivePlugins, func(p supervisorrun.ActivePlugin) bool {
+				return p.Name == "defects" && p.Enabled
+			}) {
+				t.Errorf("%s scope: runtime state supervisor %q with active plugins %+v; want %s with the enabled plugins, defects among them", label, st.SupervisorID, st.ActivePlugins, id)
 			}
 			p.terminate()
 			if out := p.Output(); strings.Contains(out, "not wired") {
@@ -430,7 +434,7 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	}
 }
 
-// supAllPluginsConfig enables all eight built-in plugins and one custom
+// supAllPluginsConfig enables all nine built-in plugins and one custom
 // plugin with a deterministic command hook. A non-empty harness selects it
 // explicitly; "" keeps the built-in default.
 func supAllPluginsConfig(w *supWorld, vaultURL, skill, srcRepo, harness string) string {
@@ -466,6 +470,9 @@ token_file = "` + filepath.Join(w.Root, "vault-token") + `"
 [supervisor.host_hygiene]
 enabled = true
 tmp_dir = "` + filepath.Join(w.Root, "tmp") + `"
+
+[supervisor.defects]
+enabled = true
 
 [supervisor.plugins.backups]
 enabled = true
@@ -827,6 +834,7 @@ func (w *supWorld) promptPanes(liveOnly bool) []string {
 
 func TestITSup07RenovateAndCloseoutFlows(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=pr-622
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-SUP-07",
 		Boundary: "supervisor",
@@ -1086,6 +1094,9 @@ func TestITSup09DefectsPluginCLIAndHostRollback(t *testing.T) {
 			"openspec/specs/lotan/cli/spec.md#Operator defect inspection, ingest, retro, and breaker resume CLI",
 			"openspec/specs/lotan/cli/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI",
 			"openspec/specs/lotan/configuration/spec.md#Local-only [supervisor.defects] and [update] rollback/soak policy",
+			"openspec/specs/lotan/cli/spec.md#Unified read-only `lotan supervisor plugins [--json]` command",
+			"openspec/specs/lotan/cli/spec.md#Dedicated read-only `lotan supervisor <verb> [--json]` subcommands for every built-in plugin",
+			"openspec/specs/lotan/configuration/spec.md#Unified local-only built-in supervisor plugin tables",
 		},
 	})
 	w := newSupWorld(t, ctx, nil, nil)

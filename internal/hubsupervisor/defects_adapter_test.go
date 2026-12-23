@@ -2,6 +2,7 @@ package hubsupervisor_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -291,5 +292,95 @@ func TestDefectsRollbackReportsARollbackWhosePostVerifyErroredAsFailed(t *testin
 	}
 	if verdict := defects.FailedRollbackBreaker(out); !verdict.Failed || !verdict.HaltRepo {
 		t.Fatalf("outcome %+v gives verdict %+v, want a failed rollback that halts the repo", out, verdict)
+	}
+}
+
+// TestDeployRegressionBeadIsAttributedToTheDeployedEpicOrFallsBack: a deploy
+// regression handed to the hosted defects flow files its forward-fix bead in
+// the Dolt tracker linked caused-by to the epic its deploy bead (or the
+// approval attestation naming its commit) belongs to, with
+// metadata.defect_origin; a deploy that maps to no epic falls back to
+// origin_commit plus legacy-unattributed.
+func TestDeployRegressionBeadIsAttributedToTheDeployedEpicOrFallsBack(t *testing.T) {
+	attestation, _ := json.Marshal(map[string]any{supervisorflows.DeployAttestationMetadataKey: map[string]any{
+		"schema": supervisorflows.DeployAttestationSchema, "verdict": "approved", "scope": map[string]any{"commit": shaB},
+	}})
+	for _, c := range []struct {
+		name, bead, sha string
+		wantEpic        string
+	}{
+		{name: "the soak's deploy bead", bead: "r1-deploy", sha: shaA, wantEpic: "r1-epic"},
+		{name: "a deploy attestation naming the commit", sha: shaB, wantEpic: "r1-epic"},
+		{name: "no epic falls back to the commit", sha: "cccccccccccccccccccccccccccccccccccccccc"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := newStore(t)
+			tracker := newFakeDoltTracker("r1",
+				beads.Record{ID: "r1-epic", Title: "Checkout revamp", IssueType: "epic"},
+				beads.Record{ID: "r1-deploy", Title: "Deploy checkout", IssueType: "task", Parent: "r1-epic", Labels: []string{"deploy"}},
+				beads.Record{ID: "r1-deploy2", Title: "Deploy checkout again", IssueType: "task", Parent: "r1-epic", Labels: []string{"deploy"},
+					Status: beads.StatusClosed, Metadata: attestation},
+			)
+			policy := config.DefaultSupervisorDefects()
+			policy.DrainMode = config.AlertDrainBeadOnly
+			adapter := &hubsupervisor.HubDefectsAdapter{
+				Repos:    st,
+				Trackers: func(hubstore.Repo) (hubsupervisor.DefectBeadTracker, error) { return tracker, nil },
+				Policy:   policy,
+			}
+			cfg := config.DefaultSupervisor()
+			cfg.Defects.Enabled, cfg.Defects.DrainMode = true, config.AlertDrainBeadOnly
+			h := newHost(t, hubsupervisor.Options{
+				Config:  cfg,
+				Flows:   []supervisorflows.Flow{&supervisorflows.DefectsFlow{Store: st, Beads: adapter, Origins: adapter, Targets: adapter.Targets}},
+				Defects: adapter,
+				Sink:    &fakeSink{},
+			})
+			now := time.Now().UTC()
+			done := now
+			soak := hubstore.DeploySoak{
+				SoakID: "soak-1", HubRepoID: repoID, Adapter: "k8s", DeployBeadID: c.bead, DeploySHA: c.sha, PreviousSHA: "good-old",
+				Status: string(defects.SoakRolledBack), StartedAt: now, SoakEndsAt: now, CompletedAt: &done, ErrorThreshold: 1,
+			}
+			if err := st.UpsertDeploySoak(ctx, soak); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.DeployRegression(ctx, repoID, soak, "post-deploy verify_command failed"); err != nil {
+				t.Fatal(err)
+			}
+			list, err := st.ListDefects(ctx, hubstore.DefectFilter{HubRepoID: repoID})
+			if err != nil || len(list) != 1 || list[0].BeadID == "" {
+				t.Fatalf("defects = %+v, %v; want one deploy regression with a forward-fix bead", list, err)
+			}
+			bead, err := tracker.Show(list[0].BeadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var causedBy []string
+			for _, d := range bead.Dependencies {
+				if d.Type == beads.CausedByDependency {
+					causedBy = append(causedBy, d.DependsOnID)
+				}
+			}
+			var meta struct {
+				Origin defects.Origin `json:"defect_origin"`
+			}
+			if err := json.Unmarshal(bead.Metadata, &meta); err != nil {
+				t.Fatalf("bead metadata %s: %v", bead.Metadata, err)
+			}
+			legacy := slices.Contains(bead.Labels, defects.LabelLegacyUnattributed)
+			if c.wantEpic != "" {
+				if !slices.Equal(causedBy, []string{c.wantEpic}) || legacy || meta.Origin.OriginEpic != c.wantEpic ||
+					meta.Origin.OriginCommit != c.sha || meta.Origin.OriginConfidence != defects.ConfidenceCorrelated {
+					t.Fatalf("bead caused-by %v, labels %v, origin %+v; want caused-by %s correlated at %s", causedBy, bead.Labels, meta.Origin, c.wantEpic, c.sha)
+				}
+				return
+			}
+			if len(causedBy) != 0 || !legacy || meta.Origin.OriginEpic != "" ||
+				meta.Origin.OriginCommit != c.sha || meta.Origin.OriginConfidence != defects.ConfidenceLegacy {
+				t.Fatalf("bead caused-by %v, labels %v, origin %+v; want the legacy-unattributed fallback on %s", causedBy, bead.Labels, meta.Origin, c.sha)
+			}
+		})
 	}
 }

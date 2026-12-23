@@ -62,6 +62,10 @@ const (
 	LabelGuardrailTier2     = "guardrail:tier2"
 )
 
+// OriginMetadataKey is the bead metadata key a lotan.defect.origin/v1
+// attribution is recorded under.
+const OriginMetadataKey = "defect_origin"
+
 // Wake kinds and suppression reasons the breakers emit.
 const (
 	WakeStormPaused    = "defect-storm-paused"

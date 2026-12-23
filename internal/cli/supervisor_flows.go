@@ -19,6 +19,7 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/hubstore"
 	"github.com/tehomio/lotan/internal/process"
+	"github.com/tehomio/lotan/internal/selection"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 	"github.com/tehomio/lotan/internal/supervisorrun"
@@ -101,6 +102,7 @@ func newSupervisorFlowKitWithStore(cfg config.Config, home string, server config
 		unblockSource.Digests = digests
 	}
 
+	defectBeads := &bdDefectBeads{}
 	flows := []supervisorflows.Flow{
 		&supervisorflows.CloseoutFlow{
 			Source: &prodCloseoutSource{targets: targets, logf: logf},
@@ -116,7 +118,8 @@ func newSupervisorFlowKitWithStore(cfg config.Config, home string, server config
 			Approvals: approvals,
 		},
 		&supervisorflows.DefectsFlow{
-			Beads:   &bdDefectBeads{},
+			Beads:   defectBeads,
+			Origins: defectBeads,
 			Reverts: gitDefectReverts{run: process.Default},
 			Targets: defectsTargets(targets, &defectsStores{}),
 		},
@@ -267,7 +270,46 @@ func (s *defectsStores) open(ctx context.Context, root string) (string, hubstore
 // status.
 type bdDefectBeads struct{ repoBeads }
 
-var _ supervisorflows.DefectBeads = (*bdDefectBeads)(nil)
+var (
+	_ supervisorflows.DefectBeads    = (*bdDefectBeads)(nil)
+	_ supervisorflows.DefectsOrigins = (*bdDefectBeads)(nil)
+)
+
+// defectOriginTimeout bounds reading a deployed commit's subject.
+const defectOriginTimeout = 10 * time.Second
+
+// DeployOrigin implements supervisorflows.DefectsOrigins over the
+// repository's bd tracker and local checkout: the soak's deploy bead, an
+// unfinished deploy bead whose approval attestation names the commit, and
+// the deployed merge commit's subject, each confirmed with bd and walked to
+// its epic.
+func (b *bdDefectBeads) DeployOrigin(_ context.Context, t supervisorflows.DefectsTarget, q supervisorflows.DeployOriginQuery) (supervisorflows.DeployOrigin, error) {
+	cli, dir, err := b.client(t.RepoRoot)
+	if err != nil {
+		return supervisorflows.DeployOrigin{}, fmt.Errorf("defect origin: %w", err)
+	}
+	runner := b.Runner
+	if runner == nil {
+		runner = process.Default
+	}
+	src := supervisorflows.DeployOriginSources{
+		Show: cli.Show,
+		DeployBeads: func() ([]beads.Record, error) {
+			open, err := cli.Unfinished()
+			return slices.DeleteFunc(open, func(r beads.Record) bool {
+				return !selection.IsDeployBead(selection.Candidate{Labels: r.Labels})
+			}), err
+		},
+		IDPrefix: trackerPrefix(dir),
+	}
+	if t.RepoRoot != "" {
+		src.CommitSubject = func(sha string) (string, error) {
+			res, err := runner.Run([]string{"git", "-C", t.RepoRoot, "log", "-1", "--format=%s", sha + "^{commit}", "--"}, process.Options{Timeout: defectOriginTimeout})
+			return strings.TrimSpace(res.Stdout), err
+		}
+	}
+	return supervisorflows.CorrelateDeployOrigin(src, q)
+}
 
 // FileDefectBead implements supervisorflows.DefectBeads. Every value rides in
 // one "--flag=value" word, so a title that starts with a hyphen is still only

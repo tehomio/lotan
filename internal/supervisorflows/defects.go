@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -158,6 +159,9 @@ type DefectsFlow struct {
 	Rollback DefectsRollback
 	// Reverts polls inbound reverts; nil disables the poll.
 	Reverts DefectsRevertSource
+	// Origins correlates a defect's deploy with its originating epic; nil
+	// leaves every deployed defect on the legacy-unattributed fallback.
+	Origins DefectsOrigins
 	// Targets lists the repositories to watch each tick. When nil the flow
 	// watches env.RepoRoot with env.Config.Defects.
 	Targets func(ctx context.Context) ([]DefectsTarget, error)
@@ -487,6 +491,9 @@ func (r *defectsRun) ingest(ctx context.Context, ev defects.Event) (DefectsInges
 	if !isNew {
 		r.applyRecurrence(ctx, &d, ev)
 	}
+	if d.BeadID == "" {
+		r.attribute(ctx, &d)
+	}
 
 	r.recordSighting(fp)
 	r.evaluateStorm()
@@ -733,6 +740,10 @@ func (r *defectsRun) drain(ctx context.Context, d *hubstore.Defect, ev *defects.
 		})
 		return
 	}
+	if d.OriginEpic == "" && d.OriginBead == "" && d.OriginCommit == "" {
+		// A defect recorded before its attribution ran (a held drain).
+		r.attribute(ctx, d)
+	}
 	spec, err := r.beadSpec(*d, ev)
 	if err != nil {
 		logf(r.env, "defects: %s: building bead for %s: %v", r.t.RepoID, d.DefectID, err)
@@ -827,11 +838,9 @@ func (r *defectsRun) beadSpec(d hubstore.Defect, ev *defects.Event) (DefectBeadS
 	meta := map[string]any{"defect_id": d.DefectID, "fingerprint": d.Fingerprint, "hub_repo_id": d.HubRepoID}
 	var causedBy []string
 	if origin.Validate() == nil {
-		meta["defect_origin"] = origin
+		meta[defects.OriginMetadataKey] = origin
 		labels = append(labels, origin.Labels()...)
-		if origin.OriginEpic != "" {
-			causedBy = []string{origin.OriginEpic}
-		}
+		causedBy = OriginCausedBy(origin)
 	}
 	raw, err := json.Marshal(meta)
 	if err != nil {
@@ -846,6 +855,72 @@ func (r *defectsRun) beadSpec(d hubstore.Defect, ev *defects.Event) (DefectBeadS
 		CausedBy:    causedBy,
 		Metadata:    raw,
 	}, nil
+}
+
+// OriginCausedBy is the caused-by target of an attributed origin: its epic,
+// else the originating bead itself; none for the legacy fallback.
+func OriginCausedBy(o defects.Origin) []string {
+	if o.OriginConfidence == defects.ConfidenceLegacy {
+		return nil
+	}
+	for _, id := range []string{o.OriginEpic, o.OriginBead} {
+		if beads.ValidID(id) {
+			return []string{id}
+		}
+	}
+	return nil
+}
+
+// attribute correlates an unattributed defect with its originating epic from
+// the deploy it fired against: the commit an inbound revert named or the
+// defect's deploy_sha, and the deploy bead of the soak that shipped it. An
+// epic or bead the tracker confirms makes the origin "correlated"; a deploy
+// that maps to none falls back to origin_commit plus legacy-unattributed. A
+// defect with no deploy commit stays unattributed until its retro confirms
+// one. A failed lookup is logged and never stops the defect being filed.
+func (r *defectsRun) attribute(ctx context.Context, d *hubstore.Defect) {
+	if d.OriginEpic != "" || d.OriginBead != "" {
+		return
+	}
+	commit := cmp.Or(d.OriginCommit, d.DeploySHA)
+	q := DeployOriginQuery{DeploySHA: commit}
+	if commit != "" || d.SoakID != "" {
+		soaks, err := r.store.ListDeploySoaks(ctx, r.t.RepoID, defectsSoakScan)
+		if err != nil {
+			logf(r.env, "defects: %s: reading soaks for %s: %v", r.t.RepoID, d.DefectID, err)
+		}
+		for _, s := range soaks {
+			if (d.SoakID != "" && s.SoakID == d.SoakID) || (d.SoakID == "" && sameCommit(s.DeploySHA, commit)) {
+				q.DeployBeadID = s.DeployBeadID
+				if q.DeploySHA == "" {
+					q.DeploySHA = s.DeploySHA
+				}
+				break
+			}
+		}
+	}
+	if q.DeploySHA == "" && q.DeployBeadID == "" {
+		return
+	}
+	var origin DeployOrigin
+	if r.f.Origins != nil {
+		o, err := r.f.Origins.DeployOrigin(ctx, r.t, q)
+		if err != nil {
+			logf(r.env, "defects: %s: correlating the origin of %s: %v", r.t.RepoID, d.DefectID, err)
+		}
+		if o.Found() && (o.Epic == "" || beads.ValidID(o.Epic)) && (o.Bead == "" || beads.ValidID(o.Bead)) {
+			origin = o
+		}
+	}
+	switch {
+	case origin.Found():
+		d.OriginEpic, d.OriginBead = origin.Epic, origin.Bead
+		d.OriginCommit = cmp.Or(d.OriginCommit, q.DeploySHA)
+		d.OriginConfidence = string(defects.ConfidenceCorrelated)
+	case q.DeploySHA != "":
+		d.OriginCommit = cmp.Or(d.OriginCommit, q.DeploySHA)
+		d.OriginConfidence = string(defects.ConfidenceLegacy)
+	}
 }
 
 // ---- tick ----

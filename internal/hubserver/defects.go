@@ -911,17 +911,18 @@ func (s *Server) handleDefectRetro(w http.ResponseWriter, r *http.Request) {
 		}
 		escapes = append(escapes, defects.EscapeRecord{DefectID: p.DefectID, EscapeClass: p.EscapeClass, OriginEpic: p.OriginEpic})
 	}
+	originEpic, _ := retroOriginIDs(d, retro)
 	decision := defects.Tier2Eligibility(defects.GuardrailInput{
 		Current: defects.EscapeRecord{
 			DefectID: d.DefectID, Severity: defects.Severity(d.Severity),
-			EscapeClass: cmp.Or(retro.EscapeClass, d.EscapeClass), OriginEpic: cmp.Or(retro.OriginEpic, d.OriginEpic),
+			EscapeClass: cmp.Or(retro.EscapeClass, d.EscapeClass), OriginEpic: originEpic,
 		},
 		Prior: escapes,
 	})
 	retro.Tier2Eligible, retro.Tier2TriggerReason = decision.Eligible, decision.Reason
 
 	row := hubstore.DefectRetro{
-		RetroID: retroID, DefectID: d.DefectID, HubRepoID: repo.HubRepoID, OriginEpic: cmp.Or(retro.OriginEpic, d.OriginEpic),
+		RetroID: retroID, DefectID: d.DefectID, HubRepoID: repo.HubRepoID, OriginEpic: originEpic,
 		EscapeStage: string(retro.EscapeStage), EscapeClass: cmp.Or(retro.EscapeClass, d.EscapeClass),
 		Summary: retro.RootCauseSummary, SiblingsFound: len(retro.SiblingFindings), Tier2Eligible: decision.Eligible,
 		Tier2BeadID: previous.Tier2BeadID, SiblingsFiled: previous.SiblingsFiled, CreatedAt: s.auth.now().UTC(),
@@ -948,6 +949,9 @@ func (s *Server) handleDefectRetro(w http.ResponseWriter, r *http.Request) {
 		if ferr != nil {
 			s.log.Warn("retro sibling filing failed", "defect", d.DefectID, "err", ferr)
 		}
+	}
+	if origin, ok := confirmedOrigin(d, retro); ok {
+		s.backfillDefectOrigin(r.Context(), st, repo, bw, d, origin)
 	}
 	if decision.Eligible && row.Tier2BeadID == "" {
 		proposals := defects.SelectGuardrails(retro.GuardrailProposals, decision)
@@ -983,6 +987,108 @@ func (s *Server) handleDefectRetro(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// retroOriginIDs is the origin epic and bead d's retro settles on: none when
+// the retro corrects the origin to legacy-unattributed (so a stale correlated
+// epic does not survive the correction), else the retro's pair when it names
+// either, else the defect's correlated pair.
+func retroOriginIDs(d hubstore.Defect, retro defects.Retro) (epic, bead string) {
+	switch {
+	case retro.OriginConfidence == defects.ConfidenceLegacy:
+		return "", ""
+	case retro.OriginEpic != "" || retro.OriginBead != "":
+		return retro.OriginEpic, retro.OriginBead
+	default:
+		return d.OriginEpic, d.OriginBead
+	}
+}
+
+// confirmedOrigin is the origin d's retro confirms: retroOriginIDs' epic and
+// bead, its commit or the defect's, at the retro's confidence. ok is false
+// when that is not a valid lotan.defect.origin/v1.
+func confirmedOrigin(d hubstore.Defect, retro defects.Retro) (defects.Origin, bool) {
+	epic, bead := retroOriginIDs(d, retro)
+	o := defects.Origin{
+		Schema: defects.OriginSchema, OriginEpic: epic, OriginBead: bead,
+		OriginCommit: cmp.Or(retro.OriginCommit, d.OriginCommit), OriginConfidence: retro.OriginConfidence,
+	}
+	if o.Validate() != nil {
+		return defects.Origin{}, false
+	}
+	return o, true
+}
+
+// backfillDefectOrigin records the retro's confirmed origin on the defect
+// row (hub_defects.origin_*) and on its primary forward-fix bead: the
+// non-blocking caused-by edge to the originating epic (or bead), the
+// metadata.defect_origin key, and the legacy-unattributed label only for the
+// legacy fallback. Every failure is logged; the retro itself still lands.
+func (s *Server) backfillDefectOrigin(ctx context.Context, st hubstore.Store, repo hubstore.Repo, bw BeadWriter, d hubstore.Defect, o defects.Origin) {
+	// Re-read the row so a flow update since the handler loaded it survives.
+	cur, err := st.GetDefect(ctx, d.DefectID)
+	if err != nil {
+		s.log.Warn("retro origin backfill: reading the defect failed", "defect", d.DefectID, "err", err)
+		return
+	}
+	if cur.OriginEpic != o.OriginEpic || cur.OriginBead != o.OriginBead || cur.OriginCommit != o.OriginCommit || cur.OriginConfidence != string(o.OriginConfidence) {
+		cur.OriginEpic, cur.OriginBead, cur.OriginCommit = o.OriginEpic, o.OriginBead, o.OriginCommit
+		cur.OriginConfidence = string(o.OriginConfidence)
+		if _, err := st.UpsertDefect(ctx, cur); err != nil {
+			s.log.Warn("retro origin backfill: saving the defect failed", "defect", d.DefectID, "err", err)
+		}
+	}
+	beadID := cur.BeadID
+	if !beads.ValidID(beadID) {
+		return
+	}
+	if bw == nil {
+		if bw, err = s.beadWriter(repo); err != nil {
+			s.log.Warn("retro origin backfill: no tracker for the primary defect bead", "defect", d.DefectID, "err", err)
+			return
+		}
+	}
+	if err := annotateDefectOrigin(bw, beadID, o); err != nil {
+		s.log.Warn("retro origin backfill: updating the primary defect bead failed", "defect", d.DefectID, "bead", beadID, "err", err)
+	}
+}
+
+// annotateDefectOrigin links beadID caused-by its origin and records
+// metadata.defect_origin, keeping the legacy-unattributed label in step.
+func annotateDefectOrigin(bw BeadWriter, beadID string, o defects.Origin) error {
+	var errs []error
+	for _, target := range supervisorflows.OriginCausedBy(o) {
+		if target == beadID {
+			continue
+		}
+		if err := bw.AddDep(beadID, target, beads.CausedByDependency); err != nil {
+			errs = append(errs, fmt.Errorf("caused-by %s: %w", target, err))
+		}
+	}
+	rec, err := bw.Show(beadID)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	meta, err := beads.MergeMetadataJSON(rec.Metadata, defects.OriginMetadataKey, o)
+	if err == nil {
+		err = bw.SetMetadata(beadID, meta)
+	}
+	if err != nil {
+		errs = append(errs, fmt.Errorf("metadata: %w", err))
+	}
+	legacy := o.OriginConfidence == defects.ConfidenceLegacy
+	switch has := slices.Contains(rec.Labels, defects.LabelLegacyUnattributed); {
+	case legacy && !has:
+		err = bw.AddLabel(beadID, defects.LabelLegacyUnattributed)
+	case !legacy && has:
+		err = bw.RemoveLabel(beadID, defects.LabelLegacyUnattributed)
+	default:
+		err = nil
+	}
+	if err != nil {
+		errs = append(errs, fmt.Errorf("label: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
 func hasTier2(proposals []defects.GuardrailProposal) bool {
 	return slices.ContainsFunc(proposals, func(p defects.GuardrailProposal) bool { return p.Tier == defects.Tier2 })
 }
@@ -1015,9 +1121,9 @@ func (s *Server) fileSiblingDefects(ctx context.Context, st hubstore.Store, bw B
 		maxOpen = defects.DefaultMaxOpenDefects
 	}
 	budget := min(maxSiblingBeads, max(0, maxOpen-len(open)-len(rem)))
-	epic := cmp.Or(retro.OriginEpic, d.OriginEpic)
+	epic, bead := retroOriginIDs(d, *retro)
 	origin := defects.Origin{
-		Schema: defects.OriginSchema, OriginEpic: epic, OriginBead: cmp.Or(retro.OriginBead, d.OriginBead),
+		Schema: defects.OriginSchema, OriginEpic: epic, OriginBead: bead,
 		OriginCommit: cmp.Or(retro.OriginCommit, d.OriginCommit), OriginConfidence: retro.OriginConfidence,
 	}
 	var (
@@ -1044,7 +1150,7 @@ func (s *Server) fileSiblingDefects(ctx context.Context, st hubstore.Store, bw B
 		labels := []string{defects.LabelDefect, defects.LabelReproRequired, defects.FingerprintLabel(fp)}
 		var causedBy []string
 		if origin.Validate() == nil {
-			meta["defect_origin"] = origin
+			meta[defects.OriginMetadataKey] = origin
 			labels = append(labels, origin.Labels()...)
 			if beads.ValidID(epic) {
 				causedBy = []string{epic}

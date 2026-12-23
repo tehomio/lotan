@@ -833,11 +833,11 @@ Configuration environment overrides SHALL use `LOTAN_CONFIG`, `LOTAN_WORKER_CMD`
 - **THEN** it returns defaults when absent, loads and validates `[supervisor.renovate]` when private (`0600`, regular, owner-owned, non-symlink), and refuses symlinked or group/world-readable files without decoding their bytes
 
 ### Requirement: Unified local-only built-in supervisor plugin tables
-`config.Load` SHALL accept strictly local-only `[supervisor.<name>]` tables for all seven built-in supervisor plugins (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, `host_hygiene`), all excluded from `committableKeys` (refused before decode in committed `.agents/lotan.toml`) and defaulting to `enabled = false`. `config.BuiltinSupervisorPlugins()` SHALL expose the descriptor table for all seven built-ins, and `lotan config` JSON SHALL render them under `supervisor`.
+`config.Load` SHALL accept strictly local-only `[supervisor.<name>]` tables for all nine built-in supervisor plugins (`alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, `host_hygiene`, `unblock`, `defects`), all excluded from `committableKeys` (refused before decode in committed `.agents/lotan.toml`) and defaulting to `enabled = false`. `config.BuiltinSupervisorPlugins()` SHALL expose the descriptor table for all nine built-ins, and `lotan config` JSON SHALL render them under `supervisor`.
 
-#### Scenario: All seven built-in plugins default to disabled with documented defaults
+#### Scenario: All nine built-in plugins default to disabled with documented defaults
 - **WHEN** no local layer defines `[supervisor]`
-- **THEN** `config.Load` resolves `enabled = false` for `alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, and `host_hygiene`, with `closeout` (`max_rebase_rounds = 3`, `max_fix_rounds = 3`, `auto_close_research_epics = true`, `release_please_wait_minutes = 5`), `deploy` (`require_approval = true`, `persona = "release-mechanic"`), `self_release` (`source_repo = ""`, `tag_prefix = "v"`, `require_approval = false`), `vault` (`renew_interval_minutes = 10`, `escalate_interactive_auth = true`), `host_hygiene` (`tmp_dir = "/tmp"`, `prune_percent = 70`, `alert_percent = 80`, `min_age_minutes = 120`), and `plugins = {}`
+- **THEN** `config.Load` resolves `enabled = false` for `alerts`, `renovate`, `closeout`, `deploy`, `self_release`, `vault`, `host_hygiene`, `unblock`, and `defects`, with `closeout` (`max_rebase_rounds = 3`, `max_fix_rounds = 3`, `auto_close_research_epics = true`, `release_please_wait_minutes = 5`), `deploy` (`require_approval = true`, `persona = "release-mechanic"`), `self_release` (`source_repo = ""`, `tag_prefix = "v"`, `require_approval = false`), `vault` (`renew_interval_minutes = 10`, `escalate_interactive_auth = true`), `host_hygiene` (`tmp_dir = "/tmp"`, `prune_percent = 70`, `alert_percent = 80`, `min_age_minutes = 120`), and `plugins = {}`
 
 #### Scenario: Committed repo config cannot enable or configure any built-in supervisor plugin
 - **WHEN** `.agents/lotan.toml` sets any key under `[supervisor.closeout]`, `[supervisor.deploy]`, `[supervisor.self_release]`, `[supervisor.vault]`, or `[supervisor.host_hygiene]` (table, dotted key, or inline table)
@@ -863,7 +863,7 @@ Configuration environment overrides SHALL use `LOTAN_CONFIG`, `LOTAN_WORKER_CMD`
 - **THEN** `config.Load` fails naming the offending dotted key
 
 ### Requirement: Unified standalone user-global supervisor loader
-`config.LoadSupervisor(home)` SHALL load and validate the full `[supervisor]` table (all seven built-in plugins and `plugins`) from `~/.lotan/config.toml` outside any repository, enforcing the private user-global file check (`0600`, regular, owner-owned, single-link, non-symlink), returning `DefaultSupervisor()` when absent, and rejecting unknown keys under `supervisor.*`.
+`config.LoadSupervisor(home)` SHALL load and validate the full `[supervisor]` table (all nine built-in plugins and `plugins`) from `~/.lotan/config.toml` outside any repository, enforcing the private user-global file check (`0600`, regular, owner-owned, single-link, non-symlink), returning `DefaultSupervisor()` when absent, and rejecting unknown keys under `supervisor.*`.
 
 #### Scenario: Standalone loader enforces private file checks and validates the full `[supervisor]` table
 - **WHEN** `config.LoadSupervisor(home)` reads `~/.lotan/config.toml`

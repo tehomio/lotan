@@ -705,9 +705,13 @@ control scrubbing happen at ingest). The flow records it, deduplicates it by
 fingerprint and files one forward-fix bead per defect: type `bug`, priority from the
 severity (`p0` → `0`), labels `defect`, `defect:repro-required` and
 `defect-fp:<fp>`, the `lotan.defect.evidence/v1` bundle inside
-`<untrusted-flow-data>` delimiters as its description, `metadata.defect_id`, and, once
-the origin is attributed, a non-blocking `caused-by` edge to the originating epic and
-`metadata.defect_origin`. `drain_mode = "auto"` admits the bead to a drain, `"ask"`
+`<untrusted-flow-data>` delimiters as its description, and `metadata.defect_id`.
+When the defect's deploy maps to an epic (its soak's deploy bead, an approval
+attestation naming the commit, or the merge commit's bead ids, each confirmed with
+`bd`), the bead also carries a non-blocking `caused-by` edge to that epic and
+`metadata.defect_origin`. A deploy that maps to none falls back to `origin_commit`
+plus the `legacy-unattributed` label (see
+[Originating-epic attribution](./scheduler-defects-qa.md#originating-epic-attribution)). `drain_mode = "auto"` admits the bead to a drain, `"ask"`
 wakes the model to ask the operator, `"bead-only"` only files it; a defect less urgent
 than `max_drain_priority` is filed bead-only.
 
