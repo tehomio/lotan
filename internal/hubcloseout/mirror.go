@@ -66,12 +66,14 @@ const (
 
 // cloneSuffix names the directory a first clone is written to before it is
 // renamed into place, so a half-written mirror never sits at the mirror
-// path (and Maintain, which only looks at <hash>.git, never touches it).
+// path. Maintain never evicts it as a mirror; it reclaims one only once it
+// is stale and no clone of that mirror is in flight (a stopped server's).
 const cloneSuffix = ".clone"
 
 // ErrMirrorNotReady means a repository's mirror has no completed first clone
 // yet: the clone is still running (and the session was told not to wait, see
-// NoCloneWait) or the last attempt failed and the mirror is backing off.
+// NoCloneWait), the attempt the session waited for failed, or the last
+// attempt failed and the mirror is backing off.
 // It is transient; the next tick may find the mirror ready.
 var ErrMirrorNotReady = errors.New("hubcloseout: mirror is not ready")
 
@@ -85,6 +87,14 @@ type noCloneWaitKey struct{}
 // until ctx ends.
 func NoCloneWait(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noCloneWaitKey{}, true)
+}
+
+// WaitForClone returns ctx with any NoCloneWait mark lifted, so a session
+// under it waits for a first clone again. An action that must not fail on a
+// cloning mirror once it is committed to run (a deploy execution started
+// from a periodic run) uses it.
+func WaitForClone(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noCloneWaitKey{}, false)
 }
 
 func waitsForClone(ctx context.Context) bool {
@@ -101,6 +111,9 @@ func OnlyMirrorNotReady(err error) bool {
 		return false
 	}
 	if err == ErrMirrorNotReady { //nolint:errorlint // the leaf itself
+		return true
+	}
+	if _, ok := err.(*cloneFailedError); ok { //nolint:errorlint // the leaf itself
 		return true
 	}
 	switch u := err.(type) { //nolint:errorlint // walks the tree by hand
@@ -120,6 +133,22 @@ func OnlyMirrorNotReady(err error) bool {
 	}
 	return false
 }
+
+// cloneFailedError is what a session that waited for a first clone gets
+// when that clone failed: ErrMirrorNotReady (it is as transient as the
+// backoff that follows) that still unwraps to the clone's own error.
+type cloneFailedError struct {
+	hubRepoID string
+	err       error
+}
+
+func (e *cloneFailedError) Error() string {
+	return fmt.Sprintf("%v: the first clone of %s failed: %v", ErrMirrorNotReady, e.hubRepoID, e.err)
+}
+
+func (e *cloneFailedError) Is(target error) bool { return target == ErrMirrorNotReady } //nolint:errorlint // the sentinel itself
+
+func (e *cloneFailedError) Unwrap() error { return e.err }
 
 // cloneAttempt is one background first clone of a mirror; err is set before
 // done closes.
@@ -431,8 +460,9 @@ func (m *Mirrors) With(repo hubstore.Repo, fn func(path string, runner process.R
 //
 // A missing mirror is cloned first (see Mirrors): the session waits for the
 // clone until ctx ends, or, under NoCloneWait, fails at once with
-// ErrMirrorNotReady while the clone runs on. A mirror backing off after a
-// failed clone fails at once with ErrMirrorNotReady.
+// ErrMirrorNotReady while the clone runs on. A clone the session waited for
+// that fails, and a mirror backing off after a failed clone, also yield
+// ErrMirrorNotReady (with the clone's error in the message).
 func (m *Mirrors) WithContext(ctx context.Context, repo hubstore.Repo, fn func(path string, runner process.Runner) error) error {
 	path, runner, unlock, err := m.session(ctx, repo)
 	if err != nil {
@@ -497,7 +527,9 @@ func (m *Mirrors) session(ctx context.Context, repo hubstore.Repo) (path string,
 		return "", nil, nil, fmt.Errorf("waiting for the first clone of %s: %w", repo.HubRepoID, ctx.Err())
 	}
 	if attempt.err != nil {
-		return "", nil, nil, attempt.err
+		// Transient like the backoff that follows it: every caller sees a
+		// failed first clone as a mirror that is not ready yet.
+		return "", nil, nil, &cloneFailedError{hubRepoID: repo.HubRepoID, err: attempt.err}
 	}
 	unlock = m.lockMirror(name)
 	if err := m.refresh(gr, repo, remote, path); err != nil {

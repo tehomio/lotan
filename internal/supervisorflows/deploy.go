@@ -661,10 +661,20 @@ func (f *DeployFlow) headCommit(ctx context.Context, env Env, d DeployBead) (str
 // exposes it alone so callers can still match it.
 type NotReadyError struct{ Err error }
 
-func (e *NotReadyError) Error() string { return e.Err.Error() }
+func (e *NotReadyError) Error() string {
+	if e == nil || e.Err == nil {
+		return "not ready"
+	}
+	return e.Err.Error()
+}
 
 // Unwrap returns the cause.
-func (e *NotReadyError) Unwrap() error { return e.Err }
+func (e *NotReadyError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // settle applies the approve-or-wait policy to a pending card and returns its
 // decision. A lotan ask approval wins; otherwise the card is auto-approved

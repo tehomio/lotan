@@ -113,8 +113,8 @@ func noop(string, process.Runner) error { return nil }
 // first clone runs once however many flows ask for the mirror, under
 // DefaultCloneTimeout while a refresh keeps the ordinary timeout; a session
 // that must not wait fails at once with ErrMirrorNotReady, another repo's
-// mirror is unaffected, and a waiting session gets the mirror when the clone
-// ends.
+// mirror is unaffected, and a waiting session (WaitForClone lifting the
+// mark) gets the mirror when the clone ends.
 func TestMirrorSlowFirstCloneRunsOnceInTheBackgroundUnderItsOwnTimeout(t *testing.T) {
 	slow := hubstore.Repo{HubRepoID: "acme/slow", GitRemoteURL: "https://forge.example.com/acme/slow.git"}
 	fast := hubstore.Repo{HubRepoID: "acme/fast", GitRemoteURL: "https://forge.example.com/acme/fast.git"}
@@ -135,7 +135,8 @@ func TestMirrorSlowFirstCloneRunsOnceInTheBackgroundUnderItsOwnTimeout(t *testin
 	}
 	<-gate.started
 	waited := make(chan error, 1)
-	go func() { waited <- m.With(slow, noop) }()
+	// WaitForClone lifts NoCloneWait: that session waits for the clone.
+	go func() { waited <- m.WithContext(WaitForClone(noWait), slow, noop) }()
 	if err := m.WithContext(noWait, slow, noop); !errors.Is(err, ErrMirrorNotReady) {
 		t.Fatalf("second session during the first clone: err = %v, want ErrMirrorNotReady", err)
 	}
@@ -176,7 +177,8 @@ func TestMirrorSlowFirstCloneRunsOnceInTheBackgroundUnderItsOwnTimeout(t *testin
 
 // TestMirrorFailedFirstCloneBacksOffAndLogsOncePerEpisode: a failed first
 // clone is not retried until its backoff (doubling per failure) has passed,
-// sessions in between fail at once with ErrMirrorNotReady, the episode logs
+// a session that waited for a failing clone and sessions in between fail
+// with ErrMirrorNotReady, the episode logs
 // one warning however often it is retried, and the success that ends it logs
 // one recovery.
 func TestMirrorFailedFirstCloneBacksOffAndLogsOncePerEpisode(t *testing.T) {
@@ -201,8 +203,8 @@ func TestMirrorFailedFirstCloneBacksOffAndLogsOncePerEpisode(t *testing.T) {
 		}
 	}
 
-	if err := m.With(repo, noop); err == nil || errors.Is(err, ErrMirrorNotReady) {
-		t.Fatalf("first clone: err = %v, want the clone failure", err)
+	if err := m.With(repo, noop); !OnlyMirrorNotReady(err) || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("first clone: err = %v, want ErrMirrorNotReady naming the clone failure", err)
 	}
 	notReady("within the first backoff")
 	if n := len(run.clones(repo.GitRemoteURL)); n != 1 {
@@ -210,8 +212,8 @@ func TestMirrorFailedFirstCloneBacksOffAndLogsOncePerEpisode(t *testing.T) {
 	}
 
 	now = now.Add(cloneBackoffBase + time.Second)
-	if err := m.With(repo, noop); err == nil || errors.Is(err, ErrMirrorNotReady) {
-		t.Fatalf("retry: err = %v, want the clone failure", err)
+	if err := m.With(repo, noop); !OnlyMirrorNotReady(err) || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("retry: err = %v, want ErrMirrorNotReady naming the clone failure", err)
 	}
 	now = now.Add(cloneBackoffBase + time.Second)
 	notReady("within the doubled backoff")

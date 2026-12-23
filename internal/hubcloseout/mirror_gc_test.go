@@ -2,6 +2,7 @@ package hubcloseout
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -334,7 +335,13 @@ func TestMaintainOrphanMirrorEvictionAndNilRepoSetFailSafe(t *testing.T) {
 // directory a stopped server left mid-clone is reclaimed once aged; one a
 // clone is still writing, or a fresh one, is kept.
 func TestMaintainEvictsAStaleFirstCloneOnlyWhenNoCloneIsInFlight(t *testing.T) {
-	m := &Mirrors{Dir: t.TempDir()}
+	inflightRepo := hubstore.Repo{HubRepoID: "org/inflight", GitRemoteURL: "https://forge.example.com/org/inflight.git"}
+	run := newCloneRunner()
+	gate := run.gate(inflightRepo.GitRemoteURL)
+	m := &Mirrors{Dir: t.TempDir(), Runner: run}
+	// Cleanups run LIFO: the gate is released before waitClones waits.
+	t.Cleanup(m.waitClones)
+	t.Cleanup(func() { close(gate.release) })
 	now := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
 	side := func(id string, age time.Duration) string {
 		t.Helper()
@@ -350,10 +357,18 @@ func TestMaintainEvictsAStaleFirstCloneOnlyWhenNoCloneIsInFlight(t *testing.T) {
 		}
 		return p
 	}
+
+	if err := m.WithContext(NoCloneWait(context.Background()), inflightRepo, noop); !errors.Is(err, ErrMirrorNotReady) {
+		t.Fatalf("session during the first clone: err = %v, want ErrMirrorNotReady", err)
+	}
+	select {
+	case <-gate.started:
+	case <-time.After(acquireTimeout):
+		t.Fatal("the first clone was never started")
+	}
 	stale := side("org/stale", 2*time.Hour)
-	inflight := side("org/inflight", 2*time.Hour)
+	inflight := side(inflightRepo.HubRepoID, 2*time.Hour)
 	fresh := side("org/fresh", time.Minute)
-	m.clones = map[string]*cloneState{filepath.Base(m.Path("org/inflight")): {attempt: &cloneAttempt{done: make(chan struct{})}}}
 
 	res, err := m.Maintain(context.Background(), nil, MirrorGCOptions{Now: func() time.Time { return now }})
 	if err != nil {

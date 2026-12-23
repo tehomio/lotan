@@ -946,6 +946,10 @@ func (d *DeployRunner) now() time.Time {
 // run executes the deploy of one deploy-exec wake. handled is false when no
 // adapter deploys it; follow are the wakes a refusal or failure raises.
 func (d *DeployRunner) run(ctx context.Context, e supervisorflows.WakeException) (handled bool, follow []supervisorflows.WakeException) {
+	// A periodic run reaches here under NoCloneWait; an approved deploy is
+	// committed once it runs, so its commit check waits for a mirror that is
+	// still being cloned rather than failing on it.
+	ctx = hubcloseout.WaitForClone(ctx)
 	repo, bead := e.Repo, e.Target
 	adapter := ""
 	if d.Adapter != nil {
