@@ -681,6 +681,56 @@ func (s *statusSpyTracker) Show(id string) (beads.Record, error) {
 	return s.Client.Show(id)
 }
 
+func TestDispatchServesTheHigherPriorityDrainFirstWhateverItsRank(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	h.tracker.ChildrenByParent["root"] = []beads.Record{
+		beads.Bead("epic-old", "older drain", beads.WithField("issue_type", "epic"), beads.WithPriority(2)),
+		beads.Bead("epic-new", "newer drain", beads.WithField("issue_type", "epic"), beads.WithPriority(0)),
+	}
+	h.tracker.ChildrenByParent["epic-old"] = []beads.Record{beads.Bead("old-1", "old work", beads.WithPriority(2))}
+	h.tracker.ChildrenByParent["epic-new"] = []beads.Record{beads.Bead("new-1", "new work", beads.WithPriority(0))}
+	ready(h, beads.Bead("old-1", "old work", beads.WithPriority(2)), beads.Bead("new-1", "new work", beads.WithPriority(0)))
+	h.repoWithDrains(hubstore.Drain{BeadID: "epic-old", Kind: "epic"}, hubstore.Drain{BeadID: "epic-new", Kind: "epic"})
+	h.connect("w", 1, linux())
+
+	h.tick()
+
+	got := h.leases("w")
+	if len(got) != 1 || got[0].GetBeadId() != "new-1" || got[0].GetDrainEpic() != "epic-new" {
+		t.Fatalf("leases = %v, want new-1 from the P0 drain epic-new ahead of the earlier-ranked P2 drain", got)
+	}
+}
+
+func TestCeilingDrainNeverPullsInAHigherPriorityBeadDrainsBead(t *testing.T) {
+	h := newHarness(t, DefaultReposConfig())
+	x := beads.Bead("x", "outside blocker", beads.WithPriority(0))
+	mid := beads.Bead("mid", "competing work", beads.WithPriority(1))
+	h.tracker.ChildrenByParent["root"] = []beads.Record{
+		beads.Bead("epic-c", "ceiling epic", beads.WithField("issue_type", "epic"), beads.WithPriority(2)), x, mid,
+	}
+	h.tracker.ChildrenByParent["epic-c"] = []beads.Record{
+		beads.Bead("c-1", "ceiling work", beads.WithPriority(1), beads.WithBlockedBy("x")),
+	}
+	ready(h, x, mid)
+	// The P2 ceiling drain is ranked first and would pull in its outside
+	// blocker x; x's own bead drain is P0 and must keep it, so x outranks the
+	// P1 drain on mid for the one slot.
+	two := 2
+	h.repoWithDrains(
+		hubstore.Drain{BeadID: "epic-c", Kind: "epic", MaxPriority: &two},
+		hubstore.Drain{BeadID: "mid"},
+		hubstore.Drain{BeadID: "x"},
+	)
+	h.connect("w", 1, linux())
+
+	h.tick()
+
+	got := h.leases("w")
+	if len(got) != 1 || got[0].GetBeadId() != "x" || got[0].GetDrainEpic() != "" {
+		t.Fatalf("leases = %v, want x from its P0 bead drain, not pulled into the P2 ceiling drain", got)
+	}
+}
+
 // reportDuringOutage leases b1 to worker w, then has w report outcome while
 // StatusOf and Close are unreachable; it returns the lease and w's session.
 func reportDuringOutage(t *testing.T, h *harness, fails map[string]error, outcome string) (*hubpb.DispatchLease, string) {
