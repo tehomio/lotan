@@ -40,6 +40,7 @@ var heldDrainLabels = []string{"needs-spec", "needs-human"}
 // HubDrainStore is the part of hubstore.Store used by HubActionRelay.
 type HubDrainStore interface {
 	RepoStore
+	ListDrains(ctx context.Context, hubRepoID string) ([]hubstore.Drain, error)
 	PutDrain(ctx context.Context, d hubstore.Drain) error
 	AppendAudit(ctx context.Context, e hubstore.AuditEntry) (hubstore.AuditEntry, error)
 }
@@ -234,10 +235,16 @@ func (r *HubActionRelay) admitHubDrain(ctx context.Context, hubRepoID, beadID, r
 	if strings.EqualFold(rec.IssueType, "epic") {
 		kind = string(drains.KindEpic)
 	}
+	existing, err := r.Store.ListDrains(ctx, repo.HubRepoID)
+	if err != nil {
+		r.auditDrain(ctx, repo.HubRepoID, beadID, hubstore.AuditFailed, err.Error(), reason)
+		return fmt.Errorf("hubsupervisor: drain add %s: %w", beadID, err)
+	}
 	err = r.Store.PutDrain(ctx, hubstore.Drain{
 		HubRepoID: repo.HubRepoID,
 		BeadID:    beadID,
 		Kind:      kind,
+		Rank:      hubstore.NextDrainRank(existing),
 		Note:      reason,
 		SetBy:     r.actor(),
 		SetAt:     r.now().UTC(),
