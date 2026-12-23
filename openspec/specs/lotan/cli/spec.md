@@ -1367,7 +1367,7 @@ Whenever fallback is active or forced (`active || forced`) and `effective` is `f
 - `consumer` for any other Git repository;
 - `user` outside a repository.
 
-`init`, `update` and `verify` SHALL accept the hidden, deprecated `--user` anywhere (also inside a repository, with `--repo` or with `$LOTAN_REPO`) as the user scope. They SHALL NOT read the repository those selectors name (no scope detection, pending-migration guard or configuration read of it; configuration comes from the user-global layers only) and SHALL print exactly one deprecation line to stderr. `--user` is removed only once no supported release still sends it. `--stealth`, and `--user` on `activate` or `tiers resolve`, SHALL exit `2` before any read or write, naming the plain command; `--stealth` wins over `--user` and prints no deprecation line.
+`init`, `update` and `verify` SHALL accept the hidden, deprecated `--user` anywhere (also inside a repository, with `--repo` or with `$LOTAN_REPO`) as the user scope. They SHALL NOT read the repository those selectors name for scope detection, asset install, verify or update targets, registration, the pending-migration guard or command configuration (configuration comes from the user-global layers only), and SHALL print exactly one deprecation line to stderr (a failing `verify --user` adds one `verify failed:` stderr line naming its refusals and drift counts, so a health probe that reports only stderr shows the cause). The one exemption is the process-wide telemetry export policy resolved at startup before the subcommand is known: it still honours the repository's `[telemetry] enabled = false` opt-out (and its repo-scoped OTLP settings) read-only, so a disabled repository never leaks telemetry to a personal collector; that read never writes, registers or migrates anything, and the `telemetry` report of `init --user` describes only the user-layer configuration it writes, not the effective export policy. `--user` is removed only once no supported release still sends it. `--stealth`, and `--user` on `activate` or `tiers resolve`, SHALL exit `2` before any read or write, naming the plain command; `--stealth` wins over `--user` and prints no deprecation line.
 
 #### Scenario: A forged source marker stays a consumer
 
@@ -1388,7 +1388,7 @@ Whenever fallback is active or forced (`active || forced`) and `effective` is `f
 
 - **WHEN** `lotan verify --user` or `lotan init --user --yes` runs inside a consumer repository, including one with pending legacy state selected by `--repo` or `$LOTAN_REPO`
 - **THEN** the command behaves as in the user scope and exits as it would outside a repository, with `scope` `user` in `--json`
-- **AND** it prints one deprecation line to stderr, never refuses on the repository's pending legacy state, and leaves the checkout unchanged
+- **AND** it prints one deprecation line to stderr, never refuses on the repository's pending legacy state, and leaves the checkout unchanged, apart from the read-only telemetry opt-out lookup of the process-wide export policy, which can only suppress export
 
 ### Requirement: Plain `lotan init` onboards a consumer repository without writing to it
 

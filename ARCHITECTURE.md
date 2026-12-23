@@ -451,7 +451,7 @@ does not compile.
   checkout (`config.IsLotanSource`), a consumer repository, or outside any
   repository (the user scope). The removed `--stealth` flag (and `--user` on `activate` and
   `tiers resolve`) is hidden and exits 2 before any read or write; on `init`, `update`
-  and `verify` the hidden `--user` is a deprecated user-scope alias that reads no repository. `lotan update`,
+  and `verify` the hidden `--user` is a deprecated user-scope alias that reads no repository for scope, assets, registration, migration guards or configuration (only the process-wide telemetry export policy still honours the repository's read-only `[telemetry]` opt-out). `lotan update`,
   `update --assets-only`, and the loop's release watch target only the user
   scope (`~/.lotan/user-assets`, through `update.ReconcileUser`). They never
   write a repository checkout's tracked files, run no `git push`, and open no

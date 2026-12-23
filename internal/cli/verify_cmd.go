@@ -222,7 +222,24 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	if doc.OK {
 		return exitOK
 	}
+	if forceUser {
+		// The older release's health probe (`verify --user`) reads only stderr as the failure
+		// reason, so it would otherwise see just the deprecation line: name the cause too.
+		_, _ = fmt.Fprintln(stderr, verifyFailureSummary(doc))
+	}
 	return exitDrift
+}
+
+// verifyFailureSummary is the one stderr line a failing deprecated `verify --user` adds: the refusal checks and
+// the drift counts, scrubbed, never the full report.
+func verifyFailureSummary(doc verifyPayload) string {
+	parts := make([]string, 0, len(doc.Findings)+1)
+	for _, f := range doc.Findings {
+		parts = append(parts, fmt.Sprintf("refused [%s]: %s", f.Check, term.ScrubName(f.Detail)))
+	}
+	c := doc.Counts
+	parts = append(parts, fmt.Sprintf("%d modified, %d missing, %d unexpected", c.Modified, c.Missing, c.Unexpected))
+	return fmt.Sprintf("%s: verify failed: %s", config.Program, strings.Join(parts, "; "))
 }
 
 // verifyConsumerOverlay checks the repository's user overlay layers and refuses
