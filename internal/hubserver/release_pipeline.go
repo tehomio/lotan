@@ -816,6 +816,8 @@ func (s *Server) handleReleasePlanPromote(w http.ResponseWriter, r *http.Request
 	}
 	planID := r.PathValue("planId")
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionReleasePlanPromote, Target: planID, Reason: redact.Secrets(body.Note)}
+	unlock := s.lockReleaseState(repo.HubRepoID)
+	defer unlock()
 	plan, err := st.GetReleasePlan(r.Context(), planID)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && plan.HubRepoID != repo.HubRepoID):
@@ -923,6 +925,8 @@ func (s *Server) handleReleasePlanFreeze(w http.ResponseWriter, r *http.Request)
 	}
 	planID := r.PathValue("planId")
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionReleasePlanFreeze, Target: planID, Reason: reason}
+	unlock := s.lockReleaseState(repo.HubRepoID)
+	defer unlock()
 	plan, err := st.GetReleasePlan(r.Context(), planID)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && plan.HubRepoID != repo.HubRepoID):
@@ -977,6 +981,7 @@ func (s *Server) handleReleasePlanFreeze(w http.ResponseWriter, r *http.Request)
 	applyOwnerConflictDetail(&ev, own)
 	s.touchOwnerIfNeeded(r.Context(), st, repo.HubRepoID, own)
 	s.publish(ChangeReleasePipeline, repo.HubRepoID)
+	unlock()
 	if frozenOwner != nil {
 		s.wakeReleasePlanFrozen(r.Context(), repo, plan, *frozenOwner, actor(r), reason)
 	}
@@ -1392,19 +1397,20 @@ type releasePromoSoakResultRequest struct {
 	Reason string `json:"reason"`
 }
 
-func (s *Server) lockReleaseSoak(hubRepoID string) func() {
-	s.releaseSoakMu.Lock()
-	if s.releaseSoakLocks == nil {
-		s.releaseSoakLocks = make(map[string]*sync.Mutex)
+func (s *Server) lockReleaseState(hubRepoID string) func() {
+	s.releaseStateMu.Lock()
+	if s.releaseStateLocks == nil {
+		s.releaseStateLocks = make(map[string]*sync.Mutex)
 	}
-	mu := s.releaseSoakLocks[hubRepoID]
+	mu := s.releaseStateLocks[hubRepoID]
 	if mu == nil {
 		mu = &sync.Mutex{}
-		s.releaseSoakLocks[hubRepoID] = mu
+		s.releaseStateLocks[hubRepoID] = mu
 	}
-	s.releaseSoakMu.Unlock()
+	s.releaseStateMu.Unlock()
 	mu.Lock()
-	return mu.Unlock
+	var once sync.Once
+	return func() { once.Do(mu.Unlock) }
 }
 
 // handleReleasePromotionSoakResult serves POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result:
@@ -1438,7 +1444,7 @@ func (s *Server) handleReleasePromotionSoakResult(w http.ResponseWriter, r *http
 	}
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: action, Target: promoID, Reason: reason}
 
-	unlock := s.lockReleaseSoak(repo.HubRepoID)
+	unlock := s.lockReleaseState(repo.HubRepoID)
 	defer unlock()
 
 	promo, err := st.GetReleasePromotion(r.Context(), promoID)
@@ -1680,6 +1686,8 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	details, err := releaseplan.ParsePlanApprovalDetails(a.DetailsJSON)
+	unlock := s.lockReleaseState(a.HubRepoID)
+	defer unlock()
 	if status == hubstore.ApprovalApproved {
 		if err != nil {
 			s.deny(w, r, decideEv, http.StatusConflict, "approval-mismatch", err.Error())
@@ -1754,6 +1762,7 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 		s.touchOwnerIfNeeded(r.Context(), st, a.HubRepoID, own)
 		s.publish(ChangeReleasePipeline, a.HubRepoID)
 		s.publish(ChangeApprovals, a.HubRepoID)
+		unlock()
 		s.approvalDecided(r.Context(), a)
 		out := newApprovalView(a)
 		out.Warnings = own.warnings
@@ -1786,6 +1795,7 @@ func (s *Server) decideReleasePlanApproval(w http.ResponseWriter, r *http.Reques
 		a = decided
 	}
 	s.publish(ChangeApprovals, a.HubRepoID)
+	unlock()
 	s.approvalDecided(r.Context(), a)
 	s.succeed(w, r, decideEv, http.StatusOK, newApprovalView(a))
 }
@@ -1809,6 +1819,8 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 			fmt.Sprintf("approval %s repo %q does not match card %q", a.ApprovalID, details.Repo, a.HubRepoID))
 		return
 	}
+	unlock := s.lockReleaseState(a.HubRepoID)
+	defer unlock()
 	plan, err := st.GetReleasePlan(r.Context(), details.PlanID)
 	switch {
 	case errors.Is(err, hubstore.ErrNotFound) || (err == nil && plan.HubRepoID != a.HubRepoID):
@@ -1882,6 +1894,7 @@ func (s *Server) decideReleasePromoteApproval(w http.ResponseWriter, r *http.Req
 	s.touchOwnerIfNeeded(r.Context(), st, a.HubRepoID, own)
 	s.publish(ChangeReleasePipeline, a.HubRepoID)
 	s.publish(ChangeApprovals, a.HubRepoID)
+	unlock()
 	s.approvalDecided(r.Context(), a)
 	out := newApprovalView(a)
 	out.Warnings = own.warnings

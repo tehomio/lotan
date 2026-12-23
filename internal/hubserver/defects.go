@@ -144,6 +144,10 @@ type PostDeploy struct {
 	Now func() time.Time
 	// OnHold, when set, is told the repository's release-train holds changed.
 	OnHold func(hubRepoID string)
+	// Lock, when set, serializes setHolds against other per-repository
+	// release-state writers (e.g. Server.lockReleaseState). Left nil when
+	// Rollback may be invoked from a caller that already holds that lock.
+	Lock func(hubRepoID string) func()
 	// Audit, when set, records hub-initiated hold audit rows (e.g. via
 	// Server.audit with WithHubActor). When nil, setHolds falls back to
 	// Store.AppendAudit if Store implements it.
@@ -296,6 +300,10 @@ func (p PostDeploy) Rollback(ctx context.Context, soak hubstore.DeploySoak, reas
 
 // setHolds sets deploy_hold and release_hold on hubRepoID's release train.
 func (p PostDeploy) setHolds(ctx context.Context, hubRepoID, reason string, at time.Time) error {
+	if p.Lock != nil {
+		unlock := p.Lock(hubRepoID)
+		defer unlock()
+	}
 	rt, err := p.Store.GetReleaseTrain(ctx, hubRepoID)
 	if errors.Is(err, hubstore.ErrNotFound) {
 		rt, err = hubstore.ReleaseTrain{HubRepoID: hubRepoID, Mode: hubstore.ModePatchOnly}, nil
@@ -420,6 +428,7 @@ func (s *Server) postDeploy() *PostDeploy {
 		// deploy is recorded healthy at once.
 		NoSoakWatch: s.opts.Defects == nil,
 		OnHold:      func(hubRepoID string) { s.publish(ChangeReleaseTrain, hubRepoID) },
+		Lock:        s.lockReleaseState,
 		Audit: func(ctx context.Context, ev AuditEvent) error {
 			return s.audit(WithHubActor(ctx, ActorHubServer), ev)
 		},
