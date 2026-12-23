@@ -770,6 +770,9 @@ const epicTipTimeout = time.Minute
 // than at the next interval tick, and a slow tick can never find the result
 // already expired and hold again. A failed refresh answers "" (not known)
 // until epicTipTTL passes, so a broken mirror does not keep a slot held back.
+// A read never waits out a mirror's first clone, so mirrorReady drops the
+// repository's cached answers when that clone completes: the next Tip reads
+// the cloned mirror instead of serving "" for the rest of the TTL.
 type epicTips struct {
 	ctx     context.Context
 	read    func(ctx context.Context, repo hubstore.Repo, epicID string) (string, error)
@@ -787,6 +790,9 @@ type epicTip struct {
 	refreshing bool
 	// served is false from a refresh until the next Tip call returns it.
 	served bool
+	// stale is set by mirrorReady during a refresh: its result may predate
+	// the clone, so it is not cached.
+	stale bool
 }
 
 // newEpicTips reads tips from mirrors; onReady may be nil.
@@ -820,7 +826,7 @@ func (t *epicTips) Tip(_ context.Context, repo hubstore.Repo, epicID string) (st
 		return e.sha, nil
 	}
 	if !e.refreshing {
-		e.refreshing = true
+		e.refreshing, e.stale = true, false
 		go t.refresh(key, repo, epicID)
 	}
 	return "", hubdispatch.ErrEpicTipPending
@@ -847,8 +853,35 @@ func (t *epicTips) refresh(key string, repo hubstore.Repo, epicID string) {
 		sha = ""
 	}
 	e.sha, e.at = sha, t.now()
+	if e.stale {
+		e.sha, e.at, e.stale = "", time.Time{}, false
+	}
 	t.mu.Unlock()
 	if t.onReady != nil && t.ctx.Err() == nil {
+		t.onReady()
+	}
+}
+
+// mirrorReady is told that hubRepoID's mirror finished its first clone: every
+// tip cached or being read for it is dropped, and the dispatcher is woken to
+// read them again from the cloned mirror.
+func (t *epicTips) mirrorReady(hubRepoID string) {
+	prefix := hubRepoID + "\x00"
+	dropped := false
+	t.mu.Lock()
+	for key, e := range t.entries {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		dropped = true
+		if e.refreshing {
+			e.stale = true
+			continue
+		}
+		e.sha, e.at = "", time.Time{}
+	}
+	t.mu.Unlock()
+	if dropped && t.onReady != nil && t.ctx.Err() == nil {
 		t.onReady()
 	}
 }

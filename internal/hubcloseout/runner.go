@@ -110,7 +110,8 @@ var errStopTick = errors.New("hub epic closeout: rate limited")
 
 // Runner is the server-side closeout loop.
 type Runner struct {
-	o Options
+	o    Options
+	wake chan struct{}
 
 	mu         sync.Mutex
 	retryAfter time.Time
@@ -127,10 +128,19 @@ func New(o Options) *Runner {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	return &Runner{o: o}
+	return &Runner{o: o, wake: make(chan struct{}, 1)}
 }
 
-// Run runs Tick every Interval until ctx ends.
+// Wake makes Run tick at once rather than at the next Interval, as when a
+// mirror a tick skipped (NoCloneWait) finished its first clone.
+func (r *Runner) Wake() {
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run runs Tick every Interval, and on Wake, until ctx ends.
 func (r *Runner) Run(ctx context.Context) {
 	t := time.NewTicker(r.o.Interval)
 	defer t.Stop()
@@ -142,6 +152,7 @@ func (r *Runner) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-r.wake:
 		}
 	}
 }

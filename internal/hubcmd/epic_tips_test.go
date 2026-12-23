@@ -100,3 +100,38 @@ func TestEpicTipReadOfAnUnclonedMirrorWarnsNothing(t *testing.T) {
 		t.Fatalf("a real read failure did not warn: %q", buf.String())
 	}
 }
+
+func TestCompletedFirstCloneDropsTheUnknownEpicTipAndWakesTheDispatcher(t *testing.T) {
+	notReady := fmt.Errorf("%w: the mirror of org/repo is still being cloned", hubcloseout.ErrMirrorNotReady)
+	tips, gate, woke, _ := newTestEpicTips(t, notReady, notReady, nil)
+	repo := hubstore.Repo{HubRepoID: "org/repo"}
+
+	// A read answered "not ready" is cached as unknown...
+	_, _ = tips.Tip(t.Context(), repo, "e-1")
+	gate <- struct{}{}
+	<-woke
+	if sha, err := tips.Tip(t.Context(), repo, "e-1"); err != nil || sha != "" {
+		t.Fatalf("Tip before the clone completed = %q, %v; want \"\"", sha, err)
+	}
+	// ...until the clone completes: that wakes the dispatcher, whose next Tip
+	// reads again rather than serving the unknown answer for the TTL.
+	tips.mirrorReady("org/repo")
+	<-woke
+	if _, err := tips.Tip(t.Context(), repo, "e-1"); !errors.Is(err, hubdispatch.ErrEpicTipPending) {
+		t.Fatalf("Tip after the clone completed err = %v, want a fresh read (ErrEpicTipPending)", err)
+	}
+	// A read in flight when the clone completes may predate it: its answer
+	// is not cached either.
+	tips.mirrorReady("org/repo")
+	<-woke
+	gate <- struct{}{}
+	<-woke
+	if _, err := tips.Tip(t.Context(), repo, "e-1"); !errors.Is(err, hubdispatch.ErrEpicTipPending) {
+		t.Fatalf("Tip after a read that raced the clone err = %v, want a fresh read (ErrEpicTipPending)", err)
+	}
+	gate <- struct{}{}
+	<-woke
+	if sha, err := tips.Tip(t.Context(), repo, "e-1"); err != nil || sha != tipSHA {
+		t.Fatalf("Tip of the cloned mirror = %q, %v; want %q", sha, err, tipSHA)
+	}
+}
