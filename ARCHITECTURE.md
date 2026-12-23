@@ -635,11 +635,14 @@ unavailable instead of running the agent unsandboxed.
 - **RC qualification workflow.** `.github/workflows/rc_qualify.yml` guards every
   job to `refs/heads/main`, so `.github/workflows/release.yml` (`workflow_call`)
   never widens its `lotan-release` Vault OIDC role to pull-request branches.
-  `rc_sandbox_layer1` runs the deterministic stack and Tier A Golden replay
-  (`internal/releasegolden`). `rc_agentic_layer2` fails closed when
-  `run_agentic_qa` or `run_tier_b` is true without `LOTAN_RC_LLM_API_KEY`, and
-  skips cleanly otherwise. `rc_attest` runs after Layer 1 completes and posts
-  `lotan.release.readiness/v1` to
+  Push runs skip `rc_tag` unless repository variable `LOTAN_RC_QUALIFY_ON_PUSH`
+  is `'true'`, and every downstream job requires
+  `needs.rc_tag.result == 'success'`. `workflow_dispatch` on `refs/heads/main`
+  runs regardless of that variable. `rc_sandbox_layer1` runs the deterministic
+  stack and Tier A Golden replay (`internal/releasegolden`). `rc_agentic_layer2`
+  fails closed when `run_agentic_qa` or `run_tier_b` is true without
+  `LOTAN_RC_LLM_API_KEY`, and skips cleanly otherwise. `rc_attest` runs after
+  Layer 1 completes and posts `lotan.release.readiness/v1` to
   `POST /api/v1/repos/{repoId}/release-qualifications` when hub credentials are
   set. It exits non-zero if Layer 1 or Layer 2 failed. See
   [the release pipeline reference](./docs/scheduler-release-pipeline.md).

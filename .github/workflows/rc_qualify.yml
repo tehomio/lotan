@@ -14,6 +14,11 @@
 # is never widened to pull-request branches. Prerequisite: tehomio/tevel
 # vault/prod github-actions-lotan.tf (`lotan_release_callers`) must include
 # rc_qualify.yml@refs/heads/main before running live.
+#
+# PUSH GATE: push runs on main are a no-op (every job is skipped and the run
+# concludes skipped/successful, never failed) unless repository variable
+# `LOTAN_RC_QUALIFY_ON_PUSH` is set to `'true'`. `workflow_dispatch` on
+# refs/heads/main is unaffected and runs regardless of that variable.
 
 name: rc_qualify
 
@@ -67,7 +72,7 @@ defaults:
 
 jobs:
   rc_tag:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.LOTAN_RC_QUALIFY_ON_PUSH == 'true')
     runs-on: lotan-trusted
     container:
       image: registry.infra.internal.tehom.io/ci-mise:latest
@@ -101,7 +106,7 @@ jobs:
 
   rc_release:
     needs: rc_tag
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.result == 'success' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.rc_tag.outputs.tag }}
@@ -114,7 +119,7 @@ jobs:
     needs:
       - rc_tag
       - rc_release
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_release.result == 'success' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.result == 'success' && needs.rc_release.result == 'success' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -193,7 +198,7 @@ jobs:
       - rc_tag
       - rc_release
       - rc_sandbox_layer1
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_release.result == 'success' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.result == 'success' && needs.rc_release.result == 'success' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' }}
     runs-on: lotan-trusted
     container:
       image: registry.infra.internal.tehom.io/ci-mise:latest
@@ -286,7 +291,7 @@ jobs:
       - rc_tag
       - rc_sandbox_layer1
       - rc_agentic_layer2
-    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' && (needs.rc_sandbox_layer1.result == 'success' || needs.rc_sandbox_layer1.result == 'failure') }}
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.result == 'success' && needs.rc_tag.outputs.tag != '' && needs.rc_tag.outputs.skipped != 'true' && (needs.rc_sandbox_layer1.result == 'success' || needs.rc_sandbox_layer1.result == 'failure') }}
     runs-on: lotan-trusted
     container:
       image: registry.infra.internal.tehom.io/ci-mise:latest
@@ -370,7 +375,7 @@ jobs:
     needs:
       - rc_tag
       - rc_release
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_release.result == 'success' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.rc_tag.result == 'success' && needs.rc_release.result == 'success' }}
     runs-on: lotan-trusted
     container:
       image: registry.infra.internal.tehom.io/ci-mise:latest
