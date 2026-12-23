@@ -402,6 +402,7 @@ type renderer struct {
 	roles       map[string]string
 	reviewShell map[string]bool
 	agyModels   map[string]string
+	miroEnabled bool
 	owners      map[string]string
 	out         []archive.Entry
 }

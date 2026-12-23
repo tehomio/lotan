@@ -254,6 +254,39 @@ func ResolveReleaseLayered(opts ResolveOptions) (Release, error) {
 	return resolveRelease(layers, chosen)
 }
 
+// ResolveArchitectureLayered resolves only the architecture policy across
+// Core -> Global -> Repo -> HomeLocal. Unlike ResolveLayered, a missing core
+// declaration falls back to built-in defaults and unrelated sections (such as
+// package owners or deploy adapters) are not checked; any unreadable or invalid
+// declaration layer still fails closed.
+func ResolveArchitectureLayered(opts ResolveOptions) (Architecture, error) {
+	if opts.CoreRoot == "" {
+		opts.CoreRoot = opts.RepoRoot
+	}
+	var layers []layer
+	core, _, err := readTable(opts.CoreRoot, coreFile)
+	if err != nil {
+		return Architecture{}, err
+	}
+	if core != nil {
+		if err := validateCore(core); err != nil {
+			return Architecture{}, err
+		}
+		if coreFromRepo(opts) {
+			if err := refuseRepoRelease(core, coreFile, false); err != nil {
+				return Architecture{}, err
+			}
+		}
+		layers = append(layers, layer{Core, coreFile, core})
+	}
+	extra, err := readOptionalLayers(opts)
+	if err != nil {
+		return Architecture{}, err
+	}
+	layers = append(layers, extra...)
+	return resolveArchitecture(layers)
+}
+
 // readLayers returns the validated core layer first, then each present file
 // layer in precedence order. Layers other than core may not register owners.
 func readLayers(opts ResolveOptions) ([]layer, error) {

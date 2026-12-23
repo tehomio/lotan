@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/overlay"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
@@ -35,6 +36,7 @@ func RenderRepo(root string, entries []archive.Entry, override []byte) ([]archiv
 	if err != nil {
 		return nil, err
 	}
+	r.miroEnabled = resolveMiroEnabled(opts)
 	if err := r.addCore(sources); err != nil {
 		return nil, err
 	}
@@ -82,6 +84,7 @@ func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byt
 	if err != nil {
 		return nil, err
 	}
+	r.miroEnabled = resolveMiroEnabled(opts)
 	if err := r.addCore(sources); err != nil {
 		return nil, err
 	}
@@ -107,6 +110,51 @@ func coreIndex(entries, rendered []archive.Entry) overlay.CoreIndex {
 		index.Destinations = append(index.Destinations, e.Path)
 	}
 	return index
+}
+
+// resolveMiroEnabled resolves [architecture.miro] enabled across the same
+// layers as RenderRepoLayered. A missing or non-directory .agents/ in opts.Root
+// is skipped so overlay.LoadLayered reports any overlay topology refusal; an
+// absent lifecycle.toml in GlobalDir or RepoHomeDir is skipped before calling
+// lifecycleconfig so private-subtree checks only apply when a file exists. Any
+// invalid lifecycle declaration fails safe to false so `lotan verify` still
+// reaches its structured lifecycle and overlay refusal checks.
+func resolveMiroEnabled(opts RepoOptions) bool {
+	repoRoot := opts.Root
+	if repoRoot != "" {
+		if info, err := os.Stat(filepath.Join(repoRoot, ".agents")); err != nil || !info.IsDir() {
+			repoRoot = ""
+		}
+	}
+	globalDir := opts.GlobalDir
+	if globalDir != "" {
+		if _, err := os.Lstat(filepath.Join(globalDir, "lifecycle.toml")); errors.Is(err, os.ErrNotExist) {
+			globalDir = ""
+		}
+	}
+	repoHomeDir := opts.RepoHomeDir
+	if repoHomeDir != "" {
+		if _, err := os.Lstat(filepath.Join(repoHomeDir, "lifecycle.toml")); errors.Is(err, os.ErrNotExist) {
+			repoHomeDir = ""
+		}
+	}
+	coreRoot := opts.CoreRoot
+	if coreRoot == "" {
+		coreRoot = repoRoot
+	}
+	if coreRoot == "" && globalDir == "" && repoRoot == "" && repoHomeDir == "" {
+		return false
+	}
+	arch, err := lifecycleconfig.ResolveArchitectureLayered(lifecycleconfig.ResolveOptions{
+		CoreRoot:    coreRoot,
+		GlobalDir:   globalDir,
+		RepoRoot:    repoRoot,
+		RepoHomeDir: repoHomeDir,
+	})
+	if err != nil {
+		return false
+	}
+	return arch.Miro.Enabled.Value
 }
 
 // corePointer matches a repository-relative core source on a pointer line: a

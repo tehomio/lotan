@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/defects"
 )
 
 // Originating-epic attribution of runtime defects (lotan.defect.origin/v1).
@@ -46,6 +47,9 @@ type DeployOriginQuery struct {
 	// StackFrames are the event's top frame and stack trace lines, used to
 	// locate the commit that last touched the failing file.
 	StackFrames []string
+	// NoHeadFallback skips the default-branch HEAD fallback: a later
+	// attribution pass never takes current HEAD as the defect's origin.
+	NoHeadFallback bool
 }
 
 // DeployOrigin is the correlated origin of a deploy.
@@ -180,11 +184,11 @@ func stackFrameFilePath(frame string) string {
 // tags and stack-frame file history. When none of those yields a commit,
 // repository default-branch HEAD supplies only Commit for the
 // legacy-unattributed fallback (never epic/bead attribution, because HEAD is
-// not proven to be the running deploy). Each source must agree on one epic; a
-// source whose candidates disagree is ambiguous and yields nothing. The
-// returned error joins the lookups that failed; the origin is still the best
-// answer from the sources that answered, with Commit populated whenever a
-// valid commit was resolved.
+// not proven to be the running deploy), unless q.NoHeadFallback. Each source
+// must agree on one epic; a source whose candidates disagree is ambiguous and
+// yields nothing. The returned error joins the lookups that failed; the
+// origin is still the best answer from the sources that answered, with Commit
+// populated whenever a valid commit was resolved.
 func CorrelateDeployOrigin(src DeployOriginSources, q DeployOriginQuery) (DeployOrigin, error) {
 	c := &originCorrelator{src: src, seen: map[string]beads.Record{}}
 	if src.Show == nil {
@@ -261,7 +265,7 @@ func CorrelateDeployOrigin(src DeployOriginSources, q DeployOriginQuery) (Deploy
 			}
 		}
 	}
-	if resolvedCommit == "" && src.HeadCommit != nil {
+	if resolvedCommit == "" && !q.NoHeadFallback && src.HeadCommit != nil {
 		sha, err := src.HeadCommit()
 		if err != nil {
 			c.errs = append(c.errs, fmt.Errorf("reading repository HEAD: %w", err))
@@ -474,4 +478,56 @@ func mergeCandidates(subject, prefix string) []string {
 		add(id)
 	}
 	return out
+}
+
+// DefectOriginBeadWriter is the tracker surface AnnotateDefectOrigin writes
+// through; *doltbeads.Client and *beads.CLI implement it.
+type DefectOriginBeadWriter interface {
+	Show(beadID string) (beads.Record, error)
+	AddDep(issueID, dependsOnID, depType string) error
+	SetMetadata(beadID string, metadata json.RawMessage) error
+	AddLabel(beadID, label string) error
+	RemoveLabel(beadID, label string) error
+}
+
+// AnnotateDefectOrigin records origin o on an already-filed defect bead the
+// way filing does: the non-blocking caused-by edge to the originating epic
+// (or bead) for a correlated origin, the metadata.defect_origin key, and the
+// legacy-unattributed label only for the legacy fallback (removed otherwise).
+// An edge the bead already carries is not re-added. Every step is attempted;
+// the joined error reports the ones that failed.
+func AnnotateDefectOrigin(w DefectOriginBeadWriter, beadID string, o defects.Origin) error {
+	var errs []error
+	rec, showErr := w.Show(beadID)
+	for _, target := range OriginCausedBy(o) {
+		if target == beadID || (showErr == nil && slices.Contains(beads.CausedByIDs(rec), target)) {
+			continue
+		}
+		if err := w.AddDep(beadID, target, beads.CausedByDependency); err != nil {
+			errs = append(errs, fmt.Errorf("caused-by %s: %w", target, err))
+		}
+	}
+	if showErr != nil {
+		return errors.Join(append(errs, showErr)...)
+	}
+	meta, err := beads.MergeMetadataJSON(rec.Metadata, defects.OriginMetadataKey, o)
+	if err == nil {
+		err = w.SetMetadata(beadID, meta)
+	}
+	if err != nil {
+		errs = append(errs, fmt.Errorf("metadata: %w", err))
+	}
+	legacy := o.OriginConfidence == defects.ConfidenceLegacy
+	switch has := slices.Contains(rec.Labels, defects.LabelLegacyUnattributed); {
+	case legacy && !has:
+		err = w.AddLabel(beadID, defects.LabelLegacyUnattributed)
+	case !legacy && has:
+		err = w.RemoveLabel(beadID, defects.LabelLegacyUnattributed)
+	default:
+		err = nil
+	}
+	if err != nil {
+		errs = append(errs, fmt.Errorf("label: %w", err))
+	}
+	return errors.Join(errs...)
 }
