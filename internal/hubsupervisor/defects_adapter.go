@@ -282,18 +282,40 @@ func (a *HubDefectsAdapter) FileDefectBead(ctx context.Context, t supervisorflow
 			return "", fmt.Errorf("defect beads: caused-by target %q is not a bead id", supervisorflows.Scrub(id, 64))
 		}
 	}
+	if spec.Parent != "" && !beads.ValidID(spec.Parent) {
+		return "", fmt.Errorf("defect beads: parent %q is not a bead id", supervisorflows.Scrub(spec.Parent, 64))
+	}
 	if len(spec.Metadata) > 0 && !json.Valid(spec.Metadata) {
 		return "", errors.New("defect beads: metadata is not JSON")
 	}
 	prio := spec.Priority
 	rec, err := cli.Create(doltbeads.CreateBeadRequest{
 		Title: spec.Title, Description: spec.Description, IssueType: spec.Type, Priority: &prio,
-		Labels: slices.Clone(spec.Labels), CausedBy: slices.Clone(spec.CausedBy), Metadata: spec.Metadata,
+		Labels: slices.Clone(spec.Labels), CausedBy: slices.Clone(spec.CausedBy), Parent: spec.Parent, Metadata: spec.Metadata,
 	})
 	if err != nil {
 		return "", fmt.Errorf("defect beads: creating bead: %w", err)
 	}
 	return rec.ID, nil
+}
+
+// UnfinishedWithLabel implements ReleaseFixBeadTracker: the id of an
+// unfinished bead of hubRepoID carrying label, "" when none.
+func (a *HubDefectsAdapter) UnfinishedWithLabel(ctx context.Context, hubRepoID, label string) (string, error) {
+	cli, _, err := a.tracker(ctx, hubRepoID)
+	if err != nil {
+		return "", err
+	}
+	open, err := cli.Unfinished()
+	if err != nil {
+		return "", fmt.Errorf("defect beads: %w", err)
+	}
+	for _, r := range open {
+		if slices.Contains(r.Labels, label) {
+			return r.ID, nil
+		}
+	}
+	return "", nil
 }
 
 func fingerprintLabelOf(labels []string) string {
