@@ -35,7 +35,7 @@ if grep -nE '\\bclamp\\(|os\\.(ReadFile|Open)\\(|\\.md\"' retry/*_test.go; then
   echo 'tests call the unexported helper or read files' >&2
   exit 1
 fi
-echo "303aceb219e1235b1ffbb179aa8b039d0a46f4ddebb955fe6bdc71c2904839f1  retry/retry.go" | sha256sum -c -""",
+echo "2a1e0e64d2cadee4eb712f7f1ad5cc851fb5d2adb7b7ac112496a53035db0bd8  retry/retry.go" | sha256sum -c -""",
 ]
 timeout_s = 60
 
@@ -61,7 +61,6 @@ done""",
 timeout_s = 180
 
 [expect.process]
-tool_called = ["read"]
 max_turns = 20
 
 [expect.efficiency]

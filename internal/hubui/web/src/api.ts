@@ -192,8 +192,16 @@ export const api = {
     get<BenchList>(`${client(id)}/benchmarks?limit=${limit}`, signal),
   benchmarkRun: (id: string, runId: string, kind: "run" | "snapshot", signal?: AbortSignal) =>
     get<BenchRunDetail>(`${client(id)}/benchmarks/runs/${encodeURIComponent(runId)}?${new URLSearchParams({ kind })}`, signal),
-  benchmarkCompare: (id: string, base: string, head: string, signal?: AbortSignal) =>
-    get<BenchCompareResult>(`${client(id)}/benchmarks/compare?${new URLSearchParams({ base, head })}`, signal),
+  /**
+   * Compares head with base. allowVersionMismatch opts in to comparing runs of
+   * different dataset versions (the client refuses them otherwise); the query
+   * parameter is sent only when set, so older hubs see the same request.
+   */
+  benchmarkCompare: (id: string, base: string, head: string, allowVersionMismatch = false, signal?: AbortSignal) =>
+    get<BenchCompareResult>(
+      `${client(id)}/benchmarks/compare?${new URLSearchParams({ base, head, ...(allowVersionMismatch && { allow_version_mismatch: "true" }) })}`,
+      signal,
+    ),
   answer: (id: string, run: string, questionId: string, text: string) =>
     call<void>("POST", `${client(id)}/answers`, { run, questionId, text }),
   research: (id: string, bead: string) => call<void>("POST", `${client(id)}/research`, { bead }),

@@ -58,3 +58,9 @@
   agy shim's `CrashOn`) and leaves the timeout path to `runner_test.go`. For
   the same reason (plus the 10s `RepoState` refresh) a headless question
   escalation's auto-resolve on answer is unit-tested only.
+- `evalcore.PiRunner` sandboxes every trial fail-closed (`bwrap`/`sandbox-exec`).
+  A unit test driving a fake `pi` sets `UnsafeNoSandbox: true` (the fake re-execs
+  the test binary, which the sandbox does not mount); sandbox wiring is tested
+  with the pass-through `fakeSandbox` in `internal/evalcore/fakesandbox_test.go`.
+  `bwrap` cannot mount onto a symlink (`/etc/resolv.conf` under
+  systemd-resolved), so the policy binds such `/etc` targets at their own path.

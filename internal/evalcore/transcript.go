@@ -103,7 +103,7 @@ func parseTranscript(raw []byte, work, skillDir string) transcript {
 	}
 	sort.Strings(t.filesRead)
 	t.skillRead = seen[skillFile]
-	if d := t.usage.Input + t.usage.CacheRead; d > 0 {
+	if d := t.usage.Input + t.usage.CacheRead + t.usage.CacheWrite; d > 0 {
 		r := float64(t.usage.CacheRead) / float64(d)
 		t.usage.CacheHitRatio = &r
 	}
