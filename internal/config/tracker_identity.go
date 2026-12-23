@@ -154,7 +154,8 @@ func joinKeys(keys []string) string {
 //   - The shape, server_host and server_port come from the four user configuration layers
 //     (<UserLayerDir>/config.toml, ~/.lotan/config.toml, <RepoLayerDir>/config.toml and the
 //     machine-local <RepoDir>/config.toml), the last setter per key winning. An unset shape is
-//     TrackerShapeLocal. The committed policy, $LOTAN_CONFIG and --config are never read.
+//     TrackerShapeLocal. The committed policy, $LOTAN_CONFIG and --config never contribute
+//     [tracker] keys ($LOTAN_CONFIG is still read for [repo] mode).
 //   - A tracker directory under ~/.lotan (an externalized tracker) is always local.
 //   - The server shape's database is dolt_database in <tracker dir>/.beads/metadata.json, else
 //     in the primary checkout's (the parent of the Git common directory). Without either file,
@@ -274,7 +275,9 @@ func trackerIdentityKeysOf(data []byte, path string) (trackerIdentityKeys, error
 	var top map[string]toml.Primitive
 	md, err := toml.Decode(string(data), &top)
 	if err != nil {
-		return trackerIdentityKeys{}, decodeFailure(path, err)
+		// Position only: a parse error quotes a bare token of the value, and a user layer's
+		// [worker.env] may hold a secret (see tomlFailure).
+		return trackerIdentityKeys{}, errs.Configf("%s: %s", path, tomlFailure(err))
 	}
 	var keys trackerIdentityKeys
 	if raw, ok := top["tracker"]; ok {

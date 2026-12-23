@@ -134,6 +134,27 @@ func TestReadTrackerIdentityMatrix(t *testing.T) {
 	}
 }
 
+// A user layer that is not TOML is refused by position alone: BurntSushi's message would
+// quote a bare token of the value, and [worker.env] in a user layer may hold a secret.
+func TestReadTrackerIdentityInvalidTOMLDoesNotLeakTheValue(t *testing.T) {
+	repo := newRepo(t)
+	path := userTrackerLayer(t, repo, "user", "[worker.env]\nGITHUB_TOKEN = ghp_S3cretValue123 trailing\n")
+	_, err := ReadTrackerIdentity(repo)
+	if err == nil || !errors.Is(err, errs.ErrConfig) {
+		t.Fatalf("ReadTrackerIdentity = %v, want a config error", err)
+	}
+	for _, secret := range []string{"ghp", "S3cret"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("the refusal leaks value content %q:\n%s", secret, err)
+		}
+	}
+	for _, want := range []string{path, "line 2", "column 16"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal = %q, want it to contain %q", err, want)
+		}
+	}
+}
+
 // The user layers apply in precedence order, last setter per key: ~/.lotan/overlay/config.toml,
 // ~/.lotan/config.toml, the per-repository overlay layer, then the machine-local layer.
 func TestReadTrackerIdentityLayerPrecedence(t *testing.T) {
