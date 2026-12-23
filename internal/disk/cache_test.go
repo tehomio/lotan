@@ -77,11 +77,11 @@ func TestTrimGoCache75PercentWatermarkPreservesBookkeeping(t *testing.T) {
 	writeSizedFile(t, filepath.Join(root, "README"), 32, now.Add(-30*24*time.Hour))
 	writeSizedFile(t, filepath.Join(root, "zz", "not-hex"), 1000, now.Add(-30*24*time.Hour))
 
-	// 10 shard files x 1000 bytes = 10000 bytes (plus 1096 non-shard = 11096).
+	// 10 aged shard files x 1000 bytes = 10000 bytes (plus 1096 non-shard = 11096).
 	// Cap = 10000 bytes -> 75% target = 7500 bytes -> oldest 4 shard files evicted (remaining 7096 <= 7500).
 	for i := range 10 {
 		shard := filepath.Join(root, []string{"00", "0a", "1f", "2b", "3c", "4d", "5e", "6f", "aa", "ff"}[i])
-		writeSizedFile(t, filepath.Join(shard, "entry"), 1000, now.Add(-time.Duration(10-i)*time.Hour))
+		writeSizedFile(t, filepath.Join(shard, "entry"), 1000, now.Add(-48*time.Hour-time.Duration(10-i)*time.Hour))
 	}
 
 	cfg := config.DefaultDisk()
@@ -145,6 +145,58 @@ func TestTrimGoCache75PercentWatermarkPreservesBookkeeping(t *testing.T) {
 	for _, gone := range []string{filepath.Join("00", "entry"), filepath.Join("0a", "entry"), filepath.Join("1f", "entry"), filepath.Join("2b", "entry")} {
 		if _, err := os.Stat(filepath.Join(root, gone)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("expected oldest shard %s to be evicted, err=%v", gone, err)
+		}
+	}
+}
+
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Proactive ambient toolchain cache bounding and emergency escalation
+func TestTrimGoCachePreservesActiveEntriesOlderThanOneHourOverCap(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	root := t.TempDir()
+
+	// Go refreshes a cache entry's mtime at most once per hour (mtimeInterval=1h),
+	// so an entry actively read by a running compile or link can already appear
+	// just over 1h old. Even when the cache exceeds gocache_max_gib, entries
+	// modified within the 24h active-entry floor must survive while older entries
+	// are evicted.
+	stale := filepath.Join(root, "00", "stale-d")
+	justOverHour := filepath.Join(root, "33", "33fe-d")
+	withinDay := filepath.Join(root, "44", "44ab-d")
+
+	writeSizedFile(t, stale, 1500, now.Add(-48*time.Hour))
+	writeSizedFile(t, justOverHour, 2000, now.Add(-65*time.Minute))
+	writeSizedFile(t, withinDay, 1500, now.Add(-23*time.Hour))
+
+	cfg := config.DefaultDisk()
+	cfg.CacheMaxAgeDays = 0
+	cfg.GoCacheMaxGiB = 2000.0 / float64(GiB) // 5000 total > 2000 cap
+
+	reps, err := TrimCaches(context.Background(), CacheOptions{
+		Paths:  CachePaths{GoCache: root},
+		Disk:   cfg,
+		DryRun: false,
+		Now:    now,
+		Runner: &fakeCmdRunner{},
+	})
+	if err != nil {
+		t.Fatalf("TrimCaches: %v", err)
+	}
+	var rep CategoryReport
+	for _, r := range reps {
+		if r.Category == CategoryGoCache {
+			rep = r
+			break
+		}
+	}
+	if rep.ItemsRemoved != 1 || rep.ReclaimedBytes != 1500 || rep.BytesAfter != 3500 {
+		t.Fatalf("gocache report = %+v, want ItemsRemoved=1 ReclaimedBytes=1500 BytesAfter=3500", rep)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected >24h shard %s to be evicted, err=%v", stale, err)
+	}
+	for _, keep := range []string{justOverHour, withinDay} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("expected active shard %s to survive over-cap trim: %v", keep, err)
 		}
 	}
 }
