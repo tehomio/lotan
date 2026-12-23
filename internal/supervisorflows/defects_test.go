@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -586,27 +587,55 @@ func (s *flakySoakStore) ListDeploySoaks(ctx context.Context, repo string, limit
 	return s.DefectsStore.ListDeploySoaks(ctx, repo, limit)
 }
 
+// correlatedOrigins answers DeployOrigin with the real correlator over src.
+type correlatedOrigins DeployOriginSources
+
+func (c correlatedOrigins) DeployOrigin(_ context.Context, _ DefectsTarget, q DeployOriginQuery) (DeployOrigin, error) {
+	return CorrelateDeployOrigin(DeployOriginSources(c), q)
+}
+
 func TestDefectsUnreadableSoakListLeavesAttributionForALaterPass(t *testing.T) {
 	const (
-		epic    = "app-epic1"
+		epic    = "app-epica"
 		shaDep  = "aaaaaaa1111111111111111111111111111111aa"
 		headSHA = "1234567890abcdef1234567890abcdef12345678"
 	)
+	// The running deploy's bead belongs to app-epica, while its merge
+	// commit subject names a bead of app-epicb: only the soak's deploy bead
+	// gives the right epic.
+	tracker := map[string]beads.Record{
+		"app-epica": {ID: "app-epica", IssueType: "epic"},
+		"app-epicb": {ID: "app-epicb", IssueType: "epic"},
+		"app-dep1":  {ID: "app-dep1", IssueType: "task", Parent: "app-epica"},
+		"app-wrk2":  {ID: "app-wrk2", IssueType: "task", Parent: "app-epicb"},
+	}
 	cases := []struct {
 		name      string
 		deploySHA string
 	}{
 		{name: "defect naming no deploy skips the HEAD fallback"},
-		{name: "defect naming its deploy commit skips the commit fallback", deploySHA: shaDep},
+		{name: "defect naming its deploy commit skips the conflicting merge subject", deploySHA: shaDep},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			h := newDfHarness(t, nil)
 			store := &flakySoakStore{DefectsStore: h.store, err: errors.New("soak table unreadable")}
 			h.flow.Store = store
-			h.flow.Origins = &FakeDefectsOrigins{
-				ByBead: map[string]DeployOrigin{"app-dep1": {Epic: epic, Via: OriginViaDeployBead}},
-				Head:   DeployOrigin{Commit: headSHA},
+			h.flow.Origins = correlatedOrigins{
+				Show: func(id string) (beads.Record, error) {
+					if r, ok := tracker[id]; ok {
+						return r, nil
+					}
+					return beads.Record{}, fmt.Errorf("%s: %w", id, beads.ErrNotFound)
+				},
+				CommitSubject: func(sha string) (string, error) {
+					if sameCommit(sha, shaDep) {
+						return "feat: batch (app-wrk2) (#5)", nil
+					}
+					return "", nil
+				},
+				HeadCommit: func() (string, error) { return headSHA, nil },
+				IDPrefix:   "app",
 			}
 			h.soak(hubstore.DeploySoak{
 				SoakID: "s-run", DeploySHA: shaDep, DeployBeadID: "app-dep1", Status: string(defects.SoakHealthy),
