@@ -655,7 +655,10 @@ unavailable instead of running the agent unsandboxed.
   marker scan that cannot list the directory or read a live process's marker
   blocks the update. A failed update leaves the host on its version and
   resumes leases; a failed rollback keeps every loop drained and logs
-  `ESCALATE` for an operator. An unreadable `fleet-target.json` stops no work,
+  `ESCALATE` for an operator, and while `hold.json` keeps `failed_rollback`
+  no later generation moves the host. A new `hubclient.Drain` drains until
+  the follower's first step, so a restarted loop takes no lease before it
+  read the host's state. An unreadable `fleet-target.json` stops no work,
   and the next offer replaces it.
 - **Post-deploy rollback.** The deploy route and `DeployRunner` both hand a
   successful hub deploy to `PostDeploy` in `internal/hubserver`. It acts only

@@ -369,6 +369,9 @@ func TestAssetsArgv(t *testing.T) {
 	if got := AssetsArgv("x", "R", user, true); !reflect.DeepEqual(got, []string{"x", "--repo", "R", "--json", "update", "--assets-only", "--user"}) {
 		t.Errorf("user = %v", got)
 	}
+	if got := AssetsArgv("x", "", user, false); !reflect.DeepEqual(got, []string{"x", "update", "--assets-only", "--user"}) {
+		t.Errorf("user scope argv without a repository = %v", got)
+	}
 }
 
 var _ process.Runner = (*scriptRunner)(nil)

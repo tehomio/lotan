@@ -160,9 +160,14 @@ var executable = reload.Executable
 
 // AssetsArgv is the child command that reconciles one scope's assets.
 // The argv and the child's exit statuses (see ExitRefused) are a stable
-// cross-version contract a release must never renumber or drop.
+// cross-version contract a release must never renumber or drop. With no
+// repository (repoRoot "", a supervisor-only host reconciling the user
+// scope) the argv carries no --repo, as the rollback's reconcile does.
 func AssetsArgv(exe, repoRoot string, t install.Target, asJSON bool) []string {
-	argv := []string{exe, "--repo", repoRoot}
+	argv := []string{exe}
+	if repoRoot != "" {
+		argv = append(argv, "--repo", repoRoot)
+	}
 	if asJSON {
 		argv = append(argv, "--json")
 	}

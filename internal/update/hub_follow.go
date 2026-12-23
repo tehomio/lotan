@@ -51,7 +51,9 @@ import (
 //     the target's host settings and calls Rollback onto the newest snapshot
 //     of the target version, with the version it leaves as BlockedVersion.
 //     When the rollback itself fails (failed_rollback), the host stops: its
-//     loops stay drained and it escalates.
+//     loops stay drained and it escalates. While hold.json keeps
+//     failed_rollback, no later generation moves the host and its loops stay
+//     drained, until the operator recovers it and clears the hold.
 //   - A target is refused, changing nothing, when it names a setting off the
 //     list or an older version that is not a rollback onto one of the host's
 //     own snapshots.
@@ -183,6 +185,7 @@ type Follower struct {
 	apply     func(Request) (Result, error)
 	rollback  func(context.Context, RollbackRequest) (RollbackResult, error)
 	snapshots func() ([]SnapshotManifest, error)
+	readHold  func() (RollbackHold, bool, error)
 	alive     func(pid int) bool
 	now       func() time.Time
 	// drainedSteps counts the consecutive steps this loop has been draining,
@@ -196,7 +199,7 @@ type Follower struct {
 func NewFollower(o FollowOptions) *Follower {
 	return &Follower{
 		o: o, pid: os.Getpid(), apply: Apply, rollback: Rollback,
-		snapshots: ListSnapshots, alive: processAlive, now: time.Now,
+		snapshots: ListSnapshots, readHold: ReadHold, alive: processAlive, now: time.Now,
 	}
 }
 
@@ -308,11 +311,38 @@ func (f *Follower) Step() (restart bool) {
 		}
 		return false
 	}
+	if f.stopped(st) {
+		return false
+	}
 	if f.o.Role == FollowSupervisor {
 		return f.stepSupervisor(st)
 	}
 	f.stepLoop(st)
 	return false
+}
+
+// stopped reports, and escalates, a host whose earlier rollback failed:
+// hold.json keeps failed_rollback until the operator recovers the host and
+// clears it, so no generation, however new, moves the host and every loop
+// stays drained. A hold that cannot be read also moves nothing, but leaves
+// the loop's gate as it was.
+func (f *Follower) stopped(st FollowState) bool {
+	hold, has, err := f.readHold()
+	if err != nil {
+		f.say(fmt.Sprintf("hub follow: not acting on the fleet target: %v", err))
+		return true
+	}
+	if !has || !hold.FailedRollback {
+		return false
+	}
+	if f.o.Role == FollowLoop {
+		f.drain("host stopped: a host rollback failed; manual recovery and clear-hold required", st.Target.Generation)
+	} else {
+		f.marker(st.Target.Generation)
+	}
+	f.say(fmt.Sprintf("hub follow: ESCALATE: a host rollback failed (blocked %s, snapshot %s), so this host stops taking work and ignores the fleet target lotan %s (generation %d) until manual recovery and clear-hold: %s",
+		hold.BlockedVersion, hold.SnapshotID, st.Target.Version, st.Target.Generation, hold.Reason))
+	return true
 }
 
 func (f *Follower) stepLoop(st FollowState) {
@@ -363,7 +393,16 @@ func (f *Follower) stepLoop(st FollowState) {
 func (f *Follower) stepSupervisor(st FollowState) bool {
 	gen := st.Target.Generation
 	f.marker(gen)
-	if gen == 0 || st.Refused == gen || st.Failed == gen || f.onTarget(st.Target) {
+	switch {
+	case gen == 0 || st.Refused == gen || f.onTarget(st.Target):
+		return false
+	case st.Failed == gen && st.Escalate:
+		f.say(fmt.Sprintf("hub follow: ESCALATE: the host rollback to lotan %s (generation %d) failed, so this host stops: %s",
+			st.Target.Version, gen, st.Failure))
+		return false
+	case st.Failed == gen:
+		f.say(fmt.Sprintf("hub follow: staying on lotan %s: the update to %s (generation %d) failed: %s",
+			f.o.Request.Current, st.Target.Version, gen, st.Failure))
 		return false
 	}
 	loops, err := f.liveLoops()

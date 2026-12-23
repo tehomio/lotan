@@ -30,6 +30,11 @@ func FleetTarget(t *hubpb.FleetTarget) update.FleetTarget {
 // the drain's reason as its hold, so the hub sends it no new lease; it is
 // drained once the worker holds no lease. A loop without a worker (nil) is
 // drained as soon as it drains.
+//
+// A new Drain starts draining (DrainStarting) until the follower's first
+// step sets it: a loop that restarts, onto a target the host has not settled
+// or on a host whose rollback failed, must not advertise a free slot before
+// its follower has read the host's state.
 type Drain struct {
 	worker  Worker
 	mu      sync.Mutex
@@ -37,9 +42,13 @@ type Drain struct {
 	changed chan struct{}
 }
 
-// NewDrain returns an open (not draining) gate over w.
+// DrainStarting is a new Drain's reason until its first SetDraining.
+const DrainStarting = "hub follow: starting; waiting for the first follow step"
+
+// NewDrain returns a gate over w that drains, for DrainStarting, until its
+// first SetDraining.
 func NewDrain(w Worker) *Drain {
-	return &Drain{worker: w, changed: make(chan struct{}, 1)}
+	return &Drain{worker: w, reason: DrainStarting, changed: make(chan struct{}, 1)}
 }
 
 // SetDraining implements update.DrainGate: reason stops new work, "" resumes.

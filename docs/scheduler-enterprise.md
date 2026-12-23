@@ -146,12 +146,17 @@ override a user-global `false`.
     comments dropped) of the loops of that repository, and only then do the
     loops take leases again. The supervisor restarts itself last, after it
     sees every loop on the target; with no loop on the host it installs the
-    target itself.
+    target and updates the user assets itself. A following loop that starts
+    or restarts advertises no free slot until it has read the host's state,
+    and an update that fails is reported in the loop's and the supervisor's
+    output.
   - **Down (rollback):** every loop drains, the settings the restored version
     does not accept are removed, and the host rolls back to its newest
     snapshot of the target version with the version it leaves as the blocked
     version in `hold.json`. A failed rollback stops the host: its loops stay
-    drained and it reports an escalation.
+    drained and it reports an escalation. While `hold.json` keeps
+    `failed_rollback`, no later target moves the host and its loops stay
+    drained, until the operator recovers it and clears the hold.
   - **Refused:** a setting that is not on the client's list (today
     `acceptance.mode`), an older version that is not a rollback, or a
     rollback to a version the host has no snapshot of changes nothing and is

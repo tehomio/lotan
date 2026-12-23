@@ -1,6 +1,7 @@
 package update
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,13 +124,16 @@ func TestFollowOrderDownRemovesSettingsFirst(t *testing.T) {
 	}
 }
 
-// A failed rollback stops the host: its loops stay drained and it escalates.
+// A failed rollback stops the host: its loops stay drained and it escalates,
+// and a newer generation does not move it while hold.json keeps
+// failed_rollback; once the operator clears the hold the host follows again.
 func TestFollowFailedRollbackStopsTheHost(t *testing.T) {
 	h := newFakeHost(t)
 	h.snaps = []SnapshotManifest{{SnapshotID: "snap-120", Version: "1.2.0"}}
 	h.rbFailed = true
 	drain := &fakeDrain{}
 	a := h.follower(101, FollowLoop, "1.3.0", "o/r", h.repoHome("k1"), drain)
+	sup := h.follower(103, FollowSupervisor, "1.3.0", "", "", nil)
 	if err := a.Offer(FleetTarget{Version: "1.2.0", Rollback: true, Generation: 3}); err != nil {
 		t.Fatalf("offer: %v", err)
 	}
@@ -138,6 +142,49 @@ func TestFollowFailedRollbackStopsTheHost(t *testing.T) {
 	}
 	if !strings.Contains(drain.reason, "host stopped") || !h.noted("ESCALATE") {
 		t.Fatalf("drain = %q, notes = %v", drain.reason, h.notes)
+	}
+
+	if err := a.Offer(FleetTarget{Version: "1.4.0", Generation: 4}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	h.notes = nil
+	for range 3 {
+		a.Step()
+		if sup.Step() {
+			t.Fatal("the supervisor restarted on a stopped host")
+		}
+	}
+	if !strings.Contains(drain.reason, "host stopped") || len(h.applied) != 0 || !h.noted("ESCALATE") {
+		t.Fatalf("a newer generation moved a stopped host: drain %q applied %v notes %v", drain.reason, h.applied, h.notes)
+	}
+
+	if _, err := ClearHold(); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		a.Step()
+	}
+	if len(h.applied) != 1 || h.applied[0].Version != "1.4.0" {
+		t.Fatalf("applied = %+v after clear-hold, want one 1.4.0 update", h.applied)
+	}
+}
+
+// On a host with no loop the supervisor is the updater; an update that fails
+// is reported, and the supervisor does not restart for it.
+func TestFollowSupervisorOnlyHostReportsFailedUpdate(t *testing.T) {
+	h := newFakeHost(t)
+	h.applyErr = errors.New("pinned version 1.3.0 is not a published release")
+	sup := h.follower(103, FollowSupervisor, "1.2.0", "", "", nil)
+	if err := sup.Offer(FleetTarget{Version: "1.3.0", Generation: 5}); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	for range 3 {
+		if sup.Step() {
+			t.Fatal("the supervisor restarted for a failed update")
+		}
+	}
+	if len(h.applied) != 1 || !h.noted("the update to 1.3.0 (generation 5) failed: pinned version") {
+		t.Fatalf("applied %v, notes %v", h.applied, h.notes)
 	}
 }
 

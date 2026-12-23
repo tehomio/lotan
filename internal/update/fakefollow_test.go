@@ -29,6 +29,8 @@ type fakeHost struct {
 	applied  []Request
 	rolled   []RollbackRequest
 	rbFailed bool
+	// applyErr fails every install.
+	applyErr error
 	// onRollback runs when the updater rolls back, before it returns.
 	onRollback func()
 	notes      []string
@@ -42,6 +44,7 @@ func newFakeHost(t *testing.T) *fakeHost {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	return &fakeHost{t: t, dir: filepath.Join(home, ".lotan"), now: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)}
 }
 
@@ -68,6 +71,9 @@ func (h *fakeHost) follower(pid int, role FollowRole, version, repo, repoHome st
 	f.snapshots = func() ([]SnapshotManifest, error) { return h.snaps, nil }
 	f.apply = func(r Request) (Result, error) {
 		h.applied = append(h.applied, r)
+		if h.applyErr != nil {
+			return Result{From: r.Current}, h.applyErr
+		}
 		return Result{From: r.Current, To: r.Version, Swapped: true}, nil
 	}
 	f.rollback = func(_ context.Context, r RollbackRequest) (RollbackResult, error) {
@@ -76,6 +82,10 @@ func (h *fakeHost) follower(pid int, role FollowRole, version, repo, repoHome st
 			h.onRollback()
 		}
 		if h.rbFailed {
+			// Rollback persists a failed_rollback hold, as the real one does.
+			if err := WriteHold(RollbackHold{BlockedVersion: r.BlockedVersion, SnapshotID: r.SnapshotID, FailedRollback: true}); err != nil {
+				h.t.Fatal(err)
+			}
 			return RollbackResult{FailedRollback: true}, os.ErrInvalid
 		}
 		return RollbackResult{SnapshotID: r.SnapshotID, RestoredVersion: "1.2.0", RolledBack: true}, nil

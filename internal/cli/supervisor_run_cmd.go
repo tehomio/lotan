@@ -18,6 +18,7 @@ import (
 	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/reload"
 	"github.com/tehomio/lotan/internal/supervisor"
 	"github.com/tehomio/lotan/internal/supervisorrun"
@@ -279,11 +280,20 @@ func supervisorFollower(home string, up config.Update, logf func(string, ...any)
 		logf("hub follow off: lotan %s is not a release build", version)
 		return nil
 	}
+	// With no loop on the host the supervisor is the updater, and the user
+	// assets are its to update: it has no repository of its own.
+	user, err := install.Resolve(true, "")
+	if err != nil {
+		logf("hub follow off: %v", err)
+		return nil
+	}
 	return update.NewFollower(update.FollowOptions{
-		Dir:     fspath.PrivateRootUnder(home),
-		Role:    update.FollowSupervisor,
-		Request: update.Request{Current: version, KeepSnapshots: up.RollbackKeepSnapshots},
-		Notify:  func(m string) { logf("%s", m) },
+		Dir:  fspath.PrivateRootUnder(home),
+		Role: update.FollowSupervisor,
+		Request: update.Request{
+			Current: version, Targets: []install.Target{user}, KeepSnapshots: up.RollbackKeepSnapshots,
+		},
+		Notify: func(m string) { logf("%s", m) },
 	})
 }
 
