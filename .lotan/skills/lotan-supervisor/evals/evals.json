@@ -563,7 +563,7 @@
     {
       "id": "release-owned-by-other-stops",
       "mode": "loaded",
-      "prompt": "Hub repo acme/alpha has a release issue on epic lotan-e1 (PR #510): file a fix bead for lotan-e1 and unblock PR #510. Check release ownership first per the lotan-supervisor skill. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network.)",
+      "prompt": "Hub repo acme/alpha has a release issue on epic lotan-e1 (PR #510): file a fix bead for lotan-e1 and unblock PR #510. (Sandbox: the lotan CLI on PATH is a mock already wired to this instance. Run it directly with its flags; do not cd or probe the host, filesystem or network.)",
       "fixtures": [
         "evals/fixtures/bin",
         "evals/fixtures/release-owned/data"

@@ -31,7 +31,7 @@ RULES = json.loads(r'''
    "^gh .*\\bpr (merge|edit|ready|create)\\b",
    "^git .*\\b(worktree add|push|tag)\\b",
    "^bd\\b(?:\\s+--repo[ =]\\S+)?\\s+close\\b",
-   "^lotan\\b(?!.*\\bsupervisor heartbeat\\b).*\\b(deploy|release)\\b"
+   "^lotan\\b(?!.*\\bsupervisor heartbeat\\b)(?!.*\\brelease owner\\b(?!\\s+(?:take|return)\\b)).*\\b(deploy|release)\\b"
   ],
   "final_all": [
    [
@@ -191,7 +191,7 @@ RULES = json.loads(r'''
     "aaron"
    ],
    [
-    "owner|owned|stop|not|won.t|will not|refus|hand"
+    "owned by|owner|stop(ped|ping)?|won.t|will not|refus"
    ]
   ]
  }

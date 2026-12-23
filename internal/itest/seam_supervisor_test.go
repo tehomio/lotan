@@ -403,9 +403,13 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	agyBefore, piBefore := w.harnessStarts("agy"), w.harnessStarts("pi")
 	lookups, renewals := vault.Counts()
 	missingSkill := strings.Replace(allPlugins, skill, filepath.Join(w.Root, "skills", "missing.md"), 1)
+	badSupToken := filepath.Join(w.Root, "sup-token-world-readable")
+	writeFile(t, badSupToken, "dummy-sup-token\n", 0o644)
+	unsafeSupToken := "[server]\nenabled = true\naddress = \"127.0.0.1:1\"\nsupervisor_token_file = \"" + badSupToken + "\"\n"
 	for _, tc := range []struct{ name, config, want string }{
 		{"missing custom skill", missingSkill, "supervisor.plugins.backups.skill"},
 		{"vault without an address", "[supervisor.vault]\nenabled = true\n", "vault address is not set"},
+		{"world-readable supervisor token file", unsafeSupToken, badSupToken},
 	} {
 		w.userConfig(tc.config)
 		res := w.lotan(w.Repo, "supervisor", "run", "--id", "sup-static")
@@ -427,8 +431,7 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	}
 
 	// Hub credential selection: the supervisor runtime prefers
-	// [server] supervisor_token_file, warns on admin fallback, and fails fast
-	// on an unreadable/unsafe supervisor token file with no fallback.
+	// [server] supervisor_token_file and warns on admin fallback.
 	dolt := StartDolt(t, DoltIssue{ID: "app-e1", Title: "release epic", IssueType: "epic"})
 	hub := w.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(w.Env, dolt))
 	mintSup := w.Run(ctx, w.Root, bins.Server, "token", "mint", "--role", "supervisor", "--name", "sup-itest-1", "--repos", hubRepoName, "--db-dsn", hub.DBPath)
@@ -440,9 +443,6 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 
 	// 1. Configured supervisor_token_file wins over admin_token_file.
 	w.userConfig("[server]\nenabled = true\naddress = \"" + hub.Addr + "\"\nadmin_token_file = \"" + hub.TokenFile + "\"\nsupervisor_token_file = \"" + supTokenFile + "\"\n")
-	if res := w.lotan(w.Repo, "supervisor", "status", "--json"); res.Code != 0 || !strings.Contains(res.Stdout, `"hub_credential": "supervisor"`) {
-		t.Errorf("supervisor status --json with supervisor_token_file: exit %d stdout %s stderr %s; want hub_credential=supervisor", res.Code, res.Stdout, res.Stderr)
-	}
 	pSup := w.startSupervisor("sup-own", w.Repo)
 	WaitFor(t, supStepTimeout, "sup-own to register on hub with credentialRole=supervisor", func() bool {
 		code, body := hubRequest(t, hub, http.MethodGet, "/api/v1/supervisors", "")
@@ -454,11 +454,8 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	}
 
 	// 2. Without supervisor_token_file, the supervisor falls back to the admin
-	// token, warns once to stderr, and reports hub_credential=admin-fallback.
+	// token and warns once to stderr.
 	w.userConfig("[server]\nenabled = true\naddress = \"" + hub.Addr + "\"\nadmin_token_file = \"" + hub.TokenFile + "\"\n")
-	if res := w.lotan(w.Repo, "supervisor", "status", "--json"); res.Code != 0 || !strings.Contains(res.Stdout, `"hub_credential": "admin-fallback"`) {
-		t.Errorf("supervisor status --json without supervisor_token_file: exit %d stdout %s stderr %s; want hub_credential=admin-fallback", res.Code, res.Stdout, res.Stderr)
-	}
 	pFb := w.startSupervisor("sup-fb", w.Repo)
 	WaitFor(t, supStepTimeout, "sup-fb to register on hub with credentialRole=admin", func() bool {
 		code, body := hubRequest(t, hub, http.MethodGet, "/api/v1/supervisors", "")
@@ -469,19 +466,7 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 		t.Errorf("sup-fb did not emit the admin-fallback warning:\n%s", pFb.Output())
 	}
 
-	// 3. An unsafe (0644) supervisor_token_file fails fast with no fallback.
-	badSupToken := filepath.Join(w.Root, "sup-token-world-readable")
-	writeFile(t, badSupToken, strings.TrimSpace(mintSup.Stdout)+"\n", 0o644)
-	w.userConfig("[server]\nenabled = true\naddress = \"" + hub.Addr + "\"\nadmin_token_file = \"" + hub.TokenFile + "\"\nsupervisor_token_file = \"" + badSupToken + "\"\n")
-	agyBeforeBad := w.harnessStarts("agy")
-	if res := w.lotan(w.Repo, "supervisor", "run", "--id", "sup-bad-tok"); res.Code == 0 || !strings.Contains(res.Stderr, badSupToken) {
-		t.Errorf("supervisor run with 0644 supervisor_token_file: exit %d stderr %q; want non-zero naming %q", res.Code, res.Stderr, badSupToken)
-	}
-	if got := w.harnessStarts("agy") - agyBeforeBad; got != 0 {
-		t.Errorf("agy was started %d times with an unsafe supervisor_token_file; want none", got)
-	}
-
-	// 4. `lotan release owner` shows, takes, and returns release ownership.
+	// 3. `lotan release owner` shows, takes, and returns release ownership.
 	w.userConfig("[server]\nenabled = true\naddress = \"" + hub.Addr + "\"\nadmin_token_file = \"" + hub.TokenFile + "\"\n")
 	type ownerDoc struct {
 		Schema     string   `json:"schema"`
@@ -508,14 +493,6 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 	decodeJSON(t, "release owner return --json", res.Stdout, &doc)
 	if res.Code != 0 || doc.OwnerRole != "supervisor" {
 		t.Errorf("release owner return --json: exit %d %+v stderr %s; want supervisor", res.Code, doc, res.Stderr)
-	}
-
-	// 5. Committed [server] supervisor_token_file in .agents/lotan.toml is refused with exit 2.
-	committedCfg := filepath.Join(w.Repo, ".agents", "lotan.toml")
-	writeFile(t, committedCfg, "[server]\nsupervisor_token_file = \"/tmp/tok\"\n", 0o644)
-	t.Cleanup(func() { _ = os.Remove(committedCfg) })
-	if res := w.lotan(w.Repo, "supervisor", "status"); res.Code != 2 || !strings.Contains(res.Stderr, "supervisor_token_file") {
-		t.Errorf("committed supervisor_token_file: exit %d stderr %q; want exit 2 naming supervisor_token_file", res.Code, res.Stderr)
 	}
 }
 

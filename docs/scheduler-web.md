@@ -1115,8 +1115,8 @@ action disabled.
   at most); the hub audit-logs all three reasons, with secrets redacted. The dashboard does
   not use `window.confirm()`. The dialog guards Forget client, Abort
   lease, Remove drain, Clear exhausted, Kill worker pane, Delete supervisor,
-  Recycle session, Self-release, Return release ownership to supervisor, Kill
-  and Remove terminal, and Revoke token.
+  Recycle session, Self-release, Take over release ownership, Return release
+  ownership to supervisor, Kill and Remove terminal, and Revoke token.
 - **Overview** (`/`): a KPI strip, the **Supervisor** section (each supervisor's
   liveness, host, status text, last-seen age, and an Attach link when its
   terminal is on a live client), the **Shared repositories** section (one panel
@@ -1181,7 +1181,7 @@ action disabled.
 - **Repository** (`/repos/{client}`), with `ReleaseTrainPanel` (showing
   `patch-only` / `accepting-capabilities` mode, holds, `Enter capability mode`,
   the current release owner and since when with **Take over** as `dashboard` and
-  **Return to supervisor** behind a confirmation dialog updated live on
+  **Return to supervisor** (both behind a confirmation dialog) updated live on
   `release-train` SSE events, and held PRs with `Update branch` and admin `Merge` override), a **Release
   PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
   + `release-prs` SSE, hidden when none are tracked), and six tabs:
