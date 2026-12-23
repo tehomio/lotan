@@ -159,11 +159,12 @@ After a pour or `bd mol bond`, register steps with `lotan molecule --root
   `lotan --json status | jq .lifecycle.architecture`). Before the PR (Direct
   `arch-docs`, Full `docs-archive`) a scope check on the branch diff either
   records `arch_changed=false` and spawns nothing, or runs `docs-arch-update`
-  and records `arch_changed=true`. After merge, `deploy-close` runs
+  and records `arch_changed=true`. After merge, `deploy-close` spawns
+  `architecture-diagrammer`, the only persona with the Miro canvas tools, for
   `docs-arch-miro-sync` only under `merged-pr` with
   `architecture.miro.enabled.value` true and `arch_changed=true` (or the merged
-  diff touched the document). Unmerged work never changes a board; a Miro
-  failure is a warning, never a blocker.
+  diff touched the document). Unmerged work never changes a board; a refused
+  launch or Miro outage is a warning, never a blocker.
 - **UX verify:** the required `ux-verify` step (Direct after `implement`, Full
   after `packages-barrier`) is a fast no-op, recording `ux_changed=false` and
   spawning nothing, when `lotan --json status | jq .lifecycle.ux` is absent
