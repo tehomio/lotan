@@ -37,6 +37,23 @@ allowed = ["none", "release-please", "workflow", "command"]
 release_pr_merge = "auto"
 timeout_minutes = 45
 
+[release.pipeline]
+archetype = "versioned-artifact"
+deterministic_timeout_minutes = 20
+agentic_timeout_minutes = 15
+max_rc_cycles = 2
+staging_required_for = []
+golden_dataset_dir = ".agents/benchmarks/release-regression"
+tier_a_timeout_minutes = 5
+tier_b_max_tasks = 8
+tier_b_max_cost_usd = 5.0
+
+[release.pipeline.risk_paths]
+solo_prefixes = []
+solo_tokens = []
+migration_files = []
+proto_files = []
+
 # Epic acceptance gate. mode: required | off; max_remediation_rounds: 0..5.
 [acceptance]
 mode = "required"
