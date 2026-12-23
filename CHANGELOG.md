@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.20.0](https://github.com/tehomio/lotan/compare/v0.19.0...v0.20.0) (2026-12-23)
+
+
+### Features
+
+* **xc5p6:** [epic] End-to-End Agentic Release Pipeline & Golden Bug-Bead Regression Suite (agentic-release-pipeline) ([#689](https://github.com/tehomio/lotan/issues/689)) ([398e4a7](https://github.com/tehomio/lotan/commit/398e4a7b925f9c2217377f73337042924e09aafb))
+
+
+### Bug Fixes
+
+* **skilleval:** absolutize relative --plan so package-path graders resolve (lotan-h5a71) ([#706](https://github.com/tehomio/lotan/issues/706)) ([df6c0b6](https://github.com/tehomio/lotan/commit/df6c0b694a6a254bedf29ccce66bf7ce08ac8e4e))
+* **supervisorflows:** carry alerts source target_repo in mcp poll wake ([#709](https://github.com/tehomio/lotan/issues/709)) ([12ef18c](https://github.com/tehomio/lotan/commit/12ef18c8291871bf1a84bc83d39d2f00edab3435))
+
 ## [0.19.0](https://github.com/tehomio/lotan/compare/v0.18.0...v0.19.0) (2026-12-23)
 
 

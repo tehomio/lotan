@@ -962,7 +962,11 @@ is audited as `denied`.
   verify (holds stay set either way). Lotan never reverts `main`.
 - `GET /api/v1/approvals?hub_repo_id=&status=&kind=`, and *human*
   `POST /api/v1/approvals/{approvalId}/decide` (`{"decision":"approve"|
-  "reject","note"?}`). The first decision wins, and a later one is `409`.
+  "reject","note"?}`). Both follow the token's repository scope: the list
+  holds only cards of repositories the token covers, and deciding a card of
+  any kind whose repository the token does not cover is
+  `403 forbidden` (audited `denied`, card and plan unchanged). The first
+  decision wins, and a later one is `409`.
   Approving a `deploy` card verifies before resolving that the card's `commit`
   is a valid SHA and an ancestor of `origin/<default_branch>` (returning
   `409 commit-not-on-default-branch` and leaving the card `pending` otherwise;
