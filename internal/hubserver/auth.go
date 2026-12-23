@@ -221,11 +221,13 @@ const (
 	RoleWebhook = "webhook"
 )
 
-// Reserved actor names for built-in credentials; token creation refuses them.
+// Reserved actor names for built-in credentials and unauthenticated calls;
+// token creation refuses them.
 const (
-	ActorAdminTokenFile = "admin-token-file"
-	ActorDashboard      = "dashboard"
-	ActorInsecureNoAuth = "insecure-no-auth"
+	ActorAdminTokenFile  = "admin-token-file"
+	ActorDashboard       = "dashboard"
+	ActorInsecureNoAuth  = "insecure-no-auth"
+	ActorUnauthenticated = "unauthenticated"
 )
 
 // HeaderLotanActor is the optional hint header sent by the supervisor runtime
@@ -236,11 +238,13 @@ const HeaderLotanActor = "X-Lotan-Actor"
 var declaredActorPattern = regexp.MustCompile(`^[a-z]+/[A-Za-z0-9._-]{1,64}$`)
 
 // IsReservedActorName reports whether name is reserved for a built-in hub
-// credential and therefore refused for minted or configured tokens.
+// credential or unauthenticated call and therefore refused for minted or
+// configured tokens.
 func IsReservedActorName(name string) bool {
 	return strings.EqualFold(name, ActorAdminTokenFile) ||
 		strings.EqualFold(name, ActorDashboard) ||
-		strings.EqualFold(name, ActorInsecureNoAuth)
+		strings.EqualFold(name, ActorInsecureNoAuth) ||
+		strings.EqualFold(name, ActorUnauthenticated)
 }
 
 // parseDeclaredActor returns v when it matches the X-Lotan-Actor format, or ""

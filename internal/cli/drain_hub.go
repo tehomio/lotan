@@ -21,6 +21,7 @@ import (
 	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubdispatch"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
 	"github.com/tehomio/lotan/internal/term"
 )
 
@@ -41,6 +42,7 @@ type hubDrains struct {
 	base   string
 	repoID string
 	token  string
+	actor  string
 	client *http.Client
 	asJSON bool
 	stdout io.Writer
@@ -65,6 +67,7 @@ func hubDrainsFor(cfg config.Config, opts options, tokenFlag string, stdout, std
 	}
 	return &hubDrains{
 		base: "http://" + server.Address, repoID: repoID, token: token,
+		actor:  supervisorDeclaredActor(isSupervisorRuntime(), ""),
 		client: &http.Client{Timeout: hubDrainTimeout}, asJSON: opts.json, stdout: stdout, stderr: stderr,
 	}, exitOK, true
 }
@@ -127,6 +130,9 @@ func (h *hubDrains) call(method, path string, body proto.Message, out proto.Mess
 	req.Header.Set("Accept", "application/json")
 	if h.token != "" {
 		req.Header.Set("Authorization", "Bearer "+h.token)
+	}
+	if h.actor != "" {
+		req.Header.Set(hubserver.HeaderLotanActor, h.actor)
 	}
 	resp, err := h.client.Do(req)
 	if err != nil {

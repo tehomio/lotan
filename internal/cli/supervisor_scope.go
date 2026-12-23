@@ -582,13 +582,15 @@ func newCompositeRelay(server config.Server, targets targetResolver, logf func(s
 	if err != nil {
 		return nil, err
 	}
-	tok, err := resolveSupervisorLazyHubToken(server, isSupervisorRuntime(), logf, nil)
+	inRuntime := isSupervisorRuntime()
+	tok, err := resolveSupervisorLazyHubToken(server, inRuntime, logf, nil)
 	if err != nil {
 		return nil, err
 	}
 	c.Hub = supervisorflows.HubRelay{
 		BaseURL: base,
 		Token:   tok,
+		Actor:   supervisorDeclaredActor(inRuntime, ""),
 		HTTP:    netutil.NewHTTPClient(30*time.Second, true),
 	}
 	return c, nil
