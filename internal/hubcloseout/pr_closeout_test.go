@@ -86,6 +86,9 @@ func newPREnv(t *testing.T, runner process.Runner) *prEnv {
 	git(t, e.work, "push", "origin", "main")
 	e.repo = hubstore.Repo{HubRepoID: repoID, GitRemoteURL: e.upstream}
 	e.mirrors = &Mirrors{Dir: filepath.Join(root, "mirrors"), Runner: runner}
+	// A cancelled run stops waiting for the mirror's first clone, not the
+	// clone: let it finish before the temp dir goes.
+	t.Cleanup(e.mirrors.waitClones)
 	return e
 }
 

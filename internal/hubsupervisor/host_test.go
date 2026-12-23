@@ -155,6 +155,43 @@ func TestDotZeroReleaseReturnsToPatchOnlySilently(t *testing.T) {
 	}
 }
 
+// TestMirrorReadyRerunsAWatcherThatSkippedACloningMirror: a periodic
+// watcher run that met a mirror still being cloned runs again as soon as the
+// mirror is ready, not a watch interval later.
+func TestMirrorReadyRerunsAWatcherThatSkippedACloningMirror(t *testing.T) {
+	st := newStore(t)
+	setMode(t, st, hubstore.ModeAcceptingCapabilities)
+	tags := &cloningTags{tag: "v1.4.0", calls: make(chan bool, 8)}
+	h := newHost(t, hubsupervisor.Options{
+		Sink:          &fakeSink{},
+		Watcher:       &hubsupervisor.ReleaseTrainWatcher{Store: st, Tags: tags},
+		WatchInterval: time.Hour,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); h.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-stopped })
+	next := func() bool {
+		t.Helper()
+		select {
+		case ready := <-tags.calls:
+			return ready
+		case <-time.After(10 * time.Second):
+			t.Fatal("the watcher did not run")
+			return false
+		}
+	}
+
+	if next() {
+		t.Fatal("first watcher run saw a ready mirror")
+	}
+	tags.ready.Store(true)
+	h.MirrorReady()
+	if !next() {
+		t.Fatal("re-run watcher saw the mirror still cloning")
+	}
+}
+
 func TestUnblockBranchResetBudgetPersistsInHubResetCounters(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)

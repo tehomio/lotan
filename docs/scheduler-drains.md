@@ -290,9 +290,12 @@ The gate itself lives in `internal/closeout`, shared with the Hub's server-side
 closeout (`internal/hubcloseout`), so a hub-drained epic goes through the same
 integration-pull-request, release and OpenSpec-guard stages. The Hub keeps its
 bare full mirrors under `--workspace-dir` (a blobless mirror left by an older
-version is re-cloned in full on its next sync) and stores the drain epic's
-closeout and consecutive failed-close count in `hub_drains`; a nested epic's
-closeout is not persisted there, so its release timeout restarts each pass.
+version is re-cloned in full on its next sync; a missing mirror's first clone
+runs in the background and the pass skips that repository until it is ready,
+see [mirror persistence](./scheduler-web.md#running-the-hub-in-k3s)) and
+stores the drain epic's closeout and consecutive failed-close count in
+`hub_drains`; a nested epic's closeout is not persisted there, so its release
+timeout restarts each pass.
 The Hub's closeout pass runs every `--closeout-interval`
 (`LOTAN_SERVER_CLOSEOUT_INTERVAL`, default `30s`), and the drain's `post-merge`
 stage is what lets its dispatcher lease post-merge beads against the default

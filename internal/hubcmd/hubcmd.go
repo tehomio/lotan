@@ -262,7 +262,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		}
 	}
 	trackers := hubdispatch.DoltTrackers(os.Getenv(string(envDoltUser)), os.Getenv(string(envDoltPassword)), *doltTLS)
-	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir}
+	mirrors := &hubcloseout.Mirrors{Dir: cfg.WorkspaceDir, Log: log}
 	mirrorsFor(mirrors, forgeClient, forgeCfg)
 	loops, stopLoops := context.WithCancel(ctx)
 	defer stopLoops()
@@ -274,6 +274,13 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		srv  *hubserver.Server
 		host *hubsupervisor.Host
 	)
+	// A first clone completed: the supervisor's periodic runs skipped that
+	// repository while it cloned, so they run again now.
+	mirrors.OnReady = func(string) {
+		if host != nil {
+			host.MirrorReady()
+		}
+	}
 	effectiveSup := DefaultSupervisorConfig()
 	if supCfg != nil {
 		effectiveSup = *supCfg

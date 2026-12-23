@@ -542,7 +542,7 @@ func (m MirrorForges) WithForge(ctx context.Context, hubRepoID string, fn func(s
 	if err != nil {
 		return err
 	}
-	return m.Mirrors.With(repo, func(path string, _ process.Runner) error { return fn(f, path) })
+	return m.Mirrors.WithContext(ctx, repo, func(path string, _ process.Runner) error { return fn(f, path) })
 }
 
 // DirectForges is a ForgeOpener that opens no bare mirror: it hands fn an

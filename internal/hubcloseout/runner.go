@@ -181,8 +181,12 @@ func (r *Runner) noteRateLimit(err error, fg forge.Forge, now time.Time) bool {
 
 // Tick runs one closeout pass over every repo with an epic drain. A failing
 // repo does not stop the others; the errors are joined. A rate-limited forge
-// ends the tick cleanly and pauses the runner until its retry time.
+// ends the tick cleanly and pauses the runner until its retry time. A repo
+// whose mirror is still being cloned (or backing off after a failed clone)
+// is skipped quietly without waiting, so a slow first clone never delays the
+// repos after it; the mirror logs its own failures.
 func (r *Runner) Tick(ctx context.Context) error {
+	ctx = NoCloneWait(ctx)
 	now := r.o.Now()
 	if r.backingOff(now) {
 		return nil
@@ -200,7 +204,7 @@ func (r *Runner) Tick(ctx context.Context) error {
 		if errors.Is(err, errStopTick) {
 			break
 		}
-		if err != nil {
+		if err != nil && !OnlyMirrorNotReady(err) {
 			errs = append(errs, fmt.Errorf("repo %s: %w", repo.HubRepoID, err))
 		}
 	}
@@ -225,7 +229,7 @@ func (r *Runner) closeRepo(ctx context.Context, repo hubstore.Repo, now time.Tim
 	if err != nil {
 		return fmt.Errorf("tracker: %w", err)
 	}
-	return r.o.Mirrors.With(repo, func(path string, runner process.Runner) error {
+	return r.o.Mirrors.WithContext(ctx, repo, func(path string, runner process.Runner) error {
 		fg, err := r.o.Forge(repo, path)
 		if err != nil {
 			return fmt.Errorf("forge: %w", err)

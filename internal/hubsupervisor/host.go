@@ -150,6 +150,8 @@ type Host struct {
 	// approvalDecided carries decided deploy approvals queued by
 	// QueueApprovalDecided and drained asynchronously inside Run.
 	approvalDecided chan hubstore.Approval
+	// mirrorReady wakes Run when MirrorReady re-armed the periodic runs.
+	mirrorReady chan struct{}
 
 	mu                sync.Mutex
 	last              map[string]time.Time
@@ -234,6 +236,7 @@ func New(o Options) (*Host, error) {
 		reg:               reg,
 		sems:              sems,
 		approvalDecided:   make(chan hubstore.Approval, approvalQueueCap),
+		mirrorReady:       make(chan struct{}, 1),
 		last:              map[string]time.Time{},
 		ownerIdleNotified: map[string]string{},
 		syncedAt:          o.Now(),
@@ -271,15 +274,51 @@ func (h *Host) Run(ctx context.Context) {
 	defer wg.Wait()
 	t := time.NewTicker(h.o.Tick)
 	defer t.Stop()
+	// A periodic run walks repositories in turn, so it never waits for a
+	// mirror's first clone: that repository is skipped until it is ready.
+	// An explicit trigger (an approval, an operator) still waits for it.
+	periodic := hubcloseout.NoCloneWait(ctx)
 	for {
-		h.startDue(ctx, &wg)
+		h.startDue(periodic, &wg)
 		select {
 		case <-ctx.Done():
 			return
 		case a := <-h.approvalDecided:
 			wg.Go(func() { h.ApprovalDecided(ctx, a) })
+		case <-h.mirrorReady:
 		case <-t.C:
 		}
+	}
+}
+
+// MirrorReady is told that a repository's mirror finished its first clone.
+// A periodic run never waits for one and skips that repository, so every
+// periodic flow and the release-train watcher are made due again and Run is
+// woken to start them at once, not an interval later. A run still in flight
+// runs again as soon as it ends.
+func (h *Host) MirrorReady() {
+	h.mu.Lock()
+	clear(h.last)
+	h.watchedAt = time.Time{}
+	h.mu.Unlock()
+	h.wake()
+}
+
+func (h *Host) wake() {
+	select {
+	case h.mirrorReady <- struct{}{}:
+	default:
+	}
+}
+
+// wakeIfRearmed wakes Run when MirrorReady made a periodic run due again
+// while it was in flight (rearmed reads that, under h.mu).
+func (h *Host) wakeIfRearmed(rearmed func() bool) {
+	h.mu.Lock()
+	due := rearmed()
+	h.mu.Unlock()
+	if due {
+		h.wake()
 	}
 }
 
@@ -317,14 +356,16 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
-			defer h.release(name)
 			h.logRun(name, h.run(ctx, name, supervisorflows.TriggerPeriodic))
+			h.release(name)
+			h.wakeIfRearmed(func() bool { return h.last[name].IsZero() })
 		})
 	}
 	if watch {
 		wg.Go(func() {
-			defer h.release(ReleaseTrainFlowName)
 			h.logRun(ReleaseTrainFlowName, h.watchReleases(ctx))
+			h.release(ReleaseTrainFlowName)
+			h.wakeIfRearmed(func() bool { return h.watchedAt.IsZero() })
 		})
 	}
 	if syncDue {
@@ -364,6 +405,9 @@ func (h *Host) logRun(name string, err error) {
 	case err == nil:
 	case errors.Is(err, hubcloseout.ErrMergeBlocked):
 		h.o.Log.Info("supervisor flow held a merge for the release train", "flow", name, "detail", err)
+	case hubcloseout.OnlyMirrorNotReady(err):
+		// The mirror logs its own first-clone failures once per episode.
+		h.o.Log.Debug("supervisor flow skipped repositories whose mirror is not cloned yet", "flow", name, "detail", err)
 	default:
 		h.o.Log.Warn("supervisor flow failed", "flow", name, "err", err)
 	}

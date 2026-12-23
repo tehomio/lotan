@@ -102,6 +102,12 @@ func (r *envRunner) Run(argv []string, opts process.Options) (process.CommandRes
 			return process.CommandResult{Argv: argv}, err
 		}
 	}
+	if slices.Contains(argv, "clone") {
+		// Like git, a clone that succeeds leaves its target behind.
+		if err := os.MkdirAll(argv[len(argv)-1], 0o750); err != nil {
+			return process.CommandResult{Argv: argv}, err
+		}
+	}
 	return process.CommandResult{Argv: argv}, nil
 }
 
