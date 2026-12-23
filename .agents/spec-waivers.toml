@@ -123,3 +123,79 @@ reason = "unit-tested-cli-sandbox-posture: verified by unit tests in internal/cl
 [[waiver]]
 spec_ref = "openspec/specs/lotan/configuration/spec.md#Home-scoped configuration and default state"
 reason = "unit-tested-config-precedence: full overlay/committed/home/env/explicit precedence chain and home-scoped layout verified by unit tests in internal/config/load_test.go (TestUserAndRepoConfigLayerPrecedence, TestUserGlobalLayerSitsBelowTheCommittedAndHomeLayers, TestUnsafeUserGlobalLayerIsRefused, TestRepoLayerConfigRefusesSymlinkAndNonPrivateMode) and internal/config/layout_test.go (TestHomeConfigLayersApplyInPrecedenceOrder, TestHomeLayoutSharesOneIdentityAcrossWorktreesRoutesAndSubdirectories, TestHomeLayoutAnIndependentCloneGetsItsOwnRepoDir, TestHomeConfigDefaultStateDirIsTheLayoutsAndKeysAnchorAtTheRepoRoot, TestHomeConfigRejectsAnUnsafeHomeLayer)"
+
+# Legacy requirements touched only by the stale-path text sweep in
+# user-scope-default-install; Tier-1 coverage is owned by
+# legacy-spec-coverage-backfill while Go unit tests cover the behavior.
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/cli/spec.md#verify judges harness assets at their destination"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/cli/init_harness_test.go and internal/cli/verify_cmd_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/cli/spec.md#verify and status print the tier binding table"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/cli/status_tiers_test.go and internal/cli/tiers_report_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/lifecycleconfig/resolve_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/configuration/spec.md#Extended `lifecycle.toml` review policy, declarative hooks, and multi-layer resolution"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/lifecycleconfig/layered_test.go and internal/lifecycleconfig/resolve_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/configuration/spec.md#Corporate git hygiene, forge, and repository mode tables"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/config/enterprise_test.go and internal/config/validate_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/configuration/spec.md#Lifecycle architecture documentation table"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/lifecycleconfig/architecture_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/configuration/spec.md#Lifecycle architecture Miro board table"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/lifecycleconfig/architecture_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/harness/spec.md#Lotan replaces the user telemetry extension"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/install/legacy_lotan_test.go, internal/install/legacy_retire_test.go, and internal/install/legacy_pin_safety_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Harness assets never make a scope installed"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/install/harness_test.go and internal/install/scope_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Harness asset roots belong to the user scope"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/install/harness_test.go and internal/install/user_scope_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#An unresolved harness directory still fails the user scope"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/install/harness_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#User-scope Gemini plugin carries inlined canonical `agy` persona agents"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/install/gemini_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#Tracked repo-scope `.agents/agy-agents/` and legacy `.lotan/agy-agents/` retirement"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/install/verify_adapters_test.go and internal/install/checkout_retire_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/payload/spec.md#User-scope Pi persona agents under `$PI_CODING_AGENT_DIR/agents/lotan/`"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/install/expected_test.go, internal/install/harness_test.go, and internal/install/rewrite_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/worker/spec.md#Worker environment scrubbing"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/worker/env_scrub_test.go and internal/worker/worker_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/worker/spec.md#Multi-harness worker execution"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/harness/adapter_test.go and internal/cli/worker_harness_env_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/worker/spec.md#Auto-fingerprinting of all supervisor plugin skills and overlays"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/prompts/supervisor_skill_test.go"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/worker/spec.md#Independent supervisor-skill fingerprinting"
+reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/prompts/supervisor_skill_test.go"

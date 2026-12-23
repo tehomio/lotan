@@ -2,9 +2,9 @@
 
 package itest_test
 
-// Seam 5 — security trust boundaries: what a repository's committed files, a
-// stealth checkout, a hostile worktree configuration, a sandbox backend and a
-// fine-grained GitHub token may and may not make `lotan` do. Every journey
+// Seam 5 — security trust boundaries: what a repository's committed files,
+// consumer zero-commit onboarding, a hostile worktree configuration, a sandbox
+// backend and a fine-grained GitHub token may and may not make `lotan` do. Every journey
 // drives the real compiled `lotan` the way an operator does and observes the
 // refusals on exit codes, stderr, git and the filesystem — never a unit seam.
 
@@ -154,8 +154,8 @@ func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
 
 // ---- IT-TRUST-02 -------------------------------------------------------------
 
-// trustBdTool is the bd shim that also answers `bd init`, which stealth
-// onboarding runs once in the private tracker directory.
+// trustBdTool is the bd shim that also answers `bd init`, which consumer
+// zero-commit onboarding runs once in the private tracker directory.
 const trustBdTool = "bd-trust"
 
 func init() { shimHandlers[trustBdTool] = trustBdShim }

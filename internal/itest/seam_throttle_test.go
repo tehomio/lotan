@@ -907,6 +907,7 @@ func TestITThrTierLadderOrchestratorFloor(t *testing.T) {
 		Boundary: "throttle",
 		SpecRefs: []string{
 			"openspec/specs/lotan/tiers/spec.md#Bindings resolve per persona and provider",
+			"openspec/specs/lotan/worker/spec.md#Build pane model comes from the orchestrator persona",
 		},
 		Invariant:      "wiring:tier-ladder-orchestrator-floor",
 		RegressionBead: "lotan-66x4",
