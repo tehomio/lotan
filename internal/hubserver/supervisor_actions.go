@@ -1840,7 +1840,7 @@ func (s *Server) handlePRMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.applyReleasePipelineGates(r.Context(), st, repo, &req); err != nil {
-		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
+		s.failInternal(w, r, ev, err) // never echo database error text
 		return
 	}
 	if err := hubcloseout.CheckMerge(req); err != nil {
