@@ -212,9 +212,12 @@ sources = [
 ]
 
 [tasks."go:bench:validate"]
-description = "Validate the golden benchmark dataset offline with shachar bench validate"
+description = "Validate the golden and release-regression benchmark datasets offline with lotan bench validate"
 depends = ["go:generate"]
-run = "go run ./cmd/lotan bench validate {{config_root}}"
+run = [
+  "go run ./cmd/lotan bench validate {{config_root}}/.agents/benchmarks/golden",
+  "go run ./cmd/lotan bench validate {{config_root}}/.agents/benchmarks/release-regression",
+]
 sources = [
   "{{config_root}}/go.mod",
   "{{config_root}}/cmd/**/*",
@@ -279,3 +282,7 @@ run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwrig
 description = "Verify the hub dashboard in Chromium: Playwright + axe-core (WCAG 2.2 AA), desktop/mobile x dark/light, screenshots in internal/hubui/web/test-results/screenshots"
 dir = "internal/hubui/web"
 run = "npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run build && npx --no-install playwright test"
+
+[tasks."hubui:verify:live"]
+description = "Verify a live lotan-server in Chromium with the unmocked Playwright suite (needs HUBUI_LIVE_BASE_URL and HUBUI_LIVE_TOKEN; the RC sandbox runs it against the RC build)"
+run = "npm --prefix internal/hubui/web run verify:live"

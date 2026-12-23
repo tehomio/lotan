@@ -1,0 +1,25 @@
+id = "lotan-kaln"
+title = "A revived worker keeps lotan.drain.epic"
+surface = "cross-surface"
+tier = "micro"
+prompt = """
+Deterministic replay of lotan-kaln (escaped in v0.14.7): run.revived did not record drain_epic, so a revived worker launched without lotan.drain.epic. A revive must carry the drain epic of the run's latest opening record. Runs a probe test against the release candidate's source."""
+timeout_s = 180
+
+[fixture]
+dir = "fixtures/lotan-kaln"
+
+[regression]
+bead_id = "lotan-kaln"
+escaped_version = "v0.14.7"
+regression_tier = "deterministic"
+status = "active"
+graduated_test = ""
+components = ["scheduler", "telemetry"]
+risk_weight = 4
+created_at = "2026-12-23T00:00:00Z"
+replay_command = ["fixtures/lotan-kaln/replay.sh"]
+
+# The replay exits 0 only when the escape stays fixed and prints the sentinel last.
+[expect.outcome]
+contains = ["replay ok: lotan-kaln"]
