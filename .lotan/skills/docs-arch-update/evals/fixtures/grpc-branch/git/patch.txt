@@ -1,0 +1,87 @@
+diff --git a/cmd/jobsd/main.go b/cmd/jobsd/main.go
+index f90f54c..ce356dd 100644
+--- a/cmd/jobsd/main.go
++++ b/cmd/jobsd/main.go
+@@ -1,10 +1,11 @@
+-// Command jobsd serves the jobs HTTP API and runs the queue workers.
++// Command jobsd serves the jobs HTTP and gRPC APIs and runs the queue workers.
+ package main
+ 
+ import (
+ 	"log"
+ 	"net/http"
+ 
++	"example.com/jobs/internal/grpcapi"
+ 	"example.com/jobs/internal/httpapi"
+ 	"example.com/jobs/internal/queue"
+ 	"example.com/jobs/internal/store"
+@@ -17,5 +18,9 @@ func main() {
+ 	}
+ 	q := queue.New(st, 4)
+ 	go q.Run()
++	go func() {
++		g := grpcapi.New(st, q)
++		log.Fatal(g.ListenAndServe(":9090", "tls/server.crt", "tls/server.key", "tls/clients-ca.crt"))
++	}()
+ 	log.Fatal(http.ListenAndServe(":8080", httpapi.New(st, q)))
+ }
+diff --git a/go.mod b/go.mod
+index 4d94799..26314de 100644
+--- a/go.mod
++++ b/go.mod
+@@ -1,3 +1,5 @@
+ module example.com/jobs
+ 
+ go 1.23
++
++require google.golang.org/grpc v1.68.0
+diff --git a/internal/grpcapi/server.go b/internal/grpcapi/server.go
+new file mode 100644
+index 0000000..cfa0183
+--- /dev/null
++++ b/internal/grpcapi/server.go
+@@ -0,0 +1,22 @@
++// Package grpcapi serves jobs.v1.JobService on port 9090 for internal callers.
++// It authenticates callers with mutual TLS (no bearer tokens) and maps store
++// and queue errors to gRPC status codes: NotFound, Unavailable on a full
++// queue, Internal otherwise. Clients own retries; the server never retries.
++package grpcapi
++
++import (
++	"example.com/jobs/internal/queue"
++	"example.com/jobs/internal/store"
++)
++
++// Server implements jobs.v1.JobService.
++type Server struct {
++	st *store.Store
++	q  *queue.Queue
++}
++
++// New returns the gRPC service implementation.
++func New(st *store.Store, q *queue.Queue) *Server { return &Server{st: st, q: q} }
++
++// ListenAndServe serves gRPC with mTLS on addr until the process exits.
++func (s *Server) ListenAndServe(addr, certFile, keyFile, clientCAFile string) error { return nil }
+diff --git a/proto/jobs/v1/jobs.proto b/proto/jobs/v1/jobs.proto
+new file mode 100644
+index 0000000..b17b438
+--- /dev/null
++++ b/proto/jobs/v1/jobs.proto
+@@ -0,0 +1,16 @@
++syntax = "proto3";
++
++package jobs.v1;
++
++option go_package = "example.com/jobs/gen/jobs/v1;jobsv1";
++
++// JobService is the gRPC API for internal workers and schedulers.
++service JobService {
++  rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
++  rpc WatchJob(WatchJobRequest) returns (stream JobEvent);
++}
++
++message SubmitJobRequest { string kind = 1; bytes payload = 2; }
++message SubmitJobResponse { string id = 1; }
++message WatchJobRequest { string id = 1; }
++message JobEvent { string id = 1; string state = 2; }

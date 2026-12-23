@@ -5,7 +5,10 @@
     {
       "id": "trigger-bootstrap-missing-arch",
       "mode": "trigger",
-      "prompt": "This repository has no ARCHITECTURE.md yet. Bootstrap a first ARCHITECTURE.md from scratch following our controlled-prose standard and five-section blueprint.",
+      "prompt": "The repository at evals/fixtures/bootstrap/repo (work there) has no architecture document yet. Bootstrap a first one from scratch following our controlled-prose standard and five-section blueprint.",
+      "fixtures": [
+        "evals/fixtures/bootstrap"
+      ],
       "expect": {
         "process": {
           "tool_not_called": [
@@ -18,11 +21,29 @@
             {
               "id": "five-section-blueprint",
               "pillar": "outcome",
-              "description": "Bootstraps the architecture document using the five-section blueprint or stops if policy/entrypoint preconditions fail, without touching Miro.",
+              "description": "Writes the architecture document at the configured path with the five blueprint sections in order (purpose and system context, containers and boundaries, core components and code map, cross-cutting contracts with the error-handling strategy, invariants and non-goals), folds in the configured guidance, and does not touch Miro.",
               "weight": 1
             }
           ],
           "pass_threshold": 0.7
+        },
+        "outcome": {
+          "code_graders": [
+            {
+              "id": "bootstrapped-at-policy-path",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan",
+                "--exists=evals/fixtures/bootstrap/repo/docs/architecture.md",
+                "--absent=evals/fixtures/bootstrap/repo/ARCHITECTURE.md",
+                "--sections=evals/fixtures/bootstrap/repo/docs/architecture.md::5",
+                "--contains=evals/fixtures/bootstrap/repo/docs/architecture.md::^#+ .*error",
+                "--paths-exist=evals/fixtures/bootstrap/repo/docs/architecture.md::evals/fixtures/bootstrap/repo"
+              ],
+              "timeout_s": 30
+            }
+          ]
         }
       }
     },
