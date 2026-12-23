@@ -95,6 +95,7 @@ type supervisorRunnerInputs struct {
 	Config config.Config
 	Driver supervisorrun.HarnessDriver
 	Logf   func(string, ...any)
+	Stderr io.Writer
 }
 
 // buildSupervisorRunnerConfig is the production RunnerConfig of `supervisor
@@ -114,7 +115,7 @@ func buildSupervisorRunnerConfig(in supervisorRunnerInputs) (supervisorrun.Runne
 	sup := in.Config.Supervisor
 	store := supervisorrun.NewStore(in.Home)
 
-	hub, err := newHubAPIClient(in.Server, in.Logf)
+	hub, err := newHubAPIClientFor(in.Server, true /* inRuntime */, in.ID, in.Logf, in.Stderr)
 	if err != nil {
 		return supervisorrun.RunnerConfig{}, err
 	}
@@ -304,7 +305,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	// GitHub, so an outage of those never prevents a start.
 	rc, err := buildSupervisorRunnerConfig(supervisorRunnerInputs{
 		Opts: opts, Home: home, ID: id, Server: server, Config: flowCfg,
-		Driver: supervisorHarness(flowCfg.Supervisor.Runtime, home, flowCfg.RepoRoot), Logf: logf,
+		Driver: supervisorHarness(flowCfg.Supervisor.Runtime, home, flowCfg.RepoRoot), Logf: logf, Stderr: stderr,
 	})
 	if err != nil {
 		return fail(err)
@@ -337,9 +338,13 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 	}
 	dispatcher := &supervisorrun.Dispatcher{Sink: runner, Store: store, Feed: feed}
 	if server.Enabled {
+		tok, err := resolveSupervisorLazyHubToken(server, true /* inRuntime */, logf, stderr)
+		if err != nil {
+			return fail(err)
+		}
 		bridge, err = supervisorrun.NewHubBridge(supervisorrun.HubBridgeConfig{
 			Address:      server.Address,
-			Token:        lazyHubToken(hubAdminTokenFile(server, ""), func(msg string) { logf("%s", msg) }),
+			Token:        tok,
 			SupervisorID: id,
 			Host:         host,
 			Feed:         feed,

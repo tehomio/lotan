@@ -92,7 +92,7 @@ func runSupervisorSelfReleaseRun(argv []string, opts options, stdout, stderr io.
 	logf := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(stderr, "%s: supervisor self-release run: %s\n", config.Program, term.ScrubTerminalText(fmt.Sprintf(format, args...)))
 	}
-	kit, err := newSupervisorFlowKit(cfg, home, server, logf)
+	kit, err := newSupervisorFlowKit(cfg, home, server, logf, stderr)
 	if err != nil {
 		return fail(err)
 	}

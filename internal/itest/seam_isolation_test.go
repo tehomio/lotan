@@ -962,7 +962,9 @@ func TestITIsoOutsideRepoScope(t *testing.T) {
 
 	// Thin server-backed mode ([server] enabled): reads live Hub clients alone
 	// and never inspects local repositories on disk.
-	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), "[multiplexer]\nbackend = \"herdr-core\"\n\n"+hubConfig, 0o600)
+	supTokenFile := filepath.Join(e.Root, "sup-thin.token")
+	writeFile(t, supTokenFile, mintToken(t, srv, "sup-thin", "supervisor", "*")+"\n", 0o600)
+	writeFile(t, filepath.Join(e.Home, ".lotan", "config.toml"), "[multiplexer]\nbackend = \"herdr-core\"\n\n"+hubConfig+"supervisor_token_file = "+strconv.Quote(supTokenFile)+"\n", 0o600)
 	supThin := e.Start("supervisor run (thin)", outside, bins.Lotan, "supervisor", "run", "--id", "sup-thin")
 	remotePromptKey := "question:" + remoteKey + ":remote-1:" + remoteQ
 	WaitFor(t, isoAsyncTimeout, "a prompt pane for the remote Hub client's question", func() bool {
