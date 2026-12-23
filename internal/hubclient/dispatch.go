@@ -129,7 +129,7 @@ func (s *session) handle(ctx context.Context, req *hubpb.Request) *hubpb.Reply {
 		if o.Actions == nil {
 			return errorReply(errNoActions)
 		}
-		res, err := o.Actions.BenchCompare(ctx, k.BenchCompare.GetBaseId(), k.BenchCompare.GetHeadId())
+		res, err := o.Actions.BenchCompare(ctx, k.BenchCompare.GetBaseId(), k.BenchCompare.GetHeadId(), k.BenchCompare.GetAllowVersionMismatch())
 		return result(err, &hubpb.Reply{Result: &hubpb.Reply_BenchCompare{BenchCompare: res}})
 	case *hubpb.Request_TerminalList:
 		list, err := s.terminalList(ctx)

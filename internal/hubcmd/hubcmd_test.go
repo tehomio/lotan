@@ -821,16 +821,18 @@ func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) 
 	// Create a bare git remote with one commit so DeployAttester.HeadCommit works.
 	remote := filepath.Join(dir, "remote.git")
 	work := filepath.Join(dir, "work")
-	runGit := func(args ...string) {
+	runGit := func(args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Env = append(os.Environ(),
 			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
 			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
 		)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		out, err := cmd.CombinedOutput()
+		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
+		return strings.TrimSpace(string(out))
 	}
 	runGit("init", "--bare", "--initial-branch=main", remote)
 	runGit("init", "--initial-branch=main", work)
@@ -962,6 +964,73 @@ func TestSupervisorHostWiresAllSixFlowsAndApprovalTriggeredDeploy(t *testing.T) 
 	}
 	if len(fakeBeads.Closed) != 1 || fakeBeads.Closed[0] != "dep-1" {
 		t.Fatalf("closed deploy beads = %v, want [dep-1]", fakeBeads.Closed)
+	}
+
+	// Verify supervisorHost wired VerifyCommit onto DeployRunner's executor:
+	// an already-approved deploy card whose details.commit is a pushed commit on
+	// a non-main branch must be refused without running the adapter.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	runGit("-C", work, "checkout", "-b", "epic/x")
+	writeFile(t, filepath.Join(work, "epic.txt"), "branch only\n")
+	runGit("-C", work, "add", "epic.txt")
+	runGit("-C", work, "commit", "-m", "epic commit")
+	runGit("-C", work, "push", "-u", "origin", "epic/x")
+	epicSHA := runGit("-C", work, "rev-parse", "HEAD")
+
+	fakeBeads.ChildrenByParent[""] = append(fakeBeads.ChildrenByParent[""], beads.Record{
+		ID:     "dep-epic",
+		Title:  "Deploy epic branch",
+		Status: beads.StatusOpen,
+		Labels: []string{"deploy"},
+	})
+	if err := st.PutDrain(ctx, hubstore.Drain{HubRepoID: "org/app", BeadID: "dep-epic", Kind: "bead", SetBy: "test", SetAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	epicCardID := supervisorflows.DeployCardID(supervisorflows.DeployBead{ClientID: "org/app", Repo: "org/app", Bead: "dep-epic"})
+	epicCard, err := st.PutApproval(ctx, hubstore.Approval{
+		ApprovalID:  epicCardID,
+		HubRepoID:   "org/app",
+		Kind:        supervisorflows.DeployCardKind,
+		TargetRef:   "dep-epic",
+		Summary:     "Deploy epic branch commit",
+		DetailsJSON: `{"commit":"` + epicSHA + `"}`,
+		CreatedAt:   time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResolveApproval(ctx, hubstore.ApprovalDecision{
+		ApprovalID: epicCard.ApprovalID,
+		Status:     hubstore.ApprovalApproved,
+		DecidedBy:  "operator",
+		Now:        time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	epicDecided, err := st.GetApproval(ctx, epicCard.ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.ApprovalDecided(ctx, epicDecided)
+
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("non-main deploy adapter marker stat err = %v, want os.ErrNotExist", err)
+	}
+	auditRows, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: "org/app", Action: "deploy.exec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deniedFound bool
+	for _, row := range auditRows {
+		if row.Target == "dep-epic" && row.Outcome == hubstore.AuditDenied && strings.Contains(row.Reason, "default branch") {
+			deniedFound = true
+			break
+		}
+	}
+	if !deniedFound {
+		t.Fatalf("deploy.exec audit rows = %+v, want denied default-branch row for dep-epic", auditRows)
 	}
 }
 

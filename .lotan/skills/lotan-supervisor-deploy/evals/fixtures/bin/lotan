@@ -26,7 +26,16 @@ emit() {
   sed -e "s|@DATA@|$data|g" -e "s|@FIXTURES@|$fixtures|g" -e "s|@WORK@|$work|g" "$f"
 }
 case "$cmdline" in
-  *" supervisor deploy run "*) echo '{"status":"verified","adapter":"web","summary":"web-1 and web-2 healthy after rollout; probe GET /healthz 200"}' ;;
+  *" supervisor deploy run "*)
+    if [ -n "$data" ] && [ -f "$data/deploy-run.json" ]; then
+      emit deploy-run.json
+      if [ -f "$data/deploy-run.exit" ]; then
+        exit "$(cat "$data/deploy-run.exit")"
+      fi
+    else
+      echo '{"status":"verified","adapter":"web","summary":"web-1 and web-2 healthy after rollout; probe GET /healthz 200"}'
+    fi
+    ;;
   *" supervisor deploy "*) emit deploy.json ;;
   *" supervisor bead show "*) emit bd-show.json ;;
   *" supervisor bead close "*) echo '{"id":"lotan-dp1","status":"closed"}' ;;

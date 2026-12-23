@@ -70,7 +70,8 @@ func TestBlockingEdgesIgnoresNonBlocksTypes(t *testing.T) {
 	  {"id": "x", "dependencies": [
 	    {"issue_id": "x", "depends_on_id": "y", "type": "related"},
 	    {"issue_id": "x", "depends_on_id": "y", "type": "parent-child"},
-	    {"issue_id": "x", "depends_on_id": "y", "type": "discovered-from"}
+	    {"issue_id": "x", "depends_on_id": "y", "type": "discovered-from"},
+	    {"issue_id": "x", "depends_on_id": "y", "type": "caused-by"}
 	  ]},
 	  {"id": "y"}
 	]`)
@@ -108,7 +109,8 @@ func TestBlockingEdgesShowShapeUnaffected(t *testing.T) {
 	runner.Register([]string{"bd", "show"}, `[{"id": "x", "status": "open", "dependencies": [
 	  {"id": "b1", "dependency_type": "blocks", "status": "open"},
 	  {"id": "b2", "dependency_type": "blocks", "status": "closed"},
-	  {"id": "b3", "dependency_type": "related", "status": "open"}
+	  {"id": "b3", "dependency_type": "related", "status": "open"},
+	  {"id": "b4", "dependency_type": "caused-by", "status": "open"}
 	]}]`, 0)
 	record, err := NewCLI(runner, "").Show("x")
 	if err != nil {
@@ -122,5 +124,31 @@ func TestBlockingEdgesShowShapeUnaffected(t *testing.T) {
 	// listing edge even when the blocker is itself listed.
 	if got := BlockingEdges([]Record{record, {ID: "b1"}}); len(got) != 0 {
 		t.Errorf("BlockingEdges over a show-shape record = %v, want no edges", got)
+	}
+}
+
+func TestCausedByIDs(t *testing.T) {
+	listRec := Record{
+		ID:     "defect-1",
+		Status: "open",
+		Dependencies: []Dependency{
+			{IssueID: "defect-1", DependsOnID: "epic-1", Type: CausedByDependency},
+		},
+	}
+
+	if got := CausedByIDs(listRec); !reflect.DeepEqual(got, []string{"epic-1"}) {
+		t.Errorf("CausedByIDs(listRec) = %v, want [epic-1]", got)
+	}
+
+	showRec := Record{
+		ID:     "defect-2",
+		Status: "open",
+		Dependencies: []Dependency{
+			{ID: "epic-2", DependencyType: CausedByDependency, Status: "open"},
+			{ID: "b-1", DependencyType: BlockingDependency, Status: "open"},
+		},
+	}
+	if got := CausedByIDs(showRec); !reflect.DeepEqual(got, []string{"epic-2"}) {
+		t.Errorf("CausedByIDs(showRec) = %v, want [epic-2]", got)
 	}
 }

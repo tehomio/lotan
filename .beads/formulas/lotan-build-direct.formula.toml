@@ -76,10 +76,11 @@ python3 .lotan/scripts/report_position.py build-direct.implement "step=<step-id>
 Spawn `{{engineer}}` in `{{run_worktree}}` to satisfy: {{goal}}.
 
 1. Escape hatch: on a full-Build trigger (new service/crate/host/IaC stack, schema/proto/public interface, auth/secret design, multi-domain behavior, or OpenSpec archive), report `build-direct.end outcome=abandoned`, burn this wisp (`bd mol burn <root-id>`), and pour `lotan-build` on `{{run_worktree}}`.
+1a. Defect repro gate: if `{{goal_bead}}` carries `defect:repro-required`, follow `lotan-defect-fix` before any production edit: write or run a deterministic failing behavioral reproduction test first, confirm `origin_epic`/`origin_commit` via `git blame` or PR history, and if reproduction fails make zero production code edits, label the bead `needs-human`, record an escalation, and stop fail-closed.
 2. Implement every requirement and acceptance criterion in `{{goal}}` / `{{goal_bead}}` (never silently narrow scope or defer in-scope criteria; block or escalate with the exact conflict instead) and add minimal behavioral tests per `docs/testing.md` (zero new tests for refactors, config, docs, or covered behavior).
 3. Update canonical `docs/` as applicable.
 4. Run the lifecycle `quality_gates.value` `test`, `format`, `lint`, then `test` (`lotan --json status | jq .lifecycle`), and commit. If a real fork needs human input with `$LOTAN_RUN` set, MUST use `lotan ask --timeout 3600` (max once; never plain text; hook `ask` prompts are exempt).
-5. Skills gate: when the diff touches `.lotan/skills/` or `.lotan/workflows/`, standing approval covers the blast-radius eval (no extra ask): `lotan skill eval prepare --affected "origin/${LOTAN_PR_BASE_BRANCH:-main}"`, then `lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 10`, then `lotan skill eval score --plan <dir> --json`. Record the passing `lotan.skill.eval.suite.score/v1` summary (`passed: true`, 0 invalid, 0 missing) in this step's notes. Missing credentials or budget, or a failing score: stop and block the run; never skip the eval or substitute lint.
+5. Skills gate: when the diff touches `.lotan/skills/` or `.lotan/workflows/`, standing approval covers the blast-radius eval (no extra ask): `lotan skill eval prepare --affected "origin/${LOTAN_PR_BASE_BRANCH:-main}"`, then `lotan skill eval run --plan <dir> --approve-model-run --parallel 4 --max-cost-usd 25`, then `lotan skill eval score --plan <dir> --json`. Record the passing `lotan.skill.eval.suite.score/v1` summary (`passed: true`, 0 invalid, 0 missing) in this step's notes. Missing credentials or budget, or a failing score: stop and block the run; never skip the eval or substitute lint.
 """
 acceptance = "Clean commit in run worktree with passing test, format, and lint checks plus updated docs, and a passing blast-radius skill eval score recorded when skills or workflows changed."
 
@@ -104,11 +105,32 @@ python3 .lotan/scripts/report_position.py build-direct.ux-verify "step=<step-id>
 acceptance = "Untouched or unconfigured UX closed with ux_changed=false and no spawn; otherwise lotan-ux-verify passed every check required for the surface, fixes committed, and ux_changed=true recorded with evidence."
 
 [[steps]]
+id = "qa-verify"
+title = "Run context-isolated adversarial QA probes when the diff touches [qa] paths"
+phase = "implement"
+type = "task"
+needs = ["ux-verify"]
+description = """
+Persona: qa-breaker
+
+```sh
+python3 .lotan/scripts/report_position.py build-direct.qa-verify "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
+```
+
+1. Fast no-op: read `lotan --json status | jq .lifecycle.qa` and `git diff --name-status origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD` in `{{run_worktree}}`. If `lifecycle.qa` is null or absent, `qa.enabled.value` is `false`, `qa.paths.value` is empty, or no changed path starts with a `qa.paths.value` prefix, record `qa_changed=false` in this step's notes, close, and spawn nothing.
+2. Otherwise snapshot `git status --porcelain`, build a strictly isolated QA brief (worktree path, base ref, head SHA, `git diff origin/${LOTAN_PR_BASE_BRANCH:-main}...HEAD`, relevant OpenSpec requirements/invariants & public contracts, and `lifecycle.qa` — zero builder transcripts or plans), and spawn `qa-breaker` per `lotan-qa-verify` (ephemeral `$TMPDIR` probes, bounded by `max_probes` and `timeout_seconds`).
+3. Verify `git status --porcelain` is unchanged after `qa-breaker` exits; any dirty repo file fails closed.
+4. On any `must-fix` finding, route to `{{engineer}}` to fix in `{{run_worktree}}`, add 1–3 minimal behavioral regression tests per broken invariant (hard ceiling 5 per change, gated by `test-verifier` and the anti-over-mocking rule), re-run the lifecycle `test` gate, commit, and re-verify. Zero confirmed defects means zero committed tests. Never close on failure.
+5. Record `qa_changed=true` with probes run, clean-tree status, and verdict in this step's notes.
+"""
+acceptance = "Untouched or disabled [qa] closed with qa_changed=false and no spawn; otherwise qa-breaker ran with isolated context, left a clean tree, and passed with zero unfixed must-fix findings."
+
+[[steps]]
 id = "arch-docs"
 title = "Update ARCHITECTURE.md when the diff is architectural"
 phase = "implement"
 type = "task"
-needs = ["ux-verify"]
+needs = ["qa-verify"]
 description = """
 Persona: architecture-documenter
 
@@ -226,7 +248,7 @@ Persona: release-mechanic | architecture-documenter
 python3 .lotan/scripts/report_position.py build-direct.deploy-close "step=<step-id> mol=<root-id> parent={{parent_step}} bead={{goal_bead}}" || true
 ```
 
-1. Only when gate is `merged-pr` and lifecycle `deploy_adapter.value` is set: if the change needs a live rollout (or touched paths match `security_trigger.value`), run `python3 .lotan/scripts/blast_radius.py --repo {{run_worktree}}` and hand off to `lotan-deploy` with the adapter's preflight/execute/rollout (asks via `lotan ask` when `$LOTAN_RUN` is set). Otherwise no deploy.
+1. Only when gate is `merged-pr`, lifecycle `deploy_adapter.value` is set, and the merge commit is already on `origin/<default branch>` (fetch and verify `git merge-base --is-ancestor <merge-sha> origin/<default branch>`; never deploy from an `epic/<id>` or feature branch — approval never overrides; read-only plans and probes stay allowed): if the change needs a live rollout (or touched paths match `security_trigger.value`), run `python3 .lotan/scripts/blast_radius.py --repo {{run_worktree}}` and hand off to `lotan-deploy` with the adapter's preflight/execute/rollout (asks via `lotan ask` when `$LOTAN_RUN` is set). If merged to an epic/feature branch and live rollout is needed, refuse rollout handoff, defer to a `post-merge` child of the epic (`bd create --parent <epic> --labels post-merge`, never `lotan blocked --by <parent-epic>`), and proceed to close. Otherwise no deploy.
 2. Miro sync, only when gate is `merged-pr`, `lifecycle.architecture.miro.enabled.value` is `true`, and `arch_changed=true` (from `arch-docs`) or the merged diff touched `lifecycle.architecture.path.value`: spawn `architecture-documenter` with `docs-arch-miro-sync`. A Miro failure is a warning in this step's notes; never block closeout.
 3. Close `{{goal_bead}}` (when set) and replicate:
    `python3 .lotan/scripts/bead_tracker.py close --bead "{{goal_bead}}" --reason "merged PR #<n>"` (non-merge gate: `--reason "gate=<g>: <PR URL or branch@sha>"`)

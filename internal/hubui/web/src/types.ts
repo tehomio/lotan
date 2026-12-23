@@ -295,6 +295,8 @@ export interface BenchSnapshotSummary {
   repeats: number;
   verdict: string;
   verdictReason: string;
+  /** Harness version the run was measured with; absent from older clients. */
+  harnessVersion?: string;
 }
 
 export interface BenchRunSummary {
@@ -313,6 +315,8 @@ export interface BenchRunSummary {
   status: string;
   verdict: string;
   verdictReason: string;
+  /** Harness version the run was measured with; absent from older clients. */
+  harnessVersion?: string;
 }
 
 export interface BenchList {
@@ -336,6 +340,19 @@ export interface BenchArmSummary {
   meanWallMs: number;
   meanCacheHitRatio: number;
   paretoOptimal: boolean;
+  // Additive fields: older clients and legacy runs omit them, so each is
+  // optional and meaningful only when its *Known flag is true.
+  /** Mean of per-task median tokens per trial. */
+  medianTokens?: number;
+  /** Mean of per-task median USD per trial; priced only when usdKnown too. */
+  medianUsd?: number;
+  medianKnown?: boolean;
+  /** USD cost per passing trial. */
+  costPerPassUsd?: number;
+  costPerPassKnown?: boolean;
+  /** Fraction of valid trials within the efficiency limits. */
+  efficiencyPassRate?: number;
+  efficiencyKnown?: boolean;
 }
 
 export interface BenchTaskArmMetric {
@@ -346,6 +363,9 @@ export interface BenchTaskArmMetric {
   meanTokens: number;
   meanUsd: number;
   usdKnown: boolean;
+  medianTokens?: number;
+  medianUsd?: number;
+  medianKnown?: boolean;
 }
 
 export interface BenchRunDetail {
@@ -365,6 +385,10 @@ export interface BenchArmDelta {
   usdKnown: boolean;
   basePareto: boolean;
   headPareto: boolean;
+  medianTokensDelta?: number;
+  medianUsdDelta?: number;
+  /** Whether both sides have known medians. */
+  medianKnown?: boolean;
 }
 
 export interface BenchTaskDelta {
@@ -390,6 +414,10 @@ export interface BenchCompareResult {
   wins: number;
   losses: number;
   ties: number;
+  baseDatasetVersion?: string;
+  headDatasetVersion?: string;
+  /** Set when the comparison is allowed despite a caveat, e.g. a dataset version mismatch. */
+  warning?: string;
 }
 
 // Managed supervisor runtime (SupervisorConnect), served per supervisor by
@@ -847,4 +875,166 @@ export interface DrainAddResult {
 
 export interface KillPaneResult {
   killed: boolean;
+}
+
+// Escaped defects, deploy soaks and escape retros (read-only GETs under
+// /api/v1/repos/{hubRepoId}/defects and /soaks; 501 when the hub runs no
+// defects flow).
+
+export type DefectStatus =
+  | "open"
+  | "remediating"
+  | "fixed"
+  | "soaking"
+  | "resolved"
+  | "unreproducible"
+  | "oscillating"
+  | "suppressed";
+
+export type SoakStatus = "verifying" | "soaking" | "healthy" | "rolled_back" | "rollback_failed";
+
+/** Where an escaped defect came from: the epic, bead and commit it is caused by. */
+export interface DefectOrigin {
+  epic: string;
+  bead: string;
+  commit: string;
+  /** immediate, correlated, confirmed or legacy-unattributed; empty when unattributed. */
+  confidence: string;
+}
+
+/** One deduplicated defect: every occurrence of a fingerprint folds into it. */
+export interface DefectView {
+  defectId: string;
+  hubRepoId: string;
+  fingerprint: string;
+  sourceKind: string;
+  service: string;
+  /** p0 (worst) to p4. */
+  severity: string;
+  status: DefectStatus | string;
+  title: string;
+  beadId: string;
+  soakId: string;
+  deploySha: string;
+  fixPrNumber: number;
+  fixDeploySha: string;
+  fixAttempts: number;
+  recurrenceCount: number;
+  occurrenceCount: number;
+  origin: DefectOrigin;
+  escapeClass: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  resolvedAt?: string;
+  evidence: unknown;
+}
+
+/** A repository's defect circuit breakers. */
+export interface DefectsBreakerStatus {
+  stormPaused: boolean;
+  stormPausedAt?: string;
+  /** Autonomous defect actions stopped, e.g. after a failed rollback. */
+  halted: boolean;
+  haltReason?: string;
+  autoDrains: number;
+  maxOpenDefects: number;
+}
+
+export interface DefectList {
+  hubRepoId: string;
+  status: DefectsBreakerStatus;
+  defects: DefectView[];
+}
+
+export interface DefectEventView {
+  eventId: string;
+  source: string;
+  sourceKind: string;
+  fingerprint: string;
+  deploySha: string;
+  soakId: string;
+  severity: string;
+  occurredAt: string;
+  ingestedAt: string;
+  payload: unknown;
+}
+
+/** A latent sibling of the escaped defect the retro's sweep found. */
+export interface RetroSiblingFinding {
+  fingerprint?: string;
+  file: string;
+  line?: number;
+  symbol?: string;
+  summary: string;
+  confidence?: string;
+  bead_id?: string;
+}
+
+/** A guardrail the retro proposes: tier 1 automatic, tier 2 human-gated. */
+export interface RetroGuardrailProposal {
+  tier: number;
+  kind: string;
+  target_path: string;
+  rationale: string;
+}
+
+/** The stored lotan.defect.retro/v1 report (snake_case, as the retro wrote it). */
+export interface RetroReport {
+  schema?: string;
+  origin_epic?: string;
+  origin_bead?: string;
+  origin_commit?: string;
+  origin_confidence?: string;
+  escape_stage?: string;
+  escape_class?: string;
+  root_cause_summary?: string;
+  why_missed?: string;
+  sibling_findings?: RetroSiblingFinding[];
+  guardrail_proposals?: RetroGuardrailProposal[];
+  tier2_eligible?: boolean;
+  tier2_trigger_reason?: string;
+}
+
+export interface DefectRetroView {
+  retroId: string;
+  defectId: string;
+  originEpic: string;
+  escapeStage: string;
+  escapeClass: string;
+  summary: string;
+  siblingsFound: number;
+  siblingsFiled: number;
+  tier2Eligible: boolean;
+  tier2BeadId: string;
+  createdAt: string;
+  report: RetroReport | null;
+}
+
+export interface DefectDetail {
+  defect: DefectView;
+  events: DefectEventView[];
+  retros: DefectRetroView[];
+}
+
+/** One deploy's post-deploy verify and soak window. */
+export interface DeploySoakView {
+  soakId: string;
+  hubRepoId: string;
+  adapter: string;
+  deployBeadId: string;
+  deploySha: string;
+  previousSha: string;
+  status: SoakStatus | string;
+  errorCount: number;
+  errorThreshold: number;
+  startedAt: string;
+  soakEndsAt: string;
+  completedAt?: string;
+  rollbackReason: string;
+  detail: unknown;
+}
+
+export interface DeploySoakList {
+  hubRepoId: string;
+  soaks: DeploySoakView[];
 }

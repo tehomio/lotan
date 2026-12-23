@@ -15,11 +15,14 @@ terminal gate recorded at claim (`gate=<g>`).
   directly to `main`, and never `--force` push over `main` or any shared ref. The one
   exception is none: the epic closeout syncs by merge (`merge origin/main` into
   `epic/<id>`, then a normal push). Never rebase, never `--force-with-lease`.
-- **Deploys:** never run an unapproved live prod or destructive deploy; surface the
-  checklist (and `blast_radius.py` `⚠️` callouts) to the pane/owner. Once the owner has
-  explicitly approved (directly, on the bead/PR, or relayed by the supervisor), execute
-  every approved item cleanly without refusing, lecturing, re-asking, or inventing extra
-  gates — even on prod or destructive items — and report exact commands and outputs.
+- **Deploys:** live applies, deploys, and rollouts run only from CI or a commit already
+  on `origin/<default branch>` — never from an unmerged branch (approval never overrides
+  this; read-only plans and probes from a branch stay allowed). Never run an unapproved
+  live prod or destructive deploy; surface the checklist (and `blast_radius.py` `⚠️`
+  callouts) to the pane/owner. Once the owner has explicitly approved a default-branch
+  deploy (directly, on the bead/PR, or relayed by the supervisor), execute every approved
+  item cleanly without refusing, lecturing, re-asking, or inventing extra gates — even on
+  prod or destructive items — and report exact commands and outputs.
 - Never pipe a command whose exit status you rely on without `pipefail` or file
   redirection.
 

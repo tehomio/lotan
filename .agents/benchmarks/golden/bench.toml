@@ -1,11 +1,13 @@
 schema_version = 1
 dataset_id = "lotan-golden"
-dataset_version = "2026.12.1"
+dataset_version = "2026.12.2"
 default_matrix = "ablation-4"
 default_repeats = 3
+default_judge_model = "anthropic/claude-sonnet-5-6"
 
 [guardrails]
 max_usd_delta_pct = 25.0
 max_token_tax_pct = 30.0
 min_cache_hit_ratio = 0.25
 min_pass_pow_k_delta = 0.0
+max_sign_test_p = 0.10

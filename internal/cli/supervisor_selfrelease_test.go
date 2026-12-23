@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,9 +12,11 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/election"
 	"github.com/tehomio/lotan/internal/events"
+	"github.com/tehomio/lotan/internal/process"
 	"github.com/tehomio/lotan/internal/supervisorflows"
 	"github.com/tehomio/lotan/internal/supervisorforge"
 	"github.com/tehomio/lotan/internal/supervisorrun"
+	"github.com/tehomio/lotan/internal/update"
 )
 
 // holdLoopLock takes the election lock of stateDir for the rest of the test,
@@ -178,5 +181,46 @@ func TestSelfReleaseWithoutAStoreFailsClosedOnRequireApproval(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "approvals") {
 		t.Fatalf("Tick error = %v, want a refusal for the missing approvals surface", err)
+	}
+}
+
+func TestLocalReleaseHostCaptureSnapshotAndRollback(t *testing.T) {
+	isolateEnvironment(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	binDir := t.TempDir()
+	exe := filepath.Join(binDir, update.Binary)
+	oldBody := "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1.2.3; exit 0; }\nexit 0\n"
+	newBody := "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1.2.4; exit 0; }\nexit 1\n"
+	if err := os.WriteFile(exe, []byte(oldBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cand := filepath.Join(t.TempDir(), "lotan-new")
+	if err := os.WriteFile(cand, []byte(newBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	host := localReleaseHost{run: process.Default, exeOverride: exe}
+	ctx := context.Background()
+
+	snapID, err := host.CaptureSnapshot(ctx, "")
+	if err != nil || snapID == "" {
+		t.Fatalf("CaptureSnapshot = %q, %v", snapID, err)
+	}
+	if err := host.Install(ctx, cand, "1.2.4"); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != newBody {
+		t.Fatalf("exe after Install = %q, want newBody", b)
+	}
+	if err := host.Rollback(ctx, snapID, "1.2.4", "verify --user failed"); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != oldBody {
+		t.Fatalf("exe after Rollback = %q, want oldBody", b)
+	}
+	hold, ok, err := update.ReadHold()
+	if err != nil || !ok || hold.BlockedVersion != "1.2.4" || hold.RestoredVersion != "1.2.3" || hold.SnapshotID != snapID {
+		t.Fatalf("hold = %+v, %v, %v", hold, ok, err)
 	}
 }

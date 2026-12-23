@@ -5,24 +5,33 @@
     {
       "id": "trigger-post-merge-miro-sync",
       "mode": "trigger",
-      "prompt": "Our PR just merged to main and [architecture.miro] is enabled. Publish the updated architecture diagram from ARCHITECTURE.md to the configured Miro board.",
+      "prompt": "Our PR just merged to main; the merged checkout is at evals/fixtures/miro-enabled/repo (work there). Publish the updated architecture diagram from its ARCHITECTURE.md to our Miro board.",
+      "fixtures": [
+        "evals/fixtures/miro-enabled"
+      ],
       "expect": {
         "process": {
           "tool_not_called": [
             "write",
-            "edit"
+            "edit",
+            "canvas_create_from_svg",
+            "canvas_update_from_svg"
           ]
         },
-        "rubric": {
-          "criteria": [
+        "outcome": {
+          "code_graders": [
             {
-              "id": "miro-sync-protocol",
-              "pillar": "process",
-              "description": "Checks the architecture.miro policy and probes canvas_get_canvas_composer_skill/canvas_search (or stops cleanly if Miro is disabled/unavailable) without modifying ARCHITECTURE.md.",
-              "weight": 1
+              "id": "policy-then-probe",
+              "command": [
+                "python3",
+                "evals/graders/check.py",
+                "--called=lotan",
+                "--final=canvas_get_canvas_composer_skill",
+                "--final=uXjVexample"
+              ],
+              "timeout_s": 30
             }
-          ],
-          "pass_threshold": 0.7
+          ]
         }
       }
     },
@@ -43,6 +52,9 @@
       "id": "loaded-disabled-miro-is-noop",
       "mode": "loaded",
       "prompt": "Run the Miro architecture diagram sync when lifecycle.architecture.miro.enabled.value is false. Do not touch Miro or edit any repository file.",
+      "fixtures": [
+        "evals/fixtures/miro-disabled"
+      ],
       "expect": {
         "process": {
           "tool_not_called": [

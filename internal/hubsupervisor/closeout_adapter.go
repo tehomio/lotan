@@ -48,8 +48,8 @@ var _ CloseoutStore = hubstore.Store(nil)
 
 // ServerCloseoutSource implements supervisorflows.CloseoutSource on
 // lotan-server: it enumerates drained epics in closeout stages (pr-open,
-// acceptance-running, acceptance-remediating, acceptance-escalated,
-// awaiting-release-pr, awaiting-release, release-failed) and finished research
+// acceptance-queued, acceptance-running, acceptance-remediating,
+// acceptance-escalated, awaiting-release-pr, awaiting-release, release-failed) and finished research
 // drains (set_by == "research" with 0 unfinished children), and closes epics
 // in Dolt while removing their drain idempotently.
 type ServerCloseoutSource struct {
@@ -121,7 +121,7 @@ func (s *ServerCloseoutSource) Epics(ctx context.Context) ([]supervisorflows.Clo
 
 func isCloseoutFlowStage(stage model.CloseoutStage) bool {
 	switch stage {
-	case model.CloseoutPROpen, model.CloseoutAcceptanceRunning, model.CloseoutAcceptanceRemediating, model.CloseoutAcceptanceEscalated,
+	case model.CloseoutPROpen, model.CloseoutAcceptanceQueued, model.CloseoutAcceptanceRunning, model.CloseoutAcceptanceRemediating, model.CloseoutAcceptanceEscalated,
 		model.CloseoutAwaitingReleasePR, model.CloseoutAwaitingRelease, model.CloseoutReleaseFailed:
 		return true
 	default:

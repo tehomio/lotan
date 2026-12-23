@@ -111,3 +111,11 @@ reason = "ui-verified: verified by Playwright + axe-core WCAG 2.2 AA in mise run
 [[waiver]]
 spec_ref = "openspec/specs/lotan/web/spec.md#Per-repository Dependencies tab for pending dependency updates"
 reason = "ui-verified: verified by Playwright + axe-core WCAG 2.2 AA in mise run hubui:verify and Vitest in mise run hubui:test; [spec_tests] test_globs index only the Go internal/itest/ suite"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/testing/spec.md#Anti-over-mocking real-seam rule and bounded QA regression graduation"
+reason = "workflow-definition: a review rule for the sdet, test-verifier and qa-breaker agents; mise run go:personas:lint and the lotan skill eval gate check those definitions, and a Go IT over their prose would be a fake prose test"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/web/spec.md#Read-only Defects, Soak, and Retro repository view in Hub Web UI"
+reason = "browser-ui: Playwright with axe-core (internal/hubui/web/e2e/ops-screens.spec.ts, mise run hubui:verify) and vitest (internal/hubui/web/test/defects.test.tsx) verify this view on every PR; IT-HUB-15 covers the APIs behind it"

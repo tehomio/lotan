@@ -3,6 +3,7 @@ package hubserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -62,7 +63,9 @@ func connectErr(t *testing.T, hub hubpb.HubServiceClient, tok string, reg *hubpb
 		t.Fatal(err)
 	}
 	hello := &hubpb.ConnectRequest{Body: &hubpb.ConnectRequest_Hello{Hello: &hubpb.Hello{ClientId: reg.GetClientId(), SessionId: reg.GetSessionId()}}}
-	if err := stream.Send(hello); err != nil {
+	// Send reports io.EOF once the server has already ended the stream; the
+	// real status is only available from Recv, so fall through on EOF.
+	if err := stream.Send(hello); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
 	// A refused stream ends promptly; an admitted one idles until the timeout.
