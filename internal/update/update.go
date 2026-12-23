@@ -32,7 +32,7 @@
 //     what was uploaded, not provenance. Anyone with the release credential
 //     can ship a binary.
 //   - After the swap the NEW binary reconciles the assets, run as a child
-//     (`lotan --repo R [--json] update --assets-only [--user]`), because
+//     (`lotan --repo R [--json] update --assets-only`), because
 //     the new payload lives in the new binary, not this one. A child failure
 //     does not fail Apply; it is reported per target in Result.Assets.
 //   - A running loop does not restart panes: ReleaseWatch calls Apply and the

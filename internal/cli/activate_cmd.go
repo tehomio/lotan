@@ -57,7 +57,7 @@ func runActivateSubcommand(argv []string, opts options, stdout, stderr io.Writer
 		return admissionError(stderr, err)
 	}
 	if rs.scope != scopeSource {
-		return runActivateNonSource(rs, fs.NArg(), asJSON, stdout, stderr)
+		return runActivateNonSource(rs, opts, fs.NArg(), asJSON, stdout, stderr)
 	}
 	if asJSON {
 		scrubbedPrintf(stderr, "%s: --json applies outside the source repository only\n", config.Program)
@@ -86,7 +86,7 @@ func runActivateSubcommand(argv []string, opts options, stdout, stderr io.Writer
 // runActivateNonSource handles `activate` in a consumer repository (re-render
 // <rendered>/.pi/settings.json + merge user bindings) or outside any repository
 // (merge user bindings only). A positional <profile> argument exits 2.
-func runActivateNonSource(rs resolvedScope, positionals int, asJSON bool, stdout, stderr io.Writer) int {
+func runActivateNonSource(rs resolvedScope, opts options, positionals int, asJSON bool, stdout, stderr io.Writer) int {
 	if positionals != 0 {
 		scrubbedPrintf(stderr, "%s: activate takes no profile argument outside the source repository\n", config.Program)
 		activateUsage(stderr)
@@ -94,7 +94,7 @@ func runActivateNonSource(rs resolvedScope, positionals int, asJSON bool, stdout
 	}
 	var repoRes activation.Result
 	if rs.scope == scopeConsumer {
-		cfg, cfgErr := config.Load(rs.layout.RepoRoot, "")
+		cfg, cfgErr := resolveConfig(opts)
 		if cfgErr != nil {
 			cfg = config.DefaultConfig(rs.layout.RepoRoot)
 		}

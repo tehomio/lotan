@@ -320,22 +320,35 @@ func (h localReleaseHost) Install(_ context.Context, candidate, version string) 
 	return os.Rename(staged.Name(), exe)
 }
 
-func (h localReleaseHost) lotan(repo string, args ...string) error {
+func (h localReleaseHost) lotan(dir string, args ...string) error {
 	exe, err := h.exe()
 	if err != nil {
 		return err
 	}
-	_, err = h.run.Run(append([]string{exe}, args...), process.Options{Cwd: repo, Timeout: 5 * time.Minute})
+	_, err = h.run.Run(append([]string{exe}, args...), process.Options{Cwd: dir, Timeout: 5 * time.Minute})
 	return err
 }
 
+// lotanUser runs the installed binary with its working directory set to a
+// private temporary directory outside any Git repository so scope detection
+// resolves to the user scope (HOME) rather than the supervisor's working
+// directory.
+func (h localReleaseHost) lotanUser(args ...string) error {
+	dir, err := os.MkdirTemp("", "lotan-self-release-user-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	return h.lotan(dir, args...)
+}
+
 func (h localReleaseHost) InitUser(context.Context) error {
-	return h.lotan("", "init", "--user", "--yes")
+	return h.lotanUser("init", "--yes")
 }
 
 func (h localReleaseHost) Verify(_ context.Context, repo string, user bool) error {
 	if user {
-		return h.lotan("", "verify", "--user")
+		return h.lotanUser("verify")
 	}
 	return h.lotan(repo, "--repo", repo, "verify")
 }

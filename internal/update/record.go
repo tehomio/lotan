@@ -26,7 +26,7 @@ import (
 // RecordDir),
 // one "<scope>-<hash of the resolved root>.json" file per scope plus a
 // ".lock" beside it. Outside the repo-local scope it can never dirty a
-// checkout; ~/.local/state is not a payload root, so `verify --user` never
+// checkout; ~/.local/state is not a payload root, so user-scope `verify` never
 // sees it; and it is not in the payload. Only a release build records, and
 // every read, compare, reconcile and write happens under an exclusive flock
 // on the scope's lock file, so two writers serialise and neither sees a torn

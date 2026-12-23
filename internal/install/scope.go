@@ -272,7 +272,7 @@ func resolveHome() (string, error) {
 	return fspath.ResolvePrefix(home)
 }
 
-// Resolve maps the --user toggle to an install Target. repoRoot is the
+// Resolve maps a user/repo scope boolean to an install Target. repoRoot is the
 // already-discovered repository root. user=false yields {ScopeRepo, repoRoot}
 // with a zero Harness (a repo scope never places a harness entry); user=true
 // yields the user Target of the symlink-resolved home directory (see
