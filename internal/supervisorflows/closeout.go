@@ -221,8 +221,8 @@ func (e *CloseoutListError) Unwrap() error { return e.Err }
 
 // CloseoutSource lists the epics to close out and closes finished ones.
 type CloseoutSource interface {
-	// Epics lists drained epics in pr-open, acceptance-running,
-	// acceptance-remediating, acceptance-escalated, awaiting-release-pr,
+	// Epics lists drained epics in pr-open, acceptance-queued,
+	// acceptance-running, acceptance-remediating, acceptance-escalated, awaiting-release-pr,
 	// awaiting-release or release-failed, and finished research epics. A
 	// *CloseoutListError names the repositories it could not read.
 	Epics(ctx context.Context) ([]CloseoutEpic, error)
@@ -446,7 +446,7 @@ func (r *closeoutRun) step(ctx context.Context) ([]WakeException, error) {
 		// Only the PR the scheduler named, and only while it waits on a
 		// release PR; awaiting-release has none to act on.
 		return r.release(ctx)
-	case r.e.Stage == model.CloseoutPROpen, r.e.Stage == model.CloseoutAcceptanceRunning,
+	case r.e.Stage == model.CloseoutPROpen, r.e.Stage == model.CloseoutAcceptanceQueued, r.e.Stage == model.CloseoutAcceptanceRunning,
 		r.e.Stage == model.CloseoutAcceptanceRemediating, r.e.Stage == model.CloseoutAcceptanceEscalated:
 		// The integration PR is archived and synced while acceptance runs, so
 		// it judges the head that will merge; drivePR holds the merge itself.

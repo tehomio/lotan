@@ -18,10 +18,11 @@ engineers can execute cleanly.
 - **Single-domain Research & amendments.** Author the OpenSpec brief directly for
   standard features, refactors, and amendments within existing patterns.
 - **Epic merge boundary.** An epic's children run on `epic/<id>`, which reaches `main`
-  only after every pre-merge child closes. Label `post-merge` any child needing
-  `epic/<id>` on `main` first: new default-branch CI workflows (`workflow_dispatch`
-  404s until merged), `@refs/heads/main` OIDC/Vault roles, Flux/Argo `main` sync, or
-  consumers of `main`-built artifacts (digest pins).
+  only after every pre-merge child closes. Nothing is applied to a live system from a
+  branch: label `post-merge` every child changing a live system (IaC/Terraform apply,
+  deploy, rollout, live state mutation; code, config, and read-only plans/probes stay
+  pre-merge) or needing `epic/<id>` on `main` first (new default-branch CI workflows,
+  `@refs/heads/main` OIDC/Vault roles, Flux/Argo `main` sync, `main`-built artifacts).
 - **Proportional scope.** Prefer the smallest clean design that meets the goal; never
   touch agent tooling or scheduler code to work around another domain.
 
