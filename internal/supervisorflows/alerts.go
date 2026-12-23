@@ -1,6 +1,7 @@
 package supervisorflows
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -871,6 +872,27 @@ func targetRepo(src config.AlertSource, channel, fallback string) string {
 		return src.TargetRepo
 	}
 	return fallback
+}
+
+// AlertRoute maps a push alert to its target repository ref the way AlertsFlow
+// does: the channel (name, else id) must pass the source's channel filters,
+// and ok is false for a filtered channel or one with no repository.
+func AlertRoute(src config.AlertSource, m AlertsFeedMessage) (repo string, ok bool) {
+	channel := cmp.Or(m.ChannelName, m.ChannelID)
+	if !channelWanted(src, channel) {
+		return "", false
+	}
+	repo = targetRepo(src, channel, "")
+	return repo, repo != ""
+}
+
+// AlertBeadMatch finds, among open, the bead AlertsFlow would have matched to
+// message m of source: one labelled alert-fp:<key>, one naming the feed's own
+// fingerprint or the key, or one carrying the alert's title. The defects flow
+// adopts such a bead rather than filing a duplicate.
+func AlertBeadMatch(open []AlertBead, source string, m AlertsFeedMessage) *AlertBead {
+	fp := alertFingerprint(source, m, cmp.Or(m.ChannelName, m.ChannelID))
+	return matchAlertBead(open, alertKey(source, fp), m, fp)
 }
 
 // alertFingerprint is the stable dedup key of a message: its Fingerprint, else

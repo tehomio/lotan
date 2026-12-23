@@ -89,3 +89,59 @@ func TestEpicPRMergeWaitsForAcceptanceAndOnlyAnAdminWaivesOneHead(t *testing.T) 
 		}
 	}
 }
+
+// TestBeadMetadataCannotPassOrDropTheAcceptanceGate: the bead routes a
+// supervisor token may use can neither record a verdict nor take an epic out
+// from under the gate, while an ordinary metadata edit keeps the gate's keys.
+func TestBeadMetadataCannotPassOrDropTheAcceptanceGate(t *testing.T) {
+	const (
+		head    = "1111111111111111111111111111111111111111"
+		verdict = `{"schema_version":1,"status":"passed","head_sha":"` + head + `"}`
+	)
+	st := openTestStore(t)
+	seedRepo(t, st)
+	epic := beads.Bead("e1", "Epic one")
+	epic.IssueType = "epic"
+	epic.Metadata = json.RawMessage(`{"openspec_change":"chg","supervisor_deploy_approval":{"verdict":"approved"}}`)
+	writer := newFakeBeadWriter(epic)
+	prs := &fakePullRequests{open: []supervisorforge.PRSummary{
+		{Number: 9, Title: "fix: epic one", HeadRef: "epic/e1", HeadSHA: head},
+	}}
+	_, base := startServer(t, Options{
+		AuthToken: testToken, Store: st, PullRequests: prs,
+		BeadWriters: func(hubstore.Repo) (BeadWriter, error) { return writer, nil },
+	})
+	sup := mint(t, st, "sup", RoleSupervisor, actionRepo)
+	patch := func(metadata string) (int, map[string]any) {
+		return apiJSON(t, http.MethodPatch, base+actionRepoURL+"/beads/e1", sup, `{"metadata":`+metadata+`}`)
+	}
+
+	for _, forged := range []string{
+		`{"openspec_change":"chg","acceptance_json":` + verdict + `}`,
+		`{"openspec_change":""}`,
+		`{"openspec_change":null}`,
+		`{"supervisor_deploy_approval":{"verdict":"approved","adapter":"other"}}`,
+	} {
+		if code, body := patch(forged); code != http.StatusConflict || body["error"] != "metadata-protected" {
+			t.Errorf("PATCH metadata %s = %d %v, want 409 metadata-protected", forged, code, body)
+		}
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/beads", sup,
+		`{"title":"x","metadata":{"acceptance_json":`+verdict+`}}`); code != http.StatusBadRequest {
+		t.Errorf("create with a verdict = %d %v, want 400", code, body)
+	}
+
+	// Leaving the keys out keeps them, so the epic is still gated.
+	if code, body := patch(`{"note":"triaged"}`); code != http.StatusOK {
+		t.Fatalf("ordinary metadata edit = %d %v, want 200", code, body)
+	}
+	rec, _ := writer.Show("e1")
+	var meta map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Metadata, &meta); err != nil || string(meta["openspec_change"]) != `"chg"` ||
+		meta["supervisor_deploy_approval"] == nil || string(meta["note"]) != `"triaged"` {
+		t.Fatalf("metadata after an ordinary edit = %s, want the gate keys kept and the note added", rec.Metadata)
+	}
+	if code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/prs/9/merge", sup, `{"headSha":"`+head+`"}`); code != http.StatusConflict || body["error"] != "acceptance-blocked" {
+		t.Fatalf("merge after the edits = %d %v, want 409 acceptance-blocked", code, body)
+	}
+}

@@ -349,11 +349,18 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 		},
 	}
 	var (
-		prCloseout *hubcloseout.PRCloseoutWorker
-		webhooks   *hubsupervisor.WebhookRegistry
+		prCloseout     *hubcloseout.PRCloseoutWorker
+		webhooks       *hubsupervisor.WebhookRegistry
+		defectWebhooks *hubsupervisor.DefectWebhookRegistry
 	)
 	if supCfg != nil {
 		srvOpts.Deployer = supCfg.deployer()
+		if supCfg.DefectsFlow {
+			srvOpts.Defects = hubsupervisor.NewDefectsBackend(func() *hubsupervisor.Host { return host })
+		}
+		if defectWebhooks = supCfg.defectWebhookRegistry(store); defectWebhooks != nil {
+			srvOpts.DefectWebhooks = hubsupervisor.NewDefectWebhookHandler(defectWebhooks, func() *hubsupervisor.Host { return host })
+		}
 		srvOpts.MaxBranchResets = supCfg.Supervisor.Unblock.MaxBranchResets
 		if webhooks = supCfg.webhookRegistry(store); webhooks != nil {
 			srvOpts.AlertWebhooks = &alertWebhookHandler{
@@ -379,15 +386,17 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(net.
 	closer := closeoutRunner(store, srv, trackers, mirrors, forgeClient, effectiveSup, cfg.CloseoutInterval, log)
 	if supCfg != nil || forgeClient != nil {
 		if host, err = supervisorHost(effectiveSup, supervisorHostDeps{
-			Forge:      forgeClient,
-			Store:      store,
-			Mirrors:    mirrors,
-			Trackers:   trackers,
-			Dispatcher: dispatcher,
-			Server:     srv,
-			Changes:    srv.Registry(),
-			Webhooks:   webhooks,
-			Log:        log,
+			Forge:          forgeClient,
+			Store:          store,
+			Mirrors:        mirrors,
+			Trackers:       trackers,
+			Dispatcher:     dispatcher,
+			Server:         srv,
+			Changes:        srv.Registry(),
+			Webhooks:       webhooks,
+			DefectWebhooks: defectWebhooks,
+			Host:           func() *hubsupervisor.Host { return host },
+			Log:            log,
 		}); err != nil {
 			_ = l.Close()
 			_, _ = fmt.Fprintf(stderr, "%s: %v\n", program, err)
