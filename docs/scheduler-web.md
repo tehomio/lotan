@@ -863,19 +863,26 @@ is audited as `denied`.
   - `GET /api/v1/repos/{repoId}/release-plans?state=&component=`, `POST .../release-plans`
     (computes deterministic risk score and `migrations.go` AST collision checks;
     auto-admits `patch` plans into `active`, opens `release-plan-approve` cards
-    for `batchable`/`solo` plans), `GET .../release-plans/{planId}` (includes
-    linked qualifications), `POST .../release-plans/{planId}/freeze`, and
-    *human* `POST .../release-plans/{planId}/promote` (verifies exact `head_sha`
-    passing/waived attestation; `409 rc-qualification-required` otherwise).
+    for `batchable`/`solo` plans; gated by release ownership), `GET .../release-plans/{planId}`
+    (includes linked qualifications and `waitingReason` when paused for a release
+    owner), `POST .../release-plans/{planId}/freeze` (allowed for a supervisor even
+    while an admin owns the release; audits `ownerName`, emits a
+    `release-owner`/`release-plan-frozen` wake, and warns a non-owner admin; no
+    unfreeze route exists), and *human* `POST .../release-plans/{planId}/promote`
+    (verifies exact `head_sha` passing/waived attestation; `409 rc-qualification-required`
+    otherwise; warns a non-owner admin).
   - `GET /api/v1/repos/{repoId}/release-qualifications?head_sha=&plan_id=&status=`,
     `POST .../release-qualifications` (records `lotan.release.readiness/v1`
-    attestation, enforces `<=20m` Layer 1, `<=15m` Layer 2, and `<=max_rc_cycles`
-    caps, supersedes older SHAs), and *human*
+    attestation ungated, enforces `<=20m` Layer 1, `<=15m` Layer 2, and
+    `<=max_rc_cycles` caps, supersedes older SHAs, and suppresses automatic
+    advance to `promoting` while an admin owns the release), and *human*
     `POST .../release-qualifications/{qualId}/waive` (audited `RoleAdmin` waiver
-    pinned to `head_sha` with non-empty `reason` `<=1024B`).
+    pinned to `head_sha` with non-empty `reason` `<=1024B`; warns a non-owner
+    admin).
   - `GET /api/v1/repos/{repoId}/release-promotions?ring=&status=` and
     `POST .../release-promotions/{promoId}/soak-result` (`healthy` opens
-    `ring2_fleet` and releases the plan; `failed` engages `release_hold`,
+    `ring2_fleet` and releases the plan, and is gated by release ownership;
+    `failed` is never gated, runs rollback, engages `release_hold` and
     `patch-only`, freezes queued plans, and emits `release-pipeline` and
     `release-train` SSE events).
   - `POST /api/v1/repos/{repoId}/prs/{number}/merge` enforces active plan and
@@ -892,17 +899,24 @@ is audited as `denied`.
   `hub_flow_state` under `flow_name = "release-owner"`); no record means the
   supervisor owns the release. Changes are audited (`release_owner.take`,
   `release_owner.return`), publish a `release-train` SSE event and wake
-  connected supervisors (`release-owner-changed`). While an admin owns the
-  release, a `supervisor` token is refused `409 release-owned-by-other` (naming
-  the owner, audited `denied`) on merge, closeout and update-branch of listed
-  and Release Please PRs, `bead create` with `fixesBead` equal to a listed epic
-  or one of its children (`503` if the parent lookup fails), and `deploy` and
-  manual `rollback` for that repository (the hub's own rollback of a failed
-  soak is not gated); `closeout` and `ReleasePRManager` skip merges of those PRs
-  while conflict handling, CI nudges, tracking and approval cards continue. A
-  non-owner admin proceeds with `warnings: ["release-owned-by:<name>"]` in the
-  reply and `detail.ownerConflict: true` in the audit row (including when
-  approving `release-pr-merge` or `deploy` cards via
+  connected supervisors (`release-owner-changed`). Principle: while an admin owns
+  the release, only the owner moves it forward; stopping it and recording facts
+  stay possible. A `supervisor` token is refused `409 release-owned-by-other`
+  (naming the owner, audited `denied`) on merge, closeout and update-branch of
+  listed and Release Please PRs, `bead create` with `fixesBead` equal to a listed
+  epic or one of its children (`503` if the parent lookup fails), `deploy` and
+  manual `rollback`, `POST .../release-plans`, and `POST .../soak-result` with
+  `result = "healthy"`. Manual `/freeze`, recording `/release-qualifications`
+  (with auto-advance suppressed), failed `soak-result`, hub-initiated rollback and
+  auto-freeze after a failed soak, and all `GET` reads stay ungated. `closeout`,
+  `ReleasePRManager`, and `ReleasePipelineManager` skip automatic merge, admit,
+  staging deploy, promote, and Ring 2 fleet promotion steps while owned (recording
+  `waitingReason` on the plan and clearing it on return) while conflict handling,
+  CI nudges, tracking and approval cards continue. A non-owner admin proceeds with
+  `warnings: ["release-owned-by:<name>"]` in the reply and `detail.ownerConflict:
+  true` in the audit row (including on `/release-plans`, `/freeze`, `/promote`,
+  `/waive`, healthy `/soak-result`, and approving `release-pr-merge`, `deploy`,
+  `release-plan-approve`, or `release-promote` cards via
   `POST /api/v1/approvals/{approvalId}/decide`, where an owner approval also
   refreshes `lastActiveAt`). Ownership does not
   expire; after 12 hours without an owner action the hub raises one

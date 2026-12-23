@@ -104,15 +104,18 @@ repo bugs caused the outage.
    with it. Never pass the admin-only `--override`.
 5. **Plugin-owned work** (deploys, closeout, `lotan` patch releases) goes to
    its plugin skill only when `active`; otherwise report it to the human.
-6. **Release ownership.** Before any release action (merging, closing out or
-   updating a Release Please or release-listed PR, filing a fix bead for a
-   release epic, or running a deploy), run `lotan release owner --hub-repo R
-   --json`. While an admin owns the release (`ownerRole: "admin"`), or on `409
+6. **Release ownership.** Before any forward-moving release action (merging,
+   closing out or updating a Release Please or release-listed PR, filing a fix
+   bead for a release epic, creating a release plan, reporting a healthy soak
+   result, or running a deploy), run `lotan release owner --hub-repo R --json`.
+   While an admin owns the release (`ownerRole: "admin"`), or on `409
    release-owned-by-other`, report the recorded owner (`ownerName`) and stop
    that release action: never retry it, never pass `--override`, and never call
-   `lotan release owner take|return` (`403` admin-only). Unrelated work, reads,
-   escalations and answers continue normally; `release-owner-changed` wakes
-   (`flow: "release-owner"`) tell you when ownership changes.
+   `lotan release owner take|return` (`403` admin-only). Stopping a release or
+   recording facts (manual plan freeze, recording qualification evidence,
+   reporting a failed soak) as well as unrelated work, reads, escalations and
+   answers continue normally; `release-owner-changed` wakes (`flow:
+   "release-owner"`) tell you when ownership changes.
 
 ## Operator escalation invariant
 

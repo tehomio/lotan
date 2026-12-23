@@ -384,16 +384,22 @@ which journals the agent's lifetime and forwards signals.
   that runtime, CLI commands use the admin token order. The thin supervisor LLM
   runs `lotan supervisor` subcommands only. It runs no local `gh`, `bd`, `vault`
   or `ssh`, and it holds no Vault token.
-- **Release ownership.** The supervisor owns a repository's release by default.
-  An admin takes ownership with `lotan release owner take` (`PUT
-  /api/v1/repos/{repoId}/release-owner`, `internal/hubserver/release_owner.go`)
-  and returns it with `return` (`DELETE`). While an admin owns a release, the
-  hub blocks supervisor tokens on covered mutations. Covered mutations include
-  any deploy and fix-bead creation targeting a listed epic or its descendants.
-  They also include PR merge, closeout, and update-branch for listed PRs or
-  Release Please PRs. Another admin, or a supervisor runtime on an admin token
-  with `X-Lotan-Actor: supervisor/...`, receives a conflict warning and audit
-  marker instead.
+- **Release ownership & hub audit actors.** The supervisor owns a repository's
+  release by default. An admin takes ownership with `lotan release owner take`
+  (`PUT /api/v1/repos/{repoId}/release-owner`, `internal/hubserver/release_owner.go`)
+  and returns it with `return` (`DELETE`). While an admin owns a release, only
+  the owner moves it forward; stopping it and recording facts stay possible. The
+  hub blocks supervisor tokens (`409 release-owned-by-other`) on deploys, manual
+  rollbacks, fix-bead creation for listed epics, PR merge/closeout/update-branch
+  for listed or Release Please PRs, release-plan creation, and healthy soak
+  results; `ReleasePipelineManager` skips automatic admit, staging deploy,
+  promote, and Ring 2 promotion steps and records `waitingReason` on the plan.
+  Manual freeze, qualification evidence recording (auto-advance suppressed),
+  failed-soak rollback and auto-freeze, and reads stay ungated. A non-owner
+  admin receives a conflict warning and audit marker instead. Hub-initiated
+  audit rows always carry a reserved hub actor name (`lotan-server`,
+  `hubsupervisor`, `hubcloseout`, or `lotan-server:reconcile`) and are never
+  empty or `unauthenticated`.
 - **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
   non-renewable token per lease. `internal/hubdispatch` revokes it when the lease
   ends. No supervisor action or flow returns a Vault token to a caller.
