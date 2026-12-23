@@ -459,7 +459,8 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 	}
 	ss.LastPolledAt = now.Format(time.RFC3339)
 	mode, maxPrio := effectiveDrain(env.Config.Alerts, src)
-	neverUnattended := a.neverUnattendedForRepo(env, targetRepo(src, "", env.RepoRoot))
+	repo := targetRepo(src, "", env.RepoRoot)
+	neverUnattended := a.neverUnattendedForRepo(env, repo)
 	facts := map[string]any{
 		"source":                name,
 		"provider":              src.Provider,
@@ -470,6 +471,16 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 		"never_unattended":      neverUnattended,
 		"state_lock":            alertsLockName,
 	}
+	if repo != "" {
+		facts["target_repo"] = repo
+	}
+	if len(src.ChannelRepos) > 0 {
+		channelRepos := make(map[string]string, len(src.ChannelRepos))
+		for k, v := range src.ChannelRepos {
+			channelRepos[k] = v
+		}
+		facts["channel_repos"] = channelRepos
+	}
 	if maxPrio != nil {
 		facts["max_drain_priority"] = *maxPrio
 	}
@@ -479,7 +490,7 @@ func (a *AlertsFlow) mcpWake(env Env, name string, src config.AlertSource, ss *a
 	return WakeException{
 		Kind:     AlertsWakeMCPPoll,
 		Severity: WakeActionable,
-		Repo:     env.RepoRoot,
+		Repo:     repo,
 		Target:   name,
 		Summary:  "Alert source " + name + " uses the mcp transport; poll it per the alerts skill",
 		Facts:    facts,

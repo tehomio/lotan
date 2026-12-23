@@ -35,8 +35,15 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
   - `alert-recurring-noise` `facts` carry `bead` (also `target`), `bead_label`,
     `occurrences_since_wake`, `total_occurrences`, `first_seen`, `last_seen`,
     and optional `last_wake_at`.
-- The hub repository `R` (the wake's `repo`, or the matching `channel_repos`
-  entry, else `target_repo`; skip with a note if none is set).
+  - `alerts-mcp-poll` `facts` carry `source`, `provider`, `server`,
+    `poll_interval_seconds`, `lookback_hours`, `drain_mode`, `never_unattended`,
+    `state_lock`, optional `target_repo`, optional `channel_repos`, optional
+    `max_drain_priority`, and optional `parent_epic`.
+- The hub repository `R`: for server-hosted wakes, resolve from the wake first
+  — matching `facts.channel_repos` glob for the alert's channel, else
+  `facts.target_repo`, else the wake's `repo`. Fall back to the local
+  `lotan supervisor alerts --json` document's `channel_repos` / `target_repo`
+  only when the wake omits them; skip with a note if none is set.
 
 </inputs>
 
