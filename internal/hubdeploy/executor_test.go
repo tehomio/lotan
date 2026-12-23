@@ -34,6 +34,7 @@ func TestExecuteRefusesOnHoldOrMissingApprovalWithoutRunning(t *testing.T) {
 		want error
 	}{
 		{"deploy_hold", DeployAdapterConfig{Command: []string{prog}}, Request{Adapter: "k8s", DeployHold: true, Approval: ApprovalApproved}, ErrDeployHold},
+		{"deploy_hold overrides blanket auth", DeployAdapterConfig{Command: []string{prog}, RequireApproval: true}, Request{Adapter: "k8s", DeployHold: true, BlanketAuth: true, BlanketGrantID: "grant-1"}, ErrDeployHold},
 		{"require_approval without a record", DeployAdapterConfig{Command: []string{prog}, RequireApproval: true}, Request{Adapter: "k8s"}, ErrApprovalRequired},
 		{"require_approval still pending", DeployAdapterConfig{Command: []string{prog}, RequireApproval: true}, Request{Adapter: "k8s", Approval: ApprovalPending}, ErrApprovalRequired},
 		{"require_approval rejected", DeployAdapterConfig{Command: []string{prog}, RequireApproval: true}, Request{Adapter: "k8s", Approval: ApprovalRejected}, ErrApprovalRequired},
@@ -104,6 +105,45 @@ func TestExecuteWithoutApprovalRequirementRunsSafeChange(t *testing.T) {
 		Request{Adapter: "k8s", ChangedFiles: []string{"internal/x.go"}})
 	if err != nil || strings.TrimSpace(res.Stdout) != "deployed" {
 		t.Fatalf("Execute = %+v, %v; want deployed", res, err)
+	}
+}
+
+func TestExecuteBlanketAuthAuthorizesRequireApprovalAndDangerousBlastRadius(t *testing.T) {
+	prog := script(t, "echo deployed")
+	tests := []struct {
+		name          string
+		cfg           DeployAdapterConfig
+		req           Request
+		wantDangerous bool
+	}{
+		{
+			name: "waives require_approval without approval record",
+			cfg:  DeployAdapterConfig{Command: []string{prog}, RequireApproval: true},
+			req:  Request{Adapter: "k8s", BlanketAuth: true, BlanketGrantID: "grant-1"},
+		},
+		{
+			name:          "waives dangerous blast radius with pending approval",
+			cfg:           DeployAdapterConfig{Command: []string{prog}},
+			req:           Request{Adapter: "k8s", Approval: ApprovalPending, BlanketAuth: true, BlanketGrantID: "grant-2", ChangedFiles: []string{"terraform/main.tf"}},
+			wantDangerous: true,
+		},
+		{
+			name:          "waives require_approval and operator blast pattern",
+			cfg:           DeployAdapterConfig{Command: []string{prog}, RequireApproval: true, BlastPatterns: []string{"payments/"}},
+			req:           Request{Adapter: "k8s", BlanketAuth: true, BlanketGrantID: "grant-3", ChangedFiles: []string{"payments/api.go"}},
+			wantDangerous: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := executor(tt.cfg, nil).Execute(context.Background(), tt.req)
+			if err != nil || strings.TrimSpace(res.Stdout) != "deployed" {
+				t.Fatalf("Execute = %+v, %v; want deployed", res, err)
+			}
+			if res.BlastRadius.Dangerous != tt.wantDangerous {
+				t.Fatalf("BlastRadius.Dangerous = %v, want %v", res.BlastRadius.Dangerous, tt.wantDangerous)
+			}
+		})
 	}
 }
 
