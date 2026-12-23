@@ -170,6 +170,9 @@ type apiModeWorld struct {
 	schedulers []*scheduler.Scheduler
 	reports    []scheduler.TickReport
 	notices    []string
+	// emitted is every document the conductor handed Emit, rendered as the
+	// CLI's emitter prints it (text or --json, as the command asked).
+	emitted bytes.Buffer
 }
 
 // apiModeNewWorld builds a world whose config file carries usage (the
@@ -262,7 +265,11 @@ func (w *apiModeWorld) stub(t *testing.T) {
 				w.mu.Unlock()
 				return ""
 			},
-			Emit:  func(any, string, bool) {},
+			Emit: func(payload any, text string, asJSON bool) {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				emitTo(&w.emitted, io.Discard, payload, text, asJSON)
+			},
 			Sleep: func(float64) {},
 			Clock: func() float64 { return 0 },
 			Notify: func(m string) {

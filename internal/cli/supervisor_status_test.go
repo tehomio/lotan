@@ -249,6 +249,7 @@ func TestStatusCollectorEveryRepoFailingIsAnError(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Supervisor status collector surfaces wedged standalone drains as anomalies
 func TestStatusCollectorWedgedDrainAnomaly(t *testing.T) {
 	st := healthyState()
 	st.Board.Drains = []*hubpb.DrainView{

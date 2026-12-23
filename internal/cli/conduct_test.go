@@ -553,6 +553,7 @@ func TestConductTickClosesHealthyOwnerEpisode(t *testing.T) {
 // TestConductRefusesTheDomainFlag pins that no conductor command names a fleet
 // by flag: --domain is an unknown option on tick, loop, serve and attach, and
 // nothing runs or registers.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#No command accepts `--domain`
 func TestConductRefusesTheDomainFlag(t *testing.T) {
 	conductRemoveZellijEnv(t)
 	oldRun := conductorRun

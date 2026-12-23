@@ -96,6 +96,7 @@ func TestSupervisorHeartbeatHubURLEnv(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor heartbeat` maintains the local same-host supervisor registry
 func TestSupervisorHeartbeatAndOffline(t *testing.T) {
 	hub := hubserver.New(hubserver.Options{ServerVersion: "dev", AuthToken: supervisorTestToken})
 	ts := httptest.NewServer(hub.Handler())
@@ -185,6 +186,7 @@ func registryEntries(t *testing.T, home string) []supervisor.Entry {
 // TestSupervisorHeartbeatKeepsTheLocalRegistryWithoutAHub pins that the
 // same-host registry follows heartbeat and --offline whatever [server] says,
 // and that a herdr-core pane is labelled as a supervisor while registered.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor heartbeat` maintains the local same-host supervisor registry
 func TestSupervisorHeartbeatKeepsTheLocalRegistryWithoutAHub(t *testing.T) {
 	fake := isolateSupervisorMux(t)
 	pane := fake.AddTerminal("", nil)
@@ -289,6 +291,8 @@ func decodeAlerts(t *testing.T, out string) supervisorAlertsDocument {
 	return doc
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor alerts` inspects resolved alert-watch configuration
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor alerts --json` emits `lotan.supervisor.alerts/v1`
 func TestSupervisorAlertsUserScopeOutsideGit(t *testing.T) {
 	home := alertsHome(t, alertsConfig)
 	stubGit(t, "", false)
@@ -329,6 +333,7 @@ func TestSupervisorAlertsUserScopeOutsideGit(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor alerts` inspects resolved alert-watch configuration
 func TestSupervisorAlertsDisabledIsEmptyNotNull(t *testing.T) {
 	alertsHome(t, "")
 	stubGit(t, "", false)
@@ -344,6 +349,7 @@ func TestSupervisorAlertsDisabledIsEmptyNotNull(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor alerts` inspects resolved alert-watch configuration
 func TestSupervisorAlertsRepoScopeInheritsTheRepo(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	if err := os.MkdirAll(filepath.Join(home, ".lotan"), 0o700); err != nil {
@@ -376,6 +382,7 @@ func TestSupervisorAlertsRepoScopeInheritsTheRepo(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan supervisor alerts` inspects resolved alert-watch configuration
 func TestSupervisorAlertsRefusesInvalidAndCommittedConfig(t *testing.T) {
 	alertsHome(t, "[supervisor.alerts]\nenabled = true\npoll_interval_seconds = 1\n")
 	stubGit(t, "", false)
@@ -416,6 +423,7 @@ func decodeRenovateDocument(t *testing.T, out string) map[string]any {
 	return doc
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Read-only `lotan supervisor renovate [--json]` command
 func TestSupervisorRenovateRepoScopeReflectsPerRepoOverride(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	layout := homeLayoutOf(t, repo)
@@ -481,6 +489,7 @@ func TestSupervisorRenovateInsideGitCheckoutWithoutFlagsIsRepoScoped(t *testing.
 	requireSamePath(t, doc["repo_root"].(string), repo)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Read-only `lotan supervisor renovate [--json]` command
 func TestSupervisorRenovateOutsideGitFallsBackToUserGlobal(t *testing.T) {
 	isolateEnvironment(t)
 	home := fitHome(t)
@@ -511,6 +520,7 @@ func TestSupervisorRenovateOutsideGitFallsBackToUserGlobal(t *testing.T) {
 	requireAbsent(t, filepath.Join(home, ".lotan", "supervisor"))
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Read-only `lotan supervisor renovate [--json]` command
 func TestSupervisorRenovateRefusesInvalidAndCommittedConfig(t *testing.T) {
 	t.Run("invalid local value", func(t *testing.T) {
 		repo, home := homeGitRepo(t)
@@ -615,6 +625,7 @@ func TestSupervisorHeartbeatDefaultsToTheManagedPaneID(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Unified read-only `lotan supervisor plugins [--json]` command
 func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	layout := homeLayoutOf(t, repo)
@@ -687,6 +698,7 @@ func TestSupervisorPluginsRepoScopeListsBuiltinsThenCustom(t *testing.T) {
 	requireAbsent(t, layout.DefaultStateDir)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Unified read-only `lotan supervisor plugins [--json]` command
 func TestSupervisorPluginsUserScopeOutsideGit(t *testing.T) {
 	home := alertsHome(t, "[supervisor.vault]\nenabled = true\n")
 	t.Chdir(t.TempDir())
@@ -718,6 +730,7 @@ func TestSupervisorPluginsUserScopeOutsideGit(t *testing.T) {
 	requireAbsent(t, filepath.Join(home, ".lotan", "supervisor"))
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Dedicated read-only `lotan supervisor <verb> [--json]` subcommands for every built-in plugin
 func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 	repo, home := homeGitRepo(t)
 	writeUserGlobalConfig(t, home, "[supervisor.self_release]\nenabled = true\nsource_repo = \"~/src/lotan\"\n\n"+
@@ -758,6 +771,8 @@ func TestSupervisorNewPluginVerbsEmitTheirSchema(t *testing.T) {
 	requireAbsent(t, filepath.Join(home, ".lotan", "supervisor"))
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Dedicated read-only `lotan supervisor <verb> [--json]` subcommands for every built-in plugin
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Unified read-only `lotan supervisor plugins [--json]` command
 func TestSupervisorPluginsRefuseInvalidAndCommittedConfig(t *testing.T) {
 	t.Run("invalid local value", func(t *testing.T) {
 		repo, home := homeGitRepo(t)

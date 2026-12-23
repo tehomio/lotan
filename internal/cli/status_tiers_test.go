@@ -87,6 +87,8 @@ func statusTiersRun(t *testing.T, repo string, asJSON bool) (int, string, string
 	return runCapture(t, append(argv, "status")...)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#The tier binding table in JSON and on load failure
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify and status print the tier binding table
 func TestStatusPrintsTheBindingTable(t *testing.T) {
 	repo, personas := statusTiersRepo(t, true)
 	if len(personas) == 0 {
@@ -140,6 +142,7 @@ func TestStatusPrintsTheBindingTable(t *testing.T) {
 
 // A ladder that fails to load fails status through the configuration load,
 // naming the offending file; status adds no tier error path of its own.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#The tier binding table in JSON and on load failure
 func TestStatusRefusesAnInvalidLadder(t *testing.T) {
 	repo, _ := statusTiersRepo(t, true)
 	writeStatusTiersFile(t, repo, ".agents/tiers.toml", "[personas.architect]\ntier = \"undefined-tier\"\n")
@@ -156,6 +159,7 @@ func TestStatusRefusesAnInvalidLadder(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#The tier binding table in JSON and on load failure
 func TestStatusWithoutPersonasPrintsNoTierTable(t *testing.T) {
 	repo, _ := statusTiersRepo(t, false)
 

@@ -55,6 +55,7 @@ func repoVerifyWithNote(t *testing.T, repo string) {
 	assertNoHarnessAssets(t, p)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify judges harness assets at their destination
 func TestVerifyRepoScopeWithDeletedHarnessBundleExitsZeroWithNote(t *testing.T) {
 	repo, _ := initBare(t)
 	pi := repoPiDir(t)
@@ -77,6 +78,7 @@ func TestVerifyRepoScopeWithUnresolvableHarnessDirExitsZeroWithNote(t *testing.T
 	repoVerifyWithNote(t, repo)
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#verify judges harness assets at their destination
 func TestVerifyUserScopeWithDeletedHarnessBundleFails(t *testing.T) {
 	repo, dest := harnessSetup(t)
 	if code, _, errs := runCapture(t, initArgv(repo, true, nil, "--yes")...); code != exitOK {

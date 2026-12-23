@@ -131,6 +131,7 @@ func TestSkillTestExitCodesAndRunScripts(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill test --require-evals` enforces per-skill eval presence and mode coverage
 func TestSkillTestRequireEvals(t *testing.T) {
 	dir := demoSkill(t, skillBody, nil)
 	// Off (the default) a package without evals passes and the JSON carries no flag.
@@ -299,6 +300,7 @@ func TestSkillEvalLifecycleExitCodes(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval run` supports parallel execution, fail-closed USD caps, and fixture `bin/` shims
 func TestSkillEvalCorpusMode(t *testing.T) {
 	t.Cleanup(func(old func(string, map[string]string, string) skilleval.Runner) func() {
 		return func() { newTrialRunner = old }

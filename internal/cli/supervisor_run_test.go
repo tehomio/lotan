@@ -591,6 +591,7 @@ func TestSupervisorSkillAppendNamesTheResolvedSkill(t *testing.T) {
 
 // TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts: the prompt panes
 // learn the runtime harness so they pick its question tool.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Harness-aware interactive prompt panes and legacy start hint
 func TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts(t *testing.T) {
 	for _, h := range []string{config.SupervisorHarnessAgy, config.SupervisorHarnessPi} {
 		t.Run(h, func(t *testing.T) {
