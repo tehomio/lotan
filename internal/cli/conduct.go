@@ -78,11 +78,18 @@ type conductAttachFlags struct {
 	maxPriority conductOptionalInt
 }
 
-// stealthUnsandboxed reports whether cfg is an explicit stealth repository
-// whose workers run without a sandbox.
-func stealthUnsandboxed(cfg config.Config) bool {
+// consumerUnsandboxed reports whether cfg is a consumer repository whose
+// workers run without a sandbox.
+func consumerUnsandboxed(cfg config.Config) bool {
 	b := cfg.Worker.Sandbox.Backend
-	return cfg.Repo.Mode == config.RepoModeStealth && (b == "" || b == "none")
+	if b != "" && b != "none" {
+		return false
+	}
+	if cfg.RepoRoot == "" {
+		return false
+	}
+	layout, err := config.ResolveLayout(cfg.RepoRoot)
+	return err == nil && layout.GitCommonDir != "" && !config.IsLotanSource(layout)
 }
 
 func runConduct(cfg config.Config, opts options, rawSession string, flags conductFlags,
@@ -100,9 +107,9 @@ func runConduct(cfg config.Config, opts options, rawSession string, flags conduc
 	if err != nil {
 		return conductError(stderr, err)
 	}
-	if stealthUnsandboxed(cfg) {
+	if consumerUnsandboxed(cfg) {
 		// Best-effort diagnostic; the run proceeds either way.
-		_, _ = fmt.Fprintf(stderr, "%s: warning: %s\n", config.Program, stealthUnsandboxedDetail)
+		_, _ = fmt.Fprintf(stderr, "%s: warning: %s\n", config.Program, consumerUnsandboxedDetail)
 	}
 	if line, ok := describeMultiplexer(cfg, opts.multiplexer, session, zellij.EnvironMap()); ok {
 		stderrQuietly(line)

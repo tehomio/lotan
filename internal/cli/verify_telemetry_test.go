@@ -18,6 +18,7 @@ import (
 func verifyTelemetryEnv(t *testing.T) (repo, pi, otlp string) {
 	t.Helper()
 	repo, _ = verifyEnv(t)
+	makeSourceRepo(t, repo)
 	pi, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -107,13 +108,14 @@ func TestVerifyReportsHarnessBundleMissingAndTelemetryStatus(t *testing.T) {
 	t.Run("bundle deleted", func(t *testing.T) {
 		// Deleting the bundle is drift at the user scope, the only scope that
 		// installs and judges it.
-		if code, _, errs := runCapture(t, "--repo", repo, "init", "--yes", "--user"); code != exitOK {
-			t.Fatalf("init --user %d %q", code, errs)
+		outside := t.TempDir()
+		if code, _, errs := runCapture(t, "--repo", outside, "init", "--yes"); code != exitOK {
+			t.Fatalf("init %d %q", code, errs)
 		}
 		if err := os.Remove(filepath.Join(pi, "extensions", "lotan", "index.js")); err != nil {
 			t.Fatal(err)
 		}
-		code, out, _ := runCapture(t, "--repo", repo, "--json", "verify", "--user")
+		code, out, _ := runCapture(t, "--repo", outside, "--json", "verify")
 		var doc verifyPayload
 		if err := json.Unmarshal([]byte(out), &doc); err != nil {
 			t.Fatal(err)
@@ -153,14 +155,13 @@ func TestVerifyTelemetryNoConfigPath(t *testing.T) {
 	if line := got.line(); line != "telemetry: not configured (no-config-path)" {
 		t.Fatalf("line = %q", line)
 	}
-	// CLI level: install while the env still resolves, then verify with none.
+	// CLI level: with an invalid relative HOME, scope/layout resolution fails closed (exit 2).
 	repo, _, _ := verifyTelemetryEnv(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "relative-home")
-	code, out, errs := runCapture(t, "--repo", repo, "verify")
-	// With no home the configuration cannot load, which is a tiers refusal.
-	if code != exitDrift || !strings.Contains(out, "telemetry: not configured (no-config-path)\ntiers: error: ") {
-		t.Fatalf("verify: %d %q %q", code, out, errs)
+	code, _, errs := runCapture(t, "--repo", repo, "verify")
+	if code != exitError || !strings.Contains(errs, "home") {
+		t.Fatalf("verify: %d %q", code, errs)
 	}
 }
 

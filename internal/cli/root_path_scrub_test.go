@@ -17,6 +17,7 @@ func forgedRepo(t *testing.T) string {
 	if err := os.Mkdir(forged, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	makeSourceRepo(t, forged)
 	return forged
 }
 
@@ -47,23 +48,6 @@ func TestRootPathsInTextOutputCannotForgeLines(t *testing.T) {
 		assertNoForgedRootLines(t, strings.Join(argv[2:], " "), out)
 		if strings.ContainsAny(errs, "\t\u202e") {
 			t.Errorf("%v: stderr leaked a control: %q", argv[2:], errs)
-		}
-	}
-	// User scope: the shadow notes carry the repo-local path.
-	for _, argv := range [][]string{
-		{"--repo", repo, "init", "--user", "--yes"},
-		{"--repo", repo, "init", "--user", "--yes"},
-		{"--repo", repo, "verify", "--user"},
-	} {
-		_, out, _ := runCapture(t, argv...)
-		if !strings.Contains(out, "is shadowed by the repo-local copy at") {
-			t.Fatalf("%v: no shadow note to check: %q", argv[2:], out)
-		}
-		assertNoForgedRootLines(t, strings.Join(argv[2:], " "), out)
-		for _, l := range strings.Split(out, "\n") {
-			if strings.HasPrefix(l, "scope: forged") {
-				t.Errorf("%v: forged line: %q", argv[2:], l)
-			}
 		}
 	}
 }

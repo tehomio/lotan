@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tehomio/lotan/internal/activation"
+	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/payload"
@@ -27,6 +28,8 @@ func verifyEnv(t *testing.T) (repo, home string) {
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv(config.ConfigPathEnv, "")
+	t.Setenv("LOTAN_STATE_DIR", "")
+	t.Setenv(repoEnv, "")
 	return repo, home
 }
 
@@ -86,19 +89,16 @@ func mirrorCoreToUserCore(t *testing.T, repo string) {
 
 func targetFor(t *testing.T, repo string, user bool) install.Target {
 	t.Helper()
-	tg, _, err := resolveInstallTargets(options{repo: repo}, user)
+	tg, err := install.Resolve(user, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return tg
 }
 
-func runVerifyJSON(t *testing.T, repo string, user bool) (int, verifyPayload) {
+func runVerifyJSON(t *testing.T, repo string, _ bool) (int, verifyPayload) {
 	t.Helper()
 	argv := []string{"--repo", repo, "--json", "verify"}
-	if user {
-		argv = append(argv, "--user")
-	}
 	code, out, errs := runCapture(t, argv...)
 	var p verifyPayload
 	if err := json.Unmarshal([]byte(out), &p); err != nil {
@@ -114,22 +114,24 @@ func TestVerifyFindsWhatTheSharedResolverPlaces(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user=%v", user), func(t *testing.T) {
 			repo, _ := verifyEnv(t)
-			argv := []string{"--repo", repo, "init", "--yes"}
+			makeSourceRepo(t, repo)
+			outside := t.TempDir()
+			active, other := repo, outside
 			if user {
-				argv = append(argv, "--user")
+				active, other = outside, repo
 			}
-			if code, _, errs := runCapture(t, argv...); code != exitOK || errs != "" {
+			if code, _, errs := runCapture(t, "--repo", active, "init", "--yes"); code != exitOK || errs != "" {
 				t.Fatalf("init: code=%d stderr=%q", code, errs)
 			}
 			entries, _ := expectedFor(t, user)
 			others, _ := expectedFor(t, !user)
 			n := len(entries)
-			code, p := runVerifyJSON(t, repo, user)
+			code, p := runVerifyJSON(t, active, user)
 			if code != exitOK || !p.OK {
 				t.Fatalf("matching scope: code=%d ok=%v", code, p.OK)
 			}
 			wantCounts(t, p.Counts, n, 0, 0, 0)
-			code, p = runVerifyJSON(t, repo, !user)
+			code, p = runVerifyJSON(t, other, !user)
 			if code != exitDrift || p.OK {
 				t.Fatalf("other scope: code=%d ok=%v", code, p.OK)
 			}
@@ -189,6 +191,7 @@ func TestVerifyStatesEndToEnd(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			repo, _ := verifyEnv(t)
+			makeSourceRepo(t, repo)
 			tg := targetFor(t, repo, false)
 			n := installPayload(t, tg)
 			victim := firstEntry(t, ".lotan/")
@@ -227,7 +230,7 @@ func TestVerifyStatesEndToEnd(t *testing.T) {
 			}
 
 			jc, p := runVerifyJSON(t, repo, false)
-			if jc != c.code || p.OK != (c.code == exitOK) || p.Scope != "repo" {
+			if jc != c.code || p.OK != (c.code == exitOK) || p.Scope != "source" {
 				t.Errorf("json code=%d ok=%v scope=%s", jc, p.OK, p.Scope)
 			}
 			wantCounts(t, p.Counts, wantMatches, c.modified, c.miss, c.unexpected)
@@ -251,7 +254,9 @@ func writeStray(t *testing.T, tg install.Target, rel string) {
 
 func TestVerifyBothScopesPopulated(t *testing.T) {
 	repo, _ := verifyEnv(t)
-	repoT, userT := targetFor(t, repo, false), targetFor(t, repo, true)
+	makeSourceRepo(t, repo)
+	outside := t.TempDir()
+	repoT, userT := targetFor(t, repo, false), targetFor(t, outside, true)
 	n := installPayload(t, repoT)
 	nUser := installPayload(t, userT)
 	entries, err := payload.Entries()
@@ -269,41 +274,30 @@ func TestVerifyBothScopesPopulated(t *testing.T) {
 	}
 
 	if code, p := runVerifyJSON(t, repo, false); code != exitOK {
-		t.Fatalf("repo verify = %d", code)
+		t.Fatalf("source verify = %d", code)
 	} else {
 		wantCounts(t, p.Counts, n, 0, 0, 0)
 	}
-	code, out, _ := runCapture(t, "--repo", repo, "verify", "--user")
-	if code != exitOK {
-		t.Fatalf("user verify = %d\n%s", code, out)
-	}
-	for _, f := range formulas {
-		if !strings.Contains(out, "note: "+f+" is shadowed by the repo-local copy at "+repoT.Path(f)) {
-			t.Errorf("no shadow note for %s", f)
-		}
-	}
-	_, p := runVerifyJSON(t, repo, true)
-	if !reflect.DeepEqual(p.Shadowed, formulas) {
-		t.Errorf("shadowed = %v, want %v", p.Shadowed, formulas)
+	if code, p := runVerifyJSON(t, outside, true); code != exitOK {
+		t.Fatalf("user verify = %d", code)
+	} else {
+		wantCounts(t, p.Counts, nUser, 0, 0, 0)
 	}
 
-	// Edit one repo-local formula: repo drifts, user stays clean (shadowing is not drift).
+	// Edit one source formula: source drifts, user stays clean.
 	if err := os.WriteFile(repoT.Path(formulas[0]), []byte("edited"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, p = runVerifyJSON(t, repo, false)
+	code, p := runVerifyJSON(t, repo, false)
 	if code != exitDrift {
-		t.Fatalf("repo verify after edit = %d", code)
+		t.Fatalf("source verify after edit = %d", code)
 	}
 	wantCounts(t, p.Counts, n-1, 1, 0, 0)
-	code, p = runVerifyJSON(t, repo, true)
+	code, p = runVerifyJSON(t, outside, true)
 	if code != exitOK {
-		t.Fatalf("user verify after repo edit = %d, want 0", code)
+		t.Fatalf("user verify after source edit = %d, want 0", code)
 	}
 	wantCounts(t, p.Counts, nUser, 0, 0, 0)
-	if !reflect.DeepEqual(p.Shadowed, formulas) {
-		t.Errorf("shadowed after edit = %v, want %v", p.Shadowed, formulas)
-	}
 }
 
 const neverInstalledNote = "this scope may never have been installed"
@@ -311,6 +305,7 @@ const neverInstalledNote = "this scope may never have been installed"
 // TestVerifyNeverInstalledNoteNeedsAllMissingAndNoStray pins both guards of the note.
 func TestVerifyNeverInstalledNoteNeedsAllMissingAndNoStray(t *testing.T) {
 	repo, _ := verifyEnv(t)
+	makeSourceRepo(t, repo)
 	tg := targetFor(t, repo, false)
 	entries, err := install.ExpectedEntries(install.Target{Scope: install.ScopeRepo})
 	if err != nil {
@@ -331,44 +326,22 @@ func TestVerifyNeverInstalledNoteNeedsAllMissingAndNoStray(t *testing.T) {
 	wantCounts(t, p.Counts, 0, 0, n, 1)
 }
 
-// TestVerifyUserScopeEmptyWithPopulatedRepo: an empty user scope is all missing,
-// and the repo-local formulas shadow every user formula.
+// TestVerifyUserScopeEmptyWithPopulatedRepo: an empty user scope is all missing
+// even when a source repository is populated.
 func TestVerifyUserScopeEmptyWithPopulatedRepo(t *testing.T) {
 	repo, _ := verifyEnv(t)
-	repoT := targetFor(t, repo, false)
-	installPayload(t, repoT)
-	entries, err := payload.Entries()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var formulas []string
-	for _, e := range entries {
-		if strings.HasPrefix(e.Path, ".beads/formulas/") {
-			formulas = append(formulas, e.Path)
-		}
-	}
-	if len(formulas) == 0 {
-		t.Fatal("fixture: payload has no formulas")
-	}
-	code, out, _ := runCapture(t, "--repo", repo, "verify", "--user")
+	makeSourceRepo(t, repo)
+	outside := t.TempDir()
+	installPayload(t, targetFor(t, repo, false))
+	code, out, _ := runCapture(t, "--repo", outside, "verify")
 	if code != exitDrift {
 		t.Fatalf("code = %d\n%s", code, out)
 	}
 	if !strings.Contains(out, neverInstalledNote) {
 		t.Errorf("missing never-installed note:\n%s", out)
 	}
-	for _, f := range formulas {
-		if !strings.Contains(out, "note: "+f+" is shadowed by the repo-local copy at "+repoT.Path(f)) {
-			t.Errorf("no shadow note for %s", f)
-		}
-	}
-	_, p := runVerifyJSON(t, repo, true)
-	// The repo install wrote nothing for the user scope, harness entries
-	// included: the user verify finds every expected entry missing.
+	_, p := runVerifyJSON(t, outside, true)
 	wantCounts(t, p.Counts, 0, 0, initPayloadLen(t, true), 0)
-	if len(p.Shadowed) == 0 {
-		t.Errorf("shadowed empty, want formulas")
-	}
 }
 
 type snapEntry struct {
@@ -410,8 +383,13 @@ func snapshot(t *testing.T, root string) map[string]snapEntry {
 
 func TestVerifyIsReadOnlyAgainstADriftedInstall(t *testing.T) {
 	repo, home := verifyEnv(t)
-	for _, user := range []bool{false, true} {
-		tg := targetFor(t, repo, user)
+	makeSourceRepo(t, repo)
+	outside := t.TempDir()
+	for _, tc := range []struct {
+		dir  string
+		user bool
+	}{{repo, false}, {outside, true}} {
+		tg := targetFor(t, tc.dir, tc.user)
 		installPayload(t, tg)
 		formulas := firstEntry(t, ".beads/formulas/")
 		skill := firstEntry(t, ".lotan/")
@@ -427,16 +405,19 @@ func TestVerifyIsReadOnlyAgainstADriftedInstall(t *testing.T) {
 		}
 	}
 	// Fixture honesty: both scopes really drifted (modified, missing, and unexpected strays).
-	for _, user := range []bool{false, true} {
-		code, p := runVerifyJSON(t, repo, user)
+	for _, tc := range []struct {
+		dir  string
+		user bool
+	}{{repo, false}, {outside, true}} {
+		code, p := runVerifyJSON(t, tc.dir, tc.user)
 		if code != exitDrift || p.Counts.Modified != 1 || p.Counts.Missing != 1 || p.Counts.Unexpected != 2 {
-			t.Fatalf("fixture user=%v: code=%d counts=%+v", user, code, p.Counts)
+			t.Fatalf("fixture user=%v: code=%d counts=%+v", tc.user, code, p.Counts)
 		}
 	}
 	beforeRepo, beforeHome := snapshot(t, repo), snapshot(t, home)
 	for _, argv := range [][]string{
-		{"--repo", repo, "verify"}, {"--repo", repo, "verify", "--user"},
-		{"--repo", repo, "--json", "verify"}, {"--repo", repo, "--json", "verify", "--user"},
+		{"--repo", repo, "verify"}, {"--repo", outside, "verify"},
+		{"--repo", repo, "--json", "verify"}, {"--repo", outside, "--json", "verify"},
 	} {
 		if code, _, _ := runCapture(t, argv...); code != exitDrift {
 			t.Fatalf("%v = %d", argv, code)
@@ -465,15 +446,11 @@ func TestVerifyUsageAndArgv(t *testing.T) {
 		{[]string{"verify", "extra"}, "unrecognized arguments: extra\n"},
 		{[]string{"verify", "--bogus"}, "unrecognized arguments: --bogus\n"},
 		{[]string{"verify", "--"}, "unrecognized arguments: --\n"},
-		{[]string{"verify", "--user", "extra"}, "unrecognized arguments: extra\n"},
 	} {
 		code, out, errs := runCapture(t, append([]string{"--repo", repo}, tc.argv...)...)
 		if code != exitUsage || out != "" || !strings.Contains(errs, tc.named) || !strings.Contains(errs, "usage:") {
 			t.Errorf("%v: code=%d out=%q err=%q, want %q", tc.argv, code, out, errs, tc.named)
 		}
-	}
-	if code, _, _ := runCapture(t, "--repo", repo, "verify", "--user=true"); code != exitDrift {
-		t.Errorf("--user=true code = %d, want %d (empty home)", code, exitDrift)
 	}
 }
 
@@ -482,6 +459,7 @@ func TestVerifyUsageAndArgv(t *testing.T) {
 // while JSON still carries the exact name (the encoder escapes it).
 func TestVerifyTextScrubsFilesystemNames(t *testing.T) {
 	repo, _ := verifyEnv(t)
+	makeSourceRepo(t, repo)
 	tg := targetFor(t, repo, false)
 	installPayload(t, tg)
 	stray := ".lotan/skills/\x1b]0;pwned\x07\x1b[2Jstray.md"
@@ -537,19 +515,12 @@ func TestVerifyIOErrorIsExitError(t *testing.T) {
 	}
 	t.Run("unreadable installed file", func(t *testing.T) {
 		repo, _ := verifyEnv(t)
+		makeSourceRepo(t, repo)
 		tg := targetFor(t, repo, false)
 		installPayload(t, tg)
 		victim := tg.Path(firstEntry(t, ".lotan/skills/"))
 		deny(t, victim, 0o644)
 		check(t, victim, "--repo", repo, "verify")
-	})
-	t.Run("unsearchable repo formulas under --user", func(t *testing.T) {
-		repo, _ := verifyEnv(t)
-		installPayload(t, targetFor(t, repo, true))
-		rt := targetFor(t, repo, false)
-		installPayload(t, rt)
-		deny(t, rt.Path(".beads/formulas"), 0o755)
-		check(t, rt.Path(".beads/formulas"), "--repo", repo, "verify", "--user")
 	})
 	// An I/O error names a filesystem-derived path, which is untrusted: an
 	// escape sequence in it must reach stderr scrubbed, as the stdout report
@@ -560,6 +531,7 @@ func TestVerifyIOErrorIsExitError(t *testing.T) {
 		if err := os.Mkdir(repo, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		makeSourceRepo(t, repo)
 		tg := targetFor(t, repo, false)
 		installPayload(t, tg)
 		deny(t, tg.Path(firstEntry(t, ".lotan/skills/")), 0o644)
@@ -608,6 +580,7 @@ func TestVerifyTextCannotForgeLinesWithANewlineName(t *testing.T) {
 func tiersVerifyRepo(t *testing.T) (repo string, personas int) {
 	t.Helper()
 	repo, _ = verifyEnv(t)
+	makeSourceRepo(t, repo)
 	installPayload(t, targetFor(t, repo, false))
 	var ladder strings.Builder
 	ladder.WriteString("default_provider = \"anthropic\"\n[tiers.frontier.anthropic]\nmodel = \"m-top\"\neffort = \"high\"\n[tiers.balanced.anthropic]\nmodel = \"m-low\"\neffort = \"high\"\n")
@@ -747,22 +720,23 @@ func TestVerifyChecksTheTierBindingsAgainstTheHarnessCatalog(t *testing.T) {
 	})
 
 	t.Run("the user scope runs and prints nothing new", func(t *testing.T) {
-		repo, _ := tiersVerifyRepo(t)
+		_, _ = tiersVerifyRepo(t)
+		outside := t.TempDir()
 		marker := stubPi(t, tiersStubHeader)
-		_, out, _ := runCapture(t, "--repo", repo, "verify", "--user")
+		_, out, _ := runCapture(t, "--repo", outside, "verify")
 		if strings.Contains(out, "tiers:") {
-			t.Errorf("--user output carries a tiers: line:\n%s", out)
+			t.Errorf("user scope output carries a tiers: line:\n%s", out)
 		}
-		_, out, _ = runCapture(t, "--repo", repo, "--json", "verify", "--user")
+		_, out, _ = runCapture(t, "--repo", outside, "--json", "verify")
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(out), &raw); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := raw["tiers"]; ok {
-			t.Error("--user JSON carries a tiers key")
+			t.Error("user scope JSON carries a tiers key")
 		}
 		if fileExists(marker) {
-			t.Error("pi ran under --user")
+			t.Error("pi ran under user scope")
 		}
 	})
 
@@ -920,4 +894,50 @@ func TestVerifyChecksPiSettingsActivation(t *testing.T) {
 			t.Errorf("findings = %+v, want none", got)
 		}
 	})
+}
+
+// TestVerifyConsumerLeftoversAndMisplacedTable verifies that in a consumer repo,
+// `verify` exits 1 and lists committed .agents/overlay/, marker-bearing wrappers,
+// [ux] in .agents/lotan.toml (naming .agents/lifecycle.toml), and a modified
+// legacy user core file (legacy-user-core).
+func TestVerifyConsumerLeftoversAndMisplacedTable(t *testing.T) {
+	oldRunner := initRunner
+	initRunner = &install.FakeBDInit{}
+	t.Cleanup(func() { initRunner = oldRunner })
+	repo, home := verifyEnv(t)
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	writeStatusTiersFile(t, repo, "README.md", "hello\n")
+	updateGit(t, repo, "add", "-A")
+	updateGit(t, repo, "commit", "--quiet", "-m", "initial")
+
+	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
+		t.Fatalf("init %d: %s", c, e)
+	}
+
+	// Track leftovers: generated skill wrapper, .agents/overlay/, and [ux] in .agents/lotan.toml.
+	writeStatusTiersFile(t, repo, ".agents/skills/lotan-build/SKILL.md", "---\nname: lotan-build\n---\n"+adapters.GeneratedMarker+"\n")
+	writeStatusTiersFile(t, repo, ".agents/overlay/overlay.toml", "[skills.extra]\n")
+	writeStatusTiersFile(t, repo, ".agents/lotan.toml", "[ux]\nverify_command = [\"true\"]\n")
+	updateGit(t, repo, "add", ".agents/skills/lotan-build/SKILL.md", ".agents/overlay/overlay.toml", ".agents/lotan.toml")
+	updateGit(t, repo, "commit", "--quiet", "-m", "leftovers")
+
+	// Also plant a modified legacy home-root core file.
+	writeStatusTiersFile(t, home, ".lotan/skills/lotan-build.md", "edited legacy\n")
+
+	code, p := runVerifyJSON(t, repo, false)
+	if code != exitDrift || p.OK {
+		t.Fatalf("verify code=%d ok=%v findings=%+v", code, p.OK, p.Findings)
+	}
+	checks := map[string]string{}
+	for _, f := range p.Findings {
+		checks[f.Check] = f.Detail
+	}
+	for _, want := range []string{"committed-generated-adapter", "committed-overlay", "misplaced-table", install.DetailLegacyUserCore} {
+		if _, ok := checks[want]; !ok {
+			t.Errorf("missing finding %q in %+v", want, p.Findings)
+		}
+	}
+	if d := checks["misplaced-table"]; !strings.Contains(d, ".agents/lifecycle.toml") || !strings.Contains(d, "[ux]") {
+		t.Errorf("misplaced-table detail = %q, want [ux] and .agents/lifecycle.toml", d)
+	}
 }

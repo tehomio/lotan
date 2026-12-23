@@ -20,19 +20,20 @@ func fakeSandboxHost(goos string, binaries ...string) sandbox.Host {
 	}}
 }
 
-// stealthSandboxRepo runs `init --stealth --yes` against a host with the given
-// sandbox binaries and returns the repo.
+// stealthSandboxRepo runs `init --yes` in a consumer git repo against a host
+// with the given sandbox binaries and returns the repo.
 func stealthSandboxRepo(t *testing.T, binaries ...string) string {
 	t.Helper()
 	repo, home := verifyEnv(t)
 	if err := os.Chmod(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	oldRunner, oldHost := initStealthRunner, initStealthSandboxHost
-	initStealthRunner, initStealthSandboxHost = &install.FakeBDInit{}, fakeSandboxHost("linux", binaries...)
-	t.Cleanup(func() { initStealthRunner, initStealthSandboxHost = oldRunner, oldHost })
-	if code, out, errs := runCapture(t, "--repo", repo, "init", "--stealth", "--yes"); code != exitOK {
-		t.Fatalf("init --stealth: code=%d out=%q stderr=%q", code, out, errs)
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	oldRunner, oldHost := initRunner, initSandboxHost
+	initRunner, initSandboxHost = &install.FakeBDInit{}, fakeSandboxHost("linux", binaries...)
+	t.Cleanup(func() { initRunner, initSandboxHost = oldRunner, oldHost })
+	if code, out, errs := runCapture(t, "--repo", repo, "init", "--yes"); code != exitOK {
+		t.Fatalf("init: code=%d out=%q stderr=%q", code, out, errs)
 	}
 	return repo
 }
@@ -55,7 +56,7 @@ func TestVerifyWarnsOnUnsandboxedStealthWithoutFailing(t *testing.T) {
 		t.Fatalf("verify = %d ok=%v findings=%v warnings=%v", code, p.OK, p.Findings, p.Warnings)
 	}
 	code, out, _ := runCapture(t, "--repo", repo, "verify")
-	if code != exitOK || !strings.Contains(out, "warning [sandbox]: stealth mode is running with") {
+	if code != exitOK || !strings.Contains(out, "warning [sandbox]: consumer repository is running with") {
 		t.Fatalf("text verify = %d %q", code, out)
 	}
 }
@@ -80,23 +81,23 @@ func TestVerifyRefusesAConfiguredSandboxTheHostCannotProvide(t *testing.T) {
 	}
 }
 
-// TestVerifyStaysSilentOutsideStealthWithoutASandbox: an uninitialized repo
-// (repo.mode "auto") reports nothing about the sandbox, and neither does the
-// --user scope even when the repo configures a backend the host lacks.
+// TestVerifyStaysSilentOutsideConsumerWithoutASandbox: outside any repository
+// (user scope) and in the source repository without a configured sandbox,
+// verify reports no sandbox warning or finding.
 func TestVerifyStaysSilentOutsideStealthWithoutASandbox(t *testing.T) {
 	setVerifySandboxHost(t, fakeSandboxHost("linux"))
-	uninit, _ := verifyEnv(t)
-	configured := stealthSandboxRepo(t, "bwrap")
+	outside, _ := verifyEnv(t)
+	source, _ := verifyEnv(t)
+	makeSourceRepo(t, source)
 	for _, tc := range []struct {
 		name string
 		repo string
-		user bool
 	}{
-		{"user=false", uninit, false},
-		{"user=true", configured, true},
+		{"outside", outside},
+		{"source", source},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, p := runVerifyJSON(t, tc.repo, tc.user); len(p.Warnings) != 0 || slicesHasCheck(p.Findings, "sandbox") {
+			if _, p := runVerifyJSON(t, tc.repo, false); len(p.Warnings) != 0 || slicesHasCheck(p.Findings, "sandbox") {
 				t.Fatalf("warnings=%v findings=%v", p.Warnings, p.Findings)
 			}
 		})

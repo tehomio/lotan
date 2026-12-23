@@ -36,6 +36,7 @@ func activateCheckout(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	makeSourceRepo(t, dst)
 	return dst
 }
 
@@ -168,9 +169,11 @@ func userActivateHome(t *testing.T) (home, settings string) {
 
 func TestActivateUserWritesThenReportsCurrent(t *testing.T) {
 	_, settings := userActivateHome(t)
-	code, out, errs := runCapture(t, "activate", "--user")
+	outside := t.TempDir()
+	t.Chdir(outside)
+	code, out, errs := runCapture(t, "activate")
 	if code != exitOK || errs != "" {
-		t.Fatalf("activate --user = %d, stderr %q", code, errs)
+		t.Fatalf("activate = %d, stderr %q", code, errs)
 	}
 	if want := "activated user settings: wrote " + settings + "\n"; out != want {
 		t.Errorf("stdout = %q, want %q", out, want)
@@ -183,9 +186,9 @@ func TestActivateUserWritesThenReportsCurrent(t *testing.T) {
 		t.Errorf("defaultProvider = %q, want it left unset", s.DefaultProvider)
 	}
 
-	code, out, errs = runCapture(t, "activate", "--user")
+	code, out, errs = runCapture(t, "activate")
 	if code != exitOK || errs != "" {
-		t.Fatalf("second activate --user = %d, stderr %q", code, errs)
+		t.Fatalf("second activate = %d, stderr %q", code, errs)
 	}
 	if want := "user settings already current: " + settings + "\n"; out != want {
 		t.Errorf("stdout = %q, want %q", out, want)
@@ -194,11 +197,12 @@ func TestActivateUserWritesThenReportsCurrent(t *testing.T) {
 
 func TestActivateUserJSONBeforeOrAfterActivate(t *testing.T) {
 	for _, argv := range [][]string{
-		{"--json", "activate", "--user"},
-		{"activate", "--user", "--json"},
+		{"--json", "activate"},
+		{"activate", "--json"},
 	} {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
 			_, settings := userActivateHome(t)
+			t.Chdir(t.TempDir())
 			code, out, errs := runCapture(t, argv...)
 			if code != exitOK || errs != "" {
 				t.Fatalf("%v = %d, stderr %q", argv, code, errs)
@@ -217,14 +221,16 @@ func TestActivateUserJSONBeforeOrAfterActivate(t *testing.T) {
 func TestActivateUserRefusesProfileAndRepoScopeRefusesJSON(t *testing.T) {
 	_, settings := userActivateHome(t)
 	root := activateCheckout(t)
+	outside := t.TempDir()
+	t.Chdir(outside)
 	for _, tc := range []struct {
 		name string
 		argv []string
 		want string
 	}{
-		{"user with profile", []string{"activate", "--user", "claude"}, "--user takes no profile"},
-		{"repo scope with json after", []string{"--repo", root, "activate", "--json", "claude"}, "--json applies to `activate --user` only"},
-		{"repo scope with global json", []string{"--json", "--repo", root, "activate", "claude"}, "--json applies to `activate --user` only"},
+		{"outside with profile", []string{"activate", "claude"}, "takes no profile argument"},
+		{"source scope with json after", []string{"--repo", root, "activate", "--json", "claude"}, "--json applies outside the source repository only"},
+		{"source scope with global json", []string{"--json", "--repo", root, "activate", "claude"}, "--json applies outside the source repository only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out, errs := runCapture(t, tc.argv...)
@@ -245,13 +251,14 @@ func TestActivateUserRefusesProfileAndRepoScopeRefusesJSON(t *testing.T) {
 
 func TestActivateUserRefusalExitsError(t *testing.T) {
 	_, settings := userActivateHome(t)
+	t.Chdir(t.TempDir())
 	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(settings, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := runCapture(t, "activate", "--user")
+	code, out, errs := runCapture(t, "activate")
 	if code != exitError || out != "" || !strings.Contains(errs, "settings.json") {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errs)
 	}

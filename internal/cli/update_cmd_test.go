@@ -14,7 +14,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/install"
-	"github.com/tehomio/lotan/internal/payload"
+	"github.com/tehomio/lotan/internal/store"
 	"github.com/tehomio/lotan/internal/update"
 )
 
@@ -61,11 +61,12 @@ func updateDecodeAssets(t *testing.T, s string) updateAssetsDocument {
 
 func TestUpdateAssetsOnlyRestoresMissingAndModified(t *testing.T) {
 	repo, _ := verifyEnv(t)
-	target := targetFor(t, repo, false)
+	target := targetFor(t, repo, true)
 	installPayload(t, target)
-	// The raw payload, not a rendered adapter: an adapter edited without its
-	// generated marker is refused (TestUpdateAssetsOnlyLeavesUserAuthoredAdapter).
-	entries, _ := payload.Entries()
+	entries, err := install.ExpectedEntries(target)
+	if err != nil {
+		t.Fatal(err)
+	}
 	missing, modified := entries[0].Path, entries[1].Path
 	if err := os.Remove(target.Path(missing)); err != nil {
 		t.Fatal(err)
@@ -118,38 +119,32 @@ func TestUpdateAssetsOnlyEmptyScopeWritesNothing(t *testing.T) {
 }
 
 func TestUpdateAssetsOnlyRefusesSymlinkedRoot(t *testing.T) {
-	for _, user := range []bool{false, true} {
-		repo, _ := verifyEnv(t)
-		target := targetFor(t, repo, user)
-		installPayload(t, target)
-		skills := target.Path(".lotan/skills")
-		if err := os.RemoveAll(skills); err != nil {
-			t.Fatal(err)
+	repo, _ := verifyEnv(t)
+	target := targetFor(t, repo, true)
+	installPayload(t, target)
+	skills := target.Path(".lotan/skills")
+	if err := os.RemoveAll(skills); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, skills); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
+	d := updateDecodeAssets(t, out)
+	if code != update.ExitRefused || d.OK || len(d.Refused) == 0 {
+		t.Fatalf("code %d doc %+v stderr %q", code, d, errs)
+	}
+	for _, r := range d.Refused {
+		if !strings.Contains(r.Reason, "is a symlink") {
+			t.Errorf("reason %q", r.Reason)
 		}
-		outside := t.TempDir()
-		if err := os.Symlink(outside, skills); err != nil {
-			t.Fatal(err)
+		if !strings.Contains(filepath.ToSlash(r.Path), ".lotan/skills") {
+			t.Errorf("refused path %q not under .lotan/skills", r.Path)
 		}
-		argv := []string{"--repo", repo, "--json", "update", "--assets-only"}
-		if user {
-			argv = append(argv, "--user")
-		}
-		code, out, errs := runCapture(t, argv...)
-		d := updateDecodeAssets(t, out)
-		if code != update.ExitRefused || d.OK || len(d.Refused) == 0 {
-			t.Fatalf("user=%v code %d doc %+v stderr %q", user, code, d, errs)
-		}
-		for _, r := range d.Refused {
-			if !strings.Contains(r.Reason, "is a symlink") {
-				t.Errorf("reason %q", r.Reason)
-			}
-			if !strings.Contains(filepath.ToSlash(r.Path), ".lotan/skills") {
-				t.Errorf("refused path %q not under .lotan/skills", r.Path)
-			}
-		}
-		if es, _ := os.ReadDir(outside); len(es) != 0 {
-			t.Errorf("outside dir written: %v", es)
-		}
+	}
+	if es, _ := os.ReadDir(outside); len(es) != 0 {
+		t.Errorf("outside dir written: %v", es)
 	}
 }
 
@@ -164,28 +159,23 @@ func TestUpdateDevBuildRefuses(t *testing.T) {
 }
 
 func TestUpdateForwardsRequest(t *testing.T) {
-	for _, user := range []bool{false, true} {
-		repo, _ := verifyEnv(t)
-		updateSetVersion(t, "1.2.0")
-		got := updateStub(t, update.Result{From: "1.2.0", To: "1.2.0"}, nil)
-		argv := []string{"--repo", repo, "--json", "update"}
-		if user {
-			argv = append(argv, "--user")
-		}
-		runCapture(t, argv...)
-		runCapture(t, append(append([]string{}, argv[:2]...), argv[3:]...)...)
-		if len(*got) != 2 {
-			t.Fatalf("calls %d", len(*got))
-		}
-		if (*got)[1].JSON {
-			t.Errorf("user=%v JSON=false not forwarded: %+v", user, (*got)[1])
-		}
-		r := (*got)[0]
-		want := targetFor(t, repo, user)
-		if r.Current != "1.2.0" || r.RepoRoot != targetFor(t, repo, false).Root || !r.JSON ||
-			len(r.Targets) != 1 || r.Targets[0] != want || r.Channel != update.ChannelStable {
-			t.Errorf("user=%v request %+v", user, r)
-		}
+	repo, _ := verifyEnv(t)
+	updateGit(t, repo, "init", "--quiet", "-b", "main")
+	updateSetVersion(t, "1.2.0")
+	got := updateStub(t, update.Result{From: "1.2.0", To: "1.2.0"}, nil)
+	runCapture(t, "--repo", repo, "--json", "update")
+	runCapture(t, "--repo", repo, "update")
+	if len(*got) != 2 {
+		t.Fatalf("calls %d", len(*got))
+	}
+	if (*got)[1].JSON {
+		t.Errorf("JSON=false not forwarded: %+v", (*got)[1])
+	}
+	r := (*got)[0]
+	want := targetFor(t, repo, true)
+	if r.Current != "1.2.0" || r.RepoRoot != targetFor(t, repo, false).Root || !r.JSON ||
+		len(r.Targets) != 1 || r.Targets[0] != want || r.Channel != update.ChannelStable {
+		t.Errorf("request %+v", r)
 	}
 }
 
@@ -253,37 +243,35 @@ func TestUpdateSwappedReportsChildren(t *testing.T) {
 }
 
 func TestUpdateChildContract(t *testing.T) {
-	for _, user := range []bool{false, true} {
-		repo, _ := verifyEnv(t)
-		target := targetFor(t, repo, user)
-		installPayload(t, target)
-		argv := update.AssetsArgv("x", repo, target, true)[1:]
-		code, out, errs := runCapture(t, argv...)
-		if code != exitOK {
-			t.Fatalf("user=%v code %d %q", user, code, errs)
-		}
-		if d := updateDecodeAssets(t, out); !d.Installed || d.Scope != string(target.Scope) || d.Root == "" {
-			t.Errorf("doc %+v", d)
-		}
-		skills := target.Path(".lotan/skills")
-		if err := os.RemoveAll(skills); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(t.TempDir(), skills); err != nil {
-			t.Fatal(err)
-		}
-		code, out, errs = runCapture(t, argv...)
-		d := updateDecodeAssets(t, out)
-		if code != update.ExitRefused || d.OK || len(d.Refused) == 0 || d.Root == "" {
-			t.Errorf("user=%v refusal: code %d doc %+v stderr %q", user, code, d, errs)
-		}
+	repo, _ := verifyEnv(t)
+	target := targetFor(t, repo, true)
+	installPayload(t, target)
+	argv := update.AssetsArgv("x", repo, target, true)[1:]
+	code, out, errs := runCapture(t, argv...)
+	if code != exitOK {
+		t.Fatalf("code %d %q", code, errs)
+	}
+	if d := updateDecodeAssets(t, out); !d.Installed || d.Scope != string(target.Scope) || d.Root == "" {
+		t.Errorf("doc %+v", d)
+	}
+	skills := target.Path(".lotan/skills")
+	if err := os.RemoveAll(skills); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), skills); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = runCapture(t, argv...)
+	d := updateDecodeAssets(t, out)
+	if code != update.ExitRefused || d.OK || len(d.Refused) == 0 || d.Root == "" {
+		t.Errorf("refusal: code %d doc %+v stderr %q", code, d, errs)
 	}
 }
 
 func TestUpdateHelpAndExtras(t *testing.T) {
 	repo, _ := verifyEnv(t)
 	code, out, _ := runCapture(t, "--repo", repo, "update", "-h")
-	if code != exitOK || !strings.Contains(out, "--assets-only") || !strings.Contains(out, "--user") {
+	if code != exitOK || !strings.Contains(out, "--assets-only") || strings.Contains(out, "--user") {
 		t.Fatalf("help %d %q", code, out)
 	}
 	if code, _, _ := runCapture(t, "--repo", repo, "update", "extra"); code != exitError {
@@ -315,34 +303,32 @@ func updateRecorded(t *testing.T, target install.Target) string {
 }
 
 func TestUpdateAssetsOnlyRecordsTheRelease(t *testing.T) {
-	for _, user := range []bool{false, true} {
-		repo, home := verifyEnv(t)
-		updateSetVersion(t, "1.3.0")
-		target := targetFor(t, repo, user)
-		installPayload(t, target)
-		argv := update.AssetsArgv("x", repo, target, true)[1:]
-		if code, _, errs := runCapture(t, argv...); code != exitOK {
-			t.Fatalf("user=%v code %d %q", user, code, errs)
-		}
-		if got := updateRecorded(t, target); got != "1.3.0" {
-			t.Fatalf("user=%v record = %q, want 1.3.0", user, got)
-		}
-		dir, _ := update.RecordDir()
-		if !strings.HasPrefix(dir, filepath.Join(home, ".local", "state")+string(filepath.Separator)) {
-			t.Fatalf("record dir %q not under %s/.local/state", dir, home)
-		}
-		// The record sits under HOME (the user scope root) yet is no drift.
-		code, p := runVerifyJSON(t, repo, user)
-		if code != exitOK || p.Counts.Unexpected != 0 {
-			t.Fatalf("user=%v verify %d %+v", user, code, p.Counts)
-		}
+	repo, home := verifyEnv(t)
+	updateSetVersion(t, "1.3.0")
+	target := targetFor(t, repo, true)
+	installPayload(t, target)
+	argv := update.AssetsArgv("x", repo, target, true)[1:]
+	if code, _, errs := runCapture(t, argv...); code != exitOK {
+		t.Fatalf("code %d %q", code, errs)
+	}
+	if got := updateRecorded(t, target); got != "1.3.0" {
+		t.Fatalf("record = %q, want 1.3.0", got)
+	}
+	dir, _ := update.RecordDir()
+	if !strings.HasPrefix(dir, filepath.Join(home, ".local", "state")+string(filepath.Separator)) {
+		t.Fatalf("record dir %q not under %s/.local/state", dir, home)
+	}
+	// The record sits under HOME (the user scope root) yet is no drift.
+	code, p := runVerifyJSON(t, repo, false)
+	if code != exitOK || p.Counts.Unexpected != 0 {
+		t.Fatalf("verify %d %+v", code, p.Counts)
 	}
 }
 
 func TestUpdateNotSwappedRecordsTheRelease(t *testing.T) {
 	repo, _ := verifyEnv(t)
 	updateSetVersion(t, "1.2.0")
-	target := targetFor(t, repo, false)
+	target := targetFor(t, repo, true)
 	installPayload(t, target)
 	updateStub(t, update.Result{From: "1.2.0", To: "1.2.0", Exe: "/x"}, nil)
 	if code, _, errs := runCapture(t, "--repo", repo, "update"); code != exitOK {
@@ -358,7 +344,7 @@ func TestUpdateDevAssetsOnlyRecordsNothing(t *testing.T) {
 	updateSetVersion(t, "dev")
 	target := targetFor(t, repo, true)
 	installPayload(t, target)
-	if code, _, errs := runCapture(t, "--repo", repo, "update", "--assets-only", "--user"); code != exitOK {
+	if code, _, errs := runCapture(t, "--repo", repo, "update", "--assets-only"); code != exitOK {
 		t.Fatalf("code %d %q", code, errs)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".local")); !errors.Is(err, os.ErrNotExist) {
@@ -382,7 +368,7 @@ func TestUpdateChildErrorExitRecordsNothing(t *testing.T) {
 			t.Errorf("user=%v stderr %q lacks the record failure", user, errs)
 		}
 	}
-	for _, user := range []bool{false, true} {
+	for _, user := range []bool{true} {
 		// No record directory: XDG_STATE_HOME is a regular file.
 		repo, home := verifyEnv(t)
 		updateSetVersion(t, "1.3.0")
@@ -640,66 +626,87 @@ func updateFakeGH(t *testing.T) string {
 	return calls
 }
 
-// In a git checkout `update --assets-only` publishes the repo scope through a
-// pull request and leaves the tracked checkout untouched, while the untracked
-// materialized overlay formula is refreshed in place and never committed;
-// `--user` still reconciles in place and opens nothing.
-func TestUpdateAssetsOnlyPublishesRepoScopeInGitCheckout(t *testing.T) {
+// In a consumer git checkout `update --assets-only` reconciles the user scope
+// only, never runs gh or pushes, never writes the checkout, and retires
+// untracked checkout formulas when idle.
+func TestUpdateAssetsOnlyNeverRunsGHOrWritesCheckout(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not found on PATH")
 	}
+	oldRunner := initRunner
+	initRunner = &install.FakeBDInit{}
+	t.Cleanup(func() { initRunner = oldRunner })
 	repo, _ := verifyEnv(t)
 	updateSetVersion(t, "1.3.0")
-	remote := filepath.Join(t.TempDir(), "origin.git")
-	updateGit(t, repo, "init", "--quiet", "--bare", "-b", "main", remote)
 	updateGit(t, repo, "init", "--quiet", "-b", "main")
-	writeStatusTiersFile(t, repo, overlayManifest, "[formulas.local-job]\n")
-	writeStatusTiersFile(t, repo, overlayFormulaSrc, "formula = 'first'\n")
+	writeStatusTiersFile(t, repo, "README.md", "hello\n")
+	updateGit(t, repo, "add", "-A")
+	updateGit(t, repo, "commit", "--quiet", "-m", "initial")
+	calls := updateFakeGH(t)
+
 	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 		t.Fatalf("init %d: %s", c, e)
 	}
-	writeStatusTiersFile(t, repo, ".git/info/exclude", overlayFormulaDst+"\n")
-	entries, _ := payload.Entries()
-	stale := entries[0].Path
-	writeStatusTiersFile(t, repo, stale, "stale\n")
-	writeStatusTiersFile(t, repo, overlayFormulaSrc, "formula = 'next'\n")
-	updateGit(t, repo, "add", "-A")
-	updateGit(t, repo, "commit", "--quiet", "-m", "install")
-	updateGit(t, repo, "remote", "add", "origin", remote)
-	updateGit(t, repo, "push", "--quiet", "origin", "main")
-	calls := updateFakeGH(t)
+	// Drop an untracked checkout formula that would shadow ~/.beads/formulas.
+	untrackedFormula := filepath.Join(repo, ".beads", "formulas", "lotan-build.formula.toml")
+	writeStatusTiersFile(t, repo, ".beads/formulas/lotan-build.formula.toml", "formula = 'stale'\n")
 
 	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
 	d := updateDecodeAssets(t, out)
-	if code != exitOK || d.PRURL != "https://github.test/o/r/pull/7" || d.PRBranch != "lotan/update-assets-1.3.0" ||
-		!d.AutoMerge || d.Fallback != "" || !slices.Contains(d.Written, stale) || !slices.Contains(d.Written, overlayFormulaDst) {
+	if code != exitOK || d.Scope != string(install.ScopeUser) || !d.Installed || !d.OK {
 		t.Fatalf("code %d stderr %q doc %+v", code, errs, d)
+	}
+	if !slices.Contains(d.CheckoutRetired, ".beads/formulas/lotan-build.formula.toml") {
+		t.Fatalf("checkout_retired = %v (deferred=%v, out=%s), want untracked formula retired", d.CheckoutRetired, d.CheckoutDeferred, out)
+	}
+	if _, err := os.Stat(untrackedFormula); !os.IsNotExist(err) {
+		t.Fatalf("untracked formula still exists: %v", err)
 	}
 	if s := updateGit(t, repo, "status", "--porcelain"); s != "" {
 		t.Fatalf("checkout dirtied:\n%s", s)
 	}
-	if b, _ := os.ReadFile(filepath.Join(repo, stale)); string(b) != "stale\n" {
-		t.Fatalf("tracked asset rewritten in place: %q", b)
-	}
-	if b, _ := os.ReadFile(filepath.Join(repo, overlayFormulaDst)); string(b) != overlayFormulaHeader+"formula = 'next'\n" {
-		t.Fatalf("overlay formula not refreshed: %q", b)
-	}
-	if got := updateGit(t, remote, "show", d.PRBranch+":"+stale); got != strings.TrimSpace(string(entries[0].Content)) {
-		t.Fatalf("pushed %s holds %q", stale, got)
-	}
-	if tree := updateGit(t, remote, "ls-tree", "-r", "--name-only", d.PRBranch); strings.Contains(tree, overlayFormulaDst) {
-		t.Fatalf("overlay formula committed")
-	}
-	logged, _ := os.ReadFile(calls)
-	if !strings.Contains(string(logged), "pr merge 7 --auto --squash") {
-		t.Fatalf("gh calls %q", logged)
+	if logged, _ := os.ReadFile(calls); len(logged) != 0 {
+		t.Fatalf("update --assets-only called gh: %q", logged)
 	}
 
-	code, out, errs = runCapture(t, "--repo", repo, "--json", "update", "--assets-only", "--user")
-	if d := updateDecodeAssets(t, out); code != exitOK || d.Scope != string(install.ScopeUser) || d.PRURL != "" || d.Fallback != "" {
-		t.Fatalf("--user code %d stderr %q doc %+v", code, errs, d)
+	// While a run is live, an untracked checkout formula is kept and reported deferred.
+	writeStatusTiersFile(t, repo, ".beads/formulas/lotan-build.formula.toml", "formula = 'live-stale'\n")
+	cfg, err := config.Load(repo, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if again, _ := os.ReadFile(calls); len(again) != len(logged) {
-		t.Fatalf("--user called gh: %q", again[len(logged):])
+	if _, err := store.New(cfg, nil).Record("live-1", "run.claimed", map[string]any{"bead": "live-1"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
+	d = updateDecodeAssets(t, out)
+	if code != exitOK || !slices.Contains(d.CheckoutDeferred, ".beads/formulas/lotan-build.formula.toml") || len(d.CheckoutRetired) != 0 {
+		t.Fatalf("live run: code=%d stderr=%q doc=%+v", code, errs, d)
+	}
+	if _, err := os.Stat(untrackedFormula); err != nil {
+		t.Fatalf("untracked formula was removed while run was live: %v", err)
+	}
+}
+
+// TestUpdateAssetsOnlyMigratesLegacyHostAndFillsUserCore verifies that on a host
+// with only the legacy ~/.lotan/skills layout and legacy ~/.lotan/tiers.toml,
+// `lotan update --assets-only` creates and fills ~/.lotan/user-assets and
+// migrates the user layers.
+func TestUpdateAssetsOnlyMigratesLegacyHostAndFillsUserCore(t *testing.T) {
+	_, home := verifyEnv(t)
+	t.Chdir(t.TempDir())
+	writeStatusTiersFile(t, home, ".lotan/skills/lotan-build.md", "legacy skill\n")
+	writeStatusTiersFile(t, home, ".lotan/tiers.toml", "[personas.mid-engineer]\ntier = \"balanced\"\n")
+
+	code, out, errs := runCapture(t, "--json", "update", "--assets-only")
+	d := updateDecodeAssets(t, out)
+	if code != exitOK || !d.Installed || !d.OK || len(d.Written) == 0 {
+		t.Fatalf("code=%d stderr=%q doc=%+v", code, errs, d)
+	}
+	if _, err := os.Stat(filepath.Join(config.UserAssetsDir(home), ".lotan", "workflows", "lotan-build.md")); err != nil {
+		t.Fatalf("user-assets not filled: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".lotan", "overlay", "tiers.toml")); err != nil {
+		t.Fatalf("user layer tiers.toml not migrated: %v", err)
 	}
 }

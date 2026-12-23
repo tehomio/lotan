@@ -3,29 +3,66 @@ package cli
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tehomio/lotan/internal/install"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
 
-// TestResolveInstallTargetsScopes pins that both targets come from one
-// discovery: without --user target and repo are the same repo-local scope; with
-// --user target is the user scope and repo is still that same repo-local scope.
-func TestResolveInstallTargetsScopes(t *testing.T) {
-	repo, home := t.TempDir(), t.TempDir()
+// makeSourceRepo turns dir into a Git repository that config.IsLotanSource
+// recognizes as the tehomio/lotan source checkout.
+func makeSourceRepo(t *testing.T, dir string) {
+	t.Helper()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"remote", "add", "origin", "https://github.com/tehomio/lotan.git"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+		}
+	}
+	marker := filepath.Join(dir, "internal", "payload", "gen", "main.go")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRemovedScopeFlagsExit2BeforeAnyRead pins that --user and --stealth exit 2
+// naming the plain command on init, update, verify, activate and tiers resolve.
+func TestRemovedScopeFlagsExit2BeforeAnyRead(t *testing.T) {
+	home := t.TempDir()
 	t.Setenv("HOME", home)
-	r, rr, err := resolveInstallTargets(options{repo: repo}, false)
-	if err != nil || r.Scope != install.ScopeRepo || rr != r {
-		t.Fatalf("repo targets = %+v, %+v, %v", r, rr, err)
+	cases := []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{"init --user", []string{"init", "--user", "--yes"}, "run lotan init"},
+		{"init --stealth", []string{"init", "--stealth", "--yes"}, "run lotan init"},
+		{"update --user", []string{"update", "--assets-only", "--user"}, "run lotan update"},
+		{"update --stealth", []string{"update", "--stealth"}, "run lotan update"},
+		{"verify --user", []string{"verify", "--user"}, "run lotan verify"},
+		{"verify --stealth", []string{"verify", "--stealth"}, "run lotan verify"},
+		{"activate --user", []string{"activate", "--user"}, "run lotan activate"},
+		{"activate --stealth", []string{"activate", "--stealth"}, "run lotan activate"},
+		{"tiers resolve --user", []string{"tiers", "resolve", "--user", "mid-engineer"}, "run lotan tiers resolve"},
+		{"tiers resolve --stealth", []string{"tiers", "resolve", "--stealth", "mid-engineer"}, "run lotan tiers resolve"},
 	}
-	u, ur, err := resolveInstallTargets(options{repo: repo}, true)
-	if err != nil || u.Scope != install.ScopeUser || u.Root == r.Root {
-		t.Fatalf("user target = %+v, %v (repo %+v)", u, err, r)
-	}
-	if ur != r {
-		t.Fatalf("--user repo target = %+v, want the repo-local %+v", ur, r)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, errs := runCapture(t, tc.argv...)
+			if code != exitUsage {
+				t.Fatalf("exit = %d, want %d; stderr=%q", code, exitUsage, errs)
+			}
+			if !strings.Contains(errs, "--user/--stealth were removed") || !strings.Contains(errs, tc.want) {
+				t.Fatalf("stderr = %q, want removed message naming %q", errs, tc.want)
+			}
+		})
 	}
 }
 

@@ -58,7 +58,7 @@ func TestInitYesCompletesWithAnOpenNeverWrittenStdinPipe(t *testing.T) {
 		{"release/user", release, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, _ := initBare(t)
+			repo, _ := initScopeEnv(t, tc.user)
 			n := initPayloadLen(t, tc.user)
 			code, out, errs := runInitChildWithOpenStdin(t, initArgv(repo, tc.user, []string{"--json"}, "--yes"), tc.version)
 			if code != exitOK {

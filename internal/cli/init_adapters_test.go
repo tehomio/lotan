@@ -82,7 +82,7 @@ func assertArchitectAdapter(t *testing.T, repo string) {
 
 func TestInitRetiresLegacyPersonaEvenWhenReplacementMatches(t *testing.T) {
 	initSeams(t, false, initFailReader{t})
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 		t.Fatalf("init %d %s", c, e)
 	}
@@ -104,7 +104,7 @@ func TestInitRetiresLegacyPersonaEvenWhenReplacementMatches(t *testing.T) {
 }
 
 func TestInitWritesRenderedAdaptersAndVerifyPasses(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	code, d, errs := initJSON(t, initArgv(repo, false, []string{"--json"}, "--yes"))
 	if code != exitOK || !d.OK {
 		t.Fatalf("code=%d stderr=%q doc=%+v", code, errs, d)
@@ -145,13 +145,13 @@ func TestUserScopeHoldsNoAdapters(t *testing.T) {
 		t.Fatalf("verify --user = %d %+v", code, p)
 	}
 	wantCounts(t, p.Counts, initPayloadLen(t, true), 0, 0, 0)
-	damaged := filepath.Join(home, filepath.FromSlash(base[0].Path))
+	damaged := targetFor(t, repo, true).Path(base[0].Path)
 	if err := os.WriteFile(damaged, []byte("junk"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only", "--user")
+	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
 	if d := updateDecodeAssets(t, out); code != exitOK || len(d.Written) != 1 {
-		t.Fatalf("update --user code=%d stderr=%q doc=%+v", code, errs, d)
+		t.Fatalf("update code=%d stderr=%q doc=%+v", code, errs, d)
 	}
 	assertNoAdapterPaths(t, home)
 }
@@ -193,7 +193,7 @@ func assertNoAdapterPaths(t *testing.T, root string) {
 }
 
 func TestInitRerunAfterRenderedAdaptersIsANoOp(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	if c, _, e := runCapture(t, initArgv(repo, false, nil, "--yes")...); c != exitOK {
 		t.Fatalf("first init %d %s", c, e)
 	}
@@ -218,7 +218,7 @@ func TestInitRerunAfterRenderedAdaptersIsANoOp(t *testing.T) {
 
 // A scope that holds only committed rendered adapters is not "installed" for update, but init installs everything.
 func TestRenderedAdaptersAloneAreNotInstalled(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	writeEntries(t, targetFor(t, repo, false).Path, renderedOnly(t))
 	before := snapshot(t, repo)
 	code, out, errs := runCapture(t, "--repo", repo, "--json", "update", "--assets-only")
@@ -240,7 +240,7 @@ func TestRenderedAdaptersAloneAreNotInstalled(t *testing.T) {
 }
 
 func TestInitRefusesSymlinkedPersonaDir(t *testing.T) {
-	repo, _ := initBare(t)
+	repo, _ := initScopeEnv(t, false)
 	outside := t.TempDir()
 	if err := os.Mkdir(filepath.Join(repo, ".agents"), 0o755); err != nil {
 		t.Fatal(err)

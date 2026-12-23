@@ -237,8 +237,9 @@ func TestHomeConfigPathsPrintsOnlyPathsAndTouchesNothing(t *testing.T) {
 	if stderr != "" {
 		t.Errorf("stderr = %q", stderr)
 	}
-	wantKeys := []string{"default_state_dir", "effective_state_dir", "local_config", "pending_migration",
-		"repo_key", "repo_root", "usage_snapshot", "usage_writer"}
+	wantKeys := []string{"core_root", "default_state_dir", "effective_state_dir", "formulas_dir",
+		"local_config", "owner_repo_key", "pending_migration", "rendered_root",
+		"repo_key", "repo_layer_dir", "repo_root", "scope", "usage_snapshot", "usage_writer", "user_layer_dir"}
 	var gotKeys []string
 	for k := range doc {
 		gotKeys = append(gotKeys, k)
@@ -248,7 +249,11 @@ func TestHomeConfigPathsPrintsOnlyPathsAndTouchesNothing(t *testing.T) {
 		t.Fatalf("keys = %v, want %v", gotKeys, wantKeys)
 	}
 	want := map[string]any{
-		"repo_root": layout.RepoRoot, "repo_key": layout.RepoKey, "local_config": layout.LocalConfigPath,
+		"repo_root": layout.RepoRoot, "repo_key": layout.RepoKey, "owner_repo_key": layout.OwnerRepoKey,
+		"scope": "consumer", "core_root": layout.UserCoreRoot, "formulas_dir": layout.FormulasDir,
+		"rendered_root": filepath.Join(layout.RepoDir, config.RenderedDirName),
+		"user_layer_dir": layout.UserLayerDir, "repo_layer_dir": layout.RepoLayerDir,
+		"local_config": layout.LocalConfigPath,
 		"default_state_dir": layout.DefaultStateDir, "effective_state_dir": layout.DefaultStateDir,
 		"usage_snapshot": layout.UsageSnapshotPath, "usage_writer": layout.UsageWriterPath,
 		"pending_migration": false,

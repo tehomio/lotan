@@ -97,6 +97,7 @@ func driftExpected(t *testing.T, es []archive.Entry) []archive.Entry {
 func driftFixture(t *testing.T) (string, install.Target, []archive.Entry) {
 	t.Helper()
 	repo, _ := verifyEnv(t)
+	makeSourceRepo(t, repo)
 	target := targetFor(t, repo, false)
 	installPayload(t, target)
 	es, err := payload.Entries()

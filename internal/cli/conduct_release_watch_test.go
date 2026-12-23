@@ -100,15 +100,15 @@ func TestConductReleaseWatchReleaseBuildWraps(t *testing.T) {
 	if err != nil || source == nil {
 		t.Fatalf("reload.New = %v, %v", source, err)
 	}
-	got, home, repo := conductReleaseWatchServe(t, "1.2.0", source)
+	got, home, _ := conductReleaseWatchServe(t, "1.2.0", source)
 	rw, ok := got.(*update.ReleaseWatch)
 	if !ok {
 		t.Fatalf("seamsFor got %T, want *update.ReleaseWatch", got)
 	}
 	req := rw.Request()
-	want := []install.Target{{Scope: install.ScopeRepo, Root: repo}, userTargetOf(home)}
-	if req.Current != "1.2.0" || req.RepoRoot != repo || !reflect.DeepEqual(req.Targets, want) {
-		t.Fatalf("request = %+v, want repo %q targets %+v", req, repo, want)
+	want := []install.Target{userTargetOf(home)}
+	if req.Current != "1.2.0" || !reflect.DeepEqual(req.Targets, want) {
+		t.Fatalf("request = %+v, want targets %+v", req, want)
 	}
 	if req.Channel != update.ChannelStable {
 		t.Fatalf("channel = %q, want stable with no config", req.Channel)
@@ -171,8 +171,8 @@ func TestConductReleaseWatchUserRootEqualsRepoRootDedupes(t *testing.T) {
 		t.Fatalf("seamsFor got %T, want *update.ReleaseWatch", got)
 	}
 	targets := rw.Request().Targets
-	if len(targets) != 1 || targets[0].Scope != install.ScopeRepo {
-		t.Fatalf("targets = %+v, want exactly the repo scope", targets)
+	if len(targets) != 1 || targets[0].Scope != install.ScopeUser {
+		t.Fatalf("targets = %+v, want exactly the user scope", targets)
 	}
 }
 
@@ -189,14 +189,14 @@ func TestConductReleaseWatchSourceRepoSkipsRepoScope(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	marker := filepath.Join(repo, filepath.FromSlash(install.PayloadSourceMarker))
+	marker := filepath.Join(repo, filepath.FromSlash("internal/payload/gen/main.go"))
 	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(marker, []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, diag := emitCapture(t)
+	_, _ = emitCapture(t)
 	got, home, _ := conductReleaseWatchServeAt(t, "1.2.0", source, t.TempDir(), repo)
 	rw, ok := got.(*update.ReleaseWatch)
 	if !ok {
@@ -206,9 +206,6 @@ func TestConductReleaseWatchSourceRepoSkipsRepoScope(t *testing.T) {
 	want := []install.Target{userTargetOf(home)}
 	if req.RepoRoot != repo || !reflect.DeepEqual(req.Targets, want) {
 		t.Fatalf("request = %+v, want repo %q and only the user target %+v", req, repo, want)
-	}
-	if !strings.Contains(diag.String(), "release watch: repo-local scope skipped: "+repo+" is the shachar source repository") {
-		t.Fatalf("stderr = %q, want the repo-scope skip notice", diag.String())
 	}
 }
 
