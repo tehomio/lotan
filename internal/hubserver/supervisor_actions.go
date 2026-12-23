@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -97,7 +99,7 @@ type BeadWriter interface {
 	Reopen(beadID, reason string) error
 	Close(beadID, reason string) error
 	// SetMetadata replaces beadID's metadata with a JSON object (the epic
-	// acceptance waiver).
+	// acceptance waiver and the bead update route).
 	SetMetadata(beadID string, metadata json.RawMessage) error
 }
 
@@ -703,6 +705,12 @@ type beadCreateRequest struct {
 	Parent string `json:"parent"`
 	// BlockedBy are existing beads that block the new one.
 	BlockedBy []string `json:"blockedBy"`
+	// CausedBy are existing beads or epics that caused the new one: a
+	// non-blocking caused-by edge.
+	CausedBy []string `json:"causedBy"`
+	// Metadata, when set, is a JSON object stored on the new bead (for
+	// example metadata.defect_origin).
+	Metadata json.RawMessage `json:"metadata"`
 	// TargetHost pins the bead to the worker host of that name (host:<h>).
 	TargetHost string `json:"targetHost"`
 	// TargetTags require workers carrying each tag (worker-tag:<t>).
@@ -819,6 +827,14 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "fixesBead is not a valid bead id")
 		return
 	}
+	if err := checkBeadLinks(body.CausedBy, body.Metadata); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
+	if err := checkNewBeadMetadata(body.Metadata); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
 	labels := slices.Clone(body.Labels)
 	for _, l := range labels {
 		if strings.TrimSpace(l) == "" || strings.ContainsAny(l, "\n\r\x00") {
@@ -888,6 +904,7 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 	rec, err := bw.Create(doltbeads.CreateBeadRequest{
 		Title: title, Description: description, IssueType: body.IssueType, Priority: body.Priority,
 		Labels: labels, Parent: strings.TrimSpace(body.Parent), Blockers: body.BlockedBy,
+		CausedBy: body.CausedBy, Metadata: body.Metadata,
 	})
 	if err != nil {
 		status, code := trackerStatus(err)
@@ -927,6 +944,80 @@ func (s *Server) handleBeadCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.succeed(w, r, ev, http.StatusCreated, out)
+}
+
+// maxBeadMetadataBytes bounds a bead's metadata document.
+const maxBeadMetadataBytes = 16 * 1024
+
+// checkBeadLinks validates the caused-by targets and metadata of a bead
+// request: each target must be a bead id and the metadata one JSON object.
+func checkBeadLinks(causedBy []string, metadata json.RawMessage) error {
+	for _, id := range causedBy {
+		if !beads.ValidID(id) {
+			return fmt.Errorf("causedBy %q is not a bead id", id)
+		}
+	}
+	if len(bytes.TrimSpace(metadata)) == 0 {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	switch {
+	case len(metadata) > maxBeadMetadataBytes:
+		return fmt.Errorf("metadata over %d bytes", maxBeadMetadataBytes)
+	case json.Unmarshal(metadata, &obj) != nil || obj == nil:
+		return errors.New("metadata must be a JSON object")
+	}
+	return nil
+}
+
+// openspecChangeKey is the epic metadata key that puts an epic under the
+// acceptance gate.
+const openspecChangeKey = "openspec_change"
+
+// checkNewBeadMetadata refuses gate records in a new bead's metadata: only the
+// acceptance gate and the deploy approval write them.
+func checkNewBeadMetadata(metadata json.RawMessage) error {
+	if len(bytes.TrimSpace(metadata)) == 0 {
+		return nil
+	}
+	_, err := protectBeadMetadata(nil, metadata)
+	return err
+}
+
+// protectBeadMetadata returns the document to store when requested replaces
+// existing. A gate record (the acceptance verdict, the deploy approval) and an
+// epic's OpenSpec change can be neither set, altered nor dropped this way,
+// or a supervisor token could pass or switch off a gate that needs a human:
+// an omitted key keeps its stored value and a differing one is an error. An
+// OpenSpec change may be added where there is none, which only adds the gate.
+func protectBeadMetadata(existing, requested json.RawMessage) (json.RawMessage, error) {
+	have, want := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(existing)) > 0 {
+		if err := json.Unmarshal(existing, &have); err != nil {
+			return nil, errors.New("the bead's stored metadata is not a JSON object")
+		}
+	}
+	if err := json.Unmarshal(requested, &want); err != nil || want == nil {
+		return nil, errors.New("metadata must be a JSON object")
+	}
+	for _, key := range []string{acceptance.MetadataKey, supervisorflows.DeployAttestationMetadataKey, openspecChangeKey} {
+		stored, isStored := have[key]
+		value, isRequested := want[key]
+		switch {
+		case !isRequested && isStored:
+			want[key] = stored
+		case isRequested && !isStored && key != openspecChangeKey,
+			isRequested && isStored && !equalJSON(stored, value):
+			return nil, fmt.Errorf("metadata key %q is owned by a gate and cannot be changed here", key)
+		}
+	}
+	return json.Marshal(want)
+}
+
+// equalJSON reports whether a and b are the same JSON value.
+func equalJSON(a, b json.RawMessage) bool {
+	var x, y any
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
 // readRepo resolves {repoId} for a read route and checks the principal's
@@ -1099,8 +1190,8 @@ func (s *Server) handleBeadShow(w http.ResponseWriter, r *http.Request) {
 type depEdit struct {
 	// DependsOn is the bead the edited bead depends on.
 	DependsOn string `json:"dependsOn"`
-	// Type is "blocks" (DependsOn blocks it) or "parent-child" (DependsOn is
-	// its parent).
+	// Type is "blocks" (DependsOn blocks it), "parent-child" (DependsOn is
+	// its parent) or "caused-by" (DependsOn caused it; never blocks).
 	Type string `json:"type"`
 }
 
@@ -1119,6 +1210,11 @@ type beadUpdateRequest struct {
 	// Release, when set, returns the bead to open with this reason.
 	Release *string   `json:"release"`
 	Deps    []depEdit `json:"deps"`
+	// CausedBy adds a non-blocking caused-by edge to each bead or epic.
+	CausedBy []string `json:"causedBy"`
+	// Metadata, when set, replaces the bead's metadata with a JSON object,
+	// except for the keys protectBeadMetadata keeps.
+	Metadata json.RawMessage `json:"metadata"`
 }
 
 // handleBeadUpdate serves PATCH /api/v1/repos/{repoId}/beads/{beadId}. The
@@ -1135,7 +1231,8 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("beadId")
 	switch {
-	case len(body.AddLabels)+len(body.RemoveLabels)+len(body.Deps) == 0 && body.Note == "" && body.Block == nil && body.Release == nil:
+	case len(body.AddLabels)+len(body.RemoveLabels)+len(body.Deps)+len(body.CausedBy) == 0 && len(bytes.TrimSpace(body.Metadata)) == 0 &&
+		body.Note == "" && body.Block == nil && body.Release == nil:
 		writeError(w, http.StatusBadRequest, "bad-request", "nothing to update")
 		return
 	case body.Block != nil && body.Release != nil:
@@ -1143,6 +1240,10 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	case len(body.Note) > maxNoteBytes:
 		writeError(w, http.StatusBadRequest, "bad-request", fmt.Sprintf("note over %d bytes", maxNoteBytes))
+		return
+	}
+	if err := checkBeadLinks(body.CausedBy, body.Metadata); err != nil {
+		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
 		return
 	}
 	for _, l := range append(slices.Clone(body.AddLabels), body.RemoveLabels...) {
@@ -1166,6 +1267,23 @@ func (s *Server) handleBeadUpdate(w http.ResponseWriter, r *http.Request) {
 	var steps []updateStep
 	for _, d := range body.Deps {
 		steps = append(steps, updateStep{"dep " + d.Type + " " + d.DependsOn, func() error { return bw.AddDep(id, d.DependsOn, d.Type) }})
+	}
+	for _, c := range body.CausedBy {
+		steps = append(steps, updateStep{"dep caused-by " + c, func() error { return bw.AddDep(id, c, "caused-by") }})
+	}
+	if len(bytes.TrimSpace(body.Metadata)) > 0 {
+		rec, err := bw.Show(id)
+		if err != nil {
+			status, code := trackerStatus(err)
+			s.fail(w, r, ev, status, code, fmt.Sprintf("read %s: %v", id, err))
+			return
+		}
+		metadata, err := protectBeadMetadata(rec.Metadata, body.Metadata)
+		if err != nil {
+			s.deny(w, r, ev, http.StatusConflict, "metadata-protected", err.Error())
+			return
+		}
+		steps = append(steps, updateStep{"metadata", func() error { return bw.SetMetadata(id, metadata) }})
 	}
 	for _, l := range body.AddLabels {
 		steps = append(steps, updateStep{"+label " + l, func() error { return bw.AddLabel(id, l) }})
@@ -2058,6 +2176,12 @@ type deployRequest struct {
 	// ApprovalID names the approval card explicitly; otherwise the newest
 	// deploy card of the target is used.
 	ApprovalID string `json:"approvalId"`
+	// DeploySHA is the commit the deploy ships and PreviousSHA the one it
+	// replaces; the adapter's verify_command, soak window and
+	// rollback_command act on them. An unset PreviousSHA falls back to the
+	// last healthy soak's commit.
+	DeploySHA   string `json:"deploySha"`
+	PreviousSHA string `json:"previousSha"`
 }
 
 type deployResponse struct {
@@ -2072,6 +2196,9 @@ type deployResponse struct {
 	BlastPaths  []string `json:"blastMatches"`
 	ApprovalID  string   `json:"approvalId,omitempty"`
 	BlastReason string   `json:"blastCallout,omitempty"`
+	// PostDeploy is the adapter's post-deploy verification and soak, set when
+	// the adapter declares a verify_command or a soak_window.
+	PostDeploy *postDeployView `json:"postDeploy,omitempty"`
 }
 
 func newDeployResponse(res hubdeploy.Result, approvalID string) deployResponse {
@@ -2147,6 +2274,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Adapter, body.BeadID = strings.TrimSpace(body.Adapter), strings.TrimSpace(body.BeadID)
+	body.DeploySHA, body.PreviousSHA = strings.TrimSpace(body.DeploySHA), strings.TrimSpace(body.PreviousSHA)
 	if body.Adapter == "" {
 		writeError(w, http.StatusBadRequest, "bad-request", "adapter is required")
 		return
@@ -2184,7 +2312,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.opts.Deployer.Execute(r.Context(), hubdeploy.Request{
 		Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID, ChangedFiles: body.ChangedFiles,
-		DeployHold: rt.DeployHold, Approval: state,
+		DeployHold: rt.DeployHold, Approval: state, DeploySHA: body.DeploySHA, PreviousDeploySHA: body.PreviousSHA,
 	})
 	var failed *hubdeploy.FailedError
 	switch {
@@ -2216,6 +2344,43 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail["exitCode"], detail["dangerous"] = res.ExitCode, res.BlastRadius.Dangerous
+	out := newDeployResponse(res, approval.ApprovalID)
+	if pd := s.postDeploy(); pd != nil {
+		post, perr := pd.Run(r.Context(), PostDeployRequest{
+			Adapter: body.Adapter, HubRepoID: repo.HubRepoID, Bead: body.BeadID,
+			DeploySHA: body.DeploySHA, PreviousSHA: body.PreviousSHA,
+		})
+		out.PostDeploy = newPostDeployView(post)
+		if post.Configured {
+			detail["soakId"], detail["soakStatus"] = post.Soak.SoakID, post.Soak.Status
+			s.publish(ChangeDefects, repo.HubRepoID)
+		}
+		if post.VerifyFailed && s.opts.Defects != nil {
+			dctx, dcancel := context.WithTimeout(context.WithoutCancel(r.Context()), regressionTimeout)
+			if derr := s.opts.Defects.DeployRegression(dctx, repo.HubRepoID, post.Soak, post.Reason); derr != nil {
+				s.log.Warn("defects flow was not told of the failed deploy", "soak", post.Soak.SoakID, "err", derr)
+			}
+			dcancel()
+		}
+		switch {
+		case perr != nil:
+			s.fail(w, r, ev, http.StatusInternalServerError, "internal", "post-deploy: "+perr.Error())
+			return
+		case post.VerifyFailed:
+			code, msg := "deploy-rolled-back", "the deploy was rolled back after its smoke check failed; holds are set"
+			if post.RollbackFailed {
+				code, msg = "rollback-failed", "the smoke check failed and the rollback did not leave a verified runtime; holds are set"
+			}
+			ev.Outcome, ev.Reason = AuditFailed, post.Reason
+			s.auditBestEffort(r, ev)
+			writeJSON(w, http.StatusBadGateway, struct {
+				Error   string `json:"error"`
+				Message string `json:"message"`
+				deployResponse
+			}{code, msg, out})
+			return
+		}
+	}
 	if body.BeadID != "" {
 		if bw, berr := s.beadWriter(repo); berr == nil {
 			if nerr := bw.Note(body.BeadID, fmt.Sprintf("lotan-server deployed adapter %s (%s)", body.Adapter, res.Duration.Round(time.Second))); nerr != nil {
@@ -2223,7 +2388,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.succeed(w, r, ev, http.StatusOK, newDeployResponse(res, approval.ApprovalID))
+	s.succeed(w, r, ev, http.StatusOK, out)
 }
 
 // deployNeedsApproval answers a deploy refused for want of approval: 409,

@@ -47,6 +47,14 @@
   repo (e.g. `/tmp/<name>`): the default relative `.lotan/eval-runs/...` plan
   makes every code grader resolve its script under the trial work dir, so all
   graders fail with "can't open file" and the score is meaningless.
+- A Build pane exports `LOTAN_REPO` (the primary checkout) and `LOTAN_STATE_DIR`.
+  An ad-hoc `lotan init`, `activate` or `update` probe run from a scratch dir
+  inherits them and writes into the primary checkout, not the scratch repo.
+  Probe with `env -i PATH=/usr/bin:/bin HOME=<scratch> lotan ...` (the itest
+  `Env` already drops every `LOTAN_*` variable).
+- The Dolt double also answers `doltbeads.Create` (issue prefix `app`, ids
+  `app-<4>`), `caused-by` edges and `metadata`: `DoltServer.Issues` and
+  `Issue(...).CausedBy` / `.Metadata` let a hub scenario assert filed beads.
 - The governed hub action routes (`clear-exhausted`, `kill-pane`,
   `drain-add`, `lease abort`) answer `503` without `Options.Store`, and
   `clear-exhausted`/`kill-pane` spend a 1-per-run rolling 24h budget, so a
