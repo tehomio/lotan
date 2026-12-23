@@ -107,3 +107,7 @@ reason = "workflow-definition: a review rule for the sdet, test-verifier and qa-
 [[waiver]]
 spec_ref = "openspec/specs/lotan/web/spec.md#Read-only Defects, Soak, and Retro repository view in Hub Web UI"
 reason = "browser-ui: Playwright with axe-core (internal/hubui/web/e2e/ops-screens.spec.ts, mise run hubui:verify) and vitest (internal/hubui/web/test/defects.test.tsx) verify this view on every PR; IT-HUB-15 covers the APIs behind it"
+
+[[waiver]]
+spec_ref = "openspec/specs/lotan/web/spec.md#Hub Web UI Releases tab, RC qualification view, and `release-pipeline` SSE"
+reason = "browser-ui: Playwright with axe-core (internal/hubui/web/e2e/releases.spec.ts, mise run hubui:verify; unmocked live e2e-live/rc-smoke.spec.ts) and vitest (internal/hubui/web/test/releases.test.tsx) verify this view; IT-HUB-17 covers the release-pipeline HTTP and SSE APIs behind it"

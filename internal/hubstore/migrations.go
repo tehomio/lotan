@@ -474,14 +474,44 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 	},
 }
 
+// LatestSchemaVersion returns the highest migration version defined by hubstore.
+func LatestSchemaVersion() int {
+	maxVer := 0
+	for _, m := range migrations {
+		if m.version > maxVer {
+			maxVer = m.version
+		}
+	}
+	return maxVer
+}
+
+// MigrateTo applies pending migrations up to and including maxVersion on the
+// configured database. It is used by forward-upgrade tests to seed a schema at
+// v(N-1) before starting an RC server.
+func MigrateTo(ctx context.Context, cfg Config, maxVersion int) error {
+	db, d, err := openDB(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	return migrateUpTo(ctx, db, d, maxVersion, time.Now())
+}
+
 // migrate applies every migration not yet recorded in schema_migrations, each
 // in its own transaction. It is idempotent: a fully migrated store is a no-op.
 func migrate(ctx context.Context, db *sql.DB, d dialect, now time.Time) error {
+	return migrateUpTo(ctx, db, d, LatestSchemaVersion(), now)
+}
+
+func migrateUpTo(ctx context.Context, db *sql.DB, d dialect, maxVersion int, now time.Time) error {
 	if _, err := db.ExecContext(ctx,
 		`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return fmt.Errorf("hubstore: create schema_migrations: %w", err)
 	}
 	for _, m := range migrations {
+		if m.version > maxVersion {
+			continue
+		}
 		if err := applyMigration(ctx, db, d, m, now); err != nil {
 			return fmt.Errorf("hubstore: migration v%d: %w", m.version, err)
 		}
