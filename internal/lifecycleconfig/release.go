@@ -82,5 +82,6 @@ func resolveRelease(layers []layer, labels map[string]string) (Release, error) {
 		Workflows:      workflows,
 		Command:        command,
 		TimeoutMinutes: timeout,
+		Pipeline:       resolveReleasePipeline(layers),
 	}, nil
 }
