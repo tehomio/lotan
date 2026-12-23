@@ -697,7 +697,11 @@ unavailable instead of running the agent unsandboxed.
   `SoakID`, unreadable or cross-repo soak, missing rollbacker, or unverified
   rollback records `rollback_failed` (filing the fix bead at P0) and keeps every
   hold for a person. Any other Ring 1 promotion records `frozen` without
-  changing what is deployed. In all cases the handler files and drains a
+  changing what is deployed. `rollback_failed` means a rollback was due and the
+  runtime was not restored; when no rollback was due (a late or repeated report
+  on a healthy, superseded or finished promotion) the promotion is never
+  `rollback_failed`, also when the soak-failure callback of
+  `POST /soak-result` errors. In all cases the handler files and drains a
   repro-first fix bead linked by `caused-by` to the originating epic, audits
   `release_promo.soak_failed`, and wakes `release-soak-freeze`. The handler is
   idempotent and resumes an interrupted run. `HandleSoakHealthy` refuses a Ring 1
@@ -972,6 +976,20 @@ unavailable instead of running the agent unsandboxed.
   `release-pr-conflict` once per (head, base) pair. A forge rate limit ends the
   tick and pauses the manager until the retry time, and a failing repository
   does not stop the others.
+- **Release transition table.** `internal/releaseplan` holds the one table of
+  allowed release plan and promotion state changes (`PlanTransitions`,
+  `PromoTransitions`): from state, event, to state, the actors that may cause
+  it (`supervisor`, `admin`, `hub`), whether the release owner gates it, and
+  the guards it needs (a person past a required approval, the approved card's
+  head, the current Ring 1 promotion, a rollback that ran). Every
+  `release_pipeline.go` route, both release approval kinds and every
+  `ReleasePipelineManager` step call `CheckPlan`/`CheckPromo` before they
+  write. A route answers a refusal with `409` and the table's code; the manager
+  skips the step and audits `release_pipeline.transition_skipped`. Nothing
+  leads out of `frozen`, `cancelled` or `released`, and a `promoting` or
+  `soaking` plan that requires promote approval never changes its head.
+  Release-pipeline routes answer storage failures with `internal error`, never
+  with database error text.
 - **Release pipeline.** `ReleasePipelineManager` reconciles each enabled
   repository's live plans oldest first, and a failing repository does not stop
   the others; its errors are joined. While an admin owns the release, the
