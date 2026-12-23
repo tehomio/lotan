@@ -449,8 +449,9 @@ does not compile.
   harness adapters from it. `internal/cli` resolves `init`, `verify`,
   `activate`, and `tiers resolve` by the detected scope: the Lotan source
   checkout (`config.IsLotanSource`), a consumer repository, or outside any
-  repository (the user scope). The removed `--user` and `--stealth` flags
-  are hidden and exit 2 before any read or write. `lotan update`,
+  repository (the user scope). The removed `--stealth` flag (and `--user` on `activate` and
+  `tiers resolve`) is hidden and exits 2 before any read or write; on `init`, `update`
+  and `verify` the hidden `--user` is a deprecated user-scope alias that reads no repository. `lotan update`,
   `update --assets-only`, and the loop's release watch target only the user
   scope (`~/.lotan/user-assets`, through `update.ReconcileUser`). They never
   write a repository checkout's tracked files, run no `git push`, and open no

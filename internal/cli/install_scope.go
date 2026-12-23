@@ -38,8 +38,10 @@ type resolvedScope struct {
 }
 
 // removedScopeFlags holds the hidden --user and --stealth flags registered on
-// init, update, verify, activate and tiers resolve so that passing either exits
-// 2 naming the plain command before any read or write.
+// init, update, verify, activate and tiers resolve. --stealth exits 2 naming
+// the plain command before any read or write on all five. --user does the same
+// on activate and tiers resolve (check); on init, update and verify it is the
+// deprecated user-scope alias an older release still sends (checkLegacyUser).
 type removedScopeFlags struct {
 	user    *bool
 	stealth *bool
@@ -64,6 +66,25 @@ func (f removedScopeFlags) check(cmd string, stderr io.Writer) (int, bool) {
 	return 0, true
 }
 
+// checkLegacyUser is check for init, update and verify. --stealth exits 2 naming
+// the plain command before any read or write and wins over --user, with no
+// deprecation line. --user alone is accepted as the user scope wherever the
+// command runs: it prints one deprecation line to stderr and reports forceUser,
+// which resolveScope turns into the user scope without reading any repository.
+// Releases up to v0.19.0 send it (the post-swap `verify --user` health probe,
+// `update --assets-only --user`, the supervisor self-release `init --user`).
+func (f removedScopeFlags) checkLegacyUser(cmd string, stderr io.Writer) (forceUser bool, code int, ok bool) {
+	if f.stealth != nil && *f.stealth {
+		_, _ = fmt.Fprintf(stderr, "%s: --stealth was removed; run %s %s\n", config.Program, config.Program, cmd)
+		return false, exitUsage, false
+	}
+	if f.user != nil && *f.user {
+		_, _ = fmt.Fprintf(stderr, "%s: %s --user is deprecated and selects the user scope; it will be removed once no supported release sends it\n", config.Program, cmd)
+		return true, 0, true
+	}
+	return false, 0, true
+}
+
 // scopeForLayout maps a resolved Layout onto one of the three scopes.
 func scopeForLayout(layout config.Layout) detectedScope {
 	switch {
@@ -74,6 +95,26 @@ func scopeForLayout(layout config.Layout) detectedScope {
 	default:
 		return scopeUser
 	}
+}
+
+// resolveScope is resolveDetectedScope for the commands that accept the
+// deprecated --user. With forceUser it returns the user scope without calling
+// detectRepoRoot: --repo, $LOTAN_REPO and the working directory are ignored,
+// so no repository is read.
+func resolveScope(opts options, forceUser bool) (resolvedScope, error) {
+	if !forceUser {
+		return resolveDetectedScope(opts)
+	}
+	home, err := registryHome()
+	if err != nil {
+		return resolvedScope{}, err
+	}
+	layout := config.UserLayout(home)
+	target, err := install.ResolveTarget(layout)
+	if err != nil {
+		return resolvedScope{}, err
+	}
+	return resolvedScope{scope: scopeUser, layout: layout, target: target}, nil
 }
 
 // resolveDetectedScope resolves the invocation's scope, Layout and install.Target

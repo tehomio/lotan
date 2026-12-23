@@ -80,7 +80,8 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 	if code, ok := parseNoPositional(fs, argv, verifyUsage, stdout, stderr); !ok {
 		return code
 	}
-	if code, ok := removed.check(verifySubcommand, stderr); !ok {
+	forceUser, code, ok := removed.checkLegacyUser(verifySubcommand, stderr)
+	if !ok {
 		return code
 	}
 	fail := func(err error) int {
@@ -89,7 +90,7 @@ func runVerifySubcommand(argv []string, opts options, stdout, stderr io.Writer) 
 		}
 		return exitError
 	}
-	rs, err := resolveDetectedScope(opts)
+	rs, err := resolveScope(opts, forceUser)
 	if err != nil {
 		return fail(err)
 	}

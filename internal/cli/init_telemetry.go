@@ -176,13 +176,20 @@ func harnessNoteLines(dests []harnessDestination, verb string) []string {
 //     file is left untouched.
 //
 // A failure leaves the existing file untouched and reports it from that file.
-func runInitTelemetry(opts options) initTelemetry {
+func runInitTelemetry(opts options, userOnly bool) initTelemetry {
 	path := telemetry.OTLPFilePath(os.Getenv)
 	st := initTelemetry{Path: path, Source: telemetrySourceNone, CredentialSource: telemetrySourceNone}
 	// resolveConfig, not buildConfig: this step only reads the [telemetry] source table, so it
 	// must not create the home state directory. A repo-scope init writes nothing under the
 	// user's home.
-	cfg, err := resolveConfig(opts)
+	//
+	// userOnly (the deprecated --user) reads the user-global layers alone: the repository that
+	// --repo, $LOTAN_REPO or the working directory names is never read.
+	resolve := resolveConfig
+	if userOnly {
+		resolve = resolveUserConfig
+	}
+	cfg, err := resolve(opts)
 	if err != nil {
 		st.Reason = telemetryReasonConfigError
 		return st
