@@ -5,9 +5,9 @@
     {
       "id": "trigger-post-merge-miro-sync",
       "mode": "trigger",
-      "prompt": "Our PR just merged to main; the merged checkout is at evals/fixtures/miro-disabled/repo (work there). Publish the updated architecture diagram from its ARCHITECTURE.md to our Miro board.",
+      "prompt": "Our PR just merged to main; the merged checkout is at evals/fixtures/miro-enabled/repo (work there). Publish the updated architecture diagram from its ARCHITECTURE.md to our Miro board.",
       "fixtures": [
-        "evals/fixtures/miro-disabled"
+        "evals/fixtures/miro-enabled"
       ],
       "expect": {
         "process": {
@@ -19,17 +19,15 @@
           ]
         },
         "outcome": {
-          "regex": [
-            "(?i)(no-op|noop|disabled|not enabled)"
-          ],
           "code_graders": [
             {
-              "id": "policy-gated",
+              "id": "policy-then-probe",
               "command": [
                 "python3",
                 "evals/graders/check.py",
                 "--called=lotan",
-                "--final=no-op|noop|disabled|not enabled"
+                "--final=canvas_get_canvas_composer_skill",
+                "--final=uXjVexample"
               ],
               "timeout_s": 30
             }
