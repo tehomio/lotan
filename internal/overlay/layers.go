@@ -7,6 +7,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+
+	"github.com/tehomio/lotan/internal/fspath"
 )
 
 // Layer names, in evaluation order.
@@ -65,6 +67,29 @@ func UserLayers(userDir, repoDir string) []LayerSpec {
 		out = append(out, LayerSpec{LayerRepoUser, filepath.Clean(repoDir)})
 	}
 	return out
+}
+
+// NormalizeUserDir maps legacy private-root paths (~/.lotan for global, or
+// ~/.lotan/{repos,dirs}/<hash> from legacy RepoDir callers) onto their old
+// overlay subdirectories (<dir>/overlay) by design, while leaving migrated
+// overlay layer directories unchanged. To be removed once callers migrate in
+// roots-and-runtime / retire-repo-mode.
+func NormalizeUserDir(dir string, global bool) string {
+	if dir == "" {
+		return ""
+	}
+	clean := filepath.Clean(dir)
+	if global && filepath.Base(clean) == fspath.AppDirName {
+		return filepath.Join(clean, overlayDirName)
+	}
+	if !global {
+		parent := filepath.Dir(clean)
+		if (filepath.Base(parent) == "repos" || filepath.Base(parent) == "dirs") &&
+			filepath.Base(filepath.Dir(parent)) == fspath.AppDirName {
+			return filepath.Join(clean, overlayDirName)
+		}
+	}
+	return clean
 }
 
 func (s LayerSpec) isUserLayer() bool {

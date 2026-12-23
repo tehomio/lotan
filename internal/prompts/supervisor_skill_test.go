@@ -31,8 +31,7 @@ func skillHome(t *testing.T) string {
 }
 
 // TestSupervisorSkillMovesIndependently: every file of the skill surface moves
-// SupervisorSkill and never the compaction or worker fingerprints. Committed
-// .agents/overlay/ is ignored.
+// SupervisorSkill and never the compaction or worker fingerprints.
 func TestSupervisorSkillMovesIndependently(t *testing.T) {
 	cfg := baseConfig(t)
 	home := os.Getenv("HOME")
@@ -73,13 +72,6 @@ func TestSupervisorSkillMovesIndependently(t *testing.T) {
 		if !slices.Contains(after.SupervisorSkillPaths, path) {
 			t.Errorf("%s: %s missing from %v", name, path, after.SupervisorSkillPaths)
 		}
-	}
-
-	// Committed .agents/overlay/ is ignored.
-	beforeCommitted := Resolve(cfg)
-	write(t, root, ".agents/overlay/"+overlayAlert, "committed ignored")
-	if Resolve(cfg).SupervisorSkill != beforeCommitted.SupervisorSkill {
-		t.Error("committed .agents/overlay/ moved SupervisorSkill")
 	}
 
 	// overlay.toml beside a matching skill entry is covered; elsewhere not.
@@ -212,9 +204,10 @@ func TestSupervisorSkillAbsentIsEmpty(t *testing.T) {
 	}
 }
 
-// TestSupervisorSkillStealth: stealth reads the core root, not the checkout,
-// and skips the checkout's overlay layer; the other layers still count.
-func TestSupervisorSkillStealth(t *testing.T) {
+// TestSupervisorSkillIgnoresTheCheckout: ResolveAt reads the core root and user
+// overlays; committed .agents/overlay/ and checkout skill bodies are ignored in
+// every mode.
+func TestSupervisorSkillIgnoresTheCheckout(t *testing.T) {
 	cfg := baseConfig(t)
 	home := os.Getenv("HOME")
 	checkout := cfg.RepoRoot

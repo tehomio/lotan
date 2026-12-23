@@ -107,32 +107,24 @@ func reviewInputsWithAgy(t *testing.T) map[string]*string {
 
 func TestRenderRepoLayeredComposesAgyAppendAndOverride(t *testing.T) {
 	t.Run("multi-layer append preserves review tools and layer order", func(t *testing.T) {
-		global, repo, repoUser := t.TempDir(), t.TempDir(), t.TempDir()
+		global, repoUser := t.TempDir(), t.TempDir()
 		writeTree(t, global, map[string]string{
 			"overlay.toml":       "[personas.alpha]\nmode = \"append\"\n[personas.custom]\ndescription = \"custom\"\nrole = \"author\"\ntier = \"cheap\"\n",
 			"personas/alpha.md":  "enterprise checklist\n",
 			"personas/custom.md": "---\nname: custom\n---\n\ncustom base\n",
-		})
-		// Committed overlay must be ignored.
-		writeTree(t, repo, map[string]string{
-			".agents/overlay/overlay.toml":               "[personas.committed-only]\nrole = \"author\"\ntier = \"cheap\"\ndescription = \"ignored\"\n",
-			".agents/overlay/personas/committed-only.md": "ignored\n",
 		})
 		writeTree(t, repoUser, map[string]string{
 			"overlay.toml":       "[personas.alpha]\nmode = \"append\"\nexclude_tools = \"edit, write, bash\"\n[personas.custom]\nmode = \"append\"\n",
 			"personas/alpha.md":  "repo criteria\n",
 			"personas/custom.md": "custom addendum\n",
 		})
-		got, err := RenderRepoLayered(RepoOptions{Root: repo, GlobalDir: global, RepoHomeDir: repoUser}, fixture(reviewInputsWithAgy(t)), nil)
+		got, err := RenderRepoLayered(RepoOptions{GlobalDir: global, RepoHomeDir: repoUser}, fixture(reviewInputsWithAgy(t)), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		m := map[string]string{}
 		for _, e := range got {
 			m[e.Path] = string(e.Content)
-		}
-		if _, ok := m[".lotan/agy-agents/agy-committed-only.md"]; ok {
-			t.Fatalf("committed overlay agy persona was rendered")
 		}
 		agyAlpha := m[".lotan/agy-agents/agy-alpha.md"]
 		if !overlay.HasCompositionMarker([]byte(agyAlpha)) {

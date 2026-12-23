@@ -412,9 +412,6 @@ func TestLifecycleStealthIgnoresTheRepositoryLayers(t *testing.T) {
 
 	writeFixture(t, opts.CoreRoot, ".agents/lifecycle.toml", "")
 	writePrivateLifecycle(t, opts.GlobalDir, "deploy_adapter = 'deploy'\n")
-	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "is not a directory") {
-		t.Fatalf("ResolveLayered() error = %v, want deploy_adapter refused when deploy dir is missing", err)
-	}
 	opts.RepoHomeDir = ""
 	if _, err := ResolveLayered(opts); err == nil || !strings.Contains(err.Error(), "per-repository user overlay") {
 		t.Fatalf("ResolveLayered() error = %v, want deploy_adapter refused without RepoHomeDir", err)

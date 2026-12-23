@@ -204,7 +204,7 @@ description = "Local reviewer"
 		}
 	}
 	want, err := os.ReadFile("testdata/overlay-render.golden")
-	wantRendered := strings.ReplaceAll(string(want), ".agents/overlay", filepath.ToSlash(repoUser))
+	wantRendered := strings.ReplaceAll(string(want), "{{REPO_USER}}", filepath.ToSlash(repoUser))
 	if err != nil || actual.String() != wantRendered {
 		t.Fatalf("overlay render golden (%v):\n%s\nwant:\n%s", err, actual.String(), wantRendered)
 	}

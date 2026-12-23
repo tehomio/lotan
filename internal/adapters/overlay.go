@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/overlay"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
@@ -100,7 +99,7 @@ func RenderRepoLayered(opts RepoOptions, entries []archive.Entry, override []byt
 		return nil, err
 	}
 	index := coreIndex(entries, r.out)
-	assets, err := overlay.LoadLayered(overlay.UserLayers(normalizeOverlayDir(opts.GlobalDir, true), normalizeOverlayDir(opts.RepoHomeDir, false)), index)
+	assets, err := overlay.LoadLayered(overlay.UserLayers(overlay.NormalizeUserDir(opts.GlobalDir, true), overlay.NormalizeUserDir(opts.RepoHomeDir, false)), index)
 	if err != nil {
 		return nil, err
 	}
@@ -121,27 +120,6 @@ func coreIndex(entries, rendered []archive.Entry) overlay.CoreIndex {
 		index.Destinations = append(index.Destinations, e.Path)
 	}
 	return index
-}
-
-// normalizeOverlayDir maps legacy private-root paths (~/.lotan and
-// ~/.lotan/{repos,dirs}/<hash>) passed by callers not yet migrated to the
-// overlay layer directories onto their overlay subdirectories.
-func normalizeOverlayDir(dir string, global bool) string {
-	if dir == "" {
-		return ""
-	}
-	clean := filepath.Clean(dir)
-	if global && filepath.Base(clean) == fspath.AppDirName {
-		return filepath.Join(clean, "overlay")
-	}
-	if !global {
-		parent := filepath.Dir(clean)
-		if (filepath.Base(parent) == "repos" || filepath.Base(parent) == "dirs") &&
-			filepath.Base(filepath.Dir(parent)) == fspath.AppDirName {
-			return filepath.Join(clean, "overlay")
-		}
-	}
-	return clean
 }
 
 // corePointer matches a repository-relative core source on a pointer line: a

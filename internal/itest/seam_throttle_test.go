@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/itest"
 	"github.com/tehomio/lotan/internal/usage"
 )
@@ -719,8 +720,10 @@ func thrUserScopeAgents(t *testing.T, w *thrWorld) {
 // thrWorktreeTiersResolve runs `lotan tiers resolve --agy` in a linked
 // worktree of a primary checkout whose core assets are untracked, so the
 // worktree has no .lotan/: the core comes from the primary checkout, layered
-// with the worktree's own .agents/agy-tiers.toml and .agents/overlay/; under
-// LOTAN_STEALTH=1 the checkout's .agents/ is ignored.
+// with the worktree's own .agents/agy-tiers.toml while committed
+// .agents/overlay/ personas are ignored; under LOTAN_STEALTH=1 the checkout's
+// .agents/ is ignored; the same persona placed in the per-repo user overlay
+// layer resolves on the balanced tier.
 func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	t.Helper()
 	ctx := w.ctx
@@ -761,7 +764,8 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 		return res.Code, doc, res.Stderr
 	}
 
-	// The worktree's override and overlay persona layer over the primary's core.
+	// The worktree's tier override layers over the primary's core, while a
+	// committed .agents/overlay/ persona is ignored.
 	code, doc, errs := resolve("sdet")
 	if code != 0 || doc.Schema != "lotan.tiers.resolve/v1" || doc.Target != "agy" || doc.Model != "worktree-gemini-sdet" || doc.Effort != "high" {
 		t.Errorf("sdet in the worktree = exit %d %+v (%s), want the worktree override", code, doc, errs)
@@ -769,8 +773,8 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	if code, doc, errs = resolve("mid-engineer"); code != 0 || doc.Model != "primary-gemini-balanced" || doc.Family != "gemini" {
 		t.Errorf("mid-engineer in the worktree = exit %d %+v (%s), want the primary checkout's core binding", code, doc, errs)
 	}
-	if code, doc, errs = resolve("wt-specialist"); code != 0 || doc.Tier != "balanced" || doc.Model != "primary-gemini-balanced" {
-		t.Errorf("wt-specialist in the worktree = exit %d %+v (%s), want the overlay persona on the balanced tier", code, doc, errs)
+	if code, _, errs = resolve("wt-specialist"); code != 1 || !strings.Contains(errs, "unknown persona") {
+		t.Errorf("wt-specialist from committed .agents/overlay/ = exit %d (%s), want ignored (exit 1, unknown persona)", code, errs)
 	}
 
 	// The user-scope baseline: what the installed core alone resolves, with no
@@ -811,6 +815,19 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 			}
 		})
 	})
+
+	// The same persona in the per-repo user overlay layer resolves on the
+	// balanced tier against the primary checkout's core.
+	layout, err := config.ResolveLayout(wt)
+	if err != nil {
+		t.Fatalf("ResolveLayout(%s): %v", wt, err)
+	}
+	repoOverlay := filepath.Join(w.Home, ".lotan", "repos", layout.RepoKey, "overlay")
+	writeFile(t, filepath.Join(repoOverlay, "overlay.toml"), "[personas.wt-specialist]\ndescription = \"A worktree-local specialist\"\nrole = \"review\"\ntier = \"balanced\"\n", 0o644)
+	writeFile(t, filepath.Join(repoOverlay, "personas", "wt-specialist.md"), "# Worktree specialist\n", 0o644)
+	if code, doc, errs := resolve("wt-specialist"); code != 0 || doc.Tier != "balanced" || doc.Model != "primary-gemini-balanced" {
+		t.Errorf("wt-specialist from per-repo user overlay = exit %d %+v (%s), want the overlay persona on the balanced tier", code, doc, errs)
+	}
 }
 
 // tiersDoc is `lotan tiers resolve --json`.

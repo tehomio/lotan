@@ -131,7 +131,7 @@ func loadWithOverlays(opts LoadOptions, repoOverlay bool) (*Ladder, error) {
 			assets, err = overlay.Overlay{}, nil
 		}
 	} else {
-		assets, err = overlay.LoadLayered(overlay.UserLayers(normalizeOverlayDir(opts.GlobalDir, true), normalizeOverlayDir(opts.RepoHomeDir, false)), overlay.CoreIndex{})
+		assets, err = overlay.LoadLayered(overlay.UserLayers(overlay.NormalizeUserDir(opts.GlobalDir, true), overlay.NormalizeUserDir(opts.RepoHomeDir, false)), overlay.CoreIndex{})
 	}
 	if err != nil {
 		return nil, err
@@ -154,27 +154,6 @@ func loadWithOverlays(opts LoadOptions, repoOverlay bool) (*Ladder, error) {
 	}
 	l.agy = state
 	return l, nil
-}
-
-// normalizeOverlayDir maps legacy private-root paths (~/.lotan and
-// ~/.lotan/{repos,dirs}/<hash>) passed by callers not yet migrated to the
-// overlay layer directories onto their overlay subdirectories.
-func normalizeOverlayDir(dir string, global bool) string {
-	if dir == "" {
-		return ""
-	}
-	clean := filepath.Clean(dir)
-	if global && filepath.Base(clean) == fspath.AppDirName {
-		return filepath.Join(clean, "overlay")
-	}
-	if !global {
-		parent := filepath.Dir(clean)
-		if (filepath.Base(parent) == "repos" || filepath.Base(parent) == "dirs") &&
-			filepath.Base(filepath.Dir(parent)) == fspath.AppDirName {
-			return filepath.Join(clean, "overlay")
-		}
-	}
-	return clean
 }
 
 // readPrivate reads a home-scoped tiers.toml through fspath.OpenPrivateRegular.
