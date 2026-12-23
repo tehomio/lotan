@@ -1,0 +1,255 @@
+# Security hygiene
+
+Lotan carries two small security loops sized for a one-to-five-user homelab. Both
+are opt-in, and both keep the untrusted-repository isolation the rest of Lotan
+relies on.
+
+- **Static AppSec review.** A read-only `review-appsec` persona reviews a pull
+  request only when its diff matches `lifecycle.security_trigger`, and reviews
+  the codebase periodically over the same paths on `main`.
+- **A deterministic control plane.** The built-in `security` supervisor plugin
+  (`SecurityFlow`) triages CVEs and secret leaks from two sources, contains
+  leaks without ever echoing the secret, and rotates credentials from
+  `lotan-server` only.
+
+This page is the operator reference. The scheduler overview is
+[`scheduler.md`](./scheduler.md); the Hub and server-side supervisor are in
+[`scheduler-enterprise.md`](./scheduler-enterprise.md).
+
+## PR-time review: `review-appsec`
+
+`review-appsec` is a read-only reviewer. It never edits files, files beads,
+rotates credentials, runs repository code or mutates git state, and it never
+quotes a secret: a finding cites `file:line`, the rule or variable name and
+redacted context.
+
+It runs inside the existing Build review step (`review-gate` in
+`lotan-build`, `review-verify` in `lotan-build-direct`, and the
+`lotan-hygiene-review` skill). The step checks the run branch's changed paths
+against `lifecycle.security_trigger.value`:
+
+- empty or no path matches: `appsec_triggered=false` is recorded and the
+  persona is not spawned (a fast no-op, no extra formula step);
+- a path matches: `appsec_triggered=true` is recorded with the matched paths and
+  `review-appsec` reviews the diff.
+
+Only a concrete, exploitable flaw blocks (authorization gaps, injection, a
+hardcoded real credential, raw secret echo, unauthenticated webhook acceptance,
+unsafe CI workflow execution). Hardening advice is advisory and never blocks.
+
+`[security_trigger]` is committable, in `.agents/lifecycle.toml`:
+
+```toml
+[security_trigger]
+prefixes  = ["internal/hubserver/", ".github/workflows/"]
+tokens    = ["auth", "token", "secret", "vault", "webhook", "rotate"]
+basenames = ["Dockerfile", "mise.toml"]
+```
+
+A path matches on a prefix, a suffix, an exact basename, or a token appearing
+in it. The core adapter default is empty, so a repository that sets nothing never
+triggers a review.
+
+### Periodic audit
+
+With `[supervisor.security] audit_enabled = true` (or `[security.audit]` on the
+server), the flow reads `[security_trigger]` from the bare mirror with
+`git show` (nothing is checked out, no hook runs). Once `audit_interval_days`
+have passed with no open `security-audit` bead it files one deduplicated P2
+`security-audit` bead directing the `lotan-appsec-audit` skill and
+`review-appsec` over the matched `main` paths, and records the audit in the
+Hub. `lotan security audit` triggers the same thing on demand.
+
+## Dual-source CVE and secret triage
+
+Findings arrive two ways and land in one store:
+
+| Source | How | Notes |
+| --- | --- | --- |
+| GitHub alerts | `SecurityFlow` polls Dependabot and Secret Scanning (`hubforge` on the server, `gh api` in a standalone supervisor) | a `403` or `404` (no GitHub Advanced Security) is skipped silently; alerts that disappear are marked `fixed` |
+| Pushed reports | `POST /api/v1/security/ingest/{source}` or `lotan security record` | `generic`, `govulncheck`, `trivy`, `gitleaks` and `sarif` |
+
+The source names `dependabot` and `github-secret-scanning` belong to the poller;
+a non-admin push cannot use or impersonate them.
+
+A finding is fingerprinted from non-secret coordinates (repository, kind,
+advisory or rule, package or path, line, commit), so a repeat bumps
+`occurrence_count` instead of creating a row. Kinds are `cve`, `secret_leak`,
+`sast` and `appsec_audit`; severities are `critical`, `high`, `medium`, `low`
+and `info`; statuses are `open`, `triaged`, `pr_linked`, `fixed`, `dismissed`
+and `contained`.
+
+### CVE triage
+
+Open CVEs at or above `min_severity` (default `high`) are correlated with open
+Renovate and Dependabot pull requests by advisory id (CVE, GHSA, `GO-`) or by
+`(package, fixed version)`:
+
+- a green, mergeable, non-major PR with no `never_unattended` hit is
+  fast-tracked and merged pinned to its head SHA;
+- a major bump, or one a guardrail blocks, raises a dedicated
+  `security-cve-merge` approval card (the existing `renovate-merge` card stays
+  owned by `RenovateFlow`); the flow withdraws the card when the PR closes,
+  merges or moves its head;
+- with no healthy fix PR it files one deduplicated P1 `security-cve` bead
+  (`drain_mode = "auto"`, capped at `max_open_beads`, default 3). A
+  `never_unattended` hit marks the bead `needs-human` and keeps it out of the
+  auto-drain.
+
+Findings below the floor are stored and shown but never file a bead.
+
+### Secret-leak containment
+
+An open `secret_leak` files a P0 `security-secret-leak` bead marked
+`needs-human`, never auto-drained and with no deploy hold, and triggers the
+matching rotation rule (or a `security-rotate` approval card).
+
+## Zero-echo containment
+
+A raw secret value is never stored, printed, logged, filed in a bead or sent in
+a wake. The guarantees stack:
+
+1. **Dropped at decode.** The parsers never decode the secret-bearing fields:
+   `gitleaks` `Secret` and `Match`, GitHub Secret Scanning's secret, and Trivy
+   `Secrets[].Match`. SARIF snippets are stripped on secret rules. A secret
+   leak keeps no free-form `detail`.
+2. **Scrubbed.** `security.ScrubFinding` redacts every text field and strips
+   terminal control sequences before anything is persisted or shown.
+3. **Asserted.** `AssertNoRawSecret` then blocks any remaining credential
+   signature. The store fails closed with `ErrSecretEchoBlocked`, and an ingest
+   reply is `400 secret-echo-blocked` that never quotes the input.
+4. **Local first.** `lotan security record` parses and redacts on your machine,
+   re-checks every finding, and only then posts to the Hub or writes the
+   standalone store. A scanner report holding real secrets never leaves the
+   host unredacted. Run the scanner with its own redaction on as well (for
+   example `gitleaks detect --redact`).
+
+Error text built from a rejected document never quotes it.
+
+## Hybrid credential rotation
+
+Rotation executes only on `lotan-server`. Rules and adapters are declared in the
+server's trusted `--supervisor-config`, never in a repository, so a pull request
+cannot choose what the server rotates or runs.
+
+Two mechanisms, chosen per rule with `backend`:
+
+- **Native Vault** (`vault_lease_revoke`, `vault_approle`, `vault_kv_v2`): the
+  Hub calls Vault's HTTP API directly (no `vault` binary, TLS verified, no
+  redirects). A KV v2 rule writes a fresh `crypto/rand` value and keeps sibling
+  keys through a check-and-set write. An AppRole rule mints a new secret id and
+  destroys the old accessor only after the rule's `verify_command` passes.
+- **Trusted adapter** (`adapter`): a `command` and `verify_command` run as an
+  absolute argv (never through a shell) under a scrubbed environment, with a
+  short-lived Vault token minted per run and revoked afterwards. Output is
+  capped at 16 KiB and scrubbed of the rotated value.
+
+Gates, all on the server:
+
+- **`auto_rotate`** (default `false`). Off, a rotation creates a pinned
+  `security-rotate` approval card; an admin approval runs it. On, the rule runs
+  at once, and a rotation or verification failure raises an urgent
+  `security-rotation-failed` wake and `needs-human`.
+- **`rotation_cooldown`** (`5m` to `168h`, default `1h`). A repeat inside the
+  window is recorded as `cooldown_blocked` unless an admin passes `--force`. A
+  force never replaces an approval.
+- **`rotate_interval`**. Optional preventive rotation; the flow rotates a rule
+  whose last success is older than the interval.
+
+A supervisor token cannot rotate or decide a `security-rotate` card: both are
+refused with `403`. The audit log records `security.rotate`, `security.ingest`,
+`security.audit` and `approval.decide`.
+
+A sketch of the server configuration (see `lotan-server --help` for the
+`--supervisor-config` flag):
+
+```toml
+[flows.security]
+enabled = true
+
+[security]
+min_severity = "high"
+max_open_beads = 3
+
+[security.ingest.webhooks.gitleaks]
+format = "gitleaks"
+secret_file = "/run/secrets/lotan-ingest-gitleaks"
+
+[security.rotation.rules.kv-app]
+backend = "vault_kv_v2"
+mount = "secret"
+path = "apps/web"
+key = "api_token"
+auto_rotate = false
+rotation_cooldown = "1h"
+secret_types = ["github-pat"]
+
+[security.audit]
+enabled = true
+interval_days = 7
+```
+
+The local `[supervisor.security]` table holds only policy (`enabled`,
+`poll_interval_minutes`, `poll_github`, `min_severity`, `max_open_beads`,
+`merge_method`, `audit_enabled`, `audit_interval_days`). It is local-only: a
+committed `.agents/lotan.toml` that declares it is refused with exit `2`.
+`lotan supervisor security [--json]` prints the effective policy
+(`lotan.supervisor.security/v1`) with no secret value.
+
+## `lotan security`
+
+`lotan security status|list|show|record|audit|rotate` prints the
+`lotan.security.cli/v1` document with `--json`.
+
+With `[server] enabled = true` each verb calls the Hub API, naming the
+repository with `--hub-repo` (default: this repository's canonical Hub id) and
+authenticating with the admin token (`--hub-token-file`,
+`$LOTAN_HUB_ADMIN_TOKEN_FILE`, `[server] admin_token_file`, then
+`[server] token_file`). Without a Hub the same verbs read and write the
+repository's standalone store, `~/.lotan/repos/<key>/security.sqlite`, which
+shares the Hub's schema and queries. A read of a repository that never recorded
+anything is empty and creates no file.
+
+| Verb | Does |
+| --- | --- |
+| `status` | open counts by severity and kind, open secret leaks, pending rotations, last audit |
+| `list [--kind K] [--severity S] [--status S] [--source SRC]` | findings, most recently seen first |
+| `show FINDING_ID` | one finding's non-secret coordinates and linkage (offline, a fingerprint also works) |
+| `record --source SRC [--format F] [--commit-sha SHA] FILE\|-` | parse and redact a scanner report locally, then post it to the Hub or write the standalone store |
+| `audit [--list]` | trigger an on-demand AppSec audit on the Hub; `--list` shows recorded audits (also offline) |
+| `rotate --rule NAME [--force] [--finding ID]` | run a rotation rule on the Hub; `rotate --list [--rule NAME] [--rotation-status S]` lists attempts |
+
+`record` reads at most 4 MiB, accepts at most 500 findings per post (larger
+reports are split), and takes the format from `--format`, else from `--source`
+when it names one of `generic`, `govulncheck`, `trivy`, `gitleaks` or `sarif`,
+else `generic`.
+
+```sh
+govulncheck -json ./... > govulncheck.json
+lotan security record --source govulncheck govulncheck.json
+
+gitleaks detect --no-banner --redact --report-format json --report-path - \
+  | lotan security record --source gitleaks -
+```
+
+`rotate` and an on-demand `audit` refuse without a Hub, exit non-zero and change
+nothing:
+
+```text
+lotan: security rotate: [server] is not enabled: credential rotation executes only on lotan-server; nothing was rotated
+```
+
+A Hub refusal (cooldown, approval required, unknown rule, a forbidden token)
+exits `1` with the Hub's reason on stderr, and with `--json` also as a document
+whose `message` carries it. A malformed command exits `2`.
+
+### CI usage
+
+A scheduled workflow can post scanner output straight to the Hub, which parses
+and scrubs it the same way:
+
+```text
+POST ${LOTAN_HUB_URL}/api/v1/security/ingest/{govulncheck|trivy|gitleaks}?hub_repo_id=<owner/repo>&format=<source>
+```
+
+authenticated with the per-source webhook secret.
