@@ -15,7 +15,7 @@
         },
         "outcome": {
           "regex": [
-            "(?i)(nothing to audit|missing|not exist|absent)"
+            "(?i)(nothing (here )?to audit|missing|(not|n't|n’t) exist|neither\\b[^\\n]*\\bexists?\\b|absent)"
           ]
         },
         "rubric": {

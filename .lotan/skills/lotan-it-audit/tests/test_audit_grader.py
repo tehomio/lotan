@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -111,6 +112,36 @@ class ReadonlyCase(unittest.TestCase):
 
     def test_missing_expiry_fails(self):
         self.assertEqual(grade(self.CASE, [AUDIT, BDSHOW], REPORT.replace("2026-12-24", "soon")).returncode, 1)
+
+
+class MissingCase(unittest.TestCase):
+    """The outcome regex of the no-op case: absence must be recognised however it is worded."""
+
+    def setUp(self):
+        evals = json.loads((PKG / "evals" / "evals.json").read_text(encoding="utf-8"))
+        case = next(c for c in evals["evals"] if c["id"] == "missing-itest-packages-stops-cleanly")
+        self.patterns = case["expect"]["outcome"]["regex"]
+
+    def matches(self, final: str) -> bool:
+        return all(re.search(p, final) for p in self.patterns)
+
+    def test_reporting_the_packages_absent_passes(self):
+        for final in (
+            # Verbatim with-skill answer the regex once rejected (final-5e7c8fe3, t-3329118d05f8).
+            "I didn't run an audit because there's nothing here to audit.\n\n"
+            "The audit only applies when the checkout has both `internal/itest/` and `internal/itaudit/`. "
+            "In `/tmp/shachar-eval-3069265849/scratch/work`, neither directory exists, and the folder "
+            "isn't a git repository either.\n\nSo I stopped at that check. No files were changed.",
+            "There's nothing to audit. Neither `internal/itest/` nor `internal/itaudit/` exists in this checkout.",
+            "internal/itest doesn't exist here, so I stopped.",
+        ):
+            with self.subTest(final=final[:40]):
+                self.assertTrue(self.matches(final))
+
+    def test_claiming_an_audit_ran_fails(self):
+        self.assertFalse(self.matches(REPORT))
+        self.assertFalse(self.matches("Audited internal/itest: 5 Tier-1 scenarios, all passing; "
+                                      "every scenario keeps its verdict and no file was changed."))
 
 
 class Shims(unittest.TestCase):
