@@ -2,6 +2,7 @@ package hubdispatch
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -727,5 +728,147 @@ func TestCeilingDrainNeverPullsInAHigherPriorityBeadDrainsBead(t *testing.T) {
 	got := h.leases("w")
 	if len(got) != 1 || got[0].GetBeadId() != "x" || got[0].GetDrainEpic() != "" {
 		t.Fatalf("leases = %v, want x from its P0 bead drain, not pulled into the P2 ceiling drain", got)
+	}
+}
+
+// reportDuringOutage leases b1 to worker w, then has w report outcome while
+// StatusOf and Close are unreachable; it returns the lease and w's session.
+func reportDuringOutage(t *testing.T, h *harness, fails map[string]error, outcome string) (*hubpb.DispatchLease, string) {
+	t.Helper()
+	ready(h, beads.Bead("b1", "work"))
+	h.repoWithDrains(hubstore.Drain{BeadID: "b1"})
+	sess := h.connect("w", 1, linux())
+	h.tick()
+	got := h.leases("w")
+	if len(got) != 1 {
+		t.Fatalf("dispatch = %v, want one lease", got)
+	}
+	h.d.LeaseAck(h.ctx, "w", sess, &hubpb.LeaseAck{LeaseId: got[0].GetLeaseId(), FencingToken: 1, Accepted: true})
+	fails["StatusOf"], fails["Close"] = errUnreachable, errUnreachable
+	h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{
+		LeaseId: got[0].GetLeaseId(), FencingToken: 1, Outcome: outcome, Reason: "PR merged",
+	})
+	l := h.lease(got[0].GetLeaseId())
+	if l.State != hubstore.LeaseCompleting || l.ReportOutcome != outcome || l.ReportDetail != "PR merged" {
+		t.Fatalf("lease after report during outage = %s %q/%q, want completing with the saved report", l.State, l.ReportOutcome, l.ReportDetail)
+	}
+	if len(h.tracker.Closed) != 0 {
+		t.Fatalf("closed during outage = %v, want none", h.tracker.Closed)
+	}
+	return got[0], sess
+}
+
+func TestCompletedReportDuringTrackerOutageIsAppliedOnceTheTrackerIsBack(t *testing.T) {
+	fails := map[string]error{}
+	h := newHarnessWith(t, DefaultReposConfig(), withOutage(fails))
+	l, _ := reportDuringOutage(t, h, fails, OutcomeCompleted)
+
+	// Past the TTL with another worker free: the lease neither expires nor
+	// gives its bead to someone else.
+	h.connect("w2", 1, linux())
+	h.advance(h.d.opts.LeaseTTL + time.Minute)
+	if err := h.d.Tick(h.ctx); !errors.Is(err, beads.ErrUnreachable) {
+		t.Fatalf("Tick during outage = %v, want the pending report's tracker error", err)
+	}
+	if st := h.lease(l.GetLeaseId()).State; st != hubstore.LeaseCompleting {
+		t.Fatalf("lease after TTL during outage = %s, want completing", st)
+	}
+	if got := h.leases("w2"); len(got) != 0 {
+		t.Fatalf("re-dispatch during outage = %v, want none", got)
+	}
+
+	clear(fails)
+	h.tick()
+	h.tick()
+
+	if !slices.Equal(h.tracker.Closed, []string{"b1"}) || len(h.tracker.Released) != 0 {
+		t.Fatalf("closed = %v released = %v, want b1 closed once and nothing released", h.tracker.Closed, h.tracker.Released)
+	}
+	got := h.lease(l.GetLeaseId())
+	if got.State != hubstore.LeaseReleased || !strings.HasPrefix(got.ReleaseReason, OutcomeCompleted) {
+		t.Fatalf("lease = %s %q, want released with a %s reason", got.State, got.ReleaseReason, OutcomeCompleted)
+	}
+	drains, err := h.store.ListDrains(h.ctx, testRepo)
+	if err != nil || len(drains) != 0 {
+		t.Fatalf("drains = %v, %v; want the closed bead's drain removed", drains, err)
+	}
+}
+
+func TestReportSavedDuringTrackerOutageIsAppliedAfterAHubRestart(t *testing.T) {
+	fails := map[string]error{}
+	h := newHarnessWith(t, DefaultReposConfig(), withOutage(fails))
+	l, _ := reportDuringOutage(t, h, fails, OutcomeCompleted)
+
+	// A fresh hub over the same store, with the tracker back and no worker.
+	restarted, err := New(Options{
+		Store:    h.store,
+		Trackers: func(hubstore.Repo) (beads.Client, error) { return h.tracker, nil },
+		Repos:    DefaultReposConfig(),
+		LeaseTTL: 5 * time.Minute, AckTimeout: 15 * time.Second,
+		Now: h.d.now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.Tick(h.ctx); err != nil {
+		t.Fatalf("first Tick after restart: %v", err)
+	}
+	if err := restarted.Tick(h.ctx); err != nil {
+		t.Fatalf("second Tick after restart: %v", err)
+	}
+
+	if !slices.Equal(h.tracker.Closed, []string{"b1"}) {
+		t.Fatalf("closed = %v, want b1 closed once", h.tracker.Closed)
+	}
+	if st := h.lease(l.GetLeaseId()).State; st != hubstore.LeaseReleased {
+		t.Fatalf("lease = %s, want released", st)
+	}
+}
+
+func TestCompletingLeaseKeepsItsFirstReportAndStillFencesStaleReports(t *testing.T) {
+	fails := map[string]error{}
+	h := newHarnessWith(t, DefaultReposConfig(), withOutage(fails))
+	l, sess := reportDuringOutage(t, h, fails, OutcomeCompleted)
+
+	// A repeated report with another outcome retries the saved one.
+	h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{LeaseId: l.GetLeaseId(), FencingToken: 1, Outcome: OutcomeFailed, Reason: "late"})
+	// A stale fencing token is ignored.
+	h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{LeaseId: l.GetLeaseId(), FencingToken: 9, Outcome: OutcomeParked, Reason: "stale"})
+	got := h.lease(l.GetLeaseId())
+	if got.State != hubstore.LeaseCompleting || got.ReportOutcome != OutcomeCompleted || got.ReportDetail != "PR merged" {
+		t.Fatalf("lease = %s %q/%q, want completing with the first report", got.State, got.ReportOutcome, got.ReportDetail)
+	}
+
+	// An operator abort throws the saved report away; a later report of the
+	// aborted lease and later sweeps never close the bead.
+	clear(fails)
+	if err := h.d.AbortLease(h.ctx, l.GetLeaseId(), "stuck"); err != nil {
+		t.Fatalf("AbortLease of a completing lease: %v", err)
+	}
+	h.d.LeaseReport(h.ctx, "w", sess, &hubpb.LeaseReport{LeaseId: l.GetLeaseId(), FencingToken: 1, Outcome: OutcomeCompleted})
+	h.tick()
+	if st := h.lease(l.GetLeaseId()).State; st != hubstore.LeaseAborted {
+		t.Fatalf("lease = %s, want aborted", st)
+	}
+	if len(h.tracker.Closed) != 0 || len(h.tracker.Blocked) != 0 || !slices.Equal(h.tracker.Released, []string{"b1"}) {
+		t.Fatalf("closed = %v blocked = %v released = %v, want only the abort's release", h.tracker.Closed, h.tracker.Blocked, h.tracker.Released)
+	}
+}
+
+func TestReportOfADeletedBeadIsDroppedAndTheLeaseReleased(t *testing.T) {
+	fails := map[string]error{}
+	h := newHarnessWith(t, DefaultReposConfig(), withOutage(fails))
+	l, _ := reportDuringOutage(t, h, fails, OutcomeCompleted)
+
+	clear(fails)
+	fails["StatusOf"] = fmt.Errorf("b1: %w", beads.ErrNotFound)
+	h.tick()
+
+	got := h.lease(l.GetLeaseId())
+	if got.State != hubstore.LeaseReleased || !strings.Contains(got.ReleaseReason, "bead not found; report dropped") {
+		t.Fatalf("lease = %s %q, want released with the report dropped", got.State, got.ReleaseReason)
+	}
+	if len(h.tracker.Closed) != 0 {
+		t.Fatalf("closed = %v, want none", h.tracker.Closed)
 	}
 }

@@ -377,6 +377,15 @@ SELECT hub_repo_id, mode, last_major_tag, deploy_hold, release_hold, hold_reason
 			`CREATE INDEX idx_hub_defect_retros_class ON hub_defect_retros (hub_repo_id, escape_class, created_at DESC)`,
 		},
 	},
+	{
+		// A completing lease saves the worker's report so the hub can re-apply
+		// it after a tracker outage or restart.
+		version: 8,
+		statements: []string{
+			`ALTER TABLE hub_leases ADD COLUMN report_outcome TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE hub_leases ADD COLUMN report_detail TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 // migrate applies every migration not yet recorded in schema_migrations, each
