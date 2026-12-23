@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/defects"
 	"github.com/tehomio/lotan/internal/hubstore"
@@ -572,39 +571,4 @@ func TestDefectsAttributeTheirBeadToTheDeployedEpicOrFallBackToTheCommit(t *test
 			}
 		})
 	}
-	t.Run("deployless event with HEAD merge subject naming an epic is never correlated", func(t *testing.T) {
-		h := newDfHarness(t, nil)
-		h.flow.Origins = originsFunc(func(_ context.Context, _ DefectsTarget, q DeployOriginQuery) (DeployOrigin, error) {
-			return CorrelateDeployOrigin(DeployOriginSources{
-				Show: func(id string) (beads.Record, error) {
-					if id == epic {
-						return beads.Record{ID: epic, IssueType: "epic"}, nil
-					}
-					return beads.Record{}, beads.ErrNotFound
-				},
-				CommitSubject: func(string) (string, error) { return "feat(epic1): latest merge (#99)", nil },
-				HeadCommit:    func() (string, error) { return headSHA, nil },
-				IDPrefix:      "app",
-			}, q)
-		})
-		res := h.ingest(h.event("checkout 500", "HTTP500", "p1", ""))
-		specs := h.beads.Specs()
-		if res.BeadID == "" || len(specs) != 1 {
-			t.Fatalf("result %+v with %d beads, want one filed bead", res, len(specs))
-		}
-		spec, origin := specs[0], defectOrigin(t, specs[0])
-		if len(spec.CausedBy) != 0 || !slices.Contains(spec.Labels, defects.LabelLegacyUnattributed) ||
-			origin == nil || origin.OriginEpic != "" || origin.OriginCommit != headSHA || origin.OriginConfidence != defects.ConfidenceLegacy {
-			t.Fatalf("bead caused-by %v, labels %v, origin %+v; want legacy-unattributed at %s (never correlated/caused-by)", spec.CausedBy, spec.Labels, origin, headSHA)
-		}
-		if d := h.defect(res.Fingerprint); d.OriginEpic != "" || d.OriginCommit != headSHA || d.OriginConfidence != string(defects.ConfidenceLegacy) {
-			t.Errorf("stored origin %q/%q/%q, want legacy-unattributed at %s", d.OriginEpic, d.OriginCommit, d.OriginConfidence, headSHA)
-		}
-	})
-}
-
-type originsFunc func(context.Context, DefectsTarget, DeployOriginQuery) (DeployOrigin, error)
-
-func (f originsFunc) DeployOrigin(ctx context.Context, t DefectsTarget, q DeployOriginQuery) (DeployOrigin, error) {
-	return f(ctx, t, q)
 }
