@@ -263,44 +263,44 @@ func validateSupervisorStartup(rc supervisorrun.RunnerConfig, cfg config.Config,
 // reconcileStartupAlertMCPServers checks enabled mcp alert sources against
 // [supervisor.runtime.mcp_servers] when running under the agy ACP harness.
 // A missing MCP server logs a warning and records one deduplicated escalation
-// (alerts / source-unavailable / <source>|mcp-server-missing); once the server
-// is configured on a later start, any open escalation for it is resolved.
-func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.Store, sup config.Supervisor, repoRoot string, logf func(string, ...any)) {
-	if store == nil || !sup.Alerts.Enabled || sup.Runtime.Harness != config.SupervisorHarnessAgy {
+// (alerts / source-unavailable / <source>|mcp-server-missing) with empty Repo
+// so dedup is independent of the working repository root. Any previously open
+// startup mcp-server-missing escalation whose source is no longer a missing
+// enabled agy mcp source (server configured, harness changed, alerts disabled,
+// or source disabled/renamed) is resolved automatically.
+func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.Store, sup config.Supervisor, logf func(string, ...any)) {
+	if store == nil {
 		return
 	}
-	configured := make(map[string]bool, len(sup.Runtime.MCPServers))
-	for _, s := range sup.Runtime.MCPServers {
-		if name := strings.TrimSpace(s.Name); name != "" {
-			configured[name] = true
+	missing := map[string]config.AlertSource{}
+	if sup.Alerts.Enabled && sup.Runtime.Harness == config.SupervisorHarnessAgy {
+		configured := make(map[string]bool, len(sup.Runtime.MCPServers))
+		for _, s := range sup.Runtime.MCPServers {
+			if name := strings.TrimSpace(s.Name); name != "" {
+				configured[name] = true
+			}
+		}
+		for name, src := range sup.Alerts.Sources {
+			if src.Enabled && src.Transport == "mcp" && strings.TrimSpace(src.Server) != "" && !configured[src.Server] {
+				missing[name] = src
+			}
 		}
 	}
-	names := make([]string, 0, len(sup.Alerts.Sources))
-	for name, src := range sup.Alerts.Sources {
-		if src.Enabled && src.Transport == "mcp" && strings.TrimSpace(src.Server) != "" {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
-		return
-	}
-	slices.Sort(names)
 
 	esc := supervisorrun.NewEscalationStore(store, nil)
-	open, err := esc.List(ctx)
-	if err != nil {
-		logf("alerts: reading open escalations at startup: %v", err)
-		return
-	}
-	for _, name := range names {
-		src := sup.Alerts.Sources[name]
-		target := name + "|" + supervisorflows.AlertsReasonMCPServerMissing
-		if !configured[src.Server] {
+	if len(missing) > 0 {
+		names := make([]string, 0, len(missing))
+		for name := range missing {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			src := missing[name]
+			target := name + "|" + supervisorflows.AlertsReasonMCPServerMissing
 			logf("alerts: mcp source %q requires MCP server %q, which is not configured in [supervisor.runtime.mcp_servers]", name, src.Server)
 			if _, _, err := esc.Record(ctx, supervisorrun.EscalationFields{
 				Flow:           supervisorflows.AlertsFlowName,
 				Kind:           supervisorflows.AlertsKindSourceUnavailable,
-				Repo:           repoRoot,
 				Target:         target,
 				Summary:        fmt.Sprintf("Alert source %s requires MCP server %s, which is absent from supervisor.runtime.mcp_servers", name, src.Server),
 				Diagnosis:      fmt.Sprintf("Enabled mcp alert source %q references server %q, but no [[supervisor.runtime.mcp_servers]] entry with that name is configured for the agy harness.", name, src.Server),
@@ -308,16 +308,27 @@ func reconcileStartupAlertMCPServers(ctx context.Context, store *supervisorrun.S
 			}); err != nil {
 				logf("alerts: recording startup escalation for source %q: %v", name, err)
 			}
+		}
+	}
+
+	open, err := esc.List(ctx)
+	if err != nil {
+		logf("alerts: reading open escalations at startup: %v", err)
+		return
+	}
+	const suffix = "|" + supervisorflows.AlertsReasonMCPServerMissing
+	for _, rec := range open {
+		if rec.Flow != supervisorflows.AlertsFlowName || rec.Kind != supervisorflows.AlertsKindSourceUnavailable || !strings.HasSuffix(rec.Target, suffix) {
 			continue
 		}
-		for _, rec := range open {
-			if rec.Flow == supervisorflows.AlertsFlowName && rec.Kind == supervisorflows.AlertsKindSourceUnavailable && rec.Target == target {
-				if _, err := esc.Resolve(ctx, rec.ID); err != nil {
-					logf("alerts: resolving startup escalation %s for source %q: %v", rec.ID, name, err)
-				} else {
-					logf("alerts: resolved escalation %s: MCP server %q for source %q is now configured", rec.ID, src.Server, name)
-				}
-			}
+		srcName := strings.TrimSuffix(rec.Target, suffix)
+		if _, stillMissing := missing[srcName]; stillMissing {
+			continue
+		}
+		if _, err := esc.Resolve(ctx, rec.ID); err != nil {
+			logf("alerts: resolving startup escalation %s for source %q: %v", rec.ID, srcName, err)
+		} else {
+			logf("alerts: resolved escalation %s: startup MCP server check cleared for source %q", rec.ID, srcName)
 		}
 	}
 }
@@ -385,7 +396,7 @@ func runSupervisorRun(argv []string, opts options, stdout, stderr io.Writer) int
 		return fail(err)
 	}
 	store := rc.Store
-	reconcileStartupAlertMCPServers(context.Background(), store, flowCfg.Supervisor, flowCfg.RepoRoot, logf)
+	reconcileStartupAlertMCPServers(context.Background(), store, flowCfg.Supervisor, logf)
 	feed := supervisorrun.NewFeed()
 	host, _ := os.Hostname()
 	pane := detectSupervisorPane("", os.Getenv)

@@ -48,6 +48,11 @@ const (
 	// record`, distinct from AlertsWakeSourceDown (a LevelKind owned by
 	// AlertsFlow.Tick) so hub-side LevelFlow pruning never closes it.
 	AlertsKindSourceUnavailable = "source-unavailable"
+	// AlertsHubDedupPrefix prefixes alert-source-unavailable DedupKeys emitted
+	// by a hub-hosted AlertsFlow (StateStore != nil), so hub-side level pruning
+	// resolves only escalations the hub's own AlertsFlow emitted and never
+	// closes escalations emitted by a local supervisor's AlertsFlow.
+	AlertsHubDedupPrefix = AlertsFlowName + "|" + AlertsWakeSourceDown + "|hub|"
 )
 
 // Standard reasons carried in Target "<source>|<reason>" and Facts["reason"]
@@ -481,12 +486,16 @@ func sourceHasNoTargetRepo(src config.AlertSource, repoRoot string) bool {
 	return true
 }
 
-func sourceUnavailableWake(repo, name, reason, summary string, facts map[string]any) WakeException {
+func (a *AlertsFlow) sourceUnavailableWake(repo, name, reason, summary string, facts map[string]any) WakeException {
 	if facts == nil {
 		facts = map[string]any{}
 	}
 	facts["source"] = name
 	facts["reason"] = reason
+	dedupKey := strings.Join([]string{AlertsFlowName, AlertsWakeSourceDown, name, reason}, "|")
+	if a.StateStore != nil {
+		dedupKey = AlertsHubDedupPrefix + name + "|" + reason
+	}
 	return WakeException{
 		Kind:     AlertsWakeSourceDown,
 		Severity: WakeEscalate,
@@ -494,7 +503,7 @@ func sourceUnavailableWake(repo, name, reason, summary string, facts map[string]
 		Target:   name + "|" + reason,
 		Summary:  summary,
 		Facts:    facts,
-		DedupKey: strings.Join([]string{AlertsFlowName, AlertsWakeSourceDown, name, reason}, "|"),
+		DedupKey: dedupKey,
 	}
 }
 
@@ -539,41 +548,54 @@ func mcpWatermarkSignature(ss *alertsSourceState) string {
 }
 
 // tickMCPSource checks target-repo routability, tracks whether the supervisor
-// advanced the MCP source's watermark since the last alerts-mcp-poll wake, and
-// emits the scheduled alerts-mcp-poll wake plus any alert-source-unavailable
-// level wake when the source has no target repo or its watermark stays stale
-// for alertsSourceDownAfter poll intervals.
+// advanced the MCP source's watermark since the last alerts-mcp-poll wake on
+// the local path (StateStore == nil, where alerts-state.json is shared as the
+// ack channel), and emits the scheduled alerts-mcp-poll wake plus any
+// alert-source-unavailable level wake when the source has no target repo or
+// its watermark stays stale for alertsSourceDownAfter poll intervals.
 func (a *AlertsFlow) tickMCPSource(env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) []WakeException {
 	if sourceHasNoTargetRepo(src, env.RepoRoot) {
-		return []WakeException{sourceUnavailableWake(
+		ss.MCPWakePending = false
+		ss.MCPUnackedPolls = 0
+		ss.LastAckWatermark = mcpWatermarkSignature(ss)
+		return []WakeException{a.sourceUnavailableWake(
 			env.RepoRoot, name, AlertsReasonNoTargetRepo,
 			fmt.Sprintf("Alert source %s has no target_repo or channel_repos configured", name),
 			map[string]any{"transport": src.Transport, "server": src.Server},
 		)}
 	}
 
-	curWM := mcpWatermarkSignature(ss)
-	if curWM != "" && curWM != ss.LastAckWatermark {
-		ss.MCPWakePending = false
-		ss.MCPUnackedPolls = 0
-		ss.LastAckWatermark = curWM
+	// Hub-hosted AlertsFlow (StateStore != nil) has no supervisor-to-hub ack
+	// channel writing hub_flow_state, so stale-watermark tracking applies only
+	// to local alerts-state.json mode.
+	trackStale := a.StateStore == nil
+	curWM := ""
+	if trackStale {
+		curWM = mcpWatermarkSignature(ss)
+		if curWM != "" && curWM != ss.LastAckWatermark {
+			ss.MCPWakePending = false
+			ss.MCPUnackedPolls = 0
+			ss.LastAckWatermark = curWM
+		}
 	}
 
 	var wakes []WakeException
 	interval := time.Duration(env.Config.Alerts.PollIntervalSeconds) * time.Second
 	last, hasLast := parseTime(ss.LastPolledAt)
 	if !hasLast || now.Sub(last) >= interval-interval/10 {
-		if !hasLast {
-			ss.LastAckWatermark = curWM
-			ss.MCPUnackedPolls = 0
-		} else if ss.MCPWakePending {
-			ss.MCPUnackedPolls++
+		if trackStale {
+			if !hasLast {
+				ss.LastAckWatermark = curWM
+				ss.MCPUnackedPolls = 0
+			} else if ss.MCPWakePending {
+				ss.MCPUnackedPolls++
+			}
 		}
-		wakes = append(wakes, a.buildMCPWake(env, name, src, ss, now))
+		wakes = append(wakes, a.buildMCPWake(env, name, src, ss, now, trackStale))
 	}
 
-	if ss.MCPUnackedPolls >= alertsSourceDownAfter {
-		wakes = append(wakes, sourceUnavailableWake(
+	if trackStale && ss.MCPUnackedPolls >= alertsSourceDownAfter {
+		wakes = append(wakes, a.sourceUnavailableWake(
 			env.RepoRoot, name, AlertsReasonStaleWatermark,
 			fmt.Sprintf("Alert source %s watermark has not advanced for %d poll intervals", name, ss.MCPUnackedPolls),
 			map[string]any{
@@ -587,12 +609,15 @@ func (a *AlertsFlow) tickMCPSource(env Env, name string, src config.AlertSource,
 	return wakes
 }
 
-// buildMCPWake builds the scheduled alerts-mcp-poll wake and marks a poll wake
-// pending until the supervisor advances the source's watermark. The wake's
-// dedup key carries the poll time so the registry never suppresses a due poll.
-func (a *AlertsFlow) buildMCPWake(env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) WakeException {
+// buildMCPWake builds the scheduled alerts-mcp-poll wake and, when trackStale
+// is true, marks a poll wake pending until the supervisor advances the
+// source's watermark. The wake's dedup key carries the poll time so the
+// registry never suppresses a due poll.
+func (a *AlertsFlow) buildMCPWake(env Env, name string, src config.AlertSource, ss *alertsSourceState, now time.Time, trackStale bool) WakeException {
 	ss.LastPolledAt = now.Format(time.RFC3339)
-	ss.MCPWakePending = true
+	if trackStale {
+		ss.MCPWakePending = true
+	}
 	mode, maxPrio := effectiveDrain(env.Config.Alerts, src)
 	neverUnattended := a.neverUnattendedForRepo(env, targetRepo(src, "", env.RepoRoot))
 	facts := map[string]any{
@@ -626,7 +651,8 @@ func (a *AlertsFlow) buildMCPWake(env Env, name string, src config.AlertSource, 
 // it. It advances the watermark only when every message was handled.
 func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string, src config.AlertSource, ss *alertsSourceState, now time.Time) ([]WakeException, error) {
 	if sourceHasNoTargetRepo(src, env.RepoRoot) {
-		return []WakeException{sourceUnavailableWake(
+		ss.Failures = 0
+		return []WakeException{a.sourceUnavailableWake(
 			env.RepoRoot, name, AlertsReasonNoTargetRepo,
 			fmt.Sprintf("Alert source %s has no target_repo or channel_repos configured", name),
 			map[string]any{"transport": src.Transport},
@@ -648,7 +674,7 @@ func (a *AlertsFlow) pollSource(ctx context.Context, env Env, home, name string,
 	if err != nil {
 		ss.Failures++
 		if ss.Failures >= alertsSourceDownAfter {
-			return []WakeException{sourceUnavailableWake(
+			return []WakeException{a.sourceUnavailableWake(
 				env.RepoRoot, name, AlertsReasonPollFailed,
 				fmt.Sprintf("Alert source %s failed %d polls in a row", name, ss.Failures),
 				map[string]any{"transport": src.Transport, "error": Scrub(err.Error(), alertsFieldBytes), "failures": ss.Failures},

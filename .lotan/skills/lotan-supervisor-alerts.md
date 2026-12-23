@@ -60,11 +60,15 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
      (`record` deduplicates on `--flow`, `--kind`, and `--target`, updating the
      existing open record in place; always quote `"<source>|<reason>"`). Do not
      file a bead, probe other endpoints, or guess a replacement server or repo.
-   - **Recovery:** when an MCP source polls cleanly again with a resolved target
-     repo, run `lotan supervisor escalation list --json` and resolve any open
-     `flow == "alerts"`, `kind == "source-unavailable"` escalation whose
-     `target` starts with `"<source>|"` via `lotan supervisor escalation resolve
-     --json <id>`.
+   - **Recovery and quiet-poll ack:** after every clean MCP poll (even when zero
+     messages or zero matching channels are returned), update the source's
+     `last_acked_at` (and each polled channel's `last_polled_at`) in
+     `alerts-state.json` so local stale-watermark detection knows the source is
+     healthy. When a previously unavailable source polls cleanly again with a
+     resolved target repo, run `lotan supervisor escalation list --json` and
+     resolve any open `flow == "alerts"`, `kind == "source-unavailable"`
+     escalation whose `target` starts with `"<source>|"` via `lotan supervisor
+     escalation resolve --json <id>`.
 2. **Delegate read-only diagnosis (`capable` tier) before any bead write.** On
    every `new-alert` and `alert-recurring-noise` wake — covering both Grafana
    alerts (for example `VaultPermissionDeniedBurst` or latency/error bursts) and
@@ -142,13 +146,15 @@ a wake with `flow: "alerts"` arrived. Never load it when `active` is false.
   update the bead via `lotan supervisor bead update` (no duplicate bead, never
   drain), and record or update a durable escalation via `lotan supervisor
   escalation record|update`.
-- `alerts-mcp-poll`: run the poll cycle for the named source. If the MCP server
-  is missing in the session (`mcp-server-missing`), auth fails (`auth-failed`),
-  or no target repo is resolvable (`no-target-repo`), record ONE deduped
-  escalation (`lotan supervisor escalation record --flow alerts --kind
-  source-unavailable --target "<source>|<reason>" ...`) without advancing the
-  watermark; resolve it via `lotan supervisor escalation resolve <id>` once the
-  source polls cleanly again.
+- `alerts-mcp-poll`: run the poll cycle for the named source. On a clean poll
+  (even with zero messages), update `last_acked_at` (and polled channel
+  `last_polled_at`) in `alerts-state.json`. If the MCP server is missing in the
+  session (`mcp-server-missing`), auth fails (`auth-failed`), or no target repo
+  is resolvable (`no-target-repo`), record ONE deduped escalation (`lotan
+  supervisor escalation record --flow alerts --kind source-unavailable --target
+  "<source>|<reason>" ...`) without advancing the watermark; resolve it via
+  `lotan supervisor escalation resolve <id>` once the source polls cleanly
+  again.
 - `alert-source-unavailable`: if the wake summary carries `[escalation <id>]`,
   enrich it once with `lotan supervisor escalation update --diagnosis "..."
   --recommendation "..." --json <id>`; otherwise record one deduped escalation

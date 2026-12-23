@@ -658,3 +658,73 @@ func TestBuildSupervisorRunnerConfigThreadsHarnessToPrompts(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileStartupAlertMCPServersDedupAndOrphanResolve(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	store := supervisorrun.NewStore(home)
+	esc := supervisorrun.NewEscalationStore(store, nil)
+	discard := func(string, ...any) {}
+
+	broken := config.DefaultSupervisor()
+	broken.Runtime.Harness = config.SupervisorHarnessAgy
+	broken.Alerts.Enabled = true
+	broken.Alerts.Sources = map[string]config.AlertSource{
+		"zaphon-alerts": {Enabled: true, Provider: "discord", Transport: "mcp", Server: "zaphon"},
+	}
+
+	// Repeated startup reconciliations (independent of repo root) keep 1 record.
+	reconcileStartupAlertMCPServers(ctx, store, broken, discard)
+	reconcileStartupAlertMCPServers(ctx, store, broken, discard)
+	recs, err := esc.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].Repo != "" || recs[0].Target != "zaphon-alerts|mcp-server-missing" {
+		t.Fatalf("open escalations = %+v, want single empty-Repo zaphon-alerts|mcp-server-missing", recs)
+	}
+
+	// Switching harness, disabling alerts, or disabling/renaming the source
+	// must each resolve the orphaned startup escalation.
+	cases := []struct {
+		name string
+		edit func(*config.Supervisor)
+	}{
+		{"harness-pi", func(s *config.Supervisor) { s.Runtime.Harness = config.SupervisorHarnessPi }},
+		{"alerts-disabled", func(s *config.Supervisor) { s.Alerts.Enabled = false }},
+		{"source-disabled", func(s *config.Supervisor) {
+			src := s.Alerts.Sources["zaphon-alerts"]
+			src.Enabled = false
+			s.Alerts.Sources["zaphon-alerts"] = src
+		}},
+		{"source-renamed", func(s *config.Supervisor) {
+			delete(s.Alerts.Sources, "zaphon-alerts")
+			s.Alerts.Sources["discord-alerts"] = config.AlertSource{Enabled: true, Provider: "discord", Transport: "mcp", Server: "zaphon"}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			subHome := t.TempDir()
+			t.Setenv("HOME", subHome)
+			st := supervisorrun.NewStore(subHome)
+			es := supervisorrun.NewEscalationStore(st, nil)
+			reconcileStartupAlertMCPServers(ctx, st, broken, discard)
+			next := broken
+			next.Alerts.Sources = map[string]config.AlertSource{
+				"zaphon-alerts": broken.Alerts.Sources["zaphon-alerts"],
+			}
+			tc.edit(&next)
+			reconcileStartupAlertMCPServers(ctx, st, next, discard)
+			got, err := es.List(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range got {
+				if r.Target == "zaphon-alerts|mcp-server-missing" {
+					t.Fatalf("%s left orphaned escalation %+v", tc.name, r)
+				}
+			}
+		})
+	}
+}

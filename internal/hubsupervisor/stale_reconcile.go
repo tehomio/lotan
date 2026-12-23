@@ -476,8 +476,14 @@ func (r *StaleReconciler) call(ctx context.Context, supervisorID string, e *hubp
 // hubWideFlows are the server flows whose escalations name no repository
 // (Repo ""); only lotan-server runs them, so PruneLevel may close those.
 var hubWideFlows = map[string]bool{
-	VaultFlowName:                  true,
-	supervisorflows.AlertsFlowName: true,
+	VaultFlowName: true,
+}
+
+// isHubAlertsEscalation reports whether an open alerts escalation with an empty
+// Repo was emitted by the hub's own AlertsFlow (marked by AlertsHubDedupPrefix)
+// rather than a local supervisor's AlertsFlow.
+func isHubAlertsEscalation(flow, dedupKey string) bool {
+	return flow == supervisorflows.AlertsFlowName && strings.HasPrefix(dedupKey, supervisorflows.AlertsHubDedupPrefix)
 }
 
 // PruneLevel resolves every open escalation of flow whose kind is one of
@@ -513,7 +519,7 @@ func (r *StaleReconciler) PruneLevel(ctx context.Context, flow string, kinds []s
 				continue
 			}
 			if strings.TrimSpace(e.GetRepo()) == "" {
-				if !hubWideFlows[flow] {
+				if !hubWideFlows[flow] && !isHubAlertsEscalation(flow, e.GetDedupKey()) {
 					continue
 				}
 			} else if repo, ok := idx.lookup(e.GetRepo()); !ok || unseen[repo.HubRepoID] || !rep.Observed(e.GetRepo()) {

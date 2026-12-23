@@ -779,6 +779,132 @@ func TestAlertsMCPStaleWatermarkEscalatesAndRecovers(t *testing.T) {
 	if next.Emitted[wantKey] {
 		t.Fatalf("next due poll after recovery re-emitted %q", wantKey)
 	}
+
+	// Quiet healthy source: updating only last_acked_at (zero new messages) on
+	// every poll keeps the unacked counter at 0 and never escalates.
+	writeAck := func(at time.Time) {
+		t.Helper()
+		b, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d map[string]any
+		if err := json.Unmarshal(b, &d); err != nil {
+			t.Fatal(err)
+		}
+		d["sources"].(map[string]any)["prod"].(map[string]any)["last_acked_at"] = at.Format(time.RFC3339)
+		out, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, out, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range alertsSourceDownAfter + 2 {
+		writeAck(h.now)
+		h.now = h.now.Add(10 * time.Minute)
+		q := run()
+		if q.Emitted[wantKey] {
+			t.Fatalf("quiet acked interval %d falsely emitted %q", i, wantKey)
+		}
+	}
+
+	// Counter carryover: 2 unacked intervals followed by no-target-repo and
+	// recovery must reset the unacked counter so stale-watermark takes a full
+	// alertsSourceDownAfter new unacked intervals after recovery.
+	for range alertsSourceDownAfter - 1 {
+		h.now = h.now.Add(10 * time.Minute)
+		if r := run(); r.Emitted[wantKey] {
+			t.Fatalf("emitted %q before threshold", wantKey)
+		}
+	}
+	h.source(func(s *config.AlertSource) { s.TargetRepo = "" })
+	h.now = h.now.Add(10 * time.Minute)
+	noRepo := func() FlowReport {
+		t.Helper()
+		r, err := reg.RunReport(context.Background(), AlertsFlowName, Env{
+			Config: h.cfg, Now: h.now, Trigger: TriggerPeriodic, RepoRoot: "",
+			Guardrails: config.DefaultGuardrails(),
+		})
+		if err != nil {
+			t.Fatalf("RunReport() = %v", err)
+		}
+		return r
+	}()
+	if !noRepo.Emitted["alerts|alert-source-unavailable|prod|no-target-repo"] {
+		t.Fatalf("expected no-target-repo escalation, got %v", noRepo.Emitted)
+	}
+	h.source(func(s *config.AlertSource) { s.TargetRepo = "/repos/app" })
+	for i := range alertsSourceDownAfter {
+		h.now = h.now.Add(10 * time.Minute)
+		if r := run(); r.Emitted[wantKey] {
+			t.Fatalf("post-recovery interval %d emitted %q prematurely (carryover)", i, wantKey)
+		}
+	}
+	h.now = h.now.Add(10 * time.Minute)
+	if r := run(); !r.Emitted[wantKey] {
+		t.Fatalf("after %d fresh unacked intervals post-recovery, expected %q in %v", alertsSourceDownAfter, wantKey, r.Emitted)
+	}
+}
+
+func TestAlertsStoreModeMCPNeverStaleEscalates(t *testing.T) {
+	store := &FakeAlertsStateStore{}
+	flow := &AlertsFlow{StateStore: store}
+	reg, err := NewRegistry(flow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultSupervisor()
+	cfg.Alerts.Enabled = true
+	cfg.Alerts.PollIntervalSeconds = 60
+	cfg.Alerts.Sources = map[string]config.AlertSource{
+		"zaphon-alerts": {
+			Enabled:    true,
+			Provider:   "discord",
+			Transport:  "mcp",
+			Server:     "zaphon",
+			TargetRepo: "tehomio/alpha",
+		},
+	}
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	run := func() FlowReport {
+		t.Helper()
+		rep, err := reg.RunReport(context.Background(), AlertsFlowName, Env{
+			Config: cfg, Now: now, Trigger: TriggerPeriodic,
+			Guardrails: config.DefaultGuardrails(),
+		})
+		if err != nil {
+			t.Fatalf("RunReport() = %v", err)
+		}
+		return rep
+	}
+
+	// Hub/StateStore mode has no supervisor-to-hub ack channel: 5 due intervals
+	// must emit 5 alerts-mcp-poll wakes and zero stale-watermark escalations.
+	for i := range 5 {
+		rep := run()
+		if len(rep.Wakes) != 1 || rep.Wakes[0].Kind != AlertsWakeMCPPoll {
+			t.Fatalf("interval %d wakes = %+v, want single alerts-mcp-poll", i, rep.Wakes)
+		}
+		for k := range rep.Emitted {
+			if strings.Contains(k, AlertsReasonStaleWatermark) {
+				t.Fatalf("interval %d emitted false hub stale-watermark key %q", i, k)
+			}
+		}
+		now = now.Add(61 * time.Second)
+	}
+
+	// Missing target_repo in hub/StateStore mode still escalates, using the
+	// hub dedup prefix so hub PruneLevel scopes to hub-emitted escalations.
+	src := cfg.Alerts.Sources["zaphon-alerts"]
+	src.TargetRepo = ""
+	cfg.Alerts.Sources["zaphon-alerts"] = src
+	rep := run()
+	const wantHubKey = AlertsHubDedupPrefix + "zaphon-alerts|" + AlertsReasonNoTargetRepo
+	if !rep.Emitted[wantHubKey] {
+		t.Fatalf("hub no-target-repo Emitted = %v, want %q", rep.Emitted, wantHubKey)
+	}
 }
 
 func TestAlertsNoTargetRepoEscalatesOnceAndRecovers(t *testing.T) {

@@ -51,9 +51,14 @@ ignore it.
 
 ## Advance the watermark atomically
 
-After a channel's messages are fully processed, set its `last_message_id` to
-the numerically largest snowflake **processed** (not merely seen), update
-`last_seen_at` and `last_polled_at`, and write the state file through a temp
-file in the same directory plus `mv` (modes in the parent skill). If a
-`read_messages` call or a bead filing fails midway, do not advance that
-channel; the next cycle re-reads it and the open-bead check absorbs repeats.
+After **every** clean poll — including when a channel returns zero messages or
+`list_channels` returns zero matching channels — update the source's
+`last_acked_at` (RFC3339 UTC) and each polled channel's `last_polled_at` (plus
+`last_message_id` to the numerically largest snowflake **processed**, not merely
+seen, and `last_seen_at` when messages were processed), and write the state file
+through a temp file in the same directory plus `mv` (modes in the parent skill).
+Always recording `last_acked_at` on a quiet clean poll acknowledges the poll to
+local stale-watermark detection so a healthy quiet source never escalates. If
+`list_channels`, `read_messages`, or a bead filing fails midway, do **not**
+update `last_acked_at` or advance that channel; the next cycle re-reads it and
+the open-bead check absorbs repeats.

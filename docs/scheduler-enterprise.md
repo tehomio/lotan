@@ -874,17 +874,20 @@ token cache is `~/.lotan/supervisor/oidc-tokens.json` (`0600`).
 `alert-source-unavailable` (`LevelFlow`) escalation per source and reason when an
 HTTP/command source fails three consecutive polls (`poll-failed`), an enabled
 source has neither `target_repo` nor `channel_repos` (and no supervisor repo
-fallback, `no-target-repo`), or an `mcp` source's watermark does not advance for
-three consecutive poll intervals without supervisor acknowledgement
-(`stale-watermark`), and auto-resolves the escalation when the condition clears.
-At `lotan supervisor run` startup under the `agy` harness, any enabled `mcp`
-source whose `server` is absent from `[[supervisor.runtime.mcp_servers]]` logs a
-warning and records one deduplicated `alerts` / `source-unavailable` escalation
-(`--target "<source>|mcp-server-missing"`), which auto-resolves on startup once
-the server is configured. When the supervisor LLM detects a missing MCP server,
-auth failure, or unroutable source during an `alerts-mcp-poll` wake, it records
-the same `alerts` / `source-unavailable` escalation instead of skipping silently
-and resolves it once the source polls cleanly again.
+fallback, `no-target-repo`), or — in local `alerts-state.json` mode, where the
+supervisor shares the state file as an acknowledgement channel — an `mcp`
+source's watermark (`last_acked_at` / `channels`) does not advance for three
+consecutive poll intervals (`stale-watermark`), and auto-resolves the escalation
+when the condition clears. At `lotan supervisor run` startup under the `agy`
+harness, any enabled `mcp` source whose `server` is absent from
+`[[supervisor.runtime.mcp_servers]]` logs a warning and records one deduplicated
+`alerts` / `source-unavailable` escalation (`--target
+"<source>|mcp-server-missing"`), which auto-resolves on startup once the server
+is configured or the source is no longer an enabled `agy` `mcp` source. When the
+supervisor LLM detects a missing MCP server, auth failure, or unroutable source
+during an `alerts-mcp-poll` wake, it records the same `alerts` /
+`source-unavailable` escalation instead of skipping silently and resolves it
+once the source polls cleanly again.
 
 ## Supervisor Renovate watch
 

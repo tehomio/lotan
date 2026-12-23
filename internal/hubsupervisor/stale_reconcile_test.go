@@ -372,3 +372,40 @@ func TestUnblockRunKeepsEpicWedgedOfAnUnreadableRepo(t *testing.T) {
 		t.Fatalf("escalations = %v, want the unreadable repo's e-wedged kept", got)
 	}
 }
+
+// TestPruneLevelAlertsClosesOnlyHubEscalations pins that hub-side level pruning
+// for the alerts flow resolves only escalations emitted by the hub's own
+// AlertsFlow (marked with AlertsHubDedupPrefix) and never closes escalations
+// emitted by a local supervisor's AlertsFlow (Repo empty, no hub prefix).
+func TestPruneLevelAlertsClosesOnlyHubEscalations(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	relay := newFakeEscalations("sup-local",
+		&hubpb.SupervisorEscalation{
+			Id: "e-local", Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+			Target:   "zaphon-alerts|no-target-repo",
+			DedupKey: "alerts|alert-source-unavailable|zaphon-alerts|no-target-repo",
+		},
+		&hubpb.SupervisorEscalation{
+			Id: "e-hub", Flow: supervisorflows.AlertsFlowName, Kind: supervisorflows.AlertsWakeSourceDown,
+			Target:   "hub-alerts|no-target-repo",
+			DedupKey: supervisorflows.AlertsHubDedupPrefix + "hub-alerts|no-target-repo",
+		},
+	)
+	cfg := config.DefaultSupervisor()
+	cfg.Alerts.Enabled = true
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.AlertsFlow{
+			StateStore: &hubsupervisor.HubAlertsStateStore{Store: st},
+		}},
+		Sink:  &fakeSink{},
+		Stale: &hubsupervisor.StaleReconciler{Repos: st, Escalations: relay},
+	})
+	if err := h.RunFlow(ctx, supervisorflows.AlertsFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if got := relay.state("sup-local"); !slices.Equal(got, []string{"e-local:needs_decision"}) {
+		t.Fatalf("escalations = %v, want hub e-hub closed and local e-local kept", got)
+	}
+}
