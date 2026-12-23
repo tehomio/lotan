@@ -312,13 +312,19 @@ func (r *benchRunFlags) resolveMatrix(d *bench.Dataset) (bench.Matrix, error) {
 }
 
 // bind resolves the model; a request naming neither tier nor model binds nothing.
+// A tier binds from repo's layered ladder (config.TierLoadOptions): the core,
+// the user layers and the checkout's committed layer.
 func (r *benchRunFlags) bind(repo string, required bool) (*bench.ModelBinding, error) {
 	if r.tier == "" && r.model == "" && !required {
 		return nil, nil
 	}
 	var ladder *tierladder.Ladder
 	if r.tier != "" {
-		l, err := tierladder.Load(repo)
+		opts, err := config.TierLoadOptions(repo, "")
+		if err != nil {
+			return nil, err
+		}
+		l, err := tierladder.LoadLayered(opts)
 		if err != nil {
 			return nil, err
 		}

@@ -150,12 +150,15 @@ warning that workers run unconfined until you install one. Re-running init
 does not change an existing value. The output and JSON carry `sandbox_backend`
 and `sandbox_warning`. See [OS sandboxing](#os-sandboxing).
 
-At runtime `lotan worker` exports `LOTAN_STEALTH=1`, `BEADS_DIR`,
-`LOTAN_TRACKER_DIR`, `LOTAN_ASSETS_ROOT`, `LOTAN_RENDERED_ROOT` and
-`LOTAN_OPENSPEC_ROOT`, so the agent finds its assets and tracker outside the
-checkout. The sandbox must list the tracker in `extra_rw_paths` if an agent
-writes there (see [OS sandboxing](#os-sandboxing)). `LOTAN_OPENSPEC_ROOT` points at
-`repos/<key>/openspec/`; init does not create it.
+At runtime `lotan worker` in any repository other than the Lotan source
+checkout (a consumer) exports `LOTAN_ASSETS_ROOT` (`~/.lotan/user-assets`),
+`LOTAN_RENDERED_ROOT` (`repos/<hash>/rendered`), `LOTAN_TRACKER_DIR`,
+`LOTAN_OPENSPEC_ROOT` (`<checkout>/openspec`) and, only once the tracker is
+externalized, `BEADS_DIR`, so the agent finds its assets and tracker outside the
+checkout. `LOTAN_STEALTH` is no longer exported. The tracker is the checkout's
+`.beads/` unless the checkout has none and `repos/<hash>/tracker/.beads` exists
+(`config.TrackerDir`). An externalized tracker is writable inside the sandbox
+automatically (see [OS sandboxing](#os-sandboxing)).
 
 `[repo] mode` is `auto` (default), `stealth` or `committed`. Under `auto`, a
 checkout with `.lotan/` is committed and resolves as before; one without it
@@ -175,7 +178,7 @@ home tier files still apply in stealth mode; only `.agents/overlay/` is ignored.
 
 For the file-level detail of each step, see
 [Installing and checking the asset suite](./scheduler.md#installing-and-checking-the-asset-suite)
-and [the payload roots](./scheduler-payload.md#overlays-and-stealth-asset-roots).
+and [the payload roots](./scheduler-payload.md#overlays-and-asset-roots).
 
 ## Multi-harness workers
 
@@ -184,9 +187,9 @@ retired `agy` value reads as `pi` with a warning.
 
 | `harness` | Command must start with | Harness-specific flags and mounts |
 |---|---|---|
-| `pi` | `pi` or a literal absolute path to it | `--skill <rendered>/.agents/skills`; model and effort come from `<rendered>/.pi/settings.json` |
-| `claude` | `claude` or a literal absolute path | `--add-dir <rendered>/.claude` |
-| `codex` | `codex` or a literal absolute path | `CODEX_HOME=<rendered>/.codex`; `-c model=…` and `-c model_reasoning_effort=…` when placeholders resolve |
+| `pi` | `pi` or a literal absolute path to it | one `--skill <rendered>/.agents/skills/<name>` per rendered skill the worktree does not commit as `.agents/skills/<name>/SKILL.md`; model and effort come from `<rendered>/.pi/settings.json`, else the tier ladder (a consumer's committed `.pi/settings.json` is never read) |
+| `claude` | `claude` or a literal absolute path | `--add-dir <rendered>/.claude` when it exists |
+| `codex` | `codex` or a literal absolute path | `CODEX_HOME=<rendered>/.codex` when it exists; `-c model=…` and `-c model_reasoning_effort=…` when placeholders resolve |
 | `generic` | any literal executable with no `{`/`}` and no `..` element | none |
 
 Command validation is `requireHarnessCommand` in `internal/config/types.go`.

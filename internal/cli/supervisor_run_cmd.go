@@ -37,23 +37,27 @@ var supervisorHarness = func(rt config.SupervisorRuntime, home, repoRoot string)
 // supervisorSkillRel is the supervisor skill's path below a scope root.
 const supervisorSkillRel = ".lotan/skills/lotan-supervisor.md"
 
-// supervisorSkillPath resolves the lotan-supervisor.md an agy session reads: the
-// repository's own copy, else the standard user install, else the stealth user
-// init's, whichever exists first; when none does, the user install's path,
-// where `lotan install --user` puts it.
+// supervisorSkillPath resolves the lotan-supervisor.md an agy session reads
+// below the core root (assetroots.Roots.CoreRoot): the Lotan source checkout's
+// own copy, else the user core (~/.lotan/user-assets; a consumer checkout's
+// copy is never read), else the legacy home-root user install, whichever
+// exists first; when none does, the user core's path, where `lotan init`
+// installs it.
 func supervisorSkillPath(home, repoRoot string) string {
+	userCore := filepath.Join(config.UserLayout(home).UserCoreRoot, supervisorSkillRel)
 	var candidates []string
 	if repoRoot != "" {
-		candidates = append(candidates, filepath.Join(repoRoot, supervisorSkillRel))
+		if layout, err := config.ResolveLayout(repoRoot); err == nil && config.IsLotanSource(layout) {
+			candidates = append(candidates, filepath.Join(layout.RepoRoot, supervisorSkillRel))
+		}
 	}
-	user := filepath.Join(home, supervisorSkillRel)
-	candidates = append(candidates, user, filepath.Join(home, ".lotan", "user-assets", supervisorSkillRel))
+	candidates = append(candidates, userCore, filepath.Join(home, supervisorSkillRel))
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
 			return c
 		}
 	}
-	return user
+	return userCore
 }
 
 // supervisorSkillAppend is the agy session's SystemPromptAppend: the harness

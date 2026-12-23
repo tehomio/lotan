@@ -56,21 +56,26 @@ assets: `Collect` skips them (after the symlink refusal, so a symlink named `eva
 is still an error), `Build`/`Read` refuse such a path, and `verify` never reports
 them as `unexpected`. Sibling directories such as `references/` are still bundled.
 
-## Overlays and stealth asset roots
+## Overlays and asset roots
 
-Assets resolve through `internal/assetroots`, which chooses one of two layouts per
-repository (`[repo] mode`, default `auto`).
+Assets resolve through `internal/assetroots` (`assetroots.Resolve` over
+`config.ResolveLayout`), which chooses one of two layouts per repository.
 
-- **Committed:** the core payload lives in the checkout (`.lotan/`,
-  `.beads/formulas/`), overlays in `.agents/overlay/`, and the tracker in
+- **Source** (the Lotan source checkout, `config.IsLotanSource`): every root is
+  the checkout: the core payload in `.lotan/` and `.beads/formulas/`, the
+  rendered adapters and `.pi/settings.json` in the checkout, and the tracker in
   `.beads/`.
-- **Stealth:** `~/.lotan/user-assets/` holds the core payload,
-  `~/.lotan/repos/<key>/rendered/` holds rendered adapters and
-  `.pi/settings.json`, `~/.lotan/repos/<key>/tracker/` holds the externalized
-  `bd` workspace, and `~/.lotan/repos/<key>/openspec/` is where
-  `LOTAN_OPENSPEC_ROOT` points. Init creates none of the OpenSpec tree; the
-  directory is only where the agent is told to look. The checkout receives no
-  file. Rendered core pointers name absolute `user-assets/.lotan/...` paths.
+- **Consumer** (every other repository, whatever it commits, a forged source
+  marker included): `~/.lotan/user-assets/` holds the core payload,
+  `~/.beads/formulas/` the formulas, `~/.lotan/repos/<hash>/rendered/` the
+  rendered adapters and `.pi/settings.json`, and `<checkout>/openspec/` is
+  where `LOTAN_OPENSPEC_ROOT` points. The tracker is the checkout's `.beads/`,
+  or `~/.lotan/repos/<hash>/tracker/` when the checkout has no `.beads/` and
+  that externalized workspace exists (`config.TrackerDir`). Rendered core
+  pointers name absolute `user-assets/.lotan/...` paths.
+
+In both, the user layers are `~/.lotan/overlay/` (`UserLayerDir`) and
+`~/.lotan/overlay/repos/<key>/` (`RepoLayerDir`).
 
 Overlays are never payload. The three layers, `~/.lotan/overlay/`,
 `.agents/overlay/` and `~/.lotan/repos/<key>/overlay/`, compose at render time

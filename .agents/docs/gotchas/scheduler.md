@@ -69,3 +69,14 @@ status other than 0 or 1 (including a runner's -1) as an error. It also exits
 asking about the symlink itself is no better: a directory-only rule (`.lotan/`)
 never matches a symlink. git can never track such a path, so treat it as
 ignored (local) without asking git.
+
+## A temp-dir checkout in a test is a consumer
+
+Only the Lotan source checkout (payload marker plus a `tehomio/lotan` remote)
+keeps its asset roots in the checkout. Every other repository, including a
+`t.TempDir()` checkout that commits `.lotan/`, resolves its core ladder,
+lifecycle core and supervisor scripts under `$HOME/.lotan/user-assets`
+(`assetroots.Resolve`, `config.LifecycleOptions`). A test that needs a core
+file must set a private `HOME` and write it there (see
+`mirrorCoreToUserCore` in `internal/cli/verify_cmd_test.go`), or the code reads
+the suite home and the test silently finds no ladder.

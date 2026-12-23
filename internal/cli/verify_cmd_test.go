@@ -30,6 +30,39 @@ func verifyEnv(t *testing.T) (repo, home string) {
 	return repo, home
 }
 
+// mirrorCoreToUserCore copies the checkout's .lotan/ core into the user core
+// (~/.lotan/user-assets): a consumer repository's tier ladder and lifecycle
+// core are read there (assetroots.Resolve), never from its checkout.
+func mirrorCoreToUserCore(t *testing.T, repo string) {
+	t.Helper()
+	layout, err := config.ResolveLayout(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(repo, ".lotan")
+	err = filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(repo, path)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(layout.UserCoreRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(dst, data, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func targetFor(t *testing.T, repo string, user bool) install.Target {
 	t.Helper()
 	tg, _, err := resolveInstallTargets(options{repo: repo}, user)
@@ -567,6 +600,7 @@ func tiersVerifyRepo(t *testing.T) (repo string, personas int) {
 	writeStatusTiersFile(t, repo, ".lotan/adapters/adapter.toml", syntheticAdapterManifest(statusTiersPersonas...))
 	writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", ladder.String())
 	writeStatusTiersFile(t, repo, ".agents/lotan.toml", "[usage]\nauth_keys = [\"anthropic\"]\n")
+	mirrorCoreToUserCore(t, repo)
 	return repo, len(statusTiersPersonas)
 }
 
@@ -677,6 +711,7 @@ func TestVerifyChecksTheTierBindingsAgainstTheHarnessCatalog(t *testing.T) {
 		if err := os.WriteFile(bad, []byte("[tiers.frontier.anthropic]\nmodel = \"m\"\neffort = \"high\"\n[personas.architect]\ntier = \"nowhere\"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		mirrorCoreToUserCore(t, repo)
 		code, out, _ := runCapture(t, "--repo", repo, "verify")
 		if code != exitDrift || !strings.Contains(out, "tiers: error: ") {
 			t.Errorf("code = %d, want %d with a tiers: error: line:\n%s", code, exitDrift, out)
@@ -782,6 +817,7 @@ func piSettingsRepo(t *testing.T) string {
 	writeStatusTiersFile(t, repo, ".lotan/adapters/adapter.toml", piSettingsAdapter)
 	writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", piSettingsLadder)
 	writeStatusTiersFile(t, repo, ".pi/persona-profiles/claude.json", piSettingsProfile)
+	mirrorCoreToUserCore(t, repo)
 	return repo
 }
 
@@ -845,6 +881,7 @@ func TestVerifyChecksPiSettingsActivation(t *testing.T) {
 		}
 		writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", ladder)
 		writeStatusTiersFile(t, repo, ".agents/lotan.toml", "[usage]\nauth_keys = [\"anthropic\", \"google-ai-ultra\"]\n")
+		mirrorCoreToUserCore(t, repo)
 		code, got := piSettingsFindings(t, repo)
 		if code != exitDrift || len(got) != 1 || !strings.Contains(got[0].Detail, "no build-orchestrator route for auth_keys provider(s) google-ai-ultra") {
 			t.Fatalf("code = %d findings = %+v, want %d with one finding naming the unroutable google-ai-ultra auth_keys provider", code, got, exitDrift)

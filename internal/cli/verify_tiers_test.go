@@ -266,6 +266,7 @@ func TestAnUntieredPersonaIsAConfigurationError(t *testing.T) {
 		t.Fatal("fixture: the ladder still tiers " + untiered)
 	}
 	writeStatusTiersFile(t, repo, ".lotan/adapters/tiers.toml", ladder)
+	mirrorCoreToUserCore(t, repo)
 	marker := stubPi(t, tiersStubHeader)
 
 	code, out, _ := runCapture(t, "--repo", repo, "verify")

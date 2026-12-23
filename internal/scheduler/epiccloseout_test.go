@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tehomio/lotan/internal/assetroots"
 	"github.com/tehomio/lotan/internal/beads"
 	"github.com/tehomio/lotan/internal/closeout"
 	"github.com/tehomio/lotan/internal/config"
@@ -383,9 +382,8 @@ func TestWorkflowReleaseModeWaitsFailsAndRecovers(t *testing.T) {
 	coAssertClosed(t, w, "tevel-e")
 }
 
-// coLocalRelease gives w the user's private home layers: ~/.lotan and
-// ~/.lotan/repos/key under a private HOME, wired in as the scheduler's
-// roots. global is written to ~/.lotan/lifecycle.toml (nothing when empty).
+// coLocalRelease gives w a private HOME whose user layer
+// (~/.lotan/overlay/lifecycle.toml) holds global (nothing when empty).
 func coLocalRelease(t *testing.T, w *world, global string) {
 	t.Helper()
 	home := t.TempDir()
@@ -393,18 +391,42 @@ func coLocalRelease(t *testing.T, w *world, global string) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	globalDir := filepath.Join(home, ".lotan")
-	repoHome := filepath.Join(globalDir, "repos", "key")
-	if err := os.MkdirAll(repoHome, 0o700); err != nil {
+	if global != "" {
+		coWritePrivate(t, filepath.Join(home, ".lotan", "overlay", "lifecycle.toml"), global)
+	}
+}
+
+// coWritePrivate writes body to path under 0700 directories, 0600.
+func coWritePrivate(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if global != "" {
-		if err := os.WriteFile(filepath.Join(globalDir, "lifecycle.toml"), []byte(global), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	repo := w.S.Config.RepoRoot
-	w.S.Roots = &assetroots.Roots{RepoRoot: repo, CoreRoot: repo, GlobalDir: globalDir, RepoHomeDir: repoHome}
+}
+
+// TestReleaseAndAcceptanceReadTheRepositoryUserLayer: the closeout's
+// [release] and [acceptance] policies come from the repository's own user
+// layer, <RepoLayerDir>/lifecycle.toml (config.LifecycleOptions).
+func TestReleaseAndAcceptanceReadTheRepositoryUserLayer(t *testing.T) {
+	w := coWorld(t, "", "0\n", []string{"tevel-e"})
+	coLocalRelease(t, w, "")
+	layout, err := config.ResolveLayout(w.S.Config.RepoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coWritePrivate(t, filepath.Join(layout.RepoLayerDir, "lifecycle.toml"),
+		"[release]\nmode = 'command'\ncommand = 'probe'\n[acceptance]\nmode = 'required'\n")
+	rel, err := w.S.resolveRelease(nil)
+	if err != nil || rel.Value != "command" {
+		t.Fatalf("release = %+v, %v; want the repository layer's command mode", rel, err)
+	}
+	acc, err := w.S.resolveAcceptance(nil)
+	if err != nil || acc.Mode.Value != "required" {
+		t.Fatalf("acceptance = %+v, %v; want the repository layer's required mode", acc, err)
+	}
 }
 
 func TestCommandReleaseModeFollowsTheProbeExit(t *testing.T) {
@@ -477,16 +499,17 @@ func TestCommandReleaseFromTheRepositoryNeverRuns(t *testing.T) {
 }
 
 func TestStealthCloseoutNeverReadsTheCheckoutLifecycle(t *testing.T) {
-	// Roots == nil is the unresolved-roots fallback; in stealth it must still
-	// not read .agents/lifecycle.toml from the (untrusted) checkout: the
-	// malformed file below would fail the release resolution if it were read.
+	// Under the trusted local [repo] mode = "stealth" the closeout must not
+	// read .agents/lifecycle.toml from the (untrusted) checkout: the malformed
+	// file below would fail the release resolution if it were read.
 	w := coWorld(t, "[release\n", "0\n", []string{"tevel-e"})
 	w.S.Config.Repo.Mode = config.RepoModeStealth
-	home := t.TempDir()
-	if err := os.Chmod(home, 0o700); err != nil {
+	coLocalRelease(t, w, "")
+	layout, err := config.ResolveLayout(w.S.Config.RepoRoot)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	coWritePrivate(t, layout.LocalConfigPath, "[repo]\nmode = \"stealth\"\n")
 	coMerge(w, "tevel-e", "", "m1")
 	coPass(t, w, "tevel-e")
 	coAssertClosed(t, w, "tevel-e")

@@ -1,8 +1,8 @@
 package harness
 
 // claudeAdapter is Claude Code. Bedrock and Vertex providers select the
-// matching CLAUDE_CODE_USE_* mode; a stealth launch adds the rendered
-// .claude directory (subagents and skills) to the session.
+// matching CLAUDE_CODE_USE_* mode; a consumer launch adds the rendered
+// .claude directory (subagents and skills), when it exists, to the session.
 type claudeAdapter struct{}
 
 func (claudeAdapter) Kind() HarnessKind { return KindClaude }

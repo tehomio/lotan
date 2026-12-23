@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -28,7 +27,6 @@ import (
 	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/errs"
 	"github.com/tehomio/lotan/internal/events"
-	"github.com/tehomio/lotan/internal/fspath"
 	"github.com/tehomio/lotan/internal/lifecycleconfig"
 	"github.com/tehomio/lotan/internal/model"
 	"github.com/tehomio/lotan/internal/refresh"
@@ -246,38 +244,16 @@ func (s *Scheduler) clearCloseout(epic, reason string, out *epicCloseOutcome) er
 	return nil
 }
 
-// resolveRelease is the [release] policy for labels. In stealth the checkout
-// is untrusted and never read: the repository layer and its overlay are
-// skipped whether or not the scheduler carries resolved roots.
+// resolveRelease is the [release] policy for labels over the repository's
+// lifecycle layers (config.LifecycleOptions): the core, the user layers and,
+// unless the trusted local [repo] mode is "stealth", the checkout.
 func (s *Scheduler) resolveRelease(labels []string) (lifecycleconfig.Release, error) {
-	repo := s.Config.RepoRoot
-	stealth := s.Config.Repo.Mode == config.RepoModeStealth
-	switch {
-	case s.Roots != nil:
-		repoRoot := repo
-		if stealth {
-			repoRoot = ""
-		}
-		return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{
-			CoreRoot:    s.Roots.CoreRoot,
-			GlobalDir:   s.Roots.GlobalDir,
-			RepoRoot:    repoRoot,
-			RepoHomeDir: s.Roots.RepoHomeDir,
-			Labels:      labels,
-		})
-	case stealth:
-		layout, err := config.ResolveLayout(repo)
-		if err != nil {
-			return lifecycleconfig.Release{}, err
-		}
-		return lifecycleconfig.ResolveReleaseLayered(lifecycleconfig.ResolveOptions{
-			CoreRoot:    config.UserAssetsDir(layout.HomeDir),
-			GlobalDir:   filepath.Join(layout.HomeDir, fspath.AppDirName),
-			RepoHomeDir: layout.RepoDir,
-			Labels:      labels,
-		})
+	opts, err := config.LifecycleOptions(s.Config.RepoRoot)
+	if err != nil {
+		return lifecycleconfig.Release{}, err
 	}
-	return lifecycleconfig.ResolveRelease(repo, labels)
+	opts.Labels = labels
+	return lifecycleconfig.ResolveReleaseLayered(opts)
 }
 
 // closeoutAwareHold wraps the tick's OpenSpec guard for one close plan: an

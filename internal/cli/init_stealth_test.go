@@ -56,8 +56,10 @@ func TestInitStealthLeavesTheCheckoutClean(t *testing.T) {
 		t.Fatalf("tracker %s, doc %+v", trackerDirFor(cfg), doc)
 	}
 	env := workerExtraEnv(cfg, nil)
+	if _, ok := env["LOTAN_STEALTH"]; ok {
+		t.Errorf("worker env carries the retired LOTAN_STEALTH: %v", env)
+	}
 	for k, v := range map[string]string{
-		"LOTAN_STEALTH":       "1",
 		"BEADS_DIR":           filepath.Join(doc.TrackerDir, ".beads"),
 		"LOTAN_ASSETS_ROOT":   userAssets,
 		"LOTAN_RENDERED_ROOT": doc.RenderedRoot,

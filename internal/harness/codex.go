@@ -2,8 +2,8 @@ package harness
 
 // codexAdapter is the Codex CLI. A resolved model and effort are passed as
 // config overrides (-c), Azure and OpenAI-compatible providers through
-// OPENAI_* variables, and a stealth launch exposes the rendered .codex
-// directory as CODEX_HOME.
+// OPENAI_* variables, and a consumer launch exposes the rendered .codex
+// directory, when it exists, as CODEX_HOME.
 type codexAdapter struct{}
 
 func (codexAdapter) Kind() HarnessKind { return KindCodex }

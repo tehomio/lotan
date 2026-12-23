@@ -2,7 +2,7 @@
 // the scheduler's [worker] command is templated and launched for
 // pi, claude, codex or a generic agent, which environment an enterprise
 // [providers.<name>] binding needs (Bedrock, Vertex, Azure OpenAI, a proxy),
-// and where a stealth repository's rendered directories are mounted.
+// and where a consumer repository's rendered directories are mounted.
 //
 // internal/config owns the leaf command rules ([worker] command validation)
 // and imports nothing from this package; this package imports config, tiers
@@ -50,8 +50,8 @@ type LaunchContext struct {
 	Model, Effort, Provider, Persona string
 	// ExternalRef is the bead's external tracker reference ("" when none).
 	ExternalRef string
-	// Roots locates a stealth repository's core and rendered assets; the zero
-	// value, or a committed repository, adds no mount.
+	// Roots locates a consumer repository's core and rendered assets; the zero
+	// value, or the source checkout, adds no mount.
 	Roots assetroots.Roots
 	// ProviderConfig is the merged [providers.<Provider>] binding, nil when
 	// the ladder declares none.
@@ -119,13 +119,53 @@ func build(tmpl []string, fields map[string]string, flags []string, env map[stri
 	return argv, env, nil
 }
 
-// stealthDir is the path of rel under the rendered root of a stealth launch;
-// "" for a committed repository.
+// stealthDir is the path of rel under the rendered root of a consumer launch
+// when it exists; "" for the source checkout or a rendered path that is
+// missing (a consumer not yet rendered launches as it would without one).
 func stealthDir(lc LaunchContext, rel string) string {
 	if !lc.Roots.Stealth || lc.Roots.RenderedRoot == "" {
 		return ""
 	}
-	return filepath.Join(lc.Roots.RenderedRoot, filepath.FromSlash(rel))
+	p := filepath.Join(lc.Roots.RenderedRoot, filepath.FromSlash(rel))
+	if info, err := os.Stat(p); err != nil || !info.IsDir() {
+		return ""
+	}
+	return p
+}
+
+// renderedSkills is one path per rendered skill of a consumer launch
+// (<rendered>/.agents/skills/<name> holding a SKILL.md), sorted by name,
+// skipping each name the worktree commits itself
+// (<worktree>/.agents/skills/<name>/SKILL.md): Pi keeps the first skill of a
+// name, so offering a duplicate would only warn, and the committed copy wins.
+func renderedSkills(lc LaunchContext) []string {
+	dir := stealthDir(lc, ".agents/skills")
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	worktree := lc.Fields["worktree"]
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		skill := filepath.Join(dir, name)
+		if !isFile(filepath.Join(skill, "SKILL.md")) {
+			continue
+		}
+		if worktree != "" && isFile(filepath.Join(worktree, ".agents", "skills", name, "SKILL.md")) {
+			continue
+		}
+		out = append(out, skill)
+	}
+	return out
+}
+
+func isFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
 }
 
 func (lc LaunchContext) getenv(name string) string {
