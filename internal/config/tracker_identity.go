@@ -29,6 +29,19 @@ const (
 	// UserTrackerConfigHint is how messages name the user layer that sets the tracker shape,
 	// host and port (per repository: ~/.lotan/overlay/repos/<owner>/<repo>/config.toml).
 	UserTrackerConfigHint = "~/.lotan/overlay/config.toml"
+
+	// EnvTrackerIdentity is the tracker shape, host and port the worker launcher resolved from
+	// the user layers, projected into the agent pane because a sandbox masks ~/.lotan (and so
+	// every user layer, which may hold [worker.env] secrets and is never exposed). Its value is
+	// the JSON object TrackerIdentityEnvValue renders: {"shape":"local"} or
+	// {"shape":"server","server_host":"<host>","server_port":<port>}, nothing else. It is part
+	// of the wire contract with agent panes; see launcherTrackerIdentity for when it is honoured.
+	EnvTrackerIdentity = "LOTAN_TRACKER_IDENTITY"
+
+	// envWorkerRun and envWorkerRepo are worker.EnvRun and worker.EnvRepo, the base keys the
+	// worker launcher always exports to its pane (literals: config cannot import worker).
+	envWorkerRun  = "LOTAN_RUN"
+	envWorkerRepo = "LOTAN_REPO"
 )
 
 // TrackerIdentity is a repository's tracker identity: the shape, host and port the user
@@ -46,10 +59,11 @@ type TrackerIdentity struct {
 }
 
 // trackerIdentityKeys is the identity keys as the user layers set them; nil = not set.
+// The json tags are the EnvTrackerIdentity wire form.
 type trackerIdentityKeys struct {
-	Shape      *string `toml:"shape"`
-	ServerHost *string `toml:"server_host"`
-	ServerPort *int64  `toml:"server_port"`
+	Shape      *string `toml:"shape" json:"shape"`
+	ServerHost *string `toml:"server_host" json:"server_host,omitempty"`
+	ServerPort *int64  `toml:"server_port" json:"server_port,omitempty"`
 }
 
 // trackerIdentityKeyNames are the identity keys only a user layer may set, in warning order.
@@ -156,6 +170,8 @@ func joinKeys(keys []string) string {
 //     machine-local <RepoDir>/config.toml), the last setter per key winning. An unset shape is
 //     TrackerShapeLocal. The committed policy, $LOTAN_CONFIG and --config never contribute
 //     [tracker] keys.
+//   - Inside a worker pane the launcher's EnvTrackerIdentity replaces those layers, which the
+//     sandbox masks; it is honoured only as launcherTrackerIdentity describes.
 //   - The tracker directory is TrackerDir's. One under ~/.lotan (the externalized tracker
 //     `lotan init` created) is always local.
 //   - The server shape's database is dolt_database in <tracker dir>/.beads/metadata.json, else
@@ -169,12 +185,20 @@ func ReadTrackerIdentity(repoRoot string) (TrackerIdentity, error) {
 	if err != nil {
 		return TrackerIdentity{}, err
 	}
-	layers, err := layout.layers("")
+	keys, fromLauncher, err := launcherTrackerIdentity(layout)
 	if err != nil {
 		return TrackerIdentity{}, err
 	}
-	var keys trackerIdentityKeys
-	shapeFrom := ""
+	var layers []configLayer
+	shapeFrom := EnvTrackerIdentity
+	if !fromLauncher {
+		// Outside a worker pane, read the user layers. Inside one the launcher already
+		// did, and the sandbox may deny them here, so none is opened.
+		shapeFrom = ""
+		if layers, err = layout.layers(""); err != nil {
+			return TrackerIdentity{}, err
+		}
+	}
 	for _, layer := range layers {
 		if !isTrackerIdentityLayer(layer.kind, false) {
 			continue
@@ -219,6 +243,71 @@ func ReadTrackerIdentity(repoRoot string) (TrackerIdentity, error) {
 		return TrackerIdentity{}, err
 	}
 	return id, nil
+}
+
+// TrackerIdentityEnvValue renders id's shape, host and port as the EnvTrackerIdentity value the
+// worker launcher exports: {"shape":"local"} for the local shape, else
+// {"shape":"server","server_host":...,"server_port":...}. The database is never included (the
+// pane reads it from .beads/metadata.json), and neither is anything else from the user layers.
+func TrackerIdentityEnvValue(id TrackerIdentity) string {
+	value := trackerIdentityKeys{Shape: &id.Shape}
+	if id.Shape == TrackerShapeServer {
+		port := int64(id.ServerPort)
+		value.ServerHost, value.ServerPort = &id.ServerHost, &port
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// launcherTrackerIdentity returns the identity keys of EnvTrackerIdentity when the worker
+// launcher set it for this repository, and ok false (read the user layers) otherwise. It is
+// honoured only inside a worker pane (envWorkerRun set) whose launcher repository
+// (envWorkerRepo) is the same repository as layout's, so an operator's shell export, a
+// pane-inherited value or a command aimed at another repository never overrides the user
+// layers. The launcher always overwrites the key, so in its pane the value is its own. A
+// honoured value that is not exactly one valid identity is a configuration error, never a
+// partial identity.
+func launcherTrackerIdentity(layout Layout) (keys trackerIdentityKeys, ok bool, err error) {
+	value := os.Getenv(EnvTrackerIdentity)
+	launcherRepo := os.Getenv(envWorkerRepo)
+	if value == "" || os.Getenv(envWorkerRun) == "" || launcherRepo == "" {
+		return trackerIdentityKeys{}, false, nil
+	}
+	if launcherRepo != layout.RepoRoot {
+		launcher, err := ResolveLayout(launcherRepo)
+		if err != nil || launcher.RepoKey != layout.RepoKey {
+			return trackerIdentityKeys{}, false, nil
+		}
+	}
+	keys, err = parseTrackerIdentityEnv(value)
+	if err != nil {
+		return trackerIdentityKeys{}, false, errs.Configf("%s (set by the worker launcher): %v", EnvTrackerIdentity, err)
+	}
+	return keys, true, nil
+}
+
+// parseTrackerIdentityEnv decodes an EnvTrackerIdentity value, accepting only the exact bytes
+// TrackerIdentityEnvValue renders for a valid identity: {"shape":"local"} or
+// {"shape":"server","server_host":<host>,"server_port":<port>}. The canonical round trip refuses
+// what encoding/json alone would accept (key case variants, duplicate keys, null values,
+// whitespace), along with unknown keys, trailing data, a missing shape, server keys on the local
+// shape and any identity resolveTrackerIdentity refuses. The message never echoes any part of the
+// value.
+func parseTrackerIdentityEnv(value string) (trackerIdentityKeys, error) {
+	refused := fmt.Errorf(`not exactly {"shape":%q} or {"shape":%q,"server_host":<host>,"server_port":<port>}`,
+		TrackerShapeLocal, TrackerShapeServer)
+	var keys trackerIdentityKeys
+	if err := json.Unmarshal([]byte(value), &keys); err != nil || keys.Shape == nil {
+		return trackerIdentityKeys{}, refused
+	}
+	id, err := resolveTrackerIdentity(keys)
+	if err != nil || TrackerIdentityEnvValue(id) != value {
+		return trackerIdentityKeys{}, refused
+	}
+	return keys, nil
 }
 
 // readTrackerDatabase is dolt_database from the first of paths that exists. A file that is

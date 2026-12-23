@@ -308,13 +308,14 @@ func TestSandboxBwrapHidesPrivateRootsExceptTheRunAllowlist(t *testing.T) {
 // TestSandboxReexposesTheUserLayersReadOnly: inside the masked ~/.lotan a
 // consumer run reads its core and rendered roots, its own repository layer
 // and the user layer's asset directories that exist — read-only, on bwrap and
-// Seatbelt alike — while the user layer's config, a sibling repository's
-// layer and every server token (even one inside a re-exposed layer) stay
-// hidden.
+// Seatbelt alike — while every config.toml (the user layer's and the
+// repository layer's own), a sibling repository's layer and every server token
+// (even one inside a re-exposed layer) stay hidden.
 func TestSandboxReexposesTheUserLayersReadOnly(t *testing.T) {
 	home := fakeHome(t, ".lotan/server.token", ".lotan/config.toml", ".lotan/user-assets/", ".lotan/repos/k/rendered/",
 		".lotan/overlay/config.toml", ".lotan/overlay/skills/", ".lotan/overlay/personas/",
 		".lotan/overlay/repos/acme/app/lifecycle.toml", ".lotan/overlay/repos/acme/app/hub.token",
+		".lotan/overlay/repos/acme/app/config.toml", ".lotan/overlay/repos/acme/app/deploy/",
 		".lotan/overlay/repos/acme/other/")
 	c := filepath.Join(real(t, home), ".lotan")
 	overlay := filepath.Join(c, "overlay")
@@ -326,12 +327,19 @@ func TestSandboxReexposesTheUserLayersReadOnly(t *testing.T) {
 	}
 	readable := []string{
 		filepath.Join(c, "user-assets"), filepath.Join(c, "repos/k/rendered"),
-		filepath.Join(overlay, "skills"), filepath.Join(overlay, "personas"), filepath.Join(overlay, "repos/acme/app"),
+		filepath.Join(overlay, "skills"), filepath.Join(overlay, "personas"),
+		filepath.Join(overlay, "repos/acme/app/lifecycle.toml"), filepath.Join(overlay, "repos/acme/app/deploy"),
+	}
+	repoConfig := filepath.Join(overlay, "repos/acme/app/config.toml")
+	// A symlinked entry in the repository layer never exposes its target.
+	symlinked := filepath.Join(overlay, "repos/acme/app/linked")
+	if err := os.Symlink(filepath.Join(overlay, "repos/acme/other"), symlinked); err != nil {
+		t.Fatal(err)
 	}
 	hidden := []string{
 		overlay, filepath.Join(overlay, "config.toml"), filepath.Join(overlay, "workflows"), filepath.Join(overlay, "scripts"),
 		filepath.Join(overlay, "repos"), filepath.Join(overlay, "repos/acme/other"), filepath.Join(c, "server.token"),
-		filepath.Join(c, "config.toml"),
+		filepath.Join(c, "config.toml"), repoConfig, symlinked,
 	}
 	token := filepath.Join(overlay, "repos/acme/app/hub.token")
 
@@ -344,6 +352,13 @@ func TestSandboxReexposesTheUserLayersReadOnly(t *testing.T) {
 	for _, p := range hidden {
 		if i, m := lastMount(ms, p); i >= 0 && m.op != "--dir" {
 			t.Errorf("bwrap: %s is re-exposed inside the private root: %+v", p, m)
+		}
+	}
+	// No bind exposes the repository layer's config.toml, directly or through
+	// an enclosing directory: it stays absent inside the private tmpfs.
+	for _, m := range ms {
+		if (m.op == "--ro-bind" || m.op == "--bind") && (m.dest == repoConfig || strings.HasPrefix(repoConfig, m.dest+"/")) && strings.HasPrefix(m.dest, c) {
+			t.Errorf("bwrap: %s is exposed by %+v", repoConfig, m)
 		}
 	}
 	if _, m := lastMount(ms, token); m.op != "--ro-bind" || m.src != "/dev/null" {
@@ -364,7 +379,7 @@ func TestSandboxReexposesTheUserLayersReadOnly(t *testing.T) {
 		}
 	}
 	last := profile[strings.LastIndex(profile, "(deny file-read* file-write*\n"):]
-	for _, p := range []string{token, filepath.Join(c, "server.token")} {
+	for _, p := range []string{token, filepath.Join(c, "server.token"), repoConfig} {
 		if !strings.Contains(last, "(literal "+sbString(p)+")") {
 			t.Errorf("seatbelt: %s is not denied last:\n%s", p, last)
 		}

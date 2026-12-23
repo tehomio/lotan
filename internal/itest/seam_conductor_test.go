@@ -593,6 +593,11 @@ func runITCond01DrainToCloseout(t *testing.T, ctx context.Context) {
 	if got := pi.Calls[0].Env["LOTAN_RENDERED_ROOT"]; got == "" || !strings.HasSuffix(got, "/rendered") {
 		t.Errorf("spawned pane LOTAN_RENDERED_ROOT = %q, want non-empty .../rendered", got)
 	}
+	// The pane carries the launcher's tracker identity (no user layer sets
+	// one here, so the built-in local shape), never the layer file itself.
+	if got := pi.Calls[0].Env["LOTAN_TRACKER_IDENTITY"]; got != `{"shape":"local"}` {
+		t.Errorf("spawned pane LOTAN_TRACKER_IDENTITY = %q, want {\"shape\":\"local\"}", got)
+	}
 	spawned1, ok := condFind(w.journal(t, "task-1"), "run.spawned")
 	firstFP := condStr(spawned1, "prompt_fingerprint")
 	if !ok || firstFP == "" {
@@ -1171,14 +1176,25 @@ func runITCond11TrackerIdentityDurabilityGate(t *testing.T, ctx context.Context)
 	}
 	// claim runs the claim-point commit a worker makes and returns its
 	// document and exit code.
-	claim := func() (condTrackerResult, int) {
+	claimArgs := []string{"tracker", "commit", "--point", "claim", "--message", "claim task-1", "--bead", "task-1"}
+	decode := func(res Result) (condTrackerResult, int) {
 		t.Helper()
-		res := e.Lotan(ctx, "tracker", "commit", "--point", "claim", "--message", "claim task-1", "--bead", "task-1")
 		var doc condTrackerResult
 		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
 			t.Fatalf("tracker commit printed %q (stderr %q): %v", res.Stdout, res.Stderr, err)
 		}
 		return doc, res.Code
+	}
+	claim := func() (condTrackerResult, int) {
+		t.Helper()
+		return decode(e.Lotan(ctx, claimArgs...))
+	}
+	// paneClaim runs the claim commit the way a worker pane does: with the
+	// launcher's LOTAN_RUN, LOTAN_REPO and LOTAN_TRACKER_IDENTITY.
+	paneClaim := func(identity string) (condTrackerResult, int) {
+		t.Helper()
+		env := []string{"LOTAN_RUN=task-1", "LOTAN_REPO=" + e.Repo, "LOTAN_TRACKER_IDENTITY=" + identity, bins.Lotan}
+		return decode(e.Run(ctx, e.Repo, "env", append(env, claimArgs...)...))
 	}
 	halted := func(label string, doc condTrackerResult, code int, reason string, calls [][]string) {
 		t.Helper()
@@ -1261,6 +1277,28 @@ func runITCond11TrackerIdentityDurabilityGate(t *testing.T, ctx context.Context)
 	doc, code = claim()
 	if !doc.Durable || !doc.Committed || doc.Pushed || code != 0 || doc.Mode != "external" || commitArgs(doltCalls()) != 1 {
 		t.Errorf("matching server: %+v exit %d calls %v, want one durable commit", doc, code, doltCalls())
+	}
+
+	// A sandboxed pane cannot see ~/.lotan, so the user layers read as absent
+	// (the local shape, a mismatch against this server); the pane resolves the
+	// launcher's LOTAN_TRACKER_IDENTITY instead and commits durably, while the
+	// same value outside a pane (no LOTAN_RUN) is ignored.
+	overlay := filepath.Join(e.Home, ".lotan", "overlay")
+	hiddenOverlay := overlay + ".hidden"
+	if err := os.Rename(overlay, hiddenOverlay); err != nil {
+		t.Fatal(err)
+	}
+	const launched = `{"shape":"server","server_host":"localhost","server_port":3307}`
+	dolt(external, 0)
+	doc, code = paneClaim(launched)
+	if !doc.Durable || !doc.Committed || code != 0 || doc.Mode != "external" {
+		t.Errorf("sandboxed pane with the launcher's identity: %+v exit %d, want one durable commit", doc, code)
+	}
+	dolt(external, 0)
+	doc, code = decode(e.Run(ctx, e.Repo, "env", append([]string{"LOTAN_TRACKER_IDENTITY=" + launched, bins.Lotan}, claimArgs...)...))
+	halted("identity outside a pane", doc, code, "shape-mismatch", [][]string{probe})
+	if err := os.Rename(hiddenOverlay, overlay); err != nil {
+		t.Fatal(err)
 	}
 
 	// A per-repository user layer's local shape beats the user-wide server

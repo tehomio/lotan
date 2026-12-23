@@ -22,6 +22,7 @@ func isolateEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(ConfigPathEnv, "")
 	t.Setenv(WorkerCmdEnv, "")
+	t.Setenv(EnvTrackerIdentity, "")
 }
 
 // privateTempHome is a fresh directory fit to be a HOME: t.TempDir is 0777 before the umask, and

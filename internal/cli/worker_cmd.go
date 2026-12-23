@@ -369,8 +369,11 @@ func isLoopbackTrackerHost(host string) bool {
 // key), then in a consumer repository where the agent finds its assets and
 // tracker (assetroots.Roots.WorkerEnv: LOTAN_ASSETS_ROOT, LOTAN_RENDERED_ROOT,
 // LOTAN_TRACKER_DIR, LOTAN_OPENSPEC_ROOT and an externalized BEADS_DIR), each
-// layer winning over a key of the same name below it. The source checkout
-// with no provider binding gets cfg.Worker.Env unchanged.
+// layer winning over a key of the same name below it, and last, in every
+// scope, config.EnvTrackerIdentity: the tracker shape, host and port this
+// launcher resolved from the user layers, which a sandboxed pane cannot read.
+// It is always written (empty when the identity is invalid) so neither
+// [worker.env] nor an inherited ambient value can stand in for the launcher's.
 func workerExtraEnv(cfg config.Config, records []events.Event) map[string]string {
 	roots, err := assetroots.Load(cfg)
 	stealth := roots.WorkerEnv()
@@ -378,13 +381,14 @@ func workerExtraEnv(cfg config.Config, records []events.Event) map[string]string
 		stealth = nil
 	}
 	harnessEnv := workerHarnessEnv(cfg, roots, records)
-	if len(stealth) == 0 && len(harnessEnv) == 0 {
-		return cfg.Worker.Env
-	}
-	env := make(map[string]string, len(harnessEnv)+len(cfg.Worker.Env)+len(stealth))
+	env := make(map[string]string, len(harnessEnv)+len(cfg.Worker.Env)+len(stealth)+1)
 	maps.Copy(env, cfg.Worker.Env)
 	maps.Copy(env, harnessEnv)
 	maps.Copy(env, stealth)
+	env[config.EnvTrackerIdentity] = ""
+	if id, ok := cfg.Tracker.Identity(); ok {
+		env[config.EnvTrackerIdentity] = config.TrackerIdentityEnvValue(id)
+	}
 	return env
 }
 

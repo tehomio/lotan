@@ -325,7 +325,15 @@ The environment a pane gets is then built in this order, later entries winning:
    local `env` key;
 3. the consumer asset-root variables (`LOTAN_ASSETS_ROOT`,
    `LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR`, `LOTAN_OPENSPEC_ROOT`, and
-   `BEADS_DIR` when the tracker is externalized), in consumer scope.
+   `BEADS_DIR` when the tracker is externalized), in consumer scope;
+4. `LOTAN_TRACKER_IDENTITY`, in every scope: the tracker shape, host and port the
+   launcher resolved from the user layers, as `{"shape":"local"}` or
+   `{"shape":"server","server_host":"...","server_port":N}` (empty when the identity is
+   invalid). A sandbox masks `~/.lotan`, so a pane's `lotan tracker commit` reads this
+   instead of the user layers; `config.toml` itself, which may hold `[worker.env]`
+   secrets, is never bound into a pane. It is honoured only with `LOTAN_RUN` set and
+   `LOTAN_REPO` naming the same repository, and a malformed value is refused as
+   `identity-invalid`.
 
 A `[worker] env` key that matches `[worker.env_policy] deny` is refused at load, naming
 `worker.env.<key>` and not its value. Because that refusal happens at load, a local

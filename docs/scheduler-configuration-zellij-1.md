@@ -153,7 +153,9 @@ The child's environment is layered, later winning: scrubbed ambient,
 harness variables (`harnessEnv`, which therefore wins over a colliding `[worker.env]`
 key), the consumer asset-root variables (`LOTAN_ASSETS_ROOT`,
 `LOTAN_RENDERED_ROOT`, `LOTAN_TRACKER_DIR`, `LOTAN_OPENSPEC_ROOT`, and
-`BEADS_DIR` when the tracker is externalized) in consumer scope, telemetry,
+`BEADS_DIR` when the tracker is externalized) in consumer scope,
+`LOTAN_TRACKER_IDENTITY` (the launcher's tracker shape, host and port; see
+[Tracker identity](#tracker)), telemetry,
 then the
 immutable `TEVEL_SCHEDULER_SPAWN`, `TEVEL_SCHEDULER_USAGE_FILE`,
 `LOTAN_SPAWN_BUDGET_SECONDS` and `LOTAN_PR_BASE_BRANCH`. When
@@ -661,6 +663,14 @@ Go-only (`lotan`). Holds the repository's tracker shape, host and port and the s
   server keys then do nothing). The server shape needs `server_host` and
   `server_port`; a missing, empty or out-of-range one, or an unknown shape, is
   refused at load, naming the key.
+- **Inside a worker pane** the shape, host and port come from
+  `LOTAN_TRACKER_IDENTITY`, which `lotan worker` sets from the user layers it read
+  (`{"shape":"local"}` or `{"shape":"server","server_host":"...","server_port":N}`),
+  and no user layer is opened: a sandbox masks `~/.lotan` (bwrap) or denies its reads
+  (seatbelt), and `config.toml` is never exposed because `[worker.env]` may hold
+  secrets. It is honoured only when `LOTAN_RUN` is set and `LOTAN_REPO` is the same
+  repository (elsewhere it is ignored); a honoured value that is not exactly that
+  object is refused, naming the variable, never applied in part.
 - **The database** is `dolt_database` in bd's `<tracker dir>/.beads/metadata.json`,
   else in the primary checkout's (the parent of the Git common directory), so a
   linked worktree without its own copy still resolves it. A server shape with

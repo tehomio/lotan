@@ -277,10 +277,14 @@ which journals the agent's lifetime and forwards signals.
   Seatbelt, Linux bubblewrap, or an operator command prefix. It denies the
   private `~/.lotan` roots and masks credential locations. Inside that denied
   root it re-exposes, read-only and only when they exist, a consumer's core
-  and rendered asset roots, its own per-repository user layer, and the
-  `skills`, `workflows`, `personas`, and `scripts` directories of
-  `~/.lotan/overlay`. User configuration files, tokens, and other repositories'
-  layers stay masked. On Linux, network
+  and rendered asset roots, the entries of its own per-repository user layer
+  except its `config.toml`, and the `skills`, `workflows`, `personas`, and
+  `scripts` directories of `~/.lotan/overlay`. User configuration files, tokens,
+  and other repositories' layers stay masked: no `config.toml` crosses into the
+  sandbox. `LOTAN_TRACKER_IDENTITY`, which `lotan worker` sets in every pane,
+  carries only the non-secret tracker shape, host, and port, never other
+  `config.toml` entries or secrets.
+  On Linux, network
   `isolated` runs bubblewrap inside rootless `pasta` (passt), which gives each
   agent its own network namespace. Only the `allow_host_ports` loopback ports
   and a loopback user-level `[tracker] server_port` are bridged in, never the local
@@ -975,6 +979,10 @@ unavailable instead of running the agent unsandboxed.
   points and never pushes. `config.ReadTrackerIdentity` locates the tracker
   through `config.TrackerDir` and reads the tracker shape, `server_host`, and `server_port` only from the user configuration
   layers (default `local`) and the Dolt database from bd's `.beads/metadata.json`.
+  Inside a worker pane of the same repository (`LOTAN_RUN` set, `LOTAN_REPO`
+  matching), it takes them from `LOTAN_TRACKER_IDENTITY` and opens no user
+  layer. A value other than the exact JSON form fails as a configuration
+  error, and the message never echoes the value.
   Committed `[tracker]` identity keys and `server_database` in any layer are
   warned about and ignored, so a repository cannot redirect its own tracker.
   An invalid identity fails closed as `identity-invalid` before any `bd`
