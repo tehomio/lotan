@@ -45,6 +45,22 @@ type releaseFlags struct {
 }
 
 func runReleaseSubcommand(argv []string, opts options, stdout, stderr io.Writer) int {
+	if len(argv) > 0 {
+		switch argv[0] {
+		case releasePlanVerb:
+			return runReleasePlan(argv[1:], opts, stdout, stderr)
+		case releaseQualifyVerb:
+			return runReleaseQualify(argv[1:], opts, stdout, stderr)
+		case releaseStatusVerb:
+			return runReleaseStatus(argv[1:], opts, stdout, stderr)
+		case releasePromoteVerb:
+			return runReleasePromote(argv[1:], opts, stdout, stderr)
+		case releaseWaiveVerb:
+			return runReleaseWaive(argv[1:], opts, stdout, stderr)
+		case releaseGoldenVerb:
+			return runReleaseGolden(argv[1:], opts, stdout, stderr)
+		}
+	}
 	values, code, ok := parseReleaseFlags(argv, stdout, stderr)
 	if !ok {
 		return code
@@ -326,9 +342,16 @@ func archiveLifecycleRun(cfg config.Config, st *store.Store, runID string, summa
 }
 
 func releaseUsage(w io.Writer) {
-	if _, err := fmt.Fprintf(w, "usage: %s [options] release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]\n", config.Program); err != nil {
-		return
-	}
+	text := fmt.Sprintf(`usage: %[1]s [options] release [--run RUN] [--reason REASON] [--keep-bead] [--remove-worktree]
+       %[1]s release plan [--hub-repo R] [--local] [--base REF] [--component C] [--propose] [--json]
+       %[1]s release qualify [--hub-repo R] [--plan ID] [--layer 1|2|all] [--rc-bin P] [--rc-server-bin P]
+                             [--approve-model-run] [--max-cost-usd F] [--post] [--json]
+       %[1]s release status [--hub-repo R] [--json]
+       %[1]s release promote --hub-repo R --plan ID [--note TEXT] [--json]
+       %[1]s release waive --hub-repo R --qual ID --head-sha SHA --reason TEXT [--json]
+       %[1]s release golden validate|scaffold|run|graduate [...]
+`, config.Program)
+	_, _ = io.WriteString(w, text)
 }
 func archiveUsage(w io.Writer) {
 	if _, err := fmt.Fprintf(w, "usage: %s [options] archive [--run RUN]\n", config.Program); err != nil {
