@@ -349,6 +349,7 @@ func TestITSup01PluginWiringAndStaticDefects(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/cli/spec.md#Complete production backings in `lotan supervisor run`",
 			"openspec/specs/lotan/cli/spec.md#Fail-fast startup invariant for static defects with non-fatal transient outages",
+			"openspec/specs/lotan/configuration/spec.md#Unified standalone user-global supervisor loader",
 		},
 		Invariant:      "wiring:supervisor-backings",
 		RegressionBead: "lotan-9fmf",
@@ -1093,6 +1094,9 @@ func TestITSup09DefectsPluginCLIAndHostRollback(t *testing.T) {
 			"openspec/specs/lotan/cli/spec.md#Operator defect inspection, ingest, retro, and breaker resume CLI",
 			"openspec/specs/lotan/cli/spec.md#Host pre-upgrade XDG rollback snapshot and autonomous self-rollback CLI",
 			"openspec/specs/lotan/configuration/spec.md#Local-only [supervisor.defects] and [update] rollback/soak policy",
+			"openspec/specs/lotan/cli/spec.md#Unified read-only `lotan supervisor plugins [--json]` command",
+			"openspec/specs/lotan/cli/spec.md#Dedicated read-only `lotan supervisor <verb> [--json]` subcommands for every built-in plugin",
+			"openspec/specs/lotan/configuration/spec.md#Unified local-only built-in supervisor plugin tables",
 		},
 	})
 	w := newSupWorld(t, ctx, nil, nil)
