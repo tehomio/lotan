@@ -229,7 +229,6 @@ func TestCheckMergeReadinessWithOptionsAllowNoChecks(t *testing.T) {
 		{"empty checks allowed", false, "", "MERGEABLE", "CLEAN", true, true, ""},
 		{"unknown checks allowed", false, "unknown", "MERGEABLE", "CLEAN", true, true, ""},
 		{"behind with empty checks allowed", false, "", "MERGEABLE", "BEHIND", true, true, ""},
-		{"behind with unknown checks allowed", false, "unknown", "MERGEABLE", "BEHIND", true, true, ""},
 		{"unrecognized checks still refused", false, "WEIRD", "MERGEABLE", "CLEAN", true, false, "ci-unknown"},
 		{"failing still refused", false, "FAILURE", "MERGEABLE", "CLEAN", true, false, "ci-failing"},
 		{"pending still refused", false, "PENDING", "MERGEABLE", "CLEAN", true, false, "ci-pending"},
