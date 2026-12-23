@@ -242,6 +242,7 @@ func TestSuiteReuseRefusesAnUnknownIdentity(t *testing.T) {
 	}{
 		{"an unknown runner version (dev build)", "1.0", func(o *RunOptions) { o.RunnerVersion = "" }},
 		{"an unknown harness version", "", func(*RunOptions) {}},
+		{"no explicit --model", "1.0", func(o *RunOptions) { o.Model = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := corpusRoot(t)
@@ -273,34 +274,22 @@ func TestSuiteReuseRefusesAnUnknownIdentity(t *testing.T) {
 // @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan skill eval` reuses verified passing per-skill results
 func TestScoreSuiteFailsOnReuseIdentityMismatch(t *testing.T) {
 	root := gitCorpus(t)
-	base := named(t, "base", SuiteOptions{Root: root, NoReuse: true})
-	ro := reuseRun(modelRunner("1.0", nil))
-	ro.Model = ""
-	if _, rep := runScore(t, base.Dir, ro); !rep.Passed {
-		t.Fatalf("base suite: %+v", rep)
-	}
-	editFile(t, skillSrc(root, "solo"), "Alone.", "Alone, revised.")
-	gitT(t, root, "commit", "-qam", "solo body")
-
+	base := passingBase(t, root, "base", SuiteOptions{})
 	next := named(t, "next", SuiteOptions{Root: root, ReuseFrom: []string{base.Dir}})
-	other := &fakeRunner{version: "1.0", out: func(s TrialSpec) TrialOutput {
-		o := passing(0)(s)
-		o.Usage.Provider, o.Usage.Model = "acme", "other"
-		return o
-	}}
-	ro = reuseRun(other)
-	ro.Model = ""
-	_, rep := runScore(t, next.Dir, ro)
-	if rep.Passed || len(rep.ReusedSkills) != 4 {
-		t.Fatalf("score passed %t reused %v; want a failing suite with 4 reused skills", rep.Passed, rep.ReusedSkills)
+	if _, rep := runScore(t, next.Dir, reuseRun(modelRunner("1.0", nil))); !rep.Passed || len(rep.ReusedSkills) != 5 {
+		t.Fatalf("reused suite: passed %t reused %v", rep.Passed, rep.ReusedSkills)
+	}
+	editFile(t, filepath.Join(next.Dir, runManifestFile), `"model": "acme/m"`, `"model": ""`)
+	rep, err := ScoreSuite(next.Dir)
+	if err != nil {
+		t.Fatalf("ScoreSuite: %v", err)
+	}
+	if rep.Passed || len(rep.ReusedSkills) != 5 {
+		t.Fatalf("score passed %t reused %v; want a failing suite with 5 reused skills", rep.Passed, rep.ReusedSkills)
 	}
 	for _, s := range rep.Results {
-		reused := s.Evidence.Source == DecisionReused
-		if reused && (s.Passed || s.Reason != ReasonReuseIdentityMismatch) {
+		if s.Passed || s.Reason != ReasonReuseIdentityMismatch {
 			t.Errorf("reused %s: passed %t reason %q, want %q", s.Name, s.Passed, s.Reason, ReasonReuseIdentityMismatch)
-		}
-		if !reused && !s.Passed {
-			t.Errorf("fresh %s failed: %+v", s.Name, s)
 		}
 	}
 }

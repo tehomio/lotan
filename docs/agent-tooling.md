@@ -105,8 +105,10 @@ lotan skill eval score --plan <dir> --json        # lotan.skill.eval.suite.score
   never reused, and a failed skill reruns all of its cases, never only the
   failing case. Any doubt (a missing or unparsable record or manifest, a
   digest mismatch, an unknown harness or runner version such as a dirty dev
-  build, mixed models) means the skill runs again. `--no-reuse` forces a full
-  run. Reused skills run no trial and spend nothing against the cap.
+  build, an omitted `--model`, mixed models) means the skill runs again. Pass
+  an explicit `--model <provider>/<model>` to `eval run` for reuse to happen;
+  runs without `--model` never stage or reuse candidates. `--no-reuse` forces
+  a full run. Reused skills run no trial and spend nothing against the cap.
 - `run` refuses without `--approve-model-run` (exit `2`). `--parallel N`
   (`1..8`, default `1`) bounds concurrent trials. `--max-cost-usd F` fails
   closed: spend is priced from Pi usage and `internal/pricing`, an unpriced

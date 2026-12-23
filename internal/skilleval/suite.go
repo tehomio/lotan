@@ -822,38 +822,10 @@ func scoreReused(suiteDir string, suite *SuitePlan, e SuiteSkillEntry, run *Suit
 	}
 	s := suiteSkillScore(e.Name, sr, Evidence{Source: DecisionReused, Suite: m.Suite, Commit: m.SuiteCommit, CompletedAt: m.CompletedAt})
 	match := m.Identity.known() && m.Identity == run.Identity
-	if match && run.Identity.Model == "" {
-		match = sameFreshModel(suiteDir, suite, run, dir)
-	}
 	if !match {
 		s.Passed, s.Reason = false, ReasonReuseIdentityMismatch
 	}
 	return s, nil
-}
-
-// sameFreshModel reports, for a run without --model, whether every fresh
-// trial of this suite reported the model the reused evidence ran on. A
-// suite that ran no fresh trial has nothing to compare.
-func sameFreshModel(suiteDir string, suite *SuitePlan, run *SuiteRunManifest, reusedDir string) bool {
-	want, _, ok := candidateModels(reusedDir)
-	if !ok {
-		return false
-	}
-	for _, e := range suite.Skills {
-		if d, _ := run.decision(e.Name); d.Decision != DecisionRun {
-			continue
-		}
-		trial, _, err := observedModels(filepath.Join(suiteDir, filepath.FromSlash(e.Dir)))
-		if err != nil {
-			return false
-		}
-		for m := range trial {
-			if m != want {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // failingCases are the case IDs of with_skill trials that did not pass.

@@ -56,8 +56,8 @@ type ReuseCandidate struct {
 }
 
 // RunIdentity is everything about a run, beyond the plan, that can change a
-// trial's result. An empty Harness, Runner, PiFlags or Credentials is
-// unknown, and an unknown identity never reuses.
+// trial's result. An empty Model, JudgeModel, Harness, Runner, PiFlags or
+// Credentials is unknown, and an unknown identity never reuses.
 type RunIdentity struct {
 	Model           string `json:"model"`
 	JudgeModel      string `json:"judge_model"`
@@ -70,7 +70,7 @@ type RunIdentity struct {
 }
 
 func (id RunIdentity) known() bool {
-	return id.Harness != "" && id.Runner != "" && id.PiFlags != "" && id.Credentials != ""
+	return id.Model != "" && id.JudgeModel != "" && id.Harness != "" && id.Runner != "" && id.PiFlags != "" && id.Credentials != ""
 }
 
 // runIdentity is this run's identity, read after preflight (which records
