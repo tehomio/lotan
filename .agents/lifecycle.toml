@@ -1,3 +1,8 @@
+[quality_gates]
+test = "mise run go:test && mise run hubui:test"
+lint = "mise run go:lint"
+format = "mise run go:format"
+
 [release]
 mode = "release-please"
 release_pr_merge = "auto"
