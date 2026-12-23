@@ -94,6 +94,9 @@ type DefectBeads interface {
 	FileDefectBead(ctx context.Context, t DefectsTarget, spec DefectBeadSpec) (string, error)
 	// DefectBeadClosed reports whether bead id is closed (its fix merged).
 	DefectBeadClosed(ctx context.Context, t DefectsTarget, id string) (bool, error)
+	// AnnotateDefectOrigin records an origin a later pass attributed on the
+	// already-filed bead id exactly as filing would have (AnnotateDefectOrigin).
+	AnnotateDefectOrigin(ctx context.Context, t DefectsTarget, id string, o defects.Origin) error
 }
 
 // DefectsRollback rolls a deploy's runtime back to the soak's previous_sha
@@ -918,6 +921,9 @@ type originContext struct {
 	// defect naming no deploy takes the deploy running then, not now, and
 	// the HEAD fallback never applies.
 	firstSeen time.Time
+	// noStackFrames drops the stack-frame lookup: a defect whose fix bead
+	// is filed may have its file history name the fix.
+	noStackFrames bool
 }
 
 // attributeIn is attribute against oc. A soak oc names (by ID or deploy
@@ -931,7 +937,9 @@ func (r *defectsRun) attributeIn(ctx context.Context, d *hubstore.Defect, oc ori
 	q := DeployOriginQuery{DeploySHA: oc.commit, NoHeadFallback: later}
 	if oc.ev != nil {
 		q.ReleaseVersion = oc.ev.ReleaseVersion
-		q.StackFrames = stackFramesOf(*oc.ev)
+		if !oc.noStackFrames {
+			q.StackFrames = stackFramesOf(*oc.ev)
+		}
 	}
 	soaks, err := r.store.ListDeploySoaks(ctx, r.t.RepoID, defectsSoakScan)
 	if err != nil {
@@ -1216,8 +1224,46 @@ func (r *defectsRun) reattribute(ctx context.Context, d *hubstore.Defect) bool {
 	if !ok {
 		return false
 	}
+	if d.Status != string(defects.DefectOpen) {
+		// Stack frames resolve to the latest commit touching the file now,
+		// which once a fix bead is out may be the fix itself.
+		oc.noStackFrames = true
+	}
+	before := *d
 	r.attributeIn(ctx, d, oc)
-	return d.OriginConfidence != ""
+	if d.OriginConfidence == "" {
+		return false
+	}
+	if d.BeadID != "" && !r.annotateFiledBead(ctx, *d) {
+		// Retry the whole attribution next pass rather than record an
+		// origin the bead does not carry.
+		d.OriginEpic, d.OriginBead = before.OriginEpic, before.OriginBead
+		d.OriginCommit, d.OriginConfidence = before.OriginCommit, before.OriginConfidence
+		return false
+	}
+	return true
+}
+
+// annotateFiledBead records d's newly attributed origin on its already-filed
+// bead (caused-by, metadata.defect_origin, legacy-unattributed), as filing
+// does. It reports false when the bead could not be updated.
+func (r *defectsRun) annotateFiledBead(ctx context.Context, d hubstore.Defect) bool {
+	origin := defects.Origin{
+		Schema: defects.OriginSchema, OriginEpic: d.OriginEpic, OriginBead: d.OriginBead,
+		OriginCommit: d.OriginCommit, OriginConfidence: defects.Confidence(d.OriginConfidence),
+	}
+	if origin.Validate() != nil {
+		// Filing would not have recorded it either.
+		return true
+	}
+	if r.f.Beads == nil {
+		return false
+	}
+	if err := r.f.Beads.AnnotateDefectOrigin(ctx, r.t, d.BeadID, origin); err != nil {
+		logf(r.env, "defects: %s: recording the origin of %s on %s: %v", r.t.RepoID, d.DefectID, d.BeadID, err)
+		return false
+	}
+	return true
 }
 
 // firstFiredContext is the deploy context of d's first firing event row: its

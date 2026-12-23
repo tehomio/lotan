@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/tehomio/lotan/internal/beads"
+	"github.com/tehomio/lotan/internal/defects"
 )
 
 // Originating-epic attribution of runtime defects (lotan.defect.origin/v1).
@@ -477,4 +478,56 @@ func mergeCandidates(subject, prefix string) []string {
 		add(id)
 	}
 	return out
+}
+
+// DefectOriginBeadWriter is the tracker surface AnnotateDefectOrigin writes
+// through; *doltbeads.Client and *beads.CLI implement it.
+type DefectOriginBeadWriter interface {
+	Show(beadID string) (beads.Record, error)
+	AddDep(issueID, dependsOnID, depType string) error
+	SetMetadata(beadID string, metadata json.RawMessage) error
+	AddLabel(beadID, label string) error
+	RemoveLabel(beadID, label string) error
+}
+
+// AnnotateDefectOrigin records origin o on an already-filed defect bead the
+// way filing does: the non-blocking caused-by edge to the originating epic
+// (or bead) for a correlated origin, the metadata.defect_origin key, and the
+// legacy-unattributed label only for the legacy fallback (removed otherwise).
+// An edge the bead already carries is not re-added. Every step is attempted;
+// the joined error reports the ones that failed.
+func AnnotateDefectOrigin(w DefectOriginBeadWriter, beadID string, o defects.Origin) error {
+	var errs []error
+	rec, showErr := w.Show(beadID)
+	for _, target := range OriginCausedBy(o) {
+		if target == beadID || (showErr == nil && slices.Contains(beads.CausedByIDs(rec), target)) {
+			continue
+		}
+		if err := w.AddDep(beadID, target, beads.CausedByDependency); err != nil {
+			errs = append(errs, fmt.Errorf("caused-by %s: %w", target, err))
+		}
+	}
+	if showErr != nil {
+		return errors.Join(append(errs, showErr)...)
+	}
+	meta, err := beads.MergeMetadataJSON(rec.Metadata, defects.OriginMetadataKey, o)
+	if err == nil {
+		err = w.SetMetadata(beadID, meta)
+	}
+	if err != nil {
+		errs = append(errs, fmt.Errorf("metadata: %w", err))
+	}
+	legacy := o.OriginConfidence == defects.ConfidenceLegacy
+	switch has := slices.Contains(rec.Labels, defects.LabelLegacyUnattributed); {
+	case legacy && !has:
+		err = w.AddLabel(beadID, defects.LabelLegacyUnattributed)
+	case !legacy && has:
+		err = w.RemoveLabel(beadID, defects.LabelLegacyUnattributed)
+	default:
+		err = nil
+	}
+	if err != nil {
+		errs = append(errs, fmt.Errorf("label: %w", err))
+	}
+	return errors.Join(errs...)
 }

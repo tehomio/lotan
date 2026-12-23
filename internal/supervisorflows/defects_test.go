@@ -664,11 +664,26 @@ func TestDefectsUnreadableSoakListLeavesAttributionForALaterPass(t *testing.T) {
 			}
 
 			store.err = nil
+			// The filed bead cannot be updated yet: the row stays unattributed
+			// so the next pass retries both.
+			h.beads.AnnotateErr = errors.New("tracker unreachable")
+			h.tick()
+			if d := h.defect(res.Fingerprint); d.OriginConfidence != "" {
+				t.Fatalf("stored origin %q while the bead could not be updated, want it unset", d.OriginConfidence)
+			}
+			h.beads.AnnotateErr = nil
 			h.tick()
 			d := h.defect(res.Fingerprint)
 			if d.OriginEpic != epic || d.OriginCommit != shaDep || d.OriginConfidence != string(defects.ConfidenceCorrelated) {
 				t.Errorf("stored origin after a later pass %q/%q/%q, want %q/%q/%q",
 					d.OriginEpic, d.OriginCommit, d.OriginConfidence, epic, shaDep, defects.ConfidenceCorrelated)
+			}
+			bead := h.beads.Specs()[0]
+			origin := defectOrigin(t, bead)
+			if !slices.Equal(bead.CausedBy, []string{epic}) || origin == nil || origin.OriginEpic != epic ||
+				origin.OriginConfidence != defects.ConfidenceCorrelated || slices.Contains(bead.Labels, defects.LabelLegacyUnattributed) {
+				t.Errorf("filed bead caused-by %v, origin %+v, labels %v after a later pass; want caused-by %s and its correlated defect_origin",
+					bead.CausedBy, origin, bead.Labels, epic)
 			}
 		})
 	}
