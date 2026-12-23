@@ -141,8 +141,8 @@ which journals the agent's lifetime and forwards signals.
   hub push a `question`/`worker-question` wake
   (`Service.SendSupervisorWakeForRepo`) only to supervisors whose token
   covers that client's repository. Taking or returning release ownership pushes
-  an actionable `release-owner`/`release-owner-changed` wake to permitted
-  supervisors.
+  `release-owner`/`release-owner-changed` to permitted supervisors. Freezing
+  another owner's release plan pushes `release-owner`/`release-plan-frozen`.
 - **Alert source to hub.** Grafana Unified Alerting and Alertmanager push
   JSON to `POST /api/v1/alerts/webhook/{source}`
   (`internal/hubserver/alerts_webhook.go`). The hub registers that route only
@@ -187,11 +187,15 @@ which journals the agent's lifetime and forwards signals.
 - **Hub credentials.** `internal/hubserver` authenticates gRPC and HTTP
   callers with a bearer token from a private token file or with per-worker
   tokens. `internal/hubstore` stores token hashes only, each with a `worker`,
-  `admin`, or `supervisor` role. Built-in credentials and unauthenticated calls
-  use reserved actor names (`admin-token-file`, `dashboard`,
-  `insecure-no-auth`, `unauthenticated`), which `MintToken` and
-  `LoadAuthConfig` refuse for tokens. `internal/hubserver` records audit rows
-  without a `Principal` using actor name `unauthenticated` and an empty role.
+  `admin`, or `supervisor` role. Built-in credentials, hub-initiated actors,
+  and unauthenticated calls use reserved actor names (`admin-token-file`,
+  `dashboard`, `insecure-no-auth`, `unauthenticated`, `lotan-server`,
+  `hubsupervisor`, `hubcloseout`, `lotan-server:reconcile`). `MintToken` and
+  `LoadAuthConfig` refuse those names for tokens. `internal/hubserver` records
+  audit rows without a `Principal` as `unauthenticated` with an empty role.
+  Hub-initiated writes attach a reserved hub actor through `WithHubActor` (or
+  `hubstore.DefaultHubActor`), so audit rows are never empty or
+  `unauthenticated`.
   The optional `X-Lotan-Actor` header adds a
   validated `declaredActor` hint to `hub_action_audit` detail and never grants
   authorization. `SupervisorInfo.credential_role` (`proto/lotan/hub/v1/http.proto`)
@@ -384,22 +388,20 @@ which journals the agent's lifetime and forwards signals.
   that runtime, CLI commands use the admin token order. The thin supervisor LLM
   runs `lotan supervisor` subcommands only. It runs no local `gh`, `bd`, `vault`
   or `ssh`, and it holds no Vault token.
-- **Release ownership & hub audit actors.** The supervisor owns a repository's
-  release by default. An admin takes ownership with `lotan release owner take`
+- **Release ownership.** The supervisor owns a repository's release by default.
+  An admin takes ownership with `lotan release owner take`
   (`PUT /api/v1/repos/{repoId}/release-owner`, `internal/hubserver/release_owner.go`)
   and returns it with `return` (`DELETE`). While an admin owns a release, only
-  the owner moves it forward; stopping it and recording facts stay possible. The
-  hub blocks supervisor tokens (`409 release-owned-by-other`) on deploys, manual
-  rollbacks, fix-bead creation for listed epics, PR merge/closeout/update-branch
-  for listed or Release Please PRs, release-plan creation, and healthy soak
-  results; `ReleasePipelineManager` skips automatic admit, staging deploy,
-  promote, and Ring 2 promotion steps and records `waitingReason` on the plan.
-  Manual freeze, qualification evidence recording (auto-advance suppressed),
-  failed-soak rollback and auto-freeze, and reads stay ungated. A non-owner
-  admin receives a conflict warning and audit marker instead. Hub-initiated
-  audit rows always carry a reserved hub actor name (`lotan-server`,
-  `hubsupervisor`, `hubcloseout`, or `lotan-server:reconcile`) and are never
-  empty or `unauthenticated`.
+  the owner advances it; stopping it and recording facts stay ungated. The hub
+  refuses supervisor tokens (`409 release-owned-by-other`) on deploys, manual
+  rollbacks, fix-bead creation for listed epics, and listed or Release Please
+  PR mutations. It also refuses supervisor tokens on release-plan creation and
+  healthy soak reports. A non-owner admin receives a conflict warning and audit
+  marker on those routes and on admin-only release-pipeline mutations.
+  `ReleasePipelineManager` skips automatic admission, Ring 0b staging,
+  promotion, and Ring 2 promotion, and records `waitingReason` on the plan.
+  Manual plan freeze, qualification evidence recording (with auto-advance
+  suppressed), failed-soak rollback and auto-freeze, and reads stay ungated.
 - **Vault lease brokering.** `internal/hubvault` mints a policy-scoped,
   non-renewable token per lease. `internal/hubdispatch` revokes it when the lease
   ends. No supervisor action or flow returns a Vault token to a caller.
@@ -652,17 +654,18 @@ unavailable instead of running the agent unsandboxed.
   and only a person's `release-plan-approve` decision counts as one; a refused
   staging deploy leaves the qualification open and wakes
   `release-staging-blocked` instead of using a cycle.
-- **Release soak freeze.** `HandleSoakFailure` fails closed first: it sets
-  `release_hold` and `patch-only` and freezes the repository's queued plans
-  (`FreezeQueuedReleasePlans`) before anything else. It then rolls the release
-  back once through the lgw5 rollback (`hubserver.PostDeploy`), files and
-  drains a repro-first fix bead with a `caused-by` edge to the originating epic
-  (P0 when the rollback did not verify), audits `release_promo.soak_failed`,
-  and raises the urgent `release-soak-freeze` wake. A missing soak, rollbacker
-  or unverified rollback records `rollback_failed` and keeps every hold for a
-  person. The handler is idempotent and resumes an interrupted run.
-  `HandleSoakHealthy` refuses a Ring 1 promotion already `rolled_back`,
-  `rollback_failed` or `frozen`, so a late healthy report cannot open Ring 2.
+- **Release soak freeze.** Failed soaks are never gated on release ownership.
+  `HandleSoakFailure` fails closed first: it sets `release_hold` and
+  `patch-only` and freezes queued plans (`FreezeQueuedReleasePlans`) before
+  anything else. It then rolls the release back once through
+  `hubserver.PostDeploy`, files and drains a repro-first fix bead linked by
+  `caused-by` to the originating epic, audits `release_promo.soak_failed`, and
+  raises `release-soak-freeze`. A missing soak, missing rollbacker, or
+  unverified rollback records `rollback_failed` (filing the fix bead at P0) and
+  keeps every hold for a person. The handler is idempotent and resumes an
+  interrupted run. `HandleSoakHealthy` refuses a Ring 1 promotion already
+  `rolled_back`, `rollback_failed`, or `frozen`, so a late healthy report
+  cannot open Ring 2.
 - `internal/reload` never re-execs into a binary or configuration that would
   not start.
 - A worker that reports or renews an expired, reassigned, or unknown lease
@@ -718,10 +721,15 @@ unavailable instead of running the agent unsandboxed.
   `release-promote` approval (`release-promote-approval-required`). The merge
   route emits those four reasons as their specific `409` error codes and keeps
   `409 release-train-blocked` for other release-train refusals.
-- A supervisor token calling a release-owned guarded route answers
-  `409 release-owned-by-other`, audits `denied`, and acts on nothing. An
-  unreadable release-owner record answers `503` to a supervisor and proceeds
-  with a `release-owner-unreadable` warning for an admin. `PUT
+- **Release ownership.** Release-owner lookups fail closed across routes and
+  background managers. A supervisor token calling a release-owned guarded route
+  answers `409 release-owned-by-other`, audits `denied`, and acts on nothing.
+  An unreadable release-owner record answers `503` to a supervisor and proceeds
+  with a `release-owner-unreadable` warning for an admin. On qualification
+  evidence recording, an unreadable owner record suppresses auto-advance to
+  `promoting` while still storing the qualification. In `ReleasePipelineManager`,
+  an unreadable owner record aborts the repository's reconcile pass or fails
+  `HandleSoakHealthy` without advancing any plan. `PUT
   /api/v1/repos/{repoId}/release-owner` answers `409 owner-changed` when
   `expectedGeneration` does not match the stored generation.
 - Approving a `renovate-merge` card (admin-only
@@ -928,12 +936,15 @@ unavailable instead of running the agent unsandboxed.
   does not stop the others.
 - **Release pipeline.** `ReleasePipelineManager` reconciles each enabled
   repository's live plans oldest first, and a failing repository does not stop
-  the others; its errors are joined. A plan transition re-reads the row and
-  skips the write when another writer moved it, so the next tick sees the new
-  state. A plan that requires staging without a staging adapter or deploy
-  runner wakes `release-staging-blocked`, and an RC failure with no bug bead
-  filed wakes `rc-qualification-failed`. A head move withdraws
-  the plan's pending `release-promote` cards for the old head.
+  the others; its errors are joined. While an admin owns the release, the
+  manager suppresses automatic forward steps and records `waitingReason` on the
+  plan instead of failing or waking. It clears `waitingReason` when ownership
+  returns, the plan advances, or the plan freezes. A plan transition re-reads
+  the row and skips the write when another writer moved it, so the next tick
+  sees the new state. A plan that requires staging without a staging adapter or
+  deploy runner wakes `release-staging-blocked`, and an RC failure with no bug
+  bead filed wakes `rc-qualification-failed`. A head move withdraws the plan's
+  pending `release-promote` cards for the old head.
 - **Forge rate limits.** A `hubforge.Client` keeps one backoff for its whole
   installation. A `429`, a rate-limited `403`, or a near-exhausted
   `X-RateLimit-Remaining` sets it until the forge's reset time. Until then,
@@ -952,8 +963,8 @@ unavailable instead of running the agent unsandboxed.
   the open escalations about the decided card, its target or its bead. A
   worker-question wake is pushed off the client's receive loop; an
   undelivered one is logged at debug level and left to the supervisor's
-  question polling. A `release-owner-changed` wake is best effort and logs
-  delivery errors at debug level. Refreshing `lastActiveAt`
+  question polling. `release-owner-changed` and `release-plan-frozen` wakes are
+  best effort and log delivery errors at debug level. Refreshing `lastActiveAt`
   (`TouchReleaseOwner`) after an owner's own action is also best effort.
 - **Supervisor triage.** `internal/supervisorrun` opens the escalation for a
   judgeable server wake (`JudgeableWakeKinds`) as `triaging`, hidden from the
