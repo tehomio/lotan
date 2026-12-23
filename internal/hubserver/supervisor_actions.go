@@ -2138,6 +2138,8 @@ func (s *Server) handleReleaseTrainOpen(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionReleaseTrainOpen, Target: repo.HubRepoID, Reason: body.Note}
+	unlock := s.lockReleaseState(repo.HubRepoID)
+	defer unlock()
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
@@ -2189,6 +2191,8 @@ func (s *Server) handleReleaseTrainHolds(w http.ResponseWriter, r *http.Request)
 	}
 	ev := AuditEvent{Repo: repo.HubRepoID, Action: actionReleaseTrainHold, Target: repo.HubRepoID, Reason: body.Reason,
 		Detail: map[string]any{"deployHold": body.DeployHold, "releaseHold": body.ReleaseHold, "patchOnly": body.PatchOnly}}
+	unlock := s.lockReleaseState(repo.HubRepoID)
+	defer unlock()
 	rt, err := releaseTrain(r.Context(), st, repo.HubRepoID)
 	if err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
@@ -2705,10 +2709,12 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.Kind == approvalKindReleaseTrain && status == hubstore.ApprovalApproved {
+		unlock := s.lockReleaseState(a.HubRepoID)
 		rt, err := releaseTrain(r.Context(), st, a.HubRepoID)
 		if err == nil {
 			_, err = s.openWindow(r.Context(), st, rt, actor(r), body.Note)
 		}
+		unlock()
 		if err != nil {
 			s.fail(w, r, ev, http.StatusInternalServerError, "internal", "approved, but the capability window did not open: "+err.Error())
 			return

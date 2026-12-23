@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -1384,6 +1385,534 @@ func TestReleasePromotionFailedSoakNeverGatedByReleaseOwner(t *testing.T) {
 	}
 	if p, err := st.GetReleasePlan(ctx, "plan-queued-fail"); err != nil || p.State != hubstore.ReleasePlanFrozen {
 		t.Fatalf("queued plan after failed soak = %+v, %v; want frozen", p, err)
+	}
+}
+
+func TestReleasePromotionSoakHealthyGuards(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+
+	now := time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC)
+	_, base := startServer(t, Options{
+		AuthToken: testToken,
+		Store:     st,
+		Now:       func() time.Time { return now },
+		OnReleaseSoakFailure: func(_ context.Context, _ hubstore.Repo, _ hubstore.ReleasePromotion, _ string) (ReleaseSoakFailureResult, error) {
+			return ReleaseSoakFailureResult{Status: hubstore.ReleasePromoRolledBack}, nil
+		},
+	})
+	sup := mint(t, st, "sup-soak-guard", RoleSupervisor, actionRepo)
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+
+	// 1. Healthy after failed (rolled_back) -> 409, no ring2, plan stays frozen.
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-a", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact, TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanSoaking, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-a", HubRepoID: actionRepo, PlanID: "plan-a",
+		ReleaseTag: "v1.0.0", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-a/soak-result", sup, `{"result":"failed","reason":"5xx spike"}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST soak failed = %d %v, want 200", code, body)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-a/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusConflict || body["error"] != "release-promotion-conflict" {
+		t.Fatalf("healthy after failed = %d %v, want 409 release-promotion-conflict", code, body)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-a"); err != nil || p.Status != hubstore.ReleasePromoRolledBack {
+		t.Fatalf("promo-a after rejected healthy = %+v, %v; want rolled_back", p, err)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-a"); err != nil || pl.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("plan-a after rejected healthy = %+v, %v; want frozen", pl, err)
+	}
+	if _, err := st.GetReleasePromotion(ctx, "promo-a-ring2"); err == nil {
+		t.Fatal("rejected healthy after failed created ring2 promotion")
+	}
+
+	// 2. Healthy on a soaking ring1 promo while release_hold is still engaged -> 409 release-train-blocked.
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-hold", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact, TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanSoaking, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-hold", HubRepoID: actionRepo, PlanID: "plan-hold",
+		ReleaseTag: "v1.0.1", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-hold/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusConflict || body["error"] != "release-train-blocked" {
+		t.Fatalf("healthy under release_hold = %d %v, want 409 release-train-blocked", code, body)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-hold"); err != nil || p.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("promo-hold mutated under release_hold: %+v, %v", p, err)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-hold"); err != nil || pl.State != hubstore.ReleasePlanSoaking {
+		t.Fatalf("plan-hold mutated under release_hold: %+v, %v", pl, err)
+	}
+	if _, err := st.GetReleasePromotion(ctx, "promo-hold-ring2"); err == nil {
+		t.Fatal("healthy under release_hold created ring2 promotion")
+	}
+
+	// Clear release_hold for remaining checks.
+	if err := st.UpsertReleaseTrain(ctx, hubstore.ReleaseTrain{
+		HubRepoID: actionRepo, Mode: hubstore.ModeAcceptingCapabilities, ReleaseHold: false,
+		UpdatedBy: "aaron", UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Healthy on a non-ring1 promotion -> 409 release-promotion-conflict.
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-staging", HubRepoID: actionRepo,
+		ReleaseTag: "v1.0.2", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing0Staging, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-staging/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusConflict || body["error"] != "release-promotion-conflict" {
+		t.Fatalf("healthy on ring0_staging = %d %v, want 409 release-promotion-conflict", code, body)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-staging"); err != nil || p.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("promo-staging mutated: %+v, %v", p, err)
+	}
+
+	// 4. Healthy on a manually frozen plan -> 409 invalid-plan-state; plan stays frozen, promo stays soaking, no ring2.
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-frozen", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact, TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanFrozen, FreezeReason: "manual freeze", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-frozen-plan", HubRepoID: actionRepo, PlanID: "plan-frozen",
+		ReleaseTag: "v1.0.3", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-frozen-plan/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusConflict || body["error"] != "invalid-plan-state" {
+		t.Fatalf("healthy on frozen plan = %d %v, want 409 invalid-plan-state", code, body)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-frozen"); err != nil || pl.State != hubstore.ReleasePlanFrozen {
+		t.Fatalf("plan-frozen mutated: %+v, %v", pl, err)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-frozen-plan"); err != nil || p.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("promo-frozen-plan mutated: %+v, %v", p, err)
+	}
+	if _, err := st.GetReleasePromotion(ctx, "promo-frozen-plan-ring2"); err == nil {
+		t.Fatal("healthy on frozen plan created ring2 promotion")
+	}
+
+	// 5. Happy path on a deploying ring1 promo -> 200, creates pending ring2 and releases plan.
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-ok", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact, TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanPromoting, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-ok", HubRepoID: actionRepo, PlanID: "plan-ok",
+		ReleaseTag: "v1.1.0", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoDeploying,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-ok/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusOK {
+		t.Fatalf("healthy on deploying ring1 = %d %v, want 200", code, body)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-ok"); err != nil || pl.State != hubstore.ReleasePlanReleased {
+		t.Fatalf("plan-ok state = %+v, %v; want released", pl, err)
+	}
+
+	// 6. Repeat healthy is idempotent and does NOT reset an in-progress Ring 2 row (deploying -> pending).
+	ring2, err := st.GetReleasePromotion(ctx, "promo-ok-ring2")
+	if err != nil {
+		t.Fatalf("GetReleasePromotion(promo-ok-ring2): %v", err)
+	}
+	ring2.Status = hubstore.ReleasePromoDeploying
+	ring2.UpdatedAt = now.Add(time.Minute)
+	if _, err := st.UpsertReleasePromotion(ctx, ring2); err != nil {
+		t.Fatal(err)
+	}
+	code, body = apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-ok/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusOK {
+		t.Fatalf("repeat healthy = %d %v, want 200", code, body)
+	}
+	if r2, _ := body["ring2"].(map[string]any); r2["status"] != hubstore.ReleasePromoDeploying {
+		t.Fatalf("repeat healthy ring2 response = %v, want status=deploying", body["ring2"])
+	}
+	if r2, err := st.GetReleasePromotion(ctx, "promo-ok-ring2"); err != nil || r2.Status != hubstore.ReleasePromoDeploying {
+		t.Fatalf("promo-ok-ring2 after repeat healthy = %+v, %v; want deploying", r2, err)
+	}
+}
+
+func TestReleasePromotionSoakConcurrentFailedAndHealthySerialized(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+
+	now := time.Date(2026, 5, 2, 13, 0, 0, 0, time.UTC)
+	cbEntered := make(chan struct{})
+	cbRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCB := func() { releaseOnce.Do(func() { close(cbRelease) }) }
+	t.Cleanup(releaseCB)
+
+	_, base := startServer(t, Options{
+		AuthToken: testToken,
+		Store:     st,
+		Now:       func() time.Time { return now },
+		OnReleaseSoakFailure: func(cbCtx context.Context, _ hubstore.Repo, _ hubstore.ReleasePromotion, _ string) (ReleaseSoakFailureResult, error) {
+			close(cbEntered)
+			select {
+			case <-cbRelease:
+			case <-cbCtx.Done():
+				return ReleaseSoakFailureResult{}, cbCtx.Err()
+			}
+			return ReleaseSoakFailureResult{Status: hubstore.ReleasePromoRolledBack}, nil
+		},
+	})
+	sup := mint(t, st, "sup-soak-race", RoleSupervisor, actionRepo)
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-race", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact, TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanSoaking, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-race", HubRepoID: actionRepo, PlanID: "plan-race",
+		ReleaseTag: "v2.0.0", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	type httpRes struct {
+		code int
+		body map[string]any
+		err  error
+	}
+	doPost := func(reqCtx context.Context, payload string) httpRes {
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-race/soak-result", strings.NewReader(payload))
+		if err != nil {
+			return httpRes{err: err}
+		}
+		req.Header.Set("Authorization", "Bearer "+sup)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return httpRes{err: err}
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		return httpRes{code: resp.StatusCode, body: body}
+	}
+
+	failedDone := make(chan httpRes, 1)
+	go func() {
+		failedDone <- doPost(ctx, `{"result":"failed","reason":"5xx spike"}`)
+	}()
+
+	select {
+	case <-cbEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for OnReleaseSoakFailure callback")
+	}
+
+	healthySent := make(chan struct{})
+	var sentOnce sync.Once
+	healthyCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) {
+			sentOnce.Do(func() { close(healthySent) })
+		},
+	})
+	healthyDone := make(chan httpRes, 1)
+	go func() {
+		healthyDone <- doPost(healthyCtx, `{"result":"healthy"}`)
+	}()
+
+	select {
+	case <-healthySent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out sending concurrent healthy soak-result")
+	}
+	// While failed is still holding the per-repo soak lock inside the callback,
+	// healthy must not have completed.
+	select {
+	case res := <-healthyDone:
+		t.Fatalf("healthy completed before failed finished: code=%d body=%v err=%v", res.code, res.body, res.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	releaseCB()
+
+	var fRes, hRes httpRes
+	select {
+	case fRes = <-failedDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for failed soak-result response")
+	}
+	select {
+	case hRes = <-healthyDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for healthy soak-result response")
+	}
+
+	if fRes.err != nil || fRes.code != http.StatusOK {
+		t.Fatalf("failed soak-result = %d %v (err=%v), want 200", fRes.code, fRes.body, fRes.err)
+	}
+	if hRes.err != nil || hRes.code != http.StatusConflict || hRes.body["error"] != "release-promotion-conflict" {
+		t.Fatalf("concurrent healthy soak-result = %d %v (err=%v), want 409 release-promotion-conflict", hRes.code, hRes.body, hRes.err)
+	}
+
+	if p, err := st.GetReleasePromotion(ctx, "promo-race"); err != nil || p.Status != hubstore.ReleasePromoRolledBack {
+		t.Fatalf("promo-race final state = %+v, %v; want rolled_back", p, err)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-race"); err != nil || pl.State != hubstore.ReleasePlanFrozen || pl.FreezeReason == "" {
+		t.Fatalf("plan-race final state = %+v, %v; want frozen with freeze_reason", pl, err)
+	}
+	if _, err := st.GetReleasePromotion(ctx, "promo-race-ring2"); err == nil {
+		t.Fatal("concurrent healthy created promo-race-ring2 despite failed soak")
+	}
+	if rt, err := st.GetReleaseTrain(ctx, actionRepo); err != nil || !rt.ReleaseHold || rt.Mode != hubstore.ModePatchOnly {
+		t.Fatalf("release train final state = %+v, %v; want release_hold=true mode=patch_only", rt, err)
+	}
+}
+
+func TestReleasePromotionSoakHealthyForeignRing2Collision(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+	if err := st.UpsertRepo(ctx, hubstore.Repo{HubRepoID: "org/other", RepoName: "org/other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 5, 2, 14, 0, 0, 0, time.UTC)
+	_, base := startServer(t, Options{
+		AuthToken: testToken,
+		Store:     st,
+		Now:       func() time.Time { return now },
+	})
+	sup := mint(t, st, "sup-ring2-collision", RoleSupervisor, actionRepo)
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+
+	// Seed a foreign-repo promotion occupying "<promo>-ring2".
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-collide-ring2", HubRepoID: "org/other",
+		ReleaseTag: "v9.0.0", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing2Fleet, Status: hubstore.ReleasePromoPending,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-collide", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact, TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanSoaking, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-collide", HubRepoID: actionRepo, PlanID: "plan-collide",
+		ReleaseTag: "v1.2.0", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/release-promotions/promo-collide/soak-result", sup, `{"result":"healthy"}`)
+	if code != http.StatusConflict || body["error"] != "release-promotion-conflict" {
+		t.Fatalf("healthy with foreign ring2 collision = %d %v, want 409 release-promotion-conflict", code, body)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-collide"); err != nil || p.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("promo-collide mutated on collision: %+v, %v", p, err)
+	}
+	if pl, err := st.GetReleasePlan(ctx, "plan-collide"); err != nil || pl.State != hubstore.ReleasePlanSoaking {
+		t.Fatalf("plan-collide mutated on collision: %+v, %v", pl, err)
+	}
+	if r2, err := st.GetReleasePromotion(ctx, "promo-collide-ring2"); err != nil || r2.HubRepoID != "org/other" {
+		t.Fatalf("foreign promo-collide-ring2 mutated: %+v, %v", r2, err)
+	}
+}
+
+type blockingPlanStore struct {
+	hubstore.Store
+	blockPlanID string
+	entered     chan struct{}
+	release     chan struct{}
+	once        sync.Once
+}
+
+func (b *blockingPlanStore) GetReleasePlan(ctx context.Context, planID string) (hubstore.ReleasePlan, error) {
+	if planID == b.blockPlanID {
+		first := false
+		b.once.Do(func() { first = true })
+		if first {
+			close(b.entered)
+			select {
+			case <-b.release:
+			case <-ctx.Done():
+			}
+		}
+	}
+	return b.Store.GetReleasePlan(ctx, planID)
+}
+
+func TestReleasePlanFreezeAndSoakHealthySerialized(t *testing.T) {
+	ctx := context.Background()
+	st := NewNotifyStore(openTestStore(t))
+	seedRepo(t, st)
+
+	now := time.Date(2026, 5, 2, 15, 0, 0, 0, time.UTC)
+	bst := &blockingPlanStore{
+		Store:       st,
+		blockPlanID: "plan-freeze-race",
+		entered:     make(chan struct{}),
+		release:     make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	releaseFreeze := func() { releaseOnce.Do(func() { close(bst.release) }) }
+	t.Cleanup(releaseFreeze)
+
+	_, base := startServer(t, Options{
+		AuthToken: testToken,
+		Store:     bst,
+		Now:       func() time.Time { return now },
+	})
+	sup := mint(t, st, "sup-freeze-race", RoleSupervisor, actionRepo)
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+
+	if _, err := st.PutReleasePlan(ctx, hubstore.ReleasePlan{
+		PlanID: "plan-freeze-race", HubRepoID: actionRepo,
+		Archetype: hubstore.ReleaseArchetypeVersionedArtifact, TrainKind: hubstore.ReleaseTrainKindBatchable,
+		State: hubstore.ReleasePlanSoaking, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertReleasePromotion(ctx, hubstore.ReleasePromotion{
+		PromoID: "promo-freeze-race", HubRepoID: actionRepo, PlanID: "plan-freeze-race",
+		ReleaseTag: "v2.1.0", CommitSHA: sha,
+		Ring: hubstore.ReleaseRing1ProdSoak, Status: hubstore.ReleasePromoSoaking,
+		StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	type httpRes struct {
+		code int
+		body map[string]any
+		err  error
+	}
+	doPost := func(reqCtx context.Context, path, payload string) httpRes {
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, base+path, strings.NewReader(payload))
+		if err != nil {
+			return httpRes{err: err}
+		}
+		req.Header.Set("Authorization", "Bearer "+sup)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return httpRes{err: err}
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		return httpRes{code: resp.StatusCode, body: body}
+	}
+
+	freezeDone := make(chan httpRes, 1)
+	go func() {
+		freezeDone <- doPost(ctx, actionRepoURL+"/release-plans/plan-freeze-race/freeze", `{"reason":"manual"}`)
+	}()
+
+	select {
+	case <-bst.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for freeze handler to acquire lock")
+	}
+
+	healthySent := make(chan struct{})
+	var sentOnce sync.Once
+	healthyCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) {
+			sentOnce.Do(func() { close(healthySent) })
+		},
+	})
+	healthyDone := make(chan httpRes, 1)
+	go func() {
+		healthyDone <- doPost(healthyCtx, actionRepoURL+"/release-promotions/promo-freeze-race/soak-result", `{"result":"healthy"}`)
+	}()
+
+	select {
+	case <-healthySent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out sending concurrent healthy soak-result")
+	}
+	select {
+	case res := <-healthyDone:
+		t.Fatalf("healthy completed while freeze held release-state lock: code=%d body=%v err=%v", res.code, res.body, res.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	releaseFreeze()
+
+	var fRes, hRes httpRes
+	select {
+	case fRes = <-freezeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for freeze response")
+	}
+	select {
+	case hRes = <-healthyDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for healthy soak-result response")
+	}
+
+	if fRes.err != nil || fRes.code != http.StatusOK {
+		t.Fatalf("freeze = %d %v (err=%v), want 200", fRes.code, fRes.body, fRes.err)
+	}
+	if hRes.err != nil || hRes.code != http.StatusConflict || hRes.body["error"] != "invalid-plan-state" {
+		t.Fatalf("concurrent healthy soak-result = %d %v (err=%v), want 409 invalid-plan-state", hRes.code, hRes.body, hRes.err)
+	}
+
+	if pl, err := st.GetReleasePlan(ctx, "plan-freeze-race"); err != nil || pl.State != hubstore.ReleasePlanFrozen || pl.FreezeReason != "manual" {
+		t.Fatalf("plan-freeze-race final state = %+v, %v; want frozen with freeze_reason=manual", pl, err)
+	}
+	if p, err := st.GetReleasePromotion(ctx, "promo-freeze-race"); err != nil || p.Status != hubstore.ReleasePromoSoaking {
+		t.Fatalf("promo-freeze-race final state = %+v, %v; want soaking", p, err)
+	}
+	if _, err := st.GetReleasePromotion(ctx, "promo-freeze-race-ring2"); !errors.Is(err, hubstore.ErrNotFound) {
+		t.Fatalf("promo-freeze-race-ring2 err = %v, want ErrNotFound", err)
 	}
 }
 
