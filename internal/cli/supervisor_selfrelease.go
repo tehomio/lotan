@@ -329,17 +329,66 @@ func (h localReleaseHost) lotan(dir string, args ...string) error {
 	return err
 }
 
-// lotanUser runs the installed binary with its working directory set to a
-// private temporary directory outside any Git repository so scope detection
-// resolves to the user scope (HOME) rather than the supervisor's working
-// directory.
+// userScopeEnvPassthrough is the explicit allowlist of inherited environment
+// variables forwarded to self-release user-scope child commands (`init --yes`
+// and `verify`). Using an allowlist rather than copying os.Environ keeps
+// repository/config selectors (LOTAN_REPO, LOTAN_CONFIG, LOTAN_STATE_DIR,
+// GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_INDEX_FILE, ...) and operator
+// secrets out of process.Options.Env (see internal/process/options_env_guard_test.go).
+var userScopeEnvPassthrough = []string{
+	"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+	"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+	"PI_CODING_AGENT_DIR",
+	"GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+}
+
+func userScopeEnv() map[string]string {
+	env := make(map[string]string, len(userScopeEnvPassthrough))
+	for _, name := range userScopeEnvPassthrough {
+		if value, ok := os.LookupEnv(name); ok {
+			env[name] = value
+		}
+	}
+	return env
+}
+
+// lotanUser runs the installed binary outside any Git repository with a
+// scrubbed environment so scope detection resolves to the user scope (HOME)
+// rather than the supervisor's working directory or $LOTAN_REPO. It passes
+// --json and fails closed if the child does not report scope "user".
 func (h localReleaseHost) lotanUser(args ...string) error {
-	dir, err := os.MkdirTemp("", "lotan-self-release-user-")
+	exe, err := h.exe()
+	if err != nil {
+		return err
+	}
+	base := ""
+	if h.home != "" {
+		base = h.home
+	}
+	dir, err := os.MkdirTemp(base, ".lotan-self-release-user-")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	return h.lotan(dir, args...)
+	argv := append([]string{exe, "--json"}, args...)
+	res, err := h.run.Run(argv, process.Options{
+		Cwd:     dir,
+		Env:     userScopeEnv(),
+		Timeout: 5 * time.Minute,
+	})
+	if err != nil {
+		return err
+	}
+	var doc struct {
+		Scope string `json:"scope"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		return fmt.Errorf("self-release user-scope command returned invalid JSON: %w", err)
+	}
+	if doc.Scope != string(scopeUser) {
+		return fmt.Errorf("self-release user-scope command resolved to scope %q, want %q", doc.Scope, scopeUser)
+	}
+	return nil
 }
 
 func (h localReleaseHost) InitUser(context.Context) error {

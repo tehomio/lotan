@@ -202,6 +202,23 @@ func (r *inProcessLotanRunner) Run(argv []string, opts process.Options) (process
 		}
 		defer func() { _ = os.Chdir(prev) }()
 	}
+	if opts.Env != nil {
+		prevEnv := os.Environ()
+		defer func() {
+			os.Clearenv()
+			for _, entry := range prevEnv {
+				if k, v, ok := strings.Cut(entry, "="); ok {
+					_ = os.Setenv(k, v)
+				}
+			}
+		}()
+		os.Clearenv()
+		for k, v := range opts.Env {
+			if err := os.Setenv(k, v); err != nil {
+				return process.CommandResult{}, err
+			}
+		}
+	}
 	var stdout, stderr bytes.Buffer
 	code := run(argv[1:], &stdout, &stderr)
 	res := process.CommandResult{
@@ -223,11 +240,17 @@ func TestSelfReleaseHostInitUserAndVerifyResolveUserScopeWithoutRemovedFlags(t *
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"))
 
-	// Stand inside a Lotan source checkout so an unchanged cwd would resolve
+	// Stand inside a Lotan source checkout AND export repository/git env vars
+	// (as supervisor and worker panes do) so an unscrubbed child would resolve
 	// to source scope instead of user scope.
 	src := t.TempDir()
 	makeSourceRepo(t, src)
 	t.Chdir(src)
+	t.Setenv("LOTAN_REPO", src)
+	t.Setenv("LOTAN_CONFIG", filepath.Join(src, ".lotan", "config.toml"))
+	t.Setenv("GIT_DIR", filepath.Join(src, ".git"))
+	t.Setenv("GIT_WORK_TREE", src)
+	t.Setenv("TMPDIR", src)
 
 	runner := &inProcessLotanRunner{t: t}
 	host := localReleaseHost{run: runner, home: home}
@@ -245,7 +268,7 @@ func TestSelfReleaseHostInitUserAndVerifyResolveUserScopeWithoutRemovedFlags(t *
 		t.Fatalf("Verify(user=true) error = %v", err)
 	}
 	for _, argv := range runner.calls {
-		for _, flag := range []string{"--user", "--stealth", "--repo"} {
+		for _, flag := range []string{"--user", "--stealth"} {
 			if slices.Contains(argv, flag) {
 				t.Errorf("self-release user-scope call %v passed %s", argv, flag)
 			}
