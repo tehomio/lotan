@@ -90,6 +90,7 @@ func runContract(t *testing.T, open backend) {
 		"release pipeline store":                 testReleasePipeline,
 		"release owner generations":              testReleaseOwnerGenerations,
 		"release owner corrupt record":           testReleaseOwnerCorruptRecord,
+		"release plan conditional state update":  testUpdateReleasePlanIfState,
 	} {
 		t.Run(name, func(t *testing.T) { fn(t, open(t)) })
 	}
@@ -1932,9 +1933,8 @@ func testReleasePipeline(t *testing.T, s Store) {
 	}
 }
 
-func TestUpdateReleasePlanIfState(t *testing.T) {
+func testUpdateReleasePlanIfState(t *testing.T, s Store) {
 	ctx := context.Background()
-	s := sqliteBackend(t)
 	if err := s.UpsertRepo(ctx, Repo{HubRepoID: "o/r"}); err != nil {
 		t.Fatalf("UpsertRepo: %v", err)
 	}
