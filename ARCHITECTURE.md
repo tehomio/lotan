@@ -68,8 +68,8 @@ which journals the agent's lifetime and forwards signals.
 - **Tracker.** `bd` owns bead state. The scheduler keeps no second queue.
   An epic's acceptance state is a versioned JSON document stored in the epic
   bead's `acceptance_json` metadata key (`internal/acceptance`).
-- **Hub store.** `internal/hubstore` persists repositories, drains, leases,
-  token hashes, and supervisor state in SQLite (default) or Postgres.
+- **Hub store.** `internal/hubstore` persists repositories, drains, leases
+  (a `completing` lease also holds the worker's saved report), token hashes, and supervisor state in SQLite (default) or Postgres.
   Supervisor state covers approvals (`hub_approvals`), an action audit log
   (`hub_action_audit`), per-repository release-train holds
   (`hub_release_train`, patch-only unless set otherwise), per-repository
@@ -725,13 +725,20 @@ unavailable instead of running the agent unsandboxed.
 - **Hub dispatch.** `internal/hubdispatch` serializes every store and tracker
   operation under one mutex. It expires unacknowledged and unrenewed leases and
   releases the bead with a handoff note.
+- **Lease reports.** The dispatcher saves a worker's `LeaseReport` on its
+  lease, now `completing`, before it writes to Dolt, so a tracker outage or a
+  hub restart never loses a report. Every dispatch tick re-applies each saved
+  report until the tracker accepts it; every tracker write is safe to repeat.
+  The first saved report wins. A `completing` lease never expires and its bead
+  is not dispatched again. A report for a bead that no longer exists is
+  dropped and the lease released. An operator abort discards the saved report.
 - **Acceptance leases.** The dispatcher leases a finished epic drain's epic
   bead itself with `workflow = "acceptance"`, at most one live lease per
   epic. It writes `running` at the `epic/<id>` tip into `acceptance_json`
   after the claim and before the push, and gives the lease back if that write
   fails. A refused, expired or aborted acceptance lease turns `running` back
   to `pending` so the epic is leased again. A report the hub cannot apply
-  leaves the lease live to expire and re-dispatch; remediation child beads
+  stays saved on the `completing` lease and is retried; remediation child beads
   carry an `acceptance-dedup:` line, so the retry files no duplicates. The
   epic branch tip comes from a cache refreshed in the background from the
   bare mirror, so no Git call runs under the dispatcher's lock, and
@@ -743,8 +750,8 @@ unavailable instead of running the agent unsandboxed.
   actor. A standalone run never inherits `LOTAN_HUB_LEASE`. The hub stays the
   backstop: on a `completed` lease report it closes a non-research bead that
   is still open and leaves a closed bead alone, so a close from both sides is
-  idempotent. If the tracker write fails, the hub logs it and leaves the lease
-  live, and expiry later releases the bead with a handoff note.
+  idempotent. If the tracker write fails, the hub logs it and retries the
+  saved report on the next tick (see **Lease reports**).
 - **Bead create and drain.** A supervisor bead create with a drain writes the
   bead to Dolt and then the drain to the hub store, with no transaction across
   the two stores. If the drain write fails, the bead remains and the request
