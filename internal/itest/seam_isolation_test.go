@@ -710,7 +710,7 @@ func TestITIsoDrainDaemonAndUpDownLifecycle(t *testing.T) {
 // [supervisor.runtime] key.
 var isoDeprecation = regexp.MustCompile(`\[supervisor\.runtime\] (vault_renew_enabled|vault_address|tmp_cleanup_enabled) is deprecated; use (\[supervisor\.[a-z_]+\] [a-z_]+)`)
 
-func TestITIsoConfigPrecedence(t *testing.T) {
+func TestITIso04ConfigAndScope(t *testing.T) {
 	t.Parallel()
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-ISO-04",
@@ -719,9 +719,19 @@ func TestITIsoConfigPrecedence(t *testing.T) {
 			"openspec/specs/lotan/configuration/spec.md#Deprecated `[supervisor.runtime]` Vault and `/tmp` keys warn and fall back",
 			"openspec/specs/lotan/configuration/spec.md#`[supervisor.vault]` and `[supervisor.host_hygiene]` are the single sources of truth",
 			"openspec/specs/lotan/configuration/spec.md#Per-repository `[supervisor.runtime]` layering",
+			"openspec/specs/lotan/cli/spec.md#Auto-scoped multi-repo `lotan supervisor run` and `self-release` conductor rollout",
 		},
 		RegressionBead: "lotan-9fmf",
 	})
+	t.Run("precedence", func(t *testing.T) {
+		runITIso04ConfigPrecedence(t, ctx)
+	})
+	t.Run("scope", func(t *testing.T) {
+		runITIso04OutsideRepoScope(t, ctx)
+	})
+}
+
+func runITIso04ConfigPrecedence(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
 	e.InstallShim("agy", &AgyState{})
@@ -818,16 +828,7 @@ func TestITIsoConfigPrecedence(t *testing.T) {
 	}
 }
 
-func TestITIsoOutsideRepoScope(t *testing.T) {
-	t.Parallel()
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-ISO-05",
-		Boundary: "isolation",
-		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Auto-scoped multi-repo `lotan supervisor run` and `self-release` conductor rollout",
-		},
-		RegressionBead: "lotan-9fmf",
-	})
+func runITIso04OutsideRepoScope(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	alpha, beta := isoSiblingRepo(t, e, "alpha"), isoSiblingRepo(t, e, "beta")
 	e.InstallShim("bd", &BdState{Actor: "itest"})

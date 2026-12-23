@@ -492,7 +492,7 @@ const repoURLPath = "/api/v1/repos/org%2Fapp"
 // TestServeForgeFlagsTurnTheForgeOn starts serve with the --forge-* flags over
 // a loopback fake GitHub: the PR listing is served from REST alone (no mirror
 // clone, gh never run). The list, closeout and merge flow through the compiled
-// binary, and the supervisor-config [forge] table, are covered by IT-HUB-07.
+// binary, and the supervisor-config [forge] table, are covered by IT-HUB-11.
 // @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Pure-Go GitHub REST client and explicit forge activation in `lotan-server`
 func TestServeForgeFlagsTurnTheForgeOn(t *testing.T) {
 	clearForgeEnv(t)

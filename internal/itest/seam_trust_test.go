@@ -66,18 +66,32 @@ func trustDropCommitted(e *Env, path string) {
 
 // ---- IT-TRUST-01 -------------------------------------------------------------
 
-func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
+func TestITTrust01PolicyAndStealth(t *testing.T) {
 	t.Parallel()
-	// itaudit:drift-reviewed=pr-506
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-TRUST-01",
 		Boundary: "trust",
 		SpecRefs: []string{
 			"openspec/specs/lotan/configuration/spec.md#Local-only security trust boundary",
 			"openspec/specs/lotan/tiers/spec.md#Tier ladder keys",
+			"openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation",
+			"openspec/specs/lotan/cli/spec.md#Plain `lotan init` onboards a consumer repository without writing to it",
+			"openspec/specs/lotan/cli/spec.md#`verify` reports leftover committed Lotan assets and misplaced settings",
+			"openspec/specs/lotan/configuration/spec.md#Committed repository settings are optional allowlisted overrides and committed overlays are never read",
+			"openspec/specs/lotan/configuration/spec.md#Misplaced lifecycle tables in a configuration layer are reported",
 		},
 		RegressionBead: "lotan-ffta.1",
 	})
+	t.Run("policy", func(t *testing.T) {
+		runITTrust01CommittedPolicyDefaultDeny(t, ctx)
+	})
+	t.Run("stealth", func(t *testing.T) {
+		runITTrust01StealthZeroCommit(t, ctx)
+	})
+}
+
+func runITTrust01CommittedPolicyDefaultDeny(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	e.InstallShim("bd", &BdState{Actor: "itest"})
 	e.InstallShim("gh", &GhState{})
@@ -152,7 +166,7 @@ func TestITTrust01CommittedPolicyDefaultDeny(t *testing.T) {
 	}
 }
 
-// ---- IT-TRUST-02 -------------------------------------------------------------
+// ---- IT-TRUST-01 (stealth zero-commit) ---------------------------------------
 
 // trustBdTool is the bd shim that also answers `bd init`, which consumer
 // zero-commit onboarding runs once in the private tracker directory.
@@ -198,21 +212,7 @@ func trustTree(t testing.TB, root string) []string {
 	return out
 }
 
-func TestITTrust02ConsumerZeroCommit(t *testing.T) {
-	t.Parallel()
-	// itaudit:drift-reviewed=user-scope-default-install
-	ctx := itest.Register(t, itest.Scenario{
-		ID:       "IT-TRUST-02",
-		Boundary: "trust",
-		SpecRefs: []string{
-			"openspec/specs/lotan/cli/spec.md#Lotan resolves one install scope per invocation",
-			"openspec/specs/lotan/cli/spec.md#Plain `lotan init` onboards a consumer repository without writing to it",
-			"openspec/specs/lotan/cli/spec.md#`verify` reports leftover committed Lotan assets and misplaced settings",
-			"openspec/specs/lotan/configuration/spec.md#Committed repository settings are optional allowlisted overrides and committed overlays are never read",
-			"openspec/specs/lotan/configuration/spec.md#Misplaced lifecycle tables in a configuration layer are reported",
-		},
-		RegressionBead: "lotan-sv0",
-	})
+func runITTrust01StealthZeroCommit(t *testing.T, ctx context.Context) {
 	e := NewEnv(t)
 	installShimAs(e, "bd", trustBdTool, &BdState{Actor: "itest"})
 	e.InstallShim("gh", &GhState{})
