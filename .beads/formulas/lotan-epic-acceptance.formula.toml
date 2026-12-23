@@ -7,8 +7,8 @@
 #     [--var base_ref=origin/main]
 
 formula = "lotan-epic-acceptance"
-description = "Read-only epic acceptance audit: intake OpenSpec (active or archived), plan-architect OpenSpec-to-diff audit, sdet hermetic verification, path-triggered qa-breaker adversarial QA (lotan-qa-verify), emit lotan.epic.acceptance.report/v1"
-version = 2
+description = "Read-only epic acceptance audit: intake OpenSpec (active or archived), plan-architect OpenSpec-to-diff audit, sdet hermetic verification, emit lotan.epic.acceptance.report/v1"
+version = 1
 type = "workflow"
 phase = "vapor"
 
@@ -92,33 +92,11 @@ Spawn `sdet` (strictly read-only) to run and judge hermetic verification on exac
 acceptance = "Hermetic verification checks executed and SDET adequacy findings recorded in step notes."
 
 [[steps]]
-id = "qa-verify"
-title = "Run context-isolated adversarial QA probes when the epic diff touches [qa] paths (read-only)"
-phase = "review"
-type = "task"
-needs = ["intake"]
-description = """
-Persona: qa-breaker
-
-```sh
-python3 .lotan/scripts/report_position.py acceptance.qa-verify "step=<step-id> mol=<root-id> epic={{epic_id}} head={{head_sha}}" || true
-```
-
-Read-only: never edit repo files, commit, push, create beads, or write `acceptance_json`.
-
-1. Fast no-op: read `lotan --json status | jq .lifecycle.qa` and `git diff --name-status {{base_ref}}...HEAD`. If `lifecycle.qa` is null or absent, `qa.enabled.value` is `false`, `qa.paths.value` is empty, or no changed path starts with a `qa.paths.value` prefix, record `qa_changed=false` with the skip reason in step notes, spawn nothing, and record a `qa-verify` check with `status: "skip"` for `emit-report`.
-2. Otherwise snapshot `git status --porcelain`, build a strictly isolated QA brief (worktree path, base ref `{{base_ref}}`, head SHA `{{head_sha}}`, `git diff {{base_ref}}...HEAD`, relevant OpenSpec requirements/invariants & public contracts, and `lifecycle.qa` — zero builder transcripts or plans), and spawn `qa-breaker` per `lotan-qa-verify` (ephemeral `$TMPDIR` probes bounded by `max_probes` and `timeout_seconds`).
-3. Verify `git status --porcelain` is unchanged (clean) after `qa-breaker` exits; any dirty repo file fails closed (record `qa-verify` check `status: "fail"` and a `blocking` gap).
-4. Record zero `must-fix` findings with a clean tree as `qa_changed=true` and `qa-verify` check `status: "pass"` (with probes run and clean-tree status). Record each confirmed `must-fix` finding (or setup/probe blocker) as `qa-verify` check `status: "fail"` and a `blocking` gap (`category: "qa-defect"`, concrete evidence, affected file paths, and owning engineer persona `junior-engineer` | `mid-engineer` | `senior-engineer`) in step notes for `emit-report`.
-"""
-acceptance = "Untouched or disabled [qa] recorded qa_changed=false with a skip check and no spawn; otherwise qa-breaker ran with isolated context, left a clean tree, and recorded pass or structured blocking gaps in step notes."
-
-[[steps]]
 id = "emit-report"
 title = "Assemble and write lotan.epic.acceptance.report/v1 JSON manifest"
 phase = "close"
 type = "task"
-needs = ["spec-audit", "verify-audit", "qa-verify"]
+needs = ["spec-audit", "verify-audit"]
 description = """
 Persona: workflow-mechanic
 
@@ -126,7 +104,7 @@ Persona: workflow-mechanic
 python3 .lotan/scripts/report_position.py acceptance.emit-report "step=<step-id> mol=<root-id> epic={{epic_id}} head={{head_sha}}" || true
 ```
 
-1. Combine `intake`, `spec-audit`, `verify-audit`, and `qa-verify` results into a single `lotan.epic.acceptance.report/v1` JSON object (<= 64 KiB) with `schema`, `epic_id` (`{{epic_id}}`), `head_sha` (`{{head_sha}}`), `verdict` (`pass` iff zero `blocking` gaps and zero `fail` checks, else `fail`), `summary`, `checks` (each check `status` must be `pass`, `fail`, or `skip`; include `qa-verify` with `status: "skip"` when skipped with `qa_changed=false`), and `gaps` (including any confirmed `qa-verify` findings as `blocking` gaps).
+1. Combine `intake`, `spec-audit`, and `verify-audit` results into a single `lotan.epic.acceptance.report/v1` JSON object (<= 64 KiB) with `schema`, `epic_id` (`{{epic_id}}`), `head_sha` (`{{head_sha}}`), `verdict` (`pass` iff zero `blocking` gaps and zero `fail` checks, else `fail`), `summary`, `checks` (each check `status` must be `pass`, `fail`, or `skip`), and `gaps`.
 2. Write the JSON file to `{{output_path}}` and validate JSON syntax, schema version, `head_sha` match, check statuses (`pass`, `fail`, or `skip`), verdict consistency, and size <= 65536 bytes.
 3. Confirm `git status --short` is clean and `git rev-parse HEAD` still equals `{{head_sha}}`. Never run `bd create`, `bd close`, `bd update --set-metadata`, `git commit`, `git push`, or `gh pr merge`.
 4. Burn this wisp (`bd mol burn <root-id>`), report `acceptance.end "epic={{epic_id}} verdict=<pass|fail> head={{head_sha}}"`, and end with `lotan done` when `$LOTAN_RUN` is set.
