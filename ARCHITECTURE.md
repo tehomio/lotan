@@ -625,9 +625,12 @@ unavailable instead of running the agent unsandboxed.
   and never fail the tick.
 - **Disk hygiene.** A disk pass that cannot measure becomes a report error and
   never fails the tick. It keeps the previous disk hold, because an unmeasured
-  disk is no evidence that it recovered. A failed `disk.hold_entered` or
-  `disk.hold_cleared` journal write is also a report error; the hold lives in
-  `disk-state.json`, not in the journal.
+  disk is no evidence that it recovered. Each tick bounds its
+  `scheduler.DiskHygiene` pass to 30 seconds, below the hub lease ack timeout.
+  `internal/disk` enforces per-command deadlines on external cache tools and
+  stops remaining reclaim steps when that deadline expires. A failed
+  `disk.hold_entered` or `disk.hold_cleared` journal write is also a report
+  error; the hold lives in `disk-state.json`, not in the journal.
 - **Vault revocation.** `internal/hubdispatch` revokes a lease's Vault
   accessor on every terminal path: report, abort, refusal, ack timeout, and
   expiry. Revocation and the sweep run after the dispatcher releases its lock,
