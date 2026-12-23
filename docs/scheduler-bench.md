@@ -20,10 +20,11 @@ model call.
 | `internal/evalcore/` | The shared engine: `AssignMatrixTrials`, `PiRunner`, `RunParallel`, the blinded `Judge`, Wilson and pass@k / pass^k statistics |
 | `internal/pricing/` | The versioned USD-per-million-token table (`prices.toml`) |
 | `.agents/benchmarks/golden/` | Lotan's own dataset: `bench.toml`, `tasks/`, `fixtures/`, `snapshots/` |
+| `.agents/benchmarks/release-regression/` | Bug-bead regression dataset (`kind = "release-regression"`): one `tasks/<bead>.toml` with a `[regression]` table per escape, and for Tier A tasks a `fixtures/<bead>/replay.sh`. Each Tier A replay exits 0 only while its bug stays fixed; they run against every release candidate |
 | `internal/hubserver/bench.go`, `internal/hubclient/bench.go`, `internal/hubui/web/src/screens/Benchmarks.tsx` | The read-only Hub view, see [Reading results in the Hub](#reading-results-in-the-hub) |
 
 The mise task `mise run go:bench:validate` runs `lotan bench validate` over
-the golden dataset and is a CI gate. It depends on `go:generate`.
+the golden and the release-regression datasets and is a CI gate. It depends on `go:generate`.
 
 ## Commands
 
@@ -287,7 +288,9 @@ lotan bench run --approve-model-run --tier balanced --repeats 3 --parallel 4
 
 ### Cost guardrails
 
-There is no absolute spend ceiling flag in v1. Cost is controlled in three ways:
+Pass `--max-cost-usd <USD>` on `lotan bench run` for a fail-closed absolute USD
+spend cap (halting unstarted trials and refusing unpriced models once the cap is
+reached). In addition, cost is controlled in three ways:
 
 1. **Shape the spend before the run.** Fewer arms (`--arms`), fewer repeats
    (`--repeats`), fewer or cheaper tasks, a lower `--parallel`, and a tighter

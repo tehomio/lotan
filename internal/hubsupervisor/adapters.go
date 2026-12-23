@@ -1126,7 +1126,8 @@ func (d *DeployRunner) audit(ctx context.Context, repo, bead, adapter, cardID st
 	}
 	outcome, reason := hubstore.AuditOK, ""
 	switch {
-	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired), errors.Is(err, hubdeploy.ErrUnknownAdapter):
+	case errors.Is(err, hubdeploy.ErrDeployHold), errors.Is(err, hubdeploy.ErrApprovalRequired),
+		errors.Is(err, hubdeploy.ErrUnknownAdapter), errors.Is(err, hubdeploy.ErrCommitNotOnDefaultBranch):
 		outcome, reason = hubstore.AuditDenied, err.Error()
 	case err != nil:
 		outcome, reason = hubstore.AuditFailed, err.Error()

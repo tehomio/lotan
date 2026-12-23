@@ -1,0 +1,25 @@
+id = "lotan-71za"
+title = "Concurrent lotan-server startup on a fresh Postgres schema migrates without a race"
+surface = "cross-surface"
+tier = "micro"
+prompt = """
+Deterministic replay of lotan-71za (escaped in v0.14.7): two lotan-server processes starting at once against a fresh Postgres database raced creating schema_migrations and one died with a duplicate-key error. Both release-candidate servers must start and answer /healthz. Runs the real RC lotan-server binary against a throwaway Postgres container."""
+timeout_s = 240
+
+[fixture]
+dir = "fixtures/lotan-71za"
+
+[regression]
+bead_id = "lotan-71za"
+escaped_version = "v0.14.7"
+regression_tier = "deterministic"
+status = "active"
+graduated_test = ""
+components = ["hubstore"]
+risk_weight = 8
+created_at = "2026-12-23T00:00:00Z"
+replay_command = ["fixtures/lotan-71za/replay.sh"]
+
+# The replay exits 0 only when the escape stays fixed and prints the sentinel last.
+[expect.outcome]
+contains = ["replay ok: lotan-71za"]

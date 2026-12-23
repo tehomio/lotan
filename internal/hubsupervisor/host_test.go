@@ -645,3 +645,67 @@ func TestHostAppliesReleasePlanApprovalOnlyWhenPipelineEnabled(t *testing.T) {
 		t.Fatalf("plan after approval = %s, want active", p.State)
 	}
 }
+
+func TestDeployRunnerRefusesCommitNotOnDefaultBranch(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	const epicSHA = "2222222222222222222222222222222222222222"
+	cfg := config.DefaultSupervisor()
+	cfg.Deploy.Enabled, cfg.Deploy.RequireApproval = true, false
+	approvals := &hubsupervisor.Approvals{Store: st}
+	runner := &fakeRunner{}
+	sink := &fakeSink{}
+
+	var verifiedRepo, verifiedCommit string
+	h := newHost(t, hubsupervisor.Options{
+		Config: cfg,
+		Flows: []supervisorflows.Flow{&supervisorflows.DeployFlow{
+			Source: &supervisorflows.FakeDeploySource{
+				Commit: epicSHA,
+				List: []supervisorflows.DeployBead{
+					{ClientID: "c1", Repo: repoID, Bead: "d-epic", Unblocked: true, Files: []string{"cmd/x.go"}},
+				},
+			},
+			Approvals: approvals,
+		}},
+		Counters: &hubsupervisor.Counters{Store: st},
+		Sink:     sink,
+		Deploy: &hubsupervisor.DeployRunner{
+			Executor: &hubdeploy.Executor{
+				Adapters: map[string]hubdeploy.DeployAdapterConfig{"k8s": {Command: []string{"/usr/bin/deploy"}}},
+				Runner:   runner,
+				VerifyCommit: func(_ context.Context, hubRepoID, commit string) error {
+					verifiedRepo, verifiedCommit = hubRepoID, commit
+					return hubdeploy.ErrCommitNotOnDefaultBranch
+				},
+			},
+			Approvals: approvals,
+			Trains:    st,
+			Audit:     st,
+			Adapter:   func(string, string) string { return "k8s" },
+		},
+	})
+
+	if err := h.RunFlow(ctx, supervisorflows.DeployFlowName); err != nil {
+		t.Fatal(err)
+	}
+	if verifiedRepo != repoID || verifiedCommit != epicSHA {
+		t.Fatalf("VerifyCommit received (%q, %q), want (%q, %q)", verifiedRepo, verifiedCommit, repoID, epicSHA)
+	}
+	if runner.count() != 0 {
+		t.Fatalf("deploy ran %d time(s) for non-default-branch commit", runner.count())
+	}
+	failed := 0
+	for _, w := range sink.got() {
+		if w.GetKind() == hubsupervisor.WakeDeployFailed {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("wakes = %v, want 1 %s", sink.got(), hubsupervisor.WakeDeployFailed)
+	}
+	rows, err := st.ListAudit(ctx, hubstore.AuditFilter{HubRepoID: repoID, Action: "deploy.exec"})
+	if err != nil || len(rows) != 1 || rows[0].Outcome != hubstore.AuditDenied {
+		t.Fatalf("audit rows = %+v, %v; want 1 denied row", rows, err)
+	}
+}

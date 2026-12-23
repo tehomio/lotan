@@ -106,7 +106,7 @@ func renderLifecycle(e *lifecycleconfig.Effective) string {
 	line("security_trigger", e.SecurityTrigger.Source, e.SecurityTrigger.Value)
 	line("review", e.Review.Stance.Source, e.Review)
 	line("hooks", hooksSource(e.Hooks), e.Hooks)
-	line("release", e.Release.Source, e.Release)
+	line("release", releaseSource(e.Release), e.Release)
 	line("acceptance", acceptanceSource(e.Acceptance), e.Acceptance)
 	line("spec_tests", specTestsSource(e.SpecTests), e.SpecTests)
 	line("architecture", architectureSource(e.Architecture), e.Architecture)
@@ -206,4 +206,36 @@ func hooksSource(h lifecycleconfig.Hooks) lifecycleconfig.Source {
 		}
 	}
 	return top
+}
+
+// releaseSource is the highest layer contributing any release or
+// release.pipeline field, or core when none is declared.
+func releaseSource(r lifecycleconfig.Release) lifecycleconfig.Source {
+	return topSource(
+		r.Source,
+		r.ReleasePRMerge.Source,
+		r.WorkflowName.Source,
+		r.Workflows.Source,
+		r.Command.Source,
+		r.TimeoutMinutes.Source,
+		releasePipelineSource(r.Pipeline),
+	)
+}
+
+func releasePipelineSource(p lifecycleconfig.ReleasePipeline) lifecycleconfig.Source {
+	return topSource(
+		p.Archetype.Source,
+		p.DeterministicTimeoutMinutes.Source,
+		p.AgenticTimeoutMinutes.Source,
+		p.MaxRCCycles.Source,
+		p.StagingRequiredFor.Source,
+		p.GoldenDatasetDir.Source,
+		p.TierATimeoutMinutes.Source,
+		p.TierBMaxTasks.Source,
+		p.TierBMaxCostUSD.Source,
+		p.RiskPaths.SoloPrefixes.Source,
+		p.RiskPaths.SoloTokens.Source,
+		p.RiskPaths.MigrationFiles.Source,
+		p.RiskPaths.ProtoFiles.Source,
+	)
 }

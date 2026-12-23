@@ -604,7 +604,13 @@ holds entries older than `cache_max_age_days`): `GOCACHE` (`$GOCACHE` or
 `~/.cache/go-build`) loses its oldest-modified files inside the `00/`..`ff/`
 shard directories and never `trim.txt`, `testexpire.txt`, locks or symlinks;
 `golangci-lint`, `uv` and `npm` are trimmed the same way (`uv cache prune`
-first). `~/.cargo` is left to Cargo outside the hard floor. Trimming is
+runs first with a short `UV_LOCK_TIMEOUT` and a hard per-command deadline, and
+is skipped when another process holds the `uv` cache lock so the age and size
+trim still runs). Emergency toolchain cleans (`go clean -cache`, `uv cache
+clean`, `npm cache clean --force`) carry per-command deadlines, and each tick's
+entire disk hygiene pass is bounded to 30 seconds so no reclaim step can hold
+up hub lease acknowledgement. `~/.cargo` is left to Cargo outside the hard
+floor. Trimming is
 serialized host-wide by `~/.lotan/disk-gc.lock`: a scheduled pass that finds it
 held skips, a manual or emergency pass waits. The artifact strip removes the
 gitignored `[worktree] artifact_dirs` (nested at any depth) from linked

@@ -250,10 +250,17 @@ func (c *CLI) CIState(headSHA, branch string) model.CiState {
 	if headSHA == "" {
 		return model.CiUnknown
 	}
-	return WorstCIState([]model.CiState{
-		c.combinedStatus(headSHA),
-		c.actionsStatus(headSHA, branch),
-	})
+	combined := c.combinedStatus(headSHA)
+	actions, held := c.actionsStatus(headSHA, branch)
+	merged := WorstCIState([]model.CiState{combined, actions})
+	// A red verdict that comes only from Actions runs the forge holds for
+	// approval (action_required, no job ran) is not a failure: nothing has
+	// run, so the verdict is unknown, never red. A failing commit status or
+	// a genuinely failed run still reads as failure.
+	if merged == model.CiFailure && held && combined != model.CiFailure {
+		return model.CiUnknown
+	}
+	return merged
 }
 
 // maxCommitSHALen is the longest git object id isCommitSHA accepts: a
@@ -374,7 +381,8 @@ func (c *CLI) combinedStatus(headSHA string) model.CiState {
 // the same workflow no longer turns the verdict red. The kept run maps as
 // follows: not completed is pending; success, skipped and neutral are success;
 // anything else (cancelled, action_required, startup_failure, a null
-// conclusion) is failure. A run with no workflowDatabaseId (absent, null or 0)
+// conclusion) is failure — except that CIState reads a verdict made red only
+// by action_required runs (held for approval, no job ran) as unknown. A run with no workflowDatabaseId (absent, null or 0)
 // cannot be attributed to a workflow, so it is never collapsed into another —
 // it is judged on its own.
 //
@@ -383,13 +391,27 @@ func (c *CLI) combinedStatus(headSHA string) model.CiState {
 // commit exists but cannot be judged, so it counts as pending (never green,
 // per the package's pessimistic merge). One for another commit, or with no
 // readable headSha, is ignored.
-func (c *CLI) actionsStatus(headSHA, _ string) model.CiState {
+//
+// held is true when the verdict is failure and every failing run is an
+// action_required run (held for approval, no job ran): nothing has failed.
+func (c *CLI) actionsStatus(headSHA, _ string) (verdict model.CiState, held bool) {
 	runs := c.jsonObjects([]string{
 		"run", "list",
 		"--limit", "400",
 		"--json", "headSha,status,conclusion,databaseId,workflowDatabaseId",
 	})
 	states := []model.CiState{}
+	failed, heldRuns := 0, 0
+	judge := func(run runRecord) {
+		st := runState(run)
+		states = append(states, st)
+		if st == model.CiFailure {
+			failed++
+			if run.Conclusion == "action_required" {
+				heldRuns++
+			}
+		}
+	}
 	newest := map[int64]runRecord{}
 	for _, raw := range runs {
 		var run runRecord
@@ -406,7 +428,7 @@ func (c *CLI) actionsStatus(headSHA, _ string) model.CiState {
 			continue
 		}
 		if run.WorkflowDatabaseID == 0 {
-			states = append(states, runState(run))
+			judge(run)
 			continue
 		}
 		if prev, ok := newest[run.WorkflowDatabaseID]; !ok || run.DatabaseID > prev.DatabaseID {
@@ -414,12 +436,12 @@ func (c *CLI) actionsStatus(headSHA, _ string) model.CiState {
 		}
 	}
 	for _, run := range newest {
-		states = append(states, runState(run))
+		judge(run)
 	}
 	if len(states) == 0 {
-		return model.CiUnknown
+		return model.CiUnknown, false
 	}
-	return WorstCIState(states)
+	return WorstCIState(states), heldRuns > 0 && heldRuns == failed
 }
 
 // runState maps one Actions run onto a CiState: not completed is pending,

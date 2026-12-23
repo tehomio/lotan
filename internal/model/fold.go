@@ -1410,6 +1410,7 @@ func foldPauseCleared(state RunState, _ events.Event, data map[string]any, _ *fo
 // closeoutStages is the closed set of stages foldEpicCloseoutUpdated accepts.
 var closeoutStages = map[string]CloseoutStage{
 	string(CloseoutPROpen):                CloseoutPROpen,
+	string(CloseoutAcceptanceQueued):      CloseoutAcceptanceQueued,
 	string(CloseoutAcceptanceRunning):     CloseoutAcceptanceRunning,
 	string(CloseoutAcceptanceRemediating): CloseoutAcceptanceRemediating,
 	string(CloseoutAcceptanceEscalated):   CloseoutAcceptanceEscalated,
