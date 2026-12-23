@@ -147,9 +147,6 @@ func Sync(root string) (SyncResult, error) {
 	return res, nil
 }
 
-// ActivateStealth is ActivateRendered; retire-repo-mode deletes it.
-func ActivateStealth(roots assetroots.Roots) (Result, error) { return ActivateRendered(roots) }
-
 // ActivateRendered writes the activated settings of a consumer repository to
 // roots.RenderedRoot/SettingsPath, never touching the checkout: the ladder is
 // the four-layer stack of roots (tiers.LoadLayered), the adapter manifest is

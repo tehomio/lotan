@@ -698,9 +698,6 @@ func ResolveTelemetryPolicy(repoRoot, explicit string) (TelemetryPolicy, error) 
 	if err != nil {
 		return TelemetryPolicy{}, err
 	}
-	if layers, _, err = stealthLayers(layout, layers, false); err != nil {
-		return TelemetryPolicy{}, err
-	}
 	enabled := DefaultTelemetry().Enabled
 	var guard telemetryEnabledGuard
 	var policyInfo os.FileInfo

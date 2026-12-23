@@ -287,7 +287,7 @@ func TestLifecycleAndTierLoadOptionsFromLayout(t *testing.T) {
 				lcOpts, layout.UserCoreRoot, layout.UserLayerDir, layout.RepoLayerDir, repo)
 		}
 
-		tOpts, err := TierLoadOptions(repo, RepoModeAuto)
+		tOpts, err := TierLoadOptions(repo)
 		if err != nil {
 			t.Fatalf("TierLoadOptions: %v", err)
 		}
@@ -317,7 +317,7 @@ func TestLifecycleAndTierLoadOptionsFromLayout(t *testing.T) {
 				lcOpts, layout.RepoRoot, layout.UserLayerDir, layout.RepoLayerDir, repo)
 		}
 
-		tOpts, err := TierLoadOptions(repo, RepoModeAuto)
+		tOpts, err := TierLoadOptions(repo)
 		if err != nil {
 			t.Fatalf("TierLoadOptions: %v", err)
 		}

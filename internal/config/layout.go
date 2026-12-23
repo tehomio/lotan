@@ -140,7 +140,7 @@ func (l *Layout) setUserFields() {
 	l.PrivateRoot = appRoot
 	l.UserConfigPath = filepath.Join(appRoot, homeConfigName)
 	l.UserLayerDir = filepath.Join(appRoot, overlayDirName)
-	l.UserCoreRoot = filepath.Join(appRoot, UserAssetsDirName)
+	l.UserCoreRoot = filepath.Join(appRoot, "user-assets")
 	l.UserRenderedRoot = filepath.Join(l.UserCoreRoot, RenderedDirName)
 	l.FormulasDir = filepath.Join(l.HomeDir, ".beads", "formulas")
 }

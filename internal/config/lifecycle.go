@@ -14,19 +14,10 @@ import (
 // declaration (the checkout when Layout.LotanSource, else Layout.UserCoreRoot),
 // the user-global lifecycle.toml under Layout.UserLayerDir, the repository
 // layer in the checkout, and the per-repository user layer under
-// Layout.RepoLayerDir. Under explicit stealth ([repo] mode = "stealth" in a
-// trusted local layer) the checkout is skipped entirely (RepoRoot is blank). It
-// is read-only (see ResolveLayout). The caller adds Labels.
+// Layout.RepoLayerDir. It is read-only (see ResolveLayout). The caller adds
+// Labels.
 func LifecycleOptions(repoRoot string) (lifecycleconfig.ResolveOptions, error) {
 	layout, err := ResolveLayout(repoRoot)
-	if err != nil {
-		return lifecycleconfig.ResolveOptions{}, err
-	}
-	layers, err := layout.layers("")
-	if err != nil {
-		return lifecycleconfig.ResolveOptions{}, err
-	}
-	mode, err := localRepoMode(layout, layers)
 	if err != nil {
 		return lifecycleconfig.ResolveOptions{}, err
 	}
@@ -34,14 +25,10 @@ func LifecycleOptions(repoRoot string) (lifecycleconfig.ResolveOptions, error) {
 	if IsLotanSource(layout) {
 		core = layout.RepoRoot
 	}
-	repo := repoRoot
-	if mode == RepoModeStealth {
-		repo = ""
-	}
 	return lifecycleconfig.ResolveOptions{
 		CoreRoot:    core,
 		GlobalDir:   layout.UserLayerDir,
-		RepoRoot:    repo,
+		RepoRoot:    repoRoot,
 		RepoHomeDir: layout.RepoLayerDir,
 	}, nil
 }

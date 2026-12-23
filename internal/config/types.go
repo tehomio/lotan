@@ -1132,9 +1132,6 @@ type Config struct {
 	// Server is the shachar-server hub this user's loops report to
 	// (local-only, off by default); see server.go.
 	Server Server `toml:"server"`
-	// Repo is where Shachar's assets live for this repository; see
-	// enterprise.go.
-	Repo RepoConfig `toml:"repo"`
 	// Git is the corporate git hygiene workers follow; see enterprise.go.
 	Git GitPolicy `toml:"git"`
 	// Forge is the code forge and its PR review loop; see enterprise.go.
@@ -1311,7 +1308,6 @@ func DefaultConfig(repoRoot string) Config {
 		SpawnBudget:         DefaultSpawnBudget(),
 		TopTier:             TopTier{Tier: "frontier"},
 		Server:              DefaultServer(),
-		Repo:                DefaultRepoConfig(),
 		Git:                 DefaultGitPolicy(),
 		Forge:               DefaultForge(),
 		Notifications:       DefaultNotifications(),

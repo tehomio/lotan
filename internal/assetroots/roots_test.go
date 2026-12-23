@@ -77,7 +77,7 @@ func TestRootsByScope(t *testing.T) {
 		cfg, layout := repoWith(t, "https://github.com/tehomio/lotan.git", true, true)
 		r := assetroots.Resolve(cfg, layout)
 		repo := layout.RepoRoot
-		if r.Stealth || r.CoreRoot != repo || r.RenderedRoot != repo || r.TrackerDir != repo ||
+		if r.Scope != assetroots.ScopeSource || r.CoreRoot != repo || r.RenderedRoot != repo || r.TrackerDir != repo ||
 			r.FormulasDir != filepath.Join(repo, ".beads", "formulas") || r.OpenSpecRoot != filepath.Join(repo, "openspec") {
 			t.Fatalf("source roots = %+v, want the checkout for every root", r)
 		}
@@ -101,7 +101,7 @@ func TestRootsByScope(t *testing.T) {
 			cfg, layout := repoWith(t, tc.origin, tc.marker, tc.core)
 			r := assetroots.Resolve(cfg, layout)
 			repo := layout.RepoRoot
-			if !r.Stealth || r.SkipRepoLayer || r.CoreRoot != layout.UserCoreRoot || r.FormulasDir != layout.FormulasDir ||
+			if r.Scope != assetroots.ScopeConsumer || r.CoreRoot != layout.UserCoreRoot || r.FormulasDir != layout.FormulasDir ||
 				r.RenderedRoot != filepath.Join(layout.RepoDir, "rendered") || r.TrackerDir != repo ||
 				r.OpenSpecRoot != filepath.Join(repo, "openspec") ||
 				r.UserLayerDir != layout.UserLayerDir || r.RepoLayerDir != layout.RepoLayerDir {
@@ -114,16 +114,19 @@ func TestRootsByScope(t *testing.T) {
 			}
 		})
 	}
-	t.Run("explicit stealth skips the committed layers", func(t *testing.T) {
-		cfg, layout := repoWith(t, "", false, false)
-		cfg.Repo.Mode = config.RepoModeStealth
-		if r := assetroots.Resolve(cfg, layout); !r.Stealth || !r.SkipRepoLayer || r.TierLoadOptions().RepoRoot != "" {
-			t.Fatalf("explicit stealth roots = %+v", r)
+	t.Run("user scope outside a repository", func(t *testing.T) {
+		home := t.TempDir()
+		layout := config.UserLayout(home)
+		r := assetroots.Resolve(config.Config{}, layout)
+		if r.Scope != assetroots.ScopeUser || r.CoreRoot != layout.UserCoreRoot ||
+			r.FormulasDir != layout.FormulasDir || r.RenderedRoot != layout.UserRenderedRoot ||
+			r.UserLayerDir != layout.UserLayerDir || r.WorkerEnv() != nil {
+			t.Fatalf("user roots = %+v", r)
 		}
 	})
 	t.Run("no home layout keeps the checkout", func(t *testing.T) {
 		repo := t.TempDir()
-		if r := assetroots.Resolve(config.DefaultConfig(repo), config.Layout{}); r.Stealth || r.CoreRoot != repo || r.RenderedRoot != repo {
+		if r := assetroots.Resolve(config.DefaultConfig(repo), config.Layout{}); r.Scope != assetroots.ScopeSource || r.CoreRoot != repo || r.RenderedRoot != repo {
 			t.Fatalf("roots = %+v", r)
 		}
 	})
@@ -152,8 +155,7 @@ func TestConsumerTrackerDir(t *testing.T) {
 }
 
 // TestWorkerEnvKeys: a consumer worker learns its core, rendered, OpenSpec
-// and tracker roots, BEADS_DIR only for an externalized tracker, and never
-// LOTAN_STEALTH.
+// and tracker roots, and BEADS_DIR only for an externalized tracker.
 func TestWorkerEnvKeys(t *testing.T) {
 	cfg, layout := repoWith(t, "", false, false)
 	r := assetroots.Resolve(cfg, layout)

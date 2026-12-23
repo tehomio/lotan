@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -160,11 +161,14 @@ func (e *LoadError) Error() string {
 	return fmt.Sprintf("overlay: %q: %s", e.Path, e.Detail)
 }
 
-// Load discovers and validates the repository overlay alone without writing
-// anything. A missing overlay is valid. The caller validates tiers against its
-// effective ladder. Use LoadLayered for the global and home-local layers.
+// Load discovers and validates the committed repository overlay alone without
+// writing anything (used by the authoring lints). A missing overlay is valid.
+// Runtime readers use LoadLayered with UserLayers.
 func Load(repoRoot string, core CoreIndex) (Overlay, error) {
-	return LoadLayered(Layers("", repoRoot, ""), core)
+	if repoRoot == "" {
+		return Overlay{}, nil
+	}
+	return LoadLayered([]LayerSpec{{LayerRepo, filepath.Join(repoRoot, filepath.FromSlash(RootPath))}}, core)
 }
 
 func discover(tree fs.FS, spec LayerSpec) (result Overlay, hasManifest bool, err error) {

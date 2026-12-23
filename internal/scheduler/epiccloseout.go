@@ -246,7 +246,7 @@ func (s *Scheduler) clearCloseout(epic, reason string, out *epicCloseOutcome) er
 
 // resolveRelease is the [release] policy for labels over the repository's
 // lifecycle layers (config.LifecycleOptions): the core, the user layers and,
-// unless the trusted local [repo] mode is "stealth", the checkout.
+// and the checkout.
 func (s *Scheduler) resolveRelease(labels []string) (lifecycleconfig.Release, error) {
 	opts, err := config.LifecycleOptions(s.Config.RepoRoot)
 	if err != nil {

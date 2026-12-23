@@ -187,11 +187,6 @@ func Check(root string, authKeys []string) (DriftReport, error) {
 	return report, nil
 }
 
-// CheckStealth is CheckRendered; retire-repo-mode deletes it.
-func CheckStealth(roots assetroots.Roots, authKeys []string) (DriftReport, error) {
-	return CheckRendered(roots, authKeys)
-}
-
 // CheckRendered is Check for a consumer repository: it compares
 // roots.RenderedRoot/SettingsPath with the settings ActivateRendered would
 // write (a rendered root carries no persona profile, so Render synthesizes

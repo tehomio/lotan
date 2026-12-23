@@ -344,7 +344,7 @@ func workerSandboxSpec(cfg config.Config, sb config.Sandbox) sandbox.Spec {
 	// repository's own and the user layer's asset directories read-only.
 	spec.UserLayerDir = roots.UserLayerDir
 	spec.RepoLayerDir = roots.RepoLayerDir
-	if roots.Stealth {
+	if roots.Scope == assetroots.ScopeConsumer {
 		spec.AssetsRoot = roots.CoreRoot
 		spec.RenderedRoot = roots.RenderedRoot
 		spec.OpenSpecRoot = roots.OpenSpecRoot

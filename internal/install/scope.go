@@ -85,7 +85,7 @@ const RenderedPrefix = config.RenderedDirName + "/"
 // digests verify and the record compare are those of the rewritten bytes; a
 // Root that would need shell quoting is refused before anything is written.
 // A Target with UserLayerDir also carries the user render: the core adapters
-// plus ~/.lotan/overlay (adapters.RenderStealth with absolute pointers) under
+// plus ~/.lotan/overlay (adapters.RenderRepoLayered with absolute pointers) under
 // RenderedPrefix, a global overlay formula landing in FormulasDir. The Gemini
 // supervisor wrappers and the user-scope Gemini/Pi persona agents are harness
 // entries owned unconditionally; a rendered adapter is owned only while it
@@ -188,7 +188,7 @@ func renderUser(t Target, es []archive.Entry) ([]archive.Entry, error) {
 	return out, nil
 }
 
-// renderConsumer is adapters.RenderStealth over es with absolute core
+// renderConsumer is adapters.RenderRepoLayered over es with absolute core
 // references: the payload is rewritten (RewriteCoreRefs) under opts.CoreRoot
 // before rendering, so a composed adapter inlines the rewritten core body
 // naming absolute .lotan/ files, and each emitted overlay formula is
@@ -199,7 +199,7 @@ func renderConsumer(opts adapters.RepoOptions, es []archive.Entry) ([]archive.En
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := adapters.RenderStealth(opts, core, nil)
+	rendered, err := adapters.RenderRepoLayered(opts, core, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +375,7 @@ func registeredAgyOverlay(t Target, es []archive.Entry) ([]archive.Entry, error)
 		if info, err := os.Stat(filepath.Join(layout.RepoDir, config.RenderedDirName)); err != nil || !info.IsDir() {
 			continue
 		}
-		rendered, err := adapters.RenderStealth(adapters.RepoOptions{
+		rendered, err := adapters.RenderRepoLayered(adapters.RepoOptions{
 			GlobalDir: t.UserLayerDir, RepoHomeDir: layout.RepoLayerDir, CoreRoot: t.Root,
 		}, es, nil)
 		if adapters.IsOverlayRefusal(err) {

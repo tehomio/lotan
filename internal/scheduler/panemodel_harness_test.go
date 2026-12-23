@@ -100,7 +100,7 @@ func TestPaneModelHarnessCodexPassesModelFlags(t *testing.T) {
 func TestPaneModelHarnessStealthPi(t *testing.T) {
 	w := paneModelWorld(t, "")
 	rendered := t.TempDir()
-	w.S.Roots = &assetroots.Roots{Stealth: true, RepoRoot: w.S.Config.RepoRoot, CoreRoot: t.TempDir(), RenderedRoot: rendered}
+	w.S.Roots = &assetroots.Roots{Scope: assetroots.ScopeConsumer, RepoRoot: w.S.Config.RepoRoot, CoreRoot: t.TempDir(), RenderedRoot: rendered}
 	writeHarnessFile(t, filepath.Join(rendered, ".pi", "settings.json"), paneModelSettings)
 	writeHarnessFile(t, filepath.Join(rendered, ".agents", "skills", "lotan-build", "SKILL.md"), "---\nname: lotan-build\n---\n")
 	w.tickOne()
@@ -131,7 +131,7 @@ func TestPaneModelHarnessStealthPiFallsBackToTheLadder(t *testing.T) {
 	w := paneModelWorld(t, "")
 	core := t.TempDir()
 	writeHarnessLadder(t, core, harnessLadder("deep"))
-	w.S.Roots = &assetroots.Roots{Stealth: true, RepoRoot: w.S.Config.RepoRoot, CoreRoot: core, RenderedRoot: t.TempDir()}
+	w.S.Roots = &assetroots.Roots{Scope: assetroots.ScopeConsumer, RepoRoot: w.S.Config.RepoRoot, CoreRoot: core, RenderedRoot: t.TempDir()}
 	w.tickOne()
 
 	if got := w.spawnedData()["model"]; got != "anthropic/deep-model" {
@@ -161,7 +161,7 @@ func TestPaneModelHarnessConsumerNeverReadsTheCommittedSettings(t *testing.T) {
 			if tc.rendered {
 				writeHarnessFile(t, filepath.Join(rendered, ".pi", "settings.json"), paneModelSettings)
 			}
-			w.S.Roots = &assetroots.Roots{Stealth: true, RepoRoot: w.S.Config.RepoRoot, CoreRoot: core, RenderedRoot: rendered}
+			w.S.Roots = &assetroots.Roots{Scope: assetroots.ScopeConsumer, RepoRoot: w.S.Config.RepoRoot, CoreRoot: core, RenderedRoot: rendered}
 			w.tickOne()
 
 			if got := w.spawnedData()["model"]; got != tc.wantModel {

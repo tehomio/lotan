@@ -30,97 +30,81 @@ const (
 	EnvAssetsRoot   = "LOTAN_ASSETS_ROOT"
 	EnvRenderedRoot = "LOTAN_RENDERED_ROOT"
 	EnvOpenSpecRoot = "LOTAN_OPENSPEC_ROOT"
-	// EnvStealth is no longer exported to a worker (WorkerEnv); `lotan tiers
-	// resolve` still honors an inherited value until retire-repo-mode.
-	EnvStealth = "LOTAN_STEALTH"
+)
+
+// Scope names how a repository or invocation resolves its Lotan asset roots.
+type Scope string
+
+const (
+	ScopeSource   Scope = "source"
+	ScopeConsumer Scope = "consumer"
+	ScopeUser     Scope = "user"
 )
 
 // Roots names every asset location of one repository. In the Lotan source
 // checkout every root but the user layer and home dirs is the checkout itself.
 type Roots struct {
-	// Stealth is true for a consumer repository: its core and rendered assets
-	// live outside the checkout. retire-repo-mode renames it to a scope.
-	Stealth bool
-	// SkipRepoLayer leaves the checkout's committed layers (.agents/tiers.toml,
-	// ...) out. A consumer reads them; only an explicit [repo] mode =
-	// "stealth" skips them, as config.LifecycleOptions and
-	// config.TierLoadOptions do, until retire-repo-mode removes the mode.
-	SkipRepoLayer bool
-	RepoRoot      string // the checkout
-	CoreRoot      string // RepoRoot (source) or Layout.UserCoreRoot (consumer)
-	FormulasDir   string // <RepoRoot>/.beads/formulas (source) or Layout.FormulasDir (consumer)
-	GlobalDir     string // the private root: ~/.lotan
-	RepoHomeDir   string // the repository's runtime home: <private root>/repos/<hash>
-	RenderedRoot  string // RepoRoot (source) or <RepoHomeDir>/rendered (consumer)
-	TrackerDir    string // config.TrackerDir: the checkout, or <RepoHomeDir>/tracker once initialized
-	OpenSpecRoot  string // <RepoRoot>/openspec
-	UserLayerDir  string // ~/.lotan/overlay, the user-global layer
-	RepoLayerDir  string // ~/.lotan/overlay/repos/<key>, the per-repository user layer
+	Scope        Scope  // source, consumer, or user
+	RepoRoot     string // the checkout
+	CoreRoot     string // RepoRoot (source) or Layout.UserCoreRoot (consumer/user)
+	FormulasDir  string // <RepoRoot>/.beads/formulas (source) or Layout.FormulasDir (consumer/user)
+	GlobalDir    string // the private root: ~/.lotan
+	RepoHomeDir  string // the repository's runtime home: <private root>/repos/<hash>
+	RenderedRoot string // RepoRoot (source), <RepoHomeDir>/rendered (consumer), or Layout.UserRenderedRoot (user)
+	TrackerDir   string // config.TrackerDir: the checkout, or <RepoHomeDir>/tracker once initialized
+	OpenSpecRoot string // <RepoRoot>/openspec
+	UserLayerDir string // ~/.lotan/overlay, the user-global layer
+	RepoLayerDir string // ~/.lotan/overlay/repos/<key>, the per-repository user layer
 }
 
 // Resolve maps the layout onto the repository's roots: the checkout for every
-// root of the Lotan source checkout (config.IsLotanSource), else the consumer
-// roots under the private root. A layout ResolveLayout did not produce (no
-// private root) has nowhere else to point, so it keeps the checkout too. cfg
-// supplies the checkout when the layout names none.
+// root of the Lotan source checkout (config.IsLotanSource), user roots when
+// invoked outside a repository, else the consumer roots under the private root.
+// A layout ResolveLayout did not produce (no private root) has nowhere else to
+// point, so it keeps the checkout too. cfg supplies the checkout when the
+// layout names none.
 func Resolve(cfg config.Config, layout config.Layout) Roots {
 	if layout.RepoRoot == "" {
 		layout.RepoRoot = cfg.RepoRoot
 	}
 	repoRoot := layout.RepoRoot
 	if config.IsLotanSource(layout) || layout.PrivateRoot == "" {
-		return Committed(repoRoot, layout)
+		return Roots{
+			Scope:        ScopeSource,
+			RepoRoot:     repoRoot,
+			CoreRoot:     repoRoot,
+			FormulasDir:  filepath.Join(repoRoot, ".beads", "formulas"),
+			GlobalDir:    layout.GlobalDir(),
+			RepoHomeDir:  layout.RepoDir,
+			RenderedRoot: repoRoot,
+			TrackerDir:   repoRoot,
+			OpenSpecRoot: filepath.Join(repoRoot, config.OpenSpecDirName),
+			UserLayerDir: layout.UserLayerDir,
+			RepoLayerDir: layout.RepoLayerDir,
+		}
+	}
+	if repoRoot == "" {
+		return Roots{
+			Scope:        ScopeUser,
+			CoreRoot:     layout.UserCoreRoot,
+			FormulasDir:  layout.FormulasDir,
+			GlobalDir:    layout.GlobalDir(),
+			RenderedRoot: layout.UserRenderedRoot,
+			UserLayerDir: layout.UserLayerDir,
+		}
 	}
 	return Roots{
-		Stealth:       true,
-		SkipRepoLayer: cfg.Repo.Mode == config.RepoModeStealth,
-		RepoRoot:      repoRoot,
-		CoreRoot:      layout.UserCoreRoot,
-		FormulasDir:   layout.FormulasDir,
-		GlobalDir:     layout.GlobalDir(),
-		RepoHomeDir:   layout.RepoDir,
-		RenderedRoot:  filepath.Join(layout.RepoDir, config.RenderedDirName),
-		TrackerDir:    config.TrackerDir(layout),
-		OpenSpecRoot:  filepath.Join(repoRoot, config.OpenSpecDirName),
-		UserLayerDir:  layout.UserLayerDir,
-		RepoLayerDir:  layout.RepoLayerDir,
-	}
-}
-
-// Committed is the checkout roots of repoRoot: every asset root is the
-// checkout, and the user layer dirs come from the layout.
-func Committed(repoRoot string, layout config.Layout) Roots {
-	r := Roots{
+		Scope:        ScopeConsumer,
 		RepoRoot:     repoRoot,
-		CoreRoot:     repoRoot,
-		FormulasDir:  filepath.Join(repoRoot, ".beads", "formulas"),
-		RenderedRoot: repoRoot,
-		TrackerDir:   repoRoot,
-		OpenSpecRoot: filepath.Join(repoRoot, config.OpenSpecDirName),
+		CoreRoot:     layout.UserCoreRoot,
+		FormulasDir:  layout.FormulasDir,
+		GlobalDir:    layout.GlobalDir(),
 		RepoHomeDir:  layout.RepoDir,
+		RenderedRoot: filepath.Join(layout.RepoDir, config.RenderedDirName),
+		TrackerDir:   config.TrackerDir(layout),
+		OpenSpecRoot: filepath.Join(repoRoot, config.OpenSpecDirName),
 		UserLayerDir: layout.UserLayerDir,
 		RepoLayerDir: layout.RepoLayerDir,
-	}
-	r.GlobalDir = layout.GlobalDir()
-	return r
-}
-
-// Stealth is the `lotan init --stealth` roots of repoRoot, whatever the
-// layout's scope; init installs into them. retire-repo-mode deletes it.
-func Stealth(repoRoot string, layout config.Layout) Roots {
-	return Roots{
-		Stealth:       true,
-		SkipRepoLayer: true,
-		RepoRoot:      repoRoot,
-		CoreRoot:      filepath.Join(layout.GlobalDir(), config.UserAssetsDirName),
-		FormulasDir:   layout.FormulasDir,
-		GlobalDir:     layout.GlobalDir(),
-		RepoHomeDir:   layout.RepoDir,
-		RenderedRoot:  filepath.Join(layout.RepoDir, config.RenderedDirName),
-		TrackerDir:    filepath.Join(layout.RepoDir, config.TrackerDirName),
-		OpenSpecRoot:  filepath.Join(layout.RepoDir, config.OpenSpecDirName),
-		UserLayerDir:  layout.UserLayerDir,
-		RepoLayerDir:  layout.RepoLayerDir,
 	}
 }
 
@@ -136,25 +120,21 @@ func Load(cfg config.Config) (Roots, error) {
 
 // TierLoadOptions is the four-layer tiers.LoadLayered stack of these roots:
 // the core ladder, the user-global and per-repository user layers, and the
-// checkout's committed layer (left out under SkipRepoLayer).
+// checkout's committed layer.
 func (r Roots) TierLoadOptions() tiers.LoadOptions {
-	repo := r.RepoRoot
-	if r.SkipRepoLayer {
-		repo = ""
-	}
 	return tiers.LoadOptions{
 		CoreRoot:    r.CoreRoot,
 		GlobalDir:   r.UserLayerDir,
-		RepoRoot:    repo,
+		RepoRoot:    r.RepoRoot,
 		RepoHomeDir: r.RepoLayerDir,
 	}
 }
 
 // WorkerEnv is the environment a consumer worker needs to find its assets
-// and its tracker; nil for the source checkout. BEADS_DIR is set only when the
+// and its tracker; nil outside consumer scope. BEADS_DIR is set only when the
 // tracker is externalized.
 func (r Roots) WorkerEnv() map[string]string {
-	if !r.Stealth {
+	if r.Scope != ScopeConsumer {
 		return nil
 	}
 	env := map[string]string{

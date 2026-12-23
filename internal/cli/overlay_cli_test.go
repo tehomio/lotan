@@ -117,7 +117,7 @@ func TestOverlayRefusalsAgreeBeforeInstallWrites(t *testing.T) {
 				t.Fatalf("init = %d %q; want refusal %s", ic, ie, tc.want)
 			}
 			assertVerifyFindings(t, repo, verifyFinding{Check: "overlay", Detail: detail})
-			if _, err := os.Lstat(filepath.Join(config.UserAssetsDir(home), ".lotan/adapters/tiers.toml")); !errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Lstat(filepath.Join(config.UserLayout(home).UserCoreRoot, ".lotan/adapters/tiers.toml")); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("refusal wrote payload files: %v", err)
 			}
 		})

@@ -13,7 +13,7 @@ func (claudeAdapter) BuildLaunch(tmpl []string, lc LaunchContext) ([]string, map
 		return nil, nil, err
 	}
 	var flags []string
-	if dir := stealthDir(lc, ".claude"); dir != "" {
+	if dir := renderedDir(lc, ".claude"); dir != "" {
 		flags = append(flags, "--add-dir", dir)
 	}
 	return build(tmpl, lc.Fields, flags, env)

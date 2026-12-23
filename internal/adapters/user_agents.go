@@ -170,7 +170,7 @@ var (
 )
 
 // RenderUserAgyOverlay maps every overlay-derived agy agent of one
-// repository's render (rendered, as adapters.RenderStealth returns it) to its
+// repository's render (rendered, as adapters.RenderRepoLayered returns it) to its
 // user-scope plugin slot, UserAgyOverlayPath(AgyOverlayHash(repoKey), name),
 // sorted by Path. An agy agent is overlay-derived when it is an add-mode
 // overlay persona (it points at an overlay source rather than a core

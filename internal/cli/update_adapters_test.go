@@ -26,7 +26,7 @@ func TestUpdateAssetsOnlyRestoresUserRenderedAdaptersAndConsumerRenders(t *testi
 	if c, _, e := runCapture(t, "--repo", repo, "init", "--yes"); c != exitOK {
 		t.Fatalf("init %d %s", c, e)
 	}
-	userCore := config.UserAssetsDir(home)
+	userCore := config.UserLayout(home).UserCoreRoot
 	userAdapter := filepath.Join(userCore, "rendered", ".agents", "skills", "lotan-build", "SKILL.md")
 	if err := os.WriteFile(userAdapter, []byte(adapters.GeneratedMarker+"\nstale\n"), 0o644); err != nil {
 		t.Fatal(err)

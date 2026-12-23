@@ -1263,3 +1263,29 @@ func TestMisplacedLifecycleTablesWarnOncePerLayerAndLoad(t *testing.T) {
 		}
 	})
 }
+
+func TestRetiredRepoTableWarnsOnceAndReadsCommittedLayer(t *testing.T) {
+	var buf bytes.Buffer
+	old := retiredKeyWarnings
+	retiredKeyWarnings = &buf
+	t.Cleanup(func() { retiredKeyWarnings = old })
+
+	repo := newRepo(t)
+	write(t, repo, NeutralConfigRelPath, "poll_interval_seconds = 17\n")
+	write(t, repo, LocalConfigRelPath, "[repo]\nmode = \"stealth\"\n")
+
+	cfg, err := Load(repo, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.PollIntervalSeconds != 17 {
+		t.Fatalf("poll_interval_seconds = %v, want 17 from the committed layer", cfg.PollIntervalSeconds)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("warnings = %q (%d lines), want 1 line", buf.String(), len(lines))
+	}
+	if !strings.Contains(lines[0], "[repo]") || !strings.Contains(lines[0], "retired") {
+		t.Fatalf("warning = %q, want [repo] and retired", lines[0])
+	}
+}

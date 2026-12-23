@@ -246,7 +246,7 @@ func verifyConsumerOverlay(roots assetroots.Roots) *verifyFinding {
 			}
 		}
 	}
-	_, err = adapters.RenderStealth(adapters.RepoOptions{
+	_, err = adapters.RenderRepoLayered(adapters.RepoOptions{
 		GlobalDir: roots.UserLayerDir, RepoHomeDir: roots.RepoLayerDir, CoreRoot: roots.CoreRoot,
 	}, es, nil)
 	if err != nil {
