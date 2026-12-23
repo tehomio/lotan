@@ -155,6 +155,21 @@ func (n *NotifyStore) UpdateReleasePlan(ctx context.Context, p hubstore.ReleaseP
 	return err
 }
 
+// UpdateReleasePlanIfState implements hubstore.Store.
+func (n *NotifyStore) UpdateReleasePlanIfState(ctx context.Context, p hubstore.ReleasePlan, expectedState string) error {
+	err := n.Store.UpdateReleasePlanIfState(ctx, p, expectedState)
+	if err == nil {
+		repoID := p.HubRepoID
+		if repoID == "" {
+			if row, gerr := n.GetReleasePlan(ctx, p.PlanID); gerr == nil {
+				repoID = row.HubRepoID
+			}
+		}
+		n.notify(ChangeReleasePipeline, repoID)
+	}
+	return err
+}
+
 // FreezeQueuedReleasePlans implements hubstore.Store.
 func (n *NotifyStore) FreezeQueuedReleasePlans(ctx context.Context, hubRepoID, reason string, now time.Time) (int, error) {
 	count, err := n.Store.FreezeQueuedReleasePlans(ctx, hubRepoID, reason, now)

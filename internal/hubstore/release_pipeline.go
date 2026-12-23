@@ -79,6 +79,10 @@ const (
 // plan_id already exists.
 var ErrReleasePlanExists = errors.New("hubstore: release plan already exists")
 
+// ErrReleasePlanConflict is returned by UpdateReleasePlanIfState when the
+// stored plan's current state does not match expectedState.
+var ErrReleasePlanConflict = errors.New("hubstore: release plan state conflict")
+
 // ReleasePlan mirrors a row in hub_release_plans.
 type ReleasePlan struct {
 	PlanID                  string
@@ -199,6 +203,10 @@ type ReleasePipelineStore interface {
 	ListReleasePlans(ctx context.Context, f ReleasePlanFilter) ([]ReleasePlan, error)
 	// UpdateReleasePlan replaces mutable fields of an existing plan (ErrNotFound if absent).
 	UpdateReleasePlan(ctx context.Context, p ReleasePlan) error
+	// UpdateReleasePlanIfState replaces mutable fields of an existing plan only
+	// when its stored state equals expectedState (ErrNotFound if absent,
+	// ErrReleasePlanConflict if the stored state differs).
+	UpdateReleasePlanIfState(ctx context.Context, p ReleasePlan, expectedState string) error
 	// FreezeQueuedReleasePlans transitions all queued/in-flight plans for a repo
 	// to frozen with reason and returns the count updated.
 	FreezeQueuedReleasePlans(ctx context.Context, hubRepoID, reason string, now time.Time) (int, error)
@@ -463,6 +471,57 @@ WHERE plan_id = ?`,
 	}
 	if affected(res) == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *sqlStore) releasePlanCASMiss(ctx context.Context, planID string) error {
+	var one int
+	err := s.queryRow(ctx, `SELECT 1 FROM hub_release_plans WHERE plan_id = ?`, planID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return ErrReleasePlanConflict
+}
+
+func (s *sqlStore) UpdateReleasePlanIfState(ctx context.Context, p ReleasePlan, expectedState string) error {
+	if p.PlanID == "" {
+		return errors.New("hubstore: release plan plan_id is required")
+	}
+	if !validReleasePlanStates[expectedState] {
+		return fmt.Errorf("hubstore: invalid expected release plan state %q", expectedState)
+	}
+	if err := validateReleasePlan(&p); err != nil {
+		return err
+	}
+	if p.State == ReleasePlanFrozen {
+		p.WaitingReason = ""
+	}
+	if p.UpdatedAt.IsZero() {
+		p.UpdatedAt = time.Now()
+	}
+	res, err := s.exec(ctx, `UPDATE hub_release_plans SET
+  archetype = ?, component = ?, train_kind = ?, state = ?, target_version = ?,
+  risk_score = ?, risk_reasons_json = ?, items_json = ?, migration_versions_json = ?, collision_error = ?,
+  requires_plan_approval = ?, requires_promote_approval = ?, requires_staging = ?,
+  plan_approval_id = ?, promote_approval_id = ?, rc_tag = ?, rc_head_sha = ?,
+  rc_cycles_used = ?, max_rc_cycles = ?, freeze_reason = ?, waiting_reason = ?, updated_at = ?
+WHERE plan_id = ? AND state = ?`,
+		p.Archetype, p.Component, p.TrainKind, p.State, p.TargetVersion,
+		p.RiskScore, p.RiskReasonsJSON, p.ItemsJSON, p.MigrationVersionsJSON, p.CollisionError,
+		boolInt(p.RequiresPlanApproval), boolInt(p.RequiresPromoteApproval), boolInt(p.RequiresStaging),
+		p.PlanApprovalID, p.PromoteApprovalID, p.RCTag, p.RCHeadSHA,
+		p.RCCyclesUsed, p.MaxRCCycles, p.FreezeReason, p.WaitingReason, formatTime(p.UpdatedAt),
+		p.PlanID, expectedState,
+	)
+	if err != nil {
+		return err
+	}
+	if affected(res) == 0 {
+		return s.releasePlanCASMiss(ctx, p.PlanID)
 	}
 	return nil
 }
