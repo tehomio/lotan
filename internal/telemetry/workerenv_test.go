@@ -6,6 +6,7 @@ import (
 	"github.com/tehomio/lotan/internal/telemetry"
 )
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Worker trace context propagation (R10)
 func TestWorkerEnvMergesResourceAttributes(t *testing.T) {
 	tid := sessionTID(t, sessionT1)
 	sess := telemetry.Session{TraceID: tid}
@@ -71,6 +72,7 @@ func TestWorkerEnvOkWithEmptyExistingAndPerSpawnTraceparent(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#No fleet domain attribute
 func TestWorkerEnvStripsInheritedDomain(t *testing.T) {
 	env := telemetry.WorkerEnv(telemetry.Session{}, false, "", "", "", "", "", "", "", "keep=1,lotan."+"domain=x,other=2")
 	if got := env["OTEL_RESOURCE_ATTRIBUTES"]; got != "keep=1,other=2,lotan.component=agent" {

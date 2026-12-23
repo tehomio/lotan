@@ -82,6 +82,7 @@ func wantPersona(t *testing.T, l *Ladder, name string, want Persona) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Every persona of the persona set has a tier
 func TestManifestOnlySuppliesPersonaNames(t *testing.T) {
 	const emptyTables = "[persona.pi.architect]\n[persona.pi.builder]\n[persona.pi.mechanic]\n"
 	withKeys := mustParse(t, layer(testAdapter), layer(testDefault), nil)
@@ -105,6 +106,7 @@ func TestPersonaOutsideSetNotFound(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Every persona of the persona set has a tier
 func TestManifestWithoutPersonaTablesNeedsNoLadder(t *testing.T) {
 	l := mustParse(t, []byte("[targets.pi]\nskills = \"x\"\n"), nil, nil)
 	if len(l.TierNames()) != 0 || len(l.PersonaNames()) != 0 || len(l.Providers()) != 0 || l.DefaultProvider() != "" {
@@ -112,6 +114,7 @@ func TestManifestWithoutPersonaTablesNeedsNoLadder(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Bindings resolve per persona and provider
 func TestResolution(t *testing.T) {
 	const over = `
 [personas.mechanic]
@@ -152,6 +155,7 @@ effort = "max"
 	}})
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier and persona names and an open provider set
 func TestEscapeHatchCoversProviderTheTierLacks(t *testing.T) {
 	const def = `
 default_provider = "anthropic"
@@ -181,6 +185,7 @@ tier = "b"
 	}})
 }
 
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier and persona names and an open provider set
 func TestOverrideMergesTablesAndReplacesScalars(t *testing.T) {
 	const over = `
 default_provider = "openai-codex"

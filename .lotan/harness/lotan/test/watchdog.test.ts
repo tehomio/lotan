@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { InFlightCall } from '../src/watchdog.ts';
 import { Watchdog } from '../src/watchdog.ts';
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Stuck tool watchdog (R3)
 test('watchdog fires callbacks at multiples of threshold', () => {
   const calls: Array<{ call: InFlightCall<unknown>; elapsedSeconds: number }> = [];
   let now = 0;

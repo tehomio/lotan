@@ -86,6 +86,7 @@ func assertOrchestratorRefused(t *testing.T, w *world, report TickReport, err er
 // TestOrchestratorModelWhateverTheLabel: {model} is the orchestrator
 // persona's model and run.spawned records it with persona_source
 // orchestrator and no fallback_reason, for every label shape.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Build pane model comes from the orchestrator persona
 func TestOrchestratorModelWhateverTheLabel(t *testing.T) {
 	for name, labels := range orchestratorLabelCases {
 		t.Run(name, func(t *testing.T) {
@@ -112,6 +113,7 @@ func TestOrchestratorModelWhateverTheLabel(t *testing.T) {
 // TestOrchestratorEffortWhateverTheLabel: {effort} is the orchestrator
 // persona's thinking level; a labelled persona with a model but no thinking
 // does not refuse the spawn.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Build pane effort comes from the same persona's binding
 func TestOrchestratorEffortWhateverTheLabel(t *testing.T) {
 	for name, labels := range map[string][]string{
 		"labelled senior":              {"persona:senior-engineer"},
@@ -178,6 +180,7 @@ func TestOrchestratorRefusesWithoutModel(t *testing.T) {
 // TestOrchestratorRefusesWithoutEffort: with {effort}, an orchestrator
 // persona with a model and no thinking refuses the spawn naming the key, the
 // persona and the settings path; no default effort applies.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#A persona without an effort refuses an effort-using spawn
 func TestOrchestratorRefusesWithoutEffort(t *testing.T) {
 	settings := strings.Replace(paneEffortSettings,
 		`"build-orchestrator": {"model": "`+orchestratorTestModel+`", "thinking": "medium"}`,
@@ -198,6 +201,7 @@ func TestOrchestratorRefusesWithoutEffort(t *testing.T) {
 // persona's model refuses the spawn through adapters.OrchestratorFloor,
 // naming both personas and the shared model, for a {model} command and an
 // {effort}-only one alike.
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Orchestrator floor refuses a Build pane spawn
 func TestOrchestratorFloorRefusesSpawn(t *testing.T) {
 	for name, command := range map[string][]string{
 		"model command":       paneEffortCommand,

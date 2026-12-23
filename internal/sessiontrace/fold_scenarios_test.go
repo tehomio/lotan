@@ -19,6 +19,7 @@ import (
 
 // A clean reaped session with a still-open mol step: nothing is an error, and
 // each disjunct of the "incomplete is allowed" rule is proven alone.
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Step and workflow span completion (R2)
 func TestCleanSessionLastStepIsNotAnError(t *testing.T) {
 	build := func(t *testing.T, exit int64, tail string) (*testJournal, Emission) {
 		j := newTestJournal(t, foldRun)
@@ -78,6 +79,8 @@ func TestCleanSessionLastStepIsNotAnError(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Run result (R2)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Early exits report the workflow end (R9)
 func TestRunResultTable(t *testing.T) {
 	rows := []struct {
 		name    string
@@ -164,6 +167,7 @@ func TestRunResultTable(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#A parked worker's exit ends its session (R1)
 func TestParkedSessionEndsAtWorkerExit(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)
@@ -229,6 +233,7 @@ func TestParkedSessionEndsAtWorkerExit(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Workflow end report closes the workflow (R2)
 func TestWorkflowOutcomeFromEndReport(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)
@@ -273,6 +278,7 @@ func TestWorkflowOutcomeFromEndReport(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Step envelope spans (R2)
 func TestThreeRoundsOfOneStepCountThreeAndTheirVerifierInvocations(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)
@@ -330,6 +336,7 @@ func TestThreeRoundsOfOneStepCountThreeAndTheirVerifierInvocations(t *testing.T)
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Step and worker spans are emitted at session end (R2)
 func TestStepAndWorkerSpansWaitForFinal(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	j.claim(nil)
@@ -426,6 +433,8 @@ type foldVector struct {
 	} `json:"metrics"`
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Step spans are keyed by phase and arm (R2)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Step span end (R2)
 func TestWorkflowTreeVectors(t *testing.T) {
 	raw, err := os.ReadFile("testdata/workflow-trees.json")
 	if err != nil {
@@ -618,6 +627,8 @@ func foldVectorStrip(attrs map[string]string) map[string]string {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#A revive ends the lost session (R1)
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Envelope spans are always closed (R2)
 func TestLostSessionEndsAtItsLastRunLost(t *testing.T) {
 	j := newTestJournal(t, foldRun)
 	claim := j.claim(nil)
@@ -690,6 +701,7 @@ func TestLostSessionEndsAtItsLastRunLost(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#A lost run that is not revived ends as before (R1)
 func TestLostOutcomeKeepsAnEarlierEnding(t *testing.T) {
 	t.Run("parked", func(t *testing.T) {
 		j := newTestJournal(t, foldRun)

@@ -37,6 +37,7 @@ func mustMode(t *testing.T, path string, mode os.FileMode) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#One designated writer samples subscriptions and publishes usage snapshot v1
 func TestSnapshotFileRoundTrip(t *testing.T) {
 	dir := lotanHome(t)
 	snap, raw, now := loadCanonical(t)
@@ -70,6 +71,8 @@ func TestSnapshotFileRoundTrip(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Credentials stay read-only
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#An unusable or unmatched snapshot yields no fresh readings
 func TestReadSnapshotRefusesUnsafeLocationsWithoutRepairing(t *testing.T) {
 	_, raw, now := loadCanonical(t)
 	setup := func(t *testing.T) (dir, file string) {
@@ -174,6 +177,7 @@ func TestReadSnapshotRefusesUnsafeLocationsWithoutRepairing(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#An unusable or unmatched snapshot yields no fresh readings
 func TestReadSnapshotGrantsNothingForBadContent(t *testing.T) {
 	_, raw, now := loadCanonical(t)
 	dir := lotanHome(t)
@@ -256,6 +260,7 @@ func TestWriteSnapshotRefusesAnUnsafeExistingFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#One designated writer samples subscriptions and publishes usage snapshot v1
 func TestWriteSnapshotFailureBeforeRenameKeepsThePreviousBytes(t *testing.T) {
 	snap, raw, now := loadCanonical(t)
 	dir := lotanHome(t)

@@ -112,6 +112,8 @@ team = "` + renderAttrSentinel + `"
 // TestInitTelemetryRenderDisabled: enabled = false contacts no credential
 // source (whichever is configured) and rewrites a token-bearing file to the
 // marker plus only the local-log cap and the attribute keys.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init disables telemetry from the enabled key
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init writes the disabled marker
 func TestInitTelemetryRenderDisabled(t *testing.T) {
 	credFile := filepath.Join(t.TempDir(), "credential")
 	if err := os.WriteFile(credFile, []byte(telSentinel+"\n"), 0o600); err != nil {
@@ -160,6 +162,7 @@ func TestInitTelemetryRenderDisabled(t *testing.T) {
 
 // TestInitTelemetryRenderDisabledDefaultCap: the default cap is not rendered,
 // and a disabled table with nothing else is the bare marker.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init writes the disabled marker
 func TestInitTelemetryRenderDisabledDefaultCap(t *testing.T) {
 	repo, otlp, cfg, _ := renderEnv(t, "[telemetry]\nenabled = false\n")
 	forbidCredentialRead(t)
@@ -174,6 +177,7 @@ func TestInitTelemetryRenderDisabledDefaultCap(t *testing.T) {
 // TestInitTelemetryRenderDestination: an enabled table with a destination
 // renders the per-signal endpoints, signals-off, the credential header with
 // credential_prefix, the static headers and the attributes.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init writes the user telemetry configuration file
 func TestInitTelemetryRenderDestination(t *testing.T) {
 	credFile := filepath.Join(t.TempDir(), "credential")
 	if err := os.WriteFile(credFile, []byte(telSentinel+"\n"), 0o600); err != nil {
@@ -302,6 +306,7 @@ func TestInitTelemetryRenderNoDestination(t *testing.T) {
 // TestInitTelemetryRenderAttributesOnly: enabled with attributes and no
 // endpoint replaces any existing file, marker or not, with one holding only
 // the attribute keys, and contacts no credential source.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init configures user telemetry
 func TestInitTelemetryRenderAttributesOnly(t *testing.T) {
 	for _, c := range []struct{ name, existing string }{
 		{"no file", ""},
@@ -343,6 +348,7 @@ func TestInitTelemetryRenderAttributesOnly(t *testing.T) {
 
 // TestInitTelemetryRenderCredentialFailureKeepsFile: a credential failure
 // leaves the existing file untouched and reports it from that file by reason.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init telemetry failures never fail init
 func TestInitTelemetryRenderCredentialFailureKeepsFile(t *testing.T) {
 	group := filepath.Join(t.TempDir(), "credential")
 	if err := os.WriteFile(group, []byte(telSentinel+"\n"), 0o640); err != nil {
@@ -417,6 +423,7 @@ func TestInitTelemetryRenderFailureKeepsFile(t *testing.T) {
 // TestInitTelemetryRenderTodayTableByteIdentical: today's four-key vault table
 // with otlp_protocol renders today's three lines byte for byte through the
 // same vault argv (the expand phase).
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init writes the user telemetry configuration file
 func TestInitTelemetryRenderTodayTableByteIdentical(t *testing.T) {
 	repo, otlp, cfg, log := renderEnv(t, telSource+"otlp_protocol = \"http/protobuf\"\n")
 	code, d, _, errs := telInit(t, repo, cfg, "--yes")
@@ -535,6 +542,7 @@ func e2eInitInstallAppend(t *testing.T, committed, local, envEndpoint string) st
 // log and no connection is opened, although the environment names an
 // endpoint. The positive control exports to a loopback listener with no local
 // log.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#init disables telemetry from the enabled key
 func TestInitTelemetryEndToEnd(t *testing.T) {
 	t.Run("disabled", func(t *testing.T) {
 		c, endpoint := newE2ECollector(t)

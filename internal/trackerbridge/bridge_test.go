@@ -8,6 +8,7 @@ import (
 	"github.com/tehomio/lotan/internal/process"
 )
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#External issue tracker import (`lotan import`) and `external_ref` propagation
 func TestImportIsIdempotentByExternalRef(t *testing.T) {
 	store := newFakeStore(map[string]string{"PROJ-1": "t-old"})
 	batch := []Ticket{{Ref: "PROJ-1", Title: "Old"}, {Ref: "PROJ-2", Title: "New"}, {Ref: "PROJ-2", Title: "New again"}}

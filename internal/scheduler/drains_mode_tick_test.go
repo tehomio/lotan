@@ -72,6 +72,7 @@ func dmSpawned(report TickReport) []string {
 	return out
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Drains mode admits only drain entries
 func TestDrainsModeEmptyDrainListAdmitsNothing(t *testing.T) {
 	t.Run("ready auto beads are rejected, not claimed", func(t *testing.T) {
 		w := dmWorld(t, 2)
@@ -108,6 +109,7 @@ func TestDrainsModeEmptyDrainListAdmitsNothing(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Strict work-conserving drain priority
 func TestDrainsModeStrictPriorityTiers(t *testing.T) {
 	t.Run("P1 members take the slots before P2", func(t *testing.T) {
 		w := dmWorld(t, 3)
@@ -181,6 +183,7 @@ func TestDrainsModeResumeStaysInsideItsTier(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Drains mode admits only drain entries
 func TestDrainsModeConsentAndOneBeadDrains(t *testing.T) {
 	t.Run("a no-auto bead under an epic drain waits for drain allow", func(t *testing.T) {
 		w := dmWorld(t, 2)
@@ -233,6 +236,7 @@ func TestDrainsModeConsentAndOneBeadDrains(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Drains mode has a single fleet
 func TestDrainsModeDomainPauseHoldsTheOneFleet(t *testing.T) {
 	w := dmWorld(t, 2)
 	kids := dmEpic(w, "tevel-ea", 1, 1)

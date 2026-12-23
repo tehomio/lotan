@@ -2,6 +2,7 @@ package config
 
 import "testing"
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[disk]` hygiene, thresholds, and retention configuration
 func TestDiskDecodesInLocalLayer(t *testing.T) {
 	body := `
 [disk]
@@ -58,6 +59,7 @@ tmp_min_age_minutes = 60
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Local-only `[disk]` hygiene, thresholds, and retention configuration
 func TestDiskValidationRefusals(t *testing.T) {
 	cases := []struct {
 		name string

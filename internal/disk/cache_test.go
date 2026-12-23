@@ -66,6 +66,7 @@ func writeSizedFile(t *testing.T, path string, size int, mod time.Time) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Proactive ambient toolchain cache bounding and emergency escalation
 func TestTrimGoCache75PercentWatermarkPreservesBookkeeping(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	root := t.TempDir()
@@ -148,6 +149,7 @@ func TestTrimGoCache75PercentWatermarkPreservesBookkeeping(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Proactive ambient toolchain cache bounding and emergency escalation
 func TestTrimCachesUVAndNPMPreserveRecentEntriesAndCargoInScheduledPass(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	home := t.TempDir()
@@ -221,6 +223,7 @@ func TestTrimCachesUVAndNPMPreserveRecentEntriesAndCargoInScheduledPass(t *testi
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Proactive ambient toolchain cache bounding and emergency escalation
 func TestTrimCachesEmergencyEscalationProtectsCargoCredentials(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	home := t.TempDir()

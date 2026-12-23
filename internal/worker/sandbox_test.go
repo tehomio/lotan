@@ -233,6 +233,7 @@ func TestWorkerSandboxAppliesTheEnvironmentDelta(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Worker environment scrubbing
 func TestWorkerSandboxCargoTargetDirBinding(t *testing.T) {
 	t.Run("safe path created and bound RW in bwrap", func(t *testing.T) {
 		home := t.TempDir()
@@ -410,6 +411,7 @@ func TestWorkerSandboxIsolatedForwardsAllowHostPorts(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Process-group termination for wrapped network-isolated sandboxes
 func TestWorkerSandboxProcessGroupReapsOrphansAndRecordsSignalExit(t *testing.T) {
 	dir := t.TempDir()
 	childPIDFile := filepath.Join(dir, "child.pid")

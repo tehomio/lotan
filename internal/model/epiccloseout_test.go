@@ -83,6 +83,8 @@ func TestMalformedCloseoutUpdatesFoldNothing(t *testing.T) {
 // TestAlertIsPendingOncePerEpisode walks the alert lifecycle: a failure is
 // pending, alerting it settles it (also across a CI-only update), and a fresh
 // failure episode is pending again.
+//
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Epic closeout alert deduplication event
 func TestAlertIsPendingOncePerEpisode(t *testing.T) {
 	failed := d{"epic": "E", "stage": "release-failed", "release_run_id": "101", "detail": "boom"}
 	if got := closeoutOf(t, closeoutUpdated(closeoutT1, failed)); !got.CloseoutAlertPending() {
@@ -115,6 +117,7 @@ func TestAlertIsPendingOncePerEpisode(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Epic closeout alert deduplication event
 func TestOnlyFailedOrHumanGatedCloseoutsAlert(t *testing.T) {
 	for name, tc := range map[string]struct {
 		data d

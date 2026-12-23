@@ -13,6 +13,7 @@ func mainSyncFold(t *testing.T, records ...events.Event) *MainSyncState {
 	return Replay("_scheduler", records).MainSync
 }
 
+// @spec-ref: openspec/specs/lotan/journal/spec.md#Primary checkout LLM `main-sync` lifecycle journals on `_scheduler`
 func TestMainSyncFold(t *testing.T) {
 	started := tsEvt(events.MainSyncStarted, events.ActorScheduler, foldTS, d{
 		"pane_id": "terminal_9", "head_sha": "H", "base_sha": "B", "base_ref": "origin/main", "reason": "merge conflicts",

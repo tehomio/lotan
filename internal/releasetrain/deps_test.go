@@ -2,6 +2,7 @@ package releasetrain
 
 import "testing"
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
 func TestDepMatcher(t *testing.T) {
 	def := DefaultDepMatcher()
 	tests := []struct {
@@ -31,6 +32,7 @@ func TestDepMatcher(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
 func TestDepMatcherValidate(t *testing.T) {
 	valid := []DepMatcher{
 		{},
@@ -58,6 +60,7 @@ func TestDepMatcherValidate(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Configurable pending dependency-update pull request view
 func TestClassifyDependencyBump(t *testing.T) {
 	renovateTable := "| Package | Type | Update | Change |\n|---|---|---|---|\n" +
 		"| [foo](https://x) | require | minor | `v1.2.3` -> `v1.3.0` |\n" +

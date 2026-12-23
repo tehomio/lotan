@@ -47,6 +47,9 @@ func sameIDs(got, want []string) bool {
 	return true
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Finished epics are classified bottom-up
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A molecule epic is never closed
+// @spec-ref: openspec/specs/lotan/admission/spec.md#An epic labelled no-auto is never closed by the scheduler
 func TestFinishedEpicsClassifier(t *testing.T) {
 	cases := []struct {
 		name       string
