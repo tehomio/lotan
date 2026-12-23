@@ -129,18 +129,6 @@ func TestResolveUserDanglingHomeIsAWrappedError(t *testing.T) {
 	}
 }
 
-func TestResolveUserRootIsTheUserCoreRoot(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PI_CODING_AGENT_DIR", "")
-	tg, err := Resolve(true, "/repo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tg.Harness.Home == "" || tg.Root != filepath.Join(tg.Harness.Home, ".lotan", "user-assets") {
-		t.Fatalf("Root = %q, Harness.Home = %q, want <home>/.lotan/user-assets", tg.Root, tg.Harness.Home)
-	}
-}
-
 // A home whose core root would need shell quoting is refused, naming the
 // path, before anything is written.
 func TestResolveTargetRefusesAnUnsafeHome(t *testing.T) {

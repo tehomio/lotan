@@ -190,9 +190,9 @@ func renderUser(t Target, es []archive.Entry) ([]archive.Entry, error) {
 
 // renderConsumer is adapters.RenderStealth over es with absolute core
 // references: the payload is rewritten (RewriteCoreRefs) under opts.CoreRoot
-// before rendering, so an append or override adapter inlines a body naming
-// absolute .lotan/ files, and each emitted overlay formula is rewritten
-// against the payload's files afterwards.
+// before rendering, so a composed adapter inlines the rewritten core body
+// naming absolute .lotan/ files, and each emitted overlay formula is
+// rewritten against the payload's files afterwards.
 func renderConsumer(opts adapters.RepoOptions, es []archive.Entry) ([]archive.Entry, error) {
 	coreRoot := filepath.ToSlash(filepath.Clean(opts.CoreRoot))
 	core, err := RewriteCoreRefs(es, coreRoot)
