@@ -52,6 +52,7 @@ type triageDoc struct {
 // TestSupervisorTriageExtendExtendsOnceThenRefuses drives the verb through the
 // command entry point against a private HOME: the first call moves the
 // deadline by triage_extend_seconds, the second exits 1 and moves nothing.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Local supervisor triage extension and escalation promotion CLI controls
 func TestSupervisorTriageExtendExtendsOnceThenRefuses(t *testing.T) {
 	home := triageHome(t, "")
 	deadline := time.Now().Add(time.Minute).UTC().Truncate(time.Second)

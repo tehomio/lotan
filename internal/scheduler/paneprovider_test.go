@@ -62,6 +62,7 @@ func TestPaneProviderNoOrdersFallsBackToFirstRoutableAuthKey(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Build pane provider is chosen by headroom
 func TestPaneProviderLowestPctUnderCap(t *testing.T) {
 	o := &ThrottleOrders{Providers: []ProviderOrders{po(events.ProviderAnthropic, 50, 3), po(codex, 20, 3)}}
 	if got := choosePaneProvider(o, map[string]int{}, anyRoutable, nil).Provider; got != codex {

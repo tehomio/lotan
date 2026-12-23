@@ -138,6 +138,8 @@ function resourceMap(r: Resource): Record<string, string | undefined> {
 
 const MARKER = "LOTAN_TELEMETRY_DISABLED=true\n";
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension honours the disabled marker
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension writes the local log while disabled
 test("the marker beats an environment endpoint: registers, opens no socket, writes all three signals locally", async () => {
   const tcp = await connectionCounter();
   const key = "OTEL_EXPORTER_OTLP_ENDPOINT";
@@ -166,6 +168,7 @@ test("the marker beats an environment endpoint: registers, opens no socket, writ
   }
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Harness extension applies configured resource attributes
 test("configured attributes: ADD only where absent, then set, identically on traces, metrics and logs", async () => {
   const f = fixture(
     `${MARKER}LOTAN_TELEMETRY_RESOURCE_ATTRIBUTES=service.namespace=lab\nLOTAN_TELEMETRY_RESOURCE_ATTRIBUTES_ADD=service.name=x,team=core\n`,

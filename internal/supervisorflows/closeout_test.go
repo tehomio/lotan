@@ -231,6 +231,7 @@ func TestArchiveOnlyPROnNonEpicHeadChecksPRHeadAndMerges(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Build `merged-pr` and epic closeout squash-merge directly when mergeable and use merge-only sync when required
 func TestBranchSyncMergesIsCappedAndConflictAbortsIntoAWake(t *testing.T) {
 	status := func(mergeable, state string) func(*supervisorforge.PRSummary) {
 		return func(p *supervisorforge.PRSummary) { p.Mergeable, p.MergeStateStatus = mergeable, state }

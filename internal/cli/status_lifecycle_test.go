@@ -25,6 +25,7 @@ engineer_tier = "junior"
 paths = []
 `
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#status surfaces resolved lifecycle UX policy and `ux-designer` ownership
 func TestStatusPrintsEffectiveLifecycleAndSources(t *testing.T) {
 	root, _ := statusTiersRepo(t, true)
 	writeStatusTiersFile(t, root, ".lotan/adapters/lifecycle.toml", testLifecycleCore)

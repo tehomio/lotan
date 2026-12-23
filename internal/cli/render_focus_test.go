@@ -7,6 +7,7 @@ import (
 	"github.com/tehomio/lotan/internal/scheduler"
 )
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Tick report lists drains
 func TestRenderDrainsOneLinePerEntry(t *testing.T) {
 	drain := func(epic, note string) map[string]any {
 		return map[string]any{
@@ -72,6 +73,7 @@ func TestRenderDrainsNeverNamesFocusOrALabelEdit(t *testing.T) {
 // for every shape awaiting_consent reaches the renderer in: the
 // []map[string]string the scheduler's fillFocusReport stores on a live tick,
 // and the []any of maps a JSON-decoded report carries.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Tick report lists drains
 func TestRenderDrainsAwaitingConsentProductionShapes(t *testing.T) {
 	cases := map[string]any{
 		"scheduler []map[string]string": []map[string]string{

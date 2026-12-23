@@ -52,6 +52,7 @@ func newSyncer(st hubstore.Store, f *fakeSyncForge, c *clock) *hubsupervisor.Bra
 	return &hubsupervisor.BranchSyncer{Store: st, Forge: f, Deps: releasetrain.DefaultDepMatcher(), Now: c.now}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
 func TestBranchSyncUpdatesOnlyHeldPRs(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t) // no release-train row: patch-only
@@ -104,6 +105,7 @@ func TestBranchSyncSkipsAutoMergeablePRsOutsidePatchOnly(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
 func TestBranchSyncConflictBacksOffAndWakesOncePerPair(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
@@ -255,6 +257,7 @@ func TestBranchSyncSkipsBaseLookupWhenNothingIsBehind(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests
 func TestHostRunsBranchSyncAndRoutesConflictWake(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)

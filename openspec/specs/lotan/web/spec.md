@@ -5,15 +5,6 @@ The browser-facing fleet console lotan serves over the LAN: what it shows, the H
 
 ## Requirements
 
-### Requirement: One view of the shared state dir
-
-`lotan web` SHALL serve one HTML page at `GET /` and one JSON document at `GET /api/board`. Both SHALL carry the same view, built by one pure mapping from the board, the fleet registrations and the tracker listings of the repo root and state dir. It SHALL resolve those the same way every other subcommand does. `GET /healthz` SHALL answer `200 ok`, and the page SHALL refresh itself every `[web] refresh_seconds`.
-
-#### Scenario: Page and document agree
-
-- **WHEN** the page and `/api/board` are fetched from one refresh
-- **THEN** the document decodes to the view the page rendered
-
 ### Requirement: Mode and drain progress
 
 The console and Hub dashboard SHALL show the admission mode and each drain entry's progress and active `closeout` status from `drainstatus.Measure`. `lotan.hub.v1.DrainView` SHALL use only 32-bit integers, booleans, and strings, adding `post_merge = 21`, `wedged = 22`, and `wedged_reason = 23` without bumping `hubversion.Min()`, and `webview.DrainView` SHALL serialize them directly. Active closeouts (including `post-merge`) SHALL keep `done: false` and remain counted in `active drains`.
@@ -108,48 +99,6 @@ A Research request from the console SHALL be accepted when a fleet is registered
 
 - **WHEN** a Research root, open or published, already names the bead as its goal
 - **THEN** the console responds `409` with `already has a Research root` and writes nothing
-
-### Requirement: The console acts only through the journal
-
-The console SHALL start no process, SHALL touch no pane, SHALL create no bead and SHALL require no authentication. Its only writes SHALL be the two journal appends above.
-
-#### Scenario: Request does not spawn
-
-- **WHEN** a research request is accepted
-- **THEN** no pane or process is started by the console, and the scheduler journal gains exactly one record
-
-### Requirement: Host allowlist on actions
-
-The Host allowlist SHALL hold `localhost`, `127.0.0.1`, `::1`, the hostname, its first label, `<hostname>.local`, its fully qualified name, every interface address, a non-wildcard listen host and every `[web] hosts` entry, matched ASCII case-insensitively without the port. A request to `POST /actions/*` whose `Host` is not on the list SHALL be refused with `421`, naming `[web] hosts` as the fix, and nothing SHALL be written. Read routes SHALL answer for any `Host`.
-
-#### Scenario: Rebinding
-
-- **WHEN** a POST to `/actions/research` carries `Host: evil.example`
-- **THEN** the console responds `421` and the journal is unchanged
-
-#### Scenario: Reads by any name
-
-- **WHEN** `GET /` carries a `Host` the allowlist does not hold
-- **THEN** the page is served
-
-### Requirement: Same-origin mutations
-
-Every mutating request SHALL carry an `Origin` whose scheme is `http` and whose host and port equal the request's `Host`. Otherwise it SHALL be refused with `403` before its body is read, and nothing SHALL be written. Every response SHALL carry `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, so another site cannot frame the console's forms.
-
-#### Scenario: Cross-site form
-
-- **WHEN** a POST arrives with `Origin: http://attacker.example`, or with no `Origin`
-- **THEN** the console responds `403` and the journal is unchanged
-
-#### Scenario: Framed
-
-- **WHEN** any route answers
-- **THEN** the response carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`
-
-#### Scenario: Same origin
-
-- **WHEN** a POST carries the console's own origin and an allowlisted `Host`
-- **THEN** it is processed
 
 ### Requirement: Research approval queue view
 

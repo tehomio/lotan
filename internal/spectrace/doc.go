@@ -25,12 +25,13 @@
 // Check enforces Test -> Spec (every reference and waiver resolves; with a
 // diff base, a REMOVED requirement may not stay bound and a MODIFIED one
 // needs its bound test file changed or drift-reviewed) and Spec -> Test
-// (coverage of the diff's ADDED/MODIFIED requirements or of every
+// (coverage of the diff's ADDED/MODIFIED requirements or of every canonical
 // requirement, and optionally at least one linked test per spec file unless
-// every requirement in it is waived). The diff is scoped to canonical spec
-// files: unarchived planning deltas stay indexed, so references to them
-// resolve, but their requirements are not diff-tracked (no uncovered-requirement
-// or spec-drift) until they are synced into the canonical specs, matching
-// internal/itaudit. Its Report is the
+// every requirement in it is waived). Both coverage modes and the diff are
+// scoped to canonical spec files: unarchived planning deltas describe work not
+// built yet, so they stay indexed, and references to them resolve, but their
+// requirements are neither counted nor diff-tracked (no uncovered-requirement,
+// uncovered-spec-file or spec-drift) until they are synced into the canonical
+// specs, matching internal/itaudit. Its Report is the
 // "lotan.spec.check/v1" document.
 package spectrace

@@ -2592,6 +2592,20 @@ func condSpecCheck(t *testing.T, ctx context.Context, e *Env) {
 	commit("docs: plan session expiry and MFA")
 	clean(check(0, "--diff-base", "base2"))
 
+	// coverage_mode = "all" over several test_globs, the policy tehomio/lotan
+	// runs: with no flag it demands every canonical requirement, reading each
+	// glob, while the unarchived delta's MFA enrollment (not built yet) is not
+	// counted. Dropping the glob that carries the SQL waiver uncovers it.
+	allPolicy := strings.Replace(condSpecPolicy, `coverage_mode = "diff"`, "coverage_mode = \"all\"\nrequire_every_spec = true", 1)
+	globs := func(g string) string {
+		return strings.Replace(allPolicy, `test_globs = ["tests/**/*"]`, "test_globs = "+g, 1)
+	}
+	put(".agents/lifecycle.toml", globs(`["tests/**/*.py", "tests/**/*.ts", "tests/**/*.sql"]`))
+	clean(check(0))
+	put(".agents/lifecycle.toml", globs(`["tests/**/*.py", "tests/**/*.ts"]`))
+	finds(check(1), "uncovered-requirement", condAuthRef+"External IdP")
+	put(".agents/lifecycle.toml", condSpecPolicy)
+
 	// A MODIFIED canonical requirement whose referencing test is untouched is
 	// drift, until the test is touched or carries a drift-review note.
 	git("branch", "base3")

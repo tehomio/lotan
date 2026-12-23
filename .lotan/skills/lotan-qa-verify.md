@@ -41,11 +41,16 @@ UI visuals and WCAG 2.2 AA (`lotan-ux-verify`), or to implement fixes.
    origin/<base>...HEAD`; (c) relevant OpenSpec requirements/invariants and
    public contracts; (d) `lifecycle.qa`. Never include builder transcripts,
    implementation plans, or author reasoning.
-4. **Run `qa-breaker` against real seams.** Execute ephemeral probes strictly
-   inside `mktemp -d "${TMPDIR:-/tmp}/lotan-qa-XXXXXX"` (cleaned up on exit)
+4. **Run `qa-breaker` against real seams.** Launch every ephemeral probe
+   command through `python3 .lotan/scripts/qa_probe.py -- <command> [args...]`
    within `max_probes` and `timeout_seconds`, following the
-   [QA rubric](./lotan-qa-verify/references/qa-rubric.md). Never mock the seam
-   under test.
+   [QA rubric](./lotan-qa-verify/references/qa-rubric.md). The launcher strips
+   all parent `LOTAN_*` and `BEADS_*` variables, allocates an ephemeral `$TMPDIR`
+   scratch `HOME`, `LOTAN_STATE_DIR`, and `GOCACHE` (cleaned up on exit), and
+   sets `LOTAN_QA_PROBE=1` so mutating `lotan` verbs refuse fail-closed. Never
+   run a probe directly in the parent scheduler environment, never invoke
+   mutating `lotan` verbs or `go clean -cache` against the host cache, and never
+   mock the seam under test.
 5. **Enforce clean tree fail-closed.** Re-run `git status --porcelain` after
    `qa-breaker` exits. Any added, modified, or untracked repository file fails
    the gate (`RESULT: FAIL`, `CLEAN_TREE: fail`).

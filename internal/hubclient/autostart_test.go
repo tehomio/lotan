@@ -23,6 +23,7 @@ func freeLoopback(t *testing.T) string {
 	return addr
 }
 
+// @spec-ref: openspec/specs/lotan/web/spec.md#Browser session cookie, auto-start, machine-ID salt, and dashboard UI branding
 func TestAutoStartLaunchesTheServerBesideLotan(t *testing.T) {
 	bin := t.TempDir()
 	exe := filepath.Join(bin, "lotan")
@@ -73,6 +74,7 @@ func TestAutoStartNeverStartsForARemoteHubOrWithoutABinary(t *testing.T) {
 }
 
 // Without a lotan-server beside the executable, PATH is searched.
+// @spec-ref: openspec/specs/lotan/web/spec.md#Browser session cookie, auto-start, machine-ID salt, and dashboard UI branding
 func TestAutoStartFallsBackToLotanServerOnPath(t *testing.T) {
 	bin := t.TempDir()
 	exe := filepath.Join(bin, "lotan")

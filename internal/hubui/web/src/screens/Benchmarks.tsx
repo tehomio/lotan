@@ -1022,6 +1022,14 @@ interface CompareRef {
   datasetVersion: string;
 }
 
+/** errorText, but a client too old for the benchmark requests gets an upgrade hint. */
+function benchErrorText(err: unknown): string {
+  if (err instanceof ApiError && err.code === "unsupported") {
+    return "This client's lotan version cannot show benchmarks; upgrade it to see them here.";
+  }
+  return errorText(err);
+}
+
 /**
  * Whether a failed compare is the client refusing entries of different dataset
  * versions, which the user may opt to compare anyway: a bad-request naming the
@@ -1067,7 +1075,7 @@ function DiffPanel({ clientId, refs }: { clientId: string; refs: CompareRef[] })
       .then((res) => !stale && setCmp(res))
       .catch((err) => {
         if (stale) return;
-        setError(errorText(err));
+        setError(benchErrorText(err));
         const find = (key: string) => refs.find((r) => refKey(r.ref) === key);
         setMismatch(versionMismatch(err, find(base), find(head)));
       })
@@ -1203,7 +1211,7 @@ export function Benchmarks({ clientId, live }: { clientId: string; live: boolean
             : null;
         setSelected(first);
       })
-      .catch((err) => !stale && setError(errorText(err)));
+      .catch((err) => !stale && setError(benchErrorText(err)));
     return () => {
       stale = true;
     };
@@ -1217,7 +1225,7 @@ export function Benchmarks({ clientId, live }: { clientId: string; live: boolean
     api
       .benchmarkRun(clientId, selected.id, selected.kind)
       .then((res) => !stale && setDetail(res))
-      .catch((err) => !stale && setDetailError(errorText(err)));
+      .catch((err) => !stale && setDetailError(benchErrorText(err)));
     return () => {
       stale = true;
     };

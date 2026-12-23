@@ -18,9 +18,16 @@ from the author's session, or rationalizations for shortcuts.
 ## Clean-tree and ephemeral probe rules
 
 1. Snapshot `git status --porcelain` before and after `qa-breaker` runs.
-2. Every scratch script, fixture, or temporary database lives under
-   `mktemp -d "${TMPDIR:-/tmp}/lotan-qa-XXXXXX"` and is removed before exit.
-3. If `git status --porcelain` differs after probing, set `CLEAN_TREE: fail`
+2. Launch every probe command through `python3 .lotan/scripts/qa_probe.py -- <command> [args...]`.
+   It strips all inherited `LOTAN_*` and `BEADS_*` variables, allocates an
+   ephemeral `$TMPDIR/lotan-qa-XXXXXX` scratch directory for `HOME`,
+   `LOTAN_STATE_DIR`, `TMPDIR`, and `GOCACHE` (removed on exit), and sets
+   `LOTAN_QA_PROBE=1` so mutating `lotan` verbs (`release`, `blocked`, `ask`,
+   `drain`, `update`, etc.) refuse fail-closed.
+3. Never run probes with the parent run's `LOTAN_*` / `BEADS_*` environment,
+   never touch the live scheduler state or shared Go build cache, and never
+   invoke `go clean -cache` outside the probe launcher.
+4. If `git status --porcelain` differs after probing, set `CLEAN_TREE: fail`
    and `RESULT: FAIL`.
 
 ## Probe categories

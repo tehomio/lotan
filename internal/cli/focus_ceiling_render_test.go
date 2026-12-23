@@ -30,6 +30,7 @@ func ceilingDrain() map[string]any {
 // one line per blocker pulled in from outside the epic, for both the live
 // report shape and the JSON-decoded one, which the tick JSON passes through
 // unchanged.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#The text reports show each drain's ceiling
 func TestFocusCeilingRenderTickBlock(t *testing.T) {
 	want := []string{
 		"drains:",
@@ -78,6 +79,7 @@ func TestFocusCeilingRenderTickBlock(t *testing.T) {
 // carrying the keys a live tick now always sets (max_priority null,
 // above_ceiling 0, pulled_in []), renders exactly the lines it did before
 // the ceiling existed.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#The text reports show each drain's ceiling
 func TestFocusCeilingRenderNoCeilingUnchanged(t *testing.T) {
 	before := map[string]any{"epic": "ea", "title": "Drain A", "unfinished": 4, "ready": 2, "active": 1, "note": "n"}
 	after := map[string]any{
@@ -105,6 +107,7 @@ func TestFocusCeilingRenderNoCeilingUnchanged(t *testing.T) {
 // (boardDrainLines and renderBoard take only the board, so no tracker is
 // read), a ceiling-less block without it, and a status JSON document that
 // carries the ceiling in the drain entry's max_priority.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#The text reports show each drain's ceiling
 func TestFocusCeilingRenderStatusBoardBlock(t *testing.T) {
 	two := 2
 	ceilingLess := model.Focus{Epic: "A", SetBy: "u", SetAt: "t", Note: "n"}

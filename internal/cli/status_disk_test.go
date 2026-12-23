@@ -40,6 +40,7 @@ func statusDiskLineFor(t *testing.T, snapshot statusDisk) string {
 	return ""
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`status` surfaces disk pressure state and warnings
 func TestStatusDiskLineHighlightsWarningsAndHold(t *testing.T) {
 	healthy := statusDiskLineFor(t, statusDiskSnapshot())
 	for _, want := range []string{"disk: ok", "repo+state 100.0 GiB free (20%)", "inodes 90% free"} {
@@ -75,6 +76,7 @@ func TestStatusDiskLineHighlightsWarningsAndHold(t *testing.T) {
 // TestStatusReportsThePersistedDiskHold drives the production probe: a hold
 // recorded in <stateDir>/disk-state.json shows in both renderings whatever
 // the host's actual free space is.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`status` surfaces disk pressure state and warnings
 func TestStatusReportsThePersistedDiskHold(t *testing.T) {
 	_, globals := worktreesRepoArgs(t, minimalSchedulerTOML)
 	state := globals[3]

@@ -10,6 +10,7 @@ import (
 	"time"
 )
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Secondary state hygiene for Git maintenance, archives, benchmark DB, temp dirs, and hub mirrors
 func TestPruneArchivePreservesLiveWorktreeAndTrimsToWatermark(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	archiveDir := t.TempDir()

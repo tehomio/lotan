@@ -9,6 +9,10 @@ import (
 // naming {effort} loads without any placeholder refusal and keeps every
 // element exactly as written, with and without {model} beside it. Config
 // performs no placeholder validation: {effort} is resolved at spawn time.
+//
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Research command key
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker command model placeholder
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Worker command effort placeholder
 func TestEffortPlaceholderCommandLoadsVerbatim(t *testing.T) {
 	for _, tc := range []struct {
 		name string

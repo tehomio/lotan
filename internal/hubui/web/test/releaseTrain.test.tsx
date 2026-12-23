@@ -154,6 +154,7 @@ function renderRepo({
 }
 
 describe("ReleaseTrainPanel", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list
   it("defaults to patch-only and enters capability mode with the typed reason, without listing approvals", async () => {
     let rt = train();
     const fetchMock = stubHub(() => rt, {
@@ -174,6 +175,7 @@ describe("ReleaseTrainPanel", () => {
     expect(fetchMock.mock.calls.some(([u]) => u.startsWith("/api/v1/approvals"))).toBe(false);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list
   it("returns to patch-only through the holds endpoint", async () => {
     let rt = train({ mode: "accepting-capabilities" });
     const fetchMock = stubHub(() => rt, {
@@ -189,6 +191,7 @@ describe("ReleaseTrainPanel", () => {
     expect(calls(fetchMock, "/release-train/holds").map(([, init]) => body(init))).toEqual([{ patchOnly: true }]);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list
   it("toggles the deploy and release holds with the typed reason", async () => {
     let rt = train({ mode: "accepting-capabilities" });
     const fetchMock = stubHub(() => rt, {
@@ -248,6 +251,7 @@ describe("ReleaseTrainPanel", () => {
     expect((screen.getByRole("button", { name: "Update branch of #7" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list
   it("lists held pull requests with safe links, hold reasons and state badges", async () => {
     stubHub(() =>
       train({
@@ -285,6 +289,7 @@ describe("ReleaseTrainPanel", () => {
     expect(within(rows[2]).getByText("merge conflict in go.mod")).toBeTruthy();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list
   it("disables Merge with the reason while a release hold is on", async () => {
     stubHub(() => train({ releaseHold: true, heldPrs: [pr({ blockedReason: "release_hold" })] }));
     renderRepo();
@@ -295,6 +300,7 @@ describe("ReleaseTrainPanel", () => {
     expect(within(merge.closest("li")!).getByText("Release hold")).toBeTruthy();
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list
   it("merges a held pull request as a confirmed one-off override pinned to its head, then refreshes", async () => {
     let rt = train({ heldPrs: [pr()] });
     const fetchMock = stubHub(() => rt, {
@@ -331,6 +337,7 @@ describe("ReleaseTrainPanel", () => {
     expect((await within(dialog).findByRole("alert")).textContent).toBe("head-moved: #7 head is ffff");
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Inverted per-repository release-train controls and actionable held PR list
   it("updates a held branch pinned to its head and reports a merge conflict", async () => {
     let conflict = false;
     const fetchMock = stubHub(() => train({ heldPrs: [pr({ mergeStateStatus: "BEHIND" })] }), {
@@ -509,6 +516,7 @@ describe("ReleaseTrainPanel release ownership", () => {
 });
 
 describe("Dependencies tab", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Per-repository Dependencies tab for pending dependency updates
   it("lists pending dependency updates with bump kinds, draft and state, from the one shared release-train load", async () => {
     const fetchMock = stubHub(() =>
       train({
@@ -543,6 +551,7 @@ describe("Dependencies tab", () => {
     expect(calls(fetchMock, "/release-train", "GET")).toHaveLength(1);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Per-repository Dependencies tab for pending dependency updates
   it("merges a dependency update with a confirmed override", async () => {
     let rt = train({ dependencyPrs: [dep()] });
     const fetchMock = stubHub(() => rt, {

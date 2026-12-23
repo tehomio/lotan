@@ -22,6 +22,7 @@ func warnBodies(t *testing.T, s string) []string {
 	return []string{recs[0].Body().AsString(), recs[1].Body().AsString()}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Telemetry redaction (R11)
 func TestWarnBodyRedactsURLUserinfo(t *testing.T) {
 	in := "git fetch failed: https://bob:s3cr3t-token@github.com/x/y.git: denied; also ssh://tok@host/r"
 	for i, b := range warnBodies(t, in) {

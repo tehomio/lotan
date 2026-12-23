@@ -57,6 +57,7 @@ const sent = (fetchMock: ReturnType<typeof mockHub>, method: string) =>
 const secret = () => screen.queryByLabelText("Token secret") as HTMLInputElement | null;
 
 describe("Tokens", () => {
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views
   it("mints a token showing its secret once, copies it, and forgets it once saved", async () => {
     const fetchMock = mockHub([token({ tokenId: "old", name: "old-worker" })]);
     const writeText = vi.fn(async () => {});
@@ -109,6 +110,8 @@ describe("Tokens", () => {
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, "s3cret-raw-token".length]);
   });
 
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Hub dispatch HTTP+SSE API and dashboard views
+  // @spec-ref: openspec/specs/lotan/web/spec.md#Accessible confirmation dialogs for destructive Hub UI actions
   it("revokes a token only after confirming in a dialog", async () => {
     const fetchMock = mockHub([token({ tokenId: "t1", name: "ci-mac" }), token({ tokenId: "t2", name: "from-config", source: "config" })]);
     render(<Tokens />);
