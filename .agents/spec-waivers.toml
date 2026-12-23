@@ -130,7 +130,7 @@ reason = "unit-tested-config-precedence: full overlay/committed/home/env/explici
 
 [[waiver]]
 spec_ref = "openspec/specs/lotan/cli/spec.md#verify judges harness assets at their destination"
-reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/cli/init_harness_test.go and internal/cli/verify_cmd_test.go"
+reason = "legacy-uncovered: updated source-scope wording and printed note about user-scope verification in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/cli/verify_harness_scope_test.go (TestVerifyRepoScopeWithDeletedHarnessBundleExitsZero, TestVerifyUserScopeWithDeletedHarnessBundleFails) and internal/install/harness_test.go (TestVerifyJudgesHarnessEntryAtItsDestination)"
 
 [[waiver]]
 spec_ref = "openspec/specs/lotan/cli/spec.md#verify and status print the tier binding table"
@@ -146,7 +146,7 @@ reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-ins
 
 [[waiver]]
 spec_ref = "openspec/specs/lotan/configuration/spec.md#Corporate git hygiene, forge, and repository mode tables"
-reason = "legacy-uncovered: text-only stale-path sweep in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/config/enterprise_test.go and internal/config/validate_test.go"
+reason = "legacy-uncovered: `[repo]` mode scenario rewritten to \"Retired `[repo]` table warns and is ignored\" in user-scope-default-install; Tier-1 coverage owned by legacy-spec-coverage-backfill; verified by unit tests in internal/config/load_test.go (TestRetiredRepoTableWarnsOnceAndReadsCommittedLayer) and internal/config/enterprise_test.go (TestCommittedLayerKeepsCommittableKeys, TestInvalidEnterpriseValuesAreRefusedNamingTheKey)"
 
 [[waiver]]
 spec_ref = "openspec/specs/lotan/configuration/spec.md#Lifecycle architecture documentation table"
