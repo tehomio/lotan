@@ -58,8 +58,9 @@ var shimHandlers = map[string]func(*shimIO) int{
 
 // ShimCall is one recorded invocation.
 type ShimCall struct {
-	Args []string `json:"args"`
-	Dir  string   `json:"dir,omitempty"`
+	Args []string          `json:"args"`
+	Dir  string            `json:"dir,omitempty"`
+	Env  map[string]string `json:"env,omitempty"`
 }
 
 // shimIO is one shim invocation's argv, state dir and standard streams.
@@ -794,7 +795,14 @@ func (st *PiState) reply() string {
 func piShim(s *shimIO) int {
 	var reply string
 	code := runLocked(s, func(st *PiState) int {
-		st.Calls = append(st.Calls, s.call())
+		call := s.call()
+		call.Env = map[string]string{}
+		for _, k := range []string{"LOTAN_ASSETS_ROOT", "LOTAN_RENDERED_ROOT"} {
+			if v := os.Getenv(k); v != "" {
+				call.Env[k] = v
+			}
+		}
+		st.Calls = append(st.Calls, call)
 		reply = st.reply()
 		return 0
 	})

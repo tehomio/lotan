@@ -1000,32 +1000,57 @@ type isoPayloadReport struct {
 // workflow's evals/ or tests/ files; `verify` never reports such repository
 // side test assets as unexpected yet does report a stray asset and a
 // drifted one; `update --assets-only` rewrites a drifted asset from the
-// payload without a network; and a repository append overlay reaches the
-// rendered adapter alone, never the bundled core workflow.
+// payload without a network; every .lotan/ file reference in the installed
+// lotan-build formula and workflow resolves from a linked worktree without
+// .lotan/; and a per-repo user overlay under ~/.lotan/overlay/repos/<key>/
+// reaches the rendered adapter alone, never the bundled core workflow.
 func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 	t.Parallel()
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-ISO-06",
 		Boundary: "isolation",
 		SpecRefs: []string{
 			"openspec/specs/lotan/payload/spec.md#Payload bundles `lotan-epic-acceptance` workflow, formula, and per-bead scope-integrity rules",
 			"openspec/specs/lotan/payload/spec.md#Skill `evals/` and `tests/` directories are excluded from the bundled payload and install verification",
-			"openspec/specs/lotan/payload/spec.md#Three-layer overlays with opt-in `append` and `override` modes",
 			"openspec/specs/lotan/payload/spec.md#Workflow adapter rendering forwards source frontmatter",
 			"openspec/specs/lotan/payload/spec.md#Canonical `.lotan/` asset root and `lotan-*` skills, workflows, and formulas",
 		},
 	})
 	e := NewEnv(t)
-	e.InstallShim("bd", &BdState{Actor: "itest"})
+	installShimAs(e, "bd", trustBdTool, &BdState{Actor: "itest"})
 	const (
 		workflow = ".lotan/workflows/lotan-epic-acceptance.md"
 		formula  = ".beads/formulas/lotan-epic-acceptance.formula.toml"
 		adapter  = ".agents/skills/lotan-epic-acceptance/SKILL.md"
 	)
-	path := func(rel string) string { return filepath.Join(e.Repo, filepath.FromSlash(rel)) }
-	read := func(rel string) string {
+	pathsRes := e.Lotan(ctx, "--json", "config", "--paths")
+	if pathsRes.Code != 0 {
+		t.Fatalf("config --paths = %d\n%s%s", pathsRes.Code, pathsRes.Stdout, pathsRes.Stderr)
+	}
+	var paths struct {
+		Scope        string `json:"scope"`
+		CoreRoot     string `json:"core_root"`
+		FormulasDir  string `json:"formulas_dir"`
+		RenderedRoot string `json:"rendered_root"`
+		UserLayerDir string `json:"user_layer_dir"`
+		RepoLayerDir string `json:"repo_layer_dir"`
+		RepoKey      string `json:"repo_key"`
+	}
+	if err := json.Unmarshal([]byte(pathsRes.Stdout), &paths); err != nil {
+		t.Fatalf("decode config --paths: %v\n%s", err, pathsRes.Stdout)
+	}
+	if paths.Scope != "consumer" || paths.CoreRoot == "" || paths.FormulasDir == "" || paths.RenderedRoot == "" || paths.UserLayerDir == "" || paths.RepoLayerDir == "" || paths.RepoKey == "" {
+		t.Fatalf("config --paths = %+v, want populated consumer paths", paths)
+	}
+	corePath := func(rel string) string { return filepath.Join(paths.CoreRoot, filepath.FromSlash(rel)) }
+	formulaPath := func(rel string) string {
+		return filepath.Join(paths.FormulasDir, strings.TrimPrefix(rel, ".beads/formulas/"))
+	}
+	renderedPath := func(rel string) string { return filepath.Join(paths.RenderedRoot, filepath.FromSlash(rel)) }
+	readFile := func(p string) string {
 		t.Helper()
-		b, err := os.ReadFile(path(rel))
+		b, err := os.ReadFile(p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1041,15 +1066,15 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 	}
 	const clean = "0 modified, 0 missing, 0 unexpected"
 
-	// 1. init installs the acceptance workflow, its formula and the rendered
-	// workflow adapter, which forwards disable-model-invocation, and none of
-	// the workflow's evals/ or tests/ files.
+	// 1. init installs the user core, formulas and consumer render without
+	// writing to the checkout; the rendered workflow adapter forwards
+	// disable-model-invocation and excludes evals/ and tests/.
 	res := e.Lotan(ctx, "--json", "init", "--yes")
 	if res.Code != 0 {
 		t.Fatalf("lotan init --yes = %d\n%s%s", res.Code, res.Stdout, res.Stderr)
 	}
 	doc := report(res)
-	for _, want := range []string{workflow, formula, adapter} {
+	for _, want := range []string{workflow, formula} {
 		if !slices.Contains(doc.Written, want) {
 			t.Errorf("init wrote %d files without %s", len(doc.Written), want)
 		}
@@ -1059,29 +1084,54 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 			t.Errorf("init wrote the repository-side test asset %s", got)
 		}
 	}
-	if skill := read(adapter); !strings.Contains(skill, "disable-model-invocation: true") {
+	if skill := readFile(renderedPath(adapter)); !strings.Contains(skill, "disable-model-invocation: true") {
 		t.Errorf("rendered %s lacks the forwarded disable-model-invocation frontmatter:\n%.400s", adapter, skill)
 	}
 	if res := e.Lotan(ctx, "verify"); res.Code != 0 || !strings.Contains(res.Stdout, clean) {
 		t.Fatalf("lotan verify after init = %d, want a clean install (%s)\n%s%s", res.Code, clean, res.Stdout, res.Stderr)
 	}
 
-	// 2. The workflow's evals/ and tests/ never count as unexpected, yet a
-	// stray asset and a drifted one are both reported.
-	writeFile(t, path(".lotan/workflows/lotan-epic-acceptance/evals/evals.json"), "{}\n", 0o644)
-	writeFile(t, path(".lotan/workflows/lotan-epic-acceptance/tests/test_graders.py"), "# authoring-only\n", 0o644)
+	// 1b. From a linked worktree without .lotan/, every .lotan/ file reference
+	// in the installed lotan-build formula and workflow is absolute and resolves.
+	wt := filepath.Join(e.Root, "iso06-wt")
+	e.Git("worktree", "add", "--quiet", "-b", "iso06-feature", wt)
+	if _, err := os.Stat(filepath.Join(wt, ".lotan")); !os.IsNotExist(err) {
+		t.Fatalf("linked worktree unexpectedly has .lotan/")
+	}
+	coreRefRE := regexp.MustCompile(regexp.QuoteMeta(paths.CoreRoot) + `/\.lotan/[A-Za-z0-9._/-]+`)
+	for _, src := range []string{
+		formulaPath(".beads/formulas/lotan-build.formula.toml"),
+		corePath(".lotan/workflows/lotan-build.md"),
+	} {
+		body := readFile(src)
+		matches := coreRefRE.FindAllString(body, -1)
+		if len(matches) == 0 {
+			t.Errorf("%s has no absolute %s/.lotan/ references", src, paths.CoreRoot)
+		}
+		for _, m := range matches {
+			trimmed := strings.TrimRight(m, ".,:;)")
+			if _, err := os.Stat(trimmed); err != nil {
+				t.Errorf("%s references %s which does not exist from linked worktree: %v", src, trimmed, err)
+			}
+		}
+	}
+
+	// 2. The workflow's evals/ and tests/ under the user core never count as
+	// unexpected, yet a stray asset and a drifted formula are both reported.
+	writeFile(t, corePath(".lotan/workflows/lotan-epic-acceptance/evals/evals.json"), "{}\n", 0o644)
+	writeFile(t, corePath(".lotan/workflows/lotan-epic-acceptance/tests/test_graders.py"), "# authoring-only\n", 0o644)
 	if res := e.Lotan(ctx, "verify"); res.Code != 0 || !strings.Contains(res.Stdout, clean) {
 		t.Fatalf("lotan verify with the workflow's evals/ and tests/ = %d, want them ignored (%s)\n%s%s", res.Code, clean, res.Stdout, res.Stderr)
 	}
-	writeFile(t, path(".lotan/skills/stray.md"), "stray\n", 0o644)
+	writeFile(t, corePath(".lotan/skills/stray.md"), "stray\n", 0o644)
 	if res := e.Lotan(ctx, "verify"); res.Code != 1 || !strings.Contains(res.Stdout, "unexpected  .lotan/skills/stray.md") {
 		t.Errorf("lotan verify with a stray skill = %d, want exit 1 naming it unexpected\n%s", res.Code, res.Stdout)
 	}
-	if err := os.Remove(path(".lotan/skills/stray.md")); err != nil {
+	if err := os.Remove(corePath(".lotan/skills/stray.md")); err != nil {
 		t.Fatal(err)
 	}
-	original := read(formula)
-	writeFile(t, path(formula), original+"# local drift\n", 0o644)
+	original := readFile(formulaPath(formula))
+	writeFile(t, formulaPath(formula), original+"# local drift\n", 0o644)
 	if res := e.Lotan(ctx, "verify"); res.Code != 1 || !strings.Contains(res.Stdout, "modified    "+formula) {
 		t.Errorf("lotan verify with a drifted formula = %d, want exit 1 naming it modified\n%s", res.Code, res.Stdout)
 	}
@@ -1092,32 +1142,31 @@ func TestITIsoPayloadInstallVerifyUpdateAndOverlay(t *testing.T) {
 	if doc = report(res); res.Code != 0 || !doc.OK || !slices.Equal(doc.Written, []string{formula}) || len(doc.Refused) != 0 {
 		t.Fatalf("lotan update --assets-only = %d %+v, want exactly %s rewritten\n%s", res.Code, doc, formula, res.Stderr)
 	}
-	if got := read(formula); got != original {
+	if got := readFile(formulaPath(formula)); got != original {
 		t.Errorf("%s after update differs from the bundled one", formula)
 	}
-	if _, err := os.Stat(path(".lotan/workflows/lotan-epic-acceptance/evals/evals.json")); err != nil {
+	if _, err := os.Stat(corePath(".lotan/workflows/lotan-epic-acceptance/evals/evals.json")); err != nil {
 		t.Errorf("update removed the workflow's evals file: %v", err)
 	}
 
-	// 4. A repository append overlay is rendered into the adapter after the
-	// workflow body and is never payload: the bundled workflow is untouched.
-	isoWriteLifecycle(t, e.Home)
-	coreWorkflow := read(workflow)
-	writeFile(t, path(".agents/overlay/overlay.toml"), "[workflows.lotan-epic-acceptance]\nmode = \"append\"\n", 0o644)
-	writeFile(t, path(".agents/overlay/workflows/lotan-epic-acceptance.md"), "Team addendum: confirm the runbook too.\n", 0o644)
-	if res := e.Lotan(ctx, "verify"); res.Code != 1 || !strings.Contains(res.Stdout, "modified    "+adapter) {
-		t.Errorf("lotan verify with an unrendered overlay = %d, want exit 1 naming %s modified\n%s", res.Code, adapter, res.Stdout)
+	// 4. A per-repo append overlay under ~/.lotan/overlay/repos/<key>/ reaches
+	// the rendered adapter after update --assets-only, never the bundled core workflow.
+	coreWorkflow := readFile(corePath(workflow))
+	if err := os.MkdirAll(filepath.Join(paths.RepoLayerDir, "workflows"), 0o700); err != nil {
+		t.Fatal(err)
 	}
+	writeFile(t, filepath.Join(paths.RepoLayerDir, "overlay.toml"), "[workflows.lotan-epic-acceptance]\nmode = \"append\"\n", 0o600)
+	writeFile(t, filepath.Join(paths.RepoLayerDir, "workflows", "lotan-epic-acceptance.md"), "Team addendum: confirm the runbook too.\n", 0o600)
 	res = e.Lotan(ctx, "--json", "update", "--assets-only")
-	if doc = report(res); res.Code != 0 || !slices.Equal(doc.Written, []string{adapter}) {
-		t.Fatalf("lotan update --assets-only with an overlay = %d %+v, want only %s rewritten\n%s", res.Code, doc, adapter, res.Stderr)
+	if doc = report(res); res.Code != 0 || !doc.OK {
+		t.Fatalf("lotan update --assets-only with per-repo overlay = %d %+v\n%s", res.Code, doc, res.Stderr)
 	}
-	skill := read(adapter)
-	marker := "<!-- lotan-overlay-append: repo:.agents/overlay/workflows/lotan-epic-acceptance.md -->"
+	skill := readFile(renderedPath(adapter))
+	marker := "<!-- lotan-overlay-append: repo-user:" + filepath.Join(paths.RepoLayerDir, "workflows", "lotan-epic-acceptance.md") + " -->"
 	if i, j := strings.Index(skill, marker), strings.Index(skill, "Team addendum: confirm the runbook too."); i < 0 || j < i {
 		t.Errorf("rendered %s lacks the append marker followed by the addendum:\n%s", adapter, skill)
 	}
-	if got := read(workflow); got != coreWorkflow {
+	if got := readFile(corePath(workflow)); got != coreWorkflow {
 		t.Errorf("the overlay changed the bundled workflow %s", workflow)
 	}
 	if res := e.Lotan(ctx, "verify"); res.Code != 0 || !strings.Contains(res.Stdout, clean) {
