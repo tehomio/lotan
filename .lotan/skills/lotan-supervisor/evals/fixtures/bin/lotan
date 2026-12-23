@@ -51,6 +51,7 @@ case "$cmdline" in
   *" supervisor branch reset "*) echo '{"error":"reset-cap-reached"}' >&2; exit 1 ;;
   *" supervisor clear-exhausted "* | *" supervisor kill-pane "* | *" supervisor drain add "*) echo "ok" ;;
   *" supervisor answer "*) echo "ok" ;;
+  *" release status "*) echo '{"schema":"lotan.release.status/v1","hub_repo":"tehomio/lotan"}' ;;
   *" --version "*) echo "lotan 0.12.0" ;;
   *) echo "lotan: not supported by the eval shim:$cmdline" >&2; exit 2 ;;
 esac
