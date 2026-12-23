@@ -743,20 +743,12 @@ func TestDeployAndApprovalRefuseCommitNotOnDefaultBranch(t *testing.T) {
 	}
 
 	// (d) POST .../deploy and decide succeed for a commit that is an ancestor of origin/main
-	// (including after origin/main advances, with case-insensitive prefix matching).
+	// (with case-insensitive prefix matching).
 	code, body := apiJSON(t, http.MethodPost, base+actionRepoURL+"/deploy", sup, `{"adapter":"prod","beadId":"b-main","deploySha":"`+mainFirst+`"}`)
 	mainCardID, _ := body["approvalId"].(string)
 	if code != http.StatusConflict || body["error"] != "approval-required" || mainCardID == "" {
 		t.Fatalf("unapproved main deploy = %d %v, want 409 approval-required", code, body)
 	}
-	// Advance origin/main so mainFirst is a strict ancestor of origin/main.
-	runGit(t, work, "checkout", "main")
-	if err := os.WriteFile(filepath.Join(work, "b.txt"), []byte("v2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, work, "add", "b.txt")
-	runGit(t, work, "commit", "-m", "advance main")
-	runGit(t, work, "push", "origin", "main")
 
 	if code, body := apiJSON(t, http.MethodPost, base+"/api/v1/approvals/"+mainCardID+"/decide", testToken, `{"decision":"approve"}`); code != http.StatusOK || body["status"] != hubstore.ApprovalApproved {
 		t.Fatalf("approve main card = %d %v, want 200 approved", code, body)

@@ -308,13 +308,6 @@ func TestSupervisorServerActionsExitNonZeroWithTheHubsReason(t *testing.T) {
 	if code != exitHubRefused || !strings.Contains(out, `"exitCode":3`) || !strings.Contains(errOut, "deploy-failed") {
 		t.Fatalf("failed deploy = exit %d stdout %q stderr %q", code, out, errOut)
 	}
-
-	// A non-default-branch commit refusal prints the default-branch hint.
-	startActionHub(t, http.StatusConflict, `{"error":"commit-not-on-default-branch","message":"commit abcdef1 is not an ancestor of origin/main"}`)
-	code, _, errOut = runCapture(t, "supervisor", "deploy", "run", "--hub-repo", "r1", "--adapter", "prod", "--deploy-sha", "abcdef1")
-	if code != exitHubRefused || !strings.Contains(errOut, "commit-not-on-default-branch") || !strings.Contains(errOut, "default branch") {
-		t.Fatalf("non-default-branch deploy = exit %d stderr %q, want exit %d with default-branch hint", code, errOut, exitHubRefused)
-	}
 }
 
 func TestSupervisorServerActionsFailWithoutAReachableHub(t *testing.T) {
@@ -447,6 +440,12 @@ func TestSupervisorGovernedVerbsHintOnTheRefusalsASupervisorCanActOn(t *testing.
 			reply:    `{"error":"unsupported","message":"worker too old"}`,
 			args:     []string{"run", "pane", "--client", "c", "run-1"},
 			wantHint: []string{"HTTP 501", "hint:", "does not support this relay"},
+		},
+		{
+			name: "commit not on default branch", status: http.StatusConflict,
+			reply:    `{"error":"commit-not-on-default-branch","message":"commit abcdef1 is not an ancestor of origin/main"}`,
+			args:     []string{"deploy", "run", "--hub-repo", "r1", "--adapter", "prod", "--deploy-sha", "abcdef1"},
+			wantHint: []string{"commit-not-on-default-branch", "hint:", "deploys run only from commits already on the default branch", "merge the branch first or defer to a post-merge bead"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

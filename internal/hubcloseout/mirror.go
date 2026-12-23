@@ -247,7 +247,6 @@ func (m *Mirrors) Path(hubRepoID string) string {
 	return filepath.Join(m.Dir, mirrorDirName(hubRepoID))
 }
 
-// With is WithContext under context.Background().
 // ErrCommitNotOnDefaultBranch means a commit SHA is invalid, unreachable on
 // the remote, or not an ancestor of origin/<default_branch>.
 var ErrCommitNotOnDefaultBranch = errors.New("hubcloseout: commit is not on the default branch")
@@ -301,6 +300,7 @@ func (m *Mirrors) VerifyCommitOnDefaultBranch(ctx context.Context, repo hubstore
 	})
 }
 
+// With is WithContext under context.Background().
 func (m *Mirrors) With(repo hubstore.Repo, fn func(path string, runner process.Runner) error) error {
 	return m.WithContext(context.Background(), repo, fn)
 }
