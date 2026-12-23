@@ -155,8 +155,9 @@ func joinKeys(keys []string) string {
 //     (<UserLayerDir>/config.toml, ~/.lotan/config.toml, <RepoLayerDir>/config.toml and the
 //     machine-local <RepoDir>/config.toml), the last setter per key winning. An unset shape is
 //     TrackerShapeLocal. The committed policy, $LOTAN_CONFIG and --config never contribute
-//     [tracker] keys ($LOTAN_CONFIG is still read for [repo] mode).
-//   - A tracker directory under ~/.lotan (an externalized tracker) is always local.
+//     [tracker] keys.
+//   - The tracker directory is TrackerDir's. One under ~/.lotan (the externalized tracker
+//     `lotan init` created) is always local.
 //   - The server shape's database is dolt_database in <tracker dir>/.beads/metadata.json, else
 //     in the primary checkout's (the parent of the Git common directory). Without either file,
 //     or without the key, the identity is invalid and the error names the file.
@@ -197,11 +198,7 @@ func ReadTrackerIdentity(repoRoot string) (TrackerIdentity, error) {
 		}
 		keys.overlay(layerKeys)
 	}
-	mode, err := localRepoMode(layout, layers)
-	if err != nil {
-		return TrackerIdentity{}, err
-	}
-	trackerDir := trackerDirOf(layout, mode)
+	trackerDir := TrackerDir(layout)
 	if pathWithin(trackerDir, layout.PrivateRoot) {
 		return TrackerIdentity{Shape: TrackerShapeLocal}, nil
 	}
@@ -222,23 +219,6 @@ func ReadTrackerIdentity(repoRoot string) (TrackerIdentity, error) {
 		return TrackerIdentity{}, err
 	}
 	return id, nil
-}
-
-// trackerDirOf is where bd keeps the repository's tracker, as assetroots.Resolve decides it:
-// the checkout, or the externalized <RepoDir>/tracker under stealth ([repo] mode = "stealth",
-// or mode "auto" without .lotan/ once that tracker was initialized).
-func trackerDirOf(layout Layout, mode string) string {
-	if !IsStealth(mode, layout.RepoRoot) {
-		return layout.RepoRoot
-	}
-	external := filepath.Join(layout.RepoDir, TrackerDirName)
-	if mode == RepoModeStealth {
-		return external
-	}
-	if info, err := os.Stat(filepath.Join(external, ".beads")); err == nil && info.IsDir() {
-		return external
-	}
-	return layout.RepoRoot
 }
 
 // readTrackerDatabase is dolt_database from the first of paths that exists. A file that is

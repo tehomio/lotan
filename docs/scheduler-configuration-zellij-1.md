@@ -643,7 +643,9 @@ Go-only (`lotan`). Holds the repository's tracker shape, host and port and the s
   linked worktree without its own copy still resolves it. A server shape with
   neither file, or without the key, is `identity-invalid`, naming the file. Lotan
   only reads that file; it never writes mode, host or port to it.
-- **A tracker kept under `~/.lotan`** (the externalized tracker) is always `local`.
+- **A tracker kept under `~/.lotan`** (the externalized `~/.lotan/repos/<hash>/tracker`
+  `lotan init` creates for a checkout without `.beads/`; the same tracker-dir rule as
+  the scheduler's asset roots) is always `local`.
 
 The committed `.agents/lotan.toml` `shape`, `server_host` and `server_port`, and
 `server_database` in any layer, are **retired**: the configuration still loads, one
