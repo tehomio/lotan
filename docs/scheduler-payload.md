@@ -320,7 +320,7 @@ The `.beads/formulas` directory is a shared namespace: other suites may install 
 
 ### Adapters, hooks and reserved paths
 
-`verify` checks the adapter render inputs (`.lotan/adapters/adapter.toml`, `.lotan/adapters/tiers.toml` and templates) that the payload carries, and it checks the rendered harness adapters too: `.agents/skills/<name>/SKILL.md` for each skill and workflow source and one persona adapter per persona at the path `[targets]` in `adapter.toml` routes it to, judged as matches, modified or missing against the rendering of the binary's own payload. An obsolete adapter, a file at an adapter output path (`.agents/skills/<name>/SKILL.md`, or `<name>.md` in the persona output directory, or at the user scope a private wrapper `.lotan/pi-resources/skills/<name>/SKILL.md`) that carries the generated-adapter marker but that the binary no longer renders, such as one left behind when a skill or persona is removed from the payload, is reported as `unexpected` and left in place by `update` and `init`. Ordinary unrelated files in `.agents/skills` and the persona output directory are outside adapter ownership: files without the marker or at other paths are not judged, and no symlink there is followed. There is one separate repo-scope migration exception: for each persona currently rendered, its matching legacy `.pi/agents/<name>.md` slot is inspected. A generated-marker file there is retired only after the replacement `.agents/agents/<name>.md` is verified installed; otherwise it is kept and reconciliation refuses it. An unmarked, symlink, or other non-regular legacy slot is left in place and blocks reconciliation because it could shadow the replacement. Other `.pi/agents` files, including marked files without a currently rendered replacement, are untouched. The repository's own check of its committed adapters is `mise run go:adapters:check`, which renders them with this same Go renderer, writes no tracked file and exits non-zero naming each stale, missing or obsolete adapter; there is no separate Python renderer to compare against (see [Package behaviour notes](./scheduler-package-notes.md#internaladapters)). `.agents/docs` is this repository's own fleet knowledge, not part of the product payload, so it is not checked.
+`verify` checks the adapter render inputs (`.lotan/adapters/adapter.toml`, `.lotan/adapters/tiers.toml` and templates) that the payload carries, and it checks the rendered harness adapters too: `.agents/skills/<name>/SKILL.md` for each skill and workflow source and one persona adapter per persona at the path `[targets]` in `adapter.toml` routes it to, judged as matches, modified or missing against the rendering of the binary's own payload. An obsolete adapter, a file at an adapter output path (`.agents/skills/<name>/SKILL.md`, or `<name>.md` in the persona output directory, or at the user scope a retired private wrapper `.lotan/pi-resources/skills/<name>/SKILL.md` or a user render output below `rendered/`) that carries the generated-adapter marker but that the binary no longer renders, such as one left behind when a skill or persona is removed from the payload, is reported as `unexpected` and left in place by `update` and `init`. Ordinary unrelated files in `.agents/skills` and the persona output directory are outside adapter ownership: files without the marker or at other paths are not judged, and no symlink there is followed. There is one separate repo-scope migration exception: for each persona currently rendered, its matching legacy `.pi/agents/<name>.md` slot is inspected. A generated-marker file there is retired only after the replacement `.agents/agents/<name>.md` is verified installed; otherwise it is kept and reconciliation refuses it. An unmarked, symlink, or other non-regular legacy slot is left in place and blocks reconciliation because it could shadow the replacement. Other `.pi/agents` files, including marked files without a currently rendered replacement, are untouched. The repository's own check of its committed adapters is `mise run go:adapters:check`, which renders them with this same Go renderer, writes no tracked file and exits non-zero naming each stale, missing or obsolete adapter; there is no separate Python renderer to compare against (see [Package behaviour notes](./scheduler-package-notes.md#internaladapters)). `.agents/docs` is this repository's own fleet knowledge, not part of the product payload, so it is not checked.
 
 **Lotan-only recognition.** The payload ships the `.lotan/` core and only that core is recognised: `internal/adapters` renders from `.lotan/adapters/adapter.toml`, and only the harness prefixes `.lotan/harness/{pi,gemini}/` install into the user directories. `adapters.HasGeneratedMarker` accepts the `lotan-harness-adapters` marker alone, the `.agents/agents.json` key is `_lotan` alone, and `archive.IsCoreFormula` accepts `lotan-` and `mol-lotan-` formula names alone. The bench and `{skill,persona,context}` eval readers accept `lotan.*/v1` schema tags alone. A leftover `.lotan/` install or `shachar-*` wrapper or formula is not recognised, counted as an install, or removed by `verify`, `update` or `init`.
 
@@ -342,34 +342,55 @@ reconcile all share it:
 - **Repo-local scope:** `Entries()` minus every harness entry (a path under
   `.lotan/harness/`), plus the harness adapters rendered by
   `internal/adapters`.
-- **User scope:** `Entries()`, harness entries included, plus the inlined
-  persona agents described under
-  [User-scope persona agents](#user-scope-persona-agents) and one private Pi
-  wrapper for each lifecycle skill present in the payload,
-  `.lotan/pi-resources/skills/<name>/SKILL.md` for `<name>` in the 16
-  `adapters.UserScopeSkills`: `shachar-skill-{author,create,audit,test,eval}`,
-  `shachar-persona-{author,create,audit,test,eval}`,
-  `shachar-context-{author,create,audit,test,eval}` and
-  `lotan-frontier-research-update`
-  (`adapters.RenderUserSkills`, rendered from the same skill template with a
-  lint-first preamble and linking `../../../skills/<name>.md`; a skill whose
-  source the payload lacks gets none). Only the three routers,
-  `lotan-skill-author`, `lotan-persona-author` and `lotan-context-author`,
-  are passively advertised; the other thirteen carry
-  `disable-model-invocation: true`. The repo
-  adapters are never copied there, because their bodies point at a
-  repo-relative `.lotan/` path; the user-scope persona agents inline the
-  persona body instead. A private wrapper lies outside every payload root, so like a repo
-  adapter it is shachar-owned only while it carries the generated-adapter
-  marker (an unmarked file there is refused by `update`), and the directories
-  created on the way to it are 0700. Lotan, the Pi extension, offers every
-  valid wrapper to Pi through `resources_discover` only when neither the working
-  directory nor an ancestor (the home directory aside) holds a repository
-  install, skipping any skill that has a `~/.agents/skills/<name>` copy, so Pi
-  never sees two candidates; it warns once on stderr for a damaged slot and
-  omits it. Every owned neutral source links only files under `.lotan/skills/`,
-  so the installed wrappers lint clean (`lotan skill lint`) outside any
-  repository.
+- **User scope:** rooted at the user core root `~/.lotan/user-assets/`
+  (`install.ResolveTarget`), with `.beads/formulas/` entries installed into
+  `~/.beads/formulas/` and harness entries into their harness directories.
+  It holds `Entries()`, harness entries included, plus the inlined persona
+  agents described under
+  [User-scope persona agents](#user-scope-persona-agents), the agy supervisor
+  skill wrappers, and the user render under `rendered/`
+  (`~/.lotan/user-assets/rendered/`): every core adapter plus the
+  `~/.lotan/overlay/` layer, each skill wrapper pointing at its source by
+  absolute path. Every repo-relative `.lotan/<file>` reference in the
+  installed core Markdown, formulas and inlined agents is rewritten to
+  `~/.lotan/user-assets/.lotan/<file>` (`install.RewriteCoreRefs`), so
+  `verify` judges the rewritten bytes; a home whose path needs shell quoting
+  is refused with nothing written. The 16 `adapters.UserScopeSkills` wrappers
+  (`lotan-skill-*`, `lotan-persona-*`, `lotan-context-*`,
+  `lotan-frontier-research-update`) open with a lint-first preamble; only the
+  three `*-author` routers are passively advertised. `lotan skill lint` on a
+  rendered wrapper (`<dir>/rendered/.agents/skills/<name>/SKILL.md`, user or
+  repository render) lints the owned pair it points at. The private
+  `.lotan/pi-resources/` wrappers are no longer rendered: `verify` reports a
+  marker-bearing leftover as `unexpected` and a user-scope reconcile retires
+  it. A rendered adapter is owned only while it carries the generated-adapter
+  marker.
+- **Overlay agy agents:** for every repository in `~/.lotan/repos.json` whose
+  rendered root exists, each overlay-derived agy agent of its render (an
+  add-mode overlay persona, or a core persona an overlay appends to or
+  overrides) installs as
+  `~/.gemini/config/plugins/lotan/agents/agy-ovl-<h8>-<name>.md`, where `h8`
+  is the first 8 hex digits of the SHA-256 of the repository's owner/repo key
+  (else its path-hash key). `verify` flags any other `agy-ovl-*` file; a
+  reconcile retires a marker-bearing one whose overlay or repository went
+  away and leaves an unmarked one in place, reported.
+- **Consumer repository render:** `install.InstallRepoRender` renders the core
+  plus both user layers into `~/.lotan/repos/<hash>/rendered/` (with
+  `.pi/settings.json` and the configured harnesses' adapters), uses the
+  checkout's `.beads/` or else runs `bd init` in `~/.lotan/repos/<hash>/tracker/`,
+  and adds only the sandbox keys to `~/.lotan/repos/<hash>/config.toml`; it
+  writes nothing in the checkout. A per-repository overlay formula is refused.
+- **Legacy layouts:** a user install retires the legacy home-root core
+  (`~/.lotan/{adapters/*.toml,adapters/templates,personas,schemas,scripts,skills,workflows,pi-resources}`)
+  file by file when it equals the payload or carries the generated marker;
+  `verify` lists the rest as `legacy-user-core`.
+  `install.MigrateUserLayout` copies old user files forward into
+  `~/.lotan/overlay/` and `~/.lotan/overlay/repos/<key>/` once (never
+  overwriting, after snapshotting `~/.lotan/overlay` to
+  `~/.lotan/migrations/user-scope-default-install/overlay.orig/`), and
+  `install.RetireCheckoutInstall` removes a consumer checkout's untracked
+  `.lotan/`, `.beads/formulas/{lotan,mol-lotan}-*.formula.toml` and
+  marker-bearing `.agents/` wrappers when no run is live.
 
 ### User-scope persona agents
 
@@ -409,21 +430,10 @@ symlink. A git-tracked old file is left in place by the primary checkout's
 local reconcile; the asset PR that `update` opens removes it.
 
 **Retired `shachar-skill-authoring`.** The earlier router and its companions
-are no longer in the payload. A home install upgraded from it still holds a
-marker-bearing `~/.lotan/pi-resources/skills/shachar-skill-authoring/SKILL.md`
-and the neutral files under `~/.lotan/skills/`, and `lotan verify --user`
-reports them as `Unexpected` (exit 1; an unmarked file or a symlink in that slot
-is not judged). `update` and `init` leave unexpected files in place by design,
-so after `lotan update --user` remove them by hand:
-
-```sh
-rm -rf ~/.lotan/pi-resources/skills/shachar-skill-authoring \
-  ~/.lotan/skills/shachar-skill-authoring.md ~/.lotan/skills/shachar-skill-authoring
-rm -f ~/.lotan/scripts/skill_trial.py
-```
-
-In a repository, `update` reaps nothing either; delete the same retired paths
-(and `.agents/skills/shachar-skill-authoring/`) or re-render the adapters.
+are no longer in the payload. In a repository, `update` reaps nothing; delete
+`.agents/skills/shachar-skill-authoring/` by hand or re-render the adapters.
+Leftovers in the legacy home-root core are retired or reported as described
+under [Per-scope expected set](#per-scope-expected-set).
 
 Installed-ness for `update` still counts only entries under `Roots()`.
 

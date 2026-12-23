@@ -491,19 +491,16 @@ func frontmatter(data []byte) ([]byte, []byte, error) {
 }
 
 func wrapperFrontmatter(o owned) ([]byte, error) {
-	for _, rel := range []string{".agents/skills", o.coreDir() + "/pi-resources/skills"} {
-		path := filepath.Join(o.root, filepath.FromSlash(rel), o.name, skillFile)
-		if _, err := os.Lstat(path); err != nil {
-			continue
-		}
-		data, err := readBounded(path)
-		if err != nil {
-			return nil, err
-		}
-		front, _, err := frontmatter(data)
-		return front, err
+	path := filepath.Join(o.root, ".agents", "skills", o.name, skillFile)
+	if _, err := os.Lstat(path); err != nil {
+		return nil, errors.New("the source has no frontmatter and no rendered wrapper provides one")
 	}
-	return nil, errors.New("the source has no frontmatter and no rendered wrapper provides one")
+	data, err := readBounded(path)
+	if err != nil {
+		return nil, err
+	}
+	front, _, err := frontmatter(data)
+	return front, err
 }
 
 func readBounded(path string) ([]byte, error) {

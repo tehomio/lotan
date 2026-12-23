@@ -57,14 +57,18 @@ func runCapture(t *testing.T, argv ...string) (int, string, string) {
 }
 
 // expectedFor is the entry set a scope should hold: the payload plus
-// rendered adapters in the repo scope, the payload alone in the user scope.
+// rendered adapters in the repo scope, and in the user scope the user Target
+// of the test's HOME (the payload, harness agents and the user render).
 func expectedFor(t *testing.T, user bool) ([]archive.Entry, error) {
 	t.Helper()
-	scope := install.ScopeRepo
-	if user {
-		scope = install.ScopeUser
+	if !user {
+		return install.ExpectedEntries(install.Target{Scope: install.ScopeRepo})
 	}
-	return install.ExpectedEntries(install.Target{Scope: scope})
+	target, err := install.Resolve(true, "")
+	if err != nil {
+		return nil, err
+	}
+	return install.ExpectedEntries(target)
 }
 
 func wantCounts(t *testing.T, got verifyCounts, matches, modified, missing, unexpected int) {

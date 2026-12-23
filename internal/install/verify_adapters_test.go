@@ -256,4 +256,17 @@ func TestVerifyReportsObsoleteUserPrivateWrappersOnly(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("user unexpected = %v, want %v", got, want)
 	}
+	// A reconcile retires the obsolete marker-bearing wrapper and leaves the rest.
+	rep, err := Reconcile(user, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rep.Retired, want) || len(unexpectedPaths(rep.After)) != 0 {
+		t.Fatalf("reconcile retired %v, after unexpected %v; want %v retired", rep.Retired, unexpectedPaths(rep.After), want)
+	}
+	for _, kept := range []string{base + "zz-mine/SKILL.md", base + "zz-gone/extra.md", base + "zz-link/SKILL.md"} {
+		if _, err := os.Lstat(user.Path(kept)); err != nil {
+			t.Errorf("%s: %v; want it left in place", kept, err)
+		}
+	}
 }

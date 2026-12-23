@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/tehomio/lotan/internal/adapters"
 	"github.com/tehomio/lotan/internal/fspath"
+	"github.com/tehomio/lotan/internal/payload"
 	"github.com/tehomio/lotan/internal/payload/archive"
 )
 
@@ -26,14 +28,18 @@ type Refusal struct {
 
 // ReconcileReport is the outcome of one Reconcile.
 type ReconcileReport struct {
-	Target     Target
-	Installed  bool      // false only from Reconcile: no payload entry was present before; nothing written
-	Written    []string  // payload paths written, sorted
-	Retired    []string  // generated Pi personas and agy agents removed from their old paths, sorted
-	Removed    []string  // retired managed overlay formulas removed, sorted
-	Refused    []Refusal // sorted by Path
-	Unexpected []string  // paths Verify judged Unexpected, left in place, sorted
-	After      Report    // Verify(t, entries) after writing; zero Report when !Installed
+	Target    Target
+	Installed bool     // false only from Reconcile: no payload entry was present before; nothing written
+	Written   []string // payload paths written, sorted
+	Retired   []string // generated Pi personas and agy agents removed from their old paths, and obsolete marker-bearing user-scope files (retireObsolete) removed, sorted
+	// LegacyRetired are the legacy home-root user core files removed
+	// (RetireLegacyUserCore), absolute and sorted; only a user Target that
+	// carries the user render retires them.
+	LegacyRetired []string
+	Removed       []string  // retired managed overlay formulas removed, sorted
+	Refused       []Refusal // sorted by Path
+	Unexpected    []string  // paths Verify judged Unexpected, left in place, sorted
+	After         Report    // Verify(t, entries) after writing; zero Report when !Installed
 }
 
 // OK is true when nothing was refused.
@@ -123,10 +129,28 @@ func ReconcileInstalled(t Target, entries []archive.Entry) (ReconcileReport, err
 // path component below the root is written through), except that it also
 // installs a scope from nothing, and that it overwrites a Modified adapter path
 // whether or not the file carries the generated marker (init shows such a file
-// as an overwrite and asks first). It never creates t.Root itself: a root that
-// does not exist is an error. The report's Installed is always true.
+// as an overwrite and asks first). It never creates t.Root itself (a root that
+// does not exist is an error), except the user core root of a user Target from
+// ResolveTarget, which it creates private (0700). The report's Installed is always true.
 func Install(t Target, entries []archive.Entry) (ReconcileReport, error) {
 	return reconcile(t, entries, true, false)
+}
+
+// ensureUserCoreRoot creates the user core root of a user Target that
+// carries the user render (ResolveTarget: ~/.lotan/user-assets) when it does
+// not exist yet, as a private (0700) directory inside the private root. Every
+// other Target root, and an existing one, is left alone.
+func ensureUserCoreRoot(t Target) error {
+	if t.legacyHome() == "" {
+		return nil
+	}
+	if _, err := os.Lstat(t.Root); !errors.Is(err, fs.ErrNotExist) {
+		return nil // present (or unreadable: the walk reports it)
+	}
+	if err := CheckCoreRoot(t.Root); err != nil {
+		return err
+	}
+	return fspath.EnsurePrivateDir(t.Root)
 }
 
 // reconcileHook is called at fixed points of a reconcile so a test can change
@@ -138,6 +162,11 @@ var reconcileHook = func(stage string) {}
 // installed" gate (ReconcileInstalled).
 func reconcile(t Target, entries []archive.Entry, fresh, assumeInstalled bool) (ReconcileReport, error) {
 	gated := !fresh && !assumeInstalled
+	if fresh {
+		if err := ensureUserCoreRoot(t); err != nil {
+			return ReconcileReport{}, err
+		}
+	}
 	before, err := Verify(t, entries)
 	if err != nil {
 		return ReconcileReport{}, err
@@ -275,6 +304,20 @@ func finishReconcile(t Target, entries []archive.Entry, byPath map[string]archiv
 	if err := retireLegacyAgyAgents(t, before, byPath, nil, &rep); err != nil {
 		return ReconcileReport{}, err
 	}
+	if err := retireObsolete(t, before, &rep); err != nil {
+		return ReconcileReport{}, err
+	}
+	if home := t.legacyHome(); home != "" {
+		es, err := payload.Entries()
+		if err != nil {
+			return ReconcileReport{}, err
+		}
+		legacy, err := RetireLegacyUserCore(home, es)
+		if err != nil {
+			return ReconcileReport{}, err
+		}
+		rep.LegacyRetired = legacy.Removed
+	}
 	if !fresh {
 		if err := removeRetiredFormulas(t, before, &rep); err != nil {
 			return ReconcileReport{}, err
@@ -292,6 +335,7 @@ func finishReconcile(t Target, entries []archive.Entry, byPath map[string]archiv
 		}
 	}
 	sort.Strings(rep.Written)
+	sort.Strings(rep.Retired)
 	sort.Slice(rep.Refused, func(i, j int) bool { return rep.Refused[i].Path < rep.Refused[j].Path })
 	return rep, nil
 }
@@ -637,4 +681,68 @@ func openChildDir(dirFd int, name, prefix string, mode uint32) (fd int, refusal 
 	default:
 		return -1, "", err
 	}
+}
+
+// retireObsolete removes, in a user-scope reconcile, every file the plan
+// judged Unexpected that is a generated file nothing renders any more and
+// that still carries the generated marker: a private Pi wrapper below
+// .lotan/pi-resources/ (legacyPiWrapperPattern), a user render output below
+// RenderedPrefix, or a per-repository overlay agy agent (agy-ovl-*) whose
+// overlay or repository went away. Each removed path joins rep.Retired and
+// leaves rep.Unexpected. An unmarked agy-ovl-* file is never removed: it stays
+// Unexpected for verify to report. No symlink is followed.
+func retireObsolete(t Target, before Report, rep *ReconcileReport) error {
+	if t.Scope != ScopeUser {
+		return nil
+	}
+	for _, a := range before.Assets {
+		if a.State != Unexpected || a.Detail != "" || !retirable(a.Path) {
+			continue
+		}
+		removed, err := unlinkMarked(t, a.Path)
+		if err != nil {
+			return fmt.Errorf("%s: %w", t.Path(a.Path), err)
+		}
+		if removed {
+			rep.Retired = append(rep.Retired, a.Path)
+			rep.Unexpected = slices.DeleteFunc(rep.Unexpected, func(p string) bool { return p == a.Path })
+		}
+	}
+	return nil
+}
+
+// retirable reports whether an Unexpected user-scope path is a generated file
+// retireObsolete may remove once it is no longer expected.
+func retirable(p string) bool {
+	switch {
+	case strings.HasPrefix(p, ".lotan/pi-resources/skills/"), strings.HasPrefix(p, RenderedPrefix):
+		return true
+	case strings.HasPrefix(p, adapters.UserAgyOverlayPrefix):
+		return !strings.Contains(strings.TrimPrefix(p, adapters.UserAgyOverlayPrefix), "/") && strings.HasSuffix(p, ".md")
+	}
+	return false
+}
+
+// unlinkMarked removes the regular file at payload path p in t when it carries
+// the generated marker, walking to it without following a symlink. It reports
+// whether it removed the file.
+func unlinkMarked(t Target, p string) (bool, error) {
+	dest, rel := t.Split(p)
+	if dest == "" {
+		return false, nil
+	}
+	dirs, name := splitRel(rel)
+	d, res, err := walkNoFollow(dest, dirs)
+	if err != nil || res != walkOK {
+		return false, err
+	}
+	defer d.close()
+	owned, err := markerBelow(d.fd, []string{d.name(name)})
+	if err != nil || !owned {
+		return false, err
+	}
+	if err := unix.Unlinkat(d.fd, d.name(name), 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return false, err
+	}
+	return true, nil
 }
