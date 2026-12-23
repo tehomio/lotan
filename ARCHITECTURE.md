@@ -306,9 +306,10 @@ which journals the agent's lifetime and forwards signals.
 - **Async PR closeout.** `POST /api/v1/repos/{repoId}/prs/{number}/closeout`
   answers `202` and runs `hubcloseout.PRCloseoutWorker` in the background,
   deduplicated per `(repo, PR)`. It archives an active OpenSpec change
-  Go-natively, merges `origin/<default>` without rebasing, and fast-forward
-  pushes the PR head branch. It never merges the PR, and it emits a supervisor
-  wake on refusal or conflict. Shutdown drains the worker.
+  Go-natively. It merges `origin/<default>` without rebasing only when GitHub
+  reports the PR `CONFLICTING` or `DIRTY`. It fast-forward pushes the PR head
+  branch only when `HEAD` moved. It never merges the PR, and it emits a
+  supervisor wake on refusal or conflict. Shutdown drains the worker.
 
 ### Embedded assets
 
@@ -513,10 +514,10 @@ unavailable instead of running the agent unsandboxed.
   acceptance-blocked` before it calls the forge unless the epic's acceptance
   passed or was waived at exactly the PR head; an admin `override` does not
   bypass it. An epic, policy or `acceptance_json` the hub cannot read also
-  refuses the merge. The closeout route is not gated, so the archive and
-  base sync land before acceptance runs. The closeout flow keeps driving the
-  archive and sync through the acceptance stages, waits without merging while
-  acceptance is unsatisfied, and raises a tracked
+  refuses the merge. The closeout route is not gated, so the archive and any
+  conflict-triggered base merge land before acceptance runs. The closeout flow
+  keeps driving the archive and conflict sync through the acceptance stages,
+  waits without merging while acceptance is unsatisfied, and raises a tracked
   `epic-acceptance-escalated` wake while acceptance is escalated.
 - Epic acceptance fails closed on the hub. An acceptance worker never writes
   `acceptance_json`; `internal/hubdispatch` evaluates its report whatever the

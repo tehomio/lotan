@@ -1538,11 +1538,13 @@ func closeoutAuditOutcomes(t testing.TB, s *Server) []string {
 }
 
 // TestITHubServerForgeIsPureGoHTTP: a lotan-server with a [forge] GitHub App
-// lists pull requests, closes one out and merges another over REST alone: no
-// mirror clone for a listing, no gh ever executed, the closeout archives the
-// OpenSpec change and merges main into the PR branch in the upstream
-// repository without running the branch's .lotan/scripts/openspec_archive.py,
-// and the release train refuses a capability merge until its window opens.
+// lists pull requests, closes them out and merges another over REST alone: no
+// mirror clone for a listing, no gh ever executed, a clean behind closeout
+// archives the OpenSpec change without merging main into the PR branch and
+// without running the branch's .lotan/scripts/openspec_archive.py, a
+// conflicting closeout aborts cleanly with a failed merge-conflict audit row
+// without pushing, and the release train refuses a capability merge until its
+// window opens.
 func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=pr-506
@@ -1552,6 +1554,7 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-enforced approvals, holds, and untrusted-repo isolation",
 			"openspec/specs/lotan/supervisor-server-actions/spec.md#Release-train capability gate and PR classification",
+			"openspec/specs/lotan/supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees",
 		},
 		Invariant: "wiring:server-forge-pure-go-http",
 	})
@@ -1582,6 +1585,13 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	e.Git("push", "--quiet", "origin", "feature/capability")
 	capabilitySHA := e.Git("rev-parse", "HEAD")
 	e.Git("checkout", "--quiet", "main")
+	e.Git("checkout", "--quiet", "-b", "feature/conflict")
+	writeFile(t, filepath.Join(e.Repo, "main-moved.txt"), "branch conflict\n", 0o644)
+	e.Git("add", ".")
+	e.Git("commit", "--quiet", "-m", "fix: conflicting change")
+	e.Git("push", "--quiet", "origin", "feature/conflict")
+	conflictSHA := e.Git("rev-parse", "HEAD")
+	e.Git("checkout", "--quiet", "main")
 	writeFile(t, filepath.Join(e.Repo, "main-moved.txt"), "main moved\n", 0o644)
 	e.Git("add", ".")
 	e.Git("commit", "--quiet", "-m", "chore: main moves on")
@@ -1590,8 +1600,9 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 
 	keyPath, pub := writeForgeKey(t, e.Root)
 	gh := newFakeGitHub(t, pub, []forgePR{
-		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA},
+		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA, State: "behind"},
 		{Number: 2, Title: "feat: a new capability", Ref: "feature/capability", SHA: capabilitySHA},
+		{Number: 3, Title: "fix: conflict", Ref: "feature/conflict", SHA: conflictSHA, State: "dirty"},
 	})
 	supCfg := filepath.Join(e.Root, "supervisor.toml")
 	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
@@ -1612,9 +1623,10 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 			ChecksState    string `json:"checksState"`
 		} `json:"prs"`
 	}
-	if err := json.Unmarshal(body, &listed); err != nil || len(listed.PRs) != 2 ||
-		listed.PRs[0].Number != 1 || listed.PRs[1].Number != 2 || listed.PRs[1].Classification != "capability" || listed.PRs[1].ChecksState != "SUCCESS" {
-		t.Fatalf("GET /prs = %s (%v), want PRs #1 and #2 (capability, green)", body, err)
+	if err := json.Unmarshal(body, &listed); err != nil || len(listed.PRs) != 3 ||
+		listed.PRs[0].Number != 1 || listed.PRs[1].Number != 2 || listed.PRs[1].Classification != "capability" || listed.PRs[1].ChecksState != "SUCCESS" ||
+		listed.PRs[2].Number != 3 {
+		t.Fatalf("GET /prs = %s (%v), want PRs #1, #2 (capability, green), and #3", body, err)
 	}
 	if _, mints, _ := gh.snapshot(); mints != 1 {
 		t.Errorf("the fake GitHub minted %d installation tokens, want 1 (App JWT verified)", mints)
@@ -1641,7 +1653,7 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	}
 
 	// 2. Closeout (in the patch-only default): async 202, then the archive
-	// and the main merge land on the upstream PR branch.
+	// lands on the clean behind PR branch without merging main.
 	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/1/closeout", s.Token, map[string]string{"headSha": widgetSHA})
 	if code != http.StatusAccepted {
 		t.Fatalf("POST /prs/1/closeout = %d %s, want 202", code, body)
@@ -1653,10 +1665,12 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	upstream := func(args ...string) string { return e.Git(append([]string{"--git-dir", e.Origin}, args...)...) }
 	tree := upstream("ls-tree", "-r", "--name-only", "feature/widget")
 	if strings.Contains(tree, "openspec/changes/widget/") || !strings.Contains(tree, "-widget/proposal.md") ||
-		!strings.Contains(tree, "main-moved.txt") || !strings.Contains(tree, "widget.txt") {
-		t.Errorf("upstream feature/widget tree after closeout:\n%s\nwant the change archived, main merged and the feature kept", tree)
+		strings.Contains(tree, "main-moved.txt") || !strings.Contains(tree, "widget.txt") {
+		t.Errorf("upstream feature/widget tree after closeout:\n%s\nwant the change archived without merging main and the feature kept", tree)
 	}
-	upstream("merge-base", "--is-ancestor", mainSHA, "feature/widget")
+	if res := e.Run(t.Context(), e.Repo, "git", "--git-dir", e.Origin, "merge-base", "--is-ancestor", mainSHA, "feature/widget"); res.Code == 0 {
+		t.Errorf("main (%s) was merged into clean behind feature/widget", mainSHA)
+	}
 	if got := upstream("rev-parse", "main"); got != mainSHA {
 		t.Errorf("upstream main moved to %s, want it untouched at %s", got, mainSHA)
 	}
@@ -1673,6 +1687,21 @@ func TestITHubServerForgeIsPureGoHTTP(t *testing.T) {
 	WaitFor(t, hubWait, "the held capability PR's pr.closeout.run audit row", func() bool { return len(closeoutAuditOutcomes(t, s)) > 1 })
 	if got := closeoutAuditOutcomes(t, s); len(got) != 2 || got[0] != "ok:" || got[1] != "ok:" {
 		t.Fatalf("pr.closeout.run audit outcomes %v, want two ok", got)
+	}
+
+	// A conflicting PR (State: "dirty") runs wt.Merge, aborts cleanly without
+	// pushing, and records a failed pr.closeout.run audit row with reason
+	// "merge-conflict".
+	code, body = hubCall(t, s, http.MethodPost, hubRepoPath+"/prs/3/closeout", s.Token, map[string]string{"headSha": conflictSHA})
+	if code != http.StatusAccepted {
+		t.Fatalf("POST /prs/3/closeout (conflicting PR) = %d %s, want 202", code, body)
+	}
+	WaitFor(t, hubWait, "the conflicting PR's pr.closeout.run audit row", func() bool { return len(closeoutAuditOutcomes(t, s)) > 2 })
+	if got := closeoutAuditOutcomes(t, s); len(got) != 3 || !slices.Contains(got, "failed:merge-conflict") {
+		t.Fatalf("pr.closeout.run audit outcomes %v, want failed:merge-conflict", got)
+	}
+	if got := upstream("rev-parse", "feature/conflict"); got != conflictSHA {
+		t.Errorf("conflicting feature/conflict moved to %s, want it untouched at %s", got, conflictSHA)
 	}
 	if _, _, merges := gh.snapshot(); len(merges) != 0 {
 		t.Fatalf("a closeout merged a pull request on GitHub: %v", merges)
@@ -2900,7 +2929,7 @@ func TestITHubServerFlowsFailClosedAndCoexist(t *testing.T) {
 		majorSHA = "5555555555555555555555555555555555555555"
 	)
 	gh := newFakeGitHub(t, pub, []forgePR{
-		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA},
+		{Number: 1, Title: "fix: widget", Ref: "feature/widget", SHA: widgetSHA, State: "behind"},
 		{Number: 2, Title: "chore(deps): update module foo from 1.2.3 to 1.2.4", Ref: "renovate/foo", SHA: patchSHA, Author: "renovate[bot]",
 			Files: []string{"infra/instances/infra/vault-secrets-operator/values.yaml"}},
 		{Number: 3, Title: "feat(deps): add bar support from 2.1.0 to 2.2.0", Ref: "renovate/bar", SHA: capSHA, Author: "renovate[bot]"},
@@ -3171,10 +3200,12 @@ target_repo = %q
 		t.Errorf("pr.closeout.run audit outcomes %v, want one ok", got)
 	}
 	tree := e.Git("--git-dir", e.Origin, "ls-tree", "-r", "--name-only", "feature/widget")
-	if strings.Contains(tree, "openspec/changes/widget/") || !strings.Contains(tree, "-widget/proposal.md") || !strings.Contains(tree, "main-moved.txt") {
-		t.Errorf("upstream feature/widget tree after the closeout:\n%s\nwant the change archived and main merged", tree)
+	if strings.Contains(tree, "openspec/changes/widget/") || !strings.Contains(tree, "-widget/proposal.md") || strings.Contains(tree, "main-moved.txt") {
+		t.Errorf("upstream feature/widget tree after the closeout:\n%s\nwant the change archived without merging main", tree)
 	}
-	e.Git("--git-dir", e.Origin, "merge-base", "--is-ancestor", mainSHA, "feature/widget")
+	if res := e.Run(ctx, e.Repo, "git", "--git-dir", e.Origin, "merge-base", "--is-ancestor", mainSHA, "feature/widget"); res.Code == 0 {
+		t.Errorf("main (%s) was merged into clean behind feature/widget", mainSHA)
+	}
 
 	// Nothing failed, nothing ran gh, and the hub still serves.
 	if code, body := hubCall(t, s, http.MethodGet, "/api/v1/repos", s.Token, nil); code != http.StatusOK || !strings.Contains(string(body), hubRepoName) {
