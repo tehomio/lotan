@@ -57,6 +57,8 @@ func commandHandlers(opts options, stdout, stderr io.Writer) map[string]commandH
 		serviceSubcommand:    standard(runServiceSubcommand),
 		upSubcommand:         standard(runUpSubcommand),
 		downSubcommand:       standard(runDownSubcommand),
+		defectSubcommand:     standard(runDefectSubcommand),
+		rollbackSubcommand:   standard(runRollbackSubcommand),
 	}
 }
 

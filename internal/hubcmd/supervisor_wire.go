@@ -80,6 +80,15 @@ func (c SupervisorConfig) webhookRegistry(repos hubsupervisor.RepoStore) *hubsup
 	}
 }
 
+// defectWebhookRegistry returns the configured defect webhook registry, or nil
+// when the defects flow or its webhooks are not enabled.
+func (c SupervisorConfig) defectWebhookRegistry(repos hubsupervisor.RepoStore) *hubsupervisor.DefectWebhookRegistry {
+	if !c.DefectsFlow || len(c.DefectWebhooks) == 0 {
+		return nil
+	}
+	return &hubsupervisor.DefectWebhookRegistry{Repos: repos, Webhooks: c.DefectWebhooks}
+}
+
 // alertWebhookHandler bridges hubserver's AlertWebhookHandler to the
 // WebhookRegistry and late-bound hubsupervisor.Host.
 type alertWebhookHandler struct {
@@ -350,6 +359,31 @@ func (c SupervisorConfig) deployAdapterForRepo(repos hubsupervisor.RepoStore) fu
 	}
 }
 
+// lateHost reads a late-bound host; nil when none is bound yet.
+func lateHost(f func() *hubsupervisor.Host) *hubsupervisor.Host {
+	if f == nil {
+		return nil
+	}
+	return f()
+}
+
+func defectBeadTrackerOpener(trackers hubdispatch.TrackerFunc) func(hubstore.Repo) (hubsupervisor.DefectBeadTracker, error) {
+	if trackers == nil {
+		return nil
+	}
+	return func(repo hubstore.Repo) (hubsupervisor.DefectBeadTracker, error) {
+		cli, err := trackers(repo)
+		if err != nil {
+			return nil, err
+		}
+		dt, ok := cli.(hubsupervisor.DefectBeadTracker)
+		if !ok {
+			return nil, fmt.Errorf("tracker for %s does not support filing defect beads", repo.HubRepoID)
+		}
+		return dt, nil
+	}
+}
+
 func fixBeadTrackerOpener(trackers hubdispatch.TrackerFunc) func(hubstore.Repo) (hubsupervisor.FixBeadTracker, error) {
 	if trackers == nil {
 		return nil
@@ -386,7 +420,12 @@ type supervisorHostDeps struct {
 	Server     hubServerBridge
 	Changes    *hubserver.Registry
 	Webhooks   *hubsupervisor.WebhookRegistry
-	Log        *slog.Logger
+	// DefectWebhooks names the defect sources' target repositories.
+	DefectWebhooks *hubsupervisor.DefectWebhookRegistry
+	// Host is the late-bound supervisor host, for the deploy runner's hand-off
+	// of a failed post-deploy verification to the defects flow.
+	Host func() *hubsupervisor.Host
+	Log  *slog.Logger
 }
 
 // supervisorHost builds the server-hosted flow host for all enabled flows
@@ -483,7 +522,37 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 			Targets: targets.Targets,
 		})
 	}
-	var deployRunner *hubsupervisor.DeployRunner
+	var (
+		deployRunner  *hubsupervisor.DeployRunner
+		defectsAdapt  *hubsupervisor.HubDefectsAdapter
+		postDeployRun *hubserver.PostDeploy
+	)
+	if exec := c.deployExecutor(); exec != nil {
+		postDeployRun = &hubserver.PostDeploy{
+			Exec: exec, Store: deps.Store,
+			// Without the defects flow nothing promotes a soak, so a verified
+			// deploy is recorded healthy at once.
+			NoSoakWatch: !c.DefectsFlow,
+			OnHold:      func(hubRepoID string) { deps.Changes.PublishHubChange(hubserver.ChangeReleaseTrain, hubRepoID) },
+		}
+	}
+	if c.DefectsFlow {
+		defectsAdapt = &hubsupervisor.HubDefectsAdapter{
+			Repos:    deps.Store,
+			Trackers: defectBeadTrackerOpener(deps.Trackers),
+			Policy:   sup.Defects,
+			Webhooks: deps.DefectWebhooks,
+			Mirrors:  deps.Mirrors,
+		}
+		defectsAdapt.PostDeploy = postDeployRun
+		flows = append(flows, &supervisorflows.DefectsFlow{
+			Store:    deps.Store,
+			Beads:    defectsAdapt,
+			Origins:  defectsAdapt,
+			Rollback: defectsAdapt.Rollbacker(),
+			Targets:  defectsAdapt.Targets,
+		})
+	}
 	if c.DeployFlow {
 		approvals := &hubsupervisor.Approvals{
 			Store: deps.Store,
@@ -505,11 +574,19 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		})
 		if exec := c.deployExecutor(); exec != nil {
 			deployRunner = &hubsupervisor.DeployRunner{
-				Executor:  exec,
-				Approvals: approvals,
-				Trains:    deps.Store,
-				Audit:     deps.Store,
-				Adapter:   c.deployAdapterForRepo(deps.Store),
+				Executor:   exec,
+				Approvals:  approvals,
+				Trains:     deps.Store,
+				Audit:      deps.Store,
+				Adapter:    c.deployAdapterForRepo(deps.Store),
+				PostDeploy: postDeployRun,
+				OnRegression: func(ctx context.Context, hubRepoID string, soak hubstore.DeploySoak, reason string) {
+					if h := lateHost(deps.Host); h != nil && defectsAdapt != nil {
+						if err := h.DeployRegression(ctx, hubRepoID, soak, reason); err != nil {
+							deps.Log.Warn("defects flow was not told of the failed deploy", "soak", soak.SoakID, "err", err)
+						}
+					}
+				},
 				Beads: func(hubRepoID string) (hubsupervisor.DeployBeads, error) {
 					bctx, cancel := context.WithTimeout(context.Background(), repoLookupTimeout)
 					defer cancel()
@@ -533,6 +610,7 @@ func supervisorHost(c SupervisorConfig, deps supervisorHostDeps) (*hubsupervisor
 		Sink:       deps.Server,
 		Deploy:     deployRunner,
 		Webhooks:   deps.Webhooks,
+		Defects:    defectsAdapt,
 		Log:        deps.Log,
 	}
 	o.Stale = &hubsupervisor.StaleReconciler{

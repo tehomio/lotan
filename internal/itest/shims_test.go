@@ -466,6 +466,10 @@ func bdShim(s *shimIO) int {
 		}
 		flags, pos := splitArgv(s.args[1:], "status", "reason", "limit", "format", "closed-after", "title", "type", "priority", "actor", "assignee")
 		switch s.args[0] {
+		case "init":
+			// `lotan init --stealth` initializes its private tracker; the
+			// shim's state is the tracker, so there is nothing to create.
+			return 0
 		case "ready":
 			out := []BdBead{}
 			for _, b := range st.Beads {

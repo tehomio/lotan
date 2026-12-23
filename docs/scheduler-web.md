@@ -115,6 +115,11 @@ timeout = "10m"
 require_approval = true
 vault_policy = "lotan-deploy-homelab"   # needs [vault]; mints a short-lived VAULT_TOKEN per run
 # also: blast_patterns = ["infra/**"], env = { KUBECONFIG = "/etc/lotan/kubeconfig" }
+# post-deploy smoke check, soak and runtime rollback (absolute non-shell argv like command):
+# verify_command = ["/usr/local/bin/smoke", "--env", "prod"], verify_timeout = "2m"
+# rollback_command = ["/usr/local/bin/lotan-rollback-k8s"], rollback_timeout = "5m"  # reads LOTAN_ROLLBACK_TARGET_SHA
+# soak_window = "10m"          # 0 or 30s..24h; needs rollback_command
+# soak_error_threshold = 3     # 1..100 (an explicit value <= 0 is refused); unset means 1
 
 [flows.vault]                # defaults true when [vault] is present; all other flows default false
 enabled = true
@@ -128,6 +133,8 @@ enabled = false              # (release_hold, or capability/unknown in patch-onl
 enabled = false
 [flows.deploy]               # opt-in; deploy approval cards + DeployRunner when adapters exist
 enabled = false
+[flows.defects]              # opt-in; escaped-defect flow (every repository becomes defect-managed)
+enabled = false
 
 [alerts]                     # optional alerts flow tuning (used when [flows.alerts] enabled = true)
 poll_interval = "10m"        # 60s..24h (XOR poll_interval_seconds)
@@ -137,6 +144,12 @@ noise_rewake_occurrences = 5 # 0 disables, else 1..1000
 noise_rewake_cooldown = "6h" # 1m..168h in whole minutes
 # [alerts.sources.<name>]    # transport = "http" | "mcp" ("command" refused); credential_env XOR credential_file XOR [..oidc]
 # [alerts.webhooks.<name>]   # POST /api/v1/alerts/webhook/<name>; secret_file XOR secret_env (re-read through symlinks)
+
+# [defects]                  # breaker/retention knobs of [supervisor.defects]: poll_interval, retention_days, drain_mode,
+#                            # max_drain_priority, max_open_defects_per_repo, max_daily_auto_prs_per_repo, storm_window,
+#                            # storm_threshold, storm_cooldown, max_fix_attempts, recurrence_window
+# [defects.webhooks.<name>]  # POST /api/v1/defects/ingest/<name>; mapper, target_repo, secret_file XOR secret_env
+#                            # (re-read through symlinks), optional drain_mode; webhooks need [flows.defects]
 
 # Optional flow tuning: [unblock], [closeout], [renovate]
 
@@ -813,7 +826,15 @@ is audited as `denied`.
   approval (the adapter's `require_approval` or a high-blast-radius change)
   without an approved card is `409 approval-required` with the card's
   `approvalId`; when the target has no card yet, the route opens a pending
-  one. A failed run is `502 deploy-failed` with its bounded output.
+  one. A failed run is `502 deploy-failed` with its bounded output. With
+  `deploySha` (and optionally `previousSha`, else the last healthy soak's
+  commit), an adapter that declares `verify_command` or `soak_window` is
+  verified after the deploy and its soak recorded in `hub_deploy_soaks`
+  (`postDeploy` in the response). A failed smoke check runs `rollback_command`
+  at the previous commit, re-verifies it, sets `deploy_hold` and
+  `release_hold`, and hands a forward-fix defect to the defects flow:
+  `502 deploy-rolled-back`, or `502 rollback-failed` when the rollback did not
+  verify (holds stay set either way). Lotan never reverts `main`.
 - `GET /api/v1/approvals?hub_repo_id=&status=&kind=`, and *human*
   `POST /api/v1/approvals/{approvalId}/decide` (`{"decision":"approve"|
   "reject","note"?}`). The first decision wins, and a later one is `409`.
@@ -900,7 +921,36 @@ state in `hub_release_prs` (migration v6):
   constant-time per-source Bearer token scoped strictly to that route and
   source (or an admin/authorized supervisor token; worker tokens are `403`),
   records an `alert.webhook` audit row, and returns
-  `{"source","received","processed","wakes"}`.
+  `{"source","received","processed","wakes"}`. When `[flows.defects]` is
+  enabled every repository is defect-managed: the batch goes exclusively to
+  the defects flow (an open `alert-fp:<key>` bead is adopted, never
+  duplicated) and `AlertsFlow` does not ingest it.
+- The defect APIs answer `501 not-implemented` unless `[flows.defects]` is
+  enabled. `POST /api/v1/defects/ingest/{source}` (registered only when
+  `[defects.webhooks.*]` are configured; 1 MiB body, at most 100 events) maps
+  the delivery with the source's mapper (`grafana`, `alertmanager`, `sentry`,
+  `glitchtip`, `otel`, `loki`, `k8s`, `git-revert`, `qa-probe`, `generic`),
+  scrubs secrets and PII, records the defects, and audits `defect.ingest`;
+  it authenticates like the alert webhook. Repository routes, for an admin or a
+  supervisor scoped to the repository: `GET /defects?status=&originEpic=&limit=`
+  (with the breaker state), `GET /defects/{defectId}` (events and retros),
+  `GET /soaks?limit=`, `POST /defects/{defectId}/retro` (a
+  `lotan.defect.retro/v1` report: backfills the defect's `origin_*` and links
+  its forward-fix bead `caused-by` to the confirmed epic with
+  `metadata.defect_origin`, files deduplicated `caused-by` sibling beads
+  within the open-defect cap and one `gate:ready-pr`, `guardrail:tier2` bead for
+  a Tier-2 eligible escape), and `POST /rollback` (`{"soakId"?,"previousSha"?,
+  "reason"?}`: runs the soak's `rollback_command`, sets both holds). *Human:*
+  `POST /defects/resume` clears a storm pause or failed-rollback halt. Changes
+  publish the `defects` SSE event.
+- `POST /api/v1/repos/{repoId}/beads` and `PATCH .../beads/{beadId}` take
+  `causedBy` (non-blocking `caused-by` edges) and `metadata` (a JSON object);
+  an update `deps` entry may have type `caused-by`.
+  An update replaces the metadata, except that the gate-owned keys
+  `acceptance_json`, `supervisor_deploy_approval` and `openspec_change` keep
+  their stored values: changing one is `409 metadata-protected` for every
+  role. A new bead may carry `openspec_change` but neither of the other two
+  (`400`).
 
 **Rolling 24h budgets.** `hub_supervisor_budgets` caps the governed
 remediation verbs per target within a scope (the client's hub repository, or
@@ -1183,7 +1233,7 @@ action disabled.
   `patch-only` / `accepting-capabilities` mode, holds, `Enter capability mode`,
   and held PRs with `Update branch` and admin `Merge` override), a **Release
   PRs** panel below it for tracked Release Please PRs (`GET /api/v1/release-prs`
-  + `release-prs` SSE, hidden when none are tracked), and six tabs:
+  + `release-prs` SSE, hidden when none are tracked), and seven tabs:
   - *Active work*: runs needing attention first, each with a severity pill and,
     on a live standalone client, Clear exhausted; a run with a worker pane can
     be attached or killed (after a confirmation). Then the runs in progress,
@@ -1226,6 +1276,18 @@ action disabled.
   - *Dependencies*: pending dependency-update pull requests (matched by
     `[dependencies]` `authors` and `labels`), with `Update branch` and admin
     `Merge` actions.
+  - *Defects* (`/repos/{client}/defects`): read-only. Banners for the defect
+    breakers (`storm_paused`, a failed-rollback halt, `oscillating` defects)
+    and for a newest deploy that was rolled back or whose rollback failed;
+    the active post-deploy soak windows (error budget, time left) and recent
+    deploys; and the deduplicated escaped defects with occurrence counts and
+    `caused-by` epic and commit badges. Details expands a defect's escape
+    retro (sibling findings, guardrail proposals, the Tier-2 bead) and recent
+    events. It reads `GET .../defects`, `.../defects/{defectId}` and
+    `.../soaks`, re-fetched on `defects` events and on a reconnect; there are
+    no resume, retro or rollback controls (`lotan defect`, `lotan rollback`).
+    A standalone loop, a hub without `[flows.defects]` (`501`), an empty
+    repository and a failed load (with Retry) each show their own state.
 
 ### Building and developing the dashboard
 

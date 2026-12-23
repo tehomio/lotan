@@ -108,6 +108,12 @@ func missingBacking(rc RunnerConfig, name string) []string {
 			need(a != nil && a.Beads != nil, "alerts beads")
 			need(a != nil && (a.FeedClient != nil || a.Poll != nil), "alerts feed client")
 		}
+	case "defects":
+		if f, ok := flow(supervisorflows.DefectsFlowName); ok {
+			d, _ := f.(*supervisorflows.DefectsFlow)
+			need(d != nil && (d.Store != nil || d.Targets != nil), "defects store")
+			need(d != nil && d.Beads != nil, "defects beads")
+		}
 	case "renovate":
 		if f, ok := flow(supervisorflows.RenovateFlowName); ok {
 			r, _ := f.(*supervisorflows.RenovateFlow)
