@@ -88,6 +88,9 @@ type Spec struct {
 	// SchedulerRunDir is <StateDir>/runs/_scheduler, written by
 	// `shachar molecule`. Read-write.
 	SchedulerRunDir string
+	// HubStateDir is <StateDir>/hub-state, host-written and mounted READ-ONLY
+	// as a directory so atomic renames inside it are immediately visible.
+	HubStateDir string
 	// RepoDir is the repository root, available to command templates as
 	// {repo}. It is not writable by itself.
 	RepoDir string
@@ -536,7 +539,7 @@ func buildPathSet(spec Spec, exe string) (pathSet, error) {
 	if ps.ro, err = readonlyPaths(spec); err != nil {
 		return ps, err
 	}
-	if ps.privateRO, err = cleanAbs([]string{spec.AssetsRoot, spec.RenderedRoot}); err != nil {
+	if ps.privateRO, err = cleanAbs([]string{spec.AssetsRoot, spec.RenderedRoot, spec.HubStateDir}); err != nil {
 		return ps, err
 	}
 	for _, root := range privateRoots(spec.HomeDir) {
@@ -568,6 +571,9 @@ func readonlyPaths(spec Spec) ([]string, error) {
 	extra, err := expandAll(spec.ExtraRO, spec.HomeDir)
 	if err != nil {
 		return nil, err
+	}
+	if spec.HubStateDir != "" {
+		extra = append(extra, spec.HubStateDir)
 	}
 	return cleanAbs(extra)
 }

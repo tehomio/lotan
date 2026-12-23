@@ -906,3 +906,81 @@ func TestSandboxIsolatedFailsClosedOnSeatbeltAndMissingPasta(t *testing.T) {
 		t.Errorf("bwrap.Wrap(isolated) without pasta = %v, want errs.ErrConfig", err)
 	}
 }
+
+func TestSandboxHubStateDirReadOnlyAndMasksTokens(t *testing.T) {
+	home := privateHome(t)
+	hubState := filepath.Join(home, ".shachar/repos/k/state/hub-state")
+	if err := os.MkdirAll(hubState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	adminToken := filepath.Join(t.TempDir(), "admin.token")
+	if err := os.WriteFile(adminToken, []byte("secret-admin"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := privateSpec(home)
+	spec.WorktreeDir = t.TempDir()
+	spec.HubStateDir = hubState
+	spec.ServerAdminTokenFiles = []string{adminToken}
+
+	c := real(t, home)
+	sh := filepath.Join(c, ".shachar")
+	realHubState := filepath.Join(sh, "repos/k/state/hub-state")
+
+	t.Run("bwrap inside private root binds HubStateDir read-only and masks tokens", func(t *testing.T) {
+		ms := bwrapMounts(t, bwrapWrap(t, fakeHost("linux"), spec).Argv)
+		idx, m := lastMount(ms, realHubState)
+		if idx < 0 || m.op != "--ro-bind" || m.src != realHubState {
+			t.Fatalf("HubStateDir mount = (%d, %+v), want --ro-bind %s", idx, m, realHubState)
+		}
+		if i := firstMount(ms, "--bind", realHubState); i >= 0 {
+			t.Errorf("HubStateDir must never be mounted --bind: %v", ms)
+		}
+		// server.token inside private root stays absent from mounts; external admin token is masked.
+		if i, _ := lastMount(ms, filepath.Join(sh, "server.token")); i >= 0 {
+			t.Errorf("server.token must remain hidden inside private root: %v", ms)
+		}
+		if _, tm := lastMount(ms, adminToken); tm.op != "--ro-bind" || tm.src != "/dev/null" {
+			t.Errorf("admin token %s mount = %+v, want /dev/null mask", adminToken, tm)
+		}
+	})
+
+	t.Run("bwrap outside private root binds HubStateDir read-only", func(t *testing.T) {
+		extHubState := filepath.Join(t.TempDir(), "hub-state")
+		if err := os.MkdirAll(extHubState, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		extSpec := Spec{WorktreeDir: t.TempDir(), HomeDir: home, HubStateDir: extHubState}
+		ms := bwrapMounts(t, bwrapWrap(t, fakeHost("linux"), extSpec).Argv)
+		idx, m := lastMount(ms, extHubState)
+		if idx < 0 || m.op != "--ro-bind" || m.src != extHubState {
+			t.Fatalf("external HubStateDir mount = (%d, %+v), want --ro-bind %s", idx, m, extHubState)
+		}
+		if i := firstMount(ms, "--bind", extHubState); i >= 0 {
+			t.Errorf("external HubStateDir must never be mounted --bind: %v", ms)
+		}
+	})
+
+	t.Run("seatbelt allows file-read* only on HubStateDir and denies tokens", func(t *testing.T) {
+		_, profile := seatbeltWrap(t, Host{TempDir: t.TempDir()}, spec)
+		q := func(kind, p string) string { return "(" + kind + " " + sbString(p) + ")" }
+		roIdx, roSec := sbSection(profile, "(allow file-read*\n", 0)
+		if roIdx < 0 || !strings.Contains(roSec, q("subpath", realHubState)) {
+			t.Fatalf("seatbelt profile missing file-read* subpath for %s:\n%s", realHubState, profile)
+		}
+		rwIdx, rwSec := sbSection(profile, "(allow file-read* file-write*\n", roIdx)
+		if rwIdx < 0 {
+			t.Fatalf("seatbelt profile missing private RW section:\n%s", profile)
+		}
+		if strings.Contains(rwSec, realHubState) {
+			t.Errorf("HubStateDir must not appear in file-write* section:\n%s", rwSec)
+		}
+		_, topWrite := sbSection(profile, "(allow file-write*\n", 0)
+		if strings.Contains(topWrite, realHubState) {
+			t.Errorf("HubStateDir must not appear in top-level allow file-write*:\n%s", topWrite)
+		}
+		if !strings.Contains(profile, q("literal", filepath.Join(sh, "server.token"))) ||
+			!strings.Contains(profile, q("literal", real(t, adminToken))) {
+			t.Errorf("seatbelt profile must keep server.token and admin_token_file denied:\n%s", profile)
+		}
+	})
+}
