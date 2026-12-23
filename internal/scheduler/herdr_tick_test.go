@@ -116,6 +116,7 @@ func herdrWrapAndClose(t *testing.T, w *world, beadID string, pid int) {
 
 // -- layout ----------------------------------------------------------------
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr placement backfills before creating (R3a)
 func TestHerdrLayoutSpawnsTwoPerTabAndBackfills(t *testing.T) {
 	w := newHerdrWorld(t, worldConfig(func(c *config.Config) { c.Zellij.MaxPanes = 4 }))
 	w.ready(herdrBeads("tevel-a1", "tevel-a2", "tevel-a3", "tevel-a4")...)
@@ -206,6 +207,7 @@ func TestHerdrLayoutRespectsMaxPanesAndBudget(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#A herdr worker tab lives exactly as long as its workers (R4)
 func TestHerdrLastWorkerReapedClosesTheTab(t *testing.T) {
 	w := newHerdrWorld(t, worldConfig(func(c *config.Config) { c.Zellij.MaxPanes = 3 }))
 	w.ready(herdrBeads("tevel-a1", "tevel-a2", "tevel-a3")...)
@@ -274,6 +276,7 @@ func rustContext() *FleetContext { return &FleetContext{Domain: "rust", TabBase:
 
 func rustBead() []beads.Record { return []beads.Record{domainBead("tevel-r1", "Do r1", "rust")} }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Headless herdr serve (R5a)
 func TestHerdrHeadlessServeFindsOrCreatesTheWorkspace(t *testing.T) {
 	t.Run("creates", func(t *testing.T) {
 		w := newHerdrWorld(t, worldHeadless())
@@ -473,6 +476,7 @@ func TestHerdrRefusesToStartInsideAWorkerTab(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Journal tab_id (R8)
 func TestHerdrSpawnJournalsStringTabID(t *testing.T) {
 	w := newHerdrWorld(t)
 	w.ready(herdrBeads("tevel-a1")...)
@@ -490,6 +494,7 @@ func TestHerdrSpawnJournalsStringTabID(t *testing.T) {
 	t.Fatalf("no %s event", events.RunSpawned)
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr worker tabs (R3)
 func TestHerdrNewTabTakesSmallestUnusedNumber(t *testing.T) {
 	w := newHerdrWorld(t, worldConfig(func(c *config.Config) { c.Zellij.MaxPanes = 8 }))
 	herdrSeedTab(w, "g1:t50", herdrSlaves1, 2, 2)
@@ -526,6 +531,7 @@ func TestHerdrWorkflowRenameIsOverwrittenNextTick(t *testing.T) {
 
 const controlByteCommand = "/build {bead} {title}"
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#herdr refuses control bytes in a worker launch (R6a)
 func TestHerdrControlByteTitleCreatesNoTab(t *testing.T) {
 	w := newHerdrWorld(t, worldConfig(func(c *config.Config) {
 		c.Worker.Command = []string{"pi", controlByteCommand}

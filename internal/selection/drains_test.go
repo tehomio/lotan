@@ -11,6 +11,7 @@ func drain(epic string, priority, active int, ids ...string) DrainScope {
 	return DrainScope{Scope: FocusScope{Epic: epic, Members: set(ids...)}, Priority: priority, Active: active}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Strict work-conserving drain priority
 func TestDrainPriorityAndFairness(t *testing.T) {
 	records := []beads.Record{bead("a1"), bead("a2"), bead("b1"), bead("b2")}
 	tests := []struct {
@@ -32,6 +33,7 @@ func TestDrainPriorityAndFairness(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Strict work-conserving drain priority
 func TestDrainWorkConservingAndOverlap(t *testing.T) {
 	records := []beads.Record{bead("blocked", withStatus("blocked")), bead("held", withLabels("no-auto")), bead("ready"), bead("shared")}
 	drains := []DrainScope{drain("low", 2, 0, "ready", "shared"), drain("high", 1, 0, "blocked", "held", "shared")}

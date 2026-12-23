@@ -100,6 +100,21 @@ func TestRenovateHappyPathMergesGreenMinorWithoutWakes(t *testing.T) {
 	}
 }
 
+func TestRenovateBehindGreenPRMergesDirectlyWithoutRebase(t *testing.T) {
+	f, _ := newRenovate(t)
+	fc := supervisorforge.NewFakeClient()
+	pr := greenMinor("abc1234")
+	pr.MergeStateStatus = "BEHIND"
+	fc.PRs = []supervisorforge.PRSummary{pr}
+
+	if wakes := tickRenovate(t, f, fc, renovateConfig(false, 2), nil); len(wakes) != 0 {
+		t.Fatalf("behind PR woke: %+v", wakes)
+	}
+	if len(fc.Merges) != 1 || fc.Merges[0].HeadSHA != "abc1234" {
+		t.Fatalf("merges = %+v, want one squash merge at abc1234", fc.Merges)
+	}
+}
+
 func TestRenovateMajorGating(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -167,9 +182,11 @@ func TestRenovateRebaseCheckboxToggledOncePerSHA(t *testing.T) {
 	}{
 		{name: "conflicting ticks box", mergeable: "CONFLICTING", status: "DIRTY",
 			body: "x\n- [ ] <!-- rebase-check -->", wantBody: "x\n- [x] <!-- rebase-check -->"},
-		{name: "behind ticks box", mergeable: "MERGEABLE", status: "BEHIND",
+		{name: "dirty ticks box", mergeable: "MERGEABLE", status: "dirty",
 			body: "x\n- [ ] <!-- rebase-check -->", wantBody: "x\n- [x] <!-- rebase-check -->"},
 		{name: "conflict without checkbox wakes once", mergeable: "CONFLICTING", status: "DIRTY",
+			body: "no box here", wantBody: "no box here", wantWakes: 1},
+		{name: "dirty without checkbox wakes once", mergeable: "MERGEABLE", status: "DIRTY",
 			body: "no box here", wantBody: "no box here", wantWakes: 1},
 	}
 	for _, tc := range cases {

@@ -42,6 +42,7 @@ func TestNewRefusesUnsafeOrMissingConfig(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
 func TestRenewRenewsARenewableServerToken(t *testing.T) {
 	v := newFakeVault(t)
 	c := newClient(t, v)
@@ -75,6 +76,7 @@ func TestRenewNeedsReauthWhenTheTokenCannotBeRenewed(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
 func TestMintLeaseTokenReturnsTokenAndAccessorForANonRenewablePolicyToken(t *testing.T) {
 	v := newFakeVault(t)
 	c := newClient(t, v)
@@ -176,6 +178,7 @@ func end(t *testing.T, st hubstore.Store, id string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
 func TestBrokerMintAndRevokeLeaseLifecycle(t *testing.T) {
 	ctx := context.Background()
 	v := newFakeVault(t)
@@ -214,6 +217,7 @@ func TestBrokerMintAndRevokeLeaseLifecycle(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/supervisor-server-actions/spec.md#Vault self-renewal and per-lease worker token brokering
 func TestSweepOrphanedAccessorsRevokesOnlyEndedLeasesAndRetriesFailures(t *testing.T) {
 	ctx := context.Background()
 	v := newFakeVault(t)

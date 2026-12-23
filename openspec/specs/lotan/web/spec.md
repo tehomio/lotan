@@ -5,15 +5,6 @@ The browser-facing fleet console lotan serves over the LAN: what it shows, the H
 
 ## Requirements
 
-### Requirement: One view of the shared state dir
-
-`lotan web` SHALL serve one HTML page at `GET /` and one JSON document at `GET /api/board`. Both SHALL carry the same view, built by one pure mapping from the board, the fleet registrations and the tracker listings of the repo root and state dir. It SHALL resolve those the same way every other subcommand does. `GET /healthz` SHALL answer `200 ok`, and the page SHALL refresh itself every `[web] refresh_seconds`.
-
-#### Scenario: Page and document agree
-
-- **WHEN** the page and `/api/board` are fetched from one refresh
-- **THEN** the document decodes to the view the page rendered
-
 ### Requirement: Mode and drain progress
 
 The console and Hub dashboard SHALL show the admission mode and each drain entry's progress and active `closeout` status from `drainstatus.Measure`. `lotan.hub.v1.DrainView` SHALL use only 32-bit integers, booleans, and strings, adding `post_merge = 21`, `wedged = 22`, and `wedged_reason = 23` without bumping `hubversion.Min()`, and `webview.DrainView` SHALL serialize them directly. Active closeouts (including `post-merge`) SHALL keep `done: false` and remain counted in `active drains`.
@@ -108,48 +99,6 @@ A Research request from the console SHALL be accepted when a fleet is registered
 
 - **WHEN** a Research root, open or published, already names the bead as its goal
 - **THEN** the console responds `409` with `already has a Research root` and writes nothing
-
-### Requirement: The console acts only through the journal
-
-The console SHALL start no process, SHALL touch no pane, SHALL create no bead and SHALL require no authentication. Its only writes SHALL be the two journal appends above.
-
-#### Scenario: Request does not spawn
-
-- **WHEN** a research request is accepted
-- **THEN** no pane or process is started by the console, and the scheduler journal gains exactly one record
-
-### Requirement: Host allowlist on actions
-
-The Host allowlist SHALL hold `localhost`, `127.0.0.1`, `::1`, the hostname, its first label, `<hostname>.local`, its fully qualified name, every interface address, a non-wildcard listen host and every `[web] hosts` entry, matched ASCII case-insensitively without the port. A request to `POST /actions/*` whose `Host` is not on the list SHALL be refused with `421`, naming `[web] hosts` as the fix, and nothing SHALL be written. Read routes SHALL answer for any `Host`.
-
-#### Scenario: Rebinding
-
-- **WHEN** a POST to `/actions/research` carries `Host: evil.example`
-- **THEN** the console responds `421` and the journal is unchanged
-
-#### Scenario: Reads by any name
-
-- **WHEN** `GET /` carries a `Host` the allowlist does not hold
-- **THEN** the page is served
-
-### Requirement: Same-origin mutations
-
-Every mutating request SHALL carry an `Origin` whose scheme is `http` and whose host and port equal the request's `Host`. Otherwise it SHALL be refused with `403` before its body is read, and nothing SHALL be written. Every response SHALL carry `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, so another site cannot frame the console's forms.
-
-#### Scenario: Cross-site form
-
-- **WHEN** a POST arrives with `Origin: http://attacker.example`, or with no `Origin`
-- **THEN** the console responds `403` and the journal is unchanged
-
-#### Scenario: Framed
-
-- **WHEN** any route answers
-- **THEN** the response carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`
-
-#### Scenario: Same origin
-
-- **WHEN** a POST carries the console's own origin and an allowlisted `Host`
-- **THEN** it is processed
 
 ### Requirement: Research approval queue view
 
@@ -365,21 +314,21 @@ The repository SHALL provide a `@playwright/test` and `@axe-core/playwright` sui
 
 ### Requirement: Inverted per-repository release-train controls and actionable held PR list
 
-`RepoPage` SHALL display `ReleaseTrainPanel` with inverted controls (`Patch-only (default)` ↔ `Enter capability mode` / `Return to patch-only`), separate emergency `Deploy hold` and `Release hold` switches, and a prominent held/human-gated PR list with safe GitHub links, hold reasons, CI & sync/conflict badges, manual `Update branch`, and direct `Merge` (disabled with clear reason unless green and mergeable, confirmed via accessible modal), verified by `mise run hubui:verify`.
+`RepoPage` SHALL display `ReleaseTrainPanel` with inverted controls (`Patch-only (default)` ↔ `Enter capability mode` / `Return to patch-only`), separate `Deploy hold` and `Release hold` switches, and a held/human-gated PR list with GitHub links, hold reasons, CI & sync/conflict badges (neutral `Behind <base>`), manual `Update branch`, and modal-confirmed `Merge` (enabled for green `MERGEABLE` PRs including `BEHIND`, disabled with reason on pending/failing CI or conflict/block), verified by `mise run hubui:verify`.
 
 #### Scenario: ReleaseTrainPanel shows inverted controls and actionable held PRs
 
 - **WHEN** an operator views a hub-managed repository in `patch-only` mode with a held `feat:` PR and a held Major Release Please PR
-- **THEN** `ReleaseTrainPanel` displays `Patch-only (default)`, an `Enter capability mode` button, separate `Deploy hold` and `Release hold` checkboxes, and both held PRs with GitHub links, CI & sync/conflict badges, `Update branch`, and `Merge` (opening an accessible confirmation dialog before posting `override: true`, or disabled with a clear reason while CI is pending/failing or the branch is behind/conflicting)
+- **THEN** `ReleaseTrainPanel` displays `Patch-only (default)`, an `Enter capability mode` button, separate `Deploy hold` and `Release hold` checkboxes, and both held PRs with GitHub links, CI & sync/conflict badges (`Behind <base>` in neutral tone), `Update branch`, and `Merge` (opening an accessible confirmation dialog before posting `override: true` for green `MERGEABLE` PRs including `BEHIND`, or disabled with a clear reason while CI is pending/failing or the branch is conflicting/blocked)
 
 ### Requirement: Per-repository Dependencies tab for pending dependency updates
 
-`RepoPage` SHALL include a dedicated `Dependencies` tab (`/repos/:client/dependencies`) with a live count badge listing pending dependency-update PRs with semver bump kind (`major`/`minor`/`patch`/`digest`), draft badge, CI and mergeability/behind state, safe GitHub links, and admin `Merge` & `Update branch` buttons, passing `mise run hubui:verify` (WCAG 2.2 AA and zero console errors).
+`RepoPage` SHALL include a dedicated `Dependencies` tab (`/repos/:client/dependencies`) with a live count badge listing pending dependency-update PRs with semver bump kind (`major`/`minor`/`patch`/`digest`), draft badge, CI and mergeability/behind state (`Behind <base>` in neutral informational tone without disabling `Merge`), safe GitHub links, and admin `Merge` & `Update branch` buttons, passing `mise run hubui:verify` (WCAG 2.2 AA and zero console errors).
 
 #### Scenario: Dependencies tab renders count badge, semver bumps, and admin controls with WCAG 2.2 AA compliance
 
 - **WHEN** a hub-managed repository has pending Renovate and Dependabot PRs and the operator opens `/repos/:client/dependencies`
-- **THEN** the `Dependencies` tab displays a live count badge and lists each PR with its semver bump kind (`major`/`minor`/`patch`/`digest`), draft badge, CI and mergeability/behind state, GitHub link, and manual `Merge` and `Update branch` controls, passing `mise run hubui:verify` with zero console errors and zero serious/critical WCAG 2.2 AA violations
+- **THEN** the `Dependencies` tab displays a live count badge and lists each PR with its semver bump kind (`major`/`minor`/`patch`/`digest`), draft badge, CI and mergeability/behind state (with `Behind <base>` in neutral tone and `Merge` enabled when green and `MERGEABLE`), GitHub link, and manual `Merge` and `Update branch` controls, passing `mise run hubui:verify` with zero console errors and zero serious/critical WCAG 2.2 AA violations
 
 ### Requirement: Hub UI excludes `triaging` escalations from operator attention badges
 
@@ -389,6 +338,15 @@ The repository SHALL provide a `@playwright/test` and `@axe-core/playwright` sui
 
 - **WHEN** a supervisor reports 0 `"needs_decision"`, 1 `"parked"`, and 2 `"triaging"` escalations
 - **THEN** the Hub UI shows 0 operator attention items in `Overview` and `Supervisors` badges and renders the 2 items inside the collapsed secondary Triaging section with their deadlines and extended indicator
+
+### Requirement: The dashboard shows the release owner and the supervisor's credential
+
+The Release Train view SHALL show who owns the release and since when, and SHALL offer take over and return with a confirmation dialog. The supervisor view SHALL show a text warning while a supervisor is connected with an admin token.
+
+#### Scenario: Ownership changes live
+
+- **WHEN** an admin takes over a release from the CLI
+- **THEN** the open Release Train view shows the new owner without a reload
 
 ### Requirement: Read-only Defects, Soak, and Retro repository view in Hub Web UI
 

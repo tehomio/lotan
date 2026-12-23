@@ -368,6 +368,7 @@ func TestDiscoverSameHostHubFailureIsNonFatalAndDisabledHubIsNotAsked(t *testing
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Generalized soft-refresh pane brief wording
 func TestNoticeCarriesOnlyTheDigestPrefix(t *testing.T) {
 	got, err := Notice(strings.ToUpper("0123456789abcdef") + strings.Repeat("f", 48))
 	if err != nil {

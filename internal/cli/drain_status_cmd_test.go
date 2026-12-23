@@ -27,6 +27,8 @@ func drainStatusFake(t *testing.T) *beads.Fake {
 	return fake
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain status` is the CLI-owned drain measurement
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Versioned JSON document schemas and CLI environment variables
 func TestDrainStatusTextAndJSON(t *testing.T) {
 	opts := drainOptions(t, "drains")
 	drainStatusFake(t)
@@ -80,6 +82,8 @@ func TestDrainStatusTrackerFailureAndEmpty(t *testing.T) {
 // TestCloseoutSurfacesInDrainStatusAndStatus: a drain whose epic has a
 // closeout in flight reads active in `drain status` and shows its stage and
 // URLs there and in `status`, in text and JSON alike.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`drain status` is the CLI-owned drain measurement
+// @spec-ref: openspec/specs/lotan/cli/spec.md#status surfaces active epic closeouts and lifecycle release policy
 func TestCloseoutSurfacesInDrainStatusAndStatus(t *testing.T) {
 	opts := drainOptions(t, "drains")
 	fake := drainStatusFake(t)

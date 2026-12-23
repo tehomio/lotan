@@ -9,6 +9,7 @@ import (
 	"github.com/tehomio/lotan/internal/events"
 )
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Pauses fold from the scheduler journal
 func TestFoldPauseSetAddsAGlobalPause(t *testing.T) {
 	state := Replay("_scheduler", []events.Event{
 		evt(events.PauseSet, d{"set_by": "aaron", "note": "release freeze"}),
@@ -20,6 +21,7 @@ func TestFoldPauseSetAddsAGlobalPause(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Pauses fold from the scheduler journal
 func TestFoldPauseSetAddsADomainPause(t *testing.T) {
 	state := Replay("_scheduler", []events.Event{
 		evt(events.PauseSet, d{events.PauseDomainKey: "Infra", "set_by": "aaron", "note": "cluster upgrade"}),
@@ -31,6 +33,7 @@ func TestFoldPauseSetAddsADomainPause(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Pauses fold from the scheduler journal
 func TestFoldPauseSetIsIdempotentPerScope(t *testing.T) {
 	state := Replay("_scheduler", []events.Event{
 		tsEvt(events.PauseSet, events.ActorScheduler, "2026-07-28T12:00:00Z",
@@ -46,6 +49,7 @@ func TestFoldPauseSetIsIdempotentPerScope(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Pauses fold from the scheduler journal
 func TestFoldPauseClearedBareEndsEveryPause(t *testing.T) {
 	state := Replay("_scheduler", []events.Event{
 		evt(events.PauseSet, d{"set_by": "aaron"}),
@@ -59,6 +63,7 @@ func TestFoldPauseClearedBareEndsEveryPause(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Pauses fold from the scheduler journal
 func TestFoldPauseClearedNamedEndsOnlyThatDomain(t *testing.T) {
 	state := Replay("_scheduler", []events.Event{
 		evt(events.PauseSet, d{events.PauseDomainKey: "infra", "set_by": "aaron"}),
@@ -72,6 +77,7 @@ func TestFoldPauseClearedNamedEndsOnlyThatDomain(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Pauses fold from the scheduler journal
 func TestFoldPauseClearedNamedKeepsTheGlobalPause(t *testing.T) {
 	state := Replay("_scheduler", []events.Event{
 		evt(events.PauseSet, d{"set_by": "aaron"}),

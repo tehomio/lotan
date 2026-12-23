@@ -307,6 +307,8 @@ func releaseFixture(t *testing.T, repo string) string {
 	return buildFixture(t, "", ".agents/lifecycle.toml", repo)
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-epic release label narrowing
 func TestResolveReleasePolicy(t *testing.T) {
 	const releasePlease = "[release]\nmode = 'release-please'\ntimeout_minutes = 10\n"
 	for _, tc := range []struct {
@@ -360,6 +362,8 @@ func TestResolveReleasePolicy(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Per-epic release label narrowing
 func TestResolveReleaseRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, repo string
@@ -392,6 +396,7 @@ func TestResolveReleaseRefusals(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Lifecycle release confirmation table
 func TestResolveReleaseWithoutCoreFallsBackToDefaults(t *testing.T) {
 	root := t.TempDir()
 	got, err := ResolveRelease(root, []string{"release:human"})

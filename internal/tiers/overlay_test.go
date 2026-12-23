@@ -58,6 +58,7 @@ func TestLoadOverlayPersonaTiers(t *testing.T) {
 // TestLoadLayeredStealthKeepsHomeOverlaysAndSkipsTheCheckout: with a blank
 // RepoRoot the checkout's .agents/overlay is never read (a hostile one cannot
 // fail the load or add a persona) while both home overlays still add personas.
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Tier ladder configuration has one schema in two layers
 func TestLoadLayeredStealthKeepsHomeOverlaysAndSkipsTheCheckout(t *testing.T) {
 	core, repo := t.TempDir(), t.TempDir()
 	global, home := privateHome(t)

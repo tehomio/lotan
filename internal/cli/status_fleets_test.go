@@ -57,6 +57,7 @@ func statusFleetCheckText(t *testing.T, out []byte, want ...string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#status lists fleets with their effective cutoff
 func TestStatusShowsTheOneFleetWithItsEffectiveCutoff(t *testing.T) {
 	isolateEnvironment(t)
 	pane := "pane-1"

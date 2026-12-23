@@ -244,6 +244,7 @@ func TestWiringMatchesTheExactMemberPair(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#The throttle acts on the least-used readable account
 func TestWiringThrottlesOnTheLeastUsedAccount(t *testing.T) {
 	f := newReaderFixture(t, 900, unitT0, acctBase, acct2)
 	f.write(t, freshAll(unitT0, map[string]float64{acctBase: 92, acct2: 78}))
@@ -253,6 +254,7 @@ func TestWiringThrottlesOnTheLeastUsedAccount(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#The throttle acts on the least-used readable account
 func TestWiringHaltsOnlyWhenEveryAccountIsAtHalt(t *testing.T) {
 	f := newReaderFixture(t, 900, unitT0, acctBase, acct2)
 	f.write(t, freshAll(unitT0, map[string]float64{acctBase: 97, acct2: 50}))

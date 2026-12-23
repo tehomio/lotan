@@ -8,6 +8,7 @@ import (
 	"time"
 )
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Secondary state hygiene for Git maintenance, archives, benchmark DB, temp dirs, and hub mirrors
 func TestTmpFSPrunesSafePrefixesAndProtectsLiveAndSymlinks(t *testing.T) {
 	root := t.TempDir()
 	external := t.TempDir()
@@ -98,6 +99,7 @@ func TestTmpFSPrunesSafePrefixesAndProtectsLiveAndSymlinks(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/throttling/spec.md#Secondary state hygiene for Git maintenance, archives, benchmark DB, temp dirs, and hub mirrors
 func TestTmpFSNonBlockingLockBusySkips(t *testing.T) {
 	root := t.TempDir()
 	lockPath := filepath.Join(t.TempDir(), "disk-gc.lock")

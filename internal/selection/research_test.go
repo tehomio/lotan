@@ -9,6 +9,9 @@ import (
 // TestResearchVetoTable pins the research eligibility predicate: one row per
 // refusal, each built so that every check BEFORE it passes and the pinned
 // reason is the first failure, plus the admissible shapes.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Research eligibility predicate
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Eligibility refusal reasons
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Epics, blocked status and the owning fleet
 func TestResearchVetoTable(t *testing.T) {
 	cfg := config.DefaultSelection()
 	domains := []string{"rust", "infra"}
@@ -86,6 +89,7 @@ func TestResearchVetoTable(t *testing.T) {
 
 // TestResearchOwnerIsTheFirstSortedMatchingDomain: the owning fleet is the
 // first registered domain, in sorted order, the bead's labels match.
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Epics, blocked status and the owning fleet
 func TestResearchOwnerIsTheFirstSortedMatchingDomain(t *testing.T) {
 	cfg := config.DefaultSelection()
 	both := Candidate{BeadID: "tevel-r1", Labels: []string{"domain:rust", "infra", "needs-spec"}}

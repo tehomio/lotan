@@ -217,6 +217,7 @@ test("header trimming uses Go's whitespace set: U+0085 trims, U+FEFF does not", 
   assert.deepEqual(parseHeaders("k=%C2%A0v%C2%A0"), { k: "v" });
 });
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#XDG telemetry paths and `otlp.env` keys
 test("LOTAN_OTLP_CONFIG_FILE replaces the user-global file when absolute and is ignored when relative", () => {
   const { dir } = tmpConfig();
   const repoFile = join(dir, "repo-otlp.env");

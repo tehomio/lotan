@@ -121,8 +121,8 @@ type Options struct {
 	// epic merge gate of POST /prs/{number}/merge; nil applies the defaults
 	// (mode "required", max_remediation_rounds 2).
 	AcceptanceResolver AcceptanceResolverFunc
-	// Closeout starts the deterministic archive, rebase and merge pass for
-	// one pull request.
+	// Closeout starts the deterministic archive, conflict-only merge, and push
+	// pass for one pull request.
 	Closeout CloseoutTrigger
 	// Deployer runs trusted server-config deploy adapters
 	// (*hubdeploy.Executor).
@@ -428,6 +428,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-qualifications/{qualId}/waive", s.handleReleaseQualificationWaive)
 	m.HandleFunc("GET /api/v1/repos/{repoId}/release-promotions", s.handleReleasePromotionList)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/release-promotions/{promoId}/soak-result", s.handleReleasePromotionSoakResult)
+	m.HandleFunc("GET /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerGet)
+	m.HandleFunc("PUT /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerPut)
+	m.HandleFunc("DELETE /api/v1/repos/{repoId}/release-owner", s.handleReleaseOwnerDelete)
 	m.HandleFunc("POST /api/v1/repos/{repoId}/deploy", s.handleDeploy)
 	m.HandleFunc("GET /api/v1/approvals", s.handleApprovalList)
 	m.HandleFunc("POST /api/v1/approvals/{approvalId}/decide", s.handleApprovalDecide)

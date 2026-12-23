@@ -125,7 +125,7 @@ func runReleasePlanPropose(opts options, hubRepo, base, component, title, target
 	if err != nil {
 		return admissionError(stderr, err)
 	}
-	client, err := newSupervisorActionClient()
+	client, err := newSupervisorActionClient(stderr)
 	if err != nil {
 		return admissionError(stderr, err)
 	}
@@ -192,7 +192,7 @@ func runReleasePlanList(opts options, hubRepo, component string, asJSON bool, st
 	if err != nil {
 		return admissionError(stderr, fmt.Errorf("%w (or pass --local for offline planning)", err))
 	}
-	client, err := newSupervisorActionClient()
+	client, err := newSupervisorActionClient(stderr)
 	if err != nil {
 		return admissionError(stderr, err)
 	}
@@ -557,7 +557,7 @@ func runReleaseQualify(argv []string, opts options, stdout, stderr io.Writer) in
 		if err != nil {
 			return admissionError(stderr, err)
 		}
-		client, err := newSupervisorActionClient()
+		client, err := newSupervisorActionClient(stderr)
 		if err != nil {
 			return admissionError(stderr, err)
 		}
@@ -623,7 +623,7 @@ func runReleaseStatus(argv []string, opts options, stdout, stderr io.Writer) int
 
 	explicitRepo := strings.TrimSpace(hubRepo) != ""
 	repoID, repoErr := resolveReleaseHubRepo(hubRepo, opts)
-	client, clientErr := newSupervisorActionClient()
+	client, clientErr := newSupervisorActionClient(stderr)
 	if explicitRepo {
 		if repoErr != nil {
 			return admissionError(stderr, repoErr)
@@ -700,7 +700,7 @@ func runReleasePromote(argv []string, opts options, stdout, stderr io.Writer) in
 	if strings.TrimSpace(planID) == "" {
 		return refuseUsage(stderr, "release promote: --plan is required", releaseUsage)
 	}
-	client, err := newSupervisorActionClient()
+	client, err := newSupervisorActionClient(stderr)
 	if err != nil {
 		return admissionError(stderr, err)
 	}
@@ -762,7 +762,7 @@ func runReleaseWaive(argv []string, opts options, stdout, stderr io.Writer) int 
 	if len(reason) > releaseMaxWaiverReasonBytes {
 		return refuseUsage(stderr, fmt.Sprintf("release waive: --reason exceeds %d bytes", releaseMaxWaiverReasonBytes), releaseUsage)
 	}
-	client, err := newSupervisorActionClient()
+	client, err := newSupervisorActionClient(stderr)
 	if err != nil {
 		return admissionError(stderr, err)
 	}

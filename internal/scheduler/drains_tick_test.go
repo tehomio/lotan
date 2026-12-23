@@ -59,6 +59,7 @@ func drainsTwo(t *testing.T, n, panes, spawns int) *world {
 	return w
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Fair share across drains
 func TestSpawnFairShareStartsWithTheLeastActiveDrain(t *testing.T) {
 	t.Run("the drain holding fewer runs wins the only free slot", func(t *testing.T) {
 		w := newWorld(t, worldConfig(func(c *config.Config) { c.Zellij.MaxPanes = 3 }))
@@ -95,6 +96,7 @@ func TestSpawnFairShareStartsWithTheLeastActiveDrain(t *testing.T) {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Each drain ends and fails on its own
 func TestTickOneDrainsBdFailureDoesNotStopTheOther(t *testing.T) {
 	w := drainsTwo(t, 2, 4, 4)
 	w.S.Beads = &mintShowFailing{Client: w.S.Beads, failID: "tevel-ea"}
@@ -132,6 +134,7 @@ func TestTickSoleDrainBdFailureSelectsNothing(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#Each drain ends and fails on its own
 func TestTickEndsOnlyTheDrainedDrain(t *testing.T) {
 	w := drainsTwo(t, 2, 4, 4)
 	w.Beads.Statuses["tevel-ea"] = beads.StatusClosed

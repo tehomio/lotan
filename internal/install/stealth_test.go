@@ -42,6 +42,7 @@ var absPointer = regexp.MustCompile("(?m)^Read `(/[^`]+)` now and follow it exac
 // lands under ~/.lotan; the checkout stays empty; every rendered core pointer
 // names an absolute source that exists; a rerun keeps the tracker and an
 // operator's own config edits.
+// @spec-ref: openspec/specs/lotan/payload/spec.md#Zero-commit stealth asset and tracker resolution
 func TestInstallStealthWritesOnlyUnderTheHome(t *testing.T) {
 	roots := stealthRoots(t)
 	cfgPath := filepath.Join(roots.RepoHomeDir, "config.toml")

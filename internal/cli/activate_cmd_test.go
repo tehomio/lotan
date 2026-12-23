@@ -61,6 +61,7 @@ func readActivatedSettings(t *testing.T, path string) activatedSettings {
 	return s
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`activate` writes the Pi persona settings from the tier ladder
 func TestActivateWritesSettingsFile(t *testing.T) {
 	isolateEnvironment(t)
 	root := activateCheckout(t)
@@ -105,6 +106,7 @@ func TestActivateWritesSettingsFile(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`activate` writes the Pi persona settings from the tier ladder
 func TestActivateRefusalWritesNothing(t *testing.T) {
 	isolateEnvironment(t)
 	root := activateCheckout(t)
@@ -159,6 +161,7 @@ func userActivateHome(t *testing.T) (home, settings string) {
 	return home, filepath.Join(home, ".pi", "agent", "settings.json")
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan activate --user` merges user-scope Pi subagent bindings
 func TestActivateUserWritesThenReportsCurrent(t *testing.T) {
 	_, settings := userActivateHome(t)
 	code, out, errs := runCapture(t, "activate", "--user")
@@ -207,6 +210,7 @@ func TestActivateUserJSONBeforeOrAfterActivate(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan activate --user` merges user-scope Pi subagent bindings
 func TestActivateUserRefusesProfileAndRepoScopeRefusesJSON(t *testing.T) {
 	_, settings := userActivateHome(t)
 	root := activateCheckout(t)
@@ -236,6 +240,7 @@ func TestActivateUserRefusesProfileAndRepoScopeRefusesJSON(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/cli/spec.md#`lotan activate --user` merges user-scope Pi subagent bindings
 func TestActivateUserRefusalExitsError(t *testing.T) {
 	_, settings := userActivateHome(t)
 	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {

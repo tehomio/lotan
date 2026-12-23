@@ -63,6 +63,7 @@ func wantPresent(t *testing.T, paths ...string) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Recursive stripping of gitignored worktree build artifacts
 func TestStripWorktreeArtifactsRemovesOnlyIgnoredUntrackedDirs(t *testing.T) {
 	f := newInventoryFixture(t)
 	tree := artifactTree(t, f, "strip")
@@ -113,6 +114,7 @@ func TestStripWorktreeArtifactsDryRunRemovesNothing(t *testing.T) {
 	wantPresent(t, filepath.Join(tree, "rust", "target", "debug", "app"), filepath.Join(tree, "web", "node_modules"))
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Recursive stripping of gitignored worktree build artifacts
 func TestStripWorktreeArtifactsRefusesThePrimaryCheckoutAndSymlinkRoots(t *testing.T) {
 	f := newInventoryFixture(t)
 	writeFile(t, filepath.Join(f.repo, "target", "x"), "x")
@@ -141,6 +143,7 @@ func TestStripWorktreeArtifactsRefusesThePrimaryCheckoutAndSymlinkRoots(t *testi
 	wantPresent(t, filepath.Join(f.repo, "target", "x"), filepath.Join(tree, "rust", "target"), filepath.Join(plain, "target", "x"))
 }
 
+// @spec-ref: openspec/specs/lotan/worker/spec.md#Recursive stripping of gitignored worktree build artifacts
 func TestEligibleArtifactWorktrees(t *testing.T) {
 	f := newSweepFixture(t)
 	f.cfg.Worktree.StripArtifactsEnabled = true

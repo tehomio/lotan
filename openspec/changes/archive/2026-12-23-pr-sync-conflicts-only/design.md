@@ -209,14 +209,14 @@ Unit tests cover all package-level readiness, flow, and UI decision permutations
 
 *Note on OpenSpec scenario titles:* `openspec validate` enforces that every canonical `#### Scenario:` heading inside a `## MODIFIED Requirements` block remains present verbatim (renaming a scenario title causes a hard validation error). The delta specs therefore preserve existing canonical scenario titles while updating their `- **WHEN**`/`- **THEN**` clauses to the conflict-only contract.
 
-All 7 modified canonical requirements are covered or explicitly waived for `lotan spec check --diff-base origin/main` and `mise run go:it:audit`:
+All 7 modified canonical requirements are covered for `lotan spec check --diff-base origin/main` and `mise run go:it:audit`:
 
-| Canonical Requirement | Coverage / Waiver |
+| Canonical Requirement | Coverage |
 | --- | --- |
 | `supervisor-server-actions/spec.md#Release-train capability gate and PR classification` | Bound by `IT-HUB-07` & `IT-HUB-11` (both modified in `internal/itest/seam_hub_test.go`) |
 | `supervisor-server-actions/spec.md#Server-side async PR closeout worker over detached mirror worktrees` | Bound by `IT-HUB-07` (added to `SpecRefs`, modified in `internal/itest/seam_hub_test.go`) |
 | `supervisor-server-actions/spec.md#Server-side continuous branch sync for held pull requests` | Bound by `IT-HUB-11` (added to `SpecRefs`, modified in `internal/itest/seam_hub_test.go`) |
 | `supervisor-server-actions/spec.md#Server-side Release Please PR lifecycle manager` | Bound by `IT-HUB-12` (modified in `internal/itest/seam_hub_test.go`) |
-| `worker/spec.md#Build \`merged-pr\` and epic closeout squash-merge directly when mergeable and use merge-only sync when required` | Waived in `.agents/spec-waivers.toml` (`workflow-and-unit-verified`: Build formulas/workflows are verified by `lotan skill eval` & `mise run go:skills:lint`, and `CloseoutFlow` is verified by `internal/supervisorflows/closeout_test.go`; a Go IT over formula prose is prohibited by `docs/testing.md`) |
-| `web/spec.md#Inverted per-repository release-train controls and actionable held PR list` | Waived in `.agents/spec-waivers.toml` (`ui-verified`: verified by Playwright + axe-core WCAG 2.2 AA in `mise run hubui:verify` and Vitest in `mise run hubui:test`; `[spec_tests] test_globs` indexes only Go `internal/itest/`) |
-| `web/spec.md#Per-repository Dependencies tab for pending dependency updates` | Waived in `.agents/spec-waivers.toml` (`ui-verified`: verified by Playwright + axe-core WCAG 2.2 AA in `mise run hubui:verify` and Vitest in `mise run hubui:test`) |
+| `worker/spec.md#Build \`merged-pr\` and epic closeout squash-merge directly when mergeable and use merge-only sync when required` | Bound by `@spec-ref` in `internal/supervisorflows/closeout_test.go`; the Build formula and workflow prose is checked by `lotan skill eval` and `mise run go:skills:lint` |
+| `web/spec.md#Inverted per-repository release-train controls and actionable held PR list` | Bound by `@spec-ref` in `internal/hubui/web/test/releaseTrain.test.tsx` and `internal/hubui/web/e2e/overview-repos.spec.ts` |
+| `web/spec.md#Per-repository Dependencies tab for pending dependency updates` | Bound by `@spec-ref` in `internal/hubui/web/test/releaseTrain.test.tsx` and `internal/hubui/web/e2e/overview-repos.spec.ts` |

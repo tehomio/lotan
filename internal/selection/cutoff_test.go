@@ -16,6 +16,7 @@ func cutoffConfig(level int) config.Selection {
 	})
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A fleet may carry its own priority cutoff
 func TestFocusWaivesTheFleetCutoff(t *testing.T) {
 	batch := []beads.Record{bead("tevel-f1", withPriority(3), withDomain("infra"), withParent("tevel-e1"))}
 	opts := Options{Domain: "infra", MaxPriority: ptr(0), Focuses: focusOn(scope([]string{"tevel-f1"}))}
@@ -25,6 +26,7 @@ func TestFocusWaivesTheFleetCutoff(t *testing.T) {
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/admission/spec.md#A fleet may carry its own priority cutoff
 func TestEffectiveCutoffPrefersAFleetsOwnLevel(t *testing.T) {
 	global := GlobalCutoff(cutoffConfig(3))
 	tests := []struct {

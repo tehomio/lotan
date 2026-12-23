@@ -492,6 +492,7 @@ effort = "low"
 
 // A video-producer assigned below its capable floor is refused by Render
 // before any settings are produced; at capable it renders.
+// @spec-ref: openspec/specs/lotan/tiers/spec.md#Video-producer persona enforces a minimum capable tier floor
 func TestRenderRefusesVideoProducerBelowTierFloor(t *testing.T) {
 	adapter := fixtureAdapter + "video-producer = 'author'\n\n[persona.pi.video-producer]\n"
 	for tier, wantErr := range map[string]bool{"capable": false, "balanced": true} {

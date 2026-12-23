@@ -154,6 +154,7 @@ func TestSupervisorEscalationParkUnpark(t *testing.T) {
 // --disposition triaging` and `update --escalate` over a seeded triaging
 // escalation: --escalate promotes it to needs_decision, and is a no-op on one
 // that is not triaging.
+// @spec-ref: openspec/specs/lotan/cli/spec.md#Local supervisor triage extension and escalation promotion CLI controls
 func TestSupervisorEscalationTriagingDispositionAndEscalate(t *testing.T) {
 	home := fitHome(t)
 	t.Setenv("HOME", home)

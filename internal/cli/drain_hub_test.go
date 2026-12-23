@@ -6,11 +6,17 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/tehomio/lotan/internal/config"
+	"github.com/tehomio/lotan/internal/hubclient"
 	"github.com/tehomio/lotan/internal/hubpb"
+	"github.com/tehomio/lotan/internal/hubserver"
+	"github.com/tehomio/lotan/internal/supervisor"
+	"github.com/tehomio/lotan/internal/supervisorrun"
 )
 
 func testHubDrainsServer(t *testing.T, list *hubpb.HubDrainList) *httptest.Server {
@@ -154,5 +160,85 @@ func TestHubDrainsStatusPrintsIndentedDetailsAndScrubsOutput(t *testing.T) {
 	p := ep1.GetProgress()
 	if !slices.Equal(p.GetPostMerge(), []string{"ep-1.5"}) || !p.GetWedged() || p.GetWedgedReason() == "" {
 		t.Errorf("progress = %+v, want postMerge=[ep-1.5], wedged=true, non-empty wedgedReason", p)
+	}
+}
+
+func TestHubDrainsSendsDeclaredActorHeader(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := hubclient.SaveHubRepoID(stateDir, "acme/app"); err != nil {
+		t.Fatalf("SaveHubRepoID: %v", err)
+	}
+	tokenFile := writeTestTokenFile(t, stateDir, "admin.token", hubTestToken, 0o600)
+	t.Setenv(hubAdminTokenEnv, "")
+
+	cases := []struct {
+		name         string
+		runtimeEnv   string
+		supervisorID string
+		wantFound    bool
+		wantValue    string
+	}{
+		{
+			name:         "inside supervisor runtime sends X-Lotan-Actor",
+			runtimeEnv:   "1",
+			supervisorID: "sup-x",
+			wantFound:    true,
+			wantValue:    "supervisor/sup-x",
+		},
+		{
+			name:         "outside supervisor runtime omits X-Lotan-Actor even when ID is set",
+			runtimeEnv:   "",
+			supervisorID: "sup-x",
+			wantFound:    false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(supervisorrun.EnvSupervisorRuntime, tc.runtimeEnv)
+			t.Setenv(supervisor.EnvSupervisorID, tc.supervisorID)
+
+			var (
+				mu        sync.Mutex
+				gotValues []string
+				gotFound  bool
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				vals, ok := r.Header[http.CanonicalHeaderKey(hubserver.HeaderLotanActor)]
+				gotValues = slices.Clone(vals)
+				gotFound = ok
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"hubRepoId":"acme/app"}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			cfg := config.Config{
+				StateDir: stateDir,
+				Server: config.Server{
+					Mode:           config.ServerModeWorker,
+					Address:        strings.TrimPrefix(srv.URL, "http://"),
+					AdminTokenFile: tokenFile,
+				},
+			}
+			var stdout, stderr bytes.Buffer
+			h, code, handled := hubDrainsFor(cfg, options{}, "", &stdout, &stderr)
+			if !handled || code != exitOK || h == nil {
+				t.Fatalf("hubDrainsFor() = (proxy=%v, code=%d, handled=%v), stderr=%q; want non-nil proxy, exitOK, handled=true", h != nil, code, handled, stderr.String())
+			}
+			if code := h.list("", false); code != exitOK {
+				t.Fatalf("list exit = %d, stderr = %q", code, stderr.String())
+			}
+
+			mu.Lock()
+			values, found := slices.Clone(gotValues), gotFound
+			mu.Unlock()
+			if found != tc.wantFound {
+				t.Fatalf("header %s present = %v (values=%v), want %v", hubserver.HeaderLotanActor, found, values, tc.wantFound)
+			}
+			if tc.wantFound && (len(values) != 1 || values[0] != tc.wantValue) {
+				t.Fatalf("header %s = %v, want [%q]", hubserver.HeaderLotanActor, values, tc.wantValue)
+			}
+		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 // TestJSONScrubsValuesAndStaysValid: a Bearer-bearing string no longer eats
 // the closing quote and sibling fields, sensitive keys are blanked, numbers
 // keep their precision, and non-JSON input is refused.
+// @spec-ref: openspec/specs/lotan/observability/spec.md#Telemetry redaction (R11)
 func TestJSONScrubsValuesAndStaysValid(t *testing.T) {
 	out, ok := redact.JSON([]byte(`{"text":"Authorization: Bearer abc.def","token":"x","n":12345678901234567890,"list":["ghp_ABCDEFGHIJKL"]}`))
 	if !ok || !json.Valid(out) {

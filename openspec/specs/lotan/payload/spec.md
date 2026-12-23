@@ -181,7 +181,7 @@ The core payload SHALL include `.lotan/skills/lotan-supervisor-renovate.md` with
 
 #### Scenario: Active Renovate watch manages rebases, failing checks, and safe merges
 - **WHEN** `lotan --repo <root> supervisor renovate --json` reports `active: true`
-- **THEN** the supervisor polls open Renovate PRs no more frequently than `poll_interval_minutes`, triggers Renovate's rebase checkbox on conflicts/behind-main before filing beads, files and auto-drains at most one active `no-spec` + `renovate-fix` bead per failing PR pushing to the Renovate PR branch (including major PRs, capped at `max_fix_attempts`), respects `[guardrails]` / `never_unattended`, auto-merges green non-major PRs with `--match-head-commit`, and notifies the human for green major PRs when `auto_merge_majors` is `false`
+- **THEN** the supervisor polls open Renovate PRs no more frequently than `poll_interval_minutes`, triggers Renovate's rebase checkbox only on merge conflicts (`CONFLICTING`/`DIRTY`, never on `BEHIND` alone) before filing beads, files and auto-drains at most one active `no-spec` + `renovate-fix` bead per failing PR pushing to the Renovate PR branch (including major PRs, capped at `max_fix_attempts`), respects `[guardrails]` / `never_unattended`, auto-merges green non-major PRs with `--match-head-commit`, and notifies the human for green major PRs when `auto_merge_majors` is `false`
 
 ### Requirement: Unattended research epic closeout without confirmation
 `.lotan/skills/lotan-supervisor.md` SHALL close finished research epics without asking human confirmation while respecting `release_pr_merge`: (a) when a finished research epic is held on `openspec/changes/<name>` with no `epic/<id>` branch, spawn a single-flight background `release-mechanic` subagent to open, drive green, and merge an OpenSpec archive PR on `main` so the scheduler closes the epic; and (b) when a finished non-drained research epic has all children closed and any `openspec_change` archived on `origin/main`, close the epic directly via `bd close`.
@@ -322,3 +322,21 @@ Payload SHALL bundle `lotan-qa-verify` plus hidden skills `lotan-supervisor-defe
 #### Scenario: Runtime defect bead without deterministic repro fails closed
 - **WHEN** a Build run claims a bead labelled `defect:repro-required` and cannot reproduce the failure deterministically from sanitized telemetry
 - **THEN** the run makes zero production code edits, labels the bead `needs-human`, records an escalation, and stops fail-closed
+
+### Requirement: Epic acceptance runs required path-triggered `lotan-qa-verify` step
+
+`.lotan/workflows/lotan-epic-acceptance.md` and `.beads/formulas/lotan-epic-acceptance.formula.toml` SHALL include a required `qa-verify` step (read-only, feeding `emit-report`). When `lifecycle.qa` is absent, `qa.enabled.value` is `false`, `qa.paths.value` is empty, or no path in the epic diff (`<base>...HEAD`) matches a `qa.paths.value` prefix, `qa-verify` SHALL fast no-op (`qa_changed=false`), spawn nothing, and record a `qa-verify` check with `status: "skip"` in `lotan.epic.acceptance.report/v1`. Otherwise `qa-verify` SHALL run `lotan-qa-verify` via `qa-breaker` with a strictly isolated brief (zero builder transcripts or plans), verify `git status --porcelain` stays clean, and report confirmed `must-fix` findings (or a dirty worktree / probe blocker) as `qa-verify` check `status: "fail"` with `blocking` gaps in the acceptance report without mutating the repository.
+
+#### Scenario: Epic acceptance with `[qa]` enabled and matching paths runs `lotan-qa-verify` and reports findings
+- **WHEN** an epic acceptance run evaluates an epic branch whose diff touches a configured `[qa] paths` prefix with `[qa] enabled = true`
+- **THEN** `qa-verify` runs `lotan-qa-verify` via `qa-breaker` with a strictly isolated brief
+- **AND** `emit-report` records `qa-verify` check `status: "pass"` when zero `must-fix` findings occur, or `status: "fail"` with each confirmed finding emitted as a `blocking` gap (with owning engineer persona and evidence) without editing repo files or creating beads
+
+#### Scenario: Epic acceptance with `[qa]` disabled or untouched paths records a skip
+- **WHEN** `lifecycle.qa` is absent, `[qa] enabled = false`, `[qa] paths` is empty, or no path in the epic diff matches a `[qa] paths` prefix
+- **THEN** `qa-verify` closes immediately recording `qa_changed=false` with zero subagent spawn
+- **AND** `emit-report` includes a `qa-verify` check with `status: "skip"` in `lotan.epic.acceptance.report/v1`
+
+#### Scenario: Epic acceptance `qa-verify` fails closed if the acceptance worktree becomes dirty
+- **WHEN** `git status --porcelain` changes after `qa-breaker` exits during epic acceptance
+- **THEN** `qa-verify` fails closed, recording `qa-verify` check `status: "fail"` and a `blocking` gap so `emit-report` emits `verdict: "fail"` without modifying or cleaning repository files

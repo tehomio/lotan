@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// @spec-ref: openspec/specs/lotan/configuration/spec.md#Top tier deprecated alias
 func TestRetiredTopTierPersonaPerLayer(t *testing.T) {
 	for _, tc := range []struct {
 		name, policy, local, want string

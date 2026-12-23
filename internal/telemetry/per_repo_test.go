@@ -29,6 +29,7 @@ func installWith(t *testing.T, opts Options) *Providers {
 	return p
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration file location (R13)
 func TestInstallDisabledOptionSendsNothingEvenWithGlobalFileAndEnv(t *testing.T) {
 	isolate(t)
 	sink, srv := newAuthSink(t)
@@ -43,6 +44,7 @@ func TestInstallDisabledOptionSendsNothingEvenWithGlobalFileAndEnv(t *testing.T)
 	}
 }
 
+// @spec-ref: openspec/specs/lotan/observability/spec.md#User telemetry configuration file location (R13)
 func TestInstallOTLPFileOverrideReplacesTheGlobalFile(t *testing.T) {
 	isolate(t)
 	global, globalSrv := newAuthSink(t)
