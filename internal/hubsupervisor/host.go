@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +42,18 @@ const (
 	DefaultTick = 15 * time.Second
 	// DefaultWatchInterval is the release-train watcher's cadence.
 	DefaultWatchInterval = time.Minute
+	// ReleaseOwnerFlowName is the flow name of the release-owner idle check's
+	// wakes and the Host's run slot.
+	ReleaseOwnerFlowName = hubstore.ReleaseOwnerFlowName
+	// WakeReleaseOwnerIdle escalates a release owner record that has seen no
+	// owner action for DefaultReleaseOwnerIdleAfter.
+	WakeReleaseOwnerIdle = "release-owner-idle"
+	// DefaultReleaseOwnerCheckInterval is how often Host checks release owners
+	// for idleness.
+	DefaultReleaseOwnerCheckInterval = time.Minute
+	// DefaultReleaseOwnerIdleAfter is how long an admin release owner may be
+	// inactive before Host raises one release-owner-idle escalation.
+	DefaultReleaseOwnerIdleAfter = 12 * time.Hour
 	// DefaultRunTimeout bounds one flow run that declares no bound of its own.
 	DefaultRunTimeout = 10 * time.Minute
 	// minTick floors a Tick derived from short watcher or syncer intervals.
@@ -60,6 +74,20 @@ type WakeSink interface {
 }
 
 var _ WakeSink = (*hubserver.Service)(nil)
+
+// ReleaseOwnerReader reads a repository's release owner record from
+// hub_flow_state.
+type ReleaseOwnerReader interface {
+	GetReleaseOwner(ctx context.Context, hubRepoID string) (hubstore.ReleaseOwner, error)
+}
+
+// ReleaseOwnerStore lists repositories and reads their release owner records.
+type ReleaseOwnerStore interface {
+	ListRepos(ctx context.Context) ([]hubstore.Repo, error)
+	ReleaseOwnerReader
+}
+
+var _ ReleaseOwnerStore = hubstore.Store(nil)
 
 // Options configures a Host. Flows are built by the caller with their
 // server-side sources; a flow's nil dependency degrades as the flow defines.
@@ -94,9 +122,16 @@ type Options struct {
 	// level kinds the run stopped reporting (StaleReconciler.PruneLevel).
 	Stale         *StaleReconciler
 	StaleInterval time.Duration
-	Tick          time.Duration
-	Now           func() time.Time
-	Log           *slog.Logger
+	// ReleaseOwners, when set, is polled every ReleaseOwnerInterval to raise
+	// one release-owner-idle escalation after ReleaseOwnerIdleAfter without an
+	// owner action. When nil, Host reuses a ReleaseOwnerStore from Stale,
+	// Watcher, ReleasePRs, BranchSync or Counters if one implements it.
+	ReleaseOwners         ReleaseOwnerStore
+	ReleaseOwnerInterval  time.Duration
+	ReleaseOwnerIdleAfter time.Duration
+	Tick                  time.Duration
+	Now                   func() time.Time
+	Log                   *slog.Logger
 }
 
 // Host runs the flows and routes their wakes.
@@ -112,13 +147,15 @@ type Host struct {
 	// QueueApprovalDecided and drained asynchronously inside Run.
 	approvalDecided chan hubstore.Approval
 
-	mu        sync.Mutex
-	last      map[string]time.Time
-	pending   []pendingWake
-	watchedAt time.Time
-	syncedAt  time.Time
-	releaseAt time.Time
-	staleAt   time.Time
+	mu                sync.Mutex
+	last              map[string]time.Time
+	pending           []pendingWake
+	watchedAt         time.Time
+	syncedAt          time.Time
+	releaseAt         time.Time
+	staleAt           time.Time
+	ownerCheckedAt    time.Time
+	ownerIdleNotified map[string]string
 }
 
 type pendingWake struct {
@@ -150,6 +187,15 @@ func New(o Options) (*Host, error) {
 	if o.StaleInterval <= 0 {
 		o.StaleInterval = DefaultStaleReconcileInterval
 	}
+	if o.ReleaseOwners == nil {
+		o.ReleaseOwners = releaseOwnerStoreFrom(o)
+	}
+	if o.ReleaseOwnerInterval <= 0 {
+		o.ReleaseOwnerInterval = DefaultReleaseOwnerCheckInterval
+	}
+	if o.ReleaseOwnerIdleAfter <= 0 {
+		o.ReleaseOwnerIdleAfter = DefaultReleaseOwnerIdleAfter
+	}
 	if o.Tick <= 0 {
 		// A short configured interval must fire promptly, not a Tick late.
 		o.Tick = DefaultTick
@@ -165,11 +211,14 @@ func New(o Options) (*Host, error) {
 		if o.Stale != nil {
 			o.Tick = min(o.Tick, o.StaleInterval)
 		}
+		if o.ReleaseOwners != nil {
+			o.Tick = min(o.Tick, o.ReleaseOwnerInterval)
+		}
 		o.Tick = max(o.Tick, minTick)
 	}
 	sems := map[string]chan struct{}{
 		ReleaseTrainFlowName: make(chan struct{}, 1), BranchSyncFlowName: make(chan struct{}, 1), StaleReconcileName: make(chan struct{}, 1),
-		ReleasePRsFlowName: make(chan struct{}, 1),
+		ReleasePRsFlowName: make(chan struct{}, 1), ReleaseOwnerFlowName: make(chan struct{}, 1),
 	}
 	for _, name := range reg.Names() {
 		sems[name] = make(chan struct{}, 1)
@@ -177,13 +226,14 @@ func New(o Options) (*Host, error) {
 	// The syncer's and the release PR manager's first run waits one
 	// interval, so startup does not race the registration of repositories.
 	return &Host{
-		o:               o,
-		reg:             reg,
-		sems:            sems,
-		approvalDecided: make(chan hubstore.Approval, approvalQueueCap),
-		last:            map[string]time.Time{},
-		syncedAt:        o.Now(),
-		releaseAt:       o.Now(),
+		o:                 o,
+		reg:               reg,
+		sems:              sems,
+		approvalDecided:   make(chan hubstore.Approval, approvalQueueCap),
+		last:              map[string]time.Time{},
+		ownerIdleNotified: map[string]string{},
+		syncedAt:          o.Now(),
+		releaseAt:         o.Now(),
 	}, nil
 }
 
@@ -256,6 +306,10 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 	if staleDue {
 		h.staleAt = now
 	}
+	ownerDue := h.o.ReleaseOwners != nil && now.Sub(h.ownerCheckedAt) >= h.o.ReleaseOwnerInterval && h.tryAcquire(ReleaseOwnerFlowName)
+	if ownerDue {
+		h.ownerCheckedAt = now
+	}
 	h.mu.Unlock()
 	for _, name := range due {
 		wg.Go(func() {
@@ -285,6 +339,12 @@ func (h *Host) startDue(ctx context.Context, wg *sync.WaitGroup) {
 		wg.Go(func() {
 			defer h.release(StaleReconcileName)
 			h.logRun(StaleReconcileName, h.reconcileStale(ctx))
+		})
+	}
+	if ownerDue {
+		wg.Go(func() {
+			defer h.release(ReleaseOwnerFlowName)
+			h.logRun(ReleaseOwnerFlowName, h.checkReleaseOwners(ctx))
 		})
 	}
 }
@@ -497,6 +557,141 @@ func (h *Host) syncReleasePRs(ctx context.Context) error {
 	}
 	h.route(ctx, wakes)
 	return err
+}
+
+func releaseOwnerStoreFrom(o Options) ReleaseOwnerStore {
+	if o.Stale != nil {
+		if s, ok := o.Stale.Repos.(ReleaseOwnerStore); ok {
+			return s
+		}
+	}
+	if o.Watcher != nil {
+		if s, ok := o.Watcher.Store.(ReleaseOwnerStore); ok {
+			return s
+		}
+	}
+	if o.ReleasePRs != nil {
+		if s, ok := o.ReleasePRs.Store.(ReleaseOwnerStore); ok {
+			return s
+		}
+	}
+	if o.BranchSync != nil {
+		if s, ok := o.BranchSync.Store.(ReleaseOwnerStore); ok {
+			return s
+		}
+	}
+	if o.Counters != nil {
+		if s, ok := o.Counters.Store.(ReleaseOwnerStore); ok {
+			return s
+		}
+	}
+	return nil
+}
+
+// CheckReleaseOwners checks every repository's release owner record once and
+// raises one release-owner-idle escalation for any admin owner that has been
+// inactive for at least ReleaseOwnerIdleAfter.
+func (h *Host) CheckReleaseOwners(ctx context.Context) error {
+	if h.o.ReleaseOwners == nil {
+		return nil
+	}
+	if err := h.acquire(ctx, ReleaseOwnerFlowName); err != nil {
+		return err
+	}
+	defer h.release(ReleaseOwnerFlowName)
+	return h.checkReleaseOwners(ctx)
+}
+
+func (h *Host) checkReleaseOwners(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultRunTimeout)
+	defer cancel()
+	repos, err := h.o.ReleaseOwners.ListRepos(ctx)
+	if err != nil {
+		return err
+	}
+	now := h.o.Now()
+	var (
+		wakes []supervisorflows.WakeException
+		errs  []error
+	)
+	for _, repo := range repos {
+		owner, err := h.o.ReleaseOwners.GetReleaseOwner(ctx, repo.HubRepoID)
+		switch {
+		case errors.Is(err, hubstore.ErrNotFound):
+			h.clearOwnerIdle(repo.HubRepoID)
+			continue
+		case err != nil:
+			errs = append(errs, fmt.Errorf("release owner %s: %w", repo.HubRepoID, err))
+			continue
+		case owner.OwnerRole != hubserver.RoleAdmin:
+			h.clearOwnerIdle(repo.HubRepoID)
+			continue
+		}
+		lastActive := owner.LastActiveAt
+		if lastActive.IsZero() {
+			lastActive = owner.TakenAt
+		}
+		if lastActive.IsZero() {
+			continue
+		}
+		idleFor := now.Sub(lastActive)
+		if idleFor < h.o.ReleaseOwnerIdleAfter {
+			h.clearOwnerIdle(repo.HubRepoID)
+			continue
+		}
+		idleKey := fmt.Sprintf("%s|%d|%d", owner.OwnerName, owner.Generation, lastActive.UnixNano())
+		if !h.markOwnerIdle(repo.HubRepoID, idleKey) {
+			continue
+		}
+		w := supervisorflows.WakeException{
+			Flow:     ReleaseOwnerFlowName,
+			Kind:     WakeReleaseOwnerIdle,
+			Severity: supervisorflows.WakeEscalate,
+			Repo:     repo.HubRepoID,
+			Target:   repo.HubRepoID,
+			Summary: supervisorflows.Scrub(
+				fmt.Sprintf("release ownership for %s held by %s has been idle for %s", repo.HubRepoID, owner.OwnerName, idleFor.Truncate(time.Minute)),
+				400,
+			),
+			Facts: map[string]any{
+				"owner_name":     owner.OwnerName,
+				"owner_role":     owner.OwnerRole,
+				"taken_at":       owner.TakenAt.UTC().Format(time.RFC3339),
+				"last_active_at": lastActive.UTC().Format(time.RFC3339),
+				"idle_hours":     int(idleFor / time.Hour),
+				"generation":     owner.Generation,
+				"prs":            owner.PRs,
+				"epics":          owner.Epics,
+				"note":           owner.Note,
+			},
+			DedupKey: strings.Join([]string{
+				ReleaseOwnerFlowName,
+				WakeReleaseOwnerIdle,
+				repo.HubRepoID,
+				strconv.FormatInt(owner.Generation, 10),
+				strconv.FormatInt(lastActive.Unix(), 10),
+			}, "|"),
+		}
+		wakes = append(wakes, w.Normalize(ReleaseOwnerFlowName, now))
+	}
+	h.route(ctx, wakes)
+	return errors.Join(errs...)
+}
+
+func (h *Host) clearOwnerIdle(hubRepoID string) {
+	h.mu.Lock()
+	delete(h.ownerIdleNotified, hubRepoID)
+	h.mu.Unlock()
+}
+
+func (h *Host) markOwnerIdle(hubRepoID, idleKey string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ownerIdleNotified[hubRepoID] == idleKey {
+		return false
+	}
+	h.ownerIdleNotified[hubRepoID] = idleKey
+	return true
 }
 
 // route delivers normalized wakes, handing approved deploys to the deploy
