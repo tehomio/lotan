@@ -165,7 +165,7 @@ type hubLoop struct {
 	WorkerCommand []string
 	// MaxPanes is [zellij] max_panes; zero leaves the default.
 	MaxPanes int
-	// Interval is start's --interval; empty means one second.
+	// Interval is start's --interval; empty means 0.2s.
 	Interval string
 }
 
@@ -254,7 +254,7 @@ func killHeadlessPanes(e *Env) {
 // start starts `lotan loop` in the repository, ticking every Interval.
 func (h hubLoop) start(name string, extra ...string) *Proc {
 	h.e.t.Helper()
-	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", cmp.Or(h.Interval, "1")}, extra...)
+	argv := append([]string{bins.Lotan, "loop", "--no-reload", "--interval", cmp.Or(h.Interval, "0.2")}, extra...)
 	return h.e.Start(name, h.e.Repo, argv...)
 }
 
@@ -637,7 +637,7 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 	_, client := startHubConductor(t, e, s, func(string) {
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
-		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
 			res := e.Lotan(t.Context(), "--json", "status")
 			return strings.Contains(res.Stdout, question)
 		})
@@ -698,7 +698,9 @@ func TestITHubProjectsWorkerQuestionsAndRelaysAnswers(t *testing.T) {
 // /api/v1/clients/{id}/pane-digests and the HubService.PaneDigest RPC relay
 // over the conductor's Connect stream and return the lowercase SHA-256 of the
 // run's pane screen — never the screen text or a secret planted in it — and
-// an unauthenticated PaneDigest call is refused.
+// an unauthenticated PaneDigest call is refused. The same relay serves the
+// client's stored benchmark runs read-only, and an unauthenticated read is
+// refused.
 func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 	t.Parallel()
 	itest.Register(t, itest.Scenario{
@@ -707,6 +709,7 @@ func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 		SpecRefs: []string{
 			"openspec/specs/lotan/web/spec.md#Hub `PaneDigest` gRPC RPC and HTTP relay returning SHA-256 screen hashes only",
 			"openspec/specs/lotan/worker/spec.md#Conductor-side local multiplexer screen hashing for `PaneDigest`",
+			"openspec/specs/lotan/bench/spec.md#Read-Only Hub Inspection Relay & UI",
 		},
 		RegressionBead: "lotan-9fmf",
 	})
@@ -767,6 +770,46 @@ func TestITHubPaneDigestRelaysScreenHashesOnly(t *testing.T) {
 	}
 	if strings.Contains(s.Output(), "itest-secret") {
 		t.Fatal("lotan-server logged the pane's screen text")
+	}
+
+	// ---- the benchmark relay ---------------------------------------------------
+	paths := e.Lotan(t.Context(), "--json", "config", "--paths")
+	var dirs struct {
+		StateDir string `json:"effective_state_dir"`
+	}
+	if err := json.Unmarshal([]byte(paths.Stdout), &dirs); err != nil || dirs.StateDir == "" {
+		t.Fatalf("lotan config --paths = %v\n%s%s", err, paths.Stdout, paths.Stderr)
+	}
+	seedBenchRun(t, dirs.StateDir, "run-itest", "golden")
+	benchPath := "/api/v1/clients/" + client.GetClientId() + "/benchmarks"
+	benchGet := func(path string, into proto.Message) {
+		t.Helper()
+		code, body := hubCall(t, s, http.MethodGet, path, s.Token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", path, code, body)
+		}
+		if bytes.Contains(body, []byte(benchTranscript)) || bytes.Contains(body, []byte(benchTrialError)) {
+			t.Fatalf("GET %s leaks a trial's transcript or error: %s", path, body)
+		}
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, into); err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+	}
+	var list hubpb.BenchListResult
+	benchGet(benchPath, &list)
+	if runs := list.GetRuns(); len(runs) != 1 || runs[0].GetId() != "run-itest" || runs[0].GetHarnessVersion() != "1.11.0" {
+		t.Fatalf("GET %s = %v, want the stored run with its harness version", benchPath, &list)
+	}
+	var detail hubpb.BenchRunDetail
+	benchGet(benchPath+"/runs/run-itest", &detail)
+	if arms := detail.GetArms(); len(arms) != 2 || !arms[0].GetMedianKnown() || arms[0].GetMedianTokens() != 90 || !arms[0].GetCostPerPassKnown() || !arms[0].GetEfficiencyKnown() {
+		t.Fatalf("GET %s/runs/run-itest = %v, want both arms with median, cost-per-pass and efficiency", benchPath, &detail)
+	}
+	if code, body := hubCall(t, s, http.MethodGet, benchPath, "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET %s = %d %s, want 401", benchPath, code, body)
+	}
+	if code, body := hubCall(t, s, http.MethodPost, benchPath, s.Token, nil); code != http.StatusMethodNotAllowed && code != http.StatusNotFound {
+		t.Fatalf("POST %s = %d %s, want no mutation route", benchPath, code, body)
 	}
 }
 
@@ -933,7 +976,7 @@ func TestITHubDispatchesLeasesWithFencingAndAbort(t *testing.T) {
 	e.InstallShim("bd", &BdState{Actor: "itest", EnforceActor: true, Beads: []BdBead{{Record: beads.Record{
 		ID: hubRun, Title: "one", Status: beads.StatusInProgress, IssueType: "task", Priority: &p,
 	}, Assignee: "lotan-hub"}}})
-	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt), "--dispatch-interval", "200ms")
+	s := e.StartServer("--strict-worker-auth", "--repos-config", hubReposConfig(e, dolt), "--dispatch-interval", "100ms")
 	tokenFile := filepath.Join(e.Root, "worker.token")
 	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
 	agentDir := filepath.Join(e.Root, "agent")
@@ -1827,7 +1870,7 @@ func TestITHubPostMergeTwoPhaseCloseout(t *testing.T) {
 	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
 		forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
 	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg,
-		"--dispatch-interval", "200ms", "--closeout-interval", "200ms")
+		"--dispatch-interval", "100ms", "--closeout-interval", "100ms")
 	tokenFile := filepath.Join(e.Root, "worker.token")
 	writeFile(t, tokenFile, mintWorkerToken(t, s, "w1", hubRepoName)+"\n", 0o600)
 	agentDir := filepath.Join(e.Root, "agent")
@@ -2074,9 +2117,9 @@ timeout = "10s"
 
 [release_train]
 watch = true
-watch_interval = "300ms"
+watch_interval = "100ms"
 sync_held_prs = true
-sync_interval = "300ms"
+sync_interval = "100ms"
 
 [dependencies]
 authors = ["renovate[bot]", "dependabot[bot]"]
@@ -3264,9 +3307,9 @@ api_url = %q
 timeout = "10s"
 
 [release_prs]
-poll_interval = "300ms"
-nudge_after = "250ms"
-sync_cooldown = "200ms"
+poll_interval = "100ms"
+nudge_after = "80ms"
+sync_cooldown = "50ms"
 
 [repos.%q.release]
 mode = "release-please"
@@ -3655,7 +3698,7 @@ func TestITHubSupervisorReadGovernAndQuestionPush(t *testing.T) {
 	pane, client := startHubConductor(t, e, s, func(string) {
 		ask = e.Start("lotan ask", e.Repo, bins.Lotan, "ask", "--run", hubRun, "--question", question,
 			"--option", "yes", "--option", "no", "--timeout", "60")
-		WaitFor(t, hubWait, "lotan ask to journal its question", func() bool {
+		WaitForSubprocess(t, hubWait, "lotan ask to journal its question", func() bool {
 			return strings.Contains(e.Lotan(ctx, "--json", "status").Stdout, "still valid")
 		})
 	})
@@ -4029,7 +4072,7 @@ func TestITHubEpicAcceptanceDispatchRemediationEscalationAndMergeGate(t *testing
 	writeFile(t, supCfg, fmt.Sprintf("[forge]\napp_id = %d\ninstallation_id = %d\nprivate_key_file = %q\napi_url = %q\ntimeout = \"10s\"\n",
 		forgeAppID, forgeInstallationID, keyPath, gh.URL), 0o600)
 	s := e.StartServer("--strict-worker-auth", "--repos-config", forgeHubRepos(e, dolt, e.Origin), "--supervisor-config", supCfg,
-		"--dispatch-interval", "200ms", "--closeout-interval", "200ms")
+		"--dispatch-interval", "100ms", "--closeout-interval", "100ms")
 	sup := connectHubSupervisor(t, s, "itest-sup")
 
 	// The acceptance worker is the pane's agent: it records its workflow,

@@ -21,9 +21,12 @@ const (
 	defaultBenchLimit = 50
 )
 
-// benchSnapshotsDir is where committed golden snapshots live, relative to the
-// repository root.
-var benchSnapshotsDir = filepath.Join(".agents", "benchmarks", "golden", "snapshots")
+// benchGoldenDir is where the committed golden benchmark dataset lives,
+// relative to the repository root.
+var (
+	benchGoldenDir    = filepath.Join(".agents", "benchmarks", "golden")
+	benchSnapshotsDir = filepath.Join(benchGoldenDir, "snapshots")
+)
 
 // openBenchStore opens the local run store read-only. A repository that never
 // ran a benchmark has none: that is (nil, nil), not an error.
@@ -84,7 +87,7 @@ func (a *Actions) BenchList(ctx context.Context, limit int) (*hubpb.BenchListRes
 		}
 		out.Snapshots = append(out.Snapshots, &hubpb.BenchSnapshotSummary{
 			Id: s.SnapshotID, DatasetId: s.DatasetID, DatasetVersion: s.DatasetVersion, GitSha: s.GitSHA,
-			CreatedAt: s.CreatedAt, Harness: s.Harness, Model: s.Model, Tier: s.Tier, Matrix: s.Matrix,
+			CreatedAt: s.CreatedAt, Harness: s.Harness, HarnessVersion: s.HarnessVersion, Model: s.Model, Tier: s.Tier, Matrix: s.Matrix,
 			Repeats: int32(s.Repeats), //nolint:gosec // bounded by bench.toml validation
 			Verdict: s.Verdict.Verdict, VerdictReason: s.Verdict.Reason,
 		})
@@ -105,7 +108,7 @@ func (a *Actions) BenchList(ctx context.Context, limit int) (*hubpb.BenchListRes
 		out.Runs = append(out.Runs, &hubpb.BenchRunSummary{
 			Id: r.RunID, Source: benchKindRun, DatasetId: r.DatasetID, DatasetVersion: r.DatasetVersion,
 			GitSha: r.GitSHA, CreatedAt: r.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"), Harness: r.Harness,
-			Model: r.Model, Tier: r.Tier, Matrix: r.MatrixName,
+			HarnessVersion: r.HarnessVersion, Model: r.Model, Tier: r.Tier, Matrix: r.MatrixName,
 			Repeats: int32(r.Repeats), //nolint:gosec // bounded by bench.toml validation
 			Status:  r.Status, Verdict: r.Verdict, VerdictReason: r.VerdictReason,
 		})
@@ -176,7 +179,7 @@ func (a *Actions) BenchRun(ctx context.Context, id, kind string) (*hubpb.BenchRu
 	d := &hubpb.BenchRunDetail{
 		Summary: &hubpb.BenchRunSummary{
 			Id: id, Source: src.source, DatasetId: s.DatasetID, DatasetVersion: s.DatasetVersion, GitSha: s.GitSHA,
-			CreatedAt: s.CreatedAt, Harness: s.Harness, Model: s.Model, Tier: s.Tier, Matrix: s.Matrix,
+			CreatedAt: s.CreatedAt, Harness: s.Harness, HarnessVersion: s.HarnessVersion, Model: s.Model, Tier: s.Tier, Matrix: s.Matrix,
 			Repeats: int32(s.Repeats), //nolint:gosec // bounded by bench.toml validation
 			Status:  src.status, Verdict: s.Verdict.Verdict, VerdictReason: s.Verdict.Reason,
 		},
@@ -193,6 +196,19 @@ func (a *Actions) BenchRun(ctx context.Context, id, kind string) (*hubpb.BenchRu
 		if arm.MeanUSD != nil {
 			m.MeanUsd, m.UsdKnown = *arm.MeanUSD, true
 		}
+		if arm.MedianTokens != nil {
+			m.MedianTokens = *arm.MedianTokens
+			m.MedianKnown = !m.UsdKnown || arm.MedianUSD != nil
+		}
+		if arm.MedianUSD != nil {
+			m.MedianUsd = *arm.MedianUSD
+		}
+		if arm.CostPerPassUSD != nil {
+			m.CostPerPassUsd, m.CostPerPassKnown = *arm.CostPerPassUSD, true
+		}
+		if arm.EfficiencyPassRate != nil {
+			m.EfficiencyPassRate, m.EfficiencyKnown = *arm.EfficiencyPassRate, true
+		}
 		d.Arms = append(d.Arms, m)
 	}
 	for _, t := range s.Tasks {
@@ -203,15 +219,24 @@ func (a *Actions) BenchRun(ctx context.Context, id, kind string) (*hubpb.BenchRu
 			if arm.MeanUSD != nil {
 				m.MeanUsd, m.UsdKnown = *arm.MeanUSD, true
 			}
+			if arm.MedianTokens != nil {
+				m.MedianTokens = *arm.MedianTokens
+				m.MedianKnown = !m.UsdKnown || arm.MedianUSD != nil
+			}
+			if arm.MedianUSD != nil {
+				m.MedianUsd = *arm.MedianUSD
+			}
 			d.Tasks = append(d.Tasks, m)
 		}
 	}
 	return d, nil
 }
 
-// BenchCompare compares head with base, each a stored run or a snapshot, with
-// the default guardrails. Runs of different datasets are refused as INVALID.
-func (a *Actions) BenchCompare(ctx context.Context, baseID, headID string) (*hubpb.BenchCompareResult, error) {
+// BenchCompare compares head with base, each a stored run or a snapshot, using
+// the golden dataset's guardrails when its dataset_id matches base (falling
+// back to bench.DefaultGuardrails). Runs of different datasets or unapproved
+// dataset version mismatches are refused as INVALID.
+func (a *Actions) BenchCompare(ctx context.Context, baseID, headID string, allowVersionMismatch bool) (*hubpb.BenchCompareResult, error) {
 	base, err := a.resolveBench(ctx, baseID, "")
 	if err != nil {
 		return nil, err
@@ -220,13 +245,21 @@ func (a *Actions) BenchCompare(ctx context.Context, baseID, headID string) (*hub
 	if err != nil {
 		return nil, err
 	}
-	c, err := bench.Compare(base.snap, head.snap, bench.DefaultGuardrails())
+	guardrails := bench.DefaultGuardrails()
+	if d, err := bench.Load(filepath.Join(a.Config.RepoRoot, benchGoldenDir)); err == nil && d.Manifest.DatasetID == base.snap.DatasetID {
+		guardrails = d.Manifest.Guardrails
+	}
+	c, err := bench.CompareWithOptions(base.snap, head.snap, bench.CompareOptions{
+		Guardrails:           guardrails,
+		AllowVersionMismatch: allowVersionMismatch,
+	})
 	if err != nil {
 		return nil, refuse(hubpb.ErrorCode_ERROR_CODE_INVALID, "%v", err)
 	}
 	out := &hubpb.BenchCompareResult{
 		BaseId: c.BaseID, HeadId: c.HeadID, Verdict: c.Verdict, VerdictReason: c.Reason, SignTestP: c.SignTestP,
-		DatasetId: c.DatasetID, Arm: c.Arm, OnlyBase: c.OnlyBase, OnlyHead: c.OnlyHead,
+		DatasetId: c.DatasetID, BaseDatasetVersion: c.BaseDatasetVersion, HeadDatasetVersion: c.HeadDatasetVersion,
+		Warning: c.Warning, Arm: c.Arm, OnlyBase: c.OnlyBase, OnlyHead: c.OnlyHead,
 		Wins: int32(c.Wins), Losses: int32(c.Losses), Ties: int32(c.Ties), //nolint:gosec // task counts are small
 		ArmDeltas: []*hubpb.BenchArmDelta{}, TaskDeltas: []*hubpb.BenchTaskDelta{},
 	}
@@ -237,6 +270,13 @@ func (a *Actions) BenchCompare(ctx context.Context, baseID, headID string) (*hub
 		}
 		if d.MeanUSDDelta != nil {
 			m.MeanUsdDelta, m.UsdKnown = *d.MeanUSDDelta, true
+		}
+		if d.MedianTokensDelta != nil {
+			m.MedianTokensDelta = *d.MedianTokensDelta
+			m.MedianKnown = !m.UsdKnown || d.MedianUSDDelta != nil
+		}
+		if d.MedianUSDDelta != nil {
+			m.MedianUsdDelta = *d.MedianUSDDelta
 		}
 		out.ArmDeltas = append(out.ArmDeltas, m)
 	}

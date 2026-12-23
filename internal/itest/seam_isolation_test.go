@@ -233,6 +233,7 @@ func TestITIsoFleetsNeverCrossAdopt(t *testing.T) {
 	e := NewEnv(t)
 	alpha, beta := isoSiblingRepo(t, e, "alpha"), isoSiblingRepo(t, e, "beta")
 	e.InstallShim("bd", &BdState{Actor: "itest"})
+	e.InstallShim("agy", &AgyState{})
 	isoHome(e, alpha, beta)
 
 	// Two repositories, one HOME, one hc core.

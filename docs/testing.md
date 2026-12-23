@@ -60,8 +60,9 @@ unit tests (admission criterion 5).
 
 - **Tier 1** is hermetic: a private `HOME`, a real Git repo plus bare `origin`, a
   real SQLite `hubstore`, binaries compiled once in `TestMain`, and external
-  tools (`bd`, `gh`, `hc`, `pi`, `agy`) replaced by typed re-exec shims. It never
-  needs the network or a host dependency.
+  tools (`bd`, `gh`, `hc`, `pi`, `agy`) replaced by typed shims (in-process
+  Unix-socket shims for short-lived CLIs and re-exec shims for interactive
+  harnesses). It never needs the network or a host dependency.
 - **Tier 2** drives real external services (`bd`/Dolt, `tmux`/`herdr-core`,
   `bwrap`/Seatbelt, Postgres via `LOTAN_TEST_POSTGRES_DSN`). A missing
   capability is a clean `t.Skipf` locally and a failure when
@@ -116,7 +117,12 @@ missing binding, a `SpecRef` that no longer resolves, or a duplicate ID.
 ### Budgets
 
 - **Runtime:** Tier 1 stays within a **60s** wall-clock budget on PR CI
-  (`go:test:it` runs `-race`). Each scenario has a **15s** ceiling enforced by
+  (`go:test:it` runs `-race`; CI prebuilds the `-race` `lotan` and
+  `lotan-server` binaries plus the non-race `shimclient` via
+  `LOTAN_ITEST_BIN`/`LOTAN_SERVER_ITEST_BIN`/`LOTAN_ITEST_SHIM_BIN` in the
+  compile step so the budget measures suite execution, not linking). The CI
+  step warns above **60s** and fails above **75s** (the 60s budget plus a **15s**
+  runner-jitter margin). Each scenario has a **15s** ceiling enforced by
   `Register` (doubled under `-race`; a `live` scenario may ask for up to 5
   minutes). Scenarios run in parallel on isolated `Env`s; a scenario's
   subtests run sequentially (no `t.Parallel()` inside `t.Run`), because the
@@ -232,6 +238,14 @@ check as skipped and exits `0`. Otherwise it checks both directions:
   "all"`, or `--all`). With `require_every_spec` (or `--require-every-spec`) a
   spec file with no binding at all and an unwaived requirement is an
   `uncovered-spec-file`.
+- **Planning deltas:** the diff-scoped coverage and drift rules see only canonical
+  spec files under `spec_glob`. An unarchived delta under
+  `openspec/changes/<change>/specs/` is ignored there, so a planning-only PR that
+  lands a prospective change exits `0` before any test exists (the same boundary
+  `go:it:audit` draws); a spec file declared only by such a delta is not an
+  `uncovered-spec-file` per diff either. Active deltas are still indexed, so a
+  `@spec-ref` to one resolves rather than dangling, and `--all` still demands
+  coverage of them. The rules bind when the change archives into `openspec/specs/`.
 
 Exit `0` is clean or skipped, `1` findings, `2` an invalid flag, configuration or
 git error. CI runs it in `go-lint` with `--diff-base origin/<base>` on pull

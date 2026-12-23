@@ -295,6 +295,8 @@ export interface BenchSnapshotSummary {
   repeats: number;
   verdict: string;
   verdictReason: string;
+  /** Harness version the run was measured with; absent from older clients. */
+  harnessVersion?: string;
 }
 
 export interface BenchRunSummary {
@@ -313,6 +315,8 @@ export interface BenchRunSummary {
   status: string;
   verdict: string;
   verdictReason: string;
+  /** Harness version the run was measured with; absent from older clients. */
+  harnessVersion?: string;
 }
 
 export interface BenchList {
@@ -336,6 +340,19 @@ export interface BenchArmSummary {
   meanWallMs: number;
   meanCacheHitRatio: number;
   paretoOptimal: boolean;
+  // Additive fields: older clients and legacy runs omit them, so each is
+  // optional and meaningful only when its *Known flag is true.
+  /** Mean of per-task median tokens per trial. */
+  medianTokens?: number;
+  /** Mean of per-task median USD per trial; priced only when usdKnown too. */
+  medianUsd?: number;
+  medianKnown?: boolean;
+  /** USD cost per passing trial. */
+  costPerPassUsd?: number;
+  costPerPassKnown?: boolean;
+  /** Fraction of valid trials within the efficiency limits. */
+  efficiencyPassRate?: number;
+  efficiencyKnown?: boolean;
 }
 
 export interface BenchTaskArmMetric {
@@ -346,6 +363,9 @@ export interface BenchTaskArmMetric {
   meanTokens: number;
   meanUsd: number;
   usdKnown: boolean;
+  medianTokens?: number;
+  medianUsd?: number;
+  medianKnown?: boolean;
 }
 
 export interface BenchRunDetail {
@@ -365,6 +385,10 @@ export interface BenchArmDelta {
   usdKnown: boolean;
   basePareto: boolean;
   headPareto: boolean;
+  medianTokensDelta?: number;
+  medianUsdDelta?: number;
+  /** Whether both sides have known medians. */
+  medianKnown?: boolean;
 }
 
 export interface BenchTaskDelta {
@@ -390,6 +414,10 @@ export interface BenchCompareResult {
   wins: number;
   losses: number;
   ties: number;
+  baseDatasetVersion?: string;
+  headDatasetVersion?: string;
+  /** Set when the comparison is allowed despite a caveat, e.g. a dataset version mismatch. */
+  warning?: string;
 }
 
 // Managed supervisor runtime (SupervisorConnect), served per supervisor by

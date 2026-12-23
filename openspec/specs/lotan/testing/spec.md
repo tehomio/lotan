@@ -71,7 +71,7 @@ Tier-1 execution SHALL stay `<=60s` wall-clock on PR CI with a `<=15s` per-scena
 
 ### Requirement: CI and nightly workflows gate PRs on Tier-1 race runs and audit
 
-`.github/workflows/ci.yml` SHALL run `go:it:audit` (with `-diff-base` on PRs) and `lotan spec check` (with `--diff-base` on PRs) inside `go-lint` and run `mise run go:test:it` (`-race`) in a dedicated parallel `go-integration` job required by the `ci` aggregator. `.github/workflows/nightly_tests.yml` SHALL run `mise run go:test:it:flake` (`-count=3 -race`) and Tier-2 `nightly_go_it_live`.
+`.github/workflows/ci.yml` SHALL run `go:it:audit` (with `-diff-base` on PRs) and `lotan spec check` (with `--diff-base` on PRs) inside `go-lint` and run `mise run go:test:it` (`-race`) in a dedicated parallel `go-integration` job required by the `ci` aggregator, failing when the measured suite wall-clock exceeds `75s` (the `60s` budget plus a `15s` runner-jitter margin). `.github/workflows/nightly_tests.yml` SHALL run `mise run go:test:it:flake` (`-count=3 -race`) and Tier-2 `nightly_go_it_live`.
 
 #### Scenario: PR CI gates on integration audit, bidirectional spec check, and race-enabled Tier-1 execution
 - **WHEN** a pull request runs `.github/workflows/ci.yml`
@@ -88,7 +88,7 @@ Tier-1 execution SHALL stay `<=60s` wall-clock on PR CI with a `<=15s` per-scena
 
 ### Requirement: Cross-language spec-to-test annotations, bidirectional diff coverage, and per-spec floor
 
-`internal/spectrace` and `lotan spec check` SHALL recognize universal source-comment annotations (`@spec-ref: <spec>#<Title>`, `@spec-waiver: <spec>#<Title> | <reason>`, `@spec-drift-reviewed: <id>`) in any language alongside Go `itest.Register` `SpecRefs` and optional structured TOML waivers (`waiver_file`). They SHALL enforce Test -> Spec resolution and drift (failing on dangling refs, referenced `REMOVED` requirements, or `MODIFIED` requirements without a changed test file or drift-review note) AND Spec -> Test coverage: failing on uncovered `ADDED`/`MODIFIED` requirements in `coverage_mode = "diff"`, failing on any uncovered requirement in `coverage_mode = "all"`, and failing on any 0%-covered unwaived spec file when `require_every_spec = true`. `tehomio/lotan` SHALL enable `[spec_tests]` in `.agents/lifecycle.toml` with `coverage_mode = "diff"` and `require_every_spec = true`.
+`internal/spectrace` and `lotan spec check` SHALL recognize universal source-comment annotations (`@spec-ref: <spec>#<Title>`, `@spec-waiver: <spec>#<Title> | <reason>`, `@spec-drift-reviewed: <id>`) in any language alongside Go `itest.Register` `SpecRefs` and optional structured TOML waivers (`waiver_file`). They SHALL enforce Test -> Spec resolution and drift (failing on dangling refs, referenced `REMOVED` requirements, or `MODIFIED` requirements without a changed test file or drift-review note) AND Spec -> Test coverage: failing on uncovered `ADDED`/`MODIFIED` requirements in `coverage_mode = "diff"`, failing on any uncovered requirement in `coverage_mode = "all"`, and failing on any 0%-covered unwaived spec file when `require_every_spec = true`. In `coverage_mode = "diff"`, coverage and drift SHALL inspect only canonical `spec_glob` files and ignore unarchived planning deltas under `openspec/changes/*/specs/` until they are synced or archived. `tehomio/lotan` SHALL enable `[spec_tests]` in `.agents/lifecycle.toml` with `coverage_mode = "diff"` and `require_every_spec = true`.
 
 #### Scenario: Language-agnostic `@spec-ref:` and `@spec-waiver:` satisfy bidirectional check
 

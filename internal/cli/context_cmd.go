@@ -194,7 +194,8 @@ func contextUsage(w io.Writer) {
        %[1]s context eval prepare [--repo <dir>] [--baseline <dir>] [--model <m>] [--thinking <level>]
                                   [--out <dir>] [--repeats N] [--json]
        %[1]s context eval run --plan <dir> --approve-model-run [--runner pi] [--pi <path>] [--model <m>] [--thinking <level>]
-                              [--judge-model <m>] [--key-env <VAR>]... [--timeout <dur>] [--judge-only] [--json]
+                              [--judge-model <m>] [--key-env <VAR>]... [--timeout <dur>] [--judge-only]
+                              [--unsafe-no-sandbox] [--json]
        %[1]s context eval score --plan <dir> [--json]
        %[1]s context eval calibrate --plan <dir> --human <file> [--json]
 

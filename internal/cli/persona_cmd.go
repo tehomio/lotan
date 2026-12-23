@@ -196,7 +196,8 @@ func personaUsage(w io.Writer) {
                                   [--baseline-model <m>] [--baseline-thinking <level>] [--cases <file>]
                                   [--roster <repo-root>] [--out <dir>] [--repeats N] [--json]
        %[1]s persona eval run --plan <dir> --approve-model-run [--runner pi] [--pi <path>] [--model <m>] [--thinking <level>]
-                              [--judge-model <m>] [--key-env <VAR>]... [--timeout <dur>] [--judge-only] [--json]
+                              [--judge-model <m>] [--key-env <VAR>]... [--timeout <dur>] [--judge-only]
+                              [--unsafe-no-sandbox] [--json]
        %[1]s persona eval score --plan <dir> [--json]
        %[1]s persona eval calibrate --plan <dir> --human <file> [--json]
 

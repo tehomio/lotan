@@ -1183,8 +1183,9 @@ action disabled.
     status), research approvals and pending research requests, and a Request
     research form (a bead id, or the eligible beads listed).
   - *Benchmarks*: read-only golden snapshots and local runs side by side, with
-    per-arm metrics, a cost against pass-rate Pareto chart and a
-    candidate-vs-baseline comparison. Every call is a `GET`; nothing here starts
+    per-arm metrics (median cost, cost per pass, efficiency), a cost against
+    pass-rate Pareto chart and a candidate-vs-baseline comparison that can opt in
+    to comparing across dataset versions. Every call is a `GET`; nothing here starts
     a run.
   - *Dependencies*: pending dependency-update pull requests (matched by
     `[dependencies]` `authors` and `labels`), with `Update branch` and admin
