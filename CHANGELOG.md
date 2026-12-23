@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.0](https://github.com/tehomio/lotan/compare/v0.17.1...v0.18.0) (2026-12-23)
+
+
+### Features
+
+* **workflows:** run lotan-qa-verify during epic acceptance ([#664](https://github.com/tehomio/lotan/issues/664)) ([ac05031](https://github.com/tehomio/lotan/commit/ac050314e060106a577a80691f807cff3a236933))
+
+
+### Bug Fixes
+
+* **o4mn6:** Epic: pr-sync-conflicts-only Sync PR Branches Only on Merge Conflicts ([#639](https://github.com/tehomio/lotan/issues/639)) ([797a4f7](https://github.com/tehomio/lotan/commit/797a4f7c1f4aaf2ae049626f4e240640a89f9c74))
+* **qa:** isolate QA probes from the live scheduler and Go cache ([#672](https://github.com/tehomio/lotan/issues/672)) ([fa969d7](https://github.com/tehomio/lotan/commit/fa969d7472370fadb8c9b147407dc0e2d8bb3e5c))
+* **skills:** widen docs-arch-miro-sync no-op eval regex ([#667](https://github.com/tehomio/lotan/issues/667)) ([13d31a6](https://github.com/tehomio/lotan/commit/13d31a655b7c942d78409e890720043f85cd3f78))
+
 ## [0.17.1](https://github.com/tehomio/lotan/compare/v0.17.0...v0.17.1) (2026-12-23)
 
 
