@@ -22,18 +22,23 @@ import (
 // provider is empty. Reasoning tokens are not reported separately by the
 // harness and count as zero. ok is false for an unpriced model.
 func CostFromUsage(prices pricing.PriceTable, provider, model string, u evalcore.Usage) (float64, bool) {
-	if p, _, found := strings.Cut(model, "/"); found {
+	var candidates [][2]string
+	if p, bare, found := strings.Cut(model, "/"); found {
 		if provider == "" {
 			provider = p
 		}
+		candidates = append(candidates, [2]string{provider, model}, [2]string{provider, bare})
 	} else if provider != "" {
-		model = provider + "/" + model
+		candidates = append(candidates, [2]string{provider, provider + "/" + model}, [2]string{provider, model})
 	}
 	zero := int64(0)
-	if c, ok := prices.Cost(provider, model, pricing.TokenCounts{
+	counts := pricing.TokenCounts{
 		Input: &u.Input, Output: &u.Output, CacheRead: &u.CacheRead, CacheWrite: &u.CacheWrite, Reasoning: &zero,
-	}); ok {
-		return c, true
+	}
+	for _, c := range candidates {
+		if c, ok := prices.Cost(c[0], c[1], counts); ok {
+			return c, true
+		}
 	}
 	// An unpriced model falls back to the cost the harness itself reported.
 	if u.CostUSD > 0 && !math.IsNaN(u.CostUSD) && !math.IsInf(u.CostUSD, 0) {

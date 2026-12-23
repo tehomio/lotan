@@ -39,6 +39,19 @@ const (
 	TierMicro      = "micro"
 	TierWorktree   = "repo-worktree"
 
+	// Manifest kinds.
+	KindGolden            = "golden"
+	KindReleaseRegression = "release-regression"
+
+	// Regression tiers, lifecycle statuses, and risk-weight bounds.
+	RegressionTierDeterministic = "deterministic"
+	RegressionTierAgentic       = "agentic"
+	RegressionStatusActive      = "active"
+	RegressionStatusGraduated   = "graduated"
+	DefaultRegressionRiskWeight = 5
+	MinRegressionRiskWeight     = 1
+	MaxRegressionRiskWeight     = 10
+
 	maxFileBytes    = 1 << 20
 	maxTimeoutS     = 3600
 	defaultRepeats  = 3
@@ -59,9 +72,12 @@ var (
 	idRE  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 	shaRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-	surfaces = []string{SurfaceContext, SurfaceSkill, SurfacePersona, SurfaceCross}
-	tiers    = []string{TierMicro, TierWorktree}
-	pillars  = []string{evalcore.PillarOutcome, evalcore.PillarProcess, evalcore.PillarStyle, evalcore.PillarEfficiency}
+	surfaces           = []string{SurfaceContext, SurfaceSkill, SurfacePersona, SurfaceCross}
+	tiers              = []string{TierMicro, TierWorktree}
+	pillars            = []string{evalcore.PillarOutcome, evalcore.PillarProcess, evalcore.PillarStyle, evalcore.PillarEfficiency}
+	manifestKinds      = []string{KindGolden, KindReleaseRegression}
+	regressionTiers    = []string{RegressionTierDeterministic, RegressionTierAgentic}
+	regressionStatuses = []string{RegressionStatusActive, RegressionStatusGraduated}
 )
 
 // Manifest is the parsed bench.toml.
@@ -69,6 +85,8 @@ type Manifest struct {
 	SchemaVersion  int    `toml:"schema_version"`
 	DatasetID      string `toml:"dataset_id"`
 	DatasetVersion string `toml:"dataset_version"`
+	// Kind optionally distinguishes dataset families ("" | "golden" | "release-regression").
+	Kind           string `toml:"kind"`
 	DefaultMatrix  string `toml:"default_matrix"`
 	DefaultRepeats int    `toml:"default_repeats"`
 	// DefaultJudgeModel is the optional judge model for graded pillars.
@@ -95,17 +113,32 @@ func DefaultGuardrails() Guardrails {
 
 // Task is one tasks/<id>.toml.
 type Task struct {
-	ID       string   `toml:"id"`
-	Title    string   `toml:"title"`
-	Surface  string   `toml:"surface"`
-	Tier     string   `toml:"tier"`
-	Prompt   string   `toml:"prompt"`
-	TimeoutS int      `toml:"timeout_s"`
-	Fixture  Fixture  `toml:"fixture"`
-	Persona  *Persona `toml:"persona"`
-	Expect   Expect   `toml:"expect"`
+	ID         string          `toml:"id"`
+	Title      string          `toml:"title"`
+	Surface    string          `toml:"surface"`
+	Tier       string          `toml:"tier"`
+	Prompt     string          `toml:"prompt"`
+	TimeoutS   int             `toml:"timeout_s"`
+	Fixture    Fixture         `toml:"fixture"`
+	Persona    *Persona        `toml:"persona"`
+	Regression *RegressionMeta `toml:"regression"`
+	Expect     Expect          `toml:"expect"`
 
 	file string // dataset-relative path, for diagnostics
+}
+
+// RegressionMeta carries optional release-regression bug-bead metadata for a task.
+type RegressionMeta struct {
+	BeadID         string   `toml:"bead_id"`
+	CommitSHA      string   `toml:"commit_sha"`
+	EscapedVersion string   `toml:"escaped_version"`
+	RegressionTier string   `toml:"regression_tier"`
+	Status         string   `toml:"status"`
+	GraduatedTest  string   `toml:"graduated_test"`
+	Components     []string `toml:"components"`
+	RiskWeight     int      `toml:"risk_weight"`
+	CreatedAt      string   `toml:"created_at"`
+	ReplayCommand  []string `toml:"replay_command"`
 }
 
 // Fixture locates a task's starting files: a dataset-relative directory
@@ -273,8 +306,12 @@ func Load(root string) (*Dataset, error) {
 			return nil, invalidf("%s: %v", rel, err)
 		}
 		var t Task
-		if err := decodeStrict(tb, &t); err != nil {
+		md, err := decodeStrictMeta(tb, &t)
+		if err != nil {
 			return nil, invalidf("%s: %v", rel, err)
+		}
+		if t.Regression != nil && !md.IsDefined("regression", "risk_weight") {
+			t.Regression.RiskWeight = DefaultRegressionRiskWeight
 		}
 		t.file = rel
 		d.Tasks = append(d.Tasks, t)
@@ -307,6 +344,9 @@ func (d *Dataset) check(opts ValidateOptions) []Issue {
 	}
 	if strings.TrimSpace(m.DatasetVersion) == "" {
 		add("", manifestFile, "dataset_version is required")
+	}
+	if m.Kind != "" && !slices.Contains(manifestKinds, m.Kind) {
+		add("", manifestFile, "kind %q must be empty or one of %s", m.Kind, strings.Join(manifestKinds, ", "))
 	}
 	if m.DefaultRepeats < 1 {
 		add("", manifestFile, "default_repeats must be >= 1, got %d", m.DefaultRepeats)
@@ -413,7 +453,84 @@ func (d *Dataset) checkTask(t *Task, opts ValidateOptions) []string {
 			add("persona %q has no .lotan/personas/%s.md in the repository", t.Persona.Name, t.Persona.Name)
 		}
 	}
+	if d.Manifest.Kind == KindReleaseRegression && t.Regression == nil {
+		add("dataset kind %q requires a [regression] table", KindReleaseRegression)
+	}
+	if t.Regression != nil {
+		out = append(out, d.checkRegression(t.Regression)...)
+	}
 	return append(out, checkExpect(t.Expect)...)
+}
+
+func (d *Dataset) checkRegression(r *RegressionMeta) []string {
+	var out []string
+	add := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
+
+	if !idRE.MatchString(r.BeadID) {
+		add("regression.bead_id %q must match %s", r.BeadID, idRE)
+	}
+	if r.CommitSHA != "" && !shaRE.MatchString(r.CommitSHA) {
+		add("regression.commit_sha %q must be a pinned 40-character lowercase hex commit SHA", r.CommitSHA)
+	}
+	if strings.TrimSpace(r.EscapedVersion) == "" {
+		add("regression.escaped_version is required")
+	}
+	if !slices.Contains(regressionTiers, r.RegressionTier) {
+		add("regression.regression_tier %q must be one of %s", r.RegressionTier, strings.Join(regressionTiers, ", "))
+	}
+	if !slices.Contains(regressionStatuses, r.Status) {
+		add("regression.status %q must be one of %s", r.Status, strings.Join(regressionStatuses, ", "))
+	}
+	if r.Status == RegressionStatusGraduated && strings.TrimSpace(r.GraduatedTest) == "" {
+		add("regression.graduated_test is required when regression.status is %q", RegressionStatusGraduated)
+	}
+	if r.RiskWeight < MinRegressionRiskWeight || r.RiskWeight > MaxRegressionRiskWeight {
+		add("regression.risk_weight %d must be within [%d, %d]", r.RiskWeight, MinRegressionRiskWeight, MaxRegressionRiskWeight)
+	}
+	if r.CreatedAt != "" {
+		if _, err := time.Parse(time.RFC3339, r.CreatedAt); err != nil {
+			add("regression.created_at %q must be RFC3339: %v", r.CreatedAt, err)
+		}
+	}
+	for _, c := range r.Components {
+		if strings.TrimSpace(c) == "" {
+			add("regression.components entries must be non-empty")
+			break
+		}
+	}
+	if r.RegressionTier == RegressionTierDeterministic {
+		if len(r.ReplayCommand) == 0 || strings.TrimSpace(r.ReplayCommand[0]) == "" {
+			add("regression.replay_command is required for regression_tier %q", RegressionTierDeterministic)
+		}
+	}
+	if len(r.ReplayCommand) > 0 && strings.TrimSpace(r.ReplayCommand[0]) != "" {
+		if reason := d.checkDatasetFile("regression.replay_command[0]", r.ReplayCommand[0]); reason != "" {
+			add("%s", reason)
+		}
+	}
+	return out
+}
+
+// checkDatasetFile returns why rel is not a usable regular file inside the dataset, or "".
+func (d *Dataset) checkDatasetFile(field, rel string) string {
+	if filepath.IsAbs(rel) || !filepath.IsLocal(rel) {
+		return fmt.Sprintf("%s %q must be a relative path inside the dataset", field, rel)
+	}
+	root, err := filepath.EvalSymlinks(d.Root)
+	if err != nil {
+		return fmt.Sprintf("dataset root is unreadable: %v", err)
+	}
+	p, err := filepath.EvalSymlinks(filepath.Join(d.Root, filepath.FromSlash(rel)))
+	if err != nil {
+		return fmt.Sprintf("%s %q does not exist", field, rel)
+	}
+	if r, err := filepath.Rel(root, p); err != nil || !filepath.IsLocal(r) {
+		return fmt.Sprintf("%s %q resolves outside the dataset", field, rel)
+	}
+	if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
+		return fmt.Sprintf("%s %q is not a regular file", field, rel)
+	}
+	return ""
 }
 
 func checkExpect(e Expect) []string {
@@ -617,16 +734,21 @@ func readCapped(path string) ([]byte, error) {
 
 // decodeStrict decodes TOML into v and refuses keys v does not declare.
 func decodeStrict(b []byte, v any) error {
+	_, err := decodeStrictMeta(b, v)
+	return err
+}
+
+func decodeStrictMeta(b []byte, v any) (toml.MetaData, error) {
 	md, err := toml.Decode(string(b), v)
 	if err != nil {
-		return err
+		return md, err
 	}
 	if un := md.Undecoded(); len(un) > 0 {
 		keys := make([]string, len(un))
 		for i, k := range un {
 			keys[i] = k.String()
 		}
-		return fmt.Errorf("unknown keys: %s", strings.Join(keys, ", "))
+		return md, fmt.Errorf("unknown keys: %s", strings.Join(keys, ", "))
 	}
-	return nil
+	return md, nil
 }
