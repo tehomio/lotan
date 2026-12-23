@@ -231,8 +231,8 @@ jobs:
           probe_after=$(probe_ms)
           probe=$(((probe_before + probe_after) / 2))
           scale=$((probe * 100 / ref_ms))
-          [ "$scale" -lt 100 ] && scale=100
-          [ "$scale" -gt 200 ] && scale=200
+          if [ "$scale" -lt 100 ]; then scale=100; fi
+          if [ "$scale" -gt 200 ]; then scale=200; fi
           normalized=$((elapsed * 100 / scale))
           echo "Tier-1 wall-clock: ${elapsed}s; runner probe ${probe}ms vs ${ref_ms}ms reference (slowness x$((scale / 100)).$((scale % 100 / 10))$((scale % 10))); normalized ${normalized}s (budget ${budget}s, fail threshold ${limit}s = ${budget}s + ${margin}s margin, hard stop ${hard_stop}s)"
           if [ "$elapsed" -gt "$hard_stop" ]; then
