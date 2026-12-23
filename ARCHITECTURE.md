@@ -1035,8 +1035,10 @@ unavailable instead of running the agent unsandboxed.
   and head SHA, so a rejected card never reappears for the same head.
   `hub_release_qualifications` enforces one row per
   `(hub_repo_id, head_sha, component, cycle)`, so
-  `UpsertReleaseQualification` is idempotent and preserves `qual_id` and
-  `started_at`. The hub assumes one active writer per store.
+  `UpsertReleaseQualification` is idempotent, preserves `qual_id` and
+  `started_at`, and never overwrites a waived row; admin waivers and admin
+  re-records use `UpsertReleaseQualificationAdmin`. The hub assumes one active
+  writer per store.
 - **Release ownership.** `SetReleaseOwner` (`internal/hubstore/release_owner.go`)
   updates `hub_flow_state` in one transaction with an optional
   `expectedGeneration` check (`ErrReleaseOwnerConflict`) and compare-and-swap on

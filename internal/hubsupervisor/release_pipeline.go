@@ -432,12 +432,21 @@ func (r *plRun) wake(kind string, sev supervisorflows.WakeSeverity, target, summ
 	})
 }
 
+func isWaivedQual(q hubstore.ReleaseQualification) bool {
+	return q.Status == hubstore.ReleaseQualWaived || q.WaivedBy != ""
+}
+
 func (r *plRun) putQual(q hubstore.ReleaseQualification) (hubstore.ReleaseQualification, bool) {
 	q.UpdatedAt = r.now
 	out, err := r.m.Store.UpsertReleaseQualification(r.ctx, q)
 	if err != nil {
 		r.fail("qualification %s: recording: %w", q.QualID, err)
 		return q, false
+	}
+	if isWaivedQual(out) && !isWaivedQual(q) {
+		// A human waived this qualification concurrently; keep the stored
+		// waived row and stop transitioning it on this tick.
+		return out, false
 	}
 	r.changed = true
 	return out, true
@@ -607,7 +616,11 @@ func (r *plRun) qualify(p hubstore.ReleasePlan) {
 		if r.owner != nil {
 			stagingSkippedForOwner = true
 		} else {
-			q = r.stage(p, q)
+			var ok bool
+			q, ok = r.stage(p, q)
+			if !ok {
+				return
+			}
 		}
 	}
 	switch q.Status {
@@ -651,7 +664,7 @@ func (r *plRun) stagingDue(p hubstore.ReleasePlan, q hubstore.ReleaseQualificati
 // outcome on the qualification and a ring0_staging promotion row. A failed
 // staging deploy fails the qualification; a deploy the executor refused
 // (deploy_hold, missing approval) leaves it open and wakes a person.
-func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) hubstore.ReleaseQualification {
+func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) (hubstore.ReleaseQualification, bool) {
 	if r.pol.StagingAdapter == "" || r.m.Deploy == nil {
 		why := "no staging adapter is configured"
 		if r.pol.StagingAdapter != "" {
@@ -660,7 +673,7 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) h
 		r.wake(WakeReleaseStagingBlocked, supervisorflows.WakeEscalate, p.PlanID,
 			fmt.Sprintf("Release plan %s requires Ring 0b staging of %s but %s", p.PlanID, shortSHA(q.HeadSHA), why), q.HeadSHA,
 			map[string]any{"plan_id": p.PlanID, "head_sha": q.HeadSHA, "rc_tag": q.RCTag})
-		return q
+		return q, true
 	}
 	promo := hubstore.ReleasePromotion{
 		PromoID: releasePromoID(p.HubRepoID, p.PlanID, q.HeadSHA, hubstore.ReleaseRing0Staging), HubRepoID: p.HubRepoID,
@@ -681,7 +694,7 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) h
 		r.wake(WakeReleaseStagingBlocked, supervisorflows.WakeEscalate, p.PlanID,
 			fmt.Sprintf("Release plan %s requires Ring 0b staging of %s but the deploy was refused: %s", p.PlanID, shortSHA(q.HeadSHA), why), q.HeadSHA,
 			map[string]any{"plan_id": p.PlanID, "head_sha": q.HeadSHA, "rc_tag": q.RCTag, "reason": why})
-		return q
+		return q, true
 	}
 	done := r.now
 	promo.CompletedAt = &done
@@ -704,8 +717,7 @@ func (r *plRun) stage(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) h
 			map[string]any{"adapter": r.pol.StagingAdapter, "head_sha": q.HeadSHA, "rc_tag": q.RCTag})
 	}
 	r.putPromo(promo)
-	q, _ = r.putQual(q)
-	return q
+	return r.putQual(q)
 }
 
 // planApprovedByPerson reports whether a person approved the plan's
@@ -844,7 +856,10 @@ func (r *plRun) rcFailed(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualifi
 	next.RCCyclesUsed = max(p.RCCyclesUsed+1, q.Cycle)
 	next.MaxRCCycles = maxCycles
 	exhausted := next.RCCyclesUsed >= maxCycles
-	bead := r.fileRCBead(p, q)
+	bead, ok := r.fileRCBead(p, q)
+	if !ok {
+		return
+	}
 	next.State = hubstore.ReleasePlanActive
 	why := fmt.Sprintf("RC %s failed cycle %d/%d", shortSHA(q.HeadSHA), next.RCCyclesUsed, maxCycles)
 	if exhausted {
@@ -876,9 +891,9 @@ func (r *plRun) rcFailed(p, next hubstore.ReleasePlan, q hubstore.ReleaseQualifi
 
 // fileRCBead files (idempotently) the repro-first bug bead of a failed RC,
 // records it on the qualification and drains it; "" when none was filed.
-func (r *plRun) fileRCBead(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) string {
+func (r *plRun) fileRCBead(p hubstore.ReleasePlan, q hubstore.ReleaseQualification) (string, bool) {
 	if r.m.Beads == nil {
-		return ""
+		return "", true
 	}
 	fp := releaseFingerprint("rc", p.HubRepoID, p.PlanID, strings.ToLower(q.HeadSHA), fmt.Sprint(q.Cycle))
 	meta, _ := json.Marshal(map[string]any{
@@ -901,7 +916,7 @@ Reproduce first: write a deterministic failing test of the regression before any
 	})
 	if err != nil {
 		r.fail("plan %s: filing the RC bug bead: %w", p.PlanID, err)
-		return ""
+		return "", true
 	}
 	var filed []string
 	_ = json.Unmarshal([]byte(q.FiledBeadsJSON), &filed)
@@ -909,10 +924,12 @@ Reproduce first: write a deterministic failing test of the regression before any
 		filed = append(filed, id)
 		raw, _ := json.Marshal(filed)
 		q.FiledBeadsJSON = string(raw)
-		r.putQual(q)
+		if _, ok := r.putQual(q); !ok {
+			return "", false
+		}
 	}
 	r.drain(id, "release pipeline: RC regression of "+p.PlanID)
-	return id
+	return id, true
 }
 
 func (r *plRun) target() supervisorflows.DefectsTarget {

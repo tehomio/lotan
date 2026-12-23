@@ -211,8 +211,15 @@ type ReleasePipelineStore interface {
 
 	// UpsertReleaseQualification inserts or updates a qualification idempotently
 	// on (hub_repo_id, head_sha, component, cycle), preserving the original
-	// qual_id and started_at on conflict. ErrNotFound when the repo does not exist.
+	// qual_id and started_at on conflict. On conflict with an existing waived
+	// row (status = 'waived' or waived_by <> ''), the stored waived row is left
+	// untouched and returned. ErrNotFound when the repo does not exist.
 	UpsertReleaseQualification(ctx context.Context, q ReleaseQualification) (ReleaseQualification, error)
+	// UpsertReleaseQualificationAdmin inserts or updates a qualification
+	// idempotently on (hub_repo_id, head_sha, component, cycle) with an explicit
+	// admin override that may modify an already-waived row (used for admin
+	// waivers and admin re-records). ErrNotFound when the repo does not exist.
+	UpsertReleaseQualificationAdmin(ctx context.Context, q ReleaseQualification) (ReleaseQualification, error)
 	// GetReleaseQualification returns a qualification by id (ErrNotFound if absent).
 	GetReleaseQualification(ctx context.Context, qualID string) (ReleaseQualification, error)
 	// LatestQualificationForSHA returns the highest-cycle qualification for
@@ -541,6 +548,14 @@ func scanReleaseQualification(sc scanner) (ReleaseQualification, error) {
 }
 
 func (s *sqlStore) UpsertReleaseQualification(ctx context.Context, q ReleaseQualification) (ReleaseQualification, error) {
+	return s.upsertReleaseQualification(ctx, q, false)
+}
+
+func (s *sqlStore) UpsertReleaseQualificationAdmin(ctx context.Context, q ReleaseQualification) (ReleaseQualification, error) {
+	return s.upsertReleaseQualification(ctx, q, true)
+}
+
+func (s *sqlStore) upsertReleaseQualification(ctx context.Context, q ReleaseQualification, allowOverwriteWaived bool) (ReleaseQualification, error) {
 	switch {
 	case q.HubRepoID == "":
 		return ReleaseQualification{}, errors.New("hubstore: release qualification hub_repo_id is required")
@@ -591,7 +606,7 @@ func (s *sqlStore) UpsertReleaseQualification(ctx context.Context, q ReleaseQual
 	if q.UpdatedAt.IsZero() {
 		q.UpdatedAt = now
 	}
-	_, err := s.exec(ctx, `INSERT INTO hub_release_qualifications (`+releaseQualCols+`)
+	query := `INSERT INTO hub_release_qualifications (` + releaseQualCols + `)
 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT (hub_repo_id, head_sha, component, cycle) DO UPDATE SET
   plan_id = excluded.plan_id,
@@ -611,7 +626,13 @@ ON CONFLICT (hub_repo_id, head_sha, component, cycle) DO UPDATE SET
   waiver_role = excluded.waiver_role,
   waiver_reason = excluded.waiver_reason,
   completed_at = excluded.completed_at,
-  updated_at = excluded.updated_at`,
+  updated_at = excluded.updated_at`
+	if !allowOverwriteWaived {
+		query += `
+WHERE hub_release_qualifications.status <> 'waived'
+  AND hub_release_qualifications.waived_by = ''`
+	}
+	_, err := s.exec(ctx, query,
 		q.QualID, q.HubRepoID, q.PlanID, q.HeadSHA, q.RCTag, q.Component, q.Cycle, q.Status,
 		q.Layer1Status, q.Layer1DurationMS, q.Layer2Status, q.Layer2DurationMS, q.StagingStatus,
 		q.GoldenTierAStatus, q.GoldenTierBStatus, q.GoldenCostUSD, q.AttestationJSON, q.FiledBeadsJSON,

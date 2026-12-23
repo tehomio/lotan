@@ -173,6 +173,15 @@ func (n *NotifyStore) UpsertReleaseQualification(ctx context.Context, q hubstore
 	return out, err
 }
 
+// UpsertReleaseQualificationAdmin implements hubstore.Store.
+func (n *NotifyStore) UpsertReleaseQualificationAdmin(ctx context.Context, q hubstore.ReleaseQualification) (hubstore.ReleaseQualification, error) {
+	out, err := n.Store.UpsertReleaseQualificationAdmin(ctx, q)
+	if err == nil {
+		n.notify(ChangeReleasePipeline, out.HubRepoID)
+	}
+	return out, err
+}
+
 // SupersedeOldQualifications implements hubstore.Store.
 func (n *NotifyStore) SupersedeOldQualifications(ctx context.Context, hubRepoID, component, activeHeadSHA string, now time.Time) (int, error) {
 	count, err := n.Store.SupersedeOldQualifications(ctx, hubRepoID, component, activeHeadSHA, now)

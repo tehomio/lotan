@@ -1324,7 +1324,7 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	saved, err := st.UpsertReleaseQualification(r.Context(), hubstore.ReleaseQualification{
+	qual := hubstore.ReleaseQualification{
 		QualID:            strings.TrimSpace(body.QualID),
 		HubRepoID:         repo.HubRepoID,
 		PlanID:            strings.TrimSpace(body.PlanID),
@@ -1346,9 +1346,22 @@ func (s *Server) handleReleaseQualificationRecord(w http.ResponseWriter, r *http
 		StartedAt:         now,
 		CompletedAt:       completedAt,
 		UpdatedAt:         now,
-	})
+	}
+	var (
+		saved hubstore.ReleaseQualification
+		err   error
+	)
+	if isAdmin(r) {
+		saved, err = st.UpsertReleaseQualificationAdmin(r.Context(), qual)
+	} else {
+		saved, err = st.UpsertReleaseQualification(r.Context(), qual)
+	}
 	if err != nil {
 		s.fail(w, r, ev, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
+	if !isAdmin(r) && (saved.Status == hubstore.ReleaseQualWaived || saved.WaivedBy != "") {
+		s.deny(w, r, ev, http.StatusForbidden, "qualification-waived", "waived qualification can only be changed by an admin")
 		return
 	}
 	unlock()
@@ -1530,7 +1543,7 @@ func (s *Server) handleReleaseQualificationWaive(w http.ResponseWriter, r *http.
 	q.WaiverReason = reason
 	q.CompletedAt = &now
 	q.UpdatedAt = now
-	saved, err := st.UpsertReleaseQualification(r.Context(), q)
+	saved, err := st.UpsertReleaseQualificationAdmin(r.Context(), q)
 	if err != nil {
 		s.fail(w, r, ev, http.StatusInternalServerError, "internal", err.Error())
 		return
