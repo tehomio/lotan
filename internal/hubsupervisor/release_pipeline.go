@@ -989,6 +989,14 @@ func (r *plRun) promoting(p hubstore.ReleasePlan) {
 	i := slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool {
 		return strings.EqualFold(row.HeadSHA, p.RCHeadSHA) && (p.Component == "" || row.Component == p.Component)
 	})
+	if i < 0 && !p.RequiresPromoteApproval && p.PromoteApprovalID == "" {
+		if q, ok := r.latestQual(p); ok && q.HeadSHA != "" && !strings.EqualFold(q.HeadSHA, p.RCHeadSHA) &&
+			releaseplan.AttestationSatisfied(qualOf(q), q.HeadSHA) && stagingSatisfied(p, q) {
+			i = slices.IndexFunc(rows, func(row hubstore.ReleasePR) bool {
+				return strings.EqualFold(row.HeadSHA, q.HeadSHA) && (p.Component == "" || row.Component == p.Component)
+			})
+		}
+	}
 	if i < 0 {
 		return
 	}
@@ -1017,6 +1025,7 @@ func (r *plRun) promoting(p hubstore.ReleasePlan) {
 		Ring: hubstore.ReleaseRing2Fleet, Status: hubstore.ReleasePromoPending,
 	})
 	next := p
+	next.RCHeadSHA = row.HeadSHA
 	next.State = hubstore.ReleasePlanSoaking
 	r.transition(p, next, "released "+tag+"; Ring 1 soak open")
 }
@@ -1585,35 +1594,60 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 	if errors.Is(qErr, hubstore.ErrNotFound) {
 		return hold, nil
 	}
-	var plan *hubstore.ReleasePlan
+	var namedPlan *hubstore.ReleasePlan
 	if q.PlanID != "" {
 		p, err := m.Store.GetReleasePlan(ctx, q.PlanID)
 		switch {
 		case err == nil:
-			plan = &p
+			namedPlan = &p
 		case !errors.Is(err, hubstore.ErrNotFound):
 			return hold, fmt.Errorf("reading plan %s: %w", q.PlanID, err)
 		}
 	}
-	if plan != nil && (plan.State == hubstore.ReleasePlanFrozen || plan.State == hubstore.ReleasePlanCancelled) {
-		hold.Reason = "release plan " + plan.PlanID + " is " + plan.State
+	if namedPlan != nil && (namedPlan.State == hubstore.ReleasePlanFrozen || namedPlan.State == hubstore.ReleasePlanCancelled) {
+		hold.Reason = "release plan " + namedPlan.PlanID + " is " + namedPlan.State
 		return hold, nil
+	}
+	activePlan, err := m.activeGatePlan(ctx, repo.HubRepoID, component)
+	if err != nil {
+		return hold, fmt.Errorf("listing release plans: %w", err)
+	}
+	if activePlan != nil && (activePlan.State == hubstore.ReleasePlanFrozen || activePlan.State == hubstore.ReleasePlanCancelled) {
+		hold.Reason = "release plan " + activePlan.PlanID + " is " + activePlan.State
+		return hold, nil
+	}
+	plan := activePlan
+	if plan == nil {
+		plan = namedPlan
+	} else if namedPlan != nil && isActiveGatePlanForComponent(*namedPlan, repo.HubRepoID, component) &&
+		(!activePlan.RequiresPromoteApproval || namedPlan.RequiresPromoteApproval) &&
+		(!activePlan.RequiresStaging || namedPlan.RequiresStaging ||
+			namedPlan.State == hubstore.ReleasePlanPromoting || namedPlan.State == hubstore.ReleasePlanSoaking) {
+		plan = namedPlan
 	}
 	satisfied := q
 	if plan != nil && !stagingSatisfied(*plan, q) {
 		satisfied.Status = hubstore.ReleaseQualRunning // staging still owed: not an attestation yet
 	}
 	promotionRequired := plan != nil && plan.RequiresPromoteApproval
-	// An admin's direct promotion (POST /release-plans/{id}/promote) of a
-	// promote-approval plan at this exact head approves it as the card does.
-	approved := promotionRequired && plan.State == hubstore.ReleasePlanPromoting && strings.EqualFold(plan.RCHeadSHA, head)
-	if plan != nil && !approved && (promotionRequired || class == releasetrain.ClassReleaseMajor) {
+	approved := false
+	if plan != nil && (promotionRequired || class == releasetrain.ClassReleaseMajor) {
 		card, err := m.Store.GetApproval(ctx, releaseplan.PromoteApprovalID(repo.HubRepoID, plan.PlanID, head))
 		switch {
 		case err == nil:
-			approved = card.Status == hubstore.ApprovalApproved
+			if card.Status == hubstore.ApprovalApproved {
+				if d, derr := releaseplan.ParsePromoteApprovalDetails(card.DetailsJSON); derr == nil && strings.EqualFold(d.HeadSHA, head) {
+					approved = true
+				}
+			}
 		case !errors.Is(err, hubstore.ErrApprovalNotFound):
 			return hold, fmt.Errorf("reading the promote approval: %w", err)
+		}
+		// An admin's direct promotion (POST /release-plans/{id}/promote) of a
+		// promote-approval plan without a card pins approval to plan.RCHeadSHA.
+		if !approved && promotionRequired && plan.PromoteApprovalID == "" &&
+			plan.State == hubstore.ReleasePlanPromoting && strings.EqualFold(plan.RCHeadSHA, head) {
+			approved = true
 		}
 	}
 	gate := releaseplan.NewReadinessGate(new(qualOf(satisfied)), head, promotionRequired, approved)
@@ -1626,6 +1660,49 @@ func (m *ReleasePipelineManager) CheckReleasePR(ctx context.Context, repo hubsto
 	}
 	hold.Readiness = gate
 	return hold, nil
+}
+
+// activeGatePlanStates mirrors hubserver's activeGatePlanStates: the plan
+// states that actively gate release PR merges for a repository/component.
+var activeGatePlanStates = []string{
+	hubstore.ReleasePlanActive,
+	hubstore.ReleasePlanQualifying,
+	hubstore.ReleasePlanAwaitingPromotionApproval,
+	hubstore.ReleasePlanPromoting,
+	hubstore.ReleasePlanSoaking,
+	hubstore.ReleasePlanFrozen,
+	hubstore.ReleasePlanNeedsHuman,
+}
+
+func (m *ReleasePipelineManager) activeGatePlan(ctx context.Context, hubRepoID, component string) (*hubstore.ReleasePlan, error) {
+	plans, err := m.Store.ListReleasePlans(ctx, hubstore.ReleasePlanFilter{
+		HubRepoID: hubRepoID,
+		States:    activeGatePlanStates,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var active *hubstore.ReleasePlan
+	for i := range plans {
+		p := &plans[i]
+		if p.Component != "" && p.Component != component {
+			continue
+		}
+		if active == nil || (active.TrainKind != hubstore.ReleaseTrainKindSolo && p.TrainKind == hubstore.ReleaseTrainKindSolo) {
+			active = p
+		}
+	}
+	return active, nil
+}
+
+func isActiveGatePlanForComponent(p hubstore.ReleasePlan, hubRepoID, component string) bool {
+	if p.HubRepoID != hubRepoID {
+		return false
+	}
+	if p.Component != "" && p.Component != component {
+		return false
+	}
+	return slices.Contains(activeGatePlanStates, p.State)
 }
 
 func shortSHA7(sha string) string {
