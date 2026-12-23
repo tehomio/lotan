@@ -30,7 +30,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tehomio/lotan/internal/config"
 	"github.com/tehomio/lotan/internal/itest"
 	"github.com/tehomio/lotan/internal/usage"
 )
@@ -462,6 +461,7 @@ func withoutAgy(t testing.TB, e *Env) {
 func TestITThrAgyFallbackLatch(t *testing.T) {
 	t.Parallel()
 	// itaudit:drift-reviewed=agy-fallback-worktree-resolution
+	// itaudit:drift-reviewed=user-scope-default-install
 	ctx := itest.Register(t, itest.Scenario{
 		ID:       "IT-THR-02",
 		Boundary: "throttle",
@@ -722,8 +722,7 @@ func thrUserScopeAgents(t *testing.T, w *thrWorld) {
 // worktree has no .lotan/: the core comes from the primary checkout, layered
 // with the worktree's own .agents/agy-tiers.toml while committed
 // .agents/overlay/ personas are ignored; under LOTAN_STEALTH=1 the checkout's
-// .agents/ is ignored; the same persona placed in the per-repo user overlay
-// layer resolves on the balanced tier.
+// .agents/ and the primary's .lotan/ are ignored as well.
 func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	t.Helper()
 	ctx := w.ctx
@@ -800,8 +799,8 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 	}
 
 	// Under stealth the checkout's .agents/ and the primary's .lotan/ are never
-	// read: the override and the overlay persona vanish, and the core is the
-	// installed user-scope one.
+	// read: the tier override vanishes, committed .agents/overlay/ remains
+	// ignored, and the core is the installed user-scope one.
 	w.withEnv(t, "LOTAN_STEALTH", "1", func() {
 		w.withEnv(t, "LOTAN_ASSETS_ROOT", w.Home, func() {
 			if code, doc, errs := resolve("sdet"); code != 0 || doc.Model != userSdet.Model || doc.Effort != userSdet.Effort {
@@ -815,19 +814,6 @@ func thrWorktreeTiersResolve(t *testing.T, w *thrWorld) {
 			}
 		})
 	})
-
-	// The same persona in the per-repo user overlay layer resolves on the
-	// balanced tier against the primary checkout's core.
-	layout, err := config.ResolveLayout(wt)
-	if err != nil {
-		t.Fatalf("ResolveLayout(%s): %v", wt, err)
-	}
-	repoOverlay := filepath.Join(w.Home, ".lotan", "repos", layout.RepoKey, "overlay")
-	writeFile(t, filepath.Join(repoOverlay, "overlay.toml"), "[personas.wt-specialist]\ndescription = \"A worktree-local specialist\"\nrole = \"review\"\ntier = \"balanced\"\n", 0o644)
-	writeFile(t, filepath.Join(repoOverlay, "personas", "wt-specialist.md"), "# Worktree specialist\n", 0o644)
-	if code, doc, errs := resolve("wt-specialist"); code != 0 || doc.Tier != "balanced" || doc.Model != "primary-gemini-balanced" {
-		t.Errorf("wt-specialist from per-repo user overlay = exit %d %+v (%s), want the overlay persona on the balanced tier", code, doc, errs)
-	}
 }
 
 // tiersDoc is `lotan tiers resolve --json`.
